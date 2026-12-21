@@ -76,32 +76,32 @@ describe('renameSyncWithRetry', () => {
   });
 
   it.each(['EPERM', 'EBUSY', 'EACCES'])('retries synchronous %s before succeeding', code => {
-    const rename = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw lockError(code); })
+    const rename = vi.fn<typeof fs.renameSync>().mockImplementationOnce(() => { throw lockError(code); })
       .mockImplementationOnce(() => { throw lockError(code); }).mockImplementation(() => undefined);
-    renameSyncWithRetry('from', 'to');
+    renameSyncWithRetry('from', 'to', rename);
     expect(rename).toHaveBeenCalledTimes(3);
     expect(delays).toEqual(RENAME_RETRY_DELAYS_MS.slice(0, 2));
   });
 
   it('rethrows the exact error after all bounded synchronous retries', () => {
     const error = lockError('EBUSY');
-    const rename = vi.spyOn(fs, 'renameSync').mockImplementation(() => { throw error; });
-    expect(() => renameSyncWithRetry('from', 'to')).toThrow(error);
+    const rename = vi.fn<typeof fs.renameSync>().mockImplementation(() => { throw error; });
+    expect(() => renameSyncWithRetry('from', 'to', rename)).toThrow(error);
     expect(rename).toHaveBeenCalledTimes(RENAME_RETRY_DELAYS_MS.length + 1);
     expect(delays).toEqual([...RENAME_RETRY_DELAYS_MS]);
   });
 
   it.each(['ENOENT', 'ENOSPC'])('does not retry synchronous %s', code => {
-    const rename = vi.spyOn(fs, 'renameSync').mockImplementation(() => { throw lockError(code); });
-    expect(() => renameSyncWithRetry('from', 'to')).toThrow(code);
+    const rename = vi.fn<typeof fs.renameSync>().mockImplementation(() => { throw lockError(code); });
+    expect(() => renameSyncWithRetry('from', 'to', rename)).toThrow(code);
     expect(rename).toHaveBeenCalledTimes(1);
     expect(delays).toEqual([]);
   });
 
   it('does not retry synchronous lock errors outside Windows', () => {
     setPlatform('linux');
-    const rename = vi.spyOn(fs, 'renameSync').mockImplementation(() => { throw lockError('EPERM'); });
-    expect(() => renameSyncWithRetry('from', 'to')).toThrow('EPERM');
+    const rename = vi.fn<typeof fs.renameSync>().mockImplementation(() => { throw lockError('EPERM'); });
+    expect(() => renameSyncWithRetry('from', 'to', rename)).toThrow('EPERM');
     expect(rename).toHaveBeenCalledTimes(1);
     expect(delays).toEqual([]);
   });

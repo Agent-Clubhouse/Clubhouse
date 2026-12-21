@@ -1,3 +1,4 @@
+import { createAnnexIdentityFixture } from '../../../test/annex-identity-fixture';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as sync from 'fs';
@@ -18,7 +19,8 @@ import { projectConnectionEndpointFieldsForDisplay } from './connection-endpoint
 import { captureReadOnlyAgentTargetWitness } from './read-only-agent-target-witness';
 import { getIdentity, resetForTests } from './annex-identity';
 let root: string, a: string, groupDir: string;
-const fp = 'aa:'.repeat(15) + 'aa', other = 'bb:'.repeat(15) + 'bb';
+const localIdentity = createAnnexIdentityFixture(), otherIdentity = createAnnexIdentityFixture();
+const fp = localIdentity.fingerprint, other = otherIdentity.fingerprint;
 const group = (id = 'group', extra = {}) => ({ id, name: 'Selected group ' + id, createdAt: '2026-11-20', scope: { level: 'project', projectId: 'a', reach: 'local' }, metadata: {}, ...extra });
 const member = (extra = {}) => ({ address: 'selected', kind: 'durable', projectId: 'a', addedAt: '2026-11-20', ...extra });
 const membership = (extra = {}) => ({ version: 1, autoJoin: false, explicit: [member()], excluded: [], ...extra });
@@ -29,7 +31,7 @@ async function selected(extra = {}) {
   const target = { agent: raw, project: { id: 'a', name: 'Selected project', path: a } } as unknown as import('./agent-config-reader').AgentConfigTarget, receipt = captureReadOnlyAgentTargetWitness(target); expect(receipt.current()).toBe(true);
   return { agentId: raw.id, projectId: 'a', projectPath: a, receipt, fields: fields.value };
 }
-const warm = async (fingerprint = fp) => { await fs.writeFile(path.join(root, 'annex-identity.json'), JSON.stringify({ publicKey: 'PRIVATE_PUBLIC_FIXTURE', privateKey: 'PRIVATE_KEY_FIXTURE', fingerprint, createdAt: '2026-11-20' })); expect(getIdentity()?.fingerprint).toBe(fingerprint); vi.mocked(sync.readFileSync).mockClear(); vi.mocked(sync.writeFileSync).mockClear(); vi.mocked(sync.copyFileSync).mockClear(); };
+const warm = async (fingerprint = fp) => { await fs.writeFile(path.join(root, 'annex-identity.json'), JSON.stringify((fingerprint === fp ? localIdentity : otherIdentity))); expect(getIdentity()?.fingerprint).toBe(fingerprint); vi.mocked(sync.readFileSync).mockClear(); vi.mocked(sync.writeFileSync).mockClear(); vi.mocked(sync.copyFileSync).mockClear(); };
 const disk = async (folder = root): Promise<unknown> => Object.fromEntries(await Promise.all((await fs.readdir(folder)).sort().map(async (name) => { const p = path.join(folder, name), s = await fs.lstat(p); return [name, s.isDirectory() ? { ino: s.ino, contents: await disk(p) } : { ino: s.ino, mtimeMs: s.mtimeMs, bytes: (await fs.readFile(p)).toString('base64') }]; })));
 beforeEach(async () => {
   root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'clubhouse-saved-group-'))); m.home = root; m.allowed = true; resetForTests(); a = path.join(root, 'a'); await fs.mkdir(path.join(a, '.clubhouse'), { recursive: true }); await fs.mkdir(getBaseDirPath(), { recursive: true });
@@ -40,7 +42,7 @@ afterEach(async () => { resetForTests(); await fs.rm(root, { recursive: true, fo
 it('projects only selected explicit local-contract membership and safe switch fields without collection or disk effects', async () => {
   const s = await selected(); await putRegistry([group(), group('unrelated', { name: 'PRIVATE_UNRELATED_GROUP' })]); await put('group', membership({ explicit: [member({ name: 'PRIVATE_RAW_MEMBER', instructions: 'PRIVATE_RAW_PROMPT' }), member({ address: 'unrelated', name: 'PRIVATE_UNRELATED_MEMBER' })], instructions: { selected: { '*': 'PRIVATE_INSTRUCTIONS' } }, disabledTools: { selected: ['post_bulletin', 'PRIVATE_UNKNOWN_TOOL'] } })); await put('unrelated', membership({ explicit: [member({ address: 'other' })] }));
   const before = await disk(), receipts: Array<{ current(): boolean }> = [], result = read(s, { authorized: () => true, receipts });
-  expect(result).toMatchObject({ state: 'ok', value: { complete: true, knownMatches: 1, next: null, rows: [{ groupId: 'group', membership: 'explicit', applicability: 'configured', host: 'local-contract', disabledTools: ['post_bulletin'], unrecognizedTools: 1, switchSource: 'member' }] } }); expect(JSON.stringify(result)).not.toMatch(/PRIVATE_|instructions|address|fingerprint|projectPath|"metadata"/); expect(receipts.every((r) => r.current())).toBe(true); expect(await disk()).toEqual(before); expect(sync.readFileSync).not.toHaveBeenCalled(); expect(sync.writeFileSync).not.toHaveBeenCalled(); expect(sync.copyFileSync).not.toHaveBeenCalled();
+  expect(result).toMatchObject({ state: 'ok', value: { complete: true, knownMatches: 1, next: null, rows: [{ groupId: 'group', membership: 'explicit', applicability: 'configured', host: 'local-contract', disabledTools: ['post_bulletin'], unrecognizedTools: 1, switchSource: 'member' }] } }); for (const fixture of [localIdentity, otherIdentity]) for (const secret of [fixture.publicKey, fixture.privateKey, fixture.fingerprint]) expect(JSON.stringify(result)).not.toContain(secret); expect(JSON.stringify(result)).not.toMatch(/PRIVATE_|instructions|address|fingerprint|projectPath|"metadata"/); expect(receipts.every((r) => r.current())).toBe(true); expect(await disk()).toEqual(before); expect(sync.readFileSync).not.toHaveBeenCalled(); expect(sync.writeFileSync).not.toHaveBeenCalled(); expect(sync.copyFileSync).not.toHaveBeenCalled();
 });
 it('keeps automatic policy, scope and explicit exclusions independent from effective membership', async () => {
   const s = await selected(); await putRegistry([group('auto'), group('excluded'), group('outside', { scope: { level: 'project', projectId: 'other-project', reach: 'local' } }), group('unknown', { scope: undefined })]);
@@ -54,7 +56,7 @@ it('never auto-joins a helper but keeps its explicitly project-qualified saved e
 it('requires loaded host-relative machine evidence and exact selected project association for modern records', async () => {
   const s = await selected(); await putRegistry([group('own', { host: { machine: fp } }), group('replica', { host: { machine: other } }), group('wrong', { host: { machine: other }, name: 'PRIVATE_OTHER_HOST_NATIVE_COLLISION' })]); await put('own', membership()); await put('replica', membership({ explicit: [member({ address: 'selected@' + fp })] })); await put('wrong', membership());
   const cold = read(s, { authorized: () => true, receipts: [] }); expect(cold).toMatchObject({ state: 'ok', value: { complete: false, knownMatches: 0, rows: [] } }); expect(sync.readFileSync).not.toHaveBeenCalled(); await warm();
-  const result = read(s, { authorized: () => true, receipts: [] }); expect(result).toMatchObject({ state: 'ok', value: { complete: true, knownMatches: 2, rows: [{ groupId: 'own', host: 'loaded-local' }, { groupId: 'replica', host: 'loaded-other' }] } }); expect(JSON.stringify(result)).not.toMatch(/PRIVATE_|aa:|bb:|fingerprint|privateKey|publicKey/); expect(sync.readFileSync).not.toHaveBeenCalled();
+  const result = read(s, { authorized: () => true, receipts: [] }); expect(result).toMatchObject({ state: 'ok', value: { complete: true, knownMatches: 2, rows: [{ groupId: 'own', host: 'loaded-local' }, { groupId: 'replica', host: 'loaded-other' }] } }); for (const fixture of [localIdentity, otherIdentity]) for (const secret of [fixture.publicKey, fixture.privateKey, fixture.fingerprint]) expect(JSON.stringify(result)).not.toContain(secret); expect(JSON.stringify(result)).not.toMatch(/PRIVATE_|aa:|bb:|fingerprint|privateKey|publicKey/); expect(sync.readFileSync).not.toHaveBeenCalled();
 });
 it('keeps unqualified same-ID app-scope entries unknown and withholds the unrelated group name', async () => {
   const s = await selected(); await putRegistry([group('ambiguous', { name: 'PRIVATE_AMBIGUOUS_GROUP', scope: { level: 'app', reach: 'local' } })]); await put('ambiguous', membership({ explicit: [member({ projectId: undefined })] }));

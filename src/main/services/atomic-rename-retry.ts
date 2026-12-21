@@ -34,10 +34,10 @@ export async function renameWithRetry(from: string, to: string): Promise<void> {
 }
 
 /** Synchronous publication with the same bounded Windows lock retry policy. */
-export function renameSyncWithRetry(from: string, to: string): void {
+export function renameSyncWithRetry(from: string, to: string, renameSync: typeof fs.renameSync = fs.renameSync): void {
   for (let attempt = 0; ; attempt++) {
     try {
-      fs.renameSync(from, to);
+      renameSync(from, to);
       return;
     } catch (err) {
       const delay = retryDelay(attempt, err);
