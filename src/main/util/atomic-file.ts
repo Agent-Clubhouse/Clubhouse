@@ -5,6 +5,8 @@ import type { TelemetryMutationToken } from '../telemetry/mutation-lock';
 export interface CommitPrecondition {
   prepare(): Promise<void>;
   check(): void;
+  /** Inspect the closed, flushed staging file before the first rename attempt. */
+  staged?(filePath: string): void;
   /** Private exact candidate after atomic rename, never a grant or a retry instruction. */
   atomicCommitted?(body: string): void;
   /** Main-only opt-in. Existing callers retain their ordinary persistence path. */
@@ -124,6 +126,7 @@ function* replacementSteps(
     // Private credential files are created private and are never chmodded as
     // temporary files. Other stores retain the previous permission-bit behavior.
     if (keep != null && keep !== 0o600 && process.platform !== 'win32') yield io.chmod(tmp, keep);
+    precondition?.staged?.(tmp);
     yield io.rename(tmp, filePath, precondition);
     try { precondition?.atomicCommitted?.(body); } catch { /* telemetry-exempt: a private observer cannot reinterpret an accepted atomic write. */ }
     options.onRenamed?.();

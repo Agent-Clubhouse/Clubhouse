@@ -18,7 +18,7 @@ import { appLog } from './log-service';
 
 vi.mock('fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs')>();
-  return { ...actual, default: actual, watch: vi.fn() };
+  return { ...actual, promises: await import('fs/promises'), default: actual, watch: vi.fn() };
 });
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 // Unregister exercises native membership persistence, with unrelated cleanup isolated.
@@ -476,6 +476,27 @@ describe.each([0, 25])('agents.json watcher (#2729), stat taking %i ms extra', (
     // One watcher the whole time: none was closed and reopened.
     expect(watchers).toHaveLength(1);
     expect(watchers[0].close).not.toHaveBeenCalled();
+  });
+
+  it('ignores atomic staging and backup events without reloading agents.json (#4401)', async () => {
+    await initializeDurableProject(projectPath);
+    await settle();
+    expect(peekCachedDurableConfig(projectPath, 'durable_watch_1')?.name).toBe('first');
+    const read = vi.spyOn(fsp, 'readFile');
+    const changed = vi.fn();
+    const off = onAgentConfigChanged(changed);
+    try {
+      for (const filename of ['.agents.json.tmp-123-1', '.agents.json.bak.tmp-123-2', 'agents.json.bak']) {
+        watchers[0].fire('rename', filename);
+        watchers[0].fire('change', filename);
+      }
+      await settle();
+      expect(read).not.toHaveBeenCalled();
+      expect(changed).not.toHaveBeenCalled();
+      expect(peekCachedDurableConfig(projectPath, 'durable_watch_1')?.name).toBe('first');
+    } finally {
+      off();
+    }
   });
 
   it('keeps a clean cache entry when the watcher reports the app\'s own flush (#4781)', async () => {

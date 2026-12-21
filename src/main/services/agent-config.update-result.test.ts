@@ -8,16 +8,19 @@ vi.mock('child_process', () => ({
   exec: vi.fn((_cmd: string, _opts: unknown, cb: (...args: unknown[]) => void) => { cb(null, '', ''); return {}; }),
   execFile: vi.fn((_file: string, _args: string[], _opts: unknown, cb: (...args: unknown[]) => void) => { cb(null, '', ''); return {}; }),
 }));
-vi.mock('fs', () => ({
+vi.mock('fs', async () => ({
+  promises: await import('fs/promises'),
   existsSync: vi.fn(), readFileSync: vi.fn(), writeFileSync: vi.fn(), appendFileSync: vi.fn(), mkdirSync: vi.fn(),
   rmSync: vi.fn(), readdirSync: vi.fn(() => []), unlinkSync: vi.fn(),
   watch: vi.fn(() => ({ on: vi.fn().mockReturnThis(), close: vi.fn() })),
-  promises: { readFile: vi.fn(async () => '{}'), writeFile: vi.fn(async () => undefined), mkdir: vi.fn(async () => undefined), readdir: vi.fn(async () => []), rm: vi.fn(async () => undefined), unlink: vi.fn(async () => undefined), access: vi.fn(async () => undefined) },
 }));
-vi.mock('fs/promises', () => ({
-  readFile: vi.fn(), writeFile: vi.fn(), appendFile: vi.fn(), mkdir: vi.fn(), rm: vi.fn(),
-  readdir: vi.fn(() => []), unlink: vi.fn(), stat: vi.fn(), copyFile: vi.fn(), rename: vi.fn(),
-}));
+vi.mock('fs/promises', async () => {
+  const { withAtomicFsPromises } = await import('../../../test/atomic-fs-mock');
+  return withAtomicFsPromises({
+    readFile: vi.fn(), writeFile: vi.fn(), appendFile: vi.fn(), mkdir: vi.fn(), rm: vi.fn(),
+    readdir: vi.fn(() => []), unlink: vi.fn(), stat: vi.fn(), copyFile: vi.fn(), rename: vi.fn(),
+  });
+});
 vi.mock('./fs-utils', () => ({ pathExists: vi.fn() }));
 vi.mock('./git-service', () => ({ isInsideGitRepo: vi.fn() }));
 vi.mock('./chat-idle-settings', () => ({ setAgentIdleSleep: vi.fn() }));

@@ -19,7 +19,8 @@ vi.mock('child_process', () => ({
 }));
 
 // Mock fs
-vi.mock('fs', () => ({
+vi.mock('fs', async () => ({
+  promises: await import('fs/promises'),
   existsSync: vi.fn(),
   readFileSync: vi.fn(),
   writeFileSync: vi.fn(),
@@ -32,30 +33,24 @@ vi.mock('fs', () => ({
     on: vi.fn().mockReturnThis(),
     close: vi.fn(),
   })),
-  promises: {
-    readFile: vi.fn(async () => '{}'),
-    writeFile: vi.fn(async () => undefined),
-    mkdir: vi.fn(async () => undefined),
-    readdir: vi.fn(async () => []),
-    rm: vi.fn(async () => undefined),
-    unlink: vi.fn(async () => undefined),
-    access: vi.fn(async () => undefined),
-  },
 }));
 
 // Mock fs/promises
-vi.mock('fs/promises', () => ({
-  readFile: vi.fn(),
-  writeFile: vi.fn(),
-  appendFile: vi.fn(),
-  mkdir: vi.fn(),
-  rm: vi.fn(),
-  readdir: vi.fn(() => []),
-  unlink: vi.fn(),
-  stat: vi.fn(),
-  copyFile: vi.fn(),
-  rename: vi.fn(),
-}));
+vi.mock('fs/promises', async () => {
+  const { withAtomicFsPromises } = await import('../../../test/atomic-fs-mock');
+  return withAtomicFsPromises({
+    readFile: vi.fn(),
+    writeFile: vi.fn(),
+    appendFile: vi.fn(),
+    mkdir: vi.fn(),
+    rm: vi.fn(),
+    readdir: vi.fn(() => []),
+    unlink: vi.fn(),
+    stat: vi.fn(),
+    copyFile: vi.fn(),
+    rename: vi.fn(),
+  });
+});
 
 // A test can stand in an icon cleanup, which makes updateDurable flush before it returns.
 const iconCleanup = vi.hoisted(() => ({ captured: undefined as undefined | (() => Promise<void>) }));
@@ -221,7 +216,7 @@ function mockNoAgentsFile() {
 
 function captureMainAgentWrite(setter: (value: string) => void) {
   vi.mocked(fsp.writeFile).mockImplementation(async (p: any, data: any) => {
-    if (String(p).includes('agents.json.tmp.')) {
+    if (String(p).includes('.agents.json.tmp-')) {
       setter(String(data));
     }
   });
@@ -1129,7 +1124,7 @@ describe('updateDurable', () => {
     await updateDurable(PROJECT_PATH, 'nonexistent', { name: 'foo' });
     await flushAgentConfig(PROJECT_PATH);
     const writeCalls = vi.mocked(fsp.writeFile).mock.calls;
-    const agentWrites = writeCalls.filter((c) => String(c[0]).includes('agents.json.tmp.'));
+    const agentWrites = writeCalls.filter((c) => String(c[0]).includes('.agents.json.tmp-'));
     if (agentWrites.length > 0) {
       const lastWritten = JSON.parse(String(agentWrites[agentWrites.length - 1][1]));
       expect(lastWritten[0].name).toBe('old-name'); // not 'foo'
@@ -2719,7 +2714,7 @@ describe('saveAgentIcon', () => {
       ? JSON.stringify([{ id: AGENT_ID, name: 'Test Agent', emoji: '🛰️' }]) : '');
     const filename = await saveAgentIcon(PROJECT_PATH, AGENT_ID, 'data:image/png;base64,aW1hZ2U=');
     await flushAgentConfig(PROJECT_PATH);
-    const writes = vi.mocked(fsp.writeFile).mock.calls.filter(call => String(call[0]).includes('agents.json.tmp.'));
+    const writes = vi.mocked(fsp.writeFile).mock.calls.filter(call => String(call[0]).includes('.agents.json.tmp-'));
     expect(writes.length).toBeGreaterThan(0);
     for (const write of writes) {
       const [saved] = JSON.parse(String(write[1]));
@@ -2732,7 +2727,7 @@ describe('saveAgentIcon', () => {
       ? JSON.stringify([{ id: AGENT_ID, name: 'Test Agent', icon: `${AGENT_ID}.old.png` }]) : '');
     await updateDurable(PROJECT_PATH, AGENT_ID, { emoji: '🛰️' });
     await flushAgentConfig(PROJECT_PATH);
-    const writes = vi.mocked(fsp.writeFile).mock.calls.filter(call => String(call[0]).includes('agents.json.tmp.'));
+    const writes = vi.mocked(fsp.writeFile).mock.calls.filter(call => String(call[0]).includes('.agents.json.tmp-'));
     expect(writes.length).toBeGreaterThan(0);
     for (const write of writes) {
       const [saved] = JSON.parse(String(write[1]));
@@ -2753,7 +2748,7 @@ describe('saveAgentIcon', () => {
       await expect(write).rejects.toThrow('fixture superseded');
       expect(checks).toBe(2); expect(notifications).toBe(0);
       expect(await getDurableConfig(PROJECT_PATH, AGENT_ID)).toEqual(before);
-      expect(vi.mocked(fsp.writeFile).mock.calls.slice(beforeWrites).some(call => String(call[0]).includes('agents.json.tmp.'))).toBe(false);
+      expect(vi.mocked(fsp.writeFile).mock.calls.slice(beforeWrites).some(call => String(call[0]).includes('.agents.json.tmp-'))).toBe(false);
     } finally { unsubscribe(); }
   });
 
@@ -2765,7 +2760,7 @@ describe('saveAgentIcon', () => {
 
     // Atomic write goes to a temp file — find the agents.json temp write
     const writeCalls = vi.mocked(fsp.writeFile).mock.calls;
-    const agentsWrite = writeCalls.find((c) => String(c[0]).includes('agents.json.tmp.'));
+    const agentsWrite = writeCalls.find((c) => String(c[0]).includes('.agents.json.tmp-'));
     expect(agentsWrite).toBeDefined();
     const agents = JSON.parse(String(agentsWrite![1]));
     expect(agents[0].icon).toBe(filename);
@@ -2846,7 +2841,7 @@ describe('write-back cache', () => {
     const write = vi.mocked(fsp.writeFile).getMockImplementation()!;
     let first = true;
     vi.mocked(fsp.writeFile).mockImplementation(async (...args: any[]) => {
-      if (String(args[0]).includes('agents.json.tmp.') && first) { first = false; entered(); await blocked; throw new Error('synthetic disk full'); }
+      if (String(args[0]).includes('.agents.json.tmp-') && first) { first = false; entered(); await blocked; throw new Error('synthetic disk full'); }
       return (write as any)(...args);
     });
     const save = guided
@@ -2870,7 +2865,7 @@ describe('write-back cache', () => {
     const write = vi.mocked(fsp.writeFile).getMockImplementation()!;
     let first = true;
     vi.mocked(fsp.writeFile).mockImplementation(async (...args: any[]) => {
-      if (String(args[0]).includes('agents.json.tmp.') && first) { first = false; entered(); await blocked; throw new Error('synthetic disk full'); }
+      if (String(args[0]).includes('.agents.json.tmp-') && first) { first = false; entered(); await blocked; throw new Error('synthetic disk full'); }
       return (write as any)(...args);
     });
     const failed = expect(updateDurableConfig(PROJECT_PATH, 'durable_1', { contextWindow: null })).rejects.toThrow('synthetic disk full');
@@ -2953,7 +2948,7 @@ describe('write-back cache', () => {
 
     // No disk writes yet (debounced) — atomic writes go to temp files
     const writesBefore = vi.mocked(fsp.writeFile).mock.calls
-      .filter((c) => String(c[0]).includes('agents.json.tmp.'));
+      .filter((c) => String(c[0]).includes('.agents.json.tmp-'));
     expect(writesBefore).toHaveLength(0);
 
     // Flush writes to disk
@@ -2961,7 +2956,7 @@ describe('write-back cache', () => {
 
     // Only one atomic write should have occurred (temp file)
     const writesAfter = vi.mocked(fsp.writeFile).mock.calls
-      .filter((c) => String(c[0]).includes('agents.json.tmp.'));
+      .filter((c) => String(c[0]).includes('.agents.json.tmp-'));
     expect(writesAfter).toHaveLength(1);
 
     // The single write should contain both modifications
@@ -3004,7 +2999,7 @@ describe('write-back cache', () => {
     await flushAgentConfig(PROJECT_PATH);
 
     const tempWrite = vi.mocked(fsp.writeFile).mock.calls
-      .find((call) => String(call[0]).includes('agents.json.tmp.'));
+      .find((call) => String(call[0]).includes('.agents.json.tmp-'));
     expect(tempWrite).toBeDefined();
     const persisted = JSON.parse(String(tempWrite![1]));
     expect(persisted[0].name).toBe('renamed-in-app');
@@ -3027,7 +3022,7 @@ describe('write-back cache', () => {
     await flushAgentConfig(PROJECT_PATH);
 
     const tempWrite = vi.mocked(fsp.writeFile).mock.calls
-      .find((call) => String(call[0]).includes('agents.json.tmp.'));
+      .find((call) => String(call[0]).includes('.agents.json.tmp-'));
     expect(tempWrite).toBeDefined();
     expect(JSON.parse(String(tempWrite![1]))).toEqual([]);
   });
@@ -3087,14 +3082,14 @@ describe('write-back cache', () => {
 
     // No disk writes yet — atomic writes go to temp files
     const writesBefore = vi.mocked(fsp.writeFile).mock.calls
-      .filter((c) => String(c[0]).includes('agents.json.tmp.'));
+      .filter((c) => String(c[0]).includes('.agents.json.tmp-'));
     expect(writesBefore).toHaveLength(0);
 
     // Flush and verify all changes persisted
     await flushAgentConfig(PROJECT_PATH);
 
     const writesAfter = vi.mocked(fsp.writeFile).mock.calls
-      .filter((c) => String(c[0]).includes('agents.json.tmp.'));
+      .filter((c) => String(c[0]).includes('.agents.json.tmp-'));
     expect(writesAfter).toHaveLength(1);
 
     const written = JSON.parse(String(writesAfter[0][1]));
@@ -3151,7 +3146,7 @@ describe('backup and recovery', () => {
       expect(result).toHaveLength(3);
       expect(result[0].name).toBe('agent-one');
 
-      const mainWrite = vi.mocked(fsp.writeFile).mock.calls.find(([p]) => String(p).includes('agents.json.tmp.'));
+      const mainWrite = vi.mocked(fsp.writeFile).mock.calls.find(([p]) => String(p).includes('.agents.json.tmp-'));
       expect(mainWrite).toBeUndefined();
       expect(backupContents).toBe(JSON.stringify(BACKUP_AGENTS));
       expect(vi.mocked(fsp.writeFile).mock.calls.some(([p]) => String(p).includes('agents.json.bak'))).toBe(false);
@@ -3208,7 +3203,7 @@ describe('backup and recovery', () => {
 
       // Verify temp file was written and then renamed
       const writeCall = vi.mocked(fsp.writeFile).mock.calls.find(
-        (call) => String(call[0]).includes('.tmp.'),
+        (call) => String(call[0]).includes('.tmp-'),
       );
       expect(writeCall).toBeDefined();
       expect(vi.mocked(fsp.rename)).toHaveBeenCalled();

@@ -24,45 +24,49 @@ vi.mock('child_process', () => ({
 }));
 
 vi.mock('./free-agent-settings');
-vi.mock('fs', () => ({
+vi.mock('fs', async () => ({
+  promises: await import('fs/promises'),
   watch: vi.fn(() => ({ on: vi.fn().mockReturnThis(), close: vi.fn() })),
 }));
 
-vi.mock('fs/promises', () => ({
-  readFile: vi.fn(async (p: string) => {
-    const err = readErrors.get(String(p));
-    if (err) throw err;
-    const data = files.get(String(p));
-    if (data === undefined) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
-    return data;
-  }),
-  writeFile: vi.fn(async (p: string, data: string) => {
-    if (writeGate && String(p).includes('agents.json.tmp.')) {
-      const gate = writeGate;
-      writeGate = null;
-      gate.reached();
-      await gate.release;
-    }
-    files.set(String(p), String(data));
-  }),
-  rename: vi.fn(async (src: string, dest: string) => {
-    const data = files.get(String(src));
-    if (data !== undefined) files.set(String(dest), data);
-    files.delete(String(src));
-  }),
-  // Like Node: a plain stat rounds a file ID to a Number, a bigint stat keeps it exact.
-  stat: vi.fn(async (p: string, opts?: { bigint?: boolean }) => {
-    const ino = dirInodes.get(String(p));
-    if (ino === undefined) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
-    return opts?.bigint ? { dev: BigInt(1), ino: BigInt(ino) } : { dev: 1, ino: Number(ino) };
-  }),
-  copyFile: vi.fn(async (src: string, dest: string) => { copiedFiles.push([String(src), String(dest)]); }),
-  appendFile: vi.fn(async () => undefined),
-  mkdir: vi.fn(async () => undefined),
-  rm: vi.fn(async () => undefined),
-  readdir: vi.fn(async () => []),
-  unlink: vi.fn(async () => undefined),
-}));
+vi.mock('fs/promises', async () => {
+  const { withAtomicFsPromises } = await import('../../../test/atomic-fs-mock');
+  return withAtomicFsPromises({
+    readFile: vi.fn(async (p: string) => {
+      const err = readErrors.get(String(p));
+      if (err) throw err;
+      const data = files.get(String(p));
+      if (data === undefined) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      return data;
+    }),
+    writeFile: vi.fn(async (p: string, data: string) => {
+      if (writeGate && String(p).includes('.agents.json.tmp-')) {
+        const gate = writeGate;
+        writeGate = null;
+        gate.reached();
+        await gate.release;
+      }
+      files.set(String(p), String(data));
+    }),
+    rename: vi.fn(async (src: string, dest: string) => {
+      const data = files.get(String(src));
+      if (data !== undefined) files.set(String(dest), data);
+      files.delete(String(src));
+    }),
+    // Like Node: a plain stat rounds a file ID to a Number, a bigint stat keeps it exact.
+    stat: vi.fn(async (p: string, opts?: { bigint?: boolean }) => {
+      const ino = dirInodes.get(String(p));
+      if (ino === undefined) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      return opts?.bigint ? { dev: BigInt(1), ino: BigInt(ino) } : { dev: 1, ino: Number(ino) };
+    }),
+    copyFile: vi.fn(async (src: string, dest: string) => { copiedFiles.push([String(src), String(dest)]); }),
+    appendFile: vi.fn(async () => undefined),
+    mkdir: vi.fn(async () => undefined),
+    rm: vi.fn(async (file: string) => { files.delete(String(file)); }),
+    readdir: vi.fn(async () => []),
+    unlink: vi.fn(async () => undefined),
+  });
+});
 
 vi.mock('./fs-utils', () => ({
   pathExists: vi.fn(async (p: string) => files.has(String(p))),
@@ -237,7 +241,7 @@ describe('agent-config persistence barrier', () => {
       gate.release();
     }
     await Promise.all([first, second]);
-    expect(vi.mocked(fsp.writeFile).mock.calls.filter(([file]) => String(file).includes('agents.json.tmp.'))).toHaveLength(1);
+    expect(vi.mocked(fsp.writeFile).mock.calls.filter(([file]) => String(file).includes('.agents.json.tmp-'))).toHaveLength(1);
     expect((JSON.parse(files.get(CONFIG_PATH)!) as Array<{ name: string }>).map((agent) => agent.name)).toEqual(['alpha-1', 'bravo-1']);
   });
 
@@ -746,7 +750,7 @@ describe('a flush that starts while a refused write is still cleaning up (#5143)
     let reached!: () => void;
     const inFlight = new Promise<void>((resolve) => { reached = resolve; });
     const released = new Promise<void>((resolve) => { release = resolve; });
-    vi.mocked(fsp.unlink).mockImplementationOnce(async () => { reached(); await released; });
+    vi.mocked(fsp.rm).mockImplementationOnce(async (file) => { reached(); await released; files.delete(String(file)); });
     return { inFlight, release };
   }
 
@@ -877,4 +881,44 @@ it('preserves a local edit to an uncommitted revoked creation without silently p
   await renameDurable(PROJECT_PATH, AGENT_A.id, 'local-name');
   await flushAgentConfig(PROJECT_PATH);
   expect(diskIds()).toEqual([AGENT_A.id]);
+});
+
+describe('agent config atomic replacement (#4401)', () => {
+  it('flushes and closes primary and backup handles before either rename', async () => {
+    files.set(CONFIG_PATH, JSON.stringify([AGENT_A]));
+    const rename = vi.mocked(fsp.rename).getMockImplementation()!;
+    vi.mocked(fsp.rename).mockImplementation(async (from, to) => {
+      const index = vi.mocked(fsp.open).mock.calls.findIndex(([file]) => String(file) === String(from));
+      expect(index).toBeGreaterThanOrEqual(0);
+      const handle = await vi.mocked(fsp.open).mock.results[index].value;
+      expect(handle.sync).toHaveBeenCalledTimes(1);
+      expect(handle.close).toHaveBeenCalledTimes(1);
+      await rename(from, to);
+    });
+    await renameDurable(PROJECT_PATH, AGENT_A.id, 'saved');
+    await flushAgentConfig(PROJECT_PATH);
+    expect(vi.mocked(fsp.rename).mock.calls.map(([, to]) => String(to))).toEqual([CONFIG_PATH, BACKUP_PATH]);
+    expect(vi.mocked(fsp.open).mock.calls.every(([, flags]) => flags === 'wx')).toBe(true);
+    expect([...files.keys()].some((file) => file.includes('.tmp-'))).toBe(false);
+  });
+
+  it.each(['primary', 'backup'] as const)('removes the %s staging file after rename failure without a caller precondition', async (which) => {
+    const original = JSON.stringify([AGENT_A]);
+    files.set(CONFIG_PATH, original);
+    files.set(BACKUP_PATH, original);
+    const destination = which === 'primary' ? CONFIG_PATH : BACKUP_PATH;
+    const failure = Object.assign(new Error('rename refused'), { code: 'EIO' });
+    const rename = vi.mocked(fsp.rename).getMockImplementation()!;
+    vi.mocked(fsp.rename).mockImplementation(async (from, to) => {
+      if (String(to) === destination) throw failure;
+      await rename(from, to);
+    });
+    await renameDurable(PROJECT_PATH, AGENT_A.id, 'saved');
+    if (which === 'primary') await expect(flushAgentConfig(PROJECT_PATH)).rejects.toBe(failure);
+    else await flushAgentConfig(PROJECT_PATH); // Backup refresh remains best effort.
+    expect(files.get(destination)).toBe(original);
+    expect([...files.keys()].some((file) => file.includes('.tmp-'))).toBe(false);
+    expect(fsp.rm).toHaveBeenCalledWith(expect.stringContaining(`.${path.basename(destination)}.tmp-`), { force: true });
+    clearAgentConfigCache();
+  });
 });
