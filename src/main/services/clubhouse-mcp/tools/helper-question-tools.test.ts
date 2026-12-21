@@ -104,17 +104,16 @@ vi.mock('../../dispatcher/dispatcher-settings', async (original) => ({
   ...await original<typeof import('../../dispatcher/dispatcher-settings')>(),
   isDispatcherEnabled: () => !!disp.id,
 }));
-vi.mock('../../dispatcher/dispatcher-channel', async (original) => ({
-  ...await original<typeof import('../../dispatcher/dispatcher-channel')>(),
-  deliverToChat: vi.fn(async (_caller: string, report: unknown) => { disp.chat.push(report); return { outcome: 'delivered' }; }),
+vi.mock('../../dispatcher/dispatcher-channel', () => ({
+  deliverToChat: vi.fn(),
 }));
-vi.mock('./dispatcher-delivery', async (original) => ({
-  ...await original<typeof import('./dispatcher-delivery')>(),
-  deliverToDispatcher: vi.fn(async (req: unknown) => { disp.woken.push(req); return { delivered: true, woke: true }; }),
+vi.mock('./dispatcher-delivery', () => ({
+  deliverToDispatcher: vi.fn(),
 }));
 
 import { AgentStoppingError } from '../../agent-runtime/agent-stopping';
 import { appLog } from '../../log-service';
+import { deliverToChat } from '../../dispatcher/dispatcher-channel';
 import { deliverToDispatcher } from './dispatcher-delivery';
 import {
   formatHelperQuestion,
@@ -187,6 +186,14 @@ beforeEach(() => {
   disp.id = null;
   disp.chat = [];
   disp.woken = [];
+  vi.mocked(deliverToDispatcher).mockImplementation(async (req: unknown) => {
+    disp.woken.push(req);
+    return { delivered: true, woke: true };
+  });
+  vi.mocked(deliverToChat).mockImplementation(async (_caller: string, report: unknown) => {
+    disp.chat.push(report);
+    return { outcome: 'delivered' };
+  });
   inboxDir = fs.mkdtempSync(path.join(os.tmpdir(), 'helper-owner-inbox-'));
   _setOwnerInboxDepsForTesting({ file: () => path.join(inboxDir, 'inbox.json'), now: () => Date.now() });
   agents.clear();
@@ -267,6 +274,7 @@ describe('routeHelperQuestion', () => {
     vi.mocked(deliverToDispatcher).mockResolvedValueOnce({ delivered: false, text: 'Dispatcher unavailable' });
     helper.pending.add('q-dispatcher');
     expect(await routeHelperQuestion('helper', question('q-dispatcher', [BRANCH]))).toEqual({ agentId: 'disp', name: 'Dispatcher' });
+    expect(deliverToDispatcher).toHaveBeenCalledTimes(1);
     expect(listPending()).toEqual([expect.objectContaining({ ownerId: 'disp', kind: 'question', helperId: 'helper' })]);
     expect(appLog).toHaveBeenCalledWith('core:mcp', 'info', 'Helper question sent to its owner', {
       meta: { helperId: 'helper', ownerId: 'disp', questionId: listRoutedQuestions()[0].id, questions: 1, outcome: 'queued' },
