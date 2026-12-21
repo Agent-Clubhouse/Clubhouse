@@ -1,3 +1,4 @@
+import { every } from '../../timing';
 import { app } from 'electron';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -109,7 +110,7 @@ export function storeMessageFile(content: string): Promise<string> {
   });
 }
 
-let timer: ReturnType<typeof setInterval> | undefined;
+let timer: ReturnType<typeof every> | undefined;
 export function startMessageFileCleanup(): void {
   if (timer) return;
   const sweep = () => { void serialize(() => cleanupMessageFiles()).catch((error) => {
@@ -117,13 +118,13 @@ export function startMessageFileCleanup(): void {
   }); };
   app.on?.('will-quit', stopMessageFileCleanup);
   sweep();
-  timer = setInterval(sweep, MESSAGE_FILE_SWEEP_MS);
-  timer.unref?.();
+  timer = every(sweep, MESSAGE_FILE_SWEEP_MS);
+  timer.start();
 }
 
 /** Stop new sweeps and wait for any queued storage operation to finish. */
 export async function stopMessageFileCleanup(): Promise<void> {
-  if (timer) clearInterval(timer);
+  if (timer) timer.stop();
   timer = undefined;
   app.removeListener?.('will-quit', stopMessageFileCleanup);
   await pending;

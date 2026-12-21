@@ -1,3 +1,4 @@
+import { every } from './timing';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { app } from 'electron';
@@ -43,7 +44,7 @@ let status: PluginUpdatesStatus = {
   error: null,
 };
 
-let checkTimer: ReturnType<typeof setInterval> | null = null;
+let checkTimer: ReturnType<typeof every> | null = null;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -320,14 +321,15 @@ export function startPeriodicPluginUpdateChecks(): void {
   }, STARTUP_DELAY_MS);
 
   // Periodic checks
-  checkTimer = setInterval(() => {
+  checkTimer = every(() => {
     checkForPluginUpdates('periodic').catch(() => {});
-  }, CHECK_INTERVAL_MS);
+  }, CHECK_INTERVAL_MS, { unref: false });
+  checkTimer.start();
 }
 
 export function stopPeriodicPluginUpdateChecks(): void {
   if (checkTimer) {
-    clearInterval(checkTimer);
+    checkTimer.stop();
     checkTimer = null;
   }
 }
