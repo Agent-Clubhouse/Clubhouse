@@ -28,6 +28,7 @@ vi.mock('../../plugins/builtin/canvas/CanvasWorkspace', () => ({
 }));
 
 const mockSpawnDurableAgent = vi.fn();
+const mockSpawnQuickAgent = vi.fn();
 const mockLoadDurableAgents = vi.fn();
 const mockAgents: Record<string, any> = {};
 
@@ -37,6 +38,7 @@ vi.mock('../../stores/agentStore', () => {
     agentDetailedStatus: {},
     agentIcons: {},
     spawnDurableAgent: mockSpawnDurableAgent,
+    spawnQuickAgent: mockSpawnQuickAgent,
     loadDurableAgents: mockLoadDurableAgents,
   });
   const hook: any = (selector: (s: any) => any) => selector(getState());
@@ -66,14 +68,12 @@ vi.mock('../../stores/mcpBindingStore', () => {
   return { useMcpBindingStore: hook };
 });
 
-vi.mock('../../plugins/plugin-api-ui', () => ({
-  createWidgetsAPI: () => ({}),
-}));
-
 describe('PopoutCanvasView', () => {
   beforeEach(() => {
     capturedProps = null;
+    window.clubhouse.window.isPopout = vi.fn().mockReturnValue(true);
     mockSpawnDurableAgent.mockReset();
+    mockSpawnQuickAgent.mockReset();
     mockLoadDurableAgents.mockReset();
     mockLoadProjects.mockReset();
     mockLoadProjects.mockResolvedValue(undefined);
@@ -99,6 +99,43 @@ describe('PopoutCanvasView', () => {
     window.clubhouse.window.sendCanvasMutation = vi.fn();
     window.clubhouse.window.requestDurableReload = vi.fn();
     window.clubhouse.agent.createDurable = vi.fn();
+  });
+
+  it('uses shared host services for project cards', async () => {
+    const { unmount } = render(<PopoutCanvasView canvasId="canvas-1" projectId="proj-1" />);
+    await waitFor(() => expect(capturedProps).not.toBeNull());
+    expect(capturedProps.api.context).toEqual({ mode: 'project', projectId: 'proj-1', projectPath: '/projects/proj-1' });
+    expect(capturedProps.api.projects.list()).toEqual(mockProjects);
+    expect(typeof capturedProps.api.project.readFile).toBe('function');
+    expect(typeof capturedProps.api.widgets.SleepingAgent).toBe('function');
+    expect(typeof capturedProps.api.annex.fileTree).toBe('function');
+    unmount();
+  });
+
+  it('preserves shared quick-agent launch arguments and result', async () => {
+    mockSpawnQuickAgent.mockResolvedValue('quick-id');
+    render(<PopoutCanvasView canvasId="canvas-1" projectId="proj-1" />);
+    await waitFor(() => expect(capturedProps).not.toBeNull());
+    const result: string = await capturedProps.api.agents.runQuick('mission', {
+      model: 'sonnet', orchestrator: 'claude-code', freeAgentMode: true, metadata: { source: 'canvas' },
+    });
+    expect(result).toBe('quick-id');
+    expect(mockSpawnQuickAgent).toHaveBeenCalledWith('proj-1', '/projects/proj-1', 'mission', 'sonnet', undefined, 'claude-code', true, { source: 'canvas' });
+    expect(window.clubhouse.window.requestDurableReload).not.toHaveBeenCalled();
+  });
+
+  it.each(['agent', 'anchor', 'sticky-note', 'zone', 'terminal', 'browser', 'files', 'git', 'group-project', 'community'])('forwards %s card interactions through the shared workspace', async (kind) => {
+    const base = { id: 'card', position: { x: 0, y: 0 }, size: { width: 400, height: 300 }, title: kind, displayName: kind, zIndex: 1, metadata: {} };
+    const native = ['agent', 'anchor', 'sticky-note', 'zone'].includes(kind);
+    vi.mocked(window.clubhouse.window.getCanvasState).mockResolvedValue({
+      canvasId: 'canvas-1', name: 'main', viewport: { panX: 0, panY: 0, zoom: 1 }, nextZIndex: 2, zoomedViewId: null,
+      views: [{ ...base, type: native ? kind : 'plugin', pluginId: kind, pluginWidgetType: `plugin:${kind}:${kind}` }],
+    });
+    render(<PopoutCanvasView canvasId="canvas-1" projectId="proj-1" />);
+    await waitFor(() => expect(screen.getByTestId('view-card')).toBeInTheDocument());
+    act(() => capturedProps.onMoveView('card', { x: 20, y: 30 }));
+    expect(screen.getByTestId('view-card')).toHaveAttribute('data-position', '20,30');
+    expect(window.clubhouse.window.sendCanvasMutation).toHaveBeenCalledWith('canvas-1', 'project-local', { type: 'moveView', viewId: 'card', position: { x: 20, y: 30 } }, 'proj-1');
   });
 
   it('renders the canvas with views from the leader window snapshot', async () => {

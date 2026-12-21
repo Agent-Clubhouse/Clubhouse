@@ -9,24 +9,22 @@
  *   the main window via IPC — no local state modification.
  * - Periodic reconciliation (every 30 seconds) catches any missed events.
  */
-import type { AccessLevel } from '../../../shared/agent-access';
-import React, { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useState, useCallback, useRef } from 'react';
 import { CanvasWorkspace } from '../../plugins/builtin/canvas/CanvasWorkspace';
 import type { CanvasView, CanvasViewType, Viewport, Position, Size } from '../../plugins/builtin/canvas/canvas-types';
 import { clampViewport } from '../../plugins/builtin/canvas/canvas-operations';
 import type { ZoneWireDefinition } from '../../plugins/builtin/canvas/zone-wire-store';
 import { useAgentStore } from '../../stores/agentStore';
-import { getAgentStatus, onChatStatusChange } from '../agents/agent-status-store';
 import { useProjectStore } from '../../stores/projectStore';
-import { createWidgetsAPI } from '../../plugins/plugin-api-ui';
-import type { PluginAPI, AgentsAPI, ProjectsAPI, Disposable, AgentInfo, PluginAgentDetailedStatus } from '../../../shared/plugin-types';
+import { createPluginAPI } from '../../plugins/plugin-api-factory';
+import { manifest as canvasManifest } from '../../plugins/builtin/canvas/manifest';
+import type { PluginAPI, Disposable } from '../../../shared/plugin-types';
 import type { CanvasMutation } from '../../../shared/types';
 import { useMcpBindingStore } from '../../stores/mcpBindingStore';
 import type { CanvasPopoutReveal } from '../../../shared/canvas-index-types';
 import { isCanvasTargetView } from '../../../shared/canvas-persistence';
 import { useGroupProjectStore } from '../../stores/groupProjectStore';
 import { viewStructure } from '../../plugins/builtin/canvas/canvas-navigation-handoff';
-import { removedPluginFeatureMessage } from '../../../shared/removed-plugin-features';
 
 interface PopoutCanvasViewProps {
   canvasId?: string;
@@ -34,156 +32,6 @@ interface PopoutCanvasViewProps {
 }
 
 const RECONCILE_INTERVAL_MS = 30_000;
-
-/**
- * Create a minimal PluginAPI facade for canvas view components in the pop-out.
- * Only the subset used by canvas views is implemented; other methods throw.
- */
-function createPopoutApi(projectId?: string): PluginAPI {
-  const mode = projectId ? 'project' : 'app';
-
-  const agents: AgentsAPI = {
-    list(): AgentInfo[] {
-      const allAgents = useAgentStore.getState().agents;
-      return Object.values(allAgents)
-        .filter((a) => !projectId || a.projectId === projectId)
-        .map((a) => ({
-          id: a.id,
-          name: a.name,
-          kind: a.kind,
-          status: a.status,
-          color: a.color,
-          icon: a.icon,
-          exitCode: a.exitCode,
-          mission: a.mission,
-          projectId: a.projectId,
-          branch: a.branch,
-          worktreePath: a.worktreePath,
-          model: a.model,
-          parentAgentId: a.parentAgentId,
-          orchestrator: a.orchestrator,
-          freeAgentMode: a.freeAgentMode,
-        }));
-    },
-    getDetailedStatus(agentId: string): PluginAgentDetailedStatus | null {
-      const ds = getAgentStatus(agentId);
-      return ds ?? null;
-    },
-    onAnyChange(callback: () => void): Disposable {
-      const unsub = useAgentStore.subscribe(callback);
-      const unsubChat = onChatStatusChange(callback);
-      return { dispose: () => { unsub(); unsubChat(); } };
-    },
-    onStatusChange(callback: (agentId: string, status: string, prevStatus: string) => void): Disposable {
-      let prev: Record<string, string> = {};
-      const unsub = useAgentStore.subscribe((state) => {
-        for (const [id, agent] of Object.entries(state.agents)) {
-          if (prev[id] && prev[id] !== agent.status) {
-            callback(id, agent.status, prev[id]);
-          }
-        }
-        prev = Object.fromEntries(Object.entries(state.agents).map(([id, a]) => [id, a.status]));
-      });
-      return { dispose: unsub };
-    },
-    // Durable agent creation: write the config via IPC (works from any
-    // renderer), spawn locally so the popout's own store/picker reflects
-    // it immediately, then ask the main window to reload its durables so
-    // its next broadcast doesn't overwrite our locally-added agent.
-    createDurable: async (options: {
-      projectId?: string;
-      name: string;
-      color: string;
-      model?: string;
-      useWorktree?: boolean;
-      orchestrator?: string;
-      freeAgentMode?: boolean;
-      access?: AccessLevel;
-      mcpIds?: string[];
-    }): Promise<string> => {
-      const targetProjectId = options.projectId || projectId;
-      if (!targetProjectId) throw new Error('createDurable requires a project context');
-      const project = useProjectStore.getState().projects.find((p) => p.id === targetProjectId);
-      if (!project) throw new Error(`Project not found: ${targetProjectId}`);
-
-      const model = options.model && options.model !== 'default' ? options.model : undefined;
-      const config = await window.clubhouse.agent.createDurable(
-        project.path,
-        options.name,
-        options.color,
-        model,
-        options.useWorktree ?? false,
-        options.orchestrator,
-        options.access ?? options.freeAgentMode,
-        options.mcpIds,
-      );
-      const agentId = await useAgentStore.getState().spawnDurableAgent(
-        targetProjectId, project.path, config, false,
-      );
-      window.clubhouse.window.requestDurableReload(targetProjectId);
-      return agentId;
-    },
-    runQuick: () => Promise.reject(new Error('Not available in pop-out')),
-    kill: () => Promise.reject(new Error('Not available in pop-out')),
-    resume: () => Promise.reject(new Error('Not available in pop-out')),
-    listCompleted: () => [],
-    dismissCompleted: () => {},
-    getModelOptions: () => Promise.resolve([]),
-    listOrchestrators: () => [],
-    checkOrchestratorAvailability: () => Promise.resolve({ available: false }),
-    listSessions: () => Promise.resolve([]),
-    readSessionTranscript: () => Promise.resolve(null),
-    getSessionSummary: () => Promise.resolve(null),
-    spawnCompanion: () => Promise.reject(new Error(removedPluginFeatureMessage('companion agents'))),
-    getCompanionStatus: () => Promise.reject(new Error(removedPluginFeatureMessage('companion agents'))),
-    getCompanionWorkspace: () => Promise.reject(new Error(removedPluginFeatureMessage('companion agents'))),
-  };
-
-  const projects: ProjectsAPI = {
-    list() {
-      return useProjectStore.getState().projects.map((p) => ({
-        id: p.id,
-        name: p.name,
-        path: p.path,
-      }));
-    },
-    getActive() {
-      const state = useProjectStore.getState();
-      const active = state.projects.find((p) => p.id === state.activeProjectId);
-      return active ? { id: active.id, name: active.name, path: active.path } : null;
-    },
-  };
-
-  const widgets = createWidgetsAPI();
-
-  // Return a minimal API — only the parts used by canvas view components
-  return {
-    context: {
-      pluginId: 'canvas',
-      mode,
-      projectId,
-      projectPath: projectId
-        ? useProjectStore.getState().projects.find((p) => p.id === projectId)?.path
-        : undefined,
-    },
-    agents,
-    projects,
-    widgets,
-    // Minimal stubs for APIs used by some canvas views
-    project: {
-      readFile: (): Promise<string | null> => Promise.resolve(null),
-      listFiles: (): Promise<string[]> => Promise.resolve([]),
-      getProjectPath: (): string | null => null,
-      getProjectName: (): string | null => null,
-    },
-    settings: {
-      get: (_key: string): undefined => undefined,
-      getAll: (): Record<string, unknown> => ({}),
-      set: (_key: string, _value: unknown): void => {},
-      onChange: (_cb: (key: string, value: unknown) => void): Disposable => ({ dispose: () => {} }),
-    },
-  } as unknown as PluginAPI;
-}
 
 export function PopoutCanvasView({ canvasId, projectId }: PopoutCanvasViewProps) {
   const [views, setViews] = useState<CanvasView[]>([]);
@@ -215,7 +63,27 @@ export function PopoutCanvasView({ canvasId, projectId }: PopoutCanvasViewProps)
 
   const scope = projectId ? 'project-local' : 'global';
 
-  const api = useMemo(() => createPopoutApi(projectId), [projectId]);
+  const [api, setApi] = useState<PluginAPI | null>(null);
+  const projectPath = useProjectStore((s) => s.projects.find((p) => p.id === projectId)?.path);
+
+  // Own the same factory resources as a plugin activation, scoped to this window.
+  // Rebuild after project hydration so file services capture the correct path.
+  useEffect(() => {
+    const subscriptions: Disposable[] = [];
+    const nextApi = createPluginAPI({
+      pluginId: canvasManifest.id,
+      pluginPath: '',
+      scope: canvasManifest.scope,
+      projectId,
+      projectPath,
+      subscriptions,
+      settings: {},
+    }, projectId ? 'project' : 'app', canvasManifest);
+    setApi(nextApi);
+    return () => {
+      for (const subscription of subscriptions) subscription.dispose();
+    };
+  }, [projectId, projectPath]);
 
   // ── Initial state load via IPC ────────────────────────────────────
 
@@ -471,7 +339,7 @@ export function PopoutCanvasView({ canvasId, projectId }: PopoutCanvasViewProps)
 
   // ── Render ────────────────────────────────────────────────────────
 
-  if (loading) {
+  if (loading || (!api && !error)) {
     return (
       <div className="flex items-center justify-center h-full text-ctp-subtext0 text-xs">
         Loading canvas...
