@@ -1,0 +1,370 @@
+import * as fs from 'fs';
+import * as path from 'path';
+import { createHash, randomUUID } from 'crypto';
+import { AGENT_ARTIFACT_CAPS as CAPS, type AgentArtifactIdentity, type AgentArtifactManifestEntry, type AgentArtifactVersion } from '../../../shared/agent-artifact-types';
+import { nativeWindowsSyscalls, type NativeWindowsSyscalls } from '../windows-staged-file-io';
+
+const fail = (code: string): never => { throw new Error(`agent-artifact:${code}`); };
+const digest = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex');
+export const artifactIdentityKey = (identity: AgentArtifactIdentity): string => digest(JSON.stringify([identity.hostId, identity.pairingIncarnation, identity.projectId, identity.agentId, identity.artifactId]));
+/** A conservative portable subset deliberately rejects Unicode, encoded names and device aliases. */
+export function artifactRelativeName(input: string): string[] {
+  if (typeof input !== 'string' || Buffer.byteLength(input) > CAPS.pathBytes || !input || input.startsWith('/') || input.includes('\\') || input.includes('%') || input.includes(':') || input.includes('\0')) return fail('path');
+  const parts = input.split('/');
+  if (parts.length > CAPS.depth || parts.some(part => !/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(part) || /[. ]$/.test(part) || /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(part))) return fail('path');
+  return parts;
+}
+export function artifactResourceName(input: string): void {
+  artifactRelativeName(input);
+  const extension = input.split('.').pop() ?? '';
+  if (!['html', 'js', 'mjs', 'css', 'json', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'woff', 'woff2', 'ttf', 'otf'].includes(extension) || extension === 'html' && input !== 'index.html') fail('mime');
+}
+interface Observation { identity: string; witness: string; kind: 'file' | 'directory' | 'other'; links: number; size: number }
+interface SourceIO {
+  root(name: string): number; child(parent: number, name: string, directory: boolean): number;
+  stat(fd: number): Observation; named(parent: number, name: string): Observation;
+  names(fd: number): string[]; read(fd: number, offset: number, maximum: number): Buffer; close(fd: number): void;
+}
+const observePosix = (s: fs.BigIntStats): Observation => ({ identity: `${s.dev}:${s.ino}`, witness: `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}:${s.nlink}`, kind: s.isDirectory() ? 'directory' : s.isFile() ? 'file' : 'other', links: Number(s.nlink), size: Number(s.size) });
+function posixSource(): SourceIO {
+  // The only followed link is the kernel's descriptor namespace, never an artifact name.
+  // Unsupported descriptor-relative lookup fails at open; there is no pathname fallback.
+  const relative = (fd: number, name = '') => `/proc/self/fd/${fd}${name ? '/' + name : ''}`;
+  const open = (name: string, directory: boolean) => fs.openSync(name, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK | (directory ? fs.constants.O_DIRECTORY : 0));
+  return {
+    root: () => open('/', true), child: (fd, name, directory) => open(relative(fd, name), directory),
+    stat: fd => observePosix(fs.fstatSync(fd, { bigint: true })), named: (fd, name) => observePosix(fs.lstatSync(relative(fd, name), { bigint: true })),
+    names: fd => {
+      const directory = fs.opendirSync(relative(fd)), names: string[] = [];
+      try {
+        for (;;) { const entry = directory.readSync(); if (!entry) return names; if (names.length >= 1024) return fail('files'); names.push(entry.name); }
+      } finally { directory.closeSync(); }
+    },
+    read: (fd, offset, maximum) => { const bytes = Buffer.alloc(maximum); return bytes.subarray(0, fs.readSync(fd, bytes, 0, maximum, offset)); },
+    close: fd => fs.closeSync(fd),
+  };
+}
+/** Darwin fdescfs cannot traverse directory descriptors. Pin all ancestor descriptors and paths,
+ * reject every symlink hop, and check both pathname membership and nanosecond fd witnesses before
+ * and after every bounded read/await. No /dev/fd descendant lookup or followed source link. */
+function darwinSource(worktree: string): SourceIO {
+  if (fs.realpathSync(worktree) !== worktree) return fail('root-alias');
+  const held = new Map<number, { name: string; identity: string }>();
+  const checked = (fd: number): string => {
+    const entry = held.get(fd);
+    if (!entry) return fail('mutation');
+    const stat = fs.lstatSync(entry.name, { bigint: true });
+    const relative = path.relative(worktree, entry.name);
+    const ancestor = worktree === entry.name || worktree.startsWith(entry.name === '/' ? '/' : entry.name + '/');
+    if (stat.isSymbolicLink() || observePosix(stat).identity !== entry.identity || fs.realpathSync(entry.name) !== entry.name || !ancestor && (relative.startsWith('../') || path.isAbsolute(relative))) return fail('mutation');
+    if (observePosix(fs.fstatSync(fd, { bigint: true })).identity !== entry.identity) return fail('mutation');
+    return entry.name;
+  };
+  const open = (name: string, directory: boolean): number => {
+    const before = fs.lstatSync(name, { bigint: true });
+    if (before.isSymbolicLink()) return fail('not-regular');
+    const fd = fs.openSync(name, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK | (directory ? fs.constants.O_DIRECTORY : 0));
+    try {
+      const opened = observePosix(fs.fstatSync(fd, { bigint: true }));
+      held.set(fd, { name, identity: opened.identity });
+      if (opened.witness !== observePosix(before).witness) fail('mutation');
+      for (const parent of held.keys()) checked(parent);
+      return fd;
+    } catch (error) { held.delete(fd); fs.closeSync(fd); throw error; }
+  };
+  return {
+    root: () => open('/', true), child: (fd, name, directory) => open(path.join(checked(fd), name), directory),
+    stat: fd => { checked(fd); return observePosix(fs.fstatSync(fd, { bigint: true })); },
+    named: (fd, name) => { const parent = checked(fd), result = observePosix(fs.lstatSync(path.join(parent, name), { bigint: true })); checked(fd); return result; },
+    names: fd => {
+      const directory = fs.opendirSync(checked(fd)), names: string[] = [];
+      try { for (;;) { const entry = directory.readSync(); if (!entry) { checked(fd); return names; } if (names.length >= 1024) return fail('files'); names.push(entry.name); } }
+      finally { directory.closeSync(); }
+    },
+    read: (fd, offset, maximum) => {
+      for (const parent of held.keys()) checked(parent);
+      const before = observePosix(fs.fstatSync(fd, { bigint: true })), bytes = Buffer.alloc(maximum);
+      if (before.kind !== 'file' || before.links !== 1 || before.size > CAPS.snapshotBytes) return fail('not-regular');
+      const count = fs.readSync(fd, bytes, 0, maximum, offset);
+      for (const parent of held.keys()) checked(parent);
+      if (observePosix(fs.fstatSync(fd, { bigint: true })).witness !== before.witness) return fail('mutation');
+      return bytes.subarray(0, count);
+    },
+    close: fd => { held.delete(fd); fs.closeSync(fd); },
+  };
+}
+export function artifactWindowsSource(sys: NativeWindowsSyscalls | undefined = nativeWindowsSyscalls()): SourceIO {
+  if (!sys) return fail('native-no-follow-unavailable');
+  const observe = (s: ReturnType<NativeWindowsSyscalls['stat']>): Observation => ({ identity: s.identity, witness: s.witness, kind: s.reparseTag || s.attributes & 0x400 ? 'other' : s.kind, links: s.links, size: s.size });
+  return {
+    root: name => sys.openRoot(name, { openReparsePoint: true, backupSemantics: true, access: 'inspect' }),
+    child: (fd, name, directory) => {
+      const handle = sys.openRelative(fd, name, { openReparsePoint: true, backupSemantics: true, access: directory ? 'inspect' : 'read', directory });
+      try {
+        const extras = sys.extras(handle);
+        if (!extras.requestedPrimary || extras.shortName || extras.objectId || extras.eaBytes) return fail('alias');
+        if (!directory) { const streams = sys.streams(handle, 2); if (!streams.complete || streams.names.some(stream => stream !== '::$DATA')) return fail('alias'); }
+        return handle;
+      } catch (error) { sys.close(handle); throw error; }
+    },
+    stat: fd => observe(sys.stat(fd)), named: (fd, name) => observe(sys.statRelative(fd, name)),
+    names: fd => sys.readDirectory(fd, CAPS.files + 1), read: (fd, offset, maximum) => sys.read(fd, offset, maximum), close: fd => sys.close(fd),
+  };
+}
+interface Held { fd: number; parent?: number; name: string; observation: Observation }
+/** Native identity lease across every await, held from filesystem root through every ancestor. */
+class SourceLease {
+  readonly held: Held[] = [];
+  private readonly directoryNames = new Map<number, { witness: string; names: string[] }>();
+  constructor(readonly io: SourceIO, root: string) {
+    try {
+      const parsed = path.parse(root);
+      if (!path.isAbsolute(root) || root !== path.normalize(root) || root.includes('\0') || process.platform === 'win32' && !/^[a-z]:\\$/i.test(parsed.root)) fail('root');
+      this.remember(io.root(parsed.root), parsed.root, undefined, true);
+      for (const name of root.slice(parsed.root.length).split(path.sep).filter(Boolean)) this.open(name, true);
+    } catch (error) { this.close(); throw error; }
+  }
+  private remember(fd: number, name: string, parent: number | undefined, directory: boolean): Held {
+    const held: Held = { fd, name, parent, observation: { identity: '', witness: '', kind: 'other', links: 0, size: 0 } };
+    this.held.push(held); held.observation = this.io.stat(fd);
+    if (held.observation.kind !== (directory ? 'directory' : 'file') || !directory && held.observation.links !== 1) fail('not-regular');
+    return held;
+  }
+  open(name: string, directory: boolean): Held {
+    const parent = this.held[this.held.length - 1].fd;
+    const witness = this.io.stat(parent).witness;
+    let cached = this.directoryNames.get(parent);
+    if (!cached || cached.witness !== witness) { cached = { witness, names: this.io.names(parent) }; this.directoryNames.set(parent, cached); }
+    const aliases = cached.names.filter(candidate => candidate.normalize('NFC').toLowerCase() === name.normalize('NFC').toLowerCase());
+    if (aliases.length !== 1 || aliases[0] !== name) fail('alias');
+    const before = this.io.named(parent, name);
+    if (before.kind !== (directory ? 'directory' : 'file') || !directory && before.links !== 1) fail('not-regular');
+    const held = this.remember(this.io.child(parent, name, directory), name, parent, directory);
+    if (before.identity !== held.observation.identity || before.witness !== held.observation.witness) fail('mutation');
+    this.current(); return held;
+  }
+  current(): void {
+    for (const held of this.held) {
+      const now = this.io.stat(held.fd);
+      if (now.identity !== held.observation.identity || now.witness !== held.observation.witness || held.parent !== undefined && this.io.named(held.parent, held.name).identity !== held.observation.identity) fail('mutation');
+    }
+  }
+  pop(): void { const held = this.held.pop(); if (held) { this.directoryNames.delete(held.fd); this.io.close(held.fd); } }
+  close(): void { while (this.held.length) this.pop(); }
+}
+export interface AgentArtifactSourceAdmission { identity: AgentArtifactIdentity; worktree: string; current(): void }
+interface Sealed { directory: string; version: AgentArtifactVersion }
+/** New private byte copies only. Publication is a single sealed-manifest rename. Only unpublished
+ * temporary bytes may be discarded automatically; sealed user data requires human deletion. */
+export class AgentArtifactSnapshotStore {
+  private readonly sealed = new Map<string, Sealed[]>();
+  private busy = false;
+  private retained = 0;
+  readonly root: string;
+  private readonly identityByDirectory = new Map<string, string>();
+  private readonly unpublished = new Map<string, AgentArtifactIdentity>();
+  constructor(baseDir: string, private readonly budget = CAPS.retainedBytes) {
+    this.root = path.join(baseDir, 'agent-artifacts');
+    fs.mkdirSync(this.root, { recursive: true, mode: 0o700 });
+    const info = fs.lstatSync(this.root);
+    if (!info.isDirectory() || info.isSymbolicLink() || process.platform !== 'win32' && (info.uid !== process.getuid!() || (info.mode & 0o077) !== 0)) fail('private-storage');
+    for (const name of fs.readdirSync(this.root)) {
+      if (!/^snapshot-[a-f0-9-]+$/.test(name)) continue;
+      const directory = path.join(this.root, name), stat = fs.lstatSync(directory);
+      if (!stat.isDirectory() || stat.isSymbolicLink()) fail('private-storage');
+      for (const blob of fs.readdirSync(directory)) {
+        const entry = fs.lstatSync(path.join(directory, blob));
+        if (!entry.isFile() || entry.nlink !== 1 || entry.isSymbolicLink()) fail('private-storage');
+        this.retained += entry.size;
+      }
+      const seal = path.join(directory, 'sealed.json');
+      if (!fs.existsSync(seal)) {
+        const owner = path.join(directory, 'owner.json');
+        if (!fs.existsSync(owner) || fs.lstatSync(owner).size > 4096) fail('private-storage');
+        const identity = JSON.parse(fs.readFileSync(owner, 'utf8')) as AgentArtifactIdentity;
+        for (const key of ['hostId', 'pairingIncarnation', 'projectId', 'agentId', 'artifactId'] as const) if (typeof identity[key] !== 'string' || !identity[key] || identity[key].length > 256) fail('manifest');
+        this.unpublished.set(directory, identity); continue;
+      }
+      const file = fs.openSync(seal, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+      let version: AgentArtifactVersion;
+      try {
+        if (fs.fstatSync(file).size > CAPS.envelopeBytes) fail('manifest');
+        version = JSON.parse(fs.readFileSync(file, 'utf8')) as AgentArtifactVersion;
+      } finally { fs.closeSync(file); }
+      this.validate(version);
+      const key = artifactIdentityKey(version), rows = this.sealed.get(key) ?? [];
+      if (rows.some(row => row.version.version === version.version)) fail('manifest');
+      rows.push({ directory, version }); rows.sort((a, b) => a.version.version - b.version.version); this.sealed.set(key, rows);
+      this.identityByDirectory.set(directory, key);
+    }
+  }
+  private validate(version: AgentArtifactVersion): void {
+    if (!version || !Number.isSafeInteger(version.version) || version.version < 1 || !Array.isArray(version.entries) || !version.entries.length || version.entries.length > CAPS.files || !Number.isSafeInteger(version.bytes) || version.bytes < 0 || version.bytes > CAPS.snapshotBytes || typeof version.title !== 'string' || Buffer.byteLength(version.title) > 256 || !/^[a-f0-9]{64}$/.test(version.digest)) fail('manifest');
+    for (const key of ['hostId', 'pairingIncarnation', 'projectId', 'agentId', 'artifactId'] as const) if (typeof version[key] !== 'string' || !version[key] || version[key].length > 256) fail('manifest');
+    const names = new Set<string>(); let bytes = 0;
+    for (const entry of version.entries) {
+      artifactResourceName(entry.name);
+      const key = entry.name.normalize('NFC').toLowerCase();
+      if (names.has(key) || !Number.isSafeInteger(entry.bytes) || entry.bytes < 0 || !/^[a-f0-9]{64}$/.test(entry.digest) || !/^[a-f0-9-]+\.blob$/.test(entry.blob)) fail('manifest');
+      names.add(key); bytes += entry.bytes;
+    }
+    if (bytes !== version.bytes || !names.has('index.html') || version.digest !== digest(JSON.stringify(version.entries.map(({ name, bytes: count, digest: hash }) => [name, count, hash])))) fail('manifest');
+  }
+  versions(identity: AgentArtifactIdentity): AgentArtifactVersion[] { return (this.sealed.get(artifactIdentityKey(identity)) ?? []).map(row => JSON.parse(JSON.stringify(row.version)) as AgentArtifactVersion); }
+  all(): AgentArtifactVersion[] { return [...this.sealed.values()].flatMap(rows => rows.map(row => JSON.parse(JSON.stringify(row.version)) as AgentArtifactVersion)); }
+  identities(): AgentArtifactIdentity[] {
+    const identities = new Map<string, AgentArtifactIdentity>();
+    for (const version of this.all()) { const { hostId, pairingIncarnation, projectId, agentId, artifactId } = version; identities.set(artifactIdentityKey(version), { hostId, pairingIncarnation, projectId, agentId, artifactId }); }
+    for (const identity of this.unpublished.values()) identities.set(artifactIdentityKey(identity), { ...identity });
+    return [...identities.values()];
+  }
+  async snapshot(admission: AgentArtifactSourceAdmission, relative: string, title: string, afterChunk: () => Promise<void> = () => Promise.resolve()): Promise<AgentArtifactVersion> {
+    admission.current(); artifactRelativeName(relative);
+    if (this.busy) fail('busy');
+    if (this.all().length >= 1024 || this.versions(admission.identity).length >= 128) fail('retention-budget');
+    if (typeof title !== 'string' || Buffer.byteLength(title) > 256) fail('title');
+    this.busy = true;
+    let lease: SourceLease | undefined, published = false;
+    const directory = path.join(this.root, 'snapshot-' + randomUUID());
+    try {
+      const io = process.platform === 'win32' ? artifactWindowsSource() : process.platform === 'darwin' ? darwinSource(admission.worktree) : process.platform === 'linux' ? posixSource() : fail('platform');
+      lease = new SourceLease(io, admission.worktree);
+      const parts = artifactRelativeName(relative);
+      if (parts[parts.length - 1] === 'index.html') parts.pop();
+      for (const part of parts) lease.open(part, true);
+      fs.mkdirSync(directory, { mode: 0o700 });
+      const owner = Buffer.from(JSON.stringify(admission.identity));
+      if (this.diskBytes() + owner.length > this.budget) fail('disk-budget');
+      fs.writeFileSync(path.join(directory, 'owner.json'), owner, { flag: 'wx', mode: 0o600 }); this.retained += owner.length;
+      let total = 0, scanned = 0;
+      const entries: AgentArtifactManifestEntry[] = [];
+      const deadline = Date.now() + 30000;
+      const current = () => { admission.current(); lease!.current(); if (Date.now() > deadline) fail('deadline'); };
+      const walk = async (prefix: string): Promise<void> => {
+        current();
+        const fd = lease!.held[lease!.held.length - 1].fd, names = io.names(fd), aliases = new Set<string>();
+        if (names.length > CAPS.files) fail('files');
+        for (const name of names.sort()) {
+          if (++scanned > 1024) fail('files');
+          const relativeName = prefix + name; artifactRelativeName(relativeName);
+          const alias = name.normalize('NFC').toLowerCase();
+          if (aliases.has(alias)) fail('alias'); aliases.add(alias);
+          const stat = io.named(fd, name);
+          if (stat.kind === 'directory') {
+            lease!.open(name, true); await walk(relativeName + '/'); current(); lease!.pop(); continue;
+          }
+          if (stat.kind !== 'file' || stat.links !== 1) fail('not-regular');
+          artifactResourceName(relativeName);
+          if (entries.length >= CAPS.files) fail('files');
+          const held = lease!.open(name, false), blob = randomUUID() + '.blob';
+          const out = fs.openSync(path.join(directory, blob), fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0), 0o600);
+          let offset = 0; const hash = createHash('sha256');
+          try {
+            for (;;) {
+              current();
+              const bytes = io.read(held.fd, offset, Math.min(65536, CAPS.snapshotBytes - total + 1));
+              current();
+              if (!bytes.length) break;
+              total += bytes.length;
+              if (total > CAPS.snapshotBytes) fail('snapshot-bytes');
+              if (this.diskBytes() + bytes.length > this.budget) fail('disk-budget');
+              let written = 0;
+              while (written < bytes.length) { const count = fs.writeSync(out, bytes, written, bytes.length - written); if (count <= 0) fail('copy'); written += count; this.retained += count; }
+              hash.update(bytes); offset += bytes.length;
+              await afterChunk(); current();
+            }
+            if (offset !== held.observation.size || !fs.fstatSync(out).isFile() || fs.fstatSync(out).nlink !== 1) fail('mutation');
+            fs.fsyncSync(out);
+          } finally { fs.closeSync(out); }
+          entries.push({ name: relativeName, blob, bytes: offset, digest: hash.digest('hex') });
+          current(); lease!.pop();
+        }
+      };
+      await walk(''); current();
+      const previous = this.versions(admission.identity), last = previous[previous.length - 1];
+      const contentDigest = digest(JSON.stringify(entries.map(({ name, bytes, digest: hash }) => [name, bytes, hash])));
+      // Identical content does not publish another version.
+      if (last?.digest === contentDigest) return last;
+      const version: AgentArtifactVersion = { ...admission.identity, version: last ? last.version + 1 : 1, title, createdAt: Date.now(), digest: contentDigest, bytes: total, entries };
+      this.validate(version);
+      const body = Buffer.from(JSON.stringify(version));
+      if (this.diskBytes() + body.length > this.budget) fail('disk-budget');
+      const seal = path.join(directory, 'pending.json'), out = fs.openSync(seal, 'wx', 0o600);
+      try { fs.writeFileSync(out, body); fs.fsyncSync(out); this.retained += body.length; } finally { fs.closeSync(out); }
+      current(); fs.renameSync(seal, path.join(directory, 'sealed.json'));
+      const rows = this.sealed.get(artifactIdentityKey(admission.identity)) ?? [];
+      rows.push({ directory, version }); this.sealed.set(artifactIdentityKey(admission.identity), rows);
+      this.identityByDirectory.set(directory, artifactIdentityKey(admission.identity)); published = true;
+      return JSON.parse(JSON.stringify(version)) as AgentArtifactVersion;
+    } finally {
+      try { lease?.close(); }
+      finally {
+        this.busy = false;
+        if (!published && fs.existsSync(directory)) {
+          for (const name of fs.readdirSync(directory)) {
+            const file = path.join(directory, name), stat = fs.lstatSync(file);
+            if (!stat.isFile() || stat.nlink !== 1 || stat.isSymbolicLink()) fail('private-storage');
+            fs.unlinkSync(file); this.retained -= stat.size;
+          }
+          fs.rmdirSync(directory);
+        }
+      }
+    }
+  }
+  read(identity: AgentArtifactIdentity, version: number, name: string, offset = 0, maximum = CAPS.chunkBytes): Buffer {
+    artifactRelativeName(name);
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(maximum) || maximum < 1 || maximum > CAPS.chunkBytes) fail('chunk');
+    const row = this.sealed.get(artifactIdentityKey(identity))?.find(item => item.version.version === version);
+    const entry = row?.version.entries.find(item => item.name === name);
+    if (!row || !entry || offset > entry.bytes) return fail('unavailable');
+    const file = fs.openSync(path.join(row.directory, entry.blob), fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
+    try {
+      const before = fs.fstatSync(file);
+      if (!before.isFile() || before.nlink !== 1 || before.size !== entry.bytes) fail('sealed-mutation');
+      // Independently verify the whole admitted resource before returning any chunk.
+      const body = Buffer.alloc(entry.bytes); let count = 0;
+      while (count < body.length) { const read = fs.readSync(file, body, count, body.length - count, count); if (!read) break; count += read; }
+      const extra = Buffer.alloc(1);
+      if (count !== entry.bytes || fs.readSync(file, extra, 0, 1, entry.bytes)) fail('sealed-mutation');
+      const after = fs.fstatSync(file);
+      if (body.length !== entry.bytes || body.length > CAPS.snapshotBytes || digest(body) !== entry.digest || before.ino !== after.ino || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs) fail('sealed-mutation');
+      return Buffer.from(body.subarray(offset, Math.min(offset + maximum, entry.bytes)));
+    } finally { fs.closeSync(file); }
+  }
+  get retainedBytes(): number { return this.diskBytes(); }
+  /** Includes data checkpoints and abandoned crash staging; never assumes successful cleanup. */
+  diskBytes(): number {
+    let total = 0;
+    for (const name of fs.readdirSync(this.root)) {
+      const file = path.join(this.root, name), stat = fs.lstatSync(file);
+      if (stat.isSymbolicLink()) fail('private-storage');
+      if (stat.isFile()) { if (stat.nlink !== 1) fail('private-storage'); total += stat.size; }
+      else if (stat.isDirectory()) {
+        for (const leaf of fs.readdirSync(file)) { const entry = fs.lstatSync(path.join(file, leaf)); if (!entry.isFile() || entry.nlink !== 1 || entry.isSymbolicLink()) fail('private-storage'); total += entry.size; }
+      } else fail('private-storage');
+    }
+    return total;
+  }
+  /** Human-only retention control. The manager first closes every affected view. */
+  delete(identity: AgentArtifactIdentity): void {
+    if (this.busy) fail('busy');
+    for (const row of this.sealed.get(artifactIdentityKey(identity)) ?? []) {
+      for (const name of fs.readdirSync(row.directory)) {
+        const file = path.join(row.directory, name), stat = fs.lstatSync(file);
+        if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) fail('private-storage');
+        fs.unlinkSync(file); this.retained -= stat.size;
+      }
+      fs.rmdirSync(row.directory);
+    }
+    for (const [directory, owner] of this.unpublished) if (artifactIdentityKey(owner) === artifactIdentityKey(identity)) {
+      for (const name of fs.readdirSync(directory)) {
+        const file = path.join(directory, name), stat = fs.lstatSync(file);
+        if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) fail('private-storage');
+        fs.unlinkSync(file); this.retained -= stat.size;
+      }
+      fs.rmdirSync(directory); this.unpublished.delete(directory);
+    }
+    this.sealed.delete(artifactIdentityKey(identity));
+    for (const [directory, key] of this.identityByDirectory) if (key === artifactIdentityKey(identity)) this.identityByDirectory.delete(directory);
+  }
+}

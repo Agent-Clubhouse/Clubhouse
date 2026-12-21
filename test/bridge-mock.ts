@@ -1391,6 +1391,16 @@ export function createBridgeMock() {
       cancelCanvasPopoutReveal: noop,
       onCanvasPopoutRevealCanceled: () => noop,
     },
+    agentArtifact: {
+      list: async () => [], open: async () => ({ view: 'artifact-test', documentGeneration: 'test' }),
+      close: async () => undefined,
+      consent: async (_view: string, enabled: boolean) => ({ enabled, version: 1, disclosure: 'External scripts can access saved artifact data.' }),
+      observe: async () => null,
+      previewComment: async () => ({ token: 'test', kind: 'comment' as const, payload: '', expiresAt: 0 }),
+      previewChanges: async () => ({ token: 'test', kind: 'send-changes' as const, payload: '', expiresAt: 0 }),
+      pins: async () => [],
+      confirm: async () => undefined, storage: async () => [], clear: async () => undefined, deleteSnapshots: async () => undefined,
+    },
     htmlPreview: {
       open: async () => ({ id: 'preview-test', partition: '', url: '', remote: false, state: 'unavailable' as const, reason: 'test bridge', canRememberFile: false, canRememberProject: false }),
       status: async () => ({ id: 'preview-test', partition: '', url: '', remote: false, state: 'unavailable' as const, reason: 'test bridge', canRememberFile: false, canRememberProject: false }),

@@ -8,11 +8,11 @@ if (process.isMainFrame) {
   const key = (value: unknown, empty = false) => {
     if (typeof value !== 'string' || (!empty && !value) || bytes(value) > 256 || forbidden.has(value)) throw new Error('agent-artifact:key');
   };
-  const json = (value: unknown, cap = 262144) => {
+  const json = (value: unknown, cap = 262144, maximumDepth = 32) => {
     let nodes = 0, size = 0;
     const seen = new Set<object>();
     const visit = (item: unknown, depth: number): void => {
-      if (++nodes > 16384 || depth > 32) throw new Error('agent-artifact:bounds');
+      if (++nodes > 16384 || depth > maximumDepth) throw new Error('agent-artifact:bounds');
       if (item === null || typeof item === 'boolean') size += 5;
       else if (typeof item === 'string') { if (item.length > cap) throw new Error('agent-artifact:bounds'); size += bytes(JSON.stringify(item)); }
       else if (typeof item === 'number' && Number.isFinite(item)) size += 32;
@@ -46,13 +46,13 @@ if (process.isMainFrame) {
     let count = 0, began = Date.now(), pending = 0, alive = true;
     const subscribers = new Set<(delta: { revision: number; reset: true }) => void>();
     const invoke = async (operation: Record<string, unknown>) => {
-      json(operation, 524288);
+      json(operation, 524288, 34);
       if (Date.now() - began >= 1000) { began = Date.now(); count = 0; }
       if (!alive || ++count > 64 || pending >= 8) throw new Error('agent-artifact:rate');
       pending++;
       try {
         const result: unknown = await ipcRenderer.invoke(AGENT_ARTIFACT.DATA, { generation, operation });
-        json(result, 524288);
+        json(result, 524288, 34);
         return result;
       } finally { pending--; }
     };
@@ -70,7 +70,11 @@ if (process.isMainFrame) {
       get: (name: unknown) => { key(name); return invoke({ op: 'get', key: name }); },
       set: (name: unknown, value: unknown) => { key(name); json(value); return invoke({ op: 'set', key: name, value }); },
       delete: (name: unknown) => { key(name); return invoke({ op: 'delete', key: name }); },
-      list: (prefix: unknown = '') => { key(prefix, true); return invoke({ op: 'list', prefix }); },
+      list: (prefix: unknown = '', cursor: unknown = '', limit: unknown = 128) => {
+        key(prefix, true); key(cursor, true);
+        if (!Number.isSafeInteger(limit) || Number(limit) < 1 || Number(limit) > 128) throw new Error('agent-artifact:bounds');
+        return invoke({ op: 'list', prefix, cursor, limit });
+      },
       subscribe: (callback: unknown) => {
         if (typeof callback !== 'function' || subscribers.size >= 16) throw new Error('agent-artifact:subscriber');
         const wrapped = callback as (delta: { revision: number; reset: true }) => void;

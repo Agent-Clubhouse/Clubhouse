@@ -3743,6 +3743,20 @@ export function postToMachine(machine: string, urlPath: string, body: Record<str
   return satelliteJson(machine, 'POST', urlPath, body, options);
 }
 
+/** Fixed artifact routes only; requestSatelliteRaw owns direct/reverse connection cancellation.
+ * The caller also supplies the viewing document/link generation fence. Writes are never retried. */
+export async function agentArtifactsProxy(machine: string, agentId: string, artifactId: string, current: () => void) {
+  const { AgentArtifactAnnexProxy } = await import('./agent-artifact/annex');
+  current();
+  const prefix = `/api/v1/agents/${encodeURIComponent(agentId)}/agent-artifacts/${encodeURIComponent(artifactId)}/`;
+  const proxy = new AgentArtifactAnnexProxy(agentId, artifactId, (route, body) => {
+    current();
+    if (!route.startsWith(prefix) || !['capabilities', 'manifest', 'chunk', 'data', 'subscribe'].includes(route.slice(prefix.length))) throw new Error('agent-artifact:route');
+    return postToMachine(machine, route, body, { maxResponseBytes: 512 * 1024 });
+  }, current);
+  await proxy.negotiate(); return proxy;
+}
+
 /** A person's terminal approval, over the host's existing pinned permission endpoint. */
 export async function respondPermission(satelliteId: string, agentId: string, requestId: string, decision: 'allow' | 'deny', reviewedDigest?: string): Promise<PermissionResolveOutcome> {
   const res = await postToMachine(satelliteId, `/api/v1/agents/${encodeURIComponent(agentId)}/permission-response`, { requestId, decision, ...(reviewedDigest && { reviewedDigest }) });

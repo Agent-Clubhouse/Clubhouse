@@ -11,7 +11,11 @@ import { createBundleFactsPlugins } from './scripts/main-bundle-facts';
 
 export const mainConfig: Configuration = {
   optimization: createAsciiOptimization(),
-  entry: './src/main/index.ts',
+  entry: {
+    index: './src/main/index.ts',
+    // A separate minimal sandbox preload, without the app renderer/HMR bootstrap.
+    'agent-artifact-data': './src/preload/agent-artifact-data.ts',
+  },
   module: {
     rules,
   },

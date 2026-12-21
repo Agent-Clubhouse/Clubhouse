@@ -4,6 +4,7 @@ import { enableSettingsAudit } from '../services/settings-audit';
 import { registerPtyHandlers } from './pty-handlers';
 import { registerProjectHandlers } from './project-handlers';
 import { registerHtmlPreviewHandlers } from './html-preview-handlers';
+import { registerAgentArtifactHandlers } from './agent-artifact-handlers';
 import { registerFileHandlers } from './file-handlers';
 import { registerGitHandlers } from './git-handlers';
 import { registerAgentHandlers } from './agent-handlers';
@@ -89,6 +90,7 @@ export function registerAllHandlers(): void {
   registerProjectHandlers();
   registerFileHandlers();
   registerHtmlPreviewHandlers();
+  registerAgentArtifactHandlers();
   registerGitHandlers();
   registerAgentHandlers();
   registerDeletePatchHandlers();

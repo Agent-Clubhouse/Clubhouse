@@ -1,4 +1,4 @@
-/** #5998 §1.3 proof foundation. Deliberately not registered with product UI/MCP/Annex. */
+/** #5998 §1.3 Electron 45.6.1 proof profile, shared by the product host manager. */
 import { AGENT_ARTIFACT_IPC } from '../../shared/ipc-channels';
 import { app, BrowserWindow, ipcMain, session, webContents, type IpcMainInvokeEvent, type WebContents, type WebFrameMain } from 'electron';
 import { createHash, randomUUID } from 'crypto';
@@ -258,7 +258,7 @@ function installBridge(): void {
         throw new Error('agent-artifact:unavailable');
       }
       if (!authorizeAgentArtifact(guest.authorization, event, generation)) throw new Error('agent-artifact:denied');
-      artifactJson(result, 524288);
+      artifactJson(result, 524288, 34);
       return result;
     } finally { guest.pending--; }
   });
@@ -287,7 +287,7 @@ export interface AgentArtifactSandbox {
 }
 let opening = 0;
 const slots: Array<{ session: Electron.Session; state: 'leased' | 'available' | 'retired' }> = [];
-/** Proof-only admission. Product rendering must remain unavailable until independent P1-A acceptance. */
+/** Admitted immutable bytes only. Preserve the independently proven engine/profile exactly. */
 export async function openAgentArtifactSandbox(options: {
   owner: WebContents; binding: ArtifactBinding; entries: readonly ArtifactEntry[];
   preload: string; operate(operation: ArtifactOperation): Promise<unknown>;
