@@ -9,6 +9,7 @@ import {
   type BenchmarkCatalog, type BenchmarkDataset, type BenchmarkMatchResult,
   type ParetoCellInput, type ParetoPoint, type ParetoProviderInput, type ParetoView,
 } from '../../../shared/helper-benchmarks';
+import { BUILTIN_PROVIDER_IDS } from '../../../shared/providers/descriptors';
 import { Button } from '../../components/Button';
 import { providerName, type Eligible } from './helper-auto-pick';
 import { settingsHelp, settingsInput } from './SettingsLayout';
@@ -30,18 +31,18 @@ type PointReference = Pick<ParetoPoint, 'provider' | 'tier'>;
 const TIERS: Record<AutoLevel, string> = {
   minimum: 'Minimum', easy: 'Easy', medium: 'Medium', hard: 'Hard', maximum: 'Maximum',
 };
-const PROVIDER_STYLES = {
-  'claude-code': { shape: 'circle', color: 'text-ctp-peach' },
-  'codex-cli': { shape: 'square', color: 'text-ctp-green' },
-  'copilot-cli': { shape: 'triangle', color: 'text-ctp-mauve' },
-  'antigravity-cli': { shape: 'diamond', color: 'text-ctp-blue' },
-} as const;
-type MarkerShape = (typeof PROVIDER_STYLES)[keyof typeof PROVIDER_STYLES]['shape'];
+const PROVIDER_STYLES = [
+  { shape: 'circle', color: 'text-ctp-peach' },
+  { shape: 'square', color: 'text-ctp-green' },
+  { shape: 'triangle', color: 'text-ctp-mauve' },
+  { shape: 'diamond', color: 'text-ctp-blue' },
+] as const;
+const FALLBACK_PROVIDER_STYLE = { shape: 'circle', color: 'text-ctp-overlay1' } as const;
+type MarkerShape = (typeof PROVIDER_STYLES)[number]['shape'];
 
 function providerStyle(provider: string) {
-  return Object.prototype.hasOwnProperty.call(PROVIDER_STYLES, provider)
-    ? PROVIDER_STYLES[provider as keyof typeof PROVIDER_STYLES]
-    : { shape: 'circle' as const, color: 'text-ctp-overlay1' };
+  const index = BUILTIN_PROVIDER_IDS.findIndex((id) => id === provider);
+  return PROVIDER_STYLES[index] ?? FALLBACK_PROVIDER_STYLE;
 }
 
 const MISSING_BUILTIN: PresetCell = { model: '', effort: null };
