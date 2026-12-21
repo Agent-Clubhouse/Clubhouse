@@ -9482,7 +9482,8 @@ async function handleNetworkArtifactRoute(ctx: AnnexRouteContext, transfer: bool
 async function handleNetworkConnectionsRoute(ctx: AnnexRouteContext): Promise<void> {
   const machine = agentCallPeer(ctx);
   if (!machine) { ctx.req.resume(); sendJson(ctx.res, 403, { error: 'not_a_computer', message: 'Only a computer in this Annex Network can share connections here.' }); return; }
-  const publication = agentCalls.captureControllerPublication(machine);
+  const publication = agentCalls.captureConnectionDirectionsPublication(machine);
+  const current = () => publication.current() && (agentCalls.directionSyncPaused() || publication.membershipCurrent());
   const body = await readAgentCallBody(ctx);
   if (body === undefined) return;
   if (ctx.requireMtls()) return;
@@ -9490,10 +9491,11 @@ async function handleNetworkConnectionsRoute(ctx: AnnexRouteContext): Promise<vo
     agentCalls.receiveDirections(machine, body, Date.now(), publication));
   // Answered with this machine's own share, so the sender has it even if this one can't reach it.
   if ('applied' in outcome) {
-    const shared = await agentCalls.shareForAnswer(machine);
-    if (!publication.current()) { sendJson(ctx.res, 403, { error: 'pairing_changed' }); return; }
-    // Annex Network membership turned off meanwhile: the answer carries none either.
-    const paused = agentCalls.directionSyncPaused();
+    if (!current()) { sendJson(ctx.res, 403, { error: 'pairing_changed' }); return; }
+    const pausedAtAdmission = outcome.directionsPaused === true || agentCalls.directionSyncPaused();
+    const shared = pausedAtAdmission ? [] : await agentCalls.shareForAnswer(machine);
+    if (!current()) { sendJson(ctx.res, 403, { error: 'pairing_changed' }); return; }
+    const paused = pausedAtAdmission || agentCalls.directionSyncPaused();
     const directions = paused ? [] : shared;
     sendJson(ctx.res, 200, { ...outcome, ...(paused && { directionsPaused: true }), directions, controller: agentCalls.federationControllerForShare(), epoch: publication.epoch });
   }

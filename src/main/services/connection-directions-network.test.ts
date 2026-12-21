@@ -1,6 +1,8 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { PassThrough } from 'node:stream';
 import { app } from 'electron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { removeTestTempDir } from '../../../test/temp-dir';
@@ -8,10 +10,13 @@ import type { AnnexPeer } from '../../shared/types';
 import { activeAgentLinks, type ConnectionDirection } from '../../shared/connection-grants';
 import {
   AGENT_CALL_VERSION, captureConnectionDirectionsReplicaCurrent, captureControllerPublication, receiveConnectionDirectionsReplica,
-  receiveDirections, shareForAnswer, startAgentCalls, syncDirectionsOutcome, type AgentCallTransport,
+  forwardAgentCall, flushOutbox, receiveDirections, rememberRemoteAgentName, remoteAgentName, shareForAnswer,
+  startAgentCalls, syncDirectionsOutcome, waitingFor, type AgentCallTransport,
 } from './annex-agent-calls';
 import { createAnnexDeliveryStore } from './annex-delivery-store';
-import { freshSavedPairing } from './annex-pairing-incarnation';
+import { copySavedPairing, freshSavedPairing } from './annex-pairing-incarnation';
+import { devicesChanged } from './annex-device-signal';
+import { DELIVERY_RETRY_BASE_MS } from './backoff-constants';
 import {
   CONNECTION_DIRECTIONS_PAUSED, CONNECTION_DIRECTIONS_REPLICA as spec, connectionDirectionsCapabilities, exchangeConnectionDirections,
   receiveConnectionDirections, validateConnectionDirectionsCapabilities, type ConnectionDirectionsReplicaPeer, type WireDirection,
@@ -46,6 +51,7 @@ const SELF = fixture.self;
 const OTHER = Array(16).fill('bb').join(':');
 const FOREIGN = Array(16).fill('cc').join(':');
 const LEGACY = '/api/v1/network/connections';
+const AGENT_CALL = '/api/v1/network/agent-call';
 const WHEN = '2026-01-01T00:00:00.000Z';
 const LATER = '2026-01-02T00:00:00.000Z';
 const receiver = { agentId: 'receiver' };
@@ -113,6 +119,7 @@ let stop: () => void;
 let connected: boolean;
 let paused: boolean;
 let post: AgentCallTransport['post'];
+let becameReachable: ((machine: string) => void) | undefined;
 
 beforeEach(() => {
   directory = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-directions-replica-'));
@@ -136,8 +143,10 @@ beforeEach(() => {
     deliveryStore: createAnnexDeliveryStore(),
     transport: {
       connected: () => connected, post: send, postDirectionReplica: send,
-      onConnected: () => () => {}, machineName: () => 'Peer', supportsDurableDelivery: async () => false,
+      onConnected: listener => { becameReachable = listener; return () => { becameReachable = undefined; }; },
+      machineName: () => 'Peer', supportsDurableDelivery: async () => true,
     },
+    authorizeQueuedCall: async () => ({ allowed: true }),
     describeLocalAgent: async id => ({ name: id }),
     runTool: async () => ({ content: [] }),
   });
@@ -146,6 +155,7 @@ beforeEach(() => {
 afterEach(async () => {
   connected = false;
   await syncDirectionsOutcome(OTHER);
+  await flushOutbox(OTHER);
   stop();
   configurePairingBindings(undefined);
   resetAllSettingsStoresForTests();
@@ -315,6 +325,111 @@ describe('connection direction replicas', () => {
     connected = true;
     expect(await syncDirectionsOutcome(OTHER)).toBe('paused');
     expect(grants.getConnectionDirection(receiver, remote)?.link).toBeDefined();
+  });
+
+  it.each(['private re-pair', 'local pause and resume', 'peer leaves and rejoins'] as const)(
+    'refuses a legacy HTTP body that crosses %s with the same public epoch', async change => {
+      const { resolveAnnexHttpRoute } = await import('./annex-server');
+      const route = resolveAnnexHttpRoute('POST', LEGACY)!;
+      const req = Object.assign(new PassThrough(), { headers: {} });
+      const res = { writeHead: vi.fn(), end: vi.fn<(body: string) => void>() };
+      const principal = { fingerprint: OTHER, role: 'member', via: 'direct', pin: 'peer-pin' } as const;
+      const original = fixture.peer!;
+      const pending = route.handler({
+        req: req as unknown as IncomingMessage, res: res as unknown as ServerResponse,
+        method: 'POST', url: LEGACY, mobilePrincipal: OTHER, principal, requireMtls: () => false,
+        reauthorize: () => ({ ok: true, principal, fingerprint: OTHER, peer: fixture.peer! }),
+      }, LEGACY.match(route.pattern)!);
+
+      if (change === 'private re-pair') fixture.peer = freshSavedPairing(original);
+      if (change === 'local pause and resume') {
+        paused = true;
+        devicesChanged();
+        paused = false;
+        devicesChanged();
+      }
+      if (change === 'peer leaves and rejoins') {
+        fixture.peer = copySavedPairing(original, { ...original, role: 'controller' });
+        devicesChanged();
+        fixture.peer = original;
+        devicesChanged();
+      }
+      req.end(Buffer.from(JSON.stringify(legacyRequest([inbound()]))));
+      await pending;
+
+      expect(res.writeHead).toHaveBeenCalledWith(403, expect.any(Object));
+      expect(JSON.parse(res.end.mock.calls[0][0])).toMatchObject({ error: 'pairing_changed' });
+      expect(grants.getConnectionDirection(remote, receiver)).toBeUndefined();
+    },
+  );
+
+  it('keeps the outbox waiting when a peer resumes before the empty legacy exchange completes', async () => {
+    await grants.setConnectionLink(receiver, remote, true);
+    await forwardAgentCall(receiver.agentId, `remote@${OTHER}`, 'Remote', 'send_message', { message: 'queued' });
+    expect(waitingFor(OTHER)).toHaveLength(1);
+    const desktop = otherDesktop([]);
+    let probePaused = true, legacyExchanges = 0, calls = 0;
+    post = async (machine, route, body) => {
+      if (route === spec.capabilitiesPath && probePaused) {
+        probePaused = false;
+        return { status: 403, body: { error: CONNECTION_DIRECTIONS_PAUSED } };
+      }
+      if (route === LEGACY) {
+        legacyExchanges++;
+        expect(body.directions).toEqual([]);
+        // This reply came from the original pairing, but the peer resumed and
+        // received no directions in the controller-only exchange.
+        return { status: 200, body: { applied: 0, directions: [], epoch: inboundRequest([]).epoch } };
+      }
+      if (route === AGENT_CALL) {
+        expect([...desktop.records.values()]).toContainEqual(expect.objectContaining({
+          from: expect.objectContaining({ agentId: receiver.agentId, machine: SELF }), link: true,
+        }));
+        calls++;
+        return { status: 200, body: { result: { content: [] }, delivery: {
+          callId: body.callId, state: 'delivered', receiptAt: new Date().toISOString(),
+        } } };
+      }
+      return desktop.post(machine, route, body);
+    };
+    const timers = vi.spyOn(globalThis, 'setTimeout');
+    connected = true;
+    becameReachable!(OTHER);
+    await vi.waitFor(() => { expect(timers.mock.calls.some(([, delay]) => delay === DELIVERY_RETRY_BASE_MS)).toBe(true); });
+    expect(legacyExchanges).toBe(1);
+    expect(calls).toBe(0);
+    expect(waitingFor(OTHER)).toHaveLength(1);
+
+    becameReachable!(OTHER);
+    await vi.waitFor(() => { expect(waitingFor(OTHER)).toHaveLength(0); }, { timeout: 10_000 });
+    expect(calls).toBe(1);
+  });
+
+  it.each(['legacy', 'replica'] as const)('rolls back %s names whose pairing ends before their atomic rename', async route => {
+    const address = `remote@${OTHER}`;
+    await rememberRemoteAgentName(address, 'Earlier name');
+    const file = path.join(directory, 'annex-agent-names.json');
+    const before = fs.readFileSync(file, 'utf8');
+    const open = fs.promises.open;
+    let namesStaged = false;
+    vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+      const handle = await open(...args);
+      if (path.basename(String(args[0])).startsWith('.annex-agent-names.json.tmp-')) {
+        namesStaged = true;
+        fixture.peer = freshSavedPairing(fixture.peer!);
+      }
+      return handle;
+    });
+    const row = inbound({ from: { agentId: 'remote', machine: OTHER, name: 'Stale name' } });
+    if (route === 'legacy') {
+      expect(await receiveDirections(OTHER, legacyRequest([row]))).toMatchObject({ error: 'pairing_changed' });
+    } else {
+      await expect(receive(inboundRequest([row]))).rejects.toThrow('pairing changed');
+    }
+    expect(namesStaged).toBe(true);
+    expect(grants.getConnectionDirection(remote, receiver)?.link).toBeDefined();
+    expect(remoteAgentName(address)).toBe('Earlier name');
+    expect(fs.readFileSync(file, 'utf8')).toBe(before);
   });
 
   it('discards a delayed pull from a replaced pairing without falling back', async () => {

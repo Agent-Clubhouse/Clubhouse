@@ -96,9 +96,16 @@ export async function exchangeReplica<R>(
   current: () => boolean,
 ): Promise<void> {
   const noun = capital(spec.noun);
-  for await (const records of outgoing) {
+  const publish = async (records: R[]) => {
     const response = await post(spec.syncPath, { version: 1, read: false, records });
     if (response.status !== 200) throw new Error(`${noun} publication answered ${response.status}.`);
+  };
+  // Synchronous sources check eligibility as they yield. Call post in the
+  // same turn, before a named peer pairing can end in a queued continuation.
+  if (Symbol.iterator in outgoing) {
+    for (const records of outgoing) await publish(records);
+  } else {
+    for await (const records of outgoing) await publish(records);
   }
 
   let after: string | undefined, pages = 0;
