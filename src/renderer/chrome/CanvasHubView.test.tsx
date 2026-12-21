@@ -1,6 +1,6 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { openAppView } from './openAppView';
 import { CanvasHubView, CanvasSwitcher } from './CanvasHubView';
 import { useProjectStore } from '../stores/projectStore';
@@ -69,8 +69,8 @@ it('opens the hydrated default canvas from an empty saved inventory without addi
   const before = useAppCanvasStore.getState().canvases;
   await act(async () => { render(<CanvasHubView />); });
   const section = screen.getByRole('region', { name: 'App canvases' });
-  expect(section).toHaveAttribute('aria-busy', 'false');
-  fireEvent.click(screen.getByRole('button', { name: 'Open canvas in App canvases' }));
+  await waitFor(() => expect(section).toHaveAttribute('aria-busy', 'false'));
+  fireEvent.click(await within(section).findByRole('button', { name: 'Open canvas in App canvases', exact: true }));
   expect(useUIStore.getState().explorerTab).toBe('plugin:app:canvas');
   act(() => {
     useAppCanvasStore.setState({ loaded: true });

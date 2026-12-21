@@ -125,9 +125,10 @@ function buildOutputCheckCommand(tag: string): {
   const prefix = 'TERM_OUT_';
   const typedSuffix = `${tag}_${++commandSeq}_${Date.now().toString(36)}`;
   const expectedOutput = `${prefix}${typedSuffix}`;
+  // Quotes keep the operands separated in DOM text even when xterm soft-wraps away their intervening space.
   const command = process.platform === 'win32'
     ? `echo ${prefix}^${typedSuffix}`
-    : `printf '%s%s\\n' ${prefix} ${typedSuffix}`;
+    : `printf '%s%s\\n' '${prefix}' '${typedSuffix}'`;
   return { command, typedSuffix, expectedOutput };
 }
 
@@ -910,13 +911,31 @@ test.describe('Chrome agent Terminal panel', () => {
     const marker = await runTerminalCommand(shellTerminal, 'PANEL_FIRST');
     const tabs = window.getByRole('tablist', { name: 'Terminal tabs' });
     const firstId = await tabs.getByRole('tab', { selected: true }).getAttribute('id');
+    if (!firstId) throw new Error('Expected first terminal tab id');
+    const firstTab = window.locator(`[id="${firstId}"]`);
+    const first = window.getByTestId('shell-terminal').filter({ hasText: marker });
     await window.getByRole('button', { name: 'New terminal tab', exact: true }).click();
     await expect(tabs.getByRole('tab')).toHaveCount(2);
+    const secondTab = tabs.getByRole('tab', { name: 'Terminal 2', exact: true });
+    await expect(secondTab).toHaveAttribute('aria-selected', 'true');
+    await expect(firstTab).toHaveAttribute('aria-selected', 'false');
+    await expect(first).toBeHidden();
     const second = window.getByTestId('shell-terminal').filter({ visible: true });
-    await runTerminalCommand(second, 'PANEL_SECOND');
-    if (!firstId) throw new Error('Expected first terminal tab id');
-    await window.locator(`[id="${firstId}"]`).click();
-    await expect(window.getByTestId('shell-terminal').filter({ visible: true }).locator('.xterm-rows')).toContainText(marker);
+    await expect(second).toHaveCount(1);
+    await expect(second.locator('.xterm')).toBeVisible();
+    await expect(second.locator('.xterm-rows')).toContainText(/\S/, { timeout: 15_000 });
+    await expect(second.locator('.xterm-rows')).not.toContainText(marker);
+    await waitForTerminalFitted(second);
+    const secondMarker = await runTerminalCommand(second, 'PANEL_SECOND');
+    const secondSession = window.getByTestId('shell-terminal').filter({ hasText: secondMarker });
+    await expect(secondSession).toBeVisible();
+    await firstTab.click();
+    await expect(firstTab).toHaveAttribute('aria-selected', 'true');
+    await expect(secondTab).toHaveAttribute('aria-selected', 'false');
+    await expect(first).toBeVisible();
+    await expect(secondSession).toBeHidden();
+    await expect(first.locator('.xterm-rows')).toContainText(marker);
+    await expect(first.locator('.xterm-rows')).not.toContainText(secondMarker);
     await window.getByRole('button', { name: 'Close Terminal 2', exact: true }).click();
     await expect(tabs.getByRole('tab')).toHaveCount(1);
   });

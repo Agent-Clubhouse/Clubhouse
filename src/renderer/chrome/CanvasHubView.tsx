@@ -76,7 +76,7 @@ export function CanvasHubView() {
       {section.error ? <p role="alert">Canvases could not be read. Reopen the hub to retry.</p> : <>
         {section.loading ? <p role="status">Loading canvases…</p> : section.boards.length === 0 && <>
           <p className="text-sm text-ctp-subtext0">No saved canvases yet.</p>
-          <button className={`rounded px-2 py-1 text-sm text-ctp-blue ${focus}`} onClick={() => openCanvas(section.projectId, undefined, false)}>Open canvas<span className="sr-only"> in {section.name}</span></button>
+          <button aria-label={`Open canvas in ${section.name}`} className={`rounded px-2 py-1 text-sm text-ctp-blue ${focus}`} onClick={() => openCanvas(section.projectId, undefined, false)}>Open canvas<span className="sr-only"> in {section.name}</span></button>
         </>}
         <ul>{section.boards.map(board => <li key={board.id}><button className={`rounded px-2 py-1 hover:bg-surface-0 ${focus}`} onClick={() => openCanvas(section.projectId, board.id)}>{board.name}</button></li>)}</ul>
         <button disabled={section.loading} className={`rounded px-2 py-1 text-sm text-ctp-blue ${focus}`} onClick={() => openCanvas(section.projectId)}>New canvas<span className="sr-only"> in {section.name}</span></button>

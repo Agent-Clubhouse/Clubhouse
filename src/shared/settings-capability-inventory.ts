@@ -572,7 +572,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/stores/uiStore.ts","sha256":"45c77aec68ae7f51bfd0d430c31f2f502bc9235be877050602611f9b8d7861f0"},
     {"file":"src/renderer/chrome/ChromeSidebar.tsx","sha256":"e9f8adb470e5b973bc37f12c747b4acd31ff67a521e20f675c4425130c354ed8"},
     {"file":"src/renderer/chrome/sidebar/AgentRow.tsx","sha256":"2bd79f2ed89c9b3d98143589477759e270c062bed57421d39af574f73e97517b"},
-    {"file":"src/renderer/chrome/CanvasHubView.tsx","sha256":"3fe74c5b45a9b8793f9296b7e02872ad1f23f0a0cca21e9a7952f0ea5d0d1b5d"},
+    {"file":"src/renderer/chrome/CanvasHubView.tsx","sha256":"36d569cb0dfa7574d6cf5929d423dd9b544f27e2d665b1b4cb2d0c38ba50a53c"},
     {"file":"src/renderer/chrome/chromeStore.ts","sha256":"af75d2cb49e6bbb199edf3340282fcb21a5a753e0ed283238a2839c495a21ecb"},
     {"file":"src/renderer/chrome/listTabs.ts","sha256":"3b6600089f82a6a4eaeab55f453c843ed7e4c893d7b3f9096c470ab04f8929c0"},
     {"file":"src/renderer/App.tsx","sha256":"b5f31555670ec36eeb4726a21f2901a950d4d06f07c4c63ed03eb82a8af2ee0c"},
