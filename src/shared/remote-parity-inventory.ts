@@ -19,6 +19,9 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "managed:commit-plugin-impact": { kind: 'host-only', reason: 'Single-use renderer-bound confirmation is target-host local; no remote mutation fallback or execution approval.' },
   "managed:fork-plugin": { kind: 'host-only', reason: 'Independent plugin copy and consumer reassignment require local review; execution approvals never copy.' },
 
+  "agent-artifact:document": { kind: 'host-only', reason: '#5998 proof-only local sandbox foundation: Native registered-main-frame document handshake. Not registered from app startup; zero product, agent-tool, phone or Annex access.' },
+  "agent-artifact:data": { kind: 'host-only', reason: '#5998 proof-only local sandbox foundation: Bounded data methods authorized by native guest/frame and document generation. Not registered from app startup; zero product, agent-tool, phone or Annex access.' },
+  "agent-artifact:delta": { kind: 'host-only', reason: '#5998 proof-only local sandbox foundation: Generation-fenced revision-only notification to the authorized guest frame. Not registered from app startup; zero product, agent-tool, phone or Annex access.' },
   "panel-browser:register-tab": {"kind":"host-only","reason":"Registers an owned panel tab using a native Electron webContents ID validated against this host's Browser webview session; no paired-host registration route exists."},
   "panel-browser:unregister-tab": {"kind":"host-only","reason":"Removes this host's owned panel tab binding and native webview registration, including debugger, evaluation and takeover state."},
   "panel-browser:unregister-agent": {"kind":"host-only","reason":"Tears down this host's native panel Browser registrations and bindings for one agent; it does not send teardown to a paired host."},

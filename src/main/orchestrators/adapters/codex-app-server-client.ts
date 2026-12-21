@@ -1,3 +1,4 @@
+import { tel } from '../../telemetry/facade';
 import { NdjsonRpcBase, DEFAULT_RPC_TIMEOUT_MS, ProcessExitedError, type BaseRpcOpts, type RpcRequestOptions } from './ndjson-rpc-base';
 import { RpcError } from './rpc-error';
 import {
@@ -253,6 +254,7 @@ export class CodexAppServerClient extends NdjsonRpcBase<CodexAppServerClientOpts
       try {
         this.sendStrict(msg, options?.onHandoffEntered);
       } catch (err) {
+        // telemetry-exempt: send failures reject the pending RPC request below.
         if (timer) clearTimeout(timer);
         this.pending.delete(id);
         reject(err instanceof Error ? err : new Error(String(err)));
@@ -413,6 +415,7 @@ export class CodexAppServerClient extends NdjsonRpcBase<CodexAppServerClientOpts
       fn();
       return true;
     } catch (err) {
+      tel.exception(Object.assign(new Error('codex_consumer_handler_failed'), { stack: undefined }), { origin: 'main', handled: true });
       this.log('error', `Codex ${name} handler threw`, {
         error: err instanceof Error ? err.message : String(err),
       });
