@@ -32,6 +32,7 @@ vi.mock('./chat-runtime-settings', () => ({ resolveRuntimeMode: () => ({ mode: s
 const provider = (id: string) => ({
   id,
   conventions: {
+    skillsDir: 'skills',
     configDir: id === 'copilot-cli' ? '.github' : id === 'antigravity-cli' ? '.agents' : id === 'codex-cli' ? '.codex' : '.claude',
     legacyInstructionsFile: id === 'codex-cli' || id === 'antigravity-cli' ? 'AGENTS.md' : id === 'copilot-cli' ? 'copilot-instructions.md' : 'CLAUDE.md',
     settingsFormat: id === 'codex-cli' ? 'toml' : 'json',
