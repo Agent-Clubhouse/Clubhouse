@@ -359,11 +359,16 @@ vi.mock('../services/safe-mode', () => ({
 }));
 
 // ── Service mocks (annex-handlers deps) ────────────────────────────────
-vi.mock('../services/annex-settings', () => ({
-  getSettings: vi.fn(() => ({ enabled: false, pin: '1234' })),
-  saveSettings: vi.fn(),
-  regeneratePin: vi.fn(() => '5678'),
-}));
+vi.mock('../services/annex-settings', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../services/annex-settings')>();
+  return {
+    ...actual,
+    getSettings: vi.fn(() => ({ enabled: false, pin: '1234' })),
+    saveSettings: vi.fn(),
+    regeneratePin: vi.fn(() => '5678'),
+    networkEnabled: vi.fn(() => false),
+  };
+});
 
 // ── Service mocks (marketplace-handlers deps) ──────────────────────────
 vi.mock('../services/marketplace-service', () => ({
