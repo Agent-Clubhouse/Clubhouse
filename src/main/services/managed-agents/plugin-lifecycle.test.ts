@@ -420,7 +420,7 @@ describe('bundled MCP governance across managed lifecycle boundaries', () => {
     await bundledPlugin();
     const agent = addAgent('consumer'); agent.managed!.plugins![0].enabled = false;
     expect((await listGovernance(agent.id))[0]).toMatchObject({ state: 'unapproved', recordId: null, route: 'installation_route_disabled' });
-    await expect(user(() => service.saveSetup(root, agent.id, { ...agent.managed!, plugins: [{ id: pluginId, enabled: true, excludedConstituents: [] }] }))).rejects.toMatchObject({ code: 'invalid' });
+    await expect(user(() => service.saveSetup(root, agent.id, { ...agent.managed!, plugins: [{ id: pluginId, enabled: true, excludedConstituents: [] }] }))).rejects.toMatchObject({ code: 'not_permitted' });
     await user(() => service.saveSetup(root, agent.id, { ...agent.managed!, plugins: [{ id: pluginId, enabled: true, excludedConstituents: ['mcp:search'] }] }));
     expect((await listGovernance(agent.id))[0]).toMatchObject({ state: 'unapproved', excluded: true, admission: 'blocked' });
     const resolved = await resolveManagedSetup(service, agents[0].managed!, agents[0], { projectPath: root });
@@ -486,7 +486,7 @@ describe('bundled MCP governance across managed lifecycle boundaries', () => {
     expect((await listGovernance(agent.id))[0]).toMatchObject({ state: 'unapproved', recordId: null, admission: 'blocked' });
     expect((await resolveManagedSetup(service, agents[0].managed!, agents[0], { projectPath: root })).mcps.map(part => part.id)).toEqual([CLUBHOUSE_MCP_PART_ID]);
     const blocked = { ...next, setup: { ...next.setup, plugins: [{ id: pluginId, enabled: true, excludedConstituents: [] }] } };
-    await expect(user(() => service.pushTemplate(template.id, blocked, [{ projectPath: root, agentId: agent.id }]))).rejects.toMatchObject({ code: 'invalid' });
+    await expect(user(() => service.pushTemplate(template.id, blocked, [{ projectPath: root, agentId: agent.id }]))).rejects.toMatchObject({ code: 'not_permitted' });
   });
 
   it('requires a new digest-pinned review after publishing a shared immutable revision', async () => {

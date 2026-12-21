@@ -346,7 +346,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/main/services/managed-agents/plugin-mcp-governance.test.ts","sha256":"5fdb2ef1514a23eda36bbd459d69bf6f988de6d260bf330c90a89c845624f7dc"},
     {"file":"src/renderer/features/managed/PluginLibraryAndBuilder.test.tsx","sha256":"6daab2696162545289ad029c222a0cf6d6af03d7878e004cf583c75f16a949e3"},
     {"file":"src/preload/managedAgents.ts","sha256":"007d96dd68f4ad8eb0e602d05bff48677c7621f2d379561ecafdae79808d1729"},
-    {"file":"src/main/services/managed-agents/plugin-lifecycle.test.ts","sha256":"a771959d0bb1f31fe4e75b4b0a27d98e9d63199a178695d77682d68c5cb2d0a5"},
+    {"file":"src/main/services/managed-agents/plugin-lifecycle.test.ts","sha256":"24168695e51851cf516537ac186fcfea7ae06abc808990892743458dd5b39ae1"},
     {"file":"src/main/ipc/managed-agents-handlers.test.ts","sha256":"15bc5d5acde859daf05493579598e72c4bf354a6b77b863f968a5de8efb91041"},
     {"file":"src/main/services/clubhouse-mcp/__snapshots__/gemini-tool-schema.test.ts.snap","sha256":"de3d4afe4cec556967562b7aa54f02a2a4dbd01181faa99728e9af7d0bf7376e"},
     {"file":"src/main/services/clubhouse-mcp/dispatcher-chat-access.test.ts","sha256":"62c689271ca4b3201c0b249623461d34244d0fcb1b875fbbd0c59c6b5790bc49"},
