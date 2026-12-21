@@ -4831,23 +4831,21 @@ describe('annex-client', () => {
       // Spy on clearInterval AFTER connection is established so we only capture
       // the heartbeat-related call, not any setup calls.
       const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval');
+      try {
+        // Advance 30s: heartbeat fires, ping sent (no throw), pongTimeout armed
+        vi.advanceTimersByTime(30_000);
+        expect(annexClient.getSatellites()[0]?.state).toBe('connected');
 
-      // Advance 30s: heartbeat fires, ping sent (no throw), pongTimeout armed
-      vi.advanceTimersByTime(30_000);
-      expect(annexClient.getSatellites()[0]?.state).toBe('connected');
+        // Advance 10s more: pong timeout fires (no pong was received)
+        vi.advanceTimersByTime(10_000);
 
-      // Advance 10s more: pong timeout fires (no pong was received)
-      vi.advanceTimersByTime(10_000);
+        // After pong timeout, the heartbeat interval must have been cleared
+        expect(clearIntervalSpy).toHaveBeenCalled();
 
-      // After pong timeout, the heartbeat interval must have been cleared
-      expect(clearIntervalSpy).toHaveBeenCalled();
-
-      const satsAfter = annexClient.getSatellites();
-      expect(satsAfter[0].state).toBe('disconnected');
-      expect(satsAfter[0].problem?.code).toBe('stopped-answering');
-
-      clearIntervalSpy.mockRestore();
-      vi.useRealTimers();
+        const satsAfter = annexClient.getSatellites();
+        expect(satsAfter[0].state).toBe('disconnected');
+        expect(satsAfter[0].problem?.code).toBe('stopped-answering');
+      } finally { clearIntervalSpy.mockRestore(); vi.useRealTimers(); }
     });
   });
 
@@ -5605,13 +5603,15 @@ describe('annex-client', () => {
       it('keeps the client interval and pong deadline referenced', async () => {
         const intervals = vi.spyOn(globalThis, 'setInterval');
         const timeouts = vi.spyOn(globalThis, 'setTimeout');
-        await discover();
-        sockets[0].handlers.open();
-        await vi.advanceTimersByTimeAsync(30_000);
-        const intervalIndex = intervals.mock.calls.findIndex(([, delay]) => delay === 30_000);
-        const timeoutIndex = timeouts.mock.calls.findIndex(([, delay]) => delay === 10_000);
-        expect(intervals.mock.results[intervalIndex].value.hasRef()).toBe(true);
-        expect(timeouts.mock.results[timeoutIndex].value.hasRef()).toBe(true);
+        try {
+          await discover();
+          sockets[0].handlers.open();
+          await vi.advanceTimersByTimeAsync(30_000);
+          const intervalIndex = intervals.mock.calls.findIndex(([, delay]) => delay === 30_000);
+          const timeoutIndex = timeouts.mock.calls.findIndex(([, delay]) => delay === 10_000);
+          expect(intervals.mock.results[intervalIndex].value.hasRef()).toBe(true);
+          expect(timeouts.mock.results[timeoutIndex].value.hasRef()).toBe(true);
+        } finally { intervals.mockRestore(); timeouts.mockRestore(); }
       });
 
       it('keeps the current socket pong effective', async () => {
