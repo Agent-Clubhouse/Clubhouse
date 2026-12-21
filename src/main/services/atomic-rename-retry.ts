@@ -10,6 +10,9 @@ const RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
 export const RENAME_RETRY_DELAYS_MS: readonly number[] = [50, 100, 200, 400, 800, 1500];
 
 let sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+let sleepSync: (ms: number) => void = (ms) => {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+};
 
 function retryDelay(attempt: number, error: unknown): number | undefined {
   const code = (error as NodeJS.ErrnoException)?.code;
@@ -28,6 +31,27 @@ export async function renameWithRetry(from: string, to: string): Promise<void> {
       await sleep(delay);
     }
   }
+}
+
+/** Synchronous publication with the same bounded Windows lock retry policy. */
+export function renameSyncWithRetry(from: string, to: string): void {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      fs.renameSync(from, to);
+      return;
+    } catch (err) {
+      const delay = retryDelay(attempt, err);
+      if (delay === undefined) throw err;
+      sleepSync(delay);
+    }
+  }
+}
+
+/** Replace the synchronous retry sleep for tests; returns a restore function. */
+export function _setRenameSyncSleepForTesting(fn: (ms: number) => void): () => void {
+  const prev = sleepSync;
+  sleepSync = fn;
+  return () => { sleepSync = prev; };
 }
 
 /** Replace the retry sleep (for testing only); returns a restore function. */

@@ -36,7 +36,7 @@ import {
   existingTlsServerOptions, existingPinnedTlsClientOptions,
 } from './annex-tls';
 import * as net from 'net';
-import type { AnnexIdentity } from './annex-identity';
+import { publishAnnexConfig, type AnnexIdentity } from './annex-identity';
 import { app } from 'electron';
 
 function makeTestIdentity(): AnnexIdentity {
@@ -68,6 +68,7 @@ describe('annex-tls', () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
@@ -193,6 +194,103 @@ describe('annex-tls', () => {
       const good = savedCertWithSerial(randomCertificateSerial());
       fs.writeFileSync(path.join(tmpDir, 'annex-tls-cert.json'), JSON.stringify(good));
       expect(getOrCreateCert(identity).certPem).toBe(good.certPem);
+    });
+  });
+
+  describe('durable publication and recovery', () => {
+    it('flushes complete cert/key bundles on first run without temporary files', () => {
+      const sync = vi.spyOn(fs, 'fsyncSync');
+      const cert = getOrCreateCert(identity);
+      expect(sync).toHaveBeenCalled();
+      expect(fs.readdirSync(tmpDir).sort()).toEqual(['annex-tls-cert.json', 'annex-tls-cert.json.bak']);
+      for (const name of fs.readdirSync(tmpDir)) {
+        expect(JSON.parse(fs.readFileSync(path.join(tmpDir, name), 'utf8'))).toEqual(cert);
+      }
+    });
+
+    it('loads an existing legacy bundle without creating a backup or rewriting it', () => {
+      const expected = getOrCreateCert(identity);
+      const file = path.join(tmpDir, 'annex-tls-cert.json');
+      fs.unlinkSync(`${file}.bak`);
+      resetForTests();
+      const write = vi.spyOn(fs, 'writeFileSync');
+      expect(getOrCreateCert(identity)).toEqual(expected);
+      expect(write).not.toHaveBeenCalled();
+      expect(fs.existsSync(`${file}.bak`)).toBe(false);
+    });
+
+    it.each(['writeFileSync', 'fsyncSync', 'renameSync'] as const)('preserves the live pair and cache when %s fails', (operation) => {
+      const expected = getOrCreateCert(identity);
+      const file = path.join(tmpDir, 'annex-tls-cert.json');
+      const original = fs.readFileSync(file, 'utf8');
+      vi.spyOn(fs, operation).mockImplementationOnce(() => { throw new Error('interrupted'); });
+      expect(() => publishAnnexConfig(file, '{replacement}')).toThrow('interrupted');
+      expect(fs.readFileSync(file, 'utf8')).toBe(original);
+      expect(getOrCreateCert(identity)).toBe(expected);
+      expect(fs.readdirSync(tmpDir).some(name => name.includes('.tmp.'))).toBe(false);
+    });
+
+    it('retries persistence rather than caching an unsaved generated pair', () => {
+      vi.spyOn(fs, 'fsyncSync').mockImplementationOnce(() => { throw new Error('interrupted'); });
+      expect(() => getOrCreateCert(identity)).toThrow('interrupted');
+      expect(fs.readdirSync(tmpDir)).toEqual([]);
+      const saved = getOrCreateCert(identity);
+      expect(JSON.parse(fs.readFileSync(path.join(tmpDir, 'annex-tls-cert.json'), 'utf8'))).toEqual(saved);
+    });
+
+    it('recovers the committed pair after interruption between backup and primary publication', () => {
+      const file = path.join(tmpDir, 'annex-tls-cert.json');
+      const rename = fs.renameSync;
+      vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+        if (to === file) throw new Error('primary interrupted');
+        rename(from, to);
+      });
+      expect(() => getOrCreateCert(identity)).toThrow('primary interrupted');
+      expect(fs.existsSync(file)).toBe(false);
+      const backup = JSON.parse(fs.readFileSync(`${file}.bak`, 'utf8'));
+      expect(fs.readdirSync(tmpDir)).toEqual(['annex-tls-cert.json.bak']);
+      vi.restoreAllMocks();
+      expect(getOrCreateCert(identity)).toEqual(backup);
+      expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual(backup);
+    });
+
+    it.each(['truncated', 'schema', 'pem', 'mismatched', 'missing', 'unreadable'])('recovers the exact earlier pair for a %s primary', (damage) => {
+      const expected = getOrCreateCert(identity);
+      const file = path.join(tmpDir, 'annex-tls-cert.json');
+      const backup = fs.readFileSync(`${file}.bak`, 'utf8');
+      resetForTests();
+      if (damage === 'missing') fs.unlinkSync(file);
+      else if (damage === 'pem') fs.writeFileSync(file, JSON.stringify({ ...expected, certPem: 'invalid PEM' }));
+      else if (damage === 'mismatched') {
+        const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+        fs.writeFileSync(file, JSON.stringify({ ...expected, keyPem: privateKey.export({ type: 'pkcs1', format: 'pem' }) }));
+      } else fs.writeFileSync(file, damage === 'schema' ? '{}' : '{truncated');
+      if (damage === 'unreadable') {
+        const read = fs.readFileSync;
+        vi.spyOn(fs, 'readFileSync').mockImplementation((...args: Parameters<typeof fs.readFileSync>) => {
+          if (args[0] === file) throw Object.assign(new Error('unreadable'), { code: 'EACCES' });
+          return read(...args);
+        });
+      }
+      expect(getOrCreateCert(identity)).toEqual(expected);
+      vi.restoreAllMocks();
+      expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual(expected);
+      expect(fs.readFileSync(`${file}.bak`, 'utf8')).toBe(backup);
+      expect(() => tls.createSecureContext({ cert: expected.certPem, key: expected.keyPem })).not.toThrow();
+    });
+
+    it('keeps the last valid pair when primary restoration fails', () => {
+      const expected = getOrCreateCert(identity);
+      const file = path.join(tmpDir, 'annex-tls-cert.json');
+      const backup = fs.readFileSync(`${file}.bak`, 'utf8');
+      fs.writeFileSync(file, '{broken');
+      resetForTests();
+      vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw new Error('interrupted'); });
+      expect(() => getOrCreateCert(identity)).toThrow('interrupted');
+      expect(fs.readFileSync(`${file}.bak`, 'utf8')).toBe(backup);
+      expect(fs.readFileSync(file, 'utf8')).toBe('{broken');
+      expect(fs.readdirSync(tmpDir).some(name => name.includes('.tmp.'))).toBe(false);
+      expect(getOrCreateCert(identity)).toEqual(expected);
     });
   });
 

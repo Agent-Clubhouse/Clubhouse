@@ -8,7 +8,7 @@
  * The TLS certificate's CN is set to the instance's Ed25519 fingerprint,
  * binding the TLS identity to the Annex identity.
  *
- * Certificate and key are stored alongside the identity in annex-identity.json.
+ * Certificate and key are stored together in annex-tls-cert.json.
  */
 import * as tls from 'tls';
 import { isIP } from 'net';
@@ -19,7 +19,7 @@ import forge from 'node-forge';
 import { app } from 'electron';
 import { annexEphemeralSession } from './annex-network-profile';
 import { appLog } from './log-service';
-import type { AnnexIdentity } from './annex-identity';
+import { publishAnnexConfig, readAnnexConfig, type AnnexIdentity } from './annex-identity';
 import { readStartupFile } from './annex-startup-files';
 
 // ---------------------------------------------------------------------------
@@ -70,7 +70,7 @@ function usableCert(cert: TlsCertificateInfo): boolean {
     tls.createSecureContext({ cert: cert.certPem, key: cert.keyPem });
     return true;
   } catch {
-    // telemetry-exempt: the caller logs the replacement of an unusable certificate
+    // telemetry-exempt: persistence logs invalid bundles; startup treats them as unavailable.
     return false;
   }
 }
@@ -114,28 +114,29 @@ function getCertPath(): string {
   return path.join(app.getPath('userData'), TLS_CERT_FILENAME);
 }
 
+function validSavedCert(value: unknown): value is TlsCertificateInfo {
+  if (!value || typeof value !== 'object') return false;
+  const cert = value as TlsCertificateInfo;
+  return typeof cert.certPem === 'string' && typeof cert.keyPem === 'string' && usableCert(cert);
+}
+
 function loadCert(): TlsCertificateInfo | null {
-  try {
-    const raw = fs.readFileSync(getCertPath(), 'utf-8');
-    const parsed = JSON.parse(raw);
-    if (!parsed.certPem || !parsed.keyPem) return null;
-    return parsed as TlsCertificateInfo;
-  } catch {
-    return null;
+  const filePath = getCertPath();
+  const primary = readAnnexConfig(filePath, validSavedCert);
+  if (primary) return primary;
+  const backup = readAnnexConfig(`${filePath}.bak`, validSavedCert);
+  if (backup) {
+    publishAnnexConfig(filePath, JSON.stringify(backup, null, 2));
+    appLog('core:annex', 'warn', 'Recovered Annex TLS certificate and key from last-valid backup');
   }
+  return backup;
 }
 
 function saveCert(cert: TlsCertificateInfo): void {
   const filePath = getCertPath();
-  fs.writeFileSync(filePath, JSON.stringify(cert, null, 2), {
-    encoding: 'utf-8',
-    mode: 0o600,
-  });
-  try {
-    fs.chmodSync(filePath, 0o600);
-  } catch {
-    // Windows
-  }
+  const prior = readAnnexConfig(filePath, validSavedCert);
+  publishAnnexConfig(`${filePath}.bak`, JSON.stringify(prior ?? cert, null, 2), true);
+  publishAnnexConfig(filePath, JSON.stringify(cert, null, 2));
 }
 
 // ---------------------------------------------------------------------------
@@ -155,18 +156,14 @@ export function getOrCreateCert(identity: AnnexIdentity): TlsCertificateInfo {
   }
 
   const saved = loadCert();
-  if (saved && usableCert(saved)) {
+  if (saved) {
     cachedCert = saved;
     appLog('core:annex', 'info', 'Loaded existing TLS certificate');
     return cachedCert;
   }
-  if (saved) {
-    // TLS could never load this one, so no working peer can have pinned it.
-    appLog('core:annex', 'warn', 'Saved TLS certificate is unusable; generating a new one');
-  }
-
-  cachedCert = generateSelfSignedCert(identity.fingerprint);
-  saveCert(cachedCert);
+  const generated = generateSelfSignedCert(identity.fingerprint);
+  saveCert(generated);
+  cachedCert = generated;
   appLog('core:annex', 'info', 'Generated new TLS certificate', {
     meta: { cn: identity.fingerprint },
   });
@@ -371,10 +368,11 @@ export function deleteCert(): void {
   if (ephemeral) return;
   try {
     const certPath = path.join(app.getPath('userData'), TLS_CERT_FILENAME);
+    fs.rmSync(`${certPath}.bak`, { force: true });
     fs.unlinkSync(certPath);
     appLog('core:annex', 'info', 'Annex TLS certificate deleted');
   } catch {
-    // File may not exist
+    // telemetry-exempt: deletion is best-effort; a missing certificate is expected.
   }
 }
 
