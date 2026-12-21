@@ -83,9 +83,8 @@ export async function deliverToAgent(
     }
 
     await policy.beforeSend?.();
-    // A stop while an ordering barrier was pending must not become an asleep
-    // hold/wake, or send this message into a different agent run.
-    if (!runtime.isRunning()) return { outcome: 'stopping', receipt: { boundary: 'local', status: 'stopping' } };
+    // Keep the selected runtime's error boundary after the barrier: session
+    // loss is an ordinary error; only its stopping refusal means stopping.
     const options: RuntimeSendOptions = {
       ...policy.options,
       ...(busy && policy.busy === 'steer' && { delivery: 'steer' as const }),

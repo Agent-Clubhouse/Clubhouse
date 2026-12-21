@@ -38,6 +38,7 @@ interface FakeRuntime {
   running?: boolean;
   kind?: 'chat' | 'pty';
   sendError?: Error;
+  afterSend?: () => void;
   racedAnswer?: boolean;
   /** Sources of the messages its running turn carries. */
   turnSources?: string[];
@@ -62,6 +63,7 @@ vi.mock('../../agent-runtime', () => ({
         if (rt.refuse) throw new AgentStoppingError(id);
         if (rt.sendError) throw rt.sendError;
         rt.sent.push(text);
+        rt.afterSend?.();
         return { delivery: 'prompt' };
       },
       hasPendingQuestion: (requestId: string) => rt.pending.has(requestId),
@@ -781,6 +783,46 @@ describe('formatHelperQuestion', () => {
 });
 
 describe('routeHelperQuestion with batched helper updates (#2414)', () => {
+  it.each(['ordinary', 'stopping'] as const)('preserves question custody when the owner has a %s failure during the update flush', async (kind) => {
+    addAgent({ id: 'lead', name: 'Lead' });
+    const lead = run('lead', true);
+    addAgent({ id: 'orch', name: 'Orch', parentAgentId: 'lead' });
+    const error = kind === 'stopping' ? new AgentStoppingError('orch') : new Error('session disappeared during flush');
+    // The update is accepted, then the pinned owner's session changes before
+    // flushHelperUpdates returns. The question's own send must decide custody.
+    orch.afterSend = () => { orch.running = false; orch.sendError = error; };
+    const updateText = '[FROM HELPER:Fixer (helper)] halfway';
+    const update = deliverHelperUpdate('orch', updateText);
+    expect(orch.sent).toEqual([]);
+    helper.pending.add('q-flush-race');
+    const route = await routeHelperQuestion('helper', question('q-flush-race', [BRANCH]));
+    await expect(update).resolves.toBe('delivered');
+    expect(orch.sent).toEqual([updateText]);
+    expect(orch.attempts).toHaveLength(2);
+    expect(orch.attempts[1].text).toMatch(/^\[QUESTION FROM HELPER:Fixer \(helper\)\]/);
+    const originalId = orch.attempts[1].options.taskId!.slice('helper_question_'.length);
+    expect(orch.exitListeners.size).toBe(0);
+    expect(listPending()).toEqual([]);
+    expect(helper.escalated).toEqual([]);
+    if (kind === 'stopping') {
+      expect(route).toEqual({ agentId: 'lead', name: 'Lead' });
+      expect(lead.sent).toHaveLength(1);
+      expect(lead.attempts).toHaveLength(1);
+      expect(lead.exitListeners.size).toBe(1);
+      expect(listRoutedQuestions()).toEqual([expect.objectContaining({ ownerId: 'lead', requestId: 'q-flush-race' })]);
+      expect(listRoutedQuestions().some((record) => record.id === originalId)).toBe(false);
+      expect(appLog).not.toHaveBeenCalledWith('core:mcp', 'warn', 'Could not send a helper question to its owner', expect.anything());
+    } else {
+      expect(route).toBeNull();
+      expect(lead.attempts).toEqual([]);
+      expect(lead.exitListeners.size).toBe(0);
+      expect(listRoutedQuestions()).toEqual([expect.objectContaining({ id: originalId, ownerId: 'orch', requestId: 'q-flush-race' })]);
+      expect(appLog).toHaveBeenCalledWith('core:mcp', 'warn', 'Could not send a helper question to its owner', {
+        meta: { helperId: 'helper', error: error.message },
+      });
+    }
+  });
+
   it('sends the question at once, after the updates still in the delivery window', async () => {
     // The fake runtime isn't a chat runtime, so updates wait out the window, as for a terminal.
     const update = deliverHelperUpdate('orch', '[FROM HELPER:Fixer (helper)] halfway');

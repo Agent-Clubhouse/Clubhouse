@@ -281,22 +281,32 @@ describe('deliverToAgent stop/restart and error safety', () => {
     expect(f.input).toEqual([]);
   });
 
-  it('does not hand a stopped target to a replacement runtime after beforeSend', async () => {
+  it.each(['ordinary', 'stopping'] as const)('preserves the pinned runtime\'s %s error after it stops during beforeSend', async (kind) => {
     const f = fixture();
     const replacement = fixture();
     const hold = vi.fn(async (): Promise<AgentDeliveryReceipt> => ({ boundary: 'local', status: 'queued' }));
-    const outcome = await deliverToAgent('target', 'question', {
+    const error = kind === 'stopping' ? new AgentStoppingError('target') : new Error('session disappeared during flush');
+    const pending = deliverToAgent('target', 'question', {
       ...f.policy, asleep: { mode: 'hold', hold },
       beforeSend: () => {
         vi.mocked(f.runtime.isRunning).mockReturnValue(false);
+        vi.mocked(f.runtime.sendMessage).mockRejectedValue(error);
         f.dependencies.getRuntime.mockReturnValue(replacement.runtime);
       },
     }, f.dependencies);
-    expect(outcome.outcome).toBe('stopping');
+    if (kind === 'stopping') {
+      await expect(pending).resolves.toEqual({ outcome: 'stopping', receipt: { boundary: 'local', status: 'stopping' } });
+    } else {
+      await expect(pending).rejects.toBe(error);
+    }
+    expect(f.runtime.sendMessage).toHaveBeenCalledTimes(1);
+    expect(f.runtime.sendMessage).toHaveBeenCalledWith('question', { source: 'mcp' });
+    expect(f.runtime.isRunning).toHaveBeenCalledTimes(1);
     expect(f.dependencies.getRuntime).toHaveBeenCalledTimes(1);
     expect(hold).not.toHaveBeenCalled();
     expect(f.input).toEqual([]);
     expect(replacement.input).toEqual([]);
+    expect(replacement.runtime.sendMessage).not.toHaveBeenCalled();
   });
 
   it('does not resend a refusal to a replacement runtime during an in-flight send', async () => {
