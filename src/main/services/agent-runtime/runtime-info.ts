@@ -6,10 +6,13 @@
  * first second or two of every chat wake and the pane flashes the terminal.
  */
 
+import { resolveLaunchOrchestrator, resolveLaunchPlan, type LaunchSettings } from '../../../shared/agent-launch-plan';
 import type { AvailableCommand, ChatAgentRuntimeInfo, ChatRuntimeSessionMeta } from '../../../shared/chat';
 import * as ptyManager from '../pty-manager';
 import { getDurableConfig } from '../agent-config';
-import { isChatEnabled, resolveRuntimeMode } from '../chat-runtime-settings';
+import { readProjectOrchestrator } from '../agent-registry';
+import { getSettings as getChatRuntimeSettings, isChatEnabled, resolveRuntimeMode } from '../chat-runtime-settings';
+import { getPermissionMode } from '../free-agent-settings';
 import { appLog } from '../log-service';
 import { hasChatStartInFlight } from './chat-spawn';
 import { resolveChatDriver } from './chat-drivers';
@@ -37,17 +40,29 @@ export async function getAgentRuntimeInfo(agentId: string, provider: string | un
   if (hasChatStartInFlight(agentId)) return { chat: true, live, chatAvailable };
   // A running terminal answers it, including a chat start that fell back.
   if (!query.starting || !query.projectPath || ptyManager.isRunning(agentId)) return { chat: false, live, chatAvailable };
-  return { chat: await willStartInChat(agentId, provider, query.projectPath), live, chatAvailable };
+  return { chat: await willStartInChat(agentId, query.projectPath), live, chatAvailable };
 }
 
-/** Same decision tryStartChatAgent makes before it registers a start. */
-async function willStartInChat(agentId: string, provider: string | undefined, projectPath: string): Promise<boolean> {
+/**
+ * The launch plan's preview of the agent's next start (#5462): the saved CLI,
+ * else the project's, else the app default. It reads only: nothing is probed,
+ * so a managed lane, which no one has admitted here, is never shown in chat.
+ */
+async function willStartInChat(agentId: string, projectPath: string): Promise<boolean> {
   try {
     const config = await getDurableConfig(projectPath, agentId, { forLaunch: true });
     if (!config) return false;
-    const providerId = config.orchestrator || provider || DEFAULT_PROVIDER;
-    const resolved = resolveRuntimeMode(providerId, config.runtimeMode);
-    return resolved.mode === 'chat' && !!resolveChatDriver(providerId, resolved.driver);
+    const settings: LaunchSettings = {
+      request: { kind: 'durable' },
+      mode: 'preview',
+      projectOrchestrator: config.orchestrator ? undefined : await readProjectOrchestrator(projectPath),
+      chatEnabled: isChatEnabled(),
+      providerRuntime: getChatRuntimeSettings(),
+      legacyPermissionMode: getPermissionMode(projectPath),
+    };
+    const providerId = resolveLaunchOrchestrator(config, settings).value;
+    const driver = resolveChatDriver(providerId, resolveRuntimeMode(providerId, config.runtimeMode).driver);
+    return resolveLaunchPlan(config, settings, { chatCandidates: driver ? [driver.id] : [] }).runtime.willUseChat;
   } catch (err) {
     // telemetry-exempt: a read-only view hint; the spawn reads the same config and reports its own failure.
     appLog('core:chat', 'warn', 'Could not read the agent config to pick its runtime', {

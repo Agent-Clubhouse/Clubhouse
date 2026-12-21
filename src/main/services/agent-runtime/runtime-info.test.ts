@@ -4,7 +4,9 @@ const state = vi.hoisted(() => ({
   live: false,
   inflight: false,
   ptyRunning: false,
-  config: null as null | { orchestrator?: string; runtimeMode?: 'chat' | 'terminal' },
+  config: null as null | { id?: string; orchestrator?: string; runtimeMode?: 'chat' | 'terminal'; managed?: object; providerTransition?: object; worktreePath?: string },
+  /** The project's "Agents run on". */
+  projectOrchestrator: undefined as string | undefined,
   configError: null as Error | null,
   /** Providers with a chat driver. */
   drivers: new Set<string>(['claude-code', 'github-copilot']),
@@ -16,25 +18,60 @@ const state = vi.hoisted(() => ({
   runtime: undefined as undefined | Record<string, unknown>,
 }));
 
-vi.mock('./index', () => ({ isChatAgent: () => state.live, getAgentRuntime: () => state.runtime }));
-vi.mock('./chat-spawn', () => ({ hasChatStartInFlight: () => state.inflight }));
-vi.mock('./chat-drivers', () => ({ resolveChatDriver: (p: string) => (state.drivers.has(p) ? { id: 'driver', provider: p } : undefined) }));
-vi.mock('../pty-manager', () => ({ isRunning: () => state.ptyRunning }));
-vi.mock('../log-service', () => ({ appLog: vi.fn() }));
-vi.mock('../agent-config', () => ({
+vi.mock('./index', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./index')>(),
+  isChatAgent: () => state.live,
+  getAgentRuntime: () => state.runtime,
+}));
+vi.mock('./chat-spawn', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./chat-spawn')>(),
+  hasChatStartInFlight: () => state.inflight,
+}));
+vi.mock('./chat-drivers', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./chat-drivers')>(),
+  resolveChatDriver: (p: string) => (state.drivers.has(p) ? { id: 'driver', provider: p } : undefined),
+}));
+vi.mock('../pty-manager', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../pty-manager')>(),
+  isRunning: () => state.ptyRunning,
+}));
+vi.mock('../log-service', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../log-service')>(),
+  appLog: vi.fn(),
+}));
+vi.mock('../agent-config', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../agent-config')>(),
   getDurableConfig: vi.fn(async () => {
     if (state.configError) throw state.configError;
     return state.config;
   }),
+  updateDurableConfig: vi.fn(),
 }));
-vi.mock('../chat-runtime-settings', () => ({
+vi.mock('../agent-registry', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../agent-registry')>(),
+  readProjectOrchestrator: vi.fn(async () => state.projectOrchestrator),
+}));
+vi.mock('../chat-runtime-settings', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../chat-runtime-settings')>(),
   isChatEnabled: () => state.chatOn,
   resolveRuntimeMode: (_provider: string, override?: 'chat' | 'terminal') => ({ mode: override ?? state.providerMode }),
+  getSettings: () => Object.fromEntries(
+    ['claude-code', 'github-copilot', 'codex-cli'].map((p) => [p, { mode: state.providerMode }]),
+  ),
+  saveSettings: vi.fn(),
+}));
+vi.mock('../free-agent-settings', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../free-agent-settings')>(),
+  getPermissionMode: () => 'skip-all' as const,
+  saveSettings: vi.fn(),
 }));
 
 import { getAgentRuntimeInfo } from './runtime-info';
 import { MINIMAL_CHAT_CAPABILITIES, type ChatCapabilities, type ChatEvent } from '../../../shared/chat';
-import { getDurableConfig } from '../agent-config';
+import { getDurableConfig, updateDurableConfig } from '../agent-config';
+import { readProjectOrchestrator } from '../agent-registry';
+import { saveSettings as saveChatRuntimeSettings } from '../chat-runtime-settings';
+import { saveSettings as saveAccessSettings } from '../free-agent-settings';
 
 const waking = { projectPath: '/work/proj', starting: true };
 
@@ -111,6 +148,68 @@ describe('getAgentRuntimeInfo (#2206)', () => {
     expect((await getAgentRuntimeInfo('a1', 'claude-code', waking)).chat).toBe(false);
     state.configError = new Error('unreadable');
     expect((await getAgentRuntimeInfo('a1', 'claude-code', waking)).chat).toBe(false);
+  });
+});
+
+describe('next start from the launch plan (#5462)', () => {
+  beforeEach(() => {
+    Object.assign(state, {
+      runtime: undefined, live: false, inflight: false, ptyRunning: false, config: null, configError: null,
+      projectOrchestrator: undefined, providerMode: 'chat', chatOn: true,
+    });
+    state.drivers = new Set(['claude-code', 'github-copilot']);
+    vi.mocked(readProjectOrchestrator).mockClear();
+  });
+
+  const chat = async (provider?: string): Promise<boolean> => (await getAgentRuntimeInfo('a1', provider, waking)).chat;
+
+  it("uses the project's CLI for an agent with none saved", async () => {
+    state.config = {};
+    state.projectOrchestrator = 'codex-cli';
+    expect(await chat('claude-code')).toBe(false);
+    state.projectOrchestrator = 'github-copilot';
+    state.drivers = new Set(['github-copilot']);
+    expect(await chat()).toBe(true);
+    expect(readProjectOrchestrator).toHaveBeenCalledWith('/work/proj');
+  });
+
+  it("keeps the saved CLI over the project's, without reading the project's", async () => {
+    state.config = { orchestrator: 'claude-code' };
+    state.projectOrchestrator = 'codex-cli';
+    expect(await chat()).toBe(true);
+    expect(readProjectOrchestrator).not.toHaveBeenCalled();
+  });
+
+  it('answers terminal for a managed provider transition, which no preview admits', async () => {
+    const saved = { id: 'a1', orchestrator: 'codex-cli', managed: {}, worktreePath: '/work/wt' };
+    state.drivers = new Set(['codex-cli']);
+    state.config = saved;
+    expect(await chat()).toBe(true);
+    const providerTransition = { version: 2, delivery: 'read_only_managed', agentId: 'a1', provider: 'codex-cli' };
+    for (const runtimeMode of ['chat', 'terminal'] as const) {
+      state.config = { ...saved, runtimeMode, providerTransition };
+      expect(await chat()).toBe(false);
+    }
+  });
+
+  it('answers terminal with a terminal override, Chat off, or no chat driver', async () => {
+    state.config = { orchestrator: 'claude-code', runtimeMode: 'terminal' };
+    expect(await chat()).toBe(false);
+    state.config = { orchestrator: 'claude-code', runtimeMode: 'chat' };
+    state.chatOn = false;
+    expect(await chat()).toBe(false);
+    state.chatOn = true;
+    state.drivers = new Set();
+    expect(await chat()).toBe(false);
+  });
+
+  it('writes no agent record or setting while reading', async () => {
+    state.config = {};
+    state.projectOrchestrator = 'claude-code';
+    expect(await chat()).toBe(true);
+    expect(updateDurableConfig).not.toHaveBeenCalled();
+    expect(saveChatRuntimeSettings).not.toHaveBeenCalled();
+    expect(saveAccessSettings).not.toHaveBeenCalled();
   });
 });
 
