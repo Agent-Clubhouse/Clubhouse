@@ -34,6 +34,8 @@ import { noteAgentToolCall, recentGitCommands, type GitCommandRecord, type GitVe
 import { appLog } from './log-service';
 import { beginOperation, trackOperation } from './main-stall-monitor';
 import * as projectStore from './project-store';
+import { every } from './timing';
+import { fsWatch, watchWithBackstop, type BackstopWatch, type WatchFn } from './watch-with-backstop';
 
 export const GIT_WATCH_DEBOUNCE_MS = 500;
 /**
@@ -347,7 +349,7 @@ interface Group {
   signaturePaths: string[];
   refDirs: string[];
   pollsSinceRead: number;
-  watchers: Map<string, DirWatcher>;
+  watchers: Map<string, BackstopWatch>;
   timer: ReturnType<typeof setTimeout> | null;
   scanning: Promise<void> | null;
   updating: Promise<void> | null;
@@ -392,20 +394,8 @@ export interface GitWatcherOptions {
   recursiveWatch?: boolean;
 }
 
-/** What the watcher needs from a directory watch: an fs.FSWatcher, or a fake in tests. */
-export interface DirWatcher {
-  close(): void;
-  on(event: 'error', listener: (err: Error) => void): unknown;
-}
-
-/** `filename` is relative to the watched dir, when the platform says. */
-export type WatchFn = (dir: string, onChange: (filename?: string | null) => void, opts?: { recursive?: boolean }) => DirWatcher;
-
-const watchDir: WatchFn = (dir, onChange, opts) => fs.watch(
-  dir,
-  { persistent: false, recursive: opts?.recursive ?? false },
-  (_event, filename) => onChange(filename == null ? null : String(filename)),
-);
+const watchDir: WatchFn = (dir, onChange, opts) =>
+  fsWatch(dir, onChange, { persistent: false, recursive: opts?.recursive ?? false });
 
 const REF_CHANGE_RE = /^(?:HEAD|packed-refs|refs|refs\/(?:heads|remotes)(?:\/.*)?|worktrees(?:\/[^/]+(?:\/HEAD)?)?)$/;
 
@@ -447,7 +437,7 @@ export class GitWatcher {
   private readonly pollMs: number;
   private readonly watchRemovableDirs: boolean;
   private readonly recursiveWatch: boolean;
-  private poll: ReturnType<typeof setInterval> | null = null;
+  private readonly poll: ReturnType<typeof every>;
   private queue: Promise<void> = Promise.resolve();
   private closed = false;
   private pendingPaths: readonly string[] | null = null;
@@ -469,6 +459,7 @@ export class GitWatcher {
     this.now = opts.now ?? Date.now;
     this.watch = opts.watch ?? watchDir;
     this.pollMs = opts.pollMs ?? GIT_POLL_INTERVAL_MS;
+    this.poll = every(() => this.pollOnce(), this.pollMs);
     this.watchRemovableDirs = opts.watchRemovableDirs ?? process.platform !== 'win32';
     this.recursiveWatch = opts.recursiveWatch ?? process.platform === 'darwin';
   }
@@ -512,8 +503,7 @@ export class GitWatcher {
 
   close(): void {
     this.closed = true;
-    if (this.poll) clearInterval(this.poll);
-    this.poll = null;
+    this.poll.stop();
     for (const g of this.groups.values()) this.dispose(g);
     this.groups.clear();
   }
@@ -619,10 +609,7 @@ export class GitWatcher {
       }
     }
     await Promise.all(scans);
-    if (!this.poll && this.pollMs > 0 && !this.closed) {
-      this.poll = setInterval(() => { void this.pollOnce(); }, this.pollMs);
-      this.poll.unref?.();
-    }
+    if (this.pollMs > 0 && !this.closed) this.poll.start();
   }
 
   /**
@@ -688,16 +675,24 @@ export class GitWatcher {
     g.disposed = true;
     if (g.timer) clearTimeout(g.timer);
     g.timer = null;
-    for (const w of g.watchers.values()) this.closeWatcher(w);
+    for (const w of g.watchers.values()) w.stop();
     g.watchers.clear();
   }
 
-  private closeWatcher(w: DirWatcher): void {
-    const t = performance.now();
-    w.close();
-    this.watchSyncMs += performance.now() - t;
-    this.watchersClosed++;
-  }
+  /** `this.watch`, counting each watcher opened and closed and timing the close. */
+  private readonly countedWatch: WatchFn = (dir, onChange, opts) => {
+    const w = opts ? this.watch(dir, onChange, opts) : this.watch(dir, onChange);
+    this.watchersCreated++;
+    return {
+      on: (event, listener) => w.on(event, listener),
+      close: () => {
+        const t = performance.now();
+        w.close();
+        this.watchSyncMs += performance.now() - t;
+        this.watchersClosed++;
+      },
+    };
+  };
 
   private schedule(g: Group): void {
     if (g.disposed) return;
@@ -839,7 +834,7 @@ export class GitWatcher {
     const wantSet = new Set(want);
     for (const [dir, w] of g.watchers) {
       if (!wantSet.has(dir)) {
-        this.closeWatcher(w);
+        w.stop();
         g.watchers.delete(dir);
       }
     }
@@ -847,23 +842,20 @@ export class GitWatcher {
       if (g.watchers.has(dir)) continue;
       const recursive = this.recursiveWatch && dir === g.commonDir;
       const t = performance.now();
-      try {
-        const w = recursive
-          ? this.watch(dir, (filename) => { if (isRefChange(filename)) this.schedule(g); }, { recursive: true })
-          : this.watch(dir, () => this.schedule(g));
-        this.watchersCreated++;
-        w.on('error', () => {
+      // No timer of its own: the one poll reads every repo and re-syncs these.
+      const handle: BackstopWatch = watchWithBackstop(dir, () => this.schedule(g), {
+        watchFn: this.countedWatch,
+        ...(recursive && { recursive: true, filter: isRefChange }),
+        onWatchError: () => {
           // The dir went away (a deleted branch folder, a removed worktree).
           // Its parent's watcher scans again; this one is re-added if it returns.
-          this.closeWatcher(w);
-          if (g.watchers.get(dir) === w) g.watchers.delete(dir);
-        });
-        g.watchers.set(dir, w);
-      } catch {
-        // telemetry-exempt: missing right now; the next scan tries again
-      } finally {
-        this.watchSyncMs += performance.now() - t;
-      }
+          if (g.watchers.get(dir) === handle) g.watchers.delete(dir);
+        },
+      });
+      // Missing right now: the next scan tries again.
+      if (handle.isArmed()) g.watchers.set(dir, handle);
+      else handle.stop();
+      this.watchSyncMs += performance.now() - t;
     }
   }
 
