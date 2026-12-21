@@ -1,0 +1,525 @@
+{
+  "asOf": "2026-12-21",
+  "benchmarks": [
+    {
+      "attribution": "Cognition / Devin and BenchLM.",
+      "costCurrency": "USD",
+      "costDenominator": "attempted benchmark rollout",
+      "costMethodology": "Reported average API rollout cost in USD per task (different harnesses noted per entry; compare cross-harness cautiously)",
+      "entries": [
+        {
+          "aliases": [
+            "gemini-4-neon-high"
+          ],
+          "canonicalModelId": "gemini-4-neon",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 4.38,
+          "effort": "high",
+          "harness": "Antigravity CLI",
+          "isDefaultEffort": false,
+          "modelFamily": "gemini",
+          "modelVersion": "4-neon",
+          "notes": "",
+          "provider": "antigravity-cli",
+          "sourceUrl": "https://cognition.ai",
+          "successRatePct": 46.2,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "claude-fable-5-2",
+            "claude-fable-5.2"
+          ],
+          "canonicalModelId": "claude-fable-5.2",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 17.73,
+          "effort": "xhigh",
+          "harness": "Claude Code",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-fable",
+          "modelVersion": "5.2",
+          "notes": "",
+          "provider": "claude-code",
+          "sourceUrl": "https://cognition.ai",
+          "successRatePct": 50.2,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "claude-opus-5-5",
+            "claude-opus-5.5"
+          ],
+          "canonicalModelId": "claude-opus-5.5",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 12.82,
+          "effort": "max",
+          "harness": "Claude Code",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-opus",
+          "modelVersion": "5.5",
+          "notes": "",
+          "provider": "claude-code",
+          "sourceUrl": "https://cognition.ai",
+          "successRatePct": 47.3,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "claude-opus-5-6",
+            "claude-opus-5.6"
+          ],
+          "canonicalModelId": "claude-opus-5.6",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 3.12,
+          "effort": "max",
+          "harness": "Devin CLI (reference)",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-opus",
+          "modelVersion": "5.6",
+          "notes": "",
+          "provider": "claude-code",
+          "sourceUrl": "https://cognition.ai",
+          "successRatePct": 57.6,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "claude-sonnet-5-6",
+            "claude-sonnet-5.6"
+          ],
+          "canonicalModelId": "claude-sonnet-5.6",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 1.61,
+          "effort": "high",
+          "harness": "Devin CLI (reference)",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-sonnet",
+          "modelVersion": "5.6",
+          "notes": "",
+          "provider": "claude-code",
+          "sourceUrl": "https://cognition.ai",
+          "successRatePct": 52.1,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gpt-6.2-sol"
+          ],
+          "canonicalModelId": "gpt-6.2-sol",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 1.29,
+          "effort": "medium",
+          "harness": "OpenAI Codex",
+          "isDefaultEffort": false,
+          "modelFamily": "gpt",
+          "modelVersion": "6.2-sol",
+          "notes": "",
+          "provider": "codex-cli",
+          "sourceUrl": "https://cognition.ai",
+          "successRatePct": 43.8,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gpt-6.3-astra"
+          ],
+          "canonicalModelId": "gpt-6.3-astra",
+          "costBasis": "unavailable",
+          "costUsdPerTask": null,
+          "effort": "max",
+          "harness": "OpenAI Codex",
+          "isDefaultEffort": false,
+          "modelFamily": "gpt",
+          "modelVersion": "6.3-astra",
+          "notes": "",
+          "provider": "codex-cli",
+          "sourceUrl": "https://cognition.ai",
+          "successRatePct": 44.1,
+          "uncertaintyPct": null
+        }
+      ],
+      "harnessSummary": "Published coding-agent rollouts evaluated on real-repo PR mergeability rubrics",
+      "id": "frontiercode-2.0",
+      "metric": "PR mergeability pass rate (%)",
+      "metricUnit": "percent",
+      "name": "FrontierCode",
+      "snapshotDate": "2026-12-21",
+      "sources": [
+        {
+          "label": "Cognition / Devin",
+          "url": "https://cognition.ai"
+        },
+        {
+          "label": "BenchLM",
+          "url": "https://benchlm.ai"
+        }
+      ],
+      "taskCount": 132,
+      "version": "2.0"
+    },
+    {
+      "attribution": "SWE-bench Official Leaderboard.",
+      "costCurrency": "USD",
+      "costDenominator": "attempted GitHub issue instance",
+      "costMethodology": "API-equivalent average USD per instance under mini-SWE-agent bash-only",
+      "entries": [
+        {
+          "aliases": [
+            "gemini-3-flash-high"
+          ],
+          "canonicalModelId": "gemini-3-flash",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 0.36,
+          "effort": "high",
+          "harness": "mini-SWE-agent bash-only",
+          "isDefaultEffort": false,
+          "modelFamily": "gemini",
+          "modelVersion": "3-flash",
+          "notes": "",
+          "provider": "antigravity-cli",
+          "sourceUrl": "https://www.swebench.com",
+          "successRatePct": 75.8,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "claude-opus-4-5",
+            "claude-opus-4-6",
+            "claude-opus-4.6"
+          ],
+          "canonicalModelId": "claude-opus-4.5",
+          "costBasis": "estimated-api-equivalent",
+          "costUsdPerTask": 0.65,
+          "effort": "high",
+          "harness": "mini-SWE-agent bash-only",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-opus",
+          "modelVersion": "4.5",
+          "notes": "The 4.6 aliases map to this 4.5 reference evaluation.",
+          "provider": "claude-code",
+          "sourceUrl": "https://www.swebench.com",
+          "successRatePct": 76.8,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "claude-sonnet-4-5",
+            "claude-sonnet-4-6",
+            "claude-sonnet-4.6"
+          ],
+          "canonicalModelId": "claude-sonnet-4.5",
+          "costBasis": "unavailable",
+          "costUsdPerTask": null,
+          "effort": "high",
+          "harness": "mini-SWE-agent bash-only",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-sonnet",
+          "modelVersion": "4.5",
+          "notes": "The 4.6 aliases map to this 4.5 reference evaluation.",
+          "provider": "claude-code",
+          "sourceUrl": "https://www.swebench.com",
+          "successRatePct": 71.4,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gpt-5.2"
+          ],
+          "canonicalModelId": "gpt-5.2",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 0.55,
+          "effort": "high",
+          "harness": "mini-SWE-agent bash-only",
+          "isDefaultEffort": true,
+          "modelFamily": "gpt",
+          "modelVersion": "5.2",
+          "notes": "",
+          "provider": "codex-cli",
+          "sourceUrl": "https://www.swebench.com",
+          "successRatePct": 72.8,
+          "uncertaintyPct": null
+        }
+      ],
+      "harnessSummary": "Standardized mini-SWE-agent bash-only harness (harness-normalized reference, not native CLI)",
+      "id": "swe-bench-verified-mini",
+      "metric": "Issues resolved (%)",
+      "metricUnit": "percent",
+      "name": "SWE-bench Verified",
+      "snapshotDate": "2026-12-21",
+      "sources": [
+        {
+          "label": "SWE-bench Official Leaderboard",
+          "url": "https://www.swebench.com"
+        }
+      ],
+      "taskCount": 500,
+      "version": "mini-SWE-agent bash-only"
+    },
+    {
+      "attribution": "Terminal-Bench Leaderboard and Vals AI Benchmark.",
+      "costCurrency": "USD",
+      "costDenominator": "attempted benchmark task",
+      "costMethodology": "API-equivalent approximate USD per attempted task from published leaderboard evaluation run totals (not subscription bills or CLI costHint multipliers)",
+      "entries": [
+        {
+          "aliases": [
+            "gemini-4-carbon-high"
+          ],
+          "canonicalModelId": "gemini-4-carbon",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 7.45,
+          "effort": "high",
+          "harness": "Antigravity CLI",
+          "isDefaultEffort": false,
+          "modelFamily": "gemini",
+          "modelVersion": "4-carbon",
+          "notes": "",
+          "provider": "antigravity-cli",
+          "sourceUrl": "https://www.tbench.ai",
+          "successRatePct": 64.5,
+          "uncertaintyPct": 3.2
+        },
+        {
+          "aliases": [
+            "gemini-4-hydrogen-high"
+          ],
+          "canonicalModelId": "gemini-4-hydrogen",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 7.56,
+          "effort": "high",
+          "harness": "Antigravity CLI",
+          "isDefaultEffort": false,
+          "modelFamily": "gemini",
+          "modelVersion": "4-hydrogen",
+          "notes": "",
+          "provider": "antigravity-cli",
+          "sourceUrl": "https://www.tbench.ai",
+          "successRatePct": 56.4,
+          "uncertaintyPct": 3
+        },
+        {
+          "aliases": [
+            "gemini-4-neon-xhigh"
+          ],
+          "canonicalModelId": "gemini-4-neon",
+          "costBasis": "estimated-api-equivalent",
+          "costUsdPerTask": 6.12,
+          "effort": "xhigh",
+          "harness": "Antigravity CLI",
+          "isDefaultEffort": false,
+          "modelFamily": "gemini",
+          "modelVersion": "4-neon",
+          "notes": "",
+          "provider": "antigravity-cli",
+          "sourceUrl": "https://www.tbench.ai",
+          "successRatePct": 61.2,
+          "uncertaintyPct": 2.8
+        },
+        {
+          "aliases": [
+            "claude-fable-5-2",
+            "claude-fable-5.2"
+          ],
+          "canonicalModelId": "claude-fable-5.2",
+          "costBasis": "estimated-api-equivalent",
+          "costUsdPerTask": 14.56,
+          "effort": "max",
+          "harness": "Claude Code",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-fable",
+          "modelVersion": "5.2",
+          "notes": "",
+          "provider": "claude-code",
+          "sourceUrl": "https://www.tbench.ai",
+          "successRatePct": 65.8,
+          "uncertaintyPct": 2.8
+        },
+        {
+          "aliases": [
+            "claude-haiku-5-5",
+            "claude-haiku-5.5"
+          ],
+          "canonicalModelId": "claude-haiku-5.5",
+          "costBasis": "unavailable",
+          "costUsdPerTask": null,
+          "effort": "max",
+          "harness": "Claude Code",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-haiku",
+          "modelVersion": "5.5",
+          "notes": "",
+          "provider": "claude-code",
+          "sourceUrl": "https://www.tbench.ai",
+          "successRatePct": 33.3,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "claude-opus-5-5",
+            "claude-opus-5.5"
+          ],
+          "canonicalModelId": "claude-opus-5.5",
+          "costBasis": "estimated-api-equivalent",
+          "costUsdPerTask": 13.89,
+          "effort": "max",
+          "harness": "Claude Code",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-opus",
+          "modelVersion": "5.5",
+          "notes": "",
+          "provider": "claude-code",
+          "sourceUrl": "https://www.tbench.ai",
+          "successRatePct": 65.8,
+          "uncertaintyPct": 3.1
+        },
+        {
+          "aliases": [
+            "claude-sonnet-5-5",
+            "claude-sonnet-5.5"
+          ],
+          "canonicalModelId": "claude-sonnet-5.5",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 10.75,
+          "effort": "max",
+          "harness": "Claude Code",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-sonnet",
+          "modelVersion": "5.5",
+          "notes": "",
+          "provider": "claude-code",
+          "sourceUrl": "https://www.tbench.ai",
+          "successRatePct": 63.9,
+          "uncertaintyPct": 3
+        },
+        {
+          "aliases": [
+            "gpt-6.1-sol"
+          ],
+          "canonicalModelId": "gpt-6.1-sol",
+          "costBasis": "estimated-api-equivalent",
+          "costUsdPerTask": 1.42,
+          "effort": "max",
+          "harness": "OpenAI Codex",
+          "isDefaultEffort": false,
+          "modelFamily": "gpt",
+          "modelVersion": "6.1-sol",
+          "notes": "",
+          "provider": "codex-cli",
+          "sourceUrl": "https://www.tbench.ai",
+          "successRatePct": 60.9,
+          "uncertaintyPct": 3
+        },
+        {
+          "aliases": [
+            "gpt-6.1-terra"
+          ],
+          "canonicalModelId": "gpt-6.1-terra",
+          "costBasis": "estimated-api-equivalent",
+          "costUsdPerTask": 1.36,
+          "effort": "max",
+          "harness": "OpenAI Codex",
+          "isDefaultEffort": false,
+          "modelFamily": "gpt",
+          "modelVersion": "6.1-terra",
+          "notes": "",
+          "provider": "codex-cli",
+          "sourceUrl": "https://www.tbench.ai",
+          "successRatePct": 53.3,
+          "uncertaintyPct": 3.1
+        },
+        {
+          "aliases": [
+            "gpt-6.2-astra"
+          ],
+          "canonicalModelId": "gpt-6.2-astra",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 4.69,
+          "effort": "max",
+          "harness": "OpenAI Codex",
+          "isDefaultEffort": false,
+          "modelFamily": "gpt",
+          "modelVersion": "6.2-astra",
+          "notes": "",
+          "provider": "codex-cli",
+          "sourceUrl": "https://www.tbench.ai",
+          "successRatePct": 62.1,
+          "uncertaintyPct": 2.3
+        },
+        {
+          "aliases": [
+            "gpt-6.2-sol"
+          ],
+          "canonicalModelId": "gpt-6.2-sol",
+          "costBasis": "estimated-api-equivalent",
+          "costUsdPerTask": 1.42,
+          "effort": "max",
+          "harness": "OpenAI Codex",
+          "isDefaultEffort": false,
+          "modelFamily": "gpt",
+          "modelVersion": "6.2-sol",
+          "notes": "",
+          "provider": "codex-cli",
+          "sourceUrl": "https://www.tbench.ai",
+          "successRatePct": 61.5,
+          "uncertaintyPct": 2.8
+        },
+        {
+          "aliases": [
+            "gpt-6.3-astra"
+          ],
+          "canonicalModelId": "gpt-6.3-astra",
+          "costBasis": "estimated-api-equivalent",
+          "costUsdPerTask": 4.96,
+          "effort": "max",
+          "harness": "OpenAI Codex",
+          "isDefaultEffort": false,
+          "modelFamily": "gpt",
+          "modelVersion": "6.3-astra",
+          "notes": "",
+          "provider": "codex-cli",
+          "sourceUrl": "https://www.tbench.ai",
+          "successRatePct": 68.2,
+          "uncertaintyPct": 2.1
+        },
+        {
+          "aliases": [
+            "copilot-fusion"
+          ],
+          "canonicalModelId": "copilot-fusion",
+          "costBasis": "unavailable",
+          "costUsdPerTask": null,
+          "effort": "max",
+          "harness": "GitHub Copilot",
+          "isDefaultEffort": false,
+          "modelFamily": "copilot",
+          "modelVersion": "fusion",
+          "notes": "",
+          "provider": "copilot-cli",
+          "sourceUrl": "https://www.tbench.ai",
+          "successRatePct": 71.2,
+          "uncertaintyPct": 2.9
+        }
+      ],
+      "harnessSummary": "Native coding agent CLI harnesses in hardened sandboxed terminal tasks",
+      "id": "terminal-bench-4.1",
+      "metric": "Task resolution rate (%)",
+      "metricUnit": "percent",
+      "name": "Terminal-Bench",
+      "snapshotDate": "2026-12-21",
+      "sources": [
+        {
+          "label": "Terminal-Bench Leaderboard",
+          "url": "https://www.tbench.ai"
+        },
+        {
+          "label": "Vals AI Benchmark",
+          "url": "https://www.vals.ai"
+        }
+      ],
+      "taskCount": 66,
+      "version": "4.1"
+    }
+  ],
+  "catalogRevision": "2026.12.21-1",
+  "schemaVersion": 1
+}
