@@ -9,13 +9,33 @@ import { DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
 import { remoteFederationController } from '../dispatcher-federation';
 import { getSatellite, getSatellites } from '../annex-client';
 import { getIdentity } from '../annex-identity';
+import { getPeer, peerNeedsPairing } from '../annex-peers';
+import { savedPairingIncarnation } from '../annex-pairing-incarnation';
 import { forwardPreparedAgentCall, getDelivery, isNetworkComputer } from '../annex-agent-calls';
 import { connectionAuthority } from '../connection-grants-store';
 import type { StepContext } from './engine';
 import type { AppEvent } from '../app-event-bus';
 import { subscribe as subscribeRemoteFeed } from '../remote-agent-event-feed';
+import { sanitizeRemoteDeletionWitness, type RemoteDeletionWitness } from './remote-deletion-witness';
 
-const deletedActionSources = new Set<string>();
+/** A wait copied to another host or a later pairing is never deletion evidence there. */
+function deletionPairing(target: string): string | undefined {
+  const { machine } = parseAgentAddress(target);
+  const host = getIdentity()?.fingerprint;
+  const peer = machine && getPeer(machine);
+  const incarnation = peer && savedPairingIncarnation(peer);
+  if (!host || !peer || !incarnation || peer.networkPending || peerNeedsPairing(peer)) return undefined;
+  return createHash('sha256').update(JSON.stringify(['actions.remote-deletion.v1', host.toLowerCase(), target, incarnation])).digest('hex');
+}
+
+function deletionSnapshotComplete(snapshot: SatelliteSnapshot): boolean {
+  return !snapshot.snapshotTruncated?.omitted?.some((field) => ['agents', 'quickAgents', 'dispatcher'].includes(field));
+}
+
+function snapshotContainsAgent(snapshot: SatelliteSnapshot, agentId: string): boolean {
+  return [...Object.values(snapshot.agents), ...Object.values(snapshot.quickAgents ?? {})].some((rows) => rows.some((row) =>
+    !!row && typeof row === 'object' && 'id' in row && row.id === agentId));
+}
 
 function ordinaryAgent(machine: string, snapshot: SatelliteSnapshot, agent: Agent, projectId: string): boolean {
   return !!agent && typeof agent.id === 'string' && !!agent.id && typeof agent.name === 'string'
@@ -56,7 +76,7 @@ export function remoteActionConnected(sender: string, target: string): boolean {
 }
 
 /** Same read switch as a bound get_status call, independent of send_message. */
-export function remoteSourceRefusal(sender: string | undefined, target: string, event: ActionEventKind): string | null {
+export function remoteSourceRefusal(sender: string | undefined, target: string, event: ActionEventKind, deletionWitness?: RemoteDeletionWitness): string | null {
   const { agentId, machine } = parseAgentAddress(target);
   if (!machine || !isNetworkComputer(machine)) return 'The target computer is unknown or no longer in the Annex Network.';
   const satellite = getSatellite(machine);
@@ -65,7 +85,10 @@ export function remoteSourceRefusal(sender: string | undefined, target: string, 
   const snapshot = satellite.snapshot as unknown as SatelliteSnapshot;
   if (remoteFederationController(machine)?.agentId === agentId || snapshot.dispatcher?.agent?.id === agentId
     || Object.entries(snapshot.agents).some(([projectId, agents]) => agents.some((agent) => agent.id === agentId && (projectId === DISPATCHER_PROJECT_ID || agent.projectId === DISPATCHER_PROJECT_ID || (agent as Agent & { isDispatcher?: boolean }).isDispatcher)))) return 'Remote Dispatcher or controller sources are unavailable for Actions.';
-  if (!remoteActionAgent(target) && !(event === 'agent.deleted' && deletedActionSources.has(target))) return 'The remote target is unknown or is not an ordinary durable agent.';
+  if (event === 'agent.deleted' && !deletionPairing(target)) return 'The saved pairing is unavailable for witnessing remote agent deletions.';
+  const witnessed = event === 'agent.deleted' && sanitizeRemoteDeletionWitness(deletionWitness, target, Date.now());
+  const deleted = witnessed && deletionSnapshotComplete(snapshot) && !snapshotContainsAgent(snapshot, agentId) && witnessed.pairing === deletionPairing(target);
+  if (!remoteActionAgent(target) && !deleted) return 'The remote target is unknown or is not an ordinary durable agent.';
   if (sender) {
     if (parseAgentAddress(sender).machine || !remoteActionConnected(sender, target)) return 'This Action needs an active connection from its local owner to the remote agent.';
     const direction = connectionAuthority({ agentId: sender }, { agentId, machineId: machine });
@@ -77,8 +100,8 @@ export function remoteSourceRefusal(sender: string | undefined, target: string, 
 }
 
 /** No timers or remote calls: only accepted snapshot transitions from the shared feed. */
-export function subscribeRemoteActionEvents(deliver: (event: AppEvent) => void, state: (agentId: string, value: RemoteActionState) => void, refreshed: () => void = () => {}): () => void {
-  const previous = new Map<string, Map<string, RemoteActionState>>();
+export function subscribeRemoteActionEvents(deliver: (event: AppEvent, deletionWitness?: RemoteDeletionWitness) => void, state: (agentId: string, value: RemoteActionState) => void, refreshed: () => void = () => {}): () => void {
+  const previous = new Map<string, Map<string, RemoteActionState & { deletionPairing?: string }>>();
   const accept = (machine: string, emit: boolean) => {
     if (!isNetworkComputer(machine)) { previous.delete(machine); return; }
     const satellite = getSatellite(machine);
@@ -86,13 +109,12 @@ export function subscribeRemoteActionEvents(deliver: (event: AppEvent) => void, 
     const snapshot = satellite.snapshot as unknown as SatelliteSnapshot;
     if (snapshot.snapshotTruncated?.omitted?.includes('agents')) return;
     const before = previous.get(machine);
-    const next = new Map<string, RemoteActionState>();
+    const next = new Map<string, RemoteActionState & { deletionPairing?: string }>();
     for (const agent of snapshotAgents(machine, snapshot)) {
       const id = `${agent.id}@${machine}`;
       const value = remoteActionState(id);
       if (!value) continue;
-      next.set(id, value);
-      deletedActionSources.delete(id);
+      next.set(id, { ...value, deletionPairing: deletionSnapshotComplete(snapshot) ? deletionPairing(id) : undefined });
       const old = before?.get(id);
       if (!emit || !before) continue; // Baseline and reconnect never invent activity.
       if (!old) deliver({ type: 'agent.created', agentId: id, projectPath: '', at: Date.now() });
@@ -105,11 +127,10 @@ export function subscribeRemoteActionEvents(deliver: (event: AppEvent) => void, 
     }
     // Deletion needs catalog absence, never a disconnect or omitted section.
     if (emit && before) for (const id of before.keys()) {
-      if (!next.has(id) && !Object.values(snapshot.agents).flat().some((agent) => `${agent.id}@${machine}` === id)) {
-        deletedActionSources.add(id);
-        const oldest = deletedActionSources.values().next().value;
-        if (deletedActionSources.size > 1000 && oldest) deletedActionSources.delete(oldest);
-        deliver({ type: 'agent.deleted', agentId: id, projectPath: '', at: Date.now() });
+      const pairing = before.get(id)?.deletionPairing;
+      if (!next.has(id) && deletionSnapshotComplete(snapshot) && !snapshotContainsAgent(snapshot, parseAgentAddress(id).agentId) && pairing && pairing === deletionPairing(id)) {
+        const at = Date.now();
+        deliver({ type: 'agent.deleted', agentId: id, projectPath: '', at }, { target: id, pairing, observedAt: at });
       }
     }
     previous.set(machine, next);
@@ -121,7 +142,7 @@ export function subscribeRemoteActionEvents(deliver: (event: AppEvent) => void, 
     // Hook/approval frames carry no trustworthy turn state; do not interpret their raw payloads.
     if (event.kind === 'snapshot') accept(event.machineId, true);
   });
-  return () => { unsubscribe(); previous.clear(); deletedActionSources.clear(); };
+  return () => { unsubscribe(); previous.clear(); };
 }
 
 export function canonicalActionReference(id: string): string {

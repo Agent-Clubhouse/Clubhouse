@@ -445,7 +445,7 @@ function broadcastChanged(): void {
 function createEngine(): ActionsEngine {
   const canStartAgents = (id: string) => isOrchestrationEnabled(id) || knownAgent(id)?.orchestrates === true;
   const rights = createGrantRights({
-    remoteSourceRefusal: (sender, target, event) => sender && isDispatcherAgentId(sender) && !isDispatcherEnabled() ? 'The owning Dispatcher is off.' : remoteSourceRefusal(sender, target, event),
+    remoteSourceRefusal: (sender, target, event, deletionWitness) => sender && isDispatcherAgentId(sender) && !isDispatcherEnabled() ? 'The owning Dispatcher is off.' : remoteSourceRefusal(sender, target, event, deletionWitness),
     remoteMessageRefusal: (sender, target) => isDispatcherAgentId(sender) && !isDispatcherEnabled() ? 'The owning Dispatcher is off.' : remoteMessageRefusal(sender, target),
     agentName: facts.agentName,
     parentOf: facts.parentOf,
@@ -587,7 +587,7 @@ async function startActionsNow(): Promise<void> {
   powerMonitor.on('resume', onResume);
   unsubs.push(() => powerMonitor.removeListener('resume', onResume));
   engine.start();
-  unsubs.push(subscribeRemoteActionEvents((event) => withoutGroupWriteScope(() => engine?.handleEvent(event)),
+  unsubs.push(subscribeRemoteActionEvents((event, deletionWitness) => withoutGroupWriteScope(() => engine?.handleEvent(event, deletionWitness)),
     (id, value) => withoutGroupWriteScope(() => engine?.handleRemoteAgentState(id, value)),
     () => withoutGroupWriteScope(() => engine?.tick())));
   syncPresence();

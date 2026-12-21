@@ -426,3 +426,15 @@ it('round-trips paused remote waits and offline notices without changing legacy 
   ], offlineDevices: { bad: { since: NaN, notifiedActionIds: [] }, computer: { since: 200, notifiedActionIds: ['notice', 42, 'notice'] } } } });
   expect(result).toEqual({ version: 1, actions: [], state: { nextAt: {}, waits: [base, paused], offlineDevices } });
 });
+
+it('retains only target-bound well-formed deletion witnesses without changing legacy waits', () => {
+  const target = `worker@${'aa:'.repeat(15)}aa`;
+  const base = { actionId: 'deleted', agentId: target, startedAt: 200, dueAt: 300200, chain: [], detail: 'Worker was deleted' };
+  const witness = { target, pairing: 'ab'.repeat(32), observedAt: 100 };
+  const migrate = migrations.get('actions.json')!;
+  const state = { nextAt: {}, waits: [base, { ...base, deletionWitness: { ...witness, rawPayload: 'discard' } }] };
+  expect(migrate(JSON.parse(JSON.stringify({ state })))).toEqual({ version: 1, actions: [], state: { nextAt: {}, waits: [base, { ...base, deletionWitness: witness }] } });
+  for (const deletionWitness of [null, {}, { ...witness, target: 'never-seen' }, { ...witness, pairing: 'invalid' }, { ...witness, observedAt: 201 }, { ...witness, observedAt: -1 }, { ...witness, observedAt: Infinity }]) {
+    expect(migrate({ state: { nextAt: {}, waits: [{ ...base, deletionWitness }] } })).toEqual({ version: 1, actions: [], state: { nextAt: {}, waits: [base] } });
+  }
+});

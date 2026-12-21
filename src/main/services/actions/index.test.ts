@@ -2,6 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { emitLocalQueueTransition } from '../message-queue-events';
 import type { AppEvent, AppEventInput } from '../app-event-bus';
 import { CHAT_CONTRACT_VERSION, type ChatEvent } from '../../../shared/chat';
+import type { AnnexPeer } from '../../../shared/types';
+import { freshSavedPairing } from '../annex-pairing-incarnation';
+import type { EngineState } from './engine';
+import { remoteSourceRefusal } from './remote-targets';
 import type { SatelliteConnection } from '../annex-client';
 import { publishRemoteAgentEvent } from '../remote-agent-event-feed';
 import type { PendingPermissionInfo } from '../../../shared/permission-types';
@@ -17,6 +21,10 @@ const h = vi.hoisted(() => ({
   remote: null as SatelliteConnection | null,
   remoteOnline: undefined as boolean | undefined,
   remoteConnected: true,
+  remoteRead: true,
+  remoteNetwork: true,
+  localMachine: 'bb:'.repeat(15) + 'bb',
+  peer: undefined as AnnexPeer | undefined,
   focused: true,
   idle: 0,
   sleepSeconds: 0,
@@ -53,12 +61,13 @@ vi.mock('electron', async () => {
 vi.mock('os', () => ({ uptime: () => performance.now() / 1000 + h.sleepSeconds }));
 // Exercise the actual remote feed adapter, with only the host caches/transport faked.
 vi.mock('../annex-client', () => ({ getSatellite: () => h.remote, getSatellites: () => h.remote ? [h.remote] : [] }));
-vi.mock('../annex-identity', () => ({ getIdentity: () => undefined }));
+vi.mock('../annex-identity', () => ({ getIdentity: () => ({ fingerprint: h.localMachine }) }));
+vi.mock('../annex-peers', () => ({ getPeer: () => h.peer, peerNeedsPairing: () => false }));
 vi.mock('../dispatcher-federation', () => ({ remoteFederationController: () => undefined }));
-vi.mock('../annex-agent-calls', () => ({ isNetworkComputer: () => true, getDelivery: () => undefined, forwardPreparedAgentCall: vi.fn() }));
+vi.mock('../annex-agent-calls', () => ({ isNetworkComputer: () => h.remoteNetwork, getDelivery: () => undefined, forwardPreparedAgentCall: vi.fn() }));
 vi.mock('../connection-grants-store', () => ({
   localConnectionWakeOn: () => false,
-  connectionAuthority: () => h.remoteConnected ? { link: true, disabledTools: [] } : undefined,
+  connectionAuthority: () => h.remoteConnected ? { link: true, disabledTools: h.remoteRead ? [] : ['get_status'] } : undefined,
 }));
 vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 vi.mock('../agent-system', () => ({ isAgentRunning: (id: string) => h.running.has(id) }));
@@ -226,6 +235,10 @@ beforeEach(async () => {
   h.remote = null;
   h.remoteOnline = undefined;
   h.remoteConnected = true;
+  h.remoteRead = true;
+  h.remoteNetwork = true;
+  h.localMachine = 'bb:'.repeat(15) + 'bb';
+  h.peer = freshSavedPairing({ fingerprint: 'aa:'.repeat(15) + 'aa', role: 'member', kind: 'desktop', publicKey: 'key', alias: 'Laptop', pairedAt: '', tlsCertificateFingerprint: 'pin' } as AnnexPeer);
   h.saved = { actions: [], state: { nextAt: {}, waits: [] } };
   h.runs.clear();
   h.known.clear();
@@ -1113,5 +1126,83 @@ describe('Actions consumes the shared remote agent feed (#5503)', () => {
     await flush();
     expect(actionHistory(owned.id)).toHaveLength(1);
     expect(actionHistory(agentOwned.id)).toEqual([]);
+  });
+});
+
+describe('delayed remote deletion witnesses survive adapter and engine restart', () => {
+  const machine = 'aa:'.repeat(15) + 'aa';
+  const target = `worker@${machine}`;
+  const device = { id: machine, name: 'Laptop', kind: 'computer' } as const;
+  const input = { trigger: { kind: 'event', event: 'agent.deleted', source: { kind: 'agent', agentId: target }, delaySeconds: 300 }, steps: [{ kind: 'message', agentId: 'disp', text: 'Deleted' }] };
+  async function restoreDeletionWait() {
+    stopActions();
+    h.remote = { fingerprint: machine, alias: 'Laptop', state: 'connected', snapshotReceipt: 'before-deletion',
+      snapshot: { agents: { p: [{ id: 'worker', name: 'Worker', kind: 'durable', projectId: 'p', status: 'running' }] }, quickAgents: {} },
+    } as unknown as SatelliteConnection;
+    h.remoteOnline = true;
+    h.allowDispatcherSelf = true;
+    await startActions();
+    const action = createAction(input, { kind: 'dispatcher' });
+    const at = Date.now();
+    h.remote.snapshot!.agents = {};
+    h.remote.snapshotReceipt = 'witnessed-deletion';
+    publishRemoteAgentEvent(machine, 'snapshot');
+    expect(h.saved.state).toMatchObject({ waits: [{ actionId: action.id, deletionWitness: { target, pairing: expect.stringMatching(/^[a-f0-9]{64}$/), observedAt: at } }] });
+    await vi.advanceTimersByTimeAsync(100_000);
+    h.remoteOnline = false;
+    publishAppEvent({ type: 'device.offline', device });
+    stopActions(); // Disposes the real feed adapter and the real engine.
+    h.saved = JSON.parse(JSON.stringify(h.saved)); // Disk-shaped state, without module-local evidence.
+    h.remote.state = 'disconnected';
+    h.remote.snapshotReceipt = undefined;
+    h.remoteOnline = undefined;
+    await vi.advanceTimersByTimeAsync(60_000);
+    await startActions();
+    expect((h.saved.state as EngineState).waits[0].pausedRemainingMs).toBe(200_000);
+    h.remote.state = 'connected';
+    h.remoteOnline = true;
+    publishRemoteAgentEvent(machine, 'connection');
+    publishAppEvent({ type: 'device.online', device });
+    expect((h.saved.state as EngineState).waits[0].pausedAt).toBeDefined();
+    h.remote.snapshotReceipt = 'fresh-reconnect';
+    publishRemoteAgentEvent(machine, 'snapshot');
+    expect((h.saved.state as EngineState).waits[0].dueAt).toBe(Date.now() + 200_000 + 90_000);
+    expect(() => createAction(input, { kind: 'dispatcher' })).toThrow(/unknown/);
+    expect(remoteSourceRefusal('disp', `never-seen@${machine}`, 'agent.deleted')).toContain('unknown');
+    return action;
+  }
+  it('executes a restored witnessed deletion after the preserved remainder plus reconnect grace', async () => {
+    const action = await restoreDeletionWait();
+    await vi.advanceTimersByTimeAsync(289_999);
+    expect(h.deliver).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(actionHistory(action.id)).toMatchObject([{ outcome: 'done' }]);
+    expect(h.deliver).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(actionHistory(action.id))).not.toContain('deletionWitness');
+    expect(JSON.stringify(actionHistory(action.id))).not.toContain('pairing');
+  });
+  it.each(['connection', 'grant', 'get_status', 'unpaired', 'new-pairing', 'different-host', 'quick', 'controller', 'truncated', 'missing-witness'] as const)('refuses a restored deletion after %s authority/evidence changes', async (change) => {
+    const action = await restoreDeletionWait();
+    const wait = (h.saved.state as EngineState).waits[0];
+    if (change === 'connection') h.remoteConnected = false;
+    if (change === 'grant') h.allowDispatcherSelf = false;
+    if (change === 'get_status') h.remoteRead = false;
+    if (change === 'unpaired') { h.peer = undefined; h.remoteNetwork = false; }
+    if (change === 'new-pairing') h.peer = freshSavedPairing(h.peer!);
+    if (change === 'different-host') h.localMachine = 'cc:'.repeat(15) + 'cc';
+    if (change === 'quick') h.remote!.snapshot!.quickAgents = { p: [{ id: 'worker', kind: 'quick' }] };
+    if (change === 'controller') h.remote!.snapshot!.dispatcher = { agent: { id: 'worker' } };
+    if (change === 'truncated') h.remote!.snapshot!.snapshotTruncated = { omitted: ['quickAgents'] };
+    if (change === 'missing-witness') {
+      stopActions();
+      delete wait.deletionWitness;
+      h.saved = JSON.parse(JSON.stringify(h.saved));
+      await startActions();
+    }
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(h.deliver).not.toHaveBeenCalled();
+    expect(actionHistory(action.id).some((run) => run.outcome === 'done')).toBe(false);
+    if (change === 'unpaired') expect(remoteSourceRefusal('disp', target, 'agent.deleted', wait.deletionWitness)).toContain('Annex Network');
+    else expect(actionHistory(action.id)).toMatchObject([{ outcome: 'skipped' }]);
   });
 });

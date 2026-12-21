@@ -17,6 +17,7 @@
  * the rules here are tested without Electron.
  */
 
+import type { RemoteDeletionWitness } from './remote-deletion-witness';
 import type { LocalQueueTransition } from '../message-queue-events';
 import {
   ActionError,
@@ -79,6 +80,8 @@ export interface EngineClock {
 
 /** A wait for a delayed event trigger, kept across restarts. */
 export interface PersistedWait {
+  /** Evidence of an ordinary durable remote deletion, scoped to this wait's target and pairing. */
+  deletionWitness?: RemoteDeletionWitness;
   actionId: string;
   /** The agent the event was about, when any: each agent has its own wait. */
   agentId?: string;
@@ -227,7 +230,7 @@ export interface ActionRights {
   /** Null when the owner may do this step, else the reason in plain words. */
   checkStep(owner: ActionOwner, step: ActionStep): string | null;
   /** Null when the owner may watch what this trigger watches, else the reason in plain words. */
-  checkSource(owner: ActionOwner, trigger: ActionTrigger): string | null;
+  checkSource(owner: ActionOwner, trigger: ActionTrigger, deletionWitness?: RemoteDeletionWitness): string | null;
   /** The most actions this owner may have, or null for no limit. */
   maxActions(owner: ActionOwner): number | null;
   quickCeiling?(owner: ActionOwner): 'full_access' | 'none';
@@ -334,6 +337,7 @@ const BOARD_DETAILS: ReadonlySet<string> = new Set((['group_project.message_post
 
 /** One app event as the trigger kinds it can match. */
 interface Occurrence {
+  deletionWitness?: RemoteDeletionWitness;
   kind: ActionEventKind;
   /** The agent it is about (for agent sources and per-agent waits). */
   agentId?: string;
@@ -433,6 +437,7 @@ export class ActionsEngine {
   /** Includes repo-owner commits for the opt-in trigger, without changing existing idle summaries. */
   private lastNoProgressEvent = new Map<string, string>();
   private waitingSummaries = new Map<string, StallPendingSummary>();
+  private deletionWitnesses = new WeakMap<ActionRunTrigger | ActionRunEvent, RemoteDeletionWitness>();
   private stallDeliveries = new WeakMap<ActionRunTrigger, { agentId: string; summary: string }>();
   /** Live-only fixed windows. Ordinary events are never replayed after relaunch. */
   private turnBatches = new Map<string, EventBatch>();
@@ -1239,7 +1244,7 @@ export class ActionsEngine {
   // ── Events ──
 
   /** Feed an app event in. Returns nothing; runs start asynchronously. */
-  handleEvent(event: AppEvent): void {
+  handleEvent(event: AppEvent, deletionWitness?: RemoteDeletionWitness): void {
     if (!this.started) return;
     this.reconcileClock();
     if (event.type === 'device.offline' || event.type === 'device.online') {
@@ -1282,6 +1287,7 @@ export class ActionsEngine {
     const occurrences = this.occurrencesFor(event);
     const chain = event.chain ?? [];
     for (const occ of occurrences) {
+      if (event.type === 'agent.deleted' && deletionWitness?.target === event.agentId) occ.deletionWitness = deletionWitness;
       for (const action of this.list()) {
         if (!action.enabled || action.trigger.kind !== 'event') continue;
         if (action.trigger.event !== occ.kind) continue;
@@ -1511,7 +1517,7 @@ export class ActionsEngine {
   private onMatch(action: Action, trigger: EventTrigger, occ: Occurrence, chain: string[]): void {
     const machine = occ.agentId ? parseAgentAddress(occ.agentId).machine : undefined;
     if (machine && (this.state.offlineDevices?.[machine] || this.deps.facts.deviceOnline?.(machine) === false)) return;
-    if (machine && this.deps.rights.checkSource(action.owner, trigger)) return;
+    if (machine && this.deps.rights.checkSource(action.owner, trigger, occ.deletionWitness)) return;
     // A post ends any quiet stretch being read, refused or not: a read begun earlier never arms later (#3672).
     if (trigger.event === 'group_project.board_idle') this.idleVersions.set(action.id, (this.idleVersions.get(action.id) ?? 0) + 1);
     // A refused board watch must not reveal activity through runs, coalescing records or waits (#3672).
@@ -1536,10 +1542,12 @@ export class ActionsEngine {
     const detail = `${occ.subject} ${eventPhrase(occ.kind)}${branchText ? ` (${branchText})` : ''}`;
     this.observe(action, { type: 'trigger', trigger: 'event', event: trigger.event, delayed: delayMs > 0 });
     if (!delayMs) {
-      this.fire(action, { kind: 'event', at: this.now(), detail,
+      const runTrigger: ActionRunTrigger = { kind: 'event', at: this.now(), detail,
         ...(occ.agentId && this.deps.facts.isQuickAgent?.(occ.agentId) && { sourceAgentId: occ.agentId }),
         ...(occ.device && { device: occ.device }),
-      }, chain);
+      };
+      if (occ.deletionWitness) this.deletionWitnesses.set(runTrigger, occ.deletionWitness);
+      this.fire(action, runTrigger, chain);
       return;
     }
     const now = this.now();
@@ -1547,6 +1555,7 @@ export class ActionsEngine {
     if (existing && (existing.pausedAt !== undefined || this.keepsFirstDeadline(action, existing, occ))) return;
     const wait: PersistedWait = {
       actionId: action.id,
+      ...(trigger.event === 'agent.deleted' && occ.deletionWitness && { deletionWitness: { ...occ.deletionWitness } }),
       ...(occ.agentId && { agentId: occ.agentId }),
       ...(occ.messageId && { messageId: occ.messageId }),
       ...(occ.agentId && (trigger.source.kind === 'project' || this.deps.facts.isQuickAgent?.(occ.agentId)) && { sourceAgentId: occ.agentId }),
@@ -1602,19 +1611,29 @@ export class ActionsEngine {
 
   private readableEvent(owner: ActionOwner, event: ActionRunEvent): boolean {
     if (event.source.kind === 'agent' && event.event !== 'agent.deleted' && !this.deps.facts.agentExists(event.source.agentId)) return false;
-    return this.deps.rights.checkSource(owner, { kind: 'event', event: event.event, source: event.source }) === null;
+    return this.deps.rights.checkSource(owner, { kind: 'event', event: event.event, source: event.source }, this.deletionWitnesses.get(event)) === null;
+  }
+
+  private deletionWitnessFor(trigger: ActionRunTrigger): RemoteDeletionWitness | undefined {
+    const witness = this.deletionWitnesses.get(trigger);
+    if (witness) return witness;
+    for (const event of trigger.events ?? []) {
+      const value = this.deletionWitnesses.get(event);
+      if (value) return value;
+    }
+    return undefined;
   }
 
   /** Rebuild details from current rights, including after a queued handoff or an async step. */
   private readableTurnTrigger(action: Action, trigger: ActionRunTrigger): ActionRunTrigger | null {
     if (trigger.sourceAgentId && !this.canReadAgent(action.owner, trigger.sourceAgentId)) return null;
     if (action.trigger.kind === 'event' && action.trigger.source.kind === 'agent' && parseAgentAddress(action.trigger.source.agentId).machine
-      && this.deps.rights.checkSource(action.owner, action.trigger)) return null;
+      && this.deps.rights.checkSource(action.owner, action.trigger, this.deletionWitnessFor(trigger))) return null;
     if (this.refusedBoardWatch(action)) return null;
     if (action.trigger.kind === 'event' && action.trigger.source.kind === 'device'
       && this.deps.rights.checkSource(action.owner, action.trigger)) return null;
     if (trigger.events !== undefined) {
-      if (this.deps.rights.checkSource(action.owner, action.trigger)) return null;
+      if (this.deps.rights.checkSource(action.owner, action.trigger, this.deletionWitnessFor(trigger))) return null;
       const events = trigger.events.filter((event) => this.readableEvent(action.owner, event));
       return events.length ? { ...trigger, events, detail: this.eventDetail(events) } : null;
     }
@@ -1632,7 +1651,7 @@ export class ActionsEngine {
       action = this.actions.get(action.id) ?? action;
       if (!action.enabled || this.enforceLifetime(action) || this.eventFilterReason(action, !trigger.throttle)) return;
     }
-    const refused = this.deps.rights.checkSource(action.owner, trigger);
+    const refused = this.deps.rights.checkSource(action.owner, trigger, occ.deletionWitness);
     // Without the activity grant, even a per-turn skipped history entry would reveal activity.
     if (refused) return;
     const anyAgent = trigger.source.kind === 'any';
@@ -1646,6 +1665,7 @@ export class ActionsEngine {
       detail: `${occ.subject} ${eventPhrase(occ.kind)}${branchText ? ` (${branchText})` : ''}`,
       ...(occ.device && { device: occ.device }),
     };
+    if (occ.deletionWitness) this.deletionWitnesses.set(event, occ.deletionWitness);
     if (anyAgent ? !occ.agentId || !this.readableTurnAgent(action, occ.agentId) : !this.readableEvent(action.owner, event)) return;
     if (chain.includes(action.id) || chain.length >= MAX_CHAIN_DEPTH) {
       this.fire(action, {
@@ -1854,6 +1874,8 @@ export class ActionsEngine {
       ...(sourceAgentId && { sourceAgentId }),
       ...(wait.device && { device: wait.device }),
     };
+    if (action.trigger.kind === 'event' && action.trigger.event === 'agent.deleted' && action.trigger.source.kind === 'agent'
+      && action.trigger.source.agentId === wait.agentId && wait.deletionWitness) this.deletionWitnesses.set(trigger, wait.deletionWitness);
     if (!this.canReadProjectWait(action, wait)) {
       this.fire(action, trigger, wait.chain); // Records only a redacted rights refusal.
       return;
@@ -2183,7 +2205,7 @@ export class ActionsEngine {
     let failureCode: RunReasonCode | undefined;
     let deliveryLoss: { outcome: 'uncertain' | 'expired' | 'cancelled'; reason: string; code: RunReasonCode } | undefined;
     // What it watches is checked again on every run too: a mechanical failure, like a step.
-    const sourceRefused = this.deps.rights.checkSource(action.owner, action.trigger);
+    const sourceRefused = this.deps.rights.checkSource(action.owner, action.trigger, this.deletionWitnessFor(trigger));
     if (sourceRefused) {
       failure = `Couldn’t run: ${sourceRefused}`;
       failureCode = 'rights_refused';

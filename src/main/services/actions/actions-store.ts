@@ -15,6 +15,7 @@ import {
   type ActionRun,
   type ActionRunEvent,
 } from '../../../shared/actions';
+import { sanitizeRemoteDeletionWitness } from './remote-deletion-witness';
 import { validateActionInput } from '../../../shared/actions/validate';
 import { appLog } from '../log-service';
 import { backupUnreadableSettings, createSettingsStore } from '../settings-store';
@@ -121,8 +122,10 @@ function sanitizeState(raw: unknown): EngineState {
   if (Array.isArray(raw.waits)) {
     for (const w of raw.waits) {
       if (!isObject(w) || typeof w.actionId !== 'string' || typeof w.dueAt !== 'number' || typeof w.startedAt !== 'number') continue;
+      const deletionWitness = sanitizeRemoteDeletionWitness(w.deletionWitness, w.agentId, w.startedAt);
       const wait: PersistedWait = {
         actionId: w.actionId,
+        ...(deletionWitness && { deletionWitness }),
         startedAt: w.startedAt,
         dueAt: w.dueAt,
         ...(typeof w.pausedAt === 'number' && Number.isFinite(w.pausedAt) && w.pausedAt >= 0 && {
