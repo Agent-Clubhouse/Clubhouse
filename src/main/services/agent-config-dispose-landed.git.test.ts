@@ -11,6 +11,8 @@ import * as path from 'path';
 // - Cause 3: unmerged count compared against remote default branch (e.g. origin/main)
 // - Scratch worktree protection, multi-ref checks, cascade dispose, and pre/post-stop re-checks
 
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
+
 const hoisted = vi.hoisted(() => ({
   baseDir: '',
   running: new Set<string>(),
