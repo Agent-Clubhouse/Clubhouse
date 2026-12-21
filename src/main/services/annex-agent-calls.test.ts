@@ -3961,6 +3961,190 @@ describe('a connection made under a pairing that has since ended', () => {
 });
 
 
+describe('wake-forward characterization (#5467 Part 3)', () => {
+  const at = Date.parse('2026-12-21T12:00:00.000Z');
+  const issuedAt = '2026-12-21T12:00:00.000Z';
+  const epoch = { sender: 'self-epoch', receiver: 'peer-epoch' };
+  const target = `there@${OTHER}`;
+  let store: AnnexDeliveryStore;
+  const agentPosts = () => posts.filter(post => post.path === '/api/v1/network/agent-call');
+  const invoke = (args: Record<string, unknown> = {}, options = { authorize: () => true, current: () => true }) =>
+    forwardWakeAgentCall('here', target, 'There', args, options);
+  const followUp = (callId: string, args: Record<string, unknown> = {}) =>
+    forwardWakeAgentCall('here', target, 'There', args, { callId, requestIds: ['human-wake'] });
+  const pendingReply = (body: Record<string, unknown>) => ({ status: 200, body: {
+    result: ok(JSON.stringify({ status: 'needs_approval', callId: body.callId, requestIds: ['human-wake'], expiresAt: '2026-12-21T12:01:00.000Z' })),
+    delivery: { callId: body.callId, state: 'retry_later', reason: 'wake_approval_pending' },
+  } });
+
+  beforeEach(async () => {
+    store = useMemoryDeliveryStore();
+    vi.useFakeTimers(); vi.setSystemTime(at);
+    respond = (urlPath, body) => urlPath.endsWith('/agent-call') ? delivered(body) : { status: 200, body: { directions: [] } };
+    await setConnectionLink({ agentId: 'here' }, { agentId: 'there', machineId: OTHER }, true);
+    await setConnectionTools({ agentId: 'here' }, { agentId: 'there', machineId: OTHER }, []);
+  });
+  afterEach(() => { stop(); vi.useRealTimers(); });
+
+  it('pins exact UTF-8 envelope/reply bytes and reuses one durable callId through approval without duplicate wakes', async () => {
+    const args = { message: 'café "quoted"\nline', idempotency_key: 'wake-wire' };
+    const dispose = vi.fn();
+    let approved = false, effects = 0;
+    respond = (urlPath, body) => {
+      if (!urlPath.endsWith('/agent-call')) return { status: 200, body: { directions: [] } };
+      expect(store.get().deliveries[0]).toMatchObject({ callId: body.callId, state: 'indeterminate' });
+      if (!approved) return pendingReply(body);
+      effects++;
+      return delivered(body, 'woke café');
+    };
+    const first = await forwardWakeAgentCall('here', target, 'There', args, { authorize: () => true, current: () => true, dispose });
+    const callId = store.get().deliveries[0].callId;
+    expect(callId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    const expected = `{"v":1,"callId":"${callId}","from":{"agentId":"here","name":"Helper","projectName":"Atlas"},"to":"there","tool":"wake_agent","args":{"message":"café \\"quoted\\"\\nline","idempotency_key":"wake-wire"},"epoch":{"sender":"self-epoch","receiver":"peer-epoch"},"context":{"rootId":"${callId}","depth":0},"wake":{"version":1,"issuedAt":"${issuedAt}"}}`;
+    expect(agentPosts()).toHaveLength(1);
+    expect(agentPosts()[0].machine).toBe(OTHER);
+    expect(Buffer.from(JSON.stringify(agentPosts()[0].body))).toEqual(Buffer.from(expected));
+    expect(first).toEqual(pendingReply({ callId }).body.result);
+    expect(store.get().deliveries[0]).toMatchObject({ callId, attempts: 1, state: 'retry_later', reason: 'wake_approval_pending', result: first });
+    expect(effects).toBe(0); expect(dispose).not.toHaveBeenCalled();
+    approved = true;
+    const result = await followUp(callId, args);
+    expect(JSON.stringify(result)).toBe('{"content":[{"type":"text","text":"woke café"}]}');
+    expect(Buffer.from(JSON.stringify(agentPosts()[1].body))).toEqual(Buffer.from(expected.slice(0, -1) + ',"wakeApproval":["human-wake"]}'));
+    expect(store.get().deliveries).toHaveLength(1);
+    expect(store.get().deliveries[0]).toMatchObject({ callId, attempts: 2, state: 'delivered', result: ok(JSON.stringify({ status: 'delivered', callId, error: 'wake_result_not_replayed' })) });
+    expect(JSON.parse(textOf(await followUp(callId, args)))).toEqual({ status: 'not_sent', callId, error: 'wake_follow_up_unavailable' });
+    expect(agentPosts()).toHaveLength(2); expect(effects).toBe(1); expect(dispose).toHaveBeenCalledOnce();
+    expect(store.get().outbox).toEqual([]);
+  });
+
+  it('clones the original arguments before yielding to the caller', async () => {
+    const args = { message: 'original prompt' };
+    const result = invoke(args);
+    args.message = 'later mutation';
+    expect(await result).toEqual(ok('done there'));
+    expect(agentPosts()[0].body.args).toEqual({ message: 'original prompt' });
+  });
+
+  it.each(['network loss', 'timeout'] as const)('keeps the original callId when an approved continuation loses its reply (%s)', async failure => {
+    respond = (urlPath, body) => urlPath.endsWith('/agent-call') ? pendingReply(body) : { status: 200, body: { directions: [] } };
+    await invoke();
+    const callId = store.get().deliveries[0].callId;
+    const original = structuredClone(agentPosts()[0].body);
+    respond = urlPath => {
+      if (!urlPath.endsWith('/agent-call')) return { status: 200, body: { directions: [] } };
+      throw new Error(failure);
+    };
+    expect(JSON.parse(textOf(await followUp(callId)))).toMatchObject({ status: 'unknown', callId, error: 'wake_outcome_unconfirmed' });
+    expect(agentPosts()[1].body).toEqual({ ...original, wakeApproval: ['human-wake'] });
+    const record = store.get().deliveries[0];
+    expect(record).toMatchObject({ callId, state: 'indeterminate', reason: 'wake_call_in_flight', attempts: 2 });
+    expect(JSON.parse(textOf(await followUp(callId)))).toEqual({ status: 'not_sent', callId, error: 'wake_follow_up_unavailable' });
+    await flushOutbox(OTHER);
+    expect(store.get().deliveries).toEqual([record]); expect(agentPosts()).toHaveLength(2);
+  });
+
+  it('accepts exactly 512 KiB and refuses the next UTF-8 byte before durable admission', async () => {
+    const callId = '00000000-0000-4000-8000-000000000000';
+    const body = { v: 1, callId, from: { agentId: 'here', name: 'Helper', projectName: 'Atlas' }, to: 'there', tool: 'wake_agent',
+      args: { message: '' }, epoch, context: { rootId: callId, depth: 0 }, wake: { version: 1, issuedAt } };
+    const message = 'x'.repeat(512 * 1024 - Buffer.byteLength(JSON.stringify(body)));
+    expect(await invoke({ message })).toEqual(ok('done there'));
+    expect(Buffer.byteLength(JSON.stringify(agentPosts()[0].body))).toBe(512 * 1024);
+    expect(textOf(await invoke({ message: message + 'x' }))).toBe('That is too large to send to another computer. Send a shorter message, or a file it can read there.');
+    expect(agentPosts()).toHaveLength(1); expect(store.get().deliveries).toHaveLength(1);
+  });
+
+  it.each(['authorization', 'pairing', 'sender epoch', 'receiver epoch'] as const)('fences %s retirement during pre-transport negotiation', async change => {
+    let live = true;
+    const dispose = vi.fn();
+    vi.spyOn(transport, 'supportsWakeGrants').mockImplementationOnce(async () => {
+      if (change === 'authorization') live = false;
+      if (change === 'pairing') notePairingRenewed(OTHER);
+      if (change === 'sender epoch') state.pairing = 'replacement-self';
+      if (change === 'receiver epoch') state.peerPairing = 'replacement-peer';
+      return true;
+    });
+    const result = await forwardWakeAgentCall('here', target, 'There', {}, { authorize: () => live, current: () => live, dispose });
+    expect(JSON.parse(textOf(result))).toMatchObject({ status: 'not_sent', error: 'authorization_changed' });
+    expect(agentPosts()).toEqual([]); expect(store.get().deliveries).toEqual([]);
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it('rechecks authorization between durable admission and the wake POST', async () => {
+    let live = true;
+    const update = store.update;
+    vi.spyOn(store, 'update').mockImplementationOnce(async (change, time, precondition) => {
+      await update(change, time, precondition); live = false;
+    });
+    const result = await invoke({}, { authorize: () => live, current: () => live });
+    expect(JSON.parse(textOf(result))).toMatchObject({ status: 'not_sent', error: 'authorization_changed' });
+    expect(agentPosts()).toEqual([]);
+    expect(store.get().deliveries[0]).toMatchObject({ state: 'indeterminate', attempts: 1 });
+  });
+
+  it.each(['authorization', 'pairing', 'sender epoch', 'receiver epoch'] as const)('keeps unknown after post-transport %s retirement', async change => {
+    let live = true;
+    respond = (urlPath, body) => {
+      if (!urlPath.endsWith('/agent-call')) return { status: 200, body: { directions: [] } };
+      if (change === 'authorization') live = false;
+      if (change === 'pairing') notePairingRenewed(OTHER);
+      if (change === 'sender epoch') state.pairing = 'replacement-self';
+      if (change === 'receiver epoch') state.peerPairing = 'replacement-peer';
+      return delivered(body, 'late result');
+    };
+    const result = await invoke({}, { authorize: () => live, current: () => live });
+    const callId = store.get().deliveries[0].callId;
+    expect(JSON.parse(textOf(result))).toEqual({ status: 'unknown', callId, error: 'authorization_changed',
+      message: 'The original wake outcome is unknown. Do not resubmit automatically; use the receipt GET and inspect the recipient before new work.' });
+    expect(store.get().deliveries[0]).toMatchObject({ callId, state: 'indeterminate', attempts: 1 });
+    expect(store.get().deliveries[0].result).toBeUndefined();
+    expect(JSON.parse(textOf(await followUp(callId)))).toMatchObject({ status: 'not_sent', error: 'wake_follow_up_unavailable' });
+    expect(agentPosts()).toHaveLength(1); expect(store.get().outbox).toEqual([]);
+  });
+
+  it('persists terminal refusal across restart and refuses to dispatch the same wake again', async () => {
+    const refusal = { ...ok('Wake refused by the receiver.'), isError: true };
+    respond = (urlPath, body) => urlPath.endsWith('/agent-call') ? { status: 200, body: { result: refusal,
+      delivery: { callId: body.callId, state: 'refused', reason: 'tool_denied', receiptAt: issuedAt } } } : { status: 200, body: { directions: [] } };
+    expect(await invoke()).toEqual(refusal);
+    const callId = store.get().deliveries[0].callId;
+    const persisted = store.get();
+    expect(persisted.deliveries[0]).toMatchObject({ callId, state: 'refused', reason: 'tool_denied', attempts: 1,
+      result: { ...ok(JSON.stringify({ status: 'refused', callId, error: 'wake_result_not_replayed' })), isError: true } });
+    stop(); stop = startFixture(store);
+    expect(JSON.parse(textOf(await followUp(callId)))).toEqual({ status: 'not_sent', callId, error: 'wake_follow_up_unavailable' });
+    await flushOutbox(OTHER);
+    expect(store.get()).toEqual(persisted); expect(agentPosts()).toHaveLength(1);
+  });
+
+  it.each(['indeterminate receipt', 'missing receipt', 'network loss', 'timeout'] as const)('retains %s uncertainty and retries only receipt GET with the exact durable callId', async shape => {
+    respond = (urlPath, body) => {
+      if (!urlPath.endsWith('/agent-call')) return { status: 200, body: { directions: [] } };
+      if (shape === 'network loss' || shape === 'timeout') throw new Error(shape);
+      return { status: 200, body: { result: ok('effect may have happened'),
+        ...(shape === 'indeterminate receipt' && { delivery: { callId: body.callId, state: 'indeterminate', reason: 'wake_effect_unconfirmed', receiptAt: issuedAt } }),
+      } };
+    };
+    const result = await invoke();
+    const record = store.get().deliveries[0], callId = record.callId;
+    expect(JSON.parse(textOf(result))).toEqual({ status: 'unknown', callId, error: 'wake_outcome_unconfirmed',
+      message: 'The original wake outcome is unknown. Do not resubmit automatically; use the receipt GET and inspect the recipient before new work.' });
+    expect(record).toMatchObject({ state: 'indeterminate', attempts: 1 }); expect(record.result).toBeUndefined();
+    stop(); stop = startFixture(store);
+    const read = vi.fn(async (_machine: string, _query: DirectCallReceiptQuery): Promise<unknown> => { throw new Error('receipt network loss'); });
+    expect(await reconcileDirectCall('here', callId, read)).toMatchObject({ callId, state: 'indeterminate' });
+    read.mockResolvedValueOnce({ callId, state: 'delivered', receiptAt: issuedAt });
+    expect(await reconcileDirectCall('here', callId, read)).toEqual({ callId, state: 'delivered', receiptAt: issuedAt });
+    const query = { callId, callerId: 'here', targetId: 'there', epoch, payloadHash: record.payloadHash };
+    expect(read.mock.calls).toEqual([[OTHER, query], [OTHER, query]]);
+    expect(JSON.parse(textOf(await followUp(callId)))).toEqual({ status: 'not_sent', callId, error: 'wake_follow_up_unavailable' });
+    vi.setSystemTime(at + 3_600_000); await flushOutbox(OTHER);
+    expect(store.get().deliveries).toEqual([record]); expect(store.get().outbox).toEqual([]);
+    expect(agentPosts()).toHaveLength(1);
+  });
+});
+
 describe('prepared-forward characterization (#5467 Part 2)', () => {
   const at = Date.parse('2026-12-21T12:00:00.000Z');
   const epoch = { sender: 'self-epoch', receiver: 'peer-epoch' };

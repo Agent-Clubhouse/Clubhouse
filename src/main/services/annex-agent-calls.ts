@@ -1083,7 +1083,7 @@ export async function forwardAgentCall(callerId: string, targetId: string, targe
 
 interface IdempotentForwardTemplate<Admission, Outcome> {
   replay(): McpToolResult | undefined;
-  admit(): Promise<{ admission: Admission } | { result: McpToolResult }>;
+  admit(): { admission: Admission } | { result: McpToolResult } | Promise<{ admission: Admission } | { result: McpToolResult }>;
   dispatch(admission: Admission): Promise<Outcome>;
   settle(outcome: Outcome, admission: Admission): McpToolResult | Promise<McpToolResult>;
   release?(): void;
@@ -1102,7 +1102,9 @@ async function executeIdempotentForward<Admission, Outcome>(plan: IdempotentForw
   try {
     const replay = plan.replay();
     if (replay) return replay;
-    const admitted = await plan.admit();
+    // Synchronous adapters must prepare their envelope before the caller can mutate its arguments.
+    const admission = plan.admit();
+    const admitted = admission instanceof Promise ? await admission : admission;
     if ('result' in admitted) return admitted.result;
     const outcome = await plan.dispatch(admitted.admission);
     return await plan.settle(outcome, admitted.admission);
@@ -1273,45 +1275,57 @@ export async function forwardWakeAgentCall(callerId: string, targetId: string, t
   const callId = options.callId ?? randomUUID();
   const failure = (error: string) => text(JSON.stringify({ status: 'not_sent', callId, error }), true);
   let held = sourceWakeCalls.get(callId), transferred = false;
-  try {
-    const machine = remoteMachineOf(targetId), owner = transport, store = deliveries, self = selfFingerprint(), generation = lifecycle;
-    if (!machine || !self || !owner || !/^[A-Za-z0-9_.:-]{1,200}$/.test(callId)) return failure('invalid_wake_call');
-    if (options.requestIds && (!Array.isArray(options.requestIds) || !options.requestIds.length || options.requestIds.length > 2
-      || options.requestIds.some(id => typeof id !== 'string' || !id || id.length > 200))) return failure('invalid_wake_approval');
-    if (held) {
-      if (wakeCallFollowUpRefusal(callerId, targetId, args, callId) || !options.requestIds
-        || deliveryHash([...options.requestIds].sort()) !== deliveryHash([...(held.requestIds ?? [])].sort())) return failure('wake_follow_up_unavailable');
-      // A continuation uses the original local one-shot permission, not a second Ask.
-      held.requestIds = [...options.requestIds];
-    } else {
-      if (options.callId || options.requestIds || !options.authorize || !options.current) return failure('wake_follow_up_unavailable');
-      if (sourceWakeCalls.size >= WAKE_CALL_LIMIT) return failure('wake_call_capacity');
-      const publication = captureControllerPublication(machine), pairing = wakePairings.capture(machine);
-      const trust = () => { const peer = annexPeers.listPeers().find(peer => peer.fingerprint.toLowerCase() === machine); return peer && deliveryHash([annexPeers.trustOf(peer), peer.kind]); };
-      const originalTrust = trust(), connectionGeneration = owner.connectionGeneration?.(machine), direction = deliveryHash(connectionAuthority({ agentId: callerId }, { agentId: parseAgentAddress(targetId).agentId, machineId: machine }));
-      const originalCurrent = options.current;
-      const current = () => self === selfFingerprint() && owner === transport && store === deliveries && generation === lifecycle
-        && publication.current() && pairing.current() && !!originalTrust && trust() === originalTrust && directMember(machine)
-        && owner.connectionGeneration?.(machine) === connectionGeneration
-        && direction === deliveryHash(connectionAuthority({ agentId: callerId }, { agentId: parseAgentAddress(targetId).agentId, machineId: machine }))
-        && originalCurrent();
-      if (!directEpoch(publication.epoch) || !current()) return failure('authorization_changed');
-      held = { callId, callerId, targetId, argsHash: deliveryHash(args), issuedAt: new Date().toISOString(), current,
-        authorize: options.authorize, dispose: options.dispose, expiresAt: Date.now() + GRANT_REQUEST_TTL_MS, busy: false, pending: false };
-      sourceWakeCalls.set(callId, held); transferred = true;
-    }
-    const original = held;
-    original.busy = true;
-    try {
+  let admitted: SourceWakeCall | undefined;
+  return executeIdempotentForward<SourceWakeCall, McpToolResult>({
+    // Only a known pending approval can continue; terminal/unknown wakes never replay a POST.
+    replay: () => undefined,
+    admit: () => {
+      const machine = remoteMachineOf(targetId), owner = transport, store = deliveries, self = selfFingerprint(), generation = lifecycle;
+      if (!machine || !self || !owner || !/^[A-Za-z0-9_.:-]{1,200}$/.test(callId)) return { result: failure('invalid_wake_call') };
+      if (options.requestIds && (!Array.isArray(options.requestIds) || !options.requestIds.length || options.requestIds.length > 2
+        || options.requestIds.some(id => typeof id !== 'string' || !id || id.length > 200))) return { result: failure('invalid_wake_approval') };
+      if (held) {
+        if (wakeCallFollowUpRefusal(callerId, targetId, args, callId) || !options.requestIds
+          || deliveryHash([...options.requestIds].sort()) !== deliveryHash([...(held.requestIds ?? [])].sort())) return { result: failure('wake_follow_up_unavailable') };
+        // A continuation uses the original local one-shot permission, not a second Ask.
+        held.requestIds = [...options.requestIds];
+      } else {
+        if (options.callId || options.requestIds || !options.authorize || !options.current) return { result: failure('wake_follow_up_unavailable') };
+        if (sourceWakeCalls.size >= WAKE_CALL_LIMIT) return { result: failure('wake_call_capacity') };
+        const publication = captureControllerPublication(machine), pairing = wakePairings.capture(machine);
+        const trust = () => { const peer = annexPeers.listPeers().find(peer => peer.fingerprint.toLowerCase() === machine); return peer && deliveryHash([annexPeers.trustOf(peer), peer.kind]); };
+        const originalTrust = trust(), connectionGeneration = owner.connectionGeneration?.(machine), direction = deliveryHash(connectionAuthority({ agentId: callerId }, { agentId: parseAgentAddress(targetId).agentId, machineId: machine }));
+        const originalCurrent = options.current;
+        const current = () => self === selfFingerprint() && owner === transport && store === deliveries && generation === lifecycle
+          && publication.current() && pairing.current() && !!originalTrust && trust() === originalTrust && directMember(machine)
+          && owner.connectionGeneration?.(machine) === connectionGeneration
+          && direction === deliveryHash(connectionAuthority({ agentId: callerId }, { agentId: parseAgentAddress(targetId).agentId, machineId: machine }))
+          && originalCurrent();
+        if (!directEpoch(publication.epoch) || !current()) return { result: failure('authorization_changed') };
+        held = { callId, callerId, targetId, argsHash: deliveryHash(args), issuedAt: new Date().toISOString(), current,
+          authorize: options.authorize, dispose: options.dispose, expiresAt: Date.now() + GRANT_REQUEST_TTL_MS, busy: false, pending: false };
+        sourceWakeCalls.set(callId, held); transferred = true;
+      }
+      admitted = held;
+      admitted.busy = true;
+      return { admission: admitted };
+    },
+    dispatch: async original => {
       const router = federationRequestRouter();
       return await forwardPreparedAgentCall(callerId, targetId, targetName, WAKE_TOOL, args, Date.now(), undefined, undefined, undefined,
         (currentArgs = args) => router?.cause(callerId, currentArgs), original.authorize, original);
-    } finally {
-      original.busy = false;
-      if (!original.pending && sourceWakeCalls.get(callId) === original) { sourceWakeCalls.delete(callId); original.dispose?.(); }
-      scheduleWakeExpiry();
-    }
-  } finally { if (!transferred) options.dispose?.(); }
+    },
+    settle: result => result,
+    release: () => {
+      try {
+        if (admitted) {
+          admitted.busy = false;
+          if (!admitted.pending && sourceWakeCalls.get(callId) === admitted) { sourceWakeCalls.delete(callId); admitted.dispose?.(); }
+          scheduleWakeExpiry();
+        }
+      } finally { if (!transferred) options.dispose?.(); }
+    },
+  });
 }
 
 async function dispatchWakeCall(original: SourceWakeCall, body: AgentCallBody): Promise<McpToolResult> {
