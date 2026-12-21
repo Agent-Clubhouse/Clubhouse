@@ -1111,6 +1111,41 @@ describe('annex-client', () => {
       expect(https.request).not.toHaveBeenCalled();
     });
 
+    it.each(['project', 'actions', 'dispatcher'] as const)('pins exact %s read HTTP bytes without a body or extra headers (#5467)', async kind => {
+      const responseBytes = '{"result":{"content":[{"type":"text","text":"row \\"quoted\\" \\n café"}],"isError":false}}';
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(responseBytes) });
+      const signal = new AbortController().signal;
+      const query = { callerId: 'reader /', epoch: { sender: 'source:1', receiver: 'recipient:1' } };
+      const options = { signal, maxResponseBytes: 1024 * 1024 };
+      const result = kind === 'project' ? await annexClient.requestAgentProjectCatalog(fingerprint, query, options)
+        : kind === 'actions' ? await annexClient.requestAgentActionsCatalog(fingerprint, query, options)
+          : await annexClient.requestDispatcherRead(fingerprint, { callerId: query.callerId, targetId: 'dispatcher', tool: 'list_handoffs', args: { direction: 'sent', state: 'offered' }, epoch: query.epoch }, options);
+      const [host, input, requestOptions] = vi.mocked(annexControl.request).mock.calls[0];
+      expect(host).toBe(fingerprint);
+      const path = kind === 'dispatcher'
+        ? '/api/v1/network/dispatcher-read?callerId=reader+%2F&targetId=dispatcher&tool=list_handoffs&args=%7B%22direction%22%3A%22sent%22%2C%22state%22%3A%22offered%22%7D&sender=source%3A1&receiver=recipient%3A1'
+        : `/api/v1/network/agent-${kind === 'project' ? 'project' : 'actions'}-catalog?callerId=reader+%2F&sender=source%3A1&receiver=recipient%3A1`;
+      expect(JSON.stringify({ method: input.method, path: input.path, body: input.body, headers: input.headers })).toBe(JSON.stringify({ method: 'GET', path }));
+      expect(input.body).toBeUndefined(); expect(input.headers).toBeUndefined();
+      expect(Object.keys(input)).toEqual(['method', 'path', 'timeoutMs', 'signal', 'maxResponseBytes']);
+      expect(input.signal).toBe(signal);
+      expect(requestOptions).toMatchObject({ signal: expect.any(AbortSignal), timeoutMs: 10_000, maxResponseBytes: 512 * 1024 });
+      expect(JSON.stringify(result)).toBe('{"status":200,"body":' + responseBytes + '}');
+      expect(annexControl.request).toHaveBeenCalledOnce(); expect(https.request).not.toHaveBeenCalled();
+    });
+    it.each(['project', 'actions'] as const)('pins exact %s read follow-up query bytes (#5467)', async kind => {
+      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from('{"result":{"content":[]}}') });
+      const query = { callerId: 'reader /', epoch: { sender: 'source:1', receiver: 'recipient:1' }, followUp: { operationId: 'original-operation', requestId: 'original-request' } };
+      const options = { signal: new AbortController().signal, maxResponseBytes: 512 * 1024 };
+      if (kind === 'project') await annexClient.requestAgentProjectCatalog(fingerprint, query, options);
+      else await annexClient.requestAgentActionsCatalog(fingerprint, query, options);
+      const [host, input] = vi.mocked(annexControl.request).mock.calls[0];
+      expect(host).toBe(fingerprint);
+      expect(input.path).toBe(`/api/v1/network/agent-${kind === 'project' ? 'project' : 'actions'}-catalog?callerId=reader+%2F&sender=source%3A1&receiver=recipient%3A1&operationId=original-operation&requestId=original-request`);
+      expect(input.method).toBe('GET'); expect(input.body).toBeUndefined(); expect(input.headers).toBeUndefined();
+      expect(annexControl.request).toHaveBeenCalledOnce(); expect(https.request).not.toHaveBeenCalled();
+    });
+
     it('MCP Actions catalog uses one bounded pinned GET with only the original foreign reader/publication, never the human catalog', async () => {
       const reply = { result: { content: [{ type: 'text', text: '{"count":0,"actions":[]}' }] } };
       vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(reply)) });
