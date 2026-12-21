@@ -6,6 +6,7 @@
  * once a commit succeeds, in-memory/metadata follow-through always finishes and
  * post-commit revocation reports 409 committed.
  */
+import { ANNEX_CONFIG_FORMAT_CONTRACTS, sanitizeDisplayPath } from './annex-config-format';
 import * as path from 'path';
 import { isFixedGrant, isHelperControlRow, normalizeTemplateGrants, type TemplateGrant } from '../../shared/agent-grant-changes';
 import type { GrantAction } from '../../shared/agent-grants';
@@ -75,7 +76,6 @@ export interface ManagedWritesReply {
 export const MANAGED_PARITY_COMMITTED_ERROR = 'managed_parity_committed_connection_changed';
 
 const PROTOTYPE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-const WINDOWS_ABS_RE = /^[A-Za-z]:[\\/]/;
 const EMBEDDED_POSIX_PATH_RE = /(^|[\s('"`])((?:\/[A-Za-z0-9._@-]+){2,}\/?)/g;
 const EMBEDDED_WIN_PATH_RE = /(^|[\s('"`])([A-Za-z]:\\(?:[^\s'"`),;:]+))/g;
 const MAX_SKILL_FILES = 500;
@@ -252,15 +252,6 @@ const committedRevoked = (): ManagedWritesReply => ({
   status: 409,
   body: { error: MANAGED_PARITY_COMMITTED_ERROR, committed: true },
 });
-
-function sanitizeDisplayPath(value: string): string {
-  const clean = redactSecretValues(value);
-  if (!clean.startsWith('~') && (path.isAbsolute(clean) || WINDOWS_ABS_RE.test(clean))) {
-    const base = path.posix.basename(clean.replace(/\\/g, '/').replace(/\/+$/, ''));
-    return clean.endsWith('/') ? `.../${base}/` : `.../${base}`;
-  }
-  return clean;
-}
 
 export function sanitizeManagedErrorMessage(text: string): string {
   const clean = redactSecretValues(text);
@@ -1300,3 +1291,6 @@ export function createAnnexManagedWritesHost(overrides: Partial<AnnexManagedWrit
 export function createDefaultAnnexManagedWritesHost() {
   return createAnnexManagedWritesHost(getDefaultDeps());
 }
+
+/** Formatting contract for this route family. */
+export const ManagedWritesFormatContract = ANNEX_CONFIG_FORMAT_CONTRACTS.managedWrites;
