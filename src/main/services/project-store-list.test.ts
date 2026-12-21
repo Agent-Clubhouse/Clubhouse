@@ -117,10 +117,21 @@ describe('list() with a file in an older format', () => {
   it('migrates it once', async () => {
     await put(JSON.stringify([one, two]));
     const open = vi.spyOn(fsp, 'open');
+    const rename = vi.spyOn(fsp, 'rename');
 
-    for (let i = 0; i < 3; i++) await expect(list()).resolves.toEqual([one, two]);
+    await expect(list()).resolves.toEqual([one, two]);
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(open.mock.calls.map(([file]) => path.basename(String(file)))).toEqual([
+      expect.stringMatching(/^\.projects\.json\.bak\.tmp-\d+-\d+$/),
+      expect.stringMatching(/^\.projects\.json\.tmp-\d+-\d+$/),
+    ]);
+    expect(rename.mock.calls.map(([, to]) => String(to))).toEqual([`${storePath}.bak`, storePath]);
 
-    expect(open).toHaveBeenCalledTimes(1);
+    open.mockClear();
+    rename.mockClear();
+    for (let i = 0; i < 2; i++) await expect(list()).resolves.toEqual([one, two]);
+    expect(open).not.toHaveBeenCalled();
+    expect(rename).not.toHaveBeenCalled();
     await expect(onDisk()).resolves.toEqual({ version: 1, projects: [one, two] });
   });
 
@@ -154,13 +165,16 @@ describe('list() with a file in an older format', () => {
 
     vi.setSystemTime(start + 29_999);
     await list();
-    expect(rename).toHaveBeenCalledTimes(1);
+    expect(rename.mock.calls.map(([, to]) => String(to))).toEqual([`${storePath}.bak`]);
     await expect(peekProjectsChecked({ strict: true })).resolves.toMatchObject({ readable: false });
 
     vi.setSystemTime(start + 30_000);
     await expect(list()).resolves.toEqual([one]);
-    expect(rename).toHaveBeenCalledTimes(2);
+    expect(rename.mock.calls.map(([, to]) => String(to))).toEqual([`${storePath}.bak`, `${storePath}.bak`, storePath]);
     await expect(peekProjectsChecked({ strict: true })).resolves.toEqual({ projects: [one], readable: true });
+    rename.mockClear();
+    await expect(list()).resolves.toEqual([one]);
+    expect(rename).not.toHaveBeenCalled();
   });
 
   it('rewrites it with the next change', async () => {

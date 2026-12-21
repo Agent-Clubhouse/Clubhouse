@@ -84,7 +84,10 @@ it.each(['controller', 'pause'] as const)('refuses a %s change after the real ha
   expect(staged).toBe(true);
   expect(result.isError).toBe(true);
   expect(result.content[0]).toMatchObject({ text: expect.stringContaining('No further management effect') });
-  expect(fsp.rename).not.toHaveBeenCalled();
+  const renameTargets = vi.mocked(fsp.rename).mock.calls.map(([, to]) => String(to));
+  expect(renameTargets.filter(to => to === store)).toEqual([]);
+  expect(renameTargets).toEqual([`${store}.bak`]);
+  expect(await actual.readFile(`${store}.bak`, 'utf8')).toBe(before);
   expect(await actual.readFile(store, 'utf8')).toBe(before);
   // The same local handler still works: a revoked remote scope never becomes a local cap.
   expect((await callTool('controller', 'update_project', { project: 'p', display_name: 'Local' })).isError).not.toBe(true);
@@ -103,7 +106,10 @@ it.each(['controller', 'pause'] as const)('independent review: remote close_proj
   const result = await federationReceiver.receive({ origin: { machineId: 'peer', machineName: 'Peer', agentId: 'sender', agentName: 'Sender' }, targetId: 'controller', deliveryId: 'close-call', cause: { rootId: 'root', depth: 0 }, tool: 'close_project', args: { projectId: 'p' } });
   expect(staged).toBe(true);
   expect.soft(result.isError).toBe(true);
-  expect.soft(fsp.rename).not.toHaveBeenCalled();
+  const renameTargets = vi.mocked(fsp.rename).mock.calls.map(([, to]) => String(to));
+  expect.soft(renameTargets.filter(to => to === store)).toEqual([]);
+  expect.soft(renameTargets).toEqual([`${store}.bak`]);
+  expect(await actual.readFile(`${store}.bak`, 'utf8')).toBe(before);
   expect(await actual.readFile(store, 'utf8')).toBe(before);
 });
 
