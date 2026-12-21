@@ -1,17 +1,9 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { applyGrantChanges } from '../../../shared/agent-grant-changes';
-import { defaultGrants } from '../../../shared/default-grants';
 import type { AgentGrantChanges } from '../../../shared/agent-grant-changes';
-import type { GrantMode } from '../../../shared/agent-grants';
-const h = vi.hoisted(() => ({ mode: 'allow' as GrantMode, enabled: true, saved: undefined as AgentGrantChanges | undefined, handler: vi.fn() }));
+const h = vi.hoisted(() => ({ enabled: true, saved: undefined as AgentGrantChanges | undefined, handler: vi.fn() }));
 vi.mock('../dispatcher/dispatcher-service', async (importOriginal) => ({
   ...await importOriginal<typeof import('../dispatcher/dispatcher-service')>(),
   getDispatcherState: () => ({ enabled: h.enabled, path: '/dispatcher', config: { id: 'dispatcher', access: 'full_access' } }),
-}));
-vi.mock('../agent-grants-service', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../agent-grants-service')>(),
-  grantsFromFacts: () => applyGrantChanges(defaultGrants({ dispatcher: true, helper: false, orchestrates: false, crossProject: false }),
-    { changes: [{ action: 'settings.app.read', target: { kind: 'app' }, mode: h.mode }, ...(h.saved?.changes ?? [])], template: h.saved?.template }),
 }));
 vi.mock('../free-agent-settings', async (importOriginal) => ({
   ...await importOriginal<typeof import('../free-agent-settings')>(),
@@ -31,13 +23,13 @@ import { registerGlobalTool, registerToolTemplate, preflightDispatcherTool, _res
 import type { McpBinding } from './types';
 
 beforeEach(() => {
-  _resetForTesting(); h.mode = 'allow'; h.enabled = true; h.saved = undefined; h.handler.mockReset();
+  _resetForTesting(); h.enabled = true; h.saved = undefined; h.handler.mockReset();
   registerGlobalTool('read_fixture', { description: 'Read fixture', inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] } }, h.handler,
     { group: 'dispatcher', grant: { actions: ['settings.app.read'], target: 'app' } });
 });
 
 it.each(['allow', 'ask', 'off'] as const)('evaluates saved Dispatcher %s through the shared evaluator without running anything', async mode => {
-  h.mode = mode;
+  h.saved = { changes: [{ action: 'settings.app.read', target: { kind: 'app' }, mode }] };
   expect(await preflightDispatcherTool('dispatcher', 'read_fixture', { id: 'one' })).toBe(mode !== 'off');
   expect(h.handler).not.toHaveBeenCalled();
 });
