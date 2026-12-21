@@ -15,12 +15,12 @@ import * as os from 'os';
 import { McpServerEntry, SkillEntry, AgentTemplateEntry, PermissionsConfig, ProjectAgentDefaults, LaunchWrapperConfig, McpCatalogEntry, WrapperCatalogSnapshot } from '../../shared/types';
 import { appLog } from './log-service';
 import { pathExists } from './fs-utils';
-import { backupUnreadableFile, replaceFile } from './settings-store';
+import { backupUnreadableFile } from './settings-store';
+import { readStateFile, readStateFileWithBackup, writeStateFileWithBackup } from '../util/state-file-backup';
 import { ensureLocalExcludesOnce } from './local-excludes';
 import { validateCommandPrefix } from './command-prefix-validation';
 
 const LOG_NS = 'core:agent-settings';
-
 import { UnsupportedPermissionRulesError } from './permission-rules-error';
 import { MANAGED_SKILLS_MANIFEST, MAX_LISTED_SKILLS, skillsFolderOf } from '../../shared/skills-folder';
 export { UnsupportedPermissionRulesError } from './permission-rules-error';
@@ -808,45 +808,51 @@ async function readSettings(projectPath: string, strict = false): Promise<Projec
   const backupFile = `${settingsFile}.bak`;
   const emptySettings = { defaults: {}, quickOverrides: {} };
 
-  try {
-    const raw = JSON.parse(await fsp.readFile(settingsFile, 'utf-8'));
-    if (strict) assertStrictProjectSettings(raw);
-    if (!raw.defaults) raw.defaults = {};
-    if (!raw.quickOverrides) raw.quickOverrides = {};
-    return raw;
-  } catch (err) {
-    // Missing settings file is a normal condition — most projects won't have one.
-    if (isEnoent(err)) {
-      if (strict) {
-        let backupExists = false;
-        try { await fsp.stat(backupFile); backupExists = true; }
-        catch (backupError) { if (!isEnoent(backupError)) throw new Error('Project settings are unreadable.'); }
-        if (backupExists) throw new Error('Project settings need recovery before they can be displayed.');
-      }
-      return emptySettings;
+  const { primary, backup } = await readStateFileWithBackup(settingsFile, {
+    backupPath: backupFile,
+    primary: {
+      read: (file) => fsp.readFile(file, 'utf-8'),
+      parse: (body): ProjectSettings => {
+        const raw = JSON.parse(body);
+        if (strict) assertStrictProjectSettings(raw);
+        if (!raw.defaults) raw.defaults = {};
+        if (!raw.quickOverrides) raw.quickOverrides = {};
+        return raw;
+      },
+    },
+    shouldFallback: (primary) => {
+      if (strict || primary.state === 'missing' || primary.state === 'good') return false;
+      const err = primary.error;
+      appLog(LOG_NS, 'warn', `Failed to read project settings from ${settingsFile} — failed to parse; attempting recovery from backup`, {
+        meta: { error: err instanceof Error ? err.message : String(err) },
+      });
+      return true;
+    },
+  });
+  if (primary.state === 'good') return primary.value;
+  // Missing settings file is a normal condition — most projects won't have one.
+  if (primary.state === 'missing') {
+    if (strict) {
+      let backupExists = false;
+      try { await fsp.stat(backupFile); backupExists = true; }
+      catch (backupError) { if (!isEnoent(backupError)) throw new Error('Project settings are unreadable.'); }
+      if (backupExists) throw new Error('Project settings need recovery before they can be displayed.');
     }
-    if (strict) throw new Error('Project settings are unreadable.');
-
-    appLog(LOG_NS, 'warn', `Failed to read project settings from ${settingsFile} — failed to parse; attempting recovery from backup`, {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
-
-    try {
-      const raw = JSON.parse(await fsp.readFile(backupFile, 'utf-8'));
-      if (!raw.defaults) raw.defaults = {};
-      if (!raw.quickOverrides) raw.quickOverrides = {};
-      appLog(LOG_NS, 'warn', `Recovered project settings from backup ${backupFile}`);
-      return raw;
-    } catch (backupErr) {
-      if (!isEnoent(backupErr)) {
-        appLog(LOG_NS, 'error', `Failed to parse project settings backup from ${backupFile}`, {
-          meta: { error: backupErr instanceof Error ? backupErr.message : String(backupErr) },
-        });
-      }
-    }
-
     return emptySettings;
   }
+  if (strict) throw new Error('Project settings are unreadable.');
+
+  if (backup?.state === 'good') {
+    appLog(LOG_NS, 'warn', `Recovered project settings from backup ${backupFile}`);
+    return backup.value;
+  }
+  if (backup && backup.state !== 'missing') {
+    const backupErr = backup.error;
+    appLog(LOG_NS, 'error', `Failed to parse project settings backup from ${backupFile}`, {
+      meta: { error: backupErr instanceof Error ? backupErr.message : String(backupErr) },
+    });
+  }
+  return emptySettings;
 }
 
 /** One queue and mutation witness for symlink/case aliases of a project. */
@@ -915,30 +921,27 @@ async function writeSettings(projectPath: string, settings: ProjectSettings, pre
   const dir = path.join(projectPath, '.clubhouse');
   const file = path.join(dir, 'settings.json');
   await fsp.mkdir(dir, { recursive: true });
-  let readable = false;
-  let unreadable = false;
-  try {
-    const previous: unknown = JSON.parse(await fsp.readFile(file, 'utf-8'));
-    readable = previous !== null && typeof previous === 'object' && !Array.isArray(previous);
-    unreadable = !readable;
-  } catch (err) {
-    // telemetry-exempt: never replace a recoverable backup with unreadable live bytes.
-    unreadable = !isEnoent(err);
-  }
+  const prior = await readStateFile(file, {
+    read: (file) => fsp.readFile(file, 'utf-8'),
+    parse: (raw) => {
+      const previous: unknown = JSON.parse(raw);
+      if (previous === null || typeof previous !== 'object' || Array.isArray(previous)) throw new Error('Invalid project settings.');
+      return previous;
+    },
+  });
   precondition?.();
   // The backup and recovery copies below must not be committable by `git add -A` (#3623).
-  if (readable || unreadable) await ensureLocalExcludesOnce(projectPath);
+  if (prior.state !== 'missing') await ensureLocalExcludesOnce(projectPath);
   precondition?.();
-  if (readable) await fsp.copyFile(file, `${file}.bak`);
-  else if (unreadable) backupUnreadableFile(file);
-  if (precondition) {
-    await replaceFile(file, JSON.stringify(settings, null, 2), undefined, {
+  if (prior.state === 'corrupt' || prior.state === 'io-failed') backupUnreadableFile(file);
+  await writeStateFileWithBackup(file, JSON.stringify(settings, null, 2), {
+    backupPath: `${file}.bak`,
+    backup: prior.state === 'good' ? { kind: 'body', body: prior.raw } : { kind: 'preserve' },
+    precondition: precondition ? {
       prepare: async () => {},
       check: precondition,
-    });
-  } else {
-    await replaceFile(file, JSON.stringify(settings, null, 2), undefined);
-  }
+    } : undefined,
+  });
 }
 
 async function resolveSourceSubdirSegments(

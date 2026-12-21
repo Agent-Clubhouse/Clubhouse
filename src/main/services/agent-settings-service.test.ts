@@ -1,5 +1,5 @@
 import { setRoutingPolicyListener } from './helper-routing-changes';
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as path from 'path';
 
 vi.mock('fs/promises', () => ({
@@ -25,6 +25,23 @@ vi.mock('./settings-store', () => ({
   },
 }));
 
+// Keep existing primary-write assertions; backup publication is observed separately.
+vi.mock('../util/atomic-file', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../util/atomic-file')>();
+  return {
+    ...actual,
+    replaceFile: vi.fn(async (file: string, body: string, _mode?: number, precondition?: import('../util/atomic-file').CommitPrecondition) => {
+      if (precondition) { await precondition.prepare(); precondition.check(); }
+      if (!file.endsWith('.bak')) {
+        const fs = await import('fs/promises');
+        await fs.writeFile(file, body, 'utf-8');
+      }
+    }),
+  };
+});
+
+vi.mock('./local-excludes', () => ({ ensureLocalExcludesOnce: vi.fn(async () => {}) }));
+
 vi.mock('./fs-utils', () => ({
   pathExists: vi.fn(),
 }));
@@ -36,12 +53,15 @@ vi.mock('./log-service', () => ({
 import * as fsp from 'fs/promises';
 import { pathExists } from './fs-utils';
 import { appLog } from './log-service';
+import { backupUnreadableFile } from './settings-store';
+import { ensureLocalExcludesOnce } from './local-excludes';
+import { replaceFile } from '../util/atomic-file';
 import {
   readClaudeMd, writeClaudeMd, readPermissions, writePermissions,
   readSkillContent, writeSkillContent, deleteSkill,
   listSkills,
   readMcpRawJson, writeMcpRawJson, readMcpConfig, readCodexMcpConfig,
-  readLaunchWrapper, readDefaultMcps,
+  readLaunchWrapper, readDefaultMcps, writeDefaultMcps,
   readProjectAgentDefaults, writeProjectAgentDefaults, projectSettingsMutationState, applyAgentDefaults,
   readWrapperCatalogSnapshot, writeWrapperCatalogSnapshot,
   readMcpConfigs,
@@ -1210,5 +1230,183 @@ describe('passive native Codex MCP read', () => {
     vi.clearAllMocks(); vi.mocked(fsp.readFile).mockResolvedValueOnce(Buffer.from('secret="PRIVATE_INVALID') as never);
     expect(await readCodexMcpConfig(WORKTREE)).toEqual({ format: 'toml', raw: 'secret="PRIVATE_INVALID', validation: { ok: false, code: 'invalid_toml' } });
     expect(fsp.writeFile).not.toHaveBeenCalled(); expect(appLog).not.toHaveBeenCalled();
+  });
+});
+
+describe('project settings last-good backups (#5485)', () => {
+  const primary = path.join(PROJECT, '.clubhouse', 'settings.json');
+  const backup = `${primary}.bak`;
+  const lastGood = '{ "agentDefaults": { "instructions": "last good" } }\n';
+  const defaultReplaceFile = vi.mocked(replaceFile).getMockImplementation()!;
+  let files: Map<string, string>;
+  let events: string[];
+  let primaryReadError: NodeJS.ErrnoException | undefined;
+  let failedDestination: string | undefined;
+  let afterBackup: (() => void) | undefined;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    files = new Map();
+    events = [];
+    primaryReadError = undefined;
+    failedDestination = undefined;
+    afterBackup = undefined;
+    vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
+    vi.mocked(fsp.readFile).mockImplementation(async (file) => {
+      const target = String(file);
+      if (target === primary && primaryReadError) throw primaryReadError;
+      const raw = files.get(target);
+      if (raw === undefined) throw makeEnoent(target);
+      return raw;
+    });
+    vi.mocked(fsp.stat).mockImplementation(async (file) => {
+      if (!files.has(String(file))) throw makeEnoent(String(file));
+      return {} as never;
+    });
+    vi.mocked(ensureLocalExcludesOnce).mockImplementation(async () => { events.push('exclude'); });
+    vi.mocked(backupUnreadableFile).mockImplementation((file) => {
+      events.push('unreadable');
+      const raw = files.get(file);
+      if (raw === undefined) return;
+      let recovery = `${file}.unreadable`;
+      for (let attempt = 1; files.has(recovery); attempt++) recovery = `${file}.unreadable.${attempt}`;
+      files.set(recovery, raw);
+    });
+    // Exercise the real state-file helper with a deterministic atomic publication boundary.
+    vi.mocked(replaceFile).mockImplementation(async (file, body, _mode, precondition) => {
+      if (precondition) { await precondition.prepare(); precondition.check(); }
+      events.push(file);
+      if (file === failedDestination) throw new Error('synthetic publication failure');
+      files.set(file, body);
+      if (file === backup) afterBackup?.();
+    });
+  });
+
+  afterEach(() => {
+    vi.mocked(replaceFile).mockImplementation(defaultReplaceFile);
+    vi.mocked(backupUnreadableFile).mockReset();
+    vi.mocked(ensureLocalExcludesOnce).mockReset();
+  });
+
+  it.each(['corrupt', 'io-failed'] as const)('recovers a %s primary read without changing either file; strict reads refuse fallback', async (failure) => {
+    files.set(primary, '{broken');
+    files.set(backup, lastGood);
+    if (failure === 'io-failed') primaryReadError = Object.assign(new Error('permission denied'), { code: 'EACCES' });
+    const before = new Map(files);
+    expect(await readProjectAgentDefaults(PROJECT)).toEqual({ instructions: 'last good' });
+    expect(files).toEqual(before);
+    vi.mocked(fsp.readFile).mockClear();
+    await expect(readProjectAgentDefaults(PROJECT, { strict: true })).rejects.toThrow('Project settings are unreadable.');
+    expect(fsp.readFile).toHaveBeenCalledExactlyOnceWith(primary, 'utf-8');
+    expect(replaceFile).not.toHaveBeenCalled();
+    expect(backupUnreadableFile).not.toHaveBeenCalled();
+    expect(ensureLocalExcludesOnce).not.toHaveBeenCalled();
+    expect(files).toEqual(before);
+  });
+
+  it('refuses strict missing-primary recovery even when the backup is corrupt, without reading its bytes', async () => {
+    files.set(backup, '{broken backup');
+    expect(await readProjectAgentDefaults(PROJECT)).toEqual({});
+    await expect(readProjectAgentDefaults(PROJECT, { strict: true })).rejects.toThrow('Project settings need recovery before they can be displayed.');
+    expect(vi.mocked(fsp.readFile).mock.calls.every(([file]) => String(file) === primary)).toBe(true);
+    expect(files.get(backup)).toBe('{broken backup');
+    expect(replaceFile).not.toHaveBeenCalled();
+  });
+
+  it('refuses strict non-ENOENT backup stat failures without reading the backup', async () => {
+    vi.mocked(fsp.stat).mockRejectedValue(Object.assign(new Error('permission denied'), { code: 'EACCES' }));
+    await expect(readProjectAgentDefaults(PROJECT, { strict: true })).rejects.toThrow('Project settings are unreadable.');
+    expect(fsp.readFile).toHaveBeenCalledExactlyOnceWith(primary, 'utf-8');
+    expect(replaceFile).not.toHaveBeenCalled();
+  });
+
+  it.each(['corrupt', 'io-failed'] as const)('keeps both damaged files on %s reads, then copies unreadable primary bytes before saving', async (failure) => {
+    files.set(primary, '{broken primary');
+    files.set(backup, '{broken backup');
+    if (failure === 'io-failed') {
+      vi.mocked(fsp.readFile).mockRejectedValue(Object.assign(new Error('permission denied'), { code: 'EACCES' }));
+    }
+    const before = new Map(files);
+    expect(await readProjectAgentDefaults(PROJECT)).toEqual({});
+    expect(files).toEqual(before);
+    expect(replaceFile).not.toHaveBeenCalled();
+    expect(appLog).toHaveBeenCalledWith('core:agent-settings', 'error', expect.stringContaining('Failed to parse project settings backup'), expect.any(Object));
+    await writeProjectAgentDefaults(PROJECT, { instructions: 'new' });
+    expect(files.get(`${primary}.unreadable`)).toBe('{broken primary');
+    expect(files.get(backup)).toBe('{broken backup');
+    expect(JSON.parse(files.get(primary)!)).toMatchObject({ agentDefaults: { instructions: 'new' } });
+    expect(events).toEqual(['exclude', 'unreadable', primary]);
+  });
+
+  it.each(['{broken primary', 'null', '[]'])('preserves a good backup and copies invalid primary bytes %s on an update', async (raw) => {
+    files.set(primary, raw);
+    files.set(backup, lastGood);
+    await writeProjectAgentDefaults(PROJECT, { instructions: 'new' });
+    expect(files.get(backup)).toBe(lastGood);
+    expect(files.get(`${primary}.unreadable`)).toBe(raw);
+    expect(backupUnreadableFile).toHaveBeenCalledExactlyOnceWith(primary);
+    expect(events).toEqual(['exclude', 'unreadable', primary]);
+  });
+
+  it('reads and creates missing settings, then publishes the first last-good backup before the next primary update', async () => {
+    expect(await readProjectAgentDefaults(PROJECT)).toEqual({});
+    await writeProjectAgentDefaults(PROJECT, { instructions: 'first' });
+    expect(files.has(backup)).toBe(false);
+    expect(events).toEqual([primary]);
+    const first = files.get(primary)!;
+    events.length = 0;
+    expect(await readProjectAgentDefaults(PROJECT)).toEqual({ instructions: 'first' });
+    await writeProjectAgentDefaults(PROJECT, { instructions: 'second' });
+    expect(files.get(backup)).toBe(first);
+    expect(JSON.parse(files.get(primary)!)).toMatchObject({ agentDefaults: { instructions: 'second' } });
+    expect(events).toEqual(['exclude', backup, primary]);
+    expect(backupUnreadableFile).not.toHaveBeenCalled();
+    expect(fsp.copyFile).not.toHaveBeenCalled();
+  });
+
+  it('preserves an existing backup when creating a missing primary', async () => {
+    files.set(backup, lastGood);
+    await writeProjectAgentDefaults(PROJECT, { instructions: 'new' });
+    expect(files.get(backup)).toBe(lastGood);
+    expect(JSON.parse(files.get(primary)!)).toMatchObject({ agentDefaults: { instructions: 'new' } });
+    expect(events).toEqual([primary]);
+    expect(ensureLocalExcludesOnce).not.toHaveBeenCalled();
+    expect(backupUnreadableFile).not.toHaveBeenCalled();
+  });
+
+  it('aborts publication when preserving unreadable primary bytes fails', async () => {
+    files.set(primary, '{broken primary');
+    files.set(backup, lastGood);
+    vi.mocked(backupUnreadableFile).mockImplementation(() => { throw new Error('recovery copy failed'); });
+    const before = new Map(files);
+    await expect(writeProjectAgentDefaults(PROJECT, { instructions: 'new' })).rejects.toThrow('recovery copy failed');
+    expect(files).toEqual(before);
+    expect(events).toEqual(['exclude']);
+    expect(replaceFile).not.toHaveBeenCalled();
+  });
+
+  it.each(['primary', 'backup'] as const)('preserves last-good data when %s publication fails', async (failure) => {
+    files.set(primary, lastGood);
+    files.set(backup, 'older backup');
+    failedDestination = failure === 'primary' ? primary : backup;
+    await expect(writeProjectAgentDefaults(PROJECT, { instructions: 'new' })).rejects.toThrow('synthetic publication failure');
+    expect(files.get(primary)).toBe(lastGood);
+    expect(files.get(backup)).toBe(failure === 'primary' ? lastGood : 'older backup');
+    expect(events).toEqual(failure === 'primary' ? ['exclude', backup, primary] : ['exclude', backup]);
+    expect(backupUnreadableFile).not.toHaveBeenCalled();
+  });
+
+  it.each(['before-backup', 'after-backup'] as const)('fences both publications when the commit precondition expires %s', async (phase) => {
+    files.set(primary, lastGood);
+    files.set(backup, 'older backup');
+    let revoked = false;
+    if (phase === 'before-backup') {
+      vi.mocked(ensureLocalExcludesOnce).mockImplementation(async () => { revoked = true; });
+    } else afterBackup = () => { revoked = true; };
+    const precondition = () => { if (revoked) throw new Error('stale settings write'); };
+    await expect(writeDefaultMcps(PROJECT, ['new'], precondition)).rejects.toThrow('stale settings write');
+    expect(files.get(primary)).toBe(lastGood);
+    expect(files.get(backup)).toBe(phase === 'after-backup' ? lastGood : 'older backup');
+    expect(events).toEqual(phase === 'after-backup' ? ['exclude', backup] : []);
   });
 });
