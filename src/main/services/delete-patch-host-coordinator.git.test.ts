@@ -12,7 +12,7 @@ vi.mock('./base-dir', () => ({ getBaseDirPath: () => m.root }));
 vi.mock('./project-store', () => ({ projectRegistryMutationState: () => ({ generation: 0, pending: false }) }));
 vi.mock('./dispatcher/dispatcher-service', () => ({ isDispatcherIdentityAgentId: () => false, isDispatcherPath: () => false }));
 vi.mock('node:os', async original => { const actual = await original<typeof import('node:os')>(); return { ...actual, tmpdir: () => m.root ? `${m.root}/scratch` : actual.tmpdir() }; });
-vi.mock('fs', async original => ({ ...await original<typeof import('fs')>(), watch: vi.fn(() => ({ on: vi.fn().mockReturnThis(), close: vi.fn() })) }));
+vi.mock('fs', async original => ({ ...await original<typeof import('fs')>(), promises: await import('node:fs/promises'), watch: vi.fn(() => ({ on: vi.fn().mockReturnThis(), close: vi.fn() })) }));
 vi.mock('child_process', async original => {
   const actual = await original<typeof import('child_process')>();
   const { promisify } = await import('node:util');

@@ -74,9 +74,18 @@ vi.mock('fs/promises', async (original) => {
     open: async (...params: Parameters<typeof real.open>) => {
       const handle = await real.open(...params);
       const writeFile = handle.writeFile.bind(handle);
+      const close = handle.close.bind(handle);
+      let wrote = false;
       handle.writeFile = async (...args: Parameters<typeof handle.writeFile>) => {
         await writeFile(...args);
-        await current.afterWrite?.(String(params[0]));
+        wrote = true;
+      };
+      handle.close = async () => {
+        await close();
+        if (wrote) {
+          wrote = false;
+          await current.afterWrite?.(String(params[0]));
+        }
       };
       return handle;
     },

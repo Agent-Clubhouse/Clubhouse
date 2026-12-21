@@ -479,8 +479,9 @@ describe.each([0, 25])('agents.json watcher (#2729), stat taking %i ms extra', (
   });
 
   it('ignores atomic staging and backup events without reloading agents.json (#4401)', async () => {
-    expect(await shownName()).toBe('first');
+    await initializeDurableProject(projectPath);
     await settle();
+    expect(peekCachedDurableConfig(projectPath, 'durable_watch_1')?.name).toBe('first');
     const read = vi.spyOn(fsp, 'readFile');
     const changed = vi.fn();
     const off = onAgentConfigChanged(changed);
