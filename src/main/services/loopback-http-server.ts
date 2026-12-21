@@ -44,6 +44,10 @@ interface LoopbackOptions extends RequestOptions {
   addressError: string;
   /** The bridge historically replaces a pending start; other callers share it. */
   replacePendingStart?: boolean;
+  /** Force-destroy open sockets on stop (opt-in; defaults to graceful server.close()). */
+  closeConnectionsOnStop?: boolean;
+  /** Injectable http.createServer factory for unit tests. */
+  createServer?: (listener: http.RequestListener) => http.Server;
   onListening?: (port: number) => void;
   onServerError: (error: Error) => void;
   onAddressError: (error: Error) => void;
@@ -72,8 +76,10 @@ export function createLoopbackHttpServer(options: LoopbackOptions) {
     }
     if (!close) return;
     previous.server.close();
-    previous.server.closeAllConnections?.();
-    for (const socket of previous.sockets) socket.destroy();
+    if (options.closeConnectionsOnStop) {
+      previous.server.closeAllConnections?.();
+      for (const socket of previous.sockets) socket.destroy();
+    }
     previous.sockets.clear();
   }
 
@@ -90,13 +96,15 @@ export function createLoopbackHttpServer(options: LoopbackOptions) {
       let resolveReady!: (port: number) => void;
       let rejectReady!: (error: Error) => void;
       const promise = new Promise<number>((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
-      const server = http.createServer((req, res) => { void handleLoopbackRequest(req, res, options); });
+      const server = (options.createServer ?? http.createServer)((req, res) => { void handleLoopbackRequest(req, res, options); });
       const own = { server, promise, reject: rejectReady, settled: false, sockets: new Set<Socket>() };
       current = own;
-      server.on('connection', (socket: Socket) => {
-        own.sockets.add(socket);
-        socket.on('close', () => own.sockets.delete(socket));
-      });
+      if (options.closeConnectionsOnStop) {
+        server.on('connection', (socket: Socket) => {
+          own.sockets.add(socket);
+          socket.on('close', () => own.sockets.delete(socket));
+        });
+      }
       const onError = (error: Error) => {
         options.onServerError(error);
         own.settled = true;

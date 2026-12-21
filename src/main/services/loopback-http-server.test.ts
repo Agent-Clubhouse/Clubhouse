@@ -85,7 +85,7 @@ describe('loopback lifecycle', () => {
   });
 
   it('stop closes active connections, including responses deliberately kept open', async () => {
-    const server = makeServer({ handleRequest: (_req, res) => { res.writeHead(200); res.write('stream'); } });
+    const server = makeServer({ closeConnectionsOnStop: true, handleRequest: (_req, res) => { res.writeHead(200); res.write('stream'); } });
     const port = await server.start();
     const req = http.get({ host: '127.0.0.1', port });
     const [res] = await once(req, 'response') as [http.IncomingMessage];
@@ -109,11 +109,11 @@ describe('loopback lifecycle', () => {
     }
     const first = pending(40001);
     const second = pending(40002);
-    vi.spyOn(http, 'createServer')
+    const createServer = vi.fn((listener: http.RequestListener) => http.createServer(listener))
       .mockReturnValueOnce(first.fake as unknown as http.Server)
       .mockReturnValueOnce(second.fake as unknown as http.Server);
     const config = options();
-    const server = makeServer({ ...config, replacePendingStart: true });
+    const server = makeServer({ ...config, replacePendingStart: true, createServer });
     const oldReady = server.start();
     const newReady = server.start();
     await expect(oldReady).rejects.toThrow('Test server start replaced by a newer start');
@@ -133,9 +133,10 @@ describe('loopback lifecycle', () => {
     const fake = Object.assign(new EventEmitter(), {
       listen: () => { setImmediate(() => fake.emit('error', error)); }, close: vi.fn(),
     });
-    vi.spyOn(http, 'createServer').mockReturnValueOnce(fake as unknown as http.Server);
+    const createServer = vi.fn((listener: http.RequestListener) => http.createServer(listener))
+      .mockReturnValueOnce(fake as unknown as http.Server);
     const config = options();
-    const server = makeServer(config);
+    const server = makeServer({ ...config, createServer });
     const ready = server.start();
     const waiter = server.waitReady();
     await expect(ready).rejects.toBe(error);
@@ -151,8 +152,9 @@ describe('loopback lifecycle', () => {
       listen: (_port: number, _host: string, cb: () => void) => { listened = cb; },
       address: () => ({ port: 40003 }), close: vi.fn(),
     });
-    vi.spyOn(http, 'createServer').mockReturnValueOnce(fake as unknown as http.Server);
-    const server = makeServer();
+    const createServer = vi.fn((listener: http.RequestListener) => http.createServer(listener))
+      .mockReturnValueOnce(fake as unknown as http.Server);
+    const server = makeServer({ createServer });
     const ready = server.start();
     server.stop();
     await expect(ready).rejects.toThrow('Test server stopped');
