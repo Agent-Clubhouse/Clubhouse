@@ -18,7 +18,7 @@ import { flushOpenCanvases } from './canvas-flush';
 import { createMockHostEvent, installTestHostEntryUrl } from '../ipc/__test-utils__/mock-host-event';
 
 function windowWithId(id: number) {
-  return { isDestroyed: () => false, webContents: Object.assign(new EventEmitter(), { id, isDestroyed: () => false, send: vi.fn() }) };
+  return { isDestroyed: () => false, webContents: Object.assign(new EventEmitter(), { id, isDestroyed: (): boolean => false, send: vi.fn() }) };
 }
 
 beforeEach(() => { installTestHostEntryUrl(); });
