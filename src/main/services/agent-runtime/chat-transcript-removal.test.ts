@@ -9,6 +9,10 @@ import { CHAT_CONTRACT_VERSION, type ChatEvent } from '../../../shared/chat';
 const m = vi.hoisted(() => ({ root: '', rm: undefined as undefined | (() => never) }));
 vi.mock('electron', () => ({ app: { getPath: () => m.root } }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
+vi.mock('fs', async original => {
+  const actual = await original<typeof import('fs')>();
+  return { ...actual, promises: await import('fs/promises') };
+});
 vi.mock('fs/promises', async (importActual) => {
   const actual = await importActual<typeof import('fs/promises')>();
   return { ...actual, rm: async (...args: Parameters<typeof actual.rm>) => { m.rm?.(); return actual.rm(...args); } };

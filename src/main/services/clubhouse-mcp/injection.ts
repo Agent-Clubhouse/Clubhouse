@@ -24,7 +24,7 @@ import { assertRemoteManagementAuthority } from '../remote-management-authority'
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { existsSync } from 'fs';
-import { randomUUID } from 'crypto';
+import { replaceFile } from '../../util/atomic-file';
 import { appLog } from '../log-service';
 import { pathExists } from '../fs-utils';
 import { injectMcpServerSection, stripMcpServerSection } from '../toml-utils';
@@ -270,11 +270,10 @@ async function injectTomlMcp(
     assertRemoteManagementAuthority();
     await fsp.mkdir(dir, { recursive: true });
   }
-  const tmpPath = mcpConfigPath + '.tmp.' + randomUUID().slice(0, 8);
-  assertRemoteManagementAuthority();
-  await fsp.writeFile(tmpPath, updated, 'utf-8');
-  assertRemoteManagementAuthority();
-  await fsp.rename(tmpPath, mcpConfigPath);
+  await replaceFile(mcpConfigPath, updated, undefined, {
+    prepare: async (): Promise<void> => { assertRemoteManagementAuthority(); },
+    check: assertRemoteManagementAuthority,
+  });
 
   appLog('core:mcp', 'info', 'Injected Clubhouse MCP into TOML config', {
     meta: { agentId, configPath: mcpConfigPath },
@@ -312,11 +311,10 @@ async function injectJsonMcp(
     assertRemoteManagementAuthority();
     await fsp.mkdir(dir, { recursive: true });
   }
-  const tmpPath = mcpConfigPath + '.tmp.' + randomUUID().slice(0, 8);
-  assertRemoteManagementAuthority();
-  await fsp.writeFile(tmpPath, JSON.stringify(config, null, 2), 'utf-8');
-  assertRemoteManagementAuthority();
-  await fsp.rename(tmpPath, mcpConfigPath);
+  await replaceFile(mcpConfigPath, JSON.stringify(config, null, 2), undefined, {
+    prepare: async (): Promise<void> => { assertRemoteManagementAuthority(); },
+    check: assertRemoteManagementAuthority,
+  });
 
   appLog('core:mcp', 'info', 'Injected Clubhouse MCP into config', {
     meta: { agentId, configPath: mcpConfigPath },
@@ -372,11 +370,10 @@ export function injectTemplateMcpServers(
       assertRemoteManagementAuthority();
       await fsp.mkdir(dir, { recursive: true });
     }
-    const tmpPath = mcpConfigPath + '.tmp.' + randomUUID().slice(0, 8);
-    assertRemoteManagementAuthority();
-    await fsp.writeFile(tmpPath, JSON.stringify(config, null, 2), 'utf-8');
-    assertRemoteManagementAuthority();
-    await fsp.rename(tmpPath, mcpConfigPath);
+    await replaceFile(mcpConfigPath, JSON.stringify(config, null, 2), undefined, {
+      prepare: async (): Promise<void> => { assertRemoteManagementAuthority(); },
+      check: assertRemoteManagementAuthority,
+    });
 
     appLog('core:mcp', 'info', 'Injected template MCP servers into config', {
       meta: { cwd, serverNames: Object.keys(servers), configPath: mcpConfigPath },

@@ -6,8 +6,8 @@
  */
 import * as fsp from 'fs/promises';
 import * as path from 'path';
-import { randomUUID } from 'crypto';
-import { peekMetadataFileForDisplay, peekMetadataFileForDisplaySync, replaceFile, type PeekedSettings, type SettingsCommitPrecondition } from '../settings-store';
+import { replaceFile } from '../../util/atomic-file';
+import { peekMetadataFileForDisplay, peekMetadataFileForDisplaySync, type PeekedSettings, type SettingsCommitPrecondition } from '../settings-store';
 import { readOnlyWorktreeFile } from '../read-only-worktree-file';
 import { getBaseDirPath } from '../base-dir';
 import { managedPluginSelections, supportedManagedSetupVersion, type ManagedTemplate } from '../../../shared/managed-agents-types';
@@ -128,10 +128,7 @@ export function createManagedStateStore(dir: string = managedStateDir()): Manage
     if (Object.values(state.templates).some(t => t.setup.plugins?.length)) state.version = 2;
     if (precondition) { await precondition.prepare(); precondition.check(); }
     await fsp.mkdir(dir, { recursive: true });
-    if (precondition) { await replaceFile(file, JSON.stringify(state, null, 2), undefined, precondition); return; }
-    const tmp = `${file}.${randomUUID()}.tmp`;
-    await fsp.writeFile(tmp, JSON.stringify(state, null, 2), 'utf-8');
-    await fsp.rename(tmp, file);
+    await replaceFile(file, JSON.stringify(state, null, 2), undefined, precondition);
   }
 
   function serial<T>(fn: () => Promise<T>): Promise<T> {

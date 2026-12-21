@@ -473,7 +473,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/main/services/managed-agents/discovery.ts","sha256":"042d8515939dea5dc0f8c076df77ff3122b8cb2e68a56d1d3e9d600e3e5eeb53"},
     {"file":"src/main/services/managed-agents/imports.ts","sha256":"0f1e618ff63c9aac1cfd3cf13749482409693cb83d34820ba926533e8aaae11b"},
     {"file":"src/main/services/managed-agents/service.ts","sha256":"febb025c585033f840f0034bc88905ff11d16f2f8f68425fd7800812e84f4d12"},
-    {"file":"src/main/services/managed-agents/state-store.ts","sha256":"0088c861f0174c01daca277e3c3a46a827df7e50876fdf4434c20ec660f5d73c"},
+    {"file":"src/main/services/managed-agents/state-store.ts","sha256":"bdbe4cb8d8de9ad103e7a55bd75fdfbb1c2e55c082c8234de1da1b70c5908913"},
     {"file":"src/main/services/managed-part-source.ts","sha256":"8415c6c245f895cc1054c55f5c8c63b15116313824a96ce1526b3fd93330307d"},
     {"file":"src/main/services/managed-mcp-source.ts","sha256":"deeef7f3af8a64c5cee56b16a193cb2ebefe8f357374ac3422b052ace3c36af6"},
     {"file":"src/main/services/managed-skill-source.ts","sha256":"9705797b8d78f00f0113007742ea91d70570f26e9e79f688e8966466be683ab7"},

@@ -2,6 +2,7 @@
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
+import { replaceFile } from '../../util/atomic-file';
 import { randomUUID } from 'crypto';
 import { app } from 'electron';
 import { appLog } from '../log-service';
@@ -148,9 +149,7 @@ async function readRange(file: string, start: number, end: number): Promise<Buff
 }
 async function saveIndex(dir: string, index: SessionIndex): Promise<void> {
   await fsp.mkdir(dir, { recursive: true });
-  const temp = path.join(dir, 'index.json.tmp');
-  await fsp.writeFile(temp, JSON.stringify(index), 'utf-8');
-  await fsp.rename(temp, path.join(dir, 'index.json'));
+  await replaceFile(path.join(dir, 'index.json'), JSON.stringify(index), undefined);
 }
 /**
  * Writes a file and flushes it to disk before returning. On macOS,

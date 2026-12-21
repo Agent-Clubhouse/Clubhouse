@@ -19,6 +19,10 @@ import { chatSessionFold, pendingOf } from '../../../shared/chat/session-folds';
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-transcript-ranged-'));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('electron', () => ({ app: { getPath: () => tmpRoot, isPackaged: false } }));
+vi.mock('fs', async original => {
+  const actual = await original<typeof import('fs')>();
+  return { ...actual, promises: await import('fs/promises') };
+});
 vi.mock('fs/promises', async (importActual) => {
   const actual = await importActual<typeof import('fs/promises')>();
   return { ...actual, open: vi.fn(actual.open), readFile: vi.fn(actual.readFile) };
