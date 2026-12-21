@@ -420,6 +420,7 @@ import * as annexPeers from './annex-peers';
 import * as annexSettings from './annex-settings';
 import * as headlessTerminal from './pty-headless-terminal';
 import { appLog } from './log-service';
+import { publishRemoteAgentEvent } from './remote-agent-event-feed';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { IPC } from '../../shared/ipc-channels';
 import { CONTROLLER_CHAT_PATH, CONTROLLER_CHAT_MAX_BYTES, type ControllerChatQuery, type ControllerChatPage, type ControllerChatSessions, type ControllerReadResult } from '../../shared/controller-chat';
@@ -1433,6 +1434,7 @@ function setState(
   appLog('core:annex-client', error ? 'warn' : 'info', `Satellite state: ${prev} → ${state}`, {
     meta: { fingerprint: sat.fingerprint, alias: sat.alias, ...(error ? { error } : {}) },
   });
+  publishRemoteAgentEvent(sat.fingerprint, 'connection');
   broadcastSatellitesChanged();
   if (prev !== 'connected' && state === 'connected') {
     for (const listener of [...connectedListeners]) {
@@ -1953,6 +1955,7 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
         });
         broadcastSatellitesChanged();
         broadcastSatelliteEvent(sat.id, 'snapshot', incoming);
+        publishRemoteAgentEvent(sat.fingerprint, 'snapshot');
         for (const listener of [...snapshotListeners]) {
           try { listener(sat.fingerprint.toLowerCase()); } catch { /* telemetry-exempt: one listener failing must not stop the others */ }
         }
@@ -2065,6 +2068,9 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
     case 'permission:response':
     case 'theme:changed':
       broadcastSatelliteEvent(sat.id, type, msg.payload);
+      if (type === 'hook:event' || type === 'agent:status' || type === 'agent:woken' || type === 'agent:completed' || type === 'permission:request') {
+        publishRemoteAgentEvent(sat.fingerprint, type, msg.payload);
+      }
       break;
 
     case 'canvas:state':
