@@ -368,7 +368,9 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
   useEffect(() => {
     const restoreId = scopeId(projectId, scopeKey);
     const isCurrent = () => scopeId(fileState.projectId, fileState.scopeKey) === restoreId;
-    if (!isCurrent()) {
+    // Claiming unowned tabs on the same scope switches nothing.
+    const leavingProject = fileState.projectId !== null && fileState.projectId !== projectId;
+    if (leavingProject || fileState.scopeKey !== scopeKey) {
       // Caches are keyed by checkout, so this only frees memory; the save
       // times are dropped so a stale one never hides an external change.
       _fileCache.clear();

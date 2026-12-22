@@ -94,13 +94,16 @@ describe('createProjectPluginSwitchCoordinator', () => {
     await coordinator.request(target('a'));
 
     const gate = deferred();
+    const entered = deferred();
     let superseded: boolean | undefined;
     const b = coordinator.request(target('b', {
       prepare: async (isSuperseded) => {
+        entered.resolve();
         await gate.promise;
         superseded = isSuperseded();
       },
     }));
+    await entered.promise;
     // C must not wait for B's config load.
     await coordinator.request(target('c'));
     gate.resolve();
@@ -170,7 +173,14 @@ describe('createProjectPluginSwitchCoordinator', () => {
   it('does not report the failure of a superseded request', async () => {
     const { coordinator, target } = setup();
     const gate = deferred();
-    const a = coordinator.request(target('a', { prepare: () => gate.promise }));
+    const entered = deferred();
+    const a = coordinator.request(target('a', {
+      prepare: () => {
+        entered.resolve();
+        return gate.promise;
+      },
+    }));
+    await entered.promise;
     await coordinator.request(target('b'));
     gate.reject(new Error('late'));
     await expect(a).resolves.toBeUndefined();

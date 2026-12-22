@@ -19,6 +19,7 @@ vi.mock('./MonacoEditor', () => ({
   },
   disposeModel: vi.fn(),
   disposeAllModels: vi.fn(),
+  disposeCleanModels: vi.fn(),
   updateSavedContent: vi.fn(),
   getModelContent: vi.fn(() => 'console.log("updated")'),
   getSaveContent: vi.fn(() => ({ content: 'console.log("updated")' })),
