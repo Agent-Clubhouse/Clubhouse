@@ -38,7 +38,7 @@ export function useOwnedDraft<D>(frame: unknown[], onDirty: (dirty: boolean) => 
   const [draft, setDraft] = useState<{ token: symbol; value: D }>();
   useLayoutEffect(() => { setDraft(undefined); onDirty(false); return () => onDirty(false); }, [token]);
   return {
-    draft: draft?.token === token ? draft.value : undefined,
+    token, draft: draft?.token === token ? draft.value : undefined,
     owned: () => owner.current.token === token,
     change(value: D, dirty: boolean) { setDraft({ token, value }); onDirty(dirty); },
     discard() { if (owner.current.token === token) { setDraft(undefined); onDirty(false); } },
