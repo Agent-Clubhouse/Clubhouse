@@ -4,6 +4,7 @@ import * as path from 'path';
 import { randomUUID } from 'crypto';
 import { getBaseDirPath } from '../base-dir';
 import { appLog } from '../log-service';
+import { markImportsChanged } from './change-signal';
 import { retirementFileWitness } from './retirement-witness';
 import { ACTIVE_PHASES, IMPORT_EFFECTS, ImportError, containsControlCharacters, validateGithubUrl, validateImportBranch, type ImportPlan, type ImportReceipt, type ImportState } from './types';
 
@@ -422,6 +423,7 @@ export class ImportStore {
         stage = 'rename';
         await fsp.rename(temp, this.file);
         committed = true;
+        markImportsChanged();
         hooks?.onCommitted?.();
       } catch (error) {
         // telemetry-exempt: cleanup only the exact owned staged bytes; preserve unexpected state.

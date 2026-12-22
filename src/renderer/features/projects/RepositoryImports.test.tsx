@@ -10,9 +10,18 @@ import { useDispatcherStore } from '../dispatcher/dispatcherStore';
 import { useUIStore } from '../../stores/uiStore';
 import { openDispatcher } from '../dispatcher/dispatcherNav';
 import { rendererLog } from '../../plugins/renderer-logger';
+import { useAnnexClientStore, type SatelliteConnection } from '../../stores/annexClientStore';
 
 vi.mock('../dispatcher/dispatcherNav', () => ({ openDispatcher: vi.fn() }));
 vi.mock('../../plugins/renderer-logger', () => ({ rendererLog: vi.fn() }));
+const remote = vi.hoisted(() => ({ listeners: new Set<(satelliteId: string) => void>() }));
+vi.mock('../../stores/annexClientStore', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../stores/annexClientStore')>(),
+  onRemoteImportsChanged: (listener: (satelliteId: string) => void) => {
+    remote.listeners.add(listener);
+    return () => { remote.listeners.delete(listener); };
+  },
+}));
 
 const plan: ImportPlan = {
   id: 'plan', agentId: 'dispatcher', url: 'https://github.com/user/chosen-repo.git',
@@ -32,7 +41,12 @@ const request = (review: { importReview?: ImportPlan; agentReview?: ImportedAgen
   createdAt: new Date(0).toISOString(), expiresAt: new Date(600_000).toISOString(), ...review,
 });
 
+/** A window whose main process tells it nothing about imports. */
+const withoutImportEvents = () => Reflect.deleteProperty(window.clubhouse.project, 'onImportsChanged');
+
 beforeEach(() => {
+  remote.listeners.clear();
+  useAnnexClientStore.setState({ satellites: [] });
   useUIStore.setState({ activeHostId: null });
   window.clubhouse.annexClient.projectManagement = vi.fn();
   useGrantRequestStore.setState({ requests: {}, reviewing: null });
@@ -105,6 +119,7 @@ describe('repository import user review and progress (#2808)', () => {
 
   it('updates bounded progress responsively and cancellation names only the exact owned receipt/path', async () => {
     vi.useFakeTimers();
+    withoutImportEvents();
     vi.mocked(window.clubhouse.project.listImports)
       .mockResolvedValueOnce({ ok: true, value: [receipt()] })
       .mockResolvedValue({ ok: true, value: [receipt({ progress: 75 })] });
@@ -240,6 +255,7 @@ it('reviews and confirms failed pre-clone import retirement remotely inside Sett
 describe('repository import polling backoff (#4722, #4700)', () => {
   it('backs off local footer polling when idle and refreshes immediately when the modal opens', async () => {
     vi.useFakeTimers();
+    withoutImportEvents();
     const listImports = vi.mocked(window.clubhouse.project.listImports);
     listImports.mockResolvedValue({ ok: true, value: [receipt({ phase: 'failed' })] });
     render(<RepositoryImports />);
@@ -349,6 +365,7 @@ describe('repository import polling while an active import stops changing (#5436
   });
 
   it('is capped at 15 s for the closed local launcher, not its 60 s idle rate', async () => {
+    withoutImportEvents();
     const listImports = vi.mocked(window.clubhouse.project.listImports);
     listImports.mockResolvedValue({ ok: true, value: [receipt()] });
     render(<RepositoryImports />);
@@ -382,6 +399,7 @@ describe('repository import polling while an active import stops changing (#5436
   });
 
   it('reads at once on a manual refresh and follows closely again', async () => {
+    withoutImportEvents();
     const listImports = vi.mocked(window.clubhouse.project.listImports);
     listImports.mockResolvedValue({ ok: true, value: [receipt()] });
     render(<RepositoryImports />);
@@ -419,6 +437,153 @@ describe('repository import polling while an active import stops changing (#5436
   });
 });
 
+describe('repository imports read when told of a change (#5470)', () => {
+  const HOUR = 60 * 60_000;
+  const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const manage = () => vi.mocked(window.clubhouse.annexClient.projectManagement);
+  const setHost = (extra: Partial<SatelliteConnection> = {}) => act(async () => {
+    useAnnexClientStore.setState({ satellites: [{
+      id: 'host', fingerprint: 'host', alias: 'Studio', icon: 'computer', color: 'blue', state: 'connected',
+      host: '', mainPort: 0, pairingPort: 0, snapshot: null, lastError: null, ...extra,
+    }] });
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  const tellRemote = (from = 'host') => act(async () => { for (const listener of remote.listeners) listener(from); await vi.advanceTimersByTimeAsync(0); });
+  const progress = (percent: number) => ({ status: 'completed' as const, computer: 'Studio', imports: [receipt({ progress: percent })] });
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.mocked(rendererLog).mockClear();
+  });
+
+  describe('on this computer', () => {
+    let listeners: Set<() => void>;
+    const tell = () => act(async () => { for (const listener of listeners) listener(); await vi.advanceTimersByTimeAsync(0); });
+    beforeEach(() => {
+      listeners = new Set();
+      vi.spyOn(window.clubhouse.project, 'onImportsChanged').mockImplementation((listener) => {
+        listeners.add(listener);
+        return () => { listeners.delete(listener); };
+      });
+    });
+
+    it('reads once and on each change, with no periodic reads, active or idle', async () => {
+      const listImports = vi.mocked(window.clubhouse.project.listImports);
+      listImports.mockResolvedValue({ ok: true, value: [receipt()] });
+      const view = render(<RepositoryImportsPanel machine={null} />);
+      await wait(0);
+      expect(screen.getByText('Import: fetching (12%)')).toBeInTheDocument();
+      await wait(HOUR);
+      expect(listImports).toHaveBeenCalledTimes(1);
+
+      listImports.mockResolvedValue({ ok: true, value: [receipt({ progress: 75 })] });
+      await tell();
+      expect(screen.getByText('Import: fetching (75%)')).toBeInTheDocument();
+      expect(listImports).toHaveBeenCalledTimes(2);
+
+      listImports.mockResolvedValue({ ok: true, value: [receipt({ phase: 'completed' })] });
+      await tell();
+      expect(screen.getByText('Import: completed')).toBeInTheDocument();
+      await wait(HOUR);
+      expect(listImports).toHaveBeenCalledTimes(3);
+      view.unmount();
+      expect(listeners.size).toBe(0);
+    });
+
+    it('reads once more after a read that changes overtook, however many', async () => {
+      const listImports = vi.mocked(window.clubhouse.project.listImports);
+      let answer!: () => void;
+      listImports.mockImplementationOnce(() => new Promise((resolve) => { answer = () => resolve({ ok: true, value: [] }); }));
+      listImports.mockResolvedValue({ ok: true, value: [receipt()] });
+      render(<RepositoryImportsPanel machine={null} />);
+      await wait(0);
+      await tell();
+      await tell();
+      expect(listImports).toHaveBeenCalledTimes(1);
+      await act(async () => { answer(); await vi.advanceTimersByTimeAsync(0); });
+      expect(listImports).toHaveBeenCalledTimes(2);
+      expect(screen.getByText('Import: fetching (12%)')).toBeInTheDocument();
+      await wait(HOUR);
+      expect(listImports).toHaveBeenCalledTimes(2);
+    });
+
+    it('tries a failed read again after a minute, and stops once one works', async () => {
+      const listImports = vi.mocked(window.clubhouse.project.listImports);
+      listImports.mockRejectedValueOnce(new Error('busy'));
+      render(<RepositoryImportsPanel machine={null} />);
+      await wait(59_999);
+      expect(listImports).toHaveBeenCalledTimes(1);
+      await wait(1);
+      expect(listImports).toHaveBeenCalledTimes(2);
+      await wait(HOUR);
+      expect(listImports).toHaveBeenCalledTimes(2);
+    });
+
+    it('still logs an active import that goes 11 minutes without a change, once and without reading', async () => {
+      const listImports = vi.mocked(window.clubhouse.project.listImports);
+      listImports.mockResolvedValue({ ok: true, value: [receipt()] });
+      render(<RepositoryImportsPanel machine={null} />);
+      await wait(10 * 60_000);
+      expect(rendererLog).not.toHaveBeenCalled();
+      await wait(60_000);
+      expect(rendererLog).toHaveBeenCalledExactlyOnceWith('core:project', 'warn', 'An active repository import has not changed for a long time');
+      await wait(HOUR);
+      expect(rendererLog).toHaveBeenCalledTimes(1);
+      expect(listImports).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('reads another computer\'s once and when it says so, never on a timer', async () => {
+    manage().mockResolvedValue(progress(12));
+    await setHost({ importChangeEvents: true });
+    render(<RepositoryImportsPanel machine="host" computer="Studio" />);
+    await wait(HOUR);
+    expect(manage()).toHaveBeenCalledTimes(1);
+    manage().mockResolvedValue(progress(75));
+    await tellRemote('another');
+    expect(manage()).toHaveBeenCalledTimes(1);
+    await tellRemote();
+    expect(manage()).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('Import: fetching (75%)')).toBeInTheDocument();
+  });
+
+  it.each([
+    ['an older computer', {}],
+    ['one that is away', { state: 'disconnected' as const, importChangeEvents: true }],
+  ])('keeps the old schedule for %s', async (_name, host) => {
+    manage().mockResolvedValue(progress(12));
+    await setHost(host);
+    render(<RepositoryImportsPanel machine="host" computer="Studio" />);
+    await wait(0);
+    expect(manage()).toHaveBeenCalledTimes(1);
+    await wait(1_000);
+    expect(manage()).toHaveBeenCalledTimes(2);
+    await wait(5_000);
+    expect(manage()).toHaveBeenCalledTimes(3);
+    await wait(15_000);
+    expect(manage()).toHaveBeenCalledTimes(4);
+    expect(remote.listeners.size).toBe(0);
+  });
+
+  it('polls again while the computer is away, and reads once when it is back, keeping what it shows', async () => {
+    manage().mockResolvedValue(progress(12));
+    await setHost({ importChangeEvents: true });
+    render(<RepositoryImportsPanel machine="host" computer="Studio" />);
+    await wait(HOUR);
+    expect(manage()).toHaveBeenCalledTimes(1);
+
+    await setHost({ state: 'disconnected' });
+    expect(screen.getByText('Import: fetching (12%)')).toBeInTheDocument();
+    expect(manage()).toHaveBeenCalledTimes(2);
+    await wait(5_000);
+    expect(manage()).toHaveBeenCalledTimes(3);
+
+    await setHost({ importChangeEvents: true });
+    expect(manage()).toHaveBeenCalledTimes(4);
+    await wait(HOUR);
+    expect(manage()).toHaveBeenCalledTimes(4);
+  });
+});
 
 describe('repository import launcher visibility', () => {
   it.each(['fetching', 'failed', 'partial', 'interrupted'] as const)('shows %s imports as a notice action', async (phase) => {

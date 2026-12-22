@@ -69,6 +69,7 @@ import { ICON_SERVED_MAX_BYTES } from '../../shared/icon-limits';
 import { routeAllowed, type AnnexRoute } from './annex-routes';
 import { classifyConnectionError } from '../../shared/annex-problems';
 import { devicesChanged } from './annex-device-signal';
+import { annexStatusChanged } from './annex-status-signal';
 import { annexLinkHealth, annexLinkId, annexTransport, type AnnexLiveLink } from './annex-link-status';
 
 // ---------------------------------------------------------------------------
@@ -709,6 +710,7 @@ function closeLink(link: Link, code: number, reason: string, failWith: ControlEr
   link.closed = true;
   link.bulk.close();
   links.delete(link);
+  annexStatusChanged();
   if (link.announcedReady) {
     link.announcedReady = false;
     devicesChanged();
@@ -887,6 +889,7 @@ function onHello(link: Link, message: ControlMessage): void {
   appLog('core:annex', 'info', 'Annex control connection ready', {
     meta: { featureCount: link.features.size },
   });
+  annexStatusChanged();
   link.onReady?.();
   if (requestReady(link) && !link.announcedReady) {
     link.announcedReady = true;
@@ -1156,6 +1159,7 @@ function onSubscribe(link: Link, id: string, snapshotVersions?: SnapshotVersions
     served.ended = true;
     resumeServedReading(link, served);
     if (link.subscription === served) link.subscription = null;
+    annexStatusChanged();
     rawSend(link, { v: 1, type: 'ended', id, code });
   };
   const sink: SubscriptionSink = {
@@ -1195,6 +1199,7 @@ function onSubscribe(link: Link, id: string, snapshotVersions?: SnapshotVersions
     return;
   }
   served.handle = handle;
+  annexStatusChanged();
   // Over before it was handed back (its first frame was refused): close the server's side now.
   if (served.ended) handle.close();
 }
@@ -1243,6 +1248,7 @@ function stopServing(link: Link): void {
   if (!served) return;
   link.subscription = null;
   served.ended = true;
+  annexStatusChanged();
   resumeServedReading(link, served);
   link.bulk.cancel(served.id);
   served.handle?.close();
@@ -1262,6 +1268,7 @@ function onSubscriptionFrame(link: Link, message: Extract<ControlMessage, { type
   if (!handlers) return;
   if (message.type === 'event') { notify(() => handlers.onFrame(message.frame)); return; }
   link.subscriptions.delete(message.id);
+  annexStatusChanged();
   link.bulk.cancel(message.id);
   notify(() => handlers.onEnd(message.code));
 }
@@ -1289,10 +1296,12 @@ export function subscribe(fingerprint: string, handlers: SubscriptionHandlers, s
     link.subscriptions.delete(id);
     throw refuse('transport_unavailable');
   }
+  annexStatusChanged();
   return {
     id,
     close: () => {
       if (!link.subscriptions.delete(id)) return;
+      annexStatusChanged();
       link.bulk.cancel(id);
       rawSend(link, { v: 1, type: 'unsubscribe', id });
     },

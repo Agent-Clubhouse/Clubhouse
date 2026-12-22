@@ -228,7 +228,10 @@ import * as annexIdentity from './annex-identity';
 import * as annexPeers from './annex-peers';
 import { authorize, authorizeControlLink, isRefusal, reauthorize, refuse, stillAuthorized, type AnnexAuthRefusal, type AnnexAuthResult, type AnnexAuthorizerDeps, type AnnexCaller, type AnnexPrincipal } from './annex-authorizer';
 import { devicesChanged, onDevicePresenceChanged } from './annex-device-signal';
+import { annexStatusChanged } from './annex-status-signal';
 import { onBoardChanged, onRosterChanged } from './group-change-signal';
+import { onImportsChanged } from './project-import/change-signal';
+import { IMPORT_CHANGE_EVENTS_FEATURE, PROJECT_IMPORTS_CHANGED_EVENT } from '../../shared/import-change-events';
 import { BULLETIN_CHANGED_EVENT, GROUP_CHANGE_EVENTS_FEATURE, ROSTER_CHANGED_EVENT, type ChangedGroupIds } from '../../shared/group-change-events';
 import * as projectStore from './project-store';
 import * as agentConfig from './agent-config';
@@ -767,6 +770,7 @@ let unsubPermissionRequest: (() => void) | null = null;
 let unsubGroupProjectChanged: (() => void) | null = null;
 let unsubBulletinMessage: (() => void) | null = null;
 let unsubGroupChanges: (() => void) | null = null;
+let unsubImportChanges: (() => void) | null = null;
 let unsubGroupProjectRegistry: (() => void) | null = null;
 let unsubActionSnapshots: (() => void) | null = null;
 let unsubHelperRequests: (() => void) | null = null;
@@ -829,6 +833,7 @@ function unsubscribeEventBus(): void {
   unsubGroupProjectChanged?.();
   unsubBulletinMessage?.();
   unsubGroupChanges?.();
+  unsubImportChanges?.();
   unsubGroupProjectRegistry?.();
   unsubActionSnapshots?.();
   unsubHelperRequests?.();
@@ -845,6 +850,7 @@ function unsubscribeEventBus(): void {
   unsubGroupProjectChanged = null;
   unsubBulletinMessage = null;
   unsubGroupChanges = null;
+  unsubImportChanges = null;
   unsubGroupProjectRegistry = null;
   unsubActionSnapshots = null;
   unsubHelperRequests = null;
@@ -2429,10 +2435,17 @@ function broadcastWs(message: object): void {
   broadcastFrame((message as { type?: string }).type ?? 'other', JSON.stringify(message));
 }
 
-/** A desktop whose control connection agreed to group change events (#5470). Never a phone or an older desktop: they'd get a frame they don't know. */
-function followsGroupChanges(client: WebSocket): boolean {
+/** A desktop whose control connection agreed to these change events (#5470). Never a phone or an older desktop: they'd get a frame they don't know. */
+function follows(client: WebSocket, feature: typeof GROUP_CHANGE_EVENTS_FEATURE | typeof IMPORT_CHANGE_EVENTS_FEATURE): boolean {
   const fingerprint = wsPeerFingerprints.get(client);
-  return !!fingerprint && annexControl.peerAgreedFeature(fingerprint, GROUP_CHANGE_EVENTS_FEATURE);
+  return !!fingerprint && annexControl.peerAgreedFeature(fingerprint, feature);
+}
+const followsGroupChanges = (client: WebSocket): boolean => follows(client, GROUP_CHANGE_EVENTS_FEATURE);
+const followsImportChanges = (client: WebSocket): boolean => follows(client, IMPORT_CHANGE_EVENTS_FEATURE);
+
+function sendImportsChanged(): void {
+  if (![...(wss?.clients ?? [])].some(followsImportChanges)) return;
+  broadcastFrame(PROJECT_IMPORTS_CHANGED_EVENT, JSON.stringify({ type: PROJECT_IMPORTS_CHANGED_EVENT, payload: {} }), undefined, followsImportChanges);
 }
 
 function sendGroupChange(type: string, projectIds: ChangedGroupIds): void {
@@ -13569,6 +13582,7 @@ function startServer(strict = false): Promise<void> {
   const offBoards = onBoardChanged((ids) => sendGroupChange(BULLETIN_CHANGED_EVENT, ids));
   const offRosters = onRosterChanged((ids) => { void sendRosterChange(ids); });
   unsubGroupChanges = () => { offBoards(); offRosters(); };
+  unsubImportChanges = onImportsChanged(sendImportsChanged);
 
   // Helper starts and disposes waiting on the user (#159) are in the snapshot.
   const offProjectLinks = projectLinksStore().onChange((change) => {
@@ -13727,6 +13741,7 @@ function startServer(strict = false): Promise<void> {
       appLog('core:annex', 'error', 'Failed to publish mDNS', {
         meta: { error: err instanceof Error ? err.message : String(err), stack: err instanceof Error ? err.stack : undefined },
       });
+      annexStatusChanged();
     }
   }
 
@@ -13767,6 +13782,7 @@ function startServer(strict = false): Promise<void> {
       appLog('core:annex', 'error', 'Annex main server failed to listen', {
         meta: { error: err instanceof Error ? err.message : String(err) },
       });
+      annexStatusChanged();
     }
     if (strict) throw err;
   });
@@ -13786,6 +13802,7 @@ function startServer(strict = false): Promise<void> {
       appLog('core:annex', 'error', 'Annex pairing server failed to listen', {
         meta: { error: err instanceof Error ? err.message : String(err) },
       });
+      annexStatusChanged();
     }
     if (strict) throw err;
   });

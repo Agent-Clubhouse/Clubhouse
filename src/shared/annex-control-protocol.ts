@@ -57,10 +57,11 @@ export const CONTROL_EVENT_FRAME_MAX_BYTES = CONTROL_FRAME_MAX_BYTES + 64 * 1024
  *   capabilities in `GROUP_REMOTE_CREATE_V1_CAPABILITIES` (#5526).
  * - `group-change-events-v1`: this build tells the peer's /ws stream when a group project's
  *   board or roster changes (`group-change-events.ts`), so the peer needn't poll (#5470).
+ * - `import-change-events-v1`: likewise for its repository imports (`import-change-events.ts`).
  * The other `-v1` names replace a capability request on this connection only. What each
  * promises is frozen: a changed set or version needs a new name.
  */
-export const CONTROL_FEATURES = ['request', 'subscribe', 'ws-control', 'bulk', 'capacity-providers', 'snapshot-versions', 'delete-review-mode', 'stream-scope', 'quota-forecasts', 'replicated-sets-v1', 'group-remote-create-v1', 'group-change-events-v1'] as const;
+export const CONTROL_FEATURES = ['request', 'subscribe', 'ws-control', 'bulk', 'capacity-providers', 'snapshot-versions', 'delete-review-mode', 'stream-scope', 'quota-forecasts', 'replicated-sets-v1', 'group-remote-create-v1', 'group-change-events-v1', 'import-change-events-v1'] as const;
 
 /**
  * The /ws client frames a subscriber may send over `ws-control` (P5): the /ws

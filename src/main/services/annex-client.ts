@@ -433,7 +433,9 @@ import type { DigestSince } from '../../shared/group-project-types';
 import { encodeDigestSince } from '../../shared/digest-since';
 import { normalizeCertFingerprint, parsePairingUrl } from './annex-pairing-url';
 import { devicesChanged, onDevicesChanged, onDevicePresenceChanged } from './annex-device-signal';
+import { annexStatusChanged } from './annex-status-signal';
 import { hostRosterChanged, markRosterChanged } from './group-change-signal';
+import { IMPORT_CHANGE_EVENTS_FEATURE, PROJECT_IMPORTS_CHANGED_EVENT } from '../../shared/import-change-events';
 import { BULLETIN_CHANGED_EVENT, GROUP_CHANGE_EVENTS_FEATURE, ROSTER_CHANGED_EVENT, readChangedGroupIds } from '../../shared/group-change-events';
 import {
   annexProblemText,
@@ -585,6 +587,8 @@ export interface SatelliteConnection {
   needsPairing?: boolean;
   /** It tells this computer when its group project boards and rosters change (#5470). Absent: an older one, or no live connection; poll it. */
   groupChangeEvents?: boolean;
+  /** It tells this computer when its repository imports change (#5470). Absent: poll them. */
+  importChangeEvents?: boolean;
   /** Why the last attempt failed, and what to do. `lastError` is the same as one line. */
   problem?: AnnexProblem;
 }
@@ -1362,33 +1366,41 @@ async function getRemoteBufferSnapshot(satelliteId: string, agentId: string, ret
 
 function broadcastSatellitesChanged(): void {
   const connections = getSatellites();
-  const caughtUp = noteGroupChangePeers(connections);
+  const groupsCaughtUp = noteChangePeers('groupChangeEvents', connections);
+  const importsCaughtUp = noteChangePeers('importChangeEvents', connections);
   noteRosterConnections(connections);
   broadcastToAllWindows(IPC.ANNEX_CLIENT?.SATELLITES_CHANGED || 'annex-client:satellites-changed', connections);
   // Its events begin here, so anything before them was missed: whatever is open from it reads again.
-  for (const id of caughtUp) {
+  for (const id of groupsCaughtUp) {
     hostRosterChanged(id, null);
     broadcastSatelliteEvent(id, BULLETIN_CHANGED_EVENT, { projectIds: null });
   }
+  for (const id of importsCaughtUp) broadcastSatelliteEvent(id, PROJECT_IMPORTS_CHANGED_EVENT, {});
   devicesChanged();
 }
 
-/** Satellites last published as telling this computer of group project changes. */
-const groupChangePeers = new Set<string>();
+/** Satellites last published as telling this computer of changes, by the flag that says of which. */
+const changePeers = { groupChangeEvents: new Set<string>(), importChangeEvents: new Set<string>() };
+type ChangeEventsFlag = keyof typeof changePeers;
 
 /** Remembers which do now, and returns those that just began to. */
-function noteGroupChangePeers(connections: readonly SatelliteConnection[]): string[] {
-  const now = connections.filter((sat) => sat.groupChangeEvents).map((sat) => sat.id);
-  const began = now.filter((id) => !groupChangePeers.has(id));
-  groupChangePeers.clear();
-  for (const id of now) groupChangePeers.add(id);
+function noteChangePeers(flag: ChangeEventsFlag, connections: readonly SatelliteConnection[]): string[] {
+  const known = changePeers[flag];
+  const now = connections.filter((sat) => sat[flag]).map((sat) => sat.id);
+  const began = now.filter((id) => !known.has(id));
+  known.clear();
+  for (const id of now) known.add(id);
   return began;
 }
 
 /** The control connection agrees and closes on its own, apart from the state windows were last told. */
-function publishGroupChangePeers(): void {
-  const now = getSatellites().filter((sat) => sat.groupChangeEvents);
-  if (now.length !== groupChangePeers.size || now.some((sat) => !groupChangePeers.has(sat.id))) broadcastSatellitesChanged();
+function publishChangePeers(): void {
+  const connections = getSatellites();
+  const moved = (flag: ChangeEventsFlag) => {
+    const now = connections.filter((sat) => sat[flag]);
+    return now.length !== changePeers[flag].size || now.some((sat) => !changePeers[flag].has(sat.id));
+  };
+  if (moved('groupChangeEvents') || moved('importChangeEvents')) broadcastSatellitesChanged();
 }
 
 let rosterConnections = '';
@@ -1403,6 +1415,7 @@ function noteRosterConnections(connections: readonly SatelliteConnection[]): voi
 
 function broadcastDiscoveredChanged(): void {
   broadcastToAllWindows(IPC.ANNEX_CLIENT.DISCOVERED_CHANGED, getDiscoveredServices());
+  annexStatusChanged();
 }
 
 function broadcastSatelliteEvent(satelliteId: string, type: string, payload: unknown): void {
@@ -1444,6 +1457,7 @@ function toPublicConnection(s: SatelliteConnectionInternal): SatelliteConnection
     ...(s.snapshotUnavailable && { snapshotUnavailable: true }),
     ...(s.needsPairing && { needsPairing: true }),
     ...(state === 'connected' && annexControl.peerAgreedFeature(s.fingerprint, GROUP_CHANGE_EVENTS_FEATURE) && { groupChangeEvents: true }),
+    ...(state === 'connected' && annexControl.peerAgreedFeature(s.fingerprint, IMPORT_CHANGE_EVENTS_FEATURE) && { importChangeEvents: true }),
     ...(s.problem && s.lastError && { problem: describeAnnexProblem(s.problem.code, alias, { ...s.problem, host: s.host }) }),
   };
 }
@@ -1967,7 +1981,7 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
       // and restarts from zero when the satellite does, so a stale check would refuse it for good.
       if (!sat.snapshot || !streamsWithSnapshot.has(stream) || incoming.lastSeq >= sat.snapshot.lastSeq) {
         // A new stream: what the one before it would have told may have been missed.
-        if (!streamsWithSnapshot.has(stream)) groupChangePeers.delete(sat.id);
+        if (!streamsWithSnapshot.has(stream)) for (const known of Object.values(changePeers)) known.delete(sat.id);
         streamsWithSnapshot.add(stream);
         sat.lastError = null;
         sat.problem = null;
@@ -7436,7 +7450,7 @@ export function startClient(): void {
     for (const key of controllerReadObservations.keys()) getControllerReadObservation(key);
     for (const lease of controllerReads) if (!controllerReadCurrent(lease)) lease.controller.abort();
     reconcileSatelliteStreams();
-    publishGroupChangePeers();
+    publishChangePeers();
   });
   startControlConnections();
   startDiscovery();

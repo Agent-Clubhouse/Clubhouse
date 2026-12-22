@@ -51,6 +51,7 @@ vi.mock('child_process', async (original) => {
 });
 vi.mock('../base-dir', () => ({ getBaseDirPath: () => temp.base }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
+vi.mock('./change-signal', () => ({ markImportsChanged: vi.fn() }));
 vi.mock('../badge-settings', () => ({ getSettings: () => ({}), saveSettings: vi.fn() }));
 vi.mock('../sound-service', () => ({ getSettings: () => ({}), saveSettings: vi.fn() }));
 vi.mock('../agent-config', () => ({
@@ -69,6 +70,7 @@ import { ACTIVE_PHASES, IMPORT_EFFECTS, ImportError, type ImportReceipt } from '
 import * as projectStore from '../project-store';
 import { registerProjectFolder } from '../project-add';
 import { ensureGitignore } from '../agent-config';
+import { markImportsChanged } from './change-signal';
 
 function owner(): CheckpointFixtureLifetime {
   if (!lifetime.current) throw new Error('Import fixture is missing');
@@ -318,6 +320,22 @@ describe('bounded import user flow using isolated real Git fixtures', { timeout:
     expect(authorized).toHaveBeenCalledTimes(1);
     expect(f.register).toHaveBeenCalledTimes(1);
   }, 10_000); // Complete real Git checkout and guarded registration.
+
+  it('marks progress it holds only in memory, once for each new value (#5470)', async () => {
+    const run = vi.mocked(f.runner.run).getMockImplementation()!;
+    let marks = -1;
+    vi.mocked(f.runner.run).mockImplementation(async (args, options) => {
+      if (args[0] === 'fetch') {
+        const before = vi.mocked(markImportsChanged).mock.calls.length;
+        for (const percent of [40, 40, 41]) options.onProgress?.(percent);
+        marks = vi.mocked(markImportsChanged).mock.calls.length - before;
+      }
+      return run(args, options);
+    });
+    const { receipt } = await start(f);
+    expect(await finished(f.service, receipt.id)).toMatchObject({ phase: 'completed' });
+    expect(marks).toBe(2);
+  });
 
   it('uses the existing project registration implementation and preserves the registered id on ignore-rule failure', async () => {
     lifetime.ignores.set(f.destination, async () => { throw new Error('unwritable'); });

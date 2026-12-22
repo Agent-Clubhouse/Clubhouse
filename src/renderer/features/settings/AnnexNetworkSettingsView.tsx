@@ -67,9 +67,10 @@ export function AnnexNetworkSettingsView({ statusPort = diagnosticPort }: { stat
     return subscribeAnnexDevices();
   }, [loadDevices]);
 
-  // Status while the server starts (catches a missed broadcast).
+  // Status changes reach the store as they happen. Read them on a timer only where that event isn't there.
   useEffect(() => {
-    if (!settings.enableServer || status.advertising) return;
+    const told = !!window.clubhouse.annex?.onStatusChanged;
+    if (told || !settings.enableServer || status.advertising) return;
     const interval = setInterval(loadStatus, 2000);
     return () => clearInterval(interval);
   }, [settings.enableServer, status.advertising, loadStatus]);

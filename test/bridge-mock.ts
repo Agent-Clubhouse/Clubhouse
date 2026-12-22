@@ -61,6 +61,7 @@ export function createBridgeMock() {
       list: async () => [],
       reviewImportRetirement: async () => ({ ok: false, reason: 'import_not_found', message: 'No import was found.' }),
       retireImport: async () => ({ ok: false, reason: 'import_not_found', message: 'No import was found.' }),
+      onImportsChanged: () => noop,
       listImports: async () => ({ ok: true, value: [] }),
       cancelImport: async () => ({ ok: false, reason: 'import_not_found', message: 'No import was found.' }),
       add: asyncNoop,

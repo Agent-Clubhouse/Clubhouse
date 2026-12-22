@@ -98,6 +98,7 @@ import * as annexIdentity from '../services/annex-identity';
 import * as annexTls from '../services/annex-tls';
 import * as annexDevices from '../services/annex-devices';
 import { devicesChanged, resetDeviceSignalForTests } from '../services/annex-device-signal';
+import { annexStatusChanged, resetAnnexStatusSignalForTests } from '../services/annex-status-signal';
 import { appLog } from '../services/log-service';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 
@@ -400,6 +401,21 @@ describe('annex-handlers', () => {
     } finally {
       vi.useRealTimers();
       resetDeviceSignalForTests();
+    }
+  });
+
+  it('broadcasts the status when something only it shows changes (#5470)', () => {
+    vi.useFakeTimers();
+    try {
+      resetAnnexStatusSignalForTests();
+      registerAnnexHandlers();
+      vi.mocked(broadcastToAllWindows).mockClear();
+      annexStatusChanged();
+      vi.advanceTimersByTime(100);
+      expect(vi.mocked(broadcastToAllWindows).mock.calls).toEqual([[IPC.ANNEX.STATUS_CHANGED, expect.objectContaining({ advertising: false })]]);
+    } finally {
+      vi.useRealTimers();
+      resetAnnexStatusSignalForTests();
     }
   });
 

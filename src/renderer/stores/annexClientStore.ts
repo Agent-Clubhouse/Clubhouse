@@ -1,6 +1,7 @@
 import { useNotificationStore } from './notificationStore';
 import { IPC } from '../../shared/ipc-channels';
 import { BULLETIN_CHANGED_EVENT, readChangedGroupIds, type ChangedGroupIds } from '../../shared/group-change-events';
+import { PROJECT_IMPORTS_CHANGED_EVENT } from '../../shared/import-change-events';
 import type { AnnexProblem } from '../../shared/annex-problems';
 import { useToastStore } from './toastStore';
 /**
@@ -105,6 +106,14 @@ export function onRemoteBoardChanged(listener: (satelliteId: string, ids: Change
   return () => { boardListeners.delete(listener); };
 }
 
+const importListeners = new Set<(satelliteId: string) => void>();
+
+/** Hears that a satellite's repository imports changed, or may have in a gap in its events (#5470). */
+export function onRemoteImportsChanged(listener: (satelliteId: string) => void): () => void {
+  importListeners.add(listener);
+  return () => { importListeners.delete(listener); };
+}
+
 /** Hears each chat event from a connected satellite, with its satellite id (#2390). */
 export function onRemoteChatEvent(listener: (satelliteId: string, event: ChatEvent) => void): () => void {
   remoteChatListeners.add(listener);
@@ -137,6 +146,8 @@ export interface SatelliteConnection {
   lastError: string | null;
   /** It tells this computer when its group project boards and rosters change (#5470). Absent: poll it. */
   groupChangeEvents?: boolean;
+  /** It tells this computer when its repository imports change (#5470). Absent: poll them. */
+  importChangeEvents?: boolean;
   /** The classified reason behind `lastError`, with what to do about it. */
   problem?: AnnexProblem;
   /** This connection's satellite can't build a snapshot yet, and is retrying. */
@@ -429,7 +440,7 @@ function startupJournal() {
       }
       const satellite = useAnnexClientStore.getState().satellites.find((sat) => sat.id === satelliteId);
       if ((satellite && satellite.state !== 'connected') || useRemoteProjectStore.getState().satelliteProjects[satelliteId]) return;
-      if (['pty:data', 'chat:event', 'theme:changed', 'error', BULLETIN_CHANGED_EVENT].includes(type)) return;
+      if (['pty:data', 'chat:event', 'theme:changed', 'error', BULLETIN_CHANGED_EVENT, PROJECT_IMPORTS_CHANGED_EVENT].includes(type)) return;
       let host = hosts.get(satelliteId);
       if (!host) {
         if (hosts.size >= 8 || satelliteId.length > 256) { overflow = true; return; }
@@ -1394,6 +1405,10 @@ export function initAnnexClientListener(): () => void {
       if (ids === undefined) return;
       for (const listener of [...boardListeners]) {
         try { listener(satelliteId, ids); } catch { /* telemetry-exempt: one listener failing must not stop the others */ }
+      }
+    } else if (type === PROJECT_IMPORTS_CHANGED_EVENT) {
+      for (const listener of [...importListeners]) {
+        try { listener(satelliteId); } catch { /* telemetry-exempt: one listener failing must not stop the others */ }
       }
     } else if (type === 'group-project:list') {
       const p = payload as { projects?: unknown[] };
