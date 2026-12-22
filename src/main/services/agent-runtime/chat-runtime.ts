@@ -74,6 +74,7 @@ import {
 } from '../../../shared/chat';
 import type { RuntimeTranscriptPage, RuntimeTranscriptPageOptions } from '../../../shared/chat/runtime';
 import type { ChatSessionFold } from '../../../shared/chat/session-folds';
+import { appendAnnexChatTail, clearAnnexChatTail, resetAnnexChatTail } from '../annex-chat-tail';
 import { appendChatEvent, readChatSessionFold, readChatTranscript, readChatTranscriptEvent, readChatTranscriptPage } from './chat-transcript';
 import { persistDeliveryUnknown } from './delivery-unknown-ledger';
 import { noteNextStartNotice } from './stale-session';
@@ -530,6 +531,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     this.agentId = opts.agentId;
     this.sessionId = opts.sessionId ?? opts.newId?.() ?? randomUUID();
     this.seq = opts.lastSeq ?? 0;
+    if (this.seq === 0) resetAnnexChatTail(this, this.sessionId);
     this.now = opts.now ?? Date.now;
     this.newId = opts.newId ?? randomUUID;
     this.media = new ChatMediaPolicy({
@@ -547,6 +549,15 @@ export class ChatAgentRuntime implements AgentRuntime {
     if (resumedInputs.length) {
       await activateLocalCausalInput(this.agentId, resumedInputs);
       prepareFederationInputs(this.agentId, resumedInputs, 'prompt', this.sessionId);
+    }
+    if (this.seq > 0) {
+      const sessionId = this.sessionId;
+      // This is startup hydration for a continued transcript. A failed read leaves
+      // the tail unavailable so Annex uses the authoritative transcript fallback.
+      try {
+        const fold = await readChatSessionFold(this.agentId, sessionId);
+        if (!this.stopRequested && !this.ended && this.sessionId === sessionId) resetAnnexChatTail(this, sessionId, this.seq, fold);
+      } catch { /* telemetry-exempt: Annex falls back to the transcript. */ }
     }
     await this.openSession(this.opts.resumeNativeSessionId, undefined, resumedInputs.length > 0, this.opts.continueLatest);
     if (mission && (typeof mission !== 'string' || mission.trim() !== '')) {
@@ -1530,6 +1541,7 @@ export class ChatAgentRuntime implements AgentRuntime {
   /** Only the final runtime transition closes local installation viewers. */
   private retireRuntime(state: 'ended' | 'sleeping' | 'error'): void {
     this.ended = true;
+    clearAnnexChatTail(this);
     if (!this.opts.installationOwnsOutput || getAgentRuntime(this.agentId) !== this) return;
     publishInstallationTerminal(Object.freeze({
       agentId: this.agentId, sessionId: this.sessionId, generation: this.generation,
@@ -3092,6 +3104,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     });
     this.stopRequested = true;
     this.stopping = true;
+    clearAnnexChatTail(this);
     const recorder = { details: this.detailsRecorder, runId: this.displayRunId };
     this.detailsRecorder = undefined; this.displayRunId = undefined;
     this.session = undefined;
@@ -3560,6 +3573,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       this.sessionId = this.newId();
       expectedId = this.sessionId;
       this.seq = 0;
+      resetAnnexChatTail(this, this.sessionId);
       this.publishedQueueState = { queuedMessageIds: [], queueStateSeq: 0 };
       this.systemPromptApplied = false;
       this.nativeSessionId = undefined;
@@ -4125,6 +4139,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         this.noteActivity(this.now());
         this.noteControlEvent(event);
       }
+      appendAnnexChatTail(this, event);
       stampChatTrace(event, traceContext);
       // A separate bounded allowlist observes committed normalized events; no
       // transcript load, prompts, tool arguments or provider/config probes.

@@ -1230,6 +1230,61 @@ describe('annex-server', () => {
         ws.send.mockClear();
         return reply;
       }
+      it('delivers only the owner’s missed shell output on foreground', async () => {
+        await startAndPair();
+        peers.set(PHONE.fingerprint, freshSavedPairing({ ...PHONE }));
+        const shells = fakeShells();
+        const owner = await connectAs(PHONE);
+        const other = await connectAs(OTHER_PHONE);
+        expect(await spawn(owner, { sessionId: 'private', projectId: 'p' })).toMatchObject({ type: 'pty:spawn-shell:ack' });
+        const startSeq = _eventReplay.getLastSeq();
+        const sessionId = 'go-lease';
+        owner.emit('message', frame('client:backgrounding', { sessionId }));
+        expect(sent(owner)).toMatchObject([{ type: 'lease:ack', payload: { sessionId } }]);
+        owner.send.mockClear();
+        shells.print('private', 'first private chunk');
+        shells.print('private', 'second private chunk');
+        expect(owner.send).not.toHaveBeenCalled();
+        expect(other.send).not.toHaveBeenCalled();
+
+        owner.emit('message', frame('client:foreground', { sessionId }));
+        expect(sent(owner).filter(message => message.type === 'pty:data')).toMatchObject([
+          { type: 'pty:data', payload: { agentId: 'private', data: 'first private chunk' } },
+          { type: 'pty:data', payload: { agentId: 'private', data: 'second private chunk', outputSeq: shells.procs.get('private')!.seq } },
+        ]);
+        expect(other.send).not.toHaveBeenCalled();
+        expect(_eventReplay.getLastSeq()).toBe(startSeq);
+      });
+
+      it('restores a bounded private shell screen when the parked output exceeds its buffer', async () => {
+        await startAndPair();
+        peers.set(PHONE.fingerprint, freshSavedPairing({ ...PHONE }));
+        const shells = fakeShells();
+        const ws = await connectAs(PHONE);
+        expect(await spawn(ws, { sessionId: 'private', projectId: 'p' })).toMatchObject({ type: 'pty:spawn-shell:ack' });
+        const sessionId = 'go-lease';
+        ws.emit('message', frame('client:backgrounding', { sessionId }));
+        expect(sent(ws)).toMatchObject([{ type: 'lease:ack' }]);
+        ws.send.mockClear();
+        const large = 'x'.repeat(512 * 1024);
+        shells.print('private', large);
+        expect(ws.send).not.toHaveBeenCalled();
+        const release = shells.hold();
+        try {
+          ws.emit('message', frame('client:foreground', { sessionId }));
+          expect(sent(ws).filter(message => message.type.startsWith('pty:'))).toEqual([]);
+          shells.print('private', 'arrived during restore');
+        } finally {
+          release();
+        }
+        await vi.waitFor(() => expect(sent(ws).at(-1)).toMatchObject({ type: 'pty:reattach-shell:ack', payload: {
+          sessionId: 'private', buffer: AUTH_PROMPT + large + 'arrived during restore', outputSeq: shells.procs.get('private')!.seq,
+        } }));
+        expect(sent(ws).filter(message => message.type === 'pty:data')).toHaveLength(0);
+        shells.print('private', 'live again');
+        expect(sent(ws).at(-1)).toMatchObject({ type: 'pty:data', payload: { data: 'live again' } });
+      });
+
       const refusal = (code: string, sessionId: string, extra: object = {}) =>
         ({ type: 'error', payload: { message: code, code, op: 'pty:reattach-shell', sessionId, ...extra } });
 

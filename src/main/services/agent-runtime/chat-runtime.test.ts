@@ -1,6 +1,7 @@
 import { CodexChatEventMapper } from '../../orchestrators/adapters/codex-chat-events';
 import { boundChatEvent } from '../annex-chat-bounds';
 import { buildChatPage } from '../annex-chat-pages';
+import { annexChatTail } from '../annex-chat-tail';
 import { UnknownFederationInputAncestryError, federationTurnInputs, federationAncestryKnown, requireKnownFederationTurnInputs, startFederationTurnTracking, withFederationInput, withFederationInputs } from '../dispatcher-federation-context';
 import * as localCausalWork from '../dispatcher-federation-local-work';
 import type { FederatedRequest } from '../../../shared/dispatcher-federation-requests';
@@ -3397,6 +3398,45 @@ beforeEach(() => {
 afterEach(() => {
   reopenLaunches();
   vi.useRealTimers();
+});
+
+it('publishes the Annex tail synchronously with chat events and retires it on clear and stop', async () => {
+  const { runtime } = makeRuntime(new FakeChatDriver());
+  await runtime.start();
+  const sessionId = runtime.getSessionId();
+  const seen: ChatEvent[] = [];
+  const off = runtime.onEvent(event => {
+    if (event.type !== 'notice' || event.data.message !== 'committed notice') return;
+    if (annexChatTail(runtime)?.lastSeq === event.seq) seen.push(event);
+  });
+  try {
+    await runtime.addNotice({ level: 'info', message: 'committed notice' });
+    expect(seen).toHaveLength(1);
+    expect(annexChatTail(runtime)?.eventsAfter(seen[0].seq - 1)).toEqual(seen);
+    let finishWrite!: () => void;
+    const disk = new Promise<void>(resolve => { finishWrite = resolve; });
+    const append = vi.mocked(appendChatEvent);
+    append.mockImplementationOnce(() => disk);
+    const pending = runtime.addNotice({ level: 'info', message: 'waiting for disk' });
+    try {
+      await vi.waitFor(() => expect(append).toHaveBeenLastCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ message: 'waiting for disk' }),
+      })));
+      expect(annexChatTail(runtime)?.lastSeq).toBe(seen[0].seq);
+    } finally {
+      finishWrite();
+      await pending;
+    }
+    await runtime.clearContext();
+    const next = annexChatTail(runtime);
+    expect(next?.sessionId).toBe(runtime.getSessionId());
+    expect(next?.sessionId).not.toBe(sessionId);
+    expect(next?.eventsAfter(0).some(row => row.sessionId === sessionId)).toBe(false);
+  } finally {
+    off();
+    await runtime.stop();
+  }
+  expect(annexChatTail(runtime)).toBeUndefined();
 });
 
 it('remembers direct runtime input even after the turn ends, so idle startup cannot discard accepted work', async () => {

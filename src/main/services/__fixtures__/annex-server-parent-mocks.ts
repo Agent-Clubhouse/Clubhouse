@@ -162,6 +162,7 @@ vi.mock('bonjour-service', () => ({
 // Mock project-store
 vi.mock('../project-store', async (original) => ({
   peekProjectsChecked: (await original<typeof import('../project-store')>()).peekProjectsChecked,
+  peekListedProject: vi.fn(),
   projectRegistryMutationState: vi.fn(() => ({ generation: 0, pending: false })),
   list: vi.fn(() => []),
   reorder: vi.fn(async () => []),

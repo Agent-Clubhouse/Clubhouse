@@ -680,7 +680,7 @@ async function writeStoreInner(
  * was. While the file is still that version, list() answers from here instead
  * of reading, migrating or rewriting it again (#4474), up to `until`.
  */
-let listed: { storePath: string; version: string; projects: Project[]; until: number } | null = null;
+let listed: { storePath: string; version: string; projects: Project[]; until: number; generation: number } | null = null;
 
 /**
  * How long a list whose rewrite failed is served before a read tries again.
@@ -702,7 +702,15 @@ async function fileVersion(file: string): Promise<string | null> {
 
 /** Keeps its own copy: callers are free to change what list() gave them. */
 function rememberListed(storePath: string, version: string | null, projects: Project[], until = Infinity): void {
-  if (version) listed = { storePath, version, projects: structuredClone(projects), until };
+  if (version) listed = { storePath, version, projects: structuredClone(projects), until, generation: registryGeneration };
+}
+
+/** An already-read registration, usable for synchronous reads of exact live runtimes. */
+export function peekListedProject(projectPath: string): Project | undefined {
+  if (!listed || registryPending || listed.generation !== registryGeneration || Date.now() >= listed.until
+    || listed.storePath !== path.join(getBaseDirPath(), 'projects.json')) return;
+  const project = listed.projects.find(candidate => candidate.path === projectPath);
+  return project && structuredClone(project);
 }
 
 /**

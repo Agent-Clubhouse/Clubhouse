@@ -161,7 +161,7 @@ function smallestForm(event: ChatEvent, originalBytes: number): ChatEvent | null
 }
 
 /** An event as a page shows it. */
-function projectEvent(event: ChatEvent): ChatEvent {
+export function projectChatPageEvent(event: ChatEvent): ChatEvent {
   const remote = remoteChatEvent(event);
   if (isExact(remote)) return remote;
   const bytes = bytesOf(remote);
@@ -206,6 +206,7 @@ export interface ChatPageParts {
   limit: number;
   pendingPermissions: PermissionRequest[];
   pendingQuestions: Question[];
+  paging?: { delta: true } | { delta: false; earlier: boolean };
 }
 
 export type ChatPage =
@@ -232,11 +233,11 @@ const isQueuedRow = (event: ChatEvent, queue: ReadonlySet<string>): event is Use
 const costOf = (encoded: readonly string[]): number => encoded.reduce((sum, json) => sum + Buffer.byteLength(json) + 1, 0);
 
 /** The response for one read, or why there can't be one. */
-export function buildChatPage({ metadata, eligible, limit, pendingPermissions, pendingQuestions }: ChatPageParts): ChatPage {
-  const queue = new Set(metadata.queuedMessageIds as string[] | undefined);
+export function buildChatPage({ metadata, eligible, limit, pendingPermissions, pendingQuestions, paging }: ChatPageParts): ChatPage {
+  const queue = new Set(paging ? [] : metadata.queuedMessageIds as string[] | undefined);
   const queuedRows = eligible.filter((event): event is UserMessage => isQueuedRow(event, queue));
   const pendingCount = pendingPermissions.length + pendingQuestions.length + queuedRows.length;
-  const envelopeBytes = (permissions: PermissionRequest[]) => bytesOf({ ...metadata, truncated: true, nextBeforeSeq: Number.MAX_SAFE_INTEGER, pendingPermissions: permissions, pendingQuestions, events: [] });
+  const envelopeBytes = (permissions: PermissionRequest[]) => bytesOf({ ...metadata, truncated: !paging, ...(paging && { hasMore: false }), nextBeforeSeq: Number.MAX_SAFE_INTEGER, pendingPermissions: permissions, pendingQuestions, events: [] });
   const encodeRows = (maxBytes: number) => queuedRows.map((event) => userMessageWithin(event, maxBytes)).map((row) => (row ? JSON.stringify(row) : null));
   // At their smallest here. They get whatever room is left afterwards.
   const queuedSmallest = encodeRows(QUEUED_ROW_MIN_BYTES);
@@ -272,19 +273,19 @@ export function buildChatPage({ metadata, eligible, limit, pendingPermissions, p
   // What this walk has taken of the room. With none taken, the next page would have no more.
   let added = 0;
   let stopped = false;
-  for (let i = eligible.length - 1; i >= 0 && walked < limit; i--) {
-    const original = eligible[i];
+  while (walked < eligible.length && walked < limit) {
+    const original = eligible[paging?.delta ? walked : eligible.length - 1 - walked];
     const queuedRow = queuedBySeq.get(original.seq);
     if (queuedRow !== undefined) {
       queuedBySeq.delete(original.seq);
-      events.unshift(queuedRow);
+      events.push(queuedRow);
       oldestShown = original.seq;
       walked++;
       continue;
     }
     const candidate = original.type === 'permission_request' ? sameAsPending.get(original.data.requestId) : undefined;
     const pending = candidate?.seq === original.seq ? candidate : undefined;
-    const projected = pending ?? projectEvent(original);
+    const projected = pending ?? projectChatPageEvent(original);
     let json = JSON.stringify(projected);
     if (used + Buffer.byteLength(json) + 1 > CHAT_PAGE_MAX_BYTES) {
       // The next page has more room, unless nothing has taken any yet. Then what's pending is taking
@@ -294,7 +295,7 @@ export function buildChatPage({ metadata, eligible, limit, pendingPermissions, p
         stopped = true;
         break;
       }
-      if (pending || (original.type === 'question' && activeQuestions.has(original.seq))) {
+      if (!paging?.delta && (pending || (original.type === 'question' && activeQuestions.has(original.seq)))) {
         oldestShown = original.seq;
         walked++;
         continue;
@@ -305,17 +306,19 @@ export function buildChatPage({ metadata, eligible, limit, pendingPermissions, p
       json = JSON.stringify(smallest);
       if (used + Buffer.byteLength(json) + 1 > CHAT_PAGE_MAX_BYTES) return overflow(pendingCount);
     }
-    events.unshift(json);
+    events.push(json);
     used += Buffer.byteLength(json) + 1;
     oldestShown = original.seq;
     walked++;
     added++;
   }
-  const more = stopped || walked < eligible.length;
+  const more = stopped || walked < eligible.length || (paging?.delta === false && paging.earlier);
+  const truncated = !paging?.delta && more;
+  if (!paging?.delta) events.reverse();
   // Rows older than this page, in front. The next page's cursor doesn't count them.
   const olderQueued = [...queuedBySeq.entries()].sort(([a], [b]) => a - b).map(([, json]) => json);
   // Events are already encoded, so this only joins them.
-  const head = JSON.stringify({ ...metadata, truncated: more, nextBeforeSeq: more ? oldestShown : null, pendingPermissions: permissions, pendingQuestions });
+  const head = JSON.stringify({ ...metadata, truncated, nextBeforeSeq: truncated ? oldestShown : null, ...(paging && { hasMore: more }), pendingPermissions: permissions, pendingQuestions });
   const body = `${head.slice(0, -1)},"events":[${[...olderQueued, ...events].join(',')}]}`;
   // Only now that it's being sent: a request never shown isn't one whose approve is refused.
   for (const event of permissions) {

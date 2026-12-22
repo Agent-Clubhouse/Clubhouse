@@ -10,15 +10,26 @@ import { EventEmitter } from 'events';
 import { brotliDecompressSync, gunzipSync } from 'zlib';
 import type { WebSocket } from 'ws';
 import type { AnnexPeer } from '../../shared/types';
+import { CHAT_CONTRACT_VERSION, type AgentRuntime, type ChatEvent } from '../../shared/chat';
+import { IPC } from '../../shared/ipc-channels';
+import * as ipcBroadcast from '../util/ipc-broadcast';
+import { agentRegistry } from './agent-registry';
+import { clearChatRuntimes, registerChatRuntime } from './agent-runtime';
+import * as transcripts from './agent-runtime/chat-transcript';
+import { onPtyData } from './annex-event-bus';
+import { appendAnnexChatTail, clearAnnexChatTail, resetAnnexChatTail } from './annex-chat-tail';
+import { CHAT_PAGE_MAX_BYTES } from './annex-chat-pages';
 import { TEST_CONTROLLER } from './__fixtures__/annex-server-harness';
-import { _testing, broadcastSnapshotRefresh, resolveAnnexHttpRoute, start, stop } from './annex-server';
+import { _testing, broadcastSnapshotRefresh, endConnectionsOfEndedPairing, resolveAnnexHttpRoute, start, stop } from './annex-server';
 import { authorize, refuse } from './annex-authorizer';
-import { freshSavedPairing } from './annex-pairing-incarnation';
+import { freshSavedPairing, savedPairingIncarnation } from './annex-pairing-incarnation';
 import { CONDITIONAL_GET_CAPABILITY, WS_DEFLATE_OPTIONS } from './annex-wire';
 import * as agentConfig from './agent-config';
 import * as dispatcherSettings from './mobile-dispatcher-settings';
 import * as groupProjects from './group-project-registry';
 import * as helperRouting from './mobile-helper-routing';
+import { recordStartRequest, takeStartRequest } from './helper-start-requests';
+import { buildMobileHelperRequests } from './mobile-helper-requests';
 import * as mobileAgents from './mobile-agents';
 import { mobileExecutionPolicies } from './mobile-execution-policy';
 import * as peers from './annex-peers';
@@ -32,6 +43,10 @@ import * as themeService from './theme-service';
 import * as tls from './annex-tls';
 
 vi.mock('./annex-listen', () => ({ listenPreferringPort: async () => 0 }));
+
+function emitPtyData(agentId: string, data: string): void {
+  vi.mocked(onPtyData).mock.calls.at(-1)![0](agentId, data);
+}
 
 const paired = new Map<string, AnnexPeer>();
 const PHONE = TEST_CONTROLLER.fingerprint;
@@ -114,6 +129,7 @@ const CONDITIONAL_ROUTES = [
   '/api/v1/mobile/dispatcher/settings',
   '/api/v1/mobile/helper-routing',
   '/api/v1/mobile/agents/a/settings',
+  '/api/v1/mobile/agents/a/chat',
 ];
 
 describe('conditional GET', () => {
@@ -509,7 +525,7 @@ describe('mobile:replay', () => {
   const recorded = () => vi.mocked(telemetry.recordReplay).mock.calls.map(([result]) => result);
   beforeEach(() => { vi.spyOn(telemetry, 'recordReplay').mockImplementation(() => {}); });
 
-  function ask(client: ReturnType<typeof socket>, since: number, epoch = _testing.mobileEpoch()): Frame[] {
+  function ask(client: ReturnType<typeof socket>, since: number, epoch: string = _testing.mobileEpoch()): Frame[] {
     client.ws.send.mockClear();
     client.ws.emit('message', JSON.stringify({ type: 'mobile:replay', epoch, since }));
     return client.frames();
@@ -587,5 +603,410 @@ describe('mobile:replay', () => {
     phone.ws.send.mockImplementation(() => { if (phone.ws.send.mock.calls.length === 2) phone.ws.readyState = 3; });
     expect(types(ask(phone, since))).toEqual(['replay:start', 'agent:status']);
     expect(recorded()).toEqual(['send_failed']);
+  });
+});
+
+describe('chat delta', () => {
+  const url = '/api/v1/mobile/agents/a/chat';
+  const event = (seq: number, sessionId = 's1', text = 'hello'): ChatEvent => ({
+    v: CHAT_CONTRACT_VERSION, agentId: 'a', sessionId, seq, ts: 1, type: 'agent_message', data: { messageId: 'm' + seq, text },
+  });
+
+  function liveChat() {
+    const runtime = {
+      kind: 'chat', agentId: 'a', isRunning: () => true, getState: (): ReturnType<AgentRuntime['getState']> => 'running',
+      getSessionId: () => 's1', getNativeSessionId: () => undefined,
+      readTranscriptPage: vi.fn<NonNullable<AgentRuntime['readTranscriptPage']>>(),
+      readTranscript: vi.fn<AgentRuntime['readTranscript']>(),
+    } satisfies Pick<AgentRuntime, 'kind' | 'agentId' | 'isRunning' | 'getState' | 'getSessionId' | 'getNativeSessionId' | 'readTranscriptPage' | 'readTranscript'>;
+    agentRegistry.register('a', { runtime: 'chat', orchestrator: 'claude-code', projectPath: project.path, cwd: '/test/worktree', nonce: 'launch' });
+    vi.mocked(projectStore.peekListedProject).mockReturnValue(project);
+    registerChatRuntime(runtime as unknown as AgentRuntime);
+    resetAnnexChatTail(runtime as unknown as AgentRuntime, 's1');
+    return { runtime, append: (row: ChatEvent) => appendAnnexChatTail(runtime as unknown as AgentRuntime, row) };
+  }
+
+  afterEach(() => {
+    clearChatRuntimes();
+    agentRegistry.untrack('a');
+  });
+
+  it('streams ascending deltas from memory without reading the project or transcript', async () => {
+    const { runtime, append } = liveChat();
+    for (let seq = 1; seq <= 4; seq++) append(event(seq));
+    append({ v: CHAT_CONTRACT_VERSION, agentId: 'a', sessionId: 's1', seq: 5, ts: 1, type: 'question',
+      data: { requestId: 'q', questions: [{ id: '1', prompt: 'Which?', allowFreeText: true }] } });
+    vi.mocked(projectStore.list).mockClear();
+    const first = await get(url + '?afterSeq=1&limit=2&sessionId=s1');
+    const page = JSON.parse(first.body);
+    expect(first.status).toBe(200);
+    expect(page).toMatchObject({ gap: false, delta: true, hasMore: true, truncated: false, afterSeq: 1, lastSeq: 5, sessionId: 's1', currentSessionId: 's1' });
+    expect(page.events.map((row: ChatEvent) => row.seq)).toEqual([2, 3]);
+    expect(page.pendingQuestions).toMatchObject([{ seq: 5, data: { requestId: 'q' } }]);
+    const second = JSON.parse((await get(url + '?afterSeq=3')).body);
+    expect(second.events.map((row: ChatEvent) => row.seq)).toEqual([4, 5]);
+    expect(second).toMatchObject({ hasMore: false, truncated: false });
+    expect(runtime.readTranscriptPage).not.toHaveBeenCalled();
+    expect(runtime.readTranscript).not.toHaveBeenCalled();
+    expect(projectStore.list).not.toHaveBeenCalled();
+  });
+
+  it('honors the byte cap, flags the next chunk, and never moves past an unsent row', async () => {
+    const { append } = liveChat();
+    append({ v: CHAT_CONTRACT_VERSION, agentId: 'a', sessionId: 's1', seq: 1, ts: 1, type: 'question',
+      data: { requestId: 'q', questions: [{ id: '1', prompt: 'p'.repeat(850_000), allowFreeText: true }] } });
+    for (let seq = 2; seq <= 8; seq++) append(event(seq, 's1', 'x'.repeat(1_000_000)));
+    const first = await get(url + '?afterSeq=0');
+    const body = JSON.parse(first.body);
+    expect(first.status).toBe(200);
+    expect(Buffer.byteLength(first.body)).toBeLessThanOrEqual(CHAT_PAGE_MAX_BYTES);
+    expect(body).toMatchObject({ delta: true, hasMore: true, truncated: false, lastSeq: 8 });
+    const seqs = body.events.map((row: ChatEvent) => row.seq) as number[];
+    expect(seqs).toEqual(Array.from({ length: seqs.length }, (_, idx) => idx + 1));
+    const next = JSON.parse((await get(url + '?afterSeq=' + seqs.at(-1))).body);
+    expect(next.events.map((row: ChatEvent) => row.seq)).toEqual([8]);
+    expect(next.hasMore).toBe(false);
+  });
+
+  it('returns a validator only under current authorization and live-read fences', async () => {
+    const { runtime, append } = liveChat();
+    append(event(1));
+    const first = await get(url + '?afterSeq=1');
+    const etag = first.headers.ETag as string;
+    const match = { 'if-none-match': etag };
+    expect(JSON.parse(first.body)).toMatchObject({ delta: true, events: [], lastSeq: 1 });
+    expect(await get(url + '?afterSeq=1', match)).toMatchObject({ status: 304, body: '', headers: { ETag: etag, 'Cache-Control': 'private, no-cache' } });
+    const readState = runtime.getState;
+    vi.spyOn(runtime, 'getState').mockReturnValue('sleeping');
+    expect((await get(url + '?afterSeq=1', match)).status).toBe(409);
+    vi.mocked(runtime.getState).mockImplementation(readState);
+    paired.delete(PHONE);
+    const refused = await get(url + '?afterSeq=1', match);
+    expect(refused.status).toBe(403);
+    expect(refused.headers).not.toHaveProperty('ETag');
+  });
+
+  it('checks the pairing again after a fallback transcript read', async () => {
+    const { runtime, append } = liveChat();
+    append(event(1));
+    const etag = (await get(url + '?afterSeq=1')).headers.ETag as string;
+    clearAnnexChatTail(runtime as unknown as AgentRuntime);
+    runtime.readTranscriptPage.mockImplementation(async () => {
+      pair(PHONE);
+      return { sessionId: 's1', lastSeq: 1, events: [event(1)] };
+    });
+    const response = await get(url + '?afterSeq=1', { 'if-none-match': etag });
+    expect(response.status).toBe(403);
+    expect(response.headers).not.toHaveProperty('ETag');
+  });
+
+  it.each([
+    ['sessionId=old&afterSeq=1', 'session_changed'],
+    ['afterSeq=0', 'evicted'],
+    ['afterSeq=802', 'out_of_range'],
+  ])('replaces the transcript in the same response for %s', async (query, gapReason) => {
+    const { append, runtime } = liveChat();
+    for (let seq = 1; seq <= 501; seq++) append(event(seq));
+    const answer = await get(url + '?' + query + '&limit=120');
+    expect(answer.status).toBe(200);
+    const page = JSON.parse(answer.body);
+    expect(page).toMatchObject({ gap: true, delta: false, gapReason, truncated: true, hasMore: true, lastSeq: 501, sessionId: 's1' });
+    expect(page.events.map((row: ChatEvent) => row.seq)).toEqual(Array.from({ length: 100 }, (_, i) => 402 + i));
+    expect(runtime.readTranscriptPage).not.toHaveBeenCalled();
+  });
+
+  it('uses a bounded recent page when stopped, and still supports cold scroll-up', async () => {
+    vi.spyOn(transcripts, 'readChatTranscriptPage').mockResolvedValue({ sessionId: 's1', lastSeq: 101,
+      events: Array.from({ length: 101 }, (_, i) => event(i + 1)) });
+    const stopped = await get(url + '?afterSeq=12&limit=120');
+    expect(stopped.status).toBe(200);
+    expect(JSON.parse(stopped.body)).toMatchObject({ delta: false, gap: true, gapReason: 'not_running', lastSeq: 101, hasMore: true, truncated: true });
+    expect(JSON.parse(stopped.body).events).toHaveLength(100);
+    const cold = JSON.parse((await get(url + '?limit=100')).body);
+    expect(cold).toMatchObject({ truncated: true, nextBeforeSeq: 2 });
+    expect(cold).not.toHaveProperty('delta');
+  });
+
+  it('reports a running runtime whose tail was retired as a gap', async () => {
+    const { runtime, append } = liveChat();
+    append(event(1));
+    clearAnnexChatTail(runtime as unknown as AgentRuntime);
+    runtime.readTranscriptPage.mockResolvedValue({ sessionId: 's1', lastSeq: 1, events: [event(1)] });
+    expect(JSON.parse((await get(url + '?afterSeq=1')).body)).toMatchObject({ delta: false, gap: true, gapReason: 'not_running', hasMore: false, truncated: false });
+  });
+
+  it.each(['beforeSeq=2&afterSeq=1', 'afterSeq=', 'afterSeq=-1', 'afterSeq=1.5', 'afterSeq=1&limit=2001'])('refuses %s', async query => {
+    const response = await get(url + '?' + query);
+    expect(response.status).toBe(400);
+    expect(response.body).toBe('{"error":"invalid_query"}');
+  });
+});
+
+function resumedSocket(query: Record<string, string>, fingerprint = PHONE) {
+  const client = socket('mobile', fingerprint);
+  _testing.configureMobileResume(client.asSocket, new URLSearchParams(query));
+  return client;
+}
+
+function connectSocket(client: ReturnType<typeof socket>): void {
+  _testing.wss!.emit('connection', client.asSocket);
+}
+
+function dropSocket(client: ReturnType<typeof socket>): void {
+  client.ws.readyState = 3;
+  _testing.wss!.clients.delete(client.asSocket);
+  client.ws.emit('close', 1006);
+}
+
+describe('delta-first WebSocket resume', () => {
+  it.each(['weak', 'bare', 'stale', 'missing'])('replays before live frames and skips snapshot I/O with a %s tag', async tag => {
+    const response = await get('/api/v1/mobile/capabilities');
+    const etag = response.headers.ETag as string;
+    const epoch = _testing.mobileEpoch();
+    const since = replay.pushEvent('agent:status', { agentId: 'a' });
+    replay.pushEvent('chat:event', null, undefined, undefined, 'observers');
+    const last = replay.pushEvent('agent:status', { agentId: 'a', status: 'sleeping' });
+    const matched = tag === 'weak' || tag === 'bare';
+    const capsHash = tag === 'weak' ? etag : tag === 'bare' ? etag.slice(3, -1) : 'stale';
+    const client = resumedSocket({ sinceSeq: String(since), epoch, sessionId: 'go:session-1', ...(tag !== 'missing' && { capsHash }) });
+    client.ws.send.mockImplementationOnce(() => { emitPtyData('a', 'during replay'); });
+    const metric = vi.spyOn(telemetry, 'recordReplay');
+    vi.mocked(projectStore.list).mockClear();
+    connectSocket(client);
+    expect(client.frames()).toMatchObject([
+      { type: 'resume:ok', payload: { version: 1, epoch, sessionId: 'go:session-1', reattachedLease: false,
+        fromSeq: since + 1, toSeq: last, count: 2, capsMatched: matched, capsEtag: etag, ...(!matched && { capabilitiesChanged: true }) } },
+      { type: 'replay:start', epoch, fromSeq: since + 1, toSeq: last, count: 2 },
+      { type: 'seq:skipped', seq: since + 1, replayed: true },
+      { type: 'agent:status', seq: last, replayed: true },
+      { type: 'replay:end', epoch, lastSeq: last },
+      { type: 'pty:data', seq: last + 1 },
+    ]);
+    if (matched) expect(client.frames()[0].payload).not.toHaveProperty('capabilitiesChanged');
+    expect(projectStore.list).not.toHaveBeenCalled();
+    expect(metric).toHaveBeenCalledWith('ok');
+  });
+
+  it.each(['epoch_mismatch', 'invalid_cursor', 'unreplayable', 'evicted'])('sends a %s gap followed by the first snapshot on the same socket', async reason => {
+    const epoch = _testing.mobileEpoch();
+    if (reason === 'unreplayable') replay.pushEvent('chat:event', null, undefined, undefined, 'controllers');
+    if (reason === 'evicted') {
+      replay.pushEvent('agent:status', { agentId: 'a' }, undefined, replay.MAX_BUFFER_BYTES);
+      replay.pushEvent('agent:status', { agentId: 'a' });
+    }
+    const client = resumedSocket({ epoch: reason === 'epoch_mismatch' ? 'old' : epoch, sinceSeq: reason === 'invalid_cursor' ? '-1' : '0' });
+    const metric = vi.spyOn(telemetry, 'recordReplay');
+    connectSocket(client);
+    expect(client.frames()).toEqual([{ type: 'replay:gap', epoch, reason, oldestAvailable: replay.getOldestSeq(), lastSeq: replay.getLastSeq() }]);
+    await vi.waitFor(() => expect(client.frames()[1]?.type).toBe('snapshot'));
+    expect(metric).toHaveBeenCalledWith('gap');
+  });
+
+  it('waits for a fresh catalog when a later delivered seq overlaps an older snapshot build', async () => {
+    const original = await connected('mobile', PHONE);
+    let release!: () => void;
+    let entered!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const reading = new Promise<void>(resolve => { entered = resolve; });
+    vi.mocked(projectStore.list).mockImplementationOnce(async () => {
+      entered();
+      await blocked;
+      return [project];
+    });
+    broadcastSnapshotRefresh();
+    _testing.flushSnapshotRefresh();
+    await reading;
+    const renamed = { ...project, name: 'Renamed while reading' };
+    vi.mocked(projectStore.list).mockResolvedValue([renamed]);
+    let newcomer: ReturnType<typeof socket>;
+    try {
+      vi.mocked(projectStore.onProjectsChanged).mock.calls.at(-1)![0]();
+      emitPtyData('a', 'delivered after rename, before refreshed catalog');
+      const delivered = original.frames().at(-1);
+      expect(delivered).toMatchObject({ type: 'pty:data', seq: replay.getLastSeq() });
+      dropSocket(original);
+      newcomer = resumedSocket({ sinceSeq: String(delivered?.seq), epoch: _testing.mobileEpoch() });
+      connectSocket(newcomer);
+      expect(newcomer.frames()).toMatchObject([{ type: 'replay:gap', reason: 'unreplayable' }]);
+    } finally {
+      release();
+    }
+    await vi.waitFor(() => expect(newcomer.frames()[1]).toMatchObject({ type: 'snapshot', payload: {
+      projects: [expect.objectContaining({ id: project.id, name: renamed.name })],
+    } }), { timeout: 2000 });
+  });
+
+  it.each(['x/y', 'x'.repeat(129), ''])('ignores invalid client session ids when resuming', sessionId => {
+    const client = resumedSocket({ epoch: _testing.mobileEpoch(), sinceSeq: '0', sessionId });
+    connectSocket(client);
+    expect(client.frames()[0]).toMatchObject({ type: 'resume:ok', payload: { sessionId: null } });
+  });
+});
+
+describe('background lease', () => {
+  const sessionId = 'go-session';
+  const startLease = (client: ReturnType<typeof socket>, duration: { leaseMs?: number; graceMs?: number } = {}) => {
+    client.ws.emit('message', JSON.stringify({ type: 'client:backgrounding', payload: { sessionId, ...duration } }));
+    return client.frames().filter(frame => frame.type === 'lease:ack').at(-1)!.payload!;
+  };
+
+  it('pauses a pending heartbeat, suppresses live updates, and replays on foreground', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    const client = await connected('mobile', PHONE);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(client.ws.ping).toHaveBeenCalledTimes(1);
+    const parkedAt = replay.getLastSeq();
+    const expiresAt = new Date(Date.now() + 300_000).toISOString();
+    expect(startLease(client, { graceMs: 800_000 })).toEqual({ version: 1, sessionId, leaseMs: 300_000, expiresAt, lastSeq: parkedAt });
+    client.ws.send.mockClear();
+    emitPtyData('a', 'during lease');
+    _testing.broadcastForTest({ type: 'chat:event', seq: parkedAt + 1, payload: { agentId: 'a' } });
+    _testing.broadcastForTest({ type: 'snapshot', payload: { helperRequests: [] } });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(client.frames()).toEqual([]);
+    expect(client.ws.ping).toHaveBeenCalledTimes(1);
+    expect(client.ws.terminate).not.toHaveBeenCalled();
+    client.ws.emit('message', JSON.stringify({ type: 'client:foreground', payload: { sessionId } }));
+    expect(client.frames()).toMatchObject([
+      { type: 'replay:start', fromSeq: parkedAt + 1, toSeq: parkedAt + 1, count: 1 },
+      { type: 'pty:data', seq: parkedAt + 1, replayed: true, payload: { data: 'during lease' } },
+      { type: 'replay:end', lastSeq: parkedAt + 1 },
+    ]);
+    emitPtyData('a', 'foreground');
+    expect(client.frames().at(-1)).toMatchObject({ type: 'pty:data', seq: parkedAt + 2 });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(client.ws.ping).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['foreground', 'reconnect'])('refreshes snapshot-only helper approvals on %s', async recovery => {
+    const actual = await vi.importActual<typeof import('./mobile-helper-requests')>('./mobile-helper-requests');
+    vi.mocked(buildMobileHelperRequests).mockImplementation(actual.buildMobileHelperRequests);
+    const original = await connected('mobile', PHONE);
+    const ack = startLease(original);
+    original.ws.send.mockClear();
+    if (recovery === 'reconnect') dropSocket(original);
+    const result = recordStartRequest(project.path, durable.id, durable.name, { name: 'reviewer', task: 'Review the patch' });
+    if (result.ok === false) throw new Error('Unable to record test approval');
+    try {
+      // A later live sequence exists even though the approval itself has no wire event.
+      emitPtyData('a', 'after the approval');
+      expect(original.frames()).toEqual([]);
+      const client = recovery === 'foreground' ? original
+        : resumedSocket({ sessionId, epoch: _testing.mobileEpoch(), sinceSeq: String(ack.lastSeq) });
+      if (recovery === 'foreground') {
+        client.ws.emit('message', JSON.stringify({ type: 'client:foreground', payload: { sessionId, sinceSeq: ack.lastSeq } }));
+      } else connectSocket(client);
+      expect(client.frames()[0]).toMatchObject({ type: 'replay:gap', reason: 'unreplayable' });
+      await vi.waitFor(() => expect(client.frames()[1]).toMatchObject({ type: 'snapshot', payload: {
+        helperRequests: [expect.objectContaining({ requestId: result.request.requestId, kind: 'start' })],
+      } }));
+    } finally {
+      takeStartRequest(project.path, result.request.requestId);
+    }
+  });
+
+  it.each(['foreground', 'reconnect'])('keeps missed events behind a renewed lease cursor on %s', async recovery => {
+    const original = await connected('mobile', PHONE);
+    emitPtyData('a', 'delivered before parking');
+    const first = startLease(original);
+    expect(first.lastSeq).toBe(replay.getLastSeq());
+    emitPtyData('a', 'before renewal');
+    const renewed = startLease(original, { leaseMs: 50_000 });
+    expect(renewed).toMatchObject({ lastSeq: first.lastSeq, leaseMs: 50_000 });
+    emitPtyData('a', 'after renewal');
+    original.ws.send.mockClear();
+    const client = recovery === 'foreground' ? original
+      : resumedSocket({ sessionId, epoch: _testing.mobileEpoch(), sinceSeq: String(renewed.lastSeq) });
+    if (recovery === 'foreground') {
+      original.ws.emit('message', JSON.stringify({ type: 'client:foreground', payload: { sessionId, sinceSeq: renewed.lastSeq } }));
+    } else {
+      dropSocket(original);
+      connectSocket(client);
+    }
+    expect(client.frames().filter(frame => frame.type === 'pty:data')).toMatchObject([
+      { type: 'pty:data', replayed: true, payload: { data: 'before renewal' } },
+      { type: 'pty:data', replayed: true, payload: { data: 'after renewal' } },
+    ]);
+    expect(client.frames().at(-1)).toMatchObject({ type: 'replay:end', lastSeq: replay.getLastSeq() });
+  });
+
+  it('does not give a newly parked socket a cursor for events it was never sent', async () => {
+    const client = await connected('mobile', PHONE);
+    const delivered = replay.getLastSeq();
+    replay.pushEvent('chat:event', null, undefined, undefined, 'controllers');
+    expect(startLease(client).lastSeq).toBe(delivered);
+  });
+
+  it('falls back to a snapshot in place on foreground after replay eviction', async () => {
+    const client = await connected('mobile', PHONE);
+    startLease(client);
+    client.ws.send.mockClear();
+    replay.pushEvent('agent:status', { agentId: 'a' }, undefined, replay.MAX_BUFFER_BYTES);
+    replay.pushEvent('agent:status', { agentId: 'a' });
+    client.ws.emit('message', JSON.stringify({ type: 'client:foreground', payload: { sessionId, sinceSeq: 0 } }));
+    expect(client.frames()[0]).toMatchObject({ type: 'replay:gap', reason: 'evicted' });
+    await vi.waitFor(() => expect(client.frames()[1]?.type).toBe('snapshot'));
+  });
+
+  it('keeps the lock across TCP drop and cancels the expiry on reattach without lock events', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    const ipc = vi.spyOn(ipcBroadcast, 'broadcastToAllWindows');
+    const locks = () => ipc.mock.calls.filter(([channel]) => channel === IPC.ANNEX.LOCK_STATE_CHANGED).map(([, payload]) => payload);
+    const original = await connected('mobile', PHONE);
+    const ack = startLease(original, { leaseMs: 2_000 });
+    expect(ack.leaseMs).toBe(10_000);
+    dropSocket(original);
+    expect(_testing.sessionPauseOwner).toBe(PHONE);
+    emitPtyData('a', 'after drop');
+    const client = resumedSocket({ sessionId, epoch: _testing.mobileEpoch(), sinceSeq: String(ack.lastSeq) });
+    connectSocket(client);
+    expect(client.frames()[0]).toMatchObject({ type: 'resume:ok', payload: { reattachedLease: true, sessionId } });
+    expect(client.frames()[2]).toMatchObject({ type: 'pty:data', replayed: true });
+    expect(locks()).toEqual([expect.objectContaining({ locked: true })]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(client.ws.terminate).not.toHaveBeenCalled();
+    dropSocket(client);
+    expect(locks()).toEqual([expect.objectContaining({ locked: true }), { locked: false, remainingMs: 0 }]);
+  });
+
+  it('closes a superseded socket and releases an expired lease when no connection returns', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    const first = await connected('mobile', PHONE);
+    const old = startLease(first, { leaseMs: 10_000 });
+    first.ws.terminate.mockImplementation(() => dropSocket(first));
+    const client = resumedSocket({ sessionId, epoch: _testing.mobileEpoch(), sinceSeq: String(old.lastSeq) });
+    connectSocket(client);
+    expect(first.ws.terminate).toHaveBeenCalledOnce();
+    expect(_testing.sessionPauseOwner).toBe(PHONE);
+    startLease(client, { leaseMs: 10_000 });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(client.ws.terminate).toHaveBeenCalledOnce();
+    expect(_testing.sessionPauseOwner).toBeNull();
+  });
+
+  it('scopes the lease to the same peer and pairing incarnation', async () => {
+    const peer = paired.get(PHONE)!;
+    const original = await connected('mobile', PHONE);
+    const ack = startLease(original);
+    expect(ack.leaseMs).toBe(180_000);
+    dropSocket(original);
+    pair('other');
+    const query = { sessionId, epoch: _testing.mobileEpoch(), sinceSeq: String(ack.lastSeq) };
+    const other = resumedSocket(query, 'other');
+    connectSocket(other);
+    expect(other.frames()[0]).toMatchObject({ type: 'resume:ok', payload: { reattachedLease: false } });
+    expect(original.ws.terminate).not.toHaveBeenCalled();
+    dropSocket(other);
+    expect(_testing.sessionPauseOwner).toBe(PHONE);
+
+    pair(PHONE);
+    const replacement = resumedSocket(query);
+    connectSocket(replacement);
+    expect(replacement.frames()[0]).toMatchObject({ type: 'resume:ok', payload: { reattachedLease: false } });
+    endConnectionsOfEndedPairing(PHONE, savedPairingIncarnation(peer)!);
+    expect(original.ws.terminate).toHaveBeenCalledOnce();
+    expect(replacement.ws.terminate).not.toHaveBeenCalled();
+    dropSocket(replacement);
+    expect(_testing.sessionPauseOwner).toBeNull();
   });
 });
