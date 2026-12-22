@@ -410,6 +410,85 @@ describe('annex-goobers-parity (#4685)', () => {
     });
   });
 
+  type Host = ReturnType<typeof makeDeps>['host'];
+  type Ask = (host: Host, authorized: () => boolean) => Promise<{ status: number; body: unknown; committed?: boolean }>;
+  const READS: Array<[string, string[], Ask]> = [
+    ['getState', ['isSupportedPlatform', 'subscribe', 'getState'], (h, ok) => h.getState(ok)],
+    ['validateRoot', ['isSupportedPlatform', 'validateInstanceRoot'], (h, ok) => h.validateRoot({ path: '/Users/alice/private/goobers-root' }, ok)],
+    ['listRuns', ['isSupportedPlatform', 'listRuns'], (h, ok) => h.listRuns(new URLSearchParams(), ok)],
+  ];
+  const CHANGES: Array<['connect' | 'disconnect' | 'daemonStart' | 'daemonStop']> = [['connect'], ['disconnect'], ['daemonStart'], ['daemonStop']];
+  const REVOKED = { status: 403, body: { error: 'authorization_revoked' } };
+  const UNKNOWN = { status: 409, body: { error: 'goobers_write_outcome_unknown', committed: true }, committed: true };
+
+  it.each([...READS, ...CHANGES.map(([name]): [string, string[], Ask] => [name, ['isSupportedPlatform', name], (h, ok) => h[name]({}, ok)])])(
+    '%s asks nothing more of Goobers once access ends', async (_name, services, ask) => {
+      for (let last = 0; last < services.length; last++) {
+        let paired = true;
+        const asked: string[] = [];
+        const base = makeDeps().deps;
+        const traced = Object.fromEntries(Object.entries(base).map(([name, service]) => [name, (...args: unknown[]) => {
+          asked.push(name);
+          if (name === services[last]) paired = false;
+          return (service as (...a: unknown[]) => unknown)(...args);
+        }]));
+        expect(await ask(makeDeps(traced).host, () => paired)).toEqual(REVOKED);
+        expect(asked).toEqual(services.slice(0, last + 1));
+      }
+    });
+
+  it.each([...READS.map(([name, , ask]): [string, Ask] => [name, ask]), ...CHANGES.map(([name]): [string, Ask] => [name, (h, ok) => h[name](undefined, ok)])])(
+    '%s says why where Goobers cannot run, unless access ended meanwhile', async (_name, ask) => {
+      const error = { error: { code: 'unsupported-platform', message: 'Goobers is not supported on this platform' } };
+      const unsupported = makeDeps({ isSupportedPlatform: vi.fn(async () => false) });
+      expect(await ask(unsupported.host, () => true)).toEqual({ status: 200, body: error });
+      let paired = true;
+      const ended = makeDeps({ isSupportedPlatform: vi.fn(async () => false), unsupportedPlatform: vi.fn(async () => { paired = false; return error; }) });
+      expect(await ask(ended.host, () => paired)).toEqual(REVOKED);
+    });
+
+  it.each(CHANGES)('%s: a failure is thrown on before the change, and leaves the outcome unknown after it', async (name) => {
+    const before = makeDeps({ [name]: vi.fn(async () => { throw new Error('no service'); }) });
+    await expect(before.host[name]({}, () => true)).rejects.toThrow('no service');
+    const after = makeDeps({ [name]: vi.fn(async (begin?: () => void) => { begin?.(); throw new Error('lost'); }) });
+    expect(await after.host[name]({}, () => true)).toEqual(UNKNOWN);
+  });
+
+  it.each(CHANGES)('%s says it changed something only once it began', async (name) => {
+    expect((await makeDeps().host[name]({}, () => true)).committed).toBe(true);
+    const gated = makeDeps({ [name]: vi.fn(async () => ({ error: { code: 'busy', message: 'Busy' } })) as never });
+    if (name === 'connect' || name === 'disconnect') {
+      expect(await gated.host[name]({}, () => true)).toEqual({ status: 200, body: { error: { code: 'busy', message: 'Busy' } } });
+    }
+  });
+
+  it.each([['subscribe', READS[0][2]], ['validateInstanceRoot', READS[1][2]], ['listRuns', READS[2][2]]] as const)(
+    '%s asks once more about access when Goobers has loaded, before it does anything', async (name, ask) => {
+      let paired = true;
+      let did = false;
+      const loading = makeDeps({ [name]: vi.fn(async (...args: unknown[]) => {
+        paired = false;
+        for (const check of args) if (typeof check === 'function') check();
+        did = true;
+      }) });
+      expect(await ask(loading.host, () => paired)).toEqual(REVOKED);
+      expect(did).toBe(false);
+    });
+
+  it('does not call a disconnect that Goobers refused a change', async () => {
+    let paired = true;
+    const refused = (end: boolean) => makeDeps({ disconnect: vi.fn(async (begin) => { begin?.(); if (end) paired = false; return { error: { code: 'busy', message: 'Busy' } }; }) as never });
+    expect(await refused(false).host.disconnect({}, () => paired)).toEqual({ status: 200, body: { error: { code: 'busy', message: 'Busy' } } });
+    expect(await refused(true).host.disconnect({}, () => paired)).toEqual(REVOKED);
+  });
+
+  it('keeps paths out of a daemon failure', async () => {
+    const failed = makeDeps({ daemonStop: vi.fn(async () => ({ ok: false, error: `Locked by /Users/alice/private/lock ${FAKE_TOKEN}` })) });
+    const body = JSON.stringify((await failed.host.daemonStop({}, () => true)).body);
+    expect(body).toContain('.../lock');
+    expect(body).not.toMatch(/alice|sk-ant/);
+  });
+
   it('validates shared client request and response shapes', () => {
     expect(isValidGoobersRootPathInput('/valid/root')).toBe(true);
     expect(isValidGoobersRootPathInput('C:\\Users\\demo\\root')).toBe(true);

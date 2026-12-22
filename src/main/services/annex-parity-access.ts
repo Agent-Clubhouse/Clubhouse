@@ -1,0 +1,63 @@
+/**
+ * How a parity route holds on to its caller's right to ask (#4013). A pairing can end while a
+ * request is being answered, so access is asked about again after every wait. A route does its
+ * waiting through `step`, which asks each time, so no route has to remember to.
+ */
+import type { ParityReply } from './annex-parity-routes';
+
+export interface ParityAccess {
+  /**
+   * Does one thing, then stops the route if access ended meanwhile, also when the thing failed.
+   * `refusal` is the answer for a failure that has one. Any other failure is thrown on.
+   */
+  step<T>(work: () => T | Promise<T>, refusal?: (error: unknown) => ParityReply | undefined): Promise<T>;
+  /** Stops the route if access has ended. For a service to call right before it makes a change. */
+  check(): void;
+}
+
+/** Ends a route with its answer. The message is what telemetry tells an ended pairing by. */
+class RouteAnswered extends Error {
+  constructor(readonly reply: ParityReply) {
+    super((reply.body as { error?: string } | null)?.error);
+    this.name = 'RouteAnswered';
+  }
+}
+
+export const refuse = (status: number, error: string, message?: string): ParityReply =>
+  ({ status, body: { error, ...(message !== undefined && { message }) } });
+export const revoked = (): ParityReply => refuse(403, 'authorization_revoked');
+
+/** Ends the route here with this answer. */
+export function answerWith(reply: ParityReply): never {
+  throw new RouteAnswered(reply);
+}
+
+/** Runs a route while its caller may ask, and answers `authorization_revoked` once they may not. */
+export async function whileAuthorized(authorized: () => boolean, route: (access: ParityAccess) => Promise<ParityReply>): Promise<ParityReply> {
+  const check = (): void => { if (!authorized()) answerWith(revoked()); };
+  const access: ParityAccess = {
+    check,
+    async step(work, refusal) {
+      try {
+        const result = await work();
+        check();
+        return result;
+      } catch (error) {
+        // telemetry-exempt: answered with a code, or thrown on to the route wrapper, which logs it.
+        if (error instanceof RouteAnswered) throw error;
+        check();
+        const reply = refusal?.(error);
+        if (reply) answerWith(reply);
+        throw error;
+      }
+    },
+  };
+  try {
+    check();
+    return await route(access);
+  } catch (error) {
+    // telemetry-exempt: the route's own answer; anything else is thrown on.
+    if (error instanceof RouteAnswered) return error.reply;
+    throw error;
+  }
+}
