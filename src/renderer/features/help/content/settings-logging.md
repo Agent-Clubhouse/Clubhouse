@@ -92,6 +92,8 @@ The retention tier sets how long files are kept and how much space they can use 
 
 Retention runs at startup (even with **Record locally** off), when recording starts, every hour while recording, and each time a file reaches 2 MB and continues in a new one. The oldest files are deleted first, and a file that Clubhouse is writing is never deleted. It also deletes the `session-*.jsonl` logs that earlier versions wrote to the same folder. The Antigravity CLI writes its own `antigravity-acp-*.log` files there. The tier applies to those separately, and each is kept for at least an hour after it was last written to.
 
+The token counts in **Settings > Usage** are also kept in their own folder, `~/.clubhouse/usage/`, for 90 days by date. The retention tier and log rotation don't apply to it.
+
 ## Dispatcher telemetry export settings
 
 Ask the Dispatcher to read or change Application Insights or OTLP export with `get_telemetry_export` and `update_telemetry_export`. Reads show the destination host, detail level, on/off, health, and whether credentials are set. Credentials are write-only: no connection string, instrumentation key or header value is shown back, including masked fragments. Keep credentials out of chat and memory.

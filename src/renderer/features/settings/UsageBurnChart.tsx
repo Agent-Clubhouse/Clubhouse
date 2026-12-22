@@ -97,7 +97,7 @@ function buildGeometry(samples: readonly QuotaHistorySampleV2[]): ChartGeometry 
   };
 }
 
-function validSamples(samples: readonly QuotaHistorySampleV2[] | undefined): QuotaHistorySampleV2[] {
+export function validSamples(samples: readonly QuotaHistorySampleV2[] | undefined): QuotaHistorySampleV2[] {
   if (!Array.isArray(samples)) return [];
   return samples.filter(
     (s) => !!s && typeof s.at === 'number' && Number.isFinite(s.at) && s.at >= 0

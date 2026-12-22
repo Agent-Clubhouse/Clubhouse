@@ -9,12 +9,37 @@ import { autoReserve, isAutoReserveProvider, type AutoBudgetPolicy } from '../..
 import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import { Button } from '../../components/Button';
+import { TabList, tabPanelProps } from '../../components/TabList';
 import type { UsageSummary, UsageSummaryDays } from '../../../shared/usage-summary';
 import { SettingsField, SettingsPage, SettingsSection, settingsError, settingsHelp } from './SettingsLayout';
 import { isQuotaAnswer, loadShownQuotas, nextShownQuota, saveShownQuotas } from './usage-quota-cache';
-import { providerUsageText, roleName, usageText } from './usage-format';
+import { partialHistoryText, periodText, providerUsageText, roleName, tokenMix, usageText } from './usage-format';
 import { UsageBurnChart } from './UsageBurnChart';
+import { UsageBurnOverview } from './UsageBurnOverview';
+import { ProviderShareBar, TokenLegend, TokenMixBar } from './UsageTokenBars';
+import type { UsageRollupTotals } from '../../../shared/usage-rollup.mjs';
 import { PLAN_PROVIDERS, UsagePlanLimits } from './UsagePlanLimits';
+
+const tabClassName = (selected: boolean) => `h-8 px-2.5 -mb-px border-b-2 text-xs cursor-pointer focus-ring ${selected ? 'border-ctp-text text-ctp-text' : 'border-transparent text-ctp-subtext0 hover:text-ctp-text'}`;
+
+const largest = (rows: ReadonlyArray<UsageRollupTotals | undefined>): number => Math.max(0, ...rows.map((t) => tokenMix(t).weight));
+
+function RoleRows({ roles }: { roles: UsageSummary['roles'] }) {
+  const max = largest(roles);
+  return (
+    <>
+      <TokenLegend rows={roles} />
+      {roles.map((r) => (
+        <SettingsField
+          key={r.role}
+          label={roleName(r.role)}
+          help={<>{usageText(r)}<TokenMixBar name={roleName(r.role)} totals={r} max={max} testId={`usage-role-bar-${r.role}`} /></>}
+          testId={`usage-role-${r.role}`}
+        />
+      ))}
+    </>
+  );
+}
 
 /**
  * The page's plan limits and token totals. Opening the page, and Refresh, ask
@@ -149,6 +174,11 @@ export function UsageSettingsView() {
   const activeTabInfo = active === 'summary' ? undefined : providers.find((p) => p.id === active);
   const activeProvider = active === 'summary' ? undefined : summary?.providers.find((p) => p.id === active);
   const usageNote = providerDescriptor(active)?.usageNote;
+  const shownProviders = summary?.providers.filter((p) => visibleIds.includes(p.id)) ?? [];
+  // Listed under Summary beside the enabled providers, so the share counts them too.
+  const otherProviders = active === 'summary' && summary && !summary.noLines ? summary.otherProviders : [];
+  const maxTokens = largest(shownProviders.map((p) => p.usage));
+  const partial = summary ? partialHistoryText(summary) : undefined;
   const activeCeiling = active !== 'summary' && reservePolicy?.enabled && isAutoReserveProvider(active)
     ? 100 - autoReserve(reservePolicy.reserves, active)
     : undefined;
@@ -162,24 +192,29 @@ export function UsageSettingsView() {
     >
       {error && <p className={settingsError}>{error}</p>}
 
-      <div role="tablist" aria-label="Usage providers" className="flex gap-2 mb-4">
-        {tabs.map((tab, index) => <button key={tab.id} id={`usage-tab-${tab.id}`} role="tab"
-          aria-selected={active === tab.id} aria-controls={`usage-panel-${tab.id}`} tabIndex={active === tab.id ? 0 : -1}
-          className="px-3 py-2 rounded aria-selected:bg-surface-1"
-          onClick={() => setSelected(tab.id)} onKeyDown={(event) => {
-            let next: number;
-            if (event.key === 'ArrowRight') next = (index + 1) % tabs.length;
-            else if (event.key === 'ArrowLeft') next = (index + tabs.length - 1) % tabs.length;
-            else if (event.key === 'Home') next = 0;
-            else if (event.key === 'End') next = tabs.length - 1;
-            else return;
-            event.preventDefault();
-            setSelected(tabs[next].id);
-            document.getElementById(`usage-tab-${tabs[next].id}`)?.focus();
-          }}>{tab.name}</button>)}
-      </div>
-      <div role="tabpanel" id={`usage-panel-${active}`} aria-labelledby={`usage-tab-${active}`} tabIndex={0}>
-      <UsagePlanLimits quotas={quotas} refreshing={refreshing} missed={missed} providerIds={visibleIds} reservePolicy={reservePolicy} />
+      <TabList
+        label="Usage providers"
+        idPrefix="usage"
+        value={active}
+        options={tabs.map((tab) => ({ id: tab.id, label: tab.name }))}
+        onChange={setSelected}
+        className="flex flex-wrap items-center gap-0.5 mb-2 border-b border-surface-0"
+        tabClassName={tabClassName}
+      />
+      <div {...tabPanelProps('usage', active)} tabIndex={0}>
+      <UsagePlanLimits quotas={quotas} refreshing={refreshing} missed={missed} providerIds={visibleIds} reservePolicy={reservePolicy} onOpenProvider={active === 'summary' ? (id) => {
+        setSelected(id);
+        // The card goes away with the Summary panel, so focus moves to the tab it opened.
+        document.getElementById(`usage-tab-${id}`)?.focus();
+      } : undefined} />
+      {active === 'summary' && providers.length > 0 && (
+        <SettingsSection title="Burn history" meta="Last 15 days">
+          <UsageBurnOverview providers={providers.map((p) => {
+            const read = summary?.providers.find((row) => row.id === p.id);
+            return { id: p.id, name: p.name, quotaKind: read?.quotaKind ?? p.quotaKind, history: read?.quotaHistory };
+          })} />
+        </SettingsSection>
+      )}
       {active !== 'summary' && activeTabInfo && (
         <SettingsSection title="Burn history" meta="Last 15 days">
           <UsageBurnChart
@@ -193,7 +228,12 @@ export function UsageSettingsView() {
       )}
       {usageNote && <p className={settingsHelp}>{usageNote}</p>}
 
-      <SettingsSection title="Tokens used" meta={summary ? `Since ${summary.since} (UTC)` : undefined} actions={period}>
+      <SettingsSection title="Tokens used" meta={summary ? periodText(summary) : undefined} actions={period}>
+        {partial && (
+          <p className="border border-surface-1 rounded-md bg-ctp-mantle px-3 py-2 mb-2 text-xs text-ctp-subtext0" data-testid="usage-partial-history">
+            {partial}
+          </p>
+        )}
         {summary?.noLines && (
           <p className={`${settingsHelp} py-2`} data-testid="usage-no-lines">
             {summary.linesRecorded
@@ -201,19 +241,27 @@ export function UsageSettingsView() {
               : 'No usage recorded for this period. Usage is recorded while Logging is on, with core:usage on at Info or more detail.'}
           </p>
         )}
-        {summary?.providers.filter((p) => visibleIds.includes(p.id)).map((p) => (
-          <SettingsField key={p.id} label={p.name} help={providerUsageText(p.usage, summary.linesRecorded)} testId={`usage-tokens-${p.id}`} />
+        {active === 'summary' && <ProviderShareBar providers={[
+          ...shownProviders.map((p) => ({ id: p.id, name: p.name, totals: p.usage })),
+          ...otherProviders.map((p) => ({ id: p.provider, name: p.provider, totals: p })),
+        ]} />}
+        <TokenLegend rows={shownProviders.map((p) => p.usage)} />
+        {summary && shownProviders.map((p) => (
+          <SettingsField
+            key={p.id}
+            label={p.name}
+            help={<>{providerUsageText(p.usage, summary.linesRecorded)}<TokenMixBar name={p.name} totals={p.usage} max={maxTokens} testId={`usage-token-bar-${p.id}`} /></>}
+            testId={`usage-tokens-${p.id}`}
+          />
         ))}
-        {active === 'summary' && summary && !summary.noLines && summary.otherProviders.map((p) => (
+        {otherProviders.map((p) => (
           <SettingsField key={p.provider} label={p.provider} help={usageText(p)} />
         ))}
       </SettingsSection>
 
       {active === 'summary' && summary && !summary.noLines && (
         <SettingsSection title="By role">
-          {summary.roles.map((r) => (
-            <SettingsField key={r.role} label={roleName(r.role)} help={usageText(r)} testId={`usage-role-${r.role}`} />
-          ))}
+          <RoleRows roles={summary.roles} />
         </SettingsSection>
       )}
 
@@ -221,9 +269,7 @@ export function UsageSettingsView() {
         <SettingsSection title="By role">
           {activeProvider?.roles !== undefined ? (
             activeProvider.roles.length > 0 ? (
-              activeProvider.roles.map((r) => (
-                <SettingsField key={r.role} label={roleName(r.role)} help={usageText(r)} testId={`usage-role-${r.role}`} />
-              ))
+              <RoleRows roles={activeProvider.roles} />
             ) : (
               <p className={settingsHelp} data-testid="usage-provider-roles-empty">
                 No role-attributed turns logged for {activeTabInfo?.name ?? active} in this period.

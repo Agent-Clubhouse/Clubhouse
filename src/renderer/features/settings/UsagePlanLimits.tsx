@@ -1,12 +1,12 @@
 /** Shared local and paired-computer plan-limit presentation. No reads or persisted state. */
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { autoReserve, isAutoReserveProvider, type AutoBudgetPolicy } from '../../../shared/helper-auto-budget';
 import { PROVIDER_DESCRIPTORS } from '../../../shared/providers/descriptors';
 import { isProjectionCurrent, pacePercent } from '../../../shared/quota-pace';
 import { remoteQuotaGroupName } from '../annex/remote-quota-labels';
 import { SettingsField, SettingsSection } from './SettingsLayout';
 import type { ShownBar, ShownQuota, ShownQuotas } from './usage-quota-cache';
-import { asOfText, groupPlanBars, projectionText, usedFill, usedText, resetText } from './usage-format';
+import { asOfText, countdownText, groupPlanBars, projectionText, usedFill, usedText, resetText } from './usage-format';
 
 /** Providers whose limits can be read, then the ones whose limits can't (GitHub Copilot), last. */
 export const PLAN_PROVIDERS = Object.values(PROVIDER_DESCRIPTORS)
@@ -102,36 +102,87 @@ function PlanBars({ provider, providerId, shown, now, remote, ceiling }: { ceili
   );
 }
 
-export function UsagePlanLimits({ quotas, refreshing, missed, remote = false, reservePolicy, providerIds }: {
+/** The fullest window of the pools shown open, which is the one that limits work first. */
+function limitingBar(providerId: string, shown: ShownQuota, now: number): { bar: ShownBar; used: number } | undefined {
+  const { ungrouped, groups } = groupPlanBars(shown.bars, now, providerId);
+  let top: { bar: ShownBar; used: number } | undefined;
+  for (const bar of [...ungrouped, ...groups.filter((g) => g.tier !== 'secondary').flatMap((g) => g.bars)]) {
+    const used = usedFill(bar, now);
+    if (used !== null && (!top || used > top.used)) top = { bar, used };
+  }
+  return top;
+}
+
+/** One provider's Summary card. The open button sits outside the readings, so they stay plain content. */
+function PlanCard({ id, name, label, help, top, ceiling, now, onOpen }: {
+  id: string;
+  name: string;
+  label: ReactNode;
+  help: ReactNode;
+  top?: { bar: ShownBar; used: number };
+  ceiling?: number;
+  now: number;
+  onOpen: (id: string) => void;
+}) {
+  const dot = !top ? 'bg-surface-2' : top.used >= 100 ? 'bg-ctp-red' : top.used >= Math.min(80, ceiling ?? 100) ? 'bg-ctp-yellow' : 'bg-ctp-green';
+  const countdown = top && countdownText(top.bar, now);
+  return (
+    // The whole card opens the tab for a pointer; the button is the keyboard and screen reader route.
+    <div
+      className="flex flex-col border border-surface-1 rounded-lg bg-ctp-mantle p-3 cursor-pointer hover:border-surface-2"
+      onClick={(event) => { if (!(event.target as Element).closest('button, summary')) onOpen(id); }}
+      data-testid={`usage-card-${id}`}
+    >
+      <div className="flex-1 text-xs text-ctp-overlay1" data-testid={`usage-quota-${id}`}>
+        <div className="flex items-center gap-2 text-[13px] text-ctp-text">
+          <span aria-hidden="true" className={`w-2 h-2 rounded-full flex-shrink-0 ${dot}`} />
+          <span>{label}</span>
+        </div>
+        {top && (
+          <div className="flex items-baseline gap-2 mt-2">
+            <span className="text-2xl font-semibold tabular-nums text-ctp-text">{top.used}%</span>
+            <span>{top.bar.limitName}{countdown ? ` · ${countdown}` : ''}</span>
+          </div>
+        )}
+        <div className="mt-1">{help}</div>
+      </div>
+      <button type="button" aria-label={`Open ${name} tab`} onClick={() => onOpen(id)} className="self-start mt-2 rounded border border-surface-1 px-2 py-0.5 text-xs text-ctp-subtext0 cursor-pointer hover:text-ctp-text focus-ring">Details</button>
+    </div>
+  );
+}
+
+export function UsagePlanLimits({ quotas, refreshing, missed, remote = false, reservePolicy, providerIds, onOpenProvider }: {
   quotas: ShownQuotas;
   refreshing: boolean;
   missed: ReadonlySet<string>;
   remote?: boolean;
   reservePolicy?: AutoBudgetPolicy | null;
   providerIds?: readonly string[];
+  /** Draws the providers as overview cards that open a provider's tab. */
+  onOpenProvider?: (id: string) => void;
 }) {
   const now = useNow();
   return (
     <SettingsSection title="Plan limits" meta={refreshing ? <span role="status">Refreshing…</span> : undefined}>
-      {PLAN_PROVIDERS.filter((p) => !providerIds || providerIds.includes(p.id)).map((p) => {
-        const shown = p.quotaKind === 'reader' && quotas[p.id]?.bars.length ? quotas[p.id] : undefined;
-        const age = shown && asOfText(shown.asOf, now);
-        return (
-          <SettingsField
-            key={p.id}
-            label={(
-              <>
-                {p.name}
-                {age && <span className="ml-2 text-xs text-ctp-overlay1">{age}{!refreshing && missed.has(p.id) ? ', couldn’t refresh' : ''}</span>}
-              </>
-            )}
-            help={shown
-              ? <PlanBars ceiling={reservePolicy?.enabled && isAutoReserveProvider(p.id) ? 100 - autoReserve(reservePolicy.reserves, p.id) : undefined} providerId={p.id} provider={p.name} shown={shown} now={now} remote={remote} />
-              : p.quotaKind === 'reader' && refreshing ? 'Reading…' : 'unknown'}
-            testId={`usage-quota-${p.id}`}
-          />
-        );
-      })}
+      <div className={onOpenProvider ? 'grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-2 py-1' : undefined}>
+        {PLAN_PROVIDERS.filter((p) => !providerIds || providerIds.includes(p.id)).map((p) => {
+          const shown = p.quotaKind === 'reader' && quotas[p.id]?.bars.length ? quotas[p.id] : undefined;
+          const age = shown && asOfText(shown.asOf, now);
+          const ceiling = reservePolicy?.enabled && isAutoReserveProvider(p.id) ? 100 - autoReserve(reservePolicy.reserves, p.id) : undefined;
+          const label = (
+            <>
+              {p.name}
+              {age && <span className="ml-2 text-xs text-ctp-overlay1">{age}{!refreshing && missed.has(p.id) ? ', couldn’t refresh' : ''}</span>}
+            </>
+          );
+          const help = shown
+            ? <PlanBars ceiling={ceiling} providerId={p.id} provider={p.name} shown={shown} now={now} remote={remote} />
+            : p.quotaKind === 'reader' && refreshing ? 'Reading…' : 'unknown';
+          return onOpenProvider
+            ? <PlanCard key={p.id} id={p.id} name={p.name} label={label} help={help} top={shown && limitingBar(p.id, shown, now)} ceiling={ceiling} now={now} onOpen={onOpenProvider} />
+            : <SettingsField key={p.id} label={label} help={help} testId={`usage-quota-${p.id}`} />;
+        })}
+      </div>
     </SettingsSection>
   );
 }

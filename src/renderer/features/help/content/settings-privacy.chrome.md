@@ -13,6 +13,8 @@ Clubhouse keeps a record of what happens in the app on this computer. Nothing fr
 
 The record lives in `~/.clubhouse/logs`. **Settings > Logging** opens that folder, and **Record locally** turns the record off. While it's off, nothing is written and there's nothing for export to send.
 
+Token usage records are also kept on this computer in `~/.clubhouse/usage/` for 90 days by date, whatever **Retention** is set to.
+
 **Retention** sets how much is kept.
 
 | Retention | Keeps |
