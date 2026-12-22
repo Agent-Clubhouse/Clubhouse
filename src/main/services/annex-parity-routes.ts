@@ -3,23 +3,17 @@
  * window can (#4013). It decides who may ask, for how long that stays true, how a body is read,
  * and what is answered when the pairing ends halfway. A route adds only what it reads or does.
  *
- * `authorized()` is asked again after every wait: the same server run, the same pairing, a caller
- * that may still control this computer, and a request that is still open.
+ * `authorized()` is asked again after every wait. See annex-caller.ts for what it covers.
  */
-import type * as http from 'http';
-import { isRefusal, type AnnexAuthResult, type AnnexPrincipal } from './annex-authorizer';
+import type { AnnexCaller, AnnexCallerContext } from './annex-caller';
 import { sendJson, sendJsonAndDrain } from './annex-http';
 import { combinePrivateReadAssertions, sendPrivateJson } from './annex-private-read';
 import { MobileUploadError, readCappedBody } from './mobile-attachments';
 
-export interface ParityContext {
-  req: http.IncomingMessage;
-  res: http.ServerResponse;
+export interface ParityContext extends AnnexCallerContext {
   url: string;
-  principal: AnnexPrincipal;
   /** Refuses a caller no longer paired, and says whether it did. */
   requireMtls(): boolean;
-  reauthorize(): AnnexAuthResult;
   assertRecoveryCurrent?: () => void;
 }
 export interface ParityReply {
@@ -29,13 +23,7 @@ export interface ParityReply {
   committed?: boolean;
 }
 export interface ParityRouteDeps {
-  /** A check that is true while the Annex server that took this request keeps running. */
-  serving(): () => boolean;
-  pairing(fingerprint: string): { current(): boolean };
-  /** The caller may still control this computer. */
-  controls(principal: AnnexPrincipal): boolean;
-  /** For a request over the control connection: its link is still up. */
-  requestLive(req: http.IncomingMessage): boolean;
+  callerOf(ctx: AnnexCallerContext): Pick<AnnexCaller, 'principal' | 'waiting'>;
   /** Runs a change in the caller's name, for the settings audit. */
   asCaller<T>(fingerprint: string, run: () => T): T;
   /** Logs a failure by family and route code, without its message, which may hold paths or settings. */
@@ -76,9 +64,7 @@ export function createParityRoutes<Ctx extends ParityContext>(deps: ParityRouteD
     const { req, res } = ctx;
     res.setHeader('Cache-Control', 'no-store');
     if (ctx.requireMtls()) { req.resume(); return; }
-    const principal = { ...ctx.principal }, serving = deps.serving(), pairing = deps.pairing(principal.fingerprint);
-    const authorized = () => serving() && pairing.current() && deps.controls(principal) && !isRefusal(ctx.reauthorize())
-      && !req.aborted && !res.destroyed && deps.requestLive(req);
+    const { principal, waiting: authorized } = deps.callerOf(ctx);
     const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => { if (!authorized()) throw new Error('parity_authorization_revoked'); });
     if (family.guarded !== false) ctx.assertRecoveryCurrent = current;
     const revoked = () => sendJson(res, 403, { error: 'authorization_revoked' });

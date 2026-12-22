@@ -11,6 +11,7 @@ import { readRunTranscriptBody, RunTranscriptQueryError, RunTranscriptRefusedErr
 import { sendJson, sendJsonAndDrain } from './annex-http';
 import { createAgentConfigRoutes } from './annex-agent-config-routes';
 import { createParityRoutes } from './annex-parity-routes';
+import { createAnnexCallers } from './annex-caller';
 import { createDefaultAnnexAgentParityHost, type AgentParityReply } from './annex-agent-parity';
 import { createDefaultAnnexAgentReadsParityHost, type AgentReadsParityReply } from './annex-agent-reads-parity';
 import { createDefaultAnnexProjectParityHost, PROJECT_PARITY_WRITE_MAX_BYTES } from './annex-project-parity';
@@ -430,6 +431,12 @@ const humanPairings = new HumanPairingLifetimes((fingerprint) => {
   const peer = findPairedPeer(fingerprint);
   return peer ? { peer, session: mobileSessionPeers.has(fingerprint) } : undefined;
 }, annexPeers.trustOf);
+const callerOf = createAnnexCallers({
+  serverRun: () => tlsServer ? serverGeneration : null,
+  pairing: (fingerprint) => humanPairings.capture(fingerprint),
+  controls: (principal) => stillAuthorized(principal, authorizerDeps),
+  requestLive: reverseRequestLive,
+});
 
 const mobileStartingAgents = new Map<string, { cancelled: boolean }>();
 function finishMobileStart(agentId: string, start: { cancelled: boolean }): void {
@@ -4251,18 +4258,10 @@ async function handleGroupProjectBulletinProtectionRoute(ctx: AnnexRouteContext,
 async function handleSoundPackImportsRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   ctx.res.setHeader('Cache-Control', 'no-store');
   if (ctx.requireMtls()) { ctx.req.resume(); return; }
-  const principal = ctx.principal, server = tlsServer, generation = serverGeneration;
-  const pairing = humanPairings.capture(principal.fingerprint);
+  const caller = callerOf(ctx), { principal, pairingKey } = caller;
   const owner = { host: annexIdentity.getPublicIdentity()?.fingerprint ?? '', requester: principal.fingerprint,
-    pairing: JSON.stringify([principal.pin, principal.role, pairing.key]), generation: String(generation) };
-  let handedOff = false;
-  const current = () => {
-    if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current()
-      || !stillAuthorized(principal, authorizerDeps) || !reverseRequestLive(ctx.req)
-      || !handedOff && (ctx.req.aborted || ctx.res.destroyed || ctx.req.socket?.destroyed)) {
-      throw new SoundPackImportError('sound_pack_authorization_revoked');
-    }
-  };
+    pairing: JSON.stringify([principal.pin, principal.role, pairingKey]), generation: String(serverGeneration) };
+  const current = caller.whileWaiting(() => new SoundPackImportError('sound_pack_authorization_revoked'));
   let release: (() => void) | undefined;
   try {
     current();
@@ -4287,7 +4286,7 @@ async function handleSoundPackImportsRoute(ctx: AnnexRouteContext, match: RegExp
         result = await host.operations.commit(owner, raw as SoundPackImportCommit, current, ctx.trackOperation);
         // Healthy response completion hands pending work to its original pairing/server lifetime.
         // Reverse work additionally keeps its original link/deadline and tracked request slot.
-        ctx.res.once('finish', () => { handedOff = true; });
+        caller.outliveAnswer();
       }
     }
     current(); sendJson(ctx.res, ctx.method === 'POST' && ctx.url.endsWith('/operations') ? 202 : 200, result);
@@ -4304,12 +4303,7 @@ async function handleSoundPackImportsRoute(ctx: AnnexRouteContext, match: RegExp
 async function handleHumanActionsRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   ctx.res.setHeader('Cache-Control', 'no-store');
   if (ctx.requireMtls()) { ctx.req.resume(); return; }
-  const principal = ctx.principal, server = tlsServer, generation = serverGeneration;
-  const pairing = humanPairings.capture(principal.fingerprint);
-  const owner = JSON.stringify([principal.fingerprint, principal.pin, principal.role, pairing.key, generation]);
-  const current = () => {
-    if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current() || !stillAuthorized(principal, authorizerDeps)) throw new AnnexActionsError('action_authorization_revoked');
-  };
+  const caller = callerOf(ctx), { owner } = caller, current = caller.whileTrusted(() => new AnnexActionsError('action_authorization_revoked'));
   try {
     current();
     const { annexActions } = await import('./annex-actions-host');
@@ -4336,14 +4330,7 @@ async function handleHumanActionsRoute(ctx: AnnexRouteContext, match: RegExpMatc
  * Ending the submission HTTP response is not cancellation; callers query the accepted outcome. */
 async function handleMarketplaceRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.requireMtls()) { ctx.req.resume(); return; }
-  const principal = ctx.principal;
-  const server = tlsServer; const generation = serverGeneration;
-  const pairing = () => { const peer = findPairedPeer(principal.fingerprint); return JSON.stringify([peer?.pairingId, peer?.tlsCertificateFingerprint, peer?.role]); };
-  const originalPairing = pairing();
-  const owner = JSON.stringify([principal.fingerprint, principal.pin, principal.role, originalPairing, generation]);
-  const current = () => {
-    if (!server || server !== tlsServer || generation !== serverGeneration || pairing() !== originalPairing || !stillAuthorized(principal, authorizerDeps)) throw new MarketplaceRefusal('marketplace_authorization_revoked');
-  };
+  const caller = callerOf(ctx), { owner } = caller, current = caller.whileTrusted(() => new MarketplaceRefusal('marketplace_authorization_revoked'));
   try {
     current();
     if (ctx.method === 'GET') {
@@ -4367,10 +4354,8 @@ async function handleMarketplaceRoute(ctx: AnnexRouteContext, match: RegExpMatch
 async function handleAppSettingsRoute(ctx: AnnexRouteContext): Promise<void> {
   ctx.res.setHeader('Cache-Control', 'no-store');
   if (ctx.requireMtls()) { ctx.req.resume(); return; }
-  const server = tlsServer, generation = serverGeneration;
   const trust = () => { const peer = findPairedPeer(ctx.principal.fingerprint); return peer ? JSON.stringify(annexPeers.trustOf(peer)) : null; };
-  const check = remoteAppSettingsFence(trust, () => !!server && tlsServer === server && serverGeneration === generation && !ctx.res.destroyed
-    && !ctx.req.socket?.destroyed && reverseRequestLive(ctx.req) && ctx.reauthorize().ok);
+  const check = remoteAppSettingsFence(trust, callerOf(ctx).waiting);
   if (ctx.method === 'GET') { check(); sendJson(ctx.res, 200, readRemoteAppSettings()); return; }
   readJsonBody(ctx, async (body) => {
     const reqSocket = ctx.req.socket;
@@ -4420,14 +4405,7 @@ async function handleAppSettingsRoute(ctx: AnnexRouteContext): Promise<void> {
 async function handleAgentHelperTemplateRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   ctx.res.setHeader('Cache-Control', 'no-store');
   if (ctx.requireMtls()) { ctx.req.resume(); return; }
-  const principal = ctx.principal, server = tlsServer, generation = serverGeneration;
-  const pairing = humanPairings.capture(principal.fingerprint);
-  const owner = JSON.stringify([principal.fingerprint, principal.pin, principal.role, pairing.key, generation]);
-  let handedOff = false;
-  const current = () => {
-    if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current() || !stillAuthorized(principal, authorizerDeps)
-      || !reverseRequestLive(ctx.req) || !handedOff && (ctx.req.aborted || ctx.res.destroyed || ctx.req.socket?.destroyed)) throw new AgentHelperTemplateError('agent_helper_template_authorization_revoked');
-  };
+  const caller = callerOf(ctx), { principal, owner } = caller, current = caller.whileWaiting(() => new AgentHelperTemplateError('agent_helper_template_authorization_revoked'));
   try {
     current(); let result: unknown;
     const operationRoute = ctx.url.startsWith('/api/v1/agent-helper-template/');
@@ -4443,7 +4421,7 @@ async function handleAgentHelperTemplateRoute(ctx: AnnexRouteContext, match: Reg
         const peer = findPairedPeer(principal.fingerprint)!;
         result = await withSettingsSurface(controllerSurface(peer), principal.fingerprint,
           () => annexAgentHelperTemplates.submit(owner, raw, current, ctx.trackOperation));
-        ctx.res.once('finish', () => { handedOff = true; });
+        caller.outliveAnswer();
       } else {
         if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(k => !['revision', 'expected', 'value'].includes(k))) throw new AgentHelperTemplateError('agent_helper_template_invalid');
         result = await annexAgentHelperTemplates.admit(owner, { ...raw, target: { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) } }, current);
@@ -4653,14 +4631,7 @@ async function handleHostOperationRoute(ctx: AnnexRouteContext, match: RegExpMat
   if (ctx.requireMtls()) { ctx.req.resume(); return; }
   const feature = HOST_OPERATION_FEATURES[route.kind];
   if (!feature || !HOST_OPERATION_ACTIONS.includes(route.action)) { ctx.req.resume(); sendJson(ctx.res, 404, { error: 'not_found' }); return; }
-  const principal = ctx.principal, server = tlsServer, generation = serverGeneration;
-  const pairing = humanPairings.capture(principal.fingerprint);
-  const owner = JSON.stringify([principal.fingerprint, principal.pin, principal.role, pairing.key, generation]);
-  let handedOff = false;
-  const current = () => {
-    if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current() || !stillAuthorized(principal, authorizerDeps)
-      || !reverseRequestLive(ctx.req) || !handedOff && (ctx.req.aborted || ctx.res.destroyed || ctx.req.socket?.destroyed)) throw new HostOperationError(`${feature.prefix}_authorization_revoked`);
-  };
+  const caller = callerOf(ctx), { principal, owner } = caller, current = caller.whileWaiting(() => new HostOperationError(`${feature.prefix}_authorization_revoked`));
   try {
     current(); let result: unknown;
     const operationRoute = route.action === 'submit' || route.action === 'status';
@@ -4680,7 +4651,7 @@ async function handleHostOperationRoute(ctx: AnnexRouteContext, match: RegExpMat
         if (!peer) throw new HostOperationError(`${feature.prefix}_authorization_revoked`);
         result = await withSettingsSurface(controllerSurface(peer), principal.fingerprint,
           () => feature.operations.submit(owner, raw, current, ctx.trackOperation));
-        ctx.res.once('finish', () => { handedOff = true; });
+        caller.outliveAnswer();
       } else {
         result = await feature.operations.admit(owner, feature.review(match, raw), current);
       }
@@ -4718,13 +4689,7 @@ const hostOperationRoute = (kind: HostOperationKind, action: HostOperationAction
 const managedPayloadStageRoute = ({ prefix, oversize }: ManagedPayloadStage, host: AnnexManagedPayloads) => (action: ManagedPayloadStageAction) => Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
   ctx.res.setHeader('Cache-Control', 'no-store');
   if (ctx.requireMtls()) { ctx.req.resume(); return; }
-  const principal = ctx.principal, server = tlsServer, generation = serverGeneration;
-  const pairing = humanPairings.capture(principal.fingerprint);
-  const owner = JSON.stringify([principal.fingerprint, principal.pin, principal.role, pairing.key, generation]);
-  const current = () => {
-    if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current() || !stillAuthorized(principal, authorizerDeps)
-      || !reverseRequestLive(ctx.req) || ctx.req.aborted || ctx.res.destroyed || ctx.req.socket?.destroyed) throw new HostOperationError(`${prefix}_authorization_revoked`);
-  };
+  const caller = callerOf(ctx), { owner } = caller, current = caller.whileWaiting(() => new HostOperationError(`${prefix}_authorization_revoked`));
   try {
     const answer = await dispatchManagedPayloadStagingRoute({ prefix, oversize }, host, {
       action, target: { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]), ...(match[3] && { partId: decodeURIComponent(match[3]) }) },
@@ -4746,12 +4711,7 @@ const managedSkillStageRoute = managedPayloadStageRoute(SKILL_STAGE, managedSkil
 async function handleHumanHelperSettingsRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   ctx.res.setHeader('Cache-Control', 'no-store');
   if (ctx.requireMtls()) { ctx.req.resume(); return; }
-  const principal = ctx.principal, server = tlsServer, generation = serverGeneration;
-  const pairing = humanPairings.capture(principal.fingerprint);
-  const owner = JSON.stringify([principal.fingerprint, principal.pin, principal.role, pairing.key, generation]);
-  const current = () => {
-    if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current() || !stillAuthorized(principal, authorizerDeps)) throw new HelperSettingsError('helper_settings_authorization_revoked');
-  };
+  const caller = callerOf(ctx), { principal, owner } = caller, current = caller.whileTrusted(() => new HelperSettingsError('helper_settings_authorization_revoked'));
   try {
     current(); const { annexHelperSettings } = await import('./annex-helper-settings-host');
     let result: unknown;
@@ -4810,14 +4770,7 @@ async function handleHostAvailabilityRoute(ctx: AnnexRouteContext, operation: An
 async function handleRelationshipsRoute(ctx: AnnexRouteContext, operation: RelationshipRouteRequest['operation'], match: RegExpMatchArray): Promise<void> {
   ctx.res.setHeader('Cache-Control', 'no-store');
   if (ctx.requireMtls()) { ctx.req.resume(); return; }
-  const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
-  const pairing = humanPairings.capture(principal.fingerprint);
-  const owner = JSON.stringify([principal.fingerprint, principal.pin, principal.role, pairing.key, generation]);
-  const current = () => {
-    if (!server || tlsServer !== server || serverGeneration !== generation || !pairing.current()
-      || !stillAuthorized(principal, authorizerDeps) || !reverseRequestLive(ctx.req)
-      || ctx.req.aborted || ctx.req.socket?.destroyed || ctx.res.destroyed) throw new RelationshipError('relationship_authorization_revoked', 403);
-  };
+  const caller = callerOf(ctx), { owner } = caller, current = caller.whileWaiting(() => new RelationshipError('relationship_authorization_revoked', 403));
   try {
     current();
     const result = await dispatchRelationshipRoute(relationshipOperations, {
@@ -4839,14 +4792,7 @@ async function handleRelationshipsRoute(ctx: AnnexRouteContext, operation: Relat
 async function handleHandoffPolicyRoute(ctx: AnnexRouteContext, kind: 'read' | 'submit' | 'status', match: RegExpMatchArray): Promise<void> {
   ctx.res.setHeader('Cache-Control', 'no-store');
   if (ctx.requireMtls()) { ctx.req.resume(); return; }
-  const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
-  const pairing = humanPairings.capture(principal.fingerprint);
-  const owner = JSON.stringify([principal.fingerprint, principal.pin, principal.role, pairing.key, generation]);
-  const current = () => {
-    if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current()
-      || !stillAuthorized(principal, authorizerDeps) || !reverseRequestLive(ctx.req)
-      || ctx.req.aborted || ctx.req.socket?.destroyed || ctx.res.destroyed) throw new HandoffPolicyError('handoff_policy_authorization_changed', 403);
-  };
+  const caller = callerOf(ctx), { owner } = caller, current = caller.whileWaiting(() => new HandoffPolicyError('handoff_policy_authorization_changed', 403));
   const result = await dispatchHandoffPolicyRoute(remoteHandoffPolicy, {
     kind, ...(kind === 'read' && { projectId: decodeURIComponent(match[1]) }),
     ...(kind === 'status' && { intent: { epoch: match[1], id: match[2] } }),
@@ -4866,9 +4812,7 @@ async function handleStartupStatusRoute(ctx: AnnexRouteContext): Promise<void> {
   ctx.res.setHeader('Cache-Control', 'no-store');
   ctx.req.resume();
   if (ctx.requireMtls()) return;
-  const server = tlsServer, generation = serverGeneration;
-  const current = () => !!server && server === tlsServer && generation === serverGeneration
-    && !ctx.req.aborted && !ctx.req.socket?.destroyed && !ctx.res.destroyed && reverseRequestLive(ctx.req) && ctx.reauthorize().ok;
+  const current = callerOf(ctx).waiting;
   const encoded = JSON.stringify(readStartupStatus());
   if (!current()) { sendJson(ctx.res, 403, { error: 'startup_status_unauthorized' }); return; }
   ctx.res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(encoded) });
@@ -4971,16 +4915,8 @@ async function handleDeletePatchReadRoute(ctx: AnnexRouteContext, kind: 'review'
 
 async function handleProjectFileOperationRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.requireMtls()) { ctx.req.resume(); return; }
-  const pairing = () => {
-    const peer = ctx.principal && (mobileSessionPeers.get(ctx.principal.fingerprint) ?? annexPeers.getPeer(ctx.principal.fingerprint));
-    return JSON.stringify([peer?.pairingId, peer?.tlsCertificateFingerprint, peer?.role]);
-  };
-  const originalPairing = pairing();
-  const lifetime = humanPairings.capture(ctx.principal!.fingerprint);
-  const server = tlsServer, generation = serverGeneration;
-  const authorized = () => {
-    if (!server || tlsServer !== server || serverGeneration !== generation || !lifetime.current() || ctx.req.socket?.destroyed || ctx.principal?.via === 'reverse' && !reverseRequestLive(ctx.req) || pairing() !== originalPairing || !ctx.reauthorize().ok) throw new RemoteFileError('authorization_revoked');
-  };
+  const caller = callerOf(ctx), authorized = caller.whileWaiting(() => new RemoteFileError('authorization_revoked'));
+  const peer = findPairedPeer(ctx.principal.fingerprint), pairing = JSON.stringify([peer?.pairingId, peer?.tlsCertificateFingerprint, peer?.role]);
   const projectId = decodeURIComponent(match[1]);
   const project = await findProjectById(projectId);
   if (!project) { ctx.req.resume(); sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
@@ -5000,7 +4936,7 @@ async function handleProjectFileOperationRoute(ctx: AnnexRouteContext, match: Re
     // The lookups above can yield to disconnect/re-pair. This is the last synchronous fence before the service acts.
     authorized();
   }, { check: authorized });
-  try { sendJson(ctx.res, 200, await projectFileOperation(root, request, current, JSON.stringify([ctx.principal?.fingerprint, originalPairing, projectId, request.agentId ?? null, root, lifetime.key]))); }
+  try { sendJson(ctx.res, 200, await projectFileOperation(root, request, current, JSON.stringify([ctx.principal.fingerprint, pairing, projectId, request.agentId ?? null, root, caller.pairingKey]))); }
   catch (error) {
     const code = error instanceof RemoteFileError ? error.code : (error as NodeJS.ErrnoException).code;
     const safe = ['ENOENT', 'EACCES', 'EPERM', 'EISDIR', 'ENOTDIR'].includes(code ?? '') ? code : error instanceof RemoteFileError ? code : 'file_operation_failed';
@@ -5905,10 +5841,7 @@ async function handleWorktreeStatusRoute(ctx: AnnexRouteContext, match: RegExpMa
 }
 
 const parityRoutes = createParityRoutes<AnnexRouteContext>({
-  serving() { const server = tlsServer, generation = serverGeneration; return () => !!server && server === tlsServer && generation === serverGeneration; },
-  pairing: (fingerprint) => humanPairings.capture(fingerprint),
-  controls: (principal) => stillAuthorized(principal, authorizerDeps),
-  requestLive: reverseRequestLive,
+  callerOf,
   asCaller(fingerprint, run) { const peer = findPairedPeer(fingerprint); return withSettingsSurface(peer ? controllerSurface(peer) : 'annex_desktop', fingerprint, run); },
   failed: (family, route, error) => appLog('core:annex', 'warn', `Annex ${family} failed`, { meta: { route, ...boundedErrorMeta(error) } }),
 });
@@ -6939,64 +6872,10 @@ const handleGroupParityCreateOnHostRoute = groupParityWriteRoute(
   GROUP_PARITY_MEMBERSHIP_BODY_MAX_BYTES,
 );
 
-async function handleGroupProjectOwnGrantRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  ctx.res.setHeader('Cache-Control', 'no-store');
-  if (ctx.requireMtls()) { ctx.req.resume(); return; }
-  const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
-  const pairing = humanPairings.capture(principal.fingerprint);
-  const authorized = () => {
-    const currentPeer = findPairedPeer(principal.fingerprint);
-    return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
-      && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
-      && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
-      && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
-  };
-  const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
-    if (!authorized()) throw new Error('group_parity_authorization_revoked');
-  });
-  ctx.assertRecoveryCurrent = current;
-  let body: unknown;
-  try {
-    const raw = (await readCappedBody(ctx.req, GROUP_PARITY_BODY_MAX_BYTES)).toString('utf8').trim();
-    if (raw.length > 0) body = JSON.parse(raw);
-  } catch (err) {
-    // telemetry-exempt: never log raw group grant payloads.
-    if (isBodyTooLarge(err)) { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' }); return; }
-    sendJson(ctx.res, 400, { error: 'invalid_body' });
-    return;
-  }
-  if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-  const peer = findPairedPeer(principal.fingerprint);
-  if (!peer || !annexPeers.controlsThisMachine(peer)) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-  let committed = false;
-  try {
-    const reply = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, async () =>
-      (await getAnnexGroupParity()).setOwnGrant(match[1], body, { label: 'user' }, authorized),
-    );
-    if (reply.committed || (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true)) {
-      committed = true;
-    }
-    if (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true) {
-      sendJson(ctx.res, 409, reply.body);
-      return;
-    }
-    if (!authorized()) {
-      if (committed) { sendJson(ctx.res, 409, { error: 'group_write_outcome_unknown', committed: true }); return; }
-      sendJson(ctx.res, 403, { error: 'authorization_revoked' });
-      return;
-    }
-    sendPrivateJson(ctx.res, reply.status, reply.body, current);
-  } catch (err) {
-    // telemetry-exempt: never log raw host paths or group content.
-    if (!authorized()) {
-      if (committed) { sendJson(ctx.res, 409, { error: 'group_write_outcome_unknown', committed: true }); return; }
-      sendJson(ctx.res, 403, { error: 'authorization_revoked' });
-      return;
-    }
-    appLog('core:annex', 'warn', 'Annex group own grant write failed', { meta: boundedErrorMeta(err) });
-    sendJson(ctx.res, 500, { error: 'group_own_grant_failed' });
-  }
-}
+const handleGroupProjectOwnGrantRoute = groupParityWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexGroupParity()).setOwnGrant(match[1], body, { label: 'user' }, authorized),
+  'group_own_grant_failed',
+);
 
 async function handleGroupProjectGetRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.url.includes('/bulletin/')) return;
@@ -7112,173 +6991,83 @@ function isDesktopNetworkMember(fingerprint: string | undefined): boolean {
 }
 
 /** MCP Actions inventory under an authenticated foreign reader, outside mutation replay. */
-const notificationSettingsRead = createAnnexNotificationSettingsRead();
-async function handleNotificationSettingsRoute(ctx: AnnexRouteContext): Promise<void> {
-  ctx.res.setHeader('Cache-Control', 'no-store');
-  if (ctx.requireMtls()) return;
-  const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
-  const pairing = humanPairings.capture(principal.fingerprint);
-  const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
-    if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current()
-      || !stillAuthorized(principal, authorizerDeps) || !ctx.reauthorize().ok || !reverseRequestLive(ctx.req)
-      || ctx.req.aborted || ctx.res.destroyed || ctx.req.socket?.destroyed) throw new Error('notification_settings_authorization_revoked');
-  });
-  ctx.assertRecoveryCurrent = current;
-  try {
-    current(); const answer = notificationSettingsRead(current);
-    ctx.assertRecoveryCurrent = combinePrivateReadAssertions(current, answer.assertRecoveryCurrent);
-    sendPrivateJson(ctx.res, 200, answer.data, ctx.assertRecoveryCurrent);
-  } catch {
-    // telemetry-exempt: no saved preference, file path or native error enters refusal/replay diagnostics.
-    sendPrivateJson(ctx.res, 403, { error: 'notification_settings_unavailable' }, current);
-  }
+/** Saved settings read without loading their store. The answer is checked against its files again as it leaves. */
+function savedSettingsRoute(name: string, read: (current: () => void, query: URLSearchParams) => { data: unknown; assertRecoveryCurrent(): void } | 'invalid') {
+  return Object.assign(async (ctx: AnnexRouteContext): Promise<void> => {
+    ctx.res.setHeader('Cache-Control', 'no-store');
+    if (ctx.requireMtls()) return;
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, callerOf(ctx).whileWaiting(() => new Error(`${name}_authorization_revoked`)));
+    ctx.assertRecoveryCurrent = current;
+    try {
+      current(); const answer = read(current, new URL(ctx.url, 'https://localhost').searchParams);
+      if (answer === 'invalid') { sendPrivateJson(ctx.res, 400, { error: `${name}_invalid` }, current); return; }
+      ctx.assertRecoveryCurrent = combinePrivateReadAssertions(current, answer.assertRecoveryCurrent);
+      sendPrivateJson(ctx.res, 200, answer.data, ctx.assertRecoveryCurrent);
+    } catch {
+      // telemetry-exempt: no saved preference, file path or native error enters refusal/replay diagnostics.
+      sendPrivateJson(ctx.res, 403, { error: `${name}_unavailable` }, current);
+    }
+  }, { privateRead: true as const });
 }
 const managedLibraryRead = createAnnexManagedLibraryRead();
-async function handleManagedLibraryRoute(ctx: AnnexRouteContext): Promise<void> {
-  ctx.res.setHeader('Cache-Control', 'no-store');
-  if (ctx.requireMtls()) return;
-  const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
-  const pairing = humanPairings.capture(principal.fingerprint);
-  const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
-    if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current()
-      || !stillAuthorized(principal, authorizerDeps) || !ctx.reauthorize().ok || !reverseRequestLive(ctx.req)
-      || ctx.req.aborted || ctx.res.destroyed || ctx.req.socket?.destroyed) throw new Error('managed_library_authorization_revoked');
-  });
-  ctx.assertRecoveryCurrent = current;
-  const params = new URL(ctx.url, 'https://localhost').searchParams;
+const handleNotificationSettingsRoute = savedSettingsRoute('notification_settings', createAnnexNotificationSettingsRead());
+const handleAgentAppDefaultsRoute = savedSettingsRoute('agent_app_defaults', createAnnexAgentAppDefaultsRead());
+const handleOtherAppPreferencesRoute = savedSettingsRoute('other_app_preferences', createAnnexOtherAppPreferencesRead());
+const handleManagedLibraryRoute = savedSettingsRoute('managed_library', (current, params) => {
   if ([...params.keys()].some(k => !['kind', 'offset', 'selection'].includes(k) || params.getAll(k).length !== 1)
-    || params.has('offset') && !/^(0|[1-9][0-9]{0,3})$/.test(params.get('offset')!)) {
-    sendPrivateJson(ctx.res, 400, { error: 'managed_library_invalid' }, current); return;
-  }
-  const query = { kind: params.get('kind'), ...(params.has('offset') && { offset: Number(params.get('offset')) }), ...(params.has('selection') && { selection: params.get('selection') }) };
-  try {
-    current(); const answer = managedLibraryRead(query, current);
-    ctx.assertRecoveryCurrent = combinePrivateReadAssertions(current, answer.assertRecoveryCurrent);
-    sendPrivateJson(ctx.res, 200, answer.data, ctx.assertRecoveryCurrent);
-  } catch {
-    // telemetry-exempt: no native path, metadata or error is exposed on refusal.
-    sendPrivateJson(ctx.res, 403, { error: 'managed_library_unavailable' }, current);
-  }
-}
-const agentAppDefaultsRead = createAnnexAgentAppDefaultsRead();
-async function handleAgentAppDefaultsRoute(ctx: AnnexRouteContext): Promise<void> {
-  ctx.res.setHeader('Cache-Control', 'no-store');
-  if (ctx.requireMtls()) return;
-  const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
-  const pairing = humanPairings.capture(principal.fingerprint);
-  const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
-    if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current()
-      || !stillAuthorized(principal, authorizerDeps) || !ctx.reauthorize().ok || !reverseRequestLive(ctx.req)
-      || ctx.req.aborted || ctx.res.destroyed || ctx.req.socket?.destroyed) throw new Error('agent_app_defaults_authorization_revoked');
-  });
-  ctx.assertRecoveryCurrent = current;
-  try {
-    current(); const answer = agentAppDefaultsRead(current);
-    ctx.assertRecoveryCurrent = combinePrivateReadAssertions(current, answer.assertRecoveryCurrent);
-    sendPrivateJson(ctx.res, 200, answer.data, ctx.assertRecoveryCurrent);
-  } catch {
-    // telemetry-exempt: no native path, settings or raw error is exposed on refusal.
-    sendPrivateJson(ctx.res, 403, { error: 'agent_app_defaults_unavailable' }, current);
-  }
-}
-const otherAppPreferencesRead = createAnnexOtherAppPreferencesRead();
-async function handleOtherAppPreferencesRoute(ctx: AnnexRouteContext): Promise<void> {
-  ctx.res.setHeader('Cache-Control', 'no-store');
-  if (ctx.requireMtls()) return;
-  const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
-  const pairing = humanPairings.capture(principal.fingerprint);
-  const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
-    if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current()
-      || !stillAuthorized(principal, authorizerDeps) || !ctx.reauthorize().ok || !reverseRequestLive(ctx.req)
-      || ctx.req.aborted || ctx.res.destroyed || ctx.req.socket?.destroyed) throw new Error('other_app_preferences_authorization_revoked');
-  });
-  ctx.assertRecoveryCurrent = current;
-  try {
-    current(); const answer = otherAppPreferencesRead(current);
-    ctx.assertRecoveryCurrent = combinePrivateReadAssertions(current, answer.assertRecoveryCurrent);
-    sendPrivateJson(ctx.res, 200, answer.data, ctx.assertRecoveryCurrent);
-  } catch {
-    // telemetry-exempt: no path, command text, preference or raw error enters refusal/replay diagnostics.
-    sendPrivateJson(ctx.res, 403, { error: 'other_app_preferences_unavailable' }, current);
-  }
-}
-async function handleAgentActionsCatalogRoute(ctx: AnnexRouteContext): Promise<void> {
-  ctx.res.setHeader('Cache-Control', 'no-store');
-  if (ctx.requireMtls()) return;
-  const machine = agentCallPeer(ctx);
-  if (!machine) { sendJson(ctx.res, 403, { error: 'not_a_computer' }); return; }
-  const originalPublication = ctx.assertRecoveryCurrent;
-  const server = tlsServer, generation = serverGeneration, principal = { ...ctx.principal };
-  const pairing = humanPairings.capture(principal.fingerprint), publication = agentCalls.captureControllerPublication(machine);
-  const operationCurrent = () => {
-    if (!server || tlsServer !== server || serverGeneration !== generation || !pairing.current() || !publication.current()
-      || !stillAuthorized(principal, authorizerDeps) || !ctx.reauthorize().ok || agentCallPeer(ctx) !== machine) throw new Error('actions_read_retired');
-  };
-  const current = () => {
-    originalPublication?.(); operationCurrent();
-    if (ctx.req.aborted || ctx.res.destroyed || ctx.req.socket?.destroyed || !reverseRequestLive(ctx.req)) throw new Error('actions_request_retired');
-  };
-  ctx.assertRecoveryCurrent = current;
-  const params = new URL(ctx.url, 'https://localhost').searchParams, fields = ['callerId', 'sender', 'receiver'];
-  const hasFollowUp = params.has('operationId') || params.has('requestId');
-  if (hasFollowUp) fields.push('operationId', 'requestId');
-  if (params.size !== fields.length || fields.some(key => params.getAll(key).length !== 1)) { sendJson(ctx.res, 400, { error: 'invalid_read' }); return; }
-  try {
-    current();
-    const read = await agentCalls.receiveActionsCatalog(machine, { callerId: params.get('callerId'), epoch: { sender: params.get('sender'), receiver: params.get('receiver') },
-      ...(hasFollowUp && { followUp: { operationId: params.get('operationId'), requestId: params.get('requestId') } }) }, current, operationCurrent);
-    ctx.assertRecoveryCurrent = () => { current(); if ('result' in read) read.assertCurrent(); };
-    current(); if ('result' in read) read.assertCurrent();
-    const body = JSON.stringify('result' in read ? { result: read.result } : { error: read.error, message: read.message });
-    if (Buffer.byteLength(body) > agentCalls.AGENT_CALL_MAX_BYTES) { sendJson(ctx.res, 503, { error: 'read_too_large' }); return; }
-    current(); if ('result' in read) read.assertCurrent();
-    sendPrivateJson(ctx.res, 'result' in read ? 200 : read.status, 'result' in read ? { result: read.result } : { error: read.error, message: read.message }, ctx.assertRecoveryCurrent);
-  } catch {
-    // telemetry-exempt: retirement emits no private catalog or native error.
-    sendJson(ctx.res, 403, { error: 'authorization_revoked' });
-  }
-}
+    || params.has('offset') && !/^(0|[1-9][0-9]{0,3})$/.test(params.get('offset')!)) return 'invalid';
+  return managedLibraryRead({ kind: params.get('kind'), ...(params.has('offset') && { offset: Number(params.get('offset')) }), ...(params.has('selection') && { selection: params.get('selection') }) }, current);
+});
 
-/** A controller's read-only tool on this computer's Dispatcher (#4011), outside mutation replay. */
-async function handleDispatcherReadRoute(ctx: AnnexRouteContext): Promise<void> {
-  ctx.res.setHeader('Cache-Control', 'no-store');
-  if (ctx.requireMtls()) return;
-  const machine = agentCallPeer(ctx);
-  if (!machine) { sendJson(ctx.res, 403, { error: 'not_a_computer' }); return; }
-  const originalPublication = ctx.assertRecoveryCurrent;
-  const server = tlsServer, generation = serverGeneration, principal = { ...ctx.principal };
-  const pairing = humanPairings.capture(principal.fingerprint), publication = agentCalls.captureControllerPublication(machine);
-  const operationCurrent = () => {
-    if (!server || tlsServer !== server || serverGeneration !== generation || !pairing.current() || !publication.current()
-      || !stillAuthorized(principal, authorizerDeps) || !ctx.reauthorize().ok || agentCallPeer(ctx) !== machine) throw new Error('dispatcher_read_retired');
-  };
-  const current = () => {
-    originalPublication?.(); operationCurrent();
-    if (ctx.req.aborted || ctx.res.destroyed || ctx.req.socket?.destroyed || !reverseRequestLive(ctx.req)) throw new Error('dispatcher_read_request_retired');
-  };
-  ctx.assertRecoveryCurrent = current;
-  const params = new URL(ctx.url, 'https://localhost').searchParams, fields = ['callerId', 'targetId', 'tool', 'args', 'sender', 'receiver'];
-  if (params.size !== fields.length || fields.some(key => params.getAll(key).length !== 1)) { sendJson(ctx.res, 400, { error: 'invalid_read' }); return; }
-  const rawArgs = params.get('args')!;
-  let args: unknown;
-  try { args = Buffer.byteLength(rawArgs, 'utf8') <= agentCalls.DISPATCHER_READ_ARGS_MAX_BYTES ? JSON.parse(rawArgs) : undefined; }
-  catch { /* telemetry-exempt: malformed arguments are refused below without echoing them. */ args = undefined; }
-  if (args === undefined) { sendJson(ctx.res, 400, { error: 'invalid_read' }); return; }
-  try {
-    current();
-    const read = await agentCalls.receiveDispatcherRead(machine, { callerId: params.get('callerId'), targetId: params.get('targetId'), tool: params.get('tool'), args,
-      epoch: { sender: params.get('sender'), receiver: params.get('receiver') } }, current, operationCurrent);
-    ctx.assertRecoveryCurrent = () => { current(); if ('result' in read) read.assertCurrent(); };
-    current(); if ('result' in read) read.assertCurrent();
-    const body = JSON.stringify('result' in read ? { result: read.result } : { error: read.error, message: read.message });
-    if (Buffer.byteLength(body) > agentCalls.AGENT_CALL_MAX_BYTES) { sendJson(ctx.res, 503, { error: 'read_too_large' }); return; }
-    current(); if ('result' in read) read.assertCurrent();
-    sendPrivateJson(ctx.res, 'result' in read ? 200 : read.status, 'result' in read ? { result: read.result } : { error: read.error, message: read.message }, ctx.assertRecoveryCurrent);
-  } catch {
-    // telemetry-exempt: retirement emits no private result or native error.
-    sendJson(ctx.res, 403, { error: 'authorization_revoked' });
-  }
+/** A computer in the network reads from an agent here. Kept out of mutation replay. */
+type NetworkRead = { result: unknown; assertCurrent(): void } | { status: number; error: string; message: string };
+function networkReadRoute(run: (machine: string, params: URLSearchParams, current: () => void, operationCurrent: () => void) => Promise<NetworkRead> | null) {
+  return Object.assign(async (ctx: AnnexRouteContext): Promise<void> => {
+    ctx.res.setHeader('Cache-Control', 'no-store');
+    if (ctx.requireMtls()) return;
+    const machine = agentCallPeer(ctx);
+    if (!machine) { sendJson(ctx.res, 403, { error: 'not_a_computer' }); return; }
+    const publication = agentCalls.captureControllerPublication(machine);
+    const caller = callerOf(ctx, () => publication.current() && ctx.reauthorize().ok && agentCallPeer(ctx) === machine);
+    const retired = () => new Error('network_read_retired');
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, caller.whileWaiting(retired));
+    ctx.assertRecoveryCurrent = current;
+    try {
+      const reading = run(machine, new URL(ctx.url, 'https://localhost').searchParams, current, caller.whileTrusted(retired));
+      if (!reading) { sendJson(ctx.res, 400, { error: 'invalid_read' }); return; }
+      const read = await reading;
+      ctx.assertRecoveryCurrent = () => { current(); if ('result' in read) read.assertCurrent(); };
+      ctx.assertRecoveryCurrent();
+      const body = 'result' in read ? { result: read.result } : { error: read.error, message: read.message };
+      if (Buffer.byteLength(JSON.stringify(body)) > agentCalls.AGENT_CALL_MAX_BYTES) { sendJson(ctx.res, 503, { error: 'read_too_large' }); return; }
+      sendPrivateJson(ctx.res, 'result' in read ? 200 : read.status, body, ctx.assertRecoveryCurrent);
+    } catch {
+      // telemetry-exempt: retirement emits no private result or native error.
+      sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+    }
+  }, { privateRead: true as const });
 }
+const exactly = (params: URLSearchParams, fields: string[]): boolean => params.size === fields.length && fields.every(key => params.getAll(key).length === 1);
+/** What this agent may do on the controller's behalf. */
+const handleAgentActionsCatalogRoute = networkReadRoute((machine, params, current, operationCurrent) => {
+  const followUp = params.has('operationId') || params.has('requestId');
+  if (!exactly(params, ['callerId', 'sender', 'receiver', ...(followUp ? ['operationId', 'requestId'] : [])])) return null;
+  current();
+  return agentCalls.receiveActionsCatalog(machine, { callerId: params.get('callerId'), epoch: { sender: params.get('sender'), receiver: params.get('receiver') },
+    ...(followUp && { followUp: { operationId: params.get('operationId'), requestId: params.get('requestId') } }) }, current, operationCurrent);
+});
+/** A controller's read-only tool on this computer's Dispatcher (#4011). */
+const handleDispatcherReadRoute = networkReadRoute((machine, params, current, operationCurrent) => {
+  if (!exactly(params, ['callerId', 'targetId', 'tool', 'args', 'sender', 'receiver'])) return null;
+  const raw = params.get('args')!;
+  let args: unknown;
+  // telemetry-exempt: malformed arguments are refused without echoing them.
+  try { args = Buffer.byteLength(raw, 'utf8') <= agentCalls.DISPATCHER_READ_ARGS_MAX_BYTES ? JSON.parse(raw) : undefined; } catch { return null; }
+  if (args === undefined) return null;
+  current();
+  return agentCalls.receiveDispatcherRead(machine, { callerId: params.get('callerId'), targetId: params.get('targetId'), tool: params.get('tool'), args,
+    epoch: { sender: params.get('sender'), receiver: params.get('receiver') } }, current, operationCurrent);
+});
 
 /** Human role changes on this desktop only. Network desktops retain their existing gate;
  * a directly paired phone uses its original human pairing, never an agent or peer-selected host.
@@ -7286,16 +7075,10 @@ async function handleDispatcherReadRoute(ctx: AnnexRouteContext): Promise<void> 
 async function handleGroupProjectRolesRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   ctx.res.setHeader('Cache-Control', 'no-store');
   if (ctx.requireMtls()) { ctx.req.resume(); return; }
-  const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
-  const pairing = humanPairings.capture(principal.fingerprint);
-  const peer = findPairedPeer(principal.fingerprint);
-  const phone = peer?.kind === 'phone' && principal.via === 'direct';
-  const current = () => {
-    if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current()
-      || !stillAuthorized(principal, authorizerDeps) || !ctx.reauthorize().ok || !reverseRequestLive(ctx.req)
-      || !(phone ? findPairedPeer(principal.fingerprint)?.kind === 'phone' : isDesktopNetworkMember(principal.fingerprint))) throw new HumanGroupRolesError('group_roles_authorization_revoked');
-  };
-  const owner = JSON.stringify([principal.fingerprint, principal.pin, principal.role, pairing.key, generation]);
+  const peer = findPairedPeer(ctx.principal.fingerprint);
+  const phone = peer?.kind === 'phone' && ctx.principal.via === 'direct';
+  const caller = callerOf(ctx, () => ctx.reauthorize().ok && reverseRequestLive(ctx.req) && (phone || isDesktopNetworkMember(principal.fingerprint)));
+  const { principal, owner } = caller, current = caller.whileTrusted(() => new HumanGroupRolesError('group_roles_authorization_revoked'));
   ctx.assertRecoveryCurrent = current;
   const id = decodeURIComponent(match[1]);
   try {
@@ -7534,17 +7317,6 @@ async function readAgentCallBody(ctx: AnnexRouteContext): Promise<unknown | unde
   try { return JSON.parse(raw); } catch { sendJson(ctx.res, 400, { error: 'invalid_json' }); return undefined; }
 }
 
-/** Original host/effective pairing/publication authority, independent of a completed response. */
-function captureProjectCatalogTransport(principal: AnnexPrincipal, machine: string): () => void {
-  const server = tlsServer, generation = serverGeneration;
-  const pairing = humanPairings.capture(principal.fingerprint);
-  const publication = agentCalls.captureControllerPublication(machine);
-  return () => {
-    if (!server || tlsServer !== server || serverGeneration !== generation || !pairing.current()
-      || !stillAuthorized(principal, authorizerDeps) || !agentCalls.isNetworkComputer(machine) || !publication.current()) throw new Error('project_read_authorization_changed');
-  };
-}
-
 /** Foreign MCP catalog reads use GET so cancellation cannot create a mutation replay receipt. */
 async function handleAgentProjectCatalogRoute(ctx: AnnexRouteContext): Promise<void> {
   ctx.res.setHeader('Cache-Control', 'no-store');
@@ -7552,12 +7324,9 @@ async function handleAgentProjectCatalogRoute(ctx: AnnexRouteContext): Promise<v
   if (ctx.requireMtls()) return;
   const machine = agentCallPeer(ctx);
   if (!machine) { sendJson(ctx.res, 403, { error: 'not_a_computer' }); return; }
-  const operationCurrent = captureProjectCatalogTransport({ ...ctx.principal }, machine);
-  const current = () => {
-    operationCurrent();
-    if (ctx.req.aborted || ctx.res.destroyed || ctx.req.socket?.destroyed || !reverseRequestLive(ctx.req)
-      || !ctx.reauthorize().ok || agentCallPeer(ctx) !== machine) throw new Error('project_read_authorization_changed');
-  };
+  const publication = agentCalls.captureControllerPublication(machine);
+  const caller = callerOf(ctx, () => agentCallPeer(ctx) === machine && publication.current()), changed = () => new Error('project_read_authorization_changed');
+  const operationCurrent = caller.whileTrusted(changed), current = caller.whileWaiting(changed);
   const params = new URL(ctx.url, 'https://localhost').searchParams;
   const fields = ['callerId', 'sender', 'receiver'];
   const followUp = params.has('operationId') || params.has('requestId');
@@ -7595,12 +7364,7 @@ async function handleNetworkAgentReceiptRoute(ctx: AnnexRouteContext): Promise<v
   }
   const query = { callId: params.get('callId'), callerId: params.get('callerId'), targetId: params.get('targetId'),
     epoch: { sender: params.get('sender'), receiver: params.get('receiver') }, payloadHash: params.get('payloadHash') };
-  const principal = { ...ctx.principal }, pairing = humanPairings.capture(machine), server = tlsServer, generation = serverGeneration, prior = ctx.assertRecoveryCurrent;
-  const current = () => {
-    prior?.();
-    if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current() || !stillAuthorized(principal, authorizerDeps)
-      || agentCallPeer(ctx) !== machine || !reverseRequestLive(ctx.req) || ctx.req.aborted || ctx.req.socket?.destroyed || ctx.res.destroyed) throw new Error('delivery_receipt_request_retired');
-  };
+  const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, callerOf(ctx, () => agentCallPeer(ctx) === machine).whileWaiting(() => new Error('delivery_receipt_request_retired')));
   ctx.assertRecoveryCurrent = current;
   try {
     current();
@@ -7621,15 +7385,8 @@ const agentCallRoutePattern = /^\/api\/v1\/network\/agent-call$/;
 async function handleNetworkAgentCallRoute(ctx: AnnexRouteContext): Promise<void> {
   const machine = agentCallPeer(ctx);
   if (!machine) { ctx.req.resume(); sendJson(ctx.res, 403, { error: 'not_a_computer', message: 'Only a computer in this Annex Network can call agents here.' }); return; }
-  const principal = { ...ctx.principal }, pairing = humanPairings.capture(machine), server = tlsServer, generation = serverGeneration;
-  const assertOperation = () => {
-    if (!server || tlsServer !== server || serverGeneration !== generation || !pairing.current()
-      || !stillAuthorized(principal, authorizerDeps) || agentCallPeer(ctx) !== machine) throw new Error('group_call_authorization_retired');
-  };
-  const assertRequest = () => {
-    assertOperation();
-    if (ctx.req.aborted || ctx.req.socket?.destroyed || ctx.res.destroyed || principal.via === 'reverse' && !reverseRequestLive(ctx.req)) throw new Error('group_call_request_retired');
-  };
+  const caller = callerOf(ctx, () => agentCallPeer(ctx) === machine);
+  const assertOperation = caller.whileTrusted(() => new Error('group_call_authorization_retired')), assertRequest = caller.whileWaiting(() => new Error('group_call_request_retired'));
   const priorPublication = ctx.assertRecoveryCurrent;
   ctx.assertRecoveryCurrent = combinePrivateReadAssertions(priorPublication, assertRequest);
   const body = await readAgentCallBody(ctx);
@@ -7642,7 +7399,7 @@ async function handleNetworkAgentCallRoute(ctx: AnnexRouteContext): Promise<void
   if (group) {
     try { assertRequest(); } catch { sendJson(ctx.res, 403, { error: 'authorization_revoked', message: 'The original group call authorization changed.' }); return; }
   }
-  const outcome = group ? await agentCalls.receiveAgentCall(machine, body, undefined, { key: pairing.key ?? '', assertOperation, assertRequest, bindPublication: current => { ctx.assertRecoveryCurrent = combinePrivateReadAssertions(priorPublication, assertRequest, current); } })
+  const outcome = group ? await agentCalls.receiveAgentCall(machine, body, undefined, { key: caller.pairingKey ?? '', assertOperation, assertRequest, bindPublication: current => { ctx.assertRecoveryCurrent = combinePrivateReadAssertions(priorPublication, assertRequest, current); } })
     : await agentCalls.receiveAgentCall(machine, body);
   if (group) {
     try { assertRequest(); } catch { sendJson(ctx.res, 403, { error: 'authorization_revoked', message: 'The group outcome is not confirmed under this request.' }); return; }
@@ -7742,12 +7499,7 @@ async function handleHeldMessageRoute(ctx: AnnexRouteContext): Promise<void> {
   if (ctx.requireMtls()) { if (ctx.method === 'POST') ctx.req.resume(); return; }
   const machine = agentCallPeer(ctx);
   if (!machine) { if (ctx.method === 'POST') ctx.req.resume(); sendJson(ctx.res, 403, { error: 'held_message_unavailable' }); return; }
-  const principal = { ...ctx.principal }, pairing = humanPairings.capture(machine), server = tlsServer, generation = serverGeneration, prior = ctx.assertRecoveryCurrent;
-  const current = () => {
-    prior?.();
-    if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current() || !stillAuthorized(principal, authorizerDeps)
-      || agentCallPeer(ctx) !== machine || !reverseRequestLive(ctx.req) || ctx.req.aborted || ctx.req.socket?.destroyed || ctx.res.destroyed) throw new Error('held_message_request_retired');
-  };
+  const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, callerOf(ctx, () => agentCallPeer(ctx) === machine).whileWaiting(() => new Error('held_message_request_retired')));
   ctx.assertRecoveryCurrent = current;
   try {
     current();
@@ -7850,19 +7602,11 @@ async function handleGroupProjectNetworkRoute(ctx: AnnexRouteContext, kind: 'syn
   let authority: GroupWriteAuthority | undefined;
   if (kind === 'write') {
     if (ctx.requireMtls()) { ctx.req.resume(); return; }
-    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
-    const pairing = humanPairings.capture(machine);
-    const incarnation = groupProjectNetwork.groupWriteIncarnation();
-    const identity = annexIdentity.getIdentity()?.fingerprint;
-    const trust = () => { const peer = findPairedPeer(machine); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); };
-    const originalTrust = trust();
-    const request = pairingRequestFence(ctx);
-    const assertOperation = () => {
-      if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current() || !originalTrust || trust() !== originalTrust
-        || !agentCalls.isNetworkComputer(machine) || !stillAuthorized(principal, authorizerDeps)
-        || annexIdentity.getIdentity()?.fingerprint !== identity || groupProjectNetwork.groupWriteIncarnation() !== incarnation) throw new Error('group_write_authority_retired');
-    };
-    authority = { key: JSON.stringify([identity, generation, pairing.key, originalTrust, incarnation]), assertOperation,
+    const incarnation = groupProjectNetwork.groupWriteIncarnation(), identity = annexIdentity.getIdentity()?.fingerprint;
+    const caller = callerOf(ctx, () => agentCalls.isNetworkComputer(machine)
+      && annexIdentity.getIdentity()?.fingerprint === identity && groupProjectNetwork.groupWriteIncarnation() === incarnation);
+    const assertOperation = caller.whileTrusted(() => new Error('group_write_authority_retired')), request = pairingRequestFence(ctx);
+    authority = { key: JSON.stringify([identity, caller.owner, incarnation]), assertOperation,
       assertRequest: () => { assertOperation(); request(); } };
   }
   const body = await readAgentCallBody(ctx);
@@ -7930,16 +7674,12 @@ async function handleNetworkHandoffTransferRoute(ctx: AnnexRouteContext): Promis
 async function handleNetworkArtifactRoute(ctx: AnnexRouteContext, transfer: boolean): Promise<void> {
   ctx.res.setHeader('Cache-Control', 'no-store');
   if (ctx.requireMtls()) { ctx.req.resume(); return; }
-  const machine = agentCallPeer(ctx), principal = { ...ctx.principal };
+  const machine = agentCallPeer(ctx);
   const owner = machine && artifactPeerOwner(findPairedPeer(machine));
   if (!machine || !owner) { ctx.req.resume(); sendJson(ctx.res, 403, { error: 'artifact_refused' }); return; }
-  const pairing = humanPairings.capture(machine), server = tlsServer, generation = serverGeneration, identity = annexIdentity.getIdentity()?.fingerprint;
-  const priorPublication = ctx.assertRecoveryCurrent;
-  const current = combinePrivateReadAssertions(priorPublication, () => {
-    if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current() || !identity || annexIdentity.getIdentity()?.fingerprint !== identity
-      || !stillAuthorized(principal, authorizerDeps) || agentCallPeer(ctx) !== machine || artifactPeerOwner(findPairedPeer(machine)) !== owner
-      || !reverseRequestLive(ctx.req) || ctx.req.aborted || ctx.req.socket?.destroyed || ctx.res.destroyed) throw new Error('artifact_authorization_retired');
-  });
+  const identity = annexIdentity.getIdentity()?.fingerprint;
+  const caller = callerOf(ctx, () => !!identity && annexIdentity.getIdentity()?.fingerprint === identity && agentCallPeer(ctx) === machine && artifactPeerOwner(findPairedPeer(machine)) === owner);
+  const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, caller.whileWaiting(() => new Error('artifact_authorization_retired')));
   ctx.assertRecoveryCurrent = current;
   let body: unknown;
   try {
@@ -8193,13 +7933,8 @@ async function handleMobilePairingDeleteRoute(ctx: AnnexRouteContext): Promise<v
 
 /** Original principal/process/request lifetime; never substitute a new pairing. */
 function pairingRequestFence(ctx: AnnexRouteContext): () => void {
-  const server = tlsServer, generation = serverGeneration, pairing = humanPairings.capture(ctx.principal.fingerprint);
-  return () => {
-    ctx.assertRecoveryCurrent?.();
-    if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current()
-      || !stillAuthorized(ctx.principal, authorizerDeps) || !reverseRequestLive(ctx.req)
-      || ctx.req.aborted || ctx.res.destroyed || ctx.req.socket?.destroyed) throw new Error('pairing_request_retired');
-  };
+  const current = callerOf(ctx).whileWaiting(() => new Error('pairing_request_retired'));
+  return () => { ctx.assertRecoveryCurrent?.(); current(); };
 }
 
 async function handlePairingRecoveryRoute(ctx: AnnexRouteContext): Promise<void> {
@@ -8329,10 +8064,8 @@ async function handleAgentSettingsDetailsRoute(ctx: AnnexRouteContext, match: Re
   // Same paired-controller read authority as existing agent settings; recheck after disk reads.
   const peer = findPairedPeer(ctx.principal.fingerprint);
   const phone = !!peer && controllerSurface(peer) === 'mobile';
-  const pairing = phone && humanPairings.capture(ctx.principal.fingerprint), server = tlsServer, generation = serverGeneration;
-  const authorized = () => phone ? match[2] === 'details' && !!pairing && pairing.current()
-    && !!server && server === tlsServer && generation === serverGeneration && !ctx.req.aborted && !ctx.res.destroyed && !ctx.req.socket?.destroyed
-    && reverseRequestLive(ctx.req) && phoneExpandedDetailsAuthorized(ctx) : desktopDetailsAuthorized(ctx);
+  const caller = callerOf(ctx);
+  const authorized = () => phone ? match[2] === 'details' && caller.waiting() && phoneExpandedDetailsAuthorized(ctx) : desktopDetailsAuthorized(ctx);
   if (!authorized()) { sendJson(ctx.res, 403, { error: 'desktop_controller_required' }); return; }
   let agentId: string;
   try { agentId = decodeURIComponent(match[1]); }
@@ -8535,10 +8268,7 @@ function mobileRichContentRoute(read: (query: URLSearchParams, agentId: string, 
     ctx.res.setHeader('Cache-Control', 'no-store');
     const principal = ctx.mobilePrincipal;
     if (!principal) { sendJson(ctx.res, 403, { error: 'client_certificate_required' }); return; }
-    const epoch = mobileCommands.epoch;
-    const server = tlsServer, generation = serverGeneration;
-    const authorized = () => mobileCommands.epoch === epoch && stillAuthorized(ctx.principal, authorizerDeps)
-      && tlsServer === server && serverGeneration === generation && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    const authorized = callerOf(ctx).waiting;
     const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
       if (!authorized() || !isGraduatedFeatureOn(RICH_CHAT_CONTENT_FLAG)) throw new Error('content_authorization_revoked');
     });
@@ -8576,10 +8306,7 @@ function mobileRichContentRoute(read: (query: URLSearchParams, agentId: string, 
 const handleRunTranscriptRoute = Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
   ctx.res.setHeader('Cache-Control', 'no-store');
   if (!ctx.mobilePrincipal) { sendJson(ctx.res, 403, { error: 'client_certificate_required' }); return; }
-  const epoch = mobileCommands.epoch;
-  const server = tlsServer, generation = serverGeneration;
-  const authorized = () => mobileCommands.epoch === epoch && stillAuthorized(ctx.principal, authorizerDeps)
-    && tlsServer === server && serverGeneration === generation && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+  const authorized = callerOf(ctx).waiting;
   const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => { if (!authorized()) throw new Error('transcript_authorization_revoked'); });
   ctx.assertRecoveryCurrent = current;
   try {
@@ -8645,11 +8372,7 @@ function receivedArtifactPreviewsEnabled(): boolean {
 const mobileArtifactPreviewRoute = (content: boolean) => Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
   ctx.res.setHeader('Cache-Control', 'no-store');
   if (!ctx.mobilePrincipal) { sendJson(ctx.res, 403, { error: 'client_certificate_required' }); return; }
-  const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration, epoch = mobileCommands.epoch;
-  const pairing = humanPairings.capture(principal.fingerprint);
-  const authorized = () => !!server && tlsServer === server && serverGeneration === generation && mobileCommands.epoch === epoch
-    && pairing.current() && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok && reverseRequestLive(ctx.req)
-    && !ctx.req.aborted && !ctx.res.destroyed && !ctx.req.socket?.destroyed;
+  const authorized = callerOf(ctx).waiting;
   const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
     if (!authorized() || !receivedArtifactPreviewsEnabled()) throw new Error('artifact_preview_authorization_revoked');
   });
@@ -8697,10 +8420,7 @@ const handleMobileArtifactContentRoute = mobileArtifactPreviewRoute(true);
 async function handleSentFileRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   ctx.res.setHeader('Cache-Control', 'no-store');
   if (ctx.requireMtls()) return;
-  const server = tlsServer, generation = serverGeneration;
-  const pairing = humanPairings.capture(ctx.principal.fingerprint);
-  const authorized = () => tlsServer === server && serverGeneration === generation && pairing.current()
-    && ctx.reauthorize().ok && isGraduatedFeatureOn(RICH_CHAT_CONTENT_FLAG);
+  const caller = callerOf(ctx), authorized = () => caller.waiting() && isGraduatedFeatureOn(RICH_CHAT_CONTENT_FLAG);
   if (!authorized()) { sendJson(ctx.res, 403, { version: 1, status: 'refused' }); return; }
   try {
     const agentId = decodeURIComponent(match[1]), ref = decodeURIComponent(match[2]);
@@ -8792,15 +8512,8 @@ function mobileHandoffReadRoute(targets: boolean) {
   return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
     ctx.res.setHeader('Cache-Control', 'no-store');
     if (!ctx.mobilePrincipal) { sendJson(ctx.res, 403, { error: 'client_certificate_required' }); return; }
-    const pairing = humanPairings.capture(ctx.mobilePrincipal), originalPairing = commandPairing(ctx);
-    const epoch = mobileCommands.epoch, server = tlsServer, generation = serverGeneration;
-    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
-      if (!originalPairing || !pairing.current() || commandPairing(ctx) !== originalPairing || mobileCommands.epoch !== epoch
-        || tlsServer !== server || generation !== serverGeneration || !stillAuthorized(ctx.principal, authorizerDeps)
-        || !ctx.reauthorize().ok || ctx.req.aborted || ctx.req.socket?.destroyed || ctx.res.destroyed || !reverseRequestLive(ctx.req)) {
-        throw new MobileControlError('authorization_revoked', 403);
-      }
-    });
+    const epoch = mobileCommands.epoch;
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, callerOf(ctx).whileWaiting(() => new MobileControlError('authorization_revoked', 403)));
     ctx.assertRecoveryCurrent = current;
     try {
       current();
@@ -8878,16 +8591,8 @@ function executionPolicyOwner(fingerprint: string, epoch: string): string {
 }
 async function handleMobileAgentSettingsRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   ctx.res.setHeader('Cache-Control', 'no-store');
-  const principal = ctx.mobilePrincipal, authority = ctx.principal, generation = serverGeneration, epoch = mobileCommands.epoch;
-  const pairing = principal && humanPairings.capture(principal);
-  const current = () => {
-    if (!principal || !pairing || !pairing.current() || generation !== serverGeneration || epoch !== mobileCommands.epoch
-      || !authority || !stillAuthorized(authority, authorizerDeps)) throw new MobileControlError('authorization_revoked', 403);
-  };
-  const readCurrent = () => {
-    current();
-    if (!ctx.reauthorize().ok || ctx.req.aborted || ctx.res.destroyed || !reverseRequestLive(ctx.req)) throw new MobileControlError('authorization_revoked', 403);
-  };
+  const principal = ctx.mobilePrincipal, epoch = mobileCommands.epoch, caller = callerOf(ctx), revoked = () => new MobileControlError('authorization_revoked', 403);
+  const current = caller.whileTrusted(revoked), readCurrent = caller.whileWaiting(revoked);
   try {
     readCurrent();
     const info = await findMobileAgent(decodeURIComponent(match[1]));
@@ -9365,11 +9070,7 @@ async function handleMobileCommandReceiptRoute(ctx: AnnexRouteContext): Promise<
   if (query.getAll('epoch').length !== 1 || query.getAll('commandId').length !== 1) {
     sendJson(ctx.res, 400, { error: 'invalid_receipt' }); return;
   }
-  const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
-  const lifetime = humanPairings.capture(principal.fingerprint);
-  const current = () => {
-    if (!server || server !== tlsServer || generation !== serverGeneration || !lifetime.current() || !stillAuthorized(principal, authorizerDeps) || !ctx.reauthorize().ok || !reverseRequestLive(ctx.req)) throw new Error('authorization_revoked');
-  };
+  const current = callerOf(ctx).whileWaiting(() => new Error('authorization_revoked'));
   const pairing = commandPairing(ctx);
   const response = mobileCommands.lookup(pairing ? ctx.mobilePrincipal : undefined, query.get('epoch'), query.get('commandId'), pairing, ctx.mobilePrincipal ? humanPairings.capture(ctx.mobilePrincipal).key : undefined);
   ctx.assertRecoveryCurrent = current;
@@ -9690,21 +9391,9 @@ async function handleMobileFileAttachmentRoute(ctx: AnnexRouteContext, match: Re
     if (ctx.res.destroyed || ctx.res.writableEnded) return;
     sendJsonAndDrain(ctx.req, ctx.res, status, body);
   };
-  const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration, epoch = mobileCommands.epoch;
+  const caller = callerOf(ctx), { principal } = caller, authorized = caller.waiting;
   const peer = findPairedPeer(principal.fingerprint);
-  if (!peer || !annexPeers.controlsThisMachine(peer)) {
-    replyJsonAndDrain(403, { version: 1, error: 'peer_role_not_allowed' });
-    return;
-  }
-  const pairing = humanPairings.capture(principal.fingerprint);
-  const authorized = () => {
-    const currentPeer = findPairedPeer(principal.fingerprint);
-    return !!server && server === tlsServer && generation === serverGeneration
-      && mobileCommands.epoch === epoch && pairing.current()
-      && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
-      && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
-      && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
-  };
+  if (!peer) { replyJsonAndDrain(403, { version: 1, error: 'peer_role_not_allowed' }); return; }
   let registrationLease: agentConfig.DurableRegistrationLease | null = null;
   let bodyRead = false;
   let committed = false;
@@ -9803,15 +9492,9 @@ function getFileWatchHost(): RemoteFileWatches {
 async function handleFileWatchRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.requireMtls()) { ctx.req.resume(); return; }
   ctx.res.setHeader('Cache-Control', 'no-store');
-  const principal = { ...ctx.principal }, pairing = humanPairings.capture(principal.fingerprint), server = tlsServer, generation = serverGeneration;
-  const paired = () => {
-    if (!server || tlsServer !== server || serverGeneration !== generation || !pairing.current() || !stillAuthorized(principal, authorizerDeps)) throw new RemoteFileWatchError('watch_authorization_revoked');
-  };
-  const requestCurrent = () => {
-    paired();
-    if (ctx.req.socket?.destroyed || ctx.res.destroyed || principal.via === 'reverse' && !reverseRequestLive(ctx.req)) throw new RemoteFileWatchError('watch_transport_retired');
-  };
-  const owner = JSON.stringify([principal.fingerprint, principal.pin, pairing.key, principal.via]);
+  const caller = callerOf(ctx), { principal, pairingKey } = caller;
+  const paired = caller.whileTrusted(() => new RemoteFileWatchError('watch_authorization_revoked')), requestCurrent = caller.whileWaiting(() => new RemoteFileWatchError(caller.trusted() ? 'watch_transport_retired' : 'watch_authorization_revoked'));
+  const owner = JSON.stringify([principal.fingerprint, principal.pin, pairingKey, principal.via]);
   try {
     requestCurrent();
     if (ctx.method === 'POST') {
@@ -9848,7 +9531,7 @@ async function handleFileWatchRoute(ctx: AnnexRouteContext, match: RegExpMatchAr
       if (intent.target.root !== undefined && path.resolve(intent.target.root) !== path.resolve(root)) throw new RemoteFileWatchError('watch_target_retired');
       const check = () => { paired(); scope.current(); if (!projectWitness.current() || !selectedCurrent()) throw new RemoteFileWatchError('watch_target_retired'); };
       const current = Object.assign(async () => { check(); }, { check });
-      const host = getFileWatchHost(), answer = await host.start(owner, raw.window, intent, fileWatchTarget(root, intent.glob, current, listener => scope.onRetired(listener)), JSON.stringify([principal.fingerprint, principal.pin, pairing.key]));
+      const host = getFileWatchHost(), answer = await host.start(owner, raw.window, intent, fileWatchTarget(root, intent.glob, current, listener => scope.onRetired(listener)), JSON.stringify([principal.fingerprint, principal.pin, pairingKey]));
       const abandon = () => { try { host.stop(owner, raw.window, answer); } catch { /* telemetry-exempt: already retired original lease, never log a private credential. */ } };
       const onClose = () => { if (!ctx.res.writableFinished) abandon(); };
       // Reverse cancellation may arrive after the synthetic response finished but before its wire reply.
@@ -9882,10 +9565,9 @@ async function handleFileWatchRoute(ctx: AnnexRouteContext, match: RegExpMatchAr
 async function handleTerminalFileDropRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.requireMtls()) { ctx.req.resume(); return; }
   ctx.res.setHeader('Cache-Control', 'no-store');
-  const principal = { ...ctx.principal }, pairing = humanPairings.capture(principal.fingerprint), server = tlsServer, generation = serverGeneration;
-  const paired = () => { if (!server || tlsServer !== server || serverGeneration !== generation || !pairing.current() || !stillAuthorized(principal, authorizerDeps)) throw new TerminalDropError('terminal_drop_authorization_revoked'); };
-  const requestCurrent = () => { paired(); if (ctx.req.socket?.destroyed || ctx.res.destroyed || principal.via === 'reverse' && !reverseRequestLive(ctx.req)) throw new TerminalDropError('terminal_drop_transport_retired'); };
-  const owner = JSON.stringify([principal.fingerprint, principal.pin, pairing.key]);
+  const caller = callerOf(ctx), { principal, pairingKey } = caller;
+  const paired = caller.whileTrusted(() => new TerminalDropError('terminal_drop_authorization_revoked')), requestCurrent = caller.whileWaiting(() => new TerminalDropError(caller.trusted() ? 'terminal_drop_transport_retired' : 'terminal_drop_authorization_revoked'));
+  const owner = JSON.stringify([principal.fingerprint, principal.pin, pairingKey]);
   try {
     requestCurrent();
     const host = getTerminalDropHost(), begin = ctx.url.startsWith('/api/v1/terminals/'), id = decodeURIComponent(match[1]);
@@ -9940,21 +9622,15 @@ let agentArtifactsHost: import('./agent-artifact/annex').AgentArtifactAnnexHost 
 async function handleAgentArtifactsRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   ctx.res.setHeader('Cache-Control', 'no-store');
   if (ctx.requireMtls()) return;
-  const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
-  const peer = findPairedPeer(principal.fingerprint), pairing = humanPairings.capture(principal.fingerprint);
+  const { principal } = ctx, peer = findPairedPeer(principal.fingerprint);
   // Capture the original reverse control-link lifetime independently of request completion/deadline.
   const linkLive = principal.via === 'reverse' ? reverseLinkLiveness.get(ctx.req) : () => true;
-  if (!peer || peer.kind === 'phone' || !annexPeers.controlsThisMachine(peer) || !pairing.key) {
+  const caller = callerOf(ctx, () => !!linkLive && linkLive()), retired = () => new Error('agent-artifact:retired');
+  if (!peer || peer.kind === 'phone' || !caller.pairingKey) {
     ctx.req.resume(); sendJson(ctx.res, 403, { error: 'agent-artifact:desktop-required' }); return;
   }
-  const leaseCurrent = () => {
-    const livePeer = findPairedPeer(principal.fingerprint);
-    if (!linkLive || !linkLive() || !server || server !== tlsServer || generation !== serverGeneration || !pairing.current() || !livePeer || livePeer.kind === 'phone' || !annexPeers.controlsThisMachine(livePeer) || !stillAuthorized(principal, authorizerDeps)) throw new Error('agent-artifact:retired');
-  };
-  const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
-    leaseCurrent();
-    if (ctx.req.aborted || ctx.res.destroyed || ctx.signal?.aborted || !reverseRequestLive(ctx.req) || !ctx.reauthorize().ok) throw new Error('agent-artifact:retired');
-  });
+  const leaseCurrent = caller.whileTrusted(retired);
+  const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, caller.whileWaiting(retired), () => { if (ctx.signal?.aborted) throw retired(); });
   ctx.assertRecoveryCurrent = current;
   try {
     current();
@@ -9963,7 +9639,7 @@ async function handleAgentArtifactsRoute(ctx: AnnexRouteContext, match: RegExpMa
     const [{ AgentArtifactAnnexHost }, { agentArtifactManager }] = await Promise.all([import('./agent-artifact/annex'), import('./agent-artifact/manager')]); current();
     if (!agentArtifactsHost) agentArtifactsHost = new AgentArtifactAnnexHost(agentArtifactManager());
     const result = agentArtifactsHost.dispatch(decodeURIComponent(match[1]), decodeURIComponent(match[2]), match[3], raw, {
-      owner: JSON.stringify([principal.fingerprint, pairing.key]), current, leaseCurrent, linkLive: () => !!linkLive && linkLive(),
+      owner: JSON.stringify([principal.fingerprint, caller.pairingKey]), current, leaseCurrent, linkLive: () => !!linkLive && linkLive(),
     });
     current(); sendPrivateJson(ctx.res, 200, result, current);
   } catch (error) { // telemetry-exempt: artifact bodies, keys, paths and native errors never enter logs or error envelopes.
@@ -10028,12 +9704,12 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/network\/agent-project-catalog(?:\?.*)?$/, handler: handleAgentProjectCatalogRoute },
   { method: 'POST', pattern: agentCallRoutePattern, handler: handleNetworkAgentCallRoute },
   { method: 'POST', pattern: /^\/api\/v1\/network\/agent-delivery-capabilities$/, handler: handleNetworkAgentDeliveryCapabilitiesRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/app\/notification-settings$/, handler: Object.assign(handleNotificationSettingsRoute, { privateRead: true as const }) },
-  { method: 'GET', pattern: /^\/api\/v1\/app\/managed-library(?:\?[^#]*)?$/, handler: Object.assign(handleManagedLibraryRoute, { privateRead: true as const }) },
-  { method: 'GET', pattern: /^\/api\/v1\/app\/agent-defaults$/, handler: Object.assign(handleAgentAppDefaultsRoute, { privateRead: true as const }) },
-  { method: 'GET', pattern: /^\/api\/v1\/app\/other-preferences$/, handler: Object.assign(handleOtherAppPreferencesRoute, { privateRead: true as const }) },
-  { method: 'GET', pattern: /^\/api\/v1\/network\/agent-actions-catalog(?:\?.*)?$/, handler: Object.assign(handleAgentActionsCatalogRoute, { privateRead: true as const }) },
-  { method: 'GET', pattern: /^\/api\/v1\/network\/dispatcher-read(?:\?.*)?$/, handler: Object.assign(handleDispatcherReadRoute, { privateRead: true as const }) },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/notification-settings$/, handler: handleNotificationSettingsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/managed-library(?:\?[^#]*)?$/, handler: handleManagedLibraryRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/agent-defaults$/, handler: handleAgentAppDefaultsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/other-preferences$/, handler: handleOtherAppPreferencesRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/network\/agent-actions-catalog(?:\?.*)?$/, handler: handleAgentActionsCatalogRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/network\/dispatcher-read(?:\?.*)?$/, handler: handleDispatcherReadRoute },
   { method: 'POST', pattern: /^\/api\/v1\/network\/project-links-capabilities$/, handler: (ctx) => handleReplicaNetworkRoute(ctx, PROJECT_LINKS_ROUTE, true) },
   { method: 'POST', pattern: /^\/api\/v1\/network\/project-links$/, handler: (ctx) => handleReplicaNetworkRoute(ctx, PROJECT_LINKS_ROUTE, false) },
   { method: 'POST', pattern: /^\/api\/v1\/network\/linked-project-state-capabilities$/, handler: (ctx) => handleReplicaNetworkRoute(ctx, LINKED_PROJECT_STATE_ROUTE, true) },
@@ -10398,7 +10074,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/members\/exclude$/, handler: handleGroupParityExcludeMemberRoute },
   { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/members\/confirm-unlinked$/, handler: handleGroupParityConfirmUnlinkedMembersRoute },
   { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/automatic-membership$/, handler: handleGroupParitySetAutomaticMembershipRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/own-grants$/, handler: Object.assign(handleGroupProjectOwnGrantRoute, { privateRead: true as const }) },
+  { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/own-grants$/, handler: handleGroupProjectOwnGrantRoute },
   { method: 'GET', pattern: /^\/api\/v1\/goobers\/state$/, handler: handleGoobersStateRoute },
   { method: 'POST', pattern: /^\/api\/v1\/goobers\/validate-root$/, handler: handleGoobersValidateRootRoute },
   { method: 'GET', pattern: /^\/api\/v1\/goobers\/runs(?:\?[^#]*)?$/, handler: handleGoobersListRunsRoute },

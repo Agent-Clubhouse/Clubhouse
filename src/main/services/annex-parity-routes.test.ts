@@ -2,17 +2,17 @@ import { Readable, Writable } from 'stream';
 import type * as http from 'http';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AnnexAuthResult, AnnexPrincipal } from './annex-authorizer';
-import { createParityRoutes, type ParityContext, type ParityReads, type ParityReply, type ParityRouteDeps, type ParityWrites } from './annex-parity-routes';
+import { createAnnexCallers, type AnnexCallerDeps } from './annex-caller';
+import { createParityRoutes, type ParityContext, type ParityReads, type ParityReply, type ParityWrites } from './annex-parity-routes';
 
 /** What must hold for the caller. A test ends one of them and watches what the caller hears. */
 const live = { serving: true, pairing: true, controls: true, reauthorized: true, link: true };
 const caller: AnnexPrincipal = { fingerprint: 'aa:bb', pin: 'pin', role: 'controller', via: 'direct' };
 const failed = vi.fn(), asCaller = vi.fn(), pairingOf = vi.fn();
-const deps: ParityRouteDeps = {
-  serving: () => () => live.serving, pairing: fingerprint => { pairingOf(fingerprint); return { current: () => live.pairing }; }, controls: () => live.controls, requestLive: () => live.link,
-  asCaller: (fingerprint, run) => { asCaller(fingerprint); return run(); }, failed,
+const deps: AnnexCallerDeps = {
+  serverRun: () => live.serving ? 1 : null, pairing: fingerprint => { pairingOf(fingerprint); return { key: 'pairing', current: () => live.pairing }; }, controls: () => live.controls, requestLive: () => live.link,
 };
-const routes = createParityRoutes<ParityContext>(deps), match = ['', 'agent-1'] as unknown as RegExpMatchArray;
+const routes = createParityRoutes<ParityContext>({ callerOf: createAnnexCallers(deps), asCaller: (fingerprint, run) => { asCaller(fingerprint); return run(); }, failed }), match = ['', 'agent-1'] as unknown as RegExpMatchArray;
 const reads = (family: Partial<ParityReads> = {}) => routes.reads({ name: 'test read', ...family });
 const writes = (family: Partial<ParityWrites> = {}) => routes.writes({ name: 'test write', maxBytes: 64, ...family });
 
