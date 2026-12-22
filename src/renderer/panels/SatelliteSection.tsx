@@ -118,8 +118,8 @@ export function SatelliteHostRow({ satellite, expanded, isActive, onClick }: {
       {expanded && (
         <>
           <div className="flex-1 min-w-0 flex items-center gap-2">
-            {/* Color accent bar */}
-            <div className="w-0.5 h-4 rounded-full flex-shrink-0" style={{ backgroundColor: colorHex }} />
+            {/* Host color dot */}
+            <span className="w-2 h-2 rounded-full flex-shrink-0" style={{ backgroundColor: colorHex }} aria-hidden="true" />
             <span className={`text-xs font-medium truncate text-ctp-text transition-opacity duration-200`}>
               {satellite.alias}
             </span>
