@@ -4,7 +4,8 @@ import { readStateFileSync, setAsideStateFileSync } from '../../util/state-file-
 /**
  * The Dispatcher's usage, split into conversations and background work
  * (#3040). Counted from the chat events of its two agents: each finished turn
- * adds what the provider reported to today's totals.
+ * adds what the shared run usage meter measured for it to today's totals. The
+ * meter measures a turn once, so a repeated end adds nothing (#5471).
  *
  * A turn is background work when a background delivery was noted for that
  * agent just before it started: Clubhouse's hidden upkeep and check-ins, and
@@ -20,9 +21,9 @@ import { readStateFileSync, setAsideStateFileSync } from '../../util/state-file-
  */
 import { TurnModel } from '../../telemetry/turn-model';
 import * as path from 'path';
-import type { ChatEvent, TokenUsage } from '../../../shared/chat';
 import { emptyUsageSplit, type DispatcherUsageKind, type DispatcherUsageSplit, type DispatcherUsageTotals } from '../../../shared/dispatcher-usage';
-import { onChatEvent } from '../agent-runtime/chat-event-bus';
+import type { UsageFigures } from '../../../shared/telemetry/helper-usage-contract';
+import { subscribeRunUsage, type RunUsageEvent } from '../agent-runtime/run-usage-meter';
 import { agentRegistry } from '../agent-registry';
 import { isKnownControllerHelper } from '../app-event-sources';
 import { getBaseDirPath } from '../base-dir';
@@ -40,7 +41,8 @@ export const BACKGROUND_MARK_MS = 10 * 60 * 1000;
 
 interface OpenTurn {
   kind: DispatcherUsageKind;
-  tokens?: TokenUsage;
+  /** What the meter measured, set when the turn ends. */
+  tokens?: UsageFigures;
   costUsd?: number;
   costIsEstimate?: boolean;
 }
@@ -208,8 +210,8 @@ export function clearDispatcherBackgroundWork(agentId: string): void {
   pendingBackground.delete(agentId);
 }
 
-/** Count one chat event. Exported for tests; startDispatcherUsage feeds it. */
-export function countDispatcherChatEvent(event: ChatEvent): void {
+/** Count one chat event, with what the meter measured for it. */
+function countRunUsage({ event, samples }: RunUsageEvent): void {
   const controllerHelper = isControllerHelper(event.agentId);
   if (!isDispatcherAgent(event.agentId) && !controllerHelper) return;
   if (event.type === 'session_started') models.set(event.sessionId, new TurnModel());
@@ -229,11 +231,10 @@ export function countDispatcherChatEvent(event: ChatEvent): void {
     return;
   }
   if (event.type === 'usage') {
-    // The turn's own figures; a subagent's and the session's running totals are not the turn's.
+    // The turn's own cost; a subagent's and the session's running totals are not the turn's.
     if (event.data.scope !== 'turn' || event.data.subagentId !== undefined) return;
     const turn = openTurns.get(key);
     if (!turn) return;
-    if (event.data.tokens) turn.tokens = event.data.tokens;
     if (event.data.costUsd !== undefined) {
       turn.costUsd = event.data.costUsd;
       turn.costIsEstimate = event.data.costIsEstimate === true;
@@ -242,7 +243,10 @@ export function countDispatcherChatEvent(event: ChatEvent): void {
   }
   const turn = openTurns.get(key) ?? { kind: controllerHelper ? 'background' as const : 'conversations' as const };
   openTurns.delete(key);
-  if (event.data.usage) turn.tokens = event.data.usage;
+  // A finished turn always has a sample, an empty one when it reported no usage. None: this end repeats one already counted.
+  const [sample] = samples;
+  if (!sample) return;
+  turn.tokens = sample.figures;
   if (event.data.costUsd !== undefined) turn.costUsd = event.data.costUsd;
   load();
   const day = dayKey(new Date(now()));
@@ -273,7 +277,7 @@ export function getDispatcherUsageDays(): DispatcherUsageSplit[] {
 export function startDispatcherUsage(): void {
   if (stopListening) return;
   load();
-  stopListening = onChatEvent(countDispatcherChatEvent);
+  stopListening = subscribeRunUsage(countRunUsage);
 }
 
 /** For tests: where to save, which agents are the Dispatcher's, and the clock. */

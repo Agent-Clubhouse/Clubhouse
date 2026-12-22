@@ -175,6 +175,8 @@ export class RunUsageTracker {
     }
     if (!data.tokens) return;
     if (data.scope === 'turn') {
+      // One subagent's own figures, not the turn's.
+      if (data.subagentId !== undefined) return;
       const turn = this.open.get(turnId ?? '');
       if (!turn) return;
       // The same turn reporting again replaces its figures: it is the same turn's total, not another turn.
