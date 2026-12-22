@@ -51,6 +51,8 @@ describe('Claude SDK session persistence (#5456)', () => {
     const { options } = query.mock.calls[0][0];
     if (forwarded) expect(options.persistSession).toBe(false);
     else expect(options).not.toHaveProperty('persistSession');
+    // close() waits for the event stream on a timer this file fakes, so end it first.
+    q.close();
     await transport.close();
   });
 });
