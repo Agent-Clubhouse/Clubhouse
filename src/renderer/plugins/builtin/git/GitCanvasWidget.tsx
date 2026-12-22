@@ -3,7 +3,8 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import type { CanvasWidgetComponentProps } from '../../../../shared/plugin-types';
 import type { GitInfo, GitStatusFile, GitWorktreeEntry } from '../../../../shared/types';
 import type { RemoteWorktreeEntry } from '../../../../shared/remote-worktree';
-import { createGitOps } from './remote-git';
+import { createGitTarget, refreshGitStatus, subscribeGitStatus } from './git-status-poll';
+import { statusInfo } from './status-info';
 import { evaluateSelectionPersistence } from './selection';
 import { isRemoteProjectId, parseNamespacedId } from '../../../stores/remoteProjectStore';
 import { listRemoteWorktrees, selectableWorktrees } from '../canvas/remote-worktrees';
@@ -11,28 +12,7 @@ import { Spinner } from '../../../components/Spinner';
 import { GitStatusReadError } from './GitStatusReadError';
 import { WidgetPicker, projectRows } from '../canvas/WidgetPicker';
 
-const GIT_POLL_INTERVAL_MS = 3000;
-
-
-
-// ── Status helpers ──────────────────────────────────────────────────
-
-interface StatusInfo {
-  label: string;
-  color: string;
-  short: string;
-}
-
-export function statusInfo(code: string): StatusInfo {
-  const c = code.trim();
-  if (c === '??' || c === '?') return { label: 'Untracked', color: 'text-ctp-accent', short: 'U' };
-  if (c.startsWith('A') || c === 'A') return { label: 'Added', color: 'text-ctp-success', short: 'A' };
-  if (c.startsWith('D') || c === 'D') return { label: 'Deleted', color: 'text-ctp-error', short: 'D' };
-  if (c.startsWith('M') || c === 'M') return { label: 'Modified', color: 'text-ctp-warning', short: 'M' };
-  if (c.startsWith('R')) return { label: 'Renamed', color: 'text-ctp-mauve', short: 'R' };
-  if (c.startsWith('C')) return { label: 'Copied', color: 'text-ctp-info', short: 'C' };
-  return { label: 'Changed', color: 'text-ctp-overlay0', short: '~' };
-}
+export { statusInfo };
 
 // ── Component ───────────────────────────────────────────────────────
 
@@ -66,7 +46,6 @@ export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMe
   // Consecutive polls in which the selected file was absent from a non-empty
   // status. Used to avoid dropping the selection on a single transient read.
   const selectionMissesRef = useRef(0);
-  const retryInfo = useRef<() => void>(() => {});
 
   useEffect(() => {
     let active = true;
@@ -103,33 +82,24 @@ export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMe
     }));
   }, [isRemote, remoteWorktrees, localWorktrees]);
 
-  const git = useMemo(() => {
+  const target = useMemo(() => {
     if (isRemote && projectId) {
-      if (worktreeId) return createGitOps('__remote__', projectId, undefined, false, worktreeId);
+      if (worktreeId) return createGitTarget('__remote__', projectId, undefined, false, worktreeId);
       if (worktreePath && !metadata.agentId) return null;
-      return effectivePath ? createGitOps(effectivePath, projectId, metadata.agentId as string | undefined) : null;
+      return effectivePath ? createGitTarget(effectivePath, projectId, metadata.agentId as string | undefined) : null;
     }
-    return effectivePath ? createGitOps(effectivePath, projectId, metadata.agentId as string | undefined) : null;
+    return effectivePath ? createGitTarget(effectivePath, projectId, metadata.agentId as string | undefined) : null;
   }, [effectivePath, projectId, metadata.agentId, isRemote, worktreePath, worktreeId]);
+  const git = target?.git ?? null;
 
-  // Poll git info
+  // Status comes from the poll shared with other views of this folder.
   useEffect(() => {
     setGitInfo(null);
     setSelectedFile(null);
     setDiffData(null);
-    if (!git) return;
-    let active = true;
-    const fetch = () => {
-      if (document.hidden) return;
-      git.info().then((info: GitInfo) => { if (active) setGitInfo(info); }).catch(() => {});
-    };
-    retryInfo.current = fetch;
-    fetch();
-    const id = setInterval(fetch, GIT_POLL_INTERVAL_MS);
-    const onVis = () => { if (!document.hidden) fetch(); };
-    document.addEventListener('visibilitychange', onVis);
-    return () => { active = false; clearInterval(id); document.removeEventListener('visibilitychange', onVis); };
-  }, [git]);
+    if (!target) return;
+    return subscribeGitStatus(target, setGitInfo);
+  }, [target]);
 
   // Clear selection when the file genuinely disappears from status — but tolerate
   // transient/empty poll results so a flaky read doesn't reset the diff view.
@@ -223,7 +193,7 @@ export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMe
     );
   }
 
-  if (gitInfo.statusError) return <GitStatusReadError reason={gitInfo.statusError} onRetry={() => retryInfo.current()} />;
+  if (gitInfo.statusError) return <GitStatusReadError reason={gitInfo.statusError} onRetry={() => { if (target) refreshGitStatus(target); }} />;
 
   if (!gitInfo.hasGit) {
     return (
