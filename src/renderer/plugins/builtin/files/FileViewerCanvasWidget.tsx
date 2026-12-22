@@ -9,8 +9,7 @@ import React, { useState, useEffect, useMemo, useCallback, useId, useRef } from 
 import type { ChatFilePreview } from '../../../../shared/chat';
 import { ANNEX_FILE_LIMITS } from '../../../../shared/annex-files';
 import { canWatchExactly } from '../../../../shared/file-watch-noise';
-import { UNSAVED_CHANGES_QUERY_EVENT } from '../../../../shared/unsaved-changes';
-import { registerNavigationGuard } from '../../../stores/navigationGuard';
+import { registerUnsavedDraftSource } from '../../../features/files/unsavedFilesGuard';
 import { FileContentView, renderedFileView, type FileView } from '../../../features/files/FileContentView';
 import { MAX_TEXT_SIZE, classifyFile, hasSourceToggle, loadFileContent, svgDataUrl, type LoadedContent } from '../../../features/files/file-kind';
 import { rendererLog } from '../../renderer-logger';
@@ -46,6 +45,13 @@ const drafts = new Map<string, { text: string; disk: string; changedOnDisk: bool
 export function clearCanvasFileDrafts(): void {
   drafts.clear();
 }
+
+// Guarded with the Files tab's drafts, whether or not the card is mounted.
+registerUnsavedDraftSource({
+  // A draft's key ends with its file's path.
+  names: () => [...drafts.keys()].map((key) => key.slice(key.lastIndexOf('\u0000') + 1)),
+  discard: clearCanvasFileDrafts,
+});
 
 /** The editor drops a BOM and holds one kind of line ending: neither is an edit. */
 function sameText(a: string, b: string): boolean {
@@ -186,7 +192,6 @@ export function FileViewerCanvasWidget({ widgetId, api, metadata, onUpdateMetada
   const fileContent = currentFile && !currentFile.error && !currentFile.preview && isEditableType(currentFile.fileType) ? currentFile.content : null;
   const draftKey = fileKey ? `${widgetId}\u0000${fileKey}` : null;
   const draft = draftKey ? drafts.get(draftKey) : undefined;
-  const dirty = !!draft;
   const fileName = filePath?.split('/').pop() ?? '';
   const fileKeyRef = useRef(fileKey);
   fileKeyRef.current = fileKey;
@@ -219,7 +224,8 @@ export function FileViewerCanvasWidget({ widgetId, api, metadata, onUpdateMetada
     readCurrentFile()
       .then((next) => {
         if (cancelled) return;
-        noteDiskText(`${widgetId}\u0000${fileKey}`, next.content);
+        // A restored draft opens in Edit, ready to save.
+        if (noteDiskText(`${widgetId}\u0000${fileKey}`, next.content)) setReadOnly(false);
         setLoadedFile({ key: fileKey, ...next });
       })
       .catch((err: unknown) => {
@@ -301,61 +307,6 @@ export function FileViewerCanvasWidget({ widgetId, api, metadata, onUpdateMetada
         move();
       });
   }, [api, draftKey, fileName, redrawDrafts]);
-
-  // Opening another project, or closing or reloading the window, asks as the Files tab does.
-  useEffect(() => {
-    if (!dirty || !draftKey) return undefined;
-    let waiting: Array<() => void> | null = null;
-    const removeGuard = registerNavigationGuard({
-      scope: 'project',
-      blocks: () => drafts.has(draftKey),
-      pending: () => waiting !== null,
-      ask: (proceed) => {
-        if (waiting) {
-          waiting.push(proceed);
-          return;
-        }
-        waiting = [proceed];
-        void api.ui.showConfirm(`Your unsaved changes to "${fileName}" will be lost.`, { confirmLabel: 'Discard and leave', destructive: true })
-          .then((leave) => {
-            const queued = waiting ?? [];
-            waiting = null;
-            if (!leave) return;
-            drafts.delete(draftKey);
-            queued.forEach((run) => run());
-          });
-      },
-    });
-    const block = (event: Event) => { if (drafts.has(draftKey)) event.preventDefault(); };
-    window.addEventListener('beforeunload', block);
-    window.addEventListener(UNSAVED_CHANGES_QUERY_EVENT, block);
-    return () => {
-      removeGuard();
-      window.removeEventListener('beforeunload', block);
-      window.removeEventListener(UNSAVED_CHANGES_QUERY_EVENT, block);
-    };
-  }, [api, dirty, draftKey, fileName]);
-
-  // Create remote file loader for CanvasFileTree
-  const remoteFileLoader = useMemo(() => {
-    if (!remote.isRemote || !remote.satelliteId || !remote.originalProjectId) return undefined;
-    const { satelliteId, originalProjectId } = remote;
-    return async (dirPath: string): Promise<FileNode[]> => {
-      if (remoteRoot) {
-        if (!remoteFileApi) return [];
-        const nodes = await remoteFileApi.readTree(dirPath || '.', { includeHidden: true, depth: 1 });
-        return nodes.map((node) => ({ name: node.name, path: dirPath ? `${dirPath}/${node.name}` : node.name, isDirectory: node.isDirectory }));
-      }
-      const items = await api.annex.fileTree(
-        satelliteId, originalProjectId, { path: dirPath || undefined },
-      ) as Array<{ name: string; path: string; isDirectory: boolean }>;
-      return items.map((item) => ({
-        name: item.name,
-        path: item.path,
-        isDirectory: item.isDirectory,
-      }));
-    };
-  }, [remote, api.annex, remoteRoot, remoteFileApi]);
 
   const handleSelectProject = useCallback((pid: string) => {
     onUpdateMetadata({ projectId: pid, filePath: null, rootPath: null });

@@ -2,10 +2,12 @@ import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createMockAPI } from '../../testing';
 import { guarded } from '../../../stores/navigationGuard';
+import { UNSAVED_CHANGES_QUERY_EVENT } from '../../../../shared/unsaved-changes';
+import { fileState } from './state';
 import type { CanvasWidgetMetadata, PluginAPI } from '../../../../shared/plugin-types';
 
 const editor = vi.hoisted(() => ({
-  current: null as null | { value: string; draft?: string; onChange?: (c: string) => void; onSave?: (c: string) => unknown },
+  current: null as null | { value: string; draft?: string; readOnly?: boolean; onChange?: (c: string) => void; onSave?: (c: string) => unknown },
 }));
 
 vi.mock('../canvas/ReadOnlyMonacoEditor', () => ({
@@ -37,8 +39,14 @@ let disk: Record<string, string>;
 let watches: Array<{ watchId: string; path: string }>;
 let watchListeners: Set<(event: unknown, data: unknown) => void>;
 
+afterEach(() => {
+  clearCanvasFileDrafts();
+  fileState.reset();
+});
+
 beforeEach(() => {
   clearCanvasFileDrafts();
+  fileState.reset();
   editor.current = null;
   disk = { 'a.ts': 'one', 'logo.svg': SVG };
   watches = [];
@@ -63,8 +71,8 @@ function setup({ mode = 'project', confirm = false }: { mode?: 'project' | 'app'
     ui: { ...base.ui, showConfirm },
   });
   const onUpdateMetadata = vi.fn();
-  const widget = (filePath: string, metadata: CanvasWidgetMetadata = {}) => (
-    <FileViewerCanvasWidget widgetId="w1" api={api} metadata={{ projectId: 'p1', filePath, ...metadata }} onUpdateMetadata={onUpdateMetadata} size={{ width: 400, height: 300 }} />
+  const widget = (filePath: string, metadata: CanvasWidgetMetadata = {}, widgetId = 'w1') => (
+    <FileViewerCanvasWidget widgetId={widgetId} api={api} metadata={{ projectId: 'p1', filePath, ...metadata }} onUpdateMetadata={onUpdateMetadata} size={{ width: 400, height: 300 }} />
   );
   return { widget, showConfirm, readFile, writeFile, onUpdateMetadata };
 }
@@ -172,31 +180,74 @@ describe('FileViewerCanvasWidget unsaved edits', () => {
     expect(onUpdateMetadata).not.toHaveBeenCalled();
   });
 
-  it('guards a project switch and a window close only while dirty', async () => {
-    const { widget, showConfirm } = setup();
-    render(widget('a.ts'));
-    await screen.findByTestId('editor');
-    const close = () => {
-      const event = new Event('beforeunload', { cancelable: true });
-      window.dispatchEvent(event);
-      return event.defaultPrevented;
-    };
-    expect(close()).toBe(false);
-    await type('two');
-    expect(close()).toBe(true);
-    const switchProject = vi.fn();
-    await act(async () => { guarded(switchProject, undefined, 'project'); });
-    expect(showConfirm).toHaveBeenCalledTimes(1);
-    expect(switchProject).not.toHaveBeenCalled();
+  const unload = () => {
+    const event = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  const quitBlocked = () => !window.dispatchEvent(new Event(UNSAVED_CHANGES_QUERY_EVENT, { cancelable: true }));
+  const answer = (which: 'confirm' | 'cancel') => act(async () => {
+    fireEvent.click(screen.getByTestId(`plugin-dialog-${which}`));
   });
 
-  it('keeps unsaved edits across the card being unmounted', async () => {
+  it('still guards the window and a project switch after the card is unmounted', async () => {
+    const { widget } = setup();
+    const card = render(widget('a.ts'));
+    await screen.findByTestId('editor');
+    expect(unload()).toBe(false);
+    expect(quitBlocked()).toBe(false);
+    await type('two');
+    card.unmount();
+
+    expect(unload()).toBe(true);
+    expect(quitBlocked()).toBe(true);
+    const switchProject = vi.fn();
+    await act(async () => { guarded(switchProject, undefined, 'project'); });
+    expect(screen.getByTestId('plugin-dialog-message').textContent).toContain('a.ts');
+    await answer('cancel');
+    expect(switchProject).not.toHaveBeenCalled();
+    expect(unload()).toBe(true);
+  });
+
+  it('reopens a saved draft in Edit mode', async () => {
     const { widget } = setup();
     const first = render(widget('a.ts'));
+    await screen.findByTestId('editor');
+    expect(editor.current!.readOnly).toBe(true);
     await type('two');
     first.unmount();
     render(widget('a.ts'));
     expect(await screen.findByTestId('editor')).toHaveTextContent('two');
+    expect(editor.current!.readOnly).toBe(false);
+  });
+
+  it('asks once for two cards and a Files tab, dropping drafts only on Discard', async () => {
+    const { widget } = setup();
+    const first = render(widget('a.ts'));
+    await type('card one');
+    first.unmount();
+    const second = render(widget('logo.svg', {}, 'w2'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Source' }));
+    await type('<svg id="two"/>');
+    second.unmount();
+    fileState.setTabDirty(fileState.openTab('tab.ts').id, true);
+
+    const switchProject = vi.fn();
+    await act(async () => { guarded(switchProject, undefined, 'project'); });
+    expect(screen.getAllByTestId('plugin-dialog-message')).toHaveLength(1);
+    const message = screen.getByTestId('plugin-dialog-message').textContent;
+    for (const name of ['tab.ts', 'a.ts', 'logo.svg']) expect(message).toContain(name);
+    await answer('cancel');
+    const restored = render(widget('a.ts'));
+    expect(await screen.findByTestId('editor')).toHaveTextContent('card one');
+    restored.unmount();
+
+    await act(async () => { guarded(switchProject, undefined, 'project'); });
+    await answer('confirm');
+    expect(switchProject).toHaveBeenCalledTimes(1);
+    render(widget('a.ts'));
+    expect(await screen.findByTestId('editor')).toHaveTextContent('one');
+    expect(editor.current!.draft).toBeUndefined();
   });
 });
 
