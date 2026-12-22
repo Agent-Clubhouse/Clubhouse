@@ -52,10 +52,38 @@ describe('pluginStore', () => {
       expect(getState().plugins['test-plugin'].error).toBe('Bad API');
     });
 
-    it('overwrites existing entry with same id', () => {
+    it('updates the entry when the same folder registers again', () => {
+      expect(getState().registerPlugin(testManifest, 'community', '/path')).toBe(true);
+      expect(getState().registerPlugin({ ...testManifest, version: '2.0.0' }, 'marketplace', '/path')).toBe(true);
+      expect(getState().plugins['test-plugin']).toMatchObject({ manifest: { version: '2.0.0' }, source: 'marketplace' });
+    });
+
+    it.each(['community', 'marketplace'] as const)('refuses a %s plugin whose id another folder registered', (source) => {
+      getState().registerPlugin(testManifest, 'community', '/path/v1', 'activated');
+      const before = getState().plugins;
+      expect(getState().registerPlugin({ ...testManifest, version: '2.0.0' }, source, '/path/v2')).toBe(false);
+      expect(getState().plugins).toBe(before);
+    });
+
+    it('lets another folder use an id once its plugin is removed', () => {
       getState().registerPlugin(testManifest, 'community', '/path/v1');
-      getState().registerPlugin({ ...testManifest, version: '2.0.0' }, 'community', '/path/v2');
-      expect(getState().plugins['test-plugin'].manifest.version).toBe('2.0.0');
+      getState().removePlugin('test-plugin');
+      expect(getState().registerPlugin(testManifest, 'community', '/path/v2')).toBe(true);
+      expect(getState().plugins['test-plugin'].pluginPath).toBe('/path/v2');
+    });
+
+    it('refuses an external plugin with the id of a registered built-in plugin', () => {
+      getState().registerPlugin(appManifest, 'builtin', '');
+      const before = getState().plugins;
+      expect(getState().registerPlugin(appManifest, 'community', '/path')).toBe(false);
+      expect(getState().registerPlugin(appManifest, 'community', '')).toBe(false);
+      expect(getState().plugins).toBe(before);
+    });
+
+    it('refuses a reserved built-in id even while that built-in is not registered', () => {
+      expect(getState().registerPlugin({ ...testManifest, id: 'goobers' }, 'community', '/path')).toBe(false);
+      expect(getState().plugins.goobers).toBeUndefined();
+      expect(getState().registerPlugin({ ...testManifest, id: 'goobers' }, 'builtin', '')).toBe(true);
     });
   });
 

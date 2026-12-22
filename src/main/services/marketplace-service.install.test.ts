@@ -26,7 +26,7 @@ vi.mock('fs/promises', async (importOriginal) => {
 });
 
 import * as fsp from 'fs/promises';
-import { installPlugin, installedPluginIdentity } from './marketplace-service';
+import { _resetCache, fetchCustomRegistry, fetchRegistry, installPlugin, installedPluginIdentity } from './marketplace-service';
 
 const mockFetch = vi.fn();
 vi.stubGlobal('fetch', mockFetch);
@@ -58,6 +58,9 @@ function serve(buffer: Buffer): void {
   });
 }
 
+/** A valid manifest.json for a fixture archive. */
+const manifest = (id = 'my-plugin', version = '2.0.0', permissions = ['storage']) => ({ id, name: 'Fixture', version, engine: { api: 0.9 }, scope: 'app', main: 'main.js', permissions, contributes: { help: { topics: [{ id: 'help', title: 'Help', content: 'Inert fixture' }] } } });
+
 /** Seed an existing install of `id` at v1.0.0. */
 function seedExisting(id: string): string {
   const dir = path.join(pluginsDir(), id);
@@ -79,6 +82,7 @@ function expectStagingClean(): void {
 describe('installPlugin (real filesystem)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    _resetCache();
     state.home = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-marketplace-install-'));
   });
 
@@ -142,7 +146,7 @@ describe('installPlugin (real filesystem)', () => {
 
     it('integrity check failure', async () => {
       const dir = seedExisting('my-plugin');
-      serve(makeZip({ 'manifest.json': JSON.stringify({ id: 'my-plugin', version: '2.0.0' }) }));
+      serve(makeZip({ 'manifest.json': JSON.stringify(manifest()) }));
 
       const result = await installPlugin({ pluginId: 'my-plugin', version: '2.0.0', assetUrl: 'https://example.com/p.zip', sha256: 'wrong' });
 
@@ -179,7 +183,7 @@ describe('installPlugin (real filesystem)', () => {
 
     it('restores the previous install when the final swap fails', async () => {
       const dir = seedExisting('my-plugin');
-      const zip = makeZip({ 'manifest.json': JSON.stringify({ id: 'my-plugin', version: '2.0.0' }) });
+      const zip = makeZip({ 'manifest.json': JSON.stringify(manifest()) });
       serve(zip);
 
       const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
@@ -203,11 +207,111 @@ describe('installPlugin (real filesystem)', () => {
     });
   });
 
+  describe('archive manifest checks', () => {
+    const request = (zip: Buffer, pluginId = 'my-plugin') => ({ pluginId, version: '2.0.0', assetUrl: 'https://example.com/p.zip', sha256: sha(zip) });
+
+    it.each([
+      ['another id', manifest('other-plugin'), 'has id "other-plugin", expected "my-plugin"'],
+      ['another version', manifest('my-plugin', '3.0.0'), 'has version "3.0.0", expected "2.0.0"'],
+      ['a malformed id', manifest('My_Plugin'), 'Invalid plugin id'],
+      ['a reserved id', manifest('terminal'), 'reserved for a built-in plugin'],
+      ['an unsupported plugin API', { ...manifest(), engine: { api: 0.6 } }, 'plugin API 0.6'],
+      ['no plugin API', { ...manifest(), engine: undefined }, 'Missing required field: engine'],
+      ['an unknown permission', manifest('my-plugin', '2.0.0', ['not-a-permission']), 'unknown permission'],
+      ['only an id and version', { id: 'my-plugin', version: '2.0.0' }, 'invalid manifest.json'],
+      ['a manifest that is not an object', null, 'must be a JSON object'],
+    ])('refuses an archive with %s and keeps the existing install', async (_label, body, message) => {
+      const dir = seedExisting('my-plugin');
+      const zip = makeZip({ 'manifest.json': JSON.stringify(body), 'main.js': '// inert fixture' });
+      serve(zip);
+
+      const result = await installPlugin(request(zip));
+
+      expect(result.success).toBe(false);
+      expect(result.error).toContain(message);
+      expect(readVersion(dir)).toBe('1.0.0');
+      expect(fs.existsSync(path.join(dir, 'old-only.txt'))).toBe(true);
+      expect(fs.readdirSync(pluginsDir())).toEqual(['my-plugin']);
+      expectStagingClean();
+    });
+
+    it('refuses a manifest.json that is not JSON', async () => {
+      const dir = seedExisting('my-plugin');
+      const zip = makeZip({ 'manifest.json': '{ not json' });
+      serve(zip);
+
+      expect((await installPlugin(request(zip))).success).toBe(false);
+      expect(readVersion(dir)).toBe('1.0.0');
+      expectStagingClean();
+    });
+
+    it('refuses a built-in plugin id even when the archive matches the request', async () => {
+      const zip = makeZip({ 'manifest.json': JSON.stringify(manifest('files')) });
+      serve(zip);
+
+      const result = await installPlugin(request(zip, 'files'));
+
+      expect(result.success).toBe(false);
+      expect(result.error).toContain('reserved for a built-in plugin');
+      expect(fs.readdirSync(pluginsDir())).toEqual([]);
+      expectStagingClean();
+    });
+
+    describe('against the registry listing', () => {
+      const list = async (kind: 'official' | 'custom', zip: Buffer, release: Record<string, unknown>) => {
+        const registry = { version: 1, updated: '', plugins: [{ id: 'my-plugin', latest: '2.0.0', releases: { '2.0.0': { asset: 'https://example.com/p.zip', sha256: sha(zip), size: 1, ...release } } }] };
+        mockFetch.mockResolvedValueOnce({ ok: true, status: 200, json: async () => registry }).mockResolvedValueOnce({ ok: false });
+        if (kind === 'official') await fetchRegistry();
+        else await fetchCustomRegistry({ id: 'cm-1', name: 'Store', url: 'https://example.com/registry.json', enabled: true });
+      };
+
+      it.each(['official', 'custom'] as const)('installs when the %s listing matches, in any permission order', async (kind) => {
+        const zip = makeZip({ 'manifest.json': JSON.stringify(manifest('my-plugin', '2.0.0', ['storage', 'logging'])) });
+        await list(kind, zip, { api: 0.9, permissions: ['logging', 'storage'] });
+        serve(zip);
+        expect(await installPlugin(request(zip))).toEqual({ success: true });
+      });
+
+      it.each([
+        ['official', { api: 0.8, permissions: ['storage'] }, 'uses plugin API 0.9, but its listing says 0.8'],
+        ['custom', { api: 0.8, permissions: ['storage'] }, 'uses plugin API 0.9, but its listing says 0.8'],
+        ['official', { api: 0.9, permissions: [] }, 'permissions do not match its listing'],
+        ['custom', { api: 0.9, permissions: ['storage', 'logging'] }, 'permissions do not match its listing'],
+      ] as const)('refuses an archive that differs from its %s listing %j', async (kind, release, message) => {
+        const dir = seedExisting('my-plugin');
+        const zip = makeZip({ 'manifest.json': JSON.stringify(manifest()) });
+        await list(kind, zip, release);
+        serve(zip);
+
+        const result = await installPlugin(request(zip));
+
+        expect(result.success).toBe(false);
+        expect(result.error).toContain(message);
+        expect(readVersion(dir)).toBe('1.0.0');
+        expectStagingClean();
+      });
+
+      it('ignores removed permissions, which the validator drops from the manifest', async () => {
+        const zip = makeZip({ 'manifest.json': JSON.stringify(manifest('my-plugin', '2.0.0', ['storage', 'mcp.tools'])) });
+        await list('official', zip, { api: 0.9, permissions: ['storage', 'mcp.tools'] });
+        serve(zip);
+        expect(await installPlugin(request(zip))).toEqual({ success: true });
+      });
+
+      it('does not compare fields a listing leaves out', async () => {
+        const zip = makeZip({ 'manifest.json': JSON.stringify(manifest()) });
+        await list('custom', zip, {});
+        serve(zip);
+        expect(await installPlugin(request(zip))).toEqual({ success: true });
+      });
+    });
+  });
+
   describe('successful installs', () => {
     it('replaces an existing install only after the new one validates', async () => {
       const dir = seedExisting('my-plugin');
       const zip = makeZip({
-        'my-plugin/manifest.json': JSON.stringify({ id: 'my-plugin', version: '2.0.0' }),
+        'my-plugin/manifest.json': JSON.stringify(manifest()),
         'my-plugin/main.js': 'export {}',
       });
       serve(zip);
@@ -227,7 +331,7 @@ describe('installPlugin (real filesystem)', () => {
     });
 
     it('performs a fresh install', async () => {
-      const zip = makeZip({ 'manifest.json': JSON.stringify({ id: 'new-plugin', version: '1.0.0' }) });
+      const zip = makeZip({ 'manifest.json': JSON.stringify(manifest('new-plugin', '1.0.0')) });
       serve(zip);
 
       const result = await installPlugin({ pluginId: 'new-plugin', version: '1.0.0', assetUrl: 'https://example.com/p.zip', sha256: sha(zip) });
@@ -241,7 +345,6 @@ describe('installPlugin (real filesystem)', () => {
     });
   });
   describe('reviewed remote execution through the shared local installer', () => {
-    const manifest = (id = 'my-plugin', version = '2.0.0', permissions = ['storage']) => ({ id, name: 'Fixture', version, engine: { api: 0.9 }, scope: 'app', main: 'main.js', permissions, contributes: { help: { topics: [{ id: 'help', title: 'Help', content: 'Inert fixture' }] } } });
     const execution = () => ({ check: vi.fn(), progress: vi.fn(), expected: { api: 0.9, permissions: ['storage'], installedIdentity: installedPluginIdentity('my-plugin') } });
     it('publishes exactly the reviewed inert archive and returns its inspected installation identity', async () => {
       seedExisting('my-plugin'); const reviewed = execution(); const zip = makeZip({ 'manifest.json': JSON.stringify(manifest()), 'main.js': '// inert reviewed bytes' }); serve(zip);

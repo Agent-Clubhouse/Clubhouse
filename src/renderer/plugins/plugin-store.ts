@@ -7,6 +7,7 @@ import type {
   PluginSource,
   PluginPermission,
 } from '../../shared/plugin-types';
+import { RESERVED_BUILTIN_PLUGIN_IDS } from '../../shared/manifest-validator';
 
 export const MAX_PERMISSION_VIOLATIONS = 100;
 
@@ -16,6 +17,27 @@ export interface PermissionViolation {
   permission: PluginPermission;
   apiName: string;
   timestamp: number;
+}
+
+/**
+ * Why an external plugin at `pluginPath` can't register as `pluginId`, or null
+ * when it can. An id belongs to the built-in plugin that uses it, or to the
+ * folder that registered it first until that plugin is removed. The same
+ * folder can register again, which is how refreshes and updates work.
+ */
+export function pluginIdConflict(
+  plugins: Record<string, PluginRegistryEntry>,
+  pluginId: string,
+  pluginPath: string,
+): string | null {
+  const existing = plugins[pluginId];
+  if (RESERVED_BUILTIN_PLUGIN_IDS.includes(pluginId) || existing?.source === 'builtin') {
+    return `Plugin id "${pluginId}" belongs to a built-in plugin`;
+  }
+  if (existing && existing.pluginPath !== pluginPath) {
+    return `Plugin id "${pluginId}" is already registered from ${existing.pluginPath}`;
+  }
+  return null;
 }
 
 interface PluginState {
@@ -36,7 +58,8 @@ interface PluginState {
   bumpContextRevision: () => void;
   setExternalPluginsEnabled: (enabled: boolean) => void;
   setShowBetaPlugins: (enabled: boolean) => void;
-  registerPlugin: (manifest: PluginManifest, source: PluginSource, pluginPath: string, status?: PluginStatus, error?: string) => void;
+  /** Returns false, changing nothing, when another plugin already owns the id (see pluginIdConflict). */
+  registerPlugin: (manifest: PluginManifest, source: PluginSource, pluginPath: string, status?: PluginStatus, error?: string) => boolean;
   setPluginStatus: (pluginId: string, status: PluginStatus, error?: string) => void;
   setPluginModule: (pluginId: string, mod: PluginModule) => void;
   removePluginModule: (pluginId: string) => void;
@@ -57,7 +80,7 @@ interface PluginState {
   clearPluginTitle: (pluginId: string) => void;
 }
 
-export const usePluginStore = create<PluginState>((set) => ({
+export const usePluginStore = create<PluginState>((set, get) => ({
   plugins: {},
   projectEnabled: {},
   appEnabled: [],
@@ -79,13 +102,16 @@ export const usePluginStore = create<PluginState>((set) => ({
   setShowBetaPlugins: (enabled) =>
     set({ showBetaPlugins: enabled }),
 
-  registerPlugin: (manifest, source, pluginPath, status = 'registered', error) =>
+  registerPlugin: (manifest, source, pluginPath, status = 'registered', error) => {
+    if (source !== 'builtin' && pluginIdConflict(get().plugins, manifest.id, pluginPath)) return false;
     set((s) => ({
       plugins: {
         ...s.plugins,
         [manifest.id]: { manifest, status, error, source, pluginPath },
       },
-    })),
+    }));
+    return true;
+  },
 
   setPluginStatus: (pluginId, status, error) =>
     set((s) => {

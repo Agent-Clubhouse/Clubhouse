@@ -73,6 +73,19 @@ describe('marketplace-handlers', () => {
     expect(result).toEqual({ success: true });
   });
 
+  it('INSTALL_PLUGIN returns a refused manifest as a failed result', async () => {
+    const refused = { success: false, error: 'Downloaded plugin manifest has id "p2", expected "p1"' };
+    vi.mocked(marketplaceService.installPlugin).mockResolvedValueOnce(refused);
+    const handler = handlers.get(IPC.MARKETPLACE.INSTALL_PLUGIN)!;
+    expect(await handler({}, { pluginId: 'p1', version: '1.0', assetUrl: 'https://example.com/p1.zip', sha256: 'abc' })).toEqual(refused);
+  });
+
+  it('ADD_CUSTOM passes on a refused URL', async () => {
+    vi.mocked(customMarketplaceService.addCustomMarketplace).mockRejectedValueOnce(new Error('Custom marketplace URLs must use https://.'));
+    const handler = handlers.get(IPC.MARKETPLACE.ADD_CUSTOM)!;
+    await expect(handler({}, { name: 'Store', url: 'http://example.com/registry.json' })).rejects.toThrow('must use https://');
+  });
+
   it('CHECK_PLUGIN_UPDATES delegates to pluginUpdateService', async () => {
     const handler = handlers.get(IPC.MARKETPLACE.CHECK_PLUGIN_UPDATES)!;
     const result = await handler({});

@@ -264,6 +264,33 @@ describe('marketplace-service', () => {
       ).rejects.toThrow('Failed to fetch custom registry');
     });
 
+    it('fetches a registry served from a loopback address', async () => {
+      mockFetch
+        .mockResolvedValueOnce({ ok: true, json: async () => sampleCustomRegistry })
+        .mockResolvedValueOnce({ ok: false });
+
+      const result = await fetchCustomRegistry({ id: 'cm-1', name: 'Local', url: 'http://127.0.0.1:8080/registry.json', enabled: true });
+      expect(result.registry.plugins).toHaveLength(1);
+    });
+
+    it.each(['http://example.com/registry.json', 'file:///tmp/registry.json', 'ftp://example.com/registry.json', 'data:application/json,{}'])(
+      'refuses a saved registry URL %s without fetching it',
+      async (url) => {
+        await expect(fetchCustomRegistry({ id: 'cm-1', name: 'Saved', url, enabled: true })).rejects.toThrow('must use https://');
+        expect(mockFetch).not.toHaveBeenCalled();
+      },
+    );
+
+    it('refuses a registry whose redirects end at an http address', async () => {
+      const json = vi.fn(async () => sampleCustomRegistry);
+      mockFetch.mockResolvedValueOnce({ ok: true, url: 'http://example.com/registry.json', json });
+
+      await expect(
+        fetchCustomRegistry({ id: 'cm-1', name: 'Redirected', url: 'https://example.com/registry.json', enabled: true }),
+      ).rejects.toThrow('must use https://');
+      expect(json).not.toHaveBeenCalled();
+    });
+
     it('caches custom registry results', async () => {
       mockFetch
         .mockResolvedValueOnce({
@@ -390,6 +417,26 @@ describe('marketplace-service', () => {
       // Only 1 plugin — official version wins
       expect(result.allPlugins).toHaveLength(1);
       expect(result.allPlugins[0].marketplaceId).toBeUndefined(); // official
+    });
+
+    it('reports a saved marketplace with an unsupported URL and still loads the others', async () => {
+      mockFetch.mockImplementation(async (url: string) => {
+        if (url === 'https://store.example.com/registry.json') return { ok: true, json: async () => sampleCustomRegistry };
+        if (url.endsWith('/registry/registry.json')) return { ok: true, json: async () => sampleRegistry };
+        return { ok: false };
+      });
+
+      const result = await fetchAllRegistries([
+        { id: 'cm-1', name: 'Edited', url: 'http://edited.example.com/registry.json', enabled: true },
+        { id: 'cm-2', name: 'Store', url: 'https://store.example.com/registry.json', enabled: true },
+      ]);
+
+      expect(result.allPlugins.map((p) => p.id)).toEqual(['test-plugin', 'custom-plugin']);
+      expect(result.custom.map((c) => [c.marketplace.id, c.error])).toEqual([
+        ['cm-1', expect.stringContaining('must use https://')],
+        ['cm-2', undefined],
+      ]);
+      expect(mockFetch.mock.calls.map(([url]) => url)).not.toContain('http://edited.example.com/registry.json');
     });
 
     it('handles custom registry fetch failure gracefully', async () => {
@@ -523,6 +570,9 @@ describe('marketplace-service', () => {
 
       // fsp.access for manifest.json check — resolve means file exists
       vi.mocked(fsp.access).mockResolvedValue(undefined);
+      vi.mocked(fsp.readFile).mockResolvedValue(JSON.stringify({
+        id: 'test-plugin', name: 'Test Plugin', version: '1.0.0', engine: { api: 0.9 }, scope: 'project', permissions: [], contributes: { help: {} },
+      }));
       vi.mocked(fsp.readdir).mockResolvedValue([] as any);
 
       const result = await installPlugin({
@@ -553,6 +603,9 @@ describe('marketplace-service', () => {
 
       // fsp.access for manifest.json check — resolve means file exists
       vi.mocked(fsp.access).mockResolvedValue(undefined);
+      vi.mocked(fsp.readFile).mockResolvedValue(JSON.stringify({
+        id: 'test-plugin', name: 'Test Plugin', version: '1.0.0', engine: { api: 0.9 }, scope: 'project', permissions: [], contributes: { help: {} },
+      }));
       vi.mocked(fsp.readdir).mockResolvedValue([] as any);
 
       const result = await installPlugin({

@@ -83,6 +83,26 @@ describe('custom-marketplace-service', () => {
       expect(result.url).toBe('https://example.com/my-registry/registry.json');
     });
 
+    it.each(['http://localhost:8080', 'http://127.0.0.1:8080/registry.json', 'http://[::1]:8080/registry.json'])('accepts loopback URL %s', async (url) => {
+      await addCustomMarketplace({ name: 'Local', url });
+      expect(written()).toHaveLength(1);
+    });
+
+    it.each([
+      'http://example.com/registry.json',
+      'file:///tmp/registry.json',
+      'ftp://example.com/registry.json',
+      'javascript:void(0)',
+      'data:application/json,{}',
+      'example.com/registry.json',
+    ])('refuses %s and leaves the saved list as it was', async (url) => {
+      const existing = [{ id: 'cm-1', name: 'Existing', url: 'https://example.com/registry.json', enabled: true }];
+      save(JSON.stringify(existing));
+
+      await expect(addCustomMarketplace({ name: 'New', url })).rejects.toThrow('Custom marketplace URL');
+      expect(written()).toEqual(existing);
+    });
+
     it('throws on duplicate URL', async () => {
       const existing = [
         { id: 'cm-1', name: 'Existing', url: 'https://example.com/registry.json', enabled: true },
@@ -116,6 +136,14 @@ describe('custom-marketplace-service', () => {
 
       await expect(removeCustomMarketplace({ id: 'nonexistent' })).rejects.toThrow('not found');
     });
+  });
+
+  it('still lists and removes a saved entry whose URL is no longer accepted', async () => {
+    save(JSON.stringify([{ id: 'cm-1', name: 'Old', url: 'http://example.com/registry.json', enabled: true }]));
+
+    expect((await listCustomMarketplaces()).map((m) => m.id)).toEqual(['cm-1']);
+    await removeCustomMarketplace({ id: 'cm-1' });
+    expect(written()).toEqual([]);
   });
 
   describe('toggleCustomMarketplace', () => {

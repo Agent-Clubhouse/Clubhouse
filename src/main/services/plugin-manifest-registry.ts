@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import type { PluginManifest } from '../../shared/plugin-types';
-import { isValidPluginId, validateManifest } from '../../shared/manifest-validator';
+import { isValidPluginId, validateBuiltinManifest, validateManifest } from '../../shared/manifest-validator';
 import { manifest as filesManifest } from '../../renderer/plugins/builtin/files/manifest';
 import { manifest as terminalManifest } from '../../renderer/plugins/builtin/terminal/manifest';
 import { manifest as browserManifest } from '../../renderer/plugins/builtin/browser/manifest';
@@ -11,7 +11,7 @@ import { manifest as stickyNoteManifest } from '../../renderer/plugins/builtin/s
 import { manifest as goobersManifest } from '../../renderer/plugins/builtin/goobers/manifest';
 import { manifest as groupProjectManifest } from '../../renderer/plugins/builtin/group-project/manifest';
 import { appLog } from './log-service';
-import { discoverCommunityPlugins } from './plugin-discovery';
+import { discoverCommunityPlugins, type DiscoveredPlugin } from './plugin-discovery';
 import { getGlobalPluginDataDir } from './plugin-storage';
 import { REMOVED_PLUGIN_API_VERSIONS } from '../../shared/marketplace-types';
 import { isRetiredPlugin } from '../../shared/retired-plugins';
@@ -38,6 +38,12 @@ import { notices, postNotice } from './one-time-notices';
 
 /** Manifests registered from a trusted source (disk reads in main process). */
 const trustedManifests = new Map<string, PluginManifest>();
+
+/**
+ * The folder that owns each community plugin id: the first one found with it.
+ * Another folder with the same id is skipped until the owner is gone.
+ */
+const communityOwnerPaths = new Map<string, string>();
 
 const builtinManifestById = new Map<string, PluginManifest>([
   [terminalManifest.id, terminalManifest],
@@ -68,11 +74,11 @@ function readExternalPluginsEnabled(): boolean {
   }
 }
 
-function validateTrustedManifest(rawManifest: unknown): {
+function validateTrustedManifest(rawManifest: unknown, bundled = false): {
   manifest: PluginManifest | undefined;
   errors: string[];
 } {
-  const result = validateManifest(rawManifest);
+  const result = bundled ? validateBuiltinManifest(rawManifest) : validateManifest(rawManifest);
   if (!result.valid || !result.manifest) {
     return {
       manifest: undefined,
@@ -85,11 +91,11 @@ function validateTrustedManifest(rawManifest: unknown): {
   };
 }
 
-async function loadTrustedCommunityManifest(pluginId: string): Promise<PluginManifest | undefined> {
-  const discovered = (await discoverCommunityPlugins()).find(({ manifest }) => manifest.id === pluginId);
-  if (!discovered) return undefined;
-
-  return validateTrustedManifest(discovered.manifest).manifest;
+/** The folder that owns `pluginId`, or the first with that id when the owner is gone or not known yet. */
+async function findCommunityPlugin(pluginId: string): Promise<DiscoveredPlugin | undefined> {
+  const matches = (await discoverCommunityPlugins()).filter(({ manifest }) => manifest?.id === pluginId);
+  const ownerPath = communityOwnerPaths.get(pluginId);
+  return matches.find(({ pluginPath }) => pluginPath === ownerPath) ?? matches[0];
 }
 
 export async function initializeTrustedManifests(): Promise<void> {
@@ -106,6 +112,17 @@ export async function initializeTrustedManifests(): Promise<void> {
 
   const refused = new Map<string, { name: string; api: number }>();
   for (const { manifest: rawManifest, pluginPath } of await discoverCommunityPlugins()) {
+    const declaredId: unknown = rawManifest?.id;
+    if (isValidPluginId(declaredId)) {
+      if (builtinManifestById.has(declaredId) || communityOwnerPaths.has(declaredId)) {
+        appLog('core:plugins', 'warn', 'Skipping community plugin: its id is already in use', {
+          meta: { pluginId: declaredId, pluginPath, ownerPath: communityOwnerPaths.get(declaredId) ?? 'built-in' },
+        });
+        continue;
+      }
+      communityOwnerPaths.set(declaredId, pluginPath);
+    }
+
     const { manifest, errors } = validateTrustedManifest(rawManifest);
     if (manifest) {
       registerTrustedManifest(manifest.id, manifest);
@@ -150,8 +167,11 @@ export async function refreshManifest(pluginId: string, current?: () => void): P
     return;
   }
 
-  const trustedCommunityManifest = await loadTrustedCommunityManifest(pluginId);
+  const discovered = await findCommunityPlugin(pluginId);
   current?.();
+  if (discovered) communityOwnerPaths.set(pluginId, discovered.pluginPath);
+  else communityOwnerPaths.delete(pluginId);
+  const trustedCommunityManifest = discovered && validateTrustedManifest(discovered.manifest).manifest;
   if (!trustedCommunityManifest) {
     trustedManifests.delete(pluginId);
     return;
@@ -172,7 +192,13 @@ export function registerTrustedManifest(pluginId: string, manifest: PluginManife
     trustedManifests.delete(pluginId);
     return;
   }
-  const validated = validateTrustedManifest(manifest).manifest;
+  // Only the bundled manifest itself may register under a built-in id.
+  const builtinManifest = builtinManifestById.get(pluginId);
+  if (builtinManifest && manifest !== builtinManifest) {
+    appLog('core:plugins', 'warn', 'Plugin manifest registration refused: the id belongs to a built-in plugin', { meta: { pluginId } });
+    return;
+  }
+  const validated = validateTrustedManifest(manifest, builtinManifest !== undefined).manifest;
   if (!isValidPluginId(pluginId) || !validated || validated.id !== pluginId) {
     trustedManifests.delete(pluginId);
     appLog('core:plugins', 'warn', 'Plugin manifest registration refused');
@@ -215,10 +241,12 @@ export function listAllManifests(): PluginManifest[] {
 }
 
 export function unregisterManifest(pluginId: string): boolean {
+  communityOwnerPaths.delete(pluginId);
   return trustedManifests.delete(pluginId);
 }
 
 export function clear(): void {
   trustedManifests.clear();
+  communityOwnerPaths.clear();
   manifestsEnabled = true;
 }

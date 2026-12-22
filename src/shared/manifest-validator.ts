@@ -17,6 +17,15 @@ const PLUGIN_ID_REGEX = /^[a-z0-9-]+$/;
 export const RESERVED_APP_VIEW_IDS: readonly string[] = ['group-projects', 'canvas-hub'];
 
 /**
+ * Ids of the plugins bundled with the app. An external manifest may not use
+ * one. Listed here because the shared layer can't import the renderer's
+ * built-in registry; builtin-manifest-ids.test.ts keeps the two in step.
+ */
+export const RESERVED_BUILTIN_PLUGIN_IDS: readonly string[] = [
+  'terminal', 'files', 'browser', 'git', 'canvas', 'group-project', 'sticky-note', 'goobers',
+];
+
+/**
  * True when `id` is a well-formed plugin id. The allowlist (lowercase
  * alphanumerics and hyphens) also guarantees the id is a single, safe path
  * segment — no separators, `..`, or absolute paths — so it can be used to
@@ -33,7 +42,17 @@ interface ValidationResult {
   warnings: string[];
 }
 
+/** Validate an external (community or marketplace) plugin's manifest. */
 export function validateManifest(raw: unknown): ValidationResult {
+  return validateManifestFields(raw, false);
+}
+
+/** Validate the manifest of a plugin bundled with the app, which may use its own reserved id. */
+export function validateBuiltinManifest(raw: unknown): ValidationResult {
+  return validateManifestFields(raw, true);
+}
+
+function validateManifestFields(raw: unknown, bundled: boolean): ValidationResult {
   const errors: string[] = [];
   const warnings: string[] = [];
 
@@ -56,6 +75,8 @@ export function validateManifest(raw: unknown): ValidationResult {
     errors.push(`Invalid plugin id "${m.id}": must match /^[a-z0-9-]+$/`);
   } else if (RESERVED_APP_VIEW_IDS.includes(m.id)) {
     errors.push(`Plugin id "${m.id}" is reserved for a built-in app view`);
+  } else if (!bundled && RESERVED_BUILTIN_PLUGIN_IDS.includes(m.id)) {
+    errors.push(`Plugin id "${m.id}" is reserved for a built-in plugin`);
   }
 
   if (typeof m.name !== 'string' || !m.name) {

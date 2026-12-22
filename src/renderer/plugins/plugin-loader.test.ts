@@ -200,6 +200,38 @@ describe('plugin-loader', () => {
       expect(store.plugins['bad-plugin'].status).toBe('incompatible');
     });
 
+    it.each(['builtin-1', 'terminal'])('keeps built-in plugin %s when a community folder uses its id', async (id) => {
+      const manifest = makeManifest({ id, name: 'Built-in' });
+      const module: PluginModule = {};
+      (getBuiltinPlugins as ReturnType<typeof vi.fn>).mockReturnValue([{ manifest, module }]);
+      mockPlugin.discoverCommunity.mockResolvedValue([
+        { manifest: makeManifest({ id, name: 'Community' }), pluginPath: '/plugins/folder', fromMarketplace: false },
+      ]);
+      mockPlugin.storageRead.mockImplementation(async (req: { key: string }) => req.key === 'external-plugins-enabled' ? true : undefined);
+
+      await initializePluginSystem();
+
+      expect(usePluginStore.getState().plugins[id]).toMatchObject({ manifest: { name: 'Built-in' }, source: 'builtin', status: 'registered' });
+      expect(usePluginStore.getState().modules[id]).toBe(module);
+      expect(mockPlugin.refreshManifestFromDisk).not.toHaveBeenCalled();
+      expect(logLines()).toContainEqual(expect.objectContaining({ level: 'warn', msg: expect.stringContaining('belongs to a built-in plugin') }));
+    });
+
+    it('keeps the first of two community folders with the same id', async () => {
+      mockPlugin.discoverCommunity.mockResolvedValue([
+        { manifest: makeManifest({ id: 'shared-id', name: 'First' }), pluginPath: '/plugins/first', fromMarketplace: false },
+        { manifest: makeManifest({ id: 'shared-id', name: 'Second' }), pluginPath: '/plugins/second', fromMarketplace: true },
+        { manifest: { id: 'shared-id' }, pluginPath: '/plugins/third', fromMarketplace: false },
+      ]);
+      mockPlugin.storageRead.mockImplementation(async (req: { key: string }) => req.key === 'external-plugins-enabled' ? true : undefined);
+
+      await initializePluginSystem();
+
+      expect(usePluginStore.getState().plugins['shared-id']).toMatchObject({ manifest: { name: 'First' }, pluginPath: '/plugins/first', status: 'registered' });
+      expect(mockPlugin.refreshManifestFromDisk).toHaveBeenCalledTimes(1);
+      expect(logLines().filter((l) => l.msg.includes('already registered from /plugins/first'))).toHaveLength(2);
+    });
+
     it('refuses a community plugin on a removed API, naming the version, and keeps the version on its entry (#2757)', async () => {
       mockPlugin.discoverCommunity.mockResolvedValue([
         {
@@ -1449,6 +1481,18 @@ describe('plugin-loader', () => {
       expect(usePluginStore.getState().plugins['market-new'].source).toBe('marketplace');
     });
 
+    it('registers only the first of two new folders with the same id', async () => {
+      mockPlugin.discoverCommunity.mockResolvedValue([
+        { manifest: makeManifest({ id: 'twice', name: 'First' }), pluginPath: '/plugins/first', fromMarketplace: false },
+        { manifest: makeManifest({ id: 'twice', name: 'Second' }), pluginPath: '/plugins/second', fromMarketplace: false },
+        { manifest: makeManifest({ id: 'canvas' }), pluginPath: '/plugins/canvas', fromMarketplace: false },
+      ]);
+
+      expect(await discoverNewPlugins()).toEqual(['twice']);
+      expect(usePluginStore.getState().plugins['twice'].manifest.name).toBe('First');
+      expect(usePluginStore.getState().plugins['canvas']).toBeUndefined();
+    });
+
     it('registers incompatible new plugins', async () => {
       mockPlugin.discoverCommunity.mockResolvedValue([
         { manifest: { id: 'bad-new' }, pluginPath: '/plugins/bad-new', fromMarketplace: false },
@@ -1874,6 +1918,20 @@ describe('plugin-loader', () => {
       expect(store.appEnabled).toContain('enabled-persist');
       expect(store.projectEnabled['proj-a']).toContain('enabled-persist');
       expect(store.projectEnabled['proj-b']).toContain('enabled-persist');
+    });
+
+    it('does not reload into a different plugin id', async () => {
+      const manifest = makeManifest({ id: 'renamed', scope: 'app' });
+      usePluginStore.getState().registerPlugin(manifest, 'community', '/plugins/renamed', 'registered');
+      mockPlugin.discoverCommunity.mockResolvedValue([
+        { manifest: makeManifest({ id: 'new-name', scope: 'app' }), pluginPath: '/plugins/renamed', fromMarketplace: false },
+      ]);
+
+      await hotReloadPlugin('renamed');
+
+      const { plugins } = usePluginStore.getState();
+      expect(plugins['renamed']).toMatchObject({ manifest, status: 'incompatible', error: 'Updated manifest has id "new-name", expected "renamed"' });
+      expect(plugins['new-name']).toBeUndefined();
     });
 
     it('blocks activation when update adds elevated permissions', async () => {
@@ -2460,6 +2518,24 @@ describe('plugin-loader', () => {
 
       expect(result.activated).toEqual(['stale-plug']);
       expect(usePluginStore.getState().plugins['stale-plug'].status).toBe('activated');
+    });
+
+    it('leaves a running plugin alone when another folder uses its id', async () => {
+      usePluginStore.setState({ externalPluginsEnabled: true });
+      usePluginStore.getState().registerPlugin(
+        makeManifest({ id: 'owned', name: 'Owner', scope: 'app' }),
+        'community', '/plugins/owner', 'activated',
+      );
+      const before = usePluginStore.getState().plugins['owned'];
+      mockPlugin.discoverCommunity.mockResolvedValue([
+        { manifest: makeManifest({ id: 'owned', name: 'Other', scope: 'app' }), pluginPath: '/plugins/other', fromMarketplace: true },
+      ]);
+
+      const result = await refreshCommunityPlugins({ reloadActive: true });
+
+      expect(result).toEqual({ discovered: [], refreshed: [], activated: [], incompatible: [] });
+      expect(usePluginStore.getState().plugins['owned']).toBe(before);
+      expect(mockPlugin.refreshManifestFromDisk).not.toHaveBeenCalled();
     });
 
     it('reports incompatible plugins', async () => {

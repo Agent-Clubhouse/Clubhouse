@@ -1,8 +1,8 @@
 import { initializeMarketplaceHostBridge } from './marketplace-host-bridge';
-import type { PluginContext, PluginModule, PluginManifest, PluginRegistryEntry, PluginThemeDeclaration } from '../../shared/plugin-types';
+import type { PluginContext, PluginModule, PluginManifest, PluginRegistryEntry, PluginSource, PluginThemeDeclaration } from '../../shared/plugin-types';
 import { PERMISSION_RISK_LEVELS } from '../../shared/plugin-types';
 import type { ThemeDefinition, ThemeColors, HljsColors, TerminalColors, ThemeFonts, ThemeGradients } from '../../shared/types';
-import { usePluginStore } from './plugin-store';
+import { pluginIdConflict, usePluginStore } from './plugin-store';
 import { validateManifest } from './manifest-validator';
 import { createPluginAPI, computeWorkspaceRoot } from './plugin-api-factory';
 import { handlePermissionViolation } from './plugin-api-shared';
@@ -35,6 +35,19 @@ async function checkPluginEffect(fence?: PluginEffectFence) {
 function declaredApiVersion(rawManifest: unknown): number {
   const engine = (rawManifest as { engine?: { api?: unknown } } | null)?.engine;
   return typeof engine?.api === 'number' ? engine.api : 0;
+}
+
+/**
+ * True, with a warning logged, when a discovered plugin's id already belongs to
+ * a built-in plugin or another folder. The plugin that has the id is left alone.
+ */
+function skipForIdConflict(pluginId: string, source: PluginSource, pluginPath: string): boolean {
+  const conflict = pluginIdConflict(usePluginStore.getState().plugins, pluginId, pluginPath);
+  if (!conflict) return false;
+  rendererLog('core:plugins', 'warn', `Skipping plugin at ${pluginPath}: ${conflict}`, {
+    meta: { pluginId, pluginPath, source },
+  });
+  return true;
 }
 
 const activeContexts = new Map<string, PluginContext>();
@@ -357,6 +370,7 @@ export async function initializePluginSystem(): Promise<void> {
           const source = fromMarketplace ? 'marketplace' as const : 'community' as const;
           const result = validateManifest(rawManifest);
           if (result.valid && result.manifest) {
+            if (skipForIdConflict(result.manifest.id, source, pluginPath)) continue;
             store.registerPlugin(result.manifest, source, pluginPath, 'registered');
             // Pre-register canvas widgets so they appear in the context menu before activation
             if (result.manifest.contributes?.canvasWidgets) {
@@ -382,6 +396,7 @@ export async function initializePluginSystem(): Promise<void> {
               rendererLog('core:plugins', 'warn', `Skipping plugin with empty ID: ${pluginPath}`, { meta: { pluginPath } });
               continue;
             }
+            if (skipForIdConflict(derivedId, source, pluginPath)) continue;
             const partialManifest: PluginManifest = {
               id: derivedId,
               name: (rawManifest as Record<string, unknown>)?.name as string || 'Unknown Plugin',
@@ -1138,6 +1153,15 @@ export async function hotReloadPlugin(
     return;
   }
 
+  // The plugin keeps its id across an update; a different id is a different plugin.
+  if (validation.manifest.id !== pluginId) {
+    const error = `Updated manifest has id "${validation.manifest.id}", expected "${pluginId}"`;
+    rendererLog('core:plugins', 'error', `Cannot reload plugin ${pluginId}: ${error}`, { meta: { pluginId } });
+    await checkPluginEffect(fence);
+    store.registerPlugin(entry.manifest, entry.source, entry.pluginPath, 'incompatible', error);
+    return;
+  }
+
   // 4. Check for permission escalation — new elevated/dangerous permissions
   //    (including 'storage', #4939 / #1682) require user approval before
   //    re-activation.
@@ -1303,6 +1327,7 @@ export async function discoverNewPlugins(): Promise<string[]> {
     if (!id || store.plugins[id]) continue; // already registered
 
     const source = fromMarketplace ? 'marketplace' as const : 'community' as const;
+    if (skipForIdConflict(id, source, pluginPath)) continue;
     const result = validateManifest(rawManifest);
     if (result.valid && result.manifest) {
       store.registerPlugin(result.manifest, source, pluginPath, 'registered');
@@ -1381,6 +1406,7 @@ export async function refreshCommunityPlugins(opts?: {
     if (!id) continue;
 
     const source = fromMarketplace ? 'marketplace' as const : 'community' as const;
+    if (skipForIdConflict(id, source, pluginPath)) continue;
     const validation = validateManifest(rawManifest);
     const existing = store.plugins[id];
 

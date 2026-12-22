@@ -21,7 +21,9 @@ export function initializeMarketplaceHostBridge() {
           Object.assign(() => window.clubhouse.marketplace.authorizeHostTask(task.id, task.operation), { refreshManifest: () => window.clubhouse.marketplace.refreshHostTaskManifest(task.id, task.operation) }), {
             state: () => usePluginStore.getState(),
             discover: () => window.clubhouse.plugin.discoverCommunity(),
-            register: (manifest, pluginPath) => usePluginStore.getState().registerPlugin(manifest, 'marketplace', pluginPath, 'registered'),
+            register: (manifest, pluginPath) => {
+              if (!usePluginStore.getState().registerPlugin(manifest, 'marketplace', pluginPath, 'registered')) throw new Error('reviewed_plugin_id_in_use');
+            },
             refreshManifest: () => window.clubhouse.marketplace.refreshHostTaskManifest(task.id, task.operation),
             reload: (id, fence) => loader.hotReloadPlugin(id, fence),
             activate: (id, fence) => loader.activatePlugin(id, undefined, undefined, fence),

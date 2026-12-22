@@ -10,6 +10,7 @@ import type {
   CustomMarketplaceRemoveRequest,
   CustomMarketplaceToggleRequest,
 } from '../../shared/marketplace-types';
+import { assertCustomMarketplaceUrl } from '../../shared/custom-marketplace-url';
 
 /**
  * Custom marketplace list is persisted at:
@@ -96,9 +97,10 @@ export async function listCustomMarketplaces(): Promise<CustomMarketplace[]> {
 
 export function addCustomMarketplace(req: CustomMarketplaceAddRequest): Promise<CustomMarketplace> {
   return serial(async () => {
-    const marketplaces = await readMarketplaces();
-
     const normalizedUrl = normalizeUrl(req.url);
+    assertCustomMarketplaceUrl(normalizedUrl);
+
+    const marketplaces = await readMarketplaces();
 
     // Check for duplicate URL
     const existing = marketplaces.find((m) => m.url === normalizedUrl);
