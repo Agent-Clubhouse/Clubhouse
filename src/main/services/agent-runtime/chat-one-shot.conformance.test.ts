@@ -30,6 +30,8 @@ import { onChatEvent, removeAllChatEventListeners } from './chat-event-bus';
 import { startChatOneShot, type ChatOneShotHandle, type ChatOneShotOptions, type ChatOneShotResult, type ChatOneShotStatus, type ChatOneShotUsage } from './chat-one-shot';
 
 const FAKE_CLAUDE = path.join(__dirname, '__fixtures__', 'fake-one-shot-claude.mjs');
+/** The chat driver's own fake, which can ask a question. */
+const ASKING_CLAUDE = path.join(__dirname, '..', '..', 'chat', 'claude', '__fixtures__', 'fake-claude.mjs');
 const HEADLESS_AGENT = 'conformance-headless';
 const CHAT_AGENT = 'conformance-chat';
 
@@ -55,14 +57,14 @@ let binary: string;
 let chatRun: ChatOneShotHandle | undefined;
 
 /** The fake CLI as an installed command: a batch shim on Windows, a shell script elsewhere. */
-async function writeShim(dir: string): Promise<string> {
+async function writeShim(dir: string, script = FAKE_CLAUDE): Promise<string> {
   if (process.platform === 'win32') {
     const shim = path.join(dir, 'claude.cmd');
-    await fs.promises.writeFile(shim, `@echo off\r\n"${process.execPath}" "${FAKE_CLAUDE}" %*\r\n`);
+    await fs.promises.writeFile(shim, `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`);
     return shim;
   }
   const shim = path.join(dir, 'claude');
-  const quoted = [process.execPath, FAKE_CLAUDE].map((a) => `'${a.replace(/'/g, `'\\''`)}'`).join(' ');
+  const quoted = [process.execPath, script].map((a) => `'${a.replace(/'/g, `'\\''`)}'`).join(' ');
   await fs.promises.writeFile(shim, `#!/bin/sh\nexec ${quoted} "$@"\n`, { mode: 0o755 });
   return shim;
 }
@@ -280,5 +282,21 @@ describe('one-shot session options reach the Claude transport (#5456)', () => {
     expect(result.events.flatMap((e) => (e.type === 'turn_ended' ? [e.data.costUsd] : []))).toEqual([undefined]);
     // The run still reports the session's total, as headless does.
     expect(result.usage).toEqual(USAGE);
+  });
+});
+
+describe('a one-shot Claude run that is asked a question (#5456)', () => {
+  it('declines it through the real driver, and the CLI goes on', async () => {
+    const cwd = await projectDir('asking');
+    const run = startChatOneShot({
+      mission: 'ask', level: 'auto', cwd, agentId: CHAT_AGENT, provider: 'claude-code',
+      binaryPath: await writeShim(cwd, ASKING_CLAUDE), driver: new ClaudeChatDriver('claude_stream_json'),
+    });
+    chatRun = run;
+    const result = await run.result;
+
+    expect(result).toMatchObject({ status: 'completed', summary: 'declined:One-shot run has no interactive user to answer questions.' });
+    expect(result.events.flatMap((e) => (e.type === 'question_resolved' ? [e.data] : [])))
+      .toEqual([expect.objectContaining({ answers: {}, cancelled: true })]);
   });
 });

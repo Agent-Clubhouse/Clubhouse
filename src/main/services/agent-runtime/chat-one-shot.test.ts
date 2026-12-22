@@ -346,6 +346,26 @@ describe('requests nobody is there to answer', () => {
   });
 });
 
+describe('a question nobody can answer', () => {
+  it('is declined where the driver can decline (#5456)', async () => {
+    driver.declinesQuestions = true;
+    const run = startChatOneShot(options());
+    await missionSent();
+    emit(turnStarted, {
+      type: 'question', data: { requestId: 'q1', questions: [{ id: 'db', prompt: 'Which DB?', allowFreeText: true }] },
+    });
+    await vi.waitFor(() => expect(driver.last.declined).toEqual([
+      { requestId: 'q1', reason: 'One-shot run has no interactive user to answer questions.' },
+    ]));
+    emit(turnEnded('end_turn'));
+    const result = await run.result;
+    expect(result).toMatchObject({ status: 'completed' });
+    expect(driver.last.answers).toEqual([]);
+    expect(result.events.flatMap((e) => (e.type === 'question_resolved' ? [e.data] : [])))
+      .toEqual([{ requestId: 'q1', answers: {}, cancelled: true }]);
+  });
+});
+
 describe('a run that could not be honoured', () => {
   it.each([{ allowedTools: ['Read'] }, { disallowedTools: ['Write'] }])(
     'refuses tool rules a driver does not enforce, before starting it: %o',
