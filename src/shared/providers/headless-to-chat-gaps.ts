@@ -1,14 +1,14 @@
 /**
  * What each provider's headless command does that a one-shot chat run
- * (chat-one-shot.ts) can't yet, read from source for #5455. A provider moves
+ * (main/services/agent-runtime/chat-one-shot.ts) can't yet, read from source for #5455. A provider moves
  * off headless only once its list is settled (#5456).
  *
- * Sources: each provider's `buildHeadlessCommand` in ../../orchestrators and its
- * event normalizer, against its chat driver (../../chat/claude,
- * codex-chat-driver.ts, ../../chat/copilot, ../../chat/antigravity on ../../chat/acp).
+ * Sources: each provider's `buildHeadlessCommand` in main/orchestrators and its
+ * event normalizer, against its chat driver (main/chat/claude,
+ * codex-chat-driver.ts, main/chat/copilot, main/chat/antigravity on main/chat/acp).
  */
 
-import type { BuiltinProviderId } from '../../../shared/providers/descriptors';
+import type { BuiltinProviderId } from './descriptors';
 
 export type HeadlessToChatGapArea =
   | 'tool_rules' | 'system_prompt' | 'model_effort' | 'mcp' | 'permissions'
@@ -86,7 +86,7 @@ export const HEADLESS_TO_CHAT_PROVIDER_GAPS: Readonly<Record<BuiltinProviderId, 
     {
       area: 'permissions',
       headless: 'Always runs with --allow-all --autopilot, whatever level was asked for.',
-      chat: 'Has no Auto level and no autopilot. Only full_access approves tools, a managed policy that wants a person is denied, and the session runs in interactive mode, so it can end its turn where autopilot would go on.',
+      chat: 'Has no Auto level and no autopilot. full_access approves every tool and auto_edit approves writes; any other request is denied, as is one a managed policy wants a person for. And the session runs in interactive mode, so it can end its turn where autopilot would go on.',
     },
     {
       area: 'system_prompt',

@@ -556,8 +556,10 @@ export interface ChatDriverStartOptions extends ExecutionPolicy {
   preapprovedClubhouseTools?: readonly string[];
   /**
    * Tool rules in the CLI's own syntax, as a headless run's `allowedTools` and
-   * `disallowedTools` (#5455). Only the Claude drivers apply them; a driver
-   * whose CLI has no such rule ignores them, as its headless command does.
+   * `disallowedTools` (#5455). Only Claude's chat drivers forward them so
+   * far; the others ignore them. That is not always what headless does:
+   * Antigravity's headless command turns its full no-tools list into deny rules
+   * and refuses any other `disallowedTools` (providers/headless-to-chat-gaps.ts).
    */
   allowedTools?: readonly string[];
   disallowedTools?: readonly string[];

@@ -27,7 +27,7 @@ import { onAppEvent, resetAppEventBus } from '../app-event-bus';
 import { isHeadless, kill, readTranscript, spawnHeadless } from '../headless-manager';
 import { HeadlessUsageAccumulator } from '../headless-usage';
 import { onChatEvent, removeAllChatEventListeners } from './chat-event-bus';
-import { startChatOneShot, type ChatOneShotResult, type ChatOneShotStatus, type ChatOneShotUsage } from './chat-one-shot';
+import { startChatOneShot, type ChatOneShotHandle, type ChatOneShotResult, type ChatOneShotStatus, type ChatOneShotUsage } from './chat-one-shot';
 
 const FAKE_CLAUDE = path.join(__dirname, '__fixtures__', 'fake-one-shot-claude.mjs');
 const HEADLESS_AGENT = 'conformance-headless';
@@ -52,6 +52,7 @@ interface Observed {
 
 let tmp: string;
 let binary: string;
+let chatRun: ChatOneShotHandle | undefined;
 
 /** The fake CLI as an installed command: a batch shim on Windows, a shell script elsewhere. */
 async function writeShim(dir: string): Promise<string> {
@@ -76,6 +77,10 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  // A test that failed midway may have left its run going. No effect on a finished one.
+  chatRun?.cancel();
+  await chatRun?.result;
+  chatRun = undefined;
   kill(HEADLESS_AGENT);
   await vi.waitFor(() => expect(isHeadless(HEADLESS_AGENT)).toBe(false), { timeout: 10_000 });
   vi.unstubAllEnvs();
@@ -155,6 +160,7 @@ async function runChat(mission: Mission): Promise<{ observed: Observed; result: 
     ...mission, ...SHARED, cwd, agentId: CHAT_AGENT, provider: 'claude-code', binaryPath: binary,
     driver: new ClaudeChatDriver('claude_stream_json'),
   });
+  chatRun = run;
   if (mission.mission === 'wait') {
     await started(cwd);
     // The file can appear before the runtime has read the text.

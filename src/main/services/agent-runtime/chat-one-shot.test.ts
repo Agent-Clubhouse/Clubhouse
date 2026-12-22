@@ -161,6 +161,12 @@ describe('a run that fails', () => {
     expect(await runChatOneShot(options())).toMatchObject({ status: 'failed', exitCode: 1, summary: null });
   });
 
+  it('fails instead of rejecting when the runtime cannot be made', async () => {
+    const createRuntime = () => { throw new Error('no runtime'); };
+    expect(await runChatOneShot(options({ createRuntime }))).toMatchObject({ status: 'failed', exitCode: 1, error: 'no runtime', events: [] });
+    expect(driver.sessions).toHaveLength(0);
+  });
+
   it('refuses a blank mission without starting anything', () => {
     expect(() => startChatOneShot(options({ mission: '  \n' }))).toThrow('needs a mission');
     expect(driver.sessions).toHaveLength(0);

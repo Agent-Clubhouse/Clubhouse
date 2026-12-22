@@ -73,4 +73,4 @@ export { runChatOneShot, startChatOneShot } from './chat-one-shot';
 export type {
   ChatOneShotHandle, ChatOneShotOptions, ChatOneShotPermission, ChatOneShotResult, ChatOneShotStatus, ChatOneShotUsage,
 } from './chat-one-shot';
-export { HEADLESS_TO_CHAT_PROVIDER_GAPS } from './chat-one-shot-gaps';
+export { HEADLESS_TO_CHAT_PROVIDER_GAPS } from '../../../shared/providers/headless-to-chat-gaps';

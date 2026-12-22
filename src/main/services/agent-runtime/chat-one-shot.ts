@@ -12,7 +12,7 @@
  *
  * It drives ChatAgentRuntime through its public API only. What each provider's
  * headless command does that its chat driver can't yet is in
- * chat-one-shot-gaps.ts.
+ * shared/providers/headless-to-chat-gaps.ts.
  */
 
 import * as os from 'os';
@@ -215,7 +215,13 @@ async function execute(options: ChatOneShotOptions, cancelled: AbortSignal): Pro
     graceTimer ??= setTimeout(() => fail(1), EXIT_CODE_GRACE_MS);
   };
 
-  const runtime = (options.createRuntime ?? ((o: ChatAgentRuntimeOptions) => new ChatAgentRuntime(o)))(runtimeOptions(options));
+  let runtime: ChatOneShotRuntime;
+  try {
+    runtime = (options.createRuntime ?? ((o: ChatAgentRuntimeOptions) => new ChatAgentRuntime(o)))(runtimeOptions(options));
+  } catch (err) {
+    // telemetry-exempt: the run's result carries the failure. There is no runtime to stop.
+    return result({ status: 'failed', exitCode: 1, error: errorText(err) });
+  }
 
   const denyPermission = async (data: Extract<ChatEvent, { type: 'permission_request' }>['data']) => {
     const option = denialOption(data.options);
@@ -302,9 +308,10 @@ async function execute(options: ChatOneShotOptions, cancelled: AbortSignal): Pro
     if (interrupt) void runtime.interrupt().catch((): void => undefined);
   };
 
-  const unsubscribe = [runtime.onEvent(onEvent), runtime.onExit(onExit)];
-  cancelled.addEventListener('abort', onCancel, { once: true });
+  const unsubscribe: Array<() => void> = [];
   try {
+    unsubscribe.push(runtime.onEvent(onEvent), runtime.onExit(onExit));
+    cancelled.addEventListener('abort', onCancel, { once: true });
     // Opens the session, then sends the mission as its first prompt.
     runtime.start(mission).catch((err: unknown) => {
       // telemetry-exempt: the run's result carries the failure.
@@ -313,6 +320,9 @@ async function execute(options: ChatOneShotOptions, cancelled: AbortSignal): Pro
     });
     const outcome = await finished;
     return result(outcome);
+  } catch (err) {
+    // telemetry-exempt: the run's result carries the failure.
+    return result({ status: 'failed', exitCode: 1, error: errorText(err) });
   } finally {
     clearTimeout(graceTimer);
     cancelled.removeEventListener('abort', onCancel);
