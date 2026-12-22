@@ -679,6 +679,28 @@ describe.each([0, 25])('agents.json watcher (#2729), stat taking %i ms extra', (
   });
 });
 
+it('logs why a project cannot be watched once, until the reason changes or a watch succeeds', async () => {
+  const warnings = () => vi.mocked(appLog).mock.calls.filter(([, , message]) => message.startsWith('Failed to watch agents.json')).map(([, , , o]) => (o as { meta: { error: string } }).meta.error);
+  const opens = vi.mocked(fs.watch).getMockImplementation()!;
+  const failWith = (message: string) => vi.mocked(fs.watch).mockImplementation(() => { throw new Error(message); });
+
+  failWith('ENOENT');
+  for (let i = 0; i < 5; i++) await listDurable(projectPath);
+  expect(vi.mocked(fs.watch).mock.calls.length).toBeGreaterThanOrEqual(5);
+  expect(warnings()).toEqual(['ENOENT']);
+
+  failWith('EMFILE');
+  await listDurable(projectPath);
+  await listDurable(projectPath);
+  expect(warnings()).toEqual(['ENOENT', 'EMFILE']);
+
+  vi.mocked(fs.watch).mockImplementation(opens);
+  await listDurable(projectPath);
+  watchers.at(-1)!.emitter.emit('error', new Error('EMFILE'));
+  expect(warnings()).toEqual(['ENOENT', 'EMFILE', 'EMFILE']);
+  await settle();
+});
+
 it('bounds retained dropped baselines to 128 projects and falls back to a cold disk read for evicted projects (#4403)', async () => {
   const extraRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-agent-watcher-evict-'));
   let pathExistsSpy: ReturnType<typeof vi.spyOn> | undefined;
