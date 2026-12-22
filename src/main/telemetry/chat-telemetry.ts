@@ -1,8 +1,8 @@
 /**
  * Chat telemetry (telemetry spec §4.4 "Chat turns", §9.1; research §8.1).
  *
- * Telemetry subscribes once to the chat event bus. Chat imports nothing from
- * telemetry; this module maps the normalized ChatEvents it already publishes:
+ * Telemetry listens to the shared run usage meter (#5471), which passes on each
+ * chat event with the token figures it measured. This module maps them:
  *
  * - turn_started → turn_ended: one `clubhouse.agent.turn` span (replayed with
  *   explicit times), `clubhouse.agent.turn.duration`, time to first token,
@@ -24,9 +24,9 @@
  */
 import { every } from '../services/timing';
 import { TurnModel } from './turn-model';
-import type { ChatDriverId, ChatEvent, ChatEventDataMap, TokenUsage } from '../../shared/chat';
+import type { ChatDriverId, ChatEventDataMap, TokenUsage } from '../../shared/chat';
 import { ATTR, type TelAttr } from '../../shared/telemetry/attributes';
-import { onChatEvent } from '../services/agent-runtime/chat-event-bus';
+import { subscribeRunUsage, type RunUsageEvent } from '../services/agent-runtime/run-usage-meter';
 import { agentOutput, agentRunStarted, discardRun, hasActiveRun, toolBucket } from './agent-telemetry';
 import { getRecordingGeneration, isTelemetryActive, replaySpan, tel } from './facade';
 import { chatEventTraceparent } from './chat-trace-context';
@@ -48,6 +48,8 @@ interface Session {
   orchestrator: Orchestrator;
 }
 
+type TurnTokens = Pick<TokenUsage, 'input' | 'output'>;
+
 interface Turn {
   recordingGeneration: number;
   traceparent?: string;
@@ -57,7 +59,8 @@ interface Turn {
   firstTokenMs?: number;
   /** Tool call ids seen this turn; dropped with the turn. */
   toolIds: Set<string>;
-  tokens?: TokenUsage;
+  /** The turn's figures so far. Only for a turn cut off by its session's end: the meter measures finished turns. */
+  tokens?: TurnTokens;
   costUsd?: number;
   costIsEstimate?: boolean;
   errorCode?: ErrorType;
@@ -143,11 +146,10 @@ function dropSession(sessionId: string): void {
   for (const key of permissions.keys()) if (key.startsWith(prefix)) permissions.delete(key);
 }
 
-function endTurn(session: Session, turn: Turn, data: ChatEventDataMap['turn_ended'], atMs: number): void {
+function endTurn(session: Session, turn: Turn, data: ChatEventDataMap['turn_ended'], tokens: TurnTokens | undefined, atMs: number): void {
   if (turn.recordingGeneration !== getRecordingGeneration()) return;
   const reason = endReasonFor(data.stopReason);
   const durationMs = data.durationMs ?? atMs - turn.startMs;
-  const tokens = data.usage ?? turn.tokens;
   const costUsd = data.costUsd ?? turn.costUsd;
   const driver = ATTR.chatDriver(session.driver);
   const orchestrator = ATTR.orchestrator(session.orchestrator);
@@ -178,8 +180,8 @@ function endTurn(session: Session, turn: Turn, data: ChatEventDataMap['turn_ende
   }
 }
 
-/** Fold one chat event into telemetry. Exported for tests; the bus calls it via installChatTelemetry. */
-export function handleChatEvent(event: ChatEvent): void {
+/** Fold one chat event, and what the meter measured for it, into telemetry. */
+function handleRunUsage({ event, samples }: RunUsageEvent): void {
   if (!isTelemetryActive()) {
     if (sessions.size > 0 || turns.size > 0) reset();
     return;
@@ -220,7 +222,8 @@ export function handleChatEvent(event: ChatEvent): void {
         // The CLI went away mid-turn (some drivers send no turn_ended then):
         // a stop cancels the turn, anything else fails it.
         if (reason !== 'stopped') turn.errorCode ??= 'process_exited';
-        endTurn(session, turn, { stopReason: reason === 'stopped' ? 'cancelled' : 'error' }, event.ts);
+        // The samples here are the session's running totals, never this turn's.
+        endTurn(session, turn, { stopReason: reason === 'stopped' ? 'cancelled' : 'error' }, turn.tokens, event.ts);
       }
       dropSession(sid);
       if (turns.size === 0) stopStallTimer();
@@ -232,7 +235,8 @@ export function handleChatEvent(event: ChatEvent): void {
       ensureStallTimer();
       return;
     case 'turn_ended': {
-      if (turn) endTurn(session, turn, event.data, event.ts);
+      // No sample for a turn id already counted, so its tokens aren't counted again.
+      if (turn) endTurn(session, turn, event.data, samples[0]?.figures, event.ts);
       turns.delete(sid);
       if (turns.size === 0) stopStallTimer();
       return;
@@ -343,10 +347,10 @@ function recordChatPermission(
 
 let unsubscribe: (() => void) | null = null;
 
-/** Subscribe to the chat event bus. Call once at startup. */
+/** Subscribe to the shared run usage meter. Call once at startup. */
 export function installChatTelemetry(): void {
   if (unsubscribe) return;
-  unsubscribe = onChatEvent(handleChatEvent);
+  unsubscribe = subscribeRunUsage(handleRunUsage);
 }
 
 /** Test-only reset. */
