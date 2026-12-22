@@ -40,7 +40,8 @@ vi.mock('./dispatcher/dispatcher-service', async () => {
 import { resetAllSettingsStoresForTests } from './settings-store';
 import { getSettings, getSettingsForRenderer, getStoredSettings, isGraduatedFeatureOn, saveSettings } from './experimental-settings';
 import { isPreviewEligible } from './preview-eligible';
-import { isChatEnabled, resolveRuntimeMode } from './chat-runtime-settings';
+import { isChatEnabled } from './chat-runtime-settings';
+import { resolveLaunchRuntimePreference } from './agent-runtime/launch-runtime-preference';
 import { dispatcherEnablement, isDispatcherEnabled } from './dispatcher/dispatcher-settings';
 import { dispatcherCapability } from './mobile-dispatcher';
 import { applyExportGraduation, getTelemetrySettings } from '../telemetry/settings';
@@ -126,7 +127,7 @@ describe('chat and rich content, in any build', () => {
     relaunch();
     expect(isChatEnabled()).toBe(false);
     expect(isGraduatedFeatureOn(RICH_CHAT_CONTENT_FLAG)).toBe(false);
-    expect(resolveRuntimeMode('claude-code', 'chat')).toEqual({ mode: 'terminal' });
+    expect(resolveLaunchRuntimePreference('claude-code', 'chat')).toEqual({ mode: 'terminal' });
   });
 
   it('are off while the file can\'t be read, since a saved false may be in it', () => {
@@ -134,7 +135,7 @@ describe('chat and rich content, in any build', () => {
     expect(getSettings()).toEqual({});
     expect(isChatEnabled()).toBe(false);
     expect(isGraduatedFeatureOn(RICH_CHAT_CONTENT_FLAG)).toBe(false);
-    expect(resolveRuntimeMode('claude-code', 'chat')).toEqual({ mode: 'terminal' });
+    expect(resolveLaunchRuntimePreference('claude-code', 'chat')).toEqual({ mode: 'terminal' });
   });
 
   it('an unrelated save over the file keeps the classic layout, and the toggle returns to new', async () => {
@@ -382,9 +383,9 @@ describe('a packaged stable build with Preview off', () => {
   it('runs a Chat-mode agent in chat, with the standard Copilot SDK, and leaves its saved choices alone', () => {
     const saved = bytes(CHAT_RUNTIME_FILE);
     expect(isChatEnabled()).toBe(true);
-    expect(resolveRuntimeMode('copilot-cli', 'chat')).toEqual({ mode: 'chat', driver: 'copilot_sdk' });
-    expect(resolveRuntimeMode('claude-code', 'chat')).toEqual({ mode: 'chat' });
-    expect(resolveRuntimeMode('claude-code')).toEqual({ mode: 'chat' });
+    expect(resolveLaunchRuntimePreference('copilot-cli', 'chat')).toEqual({ mode: 'chat', driver: 'copilot_sdk' });
+    expect(resolveLaunchRuntimePreference('claude-code', 'chat')).toEqual({ mode: 'chat' });
+    expect(resolveLaunchRuntimePreference('claude-code')).toEqual({ mode: 'chat' });
     expect(bytes(CHAT_RUNTIME_FILE)).toBe(saved);
   });
 
@@ -393,7 +394,7 @@ describe('a packaged stable build with Preview off', () => {
     relaunch();
     const saved = bytes(CHAT_RUNTIME_FILE);
     expect(isChatEnabled()).toBe(false);
-    expect(resolveRuntimeMode('claude-code', 'chat')).toEqual({ mode: 'terminal' });
+    expect(resolveLaunchRuntimePreference('claude-code', 'chat')).toEqual({ mode: 'terminal' });
     expect(bytes(CHAT_RUNTIME_FILE)).toBe(saved);
   });
 
@@ -526,7 +527,7 @@ describe('with no saved flags, a packaged stable build', () => {
     relaunch();
     expect(isPreviewEligible()).toBe(false);
     expect(isChatEnabled()).toBe(true);
-    expect(resolveRuntimeMode('claude-code')).toEqual({ mode: 'chat' });
+    expect(resolveLaunchRuntimePreference('claude-code')).toEqual({ mode: 'chat' });
     const flags = getSettingsForRenderer();
     expect(flags).not.toHaveProperty('chat');
     expect(flags).not.toHaveProperty('structuredMode');
@@ -567,8 +568,8 @@ describe.each([
     expect(newChromeEnabled()).toBe(true);
     expect(uiChrome()).toBe('v2');
     expect(isChatEnabled()).toBe(true);
-    expect(resolveRuntimeMode('copilot-cli', 'chat')).toEqual({ mode: 'chat', driver: 'copilot_sdk' });
-    expect(resolveRuntimeMode('claude-code').mode).toBe('chat');
+    expect(resolveLaunchRuntimePreference('copilot-cli', 'chat')).toEqual({ mode: 'chat', driver: 'copilot_sdk' });
+    expect(resolveLaunchRuntimePreference('claude-code').mode).toBe('chat');
     expect(isDispatcherEnabled()).toBe(true);
     expect(dispatcherCapability()).toMatchObject({ newLayout: true, flagOn: true, enabled: true });
   });

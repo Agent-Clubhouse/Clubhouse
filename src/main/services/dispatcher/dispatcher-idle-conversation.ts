@@ -13,7 +13,7 @@ import { dispatcherNeedsRestart } from '../clubhouse-mcp/tools/dispatcher-delive
 import { getDispatcherPath } from './dispatcher-paths';
 import { getDispatcherProcessLoss } from './dispatcher-process-exits';
 import { getRequests } from './dispatcher-requests';
-import { dispatcherRuntimePreference } from './dispatcher-runtime-preference';
+import { resolveLaunchRuntimePreference } from '../agent-runtime/launch-runtime-preference';
 import { hasHeldDurableRestart, isRestartDeclined, RestartDeclined } from './dispatcher-restart-agent';
 import { getDispatcherAgentId } from './dispatcher-service';
 import { dispatcherRecoveryBudget } from './dispatcher-recovery-budget';
@@ -59,7 +59,7 @@ async function isSavedControllerChatMode(agentId: string): Promise<boolean> {
   try {
     const config = await agentConfig.getDurableConfig(getDispatcherPath(), agentId, { forLaunch: true });
     if (!config) return false;
-    return dispatcherRuntimePreference(config.orchestrator ?? 'claude-code', config.runtimeMode).mode === 'chat';
+    return resolveLaunchRuntimePreference(config.orchestrator ?? 'claude-code', config.runtimeMode).mode === 'chat';
   } catch {
     // telemetry-exempt: unreadable config keeps existing sleeping conversation without blocking delivery
     return false;

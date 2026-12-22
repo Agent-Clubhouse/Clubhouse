@@ -27,7 +27,7 @@ vi.mock('../../../../main/services/preview-eligible', () => ({ isPreviewEligible
 vi.mock('../../../../main/services/log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../../../../main/util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 vi.mock('../../../../main/services/experimental-settings', () => ({ getSettings: () => preferences.flags, isGraduatedFeatureOn: (key: string) => key === 'chat' }));
-import { resolveRuntimeMode } from '../../../../main/services/chat-runtime-settings';
+import { resolveLaunchRuntimePreference } from '../../../../main/services/agent-runtime/launch-runtime-preference';
 import { ExperimentalSettingsView } from '../../../features/settings/ExperimentalSettingsView';
 import { registerChatHandlers } from '../../../../main/ipc/chat-handlers';
 import { createMockHostEvent, installTestHostEntryUrl } from '../../../../main/ipc/__test-utils__/mock-host-event';
@@ -94,8 +94,8 @@ describe('Copilot composer through renderer store, real IPC handlers and runtime
     preferences.saved = legacy ? { 'copilot-cli': { mode: 'chat', driver: legacy } } : {};
     preferences.flags = { copilotLegacyAcp: true, copilotSdk: false };
     window.clubhouse.app.getExperimentalSettings = vi.fn(async () => preferences.flags);
-    expect(resolveRuntimeMode('copilot-cli').driver).toBe('copilot_sdk');
-    const session = await running(resolveRuntimeMode('copilot-cli').driver === 'copilot_sdk');
+    expect(resolveLaunchRuntimePreference('copilot-cli').driver).toBe('copilot_sdk');
+    const session = await running(resolveLaunchRuntimePreference('copilot-cli').driver === 'copilot_sdk');
     expect(session.state.driver).toBe('copilot_sdk');
     expect(screen.getByTestId('chat-send-primary')).toHaveTextContent('Steer');
     render(<ExperimentalSettingsView />);

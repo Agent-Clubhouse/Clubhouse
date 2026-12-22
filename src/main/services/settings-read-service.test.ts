@@ -8,7 +8,7 @@ import type { DurableAgentConfig } from '../../shared/types';
 import type { AgentRuntime, ChatDetailsEvidence, ChatDetailsValues } from '../../shared/chat';
 import * as contextCatalog from './context-window';
 import { getAllProviders, registerBuiltinProviders } from '../orchestrators';
-import { resolveRuntimeMode } from './chat-runtime-settings';
+import { resolveLaunchRuntimePreference } from './agent-runtime/launch-runtime-preference';
 import { RUNTIME_PREFERENCE_CASES } from './dispatcher/__fixtures__/runtime-preference-cases';
 
 const dirs = vi.hoisted(() => ({ userData: '', base: '' }));
@@ -1431,7 +1431,7 @@ describe('provider_runtime through resolveLaunchPlan (#5462)', () => {
       const value = await readRuntime();
       expect(value).toStrictEqual(expected);
       expect(Object.keys(value.effective as object)).toEqual(CLIS);
-      expect(value.effective).toEqual(Object.fromEntries(CLIS.map((id) => [id, resolveRuntimeMode(id).mode])));
+      expect(value.effective).toEqual(Object.fromEntries(CLIS.map((id) => [id, resolveLaunchRuntimePreference(id).mode])));
     }
   });
 

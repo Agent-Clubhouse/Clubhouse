@@ -15,7 +15,7 @@ import { readCopilotHooksConfig } from '../orchestrators/copilot-hooks-config';
 import { AgentResumeError, assertProviderSelection, withAgentActivity } from './agent-transition';
 import { managedProviderStartGuard, usesReadOnlyManagedLane } from './managed-provider-transition';
 import { MobileControlError } from './mobile-control';
-import { getSettings as getChatRuntimeSettings, isChatEnabled, type ResolvedRuntimeMode } from './chat-runtime-settings';
+import { isChatEnabled, type ResolvedRuntimeMode } from './chat-runtime-settings';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
 import { getProvider, getAllProviders, OrchestratorId, OrchestratorProvider, isHookCapable, isHeadlessCapable, isSessionCapable } from '../orchestrators';
@@ -37,7 +37,7 @@ import { cleanupStaleJsonInTomlConfigs, stripLegacyClubhouseBridgeToml } from '.
 import { readProjectAgentDefaults, readLaunchWrapper, readDefaultMcps, readMcpConfigs } from './agent-settings-service';
 import { applyLaunchWrapper, validateWrapperConfig } from '../orchestrators/shared';
 import type { DurableAgentConfig, LaunchWrapperConfig, FreeAgentPermissionMode, QuickTemplateChoice } from '../../shared/types';
-import { resolveLaunchPlan } from '../../shared/agent-launch-plan';
+import { resolveLaunchRuntimePreference } from './agent-runtime/launch-runtime-preference';
 import type { AgentRuntime, AgentRuntimeMode, RoutedMessagePart } from '../../shared/chat';
 import { claudeMcpToolPrefix } from '../../shared/chat/provider-inventory';
 import { agentRegistry, resolveOrchestrator, untrackAgent, readProjectOrchestrator, DEFAULT_ORCHESTRATOR, type LaunchAccess } from './agent-registry';
@@ -571,18 +571,11 @@ function assertDispatcherCanStart({ kind, projectPath }: SpawnAgentParams): void
   throw tagError(new Error('The Dispatcher is turned off.'), 'preflight_failed');
 }
 
-/** The launch plan's Chat / CLI preference for a start on this CLI (#5462). `driver` is left out when there is none. */
+/** The launch plan's Chat / CLI preference for a start on this CLI (#5462). */
 function runtimePreference(providerId: string, agentOverride: AgentRuntimeMode | undefined): ResolvedRuntimeMode {
-  const chatEnabled = isChatEnabled();
   // With no CLI named yet, the plan would take the app default's saved mode and driver.
-  if (!providerId) return { mode: chatEnabled ? agentOverride ?? 'chat' : 'terminal' };
-  const { mode, driver } = resolveLaunchPlan({ orchestrator: providerId, runtimeMode: agentOverride }, {
-    request: { kind: 'durable', orchestrator: providerId },
-    chatEnabled,
-    providerRuntime: chatEnabled ? getChatRuntimeSettings() : {}, // Not read with Chat off.
-    legacyPermissionMode: 'auto', // Only decides access, which isn't read here.
-  }).runtime;
-  return driver ? { mode, driver } : { mode };
+  if (!providerId) return { mode: isChatEnabled() ? agentOverride ?? 'chat' : 'terminal' };
+  return resolveLaunchRuntimePreference(providerId, agentOverride);
 }
 
 async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: QuickAgentRun): Promise<void> {

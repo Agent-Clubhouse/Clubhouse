@@ -4,8 +4,8 @@
  * A pure copy of the rules `spawnAgent` and `tryStartChatAgent` apply today
  * (main/services/agent-system.ts and agent-runtime/chat-spawn.ts). The caller
  * reads the record, the settings and the machine facts; nothing here reads,
- * writes, migrates or probes. No start or reader calls it yet: consumers move
- * over one at a time.
+ * writes, migrates or probes. Launch, display, phone and validation paths all
+ * read their answer from it.
  */
 
 import {
@@ -215,7 +215,7 @@ export interface LaunchPlan {
   effort: LaunchParameter;
   contextWindow: LaunchParameter & { dropped?: 'refused' | 'unavailable' };
   runtime: {
-    /** The Chat / CLI preference, as `resolveRuntimeMode` answers it. */
+    /** The Chat / CLI preference, whether or not chat can run. */
     mode: AgentRuntimeMode;
     /** The preferred driver. */
     driver?: ChatDriverId;
@@ -258,7 +258,7 @@ export interface LaunchPlan {
   agentSource: LaunchParameter & { needsHomeExpansion: boolean; forwarded?: string };
 }
 
-/** The rule `resolveRuntimeMode` applies, with its two settings passed in. */
+/** The Chat / CLI preference for a CLI: Chat off, then the agent's override, then the saved setting, then Chat. */
 export function resolveRuntimeModePure(
   provider: string,
   agentOverride: AgentRuntimeMode | undefined,

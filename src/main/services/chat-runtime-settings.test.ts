@@ -13,7 +13,8 @@ vi.mock('./settings-store', () => ({
   createSettingsStore: () => ({ get: () => stored.value, save: async (v: Record<string, unknown>) => { stored.value = v; } }),
 }));
 
-import { resolveRuntimeMode, isChatEnabled } from './chat-runtime-settings';
+import { isChatEnabled } from './chat-runtime-settings';
+import { resolveLaunchRuntimePreference } from './agent-runtime/launch-runtime-preference';
 
 beforeEach(() => { flags.value = {}; stored.value = {}; preview.value = true; });
 
@@ -22,37 +23,37 @@ describe('chat runtime settings', () => {
     flags.value = { chat: false };
     stored.value = { 'claude-code': { mode: 'chat' } };
     expect(isChatEnabled()).toBe(false);
-    expect(resolveRuntimeMode('claude-code', 'chat')).toEqual({ mode: 'terminal' });
+    expect(resolveLaunchRuntimePreference('claude-code', 'chat')).toEqual({ mode: 'terminal' });
   });
 
   it.each([[true], [false]])('is the same in every build (preview-eligible: %s)', (eligible) => {
     preview.value = eligible;
     expect(isChatEnabled()).toBe(true);
-    expect(resolveRuntimeMode('codex-cli')).toEqual({ mode: 'chat' });
+    expect(resolveLaunchRuntimePreference('codex-cli')).toEqual({ mode: 'chat' });
     flags.value = { chat: false };
     expect(isChatEnabled()).toBe(false);
-    expect(resolveRuntimeMode('codex-cli')).toEqual({ mode: 'terminal' });
+    expect(resolveLaunchRuntimePreference('codex-cli')).toEqual({ mode: 'terminal' });
   });
 
   it('defaults providers to chat with the flag missing or saved on', () => {
-    expect(resolveRuntimeMode('codex-cli')).toEqual({ mode: 'chat' });
+    expect(resolveLaunchRuntimePreference('codex-cli')).toEqual({ mode: 'chat' });
     flags.value = { chat: true };
-    expect(resolveRuntimeMode('codex-cli')).toEqual({ mode: 'chat' });
+    expect(resolveLaunchRuntimePreference('codex-cli')).toEqual({ mode: 'chat' });
   });
 
   it('lets a saved agent override and provider choice win over the default', () => {
     stored.value = { 'claude-code': { mode: 'terminal' } };
-    expect(resolveRuntimeMode('claude-code')).toEqual({ mode: 'terminal' });
-    expect(resolveRuntimeMode('claude-code', 'chat')).toEqual({ mode: 'chat' });
+    expect(resolveLaunchRuntimePreference('claude-code')).toEqual({ mode: 'terminal' });
+    expect(resolveLaunchRuntimePreference('claude-code', 'chat')).toEqual({ mode: 'chat' });
     stored.value = {};
-    expect(resolveRuntimeMode('claude-code', 'terminal')).toEqual({ mode: 'terminal' });
+    expect(resolveLaunchRuntimePreference('claude-code', 'terminal')).toEqual({ mode: 'terminal' });
   });
 
   it('honours the provider setting, its driver and a per-agent override', () => {
     flags.value = { chat: true };
     stored.value = { 'claude-code': { mode: 'terminal', driver: 'claude_stream_json' } };
-    expect(resolveRuntimeMode('claude-code')).toEqual({ mode: 'terminal', driver: 'claude_stream_json' });
-    expect(resolveRuntimeMode('claude-code', 'chat')).toEqual({ mode: 'chat', driver: 'claude_stream_json' });
+    expect(resolveLaunchRuntimePreference('claude-code')).toEqual({ mode: 'terminal', driver: 'claude_stream_json' });
+    expect(resolveLaunchRuntimePreference('claude-code', 'chat')).toEqual({ mode: 'chat', driver: 'claude_stream_json' });
   });
 
   describe('Copilot always gets the SDK driver (#2868)', () => {
@@ -63,7 +64,7 @@ describe('chat runtime settings', () => {
           flags.value = oldFlags;
           stored.value = { 'copilot-cli': { mode: 'chat', driver } };
           const original = structuredClone(stored.value);
-          expect(resolveRuntimeMode('copilot-cli')).toEqual({ mode: 'chat', driver: 'copilot_sdk' });
+          expect(resolveLaunchRuntimePreference('copilot-cli')).toEqual({ mode: 'chat', driver: 'copilot_sdk' });
           // The saved preference stays on disk for a downgrade.
           expect(stored.value).toEqual(original);
         }
@@ -73,14 +74,14 @@ describe('chat runtime settings', () => {
     it('keeps unrelated preferences and the per-agent mode', () => {
       stored.value = { 'copilot-cli': { mode: 'terminal', driver: 'copilot_acp' }, 'claude-code': { mode: 'chat', driver: 'claude_stream_json' } };
       flags.value = { copilotLegacyAcp: true };
-      expect(resolveRuntimeMode('copilot-cli', 'chat')).toEqual({ mode: 'chat', driver: 'copilot_sdk' });
-      expect(resolveRuntimeMode('copilot-cli').mode).toBe('terminal');
-      expect(resolveRuntimeMode('claude-code')).toEqual({ mode: 'chat', driver: 'claude_stream_json' });
+      expect(resolveLaunchRuntimePreference('copilot-cli', 'chat')).toEqual({ mode: 'chat', driver: 'copilot_sdk' });
+      expect(resolveLaunchRuntimePreference('copilot-cli').mode).toBe('terminal');
+      expect(resolveLaunchRuntimePreference('claude-code')).toEqual({ mode: 'chat', driver: 'claude_stream_json' });
     });
 
     it('honors Chat off', () => {
       flags.value = { chat: false };
-      expect(resolveRuntimeMode('copilot-cli')).toEqual({ mode: 'terminal' });
+      expect(resolveLaunchRuntimePreference('copilot-cli')).toEqual({ mode: 'terminal' });
     });
   });
 });

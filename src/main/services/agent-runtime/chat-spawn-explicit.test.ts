@@ -16,7 +16,6 @@ vi.mock('../../util/shell', async (importActual) => ({
 vi.mock('../chat-runtime-settings', () => ({
   isChatEnabled: () => true,
   getSettings: () => ({ 'antigravity-cli': { mode: 'chat', driver: 'antigravity_acp' } }),
-  resolveRuntimeMode: vi.fn(() => ({ mode: 'chat', driver: 'antigravity_acp' })),
 }));
 vi.mock('./chat-transcript', () => ({ readChatTranscript: vi.fn(async () => []), listChatSessions: vi.fn(async () => []), appendChatEvent: vi.fn(async () => {}) }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));

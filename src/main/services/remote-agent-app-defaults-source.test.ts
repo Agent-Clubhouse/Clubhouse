@@ -17,6 +17,7 @@ import * as orchestrators from './orchestrator-settings';
 import * as headless from './headless-settings';
 import * as sessions from './session-settings';
 import * as runtimeSettings from './chat-runtime-settings';
+import { resolveLaunchRuntimePreference } from './agent-runtime/launch-runtime-preference';
 import { getStoredSettings as getFlags } from './experimental-settings';
 import * as accessSettings from './free-agent-settings';
 import { chatIdleSettings } from './chat-idle-settings';
@@ -60,7 +61,7 @@ describe('passive app-defaults primaries and effective evidence', () => {
     expect(result.promptForName.default).toBe(sessions.getSettings().promptForName);
     for (const p of result.providers) {
       expect(p.hooks.default).toBe(orchestrators.resolveHookServerEnabled(orchestrators.getSettings(), p.id));
-      expect(p.runtime.default).toBe(runtimeSettings.resolveRuntimeMode(p.id).mode);
+      expect(p.runtime.default).toBe(resolveLaunchRuntimePreference(p.id).mode);
     }
   });
   it('does not create a missing userData directory', () => {

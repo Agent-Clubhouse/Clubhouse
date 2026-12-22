@@ -1,28 +1,10 @@
-import { describe, expect, it, vi } from 'vitest';
-
-const saved = vi.hoisted(() => ({ chatEnabled: true, providerRuntime: {} as Record<string, unknown> }));
-
-vi.mock('../main/services/settings-store', () => ({
-  createSettingsStore: () => ({ get: () => saved.providerRuntime, save: vi.fn(), update: vi.fn() }),
-}));
-vi.mock('../main/services/experimental-settings', () => ({
-  isGraduatedFeatureOn: () => saved.chatEnabled,
-  readGraduatedFlagForDisplay: vi.fn(),
-}));
-vi.mock('../main/services/display-settings', () => ({
-  readDisplaySettings: vi.fn(),
-  ownDisplayValue: vi.fn(),
-  displayInput: vi.fn(),
-  agentDisplayInput: vi.fn(),
-}));
-
-import { resolveRuntimeMode } from '../main/services/chat-runtime-settings';
+import { describe, expect, it } from 'vitest';
 import { savedAccess, type AccessLevel } from './agent-access';
 import {
   resolveLaunchOrchestrator, resolveLaunchPlan, resolveRuntimeModePure,
   type LaunchFacts, type LaunchRecord, type LaunchRequest, type LaunchSettings,
 } from './agent-launch-plan';
-import type { AgentRuntimeMode, ChatRuntimeSettings } from './chat';
+import type { AgentRuntimeMode, ChatDriverId, ChatRuntimeSettings } from './chat';
 import { resolveHelperAccess } from './orchestration-policy';
 import type { LaunchWrapperConfig } from './types';
 
@@ -53,7 +35,9 @@ function leveled(level: AccessLevel): LaunchRecord {
   return { access: level, freeAgentMode: level === 'auto' || level === 'full_access' };
 }
 
-describe('resolveRuntimeModePure matches resolveRuntimeMode', () => {
+describe('resolveRuntimeModePure', () => {
+  /** Copilot has one chat driver, so a saved one is never read. */
+  const fixedDrivers: Partial<Record<string, ChatDriverId>> = { 'copilot-cli': 'copilot_sdk' };
   const overrides: readonly (AgentRuntimeMode | undefined)[] = [undefined, 'chat', 'terminal'];
   const preferences: ChatRuntimeSettings[] = [
     {},
@@ -63,12 +47,15 @@ describe('resolveRuntimeModePure matches resolveRuntimeMode', () => {
 
   it.each([true, false])('with chat enabled=%s', (chatEnabled) => {
     for (const providerRuntime of preferences) {
-      saved.chatEnabled = chatEnabled;
-      saved.providerRuntime = providerRuntime;
       for (const provider of [...PROVIDERS, 'unknown-cli']) {
+        const setting = providerRuntime[provider];
+        const driver = fixedDrivers[provider] ?? setting?.driver;
         for (const override of overrides) {
+          const expected = chatEnabled
+            ? { mode: override ?? setting?.mode ?? 'chat', ...(driver ? { driver } : {}) }
+            : { mode: 'terminal' };
           expect(resolveRuntimeModePure(provider, override, { chatEnabled, providerRuntime }))
-            .toEqual(resolveRuntimeMode(provider, override));
+            .toEqual(expected);
         }
       }
     }

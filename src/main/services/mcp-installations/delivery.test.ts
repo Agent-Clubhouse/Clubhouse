@@ -18,7 +18,7 @@ vi.mock('electron', () => ({
 }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../free-agent-settings', () => ({ agentAccess: () => 'ask' }));
-vi.mock('../chat-runtime-settings', () => ({ isChatEnabled: () => true, getSettings: () => ({}), resolveRuntimeMode: () => ({ mode: 'chat' }) }));
+vi.mock('../chat-runtime-settings', () => ({ isChatEnabled: () => true, getSettings: () => ({}) }));
 vi.mock('../agent-runtime/chat-driver-health', () => ({
   driverHealthKey: () => 'fixture', driverPausedReason: () => undefined,
   probeDriver: vi.fn(async () => ({ handshakeOk: false })),

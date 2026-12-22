@@ -72,19 +72,6 @@ export interface ResolvedRuntimeMode {
   driver?: ChatDriverId;
 }
 
-/** Effective mode for a provider, honouring a per-agent override. */
-export function resolveRuntimeMode(provider: string, agentOverride?: AgentRuntimeMode): ResolvedRuntimeMode {
-  if (!isChatEnabled()) return { mode: 'terminal' };
-  const setting = getSettings()[provider];
-  // Copilot has one chat driver, the SDK. A saved driver from an older build
-  // (copilot_acp, or copilot_sdk) is kept on disk for downgrades but never read.
-  const driver: ChatDriverId | undefined = providerDescriptor(provider)?.fixedChatDriver ?? setting?.driver;
-  return {
-    mode: agentOverride ?? setting?.mode ?? DEFAULT_CHAT_PROVIDER_MODE,
-    ...(driver ? { driver } : {}),
-  };
-}
-
 /** Passive next-start preference evidence; current runtime receipts are separate. */
 export function readRuntimeModeForDisplay(provider: string, agentOverride?: unknown): DisplayValue<ResolvedRuntimeMode> {
   const own = agentOverride === undefined ? [] : [agentDisplayInput('Runtime override')];
