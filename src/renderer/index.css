@@ -684,6 +684,8 @@ code.chat-file-chip:hover { background: rgb(var(--ctp-surface1)); }
   border: 1px solid rgb(var(--ctp-warning));
   border-radius: 0.5rem;
   background-color: rgb(var(--ctp-warning) / 0.04);
+  /* Summaries are dimmer than chat, and their color falls short on the fill in some themes. */
+  color: rgb(var(--ctp-text));
 }
 /* The edge carries the color. The fill stays faint so body text keeps 4.5:1 in every theme: CALLOUT_FILL_ALPHA in theme-contrast.ts. */
 .chat-markdown .chat-needs-you > .chat-lead-in { color: rgb(var(--ctp-text)); }

@@ -2,13 +2,17 @@ import { describe, it, expect } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import { selectChevron } from './themes/apply-theme';
+import { CALLOUT_FILL_ALPHA } from './themes/theme-contrast';
+import { NEEDS_YOU_CLASS } from './features/agents/chat/lead-ins';
+
+// Every check on the shipped index.css that needs its text shares this one read (no-production-source-read).
+const css = fs.readFileSync(path.resolve(__dirname, 'index.css'), 'utf-8');
 
 /**
  * One look for every native select (#2443): no native arrow, a chevron inset
  * from the right edge in the theme's color, and room for it in the padding.
  */
 describe('the shared select style', () => {
-  const css = fs.readFileSync(path.resolve(__dirname, 'index.css'), 'utf-8');
   const rule = css.match(/\nselect:not\(\[multiple\]\):not\(\[size\]\):not\(\.select-native\) \{([^}]*)\}/);
 
   it('replaces the native arrow with an inset chevron and leaves room for it', () => {
@@ -42,5 +46,27 @@ describe('the shared select style', () => {
       const src = fs.readFileSync(path.resolve(__dirname, file), 'utf-8');
       expect(src.match(/selectClass = [^;]*/)?.[0], file).not.toMatch(/\bpr-\d/);
     }
+  });
+});
+
+describe('the chat emphasis and callout styles', () => {
+  /** The body of the rule whose selector list ends with `selector`. */
+  const rule = (selector: string) => css.split(`\n${selector} {`)[1]?.split('}')[0] ?? '';
+
+  it('defaults emphasis to the text color, for a theme without one', () => {
+    expect(css).toContain('--ctp-emphasis: var(--ctp-text);');
+  });
+
+  it('gives bold and headings the emphasis color, and leaves bold links looking like links', () => {
+    expect(rule('.chat-markdown strong')).toMatch(/(^|[\s;])color: rgb\(var\(--ctp-emphasis\)\);/);
+    expect(css).toMatch(/\n\.chat-markdown h1,\n\.chat-markdown h2,\n\.chat-markdown h3,\n\.chat-markdown h4 \{\s*color: rgb\(var\(--ctp-emphasis\)\);/);
+    expect(rule('.chat-markdown a strong')).toContain('color: inherit;');
+  });
+
+  it('boxes a "Needs you" paragraph in the warning color, with text on the fill themes.test.ts checks', () => {
+    const callout = rule(`.chat-markdown p:where(.${NEEDS_YOU_CLASS})`);
+    expect(callout).toContain('border: 1px solid rgb(var(--ctp-warning));');
+    expect(callout).toContain(`background-color: rgb(var(--ctp-warning) / ${CALLOUT_FILL_ALPHA});`);
+    expect(callout).toMatch(/\n\s*color: rgb\(var\(--ctp-text\)\);/);
   });
 });
