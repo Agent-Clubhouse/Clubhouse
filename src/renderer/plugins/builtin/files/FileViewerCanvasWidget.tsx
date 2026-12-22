@@ -267,7 +267,7 @@ export function FileViewerCanvasWidget({ widgetId, api, metadata, onUpdateMetada
     const onEvents = (_event: unknown, data: unknown) => {
       if ((data as { watchId?: string } | undefined)?.watchId === watchId) void reloadRef.current();
     };
-    const report = (err: unknown) => rendererLog('app:plugins', 'warn', 'Canvas file watch failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    const report = (err: unknown) => rendererLog('core:plugins', 'warn', 'Canvas file watch failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
     window.clubhouse.file.onWatchEvent(onEvents);
     void Promise.resolve(window.clubhouse.file.watchStart(watchId, watchPath)).catch(report);
     return () => {
