@@ -4,7 +4,7 @@ import { isLocalManagedMcpChange } from '../../shared/remote-managed-mcps';
 import { isLocalManagedSkillChange } from '../../shared/remote-managed-payloads';
 import { isManagedPartTarget, isManagedPartChange } from '../../shared/remote-managed-parts';
 import { isTemplateTarget, isTemplateChange } from '../../shared/remote-managed-templates';
-import { isManagedSetupTarget, isManagedSetupChange } from '../../shared/remote-managed-setup';
+import { isManagedSetupTarget, isManagedSetupChange, type ManagedSetupTarget } from '../../shared/remote-managed-setup';
 import { humanRoleWindow } from '../services/human-role-window';
 import { isAgentLaunchCatalogTarget } from '../../shared/remote-agent-launch-catalog';
 import { isCheckpointTarget, type CheckpointChange } from '../../shared/remote-checkpoint-operation';
@@ -27,8 +27,9 @@ import * as annexPeers from '../services/annex-peers';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { assertDesktopChatAnswer } from '../../shared/desktop-mobile-commands';
 import { stringArg, numberArg, objectArg, arrayArg, booleanArg, digestSinceArg, withHostSender, withHostValidatedArgs } from './validation';
+import { assertHumanWindow, handle, personOnly } from './handle';
 import { reviewedOperationHandler, withReadProof } from './reviewed-operation-handler';
-import type { DigestSince } from '../../shared/group-project-types';
+import type { GroupProjectCreateOptions } from '../../shared/group-project-types';
 import { parseHostAvailabilityTarget, parseHostAvailabilityChange } from '../../shared/host-availability';
 import { withSettingsSurface } from '../services/settings-audit';
 import type { RemoteActionIntent } from '../../shared/remote-actions';
@@ -41,6 +42,13 @@ import { isAgentHelperTemplateTarget, isAgentHelperTemplateAdmission } from '../
 import { isAgentIconTarget, AGENT_ICON_LIMITS, type AgentIconChange } from '../../shared/remote-agent-icon';
 import { isFolderSettingTarget, isFolderSettingValue, type FolderSettingChange } from '../../shared/remote-folder-setting';
 import { isRevision } from '../../shared/remote-host-operation';
+import type { RemoteAddProjectTemplateInput, RemoteForkManagedPartInput, RemoteReviewProjectTemplateInput, RemoteUpdateProjectTemplateInput } from '../../shared/remote-managed-writes';
+import type { ProjectManagementOperation } from '../../shared/remote-project-management';
+import type { RemoteTelemetryOtlpConfigInput, RemoteTelemetrySaveAcknowledgements } from '../../shared/remote-telemetry-parity';
+import type { SelectedDispatcherPageQuery } from '../../shared/selected-dispatcher-details';
+import type { BackfillRange, TelemetryDestinationKind } from '../../shared/telemetry/settings-types';
+import type { LaunchWrapperConfig } from '../../shared/types';
+import type { UsageSummaryOptions } from '../../shared/usage-summary';
 import { parsePairingRecoveryRequest } from '../../shared/annex-pairing-recovery';
 import { randomBytes } from 'crypto';
 import { isAgentInstructionsTarget, isAgentInstructionsChange } from '../../shared/remote-agent-instructions';
@@ -66,9 +74,32 @@ function sendChecked(satelliteId: string, message: Record<string, unknown>): voi
 /** The remote reads requestMobileRead serves; anything else is refused before it is requested. */
 const MOBILE_READ_RESOURCES: ReadonlySet<string> = new Set(['agent-settings', 'create-options', 'dispatcher-settings', 'helper-routing']);
 
+/** The other computer: its pairing fingerprint. */
+const host = stringArg();
+const id = stringArg({ maxLength: 240 });
+const partId = stringArg({ maxLength: 128 });
+
+/** Never assumed: approving a template's permissions is said, one way or the other. */
+function choiceSaysApproval({ choice }: { choice?: unknown }): void {
+  if (!choice || typeof choice !== 'object' || typeof (choice as { approvePermissions?: unknown }).approvePermissions !== 'boolean') {
+    throw new Error('choice.approvePermissions must be a boolean');
+  }
+}
+
+/** What only the person at this computer may ask another one. */
+const person = {
+  agents: personOnly('agent_parity_human_window_required'),
+  grants: personOnly('agent_grants_human_window_required'),
+  app: personOnly('app_parity_human_window_required'),
+  annex: personOnly('annex_parity_human_window_required'),
+  managed: personOnly('managed_parity_human_window_required'),
+  projects: personOnly('project_parity_human_window_required'),
+  groups: personOnly('group_parity_human_window_required'),
+};
+
 export function registerAnnexClientHandlers(): void {
-  ipcMain.handle(IPC.ANNEX_CLIENT.UPDATE_RECOVERY, withHostValidatedArgs([stringArg(), objectArg<UpdateRecoveryAction>({ optional: true })], async (event, fingerprint, action) => {
-    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('Update recovery requires a local Clubhouse window.');
+  ipcMain.handle(IPC.ANNEX_CLIENT.UPDATE_RECOVERY, withHostValidatedArgs([host, objectArg<UpdateRecoveryAction>({ optional: true })], async (event, fingerprint, action) => {
+    assertHumanWindow(event, 'Update recovery requires a local Clubhouse window.');
     if (action !== undefined && !isUpdateRecoveryAction(action)) throw new Error('Invalid update recovery action.');
     const controller = new AbortController();
     const retired = () => controller.abort();
@@ -76,13 +107,13 @@ export function registerAnnexClientHandlers(): void {
     try { return await annexClient.requestUpdateRecovery(fingerprint, action, controller.signal); }
     finally { event.sender.off('destroyed', retired); }
   }, IPC.ANNEX_CLIENT.UPDATE_RECOVERY));
-  ipcMain.handle(IPC.ANNEX_CLIENT.PROJECT_MANAGEMENT, withHostValidatedArgs([stringArg(), stringArg(), objectArg()], (_event, machine, operation, input) => {
+  handle(IPC.ANNEX_CLIENT.PROJECT_MANAGEMENT, [host, stringArg(), objectArg()], (machine, operation, input) => {
     if (!['add', 'preview', 'close', 'settings', 'update', 'defaults', 'save-defaults', 'reset-preview', 'reset', 'imports', 'cancel-import'].includes(operation)) throw new Error('Unknown project operation');
-    return annexClient.requestProjectManagement(machine, operation as import('../../shared/remote-project-management').ProjectManagementOperation, input as Record<string, unknown>);
-  }, IPC.ANNEX_CLIENT.PROJECT_MANAGEMENT));
-  ipcMain.handle(IPC.ANNEX_CLIENT.GET_APP_SETTINGS, withHostValidatedArgs([stringArg()], (_event, fingerprint) => annexClient.requestAppSettings(fingerprint), IPC.ANNEX_CLIENT.GET_APP_SETTINGS));
-  ipcMain.handle(IPC.ANNEX_CLIENT.PATCH_APP_SETTINGS, withHostValidatedArgs([stringArg(), objectArg()], async (event, fingerprint, input) => {
-    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('App settings require a local Clubhouse window.');
+    return annexClient.requestProjectManagement(machine, operation as ProjectManagementOperation, input as Record<string, unknown>);
+  });
+  handle(IPC.ANNEX_CLIENT.GET_APP_SETTINGS, [host], annexClient.requestAppSettings);
+  ipcMain.handle(IPC.ANNEX_CLIENT.PATCH_APP_SETTINGS, withHostValidatedArgs([host, objectArg()], async (event, fingerprint, input) => {
+    assertHumanWindow(event, 'App settings require a local Clubhouse window.');
     const patch = parseRemoteAppSettingsPatch(input);
     if (!patch) throw new Error('Invalid app settings patch.');
     const controller = new AbortController();
@@ -98,28 +129,19 @@ export function registerAnnexClientHandlers(): void {
     return annexClient.getSatellites();
   }, IPC.ANNEX_CLIENT.GET_SATELLITES));
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.CONNECT, withHostValidatedArgs(
-    [stringArg(), stringArg({ optional: true })],
-    // The second argument (a bearer token) is still accepted for older callers and ignored:
-    // satellites authenticate this machine by its pinned certificate.
-    (_event, fingerprint, _ignoredBearerToken) => {
-      annexClient.connect(fingerprint);
-    }, IPC.ANNEX_CLIENT.CONNECT,
-  ));
+  // The second argument (a bearer token) is still accepted for older callers and ignored:
+  // satellites authenticate this machine by its pinned certificate.
+  handle(IPC.ANNEX_CLIENT.CONNECT, [host, stringArg({ optional: true })], (fingerprint, _ignoredBearerToken) => {
+    annexClient.connect(fingerprint);
+  });
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.DISCONNECT, withHostValidatedArgs(
-    [stringArg()],
-    (_event, fingerprint) => {
-      annexClient.disconnect(fingerprint);
-    }, IPC.ANNEX_CLIENT.DISCONNECT,
-  ));
+  handle(IPC.ANNEX_CLIENT.DISCONNECT, [host], (fingerprint) => {
+    annexClient.disconnect(fingerprint);
+  });
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.RETRY, withHostValidatedArgs(
-    [stringArg()],
-    (_event, fingerprint) => {
-      annexClient.retry(fingerprint);
-    }, IPC.ANNEX_CLIENT.RETRY,
-  ));
+  handle(IPC.ANNEX_CLIENT.RETRY, [host], (fingerprint) => {
+    annexClient.retry(fingerprint);
+  });
 
   ipcMain.handle(IPC.ANNEX_CLIENT.SCAN, withHostSender(() => {
     annexClient.scan();
@@ -129,230 +151,136 @@ export function registerAnnexClientHandlers(): void {
     return annexClient.getDiscoveredServices();
   }, IPC.ANNEX_CLIENT.GET_DISCOVERED));
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.PAIR_WITH, withHostValidatedArgs(
-    [stringArg(), stringArg()],
-    async (_event, fingerprint, pin) => {
-      const result = await annexClient.pairWithService(fingerprint, pin);
-      if (result.success) noLongerController(result.fingerprint);
-      return result;
-    }, IPC.ANNEX_CLIENT.PAIR_WITH,
-  ));
+  handle(IPC.ANNEX_CLIENT.PAIR_WITH, [host, stringArg()], async (fingerprint, pin) => {
+    const result = await annexClient.pairWithService(fingerprint, pin);
+    if (result.success) noLongerController(result.fingerprint);
+    return result;
+  });
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.PROBE_SERVICE, withHostValidatedArgs(
-    [stringArg()],
-    async (_event, fingerprint) => {
-      return annexClient.probeService(fingerprint);
-    }, IPC.ANNEX_CLIENT.PROBE_SERVICE,
-  ));
+  handle(IPC.ANNEX_CLIENT.PROBE_SERVICE, [host], annexClient.probeService);
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.PAIR_WITH_LINK, withHostValidatedArgs(
-    [stringArg(), stringArg({ optional: true })],
-    async (_event, link, addressOverride) => {
-      const result = await annexClient.pairWithLink(link, addressOverride);
-      if (result.success) noLongerController(result.fingerprint);
-      return result;
-    }, IPC.ANNEX_CLIENT.PAIR_WITH_LINK,
-  ));
+  handle(IPC.ANNEX_CLIENT.PAIR_WITH_LINK, [host, stringArg({ optional: true })], async (link, addressOverride) => {
+    const result = await annexClient.pairWithLink(link, addressOverride);
+    if (result.success) noLongerController(result.fingerprint);
+    return result;
+  });
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.PAIR_WITH_ENDPOINT, withHostValidatedArgs(
-    [stringArg(), stringArg(), stringArg()],
-    async (_event, address, pin, certificateFingerprint) => {
-      const result = await annexClient.pairWithEndpoint(address, pin, certificateFingerprint);
-      if (result.success) noLongerController(result.fingerprint);
-      return result;
-    }, IPC.ANNEX_CLIENT.PAIR_WITH_ENDPOINT,
-  ));
+  handle(IPC.ANNEX_CLIENT.PAIR_WITH_ENDPOINT, [host, stringArg(), stringArg()], async (address, pin, certificateFingerprint) => {
+    const result = await annexClient.pairWithEndpoint(address, pin, certificateFingerprint);
+    if (result.success) noLongerController(result.fingerprint);
+    return result;
+  });
 
-  // Proxy IPC: send PTY input to a satellite's agent
-  ipcMain.handle(IPC.ANNEX_CLIENT.PTY_INPUT, withHostValidatedArgs(
-    [stringArg(), stringArg(), stringArg()],
-    (_event, satelliteId, agentId, data) => {
-      return annexClient.sendToSatellite(satelliteId, {
-        type: 'pty:input',
-        payload: { agentId, data },
-      });
-    }, IPC.ANNEX_CLIENT.PTY_INPUT,
-  ));
+  handle(IPC.ANNEX_CLIENT.PTY_INPUT, [host, stringArg(), stringArg()], (satelliteId, agentId, data) => annexClient.sendToSatellite(satelliteId, {
+      type: 'pty:input',
+      payload: { agentId, data },
+    }));
 
-  // Proxy IPC: send binary PTY input (one byte per character) to a satellite
-  ipcMain.handle(IPC.ANNEX_CLIENT.PTY_INPUT_BINARY, withHostValidatedArgs(
-    [stringArg(), stringArg(), stringArg()],
-    (_event, satelliteId, agentId, data) => {
-      // ASCII is the same bytes as text, which every host takes. Anything else goes as `binary`.
-      // eslint-disable-next-line no-control-regex -- The ASCII byte range decides whether PTY input can use the text transport unchanged.
-      const payload = /^[\x00-\x7f]*$/.test(data) ? { agentId, data } : { agentId, binary: data };
-      return annexClient.sendToSatellite(satelliteId, { type: 'pty:input', payload });
-    }, IPC.ANNEX_CLIENT.PTY_INPUT_BINARY,
-  ));
+  handle(IPC.ANNEX_CLIENT.PTY_INPUT_BINARY, [host, stringArg(), stringArg()], (satelliteId, agentId, data) => {
+    // ASCII is the same bytes as text, which every host takes. Anything else goes as `binary`.
+    // eslint-disable-next-line no-control-regex -- The ASCII byte range decides whether PTY input can use the text transport unchanged.
+    const payload = /^[\x00-\x7f]*$/.test(data) ? { agentId, data } : { agentId, binary: data };
+    return annexClient.sendToSatellite(satelliteId, { type: 'pty:input', payload });
+  });
 
-  // Proxy IPC: resize PTY on a satellite's agent
-  ipcMain.handle(IPC.ANNEX_CLIENT.PTY_RESIZE, withHostValidatedArgs(
-    [stringArg(), stringArg(), numberArg(), numberArg()],
-    (_event, satelliteId, agentId, cols, rows) => {
-      // Also resize the local headless terminal cache so serialization
-      // dimensions stay correct for buffer replay on tab switch.
-      annexClient.resizeRemoteBuffer(satelliteId, agentId, cols, rows);
-      return annexClient.sendToSatellite(satelliteId, {
-        type: 'pty:resize',
-        payload: { agentId, cols, rows },
-      });
-    }, IPC.ANNEX_CLIENT.PTY_RESIZE,
-  ));
+  handle(IPC.ANNEX_CLIENT.PTY_RESIZE, [host, stringArg(), numberArg(), numberArg()], (satelliteId, agentId, cols, rows) => {
+    // Also resize the local headless terminal cache so serialization
+    // dimensions stay correct for buffer replay on tab switch.
+    annexClient.resizeRemoteBuffer(satelliteId, agentId, cols, rows);
+    return annexClient.sendToSatellite(satelliteId, {
+      type: 'pty:resize',
+      payload: { agentId, cols, rows },
+    });
+  });
 
-  // Proxy IPC: spawn agent on a satellite
-  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_SPAWN, withHostValidatedArgs(
-    [stringArg(), objectArg()],
-    async (_event, satelliteId, params) => {
-      const result = await annexClient.sendLifecycleCommand(satelliteId, { ...params, type: 'agent.spawn' }) as { agentId?: string };
-      if (!result?.agentId) throw new Error('The host did not return the spawned agent. Check it before retrying.');
-      return result.agentId;
-    }, IPC.ANNEX_CLIENT.AGENT_SPAWN,
-  ));
+  handle(IPC.ANNEX_CLIENT.AGENT_SPAWN, [host, objectArg()], async (satelliteId, params) => {
+    const result = await annexClient.sendLifecycleCommand(satelliteId, { ...params, type: 'agent.spawn' }) as { agentId?: string };
+    if (!result?.agentId) throw new Error('The host did not return the spawned agent. Check it before retrying.');
+    return result.agentId;
+  });
 
-  // Proxy IPC: kill agent on a satellite
-  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_KILL, withHostValidatedArgs(
-    [stringArg(), stringArg()],
-    (_event, satelliteId, agentId) => {
-      return annexClient.sendLifecycleCommand(satelliteId, { type: 'agent.stop', agentId, waitForStopped: true });
-    }, IPC.ANNEX_CLIENT.AGENT_KILL,
-  ));
+  handle(IPC.ANNEX_CLIENT.AGENT_KILL,
+    [host, stringArg()],
+    (satelliteId, agentId) => annexClient.sendLifecycleCommand(satelliteId, { type: 'agent.stop', agentId, waitForStopped: true }));
 
-  // Proxy IPC: wake a sleeping agent on a satellite
-  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_WAKE, withHostValidatedArgs(
-    [stringArg(), stringArg(), objectArg({ optional: true })],
-    (_event, satelliteId, agentId, options) => {
-      const wake = options as { resume?: boolean; mission?: string } | undefined;
-      return annexClient.sendLifecycleCommand(satelliteId, { type: 'agent.start', agentId, resume: wake?.resume, message: wake?.mission });
-    }, IPC.ANNEX_CLIENT.AGENT_WAKE,
-  ));
+  handle(IPC.ANNEX_CLIENT.AGENT_WAKE, [host, stringArg(), objectArg({ optional: true })], (satelliteId, agentId, options) => {
+    const wake = options as { resume?: boolean; mission?: string } | undefined;
+    return annexClient.sendLifecycleCommand(satelliteId, { type: 'agent.start', agentId, resume: wake?.resume, message: wake?.mission });
+  });
 
-  // Fetch PTY buffer for a remote agent from its satellite
-  ipcMain.handle(IPC.ANNEX_CLIENT.PTY_GET_BUFFER, withHostValidatedArgs(
-    [stringArg(), stringArg()],
-    async (_event, satelliteId, agentId) => {
-      return annexClient.requestPtyBuffer(satelliteId, agentId);
-    }, IPC.ANNEX_CLIENT.PTY_GET_BUFFER,
-  ));
+  handle(IPC.ANNEX_CLIENT.PTY_GET_BUFFER, [host, stringArg()], annexClient.requestPtyBuffer);
 
   // The same buffer with the seq it includes, for seq-ordered replay (#2324)
-  ipcMain.handle(IPC.ANNEX_CLIENT.PTY_GET_BUFFER_SNAPSHOT, withHostValidatedArgs(
-    [stringArg(), stringArg()],
-    async (_event, satelliteId, agentId) => {
-      return annexClient.requestPtyBufferSnapshot(satelliteId, agentId);
-    }, IPC.ANNEX_CLIENT.PTY_GET_BUFFER_SNAPSHOT,
-  ));
+  handle(IPC.ANNEX_CLIENT.PTY_GET_BUFFER_SNAPSHOT, [host, stringArg()], annexClient.requestPtyBufferSnapshot);
 
   // Whether a satellite's shell is running a command (#4669)
-  ipcMain.handle(IPC.ANNEX_CLIENT.PTY_IS_SHELL_BUSY, withHostValidatedArgs(
-    [stringArg(), stringArg()],
-    (_event, satelliteId, sessionId) => annexClient.requestShellBusy(satelliteId, sessionId), IPC.ANNEX_CLIENT.PTY_IS_SHELL_BUSY,
-  ));
+  handle(IPC.ANNEX_CLIENT.PTY_IS_SHELL_BUSY, [host, stringArg()], annexClient.requestShellBusy);
 
-  // Permanently forget a satellite (disconnect + remove peer + clear state)
-  ipcMain.handle(IPC.ANNEX_CLIENT.FORGET_SATELLITE, withHostValidatedArgs(
-    [stringArg()],
-    (_event, fingerprint) => {
-      annexClient.forgetSatellite(fingerprint);
-      noLongerController(fingerprint);
-    }, IPC.ANNEX_CLIENT.FORGET_SATELLITE,
-  ));
+  handle(IPC.ANNEX_CLIENT.FORGET_SATELLITE, [host], (fingerprint) => {
+    annexClient.forgetSatellite(fingerprint);
+    noLongerController(fingerprint);
+  });
 
   // Chat across desktops (#2390): a satellite's chat agents through its phone routes and commands
-  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_SETTINGS, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 240 })],
-    (_event, machine, agentId) => annexClient.requestAgentSettings(machine, agentId), IPC.ANNEX_CLIENT.AGENT_SETTINGS,
-  ));
-  ipcMain.handle(IPC.ANNEX_CLIENT.DISPATCHER_DETAILS, withHostValidatedArgs(
-    [stringArg({ maxLength: 240 }), objectArg({ optional: true }), stringArg({ maxLength: 2048, optional: true })],
-    (_event, machine, query, expectedAgentId) => query === undefined ? annexClient.requestDispatcherDetails(machine)
-      : annexClient.requestDispatcherDetails(machine, query as import('../../shared/selected-dispatcher-details').SelectedDispatcherPageQuery, expectedAgentId), IPC.ANNEX_CLIENT.DISPATCHER_DETAILS,
-  ));
-  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_DETAILS, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 240 }), objectArg({ optional: true })],
-    (_event, machine, agentId, query) => annexClient.requestAgentDetails(machine, agentId, query as import('../../shared/remote-details-query').RemoteDetailsQuery | undefined), IPC.ANNEX_CLIENT.AGENT_DETAILS,
-  ));
-  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_CHANGES, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 240 }), objectArg()],
-    (_event, machine, agentId, query) => annexClient.requestAgentChanges(machine, agentId, query), IPC.ANNEX_CLIENT.AGENT_CHANGES,
-  ));
-  ipcMain.handle(IPC.ANNEX_CLIENT.CONTROLLER_CHAT_PAGE, withHostValidatedArgs(
-    [stringArg(), objectArg({ optional: true })],
-    (_event, machine, opts) => annexClient.requestControllerChatPage(machine, opts as import('../../shared/controller-chat').ControllerChatQuery), IPC.ANNEX_CLIENT.CONTROLLER_CHAT_PAGE,
-  ));
-  ipcMain.handle(IPC.ANNEX_CLIENT.CONTROLLER_CHAT_SESSIONS, withHostValidatedArgs(
-    [stringArg()],
-    (_event, machine) => annexClient.requestControllerChatSessions(machine), IPC.ANNEX_CLIENT.CONTROLLER_CHAT_SESSIONS,
-  ));
-  ipcMain.handle(IPC.ANNEX_CLIENT.CHAT_PAGE, withHostValidatedArgs(
-    [stringArg(), stringArg(), objectArg({ optional: true })],
-    (_event, satelliteId, agentId, opts) => annexClient.requestChatPage(satelliteId, agentId, {
-      ...(typeof (opts as { beforeSeq?: unknown } | undefined)?.beforeSeq === 'number' && { beforeSeq: (opts as { beforeSeq: number }).beforeSeq }),
-      ...(typeof (opts as { limit?: unknown } | undefined)?.limit === 'number' && { limit: (opts as { limit: number }).limit }),
-      ...(typeof (opts as { fullEventSeq?: unknown } | undefined)?.fullEventSeq === 'number' && { fullEventSeq: (opts as { fullEventSeq: number }).fullEventSeq }),
-      ...(typeof (opts as { sessionId?: unknown } | undefined)?.sessionId === 'string' && { sessionId: (opts as { sessionId: string }).sessionId }),
-      ...(typeof (opts as { permissionRequestId?: unknown } | undefined)?.permissionRequestId === 'string' && { permissionRequestId: (opts as { permissionRequestId: string }).permissionRequestId }),
-    }), IPC.ANNEX_CLIENT.CHAT_PAGE,
-  ));
-  ipcMain.handle(IPC.ANNEX_CLIENT.MOBILE_READ, withHostValidatedArgs(
-    [stringArg(), stringArg(), stringArg({ optional: true }), objectArg<{ refresh?: boolean }>({
-      optional: true,
-      validate: (opts, argName) => {
-        if (Object.keys(opts).some((k) => k !== 'refresh') || (opts.refresh !== undefined && typeof opts.refresh !== 'boolean')) {
-          throw new Error(`${argName} must be { refresh?: boolean }`);
-        }
-      },
-    })],
-    (_event, satelliteId, resource, id, options) => {
-      if (!MOBILE_READ_RESOURCES.has(resource)) throw new Error('Unsupported remote read');
-      return options !== undefined
-        ? annexClient.requestMobileRead(satelliteId, resource, id, options)
-        : annexClient.requestMobileRead(satelliteId, resource, id);
-    }, IPC.ANNEX_CLIENT.MOBILE_READ,
-  ));
-  ipcMain.handle(IPC.ANNEX_CLIENT.CHAT_ANSWER, withHostValidatedArgs(
-    [stringArg(), objectArg()],
-    (_event, satelliteId, command) => {
-      assertDesktopChatAnswer(command);
-      return annexClient.answerRemoteChatInteraction(satelliteId, command);
-    }, IPC.ANNEX_CLIENT.CHAT_ANSWER,
-  ));
-  ipcMain.handle(IPC.ANNEX_CLIENT.HELPER_ANSWER, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 256 }), stringArg(), booleanArg({ optional: true })],
-    (_event, satelliteId, requestId, answer, force) => {
+  handle(IPC.ANNEX_CLIENT.AGENT_SETTINGS, [host, id], annexClient.requestAgentSettings);
+  handle(IPC.ANNEX_CLIENT.DISPATCHER_DETAILS,
+    [id, objectArg({ optional: true }), stringArg({ maxLength: 2048, optional: true })],
+    (machine, query, expectedAgentId) => query === undefined ? annexClient.requestDispatcherDetails(machine)
+      : annexClient.requestDispatcherDetails(machine, query as SelectedDispatcherPageQuery, expectedAgentId));
+  handle(IPC.ANNEX_CLIENT.AGENT_DETAILS, [host, id, objectArg({ optional: true })], annexClient.requestAgentDetails);
+  handle(IPC.ANNEX_CLIENT.AGENT_CHANGES, [host, id, objectArg()], annexClient.requestAgentChanges);
+  handle(IPC.ANNEX_CLIENT.CONTROLLER_CHAT_PAGE, [host, objectArg({ optional: true })], annexClient.requestControllerChatPage);
+  handle(IPC.ANNEX_CLIENT.CONTROLLER_CHAT_SESSIONS, [host], annexClient.requestControllerChatSessions);
+  handle(IPC.ANNEX_CLIENT.CHAT_PAGE, [host, stringArg(), objectArg<Record<string, unknown>>({ optional: true })], (satelliteId, agentId, opts = {}) => {
+    const { beforeSeq, limit, fullEventSeq, sessionId, permissionRequestId } = opts;
+    return annexClient.requestChatPage(satelliteId, agentId, {
+      ...(typeof beforeSeq === 'number' && { beforeSeq }),
+      ...(typeof limit === 'number' && { limit }),
+      ...(typeof fullEventSeq === 'number' && { fullEventSeq }),
+      ...(typeof sessionId === 'string' && { sessionId }),
+      ...(typeof permissionRequestId === 'string' && { permissionRequestId }),
+    });
+  });
+  handle(IPC.ANNEX_CLIENT.MOBILE_READ, [host, stringArg(), stringArg({ optional: true }), objectArg<{ refresh?: boolean }>({
+    optional: true,
+    validate: (opts, argName) => {
+      if (Object.keys(opts).some((k) => k !== 'refresh') || (opts.refresh !== undefined && typeof opts.refresh !== 'boolean')) {
+        throw new Error(`${argName} must be { refresh?: boolean }`);
+      }
+    },
+  })], (satelliteId, resource, id, options) => {
+    if (!MOBILE_READ_RESOURCES.has(resource)) throw new Error('Unsupported remote read');
+    return options !== undefined
+      ? annexClient.requestMobileRead(satelliteId, resource, id, options)
+      : annexClient.requestMobileRead(satelliteId, resource, id);
+  });
+  handle(IPC.ANNEX_CLIENT.CHAT_ANSWER, [host, objectArg()], (satelliteId, command) => {
+    assertDesktopChatAnswer(command);
+    return annexClient.answerRemoteChatInteraction(satelliteId, command);
+  });
+  handle(IPC.ANNEX_CLIENT.HELPER_ANSWER,
+    [host, stringArg({ maxLength: 256 }), stringArg(), booleanArg({ optional: true })],
+    (satelliteId, requestId, answer, force) => {
       if (answer !== 'approve' && answer !== 'decline') throw new Error('Unsupported helper answer');
       return annexClient.answerRemoteHelperRequest(satelliteId, requestId, answer, force);
-    }, IPC.ANNEX_CLIENT.HELPER_ANSWER,
-  ));
-  ipcMain.handle(IPC.ANNEX_CLIENT.RUNTIME_INFO, withHostValidatedArgs(
-    [stringArg(), stringArg()],
-    (_event, satelliteId, agentId) => annexClient.requestRuntimeInfo(satelliteId, agentId), IPC.ANNEX_CLIENT.RUNTIME_INFO,
-  ));
-  ipcMain.handle(IPC.ANNEX_CLIENT.RUNTIME_SWITCH, withHostValidatedArgs(
-    [stringArg(), stringArg(), stringArg(), stringArg({ optional: true })],
-    (_event, satelliteId, agentId, mode, expectedRuntime) => {
-      if (mode !== 'chat' && mode !== 'terminal' || expectedRuntime !== undefined && expectedRuntime !== 'chat' && expectedRuntime !== 'terminal') throw new Error('Invalid runtime');
-      return annexClient.requestRuntimeSwitch(satelliteId, agentId, mode as RuntimeMode, expectedRuntime as RuntimeMode | undefined);
-    }, IPC.ANNEX_CLIENT.RUNTIME_SWITCH,
-  ));
-  ipcMain.handle(IPC.ANNEX_CLIENT.CHAT_COMMAND, withHostValidatedArgs(
-    [stringArg(), objectArg()],
-    (_event, satelliteId, command) => annexClient.sendChatCommand(satelliteId, command as Record<string, unknown>), IPC.ANNEX_CLIENT.CHAT_COMMAND,
-  ));
-  ipcMain.handle(IPC.ANNEX_CLIENT.RESPOND_PERMISSION, withHostValidatedArgs(
-    [stringArg(), stringArg(), stringArg(), stringArg(), stringArg({ optional: true, maxLength: 80 })],
-    (_event, satelliteId, agentId, requestId, decision, reviewedDigest) => {
+    });
+  handle(IPC.ANNEX_CLIENT.RUNTIME_INFO, [host, stringArg()], annexClient.requestRuntimeInfo);
+  handle(IPC.ANNEX_CLIENT.RUNTIME_SWITCH, [host, stringArg(), stringArg(), stringArg({ optional: true })], (satelliteId, agentId, mode, expectedRuntime) => {
+    if (mode !== 'chat' && mode !== 'terminal' || expectedRuntime !== undefined && expectedRuntime !== 'chat' && expectedRuntime !== 'terminal') throw new Error('Invalid runtime');
+    return annexClient.requestRuntimeSwitch(satelliteId, agentId, mode as RuntimeMode, expectedRuntime as RuntimeMode | undefined);
+  });
+  handle(IPC.ANNEX_CLIENT.CHAT_COMMAND, [host, objectArg()], annexClient.sendChatCommand);
+  handle(IPC.ANNEX_CLIENT.RESPOND_PERMISSION,
+    [host, stringArg(), stringArg(), stringArg(), stringArg({ optional: true, maxLength: 80 })],
+    (satelliteId, agentId, requestId, decision, reviewedDigest) => {
       if (decision !== 'allow' && decision !== 'deny') throw new Error('Invalid permission decision');
       return reviewedDigest === undefined
         ? annexClient.respondPermission(satelliteId, agentId, requestId, decision)
         : annexClient.respondPermission(satelliteId, agentId, requestId, decision, reviewedDigest);
-    }, IPC.ANNEX_CLIENT.RESPOND_PERMISSION,
-  ));
+    });
 
   // A typed host for a satellite, such as its tailnet name (#3058)
-  ipcMain.handle(IPC.ANNEX_CLIENT.SET_SATELLITE_HOST, withHostValidatedArgs(
-    [stringArg(), stringArg({ minLength: 0, maxLength: 300 })],
-    (_event, fingerprint, host) => annexClient.setSatelliteHost(fingerprint, host), IPC.ANNEX_CLIENT.SET_SATELLITE_HOST,
-  ));
+  handle(IPC.ANNEX_CLIENT.SET_SATELLITE_HOST, [host, stringArg({ minLength: 0, maxLength: 300 })], annexClient.setSatelliteHost);
 
   // Forget all satellites (disconnect all + remove all peers + clear state)
   ipcMain.handle(IPC.ANNEX_CLIENT.FORGET_ALL_SATELLITES, withHostSender(() => {
@@ -362,13 +290,10 @@ export function registerAnnexClientHandlers(): void {
     for (const fingerprint of forgotten) noLongerController(fingerprint);
   }, IPC.ANNEX_CLIENT.FORGET_ALL_SATELLITES));
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.FILE_OPERATION, withHostValidatedArgs(
-    [stringArg(), stringArg(), objectArg<RemoteFileRequest>()],
-    (_event, satelliteId, projectId, request) => annexClient.requestFileOperation(satelliteId, projectId, request), IPC.ANNEX_CLIENT.FILE_OPERATION,
-  ));
+  handle(IPC.ANNEX_CLIENT.FILE_OPERATION, [host, stringArg(), objectArg<RemoteFileRequest>()], annexClient.requestFileOperation);
 
   ipcMain.handle(IPC.ANNEX_CLIENT.HUMAN_ACTIONS, withHostSender(async (event, host: string, action: string, value?: unknown) => {
-    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('actions_human_window_required');
+    assertHumanWindow(event, 'actions_human_window_required');
     stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
     if (action === 'catalog') return annexClient.requestActionsCatalog(host);
     if (action === 'admission') return annexClient.requestActionsAdmission(host);
@@ -384,7 +309,7 @@ export function registerAnnexClientHandlers(): void {
   }, IPC.ANNEX_CLIENT.HUMAN_ACTIONS));
 
   ipcMain.handle(IPC.ANNEX_CLIENT.MARKETPLACE, withHostSender(async (event, host: string, action: string, value?: unknown) => {
-    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('marketplace_local_human_surface_required');
+    assertHumanWindow(event, 'marketplace_local_human_surface_required');
     stringArg({ maxLength: 256 })(host, 'host');
     if (action === 'catalog') return annexClient.requestMarketplaceCatalog(host);
     if (action === 'status') { stringArg({ maxLength: 80 })(value, 'operation'); return annexClient.requestMarketplaceStatus(host, value as string); }
@@ -396,7 +321,7 @@ export function registerAnnexClientHandlers(): void {
   }, IPC.ANNEX_CLIENT.MARKETPLACE));
 
   ipcMain.handle(IPC.ANNEX_CLIENT.HUMAN_HELPER_SETTINGS, withHostSender(async (event, host: string, action: string, value?: unknown) => {
-    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('helper_settings_human_window_required');
+    assertHumanWindow(event, 'helper_settings_human_window_required');
     stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
     if (action === 'read') return annexClient.requestHelperSettings(host);
     if (action === 'admission') return annexClient.requestHelperSettingsAdmission(host);
@@ -405,46 +330,21 @@ export function registerAnnexClientHandlers(): void {
     throw new Error('invalid_helper_settings_request');
   }, IPC.ANNEX_CLIENT.HUMAN_HELPER_SETTINGS));
 
-  // File system proxy: read file tree from satellite
-  ipcMain.handle(IPC.ANNEX_CLIENT.FILE_TREE, withHostValidatedArgs(
-    [stringArg(), stringArg(), objectArg({ optional: true })],
-    async (_event, satelliteId, projectId, options) => {
-      return annexClient.requestFileTree(satelliteId, projectId, options);
-    }, IPC.ANNEX_CLIENT.FILE_TREE,
-  ));
+  handle(IPC.ANNEX_CLIENT.FILE_TREE, [host, stringArg(), objectArg({ optional: true })], annexClient.requestFileTree);
+  handle(IPC.ANNEX_CLIENT.FILE_READ, [host, stringArg(), stringArg()], annexClient.requestFileRead);
 
-  // File system proxy: read file content from satellite
-  ipcMain.handle(IPC.ANNEX_CLIENT.FILE_READ, withHostValidatedArgs(
-    [stringArg(), stringArg(), stringArg()],
-    async (_event, satelliteId, projectId, path) => {
-      return annexClient.requestFileRead(satelliteId, projectId, path);
-    }, IPC.ANNEX_CLIENT.FILE_READ,
-  ));
-
-  // Forward clipboard image to a satellite agent
-  ipcMain.handle(IPC.ANNEX_CLIENT.CLIPBOARD_IMAGE, withHostValidatedArgs(
-    [stringArg(), stringArg(), stringArg(), stringArg()],
-    (_event, satelliteId, agentId, base64, mimeType) => {
-      return annexClient.sendToSatellite(satelliteId, {
+  handle(IPC.ANNEX_CLIENT.CLIPBOARD_IMAGE,
+    [host, stringArg(), stringArg(), stringArg()],
+    (satelliteId, agentId, base64, mimeType) => annexClient.sendToSatellite(satelliteId, {
         type: 'clipboard:image',
         payload: { agentId, base64, mimeType },
-      });
-    }, IPC.ANNEX_CLIENT.CLIPBOARD_IMAGE,
-  ));
+      }));
 
-  // Remote parity handlers (#4666, #4669) — require local main-frame human window
-  const assertParityHumanWindow = (event: Electron.IpcMainInvokeEvent, code: string) => {
-    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) {
-      throw new Error(code);
-    }
-  };
-
-  // PTY proxy: spawn a shell on a satellite
   ipcMain.handle(IPC.ANNEX_CLIENT.PTY_SPAWN_SHELL, withHostValidatedArgs(
-    [stringArg(), stringArg(), stringArg(), stringArg({ optional: true }), stringArg({ optional: true })],
+    [host, stringArg(), stringArg(), stringArg({ optional: true }), stringArg({ optional: true })],
     async (event, satelliteId, sessionId, projectId, agentId, worktreeId) => {
       if (worktreeId !== undefined) {
-        assertParityHumanWindow(event, 'worktree_parity_human_window_required');
+        assertHumanWindow(event, 'worktree_parity_human_window_required');
         if (agentId) throw new Error('git_target_conflict');
         if (!isValidRemoteWorktreeId(worktreeId)) throw new Error('invalid_worktree_id');
       }
@@ -461,23 +361,18 @@ export function registerAnnexClientHandlers(): void {
       }
     }, IPC.ANNEX_CLIENT.PTY_SPAWN_SHELL,
   ));
-  ipcMain.handle(IPC.ANNEX_CLIENT.PTY_CLOSE_SHELL, withHostValidatedArgs(
-    [stringArg(), stringArg()],
-    async (_event, satelliteId, sessionId) => { await requestRemoteShell(satelliteId, 'pty:close', { sessionId }, annexClient.sendToSatellite); }, IPC.ANNEX_CLIENT.PTY_CLOSE_SHELL,
-  ));
+  handle(IPC.ANNEX_CLIENT.PTY_CLOSE_SHELL,
+    [host, stringArg()],
+    async (satelliteId, sessionId) => { await requestRemoteShell(satelliteId, 'pty:close', { sessionId }, annexClient.sendToSatellite); });
 
-  // Git proxy: execute git operation on satellite
-  ipcMain.handle(IPC.ANNEX_CLIENT.OPERATION_RECEIPT, withHostValidatedArgs(
-    [stringArg(), stringArg()],
-    (_event, satelliteId, id) => annexClient.requestOperationReceipt(satelliteId, id), IPC.ANNEX_CLIENT.OPERATION_RECEIPT,
-  ));
+  handle(IPC.ANNEX_CLIENT.OPERATION_RECEIPT, [host, stringArg()], annexClient.requestOperationReceipt);
 
   ipcMain.handle(IPC.ANNEX_CLIENT.GIT_OPERATION, withHostValidatedArgs(
-    [stringArg(), stringArg(), objectArg()],
+    [host, stringArg(), objectArg()],
     async (event, satelliteId, projectId, params) => {
       const gitParams = params as annexClient.GitOperationParams;
       if (gitParams.worktreeId !== undefined || gitParams.operation === 'list-worktrees') {
-        assertParityHumanWindow(event, 'git_parity_human_window_required');
+        assertHumanWindow(event, 'git_parity_human_window_required');
       }
       if (gitParams.worktreeId !== undefined) {
         if (gitParams.agentId !== undefined || gitParams.expectedWorktreePath !== undefined) {
@@ -491,365 +386,126 @@ export function registerAnnexClientHandlers(): void {
     }, IPC.ANNEX_CLIENT.GIT_OPERATION,
   ));
 
-  // Session proxy: list sessions on satellite
-  ipcMain.handle(IPC.ANNEX_CLIENT.SESSION_RESUME, withHostValidatedArgs(
-    [stringArg(), stringArg(), stringArg(), stringArg({ optional: true })],
-    (_event, host, agentId, sessionId, message) => annexClient.requestSessionResume(host, agentId, sessionId, message), IPC.ANNEX_CLIENT.SESSION_RESUME,
-  ));
-  ipcMain.handle(IPC.ANNEX_CLIENT.SESSION_LIST, withHostValidatedArgs(
-    [stringArg(), stringArg(), stringArg(), stringArg({ optional: true })],
-    async (_event, satelliteId, agentId, projectId, orchestrator) => {
-      return annexClient.requestSessionList(satelliteId, agentId, projectId, orchestrator);
-    }, IPC.ANNEX_CLIENT.SESSION_LIST,
-  ));
+  handle(IPC.ANNEX_CLIENT.SESSION_RESUME, [host, stringArg(), stringArg(), stringArg({ optional: true })], annexClient.requestSessionResume);
+  handle(IPC.ANNEX_CLIENT.SESSION_LIST, [host, stringArg(), stringArg(), stringArg({ optional: true })], annexClient.requestSessionList);
 
-  // Session proxy: read session transcript from satellite
-  ipcMain.handle(IPC.ANNEX_CLIENT.SESSION_TRANSCRIPT, withHostValidatedArgs(
-    [stringArg(), stringArg(), stringArg(), stringArg(), numberArg(), numberArg(), stringArg({ optional: true })],
-    async (_event, satelliteId, agentId, sessionId, projectId, offset, limit, orchestrator) => {
-      return annexClient.requestSessionTranscript(satelliteId, agentId, sessionId, projectId, offset, limit, orchestrator);
-    }, IPC.ANNEX_CLIENT.SESSION_TRANSCRIPT,
-  ));
+  handle(IPC.ANNEX_CLIENT.SESSION_TRANSCRIPT,
+    [host, stringArg(), stringArg(), stringArg(), numberArg(), numberArg(), stringArg({ optional: true })],
+    annexClient.requestSessionTranscript);
 
-  // Session proxy: get session summary from satellite
-  ipcMain.handle(IPC.ANNEX_CLIENT.SESSION_SUMMARY, withHostValidatedArgs(
-    [stringArg(), stringArg(), stringArg(), stringArg(), stringArg({ optional: true })],
-    async (_event, satelliteId, agentId, sessionId, projectId, orchestrator) => {
-      return annexClient.requestSessionSummary(satelliteId, agentId, sessionId, projectId, orchestrator);
-    }, IPC.ANNEX_CLIENT.SESSION_SUMMARY,
-  ));
+  handle(IPC.ANNEX_CLIENT.SESSION_SUMMARY, [host, stringArg(), stringArg(), stringArg(), stringArg({ optional: true })], annexClient.requestSessionSummary);
+  handle(IPC.ANNEX_CLIENT.AGENT_CREATE_DURABLE, [host, stringArg(), objectArg()], annexClient.requestCreateDurable);
 
-  // Proxy IPC: create a durable agent on a satellite
-  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_CREATE_DURABLE, withHostValidatedArgs(
-    [stringArg(), stringArg(), objectArg()],
-    async (_event, satelliteId, projectId, params) => {
-      return annexClient.requestCreateDurable(satelliteId, projectId, params as {
-        name: string; color: string; model?: string; useWorktree?: boolean;
-        orchestrator?: string; freeAgentMode?: boolean; mcpIds?: string[];
-      });
-    }, IPC.ANNEX_CLIENT.AGENT_CREATE_DURABLE,
-  ));
-
-  // Proxy IPC: delete a durable agent on a satellite
-  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_DELETE_DURABLE, withHostValidatedArgs(
-    [stringArg(), stringArg(), stringArg(), stringArg(), stringArg({ optional: true })],
-    async (_event, satelliteId, projectId, agentId, mode, helpers) => {
+  handle(IPC.ANNEX_CLIENT.AGENT_DELETE_DURABLE,
+    [host, stringArg(), stringArg(), stringArg(), stringArg({ optional: true })],
+    async (satelliteId, projectId, agentId, mode, helpers) => {
       // The satellite checks the choice and refuses anything else.
       return annexClient.requestDeleteDurable(satelliteId, projectId, agentId, mode, helpers as 'dispose' | 'keep' | undefined);
-    }, IPC.ANNEX_CLIENT.AGENT_DELETE_DURABLE,
-  ));
+    });
 
-  // Proxy IPC: get worktree status for a remote agent
-  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_WORKTREE_STATUS, withHostValidatedArgs(
-    [stringArg(), stringArg(), stringArg()],
-    async (_event, satelliteId, projectId, agentId) => {
-      return annexClient.requestWorktreeStatus(satelliteId, projectId, agentId);
-    }, IPC.ANNEX_CLIENT.AGENT_WORKTREE_STATUS,
-  ));
+  handle(IPC.ANNEX_CLIENT.AGENT_WORKTREE_STATUS, [host, stringArg(), stringArg()], annexClient.requestWorktreeStatus);
 
   // Remote agent parity read handlers (#4666)
-  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_LIST_HELPERS, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 240 }), booleanArg({ optional: true }), booleanArg({ optional: true })],
-    (_event, satelliteId, projectId, agentId, recursive, includeDisposed) =>
-      annexClient.requestAgentHelpers(satelliteId, projectId, agentId, { recursive, includeDisposed }), IPC.ANNEX_CLIENT.AGENT_LIST_HELPERS,
-  ));
+  handle(IPC.ANNEX_CLIENT.AGENT_LIST_HELPERS,
+    [host, id, id, booleanArg({ optional: true }), booleanArg({ optional: true })],
+    (satelliteId, projectId, agentId, recursive, includeDisposed) => annexClient.requestAgentHelpers(satelliteId, projectId, agentId, { recursive, includeDisposed }));
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_DISPOSE_CHECKS, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 240 })],
-    (_event, satelliteId, projectId, agentId) =>
-      annexClient.requestAgentDisposeChecks(satelliteId, projectId, agentId), IPC.ANNEX_CLIENT.AGENT_DISPOSE_CHECKS,
-  ));
+  handle(IPC.ANNEX_CLIENT.AGENT_DISPOSE_CHECKS, [host, id, id], annexClient.requestAgentDisposeChecks);
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_DELETE_HELPERS_PREVIEW, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 240 }), stringArg()],
-    (_event, satelliteId, projectId, agentId, choice) => {
+  handle(IPC.ANNEX_CLIENT.AGENT_DELETE_HELPERS_PREVIEW,
+    [host, id, id, stringArg()],
+    (satelliteId, projectId, agentId, choice) => {
       if (choice !== 'dispose' && choice !== 'keep') throw new Error(`Unknown helper choice: ${choice}`);
       return annexClient.requestAgentDeleteHelpersPreview(satelliteId, projectId, agentId, choice);
-    }, IPC.ANNEX_CLIENT.AGENT_DELETE_HELPERS_PREVIEW,
-  ));
+    });
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_HELPER_ACCESS, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 240 }), stringArg({ optional: true, maxLength: 64 })],
-    (_event, satelliteId, projectId, agentId, helperProvider) =>
-      annexClient.requestAgentHelperAccess(satelliteId, projectId, agentId, helperProvider), IPC.ANNEX_CLIENT.AGENT_HELPER_ACCESS,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_GET_GRANTS, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 240 })],
-    async (event, satelliteId, projectId, agentId) => {
-      if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) {
-        throw new Error('agent_grants_human_window_required');
-      }
-      return annexClient.requestAgentGrants(satelliteId, projectId, agentId);
-    }, IPC.ANNEX_CLIENT.AGENT_GET_GRANTS,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_GET_GRANT_TOOLS, withHostValidatedArgs(
-    [stringArg()],
-    (_event, satelliteId) => annexClient.requestAgentGrantTools(satelliteId), IPC.ANNEX_CLIENT.AGENT_GET_GRANT_TOOLS,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_BACKUP_INFO, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 240 })],
-    (_event, satelliteId, projectId) => annexClient.requestAgentBackupInfo(satelliteId, projectId), IPC.ANNEX_CLIENT.AGENT_BACKUP_INFO,
-  ));
+  handle(IPC.ANNEX_CLIENT.AGENT_HELPER_ACCESS, [host, id, id, stringArg({ optional: true, maxLength: 64 })], annexClient.requestAgentHelperAccess);
+  person.grants(IPC.ANNEX_CLIENT.AGENT_GET_GRANTS, [host, id, id], annexClient.requestAgentGrants);
+  handle(IPC.ANNEX_CLIENT.AGENT_GET_GRANT_TOOLS, [host], annexClient.requestAgentGrantTools);
+  handle(IPC.ANNEX_CLIENT.AGENT_BACKUP_INFO, [host, id], annexClient.requestAgentBackupInfo);
 
   // Remote agent parity write handlers (#4666) — require local main-frame human window
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_REMOVE_DISPOSED, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 240 })],
-    async (event, satelliteId, projectId, agentId) => {
-      assertParityHumanWindow(event, 'agent_parity_human_window_required');
-      return annexClient.requestRemoveDisposed(satelliteId, projectId, agentId);
-    }, IPC.ANNEX_CLIENT.AGENT_REMOVE_DISPOSED,
-  ));
+  person.agents(IPC.ANNEX_CLIENT.AGENT_REMOVE_DISPOSED, [host, id, id], annexClient.requestRemoveDisposed);
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_REMOVE_DISPOSED_MANY, withHostValidatedArgs(
-    [stringArg(), arrayArg(objectArg<{ projectId: string; agentId: string }>({
-      validate: (v, name) => {
-        if (typeof v.projectId !== 'string' || typeof v.agentId !== 'string' || !v.projectId || !v.agentId) {
-          throw new Error(`${name} needs a projectId and an agentId`);
-        }
-      },
-    }), { maxLength: 5000 })],
-    async (event, satelliteId, entries) => {
-      assertParityHumanWindow(event, 'agent_parity_human_window_required');
-      return annexClient.requestRemoveDisposedMany(satelliteId, entries);
-    }, IPC.ANNEX_CLIENT.AGENT_REMOVE_DISPOSED_MANY,
-  ));
+  person.agents(IPC.ANNEX_CLIENT.AGENT_REMOVE_DISPOSED_MANY, [host, arrayArg(objectArg<{ projectId: string; agentId: string }>({
+    validate: (v, name) => {
+      if (typeof v.projectId !== 'string' || typeof v.agentId !== 'string' || !v.projectId || !v.agentId) {
+        throw new Error(`${name} needs a projectId and an agentId`);
+      }
+    },
+  }), { maxLength: 5000 })], annexClient.requestRemoveDisposedMany);
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_TURN_OFF_ORCHESTRATION, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 240 }), stringArg(), booleanArg({ optional: true })],
-    async (event, satelliteId, projectId, agentId, choice, force) => {
-      assertParityHumanWindow(event, 'agent_parity_human_window_required');
+  person.agents(IPC.ANNEX_CLIENT.AGENT_TURN_OFF_ORCHESTRATION,
+    [host, id, id, stringArg(), booleanArg({ optional: true })],
+    (satelliteId, projectId, agentId, choice, force) => {
       if (choice !== 'keep' && choice !== 'dispose' && choice !== 'cancel') throw new Error(`Unknown choice: ${choice}`);
       return annexClient.requestTurnOffOrchestration(satelliteId, projectId, agentId, choice, force);
-    }, IPC.ANNEX_CLIENT.AGENT_TURN_OFF_ORCHESTRATION,
-  ));
+    });
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_UPDATE_SESSION_NAME, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 240 }), stringArg({ maxLength: 1024 }), stringArg({ optional: true, maxLength: 200 })],
-    async (event, satelliteId, projectId, agentId, sessionId, friendlyName) => {
-      assertParityHumanWindow(event, 'agent_parity_human_window_required');
-      return annexClient.requestUpdateSessionName(satelliteId, projectId, agentId, sessionId, friendlyName ?? null);
-    }, IPC.ANNEX_CLIENT.AGENT_UPDATE_SESSION_NAME,
-  ));
+  person.agents(IPC.ANNEX_CLIENT.AGENT_UPDATE_SESSION_NAME,
+    [host, id, id, stringArg({ maxLength: 1024 }), stringArg({ optional: true, maxLength: 200 })],
+    (satelliteId, projectId, agentId, sessionId, friendlyName) => annexClient.requestUpdateSessionName(satelliteId, projectId, agentId, sessionId, friendlyName ?? null));
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_SET_GRANT, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 240 }), objectArg<Omit<import('../../shared/agent-grant-changes').GrantChange, 'by' | 'at'>>()],
-    async (event, satelliteId, projectId, agentId, change) => {
-      assertParityHumanWindow(event, 'agent_grants_human_window_required');
-      return annexClient.requestSetAgentGrant(satelliteId, projectId, agentId, change);
-    }, IPC.ANNEX_CLIENT.AGENT_SET_GRANT,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_RESET_GRANTS, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 240 })],
-    async (event, satelliteId, projectId, agentId) => {
-      assertParityHumanWindow(event, 'agent_grants_human_window_required');
-      return annexClient.requestResetAgentGrants(satelliteId, projectId, agentId);
-    }, IPC.ANNEX_CLIENT.AGENT_RESET_GRANTS,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_UNDO_GRANT_CHANGE, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 240 }), stringArg({ maxLength: 128 })],
-    async (event, satelliteId, projectId, agentId, historyEntryId) => {
-      assertParityHumanWindow(event, 'agent_grants_human_window_required');
-      return annexClient.requestUndoAgentGrantChange(satelliteId, projectId, agentId, historyEntryId);
-    }, IPC.ANNEX_CLIENT.AGENT_UNDO_GRANT_CHANGE,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_RESTORE_FROM_BACKUP, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 240 })],
-    async (event, satelliteId, projectId) => {
-      assertParityHumanWindow(event, 'agent_parity_human_window_required');
-      return annexClient.requestRestoreFromBackup(satelliteId, projectId);
-    }, IPC.ANNEX_CLIENT.AGENT_RESTORE_FROM_BACKUP,
-  ));
+  person.grants(IPC.ANNEX_CLIENT.AGENT_SET_GRANT, [host, id, id, objectArg()], annexClient.requestSetAgentGrant);
+  person.grants(IPC.ANNEX_CLIENT.AGENT_RESET_GRANTS, [host, id, id], annexClient.requestResetAgentGrants);
+  person.grants(IPC.ANNEX_CLIENT.AGENT_UNDO_GRANT_CHANGE, [host, id, id, stringArg({ maxLength: 128 })], annexClient.requestUndoAgentGrantChange);
+  person.agents(IPC.ANNEX_CLIENT.AGENT_RESTORE_FROM_BACKUP, [host, id], annexClient.requestRestoreFromBackup);
 
   // Remote app settings and logging parity (#4140, #4674)
-  ipcMain.handle(IPC.ANNEX_CLIENT.APP_GET_LOGGING_SETTINGS, withHostValidatedArgs(
-    [stringArg()],
-    (_event, satelliteId) => annexClient.requestAppLoggingSettings(satelliteId), IPC.ANNEX_CLIENT.APP_GET_LOGGING_SETTINGS,
-  ));
+  handle(IPC.ANNEX_CLIENT.APP_GET_LOGGING_SETTINGS, [host], annexClient.requestAppLoggingSettings);
+  person.app(IPC.ANNEX_CLIENT.APP_SAVE_LOGGING_SETTINGS, [host, objectArg()], annexClient.requestSaveAppLoggingSettings);
+  handle(IPC.ANNEX_CLIENT.APP_GET_LOGGING_NAMESPACES, [host], annexClient.requestAppLoggingNamespaces);
+  handle(IPC.ANNEX_CLIENT.APP_GET_THEME, [host], annexClient.requestAppTheme);
+  handle(IPC.ANNEX_CLIENT.APP_GET_ORCHESTRATOR_SETTINGS, [host], annexClient.requestAppOrchestratorSettings);
+  handle(IPC.ANNEX_CLIENT.APP_GET_HEADLESS_SETTINGS, [host], annexClient.requestAppHeadlessSettings);
+  handle(IPC.ANNEX_CLIENT.APP_GET_ORCHESTRATION_SETTINGS, [host], annexClient.requestAppOrchestrationSettings);
+  handle(IPC.ANNEX_CLIENT.APP_GET_SESSION_SETTINGS, [host], annexClient.requestAppSessionSettings);
+  handle(IPC.ANNEX_CLIENT.APP_GET_EXPERIMENTAL_SETTINGS, [host], annexClient.requestAppExperimentalSettings);
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.APP_SAVE_LOGGING_SETTINGS, withHostValidatedArgs(
-    [stringArg(), objectArg<import('../../shared/remote-app-parity').RemoteLoggingSettingsPatch>()],
-    async (event, satelliteId, patch) => {
-      assertParityHumanWindow(event, 'app_parity_human_window_required');
-      return annexClient.requestSaveAppLoggingSettings(satelliteId, patch);
-    }, IPC.ANNEX_CLIENT.APP_SAVE_LOGGING_SETTINGS,
-  ));
+  handle(IPC.ANNEX_CLIENT.APP_GET_USAGE_SUMMARY, [host, numberArg({ integer: true, min: 1 }), objectArg<UsageSummaryOptions>({
+    optional: true,
+    validate: (options, argName) => {
+      if (options.refreshQuota !== true || Object.keys(options).length !== 1) {
+        throw new Error(`${argName} must be { refreshQuota: true }`);
+      }
+    },
+  })], (satelliteId, days, options) => {
+    if (days !== 1 && days !== 7) throw new Error('days must be 1 or 7');
+    return options !== undefined
+      ? annexClient.requestAppUsageSummary(satelliteId, days, options)
+      : annexClient.requestAppUsageSummary(satelliteId, days);
+  });
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.APP_GET_LOGGING_NAMESPACES, withHostValidatedArgs(
-    [stringArg()],
-    (_event, satelliteId) => annexClient.requestAppLoggingNamespaces(satelliteId), IPC.ANNEX_CLIENT.APP_GET_LOGGING_NAMESPACES,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.APP_GET_THEME, withHostValidatedArgs(
-    [stringArg()],
-    (_event, satelliteId) => annexClient.requestAppTheme(satelliteId), IPC.ANNEX_CLIENT.APP_GET_THEME,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.APP_GET_ORCHESTRATOR_SETTINGS, withHostValidatedArgs(
-    [stringArg()],
-    (_event, satelliteId) => annexClient.requestAppOrchestratorSettings(satelliteId), IPC.ANNEX_CLIENT.APP_GET_ORCHESTRATOR_SETTINGS,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.APP_GET_HEADLESS_SETTINGS, withHostValidatedArgs(
-    [stringArg()],
-    (_event, satelliteId) => annexClient.requestAppHeadlessSettings(satelliteId), IPC.ANNEX_CLIENT.APP_GET_HEADLESS_SETTINGS,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.APP_GET_ORCHESTRATION_SETTINGS, withHostValidatedArgs(
-    [stringArg()],
-    (_event, satelliteId) => annexClient.requestAppOrchestrationSettings(satelliteId), IPC.ANNEX_CLIENT.APP_GET_ORCHESTRATION_SETTINGS,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.APP_GET_SESSION_SETTINGS, withHostValidatedArgs(
-    [stringArg()],
-    (_event, satelliteId) => annexClient.requestAppSessionSettings(satelliteId), IPC.ANNEX_CLIENT.APP_GET_SESSION_SETTINGS,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.APP_GET_EXPERIMENTAL_SETTINGS, withHostValidatedArgs(
-    [stringArg()],
-    (_event, satelliteId) => annexClient.requestAppExperimentalSettings(satelliteId), IPC.ANNEX_CLIENT.APP_GET_EXPERIMENTAL_SETTINGS,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.APP_GET_USAGE_SUMMARY, withHostValidatedArgs(
-    [stringArg(), numberArg({ integer: true, min: 1 }), objectArg<import('../../shared/usage-summary').UsageSummaryOptions>({
-      optional: true,
-      validate: (options, argName) => {
-        if (options.refreshQuota !== true || Object.keys(options).length !== 1) {
-          throw new Error(`${argName} must be { refreshQuota: true }`);
-        }
-      },
-    })],
-    (_event, satelliteId, days, options) => {
-      if (days !== 1 && days !== 7) throw new Error('days must be 1 or 7');
-      return options !== undefined
-        ? annexClient.requestAppUsageSummary(satelliteId, days, options)
-        : annexClient.requestAppUsageSummary(satelliteId, days);
-    }, IPC.ANNEX_CLIENT.APP_GET_USAGE_SUMMARY,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.APP_GET_UPDATE_STATUS, withHostValidatedArgs(
-    [stringArg()],
-    (_event, satelliteId) => annexClient.requestAppUpdateStatus(satelliteId), IPC.ANNEX_CLIENT.APP_GET_UPDATE_STATUS,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.APP_SAVE_THEME, withHostValidatedArgs(
-    [stringArg(), objectArg<import('../../shared/remote-app-parity').RemoteThemeSaveRequest>()],
-    async (event, satelliteId, input) => {
-      assertParityHumanWindow(event, 'app_parity_human_window_required');
-      return annexClient.requestSaveAppTheme(satelliteId, input);
-    }, IPC.ANNEX_CLIENT.APP_SAVE_THEME,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.APP_SAVE_ORCHESTRATOR_SETTINGS, withHostValidatedArgs(
-    [stringArg(), objectArg<import('../../shared/remote-app-parity').RemoteOrchestratorSettingsPatch>()],
-    async (event, satelliteId, patch) => {
-      assertParityHumanWindow(event, 'app_parity_human_window_required');
-      return annexClient.requestSaveAppOrchestratorSettings(satelliteId, patch);
-    }, IPC.ANNEX_CLIENT.APP_SAVE_ORCHESTRATOR_SETTINGS,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.APP_SET_ORCHESTRATOR_HOOK_SERVER, withHostValidatedArgs(
-    [stringArg(), objectArg<import('../../shared/remote-app-parity').RemoteOrchestratorHookServerRequest>()],
-    async (event, satelliteId, input) => {
-      assertParityHumanWindow(event, 'app_parity_human_window_required');
-      return annexClient.requestSetAppOrchestratorHookServer(satelliteId, input);
-    }, IPC.ANNEX_CLIENT.APP_SET_ORCHESTRATOR_HOOK_SERVER,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.APP_SAVE_HEADLESS_SETTINGS, withHostValidatedArgs(
-    [stringArg(), objectArg<import('../../shared/remote-app-parity').RemoteHeadlessSettingsPatch>()],
-    async (event, satelliteId, patch) => {
-      assertParityHumanWindow(event, 'app_parity_human_window_required');
-      return annexClient.requestSaveAppHeadlessSettings(satelliteId, patch);
-    }, IPC.ANNEX_CLIENT.APP_SAVE_HEADLESS_SETTINGS,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.APP_GET_DEFAULT_ACCESS, withHostValidatedArgs(
-    [stringArg()],
-    (_event, satelliteId) => annexClient.requestAppDefaultAccess(satelliteId), IPC.ANNEX_CLIENT.APP_GET_DEFAULT_ACCESS,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.APP_SET_DEFAULT_ACCESS, withHostValidatedArgs(
-    [stringArg(), objectArg<import('../../shared/remote-app-parity').RemoteDefaultAccessRequest>()],
-    async (event, satelliteId, input) => {
-      assertParityHumanWindow(event, 'app_parity_human_window_required');
-      return annexClient.requestSetAppDefaultAccess(satelliteId, input);
-    }, IPC.ANNEX_CLIENT.APP_SET_DEFAULT_ACCESS,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.APP_SAVE_ORCHESTRATION_SETTINGS, withHostValidatedArgs(
-    [stringArg(), objectArg<import('../../shared/remote-app-parity').RemoteOrchestrationSettingsPatch>()],
-    async (event, satelliteId, patch) => {
-      assertParityHumanWindow(event, 'app_parity_human_window_required');
-      return annexClient.requestSaveAppOrchestrationSettings(satelliteId, patch);
-    }, IPC.ANNEX_CLIENT.APP_SAVE_ORCHESTRATION_SETTINGS,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.APP_SAVE_SESSION_SETTINGS, withHostValidatedArgs(
-    [stringArg(), objectArg<import('../../shared/remote-app-parity').RemoteSessionSettingsPatch>()],
-    async (event, satelliteId, patch) => {
-      assertParityHumanWindow(event, 'app_parity_human_window_required');
-      return annexClient.requestSaveAppSessionSettings(satelliteId, patch);
-    }, IPC.ANNEX_CLIENT.APP_SAVE_SESSION_SETTINGS,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.APP_GET_FEEDBACK_STATUS, withHostValidatedArgs(
-    [stringArg()],
-    (_event, satelliteId) => annexClient.requestAppFeedbackStatus(satelliteId), IPC.ANNEX_CLIENT.APP_GET_FEEDBACK_STATUS,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.APP_CONNECT_FEEDBACK, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 256 })],
-    async (event, satelliteId, invitation) => {
-      assertParityHumanWindow(event, 'app_parity_human_window_required');
-      return annexClient.requestConnectAppFeedback(satelliteId, invitation);
-    }, IPC.ANNEX_CLIENT.APP_CONNECT_FEEDBACK,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.APP_DISCONNECT_FEEDBACK, withHostValidatedArgs(
-    [stringArg()],
-    async (event, satelliteId) => {
-      assertParityHumanWindow(event, 'app_parity_human_window_required');
-      return annexClient.requestDisconnectAppFeedback(satelliteId);
-    }, IPC.ANNEX_CLIENT.APP_DISCONNECT_FEEDBACK,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.APP_RELEASE_HELD_FEEDBACK, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 128 })],
-    async (event, satelliteId, releaseToken) => {
-      assertParityHumanWindow(event, 'app_parity_human_window_required');
-      return annexClient.requestReleaseHeldAppFeedback(satelliteId, releaseToken);
-    }, IPC.ANNEX_CLIENT.APP_RELEASE_HELD_FEEDBACK,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.APP_CLEAR_HELD_FEEDBACK, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 128 })],
-    async (event, satelliteId, clearToken) => {
-      assertParityHumanWindow(event, 'app_parity_human_window_required');
-      return annexClient.requestClearHeldAppFeedback(satelliteId, clearToken);
-    }, IPC.ANNEX_CLIENT.APP_CLEAR_HELD_FEEDBACK,
-  ));
+  handle(IPC.ANNEX_CLIENT.APP_GET_UPDATE_STATUS, [host], annexClient.requestAppUpdateStatus);
+  person.app(IPC.ANNEX_CLIENT.APP_SAVE_THEME, [host, objectArg()], annexClient.requestSaveAppTheme);
+  person.app(IPC.ANNEX_CLIENT.APP_SAVE_ORCHESTRATOR_SETTINGS, [host, objectArg()], annexClient.requestSaveAppOrchestratorSettings);
+  person.app(IPC.ANNEX_CLIENT.APP_SET_ORCHESTRATOR_HOOK_SERVER, [host, objectArg()], annexClient.requestSetAppOrchestratorHookServer);
+  person.app(IPC.ANNEX_CLIENT.APP_SAVE_HEADLESS_SETTINGS, [host, objectArg()], annexClient.requestSaveAppHeadlessSettings);
+  handle(IPC.ANNEX_CLIENT.APP_GET_DEFAULT_ACCESS, [host], annexClient.requestAppDefaultAccess);
+  person.app(IPC.ANNEX_CLIENT.APP_SET_DEFAULT_ACCESS, [host, objectArg()], annexClient.requestSetAppDefaultAccess);
+  person.app(IPC.ANNEX_CLIENT.APP_SAVE_ORCHESTRATION_SETTINGS, [host, objectArg()], annexClient.requestSaveAppOrchestrationSettings);
+  person.app(IPC.ANNEX_CLIENT.APP_SAVE_SESSION_SETTINGS, [host, objectArg()], annexClient.requestSaveAppSessionSettings);
+  handle(IPC.ANNEX_CLIENT.APP_GET_FEEDBACK_STATUS, [host], annexClient.requestAppFeedbackStatus);
+  person.app(IPC.ANNEX_CLIENT.APP_CONNECT_FEEDBACK, [host, stringArg({ maxLength: 256 })], annexClient.requestConnectAppFeedback);
+  person.app(IPC.ANNEX_CLIENT.APP_DISCONNECT_FEEDBACK, [host], annexClient.requestDisconnectAppFeedback);
+  person.app(IPC.ANNEX_CLIENT.APP_RELEASE_HELD_FEEDBACK, [host, stringArg({ maxLength: 128 })], annexClient.requestReleaseHeldAppFeedback);
+  person.app(IPC.ANNEX_CLIENT.APP_CLEAR_HELD_FEEDBACK, [host, stringArg({ maxLength: 128 })], annexClient.requestClearHeldAppFeedback);
 
   // Remote telemetry settings & backfill parity (#4665)
-  const telemetryDestinationArg = (value: unknown, argName: string): import('../../shared/telemetry/settings-types').TelemetryDestinationKind => {
+  const telemetryDestinationArg = (value: unknown, argName: string): TelemetryDestinationKind => {
     if (value !== 'azure' && value !== 'otlp' && value !== 'framebriar') {
       throw new Error(`Invalid argument ${argName}: must be a telemetry destination`);
     }
     return value;
   };
-  const telemetryBackfillRangeArg = (value: unknown, argName: string): import('../../shared/telemetry/settings-types').BackfillRange => {
+  const telemetryBackfillRangeArg = (value: unknown, argName: string): BackfillRange => {
     if (value !== 'all' && value !== 1 && value !== 7 && value !== 30) {
       throw new Error(`Invalid argument ${argName}: must be 1, 7, 30 or all`);
     }
     return value;
   };
-  const telemetrySaveAckArg = objectArg<import('../../shared/remote-telemetry-parity').RemoteTelemetrySaveAcknowledgements>({
+  const telemetrySaveAckArg = objectArg<RemoteTelemetrySaveAcknowledgements>({
     optional: true,
     validate: (v, argName) => {
       for (const [key, val] of Object.entries(v)) {
@@ -865,7 +521,7 @@ export function registerAnnexClientHandlers(): void {
       }
     },
   });
-  const telemetryOtlpConfigArg = objectArg<import('../../shared/remote-telemetry-parity').RemoteTelemetryOtlpConfigInput>({
+  const telemetryOtlpConfigArg = objectArg<RemoteTelemetryOtlpConfigInput>({
     validate: (v, argName) => {
       if (Object.keys(v).some((k) => k !== 'endpoint' && k !== 'headers')) {
         throw new Error(`Invalid argument ${argName}: unrecognized field`);
@@ -893,476 +549,152 @@ export function registerAnnexClientHandlers(): void {
     },
   });
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.APP_GET_TELEMETRY_STATUS, withHostValidatedArgs(
-    [stringArg()],
-    (_event, satelliteId) => annexClient.requestAppTelemetryStatus(satelliteId), IPC.ANNEX_CLIENT.APP_GET_TELEMETRY_STATUS,
-  ));
+  handle(IPC.ANNEX_CLIENT.APP_GET_TELEMETRY_STATUS, [host], annexClient.requestAppTelemetryStatus);
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.APP_SAVE_TELEMETRY_AZURE, withHostValidatedArgs(
-    [stringArg(), stringArg({ minLength: 1, maxLength: 4096 }), telemetrySaveAckArg],
-    async (event, satelliteId, connectionString, ack) => {
-      assertParityHumanWindow(event, 'app_parity_human_window_required');
+  person.app(IPC.ANNEX_CLIENT.APP_SAVE_TELEMETRY_AZURE,
+    [host, stringArg({ minLength: 1, maxLength: 4096 }), telemetrySaveAckArg],
+    (satelliteId, connectionString, ack) => {
       if (Buffer.byteLength(connectionString, 'utf8') > 4096) throw new Error('Invalid argument connectionString');
       return ack !== undefined
         ? annexClient.requestAppTelemetrySaveAzure(satelliteId, connectionString, ack)
         : annexClient.requestAppTelemetrySaveAzure(satelliteId, connectionString);
-    }, IPC.ANNEX_CLIENT.APP_SAVE_TELEMETRY_AZURE,
-  ));
+    });
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.APP_CLEAR_TELEMETRY_AZURE, withHostValidatedArgs(
-    [stringArg()],
-    async (event, satelliteId) => {
-      assertParityHumanWindow(event, 'app_parity_human_window_required');
-      return annexClient.requestAppTelemetryClearAzure(satelliteId);
-    }, IPC.ANNEX_CLIENT.APP_CLEAR_TELEMETRY_AZURE,
-  ));
+  person.app(IPC.ANNEX_CLIENT.APP_CLEAR_TELEMETRY_AZURE, [host], annexClient.requestAppTelemetryClearAzure);
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.APP_SAVE_TELEMETRY_OTLP, withHostValidatedArgs(
-    [stringArg(), telemetryOtlpConfigArg, telemetrySaveAckArg],
-    async (event, satelliteId, input, ack) => {
-      assertParityHumanWindow(event, 'app_parity_human_window_required');
-      return ack !== undefined
+  person.app(IPC.ANNEX_CLIENT.APP_SAVE_TELEMETRY_OTLP,
+    [host, telemetryOtlpConfigArg, telemetrySaveAckArg],
+    (satelliteId, input, ack) => ack !== undefined
         ? annexClient.requestAppTelemetrySaveOtlp(satelliteId, input, ack)
-        : annexClient.requestAppTelemetrySaveOtlp(satelliteId, input);
-    }, IPC.ANNEX_CLIENT.APP_SAVE_TELEMETRY_OTLP,
-  ));
+        : annexClient.requestAppTelemetrySaveOtlp(satelliteId, input));
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.APP_CLEAR_TELEMETRY_OTLP, withHostValidatedArgs(
-    [stringArg()],
-    async (event, satelliteId) => {
-      assertParityHumanWindow(event, 'app_parity_human_window_required');
-      return annexClient.requestAppTelemetryClearOtlp(satelliteId);
-    }, IPC.ANNEX_CLIENT.APP_CLEAR_TELEMETRY_OTLP,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.APP_GET_TELEMETRY_BACKFILL_OFFER, withHostValidatedArgs(
-    [stringArg(), telemetryDestinationArg],
-    (_event, satelliteId, destination) => annexClient.requestAppTelemetryBackfillOffer(satelliteId, destination), IPC.ANNEX_CLIENT.APP_GET_TELEMETRY_BACKFILL_OFFER,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.APP_GET_TELEMETRY_BACKFILL_STATUS, withHostValidatedArgs(
-    [stringArg(), telemetryDestinationArg],
-    (_event, satelliteId, destination) => annexClient.requestAppTelemetryBackfillStatus(satelliteId, destination), IPC.ANNEX_CLIENT.APP_GET_TELEMETRY_BACKFILL_STATUS,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.APP_START_TELEMETRY_BACKFILL, withHostValidatedArgs(
-    [stringArg(), telemetryDestinationArg, telemetryBackfillRangeArg],
-    async (event, satelliteId, destination, range) => {
-      assertParityHumanWindow(event, 'app_parity_human_window_required');
-      return annexClient.requestAppTelemetryBackfillStart(satelliteId, destination, range);
-    }, IPC.ANNEX_CLIENT.APP_START_TELEMETRY_BACKFILL,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.APP_CANCEL_TELEMETRY_BACKFILL, withHostValidatedArgs(
-    [stringArg(), telemetryDestinationArg],
-    async (event, satelliteId, destination) => {
-      assertParityHumanWindow(event, 'app_parity_human_window_required');
-      return annexClient.requestAppTelemetryBackfillCancel(satelliteId, destination);
-    }, IPC.ANNEX_CLIENT.APP_CANCEL_TELEMETRY_BACKFILL,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.APP_DISMISS_TELEMETRY_BACKFILL, withHostValidatedArgs(
-    [stringArg(), telemetryDestinationArg],
-    async (event, satelliteId, destination) => {
-      assertParityHumanWindow(event, 'app_parity_human_window_required');
-      return annexClient.requestAppTelemetryBackfillDismiss(satelliteId, destination);
-    }, IPC.ANNEX_CLIENT.APP_DISMISS_TELEMETRY_BACKFILL,
-  ));
+  person.app(IPC.ANNEX_CLIENT.APP_CLEAR_TELEMETRY_OTLP, [host], annexClient.requestAppTelemetryClearOtlp);
+  handle(IPC.ANNEX_CLIENT.APP_GET_TELEMETRY_BACKFILL_OFFER, [host, telemetryDestinationArg], annexClient.requestAppTelemetryBackfillOffer);
+  handle(IPC.ANNEX_CLIENT.APP_GET_TELEMETRY_BACKFILL_STATUS, [host, telemetryDestinationArg], annexClient.requestAppTelemetryBackfillStatus);
+  person.app(IPC.ANNEX_CLIENT.APP_START_TELEMETRY_BACKFILL, [host, telemetryDestinationArg, telemetryBackfillRangeArg], annexClient.requestAppTelemetryBackfillStart);
+  person.app(IPC.ANNEX_CLIENT.APP_CANCEL_TELEMETRY_BACKFILL, [host, telemetryDestinationArg], annexClient.requestAppTelemetryBackfillCancel);
+  person.app(IPC.ANNEX_CLIENT.APP_DISMISS_TELEMETRY_BACKFILL, [host, telemetryDestinationArg], annexClient.requestAppTelemetryBackfillDismiss);
 
   // Remote Annex settings and network-member parity (#4676)
-  ipcMain.handle(IPC.ANNEX_CLIENT.ANNEX_GET_SETTINGS, withHostValidatedArgs(
-    [stringArg()],
-    (_event, satelliteId) => annexClient.requestAnnexSettings(satelliteId), IPC.ANNEX_CLIENT.ANNEX_GET_SETTINGS,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.ANNEX_LIST_NETWORK_MEMBERS, withHostValidatedArgs(
-    [stringArg()],
-    (_event, satelliteId) => annexClient.requestAnnexNetworkMembers(satelliteId), IPC.ANNEX_CLIENT.ANNEX_LIST_NETWORK_MEMBERS,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.ANNEX_RENAME_DEVICE, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 256 }), stringArg({ maxLength: 200 })],
-    async (event, satelliteId, fingerprint, name) => {
-      assertParityHumanWindow(event, 'annex_parity_human_window_required');
-      return annexClient.requestRenameAnnexDevice(satelliteId, fingerprint, name);
-    }, IPC.ANNEX_CLIENT.ANNEX_RENAME_DEVICE,
-  ));
+  handle(IPC.ANNEX_CLIENT.ANNEX_GET_SETTINGS, [host], annexClient.requestAnnexSettings);
+  handle(IPC.ANNEX_CLIENT.ANNEX_LIST_NETWORK_MEMBERS, [host], annexClient.requestAnnexNetworkMembers);
+  person.annex(IPC.ANNEX_CLIENT.ANNEX_RENAME_DEVICE, [host, stringArg({ maxLength: 256 }), stringArg({ maxLength: 200 })], annexClient.requestRenameAnnexDevice);
 
   // Remote managed library & template write parity (#4662) — require local main-frame human window
-  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_CREATE_PART, withHostValidatedArgs(
-    [stringArg(), objectArg<import('../../shared/remote-managed-writes').RemoteCreateManagedPartInput>()],
-    async (event, satelliteId, input) => {
-      assertParityHumanWindow(event, 'managed_parity_human_window_required');
-      return annexClient.requestCreateManagedPart(satelliteId, input);
-    }, IPC.ANNEX_CLIENT.MANAGED_CREATE_PART,
-  ));
+  person.managed(IPC.ANNEX_CLIENT.MANAGED_CREATE_PART, [host, objectArg()], annexClient.requestCreateManagedPart);
+  person.managed(IPC.ANNEX_CLIENT.MANAGED_UPDATE_PART, [host, partId, objectArg()], annexClient.requestUpdateManagedPart);
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_UPDATE_PART, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 128 }), objectArg<import('../../shared/remote-managed-writes').RemoteUpdateManagedPartInput>()],
-    async (event, satelliteId, partId, input) => {
-      assertParityHumanWindow(event, 'managed_parity_human_window_required');
-      return annexClient.requestUpdateManagedPart(satelliteId, partId, input);
-    }, IPC.ANNEX_CLIENT.MANAGED_UPDATE_PART,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_FORK_PART, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 128 }), objectArg<import('../../shared/remote-managed-writes').RemoteForkManagedPartInput>({ optional: true })],
-    async (event, satelliteId, partId, input) => {
-      assertParityHumanWindow(event, 'managed_parity_human_window_required');
-      return input !== undefined
+  person.managed(IPC.ANNEX_CLIENT.MANAGED_FORK_PART,
+    [host, partId, objectArg<RemoteForkManagedPartInput>({ optional: true })],
+    (satelliteId, partId, input) => input !== undefined
         ? annexClient.requestForkManagedPart(satelliteId, partId, input)
-        : annexClient.requestForkManagedPart(satelliteId, partId);
-    }, IPC.ANNEX_CLIENT.MANAGED_FORK_PART,
-  ));
+        : annexClient.requestForkManagedPart(satelliteId, partId));
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_DELETE_PART, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 128 }), objectArg<import('../../shared/remote-managed-writes').RemoteDeleteManagedPartInput>()],
-    async (event, satelliteId, partId, input) => {
-      assertParityHumanWindow(event, 'managed_parity_human_window_required');
-      return annexClient.requestDeleteManagedPart(satelliteId, partId, input);
-    }, IPC.ANNEX_CLIENT.MANAGED_DELETE_PART,
-  ));
+  person.managed(IPC.ANNEX_CLIENT.MANAGED_DELETE_PART, [host, partId, objectArg()], annexClient.requestDeleteManagedPart);
+  person.managed(IPC.ANNEX_CLIENT.MANAGED_RESTORE_PART_REVISION, [host, partId, objectArg()], annexClient.requestRestoreManagedPartRevision);
+  person.managed(IPC.ANNEX_CLIENT.MANAGED_DELETE_TEMPLATE, [host, stringArg({ maxLength: 128 })], annexClient.requestDeleteManagedTemplate);
+  person.managed(IPC.ANNEX_CLIENT.MANAGED_TEMPLATE_FROM_AGENT, [host, id, id, objectArg()], annexClient.requestCreateTemplateFromAgent);
+  person.managed(IPC.ANNEX_CLIENT.MANAGED_CREATE_AGENT, [host, id, objectArg()], annexClient.requestCreateManagedAgent);
+  person.managed(IPC.ANNEX_CLIENT.MANAGED_CONVERT_AGENT, [host, id, id, objectArg()], annexClient.requestConvertAgentToManaged);
+  person.managed(IPC.ANNEX_CLIENT.MANAGED_UNMANAGE_AGENT, [host, id, id, objectArg()], annexClient.requestUnmanageAgent);
+  person.managed(IPC.ANNEX_CLIENT.MANAGED_APPLY_SETTINGS, [host, id, id, objectArg()], annexClient.requestApplyManagedSettings);
+  person.managed(IPC.ANNEX_CLIENT.MANAGED_SET_CLUBHOUSE_FEATURES, [host, id, id, objectArg()], annexClient.requestSetClubhouseFeatures);
+  person.managed(IPC.ANNEX_CLIENT.MANAGED_REMOVE_PERSONA_COPIES, [host, id, id, objectArg()], annexClient.requestRemovePersonaCopies);
+  person.managed(IPC.ANNEX_CLIENT.MANAGED_REVIEW_PROJECT_PART, [host, id, objectArg()], annexClient.requestReviewProjectPart);
+  person.managed(IPC.ANNEX_CLIENT.MANAGED_ADD_PROJECT_PART, [host, id, objectArg()], annexClient.requestAddProjectPart);
+  person.managed(IPC.ANNEX_CLIENT.MANAGED_UPDATE_PROJECT_PART, [host, id, partId, objectArg()], annexClient.requestUpdateProjectPart);
+  person.managed(IPC.ANNEX_CLIENT.MANAGED_KEEP_PROJECT_PART, [host, id, partId, objectArg()], annexClient.requestKeepProjectPart);
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_RESTORE_PART_REVISION, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 128 }), objectArg<import('../../shared/remote-managed-writes').RemoteRestorePartRevisionInput>()],
-    async (event, satelliteId, partId, input) => {
-      assertParityHumanWindow(event, 'managed_parity_human_window_required');
-      return annexClient.requestRestoreManagedPartRevision(satelliteId, partId, input);
-    }, IPC.ANNEX_CLIENT.MANAGED_RESTORE_PART_REVISION,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_DELETE_TEMPLATE, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 128 })],
-    async (event, satelliteId, templateId) => {
-      assertParityHumanWindow(event, 'managed_parity_human_window_required');
-      return annexClient.requestDeleteManagedTemplate(satelliteId, templateId);
-    }, IPC.ANNEX_CLIENT.MANAGED_DELETE_TEMPLATE,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_TEMPLATE_FROM_AGENT, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 240 }), objectArg<import('../../shared/remote-managed-writes').RemoteTemplateFromAgentInput>()],
-    async (event, satelliteId, projectId, agentId, input) => {
-      assertParityHumanWindow(event, 'managed_parity_human_window_required');
-      return annexClient.requestCreateTemplateFromAgent(satelliteId, projectId, agentId, input);
-    }, IPC.ANNEX_CLIENT.MANAGED_TEMPLATE_FROM_AGENT,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_CREATE_AGENT, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 240 }), objectArg<import('../../shared/remote-managed-writes').RemoteCreateManagedAgentInput>()],
-    async (event, satelliteId, projectId, input) => {
-      assertParityHumanWindow(event, 'managed_parity_human_window_required');
-      return annexClient.requestCreateManagedAgent(satelliteId, projectId, input);
-    }, IPC.ANNEX_CLIENT.MANAGED_CREATE_AGENT,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_CONVERT_AGENT, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 240 }), objectArg<import('../../shared/remote-managed-writes').RemoteConvertManagedAgentInput>()],
-    async (event, satelliteId, projectId, agentId, input) => {
-      assertParityHumanWindow(event, 'managed_parity_human_window_required');
-      return annexClient.requestConvertAgentToManaged(satelliteId, projectId, agentId, input);
-    }, IPC.ANNEX_CLIENT.MANAGED_CONVERT_AGENT,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_UNMANAGE_AGENT, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 240 }), objectArg<import('../../shared/remote-managed-writes').RemoteUnmanageAgentInput>()],
-    async (event, satelliteId, projectId, agentId, input) => {
-      assertParityHumanWindow(event, 'managed_parity_human_window_required');
-      return annexClient.requestUnmanageAgent(satelliteId, projectId, agentId, input);
-    }, IPC.ANNEX_CLIENT.MANAGED_UNMANAGE_AGENT,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_APPLY_SETTINGS, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 240 }), objectArg<import('../../shared/remote-managed-writes').RemoteApplyManagedSettingsInput>()],
-    async (event, satelliteId, projectId, agentId, input) => {
-      assertParityHumanWindow(event, 'managed_parity_human_window_required');
-      return annexClient.requestApplyManagedSettings(satelliteId, projectId, agentId, input);
-    }, IPC.ANNEX_CLIENT.MANAGED_APPLY_SETTINGS,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_SET_CLUBHOUSE_FEATURES, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 240 }), objectArg<import('../../shared/remote-managed-writes').RemoteSetClubhouseFeaturesInput>()],
-    async (event, satelliteId, projectId, agentId, input) => {
-      assertParityHumanWindow(event, 'managed_parity_human_window_required');
-      return annexClient.requestSetClubhouseFeatures(satelliteId, projectId, agentId, input);
-    }, IPC.ANNEX_CLIENT.MANAGED_SET_CLUBHOUSE_FEATURES,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_REMOVE_PERSONA_COPIES, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 240 }), objectArg<import('../../shared/remote-managed-writes').RemoteRemovePersonaCopiesInput>()],
-    async (event, satelliteId, projectId, agentId, input) => {
-      assertParityHumanWindow(event, 'managed_parity_human_window_required');
-      return annexClient.requestRemovePersonaCopies(satelliteId, projectId, agentId, input);
-    }, IPC.ANNEX_CLIENT.MANAGED_REMOVE_PERSONA_COPIES,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_REVIEW_PROJECT_PART, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 240 }), objectArg<import('../../shared/remote-managed-writes').RemoteReviewProjectPartInput>()],
-    async (event, satelliteId, projectId, input) => {
-      assertParityHumanWindow(event, 'managed_parity_human_window_required');
-      return annexClient.requestReviewProjectPart(satelliteId, projectId, input);
-    }, IPC.ANNEX_CLIENT.MANAGED_REVIEW_PROJECT_PART,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_ADD_PROJECT_PART, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 240 }), objectArg<import('../../shared/remote-managed-writes').RemoteAddProjectPartInput>()],
-    async (event, satelliteId, projectId, input) => {
-      assertParityHumanWindow(event, 'managed_parity_human_window_required');
-      return annexClient.requestAddProjectPart(satelliteId, projectId, input);
-    }, IPC.ANNEX_CLIENT.MANAGED_ADD_PROJECT_PART,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_UPDATE_PROJECT_PART, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 128 }), objectArg<import('../../shared/remote-managed-writes').RemoteUpdateProjectPartInput>()],
-    async (event, satelliteId, projectId, partId, input) => {
-      assertParityHumanWindow(event, 'managed_parity_human_window_required');
-      return annexClient.requestUpdateProjectPart(satelliteId, projectId, partId, input);
-    }, IPC.ANNEX_CLIENT.MANAGED_UPDATE_PROJECT_PART,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_KEEP_PROJECT_PART, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 128 }), objectArg<import('../../shared/remote-managed-writes').RemoteKeepProjectPartInput>()],
-    async (event, satelliteId, projectId, partId, input) => {
-      assertParityHumanWindow(event, 'managed_parity_human_window_required');
-      return annexClient.requestKeepProjectPart(satelliteId, projectId, partId, input);
-    }, IPC.ANNEX_CLIENT.MANAGED_KEEP_PROJECT_PART,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_REVIEW_PROJECT_TEMPLATE, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 240 }), objectArg<import('../../shared/remote-managed-writes').RemoteReviewProjectTemplateInput>({
+  person.managed(IPC.ANNEX_CLIENT.MANAGED_REVIEW_PROJECT_TEMPLATE,
+    [host, id, objectArg<RemoteReviewProjectTemplateInput>({
       validate: (v) => {
         if (typeof v.approvePermissions !== 'boolean') throw new Error('approvePermissions must be a boolean');
       },
     })],
-    async (event, satelliteId, projectId, input) => {
-      assertParityHumanWindow(event, 'managed_parity_human_window_required');
-      return annexClient.requestReviewProjectTemplate(satelliteId, projectId, input);
-    }, IPC.ANNEX_CLIENT.MANAGED_REVIEW_PROJECT_TEMPLATE,
-  ));
+    annexClient.requestReviewProjectTemplate);
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_ADD_PROJECT_TEMPLATE, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 240 }), objectArg<import('../../shared/remote-managed-writes').RemoteAddProjectTemplateInput>({
-      validate: (v) => {
-        if (!v.choice || typeof v.choice !== 'object' || typeof (v.choice as { approvePermissions?: unknown }).approvePermissions !== 'boolean') {
-          throw new Error('choice.approvePermissions must be a boolean');
-        }
-      },
-    })],
-    async (event, satelliteId, projectId, input) => {
-      assertParityHumanWindow(event, 'managed_parity_human_window_required');
-      return annexClient.requestAddProjectTemplate(satelliteId, projectId, input);
-    }, IPC.ANNEX_CLIENT.MANAGED_ADD_PROJECT_TEMPLATE,
-  ));
+  person.managed(IPC.ANNEX_CLIENT.MANAGED_ADD_PROJECT_TEMPLATE,
+    [host, id, objectArg<RemoteAddProjectTemplateInput>({ validate: choiceSaysApproval })],
+    annexClient.requestAddProjectTemplate);
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_UPDATE_PROJECT_TEMPLATE, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 128 }), objectArg<import('../../shared/remote-managed-writes').RemoteUpdateProjectTemplateInput>({
-      validate: (v) => {
-        if (!v.choice || typeof v.choice !== 'object' || typeof (v.choice as { approvePermissions?: unknown }).approvePermissions !== 'boolean') {
-          throw new Error('choice.approvePermissions must be a boolean');
-        }
-      },
-    })],
-    async (event, satelliteId, projectId, templateId, input) => {
-      assertParityHumanWindow(event, 'managed_parity_human_window_required');
-      return annexClient.requestUpdateProjectTemplate(satelliteId, projectId, templateId, input);
-    }, IPC.ANNEX_CLIENT.MANAGED_UPDATE_PROJECT_TEMPLATE,
-  ));
+  person.managed(IPC.ANNEX_CLIENT.MANAGED_UPDATE_PROJECT_TEMPLATE,
+    [host, id, partId, objectArg<RemoteUpdateProjectTemplateInput>({ validate: choiceSaysApproval })],
+    annexClient.requestUpdateProjectTemplate);
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_KEEP_PROJECT_TEMPLATE, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 128 }), objectArg<import('../../shared/remote-managed-writes').RemoteKeepProjectTemplateInput>()],
-    async (event, satelliteId, projectId, templateId, input) => {
-      assertParityHumanWindow(event, 'managed_parity_human_window_required');
-      return annexClient.requestKeepProjectTemplate(satelliteId, projectId, templateId, input);
-    }, IPC.ANNEX_CLIENT.MANAGED_KEEP_PROJECT_TEMPLATE,
-  ));
+  person.managed(IPC.ANNEX_CLIENT.MANAGED_KEEP_PROJECT_TEMPLATE, [host, id, partId, objectArg()], annexClient.requestKeepProjectTemplate);
 
   // Remote project parity handlers (#4675)
-  ipcMain.handle(IPC.ANNEX_CLIENT.PROJECT_CLUBHOUSE_FILES, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 240 })],
-    (_event, satelliteId, projectId) => annexClient.requestProjectClubhouseFiles(satelliteId, projectId), IPC.ANNEX_CLIENT.PROJECT_CLUBHOUSE_FILES,
-  ));
+  handle(IPC.ANNEX_CLIENT.PROJECT_CLUBHOUSE_FILES, [host, id], annexClient.requestProjectClubhouseFiles);
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.PROJECT_WRITE_LAUNCH_WRAPPER, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 240 }), objectArg<import('../../shared/types').LaunchWrapperConfig>({ optional: true })],
-    async (event, satelliteId, projectId, wrapper) => {
-      assertParityHumanWindow(event, 'project_parity_human_window_required');
-      return annexClient.requestProjectWriteLaunchWrapper(satelliteId, projectId, wrapper ?? null);
-    }, IPC.ANNEX_CLIENT.PROJECT_WRITE_LAUNCH_WRAPPER,
-  ));
+  person.projects(IPC.ANNEX_CLIENT.PROJECT_WRITE_LAUNCH_WRAPPER,
+    [host, id, objectArg<LaunchWrapperConfig>({ optional: true })],
+    (satelliteId, projectId, wrapper) => annexClient.requestProjectWriteLaunchWrapper(satelliteId, projectId, wrapper ?? null));
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.PROJECT_WRITE_MCP_CATALOG, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 240 }), arrayArg(objectArg<import('../../shared/types').McpCatalogEntry>(), { maxLength: 1000 })],
-    async (event, satelliteId, projectId, catalog) => {
-      assertParityHumanWindow(event, 'project_parity_human_window_required');
-      return annexClient.requestProjectWriteMcpCatalog(satelliteId, projectId, catalog);
-    }, IPC.ANNEX_CLIENT.PROJECT_WRITE_MCP_CATALOG,
-  ));
+  person.projects(IPC.ANNEX_CLIENT.PROJECT_WRITE_MCP_CATALOG, [host, id, arrayArg(objectArg(), { maxLength: 1000 })], annexClient.requestProjectWriteMcpCatalog);
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.PROJECT_WRITE_DEFAULT_MCPS, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 240 }), arrayArg(stringArg({ maxLength: 1024 }), { maxLength: 1000 })],
-    async (event, satelliteId, projectId, mcpIds) => {
-      assertParityHumanWindow(event, 'project_parity_human_window_required');
-      return annexClient.requestProjectWriteDefaultMcps(satelliteId, projectId, mcpIds);
-    }, IPC.ANNEX_CLIENT.PROJECT_WRITE_DEFAULT_MCPS,
-  ));
+  person.projects(IPC.ANNEX_CLIENT.PROJECT_WRITE_DEFAULT_MCPS,
+    [host, id, arrayArg(stringArg({ maxLength: 1024 }), { maxLength: 1000 })],
+    annexClient.requestProjectWriteDefaultMcps);
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.PROJECT_LINKS_APPLY, withHostValidatedArgs(
-    [stringArg(), objectArg<import('../../shared/project-links').ProjectLinksOp>()],
-    async (event, satelliteId, op) => {
-      assertParityHumanWindow(event, 'project_parity_human_window_required');
-      return annexClient.requestProjectLinksApply(satelliteId, op);
-    }, IPC.ANNEX_CLIENT.PROJECT_LINKS_APPLY,
-  ));
+  person.projects(IPC.ANNEX_CLIENT.PROJECT_LINKS_APPLY, [host, objectArg()], annexClient.requestProjectLinksApply);
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.PROJECT_RESET, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 256 })],
-    async (event, satelliteId, projectId, confirmName) => {
-      assertParityHumanWindow(event, 'project_parity_human_window_required');
+  person.projects(IPC.ANNEX_CLIENT.PROJECT_RESET,
+    [host, id, stringArg({ maxLength: 256 })],
+    (satelliteId, projectId, confirmName) => {
       if (!confirmName) throw new Error('project_reset_confirmation_required');
       return annexClient.requestProjectReset(satelliteId, projectId, confirmName);
-    }, IPC.ANNEX_CLIENT.PROJECT_RESET,
-  ));
+    });
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE_REVIEW, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 200 }), stringArg({ maxLength: 200 }), stringArg({ maxLength: 4096 })],
-    async (event, satelliteId, agentId, importId, destination) => {
-      assertParityHumanWindow(event, 'project_parity_human_window_required');
-      return annexClient.requestProjectImportRetireReview(satelliteId, agentId, importId, destination);
-    }, IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE_REVIEW,
-  ));
+  person.projects(IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE_REVIEW,
+    [host, stringArg({ maxLength: 200 }), stringArg({ maxLength: 200 }), stringArg({ maxLength: 4096 })],
+    annexClient.requestProjectImportRetireReview);
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 200 })],
-    async (event, satelliteId, reviewId) => {
-      assertParityHumanWindow(event, 'project_parity_human_window_required');
-      if (!reviewId) throw new Error('project_import_retire_review_id_required');
-      return annexClient.requestProjectImportRetire(satelliteId, reviewId);
-    }, IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE,
-  ));
+  person.projects(IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE, [host, stringArg({ maxLength: 200 })], (satelliteId, reviewId) => {
+    if (!reviewId) throw new Error('project_import_retire_review_id_required');
+    return annexClient.requestProjectImportRetire(satelliteId, reviewId);
+  });
 
-  // Proxy IPC: reorder durable agents on a satellite
-  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_REORDER, withHostValidatedArgs(
-    [stringArg(), stringArg(), arrayArg(stringArg())],
-    (_event, satelliteId, projectId, orderedIds) => {
-      return requestRemoteReorder(satelliteId, projectId, orderedIds, annexClient.sendToSatellite);
-    }, IPC.ANNEX_CLIENT.AGENT_REORDER,
-  ));
+  handle(IPC.ANNEX_CLIENT.AGENT_REORDER,
+    [host, stringArg(), arrayArg(stringArg())],
+    (satelliteId, projectId, orderedIds) => requestRemoteReorder(satelliteId, projectId, orderedIds, annexClient.sendToSatellite));
 
-  // Proxy IPC: forward canvas mutation to a satellite
-  ipcMain.handle(IPC.ANNEX_CLIENT.CANVAS_MUTATION, withHostValidatedArgs(
-    [stringArg(), stringArg(), stringArg(), stringArg(), objectArg()],
-    (_event, satelliteId, projectId, canvasId, scope, mutation) => {
-      return sendChecked(satelliteId, {
+  handle(IPC.ANNEX_CLIENT.CANVAS_MUTATION,
+    [host, stringArg(), stringArg(), stringArg(), objectArg()],
+    (satelliteId, projectId, canvasId, scope, mutation) => sendChecked(satelliteId, {
         type: 'canvas:mutation',
         payload: { projectId, canvasId, scope, mutation },
-      });
-    }, IPC.ANNEX_CLIENT.CANVAS_MUTATION,
-  ));
+      }));
 
-  // Group Project proxy: get a group project from a satellite
-  ipcMain.handle(IPC.ANNEX_CLIENT.GP_GET, withHostValidatedArgs(
-    [stringArg(), stringArg()],
-    async (_event, satelliteId, groupProjectId) => {
-      return annexClient.requestGroupProjectGet(satelliteId, groupProjectId);
-    }, IPC.ANNEX_CLIENT.GP_GET,
-  ));
+  handle(IPC.ANNEX_CLIENT.GP_GET, [host, stringArg()], annexClient.requestGroupProjectGet);
+  handle(IPC.ANNEX_CLIENT.GP_UPDATE, [host, stringArg(), objectArg()], annexClient.requestGroupProjectUpdate);
+  handle(IPC.ANNEX_CLIENT.GP_BULLETIN_DIGEST, [host, stringArg(), digestSinceArg()], annexClient.requestBulletinDigest);
 
-  // Group Project proxy: update a group project on a satellite
-  ipcMain.handle(IPC.ANNEX_CLIENT.GP_UPDATE, withHostValidatedArgs(
-    [stringArg(), stringArg(), objectArg()],
-    async (_event, satelliteId, groupProjectId, fields) => {
-      return annexClient.requestGroupProjectUpdate(satelliteId, groupProjectId, fields as {
-        name?: string; description?: string; instructions?: string; metadata?: Record<string, unknown>;
-      });
-    }, IPC.ANNEX_CLIENT.GP_UPDATE,
-  ));
+  handle(IPC.ANNEX_CLIENT.GP_BULLETIN_TOPIC,
+    [host, stringArg(), stringArg(), stringArg({ optional: true }), numberArg({ optional: true })],
+    annexClient.requestBulletinTopicMessages);
 
-  // Group Project proxy: get bulletin digest from satellite
-  ipcMain.handle(IPC.ANNEX_CLIENT.GP_BULLETIN_DIGEST, withHostValidatedArgs(
-    [stringArg(), stringArg(), digestSinceArg()],
-    async (_event, satelliteId, groupProjectId, since) => {
-      return annexClient.requestBulletinDigest(satelliteId, groupProjectId, since as DigestSince | undefined);
-    }, IPC.ANNEX_CLIENT.GP_BULLETIN_DIGEST,
-  ));
+  handle(IPC.ANNEX_CLIENT.GP_BULLETIN_ALL, [host, stringArg(), stringArg({ optional: true }), numberArg({ optional: true })], annexClient.requestBulletinAllMessages);
+  handle(IPC.ANNEX_CLIENT.GP_BULLETIN_POST, [host, stringArg(), stringArg(), stringArg(), stringArg()], annexClient.requestBulletinPostMessage);
 
-  // Group Project proxy: get topic messages from satellite
-  ipcMain.handle(IPC.ANNEX_CLIENT.GP_BULLETIN_TOPIC, withHostValidatedArgs(
-    [stringArg(), stringArg(), stringArg(), stringArg({ optional: true }), numberArg({ optional: true })],
-    async (_event, satelliteId, groupProjectId, topic, since, limit) => {
-      return annexClient.requestBulletinTopicMessages(satelliteId, groupProjectId, topic, since, limit);
-    }, IPC.ANNEX_CLIENT.GP_BULLETIN_TOPIC,
-  ));
+  handle(IPC.ANNEX_CLIENT.GP_SHOULDER_TAP,
+    [host, stringArg(), stringArg({ optional: true }), stringArg(), stringArg({ optional: true })],
+    annexClient.requestShoulderTap);
 
-  // Group Project proxy: get all bulletin messages from satellite
-  ipcMain.handle(IPC.ANNEX_CLIENT.GP_BULLETIN_ALL, withHostValidatedArgs(
-    [stringArg(), stringArg(), stringArg({ optional: true }), numberArg({ optional: true })],
-    async (_event, satelliteId, groupProjectId, since, limit) => {
-      return annexClient.requestBulletinAllMessages(satelliteId, groupProjectId, since, limit);
-    }, IPC.ANNEX_CLIENT.GP_BULLETIN_ALL,
-  ));
-
-  // Group Project proxy: post bulletin message to satellite
-  ipcMain.handle(IPC.ANNEX_CLIENT.GP_BULLETIN_POST, withHostValidatedArgs(
-    [stringArg(), stringArg(), stringArg(), stringArg(), stringArg()],
-    async (_event, satelliteId, groupProjectId, sender, topic, body) => {
-      return annexClient.requestBulletinPostMessage(satelliteId, groupProjectId, sender, topic, body);
-    }, IPC.ANNEX_CLIENT.GP_BULLETIN_POST,
-  ));
-
-  // Group Project proxy: shoulder tap / broadcast on satellite
-  ipcMain.handle(IPC.ANNEX_CLIENT.GP_SHOULDER_TAP, withHostValidatedArgs(
-    [stringArg(), stringArg(), stringArg({ optional: true }), stringArg(), stringArg({ optional: true })],
-    async (_event, satelliteId, groupProjectId, targetAgentId, message, sender) => {
-      return annexClient.requestShoulderTap(satelliteId, groupProjectId, targetAgentId, message, sender);
-    }, IPC.ANNEX_CLIENT.GP_SHOULDER_TAP,
-  ));
-
-  // Group Project proxy: delete bulletin message on satellite
-  ipcMain.handle(IPC.ANNEX_CLIENT.GP_DELETE_MESSAGE, withHostValidatedArgs(
-    [stringArg(), stringArg(), stringArg(), stringArg()],
-    async (_event, satelliteId, groupProjectId, topic, messageId) => {
-      return annexClient.requestDeleteMessage(satelliteId, groupProjectId, topic, messageId);
-    }, IPC.ANNEX_CLIENT.GP_DELETE_MESSAGE,
-  ));
-
-  // Group Project proxy: delete bulletin topic on satellite
-  ipcMain.handle(IPC.ANNEX_CLIENT.GP_DELETE_TOPIC, withHostValidatedArgs(
-    [stringArg(), stringArg(), stringArg()],
-    async (_event, satelliteId, groupProjectId, topic) => {
-      return annexClient.requestDeleteTopic(satelliteId, groupProjectId, topic);
-    }, IPC.ANNEX_CLIENT.GP_DELETE_TOPIC,
-  ));
-
-  // Group Project proxy: set topic protection on satellite
-  ipcMain.handle(IPC.ANNEX_CLIENT.GP_SET_TOPIC_PROTECTION, withHostValidatedArgs(
-    [stringArg(), stringArg(), stringArg(), booleanArg()],
-    async (_event, satelliteId, groupProjectId, topic, isProtected) => {
-      return annexClient.requestSetTopicProtection(satelliteId, groupProjectId, topic, isProtected);
-    }, IPC.ANNEX_CLIENT.GP_SET_TOPIC_PROTECTION,
-  ));
-
-  // Group Project proxy: inject message into agent on satellite
-  ipcMain.handle(IPC.ANNEX_CLIENT.GP_INJECT_MESSAGE, withHostValidatedArgs(
-    [stringArg(), stringArg(), stringArg()],
-    async (_event, satelliteId, agentId, message) => {
-      return annexClient.requestInjectMessage(satelliteId, agentId, message);
-    }, IPC.ANNEX_CLIENT.GP_INJECT_MESSAGE,
-  ));
+  handle(IPC.ANNEX_CLIENT.GP_DELETE_MESSAGE, [host, stringArg(), stringArg(), stringArg()], annexClient.requestDeleteMessage);
+  handle(IPC.ANNEX_CLIENT.GP_DELETE_TOPIC, [host, stringArg(), stringArg()], annexClient.requestDeleteTopic);
+  handle(IPC.ANNEX_CLIENT.GP_SET_TOPIC_PROTECTION, [host, stringArg(), stringArg(), booleanArg()], annexClient.requestSetTopicProtection);
+  handle(IPC.ANNEX_CLIENT.GP_INJECT_MESSAGE, [host, stringArg(), stringArg()], annexClient.requestInjectMessage);
 
   // Deprecated plugin compatibility: polling is retired on the satellite
-  ipcMain.handle(IPC.ANNEX_CLIENT.GP_SET_POLLING, withHostValidatedArgs(
-    [stringArg(), stringArg(), booleanArg()],
-    async (_event, satelliteId, groupProjectId, enabled) => {
-      return annexClient.requestGroupProjectSetPolling(satelliteId, groupProjectId, enabled as boolean);
-    }, IPC.ANNEX_CLIENT.GP_SET_POLLING,
-  ));
+  handle(IPC.ANNEX_CLIENT.GP_SET_POLLING, [host, stringArg(), booleanArg()], annexClient.requestGroupProjectSetPolling);
 
   // Group Project proxy: lead and admin on a satellite's group project (#3360)
   ipcMain.handle(IPC.ANNEX_CLIENT.GP_GET_ROLES, withHostValidatedArgs(
-    [stringArg(), stringArg()],
+    [host, stringArg()],
     async (event, satelliteId, groupProjectId) => annexClient.requestGroupProjectRoles(satelliteId, groupProjectId, humanRoleWindow(event)), IPC.ANNEX_CLIENT.GP_GET_ROLES,
   ));
   ipcMain.handle(IPC.ANNEX_CLIENT.GP_SET_ROLE, withHostValidatedArgs(
-    [stringArg(), stringArg(), stringArg(), stringArg(), stringArg(), stringArg()],
+    [host, stringArg(), stringArg(), stringArg(), stringArg(), stringArg()],
     async (event, satelliteId, groupProjectId, agentId, role, mode, revision) => {
       if (role !== 'lead' && role !== 'admin') throw new Error('Role must be lead or admin.');
       if (mode !== 'allow' && mode !== 'ask' && mode !== 'off') throw new Error('Mode must be allow, ask or off.');
@@ -1370,24 +702,14 @@ export function registerAnnexClientHandlers(): void {
     }, IPC.ANNEX_CLIENT.GP_SET_ROLE,
   ));
   // Group Project parity: membership writes and cross-host creation (#4677)
-  ipcMain.handle(IPC.ANNEX_CLIENT.GP_ADD_MEMBER, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 200 }), stringArg({ maxLength: 300 })],
-    async (event, satelliteId, groupProjectId, agentId) => {
-      assertParityHumanWindow(event, 'group_parity_human_window_required');
-      const res = await annexClient.requestGroupParityAddMember(satelliteId, groupProjectId, agentId);
-      return res.membership;
-    }, IPC.ANNEX_CLIENT.GP_ADD_MEMBER,
-  ));
-  ipcMain.handle(IPC.ANNEX_CLIENT.GP_EXCLUDE_MEMBER, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 200 }), stringArg({ maxLength: 300 })],
-    async (event, satelliteId, groupProjectId, agentId) => {
-      assertParityHumanWindow(event, 'group_parity_human_window_required');
-      const res = await annexClient.requestGroupParityExcludeMember(satelliteId, groupProjectId, agentId);
-      return res.membership;
-    }, IPC.ANNEX_CLIENT.GP_EXCLUDE_MEMBER,
-  ));
-  ipcMain.handle(IPC.ANNEX_CLIENT.GP_CONFIRM_UNLINKED_MEMBERS, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 200 }), objectArg<{ confirmLeaving: string[] }>({
+  person.groups(IPC.ANNEX_CLIENT.GP_ADD_MEMBER,
+    [host, stringArg({ maxLength: 200 }), stringArg({ maxLength: 300 })],
+    async (satelliteId, groupProjectId, agentId) => (await annexClient.requestGroupParityAddMember(satelliteId, groupProjectId, agentId)).membership);
+  person.groups(IPC.ANNEX_CLIENT.GP_EXCLUDE_MEMBER,
+    [host, stringArg({ maxLength: 200 }), stringArg({ maxLength: 300 })],
+    async (satelliteId, groupProjectId, agentId) => (await annexClient.requestGroupParityExcludeMember(satelliteId, groupProjectId, agentId)).membership);
+  person.groups(IPC.ANNEX_CLIENT.GP_CONFIRM_UNLINKED_MEMBERS,
+    [host, stringArg({ maxLength: 200 }), objectArg<{ confirmLeaving: string[] }>({
       validate: (v) => {
         if (Object.keys(v).some((k) => k !== 'confirmLeaving')) {
           throw new Error('Unexpected fields in confirmUnlinkedMembers options.');
@@ -1398,14 +720,9 @@ export function registerAnnexClientHandlers(): void {
         }
       },
     })],
-    async (event, satelliteId, groupProjectId, options) => {
-      assertParityHumanWindow(event, 'group_parity_human_window_required');
-      const res = await annexClient.requestGroupParityConfirmUnlinkedMembers(satelliteId, groupProjectId, options.confirmLeaving);
-      return res.membership;
-    }, IPC.ANNEX_CLIENT.GP_CONFIRM_UNLINKED_MEMBERS,
-  ));
-  ipcMain.handle(IPC.ANNEX_CLIENT.GP_SET_AUTOMATIC_MEMBERSHIP, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 200 }), objectArg<{ autoJoin: boolean; includeLinkedComputers: boolean }>({
+    async (satelliteId, groupProjectId, options) => (await annexClient.requestGroupParityConfirmUnlinkedMembers(satelliteId, groupProjectId, options.confirmLeaving)).membership);
+  person.groups(IPC.ANNEX_CLIENT.GP_SET_AUTOMATIC_MEMBERSHIP,
+    [host, stringArg({ maxLength: 200 }), objectArg<{ autoJoin: boolean; includeLinkedComputers: boolean }>({
       validate: (v) => {
         if (Object.keys(v).some((k) => k !== 'autoJoin' && k !== 'includeLinkedComputers')
           || typeof v.autoJoin !== 'boolean'
@@ -1414,38 +731,22 @@ export function registerAnnexClientHandlers(): void {
         }
       },
     })],
-    async (event, satelliteId, groupProjectId, options) => {
-      assertParityHumanWindow(event, 'group_parity_human_window_required');
-      const res = await annexClient.requestGroupParitySetAutomaticMembership(satelliteId, groupProjectId, options);
-      return res.membership;
-    }, IPC.ANNEX_CLIENT.GP_SET_AUTOMATIC_MEMBERSHIP,
-  ));
-  ipcMain.handle(IPC.ANNEX_CLIENT.GP_CREATE_HOSTS, withHostValidatedArgs(
-    [stringArg()],
-    async (event, satelliteId) => {
-      assertParityHumanWindow(event, 'group_parity_human_window_required');
-      const res = await annexClient.requestGroupParityCreateHosts(satelliteId);
-      return res.hosts;
-    }, IPC.ANNEX_CLIENT.GP_CREATE_HOSTS,
-  ));
-  ipcMain.handle(IPC.ANNEX_CLIENT.GP_CREATE_ON_HOST, withHostValidatedArgs(
-    [
-      stringArg(),
-      stringArg({ maxLength: 256 }),
-      stringArg({ maxLength: 200 }),
-      objectArg<import('../../shared/group-project-types').GroupProjectCreateOptions>({ optional: true }),
-      stringArg({ optional: true, maxLength: 128 }),
-    ],
-    async (event, satelliteId, host, name, options, retryOf) => {
-      assertParityHumanWindow(event, 'group_parity_human_window_required');
-      const res = retryOf !== undefined
-        ? await annexClient.requestGroupParityCreateOnHost(satelliteId, host, name, options, retryOf)
-        : options !== undefined
-          ? await annexClient.requestGroupParityCreateOnHost(satelliteId, host, name, options)
-          : await annexClient.requestGroupParityCreateOnHost(satelliteId, host, name);
-      return res.outcome;
-    }, IPC.ANNEX_CLIENT.GP_CREATE_ON_HOST,
-  ));
+    async (satelliteId, groupProjectId, options) => (await annexClient.requestGroupParitySetAutomaticMembership(satelliteId, groupProjectId, options)).membership);
+  person.groups(IPC.ANNEX_CLIENT.GP_CREATE_HOSTS, [host], async (satelliteId) => (await annexClient.requestGroupParityCreateHosts(satelliteId)).hosts);
+  person.groups(IPC.ANNEX_CLIENT.GP_CREATE_ON_HOST, [
+    host,
+    stringArg({ maxLength: 256 }),
+    stringArg({ maxLength: 200 }),
+    objectArg<GroupProjectCreateOptions>({ optional: true }),
+    stringArg({ optional: true, maxLength: 128 }),
+  ], async (satelliteId, host, name, options, retryOf) => {
+    const res = retryOf !== undefined
+      ? await annexClient.requestGroupParityCreateOnHost(satelliteId, host, name, options, retryOf)
+      : options !== undefined
+        ? await annexClient.requestGroupParityCreateOnHost(satelliteId, host, name, options)
+        : await annexClient.requestGroupParityCreateOnHost(satelliteId, host, name);
+    return res.outcome;
+  });
   bindOperationIpc<Parameters<typeof ipcMain.handle>[1]>('host-availability', (channel, handler) => ipcMain.handle(channel, handler), withHostSender(async (event, rawTarget: unknown, rawChange?: unknown) => {
     const frame = event.senderFrame;
     const controller = new AbortController();
@@ -1486,24 +787,22 @@ export function registerAnnexClientHandlers(): void {
   }, IPC.ANNEX_CLIENT.STARTUP_STATUS));
 
   const relationshipHuman = (event: Electron.IpcMainInvokeEvent) => {
-    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) {
-      throw new Error('Relationship controls require the application main-frame human UI.');
-    }
+    assertHumanWindow(event, 'Relationship controls require the application main-frame human UI.');
   };
-  ipcMain.handle(IPC.ANNEX_CLIENT.RELATIONSHIP_VIEW, withHostValidatedArgs([stringArg(), objectArg()], (event, host, selection) => {
+  ipcMain.handle(IPC.ANNEX_CLIENT.RELATIONSHIP_VIEW, withHostValidatedArgs([host, objectArg()], (event, host, selection) => {
     relationshipHuman(event); return annexClient.requestRelationshipView(host, parseRelationshipSelection(selection));
   }, IPC.ANNEX_CLIENT.RELATIONSHIP_VIEW));
-  ipcMain.handle(IPC.ANNEX_CLIENT.RELATIONSHIP_ADMIT, withHostValidatedArgs([stringArg(), objectArg(), stringArg({ maxLength: 8192 }), objectArg()], (event, host, selection, readToken, action) => {
+  ipcMain.handle(IPC.ANNEX_CLIENT.RELATIONSHIP_ADMIT, withHostValidatedArgs([host, objectArg(), stringArg({ maxLength: 8192 }), objectArg()], (event, host, selection, readToken, action) => {
     relationshipHuman(event); return annexClient.requestRelationshipAdmit(host, parseRelationshipSelection(selection), readToken, parseRelationshipAction(action));
   }, IPC.ANNEX_CLIENT.RELATIONSHIP_ADMIT));
-  ipcMain.handle(IPC.ANNEX_CLIENT.RELATIONSHIP_SUBMIT, withHostValidatedArgs([stringArg(), objectArg()], (event, host, admission) => {
+  ipcMain.handle(IPC.ANNEX_CLIENT.RELATIONSHIP_SUBMIT, withHostValidatedArgs([host, objectArg()], (event, host, admission) => {
     relationshipHuman(event); return annexClient.requestRelationshipSubmit(host, parseRelationshipAdmission(admission));
   }, IPC.ANNEX_CLIENT.RELATIONSHIP_SUBMIT));
-  ipcMain.handle(IPC.ANNEX_CLIENT.RELATIONSHIP_STATUS, withHostValidatedArgs([stringArg(), objectArg()], (event, host, admission) => {
+  ipcMain.handle(IPC.ANNEX_CLIENT.RELATIONSHIP_STATUS, withHostValidatedArgs([host, objectArg()], (event, host, admission) => {
     relationshipHuman(event); return annexClient.requestRelationshipStatus(host, parseRelationshipAdmission(admission));
   }, IPC.ANNEX_CLIENT.RELATIONSHIP_STATUS));
   ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_HELPER_TEMPLATE, withHostSender(async (event, host: string, action: string, raw: unknown) => {
-    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('agent_helper_template_human_window_required');
+    assertHumanWindow(event, 'agent_helper_template_human_window_required');
     stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
     if (action === 'read' && isAgentHelperTemplateTarget(raw)) return annexClient.requestAgentHelperTemplate(host, raw);
     if (action === 'admit') return annexClient.admitAgentHelperTemplate(host, parseAgentHelperTemplateChange(raw));
@@ -1670,7 +969,7 @@ export function registerAnnexClientHandlers(): void {
     read: annexClient.requestAgentProviderSkills, review: annexClient.reviewAgentProviderSkills, submit: annexClient.submitAgentProviderSkills, outcome: annexClient.requestAgentProviderSkillsOutcome,
   }));
   ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_HOOKS, withHostValidatedArgs(
-    [stringArg({ maxLength: 256 }), objectArg<import('../../shared/remote-managed-setup').ManagedSetupTarget>({ validate: isManagedSetupTarget }), objectArg<RemoteHookRequest>({ validate: isRemoteHookRequest })],
+    [stringArg({ maxLength: 256 }), objectArg<ManagedSetupTarget>({ validate: isManagedSetupTarget }), objectArg<RemoteHookRequest>({ validate: isRemoteHookRequest })],
     async (event, host, target, request) => {
       const document = instructionDocument(event);
       const result = await annexClient.requestManagedHooks(host, target, request, document);

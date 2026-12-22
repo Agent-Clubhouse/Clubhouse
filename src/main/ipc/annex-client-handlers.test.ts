@@ -203,6 +203,8 @@ vi.mock('../services/annex-client', () => ({
   requestOtherAppPreferences: vi.fn(),
   requestAgentInstructions: vi.fn(async () => ({})), reviewAgentInstructions: vi.fn(async () => ({})),
   submitAgentInstructions: vi.fn(async () => ({})), requestAgentInstructionsOutcome: vi.fn(async () => ({})),
+  // Named when the handlers are registered, and not called by these tests.
+  probeService: vi.fn(), requestAgentChanges: vi.fn(), requestAgentDetails: vi.fn(), requestBulletinAllMessages: vi.fn(), requestBulletinPostMessage: vi.fn(), requestDeleteMessage: vi.fn(), requestDeleteTopic: vi.fn(), requestFileOperation: vi.fn(), requestGroupProjectGet: vi.fn(), requestGroupProjectSetPolling: vi.fn(), requestGroupProjectUpdate: vi.fn(), requestInjectMessage: vi.fn(), requestSetTopicProtection: vi.fn(), setSatelliteHost: vi.fn(), requestBulletinTopicMessages: vi.fn(), requestShoulderTap: vi.fn(),
 }));
 
 import { ipcMain } from 'electron';
