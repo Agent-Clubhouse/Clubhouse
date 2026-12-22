@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App } from '../App';
 import { useUIStore } from '../stores/uiStore';
@@ -10,6 +10,7 @@ import { useAnnexClientStore } from '../stores/annexClientStore';
 import { namespacedProjectId, useRemoteProjectStore } from '../stores/remoteProjectStore';
 import { useChromeStore } from './chromeStore';
 import { useChromeFlagStore } from './chromeFlag';
+import { SettingsPage } from '../panels/MainContentView';
 import { handleProjectSwitch } from '../plugins/plugin-loader';
 import type { LaunchWrapperConfig, Project, SatelliteSnapshot } from '../../shared/types';
 
@@ -19,6 +20,9 @@ vi.mock('../plugins/plugin-loader', () => ({ handleProjectSwitch: vi.fn(async ()
 vi.mock('../features/agents/AgentTerminal', () => ({ AgentTerminal: () => null }));
 vi.mock('../features/agents/chat/AgentRuntimePane', () => ({ AgentRuntimePane: () => null }));
 vi.mock('./sidebar/ChromeAgentDialogs', () => ({ ChromeAgentDialogs: () => null }));
+
+// Settings loads on first open; have it ready so these tests time the switch, not the load.
+beforeAll(async () => { await SettingsPage.preload(); });
 
 const projects: Project[] = [{ id: 'p1', name: 'Alpha', path: '/synthetic/alpha' }, { id: 'p2', name: 'Beta', path: '/synthetic/beta' }];
 const snapshot: SatelliteSnapshot = { projects, agents: {}, quickAgents: {}, theme: null, orchestrators: null, pendingPermissions: [], lastSeq: 1 };
