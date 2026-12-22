@@ -197,6 +197,11 @@ interface BeforeQuitHandlerOptions {
   applyUpdateOnQuit: () => Promise<void>;
   appQuit: () => void;
   onCleanupError: (operation: string, error: unknown) => void;
+  /**
+   * Asked before anything is stopped; false keeps the app running. A failure
+   * to ask doesn't block quitting.
+   */
+  confirmQuit?: () => Promise<boolean>;
 }
 
 export function createBeforeQuitHandler({
@@ -205,15 +210,13 @@ export function createBeforeQuitHandler({
   applyUpdateOnQuit,
   appQuit,
   onCleanupError,
+  confirmQuit,
 }: BeforeQuitHandlerOptions): (event: BeforeQuitEvent) => void {
   let isQuitting = false;
+  let confirming = false;
 
-  return (event) => {
-    // The second before-quit is our own appQuit(): let it through.
-    if (isQuitting) return;
+  const quit = (): void => {
     isQuitting = true;
-    event.preventDefault();
-
     const applyUpdate: ShutdownTask = {
       step: 'update_apply_on_quit',
       label: 'apply update on quit',
@@ -225,5 +228,26 @@ export function createBeforeQuitHandler({
       await (flushTelemetry?.() ?? Promise.resolve()).catch((error) => onCleanupError('flush telemetry', error));
       appQuit();
     })();
+  };
+
+  return (event) => {
+    // The second before-quit is our own appQuit(): let it through.
+    if (isQuitting) return;
+    event.preventDefault();
+    if (!confirmQuit) {
+      quit();
+      return;
+    }
+    if (confirming) return;
+    confirming = true;
+    void confirmQuit()
+      .catch((error) => {
+        onCleanupError('check for unsaved changes', error);
+        return true;
+      })
+      .then((go) => {
+        confirming = false;
+        if (go) quit();
+      });
   };
 }

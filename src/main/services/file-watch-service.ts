@@ -352,7 +352,11 @@ export function stopAllWatches(): void {
 
 /** Clean up watches when a window is closed. */
 export function cleanupWatchesForWindow(win: BrowserWindow): void {
-  const webContentsId = win.webContents.id;
+  cleanupWatchesForWebContents(win.webContents.id);
+}
+
+/** The same, for a window that is already gone. */
+export function cleanupWatchesForWebContents(webContentsId: number): void {
   const toStop = [...activeWatches.values()]
     .filter((entry) => entry.webContentsId === webContentsId)
     .map((entry) => entry.watchId);

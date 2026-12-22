@@ -50,6 +50,46 @@ describe('navigationGuard', () => {
     expect(ask).toHaveBeenCalledTimes(1);
   });
 
+  it('asks a project guard only about opening another project', () => {
+    const ask = vi.fn();
+    removers.push(registerNavigationGuard({ scope: 'project', blocks: () => true, ask }));
+    const action = vi.fn();
+    guarded(action);
+    expect(action).toHaveBeenCalledTimes(1);
+    expect(ask).not.toHaveBeenCalled();
+    const leave = vi.fn();
+    guarded(leave, undefined, 'project');
+    expect(leave).not.toHaveBeenCalled();
+    expect(ask).toHaveBeenCalledTimes(1);
+  });
+
+  it('queues follow-up calls behind a project guard while its question is open', () => {
+    const queue: Array<() => void> = [];
+    removers.push(registerNavigationGuard({
+      scope: 'project', blocks: () => true, pending: () => queue.length > 0, ask: (p) => { queue.push(p); },
+    }));
+    const order: string[] = [];
+    guarded(() => order.push('project'), undefined, 'project');
+    guarded(() => order.push('tab'));
+    expect(order).toEqual([]);
+    queue.forEach((p) => p());
+    expect(order).toEqual(['project', 'tab']);
+  });
+
+  it('asks the next blocking guard after the first says leave', () => {
+    let first: (() => void) | null = null;
+    let second: (() => void) | null = null;
+    removers.push(registerNavigationGuard({ blocks: () => true, ask: (p) => { first = p; } }));
+    removers.push(registerNavigationGuard({ scope: 'project', blocks: () => true, ask: (p) => { second = p; } }));
+    const action = vi.fn();
+    guarded(action, undefined, 'project');
+    expect(second).toBeNull();
+    first!();
+    expect(action).not.toHaveBeenCalled();
+    second!();
+    expect(action).toHaveBeenCalledTimes(1);
+  });
+
   it('stops asking once the guard is removed', () => {
     const ask = vi.fn();
     const remove = registerNavigationGuard({ blocks: () => true, ask });
