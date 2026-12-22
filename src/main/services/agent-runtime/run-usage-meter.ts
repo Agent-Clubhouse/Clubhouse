@@ -7,7 +7,9 @@
  * A session is measured only from a `session_started` the meter saw, and is
  * forgotten once its `session_ended` was published, or when the last listener
  * leaves. Until then `readRunUsage` reads it without changing it, for a run
- * that spans several sessions or ends before its session does.
+ * that spans several sessions or ends before its session does. A context clear
+ * leaves a session with no end; if it is resumed, its new `session_started`
+ * starts its measure over.
  */
 import type { ChatEvent } from '../../../shared/chat';
 import { RunUsageTracker, type UsageSample } from '../../telemetry/helper-usage-accounting';
@@ -48,7 +50,6 @@ const keyOf = (agentId: string, sessionId: string): string => `${agentId}\u0000$
 function measure(event: ChatEvent): UsageSample[] | undefined {
   const key = keyOf(event.agentId, event.sessionId);
   if (event.type === 'session_started') {
-    if (trackers.has(key)) return undefined;
     const d = event.data;
     // No sample cap: an orchestrator's session can run for days, and a listener bounds what it writes.
     trackers.set(key, new RunUsageTracker(d.driver, Number.MAX_SAFE_INTEGER, d.resumed === true));

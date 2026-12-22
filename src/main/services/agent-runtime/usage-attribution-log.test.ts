@@ -144,6 +144,21 @@ describe('usage attribution log', () => {
     expect(turnLines()[0]).toMatchObject({ model: 'b', effort: 'unknown' });
   });
 
+  it('logs a session resumed after a context clear, which left it without an end, as a resumed start', () => {
+    start('orch');
+    emit('orch', 'usage', { scope: 'session', threadId: 'th', tokens: { input: 50, output: 5 } });
+    start('orch', {}, 's2');
+    emit('orch', 'session_ended', { reason: 'stopped' }, undefined, 's2');
+    start('orch', { resumed: true, model: 'gpt-y' });
+    emit('orch', 'turn_started', {}, 't1');
+    emit('orch', 'usage', { scope: 'session', threadId: 'th', tokens: { input: 70, output: 7 } }, 't1');
+    emit('orch', 'turn_ended', { stopReason: 'end_turn', usage: { input: 20, output: 2 } }, 't1');
+    emit('orch', 'session_ended', { reason: 'stopped' });
+    expect(lines.filter((l) => l.msg === 'Usage session started').map((l) => [l.meta.sessionId, l.meta.resumed])).toEqual([['s1', false], ['s2', false], ['s1', true]]);
+    expect(turnLines()).toEqual([expect.objectContaining({ sessionId: 's1', resumed: true, model: 'gpt-y', input: 20, output: 2 })]);
+    expect(lines.filter((l) => l.msg === 'Usage session total').map((l) => l.meta)).toEqual([expect.objectContaining({ sessionId: 's1', baseline: 'lifetime', input: 70 })]);
+  });
+
   it('ignores events from a session it did not see start', () => {
     emit('orch', 'turn_started', {}, 't1');
     emit('orch', 'turn_ended', { stopReason: 'end_turn', usage: { input: 1 } }, 't1');

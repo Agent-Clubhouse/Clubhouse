@@ -83,7 +83,6 @@ describe('run usage meter', () => {
     const { seen } = listen();
     endTurn('t1', 1);
     start('s1');
-    start('s1');
     start('s2');
     start('s1', 'b');
     endTurn('t1', 2, 's1');
@@ -93,6 +92,21 @@ describe('run usage meter', () => {
     endTurn('t2', 5, 's1');
     expect(seen.filter((u) => u.event.type === 'session_started')).toHaveLength(3);
     expect(samples(seen).map((s) => s.figures.input)).toEqual([2, 3, 4]);
+  });
+
+  it('starts a session over when it starts again without an end, as one resumed after a context clear does', () => {
+    const { seen } = listen();
+    start('s1');
+    endTurn('t1', 1);
+    emit('usage', { scope: 'session', threadId: 'main', tokens: { input: 900, output: 90 } });
+    emit('error', { code: 'rate_limited', message: 'x', fatal: false });
+    emit('turn_started', { trigger: 'prompt' }, 'left-open');
+    start('s2');
+    start('s1');
+    expect(seen.filter((u) => u.event.type === 'session_started').map((u) => u.event.sessionId)).toEqual(['s1', 's2', 's1']);
+    expect(readRunUsage('a', ['s1'], 1)).toEqual({ finals: [], hasOpenTurns: false, authErrors: 0, rateLimitErrors: 0, quotaErrors: 0 });
+    endTurn('t2', 2);
+    expect(samples(seen).map((s) => [s.turnIndex, s.figures.input])).toEqual([[1, 1], [1, 2]]);
   });
 
   it('forgets its sessions when the last listener leaves', () => {

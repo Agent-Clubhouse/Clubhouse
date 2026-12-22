@@ -724,6 +724,40 @@ describe('usage through a helper run', () => {
     expect(second.attrs['clubhouse.helper_run.native_resumed']).toBe(true);
   });
 
+  it('resuming the conversation a context clear left behind is a new run, with its own usage and outcome', () => {
+    const finishTurn = (turnId: string, input: number) => {
+      publishChatEvent(chat('turn_started', { trigger: 'prompt' }, { turnId }));
+      publishChatEvent(chat('turn_ended', { stopReason: 'end_turn', usage: { input, output: 1 } }, { turnId }));
+    };
+    started();
+    finishTurn('a', 3);
+    publishChatEvent(chat('usage', { scope: 'session', coverage: 'inclusive', tokens: { input: 500, output: 50 } }));
+    // The clear publishes no end for s1.
+    publishChatEvent(chat('session_started', { driver: 'claude_stream_json', provider: 'claude-code', cwd: '/x', resumed: false, capabilities: {} }, { sessionId: 's2' }));
+    publishChatEvent(chat('session_ended', { reason: 'idle_timeout' }, { sessionId: 's2' }));
+    broadcastAgentExit('helper-1', 0);
+    expect(events('clubhouse.helper.outcome')).toHaveLength(1);
+    const firstRun = events('clubhouse.helper.outcome')[0].attrs['clubhouse.helper_run.id_hash'];
+    local = [];
+
+    started('helper-1', { resumed: true });
+    finishTurn('b', 7);
+    publishChatEvent(chat('usage', { scope: 'session', coverage: 'inclusive', tokens: { input: 600, output: 60 } }));
+    publishChatEvent(chat('session_ended', { reason: 'idle_timeout' }));
+    broadcastAgentExit('helper-1', 0);
+
+    const samples = events('clubhouse.helper.usage.sample').map((s) => s.attrs);
+    expect(samples).toHaveLength(2);
+    expect(samples[0]).toMatchObject({ 'clubhouse.helper_usage.kind': 'turn', 'clubhouse.helper_usage.turn_index': 1, 'clubhouse.helper_usage.input_tokens': 7 });
+    expect(samples[1]).toMatchObject({ 'clubhouse.helper_usage.kind': 'final', 'clubhouse.helper_usage.baseline': 'lifetime', 'clubhouse.helper_usage.input_tokens': 600 });
+    const outcomes = events('clubhouse.helper.outcome').map((o) => o.attrs);
+    expect(outcomes).toEqual([expect.objectContaining({
+      'clubhouse.helper_run.outcome': 'completed', 'clubhouse.helper_run.turns': 1, 'clubhouse.helper_run.native_resumed': true,
+    })]);
+    expect(outcomes[0]['clubhouse.helper_run.id_hash']).not.toBe(firstRun);
+    expect(samples.map((a) => a['clubhouse.helper_run.id_hash'])).toEqual([outcomes[0]['clubhouse.helper_run.id_hash'], outcomes[0]['clubhouse.helper_run.id_hash']]);
+  });
+
   it('a fallback to the terminal is not a chat run', () => {
     started();
     publishChatEvent(chat('session_ended', { reason: 'fallback' }));
