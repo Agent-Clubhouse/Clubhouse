@@ -40,6 +40,11 @@ function getLanguage(ext: string): string {
 const MAX_TEXT_SIZE = 1_000_000; // 1 MB
 const MAX_IMAGE_SIZE = 10_000_000; // 10 MB
 
+/** An SVG's Preview is drawn from its text, so every new text needs a new URL. */
+function svgDataUrl(text: string): string {
+  return `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(text)))}`;
+}
+
 type FileType = 'text' | 'binary' | 'image' | 'svg' | 'markdown' | 'html' | 'none' | 'too-large' | 'read-only';
 
 // Per-tab loaded file data (cached to avoid reloading on tab switch)
@@ -263,11 +268,7 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
 
   // ── Load file when active tab changes ─────────────────────────────
 
-  const loadFile = useCallback(async (relativePath: string): Promise<LoadedFile> => {
-    // Check cache first
-    const cached = _fileCache.get(keyOf(relativePath));
-    if (cached) return cached;
-
+  const readTabFile = useCallback(async (relativePath: string): Promise<LoadedFile> => {
     const ext = getExtension(relativePath);
     const result: LoadedFile = {
       identity: keyOf(relativePath),
@@ -292,8 +293,7 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
         const text = await api.files.readFile(relativePath);
         result.content = text;
         result.fileType = 'svg';
-        const b64 = btoa(unescape(encodeURIComponent(text)));
-        result.binaryData = `data:image/svg+xml;base64,${b64}`;
+        result.binaryData = svgDataUrl(text);
       } else if (ext === 'md' || ext === 'mdx') {
         result.content = await api.files.readFile(relativePath);
         result.fileType = 'markdown';
@@ -327,6 +327,10 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
 
     return result;
   }, [api, keyOf, checkoutRoot]);
+
+  const loadFile = useCallback(async (relativePath: string): Promise<LoadedFile> => (
+    _fileCache.get(keyOf(relativePath)) ?? readTabFile(relativePath)
+  ), [keyOf, readTabFile]);
 
   // Load file when active tab changes
   useEffect(() => {
@@ -498,8 +502,14 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
     fileState.setTabDirty(activeTab.id, false);
     fileState.triggerRefresh();
     // Update cache
-    const cached = _fileCache.get(keyOf(activeTab.filePath));
-    if (cached) {
+    const key = keyOf(activeTab.filePath);
+    const cached = _fileCache.get(key);
+    if (cached?.fileType === 'svg') {
+      // A new object, so Preview redraws from the saved text.
+      const saved = { ...cached, content: newContent, binaryData: svgDataUrl(newContent) };
+      _fileCache.set(key, saved);
+      setLoadedFile(current => current?.identity === key ? saved : current);
+    } else if (cached) {
       cached.content = newContent;
     }
     return true;
@@ -546,12 +556,28 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
         try {
           const stat = await api.files.stat(filePath);
           if (!isCurrent()) continue;
-          const knownMtime = _savedMtimes.get(key);
-          // If mtime matches our last save, this is our own write — skip
-          if (knownMtime !== undefined && stat.modifiedAt === knownMtime) continue;
-
           const cached = _fileCache.get(key);
-          if (!cached || (cached.fileType !== 'text' && cached.fileType !== 'markdown' && cached.fileType !== 'html')) continue;
+          if (!cached) continue;
+          const knownMtime = _savedMtimes.get(key);
+          // If mtime matches our last save, this is our own write — skip.
+          // A load error is always retried: its cause can clear without a new mtime.
+          if (!cached.error && knownMtime !== undefined && stat.modifiedAt === knownMtime) continue;
+
+          // Images and failed loads have no editor content to protect: read them afresh.
+          if (cached.error || cached.fileType === 'image' || (cached.fileType === 'too-large' && IMAGE_EXTENSIONS.has(getExtension(filePath)))) {
+            const reread = await readTabFile(filePath);
+            if (!isCurrent() || _fileCache.get(key) !== cached) continue;
+            // A failed re-read keeps the image already showing.
+            if (reread.error && !cached.error) continue;
+            _savedMtimes.set(key, stat.modifiedAt);
+            _fileCache.set(key, reread);
+            if (cached.error && fileState.getActiveTab()?.filePath === filePath) {
+              setPreviewMode(scrollTargetRef.current?.filePath === filePath ? 'source' : 'preview');
+            }
+            setLoadedFile(current => current?.identity === key ? reread : current);
+            continue;
+          }
+          if (cached.fileType !== 'text' && cached.fileType !== 'markdown' && cached.fileType !== 'html' && cached.fileType !== 'svg') continue;
 
           const newContent = await api.files.readFile(filePath);
           if (!isCurrent() || _fileCache.get(key) !== cached) continue;
@@ -563,7 +589,7 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
           // Monaco now shows dirty only when editor content differs from newContent.
           // Handing it the new content would replace unsaved edits and their undo history.
           if (unsaved) continue;
-          const reloaded = { ...cached, content: newContent };
+          const reloaded = { ...cached, content: newContent, binaryData: cached.fileType === 'svg' ? svgDataUrl(newContent) : cached.binaryData };
           _fileCache.set(key, reloaded);
           setLoadedFile(current => current?.identity === key ? reloaded : current);
         } catch {
@@ -576,7 +602,7 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
     watchEventsRef.current = onEvents;
     const disposable = api.files.watch('**/*', onEvents);
     return () => { active = false; watchEventsRef.current = null; disposable.dispose(); };
-  }, [api, keyOf, watchStatus.revision]);
+  }, [api, keyOf, readTabFile, watchStatus.revision]);
 
   // The watch above leaves out node_modules, dist, __pycache__ and the like, so an
   // open file inside one is watched by name, which watches its folder, not the project. Without
