@@ -1,3 +1,8 @@
+import { isAgentFileTarget } from '../../shared/remote-agent-file';
+import { AGENT_INSTRUCTIONS } from '../../shared/remote-agent-instructions';
+import { AGENT_PERMISSIONS } from '../../shared/remote-agent-permissions';
+import { AGENT_PROVIDER_MCP } from '../../shared/remote-agent-provider-mcp';
+import { AGENT_PROVIDER_SKILLS } from '../../shared/remote-agent-provider-skills';
 import { bindOperationIpc } from '../../shared/annex-operation-binding';
 import { isRemoteHookRequest, type RemoteHookRequest } from '../../shared/remote-managed-hooks';
 import { isLocalManagedMcpChange } from '../../shared/remote-managed-mcps';
@@ -28,7 +33,7 @@ import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { assertDesktopChatAnswer } from '../../shared/desktop-mobile-commands';
 import { stringArg, numberArg, objectArg, arrayArg, booleanArg, digestSinceArg, withHostSender, withHostValidatedArgs } from './validation';
 import { assertHumanWindow, handle, personOnly } from './handle';
-import { reviewedOperationHandler, withReadProof } from './reviewed-operation-handler';
+import { agentFileRules, reviewedOperationHandler, withReadProof } from './reviewed-operation-handler';
 import type { GroupProjectCreateOptions } from '../../shared/group-project-types';
 import { parseHostAvailabilityTarget, parseHostAvailabilityChange } from '../../shared/host-availability';
 import { withSettingsSurface } from '../services/settings-audit';
@@ -51,10 +56,6 @@ import type { LaunchWrapperConfig } from '../../shared/types';
 import type { UsageSummaryOptions } from '../../shared/usage-summary';
 import { parsePairingRecoveryRequest } from '../../shared/annex-pairing-recovery';
 import { randomBytes } from 'crypto';
-import { isAgentInstructionsTarget, isAgentInstructionsChange } from '../../shared/remote-agent-instructions';
-import { isAgentProviderMcpTarget, isAgentProviderMcpChange, isAgentProviderMcpChangeShape, providerMcpMessageFits } from '../../shared/remote-agent-provider-mcp';
-import { isAgentPermissionsTarget, isAgentPermissionsChange, isAgentPermissionsChangeShape, permissionsMessageFits } from '../../shared/remote-agent-permissions';
-import { isAgentProviderSkillsAgent, isAgentProviderSkillsTarget, isAgentProviderSkillsChange } from '../../shared/remote-agent-provider-skills';
 
 /**
  * After this machine pairs with a peer as its satellite, or forgets it, that peer
@@ -960,12 +961,12 @@ export function registerAnnexClientHandlers(): void {
   }, IPC.ANNEX_CLIENT.GET_OTHER_APP_PREFERENCES));
   const openDocument = (event: Electron.IpcMainInvokeEvent): [annexClient.InstructionDocumentScope] => [instructionDocument(event)];
   ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_INSTRUCTIONS, reviewedOperationHandler(IPC.ANNEX_CLIENT.AGENT_INSTRUCTIONS, openDocument, {
-    prefix: 'agent_instructions', isTarget: isAgentInstructionsTarget, changeKeys: ['target', 'revision', 'content', 'readProof'], isChange: withReadProof(isAgentInstructionsChange),
+    ...agentFileRules(AGENT_INSTRUCTIONS),
     read: annexClient.requestAgentInstructions, review: annexClient.reviewAgentInstructions, submit: annexClient.submitAgentInstructions, outcome: annexClient.requestAgentInstructionsOutcome,
   }));
   ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_PROVIDER_SKILLS, reviewedOperationHandler(IPC.ANNEX_CLIENT.AGENT_PROVIDER_SKILLS, openDocument, {
-    prefix: 'agent_provider_skills', isTarget: isAgentProviderSkillsTarget, changeKeys: ['target', 'revision', 'content', 'readProof'], isChange: withReadProof(isAgentProviderSkillsChange),
-    otherRead: (action, raw, host, document) => action === 'inventory' && isAgentProviderSkillsAgent(raw) ? annexClient.requestAgentProviderSkillsInventory(host, raw, document) : undefined,
+    ...agentFileRules(AGENT_PROVIDER_SKILLS),
+    otherRead: (action, raw, host, document) => action === 'inventory' && isAgentFileTarget(raw) ? annexClient.requestAgentProviderSkillsInventory(host, raw, document) : undefined,
     read: annexClient.requestAgentProviderSkills, review: annexClient.reviewAgentProviderSkills, submit: annexClient.submitAgentProviderSkills, outcome: annexClient.requestAgentProviderSkillsOutcome,
   }));
   ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_HOOKS, withHostValidatedArgs(
@@ -1003,13 +1004,11 @@ export function registerAnnexClientHandlers(): void {
     read: annexClient.requestManagedTemplates, review: annexClient.reviewManagedTemplates, submit: annexClient.submitManagedTemplates, outcome: annexClient.requestManagedTemplatesOutcome,
   }));
   ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_PROVIDER_MCP, reviewedOperationHandler(IPC.ANNEX_CLIENT.AGENT_PROVIDER_MCP, openDocument, {
-    prefix: 'agent_provider_mcp', isTarget: isAgentProviderMcpTarget, changeKeys: ['target', 'revision', 'content', 'readProof'], isChange: withReadProof(isAgentProviderMcpChange),
-    isTooLarge: change => withReadProof(isAgentProviderMcpChangeShape)(change) && !providerMcpMessageFits({ revision: change.revision, content: change.content }),
+    ...agentFileRules(AGENT_PROVIDER_MCP),
     read: annexClient.requestAgentProviderMcp, review: annexClient.reviewAgentProviderMcp, submit: annexClient.submitAgentProviderMcp, outcome: annexClient.requestAgentProviderMcpOutcome,
   }));
   ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_PERMISSIONS, reviewedOperationHandler(IPC.ANNEX_CLIENT.AGENT_PERMISSIONS, openDocument, {
-    prefix: 'agent_permissions', isTarget: isAgentPermissionsTarget, changeKeys: ['target', 'revision', 'content', 'readProof'], isChange: withReadProof(isAgentPermissionsChange),
-    isTooLarge: change => withReadProof(isAgentPermissionsChangeShape)(change) && !permissionsMessageFits({ revision: change.revision, content: change.content }),
+    ...agentFileRules(AGENT_PERMISSIONS),
     read: annexClient.requestAgentPermissions, review: annexClient.reviewAgentPermissions, submit: annexClient.submitAgentPermissions, outcome: annexClient.requestAgentPermissionsOutcome,
   }));
 

@@ -1,13 +1,12 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { Button } from '../../components/Button';
-import { isAgentProviderSkillsInventory, isAgentProviderSkillsText, isAgentProviderSkillsView, type AgentProviderSkillsAdmission, type AgentProviderSkillsAgent, type AgentProviderSkillsInventory,
-  type AgentProviderSkillsReceipt, type AgentProviderSkillsTarget, type LocalAgentProviderSkillsView } from '../../../shared/remote-agent-provider-skills';
+import { AGENT_PROVIDER_SKILLS, isAgentProviderSkillsInventory, type AgentProviderSkillsAdmission, type AgentProviderSkillsAgent, type AgentProviderSkillsInventory, type AgentProviderSkillsReceipt, type AgentProviderSkillsTarget, type LocalAgentProviderSkillsView } from '../../../shared/remote-agent-provider-skills';
 import { RemoteFileField, useRemoteAgentScope, type RemoteAgentEditorProps, type RemoteDraftProps, type RemoteDraftSource, type RemoteFileFieldProps, type RemoteFileKind, type RemoteFilePort } from './RemoteFileEditor';
 import { RemoteTextDraft } from './RemoteTextDraft';
 
 export type RemoteProviderSkillsSource = RemoteDraftSource;
 export function RemoteAgentProviderSkillsDraft(props: RemoteDraftProps<RemoteProviderSkillsSource>) {
-  return <RemoteTextDraft {...props} id="remote-agent-provider-skills" label="Skill file" noun="skills" text="Skill text" isText={isAgentProviderSkillsText} />;
+  return <RemoteTextDraft {...props} id="remote-agent-provider-skills" label="Skill file" noun="skills" text="Skill text" isText={AGENT_PROVIDER_SKILLS.isText} />;
 }
 
 export type AgentProviderSkillsPort = RemoteFilePort<AgentProviderSkillsTarget, LocalAgentProviderSkillsView, AgentProviderSkillsAdmission, AgentProviderSkillsReceipt>;
@@ -21,7 +20,7 @@ const skills: RemoteFileKind<AgentProviderSkillsTarget, LocalAgentProviderSkills
   noun: 'skills', title: 'Skill file on the host', differ: 'differ',
   reading: 'Reading complete skills from the host…',
   unavailable: 'Complete skills are unavailable for this host or agent. Only existing files owned by ordinary agents can be edited here.',
-  isView: isAgentProviderSkillsView, Draft: RemoteAgentProviderSkillsDraft, reportsUnknown: true,
+  isView: AGENT_PROVIDER_SKILLS.isView, Draft: RemoteAgentProviderSkillsDraft, reportsUnknown: true,
   readFailure: (_code, again) => again ? 'Skill file could not be read again. Your draft is still here.' : undefined,
 };
 export const AgentProviderSkillsField = (props: RemoteFileFieldProps<AgentProviderSkillsTarget, AgentProviderSkillsPort>) => <RemoteFileField {...props} kind={skills} />;

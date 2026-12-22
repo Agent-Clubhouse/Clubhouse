@@ -6,7 +6,7 @@ import { createHash, randomUUID } from 'crypto';
 import { parseMcpJson } from '../../shared/mcp-config';
 import { planCodexMcpEdits, validateCodexMcpReplacement } from '../../shared/codex-mcp-edit';
 import { providerDescriptor } from '../../shared/providers/descriptors';
-import { AGENT_PROVIDER_MCP_LIMITS, MISSING_PROVIDER_MCP_JSON, isAgentProviderMcpText } from '../../shared/remote-agent-provider-mcp';
+import { AGENT_PROVIDER_MCP, AGENT_PROVIDER_MCP_LIMITS, MISSING_PROVIDER_MCP_JSON } from '../../shared/remote-agent-provider-mcp';
 import { captureAgentProviderMcpTarget } from './agent-provider-mcp-target';
 import { getMcpShadowWarning } from './agent-settings-service';
 import { withAgentTransition } from './agent-transition';
@@ -72,7 +72,7 @@ async function readPrimary(proof: ReturnType<typeof capturePath>, current: () =>
     while (size < bytes.length) { const next = await handle.read(bytes, size, bytes.length - size, size); current(); if (!next.bytesRead) break; size += next.bytesRead; }
     if (size > AGENT_PROVIDER_MCP_LIMITS.encodedBytes) return fail('too_large');
     let text: string; try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, size)); } catch { return fail('invalid_utf8'); }
-    if (!isAgentProviderMcpText(text)) return fail('too_large'); return text;
+    if (!AGENT_PROVIDER_MCP.isText(text)) return fail('too_large'); return text;
   } finally { await handle.close(); }
 }
 
@@ -95,7 +95,7 @@ export async function captureAgentProviderMcpFile(projectPath: string, agentId: 
     return { projectId: native.project.id, provider: native.provider.id, relative: native.provider.conventions.mcpConfigFile, scope: native.scope,
       missing: !proof.original, warning, content, revision, editable: !native.running(), current, publicationCurrent, close: native.close,
       async replace(next: string, beforeEffect: () => void): Promise<{ saved: true; created: boolean; cleanupFailed: boolean }> {
-        if (!isAgentProviderMcpText(next)) return fail('too_large');
+        if (!AGENT_PROVIDER_MCP.isText(next)) return fail('too_large');
         if (codex) { try { validateCodexMcpReplacement(content, next); } catch { return fail('invalid_toml'); } }
         else { try { parseMcpJson(next); } catch { return fail('invalid_json'); } }
         return deps.transition(agentId, async () => {

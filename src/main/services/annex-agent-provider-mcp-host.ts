@@ -5,27 +5,24 @@ import { providerDescriptor } from '../../shared/providers/descriptors';
 import { captureAgentProviderMcpFile, ProviderMcpWriteError } from './agent-provider-mcp-files';
 import { HostOperationError } from './annex-host-operations';
 import { agentFileHost, readProjects, requireStopped, type AgentFileProjects } from './annex-agent-file-host';
-import { AGENT_PROVIDER_MCP_ERROR_PREFIX as PREFIX, isAgentProviderMcpChange, isAgentProviderMcpTarget, isAgentProviderMcpView, providerMcpMessageFits,
-  type AgentProviderMcpTarget, type AgentProviderMcpView, type AgentProviderMcpSummary, type AgentProviderMcpResult } from '../../shared/remote-agent-provider-mcp';
+import { AGENT_PROVIDER_MCP, type AgentProviderMcpTarget, type AgentProviderMcpView, type AgentProviderMcpSummary, type AgentProviderMcpResult } from '../../shared/remote-agent-provider-mcp';
 
 type Source = Awaited<ReturnType<typeof captureAgentProviderMcpFile>>;
 
 function checkFormat(source: Source, content: string): void {
   const toml = providerDescriptor(source.provider)?.providerLocalMcpFile?.format === 'toml';
   try { if (toml) validateCodexMcpReplacement(source.content, content); else parseMcpJson(content); }
-  catch { throw new HostOperationError(`${PREFIX}_${toml ? 'invalid_toml' : 'invalid_json'}`); }
+  catch { throw new HostOperationError(`${AGENT_PROVIDER_MCP.prefix}_${toml ? 'invalid_toml' : 'invalid_json'}`); }
 }
 
 export function createAnnexAgentProviderMcp(overrides: { projects?: AgentFileProjects; capture?: typeof captureAgentProviderMcpFile } = {}) {
   const open = overrides.capture ?? captureAgentProviderMcpFile;
   const { read, operations } = agentFileHost<AgentProviderMcpTarget, AgentProviderMcpView, AgentProviderMcpSummary, AgentProviderMcpResult, Source>({
-    prefix: PREFIX, projects: overrides.projects ?? readProjects, readOnly: 'agent_running',
+    contract: AGENT_PROVIDER_MCP, projects: overrides.projects ?? readProjects,
     open: (projectPath, target, current) => open(projectPath, target.agentId, current),
-    isTarget: isAgentProviderMcpTarget, isChange: isAgentProviderMcpChange, isView: isAgentProviderMcpView,
-    fits: providerMcpMessageFits,
-    check(source, content) { requireStopped(PREFIX, source); checkFormat(source, content); },
+    check(source, content) { requireStopped(AGENT_PROVIDER_MCP.prefix, source); checkFormat(source, content); },
     async write(source, content, fence) {
-      requireStopped(PREFIX, source);
+      requireStopped(AGENT_PROVIDER_MCP.prefix, source);
       try { return { applied: true, result: await source.replace(content, fence) }; }
       catch (error) {
         if (!(error instanceof ProviderMcpWriteError)) throw error;

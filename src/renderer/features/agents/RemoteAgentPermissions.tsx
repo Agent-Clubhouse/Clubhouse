@@ -1,5 +1,5 @@
 import { textareaClass } from './agentSettingsUi';
-import { isAgentPermissionsText, isAgentPermissionsView, type AgentPermissionsAdmission, type AgentPermissionsReceipt, type AgentPermissionsTarget, type LocalAgentPermissionsView } from '../../../shared/remote-agent-permissions';
+import { AGENT_PERMISSIONS, type AgentPermissionsAdmission, type AgentPermissionsReceipt, type AgentPermissionsTarget, type LocalAgentPermissionsView } from '../../../shared/remote-agent-permissions';
 import { isPermissionRules, permissionRulesFromLines } from '../../../shared/permission-rules';
 import { DraftButtons, RemoteFileField, useOwnedDraft, useRemoteAgentScope, type RemoteAgentEditorProps, type RemoteDraftProps, type RemoteDraftSource, type RemoteFileFieldProps, type RemoteFileKind, type RemoteFilePort } from './RemoteFileEditor';
 
@@ -13,7 +13,7 @@ export function RemoteAgentPermissionsDraft({ source, scopeId, active, busy = fa
   const value = draft ?? base;
   const dirty = value.allow !== base.allow || value.deny !== base.deny;
   const content = JSON.stringify(permissionRulesFromLines(value.allow, value.deny));
-  const fits = isAgentPermissionsText(content), editable = active && source.editable && !busy && valid, canSave = editable && dirty && fits;
+  const fits = AGENT_PERMISSIONS.isText(content), editable = active && source.editable && !busy && valid, canSave = editable && dirty && fits;
   if (!active) return <p>Read permission rules again after reconnecting to the selected host.</p>;
   if (!valid) return <p role="alert">Permission rules are unavailable. No empty rules were substituted.</p>;
   return <section aria-label="Remote permission rules" className="space-y-3">
@@ -45,7 +45,7 @@ const permissions: RemoteFileKind<AgentPermissionsTarget, LocalAgentPermissionsV
   noun: 'permission rules', title: 'Permission rules on the host', differ: 'differ',
   reading: 'Reading the complete permission rules from the host…',
   unavailable: 'Permission rules are unavailable on this host. No empty rules were substituted.',
-  isView: isAgentPermissionsView, Draft: RemoteAgentPermissionsDraft, reportsUnknown: true, lockAfterFailedRead: true,
+  isView: AGENT_PERMISSIONS.isView, Draft: RemoteAgentPermissionsDraft, reportsUnknown: true, lockAfterFailedRead: true,
   same: (onHost, saved) => JSON.stringify(JSON.parse(onHost)) === JSON.stringify(JSON.parse(saved)),
   readFailure: (code, again) => code === 'agent_permissions_too_large' ? 'The complete rules exceed the transport limit. Edit them on that computer.'
     : again ? 'Permission rules could not be read again. Your draft is still here.' : 'Permission rules are unavailable on the selected host. No empty rules were substituted.',

@@ -19,7 +19,7 @@ import { clearAgentConfigCache, getDurableConfig } from './agent-config';
 import { createAnnexAgentPermissions } from './annex-agent-permissions-host';
 import { captureAgentPermissions } from './agent-permissions-source';
 import { readPermissions, writePermissions } from './agent-settings-service';
-import { isAgentPermissionsReceipt } from '../../shared/remote-agent-permissions';
+import { AGENT_PERMISSIONS } from '../../shared/remote-agent-permissions';
 let root: string, worktree: string, primary: string, file: string, row: Record<string, unknown>;
 const target = { projectId: 'project', agentId: 'selected' }, rules = { allow: ['Read(**)', 'Bash(git:*)'], deny: ['WebFetch'] };
 const hosts = new Set<ReturnType<typeof createAnnexAgentPermissions>>();
@@ -50,7 +50,7 @@ it('reviews only rule text, merges with hooks/env using the local writer, and su
   const admitted = await review(service); expect(JSON.stringify(admitted.data)).not.toContain('PRIVATE_');
   expect(await readPermissions(worktree)).toEqual({ allow: ['Read'], deny: undefined });
   const outcome = await settled(service, admitted.data);
-  expect(outcome).toMatchObject({ state: 'settled', applied: true, result: { saved: true } }); expect(isAgentPermissionsReceipt(outcome, target, admitted.data.operation)).toBe(true);
+  expect(outcome).toMatchObject({ state: 'settled', applied: true, result: { saved: true } }); expect(AGENT_PERMISSIONS.isReceipt(outcome, target, admitted.data.operation)).toBe(true);
   expect(await readPermissions(worktree)).toEqual(rules);
   expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual({ permissions: rules, hooks: { custom: 'PRIVATE_HOOK' }, env: { KEEP: 'PRIVATE_ENV' } });
   const before = await fs.stat(file); await settled(service, admitted.data); expect((await fs.stat(file)).mtimeMs).toBe(before.mtimeMs);
