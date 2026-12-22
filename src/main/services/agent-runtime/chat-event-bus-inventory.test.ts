@@ -22,7 +22,7 @@ const classified = {
   'main/services/remote-turn-provenance.ts': [excluded],
   'main/services/scribe/inactivity-alerts.ts': [excluded],
   'main/services/scribe/scribe-judge.ts': [excluded],
-  'main/services/scribe/scribe-runtime.ts': [excluded, excluded],
+  'main/services/scribe/scribe-runtime.ts': [excluded],
   'main/services/voice-approval-gate.ts': [excluded, excluded],
   'main/services/voice/dispatcher-port.ts': [excluded],
 };

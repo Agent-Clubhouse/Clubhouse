@@ -30,6 +30,8 @@ vi.mock('../dispatcher/dispatcher-paths', async (original) => ({
 import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import type { AccessLevel } from '../../../shared/agent-access';
 import type { ChatEvent } from '../../../shared/chat';
+import { publishChatEvent } from '../agent-runtime/chat-event-bus';
+import { subscribeRunUsage, type RunUsageEvent } from '../agent-runtime/run-usage-meter';
 import type { AppEvent } from '../app-event-bus';
 import {
   ScribeEventCollector,
@@ -231,6 +233,19 @@ describe('ScribeExampleBriefStore (#4755)', () => {
   });
 });
 
+interface PassEvent { type: ChatEvent['type']; data: unknown; turnId?: string }
+
+const SESSION_STARTED: PassEvent = {
+  type: 'session_started',
+  data: { driver: 'codex_app_server', provider: 'codex-cli', cwd: '/w', resumed: false, capabilities: {} },
+};
+
+function publishPassEvents(agentId: string, events: readonly PassEvent[]): void {
+  events.forEach((event, i) => {
+    publishChatEvent({ v: 2, agentId, sessionId: 'sess-pass-1', seq: i + 1, ts: 1_000 + i, ...event } as unknown as ChatEvent);
+  });
+}
+
 describe('ScribeRuntime (#4755)', () => {
   let tmpBase: string;
   let clock: FakeClock;
@@ -239,7 +254,7 @@ describe('ScribeRuntime (#4755)', () => {
   let inactivityRegistrations: Map<string, readonly ScribeInactivityAlert[]>;
   let appActions: Map<string, unknown>;
   let appGates: Map<string, (ctx: { actionId: string; name: string }) => Promise<{ send: string } | { skip: string }>>;
-  let chatListeners: Set<(event: ChatEvent) => void>;
+  let chatListeners: Set<(usage: RunUsageEvent) => void>;
   let launchedPasses: ScribePassLaunchRequest[];
   let disposedHelpers: string[];
   let callerAccess: AccessLevel;
@@ -310,10 +325,12 @@ describe('ScribeRuntime (#4755)', () => {
         const had = inactivityRegistrations.delete(scribeId);
         return had ? 1 : 0;
       },
-      onChatEvent: (listener) => {
+      subscribeRunUsage: (listener) => {
         chatListeners.add(listener);
+        const stop = subscribeRunUsage(listener);
         return () => {
           chatListeners.delete(listener);
+          stop();
         };
       },
       dispatcherAgentId: () => 'dispatcher_ctrl',
@@ -423,7 +440,7 @@ describe('ScribeRuntime (#4755)', () => {
     ).rejects.toThrow(/expiresAt/i);
   });
 
-  it('runs fresh-context passes on new events, advances cursor, and tracks direct onChatEvent spend without diag logs', async () => {
+  it('runs fresh-context passes on new events, advances cursor, and tracks direct metered spend without diag logs', async () => {
     await runtime.start();
     const expiresAt = new Date(clock.now() + 4 * 60 * 60_000).toISOString();
 
@@ -445,20 +462,11 @@ describe('ScribeRuntime (#4755)', () => {
     passHandler = async (req) => {
       const helperAgentId = 'scribe_helper_pass_1';
       req.onHelperSpawned?.(helperAgentId);
-      for (const listener of [...chatListeners]) {
-        listener({
-          v: 2,
-          agentId: helperAgentId,
-          sessionId: 'sess-pass-1',
-          seq: 1,
-          ts: clock.now(),
-          type: 'usage',
-          data: {
-            scope: 'turn',
-            tokens: { input: 420, output: 115 },
-          },
-        });
-      }
+      publishPassEvents(helperAgentId, [
+        SESSION_STARTED,
+        { type: 'turn_started', turnId: 't1', data: { trigger: 'prompt' } },
+        { type: 'usage', turnId: 't1', data: { scope: 'turn', tokens: { input: 420, output: 115 } } },
+      ]);
       await store.recordEpisode({
         schemaVersion: 1,
         scribeId: 'spend-watch',
@@ -486,7 +494,7 @@ describe('ScribeRuntime (#4755)', () => {
     expect(launchedPasses[0].passNumber).toBe(1);
     expect(launchedPasses[0].cursor).toBe(0);
 
-    // Direct onChatEvent spend is persisted in scribes.json; absent figures stay null (never 0).
+    // Direct metered spend is persisted in scribes.json; absent figures stay null (never 0).
     const afterPass1 = await store.getScribe('spend-watch');
     expect(afterPass1?.cursor).toBe(2);
     expect(afterPass1?.lastPass).toBe(1);
@@ -520,6 +528,66 @@ describe('ScribeRuntime (#4755)', () => {
     expect(launchedPasses[1].prompt).toContain('Turn 2 failed on proj-alpha.');
     expect(launchedPasses[1].prompt).not.toContain('"seq":1');
     expect(launchedPasses[1].prompt).toContain('"seq":3');
+  });
+
+  describe('pass spend from the shared run usage meter (#5471)', () => {
+    const NOTHING = { inputTokens: null, cachedInputTokens: null, cacheWriteTokens: null, outputTokens: null, reasoningTokens: null, turns: 1 };
+    const turnStarted: PassEvent = { type: 'turn_started', turnId: 't1', data: { trigger: 'prompt' } };
+    const turnUsage: PassEvent = { type: 'usage', turnId: 't1', data: { scope: 'turn', tokens: { input: 50, output: 5 } } };
+    const turnEnded: PassEvent = { type: 'turn_ended', turnId: 't1', data: { stopReason: 'end_turn', usage: { input: 60, cachedInput: 0, output: 6 } } };
+    const total = (input: number, output: number): PassEvent => ({
+      type: 'usage', data: { scope: 'session', threadId: 'main', coverage: 'main', tokens: { input, output } },
+    });
+    const sessionEnded: PassEvent = { type: 'session_ended', data: { reason: 'stopped' } };
+
+    /** Run one pass whose helper publishes these events. Returns the saved spend and what another meter listener got. */
+    async function spendOf(events: readonly PassEvent[]) {
+      await runtime.start();
+      await runtime.startScribe({
+        id: 'meter-watch',
+        brief: 'Watch agent-worker-1.',
+        targets: [{ kind: 'agent', agentId: 'agent-worker-1' }],
+        expiresAt: new Date(clock.now() + 60 * 60_000).toISOString(),
+        callerAgentId: 'dispatcher_ctrl',
+      });
+      await store.appendRawEvent('meter-watch', makeRawEvent(1, clock.now()));
+      passHandler = async (req) => {
+        req.onHelperSpawned?.('scribe_helper_metered');
+        publishPassEvents('scribe_helper_metered', [SESSION_STARTED, ...events]);
+        return { helperAgentId: 'scribe_helper_metered', completed: true };
+      };
+      const metered: RunUsageEvent['samples'][number][] = [];
+      const stop = subscribeRunUsage(({ samples }) => { metered.push(...samples); });
+      try {
+        expect((await runtime.runPass('meter-watch')).status).toBe('completed');
+      } finally {
+        stop();
+      }
+      return { spend: (await store.getScribe('meter-watch'))?.spend, metered };
+    }
+
+    it('counts a turn delivered twice, or reported again late, once, and never adds the running total to it', async () => {
+      const { spend, metered } = await spendOf([turnStarted, turnUsage, total(900, 90), turnEnded, turnEnded, turnUsage, sessionEnded]);
+      expect(spend).toEqual({ ...NOTHING, inputTokens: 60, cachedInputTokens: 0, outputTokens: 6 });
+      expect(metered.map((s) => [s.kind, s.figures.input])).toEqual([['turn', 60], ['final', 900]]);
+    });
+
+    it.each([
+      { when: 'while its session is open', ending: [] as PassEvent[] },
+      { when: 'with its session', ending: [sessionEnded] },
+    ])('uses the latest running total of a pass that ends $when and had no turn', async ({ ending }) => {
+      const { spend, metered } = await spendOf([total(400, 40), total(900, 90), ...ending]);
+      expect(spend).toEqual({ ...NOTHING, inputTokens: 900, outputTokens: 90 });
+      expect(metered.map((s) => s.figures)).toEqual(ending.map(() => ({ input: 900, output: 90 })));
+    });
+
+    it.each([
+      { what: 'what it reported', reported: [turnUsage], figures: { inputTokens: 50, outputTokens: 5 } },
+      { what: 'nothing, not the running total, when it reported nothing', reported: [] as PassEvent[], figures: {} },
+    ])('counts a turn the session cut off with $what', async ({ reported, figures }) => {
+      const { spend } = await spendOf([turnStarted, ...reported, total(900, 90), sessionEnded]);
+      expect(spend).toEqual({ ...NOTHING, ...figures });
+    });
   });
 
   it('fences raw batches and workingNotes as untrusted data, neutralizing fence breakouts and secrets', () => {
@@ -1056,7 +1124,7 @@ describe('ScribeRuntime (#4755)', () => {
       unregisterCollectorTargets: () => false,
       registerInactivityAlerts: () => () => {},
       unregisterInactivityRulesForScribe: () => 0,
-      onChatEvent: () => () => {},
+      subscribeRunUsage: () => () => {},
       dispatcherAgentId: () => 'dispatcher_ctrl',
       callerRunningAccess: () => 'full_access',
       isScribeEnabled: () => true,
