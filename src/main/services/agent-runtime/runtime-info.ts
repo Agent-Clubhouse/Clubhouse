@@ -6,12 +6,12 @@
  * first second or two of every chat wake and the pane flashes the terminal.
  */
 
-import { resolveLaunchOrchestrator, resolveLaunchPlan, type LaunchSettings } from '../../../shared/agent-launch-plan';
-import type { AvailableCommand, ChatAgentRuntimeInfo, ChatRuntimeSessionMeta } from '../../../shared/chat';
+import { resolveLaunchPlan, type LaunchSettings } from '../../../shared/agent-launch-plan';
+import type { AvailableCommand, ChatAgentRuntimeInfo, ChatDriverId, ChatRuntimeSessionMeta } from '../../../shared/chat';
 import * as ptyManager from '../pty-manager';
 import { getDurableConfig } from '../agent-config';
 import { readProjectOrchestrator } from '../agent-registry';
-import { getSettings as getChatRuntimeSettings, isChatEnabled, resolveRuntimeMode } from '../chat-runtime-settings';
+import { getSettings as getChatRuntimeSettings, isChatEnabled } from '../chat-runtime-settings';
 import { getPermissionMode } from '../free-agent-settings';
 import { appLog } from '../log-service';
 import { hasChatStartInFlight } from './chat-spawn';
@@ -28,10 +28,20 @@ export interface AgentRuntimeQuery {
 
 const DEFAULT_PROVIDER = 'claude-code';
 
+/** The launch plan's preferred chat driver for this CLI (#5462). Ask only with Chat on. */
+function preferredChatDriver(orchestrator: string): ChatDriverId | undefined {
+  return resolveLaunchPlan(null, {
+    request: { kind: 'durable', orchestrator },
+    chatEnabled: true,
+    providerRuntime: getChatRuntimeSettings(),
+    legacyPermissionMode: 'auto', // Only decides access, which isn't read here.
+  }).runtime.driver;
+}
+
 export async function getAgentRuntimeInfo(agentId: string, provider: string | undefined, query: AgentRuntimeQuery = {}): Promise<ChatAgentRuntimeInfo> {
   // With Chat off nothing can start in it, so there's no switch to offer.
   const providerId = provider || DEFAULT_PROVIDER;
-  const chatAvailable = isChatEnabled() && !!resolveChatDriver(providerId, resolveRuntimeMode(providerId).driver);
+  const chatAvailable = isChatEnabled() && !!resolveChatDriver(providerId, preferredChatDriver(providerId));
   const live = isChatAgent(agentId);
   if (live) {
     const session = liveSessionMeta(agentId);
@@ -52,18 +62,21 @@ async function willStartInChat(agentId: string, projectPath: string): Promise<bo
   try {
     const config = await getDurableConfig(projectPath, agentId, { forLaunch: true });
     if (!config) return false;
+    const projectOrchestrator = config.orchestrator ? undefined : await readProjectOrchestrator(projectPath);
+    const chatEnabled = isChatEnabled();
     const settings: LaunchSettings = {
       request: { kind: 'durable' },
       mode: 'preview',
-      projectOrchestrator: config.orchestrator ? undefined : await readProjectOrchestrator(projectPath),
-      chatEnabled: isChatEnabled(),
-      providerRuntime: getChatRuntimeSettings(),
+      projectOrchestrator,
+      chatEnabled,
+      providerRuntime: chatEnabled ? getChatRuntimeSettings() : {}, // Not read with Chat off.
       legacyPermissionMode: getPermissionMode(projectPath),
     };
-    const providerId = resolveLaunchOrchestrator(config, settings).value;
-    const driver = resolveChatDriver(providerId, resolveRuntimeMode(providerId, config.runtimeMode).driver);
     // This passive view hint doesn't resolve the live parent's helper ceiling; a provider's policy refusals still apply.
     const record = config.parentAgentId ? { ...config, parentAgentId: undefined } : config;
+    // The plan names the CLI and driver; whether that driver exists decides if chat can start.
+    const preference = resolveLaunchPlan(record, settings);
+    const driver = resolveChatDriver(preference.orchestrator.value, preference.runtime.driver);
     return resolveLaunchPlan(record, settings, { chatCandidates: driver ? [driver.id] : [] }).runtime.willUseChat;
   } catch (err) {
     // telemetry-exempt: a read-only view hint; the spawn reads the same config and reports its own failure.

@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { CHAT_DRIVER_PREFERENCE_CASES, RUNTIME_PREFERENCE_CASES } from '../dispatcher/__fixtures__/runtime-preference-cases';
 
 const state = vi.hoisted(() => ({
   live: false,
@@ -10,8 +11,13 @@ const state = vi.hoisted(() => ({
   configError: null as Error | null,
   /** Providers with a chat driver. */
   drivers: new Set<string>(['claude-code', 'github-copilot']),
-  /** Mode resolveRuntimeMode gives when the agent has no override (the flag and provider settings). */
+  /** The driver each lookup asked for. */
+  lookups: [] as Array<[string, ChatDriverId | undefined]>,
+  /** Each CLI's saved mode, for an agent with no override. */
   providerMode: 'chat' as 'chat' | 'terminal',
+  /** The whole saved Chat / CLI setting, instead of `providerMode`. */
+  providerRuntime: undefined as ChatRuntimeSettings | undefined,
+  settingsReads: 0,
   /** The Chat flag. */
   chatOn: true,
   /** The agent's runtime, for live session meta. */
@@ -29,7 +35,10 @@ vi.mock('./chat-spawn', async (importOriginal) => ({
 }));
 vi.mock('./chat-drivers', async (importOriginal) => ({
   ...await importOriginal<typeof import('./chat-drivers')>(),
-  resolveChatDriver: (p: string) => (state.drivers.has(p) ? { id: 'driver', provider: p } : undefined),
+  resolveChatDriver: (p: string, preferred?: ChatDriverId): { id: string; provider: string } | undefined => {
+    state.lookups.push([p, preferred]);
+    return state.drivers.has(p) ? { id: 'driver', provider: p } : undefined;
+  },
 }));
 vi.mock('../pty-manager', async (importOriginal) => ({
   ...await importOriginal<typeof import('../pty-manager')>(),
@@ -54,10 +63,12 @@ vi.mock('../agent-registry', async (importOriginal) => ({
 vi.mock('../chat-runtime-settings', async (importOriginal) => ({
   ...await importOriginal<typeof import('../chat-runtime-settings')>(),
   isChatEnabled: () => state.chatOn,
-  resolveRuntimeMode: (_provider: string, override?: 'chat' | 'terminal') => ({ mode: override ?? state.providerMode }),
-  getSettings: () => Object.fromEntries(
-    ['claude-code', 'github-copilot', 'codex-cli'].map((p) => [p, { mode: state.providerMode }]),
-  ),
+  getSettings: () => {
+    state.settingsReads++;
+    return state.providerRuntime ?? Object.fromEntries(
+      ['claude-code', 'github-copilot', 'codex-cli'].map((p) => [p, { mode: state.providerMode }]),
+    );
+  },
   saveSettings: vi.fn(),
 }));
 vi.mock('../free-agent-settings', async (importOriginal) => ({
@@ -67,7 +78,7 @@ vi.mock('../free-agent-settings', async (importOriginal) => ({
 }));
 
 import { getAgentRuntimeInfo } from './runtime-info';
-import { MINIMAL_CHAT_CAPABILITIES, type ChatCapabilities, type ChatEvent } from '../../../shared/chat';
+import { MINIMAL_CHAT_CAPABILITIES, type ChatCapabilities, type ChatDriverId, type ChatEvent, type ChatRuntimeSettings } from '../../../shared/chat';
 import { getDurableConfig, updateDurableConfig } from '../agent-config';
 import { readProjectOrchestrator } from '../agent-registry';
 import { saveSettings as saveChatRuntimeSettings } from '../chat-runtime-settings';
@@ -228,6 +239,33 @@ describe('next start from the launch plan (#5462)', () => {
     expect(updateDurableConfig).not.toHaveBeenCalled();
     expect(saveChatRuntimeSettings).not.toHaveBeenCalled();
     expect(saveAccessSettings).not.toHaveBeenCalled();
+  });
+});
+
+describe('chat driver preference from the launch plan (#5462)', () => {
+  beforeEach(() => {
+    Object.assign(state, {
+      runtime: undefined, live: false, inflight: false, ptyRunning: false, config: null, configError: null, projectOrchestrator: undefined,
+    });
+    return () => { Object.assign(state, { chatOn: true, providerRuntime: undefined, drivers: new Set(['claude-code', 'github-copilot']) }); };
+  });
+
+  it.each([...RUNTIME_PREFERENCE_CASES, ...CHAT_DRIVER_PREFERENCE_CASES])('$name', async ({ provider, runtimeMode, chatEnabled, providerRuntime, mode, driver }) => {
+    Object.assign(state, { chatOn: chatEnabled, providerRuntime, drivers: new Set([provider]), lookups: [], settingsReads: 0 });
+    state.config = { orchestrator: provider, ...(runtimeMode && { runtimeMode }) };
+    expect(await getAgentRuntimeInfo('a1', provider, waking)).toEqual({ chat: mode === 'chat', live: false, chatAvailable: chatEnabled });
+    // Once for the switch, which isn't looked up with Chat off, and once for the next start.
+    expect(state.lookups).toEqual(chatEnabled ? [[provider, driver], [provider, driver]] : [[provider, undefined]]);
+    expect(state.settingsReads).toBe(chatEnabled ? 2 : 0);
+  });
+
+  it("looks up the project's CLI and its driver for an agent with none saved", async () => {
+    Object.assign(state, {
+      config: {}, projectOrchestrator: 'codex-cli', drivers: new Set(['codex-cli']), lookups: [],
+      providerRuntime: { 'claude-code': { mode: 'terminal', driver: 'claude_stream_json' }, 'codex-cli': { mode: 'chat', driver: 'codex_app_server' } },
+    });
+    expect((await getAgentRuntimeInfo('a1', undefined, waking)).chat).toBe(true);
+    expect(state.lookups).toEqual([['claude-code', 'claude_stream_json'], ['codex-cli', 'codex_app_server']]);
   });
 });
 

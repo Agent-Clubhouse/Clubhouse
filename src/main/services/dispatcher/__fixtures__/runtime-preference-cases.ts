@@ -46,3 +46,14 @@ export const RUNTIME_PREFERENCE_CASES: RuntimePreferenceCase[] = CLIS.flatMap((c
     driver: chatEnabled ? setting.driver : undefined,
   }));
 })));
+
+/** A CLI set to Chat with a saved driver, which the cases above leave out. */
+export const CHAT_DRIVER_PREFERENCE_CASES: RuntimePreferenceCase[] = CLIS.flatMap((cli) => RUNTIME_MODES.flatMap((runtimeMode) => [true, false].map((chatEnabled): RuntimePreferenceCase => ({
+  name: `${cli.provider}, runtimeMode ${runtimeMode ?? 'unset'}, Chat ${chatEnabled ? 'on' : 'off'}, set to chat with a driver`,
+  provider: cli.provider,
+  runtimeMode,
+  chatEnabled,
+  providerRuntime: { [cli.provider]: { mode: 'chat', driver: cli.saved } },
+  mode: chatEnabled ? runtimeMode ?? 'chat' : 'terminal',
+  driver: chatEnabled ? cli.savedDriver : undefined,
+}))));

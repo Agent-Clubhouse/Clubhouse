@@ -31,7 +31,7 @@ import type { DurableAgentConfig, OrchestratorId } from '../../shared/types';
 import { getProvider } from '../orchestrators';
 import { resolveChatDriver } from './agent-runtime/chat-drivers';
 import { readProjectAgentDefaults } from './agent-settings-service';
-import { isChatEnabled, resolveRuntimeMode } from './chat-runtime-settings';
+import { getSettings as getChatRuntimeSettings, isChatEnabled } from './chat-runtime-settings';
 import { agentAccess } from './free-agent-settings';
 import { antigravityAutoQuota, resolveAutoLevel } from './helper-routing';
 import { appLog } from './log-service';
@@ -175,7 +175,13 @@ export async function resolveDurableAgentWakeProvider(
           provider, enabled, policySkip,
           availability: () => checkProviderAvailable(provider),
           inspect: () => {
-            const preference = resolveRuntimeMode(provider, config.runtimeMode);
+            const chatEnabled = isChatEnabled();
+            const preference = resolveLaunchPlan({ runtimeMode: config.runtimeMode }, {
+              request: { kind: 'durable', orchestrator: provider },
+              chatEnabled,
+              providerRuntime: chatEnabled ? getChatRuntimeSettings() : {}, // Not read with Chat off.
+              legacyPermissionMode: 'auto', // Only decides access, which isn't read here.
+            }).runtime;
             // Pass only what durable routing weighs. The id, parent and managed
             // fields would add helper ceilings and managed-lane rules it never
             // applied. The mode and Access are already resolved, so the flag and
@@ -192,7 +198,7 @@ export async function resolveDurableAgentWakeProvider(
             // No driver facts above: a chat preference is judged at chat's levels
             // even when chat can't run, which is refused here as a runtime mismatch.
             const compatibleRuntime = plan.runtime.mode !== 'chat'
-              || (isChatEnabled() && !!resolveChatDriver(provider, preference.driver));
+              || (chatEnabled && !!resolveChatDriver(provider, preference.driver));
 
             const permissionsSupported = instance?.getCapabilities().permissions ?? true;
             // A level the runtime would lower is not supported by it.
