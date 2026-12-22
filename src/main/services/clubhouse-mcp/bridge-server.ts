@@ -153,10 +153,14 @@ function handleInitialize(id: number | string | null): JsonRpcResponse {
 
 /** Handle tools/list request. */
 function handleToolsList(agentId: string, id: number | string | null, admittedNonce: string): JsonRpcResponse {
-  const original = getScopedToolList(agentId);
-  const tools = providerDescriptor(agentRegistry.get(agentId)?.orchestrator)?.sanitizeGeminiToolSchema === true
-    ? original.map(tool => ({ ...tool, inputSchema: sanitizeGeminiToolSchema(tool.inputSchema) }))
-    : original;
+  const provider = providerDescriptor(agentRegistry.get(agentId)?.orchestrator);
+  const nameLimit = provider?.mcpToolNameLimit;
+  const scoped = getScopedToolList(agentId);
+  // The agent reaches a connection whose tools aren't listed with call_wire_tool.
+  const listed = nameLimit === undefined ? scoped : scoped.filter(tool => tool.name.length <= nameLimit);
+  const tools = provider?.sanitizeGeminiToolSchema === true
+    ? listed.map(tool => ({ ...tool, inputSchema: sanitizeGeminiToolSchema(tool.inputSchema) }))
+    : listed;
   // §12 H8: an empty list here is the "tools missing until canvas renders" bug (#1544).
   recordToolsList(tools.length);
   const conn = getCurrentAgentConnection(agentId);

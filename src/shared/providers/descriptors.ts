@@ -134,6 +134,8 @@ export interface ProviderDescriptor {
   refusesUnsupportedTerminalAccess?: true;
   /** Directed to `call_wire_tool` when the provider's capabilities don't say (#5887). */
   prefersCallWireTool?: true;
+  /** The longest Clubhouse tool name the CLI accepts. It drops longer ones, so they aren't listed to it. */
+  mcpToolNameLimit?: number;
   /** MCP tool schemas are rewritten for Gemini before they are listed. */
   sanitizeGeminiToolSchema?: true;
   /** Takes independent sandbox and approval policies (`shared/execution-policy`). */
@@ -417,6 +419,8 @@ const ANTIGRAVITY_CLI = {
   headlessRequiresFullAccess: true,
   refusesUnsupportedTerminalAccess: true,
   prefersCallWireTool: true,
+  // 64, less the `mcp_clubhouse_` it puts in front. Connection tools are longer, which is why it never enables them (#5887).
+  mcpToolNameLimit: 50,
   sanitizeGeminiToolSchema: true,
   validatesStaticEffortValues: true,
   dispatcherUnsupported: true,

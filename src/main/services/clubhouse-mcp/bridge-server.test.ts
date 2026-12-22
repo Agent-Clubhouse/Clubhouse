@@ -381,6 +381,29 @@ describe('BridgeServer', () => {
     },
   );
 
+  it('leaves tools whose names Antigravity refuses out of its list, and still answers calls to them', async () => {
+    const handler = vi.fn(async () => ({ content: [{ type: 'text' as const, text: 'sent' }] }));
+    const inputSchema = { type: 'object' as const, properties: {} };
+    registerGlobalTool('call_wire_tool_probe', { description: 'Global', inputSchema }, handler);
+    registerToolTemplate('agent', 'send_message', { description: 'Send a message', inputSchema }, handler);
+    let orchestrator = 'claude-code';
+    mockAgentRegistryGet.mockImplementation(() => ({ projectPath: '/test', runtime: 'chat', orchestrator, nonce: 'test-nonce' }));
+    bindingManager.bind('agent-1', { targetId: 'durable_1797930587375_ccc04b2e735a5f43', targetKind: 'agent', label: 'Reviewer', targetName: 'Reviewer', projectName: 'Clubhouse' });
+    const list = async () => (await makeRequest(port, 'POST', '/mcp/agent-1', { jsonrpc: '2.0', id: 1, method: 'tools/list' }, 'test-nonce'))
+      .body.result.tools.map((tool: { name: string }) => tool.name) as string[];
+
+    const all = await list();
+    const wire = all.find((name) => name.endsWith('__send_message'))!;
+    expect(`mcp_clubhouse_${wire}`.length).toBeGreaterThan(64);
+    expect(all).toContain('call_wire_tool_probe');
+
+    orchestrator = ANTIGRAVITY_PROVIDER_ID;
+    expect(await list()).toEqual(all.filter((name) => name !== wire));
+    expect(getScopedToolList('agent-1').map((tool) => tool.name)).toEqual(all);
+    const call = await makeRequest(port, 'POST', '/mcp/agent-1', { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: wire, arguments: {} } }, 'test-nonce');
+    expect(call.body.result.content[0].text).toBe('sent');
+  });
+
   it('handles tools/list with bindings', async () => {
     registerToolTemplate('agent', 'send_message', {
       description: 'Send a message',
