@@ -33,7 +33,7 @@ import { registerBuiltinProviders } from '../orchestrators';
 import { clearAgentConfigCache, getDurableConfig } from '../services/agent-config';
 import { resolveOrchestrator } from '../services/agent-system';
 import { captureAgentInstructionsTarget } from '../services/agent-instructions-target';
-import { captureAgentInstructionsFile, createAnnexAgentInstructions, parseAgentInstructionsChange } from '../services/annex-agent-instructions-host';
+import { captureAgentInstructionsFile, createAnnexAgentInstructions } from '../services/annex-agent-instructions-host';
 import { getProvider } from '../orchestrators';
 import { sendPrivateJson } from '../services/annex-private-read';
 import { HumanPairingLifetimes } from '../services/annex-human-pairing';
@@ -370,8 +370,8 @@ it('does not issue a usable read or admission for an absent primary, wrong proje
   await expect(h.read({ ...target, projectId: 'other' }, 'owner', current)).rejects.toThrow();
   await fsp.unlink(path.join(worktree, 'AGENTS.md'));
   await expect(h.read(target, 'owner', current)).rejects.toThrow();
-  expect(() => parseAgentInstructionsChange({ target, revision: 'a'.repeat(64), content: 'x'.repeat(32769) })).toThrow('agent_instructions_invalid');
-  expect(() => parseAgentInstructionsChange({ target, revision: 'a'.repeat(64), content: 'Never', path: '/controller/path' })).toThrow('agent_instructions_invalid');
+  await expect(h.operations.admit('owner', { target, revision: 'a'.repeat(64), content: 'x'.repeat(32769) }, current)).rejects.toThrow('agent_instructions_invalid');
+  await expect(h.operations.admit('owner', { target, revision: 'a'.repeat(64), content: 'Never', path: '/controller/path' }, current)).rejects.toThrow('agent_instructions_invalid');
   expect(await fsp.readdir(worktree)).toEqual(['CLAUDE.md']);
 });
 it.each(['before-review', 'after-temporary-write'] as const)('refuses equal-scalar re-PIN %s with the actual lifetime and native file writer', async stage => {

@@ -4,8 +4,8 @@
  * would go; the existing admission engine applies that preview at most once; a lost reply is
  * recovered by GET only.
  */
-import { createHmac, randomBytes, timingSafeEqual } from 'crypto';
-import { AnnexHostOperations, HostOperationError, type HostOperationAdapter, type PreparedHostOperation } from './annex-host-operations';
+import { HostOperationError, type PreparedHostOperation } from './annex-host-operations';
+import { reviewedChanges, revisionSeal, type Guarded } from './annex-reviewed-changes';
 import { groupProjectHost, GroupProjectHostError } from './group-project-host';
 import { withGroupWriteScope, type GroupWriteScope } from './group-project-write-authority';
 import {
@@ -29,12 +29,6 @@ const defaults = {
   persist: (id: string) => groupProjectHost.persistBoard(id),
 };
 export type GroupBoardHostDeps = typeof defaults;
-/** Main-only carrier. Neither the assertion nor the host witnesses belong in a DTO. */
-export interface GuardedGroupBoardAnswer<T> { data: T; assertRecoveryCurrent(): void }
-
-const ownerSlot = Symbol('group-board-review-owner');
-interface ReviewSlot { owner: string; assertion?: () => void }
-interface ReviewRequest { change: GroupBoardChange; slot: ReviewSlot }
 
 const witness = (target: GroupBoardTarget, state: State) =>
   JSON.stringify([target.groupProjectId, state.record, state.membership, state.preview.revision, state.saved.maxPerTopic, state.saved.maxTotal]);
@@ -80,9 +74,7 @@ function boardApply(deps: GroupBoardHostDeps, target: GroupBoardTarget, change: 
 
 /** Uses the existing admission engine; no independent ledger, replay store or retry loop. */
 export function createAnnexGroupBoard(overrides: Partial<GroupBoardHostDeps> = {}, options: { onSettled?: (receipt: HostOperationReceipt<GroupBoardTarget, GroupBoardResult>) => void } = {}) {
-  const deps = { ...defaults, ...overrides }, revisionKey = randomBytes(32);
-  const seal = (owner: string, value: string) => createHmac('sha256', revisionKey).update(JSON.stringify([owner, value])).digest('hex');
-  const matches = (owner: string, value: string, proof: string) => timingSafeEqual(Buffer.from(seal(owner, value), 'hex'), Buffer.from(proof, 'hex'));
+  const deps = { ...defaults, ...overrides }, { seal, matches } = revisionSeal();
   async function capture(target: GroupBoardTarget, limits: Limits | null, current: () => void): Promise<State> {
     current();
     if (!isGroupBoardTarget(target)) return reject('invalid');
@@ -99,7 +91,7 @@ export function createAnnexGroupBoard(overrides: Partial<GroupBoardHostDeps> = {
   const sameBoard = (target: GroupBoardTarget, state: State) => () => {
     if (deps.record(target.groupProjectId) !== state.record || deps.revision(target.groupProjectId) !== state.preview.revision) reject('stale');
   };
-  async function read(target: GroupBoardTarget, owner: string, current: () => void): Promise<GuardedGroupBoardAnswer<GroupBoardView>> {
+  async function read(target: GroupBoardTarget, owner: string, current: () => void): Promise<Guarded<GroupBoardView>> {
     if (!owner) return reject('authorization_revoked');
     const state = await capture(target, null, current);
     const data: GroupBoardView = { version: 1, target: structuredClone(target), revision: seal(owner, witness(target, state)),
@@ -110,40 +102,22 @@ export function createAnnexGroupBoard(overrides: Partial<GroupBoardHostDeps> = {
     current(); assertion();
     return { data, assertRecoveryCurrent: assertion };
   }
-  const adapter: HostOperationAdapter<ReviewRequest, GroupBoardTarget, GroupBoardSummary, GroupBoardResult> = {
-    parse(raw) {
-      // Only the main-owned wrapper can stamp this symbol; a JSON body cannot supply an owner.
-      const box = raw as { raw?: unknown; [ownerSlot]?: ReviewSlot } | null;
-      if (!box || !box[ownerSlot]?.owner || !isGroupBoardChange(box.raw)) return reject('invalid');
-      return { change: structuredClone(box.raw), slot: box[ownerSlot]! };
-    },
-    async prepare(request, current) {
-      const { slot, change } = request;
+  return { read, operations: reviewedChanges<GroupBoardChange, GroupBoardTarget, GroupBoardSummary, GroupBoardResult>({
+    prefix: PREFIX, onSettled: options.onSettled,
+    parse: raw => isGroupBoardChange(raw) ? structuredClone(raw) : reject('invalid'),
+    async prepare(change, review, current) {
       const limits = change.action === 'retention' ? { maxPerTopic: change.maxPerTopic, maxTotal: change.maxTotal } : null;
       const state = await capture(change.target, limits, current);
-      if (!matches(slot.owner, witness(change.target, state), change.revision)) return reject('stale');
+      if (!matches(change.revision, review.owner, witness(change.target, state))) return reject('stale');
       if (state.preview.topics.length > GROUP_BOARD_LIMITS.previewTopics) return reject('too_large');
       const summary: GroupBoardSummary = { action: change.action, ...(limits ?? {}), remove: state.preview.remove, topics: structuredClone(state.preview.topics) };
       // Refuse a preview that could not be returned whole, before reserving anything.
       if (Buffer.byteLength(JSON.stringify(summary)) > GROUP_BOARD_LIMITS.previewBytes) return reject('too_large');
       if (!isGroupBoardSummary(summary)) return reject('unavailable');
       const assertion = sameBoard(change.target, state);
-      current(); assertion(); slot.assertion = assertion;
-      return { subject: structuredClone(change.target), summary, close: async () => undefined,
+      current(); assertion(); review.assertion = assertion;
+      return { subject: structuredClone(change.target), summary,
         apply: boardApply(deps, structuredClone(change.target), structuredClone(change), state) };
     },
-  };
-  const engine = new AnnexHostOperations(PREFIX, adapter, { onSettled: options.onSettled });
-  return { read, operations: {
-    async admit(owner: string, raw: unknown, current: () => void): Promise<GuardedGroupBoardAnswer<unknown>> {
-      const slot: ReviewSlot = { owner };
-      const data = await engine.admit(owner, { raw, [ownerSlot]: slot }, current);
-      if (!slot.assertion) return reject('authorization_revoked');
-      current(); slot.assertion();
-      return { data, assertRecoveryCurrent: slot.assertion };
-    },
-    submit: (owner: string, raw: unknown, current: () => void, track?: (work: Promise<void>) => void) => engine.submit(owner, raw, current, track),
-    status: (owner: string, operation: string, current: () => void) => engine.status(owner, operation, current),
-    close: () => engine.close(),
-  } };
+  }) };
 }
