@@ -101,6 +101,8 @@ export const LOOP_LIMIT = { messages: 40, windowMs: 10 * 60_000 };
 const OUTBOX_MAX_PER_MACHINE = 200;
 /** The receiver explicitly confirmed that a busy target accepted no input. */
 export const READINESS_RETRY_MS = 15_000;
+/** The connection changed under a capability check: nothing was sent, so ask again once the new one settles (#5816). */
+export const CONNECTION_CHANGED_RETRY_MS = 5_000;
 const deliveryBackoff = backoff(RETRY_MS, RETRY_MAX_MS);
 const OUTBOX_MAX_TOTAL = 2000;
 /** Directions sent per request, and kept with any one other machine. */
@@ -1826,10 +1828,12 @@ async function flushOutboxPass(machine: string, generation: number): Promise<voi
         tel.exception(Object.assign(new Error('annex_delivery_capability_failed'), { stack: undefined }), { origin: 'main', handled: true });
         if (generation !== lifecycle) return;
         appLog('core:annex', 'warn', 'Could not negotiate durable agent delivery', { meta: { error: err instanceof Error ? err.message : String(err) } });
+        // A check the old connection dropped says nothing about the new one.
+        const retry = session.connectionGeneration?.(machine) !== negotiatedOn ? CONNECTION_CHANGED_RETRY_MS : RETRY_MS;
         await deliveries.update((file) => {
-          Object.assign(file.deliveries.find((r) => r.callId === item.id)!, { state: 'retry_later', reason: 'capability_check_unavailable', readinessRetry: false, nextAttemptAt: new Date(Date.now() + RETRY_MS).toISOString(), updatedAt: new Date().toISOString() });
+          Object.assign(file.deliveries.find((r) => r.callId === item.id)!, { state: 'retry_later', reason: 'capability_check_unavailable', readinessRetry: false, nextAttemptAt: new Date(Date.now() + retry).toISOString(), updatedAt: new Date().toISOString() });
         });
-        retryLater(machine);
+        retryLater(machine, retry);
         return;
       }
       if (generation !== lifecycle) return;
@@ -1858,14 +1862,14 @@ async function flushOutboxPass(machine: string, generation: number): Promise<voi
         continue;
       }
       if (!session.connected(machine)) return;
-      // A reconnect since the capability check makes that answer stale: nothing was sent, so check again later.
+      // A reconnect since the capability check makes that answer stale: nothing was sent, so check again shortly.
       if (session.connectionGeneration?.(machine) !== negotiatedOn) {
         await deliveries.update((file) => {
           const saved = file.deliveries.find((r) => r.callId === item.id)!;
           // This attempt sent nothing: it does not count toward an unconfirmed earlier acceptance.
-          Object.assign(saved, { state: 'retry_later', reason: 'connection_changed', readinessRetry: false, attempts: Math.max(0, saved.attempts - 1), nextAttemptAt: new Date(Date.now() + RETRY_MS).toISOString(), updatedAt: new Date().toISOString() });
+          Object.assign(saved, { state: 'retry_later', reason: 'connection_changed', readinessRetry: false, attempts: Math.max(0, saved.attempts - 1), nextAttemptAt: new Date(Date.now() + CONNECTION_CHANGED_RETRY_MS).toISOString(), updatedAt: new Date().toISOString() });
         });
-        retryLater(machine);
+        retryLater(machine, CONNECTION_CHANGED_RETRY_MS);
         return;
       }
       // A callback may have consumed Ask while capability/authorization I/O yielded.
