@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as os from 'os';
 import * as path from 'path';
 import { createCrudSlice } from './agentCrudSlice';
@@ -26,15 +26,17 @@ function createMinimalState(overrides: Partial<AgentState> = {}): AgentState {
 
 function createTestStore(initial: Partial<AgentState> = {}) {
   let state = createMinimalState(initial);
+  let agentUpdates = 0;
   const set = (
     updater: Partial<AgentState> | ((s: AgentState) => Partial<AgentState> | AgentState),
   ) => {
     const result = typeof updater === 'function' ? updater(state) : updater;
+    if (result.agents && result.agents !== state.agents) agentUpdates++;
     state = { ...state, ...result };
   };
   const get = () => state;
   const slice = createCrudSlice(set as any, get as any);
-  return { state: get, slice };
+  return { state: get, slice, agentUpdates: () => agentUpdates };
 }
 
 const PROJECT_ID = 'proj-1';
@@ -49,6 +51,114 @@ const CONFIG = {
   branch: 'main',
   orchestrator: 'claude-code',
 } as any;
+
+describe('agentCrudSlice – first loads of several projects', () => {
+  let answers: Record<string, { resolve: (configs: unknown[]) => void; reject: (error: Error) => void }>;
+  const agent = (id: string) => ({ ...CONFIG, id });
+  const settle = () => vi.advanceTimersByTimeAsync(0);
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    answers = {};
+    (window as any).clubhouse.agent.listDurable = vi.fn((path: string) => new Promise((resolve, reject) => { answers[path] = { resolve, reject }; }));
+    (window as any).clubhouse.agent.getRunningStatuses = vi.fn(async (ids: string[]) => ids.filter((id) => id.startsWith('live')));
+  });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('asks for their status once and shows them in one update, without waiting on a timer', async () => {
+    const { state, slice, agentUpdates } = createTestStore({ loadingAgentLists: {} });
+    const loads = ['a', 'b', 'c'].map((p) => slice.loadDurableAgents(p, `/${p}`));
+    answers['/b'].resolve([agent('live-b')]);
+    answers['/a'].resolve([agent('a1')]);
+    await settle();
+    expect(state().agents).toEqual({});
+
+    answers['/c'].resolve([agent('c1')]);
+    await Promise.all(loads);
+
+    expect(window.clubhouse.agent.getRunningStatuses).toHaveBeenCalledTimes(1);
+    expect(agentUpdates()).toBe(1);
+    expect(Object.values(state().agents).map((a) => [a.id, a.projectId, a.status])).toEqual([
+      ['live-b', 'b', 'running'], ['a1', 'a', 'sleeping'], ['c1', 'c', 'sleeping'],
+    ]);
+    expect(state().loadingAgentLists).toEqual({});
+  });
+
+  it('shows the ones that are ready when another project is slow', async () => {
+    const { state, slice } = createTestStore({ loadingAgentLists: {} });
+    const slow = slice.loadDurableAgents('slow', '/slow');
+    const quick = slice.loadDurableAgents('quick', '/quick');
+    answers['/quick'].resolve([agent('q1')]);
+    await vi.advanceTimersByTimeAsync(50);
+    await quick;
+    expect(Object.keys(state().agents)).toEqual(['q1']);
+    expect(state().loadingAgentLists).toEqual({ slow: true });
+
+    answers['/slow'].resolve([agent('s1')]);
+    await slow;
+    expect(Object.keys(state().agents)).toEqual(['q1', 's1']);
+    expect(state().loadingAgentLists).toEqual({});
+  });
+
+  it('shows the others at once when the last one still being read fails', async () => {
+    const { state, slice } = createTestStore({ loadingAgentLists: {} });
+    const good = slice.loadDurableAgents('good', '/good');
+    const bad = slice.loadDurableAgents('bad', '/bad');
+    answers['/good'].resolve([agent('g1')]);
+    answers['/bad'].reject(new Error('gone'));
+    await expect(bad).rejects.toThrow('gone');
+    await good;
+    expect(Object.keys(state().agents)).toEqual(['g1']);
+    expect(state().loadingAgentLists).toEqual({});
+  });
+
+  it('does not wait on a project whose list came back unusable', async () => {
+    const { state, slice } = createTestStore({ loadingAgentLists: {} });
+    const bad = slice.loadDurableAgents('bad', '/bad');
+    const good = slice.loadDurableAgents('good', '/good');
+    answers['/bad'].resolve([null]);
+    answers['/good'].resolve([agent('g1')]);
+    await expect(bad).rejects.toThrow();
+    await good;
+    expect(Object.keys(state().agents)).toEqual(['g1']);
+  });
+
+  it('still shows every project when their status cannot be read', async () => {
+    (window as any).clubhouse.agent.getRunningStatuses = vi.fn().mockRejectedValue(new Error('busy'));
+    const { state, slice } = createTestStore({ loadingAgentLists: {} });
+    const loads = ['a', 'b'].map((p) => slice.loadDurableAgents(p, `/${p}`));
+    answers['/a'].resolve([agent('live-a')]);
+    answers['/b'].resolve([agent('b1')]);
+    await Promise.all(loads);
+    expect(Object.values(state().agents).map((a) => [a.id, a.status])).toEqual([['live-a', 'sleeping'], ['b1', 'sleeping']]);
+    expect(state().loadingAgentLists).toEqual({});
+  });
+
+  it('leaves a record without an id out of the status question', async () => {
+    const { state, slice } = createTestStore({ loadingAgentLists: {} });
+    const loads = ['a', 'b'].map((p) => slice.loadDurableAgents(p, `/${p}`));
+    answers['/a'].resolve([{ ...CONFIG, id: undefined }]);
+    answers['/b'].resolve([agent('live-b')]);
+    await Promise.all(loads);
+    expect(window.clubhouse.agent.getRunningStatuses).toHaveBeenCalledWith(['live-b']);
+    expect(state().agents['live-b'].status).toBe('running');
+  });
+
+  it('reloads a project it has already read without waiting for a first load', async () => {
+    const { state, slice } = createTestStore({ loadingAgentLists: {} });
+    const first = slice.loadDurableAgents('a', '/a');
+    answers['/a'].resolve([agent('a1')]);
+    await first;
+
+    const slow = slice.loadDurableAgents('slow', '/slow');
+    const reload = slice.loadDurableAgents('a', '/a');
+    answers['/a'].resolve([agent('a1'), agent('a2')]);
+    await reload;
+    expect(Object.keys(state().agents)).toEqual(['a1', 'a2']);
+    answers['/slow'].resolve([]);
+    await slow;
+  });
+});
 
 describe('agentCrudSlice – loadDurableAgents', () => {
   beforeEach(() => {
