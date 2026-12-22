@@ -23,7 +23,7 @@ import type { OrchestratorProvider } from '../../orchestrators';
 import type { FreeAgentPermissionMode, DurableAgentConfig } from '../../../shared/types';
 import { accessFromLegacy } from '../../../shared/agent-access';
 import { providerDescriptor } from '../../../shared/providers/descriptors';
-import type { AgentRuntime, AgentRuntimeMode, ChatEventDataMap, PermissionLevel, RoutedMessagePart, SessionEndReason } from '../../../shared/chat';
+import type { AgentRuntime, ChatEventDataMap, PermissionLevel, RoutedMessagePart, SessionEndReason } from '../../../shared/chat';
 import { agentRegistry, getAgentNonce, untrackAgent } from '../agent-registry';
 import * as configPipeline from '../config-pipeline';
 import { agentEndpointUrl, NONCE_HEADER, waitReady as waitMcpBridgeReady } from '../clubhouse-mcp/bridge-server';
@@ -36,8 +36,7 @@ import { resolveAgentMcpServers } from '../agent-mcp-servers';
 import { touchSessionEntry } from '../agent-config';
 import { broadcastAgentExit } from '../agent-exit-broadcast';
 import { appLog } from '../log-service';
-import { getSettings as getChatRuntimeSettings, isChatEnabled } from '../chat-runtime-settings';
-import { resolveLaunchPlan } from '../../../shared/agent-launch-plan';
+import { resolveLaunchRuntimePreference } from './launch-runtime-preference';
 import { isGraduatedFeatureOn } from '../experimental-settings';
 import { RICH_CHAT_CONTENT_FLAG } from '../../../shared/chat';
 import type { ChatDriver } from '../../../shared/chat';
@@ -371,21 +370,6 @@ export function hasChatStartInFlight(agentId: string): boolean {
   return inflightStarts.has(agentId);
 }
 
-/** The launch plan's Chat / CLI preference and driver (#5462), in the shape the
- * installation route reads. */
-function runtimePreference(providerId: string, agentOverride: AgentRuntimeMode | undefined) {
-  const chatEnabled = isChatEnabled();
-  const { runtime: { mode, driver } } = resolveLaunchPlan({ orchestrator: providerId, runtimeMode: agentOverride }, {
-    // Durable for interactive quick agents too: they follow the same setting, and
-    // the plan reads a saved override only for a durable request.
-    request: { kind: 'durable', orchestrator: providerId },
-    chatEnabled,
-    providerRuntime: chatEnabled ? getChatRuntimeSettings() : {}, // Not read with Chat off.
-    legacyPermissionMode: 'auto', // Only decides access, which isn't read here.
-  });
-  return driver ? { mode, driver } : { mode };
-}
-
 /**
  * Try to start the agent in chat. Returns 'chat' when it did; 'terminal'
  * means the caller should fall back to the terminal; 'cancelled' means the
@@ -428,7 +412,7 @@ export async function tryStartChatAgent(
   if (params.kind !== 'durable' && !(params.kind === 'quick' && params.interactive)) return 'terminal';
   const recoveryAttempt = params.kind === 'durable' ? beginProviderAttempt(params.agentId, provider.id) : undefined;
   try {
-  const resolved = runtimePreference(provider.id, durableConfig?.runtimeMode);
+  const resolved = resolveLaunchRuntimePreference(provider.id, durableConfig?.runtimeMode);
   params.installation?.route(provider.id, resolved, !!(params.resume || params.sessionId || commandPrefix || !durableConfig?.managed));
   if (resolved.mode !== 'chat') return 'terminal';
   if (providerDescriptor(provider.id)?.terminalOnlyHooks) await assertNoCopilotTerminalHooksForChat(params.cwd);

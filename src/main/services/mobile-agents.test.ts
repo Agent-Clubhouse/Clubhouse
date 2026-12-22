@@ -64,7 +64,6 @@ vi.mock('./chat-runtime-settings', () => ({
   isChatEnabled: vi.fn(() => true),
   getSettings: vi.fn(() => ({})),
   readRuntimeModeForDisplay: vi.fn((_provider: string, override?: string) => ({ state: 'ok', value: { mode: override ?? 'chat' }, inputs: [] })),
-  resolveRuntimeMode: vi.fn((_provider: string, override?: string) => ({ mode: override ?? 'chat' })),
 }));
 vi.mock('./agent-runtime/chat-drivers', () => ({ resolveChatDriver: vi.fn((provider: string) => (provider === 'claude-code' ? {} : undefined)) }));
 vi.mock('./agent-runtime', () => ({ isChatAgent: vi.fn(() => false), getAgentRuntime: vi.fn(() => undefined) }));

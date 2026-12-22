@@ -68,7 +68,7 @@ vi.mock('./agent-system', () => ({ resolveOrchestrator: async () => provider, ch
 vi.mock('./mobile-agents', () => ({ effectiveOrchestrators: () => [{ id: 'codex-cli' }] }));
 vi.mock('./agent-settings-service', () => ({ readProjectAgentDefaults: async () => ({}), readLaunchWrapper: async (): Promise<undefined> => undefined }));
 vi.mock('./free-agent-settings');
-vi.mock('./chat-runtime-settings', () => ({ isChatEnabled: () => true, getSettings: () => ({ 'codex-cli': { mode: 'terminal' } }), resolveRuntimeMode: () => ({ mode: 'terminal' }) }));
+vi.mock('./chat-runtime-settings', () => ({ isChatEnabled: () => true, getSettings: () => ({ 'codex-cli': { mode: 'terminal' } }) }));
 vi.mock('./agent-runtime/chat-drivers', () => ({ resolveChatDriver: (): null => null }));
 vi.mock('./agent-registry', () => ({ agentRegistry: { get: (): undefined => undefined, getAllRegistrations: () => new Map() } }));
 vi.mock('./session-capture-barrier', () => ({ sessionCaptureFor: (): undefined => undefined, hasSessionCaptureFailure: () => false, noteSessionCaptureFailure: () => {} }));

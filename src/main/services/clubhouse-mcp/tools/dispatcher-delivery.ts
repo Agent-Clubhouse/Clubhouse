@@ -32,7 +32,7 @@ import { deliverToAgent } from '../../deliver-to-agent';
 import * as agentSystem from '../../agent-system';
 import { resolveChatDriver } from '../../agent-runtime/chat-drivers';
 import { getDispatcherAgentId, getDispatcherPath, isDispatcherAgentId, isDispatcherEnabled, isDispatcherIdentityAgentId } from '../../dispatcher/dispatcher-service';
-import { dispatcherRuntimePreference } from '../../dispatcher/dispatcher-runtime-preference';
+import { resolveLaunchRuntimePreference } from '../../agent-runtime/launch-runtime-preference';
 import { recordAgentMessage } from '../../dispatcher/dispatcher-news-inbox';
 import { appLog } from '../../log-service';
 import { askFirst } from '../ask-first';
@@ -124,7 +124,7 @@ const idleStarts = new Map<string, { registration: NonNullable<ReturnType<typeof
 
 function runtimeRequest(location: DurableAgentLocation) {
   const provider = location.agentConfig.orchestrator ?? 'claude-code';
-  const desired = dispatcherRuntimePreference(provider, location.agentConfig.runtimeMode);
+  const desired = resolveLaunchRuntimePreference(provider, location.agentConfig.runtimeMode);
   const driver = resolveChatDriver(provider, desired.driver);
   return { provider, wantsChat: desired.mode === 'chat' && !!driver, key: JSON.stringify([desired.mode, driver?.id ?? desired.driver, !!driver]) };
 }

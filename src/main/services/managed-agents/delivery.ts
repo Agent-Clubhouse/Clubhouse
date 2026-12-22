@@ -15,9 +15,7 @@ import { hasExecutionPolicy } from '../../../shared/execution-policy';
  * file) and hands the MCP servers to the existing launch merge points.
  */
 import { agentAccess } from '../free-agent-settings';
-import { getSettings as getChatRuntimeSettings, isChatEnabled } from '../chat-runtime-settings';
-import { resolveLaunchPlan } from '../../../shared/agent-launch-plan';
-import type { AgentRuntimeMode } from '../../../shared/chat';
+import { resolveLaunchRuntimePreference } from '../agent-runtime/launch-runtime-preference';
 import { accessLevelsFor, isAccessLevel, startableAccess } from '../../../shared/agent-access';
 import { constants as fsConstants } from 'fs';
 import * as fsp from 'fs/promises';
@@ -114,21 +112,6 @@ export function grantedSkippedNote(skipped: { name: string; folder: string; kept
   return `${skipped.keptName} uses ${skipped.folder}/, so the built-in ${skipped.name} skill isn't delivered. Rename one to get both.`;
 }
 
-/**
- * The launch plan's Chat / CLI preference for this CLI (#5462). Whether chat
- * can run and whether the plan would refuse aren't weighed here, so only the
- * CLI and the saved override go in.
- */
-function preferredRuntime(providerId: string, runtimeMode: AgentRuntimeMode | undefined): AgentRuntimeMode {
-  const chatEnabled = isChatEnabled();
-  return resolveLaunchPlan({ runtimeMode }, {
-    request: { kind: 'durable', orchestrator: providerId },
-    chatEnabled,
-    providerRuntime: chatEnabled ? getChatRuntimeSettings() : {}, // Not read with Chat off.
-    legacyPermissionMode: 'auto', // Only decides access, which isn't read here.
-  }).runtime.mode;
-}
-
 async function resolveSetup(
   service: ManagedAgentsService,
   saved: ManagedAgentSetup,
@@ -187,7 +170,7 @@ async function resolveSetup(
     loadedPlugins,
     target: {
       provider: targetProvider,
-      runtime: preferredRuntime(targetProvider, agent?.runtimeMode),
+      runtime: resolveLaunchRuntimePreference(targetProvider, agent?.runtimeMode).mode,
       ...(opts?.provider && completeProjectionConventions && {
         conventions: {
           instructionsFile: instructionsFileRel(opts.provider),
@@ -285,7 +268,7 @@ export async function managedSettingsRows(service: ManagedAgentsService, agent: 
   // CLI has a start flag for; in chat the driver's (one without the level asks first). A record saved
   // before #2761 starts as it always did, so it gets no note.
   const access = agentAccess(agent, projectPath);
-  const runtime = provider && isAccessLevel(agent.access) ? preferredRuntime(provider.id, agent.runtimeMode ?? undefined) : undefined;
+  const runtime = provider && isAccessLevel(agent.access) ? resolveLaunchRuntimePreference(provider.id, agent.runtimeMode ?? undefined).mode : undefined;
   const startsAt = !provider || !runtime ? access
     : runtime === 'terminal' ? startableAccess(access, provider.id, 'terminal')
       : accessLevelsFor(provider.id, 'chat').includes(access) ? access : 'ask';

@@ -2896,8 +2896,8 @@ describe('agent-system', () => {
         });
         const outcomes: unknown[] = [];
         try {
-          const { resolveRuntimeMode } = await import('./chat-runtime-settings');
-          expect(resolveRuntimeMode('claude-code', undefined).mode).toBe('chat');
+          const { resolveLaunchRuntimePreference } = await import('./agent-runtime/launch-runtime-preference');
+          expect(resolveLaunchRuntimePreference('claude-code', undefined).mode).toBe('chat');
           await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable', orchestrator: 'claude-code', onOutcome: (o) => outcomes.push(o) });
           expect(outcomes).toEqual([{ runtime: 'terminal', resumed: false, terminalFallback: 'Claude Code requires sign-in' }]);
         } finally {
@@ -4236,8 +4236,8 @@ describe('agent-system', () => {
       mockGetDurableConfig.mockReturnValue({ id: 'agent-1', name: 'agent-1', worktreePath: '/project/work', orchestrator: 'codex-cli', runtimeMode: 'terminal',
         managed: { version: 1, blocks: [], skills: [], mcps: [] }, providerTransition: { version: 2, provider: 'codex-cli' },
         lastSessionId: 'valid-native', sessionHistory: [{ sessionId: 'valid-native', orchestrator: 'codex-cli' }] });
-      const { resolveRuntimeMode } = await import('./chat-runtime-settings');
-      expect(resolveRuntimeMode('codex-cli', 'terminal').mode).toBe('terminal');
+      const { resolveLaunchRuntimePreference } = await import('./agent-runtime/launch-runtime-preference');
+      expect(resolveLaunchRuntimePreference('codex-cli', 'terminal').mode).toBe('terminal');
       sessionCapable(mockCodexProvider);
       (mockCodexProvider as Record<string, unknown>).hasSession = vi.fn(async () => true);
       mockMcpWaitReady.mockResolvedValueOnce(23456);
@@ -4262,11 +4262,11 @@ describe('agent-system', () => {
         sessionHistory: [{ sessionId: 'native', orchestrator: 'codex-cli' }] };
       mockGetDurableConfig.mockReturnValue(config); sessionCapable(mockCodexProvider);
       (mockCodexProvider as Record<string, unknown>).hasSession = vi.fn(async () => true);
-      const { resolveRuntimeMode } = await import('./chat-runtime-settings');
+      const { resolveLaunchRuntimePreference } = await import('./agent-runtime/launch-runtime-preference');
       const features = await import('./experimental-settings');
       const enabled = vi.spyOn(features, 'isGraduatedFeatureOn').mockReturnValue(true);
       try {
-        expect(resolveRuntimeMode('codex-cli', 'chat').mode).toBe('chat');
+        expect(resolveLaunchRuntimePreference('codex-cli', 'chat').mode).toBe('chat');
         mockTryStartChatAgent.mockResolvedValueOnce('terminal');
         await expect(spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable', orchestrator: 'codex-cli', resume: true, strictResume: true, sessionId: 'native' })).rejects.toThrow('resume_failed');
         expect(mockPtySpawn).not.toHaveBeenCalled(); expect(config.lastSessionId).toBe('native');

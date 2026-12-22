@@ -28,7 +28,6 @@ vi.mock('../../util/shell', async (importActual) => ({
 vi.mock('../chat-runtime-settings', () => ({
   isChatEnabled: () => mode.chatOn,
   getSettings: vi.fn(() => ({ 'claude-code': mode.value, 'codex-cli': mode.value, 'copilot-cli': mode.value })),
-  resolveRuntimeMode: vi.fn(() => mode.value),
 }));
 const transcript = vi.hoisted(() => ({ events: [] as ChatEvent[] }));
 vi.mock('./chat-transcript', () => ({

@@ -106,7 +106,6 @@ vi.mock('./free-agent-settings', () => ({ agentAccess: () => 'ask' }));
 vi.mock('./chat-runtime-settings', () => ({
   isChatEnabled: () => true,
   getSettings: () => Object.fromEntries(['claude-code', 'codex-cli', 'copilot-cli', 'antigravity-cli'].map((id) => [id, { mode: state.runtime }])),
-  resolveRuntimeMode: () => ({ mode: state.runtime }),
 }));
 vi.mock('./agent-runtime/chat-drivers', () => ({ resolveChatDriver: () => ({}) }));
 vi.mock('./agent-registry', () => ({ agentRegistry: { get: (id: string) => (id === 'dispatcher' ? { projectPath: '/dispatcher' } : undefined), getAllRegistrations: () => new Map() } }));
