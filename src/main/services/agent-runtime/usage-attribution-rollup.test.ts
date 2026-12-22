@@ -14,7 +14,8 @@ import type { ChatEvent } from '../../../shared/chat';
 import { rollupUsage } from '../../../shared/usage-rollup.mjs';
 // @ts-expect-error -- plain .mjs script, no types
 import { usageRecords } from '../../../../scripts/usage-rollup.mjs';
-import { _resetUsageAttributionForTesting, _setUsageAttributionDepsForTesting, logUsageChatEvent } from './usage-attribution-log';
+import { publishChatEvent } from './chat-event-bus';
+import { _resetUsageAttributionForTesting, _setUsageAttributionDepsForTesting, startUsageAttributionLog } from './usage-attribution-log';
 
 let tmp: string;
 let seq = 0;
@@ -29,7 +30,7 @@ afterEach(() => {
 });
 
 function emit(type: string, data: unknown, turnId?: string): void {
-  logUsageChatEvent({ v: 1, agentId: 'h1', sessionId: 's1', seq: ++seq, ts: seq, type, data, ...(turnId && { turnId }) } as unknown as ChatEvent);
+  publishChatEvent({ v: 1, agentId: 'h1', sessionId: 's1', seq: ++seq, ts: seq, type, data, ...(turnId && { turnId }) } as unknown as ChatEvent);
 }
 
 describe('usage log to rollup', () => {
@@ -59,6 +60,7 @@ describe('usage log to rollup', () => {
       log: (msg, meta) => out.push(JSON.stringify({ t: 'diag', ts: '2026-11-24T10:00:00.000Z', ns: 'core:usage', level: 'info', msg, meta })),
       now: () => 0,
     });
+    startUsageAttributionLog();
     emit('session_started', { driver: 'codex_app_server', provider: 'codex-cli', cwd: '/w', resumed: true, capabilities: {} });
     for (const [id, input] of [['t1', 100], ['t2', 50]] as const) {
       emit('turn_started', { trigger: 'prompt' }, id);

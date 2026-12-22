@@ -8,7 +8,8 @@
  * diag tier is local-only and never exported. Nothing here touches telemetry
  * consent or export.
  *
- * Counting rules come from RunUsageTracker (telemetry/helper-usage-accounting.ts):
+ * Figures come from the shared run usage meter (run-usage-meter.ts), which counts
+ * by RunUsageTracker's rules (telemetry/helper-usage-accounting.ts):
  * - A turn line carries that turn's own figures, never a running total, so
  *   summing turn lines can't count a resumed session's earlier use or a
  *   cumulative figure twice. A repeated turn id is logged once.
@@ -27,16 +28,16 @@
  *
  * No message text, tool input or output, prompt or credential is read.
  */
-import type { ChatEvent, TokenUsage } from '../../../shared/chat';
+import type { TokenUsage } from '../../../shared/chat';
 import type { ChatDriverId } from '../../../shared/chat/capabilities';
-import { RunUsageTracker, type UsageSample } from '../../telemetry/helper-usage-accounting';
+import type { UsageSample } from '../../telemetry/helper-usage-accounting';
 import { USAGE_FIGURE_KEYS, usageCompleteness, type UsageDedup, type UsageFigures, type UsageSource } from '../../../shared/telemetry/helper-usage-contract';
 import type { HeadlessRunUsage } from '../headless-usage';
 import { appLog } from '../log-service';
 import { knownAgent } from '../app-event-sources';
 import * as projectStore from '../project-store';
 import { isDispatcherIdentityAgentId } from '../dispatcher/dispatcher-service';
-import { onChatEvent } from './chat-event-bus';
+import { subscribeRunUsage, type RunUsageEvent } from './run-usage-meter';
 
 export const USAGE_LOG_NS = 'core:usage';
 
@@ -68,7 +69,6 @@ interface SessionState {
   model?: string;
   effort?: string;
   info: UsageAgentInfo;
-  tracker: RunUsageTracker;
 }
 
 let deps: Deps | null = null;
@@ -162,11 +162,10 @@ function sampleMeta(sample: UsageSample): Record<string, unknown> {
   };
 }
 
-/** Count one chat event. Exported for tests; startUsageAttributionLog feeds it. */
-export function logUsageChatEvent(event: ChatEvent): void {
+/** Log what the meter published for one chat event. */
+function logRunUsage({ event, samples }: RunUsageEvent): void {
   const key = `${event.agentId}\u0000${event.sessionId}`;
   if (event.type === 'session_started') {
-    if (sessions.has(key)) return;
     const d = event.data;
     const s: SessionState = {
       agentId: event.agentId,
@@ -177,8 +176,6 @@ export function logUsageChatEvent(event: ChatEvent): void {
       ...(d.nativeSessionId && { nativeSessionId: d.nativeSessionId }),
       ...(d.model && { model: d.model }),
       info: agentInfo(event.agentId),
-      // No sample cap of its own: an orchestrator's session can run for days. The hourly line limit bounds writes.
-      tracker: new RunUsageTracker(d.driver, Number.MAX_SAFE_INTEGER, d.resumed === true),
     };
     sessions.set(key, s);
     write('Usage session started', who(s));
@@ -197,24 +194,15 @@ export function logUsageChatEvent(event: ChatEvent): void {
       s.model = event.data.modelId;
       s.effort = event.data.effort;
       return;
-    case 'turn_started':
-      s.tracker.turnStarted(event.turnId, event.ts);
-      return;
-    case 'usage':
-      s.tracker.usage(event.data, event.turnId);
-      return;
-    case 'subagent':
-      s.tracker.subagentDeclared(event.data.subagentId);
-      return;
     case 'turn_ended': {
-      const sample = s.tracker.turnEnded(event.turnId, event.data, event.ts);
+      const [sample] = samples;
       if (sample) write('Usage turn', { ...who(s), ...(event.turnId && { turnId: event.turnId }), stopReason: event.data.stopReason, ...sampleMeta(sample) });
       return;
     }
     case 'session_ended': {
       sessions.delete(key);
       if (event.data.reason === 'fallback') return;
-      for (const sample of s.tracker.finalSamples(event.ts)) write('Usage session total', { ...who(s), ...sampleMeta(sample) });
+      for (const sample of samples) write('Usage session total', { ...who(s), ...sampleMeta(sample) });
       return;
     }
     default:
@@ -329,9 +317,9 @@ export function startUsageAttributionLog(): void {
   if (stopListening) return;
   void refreshProjectIds();
   const stopProjects = projectStore.onProjectsChanged(() => void refreshProjectIds());
-  const stopChat = onChatEvent(logUsageChatEvent);
+  const stopUsage = subscribeRunUsage(logRunUsage);
   stopListening = () => {
-    stopChat();
+    stopUsage();
     stopProjects();
   };
 }

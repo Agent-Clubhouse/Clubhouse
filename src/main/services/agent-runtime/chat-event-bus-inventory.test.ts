@@ -8,7 +8,7 @@ import { expect, it } from 'vitest';
 const excluded = 'EXCLUDED';
 const classified = {
   'main/ipc/chat-handlers.ts': ['OPT-IN captureDesktopChat, captureDesktopTerminal'],
-  'main/services/agent-runtime/usage-attribution-log.ts': [excluded],
+  'main/services/agent-runtime/run-usage-meter.ts': [excluded],
   'main/services/annex-server.ts': ['OPT-IN captureInstallationChat'],
   'main/services/app-event-sources.ts': [excluded],
   'main/services/dispatcher-federation-context.ts': [excluded],

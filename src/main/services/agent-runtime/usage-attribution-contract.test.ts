@@ -17,7 +17,8 @@ import type { ChatEvent, ChatEventDraft } from '../../../shared/chat';
 import type { ChatDriverId } from '../../../shared/chat/capabilities';
 import { AcpUpdateMapper } from '../../chat/acp/mapper';
 import { CodexChatEventMapper } from '../../orchestrators/adapters/codex-chat-events';
-import { _resetUsageAttributionForTesting, _setUsageAttributionDepsForTesting, logUsageChatEvent } from './usage-attribution-log';
+import { publishChatEvent } from './chat-event-bus';
+import { _resetUsageAttributionForTesting, _setUsageAttributionDepsForTesting, startUsageAttributionLog } from './usage-attribution-log';
 
 let lines: Array<{ msg: string; meta: Record<string, unknown> }>;
 let seq = 0;
@@ -26,11 +27,12 @@ beforeEach(() => {
   lines = [];
   _resetUsageAttributionForTesting();
   _setUsageAttributionDepsForTesting({ agentInfo: () => ({ role: 'agent' }), log: (msg, meta) => lines.push({ msg, meta }), now: () => 0 });
+  startUsageAttributionLog();
 });
 afterEach(() => _resetUsageAttributionForTesting());
 
 function feed(drafts: ChatEventDraft[], turnId?: string): void {
-  for (const d of drafts) logUsageChatEvent({ v: 1, agentId: 'a', sessionId: 's', seq: ++seq, ts: seq, ...d, ...(turnId && { turnId }) } as unknown as ChatEvent);
+  for (const d of drafts) publishChatEvent({ v: 1, agentId: 'a', sessionId: 's', seq: ++seq, ts: seq, ...d, ...(turnId && { turnId }) } as unknown as ChatEvent);
 }
 
 function session(driver: string, resumed = false): void {
@@ -122,6 +124,7 @@ describe('usage contract across providers', () => {
     for (const driver of ['claude_agent_sdk', 'claude_stream_json', 'codex_app_server', 'copilot_sdk']) {
       _resetUsageAttributionForTesting();
       _setUsageAttributionDepsForTesting({ agentInfo: () => ({ role: 'agent' }), log: (msg, meta) => lines.push({ msg, meta }), now: () => 0 });
+      startUsageAttributionLog();
       lines = [];
       session(driver);
       feed([{ type: 'turn_started', data: { trigger: 'prompt' } }, { type: 'turn_ended', data: { stopReason: 'end_turn' } }], 't1');

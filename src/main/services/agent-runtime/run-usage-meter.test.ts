@@ -1,0 +1,114 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const bus = vi.hoisted(() => ({ subscribed: 0, unsubscribed: 0 }));
+vi.mock('./chat-event-bus', async (original) => {
+  const real = await original<typeof import('./chat-event-bus')>();
+  return { ...real, onChatEvent: (listener: Parameters<typeof real.onChatEvent>[0]) => {
+    bus.subscribed++;
+    const stop = real.onChatEvent(listener);
+    return () => { bus.unsubscribed++; stop(); };
+  } };
+});
+
+import type { ChatEvent } from '../../../shared/chat';
+import { publishChatEvent } from './chat-event-bus';
+import { subscribeRunUsage, type RunUsageEvent } from './run-usage-meter';
+
+let stops: Array<() => void> = [];
+let seq = 0;
+
+beforeEach(() => {
+  bus.subscribed = 0;
+  bus.unsubscribed = 0;
+});
+afterEach(() => {
+  for (const stop of stops.splice(0)) stop();
+});
+
+function listen(listener?: (usage: RunUsageEvent) => void): { seen: RunUsageEvent[]; stop: () => void } {
+  const seen: RunUsageEvent[] = [];
+  const stop = subscribeRunUsage(listener ?? ((usage) => seen.push(usage)));
+  stops.push(stop);
+  return { seen, stop };
+}
+
+function emit(type: string, data: unknown, turnId?: string, sessionId = 's1', agentId = 'a'): void {
+  publishChatEvent({ v: 1, agentId, sessionId, seq: ++seq, ts: seq, type, data, ...(turnId && { turnId }) } as unknown as ChatEvent);
+}
+
+const start = (sessionId = 's1', agentId = 'a') =>
+  emit('session_started', { driver: 'codex_app_server', provider: 'codex', cwd: '/w', resumed: true, capabilities: {} }, undefined, sessionId, agentId);
+const samples = (seen: RunUsageEvent[]) => seen.flatMap((u) => u.samples);
+const endTurn = (turnId: string, input: number, sessionId = 's1', agentId = 'a') => {
+  emit('turn_started', { trigger: 'prompt' }, turnId, sessionId, agentId);
+  emit('turn_ended', { stopReason: 'end_turn', usage: { input, output: 1 } }, turnId, sessionId, agentId);
+};
+
+describe('run usage meter', () => {
+  it('subscribes to the chat bus once, and leaves it with its last listener', () => {
+    const first = listen();
+    const second = listen();
+    expect([bus.subscribed, bus.unsubscribed]).toEqual([1, 0]);
+    first.stop();
+    first.stop();
+    expect(bus.unsubscribed).toBe(0);
+    second.stop();
+    expect(bus.unsubscribed).toBe(1);
+    listen();
+    expect(bus.subscribed).toBe(2);
+  });
+
+  it('gives two listeners the same figures for a repeated turn, a resumed session, running totals and a subagent', () => {
+    const first = listen();
+    const second = listen();
+    start();
+    emit('turn_started', { trigger: 'prompt' }, 't1');
+    emit('usage', { scope: 'session', threadId: 'main', coverage: 'main', tokens: { input: 900, output: 90 } }, 't1');
+    emit('subagent', { subagentId: 'sub' }, 't1');
+    emit('usage', { scope: 'session', threadId: 'sub', subagentId: 'sub', coverage: 'main', tokens: { input: 40, output: 4 } }, 't1');
+    emit('turn_ended', { stopReason: 'end_turn', usage: { input: 100, output: 10 } }, 't1');
+    emit('turn_ended', { stopReason: 'end_turn', usage: { input: 100, output: 10 } }, 't1');
+    emit('usage', { scope: 'session', threadId: 'main', coverage: 'main', tokens: { input: 1000, output: 100 } }, 't1');
+    emit('session_ended', { reason: 'stopped' });
+
+    expect(samples(first.seen)).toEqual([
+      expect.objectContaining({ kind: 'turn', source: 'cumulative_delta', dedup: 'turn_id', turnIndex: 1, figures: { input: 100, output: 10 } }),
+      expect.objectContaining({ kind: 'final', scope: 'main', baseline: 'lifetime', subagentExcluded: true, figures: { input: 1000, output: 100 } }),
+      expect.objectContaining({ kind: 'final', scope: 'inclusive', baseline: 'lifetime', figures: { input: 1040, output: 104 } }),
+    ]);
+    expect(second.seen).toEqual(first.seen);
+  });
+
+  it('keeps each agent session apart, and publishes only sessions it saw start', () => {
+    const { seen } = listen();
+    endTurn('t1', 1);
+    start('s1');
+    start('s1');
+    start('s2');
+    start('s1', 'b');
+    endTurn('t1', 2, 's1');
+    endTurn('t1', 3, 's2');
+    endTurn('t1', 4, 's1', 'b');
+    emit('session_ended', { reason: 'stopped' }, undefined, 's1');
+    endTurn('t2', 5, 's1');
+    expect(seen.filter((u) => u.event.type === 'session_started')).toHaveLength(3);
+    expect(samples(seen).map((s) => s.figures.input)).toEqual([2, 3, 4]);
+  });
+
+  it('forgets its sessions when the last listener leaves', () => {
+    const first = listen();
+    start();
+    first.stop();
+    const { seen } = listen();
+    endTurn('t1', 1);
+    expect(seen).toEqual([]);
+  });
+
+  it('keeps feeding the others when one listener throws', () => {
+    listen(() => { throw new Error('listener'); });
+    const { seen } = listen();
+    start();
+    endTurn('t1', 7);
+    expect(samples(seen).map((s) => s.figures.input)).toEqual([7]);
+  });
+});
