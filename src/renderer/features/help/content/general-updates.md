@@ -6,7 +6,7 @@ Clubhouse checks for updates automatically and applies them with minimal disrupt
 
 1. **Check.** On startup, after 30 seconds, and every 4 hours, while **Automatic updates** is on in **Settings > Updates**. **Check now** works with it off.
 2. **Download.** In the background, with SHA-256 verification.
-3. **Notify.** In the new layout, an **Update ready** card in the sidebar offers **Restart**, **Download manually** and **Later**. In the classic layout, a banner offers **Restart to update**.
+3. **Notify.** An **Update ready** card in the sidebar offers **Restart**, **Download manually** and **Later**.
 4. **Apply.** If agents are running, the **Update ready** dialog asks before **Restart now**.
 
 A downloaded update stays ready, even when a later check fails or a newer version can't be downloaded. An update whose build needs a newer version of your operating system is skipped, and Clubhouse stays on the version it has.

@@ -1,15 +1,12 @@
-import { describe, it, expect, afterEach } from 'vitest';
-import { HELP_SECTIONS, NEW_LAYOUT_TOPICS, getHelpSections } from './help-content';
-import { useChromeFlagStore } from '../../chrome/chromeFlag';
+import { describe, it, expect } from 'vitest';
+import { HELP_SECTIONS } from './help-content';
 
-describe('clis-usage help in the new layout', () => {
-  afterEach(() => useChromeFlagStore.setState({ enabled: false }));
-  const topic = (id: string) => NEW_LAYOUT_TOPICS.find((n) => n.topic.id === id)!.topic;
+describe('clis-usage help', () => {
+  const topic = (id: string) => HELP_SECTIONS.flatMap((s) => s.topics).find((t) => t.id === id)!;
 
   describe('CLIs and usage (#3897)', () => {
     it('follows Antigravity CLI in the agents section', () => {
-      useChromeFlagStore.setState({ enabled: true });
-      const agents = getHelpSections().find((s) => s.id === 'agents')!.topics.map((t) => t.id);
+      const agents = HELP_SECTIONS.find((s) => s.id === 'agents')!.topics.map((t) => t.id);
       expect(agents.indexOf('agents-clis-usage')).toBe(agents.indexOf('agents-antigravity') + 1);
       expect(topic('agents-clis-usage').title).toBe('CLIs and usage');
     });

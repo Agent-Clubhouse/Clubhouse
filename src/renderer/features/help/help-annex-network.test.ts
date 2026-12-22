@@ -1,13 +1,10 @@
-import { describe, it, expect, afterEach } from 'vitest';
-import { getHelpSections } from './help-content';
-import { useChromeFlagStore } from '../../chrome/chromeFlag';
+import { describe, it, expect } from 'vitest';
+import { HELP_SECTIONS } from './help-content';
 
 describe('Annex Network help (#3891)', () => {
-  afterEach(() => useChromeFlagStore.setState({ enabled: false }));
 
   it('describes the one network page, pairing, devices and the sidebar as they ship', () => {
-    useChromeFlagStore.setState({ enabled: true });
-    const topic = getHelpSections().flatMap((s) => s.topics).find((t) => t.id === 'settings-annex')!;
+    const topic = HELP_SECTIONS.flatMap((s) => s.topics).find((t) => t.id === 'settings-annex')!;
     expect(topic.title).toBe('Annex Network');
     for (const part of [
       '**Annex Network on this computer**', '**Device name**', '**Only accept connections from this computer**', '**Add a device**',

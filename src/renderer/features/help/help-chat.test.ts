@@ -1,18 +1,15 @@
-import { describe, it, expect, afterEach } from 'vitest';
-import { CHROME_HELP_SECTIONS, NEW_LAYOUT_TOPICS, getHelpSections } from './help-content';
-import { useChromeFlagStore } from '../../chrome/chromeFlag';
+import { describe, it, expect } from 'vitest';
+import { HELP_SECTIONS } from './help-content';
 
-describe('chat help in the new layout', () => {
-  afterEach(() => useChromeFlagStore.setState({ enabled: false }));
-  const topic = (id: string) => NEW_LAYOUT_TOPICS.find((n) => n.topic.id === id)!.topic;
+describe('chat help', () => {
+  const topic = (id: string) => HELP_SECTIONS.flatMap((s) => s.topics).find((t) => t.id === id)!;
 
   describe('Chat and media (#3890)', () => {
     it('follows Agents, and CLI and transcripts links to it', () => {
-      useChromeFlagStore.setState({ enabled: true });
-      const agents = getHelpSections().find((s) => s.id === 'agents')!.topics.map((t) => t.id);
+      const agents = HELP_SECTIONS.find((s) => s.id === 'agents')!.topics.map((t) => t.id);
       expect(agents.indexOf('agents-chat')).toBe(agents.indexOf('agents-overview') + 1);
       expect(topic('agents-chat').title).toBe('Chat and media');
-      const terminal = CHROME_HELP_SECTIONS.flatMap((s) => s.topics).find((t) => t.id === 'agents-terminal')!.content;
+      const terminal = HELP_SECTIONS.flatMap((s) => s.topics).find((t) => t.id === 'agents-terminal')!.content;
       expect(terminal).toContain('](#help:agents-chat)');
     });
 

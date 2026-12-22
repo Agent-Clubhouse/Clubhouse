@@ -1,18 +1,16 @@
-import { describe, it, expect, afterEach } from 'vitest';
-import { CHROME_HELP_SECTIONS, getHelpSections } from './help-content';
-import { useChromeFlagStore } from '../../chrome/chromeFlag';
+import { describe, it, expect } from 'vitest';
+import { HELP_SECTIONS } from './help-content';
 
-describe('The new layout pages (#3889)', () => {
-  afterEach(() => useChromeFlagStore.setState({ enabled: false }));
-  const find = (id: string) => CHROME_HELP_SECTIONS.flatMap((s) => s.topics).find((t) => t.id === id)!.content;
+describe('The layout pages (#3889)', () => {
+  const find = (id: string) => HELP_SECTIONS.flatMap((s) => s.topics).find((t) => t.id === id)!.content;
   const EDITED = ['getting-started', 'navigation', 'keyboard-shortcuts', 'agents-overview', 'agents-quick', 'agents-durable'];
 
-  it('describes the sidebar, Needs you and the classic layout as they ship', () => {
+  it('describes the sidebar, Needs you and the retired classic layout', () => {
     const nav = find('navigation');
     for (const part of [
       '**Show**', '**All computers**', '**Filter projects and agents**', '**Search everything**', '**More app views**', 'The **Dispatcher**, above every project',
       '## Needs you', '**Order**', '**Collapse all projects**', '**Pin to top**', '**Keep open**', '**Merge with…**', '**Split per computer**',
-      '`⌥⌘D`', '**Pop back in**', '**Classic layout**', 'will go away in a future update',
+      '`⌥⌘D`', '**Pop back in**', '](#help:coming-from-classic)', 'has been removed',
     ]) expect(nav, part).toContain(part);
     expect(nav).not.toMatch(/\*\*Host\*\*|satellite|\*\*Search\*\* opens/);
   });
@@ -29,9 +27,8 @@ describe('The new layout pages (#3889)', () => {
     expect(find('keyboard-shortcuts')).toContain('`⌥⌘↑` and `⌥⌘↓`');
   });
 
-  it('links only to topics the new layout has, without em dashes', () => {
-    useChromeFlagStore.setState({ enabled: true });
-    const ids = new Set(getHelpSections().flatMap((s) => s.topics.map((t) => t.id)));
+  it('links only to topics Help has, without em dashes', () => {
+    const ids = new Set(HELP_SECTIONS.flatMap((s) => s.topics.map((t) => t.id)));
     for (const id of EDITED) {
       const content = find(id);
       expect(content, id).not.toContain('—');
