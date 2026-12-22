@@ -735,7 +735,10 @@ export function ChatView({ agent, onSwitchToTerminal, switching, context = 'main
   useChatTranscript(agent.id, CHAT_TRANSCRIPT_TAIL);
   const earlier = useEarlierHistory(agent.id);
   const stored = useChatState(agent.id);
-  const loading = useChatLoading(agent.id);
+  const reading = useChatLoading(agent.id);
+  const read = useChatStore((s) => !!s.loaded[agent.id]);
+  // An agent whose transcript was let go still has its session: until it is read again, its chat isn't known to be empty.
+  const loading = reading && (!stored || (!read && !stored.items.length));
   const actions = useChatActions(agent.id);
   const empty = useMemo(() => createChatViewState(agent.id), [agent.id]);
   const groupChat = useGroupChatContext(agent);
@@ -753,7 +756,7 @@ export function ChatView({ agent, onSwitchToTerminal, switching, context = 'main
       state={shown}
       debugMarks={debugMarks}
       actions={actions}
-      loading={loading && !stored}
+      loading={loading}
       onSwitchToTerminal={onSwitchToTerminal}
       switching={switching}
       context={context}

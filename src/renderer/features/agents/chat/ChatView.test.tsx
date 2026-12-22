@@ -1326,6 +1326,30 @@ describe('ChatView (store-bound)', () => {
     expect(read).toHaveBeenCalledTimes(1);
   });
 
+  it('says it is loading, not that the chat is empty, while a released transcript is read again', async () => {
+    const events = chatFixture('claude', 'conversation');
+    let finish!: (events: ChatEvent[]) => void;
+    vi.mocked(window.clubhouse.chat).readTranscript = vi.fn(() => new Promise<ChatEvent[]>((resolve) => { finish = resolve; }));
+    // What a release leaves: the session, without its items or the mark that says it was read.
+    act(() => { useChatStore.setState({ agents: { [FIXTURE_AGENT_ID]: { ...fold(events), items: [] } } }); });
+    await renderSettled(<ChatView agent={{ ...agent, projectId: DISPATCHER_PROJECT_ID }} />);
+    expect(screen.getByLabelText('Message')).toHaveAttribute('aria-placeholder', 'Loading the session…');
+    expect(screen.queryByTestId(/^dispatcher-intro/)).not.toBeInTheDocument();
+    await act(async () => finish(events));
+    await screen.findByTestId('chat-turn-footer');
+    expect(screen.getByLabelText('Message')).toHaveAttribute('aria-placeholder', expect.stringMatching(/^Message /));
+  });
+
+  it('keeps the composer open while an empty chat that was already read is read again', async () => {
+    vi.mocked(window.clubhouse.chat).readTranscript = vi.fn(() => new Promise<ChatEvent[]>(() => { /* still reading */ }));
+    const state = { ...fold(chatFixture('claude', 'conversation')), items: [] };
+    act(() => { useChatStore.setState({ agents: { [FIXTURE_AGENT_ID]: state }, loaded: { [FIXTURE_AGENT_ID]: true } }); });
+    await renderSettled(<ChatView agent={agent} />);
+    await act(async () => { void useChatStore.getState().loadTranscript(FIXTURE_AGENT_ID, CHAT_TRANSCRIPT_TAIL); });
+    expect(useChatStore.getState().loading[FIXTURE_AGENT_ID]).toBe(true);
+    expect(screen.getByLabelText('Message')).toHaveAttribute('aria-placeholder', expect.stringMatching(/^Message /));
+  });
+
   it('releases the local view and refreshes cached history on a scoped remount', async () => {
     const release = vi.fn();
     const mount = vi.spyOn(window.clubhouse.chat, 'mountView').mockImplementation((_id, refresh) => {
