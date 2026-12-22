@@ -53,6 +53,11 @@ interface ScopeTabs {
   recentlyClosed: string[];
 }
 
+/** Identifies one project's scope. */
+export function scopeId(projectId: string | null, scopeKey: string | null): string {
+  return JSON.stringify([projectId, scopeKey]);
+}
+
 // ── File State (singleton) ───────────────────────────────────────────
 
 export const fileState = {
@@ -67,7 +72,12 @@ export const fileState = {
    * the project root. Other scopes' tabs wait in `scopeTabs` (spec §4.5).
    */
   scopeKey: null as string | null,
-  scopeTabs: new Map<string | null, ScopeTabs>(),
+  /**
+   * The project those tabs belong to; every project's root has the same
+   * scopeKey. Null until a viewer claims them.
+   */
+  projectId: null as string | null,
+  scopeTabs: new Map<string, ScopeTabs>(),
 
   // Legacy compat — still used for FileTree highlighting
   selectedPath: null as string | null,
@@ -286,17 +296,21 @@ export const fileState = {
    * Make `key`'s tabs current, setting the current ones aside. Returns true
    * when `key` had no tabs in memory, so the caller can restore saved ones.
    */
-  setScope(key: string | null): boolean {
-    if (key === this.scopeKey) return false;
-    this.scopeTabs.set(this.scopeKey, {
+  setScope(key: string | null, projectId: string | null = this.projectId): boolean {
+    // Tabs opened before any viewer mounted go to the first project to claim them.
+    this.projectId ??= projectId;
+    if (key === this.scopeKey && projectId === this.projectId) return false;
+    this.scopeTabs.set(scopeId(this.projectId, this.scopeKey), {
       openTabs: this.openTabs,
       tabOrder: this.tabOrder,
       activeTabId: this.activeTabId,
       recentlyClosed: this.recentlyClosed,
     });
-    const next = this.scopeTabs.get(key);
-    this.scopeTabs.delete(key);
+    const nextId = scopeId(projectId, key);
+    const next = this.scopeTabs.get(nextId);
+    this.scopeTabs.delete(nextId);
     this.scopeKey = key;
+    this.projectId = projectId;
     this.openTabs = next?.openTabs ?? [];
     this.tabOrder = next?.tabOrder ?? [];
     this.activeTabId = next?.activeTabId ?? null;
@@ -494,6 +508,7 @@ export const fileState = {
     this.activeTabId = null;
     this.recentlyClosed = [];
     this.scopeKey = null;
+    this.projectId = null;
     this.scopeTabs = new Map();
     this.selectedPath = null;
     this.isDirty = false;

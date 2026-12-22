@@ -69,10 +69,13 @@ export function registerCanvasWidgetType(
   pluginApi?: PluginAPI,
 ): Disposable {
   const key = qualifyWidgetType(pluginId, descriptor.id);
-  registry.set(key, { qualifiedType: key, pluginId, declaration, descriptor, pluginApi });
+  const entry: RegisteredCanvasWidget = { qualifiedType: key, pluginId, declaration, descriptor, pluginApi };
+  registry.set(key, entry);
   notifyListeners();
   return {
     dispose: () => {
+      // A later registration under the same key belongs to someone else.
+      if (registry.get(key) !== entry) return;
       registry.delete(key);
       notifyListeners();
     },

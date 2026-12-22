@@ -13,6 +13,7 @@ import { useQuickAgentStore } from './stores/quickAgentStore';
 import { usePluginStore } from './plugins/plugin-store';
 import { handleProjectSwitch, getBuiltinProjectPluginIds, pluginSystemReady } from './plugins/plugin-loader';
 import { rendererLog } from './plugins/renderer-logger';
+import { createProjectPluginSwitchCoordinator } from './plugins/project-switch-coordinator';
 import { stripRetiredPluginIds } from './plugins/retired-plugins';
 import { PluginContentView } from './panels/PluginContentView';
 import { HelpView } from './features/help/HelpView';
@@ -137,11 +138,12 @@ export function App() {
   }, [projects]);
 
   // Handle plugin lifecycle on project switches
-  const prevProjectIdRef = useRef<string | null>(null);
+  const [pluginSwitch] = useState(createProjectPluginSwitchCoordinator);
+  const restoredProjectIdRef = useRef<string | null>(null);
   useEffect(() => {
-    let cancelled = false;
-    const prevId = prevProjectIdRef.current;
-    prevProjectIdRef.current = activeProjectId;
+    const prevId = restoredProjectIdRef.current;
+    restoredProjectIdRef.current = activeProjectId;
+    const project = projects.find((p) => p.id === activeProjectId);
     if (activeProjectId && activeProjectId !== prevId) {
       // Restore per-project navigation state, but skip if the user
       // intentionally navigated to settings (e.g. gear icon on Home dashboard)
@@ -152,98 +154,102 @@ export function App() {
       }
       useAgentStore.getState().restoreProjectAgent(activeProjectId);
 
-      const project = projects.find((p) => p.id === activeProjectId);
-      const isRemote = isRemoteProjectId(activeProjectId);
       // The project to reopen when none is open (the classic layout has no Home; NoProjectView).
       if (project) useChromeStore.getState().setLastProjectId(activeProjectId);
-
-      if (project || isRemote) {
-        // Load project plugin config then activate
-        (async () => {
-          // Wait for the plugin system to finish initializing before
-          // attempting to load project-scoped plugins. Without this gate,
-          // a project switch that fires before init completes would see an
-          // empty plugin registry and silently skip community plugins.
-          await pluginSystemReady;
-          if (cancelled) return;
-
-          if (isRemote) {
-            // Remote project: use matched plugins from satellite snapshot
-            const parsed = parseNamespacedId(activeProjectId);
-            if (parsed) {
-              const matchState = useRemoteProjectStore.getState().pluginMatchState[parsed.satelliteId] || [];
-              const matchedIds = matchState
-                .filter((p) => p.status === 'matched')
-                .map((p) => p.id);
-              // Merge built-in project-scoped plugins
-              let expFlags = {};
-              try { expFlags = await window.clubhouse.app.getExperimentalSettings(); } catch { /* ignore */ }
-              if (cancelled) return;
-              const builtinIds = getBuiltinProjectPluginIds(expFlags);
-              const merged = [...new Set([...matchedIds, ...builtinIds])];
-              usePluginStore.getState().loadProjectPluginConfig(activeProjectId, merged);
-            }
-            if (cancelled) return;
-            await handleProjectSwitch(prevId, activeProjectId, '__remote__');
-          } else {
-            // Load persisted per-project plugin config. The storageRead may
-            // fail (first launch, corrupt data, IPC error) — that's fine, we
-            // fall back to built-in defaults so loadProjectPluginConfig MUST
-            // run unconditionally.
-            //
-            // First load (saved is undefined): seed with built-in project IDs
-            // so a fresh project gets the default plugin set.
-            //
-            // Subsequent loads (saved is defined): use the persisted list
-            // AS-IS — do NOT re-merge built-in defaults. Re-merging would
-            // silently re-enable built-ins that the user has explicitly
-            // disabled at the project level (Mission 69).
-            let saved: string[] | undefined;
-            try {
-              saved = await window.clubhouse.plugin.storageRead({
-                pluginId: '_system',
-                scope: 'global',
-                key: `project-enabled-${activeProjectId}`,
-              }) as string[] | undefined;
-            } catch { /* no saved config — will use builtin defaults */ }
-            if (cancelled) return;
-            let expFlags = {};
-            try { expFlags = await window.clubhouse.app.getExperimentalSettings(); } catch { /* ignore */ }
-            if (cancelled) return;
-            if (Array.isArray(saved)) {
-              // Drop removed built-ins (e.g. the Hub) from the persisted list.
-              const stripped = stripRetiredPluginIds(saved, (id) => id in usePluginStore.getState().plugins);
-              if (stripped.changed) {
-                saved = stripped.ids;
-                window.clubhouse.plugin.storageWrite({
-                  pluginId: '_system',
-                  scope: 'global',
-                  key: `project-enabled-${activeProjectId}`,
-                  value: saved,
-                }).catch(() => { /* best effort — re-stripped on next load */ });
-              }
-            }
-            const merged = Array.isArray(saved)
-              ? saved
-              : getBuiltinProjectPluginIds(expFlags);
-            usePluginStore.getState().loadProjectPluginConfig(activeProjectId, merged);
-            await handleProjectSwitch(prevId, activeProjectId, project!.path);
-          }
-        })().catch((err) => {
-          if (cancelled) return;
-          rendererLog('core:plugins', 'error', 'Project switch error', {
-            projectId: activeProjectId,
-            meta: { error: err instanceof Error ? err.message : String(err), stack: err instanceof Error ? err.stack : undefined },
-          });
-          useToastStore.getState().addToast(
-            'Some plugins failed to load for this project. Try reloading the window.',
-            'error',
-          );
-        });
-      }
     }
-    return () => { cancelled = true; };
-  }, [activeProjectId, projects, isNewChrome]);
+
+    // Runs on every `projects` refresh too: the coordinator ignores a target it
+    // already has, and picks up a project that was listed after being selected.
+    const isRemote = activeProjectId !== null && isRemoteProjectId(activeProjectId);
+    if (!activeProjectId || (!project && !isRemote)) {
+      void pluginSwitch.request(null);
+      return;
+    }
+
+    // Load project plugin config then activate
+    const loadConfig = async (isSuperseded: () => boolean) => {
+      if (isRemote) {
+        // Remote project: use matched plugins from satellite snapshot
+        const parsed = parseNamespacedId(activeProjectId);
+        if (parsed) {
+          const matchState = useRemoteProjectStore.getState().pluginMatchState[parsed.satelliteId] || [];
+          const matchedIds = matchState
+            .filter((p) => p.status === 'matched')
+            .map((p) => p.id);
+          // Merge built-in project-scoped plugins
+          let expFlags = {};
+          try { expFlags = await window.clubhouse.app.getExperimentalSettings(); } catch { /* ignore */ }
+          if (isSuperseded()) return;
+          const builtinIds = getBuiltinProjectPluginIds(expFlags);
+          const merged = [...new Set([...matchedIds, ...builtinIds])];
+          usePluginStore.getState().loadProjectPluginConfig(activeProjectId, merged);
+        }
+      } else {
+        // Load persisted per-project plugin config. The storageRead may
+        // fail (first launch, corrupt data, IPC error) — that's fine, we
+        // fall back to built-in defaults so loadProjectPluginConfig MUST
+        // run unconditionally.
+        //
+        // First load (saved is undefined): seed with built-in project IDs
+        // so a fresh project gets the default plugin set.
+        //
+        // Subsequent loads (saved is defined): use the persisted list
+        // AS-IS — do NOT re-merge built-in defaults. Re-merging would
+        // silently re-enable built-ins that the user has explicitly
+        // disabled at the project level (Mission 69).
+        let saved: string[] | undefined;
+        try {
+          saved = await window.clubhouse.plugin.storageRead({
+            pluginId: '_system',
+            scope: 'global',
+            key: `project-enabled-${activeProjectId}`,
+          }) as string[] | undefined;
+        } catch { /* no saved config — will use builtin defaults */ }
+        if (isSuperseded()) return;
+        let expFlags = {};
+        try { expFlags = await window.clubhouse.app.getExperimentalSettings(); } catch { /* ignore */ }
+        if (isSuperseded()) return;
+        if (Array.isArray(saved)) {
+          // Drop removed built-ins (e.g. the Hub) from the persisted list.
+          const stripped = stripRetiredPluginIds(saved, (id) => id in usePluginStore.getState().plugins);
+          if (stripped.changed) {
+            saved = stripped.ids;
+            window.clubhouse.plugin.storageWrite({
+              pluginId: '_system',
+              scope: 'global',
+              key: `project-enabled-${activeProjectId}`,
+              value: saved,
+            }).catch(() => { /* best effort — re-stripped on next load */ });
+          }
+        }
+        const merged = Array.isArray(saved)
+          ? saved
+          : getBuiltinProjectPluginIds(expFlags);
+        usePluginStore.getState().loadProjectPluginConfig(activeProjectId, merged);
+      }
+    };
+
+    pluginSwitch.request({
+      projectId: activeProjectId,
+      projectPath: isRemote ? '__remote__' : project!.path,
+      // Wait for the plugin system to finish initializing before attempting
+      // to load project-scoped plugins. Without this gate, a project switch
+      // that fires before init completes would see an empty plugin registry
+      // and silently skip community plugins.
+      ready: pluginSystemReady,
+      prepare: loadConfig,
+      switchPlugins: handleProjectSwitch,
+    }).catch((err) => {
+      rendererLog('core:plugins', 'error', 'Project switch error', {
+        projectId: activeProjectId,
+        meta: { error: err instanceof Error ? err.message : String(err), stack: err instanceof Error ? err.stack : undefined },
+      });
+      useToastStore.getState().addToast(
+        'Some plugins failed to load for this project. Try reloading the window.',
+        'error',
+      );
+    });
+  }, [activeProjectId, projects, isNewChrome, pluginSwitch]);
 
   // ── Lock overlay action handlers ─────────────────────────────────────────
   const handleLockDisconnect = () => {

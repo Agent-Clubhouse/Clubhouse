@@ -7,6 +7,7 @@ vi.mock('./MermaidDiagram', () => ({
 vi.mock('./MonacoEditor', () => ({
   MonacoEditor: () => null,
   disposeModel: vi.fn(),
+  disposeCleanModels: vi.fn(),
   updateSavedContent: vi.fn(),
   getModelContent: vi.fn(() => ''),
 }));

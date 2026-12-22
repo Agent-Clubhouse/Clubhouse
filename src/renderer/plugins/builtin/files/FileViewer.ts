@@ -9,7 +9,7 @@ import { absoluteViewPath, isFileScopeDenied } from '../../../utils/file-preview
 import { isRemoteProjectId } from '../../../stores/remoteProjectStore';
 import type { FileEvent, PluginAPI } from '../../../../shared/plugin-types';
 import { canWatchExactly, isInsideWatchNoiseDir } from '../../../../shared/file-watch-noise';
-import { fileState } from './state';
+import { fileState, scopeId } from './state';
 import type { Tab, ScrollState } from './state';
 import type { EditorLocation } from './reveal-location';
 import { TabBar } from './TabBar';
@@ -100,7 +100,7 @@ const _fileCache = new Map<string, LoadedFile>();
 const _savedMtimes = new Map<string, number>();
 
 // Scopes whose saved tabs were read back this activation (see the restore effect).
-const _restoredScopes = new Set<string | null>();
+const _restoredScopes = new Set<string>();
 
 export function clearFileCache(): void {
   _fileCache.clear();
@@ -221,6 +221,7 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
   // New chrome: files and saved tabs follow the sidebar selection (spec §4.5).
   const { api, key: scopeKey, root: scopeRoot } = useFilesScope(rawApi);
   const watchStatus = useRemoteWatchStatus(api.files);
+  const projectId = api.context.projectId ?? null;
   // The latest handler of watch events, shared by the project-wide watch and the per-file ones.
   const watchEventsRef = useRef<((events: FileEvent[]) => Promise<void>) | null>(null);
   const checkoutRoot = `${isRemoteProjectId(api.context.projectId || '') ? `${api.context.projectId}\u0000` : ''}${api.context.projectPath || ''}`;
@@ -365,24 +366,28 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
   // Switch to this scope's tabs, reading its saved ones back the first time.
   // Saving waits until the read is done so an empty set never overwrites them.
   useEffect(() => {
-    if (fileState.scopeKey !== scopeKey) {
+    const restoreId = scopeId(projectId, scopeKey);
+    const isCurrent = () => scopeId(fileState.projectId, fileState.scopeKey) === restoreId;
+    // Claiming unowned tabs on the same scope switches nothing.
+    const leavingProject = fileState.projectId !== null && fileState.projectId !== projectId;
+    if (leavingProject || fileState.scopeKey !== scopeKey) {
       // Caches are keyed by checkout, so this only frees memory; the save
       // times are dropped so a stale one never hides an external change.
       _fileCache.clear();
       _savedMtimes.clear();
       disposeCleanModels();
     }
-    fileState.setScope(scopeKey);
-    if (_restoredScopes.has(scopeKey)) return;
+    fileState.setScope(scopeKey, projectId);
+    if (_restoredScopes.has(restoreId)) return;
     let cancelled = false;
     async function restore() {
       try {
         const raw = await api.storage.project.read(tabStateKey(scopeKey));
-        if (cancelled || fileState.scopeKey !== scopeKey) return;
+        if (cancelled || !isCurrent()) return;
         if (raw && typeof raw === 'string') {
           const data = JSON.parse(raw);
           if (data && data.tabs && Array.isArray(data.tabs)) {
-            _restoredScopes.add(scopeKey);
+            _restoredScopes.add(restoreId);
             fileState.restore(data);
             return;
           }
@@ -390,22 +395,23 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
       } catch {
         // Fresh start — no persisted tabs
       }
-      if (!cancelled) _restoredScopes.add(scopeKey);
+      if (!cancelled) _restoredScopes.add(restoreId);
     }
     restore();
     return () => { cancelled = true; };
-  }, [api, scopeKey]);
+  }, [api, projectId, scopeKey]);
 
   useEffect(() => {
     const persist = () => {
       const key = fileState.scopeKey;
-      if (!_restoredScopes.has(key)) return;
+      // Never write another project's tabs into this project's storage.
+      if (fileState.projectId !== projectId || !_restoredScopes.has(scopeId(projectId, key))) return;
       const data = fileState.serialize();
       api.storage.project.write(tabStateKey(key), JSON.stringify(data)).catch(() => {});
     };
 
     return fileState.subscribe(persist);
-  }, [api]);
+  }, [api, projectId]);
 
   // ── Tab close handler (with dirty check) ──────────────────────────
 

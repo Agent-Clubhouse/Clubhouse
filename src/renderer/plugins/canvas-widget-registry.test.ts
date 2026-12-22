@@ -85,6 +85,22 @@ describe('canvas-widget-registry', () => {
       expect(getRegisteredWidgetTypes()).toHaveLength(0);
     });
 
+    it('keeps a later registration when an earlier one is disposed', () => {
+      const stale = registerCanvasWidgetType('my-plugin', makeDeclaration('chart'), makeDescriptor('chart'));
+      const descriptor = makeDescriptor('chart');
+      const current = registerCanvasWidgetType('my-plugin', makeDeclaration('chart'), descriptor);
+      const listener = vi.fn();
+      onRegistryChange(listener);
+
+      stale.dispose();
+      expect(getRegisteredWidgetType('plugin:my-plugin:chart')?.descriptor).toBe(descriptor);
+      expect(listener).not.toHaveBeenCalled();
+
+      current.dispose();
+      expect(getRegisteredWidgetTypes()).toHaveLength(0);
+      expect(listener).toHaveBeenCalledTimes(1);
+    });
+
     it('can register multiple widget types from different plugins', () => {
       registerCanvasWidgetType('plugin-a', makeDeclaration('chart'), makeDescriptor('chart'));
       registerCanvasWidgetType('plugin-b', makeDeclaration('table'), makeDescriptor('table'));

@@ -140,6 +140,31 @@ describe('Unsaved edits stay with their checkout', () => {
   });
 });
 
+describe('Open tabs stay with their project', () => {
+  it('neither shows nor saves one project\'s root tabs in another', async () => {
+    useScope(undefined, true);
+    const first = filesApi();
+    const { rerender } = render(<FileViewer api={first} />);
+    await waitFor(() => expect(first.storage.project.read).toHaveBeenCalled());
+    await act(async () => {});
+    act(() => { fileState.openTab('src/a.ts'); });
+
+    const second = createMockAPI({
+      ...filesApi(),
+      context: { mode: 'project', projectId: 'p2', projectPath: '/src/other' },
+    });
+    vi.mocked(second.storage.project.write).mockClear();
+    rerender(<FileViewer api={second} />);
+
+    await waitFor(() => expect(second.storage.project.read).toHaveBeenCalledWith('files:tabState'));
+    await act(async () => {});
+    expect(fileState.openTabs).toHaveLength(0);
+    for (const [, saved] of vi.mocked(second.storage.project.write).mock.calls) {
+      expect(saved).not.toContain('src/a.ts');
+    }
+  });
+});
+
 describe('FileTree between two worktrees outside the project', () => {
   function rootedApi(root: string) {
     return createMockAPI({
