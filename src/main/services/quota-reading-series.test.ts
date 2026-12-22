@@ -155,11 +155,18 @@ describe('replay across quota consumers', () => {
       ], now);
     }
     await Promise.all(writes.splice(0));
-    expect(quotaHistory('claude-code')).toEqual({
+    const kept: ReturnType<typeof quotaHistory> = {
       weekly: [[time(-60), 8, WEEK_RESET], [time(0), 10, WEEK_RESET], [time(10), 13, WEEK_RESET], [time(20), 14, WEEK_RESET], [time(30), 15, WEEK_RESET]],
       fiveHour: [[time(0), 96, FIVE_RESET], [time(10), 97, FIVE_RESET], [time(20), 98, FIVE_RESET], [time(30), 99, FIVE_RESET + 60 * MINUTE]],
+    };
+    expect(quotaHistory('claude-code')).toEqual(kept);
+    // The file itself was rewritten in the current shape, and reads back the same.
+    const rows = (window: string) => kept[window].map(([at, usedPercent, resetsAt]) => ({ at, usedPercent, resetsAt }));
+    expect(JSON.parse(fs.readFileSync(file, 'utf-8'))).toEqual({
+      version: 2, pacingCohorts: [], providers: { 'claude-code': { weekly: rows('weekly'), fiveHour: rows('fiveHour') } },
     });
-    expect(fs.existsSync(file)).toBe(true);
+    resetAllSettingsStoresForTests();
+    expect(quotaHistory('claude-code')).toEqual(kept);
   });
 
   it('raises the same desktop alerts', () => {
