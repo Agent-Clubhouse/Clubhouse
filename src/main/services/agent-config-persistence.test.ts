@@ -98,6 +98,8 @@ import {
   projectKey,
   renameDurable,
   restoreFromBackup,
+  retireUnpersistedAgentConfig,
+  setManagedSetup,
 } from './agent-config';
 
 // These migration/cache controls now initialize explicitly before the first passive list.
@@ -920,4 +922,24 @@ describe('agent config atomic replacement (#4401)', () => {
     expect(fsp.rm).toHaveBeenCalledWith(expect.stringContaining(`.${path.basename(destination)}.tmp-`), { force: true });
     clearAgentConfigCache();
   });
+});
+
+it('writes a later edit when a change is retired by its owner while its write is under way', async () => {
+  files.set(CONFIG_PATH, JSON.stringify([AGENT_A, AGENT_B]));
+  await listDurable(PROJECT_PATH);
+  const persistence = { prepare: async () => {}, check: () => {} };
+  await setManagedSetup(PROJECT_PATH, AGENT_A.id, { version: 1, blocks: [], skills: ['retired-skill'], mcps: [] },
+    { persistence, prepare: async () => {}, check: () => {} });
+  const write = gateNextWrite();
+  const first = flushAgentConfig(PROJECT_PATH).then(() => 'saved', error => error as Error);
+  await write.inFlight;
+  retireUnpersistedAgentConfig(persistence);
+  await renameDurable(PROJECT_PATH, AGENT_B.id, 'local-name');
+  const later = flushAgentConfig(PROJECT_PATH).then(() => 'saved', error => error as Error);
+  write.release();
+  expect(await first).toMatchObject({ message: 'Agent config persistence authority retired' });
+  expect(await later).toBe('saved');
+  const saved = JSON.parse(files.get(CONFIG_PATH)!) as Array<{ name: string; managed?: unknown }>;
+  expect(saved.map(row => row.name)).toEqual(['alpha', 'local-name']);
+  expect(saved[0].managed).toBeUndefined();
 });

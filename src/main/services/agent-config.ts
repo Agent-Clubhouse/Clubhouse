@@ -301,7 +301,7 @@ interface CacheEntry {
   /** Bumped on every mutation so a flush can tell whether it covered the latest state. */
   revision: number;
   flushTimer: ReturnType<typeof setTimeout> | null;
-  /** `refused`: a guard refused this attempt before its primary commit; only its cleanup may still be running. */
+  /** `refused`: a change this attempt covers was refused or retired before its primary commit, so it will not be written. */
   pendingFlush: { promise: Promise<void>; creation: boolean; readonly refused?: boolean } | null;
   flushFailures: number;
   flushBarriers: number;
@@ -1380,6 +1380,9 @@ function startFlush(projectPath: string, entry: CacheEntry): NonNullable<CacheEn
   const creationScope = currentCreationGit();
   let primaryCommitted = false;
   let refused = false;
+  // The rows this attempt has to pass. Their owner can retire one while it runs,
+  // which marks the row without going through `refuse`.
+  let covered: PendingAgentPersistence[] = [...entry.persistence ?? []];
   const refuse = (row: PendingAgentPersistence, error: unknown): never => {
     if (!primaryCommitted) {
       refused = true;
@@ -1403,6 +1406,7 @@ function startFlush(projectPath: string, entry: CacheEntry): NonNullable<CacheEn
     const revision = entry.revision;
     const snapshot = cloneAgents(entry.agents);
     const guards = (entry.persistence ?? []).filter(row => row.revision <= revision);
+    covered = guards;
     const precondition: SettingsCommitPrecondition | undefined = guards.length ? {
       prepare: async () => { for (const row of guards) { try { if (row.refused) throw row.refused; await row.precondition.prepare(); } catch (error) { refuse(row, error); } } },
       check: () => { for (const row of guards) checkGuard(row); },
@@ -1489,7 +1493,8 @@ function startFlush(projectPath: string, entry: CacheEntry): NonNullable<CacheEn
       }
     });
 
-  const attempt = { promise: flushPromise, creation: !!creationScope, get refused() { return refused; } };
+  const attempt = { promise: flushPromise, creation: !!creationScope,
+    get refused() { return refused || (!primaryCommitted && covered.some(row => !!row.refused)); } };
   entry.pendingFlush = attempt;
   return attempt;
 }
