@@ -92,7 +92,6 @@ import { clearHelperIndexCache, listHelpersEverywhere } from '../helper-index';
 import {
   _resetUsageAttributionForTesting,
   _setUsageAttributionDepsForTesting,
-  logUsageChatEvent,
   startUsageAttributionLog,
 } from '../agent-runtime/usage-attribution-log';
 import { publishChatEvent, removeAllChatEventListeners } from '../agent-runtime/chat-event-bus';
@@ -405,7 +404,6 @@ describe('app-event-sources, core:usage, and dispatcher-usage for controller hel
     await disposeHelper(storePath, helper.id, { expectedParentId: CONTROLLER_ID });
     await settleAgentDiffsForTests();
     expect(events.some((e) => e.type === 'agent.deleted' && e.agentId === helper.id)).toBe(true);
-    expect(logUsageChatEvent).toBeTypeOf('function');
   });
 });
 
