@@ -37,6 +37,10 @@ src/
 - ESLint for linting: `npm run lint`
 - No Prettier — follow existing formatting conventions in the file you're editing
 
+## UI Design Rules
+
+No thick or colored left-border accent stripes, and no vertical left accent bars, on rounded cards, list rows, callouts, or panels. Use a uniform 1px border, a subtle surface tint, or typography, badges, and 8px dots instead. See [docs/ui-design-rules.md](docs/ui-design-rules.md) for the full rule and its exceptions.
+
 ## Git Workflow
 
 1. Fork the repository
