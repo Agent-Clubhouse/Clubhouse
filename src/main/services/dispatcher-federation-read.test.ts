@@ -17,7 +17,7 @@ vi.mock('./dispatcher-federation-policy', async (original) => ({
   federationDirection: (from: { agentId: string; machineId?: string }, to: { agentId: string }) =>
     state.direction && from.machineId === PEER && from.agentId === state.controller && to.agentId === state.dispatcherId ? { from, to } : undefined,
 }));
-vi.mock('./clubhouse-mcp/grant-check', () => ({ callerGrants: () => state.grants }));
+vi.mock('./clubhouse-mcp/grant-check', () => ({ callerGrants: () => state.grants, AGENT_CALL_TOOLS: new Set<string>() }));
 vi.mock('./agent-grants-store', () => ({ getAgentGrantRevision: () => state.revision }));
 vi.mock('./clubhouse-mcp/tool-registry', () => ({ callTool: state.callTool, preflightDispatcherTool: state.preflight, runAgentToolForRemoteCaller: vi.fn(), refusalReasonOf: (r: unknown) => (r as { refusal?: string }).refusal }));
 vi.mock('./annex-agent-calls', async (original) => ({ ...await original<typeof import('./annex-agent-calls')>(), isNetworkComputer: () => true, captureControllerPublication: () => ({ current: () => true }) }));

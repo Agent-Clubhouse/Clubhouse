@@ -32,8 +32,10 @@ import { mcpAdapter } from './mcp-adapter';
 import { registerClubhouseMcpTools } from './tools/register-all';
 import { bindingManager } from './binding-manager';
 import {
-  capToHolder, checkToolGrant, checkToolGrantWithEvidence, decideGrant, isListable,
-  registerActionOwnerLookup, toolGroupAllows, toolGroupRefusal, type ToolGroup, type ToolGroups,
+  AGENT_CALL_TOOLS, capToHolder, checkIncomingConfigurationRead, checkIncomingRemoteTool, checkRemoteToolRoute,
+  checkToolGrant, checkToolGrantWithEvidence, decideGrant, isConfigurationReadTool, isListable, isRemoteDispatcherNewsTool,
+  outgoingRemoteToolRefusal, registerActionOwnerLookup, remoteDirectionPermits, toolGroupAllows, toolGroupRefusal,
+  wireToolEligible, type IncomingRemoteCall, type ToolGroup, type ToolGroups,
 } from './grant-check';
 import { updateAgentGrantChanges } from '../agent-grants-store';
 import { setConnectionTools } from '../connection-grants-store';
@@ -1424,5 +1426,160 @@ describe('agent.observe Fixed Rule 2 and facts.scribe MCP enforcement (#4750)', 
       bindingManager._resetForTesting();
       for (const id of [...agentRegistry.getAllRegistrations().keys()]) agentRegistry.untrack(id);
     }
+  });
+});
+
+describe('tools across computers (#5460)', () => {
+  // Literals of their own, so a changed production set fails here.
+  const AGENT_TOOLS = ['get_status', 'read_output', 'check_connectivity', 'send_message', 'send_file', 'clear_agent', 'compact_agent', 'wake_agent'];
+  const CONTROLLER_TOOLS = ['add_project', 'preview_close_project', 'close_project', 'get_status', 'check_connectivity', 'send_message', 'send_file', 'hand_off_request'];
+  const MANAGEMENT_TOOLS = ['set_agent_context_window', 'create_managed_agent', 'set_agent_setup', 'restart_agent', 'delete_agent', 'update_agent', 'update_project', 'sleep_remote_agent', 'preview_remote_agent_provider', 'change_remote_agent_provider'];
+  const DISPATCHER_READS = ['list_agents', 'list_handoffs', 'list_pending_approvals', 'list_projects', 'inspect_helper', 'read_provider_usage'];
+  const CONFIGURATION_READS = ['read_agent_config', 'read_settings', 'list_settings'];
+  const createdAt = '2026-01-01T00:00:00.000Z';
+  const linked = (...disabledTools: string[]) => ({ link: { createdAt }, disabledTools });
+  const agentLink = { agentId: 'maker', machineId: 'machine', createdAt };
+  const refused = (error: string, message: string) => ({ status: 403, error, message });
+  const NOT_CONNECTED = refused('not_connected', 'That agent is not connected to you on its computer.');
+  const CONTROLLER_FIXED = 'That tool is fixed off on controller connections.';
+  const MANAGEMENT_ONLY = refused('tool_not_allowed', "Management runs only on this computer's Dispatcher, over its controller connection.");
+  const DISPATCHER_OFF = refused('dispatcher_off', "That computer's Dispatcher is off. A person turns it on there. Nothing ran.");
+  const wrongTarget = (tool: string) => refused('tool_not_allowed', `${tool} can't be used from another computer for that target.`);
+  const incoming = (tool: string, call: Partial<IncomingRemoteCall> = {}) => checkIncomingRemoteTool({
+    tool, args: {}, direction: () => linked(), controllerLink: () => false, ...call,
+  });
+  const available = { isAvailable: () => true };
+
+  it('keeps the tools an agent, a setup read and news may use', () => {
+    expect([...AGENT_CALL_TOOLS].sort()).toEqual([...AGENT_TOOLS].sort());
+    for (const tool of [...AGENT_TOOLS, ...CONTROLLER_TOOLS, ...MANAGEMENT_TOOLS, ...DISPATCHER_READS, ...CONFIGURATION_READS]) {
+      expect(isConfigurationReadTool(tool), tool).toBe(CONFIGURATION_READS.includes(tool));
+      expect(isRemoteDispatcherNewsTool(tool), tool).toBe(tool === 'send_message' || tool === 'send_file');
+    }
+  });
+
+  it('offers only the news tools on a news wire to a remote Dispatcher', () => {
+    for (const tool of [...AGENT_TOOLS, 'hand_off_request']) {
+      expect(wireToolEligible(tool, false), tool).toBe(true);
+      expect(wireToolEligible(tool, true), tool).toBe(tool === 'send_message' || tool === 'send_file');
+    }
+  });
+
+  it.each([false, true])('sends tools with a route of their own to it (group call: %s)', (groupCall) => {
+    expect(checkRemoteToolRoute('list_actions', groupCall)).toEqual(refused('tool_not_allowed', 'Actions inventories require the dedicated read route.'));
+    // list_projects is a Dispatcher read, so it gets that answer first.
+    for (const tool of DISPATCHER_READS) {
+      expect(checkRemoteToolRoute(tool, groupCall), tool).toEqual(refused('tool_not_allowed', 'Dispatcher reads require the dedicated read route.'));
+    }
+    for (const tool of MANAGEMENT_TOOLS) {
+      expect(checkRemoteToolRoute(tool, groupCall), tool).toEqual(groupCall
+        ? refused('tool_not_allowed', 'Management calls are never group calls.') : undefined);
+    }
+    for (const tool of [...AGENT_TOOLS, ...CONFIGURATION_READS, 'sleep_agent']) expect(checkRemoteToolRoute(tool, groupCall), tool).toBeUndefined();
+  });
+
+  it.each(CONFIGURATION_READS)('%s needs the connection or the verified Dispatcher, and its switch on', (tool) => {
+    const isDispatcher = vi.fn(() => false);
+    expect(checkIncomingConfigurationRead(tool, linked(), isDispatcher)).toBeUndefined();
+    expect(checkIncomingConfigurationRead(tool, linked('read_output'), isDispatcher)).toBeUndefined();
+    expect(isDispatcher).not.toHaveBeenCalled();
+    expect(checkIncomingConfigurationRead(tool, undefined, isDispatcher)).toEqual(NOT_CONNECTED);
+    // A direction with no source left is not a connection, and says so before its switch.
+    expect(checkIncomingConfigurationRead(tool, { disabledTools: [tool] }, isDispatcher)).toEqual(NOT_CONNECTED);
+    expect(checkIncomingConfigurationRead(tool, undefined, () => true)).toBeUndefined();
+    const off = refused('tool_denied', 'Configuration reads are off on this connection.');
+    expect(checkIncomingConfigurationRead(tool, linked(tool), isDispatcher)).toEqual(off);
+    expect(checkIncomingConfigurationRead(tool, { disabledTools: [tool] }, () => true)).toEqual(off);
+  });
+
+  it('allows each target only its own tools', () => {
+    for (const tool of [...new Set([...AGENT_TOOLS, ...CONTROLLER_TOOLS, ...MANAGEMENT_TOOLS, 'sleep_agent', 'screenshot'])]) {
+      expect(incoming(tool), `${tool} on an agent`).toEqual(AGENT_TOOLS.includes(tool) ? undefined : wrongTarget(tool));
+      expect(incoming(tool, { dispatcher: available, controllerLink: () => true }), `${tool} on the Dispatcher`)
+        .toEqual([...CONTROLLER_TOOLS, ...MANAGEMENT_TOOLS].includes(tool) ? undefined : wrongTarget(tool));
+    }
+  });
+
+  it('refuses a call to a Dispatcher that is off before looking at the connection', () => {
+    const direction = vi.fn((): undefined => undefined), controllerLink = vi.fn(() => false), isAvailable = vi.fn(() => false);
+    const call = { dispatcher: { isAvailable }, direction, controllerLink };
+    expect(incoming('read_output', call)).toEqual(wrongTarget('read_output'));
+    expect(isAvailable).not.toHaveBeenCalled();
+    expect(incoming('send_message', call)).toEqual(DISPATCHER_OFF);
+    expect(incoming('update_agent', call)).toEqual(DISPATCHER_OFF);
+    expect(direction).not.toHaveBeenCalled();
+    expect(controllerLink).not.toHaveBeenCalled();
+  });
+
+  it('accepts any live source as the connection, and none once they are gone', () => {
+    const sources = [{ link: { createdAt } }, { cardLink: { createdAt } }, { agentLinks: [agentLink] }];
+    for (const source of sources) {
+      expect(incoming('send_message', { direction: () => ({ ...source, disabledTools: [] }) })).toBeUndefined();
+    }
+    const controllerLink = vi.fn(() => true);
+    expect(incoming('send_message', { direction: (): undefined => undefined, controllerLink })).toEqual(NOT_CONNECTED);
+    // The connection answers before its switches.
+    expect(incoming('send_message', { direction: () => ({ disabledTools: ['send_message'] }), controllerLink })).toEqual(NOT_CONNECTED);
+    expect(incoming('send_message', {
+      direction: () => ({ agentLinks: [{ ...agentLink, removedAt: createdAt }], disabledTools: [] }), controllerLink,
+    })).toEqual(NOT_CONNECTED);
+    expect(controllerLink).not.toHaveBeenCalled();
+  });
+
+  it('applies the direction switches to agents before the controller rule, never to the Dispatcher', () => {
+    for (const tool of AGENT_TOOLS) {
+      expect(incoming(tool, { direction: () => linked(tool), controllerLink: () => true }), tool)
+        .toEqual(refused('tool_denied', `${tool} is turned off on this connection.`));
+    }
+    expect(incoming('send_message', { dispatcher: available, direction: () => linked('send_message') })).toBeUndefined();
+    expect(incoming('send_message', { dispatcher: available, direction: (): undefined => undefined })).toBeUndefined();
+  });
+
+  it('refuses a wake with a first prompt while sending messages is off', () => {
+    const direction = () => linked('send_message');
+    const promptOff = refused('tool_denied', 'Sending a first prompt is turned off on this connection.');
+    expect(incoming('wake_agent', { args: { message: 'Start' }, direction })).toEqual(promptOff);
+    expect(incoming('wake_agent', { args: { message: '' }, direction })).toEqual(promptOff);
+    expect(incoming('wake_agent', { args: { message: null }, direction })).toBeUndefined();
+    expect(incoming('wake_agent', { direction })).toBeUndefined();
+    expect(incoming('wake_agent', { args: { message: 'Start' } })).toBeUndefined();
+    expect(incoming('get_status', { args: { message: 'Start' }, direction })).toBeUndefined();
+    expect(incoming('wake_agent', { args: { message: 'Start' }, direction: () => linked('wake_agent', 'send_message') }))
+      .toEqual(refused('tool_denied', 'wake_agent is turned off on this connection.'));
+  });
+
+  it('keeps the controller connection to its fixed tools', () => {
+    for (const tool of AGENT_TOOLS) {
+      expect(incoming(tool, { controllerLink: () => true }), tool)
+        .toEqual(CONTROLLER_TOOLS.includes(tool) ? undefined : refused('tool_denied', CONTROLLER_FIXED));
+    }
+  });
+
+  it('runs management only on the Dispatcher over its controller connection', () => {
+    for (const tool of MANAGEMENT_TOOLS) {
+      expect(incoming(tool, { dispatcher: available }), tool).toEqual(MANAGEMENT_ONLY);
+      expect(incoming(tool, { dispatcher: available, controllerLink: () => true }), tool).toBeUndefined();
+      // An agent target refuses it as a tool it never takes.
+      expect(incoming(tool, { controllerLink: () => true }), tool).toEqual(wrongTarget(tool));
+    }
+  });
+
+  it('refuses the same tools before sending, except setup reads', () => {
+    for (const tool of [...new Set([...AGENT_TOOLS, ...CONTROLLER_TOOLS, ...MANAGEMENT_TOOLS, ...CONFIGURATION_READS])]) {
+      const callable = [...CONTROLLER_TOOLS, ...MANAGEMENT_TOOLS, ...CONFIGURATION_READS].includes(tool);
+      expect(outgoingRemoteToolRefusal(tool, true), tool).toBe(callable ? undefined : CONTROLLER_FIXED);
+      expect(outgoingRemoteToolRefusal(tool, false), tool).toBe(MANAGEMENT_TOOLS.includes(tool)
+        ? "Management on another computer uses this Dispatcher's controller connection to it, which is not set up." : undefined);
+    }
+  });
+
+  it('rechecks the connection, its switch and the controller rule for a call admitted earlier', () => {
+    expect(remoteDirectionPermits(linked(), 'read_output')).toBe(true);
+    expect(remoteDirectionPermits(undefined, 'read_output')).toBe(false);
+    expect(remoteDirectionPermits({ disabledTools: [] }, 'read_output')).toBe(false);
+    expect(remoteDirectionPermits(linked('read_output'), 'read_output')).toBe(false);
+    expect(remoteDirectionPermits(linked(), 'read_output', () => false)).toBe(true);
+    expect(remoteDirectionPermits(linked(), 'read_output', () => true)).toBe(false);
+    expect(remoteDirectionPermits(linked(), 'send_message', () => true)).toBe(true);
   });
 });

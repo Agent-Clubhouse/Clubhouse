@@ -639,25 +639,25 @@ interface RemoteExpected {
 function remoteExpected(tool: string, recipient: Recipient, state: RemoteState): RemoteExpected {
   if (state === 'peer-revoked') return { layer: 'Annex membership', error: 'peer_revoked', message: 'That computer is not authorized in this Annex Network.' };
   if (state === 'old-pairing') return { layer: 'Annex pairing', error: 'pairing_changed', message: 'That delivery belongs to an earlier network pairing.' };
-  if (tool === 'list_actions') return { layer: 'Annex dedicated route', error: 'tool_not_allowed', message: 'Actions inventories require the dedicated read route.' };
-  if ((READ_REMOTE_TOOLS as readonly string[]).includes(tool)) return { layer: 'Annex dedicated route', error: 'tool_not_allowed', message: 'Dispatcher reads require the dedicated read route.' };
+  if (tool === 'list_actions') return { layer: 'grant-evaluator', error: 'tool_not_allowed', message: 'Actions inventories require the dedicated read route.' };
+  if ((READ_REMOTE_TOOLS as readonly string[]).includes(tool)) return { layer: 'grant-evaluator', error: 'tool_not_allowed', message: 'Dispatcher reads require the dedicated read route.' };
   const connected = state === 'wired' || state === 'disabled' || state === 'controller';
   if ((SETUP_REMOTE_TOOLS as readonly string[]).includes(tool)) {
-    if (!connected) return { layer: 'Annex direction', error: 'not_connected', message: 'That agent is not connected to you on its computer.' };
-    if (state === 'disabled') return { layer: 'Annex configuration switch', error: 'tool_denied', message: 'Configuration reads are off on this connection.' };
+    if (!connected) return { layer: 'grant-evaluator', error: 'not_connected', message: 'That agent is not connected to you on its computer.' };
+    if (state === 'disabled') return { layer: 'grant-evaluator', error: 'tool_denied', message: 'Configuration reads are off on this connection.' };
     return { layer: 'configuration handler' };
   }
   const dispatcher = recipient !== 'agent';
   const tools: readonly string[] = dispatcher ? [...CONTROLLER_REMOTE_TOOLS, ...MANAGEMENT_REMOTE_TOOLS] : ORDINARY_REMOTE_TOOLS;
-  if (!tools.includes(tool)) return { layer: 'Annex target tool set', error: 'tool_not_allowed', message: `${tool} can't be used from another computer for that target.` };
-  if (recipient === 'dispatcher-off') return { layer: 'Annex Dispatcher availability', error: 'dispatcher_off', message: "That computer's Dispatcher is off. A person turns it on there. Nothing ran." };
-  if (!dispatcher && !connected) return { layer: 'Annex direction', error: 'not_connected', message: 'That agent is not connected to you on its computer.' };
-  if (!dispatcher && state === 'disabled') return { layer: 'Annex direction switch', error: 'tool_denied', message: `${tool} is turned off on this connection.` };
+  if (!tools.includes(tool)) return { layer: 'grant-evaluator', error: 'tool_not_allowed', message: `${tool} can't be used from another computer for that target.` };
+  if (recipient === 'dispatcher-off') return { layer: 'grant-evaluator', error: 'dispatcher_off', message: "That computer's Dispatcher is off. A person turns it on there. Nothing ran." };
+  if (!dispatcher && !connected) return { layer: 'grant-evaluator', error: 'not_connected', message: 'That agent is not connected to you on its computer.' };
+  if (!dispatcher && state === 'disabled') return { layer: 'grant-evaluator', error: 'tool_denied', message: `${tool} is turned off on this connection.` };
   if (state === 'controller' && ![...CONTROLLER_REMOTE_TOOLS, ...MANAGEMENT_REMOTE_TOOLS].some(t => t === tool)) {
-    return { layer: 'Annex controller fixed tool set', error: 'tool_denied', message: 'That tool is fixed off on controller connections.' };
+    return { layer: 'grant-evaluator', error: 'tool_denied', message: 'That tool is fixed off on controller connections.' };
   }
   if ((MANAGEMENT_REMOTE_TOOLS as readonly string[]).includes(tool) && state !== 'controller') {
-    return { layer: 'Annex controller identity', error: 'tool_not_allowed', message: "Management runs only on this computer's Dispatcher, over its controller connection." };
+    return { layer: 'grant-evaluator', error: 'tool_not_allowed', message: "Management runs only on this computer's Dispatcher, over its controller connection." };
   }
   if (dispatcher) {
     if (state !== 'controller') return { layer: 'production federation receiver direction',
