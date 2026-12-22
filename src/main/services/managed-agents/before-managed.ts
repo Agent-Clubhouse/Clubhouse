@@ -21,6 +21,19 @@ export function beforeManagedDir(agentId: string): string {
   return path.join(managedStateDir(), 'before-managed', agentId);
 }
 
+/**
+ * The agents that have a before-managed folder, from one listing, so a pass
+ * over every agent needn't try each one's files. Null when it can't be listed.
+ */
+export async function agentsWithBeforeManaged(): Promise<ReadonlySet<string> | null> {
+  try {
+    return new Set(await fsp.readdir(path.dirname(beforeManagedDir('any'))));
+  } catch (err) {
+    // telemetry-exempt: no folder means no agent was ever switched; anything else has the caller look at each agent
+    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? new Set() : null;
+  }
+}
+
 function backupName(file: string): string {
   return path.basename(file || 'instructions.md');
 }

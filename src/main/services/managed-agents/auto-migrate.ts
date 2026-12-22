@@ -32,7 +32,7 @@ import { IPC } from '../../../shared/ipc-channels';
 import { isDisposedAgent } from '../../../shared/agent-helpers';
 import type { DurableAgentConfig } from '../../../shared/types';
 import type { ManagedMigrationFrom } from '../../../shared/managed-agents-types';
-import { beforeManagedDir, clearPendingSwitch, readPendingSwitch, switchedBefore } from './before-managed';
+import { agentsWithBeforeManaged, beforeManagedDir, clearPendingSwitch, readPendingSwitch, switchedBefore } from './before-managed';
 import { codeOf } from './log-code';
 import { legacyClubhouseModeEnabled } from './legacy-migration';
 import { ManagedError } from './service';
@@ -61,8 +61,8 @@ export function autoMigrateFrom(projectPath: string, agent: DurableAgentConfig):
   if (agent.managed || agent.managedMigration || agent.switchedToManagedAt) return null;
   // A plain CLI with Clubhouse's features turned off stays as the person set it.
   if (agent.clubhouseFeatures === false) return null;
-  if (isDispatcherPath(projectPath)) return null;
   if (agent.parentAgentId || isDisposedAgent(agent) || agent.creation || !agent.worktreePath) return null;
+  if (isDispatcherPath(projectPath)) return null;
   return legacyConfiguredFrom(projectPath, agent);
 }
 
@@ -391,6 +391,7 @@ async function startupMigration(): Promise<StartupMigrationResult> {
   // Settings that only followed from Clubhouse Mode become explicit first (D61).
   await runLegacySettingsMigration();
   const { isAgentRunning } = await import('../agent-system');
+  const keptBefore = await agentsWithBeforeManaged();
   for (const project of await projectStore.peekProjects()) {
     let agents: readonly DurableAgentConfig[];
     try {
@@ -402,9 +403,11 @@ async function startupMigration(): Promise<StartupMigrationResult> {
     }
     for (const agent of agents) {
       if (agent.managed) {
-        await clearSavedSwitchRecord(agent.id);
+        if (!keptBefore || keptBefore.has(agent.id)) await clearSavedSwitchRecord(agent.id);
         continue;
       }
+      // Never switched, and no layer to keep. Disposed helpers can be nearly every record a project has.
+      if (agent.parentAgentId || isDisposedAgent(agent)) continue;
       const from = autoMigrateFrom(project.path, agent);
       if (!from) {
         if (await carryPersonaLayer(project.path, agent.id)) result.carried++;

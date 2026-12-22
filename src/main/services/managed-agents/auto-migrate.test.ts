@@ -28,6 +28,11 @@ const h = vi.hoisted(() => ({
   policyCalls: [] as string[],
   /** Built-in installs and setup saves, in order (#3137). */
   installOrder: [] as string[],
+  /** Whose switch in progress was looked for, and whose config was read. */
+  pendingReads: [] as string[],
+  configReads: [] as string[],
+  /** The folder of copies can't be listed. */
+  unlistable: false,
   /** Projects with MCP off. */
 }));
 
@@ -40,6 +45,7 @@ const find = (id: string) => [...h.projects.values()].map((a) => a.get(id)).find
 
 vi.mock('../agent-config', () => ({
   getDurableConfig: async (p: string, id: string) => {
+    h.configReads.push(id);
     const a = h.projects.get(p)?.get(id);
     return a ? structuredClone(a) : null;
   },
@@ -103,6 +109,14 @@ vi.mock('./state-store', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./state-store')>()),
   managedStateDir: () => h.stateDir,
 }));
+vi.mock('./before-managed', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./before-managed')>();
+  return {
+    ...actual,
+    agentsWithBeforeManaged: async () => (h.unlistable ? null : actual.agentsWithBeforeManaged()),
+    readPendingSwitch: (id: string) => { h.pendingReads.push(id); return actual.readPendingSwitch(id); },
+  };
+});
 
 import { appLog } from '../log-service';
 import { createAssetCatalogStore } from '../asset-catalog/store';
@@ -124,6 +138,7 @@ import {
 } from './auto-migrate';
 
 let root: string;
+const dir = (id: string) => path.join(h.stateDir, 'before-managed', id);
 let service: ManagedAgentsService;
 
 function agent(projectPath: string, id: string, over: Partial<DurableAgentConfig> = {}): DurableAgentConfig {
@@ -171,6 +186,9 @@ beforeEach(async () => {
   h.projectLayer = {};
   h.policyCalls = [];
   h.installOrder = [];
+  h.pendingReads = [];
+  h.configReads = [];
+  h.unlistable = false;
   service = createManagedAgentsService({
     catalog: createAssetCatalogStore({ dir: path.join(root, 'catalog') }),
     state: createManagedStateStore(h.stateDir),
@@ -583,8 +601,6 @@ describe('the startup pass (D59)', () => {
 });
 
 describe('switched once, by hand or on its own (#2901)', () => {
-  const dir = (id: string) => path.join(h.stateDir, 'before-managed', id);
-
   it('an agent switched by hand and then Stop managing is never switched on its own, and its backup stays', async () => {
     h.clubhouseMode.add('alpha');
     agent('alpha', 'ada');
@@ -640,6 +656,33 @@ describe('switched once, by hand or on its own (#2901)', () => {
     fs.writeFileSync(path.join(dir('ada'), '.switch-pending.json'), JSON.stringify({ startedAt: 'x', parts: [] }));
     await runStartupMigration();
     expect(fs.readdirSync(dir('ada'))).toEqual(['CLAUDE.md']);
+  });
+});
+
+describe('the startup pass over a project with many helpers', () => {
+  it('looks only at the agents that have a before-managed folder, and never at disposed helpers', async () => {
+    agent('beta', 'cut-short', { managed: { version: 1, blocks: [], skills: [], mcps: [] } });
+    fs.mkdirSync(dir('cut-short'), { recursive: true });
+    fs.writeFileSync(path.join(dir('cut-short'), '.switch-pending.json'), JSON.stringify({ startedAt: 'x', parts: [] }));
+    for (let i = 0; i < 5; i++) {
+      agent('beta', `managed-${i}`, { managed: { version: 1, blocks: [], skills: [], mcps: [] }, parentAgentId: 'cut-short' });
+      agent('beta', `gone-${i}`, { parentAgentId: 'cut-short', disposedAt: '2026-11-07T01:00:00.000Z' } as never);
+    }
+
+    await runStartupMigration();
+
+    expect(h.pendingReads).toEqual(['cut-short']);
+    expect(h.configReads).toEqual([]);
+    expect(fs.existsSync(dir('cut-short'))).toBe(false);
+  });
+
+  it('still clears a saved switch when the folder of copies cannot be listed', async () => {
+    agent('beta', 'ada', { managed: { version: 1, blocks: [], skills: [], mcps: [] } });
+    fs.mkdirSync(dir('ada'), { recursive: true });
+    fs.writeFileSync(path.join(dir('ada'), '.switch-pending.json'), JSON.stringify({ startedAt: 'x', parts: [] }));
+    h.unlistable = true;
+    await runStartupMigration();
+    expect(fs.existsSync(path.join(dir('ada'), '.switch-pending.json'))).toBe(false);
   });
 });
 

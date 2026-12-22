@@ -52,33 +52,15 @@ async function findRipgrep(): Promise<string | null> {
   return null;
 }
 
-let _rgPath: string | null | undefined;
+/** Looked up by the first search, not at launch: it starts two processes. */
 let _rgPathPromise: Promise<string | null> | null = null;
 
-/**
- * Kick off async ripgrep discovery. Call during app initialization so the
- * binary path is resolved before the first search request arrives.
- */
-export function initializeRipgrep(): void {
-  if (!_rgPathPromise) {
-    _rgPathPromise = findRipgrep().then(p => {
-      _rgPath = p;
-      return p;
-    });
-  }
-}
-
-async function getRipgrepPath(): Promise<string | null> {
-  if (_rgPath !== undefined) return _rgPath;
-  if (!_rgPathPromise) {
-    initializeRipgrep();
-  }
-  return _rgPathPromise!;
+function getRipgrepPath(): Promise<string | null> {
+  return (_rgPathPromise ??= findRipgrep());
 }
 
 /** Reset module state between tests. */
 export function _resetForTesting(): void {
-  _rgPath = undefined;
   _rgPathPromise = null;
 }
 
