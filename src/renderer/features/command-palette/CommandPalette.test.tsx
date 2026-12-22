@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { render, screen, fireEvent, act, createEvent } from '@testing-library/react';
+import { render, screen, fireEvent, act, createEvent, waitFor } from '@testing-library/react';
 import { Modal } from '../../components/Modal';
 import { CommandPalette } from './CommandPalette';
 import { useCommandPaletteStore } from '../../stores/commandPaletteStore';
@@ -162,17 +162,19 @@ describe('CommandPalette', () => {
     expect(screen.getByTestId('command-palette-hints').textContent).toContain('#canvases');
   });
 
-  it('adds matching help topics as a small group', () => {
+  it('adds matching help topics as a small group', async () => {
     useCommandPaletteStore.setState({ isOpen: true, query: 'keyboard', mode: 'all' });
     render(<CommandPalette />);
-    const groups = screen.getAllByTestId('command-palette-group').map((g) => g.textContent);
-    expect(groups).toContain('Help');
+    await waitFor(() => expect(screen.getAllByTestId('command-palette-group').map((g) => g.textContent)).toContain('Help'));
   });
 
-  it('finds no Clubhouse Mode or persona article (#2901)', () => {
+  it('finds no Clubhouse Mode or persona article (#2901)', async () => {
     const titles = () => screen.queryAllByRole('option').map((o) => o.textContent ?? '');
-    useCommandPaletteStore.setState({ isOpen: true, query: 'clubhouse mode', mode: 'all' });
+    // Wait for Help's text first: before it loads, finding no article proves nothing.
+    useCommandPaletteStore.setState({ isOpen: true, query: 'keyboard', mode: 'all' });
     render(<CommandPalette />);
+    await waitFor(() => expect(screen.getAllByTestId('command-palette-group').map((g) => g.textContent)).toContain('Help'));
+    act(() => { useCommandPaletteStore.setState({ query: 'clubhouse mode' }); });
     expect(titles().some((t) => t.includes('Clubhouse Mode'))).toBe(false);
     act(() => { useCommandPaletteStore.setState({ query: 'researcher' }); });
     expect(titles().some((t) => t.includes('Agent Personas'))).toBe(false);

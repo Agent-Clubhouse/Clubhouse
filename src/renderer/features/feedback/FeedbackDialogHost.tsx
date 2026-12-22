@@ -1,6 +1,18 @@
-import { useEffect } from 'react';
+import { useEffect, type ComponentProps } from 'react';
+import { Modal } from '../../components/Modal';
+import { lazyView } from '../../components/lazy-view';
 import { useFeedbackStore } from '../../stores/feedbackStore';
-import { FeedbackReviewDialog } from './FeedbackReviewDialog';
+import type { FeedbackReviewDialog as ReviewDialog } from './FeedbackReviewDialog';
+
+/** Loads with the first capture; the draft waits in the store meanwhile (#4515). */
+export const FeedbackReviewDialog = lazyView<ComponentProps<typeof ReviewDialog>>(
+  'the feedback dialog',
+  async () => (await import('./FeedbackReviewDialog')).FeedbackReviewDialog,
+  null,
+  (failure, { draft, onClose }) => (
+    <Modal open title="Send feedback" onClose={() => { void window.clubhouse.feedback.cancel(draft.draftId); onClose(); }}>{failure}</Modal>
+  ),
+);
 
 /**
  * The feedback review dialog at app level, so a capture from the keyboard shortcut (#2101)

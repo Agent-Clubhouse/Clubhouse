@@ -1,12 +1,15 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetFeedbackStore, useFeedbackStore } from '../../stores/feedbackStore';
 import { useToastStore } from '../../stores/toastStore';
 import { FeedbackButton } from './FeedbackButton';
-import { FeedbackDialogHost } from './FeedbackDialogHost';
+import { FeedbackDialogHost, FeedbackReviewDialog } from './FeedbackDialogHost';
 import { feedbackStatus, setFeedback } from './feedback-test-utils';
 
 const PREVIEW = 'data:image/png;base64,iVBORw0KGgo=';
+
+// These views load on first open; have them ready so tests see the page at once.
+beforeAll(async () => { await FeedbackReviewDialog.preload(); });
 
 beforeEach(() => {
   window.clubhouse.feedback.capture = vi.fn(async () => ({ draftId: '0b5c6a2e-1f3d-4c8e-9a7b-2d4e6f8a0c1e', preview: PREVIEW, shots: [] }));

@@ -1,5 +1,5 @@
 import { render, screen, act } from '@testing-library/react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { beforeAll, describe, it, expect, vi, beforeEach } from 'vitest';
 import { useUIStore } from '../stores/uiStore';
 import { useAgentStore } from '../stores/agentStore';
 import { useQuickAgentStore } from '../stores/quickAgentStore';
@@ -7,7 +7,7 @@ import { useProjectStore } from '../stores/projectStore';
 import { useRemoteProjectStore } from '../stores/remoteProjectStore';
 import { useAnnexClientStore } from '../stores/annexClientStore';
 import { useSettingsHostStore } from '../features/settings/settingsHostStore';
-import { MainContentView } from './MainContentView';
+import { MainContentView, SettingsPage } from './MainContentView';
 import type { CompletedQuickAgent } from '../../shared/types';
 
 // Mock child components to isolate MainContentView logic
@@ -112,6 +112,9 @@ const completedAgent: CompletedQuickAgent = {
   exitCode: 0,
   completedAt: Date.now(),
 };
+
+// These views load on first open; have them ready so tests see the page at once.
+beforeAll(async () => { await SettingsPage.preload(); });
 
 function resetStores() {
   useUIStore.setState({

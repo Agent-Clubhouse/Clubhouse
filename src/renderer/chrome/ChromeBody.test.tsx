@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { beforeAll, describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import React from 'react';
 import { render, screen, act, cleanup } from '@testing-library/react';
 
@@ -13,6 +13,7 @@ vi.mock('../features/dispatcher/useDispatcherSync', () => ({ useDispatcherSync: 
 vi.mock('./pages/NewAgentPage', () => ({ NewAgentPage: ({ request }: { request: { kind: string } }) => <div data-testid="new-agent-page">{request.kind}</div> }));
 
 import { ChromeBody } from './ChromeBody';
+import { HelpView } from '../features/help/LazyHelp';
 import { DEFAULT_PANEL, panelScopeKey, useAgentPanelStore } from './agentPanelStore';
 import { useChromeFlagStore } from './chromeFlag';
 import { useChromeStore } from './chromeStore';
@@ -24,6 +25,9 @@ import { useQuickAgentStore } from '../stores/quickAgentStore';
 import { useDispatcherStore } from '../features/dispatcher/dispatcherStore';
 import { openDispatcher } from '../features/dispatcher/dispatcherNav';
 import { DISPATCHER_OFF } from '../../shared/dispatcher-types';
+
+// These views load on first open; have them ready so tests see the page at once.
+beforeAll(async () => { await HelpView.preload(); });
 
 beforeEach(() => {
   useChromeFlagStore.setState({ enabled: true });
