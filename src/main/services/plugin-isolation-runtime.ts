@@ -54,7 +54,7 @@ import { resolveRealPath } from './path-sandbox';
 import { hasBrokerPermission, pluginBroker, type PluginBroker } from './plugin-broker';
 import { registerPluginBrokerDataMethods } from './plugin-broker-data';
 import { registerPluginBrokerHostMethods } from './plugin-broker-host';
-import { discoverCommunityPlugins, getCommunityPluginsDir } from './plugin-discovery';
+import { getCommunityPluginsDir } from './plugin-discovery';
 import * as pluginManifestRegistry from './plugin-manifest-registry';
 import { getGlobalPluginDataDir } from './plugin-storage';
 import { asWatchdogOwner, PluginIsolationWatchdog } from './plugin-isolation-watchdog';
@@ -452,8 +452,9 @@ export async function activateIsolatedPlugin(
   }
 
   // Always derive pluginRoot and manifest.main from trusted main-process disk discovery.
-  const discovered = (await discoverCommunityPlugins()).find((p) => p.manifest.id === req.pluginId);
-  if (!discovered) {
+  // The root is the folder the registered manifest came from, so the two always match.
+  const pluginRoot = await pluginManifestRegistry.getOwnedPluginRoot(req.pluginId);
+  if (!pluginRoot) {
     throw new Error('Plugin not found on disk');
   }
   const manifest = pluginManifestRegistry.getManifest(req.pluginId);
@@ -484,7 +485,7 @@ export async function activateIsolatedPlugin(
     opaqueHost,
     origin,
     runtimeUrl,
-    pluginRoot: discovered.pluginPath,
+    pluginRoot,
     owner,
     runtimeNavigationCredit: true,
     revokePort: minted.revoke,

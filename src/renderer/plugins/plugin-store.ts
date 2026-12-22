@@ -73,6 +73,8 @@ interface PluginState {
   loadPluginSettings: (settingsKey: string, settings: Record<string, unknown>) => void;
   setSafeModeActive: (active: boolean) => void;
   removePlugin: (pluginId: string) => void;
+  /** Drop a plugin's registration but keep where it is enabled, so its id can register from another folder. */
+  releasePlugin: (pluginId: string) => void;
   recordPermissionViolation: (violation: PermissionViolation) => void;
   clearPermissionViolation: (pluginId: string) => void;
   setPendingPermissions: (pluginId: string, permissions: PluginPermission[] | undefined) => void;
@@ -216,6 +218,13 @@ export const usePluginStore = create<PluginState>((set, get) => ({
           Object.entries(s.projectEnabled).map(([pid, ids]) => [pid, ids.filter((id) => id !== pluginId)]),
         ),
       };
+    }),
+
+  releasePlugin: (pluginId) =>
+    set((s) => {
+      const { [pluginId]: _, ...plugins } = s.plugins;
+      const { [pluginId]: _mod, ...modules } = s.modules;
+      return { plugins, modules };
     }),
 
   recordPermissionViolation: (violation) =>

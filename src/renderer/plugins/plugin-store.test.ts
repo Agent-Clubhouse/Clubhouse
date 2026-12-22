@@ -72,6 +72,21 @@ describe('pluginStore', () => {
       expect(getState().plugins['test-plugin'].pluginPath).toBe('/path/v2');
     });
 
+    it('releases an id for another folder, keeping where the plugin is enabled', () => {
+      getState().registerPlugin(testManifest, 'community', '/path/v1');
+      getState().setPluginModule('test-plugin', {});
+      getState().enableApp('test-plugin');
+      getState().enableForProject('proj-1', 'test-plugin');
+
+      getState().releasePlugin('test-plugin');
+
+      expect(getState().plugins['test-plugin']).toBeUndefined();
+      expect(getState().modules['test-plugin']).toBeUndefined();
+      expect(getState().appEnabled).toEqual(['test-plugin']);
+      expect(getState().projectEnabled['proj-1']).toEqual(['test-plugin']);
+      expect(getState().registerPlugin(testManifest, 'community', '/path/v2')).toBe(true);
+    });
+
     it('refuses an external plugin with the id of a registered built-in plugin', () => {
       getState().registerPlugin(appManifest, 'builtin', '');
       const before = getState().plugins;

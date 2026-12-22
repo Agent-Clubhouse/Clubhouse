@@ -155,6 +155,15 @@ describe('marketplace-handlers', () => {
     },
   );
 
+  it.each([['files', 'built-in plugin'], ['goobers', 'built-in plugin'], ['canvas-hub', 'built-in app view'], ['group-projects', 'built-in app view']])(
+    'rejects INSTALL_PLUGIN with reserved pluginId %j before installing',
+    (pluginId, owner) => {
+      const handler = handlers.get(IPC.MARKETPLACE.INSTALL_PLUGIN)!;
+      expect(() => handler({}, { pluginId, version: '1.0', assetUrl: 'url', sha256: 'abc' })).toThrow(`reserved for a ${owner}`);
+      expect(marketplaceService.installPlugin).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(['../escape', 'a/b', '/abs/path'])('rejects UPDATE_PLUGIN with unsafe pluginId %j', (pluginId) => {
     const handler = handlers.get(IPC.MARKETPLACE.UPDATE_PLUGIN)!;
     expect(() => handler({}, { pluginId })).toThrow('pluginId must match');

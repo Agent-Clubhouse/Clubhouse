@@ -1400,10 +1400,17 @@ export async function refreshCommunityPlugins(opts?: {
   if (!store.externalPluginsEnabled) return result;
 
   const communityPlugins = await window.clubhouse.plugin.discoverCommunity();
+  const foundPaths = new Set(communityPlugins.map((p: { pluginPath: string }) => p.pluginPath));
 
   for (const { manifest: rawManifest, pluginPath, fromMarketplace } of communityPlugins) {
     const id = (rawManifest as Record<string, unknown>)?.id as string | undefined;
     if (!id) continue;
+
+    // A renamed folder: the one that registered this id is gone, so this one takes over.
+    const owner = usePluginStore.getState().plugins[id];
+    if (owner && owner.source !== 'builtin' && !foundPaths.has(owner.pluginPath)) {
+      await releaseMissingPlugin(id, owner.pluginPath);
+    }
 
     const source = fromMarketplace ? 'marketplace' as const : 'community' as const;
     if (skipForIdConflict(id, source, pluginPath)) continue;
@@ -1524,6 +1531,14 @@ export async function refreshCommunityPlugins(opts?: {
   }
 
   return result;
+}
+
+/** Stop a plugin whose folder is gone and free its id. Where it is enabled is kept. */
+async function releaseMissingPlugin(pluginId: string, pluginPath: string): Promise<void> {
+  rendererLog('core:plugins', 'info', `Releasing plugin "${pluginId}": its folder is gone`, { meta: { pluginId, pluginPath } });
+  const contexts = [...activeContexts.entries()].filter(([key]) => key === pluginId || key.startsWith(`${pluginId}:`));
+  for (const [, { projectId }] of contexts) await deactivatePlugin(pluginId, projectId);
+  usePluginStore.getState().releasePlugin(pluginId);
 }
 
 function hasActiveContext(pluginId: string): boolean {

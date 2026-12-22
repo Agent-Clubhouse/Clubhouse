@@ -35,6 +35,13 @@ export function isValidPluginId(id: unknown): id is string {
   return typeof id === 'string' && PLUGIN_ID_REGEX.test(id);
 }
 
+/** Why an external plugin can't use `id`, or null when the app doesn't reserve it. */
+export function reservedPluginIdError(id: string): string | null {
+  if (RESERVED_APP_VIEW_IDS.includes(id)) return `Plugin id "${id}" is reserved for a built-in app view`;
+  if (RESERVED_BUILTIN_PLUGIN_IDS.includes(id)) return `Plugin id "${id}" is reserved for a built-in plugin`;
+  return null;
+}
+
 interface ValidationResult {
   valid: boolean;
   manifest?: PluginManifest;
@@ -73,10 +80,9 @@ function validateManifestFields(raw: unknown, bundled: boolean): ValidationResul
     errors.push('Missing required field: id');
   } else if (!PLUGIN_ID_REGEX.test(m.id)) {
     errors.push(`Invalid plugin id "${m.id}": must match /^[a-z0-9-]+$/`);
-  } else if (RESERVED_APP_VIEW_IDS.includes(m.id)) {
-    errors.push(`Plugin id "${m.id}" is reserved for a built-in app view`);
-  } else if (!bundled && RESERVED_BUILTIN_PLUGIN_IDS.includes(m.id)) {
-    errors.push(`Plugin id "${m.id}" is reserved for a built-in plugin`);
+  } else if (!bundled || !RESERVED_BUILTIN_PLUGIN_IDS.includes(m.id)) {
+    const reserved = reservedPluginIdError(m.id);
+    if (reserved) errors.push(reserved);
   }
 
   if (typeof m.name !== 'string' || !m.name) {

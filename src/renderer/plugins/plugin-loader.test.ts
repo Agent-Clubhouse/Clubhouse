@@ -2529,13 +2529,50 @@ describe('plugin-loader', () => {
       const before = usePluginStore.getState().plugins['owned'];
       mockPlugin.discoverCommunity.mockResolvedValue([
         { manifest: makeManifest({ id: 'owned', name: 'Other', scope: 'app' }), pluginPath: '/plugins/other', fromMarketplace: true },
+        { manifest: before.manifest, pluginPath: '/plugins/owner', fromMarketplace: false },
+      ]);
+
+      const result = await refreshCommunityPlugins();
+
+      expect(result).toEqual({ discovered: [], refreshed: ['owned'], activated: [], incompatible: [] });
+      expect(usePluginStore.getState().plugins['owned']).toMatchObject({
+        manifest: { name: 'Owner' }, source: 'community', pluginPath: '/plugins/owner', status: 'activated',
+      });
+      expect(mockPlugin.refreshManifestFromDisk).toHaveBeenCalledTimes(1);
+    });
+
+    it('moves a running plugin to its renamed folder', async () => {
+      const before: PluginModule = { activate: vi.fn(), deactivate: vi.fn() };
+      const after: PluginModule = { activate: vi.fn() };
+      mockDynamicImport.mockResolvedValueOnce(before).mockResolvedValueOnce(after);
+      const manifest = makeManifest({ id: 'moved', scope: 'app' });
+      usePluginStore.setState({ externalPluginsEnabled: true });
+      usePluginStore.getState().registerPlugin(manifest, 'community', '/plugins/old-name', 'registered');
+      usePluginStore.getState().enableApp('moved');
+      await activatePlugin('moved');
+      mockPlugin.discoverCommunity.mockResolvedValue([
+        { manifest, pluginPath: '/plugins/new-name', fromMarketplace: false },
       ]);
 
       const result = await refreshCommunityPlugins({ reloadActive: true });
 
-      expect(result).toEqual({ discovered: [], refreshed: [], activated: [], incompatible: [] });
-      expect(usePluginStore.getState().plugins['owned']).toBe(before);
-      expect(mockPlugin.refreshManifestFromDisk).not.toHaveBeenCalled();
+      expect(before.deactivate).toHaveBeenCalledTimes(1);
+      expect(after.activate).toHaveBeenCalledTimes(1);
+      expect(mockDynamicImport).toHaveBeenLastCalledWith(expect.stringContaining('new-name'));
+      expect(usePluginStore.getState().plugins['moved']).toMatchObject({ pluginPath: '/plugins/new-name', status: 'activated' });
+      expect(usePluginStore.getState().appEnabled).toContain('moved');
+      expect(mockPlugin.refreshManifestFromDisk).toHaveBeenCalledWith('moved');
+      expect(result.activated).toEqual(['moved']);
+    });
+
+    it('keeps a registered plugin when its folder is missing and nothing else uses its id', async () => {
+      usePluginStore.setState({ externalPluginsEnabled: true });
+      usePluginStore.getState().registerPlugin(makeManifest({ id: 'missing' }), 'community', '/plugins/missing', 'registered');
+      const before = usePluginStore.getState().plugins['missing'];
+
+      await refreshCommunityPlugins();
+
+      expect(usePluginStore.getState().plugins['missing']).toBe(before);
     });
 
     it('reports incompatible plugins', async () => {

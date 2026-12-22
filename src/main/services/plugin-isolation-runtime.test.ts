@@ -90,6 +90,7 @@ import {
   PLUGIN_SANDBOX_BOOTSTRAP_PATH,
   PLUGIN_SANDBOX_SHIM_PATHS,
 } from '../../shared/plugin-protocol-url';
+import type { PluginManifest } from '../../shared/plugin-types';
 import * as pluginManifestRegistry from './plugin-manifest-registry';
 import { applyWindowSecurityGuards } from '../window-security-guards';
 import { shell } from 'electron';
@@ -389,13 +390,7 @@ describe('plugin-isolation-runtime (main side, #4939 step 4)', () => {
       main: 'dist/main.js',
       permissions: [],
     });
-    mockDiscoverCommunity.mockResolvedValue([
-      {
-        manifest: { id: 'nav-plugin', name: 'Nav Plugin', version: '1.0.0', engine: { api: 0.9 }, scope: 'app' },
-        pluginPath: '/tmp/clubhouse-home/.clubhouse/plugins/nav-plugin',
-        fromMarketplace: false,
-      },
-    ]);
+    vi.spyOn(pluginManifestRegistry, 'getOwnedPluginRoot').mockResolvedValue('/tmp/clubhouse-home/.clubhouse/plugins/nav-plugin');
 
     const prep = await activateIsolatedPlugin(fakeWebContents as never, { pluginId: 'nav-plugin' }, broker);
     expect(fakeWebContents.postMessage).toHaveBeenCalledWith(
@@ -425,6 +420,40 @@ describe('plugin-isolation-runtime (main side, #4939 step 4)', () => {
 
     deactivateIsolatedPlugin(prep.activationId);
     expect(broker.getActivePortCount('nav-plugin')).toBe(0);
+  });
+
+  it('serves a plugin from the folder its registered manifest came from', async () => {
+    process.env[PLUGIN_ISOLATED_RUNTIME_ENV] = '1';
+    const owner = {
+      on: vi.fn(),
+      once: vi.fn(),
+      postMessage: vi.fn(),
+      isDestroyed: () => false,
+      getOSProcessId: () => 1000,
+      mainFrame: { osProcessId: 1000, framesInSubtree: [] },
+    };
+    const manifest: PluginManifest = { id: 'shared-id', name: 'Shared', version: '1.0.0', engine: { api: 0.9 }, scope: 'app', permissions: [] };
+    const broker = new PluginBroker({
+      enabled: true,
+      liveness: {
+        isSafeModeActive: () => false,
+        isExternalPluginsEnabled: () => true,
+        getManifest: () => manifest,
+        isBuiltinPlugin: () => false,
+        isPluginEnabled: () => true,
+        isPluginPendingApproval: () => false,
+      },
+    });
+    vi.spyOn(pluginManifestRegistry, 'getManifest').mockReturnValue(manifest);
+    const ownedRoot = vi.spyOn(pluginManifestRegistry, 'getOwnedPluginRoot').mockResolvedValue('/plugins/owner');
+
+    const prep = await activateIsolatedPlugin(owner as never, { pluginId: 'shared-id' }, broker);
+    expect(ownedRoot).toHaveBeenCalledWith('shared-id');
+    expect(_pluginIsolatedRuntimeTesting.registrationsByActivation.get(prep.activationId)?.pluginRoot).toBe('/plugins/owner');
+    deactivateIsolatedPlugin(prep.activationId);
+
+    ownedRoot.mockResolvedValue(undefined);
+    await expect(activateIsolatedPlugin(owner as never, { pluginId: 'shared-id' }, broker)).rejects.toThrow('Plugin not found on disk');
   });
 
   it('refuses activation mkdir when dataDir or workspaceRoot resolves outside getGlobalPluginDataDir', async () => {
@@ -462,13 +491,7 @@ describe('plugin-isolation-runtime (main side, #4939 step 4)', () => {
       ...manifest,
       permissions: [...manifest.permissions],
     });
-    mockDiscoverCommunity.mockResolvedValue([
-      {
-        manifest: { id: 'sym-plugin', name: 'Sym Plugin', version: '1.0.0', engine: { api: 0.9 }, scope: 'app' },
-        pluginPath: '/tmp/clubhouse-home/.clubhouse/plugins/sym-plugin',
-        fromMarketplace: false,
-      },
-    ]);
+    vi.spyOn(pluginManifestRegistry, 'getOwnedPluginRoot').mockResolvedValue('/tmp/clubhouse-home/.clubhouse/plugins/sym-plugin');
 
     const poisonedPluginDir = path.resolve('/tmp/clubhouse-home/.clubhouse/plugin-data/sym-plugin');
     const escapedTarget = path.resolve('/tmp/outside-target');
