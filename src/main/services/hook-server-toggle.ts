@@ -33,18 +33,28 @@ import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { IPC } from '../../shared/ipc-channels';
 import { getDispatcherFolders } from './dispatcher/dispatcher-paths';
 import { pathExists } from './fs-utils';
+import { providerDescriptor } from '../../shared/providers/descriptors';
 
 const NS = 'core:hook-server-toggle';
 
-function copilotRepairNotice(agentId: string, message: string): void {
-  try {
-    // This existing channel has a renderer toast consumer; restart broadcasts alone do not.
-    broadcastToAllWindows(IPC.CHAT.RUNTIME_NOTICE, agentId, { level: 'warn', code: 'copilot_hooks_repair', message });
-  } catch (err) {
-    appLog(NS, 'warn', 'Could not deliver Copilot hook repair notice', {
-      meta: { agentId, error: err instanceof Error ? err.message : String(err) },
-    });
-  }
+/** How to tell the person about a hook file problem, or undefined for a provider whose failures are only logged. */
+function repairNoticeFor(orchestratorId: string) {
+  const descriptor = providerDescriptor(orchestratorId);
+  if (!descriptor?.hookRepairNoticeCode) return undefined;
+  const { hookRepairNoticeCode: code, shortName: cliName } = descriptor;
+  return {
+    cliName,
+    send(agentId: string, message: string): void {
+      try {
+        // This existing channel has a renderer toast consumer; restart broadcasts alone do not.
+        broadcastToAllWindows(IPC.CHAT.RUNTIME_NOTICE, agentId, { level: 'warn', code, message });
+      } catch (err) {
+        appLog(NS, 'warn', `Could not deliver ${cliName} hook repair notice`, {
+          meta: { agentId, error: err instanceof Error ? err.message : String(err) },
+        });
+      }
+    },
+  };
 }
 
 /**
@@ -54,7 +64,8 @@ function copilotRepairNotice(agentId: string, message: string): void {
  * broadcast restart-needed.  Other orchestrators' agents are left untouched.
  */
 export async function applyDisabledForOrchestrator(orchestratorId: string): Promise<string[]> {
-  const isCopilot = orchestratorId === 'copilot-cli';
+  const terminalOnly = providerDescriptor(orchestratorId)?.terminalOnlyHooks === true;
+  const repairNotice = repairNoticeFor(orchestratorId);
   const registrations = agentRegistry.getAllRegistrations();
   const affectedAgentIds: string[] = [];
   const runningCwds = new Set<string>();
@@ -66,7 +77,7 @@ export async function applyDisabledForOrchestrator(orchestratorId: string): Prom
     if (registration.cwd) runningCwds.add(path.resolve(registration.cwd));
     // Keep live chat CWDs excluded from stopped reconciliation, without touching
     // protocol approvals or its unrelated MCP snapshots.
-    if (isCopilot && registration.runtime === 'chat') continue;
+    if (terminalOnly && registration.runtime === 'chat') continue;
 
     // Release this agent's in-flight permissions so curls return immediately;
     // `clearForAgent` resolves each pending entry as 'timeout', which the hook
@@ -75,10 +86,10 @@ export async function applyDisabledForOrchestrator(orchestratorId: string): Prom
 
     try {
       let repairRequired = false;
-      if (isCopilot) {
+      if (repairNotice) {
         await configPipeline.restoreForAgent(agentId, { onRepairRequired: (message) => {
           repairRequired = true;
-          copilotRepairNotice(agentId, message);
+          repairNotice.send(agentId, message);
         } });
       } else await configPipeline.restoreForAgent(agentId);
       if (!repairRequired) affectedAgentIds.push(agentId);
@@ -119,7 +130,7 @@ async function reconcileStoppedDurableAgents(
   runningCwds: Set<string>,
 ): Promise<string[]> {
   const affected: string[] = [];
-  const isCopilot = orchestratorId === 'copilot-cli';
+  const repairNotice = repairNoticeFor(orchestratorId);
 
   const provider = getProvider(orchestratorId);
   if (!provider || !isHookCapable(provider)) {
@@ -171,8 +182,8 @@ async function reconcileStoppedDurableAgents(
       if (!hookConfigPath) continue;
 
       try {
-        const stripped = isCopilot
-          ? await configPipeline.stripClubhouseHooksFromFile(hookConfigPath, { onRepairRequired: (message) => copilotRepairNotice(durable.id, message) })
+        const stripped = repairNotice
+          ? await configPipeline.stripClubhouseHooksFromFile(hookConfigPath, { onRepairRequired: (message) => repairNotice.send(durable.id, message) })
           : await configPipeline.stripClubhouseHooksFromFile(hookConfigPath);
         if (stripped) affected.push(durable.id);
       } catch (err) {
@@ -195,7 +206,8 @@ async function reconcileStoppedDurableAgents(
  * into each of its running agents' configs, broadcast restart-needed.
  */
 export async function applyEnabledForOrchestrator(orchestratorId: string): Promise<string[]> {
-  const isCopilot = orchestratorId === 'copilot-cli';
+  const terminalOnly = providerDescriptor(orchestratorId)?.terminalOnlyHooks === true;
+  const repairNotice = repairNoticeFor(orchestratorId);
   const registrations = agentRegistry.getAllRegistrations();
   const affectedAgentIds: string[] = [];
 
@@ -216,7 +228,7 @@ export async function applyEnabledForOrchestrator(orchestratorId: string): Promi
 
   for (const [agentId, registration] of registrations) {
     if (registration.orchestrator !== orchestratorId) continue;
-    if (isCopilot && registration.runtime === 'chat') continue;
+    if (terminalOnly && registration.runtime === 'chat') continue;
     if (!registration.cwd) {
       appLog(NS, 'warn', 'Cannot re-inject hooks for agent — cwd unknown', {
         meta: { agentId, orchestrator: registration.orchestrator },
@@ -235,8 +247,8 @@ export async function applyEnabledForOrchestrator(orchestratorId: string): Promi
       await provider.writeHooksConfig(registration.cwd, hookUrl);
       affectedAgentIds.push(agentId);
     } catch (err) {
-      if (isCopilot) copilotRepairNotice(agentId,
-        `Copilot hook setup failed: ${err instanceof Error ? err.message : String(err)}. Review the hook file and restart after repair.`);
+      repairNotice?.send(agentId,
+        `${repairNotice.cliName} hook setup failed: ${err instanceof Error ? err.message : String(err)}. Review the hook file and restart after repair.`);
       appLog(NS, 'error', 'Failed to re-inject hooks for agent', {
         meta: { agentId, orchestrator: orchestratorId, error: err instanceof Error ? err.message : String(err) },
       });

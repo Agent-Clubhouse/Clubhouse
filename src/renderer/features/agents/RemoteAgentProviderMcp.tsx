@@ -7,6 +7,7 @@ import { isAgentProviderMcpView, type AgentProviderMcpTarget, type LocalAgentPro
 import { validateCodexMcpReplacement } from '../../../shared/codex-mcp-edit';
 import { diffTexts } from './chat/view-model';
 import { parseMcpJson } from '../../../shared/mcp-config';
+import { providerDescriptor } from '../../../shared/providers/descriptors';
 import type { Agent } from '../../../shared/types';
 import { parseNamespacedId } from '../../stores/remoteProjectStore';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
@@ -43,7 +44,7 @@ export function RemoteAgentProviderMcpDraft({ source, scopeId, active, busy = fa
   const [draft, setDraft] = useState<{ token: symbol; content: string }>();
   // A new read/lifetime never renders the previous owner's draft, even before layout cleanup.
   const content = draft?.token === token ? draft.content : source.content;
-  const codex = source.provider === 'codex-cli';
+  const codex = providerDescriptor(source.provider)?.providerLocalMcpFile?.format === 'toml';
   let jsonValid = true; try { if (codex) validateCodexMcpReplacement(source.content, content); else parseMcpJson(content); } catch { jsonValid = false; /* telemetry-exempt: parser may contain private server values. */ }
   const dirty = content !== source.content, fits = isAgentProviderMcpText(content), valid = fits && jsonValid;
   const diff = useMemo(() => codex && dirty && valid ? diffTexts(source.content, content) : [], [codex, dirty, valid, source.content, content]);

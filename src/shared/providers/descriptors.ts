@@ -107,6 +107,16 @@ export interface ProviderDescriptor {
   /** Fixed ordinary provider-local MCP file supported by the reviewed editor.
    * Absent means unsupported; this grants no file, managed or global authority. */
   providerLocalMcpFile?: { relative: string; format: 'json' | 'toml' };
+  /** The CLI reads its instructions file from inside its config folder, not the
+   * root of the agent's folder. */
+  instructionsInConfigDir?: true;
+  /** The hook server toggle leaves this provider's chat agents alone: only its
+   * terminal agents use the hook file, and chat approvals come over the chat protocol. */
+  terminalOnlyHooks?: true;
+  /** Set when the hook server toggle tells the person about a hook file it
+   * couldn't set up or clean up; the value is the runtime notice code. Absent
+   * means a failure is only logged. */
+  hookRepairNoticeCode?: 'copilot_hooks_repair';
   /** Static feature policy; see `./features`. */
   features: ProviderFeatureDeclarations;
   /**
@@ -234,6 +244,9 @@ const COPILOT_CLI = {
   capacityTracked: true,
   stateDir: { env: 'COPILOT_HOME', fallback: '.copilot' },
   providerLocalMcpFile: { relative: '.github/mcp.json', format: 'json' },
+  instructionsInConfigDir: true,
+  terminalOnlyHooks: true,
+  hookRepairNoticeCode: 'copilot_hooks_repair',
   features: {
     common: { session_history: { support: 'supported' } },
     chat: {
