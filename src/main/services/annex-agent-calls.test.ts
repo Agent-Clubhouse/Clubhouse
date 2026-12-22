@@ -4473,6 +4473,17 @@ describe('read-forward byte contracts (#5467 Part 1)', () => {
         expect(get(kind)).toHaveBeenCalledOnce(); expect(posts).toEqual([]); expect(waitingFor(OTHER)).toEqual([]);
       } finally { vi.useRealTimers(); }
     });
+    it.each(['identity', 'controller link'] as const)(`gives no ${kind} rows once this computer's %s changed`, async change => {
+      const local = state.localMachine;
+      try {
+        get(kind).mockImplementationOnce(async () => {
+          if (change === 'identity') state.localMachine = Array(16).fill('dd').join(':'); else clearLookup();
+          return { status: 200, body: { result: reply } };
+        });
+        // Only a Dispatcher read uses the controller link.
+        expect(JSON.stringify(await invoke(kind))).toBe(change === 'controller link' && kind !== 'dispatcher' ? replyBytes : errorBytes(changed[kind]));
+      } finally { state.localMachine = local; }
+    });
     it.each([404, 403, 503] as const)(`preserves ${kind} HTTP %s refusal bytes`, async status => {
       get(kind).mockResolvedValueOnce({ status, body: { error: 'authorization_revoked' } });
       const message = kind === 'dispatcher' ? status === 404 ? 'That computer does not support this read.' : 'That computer refused the read (authorization_revoked).'
@@ -4574,6 +4585,320 @@ describe('read-forward byte contracts (#5467 Part 1)', () => {
       expect([...new Set(codes)].sort()).toEqual(codes);
       for (const code of codes) expect(code).toMatch(/^[a-z_]{1,64}$/);
     }
+  });
+});
+
+describe('catalog reads that wait for an approval', () => {
+  const project = vi.fn<NonNullable<AgentCallTransport['readProjectCatalog']>>();
+  const actions = vi.fn<NonNullable<AgentCallTransport['readActionsCatalog']>>();
+  const id = (n: number | string) => ({ operationId: `operation-${n}`, requestId: `request-${n}` });
+  const approval = (n: number | string, ms = 60_000) => ({ ...id(n), expiresAt: new Date(Date.now() + ms).toISOString() });
+  const waiting = (approvals: unknown, machine: unknown = { fingerprint: OTHER }, status?: string) =>
+    ({ status: 200, body: { result: ok(JSON.stringify({ machine, access: { approvals, ...(status && { followUp: { status } }) } })) } });
+  const spent = 'The original read handle is unavailable or already used. No read was resubmitted.';
+  const kinds = [
+    { kind: 'project', get: project, forward: forwardProjectRead, canContinue: canContinueProjectRead, failed: 'The project read was not confirmed. Nothing was queued or resubmitted.' },
+    { kind: 'Actions', get: actions, forward: forwardActionsRead, canContinue: canContinueActionsRead, failed: 'The Actions read was not confirmed. Nothing was queued or resubmitted.' },
+  ];
+  beforeEach(() => {
+    project.mockReset(); actions.mockReset();
+    transport.readProjectCatalog = project; transport.readActionsCatalog = actions;
+  });
+  afterEach(() => { delete transport.readProjectCatalog; delete transport.readActionsCatalog; });
+
+  describe.each(kinds)('$kind', ({ get, forward, canContinue, failed }) => {
+    const ask = async (approvals: unknown[], authorize = () => true, caller = 'here') => {
+      get.mockResolvedValueOnce(waiting(approvals));
+      return textOf(await forward(caller, OTHER, authorize));
+    };
+    /** 42 reads of three approvals and one of two: all 128 a computer keeps. */
+    const fill = async (authorize = () => true) => {
+      for (let n = 0; n < 126; n += 3) await ask([approval(n), approval(n + 1), approval(n + 2)], authorize);
+      await ask([approval(126), approval(127)], authorize);
+      expect(canContinue('here', OTHER, id(127))).toBe(authorize());
+    };
+
+    it.each<[string, () => unknown, unknown?]>([
+      ['approvals that are not a list', () => ({ 0: approval('a') })],
+      ['more than three', () => [approval('a'), approval(1), approval(2), approval(3)]],
+      ['no computer', () => [approval('a')], null],
+      ['a computer that is not text', () => [approval('a')], { fingerprint: 7 }],
+      ['another computer', () => [approval('a')], { fingerprint: THIRD }],
+      ['an empty approval', () => [approval('a'), null]],
+      ['an approval with another field', () => [{ ...approval('a'), role: 'owner' }]],
+      ['an approval without a request', () => [{ operationId: 'operation-a', expiresAt: approval('a').expiresAt, other: 1 }]],
+      ['an id with other characters', () => [approval('a'), { ...approval('b'), requestId: 'request b' }]],
+      ['an end that is not text', () => [{ ...id('a'), expiresAt: Date.now() + 60_000 }]],
+      ['an end that is no date', () => [{ ...id('a'), expiresAt: 'soon' }]],
+      ['an end that has passed', () => [approval('a', -1)]],
+      ['an end more than a day away', () => [approval('a', 24 * 60 * 60_000 + 120_000)]],
+    ])('takes nothing from a reply with %s', async (_name, approvals, machine = { fingerprint: OTHER }) => {
+      get.mockResolvedValueOnce(waiting(approvals(), machine));
+      expect(textOf(await forward('here', OTHER, () => true))).toBe(failed);
+      expect(canContinue('here', OTHER, id('a'))).toBe(false);
+      expect(textOf(await forward('here', OTHER, () => true, id('a')))).toBe(spent);
+      expect(get).toHaveBeenCalledOnce();
+    });
+
+    it('takes up to three approvals of up to a day, and the computer in either case', async () => {
+      get.mockResolvedValueOnce(waiting([approval('a', 24 * 60 * 60_000), approval('b'), approval('c')], { fingerprint: OTHER.toUpperCase() }));
+      await forward('here', OTHER, () => true);
+      expect(['a', 'b', 'c'].map(n => canContinue('here', OTHER, id(n)))).toEqual([true, true, true]);
+    });
+
+    it('returns a reply without approvals as it came', async () => {
+      const replies = [ok('not JSON'), ok('null'), ok('{"access":{}}'), { content: [] }, { content: [{ type: 'image' as const, data: 'x', mimeType: 'image/png' }] }];
+      for (const result of replies) {
+        get.mockResolvedValueOnce({ status: 200, body: { result } });
+        expect(await forward('here', OTHER, () => true)).toEqual(result);
+      }
+    });
+
+    it('continues only for its caller, on its computer, with both ids, while it lasts', async () => {
+      vi.useFakeTimers();
+      try {
+        let allowed = true;
+        await ask([approval('a')], () => allowed);
+        expect(canContinue('here', OTHER, id('a'))).toBe(true);
+        expect(canContinue('here', ` ${OTHER.toUpperCase()} `, id('a'))).toBe(true);
+        expect(canContinue('other', OTHER, id('a'))).toBe(false);
+        expect(canContinue('here', 'Studio', id('a'))).toBe(false);
+        expect(canContinue('here', OTHER, { ...id('a'), requestId: 'request-b' })).toBe(false);
+        expect(canContinue('here', OTHER, { ...id('a'), extra: 1 } as ProjectReadFollowUp)).toBe(false);
+        allowed = false;
+        expect(canContinue('here', OTHER, id('a'))).toBe(false);
+        allowed = true;
+        vi.setSystemTime(Date.now() + 60_000);
+        expect(canContinue('here', OTHER, id('a'))).toBe(false);
+        expect(get).toHaveBeenCalledOnce();
+      } finally { vi.useRealTimers(); }
+    });
+
+    it('does not continue on another computer', async () => {
+      state.thirdRole = 'member';
+      await ask([approval('a')]);
+      expect(textOf(await forward('here', THIRD, () => true, id('a')))).toBe(spent);
+      expect(canContinue('here', OTHER, id('a'))).toBe(true);
+    });
+
+    it('gives no rows when it expires while its read runs', async () => {
+      vi.useFakeTimers();
+      try {
+        await ask([approval('a')]);
+        get.mockImplementationOnce(async () => { vi.setSystemTime(Date.now() + 60_000); return { status: 200, body: { result: ok('PRIVATE-ROW') } }; });
+        expect(textOf(await forward('here', OTHER, () => true, id('a')))).toBe('The original caller or paired computer changed while reading. No catalog was returned.');
+        expect(get).toHaveBeenCalledTimes(2);
+      } finally { vi.useRealTimers(); }
+    });
+
+    it('ends when its computer was unpaired for a moment', async () => {
+      const peers = annexPeers.listPeers(), peer = freshSavedPairing({ ...peers[0] });
+      let paired = true;
+      vi.spyOn(annexPeers, 'listPeers').mockImplementation(() => (paired ? [peer, ...peers.slice(1)] : peers.slice(1)));
+      await ask([approval('a')]);
+      expect(canContinue('here', OTHER, id('a'))).toBe(true);
+      paired = false; devicesChanged(); paired = true; devicesChanged();
+      expect(canContinue('here', OTHER, id('a'))).toBe(false);
+    });
+
+    it('is not free while its own read runs', async () => {
+      await ask([approval('a')]);
+      let finish: (value: { status: number; body: unknown }) => void = () => {};
+      get.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      const attempt = forward('here', OTHER, () => true, id('a'));
+      expect(canContinue('here', OTHER, id('a'))).toBe(false);
+      // Another read sweeps the handles; the one in use stays.
+      await ask([approval('b')]);
+      finish(waiting([approval('a')], { fingerprint: OTHER }, 'needs_approval')); await attempt;
+      expect(canContinue('here', OTHER, id('a'))).toBe(true);
+    });
+
+    it.each<[string, () => unknown[], string | undefined]>([
+      ['names another request', () => [{ ...approval('a'), requestId: 'request-b' }], 'needs_approval'],
+      ['names another operation', () => [{ ...approval('a'), operationId: 'operation-b' }], 'needs_approval'],
+      ['does not say it still waits', () => [approval('a')], undefined],
+    ])('is used up when the answer %s', async (_name, approvals, status) => {
+      await ask([approval('a')]);
+      get.mockResolvedValueOnce(waiting(approvals(), { fingerprint: OTHER }, status));
+      await forward('here', OTHER, () => true, id('a'));
+      expect(canContinue('here', OTHER, id('a'))).toBe(false);
+      // An answer to a follow-up starts no handles of its own.
+      expect(canContinue('here', OTHER, { operationId: 'operation-a', requestId: 'request-b' })).toBe(false);
+      expect(textOf(await forward('here', OTHER, () => true, id('a')))).toBe(spent);
+      expect(get).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps the first authority when a later reply names the same approval', async () => {
+      let first = true;
+      await ask([approval('a')], () => first);
+      await ask([approval('a')]);
+      first = false;
+      expect(canContinue('here', OTHER, id('a'))).toBe(false);
+    });
+
+    it('keeps at most 128, and naming one again needs no room', async () => {
+      await fill();
+      expect(await ask([approval('more')])).toBe(failed);
+      expect(canContinue('here', OTHER, id('more'))).toBe(false);
+      expect(await ask([approval(5)])).not.toBe(failed);
+    });
+
+    it('has room again once they expire', async () => {
+      vi.useFakeTimers();
+      try {
+        await fill();
+        await vi.advanceTimersByTimeAsync(60_001);
+        expect(vi.getTimerCount()).toBe(0);
+        expect(await ask([approval('more')])).not.toBe(failed);
+      } finally { vi.useRealTimers(); }
+    });
+
+    it('forgets them all when the service stops', async () => {
+      await fill();
+      stop(); stop = startFixture();
+      expect(canContinue('here', OTHER, id(0))).toBe(false);
+      expect(await ask([approval('more')])).not.toBe(failed);
+      expect(canContinue('here', OTHER, id('more'))).toBe(true);
+    });
+  });
+
+  it('keeps an abandoned project approval until it expires, and drops an Actions one at once (#4129)', async () => {
+    for (const { kind, get, forward, failed } of kinds) {
+      let allowed = true;
+      for (let n = 0; n < 128; n += 2) {
+        get.mockResolvedValueOnce(waiting([approval(n), approval(n + 1)]));
+        await forward('here', OTHER, () => allowed);
+      }
+      allowed = false;
+      get.mockResolvedValueOnce(waiting([approval('more')]));
+      const reply = textOf(await forward('here', OTHER, () => true));
+      if (kind === 'project') expect(reply).toBe(failed); else expect(reply).not.toBe(failed);
+    }
+  });
+  it('drops a used Actions approval at once, and keeps a used project one until it expires (#4129)', async () => {
+    for (const { kind, get, forward, failed } of kinds) {
+      for (let n = 0; n < 128; n += 2) {
+        get.mockResolvedValueOnce(waiting([approval(n), approval(n + 1)]));
+        await forward('here', OTHER, () => true);
+      }
+      get.mockResolvedValueOnce({ status: 200, body: { result: ok('rows') } });
+      expect(textOf(await forward('here', OTHER, () => true, id(0)))).toBe('rows');
+      get.mockResolvedValueOnce(waiting([approval('more')]));
+      const reply = textOf(await forward('here', OTHER, () => true));
+      if (kind === 'project') expect(reply).toBe(failed); else expect(reply).not.toBe(failed);
+    }
+  });
+});
+
+describe('reads another computer sends here', () => {
+  const rows = ok('PRIVATE-ROW');
+  type Current = () => void;
+  type Answer = { result: McpToolResult; assertCurrent(): void };
+  /** What the installed reader does. Told the checks it was given. */
+  let answer: (current: Current) => Answer = current => ({ result: rows, assertCurrent: current });
+  const reader = vi.fn();
+  const query = (over: Record<string, unknown> = {}) => ({ callerId: 'sender', epoch: { sender: state.peerPairing, receiver: state.pairing }, ...over });
+  const kinds = [
+    { kind: 'project', receive: receiveProjectCatalog, more: {}, options: { projectReader: async (_machine: string, _caller: string, current: Current) => { reader(currentRemoteCaller()); return answer(current); } } },
+    { kind: 'actions', receive: receiveActionsCatalog, more: {}, options: { actionsReader: async (current: Current) => { reader(currentRemoteCaller()); return answer(current); } } },
+    { kind: 'dispatcher', receive: receiveDispatcherRead, more: { targetId: 'dispatcher', tool: 'list_agents', args: {} }, options: { dispatcherReader: async (_request: unknown, current: Current) => { reader(currentRemoteCaller()); return answer(current); } } },
+  ];
+  beforeEach(() => { reader.mockReset(); answer = current => ({ result: rows, assertCurrent: current }); });
+
+  describe.each(kinds)('$kind', ({ kind, receive, more, options }) => {
+    const install = () => { stop(); stop = startFixture(createAnnexDeliveryStore(), options as Partial<StartAgentCallsOptions>); };
+    const revoked = { status: 403, error: 'authorization_revoked' };
+    beforeEach(install);
+
+    it('is not available without a reader', async () => {
+      stop(); stop = startFixture();
+      expect(await receive(OTHER, query(more), () => {})).toMatchObject({ status: 404, error: 'unavailable' });
+    });
+
+    it.each<[string, unknown]>([
+      ['no query', null], ['text', 'sender'],
+      ['no caller', { callerId: undefined }], ['an empty caller', { callerId: '' }], ['a long caller', { callerId: 'x'.repeat(201) }], ['an addressed caller', { callerId: 'a@b' }],
+      ['another field', { role: 'owner' }],
+      ['no epoch', { epoch: undefined }], ['half an epoch', { epoch: { sender: 'peer-epoch' } }], ['an epoch with another field', { epoch: { sender: 'peer-epoch', receiver: 'self-epoch', third: 'x' } }],
+      ...(kind === 'dispatcher' ? [['no target', { targetId: undefined }], ['a long target', { targetId: 'x'.repeat(201) }], ['a follow-up', { followUp: { operationId: 'a', requestId: 'b' } }]] as Array<[string, unknown]>
+        : [['half a follow-up', { followUp: { operationId: 'a' } }], ['a follow-up with other characters', { followUp: { operationId: 'a', requestId: 'b c' } }], ['a target', { targetId: 'dispatcher' }]] as Array<[string, unknown]>),
+    ])('refuses %s', async (_name, over) => {
+      expect(await receive(OTHER, over && typeof over === 'object' ? query({ ...more, ...over }) : over, () => {})).toMatchObject({ status: 400, error: 'invalid_read' });
+      expect(reader).not.toHaveBeenCalled();
+    });
+
+    it.each(['sender', 'receiver'])('refuses a query for another %s publication', async side => {
+      const epoch = { ...query().epoch, [side]: 'other-epoch' };
+      expect(await receive(OTHER, query({ ...more, epoch }), () => {})).toMatchObject({ status: 403, error: 'pairing_changed' });
+      expect(reader).not.toHaveBeenCalled();
+    });
+
+    it('answers 30 reads a minute for each caller', async () => {
+      vi.spyOn(Date, 'now').mockReturnValue(now);
+      for (let n = 0; n < 30; n++) expect(await receive(OTHER, query({ ...more, callerId: `limit-${kind}` }), () => {})).toHaveProperty('result');
+      expect(await receive(OTHER, query({ ...more, callerId: `limit-${kind}` }), () => {})).toMatchObject({ status: 429, error: 'rate_limited' });
+      expect(await receive(OTHER, query({ ...more, callerId: `limit-${kind}-2` }), () => {})).toHaveProperty('result');
+      expect(reader).toHaveBeenCalledTimes(31);
+    });
+
+    it('refuses a result over 512 KiB', async () => {
+      answer = current => ({ result: ok('.'.repeat(512 * 1024)), assertCurrent: current });
+      const read = await receive(OTHER, query(more), () => {});
+      expect(read).toMatchObject({ status: 503, error: 'read_too_large' }); expect(read).not.toHaveProperty('result');
+    });
+
+    it.each<[string, () => void]>([
+      ['the trust', () => { state.peerPin = 'replacement'; }],
+      ['the publication', () => { state.pairing = 'replacement'; }],
+      ['the reader', () => { stop(); stop = startFixture(); }],
+    ])('gives no bytes once %s changed, before or after the answer', async (_name, change) => {
+      answer = () => { change(); return { result: rows, assertCurrent: () => {} }; };
+      expect(await receive(OTHER, query(more), () => {})).toMatchObject(revoked);
+      state.peerPin = 'peer-pin'; state.pairing = 'self-epoch'; install();
+      answer = () => ({ result: rows, assertCurrent: () => {} });
+      const read = await receive(OTHER, query(more), () => {});
+      if (!('result' in read)) throw new Error('expected a result');
+      expect(() => read.assertCurrent()).not.toThrow();
+      change();
+      expect(() => read.assertCurrent()).toThrow();
+    });
+
+    it.each(['request', 'connection', 'reader'])('gives no bytes once its %s says no', async which => {
+      const live = { request: true, connection: true, reader: true };
+      const check = (name: keyof typeof live) => () => { if (!live[name]) throw new Error('retired'); };
+      const start = () => receive(OTHER, query(more), check('request'), check('connection'));
+      answer = () => ({ result: rows, assertCurrent: check('reader') });
+      const read = await start();
+      if (!('result' in read)) throw new Error('expected a result');
+      live[which as keyof typeof live] = false;
+      expect(() => read.assertCurrent()).toThrow('retired');
+      expect(await start()).toMatchObject(revoked);
+      expect(reader).toHaveBeenCalledTimes(which === 'reader' ? 2 : 1);
+    });
+
+    it('refuses a computer that is not a member', async () => {
+      const epoch = captureControllerPublication(THIRD).epoch;
+      const read = await receive(THIRD, query({ ...more, epoch: { sender: epoch.receiver, receiver: epoch.sender } }), () => {});
+      expect(read).not.toHaveProperty('result'); expect(reader).not.toHaveBeenCalled();
+    });
+
+    // The project route checks the pairing itself, and its reader is told the caller.
+    it(kind === 'project' ? 'leaves the caller and the pairing to its route' : 'runs as the caller, and ends with its pairing', async () => {
+      const read = await receive(OTHER, query(more), () => {});
+      if (!('result' in read)) throw new Error('expected a result');
+      if (kind === 'project') expect(reader).toHaveBeenCalledWith(undefined);
+      else expect(reader).toHaveBeenCalledWith(expect.objectContaining({ machineId: OTHER, agentId: 'sender', context: { rootId: expect.any(String), depth: 0 } }));
+      notePairingRenewed(OTHER.toUpperCase());
+      if (kind === 'project') expect(() => read.assertCurrent()).not.toThrow(); else expect(() => read.assertCurrent()).toThrow();
+    });
+  });
+
+  it('gives the Dispatcher reader its own copy of the arguments', async () => {
+    const args = { direction: 'sent' };
+    let given: Record<string, unknown> = {};
+    stop(); stop = startFixture(createAnnexDeliveryStore(), { dispatcherReader: async (request, current) => { given = request.args; return { result: rows, assertCurrent: current }; } });
+    await receiveDispatcherRead(OTHER, query({ targetId: 'dispatcher', tool: 'list_handoffs', args }), () => {});
+    expect(given).toEqual(args); expect(given).not.toBe(args);
   });
 });
 
