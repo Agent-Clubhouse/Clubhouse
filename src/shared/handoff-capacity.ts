@@ -1,5 +1,6 @@
 import { isMachineFingerprint } from './agent-address';
 import { CAPACITY_WIRE_ORDER, providerIdsWhere, type CapacityProviderId } from './providers/descriptors';
+import { isRecord } from './records';
 
 /** Descriptors with `capacityTracked`: what this machine samples and reports to peers that agreed to them. */
 export const CAPACITY_PROVIDERS: readonly CapacityProviderId[] = CAPACITY_WIRE_ORDER.filter((id) => providerIdsWhere((d) => d.capacityTracked).includes(id));
@@ -44,7 +45,6 @@ export interface OfflineHandoffCapacity {
 
 export type HandoffCapacity = OnlineHandoffCapacity | OfflineHandoffCapacity;
 
-const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 const keys = (value: Record<string, unknown>, allowed: readonly string[]) => Object.keys(value).every((key) => allowed.includes(key));
 const integer = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 const availability = (value: unknown): value is ProviderCapacity => typeof value === 'string' && ['available', 'limited', 'unavailable', 'unknown'].includes(value);
@@ -56,7 +56,7 @@ const availability = (value: unknown): value is ProviderCapacity => typeof value
  * bound. Null for anything else.
  */
 function readProviders(value: unknown): Record<CapacityProvider, ProviderCapacity> | null {
-  if (!object(value)) return null;
+  if (!isRecord(value)) return null;
   if (!CAPACITY_WIRE_REQUIRED.every((provider) => availability(value[provider]))) return null;
   const tracked: readonly string[] = CAPACITY_PROVIDERS;
   const extras = Object.keys(value).filter((key) => !tracked.includes(key) && !(CAPACITY_WIRE_REQUIRED as readonly string[]).includes(key));
@@ -84,7 +84,7 @@ export function capacityForWire(capacity: HandoffCapacity, full: boolean): Hando
 
 /** Reconstruct an allowlisted result; never spread peer-provided metrics. */
 export function parseHandoffCapacity(raw: unknown): HandoffCapacity {
-  if (!object(raw) || typeof raw.machine !== 'string' || raw.machine !== raw.machine.toLowerCase() || !isMachineFingerprint(raw.machine)
+  if (!isRecord(raw) || typeof raw.machine !== 'string' || raw.machine !== raw.machine.toLowerCase() || !isMachineFingerprint(raw.machine)
     || (raw.lastSeen !== null && !integer(raw.lastSeen))) throw new Error('Invalid capacity response.');
   const lastSeen = integer(raw.lastSeen) ? raw.lastSeen : null;
   if (raw.online === false) {
@@ -92,7 +92,7 @@ export function parseHandoffCapacity(raw: unknown): HandoffCapacity {
     return { machine: raw.machine, online: false, lastSeen, accepting_handoffs: false };
   }
   if (raw.online !== true || !keys(raw, ['machine', 'online', 'sampledAt', 'lastSeen', 'agents', 'load', 'disk', 'providers', 'accepting_handoffs'])
-    || !integer(raw.sampledAt) || !object(raw.agents) || !keys(raw.agents, ['running', 'sleeping', 'idleDurable'])
+    || !integer(raw.sampledAt) || !isRecord(raw.agents) || !keys(raw.agents, ['running', 'sleeping', 'idleDurable'])
     || !integer(raw.agents.running) || !integer(raw.agents.sleeping) || !integer(raw.agents.idleDurable)
     || (raw.load !== 'low' && raw.load !== 'medium' && raw.load !== 'high')
     || (raw.disk !== 'ample' && raw.disk !== 'limited' && raw.disk !== 'low')

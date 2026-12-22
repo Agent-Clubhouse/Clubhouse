@@ -6,6 +6,7 @@ import type { AgentConnectionCacheDisplay } from './agent-config';
 import { createReadOnlyMetadataBudget, readReadOnlyPrimaryMetadata, ReadOnlyMetadataLimitError } from './read-only-agent-target-witness';
 import { readConnectionEndpointMetadataForDisplay, type AdmittedConnectionEndpoint, type ConnectionEndpointMetadata, type ConnectionEndpointProjectReceipt } from './connection-endpoint-metadata-display';
 import { hasAsciiControl } from '../../shared/ascii-control';
+import { isRecord } from '../../shared/records';
 
 interface Pair { agentId: string; targetId: string }
 export interface SavedDispatcherEndpointMetadataRow extends Pair {
@@ -19,7 +20,6 @@ export interface SavedDispatcherEndpointMetadata {
   scope: 'saved-dispatcher-endpoint-metadata';
   rows: SavedDispatcherEndpointMetadataRow[];
 }
-const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const identifier = (v: unknown): v is string => typeof v === 'string' && !!v.trim() && v.length <= 200 && !hasAsciiControl(v);
 const folder = (v: unknown): v is string => typeof v === 'string' && !!v && v.length <= 4096 && path.isAbsolute(v) && !v.includes('\0');
 const date = (v: unknown): boolean => typeof v === 'string' && !!v && v.length <= 128 && Number.isFinite(Date.parse(v));
@@ -67,12 +67,12 @@ export function readSavedDispatcherEndpointMetadataForDisplay(selected: { agentI
     // source bound precedes the metadata query's8MiB/4096 traversal bound.
     // Missing/corrupt/backup-only source is unavailable, never adopted empty.
     const snapshot = readReadOnlyPrimaryMetadata(base, 'dispatcher-connections.json', { maxBytes: 1024 * 1024, budget: createReadOnlyMetadataBudget() });
-    if (!record(snapshot.raw) || snapshot.raw.version !== 1 || !Array.isArray(snapshot.raw.connections)) return unknown('unreadable');
+    if (!isRecord(snapshot.raw) || snapshot.raw.version !== 1 || !Array.isArray(snapshot.raw.connections)) return unknown('unreadable');
     const sourceRows = snapshot.raw.connections;
     if (sourceRows.length > 4096) return unknown('limit');
     const requested = new Map(admitted.map((pair) => [key(pair), pair])), matches = new Map<string, { otherId: string; otherProject: string }>(), different = new Set<string>();
     for (const row of sourceRows) {
-      if (!record(row) || !identifier(row.agentId) || !identifier(row.targetId)) return unknown('unreadable');
+      if (!isRecord(row) || !identifier(row.agentId) || !identifier(row.targetId)) return unknown('unreadable');
       const k = key({ agentId: row.agentId, targetId: row.targetId });
       if (!requested.has(k)) continue;
       if (!folder(row.agentProjectPath) || !folder(row.targetProjectPath) || !identifier(row.createdBy) || !date(row.createdAt)) return unknown('unreadable');

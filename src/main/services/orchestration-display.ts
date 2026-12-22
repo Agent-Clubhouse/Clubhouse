@@ -8,9 +8,8 @@ import { decideHelperAuto, type ResolvedOrchestrationPolicy } from '../../shared
 import { DISPLAY_SETTINGS_MAX_BYTES, type DisplayReceipt, type DisplayValue } from './display-settings';
 import { peekMetadataFileForDisplaySync } from './settings-store';
 import { readAutoHelpersForDisplay, readGlobalHelperCapForDisplay } from './orchestration-settings';
+import { isRecord } from '../../shared/records';
 
-
-const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 
 /** Project files may only turn Auto off. Backup-only/corrupt sources remain unknown. */
 export function readProjectHelperAutoOffForDisplay(projectPath: string, options: { receipts?: DisplayReceipt[] } = {}): DisplayValue<boolean> {
@@ -32,8 +31,8 @@ export function readProjectHelperAutoOffForDisplay(projectPath: string, options:
       }
     }
     const defaults = raw.agentDefaults;
-    if (defaults !== undefined && !record(defaults)) return { state: 'unavailable', inputs };
-    const value = record(defaults) ? defaults.helperAuto : undefined;
+    if (defaults !== undefined && !isRecord(defaults)) return { state: 'unavailable', inputs };
+    const value = isRecord(defaults) ? defaults.helperAuto : undefined;
     if (value !== undefined && value !== 'off') return { state: 'unavailable', inputs };
     return { state: 'ok', value: value === 'off', inputs };
   };

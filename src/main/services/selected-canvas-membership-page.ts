@@ -12,9 +12,9 @@ import type { DisplayReceipt } from './display-settings';
 import { createReadOnlyMetadataBudget, readReadOnlyConnectionSourceMetadata, ReadOnlyMetadataLimitError, type ReadOnlyConnectionSourceMetadata } from './read-only-agent-target-witness';
 import { isDispatcherIdentityAgentId } from './dispatcher/dispatcher-service';
 import { display } from './remote-details-presentation';
+import { isRecord } from '../../shared/records';
 
 const hash = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
-const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const id = (v: unknown): v is string => typeof v === 'string' && !!v && v.length <= 200 && display(v, 240) === v;
 class InvalidMembership extends Error {}
 class MembershipLimit extends Error {}
@@ -67,11 +67,11 @@ export async function collectSelectedCanvasMemberships(target: AgentConfigTarget
       const boards = new Set<string>(), views = new Set<string>();
       for (const board of source.raw) {
         if (++visits > REMOTE_CANVAS_MEMBERSHIP_MAX_ITEMS) throw new MembershipLimit();
-        if (!record(board) || !id(board.id) || boards.has(board.id) || !Array.isArray(board.views)) throw new InvalidMembership();
+        if (!isRecord(board) || !id(board.id) || boards.has(board.id) || !Array.isArray(board.views)) throw new InvalidMembership();
         boards.add(board.id);
         for (const view of board.views) {
           if (++visits > REMOTE_CANVAS_MEMBERSHIP_MAX_ITEMS) throw new MembershipLimit();
-          if (!record(view) || !id(view.id) || views.has(view.id) || typeof view.type !== 'string') throw new InvalidMembership();
+          if (!isRecord(view) || !id(view.id) || views.has(view.id) || typeof view.type !== 'string') throw new InvalidMembership();
           views.add(view.id);
           if (REMOVED_CANVAS_VIEW_TYPES.has(view.type)) continue;
           if (!['agent', 'anchor', 'plugin', 'sticky-note', 'zone'].includes(view.type)) throw new InvalidMembership();

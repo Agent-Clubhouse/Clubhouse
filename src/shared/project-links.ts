@@ -1,3 +1,4 @@
+import { isRecord } from './records';
 /** Person-owned project display links shared by Annex Network computers (#3479). */
 export interface NetworkProjectRef { machine: string; projectId: string }
 export interface ProjectLinkRecord {
@@ -26,7 +27,6 @@ export const PROJECT_LINKS_REMOVED_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
  */
 export type ForgottenComputers = Record<string, number>;
 const FP = /^[0-9a-f]{2}(?::[0-9a-f]{2}){15,31}$/i;
-const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const text = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 512 && ![...v].some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127);
 const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 export const projectRefKey = (ref: NetworkProjectRef): string => JSON.stringify([ref.machine, ref.projectId]);
@@ -36,7 +36,7 @@ export const isNetworkMachine = (v: unknown): v is string => typeof v === 'strin
 /** A project reference from untrusted JSON, with a lowercase machine. Throws when it isn't one. */
 export function parseNetworkProjectRef(raw: unknown): NetworkProjectRef { return ref(raw); }
 function ref(raw: unknown): NetworkProjectRef {
-  if (!object(raw) || Object.keys(raw).some((k) => k !== 'machine' && k !== 'projectId')
+  if (!isRecord(raw) || Object.keys(raw).some((k) => k !== 'machine' && k !== 'projectId')
     || typeof raw.machine !== 'string' || !FP.test(raw.machine) || !text(raw.projectId)) throw new Error('Invalid project reference.');
   return { machine: raw.machine.toLowerCase(), projectId: raw.projectId };
 }
@@ -50,7 +50,7 @@ export const sidebarProjectId = (p: NetworkProjectRef, self: string): string => 
 export function parseProjectLinkRecords(raw: unknown, max = PROJECT_LINKS_MAX_RECORDS): ProjectLinkRecord[] {
   if (!Array.isArray(raw) || raw.length > max) throw new Error('Too many project link records.');
   return raw.map((r) => {
-    if (!object(r) || Object.keys(r).some((k) => !['projects', 'linked', 'at', 'by'].includes(k))
+    if (!isRecord(r) || Object.keys(r).some((k) => !['projects', 'linked', 'at', 'by'].includes(k))
       || !Array.isArray(r.projects) || r.projects.length !== 2 || typeof r.linked !== 'boolean'
       || !Number.isSafeInteger(r.at) || (r.at as number) < 0 || (r.at as number) >= Number.MAX_SAFE_INTEGER
       || typeof r.by !== 'string' || !FP.test(r.by)) throw new Error('Invalid project link record.');
@@ -161,7 +161,7 @@ export function projectLinksView(records: readonly ProjectLinkRecord[], self: st
   };
 }
 export function parseProjectLinksOp(raw: unknown): ProjectLinksOp {
-  if (!object(raw) || !['link', 'keepSeparate', 'unlink', 'split'].includes(raw.type as string)
+  if (!isRecord(raw) || !['link', 'keepSeparate', 'unlink', 'split'].includes(raw.type as string)
     || Object.keys(raw).some((k) => !['type', 'a', 'b'].includes(k)) || !text(raw.a)
     || (['link', 'keepSeparate'].includes(raw.type as string) ? !text(raw.b) : raw.b !== undefined)) throw new Error('Invalid project link change.');
   return raw as unknown as ProjectLinksOp;
@@ -192,7 +192,7 @@ export function applyProjectLinksOp(records: ProjectLinkRecord[], op: ProjectLin
 }
 /** Import without assigning a fresh timestamp to an old choice, preserving later network edits. */
 export function legacyProjectLinkRecords(raw: unknown, self: string): ProjectLinkRecord[] {
-  if (!object(raw)) return [];
+  if (!isRecord(raw)) return [];
   const incoming: ProjectLinkRecord[] = [];
   const add = (a: string, b: string, linked: boolean) => {
     if (incoming.length >= PROJECT_LINKS_MAX_RECORDS) throw new Error('Too many legacy project links.');

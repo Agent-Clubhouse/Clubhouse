@@ -3,12 +3,12 @@ import { performance } from 'node:perf_hooks';
 import { ALL_SOUND_EVENTS, SUPPORTED_SOUND_EXTENSIONS } from '../../shared/types';
 import { SOUND_PACK_IMPORT_LIMITS as LIMIT, type SoundPackImportAdmission, type SoundPackImportCommit,
   type SoundPackImportInput, type SoundPackImportReceipt, type SoundPackImportSummary } from '../../shared/remote-sound-pack-import';
+import { isRecord } from '../../shared/records';
 
 export class SoundPackImportError extends Error { constructor(readonly code: string) { super(code); } }
 /** Storage adapter may use this ONLY when the original library is proven unchanged. */
 export class SoundPackNotPublishedError extends SoundPackImportError {}
 function fail(code: string): never { throw new SoundPackImportError(code); }
-const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const only = (value: Record<string, unknown>, fields: string[]) => Object.keys(value).every(key => fields.includes(key));
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const revision = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -21,8 +21,8 @@ export function isSoundPackImportId(value: unknown): value is string {
 
 /** Extension semantics match local pack discovery. No decoder or playback is invoked. */
 export function parseSoundPackImport(raw: unknown): { input: SoundPackImportInput; summary: SoundPackImportSummary } {
-  if (!object(raw) || !only(raw, ['packId', 'metadata', 'files', 'mode', 'expectedRevision']) || !isSoundPackImportId(raw.packId)
-    || !object(raw.metadata) || !only(raw.metadata, ['name', 'author', 'description'])
+  if (!isRecord(raw) || !only(raw, ['packId', 'metadata', 'files', 'mode', 'expectedRevision']) || !isSoundPackImportId(raw.packId)
+    || !isRecord(raw.metadata) || !only(raw.metadata, ['name', 'author', 'description'])
     || !Array.isArray(raw.files) || raw.files.length < 1 || raw.files.length > ALL_SOUND_EVENTS.length
     || !['create', 'replace'].includes(String(raw.mode))
     || (raw.mode === 'create' ? raw.expectedRevision !== null : !revision(raw.expectedRevision))) fail('invalid_sound_pack_import');
@@ -38,7 +38,7 @@ export function parseSoundPackImport(raw: unknown): { input: SoundPackImportInpu
   let total = 0;
   const sizes: Record<string, number> = {};
   const files = raw.files.map(file => {
-    if (!object(file) || !only(file, ['event', 'extension', 'data']) || typeof file.event !== 'string'
+    if (!isRecord(file) || !only(file, ['event', 'extension', 'data']) || typeof file.event !== 'string'
       || !(ALL_SOUND_EVENTS as readonly string[]).includes(file.event) || seen.has(file.event)
       || !(SUPPORTED_SOUND_EXTENSIONS as readonly unknown[]).includes(file.extension) || typeof file.data !== 'string'
       || !file.data || file.data.length > Math.ceil(LIMIT.fileBytes / 3) * 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(file.data)) fail('invalid_sound_pack_file');
@@ -146,7 +146,7 @@ export class SoundPackImports {
   }
   async commit(owner: SoundPackImportOwner, raw: SoundPackImportCommit, current: () => void, track?: (work: Promise<void>) => void): Promise<SoundPackImportReceipt> {
     this.open(); current(); this.prune();
-    if (!object(raw) || !only(raw, ['operation', 'admission']) || typeof raw.operation !== 'string' || typeof raw.admission !== 'string') fail('invalid_sound_pack_admission');
+    if (!isRecord(raw) || !only(raw, ['operation', 'admission']) || typeof raw.operation !== 'string' || typeof raw.admission !== 'string') fail('invalid_sound_pack_admission');
     const record = this.reviews.get(raw.operation);
     if (!record || record.owner !== ownerKey(owner) || record.token !== raw.admission) fail('invalid_sound_pack_admission');
     if (record.receipt) { if (record.work) track?.(record.work); return structuredClone(record.receipt); }

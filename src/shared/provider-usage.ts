@@ -3,13 +3,11 @@ import type { BuiltinProviderId } from './providers/descriptors';
 import type { QuotaSource, QuotaState, QuotaUnknownReason } from './helper-routing';
 import type { UsageSummaryDays } from './usage-summary';
 import type { TokenUsage } from './chat';
+import { isRecord } from './records';
 
 /** A reported token count. Missing or invalid is unknown, rather than zero. */
 export const tokenCount = (value: unknown): number | undefined =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /** Claude reports input without cache reads and writes. */
 export function readClaudeUsage(record: unknown): TokenUsage | undefined {

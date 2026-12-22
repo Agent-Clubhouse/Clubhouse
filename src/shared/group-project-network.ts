@@ -17,6 +17,7 @@ import type {
 } from './group-project-types';
 import { isValidBoardIncarnation, isValidPostId } from './group-project-identity';
 import { getDefaultGroupProjectDisabledToolsFromMetadata, knownGroupProjectTools } from './group-project-permissions';
+import { isRecord } from './records';
 
 export const GROUP_PROJECT_NETWORK_VERSION = 1;
 
@@ -258,7 +259,6 @@ export const GROUP_PROJECT_DEFAULT_TOOLS_VERSION = 1;
 
 // ── Validation (everything here crossed a machine boundary) ────────────────
 
-const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const isString = (v: unknown): v is string => typeof v === 'string';
 const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const MAX_WRITES = 100;

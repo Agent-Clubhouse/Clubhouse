@@ -1,24 +1,24 @@
 import { isAutoBudgetPolicy, type AutoBudgetPolicy } from '../../../shared/helper-auto-budget';
 import { providerDescriptor } from '../../../shared/providers/descriptors';
+import { isRecord } from '../../../shared/records';
 
-const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 interface Budget { state: 'unknown' | 'absent' | 'invalid' | 'saved'; policy?: AutoBudgetPolicy }
 function budget(value: unknown): Budget {
-  if (!object(value) || typeof value.invalid !== 'boolean') return { state: 'unknown' };
+  if (!isRecord(value) || typeof value.invalid !== 'boolean') return { state: 'unknown' };
   if (value.invalid) return { state: value.policy === null ? 'invalid' : 'unknown' };
   if (value.policy === null) return { state: 'absent' };
   return isAutoBudgetPolicy(value.policy) ? { state: 'saved', policy: value.policy } : { state: 'unknown' };
 }
 function snapshot(value: unknown) {
-  if (!object(value) || typeof value.serverTime !== 'string' || value.serverTime.length > 40
+  if (!isRecord(value) || typeof value.serverTime !== 'string' || value.serverTime.length > 40
     || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(value.serverTime)
     || !Number.isFinite(Date.parse(value.serverTime)) || new Date(value.serverTime).toISOString().slice(0, 19) !== value.serverTime.slice(0, 19)
-    || !object(value.providers) || Object.keys(value.providers).length > 32) return;
+    || !isRecord(value.providers) || Object.keys(value.providers).length > 32) return;
   const providers = value.providers;
   const saved = budget(value.autoBudget);
   const ids = [...new Set([...Object.keys(providers), ...Object.keys(saved.policy?.reserves ?? {})])];
   return { time: new Date(value.serverTime).toISOString(), budget: saved, rows: ids.map(id => {
-    const provider = object(providers[id]) ? providers[id] : {};
+    const provider = isRecord(providers[id]) ? providers[id] : {};
     return { name: providerDescriptor(id)?.shortName ?? 'Other provider', enabled: provider.enabled, available: provider.available, candidate: provider.autoCandidate,
       reserve: saved.policy && Object.prototype.hasOwnProperty.call(saved.policy.reserves, id) ? saved.policy.reserves[id as keyof typeof saved.policy.reserves] : undefined };
   }) };

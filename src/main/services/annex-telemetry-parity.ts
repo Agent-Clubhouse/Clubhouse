@@ -76,6 +76,7 @@ import type {
 } from '../telemetry/control';
 import { redactSecretValues } from '../telemetry/diag-redaction';
 import type { SettingsCommitPrecondition } from './settings-store';
+import { isPlainRecord } from '../../shared/records';
 
 export { TELEMETRY_PARITY_SAVE_AZURE_MAX_BYTES, TELEMETRY_PARITY_SAVE_OTLP_MAX_BYTES };
 
@@ -212,12 +213,6 @@ const committedAfterRevoke = (): TelemetryParityReply => ({
   body: { error: 'authorization_revoked_after_commit', committed: true },
   committed: true,
 });
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
 
 function hasOnlyBodyKeys(body: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {
   return Object.keys(body).every((k) => allowed.has(k) && !FORBIDDEN_KEYS.has(k));

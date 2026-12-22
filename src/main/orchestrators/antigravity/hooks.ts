@@ -27,6 +27,7 @@ import type { NormalizedHookEvent } from '../types';
 import { buildHookCurlCommand, validateHookUrl } from '../shared';
 import { ANTIGRAVITY_PATHS, ANTIGRAVITY_STATUS_HOOK_NAME, antigravityHooksSupported } from '../../../shared/providers/antigravity';
 import { insertOwnedMember, removeOwnedMember, type FileOptions, type RemoveResult } from './workspace-json';
+import { isRecord } from '../../../shared/records';
 
 /** Seconds. Short, so a slow callback can't hold up a tool. */
 export const ANTIGRAVITY_HOOK_TIMEOUT_SEC = 5;
@@ -63,10 +64,6 @@ export function buildAntigravityStatusHook(hookUrl: string): Record<string, unkn
     PostToolUse: [{ matcher: '*', hooks: [handler('PostToolUse')] }],
     Stop: [handler('Stop')],
   };
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
 export function antigravityHooksPath(cwd: string): string {
@@ -119,12 +116,12 @@ export function validConversationId(value: unknown): string | undefined {
  * Antigravity's payload doesn't carry one.
  */
 export function parseAntigravityHookEvent(raw: unknown): NormalizedHookEvent | null {
-  if (!isPlainObject(raw)) return null;
+  if (!isRecord(raw)) return null;
   const event = raw.hook_event_name;
   const sessionId = validConversationId(raw.conversationId);
-  const toolCall = isPlainObject(raw.toolCall) ? raw.toolCall : undefined;
+  const toolCall = isRecord(raw.toolCall) ? raw.toolCall : undefined;
   const toolName = typeof toolCall?.name === 'string' ? toolCall.name : undefined;
-  const toolInput = isPlainObject(toolCall?.args) ? toolCall.args : undefined;
+  const toolInput = isRecord(toolCall?.args) ? toolCall.args : undefined;
   const base = sessionId ? { sessionId } : {};
   switch (event) {
     case 'SessionStart':

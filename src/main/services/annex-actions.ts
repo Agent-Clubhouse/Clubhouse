@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'crypto';
 import type { HumanActionChange, RemoteActionAdmission, RemoteActionIntent, RemoteActionReceipt, RemoteActionsCatalog, RemoteActionHistory } from '../../shared/remote-actions';
+import { isRecord } from '../../shared/records';
 
 export class AnnexActionsError extends Error { constructor(readonly code: string, readonly detail?: string) { super(code); } }
 export interface HumanActionsHost {
@@ -7,18 +8,17 @@ export interface HumanActionsHost {
   history(id: string): RemoteActionHistory;
   change(change: HumanActionChange, current: () => void): Promise<Omit<RemoteActionReceipt, 'operation' | 'state'>>;
 }
-const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const text = (v: unknown) => typeof v === 'string' && v.length > 0 && v.length <= 200;
-const canonical = (value: unknown): string => Array.isArray(value) ? `[${value.map(canonical).join(',')}]` : record(value)
+const canonical = (value: unknown): string => Array.isArray(value) ? `[${value.map(canonical).join(',')}]` : isRecord(value)
   ? `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${canonical(value[key])}`).join(',')}}` : JSON.stringify(value) ?? 'null';
 export function parseActionIntent(raw: unknown): RemoteActionIntent {
-  if (!record(raw) || Object.keys(raw).some(k => !['operation', 'admission', 'change'].includes(k)) || typeof raw.operation !== 'string'
-    || !/^[a-f0-9-]{36}$/.test(raw.operation) || typeof raw.admission !== 'string' || raw.admission.length > 2048 || !raw.admission || !record(raw.change)) throw new AnnexActionsError('invalid_action_intent');
+  if (!isRecord(raw) || Object.keys(raw).some(k => !['operation', 'admission', 'change'].includes(k)) || typeof raw.operation !== 'string'
+    || !/^[a-f0-9-]{36}$/.test(raw.operation) || typeof raw.admission !== 'string' || raw.admission.length > 2048 || !raw.admission || !isRecord(raw.change)) throw new AnnexActionsError('invalid_action_intent');
   const c = raw.change;
   const keys = c.type === 'create' ? ['type', 'input', 'groupProjectId'] : c.type === 'update' ? ['type', 'id', 'input', 'expected']
     : c.type === 'enable' ? ['type', 'id', 'enabled', 'expected'] : ['type', 'id', 'expected'];
   if (!['create', 'update', 'enable', 'delete', 'run'].includes(c.type as string) || Object.keys(c).some(k => !keys.includes(k))
-    || (c.type === 'create' || c.type === 'update') && !record(c.input)
+    || (c.type === 'create' || c.type === 'update') && !isRecord(c.input)
     || c.type === 'create' && c.groupProjectId !== undefined && !text(c.groupProjectId)
     || c.type !== 'create' && (!text(c.id) || typeof c.expected !== 'string' || !/^[a-f0-9]{64}$/.test(c.expected))
     || c.type === 'enable' && typeof c.enabled !== 'boolean') throw new AnnexActionsError('invalid_action_intent');
@@ -51,7 +51,7 @@ export class AnnexActions {
     let value: unknown;
     try { value = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')); }
     catch { throw new AnnexActionsError('action_admission_invalid'); }
-    if (!record(value) || value.operation !== intent.operation || value.owner !== createHash('sha256').update(owner).digest('hex')
+    if (!isRecord(value) || value.operation !== intent.operation || value.owner !== createHash('sha256').update(owner).digest('hex')
       || typeof value.expires !== 'number' || !Number.isSafeInteger(value.expires)) throw new AnnexActionsError('action_admission_invalid');
     if (this.time() >= value.expires) throw new AnnexActionsError('action_admission_expired');
   }

@@ -86,10 +86,7 @@ import {
   type SetOrchestrationPolicyResult,
   type TurnOffOrchestrationResult,
 } from '../../shared/orchestration-policy';
-
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
+import { errorText } from '../../shared/error-text';
 
 /** A project path as a comparison key: resolved, and case-folded on Windows. */
 function pathKey(p: string): string {

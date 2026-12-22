@@ -41,13 +41,10 @@ import {
   readMoveHandoff,
   type ProviderMoveHandoff,
 } from '../../provider-move-handoff';
+import { errorText } from '../../../../shared/error-text';
 
 function jsonResult(value: unknown, isError = false): McpToolResult {
   return { content: [{ type: 'text', text: JSON.stringify(value) }], ...(isError && { isError }) };
-}
-
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
 }
 
 /** Where an agent's durable config lives: the config and the folder it is in. */

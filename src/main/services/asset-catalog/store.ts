@@ -52,6 +52,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { appendSettingsAudit, auditChanged, currentSettingsOrigin, withSettingsSurface } from '../settings-audit';
 import { canonicalHash } from './canonical-hash';
 import { hasOwn, isAssetId, nameIssues, ownerIssues, sourceIssues, validatePayload, safePluginMetadata } from './validation';
+import { isRecord } from '../../../shared/records';
 
 /** Main-only, optional authority at the native writer. Default/local callers retain their existing behavior. */
 export interface AssetCatalogWritePrecondition {
@@ -98,10 +99,6 @@ const INDEX_FILE = 'catalog.json';
 const writeQueues = new Map<string, Promise<unknown>>();
 function emptyIndex(): CatalogIndex {
   return { version: ASSET_CATALOG_VERSION, assets: {}, compositions: {}, runs: {} };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 /** Agent-facing ways in. A user's include `ui`, `mobile` and `annex_desktop`; `persona` and `system` are Clubhouse acting for one. */

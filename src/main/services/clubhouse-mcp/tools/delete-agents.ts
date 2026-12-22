@@ -17,6 +17,7 @@ import { grantApprovalContext, registerGlobalTool } from '../tool-registry';
 import { isDispatcherAgent } from '../dispatcher-gate';
 import type { ToolGrantDeclaration } from '../tool-grants';
 import type { McpToolResult } from '../types';
+import { errorText } from '../../../../shared/error-text';
 
 // Resolution and approval belong to this operation, as for template pushes.
 const GRANT: ToolGrantDeclaration = { actions: ['agent.dispose'], target: 'agent_arg' };
@@ -27,7 +28,6 @@ interface Plan { kind: 'delete_agents'; version: number; until: number; context:
 function result(value: unknown, error = false): McpToolResult {
   return { content: [{ type: 'text', text: JSON.stringify(value, null, 2) }], ...(error && { isError: true }) };
 }
-function text(error: unknown): string { return error instanceof Error ? error.message : String(error); }
 function targets(items: PlanItem[]) { return new Map([[GRANT, items.flatMap((row) => row.target ? [row.target.grant] : [])]]); }
 function context(caller: string, args: Record<string, unknown>, items: PlanItem[]) {
   return grantApprovalContext(caller, 'delete_agents', args, GRANT, targets(items));
@@ -92,7 +92,7 @@ async function prepare(caller: string, values: unknown[]): Promise<PlanItem[]> {
       review.status = 'ready';
     } catch (error) {
       // telemetry-exempt: every validation refusal is included in the review and result.
-      review.reason = text(error);
+      review.reason = errorText(error);
     }
   }
   // Overlapping cascades cannot describe independent consequences accurately.
@@ -128,7 +128,7 @@ async function prepare(caller: string, values: unknown[]): Promise<PlanItem[]> {
       }
     } catch (error) {
       // telemetry-exempt: included as a refused review row.
-      row.review.status = 'refused'; row.review.reason = text(error); delete row.target;
+      row.review.status = 'refused'; row.review.reason = errorText(error); delete row.target;
     }
   }
   return rows;
@@ -168,7 +168,7 @@ async function execute(caller: string, args: Record<string, unknown>, plan: Plan
         if (after.pending || after.generation !== registry.generation || Date.now() >= plan.until || callApprovalVersion(caller) !== plan.version || context(caller, args, plan.items) !== plan.context) throw new Error('Authorization changed while checking this target.');
       } catch (error) {
         // telemetry-exempt: retained in the individual receipt, including any earlier effects.
-        refusal = text(error);
+        refusal = errorText(error);
         throw error;
       }
     };
@@ -188,7 +188,7 @@ async function execute(caller: string, args: Record<string, unknown>, plan: Plan
       receipts.push({ ...base, status: deleted.ok ? 'done' : effects ? 'failed' : refusal || isDeleteRefusal(deleted) ? 'refused' : 'failed', reason: refusal ?? deleted.message, ...(effects && { effectsStarted: true }), result: deleted });
     } catch (error) {
       // telemetry-exempt: an individual failure never silently skips the remaining targets.
-      receipts.push({ ...base, status: !effects && refusal ? 'refused' : 'failed', reason: text(error), ...(effects && { effectsStarted: true }) });
+      receipts.push({ ...base, status: !effects && refusal ? 'refused' : 'failed', reason: errorText(error), ...(effects && { effectsStarted: true }) });
     }
   }
   const status = receipts.every((row) => row.status === 'done') ? 'done'

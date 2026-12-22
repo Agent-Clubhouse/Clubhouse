@@ -16,6 +16,7 @@ import { dispatcherDisplayName, getDispatcherAgentId, getDispatcherState, isDisp
 import { isPublishedDispatcherState, type PublishedDispatcherState } from '../../shared/dispatcher-presence';
 import { FEDERATION_DISABLED_TOOLS, FEDERATION_SOURCE_ID, setFederationLookup, setFederationMessageLookup, setFederationStatus, type FederationPublicationGuard } from './dispatcher-federation-policy';
 import type { PersistedBindingSource } from './persisted-bindings';
+import { isRecord } from '../../shared/records';
 
 export interface FederationController {
   agentId: string | null;
@@ -79,7 +80,6 @@ interface ControllerDisplayFrame {
   peer?: string;
   key: string;
 }
-const controllerRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 function controllerDisplayFrame(machine: string): ControllerDisplayFrame {
   // No yield/callback between guard/get. Every receipt read repeats this guard;
   // cold metadata uses the bounded fixed primary peek without recovery/defaults.
@@ -89,10 +89,10 @@ function controllerDisplayFrame(machine: string): ControllerDisplayFrame {
   const known = <T>(value: T): DisplayValue<T> => ({ state: 'ok', value, inputs });
   const unknown = <T>(): DisplayValue<T> => ({ state: 'unavailable', inputs });
   const unavailable = (): ControllerDisplayFrame => ({ value: unknown(), key: 'unavailable' });
-  if (!controllerRecord(raw) || !controllerRecord(raw.controllers)) return unavailable();
+  if (!isRecord(raw) || !isRecord(raw.controllers)) return unavailable();
   const key = machine.toLowerCase();
   if (!Object.prototype.hasOwnProperty.call(raw.controllers, key)) return unavailable();
-  const saved = raw.controllers[key]; if (!controllerRecord(saved)) return unavailable();
+  const saved = raw.controllers[key]; if (!isRecord(saved)) return unavailable();
   const text = (v: unknown): v is string => typeof v === 'string' && v.length <= 200;
   const identifier = (v: unknown): v is string => text(v) && !!v && !v.includes('@');
   const pairing = (v: unknown): v is string => typeof v === 'string' && v.length <= 64 && /^[A-Za-z0-9-]{8,64}$/.test(v);

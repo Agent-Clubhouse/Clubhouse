@@ -1,5 +1,6 @@
 /** One selected, membership-bound saved board, redacted to layout and labels. Never navigation, hydration or a write. */
 import { REMOTE_CANVAS_MEMBERSHIP_SOURCE } from './remote-canvas-membership-page';
+import { isRecord } from './records';
 
 export const REMOTE_CANVAS_BOARD_SOURCE = 'selected-canvas-board' as const;
 export const REMOTE_CANVAS_BOARD_MAX_VIEWS = 500;
@@ -18,7 +19,6 @@ export type RemoteCanvasBoardPage = { version: 1; source: typeof REMOTE_CANVAS_B
 /** What the requester already holds from the membership page row it asked about. */
 export interface RemoteCanvasBoardContext { agentId: string; projectId: string; member: string; selection: string; scope?: 'app' | 'project'; canvasId?: string; viewId?: string }
 
-const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const keys = (v: object, allowed: string[]) => Object.keys(v).every((key) => allowed.includes(key));
 const text = (v: unknown, max = 240): v is string => typeof v === 'string' && !!v && v.length <= max && Array.from(v).every((c) => c.charCodeAt(0) >= 32 && c.charCodeAt(0) !== 127);
 const hash = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v);
@@ -27,13 +27,13 @@ const REASONS = ['changed', 'invalid', 'unreadable', 'limit', 'unsupported'];
 
 /** Exactly card, source, member and selection: membership paging keys (offset) are refused. */
 export function isRemoteCanvasBoardQuery(value: unknown): value is RemoteCanvasBoardQuery {
-  return record(value) && keys(value, ['card', 'source', 'member', 'selection']) && value.card === 'canvases' && value.source === REMOTE_CANVAS_BOARD_SOURCE
+  return isRecord(value) && keys(value, ['card', 'source', 'member', 'selection']) && value.card === 'canvases' && value.source === REMOTE_CANVAS_BOARD_SOURCE
     && hash(value.member) && hash(value.selection);
 }
 
 /** Shape, bounds and, when given, the requester's ownership context (agent, project, row, selection and board). */
 export function isRemoteCanvasBoardPage(value: unknown, context?: RemoteCanvasBoardContext): value is RemoteCanvasBoardPage {
-  if (!record(value) || value.version !== 1 || value.source !== REMOTE_CANVAS_BOARD_SOURCE || !text(value.agentId) || !text(value.projectId)
+  if (!isRecord(value) || value.version !== 1 || value.source !== REMOTE_CANVAS_BOARD_SOURCE || !text(value.agentId) || !text(value.projectId)
     || !hash(value.member) || !hash(value.selection) || !finite(value.observedAt) || value.observedAt <= 0
     || !Array.isArray(value.notes) || value.notes.length > 10 || !value.notes.every((note) => text(note, 2048))) return false;
   if (context && (value.agentId !== context.agentId || value.projectId !== context.projectId || value.member !== context.member || value.selection !== context.selection)) return false;
@@ -45,7 +45,7 @@ export function isRemoteCanvasBoardPage(value: unknown, context?: RemoteCanvasBo
   if (context && (context.scope !== undefined && value.scope !== context.scope || context.canvasId !== undefined && value.canvasId !== context.canvasId
     || context.viewId !== undefined && value.viewId !== context.viewId)) return false;
   const views = value.views as unknown[];
-  if (!views.every((v) => record(v) && keys(v, ['key', 'type', 'label', 'member', 'x', 'y', 'w', 'h', 'z']) && hash(v.key)
+  if (!views.every((v) => isRecord(v) && keys(v, ['key', 'type', 'label', 'member', 'x', 'y', 'w', 'h', 'z']) && hash(v.key)
     && (REMOTE_CANVAS_BOARD_VIEW_TYPES as readonly string[]).includes(String(v.type)) && text(v.label) && typeof v.member === 'boolean'
     && finite(v.x) && finite(v.y) && finite(v.w) && finite(v.h) && finite(v.z) && v.w >= 0 && v.h >= 0)) return false;
   const list = views as RemoteCanvasBoardView[];

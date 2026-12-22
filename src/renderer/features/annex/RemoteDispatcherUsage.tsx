@@ -1,17 +1,17 @@
 import type { DispatcherUsageSplit, DispatcherUsageTotals } from '../../../shared/dispatcher-usage';
 import { describeUsage } from '../../../shared/dispatcher-settings-page';
+import { isRecord } from '../../../shared/records';
 
 const counts = ['turns', 'turnsWithoutUsage', 'input', 'cachedInput', 'cacheWrite', 'output', 'reasoning'] as const;
-const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 function totals(value: unknown): value is DispatcherUsageTotals {
-  return object(value) && counts.every(key => Number.isSafeInteger(value[key]) && Number(value[key]) >= 0)
+  return isRecord(value) && counts.every(key => Number.isSafeInteger(value[key]) && Number(value[key]) >= 0)
     && Number(value.turnsWithoutUsage) <= Number(value.turns)
     && typeof value.costUsd === 'number' && Number.isFinite(value.costUsd) && value.costUsd >= 0 && value.costUsd <= Number.MAX_SAFE_INTEGER
     && typeof value.costIsEstimate === 'boolean'
     && (value.turns !== 0 || counts.every(key => value[key] === 0) && value.costUsd === 0);
 }
 function usage(value: unknown): value is DispatcherUsageSplit {
-  if (!object(value) || typeof value.day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value.day)) return false;
+  if (!isRecord(value) || typeof value.day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value.day)) return false;
   const day = new Date(`${value.day}T00:00:00Z`);
   return Number.isFinite(day.getTime()) && day.toISOString().slice(0, 10) === value.day && totals(value.conversations) && totals(value.background);
 }

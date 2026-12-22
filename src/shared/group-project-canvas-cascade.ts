@@ -1,8 +1,6 @@
+import { isRecord } from './records';
 /** Remove a group's canvas references while preserving every unrelated field. */
 type RecordValue = Record<string, unknown>;
-function record(value: unknown): value is RecordValue {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
 
 export function removeGroupProjectCanvasReferences(
   instances: unknown,
@@ -14,12 +12,12 @@ export function removeGroupProjectCanvasReferences(
     throw new Error('Canvas inventory is incomplete. Repair the canvas before deleting.');
   }
   const nextInstances = instances.map((raw) => {
-    if (!record(raw) || !Array.isArray(raw.views)) throw new Error('Canvas inventory is incomplete. Repair the canvas before deleting.');
+    if (!isRecord(raw) || !Array.isArray(raw.views)) throw new Error('Canvas inventory is incomplete. Repair the canvas before deleting.');
     const removed = new Set<string>();
     for (const view of raw.views) {
-      if (!record(view) || typeof view.id !== 'string') throw new Error('Canvas inventory is incomplete. Repair the canvas before deleting.');
+      if (!isRecord(view) || typeof view.id !== 'string') throw new Error('Canvas inventory is incomplete. Repair the canvas before deleting.');
       if (view.type === 'plugin' && view.pluginWidgetType === 'plugin:group-project:group-project'
-        && record(view.metadata) && view.metadata.groupProjectId === groupProjectId) removed.add(view.id);
+        && isRecord(view.metadata) && view.metadata.groupProjectId === groupProjectId) removed.add(view.id);
     }
     const views = raw.views.filter((view) => !removed.has((view as RecordValue).id as string)).map((view) => {
       const item = view as RecordValue;
@@ -35,11 +33,11 @@ export function removeGroupProjectCanvasReferences(
     return result;
   });
   const nextWires = wires.filter((wire) => {
-    if (!record(wire)) throw new Error('Canvas connections are unreadable. Repair the canvas before deleting.');
+    if (!isRecord(wire)) throw new Error('Canvas connections are unreadable. Repair the canvas before deleting.');
     return wire.targetKind !== 'group-project' || wire.targetId !== groupProjectId;
   });
   const nextZoneWires = zoneWires.filter((wire) => {
-    if (!record(wire)) throw new Error('Canvas zone connections are unreadable. Repair the canvas before deleting.');
+    if (!isRecord(wire)) throw new Error('Canvas zone connections are unreadable. Repair the canvas before deleting.');
     return wire.targetType !== 'group-project' || wire.targetId !== groupProjectId;
   });
   return { instances: nextInstances, wires: nextWires, zoneWires: nextZoneWires };
@@ -57,14 +55,14 @@ export function stripDeletedGroupProjectsFromCanvasKey(key: string, value: unkno
   const deleted = new Set(deletedIds);
   if (!Array.isArray(value)) return value;
   if (instancesKey) return value.map((raw) => {
-    if (!record(raw) || !Array.isArray(raw.views)) return raw;
-    const removed = new Set(raw.views.filter((view) => record(view) && typeof view.id === 'string'
+    if (!isRecord(raw) || !Array.isArray(raw.views)) return raw;
+    const removed = new Set(raw.views.filter((view) => isRecord(view) && typeof view.id === 'string'
       && view.type === 'plugin' && view.pluginWidgetType === 'plugin:group-project:group-project'
-      && record(view.metadata) && typeof view.metadata.groupProjectId === 'string' && deleted.has(view.metadata.groupProjectId))
+      && isRecord(view.metadata) && typeof view.metadata.groupProjectId === 'string' && deleted.has(view.metadata.groupProjectId))
       .map((view) => (view as RecordValue).id as string));
     if (!removed.size) return raw;
-    const views = raw.views.filter((view) => !record(view) || typeof view.id !== 'string' || !removed.has(view.id)).map((view) => {
-      if (!record(view) || view.type !== 'zone' || !Array.isArray(view.containedViewIds)) return view;
+    const views = raw.views.filter((view) => !isRecord(view) || typeof view.id !== 'string' || !removed.has(view.id)).map((view) => {
+      if (!isRecord(view) || view.type !== 'zone' || !Array.isArray(view.containedViewIds)) return view;
       return { ...view, containedViewIds: view.containedViewIds.filter((id) => typeof id !== 'string' || !removed.has(id)) };
     });
     const result: RecordValue = { ...raw, views };
@@ -74,6 +72,6 @@ export function stripDeletedGroupProjectsFromCanvasKey(key: string, value: unkno
     delete result.deferredWires;
     return result;
   });
-  return value.filter((wire) => !record(wire) || typeof wire.targetId !== 'string' || !deleted.has(wire.targetId)
+  return value.filter((wire) => !isRecord(wire) || typeof wire.targetId !== 'string' || !deleted.has(wire.targetId)
     || (key === 'canvas-wires' ? wire.targetKind !== 'group-project' : wire.targetType !== 'group-project'));
 }

@@ -1,13 +1,13 @@
 import { activeHelperAutoRule, helperAutoRuleStatus, isHelperAutoRule, type HelperAutoRule } from '../../../shared/helper-auto-rules';
 import { providerName } from '../settings/helper-auto-pick';
+import { isRecord } from '../../../shared/records';
 
-const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 function snapshot(value: unknown): { serverTime: string; now: number; rules: HelperAutoRule[] } | undefined {
-  if (!object(value) || typeof value.serverTime !== 'string' || value.serverTime.length > 40
+  if (!isRecord(value) || typeof value.serverTime !== 'string' || value.serverTime.length > 40
     || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(value.serverTime)) return;
   const now = Date.parse(value.serverTime);
   if (!Number.isFinite(now) || new Date(now).toISOString().slice(0, 19) !== value.serverTime.slice(0, 19)) return;
-  if (!object(value.autoRules) || !Array.isArray(value.autoRules.rules) || value.autoRules.rules.length > 1000) return;
+  if (!isRecord(value.autoRules) || !Array.isArray(value.autoRules.rules) || value.autoRules.rules.length > 1000) return;
   const rules = value.autoRules.rules;
   if (!rules.every(rule => isHelperAutoRule(rule) && rule.zone.length <= 128) || new Set(rules.map(rule => rule.id)).size !== rules.length) return;
   return { serverTime: new Date(now).toISOString(), now, rules };

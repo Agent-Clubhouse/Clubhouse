@@ -3,6 +3,7 @@ import { tokenCount } from '../../../shared/provider-usage';
 import { reportedSkillNames } from '../../../shared/chat/provider-skills';
 import { reportedMcpToolNames } from '../../../shared/chat/provider-inventory';
 import type { ClaudeBackgroundTask, ClaudeChatEvent, ClaudeChatEventBody, ClaudeCommand, ClaudePermissionUpdate, ClaudeUsage } from './events';
+import { isRecord } from '../../../shared/records';
 
 /**
  * One stream-json wire message as `claude -p --output-format stream-json`
@@ -13,13 +14,12 @@ export type ClaudeWireMessage = Record<string, unknown> & { type: string };
 
 type Obj = Record<string, unknown>;
 
-const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
 const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 
 function toUsage(v: unknown): ClaudeUsage | undefined {
-  if (!isObj(v)) return undefined;
+  if (!isRecord(v)) return undefined;
   return {
     inputTokens: tokenCount(v.input_tokens) ?? 0,
     outputTokens: tokenCount(v.output_tokens) ?? 0,
@@ -32,7 +32,7 @@ function toUsage(v: unknown): ClaudeUsage | undefined {
 function toolResultText(content: unknown): string {
   if (typeof content === 'string') return content;
   return arr(content)
-    .map((b) => (isObj(b) && b.type === 'text' ? str(b.text) ?? '' : ''))
+    .map((b) => (isRecord(b) && b.type === 'text' ? str(b.text) ?? '' : ''))
     .filter(Boolean)
     .join('\n');
 }
@@ -41,7 +41,7 @@ function toolResultText(content: unknown): string {
 function toolResultImages(content: unknown): ChatImage[] {
   const out: ChatImage[] = [];
   for (const b of arr(content)) {
-    if (!isObj(b) || b.type !== 'image' || !isObj(b.source)) continue;
+    if (!isRecord(b) || b.type !== 'image' || !isRecord(b.source)) continue;
     const mimeType = str(b.source.media_type) ?? 'image/png';
     if (b.source.type === 'base64' && typeof b.source.data === 'string') out.push({ type: 'image', mimeType, data: b.source.data });
     else if (b.source.type === 'url' && typeof b.source.url === 'string') out.push({ type: 'image', mimeType, uri: b.source.url });
@@ -52,7 +52,7 @@ function toolResultImages(content: unknown): ChatImage[] {
 function userText(content: unknown): string {
   if (typeof content === 'string') return content;
   return arr(content)
-    .map((b) => (isObj(b) && b.type === 'text' ? str(b.text) ?? '' : ''))
+    .map((b) => (isRecord(b) && b.type === 'text' ? str(b.text) ?? '' : ''))
     .join('');
 }
 
@@ -127,7 +127,7 @@ export class ClaudeNormalizer {
       case 'result':
         return [this.mapResult(msg)];
       case 'rate_limit_event': {
-        const info = isObj(msg.rate_limit_info) ? msg.rate_limit_info : {};
+        const info = isRecord(msg.rate_limit_info) ? msg.rate_limit_info : {};
         return [{
           kind: 'rate_limit',
           status: str(info.status) ?? 'unknown',
@@ -172,7 +172,7 @@ export class ClaudeNormalizer {
         apiKeySource: str(msg.apiKeySource),
         capabilities: msg.capabilities,
         ...(Array.isArray(msg.mcp_servers) && {
-          mcpServers: msg.mcp_servers.filter(isObj).flatMap((s) => {
+          mcpServers: msg.mcp_servers.filter(isRecord).flatMap((s) => {
             const name = str(s.name);
             const error = str(s.error);
             return name ? [{ name, status: str(s.status) ?? '', ...(error && { error }) }] : [];
@@ -181,7 +181,7 @@ export class ClaudeNormalizer {
       }];
     }
     if (subtype === 'compact_boundary') {
-      const meta = isObj(msg.compact_metadata) ? msg.compact_metadata : {};
+      const meta = isRecord(msg.compact_metadata) ? msg.compact_metadata : {};
       return [{ kind: 'compacted', trigger: str(meta.trigger), preTokens: num(meta.pre_tokens) }];
     }
     if (subtype === 'status') {
@@ -206,7 +206,7 @@ export class ClaudeNormalizer {
     // A running estimate of thinking progress, not billed usage; turn_ended carries the real token counts.
     if (subtype === 'thinking_tokens') return [];
     if (subtype === 'background_tasks_changed') {
-      const tasks: ClaudeBackgroundTask[] = arr(msg.tasks).filter(isObj).map((t) => ({
+      const tasks: ClaudeBackgroundTask[] = arr(msg.tasks).filter(isRecord).map((t) => ({
         taskId: str(t.task_id) ?? '',
         taskType: str(t.task_type) ?? '',
         description: str(t.description) ?? '',
@@ -228,7 +228,7 @@ export class ClaudeNormalizer {
         retryDelayMs: num(msg.retry_delay_ms),
         errorStatus: num(msg.error_status),
         error: str(msg.error),
-        noResponse: isObj(msg.no_response),
+        noResponse: isRecord(msg.no_response),
       }];
     }
     if (subtype === 'commands_changed') return [{ kind: 'commands_changed', commands: commandsFromWire(msg.commands) }];
@@ -297,7 +297,7 @@ export class ClaudeNormalizer {
   }
 
   private mapToolProgress(msg: ClaudeWireMessage, parentToolCallId?: string): ClaudeChatEventBody {
-    const r = isObj(msg.subagent_retry) ? msg.subagent_retry : undefined;
+    const r = isRecord(msg.subagent_retry) ? msg.subagent_retry : undefined;
     return {
       kind: 'tool_progress',
       toolCallId: str(msg.tool_use_id) ?? '',
@@ -319,17 +319,17 @@ export class ClaudeNormalizer {
   }
 
   private mapStreamEvent(msg: ClaudeWireMessage, parentToolCallId?: string): ClaudeChatEventBody[] {
-    const event = isObj(msg.event) ? msg.event : {};
+    const event = isRecord(msg.event) ? msg.event : {};
     // Partial streams are keyed by parent so a subagent's stream doesn't
     // overwrite the main thread's current message id.
     const streamKey = parentToolCallId ?? '';
-    if (event.type === 'message_start' && isObj(event.message)) {
+    if (event.type === 'message_start' && isRecord(event.message)) {
       const id = str(event.message.id);
       if (id) this.streamMessageIds.set(streamKey, id);
       return [];
     }
     if (event.type === 'message_stop') this.streamMessageIds.delete(streamKey);
-    if (event.type !== 'content_block_delta' || !isObj(event.delta)) return [];
+    if (event.type !== 'content_block_delta' || !isRecord(event.delta)) return [];
     const messageId = this.streamMessageIds.get(streamKey);
     const delta = event.delta;
     if (delta.type === 'text_delta' && typeof delta.text === 'string') {
@@ -342,11 +342,11 @@ export class ClaudeNormalizer {
   }
 
   private mapAssistant(msg: ClaudeWireMessage, parentToolCallId?: string): ClaudeChatEventBody[] {
-    const message = isObj(msg.message) ? msg.message : {};
+    const message = isRecord(msg.message) ? msg.message : {};
     const messageId = str(message.id) ?? str(msg.uuid) ?? '';
     const out: ClaudeChatEventBody[] = [];
     for (const block of arr(message.content)) {
-      if (!isObj(block)) continue;
+      if (!isRecord(block)) continue;
       if (block.type === 'text' && typeof block.text === 'string') {
         out.push({ kind: 'message', messageId, text: block.text, parentToolCallId });
       } else if (block.type === 'thinking' && typeof block.thinking === 'string') {
@@ -355,10 +355,10 @@ export class ClaudeNormalizer {
         const toolCallId = str(block.id) ?? '';
         const name = str(block.name) ?? '';
         this.toolNames.set(toolCallId, name);
-        out.push({ kind: 'tool_call', toolCallId, name, input: isObj(block.input) ? block.input : {}, parentToolCallId });
+        out.push({ kind: 'tool_call', toolCallId, name, input: isRecord(block.input) ? block.input : {}, parentToolCallId });
       }
     }
-    if (isObj(msg.error) || typeof msg.error === 'string') {
+    if (isRecord(msg.error) || typeof msg.error === 'string') {
       const apiError = typeof msg.error === 'string' ? msg.error : undefined;
       out.push({ kind: 'error', message: apiError ?? JSON.stringify(msg.error), fatal: false, apiError });
     }
@@ -369,16 +369,16 @@ export class ClaudeNormalizer {
   }
 
   private mapUser(msg: ClaudeWireMessage, parentToolCallId?: string): ClaudeChatEventBody[] {
-    const message = isObj(msg.message) ? msg.message : {};
+    const message = isRecord(msg.message) ? msg.message : {};
     const content = message.content;
-    const toolResults = arr(content).filter((b): b is Obj => isObj(b) && b.type === 'tool_result');
+    const toolResults = arr(content).filter((b): b is Obj => isRecord(b) && b.type === 'tool_result');
     if (toolResults.length > 0) {
       return toolResults.map((b) => {
         const toolCallId = str(b.tool_use_id) ?? '';
         const images = toolResultImages(b.content);
         // Read on an image also reports it as tool_use_result { type: 'image', file: { base64, type } }.
-        const typed = toolResults.length === 1 && isObj(msg.tool_use_result) ? msg.tool_use_result : undefined;
-        if (!images.length && typed?.type === 'image' && isObj(typed.file) && typeof typed.file.base64 === 'string') {
+        const typed = toolResults.length === 1 && isRecord(msg.tool_use_result) ? msg.tool_use_result : undefined;
+        if (!images.length && typed?.type === 'image' && isRecord(typed.file) && typeof typed.file.base64 === 'string') {
           images.push({ type: 'image', mimeType: str(typed.file.type) ?? 'image/png', data: typed.file.base64 });
         }
         const name = this.toolNames.get(toolCallId) ?? '';
@@ -412,7 +412,7 @@ export class ClaudeNormalizer {
       numTurns: num(msg.num_turns),
       totalCostUsd: num(msg.total_cost_usd),
       usage: toUsage(msg.usage),
-      modelUsage: isObj(msg.modelUsage) ? msg.modelUsage : undefined,
+      modelUsage: isRecord(msg.modelUsage) ? msg.modelUsage : undefined,
       queuedTurnCount: num(msg.queued_turn_count),
       stopReason: str(msg.stop_reason),
       terminalReason: str(msg.terminal_reason),
@@ -426,9 +426,9 @@ export function permissionRequestFromWire(requestId: string, req: Obj): ClaudeCh
     kind: 'permission_request',
     requestId,
     toolName: str(req.tool_name) ?? '',
-    input: isObj(req.input) ? req.input : {},
+    input: isRecord(req.input) ? req.input : {},
     toolCallId: str(req.tool_use_id),
-    suggestions: arr(req.permission_suggestions).filter((s): s is ClaudePermissionUpdate => isObj(s) && typeof s.type === 'string'),
+    suggestions: arr(req.permission_suggestions).filter((s): s is ClaudePermissionUpdate => isRecord(s) && typeof s.type === 'string'),
     title: str(req.title),
     description: str(req.description),
     displayName: str(req.display_name),
@@ -443,7 +443,7 @@ export function permissionRequestFromWire(requestId: string, req: Obj): ClaudeCh
 
 /** Slash commands as `initialize` and `system/commands_changed` send them. */
 function commandsFromWire(v: unknown): ClaudeCommand[] {
-  return arr(v).filter(isObj).map((c) => ({
+  return arr(v).filter(isRecord).map((c) => ({
     name: str(c.name) ?? '',
     description: str(c.description),
     argumentHint: str(c.argumentHint),
@@ -454,7 +454,7 @@ function commandsFromWire(v: unknown): ClaudeCommand[] {
 /** Map an `initialize` control response payload to an initialized body. */
 export function initializedFromWire(raw: Obj): ClaudeChatEventBody {
   const commands = commandsFromWire(raw.commands);
-  const models = arr(raw.models).filter(isObj).map((m) => ({
+  const models = arr(raw.models).filter(isRecord).map((m) => ({
     value: str(m.value) ?? '',
     displayName: str(m.displayName),
     description: str(m.description),

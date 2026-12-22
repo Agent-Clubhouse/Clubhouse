@@ -16,6 +16,7 @@ import { HandoffTransferInterrupted, Staging } from './handoff-transfer-receiver
 import { RECEIVED_ARTIFACT_PREVIEW_LIMITS, type ArtifactPreviewValue, type NativeReceivedArtifactPreview, type ReceivedArtifactsView } from '../../shared/received-artifact-previews';
 import { ArtifactPreviewNotReadyError, readArtifactPreviewContent, unstagedPreviewMetadata } from './artifact-preview-content';
 import { ZipPreviewError, ZipPreviewBusyError } from './zip-preview';
+import { isRecord } from '../../shared/records';
 
 export interface ArtifactTransport { machine: string; current(): void; post(route: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<{ status: number; body: unknown }> }
 export interface ArtifactNetworkAuthority { machine: string; owner: string; current(): void }
@@ -35,7 +36,6 @@ const terminal = (value: HandoffArtifactOffer) => ['saved', 'cancelled', 'declin
 /** Received states that still take Save or Decline. */
 export const pendingReceivedState = (state: HandoffArtifactOffer['state']) => ['offered', 'transferring', 'verified'].includes(state);
 const immutable = ({ state: _state, result: _result, ...value }: HandoffArtifactOffer) => value;
-const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 
 export class HumanArtifactService {
   private readonly store: HandoffArtifactStore;
@@ -139,7 +139,7 @@ export class HumanArtifactService {
       const transport = this.options.captureTransport(machine, current, active.controller.signal);
       const capability = await transport.post(HANDOFF_ARTIFACT_ROUTES.offers, { op: 'capabilities' }); current(); transport.current();
       if (capability.status === 404) return fail('incompatible_peer');
-      if (capability.status !== 200 || !object(capability.body) || capability.body.accepts !== true) return fail('refused');
+      if (capability.status !== 200 || !isRecord(capability.body) || capability.body.accepts !== true) return fail('refused');
       if (capability.body.v !== 2 || capability.body.perFileBytes !== HANDOFF_ARTIFACT_LIMITS.perFileBytes
         || !supportsHandoffArtifactTransfer(capability.body.transfer)) return fail('incompatible_peer');
       const selected = await take(transport), at = this.now();
@@ -215,7 +215,7 @@ export class HumanArtifactService {
   }
   async network(authority: ArtifactNetworkAuthority, raw: unknown): Promise<unknown> {
     this.options.currentApp(); authority.current();
-    if (!object(raw) || typeof raw.op !== 'string') return fail('invalid');
+    if (!isRecord(raw) || typeof raw.op !== 'string') return fail('invalid');
     if (raw.op === 'capabilities' && Object.keys(raw).length === 1) return { v: 2, accepts: this.options.incomingAllowed(), perFileBytes: HANDOFF_ARTIFACT_LIMITS.perFileBytes, transfer: HANDOFF_ARTIFACT_TRANSFER };
     await this.init(); authority.current();
     await this.maintain(); authority.current();

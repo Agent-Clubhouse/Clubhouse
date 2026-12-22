@@ -4,6 +4,7 @@ import type { DisplayInput, DisplayValue, DisplayReceipt } from './display-setti
 import type { HelperRequestDisplayText } from './helper-start-requests';
 import { redactChangeText } from './read-only-display-text';
 import { display } from './remote-details-presentation';
+import { isRecord } from '../../shared/records';
 
 export interface PairingDisplayMatcher { matches(reference: unknown): boolean | undefined }
 export interface RequestPauseDisplay {
@@ -25,7 +26,6 @@ export interface RequestPauseDisplayFrame {
 export type RequestPauseDisplayReader = (machine: string, options: { receipts: DisplayReceipt[] }) => DisplayValue<RequestPauseDisplay>;
 export const PAUSE_DISPLAY_SCAN_TEXT = 64 * 1024;
 const pairingId = (value: unknown): value is string => typeof value === 'string' && value.length <= 64 && (value === 'legacy' || /^[A-Za-z0-9-]{8,64}$/.test(value));
-const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 
 export function projectRequestPauseForDisplay(rawReason: unknown, rawEpoch: unknown, epochUnavailable = false): RequestPauseDisplayFrame | undefined {
   if (rawReason !== undefined && typeof rawReason !== 'string') return undefined;
@@ -44,7 +44,7 @@ export function projectRequestPauseForDisplay(rawReason: unknown, rawEpoch: unkn
   }
   let scope: RequestPauseDisplay['scope'] = recorded ? epochUnavailable ? 'unavailable' : rawEpoch === undefined ? 'all-pairings' : 'unavailable' : 'none';
   let sender: string | undefined, receiver: string | undefined;
-  if (recorded && !epochUnavailable && record(rawEpoch)) {
+  if (recorded && !epochUnavailable && isRecord(rawEpoch)) {
     let count = 0, valid = true;
     // Inspect at most the two expected enumerable keys plus a refusal sentinel.
     // No universal engine key-materialization/heap bound is asserted for warm objects.

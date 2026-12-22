@@ -4,6 +4,7 @@
  */
 import type { RunList } from './goobers-api-types';
 import type { GoobersConnectionState, RunListQuery } from './goobers-types';
+import { isRecord } from './records';
 
 export const GOOBERS_PARITY_MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 export const GOOBERS_PARITY_MAX_ROOT_PATH_BYTES = 4096;
@@ -54,7 +55,6 @@ export type RemoteGoobersListRunsResponse = RunList | RemoteGoobersErrorEnvelope
 export type RemoteGoobersDaemonStartResponse = RemoteGoobersDaemonStartResult | RemoteGoobersErrorEnvelope;
 export type RemoteGoobersDaemonStopResponse = RemoteGoobersDaemonStopResult | RemoteGoobersErrorEnvelope;
 
-const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 // eslint-disable-next-line no-control-regex -- intentionally rejects ASCII control characters in Goobers path and query validators
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 const WINDOWS_ABS_RE = /^[A-Za-z]:[\\/]/;

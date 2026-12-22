@@ -18,8 +18,7 @@ import {
 } from './SettingsLayout';
 import { remoteControlReason } from './remoteCapabilityReasons';
 import { RemoteVoiceSettingsSection } from './RemoteVoiceSettingsSection';
-
-const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+import { errorText } from '../../../shared/error-text';
 
 type DispatcherDraft = { name: string; color: string; emoji: string; behavior: string; personality: string };
 const draftOf = (value: MobileDispatcherSettings): DispatcherDraft => ({
@@ -125,7 +124,7 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
       }
     } catch (e) {
       if (attempt === attemptRef.current) {
-        setReadError(messageOf(e));
+        setReadError(errorText(e));
         setUsageRead({ owner, loading: false });
       }
     }
@@ -143,7 +142,7 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
       await action();
       setNotice(label);
     } catch (e) {
-      setError(messageOf(e));
+      setError(errorText(e));
     } finally {
       setBusy(false);
     }

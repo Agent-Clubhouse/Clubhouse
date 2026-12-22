@@ -17,6 +17,7 @@ import { replaceFile } from './settings-store';
 import { bulletinPath, groupProjectDir } from './group-project-paths';
 import { StaleAnswerError } from './group-project-json-file';
 import { currentGroupWriteScope, groupWritePrecondition, beforeGroupWriteEffect } from './group-project-write-authority';
+import { errorText } from '../../shared/error-text';
 
 type BulletinPostResult = Parameters<typeof ATTR.bulletinPostResult>[0];
 
@@ -899,7 +900,7 @@ export async function flushAllBulletinBoards(): Promise<void> {
   if (failures.length === 1) throw failures[0];
   if (failures.length > 1) {
     throw Object.assign(new Error(`Failed to flush bulletin boards: ${
-      failures.map((error) => error instanceof Error ? error.message : String(error)).join('; ')
+      failures.map(errorText).join('; ')
     }`), { errors: failures });
   }
 }

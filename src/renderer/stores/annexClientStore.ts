@@ -18,6 +18,7 @@ import { isQuestionStatus } from '../../shared/chat-agent-status';
 import type { ChatEvent } from '../../shared/chat';
 import type { PendingPermissionInfo } from '../../shared/permission-types';
 import { usePendingPermissionStore } from './pendingPermissionStore';
+import { isRecord } from '../../shared/records';
 
 // Retained across reconnects and listener reinstallations, never hydrated from snapshots.
 const seenGrantAttention = new Set<string>();
@@ -76,11 +77,11 @@ function forgetSizeRefusals(satelliteId: string, present?: ReadonlySet<string>):
 
 /** The agent ids a snapshot lists, or null when it doesn't list them. */
 function snapshotAgentIds(snapshot: SatelliteSnapshot): Set<string> | null {
-  if (!objectMap(snapshot.agents)) return null;
+  if (!isRecord(snapshot.agents)) return null;
   const ids = new Set<string>();
-  const add = (entry: unknown) => { if (objectMap(entry) && typeof entry.id === 'string') ids.add(entry.id); };
+  const add = (entry: unknown) => { if (isRecord(entry) && typeof entry.id === 'string') ids.add(entry.id); };
   for (const list of Object.values(snapshot.agents)) if (Array.isArray(list)) list.forEach(add);
-  if (objectMap(snapshot.quickAgents)) for (const list of Object.values(snapshot.quickAgents)) if (Array.isArray(list)) list.forEach(add);
+  if (isRecord(snapshot.quickAgents)) for (const list of Object.values(snapshot.quickAgents)) if (Array.isArray(list)) list.forEach(add);
   add(snapshot.dispatcher?.agent);
   return ids;
 }
@@ -244,13 +245,12 @@ function visibleDirectory(value: unknown): string[] | null {
   return new Set(ids).size === ids.length ? ids : null;
 }
 const own = (value: object, key: string) => Object.prototype.hasOwnProperty.call(value, key);
-const objectMap = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
-const canvasValue = (value: unknown): boolean => objectMap(value) && Array.isArray(value.canvases)
-  && value.canvases.every((row) => objectMap(row) && (row.views === undefined || Array.isArray(row.views))) && typeof value.activeCanvasId === 'string';
+const canvasValue = (value: unknown): boolean => isRecord(value) && Array.isArray(value.canvases)
+  && value.canvases.every((row) => isRecord(row) && (row.views === undefined || Array.isArray(row.views))) && typeof value.activeCanvasId === 'string';
 const memberValue = (entry: unknown): boolean => Array.isArray(entry)
-  && entry.every((row) => objectMap(row) && typeof row.agentId === 'string' && typeof row.agentName === 'string' && typeof row.status === 'string');
+  && entry.every((row) => isRecord(row) && typeof row.agentId === 'string' && typeof row.agentName === 'string' && typeof row.status === 'string');
 function typedMap<T>(value: unknown, valid: (entry: unknown) => boolean): Record<string, T> | undefined {
-  return objectMap(value) ? Object.fromEntries(Object.entries(value).filter(([, entry]) => valid(entry))) as Record<string, T> : undefined;
+  return isRecord(value) ? Object.fromEntries(Object.entries(value).filter(([, entry]) => valid(entry))) as Record<string, T> : undefined;
 }
 function projectionInput(snapshot: SatelliteSnapshot): SatelliteSnapshot {
   return {
@@ -273,7 +273,7 @@ function establishedDomains(snapshot: SatelliteSnapshot): number {
   const omitted = (snapshot as SatelliteSnapshot & { snapshotTruncated?: { omitted?: string[] } }).snapshotTruncated?.omitted;
   const canvasOmitted = omitted?.includes('canvasState');
   const covers = (directory: string[] | null, map: unknown, valid: (entry: unknown) => boolean) => directory !== null
-    && objectMap(map) && directory.every((id) => own(map, id) && valid(map[id]));
+    && isRecord(map) && directory.every((id) => own(map, id) && valid(map[id]));
   if (!canvasOmitted && covers(projects, snapshot.canvasState, canvasValue)) domains |= CachedDomain.Canvas;
   if (!canvasOmitted && canvasValue(snapshot.appCanvasState)) domains |= CachedDomain.AppCanvas;
   if (covers(groups, snapshot.bulletinDigests, Array.isArray)) domains |= CachedDomain.Digests;
@@ -309,7 +309,7 @@ function reconcileAuthoritativeVisibility(satelliteId: string, snapshot: Satelli
       for (const key of Object.keys(canvases)) if (key.startsWith(prefix) && !visible.has(key)) { delete canvases[key]; removed |= projectVisibilityDomains; }
       for (const id of projects) {
         const key = namespacedProjectId(satelliteId, id);
-        if (!priorProjects.includes(key) && !(objectMap(snapshot.canvasState) && own(snapshot.canvasState, id) && canvasValue(snapshot.canvasState[id]))) {
+        if (!priorProjects.includes(key) && !(isRecord(snapshot.canvasState) && own(snapshot.canvasState, id) && canvasValue(snapshot.canvasState[id]))) {
           if (own(canvases, key) || (uncertain & CachedDomain.Canvas)) deferred |= CachedDomain.Canvas;
           delete canvases[key];
         }
@@ -321,11 +321,11 @@ function reconcileAuthoritativeVisibility(satelliteId: string, snapshot: Satelli
       for (const key of Object.keys(members)) if (key.startsWith(groupPrefix) && !visible.has(key)) { delete members[key]; removed |= groupVisibilityDomains; }
       for (const id of groups) if (!priorGroups.includes(id)) {
         const key = `${groupPrefix}${id}`;
-        if (!(objectMap(snapshot.bulletinDigests) && own(snapshot.bulletinDigests, id) && Array.isArray(snapshot.bulletinDigests[id]))) {
+        if (!(isRecord(snapshot.bulletinDigests) && own(snapshot.bulletinDigests, id) && Array.isArray(snapshot.bulletinDigests[id]))) {
           if (own(digests, key) || (uncertain & CachedDomain.Digests)) deferred |= CachedDomain.Digests;
           delete digests[key];
         }
-        if (!(objectMap(snapshot.groupProjectMembers) && own(snapshot.groupProjectMembers, id) && memberValue(snapshot.groupProjectMembers[id]))) {
+        if (!(isRecord(snapshot.groupProjectMembers) && own(snapshot.groupProjectMembers, id) && memberValue(snapshot.groupProjectMembers[id]))) {
           if (own(members, key) || (uncertain & CachedDomain.Members)) deferred |= CachedDomain.Members;
           delete members[key];
         }

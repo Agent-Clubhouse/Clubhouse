@@ -1,6 +1,7 @@
 import { parseAnnexContractRange, type AnnexContractRange } from './annex-operations-contract';
 import { parseSnapshotVersions, type SnapshotVersions } from './annex-snapshot-protocol';
 import { parseAnnexClientInfo, type AnnexClientInfo } from './annex-client-info';
+import { isRecord } from './records';
 /**
  * The Annex control connection (#3613 P3): a desktop-only WebSocket that lets
  * the computer that accepted it send requests back to the computer that opened
@@ -181,10 +182,6 @@ export type ControlParse =
   | { ok: true; message: ControlMessage }
   /** `id` is set when the frame is a request that can be answered with an error rather than closing. */
   | { ok: false; reason: 'json' | 'version' | 'shape'; detail: string; id?: string };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function validId(value: unknown): value is string {
   return typeof value === 'string' && CONTROL_REQUEST_ID_PATTERN.test(value);

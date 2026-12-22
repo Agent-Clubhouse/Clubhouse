@@ -6,6 +6,7 @@ import { getSatellite } from '../annex-client';
 import { peekPeerAlias } from '../annex-peers';
 import { dispatcherDisplayName, isDispatcherIdentityAgentId } from '../dispatcher/dispatcher-service';
 import { groupProjectRegistry } from '../group-project-registry';
+import { isRecord } from '../../../shared/records';
 
 export interface SelectedActionNames { agentId: string; projectId: string; agentName?: string; projectName?: string }
 export function actionDetailsNames(projectName: (id: string) => string | undefined, selected?: SelectedActionNames): { names: ActionNames; notices(): string[] } {
@@ -13,7 +14,6 @@ export function actionDetailsNames(projectName: (id: string) => string | undefin
   const cached = new Map<string, string | undefined>();
   let entries = 0, groups = 0;
   const machines = new Map<string, { host: string; labels: Map<string, string | null> } | undefined>();
-  const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
   const missing = (kind: string): undefined => { notes.add(`A referenced ${kind} name is unavailable in retained host metadata.`); return undefined; };
   const once = (key: string, read: () => string | undefined) => {
     if (!cached.has(key)) {
@@ -31,15 +31,15 @@ export function actionDetailsNames(projectName: (id: string) => string | undefin
         const machine = address.machine;
         machines.set(machine, undefined);
         const connection = getSatellite(machine);
-        if (!connection || connection.needsPairing || !record(connection.snapshot)) return missing('remote agent');
+        if (!connection || connection.needsPairing || !isRecord(connection.snapshot)) return missing('remote agent');
         const snapshot = connection.snapshot;
-        if (record(snapshot.machine) && typeof snapshot.machine.fingerprint === 'string' && snapshot.machine.fingerprint.toLowerCase() !== machine) return missing('remote agent');
+        if (isRecord(snapshot.machine) && typeof snapshot.machine.fingerprint === 'string' && snapshot.machine.fingerprint.toLowerCase() !== machine) return missing('remote agent');
         const labels = new Map<string, string | null>();
         const add = (agent: unknown) => {
-          if (record(agent) && typeof agent.id === 'string' && typeof agent.name === 'string') labels.set(agent.id, labels.has(agent.id) ? null : agent.name);
+          if (isRecord(agent) && typeof agent.id === 'string' && typeof agent.name === 'string') labels.set(agent.id, labels.has(agent.id) ? null : agent.name);
         };
         for (const kind of ['agents', 'quickAgents'] as const) {
-          const collection = snapshot[kind]; if (!record(collection)) continue;
+          const collection = snapshot[kind]; if (!isRecord(collection)) continue;
           for (const key in collection) {
             if (++groups > 256) { notes.add('Cached reference-name lookup reached its host read limit; remaining names are unknown.'); return undefined; }
             const list = collection[key]; if (!Array.isArray(list)) continue;
@@ -49,8 +49,8 @@ export function actionDetailsNames(projectName: (id: string) => string | undefin
             }
           }
         }
-        if (record(snapshot.dispatcher)) add(snapshot.dispatcher.agent);
-        const host = (typeof connection.alias === 'string' && connection.alias ? connection.alias : undefined) || (record(snapshot.machine) && typeof snapshot.machine.name === 'string' ? snapshot.machine.name : 'another computer');
+        if (isRecord(snapshot.dispatcher)) add(snapshot.dispatcher.agent);
+        const host = (typeof connection.alias === 'string' && connection.alias ? connection.alias : undefined) || (isRecord(snapshot.machine) && typeof snapshot.machine.name === 'string' ? snapshot.machine.name : 'another computer');
         machines.set(machine, { host, labels });
       }
       const cachedMachine = machines.get(address.machine);

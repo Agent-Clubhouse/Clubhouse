@@ -8,6 +8,7 @@ import { createReadOnlyMetadataBudget, readReadOnlyPrimaryMetadata, ReadOnlyMeta
 import { projectConnectionEndpointFieldsForDisplay, type ConnectionEndpointFields } from './connection-endpoint-fields-display';
 import { display } from './remote-details-presentation';
 import { hasAsciiControl } from '../../shared/ascii-control';
+import { isRecord } from '../../shared/records';
 
 export const REGISTERED_DISPLAY_PROJECTS = 16;
 export const REGISTERED_DISPLAY_ROWS = 4096;
@@ -46,7 +47,6 @@ export interface RegisteredDisplaySelection {
   /** Strict selected target/role admission; caller separately retains transport/run authority. */
   receipt: DisplayReceipt;
 }
-const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const id = (v: unknown): v is string => typeof v === 'string' && !!v.trim() && v.length <= 200 && !hasAsciiControl(v);
 const localId = (v: unknown): v is string => id(v) && !v.includes('@') && !v.includes('||');
 const folder = (v: unknown): v is string => typeof v === 'string' && !!v && v.length <= 4096 && path.isAbsolute(v) && !v.includes('\0');
@@ -96,7 +96,7 @@ export function readRegisteredAgentDisplayPage(selected: RegisteredDisplaySelect
   let deferredProject: number | undefined;
   try {
     const snapshot = readReadOnlyPrimaryMetadata(base, 'projects.json', { budget: createReadOnlyMetadataBudget() }); evidence.push(snapshot.receipt);
-    const raw = Array.isArray(snapshot.raw) ? snapshot.raw : record(snapshot.raw) && snapshot.raw.version === 1 ? snapshot.raw.projects : undefined;
+    const raw = Array.isArray(snapshot.raw) ? snapshot.raw : isRecord(snapshot.raw) && snapshot.raw.version === 1 ? snapshot.raw.projects : undefined;
     if (!Array.isArray(raw)) return unknown('unreadable');
     if (raw.length > REGISTERED_DISPLAY_ROWS) return unknown('limit');
     // Registry admission and root-row visits have separate ceilings. A full
@@ -104,7 +104,7 @@ export function readRegisteredAgentDisplayPage(selected: RegisteredDisplaySelect
     const projects: Project[] = [], ids = new Set<string>(), paths = new Set<string>();
     let selectedRegistered = false;
     for (const value of raw) {
-      if (!record(value) || !id(value.id) || !folder(value.path) || ids.has(value.id) || paths.has(value.path)) return unknown('unreadable');
+      if (!isRecord(value) || !id(value.id) || !folder(value.path) || ids.has(value.id) || paths.has(value.path)) return unknown('unreadable');
       ids.add(value.id); paths.add(value.path);
       if (value.id === selectedProjectId && value.path === selectedPath) selectedRegistered = true;
       const label = typeof value.displayName === 'string' && value.displayName ? value.displayName : value.name;
@@ -154,11 +154,11 @@ export function readRegisteredAgentDisplayPage(selected: RegisteredDisplaySelect
         if (data.rootNamespace && namespaces.has(data.rootNamespace)) return unknown('unreadable');
         if (data.rootNamespace) namespaces.add(data.rootNamespace);
         const counts = new Map<string, number>();
-        for (const agent of data.raw) if (record(agent) && localId(agent.id)) counts.set(agent.id, (counts.get(agent.id) ?? 0) + 1);
+        for (const agent of data.raw) if (isRecord(agent) && localId(agent.id)) counts.set(agent.id, (counts.get(agent.id) ?? 0) + 1);
         const relevantAliases = new Set<DisplayReceipt>(), emittedBefore = entries.length;
         if (selectedDirectoryReceipt) relevantAliases.add(selectedDirectoryReceipt);
         for (const agent of data.raw) {
-          if (!record(agent)) { unknownRows++; complete = false; continue; }
+          if (!isRecord(agent)) { unknownRows++; complete = false; continue; }
           if (purpose === 'helper-children') {
             if (agent.parentAgentId === undefined) continue;
             if (typeof agent.parentAgentId === 'string' && agent.parentAgentId !== selectedId) continue;

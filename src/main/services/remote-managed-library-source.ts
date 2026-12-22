@@ -1,12 +1,13 @@
 /** Fixed primary metadata + bundled labels only. Never instantiate the managed service or load revision files. */
 import * as path from 'path';
-import { capturePassive, isJsonObject as object, passiveKey, readPassiveJsonFile } from './passive-json-file';
+import { capturePassive, passiveKey, readPassiveJsonFile } from './passive-json-file';
 import manifest from './managed-agents/builtin-text/manifest.json';
 import { getBaseDirPath } from './base-dir';
 import { isListed } from '../../shared/managed-agents-types';
 import { ASSET_CATALOG_VERSION } from '../../shared/asset-catalog-types';
 import { isAssetId } from './asset-catalog/validation';
 import { MANAGED_LIBRARY_LIMITS as LIMIT, isManagedLibraryQuery, isManagedLibraryRow, isManagedLibraryPage, type ManagedLibraryKind, type ManagedLibraryRow, type ManagedLibraryPage } from '../../shared/remote-managed-library';
+import { isRecord } from '../../shared/records';
 type Reason = Extract<ManagedLibraryPage, { state: 'unavailable' }>['reason'];
 const fail = (reason: Reason): never => { throw new MetadataUnavailable(reason); };
 class MetadataUnavailable extends Error { constructor(readonly reason: Reason) { super(reason); } }
@@ -27,33 +28,33 @@ function capture(root: string) {
   // State v2 may contain plugin selections; this legacy remote DTO intentionally remains unavailable for that state.
   if (!state.missing && state.raw.version !== 1 || !catalog.missing && (catalog.raw.version !== 2 && catalog.raw.version !== ASSET_CATALOG_VERSION)) return fail('unsupported');
   const saved = state.raw, metadata = saved.parts ?? {}, templates = saved.templates ?? {};
-  if (!object(metadata) || !object(templates)) return fail('invalid');
+  if (!isRecord(metadata) || !isRecord(templates)) return fail('invalid');
   const assets = catalog.missing ? {} : catalog.raw.assets;
-  if (!object(assets)) return fail('invalid');
+  if (!isRecord(assets)) return fail('invalid');
   if (Object.keys(assets).length + Object.keys(templates).length > LIMIT.items) return fail('limit');
   const builtins = bundled(), rows: ManagedLibraryRow[] = [...builtins.templates];
   for (const [id, raw] of Object.entries(assets)) {
-    if (!object(raw)) return fail('invalid');
+    if (!isRecord(raw)) return fail('invalid');
     if (raw.kind === 'subagent' || raw.kind === 'template') continue;
-    if (['plugin', 'rule', 'hook'].includes(String(raw.kind)) || object(raw.source) && raw.source.kind === 'managed-plugin-import') return fail('unsupported');
-    if (!['block', 'skill', 'mcp'].includes(raw.kind as string) || !isAssetId(id) || raw.id !== id || !object(raw.source) || !['builtin', 'user', 'import', 'plugin', 'project', 'copy'].includes(raw.source.kind as string)) return fail('invalid');
+    if (['plugin', 'rule', 'hook'].includes(String(raw.kind)) || isRecord(raw.source) && raw.source.kind === 'managed-plugin-import') return fail('unsupported');
+    if (!['block', 'skill', 'mcp'].includes(raw.kind as string) || !isAssetId(id) || raw.id !== id || !isRecord(raw.source) || !['builtin', 'user', 'import', 'plugin', 'project', 'copy'].includes(raw.source.kind as string)) return fail('invalid');
     if (raw.deletedAt !== undefined) { if (typeof raw.deletedAt !== 'string' || !raw.deletedAt) return fail('invalid'); continue; }
     if (!Array.isArray(raw.revisions)) return fail('invalid');
-    const heads = raw.revisions.filter(r => object(r) && r.revision === raw.headRevision);
-    if (heads.length !== 1 || !object(heads[0]) || typeof heads[0].contentHash !== 'string' || !/^[a-f0-9]{64}$/.test(heads[0].contentHash)
-      || !object(heads[0].projection) || heads[0].projection.kind !== raw.kind) return fail('invalid');
+    const heads = raw.revisions.filter(r => isRecord(r) && r.revision === raw.headRevision);
+    if (heads.length !== 1 || !isRecord(heads[0]) || typeof heads[0].contentHash !== 'string' || !/^[a-f0-9]{64}$/.test(heads[0].contentHash)
+      || !isRecord(heads[0].projection) || heads[0].projection.kind !== raw.kind) return fail('invalid');
     const builtin = raw.source.kind === 'builtin';
     if (!isListed({ id, retired: builtin && builtins.parts.get(id)?.retired === true })) continue;
     const meta = Object.prototype.hasOwnProperty.call(metadata, id) ? metadata[id] : undefined;
-    if (meta !== undefined && !object(meta)) return fail('invalid');
-    const description = builtin ? builtins.parts.get(id)?.description ?? null : object(meta) && meta.description !== undefined ? meta.description : null;
+    if (meta !== undefined && !isRecord(meta)) return fail('invalid');
+    const description = builtin ? builtins.parts.get(id)?.description ?? null : isRecord(meta) && meta.description !== undefined ? meta.description : null;
     rows.push(checked({ id, kind: raw.kind as ManagedLibraryKind, name: raw.name as string, description: description as string | null,
       revision: raw.headRevision as number, builtin, source: raw.source.kind as ManagedLibraryRow['source'] }));
   }
   for (const [id, raw] of Object.entries(templates)) {
-    if (!object(raw) || !isAssetId(id) || raw.id !== id || (raw.builtin !== undefined && raw.builtin !== false) || rows.some(r => r.kind === 'template' && r.id === id)) return fail('invalid');
+    if (!isRecord(raw) || !isAssetId(id) || raw.id !== id || (raw.builtin !== undefined && raw.builtin !== false) || rows.some(r => r.kind === 'template' && r.id === id)) return fail('invalid');
     rows.push(checked({ id, kind: 'template', name: raw.name as string, description: raw.description === undefined ? null : raw.description as string, revision: null, builtin: false,
-      source: object(raw.source) && raw.source.kind === 'project' ? 'project' : 'primary' }));
+      source: isRecord(raw.source) && raw.source.kind === 'project' ? 'project' : 'primary' }));
   }
   if (rows.length > LIMIT.items) return fail('limit');
   rows.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);

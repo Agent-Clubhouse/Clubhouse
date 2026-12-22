@@ -32,7 +32,6 @@ import {
   CONNECTIONS_PARITY_LIMITS,
   hasOnlyKeys,
   isNavigableCanvasTargetKind,
-  isPlainObject,
   isValidAddCardConnection,
   isValidBindCause,
   isValidBindTarget,
@@ -102,6 +101,7 @@ import {
 } from './persisted-bindings';
 import { auditChanged } from './settings-audit';
 import type { SettingsCommitPrecondition } from './settings-store';
+import { isRecord } from '../../shared/records';
 
 export interface ConnectionsParityReply {
   status: number;
@@ -535,7 +535,7 @@ export function createAnnexConnectionsParityHost(deps: AnnexConnectionsParityDep
     authorized: () => boolean,
   ): Promise<ConnectionsParityReply> {
     if (!authorized()) return revoked();
-    if (!isPlainObject(body) || !hasOnlyKeys(body, ['agentId', 'targetId', 'instructions'])) return refuse(400, 'invalid_body');
+    if (!isRecord(body) || !hasOnlyKeys(body, ['agentId', 'targetId', 'instructions'])) return refuse(400, 'invalid_body');
     if (!isValidConnectionId(body.agentId)) return refuse(400, 'invalid_agent_id');
     if (!isValidConnectionAddress(body.targetId)) return refuse(400, 'invalid_target_id');
     if (!isValidInstructionsMap(body.instructions)) return refuse(400, 'invalid_instructions');
@@ -556,7 +556,7 @@ export function createAnnexConnectionsParityHost(deps: AnnexConnectionsParityDep
     authorized: () => boolean,
   ): Promise<ConnectionsParityReply> {
     if (!authorized()) return revoked();
-    if (!isPlainObject(body) || !hasOnlyKeys(body, ['agentId', 'targetId', 'request'])) return refuse(400, 'invalid_body');
+    if (!isRecord(body) || !hasOnlyKeys(body, ['agentId', 'targetId', 'request'])) return refuse(400, 'invalid_body');
     if (!isValidConnectionId(body.agentId)) return refuse(400, 'invalid_agent_id');
     if (!isValidConnectionAddress(body.targetId)) return refuse(400, 'invalid_target_id');
     if (!isValidSaveGuidanceRequest(body.request)) return refuse(400, 'invalid_guidance_request');
@@ -584,7 +584,7 @@ export function createAnnexConnectionsParityHost(deps: AnnexConnectionsParityDep
     authorized: () => boolean,
   ): Promise<ConnectionsParityReply> {
     if (!authorized()) return revoked();
-    if (!isPlainObject(body) || !hasOnlyKeys(body, ['agentId', 'targetId', 'instructions'])) return refuse(400, 'invalid_body');
+    if (!isRecord(body) || !hasOnlyKeys(body, ['agentId', 'targetId', 'instructions'])) return refuse(400, 'invalid_body');
     if (!isValidConnectionId(body.agentId)) return refuse(400, 'invalid_agent_id');
     if (!isValidConnectionAddress(body.targetId)) return refuse(400, 'invalid_target_id');
     if (!isValidInstructionsMap(body.instructions)) return refuse(400, 'invalid_instructions');
@@ -633,7 +633,7 @@ export function createAnnexConnectionsParityHost(deps: AnnexConnectionsParityDep
     authorized: () => boolean,
   ): Promise<ConnectionsParityReply> {
     if (!authorized()) return revoked();
-    if (!isPlainObject(body) || !hasOnlyKeys(body, ['fromAgentId', 'toAgentId'])) return refuse(400, 'invalid_body');
+    if (!isRecord(body) || !hasOnlyKeys(body, ['fromAgentId', 'toAgentId'])) return refuse(400, 'invalid_body');
     if (!isValidConnectionId(body.fromAgentId) || !isValidConnectionId(body.toAgentId)) return refuse(400, 'invalid_agent_id');
     if (!authorized()) return revoked();
     let committed = false;
@@ -659,13 +659,13 @@ export function createAnnexConnectionsParityHost(deps: AnnexConnectionsParityDep
     authorized: () => boolean,
   ): Promise<ConnectionsParityReply> {
     if (!authorized()) return revoked();
-    if (!isPlainObject(body) || !hasOnlyKeys(body, ['agentId', 'targetId', 'disabledTools', 'options'])) return refuse(400, 'invalid_body');
+    if (!isRecord(body) || !hasOnlyKeys(body, ['agentId', 'targetId', 'disabledTools', 'options'])) return refuse(400, 'invalid_body');
     if (!isValidConnectionId(body.agentId)) return refuse(400, 'invalid_agent_id');
     if (!isValidConnectionAddress(body.targetId)) return refuse(400, 'invalid_target_id');
     if (!isValidToolNameList(body.disabledTools)) return refuse(400, 'invalid_disabled_tools');
     let opts: { restore?: boolean; start?: boolean; turnOn?: string[] } = {};
     if (body.options !== undefined) {
-      if (!isPlainObject(body.options) || !hasOnlyKeys(body.options, ['restore', 'start', 'turnOn'])) return refuse(400, 'invalid_options');
+      if (!isRecord(body.options) || !hasOnlyKeys(body.options, ['restore', 'start', 'turnOn'])) return refuse(400, 'invalid_options');
       if (body.options.restore !== undefined && typeof body.options.restore !== 'boolean') return refuse(400, 'invalid_options');
       if (body.options.start !== undefined && typeof body.options.start !== 'boolean') return refuse(400, 'invalid_options');
       const turnOn = body.options.turnOn;
@@ -741,7 +741,7 @@ export function createAnnexConnectionsParityHost(deps: AnnexConnectionsParityDep
     authorized: () => boolean,
   ): Promise<ConnectionsParityReply> {
     if (!authorized()) return revoked();
-    if (!isPlainObject(body) || !hasOnlyKeys(body, ['fromAgentId', 'toAgentId', 'on'])) return refuse(400, 'invalid_body');
+    if (!isRecord(body) || !hasOnlyKeys(body, ['fromAgentId', 'toAgentId', 'on'])) return refuse(400, 'invalid_body');
     if (!isValidConnectionId(body.fromAgentId) || !isValidConnectionId(body.toAgentId)) return refuse(400, 'invalid_agent_id');
     if (typeof body.on !== 'boolean') return refuse(400, 'invalid_wake_flag');
     if (!authorized()) return revoked();
@@ -768,7 +768,7 @@ export function createAnnexConnectionsParityHost(deps: AnnexConnectionsParityDep
     authorized: () => boolean,
   ): Promise<ConnectionsParityReply> {
     if (!authorized()) return revoked();
-    if (!isPlainObject(body) || !hasOnlyKeys(body, ['agentId', 'targetId', 'kind'])) return refuse(400, 'invalid_body');
+    if (!isRecord(body) || !hasOnlyKeys(body, ['agentId', 'targetId', 'kind'])) return refuse(400, 'invalid_body');
     if (!isValidConnectionId(body.agentId)) return refuse(400, 'invalid_agent_id');
     if (!isValidConnectionAddress(body.targetId)) return refuse(400, 'invalid_target_id');
     if (!isValidConnectionSourceKind(body.kind)) return refuse(400, 'invalid_source_kind');
@@ -800,7 +800,7 @@ export function createAnnexConnectionsParityHost(deps: AnnexConnectionsParityDep
     authorized: () => boolean,
   ): Promise<ConnectionsParityReply> {
     if (!authorized()) return revoked();
-    if (!isPlainObject(body) || !hasOnlyKeys(body, ['agentId', 'address', 'outgoing', 'disabledTools'])) return refuse(400, 'invalid_body');
+    if (!isRecord(body) || !hasOnlyKeys(body, ['agentId', 'address', 'outgoing', 'disabledTools'])) return refuse(400, 'invalid_body');
     if (!isValidConnectionId(body.agentId)) return refuse(400, 'invalid_agent_id');
     if (!isValidConnectionAddress(body.address)) return refuse(400, 'invalid_address');
     if (typeof body.outgoing !== 'boolean') return refuse(400, 'invalid_direction');
@@ -828,7 +828,7 @@ export function createAnnexConnectionsParityHost(deps: AnnexConnectionsParityDep
     authorized: () => boolean,
   ): Promise<ConnectionsParityReply> {
     if (!authorized()) return revoked();
-    if (!isPlainObject(body) || !hasOnlyKeys(body, ['agentId', 'address', 'kind'])) return refuse(400, 'invalid_body');
+    if (!isRecord(body) || !hasOnlyKeys(body, ['agentId', 'address', 'kind'])) return refuse(400, 'invalid_body');
     if (!isValidConnectionId(body.agentId)) return refuse(400, 'invalid_agent_id');
     if (!isValidConnectionAddress(body.address)) return refuse(400, 'invalid_address');
     if (!isValidRemoteSourceKind(body.kind)) return refuse(400, 'invalid_remote_source_kind');
@@ -855,9 +855,9 @@ export function createAnnexConnectionsParityHost(deps: AnnexConnectionsParityDep
     authorized: () => boolean,
   ): Promise<ConnectionsParityReply> {
     if (!authorized()) return revoked();
-    if (!isPlainObject(body) || !hasOnlyKeys(body, ['agentId', 'target', 'cause'])) return refuse(400, 'invalid_body');
+    if (!isRecord(body) || !hasOnlyKeys(body, ['agentId', 'target', 'cause'])) return refuse(400, 'invalid_body');
     if (!isValidConnectionId(body.agentId)) return refuse(400, 'invalid_agent_id');
-    if (isPlainObject(body.target) && body.target.targetKind === 'plugin') return refuse(403, 'plugin_binding_forbidden');
+    if (isRecord(body.target) && body.target.targetKind === 'plugin') return refuse(403, 'plugin_binding_forbidden');
     if (!isValidBindTarget(body.target)) return refuse(400, 'invalid_bind_target');
     let cause: McpBindCause | undefined;
     if (body.cause !== undefined) {
@@ -909,7 +909,7 @@ export function createAnnexConnectionsParityHost(deps: AnnexConnectionsParityDep
     authorized: () => boolean,
   ): Promise<ConnectionsParityReply> {
     if (!authorized()) return revoked();
-    if (!isPlainObject(body) || !hasOnlyKeys(body, ['agentId', 'targetId', 'cause'])) return refuse(400, 'invalid_body');
+    if (!isRecord(body) || !hasOnlyKeys(body, ['agentId', 'targetId', 'cause'])) return refuse(400, 'invalid_body');
     if (!isValidConnectionId(body.agentId)) return refuse(400, 'invalid_agent_id');
     if (!isValidConnectionAddress(body.targetId)) return refuse(400, 'invalid_target_id');
     let cause: McpUnbindCause | undefined;

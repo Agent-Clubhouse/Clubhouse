@@ -6,6 +6,7 @@ import { peekCachedDurableConfigs, type CachedDurableConfigsSnapshot } from './a
 import type { PatchOutcomeTarget, PatchMembershipObservation } from './delete-patch-outcomes';
 import type { PatchRemovalProgressReceipt } from './delete-patch-removal';
 import { createReadOnlyMetadataBudget, readReadOnlyPrimaryMetadata } from './read-only-agent-target-witness';
+import { isRecord } from '../../shared/records';
 
 export interface PatchMembershipInventory { projectPath: string; agents: readonly DurableAgentConfig[] }
 export interface PatchMembershipChange { projectPath: string; agentId: string; kind: 'delete' | 'dispose' | 'release' }
@@ -14,7 +15,6 @@ interface Ports { cache(projectPath: string): CachedDurableConfigsSnapshot }
 const MAX_ROWS = 5_000, MAX_BYTES = 8 * 1024 ** 2;
 const key = (value: PatchOutcomeTarget['target']) => canonical([value.projectId, value.agentId]);
 const rowKey = (projectPath: string, agentId: string) => canonical([projectPath, agentId]);
-const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const text = (value: unknown, max = 256): value is string => typeof value === 'string' && value.length > 0 && value.length <= max && !value.includes('\0');
 const fail = (): never => { throw new Error('patch_membership_original_plan_changed'); };
 function synchronous(check: () => unknown): void {
@@ -27,7 +27,7 @@ function synchronous(check: () => unknown): void {
 // Compare persisted JSON meaning; undefined optional cache properties do not invent a disk disagreement.
 const json = (value: unknown): string => canonical(JSON.parse(JSON.stringify(value)));
 const inventory = (value: unknown): value is DurableAgentConfig[] => Array.isArray(value) && value.length <= MAX_ROWS
-  && value.every(row => record(row) && text(row.id) && text(row.createdAt) && typeof row.name === 'string')
+  && value.every(row => isRecord(row) && text(row.id) && text(row.createdAt) && typeof row.name === 'string')
   && new Set(value.map(row => row.id)).size === value.length;
 const scopes = (changes: readonly PatchMembershipChange[]) => {
   const groups = new Map<string, string[]>();

@@ -2,9 +2,9 @@ import * as path from 'path';
 import type { PermissionRequest, NamedProviderConfig, ProviderModelConfig, SessionInferenceOptions } from '@microsoft/copilot-sdk';
 import type { ChatErrorCode, PermissionOption, TokenUsage, ToolCallContent, ToolCallLocation, ToolKind } from '../../../shared/chat/events';
 import { addTokenUsage } from '../../../shared/provider-usage';
+import { isRecord } from '../../../shared/records';
 
 type Obj = Record<string, unknown>;
-const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined);
 
 const TOOL_KINDS: Record<string, ToolKind> = {
@@ -26,13 +26,13 @@ function argPath(args: Obj): string | undefined {
 }
 
 export function copilotToolLocations(args: unknown): ToolCallLocation[] | undefined {
-  const p = isObj(args) ? argPath(args) : undefined;
+  const p = isRecord(args) ? argPath(args) : undefined;
   return p ? [{ path: p }] : undefined;
 }
 
 /** A tool card title. Copilot's own `toolTitle` is generic ("Running command"), so what the call says it does comes first. */
 export function copilotToolTitle(name: string, args: unknown, toolTitle: string | undefined, cwd: string): string {
-  const input = isObj(args) ? args : {};
+  const input = isRecord(args) ? args : {};
   const p = argPath(input);
   const shown = p && path.isAbsolute(p) && cwd ? path.relative(cwd, p) || p : p;
   switch (name) {
@@ -49,7 +49,7 @@ export function copilotToolTitle(name: string, args: unknown, toolTitle: string 
 /** What a finished call shows: its terminal output for a shell, otherwise its result text. */
 export function copilotToolContent(name: string, args: unknown, output: string | undefined, exitCode: number | undefined, cwd: string): ToolCallContent[] | undefined {
   if (copilotToolKind(name) === 'execute' && output !== undefined) {
-    const command = isObj(args) ? str(args.command) : undefined;
+    const command = isRecord(args) ? str(args.command) : undefined;
     return [{ type: 'terminal', ...(command && { command }), cwd, output, ...(exitCode !== undefined && { exitCode }) }];
   }
   return output ? [{ type: 'text', text: output }] : undefined;

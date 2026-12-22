@@ -10,9 +10,9 @@ import * as config from './agent-config';
 import * as projects from './project-store';
 import { isAgentRunning } from './agent-system';
 import { AnnexHostOperations, HostOperationError, type HostOperationAdapter } from './annex-host-operations';
+import { isRecord } from '../../shared/records';
 
 const fail = (reason: string): never => { throw new HostOperationError(`${PREFIX}_${reason}`); };
-const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 
@@ -23,7 +23,7 @@ export type AgentIconRequest =
 
 /** The same check the crop dialog's output must pass: a bounded, well-formed PNG. */
 export function parseAgentIconChange(raw: unknown): AgentIconRequest {
-  if (!object(raw) || !isAgentIconTarget(raw.target) || !isRevision(raw.revision)) return fail('invalid');
+  if (!isRecord(raw) || !isAgentIconTarget(raw.target) || !isRevision(raw.revision)) return fail('invalid');
   const keys = Object.keys(raw);
   if (raw.action === 'remove') {
     if (keys.length !== 3) return fail('invalid');

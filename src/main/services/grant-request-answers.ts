@@ -32,10 +32,7 @@ import { appLog } from './log-service';
 import { recordGrantRequest } from './grant-telemetry';
 import { currentSettingsOrigin } from './settings-audit';
 import { recordDispatcherControl } from '../telemetry/dispatcher-telemetry';
-
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
+import { errorText } from '../../shared/error-text';
 
 function send(agentId: string, text: string) {
   return deliverHelperUpdate(agentId, `[Clubhouse] ${text}`, { fromClubhouse: true, text });

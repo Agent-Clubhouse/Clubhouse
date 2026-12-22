@@ -8,6 +8,7 @@ import { readRegisteredProjectRootsForDisplay } from './registered-project-roots
 import { readReadOnlyConnectionSourceMetadata, createReadOnlyMetadataBudget, ReadOnlyMetadataLimitError } from './read-only-agent-target-witness';
 import { readConnectionEndpointMetadataForDisplay, type AdmittedConnectionEndpoint, type ConnectionEndpointMetadata } from './connection-endpoint-metadata-display';
 import { hasAsciiControl } from '../../shared/ascii-control';
+import { isRecord } from '../../shared/records';
 
 export interface SavedToolConnectionDisplay {
   agentId: string;
@@ -33,7 +34,6 @@ export interface SavedToolConnectionPage {
   offset: number;
   next: { projectOffset: number; offset: number } | null;
 }
-const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const id = (v: unknown): v is string => typeof v === 'string' && !!v.trim() && v.length <= 200 && !hasAsciiControl(v) && !v.includes('@') && !v.includes('||');
 const folder = (v: unknown): v is string => typeof v === 'string' && !!v && v.length <= 4096 && path.isAbsolute(v) && !v.includes('\0');
 const current = (r: DisplayReceipt) => { try { return r.current(); } catch { return false; } };
@@ -68,14 +68,14 @@ export function readSavedToolConnectionsForDisplay(selected: { agentId: string; 
       const data = readReadOnlyConnectionSourceMetadata(project.path, '.clubhouse/.local/orchestrator-connections.json', { budget });
       const association = combine([target, roots.value.receipt, data.receipt]); receipts.push(association);
       if (data.missing) continue;
-      if (!record(data.raw) || data.raw.version !== 1 || !Array.isArray(data.raw.connections)) { unavailableProjects++; complete = false; continue; }
+      if (!isRecord(data.raw) || data.raw.version !== 1 || !Array.isArray(data.raw.connections)) { unavailableProjects++; complete = false; continue; }
       if (data.raw.connections.length > visitsLeft) {
         if (data.raw.connections.length <= 4096 && index > 0) { deferredProject = projectOffset + index; break; }
         unavailableProjects++; complete = false; continue;
       }
       visitsLeft -= data.raw.connections.length;
       for (const raw of data.raw.connections) {
-        if (!record(raw) || !id(raw.agentId) || !id(raw.targetId)) { unknownRows++; complete = false; continue; }
+        if (!isRecord(raw) || !id(raw.agentId) || !id(raw.targetId)) { unknownRows++; complete = false; continue; }
         const outgoing = raw.agentId === selectedId;
         if (!outgoing && (raw.targetId !== selectedId || raw.targetKind !== 'agent')) continue;
         const fromProject = raw.agentProjectPath === undefined ? project.path : raw.agentProjectPath;

@@ -27,14 +27,11 @@ import { appLog } from '../../log-service';
 import { getAllProviders, getProvider } from '../../../orchestrators';
 import type { ModelInfo, OrchestratorId, OrchestratorProvider } from '../../../orchestrators';
 import { McpArgError, optionalString } from './validation';
+import { errorText } from '../../../../shared/error-text';
 
 /** Told to the caller with every list: what a list does and doesn't reflect. */
 export const LIST_SCOPE_NOTE =
   'Each list reflects the CLI\'s login and user-level settings. A project-level model restriction is not applied.';
-
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
 
 // ── list_models ──────────────────────────────────────────────────────────
 

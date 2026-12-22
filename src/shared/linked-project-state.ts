@@ -15,6 +15,7 @@ import {
   type NetworkProjectRef,
 } from './project-links';
 import type { ProjectState, ProjectStateOp } from './project-state';
+import { isRecord } from './records';
 
 /** `activated`: an explicit Mark active, at that moment; its value is always true. */
 export type LinkedProjectField = 'pinned' | 'inactive' | 'activated';
@@ -32,7 +33,6 @@ export const LINKED_PROJECT_STATE_PAGE_SIZE = 200;
 export const LINKED_PROJECT_STATE_MAX_RECORDS = 200_000;
 const FIELDS: readonly LinkedProjectField[] = ['pinned', 'inactive', 'activated'];
 const DAY_MS = 24 * 60 * 60 * 1000;
-const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 
 export const linkedStateKey = (project: NetworkProjectRef, field: LinkedProjectField): string => JSON.stringify([projectRefKey(project), field]);
@@ -53,7 +53,7 @@ export function compareLinkedStateWrites(a: LinkedProjectStateRecord, b: LinkedP
 export function parseLinkedStateRecords(raw: unknown, max = LINKED_PROJECT_STATE_MAX_RECORDS): LinkedProjectStateRecord[] {
   if (!Array.isArray(raw) || raw.length > max) throw new Error('Too many linked project state records.');
   return raw.map((r) => {
-    if (!object(r) || Object.keys(r).some((k) => !['project', 'field', 'value', 'at', 'by'].includes(k))
+    if (!isRecord(r) || Object.keys(r).some((k) => !['project', 'field', 'value', 'at', 'by'].includes(k))
       || !FIELDS.includes(r.field as LinkedProjectField) || typeof r.value !== 'boolean' || (r.field === 'activated' && r.value !== true)
       || !Number.isSafeInteger(r.at) || (r.at as number) < 0 || (r.at as number) >= Number.MAX_SAFE_INTEGER
       || !isNetworkMachine(r.by)) throw new Error('Invalid linked project state record.');

@@ -1,8 +1,5 @@
 import type { McpServerDef } from './types';
-
-function record(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
+import { isRecord } from './records';
 
 /** Validate desired configuration without probing a server or exposing its values. */
 export function parseMcpJson(raw: string): Record<string, McpServerDef> {
@@ -10,12 +7,12 @@ export function parseMcpJson(raw: string): Record<string, McpServerDef> {
   try { parsed = JSON.parse(raw); } catch {
     throw new Error('Invalid MCP JSON. Repair and save the MCP configuration before starting.');
   }
-  if (!record(parsed) || !record(parsed.mcpServers)) {
+  if (!isRecord(parsed) || !isRecord(parsed.mcpServers)) {
     throw new Error('MCP configuration must contain an mcpServers object (use {} for no servers).');
   }
   for (const [name, server] of Object.entries(parsed.mcpServers)) {
     const invalid = (reason: string): never => { throw new Error(`MCP server "${name}": ${reason}`); };
-    if (!record(server)) invalid('expected a server object.');
+    if (!isRecord(server)) invalid('expected a server object.');
     const def = server as Record<string, unknown>;
     const transport = def.type;
     if (transport !== undefined && !['stdio', 'http', 'sse', 'streamable-http'].includes(transport as string)) {
@@ -31,7 +28,7 @@ export function parseMcpJson(raw: string): Record<string, McpServerDef> {
       if (def[field] !== undefined && (!Array.isArray(def[field]) || !(def[field] as unknown[]).every((v) => typeof v === 'string'))) invalid(`${field} must be a string array.`);
     }
     for (const field of ['env', 'headers']) {
-      if (def[field] !== undefined && (!record(def[field]) || !Object.values(def[field] as object).every((v) => typeof v === 'string'))) invalid(`${field} must contain string values.`);
+      if (def[field] !== undefined && (!isRecord(def[field]) || !Object.values(def[field] as object).every((v) => typeof v === 'string'))) invalid(`${field} must contain string values.`);
     }
   }
   return parsed.mcpServers as Record<string, McpServerDef>;

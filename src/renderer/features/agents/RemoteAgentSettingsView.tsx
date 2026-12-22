@@ -29,6 +29,8 @@ import { AgentConfigRecoveryNotice } from './AgentConfigRecoveryNotice';
 import { AgentGrantsSettings } from './AgentGrantsSettings';
 import { TurnOffOrchestrationDialog } from './helpers/TurnOffOrchestrationDialog';
 import { HandshakeRetry } from './HandshakeRetry';
+import { isRecord } from '../../../shared/records';
+import { errorText } from '../../../shared/error-text';
 
 type Editable = 'always' | 'sleeping' | 'never';
 type Setting = { value: string | number | null; editable: Editable; resolved?: string; choices?: Array<{ id: string; label: string }> };
@@ -42,28 +44,27 @@ const keys = ['name', 'color', 'emoji', 'model', 'runtime', 'access', 'idleSleep
 const policyKeys = ['sandbox', 'approvalPolicy'] as const;
 type Draft = Partial<Record<typeof keys[number] | typeof policyKeys[number], string>>;
 const labels: Record<typeof keys[number], string> = { name: 'Name', color: 'Color', emoji: 'Emoji', model: 'Model', runtime: 'View on next wake', access: 'Access on next wake', idleSleep: 'Auto-sleep', contextWindow: 'Context on next wake' };
-const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 function settingsFrom(value: unknown, agentId: string, projectId?: string): Settings {
-  if (!object(value) || value.agentId !== agentId || typeof value.sleeping !== 'boolean' || !object(value.settings)) throw new Error('The host did not return editable settings for this agent.');
+  if (!isRecord(value) || value.agentId !== agentId || typeof value.sleeping !== 'boolean' || !isRecord(value.settings)) throw new Error('The host did not return editable settings for this agent.');
   const settings: Record<string, Setting> = {};
   for (const key of [...keys, 'orchestrator']) {
     const field = value.settings[key];
-    if (!object(field) || !['always', 'sleeping', 'never'].includes(String(field.editable)) || !(field.value === null || typeof field.value === 'string' || typeof field.value === 'number')) throw new Error('The host settings are incomplete. No defaults have been substituted.');
+    if (!isRecord(field) || !['always', 'sleeping', 'never'].includes(String(field.editable)) || !(field.value === null || typeof field.value === 'string' || typeof field.value === 'number')) throw new Error('The host settings are incomplete. No defaults have been substituted.');
     if (field.resolved !== undefined && typeof field.resolved !== 'string') throw new Error('The host setting resolution is unavailable.');
-    if (field.choices !== undefined && (!Array.isArray(field.choices) || !field.choices.every((choice) => object(choice) && typeof choice.id === 'string' && typeof choice.label === 'string'))) throw new Error('The host setting choices are unavailable.');
+    if (field.choices !== undefined && (!Array.isArray(field.choices) || !field.choices.every((choice) => isRecord(choice) && typeof choice.id === 'string' && typeof choice.label === 'string'))) throw new Error('The host setting choices are unavailable.');
     settings[key] = field as Setting;
   }
   let executionPolicy: MobileExecutionPolicyCapability | undefined;
   if (value.executionPolicy !== undefined) {
     if (!projectId || value.projectId !== projectId) throw new Error('The host settings do not match the selected registered project. Select the agent again.');
     const capability = value.executionPolicy;
-    if (!object(capability) || typeof capability.expectedState !== 'string' || !/^[a-f0-9]{48}$/.test(capability.expectedState) || capability.version !== 1 || typeof capability.provider !== 'string'
+    if (!isRecord(capability) || typeof capability.expectedState !== 'string' || !/^[a-f0-9]{48}$/.test(capability.expectedState) || capability.version !== 1 || typeof capability.provider !== 'string'
       || !['chat', 'terminal', 'headless'].includes(String(capability.runtime))
       || capability.cliVersion !== undefined && typeof capability.cliVersion !== 'string'
       || typeof value.epoch !== 'string' || !value.epoch || value.epoch.length > 128) throw new Error('The host execution-policy capability is incomplete. Reload settings.');
     for (const axis of policyKeys) {
       const field = value.settings[axis], choices = axis === 'sandbox' ? SANDBOX_MODES : APPROVAL_POLICIES;
-      if (!object(field) || !['always', 'sleeping', 'never'].includes(String(field.editable))
+      if (!isRecord(field) || !['always', 'sleeping', 'never'].includes(String(field.editable))
         || field.value !== null && !(choices as readonly unknown[]).includes(field.value)) throw new Error('The saved execution policy cannot be verified.');
       settings[axis] = field as Setting;
     }
@@ -72,7 +73,7 @@ function settingsFrom(value: unknown, agentId: string, projectId?: string): Sett
   let orchestration: Helpers | null = null;
   if (value.orchestration != null) {
     const policy = value.orchestration;
-    if (!object(policy) || !['orchestrate', 'crossProjectHelpers', 'connectToDispatcher'].every((key) => typeof policy[key] === 'boolean')
+    if (!isRecord(policy) || !['orchestrate', 'crossProjectHelpers', 'connectToDispatcher'].every((key) => typeof policy[key] === 'boolean')
       || !(policy.autoHelpers === null || typeof policy.autoHelpers === 'boolean') || typeof policy.access !== 'string' || typeof policy.control !== 'string'
       || typeof policy.maxHelpers !== 'number' || typeof policy.maxHelpersCap !== 'number'
       || !Array.isArray(policy.controls) || !policy.controls.every((choice) => typeof choice === 'string')
@@ -83,7 +84,6 @@ function settingsFrom(value: unknown, agentId: string, projectId?: string): Sett
 }
 const draftFrom = (value: Settings): Draft => Object.fromEntries([...keys, ...(value.executionPolicy ? policyKeys : [])].map((key) => [key, String(value.settings[key].value ?? '')]));
 const helpersFrom = (value: Settings): HelperDraft => value.orchestration ? Object.fromEntries(helperKeys.map((key) => [key, value.orchestration![key]])) : {};
-const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 /** Host values and host commands only. Never mount local filesystem/configuration hooks. */
 export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
@@ -210,7 +210,7 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
     try {
       if (!apply) {
         const result = await remoteCommand<unknown>(satelliteId, { type: 'agent.providerPreview', contractVersion: 2, agentId, provider });
-        if (!object(result) || result.agentId !== agentId || result.provider !== provider || typeof result.expectedState !== 'string' || typeof result.canSave !== 'boolean' || !Array.isArray(result.settingsReset) || !result.settingsReset.every((field) => typeof field === 'string')) throw new Error('The host did not return a valid CLI preview.');
+        if (!isRecord(result) || result.agentId !== agentId || result.provider !== provider || typeof result.expectedState !== 'string' || typeof result.canSave !== 'boolean' || !Array.isArray(result.settingsReset) || !result.settingsReset.every((field) => typeof field === 'string')) throw new Error('The host did not return a valid CLI preview.');
         if (result.compatibility !== undefined && !isManagedCompatibilityReceipt(result.compatibility) || result.carryOver !== undefined && !isManagedPluginCarryOverDiff(result.carryOver)) throw new Error('The host returned incomplete plugin compatibility evidence. Preview again on the executing desktop.');
         if (current === generation.current && humanCurrent()) setPreview(result as unknown as Preview);
       } else {

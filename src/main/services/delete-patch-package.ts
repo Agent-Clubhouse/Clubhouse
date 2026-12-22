@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto';
 import { isSafeHandoffPath } from '../../shared/handoff-manifest';
 import { DELETE_PATCH_LIMITS } from './delete-patch-artifacts';
+import { isRecord } from '../../shared/records';
 
 export const DELETE_PATCH_SOURCE_LIMITS = { files: 4096, directories: 4096, fileBytes: 8 * 1024 ** 2,
   workingBytes: 16 * 1024 ** 2, plainPatchBytes: 8 * 1024 ** 2, indexPatchBytes: 8 * 1024 ** 2, bundleBytes: 24 * 1024 ** 2,
@@ -13,7 +14,6 @@ export interface DeletePatchPackage {
   base: string; indexEntries: string; indexPatch: string; bundle: string; files: DeletePatchFile[];
 }
 const fail = (): never => { throw new Error('patch_package_invalid'); };
-const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const keys = (v: Record<string, unknown>, expected: string[]) => Object.keys(v).sort().join(',') === expected.sort().join(',');
 const matches = (v: unknown, pattern: RegExp): v is string => typeof v === 'string' && pattern.test(v);
 function decode(value: unknown, maximum: number) {
@@ -27,7 +27,7 @@ export function parseDeletePatchPackage(bytes: Buffer): DeletePatchPackage {
   let raw: unknown, encoded: string;
   try { encoded = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); raw = JSON.parse(encoded); }
   catch { return fail(); }
-  if (!object(raw) || JSON.stringify(raw) !== encoded || !keys(raw, ['format', 'version', 'head', 'sourceVersion', 'base', 'indexEntries', 'indexPatch', 'bundle', 'files'])
+  if (!isRecord(raw) || JSON.stringify(raw) !== encoded || !keys(raw, ['format', 'version', 'head', 'sourceVersion', 'base', 'indexEntries', 'indexPatch', 'bundle', 'files'])
     || raw.format !== 'clubhouse-delete-patch' || raw.version !== 1 || !matches(raw.head, /^[a-f0-9]{40}$/)
     || !matches(raw.base, /^[a-f0-9]{40}$/) || !matches(raw.sourceVersion, /^[a-f0-9]{64}$/)
     || typeof raw.indexEntries !== 'string' || Buffer.byteLength(raw.indexEntries) > 2 * 1024 ** 2
@@ -49,7 +49,7 @@ export function parseDeletePatchPackage(bytes: Buffer): DeletePatchPackage {
     || !createHash('sha1').update(pack.subarray(0, -20)).digest().equals(pack.subarray(-20))) fail();
   const paths = new Set<string>(); let total = 0;
   for (const item of value.files) {
-    if (!object(item) || !keys(item, ['path', 'mode', 'sha256', 'content']) || !isSafeHandoffPath(item.path)
+    if (!isRecord(item) || !keys(item, ['path', 'mode', 'sha256', 'content']) || !isSafeHandoffPath(item.path)
       || paths.has(item.path) || !['100644', '100755'].includes(item.mode) || !matches(item.sha256, /^[a-f0-9]{64}$/)) fail();
     const data = decode(item.content, DELETE_PATCH_SOURCE_LIMITS.fileBytes); total += data.length;
     if (total > DELETE_PATCH_SOURCE_LIMITS.workingBytes || createHash('sha256').update(data).digest('hex') !== item.sha256) fail();

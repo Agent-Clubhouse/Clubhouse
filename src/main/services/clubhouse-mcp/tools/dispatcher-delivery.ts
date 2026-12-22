@@ -44,6 +44,7 @@ import { wakeWiredAgent, type WakeAgentRequest, type DurableAgentLocation } from
 import { dispatcherAdmissionsHeld, dispatcherNeedsRestart, dispatcherStopGeneration, holdDispatcherUntilRestart, notifyDispatcherAdmissionChange, onDispatcherAdmissionChange, releaseDispatcherAfterRestart, waitForDispatcherRestart, _resetDispatcherDeliveryHoldForTesting } from './dispatcher-delivery-hold';
 import { dispatcherRecoveryBudget } from '../../dispatcher/dispatcher-recovery-budget';
 import { bindingManager } from '../binding-manager';
+import { errorText } from '../../../../shared/error-text';
 
 /** The Dispatcher as a connected agent sees it, for the wake grant. */
 const DISPATCHER_TARGET: GrantCallTarget = { kind: 'agent', relations: ['connected'], isDispatcher: true };
@@ -184,10 +185,6 @@ function inOrder<T>(key: string, fn: (heldForRestart: boolean, admit: () => void
     if (queues.get(key) === tail) queues.delete(key);
   });
   return Promise.race([run, refusal]).finally(stop);
-}
-
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
 }
 
 /**

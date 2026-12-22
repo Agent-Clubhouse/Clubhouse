@@ -20,6 +20,7 @@ import type { McpToolResult } from './types';
 import { bindingManager } from './binding-manager';
 import { ImportAgentReceiptError } from '../project-import/types';
 import { getDispatcherState, isDispatcherAgentId } from '../dispatcher/dispatcher-service';
+import { errorText } from '../../../shared/error-text';
 
 const TOOL = 'create_managed_agent';
 const json = (value: object, isError = false): McpToolResult => ({
@@ -226,7 +227,7 @@ export async function createDispatcherManagedAgent(
       return json({
         status: outcome, connectedToDispatcher: false, receipt: { id: receiptId, outcome, ...(config && { agentId: config.id }) },
         error: message,
-        ...(cleanup.length && { rollbackErrors: cleanup.map((e) => e instanceof Error ? e.message : String(e)) }),
+        ...(cleanup.length && { rollbackErrors: cleanup.map(errorText) }),
       }, true);
     }
   };

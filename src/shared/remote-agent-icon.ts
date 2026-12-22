@@ -1,5 +1,6 @@
 import { ICON_DATA_URL_MAX_LENGTH } from './icon-limits';
 import { HOST_OPERATION_LIMITS, isHostOperationAdmission, isHostOperationReceipt, isRevision, type HostOperationAdmission, type HostOperationReceipt } from './remote-host-operation';
+import { isRecord } from './records';
 
 /**
  * Agent icon upload and removal on a selected host: the one shared path for the agent settings page
@@ -43,19 +44,18 @@ export const AGENT_ICON_LIMITS = {
 export const AGENT_ICON_ERROR_PREFIX = 'agent_icon';
 export const AGENT_ICON_PNG_PREFIX = 'data:image/png;base64,';
 
-const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const id = (v: unknown): v is string => typeof v === 'string' && /^[a-zA-Z0-9_-]{1,200}$/.test(v);
-export const isAgentIconTarget = (v: unknown): v is AgentIconTarget => object(v)
+export const isAgentIconTarget = (v: unknown): v is AgentIconTarget => isRecord(v)
   && Object.keys(v).every(k => k === 'projectId' || k === 'agentId') && id(v.projectId) && id(v.agentId);
 export const sameAgentIconTarget = (a: AgentIconTarget, b: AgentIconTarget) => a.projectId === b.projectId && a.agentId === b.agentId;
 
 export function isAgentIconView(v: unknown, target: AgentIconTarget): v is AgentIconView {
-  return object(v) && v.version === 1 && isAgentIconTarget(v.target) && sameAgentIconTarget(v.target, target) && isRevision(v.revision)
+  return isRecord(v) && v.version === 1 && isAgentIconTarget(v.target) && sameAgentIconTarget(v.target, target) && isRevision(v.revision)
     && typeof v.hasImage === 'boolean' && (v.emoji === null || typeof v.emoji === 'string' && v.emoji.length <= 64)
     && typeof v.editable === 'boolean' && (v.reason === undefined || v.reason === 'agent_running')
     && Object.keys(v).every(k => ['version', 'target', 'revision', 'hasImage', 'emoji', 'editable', 'reason'].includes(k));
 }
-const isSummary = (s: unknown): s is AgentIconSummary => object(s) && (s.action === 'set' || s.action === 'remove')
+const isSummary = (s: unknown): s is AgentIconSummary => isRecord(s) && (s.action === 'set' || s.action === 'remove')
   && Number.isSafeInteger(s.bytes) && (s.bytes as number) >= 0 && (s.bytes as number) <= AGENT_ICON_LIMITS.dataUrlChars
   && (s.digest === null || isRevision(s.digest)) && (s.action === 'set') === (s.digest !== null);
 export function isAgentIconAdmission(v: unknown, change: AgentIconChange): v is AgentIconAdmission {

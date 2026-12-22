@@ -1,4 +1,5 @@
 import { HOST_OPERATION_LIMITS, isHostOperationAdmission, isHostOperationReceipt, isRevision, type HostOperationAdmission, type HostOperationReceipt } from './remote-host-operation';
+import { isRecord } from './records';
 
 /**
  * Folder settings that use a native folder picker locally: the Goobers instance root and plugin
@@ -38,10 +39,9 @@ export type FolderSettingReceipt = HostOperationReceipt<FolderSettingTarget>;
 export const FOLDER_SETTING_LIMITS = { pathChars: 4096, rows: 200, bodyBytes: 16 * 1024, responseBytes: 256 * 1024, records: HOST_OPERATION_LIMITS.records } as const;
 export const FOLDER_SETTING_ERROR_PREFIX = 'folder_setting';
 
-const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const segment = (v: unknown): v is string => typeof v === 'string' && /^[a-zA-Z0-9_.-]{1,200}$/.test(v) && v !== '.' && v !== '..';
 export const hasControlCharacter = (value: string): boolean => [...value].some(c => { const code = c.charCodeAt(0); return code < 32 || code === 127; });
-export const isFolderSettingTarget = (v: unknown): v is FolderSettingTarget => object(v) && (v.kind === 'goobers.instanceRoot'
+export const isFolderSettingTarget = (v: unknown): v is FolderSettingTarget => isRecord(v) && (v.kind === 'goobers.instanceRoot'
   ? Object.keys(v).length === 1
   : v.kind === 'plugin.directory' && Object.keys(v).every(k => ['kind', 'pluginId', 'scope', 'key'].includes(k))
     && segment(v.pluginId) && segment(v.scope) && segment(v.key));
@@ -50,16 +50,16 @@ const canonical = (t: FolderSettingTarget) => t.kind === 'goobers.instanceRoot' 
 export const isFolderSettingValue = (v: unknown): v is string => typeof v === 'string' && v.length <= FOLDER_SETTING_LIMITS.pathChars && !hasControlCharacter(v);
 
 export function isFolderSettingsView(v: unknown): v is FolderSettingsView {
-  return object(v) && v.version === 1 && typeof v.truncated === 'boolean' && Array.isArray(v.settings) && v.settings.length <= FOLDER_SETTING_LIMITS.rows
+  return isRecord(v) && v.version === 1 && typeof v.truncated === 'boolean' && Array.isArray(v.settings) && v.settings.length <= FOLDER_SETTING_LIMITS.rows
     && Object.keys(v).every(k => ['version', 'settings', 'truncated'].includes(k))
-    && v.settings.every(r => object(r) && isFolderSettingTarget(r.target) && typeof r.label === 'string' && r.label.length > 0 && r.label.length <= 300
+    && v.settings.every(r => isRecord(r) && isFolderSettingTarget(r.target) && typeof r.label === 'string' && r.label.length > 0 && r.label.length <= 300
       && typeof r.scope === 'string' && r.scope.length > 0 && r.scope.length <= 300
       && (r.description === undefined || typeof r.description === 'string' && r.description.length <= 1000)
       && isFolderSettingValue(r.value) && isRevision(r.revision)
-      && (r.check === undefined || object(r.check) && typeof r.check.ok === 'boolean' && (r.check.message === undefined || typeof r.check.message === 'string' && r.check.message.length <= 1000)))
+      && (r.check === undefined || isRecord(r.check) && typeof r.check.ok === 'boolean' && (r.check.message === undefined || typeof r.check.message === 'string' && r.check.message.length <= 1000)))
     && new Set(v.settings.map(r => JSON.stringify(canonical((r as FolderSettingRow).target)))).size === v.settings.length;
 }
-const isSummary = (s: unknown): s is FolderSettingSummary => object(s) && Object.keys(s).length === 1 && isFolderSettingValue(s.value);
+const isSummary = (s: unknown): s is FolderSettingSummary => isRecord(s) && Object.keys(s).length === 1 && isFolderSettingValue(s.value);
 export function isFolderSettingAdmission(v: unknown, change: FolderSettingChange): v is FolderSettingAdmission {
   // The host may canonicalize a typed path, but an empty request must stay a clear and a path must stay a path.
   return isHostOperationAdmission(v, isSummary) && (change.value === '') === (v.summary.value === '');

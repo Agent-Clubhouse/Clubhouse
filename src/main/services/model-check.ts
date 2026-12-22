@@ -11,10 +11,7 @@ import { appLog } from './log-service';
 import { observeHelperModelCatalog } from './helper-model-catalog';
 import { getProvider } from '../orchestrators';
 import type { ModelInfo, ModelList, OrchestratorId, OrchestratorProvider } from '../orchestrators';
-
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
+import { errorText } from '../../shared/error-text';
 
 /** The provider's model list for its local login, or null when the provider can't list models. */
 export async function modelListFor(provider: OrchestratorProvider, refresh = false): Promise<ModelList | null> {

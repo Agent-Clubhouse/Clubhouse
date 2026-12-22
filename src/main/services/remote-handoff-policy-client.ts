@@ -1,4 +1,5 @@
-import { parseHandoffPolicyChange, parseHandoffPolicyIntent, parseHandoffPolicyView, policyProjectId, policyObject,
+import { isRecord } from '../../shared/records';
+import { parseHandoffPolicyChange, parseHandoffPolicyIntent, parseHandoffPolicyView, policyProjectId,
   type HandoffPolicyChange, type HandoffPolicyIntent, type HandoffPolicyOutcome } from '../../shared/remote-handoff-policy';
 
 export interface HandoffPolicyTransport {
@@ -20,7 +21,7 @@ export class HandoffPolicyClient {
     return value;
   }
   private outcome(raw: unknown): HandoffPolicyOutcome {
-    if (!policyObject(raw) || !['pending', 'completed', 'unknown', 'refused'].includes(raw.state as string)
+    if (!isRecord(raw) || !['pending', 'completed', 'unknown', 'refused'].includes(raw.state as string)
       || raw.state === 'refused' && (typeof raw.code !== 'string' || raw.notDispatched !== true)) throw new Error('handoff_policy_response_unconfirmed');
     return raw as unknown as HandoffPolicyOutcome;
   }

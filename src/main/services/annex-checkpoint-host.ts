@@ -17,9 +17,9 @@ import { knownQuickAgents, quickRuntimeIsCurrent } from './quick-agent-events';
 import { getDispatcherAgentId, getDispatcherChatAgentId, getDispatcherPath, getDispatcherChatPath } from './dispatcher/dispatcher-service';
 import { DISPATCHER_PROJECT_ID } from '../../shared/dispatcher-types';
 import { readCheckpointOperation, applyCheckpointOperation, CheckpointOperationError } from './agent-runtime/checkpoint-tracker';
+import { isRecord } from '../../shared/records';
 
 const fail = (reason: string): never => { throw new HostOperationError(`${PREFIX}_${reason}`); };
-const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const hash = (v: unknown): string => createHash('sha256').update(JSON.stringify(v)).digest('hex');
 interface ResolvedTarget { signature: string; current(): boolean }
 /** Pin the host's namespace, including a replaced same-named worktree, without accepting a caller path. */
@@ -103,7 +103,7 @@ export function createCheckpointHost(overrides: Partial<CheckpointHostDeps> = {}
   }
   const adapter: HostOperationAdapter<CheckpointChange, CheckpointTarget, CheckpointSummary, RevertResult> = {
     parse(raw) {
-      if (!object(raw) || !Object.keys(raw).every(k => ['target', 'revision', 'action', 'force'].includes(k)) || !isCheckpointTarget(raw.target)
+      if (!isRecord(raw) || !Object.keys(raw).every(k => ['target', 'revision', 'action', 'force'].includes(k)) || !isCheckpointTarget(raw.target)
         || !isRevision(raw.revision) || raw.action !== 'revert' && raw.action !== 'undo'
         || raw.force !== undefined && typeof raw.force !== 'boolean' || raw.action === 'undo' && raw.force === true) return fail('invalid');
       return { target: raw.target, revision: raw.revision, action: raw.action, ...(raw.force !== undefined && { force: raw.force }) } as CheckpointChange;

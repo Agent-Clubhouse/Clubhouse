@@ -1,6 +1,7 @@
 import { isValidPluginId } from './manifest-validator';
 import { isProviderSkillName } from './remote-agent-provider-skills';
 import { isSafeRemoteConfigId } from './remote-durable-config';
+import { isRecord } from './records';
 
 export const PLUGIN_AGENT_CONFIG_LIMITS = {
   maxBodyBytes: 256 * 1024,
@@ -73,16 +74,12 @@ export function remoteSourceAgentTemplatePath(projectId: string, agentName: stri
   return `/api/v1/projects/${encodeURIComponent(projectId)}/source-agent-templates/${encodeURIComponent(agentName)}`;
 }
 
-function isPlainObject(v: unknown): v is Record<string, unknown> {
-  return !!v && typeof v === 'object' && !Array.isArray(v);
-}
-
 export function isRemotePluginAgentDefaultsResponse(
   v: unknown,
   projectId: string,
   pluginId: string,
 ): v is RemotePluginAgentDefaultsResponse {
-  return isPlainObject(v) && v.version === 1 && v.projectId === projectId && v.pluginId === pluginId && v.saved === true;
+  return isRecord(v) && v.version === 1 && v.projectId === projectId && v.pluginId === pluginId && v.saved === true;
 }
 
 export function isRemotePluginManagedPartsSetResponse(
@@ -90,11 +87,11 @@ export function isRemotePluginManagedPartsSetResponse(
   projectId: string,
   pluginId: string,
 ): v is RemotePluginManagedPartsSetResponse {
-  return isPlainObject(v)
+  return isRecord(v)
     && v.version === 1
     && v.projectId === projectId
     && v.pluginId === pluginId
-    && isPlainObject(v.result)
+    && isRecord(v.result)
     && Array.isArray(v.result.notes)
     && v.result.notes.every((n) => typeof n === 'string');
 }
@@ -104,11 +101,11 @@ export function isRemotePluginManagedPartsReadResponse(
   projectId: string,
   pluginId: string,
 ): v is RemotePluginManagedPartsReadResponse {
-  return isPlainObject(v)
+  return isRecord(v)
     && v.version === 1
     && v.projectId === projectId
     && v.pluginId === pluginId
-    && isPlainObject(v.parts)
+    && isRecord(v.parts)
     && (v.parts.instructions === null || typeof v.parts.instructions === 'string')
     && Array.isArray(v.parts.mcpServers)
     && v.parts.mcpServers.every((s) => typeof s === 'string');
@@ -119,7 +116,7 @@ export function isRemoteSourceSkillWriteResponse(
   projectId: string,
   skillName: string,
 ): v is RemoteSourceSkillWriteResponse {
-  return isPlainObject(v) && v.version === 1 && v.projectId === projectId && v.skillName === skillName && v.saved === true;
+  return isRecord(v) && v.version === 1 && v.projectId === projectId && v.skillName === skillName && v.saved === true;
 }
 
 export function isRemoteSourceSkillDeleteResponse(
@@ -127,7 +124,7 @@ export function isRemoteSourceSkillDeleteResponse(
   projectId: string,
   skillName: string,
 ): v is RemoteSourceSkillDeleteResponse {
-  return isPlainObject(v) && v.version === 1 && v.projectId === projectId && v.skillName === skillName && v.deleted === true;
+  return isRecord(v) && v.version === 1 && v.projectId === projectId && v.skillName === skillName && v.deleted === true;
 }
 
 export function isRemoteSourceAgentTemplateWriteResponse(
@@ -135,7 +132,7 @@ export function isRemoteSourceAgentTemplateWriteResponse(
   projectId: string,
   agentName: string,
 ): v is RemoteSourceAgentTemplateWriteResponse {
-  return isPlainObject(v) && v.version === 1 && v.projectId === projectId && v.agentName === agentName && v.saved === true;
+  return isRecord(v) && v.version === 1 && v.projectId === projectId && v.agentName === agentName && v.saved === true;
 }
 
 export function isRemoteSourceAgentTemplateDeleteResponse(
@@ -143,7 +140,7 @@ export function isRemoteSourceAgentTemplateDeleteResponse(
   projectId: string,
   agentName: string,
 ): v is RemoteSourceAgentTemplateDeleteResponse {
-  return isPlainObject(v) && v.version === 1 && v.projectId === projectId && v.agentName === agentName && v.deleted === true;
+  return isRecord(v) && v.version === 1 && v.projectId === projectId && v.agentName === agentName && v.deleted === true;
 }
 
 export { isSafeRemoteConfigId, isValidPluginId, isProviderSkillName };

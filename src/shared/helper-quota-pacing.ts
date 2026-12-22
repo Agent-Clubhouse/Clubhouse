@@ -5,6 +5,7 @@
 
 import { isMachineFingerprint } from './agent-address';
 import { QUOTA_CALIBRATION_PLANS } from './helper-burn-pressure';
+import { isRecord } from './records';
 
 export const PACING_COHORT_RETENTION_MS = 30 * 24 * 60 * 60_000;
 export const PACING_MAX_PAIRS = 128;
@@ -69,7 +70,6 @@ export interface PersistedPacingCohort {
   touchedAtMs: number;
 }
 
-const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const bp = (v: unknown): v is number => finite(v) && Number.isInteger(v) && v >= 0 && v <= 10_000;
 function publicKey(v: unknown): v is string {
@@ -87,10 +87,10 @@ export function normalizePacingCohorts(raw: unknown, now: number): PersistedPaci
   if (!Array.isArray(raw)) return [];
   const cohorts = new Map<string, PersistedPacingCohort>();
   for (const row of raw) {
-    if (!isObj(row) || !publicKey(row.provider) || !publicKey(row.modelGroup)
+    if (!isRecord(row) || !publicKey(row.provider) || !publicKey(row.modelGroup)
       || typeof row.plan !== 'string' || (row.plan !== 'unknown' && !QUOTA_CALIBRATION_PLANS.some((p) => p === row.plan))
       || !finite(row.touchedAtMs) || row.touchedAtMs < now - PACING_COHORT_RETENTION_MS || row.touchedAtMs > now || !Array.isArray(row.pairs)) continue;
-    const pairs = row.pairs.filter((p): p is PersistedPacingCohort['pairs'][number] => isObj(p)
+    const pairs = row.pairs.filter((p): p is PersistedPacingCohort['pairs'][number] => isRecord(p)
       && finite(p.atMs) && p.atMs <= now && p.atMs >= now - PACING_COHORT_RETENTION_MS && bp(p.delta5hBp) && bp(p.deltaWeeklyBp)
       && (p.delta5hBp > 0 || p.deltaWeeklyBp > 0))
       .map((p) => ({ atMs: p.atMs, delta5hBp: p.delta5hBp, deltaWeeklyBp: p.deltaWeeklyBp }))
@@ -267,7 +267,7 @@ const POOL_KEYS = [
 const FIVE_HOUR_KEYS = ['usedBp', 'resetsAtMs', 'limitReached'] as const;
 
 function parsePeerFiveHour(raw: unknown): PeerFiveHourSnapshot {
-  if (!isObj(raw) || !hasOnlyKeys(raw, FIVE_HOUR_KEYS) || !bp(raw.usedBp) || !nullableTimestamp(raw.resetsAtMs)
+  if (!isRecord(raw) || !hasOnlyKeys(raw, FIVE_HOUR_KEYS) || !bp(raw.usedBp) || !nullableTimestamp(raw.resetsAtMs)
     || (raw.limitReached !== undefined && typeof raw.limitReached !== 'boolean')) {
     throw new Error('Invalid quota forecast response.');
   }
@@ -279,7 +279,7 @@ function parsePeerFiveHour(raw: unknown): PeerFiveHourSnapshot {
 }
 
 function parsePeerPoolForecast(raw: unknown): PeerPoolForecast {
-  if (!isObj(raw) || !hasOnlyKeys(raw, POOL_KEYS)
+  if (!isRecord(raw) || !hasOnlyKeys(raw, POOL_KEYS)
     || !publicKey(raw.provider) || !publicKey(raw.pool) || !publicKey(raw.windowKey)
     || !isCalibrationPlanOrNull(raw.calibrationPlan)
     || !nonNegInt(raw.asOfMs) || !bp(raw.usedBp) || !nullableTimestamp(raw.resetsAtMs)
@@ -315,7 +315,7 @@ function parsePeerPoolForecast(raw: unknown): PeerPoolForecast {
 
 /** Reconstruct an allowlisted peer quota forecast snapshot; never spread peer-provided fields. */
 export function parseAnnexQuotaForecastSnapshot(raw: unknown): AnnexQuotaForecastSnapshot {
-  if (!isObj(raw) || !hasOnlyKeys(raw, SNAPSHOT_KEYS)
+  if (!isRecord(raw) || !hasOnlyKeys(raw, SNAPSHOT_KEYS)
     || raw.version !== 1
     || typeof raw.machine !== 'string' || raw.machine !== raw.machine.toLowerCase() || !isMachineFingerprint(raw.machine)
     || !nonNegInt(raw.generatedAtMs)
@@ -332,7 +332,7 @@ export function parseAnnexQuotaForecastSnapshot(raw: unknown): AnnexQuotaForecas
 
 /** Strictly normalize opt-in per-peer/per-provider shared quota pool settings. Default is empty (off). */
 export function normalizeSharedQuotaPools(raw: unknown): SharedQuotaPoolsSetting {
-  if (!isObj(raw)) return {};
+  if (!isRecord(raw)) return {};
   const out: SharedQuotaPoolsSetting = {};
   const entries = Object.keys(raw).sort();
   let peerCount = 0;
@@ -365,7 +365,7 @@ const BURN_RECEIPT_KEYS = [
 
 /** Strict allowlisted reader for persisted `AutoBurnPacingReceipt` entries in the decision ledger. */
 export function readAutoBurnPacingReceipt(raw: unknown): AutoBurnPacingReceipt | undefined {
-  if (!isObj(raw) || !hasOnlyKeys(raw, BURN_RECEIPT_KEYS)) return undefined;
+  if (!isRecord(raw) || !hasOnlyKeys(raw, BURN_RECEIPT_KEYS)) return undefined;
   if (!isConfidence(raw.confidence) || typeof raw.usedForRanking !== 'boolean' || !publicKey(raw.pool)
     || !bp(raw.effectiveUsedBp) || (raw.effectiveFiveHourUsedBp !== undefined && !bp(raw.effectiveFiveHourUsedBp))
     || !bp(raw.usableWeeklyBp)

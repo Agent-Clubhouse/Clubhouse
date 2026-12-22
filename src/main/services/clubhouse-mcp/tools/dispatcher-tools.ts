@@ -46,13 +46,10 @@ import { describeHelper, helperStatus, nameOfProject, projectName } from './help
 import { numberWithDefault, requireString } from './validation';
 import { isDisposedAgent } from '../../../../shared/agent-helpers';
 import type { DurableAgentConfig, Project } from '../../../../shared/types';
+import { errorText } from '../../../../shared/error-text';
 
 function jsonResult(value: unknown): McpToolResult {
   return { content: [{ type: 'text', text: JSON.stringify(value, null, 2) }] };
-}
-
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
 }
 
 interface ConnectedAgent {

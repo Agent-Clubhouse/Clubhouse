@@ -5,6 +5,7 @@ import {
   isRandomId, randomId, REGISTERED_REDIRECT, snapshotBinding, snapshotTarget, TYPES, withLoopback,
   type Binding, type Loopback, type Target,
 } from './host-entry';
+import { isRecord } from '../../../shared/records';
 
 type Fields = Readonly<Record<string, unknown>>;
 export interface ServiceRequest {
@@ -333,10 +334,6 @@ export interface ConnectionHost extends AuthorityHost {
     expiresAt: number): boolean;
 }
 
-function record(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
 const skew = 5;
 type Exchange =
   | { kind: 'login'; registration: Registration; previous: Binding | null }
@@ -366,7 +363,7 @@ async function exchange(
   op.signal.addEventListener('abort', clear, { once: true });
   try {
     const sent = await key.send(op, { kind: 'token', target, authority: issuance, submit }, body => {
-      if (!record(body)) return;
+      if (!isRecord(body)) return;
       const { token_type, access_token, refresh_token, expires_in, family_id } = body;
       if (token_type !== 'DPoP' || typeof access_token !== 'string' || !access_token
         || typeof refresh_token !== 'string' || !refresh_token || typeof expires_in !== 'number'
@@ -470,7 +467,7 @@ export async function connect(
             response_types: Object.freeze(['code']), scope: pins.scope,
           }),
         }, body => {
-          if (record(body) && typeof body.client_id === 'string' && !('client_secret' in body)) clientId = body.client_id;
+          if (isRecord(body) && typeof body.client_id === 'string' && !('client_secret' in body)) clientId = body.client_id;
         }, unavailable);
         if (!registered || !clientId || !live(op)) return;
       }

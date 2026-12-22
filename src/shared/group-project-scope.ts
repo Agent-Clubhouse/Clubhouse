@@ -1,15 +1,12 @@
 import type { GroupProjectMemberView, GroupProjectScope, GroupProjectScopeOptions } from './group-project-types';
 import { parseAgentAddress } from './agent-address';
+import { isRecord } from './records';
 
 export class GroupProjectScopeError extends Error {
   constructor(readonly code: 'invalid_scope' | 'network_unavailable', message: string) {
     super(message);
     this.name = 'GroupProjectScopeError';
   }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 function projectId(value: unknown, registered: ReadonlySet<string>): string {

@@ -1,3 +1,4 @@
+import { isRecord } from '../../shared/records';
 /**
  * Plain requests to another computer: what must be right before one is sent, and how its answer is read.
  *
@@ -5,7 +6,6 @@
  * nothing else the host sent goes further; `checked` looks at the named fields and passes the whole
  * value on. Either way, one wrong field refuses the answer.
  */
-import { isPlainObject } from '../../shared/remote-connections-parity';
 
 export type HostMethod = 'GET' | 'POST' | 'PATCH' | 'DELETE';
 export type HostSend = (machine: string, method: HostMethod, path: string, body?: Record<string, unknown>) => Promise<unknown>;
@@ -49,7 +49,7 @@ export const text = matching((value): value is string => typeof value === 'strin
 export const bool = matching((value): value is boolean => typeof value === 'boolean');
 export const num = matching((value): value is number => Number.isFinite(value));
 export const count = matching((value): value is number => Number.isSafeInteger(value) && (value as number) >= 0);
-export const anyRecord = matching(isPlainObject);
+export const anyRecord = matching(isRecord);
 export const anyList = matching((value): value is unknown[] => Array.isArray(value));
 /** A field that must not be there. */
 export const absent: Read<undefined> = value => (value === undefined ? undefined : refuse());

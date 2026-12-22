@@ -1,5 +1,6 @@
 import { isSafeHandoffPath, validateHandoffBounds, type HandoffTransferBounds } from './handoff-manifest';
 import { HANDOFF_SECRET_MAX_PATHS, HANDOFF_SECRET_MAX_SETTING_BYTES } from './handoff-secret-settings';
+import { isRecord } from './records';
 
 export const HANDOFF_POLICY_FEATURE = 'project-handoff-policy';
 export interface HandoffPolicyIntent { epoch: string; id: string }
@@ -19,9 +20,8 @@ export function parseHandoffPolicyView(raw: unknown): HandoffPolicyView {
 }
 export type HandoffPolicyChange = { kind: 'bounds'; bounds: HandoffTransferBounds } | { kind: 'not-secret'; paths: string[] };
 export type HandoffPolicyOutcome = { state: 'pending' | 'completed' | 'unknown' } | { state: 'refused'; code: string; notDispatched: true };
-export function policyObject(raw: unknown): raw is Record<string, unknown> { return !!raw && typeof raw === 'object' && !Array.isArray(raw); }
 export function policyKeys(raw: unknown, keys: string[]): asserts raw is Record<string, unknown> {
-  if (!policyObject(raw) || Object.keys(raw).length !== keys.length || keys.some(k => !Object.prototype.hasOwnProperty.call(raw, k))) throw new Error('invalid_handoff_policy');
+  if (!isRecord(raw) || Object.keys(raw).length !== keys.length || keys.some(k => !Object.prototype.hasOwnProperty.call(raw, k))) throw new Error('invalid_handoff_policy');
 }
 export function policyProjectId(raw: unknown): string {
   if (typeof raw !== 'string' || !raw || raw.length > 128 || ['__proto__', 'constructor', 'prototype'].includes(raw)) throw new Error('invalid_handoff_policy');
@@ -33,7 +33,7 @@ export function parseHandoffPolicyIntent(raw: unknown): HandoffPolicyIntent {
   return { epoch: raw.epoch as string, id: raw.id as string };
 }
 export function parseHandoffPolicyChange(raw: unknown): HandoffPolicyChange {
-  if (!policyObject(raw)) throw new Error('invalid_handoff_policy');
+  if (!isRecord(raw)) throw new Error('invalid_handoff_policy');
   if (raw.kind === 'bounds') {
     policyKeys(raw, ['kind', 'bounds']); return { kind: 'bounds', bounds: validateHandoffBounds(raw.bounds as HandoffTransferBounds) };
   }

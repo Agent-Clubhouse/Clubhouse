@@ -51,6 +51,7 @@ import {
 } from '../../helper-ownership/owner-inbox';
 import { isDispatcherCoordinatorId as isDispatcherAgentId } from '../dispatcher-gate';
 import { isDispatcherEnabled } from '../../dispatcher/dispatcher-settings';
+import { errorText } from '../../../../shared/error-text';
 
 type QuestionData = ChatEventDataMap['question'];
 type QuestionRoute = NonNullable<QuestionData['routedTo']>;
@@ -60,10 +61,6 @@ const watchedParents = new Map<string, () => void>();
 
 function textResult(text: string, isError = false): McpToolResult {
   return { content: [{ type: 'text', text }], ...(isError && { isError: true }) };
-}
-
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
 }
 
 /** A refusal meant for the caller, as is. */

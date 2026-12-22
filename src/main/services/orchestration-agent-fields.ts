@@ -1,8 +1,8 @@
 /** Pure bounded field model; no service/store/provider imports or I/O. */
 import { normalizeOrchestrationConfig, ORCHESTRATION_DEFAULTS, resolveOrchestrationPolicy, type OrchestrationPolicy, type ResolvedOrchestrationPolicy } from '../../shared/orchestration-policy';
 import type { DisplayValue } from './display-settings';
+import { isRecord } from '../../shared/records';
 export type PolicyFields = { [K in keyof OrchestrationPolicy]: DisplayValue<OrchestrationPolicy[K]> };
-const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const agentDisplayInput = (field: string) => ({ field, source: 'agent' as const, observedAt: Date.now() });
 
 /** The same validated saved agent fields, without project/global settings reads. */
@@ -10,7 +10,7 @@ export function resolveAgentOrchestrationDisplay(agent: { orchestration?: unknow
   policy: ResolvedOrchestrationPolicy; fields: PolicyFields; sources: Partial<ResolvedOrchestrationPolicy['sources']>;
 } {
   const raw: unknown = agent.orchestration;
-  const shape = raw === undefined || record(raw), selected = record(raw) ? raw : {};
+  const shape = raw === undefined || isRecord(raw), selected = isRecord(raw) ? raw : {};
   const parent: unknown = agent.parentAgentId, helper = typeof parent === 'string' && !!parent;
   const roleKnown = parent === undefined || typeof parent === 'string';
   const policy = resolveOrchestrationPolicy(shape ? normalizeOrchestrationConfig(selected) : undefined, { helper });

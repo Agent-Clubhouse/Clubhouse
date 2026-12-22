@@ -3,6 +3,7 @@ import { directionKey, type ConnectionDirection } from '../../shared/connection-
 import type { AnnexDeliveryEpoch } from '../../shared/annex-delivery';
 import type { FederationPublicationGuard } from './dispatcher-federation-policy';
 import { exchangeReplica, receiveReplica, replicaCapabilities, type ReplicaSpec, type ReplicaStore } from './replica-network';
+import { isRecord } from '../../shared/records';
 
 /** A direction as sent between machines: both ends name their machine. */
 export interface WireDirection {
@@ -20,17 +21,16 @@ export interface WireDirection {
   updatedAt: string;
 }
 
-const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const agentId = (value: unknown): value is string => typeof value === 'string' && value.length <= 200 && !value.includes('@');
 const timestamp = (value: unknown): value is string => typeof value === 'string' && !Number.isNaN(Date.parse(value));
-const endpoint = (value: unknown): boolean => object(value) && agentId(value.agentId) && typeof value.machine === 'string';
+const endpoint = (value: unknown): boolean => isRecord(value) && agentId(value.agentId) && typeof value.machine === 'string';
 const keyOf = (row: WireDirection) => directionKey(
   { agentId: row.from.agentId, machineId: row.from.machine.toLowerCase() },
   { agentId: row.to.agentId, machineId: row.to.machine.toLowerCase() },
 );
 
 function parseDirections(raw: unknown, max: number): WireDirection[] {
-  if (!Array.isArray(raw) || raw.length > max || raw.some(row => !object(row)
+  if (!Array.isArray(raw) || raw.length > max || raw.some(row => !isRecord(row)
     || !endpoint(row.from) || !endpoint(row.to) || typeof row.link !== 'boolean'
     || !Array.isArray(row.disabledTools) || !timestamp(row.updatedAt))) throw new Error('Invalid connection directions.');
   // The shared durable writer validates optional link metadata and clamps clock skew.
@@ -50,7 +50,7 @@ export const CONNECTION_DIRECTIONS_PAUSED = 'connection_directions_paused';
 export const connectionDirectionsCapabilities = () => replicaCapabilities(spec);
 
 export function validateConnectionDirectionsCapabilities(raw: unknown): void {
-  if (!object(raw) || Object.keys(raw).length) throw new Error('Invalid connection direction capability request.');
+  if (!isRecord(raw) || Object.keys(raw).length) throw new Error('Invalid connection direction capability request.');
 }
 
 export interface ConnectionDirectionsReplicaPeer {
@@ -76,7 +76,7 @@ function belongsToPair(from: string, to: string, peer: ConnectionDirectionsRepli
 }
 
 function reciprocal(raw: unknown, expected: AnnexDeliveryEpoch): boolean {
-  return object(raw) && Object.keys(raw).length === 2 && raw.sender === expected.receiver && raw.receiver === expected.sender;
+  return isRecord(raw) && Object.keys(raw).length === 2 && raw.sender === expected.receiver && raw.receiver === expected.sender;
 }
 
 function directionStore(peer: ConnectionDirectionsReplicaPeer, current: () => boolean): Pick<ReplicaStore<WireDirection>, 'migrate' | 'merge' | 'page'> {
@@ -124,7 +124,7 @@ function directionStore(peer: ConnectionDirectionsReplicaPeer, current: () => bo
 }
 
 export async function receiveConnectionDirections(peer: ConnectionDirectionsReplicaPeer, raw: unknown, current: () => boolean): Promise<Record<string, unknown>> {
-  if (!object(raw) || !reciprocal(raw.epoch, peer.publication.epoch)) throw new Error('Connection direction epoch mismatch.');
+  if (!isRecord(raw) || !reciprocal(raw.epoch, peer.publication.epoch)) throw new Error('Connection direction epoch mismatch.');
   const { epoch, ...request } = raw;
   const active = () => current() && peer.publication.current() && !peer.paused() && reciprocal(epoch, peer.publication.epoch);
   const result = await receiveReplica(spec, directionStore(peer, active), peer.machine, request, active);
@@ -140,7 +140,7 @@ export async function exchangeConnectionDirections(
     assertCurrent(peer, current);
     const response = await post(peer.machine, path, body);
     assertCurrent(peer, current);
-    if (response.status === 403 && object(response.body) && response.body.error === CONNECTION_DIRECTIONS_PAUSED) {
+    if (response.status === 403 && isRecord(response.body) && response.body.error === CONNECTION_DIRECTIONS_PAUSED) {
       throw new ReplicaPausedError('Connection direction sync is paused on the peer.');
     }
     return response;
@@ -149,7 +149,7 @@ export async function exchangeConnectionDirections(
     const probe = await send(spec.capabilitiesPath, {});
     if (probe.status === 404) return 'unsupported';
     if (probe.status !== 200) throw new Error(`Connection direction capability probe answered ${probe.status}.`);
-    if (!object(probe.body) || probe.body.version !== 1 || typeof probe.body.maxRecords !== 'number'
+    if (!isRecord(probe.body) || probe.body.version !== 1 || typeof probe.body.maxRecords !== 'number'
       || !Number.isSafeInteger(probe.body.maxRecords) || probe.body.maxRecords < spec.pageSize) return 'unsupported';
 
     async function* outgoing(): AsyncIterable<WireDirection[]> {
@@ -163,7 +163,7 @@ export async function exchangeConnectionDirections(
     await exchangeReplica(spec, store, peer.machine, outgoing(), async (path, body) => {
       const response = await send(path, { ...body, epoch: peer.publication.epoch });
       if (response.status !== 200) return response;
-      if (!object(response.body) || !reciprocal(response.body.epoch, peer.publication.epoch)) throw new Error('Connection direction response epoch mismatch.');
+      if (!isRecord(response.body) || !reciprocal(response.body.epoch, peer.publication.epoch)) throw new Error('Connection direction response epoch mismatch.');
       const { epoch: _epoch, ...result } = response.body;
       if (result.version !== 1 || Object.keys(result).some(key => !['version', 'records', 'next'].includes(key))) throw new Error('Invalid connection direction response.');
       return { status: response.status, body: result };

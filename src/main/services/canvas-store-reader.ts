@@ -27,6 +27,7 @@ import {
   type CanvasViewLike,
 } from '../../shared/canvas-persistence';
 import type { CanvasMembership, CanvasNavigationSnapshot, CanvasTargetIndex, PersistedCanvasWire } from '../../shared/canvas-index-types';
+import { errorText } from '../../shared/error-text';
 
 const CANVAS_PLUGIN_ID = 'canvas';
 const KEY_INSTANCES = 'canvas-instances';
@@ -68,10 +69,6 @@ export function projectCanvasKvDir(projectPath: string): string {
   return path.join(projectPath, '.clubhouse', 'plugin-data-local', CANVAS_PLUGIN_ID, 'kv');
 }
 
-function errorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
-
 function isMissingFileError(err: unknown): boolean {
   const code = (err as NodeJS.ErrnoException | null)?.code;
   return code === 'ENOENT' || code === 'ENOTDIR';
@@ -89,7 +86,7 @@ async function missingFileParentProblem(file: string): Promise<string | undefine
     } catch (err) {
       // telemetry-exempt: returned as unreadable; the caller reports the incomplete store
       if (!entryPresent && (err as NodeJS.ErrnoException)?.code === 'ENOENT' && path.dirname(dir) !== dir) continue;
-      return errorMessage(err);
+      return errorText(err);
     }
   }
 }
@@ -105,13 +102,13 @@ async function readJsonFile(file: string, strict = false): Promise<KvRead> {
       const problem = await missingFileParentProblem(file);
       if (problem !== undefined) return { status: 'unreadable', error: problem };
     }
-    return missing ? { status: 'missing' } : { status: 'unreadable', error: errorMessage(err) };
+    return missing ? { status: 'missing' } : { status: 'unreadable', error: errorText(err) };
   }
   try {
     return { status: 'ok', value: JSON.parse(raw) };
   } catch (err) {
     // telemetry-exempt: returned as unreadable; the renderer's own load reports corrupt canvas data
-    return { status: 'unreadable', error: `invalid JSON: ${errorMessage(err)}` };
+    return { status: 'unreadable', error: `invalid JSON: ${errorText(err)}` };
   }
 }
 
@@ -260,7 +257,7 @@ export async function readCanvasStore(location: CanvasStoreLocation, options: Ca
       if (!(await fsp.stat(location.projectPath)).isDirectory()) throw new Error('Project folder is not a directory.');
     } catch (err) {
       // telemetry-exempt: returned as snapshot problems; inspectors report the unreadable store
-      return { location, canvases: null, wires: null, problems: [`Project folder is unavailable: ${errorMessage(err)}`] };
+      return { location, canvases: null, wires: null, problems: [`Project folder is unavailable: ${errorText(err)}`] };
     }
   }
   const [instances, wires] = await Promise.all([readInstances(location.kvDir, options), readWires(location.kvDir, options)]);
@@ -282,7 +279,7 @@ export async function listCanvasStoreLocations(options: CanvasStoreReadOptions =
     if (options.strict) throw err;
     // telemetry-exempt: logged; only the app-wide store is read
     appLog('core:canvas-index', 'warn', 'Could not list projects for canvas stores', {
-      meta: { error: errorMessage(err) },
+      meta: { error: errorText(err) },
     });
   }
   for (const p of projects) {
@@ -338,7 +335,7 @@ export async function getTargetCanvasIndex(kind: NavigableCanvasTargetKind, targ
     snapshots = await readAllCanvasStores({ strict: true });
   } catch (error) {
     // telemetry-exempt: Open surfaces the incomplete inventory with an actionable retry.
-    return { stores: [], error: `Registered projects could not be read. ${errorMessage(error)} Repair the project list and retry Open.` };
+    return { stores: [], error: `Registered projects could not be read. ${errorText(error)} Repair the project list and retry Open.` };
   }
   return {
     stores: snapshots.map(({ location, canvases, problems }) => ({

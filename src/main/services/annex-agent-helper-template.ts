@@ -2,12 +2,12 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { AGENT_HELPER_TEMPLATE_LIMITS as LIMIT, isAgentHelperTemplateTarget, type AgentHelperTemplateAdmission,
   type AgentHelperTemplateChange, type AgentHelperTemplateReceipt, type AgentHelperTemplateTarget, type AgentHelperTemplateView } from '../../shared/remote-agent-helper-template';
+import { isRecord } from '../../shared/records';
 export class AgentHelperTemplateError extends Error { constructor(readonly code: string) { super(code); } }
 const fail = (code: string): never => { throw new AgentHelperTemplateError(code); };
-const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const value = (v: unknown): v is string | null => v === null || typeof v === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(v);
 export function parseAgentHelperTemplateChange(raw: unknown): AgentHelperTemplateChange {
-  if (!object(raw) || Object.keys(raw).some(k => !['target', 'revision', 'expected', 'value'].includes(k))
+  if (!isRecord(raw) || Object.keys(raw).some(k => !['target', 'revision', 'expected', 'value'].includes(k))
     || !isAgentHelperTemplateTarget(raw.target) || typeof raw.revision !== 'string' || !/^[a-f0-9]{64}$/.test(raw.revision)
     || !value(raw.expected) || !value(raw.value)) return fail('agent_helper_template_invalid');
   return structuredClone(raw) as unknown as AgentHelperTemplateChange;
@@ -61,7 +61,7 @@ export class AnnexAgentHelperTemplates {
   }
   async submit(owner: string, raw: unknown, current: () => void, track?: (work: Promise<void>) => void): Promise<AgentHelperTemplateReceipt> {
     this.open(); current(); this.prune();
-    if (!object(raw) || Object.keys(raw).some(k => !['operation', 'admission'].includes(k)) || typeof raw.operation !== 'string' || typeof raw.admission !== 'string') return fail('agent_helper_template_invalid');
+    if (!isRecord(raw) || Object.keys(raw).some(k => !['operation', 'admission'].includes(k)) || typeof raw.operation !== 'string' || typeof raw.admission !== 'string') return fail('agent_helper_template_invalid');
     const record = this.records.get(raw.operation);
     if (!record || record.owner !== owner || record.token !== raw.admission || record.preparing) return fail('agent_helper_template_admission_invalid');
     if (record.receipt) { if (record.work) track?.(record.work); return structuredClone(record.receipt); }

@@ -2,13 +2,10 @@ import { create } from 'zustand';
 import type {
   GroupProject, GroupProjectCreateOptions, GroupProjectMemberView, GroupProjectOperations, GroupProjectScope, GroupProjectScopeOptions, RemoteCreateOutcome,
 } from '../../shared/group-project-types';
+import { isRecord } from '../../shared/records';
 
 function isGroupProject(v: unknown): v is GroupProject {
   return typeof v === 'object' && v !== null && typeof (v as Record<string, unknown>).id === 'string' && typeof (v as Record<string, unknown>).name === 'string';
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 export function isCompleteGroupProject(value: unknown): value is GroupProject {

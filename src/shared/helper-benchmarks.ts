@@ -5,6 +5,7 @@ import {
   type AutoLevel, type HelperDifficulty, type PresetCell, type PresetCellView, type ProviderRoutingView,
 } from './helper-routing';
 import { providerDescriptor, type BuiltinProviderId } from './providers/descriptors';
+import { isRecord } from './records';
 
 export type BenchmarkCostBasis = 'measured-api-equivalent' | 'estimated-api-equivalent' | 'unavailable';
 
@@ -86,10 +87,6 @@ export function parseStructuredModelIdentity(modelId: string): StructuredModelId
 }
 
 type ValidationResult = { ok: true; catalog: BenchmarkCatalog } | { ok: false; errors: string[] };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function isList(value: unknown): value is unknown[] {
   return Array.isArray(value);

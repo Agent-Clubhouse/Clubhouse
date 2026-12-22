@@ -16,6 +16,7 @@ import { canonicalHash } from '../asset-catalog/canonical-hash';
 import { adoptNativeMcpServer, MAX_SKILL_BUNDLE_BYTES, MAX_SKILL_FILE_BYTES, MAX_SKILL_FILES, validatePayload } from '../asset-catalog/validation';
 import { envAsNames } from './agents';
 import { ManagedError } from './service';
+import { isRecord } from '../../../shared/records';
 
 const MAX_MCP_BYTES = 1024 * 1024;
 const MAX_ENTRIES = 1000;
@@ -52,16 +53,12 @@ export interface NativeAssetRead {
 
 export class SourceError extends Error {}
 
-function record(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 export function safeName(name: string): boolean {
   return isSafeSkillPathSegment(name) && name.length <= 120 && redactSecretValues(name) === name;
 }
 
 export function missing(error: unknown): boolean {
-  return record(error) && error.code === 'ENOENT';
+  return isRecord(error) && error.code === 'ENOENT';
 }
 
 /** Recheck every component below the registered anchor, including the anchor itself. */
@@ -162,7 +159,7 @@ export async function readMcpServers(root: string, relative: string): Promise<{ 
     throw new SourceError('The local MCP configuration is not valid JSON; no values were returned.');
   }
   refuseDuplicateKeys(bytes.toString('utf8'));
-  if (!record(parsed) || !record(parsed.mcpServers)) throw new SourceError('The local MCP configuration must contain an mcpServers object.');
+  if (!isRecord(parsed) || !isRecord(parsed.mcpServers)) throw new SourceError('The local MCP configuration must contain an mcpServers object.');
   if (Object.keys(parsed.mcpServers).length > MAX_LISTED_SKILLS) throw new SourceError('The local MCP configuration exceeds the server limit.');
   return { servers: parsed.mcpServers, fingerprint: canonicalHash(bytes.toString('base64')) };
 }
@@ -242,7 +239,7 @@ export async function readDiscoveredManagedAsset(source: NativeAssetSource, id: 
  * values become names, and credentials or unsupported fields refuse it. Nothing is run.
  */
 export function mcpServerContent(name: string, raw: unknown): { content: ManagedMcpContent; droppedEnvValues: string[] } {
-  if (!record(raw) || (raw.env !== undefined && (!record(raw.env) || !Object.values(raw.env).every((v) => typeof v === 'string')))
+  if (!isRecord(raw) || (raw.env !== undefined && (!isRecord(raw.env) || !Object.values(raw.env).every((v) => typeof v === 'string')))
     || (raw.env_vars !== undefined && (!Array.isArray(raw.env_vars) || !raw.env_vars.every((v) => typeof v === 'string')))) {
     throw new SourceError('The server has invalid environment fields; no values were returned.');
   }

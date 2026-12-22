@@ -6,7 +6,8 @@ import { grantKey, normalizeTemplateGrants, type TemplateGrant } from '../../../
 import { CLUBHOUSE_MCP_PART_ID } from '../../../shared/managed-agents-types';
 import { ACCESS_LEVELS } from '../../../shared/agent-access';
 import { SANDBOX_MODES, APPROVAL_POLICIES } from '../../../shared/execution-policy';
-import { isTemplateView, isTemplateAdmission, templateObject, type TemplateDraft, type TemplateTarget, type LocalTemplateView, type LocalTemplateChange, type TemplateAdmission, type TemplateReceipt } from '../../../shared/remote-managed-templates';
+import { isTemplateView, isTemplateAdmission, type TemplateDraft, type TemplateTarget, type LocalTemplateView, type LocalTemplateChange, type TemplateAdmission, type TemplateReceipt } from '../../../shared/remote-managed-templates';
+import { isRecord } from '../../../shared/records';
 export interface TemplatesPort {
   read(host: string, target: TemplateTarget): Promise<LocalTemplateView>;
   review(host: string, change: LocalTemplateChange): Promise<TemplateAdmission>;
@@ -35,7 +36,7 @@ export function ManagedTemplatesField({ host, name, current = () => true, onBusy
   const [preview, setPreview] = useState<{ admission: TemplateAdmission; change: LocalTemplateChange }>();
   const [original, setOriginal] = useState<{ operation: string; action: LocalTemplateChange['action']; receipt?: TemplateReceipt }>();
   let settings: TemplateDraft['settings'] | undefined;
-  try { const parsed: unknown = JSON.parse(settingsText); if (templateObject(parsed)) settings = parsed; } catch { /* telemetry-exempt: the private draft stays editable; no parse text leaves the field. */ }
+  try { const parsed: unknown = JSON.parse(settingsText); if (isRecord(parsed)) settings = parsed; } catch { /* telemetry-exempt: the private draft stays editable; no parse text leaves the field. */ }
   const value = { ...draft, settings: settings ?? draft.settings }, baseline = source?.template ?? blank();
   const dirty = !!source && (JSON.stringify(value) !== JSON.stringify({ name: baseline.name, description: baseline.description, setup: baseline.setup, settings: baseline.settings }) || !settings);
   const pending = !!original && (!original.receipt || original.receipt.state === 'pending' || original.receipt.applied === null);

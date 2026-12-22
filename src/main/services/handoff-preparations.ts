@@ -9,6 +9,7 @@ import { createSettingsStore, type SettingsStore } from './settings-store';
 import { callerHandoffSource } from './handoff-preflight-host';
 import { prepareHandoffTransfer } from './handoff-transfer-preparation';
 import { readHandoffSnapshotManifest, type PrepareHandoffSnapshot } from './handoff-snapshot';
+import { isRecord } from '../../shared/records';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const TTL = 15 * 60_000;
@@ -25,16 +26,15 @@ export interface HandoffPreparationSelection {
   readonly mode: 'branch' | 'worktree';
   readonly summary: HandoffManifestSummary;
 }
-const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 function parse(raw: unknown): Catalog {
-  if (!object(raw) || raw.v !== 1 || Object.keys(raw).some((key) => !['v', 'entries'].includes(key)) || !Array.isArray(raw.entries) || raw.entries.length > 512) throw new Error('Invalid handoff preparation catalog.');
+  if (!isRecord(raw) || raw.v !== 1 || Object.keys(raw).some((key) => !['v', 'entries'].includes(key)) || !Array.isArray(raw.entries) || raw.entries.length > 512) throw new Error('Invalid handoff preparation catalog.');
   const ids = new Set<string>(); const bindings = new Set<string>(); let bytes = 0;
   for (const value of raw.entries) {
-    if (!object(value) || Object.keys(value).some((key) => !['id', 'owner', 'project', 'mode', 'at', 'summary', 'boundTo'].includes(key))
+    if (!isRecord(value) || Object.keys(value).some((key) => !['id', 'owner', 'project', 'mode', 'at', 'summary', 'boundTo'].includes(key))
       || typeof value.id !== 'string' || !UUID.test(value.id) || ids.has(value.id)
       || typeof value.owner !== 'string' || !value.owner || value.owner.length > 128 || typeof value.project !== 'string' || !value.project || value.project.length > 128
       || !['branch', 'worktree'].includes(value.mode as string) || !Number.isSafeInteger(value.at) || (value.at as number) < 0
-      || !object(value.summary) || Object.keys(value.summary).some((key) => !['fileCount', 'totalBytes', 'sha256'].includes(key))
+      || !isRecord(value.summary) || Object.keys(value.summary).some((key) => !['fileCount', 'totalBytes', 'sha256'].includes(key))
       || !Number.isSafeInteger(value.summary.fileCount) || (value.summary.fileCount as number) < 0 || (value.summary.fileCount as number) > 10_000
       || !Number.isSafeInteger(value.summary.totalBytes) || (value.summary.totalBytes as number) < 0 || (value.summary.totalBytes as number) > 16 * 1024 ** 3
       || typeof value.summary.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(value.summary.sha256)

@@ -19,12 +19,9 @@ import { getDispatcherPath } from './dispatcher-paths';
 import { getDispatcherAgentId } from './dispatcher-service';
 import { isDispatcherEnabled } from './dispatcher-settings';
 import { getAgentCards } from './dispatcher-agent-cards-watch';
+import { errorText } from '../../../shared/error-text';
 
 const NS = 'core:dispatcher';
-
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
 
 async function purposeOf(agentId: string): Promise<string | undefined> {
   try {

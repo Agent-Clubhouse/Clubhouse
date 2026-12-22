@@ -56,6 +56,7 @@ import {
   CLUBHOUSE_FALLBACK_PORT_ENV,
   getBridgeScriptPath,
 } from './clubhouse-mcp/injection';
+import { isRecord } from '../../shared/records';
 
 /**
  * Worktree-relative paths (git's `/` separators) of every config file a
@@ -131,10 +132,6 @@ export function isClubhouseHookCommand(command: unknown): boolean {
 
 function hasOnlyKeys(obj: Record<string, unknown>, allowed: readonly string[]): boolean {
   return Object.keys(obj).every((k) => allowed.includes(k));
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
 /**

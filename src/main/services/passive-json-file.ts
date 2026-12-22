@@ -5,12 +5,12 @@
 import * as fs from 'fs';
 import { createHash } from 'crypto';
 import { app } from 'electron';
+import { isRecord } from '../../shared/records';
 
 export type PassiveReason = 'changed' | 'limit' | 'invalid' | 'unreadable';
 /** `key` changes whenever the file, one of its folders or its content does. */
 export type PassiveJson = { raw: Record<string, unknown>; missing: false | 'file' | 'folder'; key: string } | { reason: PassiveReason; key: string };
 
-export const isJsonObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 export const passiveKey = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
 export const fileStamp = (s: fs.BigIntStats) => [s.dev, s.ino, s.mode, s.uid, s.gid, s.nlink, s.size, s.mtimeNs, s.ctimeNs, s.birthtimeNs].join(':');
 
@@ -40,7 +40,7 @@ export function readPassiveJsonFile(folders: readonly string[], file: string, ma
     const fullKey = passiveKey([key, createHash('sha256').update(bytes).digest('hex')]);
     try {
       const raw: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes));
-      return isJsonObject(raw) ? { raw, missing: false, key: fullKey } : { reason: 'invalid', key: fullKey };
+      return isRecord(raw) ? { raw, missing: false, key: fullKey } : { reason: 'invalid', key: fullKey };
     } catch {
       // telemetry-exempt: malformed metadata never becomes verified defaults.
       return { reason: 'invalid', key: fullKey };

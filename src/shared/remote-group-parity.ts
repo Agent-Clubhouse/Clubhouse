@@ -20,6 +20,7 @@ import type { GroupProjectRosterView } from './group-project-roster';
 import { isMachineFingerprint } from './agent-address';
 import { hasForbiddenAnnexDeviceNameChars } from './annex-device-name';
 import { GROUP_PROJECT_NAME_MAX } from './group-project-network';
+import { isRecord } from './records';
 
 export const GROUP_PARITY_MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 export const GROUP_PARITY_MAX_LIST_LIMIT = 200;
@@ -46,7 +47,6 @@ const GROUP_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
 const MEMBER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
 const REQUEST_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const PROTOTYPE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 
 export function isValidGroupParityId(value: unknown): value is string {
   return typeof value === 'string' && GROUP_ID_RE.test(value) && !value.includes('..') && !PROTOTYPE_KEYS.has(value);

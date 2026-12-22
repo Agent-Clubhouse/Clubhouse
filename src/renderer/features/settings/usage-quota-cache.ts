@@ -6,6 +6,7 @@
 import type { QuotaView } from '../../../shared/helper-routing';
 import { quotaBars, type QuotaBar, type QuotaProjection } from '../../../shared/quota-pace';
 import type { UsageSummaryProvider } from '../../../shared/usage-summary';
+import { isRecord } from '../../../shared/records';
 
 // v1 could contain runtime cooldowns saved as exhausted plan windows (#5870).
 export const USAGE_QUOTA_CACHE_KEY = 'clubhouse-usage-quota-v2';
@@ -31,12 +32,11 @@ export type ShownQuotas = Record<string, ShownQuota>;
 /** How far ahead of the clock a saved time may be before it is distrusted. */
 const CLOCK_SLACK_MS = 60_000;
 
-const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const textOrNull = (v: unknown): boolean => v === null || typeof v === 'string';
 const numberOrNull = (v: unknown): boolean => v === null || (typeof v === 'number' && Number.isFinite(v));
 
 function isBar(v: unknown): v is ShownBar {
-  return isObj(v) && typeof v.key === 'string' && typeof v.label === 'string' && typeof v.limitName === 'string'
+  return isRecord(v) && typeof v.key === 'string' && typeof v.label === 'string' && typeof v.limitName === 'string'
     && (v.group === undefined || typeof v.group === 'string') && numberOrNull(v.windowMs) && numberOrNull(v.usedPercent)
     && textOrNull(v.resetsAt) && textOrNull(v.asOf);
 }
@@ -44,10 +44,10 @@ function isBar(v: unknown): v is ShownBar {
 export function loadShownQuotas(): ShownQuotas {
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(USAGE_QUOTA_CACHE_KEY) ?? '{}');
-    if (!isObj(saved)) return {};
+    if (!isRecord(saved)) return {};
     return Object.fromEntries(Object.entries(saved).filter((entry): entry is [string, ShownQuota] => {
       const quota = entry[1];
-      return isObj(quota) && textOrNull(quota.asOf) && textOrNull(quota.latest) && Array.isArray(quota.bars) && quota.bars.every(isBar);
+      return isRecord(quota) && textOrNull(quota.asOf) && textOrNull(quota.latest) && Array.isArray(quota.bars) && quota.bars.every(isBar);
     }));
   } catch {
     // telemetry-exempt: a cache; the page reads the limits again anyway

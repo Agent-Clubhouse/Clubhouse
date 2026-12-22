@@ -13,6 +13,7 @@ import { getBaseDirPath } from '../base-dir';
 import { managedPluginSelections, supportedManagedSetupVersion, type ManagedTemplate } from '../../../shared/managed-agents-types';
 import { readRestartReceipt, type ManagedRestartReceipt } from './activation-receipts';
 import { readMissedPushes, type MissedPushes } from './missed-pushes';
+import { isRecord } from '../../../shared/records';
 
 export interface PartMeta {
   description?: string;
@@ -48,10 +49,6 @@ export interface ManagedState {
 }
 
 const EMPTY: ManagedState = { version: 1, parts: {}, templates: {} };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
 
 export function managedStateDir(): string {
   return path.join(getBaseDirPath(), 'managed-agents');

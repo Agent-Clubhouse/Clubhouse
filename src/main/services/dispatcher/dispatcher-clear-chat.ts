@@ -22,6 +22,7 @@ import { dispatcherRecoveryBudget } from './dispatcher-recovery-budget';
 import { holdDispatcherUntilRestart, releaseDispatcherAfterRestart } from '../clubhouse-mcp/tools/dispatcher-delivery-hold';
 import type { ChatEventDataMap } from '../../../shared/chat';
 import type { StartFreshResult, StartFreshScope } from '../../../shared/dispatcher-types';
+import { errorText } from '../../../shared/error-text';
 
 export type ClearChatResult =
   /** The running chat started a new conversation. */
@@ -405,7 +406,7 @@ async function restartDispatcherOnce(scope: StartFreshScope, deps: StartFreshDep
   if (errors.length) {
     const workId = (deps.workAgentId ?? getDispatcherAgentId)();
     if (workFailed && workId) holdDispatcherUntilRestart(workId);
-    throw Object.assign(new Error(`${updates.join(' ')} ${errors.map((err) => err instanceof Error ? err.message : String(err)).join(' ')}`), { dispatcherRestartNoticeRecorded: true });
+    throw Object.assign(new Error(`${updates.join(' ')} ${errors.map(errorText).join(' ')}`), { dispatcherRestartNoticeRecorded: true });
   }
   if (reason === 'user') {
     await dispatcherRecoveryBudget.reset();

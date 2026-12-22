@@ -5,11 +5,9 @@ import { createHash } from 'crypto';
 import type { AgentConfigTarget } from './agent-config-reader';
 import type { DurableAgentConfig } from '../../shared/types';
 import { getBaseDirPath } from './base-dir';
+import { isRecord } from '../../shared/records';
 
 const MAX_INVENTORY_BYTES = 4 * 1024 * 1024;
-type RecordValue = Record<string, unknown>;
-const record = (v: unknown): v is RecordValue => !!v && typeof v === 'object' && !Array.isArray(v);
-
 export interface ReadOnlyMetadataBudget { remainingBytes: number; remainingFiles: number }
 export class ReadOnlyMetadataLimitError extends Error {
   readonly code = 'metadata_limit';
@@ -156,8 +154,8 @@ export function captureReadOnlyAgentInventoryWitness(projectPath: string, expect
 
 function registeredProject(project: AgentConfigTarget['project']): string {
     const projects = inventory(getBaseDirPath(), 'projects.json');
-    const rows = Array.isArray(projects.value) ? projects.value : record(projects.value) && projects.value.version === 1 ? projects.value.projects : null;
-    if (!Array.isArray(rows) || !rows.every((p) => record(p) && typeof p.id === 'string' && typeof p.path === 'string')
+    const rows = Array.isArray(projects.value) ? projects.value : isRecord(projects.value) && projects.value.version === 1 ? projects.value.projects : null;
+    if (!Array.isArray(rows) || !rows.every((p) => isRecord(p) && typeof p.id === 'string' && typeof p.path === 'string')
       || new Set(rows.map((p) => p.id)).size !== rows.length
       || rows.filter((p) => p.id === project.id && p.path === project.path).length !== 1) throw new Error('Admitted project is no longer registered.');
     return projects.signature;
@@ -172,7 +170,7 @@ export function captureReadOnlyProjectWitness(project: AgentConfigTarget['projec
 /** Validate the same selected raw record; a same-name replacement is never admitted. */
 function selectedAgentInventory(target: AgentConfigTarget): string {
   const agents = inventory(target.project.path, '.clubhouse/agents.json');
-  if (!Array.isArray(agents.value) || !agents.value.every((a) => record(a) && typeof a.id === 'string' && typeof a.name === 'string')
+  if (!Array.isArray(agents.value) || !agents.value.every((a) => isRecord(a) && typeof a.id === 'string' && typeof a.name === 'string')
     || new Set(agents.value.map((a) => a.id)).size !== agents.value.length) throw new Error('Agent inventory is unreadable.');
   const selected = agents.value.filter((a) => a.id === target.agent.id);
   if (selected.length !== 1 || selected[0].disposedAt || JSON.stringify(selected[0]) !== JSON.stringify(target.agent)) throw new Error('Admitted agent identity changed.');

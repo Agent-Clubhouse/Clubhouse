@@ -131,6 +131,7 @@ import { cachedComputers } from './remote-snapshots';
 import { isDispatcherAgent, isDispatcherChatAgent } from '../dispatcher-gate';
 import { getDispatcherHelpersPath, isDispatcherCoordinatorPath, isDispatcherHelpersPath } from '../../dispatcher/dispatcher-paths';
 import { applyTemplateGrants } from '../../agent-grants-service';
+import { errorText } from '../../../../shared/error-text';
 
 // ── Results ──────────────────────────────────────────────────────────────
 
@@ -140,10 +141,6 @@ function textResult(text: string, isError = false): McpToolResult {
 
 function jsonResult(value: unknown): McpToolResult {
   return { content: [{ type: 'text', text: JSON.stringify(value, null, 2) }] };
-}
-
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
 }
 
 /** A trimmed, non-empty string argument, or an McpArgError. */

@@ -20,9 +20,9 @@ import { readTemplatePrimary } from './managed-template-files';
 import type { SettingsCommitPrecondition } from './settings-store';
 import * as config from './agent-config';
 import { HostOperationError } from './annex-host-operations';
+import { isRecord } from '../../shared/records';
 type Fail = (reason: string) => never;
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const defaults = { target: createManagedSetupTarget(), catalogDir: assetCatalogDir, stateDir: managedStateDir,
   consumers: (id: string) => managedAgents().consumers(id), service: managedAgents,
   cached: (...args: Parameters<typeof config.peekCachedDurableConfigs>) => config.peekCachedDurableConfigs(...args),
@@ -57,28 +57,28 @@ export function createManagedPayloadSource<Draft extends PayloadDraft>(kind: Man
       const catalogFile = path.join(deps.catalogDir(), 'catalog.json'), stateFile = path.join(deps.stateDir(), 'state.json');
       let catalog = readTemplatePrimary(catalogFile), metadata = readTemplatePrimary(stateFile, true);
       const index = catalog.value, state = metadata.value;
-      if (!record(index) || (index.version !== 2 && index.version !== ASSET_CATALOG_VERSION) || !record(index.assets)
-        || state !== null && (!record(state) || state.version !== 1 || state.parts !== undefined && !record(state.parts) || state.templates !== undefined && !record(state.templates))) return fail('unavailable');
-      const parts = record(state) && record(state.parts) ? state.parts : {};
+      if (!isRecord(index) || (index.version !== 2 && index.version !== ASSET_CATALOG_VERSION) || !isRecord(index.assets)
+        || state !== null && (!isRecord(state) || state.version !== 1 || state.parts !== undefined && !isRecord(state.parts) || state.templates !== undefined && !isRecord(state.templates))) return fail('unavailable');
+      const parts = isRecord(state) && isRecord(state.parts) ? state.parts : {};
       let part: Part | null = null, content: ReturnType<typeof readManagedPayloadPrimary<{ assetId: string; revision: number; payload: unknown }>> | undefined;
       if (target.partId) {
         const entry = index.assets[target.partId];
-        if (!record(entry) || entry.id !== target.partId || entry.kind !== kind.kind || entry.deletedAt || !Number.isSafeInteger(entry.headRevision) || Number(entry.headRevision) < 1 || !record(entry.source) || !Array.isArray(entry.revisions)) return fail('target_unavailable');
-        const heads = entry.revisions.filter(r => record(r) && r.revision === entry.headRevision);
-        if (heads.length !== 1 || !record(heads[0])) return fail('unavailable');
+        if (!isRecord(entry) || entry.id !== target.partId || entry.kind !== kind.kind || entry.deletedAt || !Number.isSafeInteger(entry.headRevision) || Number(entry.headRevision) < 1 || !isRecord(entry.source) || !Array.isArray(entry.revisions)) return fail('target_unavailable');
+        const heads = entry.revisions.filter(r => isRecord(r) && r.revision === entry.headRevision);
+        if (heads.length !== 1 || !isRecord(heads[0])) return fail('unavailable');
         const builtin = entry.source.kind === 'builtin';
         content = readManagedPayloadPrimary(kind, path.join(deps.catalogDir(), 'revisions', target.partId, `${entry.headRevision}.json`), builtin);
         if (content.value.assetId !== target.partId || content.value.revision !== entry.headRevision || canonicalHash(content.value.payload) !== heads[0].contentHash) return fail('unavailable');
-        const meta = parts[target.partId] ?? {}; if (!record(meta)) return fail('unavailable');
+        const meta = parts[target.partId] ?? {}; if (!isRecord(meta)) return fail('unavailable');
         const origin = typeof meta.forkedFrom === 'string' ? index.assets[meta.forkedFrom] : undefined;
         part = { id: target.partId, name: entry.name as string, revision: Number(entry.headRevision), builtin,
           description: builtin ? builtinPart(target.partId)?.description ?? '' : (meta.description ?? '') as string, content: kind.visible(content.value.payload),
-          ...(typeof meta.forkedFrom === 'string' && record(origin) && !origin.deletedAt && origin.kind === kind.kind && { forkedFrom: meta.forkedFrom }) } as unknown as Part;
+          ...(typeof meta.forkedFrom === 'string' && isRecord(origin) && !origin.deletedAt && origin.kind === kind.kind && { forkedFrom: meta.forkedFrom }) } as unknown as Part;
         // Validate metadata and literal payload before publishing any chunk.
         kind.parseDraft(kind.encodeDraft({ name: part.name, description: part.description, content: part.content } as Draft), { builtin, preserve: true });
       }
       const consumers = target.partId ? (await deps.consumers(target.partId)).map(c => ({ name: c.agentName, project: c.projectName, running: c.running })) : [];
-      const templates = target.partId ? [...builtinTemplates(), ...Object.values(record(state) && record(state.templates) ? state.templates : {})].filter(t => record(t) && record(t.setup) && Array.isArray(t.setup[kind.setup]) && (t.setup[kind.setup] as unknown[]).includes(target.partId)).map(t => (t as { name: string }).name) : [];
+      const templates = target.partId ? [...builtinTemplates(), ...Object.values(isRecord(state) && isRecord(state.templates) ? state.templates : {})].filter(t => isRecord(t) && isRecord(t.setup) && Array.isArray(t.setup[kind.setup]) && (t.setup[kind.setup] as unknown[]).includes(target.partId)).map(t => (t as { name: string }).name) : [];
       const primaryFile = path.join(selected.projectPath, '.clubhouse', 'agents.json');
       let primary = readTemplatePrimary(primaryFile);
       if (!Array.isArray(primary.value)) return fail('unavailable');
@@ -88,9 +88,9 @@ export function createManagedPayloadSource<Draft extends PayloadDraft>(kind: Man
       // Selecting a part rewrites agents.json. Do not let a warm snapshot hide
       // corrupt saved policy axes or silently repair them through that unrelated write.
       const selectionPolicies = () => {
-        const rows = Array.isArray(primary.value) ? primary.value.filter(a => record(a) && a.id === target.agentId && a.createdAt === selected.agent.createdAt) : [];
+        const rows = Array.isArray(primary.value) ? primary.value.filter(a => isRecord(a) && a.id === target.agentId && a.createdAt === selected.agent.createdAt) : [];
         const resulting = expected.find(a => a.id === target.agentId && a.createdAt === selected.agent.createdAt);
-        if (rows.length !== 1 || !record(rows[0]) || !resulting) return fail('unavailable');
+        if (rows.length !== 1 || !isRecord(rows[0]) || !resulting) return fail('unavailable');
         try { validateStoredExecutionPolicy(rows[0]); validateStoredExecutionPolicy(resulting); }
         catch { /* telemetry-exempt: refuse unreadable policy evidence without echoing saved content. */ return fail('unavailable'); }
       };
@@ -118,7 +118,7 @@ export function createManagedPayloadSource<Draft extends PayloadDraft>(kind: Man
             if (!draft) return fail('invalid');
             if (action === 'create' || draft.name !== part?.name) {
               if (nameIssues(draft.name).length) return fail('invalid');
-              if (Object.values(index.assets as Record<string, unknown>).some(e => record(e) && e.kind === kind.kind && !e.deletedAt && e.id !== target.partId && !(record(e.source) && e.source.kind === 'builtin' && builtinPart(e.id as string)?.retired) && typeof e.name === 'string' && e.name.toLowerCase() === draft.name.toLowerCase())) return fail('name_taken');
+              if (Object.values(index.assets as Record<string, unknown>).some(e => isRecord(e) && e.kind === kind.kind && !e.deletedAt && e.id !== target.partId && !(isRecord(e.source) && e.source.kind === 'builtin' && builtinPart(e.id as string)?.retired) && typeof e.name === 'string' && e.name.toLowerCase() === draft.name.toLowerCase())) return fail('name_taken');
             }
             return draft;
           }
@@ -143,7 +143,7 @@ export function createManagedPayloadSource<Draft extends PayloadDraft>(kind: Man
             catalog: { check, effect: () => { touched = true; }, committed(entry: Readonly<CatalogEntry>) {
               accepted = true; partId = entry.id;
               try {
-                const previous = catalog.value; if (!record(previous) || !record(previous.assets)) return fail('stale');
+                const previous = catalog.value; if (!isRecord(previous) || !isRecord(previous.assets)) return fail('stale');
                 catalog.namespaceCurrent(); const next = readTemplatePrimary(catalogFile);
                 if (hash(next.value) !== hash({ ...previous, assets: { ...previous.assets, [entry.id]: entry } })) return fail('stale'); catalog = next;
                 if (action === 'create') expectedSetup = normalizedManagedSetup(withParts(selected.setup, ids => [...ids, entry.id]));

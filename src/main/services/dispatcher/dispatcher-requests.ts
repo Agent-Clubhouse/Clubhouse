@@ -32,6 +32,7 @@ import { appLog } from '../log-service';
 import { deadlineTimer } from '../timing';
 import type { ChatEvent, MessageDelivery, TurnStopReason } from '../../../shared/chat';
 import type { NewsKind } from './dispatcher-triage';
+import { errorText } from '../../../shared/error-text';
 
 const NS = 'core:dispatcher';
 
@@ -174,10 +175,6 @@ function validRequest(r: unknown): r is DispatcherRequest {
   const v = r as DispatcherRequest | null;
   return !!v && typeof v.id === 'string' && typeof v.text === 'string' && typeof v.at === 'number'
     && typeof v.handedOffAt === 'number' && typeof v.status === 'string' && Array.isArray(v.agents);
-}
-
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
 }
 
 function parseRequests(text: string): DispatcherRequest[] {

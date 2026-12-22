@@ -3,6 +3,7 @@ import { appendSettingsAudit, currentSettingsOrigin } from '../settings-audit';
 import { appLog } from '../log-service';
 import { isCatalogId } from '../asset-catalog/validation';
 import { ManagedError } from './service';
+import { isRecord } from '../../../shared/records';
 
 export interface ManagedPartRevision {
   id: string;
@@ -24,18 +25,14 @@ export interface ManagedRestartReceipt {
   failure?: 'restart_failed';
 }
 
-function record(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 function revisions(value: unknown): value is ManagedPartRevision[] {
-  return Array.isArray(value) && value.every((p) => record(p)
+  return Array.isArray(value) && value.every((p) => isRecord(p)
     && isCatalogId(p.id) && typeof p.revision === 'number' && Number.isInteger(p.revision) && p.revision > 0);
 }
 
 /** Reconstruct the allowlisted shape; persisted history never carries config content or errors. */
 export function readRestartReceipt(value: unknown): ManagedRestartReceipt | null {
-  if (!record(value) || !isCatalogId(value.id) || !isCatalogId(value.agentId)
+  if (!isRecord(value) || !isCatalogId(value.id) || !isCatalogId(value.agentId)
     || (value.actorId !== undefined && !isCatalogId(value.actorId))
     || typeof value.requestedAt !== 'string' || !Number.isFinite(Date.parse(value.requestedAt))
     || (value.finishedAt !== undefined && (typeof value.finishedAt !== 'string' || !Number.isFinite(Date.parse(value.finishedAt))))

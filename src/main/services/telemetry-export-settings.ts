@@ -9,6 +9,7 @@ import { app } from 'electron';
 import { TELEMETRY_CONSENT_VERSION } from '../../shared/telemetry/settings-types';
 import { assertTelemetryMutation, telemetryLogicalCommit, telemetryRevisionFingerprint, telemetryTargetFingerprint, withBoundTelemetryOperation, withTelemetryMutation, type BoundTelemetryOperation, type TelemetryMutationToken } from '../telemetry/mutation-lock';
 import { currentFramebriarExport } from '../telemetry/destinations/framebriar-source';
+import { isRecord } from '../../shared/records';
 
 export type ExportKind = 'azure' | 'otlp';
 export interface ExportChange {
@@ -25,7 +26,6 @@ export class TelemetryExportError extends Error {
   constructor() { super('Telemetry export settings could not be read or changed. Read the current state before trying again.'); }
 }
 const invalid = (): never => { throw new TelemetryExportError(); };
-const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const number = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
 /** Even malformed persisted host fields cannot turn a host-only result into a URL. */
 export function exportHost(value: unknown): string | null {
@@ -43,7 +43,7 @@ export function validateExportChange(args: Record<string, unknown>): ExportChang
   if (args.headers !== undefined) {
     if (args.destination !== 'otlp' || !Array.isArray(args.headers) || args.headers.length > 20) invalid();
     for (const header of args.headers as unknown[]) {
-      if (!object(header) || Object.keys(header).some(k => !['name', 'value'].includes(k)) || typeof header.name !== 'string' || header.name.length > 128
+      if (!isRecord(header) || Object.keys(header).some(k => !['name', 'value'].includes(k)) || typeof header.name !== 'string' || header.name.length > 128
         || (header.value !== undefined && (typeof header.value !== 'string' || header.value.length > 8192))) invalid();
     }
   }

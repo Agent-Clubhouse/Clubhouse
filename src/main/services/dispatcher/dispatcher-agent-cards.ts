@@ -52,6 +52,7 @@ import {
   readAgentCard,
   writeAgentCard,
 } from './dispatcher-memory';
+import { errorText } from '../../../shared/error-text';
 
 /** What the agent's Details card and the Dispatcher see for an agent with no card. */
 export const NO_DESCRIPTION = 'No description yet';
@@ -210,10 +211,6 @@ export function cardRequestText(reason: CardRequestReason, dispatcherName: strin
   return reason === 'connect'
     ? `You're connected to ${dispatcherName}, which helps the user keep track of their agents. Call ${UPDATE_CARD_TOOL} with a short card about you: ${fields}. A sentence or two each. Call it again whenever that changes.`
     : `Your setup changed. Call ${UPDATE_CARD_TOOL} with your card as it is now: ${fields}. Send it even if nothing changed.`;
-}
-
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
 }
 
 const UNREADABLE_MESSAGE = 'Clubhouse couldn\'t read the saved agent cards, so nothing was changed. Try again.';

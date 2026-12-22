@@ -32,6 +32,8 @@ import { isDispatcherHelpersPath } from './dispatcher-paths';
 import { isDispatcherIdentityAgentId } from './dispatcher-service';
 import { dayKey } from './dispatcher-memory-timeline';
 import { recordDispatcherTurn } from '../../telemetry/dispatcher-telemetry';
+import { errorText } from '../../../shared/error-text';
+import { isRecord } from '../../../shared/records';
 
 /** Days of totals kept on disk. */
 export const USAGE_KEEP_DAYS = 31;
@@ -77,7 +79,6 @@ function now(): number {
 
 function parseUsage(text: string): { days?: Record<string, DispatcherUsageSplit> } {
   const file = JSON.parse(text) as { days?: Record<string, DispatcherUsageSplit> } | null;
-  const isRecord = (v: unknown) => !!v && typeof v === 'object' && !Array.isArray(v);
   if (!file || !isRecord(file) || (file.days !== undefined && !isRecord(file.days))) throw new Error('Not Dispatcher usage totals');
   return file;
 }
@@ -128,10 +129,6 @@ function load(): void {
       background: sumTotals(saved.background, counted.background),
     } : saved);
   }
-}
-
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
 }
 
 function trim(): void {

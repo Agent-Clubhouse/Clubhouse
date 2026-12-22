@@ -1,6 +1,7 @@
 import { parse as parseNativeToml } from 'smol-toml';
 import { parseTOML, getStaticTOMLValue, type AST } from 'toml-eslint-parser';
 import { parseCodexMcpConfig } from './codex-mcp-config';
+import { isRecord } from './records';
 
 export const CODEX_MCP_EDIT_LIMITS = { bytes: 2 * 1024 * 1024, changes: 128 } as const;
 export interface CodexMcpEditableValue {
@@ -16,9 +17,8 @@ export class CodexMcpEditError extends Error {
   constructor(readonly code: 'invalid' | 'unsupported' | 'too_large') { super(`codex_mcp_edit_${code}`); }
 }
 const fail = (code: CodexMcpEditError['code'] = 'unsupported'): never => { throw new CodexMcpEditError(code); };
-const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 export function isCodexMcpChanges(v: unknown): v is CodexMcpValueChange[] {
-  return Array.isArray(v) && v.length <= CODEX_MCP_EDIT_LIMITS.changes && v.every(c => object(c)
+  return Array.isArray(v) && v.length <= CODEX_MCP_EDIT_LIMITS.changes && v.every(c => isRecord(c)
     && Object.keys(c).length === 2 && typeof c.id === 'string' && c.id.length <= 8192 && typeof c.value === 'string'
     && c.value.length <= CODEX_MCP_EDIT_LIMITS.bytes) && new Set(v.map(c => c.id)).size === v.length;
 }
@@ -45,7 +45,7 @@ function matches(value: unknown, type: CodexMcpEditableValue['kind']) {
 const keys = (key: AST.TOMLKey) => key.keys.map(k => k.type === 'TOMLBare' ? k.name : k.value);
 function lookup(value: unknown, path: string[]): unknown {
   for (const key of path) {
-    if (!object(value) || !Object.prototype.hasOwnProperty.call(value, key)) return fail();
+    if (!isRecord(value) || !Object.prototype.hasOwnProperty.call(value, key)) return fail();
     value = value[key];
   }
   return value;

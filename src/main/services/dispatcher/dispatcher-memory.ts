@@ -20,6 +20,7 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { createHash, randomBytes } from 'crypto';
 import { getDispatcherMemoryPath } from './dispatcher-paths';
+import { isRecord } from '../../../shared/records';
 
 /**
  * The most index.md may hold, in UTF-8 bytes (about 2,000 tokens). It is
@@ -522,16 +523,12 @@ function hashMemory(text: string): string {
   return createHash('sha256').update(text).digest('hex');
 }
 
-function object(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 function timestamp(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0;
 }
 
 function fileStamp(value: unknown): value is MemoryFileStamp {
-  return object(value) && timestamp(value.mtimeMs) && typeof value.hash === 'string' && /^[a-f0-9]{64}$/.test(value.hash);
+  return isRecord(value) && timestamp(value.mtimeMs) && typeof value.hash === 'string' && /^[a-f0-9]{64}$/.test(value.hash);
 }
 
 export async function readMemoryAccess(root?: string): Promise<Record<string, MemoryAccess>> {
@@ -543,10 +540,10 @@ export async function readMemoryAccess(root?: string): Promise<Record<string, Me
 /** The access record's pages from its file text. Throws on a record that isn't valid. */
 export function parseMemoryAccess(text: string): Record<string, MemoryAccess> {
   const raw: unknown = JSON.parse(text);
-  if (!object(raw) || raw.version !== 1 || !object(raw.pages)) throw new Error('Invalid memory access record.');
+  if (!isRecord(raw) || raw.version !== 1 || !isRecord(raw.pages)) throw new Error('Invalid memory access record.');
   const pages: Record<string, MemoryAccess> = {};
   for (const [page, value] of Object.entries(raw.pages)) {
-    if (!object(value) || !timestamp(value.reads) || !timestamp(value.writes)
+    if (!isRecord(value) || !timestamp(value.reads) || !timestamp(value.writes)
       || (value.lastRead !== undefined && !timestamp(value.lastRead))
       || (value.lastWrite !== undefined && !timestamp(value.lastWrite))
       || (value.lastAgentWrite !== undefined && !timestamp(value.lastAgentWrite))

@@ -19,6 +19,7 @@ import { AGENT_IDLE_SLEEP_MINUTES } from '../../shared/idle-sleep';
 import { boundPendingPermissions, hasSupportedDeny, isIncompletePermission } from './annex-chat-bounds';
 import { isFeatureOffered, resolveEffectiveFeature } from '../../shared/providers/features';
 import { isDispatcherChatLockedByVoice, VOICE_CALL_ACTIVE_MESSAGE } from './voice/voice-busy';
+import { isRecord } from '../../shared/records';
 
 const DENY_OPTION_KINDS: ReadonlySet<string> = new Set(['reject_once', 'reject_always', 'cancel_turn']);
 const INCOMPLETE_APPROVE_REFUSED = 'This request is too large to review here. Review it on the desktop to approve it, or deny it here.';
@@ -90,11 +91,10 @@ export const isOptionalCommandField = (type: MobileCommand['type'], key: string)
 const BOOLEAN_FIELDS = new Set(['managed', 'blank', 'fresh', 'whenTurnEnds', 'waitForStopped', 'resume', 'useWorktree', 'clubhouseMode', 'pinned', 'inactive', 'force', 'freeAgentMode', 'enabled', 'byHand', 'copilotAuto']);
 /** Fields agent.update clears with null. */
 export const NULLABLE_ON_UPDATE = new Set(['emoji', 'persona', 'orchestration', 'contextWindow', 'sandbox', 'approvalPolicy']);
-const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const text = (v: unknown, max = 256): v is string => typeof v === 'string' && v.length > 0 && v.length <= max;
 const idleSleep = (v: unknown): boolean => v === 'inherit' || v === 'never' || (AGENT_IDLE_SLEEP_MINUTES as readonly unknown[]).includes(v);
 export function parseMobileCommand(value: unknown): MobileCommand {
-  if (!record(value)) throw new MobileControlError('invalid_command', 400);
+  if (!isRecord(value)) throw new MobileControlError('invalid_command', 400);
   if (value.version !== 1) throw new MobileControlError('unsupported_version', 400);
   if (!text(value.commandId, 128) || !text(value.epoch, 128) || !MOBILE_COMMAND_TYPES.includes(value.type as MobileCommand['type'])) throw new MobileControlError('invalid_command', 400);
   const type = value.type as MobileCommand['type'];
@@ -113,7 +113,7 @@ export function parseMobileCommand(value: unknown): MobileCommand {
     const v = value[key];
     if (isOptionalCommandField(type, key) && v === undefined) continue;
     if (key === 'extras') {
-      if (!record(v) || Object.keys(v).some(k => !['message', 'updatedInput'].includes(k)) || v.message !== undefined && typeof v.message !== 'string') throw new MobileControlError('invalid_command', 400);
+      if (!isRecord(v) || Object.keys(v).some(k => !['message', 'updatedInput'].includes(k)) || v.message !== undefined && typeof v.message !== 'string') throw new MobileControlError('invalid_command', 400);
       continue;
     }
     if (key === 'followUp') { if (v !== 'recheck' && v !== 'sleep') throw new MobileControlError('invalid_command', 400); continue; }
@@ -127,19 +127,19 @@ export function parseMobileCommand(value: unknown): MobileCommand {
       const valid = key === 'accept' ? typeof v === 'boolean'
         : key === 'mode' ? v === 'branch' || v === 'worktree'
         : key === 'id' ? typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(v)
-        : key === 'manifest' ? record(v) && Object.keys(v).length === 3 && ['fileCount', 'totalBytes'].every(k => Number.isSafeInteger(v[k]) && (v[k] as number) >= 0) && typeof v.sha256 === 'string' && /^[a-f0-9]{64}$/.test(v.sha256)
+        : key === 'manifest' ? isRecord(v) && Object.keys(v).length === 3 && ['fileCount', 'totalBytes'].every(k => Number.isSafeInteger(v[k]) && (v[k] as number) >= 0) && typeof v.sha256 === 'string' && /^[a-f0-9]{64}$/.test(v.sha256)
         : bounded(key === 'brief' ? 16000 : key === 'reason' ? 512 : key === 'target_project' ? 4096 : key === 'agentId' ? 128 : 256);
       if (!valid) throw new MobileControlError('invalid_command', 400);
       continue;
     }
     if (type === 'agent.start' && key === 'expectedNextWake') {
-      const setting = (s: unknown) => record(s) && Object.keys(s).length === 2 && (s.value === null || text(s.value, 256))
+      const setting = (s: unknown) => isRecord(s) && Object.keys(s).length === 2 && (s.value === null || text(s.value, 256))
         && (s.source === 'agent' ? text(s.value, 256) : s.source === 'provider_default' && s.value === null);
-      if (!record(v) || Object.keys(v).length !== 4 || !text(v.provider) || (v.providerOverride !== null && !text(v.providerOverride)) || !setting(v.model) || !setting(v.effort)) throw new MobileControlError('invalid_command', 400);
+      if (!isRecord(v) || Object.keys(v).length !== 4 || !text(v.provider) || (v.providerOverride !== null && !text(v.providerOverride)) || !setting(v.model) || !setting(v.effort)) throw new MobileControlError('invalid_command', 400);
       continue;
     }
     if ((type === 'agent.providerPreview' || type === 'agent.providerChange') && key === 'model') {
-      if (!record(v) || (v.kind === 'provider_default' ? Object.keys(v).length !== 1
+      if (!isRecord(v) || (v.kind === 'provider_default' ? Object.keys(v).length !== 1
         : v.kind !== 'selected' || Object.keys(v).length !== 2 || !text(v.id, 256) || v.id === 'default')) throw new MobileControlError('invalid_command', 400);
       continue;
     }
@@ -157,20 +157,20 @@ export function parseMobileCommand(value: unknown): MobileCommand {
       if (!Array.isArray(v) || v.length > 100 || v.some((id) => !text(id, 128)) || new Set(v).size !== v.length) throw new MobileControlError('invalid_command', 400);
     } else if (key === 'answers') {
       // A Claude question's id is its full text (claudeQuestions), so ids get the same limit as answers. They stay exactly as sent.
-      if (!record(v) || Object.keys(v).length > 100 || Object.entries(v).some(([k, a]) => !text(k, 65536) || !(text(a, 65536) || (Array.isArray(a) && a.length <= 100 && a.every((x) => text(x, 65536)))))) throw new MobileControlError('invalid_command', 400);
+      if (!isRecord(v) || Object.keys(v).length > 100 || Object.entries(v).some(([k, a]) => !text(k, 65536) || !(text(a, 65536) || (Array.isArray(a) && a.length <= 100 && a.every((x) => text(x, 65536)))))) throw new MobileControlError('invalid_command', 400);
     } else if (key === 'orchestration') {
       // The fields are checked against the policy rules (and the app-wide cap) when the command runs, so errors can say why.
-      if (!record(v) || Object.keys(v).length > 16) throw new MobileControlError('invalid_command', 400);
+      if (!isRecord(v) || Object.keys(v).length > 16) throw new MobileControlError('invalid_command', 400);
     } else if (key === 'cells') {
       // Checked against the presets rules when the command runs, so errors can say why.
-      if (!Array.isArray(v) || v.length === 0 || v.length > 32 || v.some((c) => !record(c))) throw new MobileControlError('invalid_command', 400);
+      if (!Array.isArray(v) || v.length === 0 || v.length > 32 || v.some((c) => !isRecord(c))) throw new MobileControlError('invalid_command', 400);
     } else if (key === 'autoBudgetPolicy') {
       if (!isAutoBudgetPolicy(v)) throw new MobileControlError('invalid_command', 400);
     } else if (key === 'personality') {
       // Checked against the personality rules when the command runs, so errors can say why.
-      if (!record(v) || Object.keys(v).length === 0 || Object.keys(v).some((k) => k !== 'preset' && k !== 'text')) throw new MobileControlError('invalid_command', 400);
+      if (!isRecord(v) || Object.keys(v).length === 0 || Object.keys(v).some((k) => k !== 'preset' && k !== 'text')) throw new MobileControlError('invalid_command', 400);
     } else if (key === 'reset') {
-      if (!record(v) || Object.keys(v).length > 2) throw new MobileControlError('invalid_command', 400);
+      if (!isRecord(v) || Object.keys(v).length > 2) throw new MobileControlError('invalid_command', 400);
     } else if (key === 'auto') {
       if (v !== true && v !== false && v !== 'off' && v !== null) throw new MobileControlError('invalid_command', 400);
     } else if (key === 'idleSleep') { if (!idleSleep(v)) throw new MobileControlError('invalid_command', 400); }
@@ -193,7 +193,7 @@ export function parseMobileCommand(value: unknown): MobileCommand {
   if (type === 'agent.spawn' && value.contractVersion !== 2 && (value.access !== undefined || value.parentAgentId !== undefined)) throw new MobileControlError('unsupported_version', 400);
   if (type === 'agent.start') {
     if (value.contractVersion === 2) {
-      if (!text(value.expectedProvider) || !text(value.expectedState) || !record(value.expectedNextWake)
+      if (!text(value.expectedProvider) || !text(value.expectedState) || !isRecord(value.expectedNextWake)
         || value.expectedNextWake.provider !== value.expectedProvider) throw new MobileControlError('invalid_command', 400);
     } else if (value.expectedState !== undefined || value.expectedNextWake !== undefined) throw new MobileControlError('unsupported_version', 400);
   }
@@ -435,7 +435,7 @@ export async function executeChatCommand(command: Extract<MobileCommand, { sessi
       // A remote edit may change only the text of the pending plan tool. The host
       // builds its input from the reviewed original, never from caller-supplied fields.
       if (!supports?.updatedInput || DENY_OPTION_KINDS.has(option.kind) || request?.data.toolName !== 'ExitPlanMode'
-        || !record(request.data.rawInput) || !record(edit) || Object.keys(edit).length !== 1
+        || !isRecord(request.data.rawInput) || !isRecord(edit) || Object.keys(edit).length !== 1
         || typeof edit.plan !== 'string' || !edit.plan.trim() || edit.plan.length > PERMISSION_PLAN_MAX_CHARS) throw new MobileControlError('permission_extra_not_supported', 409);
       extras = { ...extras, updatedInput: editedPlanInput(request.data.rawInput, edit.plan) };
     }

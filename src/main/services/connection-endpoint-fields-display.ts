@@ -3,6 +3,7 @@ import { projectOrchestrationAgentFieldsForDisplay } from './orchestration-agent
 import type { DisplayValue } from './display-settings';
 import type { OrchestrationPolicySource } from '../../shared/orchestration-policy';
 import { hasAsciiControl } from '../../shared/ascii-control';
+import { isRecord } from '../../shared/records';
 const ownDisplayValue = (raw: Record<string, unknown>, key: string): unknown => Object.prototype.hasOwnProperty.call(raw, key) ? raw[key] : undefined;
 
 export interface ConnectionEndpointFields {
@@ -14,14 +15,13 @@ export interface ConnectionEndpointFields {
   connectSource?: OrchestrationPolicySource;
 }
 const identifier = (v: unknown): v is string => typeof v === 'string' && v.length <= 200 && !!v.trim() && !hasAsciiControl(v);
-const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const input = (field: string) => [{ field: `Related agent ${field}`, source: 'agent' as const, observedAt: Date.now() }];
 const known = <T>(value: T, field: string): DisplayValue<T> => ({ state: 'ok', value, inputs: input(field) });
 const unavailable = <T>(field: string, reason: 'invalid' | 'limit' = 'invalid'): DisplayValue<T> => ({ state: 'unavailable', reason, inputs: input(field) });
 
 /** No unrelated row, raw config, provider, instructions, paths or global settings are returned. */
 export function projectConnectionEndpointFieldsForDisplay(expectedId: string, raw: unknown): DisplayValue<ConnectionEndpointFields> {
-  if (!identifier(expectedId) || !record(raw) || ownDisplayValue(raw, 'id') !== expectedId) return unavailable('identity');
+  if (!identifier(expectedId) || !isRecord(raw) || ownDisplayValue(raw, 'id') !== expectedId) return unavailable('identity');
   const name = ownDisplayValue(raw, 'name'), parent = ownDisplayValue(raw, 'parentAgentId'), disposedAt = ownDisplayValue(raw, 'disposedAt');
   const helper: DisplayValue<boolean> = parent === undefined || parent === '' ? known(false, 'helper role')
     : identifier(parent) ? known(true, 'helper role') : unavailable('helper role');

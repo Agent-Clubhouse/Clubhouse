@@ -15,6 +15,7 @@
  */
 import { isMachineFingerprint } from './agent-address';
 import { GroupProjectNetworkError } from './group-project-network';
+import { isRecord } from './records';
 
 export const GROUP_PROJECT_ROSTER_PATH = '/api/v1/network/group-projects/roster';
 /** The roster version a host serves. Additive: a later host keeps answering version 1. */
@@ -138,7 +139,6 @@ export type GroupProjectRosterView =
 
 // ── Validation (everything here crossed a machine boundary) ────────────────
 
-const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const ETAG = /^[0-9a-f]{64}$/;
 const AGENT_ID = /^[A-Za-z0-9_.:-]{1,200}$/;

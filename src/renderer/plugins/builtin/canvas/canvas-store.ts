@@ -42,6 +42,7 @@ import {
 import { bindWireDefinition } from './wire-binding';
 import { reconcilePersistedWires, REMOVED_CANVAS_VIEW_TYPES } from '../../../../shared/canvas-persistence';
 import { removeGroupProjectCanvasReferences } from '../../../../shared/group-project-canvas-cascade';
+import { errorText } from '../../../../shared/error-text';
 
 // Only explicit permanent deletion owns session cleanup. Switching canvases,
 // reparenting, snapshot replacement and component unmount must retain shells.
@@ -248,10 +249,6 @@ async function readWithRetry(storage: ScopedStorage, key: string): Promise<unkno
   }
 }
 
-function errorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
-
 /** Outcome of reading one persisted copy (primary or backup) of the instances. */
 type InstancesCopy =
   | { status: 'missing' }
@@ -377,7 +374,7 @@ function normalizeCanvasInstance(
       layoutCenterId: options.existing?.layoutCenterId ?? s.layoutCenterId ?? null,
     };
   } catch (err) {
-    options.issues?.push(`canvas ${s?.id}: ${errorMessage(err)}`);
+    options.issues?.push(`canvas ${s?.id}: ${errorText(err)}`);
     rendererLog('canvas', 'error', `Skipped malformed canvas instance on ${options.source}`, {
       meta: { id: s?.id, error: err instanceof Error ? err.message : String(err) },
     });
@@ -640,7 +637,7 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
           // Unreadable — don't let saveCanvas persist the empty list over it.
           nextZoneWiresBlocked = true;
           rendererLog('canvas', 'error', 'Zone wires unreadable — zone wire saves disabled for this session', {
-            meta: { error: errorMessage(err) },
+            meta: { error: errorText(err) },
           });
         }
 
@@ -670,9 +667,9 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
               : (backup as Extract<InstancesCopy, { status: 'unreadable' }>).error;
             persist.recovery('canvas', 'unreadable');
             rendererLog('canvas', 'error', 'Canvas data unreadable — not loading, saves blocked', {
-              meta: { primary: primary.status, backup: backup.status, error: errorMessage(error) },
+              meta: { primary: primary.status, backup: backup.status, error: errorText(error) },
             });
-            set({ loaded: false, dataOrigin: null, loadError: `Canvas data could not be read: ${errorMessage(error)}` });
+            set({ loaded: false, dataOrigin: null, loadError: `Canvas data could not be read: ${errorText(error)}` });
             loadResult = 'unreadable';
             span.set(ATTR.canvasLoadResult(loadResult));
             return loadResult;
@@ -713,7 +710,7 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
           savedActive = await readWithRetry(storage, STORAGE_KEY_ACTIVE) as string | null;
         } catch (err) {
           rendererLog('canvas', 'warn', 'Active canvas id unreadable — defaulting to first canvas', {
-            meta: { error: errorMessage(err) },
+            meta: { error: errorText(err) },
           });
         }
         const activeCanvasId = (savedActive && canvases.find((c) => c.id === savedActive))
@@ -742,9 +739,9 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
         _canvasPersist = 'blocked';
         loadResult = 'failed';
         rendererLog('canvas', 'error', 'loadCanvas failed — not loading, saves blocked', {
-          meta: { error: errorMessage(err) },
+          meta: { error: errorText(err) },
         });
-        set({ loaded: false, dataOrigin: null, loadError: `Canvas failed to load: ${errorMessage(err)}` });
+        set({ loaded: false, dataOrigin: null, loadError: `Canvas failed to load: ${errorText(err)}` });
       }
       span.set(ATTR.canvasLoadResult(loadResult));
       return loadResult;
@@ -774,7 +771,7 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
           assertCurrent();
         } catch (err) {
           rendererLog('canvas', 'warn', 'saveCanvas failed — could not confirm storage is empty', {
-            meta: { error: errorMessage(err) },
+            meta: { error: errorText(err) },
           });
           // Keep the guard closed and let autosave retain the edits and offer Retry.
           throw err;
@@ -865,7 +862,7 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
           if (generation !== _loadGeneration) return;
           _wiresPersistBlocked = 'local-unreadable';
           rendererLog('canvas', 'error', 'Canvas wires unreadable — wire saves disabled for this session', {
-            meta: { error: errorMessage(err) },
+            meta: { error: errorText(err) },
           });
           const clearRemote = _wiresOrigin === 'remote';
           _wiresOrigin = 'local';
@@ -922,7 +919,7 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
         if (generation !== _loadGeneration) return;
         _wiresPersistBlocked = 'local-unreadable';
         rendererLog('canvas', 'error', 'Canvas wire restore failed — wire saves disabled for this session', {
-          meta: { error: errorMessage(err) },
+          meta: { error: errorText(err) },
         });
         const clearRemote = _wiresOrigin === 'remote';
         _wiresOrigin = 'local';
@@ -1056,7 +1053,7 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
           }
         }
       } catch (error) {
-        rendererLog('canvas', 'warn', 'Could not resume retained canvas save', { meta: { error: errorMessage(error) } });
+        rendererLog('canvas', 'warn', 'Could not resume retained canvas save', { meta: { error: errorText(error) } });
       }
       return true;
     },

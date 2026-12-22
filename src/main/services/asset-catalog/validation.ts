@@ -25,6 +25,7 @@ import type {
 } from '../../../shared/asset-catalog-types';
 import { isSafeSkillPathSegment, MAX_SKILL_PATH_CHARS, SKILL_ENTRYPOINT } from '../../../shared/skill-paths';
 import { containsSecretToken, isSecretKey, redactSecretValues } from '../../telemetry/diag-redaction';
+import { isRecord } from '../../../shared/records';
 
 export const MAX_BLOCK_BYTES = 1024 * 1024;
 export const MAX_SKILL_FILE_BYTES = 5 * 1024 * 1024;
@@ -69,10 +70,6 @@ export function isAssetId(value: unknown): value is string {
 /** Ids arrive from outside, so index lookups can't fall through to a prototype. */
 export function hasOwn(record: object, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(record, key);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 class Issues {

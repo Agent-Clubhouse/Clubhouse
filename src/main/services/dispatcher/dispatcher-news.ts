@@ -57,6 +57,7 @@ import { clearAgentMessages, findInInbox, lastAgentMessage } from './dispatcher-
 import { CHAT_UPDATE_TAG, setChatDelivery, type ChannelMessage } from './dispatcher-channel';
 import { findRequestFor, reachedThisAttempt, restoreRequest, settleRequest, type DispatcherRequest } from './dispatcher-requests';
 import { isDispatcherIdentityAgentId } from './dispatcher-service';
+import { errorText } from '../../../shared/error-text';
 
 const NS = 'core:dispatcher';
 
@@ -113,10 +114,6 @@ let saving: Promise<void> = Promise.resolve();
 
 export function getNewsStatePath(): string {
   return path.join(getBaseDirPath(), 'dispatcher-news.json');
-}
-
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
 }
 
 function parseState(text: string): TriageState {

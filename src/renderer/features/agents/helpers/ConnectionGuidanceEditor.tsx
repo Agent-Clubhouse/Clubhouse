@@ -3,6 +3,7 @@ import type { ConnectionGuidanceSnapshot } from '../../../../shared/connection-g
 import type { ConnectionToolCatalog } from '../../../../main/services/clubhouse-mcp/types';
 import { Button } from '../../../components/Button';
 import { reportChromeActionFailed } from '../../../chrome/telemetry';
+import { errorText } from '../../../../shared/error-text';
 
 export interface GuidanceDirection {
   from: string;
@@ -21,7 +22,6 @@ interface Draft {
 }
 
 const keyOf = (direction: GuidanceDirection) => JSON.stringify([direction.from, direction.to]);
-const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 export function ConnectionGuidanceEditor({ directions }: { directions: GuidanceDirection[] }) {
   const [selected, setSelected] = useState(0);

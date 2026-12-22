@@ -32,16 +32,13 @@ import { NEWS_KINDS, isNewsKind, type NewsKind } from '../../dispatcher/dispatch
 import { readDispatcherAbilities } from '../../dispatcher/dispatcher-teaching';
 import { noteRequestDone } from '../../dispatcher/dispatcher-requests';
 import { capabilitiesText } from '../../../../shared/dispatcher-teaching';
+import { errorText } from '../../../../shared/error-text';
 
 /** One request or report: long enough for a plan, short enough to stay a message. */
 export const MAX_CHANNEL_TEXT = 8_000;
 
 function text(value: string, isError = false): McpToolResult {
   return { content: [{ type: 'text', text: value }], ...(isError && { isError }) };
-}
-
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
 }
 
 function readText(args: Record<string, unknown>, key: string): string | McpToolResult {

@@ -10,6 +10,7 @@ import type { McpToolResult } from '../types';
 import { appLog } from '../../log-service';
 import { MAX_SEARCH_LIMIT, searchDispatcher, type SearchScope } from '../../dispatcher/dispatcher-search';
 import { McpArgError, optionalNumber, optionalString, requireString } from './validation';
+import { errorText } from '../../../../shared/error-text';
 
 /** The longest query taken. */
 export const MAX_QUERY_CHARS = 500;
@@ -18,10 +19,6 @@ const SCOPES: readonly SearchScope[] = ['all', 'memory', 'transcripts', 'history
 
 function text(value: string, isError = false): McpToolResult {
   return { content: [{ type: 'text', text: value }], ...(isError && { isError }) };
-}
-
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
 }
 
 export function registerDispatcherSearchTools(): void {

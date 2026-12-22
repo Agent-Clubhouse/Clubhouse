@@ -11,6 +11,7 @@
 import type { ScribeCollectedEvent, ScribeTarget } from './event-collector';
 import type { ScribeInactivityAlert } from './inactivity-alerts';
 import { validateScribeId } from './scribe-paths';
+import { isRecord } from '../../../shared/records';
 
 export const SCRIBE_EPISODE_SCHEMA_VERSION = 1 as const;
 export const SCRIBE_FINDING_SCHEMA_VERSION = 1 as const;
@@ -336,10 +337,6 @@ export interface ScribeFindingsIndexFile {
 
 // ── Validators ───────────────────────────────────────────────────────────────
 
-function isPlainObject(v: unknown): v is Record<string, unknown> {
-  return v !== null && typeof v === 'object' && !Array.isArray(v);
-}
-
 function isNonNegativeInt(v: unknown): v is number {
   return typeof v === 'number' && Number.isInteger(v) && Number.isSafeInteger(v) && v >= 0;
 }
@@ -370,7 +367,7 @@ function validateEvidenceRefsArray(
   const out: ScribeEvidenceRef[] = [];
   raw.forEach((item, idx) => {
     const pathPrefix = `${field}[${idx}]`;
-    if (!isPlainObject(item)) {
+    if (!isRecord(item)) {
       issues.push({ field: pathPrefix, message: 'Evidence reference must be an object' });
       return;
     }
@@ -442,7 +439,7 @@ function validateProposedChange(
   issues: ScribeValidationIssue[],
 ): ScribeProposedChange | undefined {
   if (raw === undefined) return undefined;
-  if (!isPlainObject(raw)) {
+  if (!isRecord(raw)) {
     issues.push({ field, message: 'proposedChange must be an object' });
     return undefined;
   }
@@ -475,7 +472,7 @@ function validateProposedChange(
 
 export function validateEpisodeInput(raw: unknown): ScribeEpisodeInput {
   const issues: ScribeValidationIssue[] = [];
-  if (!isPlainObject(raw)) {
+  if (!isRecord(raw)) {
     throw new ScribeValidationError('Episode payload must be an object', [{ field: '$', message: 'Expected object' }]);
   }
 
@@ -517,7 +514,7 @@ export function validateEpisodeInput(raw: unknown): ScribeEpisodeInput {
   }
 
   const observedCounts: Record<string, number> = {};
-  if (!isPlainObject(raw.observedCounts)) {
+  if (!isRecord(raw.observedCounts)) {
     issues.push({ field: 'observedCounts', message: 'observedCounts must be an object of numeric counts' });
   } else {
     const entries = Object.entries(raw.observedCounts);
@@ -610,7 +607,7 @@ export function validateEpisodeInput(raw: unknown): ScribeEpisodeInput {
 
 export function validateEmitFindingInput(raw: unknown): ScribeEmitFindingInput {
   const issues: ScribeValidationIssue[] = [];
-  if (!isPlainObject(raw)) {
+  if (!isRecord(raw)) {
     throw new ScribeValidationError('Finding payload must be an object', [{ field: '$', message: 'Expected object' }]);
   }
 
@@ -709,7 +706,7 @@ export function validateEmitFindingInput(raw: unknown): ScribeEmitFindingInput {
 
 export function validateUpdateFindingInput(raw: unknown): ScribeUpdateFindingInput {
   const issues: ScribeValidationIssue[] = [];
-  if (!isPlainObject(raw)) {
+  if (!isRecord(raw)) {
     throw new ScribeValidationError('Finding update payload must be an object', [{ field: '$', message: 'Expected object' }]);
   }
 

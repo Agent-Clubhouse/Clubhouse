@@ -18,6 +18,7 @@ import { notifyToolGateChange } from './clubhouse-mcp/orchestration-gate';
 import { markRosterChanged } from './group-change-signal';
 import { randomUUID } from 'crypto';
 import { currentSettingsOrigin, type SettingsAuditSurface } from './settings-audit';
+import { isRecord } from '../../shared/records';
 
 interface AgentGrantsFile {
   agents: Record<string, AgentGrantChanges>;
@@ -177,7 +178,6 @@ export async function updateAgentGrantChanges(
   return next;
 }
 
-const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 export const DISPLAY_GRANT_LAYER_LIMIT = 100;
 
 /** Internal selected-record evidence. Never serialize this store or its raw change records. */
@@ -187,17 +187,17 @@ export function readAgentGrantChangesForDisplay(agentId: string): DisplayValue<A
   const unknown = (reason: 'unreadable' | 'invalid' | 'limit' = 'invalid'): DisplayValue<AgentGrantChanges | undefined> => ({ state: 'unavailable', inputs, reason });
   if (evidence.state !== 'ok') return unknown('unreadable');
   const agents = ownDisplayValue(evidence.raw, 'agents');
-  if (agents !== undefined && !record(agents)) return unknown();
+  if (agents !== undefined && !isRecord(agents)) return unknown();
   const selected = agents === undefined ? undefined : ownDisplayValue(agents as Record<string, unknown>, agentId);
   if (selected === undefined) return { state: 'ok', value: undefined, inputs };
-  if (!record(selected) || !['changes', 'template'].some((key) => ownDisplayValue(selected, key) !== undefined)) return unknown();
+  if (!isRecord(selected) || !['changes', 'template'].some((key) => ownDisplayValue(selected, key) !== undefined)) return unknown();
   for (const layer of ['changes', 'template'] as const) {
     const list = ownDisplayValue(selected, layer);
     if (list === undefined) continue;
     if (!Array.isArray(list)) return unknown();
     if (list.length > DISPLAY_GRANT_LAYER_LIMIT) return unknown('limit');
     for (const entry of list) {
-      if (!record(entry) || !record(entry.target)) return unknown();
+      if (!isRecord(entry) || !isRecord(entry.target)) return unknown();
       if (layer === 'changes' && entry.by !== undefined && entry.by !== 'user' && entry.by !== 'dispatcher' && entry.by !== 'self') return unknown();
       const target = entry.target;
       if (target.kind === 'connected' && (['onlyDispatcher', 'excludeDispatcher', 'wakeOn'].some((key) => target[key] !== undefined && typeof target[key] !== 'boolean')

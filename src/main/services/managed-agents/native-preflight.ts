@@ -52,6 +52,7 @@ import {
   type ReceiptStore,
 } from '../../orchestrators/antigravity/workspace-json';
 import { isManagedStartRefused, ManagedStartRefused } from './start-refused';
+import { isRecord } from '../../../shared/records';
 
 const MAX_INSPECT_BYTES = 1024 * 1024;
 
@@ -181,12 +182,8 @@ function isExactAntigravityStatusCommand(cmd: string): boolean {
   return isExactClubhouseCurlCommand(match[1]);
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
 function isExactHookLeaf(entry: unknown, commandMatcher: (cmd: string) => boolean): boolean {
-  if (!isPlainRecord(entry)) return false;
+  if (!isRecord(entry)) return false;
   const keys = Object.keys(entry);
   if (keys.some((k) => !ALLOWED_HANDLER_KEYS.has(k))) return false;
   if (entry.type !== 'command') return false;
@@ -203,7 +200,7 @@ function isExactHookLeaf(entry: unknown, commandMatcher: (cmd: string) => boolea
  * strictly return false.
  */
 function isStrictClubhouseHookEntry(entry: unknown, commandMatcher: (cmd: string) => boolean): boolean {
-  if (!isPlainRecord(entry)) return false;
+  if (!isRecord(entry)) return false;
   if (Object.prototype.hasOwnProperty.call(entry, 'hooks')) {
     const keys = Object.keys(entry);
     if (keys.some((k) => !ALLOWED_GROUP_KEYS.has(k))) return false;
@@ -215,7 +212,7 @@ function isStrictClubhouseHookEntry(entry: unknown, commandMatcher: (cmd: string
 }
 
 function hasUnownedHooksMap(hooksObj: unknown, commandMatcher: (cmd: string) => boolean): string | null {
-  if (!isPlainRecord(hooksObj)) return 'contains an unreadable hooks section';
+  if (!isRecord(hooksObj)) return 'contains an unreadable hooks section';
   for (const [eventKey, entries] of Object.entries(hooksObj)) {
     if (!Array.isArray(entries)) return `has non-array hooks entry for "${eventKey}"`;
     for (const entry of entries) {
@@ -855,7 +852,7 @@ function hasAmbientClaudeSettings(parsed: Record<string, unknown>): string | nul
 }
 
 function hasAmbientJsonHooks(parsed: unknown): string | null {
-  if (!isPlainRecord(parsed)) return 'is not a valid hooks JSON object';
+  if (!isRecord(parsed)) return 'is not a valid hooks JSON object';
   if (parsed.hooks !== undefined) {
     return hasUnownedHooksMap(parsed.hooks, isExactClubhouseCurlCommand);
   }
@@ -868,7 +865,7 @@ function hasAmbientJsonHooks(parsed: unknown): string | null {
  * structure emitted by `CopilotCliProvider.writeHooksConfig`.
  */
 function hasAmbientCopilotHooks(parsed: unknown): string | null {
-  if (!isPlainRecord(parsed)) return 'is not a valid Copilot hooks JSON object';
+  if (!isRecord(parsed)) return 'is not a valid Copilot hooks JSON object';
   for (const key of Object.keys(parsed)) {
     if (key !== 'version' && key !== 'hooks') {
       return `contains unreviewed top-level Copilot hooks key "${key}"`;
@@ -877,7 +874,7 @@ function hasAmbientCopilotHooks(parsed: unknown): string | null {
   if (parsed.version !== undefined && parsed.version !== 1) {
     return 'uses an unsupported Copilot hooks version';
   }
-  if (!isPlainRecord(parsed.hooks)) return 'contains an unreadable Copilot hooks section';
+  if (!isRecord(parsed.hooks)) return 'contains an unreadable Copilot hooks section';
   for (const [eventKey, entries] of Object.entries(parsed.hooks)) {
     if (!Array.isArray(entries)) return `has non-array hooks entry for "${eventKey}"`;
     for (const entry of entries) {
@@ -897,7 +894,7 @@ function hasAmbientAntigravityHooks(raw: string): string | null {
     // telemetry-exempt: unreadable hooks file fails closed
     return 'cannot be parsed safely as hooks JSON';
   }
-  if (!isPlainRecord(parsed)) return 'is not a valid hooks object';
+  if (!isRecord(parsed)) return 'is not a valid hooks object';
   for (const [key, val] of Object.entries(parsed)) {
     if (key === ANTIGRAVITY_STATUS_HOOK_NAME) {
       const problem = hasUnownedHooksMap(val, isExactAntigravityStatusCommand);
@@ -935,14 +932,14 @@ async function readCommittedAntigravityMcpOwnership(worktree: string): Promise<C
 }
 
 function isClubhouseBridgeDef(def: unknown): boolean {
-  if (!isPlainRecord(def)) return false;
+  if (!isRecord(def)) return false;
   const keys = Object.keys(def);
   if (keys.some((k) => k !== 'command' && k !== 'args')) return false;
   return isInjectedClubhouseBridge(ANTIGRAVITY_BRIDGE_SERVER_NAME, def);
 }
 
 function matchesAdmittedMcpDef(actual: unknown, expected: McpServerDef): boolean {
-  if (!isPlainRecord(actual)) return false;
+  if (!isRecord(actual)) return false;
   const canonical = (obj: Record<string, unknown>) => JSON.stringify(
     Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined).sort(([a], [b]) => a.localeCompare(b))),
   );
@@ -969,10 +966,10 @@ function hasAmbientAntigravityMcp(
     // telemetry-exempt: unparseable Antigravity MCP config fails closed
     return 'cannot be parsed safely as MCP JSON';
   }
-  if (!isPlainRecord(parsed)) return 'is not a valid MCP JSON object';
+  if (!isRecord(parsed)) return 'is not a valid MCP JSON object';
   const servers = parsed.mcpServers;
   if (servers === undefined) return null;
-  if (!isPlainRecord(servers)) return 'contains an invalid mcpServers section';
+  if (!isRecord(servers)) return 'contains an invalid mcpServers section';
   for (const [serverKey, def] of Object.entries(servers)) {
     if (serverKey === ANTIGRAVITY_BRIDGE_SERVER_NAME) {
       if (!isClubhouseBridgeDef(def)) return 'contains a modified or non-Clubhouse "clubhouse" bridge entry';
@@ -1149,7 +1146,7 @@ async function detectMatrixInputs(worktree: string, providerId: string, options:
         detected.push({ entry, relativePath: entry.relativePath, reason: `${entry.relativePath} cannot be parsed safely`, allowIsolate: false });
         continue;
       }
-      if (!isPlainRecord(parsed)) {
+      if (!isRecord(parsed)) {
         if (entry.kind === 'claude-local-settings') continue;
         detected.push({ entry, relativePath: entry.relativePath, reason: `${entry.relativePath} is not a JSON object`, allowIsolate: false });
         continue;
@@ -1312,7 +1309,7 @@ export function assertNoAmbientNativeInputsSync(worktree: string, providerId: st
     } else if (entry.kind === 'claude-settings' || entry.kind === 'claude-local-settings') {
       try {
         const parsed = JSON.parse(content.text);
-        if (isPlainRecord(parsed)) {
+        if (isRecord(parsed)) {
           const problem = hasAmbientClaudeSettings(parsed);
           if (problem) problems.push(`${entry.relativePath} ${problem}`);
         } else if (entry.kind === 'claude-settings') {

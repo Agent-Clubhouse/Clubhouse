@@ -6,6 +6,7 @@ import { app } from 'electron';
 import { replaceFile } from './settings-store';
 import { groupProjectHost } from './group-project-host';
 import { appLog } from './log-service';
+import { isRecord } from '../../shared/records';
 
 export const WAKE_LIMIT_MAX = 3;
 export const WAKE_LIMIT_WINDOW_MS = 10 * 60_000;
@@ -21,9 +22,8 @@ async function writeReceipts(location: string, receipts: Receipts): Promise<void
   await fsp.mkdir(path.dirname(location), { recursive: true });
   await replaceFile(location, JSON.stringify(receipts, null, 2), undefined);
 }
-const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 function validate(raw: unknown): Receipts {
-  if (!record(raw) || !record(raw.notified) || !record(raw.wakes) || (raw.urgent !== undefined && !record(raw.urgent))) throw new Error('Invalid notification receipts');
+  if (!isRecord(raw) || !isRecord(raw.notified) || !isRecord(raw.wakes) || (raw.urgent !== undefined && !isRecord(raw.urgent))) throw new Error('Invalid notification receipts');
   for (const [k, n] of Object.entries(raw.notified)) {
     const pair: unknown = JSON.parse(k);
     if (!Array.isArray(pair) || pair.length !== 2 || pair.some((v) => typeof v !== 'string') || !Number.isSafeInteger(n) || (n as number) < 0) throw new Error('Invalid notification cursor');

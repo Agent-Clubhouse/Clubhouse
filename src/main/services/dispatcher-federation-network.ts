@@ -13,17 +13,17 @@ import { learnFederationController, localFederationController, type FederationCo
 import type { FederationPublicationGuard } from './dispatcher-federation-policy';
 import { onDispatcherChanged } from './dispatcher/dispatcher-service';
 import { receiveReplica, replicaCapabilities, startReplicaNetwork, type ReplicaNetworkOptions, type ReplicaSpec, type ReplicaStore } from './replica-network';
+import { isRecord } from '../../shared/records';
 
 export interface FederationControllerRecord { machine: string; controller: FederationController }
-const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const identifier = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 200 && !v.includes('@');
 
 function parseControllers(raw: unknown, max: number): FederationControllerRecord[] {
   if (!Array.isArray(raw) || raw.length > max) throw new Error('Invalid federation controllers.');
   return raw.map((row) => {
-    if (!object(row) || Object.keys(row).some(k => !['machine', 'controller'].includes(k))
+    if (!isRecord(row) || Object.keys(row).some(k => !['machine', 'controller'].includes(k))
       || !isNetworkMachine(row.machine)
-      || !object(row.controller)) throw new Error('Invalid federation controller.');
+      || !isRecord(row.controller)) throw new Error('Invalid federation controller.');
     const c = row.controller;
     // Pairing fields belong to the reciprocal envelope, never peer-chosen saved metadata.
     if (Object.keys(c).some(k => !['agentId', 'name', 'displayName', 'enabled', 'state'].includes(k))
@@ -41,7 +41,7 @@ export const FEDERATION_CONTROLLER_REPLICA: ReplicaSpec<FederationControllerReco
 };
 export const federationControllerCapabilities = () => replicaCapabilities(FEDERATION_CONTROLLER_REPLICA);
 export function validateFederationControllerCapabilities(raw: unknown): void {
-  if (!object(raw) || Object.keys(raw).length !== 0) throw new Error('Invalid federation controller capability request.');
+  if (!isRecord(raw) || Object.keys(raw).length !== 0) throw new Error('Invalid federation controller capability request.');
 }
 
 export interface FederationControllerReplicaHost {
@@ -66,7 +66,7 @@ export function captureFederationControllerReplicaCurrent(machine: string): () =
 }
 
 function reciprocal(raw: unknown, expected: AnnexDeliveryEpoch): boolean {
-  return object(raw) && Object.keys(raw).length === 2 && raw.sender === expected.receiver && raw.receiver === expected.sender;
+  return isRecord(raw) && Object.keys(raw).length === 2 && raw.sender === expected.receiver && raw.receiver === expected.sender;
 }
 
 function controllerStore(owner: FederationControllerReplicaHost, publications?: Map<string, FederationPublicationGuard>): ReplicaStore<FederationControllerRecord> {
@@ -96,7 +96,7 @@ function controllerStore(owner: FederationControllerReplicaHost, publications?: 
  */
 export async function receiveFederationController(source: string, raw: unknown, current: () => boolean, owner = host): Promise<Record<string, unknown>> {
   const publication = owner.publication(source);
-  if (!object(raw) || !reciprocal(raw.epoch, publication.epoch)) throw new Error('Federation controller epoch mismatch.');
+  if (!isRecord(raw) || !reciprocal(raw.epoch, publication.epoch)) throw new Error('Federation controller epoch mismatch.');
   const { epoch, ...request } = raw;
   const active = () => current() && publication.current() && reciprocal(epoch, publication.epoch);
   const result = await receiveReplica(FEDERATION_CONTROLLER_REPLICA, controllerStore(owner), source, request, active);
@@ -124,7 +124,7 @@ export function startFederationControllerNetwork(options: Omit<ReplicaNetworkOpt
         const sync = path === FEDERATION_CONTROLLER_REPLICA.syncPath;
         const response = await options.transport.post(machine, path, sync ? { ...body, epoch: publication.epoch } : body);
         if (!publication.current()) throw new Error('Federation controller pairing changed.');
-        if (legacy && response.status === 403 && object(response.body) && response.body.error === 'not_a_computer') {
+        if (legacy && response.status === 403 && isRecord(response.body) && response.body.error === 'not_a_computer') {
           // Older controller routes use the same refusal for a direction pause and a missing pairing.
           return {
             ...response,
@@ -132,7 +132,7 @@ export function startFederationControllerNetwork(options: Omit<ReplicaNetworkOpt
               const active = () => current() && publication.current();
               if (!active()) return false;
               const probe = await options.transport.post(machine, CONNECTION_DIRECTIONS_REPLICA.capabilitiesPath, {});
-              if (!active() || probe.status !== 403 || !object(probe.body) || probe.body.error !== CONNECTION_DIRECTIONS_PAUSED) return false;
+              if (!active() || probe.status !== 403 || !isRecord(probe.body) || probe.body.error !== CONNECTION_DIRECTIONS_PAUSED) return false;
               await legacy(machine, active);
               return true;
             },
@@ -140,7 +140,7 @@ export function startFederationControllerNetwork(options: Omit<ReplicaNetworkOpt
         }
         if (response.status !== 200) return response;
         const value = response.body;
-        if (!object(value)) throw new Error('Invalid federation controller response.');
+        if (!isRecord(value)) throw new Error('Invalid federation controller response.');
         if (!sync) {
           if (value.version !== 1 || typeof value.maxRecords !== 'number' || !Number.isSafeInteger(value.maxRecords) || value.maxRecords < 1
             || Object.keys(value).some(k => !['version', 'maxRecords'].includes(k))) throw new Error('Invalid federation controller capabilities.');

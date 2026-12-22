@@ -1,15 +1,15 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { TERMINAL_FILE_DROP_LIMITS as LIMIT, hasTerminalDropControl, type TerminalDropAdmission, type TerminalDropManifest, type TerminalDropReceipt } from '../../shared/terminal-file-drop';
+import { isRecord } from '../../shared/records';
 
 export class TerminalDropError extends Error { constructor(readonly code: string) { super(code); } }
 const refuse = (code: string): never => { throw new TerminalDropError(code); };
-const object = (raw: unknown): raw is Record<string, unknown> => !!raw && typeof raw === 'object' && !Array.isArray(raw);
 const exact = (raw: Record<string, unknown>, keys: string[]) => Object.keys(raw).every(k => keys.includes(k));
 export function parseTerminalDropManifest(raw: unknown): TerminalDropManifest {
-  if (!object(raw) || !exact(raw, ['version', 'files']) || raw.version !== 1 || !Array.isArray(raw.files) || !raw.files.length || raw.files.length > LIMIT.files) return refuse('terminal_drop_invalid_manifest');
+  if (!isRecord(raw) || !exact(raw, ['version', 'files']) || raw.version !== 1 || !Array.isArray(raw.files) || !raw.files.length || raw.files.length > LIMIT.files) return refuse('terminal_drop_invalid_manifest');
   let bytes = 0;
   const files = raw.files.map(value => {
-    if (!object(value) || !exact(value, ['name', 'bytes', 'digest']) || typeof value.name !== 'string' || !value.name || value.name.length > 255
+    if (!isRecord(value) || !exact(value, ['name', 'bytes', 'digest']) || typeof value.name !== 'string' || !value.name || value.name.length > 255
       || (hasTerminalDropControl(value.name) || /[/\\]/.test(value.name)) || ['.', '..'].includes(value.name)
       || !Number.isSafeInteger(value.bytes) || (value.bytes as number) < 0 || (value.bytes as number) > LIMIT.fileBytes
       || typeof value.digest !== 'string' || !/^[a-f0-9]{64}$/.test(value.digest)) return refuse('terminal_drop_invalid_manifest');

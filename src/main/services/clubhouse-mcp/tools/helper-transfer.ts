@@ -100,6 +100,7 @@ import {
 } from '../../persisted-bindings';
 import * as projectStore from '../../project-store';
 import { broadcastToAllWindows } from '../../../util/ipc-broadcast';
+import { errorText } from '../../../../shared/error-text';
 
 /** Maximum transfer note length kept for notifications and result payload. */
 export const TRANSFER_NOTE_MAX_LENGTH = 1000;
@@ -152,10 +153,6 @@ export interface TransferHelperResult {
 interface LocatedAgent {
   projectPath: string;
   config: DurableAgentConfig;
-}
-
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
 }
 
 function samePath(a: string, b: string): boolean {

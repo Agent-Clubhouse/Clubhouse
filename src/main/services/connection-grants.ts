@@ -47,6 +47,7 @@ import { onPairingRetired } from './pairing-bindings';
 import type { ConnectionCommitPrecondition } from './connection-grants-store';
 import * as annexIdentity from './annex-identity';
 import { isNetworkComputer, remoteAgentName, rememberRemoteAgentName } from './annex-agent-calls';
+import { errorText } from '../../shared/error-text';
 
 export const USER_CONNECTION_SOURCE_ID = 'user-connections';
 /** The user's links to agents on other machines (#3064). */
@@ -69,10 +70,6 @@ export function connectionEnd(id: string): AgentAddress {
 /** The binding target id for a store address: the bare id here, `agentId@machine` elsewhere. */
 export function bindingTargetOf(end: AgentAddress): string {
   return end.machineId ? formatAgentAddress({ agentId: end.agentId, machine: end.machineId }) : end.agentId;
-}
-
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
 }
 
 let newerFileLogged = false;

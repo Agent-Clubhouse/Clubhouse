@@ -8,6 +8,7 @@
  */
 import { isValidPluginId } from './manifest-validator';
 import { isHostOnlyPluginManagementChannel } from './plugin-ipc-classification';
+import { isPlainRecord } from './records';
 
 export const PLUGIN_BROKER_PROTOCOL_VERSION = 1 as const;
 
@@ -336,12 +337,6 @@ export function estimateBrokerPayloadBytes(
   };
 
   return walk(value, 0) ? total : null;
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
 }
 
 /**

@@ -84,6 +84,7 @@ import { getBaseDirPath } from './base-dir';
 import { agentRegistry } from './agent-registry';
 import { AgentNotFoundError, ManagedAgentClubhouseFeaturesError } from './agent-errors';
 import { watchWithBackstop, type BackstopWatch } from './watch-with-backstop';
+import { errorText } from '../../shared/error-text';
 export { AgentNotFoundError, ManagedAgentClubhouseFeaturesError };
 
 interface DurableCreationGit {
@@ -3473,13 +3474,9 @@ async function removeAgentRecord(projectPath: string, agentId: string): Promise<
   } catch (err) {
     // telemetry-exempt: secondary best-effort cleanup during creation rollback; logged so the original failure and terminal event are preserved.
     appLog('core:agent-config', 'warn', 'Failed to release cross-project helpers for removed agent', {
-      meta: { projectPath, agentId, error: errorMessage(err) },
+      meta: { projectPath, agentId, error: errorText(err) },
     });
   }
-}
-
-function errorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
 }
 
 /**
@@ -3515,7 +3512,7 @@ export async function deleteAgentBranch(
   const branch = agent.branch;
   const keep = (why: string, error?: unknown) => {
     appLog('core:agent-config', error ? 'warn' : 'info', `Kept the agent branch: ${why}`, {
-      meta: { agentId: agent.id, branch, ...(error ? { error: errorMessage(error) } : {}) },
+      meta: { agentId: agent.id, branch, ...(error ? { error: errorText(error) } : {}) },
     });
     report?.({ status: 'kept', reason: why });
     return false;
@@ -3999,7 +3996,7 @@ async function runDurableCreation(
               await execGitFileAsync(['commit', '--allow-empty', '-m', 'Clubhouse - Initial Commit'], gitRoot);
             } catch (commitErr) {
               appLog('core:agent-config', 'warn', 'Failed to create initial commit in empty repository', {
-                meta: { agentName: initial.name, projectPath: gitRoot, error: errorMessage(commitErr) },
+                meta: { agentName: initial.name, projectPath: gitRoot, error: errorText(commitErr) },
               });
             }
           }
@@ -4030,7 +4027,7 @@ async function runDurableCreation(
             if (currentCreationGit()) throw err;
             if (plan.branchNamed || branchFrom !== undefined) {
               // Until there is an explicit adopt mode, a named or based branch must be new.
-              throw tagError(new Error(`Could not create the branch "${branch}": ${errorMessage(err).trim()}. Choose a branch name that does not exist yet.`), 'validation');
+              throw tagError(new Error(`Could not create the branch "${branch}": ${errorText(err).trim()}. Choose a branch name that does not exist yet.`), 'validation');
             }
             // The default <folder>/standby branch may already exist; the worktree reuses it, but it is not ours to delete.
             // Record the existing branch's tip as the starting commit for dispose checks (#5883).
@@ -4062,7 +4059,7 @@ async function runDurableCreation(
             await stepUnderFlow('clubhouse.git.worktree_add', () => trackOperation('git worktree add', () => execGitFileAsync(['worktree', 'add', '--', wtPath, branch], gitRoot, undefined, signal)));
           } catch (err) {
             checkCancelled();
-            const errMsg = errorMessage(err);
+            const errMsg = errorText(err);
             appLog('core:agent-config', 'error', 'Git worktree creation failed', {
               meta: { agentName: initial.name, branch, worktreePath: wtPath, error: errMsg },
             });
@@ -4095,7 +4092,7 @@ async function runDurableCreation(
       } catch (err) {
         if (err instanceof DurableCreationCancelledError) throw err;
         appLog('core:agent-config', 'warn', 'Failed to copy the project\'s legacy defaults into the new agent', {
-          meta: { agentName: initial.name, error: errorMessage(err) },
+          meta: { agentName: initial.name, error: errorText(err) },
         });
       }
     }
@@ -4106,9 +4103,9 @@ async function runDurableCreation(
       } catch (err) {
         // telemetry-exempt: injection is best effort, like the project defaults above; logged. A required one fails the creation below.
         appLog('core:agent-config', 'warn', 'Failed to inject config into the new agent', {
-          meta: { agentName: initial.name, error: errorMessage(err), required: options.injectRequired === true },
+          meta: { agentName: initial.name, error: errorText(err), required: options.injectRequired === true },
         });
-        if (options.injectRequired) throw tagError(new Error(`Could not set up the new agent: ${errorMessage(err)}`), 'write_failed');
+        if (options.injectRequired) throw tagError(new Error(`Could not set up the new agent: ${errorText(err)}`), 'write_failed');
       }
     }
     checkCancelled();
@@ -4142,7 +4139,7 @@ async function runDurableCreation(
       emitCreationEvent(projectPath, id, 'cancelled', startMs);
       throw new DurableCreationCancelledError();
     }
-    const reason = errorMessage(err);
+    const reason = errorText(err);
     if (options.keepFailedRecord) {
       const failed = await mutateAgentRecord(projectPath, id, (agent) => {
         // The worktree and any branch Clubhouse made are gone; a later delete must not touch anything.
@@ -4288,7 +4285,7 @@ function scheduleCreationRecovery(projectPath: string, agents: DurableAgentConfi
   }
   creationRecoveries.set(projectPath, recoverInterruptedCreations(projectPath).then((): void => undefined, (err: unknown): void => {
     appLog('core:agent-config', 'error', 'Failed to clean up an interrupted agent creation', {
-      meta: { projectPath, error: errorMessage(err) },
+      meta: { projectPath, error: errorText(err) },
     });
   }));
 }
@@ -6130,10 +6127,6 @@ export function helperCreationBlock(agent: DurableAgentConfig): string | null {
   return agent.creation?.state === 'creating' && !isDurableCreationActive(agent.id)
     ? 'it is still being created in another Clubhouse window'
     : null;
-}
-
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
 }
 
 /**
