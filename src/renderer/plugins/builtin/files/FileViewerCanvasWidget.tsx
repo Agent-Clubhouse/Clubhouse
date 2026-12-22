@@ -308,6 +308,27 @@ export function FileViewerCanvasWidget({ widgetId, api, metadata, onUpdateMetada
       });
   }, [api, draftKey, fileName, redrawDrafts]);
 
+  // Create remote file loader for CanvasFileTree
+  const remoteFileLoader = useMemo(() => {
+    if (!remote.isRemote || !remote.satelliteId || !remote.originalProjectId) return undefined;
+    const { satelliteId, originalProjectId } = remote;
+    return async (dirPath: string): Promise<FileNode[]> => {
+      if (remoteRoot) {
+        if (!remoteFileApi) return [];
+        const nodes = await remoteFileApi.readTree(dirPath || '.', { includeHidden: true, depth: 1 });
+        return nodes.map((node) => ({ name: node.name, path: dirPath ? `${dirPath}/${node.name}` : node.name, isDirectory: node.isDirectory }));
+      }
+      const items = await api.annex.fileTree(
+        satelliteId, originalProjectId, { path: dirPath || undefined },
+      ) as Array<{ name: string; path: string; isDirectory: boolean }>;
+      return items.map((item) => ({
+        name: item.name,
+        path: item.path,
+        isDirectory: item.isDirectory,
+      }));
+    };
+  }, [remote, api.annex, remoteRoot, remoteFileApi]);
+
   const handleSelectProject = useCallback((pid: string) => {
     onUpdateMetadata({ projectId: pid, filePath: null, rootPath: null });
     setLoadedFile(null);

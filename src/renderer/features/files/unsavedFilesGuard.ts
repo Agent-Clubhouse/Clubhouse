@@ -41,8 +41,9 @@ export function installUnsavedFilesGuard(): () => void {
 }
 
 /**
- * Add drafts the guard must also protect. It installs the guard too: a pop-out
- * window has no App to do it. Returns a function that removes the source.
+ * Add drafts the guard must also protect. Registering installs the shared guard
+ * if App hasn't mounted it (tests, standalone mounts). Returns a function that
+ * removes the source.
  */
 export function registerUnsavedDraftSource(source: UnsavedDraftSource): () => void {
   sources.add(source);
