@@ -39,11 +39,6 @@ export const HEADLESS_TO_CHAT_PROVIDER_GAPS: Readonly<Record<BuiltinProviderId, 
       headless: 'A run that dies before its result still reports the messages it had seen.',
       chat: 'Reports no usage: the driver has token figures only from the result.',
     },
-    {
-      area: 'permissions',
-      headless: 'Has no permission prompt tool, so AskUserQuestion has nowhere to go.',
-      chat: 'AskUserQuestion reaches the host and is answered with no answers, because the driver contract has no decline.',
-    },
   ],
   'codex-cli': [
     {

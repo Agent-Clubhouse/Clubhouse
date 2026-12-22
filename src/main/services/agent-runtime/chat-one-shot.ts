@@ -34,7 +34,8 @@ export type ChatOneShotStatus = 'completed' | 'failed' | 'cancelled';
 /** The runtime methods a one-shot run uses. ChatAgentRuntime has them all. */
 export type ChatOneShotRuntime = Pick<ChatAgentRuntime,
   'start' | 'stop' | 'interrupt' | 'onEvent' | 'onExit' | 'respondPermission' | 'answerQuestion'
-  | 'getPendingPermissionOptions' | 'hasPendingQuestion'>;
+  | 'getPendingPermissionOptions' | 'hasPendingQuestion'>
+  & Partial<Pick<ChatAgentRuntime, 'declineQuestion'>>;
 
 export interface ChatOneShotOptions extends Omit<ChatDriverStartOptions, 'signal'> {
   /** Runs the CLI. The caller picks it, e.g. with resolveChatDriver. */
@@ -127,6 +128,9 @@ const errorText = (err: unknown): string => (err instanceof Error ? err.message 
 
 /** What the agent is told with a denial, where its driver can say. */
 const DENIED_MESSAGE = 'This run is unattended, so nobody can approve this. Continue without it.';
+
+/** What the agent is told when it asks a question, where its driver can say. */
+const DECLINED_MESSAGE = 'One-shot run has no interactive user to answer questions.';
 
 /** The narrowest refusal. Never "always", which would save a rule to the user's settings. */
 function denialOption(options: readonly PermissionOption[]): PermissionOption | undefined {
@@ -350,8 +354,9 @@ async function execute(options: ChatOneShotOptions, cancelled: AbortSignal): Pro
 
   const dismissQuestion = async (requestId: string) => {
     try {
-      // The contract has no "decline": no answers is how a client says nobody replied.
-      await runtime.answerQuestion(requestId, {});
+      // Without a way to decline, no answers is how a client says nobody replied.
+      if (runtime.declineQuestion) await runtime.declineQuestion(requestId, DECLINED_MESSAGE);
+      else await runtime.answerQuestion(requestId, {});
     } catch (err) {
       // telemetry-exempt: a question still open fails the run with this error; a withdrawn one needs no answer.
       if (runtime.hasPendingQuestion(requestId)) fail(1, `Could not dismiss a question: ${errorText(err)}`);

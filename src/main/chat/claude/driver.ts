@@ -957,6 +957,17 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
     this.push({ type: 'question_resolved', data: { requestId, answers } }, true);
   }
 
+  async declineQuestion(requestId: string, reason?: string): Promise<void> {
+    const input = this.pendingQuestions.get(requestId);
+    if (!input) throw new Error(`No pending Claude question ${requestId}`);
+    this.pendingQuestions.delete(requestId);
+    if (!this.transport.respondToPermission(requestId, { behavior: 'deny', message: reason ?? 'No interactive user available to answer.' })) {
+      this.pendingQuestions.set(requestId, input);
+      throw new Error(`Claude question ${requestId} is no longer open`);
+    }
+    this.push({ type: 'question_resolved', data: { requestId, answers: {}, cancelled: true } }, true);
+  }
+
   async setLevel(level: PermissionLevel): Promise<PermissionLevel | void> {
     if (!this.capabilities.liveLevels.includes(level)) {
       throw new Error(`Claude can't switch to ${level} without restarting the session`);

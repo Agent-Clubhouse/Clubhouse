@@ -445,6 +445,12 @@ export interface AgentRuntime {
   respondPermission(requestId: string, optionId: string, extras?: PermissionResponseExtras): Promise<void>;
   /** Answer a pending question, keyed by question id. */
   answerQuestion(requestId: string, answers: ChatQuestionAnswers): Promise<void>;
+  /**
+   * Close a pending question without answering it, for a run with nobody to ask.
+   * Written as `question_resolved` with `cancelled: true`; with a driver that
+   * can't decline, it is answered with no answers instead. Chat runtimes only.
+   */
+  declineQuestion?(requestId: string, reason?: string): Promise<void>;
   /** True while a question is waiting for an answer. Chat runtimes only. */
   hasPendingQuestion?(requestId: string): boolean;
   /** Current unsettled approval options; excludes responses already in flight. */
@@ -769,6 +775,11 @@ export interface ChatDriverSession {
   interrupt(): Promise<void>;
   respondPermission(requestId: string, optionId: string, extras?: PermissionResponseExtras): Promise<void>;
   answerQuestion(requestId: string, answers: ChatQuestionAnswers): Promise<void>;
+  /**
+   * Tell the provider nobody will answer this question. `reason` reaches the
+   * model where the provider has a place for it. Absent: the driver can't.
+   */
+  declineQuestion?(requestId: string, reason?: string): Promise<void>;
   /** A driver resolves with a level when its provider reports another one is in effect than was asked for. */
   setLevel(level: PermissionLevel): Promise<PermissionLevel | void>;
   /**
