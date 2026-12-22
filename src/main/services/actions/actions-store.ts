@@ -16,6 +16,7 @@ import {
   type ActionRunEvent,
 } from '../../../shared/actions';
 import { sanitizeRemoteDeletionWitness } from './remote-deletion-witness';
+import { captureRemoteManagementAuthority } from '../remote-management-authority';
 import { validateActionInput } from '../../../shared/actions/validate';
 import { appLog } from '../log-service';
 import { backupUnreadableSettings, createSettingsStore } from '../settings-store';
@@ -181,28 +182,65 @@ function logSaveError(what: string) {
   };
 }
 
-/** The real storage: writes are queued by the settings store, in order. */
+/** The latest coalesced write, so a purge can't be undone by a snapshot still waiting to go out. */
+let writesSettled: Promise<void> = Promise.resolve();
+
+/**
+ * The real storage. One write is in flight at a time: changes made meanwhile go
+ * out together afterwards, as the latest snapshot.
+ */
 export function createActionsStorage(): EngineStorage {
   let current = actionsStore.get();
+  let writing: Promise<void> | null = null;
+  let dirty = false;
+  const drain = async (first: Promise<void>, what: string) => {
+    try {
+      await first.catch(logSaveError(what));
+      while (dirty) {
+        dirty = false;
+        await actionsStore.save(current).catch(logSaveError('actions and state'));
+      }
+    } finally {
+      writing = null;
+    }
+  };
+  const write = (what: string) => {
+    // A remote management call's write is fenced by its own authority, which a
+    // coalesced write would drop, or lend to later local changes.
+    if (captureRemoteManagementAuthority()) actionsStore.save(current).catch(logSaveError(what));
+    else if (writing) dirty = true;
+    else writesSettled = writing = drain(actionsStore.save(current), what).catch(logSaveError(what));
+  };
   return {
     load: () => {
-      current = actionsStore.get();
+      // While a write is going, this copy is newer than the settings store's.
+      if (!writing) current = actionsStore.get();
       return { actions: current.actions, state: current.state };
+    },
+    save: (actions, state) => {
+      current = { ...current, actions, state };
+      write('actions and state');
     },
     saveActions: (actions) => {
       current = { ...current, actions };
-      actionsStore.save(current).catch(logSaveError('actions'));
+      write('actions');
     },
     saveState: (state) => {
       current = { ...current, state };
-      actionsStore.save(current).catch(logSaveError('action state'));
+      write('action state');
     },
-    flush: () => actionsStore.save(current),
+    // Writes once more even when idle, so a caller learns if it can't be saved.
+    flush: async () => {
+      while (writing) await writing;
+      await actionsStore.save(current);
+      while (writing) await writing;
+    },
   };
 }
 
 /** Recovery before the engine starts: delete the Actions and all pending schedule state atomically. */
 export async function purgeStoredGroupProjectActions(groupProjectId: string): Promise<void> {
+  await writesSettled;
   await actionsStore.update((file) => {
     const removed = new Set(file.actions.filter((action) => action.owner.kind === 'group_project' && action.owner.groupProjectId === groupProjectId).map((action) => action.id));
     if (!removed.size) return file;

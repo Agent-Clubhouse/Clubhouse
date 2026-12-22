@@ -76,7 +76,11 @@ interface Setup {
   dispatcher?: string;
   dispatcherOwned?: Set<string>;
   rights?: ActionRights;
+  /** Give the storage an atomic save, and record what reaches it. */
+  writes?: StorageWrite[];
 }
+
+type StorageWrite = { kind: 'save'; actions: Action[]; state: EngineState } | { kind: 'saveActions' } | { kind: 'saveState' };
 
 function setup(opts: Setup = {}) {
   const clock = new FakeClock(opts.start ?? START);
@@ -116,8 +120,13 @@ function setup(opts: Setup = {}) {
     clock,
     storage: {
       load: () => ({ actions: saved.actions, state: saved.state }),
-      saveActions: (a) => { saved.actions = a; },
-      saveState: (s) => { saved.state = s; },
+      saveActions: (a) => { saved.actions = a; opts.writes?.push({ kind: 'saveActions' }); },
+      saveState: (s) => { saved.state = s; opts.writes?.push({ kind: 'saveState' }); },
+      ...(opts.writes && { save: (actions: Action[], state: EngineState) => {
+        saved.actions = actions;
+        saved.state = state;
+        opts.writes?.push({ kind: 'save', ...structuredClone({ actions, state }) });
+      } }),
     },
     history: {
       flush: opts.historyFlush,
@@ -5010,5 +5019,37 @@ describe('paired computer downtime pauses remote countdowns (#5507)', () => {
     expect(restored.stepCalls).toHaveLength(1);
     expect(restored.saved.state.offlineDevices?.[machine].notifiedActionIds).toEqual([action.id]);
     restored.engine.stop();
+  });
+});
+
+describe('one atomic write per run start (#6133)', () => {
+  const trigger = { kind: 'event', event: 'app.started', source: { kind: 'app' }, oncePerDay: true, throttle: { maxRuns: 5, perMinutes: 5 } } as const;
+
+  it.each([undefined, 1])('writes an event run start once, with its count and trigger state (maxRuns %s)', (maxRuns) => {
+    const writes: StorageWrite[] = [];
+    const h = setup({ writes, stepImpl: () => new Promise(() => {}) });
+    h.engine.start();
+    const a = h.engine.create({ trigger, steps: [notify], ...(maxRuns && { maxRuns }) }, user);
+    writes.length = 0;
+    h.event({ type: 'app.started' });
+    expect(writes).toMatchObject([{
+      kind: 'save', actions: [{ id: a.id, runsUsed: 1, enabled: !maxRuns }],
+      state: { lastFiredDate: { [a.id]: '2026-11-09' }, throttleStarts: { [a.id]: [START] }, hourlyStarts: { [a.id]: [START] } },
+    }]);
+    h.engine.stop();
+  });
+
+  it('writes a scheduled run start once, with the next time', async () => {
+    const writes: StorageWrite[] = [];
+    const h = setup({ writes, stepImpl: () => new Promise(() => {}) });
+    h.engine.start();
+    const a = h.engine.create({ trigger: weekdays9, steps: [notify] }, user);
+    writes.length = 0;
+    await h.clock.advance(60 * MIN);
+    expect(writes).toMatchObject([{
+      kind: 'save', actions: [{ id: a.id, runsUsed: 1 }],
+      state: { nextAt: { [a.id]: new Date(2026, 10, 10, 9, 0).getTime() }, hourlyStarts: { [a.id]: [START + 60 * MIN] } },
+    }]);
+    h.engine.stop();
   });
 });

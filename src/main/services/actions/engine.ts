@@ -133,6 +133,8 @@ export interface EngineStorage {
   load(): { actions: Action[]; state: EngineState };
   saveActions(actions: Action[]): void;
   saveState(state: EngineState): void;
+  /** Both in one write, so a crash can't keep one without the other (#6133). */
+  save?(actions: Action[], state: EngineState): void;
   flush?(): Promise<void>;
 }
 
@@ -447,6 +449,8 @@ export class ActionsEngine {
   private branchChecks = new Map<PersistedWait, number>();
   private branchCheckSeq = 0;
   private idCounter = 0;
+  /** Writes of actions and state together, so a tick can tell that one already happened. */
+  private fullWrites = 0;
 
   constructor(private readonly deps: EngineDeps) {
     this.timer = deadlineTimer(() => {
@@ -1070,7 +1074,8 @@ export class ActionsEngine {
     if (!action.enabled && action.offReason === reason) return;
     const next: Action = { ...action, enabled: false, offReason: reason, updatedAt: this.now() };
     this.actions.set(action.id, next);
-    this.dropWaits(action.id);
+    // No save of its own: persist() below writes the dropped waits with the rest.
+    this.dropWaits(action.id, false);
     this.cancelQueued(action.id, 'turned_off', reason);
     delete this.state.nextAt[action.id];
     this.persist();
@@ -1112,21 +1117,35 @@ export class ActionsEngine {
   // ── Persistence ──
 
   private persist(): void {
-    this.deps.storage.saveActions(this.list());
-    this.saveState();
+    this.writeAll();
     this.deps.hooks?.changed?.();
     if (this.started) this.armTimer();
   }
 
+  private writeAll(): void {
+    const { storage } = this.deps;
+    if (storage.save) storage.save(this.list(), this.snapshotState());
+    else {
+      storage.saveActions(this.list());
+      this.saveState();
+    }
+    this.fullWrites++;
+  }
+
   private saveState(): void {
+    this.deps.storage.saveState(this.snapshotState());
+  }
+
+  /** The state as it is now, detached from later changes. */
+  private snapshotState(): EngineState {
     this.trimHourlyStarts();
-    this.deps.storage.saveState({
+    return {
       ...this.state, nextAt: { ...this.state.nextAt }, waits: this.state.waits.map((wait) => ({ ...wait })),
       ...(this.state.offlineDevices && { offlineDevices: Object.fromEntries(Object.entries(this.state.offlineDevices).map(([id, stretch]) => [id, { ...stretch, notifiedActionIds: [...stretch.notifiedActionIds] }])) }),
       ...(this.state.lastFiredDate && { lastFiredDate: { ...this.state.lastFiredDate } }),
       ...(this.state.throttleStarts && { throttleStarts: Object.fromEntries(Object.entries(this.state.throttleStarts).map(([id, times]) => [id, [...times]])) }),
       ...(this.state.hourlyStarts && { hourlyStarts: Object.fromEntries(Object.entries(this.state.hourlyStarts).map(([id, times]) => [id, [...times]])) }),
-    });
+    };
   }
 
   /** Drop starts the hourly limit no longer counts, so the saved file doesn't grow. */
@@ -1192,23 +1211,25 @@ export class ActionsEngine {
       if (t.kind !== 'schedule') continue;
       const due = this.state.nextAt[action.id];
       if (due === undefined || due > now) continue;
-      this.runScheduleTimes(action, due, now);
+      // Move on first, so a run's own write already holds the next time.
       this.armSchedule(action);
-      dirty = true;
+      const writes = this.fullWrites;
+      this.runScheduleTimes(action, due, now);
+      if (writes === this.fullWrites) dirty = true;
     }
     this.syncRemoteWaits();
     for (const wait of [...this.state.waits]) {
       if (wait.pausedAt === undefined && wait.dueAt <= now && !this.branchChecks.has(wait)) {
+        const writes = this.fullWrites;
         this.finishWait(wait);
-        dirty = true;
+        if (writes === this.fullWrites) dirty = true;
       }
     }
     for (const [id, batch] of this.turnBatches) {
       if (batch.dueAt <= now) this.finishTurnBatch(id, batch);
     }
     if (dirty) {
-      this.deps.storage.saveActions(this.list());
-      this.saveState();
+      this.writeAll();
       this.deps.hooks?.changed?.();
     }
     if (this.started) this.armTimer();
@@ -2012,14 +2033,14 @@ export class ActionsEngine {
     }
   }
 
-  private dropWaits(actionId: string): void {
+  private dropWaits(actionId: string, save = true): void {
     for (const [key, batch] of this.turnBatches) {
       if (batch.actionId === actionId) this.turnBatches.delete(key);
     }
-    this.dropWaitsWhere((w) => w.actionId === actionId, false);
+    this.dropWaitsWhere((w) => w.actionId === actionId, false, save);
   }
 
-  private dropWaitsWhere(pred: (w: PersistedWait) => boolean, observe: boolean): void {
+  private dropWaitsWhere(pred: (w: PersistedWait) => boolean, observe: boolean, save = true): void {
     const before = this.state.waits.length;
     const kept = this.state.waits.filter((w) => {
       if (!pred(w)) return true;
@@ -2029,7 +2050,7 @@ export class ActionsEngine {
     });
     if (kept.length === before) return;
     this.state.waits = kept;
-    this.saveState();
+    if (save) this.saveState();
   }
 
   // ── Agent lifecycle ──
@@ -2066,6 +2087,10 @@ export class ActionsEngine {
   private underHourlyLimit(actionId: string): boolean {
     const now = this.now();
     return (this.state.hourlyStarts?.[actionId] ?? []).filter((t) => now - t < HOUR_MS).length < MAX_RUNS_PER_HOUR;
+  }
+
+  private recordHourlyStart(actionId: string): void {
+    ((this.state.hourlyStarts ??= {})[actionId] ??= []).push(this.now());
   }
 
   private redactedTrigger(trigger: ActionRunTrigger): ActionRunTrigger {
@@ -2191,10 +2216,15 @@ export class ActionsEngine {
       }
       action = { ...action, runsUsed: (action.runsUsed ?? 0) + 1 };
       this.actions.set(actionId, action);
-      if (!this.enforceLifetime(action)) this.persist();
+      this.recordHourlyStart(actionId);
+      // One write for the whole start. Reaching a lifetime limit writes it while turning off.
+      const writes = this.fullWrites;
+      this.enforceLifetime(action);
+      if (writes === this.fullWrites) this.persist();
+    } else {
+      this.recordHourlyStart(actionId);
+      this.saveState();
     }
-    ((this.state.hourlyStarts ??= {})[actionId] ??= []).push(this.now());
-    this.saveState();
     const hidden = action.owner.kind === 'app';
     const run: ActionRun = { id: runId, actionId, owner: action.owner, trigger, chain, startedAt: this.now(), outcome: 'running', steps: [] };
     if (!hidden) this.deps.history.put(run);
