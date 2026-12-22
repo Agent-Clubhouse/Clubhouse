@@ -66,13 +66,26 @@ export function replaceCreatingPlaceholder(state: AgentState, projectId: string,
   };
 }
 
+/** How long a project's first rows wait for the other projects still being read. */
+const FIRST_ROWS_WAIT_MS = 50;
+
+/** One project's agents as read from disk, not in the store yet. */
+interface ReadAgents {
+  projectId: string;
+  /** Every record, disposed helpers included. */
+  all: DurableAgentConfig[];
+  /** The ones that get a row. */
+  shown: DurableAgentConfig[];
+}
+
 export function createCrudSlice(set: SetAgentState, get: GetAgentState): AgentCrudSlice {
   /** Projects whose live agents this window has already read. */
   const reconciledProjects = new Set<string>();
   /** Projects whose rows this window has had: a reload of one isn't "loading". */
   const listedProjects = new Set<string>();
-  const doneLoading = (s: Pick<AgentCrudSlice, 'loadingAgentLists'>, projectId: string) => {
-    const { [projectId]: _done, ...loadingAgentLists } = s.loadingAgentLists;
+  const doneLoading = (s: Pick<AgentCrudSlice, 'loadingAgentLists'>, projectIds: string[]) => {
+    const loadingAgentLists = { ...s.loadingAgentLists };
+    for (const projectId of projectIds) delete loadingAgentLists[projectId];
     return { loadingAgentLists };
   };
   /** Each project's first load, for `whenDurableAgentsLoaded`. */
@@ -87,6 +100,103 @@ export function createCrudSlice(set: SetAgentState, get: GetAgentState): AgentCr
     }
     return entry;
   };
+
+  /** Puts what was read into the store, in one update however many projects it covers. */
+  const showAgents = async (reads: ReadAgents[], firstLoad: boolean) => {
+    // Durable agents load as 'sleeping' (below), but their PTY/headless/structured
+    // sessions outlive the renderer window. Ask main which are live before the
+    // rows appear, so a running agent never shows as asleep first (#4460).
+    let runningIds: string[] = [];
+    try {
+      // Main refuses the whole question over one bad id, and one project's
+      // hand-edited record must not cost the others their status.
+      const ids = reads.flatMap((read) => read.shown.map((config) => config.id)).filter((id) => typeof id === 'string' && id !== '');
+      // Spread here, so an answer that isn't a list fails inside the try.
+      runningIds = [...await window.clubhouse.agent.getRunningStatuses(ids)];
+      for (const { projectId } of reads) reconciledProjects.add(projectId);
+    } catch {
+      // Non-fatal — status self-corrects on the next poll tick / hook event.
+    }
+
+    const agents = { ...get().agents };
+    for (const { projectId, all, shown } of reads) {
+      // Disposed helpers (#2224) and isolated Dispatcher controller helpers (#4749) never appear in regular agent lists, canvas, or command palette.
+      for (const config of all) {
+        if ((isDisposedAgent(config) || config.controllerHelper) && agents[config.id]?.kind === 'durable') delete agents[config.id];
+      }
+
+      for (const config of shown) {
+        if (!agents[config.id]) {
+          agents[config.id] = durableAgentFromConfig(projectId, config);
+        } else {
+          // Always update projectId — the same agents.json may be loaded
+          // under a different project store ID when a project is re-added
+          // or when multiple store entries share the same path. Distinct
+          // project directories never share an ID: the main process
+          // reassigns a durable ID already loaded by another project.
+          // Re-hydrate `model` too: agents.json is the source of truth for it,
+          // and a store entry that lost the value (e.g. rebuilt on spawn) would
+          // otherwise stay stale for the lifetime of the window.
+          // The parent link (#2224) is config-only, so it follows agents.json too.
+          agents[config.id] = {
+            ...agents[config.id], projectId, model: config.model, lastSleep: agents[config.id].lastSleep ?? config.lastSleep,
+            ...parentLinkFields(config),
+          };
+          // An unfinished creation (#2226) is ground truth for status; a finished
+          // one moves an agent still shown as creating or failed to asleep, and
+          // drops the failed mark.
+          agents[config.id] = refreshCreation(agents[config.id], config);
+        }
+      }
+    }
+
+    // Upgrade 'sleeping' → 'running' for any agent main reports as live
+    // (mirrors the remote-agent reconciliation in remoteProjectStore). Upgrade
+    // only — downgrades are left to the stale-status tick and hook events.
+    for (const id of runningIds) {
+      const agent = agents[id];
+      if (agent && agent.status === 'sleeping') {
+        agents[id] = { ...agent, status: 'running' };
+        // Running before this window first read the project: found, not started.
+        if (firstLoad) markFoundRunning(agents[id]);
+      }
+    }
+
+    // The rows and the end of "loading" arrive together.
+    const projectIds = reads.map((read) => read.projectId);
+    for (const projectId of projectIds) listedProjects.add(projectId);
+    set((s) => ({ agents, ...doneLoading(s, projectIds) }));
+  };
+
+  // Start-up reads every project at once. Shown one by one, each project redrew the
+  // window; first loads that end close together are shown together instead.
+  /** First loads still being read. */
+  let firstReads = 0;
+  let group: { reads: ReadAgents[]; shown: Promise<void>; show: () => void; timer: ReturnType<typeof setTimeout> } | null = null;
+  const firstReadEnded = () => {
+    firstReads--;
+    if (firstReads === 0) group?.show();
+  };
+  const showWithOtherFirstLoads = (read: ReadAgents): Promise<void> => {
+    if (!group) {
+      const reads: ReadAgents[] = [];
+      let show!: () => void;
+      const shown = new Promise<void>((resolve, reject) => {
+        show = () => {
+          clearTimeout(group?.timer);
+          group = null;
+          showAgents(reads, true).then(resolve, reject);
+        };
+      });
+      // One slow project, such as a folder on a network drive, doesn't hold up the rest.
+      group = { reads, shown, show, timer: setTimeout(show, FIRST_ROWS_WAIT_MS) };
+    }
+    group.reads.push(read);
+    const { shown } = group;
+    firstReadEnded();
+    return shown;
+  };
+
   const slice: AgentCrudSlice = {
     agents: {},
     loadingAgentLists: {},
@@ -143,73 +253,25 @@ export function createCrudSlice(set: SetAgentState, get: GetAgentState): AgentCr
 
     loadDurableAgents: async (projectId, projectPath) => {
       const firstLoad = !reconciledProjects.has(projectId);
-      const allConfigs: DurableAgentConfig[] = await window.clubhouse.agent.listDurable(projectPath, { briefDisposed: true });
-      for (const config of allConfigs) {
+      if (firstLoad) firstReads++;
+      let all: DurableAgentConfig[];
+      try {
+        all = await window.clubhouse.agent.listDurable(projectPath, { briefDisposed: true });
+      } catch (err) {
+        if (firstLoad) firstReadEnded();
+        throw err;
+      }
+      for (const config of all) {
         if (config.creation?.requestId) set((s) => replaceCreatingPlaceholder(s, projectId, config));
       }
-      const configs = allConfigs.filter((config) => !isDisposedAgent(config) && !config.controllerHelper);
-
-      // Durable agents load as 'sleeping' (below), but their PTY/headless/structured
-      // sessions outlive the renderer window. Ask main which are live before the
-      // rows appear, so a running agent never shows as asleep first (#4460).
-      let runningIds: string[] = [];
-      try {
-        // Spread here, so an answer that isn't a list fails inside the try.
-        runningIds = [...await window.clubhouse.agent.getRunningStatuses(configs.map((config) => config.id))];
-        reconciledProjects.add(projectId);
-      } catch {
-        // Non-fatal — status self-corrects on the next poll tick / hook event.
-      }
-
-      const agents = { ...get().agents };
-      // Disposed helpers (#2224) and isolated Dispatcher controller helpers (#4749) never appear in regular agent lists, canvas, or command palette.
-      for (const config of allConfigs) {
-        if ((isDisposedAgent(config) || config.controllerHelper) && agents[config.id]?.kind === 'durable') delete agents[config.id];
-      }
-
-      for (const config of configs) {
-        if (!agents[config.id]) {
-          agents[config.id] = durableAgentFromConfig(projectId, config);
-        } else {
-          // Always update projectId — the same agents.json may be loaded
-          // under a different project store ID when a project is re-added
-          // or when multiple store entries share the same path. Distinct
-          // project directories never share an ID: the main process
-          // reassigns a durable ID already loaded by another project.
-          // Re-hydrate `model` too: agents.json is the source of truth for it,
-          // and a store entry that lost the value (e.g. rebuilt on spawn) would
-          // otherwise stay stale for the lifetime of the window.
-          // The parent link (#2224) is config-only, so it follows agents.json too.
-          agents[config.id] = {
-            ...agents[config.id], projectId, model: config.model, lastSleep: agents[config.id].lastSleep ?? config.lastSleep,
-            ...parentLinkFields(config),
-          };
-          // An unfinished creation (#2226) is ground truth for status; a finished
-          // one moves an agent still shown as creating or failed to asleep, and
-          // drops the failed mark.
-          agents[config.id] = refreshCreation(agents[config.id], config);
-        }
-      }
-
-      // Upgrade 'sleeping' → 'running' for any agent main reports as live
-      // (mirrors the remote-agent reconciliation in remoteProjectStore). Upgrade
-      // only — downgrades are left to the stale-status tick and hook events.
-      for (const id of runningIds) {
-        const agent = agents[id];
-        if (agent && agent.status === 'sleeping') {
-          agents[id] = { ...agent, status: 'running' };
-          // Running before this window first read the project: found, not started.
-          if (firstLoad) markFoundRunning(agents[id]);
-        }
-      }
-
-      // The rows and the end of "loading" arrive together.
-      listedProjects.add(projectId);
-      set((s) => ({ agents, ...doneLoading(s, projectId) }));
+      const shown = all.filter((config) => !isDisposedAgent(config) && !config.controllerHelper);
+      const read = { projectId, all, shown };
+      await (firstLoad ? showWithOtherFirstLoads(read) : showAgents([read], false));
 
       // Load icons for agents that have them (in parallel)
+      const { agents } = get();
       await Promise.all(
-        configs
+        shown
           .filter((config) => config.icon && agents[config.id])
           .map((config) => get().loadAgentIcon(agents[config.id])),
       );
@@ -316,7 +378,7 @@ export function createCrudSlice(set: SetAgentState, get: GetAgentState): AgentCr
     return load(projectId, projectPath).finally(() => {
       settle();
       // A load that failed before it had rows.
-      set((s) => (s.loadingAgentLists[projectId] ? doneLoading(s, projectId) : s));
+      set((s) => (s.loadingAgentLists[projectId] ? doneLoading(s, [projectId]) : s));
     });
   };
   return slice;
