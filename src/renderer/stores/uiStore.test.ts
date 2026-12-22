@@ -20,7 +20,6 @@ Object.defineProperty(globalThis, 'localStorage', {
 });
 
 import { useUIStore } from './uiStore';
-import { useChromeFlagStore } from '../chrome/chromeFlag';
 
 function getState() {
   return useUIStore.getState();
@@ -28,7 +27,6 @@ function getState() {
 
 describe('uiStore', () => {
   beforeEach(() => {
-    useChromeFlagStore.setState({ enabled: false });
     vi.mocked(localStorage.getItem).mockImplementation((key: string) => storage[key] ?? null);
     vi.mocked(localStorage.setItem).mockImplementation((key: string, value: string) => { storage[key] = value; });
     vi.mocked(localStorage.removeItem).mockImplementation((key: string) => { delete storage[key]; });
@@ -177,26 +175,22 @@ describe('uiStore', () => {
       expect(getState().projectExplorerTab['proj-1']).toBeUndefined();
     });
 
-    it('setExplorerTab saves plugin tabs to projectExplorerTab', () => {
-      getState().setExplorerTab('plugin:files', 'proj-1');
-      expect(getState().projectExplorerTab['proj-1']).toBe('plugin:files');
+    it('setExplorerTab saves supported plugin tabs to projectExplorerTab', () => {
+      getState().setExplorerTab('plugin:app:canvas', 'proj-1');
+      expect(getState().projectExplorerTab['proj-1']).toBe('plugin:app:canvas');
     });
 
-    it('ignores retired title tabs in Chrome while retaining the saved Classic value', () => {
-      useChromeFlagStore.setState({ enabled: true });
+    it('ignores retired title tabs while retaining the saved value', () => {
       useUIStore.setState({ projectExplorerTab: { 'proj-1': 'plugin:files' } });
       getState().restoreProjectView('proj-1');
       expect(getState().explorerTab).toBe('agents');
       expect(getState().projectExplorerTab['proj-1']).toBe('plugin:files');
-      useChromeFlagStore.setState({ enabled: false });
-      getState().restoreProjectView('proj-1');
-      expect(getState().explorerTab).toBe('plugin:files');
     });
 
     it('restoreProjectView restores saved tab', () => {
-      useUIStore.setState({ projectExplorerTab: { 'proj-1': 'plugin:files' } });
+      useUIStore.setState({ projectExplorerTab: { 'proj-1': 'plugin:app:canvas' } });
       getState().restoreProjectView('proj-1');
-      expect(getState().explorerTab).toBe('plugin:files');
+      expect(getState().explorerTab).toBe('plugin:app:canvas');
     });
 
     it('restoreProjectView defaults to agents when no saved tab', () => {
@@ -226,9 +220,9 @@ describe('uiStore', () => {
 
     it('different projects maintain independent tabs', () => {
       getState().setExplorerTab('agents', 'proj-1');
-      getState().setExplorerTab('plugin:files', 'proj-2');
+      getState().setExplorerTab('plugin:app:canvas', 'proj-2');
       expect(getState().projectExplorerTab['proj-1']).toBe('agents');
-      expect(getState().projectExplorerTab['proj-2']).toBe('plugin:files');
+      expect(getState().projectExplorerTab['proj-2']).toBe('plugin:app:canvas');
     });
   });
 

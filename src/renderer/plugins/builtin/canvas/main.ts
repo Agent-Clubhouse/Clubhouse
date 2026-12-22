@@ -19,7 +19,6 @@ import { PoppedOutPlaceholder } from '../../../features/popout/PoppedOutPlacehol
 import { usePopouts } from '../../../hooks/usePopouts';
 import { isRemoteProjectId, parseNamespacedId, useRemoteProjectStore } from '../../../stores/remoteProjectStore';
 import { useUIStore } from '../../../stores/uiStore';
-import { useChromeFlagStore } from '../../../chrome/chromeFlag';
 import { useMcpBindingStore, type McpBindingEntry } from '../../../stores/mcpBindingStore';
 import { MCP_UNBIND_CANVAS_CLEANUP } from '../../../../shared/mcp-unbind';
 import { usePluginStore } from '../../plugin-store';
@@ -221,17 +220,7 @@ export function MainPanel({ api }: { api: PluginAPI }) {
     (s) => (s.pluginSettings[settingsKey]?.['create-bidirectional-wires'] as boolean) ?? true,
   );
 
-  // Dynamic title: show active canvas tab name. The new chrome shows the
-  // canvas name in the strip, so the breadcrumb keeps "Project / Canvas".
-  const activeCanvasName = canvases.find((c) => c.id === activeCanvasId)?.name;
-  const newChrome = useChromeFlagStore((s) => s.enabled);
-  useEffect(() => {
-    if (activeCanvasName && !newChrome) {
-      api.window.setTitle(activeCanvasName);
-    } else {
-      api.window.resetTitle();
-    }
-  }, [api, activeCanvasName, newChrome]);
+  useEffect(() => { api.window.resetTitle(); }, [api]);
   const { findCanvasPopout, popoutsLoaded } = usePopouts();
 
   // Load persisted state (or remote canvas state for annex projects)

@@ -44,7 +44,7 @@ function explore(f: ChatFixture, turnId: string): void {
     ['read-1', 'Read src/renderer/features/agents/AgentListItem.tsx', 'read', 'src/renderer/features/agents/AgentListItem.tsx'],
     ['search-1', 'Search "py-3.5" in src/renderer', 'search', 'src/renderer'],
     ['read-2', 'Read src/renderer/features/agents/AgentAvatar.tsx', 'read', 'src/renderer/features/agents/AgentAvatar.tsx'],
-    ['read-3', 'Read src/renderer/stores/panelStore.ts', 'read', 'src/renderer/stores/panelStore.ts'],
+    ['read-3', 'Read src/renderer/stores/uiStore.ts', 'read', 'src/renderer/stores/uiStore.ts'],
     ['search-2', 'Search "AgentChip" in src', 'search', 'src'],
   ];
   for (const [id, title, kind, path] of reads) {

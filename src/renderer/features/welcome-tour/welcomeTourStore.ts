@@ -4,7 +4,6 @@ import { rendererLog } from '../../plugins/renderer-logger';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
 import { useChromeStore } from '../../chrome/chromeStore';
-import { isNewChromeEnabled } from '../../chrome/chromeFlag';
 import {
   clampPosition,
   decideTourAtLaunch,
@@ -154,13 +153,11 @@ async function readLastSeenVersion(): Promise<string | null | undefined> {
 
 /**
  * At launch, after the project list loads: open the tour if this person hasn't
- * seen this version of it. Only the new layout has it, so a classic session
- * leaves it for the first launch in the new one. Resolves whether it opened, so
- * What's New can wait for another launch. Never throws.
+ * seen this version of it. Resolves whether it opened so What's New can wait
+ * for another launch. Never throws.
  */
 export async function startWelcomeTourIfDue(): Promise<boolean> {
   try {
-    if (!isNewChromeEnabled()) return false;
     // With no project list this person can't be told from a new one (#4474).
     if (useProjectStore.getState().projectsError) return false;
     const [{ state, earlierRun }, lastSeenVersion, currentVersion] = await Promise.all([
@@ -191,8 +188,6 @@ export async function startWelcomeTourIfDue(): Promise<boolean> {
 
 /** Reopen the tour from Help or Settings › What's new, at its first step. */
 export async function openWelcomeTour(): Promise<void> {
-  // Only the new layout's pane can show it; anywhere else it would stay open unseen.
-  if (!isNewChromeEnabled()) return;
   const saved = useWelcomeTourStore.getState().saved ?? (await readSaved()).state;
   const projectCount = useProjectStore.getState().projects.length;
   const smartRoutingClis = await readSmartRoutingClis();

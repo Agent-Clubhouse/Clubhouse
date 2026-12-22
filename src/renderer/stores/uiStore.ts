@@ -4,7 +4,6 @@ import { guarded } from './navigationGuard';
 import { rendererLog } from '../plugins/renderer-logger';
 import { usePluginStore } from '../plugins/plugin-store';
 import { migrateRetiredExplorerTab } from '../plugins/retired-plugins';
-import { isNewChromeEnabled } from '../chrome/chromeFlag';
 import { isRetiredTitleTab } from '../chrome/retiredTitleTabs';
 import { panelScopeKey, useAgentPanelStore } from '../chrome/agentPanelStore';
 import { useAgentStore } from './agentStore';
@@ -69,7 +68,7 @@ interface UIState {
 /** Redirect tabs that point at a removed built-in plugin (e.g. the Hub) to Agents. */
 function resolveExplorerTab(tab: ExplorerTab, canvasNavigation = false): ExplorerTab {
   const plugins = usePluginStore.getState().plugins;
-  if (isNewChromeEnabled() && isRetiredTitleTab(tab, plugins, canvasNavigation)) return 'agents';
+  if (isRetiredTitleTab(tab, plugins, canvasNavigation)) return 'agents';
   return migrateRetiredExplorerTab(tab, (id) => id in plugins);
 }
 
@@ -79,7 +78,6 @@ function hasCurrentCanvasNavigation(state: Pick<UIState, 'canvasNavigation' | 'c
 
 /** Ignore retired navigation in memory only. Keep saved tabs, panel tabs and canvas data on disk. */
 function closeFallbackPanel(projectId = useProjectStore.getState().activeProjectId): void {
-  if (!isNewChromeEnabled()) return;
   if (!projectId) {
     const store = useAgentPanelStore.getState();
     const scope = store.activeScope;
@@ -114,7 +112,6 @@ export const useUIStore = create<UIState>((set, get) => ({
   canvasNavigation: false,
   canvasNavigationProjectId: null,
   normalizeChromeTabs: () => {
-    if (!isNewChromeEnabled()) return;
     const state = get();
     const canvasNavigation = hasCurrentCanvasNavigation(state);
     const explorerTab = resolveExplorerTab(state.explorerTab, canvasNavigation);
@@ -166,7 +163,7 @@ export const useUIStore = create<UIState>((set, get) => ({
     const change = () => {
       if (tab !== requestedTab) closeFallbackPanel(projectId);
       set({ explorerTab: tab, canvasNavigation, canvasNavigationProjectId });
-      if (projectId && (!isNewChromeEnabled() || !isRetiredTitleTab(requestedTab, usePluginStore.getState().plugins, canvasNavigation)) && tab !== 'settings' && tab !== 'help') {
+      if (projectId && !isRetiredTitleTab(requestedTab, usePluginStore.getState().plugins, canvasNavigation) && tab !== 'settings' && tab !== 'help') {
         set((s) => ({ projectExplorerTab: { ...s.projectExplorerTab, [projectId]: tab } }));
       }
     };
@@ -197,7 +194,7 @@ export const useUIStore = create<UIState>((set, get) => ({
       set({ previousExplorerTab: explorerTab, explorerTab: 'settings' });
     } else {
       const previous = previousExplorerTab || 'agents';
-      const tab = isNewChromeEnabled() ? resolveExplorerTab(previous, hasCurrentCanvasNavigation(get())) : previous;
+      const tab = resolveExplorerTab(previous, hasCurrentCanvasNavigation(get()));
       if (previousExplorerTab && tab !== previousExplorerTab) closeFallbackPanel();
       set({ explorerTab: tab, previousExplorerTab: null,
         ...(tab !== previous && { canvasNavigation: false, canvasNavigationProjectId: null }) });
@@ -218,7 +215,7 @@ export const useUIStore = create<UIState>((set, get) => ({
       set({ previousExplorerTab: explorerTab, explorerTab: 'help', helpSectionId: 'general', helpTopicId: null, helpSearchQuery: '' });
     } else {
       const previous = previousExplorerTab || 'agents';
-      const tab = isNewChromeEnabled() ? resolveExplorerTab(previous, hasCurrentCanvasNavigation(get())) : previous;
+      const tab = resolveExplorerTab(previous, hasCurrentCanvasNavigation(get()));
       if (previousExplorerTab && tab !== previousExplorerTab) closeFallbackPanel();
       set({ explorerTab: tab, previousExplorerTab: null,
         ...(tab !== previous && { canvasNavigation: false, canvasNavigationProjectId: null }) });

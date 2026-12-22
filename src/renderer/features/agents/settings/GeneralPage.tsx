@@ -8,7 +8,7 @@ import { Field, inputClass, SectionHeading } from '../agentSettingsUi';
 import { SaveErrorLine } from './SaveErrorLine';
 import type { AgentIdentitySettings } from './useAgentIdentity';
 
-export function GeneralPage({ agent, identity, disabled, runtime, managedSection, sharedFilesNote }: {
+export function GeneralPage({ agent, identity, disabled, runtime, managedSection }: {
   agent: Agent;
   identity: AgentIdentitySettings;
   disabled: boolean;
@@ -16,8 +16,6 @@ export function GeneralPage({ agent, identity, disabled, runtime, managedSection
   runtime?: ReactNode;
   /** Clubhouse's setup of the agent, for one on this machine. */
   managedSection?: ReactNode;
-  /** Says that skills and MCP settings are shared through the worktree. */
-  sharedFilesNote: boolean;
 }) {
   return (
     <>
@@ -86,12 +84,6 @@ export function GeneralPage({ agent, identity, disabled, runtime, managedSection
       {runtime}
 
       {managedSection}
-
-      {sharedFilesNote && (
-        <p className="mt-3 text-xs text-ctp-overlay1">
-          Skills and MCP settings live in the agent worktree. Agents that share a root directory share them.
-        </p>
-      )}
     </>
   );
 }

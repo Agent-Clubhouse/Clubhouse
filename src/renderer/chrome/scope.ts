@@ -1,7 +1,6 @@
 import { useProjectStore } from '../stores/projectStore';
 import { useAgentStore } from '../stores/agentStore';
 import { useChromeStore } from './chromeStore';
-import { useChromeFlagStore } from './chromeFlag';
 import { useRemoteProjectStore, isRemoteProjectId } from '../stores/remoteProjectStore';
 import type { Agent, Project } from '../../shared/types';
 
@@ -79,12 +78,11 @@ export function resolveChromeScope(
  * project is not the active local project, or `projectId` is missing.
  */
 export function useChromeScope(projectId: string | undefined | null): ChromeScope | null {
-  const enabled = useChromeFlagStore((s) => s.enabled);
   const activeProjectId = useProjectStore((s) => s.activeProjectId);
-  const project = useProjectStore((s) => (enabled && projectId ? s.projects.find((p) => p.id === projectId) : undefined));
-  const agent = useAgentStore((s) => (enabled && s.activeAgentId ? s.agents[s.activeAgentId] : undefined));
+  const project = useProjectStore((s) => (projectId ? s.projects.find((p) => p.id === projectId) : undefined));
+  const agent = useAgentStore((s) => (s.activeAgentId ? s.agents[s.activeAgentId] : undefined));
   const projectScopeId = useChromeStore((s) => s.projectScopeId);
-  if (!enabled || !projectId || projectId !== activeProjectId) return null;
+  if (!projectId || projectId !== activeProjectId) return null;
   return resolveChromeScope(project, agent, projectScopeId);
 }
 

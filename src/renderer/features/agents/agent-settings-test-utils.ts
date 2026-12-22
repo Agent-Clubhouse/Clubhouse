@@ -90,12 +90,6 @@ export function enableTwoClis() {
 export function installSettingsBridge() {
   window.clubhouse.app.getExperimentalSettings = vi.fn().mockResolvedValue({});
   window.clubhouse.agent.checkOrchestrator = vi.fn().mockResolvedValue({ available: true });
-  window.clubhouse.agentSettings.readInstructions = vi.fn().mockResolvedValue({ text: 'Agent instructions', token: 'a'.repeat(64) });
-  window.clubhouse.agentSettings.saveInstructions = vi.fn(async (_token: string, text: string) => ({ status: 'saved' as const, view: { text, token: 'b'.repeat(64) } }));
-  // A save is read back, so the fake keeps what was written (#4352).
-  let rules: { allow?: string[]; deny?: string[] } = { allow: ['Read(**)'] };
-  window.clubhouse.agentSettings.readPermissions = vi.fn(async () => rules);
-  window.clubhouse.agentSettings.savePermissions = vi.fn(async (_path: string, written: typeof rules) => { rules = written; });
   window.clubhouse.agent.getDurableConfig = vi.fn().mockResolvedValue({});
   window.clubhouse.agent.updateDurableConfig = vi.fn().mockResolvedValue(undefined);
   window.clubhouse.agent.getModelOptions = vi.fn().mockResolvedValue(MODEL_OPTION_LIST);

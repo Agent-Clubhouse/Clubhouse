@@ -4,7 +4,6 @@ import { NotificationSettingsView } from './NotificationSettingsView';
 import { useNotificationStore } from '../../stores/notificationStore';
 import { useBadgeSettingsStore } from '../../stores/badgeSettingsStore';
 import { useSoundStore } from '../../stores/soundStore';
-import { useChromeFlagStore } from '../../chrome/chromeFlag';
 
 vi.mock('../../stores/badgeStore', () => ({
   useBadgeStore: Object.assign(vi.fn((sel: any) => sel({
@@ -130,19 +129,11 @@ describe('NotificationSettingsView', () => {
     expect(screen.queryByText(/sound/i)).toBeNull();
   });
 
-  it('shows project rail badges only in the classic layout', () => {
+  it('describes the supported badge surfaces', () => {
     resetStores();
-    useChromeFlagStore.setState({ enabled: false });
-    const { unmount } = render(<NotificationSettingsView />);
-    expect(screen.getByText('Project rail badges')).toBeInTheDocument();
-    expect(screen.getByText('Counts on tabs, project icons and the Dock icon.')).toBeInTheDocument();
-    unmount();
-
-    useChromeFlagStore.setState({ enabled: true });
     render(<NotificationSettingsView />);
     expect(screen.queryByText('Project rail badges')).not.toBeInTheDocument();
     expect(screen.getByText('Counts on title-bar tabs and the Dock icon.')).toBeInTheDocument();
-    useChromeFlagStore.setState({ enabled: false });
   });
 
   it('renders badge settings in project context', () => {

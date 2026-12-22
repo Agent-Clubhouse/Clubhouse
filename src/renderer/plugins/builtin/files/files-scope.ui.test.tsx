@@ -4,7 +4,6 @@ import { SidebarPanel } from './main';
 import { FileViewer, clearFileCache } from './FileViewer';
 import { fileState } from './state';
 import { createMockAPI } from '../../testing';
-import { useChromeFlagStore } from '../../../chrome/chromeFlag';
 import { useChromeStore } from '../../../chrome/chromeStore';
 import { useProjectStore } from '../../../stores/projectStore';
 import { useAgentStore } from '../../../stores/agentStore';
@@ -29,7 +28,6 @@ vi.mock('./MonacoEditor', () => ({
 const PROJECT = { id: 'p1', name: 'Clubhouse', path: '/src/ch' };
 
 function useScope(agentWorktree: string | undefined, projectScope: boolean) {
-  useChromeFlagStore.setState({ enabled: true });
   useProjectStore.setState({ projects: [PROJECT] as never, activeProjectId: 'p1' });
   useAgentStore.setState({
     agents: { a1: { id: 'a1', projectId: 'p1', name: 'gallant-swift', kind: 'durable', status: 'running', color: 'blue', worktreePath: agentWorktree } as never },
@@ -78,10 +76,6 @@ beforeEach(() => {
     ...window.clubhouse.git,
     info: vi.fn(async () => ({ branch: 'main', status: [], log: [] })),
   } as never;
-});
-
-afterEach(() => {
-  useChromeFlagStore.setState({ enabled: false });
 });
 
 describe('Files search follows the scope (through the sidebar)', () => {

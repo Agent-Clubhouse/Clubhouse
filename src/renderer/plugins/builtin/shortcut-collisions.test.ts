@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { getBuiltinPlugins } from './index';
-import { LEGACY_SHORTCUTS, CHROME_SHORTCUTS } from '../../stores/keyboardShortcutsStore';
+import { CHROME_SHORTCUTS } from '../../stores/keyboardShortcutsStore';
 import { getCommandActions } from '../../features/command-palette/command-actions';
 import { bindingChord, bindingClaimsEditingKey, KEY_PLATFORMS } from '../../editing-keys';
 
@@ -12,11 +12,8 @@ describe('built-in plugin default shortcuts', () => {
       .filter((c) => c.defaultBinding)
       .map((c) => ({ id: `${manifest.id}:${c.id}`, binding: c.defaultBinding! })));
 
-  it.each([
-    ['legacy', LEGACY_SHORTCUTS],
-    ['new chrome', CHROME_SHORTCUTS],
-  ])('do not collide with %s app shortcuts', (_shell, shortcuts) => {
-    const app = new Map(shortcuts.map((s) => [s.defaultBinding, s.id]));
+  it('do not collide with app shortcuts', () => {
+    const app = new Map(CHROME_SHORTCUTS.map((s) => [s.defaultBinding, s.id]));
     const collisions = bindings.filter((b) => app.has(b.binding)).map((b) => `${b.id} vs ${app.get(b.binding)}`);
     expect(collisions).toEqual([]);
   });
@@ -38,7 +35,7 @@ describe('built-in plugin default shortcuts', () => {
 describe('global default shortcuts and editing keys', () => {
   const globalActionIds = new Set(getCommandActions().filter((a) => a.global).map((a) => a.id));
   const globals = [
-    ...[...LEGACY_SHORTCUTS, ...CHROME_SHORTCUTS]
+    ...CHROME_SHORTCUTS
       .filter((s) => globalActionIds.has(s.id))
       .map((s) => ({ id: s.id, binding: s.defaultBinding })),
     ...getBuiltinPlugins({ goobers: true }).flatMap(({ manifest }) =>

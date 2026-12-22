@@ -1,4 +1,4 @@
-/** The General, Runtime, MCP and managed Settings pages with the parts that read for themselves put in. */
+/** The General, Runtime and managed Settings pages with the parts that read for themselves put in. */
 import type { ReactNode } from 'react';
 import type { Agent } from '../../../../shared/types';
 import { isDispatcherAgent, useDispatcherStore } from '../../dispatcher/dispatcherStore';
@@ -7,19 +7,14 @@ import { ManagedEffortField, ManagedIdleSleepField } from '../../managed/Managed
 import { ManagedGeneralSection } from '../../managed/ManagedGeneralSection';
 import { isRemoteProjectId } from '../../../stores/remoteProjectStore';
 import { SectionHeading } from '../agentSettingsUi';
-import { CodexMcpSection } from '../CodexMcpSection';
 import { HandshakeRetry } from '../HandshakeRetry';
-import { McpJsonSection } from '../McpJsonSection';
 import { GeneralPage } from './GeneralPage';
-import { LaunchWrapperSection } from './LaunchWrapperSection';
 import { AutoRoutingSection } from './AutoRoutingSection';
 import { RuntimeFields, type RuntimeSession } from './RuntimeFields';
 import type { AgentCli } from './useAgentCli';
 import type { AgentIdentitySettings } from './useAgentIdentity';
-import type { LaunchWrapperSettings } from './useLaunchWrapper';
 import type { ManagedSetupSettings } from './useManagedSetup';
 import type { RuntimeSettings } from './useRuntimeSettings';
-import type { SaveBarState } from './useSaveBar';
 
 export function AgentRuntimeFields({ agent, projectPath, cli, runtime, managed, session }: {
   agent: Agent;
@@ -62,7 +57,7 @@ export function AgentRuntimeFields({ agent, projectPath, cli, runtime, managed, 
   );
 }
 
-export function AgentGeneralPage({ agent, projectPath, identity, managed, persona, runtimeFields, pageMode }: {
+export function AgentGeneralPage({ agent, projectPath, identity, managed, persona, runtimeFields }: {
   agent: Agent;
   projectPath: string | undefined;
   identity: AgentIdentitySettings;
@@ -71,7 +66,6 @@ export function AgentGeneralPage({ agent, projectPath, identity, managed, person
   persona: string;
   /** For an agent that keeps its Runtime fields on General. */
   runtimeFields: ReactNode;
-  pageMode: boolean;
 }) {
   const isDispatcher = useDispatcherStore(() => isDispatcherAgent(agent));
   const isRunning = agent.status === 'running';
@@ -93,41 +87,7 @@ export function AgentGeneralPage({ agent, projectPath, identity, managed, person
           legacy={isDispatcher ? null : legacyUse({ managed: managed.setup ?? undefined, persona })}
         />
       ) : null}
-      sharedFilesNote={!managed.isManaged && !pageMode}
     />
-  );
-}
-
-export function AgentMcpPage({ agent, projectPath, worktreePath, codex, refreshKey, pathLabel, hideTitle, sections, wrapper }: {
-  agent: Agent;
-  projectPath: string | undefined;
-  worktreePath: string;
-  /** The agent runs on Codex, which keeps its servers its own way. */
-  codex: boolean;
-  refreshKey: number;
-  pathLabel: string;
-  hideTitle: boolean;
-  sections: SaveBarState['sections'];
-  wrapper: LaunchWrapperSettings;
-}) {
-  const isRunning = agent.status === 'running';
-  const Editor = codex ? CodexMcpSection : McpJsonSection;
-  return (
-    <>
-      <Editor
-        worktreePath={worktreePath}
-        projectPath={projectPath}
-        agentId={agent.id}
-        disabled={isRunning}
-        refreshKey={refreshKey}
-        pathLabel={pathLabel}
-        hideTitle={hideTitle}
-        onDirtyChange={sections.mcpDirty}
-        onRegisterSave={sections.mcpRegister}
-        onCountChange={sections.mcpCount}
-      />
-      <LaunchWrapperSection wrapper={wrapper} disabled={isRunning} />
-    </>
   );
 }
 

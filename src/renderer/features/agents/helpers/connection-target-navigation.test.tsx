@@ -22,7 +22,6 @@ import { manifest as browserManifest } from '../../../plugins/builtin/browser/ma
 import { PopoutCanvasView } from '../../popout/PopoutCanvasView';
 import { ChromeBody } from '../../../chrome/ChromeBody';
 import { useChromeStore } from '../../../chrome/chromeStore';
-import { useChromeFlagStore } from '../../../chrome/chromeFlag';
 import { useAgentDetailsStore } from '../details/detailsStore';
 import { resetChatFlag } from '../chat/chat-flag';
 import { activatePlugin, _resetActiveContexts } from '../../../plugins/plugin-loader';
@@ -97,7 +96,6 @@ async function registerNavigationPanels() {
   plugins.setPluginModule('canvas', { MainPanel });
   await activatePlugin('canvas');
   await activatePlugin('canvas', 'nav-two', '/nav/two');
-  useChromeFlagStore.setState({ enabled: true });
   useChromeStore.setState({ sidebarCollapsed: true, projectScopeId: null, newAgent: null });
   useAgentDetailsStore.setState({ open: true, settingsOpen: false, focus: { agentId: lead.id, card: 'connections', nonce: 1 } });
   window.clubhouse.app.getExperimentalSettings = vi.fn(async () => ({ chat: false }));
@@ -146,7 +144,6 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   _resetActiveContexts();
-  useChromeFlagStore.setState({ enabled: false });
   useAgentDetailsStore.setState({ open: false, focus: null });
   vi.useRealTimers();
 });
@@ -512,7 +509,6 @@ describe('connection Open navigation', () => {
   });
 
   it('opens the enabled project Canvas plugin with scoped Chrome intent', () => {
-    useChromeFlagStore.setState({ enabled: true });
     usePluginStore.getState().registerPlugin(canvasManifest, 'builtin', '/builtin/canvas', 'activated');
     usePluginStore.getState().enableForProject('nav-two', 'canvas');
     openConnectionPlugin('canvas', 'nav-two');

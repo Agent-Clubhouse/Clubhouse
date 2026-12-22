@@ -6,7 +6,6 @@ import { useSoundStore, NOTIFICATION_SOUND_EVENTS } from '../../stores/soundStor
 import { SOUND_EVENT_LABELS } from '../../../shared/types';
 import { Toggle } from '../../components/Toggle';
 import { Spinner } from '../../components/Spinner';
-import { useChromeFlagStore } from '../../chrome/chromeFlag';
 import { SettingsPage, SettingsSection, SettingsField } from './SettingsLayout';
 import { Button } from '../../components/Button';
 
@@ -53,25 +52,14 @@ function TriStateToggle({ value, onChange, disabled, 'aria-label': ariaLabel }: 
   );
 }
 
-function useBadgeToggles(): { key: keyof ResolvedBadgeSettings; label: string; description: string }[] {
-  // Nothing in the new layout reads projectRailBadges (it has no project rail), so hide it there.
-  const newChrome = useChromeFlagStore((s) => s.enabled);
-  return [
-    { key: 'pluginBadges', label: 'Plugin badges', description: 'Counts that plugins add to their tabs.' },
-    ...(newChrome ? [] : [{ key: 'projectRailBadges' as const, label: 'Project rail badges', description: 'Totals on project icons in the project rail.' }]),
-  ];
-}
-
-function useBadgesHelp(): string {
-  const newChrome = useChromeFlagStore((s) => s.enabled);
-  return newChrome ? 'Counts on title-bar tabs and the Dock icon.' : 'Counts on tabs, project icons and the Dock icon.';
-}
+const BADGE_TOGGLES = [
+  { key: 'pluginBadges', label: 'Plugin badges', description: 'Counts that plugins add to their tabs.' },
+] satisfies { key: keyof ResolvedBadgeSettings; label: string; description: string }[];
+const BADGES_HELP = 'Counts on title-bar tabs and the Dock icon.';
 
 function BadgeSettingsSection({ projectId }: { projectId?: string }) {
   const { enabled, pluginBadges, projectRailBadges, projectOverrides,
     saveAppSettings, setProjectOverride, clearProjectOverride, getProjectSettings } = useBadgeSettingsStore();
-  const badgeToggles = useBadgeToggles();
-  const badgesHelp = useBadgesHelp();
   const resolved = projectId
     ? getProjectSettings(projectId)
     : { enabled, pluginBadges, projectRailBadges };
@@ -99,14 +87,14 @@ function BadgeSettingsSection({ projectId }: { projectId?: string }) {
   if (projectId) {
     return (
       <SettingsSection title="Badges">
-        <SettingsField label="Show badges" help={badgesHelp}>
+        <SettingsField label="Show badges" help={BADGES_HELP}>
           <TriStateToggle
             aria-label="Show badges"
             value={overrides?.enabled}
             onChange={(v) => handleProjectToggle('enabled', v)}
           />
         </SettingsField>
-        {badgeToggles.map(({ key, label, description }) => (
+        {BADGE_TOGGLES.map(({ key, label, description }) => (
           <SettingsField key={key} label={label} help={description}>
             <TriStateToggle
               aria-label={label}
@@ -122,10 +110,10 @@ function BadgeSettingsSection({ projectId }: { projectId?: string }) {
 
   return (
     <SettingsSection title="Badges">
-      <SettingsField label="Show badges" help={badgesHelp}>
+      <SettingsField label="Show badges" help={BADGES_HELP}>
         <Toggle aria-label="Show badges" checked={resolved.enabled} onChange={(v) => handleAppToggle('enabled', v)} />
       </SettingsField>
-      {badgeToggles.map(({ key, label, description }) => (
+      {BADGE_TOGGLES.map(({ key, label, description }) => (
         <SettingsField key={key} label={label} help={description}>
           <Toggle
             aria-label={label}

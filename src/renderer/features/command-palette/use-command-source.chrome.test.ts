@@ -1,7 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useCommandSource } from './use-command-source';
-import { useChromeFlagStore } from '../../chrome/chromeFlag';
 import { useChromeStore } from '../../chrome/chromeStore';
 import { useQuickPromptStore } from '../../chrome/quickPromptStore';
 import { useUIStore } from '../../stores/uiStore';
@@ -20,7 +19,6 @@ const rp = namespacedProjectId('s1', 'site');
 const ra = namespacedAgentId('s1', 'bold-owl');
 
 beforeEach(() => {
-  useChromeFlagStore.setState({ enabled: true });
   // The shortcut store picks its set at launch; give it the new shell's.
   useKeyboardShortcutsStore.setState({ shortcuts: buildShortcuts(CHROME_SHORTCUTS, {}) });
   useUIStore.setState({ activeHostId: null, explorerTab: 'agents' });
@@ -37,7 +35,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  useChromeFlagStore.setState({ enabled: false });
   useAnnexClientStore.setState({ satellites: [] });
 });
 
@@ -116,10 +113,4 @@ describe('palette in the new shell', () => {
     useGroupProjectStore.setState({ projects: [] });
   });
 
-  it('adds none of this in the legacy shell', () => {
-    useChromeFlagStore.setState({ enabled: false });
-    const list = items();
-    expect(list.some((i) => i.category === 'Computers')).toBe(false);
-    expect(list.find((i) => i.id === 'nav:plugin:files')?.shortcut).toBeUndefined();
-  });
 });

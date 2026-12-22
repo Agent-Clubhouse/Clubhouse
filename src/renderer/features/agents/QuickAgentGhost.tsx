@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { CompletedQuickAgent } from '../../../shared/types';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAction';
-import { getOrchestratorLabel, formatModelLabel } from './orchestrator-colors';
+import { getOrchestratorLabel } from './orchestrator-colors';
 import { HeadlessRunFinished, completedFailed } from './states/HeadlessRunFinished';
 import { useRunFiles } from './states/useDiffStats';
 import { runTargetAgentId } from './states/run-git';
@@ -10,9 +10,8 @@ import { DiffIcon, FileDiffInset } from './states/RunInsets';
 import { runDetail } from './states/RunMonitor';
 import { DiffStat, FileRow, ModelLabel, SectionHead, StateToolbar, ToolbarSeparator } from './states/parts';
 import { Button } from '../../components/Button';
-import { formatAgo, formatDuration, relativeTo } from './states/format';
+import { formatDuration, relativeTo } from './states/format';
 import { Markdown } from './chat/MessageBlocks';
-import { markdownToPlainText } from '../../utils/safe-markdown';
 
 interface Props {
   completed: CompletedQuickAgent;
@@ -157,57 +156,6 @@ function QuickAgentFinished({ completed, onDismiss, onDelete }: Props) {
           onCancel={() => setConfirmDelete(false)}
         />
       )}
-    </div>
-  );
-}
-
-/** Compact row for the classic sidebar AgentList. Metadata as plain text; Dismiss reachable by keyboard. */
-export function QuickAgentGhostCompact({ completed, onDismiss, onDelete: _onDelete, onSelect, isNested }: Props & { onSelect?: () => void; isNested?: boolean }) {
-  const allOrchestrators = useOrchestratorStore((s) => s.allOrchestrators);
-  const failed = completedFailed(completed);
-  const meta = [
-    getOrchestratorLabel(completed.orchestrator || 'claude-code', allOrchestrators),
-    completed.model ? formatModelLabel(completed.model) : null,
-  ].filter(Boolean).join(' · ');
-  const detail = [
-    (completed.summary && markdownToPlainText(completed.summary)) || (completed.cancelled ? 'Stopped' : 'Interrupted'),
-    completed.filesModified.length > 0 ? `${completed.filesModified.length} file${completed.filesModified.length === 1 ? '' : 's'}` : null,
-    completed.durationMs != null ? formatDuration(completed.durationMs) : null,
-  ].filter(Boolean).join(' · ');
-
-  return (
-    <div
-      className={`flex items-center gap-2 py-2 group hover:bg-surface-0 focus-within:bg-surface-0 transition-colors cursor-pointer ${isNested ? 'pl-7 pr-3' : 'px-3'}`}
-      onClick={onSelect}
-    >
-      <span
-        className={`w-2 h-2 rounded-full flex-shrink-0 ${failed ? 'bg-ctp-error' : 'bg-ctp-info'}`}
-        role="img"
-        aria-label={failed ? 'Error' : 'Finished'}
-      />
-      <button
-        type="button"
-        className="flex-1 min-w-0 text-left focus-ring rounded"
-        onClick={(e) => { e.stopPropagation(); onSelect?.(); }}
-      >
-        <div className="text-xs text-ctp-text truncate">{completed.mission || completed.name}</div>
-        <div className="text-xs text-ctp-overlay1 truncate mt-0.5">
-          <span>{meta}</span>
-          {detail && <span> · {detail}</span>}
-        </div>
-      </button>
-      <span className="text-xs text-ctp-overlay0 flex-shrink-0">{formatAgo(completed.completedAt)}</span>
-      <button
-        type="button"
-        onClick={(e) => { e.stopPropagation(); onDismiss(); }}
-        className="w-5 h-5 flex items-center justify-center rounded hover:bg-surface-1 text-ctp-overlay1 hover:text-ctp-text cursor-pointer opacity-0 group-hover:opacity-100 focus-visible:opacity-100 focus-ring transition-opacity flex-shrink-0"
-        title="Dismiss"
-        aria-label={`Dismiss ${completed.name}`}
-      >
-        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M18 6L6 18M6 6l12 12" />
-        </svg>
-      </button>
     </div>
   );
 }

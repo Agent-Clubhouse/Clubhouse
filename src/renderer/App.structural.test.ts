@@ -12,12 +12,11 @@ import * as ts from 'typescript';
  * mounting the entire root component tree.
  *
  * What these tests verify:
- *  1. Global dialog components are present in ALL JSX return paths
+ *  1. Global dialog components are present in App's one JSX return
  *  2. App.tsx subscribes only to layout-related store selectors
  *  3. Minimal useEffect hooks (initialization + reactive effects)
  *  4. Project switch handling includes error recovery
- *  5. No-project satellite routing renders SatelliteDashboard / NoProjectView
- *  6. Required App.tsx imports for initialization and project switching
+ *  5. Required App.tsx imports for initialization and project switching
  *
  * Behavioral coverage for the extracted non-React modules lives in their
  * dedicated test suites:
@@ -60,52 +59,21 @@ function collectJsxTagNames(node: ts.Node): Set<string> {
   return tags;
 }
 
-interface ReturnPathInfo {
-  label: string;
-  tagNames: Set<string>;
-}
+/** The JSX tags of each direct return in a function body (nested functions excluded). */
+function findReturnPaths(funcDecl: ts.FunctionDeclaration): Array<Set<string>> {
+  const paths: Array<Set<string>> = [];
 
-const CONDITION_LABELS: Record<string, string> = {
-  noProject: 'NoProject',
-  isAppPlugin: 'AppPlugin',
-  isHelp: 'Help',
-  isNewChrome: 'Chrome',
-};
-
-/**
- * Find all direct return statements in the App function body (skipping nested
- * functions/arrows). Labels each return path by its containing if-statement's
- * condition identifier (e.g. `if (noProject)` → label 'NoProject').
- */
-function findReturnPaths(funcDecl: ts.FunctionDeclaration): ReturnPathInfo[] {
-  const paths: ReturnPathInfo[] = [];
-
-  function visit(node: ts.Node, label: string) {
+  function visit(node: ts.Node) {
     if (ts.isReturnStatement(node)) {
-      const tagNames = node.expression ? collectJsxTagNames(node.expression) : new Set<string>();
-      paths.push({ label, tagNames });
+      paths.push(node.expression ? collectJsxTagNames(node.expression) : new Set<string>());
       return;
     }
     // Skip nested functions — their returns belong to inner scope
-    if (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isArrowFunction(node)) {
-      return;
-    }
-    // Derive label from if-statement condition
-    if (ts.isIfStatement(node)) {
-      let ifLabel = label;
-      if (ts.isIdentifier(node.expression) && CONDITION_LABELS[node.expression.text]) {
-        ifLabel = CONDITION_LABELS[node.expression.text];
-      }
-      visit(node.thenStatement, ifLabel);
-      if (node.elseStatement) visit(node.elseStatement, label);
-      return;
-    }
-    ts.forEachChild(node, (child) => visit(child, label));
+    if (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isArrowFunction(node)) return;
+    ts.forEachChild(node, visit);
   }
 
-  if (funcDecl.body) {
-    ts.forEachChild(funcDecl.body, (child) => visit(child, 'MainProject'));
-  }
+  if (funcDecl.body) ts.forEachChild(funcDecl.body, visit);
   return paths;
 }
 
@@ -244,54 +212,26 @@ const appFn = findNamedFunction(appAst, 'App')!;
 
 // ─── 1. Global Dialog Presence ─────────────────────────────────────────────
 
-describe('App.tsx – global dialog presence in all return paths', () => {
+describe('App.tsx – global dialog presence', () => {
   const returnPaths = findReturnPaths(appFn);
 
-  it('should have exactly 5 JSX return blocks (Chrome, NoProject, AppPlugin, Help, MainProject)', () => {
-    expect(returnPaths.length).toBe(5);
-    const labels = returnPaths.map((p) => p.label).sort();
-    expect(labels).toEqual(['AppPlugin', 'Chrome', 'Help', 'MainProject', 'NoProject']);
+  it('has one JSX return block', () => {
+    expect(returnPaths.length).toBe(1);
   });
 
-  const requiredDialogs = [
+  const globalComponents = [
     'QuickAgentDialog',
     'CommandPalette',
-    'PluginUpdateBanner',
-  ];
-
-  // In the new chrome the app-wide notices render through CollapsedSidebarNotices
-  // (and the sidebar's AppNotices card) instead of directly in App.
-  const NOTICES = new Set(['PluginUpdateBanner', 'PermissionViolationBanner', 'UpdateBanner']);
-  const has = (tagNames: Set<string>, label: string, name: string) =>
-    tagNames.has(name) || (label === 'Chrome' && NOTICES.has(name) && tagNames.has('CollapsedSidebarNotices'));
-
-  for (const dialog of requiredDialogs) {
-    it(`should include <${dialog} /> in every JSX return block`, () => {
-      for (const { tagNames, label } of returnPaths) {
-        expect(
-          has(tagNames, label, dialog),
-          `${label} return path is missing <${dialog} />`,
-        ).toBe(true);
-      }
-    });
-  }
-
-  const additionalGlobalComponents = [
     'WhatsNewDialog',
-    'PermissionViolationBanner',
-    'UpdateBanner',
     'ToastContainer',
     'FilePreviewHost',
+    // The app-wide notices: this strip while the sidebar is collapsed, and the sidebar's AppNotices card.
+    'CollapsedSidebarNotices',
   ];
 
-  for (const component of additionalGlobalComponents) {
-    it(`should include <${component} /> in every JSX return block`, () => {
-      for (const { tagNames, label } of returnPaths) {
-        expect(
-          has(tagNames, label, component),
-          `${label} return path is missing <${component} />`,
-        ).toBe(true);
-      }
+  for (const component of globalComponents) {
+    it(`should include <${component} />`, () => {
+      expect(returnPaths[0].has(component), `App is missing <${component} />`).toBe(true);
     });
   }
 });
@@ -301,15 +241,10 @@ describe('App.tsx – global dialog presence in all return paths', () => {
 describe('App.tsx – selector discipline', () => {
   const selectors = findStoreSelectors(appFn.body!);
 
-  it('should have at most 16 store selector calls (routing + lock state + resume + annex + chrome flag)', () => {
-    // After extracting TitleBar, RailSection, and ProjectPanelLayout:
-    // projects, activeProjectId, explorerTab = 3 selectors
-    // Annex V2 routing: activeHostId, pluginMatchState = 2 selectors
-    // Annex V2 lock state: locked, paused, alias, icon, color, fingerprint, togglePause, unlock = 8 selectors
-    // Session resume: resumingAgents, agents = 2 selectors (agents may already be counted)
-    // Individual selectors avoid Zustand reference-inequality re-render loops
-    // New chrome flag: 1 selector (read once at startup, never changes in a session)
-    expect(selectors.length).toBeLessThanOrEqual(16);
+  it('should have at most 10 store selector calls (routing + lock state)', () => {
+    // projects, activeProjectId = 2; Annex lock: locked, paused, alias, icon, color,
+    // fingerprint, togglePause, unlock = 8. Individual selectors avoid reference-inequality loops.
+    expect(selectors.length).toBeLessThanOrEqual(10);
   });
 
   it('should NOT subscribe to agentStore for event handler functions', () => {
@@ -438,36 +373,7 @@ describe('App.tsx – project switch handling', () => {
   });
 });
 
-// ─── 5. No-project Satellite Routing ────────────────────────────────────────
-
-describe('App.tsx – no project open renders SatelliteDashboard for satellite hosts', () => {
-  const returnPaths = findReturnPaths(appFn);
-  const noProjectPath = returnPaths.find((p) => p.label === 'NoProject')!;
-
-  it('NoProject path should include SatelliteDashboard (not AnnexDisabledView)', () => {
-    expect(noProjectPath, 'NoProject return path not found').toBeDefined();
-    expect(
-      noProjectPath.tagNames.has('SatelliteDashboard'),
-      'NoProject return path should include <SatelliteDashboard />',
-    ).toBe(true);
-    expect(
-      noProjectPath.tagNames.has('AnnexDisabledView'),
-      'NoProject return path should NOT include <AnnexDisabledView /> — the satellite overview is not gated by plugin annex status',
-    ).toBe(false);
-  });
-
-  it('NoProject path shows NoProjectView locally, not the removed Home Dashboard', () => {
-    expect(noProjectPath.tagNames.has('NoProjectView')).toBe(true);
-    expect(noProjectPath.tagNames.has('Dashboard')).toBe(false);
-  });
-
-  it('SatelliteDashboard should be imported from annex features', () => {
-    const imports = findImportedNames(appAst);
-    expect(imports.has('SatelliteDashboard'), 'Missing import: SatelliteDashboard').toBe(true);
-  });
-});
-
-// ─── 6. Import Verification ───────────────────────────────────────────────
+// ─── 5. Import Verification ───────────────────────────────────────────────
 
 describe('App.tsx – required imports', () => {
   const appImports = findImportedNames(appAst);

@@ -1,3 +1,4 @@
+import { useChromeStore } from '../chrome/chromeStore';
 import React from 'react';
 import { showInputDialog, showConfirmDialog, showApprovalDialog } from './PluginDialog';
 import type {
@@ -147,16 +148,10 @@ export function createNavigationAPI(): NavigationAPI {
       });
     },
     toggleSidebar(): void {
-      try {
-        const { usePanelStore } = require('../stores/panelStore');
-        usePanelStore.getState().toggleExplorerCollapse();
-      } catch { /* ignore in test */ }
+      useChromeStore.getState().toggleSidebar();
     },
     toggleAccessoryPanel(): void {
-      try {
-        const { usePanelStore } = require('../stores/panelStore');
-        usePanelStore.getState().toggleAccessoryCollapse();
-      } catch { /* ignore in test */ }
+      // Retained for plugins targeting API versions 0.7–0.9.
     },
   };
 }

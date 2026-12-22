@@ -1,8 +1,7 @@
-/** The reads and saves behind identity, instructions and quick agent defaults, against a fake bridge with no view (#4352). */
+/** The reads and saves behind identity and quick agent defaults, against a fake bridge with no view (#4352). */
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import type { KeyboardEvent } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Agent } from '../../../../shared/types';
 import { useAgentStore } from '../../../stores/agentStore';
 import { useDefaultAccessStore } from '../../../stores/defaultAccessStore';
 import { defaultAgent, installSettingsBridge, keepDurableConfig, MODEL_OPTION_LIST, resetStores } from '../agent-settings-test-utils';
@@ -11,11 +10,9 @@ import { pickQuickAccess } from './quickDefaultsDraft';
 import { useAgentConfigRead } from './useAgentConfigRead';
 import { useAgentIdentity } from './useAgentIdentity';
 import { useConfirmedSave } from './useConfirmedSave';
-import { useInstructionsSettings } from './useInstructionsSettings';
 import { useQuickDefaults } from './useQuickDefaults';
 
 const PROJECT = '/project';
-const TOKEN = 'a'.repeat(64);
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -48,62 +45,6 @@ describe('useAgentIdentity', () => {
     await act(async () => { result.current.nameKeyDown(escape); });
     expect(result.current.name).toBe('bold-falcon');
     expect(updateAgent).not.toHaveBeenCalled();
-  });
-});
-
-describe('useInstructionsSettings', () => {
-  const next: Agent = { ...defaultAgent, id: 'agent-next', worktreePath: '/project/next' };
-
-  async function instructionsFor() {
-    let hook!: ReturnType<typeof renderHook<ReturnType<typeof useInstructionsSettings>, Agent>>;
-    await act(async () => {
-      hook = renderHook((agent: Agent) => useInstructionsSettings({
-        agent, orchestrator: 'claude-code', worktreePath: agent.worktreePath!, projectPath: PROJECT, refreshKey: 0,
-      }), { initialProps: defaultAgent });
-    });
-    return hook;
-  }
-
-  it('keeps a late read from the previous selected agent out of the new draft', async () => {
-    let finish!: (view: { text: string; token: string }) => void;
-    vi.mocked(window.clubhouse.agentSettings.readInstructions)
-      .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }))
-      .mockResolvedValueOnce({ text: 'Next selected text', token: TOKEN });
-    const { result, rerender } = await instructionsFor();
-    await act(async () => { rerender(next); });
-    await waitFor(() => expect(result.current.value).toBe('Next selected text'));
-    await act(async () => { finish({ text: 'Retired private text', token: TOKEN }); });
-    expect(result.current.value).toBe('Next selected text');
-    expect(window.clubhouse.agentSettings.readInstructions).toHaveBeenLastCalledWith('/project/next', PROJECT, 'agent-next');
-  });
-
-  it('does not let an old save clear the new selected draft or replace its discard base', async () => {
-    let finish!: (result: unknown) => void;
-    vi.mocked(window.clubhouse.agentSettings.saveInstructions).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve as never; }));
-    const { result, rerender } = await instructionsFor();
-    await act(async () => { result.current.edit('Old selected draft'); });
-    let saving!: Promise<void>;
-    await act(async () => { saving = result.current.save(); });
-    expect(window.clubhouse.agentSettings.saveInstructions).toHaveBeenCalledOnce();
-    vi.mocked(window.clubhouse.agentSettings.readInstructions).mockResolvedValueOnce({ text: 'Next selected base', token: TOKEN });
-    await act(async () => { rerender(next); });
-    await waitFor(() => expect(result.current.value).toBe('Next selected base'));
-    await act(async () => { result.current.edit('Next selected draft'); });
-    await act(async () => { finish({ status: 'saved', view: { text: 'Old selected draft', token: 'b'.repeat(64) } }); await saving; });
-    expect(result.current.value).toBe('Next selected draft');
-    expect(result.current.dirty).toBe(true);
-    await act(async () => { result.current.discard(); });
-    expect(result.current.value).toBe('Next selected base');
-  });
-
-  it.each(['stale', 'unknown'])('keeps the draft on a %s token-save refusal and asks for a new read', async (status) => {
-    vi.mocked(window.clubhouse.agentSettings.saveInstructions).mockResolvedValueOnce({ status } as never);
-    const { result } = await instructionsFor();
-    await act(async () => { result.current.edit('Keep this draft'); });
-    await act(async () => { await expect(result.current.save()).rejects.toThrow('Your draft is still here'); });
-    expect(result.current.saveError).toContain('Read current instructions');
-    expect(result.current.value).toBe('Keep this draft');
-    expect(result.current.dirty).toBe(true);
   });
 });
 

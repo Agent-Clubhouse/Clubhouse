@@ -1,10 +1,5 @@
-import { RepositoryImports } from './features/projects/RepositoryImports';
 import { FilePreviewHost } from './components/FilePreviewHost';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { TitleBar } from './components/TitleBar';
-import { RailSection } from './components/RailSection';
-import { ProjectPanelLayout } from './components/ProjectPanelLayout';
-import { NoProjectView } from './features/projects/NoProjectView';
 import { GitBanner } from './features/projects/GitBanner';
 import { useProjectStore } from './stores/projectStore';
 import { useAgentStore } from './stores/agentStore';
@@ -15,48 +10,29 @@ import { handleProjectSwitch, getBuiltinProjectPluginIds, pluginSystemReady } fr
 import { rendererLog } from './plugins/renderer-logger';
 import { createProjectPluginSwitchCoordinator } from './plugins/project-switch-coordinator';
 import { stripRetiredPluginIds } from './plugins/retired-plugins';
-import { PluginContentView } from './panels/PluginContentView';
-import { HelpView } from './features/help/LazyHelp';
-import { PermissionViolationBanner } from './features/plugins/PermissionViolationBanner';
-import { UpdateBanner } from './features/app/UpdateBanner';
-import { ResumeBanner, useResumeBannerSessions } from './features/app/ResumeBanner';
-import { resumeFromBanner } from './services/resume-queue';
 import { WhatsNewDialog } from './features/app/WhatsNewDialog';
 import { CommandPalette } from './features/command-palette/CommandPalette';
 import { FeedbackDialogHost } from './features/feedback/FeedbackDialogHost';
 import { QuickAgentDialog } from './features/agents/QuickAgentDialog';
 import { QuickPrompt } from './chrome/QuickPrompt';
-import { PluginUpdateBanner } from './features/plugins/PluginUpdateBanner';
 import { CollapsedSidebarNotices } from './features/app/AppNotices';
 import { initApp } from './app-initializer';
 import { initAppEventBridge } from './app-event-bridge';
 import { ToastContainer } from './components/ToastContainer';
 import { useToastStore } from './stores/toastStore';
 import { SatelliteLockOverlay } from './features/annex/SatelliteLockOverlay';
-import { SatelliteDashboard } from './features/annex/SatelliteDashboard';
 import { useLockStore } from './stores/lockStore';
 import { useRemoteProjectStore, isRemoteProjectId, parseNamespacedId } from './stores/remoteProjectStore';
-import { AnnexDisabledView } from './panels/AnnexDisabledView';
-import { useChromeFlagStore } from './chrome/chromeFlag';
 import { useChromeStore } from './chrome/chromeStore';
 import { ChromeTitleBar } from './chrome/ChromeTitleBar';
 import { ChromeBody } from './chrome/ChromeBody';
 import { RemoteProjectCloseHost } from './features/projects/RemoteProjectCloseHost';
-import { coreAppViewFor } from './chrome/coreAppViews';
 import { installUnsavedFilesGuard } from './features/files/unsavedFilesGuard';
 
 export function App() {
   // ── Routing state (minimal selectors for view switching) ────────────────
   const projects = useProjectStore((s) => s.projects);
   const activeProjectId = useProjectStore((s) => s.activeProjectId);
-  const explorerTab = useUIStore((s) => s.explorerTab);
-  const activeHostId = useUIStore((s) => s.activeHostId);
-  const pluginMatchState = useRemoteProjectStore((s) => s.pluginMatchState);
-  // New chrome shell (experimental, read once at startup; docs/chrome-redesign-spec.md §4.1)
-  const isNewChrome = useChromeFlagStore((s) => s.enabled);
-
-  // ── Resume banner state ──────────────────────────────────────────────────
-  const resumeSessions = useResumeBannerSessions();
 
   // ── Annex lock state (individual selectors to avoid reference-inequality re-render loops) ──
   const lockLocked = useLockStore((s) => s.locked);
@@ -152,13 +128,13 @@ export function App() {
       // Restore per-project navigation state, but skip if the user
       // intentionally navigated to settings (e.g. gear icon on Home dashboard)
       const { explorerTab: currentTab, canvasNavigation, canvasNavigationProjectId } = useUIStore.getState();
-      const intentionalCanvas = isNewChrome && currentTab === 'plugin:canvas' && canvasNavigation && canvasNavigationProjectId === activeProjectId;
+      const intentionalCanvas = currentTab === 'plugin:canvas' && canvasNavigation && canvasNavigationProjectId === activeProjectId;
       if (currentTab !== 'settings' && currentTab !== 'help' && !intentionalCanvas) {
         useUIStore.getState().restoreProjectView(activeProjectId);
       }
       useAgentStore.getState().restoreProjectAgent(activeProjectId);
 
-      // The project to reopen when none is open (the classic layout has no Home; NoProjectView).
+      // The project to reopen when none is open.
       if (project) useChromeStore.getState().setLastProjectId(activeProjectId);
     }
 
@@ -253,7 +229,7 @@ export function App() {
         'error',
       );
     });
-  }, [activeProjectId, projects, isNewChrome, pluginSwitch]);
+  }, [activeProjectId, projects, pluginSwitch]);
 
   // ── Lock overlay action handlers ─────────────────────────────────────────
   const handleLockDisconnect = () => {
@@ -273,12 +249,6 @@ export function App() {
     lockUnlock();
   };
 
-  // ── Derived routing state ──────────────────────────────────────────────
-  const isAppPlugin = explorerTab.startsWith('plugin:app:');
-  const isHelp = explorerTab === 'help';
-  const noProject = activeProjectId === null && explorerTab !== 'settings' && !isAppPlugin && !isHelp;
-
-  // Lock overlay element (shared across all return paths)
   const lockOverlay = (
     <SatelliteLockOverlay
       lockState={{
@@ -296,167 +266,19 @@ export function App() {
     />
   );
 
-  if (isNewChrome) {
-    return (
-      <div className="h-screen w-screen overflow-hidden bg-ctp-base text-ctp-text flex flex-col">
-        {lockOverlay}
-        <ChromeTitleBar />
-        <div ref={bannerRef}>
-          {/* The notices are a card above the sidebar footer; a strip only while the sidebar is collapsed. */}
-          <CollapsedSidebarNotices />
-          <GitBanner />
-        </div>
-        <ChromeBody />
-        <CommandPalette />
-        <RemoteProjectCloseHost />
-        <QuickPrompt />
-        <QuickAgentDialog />
-        <WhatsNewDialog />
-        <FeedbackDialogHost />
-        <FilePreviewHost />
-        <ToastContainer />
-      </div>
-    );
-  }
-
-  if (noProject) {
-    return (
-      <div className="h-screen w-screen overflow-hidden bg-ctp-base text-ctp-text flex flex-col">
-        {lockOverlay}
-        <TitleBar />
-        <div ref={bannerRef}>
-          <PermissionViolationBanner />
-          <UpdateBanner />
-          <RepositoryImports variant="bar" />
-          <ResumeBanner
-            sessions={resumeSessions}
-            onManualResume={resumeFromBanner}
-            onDismiss={() => useAgentStore.getState().clearResumingAgents()}
-          />
-          <PluginUpdateBanner />
-        </div>
-        <RailSection>
-          {activeHostId
-            ? <SatelliteDashboard activeHostId={activeHostId} />
-            : <NoProjectView />}
-        </RailSection>
-        <CommandPalette />
-        <RemoteProjectCloseHost />
-        <QuickAgentDialog />
-        <WhatsNewDialog />
-        <FeedbackDialogHost />
-        <FilePreviewHost />
-        <ToastContainer />
-      </div>
-    );
-  }
-
-  if (isAppPlugin) {
-    const appPluginId = explorerTab.slice('plugin:app:'.length);
-
-    // When a satellite is active, gate app plugins by annex permission
-    let appPluginContent;
-    const CoreView = coreAppViewFor(appPluginId);
-    if (CoreView) {
-      // A core app view (Group Projects) is the app's own: no plugin gating.
-      appPluginContent = <CoreView />;
-    } else if (activeHostId) {
-      const matches = pluginMatchState[activeHostId];
-      if (matches !== undefined) {
-        const match = matches.find((p) => p.id === appPluginId);
-        if (match?.status === 'matched' && match.annexEnabled) {
-          appPluginContent = <PluginContentView pluginId={appPluginId} mode="app" />;
-        } else {
-          appPluginContent = <AnnexDisabledView pluginName={match?.name || appPluginId} />;
-        }
-      } else {
-        // Satellite data not yet loaded — render plugin locally as fallback
-        appPluginContent = <PluginContentView pluginId={appPluginId} mode="app" />;
-      }
-    } else {
-      appPluginContent = <PluginContentView pluginId={appPluginId} mode="app" />;
-    }
-
-    return (
-      <div className="h-screen w-screen overflow-hidden bg-ctp-base text-ctp-text flex flex-col">
-        {lockOverlay}
-        <TitleBar />
-        <div ref={bannerRef}>
-          <PermissionViolationBanner />
-          <UpdateBanner />
-          <RepositoryImports variant="bar" />
-          <ResumeBanner
-            sessions={resumeSessions}
-            onManualResume={resumeFromBanner}
-            onDismiss={() => useAgentStore.getState().clearResumingAgents()}
-          />
-          <PluginUpdateBanner />
-        </div>
-        <RailSection>
-          {appPluginContent}
-        </RailSection>
-        <CommandPalette />
-        <RemoteProjectCloseHost />
-        <QuickAgentDialog />
-        <WhatsNewDialog />
-        <FeedbackDialogHost />
-        <FilePreviewHost />
-        <ToastContainer />
-      </div>
-    );
-  }
-
-  if (isHelp) {
-    return (
-      <div className="h-screen w-screen overflow-hidden bg-ctp-base text-ctp-text flex flex-col">
-        {lockOverlay}
-        <TitleBar />
-        <div ref={bannerRef}>
-          <PermissionViolationBanner />
-          <UpdateBanner />
-          <RepositoryImports variant="bar" />
-          <ResumeBanner
-            sessions={resumeSessions}
-            onManualResume={resumeFromBanner}
-            onDismiss={() => useAgentStore.getState().clearResumingAgents()}
-          />
-          <PluginUpdateBanner />
-        </div>
-        <RailSection>
-          <HelpView />
-        </RailSection>
-        <CommandPalette />
-        <RemoteProjectCloseHost />
-        <QuickAgentDialog />
-        <WhatsNewDialog />
-        <FeedbackDialogHost />
-        <FilePreviewHost />
-        <ToastContainer />
-      </div>
-    );
-  }
-
   return (
-    <div className="h-screen w-screen overflow-hidden text-ctp-text flex flex-col">
+    <div className="h-screen w-screen overflow-hidden bg-ctp-base text-ctp-text flex flex-col">
       {lockOverlay}
-      <TitleBar />
+      <ChromeTitleBar />
       <div ref={bannerRef}>
-        <PermissionViolationBanner />
-        <UpdateBanner />
-        <RepositoryImports variant="bar" />
-        <ResumeBanner
-          sessions={resumeSessions}
-          onManualResume={resumeFromBanner}
-          onDismiss={() => useAgentStore.getState().clearResumingAgents()}
-        />
-        <PluginUpdateBanner />
+        {/* The notices are a card above the sidebar footer; a strip only while the sidebar is collapsed. */}
+        <CollapsedSidebarNotices />
         <GitBanner />
       </div>
-      <RailSection>
-        <ProjectPanelLayout />
-      </RailSection>
+      <ChromeBody />
       <CommandPalette />
       <RemoteProjectCloseHost />
+      <QuickPrompt />
       <QuickAgentDialog />
       <WhatsNewDialog />
       <FeedbackDialogHost />

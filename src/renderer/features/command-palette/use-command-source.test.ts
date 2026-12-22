@@ -2,7 +2,6 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
 import type { CommandItem } from './command-registry';
 import type { PluginRegistryEntry } from '../../../shared/plugin-types';
-import { useChromeFlagStore } from '../../chrome/chromeFlag';
 
 // Mock stores before importing hook
 const mockSetActiveProject = vi.fn();
@@ -13,8 +12,6 @@ const mockSetSettingsSubPage = vi.fn();
 const mockSetSettingsContext = vi.fn();
 const mockToggleHelp = vi.fn();
 const mockOpenAbout = vi.fn();
-const mockToggleExplorerCollapse = vi.fn();
-const mockToggleAccessoryCollapse = vi.fn();
 const mockSaveAnnexSettings = vi.fn();
 const mockOpenQuickAgentDialog = vi.fn();
 const mockPickAndAddProject = vi.fn();
@@ -75,14 +72,6 @@ vi.mock('../../stores/uiStore', () => ({
     <T,>(selector: (state: typeof uiStoreState) => T) => selector(uiStoreState),
     { getState: () => uiStoreState },
   ),
-}));
-
-const panelStoreState = {
-  toggleExplorerCollapse: mockToggleExplorerCollapse,
-  toggleAccessoryCollapse: mockToggleAccessoryCollapse,
-};
-vi.mock('../../stores/panelStore', () => ({
-  usePanelStore: <T,>(selector: (state: typeof panelStoreState) => T) => selector(panelStoreState),
 }));
 
 const pluginStoreState = {
@@ -169,7 +158,6 @@ beforeEach(() => {
   window.clubhouse.plugin.storageWrite = mockStorageWrite;
   window.clubhouse.app.isPreviewEligible = mockIsPreviewEligible;
   window.clubhouse.app.getExperimentalSettings = mockGetExperimentalSettings;
-  useChromeFlagStore.setState({ enabled: false });
 });
 
 import { useCommandSource } from './use-command-source';
@@ -401,12 +389,12 @@ describe('useCommandSource', () => {
     expect(mockSetProjectActiveCanvas).toHaveBeenCalledWith('pc1');
   });
 
-  it('app canvas execution switches to home, navigates to canvas tab, and activates canvas', () => {
+  it('app canvas execution opens the app Canvas and activates the canvas', () => {
     const { result } = renderHook(() => useCommandSource());
     const appCanvas = findItem(result.current, 'canvas:app:ac1');
     appCanvas.execute();
     expect(mockSetActiveProject).toHaveBeenCalledWith(null);
-    expect(mockSetExplorerTab).toHaveBeenCalledWith('plugin:canvas', undefined, { canvasNavigation: true });
+    expect(mockSetExplorerTab).toHaveBeenCalledWith('plugin:app:canvas', undefined, { canvasNavigation: true });
     expect(mockSetAppActiveCanvas).toHaveBeenCalledWith('ac1');
   });
 

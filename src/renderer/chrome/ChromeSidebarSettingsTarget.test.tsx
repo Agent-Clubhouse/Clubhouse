@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, renderHook, screen, cleanup } from '@testing-library/react';
 import { ChromeBody } from './ChromeBody';
 import { useChromeStore, SIDEBAR_DEFAULT } from './chromeStore';
-import { useChromeFlagStore } from './chromeFlag';
 import { useUIStore } from '../stores/uiStore';
 import { useProjectStore } from '../stores/projectStore';
 import { useAgentStore } from '../stores/agentStore';
@@ -35,7 +34,6 @@ beforeEach(() => {
   _resetNetworkSidebarForTesting();
   useAgentSettingsPages.getState().reset();
   useSettingsHostStore.setState({ hostId: null });
-  useChromeFlagStore.setState({ enabled: true });
   useChromeStore.setState({ sidebarCollapsed: false, sidebarWidth: SIDEBAR_DEFAULT, pinnedProjectIds: [], collapsedProjectIds: [], expandedFolds: [], projectScopeId: null, newAgent: null });
   useGroupProjectsNavStore.setState({ route: null, view: { kind: 'all' }, query: '' });
   useUIStore.setState({ explorerTab: 'agents', activeHostId: null, dispatcherOpen: false, projectExplorerTab: {}, settingsContext: 'app', settingsSubPage: 'orchestrators' });
@@ -64,7 +62,6 @@ afterEach(() => {
   cleanup();
   useSettingsHostStore.setState({ hostId: null });
   useDispatcherStore.getState().setState(DISPATCHER_OFF);
-  useChromeFlagStore.setState({ enabled: false });
 });
 
 const show = async (id: string) => {

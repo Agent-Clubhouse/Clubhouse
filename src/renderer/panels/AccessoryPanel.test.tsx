@@ -1,11 +1,11 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { render, renderHook, screen, waitFor } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { useUIStore } from '../stores/uiStore';
 import { useUpdateStore } from '../stores/updateStore';
 import { useProjectStore } from '../stores/projectStore';
 import { usePluginStore } from '../plugins/plugin-store';
 import { useRemoteProjectStore } from '../stores/remoteProjectStore';
-import { AccessoryPanel } from './AccessoryPanel';
+import { AccessoryPanel, useSettingsCategories } from './AccessoryPanel';
 
 vi.mock('../plugins/plugin-loader', () => ({
   getActiveContext: () => null,
@@ -17,8 +17,6 @@ vi.mock('../plugins/plugin-api-factory', () => ({
 function resetStores(opts: { previewChannel?: boolean } = {}) {
   useUIStore.setState({
     explorerTab: 'settings',
-    settingsContext: 'app',
-    settingsSubPage: 'about',
   });
   useUpdateStore.setState({
     settings: {
@@ -31,130 +29,83 @@ function resetStores(opts: { previewChannel?: boolean } = {}) {
   });
 }
 
-describe('SettingsCategoryNav (via AccessoryPanel)', () => {
-  beforeEach(() => resetStores());
-
-  it('settings category nav is scrollable when content overflows', () => {
-    const { container } = render(<AccessoryPanel />);
-    const nav = container.querySelector('nav');
-    expect(nav).toBeInTheDocument();
-    expect(nav!.className).toContain('overflow-y-auto');
-    expect(nav!.className).toContain('min-h-0');
+describe('useSettingsCategories', () => {
+  beforeEach(() => {
+    resetStores();
+    window.clubhouse.app.isPreviewEligible = vi.fn().mockResolvedValue(false);
+    window.clubhouse.app.getExperimentalSettings = vi.fn().mockResolvedValue({});
   });
 
-  it('shows Experimental nav item when isPreviewEligible returns true', async () => {
+  const open = () => renderHook(() => useSettingsCategories());
+  const labels = (pages: Array<{ label: string }>) => pages.map((page) => page.label);
+
+  it('adds Experimental when isPreviewEligible returns true', async () => {
     window.clubhouse.app.isPreviewEligible = vi.fn().mockResolvedValue(true);
-    const { unmount } = render(<AccessoryPanel />);
-    await waitFor(() => {
-      expect(screen.getByText('Experimental')).toBeInTheDocument();
-    });
-    unmount();
+    const { result } = open();
+    await waitFor(() => expect(labels(result.current.app)).toContain('Experimental'));
   });
 
-  it('hides Experimental nav item when isPreviewEligible returns false', async () => {
-    window.clubhouse.app.isPreviewEligible = vi.fn().mockResolvedValue(false);
-    const { unmount } = render(<AccessoryPanel />);
-    await waitFor(() => {
-      expect(window.clubhouse.app.isPreviewEligible).toHaveBeenCalled();
-    });
-    expect(screen.queryByText('Experimental')).not.toBeInTheDocument();
-    unmount();
+  it('leaves Experimental out when isPreviewEligible returns false', async () => {
+    const { result } = open();
+    await waitFor(() => expect(window.clubhouse.app.isPreviewEligible).toHaveBeenCalled());
+    expect(labels(result.current.app)).not.toContain('Experimental');
   });
 
-  it('lists the Annex pages when isPreviewEligible returns false, since Annex is stable (#2811)', async () => {
-    window.clubhouse.app.isPreviewEligible = vi.fn().mockResolvedValue(false);
-    const { unmount } = render(<AccessoryPanel />);
-    await waitFor(() => {
-      expect(window.clubhouse.app.isPreviewEligible).toHaveBeenCalled();
-    });
-    expect(screen.getByText('Annex Network')).toBeInTheDocument();
-    expect(screen.getByText('Move to managed')).toBeInTheDocument();
-    expect(screen.queryByText('Switch agents')).not.toBeInTheDocument();
-    expect(screen.queryByText('Annex control')).not.toBeInTheDocument();
-    unmount();
+  it('lists the Annex page with Preview off, since Annex is stable (#2811)', async () => {
+    const { result } = open();
+    await waitFor(() => expect(window.clubhouse.app.isPreviewEligible).toHaveBeenCalled());
+    expect(labels(result.current.app)).toEqual(expect.arrayContaining(['Annex Network', 'Move to managed', 'External editor']));
+    expect(labels(result.current.app)).not.toContain('Switch agents');
+    expect(labels(result.current.app)).not.toContain('Annex control');
   });
 
   it('re-evaluates preview eligibility when previewChannel changes', async () => {
-    window.clubhouse.app.isPreviewEligible = vi.fn().mockResolvedValue(false);
-    const { unmount, rerender } = render(<AccessoryPanel />);
-    await waitFor(() => {
-      expect(window.clubhouse.app.isPreviewEligible).toHaveBeenCalledTimes(1);
-    });
-    expect(screen.queryByText('Experimental')).not.toBeInTheDocument();
+    const { result, rerender } = open();
+    await waitFor(() => expect(window.clubhouse.app.isPreviewEligible).toHaveBeenCalledTimes(1));
+    expect(labels(result.current.app)).not.toContain('Experimental');
 
     // Simulate preview channel being enabled
     window.clubhouse.app.isPreviewEligible = vi.fn().mockResolvedValue(true);
     resetStores({ previewChannel: true });
-    rerender(<AccessoryPanel />);
-    await waitFor(() => {
-      expect(screen.getByText('Experimental')).toBeInTheDocument();
-    });
-    unmount();
+    rerender();
+    await waitFor(() => expect(labels(result.current.app)).toContain('Experimental'));
   });
 
-  it('shows External editor nav item in app settings', async () => {
-    window.clubhouse.app.isPreviewEligible = vi.fn().mockResolvedValue(false);
-    render(<AccessoryPanel />);
-    expect(screen.getByText('External editor')).toBeInTheDocument();
+  it('groups the managed pages after Agents & CLIs, in app settings only (#2750)', () => {
+    const { result } = open();
+    const app = labels(result.current.app);
+    const at = app.indexOf('Instruction blocks');
+    expect(at).toBe(app.indexOf('Agents & CLIs') + 1);
+    expect(app.slice(at + 1, at + 3)).toEqual(['Skills', 'MCP servers']);
+    expect(result.current.project.some((page) => page.group === 'managed')).toBe(false);
   });
 
-  it('labels the Managed agents group and its parts in app settings only (#2750)', () => {
-    vi.spyOn(window.clubhouse.app, 'isPreviewEligible').mockResolvedValue(false);
-    render(<AccessoryPanel />);
-    const labels = [...screen.getByRole('navigation').children].map((el) => el.textContent);
-    const at = labels.indexOf('Managed agentsAgent partsInstruction blocks');
-    expect(at).toBe(labels.indexOf('Agents & CLIs') + 1);
-    expect(labels.slice(at + 1, at + 3)).toEqual(['Skills', 'MCP servers']);
-    expect(screen.getAllByTestId('settings-classic-group-managed')).toHaveLength(1);
-    act(() => { useUIStore.setState({ settingsContext: 'project' }); });
-    expect(screen.queryByTestId('settings-classic-group-managed')).toBeNull();
+  it('lists the Group Projects directory in app settings, not project settings', () => {
+    const { result } = open();
+    expect(labels(result.current.app)).toContain('Group Projects');
+    expect(labels(result.current.project)).not.toContain('Group Projects');
   });
 
-  it('opens the local Group Projects directory from app settings, not project settings', () => {
-    vi.spyOn(window.clubhouse.app, 'isPreviewEligible').mockResolvedValue(false);
-    vi.spyOn(window.clubhouse.app, 'getExperimentalSettings').mockResolvedValue({});
-    const { rerender } = render(<AccessoryPanel />);
-    fireEvent.click(screen.getByRole('button', { name: 'Group Projects' }));
-    expect(useUIStore.getState().settingsSubPage).toBe('group-projects');
-    act(() => { useUIStore.setState({ settingsContext: 'project' }); });
-    rerender(<AccessoryPanel />);
-    expect(screen.queryByRole('button', { name: 'Group Projects' })).not.toBeInTheDocument();
+  it('has no Clubhouse MCP page: the Clubhouse MCP always runs, so there is nothing to set', () => {
+    const { result } = open();
+    expect(labels(result.current.app)).not.toContain('Clubhouse MCP');
   });
 
-  it('has no Clubhouse MCP page: the Clubhouse MCP always runs, so there is nothing to set', async () => {
-    window.clubhouse.app.isPreviewEligible = vi.fn().mockResolvedValue(false);
-    render(<AccessoryPanel />);
-    expect(screen.queryByText('Clubhouse MCP')).toBeNull();
-  });
+  it('adds Goobers only when the goobers experimental flag is on', async () => {
+    const off = open();
+    await waitFor(() => expect(window.clubhouse.app.getExperimentalSettings).toHaveBeenCalled());
+    expect(labels(off.result.current.app)).not.toContain('Goobers');
+    off.unmount();
 
-  it('hides Goobers nav item when the goobers experimental flag is off', async () => {
-    window.clubhouse.app.isPreviewEligible = vi.fn().mockResolvedValue(false);
-    window.clubhouse.app.getExperimentalSettings = vi.fn().mockResolvedValue({});
-    render(<AccessoryPanel />);
-    await waitFor(() => {
-      expect(window.clubhouse.app.getExperimentalSettings).toHaveBeenCalled();
-    });
-    expect(screen.queryByText('Goobers')).not.toBeInTheDocument();
-  });
-
-  it('shows Goobers nav item when the goobers experimental flag is on', async () => {
-    window.clubhouse.app.isPreviewEligible = vi.fn().mockResolvedValue(false);
     window.clubhouse.app.getExperimentalSettings = vi.fn().mockResolvedValue({ goobers: true });
-    const { unmount } = render(<AccessoryPanel />);
-    await waitFor(() => {
-      expect(screen.getByText('Goobers')).toBeInTheDocument();
-    });
-    unmount();
+    const on = open();
+    await waitFor(() => expect(labels(on.result.current.app)).toContain('Goobers'));
   });
 
-  it('always lists Dispatcher, whatever its state: the page says why it is off', async () => {
-    window.clubhouse.app.isPreviewEligible = vi.fn().mockResolvedValue(false);
-    window.clubhouse.app.getExperimentalSettings = vi.fn().mockResolvedValue({});
+  it('always lists Dispatcher, whatever its state: the page says why it is off', () => {
     window.clubhouse.dispatcher.get = vi.fn().mockRejectedValue(new Error('IPC down'));
-    render(<AccessoryPanel />);
-    expect(await screen.findByRole('button', { name: 'Dispatcher' })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Dispatcher' }));
-    expect(useUIStore.getState().settingsSubPage).toBe('dispatcher');
+    const { result } = open();
+    expect(result.current.app).toContainEqual({ label: 'Dispatcher', page: 'dispatcher' });
   });
 });
 
@@ -248,7 +199,7 @@ describe('AccessoryPanel annex plugin sidebar gating', () => {
     // getActiveContext returns null so PluginSidebarPanel returns null, but the wrapper div renders.
     // The key assertion is that the annex gate did NOT block: we should see the sidebar wrapper div.
     expect(screen.queryByTestId('sidebar-panel')).not.toBeInTheDocument();
-    expect(document.querySelector('.bg-ctp-base.border-r')).toBeInTheDocument();
+    expect(screen.getByTestId('accessory-plugin-panel')).toBeInTheDocument();
   });
 
   it('renders sidebar for local (non-remote) project regardless of annex state', () => {
@@ -268,6 +219,6 @@ describe('AccessoryPanel annex plugin sidebar gating', () => {
 
     render(<AccessoryPanel />);
     // Not a remote project — annex gate should not apply. Wrapper div should render.
-    expect(document.querySelector('.bg-ctp-base.border-r')).toBeInTheDocument();
+    expect(screen.getByTestId('accessory-plugin-panel')).toBeInTheDocument();
   });
 });

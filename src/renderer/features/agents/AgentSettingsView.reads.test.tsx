@@ -9,7 +9,6 @@ import { useAgentStore } from '../../stores/agentStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import { useChatStore, type ChatViewState } from '../../stores/chatStore';
-import { useChromeFlagStore } from '../../chrome/chromeFlag';
 import { AgentSettingsView } from './AgentSettingsView';
 
 // Children with reads of their own are left out, so every call counted here is the view's.
@@ -19,12 +18,11 @@ vi.mock('./CliConfigScopesSection', () => ({ CliConfigScopesSection: () => null 
 vi.mock('./AgentConfigRecoveryNotice', () => ({ AgentConfigRecoveryNotice: () => null }));
 vi.mock('../actions/AgentActionsPage', () => ({ AgentActionsPage: () => null }));
 vi.mock('../managed/ManagedGeneralSection', () => ({ ManagedGeneralSection: () => null }));
-vi.mock('./McpJsonSection', () => ({ McpJsonSection: () => null }));
 vi.mock('../../components/SettingsMonacoEditor', () => ({ SettingsMonacoEditor: () => null }));
 
 /** Rendered once by every render of the view, so its calls count them. */
 const { viewRendered, quickCommitted } = vi.hoisted(() => ({ viewRendered: vi.fn(), quickCommitted: vi.fn() }));
-vi.mock('./SkillsSection', () => ({ SkillsSection: () => { viewRendered(); return null; } }));
+vi.mock('./settings/ShellDrawer', () => ({ ShellDrawer: () => { viewRendered(); return null; } }));
 // Observe a real consumer commit, not the Reload trigger's render of the old draft.
 vi.mock('./settings/QuickDefaultsPage', async (importOriginal) => {
   const { QuickDefaultsPage } = await importOriginal<typeof import('./settings/QuickDefaultsPage')>();
@@ -43,7 +41,7 @@ const agent: Agent = {
 };
 const other: Agent = { ...agent, id: 'agent-2', name: 'quiet-otter', status: 'sleeping' };
 const saved = {
-  id: 'agent-1', model: 'sonnet', contextWindow: '500000', access: 'auto', runtimeMode: 'terminal', mcpIds: ['fs'],
+  id: 'agent-1', model: 'sonnet', contextWindow: '500000', access: 'auto', runtimeMode: 'terminal',
   autoRouting: { enabled: true, level: 'hard', providerOrder: ['claude-code'] },
 };
 const chat = {
@@ -66,9 +64,6 @@ const independentReads = () => [
   vi.mocked(window.clubhouse.agent.getContextWindowOptions),
   vi.mocked(window.clubhouse.app.getExperimentalSettings),
   vi.mocked(window.clubhouse.app.getDefaultAccess),
-  vi.mocked(window.clubhouse.agentSettings.readInstructions),
-  vi.mocked(window.clubhouse.agentSettings.readPermissions),
-  vi.mocked(window.clubhouse.project.readMcpCatalog),
 ];
 
 /** Join siblings even after rejection, including reads started by the resulting effects. */
@@ -143,11 +138,8 @@ async function mountReady() {
     for (const read of independentReads().filter((read) => read !== window.clubhouse.agent.getContextWindowOptions)) {
       expect(read).toHaveBeenCalled();
     }
-    expect(screen.getByLabelText('Instructions')).toHaveValue('Agent instructions');
-    expect(screen.getByLabelText('Allowed tools, one per line', { selector: '#agent-settings-perm-allow' })).toHaveValue('');
     expect(within(screen.getByLabelText('Model', { selector: '#agent-settings-model' })).getByRole('option', { name: 'Sonnet' })).toBeInTheDocument();
     expect(within(screen.getByLabelText('View')).getByRole('option', { name: 'Chat' })).toBeInTheDocument();
-    expect(screen.getByRole('checkbox', { name: 'Filesystem' })).toBeChecked();
     expect(screen.getByLabelText('Extra instructions')).toHaveValue('');
   });
 }
@@ -155,7 +147,6 @@ async function mountReady() {
 beforeEach(() => {
   vi.clearAllMocks();
   managedChanged = [];
-  useChromeFlagStore.setState({ enabled: false });
   useAgentStore.setState({ agents: { [agent.id]: agent, [other.id]: other }, agentSettingsOpenFor: agent.id, agentIcons: {} });
   useProjectStore.setState({ projects: [{ id: 'proj-1', name: 'my-app', path: '/project' }], activeProjectId: 'proj-1' });
   useChatStore.setState({ agents: { [agent.id]: chat } });
@@ -171,9 +162,6 @@ beforeEach(() => {
   window.clubhouse.agent.getDurableConfig = vi.fn().mockResolvedValue(saved);
   window.clubhouse.agent.getModelOptions = vi.fn().mockResolvedValue([{ id: 'default', label: 'Default' }, { id: 'sonnet', label: 'Sonnet' }]);
   window.clubhouse.agent.getContextWindowOptions = vi.fn().mockResolvedValue({ configurable: false, state: 'unsupported', label: 'Context', reason: 'No context setting.' });
-  window.clubhouse.agentSettings.readInstructions = vi.fn().mockResolvedValue({ text: 'Agent instructions', token: 'a'.repeat(64) });
-  window.clubhouse.agentSettings.readPermissions = vi.fn().mockResolvedValue({ allow: [] });
-  window.clubhouse.project.readMcpCatalog = vi.fn().mockResolvedValue([{ id: 'fs', name: 'Filesystem', command: 'fs' }]);
   vi.spyOn(window.clubhouse.managed, 'onChanged').mockImplementation((callback) => {
     const listener = () => callback({} as never);
     managedChanged.push(listener);
@@ -183,7 +171,6 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
-  useChromeFlagStore.setState({ enabled: true });
   useChatStore.setState({ agents: {} });
 });
 
@@ -195,7 +182,6 @@ describe('AgentSettingsView config reads (#4352)', () => {
     expect(screen.getByLabelText('Access', { selector: '#agent-settings-access' })).toHaveValue('auto');
     expect(screen.getByLabelText('View')).toHaveValue('terminal');
     expect(screen.getByLabelText('Model', { selector: '#agent-settings-model' })).toHaveValue('sonnet');
-    expect(screen.getByRole('checkbox', { name: 'Filesystem' })).toBeChecked();
     expect(screen.getByLabelText('Auto provider routing', { selector: '#agent-settings-auto-routing-enabled' })).toBeChecked();
     expect(screen.getByLabelText('Preset level', { selector: '#agent-settings-auto-routing-level' })).toHaveValue('hard');
   });

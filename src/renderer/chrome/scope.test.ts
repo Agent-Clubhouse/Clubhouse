@@ -1,7 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { renderHook } from '@testing-library/react';
 import { relativeTo, resolveChromeScope, useChromeScope } from './scope';
-import { useChromeFlagStore } from './chromeFlag';
 import { useChromeStore } from './chromeStore';
 import { useProjectStore } from '../stores/projectStore';
 import { useAgentStore } from '../stores/agentStore';
@@ -53,19 +52,9 @@ describe('useChromeScope', () => {
     useChromeStore.setState({ projectScopeId: null });
   });
 
-  it('is null while the new layout is off', () => {
-    useChromeFlagStore.setState({ enabled: false });
-    expect(renderHook(() => useChromeScope('p1')).result.current).toBeNull();
-  });
-
   it('resolves for the active project when the new layout is on', () => {
-    useChromeFlagStore.setState({ enabled: true });
-    try {
-      expect(renderHook(() => useChromeScope('p1')).result.current?.kind).toBe('agent');
-      expect(renderHook(() => useChromeScope('other')).result.current).toBeNull();
-      expect(renderHook(() => useChromeScope(undefined)).result.current).toBeNull();
-    } finally {
-      useChromeFlagStore.setState({ enabled: false });
-    }
+    expect(renderHook(() => useChromeScope('p1')).result.current?.kind).toBe('agent');
+    expect(renderHook(() => useChromeScope('other')).result.current).toBeNull();
+    expect(renderHook(() => useChromeScope(undefined)).result.current).toBeNull();
   });
 });

@@ -8,7 +8,6 @@ import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import { agentDot } from './agent-status';
 import { getAgentStatus, onChatStatusChange, useAgentStatus, useAgentStatuses } from './agent-status-store';
 import { AgentAvatarWithRing } from './AgentAvatar';
-import { AgentListItem } from './AgentListItem';
 import { TerminalPaneToolbar } from './pane/AgentPaneToolbar';
 import { createAgentsAPI } from '../../plugins/plugin-api-agents';
 import { createMockContext } from '../../plugins/testing';
@@ -127,13 +126,6 @@ describe.each(cases)('status surfaces: $name', ({ setup, dot }) => {
     expect(!!container.querySelector('.animate-pulse-ring')).toBe(dot === 'working');
     const ring = container.querySelector('[style*="border"]') as HTMLElement;
     expect(ring.style.border).toContain(dot === 'working' ? '--ctp-success' : '--ctp-info');
-  });
-
-  it('agent list item', () => {
-    setup();
-    const { container } = render(<AgentListItem agent={agent} isActive={false} isThinking={false} onSelect={vi.fn()} />);
-    expect(!!container.querySelector('.animate-pulse-ring')).toBe(dot === 'working');
-    expect(container).toHaveTextContent(word);
   });
 
   it('pane toolbar (TerminalPaneToolbar)', () => {

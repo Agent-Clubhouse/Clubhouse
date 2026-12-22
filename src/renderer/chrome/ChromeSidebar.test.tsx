@@ -39,7 +39,6 @@ import type { PluginManifest, PluginSource } from '../../shared/plugin-types';
 import type { Agent, AgentDetailedStatus } from '../../shared/types';
 import { useCommandPaletteStore } from '../stores/commandPaletteStore';
 import { useKeyboardShortcutsStore } from '../stores/keyboardShortcutsStore';
-import { useChromeFlagStore } from './chromeFlag';
 import { useHelperStartRequestStore } from '../stores/helperStartRequestStore';
 import { useAgentDetailsStore } from '../features/agents/details/detailsStore';
 import { _resetRemoteApprovalsForTesting } from '../features/dispatcher/remoteApprovalRows';
@@ -211,8 +210,8 @@ describe('ChromeSidebar', () => {
   });
 
   describe('New agent page', () => {
-    beforeEach(() => { useChromeFlagStore.setState({ enabled: true }); useChromeStore.setState({ newAgent: null }); });
-    afterEach(() => { cleanup(); useChromeFlagStore.setState({ enabled: false }); });
+    beforeEach(() => { useChromeStore.setState({ newAgent: null }); });
+    afterEach(() => { cleanup(); });
 
     it("opens from a project header's + with that project", async () => {
       await renderSidebar(<ChromeSidebar />);
@@ -776,8 +775,8 @@ describe('ChromeSidebar', () => {
   describe('scope and sidebar modes', () => {
     // ChromeBody starts this in the app.
     let stopSync: () => void;
-    beforeEach(() => { useChromeFlagStore.setState({ enabled: true }); stopSync = syncProjectScopeWithActiveAgent(); });
-    afterEach(() => { cleanup(); stopSync(); useChromeFlagStore.setState({ enabled: false }); });
+    beforeEach(() => { stopSync = syncProjectScopeWithActiveAgent(); });
+    afterEach(() => { cleanup(); stopSync(); });
 
     function registerTab(id: string, label: string, layout?: 'full' | 'sidebar-content') {
       usePluginStore.getState().registerPlugin(
@@ -1254,21 +1253,18 @@ describe('ChromeSidebar', () => {
 
     it('opens New and project Settings on the selected project computer', async () => {
       const manage = vi.spyOn(window.clubhouse.annexClient, 'projectManagement').mockResolvedValue({ status: 'completed', computer: 'Studio', project: { id: 'site', name: 'Site', path: '/srv/site' } });
-      act(() => { useChromeFlagStore.setState({ enabled: true }); });
-      try {
-        await renderSidebar(<ChromeSidebar />);
-        await act(async () => { fireEvent.click(within(screen.getByTestId(`project-group-${rp}`)).getByLabelText('New agent in Site')); });
-        expect(useChromeStore.getState().newAgent).toMatchObject({ kind: 'durable', projectId: rp });
-        expect(useUIStore.getState().activeHostId).toBe('s1');
-        await act(async () => { fireEvent.click(within(screen.getByTestId('project-group-p3')).getByLabelText('New agent in Site')); });
-        expect(useChromeStore.getState().newAgent).toMatchObject({ kind: 'durable', projectId: 'p3' });
-        expect(useUIStore.getState().activeHostId).toBeNull();
-        expect((screen.getByTestId('chrome-new') as HTMLButtonElement).disabled).toBe(false);
-        await act(async () => { fireEvent.contextMenu(screen.getByTestId(`project-${rp}`)); });
-        await act(async () => { fireEvent.click(screen.getByTestId('project-menu-settings')); });
-        await waitFor(() => expect(manage).toHaveBeenCalledWith('s1', 'settings', { projectId: 'site' }));
-        expect(screen.getByRole('dialog', { name: 'Project settings on Studio' })).toBeTruthy();
-      } finally { act(() => { useChromeFlagStore.setState({ enabled: false }); }); }
+      await renderSidebar(<ChromeSidebar />);
+      await act(async () => { fireEvent.click(within(screen.getByTestId(`project-group-${rp}`)).getByLabelText('New agent in Site')); });
+      expect(useChromeStore.getState().newAgent).toMatchObject({ kind: 'durable', projectId: rp });
+      expect(useUIStore.getState().activeHostId).toBe('s1');
+      await act(async () => { fireEvent.click(within(screen.getByTestId('project-group-p3')).getByLabelText('New agent in Site')); });
+      expect(useChromeStore.getState().newAgent).toMatchObject({ kind: 'durable', projectId: 'p3' });
+      expect(useUIStore.getState().activeHostId).toBeNull();
+      expect((screen.getByTestId('chrome-new') as HTMLButtonElement).disabled).toBe(false);
+      await act(async () => { fireEvent.contextMenu(screen.getByTestId(`project-${rp}`)); });
+      await act(async () => { fireEvent.click(screen.getByTestId('project-menu-settings')); });
+      await waitFor(() => expect(manage).toHaveBeenCalledWith('s1', 'settings', { projectId: 'site' }));
+      expect(screen.getByRole('dialog', { name: 'Project settings on Studio' })).toBeTruthy();
     });
 
     it('narrows to one computer with Show, and back to all', async () => {
@@ -1348,7 +1344,6 @@ describe('ChromeSidebar', () => {
     });
 
     it('the + on this computer\'s project, with another computer\'s agent selected, comes back and selects that project first', async () => {
-      act(() => { useChromeFlagStore.setState({ enabled: true }); });
       act(() => { useUIStore.setState({ activeHostId: 's1' }); });
       act(() => { useProjectStore.setState({ activeProjectId: rp }); });
       await renderSidebar(<ChromeSidebar />);

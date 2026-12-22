@@ -4,14 +4,13 @@ import { getTheme } from '../../themes';
 import { usePluginStore } from '../../plugins/plugin-store';
 import type { ThemeDefinition, ThemeId } from '../../../shared/types';
 import { groupThemes, themeSource, type ThemeKindFilter } from './theme-picker';
-import { useChromeFlagStore } from '../../chrome/chromeFlag';
 import { useChromeStore, SIDEBAR_SORTS, type SidebarSort } from '../../chrome/chromeStore';
 import { IDLE_DAY_CHOICES } from '../../chrome/projectActivity';
 import { Button } from '../../components/Button';
 import { Toggle } from '../../components/Toggle';
 import { SettingsPage, SettingsSection, SettingsField, SettingsBlock, settingsInput, settingsError, settingsHelp, SETTING_NOT_SAVED_TEXT } from './SettingsLayout';
 
-/** The new layout's idle window (docs/chrome-redesign-spec.md §2 idle rule). */
+/** The sidebar's idle window (docs/chrome-redesign-spec.md §2 idle rule). */
 function IdleProjectsSetting() {
   const idleDays = useChromeStore((s) => s.idleDays);
   const setIdleDays = useChromeStore((s) => s.setIdleDays);
@@ -206,9 +205,6 @@ export function DisplaySettingsView() {
   const setTheme = useThemeStore((s) => s.setTheme);
   const appliedTheme = useThemeStore((s) => s.theme);
   const availableThemeIds = useThemeStore((s) => s.availableThemeIds);
-  // The sidebar's view settings belong to the new layout; the classic rail has none since Home was removed.
-  const newChrome = useChromeFlagStore((s) => s.enabled);
-
   const gradientsEnabled = useThemeStore((s) => s.experimentalGradients);
   const setThemeGradients = useThemeStore((s) => s.setThemeGradients);
   const [gradientsSaveFailed, setGradientsSaveFailed] = useState(false);
@@ -219,13 +215,11 @@ export function DisplaySettingsView() {
 
   return (
     <SettingsPage title="Display & UI" description="App appearance and sidebar views.">
-      {newChrome && (
-        <SettingsSection title="Views">
-          <IdleProjectsSetting />
-          <SidebarSortSetting kind="project" />
-          <SidebarSortSetting kind="agent" />
-        </SettingsSection>
-      )}
+      <SettingsSection title="Views">
+        <IdleProjectsSetting />
+        <SidebarSortSetting kind="project" />
+        <SidebarSortSetting kind="agent" />
+      </SettingsSection>
 
       <SettingsSection title="Color theme">
         <SettingsField

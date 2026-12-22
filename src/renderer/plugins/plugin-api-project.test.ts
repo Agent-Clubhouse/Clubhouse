@@ -5,7 +5,6 @@ import { useProjectStore } from '../stores/projectStore';
 import { useRemoteProjectStore } from '../stores/remoteProjectStore';
 import { useChromeStore } from '../chrome/chromeStore';
 import { useAgentStore } from '../stores/agentStore';
-import { useChromeFlagStore } from '../chrome/chromeFlag';
 
 const mockRead = vi.fn();
 const mockWrite = vi.fn();
@@ -141,7 +140,6 @@ describe('createProjectsAPI', () => {
     const chromeBefore = useChromeStore.getState();
     const agentsBefore = useAgentStore.getState().agents;
     afterEach(() => {
-      useChromeFlagStore.setState({ enabled: false });
       useChromeStore.setState(chromeBefore, true);
       useAgentStore.setState({ agents: agentsBefore });
     });
@@ -159,24 +157,17 @@ describe('createProjectsAPI', () => {
     };
 
     it('follows the new sidebar: sorted, pinned first, idle and inactive last, the store\'s selection not exempt', () => {
-      useChromeFlagStore.setState({ enabled: true });
       seed();
       expect(createProjectsAPI().list().map((p) => p.id)).toEqual(['d', 'e', 'a', 'c', 'b', 'f']);
     });
 
     it('puts a project with a long-running agent first in Recent, as the sidebar does (#3558)', () => {
-      useChromeFlagStore.setState({ enabled: true });
       seed();
       // e's agent has run for days: its project activity is 90 days old, but it is running now.
       useChromeStore.setState({ pinnedProjectIds: [], inactiveProjectIds: [], idleDays: 0 } as any);
       expect(createProjectsAPI().list().map((p) => p.id)).toEqual(['e', 'c', 'a', 'd', 'b', 'f']);
     });
 
-    it('keeps store order in the classic layout, whatever sidebar state is saved', () => {
-      useChromeFlagStore.setState({ enabled: false });
-      seed();
-      expect(createProjectsAPI().list().map((p) => p.id)).toEqual(['a', 'b', 'c', 'd', 'e', 'f']);
-    });
   });
 
   it('returns local projects', () => {

@@ -211,14 +211,9 @@ export interface AgentPaneToolbarProps {
   detailsToggle?: ReactNode;
   /** Offer the agent's ⋯ menu (the main pane; popouts have their actions in the title bar). */
   showMenu?: boolean;
-  /**
-   * Name the agent at the start of the bar. Off in the new layout, where the
-   * breadcrumb or popout title names it; on in the classic shell, which has neither.
-   */
-  showName?: boolean;
 }
 
-export function AgentPaneToolbar({ agent, orchestrator, dot, activity, model, details, usage, runtime, review, detailsToggle, showMenu, showName }: AgentPaneToolbarProps) {
+export function AgentPaneToolbar({ agent, orchestrator, dot, activity, model, details, usage, runtime, review, detailsToggle, showMenu }: AgentPaneToolbarProps) {
   const computerName = useRemoteComputerName(agent.id);
   const switchShown = !!runtime && (!!runtime.onChange || !!review);
   const ref = useRef<HTMLDivElement>(null);
@@ -235,7 +230,6 @@ export function AgentPaneToolbar({ agent, orchestrator, dot, activity, model, de
       data-narrow={narrow || undefined}
     >
       {/* The name keeps its width (up to 40%) and the activity text gives way first. */}
-      {showName && <span className="text-[13px] font-medium text-ctp-text truncate min-w-0 max-w-[40%] flex-shrink-0" title={agent.name} data-testid="pane-agent-name">{agent.name}</span>}
       {computerName && <span className="truncate" title={computerName} data-testid="pane-computer">On {computerName}</span>}
       <StatusDot dot={dot} />
       <span className="text-ctp-text flex-shrink-0" data-testid="pane-status">{DOT_LABEL[dot]}</span>
@@ -259,7 +253,7 @@ export function AgentPaneToolbar({ agent, orchestrator, dot, activity, model, de
  * The toolbar for an agent in the terminal runtime, fed from hook status: the
  * same bar the chat runtime shows, so switching runtimes keeps it in place.
  */
-export function TerminalPaneToolbar({ agent, runtime, review, detailsToggle, showMenu, showName }: Pick<AgentPaneToolbarProps, 'agent' | 'runtime' | 'review' | 'detailsToggle' | 'showMenu' | 'showName'>) {
+export function TerminalPaneToolbar({ agent, runtime, review, detailsToggle, showMenu }: Pick<AgentPaneToolbarProps, 'agent' | 'runtime' | 'review' | 'detailsToggle' | 'showMenu'>) {
   const detailed = useAgentStatus(agent);
   const dot = agentDot(agent, detailed);
   // "Idle" after a stop only repeats the Done the status word already says.
@@ -276,7 +270,6 @@ export function TerminalPaneToolbar({ agent, runtime, review, detailsToggle, sho
       review={review}
       detailsToggle={detailsToggle}
       showMenu={showMenu}
-      showName={showName}
     />
   );
 }

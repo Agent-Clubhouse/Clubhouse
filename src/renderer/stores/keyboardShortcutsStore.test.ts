@@ -1,11 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
-// The shortcut set is chosen once, when the store loads. These tests cover the
-// classic defaults, so classic is chosen before the import below.
-vi.hoisted(() => {
-  (globalThis as { clubhouse?: { newChromeLayout?: boolean } }).clubhouse!.newChromeLayout = false;
-});
-
 // Mock localStorage
 const storage: Record<string, string> = {};
 Object.defineProperty(globalThis, 'window', {
@@ -53,17 +47,8 @@ describe('keyboardShortcutsStore', () => {
     const { shortcuts } = useKeyboardShortcutsStore.getState();
     for (let i = 1; i <= 9; i++) {
       expect(shortcuts[`switch-agent-${i}`]).toBeDefined();
-      expect(shortcuts[`switch-agent-${i}`].defaultBinding).toBe(`Meta+${i}`);
+      expect(shortcuts[`switch-agent-${i}`].defaultBinding).toBe(`Meta+Alt+${i}`);
       expect(shortcuts[`switch-agent-${i}`].category).toBe('Agents');
-    }
-  });
-
-  it('has switch-project-1..9 with Alt modifier (avoids macOS screenshot collision)', () => {
-    const { shortcuts } = useKeyboardShortcutsStore.getState();
-    for (let i = 1; i <= 9; i++) {
-      expect(shortcuts[`switch-project-${i}`]).toBeDefined();
-      expect(shortcuts[`switch-project-${i}`].defaultBinding).toBe(`Meta+Alt+${i}`);
-      expect(shortcuts[`switch-project-${i}`].category).toBe('Projects');
     }
   });
 
@@ -76,8 +61,7 @@ describe('keyboardShortcutsStore', () => {
     expect(shortcuts['go-home']).toBeUndefined();
     expect(shortcuts['toggle-sidebar']).toBeDefined();
     expect(shortcuts['toggle-sidebar'].defaultBinding).toBe('Meta+B');
-    expect(shortcuts['toggle-accessory']).toBeDefined();
-    expect(shortcuts['toggle-accessory'].defaultBinding).toBe('Meta+Shift+B');
+    expect(shortcuts['toggle-accessory']).toBeUndefined();
     expect(shortcuts['new-quick-agent']).toBeDefined();
     expect(shortcuts['new-quick-agent'].defaultBinding).toBe('Meta+Shift+N');
     expect(shortcuts['add-project']).toBeDefined();

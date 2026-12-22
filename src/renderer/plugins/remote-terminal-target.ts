@@ -19,12 +19,11 @@ export function remoteTerminalAgentId(projectId: string, agent: { id: string; pr
 }
 
 /** First-party bridge for a remote terminal's selection and event-stream lifetime. */
-export function useRemoteTerminalState(projectId: string, activeAgentId?: string) {
+export function useRemoteTerminalState(projectId: string) {
   const host = parseNamespacedId(projectId)?.satelliteId;
   const selectedId = useAgentStore(s => s.activeAgentId);
   const selectedAgent = useRemoteProjectStore(s => selectedId ? s.remoteAgents[selectedId] : undefined);
-  const activeAgent = useRemoteProjectStore(s => activeAgentId ? s.remoteAgents[activeAgentId] : undefined);
   const connectionState = useAnnexClientStore(s => s.satellites.find(sat => sat.id === host)?.state);
   const connectionGeneration = useAnnexClientStore(s => s.satellites.find(sat => sat.id === host)?.connectionGeneration);
-  return { selectedAgent, activeAgent, connectionState, connectionGeneration };
+  return { selectedAgent, connectionState, connectionGeneration };
 }

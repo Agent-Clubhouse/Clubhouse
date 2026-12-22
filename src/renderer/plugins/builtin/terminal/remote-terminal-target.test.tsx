@@ -11,7 +11,6 @@ import { createMockAPI } from '../../testing';
 import * as logger from '../../renderer-logger';
 import { useAgentStore } from '../../../stores/agentStore';
 import { useChromeStore } from '../../../chrome/chromeStore';
-import { useChromeFlagStore } from '../../../chrome/chromeFlag';
 import { useRemoteProjectStore } from '../../../stores/remoteProjectStore';
 import { useAnnexClientStore } from '../../../stores/annexClientStore';
 
@@ -24,7 +23,6 @@ const agent = {
 
 beforeEach(() => {
   terminalState.reset();
-  useChromeFlagStore.setState({ enabled: true });
   useChromeStore.setState({ projectScopeId: null });
   useAgentStore.setState({ activeAgentId: agent.id });
   useRemoteProjectStore.setState({ remoteAgents: { [agent.id]: agent } });
@@ -186,16 +184,6 @@ it('does not replace the current shell status or feedback with a retired connect
   expect(screen.getByTestId('terminal-status')).toHaveTextContent('Running');
   expect(api.ui.showError).not.toHaveBeenCalled();
   expect(screen.queryByRole('alert')).toBeNull();
-});
-
-it('uses the same host-resolved agent selection from the classic terminal sidebar', async () => {
-  useChromeFlagStore.setState({ enabled: false });
-  const api = apiWithBuffer();
-  render(<><SidebarPanel api={api} /><MainPanel api={api} /></>);
-  await waitFor(() => expect(api.terminal.spawn).toHaveBeenCalledTimes(1));
-  fireEvent.click(screen.getByRole('button', { name: 'Host agent' }));
-  await waitFor(() => expect(api.terminal.spawn).toHaveBeenLastCalledWith(makeSessionId(projectId, 'agent', agent.id), '__remote__', agent.id));
-  expect(api.terminal.kill).not.toHaveBeenCalled();
 });
 
 it('keeps the live shell and reports a refused close instead of starting a replacement', async () => {

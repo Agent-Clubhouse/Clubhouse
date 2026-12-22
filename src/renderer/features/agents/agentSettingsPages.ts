@@ -1,4 +1,3 @@
-import { useEffect, useLayoutEffect, useRef } from 'react';
 import { create } from 'zustand';
 import { useAgentStore } from '../../stores/agentStore';
 import { guarded, registerNavigationGuard, runUnguarded } from '../../stores/navigationGuard';
@@ -6,9 +5,8 @@ import { useProjectStore } from '../../stores/projectStore';
 import type { Agent } from '../../../shared/types';
 
 /**
- * Agent settings as pages (#2015). In the new chrome the sidebar lists these
- * pages, like Settings, and the pane shows the selected one. The classic shell
- * stacks them on one page. The sidebar and the pane share this store.
+ * Agent settings as pages (#2015). The sidebar lists these pages, like
+ * Settings, and the pane shows the selected one. They share this store.
  */
 export type AgentSettingsPage =
   | 'general'
@@ -155,8 +153,7 @@ registerNavigationGuard({
 /**
  * Leave agent settings and then do `then` (open another agent, say), or ask
  * first when edits are unsaved. With settings closed it just runs `then`.
- * The sidebar's back crumb, Esc, the classic Back button and picking another
- * agent in either sidebar come through here.
+ * The sidebar's back crumb, Esc and picking another agent come through here.
  */
 export function requestLeaveAgentSettings(then?: () => void): void {
   guarded(() => {
@@ -169,40 +166,6 @@ export function requestLeaveAgentSettings(then?: () => void): void {
 /** Close agent settings, asking first when edits are unsaved. */
 export function requestCloseAgentSettings(): void {
   requestLeaveAgentSettings();
-}
-
-/** What a section hands the save bar so the bar can save or discard its edits. */
-export interface SaveHandle {
-  save: () => Promise<void>;
-  discard: () => void;
-}
-
-/**
- * For a section that can join the pane's one save bar: registers stable
- * save/discard functions that always call the section's latest ones.
- */
-export function useSaveBarSlot(
-  register: ((handle: SaveHandle | null) => void) | undefined,
-  save: () => Promise<void>,
-  discard: () => void,
-): void {
-  const latest = useRef({ save, discard });
-  useLayoutEffect(() => {
-    latest.current = { save, discard };
-  });
-  useEffect(() => {
-    if (!register) return;
-    register({ save: () => latest.current.save(), discard: () => latest.current.discard() });
-    return () => register(null);
-  }, [register]);
-}
-
-/** Tells the parent whether a section holds unsaved edits, and clears that when it unmounts. */
-export function useReportDirty(onDirtyChange: ((dirty: boolean) => void) | undefined, dirty: boolean): void {
-  useEffect(() => {
-    onDirtyChange?.(dirty);
-  }, [onDirtyChange, dirty]);
-  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
 }
 
 /**
