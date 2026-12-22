@@ -42,6 +42,9 @@ export const UI_FLOORS = {
   overlay0: 1.8,
 } as const;
 
+/** How much `warning` tints the fill of chat's "Needs you" callout. index.css has the same number (`.chat-needs-you`): body text must keep 4.5:1 on it. */
+export const CALLOUT_FILL_ALPHA = 0.04;
+
 /** Syntax colors for pack themes, against `base`, `mantle` (code blocks sit on either) and the gradient stops. */
 export const SYNTAX_FLOOR = 3;
 /** Comments are meant to recede; this is the original built-ins' lowest comment. */

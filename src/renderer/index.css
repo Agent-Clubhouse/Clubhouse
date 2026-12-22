@@ -681,11 +681,12 @@ code.chat-file-chip:hover { background: rgb(var(--ctp-surface1)); }
 .chat-markdown p:where(.chat-needs-you) {
   margin: 0.875rem 0;
   padding: 0.5rem 0.75rem;
+  border: 1px solid rgb(var(--ctp-warning) / 0.35);
   border-left: 3px solid rgb(var(--ctp-warning));
-  border-radius: 0 0.375rem 0.375rem 0;
-  background-color: rgb(var(--ctp-warning) / 0.1);
+  border-radius: 0.25rem 0.375rem 0.375rem 0.25rem;
+  background-color: rgb(var(--ctp-warning) / 0.04);
 }
-/* The edge carries the color; on the tinted fill, body text is the one that always reads. */
+/* The edge carries the color. The fill stays faint so body text keeps 4.5:1 in every theme: CALLOUT_FILL_ALPHA in theme-contrast.ts. */
 .chat-markdown .chat-needs-you > .chat-lead-in { color: rgb(var(--ctp-text)); }
 .chat-markdown blockquote { border-left: 2px solid rgb(var(--ctp-surface1)); padding-left: 0.75rem; color: rgb(var(--ctp-subtext0)); margin: 0 0 0.5rem; }
 .chat-markdown table { display: block; width: max-content; max-width: 100%; overflow-x: auto; border-collapse: collapse; margin: 0 0 0.5rem; font-size: 0.8125rem; }

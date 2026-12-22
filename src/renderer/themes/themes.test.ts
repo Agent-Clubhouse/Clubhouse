@@ -3,10 +3,11 @@ import { GRADIENT_THEMES } from './gradient-themes';
 import { THEMES, THEME_IDS, PACK_THEMES, registerTheme, unregisterTheme, getTheme, getAllThemeIds, onRegistryChange } from './index';
 import {
   SYNTAX_COMMENT_FLOOR, SYNTAX_FLOOR, TERMINAL_COLOR_FLOOR, TERMINAL_COLOR_KEYS, TERMINAL_DARK_ONLY_KEYS,
-  TERMINAL_FOREGROUND_FLOOR, UI_FLOORS, gradientStops, contrastRatio as floorRatio, onAccentColor,
+  CALLOUT_FILL_ALPHA, TERMINAL_FOREGROUND_FLOOR, UI_FLOORS, gradientStops, contrastRatio as floorRatio, onAccentColor,
 } from './theme-contrast';
 import { ThemeId, ThemeDefinition } from '../../shared/types';
 import { NEON_CYBERPUNK_THEME } from '../../shared/__fixtures__/neon-cyberpunk-theme';
+import { mixColors } from '../../shared/theme-colors';
 
 /**
  * Convert a hex color (#rrggbb) to its WCAG relative luminance.
@@ -333,6 +334,15 @@ describe('chat emphasis', () => {
       }
     });
   }
+
+  it('keeps body text at 4.5:1 on the "Needs you" fill in every theme', () => {
+    for (const id of THEME_IDS) {
+      const { colors, gradients } = THEMES[id];
+      for (const bg of [colors.base, ...gradientStops(gradients?.background)]) {
+        expect(floorRatio(colors.text, mixColors(bg, colors.warning, CALLOUT_FILL_ALPHA)), `${id} on ${bg}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
 });
 
 describe('danger button contrast (#5826)', () => {
