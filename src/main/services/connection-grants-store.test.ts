@@ -12,7 +12,9 @@ vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 import {
   putConnectionDirection, fillConnectionTools, getConnectionDirection, linkCardDirections, linkConnectionDirections, removeCardDirection, onConnectionGrantsChanged,
   setConnectionTools, setConnectionLink, updateAgentNetworkLinks, _setConnectionGrantsVersionForTesting,
+  listAllConnectionDirections, listConnectionDirections, listLinkedDirections, removeConnectionDirections,
 } from './connection-grants-store';
+import * as shared from '../../shared/connection-grants';
 import { resetAllSettingsStoresForTests, setSettingsStoreAuditor } from './settings-store';
 import { appLog } from './log-service';
 
@@ -357,5 +359,106 @@ describe('putConnectionDirection with a commit precondition', () => {
     expect(await putConnectionDirection(newer, { precondition: pass })).toBe(true);
     resetAllSettingsStoresForTests();
     expect(getConnectionDirection(A, B)).toEqual(newer);
+  });
+});
+
+describe('reading a large store', () => {
+  type Direction = shared.ConnectionDirection;
+  const save = (directions: unknown[]) => {
+    fs.writeFileSync(grantsPath(), JSON.stringify({ version: 1, directions }));
+    resetAllSettingsStoresForTests();
+  };
+  const at = (n: number) => new Date(1_797_000_000_000 + n).toISOString();
+
+  it('answers as a scan of every entry would, malformed and repeated entries included', () => {
+    let seed = 7;
+    const next = (n: number) => { seed = (Math.imul(seed, 1_103_515_245) + 12_345) >>> 0; return (seed >>> 16) % n; };
+    // Ids with the separators of a direction key in them must not be taken for one another.
+    const ids = ['a', 'b', 'a>/b', 'b>/c', '/a', 'm/a', 'c', '__proto__'];
+    const end = () => ({ agentId: ids[next(ids.length)], ...(next(3) === 0 && { machineId: ['m', 'n'][next(2)] }) });
+    const directions: unknown[] = Array.from({ length: 300 }, (_, i) => (next(12) === 0
+      ? [null, { from: { agentId: '' }, to: end() }, { from: end() }, 'x'][next(4)]
+      : { from: end(), to: end(), disabledTools: [`tool-${i}`, `tool-${i}`, 3], updatedAt: at(i), ...(next(4) === 0 && { link: { createdAt: at(i) } }) }));
+    // Two directions with one joined key, first and last in the file.
+    const joined = [{ from: { agentId: 'a>/b' }, to: { agentId: 'c' } }, { from: { agentId: 'a' }, to: { agentId: 'b>/c' } }];
+    expect(shared.directionKey(joined[0].from, joined[0].to)).toBe(shared.directionKey(joined[1].from, joined[1].to));
+    directions.unshift({ ...joined[0], disabledTools: ['first'], updatedAt: at(400) });
+    directions.push({ ...joined[1], disabledTools: ['last'], updatedAt: at(401) });
+    save(directions);
+    const scan = directions.map(shared.normalizeConnectionDirection).filter((d): d is Direction => !!d);
+    // The list holds what this test is about: every id on both ends, bad entries and repeats.
+    for (const side of ['from', 'to'] as const) expect(new Set(scan.map((d) => d[side].agentId))).toEqual(new Set(ids));
+    expect(new Set(directions.filter((d) => !shared.normalizeConnectionDirection(d)).map((d) => Object.keys(Object(d)).join())).size).toBe(4);
+    expect(new Set(scan.map((d) => JSON.stringify([d.from, d.to]))).size).toBeLessThan(scan.length);
+    const same = (a: Direction['from'], b: Direction['from']) => a.agentId === b.agentId && (a.machineId ?? '') === (b.machineId ?? '');
+
+    expect(listAllConnectionDirections()).toEqual(scan);
+    expect(listLinkedDirections()).toEqual(scan.filter((d) => !!d.link));
+    const ends = [...ids, 'missing'].flatMap((agentId) => [{ agentId }, { agentId, machineId: 'm' }, { agentId, machineId: 'n' }]);
+    for (const id of [...ids, 'missing']) expect(listConnectionDirections(id)).toEqual(scan.filter((d) => d.from.agentId === id || d.to.agentId === id));
+    for (const from of ends) for (const to of ends) {
+      expect(getConnectionDirection(from, to)).toEqual(scan.find((d) => same(d.from, from) && same(d.to, to)));
+    }
+  });
+
+  it('looks at one entry for one direction, not at all of them', () => {
+    save(Array.from({ length: 2_000 }, (_, i) => ({ from: { agentId: `helper-${i}` }, to: { agentId: `owner-${i % 4}` }, disabledTools: [], updatedAt: at(i) })));
+    const from = { agentId: 'helper-1201' }, to = { agentId: 'owner-1' };
+    expect(getConnectionDirection(from, to)?.updatedAt).toBe(at(1_201));
+    const lengths: number[] = [];
+    const spies = (['map', 'find', 'filter'] as const).map((name) => {
+      const real = Array.prototype[name] as (...args: unknown[]) => unknown;
+      return vi.spyOn(Array.prototype, name).mockImplementation(function (this: unknown[], ...args: unknown[]) {
+        lengths[lengths.length] = this.length;
+        return real.apply(this, args) as never;
+      });
+    });
+    let found: Direction | undefined;
+    try { found = getConnectionDirection(from, to); } finally { for (const spy of spies) spy.mockRestore(); }
+    expect(found?.updatedAt).toBe(at(1_201));
+    expect(lengths.length).toBeGreaterThan(0);
+    expect(Math.max(...lengths)).toBeLessThan(500);
+  });
+
+  it('sees every change at once: saved, removed, rolled back and reloaded', async () => {
+    expect(getConnectionDirection(A, B)).toBeUndefined();
+    await setConnectionTools(A, B, ['send_file']);
+    expect(getConnectionDirection(A, B)?.disabledTools).toEqual(['send_file']);
+    await setConnectionTools(A, B, ['wake']);
+    expect(getConnectionDirection(A, B)?.disabledTools).toEqual(['wake']);
+
+    // Read while the save that will fail is still being written.
+    const during: Array<string[] | undefined> = [];
+    const rename = vi.spyOn(fs.promises, 'rename').mockImplementation(async () => {
+      during.push(getConnectionDirection(A, B)?.disabledTools);
+      throw new Error('disk full');
+    });
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await expect(setConnectionTools(A, B, ['read_output'])).rejects.toThrow('disk full');
+    rename.mockRestore();
+    quiet.mockRestore();
+    expect(during[0]).toEqual(['read_output']);
+    expect(getConnectionDirection(A, B)?.disabledTools).toEqual(['wake']);
+
+    await setConnectionTools(A, Z, []);
+    await removeConnectionDirections('b');
+    expect(getConnectionDirection(A, B)).toBeUndefined();
+    expect(listConnectionDirections('a').map((d) => d.to.agentId)).toEqual(['z']);
+
+    save([{ from: B, to: A, disabledTools: [], updatedAt: at(1) }]);
+    expect(listAllConnectionDirections().map((d) => [d.from.agentId, d.to.agentId])).toEqual([['b', 'a']]);
+  });
+
+  it('gives each reader its own copy', async () => {
+    await setConnectionTools(A, B, ['send_file']);
+    const changes: Array<() => Direction> = [
+      () => getConnectionDirection(A, B)!, () => listConnectionDirections('a')[0], () => listAllConnectionDirections()[0], () => listAllConnectionDirections(() => true)[0],
+    ];
+    for (const read of changes) {
+      const mine = read();
+      mine.disabledTools.length = 0;
+      mine.to.agentId = 'changed';
+    }
+    for (const read of changes) expect(read()).toMatchObject({ from: A, to: B, disabledTools: ['send_file'] });
   });
 });

@@ -752,7 +752,7 @@ function networkConnectionSource(id: string, agentSource: boolean): PersistedBin
     prune: true,
     async collect() {
     // A direction made under a pairing that has since ended is kept, but no wire is made from it.
-    const linked = listAllConnectionDirections().filter((d) => !d.from.machineId && connectionDirectionActive(d)
+    const linked = listAllConnectionDirections((d) => !d.from.machineId && connectionDirectionActive(d)
       && (agentSource ? !!activeAgentLinks(d).length : !!d.to.machineId && !!d.link));
     if (linked.length === 0) return [];
     const names = await agentNames();
@@ -991,7 +991,7 @@ export function startConnectionGrants(options: { notify?: (from: string, to: str
   // Names and deletions: the user's links follow agents and projects, as the other sources do.
   let pending: ReturnType<typeof setTimeout> | null = null;
   const changed = () => {
-    if (listAllConnectionDirections().every((d) => !d.link && !d.cardLink && !activeAgentLinks(d).length)) return;
+    if (listAllConnectionDirections((d) => !!d.link || !!d.cardLink || !!activeAgentLinks(d).length).length === 0) return;
     if (pending) clearTimeout(pending);
     pending = setTimeout(() => { pending = null; void rebuildPersistedBindings().catch(() => {}); }, 100);
   };

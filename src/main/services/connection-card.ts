@@ -110,7 +110,7 @@ export const cardConnectionSource: PersistedBindingSource = {
     const memberships = (store.get().memberships ?? []).filter((m) => names.has(m.agentId) && groupNames.has(m.groupId)).map((m): PersistedBinding => ({
       agentId: m.agentId, targetId: m.groupId, targetKind: 'group-project', label: groupNames.get(m.groupId)!, agentName: names.get(m.agentId), targetName: groupNames.get(m.groupId),
     }));
-    const directions = listAllConnectionDirections().filter((d) => d.cardLink && !d.from.machineId && names.has(d.from.agentId) && (d.to.machineId || names.has(d.to.agentId)));
+    const directions = listAllConnectionDirections((d) => !!d.cardLink && !d.from.machineId && names.has(d.from.agentId) && (!!d.to.machineId || names.has(d.to.agentId)));
     const peers = store.get().peers ?? {};
     // A group project whose members are a record (#3357) isn't held here.
     return [...await withoutManagedMembers(memberships), ...directions.map((d): PersistedBinding => {
@@ -131,11 +131,8 @@ export function startCardConnections(): () => void {
   const unwatchQuick = agentRegistry.onAuthChange((id) => {
     if (agentRegistry.get(id) || !quickCallers.delete(id)) return;
     void (async () => {
-      for (const direction of listAllConnectionDirections()) {
-        if (direction.cardLink && ((!direction.from.machineId && direction.from.agentId === id) || (!direction.to.machineId && direction.to.agentId === id))) {
-          await removeCardDirection(direction.from, direction.to);
-        }
-      }
+      const mine = listAllConnectionDirections((d) => !!d.cardLink && ((!d.from.machineId && d.from.agentId === id) || (!d.to.machineId && d.to.agentId === id)));
+      for (const direction of mine) await removeCardDirection(direction.from, direction.to);
       await store.update((file) => ({ ...file, memberships: file.memberships.filter((membership) => membership.agentId !== id) }));
       await rebuildPersistedBindings();
     })().catch(() => { /* telemetry-exempt: the dead quick agent is not restored */ });

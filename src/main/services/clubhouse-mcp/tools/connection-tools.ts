@@ -639,7 +639,7 @@ async function handleListConnections(callerId: string, args: Record<string, unkn
       const target = connectionEnd(args.agent);
       if (!isNetworkComputer(target.machineId!)) throw new ConnectionScopeError('That computer is not in this Annex Network.');
       const same = (end: typeof target) => end.agentId === target.agentId && end.machineId === target.machineId;
-      const connections = listAllConnectionDirections().filter((d) => (same(d.from) || same(d.to)) && (!!d.link || !!d.cardLink || !!activeAgentLinks(d).length)).map((d) => {
+      const connections = listAllConnectionDirections((d) => (same(d.from) || same(d.to)) && (!!d.link || !!d.cardLink || !!activeAgentLinks(d).length)).map((d) => {
         const makers = activeAgentLinks(d);
         const owner = makers.find((l) => l.agentId === callerId && l.machineId === annexIdentity.getIdentity()?.fingerprint?.toLowerCase());
         const covered = [d.from, d.to].every((end) => {
@@ -687,7 +687,7 @@ async function handleListConnections(callerId: string, args: Record<string, unkn
       };
     });
     // The incoming network direction is held by the remote sender, so it has no local binding.
-    for (const d of listAllConnectionDirections().filter((x) => !!x.from.machineId && !x.to.machineId && x.to.agentId === agent.id && (!!x.link || !!x.cardLink || !!activeAgentLinks(x).length))) {
+    for (const d of listAllConnectionDirections((x) => !!x.from.machineId && !x.to.machineId && x.to.agentId === agent.id && (!!x.link || !!x.cardLink || !!activeAgentLinks(x).length))) {
       const makers = activeAgentLinks(d);
       const ownedLink = makers.find((l) => l.agentId === callerId && l.machineId === annexIdentity.getIdentity()?.fingerprint?.toLowerCase());
       connections.push({
