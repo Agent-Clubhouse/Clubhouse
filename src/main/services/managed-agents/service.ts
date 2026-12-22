@@ -19,7 +19,7 @@ import { createPluginMcpHost } from './plugin-mcp-host';
 import { createPluginHookHost } from './plugin-hook-host';
 import type { ExecutionFence } from './execution-plan';
 import { withCodexHelperNote } from './codex-helper-note';
-import { resolveRuntimeMode } from '../chat-runtime-settings';
+import { resolveManagedRuntimePreference } from './runtime-preference';
 import { nameIssues } from '../asset-catalog/validation';
 import { ACCESS_LEVELS, accessLabel, isAccessLevel, withAccess } from '../../../shared/agent-access';
 import { agentAccess, getDefaultAccess, getPermissionMode } from '../free-agent-settings';
@@ -327,7 +327,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
   const pluginMcps = createPluginMcpHost(deps, readPluginBundle);
   const pluginHooks = createPluginHookHost(deps, readPluginBundle, async (agent, provider, projectId, admissionBinding, projectPath) =>
     planManagedPluginProjection({ ...await loadProjectionInputs(withClubhouseSetup(agent.managed!), await liveEntries()),
-      selections: managedPluginSelections(agent.managed!.plugins), target: { provider, runtime: resolveRuntimeMode(provider, agent.runtimeMode).mode },
+      selections: managedPluginSelections(agent.managed!.plugins), target: { provider, runtime: resolveManagedRuntimePreference(provider, agent.runtimeMode).mode },
       projectId, admissionBinding,
       renderInstructions: text => withCodexHelperNote(replaceManagedWildcards(text, buildWildcardContext(agent, projectPath)), agent, provider) }));
   const changed = () => { pluginMcps.invalidatePluginMcps(); try { deps.onChanged?.(); } catch { /* telemetry-exempt: a refresh listener never fails a write */ } };

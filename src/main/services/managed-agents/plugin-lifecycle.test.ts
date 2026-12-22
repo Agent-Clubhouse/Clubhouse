@@ -22,7 +22,7 @@ import { resolveManagedSetup, setupFingerprint } from './delivery';
 import { readPluginCandidate } from './plugin-import';
 import { pluginConsumerFence } from './plugin-consumer-fence';
 import { PluginMcpGovernance } from './plugin-mcp-governance';
-import { resolveRuntimeMode } from '../chat-runtime-settings';
+import { resolveManagedRuntimePreference } from './runtime-preference';
 import { resetAllSettingsStoresForTests } from '../settings-store';
 
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => os.tmpdir() } }));
@@ -542,13 +542,28 @@ describe('bundled MCP effective runtime and native flag evidence', () => {
     await bundledPlugin();
     const agent = addAgent('default-runtime', 'claude-code'); agent.managed!.plugins![0].excludedConstituents = ['mcp:search'];
     expect(agent.runtimeMode).toBeUndefined();
-    expect(resolveRuntimeMode(agent.orchestrator!, agent.runtimeMode)).toEqual({ mode: 'chat' });
+    expect(resolveManagedRuntimePreference(agent.orchestrator!, agent.runtimeMode)).toEqual({ mode: 'chat' });
     const statusRead = vi.spyOn(PluginMcpGovernance.prototype, 'status');
     const proposal = await proposeGovernance(agent.id);
     expect(statusRead).toHaveBeenLastCalledWith(expect.objectContaining({
       runtime: 'chat', driver: null, authorizationDigest: canonicalHash({ agent, runtime: { mode: 'chat' } }),
     }));
     expect(proposal).toMatchObject({ route: 'installation_route_disabled', admission: 'blocked', verification: 'unavailable' });
+  });
+
+  it.each([
+    { chat: true, saved: 'terminal', runtimeMode: undefined, runtime: 'terminal' },
+    { chat: true, saved: 'terminal', runtimeMode: 'chat', runtime: 'chat' },
+    { chat: false, saved: 'chat', runtimeMode: 'chat', runtime: 'terminal' },
+  ] as const)('previews agents for $runtime with Chat $chat, the CLI at $saved and the agent at $runtimeMode', async ({ chat, saved, runtimeMode, runtime }) => {
+    nativeGovernanceFence = false;
+    fs.writeFileSync(path.join(root, 'experimental-settings.json'), JSON.stringify({ chat }));
+    fs.writeFileSync(path.join(root, 'chat-runtime-settings.json'), JSON.stringify({ 'claude-code': { mode: saved } }));
+    resetAllSettingsStoresForTests();
+    addAgent('previewed', 'claude-code').runtimeMode = runtimeMode;
+    const [consumer] = (await previewUpdate()).consumers;
+    expect(consumer.before[0].target).toMatchObject({ provider: 'claude-code', runtime });
+    expect(consumer.after[0].target).toMatchObject({ provider: 'claude-code', runtime });
   });
 
   it('invalidates the native witness and changes the pinned digest when the global chat flag is toggled', async () => {
@@ -559,7 +574,7 @@ describe('bundled MCP effective runtime and native flag evidence', () => {
     fs.writeFileSync(path.join(root, 'experimental-settings.json'), JSON.stringify({ chat: false }));
     expect(current).toThrow('Shared plugin evidence changed.');
     resetAllSettingsStoresForTests();
-    expect(resolveRuntimeMode(agent.orchestrator!, agent.runtimeMode)).toEqual({ mode: 'terminal' });
+    expect(resolveManagedRuntimePreference(agent.orchestrator!, agent.runtimeMode)).toEqual({ mode: 'terminal' });
     const statusRead = vi.spyOn(PluginMcpGovernance.prototype, 'status');
     const status = (await listGovernance(agent.id))[0];
     expect(statusRead).toHaveBeenLastCalledWith(expect.objectContaining({

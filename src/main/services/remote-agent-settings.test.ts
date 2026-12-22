@@ -13,7 +13,7 @@ vi.mock('./read-only-config-target', async (original) => { const actual = await 
 vi.mock('./display-provider', () => ({ captureDisplayProvider: () => { const provider = mocks.provider(); return { provider, selection: { state: 'ok', value: provider.id, inputs: [] }, receipt: { current: () => true } }; } }));
 vi.mock('./agent-system', () => ({ resolveOrchestrator: mocks.provider }));
 vi.mock('./free-agent-settings', () => ({ readAgentAccessForDisplay: () => ({ state: 'ok', value: 'full_access', inputs: [] }) }));
-vi.mock('./chat-runtime-settings', () => ({ readRuntimeModeForDisplay: () => ({ state: 'ok', value: { mode: mocks.chatEnabled ? 'chat' : 'terminal' }, inputs: [] }) }));
+vi.mock('./chat-runtime-settings', () => ({ isChatEnabled: () => mocks.chatEnabled, getSettings: () => ({}), readRuntimeModeForDisplay: () => ({ state: 'ok', value: { mode: mocks.chatEnabled ? 'chat' : 'terminal' }, inputs: [] }) }));
 vi.mock('./settings-store', () => ({ createSettingsStore: () => ({ get: () => ({}) }) }));
 vi.mock('./agent-runtime/chat-drivers', () => ({ resolveChatDriver: () => mocks.driver ? {} : undefined }));
 vi.mock('./chat-idle-settings', () => ({ readIdleSleepForDisplay: () => ({ state: 'ok', value: { minutes: 60, source: 'app' }, inputs: [] }) }));

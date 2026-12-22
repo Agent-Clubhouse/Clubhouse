@@ -8,7 +8,7 @@ import type {
 import { managedPluginSelections, supportedManagedSetupVersion } from '../../../shared/managed-agents-types';
 import { BUILTIN_PROVIDER_IDS } from '../../../shared/providers/descriptors';
 import { canonicalHash } from '../asset-catalog/canonical-hash';
-import { resolveRuntimeMode } from '../chat-runtime-settings';
+import { resolveManagedRuntimePreference } from './runtime-preference';
 import type { DurableAgentConfig } from '../../../shared/types';
 import type { ManagedAgentsDeps } from './service';
 import { ManagedError, withClubhousePart } from './service';
@@ -199,7 +199,7 @@ export function createPluginLifecycle(host: PluginLifecycleDependencies) {
       const before: ManagedPluginConsumerImpact['before'] = [], after: ManagedPluginConsumerImpact['after'] = [];
       for (const providerId of providers) {
         const selections = managedPluginSelections(consumer.setup.plugins);
-        const common = { ...inputs, selections, target: { provider: providerId, runtime: consumer.agent ? resolveRuntimeMode(providerId, consumer.agent.runtimeMode).mode : undefined }, projectId: consumer.projectId,
+        const common = { ...inputs, selections, target: { provider: providerId, runtime: consumer.agent ? resolveManagedRuntimePreference(providerId, consumer.agent.runtimeMode).mode : undefined }, projectId: consumer.projectId,
           estimatedBudget: !consumer.agent,
           ...(consumer.agent && { renderInstructions: (text: string) => host.render(consumer.agent!, consumer.projectPath!, text, providerId) }) };
         const previous = planManagedPluginProjection(common);

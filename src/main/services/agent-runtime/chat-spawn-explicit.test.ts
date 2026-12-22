@@ -13,7 +13,11 @@ vi.mock('../../util/shell', async (importActual) => ({
   ...await importActual<typeof import('../../util/shell')>(),
   getShellEnvironment: vi.fn(() => ({ PATH: '/bin', HOME: '/home' })),
 }));
-vi.mock('../chat-runtime-settings', () => ({ resolveRuntimeMode: vi.fn(() => ({ mode: 'chat', driver: 'antigravity_acp' })) }));
+vi.mock('../chat-runtime-settings', () => ({
+  isChatEnabled: () => true,
+  getSettings: () => ({ 'antigravity-cli': { mode: 'chat', driver: 'antigravity_acp' } }),
+  resolveRuntimeMode: vi.fn(() => ({ mode: 'chat', driver: 'antigravity_acp' })),
+}));
 vi.mock('./chat-transcript', () => ({ readChatTranscript: vi.fn(async () => []), listChatSessions: vi.fn(async () => []), appendChatEvent: vi.fn(async () => {}) }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 const registry = vi.hoisted(() => ({ setNonce: vi.fn(), setRuntime: vi.fn(), get: vi.fn(), setLaunchCap: vi.fn(), setUserLaunchAccess: vi.fn(), reportLaunchAccess: vi.fn(), onAuthChange: vi.fn(() => () => {}) }));

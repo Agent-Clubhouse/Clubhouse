@@ -67,7 +67,7 @@ vi.mock('../services/agent-runtime/runtime-info', () => ({
   getAgentRuntimeInfo: vi.fn(async () => ({ chat: true, live: false, chatAvailable: true })),
 }));
 vi.mock('../services/agent-runtime/chat-status-bridge', () => ({ createStatusBridge: () => ({ handle: vi.fn() }) }));
-vi.mock('../services/chat-runtime-settings', () => ({ loadSettings: vi.fn(), saveSettings: vi.fn(), resolveRuntimeMode: vi.fn() }));
+vi.mock('../services/chat-runtime-settings', () => ({ loadSettings: vi.fn(), saveSettings: vi.fn(), isChatEnabled: () => true, getSettings: () => ({}), resolveRuntimeMode: vi.fn() }));
 vi.mock('../services/annex-event-bus', () => ({ emitHookEvent: vi.fn() }));
 vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 
