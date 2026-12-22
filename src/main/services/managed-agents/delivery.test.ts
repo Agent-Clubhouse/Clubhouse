@@ -8,10 +8,19 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { skipFsyncInThisFile } from '../../../../test/skip-fsync';
 import type { TestContext } from 'vitest';
 import type { DurableAgentConfig } from '../../../shared/types';
+import type { ChatRuntimeSettings } from '../../../shared/chat';
+import { resolveChatDriver } from '../agent-runtime/chat-drivers';
+import { RUNTIME_PREFERENCE_CASES } from '../dispatcher/__fixtures__/runtime-preference-cases';
 import { CLUBHOUSE_MCP_PART_ID, PREPARE_HANDOFF_SKILL_ID, isListed } from '../../../shared/managed-agents-types';
 
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => os.tmpdir() } }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
+/** Chat on/off and the per-CLI settings, when a test sets them; else the real ones. */
+const chatPrefs = vi.hoisted(() => ({ enabled: undefined as boolean | undefined, providerRuntime: undefined as ChatRuntimeSettings | undefined }));
+vi.mock('../chat-runtime-settings', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../chat-runtime-settings')>();
+  return { ...actual, isChatEnabled: () => chatPrefs.enabled ?? actual.isChatEnabled(), getSettings: () => chatPrefs.providerRuntime ?? actual.getSettings() };
+});
 
 type DeliveryPhase = 'beforeEach' | 'seed.copy' | 'builtins.ensure' | 'body'
   | 'git.init' | 'git.add' | 'git.async' | 'delivery' | 'resolve' | 'grant.cleanup';
@@ -64,6 +73,7 @@ import { appLog } from '../log-service';
 import {
   builtinSkillStatus,
   resolveManagedSetup,
+  managedSettingsRows,
   deliverManagedSetup,
   EXCLUDES_MANIFEST,
   isSameFolder,
@@ -1588,5 +1598,40 @@ describe('quick plugin route admission (#6004)', () => {
     await expect(quickManagedLaunch({ service, projectPath: project, cwd: project, agentId: 'quick-plugin', agentName: 'quick-plugin', templateId: template.id, addParts: [BUILTIN_BLOCK_IDS.basics] })).rejects.toThrow('Managed plugins are unsupported for quick runs');
     expect(fromTemplate).not.toHaveBeenCalled();
     expect(fs.readdirSync(project).sort()).toEqual(before);
+  });
+});
+
+describe('runtime preference through resolveLaunchPlan (#5462)', () => {
+  afterEach(() => { chatPrefs.enabled = undefined; chatPrefs.providerRuntime = undefined; });
+
+  /** What the Access row says for an agent saved at Auto, by the runtime preferred. */
+  const AUTO_ACCESS: Record<string, { chat: string; terminal: string }> = {
+    'claude-code': { chat: 'Auto', terminal: 'Auto' },
+    'codex-cli': { chat: 'Auto', terminal: 'Auto' },
+    'copilot-cli': { chat: 'Auto, starts at Ask first in chat', terminal: 'Auto, starts at Ask first in the terminal' },
+    'antigravity-cli': { chat: 'Auto, starts at Ask first in chat', terminal: 'Auto, starts at Auto-accept edits in the terminal' },
+  };
+
+  // One test per CLI: every case in it shares the setup built for the test.
+  it.each(Object.keys(AUTO_ACCESS))('keeps the plugin target and the access note for every preference on %s', async (id) => {
+    const cases = RUNTIME_PREFERENCE_CASES.filter((c) => c.provider === id);
+    expect(cases).toHaveLength(24);
+    for (const { name, runtimeMode, chatEnabled, providerRuntime, mode, driver } of cases) {
+      chatPrefs.enabled = chatEnabled; chatPrefs.providerRuntime = providerRuntime;
+      // No driver is registered in this file, so each chat case is also a no-driver one: the preference still stands.
+      expect(resolveChatDriver(id, driver), name).toBeUndefined();
+      const managed: NonNullable<DurableAgentConfig['managed']> = { version: 1, blocks: [], skills: [], mcps: [] };
+      const subject: DurableAgentConfig = { ...agent, orchestrator: id, access: 'auto', freeAgentMode: true, managed, ...(runtimeMode && { runtimeMode }) };
+      const cli = provider({}, id);
+
+      const delivered = await resolveManagedSetup(service, managed, subject, { projectPath: project, provider: cli });
+      expect(delivered.pluginProjection?.target, name).toMatchObject({ provider: id, runtime: mode });
+      // Status resolves without the provider, from the saved CLI.
+      const status = await resolveManagedSetup(service, managed, subject);
+      expect(status.pluginProjection?.target, name).toMatchObject({ provider: id, runtime: mode });
+
+      const rows = await managedSettingsRows(service, subject, cli, project);
+      expect(rows.find((r) => r.key === 'access')?.value, name).toBe(AUTO_ACCESS[id][mode]);
+    }
   });
 });
