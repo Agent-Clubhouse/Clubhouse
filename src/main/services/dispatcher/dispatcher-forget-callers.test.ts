@@ -59,7 +59,7 @@ describe('who can reach Forget everything (#4663)', () => {
   it('a desktop sends commands to another computer only from its human controls, never from an agent', () => {
     // sendChatCommand and answerRemoteChatInteraction are the only senders; the renderer's IPC is the only
     // caller that passes a command it didn't build. remote-managed sends only agent.restart.
-    expect(matching(/\bsendChatCommand\(|\banswerRemoteChatInteraction\(/)).toEqual([
+    expect(matching(/\b(sendChatCommand|answerRemoteChatInteraction)\b/)).toEqual([
       'main/ipc/annex-client-handlers.ts',
       'main/services/annex-client.ts',
       'main/services/remote-managed.ts',

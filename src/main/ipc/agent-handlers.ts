@@ -258,7 +258,7 @@ export function registerAgentHandlers(): void {
   // calls this after (re)loading durable agents to reconcile status, so a
   // reopened window shows running agents as 'running' immediately instead of
   // waiting for the next poll tick or hook event.
-  handle(IPC.AGENT.GET_RUNNING_STATUSES, [arrayArg(stringArg())], agentSystem.getRunningAgentIds);
+  handle(IPC.AGENT.GET_RUNNING_STATUSES, [arrayArg(stringArg())], async (agentIds) => agentSystem.getRunningAgentIds(agentIds));
 
   handle(IPC.AGENT.CREATE_DURABLE,
     [stringArg(), stringArg(), stringArg(), stringArg({ optional: true }), booleanArg({ optional: true }), stringArg({ optional: true }), accessRequestArg, arrayArg(stringArg(), { optional: true }), objectArg({ optional: true }), objectArg<Record<string, unknown>>({ optional: true }), objectArg<Record<string, unknown>>({ optional: true })],
@@ -631,7 +631,7 @@ export function registerAgentHandlers(): void {
     return agentSystem.getAvailableOrchestrators();
   }, IPC.AGENT.GET_ORCHESTRATORS));
 
-  handle(IPC.AGENT.GET_SUMMARY_INSTRUCTION, [stringArg()], buildSummaryInstruction);
+  handle(IPC.AGENT.GET_SUMMARY_INSTRUCTION, [stringArg()], async (agentId) => buildSummaryInstruction(agentId));
 
   // A remote run (#4668) is read from the host's run records over the pinned connection.
   handle(IPC.AGENT.READ_TRANSCRIPT, [stringArg()], async (agentId) => {
