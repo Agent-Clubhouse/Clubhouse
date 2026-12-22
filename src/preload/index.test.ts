@@ -374,7 +374,12 @@ describe('preload IPC bridge', () => {
   describe('agents', () => {
     it('lists durable agents with the project path', async () => {
       await expect(api.agent.listDurable('/projects/demo')).resolves.toBe('bridge-result');
-      expect(invoke).toHaveBeenCalledWith('agent:list-durable', '/projects/demo');
+      expect(invoke).toHaveBeenCalledWith('agent:list-durable', '/projects/demo', undefined);
+    });
+
+    it('passes on a request for brief disposed agents', async () => {
+      await api.agent.listDurable('/projects/demo', { briefDisposed: true });
+      expect(invoke).toHaveBeenCalledWith('agent:list-durable', '/projects/demo', true);
     });
 
     it('creates durable agents with every positional option intact', async () => {
