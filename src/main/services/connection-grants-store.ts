@@ -118,7 +118,7 @@ export function withActivity(d: ConnectionDirection): ConnectionDirection {
  * Refused unless that computer is paired now. Contents are left as saved.
  */
 export function reenableConnectionDirection(from: AgentAddress, to: AgentAddress): ConnectionDirection {
-  const saved = entries().find((d) => sameAddress(d.from, from) && sameAddress(d.to, to));
+  const saved = savedDirection(from, to);
   if (!saved) throw new Error('That connection is no longer saved.');
   const peers = directionPeers(saved);
   if (peers.length === 0 || connectionDirectionActive(saved)) return saved;
@@ -141,7 +141,7 @@ export function reenableRemoteConnection(agentId: string, machine: string, remot
   const local = { agentId }, remote = { agentId: remoteAgentId, machineId: machine.toLowerCase() };
   const turned: ConnectionDirection[] = [];
   for (const [from, to] of [[local, remote], [remote, local]] as const) {
-    const saved = entries().find((d) => sameAddress(d.from, from) && sameAddress(d.to, to));
+    const saved = savedDirection(from, to);
     if (saved && !connectionDirectionActive(saved)) turned.push(reenableConnectionDirection(from, to));
   }
   if (turned.length === 0) throw new Error('That connection is not turned off.');
@@ -151,10 +151,39 @@ export function reenableRemoteConnection(agentId: string, machine: string, remot
 type Listener = (from: AgentAddress, to: AgentAddress) => void;
 const listeners = new Set<Listener>();
 
-function entries(): ConnectionDirection[] {
+/**
+ * The saved entries, and those touching each agent, kept until the store
+ * changes: one lookup must not read every connection ever saved. The store
+ * gives a new object for every change and the same one between changes.
+ * Never handed out: readers get {@link copyOf}.
+ */
+let indexed: { file: ConnectionGrantsFile; all: ConnectionDirection[]; byAgent: Map<string, ConnectionDirection[]> } | undefined;
+
+function index(): NonNullable<typeof indexed> {
   const file = store.get();
-  const raw = Array.isArray(file?.directions) ? file.directions : [];
-  return raw.map(normalizeConnectionDirection).filter((d): d is ConnectionDirection => !!d);
+  if (indexed?.file === file) return indexed;
+  const all = rawDirections(file);
+  const byAgent = new Map<string, ConnectionDirection[]>();
+  for (const d of all) {
+    for (const id of new Set([d.from.agentId, d.to.agentId])) {
+      const own = byAgent.get(id);
+      if (own) own.push(d); else byAgent.set(id, [d]);
+    }
+  }
+  indexed = { file, all, byAgent };
+  return indexed;
+}
+
+/** A caller's own copy of an entry. */
+const copyOf = (d: ConnectionDirection): ConnectionDirection => normalizeConnectionDirection(d)!;
+
+/** The saved entry of one direction, from the shorter of its two agents' lists. */
+function savedDirection(from: AgentAddress, to: AgentAddress): ConnectionDirection | undefined {
+  const { byAgent } = index();
+  const [a, b] = [byAgent.get(from.agentId), byAgent.get(to.agentId)];
+  if (!a || !b) return undefined;
+  const found = (a.length <= b.length ? a : b).find((d) => sameAddress(d.from, from) && sameAddress(d.to, to));
+  return found && copyOf(found);
 }
 
 /** A newer build's file: read, never written over (it may hold more than this build knows). */
@@ -176,7 +205,7 @@ export async function _setConnectionGrantsVersionForTesting(version: number): Pr
 const sameAddress = (a: AgentAddress, b: AgentAddress) => a.agentId === b.agentId && (a.machineId ?? '') === (b.machineId ?? '');
 
 export function getConnectionDirection(from: AgentAddress, to: AgentAddress): ConnectionDirection | undefined {
-  return federationDirection(from, to) ?? entries().find((d) => sameAddress(d.from, from) && sameAddress(d.to, to));
+  return federationDirection(from, to) ?? savedDirection(from, to);
 }
 
 /** The tools `from` may not use on `to`: the entry's list, or undefined when the store has nothing to say. */
@@ -197,7 +226,7 @@ export function localConnectionWakeOn(fromId: string, toId: string): boolean {
 
 /** Every entry where the agent sends or receives. */
 export function listConnectionDirections(agentId: string): ConnectionDirection[] {
-  return entries().filter((d) => d.from.agentId === agentId || d.to.agentId === agentId);
+  return (index().byAgent.get(agentId) ?? []).map(copyOf);
 }
 
 /** Committed display metadata only: no optimistic cache, temp cleanup, migration or permission writes. */
@@ -216,14 +245,15 @@ export function listConnectionDirectionsForInspection(agentId: string): Connecti
   return directions.filter((direction) => direction.from.agentId === agentId || direction.to.agentId === agentId).map(withActivity);
 }
 
-/** Every entry. */
-export function listAllConnectionDirections(): ConnectionDirection[] {
-  return entries();
+/** Every entry, or those `where` accepts. It must only read what it's given. */
+export function listAllConnectionDirections(where?: (d: Readonly<ConnectionDirection>) => boolean): ConnectionDirection[] {
+  const { all } = index();
+  return (where ? all.filter(where) : all).map(copyOf);
 }
 
 /** Every direction the user made a link for. */
 export function listLinkedDirections(): ConnectionDirection[] {
-  return entries().filter((d) => !!d.link);
+  return listAllConnectionDirections((d) => !!d.link);
 }
 
 /** What an update returns to leave the entry as it is, telling no one. */
