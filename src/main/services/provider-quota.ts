@@ -145,6 +145,11 @@ function windowWireName(window: QuotaWindow): QuotaWindowName {
   return 'other';
 }
 
+/** Tighter than `SAME_RESET_TOLERANCE_MS`: a cooldown's reset is masked only where it is echoed to the second. */
+const SYNTHETIC_RESET_TOLERANCE_MS = 1_000;
+/** None: a failure's reported reset only anchors a cooldown to a window that names exactly that time. */
+const REPORTED_RESET_TOLERANCE_MS = 0;
+
 /**
  * Compatibility masking for per-window fallback cooldowns from older versions,
  * rather than provider-reported resets. There is no local producer now.
@@ -153,7 +158,7 @@ export function isSyntheticQuotaReset(providerId: string, resetsAtMs: number, wi
   const windows = entries.get(providerId)?.windows;
   if (!windows?.length || !Number.isFinite(resetsAtMs)) return false;
   return windows.some((w) => {
-    if (!w.syntheticReset || w.resetsAt === undefined || Math.abs(w.resetsAt - resetsAtMs) > 1_000) return false;
+    if (!w.syntheticReset || w.resetsAt === undefined || !sameReset(w.resetsAt, resetsAtMs, SYNTHETIC_RESET_TOLERANCE_MS)) return false;
     if (!windowName) return true;
     return windowWireName(w).toLowerCase() === windowName.toLowerCase();
   });
@@ -551,7 +556,7 @@ export async function noteProviderFailure(providerId: string, kind: StartFailure
         && Number.isFinite(target.asOf)
         && now - target.asOf <= QUOTA_STALE_MS;
       const resetsMatch = target !== undefined
-        && (resetsAt === undefined || target.resetsAt === undefined || target.resetsAt === resetsAt);
+        && (resetsAt === undefined || target.resetsAt === undefined || sameReset(target.resetsAt, resetsAt, REPORTED_RESET_TOLERANCE_MS));
       const targetReset = targetIsFresh && resetsMatch
         && target.resetsAt !== undefined
         && target.resetsAt > now

@@ -3,6 +3,7 @@ import {
   HELPER_FORECAST_BASELINE_UNAVAILABLE_REASONS, HELPER_FORECAST_UNAVAILABLE_REASONS, HELPER_TELEMETRY_LIMITS,
   type DecisionQuota, type HelperCalibrationIdentity, type HelperTaskProfile,
 } from '../../shared/telemetry/helper-usage-contract';
+import { sameReset } from '../../shared/quota-pace';
 
 export const AUTO_FORECAST_MIN_SAMPLES = 5;
 export const AUTO_FORECAST_MIN_EFFECTIVE_SAMPLES = 3;
@@ -10,6 +11,12 @@ export const AUTO_FORECAST_HALF_LIFE_MS = 7 * 24 * 60 * 60_000;
 export const AUTO_FORECAST_RETENTION_MS = 30 * 24 * 60 * 60_000;
 export const AUTO_FORECAST_MAX_SAMPLES = 32;
 export const AUTO_FORECAST_EMPIRICAL_COVERAGE_BP = 8000;
+/**
+ * None, unlike `SAME_RESET_TOLERANCE_MS`: burn is only attributed when the later
+ * reading names exactly the baseline's reset. A restated time would add a sample
+ * to the cohort that routing forecasts from.
+ */
+const FORECAST_RESET_TOLERANCE_MS = 0;
 
 export interface BurnEstimate {
   samples: number;
@@ -258,7 +265,7 @@ export function observeHelperBurn(entry: ForecastEntry, history: readonly Foreca
     const resets = Date.parse(after.resetsAt);
     const usedBp = Math.round(after.usedPercent * 100);
     if (!validBp(usedBp) || !validTime(resets)) continue;
-    if (resets !== before.resetsAtMs || resets <= atMs) return { atMs, ...arrival, attribution: observation.attribution, reason: 'reset', ...(run.runId && { runId: run.runId }) };
+    if (!sameReset(resets, before.resetsAtMs, FORECAST_RESET_TOLERANCE_MS) || resets <= atMs) return { atMs, ...arrival, attribution: observation.attribution, reason: 'reset', ...(run.runId && { runId: run.runId }) };
     if (usedBp < before.usedBp) return { atMs, ...arrival, attribution: observation.attribution, reason: 'decreased', ...(run.runId && { runId: run.runId }) };
     const observedBp = usedBp - before.usedBp;
     const expected = forecast[window].expectedBp;

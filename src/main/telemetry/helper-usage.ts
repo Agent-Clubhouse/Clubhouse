@@ -1,6 +1,7 @@
 import { peekQuotaCalibrationPlan } from '../services/provider-quota';
 import { observeQuotaPacingSample } from '../services/helper-quota-pacing';
 import { observePressure } from '../services/helper-burn-pressure';
+import { quotaWindowDelta, type QuotaReading, type QuotaWindowDelta } from '../services/quota-reading-series';
 /**
  * Helper decision, outcome and usage telemetry (#2747, epic #2886).
  *
@@ -466,33 +467,45 @@ export function recordHelperDisposed(helperId: string): void {
 
 interface QuotaMemory {
   state: string;
-  weeklyBp?: number;
-  weeklyResets?: number;
-  fiveBp?: number;
-  fiveResets?: number;
-  atMs: number;
+  weekly: QuotaReading;
+  five: QuotaReading;
   sampledAtMs: number;
 }
+
+/**
+ * Tighter than `SAME_RESET_TOLERANCE_MS` (five minutes): a sample records a reset
+ * time that moved by more than a minute, and claims no burn across the move.
+ */
+const QUOTA_SAMPLE_RESET_TOLERANCE_MS = 60_000;
 
 const quotaMemory = new Map<string, QuotaMemory>();
 /** Times of each provider's quota samples in the past hour, shared across model groups. */
 const providerQuotaSampleTimes = new Map<string, number[]>();
 
-function windowOf(view: QuotaWindowView | null | undefined): { bp?: number; resets?: number } {
-  return { bp: bp(view?.usedPercent), resets: iso(view?.resetsAt) };
+function readingOf(view: QuotaWindowView | null | undefined, atMs: number): QuotaReading {
+  return { atMs, usedBp: bp(view?.usedPercent), resetsAtMs: iso(view?.resetsAt) ?? null };
+}
+
+/** `unknown` unless both reset times are known: a missing one proves nothing either way. */
+function sampleWindow(delta: QuotaWindowDelta | undefined, current: QuotaReading): 'same' | 'changed' | 'unknown' {
+  if (!delta || delta.previous.resetsAtMs === null || current.resetsAtMs === null) return 'unknown';
+  return delta.sameWindow ? 'same' : 'changed';
 }
 
 function emitQuotaSample(provider: string, memoryKey: string, quota: QuotaView, t: number): void {
-  const weekly = windowOf(quota.weekly);
-  const five = windowOf(quota.fiveHour);
+  const weekly = readingOf(quota.weekly, t);
+  const five = readingOf(quota.fiveHour, t);
   const before = quotaMemory.get(memoryKey);
-  const moved = (a: number | undefined, b: number | undefined) => a !== undefined && b !== undefined && Math.abs(a - b) >= HELPER_TELEMETRY_LIMITS.quotaSampleChangeBp;
-  const resetChanged = (a: number | undefined, b: number | undefined) => a !== undefined && b !== undefined && Math.abs(a - b) > 60_000;
+  const weekDelta = before && quotaWindowDelta(before.weekly, weekly, QUOTA_SAMPLE_RESET_TOLERANCE_MS);
+  const fiveDelta = before && quotaWindowDelta(before.five, five, QUOTA_SAMPLE_RESET_TOLERANCE_MS);
+  const weekState = sampleWindow(weekDelta, weekly);
+  const fiveState = sampleWindow(fiveDelta, five);
+  const moved = (delta: QuotaWindowDelta | undefined) => delta?.deltaBp !== undefined && Math.abs(delta.deltaBp) >= HELPER_TELEMETRY_LIMITS.quotaSampleChangeBp;
   let why: 'first' | 'state_change' | 'window_change' | 'interval' | undefined;
   if (!before) why = 'first';
   else if (before.state !== quota.state) why = 'state_change';
   else if (t - before.sampledAtMs >= HELPER_TELEMETRY_LIMITS.quotaSampleMinGapMs
-    && (moved(before.weeklyBp, weekly.bp) || moved(before.fiveBp, five.bp) || resetChanged(before.weeklyResets, weekly.resets) || resetChanged(before.fiveResets, five.resets))) why = 'window_change';
+    && (moved(weekDelta) || moved(fiveDelta) || weekState === 'changed' || fiveState === 'changed')) why = 'window_change';
   else if (t - before.sampledAtMs >= HELPER_TELEMETRY_LIMITS.quotaSampleIntervalMs) why = 'interval';
   if (!why) return;
   const recent = (providerQuotaSampleTimes.get(provider) ?? []).filter((x) => t - x < HOUR_MS);
@@ -502,11 +515,7 @@ function emitQuotaSample(provider: string, memoryKey: string, quota: QuotaView, 
   providerQuotaSampleTimes.set(provider, recent);
 
   // Observed change since the last sample, only with positive evidence that both readings are in one reset window:
-  // both reset times known and equal. A missing reset time on either side proves nothing, so no delta and no claim either way.
-  const windowState = (a: number | undefined, b: number | undefined): 'same' | 'changed' | 'unknown' =>
-    a === undefined || b === undefined ? 'unknown' : resetChanged(a, b) ? 'changed' : 'same';
-  const weekState = before ? windowState(before.weeklyResets, weekly.resets) : 'unknown';
-  const fiveState = before ? windowState(before.fiveResets, five.resets) : 'unknown';
+  // both reset times known and within QUOTA_SAMPLE_RESET_TOLERANCE_MS. A missing reset time proves nothing, so no delta and no claim either way.
   const resetBetween = weekState === 'changed' || fiveState === 'changed' ? true : weekState === 'same' || fiveState === 'same' ? false : undefined;
   const limiting = quota.limitingWindow;
   emit('clubhouse.helper_quota.sample', [
@@ -519,20 +528,17 @@ function emitQuotaSample(provider: string, memoryKey: string, quota: QuotaView, 
     ATTR.helperQuotaUnknownReason(quota.unknownReason ?? 'none'),
     iso(quota.asOf) !== undefined && ATTR.helperQuotaAsOfMs(iso(quota.asOf)!),
     ATTR.helperQuotaLimitingWindow(!limiting ? 'none' : limiting === 'weekly' ? 'weekly' : limiting === 'fiveHour' ? 'fiveHour' : limiting.startsWith('model:') ? 'model' : 'other'),
-    weekly.bp !== undefined && ATTR.helperQuotaWeeklyUsedBp(weekly.bp),
-    weekly.resets !== undefined && ATTR.helperQuotaWeeklyResetsMs(weekly.resets),
-    five.bp !== undefined && ATTR.helperQuotaFiveHourUsedBp(five.bp),
-    five.resets !== undefined && ATTR.helperQuotaFiveHourResetsMs(five.resets),
+    weekly.usedBp !== undefined && ATTR.helperQuotaWeeklyUsedBp(weekly.usedBp),
+    weekly.resetsAtMs !== null && ATTR.helperQuotaWeeklyResetsMs(weekly.resetsAtMs),
+    five.usedBp !== undefined && ATTR.helperQuotaFiveHourUsedBp(five.usedBp),
+    five.resetsAtMs !== null && ATTR.helperQuotaFiveHourResetsMs(five.resetsAtMs),
     ATTR.helperQuotaOtherWindows((quota.modelWindows?.length ?? 0) + (quota.unreadableWindows?.length ?? 0)),
-    before && ATTR.helperQuotaDeltaSpanMs(t - before.atMs),
+    weekDelta && ATTR.helperQuotaDeltaSpanMs(weekDelta.spanMs),
     resetBetween !== undefined && ATTR.helperQuotaResetBetween(resetBetween),
-    before && weekState === 'same' && before.weeklyBp !== undefined && weekly.bp !== undefined && ATTR.helperQuotaWeeklyDeltaBp(weekly.bp - before.weeklyBp),
-    before && fiveState === 'same' && before.fiveBp !== undefined && five.bp !== undefined && ATTR.helperQuotaFiveHourDeltaBp(five.bp - before.fiveBp),
+    weekState === 'same' && weekDelta?.deltaBp !== undefined && ATTR.helperQuotaWeeklyDeltaBp(weekDelta.deltaBp),
+    fiveState === 'same' && fiveDelta?.deltaBp !== undefined && ATTR.helperQuotaFiveHourDeltaBp(fiveDelta.deltaBp),
   ]);
-  quotaMemory.set(memoryKey, {
-    state: quota.state, weeklyBp: weekly.bp, weeklyResets: weekly.resets, fiveBp: five.bp, fiveResets: five.resets,
-    atMs: t, sampledAtMs: t,
-  });
+  quotaMemory.set(memoryKey, { state: quota.state, weekly, five, sampledAtMs: t });
 }
 
 /**
