@@ -988,7 +988,7 @@ export function normalizeHelperFields(agents: DurableAgentConfig[]): number {
   return changed.size;
 }
 
-async function writeAgentsToDisk(projectPath: string, agents: DurableAgentConfig[], options: { precondition?: SettingsCommitPrecondition; committed?(): void; snapshot?: string } = {}): Promise<void> {
+async function writeAgentsToDisk(projectPath: string, agents: DurableAgentConfig[], options: { precondition?: SettingsCommitPrecondition; committed?(): void; snapshot?: string; text?: string } = {}): Promise<void> {
   await writeAgentsToDiskWithOptions(projectPath, agents, { ...options, skipBackup: false });
 }
 
@@ -1045,11 +1045,15 @@ export function durableConfigFailure(error: unknown): DurableConfigUpdateFailure
   return { ok: false, kind: 'unclassified', message };
 }
 
+function agentsFileText(agents: DurableAgentConfig[]): string {
+  return JSON.stringify(agents, null, 2);
+}
+
 async function writeAgentsToDiskWithOptions(
   projectPath: string,
   agents: DurableAgentConfig[],
-  /** `snapshot`: `JSON.stringify(agents)`, when the caller already has it. */
-  options: { skipBackup?: boolean; precondition?: SettingsCommitPrecondition; committed?(): void; snapshot?: string },
+  /** `snapshot` and `text`: `agents` as compact JSON and as the file's own text, when the caller already has them. */
+  options: { skipBackup?: boolean; precondition?: SettingsCommitPrecondition; committed?(): void; snapshot?: string; text?: string },
 ): Promise<void> {
   const scope = currentCreationGit();
   const assertPrimaryStorage = async () => {
@@ -1079,11 +1083,10 @@ async function writeAgentsToDiskWithOptions(
   // Atomic write: write to temp file then rename — prevents partial/corrupt
   // files if the process crashes mid-write. We update the backup only after the
   // main file rename succeeds so a crash can never leave both files corrupt.
-  const serialized = JSON.stringify(agents, null, 2);
-  const serializedBuffer = Buffer.from(serialized, 'utf-8');
+  const serialized = options.text ?? agentsFileText(agents);
   const selfWrite = {
-    hash: hashAgentsFile(serializedBuffer),
-    bytes: serializedBuffer.byteLength,
+    hash: hashAgentsFile(serialized),
+    bytes: Buffer.byteLength(serialized, 'utf-8'),
     diskSnapshot: options.snapshot ?? JSON.stringify(agents),
   };
   const primaryPrecondition: CommitPrecondition = {
@@ -1243,21 +1246,20 @@ function onConfigWatcherFailed(projectPath: string): void {
   if (entry && !entry.dirty && !entry.pendingFlush) dropCacheEntry(projectPath, entry);
 }
 
-function hashAgentsFile(raw: Buffer): string {
+function hashAgentsFile(raw: Buffer | string): string {
   return createHash('sha256').update(raw).digest('hex');
 }
 
 /** Whether text just read from agents.json is byte for byte what the app wrote last, so it needs no parsing. */
 function isOwnAgentsText(projectPath: string, entry: CacheEntry, text: string): boolean {
   const selfWrite = configWatchers.get(projectPath)?.lastSelfWrite;
-  return !!selfWrite && selfWrite.diskSnapshot === entry.diskSnapshot && hashAgentsFile(Buffer.from(text, 'utf-8')) === selfWrite.hash;
+  return !!selfWrite && selfWrite.diskSnapshot === entry.diskSnapshot && hashAgentsFile(text) === selfWrite.hash;
 }
 
 /** Whether agents.json on disk still matches the app's own most recent flush (#4781). */
 function isOwnAgentsWrite(projectPath: string, entry: CacheEntry): boolean {
   const selfWrite = configWatchers.get(projectPath)?.lastSelfWrite;
   if (!selfWrite || selfWrite.diskSnapshot !== entry.diskSnapshot) return false;
-  if (selfWrite.bytes > CACHED_DURABLE_CONFIGS_MAX_BYTES) return false;
   try {
     const configPath = agentsConfigPath(projectPath);
     const stats = fs.lstatSync(configPath);
@@ -1418,8 +1420,9 @@ function startFlush(projectPath: string, entry: CacheEntry): NonNullable<CacheEn
     await new Promise<void>((resolve) => setImmediate(resolve));
     // Callers mutate agents in place, so only this immutable revision is acknowledged.
     const revision = entry.revision;
-    const snapshotText = JSON.stringify(entry.agents);
-    const snapshot = JSON.parse(snapshotText) as DurableAgentConfig[];
+    const rows = entry.agents;
+    const snapshotText = JSON.stringify(rows);
+    const fileText = agentsFileText(rows);
     const guards = (entry.persistence ?? []).filter(row => row.revision <= revision);
     covered = guards;
     const precondition: SettingsCommitPrecondition | undefined = guards.length ? {
@@ -1428,7 +1431,7 @@ function startFlush(projectPath: string, entry: CacheEntry): NonNullable<CacheEn
     } : undefined;
     if (precondition) { await precondition.prepare(); precondition.check(); }
     const saved = entry.diskSnapshot;
-    let agentsToWrite = snapshot;
+    let merged: DurableAgentConfig[] | null = null;
     let externalAgents: DurableAgentConfig[] | null = null;
     const currentRaw = await readConfigFileIfPresent(agentsConfigPath(projectPath));
     if (currentRaw !== null && !isOwnAgentsText(projectPath, entry, currentRaw)) {
@@ -1447,13 +1450,13 @@ function startFlush(projectPath: string, entry: CacheEntry): NonNullable<CacheEn
           meta: { projectPath },
         });
         externalAgents = currentAgents;
-        agentsToWrite = mergeExternalAgents(baselineOf({ diskSnapshot: saved }), snapshot, currentAgents);
+        merged = mergeExternalAgents(baselineOf({ diskSnapshot: saved }), JSON.parse(snapshotText) as DurableAgentConfig[], currentAgents);
       }
     }
-    const written = agentsToWrite === snapshot ? snapshotText : JSON.stringify(agentsToWrite);
+    const written = merged ? JSON.stringify(merged) : snapshotText;
     let backupFailure: AgentConfigBackupGuardError | undefined;
     try {
-      await writeAgentsToDisk(projectPath, agentsToWrite, { precondition, snapshot: written, committed: () => {
+      await writeAgentsToDisk(projectPath, merged ?? rows, { precondition, snapshot: written, ...(!merged && { text: fileText }), committed: () => {
         primaryCommitted = true;
         for (const row of guards) for (const writer of row.fields.values()) { writer.committed = true; writer.retired = false; }
       } });
@@ -1471,9 +1474,9 @@ function startFlush(projectPath: string, entry: CacheEntry): NonNullable<CacheEn
     entry.flushFailures = 0;
     flushErrorLogs.delete(entry);
     if (entry.revision === revision) {
-      if (externalAgents) {
-        entry.agents = agentsToWrite;
-        entry.agentsById = buildAgentsById(agentsToWrite);
+      if (merged) {
+        entry.agents = merged;
+        entry.agentsById = buildAgentsById(merged);
       }
       entry.dirty = false;
     } else if (externalAgents) {
