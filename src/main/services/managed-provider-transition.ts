@@ -22,7 +22,9 @@ import { instructionsFileRel, managedGrantedSkillIds, renderManagedInstructions,
 import { assertNoAmbientNativeInputsSync, inspectNativeInputs } from './managed-agents/native-preflight';
 import { ManagedStartRefused } from './managed-agents/start-refused';
 import { assetCatalogDir } from './asset-catalog/store';
-import { resolveRuntimeMode } from './chat-runtime-settings';
+import { getSettings as getChatRuntimeSettings, isChatEnabled } from './chat-runtime-settings';
+import { resolveLaunchPlan } from '../../shared/agent-launch-plan';
+import type { AgentRuntimeMode } from '../../shared/chat';
 import { readLaunchWrapper, readProjectAgentDefaults } from './agent-settings-service';
 import { readProviderSelectionCatalog, resolveProviderSelectionCatalog } from './provider-selection-catalog';
 import { agentRegistry } from './agent-registry';
@@ -182,6 +184,17 @@ function assertManagedDeliveryBase(projectPath: string, agent: DurableAgentConfi
   }
   return launchSettingsEvidence(projectPath);
 }
+/** The launch plan's Chat / CLI preference for this CLI (#5462). The lane applies its own
+ * refusals, so only the CLI and the saved override go in and only the mode is read. */
+function preferredRuntime(providerId: string, runtimeMode: AgentRuntimeMode | undefined): AgentRuntimeMode {
+  const chatEnabled = isChatEnabled();
+  return resolveLaunchPlan({ orchestrator: providerId, runtimeMode }, {
+    request: { kind: 'durable' },
+    chatEnabled,
+    providerRuntime: chatEnabled ? getChatRuntimeSettings() : {}, // Not read with Chat off.
+    legacyPermissionMode: 'auto', // Only decides access, which isn't read here.
+  }).runtime.mode;
+}
 /** Whether a managed durable agent uses the pre-write read-only Codex terminal lane (no skills, flat target path). */
 export function usesReadOnlyManagedLane(
   agent: Pick<DurableAgentConfig, 'runtimeMode' | 'contextWindow' | 'managed'>,
@@ -192,7 +205,7 @@ export function usesReadOnlyManagedLane(
     || provider.conventions.settingsFormat !== 'toml'
     || !provider.buildMcpArgs
     || skillCount !== 0
-    || resolveRuntimeMode(provider.id, agent.runtimeMode).mode !== 'terminal'
+    || preferredRuntime(provider.id, agent.runtimeMode) !== 'terminal'
     || !!agent.contextWindow) return false;
   return splitSafeRelPath(instructionsFileRel(provider as OrchestratorProvider)).length === 1;
 }
@@ -201,7 +214,7 @@ function assertReadOnlyLane(projectPath: string, agent: DurableAgentConfig, prov
   if (resolved.pluginProjection?.blocked) return refuse('plugin_projection_blocked');
   if (!providerDescriptor(provider.id)?.supportsReadOnlyManagedMcpArgs || provider.conventions.settingsFormat !== 'toml' || !provider.buildMcpArgs
     || resolved.skills.length || resolved.mcps.some((m) => m.droppedEnvValues.length)
-    || resolveRuntimeMode(provider.id, agent.runtimeMode).mode !== 'terminal'
+    || preferredRuntime(provider.id, agent.runtimeMode) !== 'terminal'
     || agent.contextWindow || agent.agentFile || agent.agentSource) return refuse('managed_delivery_unsupported');
   assertNoAmbientSkills(root.real);
   assertNoAmbientNativeInputsSync(root.real, provider.id);
@@ -410,7 +423,7 @@ export async function managedProviderStartGuard(projectPath: string, agent: Dura
       || managedGrantedSkillIds(agent).length || launchSettingsEvidence(projectPath) !== settings
       || nativeSettingsEvidence(root.real) !== nativeSettings
       || catalogFiles.some((file, index) => digest(fileStateSync(file)) !== catalogEvidence[index])
-      || resolveRuntimeMode(provider.id, agent.runtimeMode).mode !== 'terminal') return refuse('managed_transition_stale');
+      || preferredRuntime(provider.id, agent.runtimeMode) !== 'terminal') return refuse('managed_transition_stale');
     assertNoAmbientSkills(root.real);
     assertNoAmbientNativeInputsSync(root.real, provider.id);
   };
