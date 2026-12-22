@@ -967,6 +967,16 @@ describe('ScribeJudgeEngine (#4758 PR B — zero-token synthetic tests)', () => 
   it('releases concurrency slots after a never-settling spawn is aborted and preserves persisted entries when dispose throws (#4897 final #1 & #2)', async () => {
     const scribeRoot = path.join(tmpBase, 'scribe');
     const diskStore = new ScribeActiveJudgeHelperStore(scribeRoot);
+    // Await the writes themselves: both are real, flushed disk writes, which a
+    // slow runner can take longer over than a polling deadline allows.
+    const add = diskStore.add.bind(diskStore);
+    let added = 0;
+    let markBothPersisted!: () => void;
+    const bothPersisted = new Promise<void>((resolve) => { markBothPersisted = resolve; });
+    vi.spyOn(diskStore, 'add').mockImplementation(async (entry) => {
+      await add(entry);
+      if (++added === 2) markBothPersisted();
+    });
 
     // 1. Never-settling spawn + abort with failing dispose: run MUST return, slot MUST release,
     //    AND persisted entry MUST remain on disk because dispose threw!
@@ -993,9 +1003,8 @@ describe('ScribeJudgeEngine (#4758 PR B — zero-token synthetic tests)', () => 
 
     const stalledRun1 = engine.runSynthesis({ initiator: 'mcp_agent', callerAgentId: 'dispatcher' });
     const stalledRun2 = engine.runSynthesis({ initiator: 'mcp_agent', callerAgentId: 'dispatcher' });
-    await vi.waitFor(async () => {
-      expect(await diskStore.list()).toHaveLength(2);
-    });
+    await bothPersisted;
+    expect(await diskStore.list()).toHaveLength(2);
 
     // Abort both stalled runs while both concurrency slots are occupied.
     engine.stop();
