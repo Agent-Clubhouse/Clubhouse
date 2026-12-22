@@ -10,7 +10,7 @@ import { rendererConfig } from '../webpack.renderer.config';
 const dirs: string[] = [];
 afterAll(async () => { for (const dir of dirs) await removeTestTempDir(dir); });
 
-it.each(['renderer', 'main/preload'] as const)('keeps the correct dynamic import behavior for %s', async target => {
+it.each(['renderer', 'main/preload'] as const)('puts a dynamic import in its own chunk for %s', async target => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'clubhouse-renderer-split-'));
   dirs.push(dir);
   mkdirSync(path.join(dir, 'src'));
@@ -36,6 +36,6 @@ it.each(['renderer', 'main/preload'] as const)('keeps the correct dynamic import
       });
     });
   });
-  expect(chunks).toBe(target === 'renderer' ? 2 : 1);
-  expect(readFileSync(path.join(dir, 'out/index.js'), 'utf8').includes('MONACO_LAZY_SENTINEL')).toBe(target !== 'renderer');
+  expect(chunks).toBe(2);
+  expect(readFileSync(path.join(dir, 'out/index.js'), 'utf8')).not.toContain('MONACO_LAZY_SENTINEL');
 });

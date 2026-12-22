@@ -117,7 +117,7 @@ export function assertCopilotSdkChunk(facts) {
   const failures = [];
   const sdkIds = lazyChunkIds(facts, SDK_CHUNK);
   if (!sdkIds) {
-    failures.push(`Chunk group "${SDK_CHUNK}" was not emitted: is sdk-loader.js still plain JS with a webpackChunkName comment, and does the app still import it?`);
+    failures.push(`Chunk group "${SDK_CHUNK}" was not emitted: does sdk-loader.js still have its webpackChunkName comment, and does the app still import it?`);
     return { report: {}, failures };
   }
   const sdkBytes = bytesOfChunks(facts, sdkIds);

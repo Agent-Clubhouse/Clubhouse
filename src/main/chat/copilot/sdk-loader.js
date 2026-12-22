@@ -1,7 +1,4 @@
-// Plain JavaScript on purpose, like ../claude/sdk-loader.js: ts-loader would
-// rewrite `import()` into `require()` and inline the SDK into the main bundle.
-// webpack parses this file's dynamic import natively, so the SDK becomes its own
-// lazy chunk that is only evaluated when a chat session uses it.
+// The SDK is its own lazy chunk, only evaluated when a chat session uses it.
 //
 // Two things in the SDK's dependency tree never reach the bundle:
 //  - `koffi`, the native FFI library for the default in-process transport,

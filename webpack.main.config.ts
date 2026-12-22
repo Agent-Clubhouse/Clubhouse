@@ -43,6 +43,8 @@ export const mainConfig: Configuration = {
   resolve: {
     extensions: ['.js', '.ts', '.jsx', '.tsx', '.css', '.json'],
     alias: {
+      // One copy of the exporter: destinations/azure.ts reaches into its CommonJS build.
+      '@azure/monitor-opentelemetry-exporter$': path.resolve(__dirname, 'node_modules/@azure/monitor-opentelemetry-exporter/dist/commonjs/index.js'),
       // Native FFI for the Copilot SDK's in-process transport, which we don't use.
       // Left alone, it emits koffi.node into the bundle (docs/copilot-sdk-driver.md).
       koffi: false,

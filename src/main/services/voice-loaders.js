@@ -1,7 +1,6 @@
-// Main's TypeScript compiler lowers import() to require(). Keep these imports
-// in JavaScript so webpack emits a real async chunk. Share the file on disk,
-// but evaluate only the requested module and its dependencies (a phone call
-// must not initialize the desktop session). Module caching belongs to webpack.
+// One lazy chunk on disk, but each call evaluates only the requested module and
+// its dependencies (a phone call must not initialize the desktop session).
+// Module caching belongs to webpack.
 export function loadVoiceSession() {
   return import(/* webpackChunkName: "voice-calls" */ './voice/voice-session-service');
 }
