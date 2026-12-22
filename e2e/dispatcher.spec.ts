@@ -269,8 +269,15 @@ test('on by default, wire an orchestrator, restart, switch off and on, and wake 
   const dispatcherId = config.id;
   // Known by its folder and id, never a persona (#2901): the only agent in its folder, with no persona.
   expect(config.persona).toBeUndefined();
-  expect(fs.existsSync(path.join(dispatcherDir(), 'memory', 'index.md'))).toBe(true);
-  const instructions = await fs.promises.readFile(path.join(dispatcherDir(), 'CLAUDE.md'), 'utf8');
+  // Both are written after agents.json already lists the agent, so wait for them. The chat agent is
+  // created and the skills written first, which on a fresh Windows profile can pass the 5 s default.
+  await expect.poll(() => fs.existsSync(path.join(dispatcherDir(), 'memory', 'index.md')), { timeout: 15_000 }).toBe(true);
+  // CLAUDE.md is written in place, so wait for its last section rather than for the file.
+  let instructions = '';
+  await expect.poll(async () => {
+    instructions = await fs.promises.readFile(path.join(dispatcherDir(), 'CLAUDE.md'), 'utf8').catch(() => '');
+    return instructions;
+  }, { timeout: 15_000 }).toContain('## Your memory index');
   expect(instructions).toContain('Dispatcher');
   // Its memory index is loaded into the instructions file (#3038).
   expect(instructions).toContain('## Your memory index');
