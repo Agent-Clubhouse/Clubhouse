@@ -20,7 +20,7 @@ const swe = dataset('swe-bench-verified-mini');
 describe('benchmark catalog validation', () => {
   it('validates the complete bundled snapshot', () => {
     expect(validateBenchmarkCatalog(rawCatalog)).toEqual({ ok: true, catalog: BUNDLED_BENCHMARK_CATALOG });
-    expect(BUNDLED_BENCHMARK_CATALOG.benchmarks.map(({ entries }) => entries.length).sort((a, b) => a - b)).toEqual([4, 15, 70]);
+    expect(BUNDLED_BENCHMARK_CATALOG.benchmarks.map(({ entries }) => entries.length).sort((a, b) => a - b)).toEqual([23, 42, 70]);
     for (const benchmark of BUNDLED_BENCHMARK_CATALOG.benchmarks) {
       for (const { url } of benchmark.sources) expect(new URL(url).protocol).toBe('https:');
       for (const entry of benchmark.entries) {
@@ -121,6 +121,58 @@ describe('bundled score data (#6101)', () => {
   });
 });
 
+describe('GitHub Copilot coverage (#6239)', () => {
+  const inCopilot = (benchmark: BenchmarkDataset) => benchmark.entries.filter(({ provider }) => provider === 'copilot-cli');
+
+  it('claims a Copilot CLI run only for what was run with Copilot CLI', () => {
+    expect(inCopilot(frontier)).toEqual([]);
+    expect(inCopilot(terminal).map(({ canonicalModelId, harness }) => [canonicalModelId, harness]))
+      .toEqual([['copilot-fusion', 'GitHub Copilot']]);
+    for (const { harness, notes } of inCopilot(swe)) {
+      expect(harness).toBe('mini-SWE-agent bash-only');
+      expect(notes).toContain('not a GitHub Copilot CLI result');
+    }
+  });
+
+  it('copies each Copilot reference row from the same observation as the model\'s own CLI', () => {
+    const observed = ({ canonicalModelId, effort, harness, successRatePct, costUsdPerTask }: BenchmarkEntry) =>
+      JSON.stringify([canonicalModelId, effort, harness, successRatePct, costUsdPerTask]);
+    const others = new Set(swe.entries.filter(({ provider }) => provider !== 'copilot-cli').map(observed));
+    expect(inCopilot(swe).filter((entry) => !others.has(observed(entry)))).toEqual([]);
+  });
+
+  it.each([
+    ['claude-opus-4.5', 'high', 76.8, 0.75],
+    ['claude-sonnet-4.5', 'high', 71.4, 0.66],
+    ['claude-haiku-4.5', 'high', 66.6, 0.33],
+    ['gpt-5.2', 'high', 72.8, 0.47],
+    ['gemini-3-pro', 'high', 69.6, 0.96],
+  ] as const)('matches the Copilot SWE-bench reference for %s', (model, effort, successRatePct, costUsdPerTask) => {
+    expect(matchPresetBenchmark({ provider: 'copilot-cli', model, effort }, swe))
+      .toMatchObject({ kind: 'exact', entry: { successRatePct, costUsdPerTask } });
+  });
+
+  it.each(['claude-opus-5.5', 'claude-sonnet-5.5', 'claude-haiku-5.5', 'gpt-6.3-astra'])(
+    'leaves Copilot %s unbenchmarked rather than borrowing another CLI\'s score', (model) => {
+      for (const benchmark of [frontier, swe, terminal]) {
+        expect(matchPresetBenchmark({ provider: 'copilot-cli', model, effort: 'max' }, benchmark))
+          .toMatchObject({ kind: 'unbenchmarked', reason: 'model_not_in_benchmark' });
+      }
+    },
+  );
+
+  it.each([
+    ['claude-code', 'claude-opus-5.6', 'max', 70.3, 11.27],
+    ['claude-code', 'claude-sonnet-5.6', 'max', 69.4, 5.06],
+    ['claude-code', 'claude-opus-5', 'low', 34.9, 7.25],
+    ['codex-cli', 'gpt-6-astra', 'low', 50.9, 4.72],
+    ['antigravity-cli', 'gemini-4-argon', 'high', 55.5, 3.36],
+  ] as const)('records Terminal-Bench %s / %s / %s', (provider, model, effort, successRatePct, costUsdPerTask) => {
+    expect(matchPresetBenchmark({ provider, model, effort }, terminal))
+      .toMatchObject({ kind: 'exact', entry: { successRatePct, costUsdPerTask } });
+  });
+});
+
 describe('structured benchmark matching', () => {
   it.each([
     ['gpt-6-luna', 'gpt-6-luna', 'gpt', '6', 'luna', null],
@@ -185,7 +237,7 @@ describe('structured benchmark matching', () => {
   it('rejects ambiguous aliases, unsupported choices, and cross-provider matches', () => {
     const input = { provider: 'claude-code', model: 'opus', effort: 'max' };
     expect(matchPresetBenchmark(input, frontier)).toMatchObject({ kind: 'unbenchmarked', reason: 'ambiguous_match' });
-    expect(matchPresetBenchmark(input, terminal)).toMatchObject({ kind: 'unbenchmarked', reason: 'model_not_in_benchmark' });
+    expect(matchPresetBenchmark(input, terminal)).toMatchObject({ kind: 'unbenchmarked', reason: 'ambiguous_match' });
     expect(matchPresetBenchmark({ ...input, model: 'default' }, terminal)).toMatchObject({ reason: 'model_not_in_benchmark' });
     expect(matchPresetBenchmark({ ...input, provider: 'unregistered-cli' }, terminal)).toMatchObject({ reason: 'unknown_provider' });
     expect(matchPresetBenchmark({ ...input, model: null }, terminal)).toMatchObject({ reason: 'no_effective_model' });
@@ -432,10 +484,10 @@ describe('Pareto preset analytics', () => {
     ];
     const view = buildParetoView({ providers, benchmark: swe });
     expect(view.providers.map(({ coverage }) => coverage)).toEqual([
-      { plottable: 4, total: 5, exact: 1, alias: 4, effortDefault: 0, unbenchmarked: 0 },
+      { plottable: 5, total: 5, exact: 1, alias: 4, effortDefault: 0, unbenchmarked: 0 },
       { plottable: 5, total: 5, exact: 0, alias: 0, effortDefault: 5, unbenchmarked: 0 },
     ]);
-    expect(view.costDomain).toEqual({ min: 0.55, max: 0.65, hasZeroCost: false });
+    expect(view.costDomain).toEqual({ min: 0.47, max: 0.75, hasZeroCost: false });
   });
 
   it('plots zero cost and keeps cost and success comparisons independently available', () => {

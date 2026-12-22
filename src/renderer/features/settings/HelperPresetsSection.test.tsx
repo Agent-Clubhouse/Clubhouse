@@ -773,13 +773,21 @@ describe('Auto-optimize', () => {
 
   it('follows the selected benchmark while the review is open', async () => {
     const review = await open();
-    fireEvent.change(chart().getByRole('combobox', { name: 'Benchmark' }), { target: { value: 'terminal-bench-4.1' } });
+    const select = (value: string) => fireEvent.change(chart().getByRole('combobox', { name: 'Benchmark' }), { target: { value } });
+    const hard = () => review.getByTestId('helper-optimize-claude-code-hard');
+    select('terminal-bench-4.1');
+    // Only Sonnet 5.6 and Opus 5.6 at max are both offered and measured here.
+    expect(hard()).toHaveTextContent('claude-opus-5-5 · high → changes to claude-opus-5-6 · max');
+    expect(hard()).toHaveTextContent('Resolution rate: Unavailable → 70.3% ± 2.3 pp · Approx. cost/task: Unavailable → $11.27');
+    expect(review.getByTestId('helper-optimize-claude-code-easy')).toHaveTextContent('changes to claude-sonnet-5-6 · max');
+    expect(review.getByRole('button', { name: 'Apply' })).toBeEnabled();
+    select('swe-bench-verified-mini');
     expect(review.queryByTestId('helper-optimize-claude-code-hard')).toBeNull();
-    expect(screen.getByTestId('helper-optimize-preview')).toHaveTextContent('Terminal-Bench 4.1. It has no results for the models your CLIs offer');
+    expect(screen.getByTestId('helper-optimize-preview')).toHaveTextContent('SWE-bench Verified mini-SWE-agent bash-only. It has no results for the models your CLIs offer');
     expect(review.getByRole('button', { name: 'Apply' })).toBeDisabled();
     expect(chart().queryByTestId('helper-pareto-current-path')).toBeNull();
-    fireEvent.change(chart().getByRole('combobox', { name: 'Benchmark' }), { target: { value: 'frontiercode-2.0' } });
-    expect(review.getByTestId('helper-optimize-claude-code-hard')).toBeVisible();
+    select('frontiercode-2.0');
+    expect(hard()).toHaveTextContent('claude-opus-5-5 · high → changes to claude-opus-5-6 · low');
     expect(app().updateHelperRouting).not.toHaveBeenCalled();
   });
 
