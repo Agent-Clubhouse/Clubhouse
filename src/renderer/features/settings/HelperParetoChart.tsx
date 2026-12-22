@@ -1,17 +1,19 @@
-import { useId, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { flushSync } from 'react-dom';
 import {
   AUTO_LEVEL_FOLLOWS, AUTO_LEVELS, isAutoBoundLevel, isLastResortProvider,
   type AutoLevel, type PresetCell, type PresetCellView, type PresetChoice, type ProviderRoutingView,
 } from '../../../shared/helper-routing';
 import {
-  BUNDLED_BENCHMARK_CATALOG, buildParetoView, tierComparisons,
-  type BenchmarkCatalog, type BenchmarkDataset, type BenchmarkMatchResult,
-  type ParetoCellInput, type ParetoPoint, type ParetoProviderInput, type ParetoView,
+  autoOptimizePreview, benchmarkEntryKey, buildBenchmarkLandscape, buildParetoView, BUNDLED_BENCHMARK_CATALOG,
+  computeAutoOptimizeProposal, isPlottableEntry, tierComparisons,
+  type AutoOptimizeChange, type AutoOptimizeIneligibleReason, type AutoOptimizeProposal,
+  type BenchmarkCatalog, type BenchmarkDataset, type BenchmarkEntry, type BenchmarkMatchResult,
+  type LandscapePoint, type ParetoCellInput, type ParetoPoint, type ParetoProviderInput, type ParetoView, type ProviderLandscape,
 } from '../../../shared/helper-benchmarks';
 import { BUILTIN_PROVIDER_IDS, providerDescriptor } from '../../../shared/providers/descriptors';
 import { Button } from '../../components/Button';
-import { providerName, type Eligible } from './helper-auto-pick';
+import { orderedProviders, providerName, type Eligible } from './helper-auto-pick';
 import { settingsHelp, settingsInput } from './SettingsLayout';
 
 interface HelperParetoChartProps {
@@ -23,6 +25,9 @@ interface HelperParetoChartProps {
   canJumpToPreset?: boolean;
   onJumpToPreset?: (provider: string, tier: AutoLevel) => void;
   copilotAuto?: boolean;
+  /** The selected dataset, for a page that needs it too. Unset, the chart keeps its own selection. */
+  benchmarkId?: string;
+  onBenchmarkChange?: (id: string) => void;
 }
 
 type JumpToPreset = NonNullable<HelperParetoChartProps['onJumpToPreset']>;
@@ -161,13 +166,46 @@ export function focusHelperPreset(control: HTMLElement | null, row = control): v
   control.focus({ preventScroll: true });
 }
 
-function ProviderMarker({ shape }: { shape: MarkerShape }) {
+function ProviderMarker({ shape, hollow = false }: { shape: MarkerShape; hollow?: boolean }) {
+  const paint = hollow ? { fill: 'none', stroke: 'currentColor', strokeWidth: 1.6 } : { fill: 'currentColor' };
   switch (shape) {
-    case 'circle': return <circle r="4.5" fill="currentColor" />;
-    case 'square': return <rect x="-4.5" y="-4.5" width="9" height="9" fill="currentColor" />;
-    case 'triangle': return <path d="M0 -6 L5.6 4 L-5.6 4Z" fill="currentColor" />;
-    case 'diamond': return <path d="M0 -6 L6 0 L0 6 L-6 0Z" fill="currentColor" />;
+    case 'circle': return <circle r="4.5" {...paint} />;
+    case 'square': return <rect x="-4.5" y="-4.5" width="9" height="9" {...paint} />;
+    case 'triangle': return <path d="M0 -6 L5.6 4 L-5.6 4Z" {...paint} />;
+    case 'diamond': return <path d="M0 -6 L6 0 L0 6 L-6 0Z" {...paint} />;
   }
+}
+
+const choiceName = (model: string, effort: string | null) => `${model} · ${effort ?? 'CLI default effort'}`;
+const entryName = ({ canonicalModelId, effort }: BenchmarkEntry) => choiceName(canonicalModelId, effort);
+
+function standingText({ standing, betterOption }: LandscapePoint, metricLabel: string): string {
+  const metric = metricLabel.toLowerCase();
+  const better = betterOption ? entryName(betterOption) : 'another result';
+  switch (standing) {
+    case 'frontier': return 'On the Pareto frontier';
+    case 'dominated': return `Dominated by ${better}`;
+    case 'flat': return `Costs more than ${better} for the same ${metric}`;
+    case 'backward-bending': return `Costs more than ${better} for a lower ${metric}`;
+    case 'incomplete': return `No known ${metric} or cost`;
+  }
+}
+
+function availabilityText({ available }: LandscapePoint): string {
+  return available === null ? 'Model list not checked' : available ? 'In the CLI’s model list' : 'Not in the CLI’s model list';
+}
+
+/** Which tiers run each observation, by observation key. */
+function tierUses(view: ParetoView, include: (point: ParetoPoint) => boolean = () => true): Map<string, AutoLevel[]> {
+  const uses = new Map<string, AutoLevel[]>();
+  for (const { points } of view.providers) {
+    for (const point of points) {
+      if (!point.match.entry || !include(point)) continue;
+      const key = benchmarkEntryKey(point.match.entry);
+      uses.set(key, [...(uses.get(key) ?? []), point.tier]);
+    }
+  }
+  return uses;
 }
 
 const LEFT = 62;
@@ -181,8 +219,18 @@ function pointCoordinates(point: ParetoPoint, x: (cost: number) => number) {
   return { x: x(costUsdPerTask), y: BOTTOM - successRatePct / 100 * (BOTTOM - TOP) };
 }
 
-function Plot({ view, metricLabel, logarithmic, activeTier, inspected, onPointFocus, onInspect, onDismiss }: {
+function Plot({
+  view, currentView, landscape, landscapeKey, pinnedKey, landscapeUse, costDomain, metricLabel, logarithmic, activeTier, inspected,
+  onPointFocus, onInspect, onDismiss, onLandscapeHover, onLandscapeFocus, onLandscapePin, onLandscapeDismiss,
+}: {
   view: ParetoView;
+  /** What presets use now, while `view` shows a preview. */
+  currentView?: ParetoView;
+  landscape: readonly ProviderLandscape[];
+  landscapeKey?: string;
+  pinnedKey?: string;
+  landscapeUse: (point: LandscapePoint) => string | null;
+  costDomain: { min: number; max: number };
   metricLabel: string;
   logarithmic: boolean;
   activeTier: AutoLevel;
@@ -190,19 +238,29 @@ function Plot({ view, metricLabel, logarithmic, activeTier, inspected, onPointFo
   onPointFocus: (tier: AutoLevel) => void;
   onInspect: (point: ParetoPoint) => void;
   onDismiss: () => void;
+  onLandscapeHover: (key: string | undefined) => void;
+  onLandscapeFocus: (key: string | undefined) => void;
+  onLandscapePin: (key: string) => void;
+  onLandscapeDismiss: () => void;
 }) {
   const [rovingKey, setRovingKey] = useState<string>();
+  const [landscapeRovingKey, setLandscapeRovingKey] = useState<string>();
   const controls = useRef(new Map<string, SVGGElement>());
+  const landscapeControls = useRef(new Map<string, SVGGElement>());
   const seriesPoints = view.providers.map(({ points }) => points.filter(({ plottable }) => plottable));
   const points = seriesPoints.flat();
-  if (!points.length) return (
-    <div role="region" aria-label="Helper preset Pareto plot" className={settingsHelp}>
+  const landscapeSeries = landscape.map((series) => series.points.filter(({ entry }) => isPlottableEntry(entry)));
+  const landscapePoints = landscapeSeries.flat();
+  const noTiers = !points.length && (
+    <p className={settingsHelp}>
       No visible tiers have both a measured {metricLabel.toLowerCase()} and a known cost. Show data to review individual tiers.
-    </div>
+    </p>
   );
+  if (!points.length && !landscapePoints.length) return <div role="region" aria-label="Helper preset Pareto plot">{noTiers}</div>;
 
   const tabStop = points.find((point) => pointKey(point) === rovingKey) ?? points[0];
-  const { min, max } = view.costDomain;
+  const landscapeTabStop = landscapePoints.find(({ key }) => key === landscapeRovingKey) ?? landscapePoints[0];
+  const { min, max } = costDomain;
   const low = logarithmic ? Math.log10(min) - (min === max ? 0.5 : 0) : 0;
   const high = logarithmic ? Math.log10(max) + (min === max ? 0.5 : 0) : max || 1;
   const x = (cost: number) => LEFT + ((logarithmic ? Math.log10(cost) : cost) - low) / (high - low) * (RIGHT - LEFT);
@@ -245,9 +303,46 @@ function Plot({ view, metricLabel, logarithmic, activeTier, inspected, onPointFo
     if (next) controls.current.get(pointKey(next))?.focus();
   };
 
+  const handleLandscapeKey = (event: KeyboardEvent<SVGGElement>, point: LandscapePoint, seriesIndex: number) => {
+    let next: LandscapePoint | undefined;
+    switch (event.key) {
+      case 'ArrowLeft':
+      case 'ArrowRight': {
+        const series = landscapeSeries[seriesIndex];
+        next = series[series.indexOf(point) + (event.key === 'ArrowLeft' ? -1 : 1)];
+        break;
+      }
+      case 'ArrowUp':
+      case 'ArrowDown': {
+        const direction = event.key === 'ArrowUp' ? -1 : 1;
+        const distance = (other: LandscapePoint) => Math.abs(x(other.entry.costUsdPerTask ?? 0) - x(point.entry.costUsdPerTask ?? 0));
+        for (let index = seriesIndex + direction; index >= 0 && index < landscapeSeries.length; index += direction) {
+          next = [...landscapeSeries[index]].sort((a, b) => distance(a) - distance(b))[0];
+          if (next) break;
+        }
+        break;
+      }
+      case 'Enter':
+      case ' ':
+        onLandscapePin(point.key);
+        break;
+      case 'Escape':
+        onLandscapeDismiss();
+        break;
+      default: return;
+    }
+    event.preventDefault();
+    if (next) landscapeControls.current.get(next.key)?.focus();
+  };
+  const previewed = new Set<string>(currentView ? view.providers.filter((series) => series.points.some(({ pending }) => pending)).map(({ provider }) => provider) : []);
+
   return (
     <div role="region" aria-label="Helper preset Pareto plot" className="rounded-md bg-surface-0/40">
-      <p className="sr-only">Use Left and Right to move through tiers, Up and Down to change provider, Enter or Space to inspect, and Escape to dismiss.</p>
+      {noTiers}
+      <p className="sr-only">
+        Benchmark results come first, then preset tiers. In either group, use Left and Right to move along a provider, Up and Down to change provider,
+        Enter or Space to inspect, and Escape to dismiss.
+      </p>
       <svg viewBox="0 0 600 260" className="w-full h-auto select-none">
         <g aria-hidden="true" className="text-ctp-subtext0" fill="currentColor" fontSize="11">
           {[0, 25, 50, 75, 100].map((pct) => (
@@ -265,6 +360,58 @@ function Plot({ view, metricLabel, logarithmic, activeTier, inspected, onPointFo
           <text x="14" y={(TOP + BOTTOM) / 2} textAnchor="middle" transform={`rotate(-90 14 ${(TOP + BOTTOM) / 2})`}>{metricLabel}</text>
           <text x={(LEFT + RIGHT) / 2} y="251" textAnchor="middle">Approximate USD / task ({logarithmic ? 'log' : 'linear'})</text>
         </g>
+        {landscape.map(({ provider, frontier }) => frontier.length > 1 && (
+          <polyline
+            key={provider} data-testid="helper-pareto-frontier" data-provider={provider} aria-hidden="true"
+            points={frontier.map(({ costUsdPerTask, successRatePct }) => `${x(costUsdPerTask)},${y(successRatePct)}`).join(' ')}
+            className={providerStyle(provider).color} fill="none" stroke="currentColor" strokeOpacity="0.45" strokeWidth="1" strokeDasharray="3 4"
+          />
+        ))}
+        {landscapeSeries.flatMap((series, seriesIndex) => series.map((point) => {
+          const { key, provider, entry, standing } = point;
+          const style = providerStyle(provider);
+          const onFrontier = standing === 'frontier';
+          const use = landscapeUse(point);
+          return (
+            <g
+              key={key} ref={(element) => { if (element) landscapeControls.current.set(key, element); else landscapeControls.current.delete(key); }}
+              role="button" tabIndex={key === landscapeTabStop?.key ? 0 : -1} aria-pressed={pinnedKey === key}
+              aria-label={`Benchmark result: ${entry.canonicalModelId}, ${entry.effort} effort, ${providerName(provider)}, ${metricLabel.toLowerCase()} ${formatSuccess(entry)}, ${formatCost(entry.costUsdPerTask)} per task. ${standingText(point, metricLabel)}.${use ? ` ${use}.` : ''}`}
+              transform={`translate(${x(entry.costUsdPerTask ?? 0)} ${y(entry.successRatePct ?? 0)})`}
+              className={`group cursor-pointer focus:outline-none ${style.color}`}
+              onMouseEnter={() => onLandscapeHover(key)} onMouseLeave={() => onLandscapeHover(undefined)}
+              onFocus={() => { setLandscapeRovingKey(key); onLandscapeFocus(key); }} onBlur={() => onLandscapeFocus(undefined)}
+              onClick={() => { landscapeControls.current.get(key)?.focus(); onLandscapePin(key); }}
+              onKeyDown={(event) => handleLandscapeKey(event, point, seriesIndex)}
+              data-testid="helper-pareto-landscape-point" data-provider={provider} data-standing={standing}
+            >
+              <circle r="7" fill="transparent" aria-hidden="true" />
+              <g aria-hidden="true" pointerEvents="none">
+                <g transform="scale(0.62)" opacity={onFrontier ? 0.75 : 0.5}><ProviderMarker shape={style.shape} hollow={!onFrontier} /></g>
+                <circle r="7" fill="none" stroke="currentColor" strokeWidth="1.5"
+                  className={`text-ctp-text ${landscapeKey === key ? 'opacity-100' : 'opacity-0 group-focus-visible:opacity-100'}`} />
+              </g>
+            </g>
+          );
+        }))}
+        {currentView?.providers.filter(({ provider }) => previewed.has(provider)).map(({ provider, points: current, segments }) => (
+          <g key={provider} data-testid="helper-pareto-current-path" data-provider={provider} aria-hidden="true" pointerEvents="none"
+            className={providerStyle(provider).color} opacity="0.6">
+            {segments.map(({ from, to }) => {
+              const start = pointCoordinates(from, x);
+              const end = pointCoordinates(to, x);
+              return start && end && (
+                <line key={to.tier} x1={start.x} y1={start.y} x2={end.x} y2={end.y} stroke="currentColor" strokeWidth="1.8" strokeDasharray="1 4" strokeLinecap="round" />
+              );
+            })}
+            {current.map((point) => {
+              const coordinates = pointCoordinates(point, x);
+              return coordinates && (
+                <g key={point.tier} transform={`translate(${coordinates.x} ${coordinates.y})`}><ProviderMarker shape={providerStyle(provider).shape} hollow /></g>
+              );
+            })}
+          </g>
+        ))}
         {view.providers.flatMap(({ provider, segments }) => segments.map(({ from, to, regression, regressionReason }) => {
           const start = pointCoordinates(from, x);
           const end = pointCoordinates(to, x);
@@ -273,9 +420,10 @@ function Plot({ view, metricLabel, logarithmic, activeTier, inspected, onPointFo
             <line
               key={pointKey(to)} data-testid="helper-pareto-segment" data-provider={provider}
               data-from={from.tier} data-to={to.tier} data-regression={regressionReason ?? undefined}
+              data-preview={previewed.has(provider) || undefined}
               x1={start.x} y1={start.y} x2={end.x} y2={end.y}
               className={regression ? 'text-ctp-yellow' : providerStyle(provider).color}
-              stroke="currentColor" strokeWidth={regression ? 2.5 : 1.8} strokeDasharray={regression ? '5 3' : undefined}
+              stroke="currentColor" strokeWidth={regression || previewed.has(provider) ? 2.5 : 1.8} strokeDasharray={regression ? '5 3' : undefined}
               aria-hidden="true"
             />
           );
@@ -302,6 +450,7 @@ function Plot({ view, metricLabel, logarithmic, activeTier, inspected, onPointFo
                 aria-pressed={!!selected}
                 transform={`translate(${coordinates.x} ${coordinates.y})`}
                 className={`group cursor-pointer focus:outline-none ${style.color}`}
+                onMouseEnter={() => onLandscapeHover(benchmarkEntryKey(point.match.entry!))} onMouseLeave={() => onLandscapeHover(undefined)}
                 onFocus={() => { setRovingKey(key); onPointFocus(point.tier); }}
                 onClick={() => { controls.current.get(key)?.focus(); onInspect(point); }}
                 onKeyDown={(event) => handleKey(event, point, providerIndex)}
@@ -428,9 +577,185 @@ function BenchmarkTable({ id, rows, metricLabel, caption, onInspect, jump }: {
   );
 }
 
+const LANDSCAPE_COLUMNS = (metricLabel: string) => ['Provider', 'Model', 'Effort', metricLabel, 'Approx. Cost/Task', 'Standing', 'Presets', 'Availability'];
+const ALL_PROVIDERS = '';
+
+/** Every benchmarked model and effort as text, for anyone not using the plot. */
+function LandscapeTable({ id, landscape, metricLabel, benchmarkName, use }: {
+  id: string;
+  landscape: readonly ProviderLandscape[];
+  metricLabel: string;
+  benchmarkName: string;
+  use: (point: LandscapePoint) => string | null;
+}) {
+  const [filter, setFilter] = useState(ALL_PROVIDERS);
+  // A filter for a CLI that was hidden since shows every visible one.
+  const chosen = landscape.some(({ provider }) => provider === filter) ? filter : ALL_PROVIDERS;
+  const shown = landscape.filter(({ provider }) => chosen === ALL_PROVIDERS || provider === chosen);
+  const rows = shown.flatMap(({ points }) => points);
+  const missing = shown.filter(({ points }) => !points.length).map(({ provider }) => providerName(provider));
+  return (
+    <div id={id} className="space-y-2">
+      <label className="flex items-center gap-2">
+        Show results for
+        <select className={settingsInput} value={chosen} onChange={(event) => setFilter(event.currentTarget.value)}>
+          <option value={ALL_PROVIDERS}>All visible CLIs</option>
+          {landscape.map(({ provider }) => <option key={provider} value={provider}>{providerName(provider)}</option>)}
+        </select>
+      </label>
+      {missing.length > 0 && <p className={settingsHelp}>No results in this benchmark: {missing.join(', ')}.</p>}
+      {rows.length > 0 && (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[720px] border-collapse text-left text-xs">
+            <caption className="py-2 text-left text-ctp-subtext0">All benchmarked models · {benchmarkName} · Cheapest first for each CLI</caption>
+            <thead className="bg-surface-0">
+              <tr>{LANDSCAPE_COLUMNS(metricLabel).map((label) => <th key={label} scope="col" className="px-2 py-1.5">{label}</th>)}</tr>
+            </thead>
+            <tbody>
+              {rows.map((point) => (
+                <tr key={point.key} data-testid="helper-pareto-landscape-row" data-provider={point.provider} data-standing={point.standing}
+                  className="border-t border-surface-1 align-top [&>td]:px-2 [&>td]:py-1.5 [&>th]:px-2 [&>th]:py-1.5">
+                  <td>{providerName(point.provider)}</td>
+                  <th scope="row">{point.entry.canonicalModelId}</th>
+                  <td>{point.entry.effort}</td>
+                  <td>{formatSuccess(point.entry)}</td>
+                  <td>{formatCost(point.entry.costUsdPerTask)}</td>
+                  <td>{standingText(point, metricLabel)}</td>
+                  <td>{use(point) ?? 'Not used'}</td>
+                  <td>{availabilityText(point)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const INELIGIBLE_REASON: Record<AutoOptimizeIneligibleReason, string> = {
+  inactive: 'it’s turned off or not available',
+  not_editable: 'its presets can’t be edited here',
+  no_live_models: 'its live model list isn’t available',
+};
+export const AUTO_OPTIMIZE_PENDING = 'Previewing Auto-optimize. Nothing is saved yet.';
+const signed = (value: number, text: string) => `${value > 0 ? '+' : value < 0 ? '−' : '±'}${text}`;
+
+/**
+ * Auto-optimize for a page that edits presets. It only computes from what the
+ * page already loaded. While `open`, the proposal follows the selected
+ * benchmark and the presets, so what is shown is always what would be saved.
+ */
+export function useAutoOptimize(providers: Readonly<Record<string, ProviderRoutingView>> | undefined) {
+  const { benchmarks } = BUNDLED_BENCHMARK_CATALOG;
+  const [open, setOpen] = useState(false);
+  const [benchmarkId, setBenchmarkId] = useState(benchmarks[0]?.id);
+  const proposals = useMemo(() => {
+    const entries = providers ? orderedProviders(providers) : [];
+    return new Map(benchmarks.map((item): [string, AutoOptimizeProposal] => [item.id, computeAutoOptimizeProposal(item, entries)]));
+  }, [benchmarks, providers]);
+  const benchmark = benchmarks.find(({ id }) => id === benchmarkId) ?? benchmarks[0];
+  const proposal = open && benchmark ? proposals.get(benchmark.id) : undefined;
+  const preview = useMemo(() => (proposal ? autoOptimizePreview(proposal) : undefined), [proposal]);
+  return {
+    open, setOpen, benchmark, benchmarkId, setBenchmarkId, proposal, preview,
+    canOptimize: [...proposals.values()].some((item) => item.providers.length > 0),
+  };
+}
+
+function ChangeRow({ provider, change, metricLabel }: { provider: string; change: AutoOptimizeChange; metricLabel: string }) {
+  const { tier, before, after, beforeEntry, afterEntry, costDeltaUsd, scoreDeltaPp, follows, keepsCurrent } = change;
+  return (
+    <li data-testid={`helper-optimize-${provider}-${tier}`} className="border-t border-surface-1 py-1.5">
+      <p className="break-words text-ctp-text">
+        <span className="font-medium">{TIERS[tier]}</span>: {before ? choiceName(before.model, before.effort) : UNAVAILABLE}
+        <span aria-hidden="true"> → </span><span className="sr-only"> changes to </span>
+        {choiceName(after.model, after.effort)}
+      </p>
+      <p className="text-ctp-subtext0">
+        {metricLabel}: {formatSuccess(beforeEntry)} → {formatSuccess(afterEntry)}
+        {scoreDeltaPp !== null && ` (${signed(scoreDeltaPp, `${number.format(Math.abs(scoreDeltaPp))} pp`)})`}
+        {' · Approx. cost/task: '}{formatCost(beforeEntry?.costUsdPerTask)} → {formatCost(afterEntry.costUsdPerTask)}
+        {costDeltaUsd !== null && ` (${signed(costDeltaUsd, formatCost(Math.abs(costDeltaUsd)))})`}
+      </p>
+      {follows && <p className="text-ctp-subtext0">Still follows {TIERS[follows]}.</p>}
+      {keepsCurrent && <p className="text-ctp-subtext0">Keeps this model, saved as its own choice instead of following another tier.</p>}
+    </li>
+  );
+}
+
+/** The Auto-optimize button and its before and after review. Only Apply saves. */
+export function AutoOptimizeControls({ optimize, disabled, busy, error, onApply }: {
+  optimize: ReturnType<typeof useAutoOptimize>;
+  /** Opening is off, because something else is being edited. */
+  disabled?: boolean;
+  busy: boolean;
+  error?: string | null;
+  onApply: () => void;
+}) {
+  const headingId = useId();
+  const heading = useRef<HTMLHeadingElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const wasOpen = useRef(false);
+  const { open, setOpen, benchmark, proposal, canOptimize } = optimize;
+  const shown = !!proposal;
+  useEffect(() => {
+    if (shown) heading.current?.focus();
+    else if (wasOpen.current) trigger.current?.focus();
+    wasOpen.current = shown;
+  }, [shown]);
+  const changed = proposal?.providers.filter(({ changes }) => changes.length > 0) ?? [];
+  const names = (ids: readonly string[]) => ids.map(providerName).join(', ');
+  return (
+    <div className="mb-3 space-y-2 text-xs">
+      <div className="flex items-center gap-2.5">
+        <p className={`${settingsHelp} min-w-0 flex-1`}>
+          {canOptimize ? 'Suggests presets from the selected benchmark, using only models your CLIs offer. You review the changes before anything is saved.'
+            : 'Auto-optimize needs a CLI that is turned on, with a live model list that includes benchmarked models.'}
+        </p>
+        <Button ref={trigger} disabled={disabled || busy || open || !canOptimize} aria-expanded={shown} onClick={() => setOpen(true)} data-testid="helper-optimize">
+          Auto-optimize
+        </Button>
+      </div>
+      {proposal && benchmark && (
+        <section role="region" aria-labelledby={headingId} data-testid="helper-optimize-preview" className="space-y-2 rounded-md border border-surface-1 bg-surface-0 p-2.5"
+          onKeyDown={(event) => { if (event.key === 'Escape' && !busy) setOpen(false); }}>
+          <h4 id={headingId} ref={heading} tabIndex={-1} className="text-[13px] font-semibold text-ctp-text focus:outline-none">Review Auto-optimize changes</h4>
+          <p className={settingsHelp}>
+            {benchmark.name} {benchmark.version}.
+            {proposal.hasChanges ? ' Nothing is saved until you apply. The chart shows the proposed presets over the current ones.'
+              : proposal.providers.length ? ' These presets already match the suggestion, so there is nothing to change.'
+                : ' It has no results for the models your CLIs offer, so there is nothing to suggest. Try another benchmark.'}
+          </p>
+          {changed.map(({ provider, changes }) => (
+            <div key={provider}>
+              <h5 className="font-medium text-ctp-text">{providerName(provider)}</h5>
+              <ul aria-label={`${providerName(provider)} changes`}>
+                {changes.map((change) => <ChangeRow key={change.tier} provider={provider} change={change} metricLabel={benchmark.metricLabel} />)}
+              </ul>
+            </div>
+          ))}
+          <ul className="text-ctp-subtext0" data-testid="helper-optimize-notes">
+            {proposal.unchangedProviders.length > 0 && <li>Already optimal: {names(proposal.unchangedProviders)}.</li>}
+            {proposal.unbenchmarkedProviders.length > 0 && <li>Not benchmarked here, so left unchanged: {names(proposal.unbenchmarkedProviders)}.</li>}
+            {proposal.ineligibleProviders.map(({ provider, reason }) => (
+              <li key={provider}>Left unchanged: {providerName(provider)}, because {INELIGIBLE_REASON[reason]}.</li>
+            ))}
+          </ul>
+          {error && <p className="text-ctp-error" role="alert" data-testid="helper-presets-error">{error}</p>}
+          <div className="flex gap-2">
+            <Button kind="primary" disabled={busy || !proposal.hasChanges} onClick={onApply} data-testid="helper-optimize-apply">Apply</Button>
+            <Button disabled={busy} onClick={() => setOpen(false)} data-testid="helper-optimize-cancel">Cancel</Button>
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
+
 export function HelperParetoChart({
   providers, catalog = BUNDLED_BENCHMARK_CATALOG, preview, pendingLabel, remoteHostName,
-  canJumpToPreset = true, onJumpToPreset, copilotAuto = true,
+  canJumpToPreset = true, onJumpToPreset, copilotAuto = true, benchmarkId: controlledBenchmarkId, onBenchmarkChange,
 }: HelperParetoChartProps) {
   const headingId = useId();
   const tableId = useId();
@@ -439,7 +764,9 @@ export function HelperParetoChart({
   const panel = useRef<HTMLElement>(null);
   const inspectionTrigger = useRef<Element | null>(null);
   const dataToggle = useRef<HTMLButtonElement>(null);
-  const [benchmarkId, setBenchmarkId] = useState(catalog.benchmarks[0]?.id);
+  const landscapeTableId = useId();
+  const [ownBenchmarkId, setOwnBenchmarkId] = useState(catalog.benchmarks[0]?.id);
+  const benchmarkId = controlledBenchmarkId ?? ownBenchmarkId;
   const [preferLog, setPreferLog] = useState(true);
   const [hiddenProviders, setHiddenProviders] = useState<ReadonlySet<string>>(new Set());
   const [tier, setTier] = useState<AutoLevel>('medium');
@@ -447,6 +774,10 @@ export function HelperParetoChart({
   const [focusTier, setFocusTier] = useState<AutoLevel>();
   const [selection, setSelection] = useState<PointReference>();
   const [showTable, setShowTable] = useState(false);
+  const [showLandscape, setShowLandscape] = useState(false);
+  const [hoverKey, setHoverKey] = useState<string>();
+  const [focusKey, setFocusKey] = useState<string>();
+  const [pinnedKey, setPinnedKey] = useState<string>();
 
   const benchmark = catalog.benchmarks.find(({ id }) => id === benchmarkId) ?? catalog.benchmarks[0];
   // Keep preset rows and previews readable with an empty catalog. An empty entry list cannot produce observations.
@@ -454,7 +785,28 @@ export function HelperParetoChart({
   const metricLabel = benchmark?.metricLabel ?? 'Score';
   const providerViews = new Map(providers);
   const inputs = providers.map(([provider, view]) => benchmarkInput(provider, view));
-  const view = buildParetoView({ providers: inputs.filter(({ provider }) => !hiddenProviders.has(provider)), benchmark: benchmark ?? emptyBenchmark, preview });
+  const visibleInputs = inputs.filter(({ provider }) => !hiddenProviders.has(provider));
+  const view = buildParetoView({ providers: visibleInputs, benchmark: benchmark ?? emptyBenchmark, preview });
+  const currentView = preview ? buildParetoView({ providers: visibleInputs, benchmark: benchmark ?? emptyBenchmark }) : undefined;
+  const fullLandscape = useMemo((): ProviderLandscape[] => (benchmark ? buildBenchmarkLandscape(benchmark, providers) : []), [benchmark, providers]);
+  const landscape = fullLandscape.filter(({ provider }) => !hiddenProviders.has(provider));
+  const landscapeCosts = landscape.flatMap(({ points }) => points.flatMap(({ entry }) => (isPlottableEntry(entry) ? [entry.costUsdPerTask] : [])));
+  // Every tier's observation is one of its provider's results, so this covers the tiers too.
+  const costDomain = landscapeCosts.length
+    ? { min: Math.min(...landscapeCosts), max: Math.max(...landscapeCosts), hasZeroCost: landscapeCosts.includes(0) } : view.costDomain;
+  const currentUses = tierUses(currentView ?? view);
+  const previewUses = tierUses(view, ({ pending }) => pending);
+  const landscapeUse = ({ key }: LandscapePoint): string | null => {
+    const describe = (label: string, tiers: AutoLevel[] | undefined) => (tiers ? `${label} ${tiers.map((level) => TIERS[level]).join(', ')}` : null);
+    return [describe('Selected for', currentUses.get(key)), describe('Previewed for', previewUses.get(key))].filter(Boolean).join('. ') || null;
+  };
+  const landscapeKey = hoverKey ?? focusKey ?? pinnedKey;
+  const landscapePoint = landscape.flatMap(({ points }) => points).find(({ key }) => key === landscapeKey);
+  const clearLandscape = () => {
+    setHoverKey(undefined);
+    setFocusKey(undefined);
+    setPinnedKey(undefined);
+  };
   const activeTier = hoverTier ?? focusTier ?? tier;
   const tierIndex = AUTO_LEVELS.indexOf(activeTier);
   const baseline = view.providers.find(({ points }) => points[tierIndex].match.entry !== null) ?? view.providers[0];
@@ -497,7 +849,7 @@ export function HelperParetoChart({
     });
     if (selection?.provider === provider) setSelection(undefined);
   };
-  const logarithmic = preferLog && !view.costDomain.hasZeroCost;
+  const logarithmic = preferLog && !costDomain.hasZeroCost;
   const pending = pendingLabel ?? (rows.some(({ point }) => point.pending) ? 'Previewing unsaved change…' : null);
   const benchmarkName = benchmark ? `${benchmark.name} ${benchmark.version}` : 'Helper benchmarks';
 
@@ -509,18 +861,23 @@ export function HelperParetoChart({
           <label className="flex items-center gap-2">
             Benchmark
             <select className={settingsInput} value={benchmark?.id ?? ''} disabled={!benchmark}
-              onChange={(event) => { setBenchmarkId(event.currentTarget.value); setSelection(undefined); }}>
+              onChange={(event) => {
+                setOwnBenchmarkId(event.currentTarget.value);
+                onBenchmarkChange?.(event.currentTarget.value);
+                setSelection(undefined);
+                clearLandscape();
+              }}>
               {catalog.benchmarks.map((item) => <option key={item.id} value={item.id}>{item.name} {item.version}</option>)}
             </select>
           </label>
           <div role="group" aria-label="Cost axis scale" className="flex gap-1">
-            <Button kind={logarithmic ? 'primary' : 'ghost'} aria-pressed={logarithmic} disabled={view.costDomain.hasZeroCost}
-              aria-describedby={view.costDomain.hasZeroCost ? axisHelpId : undefined} onClick={() => setPreferLog(true)}>Log</Button>
+            <Button kind={logarithmic ? 'primary' : 'ghost'} aria-pressed={logarithmic} disabled={costDomain.hasZeroCost}
+              aria-describedby={costDomain.hasZeroCost ? axisHelpId : undefined} onClick={() => setPreferLog(true)}>Log</Button>
             <Button kind={logarithmic ? 'ghost' : 'primary'} aria-pressed={!logarithmic} onClick={() => setPreferLog(false)}>Linear</Button>
           </div>
         </div>
       </div>
-      {view.costDomain.hasZeroCost && <p id={axisHelpId} className={settingsHelp}>A visible tier costs $0.00 per task. Zero cannot be shown on a log scale.</p>}
+      {costDomain.hasZeroCost && <p id={axisHelpId} className={settingsHelp}>A visible result costs $0.00 per task. Zero cannot be shown on a log scale.</p>}
       <div className="space-y-1 rounded-md border border-surface-1 bg-surface-0/40 p-2.5 text-ctp-subtext0">
         {remoteHostName && <p>Comparing presets for {remoteHostName} against viewer-bundled benchmarks ({catalog.asOf})</p>}
         {benchmark ? (
@@ -591,9 +948,31 @@ export function HelperParetoChart({
           </ul>
         </div>
       )}
-      <Plot view={view} metricLabel={metricLabel} logarithmic={logarithmic} activeTier={activeTier} inspected={inspected?.point}
+      <Plot view={view} currentView={currentView} landscape={landscape} landscapeKey={landscapePoint?.key} pinnedKey={pinnedKey}
+        landscapeUse={landscapeUse} costDomain={costDomain}
+        onLandscapeHover={setHoverKey} onLandscapeFocus={setFocusKey} onLandscapePin={setPinnedKey} onLandscapeDismiss={clearLandscape}
+        metricLabel={metricLabel} logarithmic={logarithmic} activeTier={activeTier} inspected={inspected?.point}
         onPointFocus={setTier}
         onInspect={(point) => { inspectionTrigger.current = document.activeElement; inspect(point); }} onDismiss={() => setSelection(undefined)} />
+      {landscapeCosts.length > 0 && (
+        <div className="min-h-[52px] space-y-0.5 text-ctp-subtext0" data-testid="helper-pareto-landscape-detail">
+          {landscapePoint ? (
+            <>
+              <p className="font-medium text-ctp-text">{entryName(landscapePoint.entry)} · {providerName(landscapePoint.provider)}</p>
+              <p>{metricLabel}: {formatSuccess(landscapePoint.entry)} · Approx. cost/task: {formatCost(landscapePoint.entry.costUsdPerTask)} · {standingText(landscapePoint, metricLabel)}</p>
+              <p>{landscapeUse(landscapePoint) ?? 'Not selected for a tier'} · {availabilityText(landscapePoint)}</p>
+            </>
+          ) : (
+            <p>
+              Small marks are every benchmarked model and effort. Filled marks are on that CLI’s Pareto frontier, joined by a faint guide line.
+              Hollow marks are beaten by a cheaper or higher-scoring result on the same CLI. Point at, focus or select any mark for its details.
+            </p>
+          )}
+        </div>
+      )}
+      {currentView && view.providers.some(({ points }) => points.some(({ pending }) => pending)) && (
+        <p className="text-ctp-subtext0">The dotted path with hollow marks is what presets use now. The solid path is the preview.</p>
+      )}
       {view.providers.some(({ segments }) => segments.some(({ regression }) => regression)) && (
         <p className="text-ctp-yellow">Dashed segments: {regressionWarning(metricLabel)}.</p>
       )}
@@ -637,6 +1016,14 @@ export function HelperParetoChart({
           panel.current?.focus();
         }}
         caption={benchmark ? `${benchmarkName} · ${benchmark.snapshotDate} · ${benchmark.harnessSummary}` : 'Helper presets · No benchmark dataset available'} />}
+      {benchmark && (
+        <div className="space-y-2">
+          <Button onClick={() => setShowLandscape((visible) => !visible)} aria-expanded={showLandscape} aria-controls={showLandscape ? landscapeTableId : undefined}>
+            {showLandscape ? 'Hide all benchmarked models' : 'Show all benchmarked models'}
+          </Button>
+          {showLandscape && <LandscapeTable id={landscapeTableId} landscape={landscape} metricLabel={metricLabel} benchmarkName={benchmarkName} use={landscapeUse} />}
+        </div>
+      )}
     </section>
   );
 }
