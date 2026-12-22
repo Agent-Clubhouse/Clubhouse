@@ -11,15 +11,17 @@ beforeEach(async () => {
   actual = await vi.importActual<typeof import('fs')>('fs');
   for (const name of ['openSync', 'readSync', 'fstatSync', 'closeSync'] as const) vi.mocked(fs[name] as (...args: unknown[]) => unknown).mockReset().mockImplementation(actual[name] as (...args: unknown[]) => unknown);
   root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'passive-json-'))); folder = path.join(root, 'settings'); file = path.join(folder, 'saved.json');
-  fs.mkdirSync(folder); fs.writeFileSync(file, '{"on":true}');
+  fs.mkdirSync(folder); fs.writeFileSync(file, '{"on":true}'); age();
 });
 afterEach(() => { vi.restoreAllMocks(); fs.rmSync(root, { recursive: true, force: true }); });
+/** Dates the folder long ago. Windows moves its times in steps, and two changes within one step would look like none. */
+const age = () => fs.utimesSync(folder, 1, 1);
 const replace = (body: string) => { fs.writeFileSync(`${file}.new`, body); fs.renameSync(`${file}.new`, file); };
 
 describe('one bounded read of a settings file', () => {
   it('returns the content, and the same key until something changes', () => {
     const first = read(); expect(first).toEqual({ raw: { on: true }, missing: false, key: expect.stringMatching(/^[a-f0-9]{64}$/) }); expect(read()).toEqual(first);
-    replace('{"on":true}'); const replaced = read(); expect(replaced).toMatchObject({ raw: { on: true } }); expect(replaced.key).not.toBe(first.key);
+    replace('{"on":true}'); age(); const replaced = read(); expect(replaced).toMatchObject({ raw: { on: true } }); expect(replaced.key).not.toBe(first.key);
     fs.writeFileSync(path.join(folder, 'neighbour'), ''); expect(read().key).not.toBe(replaced.key);
   });
   it('has another key for other content, even if the file looks untouched', () => {
