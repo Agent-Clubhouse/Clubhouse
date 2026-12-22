@@ -6990,7 +6990,6 @@ function isDesktopNetworkMember(fingerprint: string | undefined): boolean {
   return peer?.role === 'member' && peer.kind === 'desktop';
 }
 
-/** MCP Actions inventory under an authenticated foreign reader, outside mutation replay. */
 /** Saved settings read without loading their store. The answer is checked against its files again as it leaves. */
 function savedSettingsRoute(name: string, read: (current: () => void, query: URLSearchParams) => { data: unknown; assertRecoveryCurrent(): void } | 'invalid') {
   return Object.assign(async (ctx: AnnexRouteContext): Promise<void> => {
