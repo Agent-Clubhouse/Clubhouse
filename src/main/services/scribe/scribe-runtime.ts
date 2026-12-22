@@ -10,8 +10,8 @@
  *   contract, (2) active brief/goals/expiresAt, (3) cursor + bounded workingNotes,
  *   and (4) new host-collected raw event batch since cursor explicitly fenced
  *   with a per-pass nonce as untrusted observation data
- * - Direct spend accounting into `scribes.json` via `onChatEvent` +
- *   `RunUsageTracker` (independent of optional `core:usage` diag logs, keeping
+ * - Direct spend accounting into `scribes.json` via the shared run usage
+ *   meter (independent of optional `core:usage` diag logs, keeping
  *   absent provider figures `null` rather than `0`)
  * - Fixed Rule 2 (`access-ceiling.ts`) compliance and automatic `sandbox: 'read-only'`
  *   + `approvalPolicy: 'never'` opt-in on providers that support verified
@@ -23,12 +23,13 @@
 import { randomBytes } from 'crypto';
 import { accessLabel, type AccessLevel } from '../../../shared/agent-access';
 import type { GrantTarget } from '../../../shared/agent-grants';
-import type { ChatEvent } from '../../../shared/chat';
+import type { TokenUsage } from '../../../shared/chat';
+import type { UsageFigures } from '../../../shared/telemetry/helper-usage-contract';
 import type { ActionTrigger } from '../../../shared/actions';
-import { RunUsageTracker, type UsageSample } from '../../telemetry/helper-usage-accounting';
 import { actionsReady, ensureAppAction, removeAppAction, setAppActionGate, type AppActionGate } from '../actions';
 import * as agentConfig from '../agent-config';
 import { onChatEvent } from '../agent-runtime/chat-event-bus';
+import { readRunUsage, subscribeRunUsage, type RunUsageEvent } from '../agent-runtime/run-usage-meter';
 import { accessAbove, callerRunningAccess } from '../clubhouse-mcp/access-ceiling';
 import { isDispatcherAgent } from '../clubhouse-mcp/dispatcher-gate';
 import {
@@ -54,7 +55,7 @@ import {
   unregisterScribeInactivityRulesForScribe,
   type ScribeInactivityAlert,
 } from './inactivity-alerts';
-import { scribeUsageDriverFor, SCRIBE_FALLBACK_PROVIDER_IDS } from './scribe-provider-routing';
+import { SCRIBE_FALLBACK_PROVIDER_IDS } from './scribe-provider-routing';
 import { markScribePassHelper, unmarkScribePassHelper } from './scribe-helper-tracker';
 import { DEFAULT_SPAWN_DISPOSE_WAIT_MS, reapOrphanedScribeJudgeHelpers, stopScribeJudgeEngine } from './scribe-judge';
 import { validateScribeId } from './scribe-paths';
@@ -211,7 +212,7 @@ export interface ScribeRuntimeDeps {
     label?: string,
   ) => () => void;
   unregisterInactivityRulesForScribe: (scribeId: string) => number;
-  onChatEvent: (listener: (event: ChatEvent) => void) => () => void;
+  subscribeRunUsage: (listener: (usage: RunUsageEvent) => void) => () => void;
   dispatcherAgentId: () => string | null;
   callerRunningAccess: (agentId: string) => AccessLevel;
   resolveProjectPath?: (projectId: string) => string | undefined;
@@ -467,19 +468,30 @@ function buildWakeActionInput(
 
 interface ActivePassSpend {
   scribeId: string;
-  tracker: RunUsageTracker;
-  samples: UsageSample[];
-  sawTurnStart: boolean;
+  /** The helper's chat sessions, in the order they appeared. */
+  sessionIds: Set<string>;
+  /** What each finished turn used. */
+  turns: UsageFigures[];
+  /** Turns not yet ended, by turn id, with what they reported so far: a pass can end before its turn does. */
+  openTurns: Map<string, TokenUsage | undefined>;
+  /** Turns already counted: a late report of one never counts it again. */
+  endedTurnIds: Set<string>;
   lastTurnId?: string;
+  /** The running totals when the session ended. The meter forgets them after that. */
+  closing?: readonly UsageFigures[];
 }
 
 function addNullable(a: number | null, b: number | undefined): number | null {
-  if (typeof b !== 'number' || !Number.isFinite(b)) return a;
-  const clean = Math.max(0, Math.trunc(b));
+  if (typeof b !== 'number' || !Number.isFinite(b) || b < 0) return a;
+  const clean = Math.trunc(b);
   return a === null ? clean : a + clean;
 }
 
-function summarizePassSamples(samples: readonly UsageSample[], tracker: RunUsageTracker, nowMs: number): {
+const closingFigures = (helperId: string, sessionIds: ReadonlySet<string>, atMs: number): UsageFigures[] =>
+  readRunUsage(helperId, sessionIds, atMs).finals.map((sample) => sample.figures);
+
+/** What a pass used: its turns, or its closing totals (`closing`) when no turn was counted. */
+function summarizePassUsage(passTurns: readonly UsageFigures[], closing: () => readonly UsageFigures[]): {
   inputTokens: number | null;
   cachedInputTokens: number | null;
   cacheWriteTokens: number | null;
@@ -487,21 +499,20 @@ function summarizePassSamples(samples: readonly UsageSample[], tracker: RunUsage
   reasoningTokens: number | null;
   turns: number;
 } {
-  const effective = samples.length > 0 ? samples : tracker.finalSamples(nowMs);
+  const effective = passTurns.length > 0 ? passTurns : closing();
   let inputTokens: number | null = null;
   let cachedInputTokens: number | null = null;
   let cacheWriteTokens: number | null = null;
   let outputTokens: number | null = null;
   let reasoningTokens: number | null = null;
-  for (const s of effective) {
-    inputTokens = addNullable(inputTokens, s.figures.input);
-    cachedInputTokens = addNullable(cachedInputTokens, s.figures.cachedInput);
-    cacheWriteTokens = addNullable(cacheWriteTokens, s.figures.cacheWrite);
-    outputTokens = addNullable(outputTokens, s.figures.output);
-    reasoningTokens = addNullable(reasoningTokens, s.figures.reasoning);
+  for (const figures of effective) {
+    inputTokens = addNullable(inputTokens, figures.input);
+    cachedInputTokens = addNullable(cachedInputTokens, figures.cachedInput);
+    cacheWriteTokens = addNullable(cacheWriteTokens, figures.cacheWrite);
+    outputTokens = addNullable(outputTokens, figures.output);
+    reasoningTokens = addNullable(reasoningTokens, figures.reasoning);
   }
-  const turns = Math.max(tracker.counts.turns, effective.length);
-  return { inputTokens, cachedInputTokens, cacheWriteTokens, outputTokens, reasoningTokens, turns };
+  return { inputTokens, cachedInputTokens, cacheWriteTokens, outputTokens, reasoningTokens, turns: effective.length };
 }
 
 export class ScribeRuntime {
@@ -1001,9 +1012,10 @@ export class ScribeRuntime {
 
       const passSpend: ActivePassSpend = {
         scribeId: id,
-        tracker: new RunUsageTracker(scribeUsageDriverFor(provider)),
-        samples: [],
-        sawTurnStart: false,
+        sessionIds: new Set(),
+        turns: [],
+        openTurns: new Map(),
+        endedTurnIds: new Set(),
       };
 
       let persistHelperPromise: Promise<unknown> = Promise.resolve();
@@ -1046,14 +1058,13 @@ export class ScribeRuntime {
       helperAgentId = helperAgentId ?? result.helperAgentId;
       if (helperAgentId) markScribePassHelper(helperAgentId);
 
-      // Flush any open turn usage sample if the helper finished without a separate turn_ended event.
-      if (passSpend.tracker.hasOpenTurns) {
-        const closing = passSpend.tracker.turnEnded(passSpend.lastTurnId, { stopReason: 'end_turn' }, this.now());
-        if (closing) passSpend.samples.push(closing);
-      }
+      // Count the open turn, with what it reported, if the helper finished without a separate turn_ended event.
+      const openTurn = passSpend.lastTurnId ?? '';
+      if (passSpend.openTurns.has(openTurn) && !passSpend.endedTurnIds.has(openTurn)) passSpend.turns.push(passSpend.openTurns.get(openTurn) ?? {});
 
-      // Persist direct onChatEvent spend into scribes.json (absent metrics stay null, never 0).
-      const totals = summarizePassSamples(passSpend.samples, passSpend.tracker, this.now());
+      // Persist metered spend into scribes.json (absent metrics stay null, never 0).
+      const totals = summarizePassUsage(passSpend.turns, () =>
+        passSpend.closing ?? (helperAgentId ? closingFigures(helperAgentId, passSpend.sessionIds, this.now()) : []));
       const hasAnyMetric =
         totals.inputTokens !== null
         || totals.cachedInputTokens !== null
@@ -1188,22 +1199,26 @@ export class ScribeRuntime {
 
   private ensureChatSpendListener(): void {
     if (this.unsubChat) return;
-    this.unsubChat = this.deps.onChatEvent((event) => {
+    this.unsubChat = this.deps.subscribeRunUsage(({ event, samples }) => {
       const entry = this.activePassHelpers.get(event.agentId);
       if (!entry) return;
+      entry.sessionIds.add(event.sessionId);
+      const turnKey = event.turnId ?? '';
       if (event.type === 'turn_started') {
-        entry.sawTurnStart = true;
         entry.lastTurnId = event.turnId;
-        entry.tracker.turnStarted(event.turnId, event.ts);
-      } else if (event.type === 'usage') {
-        if (event.data.scope === 'turn' && !entry.tracker.hasOpenTurns) {
+        entry.openTurns.set(turnKey, undefined);
+      } else if (event.type === 'usage' && event.data.scope === 'turn') {
+        if (entry.openTurns.size === 0) {
           entry.lastTurnId = event.turnId;
-          entry.tracker.turnStarted(event.turnId, event.ts);
+          entry.openTurns.set(turnKey, undefined);
         }
-        entry.tracker.usage(event.data, event.turnId);
+        if (event.data.tokens && entry.openTurns.has(turnKey)) entry.openTurns.set(turnKey, event.data.tokens);
       } else if (event.type === 'turn_ended') {
-        const sample = entry.tracker.turnEnded(event.turnId, event.data, event.ts);
-        if (sample) entry.samples.push(sample);
+        entry.openTurns.delete(turnKey);
+        if (event.turnId !== undefined) entry.endedTurnIds.add(event.turnId);
+        for (const sample of samples) entry.turns.push(sample.figures);
+      } else if (event.type === 'session_ended') {
+        entry.closing = closingFigures(event.agentId, entry.sessionIds, event.ts);
       }
     });
   }
@@ -1397,7 +1412,7 @@ export function createDefaultScribeRuntimeDeps(): ScribeRuntimeDeps {
     unregisterCollectorTargets: unregisterScribeTargets,
     registerInactivityAlerts: registerScribeInactivityAlerts,
     unregisterInactivityRulesForScribe: unregisterScribeInactivityRulesForScribe,
-    onChatEvent,
+    subscribeRunUsage,
     dispatcherAgentId: getDispatcherAgentId,
     callerRunningAccess,
     resolveProjectPath: (projectId) => {
