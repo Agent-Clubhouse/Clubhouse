@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Project } from '../../shared/types';
-import type { AgentRuntime, ChatRuntimeSettings } from '../../shared/chat';
+import type { AgentRuntime, ChatRuntimeSettings, ProviderRuntimeSetting } from '../../shared/chat';
 const s = vi.hoisted(() => ({ mode: 'terminal' as 'chat' | 'terminal', running: true, identity: 'original', enabled: true, driver: true,
   provider: 'claude-code', providerRuntime: {} as Record<string, unknown>,
   cacheLoaded: true,
@@ -258,7 +258,7 @@ describe('shared host runtime transition', () => {
 
 describe('runtime preference through resolveLaunchPlan (#5462)', () => {
   const PROVIDERS = ['claude-code', 'codex-cli', 'copilot-cli', 'antigravity-cli'] as const;
-  const SETTINGS = [undefined, { mode: 'terminal' }, { mode: 'chat', driver: 'claude_stream_json' }] as const;
+  const SETTINGS: readonly (ProviderRuntimeSetting | undefined)[] = [undefined, { mode: 'terminal' }, { mode: 'chat', driver: 'claude_stream_json' }];
   const save = (provider: string, overrides: Record<string, unknown> = {}) => {
     s.provider = provider;
     s.config = { ...s.config, orchestrator: provider, ...overrides };
