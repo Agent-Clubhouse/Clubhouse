@@ -19,6 +19,7 @@
 import * as fsp from 'fs/promises';
 import type { TokenUsage } from '../../shared/chat';
 import { addTokenUsage, readClaudeUsage, readCodexUsage } from '../../shared/provider-usage';
+import { providerDescriptor, type TerminalUsageFormat } from '../../shared/providers/descriptors';
 import type { OrchestratorProvider } from '../orchestrators/types';
 import { isSessionCapable } from '../orchestrators/types';
 import { appLog } from './log-service';
@@ -34,11 +35,11 @@ const MAX_LINE_BYTES = 16 * 1024 * 1024;
 const MAX_REMEMBERED_SESSIONS = 256;
 const MAX_REMEMBERED_IDS = 5_000;
 
-export type TerminalUsageFormat = 'claude' | 'codex';
+export type { TerminalUsageFormat };
 
 /** The format of a CLI whose session files are read, by provider id; undefined for one that isn't. */
 export function terminalUsageFormat(providerId: string): TerminalUsageFormat | undefined {
-  return providerId === 'claude-code' ? 'claude' : providerId === 'codex-cli' ? 'codex' : undefined;
+  return providerDescriptor(providerId)?.terminalUsageFormat;
 }
 
 export interface TerminalRunUsage extends RunUsage {
