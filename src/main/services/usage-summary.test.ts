@@ -13,6 +13,7 @@ vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 
 import { forceProviderQuota, readProviderQuota } from './provider-quota';
 import { readProviderUsage } from './provider-usage';
+import { recordUsageTurn, startUsageStore, _resetUsageStoreForTesting } from './usage-attribution-store';
 import { readUsageRecords, readUsageSummary } from './usage-summary';
 
 const NOW = Date.parse('2026-11-24T12:00:00.000Z');
@@ -141,6 +142,165 @@ describe('readUsageSummary', () => {
     expect(summary.providers.find((p) => p.id === 'codex-cli')?.usage).toMatchObject({ turns: 1, input: 3 });
     expect(summary.roles).toEqual([expect.objectContaining({ role: 'helper', turns: 1 })]);
     expect(await readUsageRecords(dir, '2026-11-24')).toHaveLength(1);
+  });
+
+  describe('with the usage store', () => {
+    let storeDir: string;
+    beforeEach(() => { storeDir = path.join(dir, 'usage'); fs.mkdirSync(storeDir); });
+    const track = (since: string, extra = {}) => fs.writeFileSync(path.join(storeDir, 'tracking.json'), JSON.stringify({ version: 1, since, ...extra }));
+    const log = (name: string, ts: string) => fs.writeFileSync(path.join(dir, name), `${JSON.stringify({ t: 'diag', ts, ns: 'core:mcp', msg: 'x' })}\n`);
+    const read = (days: 1 | 7 = 7) => readUsageSummary(days, { dir, storeDir, now: NOW, readQuota: vi.fn(async () => quota), linesRecorded: true });
+
+    it('adds stored and logged turns, counting a turn in both once', async () => {
+      const both = { recordId: 'r1', agentId: 'a', sessionId: 's', turnId: 'turn-1', provider: 'codex-cli', role: 'helper', input: 3, output: 1 };
+      fs.writeFileSync(path.join(storeDir, 'usage-2026-11-24.jsonl'), `\n${line(both)}\n`);
+      fs.writeFileSync(path.join(storeDir, 'usage-2026-11-17.jsonl'), `${line({ ...both, recordId: 'r0' }, '2026-11-17T10:00:00.000Z')}\n`);
+      fs.writeFileSync(path.join(dir, 'telemetry-a.jsonl'), [
+        line(both, '2026-11-24T10:00:00.003Z'),
+        line({ ...both, recordId: undefined, turnId: 'turn-9', input: 5 }, '2026-11-20T10:00:00.000Z'),
+      ].join('\n') + '\n');
+      expect((await read()).providers.find((p) => p.id === 'codex-cli')?.usage).toMatchObject({ turns: 2, input: 8, output: 2 });
+    });
+
+    it('covers days without turns while recording was on', async () => {
+      track('2026-11-10T08:00:00.000Z');
+      expect(await read()).toMatchObject({ since: '2026-11-18', coverageStart: '2026-11-10', partialHistory: false, noLines: true });
+    });
+
+    it('reads other namespaces\' lines as no evidence of usage', async () => {
+      log('telemetry-2026-11-12T10-00-00.000.jsonl', '2026-11-19T10:00:00.000Z');
+      const summary = await read();
+      expect(summary.partialHistory).toBe(true);
+      expect(summary).not.toHaveProperty('coverageStart');
+    });
+
+    const usage = (ts: string, turnId = ts) => line({ agentId: 'a', sessionId: 's', turnId, provider: 'codex-cli', output: 1 }, ts);
+    const drop = (n: number) => JSON.stringify({ t: 'diag', ts: '2026-11-21T10:00:00.000Z', ns: 'core:usage', msg: 'Usage lines dropped over the hourly limit', meta: { dropped: n } });
+    const put = (name: string, ...content: string[]) => fs.writeFileSync(path.join(dir, name), `${content.join('\n')}\n`);
+
+    it.each([
+      ['a rotated first file', () => { put('telemetry-2026-11-20T10-00-00.000.9.jsonl', usage('2026-11-22T10:00:00.000Z')); put('telemetry-2026-11-20T10-00-00.000.10.jsonl', usage('2026-11-23T10:00:00.000Z')); }],
+      ['a missing later file', () => { put('telemetry-2026-11-20T10-00-00.000.jsonl', usage('2026-11-20T10:00:00.000Z')); put('telemetry-2026-11-20T10-00-00.000.2.jsonl', usage('2026-11-22T10:00:00.000Z')); }],
+      ['usage lines over the hourly limit', () => put('telemetry-2026-11-20T10-00-00.000.jsonl', usage('2026-11-20T10:00:00.000Z'), drop(5), usage('2026-11-22T10:00:00.000Z'))],
+      ['lines the recorder dropped', () => put('telemetry-2026-11-20T10-00-00.000.jsonl', usage('2026-11-20T10:00:00.000Z'), '{"t":"dropped","ts":"2026-11-21T10:00:00.000Z","traces":0,"logs":0,"lines":0,"diag":3}', usage('2026-11-22T10:00:00.000Z'))],
+    ])('starts coverage after %s, not at an older fragment', async (_what, write) => {
+      put('telemetry-2026-11-19T10-00-00.000.jsonl', usage('2026-11-19T10:00:00.000Z'));
+      write();
+      track('2026-11-24T09:00:00.000Z');
+      expect(await read()).toMatchObject({ coverageStart: '2026-11-22', partialHistory: true });
+    });
+
+    it('is partial when recording began partway through the first day asked for', async () => {
+      track('2026-11-24T09:00:00.000Z');
+      expect(await read(1)).toMatchObject({ since: '2026-11-24', coverageStart: '2026-11-24', partialHistory: true });
+    });
+
+    it('lets older usage lines move the start back, but not vouch for a period or cross a break', async () => {
+      put('telemetry-2026-11-18T00-00-00.000.jsonl', usage('2026-11-18T00:00:00.000Z'));
+      track('2026-11-21T09:00:00.000Z');
+      expect(await read()).toMatchObject({ coverageStart: '2026-11-18', partialHistory: true });
+      track('2026-11-21T09:00:00.000Z', { resumed: true });
+      expect(await read()).toMatchObject({ coverageStart: '2026-11-21', partialHistory: true });
+    });
+
+    it.each([
+      ['a noted break', { version: 1, broken: true }],
+      ['an unknown version', { version: 2, since: '2026-11-10T08:00:00.000Z' }],
+      ['no version', { since: '2026-11-10T08:00:00.000Z' }],
+    ])('is partial, and joins no logs, with %s in the marker', async (_what, marker) => {
+      put('telemetry-2026-11-18T00-00-00.000.jsonl', usage('2026-11-18T00:00:00.000Z'));
+      fs.writeFileSync(path.join(storeDir, 'tracking.json'), JSON.stringify(marker));
+      const summary = await read();
+      expect(summary.partialHistory).toBe(true);
+      expect(summary).not.toHaveProperty('coverageStart');
+    });
+
+    it('is partial while recording is off, whatever the store covers', async () => {
+      track('2026-11-10T08:00:00.000Z');
+      const summary = await readUsageSummary(7, { dir, storeDir, now: NOW, readQuota: vi.fn(async () => quota), linesRecorded: false });
+      expect(summary).toMatchObject({ coverageStart: '2026-11-10', partialHistory: true });
+    });
+
+    it('counts a turn at midnight on one day only, though the log stamped it later', async () => {
+      const turn = { recordId: 'r1', at: '2026-11-23T23:59:59.999Z', agentId: 'a', sessionId: 's', provider: 'codex-cli', output: 1 };
+      fs.writeFileSync(path.join(storeDir, 'usage-2026-11-23.jsonl'), `${line(turn, turn.at)}\n`);
+      put('telemetry-a.jsonl', line(turn, '2026-11-24T00:00:00.002Z'));
+      const of = async (now: number) => (await readUsageSummary(1, { dir, storeDir, now, readQuota: vi.fn(async () => quota), linesRecorded: true })).providers.find((p) => p.id === 'codex-cli')?.usage?.turns;
+      expect([await of(Date.parse(turn.at)), await of(NOW)]).toEqual([1, undefined]);
+    });
+
+    describe('with a damaged day', () => {
+      const good = () => line({ recordId: 'r1', agentId: 'a', sessionId: 's', provider: 'codex-cli', output: 1 }, '2026-11-20T10:00:00.000Z');
+      beforeEach(() => {
+        track('2026-11-10T08:00:00.000Z');
+        fs.writeFileSync(path.join(storeDir, 'usage-2026-11-23.jsonl'), `${line({ recordId: 'r2', agentId: 'a', provider: 'codex-cli', output: 1 }, '2026-11-23T10:00:00.000Z')}\n`);
+      });
+      const day = (text: string, name = 'usage-2026-11-20.jsonl') => fs.writeFileSync(path.join(storeDir, name), text);
+
+      it.each([
+        ['cut short', '{"ts":"2026-11-20T09'],
+        ['that is no turn', '{"ts":"2026-11-20T09:00:00.000Z","ns":"core:usage","msg":"Usage turn"}'],
+      ])('counts the rest, but starts history the day after a line %s', async (_what, bad) => {
+        day(`${bad}\n${good()}\n`);
+        const summary = await read();
+        expect(summary).toMatchObject({ coverageStart: '2026-11-21', partialHistory: true });
+        expect(summary.providers.find((p) => p.id === 'codex-cli')?.usage?.turns).toBe(2);
+      });
+
+      it('starts history the day after a file it cannot read', async () => {
+        fs.mkdirSync(path.join(storeDir, 'usage-2026-11-20.jsonl'));
+        const summary = await read();
+        expect(summary).toMatchObject({ coverageStart: '2026-11-21', partialHistory: true });
+        expect(summary.providers.find((p) => p.id === 'codex-cli')?.usage?.turns).toBe(1);
+      });
+
+      it('names no start when the damage is today', async () => {
+        day('{"ts', 'usage-2026-11-24.jsonl');
+        const summary = await read();
+        expect(summary.partialHistory).toBe(true);
+        expect(summary).not.toHaveProperty('coverageStart');
+      });
+
+      it('is whole again once the damaged day is out of the period', async () => {
+        day('{"ts\n');
+        expect(await read(1)).toMatchObject({ partialHistory: false });
+      });
+    });
+
+    it('takes a turn, at its own time, as the only sign the logs cover a day', async () => {
+      const other = (msg: string) => JSON.stringify({ t: 'diag', ts: '2026-11-19T10:00:00.000Z', ns: 'core:usage', msg, meta: {} });
+      put('telemetry-2026-11-19T10-00-00.000.jsonl', other('Usage session started'), other('Usage session total'),
+        line({ recordId: 'r1', at: '2026-11-20T23:59:59.999Z', provider: 'codex-cli' }, '2026-11-21T00:00:00.002Z'));
+      expect(await read()).toMatchObject({ coverageStart: '2026-11-20', partialHistory: true });
+    });
+
+    it('is partial, and creates nothing, for a new store with recording off', async () => {
+      fs.rmdirSync(storeDir);
+      startUsageStore({ dir: storeDir, recording: () => false, now: () => NOW });
+      try {
+        recordUsageTurn({ recordId: 'r1' }, NOW);
+        const summary = await readUsageSummary(1, { dir, storeDir, now: NOW, readQuota: vi.fn(async () => quota), linesRecorded: false });
+        expect(summary).toMatchObject({ partialHistory: true, linesRecorded: false, noLines: true });
+        expect(fs.existsSync(storeDir)).toBe(false);
+      } finally {
+        _resetUsageStoreForTesting();
+      }
+    });
+
+    it('counts a turn by its own time when the log line and file are dated just before the period', async () => {
+      put('telemetry-a.jsonl', line({ recordId: 'r1', at: '2026-11-24T00:00:00.000Z', provider: 'codex-cli', output: 1 }, '2026-11-23T23:59:59.000Z'));
+      const beforeMidnight = new Date('2026-11-23T23:59:59.000Z');
+      fs.utimesSync(path.join(dir, 'telemetry-a.jsonl'), beforeMidnight, beforeMidnight);
+      const summary = await read(1);
+      expect(summary.providers.find((p) => p.id === 'codex-cli')?.usage?.turns).toBe(1);
+      expect(summary.coverageStart).toBe('2026-11-24');
+    });
+
+    it('names no start when nothing was ever recorded', async () => {
+      const summary = await read();
+      expect(summary.partialHistory).toBe(true);
+      expect(summary).not.toHaveProperty('coverageStart');
+    });
   });
 
   it('attaches provider-scoped role attribution without copying global totals', async () => {

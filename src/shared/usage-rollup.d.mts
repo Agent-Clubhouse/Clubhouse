@@ -11,7 +11,7 @@ export interface UsageRollupTotals extends Record<UsageRollupFigure, number | nu
   turns: number;
   /** Turns that reported no figure at all. */
   turnsWithoutUsage: number;
-  /** Turns whose line had no turn id: added, but a repeat of one can't be detected. */
+  /** Turns whose line had no record or turn id: added, but a repeat of one can't be detected. */
   turnsWithoutId: number;
   /** Input minus cached input, from turns that report both; `null` when none did. */
   uncachedInput: number | null;
@@ -33,7 +33,7 @@ export interface UsageRollup {
   noLines: boolean;
   /** Session total lines seen and, by design, not added. */
   sessionTotalsSkipped: number;
-  /** Turn lines already counted (same agent, session and turn id). */
+  /** Turn lines already counted (same record id; before those, same agent, session, turn id and time). */
   repeats: number;
   /** Unreadable usage lines, and usage lines without their fields. */
   malformed: number;

@@ -6,7 +6,10 @@
  * Lines go through appLog (`core:usage`), so the logging settings decide
  * whether they are written, at what level, and how long they are kept; the
  * diag tier is local-only and never exported. Nothing here touches telemetry
- * consent or export.
+ * consent or export. Turn lines are also kept in the durable usage store
+ * (usage-attribution-store.ts), under the same settings but its own retention.
+ * Both copies carry one `recordId` and one time (`at` in the log), so a reader
+ * of both counts the turn once, and on the same day.
  *
  * Figures come from the shared run usage meter (run-usage-meter.ts), which counts
  * by RunUsageTracker's rules (telemetry/helper-usage-accounting.ts):
@@ -28,6 +31,7 @@
  *
  * No message text, tool input or output, prompt or credential is read.
  */
+import { randomUUID } from 'crypto';
 import type { TokenUsage } from '../../../shared/chat';
 import type { ChatDriverId } from '../../../shared/chat/capabilities';
 import type { UsageSample } from '../../telemetry/helper-usage-accounting';
@@ -36,6 +40,7 @@ import type { HeadlessRunUsage } from '../headless-usage';
 import { appLog } from '../log-service';
 import { knownAgent } from '../app-event-sources';
 import * as projectStore from '../project-store';
+import { recordUsageTurn } from '../usage-attribution-store';
 import { isDispatcherIdentityAgentId } from '../dispatcher/dispatcher-service';
 import { subscribeRunUsage, type RunUsageEvent } from './run-usage-meter';
 
@@ -107,6 +112,14 @@ function write(msg: string, meta: Record<string, unknown>): void {
   }
   linesThisHour++;
   emit(msg, meta);
+}
+
+/** A finished turn or run. The store has no hourly limit: a line dropped from the log is still counted. */
+function writeTurn(turn: Record<string, unknown>): void {
+  const at = now();
+  const meta = { recordId: randomUUID(), at: new Date(at).toISOString(), ...turn };
+  recordUsageTurn(meta, at);
+  write('Usage turn', meta);
 }
 
 function emit(msg: string, meta: Record<string, unknown>): void {
@@ -196,7 +209,7 @@ function logRunUsage({ event, samples }: RunUsageEvent): void {
       return;
     case 'turn_ended': {
       const [sample] = samples;
-      if (sample) write('Usage turn', { ...who(s), ...(event.turnId && { turnId: event.turnId }), stopReason: event.data.stopReason, ...sampleMeta(sample) });
+      if (sample) writeTurn({ ...who(s), ...(event.turnId && { turnId: event.turnId }), stopReason: event.data.stopReason, ...sampleMeta(sample) });
       return;
     }
     case 'session_ended': {
@@ -241,7 +254,7 @@ function writeRunLine(run: RunLine): void {
     const info = agentInfo(run.agentId);
     const figures: UsageFigures = {};
     for (const k of USAGE_FIGURE_KEYS) if (run.usage?.tokens[k] !== undefined) figures[k] = run.usage.tokens[k];
-    write('Usage turn', {
+    writeTurn({
       agentId: run.agentId,
       role: info.role,
       ...(info.parentAgentId && { parentAgentId: info.parentAgentId }),

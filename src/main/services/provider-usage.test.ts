@@ -166,3 +166,16 @@ it('reports generic Antigravity buckets with their public names and reset times'
     { group: 'Gemini Models', bucket: 'Gemini limit', window: 'weekly', state: 'reported', reason: null, usedPercent: 4, remainingPercent: 96, resetsAt: RESET, limitReached: null },
   ]);
 });
+
+it('passes on where history starts and whether it is partial, and leaves out what an older summary does not say', async () => {
+  state.read.mockResolvedValue({ ...summary(), coverageStart: '2026-12-02', partialHistory: true });
+  expect(await readProviderUsage(7)).toMatchObject({ since: '2026-11-28', coverageStart: '2026-12-02', partialHistory: true });
+  state.read.mockResolvedValue({ ...summary(), coverageStart: FILE, partialHistory: false });
+  const odd = await readProviderUsage(7);
+  expect(odd.partialHistory).toBe(false);
+  expect(odd).not.toHaveProperty('coverageStart');
+  state.read.mockResolvedValue(summary());
+  const older = await readProviderUsage(7);
+  expect(older).not.toHaveProperty('coverageStart');
+  expect(older).not.toHaveProperty('partialHistory');
+});

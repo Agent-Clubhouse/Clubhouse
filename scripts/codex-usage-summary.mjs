@@ -133,9 +133,12 @@ export function summarizeRollouts(files, { since, until } = {}) {
   return { rows: sorted, crossCheck, unkeyed, duplicates, unparsable };
 }
 
-/** A file's lines, read in chunks: a long-running thread's rollout can pass 1 GB. */
+/**
+ * A file's lines, read in chunks: a long-running thread's rollout can pass 1 GB.
+ * `file` is a path, or a descriptor the caller opened, which is closed here.
+ */
 export function* readLines(file) {
-  const fd = fs.openSync(file, 'r');
+  const fd = typeof file === 'number' ? file : fs.openSync(file, 'r');
   try {
     const chunk = Buffer.alloc(8 * 1024 * 1024);
     let rest = Buffer.alloc(0);

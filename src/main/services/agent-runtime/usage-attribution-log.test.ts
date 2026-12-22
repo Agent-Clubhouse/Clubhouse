@@ -10,6 +10,9 @@ vi.mock('../project-store', () => ({
   onProjectsChanged: () => () => {},
 }));
 
+const kept = vi.hoisted(() => ({ turns: [] as Array<Record<string, unknown>>, at: [] as number[] }));
+vi.mock('../usage-attribution-store', () => ({ recordUsageTurn: (meta: Record<string, unknown>, at: number) => { kept.turns.push(meta); kept.at.push(at); } }));
+
 import type { ChatEvent } from '../../../shared/chat';
 import { appLog } from '../log-service';
 import { createDiagnosticsRing, DIAGNOSTICS_CATALOG } from '../framebriar/feedback-diagnostics';
@@ -34,6 +37,8 @@ const agents: Record<string, UsageAgentInfo> = {
 
 beforeEach(() => {
   lines = [];
+  kept.turns = [];
+  kept.at = [];
   now = 1_000_000;
   _resetUsageAttributionForTesting();
   _setUsageAttributionDepsForTesting({
@@ -184,6 +189,20 @@ describe('usage attribution log', () => {
     emit('orch', 'turn_ended', { stopReason: 'end_turn', usage: { input: 1, output: 1 } }, 'late');
     expect(lines.at(-2)).toMatchObject({ msg: 'Usage lines dropped over the hourly limit', meta: { dropped: 6 } });
     expect(lines.at(-1)!.meta.turnId).toBe('late');
+  });
+
+  it('keeps every turn in the usage store under the id its log line has, past the hourly cap, and nothing else', () => {
+    start('orch');
+    for (let i = 0; i < USAGE_LOG_MAX_LINES_PER_HOUR + 5; i++) {
+      emit('orch', 'turn_started', {}, `t${i}`);
+      emit('orch', 'turn_ended', { stopReason: 'end_turn', usage: { input: 1, output: 1 } }, `t${i}`);
+    }
+    emit('orch', 'session_ended', { reason: 'stopped' });
+    logHeadlessRunUsage({ agentId: 'helper', startedAt: 5, outcome: 'completed', usage: undefined });
+    expect(kept.turns).toHaveLength(USAGE_LOG_MAX_LINES_PER_HOUR + 6);
+    expect(new Set(kept.turns.map((t) => t.recordId)).size).toBe(kept.turns.length);
+    expect(turnLines()[0]).toMatchObject({ recordId: kept.turns[0].recordId, at: new Date(kept.at[0]).toISOString() });
+    expect(kept.turns.at(-1)).toMatchObject({ kind: 'run', sessionId: 'headless:5' });
   });
 
   it('writes through appLog at info, with no telemetry bridge, when no test sink is set', () => {
