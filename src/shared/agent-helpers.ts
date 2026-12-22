@@ -29,8 +29,16 @@ export function parentLinkError(
   childId: string,
   parentId: string,
 ): string | null {
+  return parentLinkErrorIn(new Map(agents.map((a) => [a.id, a])), childId, parentId);
+}
+
+/** `parentLinkError` for a caller that checks many links and keeps one index of the agents. */
+export function parentLinkErrorIn(
+  byId: ReadonlyMap<string, Pick<DurableAgentConfig, 'id' | 'parentAgentId'>>,
+  childId: string,
+  parentId: string,
+): string | null {
   if (childId === parentId) return 'An agent cannot be its own parent';
-  const byId = new Map(agents.map((a) => [a.id, a]));
   if (!byId.has(childId)) return 'Agent not found';
   if (!byId.has(parentId)) return 'Parent agent not found';
   const seen = new Set<string>();

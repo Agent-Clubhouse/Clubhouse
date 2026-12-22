@@ -44,6 +44,13 @@ export function guardProjectClose(id: string, action: () => void): void {
   guarded(action, () => id !== loadedProjectId, 'project');
 }
 
+/** Only the active project's git status is shown, so only it is checked: each check starts a git process. */
+function checkActiveGit(get: () => ProjectState): void {
+  const { activeProjectId, projects, gitStatus, checkGit } = get();
+  const project = projects.find((p) => p.id === activeProjectId);
+  if (project && gitStatus[project.id] === undefined) void checkGit(project.id, project.path);
+}
+
 export const useProjectStore = create<ProjectState>((set, get) => ({
   projects: [],
   projectsLoaded: false,
@@ -55,13 +62,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
   setActiveProject: (id) => {
     const switchTo = () => {
       set({ activeProjectId: id });
-      // Check git when switching to a project
-      if (id) {
-        const project = get().projects.find((p) => p.id === id);
-        if (project && get().gitStatus[id] === undefined) {
-          get().checkGit(id, project.path);
-        }
-      }
+      checkActiveGit(get);
     };
     // Switching away unmounts the agent settings pane, so it asks first when
     // that holds unsaved edits (#4509). Choosing the current project doesn't.
@@ -79,10 +80,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
       throw err;
     }
     set({ projects, projectsLoaded: true, projectsError: null });
-    // Check git status for all projects
-    for (const p of projects) {
-      get().checkGit(p.id, p.path);
-    }
+    checkActiveGit(get);
     // Load icons for projects that have them
     for (const p of projects) {
       if (p.icon) {
@@ -109,6 +107,8 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     const added = get().projectsLoaded ? listed.filter((p) => !knownIds.has(p.id)) : [];
     if (added.length === 0 && updated.every((p, i) => p === known[i])) return;
     set({ projects: [...updated, ...added] });
+    // A project can be opened before the list that has it arrives.
+    checkActiveGit(get);
     const iconChanged = updated.filter((p, i) => p.icon !== known[i].icon);
     set((s) => {
       const projectIcons = { ...s.projectIcons };
@@ -116,10 +116,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
       return { projectIcons };
     });
     for (const p of iconChanged) void get().loadProjectIcon(p);
-    for (const p of added) {
-      void get().checkGit(p.id, p.path);
-      if (p.icon) void get().loadProjectIcon(p);
-    }
+    for (const p of added) if (p.icon) void get().loadProjectIcon(p);
   },
 
   addProject: async (path) => {
@@ -151,6 +148,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
             : s.activeProjectId;
         return { projects, activeProjectId, gitStatus, projectIcons };
       });
+      checkActiveGit(get);
       useBadgeStore.getState().clearProjectBadges(id);
       // If settings was scoped to the removed project, fall back to app-level
       // so re-entering settings doesn't land on an empty "Select a project" state.

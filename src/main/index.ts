@@ -362,93 +362,6 @@ app.on('ready', async () => {
   installPluginIsolationProbe();
   // Dormant in production: isolated plugin runtime host (#4939 step 4).
   installPluginIsolatedRuntime();
-  // In the background, never blocking startup: the settings migration (D61), and the built-in
-  // agent parts (#2902) install or update, then sleeping legacy-configured agents switch to managed once (D59).
-  void import('./services/managed-agents/auto-migrate').then(({ startManagedAtAppStart }) => startManagedAtAppStart(
-    () => import('./services/managed-agents').then(({ ensureBuiltinsOnce }) => ensureBuiltinsOnce()),
-  )).catch((err) => {
-    appLog('core:managed', 'warn', 'The managed agents startup work stopped', { meta: { code: codeOf(err) } });
-  });
-  // The app event bus (#2950): fed from here on, then "Clubhouse started" once subscribers listen.
-  void import('./services/app-event-sources').then(async ({ startAppEventSources, publishAppStarted }) => {
-    await startAppEventSources();
-    // A deleted orchestrator's disposed helpers go with it, and once, those left from before (#3186).
-    try {
-      const { startDisposedHelperCleanup, removeOrphanedDisposedHelpersOnce } = await import('./services/disposed-helper-cleanup');
-      startDisposedHelperCleanup();
-      void removeOrphanedDisposedHelpersOnce().catch((err) => {
-        appLog('core:agent-config', 'warn', 'The disposed helper cleanup stopped', { meta: { code: codeOf(err) } });
-      });
-    } catch (err) {
-      appLog('core:agent-config', 'warn', 'The disposed helper cleanup did not start', { meta: { code: codeOf(err) } });
-    }
-    // Actions (#2918) subscribe before "Clubhouse started" goes out.
-    try {
-      const { startActions, observeActions } = await import('./services/actions');
-      // Telemetry listens first, so the "Clubhouse started" triggers are counted. It never changes a run.
-      installActionsTelemetry(observeActions);
-      await startActions();
-    } catch (err) {
-      appLog('core:actions', 'error', 'Actions did not start', { meta: { code: codeOf(err) } });
-    }
-    // The Dispatcher's hidden upkeep and check-ins (#3040) are Actions, so they start after them.
-    try {
-      const { startDispatcherBackground } = await import('./services/dispatcher/dispatcher-background');
-      startDispatcherBackground();
-    } catch (err) {
-      appLog('core:dispatcher', 'warn', 'The Dispatcher background work did not start', { meta: { code: codeOf(err) } });
-    }
-    // Helper ownership: questions and reports wait for a sleeping owner, and shoulder taps remind owners of their helpers.
-    try {
-      const { startHelperOwnership } = await import('./services/helper-ownership');
-      if (!startupLifetime.signal.aborted) startHelperOwnership();
-    } catch (err) {
-      appLog('core:orchestration', 'warn', 'Helper ownership did not start', { meta: { code: codeOf(err) } });
-    }
-    // Durable-agent quota stall & near-limit alerting (#4764, Stage 1 of #4763).
-    try {
-      const { startQuotaStallMonitor } = await import('./services/quota-stall-monitor');
-      if (!startupLifetime.signal.aborted) stopQuotaStallMonitor = startQuotaStallMonitor();
-    } catch (err) {
-      appLog('core:dispatcher', 'warn', 'The quota stall monitor did not start', { meta: { code: codeOf(err) } });
-    }
-    // Deterministic host-owned Scribe inactivity alerts (#4753, part of #4748).
-    try {
-      const { startScribeInactivityEngine } = await import('./services/scribe/inactivity-alerts');
-      if (!startupLifetime.signal.aborted) stopScribeInactivityEngine = startScribeInactivityEngine();
-    } catch (err) {
-      appLog('core:scribe', 'warn', 'The Scribe inactivity engine did not start', { meta: { code: codeOf(err) } });
-    }
-    // Opt-in durable-agent safe-point Auto failover (#4766, Stage 3 of #4763).
-    try {
-      const { startDurableAgentAutoFailover } = await import('./services/durable-agent-auto-failover');
-      if (!startupLifetime.signal.aborted) stopDurableAutoFailover = startDurableAgentAutoFailover();
-    } catch (err) {
-      appLog('core:agent', 'warn', 'The durable-agent Auto failover monitor did not start', { meta: { code: codeOf(err) } });
-    }
-    // Time-bounded Scribe runtime loop (#4755, part of #4748).
-    try {
-      const { startScribeRuntime } = await import('./services/scribe/scribe-runtime');
-      if (!startupLifetime.signal.aborted) stopScribeRuntime = startScribeRuntime();
-    } catch (err) {
-      appLog('core:scribe', 'warn', 'The Scribe runtime did not start', { meta: { code: codeOf(err) } });
-    }
-    startDevicePresence();
-    publishAppStarted();
-  }).catch((err) => {
-    appLog('core:app-events', 'warn', 'The app event bus did not start', { meta: { code: codeOf(err) } });
-  });
-  // Commits, branch switches and remote-tracking updates for the bus (#2955).
-  void import('./services/git-watcher').then(({ startGitWatcher }) => startGitWatcher()).catch((err) => {
-    appLog('core:app-events', 'warn', 'The git watcher did not start', { meta: { code: codeOf(err) } });
-  });
-  // Provider profiles were removed (#2749): one log line, once, for anyone who had saved some.
-  void import('./services/provider-profiles-removed').then(async ({ noteRemovedProviderProfiles, postRemovedProfilesNotice }) => {
-    await noteRemovedProviderProfiles();
-    await postRemovedProfilesNotice();
-  }).catch((err) => {
-    appLog('core:agent', 'warn', 'Could not check for removed provider profiles', { meta: { code: codeOf(err) } });
-  });
   buildMenu();
 
   // A paired device's voice call can't outlive this host going to sleep (voice broker contract).
@@ -593,6 +506,96 @@ app.on('ready', async () => {
   if (startupLifetime.signal.aborted) return;
   startupCanCreateWindow = true;
   createWindow();
+
+  // Everything below starts after the window does, so the window isn't created late (#4460).
+
+  // In the background, never blocking startup: the settings migration (D61), and the built-in
+  // agent parts (#2902) install or update, then sleeping legacy-configured agents switch to managed once (D59).
+  void import('./services/managed-agents/auto-migrate').then(({ startManagedAtAppStart }) => startManagedAtAppStart(
+    () => import('./services/managed-agents').then(({ ensureBuiltinsOnce }) => ensureBuiltinsOnce()),
+  )).catch((err) => {
+    appLog('core:managed', 'warn', 'The managed agents startup work stopped', { meta: { code: codeOf(err) } });
+  });
+  // The app event bus (#2950): fed from here on, then "Clubhouse started" once subscribers listen.
+  void import('./services/app-event-sources').then(async ({ startAppEventSources, publishAppStarted }) => {
+    await startAppEventSources();
+    // A deleted orchestrator's disposed helpers go with it, and once, those left from before (#3186).
+    try {
+      const { startDisposedHelperCleanup, removeOrphanedDisposedHelpersOnce } = await import('./services/disposed-helper-cleanup');
+      startDisposedHelperCleanup();
+      void removeOrphanedDisposedHelpersOnce().catch((err) => {
+        appLog('core:agent-config', 'warn', 'The disposed helper cleanup stopped', { meta: { code: codeOf(err) } });
+      });
+    } catch (err) {
+      appLog('core:agent-config', 'warn', 'The disposed helper cleanup did not start', { meta: { code: codeOf(err) } });
+    }
+    // Actions (#2918) subscribe before "Clubhouse started" goes out.
+    try {
+      const { startActions, observeActions } = await import('./services/actions');
+      // Telemetry listens first, so the "Clubhouse started" triggers are counted. It never changes a run.
+      installActionsTelemetry(observeActions);
+      await startActions();
+    } catch (err) {
+      appLog('core:actions', 'error', 'Actions did not start', { meta: { code: codeOf(err) } });
+    }
+    // The Dispatcher's hidden upkeep and check-ins (#3040) are Actions, so they start after them.
+    try {
+      const { startDispatcherBackground } = await import('./services/dispatcher/dispatcher-background');
+      startDispatcherBackground();
+    } catch (err) {
+      appLog('core:dispatcher', 'warn', 'The Dispatcher background work did not start', { meta: { code: codeOf(err) } });
+    }
+    // Helper ownership: questions and reports wait for a sleeping owner, and shoulder taps remind owners of their helpers.
+    try {
+      const { startHelperOwnership } = await import('./services/helper-ownership');
+      if (!startupLifetime.signal.aborted) startHelperOwnership();
+    } catch (err) {
+      appLog('core:orchestration', 'warn', 'Helper ownership did not start', { meta: { code: codeOf(err) } });
+    }
+    // Durable-agent quota stall & near-limit alerting (#4764, Stage 1 of #4763).
+    try {
+      const { startQuotaStallMonitor } = await import('./services/quota-stall-monitor');
+      if (!startupLifetime.signal.aborted) stopQuotaStallMonitor = startQuotaStallMonitor();
+    } catch (err) {
+      appLog('core:dispatcher', 'warn', 'The quota stall monitor did not start', { meta: { code: codeOf(err) } });
+    }
+    // Deterministic host-owned Scribe inactivity alerts (#4753, part of #4748).
+    try {
+      const { startScribeInactivityEngine } = await import('./services/scribe/inactivity-alerts');
+      if (!startupLifetime.signal.aborted) stopScribeInactivityEngine = startScribeInactivityEngine();
+    } catch (err) {
+      appLog('core:scribe', 'warn', 'The Scribe inactivity engine did not start', { meta: { code: codeOf(err) } });
+    }
+    // Opt-in durable-agent safe-point Auto failover (#4766, Stage 3 of #4763).
+    try {
+      const { startDurableAgentAutoFailover } = await import('./services/durable-agent-auto-failover');
+      if (!startupLifetime.signal.aborted) stopDurableAutoFailover = startDurableAgentAutoFailover();
+    } catch (err) {
+      appLog('core:agent', 'warn', 'The durable-agent Auto failover monitor did not start', { meta: { code: codeOf(err) } });
+    }
+    // Time-bounded Scribe runtime loop (#4755, part of #4748).
+    try {
+      const { startScribeRuntime } = await import('./services/scribe/scribe-runtime');
+      if (!startupLifetime.signal.aborted) stopScribeRuntime = startScribeRuntime();
+    } catch (err) {
+      appLog('core:scribe', 'warn', 'The Scribe runtime did not start', { meta: { code: codeOf(err) } });
+    }
+    startDevicePresence();
+    publishAppStarted();
+  }).catch((err) => {
+    appLog('core:app-events', 'warn', 'The app event bus did not start', { meta: { code: codeOf(err) } });
+  });
+  // Commits, branch switches and remote-tracking updates for the bus (#2955).
+  void import('./services/git-watcher').then(({ startGitWatcher }) => startGitWatcher()).catch((err) => {
+    appLog('core:app-events', 'warn', 'The git watcher did not start', { meta: { code: codeOf(err) } });
+  });
+  // Provider profiles were removed (#2749): one log line, once, for anyone who had saved some.
+  void import('./services/provider-profiles-removed').then(async ({ noteRemovedProviderProfiles, postRemovedProfilesNotice }) => {
+    await noteRemovedProviderProfiles();
+    await postRemovedProfilesNotice();
+  }).catch((err) => {
+    appLog('core:agent', 'warn', 'Could not check for removed provider profiles', { meta: { code: codeOf(err) } });
+  });
 
   // Framebriar screenshot feedback: restores enrollment and resumes queued reports.
   startFeedback();
