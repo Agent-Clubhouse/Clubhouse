@@ -458,7 +458,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/chrome/ChromeBody.tsx","sha256":"4356ef82c1a52dead23153436f5cb00c4a0e9bdf809958619978df6bc9b87018"},
     {"file":"src/renderer/chrome/agentPanelScope.ts","sha256":"85d170b21c19d9216fe4301ab71ea8bc04a520db7387bf059b55c6218ed47c9d"},
     {"file":"src/renderer/chrome/agentPanelStore.ts","sha256":"78676707bb492701fd920a2809a81154182344eac43f8d98f1431415a8bbbb6c"},
-    {"file":"src/renderer/chrome/AgentPanelShell.tsx","sha256":"d11618821cad08f7b87210a7c8805d8301c009c2d5b6d1e949004031d4a36e96"},
+    {"file":"src/renderer/chrome/AgentPanelShell.tsx","sha256":"f3d38a83a519f09e0375d703f937913b323117c4d9b4cab4f676345ce8d68d53"},
     {"file":"src/renderer/chrome/AgentPanelRail.tsx","sha256":"0c318826b5ea6b98e412f04f6a612ddb7ba7e06cbe5673396a11f2c23d132651"},
     {"file":"src/main/services/agent-config.ts","sha256":"9c59bdb7d226708b62234ce3f9909891d43fbc735593db37fe1327ef98a0d861"},
     {"file":"src/main/services/managed-agents/helpers.ts","sha256":"977e4f829685b5da1801d778c8026f5a6f68ea447b0ca7678404ac06be4c1b9e"},
