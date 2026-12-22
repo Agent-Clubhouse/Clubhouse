@@ -4,11 +4,21 @@ import { readCopilotHooksConfig } from '../orchestrators/copilot-hooks-config';
 import { ClaudeCodeProvider } from '../orchestrators/claude-code-provider';
 
 vi.mock('fs/promises', () => ({
-  readFile: vi.fn(() => Promise.reject(new Error('ENOENT'))),
+  readFile: vi.fn(() => Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }))),
+  realpath: vi.fn((file: string) => Promise.resolve(file)),
   writeFile: vi.fn(() => Promise.resolve(undefined)),
   unlink: vi.fn(() => Promise.resolve(undefined)),
   mkdir: vi.fn(() => Promise.resolve(undefined)),
 }));
+
+// The atomic write lands in the same in-memory writeFile the assertions read.
+vi.mock('../util/atomic-file', async (importOriginal) => {
+  const io = await import('fs/promises');
+  return {
+    ...await importOriginal<typeof import('../util/atomic-file')>(),
+    replaceFile: vi.fn((file: string, body: string) => io.writeFile(file, body, 'utf-8')),
+  };
+});
 
 vi.mock('./fs-utils', () => ({
   pathExists: vi.fn(() => Promise.resolve(false)),
@@ -19,6 +29,7 @@ vi.mock('./log-service', () => ({
 }));
 
 import * as fsp from 'fs/promises';
+import { replaceFile } from '../util/atomic-file';
 import { pathExists } from './fs-utils';
 import { appLog } from './log-service';
 import {
@@ -35,6 +46,8 @@ import {
 
 const CLUBHOUSE_HOOK_CMD = 'cat | curl -s -X POST http://127.0.0.1:9999/hook/${CLUBHOUSE_AGENT_ID} -H \'Content-Type: application/json\' -H "X-Clubhouse-Nonce: ${CLUBHOUSE_HOOK_NONCE}" --data-binary @- || true';
 const COPILOT_OWNED_ENTRY = { type: 'command', bash: CLUBHOUSE_HOOK_CMD.replace('${CLUBHOUSE_AGENT_ID}', '${CLUBHOUSE_AGENT_ID}/preToolUse'), timeoutSec: 5 };
+
+const fsError = (code: string) => Object.assign(new Error(code), { code });
 
 describe('config-pipeline', () => {
   beforeEach(() => {
@@ -160,7 +173,7 @@ describe('config-pipeline', () => {
     });
 
     it('stores null when file does not exist', async () => {
-      vi.mocked(fsp.readFile).mockRejectedValue(new Error('ENOENT'));
+      vi.mocked(fsp.readFile).mockRejectedValue(fsError('ENOENT'));
 
       await snapshotFile('agent-1', '/project/.claude/settings.local.json');
 
@@ -208,23 +221,28 @@ describe('config-pipeline', () => {
   });
 
   describe('restore failure telemetry', () => {
-    async function failRestore(filePath: string) {
-      vi.mocked(fsp.readFile).mockResolvedValueOnce('original');
+    async function failRestore(filePath: string, failing: 'read' | 'write') {
+      vi.mocked(fsp.readFile).mockResolvedValueOnce('{}');
       await snapshotFile('agent-1', filePath);
-      // Reading the current file fails, then writing the original back fails too.
       const denied = new Error(`EACCES: permission denied, open '${filePath}'`);
-      vi.mocked(fsp.readFile).mockRejectedValueOnce(denied);
-      vi.mocked(fsp.writeFile).mockRejectedValueOnce(denied);
+      if (failing === 'read') {
+        vi.mocked(fsp.readFile).mockRejectedValueOnce(denied);
+      } else {
+        vi.mocked(fsp.readFile).mockResolvedValueOnce('{}');
+        vi.mocked(replaceFile).mockRejectedValueOnce(denied);
+      }
       await restoreForAgent('agent-1');
       const call = vi.mocked(appLog).mock.calls.find((c) => c[2] === 'Failed to restore');
       return (call?.[3] as { telemetry?: { event: string; attrs?: Array<{ key: string; value: unknown }> } } | undefined)?.telemetry;
     }
 
     it.each([
-      ['/secret-project/.codex/config.toml', 'toml'],
-      ['/secret-project/.claude/settings.local.json', 'json'],
-    ])('%s sends only the file format (%s)', async (filePath, format) => {
-      const telemetry = await failRestore(filePath);
+      ['/secret-project/.codex/config.toml', 'toml', 'read'],
+      ['/secret-project/.codex/config.toml', 'toml', 'write'],
+      ['/secret-project/.claude/settings.local.json', 'json', 'read'],
+      ['/secret-project/.claude/settings.local.json', 'json', 'write'],
+    ] as const)('%s sends only the file format (%s, failed %s)', async (filePath, format, failing) => {
+      const telemetry = await failRestore(filePath, failing);
       expect(telemetry).toEqual({
         event: 'clubhouse.config.restore_failed',
         attrs: [{ key: 'clubhouse.config.format', kind: 'enum', value: format }],
@@ -249,29 +267,27 @@ describe('config-pipeline', () => {
       expect(JSON.parse(written).mcpServers.user).toEqual({ command: 'u' });
     });
 
-    it('scrubs the nonce from a pre-#2222 snapshot it writes back when the current file is corrupt', async () => {
+    it('does not write a pre-#2222 snapshot back over a corrupt current file', async () => {
       vi.mocked(fsp.readFile).mockResolvedValueOnce(JSON.stringify({ mcpServers: { clubhouse: bridgeWithNonce } }));
       await snapshotFile('agent-1', '/wt/.mcp.json');
       vi.mocked(fsp.readFile).mockResolvedValueOnce('{ not json');
 
       await restoreForAgent('agent-1');
 
-      const written = vi.mocked(fsp.writeFile).mock.calls[0][1] as string;
-      expect(written).not.toContain(STALE);
-      expect(JSON.parse(written).mcpServers).toEqual({});
+      expect(fsp.writeFile).not.toHaveBeenCalled();
+      expect(fsp.unlink).not.toHaveBeenCalled();
     });
 
-    it('scrubs the nonce from a TOML snapshot it writes back when the current file is unreadable', async () => {
+    it('does not write a TOML snapshot back when the current file is unreadable', async () => {
       const original = `[mcp_servers.clubhouse.env]\nCLUBHOUSE_HOOK_NONCE = "${STALE}"\nKEEP = "1"\n`;
       vi.mocked(fsp.readFile).mockResolvedValueOnce(original);
       await snapshotFile('agent-1', '/wt/.codex/config.toml');
-      vi.mocked(fsp.readFile).mockRejectedValueOnce(new Error('EACCES'));
+      vi.mocked(fsp.readFile).mockRejectedValueOnce(fsError('EACCES'));
 
       await restoreForAgent('agent-1');
 
-      const written = vi.mocked(fsp.writeFile).mock.calls[0][1] as string;
-      expect(written).not.toContain(STALE);
-      expect(written).toContain('KEEP = "1"');
+      expect(fsp.writeFile).not.toHaveBeenCalled();
+      expect(fsp.unlink).not.toHaveBeenCalled();
     });
   });
 
@@ -285,7 +301,7 @@ describe('config-pipeline', () => {
       const state = { content: null as string | null };
       vi.mocked(fsp.readFile).mockImplementation(async (p) => {
         if (String(p) === gatedPath) await gate;
-        if (String(p) !== file || state.content === null) throw new Error('ENOENT');
+        if (String(p) !== file || state.content === null) throw fsError('ENOENT');
         return state.content;
       });
       vi.mocked(fsp.writeFile).mockImplementation(async (p, data) => { if (String(p) === file) state.content = String(data); });
@@ -295,7 +311,7 @@ describe('config-pipeline', () => {
     }
 
     afterEach(() => {
-      vi.mocked(fsp.readFile).mockImplementation(() => Promise.reject(new Error('ENOENT')));
+      vi.mocked(fsp.readFile).mockImplementation(() => Promise.reject(fsError('ENOENT')));
       vi.mocked(fsp.writeFile).mockImplementation(() => Promise.resolve(undefined));
       vi.mocked(fsp.unlink).mockImplementation(() => Promise.resolve(undefined));
       vi.mocked(pathExists).mockImplementation(() => Promise.resolve(false));
@@ -341,7 +357,7 @@ describe('config-pipeline', () => {
     it.each([false, true])('removes JSON bridges and scrubs user-server nonces (original=%s)', async (existing) => {
       const file = path.join('project', '.mcp.json');
       if (existing) vi.mocked(fsp.readFile).mockResolvedValueOnce('{"mcpServers":{}}');
-      else vi.mocked(fsp.readFile).mockRejectedValueOnce(new Error('ENOENT'));
+      else vi.mocked(fsp.readFile).mockRejectedValueOnce(fsError('ENOENT'));
       await snapshotFile('agent-1', file);
       vi.mocked(pathExists).mockResolvedValueOnce(true);
       vi.mocked(fsp.readFile).mockResolvedValueOnce(JSON.stringify({
@@ -359,7 +375,7 @@ describe('config-pipeline', () => {
 
     it('deletes a newly created JSON file containing only the bridge', async () => {
       const file = path.join('project', '.mcp.json');
-      vi.mocked(fsp.readFile).mockRejectedValueOnce(new Error('ENOENT'));
+      vi.mocked(fsp.readFile).mockRejectedValueOnce(fsError('ENOENT'));
       await snapshotFile('agent-1', file);
       vi.mocked(pathExists).mockResolvedValueOnce(true);
       vi.mocked(fsp.readFile).mockResolvedValueOnce(JSON.stringify({
@@ -370,7 +386,7 @@ describe('config-pipeline', () => {
       expect(fsp.writeFile).not.toHaveBeenCalled();
     });
 
-    it('preserves a user-authored reserved server through corrupt-file fallback', async () => {
+    it('preserves a user-authored reserved server through cleanup', async () => {
       const original = {
         mcpServers: {
           clubhouse: { command: 'user-server' },
@@ -383,7 +399,7 @@ describe('config-pipeline', () => {
       const file = path.join('project', '.mcp.json');
       vi.mocked(fsp.readFile).mockResolvedValueOnce(JSON.stringify(original));
       await snapshotFile('agent-1', file);
-      vi.mocked(fsp.readFile).mockResolvedValueOnce('{broken');
+      vi.mocked(fsp.readFile).mockResolvedValueOnce(JSON.stringify(original));
       await restoreForAgent('agent-1');
       expect(JSON.parse(vi.mocked(fsp.writeFile).mock.calls[0][1] as string)).toEqual({
         mcpServers: { clubhouse: { command: 'user-server' }, user: { command: 'user', env: { KEEP: 'yes' } } },
@@ -396,7 +412,7 @@ describe('config-pipeline', () => {
       const file = path.join('project', '.mcp.json');
       const own = { command: 'node', args: ['server.js', '--label', 'clubhouse-mcp-bridge'] };
       if (existing) vi.mocked(fsp.readFile).mockResolvedValueOnce('{"mcpServers":{}}');
-      else vi.mocked(fsp.readFile).mockRejectedValueOnce(new Error('ENOENT'));
+      else vi.mocked(fsp.readFile).mockRejectedValueOnce(fsError('ENOENT'));
       await snapshotFile('agent-1', file);
       vi.mocked(pathExists).mockResolvedValueOnce(true);
       vi.mocked(fsp.readFile).mockResolvedValueOnce(JSON.stringify({ mcpServers: { own } }));
@@ -454,7 +470,7 @@ describe('config-pipeline', () => {
     });
 
     it('deletes file when original was null and only clubhouse hooks remain', async () => {
-      vi.mocked(fsp.readFile).mockRejectedValue(new Error('ENOENT'));
+      vi.mocked(fsp.readFile).mockRejectedValue(fsError('ENOENT'));
 
       await snapshotFile('agent-1', '/project/.claude/settings.local.json');
 
@@ -477,7 +493,7 @@ describe('config-pipeline', () => {
     });
 
     it('preserves file when original was null but permissions were added', async () => {
-      vi.mocked(fsp.readFile).mockRejectedValue(new Error('ENOENT'));
+      vi.mocked(fsp.readFile).mockRejectedValue(fsError('ENOENT'));
 
       await snapshotFile('agent-1', '/project/.claude/settings.local.json');
 
@@ -504,7 +520,7 @@ describe('config-pipeline', () => {
     });
 
     it('does not delete file when original was null and file already gone', async () => {
-      vi.mocked(fsp.readFile).mockRejectedValue(new Error('ENOENT'));
+      vi.mocked(fsp.readFile).mockRejectedValue(fsError('ENOENT'));
       vi.mocked(pathExists).mockResolvedValue(false);
 
       await snapshotFile('agent-1', '/project/.claude/settings.local.json');
@@ -566,7 +582,7 @@ describe('config-pipeline', () => {
       expect(hasSnapshot('/project/.claude/settings.local.json')).toBe(false);
     });
 
-    it('falls back to original snapshot when current file is corrupt', async () => {
+    it('leaves a corrupt current file alone instead of writing the snapshot over it', async () => {
       vi.mocked(fsp.readFile).mockResolvedValueOnce('{"user": true}');
 
       await snapshotFile('agent-1', '/project/.claude/settings.local.json');
@@ -576,11 +592,8 @@ describe('config-pipeline', () => {
 
       await restoreForAgent('agent-1');
 
-      expect(fsp.writeFile).toHaveBeenCalledWith(
-        path.resolve('/project/.claude/settings.local.json'),
-        '{"user": true}',
-        'utf-8',
-      );
+      expect(fsp.writeFile).not.toHaveBeenCalled();
+      expect(fsp.unlink).not.toHaveBeenCalled();
     });
 
     // ── TOML restore tests ─────────────────────────────────────
@@ -613,7 +626,7 @@ describe('config-pipeline', () => {
     });
 
     it('deletes TOML config when file did not exist and only clubhouse remains', async () => {
-      vi.mocked(fsp.readFile).mockRejectedValueOnce(new Error('ENOENT'));
+      vi.mocked(fsp.readFile).mockRejectedValueOnce(fsError('ENOENT'));
 
       await snapshotFile('agent-1', '/project/.codex/config.toml');
 
@@ -629,7 +642,7 @@ describe('config-pipeline', () => {
     });
 
     it('preserves non-clubhouse content in TOML when file did not exist', async () => {
-      vi.mocked(fsp.readFile).mockRejectedValueOnce(new Error('ENOENT'));
+      vi.mocked(fsp.readFile).mockRejectedValueOnce(fsError('ENOENT'));
 
       await snapshotFile('agent-1', '/project/.codex/config.toml');
 
@@ -652,21 +665,18 @@ describe('config-pipeline', () => {
       expect(written).not.toContain('[mcp_servers.clubhouse]');
     });
 
-    it('falls back to original TOML when current file is unreadable', async () => {
+    it('leaves an unreadable TOML file alone instead of writing the snapshot over it', async () => {
       const originalToml = '[mcp_servers.user-server]\ncommand = "python"\n';
       vi.mocked(fsp.readFile).mockResolvedValueOnce(originalToml);
 
       await snapshotFile('agent-1', '/project/.codex/config.toml');
 
-      vi.mocked(fsp.readFile).mockRejectedValueOnce(new Error('EACCES'));
+      vi.mocked(fsp.readFile).mockRejectedValueOnce(fsError('EACCES'));
 
       await restoreForAgent('agent-1');
 
-      expect(fsp.writeFile).toHaveBeenCalledWith(
-        path.resolve('/project/.codex/config.toml'),
-        originalToml,
-        'utf-8',
-      );
+      expect(fsp.writeFile).not.toHaveBeenCalled();
+      expect(fsp.unlink).not.toHaveBeenCalled();
     });
   });
 
@@ -964,6 +974,109 @@ describe('config-pipeline', () => {
   });
 });
 
+
+describe('restore never destroys a config it cannot safely rewrite (#6128)', () => {
+  const bridge = { command: 'node', args: ['clubhouse-mcp-bridge.js'] };
+  const bridgeToml = '[mcp_servers.clubhouse]\ncommand = "node"\nargs = ["clubhouse-mcp-bridge.js"]\n';
+  const formats = [
+    ['JSON', path.resolve('/safe/.claude/settings.local.json'),
+      JSON.stringify({ mcpServers: { user: { command: 'u' }, clubhouse: bridge } }), JSON.stringify({ mcpServers: { clubhouse: bridge } })],
+    ['TOML', path.resolve('/safe/.codex/config.toml'), `[mcp_servers.user]\ncommand = "u"\n\n${bridgeToml}`, bridgeToml],
+  ] as const;
+
+  function disk(bytes: string | undefined) {
+    const state = { bytes, readError: undefined as string | undefined };
+    vi.mocked(fsp.readFile).mockImplementation(async () => {
+      if (state.readError) throw fsError(state.readError);
+      if (state.bytes === undefined) throw fsError('ENOENT');
+      return state.bytes;
+    });
+    vi.mocked(fsp.writeFile).mockImplementation(async (_file, value) => { state.bytes = String(value); });
+    vi.mocked(fsp.unlink).mockImplementation(async () => { state.bytes = undefined; });
+    vi.mocked(pathExists).mockImplementation(async () => state.bytes !== undefined);
+    return state;
+  }
+
+  function expectUntouched() {
+    expect(replaceFile).not.toHaveBeenCalled();
+    expect(fsp.writeFile).not.toHaveBeenCalled();
+    expect(fsp.unlink).not.toHaveBeenCalled();
+  }
+
+  beforeEach(() => {
+    _resetForTesting();
+    vi.clearAllMocks();
+    vi.mocked(fsp.readFile).mockReset();
+    vi.mocked(fsp.writeFile).mockReset();
+    vi.mocked(fsp.unlink).mockReset();
+    vi.mocked(pathExists).mockReset();
+  });
+
+  it.each(['{broken', 'null', '[]', '"text"'])('leaves invalid JSON %s in place, with or without an earlier file', async (bytes) => {
+    for (const before of [undefined, '{"user":true}']) {
+      const state = disk(before);
+      await snapshotFile('agent-1', formats[0][1]);
+      state.bytes = bytes;
+      await restoreForAgent('agent-1');
+      expect(state.bytes).toBe(bytes);
+      expectUntouched();
+      expect(appLog).toHaveBeenCalledWith('core:config-pipeline', 'warn', expect.stringContaining('left unchanged'), expect.anything());
+    }
+  });
+
+  describe.each(formats)('%s', (_format, file, injected, bridgeOnly) => {
+    it.each(['EACCES', 'EBUSY', 'EMFILE'])('never deletes a file whose first read failed with %s', async (code) => {
+      const state = disk(bridgeOnly);
+      state.readError = code;
+      await snapshotFile('agent-1', file);
+      state.readError = undefined;
+      await restoreForAgent('agent-1');
+      expect(fsp.unlink).not.toHaveBeenCalled();
+      expect(state.bytes).toBeDefined();
+      expect(state.bytes).not.toContain('clubhouse-mcp-bridge');
+    });
+
+    it.each([undefined, 'earlier'])('leaves the bytes alone when the current file cannot be read (before=%s)', async (before) => {
+      const state = disk(before);
+      await snapshotFile('agent-1', file);
+      state.bytes = injected;
+      state.readError = 'EBUSY';
+      await restoreForAgent('agent-1');
+      expect(state.bytes).toBe(injected);
+      expectUntouched();
+    });
+
+    it.each([undefined, 'earlier'])('keeps the current bytes when the write fails (before=%s)', async (before) => {
+      const state = disk(before);
+      await snapshotFile('agent-1', file);
+      state.bytes = injected;
+      vi.mocked(fsp.writeFile).mockRejectedValueOnce(fsError('ENOSPC'));
+      await restoreForAgent('agent-1');
+      expect(state.bytes).toBe(injected);
+      expect(replaceFile).toHaveBeenCalledTimes(1);
+      expect(fsp.writeFile).toHaveBeenCalledTimes(1);
+      expect(fsp.unlink).not.toHaveBeenCalled();
+    });
+
+    it('does nothing when the file is already gone', async () => {
+      const state = disk('earlier');
+      await snapshotFile('agent-1', file);
+      state.bytes = undefined;
+      await restoreForAgent('agent-1');
+      expectUntouched();
+    });
+
+    it('replaces the target of a linked config, not the link', async () => {
+      const state = disk('earlier');
+      await snapshotFile('agent-1', file);
+      state.bytes = injected;
+      const target = path.resolve('/dotfiles', path.basename(file));
+      vi.mocked(fsp.realpath).mockResolvedValueOnce(target);
+      await restoreForAgent('agent-1');
+      expect(replaceFile).toHaveBeenCalledExactlyOnceWith(target, expect.any(String), undefined);
+    });
+  });
+});
 
 describe('Copilot cleanup preservation boundary', () => {
   const file = path.resolve('/copilot/.github/hooks/hooks.json');
