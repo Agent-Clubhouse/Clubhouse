@@ -1,0 +1,143 @@
+/** What the save before deletion refuses, with real Git. A refusal because of a session config file leaves the branch, the index and every file as they were. */
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { execFileSync } from 'child_process';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { removeTestTempDirSync } from '../../../test/temp-dir';
+
+vi.mock('./log-service', () => ({ appLog: vi.fn() }));
+
+import type { DurableAgentConfig } from '../../shared/types';
+import { MAX_SESSION_CONFIG_BYTES } from './clubhouse-session-config';
+import { assertNoUnpushedSessionConfigCommits, assertTreeSessionConfigClassifiable, saveWorktreeBeforeDelete } from './save-worktree-before-delete';
+
+const ENV = { GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.com' };
+const MINE = JSON.stringify({ mcpServers: { mine: { command: 'npx', args: ['-y', '@example/user-mcp'] } } }, null, 2);
+const CLUBHOUSE_SERVER = {
+  command: 'node',
+  args: ['/Applications/Clubhouse.app/Contents/Resources/bridge/clubhouse-mcp-bridge.js'],
+  env: { CLUBHOUSE_MCP_FALLBACK_PORT: '41234', CLUBHOUSE_MCP_FALLBACK_AGENT_ID: 'durable_1_saver', CLUBHOUSE_HOOK_NONCE: 'synthetic-token' },
+};
+const CLUBHOUSES = JSON.stringify({ mcpServers: { clubhouse: CLUBHOUSE_SERVER } }, null, 2);
+const BOTH = JSON.stringify({ mcpServers: { ...JSON.parse(MINE).mcpServers, clubhouse: CLUBHOUSE_SERVER } }, null, 2);
+
+let base: string;
+let wt: string;
+const agent = { id: 'durable_1_saver', name: 'saver', branch: 'work', branchOwned: true } as DurableAgentConfig;
+const git = (...args: string[]) => execFileSync('git', args, { cwd: wt, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const write = (rel: string, content: string) => { fs.mkdirSync(path.dirname(path.join(wt, rel)), { recursive: true }); fs.writeFileSync(path.join(wt, rel), content); };
+const commit = (message: string) => { git('add', '-A'); git('commit', '-q', '-m', message); };
+const files = () => Object.fromEntries((fs.readdirSync(wt, { recursive: true }) as string[]).filter(name => name.split(path.sep)[0] !== '.git' && fs.lstatSync(path.join(wt, name)).isFile())
+  .map(name => [name, fs.readFileSync(path.join(wt, name), 'base64')]));
+const state = () => ({ head: git('rev-parse', 'HEAD'), index: git('ls-files', '--stage'), status: git('status', '--porcelain'), files: files() });
+const save = (over: Partial<DurableAgentConfig> = {}) => saveWorktreeBeforeDelete(wt, { ...agent, ...over }, { commitMessage: 'Save work' });
+
+/** The save is refused for `reason`, and nothing about the repository changed. */
+async function refuses(reason: string, relPath: string) {
+  const before = state();
+  await expect(save()).rejects.toMatchObject({ name: 'SessionConfigRefusalError', reason, relPath });
+  expect(state()).toEqual(before);
+}
+
+beforeAll(() => {
+  base = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-save-before-delete-'));
+  const config = path.join(base, 'gitconfig');
+  fs.writeFileSync(config, '[core]\n\tautocrlf = false\n[commit]\n\tgpgsign = false\n');
+  for (const [key, value] of Object.entries({ ...ENV, GIT_CONFIG_GLOBAL: config, XDG_CONFIG_HOME: base })) vi.stubEnv(key, value);
+});
+afterAll(() => { vi.unstubAllEnvs(); removeTestTempDirSync(base); });
+beforeEach(() => {
+  wt = fs.mkdtempSync(path.join(base, 'case-'));
+  git('init', '-q'); git('checkout', '-q', '-b', 'work');
+  write('README.md', 'readme\n'); commit('Start');
+});
+
+describe('session config the save can not vouch for', () => {
+  it('refuses a session config moved to another name, which would carry its token into the commit', async () => {
+    write('.mcp.json', MINE); commit('Mine');
+    git('mv', '.mcp.json', 'notes.json'); write('notes.json', BOTH);
+    await refuses('session_config_renamed', 'notes.json');
+  });
+
+  it('saves a moved session config that holds only the user’s own servers', async () => {
+    write('.mcp.json', MINE); commit('Mine');
+    git('mv', '.mcp.json', 'notes.json');
+    expect(await save()).toEqual({ committed: true, pushed: false });
+    expect(git('ls-tree', '-r', '--name-only', 'HEAD')).toBe('README.md\nnotes.json');
+    expect(git('show', 'HEAD:notes.json')).toBe(MINE);
+  });
+
+  it('refuses one left in conflict by a merge', async () => {
+    write('.mcp.json', MINE); commit('Mine');
+    git('checkout', '-q', '-b', 'other'); write('.mcp.json', MINE.replace('user-mcp', 'theirs')); commit('Theirs');
+    git('checkout', '-q', 'work'); write('.mcp.json', MINE.replace('user-mcp', 'ours')); commit('Ours');
+    expect(() => git('merge', '-q', 'other')).toThrow();
+    await refuses('session_config_conflicted', '.mcp.json');
+  });
+
+  it('refuses one too large to check, on disk or staged', async () => {
+    write('.mcp.json', ' '.repeat(MAX_SESSION_CONFIG_BYTES + 1));
+    await refuses('session_config_too_large', '.mcp.json');
+    git('add', '.mcp.json'); write('.mcp.json', MINE);
+    await refuses('session_config_too_large', '.mcp.json');
+  });
+
+  it('refuses a folder with its name', async () => {
+    write('.mcp.json', MINE); commit('Mine');
+    fs.rmSync(path.join(wt, '.mcp.json')); fs.mkdirSync(path.join(wt, '.mcp.json'));
+    await refuses('session_config_unsupported_type', '.mcp.json');
+  });
+
+  it.skipIf(process.platform === 'win32')('refuses a link, whether new, committed, or a folder on its way', async () => {
+    write('elsewhere.json', MINE); fs.symlinkSync('elsewhere.json', path.join(wt, '.mcp.json'));
+    await refuses('session_config_symlink', '.mcp.json');
+    commit('Link');
+    await expect(assertTreeSessionConfigClassifiable(wt, 'HEAD')).rejects.toMatchObject({ reason: 'session_config_unsupported_mode', relPath: '.mcp.json' });
+    fs.rmSync(path.join(wt, '.mcp.json')); write('.mcp.json', MINE);
+    await refuses('session_config_unsupported_mode', '.mcp.json');
+
+    git('reset', '-q', '--hard', 'HEAD~1'); write('.claude/settings.local.json', '{"model":"opus"}'); commit('Settings');
+    const outside = fs.mkdtempSync(path.join(base, 'outside-'));
+    fs.renameSync(path.join(wt, '.claude'), path.join(outside, 'claude')); fs.symlinkSync(path.join(outside, 'claude'), path.join(wt, '.claude'));
+    await refuses('session_config_outside_worktree', '.claude/settings.local.json');
+  });
+});
+
+describe('what the save does with the user’s own changes to session config', () => {
+  it('keeps a deletion', async () => {
+    write('.mcp.json', MINE); commit('Mine');
+    fs.rmSync(path.join(wt, '.mcp.json'));
+    expect(await save()).toEqual({ committed: true, pushed: false });
+    expect(git('ls-tree', '-r', '--name-only', 'HEAD')).toBe('README.md');
+  });
+
+  it('takes a staged Clubhouse entry back out of the index, so nothing is left to commit', async () => {
+    write('.mcp.json', MINE); commit('Mine');
+    const head = git('rev-parse', 'HEAD');
+    write('.mcp.json', BOTH); git('add', '.mcp.json');
+    expect(await save()).toEqual({ committed: false, pushed: false });
+    expect(git('rev-parse', 'HEAD')).toBe(head);
+    expect(git('diff', '--cached', '--name-only')).toBe('');
+    expect(fs.readFileSync(path.join(wt, '.mcp.json'), 'utf-8')).toBe(BOTH);
+  });
+
+  it('commits the first work in a repository without commits, still without Clubhouse’s file', async () => {
+    fs.rmSync(path.join(wt, '.git'), { recursive: true }); git('init', '-q'); git('checkout', '-q', '-b', 'work');
+    write('.mcp.json', CLUBHOUSES); git('add', '.mcp.json');
+    await expect(assertNoUnpushedSessionConfigCommits(wt)).resolves.toBeUndefined();
+    expect(await save()).toEqual({ committed: true, pushed: false });
+    expect(git('ls-tree', '-r', '--name-only', 'HEAD')).toBe('README.md');
+  });
+});
+
+describe('a branch that can not be pushed by its name', () => {
+  it.each([['work:main', 'the branch name "work:main" can\'t be pushed'], ['--force', 'the branch name "--force" can\'t be pushed'], [undefined, "the agent has no branch name that can't be pushed"]])('%s stops after the commit and sends nothing', async (branch, message) => {
+    const remote = fs.mkdtempSync(path.join(base, 'remote-'));
+    execFileSync('git', ['init', '-q', '--bare', remote]); git('remote', 'add', 'origin', remote);
+    write('work.txt', 'work\n');
+    await expect(save({ branch })).rejects.toThrow(`The work is committed locally, but ${message}`);
+    expect(git('show', 'HEAD:work.txt')).toBe('work');
+    expect(git('ls-remote', 'origin')).toBe('');
+  });
+});
