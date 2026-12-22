@@ -50,6 +50,7 @@ vi.mock('./fs-utils', () => ({
 
 vi.mock('child_process', () => ({
   spawn: mockSpawn,
+  execFile: vi.fn(),
   execSync: vi.fn(),
 }));
 

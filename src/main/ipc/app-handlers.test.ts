@@ -1128,18 +1128,16 @@ describe('app-handlers', () => {
     vi.mocked(ptyManagerMock.killAll).mockImplementationOnce(async () => { order.push('stop'); });
     mockFlushAllAgentConfigs.mockImplementationOnce(async () => { order.push('flush'); });
     vi.mocked(autoUpdateService.applyUpdate).mockImplementationOnce(async (_status, options) => {
-      if (process.platform === 'linux') {
-        expect(launchesOpen()).toBe(true);
-        expect(captureSessionState).not.toHaveBeenCalled();
-        order.push('install');
-      }
+      expect(launchesOpen()).toBe(true);
+      expect(captureSessionState).not.toHaveBeenCalled();
+      order.push('install');
       await options?.beforeRestart?.();
       order.push('apply');
       // Once shutdown has begun, launches stay closed through relaunch.
       expect(launchesOpen()).toBe(false);
     });
     await handleHandlers.get(IPC.APP.CONFIRM_UPDATE_RESTART)!({}, { agentNames: { a1: 'gallant-swift' } });
-    expect(order).toEqual(process.platform === 'linux' ? ['install', 'capture', 'stop', 'flush', 'apply'] : ['capture', 'stop', 'flush', 'apply']);
+    expect(order).toEqual(['install', 'capture', 'stop', 'flush', 'apply']);
   });
 
   it('APPLY_UPDATE checks the update is ready before stopping anything', async () => {
@@ -1173,6 +1171,9 @@ describe('app-handlers', () => {
     updateReady();
     vi.mocked(autoUpdateService.applyUpdate).mockRejectedValueOnce(new Error('Update.exe not found'));
     await expect(handleHandlers.get(IPC.APP.CONFIRM_UPDATE_RESTART)!({}, { agentNames: {} })).rejects.toThrow('Update.exe not found');
+    expect(captureSessionState).not.toHaveBeenCalled();
+    expect(ptyManagerMock.killAll).not.toHaveBeenCalled();
+    expect(clearPendingResume).toHaveBeenCalledOnce();
     expect(launchesOpen()).toBe(true);
   });
 
@@ -1181,9 +1182,9 @@ describe('app-handlers', () => {
     const gates: boolean[] = [];
     const validate = vi.fn(() => { gates.push(launchesOpen()); expect(agentWorkOpen()).toBe(launchesOpen()); });
     await applyUpdateRestart({ agentNames: {} }, validate);
-    expect(gates).toEqual(process.platform === 'linux' ? [true, false, false, false, false] : [false, false, false, false]);
-    expect(autoUpdateService.applyUpdate).toHaveBeenCalledWith(undefined, process.platform === 'linux'
-      ? { requireApplied: true, beforeRestart: expect.any(Function), validateInstall: validate } : { requireApplied: true });
+    expect(gates).toEqual([true, false, false, false, false]);
+    expect(autoUpdateService.applyUpdate).toHaveBeenCalledWith(undefined,
+      { requireApplied: true, beforeRestart: expect.any(Function), validateInstall: validate });
     expect(clearPendingResume).toHaveBeenCalledOnce();
     expect(launchesOpen()).toBe(true);
   });
@@ -1192,12 +1193,11 @@ describe('app-handlers', () => {
     updateReady();
     let checks = 0;
     await expect(applyUpdateRestart({ agentNames: {} }, () => {
-      if (++checks === (process.platform === 'linux' ? 3 : 2)) throw new Error('Another agent started working');
+      if (++checks === 3) throw new Error('Another agent started working');
     })).rejects.toThrow('Another agent started working');
     expect(captureSessionState).toHaveBeenCalledOnce();
     expect(ptyManagerMock.killAll).not.toHaveBeenCalled();
-    if (process.platform === 'linux') expect(autoUpdateService.applyUpdate).toHaveBeenCalledOnce();
-    else expect(autoUpdateService.applyUpdate).not.toHaveBeenCalled();
+    expect(autoUpdateService.applyUpdate).toHaveBeenCalledOnce();
     expect(clearPendingResume).toHaveBeenCalledOnce();
     expect(launchesOpen()).toBe(true);
   });
@@ -1211,8 +1211,7 @@ describe('app-handlers', () => {
     })).rejects.toThrow('started working during the drain');
     expect(ptyManagerMock.killAll).not.toHaveBeenCalled();
     expect(headlessManagerMock.stopAll).not.toHaveBeenCalled();
-    if (process.platform === 'linux') expect(autoUpdateService.applyUpdate).toHaveBeenCalledOnce();
-    else expect(autoUpdateService.applyUpdate).not.toHaveBeenCalled();
+    expect(autoUpdateService.applyUpdate).toHaveBeenCalledOnce();
     expect(clearPendingResume).toHaveBeenCalledOnce();
     expect(launchesOpen()).toBe(true);
     expect(agentWorkOpen()).toBe(true);

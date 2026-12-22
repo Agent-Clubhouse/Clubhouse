@@ -8,7 +8,7 @@ import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import * as crypto from 'crypto';
-import { spawn, execFileSync } from 'child_process';
+import { spawn, execFile, execFileSync } from 'child_process';
 import { IPC } from '../../shared/ipc-channels';
 import { UpdateSettings, UpdateStatus, UpdateState, UpdateManifest, UpdateArtifact, PendingReleaseNotes, VersionHistoryEntry } from '../../shared/types';
 import { AppUpdateError, APP_UPDATE_FAILURE_MESSAGES } from '../../shared/app-update';
@@ -691,7 +691,7 @@ async function runUpdateCheck(
   trigger: 'startup' | 'periodic' | 'manual' = manual ? 'manual' : 'periodic',
 ): Promise<UpdateStatus> {
   const checkStartMs = Date.now();
-  if (status.state === 'downloading' || linuxInstalling) {
+  if (status.state === 'downloading' || linuxInstalling || desktopApplying) {
     recordUpdateCheck({ startMs: checkStartMs, trigger, preview: getSettings().previewChannel, result: 'skipped_busy' });
     return getStatus();
   }
@@ -1026,6 +1026,12 @@ interface ApplyOptions {
   relaunch: boolean;
   requireApprovedVersion?: boolean;
   /**
+   * Stops the agents. Runs once everything that can fail without touching them
+   * (unpacking, the package installer) has succeeded, and before the updater or
+   * the new app starts. Throwing here cancels the restart.
+   */
+  beforeRestart?: () => Promise<void>;
+  /**
    * Runs right before a relaunch path calls app.exit(). The handlers exit the
    * process themselves, so anything the caller needs persisted (the apply
    * attempt marker) has to happen here or it never runs.
@@ -1066,7 +1072,14 @@ async function recordSuccessfulApply(context: ApplyContext): Promise<boolean> {
   });
 }
 
-export async function applyMacUpdate(context: ApplyContext, { relaunch, beforeExit, onCommit }: ApplyOptions): Promise<boolean> {
+/** Agents keep running while this does, so it must not block the main thread. */
+function runUpdateTool(file: string, args: string[], options: { timeout: number; encoding?: BufferEncoding; windowsHide?: boolean }): Promise<void> {
+  return new Promise((resolve, reject) => {
+    execFile(file, args, options, (error) => { if (error) reject(error); else resolve(); });
+  });
+}
+
+export async function applyMacUpdate(context: ApplyContext, { relaunch, beforeInstall, beforeRestart, beforeExit, onCommit }: ApplyOptions): Promise<boolean> {
   const { downloadPath } = context;
   if (!downloadPath) return false;
   const appBundlePath = app.getPath('exe').replace(/\/Contents\/MacOS\/.*$/, '');
@@ -1076,7 +1089,7 @@ export async function applyMacUpdate(context: ApplyContext, { relaunch, beforeEx
   if (relaunch) {
     await fsp.rm(tmpExtract, { recursive: true, force: true });
     await fsp.mkdir(tmpExtract, { recursive: true });
-    execFileSync('unzip', ['-o', '-q', downloadPath, '-d', tmpExtract], { timeout: 60_000 });
+    await runUpdateTool('unzip', ['-o', '-q', downloadPath, '-d', tmpExtract], { timeout: 60_000 });
     const extracted = (await fsp.readdir(tmpExtract)).find((file) => file.endsWith('.app'));
     if (!extracted) throw new Error('No .app found in update archive');
     await fsp.writeFile(
@@ -1087,8 +1100,10 @@ export async function applyMacUpdate(context: ApplyContext, { relaunch, beforeEx
   } else {
     await fsp.writeFile(script, buildMacQuitUpdateScript(appBundlePath, downloadPath, tmpExtract, script), { mode: 0o755 });
   }
-  // Flush telemetry before the updater starts: app.exit() skips before-quit.
   if (relaunch) {
+    beforeInstall?.();
+    await beforeRestart?.();
+    // Flush telemetry before the updater starts: app.exit() skips before-quit.
     onCommit?.();
     await flushBeforeExit();
   }
@@ -1126,7 +1141,7 @@ async function checkWindowsApprovedVersion(releasesUrl: string, approvedVersion:
   if (latest !== approvedVersion) throw new AppUpdateError('version_changed');
 }
 
-export async function applyWindowsUpdate(context: ApplyContext, { relaunch, beforeExit, onCommit, requireApprovedVersion }: ApplyOptions): Promise<boolean> {
+export async function applyWindowsUpdate(context: ApplyContext, { relaunch, beforeInstall, beforeRestart, beforeExit, onCommit, requireApprovedVersion }: ApplyOptions): Promise<boolean> {
   const updateExe = getSquirrelUpdateExePath();
   if (!await pathExists(updateExe)) {
     throw new Error('Update.exe not found. Please reinstall the app from https://www.agent-clubhouse.com/reinstall');
@@ -1135,13 +1150,15 @@ export async function applyWindowsUpdate(context: ApplyContext, { relaunch, befo
   const appExeName = path.basename(process.execPath);
   if (relaunch) {
     if (requireApprovedVersion) await checkWindowsApprovedVersion(releasesUrl, context.version);
+    beforeInstall?.();
     // Squirrel still reads the live HTTPS channel: a release published between
     // this check and --update can win. Pinning a local feed is a follow-up.
-    execFileSync(updateExe, ['--update', releasesUrl], {
+    await runUpdateTool(updateExe, ['--update', releasesUrl], {
       timeout: 300_000,
       encoding: 'utf-8',
       windowsHide: true,
     });
+    await beforeRestart?.();
     flushLogs();
     // Before --processStart: the relaunched instance must not race this one
     // for the single-instance lock while telemetry flushes.
@@ -1252,7 +1269,7 @@ function runLinuxInstaller(executable: string, args: string[]): Promise<void> {
   });
 }
 
-export async function applyLinuxUpdate(context: ApplyContext, { relaunch, beforeExit, onCommit, beforeInstall }: ApplyOptions): Promise<boolean> {
+export async function applyLinuxUpdate(context: ApplyContext, { relaunch, beforeRestart, beforeExit, onCommit, beforeInstall }: ApplyOptions): Promise<boolean> {
   if (linuxInstalling) throw new AppUpdateError('install_running');
   // Acquire before yielding: checks already in flight finish, new checks skip.
   linuxInstalling = true;
@@ -1283,6 +1300,7 @@ export async function applyLinuxUpdate(context: ApplyContext, { relaunch, before
     }
   } finally { linuxInstalling = false; linuxInstallingKey = null; broadcastStatus(); }
   if (relaunch) {
+    await beforeRestart?.();
     await beforeExit?.();
     relaunchAfterUpdate();
     onCommit?.();
@@ -1313,11 +1331,29 @@ export async function applyPlatformUpdate(
   return false;
 }
 
-export async function applyUpdate(updateStatus: UpdateStatus = status, options: { requireApplied?: boolean; beforeRestart?: () => Promise<void>; validateInstall?: () => void } = {}): Promise<void> {
+interface ApplyUpdateOptions {
+  requireApplied?: boolean;
+  beforeRestart?: () => Promise<void>;
+  validateInstall?: () => void;
+}
+
+/** A macOS or Windows restart is being prepared or committed. The update stays `ready`
+ * meanwhile, so checks and install-on-quit must not work on the same files. */
+let desktopApplying = false;
+
+export async function applyUpdate(updateStatus: UpdateStatus = status, options: ApplyUpdateOptions = {}): Promise<void> {
   if (updateStatus.state !== 'ready') {
     throw new Error('No update ready to apply');
   }
+  desktopApplying = process.platform !== 'linux';
+  try {
+    await applyReadyUpdate(updateStatus, options);
+  } finally {
+    desktopApplying = false;
+  }
+}
 
+async function applyReadyUpdate(updateStatus: UpdateStatus, options: ApplyUpdateOptions): Promise<void> {
   const applyStartMs = Date.now();
   let context: ApplyContext;
   try {
@@ -1327,7 +1363,9 @@ export async function applyUpdate(updateStatus: UpdateStatus = status, options: 
     throw new AppUpdateError('prepare', { cause });
   }
 
-  if (process.platform !== 'linux') setState('idle', {
+  // macOS and Windows stay `ready` until the restart commits: a remote approval's
+  // checks, which run during beforeRestart, require the approved update to be ready.
+  const consumed: Partial<UpdateStatus> = process.platform === 'linux' ? {} : {
     availableVersion: null,
     releaseNotes: null,
     releaseMessage: null,
@@ -1335,7 +1373,16 @@ export async function applyUpdate(updateStatus: UpdateStatus = status, options: 
     downloadPath: null,
     error: null,
     artifactUrl: null,
-  });
+  };
+  let consumedStatus = false;
+  const consumeStatus = (): void => {
+    if (consumedStatus || process.platform === 'linux') return;
+    consumedStatus = true;
+    setState('idle', consumed);
+  };
+  // Errors the caller's own checks threw: the update itself is still good.
+  const refusals = new Set<unknown>();
+  const { beforeRestart, validateInstall } = options;
 
   // The relaunch handlers exit the process themselves, so the attempt marker
   // must be written from their beforeExit hook. The fallback covers a handler
@@ -1362,6 +1409,7 @@ export async function applyUpdate(updateStatus: UpdateStatus = status, options: 
   // rare and still reaches the catch below, after this span went out.
   let spanRecorded = false;
   const onCommit = (): void => {
+    consumeStatus();
     if (spanRecorded) return;
     spanRecorded = true;
     recordUpdateApply({ startMs: applyStartMs, mode: 'relaunch', ok: true });
@@ -1369,11 +1417,21 @@ export async function applyUpdate(updateStatus: UpdateStatus = status, options: 
 
   try {
     const applied = await applyPlatformUpdate(context, {
-      relaunch: true, beforeExit: options.beforeRestart ? async () => { await options.beforeRestart!(); await recordOnce(); } : recordOnce, onCommit,
+      relaunch: true, beforeExit: recordOnce, onCommit,
+      ...(beforeRestart && {
+        beforeRestart: async () => {
+          try { await beforeRestart(); } catch (error) { refusals.add(error); throw error; }
+        },
+      }),
       ...(options.requireApplied && { requireApprovedVersion: true }),
-      ...(options.validateInstall && { beforeInstall: options.validateInstall }),
+      ...(validateInstall && {
+        beforeInstall: () => {
+          try { validateInstall(); } catch (error) { refusals.add(error); throw error; }
+        },
+      }),
     });
     if (applied) {
+      consumeStatus();
       await recordOnce();
       return;
     }
@@ -1398,7 +1456,9 @@ export async function applyUpdate(updateStatus: UpdateStatus = status, options: 
       if (options.requireApplied) throw err instanceof AppUpdateError ? err : new AppUpdateError(category, { cause: err });
       return;
     }
-    setState('error', { error: `Update failed: ${msg}`, errorCategory: err instanceof AppUpdateError ? err.category : 'install', availableVersion: context.version, artifactUrl: context.artifactUrl });
+    // Stopped by the caller, not by the installer: keep the update ready and the reason intact.
+    if (refusals.has(err)) throw err;
+    setState('error', { ...consumed, error: `Update failed: ${msg}`, errorCategory: err instanceof AppUpdateError ? err.category : 'install', availableVersion: context.version, artifactUrl: context.artifactUrl });
     if (options.requireApplied && !(err instanceof AppUpdateError)) throw new AppUpdateError('install', { cause: err });
     throw err;
   }
@@ -1406,9 +1466,11 @@ export async function applyUpdate(updateStatus: UpdateStatus = status, options: 
   if (!spanRecorded) recordUpdateApply({ startMs: applyStartMs, mode: 'relaunch', ok: false });
   if (options.requireApplied) {
     const error = 'The installer could not be applied. Update Clubhouse from the desktop.';
-    setState('error', { error, errorCategory: 'missing', availableVersion: context.version, artifactUrl: context.artifactUrl });
+    setState('error', { ...consumed, error, errorCategory: 'missing', availableVersion: context.version, artifactUrl: context.artifactUrl });
     throw new AppUpdateError('missing');
   }
+  await beforeRestart?.();
+  consumeStatus();
   relaunchAfterUpdate();
   await flushBeforeExit();
   app.exit(0);
@@ -1420,7 +1482,8 @@ export async function applyUpdate(updateStatus: UpdateStatus = status, options: 
 // ---------------------------------------------------------------------------
 
 export async function applyUpdateOnQuit(updateStatus: UpdateStatus = status): Promise<void> {
-  if (updateStatus.state !== 'ready') {
+  // Quitting while a restart is being prepared: the downloaded update is kept for the next launch.
+  if (updateStatus.state !== 'ready' || desktopApplying) {
     return; // No update ready — nothing to do
   }
 
@@ -1797,6 +1860,7 @@ export function _setStatusForTesting(nextStatus: UpdateStatus): void {
   linuxInstalledUpdate = null;
   linuxInstalling = false;
   linuxInstallIndeterminate = false;
+  desktopApplying = false;
   verifiedInstallers.clear();
 }
 
