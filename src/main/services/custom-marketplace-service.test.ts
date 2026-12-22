@@ -1,17 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-
-vi.mock('fs/promises', () => ({
-  readFile: vi.fn(),
-  writeFile: vi.fn(),
-  mkdir: vi.fn(),
-}));
-
-vi.mock('./fs-utils', () => ({
-  pathExists: vi.fn(),
-}));
-
-import * as fsp from 'fs/promises';
-import { pathExists } from './fs-utils';
+import { describe, it, expect, beforeEach } from 'vitest';
+import * as fs from 'fs';
+import * as path from 'path';
+import { app } from 'electron';
 import {
   listCustomMarketplaces,
   addCustomMarketplace,
@@ -19,14 +9,23 @@ import {
   toggleCustomMarketplace,
 } from './custom-marketplace-service';
 
+const dir = path.join(app.getPath('home'), '.clubhouse', 'plugin-data', '_system', 'kv');
+const file = path.join(dir, 'custom-marketplaces.json');
+
+function save(body: string): void {
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(file, body);
+}
+
+const written = () => JSON.parse(fs.readFileSync(file, 'utf-8')) as Array<{ id: string; name: string; enabled: boolean }>;
+
 describe('custom-marketplace-service', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 
   describe('listCustomMarketplaces', () => {
     it('returns empty array when file does not exist', async () => {
-      vi.mocked(pathExists).mockResolvedValue(false);
       expect(await listCustomMarketplaces()).toEqual([]);
     });
 
@@ -34,27 +33,34 @@ describe('custom-marketplace-service', () => {
       const data = [
         { id: 'cm-1', name: 'My Store', url: 'https://example.com/registry.json', enabled: true },
       ];
-      vi.mocked(pathExists).mockResolvedValue(true);
-      vi.mocked(fsp.readFile).mockResolvedValue(JSON.stringify(data));
+      save(JSON.stringify(data));
 
       const result = await listCustomMarketplaces();
       expect(result).toEqual(data);
     });
 
-    it('returns empty array on parse error', async () => {
-      vi.mocked(pathExists).mockResolvedValue(true);
-      vi.mocked(fsp.readFile).mockResolvedValue('not json');
+    it('returns an empty array for a damaged file, keeping its bytes aside', async () => {
+      save('not json');
 
       expect(await listCustomMarketplaces()).toEqual([]);
+      const [aside, ...rest] = fs.readdirSync(dir);
+      expect(rest).toEqual([]);
+      expect(aside).toMatch(/^custom-marketplaces\.json\.corrupt-/);
+      expect(fs.readFileSync(path.join(dir, aside), 'utf-8')).toBe('not json');
+    });
+
+    it('sets aside a file that is not a list before adding to a new one', async () => {
+      save('{"id":"cm-1"}');
+
+      await addCustomMarketplace({ name: 'New', url: 'https://example.com/registry.json' });
+      expect(written().map((m) => m.name)).toEqual(['New']);
+      const aside = fs.readdirSync(dir).find((name) => name.includes('.corrupt-'))!;
+      expect(fs.readFileSync(path.join(dir, aside), 'utf-8')).toBe('{"id":"cm-1"}');
     });
   });
 
   describe('addCustomMarketplace', () => {
     it('adds a marketplace and persists it', async () => {
-      vi.mocked(pathExists).mockResolvedValue(false);
-      vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
-      vi.mocked(fsp.writeFile).mockResolvedValue(undefined);
-
       const result = await addCustomMarketplace({
         name: 'My Store',
         url: 'https://example.com/registry.json',
@@ -65,18 +71,10 @@ describe('custom-marketplace-service', () => {
       expect(result.enabled).toBe(true);
       expect(result.id).toMatch(/^custom-/);
 
-      expect(fsp.writeFile).toHaveBeenCalledWith(
-        expect.stringContaining('custom-marketplaces.json'),
-        expect.stringContaining('My Store'),
-        'utf-8',
-      );
+      expect(written()).toEqual([result]);
     });
 
     it('auto-appends registry.json when URL does not end with .json', async () => {
-      vi.mocked(pathExists).mockResolvedValue(false);
-      vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
-      vi.mocked(fsp.writeFile).mockResolvedValue(undefined);
-
       const result = await addCustomMarketplace({
         name: 'My Store',
         url: 'https://example.com/my-registry/',
@@ -89,8 +87,7 @@ describe('custom-marketplace-service', () => {
       const existing = [
         { id: 'cm-1', name: 'Existing', url: 'https://example.com/registry.json', enabled: true },
       ];
-      vi.mocked(pathExists).mockResolvedValue(true);
-      vi.mocked(fsp.readFile).mockResolvedValue(JSON.stringify(existing));
+      save(JSON.stringify(existing));
 
       await expect(
         addCustomMarketplace({
@@ -107,22 +104,15 @@ describe('custom-marketplace-service', () => {
         { id: 'cm-1', name: 'Store A', url: 'https://a.com/registry.json', enabled: true },
         { id: 'cm-2', name: 'Store B', url: 'https://b.com/registry.json', enabled: true },
       ];
-      vi.mocked(pathExists).mockResolvedValue(true);
-      vi.mocked(fsp.readFile).mockResolvedValue(JSON.stringify(data));
-      vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
-      vi.mocked(fsp.writeFile).mockResolvedValue(undefined);
+      save(JSON.stringify(data));
 
       await removeCustomMarketplace({ id: 'cm-1' });
 
-      expect(fsp.writeFile).toHaveBeenCalled();
-      const written = JSON.parse(vi.mocked(fsp.writeFile).mock.calls[0][1] as string);
-      expect(written).toHaveLength(1);
-      expect(written[0].id).toBe('cm-2');
+      expect(written().map((m) => m.id)).toEqual(['cm-2']);
     });
 
     it('throws when marketplace not found', async () => {
-      vi.mocked(pathExists).mockResolvedValue(true);
-      vi.mocked(fsp.readFile).mockResolvedValue('[]');
+      save('[]');
 
       await expect(removeCustomMarketplace({ id: 'nonexistent' })).rejects.toThrow('not found');
     });
@@ -133,23 +123,31 @@ describe('custom-marketplace-service', () => {
       const data = [
         { id: 'cm-1', name: 'Store', url: 'https://a.com/registry.json', enabled: true },
       ];
-      vi.mocked(pathExists).mockResolvedValue(true);
-      vi.mocked(fsp.readFile).mockResolvedValue(JSON.stringify(data));
-      vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
-      vi.mocked(fsp.writeFile).mockResolvedValue(undefined);
+      save(JSON.stringify(data));
 
       const result = await toggleCustomMarketplace({ id: 'cm-1', enabled: false });
       expect(result.enabled).toBe(false);
 
-      const written = JSON.parse(vi.mocked(fsp.writeFile).mock.calls[0][1] as string);
-      expect(written[0].enabled).toBe(false);
+      expect(written()[0].enabled).toBe(false);
     });
 
     it('throws when marketplace not found', async () => {
-      vi.mocked(pathExists).mockResolvedValue(true);
-      vi.mocked(fsp.readFile).mockResolvedValue('[]');
+      save('[]');
 
       await expect(toggleCustomMarketplace({ id: 'nonexistent', enabled: true })).rejects.toThrow('not found');
     });
+  });
+
+  it('runs concurrent changes one at a time, losing none', async () => {
+    const add = (name: string) => addCustomMarketplace({ name, url: `https://${name}.example.com/registry.json` });
+    const [a, b] = await Promise.all([add('a'), add('b'), add('c')]);
+    expect(written().map((m) => m.name)).toEqual(['a', 'b', 'c']);
+
+    await Promise.all([
+      toggleCustomMarketplace({ id: a.id, enabled: false }),
+      removeCustomMarketplace({ id: b.id }),
+      add('d'),
+    ]);
+    expect(written().map((m) => [m.name, m.enabled])).toEqual([['a', false], ['c', true], ['d', true]]);
   });
 });

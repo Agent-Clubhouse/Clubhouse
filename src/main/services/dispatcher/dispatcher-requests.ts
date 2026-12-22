@@ -1,5 +1,6 @@
 import * as fsp from 'fs/promises';
 import { replaceFile } from '../../util/atomic-file';
+import { readStateFileSync, setAsideStateFileSync } from '../../util/state-file-backup';
 import { localCallInputs } from '../dispatcher-federation-local-work';
 import type { FederatedRequest } from '../../../shared/dispatcher-federation-requests';
 /**
@@ -25,7 +26,6 @@ import type { FederatedRequest } from '../../../shared/dispatcher-federation-req
  * Kept in `dispatcher-requests.json` beside the Dispatcher's folders, so an
  * answer after a restart still finds its request.
  */
-import * as fs from 'fs';
 import * as path from 'path';
 import { getBaseDirPath } from '../base-dir';
 import { appLog } from '../log-service';
@@ -156,6 +156,8 @@ export function matchRequest(requests: readonly DispatcherRequest[], q: RequestQ
 // ── State ─────────────────────────────────────────────────────────────────
 
 let requests: DispatcherRequest[] | null = null;
+/** False while the saved file can't be read or set aside: nothing is saved over it. */
+let loaded = false;
 let saving: Promise<void> = Promise.resolve();
 const timer = deadlineTimer(() => checkRequestTimeouts(), { unref: true, wakeEachStep: true });
 const listeners = new Set<() => void>();
@@ -174,15 +176,38 @@ function validRequest(r: unknown): r is DispatcherRequest {
     && typeof v.handedOffAt === 'number' && typeof v.status === 'string' && Array.isArray(v.agents);
 }
 
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function parseRequests(text: string): DispatcherRequest[] {
+  const file = JSON.parse(text) as { requests?: unknown } | null;
+  if (!file || !Array.isArray(file.requests)) throw new Error('Not a Dispatcher requests file');
+  return file.requests.filter(validRequest);
+}
+
 function load(now = Date.now()): DispatcherRequest[] {
-  if (requests) return requests;
-  let saved: DispatcherRequest[] = [];
-  try {
-    const parsed = JSON.parse(fs.readFileSync(getRequestsPath(), 'utf8')) as { requests?: unknown };
-    saved = Array.isArray(parsed.requests) ? parsed.requests.filter(validRequest) : [];
-  } catch {
-    // telemetry-exempt: no file yet, or one that can't be read: start empty.
+  if (loaded && requests) return requests;
+  const file = getRequestsPath();
+  const read = readStateFileSync(file, { parse: parseRequests });
+  if (read.state === 'io-failed') {
+    appLog(NS, 'warn', 'Dispatcher requests not read', { meta: { error: errorText(read.error) } });
+    return (requests ??= []);
   }
+  if (read.state === 'corrupt') {
+    appLog(NS, 'warn', 'Dispatcher requests are damaged; setting them aside', { meta: { error: errorText(read.error) } });
+    try {
+      setAsideStateFileSync(file, { setAsidePath: (attempt) => `${file}.corrupt-${Date.now()}-${attempt}` });
+    } catch (err) {
+      // telemetry-exempt: logged; the damaged file stays where it is and is not saved over
+      appLog(NS, 'warn', 'Damaged Dispatcher requests not set aside', { meta: { error: errorText(err) } });
+      return (requests ??= []);
+    }
+  }
+  const saved = read.state === 'good' ? read.value : [];
+  // Requests made while the file couldn't be read stay as they are, after the saved ones.
+  const made = requests ?? [];
+  loaded = true;
   requests = saved.filter((r) => now - r.handedOffAt < REQUEST_TTL_MS).map((r) => {
     // The turns it waited on ended with the last run. One that ran out meanwhile is too stale to tell the user about.
     const next: DispatcherRequest = { ...r, agents: r.agents.filter((a) => typeof a === 'string') };
@@ -213,13 +238,15 @@ function load(now = Date.now()): DispatcherRequest[] {
       next.endedAt = now;
     }
     return next;
-  });
-  if (requests.some(request => request.recoveryNoticePending)) save();
+  }).filter((r) => !made.some((m) => m.id === r.id)).concat(made);
+  if (made.length > 0 || requests.some(request => request.recoveryNoticePending)) save();
   schedule();
   return requests;
 }
 
 function save(): void {
+  load();
+  if (!loaded) return;
   const body = JSON.stringify({ requests }, null, 2);
   const file = getRequestsPath();
   saving = saving.then(async () => {
@@ -775,6 +802,7 @@ export async function _resetDispatcherRequestsForTesting(): Promise<void> {
   await saving;
   timer.clear();
   requests = null;
+  loaded = false;
   saving = Promise.resolve();
   listeners.clear();
   endedHandler = null;

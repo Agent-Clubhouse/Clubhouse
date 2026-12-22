@@ -1,5 +1,6 @@
 import * as fsp from 'fs/promises';
 import { replaceFile } from '../../util/atomic-file';
+import { readStateFile, setAsideStateFile } from '../../util/state-file-backup';
 /**
  * Agent cards (#3041, part of #3034): each agent connected to the Dispatcher
  * keeps a short card about itself (what it's for, when to reach it, what it
@@ -49,7 +50,6 @@ import {
   memorySlug,
   moveAgentPage,
   readAgentCard,
-  readIfExists,
   writeAgentCard,
 } from './dispatcher-memory';
 
@@ -216,8 +216,17 @@ function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+const UNREADABLE_MESSAGE = 'Clubhouse couldn\'t read the saved agent cards, so nothing was changed. Try again.';
+
+function parseStore(text: string): CardStore {
+  const file = JSON.parse(text) as Partial<CardStore> | null;
+  if (!file || !file.agents || typeof file.agents !== 'object' || Array.isArray(file.agents)) throw new Error('Not an agent cards file');
+  return { version: 1, agents: file.agents };
+}
+
 export class AgentCards {
   private store: CardStore | null = null;
+  private loading: Promise<CardStore | null> | null = null;
   private queue: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly deps: AgentCardDeps) {}
@@ -242,21 +251,33 @@ export class AgentCards {
     return run;
   }
 
-  private async load(): Promise<CardStore> {
-    if (this.store) return this.store;
-    let store: CardStore = { version: 1, agents: {} };
-    try {
-      const text = await readIfExists(this.deps.storePath());
-      if (text) {
-        const parsed = JSON.parse(text) as Partial<CardStore>;
-        if (parsed && typeof parsed.agents === 'object' && parsed.agents) store = { version: 1, agents: parsed.agents };
-      }
-    } catch (err) {
-      // telemetry-exempt: logged; an unreadable store starts over, which at worst asks again
-      this.deps.log('warn', 'Agent cards: could not read the store; starting over', { error: errorText(err) });
+  /** Null while the file can't be read or set aside: nothing is changed or saved over it. */
+  private load(): Promise<CardStore | null> {
+    if (this.store) return Promise.resolve(this.store);
+    // One read at a time, so a damaged file is set aside once.
+    this.loading ??= this.readStore().finally(() => { this.loading = null; });
+    return this.loading;
+  }
+
+  private async readStore(): Promise<CardStore | null> {
+    const file = this.deps.storePath();
+    const read = await readStateFile(file, { parse: parseStore });
+    if (read.state === 'io-failed') {
+      this.deps.log('warn', 'Agent cards: could not read the store', { error: errorText(read.error) });
+      return null;
     }
-    this.store = store;
-    return store;
+    if (read.state === 'corrupt') {
+      this.deps.log('warn', 'Agent cards: the store is damaged; setting it aside', { error: errorText(read.error) });
+      try {
+        await setAsideStateFile(file, { setAsidePath: (attempt) => `${file}.corrupt-${Date.now()}-${attempt}` });
+      } catch (err) {
+        // telemetry-exempt: logged; the damaged file stays where it is and is not saved over
+        this.deps.log('warn', 'Agent cards: could not set aside the damaged store', { error: errorText(err) });
+        return null;
+      }
+    }
+    this.store = read.state === 'good' ? read.value : { version: 1, agents: {} };
+    return this.store;
   }
 
   private async save(): Promise<void> {
@@ -286,6 +307,7 @@ export class AgentCards {
     const dispatcherId = this.deps.activeDispatcherId();
     if (!dispatcherId) return;
     const store = await this.load();
+    if (!store) return;
     const listed = (await this.deps.listProjects()).filter((p) => !this.deps.isDispatcherPath(p.path));
     const listedPaths = new Set(listed.map((p) => p.path));
     const projects = projectPaths ? listed.filter((p) => projectPaths.has(p.path)) : listed;
@@ -387,6 +409,7 @@ export class AgentCards {
   private async deliverNow(only?: string): Promise<void> {
     if (!this.deps.activeDispatcherId()) return;
     const store = await this.load();
+    if (!store) return;
     const delivered: string[] = [];
     for (const [id, rec] of Object.entries(store.agents)) {
       if (only && id !== only) continue;
@@ -419,11 +442,13 @@ export class AgentCards {
   saveOwnCard(agentId: string, fields: Partial<AgentCardFields>): Promise<SaveCardResult> {
     return this.serial(async () => {
       if (!this.deps.activeDispatcherId()) return { ok: false, error: NOT_CONNECTED_MESSAGE };
-      let rec = (await this.load()).agents[agentId];
+      const store = await this.load();
+      if (!store) return { ok: false, error: UNREADABLE_MESSAGE };
+      let rec = store.agents[agentId];
       if (!rec?.connected && this.deps.isWiredToDispatcher(agentId)) {
         // Wired before the records caught up: sync once and look again.
         await this.syncNow();
-        rec = (await this.load()).agents[agentId];
+        rec = store.agents[agentId];
       }
       if (!rec?.connected) return { ok: false, error: NOT_CONNECTED_MESSAGE };
       const root = this.deps.memoryRoot;
@@ -454,11 +479,13 @@ export class AgentCards {
   saveUserCard(agentId: string, fields: Partial<AgentCardFields>): Promise<SaveCardResult> {
     return this.serial(async () => {
       if (!this.deps.activeDispatcherId()) return { ok: false, error: NOT_CONNECTED_EDIT_MESSAGE };
-      let rec = (await this.load()).agents[agentId];
+      const store = await this.load();
+      if (!store) return { ok: false, error: UNREADABLE_MESSAGE };
+      let rec = store.agents[agentId];
       // Just turned on: the records may not have caught up yet.
       if (!rec?.connected) {
         await this.syncNow();
-        rec = (await this.load()).agents[agentId];
+        rec = store.agents[agentId];
       }
       if (!rec?.connected) return { ok: false, error: NOT_CONNECTED_EDIT_MESSAGE };
       const root = this.deps.memoryRoot;
@@ -499,7 +526,7 @@ export class AgentCards {
   /** The agent's card as its Details card and list_agents show it, or null when it has no record. */
   async status(agentId: string): Promise<AgentCardStatus | null> {
     await this.queue;
-    const rec = (await this.load()).agents[agentId];
+    const rec = (await this.load())?.agents[agentId];
     if (!rec) return null;
     const text = await readAgentCard(rec.page, this.deps.memoryRoot);
     const delivered = rec.request?.deliveredAt ? Date.parse(rec.request.deliveredAt) : NaN;
