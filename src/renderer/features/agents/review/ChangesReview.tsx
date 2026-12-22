@@ -11,7 +11,7 @@ import { useOperationReceipt } from '../../../utils/use-operation-receipt';
  * files start collapsed. Every git result shows under the control that ran it.
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangedFile } from '../../../../shared/chat-checkpoints';
 import type { BranchChanges, PullRequestInfo } from '../../../../shared/git-branch';
 import type { GitInfo, GitLogEntry, GitOpResult, GitStatusFile } from '../../../../shared/types';
@@ -21,6 +21,7 @@ import { PlusMinus } from '../details/DetailsCard';
 import { totals } from '../details/ChangesCard';
 import { createReviewGit } from './review-git';
 import { GitStatusReadError } from '../../../plugins/builtin/git/GitStatusReadError';
+import { createGitTarget, refreshGitStatus, subscribeGitStatus } from '../../../plugins/builtin/git/git-status-poll';
 import { holdChromeView } from '../../../chrome/telemetry';
 
 type Diff = Parameters<typeof DiffCard>[0]['diff'];
@@ -153,6 +154,31 @@ function useAsync<T>(fn: () => Promise<T>, deps: unknown[]): [T | null, () => vo
   return [value, useCallback(() => setTick((t) => t + 1), [])];
 }
 
+/** Whether two reads agree on everything the review shows. */
+function sameStatus(a: GitInfo | null, b: GitInfo | null): boolean {
+  return !!a && !!b && a.branch === b.branch && a.statusError === b.statusError && JSON.stringify(a.status) === JSON.stringify(b.status);
+}
+
+/**
+ * The folder's git status, from the poll shared with the Git tab and Git canvas
+ * cards on it (#5457). The returned function reads again for all of them.
+ */
+function useSharedStatus(cwd: string, projectId: string | undefined, agentId: string | undefined, refreshKey: unknown): [GitInfo | null, () => void] {
+  const target = useMemo(() => createGitTarget(cwd, projectId, agentId), [cwd, projectId, agentId]);
+  const [info, setInfo] = useState<GitInfo | null>(null);
+  // An unchanged poll keeps the same object, so nothing downstream reloads.
+  useEffect(() => subscribeGitStatus(target, (next) => setInfo((prev) => (sameStatus(prev, next) ? prev : next))), [target]);
+  const refresh = useCallback(() => refreshGitStatus(target), [target]);
+  // Subscribing already reads once, so only a later refreshKey asks again.
+  const readKey = useRef(refreshKey);
+  useEffect(() => {
+    if (Object.is(readKey.current, refreshKey)) return;
+    readKey.current = refreshKey;
+    refresh();
+  }, [refresh, refreshKey]);
+  return [info, refresh];
+}
+
 export interface ChangesReviewProps {
   agentName: string;
   projectId?: string;
@@ -180,7 +206,7 @@ export function ChangesReview(props: ChangesReviewProps) {
 
 function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, refreshKey, root, projectId, agentId }: ChangesReviewProps) {
   const git = useMemo(() => createReviewGit(cwd, projectId, agentId), [cwd, projectId, agentId]);
-  const [info, reloadInfo] = useAsync<GitInfo>(() => git.info(), [git, refreshKey]);
+  const [info, reloadInfo] = useSharedStatus(cwd, projectId, agentId, refreshKey);
   const [log, reloadLog] = useAsync<GitLogEntry[]>(() => (root ? Promise.resolve([]) : git.branchLog(undefined)), [git, refreshKey, !!root]);
   const [pr, reloadPr] = useAsync<PullRequestInfo | null>(() => (root ? Promise.resolve(null) : git.pullRequestInfo()), [git, !!root]);
   const [focus, setFocus] = useState<ReviewFocus>({ kind: 'branch' });
@@ -256,12 +282,16 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
     return null;
   }, [git, cwd]);
   const stagedByPath = useMemo(() => new Map(uncommitted.map((f) => [f.path, f])), [uncommitted]);
+  // Read through a ref: a status poll must not give open diffs a new loader,
+  // which would reload them all. What changes a file's diff is in its version.
+  const uncommittedByPath = useRef(stagedByPath);
+  uncommittedByPath.current = stagedByPath;
   const loadUncommittedDiff = useCallback(async (p: string): Promise<Diff | null> => {
-    const f = stagedByPath.get(p);
+    const f = uncommittedByPath.current.get(p);
     const d = await git.diff(p, !!f?.staged && !f?.untracked);
     if (!d) return null;
     return { type: 'diff', path: p, oldText: d.original || undefined, newText: f?.status === 'deleted' ? undefined : d.modified };
-  }, [git, cwd, stagedByPath]);
+  }, [git, cwd]);
   const loadCommitDiff = useCallback(async (p: string): Promise<Diff | null> => {
     if (focus.kind !== 'commit') return null;
     const d = await git.commitDiff(focus.hash, p);
@@ -477,7 +507,7 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
               <FileBlock
                 key={`${focus.kind}:${focus.kind === 'commit' ? focus.hash : ''}:${f.path}`}
                 file={f}
-                version={`${String(refreshKey)}:${reloads}:${branch?.mergeBase ?? ''}:${f.additions}/${f.deletions}:${unc?.staged ? 's' : ''}`}
+                version={`${String(refreshKey)}:${reloads}:${branch?.mergeBase ?? ''}:${f.additions}/${f.deletions}:${unc?.staged ? 's' : ''}:${unc?.status ?? ''}`}
                 loadDiff={loader}
                 staged={unc ? unc.staged : undefined}
                 onDiscard={unc ? async () => {
