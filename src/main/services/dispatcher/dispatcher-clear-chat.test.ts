@@ -7,7 +7,7 @@ const h = vi.hoisted(() => ({ base: '' }));
 
 vi.mock('../base-dir', () => ({ getBaseDirPath: () => h.base }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
-vi.mock('../chat-runtime-settings', () => ({ resolveRuntimeMode: () => ({ mode: 'chat' }) }));
+vi.mock('../chat-runtime-settings', () => ({ isChatEnabled: () => true, getSettings: () => ({}) }));
 vi.mock('../agent-config', () => ({
   updateSessionId: vi.fn(async () => undefined),
   quarantineSession: vi.fn(async () => true),
