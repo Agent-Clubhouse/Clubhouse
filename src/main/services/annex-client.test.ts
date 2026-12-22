@@ -6188,9 +6188,13 @@ describe('annex-client', () => {
         expect(text).not.toMatch(/createTlsClientOptions/);
       }
       // Requests start only in the transport module (#4406; the lint rule bans http(s).get/request here):
-      // no annex-client*.ts file imports http or https except for types.
-      for (const name of fs.readdirSync(__dirname).filter((f) => /^annex-client.*\.ts$/.test(f) && !/\.test\.ts$/.test(f))) {
-        expect(fs.readFileSync(path.join(__dirname, name), 'utf8'), name).not.toMatch(/^import (?!type )[^;]*from ['"](node:)?https?['"]/m);
+      // no file that asks another computer imports http or https except for types, or turns the certificate check off.
+      const askers = fs.readdirSync(__dirname).filter((f) => /^annex-(client.*|.+-client|(host|parity)-call)\.ts$/.test(f) && !/\.(test|qa)\.ts$/.test(f));
+      expect(askers).toEqual(expect.arrayContaining(['annex-client.ts', 'annex-connections-client.ts', 'annex-host-call.ts', 'annex-parity-call.ts']));
+      for (const name of askers) {
+        const text = fs.readFileSync(path.join(__dirname, name), 'utf8');
+        expect(text, name).not.toMatch(/^import (?!type )[^;]*from ['"](node:)?https?['"]/m);
+        expect(text, name).not.toMatch(/rejectUnauthorized:\s*false/);
       }
       const calls = outboundCalls(source);
       // Only the socket is left (#4406): every request is made in annex-request.ts. It is checked below.

@@ -212,7 +212,7 @@ export default tseslint.config(
   {
     // A separate rule preserves the global no-restricted-imports restrictions.
     // All value import forms must go through annex-request.ts (#4406, #5698).
-    files: ['src/main/services/annex-client*.ts', 'src/main/services/annex-startup-probe.ts'],
+    files: ['src/main/services/annex-client*.ts', 'src/main/services/annex-*-client.ts', 'src/main/services/annex-{host,parity}-call.ts', 'src/main/services/annex-startup-probe.ts'],
     ignores: ['**/*.test.ts'],
     plugins: { 'clubhouse-annex': { rules: { 'annex-request-boundary': annexRequestBoundary } } },
     rules: { 'clubhouse-annex/annex-request-boundary': 'error' },
