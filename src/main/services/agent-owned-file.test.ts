@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as os from 'node:os';
@@ -69,6 +70,12 @@ describe('a private file per agent', () => {
     await file.remove('agent-1'); await expect(file.write('agent-1', 'x')).rejects.toThrow('unsafe existing test note'); expect(fs.statSync(at()).isDirectory()).toBe(true);
   });
 
+  it.runIf(process.platform !== 'win32')('refuses a named pipe, and does not wait on it', async () => {
+    fs.mkdirSync(folder(), { recursive: true }); execFileSync('mkfifo', [at()]);
+    expect(await file.read('agent-1')).toBeNull(); await file.remove('agent-1');
+    await expect(file.write('agent-1', 'x')).rejects.toThrow('unsafe existing test note'); expect(fs.statSync(at()).isFIFO()).toBe(true);
+  });
+
   /** Runs `change` just before the nth look at a path. */
   function before(target: () => string, nth: number, change: () => void) {
     const lstat = fsp.lstat; let seen = 0;
@@ -84,7 +91,7 @@ describe('a private file per agent', () => {
   it('doesn\'t remove a file that was swapped after it was read', async () => {
     await file.write('agent-1', 'one'); before(at, 2, swap); await file.remove('agent-1', contents => contents === 'one'); expect(fs.readFileSync(at(), 'utf8')).toBe('swapped');
   });
-  foldersMove('writes nothing once its folder was swapped, and clears away its own temp file', async () => {
+  foldersMove('writes nothing into a folder that was swapped in', async () => {
     await file.write('agent-1', 'one');
     before(folder, 2, () => { fs.renameSync(folder(), `${folder()}-old`); fs.mkdirSync(folder()); });
     await expect(file.write('agent-1', 'two')).rejects.toThrow('changed during an agent file operation');
