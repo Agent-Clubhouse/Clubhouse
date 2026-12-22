@@ -8,6 +8,7 @@
 import type { ContextLimits } from '../context-window';
 import type { ChatEvent, ChatEventType, ChatModelOption } from './events';
 import type { PermissionLevel } from './capabilities';
+import type { AgentRuntime } from './runtime';
 
 type PermissionRequest = Extract<ChatEvent, { type: 'permission_request' }>;
 type Question = Extract<ChatEvent, { type: 'question' }>;
@@ -104,6 +105,17 @@ export function foldChatSession(fold: ChatSessionFold, event: ChatEvent): void {
   foldPending(fold.pending, event);
   foldControls(fold.controls, event);
   if (event.type === 'commands_available') fold.commands = event;
+}
+
+export function chatSessionFoldOf(events: readonly ChatEvent[]): ChatSessionFold {
+  const fold = chatSessionFold();
+  for (const event of events) foldChatSession(fold, event);
+  return fold;
+}
+
+/** The current session folded: from a chat runtime's own scan where it keeps one, else from its events. */
+export async function readRuntimeSessionFold(runtime: Pick<AgentRuntime, 'readTranscript' | 'readSessionFold'>): Promise<ChatSessionFold> {
+  return runtime.readSessionFold ? runtime.readSessionFold() : chatSessionFoldOf((await runtime.readTranscript()).events ?? []);
 }
 
 export function cloneChatSessionFold(fold: ChatSessionFold): ChatSessionFold {

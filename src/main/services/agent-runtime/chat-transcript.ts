@@ -819,6 +819,16 @@ async function currentScan(handle: fsp.FileHandle, file: string, id: string, sta
   return scan;
 }
 
+/** A copy of the scan's fold, with a last line that has no line break yet. */
+async function foldThrough(handle: fsp.FileHandle, scan: TranscriptScan, size: number): Promise<ChatSessionFold> {
+  const fold = cloneChatSessionFold(scan.fold);
+  if (size > scan.scanned) {
+    const event = sessionEvent((await readAt(handle, scan.scanned, size)).toString('utf-8'), scan.sessionId);
+    if (event && SESSION_FOLD_TYPES.has(event.type)) foldChatSession(fold, event);
+  }
+  return fold;
+}
+
 async function openTranscript(file: string): Promise<fsp.FileHandle | undefined> {
   try { return await fsp.open(file, 'r'); }
   catch (err) { if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw err; }
@@ -882,15 +892,24 @@ export function readChatTranscriptPage(agentId: string, opts: RuntimeTranscriptP
         }
       }
       page.events = older.length ? [...older, ...tail] : tail;
-      if (scan && opts.whole) {
-        const fold = cloneChatSessionFold(scan.fold);
-        if (size > scan.scanned) {
-          const event = sessionEvent((await readAt(handle, scan.scanned, size)).toString('utf-8'), id);
-          if (event && SESSION_FOLD_TYPES.has(event.type)) foldChatSession(fold, event);
-        }
-        page.fold = fold;
-      }
+      if (scan && opts.whole) page.fold = await foldThrough(handle, scan, size);
       return page;
+    } finally {
+      await handle.close();
+    }
+  });
+}
+
+/** A session's pending requests, controls and slash commands: `readChatTranscript` folded, reading only the bytes added since the last scan. */
+export function readChatSessionFold(agentId: string, sessionId?: string): Promise<ChatSessionFold> {
+  return serialized(sessionDir(agentId), async () => {
+    const id = sessionId ?? (await readIndex(agentId)).currentSessionId;
+    const file = id && transcriptPath(agentId, id);
+    const handle = file ? await openTranscript(file) : undefined;
+    if (!id || !file || !handle) return chatSessionFold();
+    try {
+      const stat = await handle.stat({ bigint: true });
+      return await foldThrough(handle, await currentScan(handle, file, id, stat), Number(stat.size));
     } finally {
       await handle.close();
     }

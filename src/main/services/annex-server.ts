@@ -159,7 +159,7 @@ import { MobileCommandService, MobileControlError, chatControls, chatControlsOf,
 import { FULL_EVENT_MAX_BYTES, findFullEvent, forgetReviewedBy, fullEventDigest, queuedPermissionReview, rememberReviewed, wasReviewed } from './annex-full-events';
 import { isRevertRunning } from './agent-runtime/checkpoint-tracker';
 import { readChatTranscriptPage, readChatTranscriptEvent, listChatSessions } from './agent-runtime/chat-transcript';
-import { chatSessionFold, pendingOf } from '../../shared/chat/session-folds';
+import { chatSessionFold, pendingOf, readRuntimeSessionFold, type PendingFold } from '../../shared/chat/session-folds';
 import { isGraduatedFeatureOn } from './experimental-settings';
 import { RICH_CHAT_CONTENT_FLAG } from '../../shared/chat';
 import { readMobileChatContent } from './annex-chat-content';
@@ -2506,24 +2506,24 @@ let offObservationSources: (() => void) | undefined;
 
 // One outstanding transcript read per runtime, including a timed-out disk read.
 // A stuck summary cannot block snapshots or accumulate additional reads.
-interface ObservationRead { read: Promise<ChatEvent[] | null> }
+interface ObservationRead { read: Promise<PendingFold | null> }
 const observationReads = new WeakMap<AgentRuntime, ObservationRead>();
-function readObservationTranscript(runtime: AgentRuntime, current: () => boolean): Promise<ChatEvent[] | null> {
+function readObservationRequests(runtime: AgentRuntime, current: () => boolean): Promise<PendingFold | null> {
   const previous = observationReads.get(runtime);
   if (previous) {
     // Never reuse a read captured for another audience or pending-card revision.
     // A new capture reads afresh after the earlier disk operation completes.
-    return previous.read.then((): Promise<ChatEvent[] | null> | null => !current() || observationReads.get(runtime) === previous
-      ? null : readObservationTranscript(runtime, current));
+    return previous.read.then((): Promise<PendingFold | null> | null => !current() || observationReads.get(runtime) === previous
+      ? null : readObservationRequests(runtime, current));
   }
-  const source = runtime.readTranscript().then((slice): ChatEvent[] => slice.events ?? [], (): null => {
+  const source = readRuntimeSessionFold(runtime).then((fold): PendingFold => fold.pending, (): null => {
     appLog('core:annex', 'warn', 'Remote observation transcript unavailable');
     return null;
   });
-  const read = new Promise<ChatEvent[] | null>(resolve => {
+  const read = new Promise<PendingFold | null>(resolve => {
     const timer = setTimeout(() => { resolve(null); }, 5000);
     timer.unref?.();
-    void source.then((events): void => { clearTimeout(timer); observationReads.delete(runtime); resolve(events); });
+    void source.then((requests): void => { clearTimeout(timer); observationReads.delete(runtime); resolve(requests); });
   });
   observationReads.set(runtime, { read });
   return read;
@@ -2598,12 +2598,13 @@ async function captureAgentObservation(agentId: string, supplied?: LiveAudience,
   let pendingQuestions: RemoteAgentState['pendingQuestions'] = [], pendingPermissions: RemoteAgentState['pendingPermissions'] = [];
   if (running && runtime?.kind === 'chat' && (state === 'waiting_input' || state === 'waiting_permission')) {
     try {
-      const events = await readObservationTranscript(runtime, current);
-      if (!events) return null;
+      const requests = await readObservationRequests(runtime, current);
+      if (!requests) return null;
       if (!current() || ![...audience.values()].some(allowed => allowed())) return null;
-      const pending = pendingInteractions(events.filter(event => event.agentId === agentId && event.sessionId === session));
-      pendingQuestions = summarizePendingQuestions(pending.pendingQuestions);
-      pendingPermissions = summarizePendingPermissions(pending.pendingPermissions);
+      const own = (event: ChatEvent) => event.agentId === agentId && event.sessionId === session;
+      const pending = pendingOf(requests);
+      pendingQuestions = summarizePendingQuestions(pending.pendingQuestions.filter(own));
+      pendingPermissions = summarizePendingPermissions(pending.pendingPermissions.filter(own));
     } catch {
       // telemetry-exempt: no transcript/error content is exported; missing completeness retains polling.
       appLog('core:annex', 'warn', 'Remote observation summary unavailable');

@@ -31,7 +31,7 @@ import { getAgentRuntime } from '../../agent-runtime';
 import { chatEventsToText } from '../../agent-runtime/chat-text';
 import { summarizePendingPermissions, summarizePendingQuestions } from '../../agent-runtime/pending-interaction-summary';
 import { readChatTranscript, transcriptExists } from '../../agent-runtime/chat-transcript';
-import { pendingInteractions } from '../../mobile-control';
+import { pendingFold, pendingOf, readRuntimeSessionFold } from '../../../../shared/chat/session-folds';
 import { readWorkTreeBranch } from '../../git-service';
 import { listHelpersEverywhere, type HelperEntry } from '../../helper-index';
 import * as ptyManager from '../../pty-manager';
@@ -306,17 +306,16 @@ function latestActivity(saved: unknown, at: number | null | undefined): unknown 
 
 async function pendingHelperInteractions(helperId: string, status: unknown): Promise<Record<string, unknown>> {
   if (status !== 'waiting_input' && status !== 'waiting_permission') return {};
-  let events: import('../../../../shared/chat').ChatEvent[] = [];
+  let requests = pendingFold();
   const runtime = getAgentRuntime(helperId);
   if (runtime?.kind === 'chat' && runtime.isRunning() && typeof runtime.readTranscript === 'function') {
     try {
-      const slice = await runtime.readTranscript();
-      events = slice.events ?? [];
+      requests = (await readRuntimeSessionFold(runtime)).pending;
     } catch {
       // telemetry-exempt: helper inspection still returns status and recent output
     }
   }
-  const pending = pendingInteractions(events);
+  const pending = pendingOf(requests);
   return {
     pendingQuestions: summarizePendingQuestions(pending.pendingQuestions),
     pendingPermissions: summarizePendingPermissions(pending.pendingPermissions),

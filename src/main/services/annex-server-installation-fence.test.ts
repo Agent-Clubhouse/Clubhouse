@@ -3,6 +3,7 @@ import './__fixtures__/annex-server-parent-mocks';
 import { EventEmitter } from 'events';
 import type { WebSocket } from 'ws';
 import { CHAT_CONTRACT_VERSION, type ChatEvent, type ChatEventDraft } from '../../shared/chat';
+import { chatSessionFoldOf } from '../../shared/chat/session-folds';
 import type { AnnexPeer } from '../../shared/types';
 import { TEST_CONTROLLER } from './__fixtures__/annex-server-harness';
 import { _testing, resolveAnnexHttpRoute, start, stop } from './annex-server';
@@ -33,6 +34,7 @@ vi.mock('./agent-runtime/chat-transcript', async original => ({
   ...await original<typeof import('./agent-runtime/chat-transcript')>(),
   appendChatEvent: vi.fn(async (event: ChatEvent) => { history.push(structuredClone(event)); }),
   readChatTranscript: async () => [...history],
+  readChatSessionFold: async (_id: string, sessionId: string) => chatSessionFoldOf(history.filter(event => event.sessionId === sessionId)),
   readChatTranscriptPage: async (_id: string, opts: { sessionId: string }) => {
     const events = history.filter(event => event.sessionId === opts.sessionId);
     return { events, sessionId: opts.sessionId, lastSeq: events.at(-1)?.seq };
@@ -592,7 +594,7 @@ describe('complete remote observation contract', () => {
 
   it('leaves phone snapshots and replay cursors unchanged without touching observation-only stores', async () => {
     const phone = viewer('phone-reader');
-    const read = vi.spyOn(runtime, 'readTranscript');
+    const read = vi.spyOn(runtime, 'readSessionFold');
     const witness = vi.spyOn(runtime, 'captureObservationWitness');
     const before = replay.getLastSeq();
     const built: Parameters<typeof _testing.prepareSnapshotObservations>[0] = {
@@ -642,13 +644,13 @@ describe('complete remote observation contract', () => {
     await emitter().emit({ type: 'question', data: { requestId: 'before-annex', questions: [{
       id: 'one', prompt: 'Private question predating Annex', allowFreeText: true,
     }] } });
-    const transcript = await runtime.readTranscript();
+    const fold = await runtime.readSessionFold();
     start();
     const client = desktopViewer('reader');
     const registration = agentRegistry.get(agentId), session = runtime.getSessionId();
     const held = gate(), entered = gate();
-    const read = vi.spyOn(runtime, 'readTranscript').mockImplementationOnce(async () => {
-      entered.release(); await held.wait; return transcript;
+    const read = vi.spyOn(runtime, 'readSessionFold').mockImplementationOnce(async () => {
+      entered.release(); await held.wait; return fold;
     });
     const built: Parameters<typeof _testing.prepareSnapshotObservations>[0] = {
       payload: { protocolVersion: 2, projects: [], agents: { project: [{ id: agentId, status: 'running' }] } },
@@ -667,7 +669,7 @@ describe('complete remote observation contract', () => {
         expect(JSON.parse(frame).payload).not.toHaveProperty('agentObservation');
         expect(frame).not.toContain('Private question predating Annex');
         expect(await _testing.captureAgentObservation(agentId)).toBeNull();
-        expect(read).toHaveBeenCalledTimes(1); // Lost ownership cannot start another transcript read.
+        expect(read).toHaveBeenCalledTimes(1); // Lost ownership cannot start another read.
       } else {
         expect(JSON.parse(frame).payload.agentObservation.states[agentId].pendingQuestions).toHaveLength(1);
         expect(frame).toContain('Private question predating Annex');
@@ -678,7 +680,7 @@ describe('complete remote observation contract', () => {
   it('withholds completeness when the runtime cannot supply an observation witness', async () => {
     desktopViewer('reader');
     const witness = vi.spyOn(runtime, 'captureObservationWitness').mockReturnValue(undefined);
-    const read = vi.spyOn(runtime, 'readTranscript');
+    const read = vi.spyOn(runtime, 'readSessionFold');
     try {
       expect(await _testing.captureAgentObservation(agentId)).toBeNull();
       expect(read).not.toHaveBeenCalled();
@@ -727,12 +729,13 @@ describe('complete remote observation contract', () => {
     await runtime.readTranscript();
     await new Promise<void>(resolve => setImmediate(resolve));
     const held = gate();
-    const read = vi.spyOn(runtime, 'readTranscript').mockImplementationOnce(async () => {
+    const read = vi.spyOn(runtime, 'readSessionFold').mockImplementationOnce(async () => {
       await held.wait;
-      return { kind: 'chat', events: [{ ...status(), type: 'question', data: { requestId: 'pending', questions: [{ id: 'one', prompt: 'Private held question', allowFreeText: true }] } }] };
+      return chatSessionFoldOf([{ ...status(), type: 'question', data: { requestId: 'pending', questions: [{ id: 'one', prompt: 'Private held question', allowFreeText: true }] } }]);
     });
     const pending = _testing.captureAgentObservation(agentId);
     await new Promise<void>(resolve => setImmediate(resolve));
+    expect(read).toHaveBeenCalledTimes(1);
     const late = desktopViewer('late');
     if (change === 'pairing') paired.delete('original');
     if (change === 'runtime') clearChatRuntimes();
@@ -759,8 +762,8 @@ describe('complete remote observation contract', () => {
       requestId: prompt, questions: [{ id: 'one', prompt, allowFreeText: true }],
     } });
     const held = gate();
-    const read = vi.spyOn(runtime, 'readTranscript').mockResolvedValue({ kind: 'chat', events: [question('New pending summary')] })
-      .mockImplementationOnce(async () => { await held.wait; return { kind: 'chat', events: [question('Superseded pending summary')] }; });
+    const read = vi.spyOn(runtime, 'readSessionFold').mockResolvedValue(chatSessionFoldOf([question('New pending summary')]))
+      .mockImplementationOnce(async () => { await held.wait; return chatSessionFoldOf([question('Superseded pending summary')]); });
     _testing.pushAgentObservation(agentId);
     await new Promise<void>(resolve => setImmediate(resolve));
     expect(read).toHaveBeenCalledTimes(1);

@@ -28,7 +28,7 @@ vi.mock('fs/promises', async (importActual) => {
   return { ...actual, open: vi.fn(actual.open), readFile: vi.fn(actual.readFile) };
 });
 
-import { appendChatEvent, readChatTranscript, readChatTranscriptEvent, readChatTranscriptPage, resetTranscriptCache, transcriptPath } from './chat-transcript';
+import { appendChatEvent, readChatSessionFold, readChatTranscript, readChatTranscriptEvent, readChatTranscriptPage, resetTranscriptCache, transcriptPath } from './chat-transcript';
 import { chatControls, chatControlsOf, pendingInteractions } from '../mobile-control';
 import { latestSlashCommands } from '../annex-chat-echo';
 import { buildChatPage } from '../annex-chat-pages';
@@ -174,6 +174,8 @@ async function newPage(q: PageRequest, liveSessionId: string) {
     sessionId: q.requested ?? (q.live ? liveSessionId : undefined), beforeSeq: q.beforeSeq, limit: q.limit,
     ...(q.group && { shown: shownOne }), whole: q.live,
   });
+  // The fold on its own is the one a live page carries.
+  if (q.live) expect(await readChatSessionFold(AGENT, q.requested ?? liveSessionId)).toEqual(read.fold);
   const sessionId = q.requested ?? (q.live ? liveSessionId : read.lastSeq !== undefined ? read.sessionId ?? undefined : undefined);
   const same = read.sessionId === sessionId;
   const fold = same && read.fold ? read.fold : chatSessionFold();
@@ -413,6 +415,21 @@ describe('ranged reads take part of the file (#4449)', () => {
     expect(older.events[older.events.length - 1].seq).toBe(19_999);
     expect(older.events[0].seq).toBe(17_999);
     expect(reads.bytes()).toBeLessThan(size / 8);
+  });
+
+  it('a session\'s pending requests are read without loading the file, and again from only the new bytes', async () => {
+    const file = await writeFixture(longSession());
+    const reads = countReads(file);
+    const parse = vi.spyOn(JSON, 'parse');
+    const pending = async () => pendingOf((await readChatSessionFold(AGENT, 's1')).pending).pendingPermissions.map((e) => e.data.requestId);
+    expect(await pending()).toEqual(['early']);
+    expect(parse.mock.calls.length).toBeLessThan(500);
+    parse.mockRestore();
+    await appendChatEvent(event('permission_request', 50_001, { requestId: 'late', title: 'Late', options: [] }));
+    reads.reset();
+    expect(await pending()).toEqual(['early', 'late']);
+    expect(reads.bytes()).toBeLessThan(4_096);
+    expect(fsp.readFile).not.toHaveBeenCalledWith(file, expect.anything());
   });
 
   it('one event is found from a block, and a scan parses only the lines a fold needs', async () => {

@@ -39,7 +39,7 @@ import { IPC } from '../../../shared/ipc-channels';
 import type { Project } from '../../../shared/types';
 import type { ChatEvent, MessageDelivery } from '../../../shared/chat';
 import { CHAT_CONTRACT_VERSION } from '../../../shared/chat';
-import { pendingInteractions } from '../mobile-control';
+import { pendingOf, readRuntimeSessionFold } from '../../../shared/chat/session-folds';
 import { summarizePendingQuestions, summarizePendingPermissions } from '../agent-runtime/pending-interaction-summary';
 import { broadcastToAllWindows } from '../../util/ipc-broadcast';
 import { isAgentRunning } from '../agent-system';
@@ -175,9 +175,9 @@ const facts: EngineFacts & { parentOf(id: string): string | undefined; agentWork
     const runtime = getAgentRuntime(id);
     if (runtime?.kind === 'chat' && typeof runtime.readTranscript === 'function') {
       try {
-        const slice = await runtime.readTranscript();
+        const { pending: requests } = await readRuntimeSessionFold(runtime);
         if (!facts.isWaiting?.(id) || getAgentRuntime(id) !== runtime) return {};
-        const pending = pendingInteractions(slice.events ?? []);
+        const pending = pendingOf(requests);
         const current = runtime.getPendingSnapshot?.();
         return {
           pendingQuestion: summarizePendingQuestions(pending.pendingQuestions.filter((event) => current?.pendingQuestionIds.includes(event.data.requestId)))[0],

@@ -10,7 +10,7 @@ import { isAutoBudgetPolicy } from '../../shared/helper-auto-budget';
 import { AgentResumeError, AgentTransitionError } from './agent-transition';
 import { withSettingsSurface, type SettingsAuditSurface } from './settings-audit';
 import { INPUT_WINDOW_NOTE, type ContextLimits } from '../../shared/context-window';
-import { controlsFold, foldControls, foldPending, pendingFold, pendingOf, type ControlsFold } from '../../shared/chat/session-folds';
+import { controlsFold, foldControls, foldPending, pendingFold, pendingOf, readRuntimeSessionFold, type ControlsFold } from '../../shared/chat/session-folds';
 import { createHash, randomUUID } from 'crypto';
 import type { AgentRuntime, ChatCapabilities, ChatEvent, ContentBlock } from '../../shared/chat';
 import { CHAT_ATTACHMENTS_MAX, PERMISSION_LEVELS, switchNote } from '../../shared/chat';
@@ -401,12 +401,12 @@ export async function executeChatCommand(command: Extract<MobileCommand, { sessi
     if (!runtime.removeQueued) throw new MobileControlError('queue_removal_not_supported');
     return { removed: await runtime.removeQueued(command.messageIds) };
   }
-  const { events = [] } = await runtime.readTranscript();
+  const fold = await readRuntimeSessionFold(runtime);
   assertCurrent();
   if (runtime.getSessionId?.() !== command.sessionId) throw new MobileControlError('session_mismatch');
-  if (command.type === 'chat.setModel') return setModel(command, runtime, chatControls(events, runtime.getCapabilities?.()));
-  if (command.type === 'chat.setLevel') return setLevel(command, runtime, chatControls(events, runtime.getCapabilities?.()));
-  const pending = pendingInteractions(events);
+  if (command.type === 'chat.setModel') return setModel(command, runtime, chatControlsOf(fold.controls, runtime.getCapabilities?.()));
+  if (command.type === 'chat.setLevel') return setLevel(command, runtime, chatControlsOf(fold.controls, runtime.getCapabilities?.()));
+  const pending = pendingOf(fold.pending);
   if (command.type === 'chat.permission') {
     const request = pending.pendingPermissions.find((e) => e.data.requestId === command.requestId);
     const option = request?.data.options.find((o) => o.optionId === command.optionId);
