@@ -61,6 +61,8 @@ const openTurns = new Map<string, OpenTurn>();
 /** Saves run one after another; a turn that ends while one is going is in the next. */
 let saving: Promise<void> = Promise.resolve();
 let saveQueued = false;
+/** Bumped by the test reset, so a save queued before it does nothing. */
+let generation = 0;
 let stopListening: (() => void) | null = null;
 
 function usageFile(): string {
@@ -101,9 +103,10 @@ function trim(): void {
 async function save(): Promise<void> {
   trim();
   const body = { days: Object.fromEntries([...days.entries()].sort(([a], [b]) => a.localeCompare(b))) };
+  const target = usageFile();
   try {
-    await fsp.mkdir(path.dirname(usageFile()), { recursive: true });
-    await replaceFile(usageFile(), `${JSON.stringify(body, null, 2)}\n`, undefined);
+    await fsp.mkdir(path.dirname(target), { recursive: true });
+    await replaceFile(target, `${JSON.stringify(body, null, 2)}\n`, undefined);
   } catch (err) {
     // telemetry-exempt: logged; the totals stay in memory and are written with the next turn
     appLog('core:dispatcher', 'warn', 'Could not save the Dispatcher usage totals', { meta: { error: err instanceof Error ? err.message : String(err) } });
@@ -113,7 +116,10 @@ async function save(): Promise<void> {
 function scheduleSave(): void {
   if (saveQueued) return;
   saveQueued = true;
+  const queuedFor = generation;
   saving = saving.then(() => {
+    // Reset since this was queued: the state it was to write is gone.
+    if (queuedFor !== generation) return;
     saveQueued = false;
     return save();
   });
@@ -249,6 +255,7 @@ export async function _flushDispatcherUsageForTesting(): Promise<void> {
 export function _resetDispatcherUsageForTesting(): void {
   stopListening?.();
   stopListening = null;
+  generation++;
   saving = Promise.resolve();
   saveQueued = false;
   days = new Map();
