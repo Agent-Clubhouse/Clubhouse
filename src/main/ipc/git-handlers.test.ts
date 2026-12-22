@@ -23,6 +23,7 @@ vi.mock('../services/git-service', () => ({
   stashPop: vi.fn(),
   getHeadSha: vi.fn(async () => 'abc1234'),
   getDiffNumstat: vi.fn(async () => [{ path: 'a.ts', added: 1, removed: 0, binary: false }]),
+  pushUpstream: vi.fn(),
 }));
 
 import { ipcMain } from 'electron';

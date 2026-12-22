@@ -203,6 +203,8 @@ vi.mock('../services/annex-client', () => ({
   requestOtherAppPreferences: vi.fn(),
   requestAgentInstructions: vi.fn(async () => ({})), reviewAgentInstructions: vi.fn(async () => ({})),
   submitAgentInstructions: vi.fn(async () => ({})), requestAgentInstructionsOutcome: vi.fn(async () => ({})),
+  // Named when the handlers are registered, and not called by these tests.
+  probeService: vi.fn(), requestAgentChanges: vi.fn(), requestAgentDetails: vi.fn(), requestBulletinAllMessages: vi.fn(), requestBulletinPostMessage: vi.fn(), requestDeleteMessage: vi.fn(), requestDeleteTopic: vi.fn(), requestFileOperation: vi.fn(), requestGroupProjectGet: vi.fn(), requestGroupProjectSetPolling: vi.fn(), requestGroupProjectUpdate: vi.fn(), requestInjectMessage: vi.fn(), requestSetTopicProtection: vi.fn(), setSatelliteHost: vi.fn(), requestBulletinTopicMessages: vi.fn(), requestShoulderTap: vi.fn(),
 }));
 
 import { ipcMain } from 'electron';
@@ -235,6 +237,10 @@ describe('annex-client-handlers', () => {
     const frame = {};
     const sender = Object.assign(new EventEmitter(), { mainFrame: frame });
     await expect(handler({ sender, senderFrame: frame }, 'host', { kind: 'agent.start' })).rejects.toThrow('Invalid update');
+    // The sender check looks for the window first; it is gone when the handler asks.
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValueOnce({} as never).mockReturnValueOnce(null);
+    await expect(handler({ sender, senderFrame: frame }, 'host', { kind: 'request' })).rejects.toThrow('Update recovery requires a local Clubhouse window.');
+    expect(annexClient.requestUpdateRecovery).not.toHaveBeenCalled();
     await handler({ sender, senderFrame: frame }, 'host', { kind: 'answer', requestId: 'update', choice: 'decline' });
     expect(annexClient.requestUpdateRecovery).toHaveBeenCalledWith('host', { kind: 'answer', requestId: 'update', choice: 'decline' }, expect.any(AbortSignal));
   });

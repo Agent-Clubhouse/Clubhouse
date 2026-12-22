@@ -47,6 +47,7 @@ vi.mock('../services/agent-config', () => ({
   deleteUnregister: vi.fn(() => ({ ok: true })),
   getDisposeChecks: vi.fn(async () => ({ dirty: 0, unpushed: 0, unmerged: 0 })),
   disposeHelper: vi.fn(async () => ({ ok: true, message: 'Deleted' })),
+  getBackupInfo: vi.fn(),
 }));
 
 vi.mock('../services/agent-creation', async (importOriginal) => ({
@@ -68,6 +69,7 @@ vi.mock('../services/agent-system', () => ({
   getAvailableOrchestrators: vi.fn(() => ['claude-code', 'aider']),
   getRunningAgentIds: vi.fn((ids: string[]) => ids.filter((id) => id === 'running_one')),
   isAgentRunning: vi.fn(() => false),
+  listSessions: vi.fn(),
 }));
 
 vi.mock('../services/agent-runtime', () => ({

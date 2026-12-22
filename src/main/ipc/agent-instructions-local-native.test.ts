@@ -23,7 +23,7 @@ vi.mock('../services/managed-agents/changed-notice', () => ({ noteManagedSetting
 vi.mock('../services/managed-agents', () => ({ managedAgents: fixture.deny }));
 vi.mock('../services/agent-grants-service', () => ({ applyTemplateGrants: fixture.deny }));
 
-vi.mock('../services/agent-settings-service', () => ({ readClaudeMd: fixture.deny, writeClaudeMd: fixture.deny }));
+vi.mock('../services/agent-settings-service', () => ({ readClaudeMd: fixture.deny, writeClaudeMd: fixture.deny, readProjectAgentDefaults: vi.fn() }));
 vi.mock('../services/config-provenance-service', () => ({ getProjectConfigBreakdown: fixture.deny, removePluginInjectionItem: fixture.deny, saveProjectUserDefaults: fixture.deny }));
 vi.mock('../services/plugin-parts', () => ({ setPluginManagedParts: fixture.deny, readPluginManagedParts: fixture.deny }));
 import { registerAgentSettingsHandlers } from './agent-settings-handlers';

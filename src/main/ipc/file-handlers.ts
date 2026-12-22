@@ -1,6 +1,6 @@
 import * as path from 'path';
 import { execFile } from 'child_process';
-import { BrowserWindow, ipcMain, shell } from 'electron';
+import { ipcMain, shell } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import * as fileService from '../services/file-service';
 import * as searchService from '../services/search-service';
@@ -10,6 +10,7 @@ import { assertAllowedPath } from '../services/path-sandbox';
 import { editorSettings } from './settings-handlers';
 import type { FileAccessOptions, FileSearchOptions, FileTreeOptions } from '../../shared/types';
 import { booleanArg, numberArg, objectArg, stringArg, withHostValidatedArgs } from './validation';
+import { assertHumanWindow } from './handle';
 import { tel } from '../telemetry/facade';
 import { classifyFsError, classifySearchError, editorBucket, flowClassifyingThrows } from '../telemetry/workspace';
 import { ATTR, countBucket } from '../../shared/telemetry/attributes';
@@ -53,9 +54,7 @@ export function registerFileHandlers(): void {
   // Explicit desktop viewing only. Plugin FilesAPI, agent and Annex file APIs
   // keep their existing scopes; this never authorizes editing or shell actions.
   ipcMain.handle(IPC.FILE.PREVIEW, withHostValidatedArgs([stringArg({ maxLength: 1024 })], async (event, candidate: string) => {
-    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) {
-      throw new Error('File previews can only be opened from a local Clubhouse window');
-    }
+    assertHumanWindow(event, 'File previews can only be opened from a local Clubhouse window');
     if (!path.isAbsolute(candidate) && !/^~[\\/]/.test(candidate) && !/^file:\/\//i.test(candidate)) {
       throw new Error('An absolute local file path is required');
     }

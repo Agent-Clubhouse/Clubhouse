@@ -14,7 +14,8 @@ import type {
 } from '../../shared/marketplace-types';
 import type { MarketplaceSettings } from '../../shared/types';
 import { isValidPluginId, reservedPluginIdError } from '../../shared/manifest-validator';
-import { withHostSender, withHostValidatedArgs, objectArg } from './validation';
+import { withHostSender, objectArg } from './validation';
+import { handle } from './handle';
 
 export function registerMarketplaceHandlers(): void {
   ipcMain.handle(IPC.MARKETPLACE.HOST_REFRESH_MANIFEST, withHostSender((event, id, operation) => marketplaceRendererBridge.refreshManifest(event.sender, id, operation), IPC.MARKETPLACE.HOST_REFRESH_MANIFEST));
@@ -25,83 +26,55 @@ export function registerMarketplaceHandlers(): void {
     return marketplaceService.fetchRegistry();
   }, IPC.MARKETPLACE.FETCH_REGISTRY));
 
-  ipcMain.handle(IPC.MARKETPLACE.INSTALL_PLUGIN, withHostValidatedArgs(
-    [objectArg<MarketplaceInstallRequest>({
-      validate: (v, name) => {
-        if (typeof v.pluginId !== 'string' || !v.pluginId) throw new Error(`${name}.pluginId must be a non-empty string`);
-        if (!isValidPluginId(v.pluginId)) throw new Error(`${name}.pluginId must match /^[a-z0-9-]+$/`);
-        const reserved = reservedPluginIdError(v.pluginId);
-        if (reserved) throw new Error(`${name}.pluginId is not allowed: ${reserved}`);
-        if (typeof v.version !== 'string' || !v.version) throw new Error(`${name}.version must be a non-empty string`);
-        if (typeof v.assetUrl !== 'string' || !v.assetUrl) throw new Error(`${name}.assetUrl must be a non-empty string`);
-        if (typeof v.sha256 !== 'string' || !v.sha256) throw new Error(`${name}.sha256 must be a non-empty string`);
-      },
-    })],
-    async (_event, req) => {
-      return marketplaceService.installPlugin(req);
+  handle(IPC.MARKETPLACE.INSTALL_PLUGIN, [objectArg<MarketplaceInstallRequest>({
+    validate: (v, name) => {
+      if (typeof v.pluginId !== 'string' || !v.pluginId) throw new Error(`${name}.pluginId must be a non-empty string`);
+      if (!isValidPluginId(v.pluginId)) throw new Error(`${name}.pluginId must match /^[a-z0-9-]+$/`);
+      const reserved = reservedPluginIdError(v.pluginId);
+      if (reserved) throw new Error(`${name}.pluginId is not allowed: ${reserved}`);
+      if (typeof v.version !== 'string' || !v.version) throw new Error(`${name}.version must be a non-empty string`);
+      if (typeof v.assetUrl !== 'string' || !v.assetUrl) throw new Error(`${name}.assetUrl must be a non-empty string`);
+      if (typeof v.sha256 !== 'string' || !v.sha256) throw new Error(`${name}.sha256 must be a non-empty string`);
     },
-    IPC.MARKETPLACE.INSTALL_PLUGIN,
-  ));
+  })], marketplaceService.installPlugin);
 
   ipcMain.handle(IPC.MARKETPLACE.CHECK_PLUGIN_UPDATES, withHostSender(async () => {
     return pluginUpdateService.checkForPluginUpdates();
   }, IPC.MARKETPLACE.CHECK_PLUGIN_UPDATES));
 
-  ipcMain.handle(IPC.MARKETPLACE.UPDATE_PLUGIN, withHostValidatedArgs(
+  handle(IPC.MARKETPLACE.UPDATE_PLUGIN,
     [objectArg<PluginUpdateRequest>({
       validate: (v, name) => {
         if (typeof v.pluginId !== 'string' || !v.pluginId) throw new Error(`${name}.pluginId must be a non-empty string`);
         if (!isValidPluginId(v.pluginId)) throw new Error(`${name}.pluginId must match /^[a-z0-9-]+$/`);
       },
     })],
-    async (_event, req) => {
-      return pluginUpdateService.updatePlugin(req.pluginId);
-    },
-    IPC.MARKETPLACE.UPDATE_PLUGIN,
-  ));
+    async (req) => pluginUpdateService.updatePlugin(req.pluginId));
 
   // Custom marketplace CRUD
   ipcMain.handle(IPC.MARKETPLACE.LIST_CUSTOM, withHostSender(async () => {
     return customMarketplaceService.listCustomMarketplaces();
   }, IPC.MARKETPLACE.LIST_CUSTOM));
 
-  ipcMain.handle(IPC.MARKETPLACE.ADD_CUSTOM, withHostValidatedArgs(
-    [objectArg<CustomMarketplaceAddRequest>({
-      validate: (v, name) => {
-        if (typeof v.name !== 'string' || !v.name) throw new Error(`${name}.name must be a non-empty string`);
-        if (typeof v.url !== 'string' || !v.url) throw new Error(`${name}.url must be a non-empty string`);
-      },
-    })],
-    async (_event, req) => {
-      return customMarketplaceService.addCustomMarketplace(req);
+  handle(IPC.MARKETPLACE.ADD_CUSTOM, [objectArg<CustomMarketplaceAddRequest>({
+    validate: (v, name) => {
+      if (typeof v.name !== 'string' || !v.name) throw new Error(`${name}.name must be a non-empty string`);
+      if (typeof v.url !== 'string' || !v.url) throw new Error(`${name}.url must be a non-empty string`);
     },
-    IPC.MARKETPLACE.ADD_CUSTOM,
-  ));
+  })], customMarketplaceService.addCustomMarketplace);
 
-  ipcMain.handle(IPC.MARKETPLACE.REMOVE_CUSTOM, withHostValidatedArgs(
-    [objectArg<CustomMarketplaceRemoveRequest>({
-      validate: (v, name) => {
-        if (typeof v.id !== 'string' || !v.id) throw new Error(`${name}.id must be a non-empty string`);
-      },
-    })],
-    async (_event, req) => {
-      return customMarketplaceService.removeCustomMarketplace(req);
+  handle(IPC.MARKETPLACE.REMOVE_CUSTOM, [objectArg<CustomMarketplaceRemoveRequest>({
+    validate: (v, name) => {
+      if (typeof v.id !== 'string' || !v.id) throw new Error(`${name}.id must be a non-empty string`);
     },
-    IPC.MARKETPLACE.REMOVE_CUSTOM,
-  ));
+  })], customMarketplaceService.removeCustomMarketplace);
 
-  ipcMain.handle(IPC.MARKETPLACE.TOGGLE_CUSTOM, withHostValidatedArgs(
-    [objectArg<CustomMarketplaceToggleRequest>({
-      validate: (v, name) => {
-        if (typeof v.id !== 'string' || !v.id) throw new Error(`${name}.id must be a non-empty string`);
-        if (typeof v.enabled !== 'boolean') throw new Error(`${name}.enabled must be a boolean`);
-      },
-    })],
-    async (_event, req) => {
-      return customMarketplaceService.toggleCustomMarketplace(req);
+  handle(IPC.MARKETPLACE.TOGGLE_CUSTOM, [objectArg<CustomMarketplaceToggleRequest>({
+    validate: (v, name) => {
+      if (typeof v.id !== 'string' || !v.id) throw new Error(`${name}.id must be a non-empty string`);
+      if (typeof v.enabled !== 'boolean') throw new Error(`${name}.enabled must be a boolean`);
     },
-    IPC.MARKETPLACE.TOGGLE_CUSTOM,
-  ));
+  })], customMarketplaceService.toggleCustomMarketplace);
 
   ipcMain.handle(IPC.MARKETPLACE.FETCH_CUSTOM_REGISTRIES, withHostSender(async () => {
     const customs = await customMarketplaceService.listCustomMarketplaces();
@@ -117,16 +90,12 @@ export function registerMarketplaceHandlers(): void {
     return marketplaceService.getMarketplaceSettings();
   }, IPC.MARKETPLACE.GET_SETTINGS));
 
-  ipcMain.handle(IPC.MARKETPLACE.SAVE_SETTINGS, withHostValidatedArgs(
-    [objectArg<MarketplaceSettings>({
-      validate: (v, name) => {
-        if (typeof v.showBetaPlugins !== 'boolean') throw new Error(`${name}.showBetaPlugins must be a boolean`);
-      },
-    })],
-    async (_event, settings) => {
-      await marketplaceService.saveMarketplaceSettings(settings);
-      settingsChanged('marketplace');
+  handle(IPC.MARKETPLACE.SAVE_SETTINGS, [objectArg<MarketplaceSettings>({
+    validate: (v, name) => {
+      if (typeof v.showBetaPlugins !== 'boolean') throw new Error(`${name}.showBetaPlugins must be a boolean`);
     },
-    IPC.MARKETPLACE.SAVE_SETTINGS,
-  ));
+  })], async (settings) => {
+    await marketplaceService.saveMarketplaceSettings(settings);
+    settingsChanged('marketplace');
+  });
 }

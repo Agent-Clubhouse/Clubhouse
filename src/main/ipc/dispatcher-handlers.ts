@@ -1,6 +1,6 @@
 import { ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
-import type { DispatcherState, StartFreshResult } from '../../shared/dispatcher-types';
+import type { DispatcherState } from '../../shared/dispatcher-types';
 import * as dispatcher from '../services/dispatcher/dispatcher-service';
 import { clearDispatcherChat, startDispatcherFresh, type ClearChatResult } from '../services/dispatcher/dispatcher-clear-chat';
 import { installDispatcherWorkHealth } from '../services/dispatcher/dispatcher-work-health';
@@ -13,18 +13,18 @@ import { getDispatcherUsageSplit } from '../services/dispatcher/dispatcher-usage
 import type { DispatcherUsageSplit } from '../../shared/dispatcher-usage';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { restorePersistedBindings } from './mcp-binding-handlers';
-import { booleanArg, objectArg, stringArg, withHostSender, withHostValidatedArgs } from './validation';
-import { cleanCardEdit, type AgentCardFields, type AgentCardView } from '../../shared/dispatcher-agent-card';
+import { booleanArg, objectArg, stringArg, withHostSender } from './validation';
+import { handle } from './handle';
+import { cleanCardEdit, type AgentCardFields } from '../../shared/dispatcher-agent-card';
 import { onAgentCardChanged, readAgentCardView, saveAgentCardEdit } from '../services/dispatcher/dispatcher-agent-card-source';
-import { isDispatcherBehavior, type DispatcherBehaviorAuto } from '../../shared/dispatcher-behavior';
-import { cleanSetupInput, cleanTryItOutRequest, type TryItOutResult } from '../../shared/dispatcher-setup';
+import { isDispatcherBehavior } from '../../shared/dispatcher-behavior';
+import { cleanSetupInput, cleanTryItOutRequest } from '../../shared/dispatcher-setup';
 import { checkDispatcherBehavior, tryDispatcherPersonality } from '../services/dispatcher/dispatcher-setup';
 import type { DispatcherTeaching } from '../../shared/dispatcher-teaching';
 import { readDispatcherTeaching } from '../services/dispatcher/dispatcher-teaching';
 import { answerFollowerApproval } from '../services/dispatcher-lead-approvals';
 import type { AppUpdateMode } from '../../shared/app-update';
 import { readCallLogForPerson } from '../services/dispatcher/dispatcher-voice-call-log';
-import type { CallLogRead } from '../../shared/chat/events';
 
 import { getDispatcherPresence, onDispatcherPresenceChanged } from '../services/dispatcher-presence';
 import type { DispatcherPresenceSnapshot } from '../../shared/dispatcher-presence';
@@ -41,36 +41,20 @@ export function registerDispatcherHandlers(): void {
 
   ipcMain.handle(IPC.DISPATCHER.WAKE, withHostSender(() => dispatcher.wakeDispatcherController(), IPC.DISPATCHER.WAKE));
   ipcMain.handle(IPC.DISPATCHER.GET, withHostSender((): DispatcherState => dispatcher.getDispatcherState(), IPC.DISPATCHER.GET));
-  ipcMain.handle(IPC.DISPATCHER.SET_ENABLED, withHostValidatedArgs(
-    [booleanArg()],
-    async (_event, on): Promise<DispatcherState> => dispatcher.setDispatcherEnabled(on), IPC.DISPATCHER.SET_ENABLED,
-  ));
+  handle(IPC.DISPATCHER.SET_ENABLED, [booleanArg()], dispatcher.setDispatcherEnabled);
   // A voice call card's View transcript: one page under calls/ (or archive/calls/), read-only.
-  ipcMain.handle(IPC.DISPATCHER.READ_CALL_LOG, withHostValidatedArgs(
-    [stringArg({ maxLength: 300 })],
-    async (_event, page): Promise<CallLogRead> => readCallLogForPerson(page),
-    IPC.DISPATCHER.READ_CALL_LOG,
-  ));
-  ipcMain.handle(IPC.DISPATCHER.SET_BEHAVIOR, withHostValidatedArgs(
-    [stringArg()],
-    async (_event, level): Promise<DispatcherState> => {
-      if (!isDispatcherBehavior(level)) throw new Error(`Unknown Behavior: ${level}. Use light, standard or thorough.`);
-      return dispatcher.setDispatcherBehavior(level);
-    }, IPC.DISPATCHER.SET_BEHAVIOR,
-  ));
+  handle(IPC.DISPATCHER.READ_CALL_LOG, [stringArg({ maxLength: 300 })], readCallLogForPerson);
+  handle(IPC.DISPATCHER.SET_BEHAVIOR, [stringArg()], async (level) => {
+    if (!isDispatcherBehavior(level)) throw new Error(`Unknown Behavior: ${level}. Use light, standard or thorough.`);
+    return dispatcher.setDispatcherBehavior(level);
+  });
   // Choose models yourself (#3191): main checks the shape (cleanModelsUpdate), the provider and the model.
-  ipcMain.handle(IPC.DISPATCHER.SET_MODELS, withHostValidatedArgs(
-    [objectArg()],
-    async (_event, update): Promise<DispatcherState> => dispatcher.setDispatcherModels(update), IPC.DISPATCHER.SET_MODELS,
-  ));
+  handle(IPC.DISPATCHER.SET_MODELS, [objectArg()], dispatcher.setDispatcherModels);
   ipcMain.handle(IPC.DISPATCHER.CLEAR_CHAT, withHostSender((): Promise<ClearChatResult> => clearDispatcherChat(), IPC.DISPATCHER.CLEAR_CHAT));
-  ipcMain.handle(IPC.DISPATCHER.START_FRESH, withHostValidatedArgs(
-    [stringArg()],
-    async (_event, scope): Promise<StartFreshResult> => {
-      if (scope !== 'work' && scope !== 'both') throw new Error(`Unknown scope: ${scope}. Use work or both.`);
-      return startDispatcherFresh(scope);
-    }, IPC.DISPATCHER.START_FRESH,
-  ));
+  handle(IPC.DISPATCHER.START_FRESH, [stringArg()], async (scope) => {
+    if (scope !== 'work' && scope !== 'both') throw new Error(`Unknown scope: ${scope}. Use work or both.`);
+    return startDispatcherFresh(scope);
+  });
   // A controller conversation that fails every turn starts fresh on its own (#3240).
   installDispatcherWorkHealth();
   // What it used today, conversations apart from background work (#3040).
@@ -80,33 +64,18 @@ export function registerDispatcherHandlers(): void {
   ipcMain.handle(IPC.DISPATCHER.FORGET_EVERYTHING, withHostSender((): Promise<ForgetEverythingResult> => forgetEverything(), IPC.DISPATCHER.FORGET_EVERYTHING));
   ipcMain.handle(IPC.DISPATCHER.LIST_CONNECTABLE_AGENTS, withHostSender((): Promise<ConnectableAgent[]> => listConnectableAgents(), IPC.DISPATCHER.LIST_CONNECTABLE_AGENTS));
   // Personality and first-run setup (#3047).
-  ipcMain.handle(IPC.DISPATCHER.SET_PERSONALITY, withHostValidatedArgs(
-    [objectArg()],
-    async (_event, personality): Promise<DispatcherState> => dispatcher.setDispatcherPersonality(personality), IPC.DISPATCHER.SET_PERSONALITY,
-  ));
-  ipcMain.handle(IPC.DISPATCHER.COMPLETE_SETUP, withHostValidatedArgs(
-    [objectArg()],
-    async (_event, input): Promise<DispatcherState> => dispatcher.completeDispatcherSetup(cleanSetupInput(input)), IPC.DISPATCHER.COMPLETE_SETUP,
-  ));
-  ipcMain.handle(IPC.DISPATCHER.SET_SETUP_STATUS, withHostValidatedArgs(
-    [stringArg()],
-    async (_event, status): Promise<DispatcherState> => {
-      if (status !== 'later' && status !== 'done') throw new Error(`Unknown setup status: ${status}. Use later or done.`);
-      return dispatcher.setDispatcherSetupStatus(status);
-    }, IPC.DISPATCHER.SET_SETUP_STATUS,
-  ));
+  handle(IPC.DISPATCHER.SET_PERSONALITY, [objectArg()], dispatcher.setDispatcherPersonality);
+  handle(IPC.DISPATCHER.COMPLETE_SETUP, [objectArg()], async (input) => dispatcher.completeDispatcherSetup(cleanSetupInput(input)));
+  handle(IPC.DISPATCHER.SET_SETUP_STATUS, [stringArg()], async (status) => {
+    if (status !== 'later' && status !== 'done') throw new Error(`Unknown setup status: ${status}. Use later or done.`);
+    return dispatcher.setDispatcherSetupStatus(status);
+  });
   // Runs one prompt on a model and never touches an agent.
-  ipcMain.handle(IPC.DISPATCHER.TRY_PERSONALITY, withHostValidatedArgs(
-    [objectArg()],
-    async (_event, req): Promise<TryItOutResult> => tryDispatcherPersonality(cleanTryItOutRequest(req)), IPC.DISPATCHER.TRY_PERSONALITY,
-  ));
-  ipcMain.handle(IPC.DISPATCHER.CHECK_BEHAVIOR, withHostValidatedArgs(
-    [stringArg({ maxLength: 200 }), stringArg()],
-    async (_event, provider, level): Promise<DispatcherBehaviorAuto> => {
-      if (!isDispatcherBehavior(level)) throw new Error(`Unknown Behavior: ${level}. Use light, standard or thorough.`);
-      return checkDispatcherBehavior(provider, level);
-    }, IPC.DISPATCHER.CHECK_BEHAVIOR,
-  ));
+  handle(IPC.DISPATCHER.TRY_PERSONALITY, [objectArg()], async (req) => tryDispatcherPersonality(cleanTryItOutRequest(req)));
+  handle(IPC.DISPATCHER.CHECK_BEHAVIOR, [stringArg({ maxLength: 200 }), stringArg()], async (provider, level) => {
+    if (!isDispatcherBehavior(level)) throw new Error(`Unknown Behavior: ${level}. Use light, standard or thorough.`);
+    return checkDispatcherBehavior(provider, level);
+  });
 
   // Its chat is a group chat (#3043): what reaches it is triaged, and agents' news rewritten.
   installGroupChat();
@@ -114,14 +83,10 @@ export function registerDispatcherHandlers(): void {
   installRequestTracking();
 
   // An agent's card, for its Dispatcher card in Details (#3049).
-  ipcMain.handle(IPC.DISPATCHER.GET_AGENT_CARD, withHostValidatedArgs(
-    [stringArg({ maxLength: 200 })],
-    async (_event, agentId): Promise<AgentCardView | null> => readAgentCardView(agentId), IPC.DISPATCHER.GET_AGENT_CARD,
-  ));
-  ipcMain.handle(IPC.DISPATCHER.SAVE_AGENT_CARD, withHostValidatedArgs(
+  handle(IPC.DISPATCHER.GET_AGENT_CARD, [stringArg({ maxLength: 200 })], readAgentCardView);
+  handle(IPC.DISPATCHER.SAVE_AGENT_CARD,
     [stringArg({ maxLength: 200 }), objectArg<Partial<AgentCardFields>>()],
-    async (_event, agentId, fields): Promise<AgentCardView> => saveAgentCardEdit(agentId, cleanCardEdit(fields)), IPC.DISPATCHER.SAVE_AGENT_CARD,
-  ));
+    async (agentId, fields) => saveAgentCardEdit(agentId, cleanCardEdit(fields)));
   onAgentCardChanged((agentId) => broadcastToAllWindows(IPC.DISPATCHER.AGENT_CARD_CHANGED, agentId));
 
   // What its chat shows before the first message: the intro and suggestions (#3048).
@@ -131,13 +96,12 @@ export function registerDispatcherHandlers(): void {
   ipcMain.handle(IPC.DISPATCHER.GET_PRESENCE, withHostSender((): DispatcherPresenceSnapshot => getDispatcherPresence(), IPC.DISPATCHER.GET_PRESENCE));
   onDispatcherPresenceChanged(() => broadcastToAllWindows(IPC.DISPATCHER.PRESENCE_CHANGED, getDispatcherPresence()));
   // Another computer's request (#3354): only a person's click in a window here reaches this. No tool, controller or message does.
-  ipcMain.handle(IPC.DISPATCHER.ANSWER_REMOTE_APPROVAL, withHostValidatedArgs(
+  handle(IPC.DISPATCHER.ANSWER_REMOTE_APPROVAL,
     [stringArg({ maxLength: 200 }), stringArg({ maxLength: 200 }), stringArg({ maxLength: 40 }), stringArg({ optional: true, maxLength: 64 }), stringArg({ optional: true, maxLength: 20 })],
-    async (_event, machine, requestId, answer, reviewedDigest, updateMode): Promise<void> => {
+    async (machine, requestId, answer, reviewedDigest, updateMode) => {
       if (updateMode !== undefined && updateMode !== 'now' && updateMode !== 'when_idle') throw new Error('Invalid update restart choice');
       return answerFollowerApproval(machine, requestId, answer, reviewedDigest, updateMode as AppUpdateMode | undefined);
-    }, IPC.DISPATCHER.ANSWER_REMOTE_APPROVAL,
-  ));
+    });
   let lastApplied = '';
   dispatcher.onDispatcherChanged((state) => {
     broadcastToAllWindows(IPC.DISPATCHER.CHANGED, state);

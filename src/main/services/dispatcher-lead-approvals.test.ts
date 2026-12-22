@@ -132,8 +132,7 @@ describe('answering another computer’s request (#3354)', () => {
     expect(recovery.match(/type: 'grant\.answer'/g)).toHaveLength(1);
     expect(recovery).toContain('approval.requestId !== action.requestId');
     const recoveryIpc = fs.readFileSync(path.join(root, 'ipc', 'annex-client-handlers.ts'), 'utf8').replace(/\r\n/g, '\n');
-    expect(recoveryIpc).toContain('IPC.ANNEX_CLIENT.UPDATE_RECOVERY');
-    expect(recoveryIpc).toContain('event.senderFrame !== event.sender.mainFrame');
+    expect(recoveryIpc).toMatch(/IPC\.ANNEX_CLIENT\.UPDATE_RECOVERY, withHostValidatedArgs\(.*\n\s+assertHumanWindow\(event, /);
     const sender = client.slice(client.indexOf('export function answerRemoteGrantRequest('));
     expect(sender.slice(0, sender.indexOf('\n}\n')).includes("'grant.answer'")).toBe(true);
     expect(DESKTOP_REMOTE_COMMANDS).not.toContain('grant.answer');

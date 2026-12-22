@@ -30,11 +30,11 @@ vi.mock('electron', () => ({
   },
 }));
 vi.mock('./index', async () => ({
-  onChatEvent: (await import('./chat-event-bus')).onChatEvent, getAgentRuntime: () => host.runtime,
+  onChatEvent: (await import('./chat-event-bus')).onChatEvent, getAgentRuntime: () => host.runtime, listChatSessions: vi.fn(),
 }));
-vi.mock('./checkpoint-tracker', () => ({ handleChatEventForCheckpoints: host.checkpoint }));
+vi.mock('./checkpoint-tracker', () => ({ handleChatEventForCheckpoints: host.checkpoint, listTurns: vi.fn(), undoRevert: vi.fn() }));
 vi.mock('./handshake-retry', () => ({}));
-vi.mock('./runtime-info', () => ({}));
+vi.mock('./runtime-info', () => ({ getAgentRuntimeInfo: vi.fn() }));
 vi.mock('./chat-media', () => ({}));
 vi.mock('./chat-attachments', () => ({}));
 vi.mock('./chat-files', () => ({ MAX_STAT_PATHS: 100 }));
