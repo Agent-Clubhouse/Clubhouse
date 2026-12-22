@@ -8,9 +8,7 @@ import { captureInstructionDisplayWitness } from './instruction-display-witness'
 import { withAgentTransition } from './agent-transition';
 import { isAgentRunning } from './agent-system';
 import { auditChanged, projectAuditTarget } from './settings-audit';
-import { isAgentInstructionsText, isAgentInstructionsChange, isAgentInstructionsTarget, isAgentInstructionsView,
-  AGENT_INSTRUCTIONS_LIMITS, AGENT_INSTRUCTIONS_ERROR_PREFIX as PREFIX,
-  type AgentInstructionsTarget, type AgentInstructionsView, type AgentInstructionsSummary, type AgentInstructionsResult } from '../../shared/remote-agent-instructions';
+import { AGENT_INSTRUCTIONS, AGENT_INSTRUCTIONS_LIMITS, type AgentInstructionsTarget, type AgentInstructionsView, type AgentInstructionsSummary, type AgentInstructionsResult } from '../../shared/remote-agent-instructions';
 import { agentFileHost, readProjects, replaceExistingFile, requireStopped, type AgentFileProjects } from './annex-agent-file-host';
 
 const fail = (): never => { throw new Error('agent_instructions_unavailable'); };
@@ -34,14 +32,14 @@ export async function captureAgentInstructionsFile(projectPath: string, agentId:
     const content = await native.provider.inspectInstructions!(native.root);
     const current = fileCurrent(authorized, native.current, source.current);
     const publicationCurrent = fileCurrent(authorized, native.publicationCurrent, source.current);
-    current(); if (!parents() || !isAgentInstructionsText(content)) return fail();
+    current(); if (!parents() || !AGENT_INSTRUCTIONS.isText(content)) return fail();
     // Internal source version, not an authority token. The remote adapter must bind it to its original owner/epoch.
     const revision = createHash('sha256').update(JSON.stringify([native.project, native.agent, native.provider.id, relative, native.scope,
       parents.signature, String(stat.dev), String(stat.ino), String(stat.size), String(stat.mode), String(stat.mtimeNs), String(stat.ctimeNs), content])).digest('hex');
     return { projectId: native.project.id, revision, content, provider: native.provider.id, relative, scope: native.scope,
       editable: !isAgentRunning(agentId), current, publicationCurrent, close: native.close,
       async replace(next: string, beforeReplace: () => void) {
-        if (!isAgentInstructionsText(next) || !native.provider.replaceInstructionsIfUnchanged) return fail();
+        if (!AGENT_INSTRUCTIONS.isText(next) || !native.provider.replaceInstructionsIfUnchanged) return fail();
         return withAgentTransition(agentId, async () => {
           const editable = () => { current(); if (isAgentRunning(agentId)) throw new Error('agent_instructions_agent_running'); };
           editable();
@@ -59,11 +57,10 @@ export async function captureAgentInstructionsFile(projectPath: string, agentId:
 export function createAnnexAgentInstructions(overrides: { projects?: AgentFileProjects; capture?: typeof captureAgentInstructionsFile } = {}) {
   const open = overrides.capture ?? captureAgentInstructionsFile;
   const { read, operations } = agentFileHost<AgentInstructionsTarget, AgentInstructionsView, AgentInstructionsSummary, AgentInstructionsResult, Awaited<ReturnType<typeof open>>>({
-    prefix: PREFIX, projects: overrides.projects ?? readProjects, readOnly: 'agent_running',
+    contract: AGENT_INSTRUCTIONS, projects: overrides.projects ?? readProjects,
     open: (projectPath, target, current) => open(projectPath, target.agentId, current),
-    isTarget: isAgentInstructionsTarget, isChange: isAgentInstructionsChange, isView: isAgentInstructionsView,
-    check: source => requireStopped(PREFIX, source),
-    write: (source, content, fence) => replaceExistingFile(PREFIX, source, content, fence),
+    check: source => requireStopped(AGENT_INSTRUCTIONS.prefix, source),
+    write: (source, content, fence) => replaceExistingFile(AGENT_INSTRUCTIONS.prefix, source, content, fence),
   });
   return { read, operations };
 }

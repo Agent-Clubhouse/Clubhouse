@@ -16,7 +16,7 @@ import { clearAgentConfigCache, getDurableConfig } from './agent-config';
 import { captureAgentProviderMcpFile } from './agent-provider-mcp-files';
 import { createAnnexAgentProviderMcp } from './annex-agent-provider-mcp-host';
 import { HumanPairingLifetimes } from './annex-human-pairing';
-import { MISSING_PROVIDER_MCP_JSON, isAgentProviderMcpReceipt } from '../../shared/remote-agent-provider-mcp';
+import { AGENT_PROVIDER_MCP, MISSING_PROVIDER_MCP_JSON } from '../../shared/remote-agent-provider-mcp';
 import type { AnnexPeer } from '../../shared/types';
 let root: string, worktree: string, primary: string, file: string, row: Record<string, unknown>;
 const target = { projectId: 'project', agentId: 'selected' }, text = (command: string) => JSON.stringify({ mcpServers: { sample: { command } } });
@@ -41,7 +41,7 @@ it('the actual selected override/root and original host engine save Copilot JSON
   const change = { target, revision: read.data.revision, content: text('saved for next start') }, review = await service.operations.admit('original human', change, () => {});
   const result = await settled('original human', review.data, service);
   expect(result).toMatchObject({ state: 'settled', applied: true, result: { saved: true, created: false, cleanupFailed: false } });
-  expect(isAgentProviderMcpReceipt(result, target, review.data.operation)).toBe(true);
+  expect(AGENT_PROVIDER_MCP.isReceipt(result, target, review.data.operation)).toBe(true);
   expect(await fs.readFile(file, 'utf8')).toBe(change.content); expect(await fs.readFile(path.join(worktree, '.mcp.json'), 'utf8')).toBe(text('project-default namespace'));
   const before = await fs.readFile(file); await service.operations.submit('original human', { operation: review.data.operation, admission: review.data.admission }, () => {}); expect(await fs.readFile(file)).toEqual(before);
 });

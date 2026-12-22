@@ -15,22 +15,19 @@ export type AgentFileProjects = typeof readProjects;
 export const readProjects = () => peekProjectsChecked({ strict: true });
 
 interface AgentFile<Target extends { projectId: string }, View, Result, Source extends FileSource> {
-  /** Starts every error code of this file. */
-  prefix: string;
+  contract: {
+    prefix: string;
+    isTarget(value: unknown): value is Target;
+    isChange(value: unknown): value is FileChange<Target>;
+    isView(value: unknown, target: Target): value is View;
+    /** For text limited only by the size of the whole message. Such a file also passes on its own error codes. */
+    size?: { fits(message: unknown): boolean };
+    readOnly: string;
+  };
   projects: AgentFileProjects;
   open(projectPath: string, target: Target, current: Check): Promise<Source>;
-  isTarget(value: unknown): value is Target;
-  isChange(value: unknown): value is FileChange<Target>;
-  isView(value: unknown, target: Target): value is View;
-  /**
-   * For text bounded only by the size of the whole message: whether a message fits. Such a file also
-   * passes on its own error codes. Without it the text has its own limit, and every message fits.
-   */
-  fits?(message: unknown): boolean;
   /** Why the text can never be right, whatever file it is for. */
   refuseText?(content: string): string | undefined;
-  /** Why the file is read-only, when it is. */
-  readOnly: string;
   /** Throws when this file cannot take a change now, or not this one. */
   check(source: Source, content: string): void;
   write(source: Source, content: string, fence: Check): Promise<Outcome<Result>>;
@@ -40,7 +37,7 @@ const details = ({ provider, relative, scope, missing, warning }: FileDetails): 
   ({ provider, relative, scope, ...(missing !== undefined && { missing }), ...(warning && { warning }) });
 
 export function agentFileHost<Target extends { projectId: string; agentId: string }, View, Summary, Result, Source extends FileSource>(file: AgentFile<Target, View, Result, Source>) {
-  const { prefix, fits } = file;
+  const { contract } = file, { prefix } = contract, fits = contract.size?.fits;
   const refuse = (reason: string): never => { throw new HostOperationError(`${prefix}_${reason}`); };
   const ownCode = new RegExp(`^${prefix}_[a-z_]{1,80}$`);
   const failure = (error: unknown): unknown => !fits || error instanceof HostOperationError ? error
@@ -63,18 +60,18 @@ export function agentFileHost<Target extends { projectId: string; agentId: strin
     prefix, failure,
     async capture(target, current) {
       current();
-      if (!file.isTarget(target)) return refuse('invalid');
+      if (!contract.isTarget(target)) return refuse('invalid');
       return inProject(target, current, projectPath => file.open(projectPath, target, current));
     },
     view(source, head) {
-      const data: unknown = { ...head, content: source.content, ...details(source), editable: source.editable, ...(!source.editable && { reason: file.readOnly }) };
+      const data: unknown = { ...head, content: source.content, ...details(source), editable: source.editable, ...(!source.editable && { reason: contract.readOnly }) };
       if (fits && !fits(data)) return refuse('too_large');
-      return file.isView(data, head.target) ? data : refuse('unavailable');
+      return contract.isView(data, head.target) ? data : refuse('unavailable');
     },
     parse(raw) {
       const sent = raw as Partial<FileChange<Target>> | null;
       if (fits && sent && !fits({ revision: sent.revision, content: sent.content })) return refuse('too_large');
-      if (!file.isChange(raw)) return refuse('invalid');
+      if (!contract.isChange(raw)) return refuse('invalid');
       const reason = file.refuseText?.(raw.content);
       return reason ? refuse(reason) : structuredClone(raw);
     },

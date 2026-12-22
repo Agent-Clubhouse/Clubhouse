@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { textareaClass } from './agentSettingsUi';
-import { isAgentProviderMcpText, isAgentProviderMcpView, type AgentProviderMcpAdmission, type AgentProviderMcpReceipt, type AgentProviderMcpTarget, type LocalAgentProviderMcpView } from '../../../shared/remote-agent-provider-mcp';
+import { AGENT_PROVIDER_MCP, type AgentProviderMcpAdmission, type AgentProviderMcpReceipt, type AgentProviderMcpTarget, type LocalAgentProviderMcpView } from '../../../shared/remote-agent-provider-mcp';
 import { validateCodexMcpReplacement } from '../../../shared/codex-mcp-edit';
 import { diffTexts } from './chat/view-model';
 import { parseMcpJson } from '../../../shared/mcp-config';
@@ -16,11 +16,11 @@ export function RemoteAgentProviderMcpDraft({ source, scopeId, active, busy = fa
   const content = draft ?? source.content;
   const codex = providerDescriptor(source.provider)?.providerLocalMcpFile?.format === 'toml';
   let jsonValid = true; try { if (codex) validateCodexMcpReplacement(source.content, content); else parseMcpJson(content); } catch { jsonValid = false; /* telemetry-exempt: parser may contain private server values. */ }
-  const dirty = content !== source.content, fits = isAgentProviderMcpText(content), valid = fits && jsonValid;
+  const dirty = content !== source.content, fits = AGENT_PROVIDER_MCP.isText(content), valid = fits && jsonValid;
   const diff = useMemo(() => codex && dirty && valid ? diffTexts(source.content, content) : [], [codex, dirty, valid, source.content, content]);
   const editable = active && source.editable && !busy, canSave = editable && dirty && valid;
   if (!active) return <p className="text-xs text-ctp-subtext0">Read MCP definition again after reconnecting to the selected host.</p>;
-  if (!isAgentProviderMcpText(source.content)) return <p role="alert">The host did not return a complete supported MCP definition. Read again.</p>;
+  if (!AGENT_PROVIDER_MCP.isText(source.content)) return <p role="alert">The host did not return a complete supported MCP definition. Read again.</p>;
   return <section aria-label="Remote MCP definition" className="space-y-3">
     <p className="text-xs text-ctp-subtext0">{source.provider} · {source.relative}</p>
     <p className="text-xs text-ctp-subtext0">{source.scope === 'shared-project-root'
@@ -63,7 +63,7 @@ const definition: RemoteFileKind<AgentProviderMcpTarget, LocalAgentProviderMcpVi
   noun: 'MCP definition', title: 'MCP definition on the host', differ: 'differs',
   reading: 'Reading the complete MCP definition from the host…',
   unavailable: 'The complete MCP definition is unavailable for this host or agent. Only provider-local JSON and existing Codex MCP TOML definitions for ordinary agents are supported here. Linked files must be edited on that computer.',
-  isView: isAgentProviderMcpView, Draft: RemoteAgentProviderMcpDraft, reportsUnknown: true, lockAfterFailedRead: true,
+  isView: AGENT_PROVIDER_MCP.isView, Draft: RemoteAgentProviderMcpDraft, reportsUnknown: true, lockAfterFailedRead: true,
   isFinal: onlyFolderCreated, describe: mcpReceipt,
   readFailure: (code, again) => code === 'agent_provider_mcp_too_large' ? 'This definition is too large to edit remotely; edit it on that computer.'
     : code === 'agent_provider_mcp_linked_file' ? 'This MCP definition is a symbolic or hard link. This remote editor refuses linked files; edit it on that computer.'

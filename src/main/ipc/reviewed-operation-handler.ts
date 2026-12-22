@@ -14,6 +14,18 @@ export const withReadProof = <Change>(isChange: (value: unknown) => value is Cha
   return isRevision(readProof) && isChange(change);
 };
 
+/** What a window may send about one of an agent's files. */
+export function agentFileRules<Target, Change extends { revision: string; content: string }>({ prefix, isTarget, isChange, size }: {
+  prefix: string; isTarget(value: unknown): value is Target; isChange(value: unknown): value is Change;
+  size?: { isShape(value: unknown): value is Change; fits(message: unknown): boolean };
+}) {
+  const isShape = size && withReadProof(size.isShape);
+  return {
+    prefix, isTarget, changeKeys: ['target', 'revision', 'content', 'readProof'], isChange: withReadProof(isChange),
+    isTooLarge: (change: unknown): boolean => !!size && !!isShape && isShape(change) && !size.fits({ revision: change.revision, content: change.content }),
+  };
+}
+
 export interface ReviewedOperationCalls<Target, Change, Scope extends unknown[]> {
   /** Starts every error code of this resource. */
   prefix: string;

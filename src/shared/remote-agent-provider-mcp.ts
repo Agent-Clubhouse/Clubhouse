@@ -1,65 +1,34 @@
-import { isHostOperationAdmission, isHostOperationReceipt, isRevision, type HostOperationAdmission, type HostOperationReceipt } from './remote-host-operation';
-import { isRecord } from './records';
+import type { HostOperationAdmission, HostOperationReceipt } from './remote-host-operation';
+import { agentFileContract, isAgentFileTarget, isMessageText, messageFits, onlyKeys, sameAgentFileTarget,
+  type AgentFileChange, type AgentFileSource, type AgentFileSummary, type AgentFileTarget, type AgentFileView } from './remote-agent-file';
 
 /** The bound is on complete serialized messages, not a separate raw-text limit. */
 export const AGENT_PROVIDER_MCP_LIMITS = { encodedBytes: 256 * 1024 } as const;
-export const AGENT_PROVIDER_MCP_ERROR_PREFIX = 'agent_provider_mcp';
 export const MISSING_PROVIDER_MCP_JSON = '{\n  "mcpServers": {}\n}';
-export interface AgentProviderMcpTarget { projectId: string; agentId: string }
-export interface AgentProviderMcpSource {
-  provider: string; relative: string; scope: 'agent-worktree' | 'shared-project-root'; missing: boolean; warning?: string;
-}
-export interface AgentProviderMcpView extends AgentProviderMcpSource {
-  version: 1; target: AgentProviderMcpTarget; revision: string; content: string; editable: boolean; reason?: 'agent_running';
-}
-export interface AgentProviderMcpChange { target: AgentProviderMcpTarget; revision: string; content: string }
-export interface LocalAgentProviderMcpView extends AgentProviderMcpView { readProof: string }
-export interface LocalAgentProviderMcpChange extends AgentProviderMcpChange { readProof: string }
-export interface AgentProviderMcpSummary extends AgentProviderMcpSource { content: string }
+export type AgentProviderMcpTarget = AgentFileTarget;
+export interface AgentProviderMcpSource extends AgentFileSource { missing: boolean; warning?: string }
+export type AgentProviderMcpView = AgentFileView<AgentProviderMcpTarget, AgentProviderMcpSource, 'agent_running'>;
+export type AgentProviderMcpChange = AgentFileChange<AgentProviderMcpTarget>;
+export type LocalAgentProviderMcpView = AgentProviderMcpView & { readProof: string };
+export type LocalAgentProviderMcpChange = AgentProviderMcpChange & { readProof: string };
+export type AgentProviderMcpSummary = AgentFileSummary<AgentProviderMcpSource>;
 export type AgentProviderMcpResult = { saved: true; created: boolean; cleanupFailed: boolean }
   | { saved: false; directoriesCreated: boolean | null; fileWritten: false | null; cleanupFailed: boolean };
 export type AgentProviderMcpAdmission = HostOperationAdmission<AgentProviderMcpSummary>;
 export type AgentProviderMcpReceipt = HostOperationReceipt<AgentProviderMcpTarget, AgentProviderMcpResult>;
-const keys = (v: Record<string, unknown>, allowed: string[]) => Object.keys(v).every(k => allowed.includes(k));
-const id = (v: unknown): v is string => typeof v === 'string' && /^[a-zA-Z0-9_-]{1,200}$/.test(v);
-export const isAgentProviderMcpTarget = (v: unknown): v is AgentProviderMcpTarget => isRecord(v) && keys(v, ['projectId', 'agentId']) && id(v.projectId) && id(v.agentId) && v.projectId !== 'dispatcher';
-export const sameAgentProviderMcpTarget = (a: AgentProviderMcpTarget, b: AgentProviderMcpTarget) => a.projectId === b.projectId && a.agentId === b.agentId;
-export function providerMcpMessageFits(value: unknown): boolean {
-  try { return new TextEncoder().encode(JSON.stringify(value)).length <= AGENT_PROVIDER_MCP_LIMITS.encodedBytes; } catch { return false; }
-}
-export function isAgentProviderMcpText(value: unknown): value is string {
-  if (typeof value !== 'string') return false;
-  // JSON encoding cannot shrink UTF8 bytes. This fast bound avoids oversized allocations.
-  if (value.length > AGENT_PROVIDER_MCP_LIMITS.encodedBytes) return false;
-  const encoded = new TextEncoder().encode(value);
-  return new TextDecoder('utf-8', { ignoreBOM: true }).decode(encoded) === value && providerMcpMessageFits({ content: value });
-}
-const source = (v: Record<string, unknown>) => typeof v.provider === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(v.provider)
-  && typeof v.relative === 'string' && v.relative.length <= 4096 && v.relative.split(/[\\/]/).every(part => !!part && part !== '.' && part !== '..' && !part.includes(':'))
-  && ![...v.relative].some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)
-  && ['agent-worktree', 'shared-project-root'].includes(String(v.scope)) && typeof v.missing === 'boolean'
-  && (v.warning === undefined || typeof v.warning === 'string' && v.warning.length <= 1024);
-export function isAgentProviderMcpView(v: unknown, target: AgentProviderMcpTarget): v is AgentProviderMcpView {
-  return isRecord(v) && keys(v, ['version', 'target', 'revision', 'content', 'provider', 'relative', 'scope', 'missing', 'warning', 'editable', 'reason'])
-    && v.version === 1 && isAgentProviderMcpTarget(v.target) && sameAgentProviderMcpTarget(v.target, target) && isRevision(v.revision)
-    && isAgentProviderMcpText(v.content) && source(v) && typeof v.editable === 'boolean' && providerMcpMessageFits(v)
-    && (v.reason === undefined || v.reason === 'agent_running' && v.editable === false);
-}
-/** Shape only, so controller boundaries can distinguish a size refusal from malformed input. */
-export function isAgentProviderMcpChangeShape(v: unknown): v is AgentProviderMcpChange {
-  return isRecord(v) && keys(v, ['target', 'revision', 'content']) && isAgentProviderMcpTarget(v.target) && isRevision(v.revision) && typeof v.content === 'string';
-}
-export function isAgentProviderMcpChange(v: unknown): v is AgentProviderMcpChange {
-  return isAgentProviderMcpChangeShape(v) && isAgentProviderMcpText(v.content);
-}
-export function isAgentProviderMcpAdmission(v: unknown, change: AgentProviderMcpChange): v is AgentProviderMcpAdmission {
-  return isHostOperationAdmission(v, (s): s is AgentProviderMcpSummary => isRecord(s) && keys(s, ['provider', 'relative', 'scope', 'missing', 'warning', 'content'])
-    && source(s) && s.content === change.content && isAgentProviderMcpText(s.content)) && providerMcpMessageFits(v);
-}
-export function isAgentProviderMcpReceipt(v: unknown, target: AgentProviderMcpTarget, operation: string): v is AgentProviderMcpReceipt {
-  return isHostOperationReceipt(v, operation, AGENT_PROVIDER_MCP_ERROR_PREFIX, isAgentProviderMcpTarget,
-    (r): r is AgentProviderMcpResult => isRecord(r) && typeof r.cleanupFailed === 'boolean' && (r.saved === true ? keys(r, ['saved', 'created', 'cleanupFailed']) && typeof r.created === 'boolean'
-      : r.saved === false && keys(r, ['saved', 'directoriesCreated', 'fileWritten', 'cleanupFailed']) && (r.directoriesCreated === null || typeof r.directoriesCreated === 'boolean') && (r.fileWritten === null || r.fileWritten === false)))
-    && sameAgentProviderMcpTarget(v.subject, target) && (v.result === undefined || (v.result.saved === true ? v.applied === true
-      : v.applied === null || v.applied === false && v.result.directoriesCreated === false && v.result.fileWritten === false));
-}
+
+export const AGENT_PROVIDER_MCP = agentFileContract<AgentProviderMcpTarget, AgentProviderMcpSource, 'agent_running', AgentProviderMcpResult>({
+  prefix: 'agent_provider_mcp', bytes: AGENT_PROVIDER_MCP_LIMITS.encodedBytes,
+  isTarget: isAgentFileTarget, sameTarget: sameAgentFileTarget,
+  isText: (value): value is string => isMessageText(value, AGENT_PROVIDER_MCP_LIMITS.encodedBytes), fits: message => messageFits(message, AGENT_PROVIDER_MCP_LIMITS.encodedBytes),
+  extra: { keys: ['missing', 'warning'], isValid: value => typeof value.missing === 'boolean' && (value.warning === undefined || typeof value.warning === 'string' && value.warning.length <= 1024) },
+  readOnly: 'agent_running',
+  result: {
+    isResult: value => typeof value.cleanupFailed === 'boolean' && (value.saved === true
+      ? onlyKeys(value, ['saved', 'created', 'cleanupFailed']) && typeof value.created === 'boolean'
+      : value.saved === false && onlyKeys(value, ['saved', 'directoriesCreated', 'fileWritten', 'cleanupFailed'])
+        && (value.directoriesCreated === null || typeof value.directoriesCreated === 'boolean') && (value.fileWritten === null || value.fileWritten === false)),
+    // Nothing happened only when neither a folder nor the file was made.
+    agrees: (result, applied) => result.saved === true ? applied === true : applied === null || applied === false && result.directoriesCreated === false && result.fileWritten === false,
+  },
+});

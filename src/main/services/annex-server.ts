@@ -350,11 +350,13 @@ import { EVERY_PAIRING, onPairingRetired } from './pairing-bindings';
 import { HostOperationError } from './annex-host-operations';
 import { createAnnexAgentIcons } from './annex-agent-icon-host';
 import { createAnnexAgentInstructions } from './annex-agent-instructions-host';
-import { AGENT_INSTRUCTIONS_ERROR_PREFIX, AGENT_INSTRUCTIONS_LIMITS } from '../../shared/remote-agent-instructions';
 import { createAnnexManagedSetup } from './annex-managed-setup-host';
 import { MANAGED_SETUP_PREFIX, MANAGED_SETUP_LIMITS } from '../../shared/remote-managed-setup';
 import { createAnnexAgentProviderSkills } from './annex-agent-provider-skills-host';
-import { AGENT_PROVIDER_SKILLS_ERROR_PREFIX, AGENT_PROVIDER_SKILLS_LIMITS } from '../../shared/remote-agent-provider-skills';
+import { AGENT_INSTRUCTIONS } from '../../shared/remote-agent-instructions';
+import { AGENT_PERMISSIONS } from '../../shared/remote-agent-permissions';
+import { AGENT_PROVIDER_MCP } from '../../shared/remote-agent-provider-mcp';
+import { AGENT_PROVIDER_SKILLS } from '../../shared/remote-agent-provider-skills';
 import { createAnnexGroupBoard } from './annex-group-board-host';
 import { GROUP_BOARD_ERROR_PREFIX, GROUP_BOARD_LIMITS } from '../../shared/remote-group-board';
 import { createAnnexGroupScope } from './annex-group-scope-host';
@@ -376,8 +378,6 @@ import { combinePrivateReadAssertions, sendPrivateJson } from './annex-private-r
 import { COMPRESSION_CAPABILITY, CONDITIONAL_GET_CAPABILITY, WS_DEFLATE_OPTIONS, etagMatches, weakEtag, withVary } from './annex-wire';
 import { createAnnexAgentProviderMcp } from './annex-agent-provider-mcp-host';
 import { createAnnexAgentPermissions } from './annex-agent-permissions-host';
-import { AGENT_PROVIDER_MCP_ERROR_PREFIX, AGENT_PROVIDER_MCP_LIMITS } from '../../shared/remote-agent-provider-mcp';
-import { AGENT_PERMISSIONS_ERROR_PREFIX, AGENT_PERMISSIONS_LIMITS } from '../../shared/remote-agent-permissions';
 import { createAnnexFolderSettings } from './annex-folder-setting-host';
 import { captureDeletePatchArtifactRequester, respondDeletePatchArtifactRead } from './annex-delete-patch-artifacts';
 import { hostDeletePatchArtifacts } from './delete-patch-artifact-host';
@@ -4885,6 +4885,15 @@ const bodyRecord = (raw: unknown, keys: string[]): Record<string, unknown> => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(k => !keys.includes(k))) throw new HostOperationError('invalid');
   return raw as Record<string, unknown>;
 };
+/** A file every agent has at most one of. A skill also has a name. */
+const agentFileFeature = (file: { prefix: string; bytes: number }, host: Pick<typeof agentInstructions | typeof agentPermissions | typeof agentProviderMcp, 'read' | 'operations'>) => {
+  const target = (match: RegExpMatchArray) => ({ projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) });
+  return {
+    prefix: file.prefix, reviewBytes: file.bytes, responseBytes: file.bytes, operations: host.operations,
+    read: (match: RegExpMatchArray, current: () => void, owner?: string) => host.read(target(match), owner ?? '', current),
+    review: (match: RegExpMatchArray, raw: unknown) => ({ ...bodyRecord(raw, ['revision', 'content']), target: target(match) }),
+  };
+};
 const HOST_OPERATION_FEATURES: Record<'managed-mcps' | 'managed-skills' | 'agent-launch-catalog' | 'managed-templates' | 'managed-parts' | 'managed-setup' | 'agent-icon' | 'folder-settings' | 'checkpoint' | 'agent-instructions' | 'agent-provider-skills' | 'agent-provider-mcp' | 'agent-permissions' | 'group-board' | 'group-scope' | 'group-scope-apply' | 'group-delete', HostOperationFeature> = {
   checkpoint: {
     prefix: CHECKPOINT_ERROR_PREFIX, reviewBytes: CHECKPOINT_LIMITS.bodyBytes, responseBytes: CHECKPOINT_LIMITS.responseBytes,
@@ -4904,12 +4913,7 @@ const HOST_OPERATION_FEATURES: Record<'managed-mcps' | 'managed-skills' | 'agent
     read: (_match, current) => folderSettings.read(current),
     review: (_match, raw) => bodyRecord(raw, ['target', 'revision', 'expected', 'value']),
   },
-  'agent-instructions': {
-    prefix: AGENT_INSTRUCTIONS_ERROR_PREFIX, reviewBytes: AGENT_INSTRUCTIONS_LIMITS.encodedBytes, responseBytes: AGENT_INSTRUCTIONS_LIMITS.encodedBytes,
-    operations: agentInstructions.operations,
-    read: (match, current, owner) => agentInstructions.read({ projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) }, owner ?? '', current),
-    review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'content']), target: { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) } }),
-  },
+  'agent-instructions': agentFileFeature(AGENT_INSTRUCTIONS, agentInstructions),
   'managed-parts': {
     prefix: MANAGED_PARTS_PREFIX, reviewBytes: MANAGED_PARTS_LIMITS.encodedBytes, responseBytes: MANAGED_PARTS_LIMITS.encodedBytes,
     operations: managedParts.operations,
@@ -4941,7 +4945,7 @@ const HOST_OPERATION_FEATURES: Record<'managed-mcps' | 'managed-skills' | 'agent
     review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'setup']), target: { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) } }),
   },
   'agent-provider-skills': {
-    prefix: AGENT_PROVIDER_SKILLS_ERROR_PREFIX, reviewBytes: AGENT_PROVIDER_SKILLS_LIMITS.encodedBytes, responseBytes: AGENT_PROVIDER_SKILLS_LIMITS.encodedBytes,
+    prefix: AGENT_PROVIDER_SKILLS.prefix, reviewBytes: AGENT_PROVIDER_SKILLS.bytes, responseBytes: AGENT_PROVIDER_SKILLS.bytes,
     operations: agentProviderSkills.operations,
     read: (match, current, owner) => {
       const target = { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) };
@@ -4956,18 +4960,8 @@ const HOST_OPERATION_FEATURES: Record<'managed-mcps' | 'managed-skills' | 'agent
     read: (match, current) => agentLaunchCatalog.read({ projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) }, current),
     review: () => { throw new HostOperationError('not_supported'); },
   },
-  'agent-provider-mcp': {
-    prefix: AGENT_PROVIDER_MCP_ERROR_PREFIX, reviewBytes: AGENT_PROVIDER_MCP_LIMITS.encodedBytes, responseBytes: AGENT_PROVIDER_MCP_LIMITS.encodedBytes,
-    operations: agentProviderMcp.operations,
-    read: (match, current, owner) => agentProviderMcp.read({ projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) }, owner ?? '', current),
-    review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'content']), target: { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) } }),
-  },
-  'agent-permissions': {
-    prefix: AGENT_PERMISSIONS_ERROR_PREFIX, reviewBytes: AGENT_PERMISSIONS_LIMITS.encodedBytes, responseBytes: AGENT_PERMISSIONS_LIMITS.encodedBytes,
-    operations: agentPermissions.operations,
-    read: (match, current, owner) => agentPermissions.read({ projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) }, owner ?? '', current),
-    review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'content']), target: { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) } }),
-  },
+  'agent-provider-mcp': agentFileFeature(AGENT_PROVIDER_MCP, agentProviderMcp),
+  'agent-permissions': agentFileFeature(AGENT_PERMISSIONS, agentPermissions),
   'group-board': {
     prefix: GROUP_BOARD_ERROR_PREFIX, reviewBytes: GROUP_BOARD_LIMITS.bodyBytes, responseBytes: GROUP_BOARD_LIMITS.responseBytes,
     operations: groupBoard.operations,

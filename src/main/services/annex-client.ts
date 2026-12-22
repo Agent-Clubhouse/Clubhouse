@@ -220,14 +220,11 @@ import { GROUP_SCOPE_APPLY_PREFIX as SCOPE_APPLY_PREFIX, GROUP_SCOPE_APPLY_LIMIT
 import { GROUP_SCOPE_ERROR_PREFIX, GROUP_SCOPE_LIMITS, encodeGroupScopeQuery, isGroupScopePreview, isGroupScopeTarget, isGroupScopeValue,
   type GroupScopePreview, type GroupScopeTarget } from '../../shared/remote-group-scope';
 import type { GroupProjectScope } from '../../shared/group-project-types';
-import { AGENT_INSTRUCTIONS_ERROR_PREFIX, AGENT_INSTRUCTIONS_LIMITS, isAgentInstructionsView, isAgentInstructionsChange, isAgentInstructionsTarget,
-  isAgentInstructionsAdmission, isAgentInstructionsReceipt, sameAgentInstructionsTarget,
-  type AgentInstructionsTarget } from '../../shared/remote-agent-instructions';
-import { AGENT_PROVIDER_MCP_ERROR_PREFIX, AGENT_PROVIDER_MCP_LIMITS, isAgentProviderMcpView, isAgentProviderMcpChange, isAgentProviderMcpChangeShape, providerMcpMessageFits, isAgentProviderMcpTarget, isAgentProviderMcpAdmission, isAgentProviderMcpReceipt, sameAgentProviderMcpTarget, type AgentProviderMcpTarget } from '../../shared/remote-agent-provider-mcp';
-import { AGENT_PERMISSIONS_ERROR_PREFIX, AGENT_PERMISSIONS_LIMITS, isAgentPermissionsView, isAgentPermissionsChange, isAgentPermissionsChangeShape, permissionsMessageFits, isAgentPermissionsTarget, isAgentPermissionsAdmission, isAgentPermissionsReceipt, sameAgentPermissionsTarget, type AgentPermissionsTarget } from '../../shared/remote-agent-permissions';
-import { AGENT_PROVIDER_SKILLS_ERROR_PREFIX, AGENT_PROVIDER_SKILLS_LIMITS, isAgentProviderSkillsAgent, isAgentProviderSkillsInventory,
-  isAgentProviderSkillsView, isAgentProviderSkillsChange, isAgentProviderSkillsTarget, isAgentProviderSkillsAdmission, isAgentProviderSkillsReceipt, sameAgentProviderSkillsTarget,
-  type AgentProviderSkillsAgent, type AgentProviderSkillsTarget } from '../../shared/remote-agent-provider-skills';
+import { AGENT_INSTRUCTIONS, type AgentInstructionsTarget } from '../../shared/remote-agent-instructions';
+import { isAgentFileTarget } from '../../shared/remote-agent-file';
+import { AGENT_PROVIDER_MCP, type AgentProviderMcpTarget } from '../../shared/remote-agent-provider-mcp';
+import { AGENT_PERMISSIONS, type AgentPermissionsTarget } from '../../shared/remote-agent-permissions';
+import { AGENT_PROVIDER_SKILLS, isAgentProviderSkillsInventory, type AgentProviderSkillsAgent, type AgentProviderSkillsTarget } from '../../shared/remote-agent-provider-skills';
 import type { RemoteFileWatchUpdate } from '../../shared/remote-file-watch';
 import { RemoteDeletePatchClient } from './remote-delete-patch-client';
 import { DELETE_PATCH_RESPONSE_BYTES } from '../../shared/delete-patch-wire';
@@ -5056,9 +5053,7 @@ export async function requestOtherAppPreferences(host: string, document: Instruc
   return result;
 }
 export const { read: requestAgentInstructions, review: reviewAgentInstructions, submit: submitAgentInstructions, outcome: requestAgentInstructionsOutcome } = reviewedOperations.forDocument({
-  prefix: AGENT_INSTRUCTIONS_ERROR_PREFIX, route: (target: AgentInstructionsTarget) => `${agentRoute(target)}/instructions`, operations: 'agent-instructions/operations',
-  bytes: AGENT_INSTRUCTIONS_LIMITS.encodedBytes, proofSubject: target => agentSubject(target),
-  isTarget: isAgentInstructionsTarget, sameTarget: sameAgentInstructionsTarget, isView: isAgentInstructionsView, isChange: isAgentInstructionsChange, isAdmission: isAgentInstructionsAdmission, isReceipt: isAgentInstructionsReceipt,
+  ...AGENT_INSTRUCTIONS, route: (target: AgentInstructionsTarget) => `${agentRoute(target)}/instructions`, operations: 'agent-instructions/operations', proofSubject: target => agentSubject(target),
 });
 export const { read: requestManagedTemplates, review: reviewManagedTemplates, submit: submitManagedTemplates, outcome: requestManagedTemplatesOutcome } = reviewedOperations.forDocument({
   prefix: MANAGED_TEMPLATES_PREFIX, route: (target: TemplateTarget) => `app/managed-templates/${target.templateId ? `templates/${encodeURIComponent(target.templateId)}` : 'new'}`, operations: 'managed-templates/operations',
@@ -5094,27 +5089,21 @@ export const { read: requestManagedMcps, review: reviewManagedMcps, submit: subm
 });
 
 export async function requestAgentProviderSkillsInventory(host: string, target: AgentProviderSkillsAgent, document: InstructionDocumentScope) {
-  if (!isAgentProviderSkillsAgent(target)) throw new Error('agent_provider_skills_invalid');
+  if (!isAgentFileTarget(target)) throw new Error('agent_provider_skills_invalid');
   const lease = instructionTransport(host); document.current();
-  const result = await hostOperationRequest(host, AGENT_PROVIDER_SKILLS_ERROR_PREFIX, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/skills`, AGENT_PROVIDER_SKILLS_LIMITS.encodedBytes, undefined, document);
+  const result = await hostOperationRequest(host, AGENT_PROVIDER_SKILLS.prefix, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/skills`, AGENT_PROVIDER_SKILLS.bytes, undefined, document);
   if (!satelliteRequestCurrent(lease) || !isAgentProviderSkillsInventory(result, target)) throw new Error('agent_provider_skills_invalid_response');
   return result;
 }
 
 export const { read: requestAgentProviderSkills, review: reviewAgentProviderSkills, submit: submitAgentProviderSkills, outcome: requestAgentProviderSkillsOutcome } = reviewedOperations.forDocument({
-  prefix: AGENT_PROVIDER_SKILLS_ERROR_PREFIX, route: (target: AgentProviderSkillsTarget) => `${agentRoute(target)}/skills/${encodeURIComponent(target.name)}`, operations: 'agent-provider-skills/operations',
-  bytes: AGENT_PROVIDER_SKILLS_LIMITS.encodedBytes, proofSubject: target => agentSubject(target, target.name),
-  isTarget: isAgentProviderSkillsTarget, sameTarget: sameAgentProviderSkillsTarget, isView: isAgentProviderSkillsView, isChange: isAgentProviderSkillsChange, isAdmission: isAgentProviderSkillsAdmission, isReceipt: isAgentProviderSkillsReceipt,
+  ...AGENT_PROVIDER_SKILLS, route: (target: AgentProviderSkillsTarget) => `${agentRoute(target)}/skills/${encodeURIComponent(target.name)}`, operations: 'agent-provider-skills/operations', proofSubject: target => agentSubject(target, target.name),
 });
 export const { read: requestAgentProviderMcp, review: reviewAgentProviderMcp, submit: submitAgentProviderMcp, outcome: requestAgentProviderMcpOutcome } = reviewedOperations.forDocument({
-  prefix: AGENT_PROVIDER_MCP_ERROR_PREFIX, route: (target: AgentProviderMcpTarget) => `${agentRoute(target)}/mcp-config`, operations: 'agent-provider-mcp/operations',
-  bytes: AGENT_PROVIDER_MCP_LIMITS.encodedBytes, proofSubject: target => agentSubject(target), size: { isShape: isAgentProviderMcpChangeShape, fits: providerMcpMessageFits },
-  isTarget: isAgentProviderMcpTarget, sameTarget: sameAgentProviderMcpTarget, isView: isAgentProviderMcpView, isChange: isAgentProviderMcpChange, isAdmission: isAgentProviderMcpAdmission, isReceipt: isAgentProviderMcpReceipt,
+  ...AGENT_PROVIDER_MCP, route: (target: AgentProviderMcpTarget) => `${agentRoute(target)}/mcp-config`, operations: 'agent-provider-mcp/operations', proofSubject: target => agentSubject(target),
 });
 export const { read: requestAgentPermissions, review: reviewAgentPermissions, submit: submitAgentPermissions, outcome: requestAgentPermissionsOutcome } = reviewedOperations.forDocument({
-  prefix: AGENT_PERMISSIONS_ERROR_PREFIX, route: (target: AgentPermissionsTarget) => `${agentRoute(target)}/permission-rules`, operations: 'agent-permissions/operations',
-  bytes: AGENT_PERMISSIONS_LIMITS.encodedBytes, proofSubject: target => agentSubject(target), size: { isShape: isAgentPermissionsChangeShape, fits: permissionsMessageFits },
-  isTarget: isAgentPermissionsTarget, sameTarget: sameAgentPermissionsTarget, isView: isAgentPermissionsView, isChange: isAgentPermissionsChange, isAdmission: isAgentPermissionsAdmission, isReceipt: isAgentPermissionsReceipt,
+  ...AGENT_PERMISSIONS, route: (target: AgentPermissionsTarget) => `${agentRoute(target)}/permission-rules`, operations: 'agent-permissions/operations', proofSubject: target => agentSubject(target),
 });
 
 export async function requestCheckpoint(host: string, target: CheckpointTarget) {
