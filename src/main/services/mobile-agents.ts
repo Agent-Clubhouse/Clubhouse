@@ -22,6 +22,7 @@ import {
   ACCESS_DESCRIPTIONS, ACCESS_LEVELS as AGENT_ACCESS_LEVELS, accessLabel, accessLevelsFor, startableAccess, type AccessLevel, type AccessRuntime,
 } from '../../shared/agent-access';
 import { providerDescriptor } from '../../shared/providers/descriptors';
+import { resolveLaunchPlan } from '../../shared/agent-launch-plan';
 import { agentAccess, getDefaultAccess } from './free-agent-settings';
 import { AGENT_IDLE_SLEEP_MINUTES, normalizeIdleSleep, resolveIdleSleep } from '../../shared/idle-sleep';
 import { AGENT_COLORS, generateDurableName } from '../../shared/name-generator';
@@ -33,7 +34,7 @@ import { providerAvailabilityForDisplay } from './provider-availability-display'
 import { readDefaultMcps, readMcpCatalog } from './agent-settings-service';
 import * as orchestratorSettings from './orchestrator-settings';
 import { chatIdleSettings } from './chat-idle-settings';
-import { isChatEnabled, resolveRuntimeMode, readRuntimeModeForDisplay } from './chat-runtime-settings';
+import { getSettings as getChatRuntimeSettings, isChatEnabled, readRuntimeModeForDisplay } from './chat-runtime-settings';
 import { resolveChatDriver } from './agent-runtime/chat-drivers';
 import { isChatAgent, getAgentRuntime } from './agent-runtime';
 import { namesExecutionPolicy, policyUpdates, type MobilePolicyCommit } from './mobile-execution-policy';
@@ -70,7 +71,22 @@ export function effectiveOrchestrators() {
   return getAvailableOrchestrators().filter((o) => enabled.includes(o.id));
 }
 
-const chatAvailable = (orchestrator: string): boolean => isChatEnabled() && !!resolveChatDriver(orchestrator, resolveRuntimeMode(orchestrator).driver);
+/**
+ * The launch plan's Chat / CLI preference for this CLI (#5462). Plan refusals
+ * aren't weighed here, so only the CLI and the saved override go in.
+ */
+function runtimePreference(orchestrator: string, runtimeMode?: DurableAgentConfig['runtimeMode']) {
+  const chatEnabled = isChatEnabled();
+  const { runtime } = resolveLaunchPlan({ runtimeMode }, {
+    request: { kind: 'durable', orchestrator },
+    chatEnabled,
+    providerRuntime: chatEnabled ? getChatRuntimeSettings() : {}, // Not read with Chat off.
+    legacyPermissionMode: 'auto', // Only decides access, which isn't read here.
+  });
+  return { mode: runtime.mode, ...(runtime.driver && { driver: runtime.driver }) };
+}
+
+const chatAvailable = (orchestrator: string): boolean => isChatEnabled() && !!resolveChatDriver(orchestrator, runtimePreference(orchestrator).driver);
 /** Free Agent Mode needs a CLI with permission support, as the New agent page and Settings card require. */
 const permissionsSupported = (orchestrator: string): boolean =>
   getAvailableOrchestrators().find((o) => o.id === orchestrator)?.capabilities?.permissions ?? false;
@@ -100,7 +116,7 @@ function pickerRuntime(runtimeMode: DurableAgentConfig['runtimeMode']): AccessRu
 
 /** The runtime an asleep agent's next wake uses, as the Settings card reads it. */
 function nextRuntime(orchestrator: string, runtimeMode: DurableAgentConfig['runtimeMode']): AccessRuntime {
-  const mode = resolveRuntimeMode(orchestrator, runtimeMode);
+  const mode = runtimePreference(orchestrator, runtimeMode);
   return mode.mode === 'chat' && resolveChatDriver(orchestrator, mode.driver) ? 'chat' : 'terminal';
 }
 
