@@ -1,14 +1,15 @@
 import { runtimeSwitchErrorDetails } from './agent-runtime-switch-errors';
 import { isDeepStrictEqual } from 'node:util';
-import type { Project, DurableAgentConfig } from '../../shared/types';
+import type { Project, DurableAgentConfig, OrchestratorId } from '../../shared/types';
 import { isDisposedAgent } from '../../shared/agent-helpers';
+import { resolveLaunchPlan } from '../../shared/agent-launch-plan';
 import type { AgentRuntime } from '../../shared/chat';
 import type { AgentRuntimeInfo, AgentRuntimeSwitchResult, RuntimeMode } from '../../shared/agent-runtime-switch';
 import * as agentConfig from './agent-config';
 import { agentRegistry, resolveOrchestrator } from './agent-registry';
 import { getAgentRuntime, resolveChatDriver } from './agent-runtime';
 import { isAgentRunning, killAgent, spawnAgent } from './agent-system';
-import { isChatEnabled, resolveRuntimeMode } from './chat-runtime-settings';
+import { getSettings as getChatRuntimeSettings, isChatEnabled } from './chat-runtime-settings';
 import { withAgentTransition } from './agent-transition';
 import { processIdentity } from './pty-manager';
 import { hasSessionCaptureFailure, noteSessionCaptureFailure, sessionCaptureFor, sessionCaptureOutcome } from './session-capture-barrier';
@@ -22,6 +23,18 @@ const identity = (agentId: string): AgentRuntime | string | undefined => {
   return runtime?.kind === 'chat' ? runtime : processIdentity(agentId);
 };
 const currentMode = (agentId: string): RuntimeMode => getAgentRuntime(agentId)?.kind === 'chat' ? 'chat' : 'terminal';
+/** The launch plan's Chat / CLI preference, and whether the host has a driver for it (#5462).
+ * Plan refusals aren't weighed here, so only the runtime override goes in and only the preference is read. */
+function chatPreference(providerId: OrchestratorId, runtimeMode: RuntimeMode | undefined): { mode: RuntimeMode; chatAvailable: boolean } {
+  const chatEnabled = isChatEnabled();
+  const { runtime } = resolveLaunchPlan({ runtimeMode }, {
+    request: { kind: 'durable', orchestrator: providerId },
+    chatEnabled,
+    providerRuntime: chatEnabled ? getChatRuntimeSettings() : {}, // Not read with Chat off.
+    legacyPermissionMode: 'auto', // Only decides access, which isn't read here.
+  });
+  return { mode: runtime.mode, chatAvailable: chatEnabled && !!resolveChatDriver(providerId, runtime.driver) };
+}
 async function configFor(project: Project, agentId: string): Promise<DurableAgentConfig> {
   const config = await agentConfig.getDurableConfig(project.path, agentId, { forLaunch: true });
   if (!config || isDisposedAgent(config)) return fail('agent_not_found', 'This durable agent is no longer available.', 404);
@@ -67,9 +80,8 @@ export async function readAgentRuntimeInfo(project: Project, agentId: string, as
   const runtime = getAgentRuntime(agentId);
   const running = isAgentRunning(agentId);
   const chat = running && runtime?.kind === 'chat';
-  const mode = resolveRuntimeMode(provider.id, config.runtimeMode);
-  const chatAvailable = isChatEnabled() && !!resolveChatDriver(provider.id, mode.driver);
-  const nextRuntime = mode.mode === 'chat' && chatAvailable ? 'chat' : 'terminal';
+  const { mode, chatAvailable } = chatPreference(provider.id, config.runtimeMode);
+  const nextRuntime = mode === 'chat' && chatAvailable ? 'chat' : 'terminal';
   return { version: 1, agentId, running, chat, chatAvailable,
     switchAvailable: running && !hasSessionCaptureFailure(agentId) && (runtime?.kind !== 'chat' || !!runtime.getNativeSessionId?.()) && !!identity(agentId) && (!agentRegistry.get(agentId) || agentRegistry.get(agentId)?.orchestrator === provider.id),
     runtime: running ? currentMode(agentId) : nextRuntime, nextRuntime, sessionId: runtime?.getSessionId?.() ?? null };
@@ -93,8 +105,7 @@ export async function switchDurableAgentRuntime(project: Project, agentId: strin
     const provider = await resolveOrchestrator(project.path, config.orchestrator);
     await sameLoadedConfig(project, agentId, config, assertOriginal);
     if (originalProvider && originalProvider !== provider.id) return fail('provider_changed', 'The saved CLI differs from the running CLI. Check Settings before switching.');
-    const target = resolveRuntimeMode(provider.id, mode);
-    if (mode === 'chat' && (!isChatEnabled() || !resolveChatDriver(provider.id, target.driver))) return fail('chat_unavailable', 'Chat is not available for this CLI on the host.');
+    if (mode === 'chat' && !chatPreference(provider.id, mode).chatAvailable) return fail('chat_unavailable', 'Chat is not available for this CLI on the host.');
     if (currentMode(agentId) === mode) return { version: 1 as const, agentId, runtime: mode, resumed: false, sessionId: getAgentRuntime(agentId)?.getSessionId?.() ?? null };
     const captureBefore = sessionCaptureOutcome(agentId);
     let nativeBeforeStop: string | undefined;
