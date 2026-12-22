@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { describeReceipt, describeRefusal, ReviewedOperationError, runReviewedOperation } from './reviewed-operation';
+import { describeReceipt, describeRefusal, refusalCode, ReviewedOperationError, runReviewedOperation } from './reviewed-operation';
 
 describe('reviewed checkpoint operations', () => {
   it('reports a host refusal without submitting or exposing private error text', async () => {
@@ -68,4 +68,7 @@ it('keeps managed setup stale refusals bounded without exposing native metadata'
   const code = refusalCode(new Error('managed_setup_stale: PRIVATE_CONFIG'));
   expect(code).toBe('managed_setup_stale'); expect(describeRefusal(code, 'setup')).toContain('changed on the host');
   expect(describeRefusal(code, 'setup')).not.toContain('PRIVATE_CONFIG');
+});
+it.each(['managed_setup', 'managed_parts', 'managed_templates', 'managed_skills', 'managed_mcps', 'agent_instructions', 'agent_permissions'])('says why a %s page must be read again', prefix => {
+  for (const reason of ['read_retired', 'transport_retired']) expect(describeRefusal(refusalCode(new Error(`${prefix}_${reason}: PRIVATE`)), 'setup')).toBe('The host did not accept the setup change because the original host or document connection changed. Read the current host state and choose again.');
 });

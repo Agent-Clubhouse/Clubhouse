@@ -33,7 +33,10 @@ describe('reviewed changes on another computer', () => {
         const made = connection;
         return made === undefined ? undefined : { host: host.toLowerCase(), identity: () => [host.toLowerCase(), made], current: () => connection === made };
       },
-      async request(host, _prefix, route, _bytes, body) { sent.push({ host, route, ...(body !== undefined && { body }) }); return answer(route, body); },
+      async request(host, prefix, route, _bytes, body, _document, notFoundCode = `${prefix}_unknown`) {
+        sent.push({ host, route, ...(body !== undefined && { body }) }); const reply = answer(route, body);
+        if (reply === 404) throw new Error(notFoundCode); return reply;
+      },
     });
     return {
       operations,
@@ -121,6 +124,32 @@ describe('reviewed changes on another computer', () => {
     ]) await expect(attempt()).rejects.toThrow('thing_read_retired');
     expect(sent).toHaveLength(1);
   });
+  it('never lets the read of one resource start a review of another with the same target and revision', async () => {
+    const { operations, paged } = setup(), { scope } = page(), other = operations.forDocument({ ...pagedOperation, prefix: 'second' });
+    const { readProof } = await paged.read(HOST, target, scope), change = { target, revision, text: 'new', readProof };
+    await expect(other.review(HOST, change, scope)).rejects.toThrow('second_read_retired'); expect(sent).toHaveLength(1);
+    await expect(paged.review(HOST, change, scope)).resolves.toMatchObject({ text: 'new' });
+  });
+  it('calls a host without the route too old only at the steps that say so, and never after a submit', async () => {
+    const { operations } = setup(), { scope } = page(), answered = answer;
+    for (const [unsupported, read, review] of [[['read', 'review'], 'new_host_unsupported', 'new_host_unsupported'], [['read'], 'new_host_unsupported', 'new_unknown'], [undefined, 'new_unknown', 'new_unknown']] as const) {
+      const op = operations.forDocument({ ...pagedOperation, prefix: 'new', unsupported });
+      answer = () => 404; await expect(op.read(HOST, target, scope)).rejects.toThrow(read);
+      answer = answered; const view = await op.read(HOST, target, scope), change = { target, revision, text: 'new', readProof: view.readProof };
+      answer = () => 404; await expect(op.review(HOST, change, scope)).rejects.toThrow(review);
+      answer = answered; const admission = await op.review(HOST, change, scope);
+      answer = () => 404; await expect(op.submit(HOST, target, admission, scope)).rejects.toThrow('new_unknown'); await expect(op.outcome(HOST, target, admission.operation, scope)).rejects.toThrow('new_unknown');
+      answer = answered;
+    }
+  });
+  it('checks each receipt against the summary the person saw, as it was then', async () => {
+    const { operations } = setup(), { scope } = page(), answered = answer, summary = { members: ['a'] }, seen: unknown[] = [];
+    const op = operations.forDocument({ ...pagedOperation, prefix: 'kept', keepSummary: true, isReceipt: (v: unknown, t: Target, operation: string, reviewed?: unknown): v is Receipt => { seen.push(reviewed); return isReceipt(v, t, operation); } });
+    answer = (route, body) => route.endsWith('/reviews') ? { operation: randomUUID(), admission: 'b'.repeat(64), text: 'new', summary } : answered(route, body);
+    const admission = await reviewed(op, scope); summary.members.push('b');
+    await op.submit(HOST, target, admission, scope); await op.outcome(HOST, target, admission.operation, scope);
+    expect(seen).toEqual([{ members: ['a'] }, { members: ['a'] }]);
+  });
   it('drops a review that the host answered for something else, or after the connection changed', async () => {
     const { paged, paired } = setup(), { scope } = page(), answered = answer, operation = randomUUID(), late = { operation, admission: 'b'.repeat(64) };
     answer = (route, body) => route.endsWith('/reviews') ? { ...late, text: 'something else' } : answered(route, body);
@@ -147,7 +176,7 @@ describe('reviewed changes on another computer', () => {
     const expected = [stage('receiving', 0), stage('receiving', chunk), stage('receiving', bytes.length), stage('sealed', bytes.length)];
     const upload = async (replies: unknown[]) => {
       const { operations } = setup(), { scope } = page();
-      const parts = operations.forStagedPart({ prefix: 'part', kind: 'part', route: t => `agents/${t.agentId}/parts/new`, operations: 'part/operations', isLocalChange: () => true, isReceipt,
+      const parts = operations.forStagedPart({ prefix: 'part', route: t => `agents/${t.agentId}/parts/new`, operations: 'part/operations', isLocalChange: () => true, isReceipt,
         isHeader: (v: unknown): v is { target: Target; revision: string; part: null; payload: null } => !!v, isAdmission: (v: unknown): v is Admission => !!v,
         encode: (value: typeof draft) => Buffer.from(JSON.stringify(value)), parse: (raw: Buffer) => JSON.parse(raw.toString()) as typeof draft, describes: () => true });
       const queue = [...replies]; answer = route => route.includes('/stages') ? queue.shift() : route.endsWith('/reviews') ? { operation: randomUUID(), admission: 'b'.repeat(64) } : { target, revision, part: null, payload: null };

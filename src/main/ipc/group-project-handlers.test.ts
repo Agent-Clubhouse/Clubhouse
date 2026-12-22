@@ -280,6 +280,20 @@ describe('group-project-handlers', () => {
     await expect(handler(event, 'aa', 'status', { target, operation, admission: 'c'.repeat(64) })).rejects.toThrow();
   });
 
+  it('refuses malformed or extra scope APPLY and delete input before reaching another computer', async () => {
+    const sender = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => false }), win = { isDestroyed: () => false };
+    vi.mocked(BrowserWindow.fromWebContents).mockImplementation(contents => contents === sender as unknown ? win as never : null);
+    const event = { sender, senderFrame: sender.mainFrame }, target = { groupProjectId: 'gp' }, scope = { level: 'app', reach: 'local' }, revision = 'a'.repeat(64), readProof = 'b'.repeat(64), operation = '00000000-0000-4000-8000-000000000000';
+    for (const raw of [undefined, null, target, { target }, { target, scope: 'app' }, { target, scope, extra: 1 }]) await expect(getHandler(IPC.GROUP_PROJECT.REMOTE_SCOPE_APPLY)(event, 'aa', 'read', raw)).rejects.toThrow('group_scope_apply_invalid');
+    for (const raw of [undefined, null, target, { target, extra: 1 }]) await expect(getHandler(IPC.GROUP_PROJECT.REMOTE_DELETE)(event, 'aa', 'read', raw)).rejects.toThrow('group_delete_invalid');
+    for (const [channel, code, change] of [[IPC.GROUP_PROJECT.REMOTE_SCOPE_APPLY, 'group_scope_apply_invalid', { target, scope, revision, readProof }], [IPC.GROUP_PROJECT.REMOTE_DELETE, 'group_delete_invalid', { target, revision, readProof }]] as const) {
+      for (const [action, raw] of [['review', { ...change, extra: 1 }], ['review', { ...change, readProof: 'short' }], ['review', { ...change, revision: 'short' }], ['submit', { target, operation, admission: 'short' }], ['status', { target, operation: 'short' }],
+        ['status', { target, operation, admission: readProof }], ['other', { target, operation }]] as const) await expect(getHandler(channel)(event, 'aa', action, raw)).rejects.toThrow(code);
+    }
+    for (const fn of [annexClient.requestGroupScopeApply, annexClient.reviewGroupScopeApply, annexClient.submitGroupScopeApply, annexClient.requestGroupScopeApplyOutcome,
+      annexClient.requestGroupDelete, annexClient.reviewGroupDelete, annexClient.submitGroupDelete, annexClient.requestGroupDeleteOutcome]) expect(fn).not.toHaveBeenCalled();
+  });
+
   describe('remote scope preview (#3999)', () => {
     const humanWindow = () => {
       const sender = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => false });

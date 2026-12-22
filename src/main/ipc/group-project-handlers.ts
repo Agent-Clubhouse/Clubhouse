@@ -33,7 +33,7 @@ import type { PasteSubmitTiming } from '../orchestrators';
 import { createManagedGroupProject, groupProjectDeletion as deletion, previewGroupProjectDeletion } from '../services/group-project-management';
 import { randomBytes } from 'crypto';
 import * as annexClient from '../services/annex-client';
-import { isHostOperationCommit, isOperationId } from '../../shared/remote-host-operation';
+import { reviewedOperationHandler, withReadProof } from './reviewed-operation-handler';
 import { isGroupBoardChange, isGroupBoardTarget } from '../../shared/remote-group-board';
 import { isGroupScopeApplyChange } from '../../shared/remote-group-scope-apply';
 import { isGroupScopeTarget, isGroupScopeValue } from '../../shared/remote-group-scope';
@@ -69,11 +69,6 @@ function boardWindow(event: Electron.IpcMainInvokeEvent): annexClient.GroupBoard
   sender.once('destroyed', retire); sender.on('did-start-navigation', retire);
   boardWindows.set(sender, scope); return scope;
 }
-function boardRecord(raw: unknown, keys: string[]): Record<string, unknown> {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(k => !keys.includes(k))) throw new Error('group_board_invalid');
-  return raw as Record<string, unknown>;
-}
-
 function broadcastChanged(): void {
   groupProjectHost.list().then((projects) => {
     broadcastToAllWindows(IPC.GROUP_PROJECT.CHANGED, projects);
@@ -373,29 +368,17 @@ export function registerGroupProjectHandlers(): void {
     }, IPC.GROUP_PROJECT.ESTIMATE_TRIM,
   ));
 
-  ipcMain.handle(IPC.GROUP_PROJECT.REMOTE_BOARD_RETENTION, withHostSender(async (event, host: unknown, action: unknown, raw: unknown) => {
-    const window = boardWindow(event);
-    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
-    const fingerprint = host as string;
-    let result: unknown;
-    if (action === 'read' && isGroupBoardTarget(raw)) result = await annexClient.requestGroupBoard(fingerprint, raw, window);
-    else if (action === 'review') {
-      const { readProof, ...change } = boardRecord(raw, ['target', 'revision', 'action', 'maxPerTopic', 'maxTotal', 'readProof']);
-      if (!isGroupBoardChange(change) || typeof readProof !== 'string' || !/^[a-f0-9]{64}$/.test(readProof)) throw new Error('group_board_invalid');
-      result = await annexClient.reviewGroupBoard(fingerprint, { ...change, readProof }, window);
-    } else {
-      const input = boardRecord(raw, ['target', 'operation', 'admission']);
-      if (!isGroupBoardTarget(input.target)) throw new Error('group_board_invalid');
-      if (action === 'submit' && isHostOperationCommit({ operation: input.operation, admission: input.admission })) {
-        const receipt = await annexClient.submitGroupBoard(fingerprint, input.target, { operation: input.operation as string, admission: input.admission as string }, window);
-        appLog('core:group-project', 'info', 'Board change submitted to another computer', { meta: { state: receipt.state, applied: receipt.applied, error: receipt.error } });
-        result = receipt;
-      } else if (action === 'status' && input.admission === undefined && isOperationId(input.operation)) {
-        result = await annexClient.requestGroupBoardOutcome(fingerprint, input.target, input.operation, window);
-      } else throw new Error('group_board_invalid');
-    }
-    window.current(); return result;
-  }, IPC.GROUP_PROJECT.REMOTE_BOARD_RETENTION));
+  const openWindow = (event: Electron.IpcMainInvokeEvent): [annexClient.GroupBoardWindowScope] => [boardWindow(event)];
+  ipcMain.handle(IPC.GROUP_PROJECT.REMOTE_BOARD_RETENTION, reviewedOperationHandler(IPC.GROUP_PROJECT.REMOTE_BOARD_RETENTION, openWindow, {
+    prefix: 'group_board', malformed: 'group_board_invalid', isTarget: isGroupBoardTarget,
+    changeKeys: ['target', 'revision', 'action', 'maxPerTopic', 'maxTotal', 'readProof'], isChange: withReadProof(isGroupBoardChange),
+    read: annexClient.requestGroupBoard, review: annexClient.reviewGroupBoard, outcome: annexClient.requestGroupBoardOutcome,
+    async submit(host, target, commit, window) {
+      const receipt = await annexClient.submitGroupBoard(host, target, commit, window);
+      appLog('core:group-project', 'info', 'Board change submitted to another computer', { meta: { state: receipt.state, applied: receipt.applied, error: receipt.error } });
+      return receipt;
+    },
+  }));
 
   // #3999: read-only. Only a human main window, over the original transport; the host changes nothing.
   ipcMain.handle(IPC.GROUP_PROJECT.REMOTE_SCOPE_PREVIEW, withHostSender(async (event, host: unknown, groupProjectId: unknown, scope: unknown) => {
@@ -415,55 +398,27 @@ export function registerGroupProjectHandlers(): void {
     human(() => window.current()); return result;
   }, IPC.GROUP_PROJECT.REMOTE_SCOPE_PREVIEW));
 
-  ipcMain.handle(IPC.GROUP_PROJECT.REMOTE_SCOPE_APPLY, withHostSender(async (event, host: unknown, action: unknown, raw: unknown) => {
-    const window = boardWindow(event);
-    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
-    const fingerprint = host as string;
-    let result: unknown;
-    if (action === 'read') {
-      const input = boardRecord(raw, ['target', 'scope']);
-      if (!isGroupScopeTarget(input.target) || !isGroupScopeValue(input.scope)) throw new Error('group_scope_apply_invalid');
-      result = await annexClient.requestGroupScopeApply(fingerprint, input.target, input.scope, window);
-    } else if (action === 'review') {
-      const { readProof, ...change } = boardRecord(raw, ['target', 'revision', 'scope', 'readProof']);
-      if (!isGroupScopeApplyChange(change) || typeof readProof !== 'string' || !/^[a-f0-9]{64}$/.test(readProof)) throw new Error('group_scope_apply_invalid');
-      result = await annexClient.reviewGroupScopeApply(fingerprint, { ...change, readProof }, window);
-    } else {
-      const input = boardRecord(raw, ['target', 'operation', 'admission']);
-      if (!isGroupScopeTarget(input.target)) throw new Error('group_scope_apply_invalid');
-      if (action === 'submit' && isHostOperationCommit({ operation: input.operation, admission: input.admission })) {
-        result = await annexClient.submitGroupScopeApply(fingerprint, input.target, { operation: input.operation as string, admission: input.admission as string }, window);
-      } else if (action === 'status' && input.admission === undefined && isOperationId(input.operation)) {
-        result = await annexClient.requestGroupScopeApplyOutcome(fingerprint, input.target, input.operation, window);
-      } else throw new Error('group_scope_apply_invalid');
-    }
-    window.current(); return result;
-  }, IPC.GROUP_PROJECT.REMOTE_SCOPE_APPLY));
+  ipcMain.handle(IPC.GROUP_PROJECT.REMOTE_SCOPE_APPLY, reviewedOperationHandler(IPC.GROUP_PROJECT.REMOTE_SCOPE_APPLY, openWindow, {
+    prefix: 'group_scope_apply', malformed: 'group_scope_apply_invalid', isTarget: isGroupScopeTarget, changeKeys: ['target', 'revision', 'scope', 'readProof'], isChange: withReadProof(isGroupScopeApplyChange),
+    otherRead(action, raw, host, window) {
+      if (action !== 'read') return undefined;
+      const { target, scope, ...rest } = Object(raw) as Record<string, unknown>;
+      if (!isGroupScopeTarget(target) || !isGroupScopeValue(scope) || Object.keys(rest).length) throw new Error('group_scope_apply_invalid');
+      return annexClient.requestGroupScopeApply(host, target, scope, window);
+    },
+    review: annexClient.reviewGroupScopeApply, submit: annexClient.submitGroupScopeApply, outcome: annexClient.requestGroupScopeApplyOutcome,
+  }));
 
-  ipcMain.handle(IPC.GROUP_PROJECT.REMOTE_DELETE, withHostSender(async (event, host: unknown, action: unknown, raw: unknown) => {
-    const window = boardWindow(event);
-    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
-    const fingerprint = host as string;
-    let result: unknown;
-    if (action === 'read') {
-      const input = boardRecord(raw, ['target']);
-      if (!isGroupScopeTarget(input.target)) throw new Error('group_delete_invalid');
-      result = await annexClient.requestGroupDelete(fingerprint, input.target, window);
-    } else if (action === 'review') {
-      const { readProof, ...change } = boardRecord(raw, ['target', 'revision', 'readProof']);
-      if (!isGroupDeleteChange(change) || typeof readProof !== 'string' || !/^[a-f0-9]{64}$/.test(readProof)) throw new Error('group_delete_invalid');
-      result = await annexClient.reviewGroupDelete(fingerprint, { ...change, readProof }, window);
-    } else {
-      const input = boardRecord(raw, ['target', 'operation', 'admission']);
-      if (!isGroupScopeTarget(input.target)) throw new Error('group_delete_invalid');
-      if (action === 'submit' && isHostOperationCommit({ operation: input.operation, admission: input.admission })) {
-        result = await annexClient.submitGroupDelete(fingerprint, input.target, { operation: input.operation as string, admission: input.admission as string }, window);
-      } else if (action === 'status' && input.admission === undefined && isOperationId(input.operation)) {
-        result = await annexClient.requestGroupDeleteOutcome(fingerprint, input.target, input.operation, window);
-      } else throw new Error('group_delete_invalid');
-    }
-    window.current(); return result;
-  }, IPC.GROUP_PROJECT.REMOTE_DELETE));
+  ipcMain.handle(IPC.GROUP_PROJECT.REMOTE_DELETE, reviewedOperationHandler(IPC.GROUP_PROJECT.REMOTE_DELETE, openWindow, {
+    prefix: 'group_delete', malformed: 'group_delete_invalid', isTarget: isGroupScopeTarget, changeKeys: ['target', 'revision', 'readProof'], isChange: withReadProof(isGroupDeleteChange),
+    otherRead(action, raw, host, window) {
+      if (action !== 'read') return undefined;
+      const { target, ...rest } = Object(raw) as Record<string, unknown>;
+      if (!isGroupScopeTarget(target) || Object.keys(rest).length) throw new Error('group_delete_invalid');
+      return annexClient.requestGroupDelete(host, target, window);
+    },
+    review: annexClient.reviewGroupDelete, submit: annexClient.submitGroupDelete, outcome: annexClient.requestGroupDeleteOutcome,
+  }));
 
   ipcMain.handle(IPC.GROUP_PROJECT.INJECT_MESSAGE, withHostValidatedArgs(
     [stringArg(), stringArg()],

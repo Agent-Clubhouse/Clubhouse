@@ -3,8 +3,8 @@ import { isHostOperationCommit, isOperationId, isRevision } from '../../shared/r
 import { stringArg, withHostSender } from './validation';
 
 /** The object a window sent, refused when it is not one or has a key nobody asked for. */
-function record(value: unknown, keys: readonly string[]): Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !keys.includes(key))) throw new Error('invalid_request');
+function record(value: unknown, keys: readonly string[], refusal: string): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !keys.includes(key))) throw new Error(refusal);
   return value as Record<string, unknown>;
 }
 
@@ -17,17 +17,20 @@ export const withReadProof = <Change>(isChange: (value: unknown) => value is Cha
 export interface ReviewedOperationCalls<Target, Change, Scope extends unknown[]> {
   /** Starts every error code of this resource. */
   prefix: string;
+  /** What a request with another shape is told. Default: `invalid_request`. */
+  malformed?: string;
   isTarget(value: unknown): value is Target;
   /** Everything a review may contain. */
   changeKeys: readonly string[];
   isChange(value: unknown): value is Change;
   /** Says a change is only too large, so the person can shorten it. */
   isTooLarge?(value: Record<string, unknown>): boolean;
-  read(host: string, target: Target, ...scope: Scope): Promise<unknown>;
+  /** The read whose request is the target itself. */
+  read?(host: string, target: Target, ...scope: Scope): Promise<unknown>;
   review(host: string, change: Change, ...scope: Scope): Promise<unknown>;
   submit(host: string, target: Target, commit: { operation: string; admission: string }, ...scope: Scope): Promise<unknown>;
   outcome(host: string, target: Target, operation: string, ...scope: Scope): Promise<unknown>;
-  /** Any other read this resource offers. Undefined when the request is not one. */
+  /** A read with another request. Undefined when this is not one. */
   otherRead?(action: string, raw: unknown, host: string, ...scope: Scope): Promise<unknown> | undefined;
 }
 
@@ -39,18 +42,18 @@ export interface ReviewedOperationCalls<Target, Change, Scope extends unknown[]>
 export function reviewedOperationHandler<Target, Change, Scope extends [] | [document: { current(): void }]>(
   channel: string, open: (event: IpcMainInvokeEvent) => Scope, op: ReviewedOperationCalls<Target, Change, Scope>,
 ) {
-  const invalid = () => new Error(`${op.prefix}_invalid`);
+  const invalid = () => new Error(`${op.prefix}_invalid`), fields = (raw: unknown, keys: readonly string[]) => record(raw, keys, op.malformed ?? 'invalid_request');
   const answer = (host: string, action: string, raw: unknown, scope: Scope): Promise<unknown> => {
     const other = op.otherRead?.(action, raw, host, ...scope);
     if (other) return other;
-    if (action === 'read' && op.isTarget(raw)) return op.read(host, raw, ...scope);
+    if (action === 'read' && op.read && op.isTarget(raw)) return op.read(host, raw, ...scope);
     if (action === 'review') {
-      const change = record(raw, op.changeKeys);
+      const change = fields(raw, op.changeKeys);
       if (op.isTooLarge?.(change)) throw new Error(`${op.prefix}_too_large`);
       if (!op.isChange(change)) throw invalid();
       return op.review(host, change, ...scope);
     }
-    const { target, operation, admission } = record(raw, ['target', 'operation', 'admission']);
+    const { target, operation, admission } = fields(raw, ['target', 'operation', 'admission']);
     if (!op.isTarget(target)) throw invalid();
     const commit = { operation, admission };
     if (action === 'submit' && isHostOperationCommit(commit)) return op.submit(host, target, commit, ...scope);

@@ -23,7 +23,7 @@ export interface ReviewTransport { host: string; identity(): readonly unknown[];
 export interface ReviewTransports {
   /** Undefined when the host has no connection to capture. */
   capture(host: string): ReviewTransport | undefined;
-  request(host: string, prefix: string, route: string, maxResponseBytes: number, body?: unknown, document?: DocumentScope): Promise<unknown>;
+  request(host: string, prefix: string, route: string, maxResponseBytes: number, body?: unknown, document?: DocumentScope, notFoundCode?: string): Promise<unknown>;
 }
 export interface Commit { operation: string; admission: string }
 type Proven<T> = T & { readProof: string };
@@ -38,19 +38,25 @@ interface Operation<Target, Receipt> {
   /** The largest submit or status answer, when it is not the usual one. */
   receiptBytes?: number;
   sameTarget(a: Target, b: Target): boolean;
-  isReceipt(value: unknown, target: Target, operation: string): value is Receipt;
+  /** `reviewed` is the summary the person saw, when `keepSummary` asks for it. */
+  isReceipt(value: unknown, target: Target, operation: string, reviewed?: unknown): value is Receipt;
+  keepSummary?: boolean;
 }
-export interface DocumentOperation<Target, View, Change, Admission, Receipt> extends Operation<Target, Receipt> {
+export interface QueriedOperation<Target, Change, Admission, Receipt> extends Operation<Target, Receipt> {
   /** The largest read or review answer. */
   bytes: number;
   isTarget(value: unknown): value is Target;
-  isView(value: unknown, target: Target): value is View;
   isChange(value: unknown): value is Change;
   isAdmission(value: unknown, change: Change): value is Admission;
-  /** What a read proof is about, so a proof for one subject never passes for another. */
+  /** The parts of the target. A read proof names them and the resource, so it never passes for another. */
   proofSubject(target: Target): unknown[];
   /** Tells a change that is only too large apart from an invalid one, before anything is sent. */
   size?: { isShape(value: unknown): boolean; fits(body: unknown): boolean };
+  /** Steps where a host without this route is too old, so nothing happened there: `<prefix>_host_unsupported`. */
+  unsupported?: ReadonlyArray<'read' | 'review'>;
+}
+export interface DocumentOperation<Target, View, Change, Admission, Receipt> extends QueriedOperation<Target, Change, Admission, Receipt> {
+  isView(value: unknown, target: Target): value is View;
 }
 export interface PairingOperation<Target, Change, Admission, Receipt> extends Operation<Target, Receipt> {
   bytes: number;
@@ -62,8 +68,6 @@ interface PartDraft<Content> { name: string; description: string; content: Conte
 interface PartHeader { target: ManagedPartTarget; revision: string; part: { name: string; description: string; builtin: boolean } | null; payload: ManagedPayloadDescriptor | null }
 interface StagedChange { target: ManagedPartTarget; revision: string; action: ManagedPartAction; stage?: { session: string; digest: string } }
 export interface StagedPartOperation<Header, Draft, Content, Admission, Receipt> extends Omit<Operation<ManagedPartTarget, Receipt>, 'sameTarget'> {
-  /** What a read proof is about: skills and MCP parts with the same id are different subjects. */
-  kind: string;
   isHeader(value: unknown, target: ManagedPartTarget): value is Header;
   isLocalChange(value: unknown): boolean;
   isAdmission(value: unknown, change: StagedChange): value is Admission;
@@ -74,13 +78,11 @@ export interface StagedPartOperation<Header, Draft, Content, Admission, Receipt>
 }
 
 /** Proof subject of an agent resource, or of one named part of an agent. */
-export const agentSubject = (target: { projectId: string; agentId: string }, name: string | null = null): unknown[] => [target.projectId, target.agentId, name];
-/** Any document read that finds no usable transport says this, whatever the resource. */
-const READ_TRANSPORT_RETIRED = 'agent_instructions_transport_retired';
+export const agentSubject = (target: { projectId: string; agentId: string }, name?: string): unknown[] => [target.projectId, target.agentId, name ?? null];
 
-interface Lease { host: string; prefix: string; subject: unknown; token: string; transport: ReviewTransport; document?: DocumentScope; expires: number; used: boolean }
+interface Lease { host: string; prefix: string; subject: unknown; token: string; transport: ReviewTransport; document?: DocumentScope; summary?: unknown; expires: number; used: boolean }
 
-function documentCurrent(document: DocumentScope): boolean {
+export function documentCurrent(document: DocumentScope): boolean {
   try { document.current(); return !document.signal.aborted; }
   catch {
     // telemetry-exempt: retired document; never log its private nonce or response.
@@ -95,23 +97,25 @@ export function createReviewedOperations({ capture, request }: ReviewTransports)
   const leases = new Map<string, Lease>();
   const proofKey = randomBytes(32);
   let pending = 0;
+  /** What a host without this route is said to be, when the resource wants more than the usual uncertain answer. */
+  const notFound = (op: { prefix: string; unsupported?: ReadonlyArray<'read' | 'review'> }, step: 'read' | 'review') => op.unsupported?.includes(step) ? `${op.prefix}_host_unsupported` : undefined;
 
-  function open(host: string, document: DocumentScope): ReviewTransport {
+  function open(host: string, prefix: string, document: DocumentScope): ReviewTransport {
     const transport = capture(host);
-    if (!transport?.current()) throw new Error(READ_TRANSPORT_RETIRED);
+    if (!transport?.current()) throw new Error(`${prefix}_transport_retired`);
     document.current(); return transport;
   }
-  function proofOf(transport: ReviewTransport, document: DocumentScope, subject: unknown[], revision: string): string {
+  function proofOf(prefix: string, transport: ReviewTransport, document: DocumentScope, subject: unknown[], revision: string): string {
     document.current();
-    if (document.signal.aborted || !transport.current()) throw new Error(READ_TRANSPORT_RETIRED);
-    return createHmac('sha256', proofKey).update(JSON.stringify([...transport.identity(), document.nonce, ...subject, revision])).digest('hex');
+    if (document.signal.aborted || !transport.current()) throw new Error(`${prefix}_transport_retired`);
+    return createHmac('sha256', proofKey).update(JSON.stringify([...transport.identity(), document.nonce, prefix, ...subject, revision])).digest('hex');
   }
   /** A review must come from the same document over the same transport that read this revision. */
   function checkProof(prefix: string, proof: string, transport: ReviewTransport, document: DocumentScope, subject: unknown[], revision: string): void {
-    if (!isRevision(proof) || !timingSafeEqual(Buffer.from(proof, 'hex'), Buffer.from(proofOf(transport, document, subject, revision), 'hex'))) throw new Error(`${prefix}_read_retired`);
+    if (!isRevision(proof) || !timingSafeEqual(Buffer.from(proof, 'hex'), Buffer.from(proofOf(prefix, transport, document, subject, revision), 'hex'))) throw new Error(`${prefix}_read_retired`);
   }
 
-  async function review<Admission extends Commit>(host: string, op: { prefix: string; route: string; bytes: number }, subject: unknown, body: unknown, isAdmission: (value: unknown) => value is Admission,
+  async function review<Admission extends Commit>(host: string, op: { prefix: string; bytes: number; unsupported?: ReadonlyArray<'read' | 'review'>; keepSummary?: boolean }, route: string, subject: unknown, body: unknown, isAdmission: (value: unknown) => value is Admission,
     read?: { document: DocumentScope; proof: string; subject: unknown[]; revision: string }): Promise<Admission> {
     const { prefix } = op;
     for (const [id, lease] of leases) if (lease.expires <= performance.now()) leases.delete(id);
@@ -122,10 +126,11 @@ export function createReviewedOperations({ capture, request }: ReviewTransports)
     const expires = performance.now() + HOST_OPERATION_LIMITS.admissionMs;
     pending++;
     try {
-      const result = await request(host, prefix, `${op.route}/reviews`, op.bytes, body, read?.document);
+      const result = await request(host, prefix, `${route}/reviews`, op.bytes, body, read?.document, notFound(op, 'review'));
       if (!isAdmission(result)) throw new Error(`${prefix}_invalid_response`);
       if (!transport.current()) throw new Error(`${prefix}_transport_retired`);
-      leases.set(result.operation, { host: transport.host, prefix, subject: structuredClone(subject), token: result.admission, transport, document: read?.document, expires, used: false });
+      leases.set(result.operation, { host: transport.host, prefix, subject: structuredClone(subject), token: result.admission, transport, document: read?.document, expires, used: false,
+        ...(op.keepSummary && { summary: structuredClone((result as { summary?: unknown }).summary) }) });
       return result;
     } finally { pending--; }
   }
@@ -133,7 +138,7 @@ export function createReviewedOperations({ capture, request }: ReviewTransports)
   function leaseFor<Target>(host: string, op: Operation<Target, unknown>, target: Target, operation: string, document?: DocumentScope): Lease {
     const lease = leases.get(operation);
     if (!lease || lease.host !== host.toLowerCase() || lease.prefix !== op.prefix || !op.sameTarget(lease.subject as Target, target)
-      || lease.document?.nonce !== document?.nonce 
+      || lease.document?.nonce !== document?.nonce
       || lease.expires <= performance.now() || !leaseCurrent(lease)) throw new Error(`${op.prefix}_transport_retired`);
     return lease;
   }
@@ -143,14 +148,14 @@ export function createReviewedOperations({ capture, request }: ReviewTransports)
     lease.used = true; // Even a lost result permits only a GET, never a second POST from this admission.
     if (document) lease.expires = performance.now() + HOST_OPERATION_LIMITS.receiptMs; // From here the lease only allows its status.
     const result = await request(host, op.prefix, op.operations, op.receiptBytes ?? HOST_OPERATION_LIMITS.responseBytes, { operation: commit.operation, admission: commit.admission }, document);
-    if (!op.isReceipt(result, target, commit.operation)) throw new Error(`${op.prefix}_invalid_response`);
+    if (document && !lease.transport.current() || !op.isReceipt(result, target, commit.operation, lease.summary)) throw new Error(`${op.prefix}_invalid_response`);
     return result;
   }
   async function status<Target, Receipt>(host: string, op: Operation<Target, Receipt>, target: Target, operation: string, document?: DocumentScope): Promise<Receipt> {
     const lease = document && leaseFor(host, op, target, operation, document);
     if (lease && !lease.used) throw new Error(`${op.prefix}_transport_retired`);
     const result = await request(host, op.prefix, `${op.operations}/${encodeURIComponent(operation)}`, op.receiptBytes ?? HOST_OPERATION_LIMITS.responseBytes, undefined, document);
-    if (lease && !leaseCurrent(lease) || !op.isReceipt(result, target, operation)) throw new Error(`${op.prefix}_invalid_response`);
+    if (lease && !leaseCurrent(lease) || !op.isReceipt(result, target, operation, lease?.summary)) throw new Error(`${op.prefix}_invalid_response`);
     return result;
   }
   const documentCommit = <Target, Receipt>(op: Operation<Target, Receipt>) => ({
@@ -158,32 +163,39 @@ export function createReviewedOperations({ capture, request }: ReviewTransports)
     outcome: (host: string, target: Target, operation: string, document: DocumentScope) => status(host, op, target, operation, document),
   });
 
+  /** Bound to one open document. `read` takes the query and the view's own check, because some views answer for more than their target. */
+  function forQueriedDocument<Target, Change extends { target: Target; revision: string }, Admission extends Commit, Receipt>(op: QueriedOperation<Target, Change, Admission, Receipt>) {
+    return {
+      async read<View extends { revision: string }>(host: string, target: Target, query: string, isView: (value: unknown, target: Target) => value is View, document: DocumentScope): Promise<Proven<View>> {
+        if (!op.isTarget(target)) throw new Error(`${op.prefix}_invalid`);
+        const transport = open(host, op.prefix, document);
+        const result = await request(host, op.prefix, `${op.route(target)}${query}`, op.bytes, undefined, document, notFound(op, 'read'));
+        if (!isView(result, target)) throw new Error(`${op.prefix}_invalid_response`);
+        return { ...result, readProof: proofOf(op.prefix, transport, document, op.proofSubject(target), result.revision) };
+      },
+      async review(host: string, change: Proven<Change>, document: DocumentScope): Promise<Admission> {
+        if (!change || typeof change !== 'object' || Array.isArray(change)) throw new Error(`${op.prefix}_invalid`);
+        const { readProof, ...raw } = change;
+        const { target: _target, ...body } = raw;
+        if (typeof readProof !== 'string' || op.size && !op.size.isShape(raw)) throw new Error(`${op.prefix}_invalid`);
+        if (op.size && !op.size.fits(body)) throw new Error(`${op.prefix}_too_large`);
+        if (!op.isChange(raw)) throw new Error(`${op.prefix}_invalid`);
+        const { target, revision } = raw;
+        return review(host, op, op.route(target), target, body, (value): value is Admission => op.isAdmission(value, raw),
+          { document, proof: readProof, subject: op.proofSubject(target), revision });
+      },
+      ...documentCommit(op),
+    };
+  }
+
   return {
     /** Admissions of an open document never outlive the client that made them. */
     retireDocuments(): void { for (const [id, lease] of leases) if (lease.document) leases.delete(id); },
 
+    forQueriedDocument,
     forDocument<Target, View extends { revision: string }, Change extends { target: Target; revision: string }, Admission extends Commit, Receipt>(op: DocumentOperation<Target, View, Change, Admission, Receipt>) {
-      return {
-        async read(host: string, target: Target, document: DocumentScope): Promise<Proven<View>> {
-          if (!op.isTarget(target)) throw new Error(`${op.prefix}_invalid`);
-          const transport = open(host, document);
-          const result = await request(host, op.prefix, op.route(target), op.bytes, undefined, document);
-          if (!op.isView(result, target)) throw new Error(`${op.prefix}_invalid_response`);
-          return { ...result, readProof: proofOf(transport, document, op.proofSubject(target), result.revision) };
-        },
-        async review(host: string, change: Proven<Change>, document: DocumentScope): Promise<Admission> {
-          if (!change || typeof change !== 'object' || Array.isArray(change)) throw new Error(`${op.prefix}_invalid`);
-          const { readProof, ...raw } = change;
-          const { target: _target, ...body } = raw;
-          if (typeof readProof !== 'string' || op.size && !op.size.isShape(raw)) throw new Error(`${op.prefix}_invalid`);
-          if (op.size && !op.size.fits(body)) throw new Error(`${op.prefix}_too_large`);
-          if (!op.isChange(raw)) throw new Error(`${op.prefix}_invalid`);
-          const { target, revision } = raw;
-          return review(host, { prefix: op.prefix, route: op.route(target), bytes: op.bytes }, target, body, (value): value is Admission => op.isAdmission(value, raw),
-            { document, proof: readProof, subject: op.proofSubject(target), revision });
-        },
-        ...documentCommit(op),
-      };
+      const queried = forQueriedDocument(op);
+      return { ...queried, read: (host: string, target: Target, document: DocumentScope): Promise<Proven<View>> => queried.read(host, target, '', op.isView, document) };
     },
 
     /** Bound to the authenticated transport, not to a document. Its status can be read at any time: the host decides who may see it. */
@@ -191,7 +203,7 @@ export function createReviewedOperations({ capture, request }: ReviewTransports)
       return {
         review(host: string, change: Change): Promise<Admission> {
           const { target, ...body } = change;
-          return review(host, { prefix: op.prefix, route: op.route(target), bytes: op.bytes }, target, op.reviewBody ? op.reviewBody(change) : body, (value): value is Admission => op.isAdmission(value, change));
+          return review(host, op, op.route(target), target, op.reviewBody ? op.reviewBody(change) : body, (value): value is Admission => op.isAdmission(value, change));
         },
         submit: (host: string, target: Target, commit: Commit) => submit(host, op, target, commit),
         outcome: (host: string, target: Target, operation: string) => status(host, op, target, operation),
@@ -202,9 +214,8 @@ export function createReviewedOperations({ capture, request }: ReviewTransports)
     forStagedPart<Header extends PartHeader, Draft, Content, Admission extends Commit, Receipt>(op: StagedPartOperation<Header, Draft, Content, Admission, Receipt>) {
       type View = Omit<Header, 'part' | 'payload'> & { part: (NonNullable<Header['part']> & { content: Content }) | null };
       const { prefix } = op, invalid = () => new Error(`${prefix}_invalid_response`);
-      const subjectOf = (target: ManagedPartTarget) => agentSubject(target, JSON.stringify([op.kind, target.partId ?? null]));
       const session = (host: string, target: ManagedPartTarget, document: DocumentScope) => {
-        const transport = open(host, document), subject = subjectOf(target);
+        const transport = open(host, prefix, document), subject = agentSubject(target, target.partId);
         const current = () => { document.current(); if (!transport.current()) throw new Error(`${prefix}_transport_retired`); };
         current();
         return { transport, subject, current };
@@ -216,7 +227,7 @@ export function createReviewedOperations({ capture, request }: ReviewTransports)
           const header = await request(host, prefix, route, 2 * 1024 * 1024, undefined, document); current();
           if (!op.isHeader(header, target)) throw invalid();
           const { payload, part, ...view } = header;
-          const proven = (full: View['part']) => ({ ...view, part: full, readProof: proofOf(transport, document, subject, header.revision) }) as Proven<View>;
+          const proven = (full: View['part']) => ({ ...view, part: full, readProof: proofOf(prefix, transport, document, subject, header.revision) }) as Proven<View>;
           if (!payload || !part) return proven(null);
           const chunks: Buffer[] = []; let offset = 0;
           do {
@@ -260,7 +271,7 @@ export function createReviewedOperations({ capture, request }: ReviewTransports)
             raw.stage = { session: id, digest };
           }
           const { target: _target, ...body } = raw;
-          return review(host, { prefix, route, bytes: MANAGED_SKILL_CONTROL_BYTES }, target, body,
+          return review(host, { prefix, bytes: MANAGED_SKILL_CONTROL_BYTES }, route, target, body,
             (value): value is Admission => op.isAdmission(value, raw) && (!uploaded || op.describes(value, uploaded)),
             { document, proof: readProof, subject, revision });
         },
