@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   BUNDLED_BENCHMARK_CATALOG, type BenchmarkCatalog, type BenchmarkEntry,
@@ -59,6 +59,10 @@ function plottedPoint(name: RegExp) {
   return within(screen.getByRole('region', { name: 'Helper preset Pareto plot' })).getByRole('button', { name });
 }
 
+const tab = (name: string) => screen.getByRole('tab', { name });
+const tune = (name: string) => fireEvent.click(tab(name));
+const compare = () => fireEvent.click(screen.getByRole('button', { name: 'Compare providers' }));
+
 function inspection() {
   return screen.getByRole('region', { name: /^Preset inspection/ });
 }
@@ -76,6 +80,8 @@ describe('HelperParetoChart (#6101)', () => {
     expect(select).toHaveValue(first.id);
     expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual(CATALOG.benchmarks.map(({ name, version }) => `${name} ${version}`));
     expect(screen.getByText(new RegExp(`${first.taskCount} tasks · Snapshot ${first.snapshotDate}`))).toBeVisible();
+    expect(screen.getByText(/Cost methodology:.*Denominator:/)).not.toBeVisible();
+    fireEvent.click(screen.getByText('About this benchmark'));
     expect(screen.getByText(/Cost methodology:.*Denominator:/)).toBeVisible();
     expect(screen.getByText(/Public benchmarks are advisory/)).toBeVisible();
     expect(screen.getByRole('link', { name: first.sources[0].label })).toHaveAttribute('rel', 'noreferrer');
@@ -102,6 +108,7 @@ describe('HelperParetoChart (#6101)', () => {
     render(<HelperParetoChart providers={inputs} />);
     const chart = screen.getByTestId('helper-pareto-chart');
     const table = showData();
+    compare();
     const plot = () => within(screen.getByRole('region', { name: 'Helper preset Pareto plot' }));
     const expectLabel = (label: string) => {
       expect(plot().getByText(label)).toBeInTheDocument();
@@ -159,11 +166,10 @@ describe('HelperParetoChart (#6101)', () => {
     const buttons = legend.getAllByRole('button');
     expect(buttons.map((button) => button.dataset.shape)).toEqual(['circle', 'square', 'triangle', 'diamond']);
     expect(buttons[0]).toHaveTextContent('Claude Code · Disabled · Unavailable');
-    expect(buttons[0]).toHaveTextContent('Coverage: 1/5 tiers · 1 exact · 0 alias · 0 documented default · 4 unbenchmarked');
     expect(buttons[2]).toHaveTextContent('Last resort');
     expect(buttons[3]).toHaveTextContent('Excluded from Auto');
-    fireEvent.click(buttons[0]);
-    expect(buttons[0]).toHaveAttribute('aria-pressed', 'false');
+    // A CLI that is turned off starts hidden, and can still be shown.
+    expect(buttons.map((button) => button.getAttribute('aria-pressed'))).toEqual(['false', 'true', 'true', 'true']);
     expect(buttons[0]).toHaveTextContent('Coverage: 1/5 tiers');
     expect(screen.queryByRole('button', { name: /^Claude Code Easy,/ })).toBeNull();
     fireEvent.click(buttons[0]);
@@ -178,6 +184,8 @@ describe('HelperParetoChart (#6101)', () => {
       ['antigravity-cli', provider({})],
     ];
     render(<HelperParetoChart providers={inputs} catalog={catalog(run(claude, opus, 2, 50), run(codex, gpt, 12, 82))} />);
+    expect(screen.queryByTestId('helper-pareto-comparison')).toBeNull();
+    compare();
     const readout = screen.getByTestId('helper-pareto-comparison');
     expect(readout).toHaveTextContent('Medium comparison · Baseline: Claude Code');
     expect(readout).toHaveTextContent('Codex · Cost ratio: 6× · Rubric score delta: +32 pp · Same harness · Same cost basis');
@@ -407,36 +415,60 @@ describe('Benchmark landscape', () => {
   const landscapePoint = (name: RegExp) => plottedPoint(name);
   const detail = () => screen.getByTestId('helper-pareto-landscape-detail');
 
-  it('draws every benchmarked model and effort behind the active path, without reading anything', () => {
+  it('shows only selected choices in the overview, and every result of one CLI in its tab, without reading anything', () => {
     const read = vi.spyOn(window.clubhouse.app, 'getHelperRouting');
     const fetched = vi.spyOn(globalThis, 'fetch');
     render(<HelperParetoChart providers={inputs} catalog={LANDSCAPE} />);
-    const points = screen.getAllByTestId('helper-pareto-landscape-point');
-    expect(points.map((point) => [point.dataset.provider, point.dataset.standing])).toEqual([
-      [claude, 'frontier'], [claude, 'frontier'], [claude, 'backward-bending'], [codex, 'frontier'], [codex, 'frontier'],
-    ]);
-    expect(screen.getAllByTestId('helper-pareto-frontier').map((line) => line.dataset.provider)).toEqual([claude, codex]);
+    expect(tab('All providers')).toHaveAttribute('aria-selected', 'true');
     expect(plottedPoint(/^Claude Code Medium,/)).toBeInTheDocument();
+    expect(screen.queryAllByTestId('helper-pareto-landscape-point')).toHaveLength(0);
+    expect(screen.queryAllByTestId('helper-pareto-frontier')).toHaveLength(0);
+    expect(screen.queryByRole('group', { name: 'Difficulty to assign' })).toBeNull();
+
+    tune('Claude Code');
+    expect(screen.getAllByTestId('helper-pareto-landscape-point').map((point) => [point.dataset.provider, point.dataset.standing])).toEqual([
+      [claude, 'frontier'], [claude, 'frontier'], [claude, 'backward-bending'],
+    ]);
+    expect(screen.getAllByTestId('helper-pareto-frontier').map((line) => line.dataset.provider)).toEqual([claude]);
+    expect(screen.getAllByTestId('helper-pareto-tier-label').map((label) => label.textContent)).toEqual(['Medium']);
     expect(landscapePoint(/^Benchmark result: claude-opus-5.5, high effort/)).toHaveAccessibleName(/On the Pareto frontier\. Selected for Medium\./);
     expect(screen.queryByTestId('helper-pareto-current-path')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: /^Codex.*Coverage/ }));
-    expect(screen.getAllByTestId('helper-pareto-landscape-point')).toHaveLength(3);
+    expect(screen.queryByRole('group', { name: 'Provider visibility' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back to all providers' }));
+    expect(tab('All providers')).toHaveFocus();
+    expect(screen.queryAllByTestId('helper-pareto-landscape-point')).toHaveLength(0);
     expect(read).not.toHaveBeenCalled();
     expect(fetched).not.toHaveBeenCalled();
   });
 
-  it('inspects any point by hover, focus and keyboard', () => {
+  it('keeps an enabled CLI with no results in view and says so, even while Auto excludes it', () => {
+    render(<HelperParetoChart catalog={LANDSCAPE} copilotAuto={false}
+      providers={[inputs[0], ['copilot-cli', provider({ medium: preset(sonnet) }, { enabled: true, available: true })]]} />);
+    const card = screen.getByRole('button', { name: /^Copilot.*Coverage/ });
+    expect(card).toHaveAttribute('aria-pressed', 'true');
+    expect(card).toHaveTextContent('Copilot · Excluded from Auto');
+    expect(card).toHaveTextContent('Coverage: 0/5 tiers · Unbenchmarked in Test benchmark 1.0');
+    tune('Copilot');
+    expect(screen.getByTestId('helper-pareto-tuning')).toHaveTextContent('Unbenchmarked in Test benchmark 1.0');
+    expect(screen.getByRole('region', { name: 'Helper preset Pareto plot' })).toHaveTextContent('No visible tiers');
+  });
+
+  it('shows details of any result by hover, focus and keyboard', () => {
     render(<HelperParetoChart providers={inputs} catalog={LANDSCAPE} />);
+    fireEvent.mouseEnter(plottedPoint(/^Claude Code Medium,/));
+    expect(detail()).toHaveTextContent('Selected for Medium · In the CLI’s model list');
+    fireEvent.mouseLeave(plottedPoint(/^Claude Code Medium,/));
+    expect(detail()).toHaveTextContent('Each mark is a model your difficulties use now');
+
+    tune('Claude Code');
     const max = landscapePoint(/^Benchmark result: claude-opus-5.5, max effort/);
     fireEvent.mouseEnter(max);
     expect(detail()).toHaveTextContent('claude-opus-5.5 · max · Claude Code');
     expect(detail()).toHaveTextContent('Rubric score: 65% · Approx. cost/task: $9.00 · Costs more than claude-opus-5.5 · high for a lower rubric score');
     expect(detail()).toHaveTextContent('Not selected for a tier · Not in the CLI’s model list');
     fireEvent.mouseLeave(max);
-    expect(detail()).toHaveTextContent('Small marks are every benchmarked model');
-    fireEvent.mouseEnter(plottedPoint(/^Claude Code Medium,/));
-    expect(detail()).toHaveTextContent('Selected for Medium · In the CLI’s model list');
-    fireEvent.mouseLeave(plottedPoint(/^Claude Code Medium,/));
+    expect(detail()).toHaveTextContent('Labeled marks are your difficulties');
 
     const first = landscapePoint(/^Benchmark result: claude-sonnet-5.5/);
     expect(first).toHaveAttribute('tabindex', '0');
@@ -445,16 +477,13 @@ describe('Benchmark landscape', () => {
     const second = landscapePoint(/^Benchmark result: claude-opus-5.5, high effort/);
     expect(second).toHaveFocus();
     expect(first).toHaveAttribute('tabindex', '-1');
-    fireEvent.keyDown(second, { key: 'ArrowDown' });
-    const other = landscapePoint(/^Benchmark result: gpt-6.2-sol, max effort/);
-    expect(other).toHaveFocus();
-    fireEvent.keyDown(other, { key: 'Enter' });
-    expect(other).toHaveAttribute('aria-pressed', 'true');
-    act(() => { other.blur(); });
-    expect(detail()).toHaveTextContent('gpt-6.2-sol · max · Codex');
-    fireEvent.keyDown(other, { key: 'Escape' });
-    expect(other).toHaveAttribute('aria-pressed', 'false');
-    expect(detail()).toHaveTextContent('Small marks are every benchmarked model');
+    fireEvent.keyDown(second, { key: 'Enter' });
+    expect(second).toHaveAttribute('aria-pressed', 'true');
+    act(() => { second.blur(); });
+    expect(detail()).toHaveTextContent('claude-opus-5.5 · high · Claude Code');
+    fireEvent.keyDown(second, { key: 'Escape' });
+    expect(second).toHaveAttribute('aria-pressed', 'false');
+    expect(detail()).toHaveTextContent('Labeled marks are your difficulties');
   });
 
   it('lists every point in a filterable table', () => {
@@ -478,6 +507,7 @@ describe('Benchmark landscape', () => {
 
   it('names the score after the selected dataset', () => {
     render(<HelperParetoChart providers={inputs} />);
+    tune('Claude Code');
     fireEvent.click(screen.getByRole('button', { name: 'Show all benchmarked models' }));
     for (const { id, metricLabel } of CATALOG.benchmarks) {
       fireEvent.change(screen.getByRole('combobox', { name: 'Benchmark' }), { target: { value: id } });
@@ -490,7 +520,179 @@ describe('Benchmark landscape', () => {
     render(<HelperParetoChart providers={inputs} catalog={LANDSCAPE} preview={{ [claude]: { medium: { model: sonnet, effort: 'high' } } }} />);
     expect(screen.getByTestId('helper-pareto-current-path')).toHaveAttribute('data-provider', claude);
     expect(screen.getByText(/The solid path is the preview/)).toBeVisible();
+    tune('Claude Code');
     expect(landscapePoint(/^Benchmark result: claude-opus-5.5, high effort/)).toHaveAccessibleName(/Selected for Medium/);
     expect(landscapePoint(/^Benchmark result: claude-sonnet-5.5/)).toHaveAccessibleName(/Previewed for Medium/);
+  });
+});
+
+describe('Suboptimal choices (#6238)', () => {
+  const alert = () => screen.queryByTestId('helper-pareto-alert');
+  const listed = (...ids: string[]) => ({ choices: { source: 'live' as const, asOf: null, models: ids.map((id) => ({ id, label: id, efforts: ['high'] })) } });
+
+  it('flags a choice beaten by one the CLI offers, and opens that CLI at the difficulty', () => {
+    const onPreviewOptimize = vi.fn();
+    render(<HelperParetoChart onPreviewOptimize={onPreviewOptimize} onAssignPreset={vi.fn(async () => true)}
+      providers={[
+        [claude, provider({ hard: preset(opus), maximum: preset(opus, 'high', { follows: 'hard' }) }, listed(opus, sonnet))],
+        [codex, provider({ hard: preset(gpt) }, listed(gpt))],
+      ]}
+      catalog={catalog(run(claude, opus, 4, 50), run(claude, sonnet, 1, 60), run(codex, gpt, 9, 40))} />);
+    expect(alert()).toHaveTextContent('2 difficulties have a better option on this benchmark');
+    expect(alert()).toHaveTextContent('Claude Code · Hard, Maximum');
+    // Beaten only by another CLI, so there is nothing to change on this one.
+    expect(alert()).not.toHaveTextContent('Codex');
+    fireEvent.click(within(alert()!).getByRole('button', { name: 'Preview Auto-optimize' }));
+    expect(onPreviewOptimize).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(alert()!).getByRole('button', { name: 'Tune Claude Code' }));
+    expect(tab('Claude Code')).toHaveAttribute('aria-selected', 'true');
+    expect(tab('Claude Code')).toHaveFocus();
+    expect(within(screen.getByRole('group', { name: 'Difficulty to assign' })).getByRole('button', { name: /^Hard/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(alert()).toHaveTextContent('Hard, Maximum: claude-opus-5.5 · high scores 50% for $4.00. claude-sonnet-5.5 · high scores 60% for $1.00.');
+  });
+
+  it.each([
+    ['costs more for the same score', run(claude, opus, 4, 60), 'Medium: claude-opus-5.5 · high scores 60% for $4.00.'],
+    ['is cheaper but scores below an easier one', run(claude, opus, 1, 40), 'Medium: claude-opus-5.5 · high scores 40% for $1.00. Easy already scores higher'],
+  ])('flags a difficulty that %s', (_name, medium, text) => {
+    render(<HelperParetoChart providers={[[claude, provider({ easy: preset(sonnet), medium: preset(opus) })]]} catalog={catalog(run(claude, sonnet, 2, 60), medium)} />);
+    expect(alert()).toHaveTextContent('1 difficulty has a better option');
+    tune('Claude Code');
+    expect(alert()).toHaveTextContent(text);
+  });
+
+  it('stays quiet when each step up costs more and scores higher', () => {
+    render(<HelperParetoChart providers={[[claude, provider({ easy: preset(sonnet), medium: preset(opus) }, listed(opus, sonnet))]]}
+      catalog={catalog(run(claude, sonnet, 1, 40), run(claude, opus, 4, 70))} />);
+    expect(alert()).toBeNull();
+  });
+
+  it('claims nothing about an unselected model from a fallback list, which can still be assigned', () => {
+    const models = [opus, sonnet].map((id) => ({ id, label: id, efforts: ['high'] }));
+    const beaten = catalog(run(claude, opus, 4, 50), run(claude, sonnet, 1, 60));
+    const shown = (source: 'live' | 'fallback'): Providers => [[claude, provider({ medium: preset(opus) }, { choices: { source, asOf: null, models } })]];
+    const onAssignPreset = vi.fn(async () => true);
+    const { rerender } = render(<HelperParetoChart providers={shown('live')} catalog={beaten} onAssignPreset={onAssignPreset} />);
+    expect(alert()).toBeInTheDocument();
+    rerender(<HelperParetoChart providers={shown('fallback')} catalog={beaten} onAssignPreset={onAssignPreset} />);
+    expect(alert()).toBeNull();
+    tune('Claude Code');
+    expect(alert()).toBeNull();
+    expect(plottedPoint(/^Benchmark result: claude-sonnet-5.5/)).toHaveAccessibleName(/Select to use for Medium\./);
+  });
+
+  it('compares each difficulty with the best earlier one measured the same way', () => {
+    const other = { harness: 'Another harness' };
+    render(<HelperParetoChart providers={[[claude, provider({ easy: preset(sonnet), medium: preset('claude-haiku-5.5'), hard: preset(opus) })]]}
+      catalog={catalog(run(claude, sonnet, 5, 60, other), run(claude, 'claude-haiku-5.5', 9, 90), run(claude, opus, 1, 40, other))} />);
+    tune('Claude Code');
+    expect(alert()).toHaveTextContent('1 difficulty has a better option');
+    expect(alert()).toHaveTextContent('Hard: claude-opus-5.5 · high scores 40% for $1.00. Easy already scores higher: claude-sonnet-5.5 · high scores 60% for $5.00.');
+  });
+
+  it.each([
+    ['the CLI does not offer', {}],
+    ['was measured another way', { harness: 'Another harness' }],
+  ])('stays quiet about a better result that %s', (_name, extra) => {
+    render(<HelperParetoChart providers={[[claude, provider({ medium: preset(opus) }, listed(opus, ...('harness' in extra ? [sonnet] : [])))]]}
+      catalog={catalog(run(claude, opus, 4, 50), run(claude, sonnet, 1, 60, extra))} />);
+    expect(alert()).toBeNull();
+  });
+});
+
+describe('Assigning from the chart (#6238)', () => {
+  const inputs: Providers = [[claude, provider({ easy: preset(sonnet), medium: preset(sonnet), hard: preset(opus) }, {
+    choices: { source: 'live', asOf: null, models: [{ id: sonnet, label: 'Sonnet', efforts: ['high'] }, { id: opus, label: 'Opus', efforts: ['high', 'max'] }] },
+  })]];
+  const CANDIDATES = catalog(run(claude, sonnet, 1, 40), run(claude, opus, 4, 70), run(claude, opus, 9, 75, { effort: 'max' }), run(claude, 'claude-haiku-5.5', 0.5, 20));
+  const target = (name: RegExp) => within(screen.getByRole('group', { name: 'Difficulty to assign' })).getByRole('button', { name });
+  const open = (props: Partial<Parameters<typeof HelperParetoChart>[0]> = {}) => {
+    const onAssignPreset = vi.fn(async () => true);
+    render(<HelperParetoChart providers={inputs} catalog={CANDIDATES} onAssignPreset={onAssignPreset} {...props} />);
+    tune('Claude Code');
+    return onAssignPreset;
+  };
+
+  it('assigns a clicked result to the chosen difficulty and says it was saved', async () => {
+    const onAssignPreset = open();
+    expect(target(/^Medium/)).toHaveAttribute('aria-pressed', 'true');
+    expect(target(/^Medium/)).toHaveTextContent('claude-sonnet-5.5 · high');
+    fireEvent.click(target(/^Hard/));
+    const max = plottedPoint(/^Benchmark result: claude-opus-5.5, max effort/);
+    expect(max).toHaveAccessibleName(/Select to use for Hard\./);
+    fireEvent.click(max);
+    expect(onAssignPreset).toHaveBeenCalledTimes(1);
+    expect(onAssignPreset).toHaveBeenCalledWith(claude, 'hard', { model: opus, effort: 'max' });
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Claude Code Hard now uses claude-opus-5.5 · max.'));
+    expect(target(/^Hard/)).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it.each(['Enter', ' '])('assigns with the keyboard (%j), including a result another difficulty uses', async (key) => {
+    const onAssignPreset = open();
+    const used = plottedPoint(/^Benchmark result: claude-opus-5.5, high effort/);
+    expect(used).toHaveAccessibleName(/Selected for Hard\. Select to use for Medium\./);
+    act(() => { used.focus(); });
+    fireEvent.keyDown(used, { key });
+    expect(onAssignPreset).toHaveBeenCalledWith(claude, 'medium', { model: opus, effort: 'high' });
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Claude Code Medium now uses'));
+  });
+
+  it('saves nothing for the current choice, a model the CLI does not offer, or while busy', () => {
+    const onAssignPreset = open();
+    const current = plottedPoint(/^Benchmark result: claude-sonnet-5.5/);
+    expect(current).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(current);
+    const missing = plottedPoint(/^Benchmark result: claude-haiku-5.5/);
+    expect(missing).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(missing);
+    expect(screen.getByTestId('helper-pareto-landscape-detail')).toHaveTextContent('Not in the CLI’s model list, so it can’t be assigned.');
+    expect(onAssignPreset).not.toHaveBeenCalled();
+    cleanup();
+    const whileBusy = open({ assignDisabled: true });
+    fireEvent.click(plottedPoint(/^Benchmark result: claude-opus-5.5, max effort/));
+    expect(whileBusy).not.toHaveBeenCalled();
+  });
+
+  it('assigns a result with no known cost from the table, and marks the one in use', async () => {
+    const onAssignPreset = open({ catalog: catalog(run(claude, sonnet, 1, 40), run(claude, opus, null, 70), run(claude, 'claude-haiku-5.5', 0.5, 20)) });
+    expect(screen.queryByRole('button', { name: /^Benchmark result: claude-opus-5.5/ })).toBeNull();
+    expect(screen.getByText(/1 result has no known score or cost/)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Show all benchmarked models' }));
+    const table = within(screen.getByRole('table', { name: /^All benchmarked models/ }));
+    const inUse = table.getByRole('button', { name: 'Medium uses claude-sonnet-5.5 · high now' });
+    expect(inUse).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(inUse);
+    expect(onAssignPreset).not.toHaveBeenCalled();
+    expect(table.getByText('Can’t be assigned')).toBeVisible();
+    fireEvent.click(table.getByRole('button', { name: 'Use claude-opus-5.5 · high for Medium' }));
+    expect(onAssignPreset).toHaveBeenCalledTimes(1);
+    expect(onAssignPreset).toHaveBeenCalledWith(claude, 'medium', { model: opus, effort: 'high' });
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Claude Code Medium now uses claude-opus-5.5 · high.'));
+  });
+
+  it('shows no assign buttons in the overview table or where the page cannot save', () => {
+    open({ onAssignPreset: undefined });
+    fireEvent.click(screen.getByRole('button', { name: 'Show all benchmarked models' }));
+    expect(screen.queryByRole('columnheader', { name: 'Assign' })).toBeNull();
+    cleanup();
+    render(<HelperParetoChart providers={inputs} catalog={CANDIDATES} onAssignPreset={vi.fn(async () => true)} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Show all benchmarked models' }));
+    expect(screen.queryByRole('columnheader', { name: 'Assign' })).toBeNull();
+  });
+
+  it('says when a pick was not saved', async () => {
+    open({ onAssignPreset: vi.fn(async () => false) });
+    fireEvent.click(plottedPoint(/^Benchmark result: claude-opus-5.5, max effort/));
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Claude Code Medium wasn’t saved.'));
+  });
+
+  it('only shows results where the page cannot save', () => {
+    open({ onAssignPreset: undefined, remoteHostName: 'Mac Mini' });
+    expect(screen.queryByRole('group', { name: 'Difficulty to assign' })).toBeNull();
+    expect(screen.getByText(/This chart only shows results here/)).toBeVisible();
+    const max = plottedPoint(/^Benchmark result: claude-opus-5.5, max effort/);
+    expect(max).not.toHaveAccessibleName(/Select to use/);
+    fireEvent.click(max);
+    expect(screen.getByTestId('helper-pareto-landscape-detail')).toHaveTextContent('claude-opus-5.5 · max');
   });
 });

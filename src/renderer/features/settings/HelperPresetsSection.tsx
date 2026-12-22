@@ -189,7 +189,10 @@ export function HelperPresetsSection({ title = 'Presets by difficulty', autoLabe
   const [checking, setChecking] = useState(false);
   const [preview, setPreview] = useState<Record<string, Partial<Record<AutoLevel, PresetCell | null>>>>();
 
-  const optimize = useAutoOptimize(settings?.providers);
+  /** The CLI being tuned on the chart. Auto-optimize suggests changes for only that one. */
+  const [focusProvider, setFocusProvider] = useState<string>();
+
+  const optimize = useAutoOptimize(settings?.providers, focusProvider);
   const [refetches, setRefetches] = useState(0);
   /** Moves around Check again, so a timed read that overlapped it can't put back what it replaced. */
   const checkEpoch = useRef(0);
@@ -334,6 +337,9 @@ export function HelperPresetsSection({ title = 'Presets by difficulty', autoLabe
             <HelperParetoChart providers={providers} preview={preview ?? optimize.preview} copilotAuto={settings.copilotAuto}
               benchmarkId={optimize.benchmarkId} onBenchmarkChange={optimize.setBenchmarkId}
               pendingLabel={preview ? 'Previewing unsaved change…' : optimize.preview ? AUTO_OPTIMIZE_PENDING : null} canJumpToPreset={!busy}
+              focusProvider={focusProvider} onFocusProviderChange={setFocusProvider} assignDisabled={busy}
+              onAssignPreset={(provider, difficulty, cell) => update({ cells: [{ provider, difficulty, model: cell.model, effort: cell.effort }] })}
+              onPreviewOptimize={optimize.hasSuggestion && !optimize.open && !busy ? () => optimize.setOpen(true) : undefined}
               onJumpToPreset={(provider, tier) => {
                 const row = document.getElementById(`helper-preset-${provider}-${tier}`);
                 focusHelperPreset(row?.querySelector('select') ?? null, row);

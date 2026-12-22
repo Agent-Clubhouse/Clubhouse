@@ -286,6 +286,49 @@ describe('Remote Auto-optimize', () => {
     }
   });
 
+  it('suggests and applies changes for only the CLI whose tab is open (#6238)', async () => {
+    const snapshot = routing();
+    const codex = codexPresets(snapshot);
+    snapshot.providers['claude-code'] = { ...codex, choices: { ...codex.choices, models: [
+      { id: 'host-model', label: 'Host model', efforts: ['medium'], resolvedId: 'claude-opus-5.5' },
+      { id: 'better-model', label: 'Better model', efforts: ['low'], resolvedId: 'claude-opus-5.6' },
+    ] } };
+    vi.mocked(remoteRead).mockResolvedValue(snapshot);
+    const command = deferCommand();
+    const { chart, panel } = await review();
+    expect(panel.getByTestId('helper-optimize-claude-code-hard')).toBeInTheDocument();
+    expect(panel.getByTestId('helper-optimize-codex-cli-hard')).toBeInTheDocument();
+
+    fireEvent.click(chart.getByRole('tab', { name: 'Codex' }));
+    expect(panel.queryByTestId('helper-optimize-claude-code-hard')).toBeNull();
+    expect(panel.getByTestId('helper-optimize-codex-cli-hard')).toBeInTheDocument();
+    // Marks on a paired computer's chart only show details.
+    expect(chart.queryByRole('group', { name: 'Difficulty to assign' })).toBeNull();
+    fireEvent.click(chart.getAllByTestId('helper-pareto-landscape-point')[0]);
+    expect(remoteCommand).not.toHaveBeenCalled();
+
+    fireEvent.click(panel.getByRole('button', { name: 'Apply' }));
+    expect(remoteCommand).toHaveBeenCalledTimes(1);
+    expect(remoteCommand).toHaveBeenCalledWith('mini', {
+      type: 'helperRouting.update', scope: 'app', revision: 'revision-1',
+      cells: ['medium', 'hard'].map((difficulty) => ({ provider: 'codex-cli', difficulty, model: 'draft-model', effort: 'max' })),
+    });
+    await act(async () => { command.complete({ ...snapshot, revision: 'revision-2' }); });
+    expect(chart.getByRole('tab', { name: 'Codex' })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('closes the review and returns to the overview when the host reconnects as a new generation (#6238)', async () => {
+    const { chart } = await review();
+    fireEvent.click(chart.getByRole('tab', { name: 'Codex' }));
+    expect(screen.getByTestId('helper-optimize-preview')).toBeInTheDocument();
+    await act(async () => { useAnnexClientStore.setState({ satellites: [{ ...host, connectionGeneration: 2 }] }); });
+    expect(screen.queryByTestId('helper-optimize-preview')).toBeNull();
+    expect(chart.getByRole('tab', { name: 'All providers' })).toHaveAttribute('aria-selected', 'true');
+    // The new connection's presets are read again, and nothing is sent.
+    expect(remoteRead).toHaveBeenCalledTimes(2);
+    expect(remoteCommand).not.toHaveBeenCalled();
+  });
+
   it('gives way to a preset edit, and stays off while one is unsaved', async () => {
     const { chart } = await review();
     editHard('draft-model', 'max');
