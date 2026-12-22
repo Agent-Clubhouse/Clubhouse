@@ -665,7 +665,9 @@ describe('public Dispatcher repository import (#2808)', { timeout: REAL_GIT_FLOW
     execFileSync(binary, ['-c', 'protocol.file.allow=always', 'clone', '--quiet', '--template=', '--', fixture.source, destination], { env: importGitEnvironment(sourceEnvironment(), empty), stdio: 'pipe' });
     const independent = registered ? (await registerProjectFolder(destination)).project : undefined;
     if (independent) {
-      expect((await call('create_managed_agent', { project: destination, name: 'independent' })).body.reason).toBe('import_receipt_required');
+      const unlinked = await call('create_managed_agent', { project: destination, name: 'claimed-independent', settings: { orchestrator: 'copilot-cli', access: 'ask' } });
+      expect(unlinked.body, unlinked.text).toMatchObject({ status: 'sleeping' });
+      expect((await store.get()).receipts[0].agentCreation).toBeUndefined();
       expect((await call('create_managed_agent', { project: destination, importId: id, name: 'independent' })).body.reason).toBe('project_not_registered');
     }
     const original = (await store.get()).receipts[0];
@@ -700,7 +702,7 @@ describe('public Dispatcher repository import (#2808)', { timeout: REAL_GIT_FLOW
     await approveDesktop('create_managed_agent');
     const created = await call('create_managed_agent', args);
     expect(created.body, created.text).toMatchObject({ status: 'sleeping' });
-    expect(await agentConfig.listDurable(destination)).toHaveLength(1);
+    expect(await agentConfig.listDurable(destination)).toHaveLength(registered ? 2 : 1);
     expect(wakeWiredAgent).not.toHaveBeenCalled();
     expect(bindingManager.getBindingsForAgent('dispatcher').some(b => b.targetId === created.body.id)).toBe(false);
     current.service = new ProjectImportService({ store, git: runner });
@@ -981,13 +983,74 @@ describe('public Dispatcher repository import (#2808)', { timeout: REAL_GIT_FLOW
       expect(await agentConfig.listDurable(destination)).toHaveLength(1);
       const changed = await call('create_managed_agent', { ...args, name: 'different-owner' });
       expect(changed.body.reason).toBe('agent_choice_changed');
-      const omitted = await call('create_managed_agent', { project: destination, name: 'different-owner' });
-      expect(omitted.body.reason).toBe('import_receipt_required');
-      expect(omitted.body.message).toContain(receipt.id);
       const outcome = await call('get_repository_import', { importId: receipt.id });
       expect(outcome.body.agentCreation).toMatchObject({ phase: 'completed', agentId: created.body.id });
       expect(outcome.body.agentStarted).toBe(false);
       expect(wakeWiredAgent).not.toHaveBeenCalled();
+    });
+
+    it('creates more distinct durable agents when importId is omitted, keeping connection approval and the initial receipt', async () => {
+      const { receipt } = imported;
+      const settings = { orchestrator: 'copilot-cli', model: 'gpt-6.1-sol', access: 'ask' };
+      const initialArgs = { project: destination, importId: receipt.id, name: 'initial-owner', connectToDispatcher: false, settings };
+      expect((await call('create_managed_agent', initialArgs)).body.status).toBe('needs_approval');
+      await approveDesktop('create_managed_agent');
+      const initial = await call('create_managed_agent', initialArgs);
+      expect(initial.body, initial.text).toMatchObject({ status: 'sleeping', importId: receipt.id });
+
+      const second = await call('create_managed_agent', { project: destination, name: 'second-owner', settings });
+      expect(second.body, second.text).toMatchObject({ status: 'sleeping', connectedToDispatcher: false });
+      expect(second.body.importId).toBeUndefined();
+
+      const thirdArgs = { project: destination, name: 'third-owner', connectToDispatcher: true, settings };
+      expect((await call('create_managed_agent', thirdArgs)).body.status).toBe('needs_approval');
+      expect(listGrantRequests()[0].actions).toContain('connection.bootstrap');
+      expect(await agentConfig.listDurable(destination)).toHaveLength(2);
+      await approveDesktop('create_managed_agent');
+      const third = await call('create_managed_agent', thirdArgs);
+      expect(third.body, third.text).toMatchObject({ status: 'sleeping', connectedToDispatcher: true });
+      expect(bindingManager.getBindingsForAgent('dispatcher').some((binding) => binding.targetId === third.body.id)).toBe(true);
+      expect((await call('create_managed_agent', thirdArgs)).body.id).toBe(third.body.id);
+
+      const agents = await agentConfig.listDurable(destination);
+      expect(agents.map((agent) => agent.id).sort()).toEqual([initial.body.id, second.body.id, third.body.id].sort());
+      expect(agents.filter((agent) => agent.repositoryImportCreation).map((agent) => agent.id)).toEqual([initial.body.id]);
+      expect((await call('create_managed_agent', initialArgs)).body).toMatchObject({ status: 'already_created', id: initial.body.id });
+      expect((await call('get_repository_import', { importId: receipt.id })).body.agentCreation).toMatchObject({ phase: 'completed', agentId: initial.body.id });
+      expect(wakeWiredAgent).not.toHaveBeenCalled();
+    });
+
+    it('keeps access and template checks without importId before any agent, and leaves the initial receipt unused', async () => {
+      const { receipt } = imported;
+      agentRegistry.register('dispatcher', { ...agentRegistry.get('dispatcher')!, launchAccess: { access: 'ask', freeAgentMode: false } });
+      const template = await managedAgents().saveTemplate({
+        name: `Above ceiling template ${serial}`, description: 'Fixture choices',
+        setup: { blocks: [], skills: [], mcps: [] },
+        settings: { orchestrator: 'copilot-cli', access: 'full_access' },
+      });
+      const args = { project: destination, name: 'unlinked-owner' };
+      const explicit = await call('create_managed_agent', { ...args, settings: { orchestrator: 'copilot-cli', access: 'full_access' } });
+      expect(explicit.result.isError).toBe(true);
+      expect(explicit.text).toContain('never sets Access above its own');
+      const inherited = await call('create_managed_agent', { ...args, templateId: template.id });
+      expect(inherited.result.isError).toBe(true);
+      expect(inherited.text).toContain('The template sets');
+      expect((await call('create_managed_agent', { ...args, templateId: 'missing-template' })).result.isError).toBe(true);
+      expect((await call('create_managed_agent', { ...args, settings: { provider: 'copilot-cli' } })).text).toContain('settings.provider is not accepted');
+      expect(await agentConfig.listDurable(destination)).toEqual([]);
+
+      const settings = { orchestrator: 'copilot-cli', model: 'gpt-6.1-sol', access: 'ask' };
+      const created = await call('create_managed_agent', { ...args, settings });
+      expect(created.body, created.text).toMatchObject({ status: 'sleeping', connectedToDispatcher: false });
+      expect((await call('get_repository_import', { importId: receipt.id })).body.agentCreation).toBeUndefined();
+      expect((await call('create_managed_agent', { project: destination, importId: receipt.id, name: 'linked-owner', settings })).body.status).toBe('needs_approval');
+    });
+
+    it('refuses an explicit importId for a different registered project', async () => {
+      const other = await projectStore.add(fixture.source);
+      const refused = await call('create_managed_agent', { project: other.path, importId: imported.receipt.id, name: `mismatched-${serial}` });
+      expect(refused.body.reason).toBe('project_changed');
+      expect(await agentConfig.listDurable(destination)).toEqual([]);
     });
 
     it('creation/connection approval is not start permission: the actual registered wake needs its own grant and user answer', async () => {
@@ -1300,7 +1363,7 @@ describe('public Dispatcher repository import (#2808)', { timeout: REAL_GIT_FLOW
       expect(wakeWiredAgent).not.toHaveBeenCalled();
     });
 
-    it.each(['corrupt', 'unavailable'])('keeps positively registered ordinary creation independent of %s import history, without importing-project bypass', async (failure) => {
+    it.each(['corrupt', 'unavailable'])('keeps positively registered ordinary creation independent of %s import history, which still guards explicit importId', async (failure) => {
       const ordinary = await projectStore.add(fixture.source);
       const history = fs.readFileSync(store.file);
       const retainedHistory = store.file + '.prepared';
@@ -1322,11 +1385,12 @@ describe('public Dispatcher repository import (#2808)', { timeout: REAL_GIT_FLOW
       } else fs.writeFileSync(store.file, history);
       const { receipt } = imported;
       fs.writeFileSync(store.file, 'malformed private diagnostic');
-      const refused = await call('create_managed_agent', { project: destination, name: 'cannot-reclassify' });
+      const refused = await call('create_managed_agent', { project: destination, importId: receipt.id, name: 'cannot-reclassify' });
       expect(refused.body.reason).toBe('history_corrupt');
       expect(refused.text).not.toContain('private diagnostic');
       expect(await agentConfig.listDurable(destination)).toEqual([]);
-      expect(receipt.projectId).toBeDefined();
+      const unlinked = await call('create_managed_agent', { project: destination, name: 'unlinked', blocks: [], skills: [], mcps: [] });
+      expect(unlinked.body, unlinked.text).toMatchObject({ status: 'sleeping', connectedToDispatcher: false });
     });
 
     it('retains the actual created id and durable association after final agent-link save failure, then reconciles without creation or reconnection', async () => {

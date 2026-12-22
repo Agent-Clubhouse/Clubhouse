@@ -76,8 +76,12 @@ result rather than claiming cancellation completed immediately.
 
 After the real project is registered, choose the user's template and effective
 CLI/model/effort, access, orchestration and connection settings.
-Use `list_agent_templates` and `create_managed_agent` with that project's owned
-`importId`; its separate Needs you review shows the effective choices. No
+Use `list_agent_templates` and `create_managed_agent`. To create or retry the
+import's initial agent, pass the owned `importId` (optional); its separate Needs
+you review shows the effective choices. To create additional distinct durable
+agents, omit `importId`, as on any other registered project; confirm the
+template and settings as usual, and a connection still needs
+`connection.bootstrap` permission. No
 template can increase the caller's authority or implicitly connect the agent.
 Create only leaves it asleep. A requested connection needs the separate existing
 bootstrap permission, and a separately requested start uses the actual generated
@@ -89,7 +93,8 @@ Report connection separately too. On failure, cancellation or interruption, read
 the receipt and inspect what already exists before retrying. Reuse a completed project/agent by
 its actual id; never re-clone or replay an agent reservation. Imported-agent
 retry remains idempotent across app restart and does not restore removed
-connections. Additional agents are explicit app operations, not a retry.
+connections. An additional agent is a separate request without `importId`, not a
+retry of a failed or interrupted creation.
 Partial checkouts and agent worktrees/branches, including user modifications,
 remain for inspection; never reset or delete them as incidental cleanup.
 
