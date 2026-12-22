@@ -242,3 +242,61 @@ describe('Remote Smart routing benchmark chart (#6101)', () => {
     expect(remoteCommand).not.toHaveBeenCalled();
   });
 });
+
+describe('Remote Auto-optimize', () => {
+  async function review() {
+    const chart = await renderChart();
+    fireEvent.click(screen.getByRole('button', { name: 'Auto-optimize' }));
+    return { chart, panel: within(screen.getByRole('region', { name: 'Review Auto-optimize changes' })) };
+  }
+
+  it('reviews the change without commanding the host, and Cancel discards it', async () => {
+    const { chart, panel } = await review();
+    expect(panel.getByTestId('helper-optimize-codex-cli-hard')).toHaveTextContent('host-model · medium → changes to draft-model · max');
+    expect(panel.getByTestId('helper-optimize-codex-cli-maximum')).toHaveTextContent('Still follows Hard.');
+    expect(panel.queryByTestId('helper-optimize-codex-cli-easy')).toBeNull();
+    expect(chart.getByTestId('helper-pareto-current-path')).toBeInTheDocument();
+    fireEvent.click(panel.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByTestId('helper-optimize-preview')).toBeNull();
+    expect(chart.getByRole('status')).toBeEmptyDOMElement();
+    expect(remoteCommand).not.toHaveBeenCalled();
+    expect(remoteRead).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['confirmed', 'rejected'])('sends one command on Apply and handles a %s result', async (result) => {
+    const command = deferCommand();
+    const { chart, panel } = await review();
+    fireEvent.click(panel.getByRole('button', { name: 'Apply' }));
+    expect(chart.getByRole('status')).toHaveTextContent('Saving preview…');
+    expect(remoteCommand).toHaveBeenCalledTimes(1);
+    expect(remoteCommand).toHaveBeenCalledWith('mini', {
+      type: 'helperRouting.update', scope: 'app', revision: 'revision-1',
+      cells: ['medium', 'hard'].map((difficulty) => ({ provider: 'codex-cli', difficulty, model: 'draft-model', effort: 'max' })),
+    });
+    await act(async () => {
+      if (result === 'confirmed') command.complete(savedHard({ model: 'draft-model', effort: 'max' }, 'revision-2'));
+      else command.reject(new Error('The host refused this change.'));
+    });
+    if (result === 'confirmed') {
+      expect(screen.queryByTestId('helper-optimize-preview')).toBeNull();
+      expect(screen.getByText('Host confirmed the helper presets.')).toBeVisible();
+    } else {
+      expect(panel.getByRole('alert')).toHaveTextContent('The host refused this change.');
+      expect(panel.getByRole('button', { name: 'Apply' })).toBeEnabled();
+    }
+  });
+
+  it('gives way to a preset edit, and stays off while one is unsaved', async () => {
+    const { chart } = await review();
+    editHard('draft-model', 'max');
+    expect(screen.queryByTestId('helper-optimize-preview')).toBeNull();
+    expect(chart.getByRole('status')).toHaveTextContent('Previewing unsaved change…');
+    expect(screen.getByRole('button', { name: 'Auto-optimize' })).toBeDisabled();
+  });
+
+  it('is off for presets this computer cannot edit', async () => {
+    vi.mocked(remoteRead).mockResolvedValue(routing(false));
+    await renderChart();
+    expect(screen.getByRole('button', { name: 'Auto-optimize' })).toBeDisabled();
+  });
+});

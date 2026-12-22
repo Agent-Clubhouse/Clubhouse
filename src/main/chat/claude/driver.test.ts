@@ -1701,6 +1701,14 @@ describe('pre-approved Clubhouse tools (#3578)', () => {
     expect(claudeTransportOptions({ ...opts, preapprovedClubhouseTools: ['start_work'] }).permissionMode).toBe('auto');
   });
 
+  it('join the caller\'s own tool rules (#5455), which a start without them does not have', () => {
+    const rules = claudeTransportOptions({ ...opts, allowedTools: ['Read'], disallowedTools: ['Write'], preapprovedClubhouseTools: ['start_work'] });
+    expect(rules.allowedTools).toEqual(['Read', 'mcp__clubhouse__start_work']);
+    expect(rules.disallowedTools).toEqual(['Write']);
+    expect(claudeTransportOptions(opts)).not.toHaveProperty('disallowedTools');
+    expect(claudeTransportOptions({ ...opts, allowedTools: [], disallowedTools: [] })).not.toHaveProperty('disallowedTools');
+  });
+
   it('a denial logs which check refused it, never the call\'s input', async () => {
     const log = vi.fn();
     const transport = new ScriptedTransport();

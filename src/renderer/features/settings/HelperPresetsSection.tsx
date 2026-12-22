@@ -9,7 +9,7 @@ import { HelperAutoRules } from './HelperAutoRules';
  * in the effort column instead of a select.
  */
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AUTO_LEVEL_FOLLOWS,
   AUTO_LEVELS,
@@ -27,10 +27,11 @@ import {
   type QuotaView,
 } from '../../../shared/helper-routing';
 import { defaultAutoBudgetPolicy, isAutoReserveProvider } from '../../../shared/helper-auto-budget';
+import { autoOptimizeCells } from '../../../shared/helper-benchmarks';
 import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { Button } from '../../components/Button';
 import { Toggle } from '../../components/Toggle';
-import { focusHelperPreset, HelperParetoChart } from './HelperParetoChart';
+import { AUTO_OPTIMIZE_PENDING, AutoOptimizeControls, focusHelperPreset, HelperParetoChart, useAutoOptimize } from './HelperParetoChart';
 import { SettingsBlock, SettingsSection, settingsHelp, settingsInput } from './SettingsLayout';
 import { autoPick, inactiveReason, orderedProviders, providerName, type Eligible } from './helper-auto-pick';
 
@@ -188,6 +189,7 @@ export function HelperPresetsSection({ title = 'Presets by difficulty', autoLabe
   const [checking, setChecking] = useState(false);
   const [preview, setPreview] = useState<Record<string, Partial<Record<AutoLevel, PresetCell | null>>>>();
 
+  const optimize = useAutoOptimize(settings?.providers);
   const [refetches, setRefetches] = useState(0);
   /** Moves around Check again, so a timed read that overlapped it can't put back what it replaced. */
   const checkEpoch = useRef(0);
@@ -246,6 +248,12 @@ export function HelperPresetsSection({ title = 'Presets by difficulty', autoLabe
     }
   }, [settings]);
 
+  /** One write for every provider. A refused save keeps the review open, on whatever values came back. */
+  const applyOptimize = async () => {
+    if (!optimize.proposal?.hasChanges) return;
+    if (await update({ cells: autoOptimizeCells(optimize.proposal) })) optimize.setOpen(false);
+  };
+
   const checkAgain = useCallback(async () => {
     checkEpoch.current++;
     setBusy(true);
@@ -264,7 +272,7 @@ export function HelperPresetsSection({ title = 'Presets by difficulty', autoLabe
   }, []);
 
   // A fixed order (#3186): picking a model must not move the section being edited.
-  const providers = settings ? orderedProviders(settings.providers) : [];
+  const providers = useMemo((): [string, ProviderRoutingView][] => (settings ? orderedProviders(settings.providers) : []), [settings]);
   return (
     <SettingsSection title={title}>
       <SettingsBlock>
@@ -322,8 +330,10 @@ export function HelperPresetsSection({ title = 'Presets by difficulty', autoLabe
         </div>
         {settings && (
           <SettingsBlock className="mt-2">
-            <HelperParetoChart providers={providers} preview={preview} copilotAuto={settings.copilotAuto}
-              pendingLabel={preview ? 'Previewing unsaved change…' : null} canJumpToPreset={!busy}
+            <AutoOptimizeControls optimize={optimize} busy={busy} error={error} onApply={() => void applyOptimize()} />
+            <HelperParetoChart providers={providers} preview={preview ?? optimize.preview} copilotAuto={settings.copilotAuto}
+              benchmarkId={optimize.benchmarkId} onBenchmarkChange={optimize.setBenchmarkId}
+              pendingLabel={preview ? 'Previewing unsaved change…' : optimize.preview ? AUTO_OPTIMIZE_PENDING : null} canJumpToPreset={!busy}
               onJumpToPreset={(provider, tier) => {
                 const row = document.getElementById(`helper-preset-${provider}-${tier}`);
                 focusHelperPreset(row?.querySelector('select') ?? null, row);
@@ -417,7 +427,7 @@ export function HelperPresetsSection({ title = 'Presets by difficulty', autoLabe
             </div>
           ) : null
         ))}
-        {error && <p className="mt-1.5 text-xs text-ctp-error" role="alert" data-testid="helper-presets-error">{error}</p>}
+        {error && !optimize.proposal && <p className="mt-1.5 text-xs text-ctp-error" role="alert" data-testid="helper-presets-error">{error}</p>}
         {footer && <p className={`${settingsHelp} mt-2`} data-testid="helper-presets-footer">{footer}</p>}
       </SettingsBlock>
     </SettingsSection>

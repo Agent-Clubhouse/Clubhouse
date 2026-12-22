@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { AUTO_LEVELS, isAutoLevel, type AutoLevel, type HelperRoutingSettings } from '../../../shared/helper-routing';
+import { AUTO_LEVELS, isAutoLevel, type AutoLevel, type HelperRoutingSettings, type ProviderRoutingView } from '../../../shared/helper-routing';
+import { autoOptimizeCells } from '../../../shared/helper-benchmarks';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { remoteCommand, remoteRead } from '../../services/remote-commands';
 import { Button } from '../../components/Button';
@@ -9,7 +10,7 @@ import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAct
 import { RemoteHelperQuota, useHelperQuotaObservation } from '../annex/RemoteHelperQuota';
 import { RemoteHelperRules } from '../annex/RemoteHelperRules';
 import { RemoteAutoBudget } from '../annex/RemoteAutoBudget';
-import { focusHelperPreset, HelperParetoChart } from './HelperParetoChart';
+import { AUTO_OPTIMIZE_PENDING, AutoOptimizeControls, focusHelperPreset, HelperParetoChart, useAutoOptimize } from './HelperParetoChart';
 import { orderedProviders } from './helper-auto-pick';
 import { SettingsBlock, SettingsField, SettingsPage, SettingsSection, settingsError, settingsHelp, settingsInput } from './SettingsLayout';
 import { remoteControlReason } from './remoteCapabilityReasons';
@@ -63,13 +64,15 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
   const [model, setModel] = useState('');
   const [effort, setEffort] = useState('');
   const [cellDirty, setCellDirty] = useState(false);
-  const [previewMode, setPreviewMode] = useState<'draft' | 'saving' | 'resetting'>();
+  const [previewMode, setPreviewMode] = useState<'draft' | 'saving' | 'resetting' | 'optimizing'>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [readError, setReadError] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const modelControl = useRef<HTMLSelectElement>(null);
+  const optimize = useAutoOptimize(routing?.providers);
+  const chartProviders = useMemo((): [string, ProviderRoutingView][] => (routing ? orderedProviders(routing.providers) : []), [routing]);
 
   const takeRouting = (value: HelperRoutingSettings) => {
     setRouting(value);
@@ -116,17 +119,20 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
   };
 
   useEffect(() => {
+    // A review of one connection's presets doesn't carry over to the next.
+    optimize.setOpen(false);
     if (connected) void load();
   }, [satelliteId, connected]);
 
-  const saveRouting = async (kind: 'options' | 'cell' | 'reset') => {
+  const saveRouting = async (kind: 'options' | 'cell' | 'reset' | 'optimize') => {
     const savesPreset = kind !== 'options';
     setBusy(true);
     setError(null);
     setNotice(null);
-    if (savesPreset) setPreviewMode(kind === 'reset' ? 'resetting' : 'saving');
+    if (savesPreset) setPreviewMode(kind === 'reset' ? 'resetting' : kind === 'optimize' ? 'optimizing' : 'saving');
     try {
       if (!routing) throw new Error('Read helper presets before changing them.');
+      if (kind === 'optimize' && !optimize.proposal?.hasChanges) throw new Error('There are no preset changes to apply.');
       const value = await remoteCommand(satelliteId, {
         type: 'helperRouting.update',
         scope: 'app',
@@ -135,12 +141,15 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
           ? { reset: {} }
           : kind === 'cell'
             ? { cells: [{ provider, difficulty: level, model, effort: effort || null }] }
-            : { ...(routingChanges.auto && { auto }), ...(routingChanges.copilotAuto && { copilotAuto }) }),
+            : kind === 'optimize'
+              ? { cells: autoOptimizeCells(optimize.proposal!) }
+              : { ...(routingChanges.auto && { auto }), ...(routingChanges.copilotAuto && { copilotAuto }) }),
       });
       if (!validRouting(value)) {
         throw new Error('The host confirmed the change but its helper presets could not be refreshed. Reload to verify.');
       }
       takeRouting(value);
+      if (kind === 'optimize') optimize.setOpen(false);
       if (savesPreset) {
         const selected = value.providers[provider];
         const saved = selected?.autoEligible ? selected.cells[level as AutoLevel]?.effective : null;
@@ -175,14 +184,16 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
   };
 
   const previewEdits = () => {
+    // The chart previews one thing at a time.
+    optimize.setOpen(false);
     setCellDirty(true);
     setPreviewMode('draft');
   };
 
   const locked = busy || !connected;
   const preview = previewMode === 'resetting' && routing ? resetPreview(routing.providers)
-    : previewMode && selectedCell && isAutoLevel(level) ? { [provider]: { [level]: { model, effort: effort || null } } } : undefined;
-  const pendingLabel = previewMode === 'saving' || previewMode === 'resetting' ? 'Saving preview…' : preview ? 'Previewing unsaved change…' : null;
+    : optimize.preview ?? (previewMode && selectedCell && isAutoLevel(level) ? { [provider]: { [level]: { model, effort: effort || null } } } : undefined);
+  const pendingLabel = previewMode && previewMode !== 'draft' ? 'Saving preview…' : optimize.preview ? AUTO_OPTIMIZE_PENDING : preview ? 'Previewing unsaved change…' : null;
 
   return (
     <SettingsPage
@@ -192,7 +203,7 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
       testId="remote-smart-selection-settings"
     >
       {!connected && <p role="status" className={`${settingsHelp} mt-3`}>Reconnect to {hostName} to change its Smart routing settings.</p>}
-      {error && <p role="alert" className={`${settingsError} mt-3`}>{error}</p>}
+      {error && !optimize.proposal && <p role="alert" className={`${settingsError} mt-3`}>{error}</p>}
       {notice && <p role="status" className={`${settingsHelp} mt-3`}>{notice}</p>}
       {readError && <p role="status" className={`${settingsHelp} mt-3`}>{readError}</p>}
 
@@ -236,8 +247,10 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
           >
             {!satellite?.needsPairing && (
               <SettingsBlock>
-                <HelperParetoChart providers={orderedProviders(routing.providers)} preview={preview} remoteHostName={hostName}
+                <AutoOptimizeControls optimize={optimize} disabled={cellDirty} busy={locked} error={error} onApply={() => void saveRouting('optimize')} />
+                <HelperParetoChart providers={chartProviders} preview={preview} remoteHostName={hostName}
                   pendingLabel={pendingLabel} copilotAuto={routing.copilotAuto}
+                  benchmarkId={optimize.benchmarkId} onBenchmarkChange={optimize.setBenchmarkId}
                   canJumpToPreset={!locked && !cellDirty}
                   onJumpToPreset={(nextProvider, nextLevel) => {
                     flushSync(() => chooseCell(nextProvider, nextLevel));

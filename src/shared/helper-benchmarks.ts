@@ -1,5 +1,9 @@
 import bundledCatalog from './data/helper-benchmark-catalog.json';
-import { AUTO_LEVEL_FOLLOWS, AUTO_LEVELS, isAutoBoundLevel, type AutoLevel, type HelperDifficulty, type PresetCell, type PresetCellView } from './helper-routing';
+import { isEffortValue } from './agent-helpers';
+import {
+  AUTO_LEVEL_FOLLOWS, AUTO_LEVELS, isAutoBoundLevel, isPresetModel,
+  type AutoLevel, type HelperDifficulty, type PresetCell, type PresetCellView, type ProviderRoutingView,
+} from './helper-routing';
 import { providerDescriptor, type BuiltinProviderId } from './providers/descriptors';
 
 export type BenchmarkCostBasis = 'measured-api-equivalent' | 'estimated-api-equivalent' | 'unavailable';
@@ -237,7 +241,7 @@ export interface BenchmarkMatchInput {
 type UnbenchmarkedReason = 'no_effective_model' | 'unknown_provider' | 'model_not_in_benchmark' | 'effort_not_benchmarked' | 'ambiguous_match';
 type MissingObservation = 'missing_metric' | 'missing_cost';
 type MatchKind = 'exact' | 'alias' | 'effort-default';
-type PlottableEntry = BenchmarkEntry & { readonly costUsdPerTask: number; readonly successRatePct: number };
+export type PlottableEntry = BenchmarkEntry & { readonly costUsdPerTask: number; readonly successRatePct: number };
 
 export type BenchmarkMatchResult =
   | { kind: 'unbenchmarked'; reason: UnbenchmarkedReason; entry: null; plottable: false }
@@ -511,4 +515,297 @@ export function tierComparisons(view: ParetoView, tier: AutoLevel, baselineProvi
       sameCostBasis: !!baseline && !!entry && baseline.costBasis === entry.costBasis,
     };
   });
+}
+
+// ── The benchmarked landscape ────────────────────────────────────────────
+
+/** A provider's id and its loaded presets and model list, as Settings and a paired host have them. */
+export type ProviderRoutingEntry = readonly [string, ProviderRoutingView];
+
+/**
+ * Where an observation stands among its provider's others. `flat` and
+ * `backward-bending` are dominated by a cheaper effort of the same model, for
+ * the same and a higher score. `incomplete` has no known score or cost.
+ */
+export type LandscapeStanding = 'frontier' | 'dominated' | 'flat' | 'backward-bending' | 'incomplete';
+
+export interface LandscapePoint {
+  key: string;
+  provider: string;
+  entry: BenchmarkEntry;
+  standing: LandscapeStanding;
+  /** The observation that dominates this one: the same model's when there is one, then the highest score. */
+  betterOption: PlottableEntry | null;
+  /** Whether the CLI's live list offers it. Null when there is no live list to check. */
+  available: boolean | null;
+}
+
+export interface ProviderLandscape {
+  provider: string;
+  /** By ascending cost, unknown costs last. */
+  points: LandscapePoint[];
+  /** Ascending cost and strictly increasing score. */
+  frontier: PlottableEntry[];
+}
+
+/** Names one observation within a dataset. Validation keeps this tuple unique. */
+export function benchmarkEntryKey({ provider, canonicalModelId, effort, harness }: BenchmarkEntry): string {
+  return JSON.stringify([provider, canonicalModelId, effort, harness]);
+}
+
+export function isPlottableEntry(entry: BenchmarkEntry): entry is PlottableEntry {
+  return entry.costUsdPerTask !== null && entry.successRatePct !== null;
+}
+
+/** Cheapest first, then highest score, then by key, so equal observations always sort the same way. */
+function byCost(a: PlottableEntry, b: PlottableEntry): number {
+  return a.costUsdPerTask - b.costUsdPerTask || b.successRatePct - a.successRatePct
+    || (benchmarkEntryKey(a) < benchmarkEntryKey(b) ? -1 : 1);
+}
+
+/**
+ * The observations no other one beats: each costs more than the one before and
+ * scores strictly higher. Pass one provider's entries. Of observations with
+ * equal cost and score, one is kept.
+ */
+export function paretoFrontier(entries: readonly BenchmarkEntry[]): PlottableEntry[] {
+  let best = -Infinity;
+  return entries.filter(isPlottableEntry).sort(byCost).filter(({ successRatePct }) => {
+    if (successRatePct <= best) return false;
+    best = successRatePct;
+    return true;
+  });
+}
+
+function assessStanding(entry: BenchmarkEntry, others: readonly PlottableEntry[]): Pick<LandscapePoint, 'standing' | 'betterOption'> {
+  if (!isPlottableEntry(entry)) return { standing: 'incomplete', betterOption: null };
+  const sameModel = (other: BenchmarkEntry) => Number(other.canonicalModelId === entry.canonicalModelId);
+  const [betterOption] = others.filter((other) =>
+    other.costUsdPerTask <= entry.costUsdPerTask && other.successRatePct >= entry.successRatePct
+    && (other.costUsdPerTask < entry.costUsdPerTask || other.successRatePct > entry.successRatePct))
+    .sort((a, b) => sameModel(b) - sameModel(a) || b.successRatePct - a.successRatePct || byCost(a, b));
+  if (!betterOption) return { standing: 'frontier', betterOption: null };
+  if (!sameModel(betterOption) || betterOption.costUsdPerTask === entry.costUsdPerTask) return { standing: 'dominated', betterOption };
+  return { standing: betterOption.successRatePct > entry.successRatePct ? 'backward-bending' : 'flat', betterOption };
+}
+
+function providerEntries(benchmark: BenchmarkDataset, provider: string): BenchmarkEntry[] {
+  const id = providerDescriptor(provider)?.id;
+  return id ? benchmark.entries.filter((entry) => entry.provider === id) : [];
+}
+
+/** The id that means "pass no --model". Only some providers take it as a preset. */
+const CLI_DEFAULT_MODEL = 'default';
+
+/** Lower is preferred when several listed ids run the same benchmarked model. */
+function choiceRank(provider: string, id: string, effort: string | null, benchmark: BenchmarkDataset): number {
+  if (id === CLI_DEFAULT_MODEL) return 3;
+  if (/\[[^\]]*\]$/.test(id)) return 2;
+  // An id that names its version keeps running what was measured. An alias can move on.
+  return matchPresetBenchmark({ provider, model: id, effort }, benchmark).entry ? 0 : 1;
+}
+
+/**
+ * The preset cell that runs each benchmarked observation, by observation key,
+ * from the CLI's live list. Null when there is no live list, so nothing in it
+ * can be called available.
+ */
+function liveChoices(provider: string, view: ProviderRoutingView, benchmark: BenchmarkDataset): Map<string, PresetCell> | null {
+  const choices = view.autoEligible ? view.choices : undefined;
+  if (choices?.source !== 'live' || !choices.models.length) return null;
+  const routing = providerDescriptor(provider)?.helperRouting;
+  const ranked = new Map<string, { cell: PresetCell; rank: number }>();
+  for (const { id, resolvedId, efforts } of choices.models) {
+    if (!isPresetModel(id) || id === routing?.cliAutoModelAlias || (id === CLI_DEFAULT_MODEL && !routing?.allowsDefaultModelPreset)) continue;
+    const embedded = parseStructuredModelIdentity(id)?.embeddedEffort ?? null;
+    // An id that names its effort runs at that one. A model with no listed levels takes none.
+    const levels: Array<string | null> = embedded ? [efforts.includes(embedded) ? embedded : null] : efforts.length ? efforts : [null];
+    for (const effort of levels) {
+      if (effort !== null && !isEffortValue(effort)) continue;
+      const { entry } = matchPresetBenchmark({ provider, model: id, effort, resolvedId: typeof resolvedId === 'string' ? resolvedId : null }, benchmark);
+      if (!entry) continue;
+      const key = benchmarkEntryKey(entry);
+      const rank = choiceRank(provider, id, effort, benchmark);
+      const previous = ranked.get(key);
+      if (!previous || rank < previous.rank) ranked.set(key, { cell: { model: id, effort }, rank });
+    }
+  }
+  return new Map([...ranked].map(([key, { cell }]): [string, PresetCell] => [key, cell]));
+}
+
+/** Every benchmarked model and effort for each provider. A provider the dataset doesn't cover has no points. */
+export function buildBenchmarkLandscape(benchmark: BenchmarkDataset, providers: readonly ProviderRoutingEntry[]): ProviderLandscape[] {
+  return providers.map(([provider, view]) => {
+    const entries = providerEntries(benchmark, provider);
+    const measured = entries.filter(isPlottableEntry).sort(byCost);
+    const choices = liveChoices(provider, view, benchmark);
+    const points = [...measured, ...entries.filter((entry) => !isPlottableEntry(entry))].map((entry): LandscapePoint => {
+      const key = benchmarkEntryKey(entry);
+      return { key, provider, entry, ...assessStanding(entry, measured), available: choices ? choices.has(key) : null };
+    });
+    return { provider, points, frontier: paretoFrontier(measured) };
+  });
+}
+
+// ── Auto-optimize ────────────────────────────────────────────────────────
+
+export interface AutoOptimizeChange {
+  tier: AutoLevel;
+  /** What a start uses now, or null when nothing valid is left. */
+  before: PresetCell | null;
+  after: PresetCell;
+  beforeEntry: BenchmarkEntry | null;
+  afterEntry: PlottableEntry;
+  /** After minus before. Null when either is unknown or they weren't measured the same way. */
+  costDeltaUsd: number | null;
+  scoreDeltaPp: number | null;
+  /** The tier keeps following this difficulty, so it changes without a saved choice of its own. */
+  follows: HelperDifficulty | null;
+  /** The tier keeps what it uses now, saved as its own choice because the difficulty it followed changes. */
+  keepsCurrent: boolean;
+}
+
+export interface AutoOptimizeSkippedChoice extends PresetCell {
+  standing: LandscapeStanding;
+  betterOption: PlottableEntry | null;
+}
+
+export interface AutoOptimizeProviderProposal {
+  provider: string;
+  /** Exactly what to save. A tier that follows its difficulty isn't in it. */
+  cells: Partial<Record<AutoLevel, PresetCell>>;
+  changes: AutoOptimizeChange[];
+  /** Offered and benchmarked, but left out because something else on this CLI beats it. */
+  skipped: AutoOptimizeSkippedChoice[];
+}
+
+export type AutoOptimizeIneligibleReason = 'inactive' | 'not_editable' | 'no_live_models';
+
+export interface AutoOptimizeProposal {
+  benchmarkId: string;
+  /** Every provider with a frontier to choose from, changed or not. */
+  providers: AutoOptimizeProviderProposal[];
+  unchangedProviders: string[];
+  /** The dataset has no usable result for any model these offer. Their presets are left alone. */
+  unbenchmarkedProviders: string[];
+  ineligibleProviders: Array<{ provider: string; reason: AutoOptimizeIneligibleReason }>;
+  hasChanges: boolean;
+}
+
+/**
+ * Even steps along the frontier, so a tier means the same relative position on
+ * every provider: the cheapest point for minimum, the highest score for
+ * maximum. With fewer than five points, the difficulties are spread first and
+ * the outer tiers share easy's and hard's. A fourth point goes to maximum.
+ */
+function tierTargets(frontier: readonly PlottableEntry[]): Record<AutoLevel, PlottableEntry> {
+  const last = frontier.length - 1;
+  const at = (fraction: number) => frontier[Math.round(fraction * last)];
+  if (last >= 4) return { minimum: at(0), easy: at(0.25), medium: at(0.5), hard: at(0.75), maximum: at(1) };
+  if (last === 3) return { minimum: frontier[0], easy: frontier[0], medium: frontier[1], hard: frontier[2], maximum: frontier[3] };
+  return { minimum: at(0), easy: at(0), medium: at(0.5), hard: at(1), maximum: at(1) };
+}
+
+/** The same place on the chart. Moving between such models gains nothing measured, so it is never proposed. */
+function samePlace(a: BenchmarkEntry | null, b: BenchmarkEntry): boolean {
+  return a !== null && a.costUsdPerTask === b.costUsdPerTask && a.successRatePct === b.successRatePct;
+}
+
+function proposeProvider(
+  provider: string,
+  view: Extract<ProviderRoutingView, { autoEligible: true }>,
+  tiers: readonly AutoLevel[],
+  offered: readonly BenchmarkEntry[],
+  choices: ReadonlyMap<string, PresetCell>,
+  benchmark: BenchmarkDataset,
+): AutoOptimizeProviderProposal {
+  const targets = tierTargets(paretoFrontier(offered));
+  const cells: AutoOptimizeProviderProposal['cells'] = {};
+  const changes: AutoOptimizeChange[] = [];
+  for (const tier of tiers) {
+    const saved = view.cells[tier];
+    const before = saved.effective ? { model: saved.effective.model, effort: saved.effective.effort } : null;
+    const resolvedId = before ? view.choices.models.find(({ id }) => id === before.model)?.resolvedId : null;
+    const beforeEntry = before
+      ? matchPresetBenchmark({ provider, ...before, resolvedId: typeof resolvedId === 'string' ? resolvedId : null }, benchmark).entry
+      : null;
+    const afterEntry = targets[tier];
+    const keepsCurrent = samePlace(beforeEntry, afterEntry);
+    const followed = isAutoBoundLevel(tier) && saved.follows === AUTO_LEVEL_FOLLOWS[tier] ? AUTO_LEVEL_FOLLOWS[tier] : null;
+    const follows = followed && samePlace(targets[followed], afterEntry) ? followed : null;
+    // A follower whose difficulty lands elsewhere needs its own choice, even to stay where it is.
+    if (keepsCurrent && (!followed || follows)) continue;
+    const after = keepsCurrent ? before : choices.get(benchmarkEntryKey(afterEntry));
+    if (!after) continue;
+    if (!follows) cells[tier] = after;
+    const comparable = beforeEntry !== null && isPlottableEntry(beforeEntry) && areComparable(beforeEntry, afterEntry);
+    changes.push({
+      tier, before, after, beforeEntry, afterEntry, follows, keepsCurrent,
+      costDeltaUsd: comparable ? afterEntry.costUsdPerTask - beforeEntry.costUsdPerTask : null,
+      scoreDeltaPp: comparable ? afterEntry.successRatePct - beforeEntry.successRatePct : null,
+    });
+  }
+  const measured = offered.filter(isPlottableEntry);
+  const skipped = offered.flatMap((entry): AutoOptimizeSkippedChoice[] => {
+    const assessed = assessStanding(entry, measured);
+    const choice = choices.get(benchmarkEntryKey(entry));
+    return choice && assessed.standing !== 'frontier' ? [{ ...choice, ...assessed }] : [];
+  });
+  return { provider, cells, changes, skipped };
+}
+
+/**
+ * Presets that follow each provider's own Pareto frontier in one dataset, using
+ * only models and efforts its CLI's live list offers. It saves nothing: the
+ * caller shows the proposal, and a person applies it. The same input always
+ * gives the same proposal, and applying one leaves nothing further to change.
+ */
+export function computeAutoOptimizeProposal(benchmark: BenchmarkDataset, providers: readonly ProviderRoutingEntry[]): AutoOptimizeProposal {
+  const proposal: AutoOptimizeProposal = {
+    benchmarkId: benchmark.id, providers: [], unchangedProviders: [], unbenchmarkedProviders: [], ineligibleProviders: [], hasChanges: false,
+  };
+  for (const [provider, view] of providers) {
+    // A provider with no presets has nothing to optimize.
+    if (!view.autoEligible) continue;
+    const entries = providerEntries(benchmark, provider);
+    if (!entries.some(isPlottableEntry)) {
+      proposal.unbenchmarkedProviders.push(provider);
+      continue;
+    }
+    const tiers = AUTO_LEVELS.filter((tier) => view.cells?.[tier]);
+    const choices = liveChoices(provider, view, benchmark);
+    const reason: AutoOptimizeIneligibleReason | null = view.enabled === false || view.available === false ? 'inactive'
+      : !tiers.length || tiers.some((tier) => !view.cells[tier].editable) ? 'not_editable'
+        : !choices ? 'no_live_models' : null;
+    if (reason) {
+      proposal.ineligibleProviders.push({ provider, reason });
+      continue;
+    }
+    const offered = entries.filter((entry) => choices.has(benchmarkEntryKey(entry)));
+    if (!offered.some(isPlottableEntry)) {
+      proposal.unbenchmarkedProviders.push(provider);
+      continue;
+    }
+    const proposed = proposeProvider(provider, view, tiers, offered, choices, benchmark);
+    proposal.providers.push(proposed);
+    if (proposed.changes.length) proposal.hasChanges = true;
+    else proposal.unchangedProviders.push(provider);
+  }
+  return proposal;
+}
+
+/** The proposal as the chart's preview. Undefined when there is nothing to preview. */
+export function autoOptimizePreview(proposal: AutoOptimizeProposal): Record<string, Partial<Record<AutoLevel, PresetCell>>> | undefined {
+  if (!proposal.hasChanges) return undefined;
+  const preview: Record<string, Partial<Record<AutoLevel, PresetCell>>> = Object.create(null);
+  for (const { provider, cells, changes } of proposal.providers) if (changes.length) preview[provider] = cells;
+  return preview;
+}
+
+/** The proposal as one write, so every provider's changes are saved together or not at all. */
+export function autoOptimizeCells(proposal: AutoOptimizeProposal): Array<PresetCell & { provider: string; difficulty: AutoLevel }> {
+  return proposal.providers.flatMap(({ provider, cells }) => AUTO_LEVELS.flatMap((difficulty) => {
+    const cell = cells[difficulty];
+    return cell ? [{ provider, difficulty, model: cell.model, effort: cell.effort }] : [];
+  }));
 }
