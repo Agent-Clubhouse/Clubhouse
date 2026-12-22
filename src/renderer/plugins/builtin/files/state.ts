@@ -66,10 +66,6 @@ export function getDirtyFileNames(): string[] {
   return scopes.flatMap((tabs) => tabs.filter((tab) => tab.isDirty).map((tab) => tab.filePath));
 }
 
-export function hasDirtyFiles(): boolean {
-  return getDirtyFileNames().length > 0;
-}
-
 // ── File State (singleton) ───────────────────────────────────────────
 
 export const fileState = {

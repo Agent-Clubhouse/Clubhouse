@@ -64,13 +64,3 @@ export function durableConfigInvokeFailure(error: unknown): DurableConfigUpdateF
   if (message.includes(HOST_SENDER_REFUSED_ERROR)) return { ok: false, kind: 'refused', message: HOST_SENDER_REFUSED_ERROR };
   return { ok: false, kind: 'unclassified', message };
 }
-
-/**
- * An Error for a failed result, for callers that throw on failure. It keeps
- * the result, so code in the same process can still branch on it.
- */
-export class DurableConfigUpdateError extends Error {
-  constructor(readonly result: DurableConfigUpdateFailure) {
-    super(result.message);
-  }
-}

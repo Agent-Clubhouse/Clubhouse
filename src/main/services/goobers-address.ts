@@ -9,11 +9,9 @@
  *
  * Scope note: §7.4 step 1 treats an *absent* address file as "not running,
  * done" — no fallback probe. The §4.3 resolution order's `api.listen` /
- * default-port fallback is therefore not used to decide liveness here (that
- * would reintroduce "probing 8080 without the address file", an explicit
- * anti-pattern in §7.4). It's implemented anyway (`resolveConfiguredAddress`)
- * for display/diagnostic use — e.g. showing what address a daemon would use
- * if started — but the liveness probe only ever trusts the address file.
+ * default-port fallback is therefore left out (it would reintroduce "probing
+ * 8080 without the address file", an explicit anti-pattern in §7.4): the
+ * liveness probe only ever trusts the address file.
  */
 import * as fs from 'fs';
 import * as path from 'path';
@@ -125,20 +123,4 @@ export async function resolveLivenessAddress(root: string): Promise<
     return { status: 'non-loopback', host: normalizedHost };
   }
   return { status: 'ok', address: { host: normalizedHost, port: parsed.port } };
-}
-
-/**
- * Display-only "what address would a daemon here use" resolution (§4.3's
- * full order). Not used by the liveness probe — see the module doc comment.
- */
-export async function resolveConfiguredAddress(root: string, instanceYamlListen: string | null): Promise<ParsedAddress> {
-  const liveness = await resolveLivenessAddress(root);
-  if (liveness.status === 'ok') return liveness.address;
-
-  if (instanceYamlListen) {
-    const parsed = parseAddressString(instanceYamlListen);
-    if (parsed) return { host: normalizeHost(parsed.host), port: parsed.port };
-  }
-
-  return { host: '127.0.0.1', port: 8080 };
 }

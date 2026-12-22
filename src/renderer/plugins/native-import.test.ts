@@ -11,7 +11,9 @@ import ts from 'typescript';
 // tsconfig's `module: "commonjs"` is downleveled to `require()`, which dies on
 // the custom scheme and never reaches the protocol handler. The fix moves the
 // real `import()` into a plain `.js` file (native-import.js) that ts-loader does
-// not transform. These tests fail if anyone reverts that.
+// not transform. webpack.rules.ts now overrides `module` to "esnext" so that the
+// app's own lazy loading works; the plain file keeps plugins safe without it.
+// These tests fail if anyone reverts that.
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const read = (rel: string) => readFileSync(path.join(here, rel), 'utf-8');

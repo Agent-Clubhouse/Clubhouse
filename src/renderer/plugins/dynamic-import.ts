@@ -22,8 +22,9 @@ import { nativeDynamicImport } from './native-import';
  *   dev posture: never weaken CSP or ship a broken dev path to force one route.)
  *
  * The actual `import()` lives in native-import.js (plain JS). It MUST stay there:
- * under tsconfig's `module: "commonjs"`, TypeScript turns a TS `import()`
- * into `require()` and drops the `webpackIgnore` comment, which throws
+ * webpack.rules.ts compiles the app with `module: "esnext"`, which keeps a TS
+ * `import()`, but anything compiled under tsconfig's own `module: "commonjs"`
+ * turns it into `require()` and drops the `webpackIgnore` comment, which throws
  * `Cannot find module 'clubhouse-plugin://…'` and never reaches the protocol
  * handler. See native-import.js for the full rationale.
  */

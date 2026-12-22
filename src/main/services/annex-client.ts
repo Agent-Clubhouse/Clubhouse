@@ -4753,14 +4753,6 @@ export function checkRemoteAppUpdate(fingerprint: string): Promise<unknown> {
 }
 
 /**
- * Wakes a satellite's sleeping chat agent with a first message (`agent.start`
- * with `resume`). Main only: the renderer's chat commands can't start agents.
- */
-export function wakeChatAgentWithMessage(fingerprint: string, agentId: string, message: string, commandId: string): Promise<unknown> {
-  return postMobileCommand(fingerprint, { type: 'agent.start', agentId, resume: true, message }, commandId);
-}
-
-/**
  * A person's answer, from this computer's UI, to a Clubhouse permission request
  * waiting on another computer (#3354). That computer checks it again: still
  * pending, still offered. Main only; the IPC behind it is a person's click.
