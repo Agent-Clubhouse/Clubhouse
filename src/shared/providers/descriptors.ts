@@ -103,6 +103,11 @@ export interface ProviderDescriptor {
     requireKnownWeeklyQuota?: true;
     /** A saved budget policy may omit this reserve; it then reads as the shipped default. */
     optionalBudgetReserve?: true;
+    /** `default` is a real preset model: a routing sentinel, never sent as a
+     * model id at launch, and resolved from the catalog to group its quota. */
+    allowsDefaultModelPreset?: true;
+    /** The CLI's own model id that leaves the choice to the CLI, so a preset can't name it (#3085). */
+    cliAutoModelAlias?: 'auto';
   };
   /** Reported in handoff capacity. The key set is a peer wire contract. */
   capacityTracked: boolean;
@@ -143,6 +148,15 @@ export interface ProviderDescriptor {
    * couldn't set up or clean up; the value is the runtime notice code. Absent
    * means a failure is only logged. */
   hookRepairNoticeCode?: 'copilot_hooks_repair';
+  /** Takes a model family alias (`opus`, `sonnet`…) its catalog doesn't list. */
+  acceptsModelFamilyAliases?: true;
+  /** What `acceptsModel` allows beyond exact ids has a reviewed mapping back to
+   * catalog entries, so a selection can borrow that entry's effort levels. */
+  provenModelAliasMapping?: true;
+  /** `--effort` is checked against the CLI's documented values, even without per-model metadata. */
+  validatesStaticEffortValues?: true;
+  /** Dispatcher-owned actions never start this provider. Antigravity waits on its desktop-control gate (#3799). */
+  dispatcherUnsupported?: true;
   /** Static feature policy; see `./features`. */
   features: ProviderFeatureDeclarations;
   /**
@@ -182,6 +196,8 @@ const CLAUDE_CODE = {
   stateDir: { env: 'CLAUDE_CONFIG_DIR', fallback: '.claude' },
   providerLocalMcpFile: { relative: '.mcp.json', format: 'json' },
   hookServerDefaultEnabled: true,
+  acceptsModelFamilyAliases: true,
+  provenModelAliasMapping: true,
   features: {
     common: { session_history: { support: 'supported' } },
     chat: {
@@ -269,6 +285,7 @@ const COPILOT_CLI = {
     quota: 'unknown',
     allowSetting: 'copilotAuto',
     budgetReserve: false,
+    cliAutoModelAlias: 'auto',
   },
   capacityTracked: true,
   stateDir: { env: 'COPILOT_HOME', fallback: '.copilot' },
@@ -335,6 +352,7 @@ const ANTIGRAVITY_CLI = {
     quotaPools: true,
     requireKnownWeeklyQuota: true,
     optionalBudgetReserve: true,
+    allowsDefaultModelPreset: true,
   },
   capacityTracked: true,
   experimental: true,
@@ -345,6 +363,8 @@ const ANTIGRAVITY_CLI = {
   refusesUnsupportedTerminalAccess: true,
   prefersCallWireTool: true,
   sanitizeGeminiToolSchema: true,
+  validatesStaticEffortValues: true,
+  dispatcherUnsupported: true,
   features: {
     common: {
       managed_instructions: {

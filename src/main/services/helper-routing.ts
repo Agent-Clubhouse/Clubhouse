@@ -107,7 +107,8 @@ const CLI_DEFAULT_MODEL = 'default';
  * `default`, and Copilot's own `auto`, where Copilot picks (#3085).
  */
 function leavesModelToCli(provider: string, model: string): boolean {
-  return (model === CLI_DEFAULT_MODEL && provider !== 'antigravity-cli') || (provider === 'copilot-cli' && model === 'auto');
+  const routing = providerDescriptor(provider)?.helperRouting;
+  return (model === CLI_DEFAULT_MODEL && !routing?.allowsDefaultModelPreset) || model === routing?.cliAutoModelAlias;
 }
 
 interface CellCheck {
@@ -560,7 +561,7 @@ function autoAllowed(provider: string): boolean | undefined {
  * of starts sees each other's.
  */
 function antigravityRoutingModel(provider: string, model: string, now: number): string | undefined {
-  if (provider !== 'antigravity-cli') return undefined;
+  if (!providerDescriptor(provider)?.helperRouting.allowsDefaultModelPreset) return undefined;
   if (model !== CLI_DEFAULT_MODEL) return model;
   return peekHelperRoutingModel(provider, model, now).model;
 }
@@ -620,7 +621,7 @@ async function prepareAuto(request: StartPlanRequest): Promise<StartPlanResult> 
           return { quota: raw, value: pooled, refusalReason: pooled.length === 0 ? poolSkips.find((p) => p.provider === provider)?.code ?? 'quota_incomplete' : null };
         }
         const quota = antigravityAutoQuota(provider, raw, now, modelForGroup ? { model: modelForGroup } : {});
-        const incomplete = provider === 'antigravity-cli' && (quota.state === 'unknown' || !quota.weekly);
+        const incomplete = providerDescriptor(provider)?.helperRouting.requireKnownWeeklyQuota === true && (quota.state === 'unknown' || !quota.weekly);
         return { quota, value: incomplete ? [] : [{ provider, cell: resolved, configuredCell, configuredGeneration, quota, key: candidateKey(provider) }], refusalReason: incomplete ? 'quota_incomplete' as const : autoQuotaRefusal(quota) };
       },
     });
@@ -923,7 +924,7 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
     const policySkip = cliDisabled ? undefined : autoPolicySkip(option.provider, autoAllowed(option.provider));
     const incomplete = option.pool
       ? !option.untried && (option.quota.state === 'unknown' || !option.quota.weekly)
-      : option.provider === 'antigravity-cli' && (option.quota.state === 'unknown' || !option.quota.weekly);
+      : providerDescriptor(option.provider)?.helperRouting.requireKnownWeeklyQuota === true && (option.quota.state === 'unknown' || !option.quota.weekly);
     // An untried pool gets one trial start per stale window; its next reading then shows real use.
     const trialTaken = option.untried && (untriedTrials.get(option.key) ?? -Infinity) > now - QUOTA_STALE_MS;
     const code: HelperRoutingSkip | undefined = cliDisabled ? 'cli_disabled'
@@ -947,7 +948,7 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
   const budgetRules = orchestrationSettings.getAutoBudgetRules();
   const pressures = new Map<string, PressureDecision>();
   const weeklyHistoryKeyFor = (o: AutoOption, pool: string): string => {
-    if (o.provider === 'antigravity-cli' && o.quota.buckets?.length) {
+    if (providerDescriptor(o.provider)?.helperRouting.quotaPools && o.quota.buckets?.length) {
       const weeklyBucket = o.quota.buckets.find((b) => b.group === pool && antigravityBucketWindowName(b.window) === 'week');
       if (weeklyBucket) return `bucket:${weeklyBucket.group}|${weeklyBucket.window}|${weeklyBucket.bucket}`;
     }
@@ -1114,7 +1115,7 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
     plan: {
       provider: decision.provider,
       // The CLI default is a routing sentinel, never an ACP model id.
-      ...(decision.provider !== 'antigravity-cli' || cell.cell.model !== 'default' ? { model: cell.cell.model } : {}),
+      ...(!providerDescriptor(decision.provider)?.helperRouting.allowsDefaultModelPreset || cell.cell.model !== 'default' ? { model: cell.cell.model } : {}),
       ...(effort && { effort }),
       routing,
       decision: autoDecisionRecord({ decisionId, now, difficulty, orchestratorCli, options, skipped, ...poolContext, ...(cooldownCleared && { cooldownCleared }), load, decision, routing, pressure: pressures.get(chosen.key), taskProfile }),

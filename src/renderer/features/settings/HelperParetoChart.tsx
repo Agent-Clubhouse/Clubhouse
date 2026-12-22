@@ -9,7 +9,7 @@ import {
   type BenchmarkCatalog, type BenchmarkDataset, type BenchmarkMatchResult,
   type ParetoCellInput, type ParetoPoint, type ParetoProviderInput, type ParetoView,
 } from '../../../shared/helper-benchmarks';
-import { BUILTIN_PROVIDER_IDS } from '../../../shared/providers/descriptors';
+import { BUILTIN_PROVIDER_IDS, providerDescriptor } from '../../../shared/providers/descriptors';
 import { Button } from '../../components/Button';
 import { providerName, type Eligible } from './helper-auto-pick';
 import { settingsHelp, settingsInput } from './SettingsLayout';
@@ -59,7 +59,7 @@ function isBuiltinAvailable(provider: string, builtin: PresetCell | null, choice
   const hasEffortMetadata = models.some(({ efforts }) => efforts.length > 0);
   const permitsEffort = ({ efforts }: PresetChoice) => builtin.effort === null || !hasEffortMetadata || efforts.includes(builtin.effort);
   const listed = models.find(({ id }) => id === builtin.model);
-  if (listed || provider !== 'claude-code') return !!listed && permitsEffort(listed);
+  if (listed || !providerDescriptor(provider)?.acceptsModelFamilyAliases) return !!listed && permitsEffort(listed);
 
   const base = builtin.model.replace(/\[1m\]$/i, '').toLowerCase();
   // Claude accepts its family aliases even when the catalog has no entry to verify their effort.
@@ -545,7 +545,7 @@ export function HelperParetoChart({
           const status = [
             providerView.autoEligible && providerView.enabled === false && 'Disabled',
             providerView.autoEligible && providerView.available === false && 'Unavailable',
-            !providerView.autoEligible || providerView.autoCandidate === false || (provider === 'copilot-cli' && !copilotAuto)
+            !providerView.autoEligible || providerView.autoCandidate === false || (providerDescriptor(provider)?.helperRouting.allowSetting === 'copilotAuto' && !copilotAuto)
               ? 'Excluded from Auto' : isLastResortProvider(provider) && 'Last resort',
           ].filter(Boolean).join(' · ');
           return (
