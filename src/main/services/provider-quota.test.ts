@@ -1232,3 +1232,30 @@ describe('recheckProviderQuotaCooldown (#4086)', () => {
     expect(W.logs.some((entry) => JSON.stringify(entry).includes('Cleared provider quota cooldown'))).toBe(false);
   });
 });
+
+describe('reset tolerances', () => {
+  const reset = NOW + 4 * 86_400_000;
+
+  it.each([
+    [0, true], [1_000, true], [-1_000, true], [1_001, false], [-1_001, false],
+  ])('masks a synthetic reset restated %i ms away: %s', async (offsetMs, masked) => {
+    W.read = async () => ({ kind: 'windows', windows: [{ name: 'week', usedPercent: 50, resetsAt: reset, syntheticReset: true, asOf: Date.now() }] });
+    await readProviderQuota('claude-code');
+    expect(isSyntheticQuotaReset('claude-code', reset + offsetMs)).toBe(masked);
+  });
+
+  it.each([
+    [0, { coolingDown: false, clearedReason: 'later_reset' }],
+    [1, { coolingDown: true }],
+    [-1, { coolingDown: true }],
+  ])('anchors a failure to a window only at its exact reset: %i ms off', async (offsetMs, expected) => {
+    W.read = async () => ({ kind: 'windows', windows: [{ name: 'week', usedPercent: 100, limitReached: true, resetsAt: reset, asOf: Date.now() }] });
+    await readProviderQuota('claude-code');
+    vi.setSystemTime(NOW + 10_000);
+    await noteProviderFailure('claude-code', 'quota', reset + offsetMs);
+    // Still near the limit, so only an anchored window's later reset can clear the cooldown.
+    W.read = async () => ({ kind: 'windows', windows: [{ name: 'week', usedPercent: 96, resetsAt: reset + 86_400_000, asOf: Date.now() }] });
+    vi.setSystemTime(NOW + 20_000);
+    expect(await recheckProviderQuotaCooldown('claude-code')).toEqual(expected);
+  });
+});

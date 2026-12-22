@@ -164,6 +164,12 @@ describe('qualified aggregate remaining burn', () => {
     e.forecastRun!.usable = true; e.forecastRun!.endedMs = undefined;
     expect(observePressure(p, history, view(T + 2 * MIN), T + 2 * MIN, plan)).toBeUndefined();
   });
+  it.each([
+    [0, 'observed'], [1, 'reset'], [-1, 'reset'],
+  ])('counts an outcome only against the exact reset: %i ms off is %s', (offsetMs, reason) => {
+    const history = replay([200], 'claude-code', false), p = history[0].pressure!;
+    expect(observePressure(p, history, view(T + 2 * MIN, 1200, RESET + offsetMs), T + 2 * MIN, plan)?.reason).toBe(reason);
+  });
   it('reports separate exact-provider cohorts and retains closed, bounded immutable receipts', () => {
     for (const provider of ['claude-code', 'codex-cli']) {
       const history = replay(Array(40).fill(provider === 'claude-code' ? 200 : 600), provider);

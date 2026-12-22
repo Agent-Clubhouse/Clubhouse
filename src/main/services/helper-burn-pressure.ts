@@ -2,6 +2,7 @@
 import { QUOTA_STALE_MS, type QuotaView } from '../../shared/helper-routing';
 import type { DecisionQuota } from '../../shared/telemetry/helper-usage-contract';
 import { QUOTA_CALIBRATION_PLANS, type QuotaCalibrationIdentity, type PressureBand, type PressureDecision, type PressureOutcome } from '../../shared/helper-burn-pressure';
+import { sameReset } from '../../shared/quota-pace';
 import { burnForecastKey, AUTO_FORECAST_HALF_LIFE_MS, AUTO_FORECAST_RETENTION_MS, type ForecastEntry } from './helper-auto-forecast';
 
 /** Predeclared activation AND rollback gates; evaluated again at every decision. */
@@ -10,6 +11,12 @@ export const PRESSURE_POLICY = Object.freeze({
   coverageBp: 9000, maxMaeBp: 100, maxAbsBiasBp: 50, maxWidthBp: 1000, maxLastErrorBp: 250, maxLatestAgeMs: 24 * 60 * 60_000,
   maxMembers: 8, maxHorizonMs: 24 * 60 * 60_000,
 });
+/**
+ * None, unlike `SAME_RESET_TOLERANCE_MS`: an outcome only counts when the later
+ * reading names exactly the reset the decision was made against. A restated time
+ * would add a label to the cohort that pressure bands are calibrated from.
+ */
+const PRESSURE_RESET_TOLERANCE_MS = 0;
 export interface PressureEntry extends ForecastEntry {
   pressure?: PressureDecision;
   pressureOutcome?: PressureOutcome;
@@ -124,7 +131,7 @@ export function observePressure(sample: PressureDecision, history: readonly Pres
   for (const w of sample.windows) {
     const after = quota[w.name];
     if (!after || after.usedPercent === null || !after.resetsAt) continue;
-    if (Date.parse(after.resetsAt) !== w.resetsAtMs || atMs >= w.resetsAtMs) return { ...result, reason: 'reset' };
+    if (!sameReset(Date.parse(after.resetsAt), w.resetsAtMs, PRESSURE_RESET_TOLERANCE_MS) || atMs >= w.resetsAtMs) return { ...result, reason: 'reset' };
     const value = Math.round(after.usedPercent * 100) - w.usedBp;
     if (value < 0) return { ...result, reason: 'decreased' };
     if (bp(value)) result.windows.push({ name: w.name, remainingBp: value });

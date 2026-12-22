@@ -3,7 +3,7 @@ import {
   HELPER_FORECAST_BASELINE_UNAVAILABLE_REASONS, HELPER_FORECAST_UNAVAILABLE_REASONS, HELPER_TELEMETRY_LIMITS,
   type DecisionQuota, type HelperCalibrationIdentity, type HelperTaskProfile,
 } from '../../shared/telemetry/helper-usage-contract';
-import { sameReset } from '../../shared/quota-pace';
+import { quotaWindowDelta } from './quota-reading-series';
 
 export const AUTO_FORECAST_MIN_SAMPLES = 5;
 export const AUTO_FORECAST_MIN_EFFECTIVE_SAMPLES = 3;
@@ -265,9 +265,12 @@ export function observeHelperBurn(entry: ForecastEntry, history: readonly Foreca
     const resets = Date.parse(after.resetsAt);
     const usedBp = Math.round(after.usedPercent * 100);
     if (!validBp(usedBp) || !validTime(resets)) continue;
-    if (!sameReset(resets, before.resetsAtMs, FORECAST_RESET_TOLERANCE_MS) || resets <= atMs) return { atMs, ...arrival, attribution: observation.attribution, reason: 'reset', ...(run.runId && { runId: run.runId }) };
-    if (usedBp < before.usedBp) return { atMs, ...arrival, attribution: observation.attribution, reason: 'decreased', ...(run.runId && { runId: run.runId }) };
-    const observedBp = usedBp - before.usedBp;
+    const delta = quotaWindowDelta(
+      { atMs: from, usedBp: before.usedBp, resetsAtMs: before.resetsAtMs }, { atMs, usedBp, resetsAtMs: resets }, FORECAST_RESET_TOLERANCE_MS);
+    if (!delta.sameWindow || resets <= atMs) return { atMs, ...arrival, attribution: observation.attribution, reason: 'reset', ...(run.runId && { runId: run.runId }) };
+    // Both readings carry a percentage, so there is a delta.
+    const observedBp = delta.deltaBp!;
+    if (observedBp < 0) return { atMs, ...arrival, attribution: observation.attribution, reason: 'decreased', ...(run.runId && { runId: run.runId }) };
     const expected = forecast[window].expectedBp;
     observation[window] = { observedBp, ...(expected !== undefined && { errorBp: observedBp - expected }) };
   }
