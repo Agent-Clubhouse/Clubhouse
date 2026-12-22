@@ -4,7 +4,7 @@ import * as path from 'path';
 import * as os from 'os';
 import { createManagedStateStore } from './managed-agents/state-store';
 import { writePendingSwitch } from './managed-agents/before-managed';
-import { injectClubhouseMcp, injectTemplateMcpServers } from './clubhouse-mcp/injection';
+import { injectClubhouseMcp } from './clubhouse-mcp/injection';
 import { appendChatEvent, flushTranscript, resetTranscriptCache } from './agent-runtime/chat-transcript';
 import { CHAT_CONTRACT_VERSION } from '../../shared/chat';
 
@@ -23,7 +23,7 @@ afterEach(async () => {
 });
 
 describe('atomic write migrations (#4401 Part 3)', () => {
-  it.each(['state', 'pending', 'json', 'toml', 'template', 'index'] as const)(
+  it.each(['state', 'pending', 'json', 'toml', 'index'] as const)(
     '%s flushes before rename and removes its temporary file on rename failure',
     async site => {
       fixture.root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'atomic-migrations-'));
@@ -39,8 +39,6 @@ describe('atomic write migrations (#4401 Part 3)', () => {
           await appendChatEvent({ v: CHAT_CONTRACT_VERSION, agentId: 'agent', sessionId: 'session', seq: ++indexSeq,
             ts: indexSeq, type: 'session_state', data: { state: 'idle' } });
           await flushTranscript('agent');
-        } else if (site === 'template') {
-          await injectTemplateMcpServers(fixture.root, { personal: { command: 'node', args: ['personal.js'] } });
         } else {
           await injectClubhouseMcp(fixture.root, 'agent', 12345, site === 'toml'
             ? { mcpConfigFile: 'config.toml', settingsFormat: 'toml' } : undefined);

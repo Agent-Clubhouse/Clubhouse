@@ -17,11 +17,8 @@ import {
   computeBoundingBox,
   viewportToFitViews,
   viewportToCenterView,
-  detectOverlaps,
-  reflowViews,
   generateCanvasId,
   screenToCanvas,
-  canvasToScreen,
   isViewInZone,
   computeZoneContainment,
   computeZoneBounds,
@@ -243,64 +240,6 @@ describe('canvas-operations', () => {
     });
   });
 
-  // ── Overlap detection & reflow ─────────────────────────────────────
-
-  describe('detectOverlaps', () => {
-    it('returns overlapping views', () => {
-      const views: CanvasView[] = [
-        { id: 'cv_1', type: 'agent', position: { x: 0, y: 0 }, size: { width: 200, height: 200 }, title: 'A', zIndex: 0, agentId: null },
-        { id: 'cv_2', type: 'agent', position: { x: 100, y: 100 }, size: { width: 200, height: 200 }, title: 'B', zIndex: 1, agentId: null },
-        { id: 'cv_3', type: 'agent', position: { x: 500, y: 500 }, size: { width: 200, height: 200 }, title: 'C', zIndex: 2, agentId: null },
-      ];
-      const overlaps = detectOverlaps(views, 'cv_1');
-      expect(overlaps).toHaveLength(1);
-      expect(overlaps[0].id).toBe('cv_2');
-    });
-
-    it('returns empty for non-overlapping views', () => {
-      const views: CanvasView[] = [
-        { id: 'cv_1', type: 'agent', position: { x: 0, y: 0 }, size: { width: 100, height: 100 }, title: 'A', zIndex: 0, agentId: null },
-        { id: 'cv_2', type: 'agent', position: { x: 200, y: 200 }, size: { width: 100, height: 100 }, title: 'B', zIndex: 1, agentId: null },
-      ];
-      expect(detectOverlaps(views, 'cv_1')).toHaveLength(0);
-    });
-
-    it('returns empty for unknown view ID', () => {
-      expect(detectOverlaps([], 'nonexistent')).toHaveLength(0);
-    });
-  });
-
-  describe('reflowViews', () => {
-    it('shifts overlapping views right', () => {
-      const views: CanvasView[] = [
-        { id: 'cv_1', type: 'agent', position: { x: 0, y: 0 }, size: { width: 200, height: 200 }, title: 'A', zIndex: 0, agentId: null },
-        { id: 'cv_2', type: 'agent', position: { x: 100, y: 100 }, size: { width: 200, height: 200 }, title: 'B', zIndex: 1, agentId: null },
-      ];
-      const result = reflowViews(views, 'cv_1', 'right');
-      const movedView = result.find((v) => v.id === 'cv_2')!;
-      expect(movedView.position.x).toBeGreaterThanOrEqual(200);
-    });
-
-    it('shifts overlapping views down', () => {
-      const views: CanvasView[] = [
-        { id: 'cv_1', type: 'agent', position: { x: 0, y: 0 }, size: { width: 200, height: 200 }, title: 'A', zIndex: 0, agentId: null },
-        { id: 'cv_2', type: 'agent', position: { x: 0, y: 100 }, size: { width: 200, height: 200 }, title: 'B', zIndex: 1, agentId: null },
-      ];
-      const result = reflowViews(views, 'cv_1', 'down');
-      const movedView = result.find((v) => v.id === 'cv_2')!;
-      expect(movedView.position.y).toBeGreaterThanOrEqual(200);
-    });
-
-    it('returns views unchanged if no overlaps', () => {
-      const views: CanvasView[] = [
-        { id: 'cv_1', type: 'agent', position: { x: 0, y: 0 }, size: { width: 100, height: 100 }, title: 'A', zIndex: 0, agentId: null },
-        { id: 'cv_2', type: 'agent', position: { x: 500, y: 500 }, size: { width: 100, height: 100 }, title: 'B', zIndex: 1, agentId: null },
-      ];
-      const result = reflowViews(views, 'cv_1', 'right');
-      expect(result).toEqual(views);
-    });
-  });
-
   // ── Viewport helpers ─────────────────────────────────────────────
 
   describe('computeBoundingBox', () => {
@@ -439,59 +378,6 @@ describe('canvas-operations', () => {
       // (105 - 30) / 0.75 = 100
       expect(result.x).toBe(100);
       expect(result.y).toBe(100);
-    });
-  });
-
-  describe('canvasToScreen', () => {
-    const rect = { left: 50, top: 30 };
-
-    it('converts canvas coords at zoom 1 with no pan', () => {
-      const viewport = { panX: 0, panY: 0, zoom: 1 };
-      const result = canvasToScreen(200, 200, rect, viewport);
-      expect(result.x).toBe(250);
-      expect(result.y).toBe(230);
-    });
-
-    it('accounts for zoom', () => {
-      const viewport = { panX: 0, panY: 0, zoom: 2 };
-      const result = canvasToScreen(100, 100, rect, viewport);
-      // (100 + 0) * 2 + 50 = 250
-      // (100 + 0) * 2 + 30 = 230
-      expect(result.x).toBe(250);
-      expect(result.y).toBe(230);
-    });
-
-    it('accounts for pan offset', () => {
-      const viewport = { panX: 100, panY: 50, zoom: 1 };
-      const result = canvasToScreen(100, 150, rect, viewport);
-      // (100 + 100) * 1 + 50 = 250
-      // (150 + 50) * 1 + 30 = 230
-      expect(result.x).toBe(250);
-      expect(result.y).toBe(230);
-    });
-
-    it('is the inverse of screenToCanvas', () => {
-      const viewport = { panX: -30, panY: 75, zoom: 1.5 };
-      const clientX = 400;
-      const clientY = 350;
-
-      const canvasPos = screenToCanvas(clientX, clientY, rect, viewport);
-      const screenPos = canvasToScreen(canvasPos.x, canvasPos.y, rect, viewport);
-
-      expect(screenPos.x).toBeCloseTo(clientX, 10);
-      expect(screenPos.y).toBeCloseTo(clientY, 10);
-    });
-
-    it('roundtrips correctly with extreme zoom', () => {
-      const viewport = { panX: 500, panY: -200, zoom: 0.25 };
-      const clientX = 200;
-      const clientY = 150;
-
-      const canvasPos = screenToCanvas(clientX, clientY, rect, viewport);
-      const screenPos = canvasToScreen(canvasPos.x, canvasPos.y, rect, viewport);
-
-      expect(screenPos.x).toBeCloseTo(clientX, 10);
-      expect(screenPos.y).toBeCloseTo(clientY, 10);
     });
   });
 

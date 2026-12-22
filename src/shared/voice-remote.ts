@@ -27,7 +27,7 @@
  */
 import { VOICE_BACKEND, VOICE_OFFER_MAX_CHARS, type VoiceMode } from './voice';
 import {
-  VOICE_BROKER_CLIENT_SESSION_ID, VOICE_BROKER_END_REASONS, VOICE_BROKER_REFUSAL_CODES, VOICE_BROKER_UNAVAILABLE_REASONS,
+  VOICE_BROKER_END_REASONS, VOICE_BROKER_REFUSAL_CODES, VOICE_BROKER_UNAVAILABLE_REASONS,
   type VoiceBrokerAvailability, type VoiceBrokerEndReason, type VoiceBrokerRefusalCode, type VoiceBrokerRenegotiateAnswer,
   type VoiceBrokerStartAnswer, type VoiceBrokerStartRequest, type VoiceBrokerUnavailableReason,
   VOICE_BROKER_GROUP_REASONS, type VoiceBrokerGroupAvailability, type VoiceBrokerGroupReason,
@@ -65,26 +65,11 @@ export function isSafeRemoteVoiceId(value: unknown): value is string {
   return typeof value === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(value);
 }
 
-function isOfferSdp(value: unknown): value is string {
-  return typeof value === 'string' && value.startsWith('v=0') && value.length <= VOICE_OFFER_MAX_CHARS;
-}
-
 function isAnswerSdp(value: unknown): value is string {
   return typeof value === 'string' && value.startsWith('v=0') && value.length <= VOICE_OFFER_MAX_CHARS;
 }
 
 export type RemoteVoiceStartRequest = VoiceBrokerStartRequest;
-
-export function isRemoteVoiceStartRequest(value: unknown): value is RemoteVoiceStartRequest {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const v = value as Record<string, unknown>;
-  const keys = Object.keys(v);
-  const allowed = ['offerSdp', 'clientSessionId', 'disclosureVersion', 'resumeOf', 'capabilities', 'group'];
-  return keys.every((k) => allowed.includes(k))
-    && isOfferSdp(v.offerSdp) && typeof v.clientSessionId === 'string' && VOICE_BROKER_CLIENT_SESSION_ID.test(v.clientSessionId)
-    && typeof v.disclosureVersion === 'number' && Number.isSafeInteger(v.disclosureVersion) && v.disclosureVersion > 0
-    && (v.resumeOf === undefined || isSafeRemoteVoiceId(v.resumeOf));
-}
 
 export type RemoteVoiceStartResponse = VoiceBrokerStartAnswer;
 
@@ -114,10 +99,6 @@ export type RemoteVoiceErrorCode = RemoteVoiceRefusalCode | RemoteVoiceLocalCode
 
 export function isRemoteVoiceRefusalCode(value: unknown): value is RemoteVoiceRefusalCode {
   return (REMOTE_VOICE_REFUSAL_CODES as readonly unknown[]).includes(value);
-}
-
-export function isRemoteVoiceErrorCode(value: unknown): value is RemoteVoiceErrorCode {
-  return isRemoteVoiceRefusalCode(value) || (REMOTE_VOICE_LOCAL_CODES as readonly unknown[]).includes(value);
 }
 
 /** Why the host ended a call. */
@@ -200,13 +181,6 @@ export type RemoteVoiceStartResult =
 export type RemoteVoiceRestartResult =
   | { ok: true; answerSdp: string }
   | { ok: false; code: RemoteVoiceErrorCode };
-
-export function isRemoteVoiceStartResult(value: unknown): value is RemoteVoiceStartResult {
-  if (!value || typeof value !== 'object') return false;
-  const v = value as Record<string, unknown>;
-  if (v.ok === true) return Object.keys(v).length === 4 && isRemoteVoiceStartResponse(v);
-  return v.ok === false && Object.keys(v).length === 2 && isRemoteVoiceErrorCode(v.code);
-}
 
 /** An event for the window that owns the call, with the computer it came from. */
 export interface RemoteVoiceEventNotice {

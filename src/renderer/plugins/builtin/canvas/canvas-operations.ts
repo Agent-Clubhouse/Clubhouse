@@ -408,34 +408,6 @@ function rectsOverlap(a: Rect, b: Rect): boolean {
          a.y < b.y + b.height && a.y + a.height > b.y;
 }
 
-export function detectOverlaps(views: CanvasView[], viewId: string): CanvasView[] {
-  const target = views.find((v) => v.id === viewId);
-  if (!target) return [];
-  const targetRect = viewToRect(target);
-  return views.filter((v) => v.id !== viewId && rectsOverlap(targetRect, viewToRect(v)));
-}
-
-export function reflowViews(
-  views: CanvasView[],
-  droppedViewId: string,
-  direction: 'right' | 'down' = 'right',
-): CanvasView[] {
-  const dropped = views.find((v) => v.id === droppedViewId);
-  if (!dropped) return views;
-
-  const overlapping = detectOverlaps(views, droppedViewId);
-  if (overlapping.length === 0) return views;
-
-  const overlapIds = new Set(overlapping.map((v) => v.id));
-  return views.map((v) => {
-    if (!overlapIds.has(v.id)) return v;
-    if (direction === 'right') {
-      return { ...v, position: snapPosition({ x: dropped.position.x + dropped.size.width + GRID_SIZE, y: v.position.y }) };
-    }
-    return { ...v, position: snapPosition({ x: v.position.x, y: dropped.position.y + dropped.size.height + GRID_SIZE }) };
-  });
-}
-
 // ── Coordinate conversion ────────────────────────────────────────────
 
 /**
@@ -453,22 +425,6 @@ export function screenToCanvas(
   return {
     x: (clientX - containerRect.left) / viewport.zoom - viewport.panX,
     y: (clientY - containerRect.top) / viewport.zoom - viewport.panY,
-  };
-}
-
-/**
- * Convert canvas-space coordinates to screen (viewport) coordinates.
- * Inverse of screenToCanvas.
- */
-export function canvasToScreen(
-  canvasX: number,
-  canvasY: number,
-  containerRect: { left: number; top: number },
-  viewport: Viewport,
-): { x: number; y: number } {
-  return {
-    x: (canvasX + viewport.panX) * viewport.zoom + containerRect.left,
-    y: (canvasY + viewport.panY) * viewport.zoom + containerRect.top,
   };
 }
 
@@ -494,58 +450,6 @@ export function isViewFullyInRect(
     view.position.x + view.size.width <= rx + rw &&
     view.position.y + view.size.height <= ry + rh
   );
-}
-
-/**
- * Compute tiled positions for a set of views dropped at an origin point.
- * Arranges views in a grid (columns = ceil(sqrt(N))), snapped to grid,
- * with a configurable gap between them.
- */
-export function computeTiledPositions(
-  views: CanvasView[],
-  origin: Position,
-  gap: number = GRID_SIZE,
-): Map<string, Position> {
-  if (views.length === 0) return new Map();
-  if (views.length === 1) {
-    return new Map([[views[0].id, snapPosition(origin)]]);
-  }
-
-  const cols = Math.ceil(Math.sqrt(views.length));
-  const result = new Map<string, Position>();
-
-  // Pre-compute max width per column and max height per row for neat alignment
-  const colWidths: number[] = new Array(cols).fill(0);
-  const rowCount = Math.ceil(views.length / cols);
-  const rowHeights: number[] = new Array(rowCount).fill(0);
-
-  for (let i = 0; i < views.length; i++) {
-    const col = i % cols;
-    const row = Math.floor(i / cols);
-    colWidths[col] = Math.max(colWidths[col], views[i].size.width);
-    rowHeights[row] = Math.max(rowHeights[row], views[i].size.height);
-  }
-
-  // Compute cumulative offsets
-  const colOffsets: number[] = [0];
-  for (let c = 1; c < cols; c++) {
-    colOffsets[c] = colOffsets[c - 1] + colWidths[c - 1] + gap;
-  }
-  const rowOffsets: number[] = [0];
-  for (let r = 1; r < rowCount; r++) {
-    rowOffsets[r] = rowOffsets[r - 1] + rowHeights[r - 1] + gap;
-  }
-
-  for (let i = 0; i < views.length; i++) {
-    const col = i % cols;
-    const row = Math.floor(i / cols);
-    result.set(views[i].id, snapPosition({
-      x: origin.x + colOffsets[col],
-      y: origin.y + rowOffsets[row],
-    }));
-  }
-
-  return result;
 }
 
 // ── Zone containment ────────────────────────────────────────────────
@@ -638,28 +542,6 @@ export function generateCanvasId(): string {
 }
 
 // ── Context menu positioning ───────────────────────────────────────
-
-/**
- * Clamp a context menu position so it stays within the viewport.
- * Returns adjusted { x, y } if the menu would overflow; otherwise
- * returns the original coordinates unchanged.
- */
-export function clampMenuPosition(
-  clickX: number,
-  clickY: number,
-  menuWidth: number,
-  menuHeight: number,
-  viewportWidth: number,
-  viewportHeight: number,
-  padding = 8,
-): Position {
-  const overflowX = (clickX + menuWidth + padding) - viewportWidth;
-  const overflowY = (clickY + menuHeight + padding) - viewportHeight;
-  return {
-    x: overflowX > 0 ? clickX - overflowX : clickX,
-    y: overflowY > 0 ? clickY - overflowY : clickY,
-  };
-}
 
 // ── ELK radial root resolution ─────────────────────────────────────
 

@@ -24,7 +24,6 @@ import { CosmicIndicatorV3 } from './indicator/CallIndicator';
 import { VoiceCallPill } from './VoiceCallPill';
 import type { LevelContext, LevelMeterDeps } from './useAudioLevel';
 import { resetVoiceCallStoreForTests, useVoiceCallStore, voiceCall } from './voiceCallStore';
-import { useVoiceUsage, usageMinutes } from './useVoiceUsage';
 import { FAKE_ANSWER, FAKE_OFFER, FakePeer, FakeStream } from './__tests__/voice-fakes';
 
 const CHAT = 'disp_chat';
@@ -449,32 +448,6 @@ describe('the disclosure', () => {
     fireEvent.click(await screen.findByTestId('voice-disclosure-accept'));
     await waitFor(() => expect(useVoiceCallStore.getState().disclosureError).toBe("Voice couldn't save your answer. Try again."));
     expect(getUserMedia).not.toHaveBeenCalled();
-  });
-});
-
-describe('useVoiceUsage (for the voice settings card, #5160)', () => {
-  function Usage({ phase }: { phase: 'idle' | 'live' }) {
-    const usage = useVoiceUsage(phase);
-    return usage ? <span data-testid="usage">{usageMinutes(usage.minutes)} ${usage.dollars.toFixed(2)}</span> : null;
-  }
-
-  it("reads today's minutes and cost from main, and again when the phase changes", async () => {
-    const { rerender } = render(<Usage phase="idle" />);
-    expect(await screen.findByTestId('usage')).toHaveTextContent('12 min $0.50');
-    usageToday = { minutes: 15, dollars: 0.65 };
-    rerender(<Usage phase="live" />);
-    await waitFor(() => expect(screen.getByTestId('usage')).toHaveTextContent('15 min $0.65'));
-  });
-
-  it('is null when the usage is malformed', async () => {
-    usageToday = { minutes: -1, dollars: 'free' };
-    render(<Usage phase="idle" />);
-    await waitFor(() => expect(getUsage).toHaveBeenCalled());
-    expect(screen.queryByTestId('usage')).toBeNull();
-  });
-
-  it.each([[0, '0 min'], [0.2, '<1 min'], [0.49, '<1 min'], [0.5, '1 min'], [12.4, '12 min']])('usageMinutes(%s) is %s', (minutes, text) => {
-    expect(usageMinutes(minutes)).toBe(text);
   });
 });
 

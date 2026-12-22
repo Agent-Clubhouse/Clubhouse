@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
-  ALIVE_FLOOR, CONTAINMENT_NDC, INDICATOR_STATES, MAX_CLOUD_SCALE, MIN_INDICATOR_SIZE, REAL_DT_MAX_S, REDUCED_MOTION_AMP, SILENCE_HOLD_S,
-  cloudScale, coronaAlpha, createClock, isIndicatorState, layoutFor, phaseRates, rawLevel, resolvePicture, stepClock, suspendClock, waveAmplitude,
+  ALIVE_FLOOR, INDICATOR_STATES, MAX_CLOUD_SCALE, REAL_DT_MAX_S, REDUCED_MOTION_AMP, SILENCE_HOLD_S,
+  cloudScale, coronaAlpha, createClock, isIndicatorState, phaseRates, rawLevel, resolvePicture, stepClock, suspendClock, waveAmplitude,
   type IndicatorClock, type IndicatorProps,
 } from './indicator-state';
 
@@ -167,35 +167,10 @@ describe('muted (clarification 3)', () => {
   });
 });
 
-describe('§5 layout and containment (B3), clarification 2: 12% of the half-width = 6% of the side', () => {
-  it.each([[320, 320], [390, 390], [430, 430], [1200, 300], [200, 900], [48, 48], [57, 83]])('fits a %i × %i box', (w, h) => {
-    const L = layoutFor(w, h)!;
-    expect(L.outerR).toBeCloseTo(CONTAINMENT_NDC * (Math.min(w, h) >> 0) / 2, 0);
-    // The margin outside r = 0.88, as a share of the full side: 6%.
-    expect((L.half - L.outerR) / L.size).toBeCloseTo(0.06, 9);
-    expect(L.cx - L.half).toBeGreaterThanOrEqual(0);
-    expect(L.cy - L.half).toBeGreaterThanOrEqual(0);
-    // The sanctuary: picture above the waveform with a gap, both inside it.
-    expect(L.pictureCy + L.pictureR).toBeLessThan(L.waveCy - L.waveHalfMax);
-    expect(Math.hypot(L.waveWidth / 2, L.waveCy + L.waveHalfMax - L.cy)).toBeLessThan(L.sanctuaryR);
-    expect(L.cy - (L.pictureCy - L.pictureR)).toBeLessThan(L.sanctuaryR);
-  });
-
-  it('uses 7 bars at 140 px and under, the harmonic trace at 220 px and up', () => {
-    expect(layoutFor(140, 140)!.bars).toBe(7);
-    expect(layoutFor(141, 141)!.bars).toBe(9);
-    expect(layoutFor(219, 219)!.harmonicTrace).toBe(false);
-    expect(layoutFor(220, 220)!.harmonicTrace).toBe(true);
-  });
-
+describe('cloud scale', () => {
   it('caps the cloud scale at peak speak', () => {
     const peak = run(createClock('speak'), 0, 240, 60, { state: 'speak', level: 1 }).at(-1)!;
     expect(cloudScale(peak)).toBeLessThanOrEqual(MAX_CLOUD_SCALE + 1e-9);
     expect(cloudScale(peak)).toBeGreaterThan(1.1);
-  });
-
-  it('draws nothing in a box too small or not measured yet', () => {
-    expect(layoutFor(MIN_INDICATOR_SIZE - 1, 500)).toBeNull();
-    expect(layoutFor(Number.NaN, 300)).toBeNull();
   });
 });

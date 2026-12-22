@@ -14,7 +14,7 @@ vi.mock('electron', () => ({ app: { getPath: () => '/tmp/clubhouse-test' } }));
 vi.mock('../../services/log-service', () => ({ appLog: vi.fn() }));
 
 import {
-  addAntigravityTemplateMcpServers, antigravityWorkspaceMcpPath, awaitAuthenticatedBridge, AntigravityMcpConfigError,
+  awaitAuthenticatedBridge, AntigravityMcpConfigError,
   bridgeMemberText, buildAntigravityAcpBridgeServer, checkClubhouseCollisions, CREATED_SKELETON, fileReceiptStore,
   findClubhouseCollision, isAntigravityWorkspaceMcpPath, managedMemberText, memoryReceiptStore,
   mergeAntigravityMcpServers, mergeAntigravityWorkspaceMcp, planAntigravityAcpMcpServers, restoreAntigravityWorkspaceMcp,
@@ -88,7 +88,7 @@ describe('workspace files on disk', () => {
     worktree = path.join(tmp, 'wt');
     await fsp.mkdir(path.join(home, '.gemini', 'config'), { recursive: true });
     await fsp.mkdir(worktree);
-    file = antigravityWorkspaceMcpPath(worktree);
+    file = path.join(worktree, '.agents', 'mcp_config.json');
     store = memoryReceiptStore();
     previousStore = setAntigravityReceiptStore(store);
     configPipeline._resetForTesting();
@@ -258,7 +258,7 @@ describe('workspace files on disk', () => {
     await writeUserFile();
     const alias = path.join(tmp, 'wt-alias');
     await fsp.symlink(worktree, alias);
-    const aliasFile = antigravityWorkspaceMcpPath(alias);
+    const aliasFile = path.join(alias, '.agents', 'mcp_config.json');
     await configPipeline.snapshotFile('agent-a', aliasFile);
     await mergeAntigravityWorkspaceMcp(alias, { bridgeScriptPath: BRIDGE });
     await configPipeline.snapshotFile('agent-b', file);
@@ -368,15 +368,6 @@ describe('workspace files on disk', () => {
     it('refuses a managed server named clubhouse', async () => {
       await expect(mergeAntigravityMcpServers(worktree, { clubhouse: A }, opts())).rejects.toMatchObject({ code: 'collision' });
     });
-  });
-
-  it('template servers become the person\'s and a taken name is refused', async () => {
-    await writeUserFile();
-    await addAntigravityTemplateMcpServers(worktree, { t: { command: 't' } }, opts());
-    await mergeAntigravityWorkspaceMcp(worktree, opts());
-    await restoreAntigravityWorkspaceMcp(file, opts());
-    expect(await read()).toContain('"t": {"command":"t"}');
-    await expect(addAntigravityTemplateMcpServers(worktree, { github: { command: 'g' } }, opts())).rejects.toMatchObject({ code: 'ambiguous_ownership' });
   });
 
   it('no path writes under HOME/.gemini; global bytes unchanged', async () => {
