@@ -7,7 +7,7 @@ import { isTemplateTarget, isTemplateChange } from '../../shared/remote-managed-
 import { isManagedSetupTarget, isManagedSetupChange } from '../../shared/remote-managed-setup';
 import { humanRoleWindow } from '../services/human-role-window';
 import { isAgentLaunchCatalogTarget } from '../../shared/remote-agent-launch-catalog';
-import { isCheckpointTarget } from '../../shared/remote-checkpoint-operation';
+import { isCheckpointTarget, type CheckpointChange } from '../../shared/remote-checkpoint-operation';
 import { isUpdateRecoveryAction, type UpdateRecoveryAction } from '../../shared/annex-update-recovery';
 import type { RuntimeMode } from '../../shared/agent-runtime-switch';
 import type { RemoteMarketplaceIntent } from '../../shared/annex-marketplace';
@@ -27,6 +27,7 @@ import * as annexPeers from '../services/annex-peers';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { assertDesktopChatAnswer } from '../../shared/desktop-mobile-commands';
 import { stringArg, numberArg, objectArg, arrayArg, booleanArg, digestSinceArg, withHostSender, withHostValidatedArgs } from './validation';
+import { reviewedOperationHandler, withReadProof } from './reviewed-operation-handler';
 import type { DigestSince } from '../../shared/group-project-types';
 import { parseHostAvailabilityTarget, parseHostAvailabilityChange } from '../../shared/host-availability';
 import { withSettingsSurface } from '../services/settings-audit';
@@ -37,9 +38,9 @@ import { parseRelationshipAction, parseRelationshipAdmission, parseRelationshipS
 import type { LocalTerminalDropIntent, TerminalDropManifest, LocalTerminalDropOperation } from '../../shared/terminal-file-drop';
 import { parseAgentHelperTemplateChange } from '../services/annex-agent-helper-template';
 import { isAgentHelperTemplateTarget, isAgentHelperTemplateAdmission } from '../../shared/remote-agent-helper-template';
-import { isAgentIconTarget, AGENT_ICON_LIMITS } from '../../shared/remote-agent-icon';
-import { isFolderSettingTarget, isFolderSettingValue } from '../../shared/remote-folder-setting';
-import { isHostOperationCommit, isRevision } from '../../shared/remote-host-operation';
+import { isAgentIconTarget, AGENT_ICON_LIMITS, type AgentIconChange } from '../../shared/remote-agent-icon';
+import { isFolderSettingTarget, isFolderSettingValue, type FolderSettingChange } from '../../shared/remote-folder-setting';
+import { isRevision } from '../../shared/remote-host-operation';
 import { parsePairingRecoveryRequest } from '../../shared/annex-pairing-recovery';
 import { randomBytes } from 'crypto';
 import { isAgentInstructionsTarget, isAgentInstructionsChange } from '../../shared/remote-agent-instructions';
@@ -1519,62 +1520,28 @@ export function registerAnnexClientHandlers(): void {
   const humanWindow = (event: Electron.IpcMainInvokeEvent, code: string) => {
     if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error(code);
   };
-  const record = (v: unknown, keys: string[]): Record<string, unknown> => {
-    if (!v || typeof v !== 'object' || Array.isArray(v) || Object.keys(v).some(k => !keys.includes(k))) throw new Error('invalid_request');
-    return v as Record<string, unknown>;
-  };
-  ipcMain.handle(IPC.ANNEX_CLIENT.CHECKPOINT_OPERATION, withHostSender(async (event, host: string, action: string, raw: unknown) => {
-    humanWindow(event, 'checkpoint_human_window_required');
-    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
-    if (action === 'read' && isCheckpointTarget(raw)) return annexClient.requestCheckpoint(host, raw);
-    if (action === 'review') {
-      const change = record(raw, ['target', 'revision', 'action', 'force']);
-      if (!isCheckpointTarget(change.target) || !isRevision(change.revision) || change.action !== 'revert' && change.action !== 'undo'
-        || change.force !== undefined && typeof change.force !== 'boolean' || change.action === 'undo' && change.force === true) throw new Error('checkpoint_invalid');
-      return annexClient.reviewCheckpoint(host, { target: change.target, revision: change.revision, action: change.action, ...(change.force !== undefined && { force: change.force as boolean }) });
-    }
-    const input = record(raw, ['target', 'operation', 'admission']);
-    if (isCheckpointTarget(input.target)) {
-      if (action === 'submit' && isHostOperationCommit({ operation: input.operation, admission: input.admission })) return annexClient.submitCheckpoint(host, input.target, { operation: input.operation as string, admission: input.admission as string });
-      if (action === 'status' && typeof input.operation === 'string' && /^[a-f0-9-]{36}$/.test(input.operation) && input.admission === undefined) return annexClient.requestCheckpointOutcome(host, input.target, input.operation);
-    }
-    throw new Error('checkpoint_invalid');
-  }, IPC.ANNEX_CLIENT.CHECKPOINT_OPERATION));
-  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_ICON, withHostSender(async (event, host: string, action: string, raw: unknown) => {
-    humanWindow(event, 'agent_icon_human_window_required');
-    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
-    if (action === 'read' && isAgentIconTarget(raw)) return annexClient.requestAgentIcon(host, raw);
-    if (action === 'review') {
-      const change = record(raw, ['target', 'revision', 'action', 'image']);
-      if (!isAgentIconTarget(change.target) || !isRevision(change.revision)) throw new Error('agent_icon_invalid');
-      if (change.action === 'remove' && Object.keys(change).length === 3) return annexClient.reviewAgentIcon(host, { target: change.target, revision: change.revision, action: 'remove' });
-      if (change.action === 'set' && Object.keys(change).length === 4 && typeof change.image === 'string' && change.image.length <= AGENT_ICON_LIMITS.dataUrlChars
-        && change.image.startsWith('data:image/png;base64,')) return annexClient.reviewAgentIcon(host, { target: change.target, revision: change.revision, action: 'set', image: change.image });
-      throw new Error('agent_icon_invalid');
-    }
-    const input = record(raw, ['target', 'operation', 'admission']);
-    if (isAgentIconTarget(input.target)) {
-      if (action === 'submit' && isHostOperationCommit({ operation: input.operation, admission: input.admission })) return annexClient.submitAgentIcon(host, input.target, { operation: input.operation as string, admission: input.admission as string });
-      if (action === 'status' && typeof input.operation === 'string' && /^[a-f0-9-]{36}$/.test(input.operation) && input.admission === undefined) return annexClient.requestAgentIconOutcome(host, input.target, input.operation);
-    }
-    throw new Error('agent_icon_invalid');
-  }, IPC.ANNEX_CLIENT.AGENT_ICON));
-  ipcMain.handle(IPC.ANNEX_CLIENT.FOLDER_SETTINGS, withHostSender(async (event, host: string, action: string, raw?: unknown) => {
-    humanWindow(event, 'folder_setting_human_window_required');
-    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
-    if (action === 'read') return annexClient.requestFolderSettings(host);
-    if (action === 'review') {
-      const change = record(raw, ['target', 'revision', 'expected', 'value']);
-      if (!isFolderSettingTarget(change.target) || !isRevision(change.revision) || !isFolderSettingValue(change.expected) || !isFolderSettingValue(change.value)) throw new Error('folder_setting_invalid');
-      return annexClient.reviewFolderSetting(host, { target: change.target, revision: change.revision, expected: change.expected, value: change.value });
-    }
-    const input = record(raw, ['target', 'operation', 'admission']);
-    if (isFolderSettingTarget(input.target)) {
-      if (action === 'submit' && isHostOperationCommit({ operation: input.operation, admission: input.admission })) return annexClient.submitFolderSetting(host, input.target, { operation: input.operation as string, admission: input.admission as string });
-      if (action === 'status' && typeof input.operation === 'string' && /^[a-f0-9-]{36}$/.test(input.operation) && input.admission === undefined) return annexClient.requestFolderSettingOutcome(host, input.target, input.operation);
-    }
-    throw new Error('folder_setting_invalid');
-  }, IPC.ANNEX_CLIENT.FOLDER_SETTINGS));
+  const humanOnly = (prefix: string) => (event: Electron.IpcMainInvokeEvent): [] => { humanWindow(event, `${prefix}_human_window_required`); return []; };
+  ipcMain.handle(IPC.ANNEX_CLIENT.CHECKPOINT_OPERATION, reviewedOperationHandler(IPC.ANNEX_CLIENT.CHECKPOINT_OPERATION, humanOnly('checkpoint'), {
+    prefix: 'checkpoint', isTarget: isCheckpointTarget, changeKeys: ['target', 'revision', 'action', 'force'],
+    isChange: (change: Record<string, unknown>): change is Record<string, unknown> & CheckpointChange => isCheckpointTarget(change.target) && isRevision(change.revision) && (change.action === 'revert' || change.action === 'undo')
+      && (change.force === undefined || typeof change.force === 'boolean') && !(change.action === 'undo' && change.force === true),
+    read: annexClient.requestCheckpoint, submit: annexClient.submitCheckpoint, outcome: annexClient.requestCheckpointOutcome,
+    review: (host, { target, revision, action, force }) => annexClient.reviewCheckpoint(host, { target, revision, action, ...(force !== undefined && { force }) }),
+  }));
+  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_ICON, reviewedOperationHandler(IPC.ANNEX_CLIENT.AGENT_ICON, humanOnly('agent_icon'), {
+    prefix: 'agent_icon', isTarget: isAgentIconTarget, changeKeys: ['target', 'revision', 'action', 'image'],
+    isChange: (change: Record<string, unknown>): change is Record<string, unknown> & AgentIconChange => isAgentIconTarget(change.target) && isRevision(change.revision)
+      && (change.action === 'remove' && Object.keys(change).length === 3 || change.action === 'set' && Object.keys(change).length === 4 && typeof change.image === 'string'
+        && change.image.length <= AGENT_ICON_LIMITS.dataUrlChars && change.image.startsWith('data:image/png;base64,')),
+    read: annexClient.requestAgentIcon, review: annexClient.reviewAgentIcon, submit: annexClient.submitAgentIcon, outcome: annexClient.requestAgentIconOutcome,
+  }));
+  ipcMain.handle(IPC.ANNEX_CLIENT.FOLDER_SETTINGS, reviewedOperationHandler(IPC.ANNEX_CLIENT.FOLDER_SETTINGS, humanOnly('folder_setting'), {
+    prefix: 'folder_setting', isTarget: isFolderSettingTarget, changeKeys: ['target', 'revision', 'expected', 'value'],
+    isChange: (change: Record<string, unknown>): change is Record<string, unknown> & FolderSettingChange => isFolderSettingTarget(change.target) && isRevision(change.revision) && isFolderSettingValue(change.expected) && isFolderSettingValue(change.value),
+    // One read lists every folder setting, so it names no target.
+    otherRead: (action, _raw, host) => action === 'read' ? annexClient.requestFolderSettings(host) : undefined, read: host => annexClient.requestFolderSettings(host),
+    review: annexClient.reviewFolderSetting, submit: annexClient.submitFolderSetting, outcome: annexClient.requestFolderSettingOutcome,
+  }));
   ipcMain.handle(IPC.ANNEX_CLIENT.PAIRING_RECOVERY, withHostSender(async (event, fingerprint: unknown, raw: unknown) => {
     const frame = event.senderFrame, window = BrowserWindow.fromWebContents(event.sender), controller = new AbortController();
     const current = () => {
@@ -1692,43 +1659,16 @@ export function registerAnnexClientHandlers(): void {
     stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
     const result = await annexClient.requestOtherAppPreferences(host, document); document.current(); return result;
   }, IPC.ANNEX_CLIENT.GET_OTHER_APP_PREFERENCES));
-  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_INSTRUCTIONS, withHostSender(async (event, host: string, action: string, raw: unknown) => {
-    const document = instructionDocument(event);
-    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
-    let result: unknown;
-    if (action === 'read' && isAgentInstructionsTarget(raw)) result = await annexClient.requestAgentInstructions(host, raw, document);
-    else if (action === 'review') {
-      const input = record(raw, ['target', 'revision', 'content', 'readProof']), { readProof, ...change } = input;
-      if (!isAgentInstructionsChange(change) || typeof readProof !== 'string' || !/^[a-f0-9]{64}$/.test(readProof)) throw new Error('agent_instructions_invalid');
-      result = await annexClient.reviewAgentInstructions(host, { ...change, readProof }, document);
-    } else {
-      const input = record(raw, ['target', 'operation', 'admission']);
-      if (!isAgentInstructionsTarget(input.target)) throw new Error('agent_instructions_invalid');
-      if (action === 'submit' && isHostOperationCommit({ operation: input.operation, admission: input.admission })) result = await annexClient.submitAgentInstructions(host, input.target, { operation: input.operation as string, admission: input.admission as string }, document);
-      else if (action === 'status' && input.admission === undefined && typeof input.operation === 'string' && /^[a-f0-9-]{36}$/.test(input.operation)) result = await annexClient.requestAgentInstructionsOutcome(host, input.target, input.operation, document);
-      else throw new Error('agent_instructions_invalid');
-    }
-    document.current(); return result;
-  }, IPC.ANNEX_CLIENT.AGENT_INSTRUCTIONS));
-  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_PROVIDER_SKILLS, withHostSender(async (event, host: string, action: string, raw: unknown) => {
-    const document = instructionDocument(event);
-    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
-    let result: unknown;
-    if (action === 'inventory' && isAgentProviderSkillsAgent(raw)) result = await annexClient.requestAgentProviderSkillsInventory(host, raw, document);
-    else if (action === 'read' && isAgentProviderSkillsTarget(raw)) result = await annexClient.requestAgentProviderSkills(host, raw, document);
-    else if (action === 'review') {
-      const input = record(raw, ['target', 'revision', 'content', 'readProof']), { readProof, ...change } = input;
-      if (!isAgentProviderSkillsChange(change) || typeof readProof !== 'string' || !/^[a-f0-9]{64}$/.test(readProof)) throw new Error('agent_provider_skills_invalid');
-      result = await annexClient.reviewAgentProviderSkills(host, { ...change, readProof }, document);
-    } else {
-      const input = record(raw, ['target', 'operation', 'admission']);
-      if (!isAgentProviderSkillsTarget(input.target)) throw new Error('agent_provider_skills_invalid');
-      if (action === 'submit' && isHostOperationCommit({ operation: input.operation, admission: input.admission })) result = await annexClient.submitAgentProviderSkills(host, input.target, { operation: input.operation as string, admission: input.admission as string }, document);
-      else if (action === 'status' && input.admission === undefined && typeof input.operation === 'string' && /^[a-f0-9-]{36}$/.test(input.operation)) result = await annexClient.requestAgentProviderSkillsOutcome(host, input.target, input.operation, document);
-      else throw new Error('agent_provider_skills_invalid');
-    }
-    document.current(); return result;
-  }, IPC.ANNEX_CLIENT.AGENT_PROVIDER_SKILLS));
+  const openDocument = (event: Electron.IpcMainInvokeEvent): [annexClient.InstructionDocumentScope] => [instructionDocument(event)];
+  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_INSTRUCTIONS, reviewedOperationHandler(IPC.ANNEX_CLIENT.AGENT_INSTRUCTIONS, openDocument, {
+    prefix: 'agent_instructions', isTarget: isAgentInstructionsTarget, changeKeys: ['target', 'revision', 'content', 'readProof'], isChange: withReadProof(isAgentInstructionsChange),
+    read: annexClient.requestAgentInstructions, review: annexClient.reviewAgentInstructions, submit: annexClient.submitAgentInstructions, outcome: annexClient.requestAgentInstructionsOutcome,
+  }));
+  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_PROVIDER_SKILLS, reviewedOperationHandler(IPC.ANNEX_CLIENT.AGENT_PROVIDER_SKILLS, openDocument, {
+    prefix: 'agent_provider_skills', isTarget: isAgentProviderSkillsTarget, changeKeys: ['target', 'revision', 'content', 'readProof'], isChange: withReadProof(isAgentProviderSkillsChange),
+    otherRead: (action, raw, host, document) => action === 'inventory' && isAgentProviderSkillsAgent(raw) ? annexClient.requestAgentProviderSkillsInventory(host, raw, document) : undefined,
+    read: annexClient.requestAgentProviderSkills, review: annexClient.reviewAgentProviderSkills, submit: annexClient.submitAgentProviderSkills, outcome: annexClient.requestAgentProviderSkillsOutcome,
+  }));
   ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_HOOKS, withHostValidatedArgs(
     [stringArg({ maxLength: 256 }), objectArg<import('../../shared/remote-managed-setup').ManagedSetupTarget>({ validate: isManagedSetupTarget }), objectArg<RemoteHookRequest>({ validate: isRemoteHookRequest })],
     async (event, host, target, request) => {
@@ -1736,78 +1676,22 @@ export function registerAnnexClientHandlers(): void {
       const result = await annexClient.requestManagedHooks(host, target, request, document);
       document.current(); return result;
     }, IPC.ANNEX_CLIENT.MANAGED_HOOKS));
-  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_SETUP, withHostSender(async (event, host: string, action: string, raw: unknown) => {
-    const document = instructionDocument(event);
-    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
-    let result: unknown;
-    if (action === 'read' && isManagedSetupTarget(raw)) result = await annexClient.requestManagedSetup(host, raw, document);
-    else if (action === 'review') {
-      const input = record(raw, ['target', 'revision', 'setup', 'readProof']), { readProof, ...change } = input;
-      if (!isManagedSetupChange(change) || typeof readProof !== 'string' || !/^[a-f0-9]{64}$/.test(readProof)) throw new Error('managed_setup_invalid');
-      result = await annexClient.reviewManagedSetup(host, { ...change, readProof }, document);
-    } else {
-      const input = record(raw, ['target', 'operation', 'admission']);
-      if (!isManagedSetupTarget(input.target)) throw new Error('managed_setup_invalid');
-      if (action === 'submit' && isHostOperationCommit({ operation: input.operation, admission: input.admission })) result = await annexClient.submitManagedSetup(host, input.target, { operation: input.operation as string, admission: input.admission as string }, document);
-      else if (action === 'status' && input.admission === undefined && typeof input.operation === 'string' && /^[a-f0-9-]{36}$/.test(input.operation)) result = await annexClient.requestManagedSetupOutcome(host, input.target, input.operation, document);
-      else throw new Error('managed_setup_invalid');
-    }
-    document.current(); return result;
-  }, IPC.ANNEX_CLIENT.MANAGED_SETUP));
-  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_PARTS, withHostSender(async (event, host: string, action: string, raw: unknown) => {
-    const document = instructionDocument(event);
-    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
-    let result: unknown;
-    if (action === 'read' && isManagedPartTarget(raw)) result = await annexClient.requestManagedParts(host, raw, document);
-    else if (action === 'review') {
-      const input = record(raw, ['target', 'revision', 'action', 'draft', 'readProof']), { readProof, ...change } = input;
-      if (!isManagedPartChange(change) || typeof readProof !== 'string' || !/^[a-f0-9]{64}$/.test(readProof)) throw new Error('managed_parts_invalid');
-      result = await annexClient.reviewManagedParts(host, { ...change, readProof }, document);
-    } else {
-      const input = record(raw, ['target', 'operation', 'admission']);
-      if (!isManagedPartTarget(input.target)) throw new Error('managed_parts_invalid');
-      if (action === 'submit' && isHostOperationCommit({ operation: input.operation, admission: input.admission })) result = await annexClient.submitManagedParts(host, input.target, { operation: input.operation as string, admission: input.admission as string }, document);
-      else if (action === 'status' && input.admission === undefined && typeof input.operation === 'string' && /^[a-f0-9-]{36}$/.test(input.operation)) result = await annexClient.requestManagedPartsOutcome(host, input.target, input.operation, document);
-      else throw new Error('managed_parts_invalid');
-    }
-    document.current(); return result;
-  }, IPC.ANNEX_CLIENT.MANAGED_PARTS));
-  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_SKILLS, withHostSender(async (event, host: string, action: string, raw: unknown) => {
-    const document = instructionDocument(event);
-    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
-    let result: unknown;
-    if (action === 'read' && isManagedPartTarget(raw)) result = await annexClient.requestManagedSkills(host, raw, document);
-    else if (action === 'review') {
-      const change = record(raw, ['target', 'revision', 'action', 'draft', 'readProof']);
-      if (!isLocalManagedSkillChange(change)) throw new Error('managed_skills_invalid');
-      result = await annexClient.reviewManagedSkills(host, change, document);
-    } else {
-      const input = record(raw, ['target', 'operation', 'admission']);
-      if (!isManagedPartTarget(input.target)) throw new Error('managed_skills_invalid');
-      if (action === 'submit' && isHostOperationCommit({ operation: input.operation, admission: input.admission })) result = await annexClient.submitManagedSkills(host, input.target, { operation: input.operation as string, admission: input.admission as string }, document);
-      else if (action === 'status' && input.admission === undefined && typeof input.operation === 'string' && /^[a-f0-9-]{36}$/.test(input.operation)) result = await annexClient.requestManagedSkillsOutcome(host, input.target, input.operation, document);
-      else throw new Error('managed_skills_invalid');
-    }
-    document.current(); return result;
-  }, IPC.ANNEX_CLIENT.MANAGED_SKILLS));
-  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_MCPS, withHostSender(async (event, host: string, action: string, raw: unknown) => {
-    const document = instructionDocument(event);
-    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
-    let result: unknown;
-    if (action === 'read' && isManagedPartTarget(raw)) result = await annexClient.requestManagedMcps(host, raw, document);
-    else if (action === 'review') {
-      const change = record(raw, ['target', 'revision', 'action', 'draft', 'readProof']);
-      if (!isLocalManagedMcpChange(change)) throw new Error('managed_mcps_invalid');
-      result = await annexClient.reviewManagedMcps(host, change, document);
-    } else {
-      const input = record(raw, ['target', 'operation', 'admission']);
-      if (!isManagedPartTarget(input.target)) throw new Error('managed_mcps_invalid');
-      if (action === 'submit' && isHostOperationCommit({ operation: input.operation, admission: input.admission })) result = await annexClient.submitManagedMcps(host, input.target, { operation: input.operation as string, admission: input.admission as string }, document);
-      else if (action === 'status' && input.admission === undefined && typeof input.operation === 'string' && /^[a-f0-9-]{36}$/.test(input.operation)) result = await annexClient.requestManagedMcpsOutcome(host, input.target, input.operation, document);
-      else throw new Error('managed_mcps_invalid');
-    }
-    document.current(); return result;
-  }, IPC.ANNEX_CLIENT.MANAGED_MCPS));
+  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_SETUP, reviewedOperationHandler(IPC.ANNEX_CLIENT.MANAGED_SETUP, openDocument, {
+    prefix: 'managed_setup', isTarget: isManagedSetupTarget, changeKeys: ['target', 'revision', 'setup', 'readProof'], isChange: withReadProof(isManagedSetupChange),
+    read: annexClient.requestManagedSetup, review: annexClient.reviewManagedSetup, submit: annexClient.submitManagedSetup, outcome: annexClient.requestManagedSetupOutcome,
+  }));
+  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_PARTS, reviewedOperationHandler(IPC.ANNEX_CLIENT.MANAGED_PARTS, openDocument, {
+    prefix: 'managed_parts', isTarget: isManagedPartTarget, changeKeys: ['target', 'revision', 'action', 'draft', 'readProof'], isChange: withReadProof(isManagedPartChange),
+    read: annexClient.requestManagedParts, review: annexClient.reviewManagedParts, submit: annexClient.submitManagedParts, outcome: annexClient.requestManagedPartsOutcome,
+  }));
+  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_SKILLS, reviewedOperationHandler(IPC.ANNEX_CLIENT.MANAGED_SKILLS, openDocument, {
+    prefix: 'managed_skills', isTarget: isManagedPartTarget, changeKeys: ['target', 'revision', 'action', 'draft', 'readProof'], isChange: isLocalManagedSkillChange,
+    read: annexClient.requestManagedSkills, review: annexClient.reviewManagedSkills, submit: annexClient.submitManagedSkills, outcome: annexClient.requestManagedSkillsOutcome,
+  }));
+  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_MCPS, reviewedOperationHandler(IPC.ANNEX_CLIENT.MANAGED_MCPS, openDocument, {
+    prefix: 'managed_mcps', isTarget: isManagedPartTarget, changeKeys: ['target', 'revision', 'action', 'draft', 'readProof'], isChange: isLocalManagedMcpChange,
+    read: annexClient.requestManagedMcps, review: annexClient.reviewManagedMcps, submit: annexClient.submitManagedMcps, outcome: annexClient.requestManagedMcpsOutcome,
+  }));
   ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_LAUNCH_CATALOG, withHostSender(async (event, host: string, target: unknown) => {
     const document = instructionDocument(event);
     stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
@@ -1815,63 +1699,19 @@ export function registerAnnexClientHandlers(): void {
     const result = await annexClient.requestAgentLaunchCatalog(host, target, document);
     document.current(); return result;
   }, IPC.ANNEX_CLIENT.AGENT_LAUNCH_CATALOG));
-  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_TEMPLATES, withHostSender(async (event, host: string, action: string, raw: unknown) => {
-    const document = instructionDocument(event);
-    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
-    let result: unknown;
-    if (action === 'read' && isTemplateTarget(raw)) result = await annexClient.requestManagedTemplates(host, raw, document);
-    else if (action === 'review') {
-      const input = record(raw, ['target', 'revision', 'action', 'draft', 'consumers', 'readProof']), { readProof, ...change } = input;
-      if (!isTemplateChange(change) || typeof readProof !== 'string' || !/^[a-f0-9]{64}$/.test(readProof)) throw new Error('managed_templates_invalid');
-      result = await annexClient.reviewManagedTemplates(host, { ...change, readProof }, document);
-    } else {
-      const input = record(raw, ['target', 'operation', 'admission']);
-      if (!isTemplateTarget(input.target)) throw new Error('managed_templates_invalid');
-      if (action === 'submit' && isHostOperationCommit({ operation: input.operation, admission: input.admission })) result = await annexClient.submitManagedTemplates(host, input.target, { operation: input.operation as string, admission: input.admission as string }, document);
-      else if (action === 'status' && input.admission === undefined && typeof input.operation === 'string' && /^[a-f0-9-]{36}$/.test(input.operation)) result = await annexClient.requestManagedTemplatesOutcome(host, input.target, input.operation, document);
-      else throw new Error('managed_templates_invalid');
-    }
-    document.current(); return result;
-  }, IPC.ANNEX_CLIENT.MANAGED_TEMPLATES));
-  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_PROVIDER_MCP, withHostSender(async (event, host: string, action: string, raw: unknown) => {
-    const document = instructionDocument(event);
-    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
-    let result: unknown;
-    if (action === 'read' && isAgentProviderMcpTarget(raw)) result = await annexClient.requestAgentProviderMcp(host, raw, document);
-    else if (action === 'review') {
-      const input = record(raw, ['target', 'revision', 'content', 'readProof']), { readProof, ...change } = input;
-      if (!isAgentProviderMcpChangeShape(change) || typeof readProof !== 'string' || !/^[a-f0-9]{64}$/.test(readProof)) throw new Error('agent_provider_mcp_invalid');
-      if (!providerMcpMessageFits({ revision: change.revision, content: change.content })) throw new Error('agent_provider_mcp_too_large');
-      if (!isAgentProviderMcpChange(change)) throw new Error('agent_provider_mcp_invalid');
-      result = await annexClient.reviewAgentProviderMcp(host, { ...change, readProof }, document);
-    } else {
-      const input = record(raw, ['target', 'operation', 'admission']);
-      if (!isAgentProviderMcpTarget(input.target)) throw new Error('agent_provider_mcp_invalid');
-      if (action === 'submit' && isHostOperationCommit({ operation: input.operation, admission: input.admission })) result = await annexClient.submitAgentProviderMcp(host, input.target, { operation: input.operation as string, admission: input.admission as string }, document);
-      else if (action === 'status' && input.admission === undefined && typeof input.operation === 'string' && /^[a-f0-9-]{36}$/.test(input.operation)) result = await annexClient.requestAgentProviderMcpOutcome(host, input.target, input.operation, document);
-      else throw new Error('agent_provider_mcp_invalid');
-    }
-    document.current(); return result;
-  }, IPC.ANNEX_CLIENT.AGENT_PROVIDER_MCP));
-  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_PERMISSIONS, withHostSender(async (event, host: string, action: string, raw: unknown) => {
-    const document = instructionDocument(event);
-    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
-    let result: unknown;
-    if (action === 'read' && isAgentPermissionsTarget(raw)) result = await annexClient.requestAgentPermissions(host, raw, document);
-    else if (action === 'review') {
-      const input = record(raw, ['target', 'revision', 'content', 'readProof']), { readProof, ...change } = input;
-      if (!isAgentPermissionsChangeShape(change) || typeof readProof !== 'string' || !/^[a-f0-9]{64}$/.test(readProof)) throw new Error('agent_permissions_invalid');
-      if (!permissionsMessageFits({ revision: change.revision, content: change.content })) throw new Error('agent_permissions_too_large');
-      if (!isAgentPermissionsChange(change)) throw new Error('agent_permissions_invalid');
-      result = await annexClient.reviewAgentPermissions(host, { ...change, readProof }, document);
-    } else {
-      const input = record(raw, ['target', 'operation', 'admission']);
-      if (!isAgentPermissionsTarget(input.target)) throw new Error('agent_permissions_invalid');
-      if (action === 'submit' && isHostOperationCommit({ operation: input.operation, admission: input.admission })) result = await annexClient.submitAgentPermissions(host, input.target, { operation: input.operation as string, admission: input.admission as string }, document);
-      else if (action === 'status' && input.admission === undefined && typeof input.operation === 'string' && /^[a-f0-9-]{36}$/.test(input.operation)) result = await annexClient.requestAgentPermissionsOutcome(host, input.target, input.operation, document);
-      else throw new Error('agent_permissions_invalid');
-    }
-    document.current(); return result;
-  }, IPC.ANNEX_CLIENT.AGENT_PERMISSIONS));
+  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_TEMPLATES, reviewedOperationHandler(IPC.ANNEX_CLIENT.MANAGED_TEMPLATES, openDocument, {
+    prefix: 'managed_templates', isTarget: isTemplateTarget, changeKeys: ['target', 'revision', 'action', 'draft', 'consumers', 'readProof'], isChange: withReadProof(isTemplateChange),
+    read: annexClient.requestManagedTemplates, review: annexClient.reviewManagedTemplates, submit: annexClient.submitManagedTemplates, outcome: annexClient.requestManagedTemplatesOutcome,
+  }));
+  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_PROVIDER_MCP, reviewedOperationHandler(IPC.ANNEX_CLIENT.AGENT_PROVIDER_MCP, openDocument, {
+    prefix: 'agent_provider_mcp', isTarget: isAgentProviderMcpTarget, changeKeys: ['target', 'revision', 'content', 'readProof'], isChange: withReadProof(isAgentProviderMcpChange),
+    isTooLarge: change => withReadProof(isAgentProviderMcpChangeShape)(change) && !providerMcpMessageFits({ revision: change.revision, content: change.content }),
+    read: annexClient.requestAgentProviderMcp, review: annexClient.reviewAgentProviderMcp, submit: annexClient.submitAgentProviderMcp, outcome: annexClient.requestAgentProviderMcpOutcome,
+  }));
+  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_PERMISSIONS, reviewedOperationHandler(IPC.ANNEX_CLIENT.AGENT_PERMISSIONS, openDocument, {
+    prefix: 'agent_permissions', isTarget: isAgentPermissionsTarget, changeKeys: ['target', 'revision', 'content', 'readProof'], isChange: withReadProof(isAgentPermissionsChange),
+    isTooLarge: change => withReadProof(isAgentPermissionsChangeShape)(change) && !permissionsMessageFits({ revision: change.revision, content: change.content }),
+    read: annexClient.requestAgentPermissions, review: annexClient.reviewAgentPermissions, submit: annexClient.submitAgentPermissions, outcome: annexClient.requestAgentPermissionsOutcome,
+  }));
 
 }

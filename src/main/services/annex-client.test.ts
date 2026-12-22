@@ -7548,6 +7548,25 @@ describe('annex-client', () => {
         await expect(annexClient.requestAgentInstructions(FP, target, doc.scope)).rejects.toThrow('agent_instructions_not_supported_or_outcome_unknown');
         expect(requests).toHaveLength(2);
       });
+      it('lets an unused admission and the status of a used one expire separately, without another request', async () => {
+        const { HOST_OPERATION_LIMITS } = await import('../../shared/remote-host-operation');
+        let now = 1_000_000; const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+        try {
+          const doc = document(), source = await read(doc.scope), late = ticket(), used = ticket();
+          const change = { target, revision: source.revision, readProof: source.readProof, content };
+          answers.push({ status: 200, body: late }, { status: 200, body: used }, { status: 202, body: receipt(used.operation) }, { status: 200, body: receipt(used.operation) });
+          await annexClient.reviewAgentInstructions(FP, change, doc.scope); await annexClient.reviewAgentInstructions(FP, change, doc.scope);
+          now += HOST_OPERATION_LIMITS.admissionMs - 1;
+          await annexClient.submitAgentInstructions(FP, target, used, doc.scope);
+          now += 1;
+          await expect(annexClient.submitAgentInstructions(FP, target, late, doc.scope)).rejects.toThrow('agent_instructions_transport_retired');
+          now += HOST_OPERATION_LIMITS.receiptMs - 2;
+          expect(await annexClient.requestAgentInstructionsOutcome(FP, target, used.operation, doc.scope)).toMatchObject({ applied: true });
+          now += 1; const before = requests.length;
+          await expect(annexClient.requestAgentInstructionsOutcome(FP, target, used.operation, doc.scope)).rejects.toThrow('agent_instructions_transport_retired');
+          expect(requests).toHaveLength(before);
+        } finally { clock.mockRestore(); }
+      });
       it('charges instruction annotations to the existing shared admission cap before any further POST', async () => {
         const { HOST_OPERATION_LIMITS } = await import('../../shared/remote-host-operation');
         const doc = document(), source = await read(doc.scope), change = { target, revision: source.revision, readProof: source.readProof, content };
