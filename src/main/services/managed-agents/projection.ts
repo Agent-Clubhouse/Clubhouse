@@ -43,7 +43,7 @@ import {
   type ManagedSkillContent,
 } from '../../../shared/managed-agents-types';
 import { ANTIGRAVITY_PATHS, ANTIGRAVITY_PROVIDER_ID } from '../../../shared/providers/antigravity';
-import { BUILTIN_PROVIDER_IDS } from '../../../shared/providers/descriptors';
+import { BUILTIN_PROVIDER_IDS, providerDescriptor } from '../../../shared/providers/descriptors';
 import { canonicalExecutionPlan, canonicalInventory, inventoryBytes, hookExecutionSemantics, finalPlanReviewSnapshot, reviewInventory, reviewText, type ExecutionAdmissionBinding } from './execution-plan';
 import { nativeHookEvent, protectedCompositionContract } from '../../orchestrators/managed-hook-contract';
 import { canonicalHash } from '../asset-catalog/canonical-hash';
@@ -644,7 +644,7 @@ export function planManagedPluginProjection(input: CanonicalProjectionInput): Ca
     estimated: input.estimatedBudget === true,
   });
 
-  if (target.provider === ANTIGRAVITY_PROVIDER_ID && !antigravityBudget.fits) {
+  if (providerDescriptor(target.provider)?.hasManagedInstructionsByteBudget && !antigravityBudget.fits) {
     reasons.push({
       code: 'antigravity_instructions_too_large',
       message: antigravityInstructionsTooLargeMessage(antigravityBudget.bytes, 'save'),

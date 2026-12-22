@@ -13,6 +13,7 @@ import type {
   ManagedPluginForkTarget,
   ManagedPluginLifecycleRequest,
 } from '../../../shared/managed-agents-types';
+import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { Button } from '../../components/Button';
 import { Modal } from '../../components/Modal';
 import { TabList } from '../../components/TabList';
@@ -25,9 +26,9 @@ import { AgentDot, DroppedEnvNote } from './parts-ui';
 const GRID = 'grid grid-cols-[minmax(0,1fr)_minmax(0,140px)_minmax(0,140px)] gap-x-4 items-center';
 
 function formatLabel(format: ManagedPluginFormat): string {
-  if (format === 'claude-code') return 'Claude Code';
+  // An import format, not a provider id: `antigravity` has no descriptor.
   if (format === 'antigravity') return 'Antigravity';
-  return 'Clubhouse / Copilot';
+  return providerDescriptor(format)?.displayName ?? 'Clubhouse / Copilot';
 }
 
 function shortDigest(sha: string): string {

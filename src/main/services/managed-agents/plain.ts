@@ -22,7 +22,7 @@ import { beforeManagedDir, firstStartName } from './before-managed';
 import { mcpBackupPath } from './mcp-backup';
 import { EXCLUDES_MANIFEST, instructionsFileRel, mcpServersOf, renderManagedInstructions, resolveManagedSetup, SKILLS_MANIFEST } from './delivery';
 import { antigravityPlainResults, writeAntigravityInstructionsFile } from './antigravity-instructions';
-import { ANTIGRAVITY_PROVIDER_ID } from '../../../shared/providers/antigravity';
+import { providerDescriptor } from '../../../shared/providers/descriptors';
 
 /** The key the Clubhouse bridge has in every JSON MCP file. Every start writes it again, managed or not (D69). */
 const BRIDGE_KEY = 'clubhouse';
@@ -177,7 +177,7 @@ async function readState(deps: PlainDeps, projectPath: string, agentId: string):
     : undefined;
   let antigravity: PlainState['antigravity'];
   let agyRestoreText: string | null = null;
-  if (provider.id === ANTIGRAVITY_PROVIDER_ID) {
+  if (providerDescriptor(provider.id)?.managedMcpMergeModel === 'shared_user_file') {
     // Legacy marked AGENTS.md from an earlier Clubhouse version (#3792): unwrap or strip the block.
     // New managed Antigravity deliveries (#5893) own AGENTS.md whole without markers and use the standard path below.
     const results = await antigravityPlainResults(worktree);

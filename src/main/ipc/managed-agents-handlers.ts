@@ -27,8 +27,7 @@ import {
   type ManagedTemplateSettings,
   type ProjectPartChoice,
 } from '../../shared/managed-agents-types';
-import { ANTIGRAVITY_PROVIDER_ID } from '../../shared/providers/antigravity';
-import { BUILTIN_PROVIDER_IDS } from '../../shared/providers/descriptors';
+import { BUILTIN_PROVIDER_IDS, providerDescriptor } from '../../shared/providers/descriptors';
 import { replaceManagedWildcards } from '../../shared/wildcard-replacer';
 import { buildWildcardContext } from '../services/agent-wildcards';
 import { dismissMigrationNotice, managedAgents, previewPlain, switchPlain, restartManagedAgent, runningSnapshotFor, statusFor, statusBatchHeads, isAgentWorking } from '../services/managed-agents';
@@ -660,7 +659,7 @@ export function registerManagedAgentsHandlers(): void {
           name: input.agentName?.trim() || 'new-agent',
           color: 'gray',
           createdAt: '',
-          ...(targetProvider === ANTIGRAVITY_PROVIDER_ID && { orchestrator: ANTIGRAVITY_PROVIDER_ID }),
+          ...(providerDescriptor(targetProvider)?.hasManagedInstructionsByteBudget && { orchestrator: targetProvider }),
         };
         const ctx = buildWildcardContext(draftAgent, input.projectPath);
         renderInstructions = (raw: string) => replaceManagedWildcards(raw, ctx);

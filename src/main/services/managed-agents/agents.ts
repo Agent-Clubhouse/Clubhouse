@@ -49,7 +49,7 @@ import {
 import { backupMcpFile, hasMcpFileToKeep, MCP_BACKUP_DIR, mcpBackupPath } from './mcp-backup';
 import { appLog } from '../log-service';
 import { skillsFolderOf } from '../../../shared/skills-folder';
-import { ANTIGRAVITY_PROVIDER_ID } from '../../../shared/providers/antigravity';
+import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { applyTemplateGrants, type TemplateGrantCap } from '../agent-grants-service';
 
 export interface CreateManagedAgentInput {
@@ -227,7 +227,7 @@ export async function prepareManagedAgentCreation(projectPath: string, input: Cr
     await service.checkSetup(setup, {
       projectId,
       providerId: settings.orchestrator,
-      ...(settings.orchestrator === ANTIGRAVITY_PROVIDER_ID && {
+      ...(providerDescriptor(settings.orchestrator)?.hasManagedInstructionsByteBudget && {
         renderInstructions: (raw) => replaceManagedWildcards(raw, buildWildcardContext(draft, projectPath)),
       }),
     });
@@ -458,7 +458,7 @@ async function planConvert(projectPath: string, agent: DurableAgentConfig, workt
   const onDisk = await readInstructionsOf(provider, worktreePath);
   const instructions = await instructionsToKeep(projectPath, agent, onDisk);
   // Antigravity (#3793): MCP servers stay merged in `.agents/mcp_config.json`, while managed AGENTS.md is owned outright by Clubhouse (#5893).
-  const antigravity = provider.id === ANTIGRAVITY_PROVIDER_ID;
+  const antigravity = providerDescriptor(provider.id)?.managedMcpMergeModel === 'shared_user_file';
   // The same checks createPart runs, so the preview and Keep agree.
   let keepInstructions = !!instructions.trim();
   if (keepInstructions) {
@@ -720,7 +720,7 @@ export async function convertToManaged(
       await service.checkSetup(setup, {
         projectId,
         providerId: provider.id,
-        ...(provider.id === ANTIGRAVITY_PROVIDER_ID && {
+        ...(providerDescriptor(provider.id)?.hasManagedInstructionsByteBudget && {
           renderInstructions: (raw) => replaceManagedWildcards(raw, buildWildcardContext(agent, projectPath)),
         }),
       });
@@ -742,7 +742,7 @@ export async function convertToManaged(
     });
   }
   const plan = await planConvert(projectPath, agent, agent.worktreePath, provider);
-  if (provider.id === ANTIGRAVITY_PROVIDER_ID && plan.keepInstructions) {
+  if (providerDescriptor(provider.id)?.hasManagedInstructionsByteBudget && plan.keepInstructions) {
     const rendered = replaceManagedWildcards(plan.instructions, buildWildcardContext(agent, projectPath));
     const budget = evaluateAntigravityInstructionsBudget(rendered);
     if (!budget.fits) {

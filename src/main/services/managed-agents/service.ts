@@ -29,7 +29,7 @@ import { auditChanged, auditChanges, currentSettingsOrigin, withSettingsSurface 
 import { appLog } from '../log-service';
 import type { HookAssetPayload, ManagedPluginPayload, AssetPayload, AssetSource, BlockAssetPayload, CatalogEntry, McpAssetPayload, RuleAssetPayload, SkillAssetPayload } from '../../../shared/asset-catalog-types';
 import type { DurableAgentConfig } from '../../../shared/types';
-import { ANTIGRAVITY_PROVIDER_ID } from '../../../shared/providers/antigravity';
+import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { buildWildcardContext } from '../agent-wildcards';
 import { replaceManagedWildcards } from '../../../shared/wildcard-replacer';
 import {
@@ -1435,7 +1435,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
         serverKeys.add(content.serverKey);
       }
       // Run canonical projection whenever plugins are present or Antigravity's UTF-8 budget applies.
-      if (plugins.length > 0 || planned.providerId === ANTIGRAVITY_PROVIDER_ID) {
+      if (plugins.length > 0 || providerDescriptor(planned.providerId)?.hasManagedInstructionsByteBudget) {
         const inputs = await loadProjectionInputs(next, live);
         for (const selection of plugins) {
           const loaded = inputs.loadedPlugins.get(selection.id);
@@ -1476,7 +1476,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       const project = (await deps.listProjects()).find(p => p.path === projectPath);
       const { providerIdOverride, ...writeOpts } = opts;
       const providerId = providerIdOverride ?? (await deps.resolveProvider?.(projectPath, agent.orchestrator)) ?? agent.orchestrator;
-      const renderInstructions = providerId === ANTIGRAVITY_PROVIDER_ID
+      const renderInstructions = providerDescriptor(providerId)?.hasManagedInstructionsByteBudget
         ? (raw: string) => replaceManagedWildcards(raw, buildWildcardContext(agent, projectPath))
         : undefined;
       const next = await api.checkSetup(setup, {
@@ -1583,7 +1583,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       }
       const keptSetup = { plugins, blocks: keep(input.setup.blocks), skills: keep(input.setup.skills), mcps: withClubhousePart(keep(input.setup.mcps)) };
       const keptSettings = templateSettingsToKeep(input.settings ?? {});
-      if (plugins.length > 0 || keptSettings.orchestrator === ANTIGRAVITY_PROVIDER_ID) {
+      if (plugins.length > 0 || providerDescriptor(keptSettings.orchestrator)?.hasManagedInstructionsByteBudget) {
         const inputs = await loadProjectionInputs(keptSetup, live);
         for (const selection of plugins) {
           const loaded = inputs.loadedPlugins.get(selection.id);
@@ -1756,7 +1756,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       }
       // Validate the complete proposed template (blocked plugins, skill clashes, and Antigravity 24,000-byte UTF-8 budget)
       // BEFORE mutating any consumer or saving the template, even when targets is empty (#6004).
-      if (nextPlugins.length > 0 || next.settings.orchestrator === ANTIGRAVITY_PROVIDER_ID) {
+      if (nextPlugins.length > 0 || providerDescriptor(next.settings.orchestrator)?.hasManagedInstructionsByteBudget) {
         const inputs = await loadProjectionInputs({ ...next.setup, plugins: nextPlugins }, live);
         const templatePlan = planManagedPluginProjection({
           ...inputs,

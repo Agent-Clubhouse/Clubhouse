@@ -15,6 +15,7 @@ import * as fs from 'node:fs/promises';
 import * as sync from 'node:fs';
 import * as path from 'node:path';
 import type { DurableAgentConfig, ManagedProviderTransition } from '../../shared/types';
+import { providerDescriptor } from '../../shared/providers/descriptors';
 import type { OrchestratorProvider } from '../orchestrators/types';
 import { MobileControlError } from './mobile-control';
 import { instructionsFileRel, managedGrantedSkillIds, renderManagedInstructions, resolveManagedSetup } from './managed-agents/delivery';
@@ -187,7 +188,7 @@ export function usesReadOnlyManagedLane(
   provider: Pick<OrchestratorProvider, 'id' | 'conventions' | 'buildMcpArgs'>,
   skillCount: number = (agent.managed?.skills.length ?? 0) + managedGrantedSkillIds(agent as DurableAgentConfig).length,
 ): boolean {
-  if (provider.id !== 'codex-cli'
+  if (!providerDescriptor(provider.id)?.supportsReadOnlyManagedMcpArgs
     || provider.conventions.settingsFormat !== 'toml'
     || !provider.buildMcpArgs
     || skillCount !== 0
@@ -198,7 +199,7 @@ export function usesReadOnlyManagedLane(
 function assertReadOnlyLane(projectPath: string, agent: DurableAgentConfig, provider: OrchestratorProvider, resolved: Awaited<ReturnType<typeof resolveManagedSetup>>, root: RootState): void {
   if (resolved.missing.length) return refuse('managed_parts_missing');
   if (resolved.pluginProjection?.blocked) return refuse('plugin_projection_blocked');
-  if (provider.id !== 'codex-cli' || provider.conventions.settingsFormat !== 'toml' || !provider.buildMcpArgs
+  if (!providerDescriptor(provider.id)?.supportsReadOnlyManagedMcpArgs || provider.conventions.settingsFormat !== 'toml' || !provider.buildMcpArgs
     || resolved.skills.length || resolved.mcps.some((m) => m.droppedEnvValues.length)
     || resolveRuntimeMode(provider.id, agent.runtimeMode).mode !== 'terminal'
     || agent.contextWindow || agent.agentFile || agent.agentSource) return refuse('managed_delivery_unsupported');

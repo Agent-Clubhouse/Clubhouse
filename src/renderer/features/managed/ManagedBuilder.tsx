@@ -12,7 +12,7 @@ import {
   type ManagedSettingsRow,
   type ManagedTemplateSettings,
 } from '../../../shared/managed-agents-types';
-import { ANTIGRAVITY_PROVIDER_ID } from '../../../shared/providers/antigravity';
+import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { Toggle } from '../../components/Toggle';
 import { BlockList, type BuilderAgent } from './BlockList';
 import { LibraryPanel, PartToggleList } from './LibraryPanel';
@@ -174,7 +174,7 @@ export function ManagedBuilder({ target, tab }: { target: BuilderTarget; tab: Bu
   const targetProvider = target.kind === 'draft'
     ? (target.preview?.settings.orchestrator ?? target.provider)
     : target.agent.providerId;
-  const isAntigravity = targetProvider === ANTIGRAVITY_PROVIDER_ID;
+  const isAntigravity = !!providerDescriptor(targetProvider)?.hasManagedInstructionsByteBudget;
   const activePlugins = target.kind === 'agent' && pluginDraft !== null ? pluginDraft : (setup?.plugins ?? []);
   const pluginDraftDirty = target.kind === 'agent' && pluginDraft !== null
     && JSON.stringify(pluginDraft) !== JSON.stringify(setup?.plugins ?? []);

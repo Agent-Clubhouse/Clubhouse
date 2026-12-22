@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { Agent, Project } from '../../../shared/types';
 import { CLUBHOUSE_MCP_PART_ID, isListed, type ManagedTemplate, type ManagedTemplateSettings } from '../../../shared/managed-agents-types';
-import { ANTIGRAVITY_PROVIDER_ID } from '../../../shared/providers/antigravity';
+import { providerDescriptor } from '../../../shared/providers/descriptors';
 import {
   DEFAULT_MAX_HELPERS, MAX_HELPER_LIMIT, ORCHESTRATION_DEFAULTS,
   type OrchestrationAccess, type OrchestrationControl, type OrchestrationPolicyConfig,
@@ -460,7 +460,7 @@ export function BuilderStep({ name, projectName, projectPath, seed, draft, onDra
   const contextOptions = useContextWindowOptions(true, projectPath, resolvedOrchestrator, model === 'default' ? undefined : model);
   const { show: showDispatcher } = useDispatcherConnection();
   const settings = builderSettings(draft, seed, { orchestrator: resolvedOrchestrator, supportsPermissions, defaultAccess, limit });
-  const isAntigravity = resolvedOrchestrator === ANTIGRAVITY_PROVIDER_ID;
+  const isAntigravity = !!providerDescriptor(resolvedOrchestrator)?.hasManagedInstructionsByteBudget;
   const shouldCheckProjection = isAntigravity || (setup.plugins?.length ?? 0) > 0;
   const projectionPreview = useSetupProjectionPreview(
     shouldCheckProjection ? { setup, provider: resolvedOrchestrator, projectPath, agentName: name } : null,
