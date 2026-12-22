@@ -8,13 +8,14 @@ import * as os from 'node:os';
 import { constants, realpathSync, lstatSync } from 'node:fs';
 import { assertManagedProviderPlatform, managedProviderPlatformCapability } from './managed-provider-platform';
 import type { DurableAgentConfig } from '../../shared/types';
+import type { AgentRuntimeMode, ProviderRuntimeSetting } from '../../shared/chat';
 import type { OrchestratorProvider } from '../orchestrators/types';
-import { providerSettingsCommitFence, managedProviderCommitFence, managedProviderMarker, managedProviderStartGuard, prepareManagedProviderTransition, previewManagedProviderTransition, type ManagedProviderPlan } from './managed-provider-transition';
+import { providerSettingsCommitFence, managedProviderCommitFence, managedProviderMarker, managedProviderStartGuard, prepareManagedProviderTransition, previewManagedProviderTransition, usesReadOnlyManagedLane, type ManagedProviderPlan } from './managed-provider-transition';
 import { setGrantedSkills } from './managed-agents/delivery';
 import { CODEX_HELPER_TOOLS_NOTE } from './managed-agents/codex-helper-note';
 
 vi.mock('node:fs/promises', async (original) => ({ ...await original<typeof import('node:fs/promises')>(), open: vi.fn(), lstat: vi.fn() }));
-const state = vi.hoisted(() => ({ catalog: '', revision: 1, text: 'managed instructions', missing: false, runtime: 'terminal', droppedEnv: [] as string[], peers: [] as DurableAgentConfig[], pluginBundle: undefined as LoadedPluginEntry | undefined }));
+const state = vi.hoisted(() => ({ catalog: '', revision: 1, text: 'managed instructions', missing: false, runtime: 'terminal', chatEnabled: true, providerRuntime: undefined as Record<string, ProviderRuntimeSetting> | undefined, settingsReads: 0, droppedEnv: [] as string[], peers: [] as DurableAgentConfig[], pluginBundle: undefined as LoadedPluginEntry | undefined }));
 vi.mock('./asset-catalog/store', async (original) => ({ ...await original<typeof import('./asset-catalog/store')>(), assetCatalogDir: () => state.catalog }));
 vi.mock('./agent-config', () => ({ peekDurableConfigsChecked: async () => ({ readable: true, agents: state.peers }) }));
 vi.mock('./agent-registry', () => ({ agentRegistry: { getAllRegistrations: () => new Map() } }));
@@ -28,9 +29,9 @@ vi.mock('./managed-agents', () => ({ managedAgents: () => ({
   }),
 }) }));
 vi.mock('./chat-runtime-settings', () => ({
-  isChatEnabled: () => true,
-  getSettings: () => Object.fromEntries(['claude-code', 'codex-cli', 'copilot-cli', 'antigravity-cli'].map((id) => [id, { mode: state.runtime }])),
-  resolveRuntimeMode: () => ({ mode: state.runtime }),
+  isChatEnabled: () => state.chatEnabled,
+  // Unset: every CLI at `state.runtime`.
+  getSettings: () => { state.settingsReads++; return state.providerRuntime ?? Object.fromEntries(['claude-code', 'codex-cli', 'copilot-cli', 'antigravity-cli'].map((id) => [id, { mode: state.runtime }])); },
 }));
 
 const provider = (id: string) => ({
@@ -52,7 +53,7 @@ beforeEach(async () => {
   vi.mocked(fs.open).mockImplementation((await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')).open);
   root = await fs.mkdtemp(path.join(os.tmpdir(), 'managed-provider-'));
   project = path.join(root, 'project');
-  state.catalog = path.join(root, 'catalog'); state.revision = 1; state.missing = false; state.text = 'managed instructions'; state.runtime = 'terminal'; state.droppedEnv = []; state.peers = []; state.pluginBundle = undefined;
+  state.catalog = path.join(root, 'catalog'); state.revision = 1; state.missing = false; state.text = 'managed instructions'; state.runtime = 'terminal'; state.chatEnabled = true; state.providerRuntime = undefined; state.settingsReads = 0; state.droppedEnv = []; state.peers = []; state.pluginBundle = undefined;
   await fs.mkdir(project); await fs.mkdir(state.catalog);
   const cwd = path.join(project, 'work'); await fs.mkdir(cwd);
   await fs.writeFile(path.join(cwd, 'CLAUDE.md'), state.text, { mode: 0o640 });
@@ -406,6 +407,16 @@ describe.skipIf(!managedProviderPlatformCapability().supported)('persisted read-
     await fs.mkdir(path.join(agent.worktreePath!, '.agents', 'skills', 'custom'), { recursive: true });
     expect(guard).toThrow();
   });
+  it('refuses once the Chat / CLI setting prefers chat, and not while Chat is off (#5462)', async () => {
+    const guard = await ready(); const start = () => managedProviderStartGuard(project, agent, provider('codex-cli'), agent.worktreePath!, () => agent);
+    expect(guard).not.toThrow();
+    state.runtime = 'chat';
+    expect(guard).toThrow('managed_transition_stale');
+    await expect(start()).rejects.toMatchObject({ code: 'managed_delivery_unsupported' });
+    state.chatEnabled = false;
+    expect(guard).not.toThrow();
+    await expect(start()).resolves.toBeTypeOf('function');
+  });
   it('rejects changed catalog payloads and wrapper/default evidence before creation', async () => {
     const guard = await ready();
     await fs.writeFile(path.join(state.catalog, 'catalog.json'), '{}'); expect(guard).toThrow();
@@ -543,5 +554,28 @@ describe('unsupported managed platform boundary', () => {
     console.log('managed-windows-metadata-diagnostic', JSON.stringify({ scope: 'new test-owned read-only fixture, not original failure capture or equivalence acceptance', cwd,
       asyncReal: await fs.realpath(cwd), syncReal: realpathSync(cwd), asyncRoot: fields(asyncRoot), syncRoot: fields(syncRoot), asyncFile, syncFile: fields(lstatSync(source)) }));
     expect(() => assertManagedProviderPlatform()).toThrow('managed_platform_unsupported');
+  });
+});
+
+describe('read-only lane runtime preference through resolveLaunchPlan (#5462)', () => {
+  /** The mode each saved setting gives with Chat on, spelled out: for no agent override, then chat, then terminal. */
+  const SETTINGS: Array<{ label: string; setting: ProviderRuntimeSetting | undefined; modes: Record<'unset' | AgentRuntimeMode, AgentRuntimeMode> }> = [
+    { label: 'no setting', setting: undefined, modes: { unset: 'chat', chat: 'chat', terminal: 'terminal' } },
+    { label: 'set to terminal', setting: { mode: 'terminal' }, modes: { unset: 'terminal', chat: 'chat', terminal: 'terminal' } },
+    { label: 'set to chat', setting: { mode: 'chat' }, modes: { unset: 'chat', chat: 'chat', terminal: 'terminal' } },
+    { label: 'set to chat with a driver', setting: { mode: 'chat', driver: 'codex_app_server' }, modes: { unset: 'chat', chat: 'chat', terminal: 'terminal' } },
+  ];
+  const OVERRIDES = ['unset', 'chat', 'terminal'] as const;
+  const cases = BUILTIN_PROVIDER_IDS.flatMap((id) => SETTINGS.flatMap(({ label, setting, modes }) => OVERRIDES.flatMap((override) => [true, false].map((chatEnabled) => ({
+    id, label, setting, override, chatEnabled, mode: chatEnabled ? modes[override] : 'terminal',
+  })))));
+
+  it.each(cases)('$id, $label, override $override, Chat enabled $chatEnabled: $mode', ({ id, setting, override, chatEnabled, mode }) => {
+    state.chatEnabled = chatEnabled; state.providerRuntime = setting ? { [id]: setting } : {};
+    // Every CLI gets the lane's file and MCP conventions, so only its descriptor and the mode decide.
+    const eligible = usesReadOnlyManagedLane({ ...agent, ...(override !== 'unset' && { runtimeMode: override }) }, { ...provider('codex-cli'), id });
+    expect(eligible).toBe(id === 'codex-cli' && mode === 'terminal');
+    // The setting is read only on the one CLI with the lane, and never with Chat off.
+    expect(state.settingsReads).toBe(id === 'codex-cli' && chatEnabled ? 1 : 0);
   });
 });

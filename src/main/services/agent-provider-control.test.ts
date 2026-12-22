@@ -40,7 +40,6 @@ const chat = vi.hoisted(() => ({ enabled: true, providerRuntime: undefined as Ch
 vi.mock('./chat-runtime-settings', () => ({
   isChatEnabled: () => chat.enabled,
   getSettings: () => chat.providerRuntime ?? Object.fromEntries(['claude-code', 'codex-cli', 'copilot-cli', 'antigravity-cli'].map((id) => [id, { mode: w.runtime }])),
-  resolveRuntimeMode: () => ({ mode: w.runtime }), // managed-provider-transition still reads it.
 }));
 vi.mock('./agent-runtime/chat-drivers', () => ({ resolveChatDriver: (...args: unknown[]) => { chat.driverLookups.push(args); return chat.driver ? {} : undefined; } }));
 vi.mock('./agent-registry', () => ({ agentRegistry: { get: vi.fn(() => undefined), getAllRegistrations: () => new Map() } }));
