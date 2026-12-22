@@ -22,6 +22,7 @@ import { isSettingsReadV1, type SettingsReadSemantics } from '../../shared/setti
 import { isSettingsDiscoveryV1, type SettingsDiscoveryV1, type SettingsList } from '../../shared/settings-discovery';
 import { fiveLevelOf } from '../../shared/orchestration-policy';
 import { isDisposedAgent, isEffortValue } from '../../shared/agent-helpers';
+import { resolveLaunchPlan } from '../../shared/agent-launch-plan';
 import { hasAsciiControl } from '../../shared/ascii-control';
 import { contextRequestState } from '../../shared/chat/context-request';
 import { isChatDetailsEvidence, type ChatDetailsEvidence } from '../../shared/chat/details-evidence';
@@ -423,12 +424,17 @@ const APP_SECTIONS: ReadonlyArray<Section<AppContext>> = [
       ['chat_enabled', ({ files }) => appValue(files.experimental, chatFlag, chatRuntimeSettings.isChatEnabled())],
       ['provider_runtime', ({ files }) => {
         const saved = chatRuntimeSettings.getSettings();
+        const chatEnabled = chatRuntimeSettings.isChatEnabled();
         const stored: Record<string, string> = {};
         const effective: Record<string, string> = {};
         for (const { id } of getAvailableOrchestrators()) {
           const mode = saved[id]?.mode;
           if (mode) stored[id] = mode;
-          effective[id] = chatRuntimeSettings.resolveRuntimeMode(id).mode;
+          // The launch plan's Chat / CLI preference for an agent with no override (#5462).
+          // Only the preference is read, so the legacy mode, which decides access, is inert.
+          effective[id] = resolveLaunchPlan(null, {
+            request: { kind: 'durable', orchestrator: id }, chatEnabled, providerRuntime: saved, legacyPermissionMode: 'auto',
+          }).runtime.mode;
         }
         if (files.chatRuntime === 'unreadable') return { stored: null, effective, source: 'uncertain' };
         return { stored, effective, source: Object.keys(stored).length > 0 ? 'app' : 'default' };
