@@ -2007,7 +2007,7 @@ describe('annex-server', () => {
       const { colors, terminal, gradients } = NEON_CYBERPUNK_THEME;
       const { snapshot, snapshotTerminal, changed } = await phoneTheme({ type: 'dark', colors, terminal, gradients });
       expect(snapshotTerminal).toEqual(terminal);
-      const expected = { ...colors, accent2: '#ff2090', overlay: '#5d5d83', overlay0: '#434365', overlay1: '#5d5d83', gradients };
+      const expected = { ...colors, accent2: '#ff2090', overlay: '#5d5d83', overlay0: '#434365', overlay1: '#5d5d83', emphasis: colors.text, gradients };
       expect(snapshot).toEqual(expected);
       expect(changed).toEqual({ ...expected, terminalColors: terminal });
     });
