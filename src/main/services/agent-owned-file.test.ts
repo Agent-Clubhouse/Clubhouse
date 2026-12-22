@@ -10,14 +10,15 @@ vi.mock('node:fs/promises', async (original) => { const real = await original<ty
 import { agentOwnedFile, isSafeAgentId } from './agent-owned-file';
 
 const file = agentOwnedFile('note.json', 'test note', 64);
-let root: string;
+let root: string, due = false;
 const folder = (id = 'agent-1') => path.join(root, 'agent-logs', 'chat', id), at = (id?: string) => path.join(folder(id), 'note.json');
 
 beforeEach(() => {
-  root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agent-owned-file-')));
+  // The full name: Windows can give its temp folder as RUNNER~1, and the paths below are compared.
+  root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agent-owned-file-')));
   vi.spyOn(app, 'getPath').mockReturnValue(root);
 });
-afterEach(() => { vi.restoreAllMocks(); fs.rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { vi.restoreAllMocks(); fs.rmSync(root, { recursive: true, force: true }); const missed = due; due = false; expect(missed, 'the planned change never happened').toBe(false); });
 
 describe('a private file per agent', () => {
   it('writes, reads, replaces and removes, and leaves nothing else behind', async () => {
@@ -78,8 +79,8 @@ describe('a private file per agent', () => {
 
   /** Runs `change` just before the nth look at a path. */
   function before(target: () => string, nth: number, change: () => void) {
-    const lstat = fsp.lstat; let seen = 0;
-    vi.spyOn(fsp, 'lstat').mockImplementation((async (...args: Parameters<typeof lstat>) => { if (String(args[0]) === target() && ++seen === nth) change(); return lstat(...args); }) as typeof lstat);
+    const lstat = fsp.lstat; let seen = 0; due = true;
+    vi.spyOn(fsp, 'lstat').mockImplementation((async (...args: Parameters<typeof lstat>) => { if (String(args[0]) === target() && ++seen === nth) { due = false; change(); } return lstat(...args); }) as typeof lstat);
   }
   // Windows doesn't rename a folder that holds an open file, so this can't happen there.
   const foldersMove = it.runIf(process.platform !== 'win32');
