@@ -1882,21 +1882,27 @@ async function buildSnapshotIcons(
   };
 }
 
-type CanvasStateWire = { canvases: unknown[]; activeCanvasId: string; wireDefinitions?: unknown[] };
+type CanvasStateWire = { canvases: unknown[]; activeCanvasId: string; wireDefinitions?: unknown[]; zoneWireDefinitions?: unknown[] };
 
 /** A project's canvases and wires, or the app's with no path. Null when there are none or they can't be read. */
 async function readCanvasState(projectPath?: string): Promise<CanvasStateWire | null> {
   const where = projectPath ? { scope: 'project-local' as const, projectPath } : { scope: 'global' as const };
   try {
-    const [canvases, activeId, wires] = await Promise.all(['canvas-instances', 'canvas-active-id', 'canvas-wires'].map((key) => (
-      // Every snapshot asks, and canvases seldom change: the callers only send these, never edit them.
-      readPluginStorageKey({ pluginId: 'canvas', key, ...where }, { reuseUnchanged: true })
-    )));
+    // Every snapshot asks, and canvases seldom change: the callers only send these, never edit them.
+    const read = (key: string) => readPluginStorageKey({ pluginId: 'canvas', key, ...where }, { reuseUnchanged: true });
+    const [canvases, activeId, wires = [], zoneWires = []] = await Promise.all([
+      read('canvas-instances'),
+      read('canvas-active-id'),
+      // telemetry-exempt: plugin storage reports it. The canvases are still sent, without these.
+      ...['canvas-wires', 'canvas-zone-wires'].map((key) => read(key).catch((): null => null)),
+    ]);
     if (!canvases || !Array.isArray(canvases) || canvases.length === 0) return null;
     return {
       canvases,
       activeCanvasId: (activeId as string) || (canvases[0] as any)?.id || '',
-      ...(wires && Array.isArray(wires) && wires.length > 0 ? { wireDefinitions: wires } : {}),
+      // Nothing saved means there are none, and that is said: absent would mean unknown.
+      ...(Array.isArray(wires) && { wireDefinitions: wires }),
+      ...(Array.isArray(zoneWires) && { zoneWireDefinitions: zoneWires }),
     };
   } catch {
     // Canvas data not available — skip

@@ -946,52 +946,41 @@ describe('annex-server', () => {
   // -------------------------------------------------------------------------
 
   describe('snapshot includes canvas wires', () => {
-    /** Awaits one full snapshot build over `read`, and returns the plugin-storage calls it made. */
-    async function snapshotReads(read: (opts: any) => unknown) {
+    /** The canvases of one full snapshot built over `read`. */
+    async function snapshotCanvases(read: (opts: any) => unknown) {
       vi.mocked(pluginManifestRegistry.listAllManifests).mockReturnValue([]);
       const { groupProjectRegistry } = await import('./group-project-registry');
       vi.mocked(groupProjectRegistry.list).mockResolvedValue([]);
       const themeService = await import('./theme-service');
       vi.mocked(themeService.getSettings).mockReturnValue({ themeId: 'catppuccin-mocha' } as any);
-      const readKeyMock = vi.mocked(pluginStorage.readKey);
-      readKeyMock.mockImplementation(async (opts: any) => read(opts));
-
-      await annexServer._testing.buildSnapshot();
-      return readKeyMock.mock.calls;
+      vi.mocked(pluginStorage.readKey).mockImplementation(async (opts: any) => read(opts));
+      vi.mocked(projectStore.list).mockReturnValue([{ id: 'proj_1', name: 'test', path: '/tmp/test' }]);
+      const { canvasState, appCanvasState } = await annexServer._testing.buildSnapshot() as Record<string, any>;
+      return { project: canvasState?.proj_1, app: appCanvasState };
     }
 
-    it('buildSnapshot reads canvas-wires key for each project', async () => {
-      vi.mocked(projectStore.list).mockReturnValue([
-        { id: 'proj_1', name: 'test', path: '/tmp/test' },
-      ]);
+    const canvases = [{ id: 'c1', name: 'Main', views: [] }];
+    const wires = [{ agentId: 'a1', targetId: 'a2', targetKind: 'agent', label: 'Wire' }];
+    const zoneWires = [{ id: 'z', sourceZoneId: 'zone-1', targetId: 'a2', targetType: 'agent' }];
+    const saved = (values: Record<string, unknown>) => ({ key }: { key: string }) => values[key];
 
-      // Mock plugin-storage to return canvases and wires
-      const readKeyCalls = await snapshotReads((opts) => {
-        if (opts.key === 'canvas-instances') return [{ id: 'c1', name: 'Main', views: [] }];
-        if (opts.key === 'canvas-active-id') return 'c1';
-        if (opts.key === 'canvas-wires') return [{ agentId: 'a1', targetId: 'a2', targetKind: 'agent', label: 'Wire' }];
-        return null;
-      });
-
-      // Verify readKey was called with canvas-wires for the project
-      const wireCall = readKeyCalls.find((call: any[]) =>
-        call[0]?.key === 'canvas-wires' && call[0]?.projectPath === '/tmp/test',
-      );
-      expect(wireCall).toBeDefined();
+    it('sends the wires and zone wires of a project and of the app', async () => {
+      const all = saved({ 'canvas-instances': canvases, 'canvas-active-id': 'c1', 'canvas-wires': wires, 'canvas-zone-wires': zoneWires });
+      const sent = { canvases, activeCanvasId: 'c1', wireDefinitions: wires, zoneWireDefinitions: zoneWires };
+      expect(await snapshotCanvases(all)).toEqual({ project: sent, app: sent });
     }, 10_000);
 
-    it('buildSnapshot reads canvas-wires for app-level (global) canvas state', async () => {
-      const readKeyCalls = await snapshotReads((opts) => {
-        if (opts.scope === 'global' && opts.key === 'canvas-instances') return [{ id: 'g1', name: 'Global', views: [] }];
-        if (opts.scope === 'global' && opts.key === 'canvas-active-id') return 'g1';
-        if (opts.scope === 'global' && opts.key === 'canvas-wires') return [{ agentId: 'x', targetId: 'y' }];
-        return null;
-      });
+    it.each([['canvas-wires', 'zoneWireDefinitions'], ['canvas-zone-wires', 'wireDefinitions']])('still sends the canvases when %s can\'t be read', async (unreadable, other) => {
+      const read = saved({ 'canvas-instances': canvases });
+      const sent = await snapshotCanvases((opts) => { if (opts.key === unreadable) throw new Error('EACCES'); return read(opts); });
+      expect(sent.project).toEqual({ canvases, activeCanvasId: 'c1', [other]: [] });
+    });
 
-      const wireCall = readKeyCalls.find((call: any[]) =>
-        call[0]?.key === 'canvas-wires' && call[0]?.scope === 'global',
-      );
-      expect(wireCall).toBeDefined();
+    it('says there are none when none are saved, and nothing when what is saved is no list', async () => {
+      expect((await snapshotCanvases(saved({ 'canvas-instances': canvases, 'canvas-wires': [] }))).project)
+        .toEqual({ canvases, activeCanvasId: 'c1', wireDefinitions: [], zoneWireDefinitions: [] });
+      const damaged = (await snapshotCanvases(saved({ 'canvas-instances': canvases, 'canvas-wires': 'x', 'canvas-zone-wires': {} }))).project;
+      expect(damaged).toEqual({ canvases, activeCanvasId: 'c1' });
     }, 10_000);
   });
 });

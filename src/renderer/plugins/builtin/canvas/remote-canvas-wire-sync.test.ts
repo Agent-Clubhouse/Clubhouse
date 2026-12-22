@@ -55,13 +55,14 @@ describe('remote canvas wire sync', () => {
       }));
     });
 
-    it('omits wireDefinitions from snapshot when no wires exist', () => {
+    it('says there are no wires once they are read, and nothing about them before', () => {
       const canvasId = store.getState().activeCanvasId;
-
       broadcastCanvasState(store, canvasId);
+      expect(broadcastSpy.mock.calls[0][0].wireDefinitions).toBeUndefined();
 
-      const snapshot = broadcastSpy.mock.calls[0][0];
-      expect(snapshot.wireDefinitions).toBeUndefined();
+      store.setState({ wiresLoaded: true });
+      broadcastCanvasState(store, canvasId);
+      expect(broadcastSpy.mock.calls[1][0].wireDefinitions).toEqual([]);
     });
 
     it('includes instructions and disabledTools when present', () => {
@@ -150,7 +151,7 @@ describe('remote canvas wire sync', () => {
       expect(store.getState().wireDefinitions[0].agentId).toBe('existing-agent');
     });
 
-    it('does not set wireDefinitions when remote state has empty array', () => {
+    it('removes wires when the remote computer says it has none', () => {
       // Pre-populate
       store.getState().addWireDefinition({
         agentId: 'existing',
@@ -166,8 +167,7 @@ describe('remote canvas wire sync', () => {
         [],
       );
 
-      // Empty array should not overwrite — no wires from remote means no change
-      expect(store.getState().wireDefinitions).toHaveLength(1);
+      expect(store.getState().wireDefinitions).toEqual([]);
     });
 
     it('replaces wire definitions on subsequent hydrations with new wires', () => {
@@ -316,7 +316,7 @@ describe('remote canvas wire sync', () => {
       expect(views[2].projectId).toBeUndefined();
     });
 
-    it('namespaces wire definition agent and target IDs without double-namespacing', () => {
+    it('namespaces wire definition agent and group IDs without double-namespacing, and leaves browser cards verbatim', () => {
       const committed = emitCanvasState('sat-abc', 'proj-1', {
         wireDefinitions: [
           { agentId: 'agent-1', targetId: 'agent-2', targetKind: 'agent', label: 'Wire' },
@@ -332,7 +332,7 @@ describe('remote canvas wire sync', () => {
       });
       expect(wires[1]).toMatchObject({
         agentId: 'remote||sat-abc||agent-1',
-        targetId: 'remote||sat-abc||browser-view-1',
+        targetId: 'browser-view-1',
       });
       expect(wires[2]).toMatchObject({
         agentId: 'remote||sat-abc||agent-2',
@@ -375,9 +375,15 @@ describe('remote canvas wire sync', () => {
       }));
     });
 
-    it('omits zoneWireDefinitions when no zone wires exist', () => {
-      broadcastCanvasState(store, store.getState().activeCanvasId);
+    it('says there are no zone wires once the canvas is read, and nothing about them before', () => {
+      const canvasId = store.getState().activeCanvasId;
+      store.setState({ loaded: false });
+      broadcastCanvasState(store, canvasId);
       expect(broadcastSpy.mock.calls[0][0].zoneWireDefinitions).toBeUndefined();
+
+      store.setState({ loaded: true });
+      broadcastCanvasState(store, canvasId);
+      expect(broadcastSpy.mock.calls[1][0].zoneWireDefinitions).toEqual([]);
     });
   });
 });

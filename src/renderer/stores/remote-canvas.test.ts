@@ -4,6 +4,9 @@ import type { CanvasChange } from '../../shared/canvas-change';
 import { initAnnexClientListener, useAnnexClientStore } from './annexClientStore';
 import { remoteCanvasAfterChange, remoteCanvasState, type RemoteCanvasState } from './remote-canvas';
 import { useRemoteProjectStore } from './remoteProjectStore';
+import type { McpBindingEntry } from './mcpBindingStore';
+import type { CanvasView } from '../plugins/builtin/canvas/canvas-types';
+import { buildViewIndex, resolveBindingWireViews } from '../plugins/builtin/canvas/wire-render-contract';
 
 const here = (id: string) => `remote||sat||${id}`;
 const look = { viewport: { panX: 0, panY: 0, zoom: 1 }, nextZIndex: 1, zoomedViewId: null as string | null };
@@ -52,17 +55,33 @@ describe('a connected computer\'s canvases', () => {
     expect(() => remoteCanvasState('sat', { ...state, wireDefinitions: 'x' as unknown as unknown[] })).not.toThrow();
   });
 
-  it('a change that lists the tabs decides the active one and the wires; one that doesn\'t leaves them', () => {
+  it('a change that lists the tabs decides the active one; only one that has wires decides those', () => {
     const known: RemoteCanvasState = { canvases: [{ id: 'c1' }, { id: 'c2' }], activeCanvasId: 'c1', ...WIRES_HERE };
     const allCanvasTabs = [{ id: 'c1', name: 'c1' }, { id: 'c2', name: 'c2' }];
     expect(remoteCanvasAfterChange('sat', change('c2'), known)).toMatchObject({ activeCanvasId: 'c1', ...WIRES_HERE });
     expect(remoteCanvasAfterChange('sat', change('c2', { wireDefinitions: [], zoneWireDefinitions: [] }), known)).toMatchObject({ wireDefinitions: [], zoneWireDefinitions: [] });
     const listed = remoteCanvasAfterChange('sat', change('c2', { allCanvasTabs }), known);
     expect(listed).toMatchObject({ canvases: [{ id: 'c1' }, { id: 'c2', name: 'c2' }], activeCanvasId: 'c2' });
-    expect([listed.wireDefinitions, listed.zoneWireDefinitions]).toEqual([undefined, undefined]);
+    expect(listed).toMatchObject(WIRES_HERE);
+    expect(remoteCanvasAfterChange('sat', change('c2', { allCanvasTabs, wireDefinitions: [], zoneWireDefinitions: [] }), known)).toMatchObject({ wireDefinitions: [], zoneWireDefinitions: [] });
     expect(remoteCanvasAfterChange('sat', change('c2', { allCanvasTabs, activeCanvasId: 'c1' }), known).activeCanvasId).toBe('c1');
     expect(remoteCanvasAfterChange('sat', change('c2', { activeCanvasId: 'c1' })).activeCanvasId).toBe('c2');
   });
+});
+
+describe('wires on a connected computer\'s cards', () => {
+  const cards = [
+    { id: 'a', type: 'agent', agentId: 'agent-1' }, { id: 'b', type: 'agent', agentId: 'agent-2' },
+    { id: 'web', type: 'plugin', metadata: {} }, { id: 'group', type: 'plugin', metadata: { groupProjectId: 'gp' } },
+  ];
+
+  it.each([['agent', 'agent-2', 'b'], ['group-project', 'gp', 'group'], ['browser', 'web', 'web'], ['terminal', 'web', 'web'], ['plugin', 'web', 'web']])(
+    'a wire to a %s finds its card', (targetKind, targetId, card) => {
+      const state = remoteCanvasState('sat', { canvases: [{ id: 'c1', views: cards }], activeCanvasId: 'c1', wireDefinitions: [{ agentId: 'agent-1', targetId, targetKind, label: '' }] });
+      const [canvas] = state.canvases as Array<{ views: CanvasView[] }>;
+      const [wire] = state.wireDefinitions as McpBindingEntry[];
+      expect(resolveBindingWireViews(wire, buildViewIndex(canvas.views)).map(({ source, target }) => [source.id, target.id])).toEqual([['a', card]]);
+    });
 });
 
 describe('canvases in the store', () => {

@@ -145,8 +145,9 @@ export function broadcastCanvasState(
     // Tab metadata for annex controllers
     allCanvasTabs: state.canvases.map((c) => ({ id: c.id, name: c.name })),
     activeCanvasId: state.activeCanvasId,
-    // Wire definitions for annex controllers — ensures wires are visible on the controller
-    wireDefinitions: state.wireDefinitions.length > 0
+    // Every wire, for annex controllers. An empty list says there are none, so it's left out
+    // while the wires are still being read.
+    wireDefinitions: state.wiresLoaded || state.wireDefinitions.length > 0
       ? state.wireDefinitions.map((w) => ({
         agentId: w.agentId,
         targetId: w.targetId,
@@ -160,8 +161,8 @@ export function broadcastCanvasState(
       }))
       : undefined,
     // Zone wire definitions for annex controllers — zone wires render as a
-    // single visual wire to the zone and must survive the round-trip.
-    zoneWireDefinitions: state.zoneWireDefinitions.length > 0
+    // single visual wire to the zone and must survive the round-trip. They load with the canvases.
+    zoneWireDefinitions: state.loaded || state.zoneWireDefinitions.length > 0
       ? state.zoneWireDefinitions.map((w) => ({
         id: w.id,
         sourceZoneId: w.sourceZoneId,

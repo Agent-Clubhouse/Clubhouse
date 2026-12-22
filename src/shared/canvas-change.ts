@@ -10,6 +10,7 @@ export interface CanvasChange {
   /** Every tab, in order. Absent from older versions. */
   allCanvasTabs?: Array<{ id: string; name: string }>;
   activeCanvasId?: string;
+  /** Every wire. Empty when there are none, absent when the change doesn't say. */
   wireDefinitions?: unknown[];
   zoneWireDefinitions?: unknown[];
 }
