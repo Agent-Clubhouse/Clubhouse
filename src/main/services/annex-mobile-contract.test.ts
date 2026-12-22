@@ -1315,6 +1315,8 @@ let bearerToken = '';
 
 interface Reply { status: number; body: any; headers?: Record<string, unknown> }
 function send(method: string, route: string, body?: Buffer | object, opts: { client?: typeof client | null; headers?: Record<string, string> } = {}): Promise<Reply> {
+  // Cases change what the desktop would read between requests, without the events that go with a real change.
+  annexServer._testing.clearSettingsCaches();
   return new Promise((resolve, reject) => {
     const raw = Buffer.isBuffer(body) ? body : body ? Buffer.from(JSON.stringify(body)) : undefined;
     const req = https.request({ host: '127.0.0.1', port, path: route, method, ...(opts.client === null ? {} : opts.client ?? client),
@@ -1460,7 +1462,17 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
 
   it('a snapshot over its limit, and the routes for what it left out', async () => {
     W.canvases = [{ id: 'canvas_1', name: 'Main', views: [{ id: 'cv_1', type: 'sticky-note', content: 'x'.repeat(9 * 1024 * 1024) }] }];
-    const snapshot = frames(await connect()).find((f) => f.type === 'snapshot').payload;
+    // A phone never had the canvases, so its snapshot fits as it is.
+    const onPhone = frames(await connect()).find((f) => f.type === 'snapshot').payload;
+    for (const field of ['canvasState', 'appCanvasState', 'terminalColors', 'snapshotTruncated']) expect(onPhone).not.toHaveProperty(field);
+    // The marker as a desktop gets it, and as a phone did from an older desktop.
+    W.peers.set('desktop-fixture-identity', { ...W.peers.get('mobile-fixture-identity'), fingerprint: 'desktop-fixture-identity', icon: 'computer' });
+    const controller = await connect('mtls', { fingerprint: 'desktop-fixture-identity' });
+    const snapshot = frames(controller).find((f) => f.type === 'snapshot').payload;
+    controller.readyState = 3;
+    controller.emit('close', 1000);
+    annexServer._testing.wss!.clients.delete(controller as never);
+    W.peers.delete('desktop-fixture-identity');
     expect(snapshot).not.toHaveProperty('canvasState');
     expect(snapshot).not.toHaveProperty('appCanvasState');
     expect(snapshot.snapshotTruncated.bytes).toBeGreaterThan(9 * 1024 * 1024);
@@ -3418,7 +3430,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(legacySnapshot).not.toHaveProperty('iconRefs');
     fixtures.set('snapshot-icon-refs.json', {
       direction: 'desktop-to-phone', connect: '/ws?iconRefs=1&client=mobile',
-      note: 'Send both params on every connection, including reconnects. client is for metrics only. agentIcons and projectIcons are empty for an opted-in socket; ignore them. The Dispatcher is in iconRefs.agents, though not in the snapshot\'s agents map. A quick agent never has an entry.',
+      note: 'Send both params on every connection, including reconnects. client=mobile also leaves out the desktop-only fields canvasState, appCanvasState and terminalColors; it grants nothing. agentIcons and projectIcons are empty for an opted-in socket; ignore them. The Dispatcher is in iconRefs.agents, though not in the snapshot\'s agents map. A quick agent never has an entry.',
       value: { agentIcons: snapshot.agentIcons, projectIcons: snapshot.projectIcons, iconRefs: snapshot.iconRefs },
     });
 
@@ -4324,6 +4336,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       annexServer.broadcastSnapshotRefresh();
+      annexServer._testing.flushSnapshotRefresh();
       expect(read).toHaveBeenCalledTimes(1);
       publish(25);
       const currentSeq = eventReplay.getLastSeq();

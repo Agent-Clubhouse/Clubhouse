@@ -131,7 +131,7 @@ import { isRemoteAgentChanges, isRemoteChangesQuery, REMOTE_CHANGES_MAX_BYTES, t
  * Stores snapshots per satellite and forwards events to the renderer via IPC.
  */
 import type { PermissionResolveOutcome } from '../../shared/permission-types';
-import { applyFetchedIcons, fetchLeftOutIcons, newRemoteIconState, type IconFetchResult, type IconKind, type RemoteIconState } from './remote-icon-fetch';
+import { applyFetchedIcons, carryRemoteIcons, fetchLeftOutIcons, iconVersionOf, newRemoteIconState, type IconFetchResult, type IconKind, type RemoteIconRefs, type RemoteIconState } from './remote-icon-fetch';
 import { ANNEX_FRAME_MAX_BYTES, ICON_SERVED_MAX_BYTES } from '../../shared/icon-limits';
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import type * as http from 'http';
@@ -318,6 +318,8 @@ export interface SatelliteSnapshot {
   ptyHost?: unknown;
   canvasState?: Record<string, unknown>;
   appCanvasState?: unknown;
+  /** Images by version, in place of the images; the icons are fetched. Absent from older satellites and reverse streams. */
+  iconRefs?: RemoteIconRefs;
   /** The satellite left these out for size. A field here is unknown, not empty. */
   snapshotTruncated?: { omitted?: string[] };
 }
@@ -471,7 +473,7 @@ function retireSatelliteStream(sat: SatelliteConnectionInternal): void {
   sat.stream = undefined;
   if (!stream) return;
   retirePrivateScope(stream);
-  sat.iconState = undefined;
+  sat.iconState = carryRemoteIcons(sat.iconState);
   sat.snapshotReceipt = undefined;
   publishRemoteAgentEvent(sat.fingerprint, 'connection');
   if (stream.via === 'reverse') {
@@ -684,7 +686,7 @@ const REMOTE_ICON_MAX_BYTES = ICON_SERVED_MAX_BYTES * 2;
 
 // Heartbeat constants
 export const HEARTBEAT_INTERVAL_MS = 30_000;  // 30s ping
-export const PONG_TIMEOUT_MS = 10_000;        // 10s pong timeout → dead
+export const PONG_TIMEOUT_MS = 30_000;        // 30s pong timeout → dead (a pong can wait behind a snapshot on a slow link)
 
 // ---------------------------------------------------------------------------
 // Remote PTY buffer cache
@@ -904,18 +906,20 @@ function headerInt(res: Pick<http.IncomingMessage, 'headers'>, name: string): nu
 }
 
 /**
- * An icon through the satellite's authenticated icon route, as a data URL. It goes by the client's
+ * An icon through the satellite's authenticated icon route, as a data URL, with the version its
+ * answer names. The satellite sends its current image whichever version is asked for. It goes by the client's
  * one request (#4406), which takes the stream's route: direct while connected, else the control link.
  */
-function fetchSatelliteIcon(sat: SatelliteConnectionInternal, stream: SatelliteStream | undefined, kind: IconKind, id: string): Promise<IconFetchResult> {
+function fetchSatelliteIcon(sat: SatelliteConnectionInternal, stream: SatelliteStream | undefined, kind: IconKind, id: string, version?: string): Promise<IconFetchResult> {
   if (!stream || !satelliteStreamCurrent(sat, stream)) return Promise.resolve({ status: 'failed' });
   return requestSatelliteRaw(sat.fingerprint, {
-    method: 'GET', path: `/api/v1/icons/${kind}/${encodeURIComponent(id)}`, timeoutMs: 10_000, maxResponseBytes: REMOTE_ICON_MAX_BYTES,
+    method: 'GET', path: `/api/v1/icons/${kind}/${encodeURIComponent(id)}${version === undefined ? '' : `?v=${encodeURIComponent(version)}`}`,
+    timeoutMs: 10_000, maxResponseBytes: REMOTE_ICON_MAX_BYTES,
   }).then((response): IconFetchResult => {
     if (response.status === 404) return { status: 'missing' };
     const type = String(response.headers['content-type'] ?? '');
     if (response.status !== 200 || !type.startsWith('image/')) return { status: 'failed' };
-    return { status: 'ok', dataUrl: `data:${type};base64,${response.body.toString('base64')}` };
+    return { status: 'ok', dataUrl: `data:${type};base64,${response.body.toString('base64')}`, version: iconVersionOf(response.headers.etag) };
   }).catch((error): IconFetchResult => {
     appLog('core:annex-client', 'warn', 'Icon request failed', { meta: { fingerprint: sat.fingerprint, via: stream.via, error: String(error) } });
     return { status: 'failed' };
@@ -929,7 +933,7 @@ function fetchSatelliteLeftOutIcons(sat: SatelliteConnectionInternal): void {
   void fetchLeftOutIcons(
     state,
     () => (stream && satelliteStreamCurrent(sat, stream) ? sat.snapshot : null),
-    (kind, id) => fetchSatelliteIcon(sat, stream, kind, id),
+    (kind, id, version) => fetchSatelliteIcon(sat, stream, kind, id, version),
     () => {
       if (!stream || !satelliteStreamCurrent(sat, stream) || !sat.snapshot) return;
       applyFetchedIcons(state, sat.snapshot);
@@ -1507,7 +1511,7 @@ async function connectToSatellite(sat: SatelliteConnectionInternal): Promise<voi
   const attemptConnection = (): void => {
     const expectedPin = annexPeers.getPeer(sat.fingerprint)?.tlsCertificateFingerprint;
     const tlsOptions = pinnedTlsOptionsFor(sat.fingerprint);
-    const wsUrl = satelliteUrl(sat, `/ws?client=desktop&streamScope=1&snapshotMin=${SNAPSHOT_VERSIONS.min}&snapshotMax=${SNAPSHOT_VERSIONS.max}&approvalFeatures=${DESKTOP_CLIENT_APPROVAL_FEATURES.join(',')}`, 'wss');
+    const wsUrl = satelliteUrl(sat, `/ws?client=desktop&streamScope=1&snapshotMin=${SNAPSHOT_VERSIONS.min}&snapshotMax=${SNAPSHOT_VERSIONS.max}&approvalFeatures=${DESKTOP_CLIENT_APPROVAL_FEATURES.join(',')}&iconRefs=1`, 'wss');
 
     appLog('core:annex-client', 'info', 'Connecting to satellite', {
       meta: { fingerprint: sat.fingerprint, host: sat.host, port: sat.mainPort },

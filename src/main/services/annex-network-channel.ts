@@ -37,6 +37,7 @@ import * as annexIdentity from './annex-identity';
 import * as annexPeers from './annex-peers';
 import * as annexSettings from './annex-settings';
 import * as annexTls from './annex-tls';
+import { WS_DEFLATE_OPTIONS } from './annex-wire';
 import { appLog } from './log-service';
 import { backoff, socketLiveness } from './timing';
 
@@ -372,7 +373,7 @@ function attach(ws: WebSocket, fingerprint: string, certFingerprint: string, dir
   });
   ws.on('pong', () => { heartbeat.markAlive(); });
   heartbeat.start();
-  ws.on('message', (data, isBinary) => handle(ch, data, isBinary));
+  ws.on('message', (data, isBinary) => { heartbeat.markAlive(); handle(ch, data, isBinary); });
   ws.on('close', (code: number | undefined, reason: Buffer | undefined) => {
     clearTimeout(helloTimer);
     heartbeat.stop();
@@ -408,7 +409,7 @@ export function handleNetworkUpgrade(req: IncomingMessage, socket: Duplex, head:
     refuseUpgrade(socket, auth.status, auth.error);
     return;
   }
-  wss ??= new WebSocketServer({ noServer: true, maxPayload: NETWORK_MESSAGE_MAX_BYTES });
+  wss ??= new WebSocketServer({ noServer: true, maxPayload: NETWORK_MESSAGE_MAX_BYTES, perMessageDeflate: WS_DEFLATE_OPTIONS });
   wss.handleUpgrade(req, socket, head, (ws) => {
     // One incoming channel per device: a new one replaces the old (it reconnected, or the old is dead).
     closeFor(auth.peer.fingerprint, 'in');

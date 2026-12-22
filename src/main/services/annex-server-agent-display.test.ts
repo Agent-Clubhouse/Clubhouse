@@ -887,10 +887,16 @@ describe('annex-server', () => {
       // An exited agent removes interior replay entries while other agents retain older events.
       const other = _eventReplay.pushEvent('chat:event', { agentId: 'retained' });
       _eventReplay.pushEvent('chat:event', { agentId: 'exited' });
-      _eventReplay.pushEvent('pty:exit', { agentId: 'retained' });
+      const last = _eventReplay.pushEvent('pty:exit', { agentId: 'retained' });
       _eventReplay.clearForAgent('exited');
       ws.send.mockClear(); ws.emit('message', JSON.stringify({ type: 'mobile:replay', epoch: capability.epoch, since: other }));
-      expect(JSON.parse(ws.send.mock.calls[0][0])).toMatchObject({ type: 'replay:gap', epoch: capability.epoch });
+      // Its seq is passed over by a frame of its own, so the phone's cursor meets no hole.
+      expect(ws.send.mock.calls.map(([data]) => JSON.parse(data))).toEqual([
+        { type: 'replay:start', epoch: capability.epoch, fromSeq: other + 1, toSeq: last, count: 2 },
+        { type: 'seq:skipped', seq: other + 1, replayed: true },
+        { type: 'pty:exit', seq: last, payload: { agentId: 'retained' }, replayed: true },
+        { type: 'replay:end', epoch: capability.epoch },
+      ]);
 
       // Legacy replay takes no event after the first it cannot send.
       const telemetry = await import('../telemetry/annex-telemetry');

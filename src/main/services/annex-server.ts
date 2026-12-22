@@ -8,7 +8,7 @@ import { ANNEX_CHAT_PARITY_LIMITS, createDefaultAnnexChatParityHost, validateCha
 import { ChatFileAccessError, MAX_STAT_PATHS } from './agent-runtime/chat-files';
 import { ManagedPayloadStaging } from './managed-payload-staging';
 import { readRunTranscriptBody, RunTranscriptQueryError, RunTranscriptRefusedError, RunTranscriptTooLargeError } from './annex-run-transcript';
-import { sendJson, sendJsonAndDrain } from './annex-http';
+import { sendConditionalJson, sendEncodedJson, sendJson, sendJsonAndDrain } from './annex-http';
 import { createAgentConfigRoutes } from './annex-agent-config-routes';
 import { createParityRoutes } from './annex-parity-routes';
 import { createAnnexCallers } from './annex-caller';
@@ -159,7 +159,8 @@ import { getDispatcherState, onDispatcherChanged } from './dispatcher/dispatcher
 import { grantRequestPlaces } from './grant-request-places';
 import { helperRoutingRevision, onHelperRoutingChanged } from './helper-routing';
 import { HELPER_ROUTING_CHANGED_EVENT, helperRoutingCapability, mobileHelperRouting, runHelperRoutingUpdate } from './mobile-helper-routing';
-import { minimalRouting } from '../../shared/helper-routing';
+import { minimalRouting, type HelperRoutingSettings, type QuotaView } from '../../shared/helper-routing';
+import { HELPER_ROUTING_CACHE, clearMobileSettingsCaches, helperRoutingCache } from './mobile-settings-cache';
 import { resolveOrchestrationPolicies } from './orchestration-policy';
 import { MOBILE_SLASH_COMMANDS_MAX, latestSlashCommands, remoteChatEvent } from './annex-chat-echo';
 import { buildMobileHelperRequests, runHelperCommand } from './mobile-helper-requests';
@@ -370,6 +371,7 @@ import { GOOBERS_PARITY_CONTROL_BODY_MAX_BYTES, GOOBERS_PARITY_VALIDATE_BODY_MAX
 import { createAnnexAgentAppDefaultsRead } from './annex-agent-app-defaults-host';
 import { createAnnexOtherAppPreferencesRead } from './annex-other-app-preferences-host';
 import { combinePrivateReadAssertions, sendPrivateJson } from './annex-private-read';
+import { COMPRESSION_CAPABILITY, CONDITIONAL_GET_CAPABILITY, WS_DEFLATE_OPTIONS } from './annex-wire';
 import { createAnnexAgentProviderMcp } from './annex-agent-provider-mcp-host';
 import { createAnnexAgentPermissions } from './annex-agent-permissions-host';
 import { AGENT_PROVIDER_MCP_ERROR_PREFIX, AGENT_PROVIDER_MCP_LIMITS } from '../../shared/remote-agent-provider-mcp';
@@ -437,6 +439,11 @@ const callerOf = createAnnexCallers({
   controls: (principal) => stillAuthorized(principal, authorizerDeps),
   requestLive: reverseRequestLive,
 });
+/** The caller of a read whose answer carries this run's `epoch`: it stops waiting when that epoch ends too. */
+function readCallerOf(ctx: AnnexRouteContext): ReturnType<typeof callerOf> {
+  const epoch = mobileCommands.epoch;
+  return callerOf(ctx, () => epoch === mobileCommands.epoch);
+}
 
 const mobileStartingAgents = new Map<string, { cancelled: boolean }>();
 function finishMobileStart(agentId: string, start: { cancelled: boolean }): void {
@@ -1746,7 +1753,8 @@ async function readCanvasState(projectPath?: string): Promise<CanvasStateWire | 
   const where = projectPath ? { scope: 'project-local' as const, projectPath } : { scope: 'global' as const };
   try {
     const [canvases, activeId, wires] = await Promise.all(['canvas-instances', 'canvas-active-id', 'canvas-wires'].map((key) => (
-      readPluginStorageKey({ pluginId: 'canvas', key, ...where })
+      // Every snapshot asks, and canvases seldom change: the callers only send these, never edit them.
+      readPluginStorageKey({ pluginId: 'canvas', key, ...where }, { reuseUnchanged: true })
     )));
     if (!canvases || !Array.isArray(canvases) || canvases.length === 0) return null;
     return {
@@ -1972,12 +1980,12 @@ function reportClientCounts(): void {
   if (annexSettings.networkEnabled()) pushNetworkToPhones();
 }
 
-/** What a socket said it was at connect, for metrics only. It's unverified, so nothing else may read it. */
+/** What a socket said it was at connect. It's unverified, so it may never grant anything. */
 const wsClientKinds = new WeakMap<WebSocket, 'desktop' | 'mobile'>();
 
 /**
- * Metrics only: its `client` param, or else its telemetry hello. Auth can't say, because a
- * phone and a desktop controller both use pinned mTLS, so anything else is counted as unknown.
+ * Its `client` param, or else its telemetry hello. Auth can't say, because a phone and a desktop
+ * controller both use pinned mTLS, so anything else is unknown.
  */
 function clientKindOf(ws: WebSocket): 'desktop' | 'mobile' | 'unknown' {
   const said = wsClientKinds.get(ws);
@@ -1985,6 +1993,18 @@ function clientKindOf(ws: WebSocket): 'desktop' | 'mobile' | 'unknown' {
   const service = wsTelemetryPeerServices.get(ws);
   if (service === 'clubhouse-go') return 'mobile';
   return service === 'clubhouse' ? 'desktop' : 'unknown';
+}
+
+/**
+ * Whether to send this socket a phone's frames, by what it said or, for a Clubhouse Go that says
+ * nothing, by how it was paired. A desktop that says so is one, unless it was saved as a phone.
+ * It grants nothing: a phone's frames only ever carry less.
+ */
+function isPhoneSocket(ws: WebSocket): boolean {
+  const said = clientKindOf(ws);
+  if (said === 'mobile') return true;
+  const fingerprint = wsPeerFingerprints.get(ws), peer = fingerprint ? findPairedPeer(fingerprint) : undefined;
+  return !!peer && (peer.kind === 'phone' || (said === 'unknown' && controllerSurface(peer) === 'mobile'));
 }
 
 /** A frame this size is worth knowing about: a phone can't take one over MOBILE_WS_FRAME_MAX_BYTES. */
@@ -2134,6 +2154,9 @@ const SNAPSHOT_REFS_TRUNCATION_STEPS: typeof SNAPSHOT_TRUNCATION_STEPS = [
   { result: 'icons_dropped', omitted: ['iconRefs'], apply: (payload) => { delete payload.iconRefs; } },
 ];
 
+/** What only a desktop draws. A phone gets a canvas from its own route, and has no terminal theme. */
+const DESKTOP_ONLY_SNAPSHOT_FIELDS = ['canvasState', 'appCanvasState', 'terminalColors'] as const;
+
 /**
  * A snapshot as one frame, at most SNAPSHOT_FRAME_MAX_BYTES if what can be given up
  * gets it there. `snapshotTruncated` says what was, and that the absence doesn't
@@ -2154,6 +2177,9 @@ function snapshotFrame({ payload: built, icons, iconRefs, observations }: BuiltS
   const formPayload: Record<string, unknown> = form === 'refs' ? { ...payload, projectIcons: {}, agentIcons: {}, ...(iconRefs && { iconRefs }) } : { ...payload };
   // Shape 2 is the only implemented encoder. Widen support only with explicit adapters.
   formPayload.protocolVersion = version;
+  // Not a truncation: a phone never had these, so `snapshotTruncated` doesn't name them.
+  const phone = !!socket && isPhoneSocket(socket);
+  if (phone) for (const field of DESKTOP_ONLY_SNAPSHOT_FIELDS) delete formPayload[field];
   const observation = socket && observations?.get(socket);
   if (socket && canObserveAgentState(socket) && observation?.current()) formPayload.agentObservation = { version: REMOTE_AGENT_OBSERVATION_VERSION, lastSeq: eventReplay.getLastSeq(), states: observation.states };
   const refCount = iconRefs ? Object.keys(iconRefs.agents).length + Object.keys(iconRefs.projects).length : 0;
@@ -2175,6 +2201,8 @@ function snapshotFrame({ payload: built, icons, iconRefs, observations }: BuiltS
   const omitted: string[] = [];
   let result: SnapshotResult = 'ok';
   for (const step of form === 'refs' ? SNAPSHOT_REFS_TRUNCATION_STEPS : SNAPSHOT_TRUNCATION_STEPS) {
+    // Canvases are already out of a phone's snapshot, so there's nothing to give up here.
+    if (phone && step.result === 'canvas_omitted') continue;
     step.apply(reduced);
     omitted.push(...step.omitted);
     result = step.result;
@@ -2317,7 +2345,7 @@ function setSnapshotBlock(kind: 'failed' | 'oversize'): void {
     // A timer can fire just before the clock reaches `until`, and this retry must not hit its own gate.
     if (snapshotBlock) snapshotBlock.until = 0;
     // With no one connected there's no one to build for. The next to connect tries.
-    if (firstSnapshotWaiters.size > 0 || (wss && wss.clients.size > 0)) broadcastSnapshotRefresh();
+    if (firstSnapshotWaiters.size > 0 || (wss && wss.clients.size > 0)) refreshSnapshotNow();
   }, delay);
   snapshotBlockTimer.unref?.();
 }
@@ -2365,7 +2393,9 @@ function deliverFirstSnapshot(ws: WebSocket, held: HeldFrames, built: BuiltSnaps
 function sendFirstSnapshot(ws: WebSocket): void {
   if (snapshotBlock && Date.now() < snapshotBlock.until) firstSnapshotFailed(ws);
   // The window is over but nothing has worked since, so connected phones are owed one too.
-  else if (snapshotBlock && !refreshInFlight) broadcastSnapshotRefresh();
+  else if (snapshotBlock && !refreshInFlight) refreshSnapshotNow();
+  // A change already counting down goes with this build, rather than causing a second one just after it.
+  else if (refreshDebounce) refreshSnapshotNow();
   else startSnapshotBuild();
 }
 
@@ -2609,7 +2639,7 @@ function captureInstallationChat(origin: InstallationOutput): ChatEventListener 
   // Account for missed live output at publication even if every socket was
   // excluded at capture. Never carry an old cursor into a restarted server.
   const gap = () => {
-    if (wss === server && generation === serverGeneration) eventReplay.pushEvent('chat:event', null);
+    if (wss === server && generation === serverGeneration) pushWithheldEvent('controllers');
   };
   if (!server.clients.size) return gap;
   const runtime = getAgentRuntime(agentId), registration = agentRegistry.get(agentId);
@@ -2661,11 +2691,14 @@ function publishAnnexChat(event: ChatEvent, audience?: LiveAudience): void {
   pushChatStatus(event, audience);
 }
 
+/** Takes the place of an event a phone doesn't get, with its seq and nothing else, so its cursor has no hole. */
+const SEQ_SKIPPED_EVENT = 'seq:skipped';
+
 /** Broadcast a message and push it to the replay buffer. */
 function broadcastAndBuffer(type: string, payload: unknown, context?: string, audience?: LiveAudience): void {
   if (type === 'agent:observation' && (!audience || !hasObservationAudience(audience))) return;
   if (audience && ![...audience.values()].some(current => current())) {
-    if (wss) eventReplay.pushEvent('chat:event', null);
+    if (wss) pushWithheldEvent('controllers');
     return;
   }
   const tc = validatedTraceparent(type === 'chat:event' ? context : context ?? currentRequestTraceparent());
@@ -2675,9 +2708,20 @@ function broadcastAndBuffer(type: string, payload: unknown, context?: string, au
   const frameType = omitted ? 'frame:omitted' : type;
   const kept = omitted ?? bounded;
   const json = omitted ? JSON.stringify(omitted) : boundedJson;
+  const observation = type === 'agent:observation';
   // Shared replay carries only a gap. Catch-up reads the transcript under current read authority.
-  const seq = audience ? eventReplay.pushEvent('chat:event', null) : eventReplay.pushEvent(frameType, kept, tc, Buffer.byteLength(json));
+  const seq = audience ? pushWithheldEvent(observation ? 'observers' : 'controllers') : eventReplay.pushEvent(frameType, kept, tc, Buffer.byteLength(json));
   broadcastFrame(frameType, `{"type":${JSON.stringify(frameType)},"payload":${json},"seq":${seq}${tc ? `,"tc":${JSON.stringify(tc)}` : ''}}`, undefined, undefined, audience);
+  // A phone never observes agents' state, and would otherwise see a jump at the next event it does get.
+  if (observation) {
+    broadcastFrame(SEQ_SKIPPED_EVENT, `{"type":"${SEQ_SKIPPED_EVENT}","seq":${seq}}`, undefined,
+      (client) => isPhoneSocket(client) && !audience?.get(client)?.());
+  }
+}
+
+/** Takes a seq for an event the shared buffer must not hold, keeping only whom it was for. */
+function pushWithheldEvent(audience: eventReplay.ReplayAudience): number {
+  return eventReplay.pushEvent('chat:event', null, undefined, undefined, audience);
 }
 
 /**
@@ -2703,6 +2747,42 @@ function cannotBeReplayed(event: { type: string; payload: unknown }): boolean {
   if (event.payload === null && event.type === 'chat:event') return true;
   const json = JSON.stringify(event.payload) ?? '';
   return json.length * 3 + FRAME_ENVELOPE_BYTES > MOBILE_WS_FRAME_MAX_BYTES && Buffer.byteLength(json) + FRAME_ENVELOPE_BYTES > MOBILE_WS_FRAME_MAX_BYTES;
+}
+
+/** Seqs one replay passes over with a frame each. Past this a fresh snapshot is cheaper. */
+const REPLAY_SKIPS_MAX = 2_000;
+
+/** Whether this socket was never meant to have the event, so leaving it out of its replay loses nothing. */
+function withheldFrom(ws: WebSocket, event: eventReplay.BufferedEvent): boolean {
+  if (event.payload !== null) return false;
+  if (event.audience === 'observers') return !canObserveAgentState(ws);
+  return event.audience === 'controllers' && !controlStillAllowed(ws);
+}
+
+/**
+ * Answers `mobile:replay`. Every seq after the cursor gets a frame: the event, or
+ * `seq:skipped` where there's nothing for this phone (an event for others, or one purged
+ * when its agent exited), because a phone reads a missing seq as a loss and reconnects.
+ * What the phone should have had and can't get is still a `replay:gap`.
+ */
+function replayToMobile(ws: WebSocket, requestedEpoch: unknown, since: unknown): 'ok' | 'gap' | 'send_failed' {
+  const epoch = mobileCommands.epoch, lastSeq = eventReplay.getLastSeq();
+  const from = requestedEpoch === epoch && typeof since === 'number' && Number.isSafeInteger(since) && since >= 0 && since <= lastSeq ? since : null;
+  const events = from === null ? null : eventReplay.getEventsKeptSince(from)?.filter((event) => !withheldFrom(ws, event)) ?? null;
+  if (from === null || events === null || events.some(cannotBeReplayed) || lastSeq - from - events.length > REPLAY_SKIPS_MAX) {
+    safeSend(ws, JSON.stringify({ type: 'replay:gap', epoch, oldestAvailable: eventReplay.getOldestSeq(), lastSeq }));
+    return 'gap';
+  }
+  const count = lastSeq - from;
+  if (!safeSend(ws, JSON.stringify({ type: 'replay:start', epoch, fromSeq: count > 0 ? from + 1 : from, toSeq: lastSeq, count }))) return 'send_failed';
+  let next = 0;
+  for (let seq = from + 1; seq <= lastSeq; seq++) {
+    const event = events[next]?.seq === seq ? events[next++] : undefined;
+    const frame = event ? { type: event.type, payload: event.payload, seq, ...(event.tc && { tc: event.tc }), replayed: true }
+      : { type: SEQ_SKIPPED_EVENT, seq, replayed: true };
+    if (!safeSend(ws, JSON.stringify(frame))) return 'send_failed';
+  }
+  return safeSend(ws, JSON.stringify({ type: 'replay:end', epoch })) ? 'ok' : 'send_failed';
 }
 
 /** The frame:omitted payload for an event over the limit, in place of it, or null if it stays as it is. */
@@ -4072,10 +4152,12 @@ async function handleStatusRoute(ctx: AnnexRouteContext): Promise<void> {
 }
 
 async function handleProjectsRoute(ctx: AnnexRouteContext): Promise<void> {
-  sendJson(ctx.res, 200, await projectStore.list());
+  const authorized = readCallerOf(ctx).waiting;
+  sendConditionalJson(ctx, authorized, await projectStore.list());
 }
 
 async function handleProjectAgentsRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+  const authorized = readCallerOf(ctx).waiting;
   const projectId = decodeURIComponent(match[1]);
   const project = await findProjectById(projectId);
   if (!project) {
@@ -4084,7 +4166,7 @@ async function handleProjectAgentsRoute(ctx: AnnexRouteContext, match: RegExpMat
   }
   const durables = (await agentConfig.listDurable(project.path)).filter((d) => !isDisposedAgent(d) && !d.controllerHelper);
   const policies = await catalogOrchestration(project.path, durables);
-  sendJson(ctx.res, 200, durables.map((d) => mapDurableAgent(d, projectId, policies, project.path)));
+  sendConditionalJson(ctx, authorized, durables.map((d) => mapDurableAgent(d, projectId, policies, project.path)));
 }
 
 /** A live chat runtime's session id, for the helper identity check. */
@@ -4966,7 +5048,7 @@ async function handleProjectFilesTreeRoute(ctx: AnnexRouteContext, match: RegExp
     await assertAllowedPath(fullPath);
     const tree = await fileService.readTree(fullPath, { depth: Math.min(20, Math.max(0, depth || 2)), includeHidden });
     if (ctx.requireMtls()) return;
-    sendJson(ctx.res, 200, tree);
+    sendJson(ctx.res, 200, tree, ctx.req);
   } catch (err) {
     sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'read_tree_failed' });
   }
@@ -5604,7 +5686,7 @@ async function handleSessionTranscriptRoute(ctx: AnnexRouteContext, match: RegEx
     if (refuseIfTerminalReadRevoked(ctx)) return;
     if (!rawEvents) { sendJson(ctx.res, 200, null); return; }
     const events = normalizeSessionEvents(rawEvents);
-    sendJson(ctx.res, 200, paginateEvents(events, offset, limit));
+    sendJson(ctx.res, 200, paginateEvents(events, offset, limit), ctx.req);
   } catch (err) {
     if (refuseIfTerminalReadRevoked(ctx)) return;
     if (!project) throw err;
@@ -6918,7 +7000,7 @@ async function handleGroupProjectDigestRoute(ctx: AnnexRouteContext, match: RegE
     return;
   }
   const digest = await groupProjectHost.readDigest(gpId, since);
-  sendJson(ctx.res, 200, digest);
+  sendJson(ctx.res, 200, digest, ctx.req);
 }
 
 async function handleGroupProjectTopicRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
@@ -6933,7 +7015,7 @@ async function handleGroupProjectTopicRoute(ctx: AnnexRouteContext, match: RegEx
   const since = url.searchParams.get('since') || undefined;
   const limit = url.searchParams.get('limit') ? parseInt(url.searchParams.get('limit')!, 10) : undefined;
   const messages = await groupProjectHost.readTopic(gpId, topic, since, limit);
-  sendJson(ctx.res, 200, messages);
+  sendJson(ctx.res, 200, messages, ctx.req);
 }
 
 async function handleGroupProjectAllMessagesRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
@@ -6947,7 +7029,7 @@ async function handleGroupProjectAllMessagesRoute(ctx: AnnexRouteContext, match:
   const since = url.searchParams.get('since') || undefined;
   const limit = url.searchParams.get('limit') ? parseInt(url.searchParams.get('limit')!, 10) : undefined;
   const messages = await groupProjectHost.readAll(gpId, since, limit);
-  sendJson(ctx.res, 200, messages);
+  sendJson(ctx.res, 200, messages, ctx.req);
 }
 
 async function handleGroupProjectPostMessageRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
@@ -7182,7 +7264,7 @@ async function handleProjectIconRoute(ctx: AnnexRouteContext): Promise<void> {
 /** What a snapshot left out for size: one project's canvases, or the app's. Sent one at a time, so each stays small. */
 async function handleMobileCanvasRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (!match[1]) {
-    sendJson(ctx.res, 200, { state: await readCanvasState() });
+    sendJson(ctx.res, 200, { state: await readCanvasState() }, ctx.req);
     return;
   }
   const projectId = decodeURIComponent(match[1]);
@@ -7191,7 +7273,7 @@ async function handleMobileCanvasRoute(ctx: AnnexRouteContext, match: RegExpMatc
     sendJson(ctx.res, 404, { error: 'project_not_found' });
     return;
   }
-  sendJson(ctx.res, 200, { projectId, state: await readCanvasState(project.path) });
+  sendJson(ctx.res, 200, { projectId, state: await readCanvasState(project.path) }, ctx.req);
 }
 
 // ---------------------------------------------------------------------------
@@ -7268,7 +7350,7 @@ function networkForPhone(principal: string | undefined): { version: 1; joined: b
 
 async function handleMobileNetworkRoute(ctx: AnnexRouteContext): Promise<void> {
   if (!ctx.mobilePrincipal) { sendJson(ctx.res, 403, { error: 'client_certificate_required' }); return; }
-  sendJson(ctx.res, 200, networkForPhone(ctx.mobilePrincipal));
+  sendConditionalJson(ctx, readCallerOf(ctx).waiting, networkForPhone(ctx.mobilePrincipal));
 }
 
 /**
@@ -7756,7 +7838,7 @@ function pushNetworkToPhones(): void {
 async function handleMobileCapabilitiesRoute(ctx: AnnexRouteContext): Promise<void> {
   // This feature is intentionally absent from the known control list until its separate reviewed activation.
   const patchReady = deletePatchExecutorEnabled() && !!ctx.mobilePrincipal && annexControl.peerAgreedFeature(ctx.mobilePrincipal, DELETE_PATCH_EXECUTOR_FEATURE as Parameters<typeof annexControl.peerAgreedFeature>[1]);
-  sendJson(ctx.res, 200, {
+  sendConditionalJson(ctx, readCallerOf(ctx).waiting, {
     client: localAnnexClientInfo(),
     version: 1, epoch: mobileCommands.epoch, controlAuth: 'mtls-pinned-client',
     controlAvailable: !!ctx.mobilePrincipal, commands: MOBILE_COMMAND_TYPES.filter(type => type !== DELETE_PATCH_COMMAND || patchReady),
@@ -7826,6 +7908,10 @@ async function handleMobileCapabilitiesRoute(ctx: AnnexRouteContext): Promise<vo
     fullEvents: { version: 1, path: '/api/v1/mobile/agents/{agentId}/chat/events/{seq}?sessionId={sessionId}', maximumBytes: FULL_EVENT_MAX_BYTES, approvalField: 'reviewedDigest' },
     // Connect with `?iconRefs=1` and a snapshot carries `iconRefs` in place of image bytes.
     iconRefs: { version: 1, connectParam: 'iconRefs=1', clientParam: 'client=mobile', paths: { agent: '/api/v1/icons/agent/{agentId}?v={version}', project: '/api/v1/icons/project/{projectId}?v={version}' } },
+    // These GETs answer with an ETag, and take it back as `If-None-Match` for a 304 with no body.
+    conditionalGet: CONDITIONAL_GET_CAPABILITY,
+    // How answers and WebSocket messages may be compressed for a client that offers it.
+    compression: COMPRESSION_CAPABILITY,
     // Shells at the project root or an agent's worktree, and an agent's own PTY (#2476).
     terminal: { version: 1, projectShell: true, agentShell: true, agentAttach: true,
       maxShellsPerConnection: MAX_SHELLS_PER_CONNECTION, maxInputLength: MAX_PTY_INPUT_SIZE },
@@ -8037,7 +8123,7 @@ async function handleMobileAgentStateRoute(ctx: AnnexRouteContext): Promise<void
         ...state(quick.id),
       });
     }
-    sendJson(ctx.res, 200, { version: 1, epoch: mobileCommands.epoch, agents });
+    sendJson(ctx.res, 200, { version: 1, epoch: mobileCommands.epoch, agents }, ctx.req);
   } catch (err) {
     // telemetry-exempt: the phone keeps its catalog status and retries on the next reconnect.
     appLog('core:annex', 'warn', 'Mobile agent state read failed', { meta: boundedErrorMeta(err) });
@@ -8236,8 +8322,7 @@ async function handleMobileChatRoute(ctx: AnnexRouteContext, match: RegExpMatchA
       const allowed = readAuthorized();
       sendJson(ctx.res, allowed ? 409 : 403, { error: allowed ? 'chat_read_changed' : 'authorization_revoked' }); return;
     }
-    ctx.res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(page.body) });
-    ctx.res.end(page.body);
+    sendEncodedJson(ctx.req, ctx.res, 200, page.body);
   } catch (err) {
     // telemetry-exempt: do not export transcript content; caller receives a bounded error.
     appLog('core:annex', 'warn', 'Mobile chat snapshot failed', { meta: boundedErrorMeta(err) });
@@ -8479,8 +8564,7 @@ async function handleMobileFullEventRoute(ctx: AnnexRouteContext, match: RegExpM
       sendJson(ctx.res, 413, { error: 'event_too_large', bytes, maximumBytes: FULL_EVENT_MAX_BYTES }); return;
     }
     if (event.type === 'permission_request') rememberReviewed(principal, epoch, event);
-    ctx.res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': bytes, 'Cache-Control': 'no-store' });
-    ctx.res.end(body);
+    sendEncodedJson(ctx.req, ctx.res, 200, body, { 'Cache-Control': 'no-store' });
   } catch (err) {
     // telemetry-exempt: transcript content never leaves in a log; the caller gets a bounded error.
     appLog('core:annex', 'warn', 'Mobile full event read failed', { meta: boundedErrorMeta(err) });
@@ -8494,7 +8578,7 @@ async function handleMobileChatSessionsRoute(ctx: AnnexRouteContext, match: RegE
     if (!await findMobileAgent(agentId) && !trackedQuickAgents.has(agentId)) {
       sendJson(ctx.res, 404, { error: 'agent_not_found' }); return;
     }
-    sendJson(ctx.res, 200, { version: 1, epoch: mobileCommands.epoch, agentId, sessions: await listChatSessions(agentId) });
+    sendJson(ctx.res, 200, { version: 1, epoch: mobileCommands.epoch, agentId, sessions: await listChatSessions(agentId) }, ctx.req);
   } catch (err) {
     // telemetry-exempt: session storage errors are bounded in the API response.
     appLog('core:annex', 'warn', 'Mobile chat sessions read failed', { meta: boundedErrorMeta(err) });
@@ -8553,6 +8637,7 @@ function mobileLiveState(agentId: string): 'running' | 'starting' | undefined {
 /** Same authenticated controller/member REST surface for desktops and phones. */
 async function handleProjectManagementRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.requireMtls()) return;
+  const authorized = readCallerOf(ctx).waiting;
   const segment = match[1];
   const projectId = segment === 'add' || segment === 'imports' ? undefined : decodeURIComponent(segment);
   const operation = segment === 'add' ? 'add' : segment === 'imports' ? (match[2] === 'cancel' ? 'cancel-import' : 'imports') : match[2] === 'reset-preview' ? 'reset-preview' : match[2] === 'reset' ? 'reset' : match[2] === 'defaults' ? (ctx.method === 'GET' ? 'defaults' : 'save-defaults') : match[2] === 'close-preview' ? 'preview' : match[2] === 'close' ? 'close' : ctx.method === 'GET' ? 'settings' : 'update';
@@ -8560,6 +8645,7 @@ async function handleProjectManagementRoute(ctx: AnnexRouteContext, match: RegEx
     try {
       const result = await manageRemoteProject(ctx.principal, operation, projectId, body, () => ctx.reauthorize().ok);
       if (!ctx.reauthorize().ok) { sendJson(ctx.res, 403, { status: 'refused', computer: os.hostname(), reason: 'authorization_revoked', message: 'This connection is no longer authorized; no operation details are available.' }); return; }
+      if (operation === 'imports' && result.status === 'completed') { sendConditionalJson(ctx, authorized, result); return; }
       sendJson(ctx.res, result.status === 'needs_approval' || result.status === 'queued' ? 202 : result.status === 'refused' ? 409 : 200, result);
     } catch (err) {
       // telemetry-exempt: a write may have started; never report completion without its result.
@@ -8575,7 +8661,7 @@ async function handleMobileCreateOptionsRoute(ctx: AnnexRouteContext, match: Reg
   try {
     const project = await findProjectById(decodeURIComponent(match[1]));
     if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
-    sendJson(ctx.res, 200, { version: 1, epoch: mobileCommands.epoch, ...await buildCreateOptions({ id: project.id, path: project.path }), quickSpawn: { contractVersion: 2 } });
+    sendJson(ctx.res, 200, { version: 1, epoch: mobileCommands.epoch, ...await buildCreateOptions({ id: project.id, path: project.path }), quickSpawn: { contractVersion: 2 } }, ctx.req);
   } catch (err) {
     // telemetry-exempt: settings and catalog read errors are bounded in the API response.
     appLog('core:annex', 'warn', 'Mobile create options read failed', { meta: boundedErrorMeta(err) });
@@ -8590,10 +8676,12 @@ function executionPolicyOwner(fingerprint: string, epoch: string): string {
 }
 async function handleMobileAgentSettingsRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   ctx.res.setHeader('Cache-Control', 'no-store');
-  const principal = ctx.mobilePrincipal, epoch = mobileCommands.epoch, caller = callerOf(ctx), revoked = () => new MobileControlError('authorization_revoked', 403);
+  const principal = ctx.mobilePrincipal, epoch = mobileCommands.epoch, caller = readCallerOf(ctx), revoked = () => new MobileControlError('authorization_revoked', 403);
   const current = caller.whileTrusted(revoked), readCurrent = caller.whileWaiting(revoked);
   try {
     readCurrent();
+    const refresh = readRefreshParam(ctx.url);
+    if (refresh === null) { sendJson(ctx.res, 400, { error: 'invalid_query' }); return; }
     const info = await findMobileAgent(decodeURIComponent(match[1]));
     readCurrent();
     if (!info || isDisposedAgent(info.config)) { sendJson(ctx.res, 404, { error: 'agent_not_found' }); return; }
@@ -8601,7 +8689,7 @@ async function handleMobileAgentSettingsRoute(ctx: AnnexRouteContext, match: Reg
     const dispatcher = project.id === DISPATCHER_PROJECT_ID;
     const [settings, options, details] = await Promise.all([
       buildAgentSettings(project, selected, mobileLiveState(selected.id), { dispatcher, policyRead: true }),
-      buildAgentSettingsOptions(project.path),
+      buildAgentSettingsOptions(project.path, { refresh: refresh === true }),
       buildAgentDetails(project, selected, { dispatcher }),
     ]);
     readCurrent();
@@ -8618,8 +8706,13 @@ async function handleMobileAgentSettingsRoute(ctx: AnnexRouteContext, match: Reg
       }
     }
     readCurrent();
-    const capability = policyFacts && expectedState && { ...policyFacts, expectedState };
-    sendJson(ctx.res, 200, { version: 1, epoch, ...baseSettings, ...(capability && { executionPolicy: capability }), options, details });
+    const body = { version: 1, epoch, ...baseSettings, options, details };
+    if (policyFacts && expectedState) {
+      // A one-use handle is never kept, versioned or compressed: a whole answer each time, under the `no-store` set above.
+      sendJson(ctx.res, 200, { ...body, executionPolicy: { ...policyFacts, expectedState } });
+      return;
+    }
+    sendConditionalJson(ctx, caller.waiting, body);
   } catch (error) {
     // telemetry-exempt: config/authority failures expose neither private handles nor raw settings.
     if (!(error instanceof MobileControlError)) {
@@ -8634,14 +8727,17 @@ async function handleMobileAgentSettingsRoute(ctx: AnnexRouteContext, match: Reg
  * 404 while it is off, with Forget everything's confirmation once it exists, as the desktop offers it then (#4663).
  */
 async function handleMobileDispatcherSettingsRoute(ctx: AnnexRouteContext): Promise<void> {
+  const authorized = readCallerOf(ctx).waiting;
   try {
     const settings = await buildDispatcherSettings(ctx.mobilePrincipal);
     if (!settings) {
       const forget = await buildForgetConfirmation(ctx.mobilePrincipal);
+      // The confirmation is this phone's own, so it's checked again after the read, as the whole answer is.
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
       sendJson(ctx.res, 404, { error: 'dispatcher_off', ...(forget && { forgetEverything: forget }) });
       return;
     }
-    sendJson(ctx.res, 200, { version: 1, epoch: mobileCommands.epoch, ...settings });
+    sendConditionalJson(ctx, authorized, { version: 1, epoch: mobileCommands.epoch, ...settings });
   } catch (err) {
     // telemetry-exempt: read errors are bounded in the API response, and logged here.
     appLog('core:annex', 'warn', 'Dispatcher settings read failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
@@ -8649,16 +8745,48 @@ async function handleMobileDispatcherSettingsRoute(ctx: AnnexRouteContext): Prom
   }
 }
 
+/** `refresh=true` or `refresh=false`, undefined when it isn't there, null when it's anything else or repeated. */
+function readRefreshParam(url: string | undefined): boolean | undefined | null {
+  const values = new URL(url ?? '', 'http://annex').searchParams.getAll('refresh');
+  if (values.length === 0) return undefined;
+  if (values.length > 1 || (values[0] !== 'true' && values[0] !== 'false')) return null;
+  return values[0] === 'true';
+}
+
+/** Whether a reading is due again while a warm copy could still be served. */
+function quotaDueSoon(quota: QuotaView | undefined): boolean {
+  return quota?.refreshAfterSeconds !== undefined && quota.refreshAfterSeconds * 1000 <= HELPER_ROUTING_CACHE.staleMs;
+}
+
+/** A countdown must not be served late, so an answer with one about to end isn't kept. */
+function helperRoutingDueSoon(settings: HelperRoutingSettings): boolean {
+  return Object.values(settings.providers).some(({ quota }) => quotaDueSoon(quota));
+}
+
+/**
+ * What a helper-routing version covers: all of it but the clock. A quota's
+ * countdown counts only when it's due, or every read would be a new version.
+ */
+function helperRoutingVersion(body: { providers: HelperRoutingSettings['providers']; serverTime: string }): unknown {
+  const settled = (quota: QuotaView): QuotaView => (quotaDueSoon(quota) ? quota : { ...quota, refreshAfterSeconds: undefined });
+  return {
+    ...body,
+    serverTime: undefined,
+    providers: Object.fromEntries(Object.entries(body.providers).map(([id, entry]) => [id, {
+      ...entry,
+      quota: settled(entry.quota),
+      ...('pools' in entry && entry.pools && { pools: entry.pools.map((pool) => ({ ...pool, quota: settled(pool.quota) })) }),
+    }])),
+  };
+}
+
 /** Helper presets, app-wide or for an agent's or project's Auto setting (#2671). No filter returns every label family too. */
 async function handleMobileHelperRoutingRoute(ctx: AnnexRouteContext): Promise<void> {
+  const authorized = readCallerOf(ctx).waiting;
   try {
     const query = new URL(ctx.req.url ?? '', 'http://annex').searchParams;
-    const refreshValues = query.getAll('refresh');
-    if (refreshValues.length > 1 || (refreshValues.length === 1 && refreshValues[0] !== 'true' && refreshValues[0] !== 'false')) {
-      sendJson(ctx.res, 400, { error: 'invalid_query' });
-      return;
-    }
-    const refresh = refreshValues.length === 1 ? refreshValues[0] === 'true' : undefined;
+    const refresh = readRefreshParam(ctx.req.url);
+    if (refresh === null) { sendJson(ctx.res, 400, { error: 'invalid_query' }); return; }
     const agentId = query.get('agentId') ?? undefined;
     const projectId = query.get('projectId') ?? undefined;
     const agent = agentId ? await findMobileAgent(agentId) : undefined;
@@ -8667,8 +8795,13 @@ async function handleMobileHelperRoutingRoute(ctx: AnnexRouteContext): Promise<v
     if (projectId && !project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
     // The Dispatcher's folder has no project of its own, and it can't use presets.
     const routingProject = project ?? (agentId && activeDispatcher(agentId) ? undefined : agent?.project);
-    const settings = await mobileHelperRouting({ projectPath: routingProject?.path, agentId, agent, refresh });
-    sendJson(ctx.res, 200, { version: 1, epoch: mobileCommands.epoch, ...settings });
+    const revision = helperRoutingRevision();
+    const key = JSON.stringify([revision, routingProject?.path ?? null, agentId ?? null, agent?.project.path ?? null, agent?.config ?? null,
+      !!agentId && (!!activeDispatcher(agentId) || isDisabledDispatcherId(agentId))]);
+    const settings = await helperRoutingCache.get(key, () => mobileHelperRouting({ projectPath: routingProject?.path, agentId, agent, refresh }),
+      { refresh: refresh === true, keep: (value) => helperRoutingRevision() === revision && !helperRoutingDueSoon(value) });
+    const body = { version: 1, epoch: mobileCommands.epoch, ...settings, serverTime: new Date(Date.now()).toISOString() };
+    sendConditionalJson(ctx, authorized, body, helperRoutingVersion(body));
   } catch (err) {
     // telemetry-exempt: read errors are bounded in the API response, and logged here.
     appLog('core:annex', 'warn', 'Helper presets read failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
@@ -9748,7 +9881,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/agents\/managed-status-batch$/, handler: handleManagedStatusBatchRoute },
   { method: 'POST', pattern: /^\/api\/v1\/mobile\/commands(?:\?receiptVersion=1)?$/, handler: (ctx: AnnexRouteContext) => handleMobileCommandRoute(ctx) },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/projects\/([^/]+)\/create-options$/, handler: handleMobileCreateOptionsRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/settings$/, handler: handleMobileAgentSettingsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/settings(\?.*)?$/, handler: handleMobileAgentSettingsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/helper-routing(\?.*)?$/, handler: handleMobileHelperRoutingRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/dispatcher\/settings$/, handler: handleMobileDispatcherSettingsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/sound-pack-imports$/, handler: handleSoundPackImportsRoute },
@@ -10710,19 +10843,7 @@ function handleWsMessage(ws: WebSocket, data: string, frame: WsFrameContext = {}
   }
 
   if (type === 'mobile:replay') {
-    const epoch = mobileCommands.epoch;
-    const since = msg.since;
-    const events = msg.epoch === epoch && Number.isSafeInteger(since) && since! >= 0 && since! <= eventReplay.getLastSeq()
-      ? eventReplay.getEventsSince(since!) : null;
-    // Agent cleanup can remove interior events; never claim a partial replay is complete.
-    if (events === null || events.length !== eventReplay.getLastSeq() - since!
-      || events.some((event, index) => event.seq !== since! + index + 1) || events.some(cannotBeReplayed)) {
-      safeSend(ws, JSON.stringify({ type: 'replay:gap', epoch, oldestAvailable: eventReplay.getOldestSeq(), lastSeq: eventReplay.getLastSeq() }));
-      return;
-    }
-    safeSend(ws, JSON.stringify({ type: 'replay:start', epoch, fromSeq: events[0]?.seq ?? since, toSeq: eventReplay.getLastSeq(), count: events.length }));
-    for (const event of events) safeSend(ws, JSON.stringify({ type: event.type, payload: event.payload, seq: event.seq, ...(event.tc && { tc: event.tc }), replayed: true }));
-    safeSend(ws, JSON.stringify({ type: 'replay:end', epoch }));
+    recordReplay(replayToMobile(ws, msg.epoch, msg.since));
     return;
   }
 
@@ -11133,9 +11254,17 @@ async function handleWakeAgentWs(
 // Server lifecycle
 // ---------------------------------------------------------------------------
 
-/** Time allowed for a request's headers, and for the whole request including its body (a phone image upload included). */
-const ANNEX_HEADERS_TIMEOUT_MS = 20_000;
-const ANNEX_REQUEST_TIMEOUT_MS = 60_000;
+/**
+ * Time allowed for a whole request, headers and body: an image upload over a slow phone link fits.
+ * Counted from a request's first byte, so the idle time before it on a kept connection doesn't.
+ */
+const ANNEX_REQUEST_TIMEOUT_MS = 120_000;
+/** How long an idle connection stays open for the next request, so a phone doesn't repeat the TLS handshake. */
+const ANNEX_KEEP_ALIVE_TIMEOUT_MS = 90_000;
+/** Above the keep-alive, or Node can close a kept connection as its next request arrives, and within the whole request's limit. */
+const ANNEX_HEADERS_TIMEOUT_MS = 95_000;
+/** TCP keep-alive on accepted sockets: a peer that vanished is noticed, and a quiet one keeps its NAT entry. */
+const ANNEX_TCP_KEEP_ALIVE_MS = 15_000;
 
 const HTTP_STATUS_TEXT: Record<number, string> = { 401: 'Unauthorized', 403: 'Forbidden', 503: 'Service Unavailable' };
 
@@ -11175,6 +11304,7 @@ function trackServer(server: http.Server | https.Server): void {
       socket.destroy();
       return;
     }
+    if (typeof socket.setKeepAlive === 'function') socket.setKeepAlive(true, ANNEX_TCP_KEEP_ALIVE_MS);
     incomingSockets.add(socket);
     socket.once('close', () => incomingSockets.delete(socket));
   });
@@ -11283,6 +11413,7 @@ function startServer(strict = false): Promise<void> {
     });
     tlsServer = createdTlsServer;
     // Bound how long a request may take to arrive, so none can be held open indefinitely.
+    tlsServer.keepAliveTimeout = ANNEX_KEEP_ALIVE_TIMEOUT_MS;
     tlsServer.headersTimeout = ANNEX_HEADERS_TIMEOUT_MS;
     tlsServer.requestTimeout = ANNEX_REQUEST_TIMEOUT_MS;
   } catch (err) {
@@ -11301,7 +11432,7 @@ function startServer(strict = false): Promise<void> {
   }
   trackServer(mainServer);
 
-  const websocketServer = new WebSocketServer({ noServer: true, maxPayload: WS_MAX_PAYLOAD });
+  const websocketServer = new WebSocketServer({ noServer: true, maxPayload: WS_MAX_PAYLOAD, perMessageDeflate: WS_DEFLATE_OPTIONS });
   wss = websocketServer;
 
   // WebSocket upgrade handler for the main server
@@ -11487,6 +11618,8 @@ function startServer(strict = false): Promise<void> {
     // its virtual client gets no path into the /ws handlers at all.
     if (!reverseSockets.has(ws)) {
       ws.on('message', (data) => {
+        // Any frame proves the client is there, though its pong is stuck behind a slow link's traffic.
+        heartbeat.markAlive();
         runWsFrame(ws, data.toString());
       });
     }
@@ -11977,6 +12110,8 @@ export function stop(): void {
   unsubscribeEventBus();
   if (refreshFollowUp) clearTimeout(refreshFollowUp);
   refreshFollowUp = null;
+  clearRefreshDebounce();
+  clearMobileSettingsCaches();
   refreshAgain = false;
   refreshWanted = false;
   refreshInFlight = false;
@@ -12155,11 +12290,24 @@ let refreshInFlight = false;
 let refreshAgain = false;
 let refreshWanted = false;
 let refreshFollowUp: ReturnType<typeof setTimeout> | null = null;
+/** Counting down to one build for every change asked for since it was set. */
+let refreshDebounce: ReturnType<typeof setTimeout> | null = null;
 /** Bumped by stop(), so a build still running then can't start another afterwards. */
 let refreshGeneration = 0;
 
 /** After a refresh that raced a change, the next waits this long, so a storm of changes can't mean building nonstop. */
 const RACED_REFRESH_DELAY_MS = 250;
+
+/**
+ * How long a change waits for others to join its snapshot. Counted from the first
+ * of a burst, not the last, so steady changes can't put a snapshot off for good.
+ */
+const SNAPSHOT_REFRESH_DEBOUNCE_MS = 200;
+
+function clearRefreshDebounce(): void {
+  if (refreshDebounce) clearTimeout(refreshDebounce);
+  refreshDebounce = null;
+}
 
 /** Frames that never change a snapshot's fields. They can come many times a build, so they can't count as a race. */
 const OUTPUT_EVENT_TYPES = new Set(['pty:data', 'chat:event', 'frame:omitted']);
@@ -12196,6 +12344,19 @@ function snapshotStateChangedSince(seq: number, updateStateBefore: string): bool
  * on its own: a follow-up needs a real change during the build.
  */
 export function broadcastSnapshotRefresh(): void {
+  // A socket still without its first snapshot is waiting on this build, so it isn't put off.
+  // One already running takes the change as its follow-up.
+  if (firstSnapshotWaiters.size > 0 || refreshInFlight) { refreshSnapshotNow(); return; }
+  refreshDebounce ??= setTimeout(() => {
+    refreshDebounce = null;
+    refreshSnapshotNow();
+  }, SNAPSHOT_REFRESH_DEBOUNCE_MS);
+  refreshDebounce.unref?.();
+}
+
+/** The refresh itself, with nothing to wait for: a retry or a follow-up that has already had its delay. */
+function refreshSnapshotNow(): void {
+  clearRefreshDebounce();
   // An explicit refresh covers the state a raced build scheduled for later.
   // Leaving that timer armed can request a redundant build during these reads.
   if (refreshFollowUp) clearTimeout(refreshFollowUp);
@@ -12207,7 +12368,7 @@ export function broadcastSnapshotRefresh(): void {
     if (wait > 0) {
       snapshotOversizeRecheck ??= setTimeout(() => {
         snapshotOversizeRecheck = null;
-        broadcastSnapshotRefresh();
+        refreshSnapshotNow();
       }, wait);
       snapshotOversizeRecheck.unref?.();
       return;
@@ -12290,11 +12451,12 @@ function startSnapshotBuild(): void {
     refreshInFlight = false;
     if (refreshAgain) {
       refreshAgain = false;
+      // Waits like any other change, unless a socket is still owed its first: changes during builds can't mean building nonstop.
       broadcastSnapshotRefresh();
     } else if (raced) {
       refreshFollowUp = setTimeout(() => {
         refreshFollowUp = null;
-        broadcastSnapshotRefresh();
+        refreshSnapshotNow();
       }, RACED_REFRESH_DELAY_MS);
       refreshFollowUp.unref?.();
     }
@@ -12765,8 +12927,14 @@ export const _testing = {
   controllerSurface,
   mobileEpoch: () => mobileCommands.epoch,
   PROJECTS_CHANGED_DEBOUNCE_MS,
+  SNAPSHOT_REFRESH_DEBOUNCE_MS,
+  /** Runs a refresh that's waiting out its debounce, as if the wait were over. */
+  flushSnapshotRefresh() { if (refreshDebounce) refreshSnapshotNow(); },
+  clearSettingsCaches: clearMobileSettingsCaches,
+  get tlsServer() { return tlsServer; },
   HELD_FRAMES_MAX,
   wsIconRefs,
+  wsClientKinds,
   snapshotFrame,
   deliverFirstSnapshot,
   wsSnapshotVersions,

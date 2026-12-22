@@ -58,6 +58,7 @@ import {
 import { ANNEX_CONTRACT_RANGE, negotiateAnnexContractVersion, type AnnexContractRange } from '../../shared/annex-operations-contract';
 import { isRefusal, type AnnexAuthResult, type AnnexCaller, type AnnexPrincipal } from './annex-authorizer';
 import * as annexTls from './annex-tls';
+import { WS_DEFLATE_OPTIONS } from './annex-wire';
 import { appLog } from './log-service';
 import { backoff, socketLiveness } from './timing';
 import { CLIPBOARD_IMAGE_MAX_BASE64, MOBILE_CONTENT_MAX_BASE64 } from '../../shared/annex-binary-limits';
@@ -1529,7 +1530,7 @@ export function handleControlUpgrade(req: IncomingMessage, socket: Duplex, head:
     return;
   }
   if (!wss) {
-    wss = new WebSocketServer({ noServer: true, maxPayload: CONTROL_EVENT_FRAME_MAX_BYTES });
+    wss = new WebSocketServer({ noServer: true, maxPayload: CONTROL_EVENT_FRAME_MAX_BYTES, perMessageDeflate: WS_DEFLATE_OPTIONS });
     wss.on('headers', (headers) => {
       const client = informationalClient();
       if (client) headers.push(`X-Clubhouse-Server: ${serializeAnnexClientHeader(client)}`);

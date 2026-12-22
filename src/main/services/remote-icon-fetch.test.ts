@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { SatelliteSnapshot } from '../../shared/types';
 import {
-  applyFetchedIcons, fetchLeftOutIcons, newRemoteIconState, ICON_FETCH_CONCURRENCY, ICON_FETCH_MAX_FAILURES, ICON_FETCH_RETRY_MS,
+  applyFetchedIcons, carryRemoteIcons, fetchLeftOutIcons, iconVersionOf, newRemoteIconState, ICON_FETCH_CONCURRENCY, ICON_FETCH_MAX_FAILURES, ICON_FETCH_RETRY_MS,
   type IconFetchResult,
 } from './remote-icon-fetch';
 
@@ -20,7 +20,7 @@ function snap(overrides: Partial<SatelliteSnapshot> = {}): SatelliteSnapshot {
   } as unknown as SatelliteSnapshot;
 }
 
-const ok = (n: string): IconFetchResult => ({ status: 'ok', dataUrl: `data:image/png;base64,${n}` });
+const ok = (n: string, version?: string): IconFetchResult => ({ status: 'ok', dataUrl: `data:image/png;base64,${n}`, version });
 
 describe('fetchLeftOutIcons (#3649)', () => {
   it('fetches only icons the snapshot names but does not carry, then shows them', async () => {
@@ -121,5 +121,135 @@ describe('fetchLeftOutIcons (#3649)', () => {
     const fetchIcon = vi.fn();
     await fetchLeftOutIcons(newRemoteIconState(), () => null, fetchIcon, () => {});
     expect(fetchIcon).not.toHaveBeenCalled();
+  });
+});
+
+describe('images by version, from a satellite that takes iconRefs=1', () => {
+  /** As such a satellite sends it: no images, and a version for each there is. */
+  const withRefs = (agents: Record<string, string>, projects: Record<string, string> = { p1: 'v1' }) => {
+    const versions = (of: Record<string, string>) => Object.fromEntries(Object.entries(of).map(([id, version]) => [id, { version }]));
+    return snap({ agentIcons: {}, projectIcons: {}, iconRefs: { agents: versions(agents), projects: versions(projects) } } as never);
+  };
+
+  it('ends with every image an inline snapshot would have carried', async () => {
+    const state = newRemoteIconState();
+    const snapshot = withRefs({ a1: 'v1', a2: 'v1' });
+    await fetchLeftOutIcons(state, () => snapshot, async (_kind, id, version) => ok(id, version), () => {});
+    applyFetchedIcons(state, snapshot);
+    expect(Object.keys(snapshot.agentIcons!)).toEqual(['a1', 'a2']);
+    expect(Object.keys(snapshot.projectIcons!)).toEqual(['p1']);
+  });
+
+  it('asks for nothing the satellite says has no image', async () => {
+    const fetchIcon = vi.fn(async (_kind: string, id: string, version?: string) => ok(id, version));
+    await fetchLeftOutIcons(newRemoteIconState(), () => withRefs({ a2: 'v1' }, {}), fetchIcon, () => {});
+    expect(fetchIcon.mock.calls.map((call) => call[1])).toEqual(['a2']);
+  });
+
+  it('fetches only the image whose version moved, and shows the old one until it is here', async () => {
+    const state = newRemoteIconState();
+    await fetchLeftOutIcons(state, () => withRefs({ a1: 'v1', a2: 'v1' }), async (_kind, id, version) => ok(`${id}-old`, version), () => {});
+    const changed = withRefs({ a1: 'v1', a2: 'v2' });
+    applyFetchedIcons(state, changed);
+    expect(changed.agentIcons!.a2).toBe('data:image/png;base64,a2-old');
+    const fetchIcon = vi.fn(async (_kind: string, id: string, version?: string) => ok(`${id}-new`, version));
+    await fetchLeftOutIcons(state, () => changed, fetchIcon, () => {});
+    expect(fetchIcon.mock.calls.map((call) => call[1])).toEqual(['a2']);
+    expect(applyFetchedIcons(state, changed)).toBe(true);
+    expect(changed.agentIcons).toEqual({ a1: 'data:image/png;base64,a1-old', a2: 'data:image/png;base64,a2-new' });
+    expect(applyFetchedIcons(state, changed)).toBe(false);
+  });
+
+  it('tries again for a new version after the old one was missing', async () => {
+    const state = newRemoteIconState();
+    const fetchIcon = vi.fn(async (): Promise<IconFetchResult> => ({ status: 'missing' }));
+    await fetchLeftOutIcons(state, () => withRefs({ a1: 'v1' }, {}), fetchIcon, () => {});
+    await fetchLeftOutIcons(state, () => withRefs({ a1: 'v1' }, {}), fetchIcon, () => {});
+    expect(fetchIcon).toHaveBeenCalledTimes(1);
+    await fetchLeftOutIcons(state, () => withRefs({ a1: 'v2' }, {}), fetchIcon, () => {});
+    expect(fetchIcon).toHaveBeenCalledTimes(2);
+  });
+
+  it('carries versioned images over a reconnect, and none known by name alone', async () => {
+    const state = newRemoteIconState();
+    await fetchLeftOutIcons(state, () => withRefs({ a1: 'v1', a2: 'v1' }), async (_kind, id, version) => ok(id, version), () => {});
+    const next = carryRemoteIcons(state)!;
+    expect(next).not.toBe(state);
+    const fetchIcon = vi.fn(async (_kind: string, id: string, version?: string) => ok(id, version));
+    const again = withRefs({ a1: 'v1', a2: 'v1' });
+    applyFetchedIcons(next, again);
+    expect(Object.keys(again.agentIcons!)).toEqual(['a1', 'a2']);
+    await fetchLeftOutIcons(next, () => again, fetchIcon, () => {});
+    expect(fetchIcon).not.toHaveBeenCalled();
+
+    const older = newRemoteIconState();
+    await fetchLeftOutIcons(older, () => snap(), async (_kind, id, version) => ok(id, version), () => {});
+    expect(older.have.size).toBeGreaterThan(0);
+    expect(carryRemoteIcons(older)).toBeUndefined();
+    expect(carryRemoteIcons(undefined)).toBeUndefined();
+  });
+
+  it('asks for the version named', async () => {
+    const fetchIcon = vi.fn(async (_kind: string, id: string, version?: string) => ok(id, version));
+    await fetchLeftOutIcons(newRemoteIconState(), () => withRefs({ a1: 'v1' }, { p1: 'v7' }), fetchIcon, () => {});
+    expect(fetchIcon.mock.calls).toEqual([['project', 'p1', 'v7'], ['agent', 'a1', 'v1']]);
+  });
+
+  it.each([
+    ['the image from before', 'v1', 'v2'],
+    ['the new image already', 'v2', undefined],
+  ])('an icon changed while it was fetched ends as its new version when the answer is %s', async (_name, answered, askedAgain) => {
+    const state = newRemoteIconState();
+    let snapshot = withRefs({ a1: 'v1' }, {});
+    const asked: (string | undefined)[] = [];
+    const fetchIcon = async (_kind: string, _id: string, version?: string): Promise<IconFetchResult> => {
+      asked.push(version);
+      if (asked.length > 1) return ok('NEW', version);
+      snapshot = withRefs({ a1: 'v2' }, {});
+      return ok(answered === 'v1' ? 'OLD' : 'NEW', answered);
+    };
+    const shown = vi.fn();
+    await fetchLeftOutIcons(state, () => snapshot, fetchIcon, shown);
+    expect(asked).toEqual(['v1', askedAgain].filter(Boolean));
+    expect(state.have.get('agent:a1')).toEqual({ icon: 'a1.png', version: 'v2', dataUrl: 'data:image/png;base64,NEW' });
+    expect(shown).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([['another version', 'v2'], ['no version', undefined]])('never keeps an answer with %s as the one asked for', async (_name, answered) => {
+    const state = newRemoteIconState();
+    await fetchLeftOutIcons(state, () => withRefs({ a1: 'v0' }, {}), async () => ok('a1-old', 'v0'), () => {});
+    const snapshot = withRefs({ a1: 'v1' }, {});
+    const fetchIcon = vi.fn(async (): Promise<IconFetchResult> => ok('OTHER', answered));
+    let t = 1_000_000;
+    await fetchLeftOutIcons(state, () => snapshot, fetchIcon, () => {}, () => t);
+    applyFetchedIcons(state, snapshot);
+    // The one known before stays up, and it isn't asked for again right away, or without end.
+    expect(snapshot.agentIcons).toEqual({ a1: 'data:image/png;base64,a1-old' });
+    await fetchLeftOutIcons(state, () => snapshot, fetchIcon, () => {}, () => t);
+    expect(fetchIcon).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 10; i++) {
+      t += ICON_FETCH_RETRY_MS;
+      await fetchLeftOutIcons(state, () => snapshot, fetchIcon, () => {}, () => t);
+    }
+    expect(fetchIcon).toHaveBeenCalledTimes(ICON_FETCH_MAX_FAILURES);
+    // The snapshot that names it asks at once.
+    const next = withRefs({ a1: 'v2' }, {});
+    await fetchLeftOutIcons(state, () => next, async (_kind, _id, version) => ok('OTHER', version), () => {}, () => t);
+    applyFetchedIcons(state, next);
+    expect(next.agentIcons).toEqual({ a1: 'data:image/png;base64,OTHER' });
+  });
+
+  it('drops an image for an icon removed while it was fetched', async () => {
+    const state = newRemoteIconState();
+    let snapshot = withRefs({ a1: 'v1' }, {});
+    const shown = vi.fn();
+    await fetchLeftOutIcons(state, () => snapshot, async (_kind, id, version) => { snapshot = withRefs({}, {}); return ok(id, version); }, shown);
+    expect(state.have.size).toBe(0);
+    expect(shown).not.toHaveBeenCalled();
+  });
+
+  it('reads the version from an ETag', () => {
+    expect(iconVersionOf('"abc"')).toBe('abc');
+    for (const none of [undefined, '', 'abc', '""', ['"abc"']]) expect(iconVersionOf(none)).toBeUndefined();
   });
 });

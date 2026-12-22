@@ -200,15 +200,14 @@ describeWhenAsked('one Annex session, phone and desktop controller together', ()
     fs.rmSync(C.dir, { recursive: true, force: true });
   }, 60_000);
 
-  it('a snapshot over 8 MiB: under the limit with canvases left out, and both clients still get them', async () => {
+  it('a snapshot over 8 MiB: a phone’s leaves its canvases out, the controller’s gives them up, and both still get them', async () => {
     live = await connectPhone();
     await until(() => live.frames.length > 0);
     const [first] = live.frames;
     expect(first.type).toBe('snapshot');
     expect(live.sizes.get(first)).toBeLessThanOrEqual(FRAME_LIMIT);
-    expect(first.payload.snapshotTruncated).toMatchObject({ version: 1, reason: 'frame_limit', omitted: ['canvasState', 'appCanvasState'] });
-    expect(first.payload.snapshotTruncated.bytes).toBeGreaterThan(FRAME_LIMIT);
-    expect(first.payload).not.toHaveProperty('canvasState');
+    // This phone says nothing about itself: its pairing is what tells. Its canvases were never there to cut.
+    for (const field of ['canvasState', 'appCanvasState', 'terminalColors', 'snapshotTruncated']) expect(first.payload).not.toHaveProperty(field);
 
     const route = await phoneRequest('GET', '/api/v1/mobile/canvas/proj_0');
     expect(route.status).toBe(200);
@@ -230,7 +229,7 @@ describeWhenAsked('one Annex session, phone and desktop controller together', ()
     await until(() => snapshotsOf(live.frames).length > phoneBefore);
     const snapshot = snapshotsOf(live.frames).at(-1);
     expect(projectIds(snapshot.payload)).toEqual(['proj_0', 'proj_1', 'proj_2']);
-    expect(snapshot.payload.snapshotTruncated.omitted).toEqual(['canvasState', 'appCanvasState']);
+    expect(snapshot.payload).not.toHaveProperty('canvasState');
     expect(live.sizes.get(snapshot)).toBeLessThanOrEqual(FRAME_LIMIT);
 
     await until(() => projectIds(sat().snapshot).includes('proj_2'));
@@ -306,7 +305,7 @@ describeWhenAsked('one Annex session, phone and desktop controller together', ()
     await control('/fault', { fault: 'none' });
     await until(() => waiting.frames.length >= 4, 75_000);
     expect(waiting.frames.map((f) => f.type).slice(0, 4)).toEqual(['error', 'snapshot', 'chat:event', 'chat:event']);
-    expect(snapshotsOf(waiting.frames)[0].payload.snapshotTruncated.omitted).toEqual(['canvasState', 'appCanvasState']);
+    expect(snapshotsOf(waiting.frames)[0].payload).not.toHaveProperty('canvasState');
     await until(() => snapshotsOf(live.frames).length > liveSnapshots, 75_000);
     expect(live.ws.readyState).toBe(WebSocket.OPEN);
 

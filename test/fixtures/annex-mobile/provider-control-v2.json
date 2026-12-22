@@ -8745,6 +8745,29 @@
           "handoff.cancel",
           "group.create"
         ],
+        "compression": {
+          "http": [
+            "gzip",
+            "br"
+          ],
+          "version": 1,
+          "ws": [
+            "permessage-deflate"
+          ]
+        },
+        "conditionalGet": {
+          "routes": [
+            "/api/v1/mobile/capabilities",
+            "/api/v1/mobile/network",
+            "/api/v1/projects",
+            "/api/v1/projects/{projectId}/agents",
+            "/api/v1/mobile/projects/imports",
+            "/api/v1/mobile/dispatcher/settings",
+            "/api/v1/mobile/helper-routing",
+            "/api/v1/mobile/agents/{agentId}/settings"
+          ],
+          "version": 1
+        },
         "contextWindow": {
           "version": 1
         },

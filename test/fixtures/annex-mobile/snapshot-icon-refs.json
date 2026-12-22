@@ -1,7 +1,7 @@
 {
   "connect": "/ws?iconRefs=1&client=mobile",
   "direction": "desktop-to-phone",
-  "note": "Send both params on every connection, including reconnects. client is for metrics only. agentIcons and projectIcons are empty for an opted-in socket; ignore them. The Dispatcher is in iconRefs.agents, though not in the snapshot's agents map. A quick agent never has an entry.",
+  "note": "Send both params on every connection, including reconnects. client=mobile also leaves out the desktop-only fields canvasState, appCanvasState and terminalColors; it grants nothing. agentIcons and projectIcons are empty for an opted-in socket; ignore them. The Dispatcher is in iconRefs.agents, though not in the snapshot's agents map. A quick agent never has an entry.",
   "value": {
     "agentIcons": {},
     "iconRefs": {

@@ -97,6 +97,8 @@ import { MobileControlError } from './mobile-control';
 import { setOrchestrationPolicy, OrchestrationPolicyChangedError } from './orchestration-policy';
 import * as orchestrationSettings from './orchestration-settings';
 import { invalidateProviderAvailabilityDisplay } from './provider-availability-display';
+import { getSettings as getOrchestratorSettings } from './orchestrator-settings';
+import { clearMobileSettingsCaches } from './mobile-settings-cache';
 import { buildAgentDetails, buildAgentSettings, buildAgentSettingsOptions, buildCreateOptions, createMobileAgent, maxHelpersCap, mobileExecutionPolicyFacts, updateMobileAgent, updateMobileDispatcher } from './mobile-agents';
 
 const project = { id: 'p1', path: '/work/app' };
@@ -144,6 +146,44 @@ describe('create options', () => {
     expect(checkAvailability).toHaveBeenCalledWith(project.path, 'claude-code');
     expect(checkAvailability).toHaveBeenCalledWith(project.path, 'codex-cli');
     expect(directProbe).not.toHaveBeenCalled();
+  });
+
+  describe('kept warm for the settings page', () => {
+    beforeEach(() => clearMobileSettingsCaches());
+
+    it('serves one project’s lists again without asking the CLIs, until asked to refresh', async () => {
+      const first = await buildAgentSettingsOptions(project.path, { refresh: false });
+      const asked = getModelOptions.mock.calls.length;
+      expect(asked).toBeGreaterThan(0);
+      getModelOptions.mockImplementation(async () => [{ id: 'new-model', label: 'New model' }]);
+      expect(await buildAgentSettingsOptions(project.path, { refresh: false })).toEqual(first);
+      expect(getModelOptions).toHaveBeenCalledTimes(asked);
+      const refreshed = await buildAgentSettingsOptions(project.path, { refresh: true });
+      expect(refreshed.orchestrators[0].models.map((model) => model.id)).toEqual(['new-model']);
+      // And a refresh is what the next page gets.
+      expect(await buildAgentSettingsOptions(project.path, { refresh: false })).toEqual(refreshed);
+    });
+
+    it('asks each CLI again whether it is there for a refresh, past the short memory of that', async () => {
+      invalidateProviderAvailabilityDisplay();
+      const provider = { checkAvailability: vi.fn(async () => ({ available: true })), getModelOptions };
+      vi.mocked(resolveOrchestrator).mockResolvedValue(provider as never);
+      vi.mocked(getOrchestratorSettings).mockReturnValue({ enabled: ['claude-code'] });
+      vi.mocked(checkAvailability).mockResolvedValue({ available: false, error: 'Not found' });
+      expect((await buildAgentSettingsOptions(project.path, { refresh: false })).orchestrators[0].available).toBe(false);
+      vi.mocked(checkAvailability).mockResolvedValue({ available: true });
+      expect((await buildAgentSettingsOptions(project.path, { refresh: true })).orchestrators[0].available).toBe(true);
+      expect(checkAvailability).toHaveBeenCalledTimes(2);
+    });
+
+    it('never answers for another project, or for a CLI since turned off', async () => {
+      await buildAgentSettingsOptions(project.path, { refresh: false });
+      const asked = getModelOptions.mock.calls.length;
+      await buildAgentSettingsOptions('/work/other', { refresh: false });
+      expect(getModelOptions.mock.calls.length).toBeGreaterThan(asked);
+      vi.mocked(getOrchestratorSettings).mockReturnValue({ enabled: ['claude-code'] });
+      expect((await buildAgentSettingsOptions(project.path, { refresh: false })).orchestrators.map((o) => o.id)).toEqual(['claude-code']);
+    });
   });
 
   it('shows an unresolved provider as unavailable without invoking a probe', async () => {

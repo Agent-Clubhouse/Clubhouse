@@ -313,6 +313,7 @@ describe('annex-server', () => {
 
         // A refresh is reading, then a burst lands during it.
         annexServer.broadcastSnapshotRefresh();
+        annexServer._testing.flushSnapshotRefresh();
         expect(finishes).toHaveLength(1);
         for (let i = 0; i < 20; i++) projectsChanged()();
         await new Promise((r) => setTimeout(r, annexServer._testing.PROJECTS_CHANGED_DEBOUNCE_MS * 2));
@@ -1332,6 +1333,7 @@ describe('annex-server', () => {
           vi.mocked(projectStore.list).mockReturnValue([] as never);
           const before = builds();
           annexServer.broadcastSnapshotRefresh();
+          annexServer._testing.flushSnapshotRefresh();
           await vi.advanceTimersByTimeAsync(0);
           expect(builds()).toBe(before + 1);
           expect(vi.mocked(appLog).mock.calls.some(([, , message]) => message === 'broadcastSnapshotRefresh failed')).toBe(false);
@@ -1461,7 +1463,7 @@ describe('annex-server', () => {
           expect(builds()).toBe(1);
 
           finishes[0]([]);
-          await vi.advanceTimersByTimeAsync(0);
+          await vi.advanceTimersByTimeAsync(annexServer._testing.SNAPSHOT_REFRESH_DEBOUNCE_MS);
           expect(builds()).toBe(2);
         });
       });
@@ -1608,6 +1610,7 @@ describe('annex-server', () => {
         let finishRead: (value: unknown) => void = () => {};
         vi.mocked(pluginStorage.readKey).mockImplementationOnce(() => new Promise((resolve) => { finishRead = resolve; }) as never);
         annexServer.broadcastSnapshotRefresh();
+        annexServer._testing.flushSnapshotRefresh();
         await vi.advanceTimersByTimeAsync(0);
         _eventReplay.pushEvent('agent:spawned', { id: 'raced' });
         finishRead(null);
@@ -1700,6 +1703,12 @@ describe('annex-server', () => {
       vi.mocked(pluginManifestRegistry.listAllManifests).mockClear();
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       try {
+        // A burst waits out one debounce and shares one build.
+        for (let i = 0; i < 5; i++) annexServer.broadcastSnapshotRefresh();
+        expect(projectStore.list).not.toHaveBeenCalled();
+        annexServer._testing.flushSnapshotRefresh();
+        expect(projectStore.list).toHaveBeenCalledTimes(1);
+        // A burst during that build gets one more, once it's done.
         for (let i = 0; i < 5; i++) annexServer.broadcastSnapshotRefresh();
         expect(projectStore.list).toHaveBeenCalledTimes(1);
         await vi.waitFor(() => expect(projectStore.list).toHaveBeenCalledTimes(2));

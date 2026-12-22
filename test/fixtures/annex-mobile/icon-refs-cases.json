@@ -152,8 +152,6 @@
       "snapshotTruncated": {
         "bytes": 9437184,
         "omitted": [
-          "canvasState",
-          "appCanvasState",
           "iconRefs"
         ],
         "reason": "frame_limit",
