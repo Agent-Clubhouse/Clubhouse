@@ -902,6 +902,10 @@ export function ChromeSidebar() {
   const addProject = () => {
     pickAndAddProject().catch((err) => reportChromeActionFailed('add_project', err));
   };
+  // The footer's "Add project" menu, offered only while another computer is paired.
+  const [addProjectMenu, setAddProjectMenu] = useState<{ x: number; y: number } | null>(null);
+  const canAddRemote = satellites.length > 0;
+  useEffect(() => { if (!canAddRemote) setAddProjectMenu(null); }, [canAddRemote]);
 
   const newItems = [
     {
@@ -1111,18 +1115,50 @@ export function ChromeSidebar() {
       {remoteProjectAction && <RemoteProjectDialog mode={remoteProjectAction.mode} initialMachine={remoteProjectAction.machine} projectId={remoteProjectAction.projectId} computers={satellites.map(s => ({ id: s.id, alias: s.alias }))} onDismiss={() => setRemoteProjectAction(null)} />}
 
       <div className="flex-shrink-0 h-10 border-t border-surface-0 flex items-center gap-1 px-2">
-        <Tooltip content="Add project" side="top" shortcutAction="add-project">
-        <button
-          type="button"
-          onClick={addProject}
-          data-testid="nav-add-project"
-          className="h-7 px-2 rounded-md flex items-center gap-1.5 text-xs text-ctp-subtext0 hover:bg-surface-0 hover:text-ctp-text cursor-pointer"
-        >
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
-          Add project
-        </button>
-        </Tooltip>
-        {satellites.length > 0 && <button type="button" className="text-xs text-ctp-subtext0 hover:text-ctp-text" onClick={() => setRemoteProjectAction({ mode: 'add' })}>Add on another computer…</button>}
+        <div className="flex flex-shrink-0 items-center">
+          <Tooltip content="Add project" side="top" shortcutAction="add-project">
+          <button
+            type="button"
+            onClick={addProject}
+            data-testid="nav-add-project"
+            className={`h-7 px-2 flex items-center gap-1.5 whitespace-nowrap text-xs text-ctp-subtext0 hover:bg-surface-0 hover:text-ctp-text cursor-pointer ${canAddRemote ? 'rounded-l-md' : 'rounded-md'}`}
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+            Add project
+          </button>
+          </Tooltip>
+          {canAddRemote && (
+            <button
+              type="button"
+              aria-label="More add project options"
+              aria-haspopup="menu"
+              aria-expanded={!!addProjectMenu}
+              data-testid="nav-add-project-more"
+              // Keep the open menu's click-outside handler from closing it before this click toggles it.
+              onMouseDown={(e) => { if (addProjectMenu) e.stopPropagation(); }}
+              onClick={(e) => {
+                const box = e.currentTarget.parentElement!.getBoundingClientRect();
+                setAddProjectMenu(addProjectMenu ? null : { x: box.left, y: box.top - 4 });
+              }}
+              className="h-7 w-5 rounded-r-md border-l border-surface-1 flex items-center justify-center text-ctp-subtext0 hover:bg-surface-0 hover:text-ctp-text cursor-pointer"
+            >
+              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M6 15l6-6 6 6" /></svg>
+            </button>
+          )}
+        </div>
+        {canAddRemote && addProjectMenu && (
+          <PopupMenu
+            label="Add project"
+            testId="add-project-menu"
+            position={addProjectMenu}
+            above
+            onClose={() => setAddProjectMenu(null)}
+            items={[
+              { id: 'local', label: 'On this computer…', onSelect: addProject },
+              { id: 'remote', label: 'On another computer…', onSelect: () => setRemoteProjectAction({ mode: 'add' }) },
+            ]}
+          />
+        )}
         <span className="flex-1" />
         {bottomItems.map((entry) => {
           const rail = entry.manifest.contributes!.railItem!;

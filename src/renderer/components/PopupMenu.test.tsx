@@ -23,6 +23,12 @@ describe('PopupMenu', () => {
     render(<PopupMenu items={items()} position={{ x: Number.NaN, y: undefined as unknown as number }} label="M" testId="m" onClose={() => {}} />);
     expect(screen.getByRole('menu')).toHaveStyle({ left: '8px', top: '8px' });
   });
+  it('ends at the given point when opening upward', () => {
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ width: 180, height: 66 } as DOMRect);
+    render(<PopupMenu items={items()} position={{ x: 10, y: 500 }} above label="M" testId="m" onClose={() => {}} />);
+    expect(screen.getByRole('menu')).toHaveStyle({ left: '10px', top: '434px' });
+    rect.mockRestore();
+  });
   it('limits long menus to the viewport and makes their items scrollable', () => {
     renderMenu();
     const menu = screen.getByRole('menu');

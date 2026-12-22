@@ -285,6 +285,70 @@ describe('ChromeSidebar', () => {
     expect(screen.getByTestId('nav-add-project')).toBeTruthy();
   });
 
+  describe('footer Add project (#4941)', () => {
+    const realPick = useProjectStore.getState().pickAndAddProject;
+    const pick = vi.fn(async () => null);
+    beforeEach(() => { pick.mockClear(); useProjectStore.setState({ pickAndAddProject: pick }); });
+    afterEach(() => { useProjectStore.setState({ pickAndAddProject: realPick }); });
+    const pair = () => useAnnexClientStore.setState({
+      satellites: [{ id: 's1', alias: 'Studio', state: 'connected', fingerprint: 'fp1', icon: '', color: 'blue', host: 'h', mainPort: 1, pairingPort: 2, snapshot: null, lastError: null }],
+    });
+    const more = () => screen.getByRole('button', { name: 'More add project options' });
+    const openMenu = async () => {
+      act(() => { more().focus(); });
+      await act(async () => { fireEvent.click(more()); });
+    };
+
+    it('is a single button with no menu when no computer is paired', async () => {
+      await renderSidebar(<ChromeSidebar />);
+      fireEvent.click(screen.getByTestId('nav-add-project'));
+      expect(pick).toHaveBeenCalledOnce();
+      expect(screen.queryByRole('button', { name: 'More add project options' })).toBeNull();
+      expect(screen.queryByText(/another computer/)).toBeNull();
+    });
+
+    it('keeps local add one click and puts remote add in the menu when paired', async () => {
+      pair();
+      await renderSidebar(<ChromeSidebar />);
+      fireEvent.click(screen.getByTestId('nav-add-project'));
+      expect(pick).toHaveBeenCalledOnce();
+      expect(screen.queryByText(/another computer/)).toBeNull();
+      expect(more()).toHaveAttribute('aria-haspopup', 'menu');
+      expect(more()).toHaveAttribute('aria-expanded', 'false');
+
+      await openMenu();
+      expect(more()).toHaveAttribute('aria-expanded', 'true');
+      await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'On another computer…' })); });
+      expect(screen.queryByRole('menu')).toBeNull();
+      expect(screen.getByRole('dialog', { name: 'Add project on Studio' })).toBeInTheDocument();
+      expect(pick).toHaveBeenCalledOnce();
+    });
+
+    it('offers local add in the menu too', async () => {
+      pair();
+      await renderSidebar(<ChromeSidebar />);
+      await openMenu();
+      await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'On this computer…' })); });
+      expect(pick).toHaveBeenCalledOnce();
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
+
+    it('closes the menu on Esc, returning focus, and on a second press of the chevron', async () => {
+      pair();
+      await renderSidebar(<ChromeSidebar />);
+      await openMenu();
+      await act(async () => { fireEvent.keyDown(document.activeElement!, { key: 'Escape' }); });
+      expect(screen.queryByRole('menu')).toBeNull();
+      expect(more()).toHaveFocus();
+
+      await openMenu();
+      // Separate acts, as a real press re-renders between mousedown and click.
+      await act(async () => { fireEvent.mouseDown(more()); });
+      await act(async () => { fireEvent.click(more()); });
+      expect(screen.queryByRole('menu')).toBeNull();
+    });
+  });
+
   it('marks rows with data-agent-id for E2E', async () => {
     await renderSidebar(<ChromeSidebar />);
     expect(screen.getByTestId('agent-item-a1').getAttribute('data-agent-id')).toBe('a1');
