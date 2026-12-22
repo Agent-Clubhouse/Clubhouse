@@ -1,3 +1,4 @@
+import { StrictMode } from 'react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, screen, fireEvent, act, createEvent, waitFor } from '@testing-library/react';
 import { Modal } from '../../components/Modal';
@@ -163,6 +164,85 @@ describe('CommandPalette', () => {
     expect(input).toHaveFocus();
     fireEvent.keyDown(document, { key: 'Tab' });
     expect(screen.getByText('Inside modal')).not.toHaveFocus();
+  });
+
+  describe('returns focus on close', () => {
+    function openFromComposer(strict = false) {
+      const view = render(
+        <>
+          <textarea aria-label="Composer" />
+          <input aria-label="Elsewhere" />
+          <CommandPalette />
+        </>,
+        { reactStrictMode: strict },
+      );
+      const composer = screen.getByRole('textbox', { name: 'Composer' });
+      composer.focus();
+      act(() => useCommandPaletteStore.getState().open());
+      expect(screen.getByRole('combobox')).toHaveFocus();
+      return { ...view, composer };
+    }
+
+    it('on Esc', () => {
+      const { composer } = openFromComposer();
+      fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Escape' });
+      expect(composer).toHaveFocus();
+    });
+
+    it('on a backdrop click', () => {
+      const { composer } = openFromComposer();
+      fireEvent.click(screen.getByTestId('command-palette-overlay').firstChild as HTMLElement);
+      expect(composer).toHaveFocus();
+    });
+
+    it('on close from the store, each time it is reopened', () => {
+      const { composer } = openFromComposer();
+      act(() => useCommandPaletteStore.getState().close());
+      expect(composer).toHaveFocus();
+      const elsewhere = screen.getByRole('textbox', { name: 'Elsewhere' });
+      elsewhere.focus();
+      act(() => useCommandPaletteStore.getState().open());
+      act(() => useCommandPaletteStore.getState().close());
+      expect(elsewhere).toHaveFocus();
+    });
+
+    it('but not over focus that a command moved elsewhere', () => {
+      openFromComposer();
+      const elsewhere = screen.getByRole('textbox', { name: 'Elsewhere' });
+      // The order executeItem uses: close, then run the command.
+      act(() => {
+        useCommandPaletteStore.getState().close();
+        elsewhere.focus();
+      });
+      expect(elsewhere).toHaveFocus();
+    });
+
+    it('unless that element has been removed', () => {
+      const { composer, container } = openFromComposer();
+      composer.remove();
+      fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Escape' });
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(document.body).toHaveFocus();
+      // Put it back so React can unmount the tree it rendered.
+      container.prepend(composer);
+    });
+
+    it('under StrictMode', () => {
+      const { composer } = openFromComposer(true);
+      fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Escape' });
+      expect(composer).toHaveFocus();
+    });
+
+    it('under StrictMode when the app mounts with the palette already open', () => {
+      const opener = document.body.appendChild(document.createElement('button'));
+      opener.focus();
+      useCommandPaletteStore.setState({ isOpen: true });
+      render(<StrictMode><CommandPalette /></StrictMode>);
+      expect(screen.getByRole('combobox')).toHaveFocus();
+      fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Escape' });
+      expect(opener).toHaveFocus();
+      opener.remove();
+    });
   });
 
   it('leaves an Esc that a menu above already handled', () => {
