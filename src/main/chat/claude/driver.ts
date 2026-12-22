@@ -1589,6 +1589,10 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
 
 export function claudeTransportOptions(opts: ChatDriverStartOptions, log?: ClaudeTransportLog): ClaudeTransportOptions {
   if (opts.extraArgs?.length) log?.('warn', '[claude-chat] extraArgs are not supported by the Claude transports', { extraArgs: opts.extraArgs });
+  const allowedTools = [
+    ...(opts.allowedTools ?? []),
+    ...(opts.preapprovedClubhouseTools ?? []).map((tool) => `${claudeMcpToolPrefix('clubhouse')}${tool}`),
+  ];
   return {
     ...carryInstallation(installationOf(opts)),
     binary: opts.binaryPath,
@@ -1603,9 +1607,8 @@ export function claudeTransportOptions(opts: ChatDriverStartOptions, log?: Claud
     resume: opts.resumeNativeSessionId,
     mcpServers: opts.mcpServers as ClaudeTransportOptions['mcpServers'],
     // Allow rules, which Auto mode's classifier doesn't second-guess (#3578).
-    ...(opts.preapprovedClubhouseTools?.length && {
-      allowedTools: opts.preapprovedClubhouseTools.map((tool) => `${claudeMcpToolPrefix('clubhouse')}${tool}`),
-    }),
+    ...(allowedTools.length > 0 && { allowedTools }),
+    ...(opts.disallowedTools?.length && { disallowedTools: [...opts.disallowedTools] }),
     log,
     signal: opts.signal,
   };
