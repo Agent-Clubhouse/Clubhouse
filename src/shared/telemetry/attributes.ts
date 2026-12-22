@@ -1203,6 +1203,7 @@ export const ATTR = {
     'GET /api/v1/agents/:id/permissions/:id',
     'POST /api/v1/agents/:id/permission-response',
     'POST /api/v1/agents/:id/managed',
+    'POST /api/v1/agents/managed-status-batch',
     'POST /api/v1/projects/:id/agents/durable',
     'POST /api/v1/projects/:id/agents/:id/delete',
     'GET /api/v1/projects/:id/agents/:id/worktree-status',

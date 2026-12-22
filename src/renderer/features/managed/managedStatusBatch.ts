@@ -1,7 +1,8 @@
 /**
  * One status read for many rows (#5445). Reads asked for in the same turn, and
- * every read a managed change causes, go to main as one call. Nothing is kept
- * between calls: each answer is read after it was asked for.
+ * every read a managed change causes, go to main as one call per computer
+ * (#5545). Nothing is kept between calls: each answer is read after it was
+ * asked for.
  */
 import type { ManagedAgentStatus, ManagedResult } from '../../../shared/managed-agents-types';
 
@@ -24,10 +25,27 @@ function settle(ask: Ask, answer: Promise<Answer>): void {
   );
 }
 
+/** The computer an agent runs on. A malformed remote id shares a call with nothing. */
+function computerOf(agentId: string): string {
+  if (!agentId.startsWith('remote||')) return 'local';
+  const match = /^remote\|\|([^|]+)\|\|[^|]+$/.exec(agentId);
+  return match ? `host:${match[1]}` : `malformed:${agentId}`;
+}
+
+/** One call per computer, so a slow or offline one holds up only its own rows. */
 function flush(): void {
-  const batch = [...asks.values()];
-  if (batch.length === 0) return;
+  const computers = new Map<string, Ask[]>();
+  for (const ask of asks.values()) {
+    const computer = computerOf(ask.agentId);
+    const batch = computers.get(computer);
+    if (batch) batch.push(ask);
+    else computers.set(computer, [ask]);
+  }
   asks = new Map();
+  computers.forEach(readTogether);
+}
+
+function readTogether(batch: Ask[]): void {
   const each = () => batch.forEach((ask) => settle(ask, one(ask.projectPath, ask.agentId)));
   if (batch.length === 1) { each(); return; }
   const together = async () => bridge().statusBatch(batch.map(({ projectPath, agentId }) => ({ projectPath, agentId })));
@@ -38,8 +56,6 @@ function flush(): void {
 }
 
 export function readManagedStatus(projectPath: string, agentId: string): Promise<Answer> {
-  // A paired computer answers one agent per request, and a slow one mustn't hold up this computer's rows.
-  if (agentId.startsWith('remote||')) return one(projectPath, agentId);
   return new Promise((resolve, reject) => {
     const key = JSON.stringify([projectPath, agentId]);
     if (asks.size === 0) queueMicrotask(flush);

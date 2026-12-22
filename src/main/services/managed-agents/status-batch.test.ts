@@ -16,6 +16,7 @@ const h = vi.hoisted(() => ({
   running: new Set<string>(),
   handlers: new Map<string, (...args: unknown[]) => Promise<unknown>>(),
   resolve: undefined as unknown as import('vitest').Mock,
+  post: vi.fn(),
 }));
 
 vi.mock('electron', () => ({
@@ -33,6 +34,7 @@ vi.mock('../agent-config', () => ({
   },
 }));
 vi.mock('../agent-system', () => ({ resolveOrchestrator: vi.fn(), isAgentRunning: (id: string) => h.running.has(id) }));
+vi.mock('../annex-client', () => ({ postToMachine: h.post }));
 vi.mock('./agents', () => ({}));
 vi.mock('./auto-migrate', () => ({}));
 vi.mock('./delivery', async (importOriginal) => {
@@ -209,6 +211,55 @@ describe('one batched call', () => {
     expect(good).toMatchObject({ ok: true, value: { managed: true } });
     expect(unreadable).toEqual({ ok: false, code: 'failed', message: 'Saved settings could not be read.' });
     expect(await statusOf('bad')).toMatchObject({ managed: true });
+  });
+});
+
+describe('agents on paired computers (#5545)', () => {
+  const BATCH = '/api/v1/agents/managed-status-batch';
+  const plain = (name: string) => ({ ok: true, value: { managed: false, running: false, waiting: false, changes: [name], cliChanged: false } });
+  const answerAll = (host: string, body: { agentIds: string[] }) => ({ status: 200, body: { ok: true, results: body.agentIds.map((id) => plain(`${host}/${id}`)) } });
+
+  it('sends one request per computer and answers in the order asked', async () => {
+    add('here', { blocks: [rules.id] });
+    add('there', { blocks: [rules.id] });
+    const index = vi.spyOn(svc, 'liveEntries');
+    h.post.mockImplementation(async (host: string, _route: string, body: { agentIds: string[] }) => answerAll(host, body));
+    const answers = await batch('remote||A||1', 'here', 'remote||B||1', 'remote||A||2', 'there', 'remote||B||2', 'remote||A||3');
+    expect(h.post).toHaveBeenCalledTimes(2);
+    expect(h.post).toHaveBeenCalledWith('A', BATCH, { agentIds: ['1', '2', '3'] });
+    expect(h.post).toHaveBeenCalledWith('B', BATCH, { agentIds: ['1', '2'] });
+    expect(index).toHaveBeenCalledTimes(1);
+    const local = { ok: true, value: { managed: true } };
+    expect(answers).toMatchObject([plain('A/1'), local, plain('B/1'), plain('A/2'), local, plain('B/2'), plain('A/3')]);
+  });
+
+  it('fails only the rows of an unreachable computer, a malformed id and an agent that failed', async () => {
+    add('here', { blocks: [rules.id] });
+    h.post.mockImplementation(async (host: string, _route: string, body: { agentIds: string[] }) => {
+      if (host === 'A') throw new Error('A is offline');
+      return { status: 200, body: { ok: true, results: body.agentIds.map((id) => (id === 'gone' ? { ok: false, code: 'failed', message: 'Agent no longer exists.' } : plain(id))) } };
+    });
+    const offline = { ok: false, code: 'failed', message: 'A is offline' };
+    expect(await batch('remote||A||1', 'remote||B||gone', 'remote||A', 'here', 'unreadable', 'remote||A||2', 'remote||B||2')).toMatchObject([
+      offline,
+      { ok: false, code: 'failed', message: 'Agent no longer exists.' },
+      { ok: false, code: 'failed', message: 'Invalid remote agent address' },
+      { ok: true, value: { managed: true } },
+      { ok: false, code: 'failed', message: 'Saved settings could not be read.' },
+      offline,
+      plain('2'),
+    ]);
+    expect(h.post).toHaveBeenCalledTimes(2);
+  });
+
+  it('still shows each agent of a computer that does not serve the batch', async () => {
+    h.post.mockImplementation(async (host: string, route: string, body: { agentIds: string[] }) => {
+      if (host === 'new') return answerAll(host, body);
+      return route === BATCH ? { status: 404, body: { error: 'not_found' } } : { status: 200, body: plain(route) };
+    });
+    expect(await batch('remote||old||1', 'remote||new||1', 'remote||old||2', 'remote||new||2')).toEqual([
+      plain('/api/v1/agents/1/managed'), plain('new/1'), plain('/api/v1/agents/2/managed'), plain('new/2'),
+    ]);
   });
 });
 
