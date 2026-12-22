@@ -11,6 +11,47 @@ const turn = (tracker: RunUsageTracker, id: string | undefined, at: number, usag
   return tracker.turnEnded(id, ended, at + 1000);
 };
 
+describe('a run across sessions', () => {
+  const total = (t: RunUsageTracker, input: number, threadId?: string) =>
+    t.usage({ scope: 'session', coverage: 'main', tokens: { input, output: 1 }, ...(threadId && { threadId }) }, undefined);
+
+  it('reads one session exactly as that session does, and leaves it unchanged', () => {
+    const t = new RunUsageTracker('codex_app_server', undefined, true);
+    t.turnStarted('open', 0);
+    total(t, 40, 'main');
+    const run = RunUsageTracker.across([t])!;
+    expect(run.hasOpenTurns).toBe(true);
+    expect(run.finalSamples(9)).toEqual(t.finalSamples(9));
+    expect(run.finalSamples(9)).toEqual([expect.objectContaining({ baseline: 'lifetime', figures: { input: 40, output: 1 } })]);
+  });
+
+  it.each([
+    { name: 'grows on', later: [60, 90], baseline: 'run' },
+    { name: 'starts again lower, then passes it', later: [10, 90], baseline: 'after_reset' },
+  ])('a later session total that $name reads as one tracker that followed both would', ({ later, baseline }) => {
+    const first = new RunUsageTracker('claude_agent_sdk');
+    const second = new RunUsageTracker('claude_agent_sdk');
+    const single = new RunUsageTracker('claude_agent_sdk');
+    for (const t of [first, single]) total(t, 50);
+    for (const input of later) for (const t of [second, single]) total(t, input);
+    const finals = RunUsageTracker.across([first, second])!.finalSamples(9);
+    expect(finals).toEqual(single.finalSamples(9));
+    expect(finals).toEqual([expect.objectContaining({ baseline, figures: { input: 90, output: 1 } })]);
+  });
+
+  it('keeps the totals of separate threads apart', () => {
+    const first = new RunUsageTracker('codex_app_server');
+    const second = new RunUsageTracker('codex_app_server');
+    total(first, 50, 'one');
+    total(second, 20, 'two');
+    expect(RunUsageTracker.across([first, second])!.finalSamples(9).map((s) => [s.figures.input, s.baseline])).toEqual([[50, 'run'], [20, 'run']]);
+  });
+
+  it('is nothing for no sessions', () => {
+    expect(RunUsageTracker.across([])).toBeUndefined();
+  });
+});
+
 describe('turn samples', () => {
   it('reports exactly what the provider reported, with scope and dedup', () => {
     const t = new RunUsageTracker('claude_stream_json');
