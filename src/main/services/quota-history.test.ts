@@ -74,8 +74,13 @@ describe('quota history', () => {
   });
 
   it('drops readings past retention and keeps at most the cap', () => {
-    for (let i = 0; i < QUOTA_HISTORY_MAX_SAMPLES + 5; i++) recordQuotaHistory('codex-cli', [week(i % 100, NOW + i)], NOW + i);
+    // A full file to start from: recording each of them would queue 1,200 saves, which a slow Windows disk cannot finish in time.
+    fs.writeFileSync(file(), JSON.stringify({ providers: { 'codex-cli': { weekly: Array.from({ length: QUOTA_HISTORY_MAX_SAMPLES }, (_, i) => [NOW + i, i % 100, RESET]) } } }));
     expect(quotaHistory('codex-cli').weekly).toHaveLength(QUOTA_HISTORY_MAX_SAMPLES);
+    for (let i = QUOTA_HISTORY_MAX_SAMPLES; i < QUOTA_HISTORY_MAX_SAMPLES + 5; i++) recordQuotaHistory('codex-cli', [week(i % 100, NOW + i)], NOW + i);
+    const kept = quotaHistory('codex-cli').weekly;
+    expect(kept).toHaveLength(QUOTA_HISTORY_MAX_SAMPLES);
+    expect(kept.at(-1)).toEqual([NOW + QUOTA_HISTORY_MAX_SAMPLES + 4, 4, RESET]);
     const later = NOW + QUOTA_HISTORY_RETENTION_MS + 60_000;
     recordQuotaHistory('codex-cli', [week(50, later, { resetsAt: later + 86_400_000 })], later);
     expect(quotaHistory('codex-cli').weekly).toEqual([[later, 50, later + 86_400_000]]);
