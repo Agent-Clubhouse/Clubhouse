@@ -2,36 +2,18 @@ import { LazyMonacoDiffEditor as MonacoDiffEditorLazy } from '../canvas/LazyMona
 import { useOperationReceipt } from '../../../utils/use-operation-receipt';
 import React, { useEffect, useState, useCallback, useRef, useMemo, useSyncExternalStore } from 'react';
 import type { PluginContext, PluginAPI, PluginModule } from '../../../../shared/plugin-types';
-import type { GitInfo, GitLogEntry, GitStatusFile } from '../../../../shared/types';
+import type { GitLogEntry, GitStatusFile } from '../../../../shared/types';
 import type { RemoteWorktreeEntry } from '../../../../shared/remote-worktree';
 import { GitStatusReadError } from './GitStatusReadError';
 import { gitState, gitStateFor, gitWorktreeSelection, resetScopedGitState } from './state';
 import { GitCanvasWidget } from './GitCanvasWidget';
 import { useGitScope } from './useGitScope';
-import { createGitOps, isRemoteProjectId, parseRemoteGitProject } from './remote-git';
+import { isRemoteProjectId, parseRemoteGitProject } from './remote-git';
+import { createGitTarget, refreshGitStatus, resetGitStatusPolls, subscribeGitStatus } from './git-status-poll';
+import { statusInfo, TAB_STATUS_COLORS } from './status-info';
 import { listRemoteWorktrees, selectableWorktrees, unownedWorktrees } from '../canvas/remote-worktrees';
 
-const GIT_POLL_INTERVAL_MS = 3000;
 const COMMIT_UNREADABLE = 'Couldn\u2019t read this commit\u2019s files.';
-
-// ── Status helpers ───────────────────────────────────────────────────
-
-interface StatusInfo {
-  label: string;
-  color: string;
-  short: string;
-}
-
-function statusInfo(code: string): StatusInfo {
-  const c = code.trim();
-  if (c === '??' || c === '?') return { label: 'Untracked', color: 'text-ctp-accent', short: 'U' };
-  if (c.startsWith('A') || c === 'A') return { label: 'Added', color: 'text-ctp-green', short: 'A' };
-  if (c.startsWith('D') || c === 'D') return { label: 'Deleted', color: 'text-ctp-red', short: 'D' };
-  if (c.startsWith('M') || c === 'M') return { label: 'Modified', color: 'text-ctp-yellow', short: 'M' };
-  if (c.startsWith('R')) return { label: 'Renamed', color: 'text-ctp-mauve', short: 'R' };
-  if (c.startsWith('C')) return { label: 'Copied', color: 'text-ctp-info', short: 'C' };
-  return { label: 'Changed', color: 'text-ctp-overlay0', short: '~' };
-}
 
 // ── Activate / Deactivate ────────────────────────────────────────────
 
@@ -60,6 +42,7 @@ export function activate(ctx: PluginContext, api: PluginAPI): void {
 
 export function deactivate(): void {
   refreshAction = null;
+  resetGitStatusPolls();
   gitState.reset();
   resetScopedGitState();
 }
@@ -115,16 +98,16 @@ function ScopedSidebarPanel({ api, targetKey, selectedWorktreeId }: { api: Plugi
   // or an explicit host worktree selector override for remote projects (including unowned worktrees).
   const scope = useGitScope(projectId);
   const projectPath = scope?.cwd ?? (api.context.projectPath || '');
-  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const [remoteWorktrees, setRemoteWorktrees] = useState<RemoteWorktreeEntry[]>([]);
   const remoteTarget = useMemo(() => parseRemoteGitProject(projectId), [projectId]);
 
-  const git = useMemo(
+  const target = useMemo(
     () => selectedWorktreeId
-      ? createGitOps(projectPath, projectId, undefined, false, selectedWorktreeId)
-      : createGitOps(projectPath, projectId, scope?.agentId, scope?.blocked),
+      ? createGitTarget(projectPath, projectId, undefined, false, selectedWorktreeId)
+      : createGitTarget(projectPath, projectId, scope?.agentId, scope?.blocked),
     [projectPath, projectId, scope?.agentId, scope?.blocked, selectedWorktreeId],
   );
+  const { git } = target;
 
   const currentGit = useRef(git);
   currentGit.current = git;
@@ -153,12 +136,8 @@ function ScopedSidebarPanel({ api, targetKey, selectedWorktreeId }: { api: Plugi
     gitState.setSelectedCommitFiles([]);
   }, [projectPath]);
 
-  const fetchGitInfo = useCallback(() => {
-    if ((!projectPath && !projectId) || document.hidden) return;
-    git.info().then((info: GitInfo) => {
-      if (currentGit.current === git) gitState.setGitInfo(info);
-    }).catch(() => {});
-  }, [git, projectPath, projectId]);
+  // Status comes from the poll shared with other views of this folder.
+  const fetchGitInfo = useCallback(() => refreshGitStatus(target), [target]);
 
   const fetchLog = useCallback(() => {
     if (!projectPath && !projectId) return;
@@ -169,16 +148,19 @@ function ScopedSidebarPanel({ api, targetKey, selectedWorktreeId }: { api: Plugi
 
   // Initial fetch + polling
   useEffect(() => {
-    fetchGitInfo();
+    if (!projectPath && !projectId) return;
+    return subscribeGitStatus(target, (info) => {
+      if (currentGit.current === target.git) gitState.setGitInfo(info);
+    });
+  }, [target, projectPath, projectId]);
+
+  // History isn't polled: it is read on mount, on return to the window and after operations.
+  useEffect(() => {
     fetchLog();
-    pollRef.current = setInterval(fetchGitInfo, GIT_POLL_INTERVAL_MS);
-    const onVisibility = () => { if (!document.hidden) { fetchGitInfo(); fetchLog(); } };
+    const onVisibility = () => { if (!document.hidden) fetchLog(); };
     document.addEventListener('visibilitychange', onVisibility);
-    return () => {
-      if (pollRef.current) clearInterval(pollRef.current);
-      document.removeEventListener('visibilitychange', onVisibility);
-    };
-  }, [fetchGitInfo, fetchLog]);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [fetchLog]);
 
   useEffect(() => {
     const refresh = () => { fetchRemoteWorktrees(); fetchGitInfo(); fetchLog(); };
@@ -392,10 +374,10 @@ function ScopedMainPanel({ api, targetKey, selectedWorktreeId }: { api: PluginAP
   // or an explicit remote worktree selector choice.
   const scope = useGitScope(projectId);
   const projectPath = scope?.cwd ?? (api.context.projectPath || '');
-  const git = useMemo(
+  const { git } = useMemo(
     () => selectedWorktreeId
-      ? createGitOps(projectPath, projectId, undefined, false, selectedWorktreeId)
-      : createGitOps(projectPath, projectId, scope?.agentId, scope?.blocked),
+      ? createGitTarget(projectPath, projectId, undefined, false, selectedWorktreeId)
+      : createGitTarget(projectPath, projectId, scope?.agentId, scope?.blocked),
     [projectPath, projectId, scope?.agentId, scope?.blocked, selectedWorktreeId],
   );
   const [diffData, setDiffData] = useState<{ original: string; modified: string } | null>(null);
@@ -421,11 +403,10 @@ function ScopedMainPanel({ api, targetKey, selectedWorktreeId }: { api: PluginAP
   // Fetch diff when file selected from working changes.
   //
   // Note: gitInfo is in the deps because we need to read the file's staged
-  // status from it. Each git status poll (every GIT_POLL_INTERVAL_MS) creates
-  // a new gitInfo object and re-runs this effect. To prevent the "Loading
-  // diff..." flash on every poll, we only show the loading state when the
-  // (file, staged) combo actually changes — background refreshes update
-  // diffData silently.
+  // status from it. Each git status poll creates a new gitInfo object and
+  // re-runs this effect. To prevent the "Loading diff..." flash on every poll,
+  // we only show the loading state when the (file, staged) combo actually
+  // changes — background refreshes update diffData silently.
   useEffect(() => {
     if (!selectedFile || (!projectPath && !projectId)) {
       setDiffData(null);
@@ -494,7 +475,7 @@ function ScopedMainPanel({ api, targetKey, selectedWorktreeId }: { api: PluginAP
         : h('div', { className: 'flex flex-1 min-h-0' },
         h('div', { className: 'w-48 flex-shrink-0 overflow-y-auto border-r border-surface-0 bg-ctp-mantle/30' },
           selectedCommitFiles.map((f) => {
-            const info = statusInfo(f.status);
+            const info = statusInfo(f.status, TAB_STATUS_COLORS);
             const name = f.path.split('/').pop() || f.path;
             return h('button', {
               key: f.path,
@@ -567,7 +548,7 @@ function renderFileSection(
     ),
     expanded && h('div', { className: 'border-b border-surface-0' },
       files.map((file) => {
-        const info = statusInfo(file.status);
+        const info = statusInfo(file.status, TAB_STATUS_COLORS);
         const name = file.path.split('/').pop() || file.path;
         const dir = file.path.includes('/') ? file.path.slice(0, file.path.lastIndexOf('/')) : '';
         return h('div', {
