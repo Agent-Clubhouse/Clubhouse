@@ -204,7 +204,7 @@ export async function resolveDurableAgentWakeProvider(
             // A start refuses an invalid saved policy outright. Routing has only
             // ever checked whether the CLI can apply it, so keep that answer.
             const executionPolicySupported = plan.refusal === 'saved_execution_policy_invalid'
-              ? !hasExecutionPolicy(config) || executionPolicyReason(provider, plan.runtime.mode, config) === undefined
+              ? !hasExecutionPolicy(config) || executionPolicyReason(provider, plan.runtime.mode === 'chat' ? 'chat' : 'terminal', config) === undefined
               : plan.refusal !== 'execution_policy';
             const compatibleAccess = accessSupported && executionPolicySupported;
 

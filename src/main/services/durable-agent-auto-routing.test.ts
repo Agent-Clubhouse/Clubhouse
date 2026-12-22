@@ -299,33 +299,41 @@ describe('durable Auto compatibility through resolveLaunchPlan (#5462)', () => {
     return mode === 'chat' && !driver ? 'incompatible_runtime' : null;
   }
 
-  it.each(PROVIDERS)('matches the previous derivation for every saved combination on %s', async (provider) => {
+  // Every Access case and every policy, without crossing the two in full:
+  // neither check reads the other's input.
+  const SAVED_CASES: Array<AccessCase & { policy: ExecutionPolicy; permissions: boolean }> = [
+    ...ACCESS_CASES.flatMap((access) => [POLICIES[0], POLICIES[1]].map((policy) => ({ ...access, policy, permissions: true }))),
+    // Ask first is offered everywhere; Auto is not.
+    ...POLICIES.flatMap((policy) => [ACCESS_CASES[1], ACCESS_CASES[3]].map((access) => ({ ...access, policy, permissions: true }))),
+    { ...ACCESS_CASES[1], policy: POLICIES[0], permissions: false },
+    { ...ACCESS_CASES[1], policy: POLICIES[1], permissions: false },
+  ];
+  // With chat off, the driver is never consulted.
+  const CHAT_STATES = [[true, true], [true, false], [false, true]];
+
+  it.each(PROVIDERS)('matches the previous derivation across saved combinations on %s', async (provider) => {
     const actual: string[] = [];
     const expected: string[] = [];
     for (const runtimeMode of [undefined, 'chat', 'terminal'] as const) {
-      for (const [chatEnabled, driver] of [[true, true], [true, false], [false, true], [false, false]]) {
-        for (const { saved, legacyMode } of ACCESS_CASES) {
-          for (const policy of POLICIES) {
-            for (const permissions of [true, false]) {
-              M.chatEnabled = chatEnabled;
-              M.hasChatDriver = new Map([[provider, driver]]);
-              M.permissions = permissions;
-              // The saved CLI is another one: the candidate is what gets judged.
-              const config = autoConfig(provider, {
-                orchestrator: provider === 'claude-code' ? 'codex-cli' : 'claude-code', runtimeMode, ...saved, ...policy,
-              });
-              const before = JSON.stringify(config);
-              const name = JSON.stringify({ runtimeMode, chatEnabled, driver, saved, legacyMode, policy, permissions });
-              actual.push(`${name} ${await exclusionFor(provider, config, legacyMode)}`);
-              expected.push(`${name} ${previous(provider, config, legacyMode, driver)}`);
-              expect(JSON.stringify(config)).toBe(before);
-            }
-          }
+      for (const [chatEnabled, driver] of CHAT_STATES) {
+        for (const { saved, legacyMode, policy, permissions } of SAVED_CASES) {
+          M.chatEnabled = chatEnabled;
+          M.hasChatDriver = new Map([[provider, driver]]);
+          M.permissions = permissions;
+          // The saved CLI is another one: the candidate is what gets judged.
+          const config = autoConfig(provider, {
+            orchestrator: provider === 'claude-code' ? 'codex-cli' : 'claude-code', runtimeMode, ...saved, ...policy,
+          });
+          const before = JSON.stringify(config);
+          const name = JSON.stringify({ runtimeMode, chatEnabled, driver, saved, legacyMode, policy, permissions });
+          actual.push(`${name} ${await exclusionFor(provider, config, legacyMode)}`);
+          expected.push(`${name} ${previous(provider, config, legacyMode, driver)}`);
+          expect(JSON.stringify(config)).toBe(before);
         }
       }
     }
     expect(actual).toEqual(expected);
-  }, 30_000);
+  });
 
   const PINNED: Array<[string, Provider, Partial<DurableAgentConfig>, boolean, Exclusion]> = [
     ['chat without a driver is a runtime mismatch', 'claude-code', { access: 'ask' }, false, 'incompatible_runtime'],
@@ -337,12 +345,25 @@ describe('durable Auto compatibility through resolveLaunchPlan (#5462)', () => {
     ['Codex policy on Claude', 'claude-code', { access: 'ask', sandbox: 'workspace-write' }, true, 'incompatible_access'],
     ['a helper gets no ceiling', 'codex-cli',
       { parentAgentId: 'parent', access: 'full_access', freeAgentMode: true, sandbox: 'danger-full-access' }, true, null],
+    ['a corrupt runtime mode judges an invalid policy as terminal', 'codex-cli',
+      {
+        runtimeMode: 'bogus' as DurableAgentConfig['runtimeMode'], access: 'ask',
+        sandbox: 'bogus' as DurableAgentConfig['sandbox'], approvalPolicy: 'untrusted',
+      }, true, 'incompatible_access'],
     ['managed fields are not weighed', 'codex-cli',
       { providerTransition: {} as DurableAgentConfig['providerTransition'], access: 'ask' }, true, null],
   ];
   it.each(PINNED)('%s', async (_name, provider, overrides, driver, expected) => {
     M.hasChatDriver = new Map([[provider, driver]]);
     expect(await exclusionFor(provider, autoConfig(provider, overrides))).toBe(expected);
+  });
+
+  it('looks up the chat driver the runtime preference names', async () => {
+    vi.mocked(resolveRuntimeMode).mockReturnValueOnce({ mode: 'chat', driver: 'copilot_sdk' });
+    await resolveDurableAgentWakeProvider({
+      agentId: 'agent-1', projectPath: '/proj', config: autoConfig('copilot-cli', {}), currentProvider: null,
+    });
+    expect(resolveChatDriver).toHaveBeenCalledWith('copilot-cli', 'copilot_sdk');
   });
 
   it.each<[string, DurableAgentConfig['autoRouting'], 'off' | undefined]>([
