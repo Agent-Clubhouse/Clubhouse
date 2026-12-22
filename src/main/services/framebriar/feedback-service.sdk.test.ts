@@ -15,6 +15,7 @@ import { join } from 'path';
 import { setImmediate as nextTurn } from 'timers/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createFramebriar, createOutbox, type Framebriar } from '../../vendor/framebriar/adapters/node/index.mjs';
+import { skipFsyncInThisFile } from '../../../../test/skip-fsync';
 import { withTestPhaseDiagnostic } from '../../../../test/test-phase-diagnostic';
 import { asyncOnlySafeStorage, fakeKeychain } from '../../telemetry/__test-utils__/fake-safe-storage';
 import type { FeedbackDiagnostics, FeedbackSendInput, FeedbackSendResult } from '../../../shared/feedback-types';
@@ -1519,6 +1520,11 @@ describe('the report field with the real SDK', () => {
   });
 
   describe('held reports', () => {
+    // Each case enrolls, saves and enrolls again before it asserts, and the SDK fsyncs every write and
+    // lock take. On a slow Windows disk that passed 15 s (#5478). These cases check status, tokens and
+    // file contents, not crash durability, so this suite skips the fsync; every other write is real.
+    skipFsyncInThisFile(); // scoped to this suite: its hooks register on the enclosing describe
+
     /** One report saved under the first enrollment, then a second enrollment. */
     async function heldReport(h: Harness) {
       await h.service.connect(FIRST_INVITE);
