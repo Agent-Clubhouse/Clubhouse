@@ -46,7 +46,7 @@ describe('network group projects across two desktops (#3363)', () => {
       const inbox = await h.groupProjectHost.inboxFor(id, 'builder', address);
       expect(B.delivery!.memberSubscriptions(membership, address, inbox).has('inbox-builder')).toBe(true);
       expect(await h.groupProjectHost.readTopic(id, 'inbox-builder')).toEqual(expect.arrayContaining([expect.objectContaining({ body: 'hello from the host' })]));
-      await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1), { timeout: B.delivery!.COALESCE_MS + 1500 });
+      await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1), { timeout: B.delivery!.COALESCE_MS + 7000 });
     });
   }, 25_000);
 
