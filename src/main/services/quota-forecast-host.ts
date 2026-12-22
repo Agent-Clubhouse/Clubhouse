@@ -15,6 +15,7 @@ import {
   isLastResortProvider,
   type QuotaView,
 } from '../../shared/helper-routing';
+import { providerDescriptor } from '../../shared/providers/descriptors';
 import {
   PEER_FORECAST_FAILURE_BACKOFF_MS,
   PEER_FORECAST_MAX_AGE_MS,
@@ -96,7 +97,7 @@ export function localActivePoolCounts(provider: string, pool = 'default', quota?
     if (!active) continue;
     const known = knownAgent(id);
     const config = peekCachedDurableConfig(reg.projectPath, id);
-    if (provider === 'antigravity-cli' && pool !== 'default' && buckets.length > 0) {
+    if (providerDescriptor(provider)?.helperRouting.quotaPools && pool !== 'default' && buckets.length > 0) {
       const model = liveSessionModel(id, config?.model);
       const group = model ? antigravityGroupForModel(model, buckets) : undefined;
       if (!group || group !== pool) continue;
@@ -119,7 +120,7 @@ function buildPoolsForProvider(provider: string, now: number): PeerPoolForecast[
   const history = quotaHistoryV2(provider);
   const out: PeerPoolForecast[] = [];
 
-  if (provider === 'antigravity-cli' && quota.buckets?.length) {
+  if (providerDescriptor(provider)?.helperRouting.quotaPools && quota.buckets?.length) {
     const groups = [...new Set(quota.buckets.map((b) => b.group))];
     for (const group of groups) {
       const inGroup = quota.buckets.filter((b) => b.group === group);

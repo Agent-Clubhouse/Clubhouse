@@ -27,6 +27,7 @@ import { readAutoBurnPacingReceipt } from '../../shared/helper-quota-pacing';
 import { ATTR, levelAllows, type EventName, type TelAttr } from '../../shared/telemetry/attributes';
 import type { ChatEvent, ChatEventDataMap } from '../../shared/chat/events';
 import { antigravityAutoQuota, type QuotaView, type QuotaWindowView } from '../../shared/helper-routing';
+import { providerDescriptor } from '../../shared/providers/descriptors';
 import {
   HELPER_TELEMETRY_LIMITS,
   HELPER_TELEMETRY_SCHEMA_VERSION,
@@ -550,7 +551,7 @@ export function recordQuotaSample(provider: string, quota: QuotaView): void {
     const t = clock();
     observeQuotaPacingSample(provider, quota, peekQuotaCalibrationPlan(provider, t)?.plan, t);
     evaluateForecasts(provider, quota);
-    if (provider === 'antigravity-cli' && quota.buckets?.length) {
+    if (providerDescriptor(provider)?.helperRouting.quotaPools && quota.buckets?.length) {
       const groups = [...new Set(quota.buckets.map((b) => b.group))];
       for (const group of groups) {
         emitQuotaSample(provider, `${provider}\0${group}`, antigravityAutoQuota(provider, quota, t, { group }), t);

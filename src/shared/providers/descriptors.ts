@@ -97,6 +97,12 @@ export interface ProviderDescriptor {
     allowSetting?: 'copilotAuto';
     /** Has an Auto budget reserve in the persisted budget policy. */
     budgetReserve: boolean;
+    /** Plan quota comes in grouped buckets (pools), each with its own windows. */
+    quotaPools?: true;
+    /** Auto skips this provider unless its weekly quota reading is known. */
+    requireKnownWeeklyQuota?: true;
+    /** A saved budget policy may omit this reserve; it then reads as the shipped default. */
+    optionalBudgetReserve?: true;
   };
   /** Reported in handoff capacity. The key set is a peer wire contract. */
   capacityTracked: boolean;
@@ -104,6 +110,8 @@ export interface ProviderDescriptor {
   terminalUsageFormat?: TerminalUsageFormat;
   /** The variable that moves the CLI's state folder, and the folder's default under home. */
   stateDir?: { env: string; fallback: string };
+  /** What Usage says this provider doesn't report, shown on its tab. */
+  usageNote?: string;
   /** Fixed ordinary provider-local MCP file supported by the reviewed editor.
    * Absent means unsupported; this grants no file, managed or global authority. */
   providerLocalMcpFile?: { relative: string; format: 'json' | 'toml' };
@@ -258,6 +266,7 @@ const COPILOT_CLI = {
   instructionsInConfigDir: true,
   terminalOnlyHooks: true,
   hookRepairNoticeCode: 'copilot_hooks_repair',
+  usageNote: 'Terminal runs and plan limits are not reported by the CLI.',
   features: {
     common: { session_history: { support: 'supported' } },
     chat: {
@@ -312,9 +321,13 @@ const ANTIGRAVITY_CLI = {
     auto: 'candidate',
     quota: 'reader',
     budgetReserve: true,
+    quotaPools: true,
+    requireKnownWeeklyQuota: true,
+    optionalBudgetReserve: true,
   },
   capacityTracked: true,
   experimental: true,
+  usageNote: 'ACP reports context fill rather than per-turn token counts; terminal runs are not metered.',
   providerLocalMcpFile: { relative: '.agents/mcp_config.json', format: 'json' },
   explicitChatFailure: true,
   features: {

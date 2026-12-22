@@ -327,7 +327,7 @@ function exclusionOf(c: DurableAutoCandidateInput): DurableAutoSkipReason | unde
   if (!c.preset) return 'no_valid_mapping';
   if (c.quota.state === 'exhausted') return 'quota_exhausted';
   if (c.quota.state === 'near_limit') return 'quota_near_limit';
-  if (c.provider === 'antigravity-cli' && (c.quota.state === 'unknown' || finitePercent(c.quota.weeklyUsedPercent) === null)) {
+  if (providerDescriptor(c.provider)?.helperRouting.requireKnownWeeklyQuota && (c.quota.state === 'unknown' || finitePercent(c.quota.weeklyUsedPercent) === null)) {
     return 'quota_incomplete';
   }
   return undefined;

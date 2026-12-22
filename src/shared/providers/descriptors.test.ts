@@ -130,6 +130,18 @@ describe('descriptors reproduce the former lists exactly', () => {
     ]);
   });
 
+  it('quota pools, weekly quota, budget reserve and usage note behavior (#5489)', () => {
+    expect(BUILTIN_PROVIDER_IDS.map((id) => {
+      const d = providerDescriptor(id);
+      return [id, d?.helperRouting.quotaPools, d?.helperRouting.requireKnownWeeklyQuota, d?.helperRouting.optionalBudgetReserve, d?.usageNote];
+    })).toEqual([
+      ['claude-code', undefined, undefined, undefined, undefined],
+      ['codex-cli', undefined, undefined, undefined, undefined],
+      ['copilot-cli', undefined, undefined, undefined, 'Terminal runs and plan limits are not reported by the CLI.'],
+      ['antigravity-cli', true, true, true, 'ACP reports context fill rather than per-turn token counts; terminal runs are not metered.'],
+    ]);
+  });
+
   it('telemetry codes stay closed (attributes.ts and the six knownCli checks)', () => {
     for (const id of ['claude-code', 'codex-cli', 'copilot-cli', 'antigravity-cli']) expect(providerTelemetryCode(id)).toBe(id);
     for (const id of ['gemini-cli', '', null, undefined, '__proto__', 'toString']) expect(providerTelemetryCode(id)).toBe('other');

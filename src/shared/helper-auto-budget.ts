@@ -1,4 +1,4 @@
-import { providerIdsWhere, type BudgetReserveProviderId } from './providers/descriptors';
+import { providerDescriptor, providerIdsWhere, type BudgetReserveProviderId } from './providers/descriptors';
 
 /**
  * App-wide policy for the provider's shared local subscription, never a router-local quota bucket.
@@ -10,7 +10,7 @@ export type AutoReserves = Record<Exclude<AutoReserveProvider, 'antigravity-cli'
 
 /** Older saved policies stay byte-for-byte unchanged; the new provider uses the shipped reserve. */
 export function autoReserve(reserves: AutoReserves, provider: AutoReserveProvider): number {
-  return reserves[provider] ?? (provider === 'antigravity-cli' ? 10 : NaN);
+  return reserves[provider] ?? (providerDescriptor(provider)?.helperRouting.optionalBudgetReserve ? 10 : NaN);
 }
 
 export interface AutoBudgetPolicy {
@@ -44,7 +44,7 @@ export function isAutoBudgetPolicy(value: unknown): value is AutoBudgetPolicy {
   if (!p.reserves || typeof p.reserves !== 'object' || Array.isArray(p.reserves)) return false;
   const reserves = p.reserves as Record<string, unknown>;
   return Object.keys(reserves).every((id) => AUTO_RESERVE_PROVIDERS.includes(id as AutoReserveProvider))
-    && AUTO_RESERVE_PROVIDERS.every((id) => id === 'antigravity-cli' && reserves[id] === undefined || isRetainedPercent(reserves[id]));
+    && AUTO_RESERVE_PROVIDERS.every((id) => providerDescriptor(id)?.helperRouting.optionalBudgetReserve && reserves[id] === undefined || isRetainedPercent(reserves[id]));
 }
 
 export function readAutoBudgetSetting(value: unknown): AutoBudgetSetting | undefined {

@@ -15,6 +15,7 @@ import {
   QUOTA_LOW_PERCENT,
   type QuotaView,
 } from '../../shared/helper-routing';
+import { providerDescriptor } from '../../shared/providers/descriptors';
 import {
   AUTO_FIVE_HOUR_MS,
   DEFAULT_FIVE_HOUR_WINDOWS_PER_WEEK,
@@ -119,7 +120,7 @@ function extractReadings(provider: string, quota: QuotaView): ExtractedGroupRead
   const asOfMs = toMs(quota.asOf);
   if (asOfMs === undefined) return [];
 
-  if (provider === 'antigravity-cli' && quota.buckets?.length) {
+  if (providerDescriptor(provider)?.helperRouting.quotaPools && quota.buckets?.length) {
     const byGroup = new Map<string, { week?: { usedBp: number; resetsAtMs: number }; five?: { usedBp: number; resetsAtMs: number } }>();
     for (const bucket of quota.buckets) {
       const kind = antigravityBucketWindowName(bucket.window);
@@ -172,7 +173,7 @@ function extractReadings(provider: string, quota: QuotaView): ExtractedGroupRead
  * bucket when unmapped), or `default` for non-bucket providers.
  */
 export function primaryPacingModelGroup(provider: string, quota: QuotaView, model?: string): string {
-  if (provider !== 'antigravity-cli' || !quota.buckets?.length) return 'default';
+  if (!providerDescriptor(provider)?.helperRouting.quotaPools || !quota.buckets?.length) return 'default';
   const matched = model ? antigravityGroupForModel(model, quota.buckets) : undefined;
   if (matched) return normalizeGroup(matched);
   let best: { group: string; usedBp: number; resetsAtMs: number } | undefined;
@@ -195,7 +196,7 @@ export function primaryPacingModelGroup(provider: string, quota: QuotaView, mode
  * the plan has no 5-hour window.
  */
 export function hasUnusableAntigravityFiveHourBucket(provider: string, quota: QuotaView, model?: string): boolean {
-  if (provider !== 'antigravity-cli') return false;
+  if (!providerDescriptor(provider)?.helperRouting.quotaPools) return false;
   const unusableGroups = quota.unusableFiveHourGroups ?? [];
   const allBuckets = quota.buckets ?? [];
   const groupEntries = [
