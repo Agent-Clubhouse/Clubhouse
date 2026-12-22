@@ -17,6 +17,7 @@
  */
 
 import { validatedTraceparent } from '../telemetry/trace-context';
+import { AGENT_UPDATED_EVENT } from './annex-progressive-snapshot';
 
 /** Who a withheld event was for: desktops that watch agents' state, or devices that can read the agent's chat. */
 export type ReplayAudience = 'observers' | 'controllers';
@@ -231,11 +232,14 @@ export function getLastSeq(): number {
   return globalSeq;
 }
 
-/** Clear all buffered events for a specific agent ID. */
+/**
+ * Clear an exited agent's buffered events, all but `agent:updated`: that is how a phone
+ * learns the agent was changed or deleted, and nothing later repeats it.
+ */
 export function clearForAgent(agentId: string): void {
   buffer.filterInPlace((e) => {
     const payload = e.payload as Record<string, unknown> | null;
-    const keep = !(payload && payload.agentId === agentId);
+    const keep = e.type === AGENT_UPDATED_EVENT || !(payload && payload.agentId === agentId);
     if (!keep) bufferedBytes -= e.bytes;
     return keep;
   });

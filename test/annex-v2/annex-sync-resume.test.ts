@@ -1,5 +1,6 @@
 import { on, once } from 'node:events';
 import { X509Certificate } from 'node:crypto';
+import { connect } from 'node:tls';
 import { expect, it, vi } from 'vitest';
 import WebSocket, { type RawData } from 'ws';
 import { generateTestIdentity } from '../../e2e/annex-v2/tls-test-utils';
@@ -8,6 +9,9 @@ import { createAnnexServerTestHarness, TEST_CONTROLLER } from '../../src/main/se
 import * as annexServer from '../../src/main/services/annex-server';
 import * as annexSettings from '../../src/main/services/annex-settings';
 import * as annexTls from '../../src/main/services/annex-tls';
+import * as groupProjects from '../../src/main/services/group-project-registry';
+import * as pluginManifestRegistry from '../../src/main/services/plugin-manifest-registry';
+import * as themeService from '../../src/main/services/theme-service';
 import * as peers from '../../src/main/services/annex-peers';
 import * as replay from '../../src/main/services/annex-event-replay';
 import { freshSavedPairing } from '../../src/main/services/annex-pairing-incarnation';
@@ -20,7 +24,8 @@ async function receive(messages: ReturnType<typeof on>): Promise<Record<string, 
   return JSON.parse((value[0] as RawData).toString()) as Record<string, unknown>;
 }
 
-it('resumes a leased session over a new pinned TLS WebSocket', async () => {
+/** A paired phone, told by the certificate it really connects with. */
+async function pairPhone() {
   const tls = await vi.importActual<typeof annexTls>('../../src/main/services/annex-tls');
   const phone = generateTestIdentity();
   const peer = freshSavedPairing({
@@ -30,6 +35,71 @@ it('resumes a leased session over a new pinned TLS WebSocket', async () => {
   vi.mocked(peers.getPeer).mockImplementation(fp => fp === peer.fingerprint ? peer : undefined);
   vi.mocked(annexTls.extractPeerFingerprint).mockImplementation(tls.extractPeerFingerprint);
   vi.mocked(annexTls.extractPeerCertificateFingerprint).mockImplementation(tls.extractPeerCertificateFingerprint);
+  return phone;
+}
+
+it('sends a cold snapshot in two tiers over a pinned TLS WebSocket', async () => {
+  const phone = await pairPhone();
+  // mockReset clears these shared fixture defaults before every test.
+  vi.mocked(groupProjects.groupProjectRegistry.list).mockResolvedValue([]);
+  vi.mocked(pluginManifestRegistry.listAllManifests).mockReturnValue([]);
+  vi.mocked(themeService.getSettings).mockReturnValue({ themeId: 'catppuccin-mocha' });
+  const { port } = await startAndPair();
+  const tlsOptions = {
+    cert: phone.certPem, key: phone.keyPem, ca: suiteCredentials().cert,
+    servername: 'annex-server-test', handshakeTimeout: 2000,
+  };
+  const ws = new WebSocket(`wss://127.0.0.1:${port}/ws?client=mobile&progressive=1&streamScope=1`, tlsOptions);
+  const messages = on(ws, 'message');
+  try {
+    const first = await receive(messages);
+    expect(first).toMatchObject({ type: 'snapshot:tier1', payload: { tier: 1, epoch: annexServer._testing.mobileEpoch() } });
+    // Tier 1 is its baseline, so its stream scope doesn't wait for Tier 2.
+    const between: unknown[] = [];
+    let second = await receive(messages);
+    while (second.type !== 'snapshot:tier2') { between.push(second.type); second = await receive(messages); }
+    expect(between).toContain('annex:stream-scope');
+    const { snapshotId, lastSeq } = first.payload as { snapshotId: string; lastSeq: number };
+    expect(second).toMatchObject({ payload: { tier: 2, snapshotId, lastSeq } });
+  } finally {
+    ws.terminate();
+    annexServer.stop();
+  }
+});
+
+it('refuses a removed phone that resumes its TLS session', async () => {
+  const phone = await pairPhone();
+  const { port } = await startAndPair();
+  /** Opens the socket's request on a TLS connection, resuming `session` if there is one. */
+  const upgrade = async (session?: Buffer) => {
+    const peer = connect({ host: '127.0.0.1', port, cert: phone.certPem, key: phone.keyPem, ca: suiteCredentials().cert, servername: 'annex-server-test', session });
+    peer.on('error', () => {});
+    let ticket: Buffer | undefined, reply = '';
+    peer.on('session', (next) => { ticket = next; });
+    await once(peer, 'secureConnect');
+    const result = { protocol: peer.getProtocol(), resumed: peer.isSessionReused() };
+    peer.write('GET /ws?client=mobile HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n');
+    await new Promise<void>((resolve) => {
+      peer.on('data', (data) => { reply += data.toString('latin1'); if (reply.includes('\r\n')) resolve(); });
+      peer.on('close', () => resolve());
+    });
+    peer.destroy();
+    return { ...result, ticket, status: /^HTTP\/1\.1 (\d+)/.exec(reply)?.[1] };
+  };
+  try {
+    const first = await upgrade();
+    expect(first).toMatchObject({ protocol: 'TLSv1.3', resumed: false, status: '101', ticket: expect.any(Buffer) });
+    expect(await upgrade(first.ticket)).toMatchObject({ resumed: true, status: '101' });
+    vi.mocked(peers.getPeer).mockReturnValue(undefined);
+    // The ticket still saves the handshake. It doesn't stand in for the pairing.
+    const removed = await upgrade(first.ticket);
+    expect(removed.resumed).toBe(true);
+    expect(removed.status).toBe('401');
+  } finally { annexServer.stop(); }
+});
+
+it('resumes a leased session over a new pinned TLS WebSocket', async () => {
+  const phone = await pairPhone();
   const { port } = await startAndPair();
   const epoch = annexServer._testing.mobileEpoch();
   const since = replay.getLastSeq();

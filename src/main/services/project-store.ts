@@ -705,12 +705,16 @@ function rememberListed(storePath: string, version: string | null, projects: Pro
   if (version) listed = { storePath, version, projects: structuredClone(projects), until, generation: registryGeneration };
 }
 
-/** An already-read registration, usable for synchronous reads of exact live runtimes. */
-export function peekListedProject(projectPath: string): Project | undefined {
+/** The projects as last read, for a caller that can't wait. Undefined before a read, or while the list is changing. */
+export function peekListedProjects(): Project[] | undefined {
   if (!listed || registryPending || listed.generation !== registryGeneration || Date.now() >= listed.until
     || listed.storePath !== path.join(getBaseDirPath(), 'projects.json')) return;
-  const project = listed.projects.find(candidate => candidate.path === projectPath);
-  return project && structuredClone(project);
+  return structuredClone(listed.projects);
+}
+
+/** An already-read registration, usable for synchronous reads of exact live runtimes. */
+export function peekListedProject(projectPath: string): Project | undefined {
+  return peekListedProjects()?.find(candidate => candidate.path === projectPath);
 }
 
 /**

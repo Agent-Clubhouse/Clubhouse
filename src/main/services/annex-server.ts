@@ -117,7 +117,7 @@ import { Readable } from 'stream';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { createPublicKey, randomInt, randomUUID, timingSafeEqual } from 'crypto';
+import { createPublicKey, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import * as annexTls from './annex-tls';
 import { MOBILE_COMMAND_TYPES, MOBILE_GRANT_ANSWERS, type AnnexAgentUpdate, type MobileCommand, type MobileGrantRequest, type MobileResponse } from '../../shared/mobile-control';
@@ -375,6 +375,11 @@ import { GOOBERS_PARITY_CONTROL_BODY_MAX_BYTES, GOOBERS_PARITY_VALIDATE_BODY_MAX
 import { createAnnexAgentAppDefaultsRead } from './annex-agent-app-defaults-host';
 import { createAnnexOtherAppPreferencesRead } from './annex-other-app-preferences-host';
 import { combinePrivateReadAssertions, sendPrivateJson } from './annex-private-read';
+import {
+  AGENT_UPDATED_EVENT, NETWORK_UPDATED_EVENT, PROGRESSIVE_SNAPSHOT_CAPABILITY, PROJECT_UPDATED_EVENT, TIER1_FRAME, TIER2_FRAME,
+  agentPatch, buildTier1, buildTier2, diffProjects, isEntityPatch, networkPatch, projectBaseline, projectPatch, projectWire,
+  type ProjectBaseline,
+} from './annex-progressive-snapshot';
 import { COMPRESSION_CAPABILITY, CONDITIONAL_GET_CAPABILITY, WS_DEFLATE_OPTIONS, etagMatches, weakEtag, withVary } from './annex-wire';
 import { createAnnexAgentProviderMcp } from './annex-agent-provider-mcp-host';
 import { createAnnexAgentPermissions } from './annex-agent-permissions-host';
@@ -881,18 +886,22 @@ function parkMobileSocket(ws: WebSocket, payload?: Record<string, unknown>): voi
   const expiresAt = Date.now() + leaseMs;
   const delivered = wsDeliveredSeq.get(ws);
   const parkedAtSeq = previous?.parkedAtSeq ?? delivered ?? 0;
-  const needsSnapshot = previous?.needsSnapshot ?? delivered === undefined;
+  // Still owed its Tier 2: only a cold snapshot completes what it has.
+  const needsSnapshot = previous?.needsSnapshot ?? (delivered === undefined || tier2Waiters.has(ws));
   const snapshot = previous ? previous.snapshot : wsSnapshotCursor.get(ws);
   const lease: BackgroundLease = {
     ...identity, ws, expiresAt, parkedAtSeq, needsSnapshot, snapshot, timer: setTimeout(() => endBackgroundLease(lease), leaseMs),
   };
   lease.timer.unref();
   wsSessionIds.set(ws, sessionId);
+  // One that connected without a session has it from here on.
+  noteTier2Owed(ws);
   backgroundLeases.set(lease.key, lease);
   parkedSockets.set(ws, lease);
   wsLiveness.get(ws)?.stop();
   heldFrames.delete(ws);
   firstSnapshotWaiters.delete(ws);
+  tier2Waiters.delete(ws);
   safeSend(ws, JSON.stringify({ type: 'lease:ack', payload: { version: 1, sessionId, leaseMs, expiresAt: new Date(expiresAt).toISOString(), lastSeq: parkedAtSeq } }));
 }
 
@@ -920,6 +929,8 @@ function reattachBackgroundLease(ws: WebSocket): BackgroundLease | undefined {
     lockingSockets.add(ws);
     sessionPauseOwner = lease.fingerprint;
   }
+  // Patches brought the old connection up to date, and this one doesn't take them.
+  if (wsProgressive.has(lease.ws) && !wsProgressive.has(ws)) lease.needsSnapshot = true;
   lease.ws.terminate();
   return lease;
 }
@@ -1643,7 +1654,9 @@ function projectStateSnapshot(projectIds: string[], agents: Record<string, unkno
 
 // Pins, marks or activity changed on the desktop or from a phone: tell connected phones.
 onProjectStateChange(() => {
-  noteSnapshotChange();
+  if (!wss) return;
+  noteProjectChange(false);
+  if (refreshHasReader()) scheduleSnapshotRefresh();
 });
 
 /**
@@ -1895,6 +1908,7 @@ type SnapshotSources = Awaited<ReturnType<typeof readSnapshotSourcesData>>;
 
 /** Everything that needs awaiting. Live state comes after, in assembleSnapshot. */
 async function readSnapshotSourcesData() {
+  const revision = snapshotDirtyRevision;
   // Sample before list(), which may recover a corrupt primary from a backup.
   const localRead = readLocalQuickProjects();
   const localQuickProjects = localRead ? await localRead : [];
@@ -1908,8 +1922,7 @@ async function readSnapshotSourcesData() {
 
   // Fetch agents per project in parallel
   await Promise.all(projects.map(async (proj) => {
-    // Disposed helpers (#2224) and controller helpers (#4749) are never exposed in regular Annex project lists.
-    const durables = (await agentConfig.listDurable(proj.path)).filter((d) => !isDisposedAgent(d) && !d.controllerHelper);
+    const durables = visibleDurables(await agentConfig.listDurable(proj.path));
     durablesByProject[proj.id] = durables;
     policiesByProject[proj.id] = await catalogOrchestration(proj.path, durables);
   }));
@@ -1949,7 +1962,7 @@ async function readSnapshotSourcesData() {
     }
   }));
 
-  return { projects, localQuickProjects, durablesByProject, policiesByProject, iconSet, canvasState, appCanvasState, groupProjects, groupProjectActions, bulletinDigests, repoKeys };
+  return { projects, localQuickProjects, durablesByProject, policiesByProject, iconSet, canvasState, appCanvasState, groupProjects, groupProjectActions, bulletinDigests, repoKeys, revision };
 }
 
 /**
@@ -1968,9 +1981,108 @@ function snapshotProjectLinks(): ReturnType<typeof mobileProjectLinks> {
   }
 }
 
-function assembleSnapshot(sources: SnapshotSources): BuiltSnapshot {
+/** Agents of a project as already loaded, without its hidden ones. Undefined when they aren't loaded. */
+function loadedDurables(projectPath: string): DurableConfigs | undefined {
+  const cached = agentConfig.peekCachedDurableConfigs(projectPath);
+  return cached.state === 'loaded' ? visibleDurables(cached.agents) : undefined;
+}
+
+/** Disposed helpers (#2224) and controller helpers (#4749) are never exposed in regular Annex project lists. */
+function visibleDurables(agents: readonly DurableConfigs[number][]): DurableConfigs {
+  return agents.filter((d) => !isDisposedAgent(d) && !d.controllerHelper);
+}
+
+const agentKey = (projectId: string, agentId: string): string => JSON.stringify([projectId, agentId]);
+/** Every agent in a frame handed to a phone since the server started. Only these may be named as removed. */
+const phoneVisibleAgents = new Set<string>();
+/** Agents some patch lists, and the newest one's seq, whether or not a phone has been sent it: it may be held, or wait in the replay buffer. */
+const patchedAgents = new Map<string, number>();
+/** Of those, the ones removed before any phone was sent one. Their patches up to that seq say nothing. */
+const withdrawnAgents = new Map<string, number>();
+
+/** Forgets agents whose patches are all gone, both from the replay buffer and from what sockets hold. */
+function prunePatchedAgents(): void {
+  if (patchedAgents.size === 0 && withdrawnAgents.size === 0) return;
+  // An empty buffer has no oldest seq.
+  let oldest = eventReplay.getOldestSeq() || eventReplay.getLastSeq() + 1;
+  for (const ws of wss?.clients ?? []) {
+    for (const { render, seq } of heldFrames.get(ws)?.frames ?? []) if (render && seq !== undefined && seq < oldest) oldest = seq;
+  }
+  for (const agents of [patchedAgents, withdrawnAgents]) {
+    for (const [key, seq] of agents) if (seq < oldest) agents.delete(key);
+  }
+}
+/** Agents removed during the running build, told or not: it may have read them before. */
+const removedDuringBuild = new Set<string>();
+
+/** Snapshot rows were handed to a phone. */
+function noteAgentsSent(ws: WebSocket, agents: unknown): void {
+  if (!isPhoneSocket(ws)) return;
+  for (const [projectId, rows] of Object.entries((agents ?? {}) as Record<string, Array<{ id: string }>>)) {
+    for (const row of rows) phoneVisibleAgents.add(agentKey(projectId, row.id));
+  }
+}
+
+/** Takes out agents removed while this was being built, and all that is kept under their ids. */
+function dropRemovedAgents({ payload, iconRefs }: BuiltSnapshot): void {
+  if (removedDuringBuild.size === 0) return;
+  const left = new Set<string>();
+  for (const [projectId, rows] of Object.entries(payload.agents as Record<string, Array<{ id: string }>>)) {
+    payload.agents[projectId] = rows.filter((row) => !removedDuringBuild.has(agentKey(projectId, row.id)));
+    for (const { id } of payload.agents[projectId] as Array<{ id: string }>) left.add(id);
+  }
+  for (const key of removedDuringBuild) {
+    const [, id] = JSON.parse(key) as [string, string];
+    // Its icon can be there without its row, when the rows are newer than the icons.
+    if (!left.has(id)) for (const byId of [payload.agentsMeta, payload.agentIcons, iconRefs?.agents]) if (byId) delete (byId as Record<string, unknown>)[id];
+  }
+}
+
+/** The last build's icons are what the next Tier 1 lists, so a removed agent's goes from there too. */
+function forgetAgentIcon(agentId: string): void {
+  const refs = lastSnapshotReads?.iconSet.iconRefs?.agents;
+  if (!refs?.[agentId]) return;
+  const elsewhere = projectStore.peekListedProjects()?.some((project) => loadedDurables(project.path)?.some((durable) => durable.id === agentId));
+  if (!elsewhere) delete refs[agentId];
+}
+
+/** What the last build read that isn't kept in memory anywhere else, for a Tier 1 built without reading. */
+let lastSnapshotReads: Pick<SnapshotSources, 'policiesByProject' | 'iconSet' | 'groupProjects' | 'groupProjectActions' | 'bulletinDigests' | 'revision'> | null = null;
+
+/** A snapshot's sources from memory alone, or null when a project or its agents haven't been read yet. */
+function peekSnapshotSources(): AssembledSources | null {
+  const projects = projectStore.peekListedProjects();
+  if (!projects) return null;
+  const durablesByProject: Record<string, DurableConfigs> = {};
+  const listed = new Set([dispatcherRecord()?.id]);
+  for (const project of projects) {
+    const durables = loadedDurables(project.path);
+    if (!durables) return null;
+    durablesByProject[project.id] = durables;
+    for (const { id } of durables) listed.add(id);
+  }
+  // The rows are newer than the last build's icons.
+  const refs = lastSnapshotReads?.iconSet.iconRefs;
+  const iconRefs = refs && { ...refs, agents: Object.fromEntries(Object.entries(refs.agents).filter(([id]) => listed.has(id))) };
+  return {
+    projects, durablesByProject,
+    policiesByProject: lastSnapshotReads?.policiesByProject ?? {},
+    // Replacing an image changes nothing in memory, so versions from before any such change aren't known.
+    iconSet: { projectIcons: {}, agentIcons: {}, stats: { iconCount: 0, iconBytes: 0, iconsLeftOut: 0 },
+      ...(lastSnapshotReads && lastSnapshotReads.revision >= snapshotUnpatchedRevision && { iconRefs }) },
+    canvasState: {}, appCanvasState: null,
+    groupProjects: lastSnapshotReads?.groupProjects ?? [], groupProjectActions: lastSnapshotReads?.groupProjectActions ?? [],
+    bulletinDigests: lastSnapshotReads?.bulletinDigests ?? {},
+    repoKeys: cachedRepoKeys(projects, Date.now(), broadcastUnscopedRefresh),
+  };
+}
+
+/** assembleSnapshot's input. A build has `localQuickProjects`; without it, runs already tracked are left as they are. */
+type AssembledSources = Omit<SnapshotSources, 'localQuickProjects' | 'revision'> & Partial<Pick<SnapshotSources, 'localQuickProjects'>>;
+
+function assembleSnapshot(sources: AssembledSources): BuiltSnapshot {
   const { projects, durablesByProject, policiesByProject, iconSet, canvasState, appCanvasState, groupProjects, groupProjectActions, bulletinDigests, repoKeys } = sources;
-  reconcileLocalQuickAgents(sources.localQuickProjects.filter((local) => projects.some((project) => project.id === local.id && project.path === local.path)));
+  if (sources.localQuickProjects) reconcileLocalQuickAgents(sources.localQuickProjects.filter((local) => projects.some((project) => project.id === local.id && project.path === local.path)));
   const { projectIcons, agentIcons, stats: icons, iconRefs } = iconSet;
   const agents: Record<string, unknown[]> = {};
   const quickAgents: Record<string, unknown[]> = {};
@@ -2289,12 +2401,7 @@ function snapshotFrame({ payload: built, icons, iconRefs, observations }: BuiltS
   // Identity encoder for the only implemented shape. A future bump needs an explicit
   // down-converter before it can advertise a floor of 2; never just relabel it.
   if (version !== 2 || built.protocolVersion !== 2) throw new Error('Unsupported snapshot encoder');
-  const peer = viewer ? findPairedPeer(viewer) : undefined;
-  const payload = { ...built, ...grantSnapshotForPeer(snapshotGrantRows(built), {
-    fingerprint: viewer ?? '', peer, networkEnabled: annexSettings.networkEnabled(),
-    surface: peer ? controllerSurface(peer) : undefined, features,
-    sessionOnly: !!viewer && mobileSessionPeers.has(viewer), hostLabel: thisMachine().machine?.name ?? 'Clubhouse',
-  }) };
+  const payload = { ...built, ...grantsForViewer(built, viewer, features) };
   const items = payload.projects.length + Object.values(payload.agents).reduce((sum, list) => sum + list.length, 0);
   // A phone that fetches images has both legacy maps empty, because it clears its inline icons on seeing either.
   const formPayload: Record<string, unknown> = form === 'refs' ? { ...payload, projectIcons: {}, agentIcons: {}, ...(iconRefs && { iconRefs }) } : { ...payload };
@@ -2340,6 +2447,16 @@ function snapshotFrame({ payload: built, icons, iconRefs, observations }: BuiltS
   return frame;
 }
 
+/** The approvals this viewer may see and answer, for a snapshot of either form. */
+function grantsForViewer(built: BuiltSnapshot['payload'], viewer: string | undefined, features: readonly string[]): ReturnType<typeof grantSnapshotForPeer> {
+  const peer = viewer ? findPairedPeer(viewer) : undefined;
+  return grantSnapshotForPeer(snapshotGrantRows(built), {
+    fingerprint: viewer ?? '', peer, networkEnabled: annexSettings.networkEnabled(),
+    surface: peer ? controllerSurface(peer) : undefined, features,
+    sessionOnly: !!viewer && mobileSessionPeers.has(viewer), hostLabel: thisMachine().machine?.name ?? 'Clubhouse',
+  });
+}
+
 function snapshotGrantRows(payload: BuiltSnapshot['payload']): MobileGrantRequest[] {
   return (payload.grantRequests as MobileGrantRequest[] | undefined) ?? [];
 }
@@ -2355,8 +2472,15 @@ const HELD_BYTES_MAX = 32 * 1024 * 1024;
 
 type LiveAudience = ReadonlyMap<WebSocket, () => boolean>;
 
+interface RenderedPatch {
+  frame: string;
+  /** The agent it lists, or says was removed. */
+  agent?: { key: string; deleted: boolean };
+}
+
 interface HeldFrames {
-  frames: { data: string; current?: () => boolean; seq?: number }[];
+  /** `render` makes the frame as it's sent, for what depends on who may have it by then. */
+  frames: { data: string; current?: () => boolean; seq?: number; render?: () => RenderedPatch }[];
   bytes: number;
   /** A try at the snapshot failed and another is due: replies go out so commands work, events stay back. */
   retrying: boolean;
@@ -2388,8 +2512,8 @@ function holdFirstFrames(ws: WebSocket): void {
  * either. iOS can't see a close code, and a phone reconnects within a second into
  * another build.
  */
-function holdFrame(held: HeldFrames, data: string, current?: () => boolean, seq?: number): void {
-  held.frames.push({ data, current, seq });
+function holdFrame(held: HeldFrames, data: string, current?: () => boolean, seq?: number, render?: () => RenderedPatch): void {
+  held.frames.push({ data, current, seq, render });
   held.bytes += Buffer.byteLength(data);
   if (held.frames.length <= HELD_FRAMES_MAX && held.bytes <= HELD_BYTES_MAX) return;
   appLog('core:annex', 'warn', 'Dropping held frames for a socket with no snapshot yet', {
@@ -2406,7 +2530,10 @@ function releaseFrames(ws: WebSocket): void {
   firstSnapshotWaiters.delete(ws);
   if (!held || ws.readyState !== WebSocket.OPEN) return;
   for (const frame of held.frames) {
-    if (!frame.current) sendWithCursor(ws, frame.data, frame.seq);
+    if (frame.render) {
+      if (!socketStillPaired(ws)) { ws.terminate(); return; }
+      sendRendered(ws, frame.render, frame.seq);
+    } else if (!frame.current) sendWithCursor(ws, frame.data, frame.seq);
     else {
       // Check and hand off in one main-loop turn. Bytes handed to the network cannot be recalled.
       try { if (frame.current()) sendWithCursor(ws, frame.data, frame.seq); } catch { /* telemetry-exempt: a transport error may include the private frame. */ }
@@ -2414,8 +2541,23 @@ function releaseFrames(ws: WebSocket): void {
   }
 }
 
-function sendWithCursor(ws: WebSocket, data: string, seq?: number, snapshotRevision?: number): void {
-  ws.send(data);
+/** One that can't be made leaves a hole in the seqs, which a phone fills by replay. False then. */
+function sendRendered(ws: WebSocket, render: () => RenderedPatch, seq?: number): boolean {
+  try {
+    const { frame, agent } = render();
+    sendWithCursor(ws, frame, seq);
+    if (agent?.deleted) phoneVisibleAgents.delete(agent.key);
+    else if (agent) phoneVisibleAgents.add(agent.key);
+    return true;
+  } catch (err) { // telemetry-exempt: logged, and a live one is counted as a failed send
+    appLog('core:annex', 'warn', 'Could not send a patch to a client', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    return false;
+  }
+}
+
+function sendWithCursor(ws: WebSocket, data: string, seq?: number, snapshotRevision?: number, done?: (err?: Error) => void): void {
+  if (done) ws.send(data, done);
+  else ws.send(data);
   if (seq === undefined) return;
   const previous = wsDeliveredSeq.get(ws);
   if (snapshotRevision !== undefined) {
@@ -2489,6 +2631,10 @@ function setSnapshotBlock(kind: 'failed' | 'oversize'): void {
   snapshotBlockTimer.unref?.();
 }
 
+function snapshotTooLargeForNow(): boolean {
+  return snapshotBlock?.kind === 'oversize' && Date.now() < snapshotBlock.until;
+}
+
 function clearSnapshotBlock(): void {
   snapshotBlock = null;
   snapshotFailures = 0;
@@ -2512,13 +2658,206 @@ function firstSnapshotFailed(ws: WebSocket): void {
 
 /** Send a built snapshot as this socket's first, and what was held after it. False if it's too large to send. */
 function deliverFirstSnapshot(ws: WebSocket, held: HeldFrames, built: BuiltSnapshot, trigger: SnapshotTrigger, revision = snapshotDirtyRevision): boolean {
+  // Its Tier 1 couldn't come from memory, so both come from this build. One too large to send gives way to the standard snapshot.
+  if (wsProgressive.has(ws) && deliverTier1(ws, held, built, trigger, revision)) {
+    deliverTier2(ws, tier2Waiters.get(ws), built, trigger);
+    return true;
+  }
   const frame = snapshotFrame({ ...built, payload: { ...built.payload, lastSeq: held.cursor } }, trigger, snapshotFormOf(ws), grantViewerOf(built, ws), wsSnapshotVersions.get(ws), wsApprovalFeatures.get(ws), ws);
   if (Buffer.byteLength(frame) > MOBILE_WS_FRAME_MAX_BYTES) return false;
   noteFrameSize(frame, 'snapshot');
   sendWithCursor(ws, frame, held.cursor, revision);
+  noteAgentsSent(ws, built.payload.agents);
   releaseFrames(ws);
   issuePrivateStreamScope(ws);
   return true;
+}
+
+/** Phones that connected with `?progressive=1`: cold snapshots in two tiers, and patches for changes to one entity. */
+const wsProgressive = new WeakSet<WebSocket>();
+/** One has connected since the server started. Until then no patch takes a seq, and every change is a snapshot's. */
+let progressiveSeen = false;
+
+interface Tier1Sent {
+  snapshotId: string;
+  lastSeq: number;
+  /** The changes its Tier 1 has. A build from before them can't complete it. */
+  revision: number;
+  activeIds: ReadonlySet<string>;
+  /** Its agents' policies, which are only as new as the last build: Tier 2's build corrects them. */
+  policies: ReadonlyMap<string, string>;
+  /** The icons' versions weren't known when it went out. */
+  missingIconRefs: boolean;
+}
+
+/** Sockets with their Tier 1 and not their Tier 2: the next build completes them. */
+const tier2Waiters = new Map<WebSocket, Tier1Sent>();
+/** What says a phone has its Tier 2: it was written out, and the phone's cursor is past an event sent after it. */
+interface Tier2Receipt {
+  /** The last seq when it was sent. TCP keeps order, so a later one arrived after it. */
+  sentAtSeq?: number;
+  written: boolean;
+  closed?: boolean;
+}
+const tier2Receipts = new WeakMap<WebSocket, Tier2Receipt>();
+/** By session, those not yet known to have it. Resuming could leave them without it for good. */
+const tier2Owed = new Map<string, Tier2Receipt>();
+const TIER2_OWED_MAX = 1_000;
+/** A session dropped from there whose cursor is past this has its Tier 2. Any other session not in there may not. */
+let tier2ForgottenThroughSeq = -1;
+
+/**
+ * Drops the oldest that a seq can stand for. Once Tier 2 is written that is the last seq
+ * before it, and once its socket has closed, the last seq so far: its cursor can't pass
+ * it. A socket still open without its Tier 2 can pass any seq, so it's kept. There are
+ * only as many of those as there are open sockets.
+ */
+function forgetOldestTier2(): void {
+  for (const [key, receipt] of tier2Owed) {
+    if (!receipt.closed && !(receipt.written && receipt.sentAtSeq !== undefined)) continue;
+    const through = receipt.written && receipt.sentAtSeq !== undefined ? receipt.sentAtSeq : eventReplay.getLastSeq();
+    tier2ForgottenThroughSeq = Math.max(tier2ForgottenThroughSeq, through);
+    tier2Owed.delete(key);
+    return;
+  }
+}
+
+function noteTier2Owed(ws: WebSocket): void {
+  const key = sessionKey(ws), receipt = tier2Receipts.get(ws);
+  if (!key || !receipt) return;
+  tier2Owed.delete(key);
+  if (tier2Owed.size >= TIER2_OWED_MAX) forgetOldestTier2();
+  tier2Owed.set(key, receipt);
+}
+
+/** Whether a session resuming from `since` may not have its Tier 2, and so needs both tiers again. */
+function owesTier2(ws: WebSocket, since: number | undefined): boolean {
+  const key = sessionKey(ws);
+  if (!key) return false;
+  const receipt = tier2Owed.get(key);
+  if (!receipt) return tier2ForgottenThroughSeq >= 0 && (since === undefined || since <= tier2ForgottenThroughSeq);
+  return !receipt.written || receipt.sentAtSeq === undefined || since === undefined || since <= receipt.sentAtSeq;
+}
+
+/** An agent's policy in a snapshot row, to tell one that has changed. */
+function agentPolicies(agents: BuiltSnapshot['payload']['agents'], ids: ReadonlySet<string>): Map<string, string> {
+  const rows = Object.values(agents).flat() as Array<{ id: string; orchestration?: unknown }>;
+  return new Map(rows.filter((row) => ids.has(row.id)).map((row) => [row.id, JSON.stringify(row.orchestration) ?? '']));
+}
+
+/** Phones whose last standard snapshot raced a change, so the follow-up is for them too. */
+const refreshOwed = new WeakSet<WebSocket>();
+
+function sessionKey(ws: WebSocket): string | undefined {
+  const sessionId = wsSessionIds.get(ws);
+  return sessionId && leaseIdentity(ws, sessionId)?.key;
+}
+
+/** Whether a refresh has anything for this socket: always, unless patches keep it current. */
+function wantsRefresh(ws: WebSocket, unpatchedRevision: number): boolean {
+  return !wsProgressive.has(ws) || refreshOwed.has(ws) || (wsSnapshotCursor.get(ws)?.revision ?? -1) < unpatchedRevision;
+}
+
+/** Someone connected learns of changes only from whole snapshots. */
+function snapshotOnlyClientConnected(): boolean {
+  return [...(wss?.clients ?? [])].some((ws) => !wsProgressive.has(ws));
+}
+
+/** Tier 1 now, from memory. When something in it hasn't been read yet, the build sends both tiers. */
+function sendTier1FromMemory(ws: WebSocket): void {
+  const held = heldFrames.get(ws);
+  if (!held || ws.readyState !== WebSocket.OPEN) return;
+  try {
+    const sources = peekSnapshotSources();
+    if (sources) deliverTier1(ws, held, assembleSnapshot(sources), 'connect', snapshotDirtyRevision);
+  } catch (err) { // telemetry-exempt: logged, and the build sends both tiers
+    appLog('core:annex', 'warn', 'Could not send a first snapshot from memory; the build sends it', { meta: { error: err instanceof Error ? err.message : String(err) } });
+  }
+}
+
+/** Sends Tier 1 and what was held after it, and leaves the socket waiting on Tier 2. False if it can't be sent. */
+function deliverTier1(ws: WebSocket, held: HeldFrames, built: BuiltSnapshot, trigger: SnapshotTrigger, revision: number): boolean {
+  if (!socketStillPaired(ws)) { ws.terminate(); return true; }
+  const snapshotId = randomUUID();
+  const lastSeq = held.cursor;
+  const source = { ...built.payload, ...grantsForViewer(built.payload, grantViewerOf(built, ws), wsApprovalFeatures.get(ws) ?? []) };
+  const tier1 = buildTier1(source, { snapshotId, epoch: mobileCommands.epoch, lastSeq, iconRefs: built.iconRefs,
+    // Hashes of boards that may have changed since could match what a phone saved.
+    ...(lastSnapshotReads && lastSnapshotReads.revision >= snapshotUnpatchedRevision && { boards: lastSnapshotReads }) });
+  const frame = JSON.stringify({ type: TIER1_FRAME, payload: tier1.payload });
+  const bytes = Buffer.byteLength(frame);
+  if (bytes > MOBILE_WS_FRAME_MAX_BYTES) return false;
+  noteFrameSize(frame, TIER1_FRAME);
+  sendWithCursor(ws, frame, lastSeq, revision);
+  noteAgentsSent(ws, tier1.payload.activeAgents);
+  tier2Waiters.set(ws, { snapshotId, lastSeq, revision, activeIds: tier1.activeIds, policies: agentPolicies(built.payload.agents, tier1.activeIds), missingIconRefs: !built.iconRefs });
+  tier2Receipts.set(ws, { written: false });
+  noteTier2Owed(ws);
+  reportSnapshot('ok', trigger, bytes, built.payload.projects.length + tier1.activeIds.size, { iconCount: 0, iconBytes: 0, iconsLeftOut: 0 });
+  releaseFrames(ws);
+  issuePrivateStreamScope(ws);
+  return true;
+}
+
+/** What Tier 2 gives up to fit in a frame, in order. The agents go last. */
+const TIER2_OPTIONAL_FIELDS = ['bulletinDigests', 'finishedQuickAgents', 'plugins', 'groupProjectActions', 'groupProjectMembers', 'groupProjects',
+  'projectLinks', 'orchestrators', 'iconRefs', 'agentsMeta', 'sleepingAgents'];
+
+/** Completes a Tier 1, if the socket is still open and its device still paired. It always fits: no phone is left at Tier 1. */
+function deliverTier2(ws: WebSocket, sent: Tier1Sent | undefined, built: BuiltSnapshot, trigger: SnapshotTrigger): void {
+  if (!sent) return;
+  if (ws.readyState !== WebSocket.OPEN || !wss?.clients.has(ws)) { tier2Waiters.delete(ws); return; }
+  if (!socketStillPaired(ws)) { tier2Waiters.delete(ws); ws.terminate(); return; }
+  const payload = buildTier2(built.payload, sent, sent.missingIconRefs ? built.iconRefs : undefined);
+  const items = Object.values(payload.sleepingAgents as Record<string, unknown[]>).flat().length;
+  let frame = JSON.stringify({ type: TIER2_FRAME, payload });
+  let bytes = Buffer.byteLength(frame);
+  const fullBytes = bytes, omitted: string[] = [];
+  for (const field of TIER2_OPTIONAL_FIELDS) {
+    if (bytes <= MOBILE_WS_FRAME_MAX_BYTES) break;
+    if (payload[field] === undefined) continue;
+    // Absent, never empty: the phone keeps what it has.
+    delete payload[field];
+    omitted.push(field);
+    frame = JSON.stringify({ type: TIER2_FRAME, payload: { ...payload, snapshotTruncated: { version: 1, reason: 'frame_limit', omitted, bytes: fullBytes } } });
+    bytes = Buffer.byteLength(frame);
+  }
+  if (omitted.length > 0) reportFrameOverLimit(TIER2_FRAME, 'fallback', fullBytes, bytes);
+  noteFrameSize(frame, TIER2_FRAME);
+  // No seq: it is as of Tier 1's, and events after that have already gone out.
+  const receipt = tier2Receipts.get(ws);
+  if (receipt) receipt.sentAtSeq = eventReplay.getLastSeq();
+  sendWithCursor(ws, frame, undefined, undefined, (err) => { if (!err && receipt) receipt.written = true; });
+  noteAgentsSent(ws, payload.sleepingAgents);
+  tier2Waiters.delete(ws);
+  reportSnapshot('ok', trigger, bytes, items, { iconCount: 0, iconBytes: 0, iconsLeftOut: 0 });
+  // Tier 1 counts as having every change so far, so a policy it had wrong is corrected here or never.
+  const policies = agentPolicies(built.payload.agents, sent.activeIds);
+  for (const [projectId, rows] of Object.entries(built.payload.agents)) {
+    const agentIds = (rows as Array<{ id: string }>).map((row) => row.id).filter((id) => policies.has(id) && policies.get(id) !== sent.policies.get(id));
+    if (agentIds.length > 0) queueAgentPatches({ projectId, agentIds });
+  }
+}
+
+/** Every Tier 2 this build can complete, with the agents as they are now rather than as they were read. */
+function serveTier2Waiters(sources: SnapshotSources, dirtyRevision: number): { sendFailed: boolean } {
+  const result = { sendFailed: false };
+  if (tier2Waiters.size === 0) return result;
+  const projects = projectStore.peekListedProjects() ?? sources.projects;
+  const durablesByProject = Object.fromEntries(projects.map((project) => [project.id, loadedDurables(project.path) ?? sources.durablesByProject[project.id] ?? []]));
+  const built = assembleSnapshot({ ...sources, projects, durablesByProject, localQuickProjects: undefined });
+  dropRemovedAgents(built);
+  for (const [ws, sent] of [...tier2Waiters]) {
+    if (dirtyRevision < sent.revision) { refreshAgain = true; continue; }
+    try {
+      deliverTier2(ws, sent, built, 'connect');
+    } catch (err) { // telemetry-exempt: logged, and counted as a failed snapshot
+      result.sendFailed = true;
+      recordSnapshotFailure('send_failed');
+      appLog('core:annex', 'error', 'Failed to complete a first snapshot', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    }
+  }
+  return result;
 }
 
 /**
@@ -2530,7 +2869,10 @@ function deliverFirstSnapshot(ws: WebSocket, held: HeldFrames, built: BuiltSnaps
  * phone has its own grace period, and closing would only bring it back sooner.
  */
 function sendFirstSnapshot(ws: WebSocket): void {
-  if (snapshotBlock && Date.now() < snapshotBlock.until) firstSnapshotFailed(ws);
+  if (wsProgressive.has(ws)) sendTier1FromMemory(ws);
+  // The tiers fit on their own, so a standard snapshot too large for others doesn't hold them up.
+  if (wsProgressive.has(ws) && snapshotTooLargeForNow()) startSnapshotBuild();
+  else if (snapshotBlock && Date.now() < snapshotBlock.until) firstSnapshotFailed(ws);
   // The window is over but nothing has worked since, so connected phones are owed one too.
   else if (!refreshInFlight && (snapshotBlock || snapshotDirtyRevision !== snapshotPublishedRevision)) refreshSnapshotNow();
   // A change already counting down goes with this build, rather than causing a second one just after it.
@@ -2574,7 +2916,7 @@ async function sendRosterChange(ids: ChangedGroupIds): Promise<void> {
   }
 }
 
-function broadcastFrame(type: string, frame: string, form?: SnapshotForm, only?: (client: WebSocket) => boolean, audience?: LiveAudience, seq?: number, snapshotRevision?: number): number {
+function broadcastFrame(type: string, frame: string, form?: SnapshotForm, only?: (client: WebSocket) => boolean, audience?: LiveAudience, seq?: number, snapshotRevision?: number, sent?: (client: WebSocket) => void): number {
   if (!wss) return 0;
   const data = enforceFrameLimit(frame, type);
   noteFrameSize(data, type);
@@ -2592,7 +2934,10 @@ function broadcastFrame(type: string, frame: string, form?: SnapshotForm, only?:
         // Synchronous with revocation and retirement, including when a previous send retired another viewer.
         if (audience && !current?.()) continue;
         if (held) holdFrame(held, data, current, seq);
-        else sendWithCursor(client, data, seq, snapshotRevision);
+        else {
+          sendWithCursor(client, data, seq, snapshotRevision);
+          sent?.(client);
+        }
       } catch (err) {
         sendFailures++;
         if (audience) continue;
@@ -2853,12 +3198,65 @@ function broadcastAndBuffer(type: string, payload: unknown, context?: string, au
   const observation = type === 'agent:observation';
   // Shared replay carries only a gap. Catch-up reads the transcript under current read authority.
   const seq = audience ? pushWithheldEvent(observation ? 'observers' : 'controllers') : eventReplay.pushEvent(frameType, kept, tc, Buffer.byteLength(json));
+  if (isEntityPatch(type)) { sendEntityPatch(type, bounded, seq, tc); return; }
   broadcastFrame(frameType, `{"type":${JSON.stringify(frameType)},"payload":${json},"seq":${seq}${tc ? `,"tc":${JSON.stringify(tc)}` : ''}}`, undefined, undefined, audience, seq);
   // A phone never observes agents' state, and would otherwise see a jump at the next event it does get.
   if (observation) {
     broadcastFrame(SEQ_SKIPPED_EVENT, `{"type":"${SEQ_SKIPPED_EVENT}","seq":${seq}}`, undefined,
       (client) => isPhoneSocket(client) && !audience?.get(client)?.(), undefined, seq);
   }
+}
+
+/**
+ * A buffered patch as this socket may have it, or null when it's not for it: only a
+ * phone that asked for patches and is still paired. The network differs by device, so
+ * it's made here, for the one asking, and only members get it.
+ */
+function entityPatchFor(ws: WebSocket, type: string, payload: unknown, seq: number): unknown {
+  if (!wsProgressive.has(ws) || !socketStillPaired(ws)) return null;
+  const agent = patchedAgent(type, payload);
+  // It was removed since, and no phone will be told so.
+  if (agent && !agent.deleted && seq <= (withdrawnAgents.get(agent.key) ?? -1)) return null;
+  if (type !== NETWORK_UPDATED_EVENT) return payload;
+  const fingerprint = wsPeerFingerprints.get(ws);
+  return annexSettings.networkEnabled() && isPhoneMember(fingerprint) ? networkPatch(networkForPhone(fingerprint)) : null;
+}
+
+function patchedAgent(type: string, payload: unknown): RenderedPatch['agent'] {
+  if (type !== AGENT_UPDATED_EVENT) return undefined;
+  const { projectId, agentId, deleted } = payload as ReturnType<typeof agentPatch>;
+  return { key: agentKey(projectId, agentId), deleted };
+}
+
+/** The patch, or its seq alone when it isn't for this socket, so its cursor has no hole. Made only as it's sent. */
+function renderEntityPatch(ws: WebSocket, type: string, payload: unknown, seq: number, more: { tc?: string; replayed?: true }): RenderedPatch {
+  const own = entityPatchFor(ws, type, payload, seq);
+  const frame = enforceFrameLimit(JSON.stringify(own === null ? { type: SEQ_SKIPPED_EVENT, seq, ...(more.replayed && { replayed: true }) } : { type, payload: own, seq, ...more }), type);
+  noteFrameSize(frame, type);
+  return { frame, agent: own === null ? undefined : patchedAgent(type, payload) };
+}
+
+/**
+ * Hands a patch to one socket, or holds what it was made from until the socket can have
+ * it. What a held one says, and whether this device may have it, is decided on release.
+ */
+function handOffEntityPatch(ws: WebSocket, type: string, payload: unknown, seq: number, more: { tc?: string; replayed?: true }, hold: boolean): boolean {
+  if (ws.readyState !== WebSocket.OPEN || parkedSockets.has(ws)) return false;
+  const render = () => renderEntityPatch(ws, type, payload, seq, more);
+  const held = heldFrames.get(ws);
+  if (held && hold) { holdFrame(held, JSON.stringify({ type, payload, seq }), undefined, seq, render); return true; }
+  if (!socketStillPaired(ws)) { ws.terminate(); return false; }
+  return sendRendered(ws, render, seq);
+}
+
+/** A patch to each phone it's for. Other phones get its seq alone. */
+function sendEntityPatch(type: string, payload: unknown, seq: number, tc?: string): void {
+  let sendFailures = 0;
+  for (const ws of wss?.clients ?? []) {
+    if (!isPhoneSocket(ws) || ws.readyState !== WebSocket.OPEN || parkedSockets.has(ws)) continue;
+    if (!handOffEntityPatch(ws, type, payload, seq, { ...(tc && { tc }) }, true)) sendFailures++;
+  }
+  recordBroadcast(type, Buffer.byteLength(JSON.stringify(payload)), sendFailures);
 }
 
 /** Takes a seq for an event the shared buffer must not hold, keeping only whom it was for. */
@@ -2924,6 +3322,11 @@ function validSessionId(value: unknown): value is string {
 }
 
 function configureMobileResume(ws: WebSocket, params: URLSearchParams): void {
+  // Its frames leave out what a desktop draws, so only a phone gets them.
+  if (params.get('progressive') === '1' && isPhoneSocket(ws)) {
+    wsProgressive.add(ws);
+    progressiveSeen = true;
+  }
   const sessionId = params.get('sessionId');
   if (validSessionId(sessionId)) wsSessionIds.set(ws, sessionId);
   if (params.has('sinceSeq')) wsResumeOffers.set(ws, {
@@ -2955,8 +3358,11 @@ function replayToMobile(ws: WebSocket, requestedEpoch: unknown, since: unknown, 
   if (events === null) return gap('evicted');
   const revision = snapshotDirtyRevision;
   if (sync) {
-    const hasSnapshot = sync.snapshot?.revision === revision && from >= sync.snapshot.seq;
-    const ambiguous = revision !== snapshotPublishedRevision || from <= snapshotDirtyThroughSeq;
+    // Changes sent as patches are in the replay, for a phone that takes them.
+    const progressive = wsProgressive.has(ws);
+    const required = progressive ? snapshotUnpatchedRevision : revision;
+    const hasSnapshot = !!sync.snapshot && sync.snapshot.revision >= required && from >= sync.snapshot.seq;
+    const ambiguous = required > snapshotPublishedRevision || from <= (progressive ? snapshotUnpatchedThroughSeq : snapshotDirtyThroughSeq);
     if (sync.needsSnapshot || (ambiguous && !hasSnapshot)) return gap('unreplayable');
   }
   if (events.some(cannotBeReplayed) || lastSeq - from - events.length > REPLAY_SKIPS_MAX) return gap('unreplayable');
@@ -2975,7 +3381,12 @@ function replayToMobile(ws: WebSocket, requestedEpoch: unknown, since: unknown, 
   let next = 0;
   for (let seq = from + 1; seq <= lastSeq; seq++) {
     const event = events[next]?.seq === seq ? events[next++] : undefined;
-    const frame = event ? { type: event.type, payload: event.payload, seq, ...(event.tc && { tc: event.tc }), replayed: true }
+    const type = event?.type;
+    if (type && isEntityPatch(type)) {
+      if (!handOffEntityPatch(ws, type, event.payload, seq, { ...(event.tc && { tc: event.tc }), replayed: true }, !sync && !heldFrames.get(ws)?.retrying)) return 'send_failed';
+      continue;
+    }
+    const frame = event ? { type, payload: event.payload, seq, ...(event.tc && { tc: event.tc }), replayed: true }
       : { type: SEQ_SKIPPED_EVENT, seq, replayed: true };
     if (!send(frame, seq)) return 'send_failed';
   }
@@ -2998,6 +3409,10 @@ function resumeMobileSocket(ws: WebSocket, epoch: unknown, since: unknown, conte
     firstSnapshotWaiters.add(ws);
     sendFirstSnapshot(ws);
   } else if (result === 'ok') {
+    // Only now is its cursor known to be a real one. The same socket coming back to the
+    // foreground still gets a Tier 2 on its way, but its next connection may not have it.
+    const key = sessionKey(ws);
+    if (key && typeof since === 'number' && !owesTier2(ws, since)) tier2Owed.delete(key);
     releaseFrames(ws);
     issuePrivateStreamScope(ws);
   } else {
@@ -5959,7 +6374,7 @@ async function handleSessionResumeRoute(ctx: AnnexRouteContext, match: RegExpMat
     if (!target) throw new AgentSessionResumeError('agent_not_found', 'This durable agent is no longer available.', 404);
     const result = await resumeSelectedAgentSession(target.project, agentId, sessionId, (raw as { message?: string }).message, current);
     current();
-    broadcastSnapshotRefresh();
+    broadcastAgentChange(target.project.id, agentId);
     sendJson(ctx.res, 200, result);
   } catch (error) { sessionRequestFailure(ctx, error); }
 }
@@ -6167,7 +6582,7 @@ async function handleDurableCreationRoute(ctx: AnnexRouteContext, match: RegExpM
         typeof body.freeAgentMode === 'boolean' ? body.freeAgentMode : undefined,
         body.mcpIds as string[] | undefined,
       );
-      broadcastSnapshotRefresh();
+      broadcastAgentChange(project.id, config.id);
       // Another computer's create never copies this project's legacy agent defaults (#3245); say when it has some.
       const legacy = await legacyDefaultsNotCopied(project.path);
       sendJson(ctx.res, 201, legacy ? { ...config, legacyDefaults: legacy } : config);
@@ -6175,6 +6590,11 @@ async function handleDurableCreationRoute(ctx: AnnexRouteContext, match: RegExpM
       sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'create_failed' });
     }
   });
+}
+
+function isGroupMember(agentId: string): boolean {
+  try { return bindingManager.getAllBindings().some((b) => b.agentId === agentId && b.targetKind === 'group-project'); }
+  catch { return true; /* telemetry-exempt: unknown, so the change goes out as a whole snapshot */ }
 }
 
 async function handleDurableDeleteRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
@@ -6194,18 +6614,33 @@ async function handleDurableDeleteRoute(ctx: AnnexRouteContext, match: RegExpMat
     if (helpers !== undefined && helpers !== 'dispose' && helpers !== 'keep') { sendOperationRefusal(ctx, body, owner, 400, { error: 'invalid_helpers' }); return; }
     const choice = helpers as HelperDeleteChoice | undefined;
     await replyToOperation(ctx, body, owner, async (current) => {
-      const latest = await findProjectById(projectId);
+      const projects = await projectStore.list();
+      const latest = projects.find((p) => p.id === projectId);
       if (latest?.path !== project.path || serverGeneration !== generation || tlsServer !== originalServer
         || (current ? !current() : ctx.res.destroyed || operationOwner(ctx) !== owner || !reverseRequestLive(ctx.req))) {
         return { status: 409, body: { error: 'operation_target_changed' }, notDispatched: true };
       }
+      const inGroup = isGroupMember(agentId);
       try {
         // The same service as the local delete (#3199): an orchestrator's helpers
         // are settled first, and it refuses the same way (a choice to make, the Dispatcher).
         const result = await deleteAgent(project.path, agentId, { mode, helpers: choice });
+        // Before either kind of refresh, for a build that has already read them.
+        if (result.ok) fenceRemovedAgents({ projectId, agentIds: [agentId], removed: true });
+        // Helpers can be in any project, and another project can have a live agent with the same id.
+        const { disposedAgents, ...helperResult } = result.helpers ?? {};
+        for (const helper of disposedAgents ?? []) {
+          const owner = projects.find((p) => path.resolve(p.path) === path.resolve(helper.projectPath));
+          if (owner) fenceRemovedAgents({ projectId: owner.id, agentIds: [helper.agentId], removed: true });
+        }
+        // Without projects, only where the loaded agents show they're gone. Kept helpers are listed too.
+        if (!disposedAgents && result.helpers?.helperIds) for (const { id } of projects) fenceRemovedAgents({ projectId: id, agentIds: result.helpers.helperIds });
         // Disposed helpers leave every window even when the agent itself stayed.
-        if (result.ok || (result.helpers?.helperIds?.length ?? 0) > 0) broadcastSnapshotRefresh();
-        return { status: 200, body: result };
+        // Its helpers or its place in a group go with it, and only a snapshot shows those.
+        if ((result.helpers?.helperIds?.length ?? 0) > 0 || (result.ok && inGroup)) broadcastSnapshotRefresh();
+        else if (result.ok) broadcastAgentChange(project.id, agentId);
+        // The paths stay on this computer.
+        return { status: 200, body: { ...result, ...(result.helpers && { helpers: helperResult }) } };
       } catch (err) {
         return { status: 500, body: { error: err instanceof Error ? err.message : 'delete_failed' } };
       }
@@ -6235,9 +6670,9 @@ const parityRoutes = createParityRoutes<AnnexRouteContext>({
 const agentConfigRoutes = createAgentConfigRoutes(parityRoutes, {
   findProject: findProjectById,
   findAgentProject: async (projectId, agentId) => projectId === DISPATCHER_PROJECT_ID ? activeDispatcher(agentId)?.project : findProjectById(projectId),
-  agentChanged(project) {
+  agentChanged(project, agentId) {
     if (project.id !== DISPATCHER_PROJECT_ID) broadcastToAllWindows(IPC.WINDOW.REQUEST_DURABLE_RELOAD, project.id);
-    broadcastSnapshotRefresh();
+    broadcastAgentChange(project.id, agentId);
   },
 });
 
@@ -8135,6 +8570,7 @@ function pushNetworkToPhones(): void {
       if (client.readyState !== WebSocket.OPEN || !socketStillPaired(client) || !isPhoneMember(fp)) continue;
       safeSend(client, JSON.stringify({ type: 'network:changed', payload: networkForPhone(fp) }));
     }
+    if (wss) bufferNetworkChange();
   }, 100);
   networkPushTimer.unref?.();
 }
@@ -8197,6 +8633,8 @@ function mobileCapabilities(mobilePrincipal: string | undefined) {
     chatControls: { version: 1 },
     chatDelta: { version: 1, path: '/api/v1/mobile/agents/{agentId}/chat', afterSeqParam: 'afterSeq', sessionIdParam: 'sessionId', defaultLimit: 100, maxLimit: 2000, supportsNotModified: true },
     wsResume: { version: 1, params: ['sinceSeq', 'epoch', 'sessionId', 'capsHash'], frames: ['resume:ok', 'replay:start', 'replay:end', 'replay:gap'] },
+    // Connect with `?progressive=1` for a cold snapshot in two tiers, and patches in place of most whole snapshots.
+    progressiveSnapshot: PROGRESSIVE_SNAPSHOT_CAPABILITY,
     backgroundLease: { version: 1, clientFrames: ['client:backgrounding', 'client:foreground'], serverFrames: ['lease:ack'], defaultLeaseMs: DEFAULT_LEASE_MS, maxLeaseMs: MAX_LEASE_MS },
     // The composer's / menu: a live chat snapshot's `slashCommands`, updated by `commands_available` events.
     slashCommands: { version: 1, snapshotField: 'slashCommands', event: 'commands_available', maxCommands: MOBILE_SLASH_COMMANDS_MAX },
@@ -9390,7 +9828,7 @@ async function runMobileCommand(input: MobileCommand, assertAuthorized: () => vo
     if (!project) throw new MobileControlError('project_not_found', 404);
     assertAuthorized();
     const created = await createMobileAgent({ id: project.id, path: project.path }, command, assertAuthorized);
-    broadcastSnapshotRefresh();
+    broadcastAgentChange(project.id, created.agentId);
     return created;
   }
   if (command.type === 'agent.providerPreview' || command.type === 'agent.providerChange') {
@@ -9403,7 +9841,7 @@ async function runMobileCommand(input: MobileCommand, assertAuthorized: () => vo
       : await changeAgentProvider(durable.project.path, command.agentId, command.provider, command.expectedState, actor, selection);
     if (command.type === 'agent.providerChange') {
       broadcastToAllWindows(IPC.WINDOW.REQUEST_DURABLE_RELOAD, durable.project.id);
-      broadcastSnapshotRefresh();
+      broadcastAgentChange(durable.project.id, command.agentId);
     }
     return result;
   }
@@ -9426,7 +9864,7 @@ async function runMobileCommand(input: MobileCommand, assertAuthorized: () => vo
       model: settings.model.value === 'default' ? null : settings.model.value, orchestrator: settings.orchestrator.value,
       freeAgentMode: settings.freeAgentMode.value, access: settings.access.value };
     broadcastToAllWindows(IPC.ANNEX.AGENT_UPDATED, update);
-    broadcastSnapshotRefresh();
+    broadcastAgentChange(durable.project.id, updated.agentId);
     return updated;
   }
   if (command.type === 'grant.answer') {
@@ -9462,12 +9900,12 @@ async function runMobileCommand(input: MobileCommand, assertAuthorized: () => vo
         if (!(await waitForAgentStopped(command.agentId))) throw new MobileControlError('agent_stopping');
         await persistGuidedSessionCapture(project.path, command.agentId);
         assertAuthorized();
-        broadcastSnapshotRefresh();
+        if (info) broadcastAgentChange(project.id, command.agentId); else broadcastSnapshotRefresh();
         return { agentId: command.agentId, stopRequested: true, state: 'sleeping', stopped: true };
       });
     }
     await killAgent(command.agentId, project.path, info?.config.orchestrator);
-    broadcastSnapshotRefresh();
+    if (info) broadcastAgentChange(project.id, command.agentId); else broadcastSnapshotRefresh();
     return { agentId: command.agentId, stopRequested: true };
   }
   if (!info) throw new MobileControlError('agent_not_found', 404);
@@ -9524,7 +9962,7 @@ async function runMobileCommand(input: MobileCommand, assertAuthorized: () => vo
     }
     noteAgentActivity(config.id);
     broadcastAndBuffer('agent:woken', { agentId: config.id, source: 'annex-mobile' });
-    broadcastSnapshotRefresh();
+    broadcastAgentChange(project.id, config.id);
     return { agentId: config.id, executionMode: getAgentExecutionMode(config.id), ...(v2 && { contract: startReceipt(true) }) };
   } catch (err) {
     if (!createdIdentity && err instanceof MobileControlError && err.code === 'managed_platform_unsupported') throw err;
@@ -9778,7 +10216,7 @@ async function handleAgentRuntimeRoute(ctx: AnnexRouteContext, match: RegExpMatc
     if (!target) throw new RuntimeSwitchError('agent_not_found', 'This durable agent is no longer available.', 404);
     if (!input) { sendJson(ctx.res, 200, await readAgentRuntimeInfo(target.project, agentId, assertCurrent)); return; }
     const result = await switchDurableAgentRuntime(target.project, agentId, input.mode, assertCurrent, input.expectedRuntime);
-    broadcastSnapshotRefresh();
+    broadcastAgentChange(target.project.id, agentId);
     sendJson(ctx.res, 200, result);
   } catch (error) {
     if (isBodyTooLarge(error)) { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: { code: 'too_large', message: 'Runtime request is too large.' } }); return; }
@@ -11263,8 +11701,15 @@ function handleWsMessage(ws: WebSocket, data: string, frame: WsFrameContext = {}
 
     let replayed = true;
     for (const event of events) {
+      const { type } = event;
+      if (isEntityPatch(type)) {
+        if (!wsProgressive.has(ws)) continue;
+        if (handOffEntityPatch(ws, type, event.payload, event.seq, { ...(event.tc && { tc: event.tc }), replayed: true }, !heldFrames.get(ws)?.retrying)) continue;
+        replayed = false;
+        break;
+      }
       if (!safeSend(ws, JSON.stringify({
-        type: event.type,
+        type,
         payload: event.payload,
         seq: event.seq,
         ...(event.tc && { tc: event.tc }),
@@ -11659,6 +12104,9 @@ const ANNEX_HEADERS_TIMEOUT_MS = 95_000;
 /** TCP keep-alive on accepted sockets: a peer that vanished is noticed, and a quiet one keeps its NAT entry. */
 const ANNEX_TCP_KEEP_ALIVE_MS = 15_000;
 
+/** How long one set of TLS session ticket keys is used. Tickets from the set before do a full handshake. */
+const TLS_TICKET_KEY_ROTATION_MS = 60 * 60 * 1000;
+
 const HTTP_STATUS_TEXT: Record<number, string> = { 401: 'Unauthorized', 403: 'Forbidden', 503: 'Service Unavailable' };
 
 /** Answers a WebSocket upgrade with a JSON error, the same body REST gives, then closes. */
@@ -11797,6 +12245,9 @@ function startServer(strict = false): Promise<void> {
   let tlsOptions: tls.TlsOptions;
   try {
     tlsOptions = annexTls.createTlsServerOptions(identity);
+    // HTTP/1.1 on purpose. http2.createSecureServer({ allowHTTP1: true }) does pass upgrades and client
+    // certificates through, but its responses have no `destroyed`, which the checks before a write rely
+    // on, and requestTimeout and keepAliveTimeout don't bound an HTTP/2 stream or session.
     const createdTlsServer = https.createServer(tlsOptions, (req, res) => {
       if (!isCurrentServer(createdTlsServer)) {
         req.socket.destroy();
@@ -11986,6 +12437,9 @@ function startServer(strict = false): Promise<void> {
       closePtyInputPacer(ws);
       heldFrames.delete(ws);
       firstSnapshotWaiters.delete(ws);
+      tier2Waiters.delete(ws);
+      const receipt = tier2Receipts.get(ws);
+      if (receipt) receipt.closed = true;
       appLog('core:annex', 'info', 'WebSocket client disconnected', {
         meta: { code },
       });
@@ -12005,7 +12459,7 @@ function startServer(strict = false): Promise<void> {
     }
 
     const offer = wsResumeOffers.get(ws);
-    if (offer) resumeMobileSocket(ws, offer.epoch, offer.since, { offer, reattachedLease: !!reattachedLease, needsSnapshot: reattachedLease?.needsSnapshot, snapshot: reattachedLease?.snapshot });
+    if (offer) resumeMobileSocket(ws, offer.epoch, offer.since, { offer, reattachedLease: !!reattachedLease, needsSnapshot: reattachedLease?.needsSnapshot || owesTier2(ws, offer.since), snapshot: reattachedLease?.snapshot });
     else {
       firstSnapshotWaiters.add(ws);
       sendFirstSnapshot(ws);
@@ -12178,11 +12632,11 @@ function startServer(strict = false): Promise<void> {
   // A project's name, color or image, wherever it changed, or one added or removed. A burst is one snapshot.
   let projectsChangedTimer: ReturnType<typeof setTimeout> | null = null;
   const offProjects = projectStore.onProjectsChanged(() => {
-    snapshotDirtyRevision++;
+    noteProjectChange(true);
     if (projectsChangedTimer) return;
     projectsChangedTimer = setTimeout(() => {
       projectsChangedTimer = null;
-      if (wss?.clients.size) scheduleSnapshotRefresh();
+      if (refreshHasReader()) scheduleSnapshotRefresh();
     }, PROJECTS_CHANGED_DEBOUNCE_MS);
     projectsChangedTimer.unref?.();
   });
@@ -12242,8 +12696,14 @@ function startServer(strict = false): Promise<void> {
     if (event.type === 'actions.changed') noteSnapshotChange();
   });
 
+  let ticketKeysSetAt = Date.now();
   staleEvictionInterval = setInterval(() => {
+    if (tlsServer && Date.now() - ticketKeysSetAt >= TLS_TICKET_KEY_ROTATION_MS) {
+      ticketKeysSetAt = Date.now();
+      tlsServer.setTicketKeys(randomBytes(48));
+    }
     eventReplay.evictStale();
+    prunePatchedAgents();
     prunePins();
     dropUnconnectedPeers();
   }, 60_000);
@@ -12504,6 +12964,20 @@ export function stop(): void {
   refreshGeneration++;
   snapshotDirtyRevision = snapshotPublishedRevision = 0;
   snapshotDirtyThroughSeq = -1;
+  snapshotUnpatchedRevision = 0;
+  snapshotUnpatchedThroughSeq = -1;
+  progressiveSeen = false;
+  tier2Waiters.clear();
+  tier2Owed.clear();
+  tier2ForgottenThroughSeq = -1;
+  phoneVisibleAgents.clear();
+  patchedAgents.clear();
+  withdrawnAgents.clear();
+  removedDuringBuild.clear();
+  lastSnapshotReads = null;
+  projectsTold = null;
+  projectChange = null;
+  networkTold = null;
   abandonedSnapshotReads.clear();
   clearSnapshotBlock();
   if (snapshotOversizeRecheck) clearTimeout(snapshotOversizeRecheck);
@@ -12687,6 +13161,9 @@ let refreshGeneration = 0;
 let snapshotDirtyRevision = 0;
 let snapshotPublishedRevision = 0;
 let snapshotDirtyThroughSeq = -1;
+/** The same, counting only changes no patch carries: what a phone that takes patches needs a snapshot for. */
+let snapshotUnpatchedRevision = 0;
+let snapshotUnpatchedThroughSeq = -1;
 
 /** After a refresh that raced a change, the next waits this long, so a storm of changes can't mean building nonstop. */
 const RACED_REFRESH_DELAY_MS = 250;
@@ -12719,7 +13196,8 @@ function snapshotStateChangedSince(seq: number, updateStateBefore: string): bool
     if (event.type === APP_UPDATE_CHANGED_EVENT) {
       return appUpdateStateKey(event.payload as ReturnType<typeof getAppUpdateStatus>) !== updateStateBefore;
     }
-    return !OUTPUT_EVENT_TYPES.has(event.type);
+    // The network isn't in a snapshot.
+    return event.type !== NETWORK_UPDATED_EVENT && !OUTPUT_EVENT_TYPES.has(event.type);
   });
 }
 
@@ -12736,23 +13214,178 @@ function snapshotStateChangedSince(seq: number, updateStateBefore: string): bool
  * while an agent streams. A refresh changes no state, so it can't cause another
  * on its own: a follow-up needs a real change during the build.
  */
-export function broadcastSnapshotRefresh(): void {
+export function broadcastSnapshotRefresh(change?: AgentChange): void {
   if (!wss) return;
+  if (change) fenceRemovedAgents(change);
+  const patched = !!change && progressiveSeen;
+  markSnapshotDirty(patched);
+  if (patched) queueAgentPatches(change);
+  if (!patched || snapshotOnlyClientConnected()) scheduleSnapshotRefresh();
+}
+
+/** The same for a callback whose caller may pass arguments of its own. */
+function broadcastUnscopedRefresh(): void { broadcastSnapshotRefresh(); }
+
+/**
+ * The only agents a change touched, when an `agent:updated` for each says all of it.
+ * Not for a new image, a new order or a change to groups: those are only in a snapshot.
+ */
+export interface AgentChange {
+  agentIds: readonly string[];
+  projectId?: string;
+  projectPath?: string;
+  /** They were removed. Without it, that's known only when the project's agents are loaded. */
+  removed?: true;
+}
+
+/**
+ * Keeps removed agents out of the build that's running, and out of the icons the last one
+ * left. Done as the change is told: its patch waits on reads, and the build may end first.
+ */
+function fenceRemovedAgents({ agentIds, projectId, projectPath, removed }: AgentChange): void {
+  const refs = lastSnapshotReads?.iconSet.iconRefs?.agents;
+  if (!refreshInFlight && !agentIds.some((id) => refs?.[id])) return;
+  const project = projectStore.peekListedProjects()?.find((p) => (projectId !== undefined ? p.id === projectId : path.resolve(p.path) === path.resolve(projectPath ?? '')));
+  const id = project?.id ?? projectId;
+  if (id === undefined) return;
+  const durables = removed || !project ? undefined : loadedDurables(project.path);
+  if (!removed && !durables) return;
+  for (const agentId of agentIds) if (!durables?.some((durable) => durable.id === agentId)) noteAgentRemoved(id, agentId);
+}
+
+function noteAgentRemoved(projectId: string, agentId: string): void {
+  forgetAgentIcon(agentId);
+  if (refreshInFlight) removedDuringBuild.add(agentKey(projectId, agentId));
+}
+
+/** A change to one agent in a project. The Dispatcher is in none, and has frames of its own. */
+function broadcastAgentChange(projectId: string, agentId: string): void {
+  broadcastSnapshotRefresh(projectId === DISPATCHER_PROJECT_ID ? undefined : { projectId, agentIds: [agentId] });
+}
+
+function markSnapshotDirty(patched: boolean): void {
   snapshotDirtyRevision++;
-  scheduleSnapshotRefresh();
+  if (!patched) snapshotUnpatchedRevision = snapshotDirtyRevision;
+}
+
+/** Patches are read and sent one at a time, so an older state can't arrive after a newer one. */
+let patchQueue: Promise<void> = Promise.resolve();
+
+function queuePatches(run: (current: () => boolean) => Promise<void>): void {
+  const generation = serverGeneration;
+  const current = () => !!wss && generation === serverGeneration;
+  patchQueue = patchQueue.then(async () => { if (current()) await run(current); }).catch((err: unknown) => {
+    appLog('core:annex', 'warn', 'Could not send a change as a patch; sending a snapshot', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    if (current()) broadcastSnapshotRefresh();
+  });
+}
+
+function queueAgentPatches({ agentIds, projectId, projectPath }: AgentChange): void {
+  queuePatches(async (current) => {
+    const project = (await projectStore.list()).find((p) => (projectId !== undefined ? p.id === projectId : path.resolve(p.path) === path.resolve(projectPath ?? '')));
+    // A path that matches none may still be one of them, spelled another way. An id that is gone was told as removed.
+    if (!project && projectId === undefined) throw new Error('project_not_listed');
+    if (project) await sendAgentPatches(project, agentIds, current);
+  });
+}
+
+async function sendAgentPatches(project: Project, agentIds: readonly string[] | 'all', current: () => boolean): Promise<void> {
+  const read = visibleDurables(await agentConfig.listDurable(project.path));
+  const policies = await catalogOrchestration(project.path, read);
+  if (!current()) return;
+  // As they are now: a change during the reads may already have gone out in a snapshot.
+  const durables = loadedDurables(project.path) ?? read;
+  for (const agentId of agentIds === 'all' ? durables.map((d) => d.id) : agentIds) {
+    const durable = durables.find((d) => d.id === agentId);
+    const key = agentKey(project.id, agentId);
+    if (durable) removedDuringBuild.delete(key);
+    else noteAgentRemoved(project.id, agentId);
+    if (!durable && !phoneVisibleAgents.delete(key)) {
+      // No phone was ever sent it: a hidden helper, or one gone before that. Its id isn't for phones,
+      // so nothing says it's gone, and a patch that still lists it must not go out either.
+      const patched = patchedAgents.get(key);
+      if (patched !== undefined) withdrawnAgents.set(key, patched);
+      continue;
+    }
+    broadcastAndBuffer(AGENT_UPDATED_EVENT, agentPatch(project.id, agentId, durable ? mapDurableAgent(durable, project.id, policies, project.path) : null));
+    if (durable) patchedAgents.set(key, eventReplay.getLastSeq());
+  }
+  prunePatchedAgents();
+}
+
+/** The projects as phones were last told, once a phone that takes patches has had a snapshot. */
+let projectsTold: ProjectBaseline | null = null;
+/** A look at the projects that is queued: whether the list itself was written, not only pins or activity. */
+let projectChange: { listWritten: boolean } | null = null;
+
+const projectPatchState = (projectId: string): object | undefined => {
+  if (!isProjectStateReady()) return undefined;
+  // `idle` follows from the rest and the time, and running agents: a phone works it out.
+  const { idle: _idle, ...state } = projectStateEntry(projectId, new Set());
+  return state;
+};
+
+function currentProjectBaseline(projects: Project[]): ProjectBaseline {
+  return projectBaseline(projects, projectPatchState, isProjectStateReady() ? getProjectState().idleDays : undefined);
+}
+
+/** A project was added, removed or edited, or its pin, mark or activity changed. The caller refreshes whoever patches don't reach. */
+function noteProjectChange(listWritten: boolean): void {
+  const patched = progressiveSeen && !!projectsTold;
+  markSnapshotDirty(patched);
+  if (!patched) return;
+  if (projectChange) { projectChange.listWritten ||= listWritten; return; }
+  projectChange = { listWritten };
+  queuePatches(sendProjectPatches);
+}
+
+async function sendProjectPatches(current: () => boolean): Promise<void> {
+  const change = projectChange;
+  projectChange = null;
+  const listed = await projectStore.list();
+  if (!current() || !projectsTold) return;
+  const repoKeys = cachedRepoKeys(listed, Date.now(), broadcastUnscopedRefresh);
+  const after = currentProjectBaseline(listed);
+  const diff = diffProjects(projectsTold, after);
+  projectsTold = after;
+  // A write that shows no difference still changed something, such as an image kept under its name.
+  const unseen = change?.listWritten && diff.updated.length + diff.added.length + diff.removed.length === 0;
+  if (diff.needsSnapshot || unseen) { broadcastSnapshotRefresh(); return; }
+  for (const projectId of diff.removed) broadcastAndBuffer(PROJECT_UPDATED_EVENT, projectPatch(projectId, null));
+  const changed = new Set([...diff.updated, ...diff.added]);
+  for (const project of listed) {
+    if (!changed.has(project.id)) continue;
+    const row = repoKeys?.[project.id] ? { ...project, repoKey: repoKeys[project.id] } : project;
+    broadcastAndBuffer(PROJECT_UPDATED_EVENT, projectPatch(project.id, projectWire(row, projectPatchState(project.id))));
+  }
+  // A folder added as a project can already have agents.
+  for (const project of listed) if (diff.added.includes(project.id)) await sendAgentPatches(project, 'all', current);
+}
+
+/** The network as phones that take patches were last told of it. */
+let networkTold: string | null = null;
+
+/** Buffers that the network changed. What it is now is added for each member phone as it's sent. */
+function bufferNetworkChange(): void {
+  if (!progressiveSeen || !annexSettings.networkEnabled()) return;
+  const online = [...connectedPeerFingerprints(), ...networkChannel.connectedMembers()].map((f) => f.toLowerCase());
+  const now = JSON.stringify([membership.currentView(), [...new Set(online)].sort()]);
+  if (now === networkTold) return;
+  networkTold = now;
+  broadcastAndBuffer(NETWORK_UPDATED_EVENT, { patchVersion: 1 });
 }
 
 /** Remember catalog changes even when no socket is around to receive a refresh. */
 function noteSnapshotChange(): void {
   if (!wss) return;
-  snapshotDirtyRevision++;
+  markSnapshotDirty(false);
   if (wss.clients.size) scheduleSnapshotRefresh();
 }
 
 function scheduleSnapshotRefresh(): void {
   // A socket still without its first snapshot is waiting on this build, so it isn't put off.
   // One already running takes the change as its follow-up.
-  if (firstSnapshotWaiters.size > 0 || refreshInFlight) { refreshSnapshotNow(); return; }
+  if (firstSnapshotWaiters.size > 0 || tier2Waiters.size > 0 || refreshInFlight) { refreshSnapshotNow(); return; }
   refreshDebounce ??= setTimeout(() => {
     refreshDebounce = null;
     refreshSnapshotNow();
@@ -12772,6 +13405,8 @@ function refreshSnapshotNow(): void {
     if (snapshotBlock.kind === 'failed') return;
     const wait = snapshotBlock.startedAt + SNAPSHOT_OVERSIZE_RECHECK_MS - Date.now();
     if (wait > 0) {
+      if (refreshInFlight) refreshAgain ||= tier2Waiters.size > 0;
+      else if (tier2Waiters.size > 0) startSnapshotBuild();
       snapshotOversizeRecheck ??= setTimeout(() => {
         snapshotOversizeRecheck = null;
         refreshSnapshotNow();
@@ -12799,37 +13434,52 @@ function refreshSnapshotNow(): void {
 function startSnapshotBuild(): void {
   if (refreshInFlight) return;
   refreshInFlight = true;
+  removedDuringBuild.clear(); // Every read is still to come.
   const broadcast = refreshWanted;
   refreshWanted = false;
+  // Only for phones getting tiers: what it finds doesn't lift, or lengthen, the wait of the rest.
+  const tiersOnly = !broadcast && snapshotTooLargeForNow();
   const cursor = eventReplay.getLastSeq();
   const updateStateBefore = appUpdateStateKey(getAppUpdateStatus());
   const generation = refreshGeneration;
   const dirtyRevision = snapshotDirtyRevision;
+  const unpatchedRevision = snapshotUnpatchedRevision;
   let raced = false;
   readSnapshotSources().then(async (sources) => {
     if (generation !== refreshGeneration) return;
+    lastSnapshotReads = sources;
+    if (progressiveSeen) projectsTold ??= currentProjectBaseline(sources.projects);
     const built = assembleSnapshot(sources);
+    dropRemovedAgents(built); // Before anything can take a Tier 1 from these reads.
     const observationBefore = observationEpoch; // Live state above already includes changes during disk reads.
     if (hasObservationAudience()) await prepareSnapshotObservations(built);
     if (generation !== refreshGeneration) return;
+    dropRemovedAgents(built);
     raced = observationEpoch !== observationBefore || snapshotStateChangedSince(cursor, updateStateBefore);
     if (raced) built.payload.lastSeq = cursor;
     // Built once and encoded per form, so a phone that fetches images never gets one here.
     let oversize = false;
     let sendFailed = false;
     const publishedThrough = eventReplay.getLastSeq();
+    // Before any refresh, which carries what changed since their Tier 1.
+    const completed = serveTier2Waiters(sources, dirtyRevision);
+    if (completed.sendFailed) sendFailed = true;
     if (broadcast) {
       // Observation leases belong to one exact socket, including reverse virtual sockets.
       for (const client of wss?.clients ?? []) {
+        if (!wantsRefresh(client, unpatchedRevision)) continue;
         const form = snapshotFormOf(client), viewer = grantViewerOf(built, client);
         const version = wsSnapshotVersions.get(client) ?? ANNEX_PROTOCOL_VERSION;
         const features = wsApprovalFeatures.get(client) ?? [];
         const frame = snapshotFrame(built, 'refresh', form, viewer, version, features, client);
         if (Buffer.byteLength(frame) > MOBILE_WS_FRAME_MAX_BYTES) oversize = true;
-        else if (broadcastFrame('snapshot', frame, form, socket => socket === client, undefined, built.payload.lastSeq as number, dirtyRevision) > 0) {
+        else if (broadcastFrame('snapshot', frame, form, socket => socket === client, undefined, built.payload.lastSeq as number, dirtyRevision,
+          (socket) => noteAgentsSent(socket, built.payload.agents)) > 0) {
           sendFailed = true;
+          refreshOwed.add(client);
           recordSnapshotFailure('send_failed');
-        }
+        } else if (raced) refreshOwed.add(client);
+        else refreshOwed.delete(client);
       }
     }
     for (const ws of [...firstSnapshotWaiters]) {
@@ -12842,6 +13492,7 @@ function startSnapshotBuild(): void {
       if (held.requireFreshSnapshot && !socketStillPaired(ws)) { ws.terminate(); continue; }
       try {
         if (!deliverFirstSnapshot(ws, held, built, 'connect', dirtyRevision)) oversize = true;
+        else if (raced) refreshOwed.add(ws);
       } catch (err) {
         sendFailed = true;
         recordSnapshotFailure('send_failed');
@@ -12851,13 +13502,14 @@ function startSnapshotBuild(): void {
       }
     }
     if (oversize) {
-      setSnapshotBlock('oversize');
+      if (!tiersOnly) setSnapshotBlock('oversize');
       for (const ws of firstSnapshotWaiters) firstSnapshotFailed(ws);
-    } else {
+    } else if (!tiersOnly) {
       clearSnapshotBlock();
       // Cursors from before this handoff may have advanced on live events
       // without receiving the new catalog. Require a fresh baseline for them.
       if (broadcast && !sendFailed && dirtyRevision === snapshotDirtyRevision && dirtyRevision !== snapshotPublishedRevision) {
+        if (unpatchedRevision > snapshotPublishedRevision) snapshotUnpatchedThroughSeq = publishedThrough;
         snapshotPublishedRevision = dirtyRevision;
         snapshotDirtyThroughSeq = publishedThrough;
       }
@@ -12877,7 +13529,7 @@ function startSnapshotBuild(): void {
       refreshAgain = false;
       // Waits like any other change, unless a socket is still owed its first: changes during builds can't mean building nonstop.
       scheduleSnapshotRefresh();
-    } else if (raced) {
+    } else if (raced && (!wss?.clients.size || refreshHasReader())) {
       refreshFollowUp = setTimeout(() => {
         refreshFollowUp = null;
         refreshSnapshotNow();
@@ -12885,6 +13537,11 @@ function startSnapshotBuild(): void {
       refreshFollowUp.unref?.();
     }
   });
+}
+
+/** Whether a refresh would tell anyone something. Phones kept current by patches need none, however busy the host is. */
+function refreshHasReader(): boolean {
+  return [...(wss?.clients ?? [])].some((ws) => wantsRefresh(ws, snapshotUnpatchedRevision));
 }
 
 /** Broadcast theme change to all connected WS clients. */
@@ -13352,6 +14009,7 @@ export const _testing = {
   handleSessionResumeRoute,
   handleManagedRemoteRoute,
   handleManagedStatusBatchRoute,
+  handleDurableDeleteRoute,
   controllerSurface,
   mobileEpoch: () => mobileCommands.epoch,
   configureMobileResume,
@@ -13374,6 +14032,8 @@ export const _testing = {
   SNAPSHOT_OVERSIZE_RECHECK_MS,
   ICON_RETRY_REFRESH_MAX,
   ICON_RETRY_REFRESH_DELAY_MS,
+  patchedAgents,
+  withdrawnAgents,
   heldBytes: (ws: WebSocket) => heldFrames.get(ws)?.bytes,
   holdForTest(ws: WebSocket, data: string) {
     const held = heldFrames.get(ws);

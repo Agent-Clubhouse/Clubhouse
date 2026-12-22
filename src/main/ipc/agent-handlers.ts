@@ -123,7 +123,7 @@ async function createDurableAgent(
     throw tagError(err, 'write_failed');
   }
 
-  broadcastSnapshotRefresh();
+  broadcastSnapshotRefresh({ projectPath, agentIds: [config.id] });
   return config;
 }
 
@@ -145,7 +145,18 @@ function forwardCreationEvents(): void {
 export const CONFIG_CHANGE_DEBOUNCE_MS = 150;
 let configChangesForwarded = false;
 
-const lastDisplay = new Map<string, string>();
+type AgentDisplay = Pick<Awaited<ReturnType<typeof agentConfig.listDurable>>[number], 'id' | 'name' | 'color' | 'emoji' | 'icon'>;
+const lastDisplay = new Map<string, AgentDisplay[]>();
+
+/**
+ * The agents a change touched, when it was only to their names, colors and emoji or
+ * added agents at the end: phones can take those one by one. Undefined for anything
+ * else (an image, a removal, a new order), which needs a whole snapshot.
+ */
+function changedDisplayIds(before: AgentDisplay[] | undefined, after: AgentDisplay[]): string[] | undefined {
+  if (!before || before.some((old, i) => after[i]?.id !== old.id || after[i].icon !== old.icon) || after.slice(before.length).some((a) => a.icon)) return undefined;
+  return after.filter((a, i) => JSON.stringify(a) !== JSON.stringify(before[i])).map((a) => a.id);
+}
 
 /**
  * Phones draw avatars from the Annex snapshot, so a new name, color, emoji or
@@ -155,10 +166,12 @@ const lastDisplay = new Map<string, string>();
 async function refreshSnapshotOnDisplayChange(projectPath: string): Promise<void> {
   try {
     const agents = await agentConfig.listDurable(projectPath);
-    const display = JSON.stringify(agents.map((a) => [a.id, a.name, a.color, a.emoji, a.icon]));
-    if (lastDisplay.get(projectPath) === display) return;
+    const display = agents.map(({ id, name, color, emoji, icon }) => ({ id, name, color, emoji, icon }));
+    const before = lastDisplay.get(projectPath);
+    if (before && JSON.stringify(before) === JSON.stringify(display)) return;
     lastDisplay.set(projectPath, display);
-    broadcastSnapshotRefresh();
+    const agentIds = changedDisplayIds(before, display);
+    broadcastSnapshotRefresh(agentIds && { projectPath, agentIds });
   } catch (err) {
     // telemetry-exempt: logged; phones catch up at the next snapshot
     appLog('core:annex', 'warn', 'Snapshot refresh after an agent config change failed', {

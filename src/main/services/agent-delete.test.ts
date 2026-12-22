@@ -325,11 +325,12 @@ describe('deleteAgent (#3182)', () => {
         .mockResolvedValueOnce([{ projectPath: PROJECT, config: { id: 'h3', name: 'late', color: 'teal', createdAt: 'x', parentAgentId: 'orch' } }] as never)
         .mockResolvedValue([]);
       vi.mocked(settleHelpers)
-        .mockResolvedValueOnce({ ok: true, message: 'Deleted 2 helper(s)', helperIds: ['h1', 'h2'] })
-        .mockResolvedValueOnce({ ok: true, message: 'Deleted 1 helper(s)', helperIds: ['h3'] });
+        .mockResolvedValueOnce({ ok: true, message: 'Deleted 2 helper(s)', helperIds: ['h1', 'h2'], disposedAgents: [{ projectPath: PROJECT, agentId: 'h1' }, { projectPath: '/other', agentId: 'h2' }] })
+        .mockResolvedValueOnce({ ok: true, message: 'Deleted 1 helper(s)', helperIds: ['h3'], disposedAgents: [{ projectPath: PROJECT, agentId: 'h3' }] });
       const result = await deleteAgent(PROJECT, 'orch', { mode: 'force', helpers: 'dispose' });
       expect(settleHelpers).toHaveBeenCalledTimes(2);
       expect(result.helpers?.helperIds).toEqual(['h1', 'h2', 'h3']);
+      expect(result.helpers?.disposedAgents).toEqual([[PROJECT, 'h1'], ['/other', 'h2'], [PROJECT, 'h3']].map(([projectPath, agentId]) => ({ projectPath, agentId })));
       expect(result.ok).toBe(true);
     });
   });

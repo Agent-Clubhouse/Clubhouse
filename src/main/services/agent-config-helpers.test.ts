@@ -1683,6 +1683,11 @@ describe('helpers in another project (#2511)', () => {
     await flushAllAgentConfigs();
 
     expect(result).toMatchObject({ ok: true, helperIds: ['durable_2_local', 'durable_3_far', 'durable_4_nested'] });
+    expect(result.disposedAgents).toEqual([
+      { projectPath: PROJECT_PATH, agentId: 'durable_2_local' },
+      { projectPath: OTHER_PROJECT_PATH, agentId: 'durable_3_far' },
+      { projectPath: OTHER_PROJECT_PATH, agentId: 'durable_4_nested' },
+    ]);
     expect(worktreeRemovals()).toEqual([
       worktree('durable_2_local'),
       worktree('durable_3_far', OTHER_PROJECT_PATH),

@@ -26,6 +26,7 @@ vi.mock('./log-service', () => ({
   appLog: vi.fn(),
 }));
 
+import { once } from 'events';
 import * as https from 'https';
 import * as tls from 'tls';
 import forge from 'node-forge';
@@ -33,8 +34,9 @@ import {
   getOrCreateCert, createTlsServerOptions, createPinnedTlsClientOptions, resetForTests, signCertBinding, verifyCertBinding,
   certificateFingerprint, sameCertificateFingerprint, probePeerCertificate, PIN_MISMATCH_CODE,
   randomCertificateSerial, verifyPinnedEndpoint,
-  existingTlsServerOptions, existingPinnedTlsClientOptions,
+  existingTlsServerOptions, existingPinnedTlsClientOptions, certificateNamesIdentity, extractPeerFingerprint, extractPeerCertificateFingerprint,
 } from './annex-tls';
+import { createSelfSignedCertificate } from './annex-self-signed-cert';
 import * as net from 'net';
 import { publishAnnexConfig, type AnnexIdentity } from './annex-identity';
 import { app } from 'electron';
@@ -148,8 +150,7 @@ describe('annex-tls', () => {
     });
 
     it('should produce valid certs across 5 generations with different fingerprints', { timeout: 15_000 }, () => {
-      // Regression test: hand-rolled ASN.1 was flaky due to encoding edge cases.
-      // Generate multiple certs to ensure node-forge produces consistently valid output.
+      // Regression test: hand-rolled ASN.1 was once flaky due to encoding edge cases.
       for (let i = 0; i < 5; i++) {
         resetForTests();
         const id = makeTestIdentity();
@@ -158,6 +159,60 @@ describe('annex-tls', () => {
         const x509 = new crypto.X509Certificate(cert.certPem);
         expect(x509.subject).toContain(`CN=${id.fingerprint}`);
       }
+    });
+
+    it('makes RSA certificates for new computers, which released desktops read with node-forge', () => {
+      const { certPem } = getOrCreateCert(identity);
+      expect(new crypto.X509Certificate(certPem).publicKey.asymmetricKeyDetails).toMatchObject({ modulusLength: 2048 });
+      const read = forge.pki.certificateFromPem(certPem);
+      expect(read.subject.attributes.filter((a) => a.name === 'commonName' || a.shortName === 'CN').map((a) => a.value)).toEqual([identity.fingerprint]);
+      expect(read.verify(read)).toBe(true);
+    });
+
+    it('makes a P-256 one when asked, and keeps it whatever is asked for later', () => {
+      const cert = getOrCreateCert(identity, { keyType: 'ec-p256' });
+      expect(new crypto.X509Certificate(cert.certPem).publicKey.asymmetricKeyDetails).toMatchObject({ namedCurve: 'prime256v1' });
+      resetForTests();
+      expect(getOrCreateCert(identity)).toEqual(cert);
+    });
+
+    it.each([['ec-p256', 100], ['rsa-2048', 3]] as const)('is a self-signed %s certificate every time, whatever the serial and signature bytes', (keyType, times) => {
+      const from = new Date('2026-01-01T00:00:00Z');
+      const to = new Date('2036-01-01T00:00:00Z');
+      for (let i = 0; i < times; i++) {
+        const { certPem, keyPem } = createSelfSignedCertificate(identity.fingerprint, from, to, keyType);
+        const x509 = new crypto.X509Certificate(certPem);
+        expect(x509.publicKey.asymmetricKeyType).toBe(keyType === 'ec-p256' ? 'ec' : 'rsa');
+        expect(x509.verify(x509.publicKey)).toBe(true);
+        expect(x509.checkPrivateKey(crypto.createPrivateKey(keyPem))).toBe(true);
+        expect([x509.subject, x509.issuer, x509.ca]).toEqual([`CN=${identity.fingerprint}`, `CN=${identity.fingerprint}`, true]);
+        expect([Date.parse(x509.validFrom), Date.parse(x509.validTo)]).toEqual([from.getTime(), to.getTime()]);
+      }
+    });
+
+    it.each([
+      ['1949-12-31T23:59:59.000Z', 0x18, '1950-01-01T00:00:00.000Z', 0x17],
+      ['2049-12-31T23:59:59.000Z', 0x17, '2050-01-01T00:00:00.000Z', 0x18],
+    ])('writes dates outside 1950 to 2049 in the longer form X.509 needs: %s', (from, fromTag, to, toTag) => {
+      const x509 = new crypto.X509Certificate(createSelfSignedCertificate('x', new Date(from), new Date(to), 'ec-p256').certPem);
+      expect([x509.validFrom, x509.validTo].map((date) => new Date(date).toISOString())).toEqual([from, to]);
+      const element = (date: string, tag: number) => {
+        const digits = `${date.slice(tag === 0x17 ? 2 : 0, 19).replace(/[-:T]/g, '')}Z`;
+        return Buffer.concat([Buffer.from([tag, digits.length]), Buffer.from(digits)]);
+      };
+      expect(x509.raw.includes(Buffer.concat([element(from, fromTag), element(to, toTag)]))).toBe(true);
+    });
+
+    it('refuses a date no certificate can have', () => {
+      expect(() => createSelfSignedCertificate('x', new Date(), new Date('+010000-01-01T00:00:00Z'), 'ec-p256')).toThrow(RangeError);
+    });
+
+    it('names its identity and no other', async () => {
+      const { certPem } = getOrCreateCert(identity);
+      expect(certificateNamesIdentity(certPem, identity.fingerprint)).toBe(true);
+      expect(certificateNamesIdentity(certPem, makeTestIdentity().fingerprint)).toBe(false);
+      expect(certificateNamesIdentity('not a certificate', identity.fingerprint)).toBe(false);
+      expect(await existingTlsServerOptions(identity)).not.toBeNull();
     });
 
     /** A saved certificate built with the given serial, using a native RSA key for speed. */
@@ -254,16 +309,18 @@ describe('annex-tls', () => {
       expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual(backup);
     });
 
-    it.each(['truncated', 'schema', 'pem', 'mismatched', 'missing', 'unreadable'])('recovers the exact earlier pair for a %s primary', (damage) => {
-      const expected = getOrCreateCert(identity);
+    it.each(['truncated', 'schema', 'pem', 'RSA certificate, RSA key', 'RSA certificate, EC key', 'EC certificate, RSA key', 'missing', 'unreadable'])('recovers the exact earlier pair for a primary: %s', (damage) => {
+      const expected = getOrCreateCert(identity, { keyType: damage.startsWith('EC') ? 'ec-p256' : 'rsa-2048' });
       const file = path.join(tmpDir, 'annex-tls-cert.json');
       const backup = fs.readFileSync(`${file}.bak`, 'utf8');
       resetForTests();
       if (damage === 'missing') fs.unlinkSync(file);
       else if (damage === 'pem') fs.writeFileSync(file, JSON.stringify({ ...expected, certPem: 'invalid PEM' }));
-      else if (damage === 'mismatched') {
-        const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
-        fs.writeFileSync(file, JSON.stringify({ ...expected, keyPem: privateKey.export({ type: 'pkcs1', format: 'pem' }) }));
+      else if (damage.endsWith('key')) {
+        // A valid key, but another one's. OpenSSL takes one of another type without a word.
+        const { privateKey } = damage.endsWith('EC key')
+          ? crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' }) : crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+        fs.writeFileSync(file, JSON.stringify({ ...expected, keyPem: privateKey.export({ type: 'pkcs8', format: 'pem' }) }));
       } else fs.writeFileSync(file, damage === 'schema' ? '{}' : '{truncated');
       if (damage === 'unreadable') {
         const read = fs.readFileSync;
@@ -313,6 +370,9 @@ describe('annex-tls', () => {
       expect(opts.key).toBeTruthy();
       expect(opts.requestCert).toBe(true);
       expect(opts.rejectUnauthorized).toBe(false);
+      expect(opts).toMatchObject({ minVersion: 'TLSv1.2', maxVersion: 'TLSv1.3', sessionTimeout: 300 });
+      expect(opts.ticketKeys).toHaveLength(48);
+      expect(createTlsServerOptions(identity).ticketKeys).not.toEqual(opts.ticketKeys);
     });
   });
 
@@ -365,6 +425,56 @@ describe('annex-tls', () => {
         expect(server.requests).toEqual(['POST /api/v1/status']);
       } finally { await server.close(); }
     }, 30_000);
+
+    describe.each(['rsa', 'ecdsa'] as const)('with an %s server', (serverKind) => {
+      it.each(['rsa', 'ecdsa'] as const)('pins, identifies and resumes an %s client over TLS 1.3', async (clientKind) => {
+        /** The RSA one is as node-forge made them for earlier versions: it must load as it is. */
+        const load = (owner: AnnexIdentity, kind: 'rsa' | 'ecdsa') => {
+          const file = path.join(tmpDir, 'annex-tls-cert.json');
+          fs.rmSync(file, { force: true });
+          fs.rmSync(`${file}.bak`, { force: true });
+          resetForTests();
+          const saved = kind === 'rsa' ? certificateFor(owner.fingerprint) : undefined;
+          if (saved) fs.writeFileSync(file, JSON.stringify({ certPem: saved.cert, keyPem: saved.key, generatedAt: new Date().toISOString() }));
+          const cert = getOrCreateCert(owner, { keyType: 'ec-p256' });
+          if (saved) expect(cert.certPem).toBe(saved.cert);
+          expect(new crypto.X509Certificate(cert.certPem).publicKey.asymmetricKeyType).toBe(kind === 'rsa' ? 'rsa' : 'ec');
+          return cert.certPem;
+        };
+        const satellite = makeTestIdentity();
+        const serverPem = load(satellite, serverKind);
+        const seen: Array<[string | null, string | undefined]> = [];
+        const server = tls.createServer(createTlsServerOptions(satellite), (peer) => {
+          peer.on('error', () => {});
+          seen.push([extractPeerFingerprint(peer), extractPeerCertificateFingerprint(peer)]);
+          peer.end('hello');
+        });
+        const clientPem = load(identity, clientKind);
+        const options = createPinnedTlsClientOptions(identity, { certPem: serverPem, fingerprint: certificateFingerprint(serverPem) });
+        server.listen(0, '127.0.0.1');
+        await once(server, 'listening');
+        const connect = async (session?: Buffer) => {
+          const peer = tls.connect({ ...options, host: '127.0.0.1', port: (server.address() as net.AddressInfo).port, session });
+          let ticket: Buffer | undefined;
+          peer.on('session', (next) => { ticket = next; });
+          await once(peer, 'secureConnect');
+          const result = { protocol: peer.getProtocol(), resumed: peer.isSessionReused() };
+          peer.resume();
+          await once(peer, 'close');
+          return { ...result, ticket };
+        };
+        try {
+          const first = await connect();
+          expect(first).toMatchObject({ protocol: 'TLSv1.3', resumed: false, ticket: expect.any(Buffer) });
+          expect(await connect(first.ticket)).toMatchObject({ protocol: 'TLSv1.3', resumed: true });
+          // A ticket from before the keys were replaced means a full handshake, not a failure.
+          server.setTicketKeys(crypto.randomBytes(48));
+          expect(await connect(first.ticket)).toMatchObject({ protocol: 'TLSv1.3', resumed: false });
+          // A resumed connection still says exactly who is calling.
+          expect(seen).toEqual(Array(3).fill([identity.fingerprint, certificateFingerprint(clientPem)]));
+        } finally { await new Promise<void>((resolve) => server.close(() => resolve())); }
+      });
+    });
 
     it('refuses a server with the same name but another certificate before anything is sent', async () => {
       const satelliteIdentity = makeTestIdentity();

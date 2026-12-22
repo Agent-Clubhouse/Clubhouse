@@ -632,6 +632,17 @@
         "persistentApprovals": true,
         "version": 1
       },
+      "progressiveSnapshot": {
+        "connectParam": "progressive=1",
+        "patches": [
+          "agent:updated",
+          "project:updated",
+          "network:updated"
+        ],
+        "tier1Type": "snapshot:tier1",
+        "tier2Type": "snapshot:tier2",
+        "version": 1
+      },
       "projectFiles": {
         "errors": [
           "invalid_path",
