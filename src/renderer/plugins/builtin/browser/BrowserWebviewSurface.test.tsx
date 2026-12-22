@@ -27,7 +27,7 @@ function createBrowserAPI(values: ProtocolSettings, listeners: Array<(key: strin
         return { dispose: () => {} };
       },
     },
-    window: { setTitle: vi.fn(), resetTitle: vi.fn(), getTitle: () => '' },
+    window: { ...createMockAPI().window, setTitle: vi.fn(), resetTitle: vi.fn() },
   });
 }
 
