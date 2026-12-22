@@ -60,6 +60,8 @@ describe('clubhouse-providers/no-provider-id-comparison rule', () => {
     'ANTIGRAVITY_PROVIDER_ID !== id;',
     // Casts and optional access do not hide either side.
     "agent?.orchestrator === ('codex-cli' as const);",
+    'id === ANTIGRAVITY_PROVIDER_ID!;',
+    "id === ('codex-cli' satisfies string);",
     "id === 'codex-cli' ? 1 : 2;",
   ])('rejects: %s', code => {
     expect(lintWithRule(code)).toEqual([
@@ -182,7 +184,7 @@ describe('provider id comparison guard through the actual flat config', () => {
     const entries = Object.entries(baseline);
     const largest = [...entries].sort((a, b) => b[1] - a[1])[0];
     const sample = new Map([entries[0], entries[entries.length - 1], largest].filter(entry => entry !== undefined));
-    for (const [file, allowed] of sample) {
+    for (const [file] of sample) {
       const [result] = await eslint.lintFiles([path.join(repoRoot, file)]);
       expect(result.fatalErrorCount, file).toBe(0);
       expect(result.messages.filter(message => message.ruleId === ruleId), file).toEqual([]);
