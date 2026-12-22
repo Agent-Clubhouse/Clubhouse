@@ -196,7 +196,11 @@ async function deleteLocked(projectPath: string, agentId: string, request: Agent
       // A start already under way when the gate closed can still land: settle it the same way.
       if (cascade.ok && (await listHelpersEverywhere(projectPath, agentId, { recursive: true })).length > 0) {
         const again = await settleHelpers(projectPath, agentId, request.helpers, request.forceHelpers);
-        cascade = { ...again, helperIds: [...(cascade.helperIds ?? []), ...(again.helperIds ?? [])] };
+        cascade = {
+          ...again,
+          helperIds: [...(cascade.helperIds ?? []), ...(again.helperIds ?? [])],
+          ...((cascade.disposedAgents || again.disposedAgents) && { disposedAgents: [...(cascade.disposedAgents ?? []), ...(again.disposedAgents ?? [])] }),
+        };
       }
       if (!cascade.ok) {
         appLog('core:agent-config', 'info', 'Agent delete stopped by its helpers', {

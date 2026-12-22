@@ -6046,11 +6046,13 @@ export async function resolveHelpersForDelete(
     return { ok: true, message: `Would delete ${helpers.length} helper(s)`, helperIds: helpers.map(({ config }) => config.id) };
   }
   const disposed: string[] = [];
+  const disposedAgents: NonNullable<HelperCascadeResult['disposedAgents']> = [];
   const failed: NonNullable<HelperCascadeResult['failed']> = [];
   for (const { projectPath: helperPath, config: helper } of helpers) {
     try {
       await disposeAgent(helperPath, helper.id, { admitted: admitted.get(helper.id) });
       disposed.push(helper.id);
+      disposedAgents.push({ projectPath: helperPath, agentId: helper.id });
     } catch (err) {
       // telemetry-exempt: logged and returned in `failed`; the delete flow reports it
       failed.push({ agentId: helper.id, name: helper.name, reason: errorText(err) });
@@ -6064,10 +6066,11 @@ export async function resolveHelpersForDelete(
       ok: false,
       message: `Deleted ${disposed.length} of ${helpers.length} helpers`,
       helperIds: disposed,
+      disposedAgents,
       failed,
     };
   }
-  return { ok: true, message: `Deleted ${helpers.length} helper(s)`, helperIds: disposed };
+  return { ok: true, message: `Deleted ${helpers.length} helper(s)`, helperIds: disposed, disposedAgents };
 }
 
 /** Save a cropped PNG data URL as the agent's icon. Returns the filename. */

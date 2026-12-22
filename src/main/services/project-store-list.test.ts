@@ -23,7 +23,7 @@ vi.mock('./sound-service', () => ({ getSettings: vi.fn(), saveSettings: vi.fn() 
 
 import { appLog } from './log-service';
 import { moveFinishedQuickAgents } from './finished-quick-agents-store';
-import { list, peekProjectsChecked, update } from './project-store';
+import { list, peekListedProject, peekListedProjects, peekProjectsChecked, update } from './project-store';
 
 const one = { id: 'proj_one', name: 'One', path: path.resolve('/one') };
 const two = { id: 'proj_two', name: 'Two', path: path.resolve('/two') };
@@ -68,6 +68,20 @@ describe('list() with an unchanged file', () => {
     second[0].name = 'Changed again';
 
     await expect(list()).resolves.toEqual([one, two]);
+  });
+
+  it('gives them without waiting once read, and not while they are changing', async () => {
+    await put(registry(one, two));
+    expect(peekListedProjects()).toBeUndefined();
+    await list();
+    const peeked = peekListedProjects();
+    expect(peeked).toEqual([one, two]);
+    peeked![0].name = 'edited copy';
+    expect(peekListedProjects()).toEqual([one, two]);
+    expect(peekListedProject(two.path)).toEqual(two);
+    const changing = update(one.id, { displayName: 'New' });
+    expect(peekListedProjects()).toBeUndefined();
+    await changing;
   });
 
   it('warns about a malformed entry once', async () => {

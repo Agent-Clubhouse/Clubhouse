@@ -456,6 +456,8 @@ vi.mock('./remote-project-management', () => ({ manageRemoteProject: async (_pri
 vi.mock('./project-store', () => ({
   projectRegistryMutationState: () => ({ generation: 0, pending: false }),
   list: async () => { if (W.projectsThrow) throw new Error('disk gone'); return W.projects; },
+  // Not in memory, like the agents (peekCachedDurableConfigs).
+  peekListedProjects: () => undefined,
   peekProjectsChecked: async () => ({ readable: !W.projectsThrow, projects: W.projectsThrow ? [] : W.projects }),
   readIconData: async (icon: string) => (icon ? 'data:image/png;base64,iVBORw0KGgo=' : null),
   onProjectsChanged: () => () => {},
@@ -1426,6 +1428,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
       version: 1, path: '/api/v1/mobile/agents/{agentId}/chat', afterSeqParam: 'afterSeq', sessionIdParam: 'sessionId', defaultLimit: 100, maxLimit: 2000, supportsNotModified: true,
     });
     expect(res.body.wsResume).toEqual({ version: 1, params: ['sinceSeq', 'epoch', 'sessionId', 'capsHash'], frames: ['resume:ok', 'replay:start', 'replay:end', 'replay:gap'] });
+    expect(res.body.progressiveSnapshot).toEqual({ version: 1, connectParam: 'progressive=1', tier1Type: 'snapshot:tier1', tier2Type: 'snapshot:tier2', patches: ['agent:updated', 'project:updated', 'network:updated'] });
     expect(res.body.backgroundLease).toEqual({ version: 1, clientFrames: ['client:backgrounding', 'client:foreground'], serverFrames: ['lease:ack'], defaultLeaseMs: 180_000, maxLeaseMs: 300_000 });
     expect(res.body.providerControl).toEqual({ version: 1, preview: 'agent.providerPreview', change: 'agent.providerChange', stoppedAcknowledgment: true, strictStart: true });
     expect(res.body.providerControlV2).toMatchObject({ version: 2, requestContractVersion: 2, applyStartsAgent: false });

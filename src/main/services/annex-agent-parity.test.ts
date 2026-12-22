@@ -352,8 +352,9 @@ describe('annex-agent-parity host write handlers (#4666)', () => {
     const deps = makeDeps();
     const host = createAnnexAgentParityHost(deps);
 
+    vi.mocked(deps.turnOffOrchestration).mockResolvedValueOnce({ ok: true, message: 'Off', helperIds: ['h1'], disposedAgents: [{ projectPath: PROJECT_A.path, agentId: 'h1' }] });
     const res = await host.turnOffOrchestration('proj_a', 'orch_1', { choice: 'keep', force: false }, () => true);
-    expect(res.status).toBe(200);
+    expect(res).toEqual({ status: 200, body: { ok: true, message: 'Off', helperIds: ['h1'] } }); // No local paths.
     expect(deps.turnOffOrchestration).toHaveBeenCalledWith(PROJECT_A.path, 'orch_1', 'keep', { force: false });
     expect(deps.broadcastSnapshotRefresh).toHaveBeenCalledTimes(1);
 
