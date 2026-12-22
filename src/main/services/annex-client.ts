@@ -1,5 +1,6 @@
 import { deriveOperationRequest, operationClientRefusal, operationDefinition } from '../../shared/annex-operation-binding';
 import { selectedHostRequest, selectedHostErrorCode, marketplaceErrorCode } from './annex-selected-host-request';
+import { withTransport } from './annex-parity-call';
 import { RECONNECT_BASE_MS, RECONNECT_MAX_MS, RECONNECT_JITTER } from './backoff-constants';
 import { isRemoteHookRequest, isRemoteHookReply, HOOK_REMOTE_LIMITS, type RemoteHookRequest, type RemoteHookReply } from '../../shared/remote-managed-hooks';
 import type { VoiceBrokerHeartbeat } from '../../shared/voice-broker';
@@ -140,7 +141,6 @@ import {
   type RemoteManagedDraftPreviewInput,
   type RemoteManagedModelEffortsResponse,
   type RemoteManagedPartResponse,
-  type RemoteManagedPartSummary,
   type RemoteManagedPartsListResponse,
   type RemoteManagedPersonaCopiesResponse,
   type RemoteManagedPlainPreviewResponse,
@@ -152,29 +152,6 @@ import {
 } from '../../shared/remote-managed-reads';
 import {
   MANAGED_WRITES_LIMITS,
-  type RemoteAddProjectPartInput,
-  type RemoteAddProjectTemplateInput,
-  type RemoteApplyManagedSettingsInput,
-  type RemoteConvertManagedAgentInput,
-  type RemoteCreateManagedAgentInput,
-  type RemoteCreateManagedPartInput,
-  type RemoteCreatedManagedAgent,
-  type RemoteDeleteManagedPartInput,
-  type RemoteForkManagedPartInput,
-  type RemoteKeepProjectPartInput,
-  type RemoteKeepProjectTemplateInput,
-  type RemoteProjectTemplateReview,
-  type RemoteRemovePersonaCopiesInput,
-  type RemoteRestorePartRevisionInput,
-  type RemoteReviewProjectPartInput,
-  type RemoteReviewProjectTemplateInput,
-  type RemoteSetClubhouseFeaturesInput,
-  type RemoteTemplateFromAgentInput,
-  type RemoteUnmanageAgentInput,
-  type RemoteUpdateManagedPartInput,
-  type RemoteUpdateProjectPartInput,
-  type RemoteUpdateProjectTemplateInput,
-  type RemoteUpdateProjectTemplateResponse,
 } from '../../shared/remote-managed-writes';
 import {
   addRemoteProjectPart,
@@ -200,7 +177,6 @@ import {
   updateRemoteProjectTemplate,
   type ManagedWritesTransport,
 } from './annex-managed-writes-client';
-import type { ManagedAgentSetup, ManagedPersonaCopiesRemoval, ManagedTemplate, ProjectPartReview } from '../../shared/managed-agents-types';
 import type { ManagedPartKind } from '../../shared/managed-agents-types';
 import {
   GROUP_PARITY_CREATE_HOSTS_PATH,
@@ -316,9 +292,6 @@ import {
   setRemoteDispatcherSetupStatus,
   tryRemoteDispatcherPersonality,
 } from './annex-dispatcher-parity-client';
-import type { AgentCardFields } from '../../shared/dispatcher-agent-card';
-import type { DispatcherBehavior } from '../../shared/dispatcher-behavior';
-import type { DispatcherSetupInput, DispatcherSetupStatus, TryItOutRequest } from '../../shared/dispatcher-setup';
 import {
   copyRemoteLegacyDefaultsIntoAgent,
   describeRemoteLegacyDefaults,
@@ -381,9 +354,6 @@ import type { McpBindCause, McpBindResult, McpUnbindCause, McpUnbindResult } fro
 import type { DispatcherLink } from '../../shared/types';
 import type { McpBinding } from './clubhouse-mcp';
 import type { ConnectionToolCatalog } from './clubhouse-mcp/types';
-import type { PluginAgentDefaultsParts } from '../../shared/plugin-agent-defaults';
-import type { PluginManagedPartsUpdate } from './plugin-parts';
-import type { RemoteDurableConfigPatch } from '../../shared/remote-durable-config';
 import { isSelectedDispatcherDetails, isSelectedDispatcherPage, isSelectedDispatcherPageQuery, type SelectedDispatcherDetails, type SelectedDispatcherPageQuery } from '../../shared/selected-dispatcher-details';
 import { isRemoteCanvasBoardPage, REMOTE_CANVAS_BOARD_SOURCE } from '../../shared/remote-canvas-board-page';
 import { isRemoteDetailsQuery, type RemoteDetailsQuery } from '../../shared/remote-details-query';
@@ -4041,12 +4011,14 @@ export function requestChatFileUpload(machine: string, agentId: string, data: Ui
     : uploadRemoteChatFile(requestSatelliteRaw, machine, agentId, data, name);
 }
 
+const overAnnex = withTransport(requestSatelliteRaw);
+
 /** File chips, previews, links and local image imports in a remote chat (#4668). */
 export const remoteChatFiles = {
-  stat: (machine: string, agentId: string, paths: string[]) => statRemoteChatPaths(requestSatelliteRaw, machine, agentId, paths),
-  preview: (machine: string, agentId: string, filePath: string) => previewRemoteChatFile(requestSatelliteRaw, machine, agentId, filePath),
-  link: (machine: string, agentId: string, href: string) => resolveRemoteChatLink(requestSatelliteRaw, machine, agentId, href),
-  importLocalImage: (machine: string, agentId: string, src: string) => importRemoteChatImage(requestSatelliteRaw, machine, agentId, src),
+  stat: overAnnex(statRemoteChatPaths),
+  preview: overAnnex(previewRemoteChatFile),
+  link: overAnnex(resolveRemoteChatLink),
+  importLocalImage: overAnnex(importRemoteChatImage),
 };
 
 /** Explicit chat CLI handshake retry for a durable agent on its paired host (#4668). */
@@ -4056,69 +4028,47 @@ export function retryRemoteAgentHandshake(machine: string, agentId: string) {
 
 /** A remote headless run's transcript (#4668), from the host's run records. */
 export const remoteRunTranscript = {
-  full: (machine: string, agentId: string) => readRemoteRunTranscript(requestSatelliteRaw, machine, agentId),
-  info: (machine: string, agentId: string) => readRemoteRunTranscriptInfo(requestSatelliteRaw, machine, agentId),
-  page: (machine: string, agentId: string, offset: number, limit: number) => readRemoteRunTranscriptPage(requestSatelliteRaw, machine, agentId, offset, limit),
-  from: (machine: string, agentId: string, cursor: number) => readRemoteRunTranscriptFrom(requestSatelliteRaw, machine, agentId, cursor),
+  full: overAnnex(readRemoteRunTranscript),
+  info: overAnnex(readRemoteRunTranscriptInfo),
+  page: overAnnex(readRemoteRunTranscriptPage),
+  from: overAnnex(readRemoteRunTranscriptFrom),
 };
 
 /** Full read and partial write of a remote durable agent's saved record (#4667). */
 export const remoteDurableConfig = {
   get: (machine: string, projectId: string, agentId: string, forLaunch = false) =>
     readRemoteDurableConfig(requestSatelliteRaw, machine, projectId, agentId, forLaunch),
-  update: (machine: string, projectId: string, agentId: string, patch: RemoteDurableConfigPatch) =>
-    updateRemoteDurableConfig(requestSatelliteRaw, machine, projectId, agentId, patch),
+  update: overAnnex(updateRemoteDurableConfig),
 };
 
 /** Parsed MCP server list, skill deletion, CLI config scopes, and project config breakdown over Annex (#4667, #4013). */
 export const remoteAgentSettings = {
-  readMcpConfig: (machine: string, projectId: string, agentId: string) =>
-    readRemoteMcpServers(requestSatelliteRaw, machine, projectId, agentId),
-  readCliConfigScopes: (machine: string, projectId: string, agentId: string) =>
-    readRemoteCliConfigScopes(requestSatelliteRaw, machine, projectId, agentId),
-  deleteSkill: (machine: string, projectId: string, agentId: string, skillName: string) =>
-    deleteRemoteSkill(requestSatelliteRaw, machine, projectId, agentId, skillName),
-  getProjectConfigBreakdown: (machine: string, projectId: string, knownPluginIds: readonly string[]) =>
-    readRemoteProjectConfigBreakdown(requestSatelliteRaw, machine, projectId, knownPluginIds),
-  removePluginInjectionItem: (machine: string, projectId: string, itemId: string, expectedValue: string) =>
-    removeRemotePluginInjectionItem(requestSatelliteRaw, machine, projectId, itemId, expectedValue),
+  readMcpConfig: overAnnex(readRemoteMcpServers),
+  readCliConfigScopes: overAnnex(readRemoteCliConfigScopes),
+  deleteSkill: overAnnex(deleteRemoteSkill),
+  getProjectConfigBreakdown: overAnnex(readRemoteProjectConfigBreakdown),
+  removePluginInjectionItem: overAnnex(removeRemotePluginInjectionItem),
 };
 
 /** Plugin agentConfig API remote operations over Annex (#4667 PR 3). */
 export const remotePluginAgentConfig = {
-  updatePluginAgentDefaults: (machine: string, projectId: string, pluginId: string, parts: PluginAgentDefaultsParts) =>
-    updateRemotePluginAgentDefaults(requestSatelliteRaw, machine, projectId, pluginId, parts),
-  setPluginManagedParts: (machine: string, projectId: string, pluginId: string, update: PluginManagedPartsUpdate) =>
-    setRemotePluginManagedParts(requestSatelliteRaw, machine, projectId, pluginId, update),
-  readPluginManagedParts: (machine: string, projectId: string, pluginId: string) =>
-    readRemotePluginManagedParts(requestSatelliteRaw, machine, projectId, pluginId),
-  writeSourceSkillContent: (machine: string, projectId: string, skillName: string, content: string) =>
-    writeRemoteSourceSkill(requestSatelliteRaw, machine, projectId, skillName, content),
-  deleteSourceSkill: (machine: string, projectId: string, skillName: string) =>
-    deleteRemoteSourceSkill(requestSatelliteRaw, machine, projectId, skillName),
-  writeSourceAgentTemplateContent: (machine: string, projectId: string, agentName: string, content: string) =>
-    writeRemoteSourceAgentTemplate(requestSatelliteRaw, machine, projectId, agentName, content),
-  deleteSourceAgentTemplate: (machine: string, projectId: string, agentName: string) =>
-    deleteRemoteSourceAgentTemplate(requestSatelliteRaw, machine, projectId, agentName),
+  updatePluginAgentDefaults: overAnnex(updateRemotePluginAgentDefaults),
+  setPluginManagedParts: overAnnex(setRemotePluginManagedParts),
+  readPluginManagedParts: overAnnex(readRemotePluginManagedParts),
+  writeSourceSkillContent: overAnnex(writeRemoteSourceSkill),
+  deleteSourceSkill: overAnnex(deleteRemoteSourceSkill),
+  writeSourceAgentTemplateContent: overAnnex(writeRemoteSourceAgentTemplate),
+  deleteSourceAgentTemplate: overAnnex(deleteRemoteSourceAgentTemplate),
 };
 
 /** Legacy defaults remote operations over Annex (#4667). */
 export const remoteLegacyDefaults = {
-  describe: (machine: string, projectId: string) =>
-    describeRemoteLegacyDefaults(requestSatelliteRaw, machine, projectId),
-  previewImport: (machine: string, projectId: string) =>
-    previewRemoteLegacyDefaultsImport(requestSatelliteRaw, machine, projectId),
-  importAsParts: (machine: string, projectId: string) =>
-    importRemoteLegacyDefaults(requestSatelliteRaw, machine, projectId),
-  previewCopy: (machine: string, projectId: string, agentId: string) =>
-    previewRemoteLegacyDefaultsCopy(requestSatelliteRaw, machine, projectId, agentId),
-  copyIntoAgent: (machine: string, projectId: string, agentId: string) =>
-    copyRemoteLegacyDefaultsIntoAgent(requestSatelliteRaw, machine, projectId, agentId),
-  previewCopyNew: (machine: string, projectId: string, name: string, orchestrator?: string) => (
-    orchestrator === undefined
-      ? previewRemoteLegacyDefaultsCopyNew(requestSatelliteRaw, machine, projectId, name)
-      : previewRemoteLegacyDefaultsCopyNew(requestSatelliteRaw, machine, projectId, name, orchestrator)
-  ),
+  describe: overAnnex(describeRemoteLegacyDefaults),
+  previewImport: overAnnex(previewRemoteLegacyDefaultsImport),
+  importAsParts: overAnnex(importRemoteLegacyDefaults),
+  previewCopy: overAnnex(previewRemoteLegacyDefaultsCopy),
+  copyIntoAgent: overAnnex(copyRemoteLegacyDefaultsIntoAgent),
+  previewCopyNew: overAnnex(previewRemoteLegacyDefaultsCopyNew),
 };
 
 async function requestRemoteConnectionGet<T>(
@@ -4490,22 +4440,14 @@ export function remoteVoicePeerState(machine: string): 'connected' | 'offline' |
 
 /** Dispatcher remote parity operations over Annex (#4663). */
 export const remoteDispatcherParity = {
-  listConnectableAgents: (machine: string) =>
-    listRemoteConnectableAgents(requestSatelliteRaw, machine),
-  getAgentCard: (machine: string, agentId: string) =>
-    readRemoteAgentCard(requestSatelliteRaw, machine, agentId),
-  saveAgentCard: (machine: string, agentId: string, fields: Partial<AgentCardFields>) =>
-    saveRemoteAgentCard(requestSatelliteRaw, machine, agentId, fields),
-  getTeaching: (machine: string) =>
-    readRemoteDispatcherTeaching(requestSatelliteRaw, machine),
-  checkBehavior: (machine: string, provider: string, level: DispatcherBehavior) =>
-    checkRemoteDispatcherBehavior(requestSatelliteRaw, machine, provider, level),
-  setSetupStatus: (machine: string, status: Exclude<DispatcherSetupStatus, 'pending'>) =>
-    setRemoteDispatcherSetupStatus(requestSatelliteRaw, machine, status),
-  completeSetup: (machine: string, input: DispatcherSetupInput) =>
-    completeRemoteDispatcherSetup(requestSatelliteRaw, machine, input),
-  tryPersonality: (machine: string, req: TryItOutRequest) =>
-    tryRemoteDispatcherPersonality(requestSatelliteRaw, machine, req),
+  listConnectableAgents: overAnnex(listRemoteConnectableAgents),
+  getAgentCard: overAnnex(readRemoteAgentCard),
+  saveAgentCard: overAnnex(saveRemoteAgentCard),
+  getTeaching: overAnnex(readRemoteDispatcherTeaching),
+  checkBehavior: overAnnex(checkRemoteDispatcherBehavior),
+  setSetupStatus: overAnnex(setRemoteDispatcherSetupStatus),
+  completeSetup: overAnnex(completeRemoteDispatcherSetup),
+  tryPersonality: overAnnex(tryRemoteDispatcherPersonality),
 };
 
 async function currentEpoch(fingerprint: string, fresh = false): Promise<string> {
@@ -6479,184 +6421,29 @@ const managedWritesTransport: ManagedWritesTransport = (fingerprint, method, url
     maxResponseBytes: options?.maxResponseBytes ?? MANAGED_WRITES_LIMITS.maxResponseBytes,
     ...(body !== undefined && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }),
   });
+const overManagedWrites = withTransport(managedWritesTransport);
 
-export function requestCreateManagedPart(
-  fingerprint: string,
-  input: RemoteCreateManagedPartInput,
-): Promise<RemoteManagedPartSummary> {
-  return createRemoteManagedPart(managedWritesTransport, fingerprint, input);
-}
-
-export function requestUpdateManagedPart(
-  fingerprint: string,
-  partId: string,
-  input: RemoteUpdateManagedPartInput,
-): Promise<RemoteManagedPartSummary> {
-  return updateRemoteManagedPart(managedWritesTransport, fingerprint, partId, input);
-}
-
-export function requestForkManagedPart(
-  fingerprint: string,
-  partId: string,
-  input?: RemoteForkManagedPartInput,
-): Promise<RemoteManagedPartSummary> {
-  return input !== undefined
-    ? forkRemoteManagedPart(managedWritesTransport, fingerprint, partId, input)
-    : forkRemoteManagedPart(managedWritesTransport, fingerprint, partId);
-}
-
-export function requestDeleteManagedPart(
-  fingerprint: string,
-  partId: string,
-  input: RemoteDeleteManagedPartInput,
-): Promise<void> {
-  return deleteRemoteManagedPart(managedWritesTransport, fingerprint, partId, input);
-}
-
-export function requestRestoreManagedPartRevision(
-  fingerprint: string,
-  partId: string,
-  input: RemoteRestorePartRevisionInput,
-): Promise<RemoteManagedPartSummary> {
-  return restoreRemotePartRevision(managedWritesTransport, fingerprint, partId, input);
-}
-
-export function requestDeleteManagedTemplate(
-  fingerprint: string,
-  templateId: string,
-): Promise<void> {
-  return deleteRemoteManagedTemplate(managedWritesTransport, fingerprint, templateId);
-}
-
-export function requestCreateTemplateFromAgent(
-  fingerprint: string,
-  projectId: string,
-  agentId: string,
-  input: RemoteTemplateFromAgentInput,
-): Promise<ManagedTemplate> {
-  return createRemoteTemplateFromAgent(managedWritesTransport, fingerprint, projectId, agentId, input);
-}
-
-export function requestCreateManagedAgent(
-  fingerprint: string,
-  projectId: string,
-  input: RemoteCreateManagedAgentInput,
-): Promise<RemoteCreatedManagedAgent> {
-  return createRemoteManagedAgent(managedWritesTransport, fingerprint, projectId, input);
-}
-
-export function requestConvertAgentToManaged(
-  fingerprint: string,
-  projectId: string,
-  agentId: string,
-  input: RemoteConvertManagedAgentInput,
-): Promise<ManagedAgentSetup> {
-  return convertRemoteAgentToManaged(managedWritesTransport, fingerprint, projectId, agentId, input);
-}
-
-export function requestUnmanageAgent(
-  fingerprint: string,
-  projectId: string,
-  agentId: string,
-  input: RemoteUnmanageAgentInput,
-): Promise<void> {
-  return unmanageRemoteAgent(managedWritesTransport, fingerprint, projectId, agentId, input);
-}
-
-export function requestApplyManagedSettings(
-  fingerprint: string,
-  projectId: string,
-  agentId: string,
-  input: RemoteApplyManagedSettingsInput,
-): Promise<void> {
-  return applyRemoteManagedSettings(managedWritesTransport, fingerprint, projectId, agentId, input);
-}
-
-export function requestSetClubhouseFeatures(
-  fingerprint: string,
-  projectId: string,
-  agentId: string,
-  input: RemoteSetClubhouseFeaturesInput,
-): Promise<boolean> {
-  return setRemoteClubhouseFeatures(managedWritesTransport, fingerprint, projectId, agentId, input);
-}
-
-export function requestRemovePersonaCopies(
-  fingerprint: string,
-  projectId: string,
-  agentId: string,
-  input: RemoteRemovePersonaCopiesInput,
-): Promise<ManagedPersonaCopiesRemoval> {
-  return removeRemotePersonaCopies(managedWritesTransport, fingerprint, projectId, agentId, input);
-}
-
-export function requestReviewProjectPart(
-  fingerprint: string,
-  projectId: string,
-  input: RemoteReviewProjectPartInput,
-): Promise<ProjectPartReview> {
-  return reviewRemoteProjectPart(managedWritesTransport, fingerprint, projectId, input);
-}
-
-export function requestAddProjectPart(
-  fingerprint: string,
-  projectId: string,
-  input: RemoteAddProjectPartInput,
-): Promise<RemoteManagedPartSummary> {
-  return addRemoteProjectPart(managedWritesTransport, fingerprint, projectId, input);
-}
-
-export function requestUpdateProjectPart(
-  fingerprint: string,
-  projectId: string,
-  partId: string,
-  input: RemoteUpdateProjectPartInput,
-): Promise<RemoteManagedPartSummary> {
-  return updateRemoteProjectPart(managedWritesTransport, fingerprint, projectId, partId, input);
-}
-
-export function requestKeepProjectPart(
-  fingerprint: string,
-  projectId: string,
-  partId: string,
-  input: RemoteKeepProjectPartInput,
-): Promise<void> {
-  return keepRemoteProjectPart(managedWritesTransport, fingerprint, projectId, partId, input);
-}
-
-export function requestReviewProjectTemplate(
-  fingerprint: string,
-  projectId: string,
-  input: RemoteReviewProjectTemplateInput,
-): Promise<RemoteProjectTemplateReview> {
-  return reviewRemoteProjectTemplate(managedWritesTransport, fingerprint, projectId, input);
-}
-
-export function requestAddProjectTemplate(
-  fingerprint: string,
-  projectId: string,
-  input: RemoteAddProjectTemplateInput,
-): Promise<ManagedTemplate> {
-  return addRemoteProjectTemplate(managedWritesTransport, fingerprint, projectId, input);
-}
-
-export function requestUpdateProjectTemplate(
-  fingerprint: string,
-  projectId: string,
-  templateId: string,
-  input: RemoteUpdateProjectTemplateInput,
-): Promise<RemoteUpdateProjectTemplateResponse> {
-  return updateRemoteProjectTemplate(managedWritesTransport, fingerprint, projectId, templateId, input);
-}
-
-export function requestKeepProjectTemplate(
-  fingerprint: string,
-  projectId: string,
-  templateId: string,
-  input: RemoteKeepProjectTemplateInput,
-): Promise<void> {
-  return keepRemoteProjectTemplate(managedWritesTransport, fingerprint, projectId, templateId, input);
-}
+export const requestCreateManagedPart = overManagedWrites(createRemoteManagedPart);
+export const requestUpdateManagedPart = overManagedWrites(updateRemoteManagedPart);
+export const requestForkManagedPart = overManagedWrites(forkRemoteManagedPart);
+export const requestDeleteManagedPart = overManagedWrites(deleteRemoteManagedPart);
+export const requestRestoreManagedPartRevision = overManagedWrites(restoreRemotePartRevision);
+export const requestDeleteManagedTemplate = overManagedWrites(deleteRemoteManagedTemplate);
+export const requestCreateTemplateFromAgent = overManagedWrites(createRemoteTemplateFromAgent);
+export const requestCreateManagedAgent = overManagedWrites(createRemoteManagedAgent);
+export const requestConvertAgentToManaged = overManagedWrites(convertRemoteAgentToManaged);
+export const requestUnmanageAgent = overManagedWrites(unmanageRemoteAgent);
+export const requestApplyManagedSettings = overManagedWrites(applyRemoteManagedSettings);
+export const requestSetClubhouseFeatures = overManagedWrites(setRemoteClubhouseFeatures);
+export const requestRemovePersonaCopies = overManagedWrites(removeRemotePersonaCopies);
+export const requestReviewProjectPart = overManagedWrites(reviewRemoteProjectPart);
+export const requestAddProjectPart = overManagedWrites(addRemoteProjectPart);
+export const requestUpdateProjectPart = overManagedWrites(updateRemoteProjectPart);
+export const requestKeepProjectPart = overManagedWrites(keepRemoteProjectPart);
+export const requestReviewProjectTemplate = overManagedWrites(reviewRemoteProjectTemplate);
+export const requestAddProjectTemplate = overManagedWrites(addRemoteProjectTemplate);
+export const requestUpdateProjectTemplate = overManagedWrites(updateRemoteProjectTemplate);
+export const requestKeepProjectTemplate = overManagedWrites(keepRemoteProjectTemplate);
 
 // Group-project remote parity (#4677)
 

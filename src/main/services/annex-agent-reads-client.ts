@@ -10,18 +10,9 @@ import {
   agentCliConfigScopesPath,
   isValidParityId,
 } from '../../shared/remote-agent-parity';
+import { parityCall, type ParityTransport } from './annex-parity-call';
 
-export interface AgentReadsRequest {
-  method: 'GET';
-  path: string;
-  timeoutMs: number;
-  maxResponseBytes: number;
-}
-
-export type AgentReadsTransport = (
-  machine: string,
-  input: AgentReadsRequest,
-) => Promise<{ status: number; body: Buffer }>;
+export type AgentReadsTransport = ParityTransport;
 
 const MAX_CLI_SCOPES_RESPONSE_BYTES = 256 * 1024 + 1024;
 const VALID_STATUSES = new Set<CliConfigScopes['status']>(['ok', 'unavailable', 'unsupported']);
@@ -50,23 +41,9 @@ function hasExactKeys(record: Record<string, unknown>, expected: ReadonlySet<str
   return keys.length === expected.size && keys.every((key) => expected.has(key));
 }
 
-function assertMachine(machine: string): void {
-  if (!machine || machine.length > 256 || /[\0\r\n]/.test(machine)) {
-    throw new Error('Invalid remote host');
-  }
-}
-
 function assertStrictId(value: string, label: string): void {
   if (!isValidParityId(value) || value.includes('..')) {
     throw new Error(`Invalid ${label}`);
-  }
-}
-
-function parseJson(body: Buffer, label: string): unknown {
-  try {
-    return JSON.parse(body.toString('utf8'));
-  } catch {
-    throw new Error(`Invalid ${label} from the other computer`);
   }
 }
 
@@ -98,21 +75,10 @@ export async function readRemoteCliConfigScopes(
   projectId: string,
   agentId: string,
 ): Promise<CliConfigScopes> {
-  assertMachine(machine);
   assertStrictId(projectId, 'remote project');
   assertStrictId(agentId, 'remote agent');
-  const response = await request(machine, {
-    method: 'GET',
-    path: agentCliConfigScopesPath(projectId, agentId),
-    timeoutMs: 15_000,
-    maxResponseBytes: MAX_CLI_SCOPES_RESPONSE_BYTES,
+  return parityCall(request, machine, {
+    method: 'GET', path: agentCliConfigScopesPath(projectId, agentId), maxResponseBytes: MAX_CLI_SCOPES_RESPONSE_BYTES,
+    refused: 'the CLI config scopes read', result: 'CLI config scopes', accepts: isValidCliConfigScopes,
   });
-  if (response.status !== 200 || response.body.byteLength > MAX_CLI_SCOPES_RESPONSE_BYTES) {
-    throw new Error(`The other computer refused the CLI config scopes read (HTTP ${response.status})`);
-  }
-  const parsed = parseJson(response.body, 'CLI config scopes');
-  if (!isValidCliConfigScopes(parsed)) {
-    throw new Error('Invalid CLI config scopes from the other computer');
-  }
-  return parsed;
 }

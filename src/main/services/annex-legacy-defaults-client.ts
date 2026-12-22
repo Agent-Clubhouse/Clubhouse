@@ -28,56 +28,16 @@ import {
   remoteLegacyDefaultsPreviewCopyPath,
   remoteLegacyDefaultsPreviewImportPath,
 } from '../../shared/remote-legacy-defaults';
+import { parityCall, type ParityTransport, type ParityRefusal } from './annex-parity-call';
 
-export interface LegacyDefaultsParityRequest {
-  method: 'GET' | 'POST';
-  path: string;
-  body?: string;
-  headers?: Record<string, string>;
-  timeoutMs: number;
-  maxResponseBytes: number;
-}
-
-export type LegacyDefaultsParityTransport = (
-  machine: string,
-  input: LegacyDefaultsParityRequest,
-) => Promise<{ status: number; body: Buffer }>;
+export type LegacyDefaultsParityTransport = ParityTransport;
 
 const MAX_RESPONSE = LEGACY_DEFAULTS_PARITY_LIMITS.maxResponseBytes + 1024;
 
-function assertMachine(machine: string): void {
-  if (!machine || machine.length > 256 || /[\0\r\n]/.test(machine)) {
-    throw new Error('Invalid remote host');
-  }
-}
-
-function parseJson(body: Buffer, label: string): unknown {
-  try {
-    return JSON.parse(body.toString('utf8'));
-  } catch {
-    throw new Error(`Invalid ${label} from the other computer`);
-  }
-}
-
-function throwWriteRefusal(response: { status: number; body: Buffer }, defaultMessage: string): never {
-  if (response.status === 409 && response.body.byteLength <= MAX_RESPONSE) {
-    let parsed: { error?: unknown; committed?: unknown } | null = null;
-    try {
-      const raw: unknown = JSON.parse(response.body.toString('utf8'));
-      if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-        parsed = raw as { error?: unknown; committed?: unknown };
-      }
-    } catch {
-      // telemetry-exempt: malformed refusal body falls back to generic status error
-    }
-    if (parsed?.committed === true) {
-      throw new Error('legacy_defaults_committed_connection_changed');
-    }
-    if (parsed?.error === 'agent_transition_busy') {
-      throw new Error('The agent is changing state. Refresh before trying again.');
-    }
-  }
-  throw new Error(`${defaultMessage} (HTTP ${response.status})`);
+function explain({ status, error, committed }: ParityRefusal): string | undefined {
+  if (status !== 409) return undefined;
+  if (committed === true) return 'legacy_defaults_committed_connection_changed';
+  return error === 'agent_transition_busy' ? 'The agent is changing state. Refresh before trying again.' : undefined;
 }
 
 export async function describeRemoteLegacyDefaults(
@@ -85,22 +45,11 @@ export async function describeRemoteLegacyDefaults(
   machine: string,
   projectId: string,
 ): Promise<LegacyDefaultsSummary> {
-  assertMachine(machine);
   if (!isSafeRemoteConfigId(projectId)) throw new Error('Invalid remote project');
-  const response = await request(machine, {
-    method: 'GET',
-    path: remoteLegacyDefaultsDescribePath(projectId),
-    timeoutMs: 15_000,
-    maxResponseBytes: MAX_RESPONSE,
-  });
-  if (response.status !== 200 || response.body.byteLength > MAX_RESPONSE) {
-    throw new Error(`The other computer refused reading legacy defaults (HTTP ${response.status})`);
-  }
-  const parsed = parseJson(response.body, 'legacy defaults summary');
-  if (!isRemoteLegacyDefaultsDescribeResponse(parsed, projectId)) {
-    throw new Error('Invalid legacy defaults summary from the other computer');
-  }
-  return parsed.summary;
+  return (await parityCall(request, machine, {
+    method: 'GET', path: remoteLegacyDefaultsDescribePath(projectId), maxResponseBytes: MAX_RESPONSE,
+    refused: 'reading legacy defaults', result: 'legacy defaults summary', accepts: (value) => isRemoteLegacyDefaultsDescribeResponse(value, projectId),
+  })).summary;
 }
 
 export async function previewRemoteLegacyDefaultsImport(
@@ -108,22 +57,11 @@ export async function previewRemoteLegacyDefaultsImport(
   machine: string,
   projectId: string,
 ): Promise<LegacyImportPreview> {
-  assertMachine(machine);
   if (!isSafeRemoteConfigId(projectId)) throw new Error('Invalid remote project');
-  const response = await request(machine, {
-    method: 'GET',
-    path: remoteLegacyDefaultsPreviewImportPath(projectId),
-    timeoutMs: 15_000,
-    maxResponseBytes: MAX_RESPONSE,
-  });
-  if (response.status !== 200 || response.body.byteLength > MAX_RESPONSE) {
-    throw new Error(`The other computer refused previewing the legacy defaults import (HTTP ${response.status})`);
-  }
-  const parsed = parseJson(response.body, 'legacy defaults import preview');
-  if (!isRemoteLegacyDefaultsImportPreviewResponse(parsed, projectId)) {
-    throw new Error('Invalid legacy defaults import preview from the other computer');
-  }
-  return parsed.preview;
+  return (await parityCall(request, machine, {
+    method: 'GET', path: remoteLegacyDefaultsPreviewImportPath(projectId), maxResponseBytes: MAX_RESPONSE,
+    refused: 'previewing the legacy defaults import', result: 'legacy defaults import preview', accepts: (value) => isRemoteLegacyDefaultsImportPreviewResponse(value, projectId),
+  })).preview;
 }
 
 export async function importRemoteLegacyDefaults(
@@ -131,24 +69,11 @@ export async function importRemoteLegacyDefaults(
   machine: string,
   projectId: string,
 ): Promise<LegacyImportResult> {
-  assertMachine(machine);
   if (!isSafeRemoteConfigId(projectId)) throw new Error('Invalid remote project');
-  const response = await request(machine, {
-    method: 'POST',
-    path: remoteLegacyDefaultsImportPath(projectId),
-    body: '{}',
-    headers: { 'content-type': 'application/json' },
-    timeoutMs: 30_000,
-    maxResponseBytes: MAX_RESPONSE,
-  });
-  if (response.status !== 200 || response.body.byteLength > MAX_RESPONSE) {
-    throwWriteRefusal(response, 'The other computer refused importing legacy defaults');
-  }
-  const parsed = parseJson(response.body, 'legacy defaults import result');
-  if (!isRemoteLegacyDefaultsImportResponse(parsed, projectId)) {
-    throw new Error('Invalid legacy defaults import result from the other computer');
-  }
-  return parsed.result;
+  return (await parityCall(request, machine, {
+    method: 'POST', path: remoteLegacyDefaultsImportPath(projectId), body: '{}', timeoutMs: 30_000, maxResponseBytes: MAX_RESPONSE,
+    refused: 'importing legacy defaults', result: 'legacy defaults import result', accepts: (value) => isRemoteLegacyDefaultsImportResponse(value, projectId), explain,
+  })).result;
 }
 
 export async function previewRemoteLegacyDefaultsCopy(
@@ -157,23 +82,12 @@ export async function previewRemoteLegacyDefaultsCopy(
   projectId: string,
   agentId: string,
 ): Promise<LegacyCopyPreview> {
-  assertMachine(machine);
   if (!isSafeRemoteConfigId(projectId)) throw new Error('Invalid remote project');
   if (!isSafeRemoteConfigId(agentId)) throw new Error('Invalid remote agent');
-  const response = await request(machine, {
-    method: 'GET',
-    path: remoteLegacyDefaultsPreviewCopyPath(projectId, agentId),
-    timeoutMs: 15_000,
-    maxResponseBytes: MAX_RESPONSE,
-  });
-  if (response.status !== 200 || response.body.byteLength > MAX_RESPONSE) {
-    throw new Error(`The other computer refused previewing the legacy defaults copy (HTTP ${response.status})`);
-  }
-  const parsed = parseJson(response.body, 'legacy defaults copy preview');
-  if (!isRemoteLegacyDefaultsCopyPreviewResponse(parsed, projectId, agentId)) {
-    throw new Error('Invalid legacy defaults copy preview from the other computer');
-  }
-  return parsed.preview;
+  return (await parityCall(request, machine, {
+    method: 'GET', path: remoteLegacyDefaultsPreviewCopyPath(projectId, agentId), maxResponseBytes: MAX_RESPONSE,
+    refused: 'previewing the legacy defaults copy', result: 'legacy defaults copy preview', accepts: (value) => isRemoteLegacyDefaultsCopyPreviewResponse(value, projectId, agentId),
+  })).preview;
 }
 
 export async function copyRemoteLegacyDefaultsIntoAgent(
@@ -182,25 +96,12 @@ export async function copyRemoteLegacyDefaultsIntoAgent(
   projectId: string,
   agentId: string,
 ): Promise<LegacyCopyPreview> {
-  assertMachine(machine);
   if (!isSafeRemoteConfigId(projectId)) throw new Error('Invalid remote project');
   if (!isSafeRemoteConfigId(agentId)) throw new Error('Invalid remote agent');
-  const response = await request(machine, {
-    method: 'POST',
-    path: remoteLegacyDefaultsCopyPath(projectId, agentId),
-    body: '{}',
-    headers: { 'content-type': 'application/json' },
-    timeoutMs: 30_000,
-    maxResponseBytes: MAX_RESPONSE,
-  });
-  if (response.status !== 200 || response.body.byteLength > MAX_RESPONSE) {
-    throwWriteRefusal(response, 'The other computer refused copying legacy defaults into the agent');
-  }
-  const parsed = parseJson(response.body, 'legacy defaults copy result');
-  if (!isRemoteLegacyDefaultsCopyResponse(parsed, projectId, agentId)) {
-    throw new Error('Invalid legacy defaults copy result from the other computer');
-  }
-  return parsed.result;
+  return (await parityCall(request, machine, {
+    method: 'POST', path: remoteLegacyDefaultsCopyPath(projectId, agentId), body: '{}', timeoutMs: 30_000, maxResponseBytes: MAX_RESPONSE,
+    refused: 'copying legacy defaults into the agent', result: 'legacy defaults copy result', accepts: (value) => isRemoteLegacyDefaultsCopyResponse(value, projectId, agentId), explain,
+  })).result;
 }
 
 export async function previewRemoteLegacyDefaultsCopyNew(
@@ -210,24 +111,13 @@ export async function previewRemoteLegacyDefaultsCopyNew(
   name: string,
   orchestrator?: string,
 ): Promise<LegacyCopyPreview> {
-  assertMachine(machine);
   if (!isSafeRemoteConfigId(projectId)) throw new Error('Invalid remote project');
   if (!isValidLegacyDefaultsNewAgentName(name)) throw new Error('Invalid agent name');
   if (orchestrator !== undefined && !isValidLegacyDefaultsOrchestratorId(orchestrator)) {
     throw new Error('Invalid orchestrator');
   }
-  const response = await request(machine, {
-    method: 'GET',
-    path: remoteLegacyDefaultsPreviewCopyNewPath(projectId, name, orchestrator),
-    timeoutMs: 15_000,
-    maxResponseBytes: MAX_RESPONSE,
-  });
-  if (response.status !== 200 || response.body.byteLength > MAX_RESPONSE) {
-    throw new Error(`The other computer refused previewing legacy defaults for a new agent (HTTP ${response.status})`);
-  }
-  const parsed = parseJson(response.body, 'new agent legacy defaults copy preview');
-  if (!isRemoteLegacyDefaultsNewAgentCopyPreviewResponse(parsed, projectId)) {
-    throw new Error('Invalid new agent legacy defaults copy preview from the other computer');
-  }
-  return parsed.preview;
+  return (await parityCall(request, machine, {
+    method: 'GET', path: remoteLegacyDefaultsPreviewCopyNewPath(projectId, name, orchestrator), maxResponseBytes: MAX_RESPONSE,
+    refused: 'previewing legacy defaults for a new agent', result: 'new agent legacy defaults copy preview', accepts: (value) => isRemoteLegacyDefaultsNewAgentCopyPreviewResponse(value, projectId),
+  })).preview;
 }
