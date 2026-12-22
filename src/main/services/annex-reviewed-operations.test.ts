@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { HOST_OPERATION_LIMITS } from '../../shared/remote-host-operation';
+import { MANAGED_PAYLOAD_LIMITS } from '../../shared/remote-managed-payloads';
 import { agentSubject, createReviewedOperations, type DocumentScope } from './annex-reviewed-operations';
 
 interface Target { projectId: string; agentId: string }
@@ -15,6 +16,9 @@ const sameTarget = (a: Target, b: Target) => a.projectId === b.projectId && a.ag
 const isAdmission = (v: unknown, change: Change): v is Admission => !!v && typeof v === 'object' && 'text' in v && v.text === change.text;
 const isReceipt = (v: unknown, _target: Target, operation: string): v is Receipt => !!v && typeof v === 'object' && 'operation' in v && v.operation === operation;
 const routes = { prefix: 'thing', route: (t: Target) => `agents/${t.agentId}/thing`, operations: 'thing/operations', bytes: 1000 };
+const pagedOperation = { ...routes, isTarget, sameTarget, isReceipt, isAdmission, proofSubject: (t: Target) => agentSubject(t),
+  isView: (v: unknown): v is View => !!v && typeof v === 'object' && 'revision' in v, isChange: (v: unknown): v is Change => !!v && typeof v === 'object' && 'text' in v && v.text !== '' };
+const pairedOperation = { ...routes, prefix: 'other', operations: 'other/operations', sameTarget, isReceipt, isAdmission };
 
 describe('reviewed changes on another computer', () => {
   let now: number, connection: number | undefined, sent: Array<{ host: string; route: string; body?: unknown }>, answer: (route: string, body: unknown) => unknown;
@@ -33,9 +37,8 @@ describe('reviewed changes on another computer', () => {
     });
     return {
       operations,
-      paged: operations.forDocument({ ...routes, isTarget, sameTarget, isReceipt, isAdmission, proofSubject: (t: Target) => agentSubject(t),
-        isView: (v: unknown): v is View => !!v && typeof v === 'object' && 'revision' in v, isChange: (v: unknown): v is Change => !!v && typeof v === 'object' && 'text' in v && v.text !== '' }),
-      paired: operations.forPairing({ ...routes, prefix: 'other', operations: 'other/operations', sameTarget, isReceipt, isAdmission: (v: unknown, change: Change): v is Admission => isAdmission(v, change) }),
+      paged: operations.forDocument(pagedOperation),
+      paired: operations.forPairing(pairedOperation),
     };
   };
   /** Reads and reviews one change, and returns the admission with a count of what has been sent. */
@@ -87,10 +90,14 @@ describe('reviewed changes on another computer', () => {
     const all = setup(), open = page(), admission = await reviewed(all.paged, open.scope), before = sent.length;
     await expect(attempt(all, admission, open)).rejects.toThrow('thing_transport_retired'); expect(sent).toHaveLength(before);
   });
-  it('never lets one resource use the admission of another', async () => {
-    const { paged, paired } = setup(), { scope } = page(), a = await reviewed(paged, scope), b = await paired.review(HOST, { target, revision, text: 'new' }), before = sent.length;
+  it('never lets one resource use the admission of another, even for the same target on the same page', async () => {
+    const { operations, paged, paired } = setup(), { scope } = page(), a = await reviewed(paged, scope), b = await paired.review(HOST, { target, revision, text: 'new' });
+    const otherPaged = operations.forDocument({ ...pagedOperation, prefix: 'second' }), otherPaired = operations.forPairing({ ...pairedOperation, prefix: 'third' }), before = sent.length;
+    await expect(otherPaged.submit(HOST, target, a, scope)).rejects.toThrow('second_transport_retired'); await expect(otherPaired.submit(HOST, target, b)).rejects.toThrow('third_transport_retired');
     await expect(paired.submit(HOST, target, a)).rejects.toThrow('other_transport_retired'); await expect(paged.submit(HOST, target, b, scope)).rejects.toThrow('thing_transport_retired');
     expect(sent).toHaveLength(before);
+    await paged.submit(HOST, target, a, scope); await expect(otherPaged.outcome(HOST, target, a.operation, scope)).rejects.toThrow('second_transport_retired');
+    expect(sent).toHaveLength(before + 1);
   });
   it('withholds a status that arrives after the page closed or the connection changed', async () => {
     for (const end of ['page', 'connection']) {
@@ -98,6 +105,12 @@ describe('reviewed changes on another computer', () => {
       const answered = answer; answer = (route, body) => { if (end === 'page') open.close(); else connection = 7; return answered(route, body); };
       await expect(paged.outcome(HOST, target, admission.operation, open.scope)).rejects.toThrow('thing_invalid_response'); answer = answered;
     }
+  });
+  it('accepts a status that was asked for in time and answered just after the limit', async () => {
+    const { paged } = setup(), { scope } = page(), admission = await reviewed(paged, scope); await paged.submit(HOST, target, admission, scope);
+    now += HOST_OPERATION_LIMITS.receiptMs - 1; const answered = answer; answer = (route, body) => { now += 5; return answered(route, body); };
+    await expect(paged.outcome(HOST, target, admission.operation, scope)).resolves.toMatchObject({ done: true });
+    await expect(paged.outcome(HOST, target, admission.operation, scope)).rejects.toThrow('thing_transport_retired');
   });
   it('reviews only from the read it belongs to', async () => {
     const { paged } = setup(), { scope } = page(), view = await paged.read(HOST, target, scope), change = { target, revision, text: 'new', readProof: view.readProof };
@@ -125,5 +138,33 @@ describe('reviewed changes on another computer', () => {
     await expect(paired.review(HOST, change)).rejects.toThrow('other_busy'); expect(sent).toHaveLength(HOST_OPERATION_LIMITS.records);
     release(); await Promise.all(inFlight); await expect(paired.review(HOST, change)).rejects.toThrow('other_busy');
     now += HOST_OPERATION_LIMITS.admissionMs; await expect(paired.review(HOST, change)).resolves.toMatchObject({ text: 'new' });
+  });
+
+  describe('a payload sent in chunks', () => {
+    const chunk = MANAGED_PAYLOAD_LIMITS.chunkBytes, draft = { name: 'Part', description: '', content: 'x'.repeat(chunk + 10) }, bytes = Buffer.from(JSON.stringify(draft));
+    const digest = createHash('sha256').update(bytes).digest('hex'), session = randomUUID();
+    const stage = (state: string, offset: number) => ({ session, mode: 'write', state, bytes: bytes.length, offset, digest, expiresInMs: 1000 });
+    const expected = [stage('receiving', 0), stage('receiving', chunk), stage('receiving', bytes.length), stage('sealed', bytes.length)];
+    const upload = async (replies: unknown[]) => {
+      const { operations } = setup(), { scope } = page();
+      const parts = operations.forStagedPart({ prefix: 'part', kind: 'part', route: t => `agents/${t.agentId}/parts/new`, operations: 'part/operations', isLocalChange: () => true, isReceipt,
+        isHeader: (v: unknown): v is { target: Target; revision: string; part: null; payload: null } => !!v, isAdmission: (v: unknown): v is Admission => !!v,
+        encode: (value: typeof draft) => Buffer.from(JSON.stringify(value)), parse: (raw: Buffer) => JSON.parse(raw.toString()) as typeof draft, describes: () => true });
+      const queue = [...replies]; answer = route => route.includes('/stages') ? queue.shift() : route.endsWith('/reviews') ? { operation: randomUUID(), admission: 'b'.repeat(64) } : { target, revision, part: null, payload: null };
+      const view = await parts.read(HOST, target, scope); sent = [];
+      return parts.review(HOST, { target, revision, action: 'create', draft, readProof: view.readProof }, scope);
+    };
+    it('sends every chunk in order, seals it and only then asks for a review', async () => {
+      await upload(expected);
+      expect(sent.map(({ route }) => route)).toEqual(['', `/${session}/chunks`, `/${session}/chunks`, `/${session}/seal`].map(path => `agents/agent/parts/new/stages${path}`).concat('agents/agent/parts/new/reviews'));
+      expect(sent.at(-1)!.body).toEqual({ revision, action: 'create', stage: { session, digest } });
+      expect(Buffer.concat([1, 2].map(i => Buffer.from((sent[i].body as { data: string }).data, 'base64'))).equals(bytes)).toBe(true);
+    });
+    const wrong = { session: randomUUID(), mode: 'read', state: 'aborted', bytes: bytes.length + 1, offset: 1, digest: 'e'.repeat(64) };
+    const rows = [0, 1, 2, 3].flatMap(step => Object.entries(wrong).filter(([field]) => step > 0 || field !== 'session').map(([field, value]) => [step, field, value] as const));
+    it.each(rows)('stops at reply %i when its %s is wrong', async (step, field, value) => {
+      await expect(upload(expected.map((reply, i) => i === step ? { ...reply, [field]: value } : reply))).rejects.toThrow('part_invalid_response');
+      expect(sent).toHaveLength(step + 1); expect(sent.some(({ route }) => route.endsWith('/reviews'))).toBe(false);
+    });
   });
 });

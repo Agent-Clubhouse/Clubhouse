@@ -87,7 +87,8 @@ function documentCurrent(document: DocumentScope): boolean {
     return false;
   }
 }
-const leaseCurrent = (lease: Lease) => lease.expires > performance.now() && lease.transport.current() && (!lease.document || documentCurrent(lease.document));
+/** The connection and the page it was made with. Its age is checked only before something is sent. */
+const leaseCurrent = (lease: Lease) => lease.transport.current() && (!lease.document || documentCurrent(lease.document));
 const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 
 export function createReviewedOperations({ capture, request }: ReviewTransports) {
@@ -132,7 +133,8 @@ export function createReviewedOperations({ capture, request }: ReviewTransports)
   function leaseFor<Target>(host: string, op: Operation<Target, unknown>, target: Target, operation: string, document?: DocumentScope): Lease {
     const lease = leases.get(operation);
     if (!lease || lease.host !== host.toLowerCase() || lease.prefix !== op.prefix || !op.sameTarget(lease.subject as Target, target)
-      || lease.document?.nonce !== document?.nonce || !leaseCurrent(lease)) throw new Error(`${op.prefix}_transport_retired`);
+      || lease.document?.nonce !== document?.nonce 
+      || lease.expires <= performance.now() || !leaseCurrent(lease)) throw new Error(`${op.prefix}_transport_retired`);
     return lease;
   }
   async function submit<Target, Receipt>(host: string, op: Operation<Target, Receipt>, target: Target, commit: Commit, document?: DocumentScope): Promise<Receipt> {
