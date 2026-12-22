@@ -8,7 +8,6 @@ import type { AgentState } from './types';
 function createMinimalState(overrides: Partial<AgentState> = {}): AgentState {
   return {
     agents: {},
-    agentActivity: {},
     agentSpawnedAt: {},
     agentTerminalAt: {},
     agentDetailedStatus: {},

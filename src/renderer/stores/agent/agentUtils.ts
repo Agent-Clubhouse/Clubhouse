@@ -6,8 +6,6 @@ export const STALE_THRESHOLD_MS = 30_000;
 /** Keep a small backstop of completed quick agents in-memory before pruning */
 export const COMPLETED_QUICK_AGENT_RETENTION_MS = 60_000;
 export const MAX_COMPLETED_QUICK_AGENTS = 20;
-export const ACTIVITY_UPDATE_THROTTLE_MS = 100;
-export const MAX_ACTIVITY_ENTRIES = 500;
 
 /** Records marked running because a window found them that way when it first loaded their project. */
 const foundRunning = new WeakSet<Agent>();
@@ -80,7 +78,6 @@ export function removeAgentsFromState(
   if (ids.size === 0) return state;
 
   const agents = omitRecordKeys(state.agents, ids);
-  const agentActivity = omitRecordKeys(state.agentActivity, ids);
   const agentSpawnedAt = omitRecordKeys(state.agentSpawnedAt, ids);
   const agentTerminalAt = omitRecordKeys(state.agentTerminalAt, ids);
   const agentDetailedStatus = omitRecordKeys(state.agentDetailedStatus, ids);
@@ -113,7 +110,6 @@ export function removeAgentsFromState(
     activeAgentId,
     agentSettingsOpenFor,
     deleteDialogAgent,
-    agentActivity,
     agentSpawnedAt,
     agentTerminalAt,
     agentDetailedStatus,

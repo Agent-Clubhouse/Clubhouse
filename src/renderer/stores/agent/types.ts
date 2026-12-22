@@ -138,7 +138,6 @@ export interface AgentLifecycleSlice {
 }
 
 export interface AgentStatusSlice {
-  agentActivity: Record<string, number>; // agentId -> last data timestamp
   agentSpawnedAt: Record<string, number>; // agentId -> spawn timestamp
   agentTerminalAt: Record<string, number>; // agentId -> terminal timestamp
   agentDetailedStatus: Record<string, AgentDetailedStatus>;
@@ -157,8 +156,6 @@ export interface AgentStatusSlice {
   ) => void;
   handleHookEvent: (agentId: string, event: AgentHookEvent) => void;
   clearStaleStatuses: () => void;
-  recordActivity: (id: string) => void;
-  isAgentActive: (id: string) => boolean;
 }
 
 export interface AgentIconSlice {

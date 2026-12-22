@@ -10,7 +10,6 @@ import { buildProjectTree } from '../../chrome/sidebar/treeModel';
 function createMinimalState(overrides: Partial<AgentState> = {}): AgentState {
   return {
     agents: {},
-    agentActivity: {},
     agentSpawnedAt: {},
     agentTerminalAt: {},
     agentDetailedStatus: {},

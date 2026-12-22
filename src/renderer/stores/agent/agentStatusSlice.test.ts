@@ -6,7 +6,6 @@ import type { AgentState, AgentStatusSlice } from './types';
 function createMinimalState(overrides: Partial<AgentState> = {}): AgentState {
   return {
     agents: {},
-    agentActivity: {},
     agentSpawnedAt: {},
     agentTerminalAt: {},
     agentDetailedStatus: {},
@@ -269,12 +268,7 @@ describe('agentStatusSlice – orphan eviction', () => {
     vi.restoreAllMocks();
   });
 
-  it('cleans up orphaned agentActivity entries for non-existent agents', () => {
-    // Add activity for an agent that doesn't exist in agents map
-    state.agentActivity = {
-      'agent-1': Date.now(),
-      'ghost-agent': Date.now() - 10_000,
-    };
+  it('cleans up orphaned agentSpawnedAt entries for non-existent agents', () => {
     state.agentSpawnedAt = {
       'agent-1': Date.now() - 5000,
       'ghost-agent': Date.now() - 10_000,
@@ -282,8 +276,6 @@ describe('agentStatusSlice – orphan eviction', () => {
 
     slice.clearStaleStatuses();
 
-    expect(state.agentActivity['agent-1']).toBeDefined();
-    expect(state.agentActivity['ghost-agent']).toBeUndefined();
     expect(state.agentSpawnedAt['agent-1']).toBeDefined();
     expect(state.agentSpawnedAt['ghost-agent']).toBeUndefined();
   });
@@ -297,29 +289,5 @@ describe('agentStatusSlice – orphan eviction', () => {
     slice.clearStaleStatuses();
 
     expect(Object.keys(state.agentTerminalAt)).toHaveLength(0);
-  });
-
-  it('caps agentActivity at 500 entries', () => {
-    // Create 600 agents and activity entries
-    const agents: Record<string, any> = {};
-    const activity: Record<string, number> = {};
-    for (let i = 0; i < 600; i++) {
-      const id = `agent-${i}`;
-      agents[id] = {
-        id,
-        name: `Agent ${i}`,
-        projectId: 'proj-1',
-        status: 'running',
-        kind: 'durable',
-        color: 'blue',
-      };
-      activity[id] = i; // Older agents have lower timestamps
-    }
-
-    initSlice({ agents, agentActivity: activity });
-    slice.clearStaleStatuses();
-
-    const remaining = Object.keys(state.agentActivity);
-    expect(remaining.length).toBeLessThanOrEqual(500);
   });
 });
