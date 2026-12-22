@@ -16,6 +16,7 @@ import * as agentSystem from '../../agent-system';
 import { listTopicSubscriptions, NEW_CHANNEL_NAME_MESSAGE, noteSenderAddress, setTopicSubscription, usableTopic } from '../../group-project-delivery';
 import * as annexEventBus from '../../annex-event-bus';
 import { appLog } from '../../log-service';
+import type { AgentRuntime } from '../../../../shared/chat';
 import type { McpToolResult } from '../types';
 import { requireString, optionalString, optionalNumber, optionalBoolean } from './validation';
 import { findDurableAgentConfig, sleepAgent } from './agent-lifecycle';
@@ -87,11 +88,42 @@ export async function resolveGroupProjectMemberArgs(groupId: string, grant: Tool
   }
 }
 
-function findProjectMember(targetId: string, targetAgentId: string) {
-  const allBindings = bindingManager.getAllBindings();
-  return allBindings.find(
-    b => b.targetKind === 'group-project' && b.targetId === targetId && b.agentId === targetAgentId,
-  );
+function findProjectMember(groupId: string, agentId: string) {
+  return bindingManager.getAllBindings().find(b => b.targetKind === 'group-project' && b.targetId === groupId && b.agentId === agentId);
+}
+
+type MemberTool = (member: { id: string; name: string }, args: Record<string, unknown>, callerId: string) => Promise<McpToolResult>;
+
+/** The handler of a tool that acts on the member on this computer that `target_agent_id` names. Nothing runs for anyone else. */
+function onMember(run: MemberTool) {
+  return async (groupId: string, callerId: string, args: Record<string, unknown>): Promise<McpToolResult> => {
+    const followUp = localFollowUpRefusal(args);
+    if (followUp) return followUp;
+    const id = requireString(args, 'target_agent_id');
+    if (!id) {
+      return errorResult('target_agent_id is required.');
+    }
+    const binding = findProjectMember(groupId, id);
+    if (!binding) {
+      return errorResult(`Agent ${id} is not a member of this group project.`);
+    }
+    return run({ id, name: binding.agentName || id }, args, callerId);
+  };
+}
+
+/** The handler of a tool that changes the conversation context of a member that is awake. */
+function onMemberContext(action: 'clear' | 'compact', change: (runtime: AgentRuntime) => Promise<unknown>) {
+  return onMember(async ({ id, name }) => {
+    if (!isAgentAlive(id)) {
+      return errorResult(`Agent ${id} is sleeping — wake it first.`);
+    }
+    const runtime = getAgentRuntime(id);
+    if (!runtime) {
+      return errorResult(`Agent ${id} does not accept input in its current runtime.`);
+    }
+    await change(runtime);
+    return compactResult({ agentId: id, agentName: name, action, delivered: true });
+  });
 }
 
 /**
@@ -151,6 +183,18 @@ function projectSystemInstructions(): string {
 
 /** Register all group-project tool templates. */
 export function registerGroupProjectTools(): void {
+  const connectedMemberSchema = {
+    type: 'object',
+    properties: {
+      target_agent_id: {
+        type: 'string',
+        description: 'The agentId of the connected agent (from list_members).',
+      },
+      ...(GROUP_AGENT_CALL_ACTIVATED && groupFollowUpSchema),
+    },
+    required: ['target_agent_id'],
+  };
+
   // group__<name>_<hash>__list_members
   mcpAdapter.registerMcpCommand({
     id: 'group-project.list_members',
@@ -429,33 +473,20 @@ export function registerGroupProjectTools(): void {
         },
         required: ['target_agent_id'],
       },
-    handler: async (targetId: string, _agentId: string, args: Record<string, unknown>): Promise<McpToolResult> => {
-      const followUp = localFollowUpRefusal(args);
-      if (followUp) return followUp;
-      const targetAgentId = requireString(args, 'target_agent_id');
+    handler: onMember(async (member, args) => {
       const message = optionalString(args, 'message');
       const resume = args.resume === true;
 
-      if (!targetAgentId) {
-        return errorResult('target_agent_id is required.');
-      }
-
-      // Verify target is a member of this group project
-      const memberBinding = findProjectMember(targetId, targetAgentId);
-      if (!memberBinding) {
-        return errorResult(`Agent ${targetAgentId} is not a member of this group project.`);
-      }
-
       // Check if already running
-      if (isAgentAlive(targetAgentId)) {
-        return compactResult({ agentId: targetAgentId, status: 'already_running' });
+      if (isAgentAlive(member.id)) {
+        return compactResult({ agentId: member.id, status: 'already_running' });
       }
 
       // Find the agent's durable config across all projects
       try {
-        const durable = await findDurableAgentConfig(targetAgentId);
+        const durable = await findDurableAgentConfig(member.id);
         if (!durable) {
-          return errorResult(`Could not find durable config for agent ${targetAgentId}.`);
+          return errorResult(`Could not find durable config for agent ${member.id}.`);
         }
         const { agentConfig, projectPath } = durable;
 
@@ -464,10 +495,10 @@ export function registerGroupProjectTools(): void {
         // Notify renderer the wake is starting so the agent card can show a
         // transitional state. spawnAgent will broadcast AGENT_AWOKE on success,
         // which flips the card from "waking" to "running" and surfaces the PTY.
-        broadcastToAllWindows(IPC.AGENT.AGENT_WAKING, targetAgentId);
+        broadcastToAllWindows(IPC.AGENT.AGENT_WAKING, member.id);
 
         await agentSystem.spawnAgent({
-          agentId: targetAgentId,
+          agentId: member.id,
           projectPath,
           cwd,
           kind: 'durable',
@@ -481,22 +512,22 @@ export function registerGroupProjectTools(): void {
         });
 
         appLog('core:group-project', 'info', 'Agent woken via GP tool', {
-          meta: { agentId: targetAgentId, projectPath, resume },
+          meta: { agentId: member.id, projectPath, resume },
         });
 
         return compactResult({
-          agentId: targetAgentId,
-          agentName: memberBinding.agentName || targetAgentId,
+          agentId: member.id,
+          agentName: member.name,
           status: 'starting',
           resume,
           message: message || null,
         });
       } catch (err) {
         const errorMessage = err instanceof Error ? err.message : String(err);
-        broadcastToAllWindows(IPC.AGENT.AGENT_WAKE_FAILED, targetAgentId, errorMessage);
+        broadcastToAllWindows(IPC.AGENT.AGENT_WAKE_FAILED, member.id, errorMessage);
         return errorResult(`Failed to wake agent: ${errorMessage}`);
       }
-    },
+    }),
   });
 
   // group__<name>_<hash>__sleep_agent
@@ -526,26 +557,7 @@ export function registerGroupProjectTools(): void {
         },
         required: ['target_agent_id'],
       },
-    handler: async (targetId: string, agentId: string, args: Record<string, unknown>): Promise<McpToolResult> => {
-      const followUp = localFollowUpRefusal(args);
-      if (followUp) return followUp;
-      const targetAgentId = requireString(args, 'target_agent_id');
-      if (!targetAgentId) {
-        return errorResult('target_agent_id is required.');
-      }
-
-      const memberBinding = findProjectMember(targetId, targetAgentId);
-      if (!memberBinding) {
-        return errorResult(`Agent ${targetAgentId} is not a member of this group project.`);
-      }
-
-      return sleepAgent({
-        callerId: agentId,
-        targetId: targetAgentId,
-        targetName: memberBinding.agentName || targetAgentId,
-        force: args.force === true,
-      });
-    },
+    handler: onMember(({ id, name }, args, callerId) => sleepAgent({ callerId, targetId: id, targetName: name, force: args.force === true })),
   });
 
 
@@ -674,50 +686,8 @@ export function registerGroupProjectTools(): void {
       'context is bloated or stale and a fresh slate would improve its performance.\n\n' +
       'The agent must be connected (not sleeping). The target_agent_id must match an agentId ' +
       'returned by list_members.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        target_agent_id: {
-          type: 'string',
-          description: 'The agentId of the connected agent (from list_members).',
-        },
-        ...(GROUP_AGENT_CALL_ACTIVATED && groupFollowUpSchema),
-      },
-      required: ['target_agent_id'],
-    },
-    handler: async (targetId: string, _agentId: string, args: Record<string, unknown>): Promise<McpToolResult> => {
-      const followUp = localFollowUpRefusal(args);
-      if (followUp) return followUp;
-      const targetAgentId = requireString(args, 'target_agent_id');
-      if (!targetAgentId) {
-        return errorResult('target_agent_id is required.');
-      }
-
-      const allBindings = bindingManager.getAllBindings();
-      const memberBinding = allBindings.find(
-        b => b.targetKind === 'group-project' && b.targetId === targetId && b.agentId === targetAgentId,
-      );
-      if (!memberBinding) {
-        return errorResult(`Agent ${targetAgentId} is not a member of this group project.`);
-      }
-
-      if (!isAgentAlive(targetAgentId)) {
-        return errorResult(`Agent ${targetAgentId} is sleeping — wake it first.`);
-      }
-
-      const clearRuntime = getAgentRuntime(targetAgentId);
-      if (!clearRuntime) {
-        return errorResult(`Agent ${targetAgentId} does not accept input in its current runtime.`);
-      }
-      await clearRuntime.clearContext();
-
-      return compactResult({
-        agentId: targetAgentId,
-        agentName: memberBinding.agentName || targetAgentId,
-        action: 'clear',
-        delivered: true,
-      });
-    },
+    inputSchema: connectedMemberSchema,
+    handler: onMemberContext('clear', runtime => runtime.clearContext()),
   });
 
   // group__<name>_<hash>__compact_agent
@@ -732,50 +702,8 @@ export function registerGroupProjectTools(): void {
       'context is large and you want it summarized without losing continuity.\n\n' +
       'The agent must be connected (not sleeping). The target_agent_id must match an agentId ' +
       'returned by list_members.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        target_agent_id: {
-          type: 'string',
-          description: 'The agentId of the connected agent (from list_members).',
-        },
-        ...(GROUP_AGENT_CALL_ACTIVATED && groupFollowUpSchema),
-      },
-      required: ['target_agent_id'],
-    },
-    handler: async (targetId: string, _agentId: string, args: Record<string, unknown>): Promise<McpToolResult> => {
-      const followUp = localFollowUpRefusal(args);
-      if (followUp) return followUp;
-      const targetAgentId = requireString(args, 'target_agent_id');
-      if (!targetAgentId) {
-        return errorResult('target_agent_id is required.');
-      }
-
-      const allBindings = bindingManager.getAllBindings();
-      const memberBinding = allBindings.find(
-        b => b.targetKind === 'group-project' && b.targetId === targetId && b.agentId === targetAgentId,
-      );
-      if (!memberBinding) {
-        return errorResult(`Agent ${targetAgentId} is not a member of this group project.`);
-      }
-
-      if (!isAgentAlive(targetAgentId)) {
-        return errorResult(`Agent ${targetAgentId} is sleeping — wake it first.`);
-      }
-
-      const compactRuntime = getAgentRuntime(targetAgentId);
-      if (!compactRuntime) {
-        return errorResult(`Agent ${targetAgentId} does not accept input in its current runtime.`);
-      }
-      await compactRuntime.compact();
-
-      return compactResult({
-        agentId: targetAgentId,
-        agentName: memberBinding.agentName || targetAgentId,
-        action: 'compact',
-        delivered: true,
-      });
-    },
+    inputSchema: connectedMemberSchema,
+    handler: onMemberContext('compact', runtime => runtime.compact()),
   });
 
   // group__<name>_<hash>__delete_messages

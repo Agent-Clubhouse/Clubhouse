@@ -117,22 +117,11 @@ function handleToolError(agentId: string, toolName: string, err: unknown): McpTo
   if (err instanceof McpArgError) {
     return errorResult('invalid_input', err.message);
   }
-  if (err instanceof ScribeDisabledError) {
-    return errorResult(err.code, err.message);
-  }
   if (err instanceof ScribeNotAllowedError) {
     return errorResult('not_allowed', err.message);
   }
-  if (err instanceof ScribeSynthesisDisabledError) {
-    return errorResult(err.code, err.message);
-  }
-  if (err instanceof ScribeSynthesisInvalidInputError) {
-    return errorResult(err.code, err.message);
-  }
-  if (err instanceof ScribeSynthesisBudgetError) {
-    return errorResult(err.code, err.message);
-  }
-  if (err instanceof ScribeSynthesisNotAllowedError) {
+  if (err instanceof ScribeDisabledError || err instanceof ScribeSynthesisDisabledError || err instanceof ScribeSynthesisInvalidInputError
+    || err instanceof ScribeSynthesisBudgetError || err instanceof ScribeSynthesisNotAllowedError) {
     return errorResult(err.code, err.message);
   }
   const msg = err instanceof Error ? err.message : String(err);
@@ -221,6 +210,53 @@ function optionalEnum<T extends string>(
     throw new McpArgError(`${key} must be one of ${allowed.join(', ')}`);
   }
   return val as T;
+}
+
+function findingFilters(args: Record<string, unknown>) {
+  return {
+    status: optionalEnum<ScribeFindingStatus>(args, 'status', FINDING_STATUSES),
+    severity: optionalEnum<ScribeFindingSeverity>(args, 'severity', FINDING_SEVERITIES),
+    category: optionalEnum<ScribeFindingCategory>(args, 'category', FINDING_CATEGORIES),
+    confidence: optionalEnum<ScribeFindingConfidence>(args, 'confidence', FINDING_CONFIDENCES),
+  };
+}
+
+/** A Scribe bound to its own record writes only there. */
+function requireOwnScribe(args: Record<string, unknown>, scopedScribeId: string | null, does: string): void {
+  const requestedId = requireString(args, 'scribeId');
+  if (scopedScribeId && requestedId !== scopedScribeId) {
+    throw new ScribeNotAllowedError(`This scribe may only ${does} "${scopedScribeId}".`);
+  }
+}
+
+/** The evidence filters the summary and judge tools share. `helperEvals` says what including them adds. */
+function evidenceFilterProperties(helperEvals: string) {
+  return {
+    scribeIds: { type: 'array', items: { type: 'string' }, description: 'Optional list of scribe ids to include.' },
+    projectId: { type: 'string', description: 'Optional project filter.' },
+    targetAgentId: { type: 'string', description: 'Optional target agent filter.' },
+    machineId: { type: 'string', description: 'Optional machine filter.' },
+    fromTs: { type: 'number', description: 'Optional minimum timestamp (epoch ms).' },
+    toTs: { type: 'number', description: 'Optional maximum timestamp (epoch ms).' },
+    includeHelperEvals: { type: 'boolean', description: `Optional: include ${helperEvals} (default false).` },
+    taskProfile: { type: 'string', enum: [...HELPER_TASK_PROFILES], description: 'Optional helper task profile filter when includeHelperEvals is true.' },
+  };
+}
+
+function evidenceFilters(args: Record<string, unknown>) {
+  const scribeIds = Array.isArray(args.scribeIds)
+    ? args.scribeIds.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+    : [];
+  return {
+    ...(scribeIds.length > 0 ? { scribeIds } : {}),
+    projectId: optionalString(args, 'projectId'),
+    targetAgentId: optionalString(args, 'targetAgentId'),
+    machineId: optionalString(args, 'machineId'),
+    fromTs: optionalNumber(args, 'fromTs'),
+    toTs: optionalNumber(args, 'toTs'),
+    ...(args.includeHelperEvals === true ? { includeHelperEvals: true } : {}),
+    ...(args.taskProfile !== undefined ? { taskProfile: optionalEnum(args, 'taskProfile', HELPER_TASK_PROFILES) } : {}),
+  };
 }
 
 const SCRIBE_TARGET_ITEM_SCHEMA = {
@@ -315,6 +351,95 @@ function parseInactivityAlertsArg(raw: unknown): ScribeInactivityAlert[] | undef
   return out;
 }
 
+/** What `start_scribe` and `update_scribe` both take. */
+function planArgs(args: Record<string, unknown>) {
+  return {
+    goals: Array.isArray(args.goals) ? args.goals.filter((g): g is string => typeof g === 'string') : undefined,
+    wakePolicy: args.wakePolicy && typeof args.wakePolicy === 'object' ? (args.wakePolicy as ScribeWakePolicy) : undefined,
+    inactivityAlerts: parseInactivityAlertsArg(args.inactivityAlerts),
+  };
+}
+
+const JUDGE_BUDGET_SCHEMA = {
+  type: 'object',
+  properties: {
+    maxDurationMs: {
+      type: 'number',
+      minimum: 10000,
+      description: 'Wall-clock budget cap in milliseconds.',
+    },
+    maxTokens: {
+      type: 'number',
+      minimum: 1000,
+      description: 'Live cumulative token budget cap enforced on usage events.',
+    },
+  },
+};
+
+const SHADOW_CANDIDATE_SCHEMA = {
+  type: 'object',
+  properties: {
+    provider: { type: 'string', description: 'Candidate provider id.' },
+    model: { type: 'string', description: 'Candidate model id.' },
+    effort: { type: 'string', nullable: true, description: 'Optional candidate effort level.' },
+  },
+  required: ['provider', 'model'],
+};
+
+function parseBudgetArg(raw: unknown): ScribeRunBudgetInput | undefined {
+  if (raw === undefined) return undefined;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new McpArgError('budget must be an object with optional maxDurationMs and maxTokens.');
+  }
+  const obj = raw as Record<string, unknown>;
+  return {
+    maxDurationMs: optionalNumber(obj, 'maxDurationMs'),
+    maxTokens: optionalNumber(obj, 'maxTokens'),
+  };
+}
+
+function parseShadowCandidateArg(raw: unknown, label: string) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new McpArgError(`${label} must be an object with provider and model.`);
+  }
+  const obj = raw as Record<string, unknown>;
+  const provider = requireString(obj, 'provider');
+  const model = requireString(obj, 'model');
+  const effort = obj.effort === null ? null : optionalString(obj, 'effort');
+  return {
+    provider,
+    model,
+    ...(effort !== undefined ? { effort } : {}),
+  };
+}
+
+function judgeRequest(agentId: string, args: Record<string, unknown>) {
+  return {
+    // Host always stamps initiator; never read or trust any model-supplied initiatedBy argument.
+    initiator: 'mcp_agent' as const,
+    callerAgentId: agentId,
+    filters: evidenceFilters(args),
+    preferredProvider: optionalString(args, 'preferredProvider'),
+    budget: parseBudgetArg(args.budget),
+  };
+}
+
+type Definition = Parameters<typeof registerGlobalTool>[1];
+type Access = Parameters<typeof registerGlobalTool>[3];
+type Run<Scope extends unknown[] = []> = (agentId: string, args: Record<string, unknown>, ...scope: Scope) => Promise<unknown>;
+
+/** Register a Scribe tool. `run` gives the value to answer with; whatever it throws is reported by its code. */
+function registerScribeTool(name: string, definition: Definition, access: Access, run: Run): void {
+  registerGlobalTool(name, definition, async (agentId, args) => {
+    try {
+      return jsonResult(await run(agentId, args));
+    } catch (err) {
+      // telemetry-exempt: validation, permission and runtime errors are returned as structured MCP results; the rest is logged there
+      return handleToolError(agentId, name, err);
+    }
+  }, access);
+}
+
 export function registerScribeTools(): void {
   const OBSERVE_APP_GRANT = { actions: ['agent.observe'] as const, target: 'app' as const };
   // Autonomous Scribe passes require `agent.create` on `my_helpers` to be Allow;
@@ -322,11 +447,17 @@ export function registerScribeTools(): void {
   // raising a dead-end approval prompt that background passes would still refuse.
   const CREATE_HELPER_GRANT = { actions: ['agent.create'] as const, target: 'my_helpers' as const, askHandledByTool: true as const };
 
+  /** A tool over recorded data. A Scribe with its own record gets that record's id as `scopedScribeId`, before its arguments are read. */
+  const dataTool = (name: string, definition: Definition, run: Run<[scopedScribeId: string | null]>) =>
+    registerScribeTool(name, definition, { grant: OBSERVE_APP_GRANT }, async (agentId, args) => run(agentId, args, await resolveScopedScribeId(agentId)));
+  /** A tool only the Dispatcher controller has. */
+  const dispatcherTool = (name: string, grant: Access['grant'], definition: Definition, run: Run) =>
+    registerScribeTool(name, definition, { group: 'dispatcher', grant }, run);
+
   // Ensure the default singleton routes new/escalated findings to the Dispatcher controller first.
   getScribeStore().setFindingRouter(defaultRouteFindingToDispatcher);
 
-  registerGlobalTool(
-    'scribe_record_episode',
+  dataTool('scribe_record_episode',
     {
       description:
         'Record a schema-validated Scribe observation episode for a pass. Host stamps timestamp and spend, ' +
@@ -387,25 +518,13 @@ export function registerScribeTools(): void {
         ],
       },
     },
-    async (agentId, args) => {
-      try {
-        const scopedScribeId = await resolveScopedScribeId(agentId);
-        const requestedId = requireString(args, 'scribeId');
-        if (scopedScribeId && requestedId !== scopedScribeId) {
-          return errorResult('not_allowed', `This scribe may only record episodes for "${scopedScribeId}".`);
-        }
-        const episode = await getScribeStore().recordEpisode(args);
-        return jsonResult({ episode });
-      } catch (err) {
-        // telemetry-exempt: validation and tool errors are logged and returned as structured MCP results
-        return handleToolError(agentId, 'scribe_record_episode', err);
-      }
+    async (agentId, args, scopedScribeId) => {
+      requireOwnScribe(args, scopedScribeId, 'record episodes for');
+      return { episode: await getScribeStore().recordEpisode(args) };
     },
-    { grant: OBSERVE_APP_GRANT },
   );
 
-  registerGlobalTool(
-    'scribe_emit_finding',
+  dataTool('scribe_emit_finding',
     {
       description:
         'Persist a schema-validated Scribe finding with evidence references, sample size, and optional dedup signatureKey. ' +
@@ -441,25 +560,13 @@ export function registerScribeTools(): void {
         required: ['scribeId', 'severity', 'category', 'confidence', 'sampleSize', 'title', 'summary', 'evidenceRefs'],
       },
     },
-    async (agentId, args) => {
-      try {
-        const scopedScribeId = await resolveScopedScribeId(agentId);
-        const requestedId = requireString(args, 'scribeId');
-        if (scopedScribeId && requestedId !== scopedScribeId) {
-          return errorResult('not_allowed', `This scribe may only emit findings for "${scopedScribeId}".`);
-        }
-        const result = await getScribeStore().emitFinding(args, { callerAgentId: agentId });
-        return jsonResult(result);
-      } catch (err) {
-        // telemetry-exempt: validation and tool errors are logged and returned as structured MCP results
-        return handleToolError(agentId, 'scribe_emit_finding', err);
-      }
+    async (agentId, args, scopedScribeId) => {
+      requireOwnScribe(args, scopedScribeId, 'emit findings for');
+      return await getScribeStore().emitFinding(args, { callerAgentId: agentId });
     },
-    { grant: OBSERVE_APP_GRANT },
   );
 
-  registerGlobalTool(
-    'scribe_update_finding',
+  dataTool('scribe_update_finding',
     {
       description:
         'Update an existing Scribe finding status, severity, confidence, recurrence, evidence, or append-only correction. ' +
@@ -489,28 +596,19 @@ export function registerScribeTools(): void {
         required: ['findingId'],
       },
     },
-    async (agentId, args) => {
-      try {
-        const scopedScribeId = await resolveScopedScribeId(agentId);
-        const findingId = requireString(args, 'findingId');
-        if (scopedScribeId) {
-          const existing = await getScribeStore().getFinding(findingId);
-          if (!existing || existing.scribeId !== scopedScribeId) {
-            return errorResult('not_allowed', `This scribe may only update findings belonging to "${scopedScribeId}".`);
-          }
+    async (agentId, args, scopedScribeId) => {
+      const findingId = requireString(args, 'findingId');
+      if (scopedScribeId) {
+        const existing = await getScribeStore().getFinding(findingId);
+        if (!existing || existing.scribeId !== scopedScribeId) {
+          throw new ScribeNotAllowedError(`This scribe may only update findings belonging to "${scopedScribeId}".`);
         }
-        const result = await getScribeStore().updateFinding(args, { callerAgentId: agentId });
-        return jsonResult(result);
-      } catch (err) {
-        // telemetry-exempt: validation and tool errors are logged and returned as structured MCP results
-        return handleToolError(agentId, 'scribe_update_finding', err);
       }
+      return await getScribeStore().updateFinding(args, { callerAgentId: agentId });
     },
-    { grant: OBSERVE_APP_GRANT },
   );
 
-  registerGlobalTool(
-    'scribe_search',
+  dataTool('scribe_search',
     {
       description:
         'Search Scribe findings, episodes, and raw events on demand with bounded paginated excerpts and filters. ' +
@@ -531,39 +629,27 @@ export function registerScribeTools(): void {
         },
       },
     },
-    async (agentId, args) => {
-      try {
-        const scopedScribeId = await resolveScopedScribeId(agentId);
-        const base = extractCommonFilters(args, scopedScribeId);
-        let tiers: ScribeSearchTier[] | undefined;
-        if (args.tiers !== undefined) {
-          if (!Array.isArray(args.tiers)) throw new McpArgError('tiers must be an array');
-          tiers = args.tiers.map((item) => {
-            if (item !== 'raw' && item !== 'episodes' && item !== 'findings') {
-              throw new McpArgError('tiers entries must be raw, episodes, or findings');
-            }
-            return item;
-          });
-        }
-        const result = await getScribeStore().search({
-          ...base,
-          ...(tiers ? { tiers } : {}),
-          status: optionalEnum<ScribeFindingStatus>(args, 'status', FINDING_STATUSES),
-          severity: optionalEnum<ScribeFindingSeverity>(args, 'severity', FINDING_SEVERITIES),
-          category: optionalEnum<ScribeFindingCategory>(args, 'category', FINDING_CATEGORIES),
-          confidence: optionalEnum<ScribeFindingConfidence>(args, 'confidence', FINDING_CONFIDENCES),
+    async (agentId, args, scopedScribeId) => {
+      const base = extractCommonFilters(args, scopedScribeId);
+      let tiers: ScribeSearchTier[] | undefined;
+      if (args.tiers !== undefined) {
+        if (!Array.isArray(args.tiers)) throw new McpArgError('tiers must be an array');
+        tiers = args.tiers.map((item) => {
+          if (item !== 'raw' && item !== 'episodes' && item !== 'findings') {
+            throw new McpArgError('tiers entries must be raw, episodes, or findings');
+          }
+          return item;
         });
-        return jsonResult(result);
-      } catch (err) {
-        // telemetry-exempt: validation and tool errors are logged and returned as structured MCP results
-        return handleToolError(agentId, 'scribe_search', err);
       }
+      return await getScribeStore().search({
+        ...base,
+        ...(tiers ? { tiers } : {}),
+        ...findingFilters(args),
+      });
     },
-    { grant: OBSERVE_APP_GRANT },
   );
 
-  registerGlobalTool(
-    'scribe_read_raw',
+  dataTool('scribe_read_raw',
     {
       description:
         'Read paginated, size-capped raw Scribe events and snapshots on demand with optional sequence, metadata, time, and keyword filters.',
@@ -575,26 +661,17 @@ export function registerScribeTools(): void {
         },
       },
     },
-    async (agentId, args) => {
-      try {
-        const scopedScribeId = await resolveScopedScribeId(agentId);
-        const base = extractCommonFilters(args, scopedScribeId);
-        const afterSeq = optionalNumber(args, 'afterSeq');
-        const result = await getScribeStore().readRaw({
-          ...base,
-          ...(afterSeq !== undefined ? { afterSeq } : {}),
-        });
-        return jsonResult(result);
-      } catch (err) {
-        // telemetry-exempt: validation and tool errors are logged and returned as structured MCP results
-        return handleToolError(agentId, 'scribe_read_raw', err);
-      }
+    async (agentId, args, scopedScribeId) => {
+      const base = extractCommonFilters(args, scopedScribeId);
+      const afterSeq = optionalNumber(args, 'afterSeq');
+      return await getScribeStore().readRaw({
+        ...base,
+        ...(afterSeq !== undefined ? { afterSeq } : {}),
+      });
     },
-    { grant: OBSERVE_APP_GRANT },
   );
 
-  registerGlobalTool(
-    'scribe_read_episodes',
+  dataTool('scribe_read_episodes',
     {
       description:
         'Read paginated, size-capped Scribe episodes on demand with optional metadata, time, and keyword filters.',
@@ -606,26 +683,17 @@ export function registerScribeTools(): void {
         },
       },
     },
-    async (agentId, args) => {
-      try {
-        const scopedScribeId = await resolveScopedScribeId(agentId);
-        const base = extractCommonFilters(args, scopedScribeId);
-        const order = optionalEnum(args, 'order', ['asc', 'desc'] as const);
-        const result = await getScribeStore().readEpisodes({
-          ...base,
-          ...(order ? { order } : {}),
-        });
-        return jsonResult(result);
-      } catch (err) {
-        // telemetry-exempt: validation and tool errors are logged and returned as structured MCP results
-        return handleToolError(agentId, 'scribe_read_episodes', err);
-      }
+    async (agentId, args, scopedScribeId) => {
+      const base = extractCommonFilters(args, scopedScribeId);
+      const order = optionalEnum(args, 'order', ['asc', 'desc'] as const);
+      return await getScribeStore().readEpisodes({
+        ...base,
+        ...(order ? { order } : {}),
+      });
     },
-    { grant: OBSERVE_APP_GRANT },
   );
 
-  registerGlobalTool(
-    'scribe_list_findings',
+  dataTool('scribe_list_findings',
     {
       description:
         'List persistent Scribe findings with pagination, size caps, and status, severity, category, confidence, metadata, and keyword filters.',
@@ -640,30 +708,15 @@ export function registerScribeTools(): void {
         },
       },
     },
-    async (agentId, args) => {
-      try {
-        const scopedScribeId = await resolveScopedScribeId(agentId);
-        const base = extractCommonFilters(args, scopedScribeId);
-        const result = await getScribeStore().listFindings({
-          ...base,
-          status: optionalEnum<ScribeFindingStatus>(args, 'status', FINDING_STATUSES),
-          severity: optionalEnum<ScribeFindingSeverity>(args, 'severity', FINDING_SEVERITIES),
-          category: optionalEnum<ScribeFindingCategory>(args, 'category', FINDING_CATEGORIES),
-          confidence: optionalEnum<ScribeFindingConfidence>(args, 'confidence', FINDING_CONFIDENCES),
-        });
-        return jsonResult(result);
-      } catch (err) {
-        // telemetry-exempt: validation and tool errors are logged and returned as structured MCP results
-        return handleToolError(agentId, 'scribe_list_findings', err);
-      }
-    },
-    { grant: OBSERVE_APP_GRANT },
+    (agentId, args, scopedScribeId) => getScribeStore().listFindings({
+      ...extractCommonFilters(args, scopedScribeId),
+      ...findingFilters(args),
+    }),
   );
 
   // ── Dispatcher Controller Lifecycle Tools (#4755) ──────────────────────────
 
-  registerGlobalTool(
-    'start_scribe',
+  dispatcherTool('start_scribe', [OBSERVE_APP_GRANT, CREATE_HELPER_GRANT],
     {
       description:
         'Start a time-bounded, observe-only Scribe watching target agents, projects, or machines. ' +
@@ -685,35 +738,20 @@ export function registerScribeTools(): void {
         required: ['brief', 'targets', 'expiresAt'],
       },
     },
-    async (agentId, args) => {
-      try {
-        const record = await getScribeRuntime().startScribe({
-          id: optionalString(args, 'id'),
-          title: optionalString(args, 'title'),
-          brief: requireString(args, 'brief'),
-          goals: Array.isArray(args.goals) ? args.goals.filter((g): g is string => typeof g === 'string') : undefined,
-          targets: parseTargetsArg(args.targets),
-          expiresAt: requireString(args, 'expiresAt'),
-          wakePolicy: args.wakePolicy && typeof args.wakePolicy === 'object' ? (args.wakePolicy as ScribeWakePolicy) : undefined,
-          inactivityAlerts: parseInactivityAlertsArg(args.inactivityAlerts),
-          provider: optionalString(args, 'provider'),
-          createdBy: optionalEnum(args, 'createdBy', ['user', 'dispatcher'] as const),
-          callerAgentId: agentId,
-        });
-        return jsonResult(record);
-      } catch (err) {
-        // telemetry-exempt: validation and runtime errors are returned as structured MCP results
-        return handleToolError(agentId, 'start_scribe', err);
-      }
-    },
-    {
-      group: 'dispatcher',
-      grant: [OBSERVE_APP_GRANT, CREATE_HELPER_GRANT],
-    },
+    (agentId, args) => getScribeRuntime().startScribe({
+      id: optionalString(args, 'id'),
+      title: optionalString(args, 'title'),
+      brief: requireString(args, 'brief'),
+      targets: parseTargetsArg(args.targets),
+      expiresAt: requireString(args, 'expiresAt'),
+      ...planArgs(args),
+      provider: optionalString(args, 'provider'),
+      createdBy: optionalEnum(args, 'createdBy', ['user', 'dispatcher'] as const),
+      callerAgentId: agentId,
+    }),
   );
 
-  registerGlobalTool(
-    'update_scribe',
+  dispatcherTool('update_scribe', [OBSERVE_APP_GRANT, CREATE_HELPER_GRANT],
     {
       description: 'Update an active or paused Scribe brief, goals, expiry, wake policy, or inactivity alerts.',
       inputSchema: {
@@ -730,31 +768,16 @@ export function registerScribeTools(): void {
         required: ['scribeId'],
       },
     },
-    async (agentId, args) => {
-      try {
-        const record = await getScribeRuntime().updateScribe(requireString(args, 'scribeId'), {
-          title: optionalString(args, 'title'),
-          brief: optionalString(args, 'brief'),
-          goals: Array.isArray(args.goals) ? args.goals.filter((g): g is string => typeof g === 'string') : undefined,
-          expiresAt: optionalString(args, 'expiresAt'),
-          wakePolicy: args.wakePolicy && typeof args.wakePolicy === 'object' ? (args.wakePolicy as ScribeWakePolicy) : undefined,
-          inactivityAlerts: parseInactivityAlertsArg(args.inactivityAlerts),
-          callerAgentId: agentId,
-        });
-        return jsonResult(record);
-      } catch (err) {
-        // telemetry-exempt: validation and runtime errors are returned as structured MCP results
-        return handleToolError(agentId, 'update_scribe', err);
-      }
-    },
-    {
-      group: 'dispatcher',
-      grant: [OBSERVE_APP_GRANT, CREATE_HELPER_GRANT],
-    },
+    (agentId, args) => getScribeRuntime().updateScribe(requireString(args, 'scribeId'), {
+      title: optionalString(args, 'title'),
+      brief: optionalString(args, 'brief'),
+      expiresAt: optionalString(args, 'expiresAt'),
+      ...planArgs(args),
+      callerAgentId: agentId,
+    }),
   );
 
-  registerGlobalTool(
-    'extend_scribe',
+  dispatcherTool('extend_scribe', [OBSERVE_APP_GRANT, CREATE_HELPER_GRANT],
     {
       description: 'Extend a running Scribe expiry by a new ISO 8601 timestamp or additional minutes (capped at 7 days from now).',
       inputSchema: {
@@ -767,27 +790,14 @@ export function registerScribeTools(): void {
         required: ['scribeId'],
       },
     },
-    async (agentId, args) => {
-      try {
-        const record = await getScribeRuntime().extendScribe(requireString(args, 'scribeId'), {
-          expiresAt: optionalString(args, 'expiresAt'),
-          addMinutes: optionalNumber(args, 'addMinutes'),
-          callerAgentId: agentId,
-        });
-        return jsonResult(record);
-      } catch (err) {
-        // telemetry-exempt: validation and runtime errors are returned as structured MCP results
-        return handleToolError(agentId, 'extend_scribe', err);
-      }
-    },
-    {
-      group: 'dispatcher',
-      grant: [OBSERVE_APP_GRANT, CREATE_HELPER_GRANT],
-    },
+    (agentId, args) => getScribeRuntime().extendScribe(requireString(args, 'scribeId'), {
+      expiresAt: optionalString(args, 'expiresAt'),
+      addMinutes: optionalNumber(args, 'addMinutes'),
+      callerAgentId: agentId,
+    }),
   );
 
-  registerGlobalTool(
-    'stop_scribe',
+  dispatcherTool('stop_scribe', OBSERVE_APP_GRANT,
     {
       description:
         'Stop a Scribe early, remove its hidden wake Action, unregister inactivity alerts, and dispose its helper while retaining all open findings.',
@@ -800,23 +810,13 @@ export function registerScribeTools(): void {
         required: ['scribeId'],
       },
     },
-    async (agentId, args) => {
-      try {
-        const record = await getScribeRuntime().stopScribe(requireString(args, 'scribeId'), {
-          runWrapUp: args.runWrapUp === true,
-          reason: 'stopped',
-        });
-        return jsonResult(record);
-      } catch (err) {
-        // telemetry-exempt: validation and runtime errors are returned as structured MCP results
-        return handleToolError(agentId, 'stop_scribe', err);
-      }
-    },
-    { group: 'dispatcher', grant: OBSERVE_APP_GRANT },
+    (agentId, args) => getScribeRuntime().stopScribe(requireString(args, 'scribeId'), {
+      runWrapUp: args.runWrapUp === true,
+      reason: 'stopped',
+    }),
   );
 
-  registerGlobalTool(
-    'list_scribes',
+  dispatcherTool('list_scribes', OBSERVE_APP_GRANT,
     {
       description: 'List active and recent Scribes with their status, brief, targets, expiry, cursor, pass count, and direct spend.',
       inputSchema: {
@@ -827,23 +827,16 @@ export function registerScribeTools(): void {
       },
     },
     async (agentId, args) => {
-      try {
-        const statusFilter = optionalEnum(args, 'status', SCRIBE_STATUSES);
-        const all = await getScribeRuntime().listScribes();
-        const items = statusFilter ? all.filter((s) => s.status === statusFilter) : all;
-        return jsonResult({ items, total: items.length });
-      } catch (err) {
-        // telemetry-exempt: validation and runtime errors are returned as structured MCP results
-        return handleToolError(agentId, 'list_scribes', err);
-      }
+      const statusFilter = optionalEnum(args, 'status', SCRIBE_STATUSES);
+      const all = await getScribeRuntime().listScribes();
+      const items = statusFilter ? all.filter((s) => s.status === statusFilter) : all;
+      return { items, total: items.length };
     },
-    { group: 'dispatcher', grant: OBSERVE_APP_GRANT },
   );
 
   // ── Tier 2 Zero-Token Observational Calibration Tool (#4758 PR A) ─────────
 
-  registerGlobalTool(
-    'scribe_calibration_summary',
+  dispatcherTool('scribe_calibration_summary', OBSERVE_APP_GRANT,
     {
       description:
         'Compute a deterministic, zero-token cross-scribe observational calibration and recurring proposal summary from host-stamped metadata. ' +
@@ -851,98 +844,16 @@ export function registerScribeTools(): void {
       inputSchema: {
         type: 'object',
         properties: {
-          scribeIds: { type: 'array', items: { type: 'string' }, description: 'Optional list of scribe ids to include.' },
-          projectId: { type: 'string', description: 'Optional project filter.' },
-          targetAgentId: { type: 'string', description: 'Optional target agent filter.' },
-          machineId: { type: 'string', description: 'Optional machine filter.' },
-          fromTs: { type: 'number', description: 'Optional minimum timestamp (epoch ms).' },
-          toTs: { type: 'number', description: 'Optional maximum timestamp (epoch ms).' },
-          includeHelperEvals: { type: 'boolean', description: 'Optional: include deterministic zero-token local helper-eval rollup metrics (default false).' },
-          taskProfile: { type: 'string', enum: [...HELPER_TASK_PROFILES], description: 'Optional helper task profile filter when includeHelperEvals is true.' },
+          ...evidenceFilterProperties('deterministic zero-token local helper-eval rollup metrics'),
         },
       },
     },
-    async (agentId, args) => {
-      try {
-        const scribeIds = Array.isArray(args.scribeIds)
-          ? args.scribeIds.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
-          : undefined;
-        const summary = await getScribeCalibrationSummary({
-          ...(scribeIds && scribeIds.length > 0 ? { scribeIds } : {}),
-          projectId: optionalString(args, 'projectId'),
-          targetAgentId: optionalString(args, 'targetAgentId'),
-          machineId: optionalString(args, 'machineId'),
-          fromTs: optionalNumber(args, 'fromTs'),
-          toTs: optionalNumber(args, 'toTs'),
-          ...(args.includeHelperEvals === true ? { includeHelperEvals: true } : {}),
-          ...(args.taskProfile !== undefined ? { taskProfile: optionalEnum(args, 'taskProfile', HELPER_TASK_PROFILES) } : {}),
-        });
-        return jsonResult(summary);
-      } catch (err) {
-        // telemetry-exempt: validation and runtime errors are returned as structured MCP results
-        return handleToolError(agentId, 'scribe_calibration_summary', err);
-      }
-    },
-    { group: 'dispatcher', grant: OBSERVE_APP_GRANT },
+    (agentId, args) => getScribeCalibrationSummary(evidenceFilters(args)),
   );
 
   // ── Tier 2 Opt-In Token-Spending Judge & Shadow Tools (#4758 PR B) ────────
 
-  const JUDGE_BUDGET_SCHEMA = {
-    type: 'object',
-    properties: {
-      maxDurationMs: {
-        type: 'number',
-        minimum: 10000,
-        description: 'Wall-clock budget cap in milliseconds.',
-      },
-      maxTokens: {
-        type: 'number',
-        minimum: 1000,
-        description: 'Live cumulative token budget cap enforced on usage events.',
-      },
-    },
-  };
-
-  const SHADOW_CANDIDATE_SCHEMA = {
-    type: 'object',
-    properties: {
-      provider: { type: 'string', description: 'Candidate provider id.' },
-      model: { type: 'string', description: 'Candidate model id.' },
-      effort: { type: 'string', nullable: true, description: 'Optional candidate effort level.' },
-    },
-    required: ['provider', 'model'],
-  };
-
-  const parseBudgetArg = (raw: unknown): ScribeRunBudgetInput | undefined => {
-    if (raw === undefined) return undefined;
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-      throw new McpArgError('budget must be an object with optional maxDurationMs and maxTokens.');
-    }
-    const obj = raw as Record<string, unknown>;
-    return {
-      maxDurationMs: optionalNumber(obj, 'maxDurationMs'),
-      maxTokens: optionalNumber(obj, 'maxTokens'),
-    };
-  };
-
-  const parseShadowCandidateArg = (raw: unknown, label: string) => {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-      throw new McpArgError(`${label} must be an object with provider and model.`);
-    }
-    const obj = raw as Record<string, unknown>;
-    const provider = requireString(obj, 'provider');
-    const model = requireString(obj, 'model');
-    const effort = obj.effort === null ? null : optionalString(obj, 'effort');
-    return {
-      provider,
-      model,
-      ...(effort !== undefined ? { effort } : {}),
-    };
-  };
-
-  registerGlobalTool(
-    'scribe_run_synthesis',
+  dispatcherTool('scribe_run_synthesis', [OBSERVE_APP_GRANT, CREATE_HELPER_GRANT],
     {
       description:
         'Run an opt-in, budget-capped, blinded read-only Tier 2 synthesis judge across Scribes to produce playbooks, retrospectives, and proposal-only recommendations. ' +
@@ -950,58 +861,16 @@ export function registerScribeTools(): void {
       inputSchema: {
         type: 'object',
         properties: {
-          scribeIds: { type: 'array', items: { type: 'string' }, description: 'Optional list of scribe ids to include.' },
-          projectId: { type: 'string', description: 'Optional project filter.' },
-          targetAgentId: { type: 'string', description: 'Optional target agent filter.' },
-          machineId: { type: 'string', description: 'Optional machine filter.' },
-          fromTs: { type: 'number', description: 'Optional minimum timestamp (epoch ms).' },
-          toTs: { type: 'number', description: 'Optional maximum timestamp (epoch ms).' },
-          includeHelperEvals: { type: 'boolean', description: 'Optional: include blinded local helper-eval rollup metrics in the synthesis evidence packet (default false).' },
-          taskProfile: { type: 'string', enum: [...HELPER_TASK_PROFILES], description: 'Optional helper task profile filter when includeHelperEvals is true.' },
+          ...evidenceFilterProperties('blinded local helper-eval rollup metrics in the synthesis evidence packet'),
           preferredProvider: { type: 'string', description: 'Optional enabled read-only-sandboxed judge provider override.' },
           budget: JUDGE_BUDGET_SCHEMA,
         },
       },
     },
-    async (agentId, args) => {
-      try {
-        const scribeIds = Array.isArray(args.scribeIds)
-          ? args.scribeIds.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
-          : undefined;
-        const result = await getScribeJudgeEngine().runSynthesis({
-          // Host always stamps initiator; never read or trust any model-supplied initiatedBy argument.
-          initiator: 'mcp_agent',
-          callerAgentId: agentId,
-          filters: {
-            ...(scribeIds && scribeIds.length > 0 ? { scribeIds } : {}),
-            projectId: optionalString(args, 'projectId'),
-            targetAgentId: optionalString(args, 'targetAgentId'),
-            machineId: optionalString(args, 'machineId'),
-            fromTs: optionalNumber(args, 'fromTs'),
-            toTs: optionalNumber(args, 'toTs'),
-            ...(args.includeHelperEvals === true ? { includeHelperEvals: true } : {}),
-            ...(args.taskProfile !== undefined ? { taskProfile: optionalEnum(args, 'taskProfile', HELPER_TASK_PROFILES) } : {}),
-          },
-          preferredProvider: optionalString(args, 'preferredProvider'),
-          budget: parseBudgetArg(args.budget),
-        });
-        return jsonResult(result);
-      } catch (err) {
-        // telemetry-exempt: validation, disabled, budget, and permission errors are returned as structured MCP results
-        return handleToolError(agentId, 'scribe_run_synthesis', err);
-      }
-    },
-    {
-      group: 'dispatcher',
-      grant: [
-        OBSERVE_APP_GRANT,
-        { actions: ['agent.create'] as const, target: 'my_helpers' as const, askHandledByTool: true },
-      ],
-    },
+    (agentId, args) => getScribeJudgeEngine().runSynthesis(judgeRequest(agentId, args)),
   );
 
-  registerGlobalTool(
-    'scribe_run_shadow',
+  dispatcherTool('scribe_run_shadow', [OBSERVE_APP_GRANT, CREATE_HELPER_GRANT],
     {
       description:
         'Run an opt-in, budget-capped, blinded read-only Tier 2 shadow comparison between two candidate model configurations. ' +
@@ -1012,57 +881,18 @@ export function registerScribeTools(): void {
           hypothesis: { type: 'string', description: 'Comparison hypothesis to test (blinded on host before reaching the judge).' },
           candidateA: SHADOW_CANDIDATE_SCHEMA,
           candidateB: SHADOW_CANDIDATE_SCHEMA,
-          scribeIds: { type: 'array', items: { type: 'string' }, description: 'Optional list of scribe ids to include.' },
-          projectId: { type: 'string', description: 'Optional project filter.' },
-          targetAgentId: { type: 'string', description: 'Optional target agent filter.' },
-          machineId: { type: 'string', description: 'Optional machine filter.' },
-          fromTs: { type: 'number', description: 'Optional minimum timestamp (epoch ms).' },
-          toTs: { type: 'number', description: 'Optional maximum timestamp (epoch ms).' },
-          includeHelperEvals: { type: 'boolean', description: 'Optional: include blinded local helper-eval rollup metrics in the shadow comparison evidence packet (default false).' },
-          taskProfile: { type: 'string', enum: [...HELPER_TASK_PROFILES], description: 'Optional helper task profile filter when includeHelperEvals is true.' },
+          ...evidenceFilterProperties('blinded local helper-eval rollup metrics in the shadow comparison evidence packet'),
           preferredProvider: { type: 'string', description: 'Optional enabled read-only-sandboxed judge provider override.' },
           budget: JUDGE_BUDGET_SCHEMA,
         },
         required: ['hypothesis', 'candidateA', 'candidateB'],
       },
     },
-    async (agentId, args) => {
-      try {
-        const scribeIds = Array.isArray(args.scribeIds)
-          ? args.scribeIds.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
-          : undefined;
-        const result = await getScribeJudgeEngine().runShadowComparison({
-          // Host always stamps initiator; never read or trust any model-supplied initiatedBy argument.
-          initiator: 'mcp_agent',
-          callerAgentId: agentId,
-          hypothesis: requireString(args, 'hypothesis'),
-          candidateA: parseShadowCandidateArg(args.candidateA, 'candidateA'),
-          candidateB: parseShadowCandidateArg(args.candidateB, 'candidateB'),
-          filters: {
-            ...(scribeIds && scribeIds.length > 0 ? { scribeIds } : {}),
-            projectId: optionalString(args, 'projectId'),
-            targetAgentId: optionalString(args, 'targetAgentId'),
-            machineId: optionalString(args, 'machineId'),
-            fromTs: optionalNumber(args, 'fromTs'),
-            toTs: optionalNumber(args, 'toTs'),
-            ...(args.includeHelperEvals === true ? { includeHelperEvals: true } : {}),
-            ...(args.taskProfile !== undefined ? { taskProfile: optionalEnum(args, 'taskProfile', HELPER_TASK_PROFILES) } : {}),
-          },
-          preferredProvider: optionalString(args, 'preferredProvider'),
-          budget: parseBudgetArg(args.budget),
-        });
-        return jsonResult(result);
-      } catch (err) {
-        // telemetry-exempt: validation, disabled, budget, and permission errors are returned as structured MCP results
-        return handleToolError(agentId, 'scribe_run_shadow', err);
-      }
-    },
-    {
-      group: 'dispatcher',
-      grant: [
-        OBSERVE_APP_GRANT,
-        { actions: ['agent.create'] as const, target: 'my_helpers' as const, askHandledByTool: true },
-      ],
-    },
+    (agentId, args) => getScribeJudgeEngine().runShadowComparison({
+      hypothesis: requireString(args, 'hypothesis'),
+      candidateA: parseShadowCandidateArg(args.candidateA, 'candidateA'),
+      candidateB: parseShadowCandidateArg(args.candidateB, 'candidateB'),
+      ...judgeRequest(agentId, args),
+    }),
   );
 }
