@@ -5,7 +5,7 @@ import type { ManagedPluginMcpGovernanceStatus } from '../../../shared/managed-a
 import { managedPluginSelections } from '../../../shared/managed-agents-types';
 import { canonicalHash } from '../asset-catalog/canonical-hash';
 import { currentSettingsOrigin } from '../settings-audit';
-import { resolveRuntimeMode } from '../chat-runtime-settings';
+import { resolveManagedRuntimePreference } from './runtime-preference';
 import type { LoadedPluginEntry } from './projection';
 import type { ManagedAgentsDeps } from './service';
 import { PluginMcpGovernance, type PluginMcpGovernanceInput } from './plugin-mcp-governance';
@@ -47,7 +47,7 @@ export function createPluginMcpHost(deps: ManagedAgentsDeps, readBundle: (id: st
       owners.set(key, owner);
       const provider = await deps.resolveProvider?.(projectPath, agent.orchestrator) ?? agent.orchestrator;
       if (!provider) throw unavailable();
-      const runtime = resolveRuntimeMode(provider, agent.runtimeMode);
+      const runtime = resolveManagedRuntimePreference(provider, agent.runtimeMode);
       const context = canonicalHash([provider, runtime.mode, runtime.driver ?? null, agent.lastSessionId ?? null, agent.managed!.plugins ?? []]);
       if (contexts.has(key) && contexts.get(key) !== context) ledger.retire(owner);
       contexts.set(key, context);

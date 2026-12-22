@@ -12,7 +12,7 @@ vi.mock('../../util/shell', async (importActual) => ({
   getShellEnvironment: vi.fn(() => ({ ...process.env } as Record<string, string>)),
 }));
 // The registered default path: Chat on, no saved driver preference.
-vi.mock('../chat-runtime-settings', () => ({ resolveRuntimeMode: vi.fn(() => ({ mode: 'chat' })) }));
+vi.mock('../chat-runtime-settings', () => ({ isChatEnabled: () => true, getSettings: () => ({}), resolveRuntimeMode: vi.fn(() => ({ mode: 'chat' })) }));
 vi.mock('./chat-transcript', () => ({ readChatTranscript: vi.fn(async () => []), listChatSessions: vi.fn(async () => []), appendChatEvent: vi.fn(async () => {}) }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 const registry = vi.hoisted(() => ({ setNonce: vi.fn(), setRuntime: vi.fn(), get: vi.fn(), setLaunchCap: vi.fn(), setUserLaunchAccess: vi.fn(), reportLaunchAccess: vi.fn(), onAuthChange: vi.fn(() => () => {}) }));

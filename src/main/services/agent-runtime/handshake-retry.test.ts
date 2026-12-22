@@ -20,7 +20,11 @@ vi.mock('../agent-system', () => ({
   resolveOrchestrator: vi.fn(async (_p: string, provider?: string) => ({ id: provider || 'codex-cli', getBinaryPath: () => state.binary }) as OrchestratorProvider),
   resolveCommandPrefix: vi.fn(async () => state.prefix),
 }));
-vi.mock('../chat-runtime-settings', () => ({ resolveRuntimeMode: () => state.mode }));
+vi.mock('../chat-runtime-settings', () => ({
+  isChatEnabled: () => true,
+  getSettings: () => ({ 'claude-code': state.mode, 'codex-cli': state.mode, 'copilot-cli': state.mode }),
+  resolveRuntimeMode: () => state.mode,
+}));
 vi.mock('./chat-spawn', () => ({ chatLaunchEnvironment: vi.fn(() => state.env) }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 import { MAX_HANDSHAKE_INPUT_BYTES, retryAgentHandshake } from './handshake-retry';

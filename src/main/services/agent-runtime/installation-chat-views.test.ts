@@ -38,7 +38,7 @@ vi.mock('./runtime-info', () => ({}));
 vi.mock('./chat-media', () => ({}));
 vi.mock('./chat-attachments', () => ({}));
 vi.mock('./chat-files', () => ({ MAX_STAT_PATHS: 100 }));
-vi.mock('../chat-runtime-settings', () => ({}));
+vi.mock('../chat-runtime-settings', () => ({ isChatEnabled: () => true, getSettings: () => ({}) }));
 vi.mock('../experimental-settings', () => ({}));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../settings-audit', () => ({ withSettingsSurface: (_source: string, _id: unknown, fn: () => unknown) => fn() }));

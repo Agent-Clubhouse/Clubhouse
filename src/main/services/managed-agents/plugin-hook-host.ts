@@ -4,7 +4,7 @@ import type { DurableAgentConfig } from '../../../shared/types';
 import type { ManagedHookRequest } from '../../../shared/managed-hook-types';
 import { managedPluginSelections } from '../../../shared/managed-agents-types';
 import { currentSettingsOrigin } from '../settings-audit';
-import { resolveRuntimeMode } from '../chat-runtime-settings';
+import { resolveManagedRuntimePreference } from './runtime-preference';
 import { canonicalHash } from '../asset-catalog/canonical-hash';
 import { HOOK_COMPOSITION_GENERATION, HOOK_RUNNER_GENERATION } from '../../orchestrators/managed-hook-contract';
 import { assertNoAmbientNativeInputsSync } from './native-preflight';
@@ -39,7 +39,7 @@ export function createPluginHookHost(deps: ManagedAgentsDeps, readBundle: (id: s
         || ![1, 2].includes(agent.managed.version)) throw unavailable();
       const provider = await deps.resolveProvider?.(projectPath, agent.orchestrator) ?? agent.orchestrator;
       if (!provider) throw unavailable();
-      const runtime = resolveRuntimeMode(provider, agent.runtimeMode);
+      const runtime = resolveManagedRuntimePreference(provider, agent.runtimeMode);
       const cleanAgent = { ...agent }; delete cleanAgent.lastSleep; delete cleanAgent.managed;
       const policy = fence.executionGeneration;
       const callbackGeneration = deps.pluginHookCallbackGeneration?.(agentId) ?? 'unbound-callback-channel';
@@ -57,7 +57,7 @@ export function createPluginHookHost(deps: ManagedAgentsDeps, readBundle: (id: s
       const current = () => {
         fence();
         if ((deps.pluginHookCallbackGeneration?.(agentId) ?? 'unbound-callback-channel') !== callbackGeneration) throw unavailable();
-        if (canonicalHash(resolveRuntimeMode(provider, agent.runtimeMode)) !== canonicalHash(runtime)) throw unavailable();
+        if (canonicalHash(resolveManagedRuntimePreference(provider, agent.runtimeMode)) !== canonicalHash(runtime)) throw unavailable();
         assertNoAmbientNativeInputsSync(agent.worktreePath!, provider);
       };
       // Inspection is inert. Isolation is mandatory for execution, not for explaining a blocked bundle.
