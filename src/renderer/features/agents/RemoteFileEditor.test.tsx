@@ -14,7 +14,7 @@ interface Kind {
   name: string; noun: string; label: string; save: string;
   Field: ComponentType<any>; target: Record<string, string>;
   before: string; after: string; /** What is typed to get `after`. */ typed: string; view: Record<string, unknown>;
-  /** Shows no draft editor after a second read that failed, until the file is read again. */ locksAfterFailedRead: boolean;
+  /** Locks the draft after a second read that failed, until the file is read again. */ locksAfterFailedRead: boolean;
   /** Tells the page it is busy for as long as the outcome is unknown. */ busyWhileUnknown: boolean;
 }
 const at = { version: 1, revision, readProof, editable: true, scope: 'agent-worktree' };
