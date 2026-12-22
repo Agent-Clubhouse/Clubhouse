@@ -15,6 +15,7 @@ import { approveByVoice, listVoiceApprovals, openVoiceApprovalCall } from '../vo
 import { ChatAgentRuntime, clearChatRuntimes, registerChatRuntime } from './index';
 import { removeAllChatEventListeners } from './chat-event-bus';
 import { FakeChatDriver } from './fake-chat-driver';
+import { chatSessionFoldOf } from '../../../shared/chat/session-folds';
 
 vi.mock('electron', async original => ({
   ...await original<typeof import('electron')>(),
@@ -35,6 +36,7 @@ vi.mock('./chat-transcript', async original => ({
   ...await original<typeof import('./chat-transcript')>(),
   appendChatEvent: async (event: ChatEvent) => { history.push(event); },
   readChatTranscript: async () => [...history],
+  readChatSessionFold: async () => chatSessionFoldOf(history),
 }));
 
 const agentId = 'durable_fixture', projectPath = '/test/project', requestId = 'fixture-request', optionId = 'yes';

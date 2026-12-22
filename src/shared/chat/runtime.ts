@@ -475,6 +475,8 @@ export interface AgentRuntime {
   readTranscript(opts?: { tail?: number; afterSeq?: number; passive?: boolean }): Promise<RuntimeTranscriptSlice>;
   /** Part of the current session for a chat page, without reading all of it (#4449). Chat runtimes only. */
   readTranscriptPage?(opts: Omit<RuntimeTranscriptPageOptions, 'sessionId'>): Promise<RuntimeTranscriptPage>;
+  /** The current session's pending requests, controls and slash commands, without reading all of it. Chat runtimes only. */
+  readSessionFold?(): Promise<ChatSessionFold>;
   /** The first event with this seq, when `sessionId` is the current session's (#4449). Chat runtimes only. */
   readTranscriptEvent?(sessionId: string, seq: number): Promise<ChatEvent | undefined>;
 

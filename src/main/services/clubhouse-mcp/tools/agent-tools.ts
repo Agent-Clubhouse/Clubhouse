@@ -26,7 +26,7 @@ import { getAgentRuntime } from '../../agent-runtime';
 import { deliverToAgent } from '../../deliver-to-agent';
 import { chatEventsToText } from '../../agent-runtime/chat-text';
 import { summarizePendingPermissions, summarizePendingQuestions } from '../../agent-runtime/pending-interaction-summary';
-import { pendingInteractions } from '../../mobile-control';
+import { pendingFold, pendingOf, readRuntimeSessionFold } from '../../../../shared/chat/session-folds';
 import { writeLineThenEnter } from '../../agent-runtime/pty-input';
 import { DEFAULT_PASTE_TIMING } from '../../agent-runtime/pty-runtime';
 import { isAgentStoppingError } from '../../agent-runtime/agent-stopping';
@@ -457,16 +457,15 @@ export function registerAgentTools(): void {
         status.turnState = turnState;
 
         if (turnState === 'waiting_input' || turnState === 'waiting_permission') {
-          let events: import('../../../../shared/chat').ChatEvent[] = [];
+          let requests = pendingFold();
           if (runtime?.kind === 'chat' && typeof runtime.readTranscript === 'function') {
             try {
-              const slice = await runtime.readTranscript();
-              events = slice.events ?? [];
+              requests = (await readRuntimeSessionFold(runtime)).pending;
             } catch {
               // telemetry-exempt: status still resolves without transcript details
             }
           }
-          const pending = pendingInteractions(events);
+          const pending = pendingOf(requests);
           const pendingQuestions = summarizePendingQuestions(pending.pendingQuestions);
           const pendingPermissions = summarizePendingPermissions(pending.pendingPermissions);
           status.pendingQuestions = pendingQuestions;

@@ -73,7 +73,8 @@ import {
   type SessionEndReason,
 } from '../../../shared/chat';
 import type { RuntimeTranscriptPage, RuntimeTranscriptPageOptions } from '../../../shared/chat/runtime';
-import { appendChatEvent, readChatTranscript, readChatTranscriptEvent, readChatTranscriptPage } from './chat-transcript';
+import type { ChatSessionFold } from '../../../shared/chat/session-folds';
+import { appendChatEvent, readChatSessionFold, readChatTranscript, readChatTranscriptEvent, readChatTranscriptPage } from './chat-transcript';
 import { persistDeliveryUnknown } from './delivery-unknown-ledger';
 import { noteNextStartNotice } from './stale-session';
 import { noteDispatcherProcessStopped } from '../clubhouse-mcp/tools/dispatcher-delivery-hold';
@@ -3889,6 +3890,11 @@ export class ChatAgentRuntime implements AgentRuntime {
   async readTranscriptPage(opts: Omit<RuntimeTranscriptPageOptions, 'sessionId'>): Promise<RuntimeTranscriptPage> {
     await this.emitChain;
     return readChatTranscriptPage(this.agentId, { ...opts, sessionId: this.sessionId });
+  }
+
+  async readSessionFold(): Promise<ChatSessionFold> {
+    await this.emitChain;
+    return readChatSessionFold(this.agentId, this.sessionId);
   }
 
   /** What `findFullEvent(readTranscript().events, sessionId, seq)` finds, from only the blocks that can hold it (#4449). */
