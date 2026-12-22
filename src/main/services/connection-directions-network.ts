@@ -22,19 +22,23 @@ export interface WireDirection {
 }
 
 const agentId = (value: unknown): value is string => typeof value === 'string' && value.length <= 200 && !value.includes('@');
-const timestamp = (value: unknown): value is string => typeof value === 'string' && !Number.isNaN(Date.parse(value));
+export const isTimestamp = (value: unknown): value is string => typeof value === 'string' && !Number.isNaN(Date.parse(value));
 const endpoint = (value: unknown): boolean => isRecord(value) && agentId(value.agentId) && typeof value.machine === 'string';
 const keyOf = (row: WireDirection) => directionKey(
   { agentId: row.from.agentId, machineId: row.from.machine.toLowerCase() },
   { agentId: row.to.agentId, machineId: row.to.machine.toLowerCase() },
 );
 
+/** A direction's required fields. Its links and names are checked where they are merged. */
+export function isWireDirection(row: unknown): row is WireDirection {
+  return isRecord(row) && endpoint(row.from) && endpoint(row.to) && typeof row.link === 'boolean'
+    && Array.isArray(row.disabledTools) && isTimestamp(row.updatedAt);
+}
+
 function parseDirections(raw: unknown, max: number): WireDirection[] {
-  if (!Array.isArray(raw) || raw.length > max || raw.some(row => !isRecord(row)
-    || !endpoint(row.from) || !endpoint(row.to) || typeof row.link !== 'boolean'
-    || !Array.isArray(row.disabledTools) || !timestamp(row.updatedAt))) throw new Error('Invalid connection directions.');
+  if (!Array.isArray(raw) || raw.length > max || !raw.every(isWireDirection)) throw new Error('Invalid connection directions.');
   // The shared durable writer validates optional link metadata and clamps clock skew.
-  return raw as WireDirection[];
+  return raw;
 }
 
 export const CONNECTION_DIRECTIONS_REPLICA: ReplicaSpec<WireDirection> = {
@@ -89,7 +93,7 @@ function directionStore(peer: ConnectionDirectionsReplicaPeer, current: () => bo
       const rows = new Map<string, ConnectionDirection>();
       for (const direction of peer.records()) {
         const from = address(direction.from), to = address(direction.to);
-        if (!belongsToPair(from.machineId, to.machineId, peer) || !agentId(from.agentId) || !agentId(to.agentId) || !timestamp(direction.updatedAt)) continue;
+        if (!belongsToPair(from.machineId, to.machineId, peer) || !agentId(from.agentId) || !agentId(to.agentId) || !isTimestamp(direction.updatedAt)) continue;
         const key = directionKey(from, to);
         if ((after === undefined || key > after) && !rows.has(key)) rows.set(key, direction);
       }

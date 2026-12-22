@@ -1,6 +1,5 @@
 import { DELIVERY_RETRY_BASE_MS as RETRY_MS, DELIVERY_RETRY_MAX_MS as RETRY_MAX_MS, DELIVERY_RETRY_MAX_ATTEMPT } from './backoff-constants';
 import { backoff } from './timing';
-import { activeAgentLinks } from '../../shared/connection-grants';
 import { FederationRefusal } from '../../shared/dispatcher-federation-requests';
 import { federationRequestRouter } from './dispatcher-federation-policy';
 /**
@@ -30,22 +29,21 @@ import { AsyncLocalStorage } from 'async_hooks';
 import { randomUUID } from 'crypto';
 import { tel } from '../telemetry/facade';
 import { formatAgentAddress, parseAgentAddress, routeOf } from '../../shared/agent-address';
-import { WAKE_TOOL, localWakeOn, type AgentAddress as ConnectionEnd, type ConnectionDirection } from '../../shared/connection-grants';
+import { WAKE_TOOL, type AgentAddress as ConnectionEnd, type ConnectionDirection } from '../../shared/connection-grants';
 import type { McpToolResult } from './clubhouse-mcp/types';
 import * as annexPeers from './annex-peers';
 import {
-  AGENT_CALL_MAX_BYTES, directEpoch, directMember, isNetworkComputer, offlineAnswer, outgoingEpoch, pairedPeerLifetimes, remoteMachineOf, selfFingerprint,
+  AGENT_CALL_MAX_BYTES, AGENT_CALL_VERSION, CLOCK_SKEW_MS, directEpoch, directMember, isNetworkComputer, offlineAnswer, outgoingEpoch, pairedPeerLifetimes, remoteMachineOf, selfFingerprint,
 } from './annex-agent-call-peers';
 import {
   createRemoteReads, type AuthorizedProjectCatalog, type DispatcherReadQuery, type DispatcherReadRequest, type ProjectCatalogQuery, type ProjectCatalogReadContext,
 } from './annex-remote-reads';
 import { onDevicePresenceChanged } from './annex-device-signal';
+import { createDirectionExchange } from './annex-direction-exchange';
+import { peersFor } from './annex-direction-rows';
 import { onPairingRenewed } from './annex-pairing-renewal';
 import { appLog } from './log-service';
 import { createPeerReconnectScheduler, type PeerReconnectScheduler, type PeerReconnectSubscription } from './peer-reconnect-scheduler';
-import { trackOperation } from './main-stall-monitor';
-import { createSettingsStore, type SettingsCommitPrecondition } from './settings-store';
-import { networkEnabled } from './annex-settings';
 import {
   boundedDeliveryResult, createAnnexDeliveryStore, DeliveryStoreError, deliveryFailure, deliveryHash, DELIVERY_MAX_AGE_MS, DELIVERY_RETENTION_MS,
   agentCallPayloadHash, validGroupAgentCallIntent, type GroupAgentCallIntent,
@@ -53,8 +51,7 @@ import {
 } from './annex-delivery-store';
 import type { AnnexCallContext, AnnexDeliveryEpoch, AnnexDeliveryFailure, AnnexDeliveryReceipt, AnnexDeliveryStatus, AuthenticatedAnnexOrigin } from '../../shared/annex-delivery';
 import {
-  connectionAuthority, connectionDirectionActive, getConnectionDirection, listAllConnectionDirections, onConnectionGrantsChanged, putConnectionDirection,
-  type ConnectionCommitPrecondition,
+  connectionAuthority, connectionDirectionActive, getConnectionDirection, listAllConnectionDirections, onConnectionGrantsChanged,
 } from './connection-grants-store';
 import type { GroupCallAdmission, GroupCallReceiver } from './annex-group-agent-calls';
 import type { WakeGrantAdmission, WakeGrantReceiver } from './annex-agent-wake-grants';
@@ -77,7 +74,6 @@ import { readHeldAgentIdentity, heldAgentIdentityKey, type HeldAgentIdentity } f
 import { peekCachedDurableConfig } from './agent-config';
 import * as heldPtyManager from './pty-manager';
 import { bindCreatedRecords, capturePairing, recordActive } from './pairing-bindings';
-import { exchangeConnectionDirections, receiveConnectionDirections, type ConnectionDirectionsReplicaPeer, type WireDirection } from './connection-directions-network';
 import { textResult } from './clubhouse-mcp/tool-result';
 
 export type { WireDirection } from './connection-directions-network';
@@ -85,7 +81,9 @@ export { AGENT_CALL_MAX_BYTES, isNetworkComputer, remoteMachineOf } from './anne
 export { DISPATCHER_READ_ARGS_MAX_BYTES, validDispatcherReadArgs } from './annex-remote-reads';
 export type { AuthorizedProjectCatalog, DispatcherReadQuery, DispatcherReadRequest, ProjectCatalogQuery, ProjectCatalogReadContext } from './annex-remote-reads';
 
-export const AGENT_CALL_VERSION = 1;
+export { AGENT_CALL_VERSION };
+export { directionSyncPaused, DIRECTIONS_PER_REQUEST, type DirectionSyncOutcome } from './annex-direction-exchange';
+export { rememberRemoteAgentName, remoteAgentName } from './annex-agent-names';
 
 /** Wake, across machines: a switch of its own on the connection, as each connection tool has (D232). */
 export { WAKE_TOOL };
@@ -109,12 +107,6 @@ export const READINESS_RETRY_MS = 15_000;
 export const CONNECTION_CHANGED_RETRY_MS = 5_000;
 const deliveryBackoff = backoff(RETRY_MS, RETRY_MAX_MS);
 const OUTBOX_MAX_TOTAL = 2000;
-/** Directions sent per request, and kept with any one other machine. */
-export const DIRECTIONS_PER_REQUEST = 200;
-const DIRECTIONS_PER_MACHINE = 1000;
-const NAMES_MAX = 2000;
-/** A copy dated further ahead than this is taken as made now: another machine's clock can't pin it forever. */
-const CLOCK_SKEW_MS = 5 * 60_000;
 /** How long a queued message refused as "not connected" is tried again, in case the link hasn't arrived there yet. */
 const NOT_CONNECTED_GRACE_MS = 10 * 60_000;
 
@@ -309,10 +301,6 @@ export function captureControllerPublication(machine: string): FederationPublica
   const epoch = Object.freeze(outgoingEpoch(machine));
   return { epoch, current: () => generation === lifecycle && owner === federation && isNetworkComputer(machine)
     && deliveryHash(epoch) === deliveryHash(outgoingEpoch(machine)) };
-}
-function publicationEpochMatches(raw: unknown, expected: AnnexDeliveryEpoch): boolean {
-  const epoch = raw as AnnexDeliveryEpoch | null;
-  return !!epoch && epoch.sender === expected.receiver && epoch.receiver === expected.sender;
 }
 
 
@@ -2294,445 +2282,15 @@ function replayReceipt(body: AgentCallBody, record: ReceiverDelivery): AgentCall
 
 // ── Keeping both machines' copies of a direction ───────────────────────────
 
-/** Names of agents on other machines, as their machine told this one. */
-const names = createSettingsStore<{ version: number; names: Record<string, string> }>(
-  'annex-agent-names.json',
-  { version: 1, names: {} },
-  undefined,
-  { atomic: true, rollBackFailedSaves: true, audit: { key: 'annex_agent_names' } },
-);
-
-export function remoteAgentName(address: string): string | undefined {
-  return names.get()?.names?.[address];
-}
-
-async function learnNames(learned: Record<string, string>, precondition?: SettingsCommitPrecondition): Promise<void> {
-  if (Object.keys(learned).length === 0) return;
-  await names.update((file) => {
-    const all = { ...(file.names ?? {}), ...learned };
-    const keys = Object.keys(all);
-    // The oldest go first once there are too many.
-    for (const k of keys.slice(0, Math.max(0, keys.length - NAMES_MAX))) delete all[k];
-    return { version: 1, names: all };
-  }, precondition);
-}
-
-/** Remember what an agent on another machine is called, as the person picked it. */
-export async function rememberRemoteAgentName(address: string, name: string): Promise<void> {
-  if (!name || name.length > 200) return;
-  await learnNames({ [address]: name });
-}
-
-function absolute(end: ConnectionEnd, self: string): { agentId: string; machine: string } {
-  return { agentId: end.agentId, machine: (end.machineId ?? self).toLowerCase() };
-}
-
-function relative(end: { agentId: string; machine: string }, self: string): ConnectionEnd {
-  return end.machine.toLowerCase() === self ? { agentId: end.agentId } : { agentId: end.agentId, machineId: end.machine.toLowerCase() };
-}
-
-/** Only the other endpoint receives this direction; sources are never relayed. */
-function peersFor(d: Pick<ConnectionDirection, 'from' | 'to' | 'agentLinks'>, self: string): string[] {
-  return [...new Set([d.from.machineId, d.to.machineId]
-    .filter((machine): machine is string => !!machine && machine.toLowerCase() !== self).map((machine) => machine.toLowerCase()))];
-}
-
-async function toWire(d: ConnectionDirection, self: string): Promise<WireDirection> {
-  const nameOf = async (end: ConnectionEnd) => (end.machineId
-    ? remoteAgentName(formatAgentAddress({ agentId: end.agentId, machine: end.machineId }))
-    : (await describe(end.agentId))?.name);
-  const from = absolute(d.from, self);
-  const to = absolute(d.to, self);
-  const fromName = await nameOf(d.from);
-  const toName = await nameOf(d.to);
-  let toolsProtected: boolean | undefined;
-  if (!d.from.machineId && d.agentLinks?.length) {
-    const { collectSourcesByPair } = await import('./persisted-bindings');
-    const { bySource, failed } = await collectSourcesByPair();
-    const targetId = d.to.machineId ? formatAgentAddress({ agentId: d.to.agentId, machine: d.to.machineId }) : d.to.agentId;
-    const key = `${d.from.agentId}\u0000${targetId}`;
-    toolsProtected = !!d.link || !!d.cardLink || !d.setByAgent || failed.length > 0 || [...bySource].some(([id, keys]) => id !== 'network-agent-connections' && keys.has(key));
-  }
-  return {
-    from: { ...from, ...(fromName && { name: fromName }) },
-    to: { ...to, ...(toName && { name: toName }) },
-    disabledTools: !d.from.machineId && !d.to.machineId && !localWakeOn(d) ? [...new Set([...d.disabledTools, WAKE_TOOL])] : d.disabledTools, link: !!d.link || !!d.cardLink || !!activeAgentLinks(d).length, userLink: !!d.link, cardLink: !!d.cardLink,
-    agentLinks: d.agentLinks ?? [], removedByUser: !!d.removedByUser, ...(d.setByAgent && { setByAgent: d.setByAgent }), ...(toolsProtected !== undefined && { toolsProtected }), updatedAt: d.updatedAt,
-  };
-}
-
 let listDirections: () => ConnectionDirection[] = () => listAllConnectionDirections();
-
-/**
- * Connection directions are exchanged only while Annex Network membership
- * (`networkEnabled`) is on here. Off, the exchange still runs for the
- * controller, with no directions either way; saved ones stay.
- */
-export function directionSyncPaused(): boolean {
-  return !networkEnabled();
-}
-
-class DirectionSyncPausedError extends Error {}
-class DirectionPairingChangedError extends Error {}
-let directionPauseGeneration = 0;
-
-interface DirectionPublicationGuard extends FederationPublicationGuard {
-  membershipCurrent?(): boolean;
-}
-
-/** Capture before awaiting a legacy request body or issuing a direction exchange. */
-export function captureConnectionDirectionsPublication(machine: string): Required<DirectionPublicationGuard> {
-  machine = machine.toLowerCase();
-  const publication = captureControllerPublication(machine), paired = capturePairing(machine);
-  const member = savedMemberPairings.capture(machine);
-  const self = selfFingerprint(), pauseGeneration = directionPauseGeneration;
-  return {
-    epoch: publication.epoch,
-    current: () => publication.current() && paired() && member.current() && selfFingerprint() === self,
-    // A local pause can still exchange controller metadata under this pairing.
-    membershipCurrent: () => pauseGeneration === directionPauseGeneration,
-  };
-}
-
-function captureDirectionReplicaPeer(machine: string): ConnectionDirectionsReplicaPeer {
-  const self = selfFingerprint();
-  if (!self) throw new Error('Connection direction identity unavailable.');
-  machine = machine.toLowerCase();
-  const publication = captureConnectionDirectionsPublication(machine);
-  return {
-    self, machine,
-    publication,
-    paused: () => directionSyncPaused() || !publication.membershipCurrent(),
-    records: () => listDirections().filter(direction => peersFor(direction, self).includes(machine) && connectionDirectionActive(direction)),
-    toWire: direction => toWire(direction, self),
-    merge: async (rows, guard) => {
-      const result = await receiveDirections(machine, { v: AGENT_CALL_VERSION, directions: rows }, Date.now(), guard);
-      if ('error' in result) throw new Error(result.message);
-      return result;
-    },
-  };
-}
-
-/** Captured before awaiting the authenticated HTTP body. */
-export function captureConnectionDirectionsReplicaCurrent(machine: string): () => boolean {
-  const peer = captureDirectionReplicaPeer(machine);
-  return () => peer.publication.current() && !peer.paused();
-}
-
-export function receiveConnectionDirectionsReplica(machine: string, raw: unknown, current: () => boolean): Promise<Record<string, unknown>> {
-  return receiveConnectionDirections(captureDirectionReplicaPeer(machine), raw, current);
-}
-
-function watchDirectionPause(): () => void {
-  let paused = directionSyncPaused();
-  return onDevicePresenceChanged(() => {
-    const next = directionSyncPaused();
-    if (next === paused) return;
-    paused = next;
-    directionPauseGeneration++;
-    if (!paused) {
-      for (const peer of annexPeers.listPeers()) {
-        const machine = peer.fingerprint.toLowerCase();
-        if (isNetworkComputer(machine) && transport?.connected(machine)) void syncThenFlush(machine);
-      }
-    }
-  });
-}
-
-/** How a pass went: directions exchanged, the exchange went through with directions paused at either end, or it didn't get through. */
-export type DirectionSyncOutcome = 'synced' | 'paused' | 'failed';
-
-/** One sync at a time per machine; a change during one sends again after it, and callers wait for the last pass. */
-const syncing = new Map<string, Promise<DirectionSyncOutcome>>();
-const syncAgain = new Set<string>();
-const connectionExchanges = new Map<string, Promise<DirectionSyncOutcome>>();
-
-/** Direction passes and presence-only legacy passes share one transport queue per peer. */
-function queueConnectionExchange(machine: string, share: () => Promise<DirectionSyncOutcome>): Promise<DirectionSyncOutcome> {
-  const previous = connectionExchanges.get(machine) ?? Promise.resolve();
-  const exchange = () => trackOperation('Annex connection exchange', share);
-  const queued = previous.then(exchange, exchange).finally(() => {
-    if (connectionExchanges.get(machine) === queued) connectionExchanges.delete(machine);
-  });
-  connectionExchanges.set(machine, queued);
-  return queued;
-}
-
-/**
- * Sends `machine` every direction this one has with it, and takes the newer of
- * what it answers with: its own share, so both copies meet even when only one
- * of the two can reach the other. Resolves whether the last pass got through
- * with directions exchanged; a pass with directions paused resolves false.
- */
-export async function syncDirectionsWith(machine: string): Promise<boolean> {
-  return await syncDirectionsOutcome(machine) === 'synced';
-}
-
-/** `syncDirectionsWith`, telling a pass with directions paused from one that didn't get through. */
-export function syncDirectionsOutcome(machine: string): Promise<DirectionSyncOutcome> {
-  machine = machine.toLowerCase();
-  const running = syncing.get(machine);
-  if (running) { syncAgain.add(machine); return running; }
-  const generation = lifecycle;
-  const run = (async () => {
-    let outcome: DirectionSyncOutcome = 'failed';
-    // Bounded, so a route that keeps changing ends 'failed' and the caller's timed retry takes over.
-    const MAX_GENERATION_RETRIES = 2;
-    let generationRetries = 0;
-    let retryGeneration = false;
-    try {
-      do {
-        retryGeneration = false;
-        syncAgain.delete(machine);
-        outcome = await queueConnectionExchange(machine, async () => {
-          if (generation !== lifecycle) return 'failed';
-          // Sampled here, not before queueing: a change while waiting in the queue doesn't retire this pass.
-          const activeTransport = transport;
-          const beforeGeneration = activeTransport?.connectionGeneration?.(machine);
-          const result = await exchangeShare(machine);
-          // A reconnect can answer over the reverse link first, then move to the direct connection mid-pass.
-          // That retires the pass, and nothing else reconnects: send it again so waiting messages can go.
-          if (result === 'failed' && generation === lifecycle && generationRetries < MAX_GENERATION_RETRIES
-            && activeTransport && transport === activeTransport && activeTransport.connected(machine)
-            && activeTransport.connectionGeneration?.(machine) !== beforeGeneration) {
-            generationRetries++;
-            retryGeneration = true;
-          }
-          return result;
-        });
-      } while (generation === lifecycle && (retryGeneration || syncAgain.has(machine)));
-      return outcome;
-    } finally {
-      if (generation === lifecycle) syncing.delete(machine);
-    }
-  })();
-  syncing.set(machine, run);
-  return run;
-}
-
-/** This machine's directions with `machine`, as sent: the most recent first, at most one request's worth. */
-async function shareFor(machine: string, self: string): Promise<WireDirection[]> {
-  if (directionSyncPaused()) return [];
-  // A direction made under an earlier pairing with that computer stays here, unsent, until the person turns it back on.
-  const share = listDirections().filter((d) => peersFor(d, self).includes(machine) && connectionDirectionActive(d))
-    .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
-  return Promise.all(share.slice(0, DIRECTIONS_PER_REQUEST).map((d) => toWire(d, self)));
-}
-
-/** A peer without the controller replica still learns presence in the legacy exchange. */
-export async function syncLegacyFederationController(machine: string, current: () => boolean): Promise<void> {
-  machine = machine.toLowerCase();
-  const pairing = captureConnectionDirectionsPublication(machine);
-  const active = () => current() && pairing.current();
-  const outcome = await queueConnectionExchange(machine, async () => active() ? exchangeShare(machine, active) : 'failed');
-  if (outcome === 'failed' && active()) throw new Error('Legacy federation controller exchange failed.');
-}
-
-async function exchangeShare(machine: string, controllerOnlyCurrent?: () => boolean): Promise<DirectionSyncOutcome> {
-  const self = selfFingerprint();
-  if (!self || !transport?.connected(machine) || !isNetworkComputer(machine)) return 'failed';
-  const owner = federation;
-  const connection = transport;
-  const connectionGeneration = connection.connectionGeneration?.(machine);
-  const original = captureConnectionDirectionsPublication(machine);
-  const current = () => original.current() && transport === connection && connection.connected(machine)
-    && connection.connectionGeneration?.(machine) === connectionGeneration && (controllerOnlyCurrent?.() ?? true);
-  const publication = { ...original, current };
-  try {
-    let replicaPaused = false;
-    if (!controllerOnlyCurrent && connection.postDirectionReplica && !directionSyncPaused()) {
-      const peer = captureDirectionReplicaPeer(machine);
-      const outcome = await exchangeConnectionDirections(peer, connection.postDirectionReplica, current);
-      if (outcome === 'synced') return outcome;
-      if (!publication.current()) return 'failed';
-      replicaPaused = outcome === 'paused';
-    }
-
-    // Older peers still exchange directions and controller metadata together.
-    // Both paused cases keep the legacy controller exchange without sending directions.
-    const shared = controllerOnlyCurrent || replicaPaused ? [] : await shareFor(machine, self);
-    if (!publication.current()) return 'failed';
-    const pausedHere = directionSyncPaused();
-    if (!controllerOnlyCurrent && !pausedHere && !publication.membershipCurrent()) return 'failed';
-    const directions = replicaPaused || pausedHere ? [] : shared;
-    const response = await connection.post(machine, '/api/v1/network/connections', { v: AGENT_CALL_VERSION, directions: directions as unknown as Record<string, unknown>[], ...(owner && { controller: owner.local(), epoch: publication.epoch }) });
-    if (response.status !== 200 || !publication.current()) return 'failed';
-    const answer = response.body as { controller?: unknown; epoch?: unknown; directionsPaused?: unknown } | null;
-    if ((answer?.epoch !== undefined || (owner && answer?.controller !== undefined)) && !publicationEpochMatches(answer?.epoch, publication.epoch)) return 'failed';
-    if (owner && answer?.controller !== undefined) {
-      await owner.learn(machine, answer.controller, publication);
-    }
-    if (!publication.current()) return 'failed';
-    if (controllerOnlyCurrent || answer?.directionsPaused === true) return 'paused';
-    // An earlier replica refusal is no proof the peer is still paused. It received
-    // an empty share, so an unmarked reply must leave the outbox waiting for a new pass.
-    if (replicaPaused) return 'failed';
-    const pausedHereCounts = (): DirectionSyncOutcome => (directionSyncPaused() && publicationEpochMatches(answer?.epoch, publication.epoch) ? 'paused' : 'failed');
-    if (pausedHere || directionSyncPaused()) return pausedHereCounts();
-    if (!publication.membershipCurrent()) return 'failed';
-    const theirs = (response.body as { directions?: unknown } | null)?.directions;
-    if (Array.isArray(theirs) && theirs.length > 0) {
-      const taken = await receiveDirections(machine, { v: AGENT_CALL_VERSION, directions: theirs }, Date.now(), publication);
-      if ('directionsPaused' in taken) return pausedHereCounts();
-      if ('error' in taken && taken.error === 'pairing_changed') return 'failed';
-    }
-    return publication.current() && publication.membershipCurrent() ? 'synced' : 'failed';
-  } catch (err) {
-    // telemetry-exempt: logged; the next connect or change sends them again.
-    appLog('core:annex', 'warn', 'Could not exchange connections with another machine', { meta: { error: err instanceof Error ? err.message : String(err) } });
-    return 'failed';
-  }
-}
-
-/** What this machine answers a sync from `machine` with: its own share, for the sender to take the newer of. */
-export async function shareForAnswer(machine: string): Promise<WireDirection[]> {
-  const self = selfFingerprint();
-  return self && isNetworkComputer(machine) ? shareFor(machine.toLowerCase(), self) : [];
-}
-
-/**
- * Directions `senderMachine` (a computer in the network) says it has with this
- * one. Only directions between an agent here and one on the sender's machine
- * are taken, and only for agents here that exist; the newer copy wins.
- */
-export async function receiveDirections(senderMachine: string, raw: unknown, now = Date.now(), authenticated?: DirectionPublicationGuard): Promise<{ applied: number; directionsPaused?: true } | AgentCallRefusal> {
-  const self = selfFingerprint();
-  const machine = senderMachine.toLowerCase();
-  const list = (raw as { v?: unknown; directions?: unknown } | null);
-  if (!self || !list || list.v !== AGENT_CALL_VERSION || !Array.isArray(list.directions) || list.directions.length > DIRECTIONS_PER_REQUEST) {
-    return { status: 400, error: 'invalid_connections', message: 'The connections were not in a form this computer reads.' };
-  }
-  const publication = authenticated ?? captureConnectionDirectionsPublication(machine);
-  const metadata = raw as { controller?: unknown; epoch?: unknown };
-  if (!publication.current() || (publication.membershipCurrent?.() === false && !directionSyncPaused())
-    || (metadata.epoch !== undefined && !publicationEpochMatches(metadata.epoch, publication.epoch))) {
-    return { status: 403, error: 'pairing_changed', message: 'The network pairing changed during this connection exchange.' };
-  }
-  if (federation && metadata.controller !== undefined) {
-    if (!publicationEpochMatches(metadata.epoch, publication.epoch)) return { status: 400, error: 'invalid_controller_epoch', message: 'Controller publication requires its authenticated network pairing.' };
-    await federation.learn(machine, metadata.controller, publication);
-    if (!publication.current()) return { status: 403, error: 'pairing_changed', message: 'The network pairing changed before controller publication committed.' };
-  }
-  // Lead is retired (#5646): an older build's `extra.lead` is ignored and never stored.
-  // Membership off here: the controller above is taken, no direction is.
-  if (directionSyncPaused()) return { applied: 0, directionsPaused: true };
-  const precondition: ConnectionCommitPrecondition = {
-    prepare: async () => {},
-    check: () => {
-      if (!publication.current()) throw new DirectionPairingChangedError('The network pairing changed during this connection exchange.');
-      if (directionSyncPaused()) throw new DirectionSyncPausedError('Connection direction sync is paused.');
-      if (publication.membershipCurrent?.() === false) throw new DirectionPairingChangedError('The network pairing changed during this connection exchange.');
-    },
-  };
-  let applied = 0;
-  try {
-    precondition.check();
-    // Links count toward the cap; a link turned off (a deleted agent's, say) doesn't.
-    let kept = listDirections().filter((d) => peersFor(d, self).includes(machine) && (!!d.link || !!d.cardLink || !!activeAgentLinks(d).length)).length;
-    const learned: Record<string, string> = {};
-    for (const entry of list.directions as WireDirection[]) {
-      precondition.check();
-      const ok = entry && entry.from && entry.to && typeof entry.from.agentId === 'string' && typeof entry.to.agentId === 'string'
-        && typeof entry.from.machine === 'string' && typeof entry.to.machine === 'string' && Array.isArray(entry.disabledTools)
-        && entry.from.agentId.length <= 200 && entry.to.agentId.length <= 200
-        && typeof entry.updatedAt === 'string' && !Number.isNaN(Date.parse(entry.updatedAt))
-        && !entry.from.agentId.includes('@') && !entry.to.agentId.includes('@');
-      if (!ok) continue;
-      const machines = [entry.from.machine.toLowerCase(), entry.to.machine.toLowerCase()];
-      if (machines.some((m) => m !== self && !isNetworkComputer(m))) continue;
-      const legacyPair = machines.includes(self) && machines.includes(machine);
-      // Both this computer and the authenticated sender must be endpoints.
-      if (!legacyPair) continue;
-      const from = relative(entry.from, self);
-      const to = relative(entry.to, self);
-      const localEnds = [from, to].filter((end) => !end.machineId);
-      if (federationDirection(from, to)) continue;
-      const current = getConnectionDirection(from, to);
-      if (typeof entry.link !== 'boolean') continue;
-      const legacyCard = typeof entry.userLink !== 'boolean' && entry.link && !!current?.cardLink;
-      const userLink = typeof entry.userLink === 'boolean' ? entry.userLink : legacyCard ? !!current?.link : entry.link;
-      const cardLink = entry.cardLink === true || legacyCard;
-      const agentLinks = Array.isArray(entry.agentLinks) ? entry.agentLinks.filter((link) => {
-        if (!link || typeof link.agentId !== 'string' || !link.agentId || link.agentId.length > 200
-          || typeof link.machineId !== 'string' || (link.machineId.toLowerCase() !== self && !isNetworkComputer(link.machineId.toLowerCase()))
-          || typeof link.createdAt !== 'string' || Number.isNaN(Date.parse(link.createdAt))) return false;
-        if (link.machineId.toLowerCase() === machine) return true;
-        if (typeof link.removedAt !== 'string' || Number.isNaN(Date.parse(link.removedAt))) return false;
-        // A non-creator can remove a source as the user, or clear an existing
-        // user-removal tombstone when this endpoint explicitly reconnects.
-        return link.removedByUser === true || !!current?.agentLinks?.some((saved) => saved.agentId === link.agentId
-          && saved.machineId === link.machineId.toLowerCase() && saved.removedByUser);
-      }).slice(0, 50).map((link) => ({
-        agentId: link.agentId, machineId: link.machineId.toLowerCase(),
-        createdAt: Date.parse(link.createdAt) > now + CLOCK_SKEW_MS ? new Date(now).toISOString() : link.createdAt,
-        ...(typeof link.name === 'string' && link.name.length <= 200 && { name: link.name }),
-        ...(typeof link.removedAt === 'string' && !Number.isNaN(Date.parse(link.removedAt)) && { removedAt: Date.parse(link.removedAt) > now + CLOCK_SKEW_MS ? new Date(now).toISOString() : link.removedAt }),
-        ...(link.removedByUser === true && { removedByUser: true }),
-      })) : [];
-      const active = !!userLink || cardLink || agentLinks.some((link) => !link.removedAt);
-      if (active && !entry.link) continue; // Both the legacy flag and the source list must agree.
-      // A link only for an agent here that exists; a link turned off only matters where there's one to turn off.
-      if (localEnds.length === 0 && !current) continue;
-      if (active || agentLinks.length > 0) {
-        if ((await Promise.all(localEnds.map((end) => describe(end.agentId)))).some((found) => !found)) continue;
-      } else if (!current) continue;
-      if (active && !current?.link && !current?.cardLink && !activeAgentLinks(current).length && kept >= DIRECTIONS_PER_MACHINE) continue;
-      precondition.check();
-      const updatedAt = Date.parse(entry.updatedAt) > now + CLOCK_SKEW_MS ? new Date(now).toISOString() : entry.updatedAt;
-      const tools = [...new Set(entry.disabledTools.filter((t): t is string => typeof t === 'string' && t.length > 0 && t.length <= 100))].slice(0, 50);
-      // An agent-authored update can add its source, but cannot overwrite a person's source or saved switches.
-      const agentAuthored = typeof entry.setByAgent === 'string' && agentLinks.some((l) => l.agentId === entry.setByAgent && l.machineId === machine && !l.removedAt);
-      const untrustedAgentClaim = typeof entry.setByAgent === 'string' && !agentAuthored;
-      const explicitReconnect = entry.removedByUser === false && !entry.setByAgent && (!!userLink || cardLink);
-      if (current?.removedByUser && !explicitReconnect && agentAuthored) continue;
-      let protectUserTools = untrustedAgentClaim || (!!current && (agentAuthored && (current.setByAgent !== entry.setByAgent || !!current.link || !!current.cardLink)));
-      let protectedLive: { disabledTools?: string[]; enabledTools?: string[] } | undefined;
-      if (untrustedAgentClaim && !current) continue;
-      if (agentAuthored && !from.machineId) {
-        const { collectSourcesByPair } = await import('./persisted-bindings');
-        const { bySource, failed } = await collectSourcesByPair();
-        const targetId = to.machineId ? formatAgentAddress({ agentId: to.agentId, machine: to.machineId }) : to.agentId;
-        const key = `${from.agentId}\u0000${targetId}`;
-        if (failed.length || [...bySource].some(([id, keys]) => id !== 'network-agent-connections' && keys.has(key))) {
-          protectUserTools = true;
-          const { bindingManager } = await import('./clubhouse-mcp/binding-manager');
-          protectedLive = bindingManager.getBindingsForAgent(from.agentId).find((binding) => binding.targetId === targetId);
-          if (!current && !protectedLive) continue; // An unreadable source must not have its switches guessed.
-        }
-      }
-      const effectiveUserLink = protectUserTools || !legacyPair ? !!current?.link : userLink;
-      const effectiveCardLink = protectUserTools ? !!current?.cardLink : cardLink;
-      // Checked again before each write, and by the store once the write holds its lock and before it saves:
-      // turned off meanwhile, what was written stays and nothing more is.
-      precondition.check();
-      const wrote = await putConnectionDirection({
-        from, to, disabledTools: protectUserTools ? current?.disabledTools ?? protectedLive?.disabledTools ?? [] : tools,
-        ...(!from.machineId && !to.machineId && (protectUserTools ? localWakeOn(current, protectedLive?.enabledTools) : !tools.includes(WAKE_TOOL)) && { enabledTools: [WAKE_TOOL] }),
-        ...(effectiveUserLink && { link: { createdAt: current?.link?.createdAt ?? updatedAt } }),
-        ...(effectiveCardLink && { cardLink: { createdAt: current?.cardLink?.createdAt ?? updatedAt } }),
-        ...((entry.removedByUser === true && !entry.setByAgent) || (current?.removedByUser && !explicitReconnect) ? { removedByUser: true } : {}),
-        ...(agentLinks.length && { agentLinks }),
-        ...(entry.from.machine.toLowerCase() === machine && typeof entry.toolsProtected === 'boolean' && { agentToolsProtected: entry.toolsProtected }),
-        ...(!protectUserTools && agentAuthored && typeof entry.setByAgent === 'string' && entry.setByAgent.length <= 200 && { setByAgent: entry.setByAgent }),
-        ...(protectUserTools && current?.setByAgent && { setByAgent: current.setByAgent }),
-        updatedAt: protectUserTools && current ? current.updatedAt : updatedAt,
-      }, { allowUserReconnect: true, precondition });
-      if (!wrote) continue;
-      applied++;
-      if (active && !current?.link && !current?.cardLink && !activeAgentLinks(current).length) kept++;
-      for (const remoteEnd of [entry.from, entry.to].filter((end) => end.machine.toLowerCase() !== self)) {
-        if (typeof remoteEnd.name === 'string' && remoteEnd.name.length > 0 && remoteEnd.name.length <= 200) learned[formatAgentAddress({ agentId: remoteEnd.agentId, machine: remoteEnd.machine })] = remoteEnd.name;
-      }
-    }
-    await learnNames(learned, precondition);
-    precondition.check();
-    return { applied };
-  } catch (err) { // telemetry-exempt: return the expected authority refusal; the caller reports storage errors
-    if (err instanceof DirectionPairingChangedError) return { status: 403, error: 'pairing_changed', message: err.message };
-    if (err instanceof DirectionSyncPausedError) return { applied, directionsPaused: true };
-    throw err;
-  }
-}
+const directions = createDirectionExchange({
+  transport: () => transport, federation: () => federation, lifecycle: () => lifecycle, listDirections: () => listDirections(), describe,
+  pairings: savedMemberPairings, capturePublication: captureControllerPublication, catchUp: machine => { void syncThenFlush(machine); },
+});
+export const {
+  captureConnectionDirectionsPublication, captureConnectionDirectionsReplicaCurrent, receiveConnectionDirectionsReplica, receiveDirections, shareForAnswer,
+  syncDirectionsWith, syncDirectionsOutcome, syncLegacyFederationController,
+} = directions;
 
 // ── Startup ────────────────────────────────────────────────────────────────
 
@@ -2804,7 +2362,7 @@ export function startAgentCalls(options: StartAgentCallsOptions): () => void {
   if (options.listDirections) listDirections = options.listDirections;
   const offReadPairings = onDevicePresenceChanged(() => remoteReads.observePairings());
   const offPairingRenewed = onPairingRenewed(renewAgentReadPairings);
-  const offDirectionPause = watchDirectionPause();
+  const offDirectionPause = directions.watchDirectionPause();
   stopReconnect?.();
   const reconnectScheduler = options.reconnect ?? createPeerReconnectScheduler((listener) => options.transport.onConnected(listener));
   const subscription = reconnectScheduler.subscribe({
@@ -2889,8 +2447,7 @@ export function _resetAgentCallsForTesting(): void {
   limits.clear();
   seenCalls.clear();
   flushing.clear();
-  syncing.clear();
-  syncAgain.clear();
+  directions.clear();
   reconnectSubscription?.cancelAllRetries();
   if (noticeRetryTimer) clearTimeout(noticeRetryTimer);
   noticeRetryTimer = undefined;
