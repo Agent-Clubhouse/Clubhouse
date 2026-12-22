@@ -46,7 +46,7 @@ const isSeparator = (e: MenuEntry): e is MenuSeparator => 'separator' in e;
 const ITEMS = '[role="menuitem"]:not([aria-disabled="true"])';
 const MARGIN = 8;
 
-export function PopupMenu({ items, position, label, testId, minWidth = 180, layer, onClose }: {
+export function PopupMenu({ items, position, label, testId, minWidth = 180, layer, above, onClose }: {
   items: MenuEntry[];
   /** Viewport point the menu opens at; it's kept on screen. */
   position: { x: number; y: number };
@@ -54,6 +54,8 @@ export function PopupMenu({ items, position, label, testId, minWidth = 180, laye
   testId: string;
   minWidth?: number;
   layer?: MenuLayer;
+  /** Open upward: `position.y` is the menu's bottom edge. */
+  above?: boolean;
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -98,9 +100,9 @@ export function PopupMenu({ items, position, label, testId, minWidth = 180, laye
     const { width, height } = el.getBoundingClientRect();
     setPos({
       left: Math.max(MARGIN, Math.min(x, window.innerWidth - width - MARGIN)),
-      top: Math.max(MARGIN, Math.min(y, window.innerHeight - height - MARGIN)),
+      top: Math.max(MARGIN, Math.min(above ? y - height : y, window.innerHeight - height - MARGIN)),
     });
-  }, [x, y, items.length]);
+  }, [x, y, above, items.length]);
 
   const onKeyDown = (e: React.KeyboardEvent) => {
     const all = [...(ref.current?.querySelectorAll<HTMLElement>(ITEMS) ?? [])];
