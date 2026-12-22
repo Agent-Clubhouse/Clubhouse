@@ -9,7 +9,7 @@ import { useControllerAskStore } from './controllerAsks';
  * pre-fills or focuses the card; a click does, and the call goes on.
  */
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { VOICE_DISPATCHER_FLAG } from '../../../shared/voice';
 import type { Agent } from '../../../shared/types';
 import type { DispatcherState } from '../../../shared/dispatcher-types';
@@ -20,6 +20,7 @@ import { useDispatcherStore } from './dispatcherStore';
 import { VoiceControls } from './voice/VoiceControls';
 import { VoiceCallHost } from './voice/VoiceCallHost';
 import { voiceCall } from './voice/voiceCallStore';
+import { CosmicIndicatorV3 } from './voice/indicator/CallIndicator';
 import { VoiceCallPill } from './voice/VoiceCallPill';
 import { VoiceCallApprovals } from './VoiceCallApprovals';
 import { fakeMain, type FakeMain } from './voice/__tests__/voice-fakes';
@@ -164,6 +165,8 @@ function expectCallGoesOn() {
   expect(main.stopSession).not.toHaveBeenCalled();
 }
 
+// The indicator loads with the first call (#4515); these tests are about what it shows once it has.
+beforeAll(async () => { await CosmicIndicatorV3.preload(); });
 beforeEach(() => {
   seq = 0;
   useControllerAskStore.setState({ agentId: null, snapshot: undefined });

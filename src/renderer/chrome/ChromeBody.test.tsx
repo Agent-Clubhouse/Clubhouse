@@ -14,9 +14,11 @@ vi.mock('./pages/NewAgentPage', () => ({ NewAgentPage: ({ request }: { request: 
 
 import { ChromeBody } from './ChromeBody';
 import { HelpView } from '../features/help/LazyHelp';
+import { NewAgentPage } from './pages/LazyNewAgentPage';
 import { DEFAULT_PANEL, panelScopeKey, useAgentPanelStore } from './agentPanelStore';
 import { useChromeFlagStore } from './chromeFlag';
 import { useChromeStore } from './chromeStore';
+import { GroupProjectsPane } from './coreAppViews';
 import { useGroupProjectsNavStore } from '../features/group-projects/groupProjectsNavStore';
 import { useUIStore } from '../stores/uiStore';
 import { useProjectStore } from '../stores/projectStore';
@@ -27,7 +29,7 @@ import { openDispatcher } from '../features/dispatcher/dispatcherNav';
 import { DISPATCHER_OFF } from '../../shared/dispatcher-types';
 
 // These views load on first open; have them ready so tests see the page at once.
-beforeAll(async () => { await HelpView.preload(); });
+beforeAll(async () => { await Promise.all([HelpView.preload(), NewAgentPage.preload(), GroupProjectsPane.preload()]); });
 
 beforeEach(() => {
   useChromeFlagStore.setState({ enabled: true });

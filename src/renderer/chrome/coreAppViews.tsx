@@ -1,6 +1,9 @@
 import type { ComponentType } from 'react';
-import { GroupProjectsPane } from '../features/group-projects/GroupProjectsPane';
+import { lazyView } from '../components/lazy-view';
 import { GROUP_PROJECTS_VIEW_ID } from './coreAppItems';
+
+/** Group Projects loads the first time it opens (#4515). */
+export const GroupProjectsPane = lazyView('Group Projects', async () => (await import('../features/group-projects/GroupProjectsPane')).GroupProjectsPane);
 
 /** The main-pane views of the core app-row entries, by id. Consulted before any plugin's app view. */
 const CORE_APP_VIEWS: Record<string, ComponentType> = {

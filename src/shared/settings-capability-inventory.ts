@@ -455,7 +455,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
 
     {"file":"src/renderer/features/command-palette/command-actions.ts","sha256":"cac7623c0f6875004b4ccb93d07cf213cbdac1153bee5ce4d572892f1a1d2c5a"},
     {"file":"src/renderer/chrome/ChromeTitleBar.tsx","sha256":"1a882b868316be59f6236c1710a21307ffeeff236db0669fd18259dd969e758e"},
-    {"file":"src/renderer/chrome/ChromeBody.tsx","sha256":"f2875020bc4bfa3f473fbc9b0255156a5b08af958d7397029f7ce975e4608985"},
+    {"file":"src/renderer/chrome/ChromeBody.tsx","sha256":"4356ef82c1a52dead23153436f5cb00c4a0e9bdf809958619978df6bc9b87018"},
     {"file":"src/renderer/chrome/agentPanelScope.ts","sha256":"85d170b21c19d9216fe4301ab71ea8bc04a520db7387bf059b55c6218ed47c9d"},
     {"file":"src/renderer/chrome/agentPanelStore.ts","sha256":"78676707bb492701fd920a2809a81154182344eac43f8d98f1431415a8bbbb6c"},
     {"file":"src/renderer/chrome/AgentPanelShell.tsx","sha256":"d11618821cad08f7b87210a7c8805d8301c009c2d5b6d1e949004031d4a36e96"},

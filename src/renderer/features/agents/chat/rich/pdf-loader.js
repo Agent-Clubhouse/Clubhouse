@@ -1,9 +1,6 @@
-// Plain JavaScript on purpose (as src/main/telemetry/lazy-chunks.js). ts-loader
-// compiles our TypeScript with `module: commonjs`, which rewrites `import()`
-// into `require()` and would inline pdf.js into the renderer bundle, and
-// rejects `import.meta`. webpack parses this file natively: pdf.js becomes a
-// lazy chunk loaded the first time a PDF preview opens, and its worker an
-// asset of its own.
+// Plain JavaScript on purpose: tsconfig.json sets `module: "commonjs"`, so tsc
+// rejects `import.meta`. webpack makes pdf.js a lazy chunk loaded the first
+// time a PDF preview opens, and its worker an asset of its own.
 
 /** pdf.js and the helpers that drive it, loaded on first use. */
 export function loadPdfDocument() {

@@ -20,6 +20,11 @@ const features = {
   Help: /\/features\/help\/(?:help-content\.ts|HelpView\.tsx|content\/.*\.md)$/,
   'Welcome tour': /\/features\/welcome-tour\/(?:WelcomeTour\.tsx|scenes\/.+)$/,
   Feedback: /\/features\/feedback\/FeedbackReviewDialog\.tsx$/,
+  'Agent settings': /\/features\/agents\/(?:Remote)?AgentSettingsView\.tsx$/,
+  'Agent builder': /\/features\/managed\/ManagedBuilder\.tsx$/,
+  'New agent page': /\/chrome\/pages\/NewAgentPage\.tsx$/,
+  'Group Projects': /\/features\/group-projects\/GroupProjectsPane\.tsx$/,
+  'Call indicator': /\/voice\/indicator-v3\/CosmicIndicatorV3\.tsx$/,
 };
 const lazy = [];
 async function walk(dir) {
