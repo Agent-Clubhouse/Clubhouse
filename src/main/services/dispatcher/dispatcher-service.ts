@@ -14,7 +14,7 @@
  * one created before #2901 still has `persona: 'dispatcher'` in its config,
  * which nothing reads.
  *
- * On by default in the new layout: a missing switch creates the agent's record
+ * On by default: a missing switch creates the agent's record
  * and writes its instructions. The controller starts idle when enabled, with
  * no first prompt: launch opens a session without requesting a model turn.
  * See resolveDispatcherEnablement for the rules.
@@ -72,15 +72,13 @@ import { AGENT_COLORS } from '../../../shared/name-generator';
 import type { DispatcherState } from '../../../shared/dispatcher-types';
 import type { DurableAgentConfig, DurableConfigUpdates } from '../../../shared/types';
 import { agentRegistry } from '../agent-registry';
-import { newChromeEnabled } from '../../window-chrome';
-import { DISPATCHER_CLASSIC_MESSAGE } from '../../../shared/dispatcher-types';
 import { getDispatcherChatPath, getDispatcherPath, isDispatcherChatPath, isDispatcherCoordinatorPath } from './dispatcher-paths';
 import { isEmptyMirror, mirrorUpdates } from './dispatcher-identity';
 import { registerConcealedTools } from '../agent-runtime/concealed-tools';
 import { hasChatStartInFlight } from '../agent-runtime/chat-spawn';
 import { dispatcherNeedsRestart } from '../clubhouse-mcp/tools/dispatcher-delivery-hold';
 import { dispatcherRecoveryBudget } from './dispatcher-recovery-budget';
-import { dispatcherEnablement, getSettings as getDispatcherSettings, isDispatcherEnabled, updateSettings } from './dispatcher-settings';
+import { dispatcherEnablement, isDispatcherEnabled, updateSettings } from './dispatcher-settings';
 import { behaviorAuto, getDispatcherBehavior, resolveDispatcherModels, saveDispatcherBehavior } from './dispatcher-behavior';
 import { onHelperRoutingChanged } from '../helper-routing';
 import type { DispatcherBehavior, DispatcherRole } from '../../../shared/dispatcher-behavior';
@@ -297,7 +295,7 @@ export function getDispatcherState(): DispatcherState {
     flagOn: true,
     savedOn,
     offReason: reason,
-    classic: !newChromeEnabled(),
+    classic: false,
     running: workRunning || chatRunning,
     workRunning,
     requestsUnderWay: requestsUnderWay(),
@@ -1196,14 +1194,9 @@ export function initDispatcher(): Promise<void> {
 
 /**
  * Turn the Dispatcher on or off from Settings > Dispatcher or a phone. Resolves
- * with the new state. Off always works. On is refused, with nothing saved, where
- * it couldn't take effect: in the classic layout unless its saved value is
- * already on (#2565). On doesn't start the controller (#5687).
+ * with the new state. On doesn't start the controller (#5687).
  */
 export async function setDispatcherEnabled(on: boolean): Promise<DispatcherState> {
-  if (on && getDispatcherSettings().enabled !== true) {
-    if (!newChromeEnabled()) throw new Error(DISPATCHER_CLASSIC_MESSAGE);
-  }
   if (on !== isDispatcherEnabled()) switchGeneration++;
   await updateSettings((current) => ({ ...current, enabled: on }));
   await enqueue(reconcile);

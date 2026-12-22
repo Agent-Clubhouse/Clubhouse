@@ -2,14 +2,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 /** `config` is the chat a phone sees (#3036); `coordinatorId` the hidden agent that keeps the Dispatcher's id. */
 const S = vi.hoisted(() => ({
-  enabled: false, newLayout: true, running: false, classicUnsaved: false, requestsUnderWay: 0, voiceCallActive: false,
+  enabled: false, running: false, requestsUnderWay: 0, voiceCallActive: false,
   config: { id: 'durable_d', name: 'Dispatcher', color: 'indigo', createdAt: '2026-01-01' } as Record<string, unknown> | null,
   coordinatorId: 'durable_coordinator',
 }));
 
 vi.mock('./dispatcher/dispatcher-service', () => {
-  const state = () => ({ enabled: S.enabled, flagOn: true, savedOn: S.enabled, classic: !S.newLayout, running: S.running,
-    offReason: S.enabled ? null : S.classicUnsaved ? 'classic_layout' : 'switch_off', agentId: S.config ? S.coordinatorId : null,
+  const state = () => ({ enabled: S.enabled, flagOn: true, savedOn: S.enabled, classic: false, running: S.running,
+    offReason: S.enabled ? null : 'switch_off', agentId: S.config ? S.coordinatorId : null,
     path: S.config ? '/base/dispatcher' : null, config: S.config ? { ...S.config, id: S.coordinatorId } : null,
     chatAgentId: (S.config?.id as string) ?? null, chatPath: S.config ? '/base/dispatcher-chat' : null, chatRunning: S.running, requestsUnderWay: S.requestsUnderWay, voiceCallActive: S.voiceCallActive });
   return {
@@ -26,24 +26,19 @@ vi.mock('./dispatcher/dispatcher-service', () => {
     setDispatcherEnabled: vi.fn(async (on: boolean) => { S.enabled = on; return state(); }),
   };
 });
-vi.mock('../window-chrome', () => ({ newChromeEnabled: () => S.newLayout }));
 
 import * as dispatcher from './dispatcher/dispatcher-service';
 import {
-  activeDispatcher, assertDispatcherCommand, dispatcherCapability, dispatcherChange, dispatcherCommandsWhileOff, dispatcherFolderProject,
+  DISPATCHER_LAYOUT_OFF_CODE, activeDispatcher, assertDispatcherCommand, dispatcherCapability, dispatcherChange, dispatcherCommandsWhileOff, dispatcherFolderProject,
   dispatcherOffFields, dispatcherShellProject, dispatcherSnapshotFlags, isDisabledDispatcherId, isDispatcherChatLockedByVoice, phoneChatEvent, phoneChatEvents, setDispatcherEnabledFromPhone,
 } from './mobile-dispatcher';
 import { setOtherVoiceBusy } from './voice/voice-busy';
 import type { ChatEvent } from '../../shared/chat';
 
 const allow = () => {};
-async function refusal(promise: Promise<unknown>) {
-  try { await promise; } catch (e) { return e as { code: string; statusCode: number }; }
-  throw new Error('expected a refusal');
-}
 
 beforeEach(() => {
-  Object.assign(S, { enabled: false, newLayout: true, running: false, classicUnsaved: false, requestsUnderWay: 0, voiceCallActive: false, config: { id: 'durable_d', name: 'Dispatcher', color: 'indigo', createdAt: '2026-01-01' } });
+  Object.assign(S, { enabled: false, running: false, requestsUnderWay: 0, voiceCallActive: false, config: { id: 'durable_d', name: 'Dispatcher', color: 'indigo', createdAt: '2026-01-01' } });
   setOtherVoiceBusy(null);
   vi.mocked(dispatcher.setDispatcherEnabled).mockClear();
 });
@@ -121,7 +116,6 @@ describe('the one list of commands', () => {
   const STATES: Array<[name: string, state: Partial<typeof S>, reason: string, code: string]> = [
     ['switched_off', { enabled: false }, 'switched_off', 'dispatcher_off'],
     ['switched_off running', { enabled: false, running: true }, 'switched_off', 'dispatcher_off'],
-    ['classic_layout', { enabled: false, newLayout: false, classicUnsaved: true }, 'classic_layout', 'dispatcher_off'],
   ];
 
   it.each(STATES)('%s: what is advertised is exactly what is accepted', (_name, state, reason, code) => {
@@ -214,20 +208,16 @@ describe('dispatcher.setEnabled', () => {
     expect(dispatcher.setDispatcherEnabled).toHaveBeenCalledTimes(2);
   });
 
-  it('refuses turning it on on the classic layout, as Settings > Dispatcher does', async () => {
-    S.newLayout = false;
-    expect(await refusal(setDispatcherEnabledFromPhone(true, allow))).toMatchObject({
-      code: 'dispatcher_layout_off', statusCode: 409, detail: 'The Dispatcher needs the new layout. Turn off Classic layout in Settings > Display & UI on the desktop, then restart Clubhouse.',
-    });
-    expect(dispatcher.setDispatcherEnabled).not.toHaveBeenCalled();
+  it('never refuses for the layout, whose reserved code stays as phones know it (#3983)', async () => {
+    expect(DISPATCHER_LAYOUT_OFF_CODE).toBe('dispatcher_layout_off');
+    expect(dispatcherCapability()).toMatchObject({ enabled: false, newLayout: true, offReason: 'switched_off' });
+    expect(await setDispatcherEnabledFromPhone(true, allow)).toMatchObject({ enabled: true });
   });
 
-  it('lets one that is still on be turned off on the classic layout, and leaves one that is on alone', async () => {
+  it('leaves one that is on alone', async () => {
     S.enabled = true;
-    S.newLayout = false;
     expect(await setDispatcherEnabledFromPhone(true, allow)).toMatchObject({ enabled: true });
     expect(dispatcher.setDispatcherEnabled).not.toHaveBeenCalled();
-    expect(await setDispatcherEnabledFromPhone(false, allow)).toMatchObject({ enabled: false });
   });
 
   it('rechecks authorization before changing anything', async () => {

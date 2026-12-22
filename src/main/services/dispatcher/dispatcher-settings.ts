@@ -1,8 +1,6 @@
 import { createSettingsStore } from '../settings-store';
 import * as experimentalSettings from '../experimental-settings';
-import { newChromeEnabled, peekNewChromeEnabledForDisplay } from '../../window-chrome';
 import { resolveDispatcherEnablement, type DispatcherEnablement } from '../../../shared/dispatcher-types';
-import { isGraduatedFlagOn } from '../../../shared/graduated-flags';
 import type { DispatcherBehavior } from '../../../shared/dispatcher-behavior';
 import type { DispatcherModelsBefore, SavedDispatcherModels } from '../../../shared/dispatcher-models';
 import type { DispatcherPersonality } from '../../../shared/dispatcher-personality';
@@ -45,8 +43,8 @@ export function dispatcherEnablement(): DispatcherEnablement {
   const saved: unknown = store.get().enabled;
   return resolveDispatcherEnablement({
     saved: typeof saved === 'boolean' ? saved : undefined,
-    graduatedFlagOn: isGraduatedFlagOn(experimentalSettings.getSettings(), DISPATCHER_FLAG),
-    newLayout: newChromeEnabled(),
+    // Off while the flags file can't be read: a saved opt-out may be in it. The switch above still wins.
+    graduatedFlagOn: experimentalSettings.isGraduatedFeatureOn(DISPATCHER_FLAG),
   });
 }
 
@@ -55,7 +53,7 @@ export function isDispatcherEnabled(): boolean {
   return dispatcherEnablement().enabled;
 }
 
-/** Selected switch and established session layout only; no generic load, state or request timers. */
+/** Selected switch and the retired flag only; no generic load, state or request timers. */
 export function readDispatcherEnablementForDisplay(options: { receipts?: DisplayReceipt[] } = {}): {
   enabled: DisplayValue<boolean>; reason: DisplayValue<DispatcherOffReason | null>;
 } {
@@ -68,19 +66,13 @@ export function readDispatcherEnablementForDisplay(options: { receipts?: Display
     if (evidence.state !== 'ok') return { enabled: unknown<boolean>(), reason: unknown<DispatcherOffReason | null>() };
     const saved = ownDisplayValue(evidence.raw, 'enabled');
     if (saved !== undefined && typeof saved !== 'boolean') return { enabled: unknown<boolean>(), reason: unknown<DispatcherOffReason | null>() };
-    // A saved switch wins independently of layout and retired flags. Do not
+    // A saved switch wins independently of the retired flag. Do not
     // consult unrelated settings when they cannot affect the answer.
     if (typeof saved === 'boolean') return result(saved, saved ? null : 'switch_off');
     const flag = experimentalSettings.readGraduatedFlagForDisplay('dispatcher');
     inputs.push(...flag.inputs);
-    if (flag.state === 'ok' && !flag.value) return result(false, 'experimental_off');
-    const layout = peekNewChromeEnabledForDisplay();
-    inputs.push({ field: 'Established session layout', source: 'host-cache', observedAt: Date.now() });
-    // Even with an unknown flag, a known classic session cannot enable the
-    // default Dispatcher. Its precise off reason is still unavailable.
-    if (flag.state !== 'ok') return { enabled: layout === false ? known(false) : unknown<boolean>(), reason: unknown<DispatcherOffReason | null>() };
-    if (layout === undefined) return { enabled: unknown<boolean>(), reason: unknown<DispatcherOffReason | null>() };
-    const value = resolveDispatcherEnablement({ saved: undefined, graduatedFlagOn: flag.value, newLayout: layout });
+    if (flag.state !== 'ok') return { enabled: unknown<boolean>(), reason: unknown<DispatcherOffReason | null>() };
+    const value = resolveDispatcherEnablement({ saved: undefined, graduatedFlagOn: flag.value });
     return result(value.enabled, value.reason);
   };
   const value = read();

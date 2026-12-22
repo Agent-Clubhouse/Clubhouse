@@ -46,17 +46,18 @@ All three retain a local process/session and its memory overhead while idle. Act
 
 `resolveDispatcherEnablement` (`src/shared/dispatcher-types.ts`) decides, first match wins:
 
-| Saved switch (`dispatcher-settings.json` `enabled`) | Old experimental `dispatcher` flag | Layout | Result |
-|---|---|---|---|
-| `false` | any | any | off, `switch_off` |
-| `true` | any | any | on (the classic layout can turn it off, not on) |
-| missing | `false` | any | off, `experimental_off` |
-| missing | missing or `true` | new | **on** |
-| missing | missing or `true` | classic | off, `classic_layout` |
+| Saved switch (`dispatcher-settings.json` `enabled`) | Old experimental `dispatcher` flag | Result |
+|---|---|---|
+| `false` | any | off, `switch_off` |
+| `true` | any | on |
+| missing | `false`, or the flags file can't be read | off, `experimental_off` |
+| missing | missing or `true` | **on** |
 
-- **Fresh installs** reach the last-but-one row: on. Startup creates its agent, writes its instructions and memory layout, and saves nothing to `dispatcher-settings.json`. First-run setup relies on that: a new install is told apart from an upgrade by a marker in its folder (`.clubhouse/created-with-setup.json`), not by settings.
+The layout no longer matters (#3983): the new one always opens, and a saved `newChrome: false` stays on disk with no effect. The `classic_layout` reason stays defined for older paired computers and phones, and is never sent.
+
+- **Fresh installs** reach the last row: on. Startup creates its agent, writes its instructions and memory layout, and saves nothing to `dispatcher-settings.json`. First-run setup relies on that: a new install is told apart from an upgrade by a marker in its folder (`.clubhouse/created-with-setup.json`), not by settings.
 - **Upgrades** with nothing saved are on too, and keep their agent, id, connections and links. Setup is shown once, prefilled.
-- **An explicit off stays off:** a saved switch `false`, or a saved experimental `false` from before the flag graduated (#2831, maintainer decision: a saved graduated flag `false` is kept).
+- **An explicit off stays off:** a saved switch `false`, or a saved experimental `false` from before the flag graduated (#2831, maintainer decision: a saved graduated flag `false` is kept). While `experimental-settings.json` can't be read it may hold that `false`, so the Dispatcher reads off, and a save over the file writes `dispatcher: false`. Turning on the switch in Settings > Dispatcher wins over both.
 - Nothing default-on starts it. It runs when the user opens it, an agent messages it, or a check-in or upkeep Action wakes it.
 - The switch is the first row of **Settings > Dispatcher**.
 

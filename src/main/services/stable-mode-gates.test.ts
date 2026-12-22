@@ -46,7 +46,7 @@ import { dispatcherEnablement, isDispatcherEnabled } from './dispatcher/dispatch
 import { dispatcherCapability } from './mobile-dispatcher';
 import { applyExportGraduation, getTelemetrySettings } from '../telemetry/settings';
 import { isTelemetryConfigured, uiChrome } from '../telemetry/bootstrap';
-import { newChromeEnabled, resetNewChromeCacheForTests } from '../window-chrome';
+import { newChromeEnabled } from '../window-chrome';
 import { NEW_CHROME_FLAG } from '../../shared/chrome-flag';
 import { COPILOT_SDK_FLAG, RICH_CHAT_CONTENT_FLAG } from '../../shared/chat';
 import { isGraduatedFlagOn } from '../../shared/graduated-flags';
@@ -92,7 +92,6 @@ function seed({ previewChannel }: { previewChannel: boolean }): void {
 }
 function relaunch(): void {
   resetAllSettingsStoresForTests();
-  resetNewChromeCacheForTests();
 }
 
 beforeEach(() => {
@@ -138,17 +137,12 @@ describe('chat and rich content, in any build', () => {
     expect(resolveLaunchRuntimePreference('claude-code', 'chat')).toEqual({ mode: 'terminal' });
   });
 
-  it('an unrelated save over the file keeps the classic layout, and the toggle returns to new', async () => {
+  it('an unrelated save over the file still saves the layout as false, and the new layout opens either way (#3983)', async () => {
     corrupt();
-    expect(newChromeEnabled()).toBe(false);
+    expect(newChromeEnabled()).toBe(true);
     await saveSettings({ ...getSettingsForRenderer(), themeGradients: true });
     expect(JSON.parse(bytes(EXPERIMENTAL_FILE))).toMatchObject({ [NEW_CHROME_FLAG]: false, themeGradients: true });
 
-    relaunch();
-    expect(newChromeEnabled()).toBe(false);
-    expect(uiChrome()).toBe('legacy');
-
-    await saveSettings({ ...getSettingsForRenderer(), [NEW_CHROME_FLAG]: true });
     relaunch();
     expect(newChromeEnabled()).toBe(true);
     expect(uiChrome()).toBe('v2');
@@ -156,7 +150,7 @@ describe('chat and rich content, in any build', () => {
 
   it('read the same way in the renderer, and only they are forced off', () => {
     corrupt();
-    expect(getSettingsForRenderer()).toEqual({ chat: false, [RICH_CHAT_CONTENT_FLAG]: false, [NEW_CHROME_FLAG]: false, [VOICE_DISPATCHER_FLAG]: false });
+    expect(getSettingsForRenderer()).toEqual({ chat: false, [RICH_CHAT_CONTENT_FLAG]: false, [NEW_CHROME_FLAG]: false, [VOICE_DISPATCHER_FLAG]: false, dispatcher: false });
     expect(isGraduatedFlagOn(getSettingsForRenderer(), 'themeGradients')).toBe(true);
   });
 
@@ -275,9 +269,8 @@ describe('the removed legacy Copilot ACP opt-in, in a packaged stable build (#28
   });
 });
 
-describe('the Dispatcher on the real default layout and the real Classic setting', () => {
+describe('the Dispatcher with the real layout default and a saved classic layout', () => {
   const ON = { enabled: true, savedOn: true, reason: null };
-  const CLASSIC = { enabled: false, savedOn: false, reason: 'classic_layout' };
   const exists = (name: string) => fs.existsSync(path.join(h.userData, name));
 
   it.each([false, true])('a fresh profile has it on, with nothing saved (Preview %s)', (previewChannel) => {
@@ -295,14 +288,15 @@ describe('the Dispatcher on the real default layout and the real Classic setting
     expect(exists(DISPATCHER_FILE)).toBe(false);
   });
 
-  it('Classic layout with nothing saved has it off, and the phone is told the layout is why', () => {
+  it('a saved classic layout with nothing saved for it has it on, and the phone is told the new layout runs', () => {
     write(EXPERIMENTAL_FILE, { newChrome: false });
     relaunch();
-    expect(dispatcherEnablement()).toEqual(CLASSIC);
-    expect(dispatcherCapability()).toMatchObject({ newLayout: false, flagOn: true, enabled: false });
+    expect(dispatcherEnablement()).toEqual(ON);
+    expect(dispatcherCapability()).toMatchObject({ newLayout: true, flagOn: true, enabled: true });
+    expect(exists(DISPATCHER_FILE)).toBe(false);
   });
 
-  it('Classic layout honours a saved switch both ways', () => {
+  it('a saved classic layout honours a saved switch both ways', () => {
     write(EXPERIMENTAL_FILE, { newChrome: false });
     write(DISPATCHER_FILE, { enabled: true });
     relaunch();
@@ -313,26 +307,51 @@ describe('the Dispatcher on the real default layout and the real Classic setting
     expect(dispatcherEnablement()).toEqual({ enabled: false, savedOn: false, reason: 'switch_off' });
   });
 
-  it('unreadable flags start on classic, so it reads as Classic layout, whatever the file held', () => {
-    fs.writeFileSync(path.join(h.userData, EXPERIMENTAL_FILE), '{"newChrome": tr');
-    relaunch();
-    expect(newChromeEnabled()).toBe(false);
-    expect(dispatcherEnablement()).toEqual(CLASSIC);
-  });
+  const EXPERIMENTAL_OFF = { enabled: false, savedOn: false, reason: 'experimental_off' };
 
-  it('the Classic switch applies at the next launch, in both directions, and never saves the Dispatcher', async () => {
+  it.each([
+    ['holding only the layout', '{"newChrome": tr'],
+    ['holding a saved opt-out', '{"dispatcher": false, "newChrome": fal'],
+  ])('unreadable flags %s open the new layout with it off, since an opt-out may be in them', (_name, content) => {
+    fs.writeFileSync(path.join(h.userData, EXPERIMENTAL_FILE), content);
     relaunch();
     expect(newChromeEnabled()).toBe(true);
-    await saveSettings({ newChrome: false });
-    // The session keeps its layout, so it is still on until the restart the help text asks for.
-    expect(dispatcherEnablement()).toEqual(ON);
-    relaunch();
-    expect(dispatcherEnablement()).toEqual(CLASSIC);
+    expect(dispatcherEnablement()).toEqual(EXPERIMENTAL_OFF);
+    expect(bytes(EXPERIMENTAL_FILE)).toBe(content);
+    expect(exists(DISPATCHER_FILE)).toBe(false);
+  });
 
-    await saveSettings({ newChrome: true });
-    expect(dispatcherEnablement()).toEqual(CLASSIC);
+  it('a save over unreadable flags keeps it off, until its switch turns it on', async () => {
+    fs.writeFileSync(path.join(h.userData, EXPERIMENTAL_FILE), '{"dispatcher": false, "newChrome": fal');
+    relaunch();
+    await saveSettings({ ...getSettingsForRenderer(), themeGradients: true });
+    expect(JSON.parse(bytes(EXPERIMENTAL_FILE))).toMatchObject({ dispatcher: false, themeGradients: true });
+    expect(dispatcherEnablement()).toEqual(EXPERIMENTAL_OFF);
+    relaunch();
+    expect(dispatcherEnablement()).toEqual(EXPERIMENTAL_OFF);
+
+    write(DISPATCHER_FILE, { enabled: true });
     relaunch();
     expect(dispatcherEnablement()).toEqual(ON);
+  });
+
+  it('an explicit switch on wins over unreadable flags', () => {
+    fs.writeFileSync(path.join(h.userData, EXPERIMENTAL_FILE), '{"dispatcher": fal');
+    write(DISPATCHER_FILE, { enabled: true });
+    relaunch();
+    expect(newChromeEnabled()).toBe(true);
+    expect(dispatcherEnablement()).toEqual(ON);
+  });
+
+  it('a layout written by an older paired computer is saved, and changes nothing here (#3983)', async () => {
+    for (const newChrome of [false, true]) {
+      await saveSettings({ newChrome });
+      expect(JSON.parse(bytes(EXPERIMENTAL_FILE))).toEqual({ newChrome });
+      expect(newChromeEnabled()).toBe(true);
+      relaunch();
+      expect(newChromeEnabled()).toBe(true);
+      expect(dispatcherEnablement()).toEqual(ON);
+    }
     expect(exists(DISPATCHER_FILE)).toBe(false);
   });
 });
@@ -363,21 +382,23 @@ describe('a packaged stable build with Preview off', () => {
     expect(dispatcherCapability()).toMatchObject({ newLayout: true, flagOn: true, enabled: true });
   });
 
-  it('starts on the classic layout with a saved false, for main, telemetry and the phone', () => {
+  it('starts on the new layout with a saved false too, for main, telemetry and the phone (#3983)', () => {
     write(EXPERIMENTAL_FILE, { ...ALL_SAVED, newChrome: false });
     relaunch();
-    expect(newChromeEnabled()).toBe(false);
-    expect(uiChrome()).toBe('legacy');
-    // A saved true stays on in the classic layout, where it can be turned off and not on again (#2565).
-    expect(dispatcherCapability()).toMatchObject({ newLayout: false, flagOn: true, enabled: true });
+    expect(newChromeEnabled()).toBe(true);
+    expect(uiChrome()).toBe('v2');
+    expect(dispatcherCapability()).toMatchObject({ newLayout: true, flagOn: true, enabled: true });
   });
 
-  it('leaves the saved layout as it is on the way through a launch', () => {
+  it('leaves the saved layout as it is on the way through a launch, and through other saves', async () => {
     write(EXPERIMENTAL_FILE, { newChrome: false });
     relaunch();
     const saved = bytes(EXPERIMENTAL_FILE);
-    expect(newChromeEnabled()).toBe(false);
+    expect(newChromeEnabled()).toBe(true);
+    expect(getStoredSettings()).toEqual({ newChrome: false });
     expect(bytes(EXPERIMENTAL_FILE)).toBe(saved);
+    await saveSettings({ ...getSettingsForRenderer(), themeGradients: true });
+    expect(JSON.parse(bytes(EXPERIMENTAL_FILE))).toEqual({ newChrome: false, themeGradients: true });
   });
 
   it('runs a Chat-mode agent in chat, with the standard Copilot SDK, and leaves its saved choices alone', () => {
@@ -462,11 +483,11 @@ describe('a packaged stable build with Preview off', () => {
       expect(JSON.parse(bytes(EXPERIMENTAL_FILE))).toEqual({ chat: true, [RICH_CHAT_CONTENT_FLAG]: true, themeGradients: true, goobers: true });
     });
 
-    it('saves the layout choice, as the Display toggle does, and keeps the preview-only flags', async () => {
+    it('saves a layout choice, as a paired computer can, and keeps the preview-only flags', async () => {
       await saveSettings({ ...getSettings(), newChrome: false });
       expect(JSON.parse(bytes(EXPERIMENTAL_FILE))).toEqual({ ...ALL_SAVED, newChrome: false });
       relaunch();
-      expect(newChromeEnabled()).toBe(false);
+      expect(newChromeEnabled()).toBe(true);
     });
 
     it('never touches the Preview opt-in', async () => {
@@ -542,11 +563,11 @@ describe.each([
   ['null', 'null'],
   ['an array', '[]'],
 ])('with %s for saved flags', (_name, content) => {
-  it('starts on the classic layout, as it did before the default changed, and leaves the file', () => {
+  it('starts on the new layout, and leaves the file (#3983)', () => {
     fs.writeFileSync(path.join(h.userData, EXPERIMENTAL_FILE), content);
     relaunch();
-    expect(newChromeEnabled()).toBe(false);
-    expect(uiChrome()).toBe('legacy');
+    expect(newChromeEnabled()).toBe(true);
+    expect(uiChrome()).toBe('v2');
     expect(bytes(EXPERIMENTAL_FILE)).toBe(content);
   });
 });

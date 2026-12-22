@@ -2,8 +2,7 @@
  * Settings › Dispatcher (#3046, part of #3034, merged with #2815): one page
  * for the app-wide Dispatcher.
  *
- * - The switch that turns it on (#2535). Its row and view are in the new
- *   layout only, so on the classic layout a switch that's off stays off (#2565).
+ * - The switch that turns it on (#2535).
  * - Identity: setup again, name, color, icon and personality (#3047's field).
  * - Behavior (#3045): the level, the provider it runs on, auto-sleep and
  *   today's usage, conversations apart from background work (#3040).
@@ -22,7 +21,7 @@
 
 import { useEffect, useId, useRef, useState } from 'react';
 import { reportChromeActionFailed } from '../../chrome/telemetry';
-import { DISPATCHER_CLASSIC_MESSAGE, DISPATCHER_PROJECT_ID, type DispatcherProviderPending, type DispatcherState } from '../../../shared/dispatcher-types';
+import { DISPATCHER_PROJECT_ID, type DispatcherProviderPending, type DispatcherState } from '../../../shared/dispatcher-types';
 import type { Agent, DurableAgentConfig, DurableConfigUpdates } from '../../../shared/types';
 import { AGENT_COLORS } from '../../../shared/name-generator';
 import { AGENT_IDLE_SLEEP_MINUTES, formatIdleMinutes, normalizeIdleSleep } from '../../../shared/idle-sleep';
@@ -79,18 +78,12 @@ import { SettingsBlock, SettingsField, SettingsPage, SettingsSection, settingsEr
 const TITLE = 'Dispatcher';
 const DESCRIPTION = 'One agent for the whole app. It remembers what you decided, checks in on your agents and gets work going across projects.';
 
-/** The line under the switch: what it is doing, and which setting to change if it can't be turned on here. */
-export function dispatcherSwitchHelp({ enabled, classic }: Pick<DispatcherState, 'enabled' | 'classic'>): string {
-  if (classic && enabled) {
-    return 'On because you turned it on before. It has no row here because its row and view are in the new layout only. To use it, turn off Classic layout in Settings > Display & UI, then restart Clubhouse. You can turn it off here, and on the classic layout it can’t be turned back on.';
-  }
-  if (classic) {
-    return DISPATCHER_CLASSIC_MESSAGE;
-  }
+/** The line under the switch: what it is doing, and what turning it off keeps. */
+export function dispatcherSwitchHelp({ enabled }: Pick<DispatcherState, 'enabled'>): string {
   const kept = 'Its folder and memory are kept, so turning it back on carries on where it left off.';
   return enabled
-    ? `On by default in the new layout. It stays asleep until you start it. Turning it off stops it. ${kept}`
-    : `On by default in the new layout, and turned off here. ${kept}`;
+    ? `On by default. It stays asleep until you start it. Turning it off stops it. ${kept}`
+    : `On by default, and turned off here. ${kept}`;
 }
 
 /** Saves to the Dispatcher's record; main mirrors identity and settings onto its chat and broadcasts the new state. */
@@ -784,12 +777,11 @@ export function DispatcherSettingsView() {
             <span id="dispatcher-enabled-help">{dispatcherSwitchHelp(state)}</span>
           )}
         >
-          {/* On the classic layout one that's still on can be turned off, not on (#2565). */}
           <Toggle
             aria-label="Turn on Dispatcher"
             aria-describedby="dispatcher-enabled-help"
             checked={state.enabled}
-            disabled={switching || (state.classic && !state.enabled)}
+            disabled={switching}
             onChange={(on) => void turn(on)}
             data-testid="dispatcher-enabled"
           />

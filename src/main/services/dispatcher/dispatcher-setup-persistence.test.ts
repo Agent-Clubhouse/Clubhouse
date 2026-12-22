@@ -8,8 +8,7 @@ import { app } from 'electron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
-vi.mock('../experimental-settings', () => ({ getSettings: () => ({}) }));
-vi.mock('../../window-chrome', () => ({ newChromeEnabled: () => true }));
+vi.mock('../experimental-settings', () => ({ getSettings: () => ({}), isGraduatedFeatureOn: () => true }));
 vi.mock('../helper-routing', () => ({ resolveAutoLevel: vi.fn() }));
 vi.mock('../headless-prompt', () => ({ runHeadlessPrompt: vi.fn() }));
 

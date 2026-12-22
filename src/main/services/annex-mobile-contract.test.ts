@@ -121,7 +121,7 @@ const W = vi.hoisted(() => ({
   projectStateReady: true,
   finishedReady: true,
   // The app-wide Dispatcher (#2533): off unless a test turns it on.
-  dispatcher: { enabled: false, newLayout: true, running: false, classicUnsaved: false },
+  dispatcher: { enabled: false, running: false },
   dispatcherRequestsUnderWay: 0,
   // Settings > Dispatcher's own values (#3206): Behavior, Choose models yourself and the personality.
   dispatcherSettings: null as null | { level: string; models: Record<string, unknown>; personality: { preset: string; text: string } },
@@ -160,7 +160,7 @@ vi.mock('./update-restart-service', () => ({ applyUpdateRestart: W.updateApply, 
 vi.mock('./dispatcher/dispatcher-service', () => {
   const config = () => (W.durables[DISPATCHER_PATH] ?? [])[0] ?? null;
   const enabled = () => W.dispatcher.enabled;
-  const state = () => ({ enabled: enabled(), flagOn: true, savedOn: W.dispatcher.enabled, classic: !W.dispatcher.newLayout, offReason: enabled() ? null : W.dispatcher.classicUnsaved ? 'classic_layout' : 'switch_off', running: W.dispatcher.running, agentId: config()?.id ?? null,
+  const state = () => ({ enabled: enabled(), flagOn: true, savedOn: W.dispatcher.enabled, classic: false, offReason: enabled() ? null : 'switch_off', running: W.dispatcher.running, agentId: config()?.id ?? null,
     path: config() ? DISPATCHER_PATH : null, config: config() ? { ...config() } : null,
     // Phones see the Dispatcher's chat (#3036); here the one record stands for it, so the contract is unchanged.
     chatAgentId: config()?.id ?? null, chatPath: config() ? DISPATCHER_PATH : null, chatRunning: W.dispatcher.running, requestsUnderWay: W.dispatcherRequestsUnderWay,
@@ -233,7 +233,6 @@ vi.mock('./dispatcher/dispatcher-settings', () => ({
     reason: W.dispatcher.enabled ? null : 'switch_off',
   }),
 }));
-vi.mock('../window-chrome', () => ({ newChromeEnabled: () => W.dispatcher.newLayout }));
 
 vi.mock('./agent-runtime/chat-files', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./agent-runtime/chat-files')>();
@@ -1211,7 +1210,7 @@ function resetWorld() {
         idleSleep: 'never', runtimeMode: 'chat', createdAt: '2026-10-07T09:00:00.000Z', lastSessionId: 'sess_dispatch' },
     ],
   };
-  W.dispatcher = { enabled: false, newLayout: true, running: false, classicUnsaved: false };
+  W.dispatcher = { enabled: false, running: false };
   W.dispatcherRequestsUnderWay = 0;
   W.dispatcherSettings = { level: 'standard', models: { byHand: false, chat: null, work: null }, personality: { preset: 'concise', text: 'Be short and direct. Lead with the answer, use as few words as it takes, and skip pleasantries. Add detail only when asked.' } };
   W.running = new Set(['durable_term']);
@@ -2341,11 +2340,8 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
   });
 
   it('the Dispatcher (#2533)', async () => {
-    const off = { type: 'dispatcher.setEnabled', enabled: true };
-    W.dispatcher.newLayout = false;
-    const layoutOff = await command('dispatcher_layout_off', off);
-    expect(layoutOff.body.error.message).toContain('Turn off Classic layout in Settings > Display & UI');
-    W.dispatcher.newLayout = true;
+    // The dispatcher_layout_off case was here until the classic layout went (#3983). Its command id stays skipped, so the fixtures after it keep theirs.
+    nextCommand++;
     // Off: its id answers nothing, and nothing connects to it.
     const routes: Record<string, unknown> = {
       offChat: await exchange('GET', '/api/v1/mobile/agents/durable_dispatcher/chat'),
@@ -2402,7 +2398,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     const seq = (f: any) => ({ ...f, seq: 1000 });
     fixtures.set('dispatcher-changed.json', { direction: 'desktop-to-phone', note: 'seq is the replay sequence; a snapshot follows each.', frames: [seq(changedOn), seq(changedOff)] });
     fixtures.set('dispatcher-routes.json', routes);
-    W.dispatcher = { enabled: false, newLayout: true, running: false, classicUnsaved: false };
+    W.dispatcher = { enabled: false, running: false };
     W.durables[DISPATCHER_PATH][0] = { ...W.durables[DISPATCHER_PATH][0], model: undefined, orchestrator: 'claude-code' };
   });
 
@@ -2510,7 +2506,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     await command('stale_state (while off, already used)', { type: 'dispatcher.forgetEverything', expectedState: offToken }, { commandId: 'cmd_off_forget_again' });
 
     fixtures.set('dispatcher-settings.json', cases);
-    W.dispatcher = { enabled: false, newLayout: true, running: false, classicUnsaved: false };
+    W.dispatcher = { enabled: false, running: false };
     W.dispatcherSettings = { level: 'standard', models: { byHand: false, chat: null, work: null }, personality: { preset: 'concise', text: 'Be short and direct.' } };
     Object.assign(W.durables[DISPATCHER_PATH][0], { name: 'Dispatcher', color: 'indigo' });
     delete W.durables[DISPATCHER_PATH][0].emoji;
@@ -2591,16 +2587,16 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     const route = '/api/v1/icons/agent/durable_dispatcher';
     const saved = W.durables[DISPATCHER_PATH][0];
     W.durables[DISPATCHER_PATH][0] = { ...saved, icon: 'durable_dispatcher.abc.png' };
-    W.dispatcher = { enabled: true, newLayout: true, running: false, classicUnsaved: false };
+    W.dispatcher = { enabled: true, running: false };
     expect((await send('GET', route)).status).toBe(200);
-    W.dispatcher = { enabled: false, newLayout: true, running: false, classicUnsaved: false };
+    W.dispatcher = { enabled: false, running: false };
     expect((await send('GET', route)).status).toBe(404);
     W.durables[DISPATCHER_PATH][0] = saved;
   });
 
   it('sender identity: every kind of sender, drawn from the snapshot alone', async () => {
     resetWorld();
-    W.dispatcher = { enabled: true, newLayout: true, running: false, classicUnsaved: false };
+    W.dispatcher = { enabled: true, running: false };
     W.durables[DISPATCHER_PATH][0] = { ...W.durables[DISPATCHER_PATH][0], icon: 'durable_dispatcher.abc.png' };
     // A disposed helper keeps its config row; a helper in another project shares a name with one here.
     W.durables[APP].push({ id: 'durable_gone', name: 'old-helper', color: 'rose', parentAgentId: 'durable_chat', disposedAt: '2026-10-09T09:00:00.000Z', createdAt: '2026-10-08T09:00:00.000Z' });
@@ -2853,7 +2849,6 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     cases.agent = await exchange('GET', `${ROUTE}?agentId=durable_chat`);
     cases.orchestrationOff = await exchange('GET', `${ROUTE}?agentId=durable_sleepy`);
     W.dispatcher.enabled = true;
-    W.dispatcher.newLayout = true;
     cases.dispatcher = await exchange('GET', `${ROUTE}?agentId=durable_dispatcher`);
     expect((cases.dispatcher as typeof bare).response.body.agent).toEqual({ usable: false, reason: 'dispatcher_locked' });
     W.dispatcher.enabled = false;
@@ -3410,7 +3405,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
   it('icon refs: the snapshot forms, changes, removals and the routes', async () => {
     const saved = W.durables[DISPATCHER_PATH][0];
     W.durables[DISPATCHER_PATH][0] = { ...saved, icon: 'durable_dispatcher.png' };
-    W.dispatcher = { enabled: true, newLayout: true, running: false, classicUnsaved: false };
+    W.dispatcher = { enabled: true, running: false };
     const refsSocket = () => connect('mtls', { iconRefs: true });
     const firstSnapshot = async () => frames(await refsSocket()).find((f) => f.type === 'snapshot').payload;
     const SHA = /^[0-9a-f]{64}$/;
@@ -3571,7 +3566,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     fixtures.set('icon-images.json', { note: 'One real image of each type, as the real code describes it.', images });
 
     W.durables[DISPATCHER_PATH][0] = saved;
-    W.dispatcher = { enabled: false, newLayout: true, running: false, classicUnsaved: false };
+    W.dispatcher = { enabled: false, running: false };
   });
 
   afterAll(() => {
@@ -3863,8 +3858,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
   describe('a Dispatcher that is off', () => {
     // Clubhouse MCP is never why it is off (D69): it always runs.
     const OFF_STATES = {
-      switchedOff: { enabled: false, newLayout: true, running: false, classicUnsaved: false },
-      classicLayout: { enabled: false, newLayout: false, running: false, classicUnsaved: true },
+      switchedOff: { enabled: false, running: false },
     };
     let serial = 0;
     /** Apart from `command`, so the fixtures before this keep their ids. */
@@ -3895,11 +3889,10 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
       const states: Record<string, unknown> = {};
       const expected = {
         switchedOff: { offReason: 'switched_off', running: false, status: 'sleeping', detail: 'Turned off', commandsWhileOff: ['dispatcher.setEnabled'] },
-        classicLayout: { offReason: 'classic_layout', running: false, status: 'sleeping', detail: 'Needs the new layout', commandsWhileOff: ['dispatcher.setEnabled'] },
       };
       for (const [name, state] of Object.entries(OFF_STATES)) {
         // Off the state it left, so the event has something to report.
-        enter({ enabled: true, newLayout: true, running: false, classicUnsaved: false });
+        enter({ enabled: true, running: false });
         for (const listener of W.dispatcherListeners) listener(getDispatcherState());
         enter(state);
         const { capabilities, changed, snapshot } = await payloads(ws);
@@ -3960,15 +3953,9 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
         expect(off.status, name).toBe(200);
       }
 
-      // On is refused where it can't take effect. Switched off, it is the normal way to turn it on.
-      enter(OFF_STATES.classicLayout);
-      const onClassic = await offCommand({ type: 'dispatcher.setEnabled', enabled: true });
-      record('classicLayout', 'dispatcher.setEnabled true', { type: 'dispatcher.setEnabled', enabled: true }, onClassic);
-      expect(onClassic.body.error.code).toBe('dispatcher_layout_off');
-
       // Reads: switched off they answer as they always have.
       const routes = ['/api/v1/mobile/agents/durable_dispatcher/chat', '/api/v1/mobile/agents/durable_dispatcher/chat/sessions'];
-      for (const [name, state, status] of [['switchedOff', OFF_STATES.switchedOff, 404], ['classicLayout', OFF_STATES.classicLayout, 404]] as const) {
+      for (const [name, state, status] of [['switchedOff', OFF_STATES.switchedOff, 404]] as const) {
         enter(state);
         for (const route of routes) {
           const res = await send('GET', route);
@@ -3980,7 +3967,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
 
       fixtures.set('dispatcher-off-routes.json', { note: 'What each state accepts for the Dispatcher\'s id. An accepted command can still answer with its own rules.', cases });
       W.running.delete('durable_dispatcher');
-      W.dispatcher = { enabled: false, newLayout: true, running: false, classicUnsaved: false };
+      W.dispatcher = { enabled: false, running: false };
     });
   });
 
@@ -4179,7 +4166,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
 
   it('the Dispatcher\'s chat reaches a phone as its group chat, and other agents\' whole (#3043)', async () => {
     resetWorld();
-    W.dispatcher = { enabled: true, newLayout: true, running: false, classicUnsaved: false };
+    W.dispatcher = { enabled: true, running: false };
     // One conversation, as the Dispatcher's and as an ordinary agent's.
     const script = (agentId: string, sessionId: string): ChatEvent[] => {
       let seq = 0;
