@@ -477,3 +477,89 @@ describe('annex-dispatcher-parity host: retired Lead routes (#5646)', () => {
     ]) expect(reply.status).toBe(403);
   });
 });
+
+describe('annex-dispatcher-parity host: access that ends halfway', () => {
+  type Host = ReturnType<typeof createAnnexDispatcherParityHost>;
+  type Ask = (host: Host, authorized: () => boolean) => Promise<{ status: number; body: unknown }>;
+  const REVOKED = { status: 403, body: { error: 'authorization_revoked' } };
+  const COMMITTED = { status: 409, body: { error: 'dispatcher_parity_committed_connection_changed', committed: true } };
+  const SETUP = { name: 'Helper', color: 'indigo', provider: 'claude-code', behavior: 'standard', personality: { preset: 'concise', text: 'Brief.' } };
+  const { color: _color, ...TRY } = SETUP;
+  const ROUTES: Array<[string, keyof AnnexDispatcherParityHostDeps, Ask, typeof REVOKED | typeof COMMITTED]> = [
+    ['connectable agents', 'listConnectableAgents', (h, ok) => h.listConnectableAgentsForRemote(ok), REVOKED],
+    ['a card', 'readAgentCardView', (h, ok) => h.readAgentCardForRemote('durable-1', ok), REVOKED],
+    ['saving a card', 'saveAgentCardEdit', (h, ok) => h.saveAgentCardForRemote('durable-1', { owns: 'web/' }, ok), COMMITTED],
+    ['teaching', 'readDispatcherTeaching', (h, ok) => h.readTeachingForRemote(ok), REVOKED],
+    ['behavior', 'checkDispatcherBehavior', (h, ok) => h.checkBehaviorForRemote('claude-code', 'standard', ok), REVOKED],
+    ['setup status', 'setDispatcherSetupStatus', (h, ok) => h.setSetupStatusForRemote({ status: 'later' }, ok), COMMITTED],
+    ['setup', 'completeDispatcherSetup', (h, ok) => h.completeSetupForRemote(SETUP, ok), COMMITTED],
+    ['a personality try', 'tryDispatcherPersonality', (h, ok) => h.tryPersonalityForRemote(TRY, 'peer', ok), REVOKED],
+  ];
+
+  it.each(ROUTES)('%s: asks nothing without access, and says so or that the change is made when it ends', async (_name, service, ask, afterwards) => {
+    const unpaired = makeDeps();
+    expect(await ask(createAnnexDispatcherParityHost(unpaired), () => false)).toEqual(REVOKED);
+    expect(unpaired[service]).not.toHaveBeenCalled();
+
+    let paired = true;
+    const answers = makeDeps()[service] as (...args: unknown[]) => Promise<unknown>;
+    const ending = makeDeps({ [service]: vi.fn((...args: unknown[]) => { paired = false; return answers(...args); }) });
+    expect(await ask(createAnnexDispatcherParityHost(ending), () => paired)).toEqual(afterwards);
+
+    paired = true;
+    const failing = makeDeps({ [service]: vi.fn(async () => { paired = false; throw new Error('/private/path'); }) });
+    expect(await ask(createAnnexDispatcherParityHost(failing), () => paired)).toEqual(REVOKED);
+  });
+
+  it('says setup is made when it fails after its first write, but not when it was stopped before one', async () => {
+    let paired = true;
+    const setup = (run: (assertCurrent: () => void) => void) => createAnnexDispatcherParityHost(makeDeps({
+      completeDispatcherSetup: vi.fn(async (_input, options) => { run(options!.assertCurrent!); return SAMPLE_DISPATCHER_STATE; }),
+    })).completeSetupForRemote(SETUP, () => paired);
+
+    expect(await setup((assertCurrent) => { assertCurrent(); paired = false; throw new Error('disk full'); })).toEqual(COMMITTED);
+    paired = true;
+    expect(await setup((assertCurrent) => { paired = false; assertCurrent(); })).toEqual(REVOKED);
+    paired = true;
+    expect(await setup((assertCurrent) => { assertCurrent(); throw new Error('token=sk-secret1234567890123456'); })).toEqual({
+      status: 409, body: { error: 'setup_complete_refused', message: expect.not.stringContaining('sk-secret') },
+    });
+  });
+
+  it('says what is wrong with a setup, and refuses a body it cannot read', async () => {
+    const deps = makeDeps();
+    const host = createAnnexDispatcherParityHost(deps);
+    const ok = () => true;
+    const unnamed = await host.completeSetupForRemote({ ...SETUP, name: '' }, ok);
+    expect(unnamed).toEqual({ status: 400, body: { error: 'invalid_setup_input', message: expect.any(String) } });
+    expect((unnamed.body as { message: string }).message).not.toBe('Invalid setup input.');
+    expect(await host.completeSetupForRemote({ ...SETUP, provider: '../cli' }, ok)).toMatchObject({ status: 400, body: { error: 'invalid_setup_input' } });
+    expect(await host.tryPersonalityForRemote({ ...TRY, provider: '../cli' }, 'peer', ok)).toMatchObject({ status: 400, body: { error: 'invalid_try_request' } });
+    const unread = { status: 400, body: { error: 'invalid_body' } };
+    for (const body of [{}, null, { status: 'done', more: 1 }]) expect(await host.setSetupStatusForRemote(body, ok)).toEqual(unread);
+    expect(await host.setLeadForRemote({}, ok)).toEqual(unread);
+    expect(await host.followLeadAgainForRemote({ machine: 'mac' }, ok)).toEqual(unread);
+    for (const service of [deps.completeDispatcherSetup, deps.tryDispatcherPersonality, deps.setDispatcherSetupStatus]) expect(service).not.toHaveBeenCalled();
+  });
+
+  it('throws on a failure that says nothing', async () => {
+    const silent = vi.fn(async () => { throw new Error(''); });
+    await expect(createAnnexDispatcherParityHost(makeDeps({ completeDispatcherSetup: silent })).completeSetupForRemote(SETUP, () => true)).rejects.toThrow('');
+    await expect(createAnnexDispatcherParityHost(makeDeps({ saveAgentCardEdit: silent })).saveAgentCardForRemote('durable-1', {}, () => true)).rejects.toThrow('');
+  });
+
+  it('runs one try per computer at a time, and frees its place also when the try fails', async () => {
+    let finish!: (result: { ok: true; text: string }) => void;
+    const deps = makeDeps({ tryDispatcherPersonality: vi.fn(() => new Promise<{ ok: true; text: string }>((resolve) => { finish = resolve; })) });
+    const host = createAnnexDispatcherParityHost(deps);
+    const first = host.tryPersonalityForRemote(TRY, 'a', () => true);
+    expect(await host.tryPersonalityForRemote(TRY, 'a', () => true)).toEqual({ status: 429, body: { error: 'try_in_progress' } });
+    const other = host.tryPersonalityForRemote(TRY, 'b', () => false);
+    expect(await other).toEqual(REVOKED);
+    finish({ ok: true, text: 'Hi' });
+    expect((await first).status).toBe(200);
+    vi.mocked(deps.tryDispatcherPersonality).mockRejectedValueOnce(new Error('timeout')).mockResolvedValueOnce({ ok: true, text: 'Hi' });
+    await expect(host.tryPersonalityForRemote(TRY, 'a', () => true)).rejects.toThrow('timeout');
+    expect((await host.tryPersonalityForRemote(TRY, 'a', () => true)).status).toBe(200);
+  });
+});

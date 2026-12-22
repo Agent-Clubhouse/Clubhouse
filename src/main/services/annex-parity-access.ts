@@ -5,12 +5,17 @@
  */
 import type { ParityReply } from './annex-parity-routes';
 
+type Answer = ParityReply | undefined;
+type Refusal = (error: unknown) => Answer | Promise<Answer>;
+
 export interface ParityAccess {
   /**
    * Does one thing, then stops the route if access ended meanwhile, also when the thing failed.
    * `refusal` is the answer for a failure that has one. Any other failure is thrown on.
+   * `ended` is the answer when access ended, for a change that is made by then: it's told whether the
+   * work succeeded, and without an answer the route says `authorization_revoked`.
    */
-  step<T>(work: () => T | Promise<T>, refusal?: (error: unknown) => ParityReply | undefined): Promise<T>;
+  step<T>(work: () => T | Promise<T>, refusal?: Refusal, ended?: (succeeded: boolean) => ParityReply | undefined): Promise<T>;
   /** Stops the route if access has ended. For a service to call right before it makes a change. */
   check(): void;
 }
@@ -23,6 +28,7 @@ class RouteAnswered extends Error {
   }
 }
 
+/** The message goes out as it is: take secrets out of it first. */
 export const refuse = (status: number, error: string, message?: string): ParityReply =>
   ({ status, body: { error, ...(message !== undefined && { message }) } });
 export const revoked = (): ParityReply => refuse(403, 'authorization_revoked');
@@ -37,16 +43,17 @@ export async function whileAuthorized(authorized: () => boolean, route: (access:
   const check = (): void => { if (!authorized()) answerWith(revoked()); };
   const access: ParityAccess = {
     check,
-    async step(work, refusal) {
+    async step(work, refusal, ended) {
+      const checkAfter = (succeeded: boolean): void => { if (!authorized()) answerWith(ended?.(succeeded) ?? revoked()); };
       try {
         const result = await work();
-        check();
+        checkAfter(true);
         return result;
       } catch (error) {
         // telemetry-exempt: answered with a code, or thrown on to the route wrapper, which logs it.
         if (error instanceof RouteAnswered) throw error;
-        check();
-        const reply = refusal?.(error);
+        checkAfter(false);
+        const reply = await refusal?.(error);
         if (reply) answerWith(reply);
         throw error;
       }

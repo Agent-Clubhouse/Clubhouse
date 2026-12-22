@@ -393,3 +393,142 @@ describe('annex-managed-reads (PR 2: agent preview & persona reads)', () => {
     expect(JSON.stringify(copies.body)).not.toContain(FAKE_TOKEN);
   });
 });
+
+describe('annex-managed-reads: every route', () => {
+  type Host = ReturnType<typeof makeDeps>['host'];
+  type Ask = (host: Host, authorized: () => boolean, projectId?: string, agentId?: string) => Promise<{ status: number; body: unknown }>;
+  const REVOKED = { status: 403, body: { error: 'authorization_revoked' } };
+  const DRAFT = { name: 'New', setup: { blocks: ['b1'], skills: [], mcps: [] }, settings: { orchestrator: 'claude-code' } };
+  const RENDER = ['resolveOrchestrator', 'getService', 'previewManagedSetup'];
+  const AGENT_ROUTES: Array<[string, string[], Ask]> = [
+    ['preview', ['listProjects', 'getDurableConfig', ...RENDER, 'runningSnapshotFor'], (h, ok, p = PROJECT.id, a = AGENT.id) => h.preview(p, a, undefined, ok)],
+    ['previewUnmanage', ['listProjects', 'getDurableConfig', 'previewPlain'], (h, ok, p = PROJECT.id, a = AGENT.id) => h.previewUnmanage(p, a, ok)],
+    ['previewConvert', ['listProjects', 'getDurableConfig', 'previewConvert'], (h, ok, p = PROJECT.id, a = AGENT.id) => h.previewConvert(p, a, ok)],
+    ['personaCopies', ['listProjects', 'getDurableConfig', 'getService', 'personaCopies'], (h, ok, p = PROJECT.id, a = AGENT.id) => h.personaCopies(p, a, ok)],
+  ];
+  const PROJECT_ROUTES: typeof AGENT_ROUTES = [
+    ...AGENT_ROUTES,
+    ['projectGitExcludes', ['listProjects', 'managedRootExcludesInEffect'], (h, ok, p = PROJECT.id) => h.projectGitExcludes(p, ok)],
+    ['projectParts', ['listProjects', 'getService', 'projectPartsInventory'], (h, ok, p = PROJECT.id) => h.projectParts(p, ok)],
+    ['previewDraft', ['checkTemplateSettings', 'getProvider', 'listProjects', ...RENDER], (h, ok, p = PROJECT.id) => h.previewDraft(p, DRAFT, ok)],
+  ];
+  const ROUTES: typeof AGENT_ROUTES = [
+    ...PROJECT_ROUTES,
+    ['listParts', ['getService', 'listProjects', 'listParts'], (h, ok) => h.listParts(new URLSearchParams('kind=block'), ok)],
+    ['getPart', ['getService', 'listProjects', 'getPart'], (h, ok) => h.getPart('b1', ok)],
+    ['consumers', ['getService', 'listProjects', 'consumers'], (h, ok) => h.consumers('b1', ok)],
+    ['modelEfforts', ['getProvider'], (h, ok) => h.modelEfforts(new URLSearchParams('cli=claude-code'), ok)],
+    ['projectTemplates', ['getService', 'allProjectTemplates'], (h, ok) => h.projectTemplates(ok)],
+  ];
+
+  /** A host that notes each service asked, and calls `during` while it answers. */
+  function traced(during: (count: number) => void = () => {}) {
+    const asked: string[] = [];
+    const note = <T extends object>(services: T): T => new Proxy(services, {
+      get: (target, name: string) => {
+        const service = target[name as keyof T];
+        if (typeof service !== 'function' || name === 'peekModelList') return service;
+        return (...args: unknown[]) => { asked.push(name); during(asked.length); return service(...args); };
+      },
+    });
+    const { deps, service } = makeDeps();
+    return { asked, host: createAnnexManagedReadsHost(note({ ...deps, getService: async () => note(service) })) };
+  }
+
+  it.each(ROUTES)('%s asks its services in order, and stops at whichever access ends in', async (_name, services, ask) => {
+    const paired = traced();
+    expect((await ask(paired.host, () => true)).status).toBe(200);
+    expect(paired.asked).toEqual(services);
+    for (let last = 0; last <= services.length; last++) {
+      let still = last > 0;
+      const { host, asked } = traced((count) => { if (count === last) still = false; });
+      expect(await ask(host, () => still)).toEqual(REVOKED);
+      // The library and the projects are asked for at the same time.
+      const together = services[last - 1] === 'getService' && services[last] === 'listProjects' ? 1 : 0;
+      expect(asked).toEqual(services.slice(0, last + together));
+    }
+  });
+
+  it.each(PROJECT_ROUTES)('%s refuses a project it cannot read or does not have', async (_name, _services, ask) => {
+    for (const bad of ['..%2Fetc', '%E0%A4%A', '']) expect(await ask(makeDeps().host, () => true, bad)).toEqual({ status: 400, body: { error: 'invalid_id' } });
+    expect(await ask(makeDeps().host, () => true, 'proj_gone')).toEqual({ status: 404, body: { error: 'project_not_found' } });
+  });
+
+  it.each(AGENT_ROUTES)('%s refuses an agent it cannot read, does not have, or that is deleted', async (_name, _services, ask) => {
+    for (const bad of ['..%2Fetc', '%E0%A4%A', '']) expect(await ask(makeDeps().host, () => true, undefined, bad)).toEqual({ status: 400, body: { error: 'invalid_id' } });
+    const missing = { status: 404, body: { error: 'agent_not_found' } };
+    expect(await ask(makeDeps().host, () => true, undefined, 'agent_gone')).toEqual(missing);
+    const deleted = makeDeps({ getDurableConfig: vi.fn(async () => ({ ...AGENT, disposedAt: '2026-12-01T00:00:00.000Z' })) });
+    expect(await ask(deleted.host, () => true)).toEqual(missing);
+  });
+
+  it('previews without the provider or the running copy when those cannot be found', async () => {
+    const lost = vi.fn(async () => { throw new Error('gone'); });
+    const { host, deps } = makeDeps({ resolveOrchestrator: lost, runningSnapshotFor: lost });
+    const { status, body } = await host.preview(PROJECT.id, AGENT.id, {}, () => true);
+    expect(status).toBe(200);
+    expect(body).not.toHaveProperty('preview.running');
+    expect(vi.mocked(deps.previewManagedSetup).mock.calls[0][0]).toMatchObject({ projectPath: PROJECT.path, provider: undefined });
+  });
+
+  it('does not add the running copy to a preview of another setup', async () => {
+    const { host, deps } = makeDeps();
+    expect((await host.preview(PROJECT.id, AGENT.id, { setup: DRAFT.setup }, () => true)).body).not.toHaveProperty('preview.running');
+    expect(deps.runningSnapshotFor).not.toHaveBeenCalled();
+    expect(vi.mocked(deps.previewManagedSetup).mock.calls[0][0]).not.toHaveProperty('projectOwnFrom');
+  });
+
+  it.each([
+    [null], [{ setup: null }], [{ setup: DRAFT.setup, name: 'x' }], [{ setup: { blocks: ['b1'], skills: [] } }], [{ setup: { ...DRAFT.setup, blocks: 'b1' } }],
+    [{ setup: { ...DRAFT.setup, blocks: ['../b'] } }], [{ setup: { ...DRAFT.setup, templateId: '../t' } }], [{ setup: { ...DRAFT.setup, extra: [] } }],
+    [{ setup: { ...DRAFT.setup, blocks: Array(201).fill('b1') } }],
+  ])('refuses the setup %j before asking anything', async (body) => {
+    const { host, asked } = traced();
+    expect(await host.preview(PROJECT.id, AGENT.id, body, () => true)).toEqual({ status: 400, body: { error: 'invalid_body' } });
+    if (body?.setup !== DRAFT.setup) expect(await host.previewDraft(PROJECT.id, { ...DRAFT, setup: body?.setup }, () => true)).toEqual({ status: 400, body: { error: 'invalid_body' } });
+    expect(asked).toEqual([]);
+  });
+
+  it('pages through parts, and says when there are no more', async () => {
+    const { host } = makeDeps();
+    const next = async (query: string) => ((await host.listParts(new URLSearchParams(`kind=block&${query}`), () => true)).body as { next: number | null }).next;
+    const { total } = (await host.listParts(new URLSearchParams('kind=block'), () => true)).body as { total: number };
+    expect(await next(`offset=0&limit=${total}`)).toBeNull();
+    expect(await next(`offset=${total}`)).toBeNull();
+    expect(await next('offset=99999999')).toBeNull();
+    for (const query of ['offset=01', 'offset=100000000', 'offset=-1', 'offset=', 'limit=1.5']) {
+      expect(await host.listParts(new URLSearchParams(`kind=block&${query}`), () => true)).toEqual({ status: 400, body: { error: 'invalid_query' } });
+    }
+  });
+
+  it.each(['getPart', 'consumers'] as const)('%s refuses a part id that is a trap, broken or missing', async (route) => {
+    const { host, asked } = traced();
+    for (const id of ['constructor', 'a..b', '%E0%A4%A', '']) expect(await host[route](id, () => true)).toEqual({ status: 400, body: { error: 'invalid_id' } });
+    expect(asked).toEqual([]);
+  });
+
+  it('previews with the CLI the agent uses', async () => {
+    const { host, deps } = makeDeps({ getDurableConfig: vi.fn(async () => ({ ...AGENT, orchestrator: 'codex-cli' })) });
+    await host.preview(PROJECT.id, AGENT.id, undefined, () => true);
+    expect(deps.resolveOrchestrator).toHaveBeenCalledWith(PROJECT.path, 'codex-cli');
+  });
+
+  it('refuses a draft without a usable name, or whose CLI is not here', async () => {
+    for (const name of [undefined, '', 5, 'x'.repeat(201)]) {
+      expect(await makeDeps().host.previewDraft(PROJECT.id, { ...DRAFT, name }, () => true)).toEqual({ status: 400, body: { error: 'invalid_body' } });
+    }
+    expect(await makeDeps().host.previewDraft(PROJECT.id, { ...DRAFT, settings: { orchestrator: 'codex-cli' } }, () => true)).toEqual({ status: 400, body: { error: 'invalid_body' } });
+    const { host, deps } = makeDeps();
+    expect((await host.previewDraft(PROJECT.id, { ...DRAFT, name: '  ', settings: { model: 'default', effort: 'high' } }, () => true)).status).toBe(200);
+    const [{ agent, projectOwnFrom }] = vi.mocked(deps.previewManagedSetup).mock.calls[0];
+    expect(agent).toMatchObject({ id: 'new-agent', name: 'new-agent', effort: 'high' });
+    expect(agent).not.toHaveProperty('model');
+    expect(projectOwnFrom).toBe(PROJECT.path);
+  });
+
+  it('throws on a failure that is not the library\'s own', async () => {
+    const lost = vi.fn(async () => { throw new Error('EACCES'); });
+    await expect(makeDeps({ projectPartsInventory: lost }).host.projectParts(PROJECT.id, () => true)).rejects.toThrow('EACCES');
+    expect(await makeDeps({ checkTemplateSettings: lost }).host.previewDraft(PROJECT.id, DRAFT, () => true)).toEqual({ status: 400, body: { error: 'invalid_body' } });
+  });
+});

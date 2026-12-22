@@ -33,6 +33,7 @@ import {
 } from '../../shared/remote-agent-parity';
 import * as agentConfig from './agent-config';
 import { answerWith, refuse, whileAuthorized, type ParityAccess } from './annex-parity-access';
+import { bodyFields, idFrom, invalidBody, invalidId, invalidQuery, queryValues } from './annex-parity-input';
 import type { ParityReply } from './annex-parity-routes';
 import { AgentNotFoundError, OrchestratorNotFoundError } from './agent-errors';
 import { GrantUndoError, readAgentGrants, resetAgentGrants, setAgentGrant, undoAgentGrantChange } from './agent-grants-service';
@@ -48,7 +49,6 @@ import { redactSecretValues } from '../telemetry/diag-redaction';
 import type { HelperInProjectWithOwnership, HelperOwnershipStatus } from '../../shared/helper-ownership';
 import { helperOwnershipStatus } from './helper-ownership/helper-tap-watcher';
 import { agentRegistry } from './agent-registry';
-import { isPlainRecord } from '../../shared/records';
 
 export type AgentParityReply = ParityReply;
 
@@ -149,44 +149,8 @@ const refuseSaying = (status: number, error: string, message: string): ParityRep
 
 const MAX_REMOVE_DISPOSED_MANY = 5000;
 
-function decodeId(raw: string, isValid: (id: string) => boolean): string | null {
-  try {
-    const decoded = decodeURIComponent(raw);
-    return isValid(decoded) ? decoded : null;
-  } catch {
-    // telemetry-exempt: malformed percent-encoding is answered as invalid_id.
-    return null;
-  }
-}
-
-export const decodeParityId = (raw: string): string | null => decodeId(raw, isValidParityId);
-
-/** The id in a path or body, or `invalid_id`. */
-function idFrom(raw: string, isValid: (id: string) => boolean = isValidParityId): string {
-  return decodeId(raw, isValid) ?? answerWith(refuse(400, 'invalid_id'));
-}
-
-/** A body with no fields but these, or `invalid_body`. */
-function bodyFields(raw: unknown, allowed: readonly string[]): Record<string, unknown> {
-  if (!isPlainRecord(raw) || !Object.keys(raw).every((key) => allowed.includes(key))) return invalidBody();
-  return raw;
-}
-
 function emptyBody(raw: unknown): void {
   if (raw !== undefined) bodyFields(raw, []);
-}
-
-const invalidBody = (): never => answerWith(refuse(400, 'invalid_body'));
-const invalidQuery = (): never => answerWith(refuse(400, 'invalid_query'));
-
-/** The one value given for each of these, and `invalid_query` for any other name or a second value. */
-function queryValues<Name extends string>(query: URLSearchParams, names: readonly Name[]): Partial<Record<Name, string>> {
-  const values: Partial<Record<Name, string>> = {};
-  for (const [key, value] of query) {
-    if (!names.includes(key as Name) || key in values) return invalidQuery();
-    values[key as Name] = value;
-  }
-  return values;
 }
 
 function optionalFlag(value: string | undefined): boolean | undefined {
@@ -318,20 +282,32 @@ export function createAnnexAgentParityHost(deps: AnnexAgentParityDeps = DEFAULT_
       return { status: 200, body: info ? { ...info, backupAgents: info.backupAgents.map(redactDurableConfigForRemote) } : null };
     });
 
-  /** Forgets a deleted agent and its deleted helpers. Null when it is already gone. */
-  async function forgetDisposed({ step }: ParityAccess, projectPath: string, agentId: string): Promise<{ ok: boolean; message: string } | null> {
+  /** Forgets a deleted agent and its deleted helpers. Null when it is already gone. `removed` is told as soon as it is. */
+  async function forgetDisposed({ step }: ParityAccess, projectPath: string, agentId: string, removed: () => void): Promise<{ ok: boolean; message: string } | null> {
     const config = await step(() => deps.getDurableConfig(projectPath, agentId));
     if (!config) return null;
     if (!isDisposedAgent(config)) return { ok: false, message: redactSecretValues(`${config.name} isn't deleted`) };
     // From here on it is finished, even if access ends halfway.
     const result = await deps.deleteUnregister(projectPath, agentId);
-    if (result.ok) await deps.removeDisposedHelpersOf(projectPath, agentId);
+    if (result.ok) {
+      removed();
+      await deps.removeDisposedHelpersOf(projectPath, agentId);
+    }
     return { ok: result.ok, message: redactSecretValues(result.message) };
   }
 
+  /** Shows every connected window what was removed, also when it stops halfway. */
+  async function showingRemovals<T>(remove: (removed: () => void) => Promise<T>): Promise<T> {
+    let any = false;
+    try {
+      return await remove(() => { any = true; });
+    } finally {
+      if (any) deps.broadcastSnapshotRefresh();
+    }
+  }
+
   const removeDisposed = aboutAgent(emptyBody, async (request) => {
-    const result = await forgetDisposed(request, request.projectPath, request.agentId);
-    if (result?.ok) deps.broadcastSnapshotRefresh();
+    const result = await showingRemovals((removed) => forgetDisposed(request, request.projectPath, request.agentId, removed));
     request.check();
     return result ?? { ok: true, message: 'Already removed' };
   });
@@ -343,23 +319,20 @@ export function createAnnexAgentParityHost(deps: AnnexAgentParityDeps = DEFAULT_
       const named = entries.map((item) => {
         const { projectId, agentId } = bodyFields(item, ['projectId', 'agentId']);
         if (typeof projectId !== 'string' || typeof agentId !== 'string') return invalidBody();
-        if (!isValidParityId(projectId) || !isValidParityId(agentId)) return answerWith(refuse(400, 'invalid_id'));
+        if (!isValidParityId(projectId) || !isValidParityId(agentId)) return invalidId();
         return { projectId, agentId };
       });
 
       const done: RemoveDisposedManyResult = { removed: 0, failed: [] };
-      try {
+      await showingRemovals(async (removed) => {
         for (const { projectId, agentId } of named) {
           access.check();
           const project = await access.step(() => findProject(projectId));
-          const result = project ? await forgetDisposed(access, project.path, agentId) : { ok: false, message: 'Project not found' };
+          const result = project ? await forgetDisposed(access, project.path, agentId, removed) : { ok: false, message: 'Project not found' };
           if (result?.ok) done.removed++;
           else if (result) done.failed.push({ agentId, message: result.message });
         }
-      } finally {
-        // Also when it stops halfway: what was removed is gone from every list.
-        if (done.removed > 0) deps.broadcastSnapshotRefresh();
-      }
+      });
       access.check();
       return { status: 200, body: done };
     });
@@ -392,7 +365,7 @@ export function createAnnexAgentParityHost(deps: AnnexAgentParityDeps = DEFAULT_
       const sessionId = idFrom(sessionIdRaw, isValidParitySessionId);
       const { projectId, friendlyName } = bodyFields(rawBody, ['projectId', 'friendlyName']);
       if (typeof projectId !== 'string') return invalidBody();
-      if (!isValidParityId(projectId)) return refuse(400, 'invalid_id');
+      if (!isValidParityId(projectId)) return invalidId();
       if (!isValidFriendlySessionName(friendlyName)) return invalidBody();
       const projectPath = await projectPathOf(access, projectId);
       await access.step(() => deps.updateSessionName(projectPath, agentId, sessionId, friendlyName));
