@@ -26,11 +26,6 @@ export const HEADLESS_TO_CHAT_PROVIDER_GAPS: Readonly<Record<BuiltinProviderId, 
   'claude-code': [
     {
       area: 'session',
-      headless: 'Passes --no-session-persistence when asked, so quick runs leave no session behind.',
-      chat: 'The transports have no such option: every run is saved as a resumable Claude session.',
-    },
-    {
-      area: 'session',
       headless: 'Resumes the latest session with --continue when no id is given.',
       chat: 'Resumes only by session id.',
     },

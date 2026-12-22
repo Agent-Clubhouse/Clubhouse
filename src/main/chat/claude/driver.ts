@@ -1609,6 +1609,7 @@ export function claudeTransportOptions(opts: ChatDriverStartOptions, log?: Claud
     // Allow rules, which Auto mode's classifier doesn't second-guess (#3578).
     ...(allowedTools.length > 0 && { allowedTools }),
     ...(opts.disallowedTools?.length && { disallowedTools: [...opts.disallowedTools] }),
+    ...(opts.persistSession === false && { persistSession: false }),
     log,
     signal: opts.signal,
   };
@@ -1626,6 +1627,7 @@ export class ClaudeChatDriver implements ChatDriver {
   readonly provider = PROVIDER;
   /** Both transports pass the rules to the CLI. */
   readonly supportsToolRules = true;
+  readonly supportsNoSessionPersistence = true;
 
   constructor(
     readonly id: ClaudeChatDriverId,

@@ -11,8 +11,9 @@
  * level: a headless run has nobody to approve it either.
  *
  * A run is refused before anything starts when it could not be honoured: tool
- * rules on a driver that ignores them, or an agent with an MCP installation,
- * whose permission requests are not published (so nothing would deny them).
+ * rules on a driver that ignores them, no saved session on a driver that saves
+ * one anyway, or an agent with an MCP installation, whose permission requests
+ * are not published (so nothing would deny them).
  *
  * It drives ChatAgentRuntime through its public API only. What each provider's
  * headless command does that its chat driver can't yet is in
@@ -211,9 +212,12 @@ function runtimeOptions(options: ChatOneShotOptions): ChatAgentRuntimeOptions {
 }
 
 /** Why this run must not start at all, if it must not. */
-function refusal({ agentId, driver, allowedTools, disallowedTools }: ChatOneShotOptions): string | undefined {
+function refusal({ agentId, driver, allowedTools, disallowedTools, persistSession }: ChatOneShotOptions): string | undefined {
   if ((allowedTools?.length || disallowedTools?.length) && !driver.supportsToolRules) {
     return `Driver "${driver.id}" does not enforce allowedTools/disallowedTools`;
+  }
+  if (persistSession === false && !driver.supportsNoSessionPersistence) {
+    return `Driver "${driver.id}" cannot run without saving a session`;
   }
   // The same admission the runtime asks for before it publishes a permission request.
   try {
