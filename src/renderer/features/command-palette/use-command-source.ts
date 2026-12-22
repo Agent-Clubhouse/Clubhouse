@@ -119,33 +119,27 @@ export function useCommandSource(): CommandItem[] {
   useEffect(() => {
     let cancelled = false;
     async function loadOtherSpaces() {
-      const canvasEntries: CrossProjectCanvas[] = [];
       const knownIds = new Set(getKnownProjectIds());
-      for (const project of projects) {
-        if (project.id === activeProjectId) continue;
-        // Load canvases from storage only for projects without a live store
-        if (!knownIds.has(project.id)) {
-          try {
-            const instances = await window.clubhouse.plugin.storageRead({
-              pluginId: 'canvas',
-              scope: 'project-local',
-              key: 'canvas-instances',
-              projectPath: project.path,
-            }) as { id: string; name: string }[] | null;
-            if (Array.isArray(instances)) {
-              for (const inst of instances) {
-                canvasEntries.push({
-                  canvasId: inst.id,
-                  canvasName: inst.name,
-                  projectId: project.id,
-                  projectName: project.displayName || project.name,
-                  projectPath: project.path,
-                });
-              }
-            }
-          } catch { /* telemetry-exempt: best-effort palette list; partial results, no notice */ }
-        }
-      }
+      // Load canvases from storage only for projects without a live store
+      const unloaded = projects.filter((project) => project.id !== activeProjectId && !knownIds.has(project.id));
+      const canvasEntries = (await Promise.all(unloaded.map(async (project): Promise<CrossProjectCanvas[]> => {
+        try {
+          const instances = await window.clubhouse.plugin.storageRead({
+            pluginId: 'canvas',
+            scope: 'project-local',
+            key: 'canvas-instances',
+            projectPath: project.path,
+          }) as { id: string; name: string }[] | null;
+          if (!Array.isArray(instances)) return [];
+          return instances.map((inst) => ({
+            canvasId: inst.id,
+            canvasName: inst.name,
+            projectId: project.id,
+            projectName: project.displayName || project.name,
+            projectPath: project.path,
+          }));
+        } catch { /* telemetry-exempt: best-effort palette list; partial results, no notice */ return []; }
+      }))).flat();
       if (!cancelled) {
         // Merge: storage-loaded canvases + live store canvases
         const liveCanvases = refreshOtherCanvases();

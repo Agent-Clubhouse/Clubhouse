@@ -57,6 +57,12 @@ function helpItems(sections: HelpSection[], query: string): FuzzyFilterItem<Comm
  */
 export function CommandPalette() {
   const isOpen = useCommandPaletteStore((s) => s.isOpen);
+  // The body builds a row for every agent, project and canvas, and rebuilds them
+  // as agents change, so it exists only while the palette is open.
+  return isOpen ? <OpenCommandPalette /> : null;
+}
+
+function OpenCommandPalette() {
   const query = useCommandPaletteStore((s) => s.query);
   const mode = useCommandPaletteStore((s) => s.mode);
   const close = useCommandPaletteStore((s) => s.close);
@@ -70,7 +76,6 @@ export function CommandPalette() {
   // Focus goes back where it was when the palette closes. While open the
   // palette is the top layer, so a Modal under it leaves Tab and Esc alone (layers.ts).
   useEffect(() => {
-    if (!isOpen) return;
     const token = Symbol('command-palette');
     pushModal(token);
     const previous = document.activeElement as HTMLElement | null;
@@ -80,19 +85,19 @@ export function CommandPalette() {
         previous.focus();
       }
     };
-  }, [isOpen]);
+  }, []);
 
-  // Help's text loads when the palette first opens, not at launch (#4515).
+  // Help's text loads when the palette opens, not at launch (#4515).
   const [helpSections, setHelpSections] = useState<HelpSection[]>([]);
   useEffect(() => {
-    if (!isOpen || helpSections.length > 0) return;
+    if (helpSections.length > 0) return;
     let live = true;
     import('../help/help-content').then(
       ({ HELP_SECTIONS }) => { if (live) setHelpSections(HELP_SECTIONS); },
       (err: unknown) => rendererLog('core:renderer', 'warn', 'Could not load Help for the command palette', { meta: { error: err instanceof Error ? err.message : String(err) } }),
     );
     return () => { live = false; };
-  }, [isOpen, helpSections]);
+  }, [helpSections]);
 
   // Filter by mode
   const modeFiltered = useMemo(() => {
@@ -171,8 +176,6 @@ export function CommandPalette() {
       if (selected) executeItem(selected.item);
     }
   }, [close, moveSelection, filteredItems, selectedIndex, executeItem]);
-
-  if (!isOpen) return null;
 
   const activeOptionId = filteredItems[selectedIndex] ? optionId(LISTBOX_ID, selectedIndex) : undefined;
 
