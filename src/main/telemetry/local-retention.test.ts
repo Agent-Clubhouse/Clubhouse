@@ -68,22 +68,23 @@ describe('log folder retention', () => {
   it('holds Antigravity logs to the same limits, apart from the recordings', async () => {
     const tier = { retentionDays: 7, maxTotalBytes: 250 };
     const now = Date.now();
-    file('antigravity-acp-1-a.log', 10, 8 * DAY, now);
-    file('antigravity-acp-2-b.log', 200, 3 * DAY, now);
-    file('antigravity-acp-3-c.log', 200, 2 * DAY, now);
+    file('antigravity-acp-1-0000000a.log', 10, 8 * DAY, now);
+    file('antigravity-acp-2-0000000b.log', 200, 3 * DAY, now);
+    file('antigravity-acp-3-0000000c.log', 200, 2 * DAY, now);
+    file('antigravity-acp-1-copy.log', 10, 8 * DAY, now);
     file('antigravity-notes.txt', 10, 8 * DAY, now);
     file('telemetry-a.jsonl', 200, 6 * DAY, now);
     await pruneLogDir(dir, tier, { now });
-    expect(left()).toEqual(['antigravity-acp-3-c.log', 'antigravity-notes.txt', 'telemetry-a.jsonl']);
+    expect(left()).toEqual(['antigravity-acp-1-copy.log', 'antigravity-acp-3-0000000c.log', 'antigravity-notes.txt', 'telemetry-a.jsonl']);
   });
 
   it('keeps the log of an Antigravity chat that is still writing, however large', async () => {
     const tier = { retentionDays: 7, maxTotalBytes: 100 };
-    file('antigravity-acp-1-old.log', 50, 2 * DAY);
-    file('antigravity-acp-2-live.log', 500, 60_000);
+    file('antigravity-acp-1-00000001.log', 50, 2 * DAY);
+    file('antigravity-acp-2-00000002.log', 500, 60_000);
     file('telemetry-a.jsonl', 90, DAY);
     await pruneLogDir(dir, tier);
-    expect(left()).toEqual(['antigravity-acp-2-live.log', 'telemetry-a.jsonl']);
+    expect(left()).toEqual(['antigravity-acp-2-00000002.log', 'telemetry-a.jsonl']);
   });
 
   it('keeps everything with unlimited retention', async () => {

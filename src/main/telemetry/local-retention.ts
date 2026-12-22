@@ -37,8 +37,9 @@ function isRetained(name: string): boolean {
   return name.endsWith('.jsonl') && RETAINED_PREFIXES.some((p) => name.startsWith(p));
 }
 
+/** The names `antigravityAcpArgs` gives these logs, so a copy someone saved beside them stays. */
 function isCliLog(name: string): boolean {
-  return name.startsWith('antigravity-acp-') && name.endsWith('.log');
+  return /^antigravity-acp-\d+-[0-9a-f]{8}\.log$/.test(name);
 }
 
 /** Prune `dir` to the tier: age first, then oldest-first down to the total size. Never throws. */
