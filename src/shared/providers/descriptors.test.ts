@@ -201,6 +201,20 @@ describe('descriptors reproduce the former lists exactly', () => {
     for (const id of ['unknown-cli', '', '__proto__', 'constructor', undefined]) expect(providerDescriptor(id)).toBeUndefined();
   });
 
+  it('quick tools, preapproval, voice, usage scoping and skill report behavior (#5489)', () => {
+    expect(BUILTIN_PROVIDER_IDS.map((id) => {
+      const d = providerDescriptor(id);
+      return [id, d?.omitsQuickDefaultAllowedTools, d?.supportsPreapprovedClubhouseTools, d?.voiceApprovalProtocol, d?.suppressesScopedUsagePools, d?.reportedSkillsContract];
+    })).toEqual([
+      ['claude-code', undefined, true, 'claude', true, 'claude_system_init'],
+      ['codex-cli', undefined, undefined, 'codex', undefined, undefined],
+      ['copilot-cli', true, undefined, undefined, undefined, undefined],
+      ['antigravity-cli', undefined, undefined, undefined, undefined, undefined],
+    ]);
+    // `copilot` is a wire tag in provider reports, not a CLI id.
+    for (const id of ['unknown-cli', 'copilot', '', '__proto__', 'constructor', undefined]) expect(providerDescriptor(id)).toBeUndefined();
+  });
+
   it('telemetry codes stay closed (attributes.ts and the six knownCli checks)', () => {
     for (const id of ['claude-code', 'codex-cli', 'copilot-cli', 'antigravity-cli']) expect(providerTelemetryCode(id)).toBe(id);
     for (const id of ['gemini-cli', '', null, undefined, '__proto__', 'toString']) expect(providerTelemetryCode(id)).toBe('other');

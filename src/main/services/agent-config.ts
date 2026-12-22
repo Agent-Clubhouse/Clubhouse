@@ -67,6 +67,7 @@ import { assertDeleteReview, hasDeleteReview, noteDeleteReviewEffect } from './d
 import { projectLoadedConnectionEndpointFieldsForDisplay } from './connection-endpoint-fields-display';
 import type { DisplayReceipt } from './display-settings';
 import { hasAsciiControl } from '../../shared/ascii-control';
+import { providerDescriptor } from '../../shared/providers/descriptors';
 import { patchRemovalAdmission, selectedPatchRemoval, PatchRemovalError, PatchRemovalProgress, removeOriginalPatchWorktree } from './delete-patch-removal';
 import { patchRemovalEffects, runPatchBranchDeletion } from './delete-patch-native-effects';
 import { capturePatchMembershipStorage } from './delete-patch-membership-storage';
@@ -2641,7 +2642,7 @@ async function updateDurableConfigInner(
   }
   if (updates.providerTransition !== undefined && updates.providerTransition !== null) {
     const marker = updates.providerTransition;
-    if (!beforeCommit || marker.version !== 2 || marker.provider !== 'codex-cli' || marker.agentId !== agentId
+    if (!beforeCommit || marker.version !== 2 || !providerDescriptor(marker.provider)?.supportsReadOnlyManagedMcpArgs || marker.agentId !== agentId
       || marker.delivery !== 'read_only_managed' || marker.provider !== (updates.orchestrator ?? agent.orchestrator)
       || !/^[a-f0-9]{64}$/.test(marker.composition) || !/^[a-f0-9]{64}$/.test(marker.nativeFingerprint)) throw new DurableConfigValidationError('providerTransition', 'Invalid provider transition');
   }

@@ -7,6 +7,7 @@ import type { ContextLimits } from '../context-window';
 import type { ChatProviderInventory } from './provider-inventory';
 import type { ChatProviderSkills } from './provider-skills';
 import { hasAsciiControl } from '../ascii-control';
+import { providerDescriptor } from '../providers/descriptors';
 
 export interface DisplayUsage { tokens?: TokenUsage; costUsd?: number; costIsEstimate?: boolean }
 export interface ChatDetailsValues {
@@ -60,6 +61,7 @@ const tokens = (x: unknown) => record(x) && keys(x, ['input', 'cachedInput', 'ca
 const usage = (x: unknown) => record(x) && keys(x, ['tokens', 'costUsd', 'costIsEstimate']) && optional(x, 'tokens', tokens) && optional(x, 'costUsd', number) && optional(x, 'costIsEstimate', (v) => typeof v === 'boolean');
 const list = (x: unknown, check: (v: unknown) => boolean) => Array.isArray(x) && x.length <= CHAT_DETAILS_LIST_LIMIT && x.every(check);
 const nullableNumber = (x: unknown) => x === null || number(x);
+const claudeSystemInit = (x: unknown) => typeof x === 'string' && providerDescriptor(x)?.reportedSkillsContract === 'claude_system_init';
 const validators: Record<ChatDetailsField, (v: unknown) => boolean> = {
   cliVersion: text,
   model: (x) => x === null || text(x),
@@ -70,9 +72,9 @@ const validators: Record<ChatDetailsField, (v: unknown) => boolean> = {
   contextRequest: isContextRequest,
   contextLimits: (x) => record(x) && keys(x, ['effectiveTokens', 'compactAtTokens', 'reservedTokens', 'note']) && ['effectiveTokens', 'compactAtTokens', 'reservedTokens'].every((k) => nullableNumber(x[k])) && optional(x, 'note', (v) => v === null || text(v)),
   mcpServers: (x) => list(x, (m) => record(m) && keys(m, ['name', 'status', 'error']) && text(m.name) && ['connected', 'pending', 'needs_auth', 'failed', 'disabled', 'unknown'].includes(m.status as string) && optional(m, 'error', text)),
-  skills: (x) => record(x) && keys(x, ['provider', 'driver', 'source', 'nativeSessionId', 'names', 'reportedAt']) && x.provider === 'claude-code' && ['claude_agent_sdk', 'claude_stream_json'].includes(x.driver as string) && x.source === 'system/init' && text(x.nativeSessionId) && (x.names === null || list(x.names, text)) && number(x.reportedAt),
+  skills: (x) => record(x) && keys(x, ['provider', 'driver', 'source', 'nativeSessionId', 'names', 'reportedAt']) && claudeSystemInit(x.provider) && ['claude_agent_sdk', 'claude_stream_json'].includes(x.driver as string) && x.source === 'system/init' && text(x.nativeSessionId) && (x.names === null || list(x.names, text)) && number(x.reportedAt),
   inventory: (x) => record(x) && keys(x, ['provider', 'driver', 'source', 'nativeSessionId', 'skills', 'mcpTools', 'reportedAt', 'skillsReportedAt', 'mcpToolsReportedAt']) && text(x.nativeSessionId) && number(x.reportedAt)
-    && (x.provider === 'claude-code' && ['claude_agent_sdk', 'claude_stream_json'].includes(x.driver as string) && x.source === 'system/init' || x.provider === 'copilot' && x.driver === 'copilot_sdk' && x.source === 'session.skills_loaded')
+    && (claudeSystemInit(x.provider) && ['claude_agent_sdk', 'claude_stream_json'].includes(x.driver as string) && x.source === 'system/init' || x.provider === 'copilot' && x.driver === 'copilot_sdk' && x.source === 'session.skills_loaded')
     && ['skillsReportedAt', 'mcpToolsReportedAt'].every((k) => optional(x, k, number))
     && (x.skills === undefined || number(x.skillsReportedAt)) && (x.mcpTools === undefined || number(x.mcpToolsReportedAt))
     && ['skills', 'mcpTools'].every((k) => optional(x, k, (v) => v === null || list(v, text))),

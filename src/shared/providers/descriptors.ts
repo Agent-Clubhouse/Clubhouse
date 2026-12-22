@@ -186,6 +186,16 @@ export interface ProviderDescriptor {
   usesAgentsMdInstructions?: true;
   /** The read-only managed terminal lane can pass this CLI its MCP servers as launch arguments. */
   supportsReadOnlyManagedMcpArgs?: true;
+  /** A quick agent's default tools stay as they are, whatever its Access level: its one-shot run can't ask. */
+  omitsQuickDefaultAllowedTools?: true;
+  /** The Dispatcher's own Clubhouse tools are added to its allowed tools, so the CLI doesn't ask about them. */
+  supportsPreapprovedClubhouseTools?: true;
+  /** Whose permission-request shapes a voice read-back knows. Absent reads the request back as a plain tool call. */
+  voiceApprovalProtocol?: 'claude' | 'codex';
+  /** Usage limits are never scoped by quota pool: a named weekly window belongs to a model, not a pool. */
+  suppressesScopedUsagePools?: true;
+  /** The wire contract its skill and tool reports are validated against: Claude's `system/init`. */
+  reportedSkillsContract?: 'claude_system_init';
   /** Static feature policy; see `./features`. */
   features: ProviderFeatureDeclarations;
   /**
@@ -231,6 +241,10 @@ const CLAUDE_CODE = {
   supportsMcpInstallations: true,
   reportsSystemInitSkills: true,
   usesClaudeGitExcludes: true,
+  supportsPreapprovedClubhouseTools: true,
+  voiceApprovalProtocol: 'claude',
+  suppressesScopedUsagePools: true,
+  reportedSkillsContract: 'claude_system_init',
   features: {
     common: { session_history: { support: 'supported' } },
     chat: {
@@ -276,6 +290,7 @@ const CODEX_CLI = {
   independentExecutionPolicy: true,
   usesAgentsMdInstructions: true,
   supportsReadOnlyManagedMcpArgs: true,
+  voiceApprovalProtocol: 'codex',
   legacyAccessMapping: 'standard',
   hookEnableHint: 'Approve once with /hooks in a Codex agent.',
   features: {
@@ -331,6 +346,7 @@ const COPILOT_CLI = {
   fixedChatDriver: 'copilot_sdk',
   hookRepairNoticeCode: 'copilot_hooks_repair',
   quickToolsIgnoreAccess: true,
+  omitsQuickDefaultAllowedTools: true,
   sessionOutputInStateDir: true,
   supportsContextTierRequest: true,
   usageNote: 'Terminal runs and plan limits are not reported by the CLI.',

@@ -33,6 +33,9 @@ const refuse = (code: PluginImportError['code']): never => { throw new PluginImp
   plugin_source_changed: 'The plugin source changed while it was inspected. Preview again.',
 }[code]); };
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+/** Bundles read by Claude Code's plugin rules. Keyed by bundle format, not by CLI. */
+const CLAUDE_PLUGIN_FORMAT_RULES: Partial<Record<ManagedPluginFormat, true>> = { 'claude-code': true };
+const isClaudePluginFormat = (format: ManagedPluginFormat): boolean => Object.prototype.hasOwnProperty.call(CLAUDE_PLUGIN_FORMAT_RULES, format);
 const join = (base: string, member: string) => base ? `${base}/${member}` : member;
 const text = (file: SkillFile) => file.encoding === 'base64' ? refuse('plugin_schema') : file.content;
 export function pluginJson(value: string): unknown {
@@ -243,7 +246,7 @@ async function readLocation(source: RegisteredPluginSource, loc: Location, candi
   if (!validatePayload('hook', { event: 'unknown', sourceEvent: 'import-inventory', sourceContract: loc.format, files: inventory }).ok) return refuse('plugin_secret');
   const manifest = json(loc.manifest);
   if (!record(manifest)) return refuse('plugin_schema');
-  if (loc.format === 'claude-code' && typeof manifest.name !== 'string') return refuse('plugin_schema');
+  if (isClaudePluginFormat(loc.format) && typeof manifest.name !== 'string') return refuse('plugin_schema');
   const name = safeText(manifest.name, loc.name);
   if (!safeName(name)) return refuse('plugin_secret');
   candidate = { ...candidate, nativeName: name, diagnostics };
@@ -374,8 +377,8 @@ async function readLocation(source: RegisteredPluginSource, loc: Location, candi
     for (const root of paths(manifest.rules, ['rules'])) for (const file of inventory.filter(f => (f.path === root || f.path.startsWith(`${root}/`)) && /\.md$/i.test(f.path))) {
       rule(file, `rule:${file.path.replace(/[^A-Za-z0-9_.-]/g, '-')}`);
     }
-    if (get('CLAUDE.md') && loc.format === 'claude-code') rule(get('CLAUDE.md')!, 'rule:CLAUDE');
-    if (loc.format === 'claude-code') {
+    if (get('CLAUDE.md') && isClaudePluginFormat(loc.format)) rule(get('CLAUDE.md')!, 'rule:CLAUDE');
+    if (isClaudePluginFormat(loc.format)) {
       for (const root of paths(manifest.commands, ['commands'])) for (const file of inventory.filter(f => (f.path === root || f.path.startsWith(`${root}/`)) && /\.md$/i.test(f.path))) {
         const content = text(file);
         if (/!`|\$\(|\$ARGUMENTS|\$\d|allowed-tools:|model:|disable-model-invocation:/.test(content)) { diagnostics.push({ code: 'commandConversionUnsupported' }); throw new PluginImportError('plugin_schema', 'The command requires an unsupported conversion; the complete plugin was refused without execution.', diagnostics); }
@@ -387,13 +390,13 @@ async function readLocation(source: RegisteredPluginSource, loc: Location, candi
     const mcpFile = loc.format === 'antigravity' ? 'mcp_config.json' : '.mcp.json';
     const mcp = json(mcpFile);
     if (mcp !== undefined) { if (!record(mcp) || !record(mcp.mcpServers)) return refuse('plugin_schema'); mcps(mcp.mcpServers); }
-    if (loc.format === 'claude-code' && manifest.mcpServers !== undefined) {
+    if (isClaudePluginFormat(loc.format) && manifest.mcpServers !== undefined) {
       if (record(manifest.mcpServers)) mcps(manifest.mcpServers);
       else for (const member of paths(manifest.mcpServers, [])) { const config = json(member); if (!record(config) || !record(config.mcpServers)) return refuse('plugin_schema'); mcps(config.mcpServers); }
     }
     const hookFile = loc.format === 'antigravity' ? 'hooks.json' : 'hooks/hooks.json';
     if (json(hookFile) !== undefined) hooks(json(hookFile));
-    if (loc.format === 'claude-code' && manifest.hooks !== undefined) for (const member of paths(manifest.hooks, [])) {
+    if (isClaudePluginFormat(loc.format) && manifest.hooks !== undefined) for (const member of paths(manifest.hooks, [])) {
       if (member !== hookFile) hooks(json(member));
     }
   }

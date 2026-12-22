@@ -140,9 +140,9 @@ describe('checked-in provider id comparison baseline', () => {
     for (const file of keys) {
       expect(existsSync(path.join(repoRoot, file)), `Remove the retired file from the baseline: ${file}`).toBe(true);
     }
-    // Lower these ceilings whenever the baseline shrinks; they must never rise.
-    expect(keys.length).toBeLessThanOrEqual(11);
-    expect(Object.values(baseline).reduce((sum, count) => sum + count, 0)).toBeLessThanOrEqual(34);
+    // The migration is done (#5489): these ceilings stay at zero.
+    expect(keys.length).toBeLessThanOrEqual(0);
+    expect(Object.values(baseline).reduce((sum, count) => sum + count, 0)).toBeLessThanOrEqual(0);
   });
 });
 
@@ -179,12 +179,13 @@ describe('provider id comparison guard through the actual flat config', () => {
     }
   });
 
-  // `npm run lint` holds every entry to its count; this samples the first, last and largest.
-  it('applies the checked-in count to baselined files', async () => {
-    const entries = Object.entries(baseline);
-    const largest = [...entries].sort((a, b) => b[1] - a[1])[0];
-    const sample = new Map([entries[0], entries[entries.length - 1], largest].filter(entry => entry !== undefined));
-    for (const [file] of sample) {
+  // `npm run lint` holds every file to zero; this samples three of the last ones migrated.
+  it('finds no comparison left in migrated files', async () => {
+    for (const file of [
+      'src/main/services/agent-config.ts',
+      'src/main/services/agent-system.ts',
+      'src/shared/chat/usage-limits.ts',
+    ]) {
       const [result] = await eslint.lintFiles([path.join(repoRoot, file)]);
       expect(result.fatalErrorCount, file).toBe(0);
       expect(result.messages.filter(message => message.ruleId === ruleId), file).toEqual([]);

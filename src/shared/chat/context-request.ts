@@ -1,5 +1,6 @@
 import type { ContextWindowOptions } from '../context-window';
 import { hasAsciiControl } from '../ascii-control';
+import { providerDescriptor } from '../providers/descriptors';
 /** What was sent on a successful SDK open, not provider activation evidence. */
 export interface ContextRequest {
   provider: 'copilot-cli';
@@ -13,7 +14,7 @@ export function isContextRequest(value: unknown): value is ContextRequest {
   const v = value as Record<string, unknown>;
   const text = (x: unknown) => x === null || typeof x === 'string' && x.length > 0 && x.length <= 512 && !hasAsciiControl(x);
   return Object.keys(v).every(k => ['provider', 'operation', 'model', 'configuredModel', 'tier'].includes(k))
-    && v.provider === 'copilot-cli' && (v.operation === 'create' || v.operation === 'resume') && text(v.model) && text(v.configuredModel) && text(v.tier);
+    && typeof v.provider === 'string' && providerDescriptor(v.provider)?.fixedChatDriver === 'copilot_sdk' && (v.operation === 'create' || v.operation === 'resume') && text(v.model) && text(v.configuredModel) && text(v.tier);
 }
 
 /** Confirm a named tier only with an unambiguous SDK catalog mapping for this model. */
