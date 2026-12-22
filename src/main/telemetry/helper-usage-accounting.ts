@@ -83,6 +83,8 @@ interface OpenTurn {
 /** A thread's or session's running total, with its scope. */
 interface Cumulative {
   tokens: TokenUsage;
+  /** The first total of the thread, to tell a later session's reset from its growth. */
+  first: TokenUsage;
   coverage: 'main' | 'inclusive' | undefined;
 }
 
@@ -184,7 +186,37 @@ export class RunUsageTracker {
     const before = this.cumulative.get(key);
     if (data.subagentId !== undefined) this.subagentThreads.add(key);
     if (before && this.wentDown(before.tokens, data.tokens)) this.reset = true;
-    this.cumulative.set(key, { tokens: data.tokens, coverage: data.coverage });
+    this.cumulative.set(key, { tokens: data.tokens, first: before?.first ?? data.tokens, coverage: data.coverage });
+  }
+
+  /**
+   * One tracker with the errors, open turns and running totals of a run's chat
+   * sessions, given in the order they started: what a single tracker that had
+   * followed them one after the other would hold. A later session's total of
+   * the same thread replaces the earlier one, and is a reset if it began lower.
+   * It holds no turn counts, since each turn was sampled where it ended. The
+   * trackers it reads are left as they are.
+   */
+  static across(sessions: readonly RunUsageTracker[]): RunUsageTracker | undefined {
+    const [first] = sessions;
+    if (!first) return undefined;
+    const run = new RunUsageTracker(first.driver, Number.MAX_SAFE_INTEGER, first.resumed);
+    for (const session of sessions) {
+      run.counts.authErrors += session.counts.authErrors;
+      run.counts.rateLimitErrors += session.counts.rateLimitErrors;
+      for (const window of session.quotaWindowsExceeded) run.quotaWindowsExceeded.add(window);
+      for (const [key, turn] of session.open) run.open.set(key, turn);
+      for (const key of session.subagentThreads) run.subagentThreads.add(key);
+      for (const id of session.declaredSubagents) run.declaredSubagents.add(id);
+      if (session.reset) run.reset = true;
+      for (const [key, total] of session.cumulative) {
+        const before = run.cumulative.get(key);
+        if (before && run.wentDown(before.tokens, total.first)) run.reset = true;
+        run.cumulative.set(key, total);
+      }
+    }
+    run.counts.quotaErrors = run.quotaWindowsExceeded.size;
+    return run;
   }
 
   private wentDown(before: TokenUsage, after: TokenUsage): boolean {

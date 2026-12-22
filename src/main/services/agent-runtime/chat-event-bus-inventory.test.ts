@@ -28,7 +28,6 @@ const classified = {
   'main/services/voice-approval-gate.ts': [excluded, excluded],
   'main/services/voice/dispatcher-port.ts': [excluded],
   'main/telemetry/chat-telemetry.ts': [excluded],
-  'main/telemetry/helper-usage.ts': [excluded],
 };
 
 const src = path.resolve(__dirname, '../../..');

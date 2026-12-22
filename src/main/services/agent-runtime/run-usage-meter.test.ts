@@ -12,7 +12,7 @@ vi.mock('./chat-event-bus', async (original) => {
 
 import type { ChatEvent } from '../../../shared/chat';
 import { publishChatEvent } from './chat-event-bus';
-import { subscribeRunUsage, type RunUsageEvent } from './run-usage-meter';
+import { readRunUsage, subscribeRunUsage, type RunUsageEvent } from './run-usage-meter';
 
 let stops: Array<() => void> = [];
 let seq = 0;
@@ -102,6 +102,38 @@ describe('run usage meter', () => {
     const { seen } = listen();
     endTurn('t1', 1);
     expect(seen).toEqual([]);
+  });
+
+  it('reads a session before it ends without taking anything from its end', () => {
+    const { seen } = listen();
+    start();
+    emit('turn_started', { trigger: 'prompt' }, 't1');
+    emit('usage', { scope: 'session', threadId: 'main', coverage: 'main', tokens: { input: 900, output: 90 } }, 't1');
+    emit('error', { code: 'auth_required', message: 'x', fatal: false });
+    emit('error', { code: 'rate_limited', message: 'x', fatal: false });
+    const reading = readRunUsage('a', ['s1'], 50);
+    expect(reading).toEqual({
+      finals: [expect.objectContaining({ kind: 'final', measuredAtMs: 50, figures: { input: 900, output: 90 } })],
+      hasOpenTurns: true, authErrors: 1, rateLimitErrors: 1, quotaErrors: 0,
+    });
+    expect(readRunUsage('a', ['s1'], 50)).toEqual(reading);
+    emit('session_ended', { reason: 'stopped' });
+    expect(samples(seen).map((s) => [s.kind, s.figures.input])).toEqual([['final', 900]]);
+  });
+
+  it('can still be read by a listener told of the end, and not after it', () => {
+    const ends: number[] = [];
+    listen(({ event }) => {
+      if (event.type === 'session_ended') ends.push(readRunUsage('a', ['s1', 's2'], event.ts).finals.length);
+    });
+    start('s1');
+    start('s2');
+    emit('usage', { scope: 'session', threadId: 'one', tokens: { input: 5, output: 1 } }, undefined, 's1');
+    emit('usage', { scope: 'session', threadId: 'two', tokens: { input: 6, output: 1 } }, undefined, 's2');
+    emit('session_ended', { reason: 'stopped' }, undefined, 's2');
+    expect(ends).toEqual([2]);
+    expect(readRunUsage('a', ['s1', 's2'], 1).finals.map((s) => s.figures.input)).toEqual([5]);
+    expect(readRunUsage('b', ['s1'], 1)).toEqual({ finals: [], hasOpenTurns: false, authErrors: 0, rateLimitErrors: 0, quotaErrors: 0 });
   });
 
   it('keeps feeding the others when one listener throws', () => {

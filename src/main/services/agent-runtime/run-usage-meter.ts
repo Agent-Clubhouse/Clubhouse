@@ -5,7 +5,9 @@
  * same per-turn figures. What to keep, add up or ignore is each listener's own.
  *
  * A session is measured only from a `session_started` the meter saw, and is
- * forgotten at its `session_ended`, or when the last listener leaves.
+ * forgotten once its `session_ended` was published, or when the last listener
+ * leaves. Until then `readRunUsage` reads it without changing it, for a run
+ * that spans several sessions or ends before its session does.
  */
 import type { ChatEvent } from '../../../shared/chat';
 import { RunUsageTracker, type UsageSample } from '../../telemetry/helper-usage-accounting';
@@ -22,6 +24,17 @@ export interface RunUsageEvent {
   samples: readonly UsageSample[];
 }
 
+/** Where a run stands: the sessions of one agent that make it up, read together. */
+export interface RunUsageReading {
+  /** The closing running totals, if the run ended now. */
+  finals: readonly UsageSample[];
+  hasOpenTurns: boolean;
+  authErrors: number;
+  rateLimitErrors: number;
+  /** Plan windows reported as exceeded, each once. */
+  quotaErrors: number;
+}
+
 type RunUsageListener = (usage: RunUsageEvent) => void;
 
 const listeners = new Set<RunUsageListener>();
@@ -29,9 +42,11 @@ const listeners = new Set<RunUsageListener>();
 const trackers = new Map<string, RunUsageTracker>();
 let stopListening: (() => void) | null = null;
 
+const keyOf = (agentId: string, sessionId: string): string => `${agentId}\u0000${sessionId}`;
+
 /** The event's samples, or undefined for an event no listener should see. */
 function measure(event: ChatEvent): UsageSample[] | undefined {
-  const key = `${event.agentId}\u0000${event.sessionId}`;
+  const key = keyOf(event.agentId, event.sessionId);
   if (event.type === 'session_started') {
     if (trackers.has(key)) return undefined;
     const d = event.data;
@@ -48,6 +63,9 @@ function measure(event: ChatEvent): UsageSample[] | undefined {
     case 'usage':
       tracker.usage(event.data, event.turnId);
       return [];
+    case 'error':
+      tracker.error(event.data.code);
+      return [];
     case 'subagent':
       tracker.subagentDeclared(event.data.subagentId);
       return [];
@@ -56,7 +74,6 @@ function measure(event: ChatEvent): UsageSample[] | undefined {
       return sample ? [sample] : [];
     }
     case 'session_ended':
-      trackers.delete(key);
       return tracker.finalSamples(event.ts);
     default:
       return [];
@@ -73,6 +90,29 @@ function publish(event: ChatEvent): void {
       // telemetry-exempt: one failing listener must not cost the others their figures
     }
   }
+  // Only now, so a listener can still read the run its last session closes.
+  if (event.type === 'session_ended') trackers.delete(keyOf(event.agentId, event.sessionId));
+}
+
+/**
+ * Read the measured sessions of one agent as one run, `sessionIds` in the order
+ * they started. It changes nothing, so a run can be read before its session
+ * ends without taking the closing totals from the other listeners.
+ */
+export function readRunUsage(agentId: string, sessionIds: Iterable<string>, atMs: number): RunUsageReading {
+  const sessions: RunUsageTracker[] = [];
+  for (const id of sessionIds) {
+    const tracker = trackers.get(keyOf(agentId, id));
+    if (tracker) sessions.push(tracker);
+  }
+  const run = RunUsageTracker.across(sessions);
+  return {
+    finals: run?.finalSamples(atMs) ?? [],
+    hasOpenTurns: run?.hasOpenTurns ?? false,
+    authErrors: run?.counts.authErrors ?? 0,
+    rateLimitErrors: run?.counts.rateLimitErrors ?? 0,
+    quotaErrors: run?.counts.quotaErrors ?? 0,
+  };
 }
 
 /** Listen for measured sessions. Returns the unsubscribe. */

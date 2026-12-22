@@ -7,8 +7,8 @@ import { quotaWindowDelta, type QuotaReading, type QuotaWindowDelta } from '../s
  *
  * Routing calls the `record*` functions at its decision points. This module
  * turns what it is given into local, bounded, hashed events, keeps the
- * helper-to-decision join (helper-decision-ledger.ts), and watches the chat
- * event bus to measure what each helper run actually used. See
+ * helper-to-decision join (helper-decision-ledger.ts), and listens to the
+ * shared run usage meter (run-usage-meter.ts) for what each helper run used. See
  * docs/helper-auto-routing.md "Telemetry" for the events and how to read them.
  *
  * Safety:
@@ -26,7 +26,7 @@ import { quotaWindowDelta, type QuotaReading, type QuotaWindowDelta } from '../s
 import { randomUUID } from 'crypto';
 import { readAutoBurnPacingReceipt } from '../../shared/helper-quota-pacing';
 import { ATTR, levelAllows, type EventName, type TelAttr } from '../../shared/telemetry/attributes';
-import type { ChatEvent, ChatEventDataMap } from '../../shared/chat/events';
+import type { ChatEventDataMap } from '../../shared/chat/events';
 import { antigravityAutoQuota, type QuotaView, type QuotaWindowView } from '../../shared/helper-routing';
 import { providerDescriptor } from '../../shared/providers/descriptors';
 import {
@@ -38,12 +38,12 @@ import {
   type HelperRunOutcome,
   type HelperSpawnResultRecord,
 } from '../../shared/telemetry/helper-usage-contract';
-import { onChatEvent } from '../services/agent-runtime/chat-event-bus';
+import { readRunUsage, subscribeRunUsage, type RunUsageEvent, type RunUsageReading } from '../services/agent-runtime/run-usage-meter';
 import { onAgentExit } from '../services/agent-exit-broadcast';
 import { isTelemetryActive, tel, telemetryLevel } from './facade';
 import { modelFamily, orchestratorAttr } from './spawn-telemetry';
 import * as ledger from './helper-decision-ledger';
-import { RunUsageTracker, type UsageSample } from './helper-usage-accounting';
+import type { RunUsageCounts, UsageSample } from './helper-usage-accounting';
 import { observeHelperBurn, predictHelperBurn, readBurnCalibrationIdentity, summarizeHelperBurn, type BurnCalibration, type BurnForecast } from '../services/helper-auto-forecast';
 
 // --- Gate and budget -------------------------------------------------------------
@@ -571,8 +571,15 @@ interface RunContext {
   driver: ChatEventDataMap['session_started']['driver'];
   provider: string;
   run: ledger.LedgerRun;
-  tracker: RunUsageTracker;
+  /** The run's chat sessions, in the order they started: a context clear adds one. */
   sessionIds: Set<string>;
+  /** Turn ids counted, so a turn counts once however many of the run's sessions report it. */
+  turnIds: Set<string>;
+  turns: number;
+  turnsMissing: number;
+  /** Samples taken up to the run's limit, and those lost to it or to the hourly budget. */
+  samplesTaken: number;
+  samplesDropped: number;
   actualModel?: string;
   disposeRequested: boolean;
   forecastUsageSamples: number;
@@ -614,10 +621,27 @@ function usageAttrs(ctx: RunContext, entry: ledger.LedgerEntry | undefined, samp
   ];
 }
 
-function emitUsage(ctx: RunContext, sample: UsageSample | undefined): void {
-  if (!sample) return;
+/** Count a finished turn in its run. The meter numbers turns per session, so the run numbers its own. */
+function countTurn(ctx: RunContext, turnId: string | undefined, sample: UsageSample): UsageSample | undefined {
+  if (turnId !== undefined) {
+    if (ctx.turnIds.has(turnId)) return undefined;
+    ctx.turnIds.add(turnId);
+  }
+  ctx.turns++;
+  if (sample.completeness === 'none') ctx.turnsMissing++;
+  return { ...sample, turnIndex: ctx.turns };
+}
+
+function emitUsage(ctx: RunContext, sample: UsageSample): void {
+  // The meter has no limit. Keep room for the closing samples: turn samples never crowd them out.
+  const room = HELPER_TELEMETRY_LIMITS.maxUsageSamplesPerRun + (sample.kind === 'final' ? 2 : 0);
+  if (ctx.samplesTaken >= room) {
+    ctx.samplesDropped++;
+    return;
+  }
+  ctx.samplesTaken++;
   if (!admit()) {
-    ctx.tracker.counts.samplesDropped++;
+    ctx.samplesDropped++;
     ctx.forecastUsable = false;
     return;
   }
@@ -629,10 +653,18 @@ function emitUsage(ctx: RunContext, sample: UsageSample | undefined): void {
   emit('clubhouse.helper.usage.sample', usageAttrs(ctx, ledger.getEntry(ctx.helperId), sample));
 }
 
-function emitOutcome(helperId: string, ctx: RunContext | undefined, endedMs: number | undefined, outcome: HelperRunOutcome): void {
+function runCounts(ctx: RunContext, usage: RunUsageReading): RunUsageCounts {
+  return {
+    turns: ctx.turns, turnsMissing: ctx.turnsMissing, samplesDropped: ctx.samplesDropped,
+    authErrors: usage.authErrors, rateLimitErrors: usage.rateLimitErrors, quotaErrors: usage.quotaErrors,
+  };
+}
+
+function emitOutcome(helperId: string, run: { ctx: RunContext; counts: RunUsageCounts } | undefined, endedMs: number | undefined, outcome: HelperRunOutcome): void {
   if (!admit()) return;
   const entry = ledger.getEntry(helperId);
-  const counts = ctx?.tracker.counts;
+  const ctx = run?.ctx;
+  const counts = run?.counts;
   emit('clubhouse.helper.outcome', [
     ATTR.helperSchemaVersion(HELPER_TELEMETRY_SCHEMA_VERSION),
     ATTR.agentIdHash(helperId),
@@ -662,14 +694,16 @@ function finishRun(helperId: string, endedMs: number, outcome: HelperRunOutcome)
   runs.delete(helperId);
   ledger.endRun(helperId, endedMs);
   try {
-    for (const sample of ctx.tracker.finalSamples(endedMs)) emitUsage(ctx, sample);
+    // Only read: when the process exits first, the session's own end still reaches the meter's other listeners.
+    const usage = readRunUsage(helperId, ctx.sessionIds, endedMs);
+    for (const sample of usage.finals) emitUsage(ctx, sample);
     ledger.setForecastRun(helperId, {
       runId: ctx.run.runId, startedMs: ctx.run.startedMs, endedMs, usageSamples: ctx.forecastUsageSamples,
       outcomeHandled: true,
       usable: ctx.forecastUsable && outcome === 'completed' && !ctx.disposeRequested
-        && !ctx.tracker.hasOpenTurns && ctx.tracker.counts.turnsMissing === 0 && ctx.tracker.counts.samplesDropped === 0,
+        && !usage.hasOpenTurns && ctx.turnsMissing === 0 && ctx.samplesDropped === 0,
     });
-    emitOutcome(helperId, ctx, endedMs, ctx.disposeRequested ? 'disposed' : outcome);
+    emitOutcome(helperId, { ctx, counts: runCounts(ctx, usage) }, endedMs, ctx.disposeRequested ? 'disposed' : outcome);
   } finally {
     // The closed run is forgotten only now, after its final events went out.
     ledger.forgetRun(helperId);
@@ -683,8 +717,8 @@ function outcomeOf(reason: ChatEventDataMap['session_ended']['reason'], exitCode
   return exitCode === undefined || exitCode === 0 ? 'completed' : 'failed';
 }
 
-/** Fold one chat event into a helper run. Exported for tests; the bus calls it once installed. */
-export function handleHelperChatEvent(event: ChatEvent): void {
+/** Fold what the meter published for one chat event into a helper run. */
+function handleRunUsage({ event, samples }: RunUsageEvent): void {
   try {
     if (!isTelemetryActive()) {
       runs.clear();
@@ -713,8 +747,12 @@ export function handleHelperChatEvent(event: ChatEvent): void {
         driver: d.driver,
         provider: d.provider,
         run,
-        tracker: new RunUsageTracker(d.driver, undefined, d.resumed === true),
         sessionIds: new Set([event.sessionId]),
+        turnIds: new Set(),
+        turns: 0,
+        turnsMissing: 0,
+        samplesTaken: 0,
+        samplesDropped: 0,
         actualModel: d.model,
         disposeRequested: false,
         forecastUsageSamples: 0,
@@ -735,22 +773,13 @@ export function handleHelperChatEvent(event: ChatEvent): void {
         ctx.actualModel = event.data.modelId;
         ctx.forecastUsable = false;
         return;
-      case 'turn_started':
-        ctx.tracker.turnStarted(event.turnId, event.ts);
-        return;
-      case 'usage':
-        ctx.tracker.usage(event.data, event.turnId);
-        return;
-      case 'error':
-        ctx.tracker.error(event.data.code);
-        return;
-      case 'subagent':
-        ctx.tracker.subagentDeclared(event.data.subagentId);
-        return;
-      case 'turn_ended':
+      case 'turn_ended': {
         if (event.data.stopReason !== 'end_turn') ctx.forecastUsable = false;
-        emitUsage(ctx, ctx.tracker.turnEnded(event.turnId, event.data, event.ts));
+        const [measured] = samples;
+        const sample = measured && countTurn(ctx, event.turnId, measured);
+        if (sample) emitUsage(ctx, sample);
         return;
+      }
       case 'session_ended': {
         if (event.data.reason === 'fallback') {
           // Not a chat run: the helper dropped to the terminal.
@@ -758,7 +787,6 @@ export function handleHelperChatEvent(event: ChatEvent): void {
           ledger.setForecastRun(agentId, { runId: ctx.run.runId, startedMs: ctx.run.startedMs, usageSamples: 0, usable: false });
           return;
         }
-        ctx.sessionIds.delete(event.sessionId);
         finishRun(agentId, event.ts, outcomeOf(event.data.reason, event.data.exitCode));
         return;
       }
@@ -766,7 +794,7 @@ export function handleHelperChatEvent(event: ChatEvent): void {
         return;
     }
   } catch {
-    // A telemetry fault never reaches the chat bus.
+    // telemetry-exempt: a telemetry fault never reaches the meter or the chat bus
   }
 }
 
@@ -801,7 +829,7 @@ let unsubscribe: Array<() => void> = [];
 export function installHelperUsageTelemetry(options: { ledgerFile: string; onLedgerFailure?: (error: unknown) => void }): void {
   if (unsubscribe.length > 0) return;
   ledger.configureLedger({ file: options.ledgerFile, onFailure: options.onLedgerFailure });
-  unsubscribe = [onChatEvent(handleHelperChatEvent), onAgentExit(handleAgentExit)];
+  unsubscribe = [subscribeRunUsage(handleRunUsage), onAgentExit(handleAgentExit)];
 }
 
 /** Test-only reset. */

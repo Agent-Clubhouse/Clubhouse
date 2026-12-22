@@ -9,13 +9,13 @@ import { HELPER_TELEMETRY_LIMITS, type DecisionCandidate, type HelperDecisionRec
 import { classifyQuota, type QuotaView } from '../../shared/helper-routing';
 import { AGY_GROUP_QUOTA_WINDOWS, AGY_QUOTA_AS_OF } from '../../shared/__fixtures__/antigravity-group-quota';
 import { broadcastAgentExit } from '../services/agent-exit-broadcast';
+import { publishChatEvent } from '../services/agent-runtime/chat-event-bus';
 import { abortPending, setLocalSink, setRuntime } from './facade';
 import { passThroughSink } from './__test-utils__/producing-runtime';
 import * as ledger from './helper-decision-ledger';
 import {
   _resetHelperUsageForTests,
   bindHelperDecision,
-  handleHelperChatEvent,
   installHelperUsageTelemetry,
   newDecisionId,
   recordHelperDecision,
@@ -56,7 +56,7 @@ beforeEach(() => {
   vi.spyOn(Date, 'now').mockImplementation(() => now);
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'helper-usage-'));
   _resetHelperUsageForTests({ now: () => now });
-  ledger.configureLedger({ file: path.join(dir, 'ledger.json'), now: () => now });
+  installHelperUsageTelemetry({ ledgerFile: path.join(dir, 'ledger.json') });
   install();
 });
 
@@ -102,15 +102,15 @@ function chat(type: ChatEventType, data: unknown, extra: { agentId?: string; ses
 }
 
 const started = (agentId = 'helper-1', over: Record<string, unknown> = {}) =>
-  handleHelperChatEvent(chat('session_started', { driver: 'claude_stream_json', provider: 'claude-code', cwd: '/x', resumed: false, model: 'claude-sonnet-5-5', capabilities: {}, ...over }, { agentId }));
+  publishChatEvent(chat('session_started', { driver: 'claude_stream_json', provider: 'claude-code', cwd: '/x', resumed: false, model: 'claude-sonnet-5-5', capabilities: {}, ...over }, { agentId }));
 
 describe('Stage 3 shadow forecasts', () => {
   function run(helperId: string, model = 'claude-sonnet-5-5'): void {
     started(helperId, { driver: 'claude_agent_sdk', model });
-    handleHelperChatEvent(chat('turn_started', { trigger: 'prompt' }, { agentId: helperId, turnId: 't', ts: now + 1 }));
-    handleHelperChatEvent(chat('usage', { scope: 'turn', coverage: 'main', tokens: { input: 100, output: 10 } }, { agentId: helperId, turnId: 't', ts: now + 2 }));
-    handleHelperChatEvent(chat('turn_ended', { stopReason: 'end_turn', usage: { input: 100, output: 10 } }, { agentId: helperId, turnId: 't', ts: now + 3 }));
-    handleHelperChatEvent(chat('session_ended', { reason: 'idle_timeout' }, { agentId: helperId, ts: now + 4 }));
+    publishChatEvent(chat('turn_started', { trigger: 'prompt' }, { agentId: helperId, turnId: 't', ts: now + 1 }));
+    publishChatEvent(chat('usage', { scope: 'turn', coverage: 'main', tokens: { input: 100, output: 10 } }, { agentId: helperId, turnId: 't', ts: now + 2 }));
+    publishChatEvent(chat('turn_ended', { stopReason: 'end_turn', usage: { input: 100, output: 10 } }, { agentId: helperId, turnId: 't', ts: now + 3 }));
+    publishChatEvent(chat('session_ended', { reason: 'idle_timeout' }, { agentId: helperId, ts: now + 4 }));
   }
 
   it('joins complete usage to later quota intervals, persists immutable predictions and records errors locally only', async () => {
@@ -187,7 +187,6 @@ describe('Stage 3 shadow forecasts', () => {
   });
 
   it('preserves completed chat evidence when its later process exit arrives, and joins the exact usage run', () => {
-    installHelperUsageTelemetry({ ledgerFile: path.join(dir, 'ledger.json') });
     recordHelperDecision(decision());
     run('helper-1');
     const evidence = structuredClone(ledger.getEntry('helper-1')?.forecastRun);
@@ -207,10 +206,9 @@ describe('Stage 3 shadow forecasts', () => {
   });
 
   it('keeps a chat-to-terminal fallback overlapping until the process actually exits', () => {
-    installHelperUsageTelemetry({ ledgerFile: path.join(dir, 'ledger.json') });
     recordHelperDecision(decision());
     started('helper-1', { driver: 'claude_agent_sdk' });
-    handleHelperChatEvent(chat('session_ended', { reason: 'fallback' }, { ts: now + 4 }));
+    publishChatEvent(chat('session_ended', { reason: 'fallback' }, { ts: now + 4 }));
     expect(ledger.getEntry('helper-1')?.forecastRun?.endedMs).toBeUndefined();
     expect(ledger.getRun('helper-1')).toBeDefined();
     expect(ledger.getRun('helper-1')?.endedMs).toBeUndefined();
@@ -224,7 +222,6 @@ describe('Stage 3 shadow forecasts', () => {
   });
 
   it('excludes a terminal wake and still records its exit after a completed chat run', () => {
-    installHelperUsageTelemetry({ ledgerFile: path.join(dir, 'ledger.json') });
     recordHelperDecision(decision());
     run('helper-1');
     broadcastAgentExit('helper-1', 0);
@@ -262,23 +259,22 @@ describe('Stage 3 shadow forecasts', () => {
   it('releases fallback run pins when recording is disabled', () => {
     recordHelperDecision(decision());
     started('helper-1', { driver: 'claude_agent_sdk' });
-    handleHelperChatEvent(chat('session_ended', { reason: 'fallback' }, { ts: now + 4 }));
+    publishChatEvent(chat('session_ended', { reason: 'fallback' }, { ts: now + 4 }));
     setLocalSink(null);
     setRuntime(null);
-    handleHelperChatEvent(chat('notice', { level: 'info', code: 'off', message: 'not recorded' }));
+    started('another-agent');
     expect(ledger.getRun('helper-1')).toBeUndefined();
     expect(ledger.getEntry('helper-1')?.forecastRun?.usable).toBe(false);
     expect(ledger.getEntry('helper-1')?.forecastRun?.endedMs).toBeDefined();
   });
 
   it('still records a terminal exit after recording-off invalidated its open evidence', () => {
-    installHelperUsageTelemetry({ ledgerFile: path.join(dir, 'ledger.json') });
     recordHelperDecision(decision());
     started('helper-1', { driver: 'claude_agent_sdk' });
-    handleHelperChatEvent(chat('session_ended', { reason: 'fallback' }, { ts: now + 4 }));
+    publishChatEvent(chat('session_ended', { reason: 'fallback' }, { ts: now + 4 }));
     setLocalSink(null);
     setRuntime(null);
-    handleHelperChatEvent(chat('notice', { level: 'info', code: 'off', message: 'not recorded' }));
+    started('another-agent');
     install();
     broadcastAgentExit('helper-1', 0);
     expect(events('clubhouse.helper.outcome')).toHaveLength(1);
@@ -291,18 +287,18 @@ describe('Stage 3 shadow forecasts', () => {
   it.each(['reset', 'dropped_final'])('excludes %s evidence discovered only in the closing usage samples', (scenario) => {
     recordHelperDecision(decision());
     started('helper-1', { driver: 'claude_agent_sdk' });
-    handleHelperChatEvent(chat('turn_started', { trigger: 'prompt' }, { turnId: 't' }));
-    handleHelperChatEvent(chat('usage', { scope: 'turn', coverage: 'main', tokens: { input: 100, output: 10 } }, { turnId: 't' }));
-    handleHelperChatEvent(chat('turn_ended', { stopReason: 'end_turn', usage: { input: 100, output: 10 } }, { turnId: 't' }));
-    handleHelperChatEvent(chat('usage', { scope: 'session', coverage: 'inclusive', tokens: { input: 100, output: 10 } }));
+    publishChatEvent(chat('turn_started', { trigger: 'prompt' }, { turnId: 't' }));
+    publishChatEvent(chat('usage', { scope: 'turn', coverage: 'main', tokens: { input: 100, output: 10 } }, { turnId: 't' }));
+    publishChatEvent(chat('turn_ended', { stopReason: 'end_turn', usage: { input: 100, output: 10 } }, { turnId: 't' }));
+    publishChatEvent(chat('usage', { scope: 'session', coverage: 'inclusive', tokens: { input: 100, output: 10 } }));
     if (scenario === 'reset') {
-      handleHelperChatEvent(chat('usage', { scope: 'session', coverage: 'inclusive', tokens: { input: 1, output: 1 } }));
+      publishChatEvent(chat('usage', { scope: 'session', coverage: 'inclusive', tokens: { input: 1, output: 1 } }));
     } else {
       for (let i = 0; i < HELPER_TELEMETRY_LIMITS.maxEventsPerHour; i++) {
         recordHelperReuse({ helperId: 'unrelated', kind: 'wake' });
       }
     }
-    handleHelperChatEvent(chat('session_ended', { reason: 'idle_timeout' }, { ts: now + 4 }));
+    publishChatEvent(chat('session_ended', { reason: 'idle_timeout' }, { ts: now + 4 }));
     expect(ledger.getEntry('helper-1')?.forecastRun).toMatchObject({ usageSamples: 1, usable: false });
     now += 20;
     recordQuotaSample('claude-code', {
@@ -316,13 +312,13 @@ describe('Stage 3 shadow forecasts', () => {
     recordHelperDecision(decision());
     if (scenario === 'missing_usage') {
       started('helper-1', { driver: 'claude_agent_sdk' });
-      handleHelperChatEvent(chat('session_ended', { reason: 'idle_timeout' }, { ts: now + 4 }));
+      publishChatEvent(chat('session_ended', { reason: 'idle_timeout' }, { ts: now + 4 }));
     } else if (scenario === 'resumed') {
       started('helper-1', { driver: 'claude_agent_sdk', resumed: true });
-      handleHelperChatEvent(chat('session_ended', { reason: 'idle_timeout' }, { ts: now + 4 }));
+      publishChatEvent(chat('session_ended', { reason: 'idle_timeout' }, { ts: now + 4 }));
     } else {
       started('helper-1', { driver: 'claude_agent_sdk' });
-      handleHelperChatEvent(chat('session_ended', { reason: 'stopped' }, { ts: now + 4 }));
+      publishChatEvent(chat('session_ended', { reason: 'stopped' }, { ts: now + 4 }));
     }
     now += 20;
     recordQuotaSample('claude-code', {
@@ -338,12 +334,12 @@ describe('Stage 3 shadow forecasts', () => {
       recordHelperDecision(decision());
       started('helper-1', { driver: 'claude_agent_sdk' });
       for (const turnId of ['complete', 'later']) {
-        handleHelperChatEvent(chat('turn_started', { trigger: 'prompt' }, { turnId }));
-        handleHelperChatEvent(chat('usage', { scope: 'turn', coverage: 'main', tokens: { input: 100, output: 10 } }, { turnId }));
+        publishChatEvent(chat('turn_started', { trigger: 'prompt' }, { turnId }));
+        publishChatEvent(chat('usage', { scope: 'turn', coverage: 'main', tokens: { input: 100, output: 10 } }, { turnId }));
         if (turnId === 'later' && stopReason === 'unfinished') continue;
-        handleHelperChatEvent(chat('turn_ended', { stopReason: turnId === 'complete' ? 'end_turn' : stopReason }, { turnId }));
+        publishChatEvent(chat('turn_ended', { stopReason: turnId === 'complete' ? 'end_turn' : stopReason }, { turnId }));
       }
-      handleHelperChatEvent(chat('session_ended', { reason: 'process_exit', exitCode: 0 }, { ts: now + 4 }));
+      publishChatEvent(chat('session_ended', { reason: 'process_exit', exitCode: 0 }, { ts: now + 4 }));
       const turns = stopReason === 'unfinished' ? 1 : 2;
       expect(events('clubhouse.helper.usage.sample')).toHaveLength(turns);
       expect(events('clubhouse.helper.outcome')[0].attrs).toMatchObject({
@@ -574,11 +570,11 @@ describe('usage through a helper run', () => {
 
   it('joins turn usage to the decision and run, reports closing usage and the outcome', () => {
     started();
-    handleHelperChatEvent(chat('turn_started', { trigger: 'prompt' }, { turnId: 't1', ts: now }));
-    handleHelperChatEvent(chat('usage', { scope: 'turn', coverage: 'main', tokens: { input: 900, cachedInput: 600, cacheWrite: 0, output: 40 } }, { turnId: 't1' }));
-    handleHelperChatEvent(chat('turn_ended', { stopReason: 'end_turn', durationMs: 2500, usage: { input: 900, cachedInput: 600, cacheWrite: 0, output: 40 } }, { turnId: 't1', ts: now + 2500 }));
-    handleHelperChatEvent(chat('usage', { scope: 'session', coverage: 'inclusive', tokens: { input: 1500, output: 90 } }));
-    handleHelperChatEvent(chat('session_ended', { reason: 'idle_timeout' }, { ts: now + 9000 }));
+    publishChatEvent(chat('turn_started', { trigger: 'prompt' }, { turnId: 't1', ts: now }));
+    publishChatEvent(chat('usage', { scope: 'turn', coverage: 'main', tokens: { input: 900, cachedInput: 600, cacheWrite: 0, output: 40 } }, { turnId: 't1' }));
+    publishChatEvent(chat('turn_ended', { stopReason: 'end_turn', durationMs: 2500, usage: { input: 900, cachedInput: 600, cacheWrite: 0, output: 40 } }, { turnId: 't1', ts: now + 2500 }));
+    publishChatEvent(chat('usage', { scope: 'session', coverage: 'inclusive', tokens: { input: 1500, output: 90 } }));
+    publishChatEvent(chat('session_ended', { reason: 'idle_timeout' }, { ts: now + 9000 }));
 
     const samples = events('clubhouse.helper.usage.sample');
     expect(samples.map((s) => s.attrs['clubhouse.helper_usage.kind'])).toEqual(['turn', 'final']);
@@ -603,8 +599,8 @@ describe('usage through a helper run', () => {
 
   it('marks the closing total of a resumed native session as lifetime, not this run\'s use', () => {
     started('helper-1', { resumed: true });
-    handleHelperChatEvent(chat('usage', { scope: 'session', coverage: 'inclusive', tokens: { input: 80_000, output: 900 } }));
-    handleHelperChatEvent(chat('session_ended', { reason: 'idle_timeout' }));
+    publishChatEvent(chat('usage', { scope: 'session', coverage: 'inclusive', tokens: { input: 80_000, output: 900 } }));
+    publishChatEvent(chat('session_ended', { reason: 'idle_timeout' }));
     const [final] = events('clubhouse.helper.usage.sample');
     expect(final.attrs).toMatchObject({ 'clubhouse.helper_usage.kind': 'final', 'clubhouse.helper_usage.baseline': 'lifetime', 'clubhouse.helper_usage.input_tokens': 80_000 });
     expect(events('clubhouse.helper.outcome')[0].attrs['clubhouse.helper_run.native_resumed']).toBe(true);
@@ -613,8 +609,8 @@ describe('usage through a helper run', () => {
   it('two idless turns with equal usage are two samples', () => {
     started('helper-1', { driver: 'claude_agent_sdk' });
     for (let i = 0; i < 2; i++) {
-      handleHelperChatEvent(chat('turn_started', { trigger: 'prompt' }));
-      handleHelperChatEvent(chat('turn_ended', { stopReason: 'end_turn', usage: { input: 5, output: 5 } }));
+      publishChatEvent(chat('turn_started', { trigger: 'prompt' }));
+      publishChatEvent(chat('turn_ended', { stopReason: 'end_turn', usage: { input: 5, output: 5 } }));
     }
     const samples = events('clubhouse.helper.usage.sample');
     expect(samples).toHaveLength(2);
@@ -624,17 +620,17 @@ describe('usage through a helper run', () => {
   it('counts a turn delivered twice once', () => {
     started();
     for (let i = 0; i < 2; i++) {
-      handleHelperChatEvent(chat('turn_started', { trigger: 'prompt' }, { turnId: 't1' }));
-      handleHelperChatEvent(chat('turn_ended', { stopReason: 'end_turn', usage: { input: 5, output: 1 } }, { turnId: 't1' }));
+      publishChatEvent(chat('turn_started', { trigger: 'prompt' }, { turnId: 't1' }));
+      publishChatEvent(chat('turn_ended', { stopReason: 'end_turn', usage: { input: 5, output: 1 } }, { turnId: 't1' }));
     }
     expect(events('clubhouse.helper.usage.sample')).toHaveLength(1);
   });
 
   it('records a turn with no usage as missing, with no token attributes', () => {
     started();
-    handleHelperChatEvent(chat('turn_started', { trigger: 'prompt' }, { turnId: 't1' }));
-    handleHelperChatEvent(chat('turn_ended', { stopReason: 'end_turn' }, { turnId: 't1' }));
-    handleHelperChatEvent(chat('session_ended', { reason: 'stopped' }));
+    publishChatEvent(chat('turn_started', { trigger: 'prompt' }, { turnId: 't1' }));
+    publishChatEvent(chat('turn_ended', { stopReason: 'end_turn' }, { turnId: 't1' }));
+    publishChatEvent(chat('session_ended', { reason: 'stopped' }));
     const [s] = events('clubhouse.helper.usage.sample');
     expect(s.attrs['clubhouse.helper_usage.completeness']).toBe('none');
     expect(Object.keys(s.attrs).filter((k) => k.endsWith('_tokens'))).toEqual([]);
@@ -643,10 +639,10 @@ describe('usage through a helper run', () => {
 
   it('records auth, rate limit and exceeded-quota errors seen in the run', () => {
     started();
-    handleHelperChatEvent(chat('error', { code: 'auth_required', message: 'secret detail', fatal: false }));
-    handleHelperChatEvent(chat('error', { code: 'rate_limited', message: 'x', fatal: false }));
-    handleHelperChatEvent(chat('usage', { scope: 'session', limits: [{ window: 'week', status: 'exceeded' }] }));
-    handleHelperChatEvent(chat('session_ended', { reason: 'error' }));
+    publishChatEvent(chat('error', { code: 'auth_required', message: 'secret detail', fatal: false }));
+    publishChatEvent(chat('error', { code: 'rate_limited', message: 'x', fatal: false }));
+    publishChatEvent(chat('usage', { scope: 'session', limits: [{ window: 'week', status: 'exceeded' }] }));
+    publishChatEvent(chat('session_ended', { reason: 'error' }));
     expect(events('clubhouse.helper.outcome')[0].attrs).toMatchObject({
       'clubhouse.helper_run.auth_errors': 1, 'clubhouse.helper_run.rate_limit_errors': 1, 'clubhouse.helper_run.quota_errors': 1, 'clubhouse.helper_run.outcome': 'failed',
     });
@@ -655,25 +651,73 @@ describe('usage through a helper run', () => {
 
   it('measures only helpers a decision was recorded for', () => {
     started('orchestrator-1');
-    handleHelperChatEvent(chat('turn_started', { trigger: 'prompt' }, { agentId: 'orchestrator-1', turnId: 'x' }));
-    handleHelperChatEvent(chat('turn_ended', { stopReason: 'end_turn', usage: { input: 1, output: 1 } }, { agentId: 'orchestrator-1', turnId: 'x' }));
+    publishChatEvent(chat('turn_started', { trigger: 'prompt' }, { agentId: 'orchestrator-1', turnId: 'x' }));
+    publishChatEvent(chat('turn_ended', { stopReason: 'end_turn', usage: { input: 1, output: 1 } }, { agentId: 'orchestrator-1', turnId: 'x' }));
     expect(local).toEqual([]);
   });
 
   it('a context clear continues the same run', () => {
     started();
-    handleHelperChatEvent(chat('session_started', { driver: 'claude_stream_json', provider: 'claude-code', cwd: '/x', resumed: false, capabilities: {} }, { sessionId: 's2' }));
-    handleHelperChatEvent(chat('turn_started', { trigger: 'prompt' }, { sessionId: 's2', turnId: 'a' }));
-    handleHelperChatEvent(chat('turn_ended', { stopReason: 'end_turn', usage: { input: 1, output: 1 } }, { sessionId: 's2', turnId: 'a' }));
-    handleHelperChatEvent(chat('session_ended', { reason: 'stopped' }, { sessionId: 's2' }));
+    publishChatEvent(chat('session_started', { driver: 'claude_stream_json', provider: 'claude-code', cwd: '/x', resumed: false, capabilities: {} }, { sessionId: 's2' }));
+    publishChatEvent(chat('turn_started', { trigger: 'prompt' }, { sessionId: 's2', turnId: 'a' }));
+    publishChatEvent(chat('turn_ended', { stopReason: 'end_turn', usage: { input: 1, output: 1 } }, { sessionId: 's2', turnId: 'a' }));
+    publishChatEvent(chat('session_ended', { reason: 'stopped' }, { sessionId: 's2' }));
     expect(new Set(local.map((e) => e.attrs['clubhouse.helper_run.id_hash'])).size).toBe(1);
+  });
+
+  it('reads the sessions of a cleared run as one: its own turn numbers, each turn once, and errors and totals across both', () => {
+    started();
+    const usage = (tokens: { input: number; output: number }, sessionId: string) => publishChatEvent(chat('usage',
+      { scope: 'session', coverage: 'inclusive', tokens, limits: [{ window: 'week', status: 'exceeded' }] }, { sessionId }));
+    const finishTurn = (turnId: string, sessionId: string) => {
+      publishChatEvent(chat('turn_started', { trigger: 'prompt' }, { turnId, sessionId }));
+      publishChatEvent(chat('turn_ended', { stopReason: 'end_turn', usage: { input: 3, output: 1 } }, { turnId, sessionId }));
+    };
+    finishTurn('a', 's1');
+    publishChatEvent(chat('error', { code: 'auth_required', message: 'x', fatal: false }));
+    usage({ input: 500, output: 50 }, 's1');
+    publishChatEvent(chat('session_started', { driver: 'claude_stream_json', provider: 'claude-code', cwd: '/x', resumed: false, capabilities: {} }, { sessionId: 's2' }));
+    finishTurn('a', 's2');
+    finishTurn('b', 's2');
+    publishChatEvent(chat('error', { code: 'rate_limited', message: 'x', fatal: false }, { sessionId: 's2' }));
+    // The new conversation's total starts again below the old one, then passes it: still a reset.
+    usage({ input: 100, output: 10 }, 's2');
+    usage({ input: 900, output: 90 }, 's2');
+    publishChatEvent(chat('session_ended', { reason: 'idle_timeout' }, { sessionId: 's2' }));
+
+    const samples = events('clubhouse.helper.usage.sample').map((s) => s.attrs);
+    expect(samples.map((a) => [a['clubhouse.helper_usage.kind'], a['clubhouse.helper_usage.turn_index']])).toEqual([['turn', 1], ['turn', 2], ['final', undefined]]);
+    expect(samples[2]).toMatchObject({ 'clubhouse.helper_usage.input_tokens': 900, 'clubhouse.helper_usage.baseline': 'after_reset', 'clubhouse.helper_usage.reset': true });
+    expect(events('clubhouse.helper.outcome')).toHaveLength(1);
+    expect(events('clubhouse.helper.outcome')[0].attrs).toMatchObject({
+      'clubhouse.helper_run.turns': 2, 'clubhouse.helper_run.auth_errors': 1, 'clubhouse.helper_run.rate_limit_errors': 1, 'clubhouse.helper_run.quota_errors': 1,
+    });
+    expect(ledger.getEntry('helper-1')?.forecastRun?.usable).toBe(false);
+  });
+
+  it('writes a run\'s usage samples up to its limit, keeps room for the closing one, and counts the rest as dropped', () => {
+    const max = HELPER_TELEMETRY_LIMITS.maxUsageSamplesPerRun;
+    started();
+    for (let i = 0; i < max + 3; i++) {
+      publishChatEvent(chat('turn_started', { trigger: 'prompt' }, { turnId: `t${i}` }));
+      publishChatEvent(chat('turn_ended', { stopReason: 'end_turn', usage: { input: 1, output: 1 } }, { turnId: `t${i}` }));
+    }
+    publishChatEvent(chat('usage', { scope: 'session', coverage: 'inclusive', tokens: { input: 900, output: 90 } }));
+    publishChatEvent(chat('session_ended', { reason: 'idle_timeout' }));
+    const kinds = events('clubhouse.helper.usage.sample').map((s) => s.attrs['clubhouse.helper_usage.kind']);
+    expect(kinds.filter((k) => k === 'turn')).toHaveLength(max);
+    expect(kinds.filter((k) => k === 'final')).toHaveLength(1);
+    expect(events('clubhouse.helper.outcome')[0].attrs).toMatchObject({
+      'clubhouse.helper_run.turns': max + 3, 'clubhouse.helper_run.usage_samples_dropped': 3,
+    });
+    expect(ledger.getEntry('helper-1')?.forecastRun?.usable).toBe(false);
   });
 
   it('a wake after a run is a new run of the same decision, with the native resume flagged', () => {
     started();
-    handleHelperChatEvent(chat('session_ended', { reason: 'idle_timeout' }));
+    publishChatEvent(chat('session_ended', { reason: 'idle_timeout' }));
     started('helper-1', { resumed: true });
-    handleHelperChatEvent(chat('session_ended', { reason: 'idle_timeout' }));
+    publishChatEvent(chat('session_ended', { reason: 'idle_timeout' }));
     const [first, second] = events('clubhouse.helper.outcome');
     expect(first.attrs['clubhouse.helper_run.id_hash']).not.toBe(second.attrs['clubhouse.helper_run.id_hash']);
     expect(first.attrs['clubhouse.helper_decision.id_hash']).toBe(second.attrs['clubhouse.helper_decision.id_hash']);
@@ -682,17 +726,17 @@ describe('usage through a helper run', () => {
 
   it('a fallback to the terminal is not a chat run', () => {
     started();
-    handleHelperChatEvent(chat('session_ended', { reason: 'fallback' }));
+    publishChatEvent(chat('session_ended', { reason: 'fallback' }));
     expect(local).toEqual([]);
   });
 
   it('disposal while running waits for the session to end, so final usage is still joined', () => {
     started();
-    handleHelperChatEvent(chat('turn_started', { trigger: 'prompt' }, { turnId: 't1' }));
+    publishChatEvent(chat('turn_started', { trigger: 'prompt' }, { turnId: 't1' }));
     recordHelperDisposed('helper-1');
     expect(events('clubhouse.helper.outcome')).toEqual([]);
-    handleHelperChatEvent(chat('turn_ended', { stopReason: 'cancelled', usage: { input: 8, output: 2 } }, { turnId: 't1' }));
-    handleHelperChatEvent(chat('session_ended', { reason: 'stopped' }));
+    publishChatEvent(chat('turn_ended', { stopReason: 'cancelled', usage: { input: 8, output: 2 } }, { turnId: 't1' }));
+    publishChatEvent(chat('session_ended', { reason: 'stopped' }));
     expect(events('clubhouse.helper.usage.sample')[0].attrs['clubhouse.helper_usage.input_tokens']).toBe(8);
     const [outcome] = events('clubhouse.helper.outcome');
     expect(outcome.attrs).toMatchObject({ 'clubhouse.helper_run.outcome': 'disposed', 'clubhouse.helper_decision.known': true });
