@@ -239,3 +239,41 @@ describe('annex-event-replay byte limit', () => {
     expect(replay.sizeInBytes()).toBe(50);
   });
 });
+
+describe('annex-event-replay withheld and purged events', () => {
+  beforeEach(() => replay.reset());
+
+  it('remembers whom a withheld event was for, and joins only runs for the same people', () => {
+    const before = replay.getLastSeq();
+    for (const audience of ['observers', 'observers', 'controllers', 'observers'] as const) replay.pushEvent('chat:event', null, undefined, undefined, audience);
+    replay.pushEvent('chat:event', null);
+    expect(replay.getEventsKeptSince(before)!.map(({ seq, gapStartSeq, audience }) => [gapStartSeq ?? seq, seq, audience])).toEqual([
+      [before + 1, before + 2, 'observers'], [before + 3, before + 3, 'controllers'], [before + 4, before + 4, 'observers'], [before + 5, before + 5, undefined],
+    ]);
+  });
+
+  it('answers across an exited agent’s events, first in the buffer or between others', () => {
+    replay.pushEvent('pty:data', { agentId: 'exited' });
+    const kept = replay.pushEvent('pty:data', { agentId: 'kept' });
+    replay.pushEvent('pty:data', { agentId: 'exited' });
+    const last = replay.pushEvent('pty:data', { agentId: 'kept' });
+    replay.clearForAgent('exited');
+    expect(replay.getEventsKeptSince(0)!.map((event) => event.seq)).toEqual([kept, last]);
+    expect(replay.getEventsKeptSince(kept)!.map((event) => event.seq)).toEqual([last]);
+    expect(replay.getEventsKeptSince(last)).toEqual([]);
+    // The legacy answer is unchanged: it can't tell a purge at the front from a loss.
+    expect(replay.getEventsSince(0)).toBeNull();
+  });
+
+  it('still says when events were dropped for size, though the agent they were for has gone', () => {
+    const mib = 1024 * 1024;
+    const dropped = replay.pushEvent('chat:event', { agentId: 'a' }, undefined, 40 * mib);
+    const kept = replay.pushEvent('chat:event', { agentId: 'b' }, undefined, 40 * mib);
+    replay.clearForAgent('b');
+    expect(replay.getEventsKeptSince(dropped - 1)).toBeNull();
+    expect(replay.getEventsKeptSince(dropped)).toEqual([]);
+    expect(replay.getLastSeq()).toBe(kept);
+    replay.reset();
+    expect(replay.getEventsKeptSince(0)).toEqual([]);
+  });
+});

@@ -34,6 +34,7 @@ import { providerAvailabilityForDisplay } from './provider-availability-display'
 import { readDefaultMcps, readMcpCatalog } from './agent-settings-service';
 import * as orchestratorSettings from './orchestrator-settings';
 import { chatIdleSettings } from './chat-idle-settings';
+import { agentOptionsCache } from './mobile-settings-cache';
 import { isChatEnabled, readRuntimeModeForDisplay } from './chat-runtime-settings';
 import { resolveChatDriver } from './agent-runtime/chat-drivers';
 import { isChatAgent, getAgentRuntime } from './agent-runtime';
@@ -138,15 +139,16 @@ async function modelOptions(projectPath: string, orchestrator: string): Promise<
 
 /**
  * Orchestrators, models per orchestrator and colours: what both the create form and settings pick from.
+ * `refresh` asks each CLI again whether it's there, past the short memory of that too.
  * `personas` is always empty: personas were retired (#2901), and the key stays for phones that read it.
  */
-export async function buildAgentOptions(projectPath: string, includeContext = false) {
+export async function buildAgentOptions(projectPath: string, { includeContext = false, refresh = false }: { includeContext?: boolean; refresh?: boolean } = {}) {
   const orchestrators = effectiveOrchestrators();
   const rows = await Promise.all(orchestrators.map(async (o) => {
     const [availability, models] = await Promise.all([
       resolveOrchestrator(projectPath, o.id).then(provider => {
         if (!provider) return { available: false, error: `Unknown orchestrator: ${o.id}` };
-        return providerAvailabilityForDisplay(provider, { probe: () => checkAvailability(projectPath, o.id) });
+        return providerAvailabilityForDisplay(provider, { refresh, probe: () => checkAvailability(projectPath, o.id) });
       }).catch((err: unknown) => ({ available: false, error: err instanceof Error ? err.message : 'unavailable' })),
       modelOptions(projectPath, o.id),
     ]);
@@ -180,7 +182,7 @@ export async function buildCreateOptions(project: MobileAgentProject) {
     ...(t.settings.access !== undefined && { access: t.settings.access }),
   }));
   const [options, isGitRepo, catalog, defaultMcps] = await Promise.all([
-    buildAgentOptions(project.path, true),
+    buildAgentOptions(project.path, { includeContext: true }),
     isInsideGitRepo(project.path).catch(() => false),
     readMcpCatalog(project.path).catch((): McpCatalogEntry[] => []),
     readDefaultMcps(project.path).catch((): string[] => []),
@@ -477,10 +479,21 @@ export async function buildAgentDetails(project: MobileAgentProject, config: Dur
   };
 }
 
-/** Option lists for an agent's settings: the create form's, plus auto-sleep. */
-export async function buildAgentSettingsOptions(projectPath: string) {
+/** What the option lists follow besides the CLIs themselves: a change here is a new list at once. */
+function agentOptionsKey(projectPath: string): string {
+  return JSON.stringify([projectPath, effectiveOrchestrators().map((o) => [o.id, chatAvailable(o.id)])]);
+}
+
+/**
+ * Option lists for an agent's settings: the create form's, plus auto-sleep.
+ * With `warm`, the lists may be a recent read of this project's (`refresh` reads them now); auto-sleep is always read now.
+ */
+export async function buildAgentSettingsOptions(projectPath: string, warm?: { refresh: boolean }) {
+  const lists = warm
+    ? await agentOptionsCache.get(agentOptionsKey(projectPath), () => buildAgentOptions(projectPath, { refresh: warm.refresh }), warm)
+    : await buildAgentOptions(projectPath);
   return {
-    ...await buildAgentOptions(projectPath),
+    ...lists,
     idleSleep: { minutes: [...AGENT_IDLE_SLEEP_MINUTES], appMinutes: chatIdleSettings.getSettings().idleTimeoutMinutes },
   };
 }

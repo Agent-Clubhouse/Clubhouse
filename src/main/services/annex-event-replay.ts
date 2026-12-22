@@ -18,6 +18,9 @@
 
 import { validatedTraceparent } from '../telemetry/trace-context';
 
+/** Who a withheld event was for: desktops that watch agents' state, or devices that can read the agent's chat. */
+export type ReplayAudience = 'observers' | 'controllers';
+
 export interface BufferedEvent {
   /** Original causal context, retained unchanged across reconnect/replay. */
   tc?: string;
@@ -25,7 +28,10 @@ export interface BufferedEvent {
   /** First cursor covered by a coalesced chat gap. seq is always the last. */
   gapStartSeq?: number;
   type: string;
+  /** Null for an event only some sockets may have: its content is never kept here. */
   payload: unknown;
+  /** With a null payload, whom the event was for, so others can pass over it. */
+  audience?: ReplayAudience;
   timestamp: number;
   /** About what the payload costs: its encoded size. */
   bytes: number;
@@ -120,24 +126,28 @@ class RingBuffer<T> {
 let globalSeq = 0;
 const buffer = new RingBuffer<BufferedEvent>(MAX_EVENTS);
 let bufferedBytes = 0;
+/** The newest seq dropped for age or size: a cursor before it has lost events for good. */
+let evictedThrough = 0;
 
 function dropOldest(count: number): void {
+  evictedThrough = buffer.at(Math.min(count, buffer.size) - 1)?.seq ?? evictedThrough;
   for (let i = 0; i < count; i++) bufferedBytes -= buffer.at(i)?.bytes ?? 0;
   buffer.dropFront(count);
 }
 
 /**
  * Push an event into the replay buffer and return its sequence number. `bytes` is its
- * encoded size, for a caller that has already serialized it.
+ * encoded size, for a caller that has already serialized it. `audience` goes with a null
+ * payload: whom the event left out here was for.
  */
-export function pushEvent(type: string, payload: unknown, context?: string, bytes = Buffer.byteLength(JSON.stringify(payload) ?? '')): number {
+export function pushEvent(type: string, payload: unknown, context?: string, bytes = Buffer.byteLength(JSON.stringify(payload) ?? ''), audience?: ReplayAudience): number {
   const tc = validatedTraceparent(context);
   globalSeq += 1;
   // Each live frame still needs a fresh cursor. Keep just the end of a run
   // in the ring so a cursor anywhere inside it still encounters a gap.
   if (type === 'chat:event' && payload === null) {
     const last = buffer.at(buffer.size - 1);
-    if (last?.type === type && last.payload === null && last.seq === globalSeq - 1) {
+    if (last?.type === type && last.payload === null && last.audience === audience && last.seq === globalSeq - 1) {
       buffer.replaceLast({ ...last, gapStartSeq: last.gapStartSeq ?? last.seq, seq: globalSeq, timestamp: Date.now() });
       return globalSeq;
     }
@@ -151,6 +161,7 @@ export function pushEvent(type: string, payload: unknown, context?: string, byte
     bytes,
     timestamp: Date.now(),
     ...(tc && { tc }),
+    ...(audience && { audience }),
   });
   bufferedBytes += bytes;
   let excess = 0;
@@ -197,6 +208,18 @@ export function getEventsSince(sinceSeq: number): BufferedEvent[] | null {
   return buffer.slice(startIdx);
 }
 
+/**
+ * What's kept after `sinceSeq`, or null when events after it were dropped for age or
+ * size. Unlike `getEventsSince`, an agent's events purged when it exited aren't a loss:
+ * the seqs missing from the answer are those, and the caller accounts for them.
+ */
+export function getEventsKeptSince(sinceSeq: number): BufferedEvent[] | null {
+  if (sinceSeq < evictedThrough) return null;
+  let start = 0;
+  while (start < buffer.size && buffer.at(start)!.seq <= sinceSeq) start++;
+  return buffer.slice(start);
+}
+
 /** Get the oldest available sequence number, or 0 if buffer is empty. */
 export function getOldestSeq(): number {
   const oldest = buffer.at(0);
@@ -222,6 +245,7 @@ export function clearForAgent(agentId: string): void {
 export function reset(): void {
   buffer.clear();
   bufferedBytes = 0;
+  evictedThrough = 0;
   globalSeq = 0;
 }
 

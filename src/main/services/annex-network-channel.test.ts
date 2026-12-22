@@ -26,6 +26,10 @@ vi.mock('./annex-peers', () => ({
   peerNeedsPairing: vi.fn((p: { role?: string; tlsCertificateFingerprint?: string }) => !p.role || !p.tlsCertificateFingerprint),
 }));
 
+import * as tls from 'tls';
+import { WebSocketServer } from 'ws';
+import * as annexTls from './annex-tls';
+import { WS_DEFLATE_OPTIONS } from './annex-wire';
 import * as channel from './annex-network-channel';
 import { appLog } from './log-service';
 
@@ -199,6 +203,33 @@ describe('Annex Network channel (#3060)', () => {
       expect(ws.closed).toEqual({ code: 4400, reason: 'timeout' });
       expect(channel.connectedMembers().size).toBe(0);
     } finally { vi.useRealTimers(); }
+  });
+
+  it('takes any message as a sign of life, when the pong is stuck behind it', () => {
+    vi.useFakeTimers();
+    try {
+      const ws = open();
+      ws.deliver(hello);
+      vi.advanceTimersByTime(30_000);
+      expect(ws.pings).toBe(1);
+      ws.deliver({ v: 1, type: 'members', members: [remote], removals: [] });
+      vi.advanceTimersByTime(30_000);
+      expect(ws.closed).toBeNull();
+      expect(ws.pings).toBe(2);
+      vi.advanceTimersByTime(30_000);
+      expect(ws.closed).toEqual({ code: 4400, reason: 'timeout' });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('offers compression on the channel it accepts', () => {
+    const handleUpgrade = vi.fn();
+    vi.mocked(WebSocketServer).mockImplementation(function () { return { handleUpgrade, close: vi.fn() } as never; });
+    vi.mocked(annexTls.extractPeerFingerprint).mockReturnValue(FP);
+    vi.mocked(annexTls.extractPeerCertificateFingerprint).mockReturnValue(CERT);
+    const socket: tls.TLSSocket = Object.create(tls.TLSSocket.prototype, { encrypted: { value: true } });
+    channel.handleNetworkUpgrade({ socket: {} } as never, socket, Buffer.alloc(0));
+    expect(handleUpgrade).toHaveBeenCalledTimes(1);
+    expect(WebSocketServer).toHaveBeenCalledWith(expect.objectContaining({ perMessageDeflate: WS_DEFLATE_OPTIONS }));
   });
 
   it('never passes on or lists a device once it is re-pinned or removed, even if it stays silent', () => {

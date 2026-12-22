@@ -186,12 +186,44 @@ async function readJsonFileOrQuarantine(file: string): Promise<JsonFileRead> {
 /** Keys whose backup fallback was already reported this session. */
 const reportedBackupReads = new Set<string>();
 
-export async function readKey(req: PluginStorageReadRequest): Promise<unknown> {
+/** Values kept by `reuseUnchanged` reads. Past this many the oldest goes. */
+const UNCHANGED_READS_MAX = 256;
+const unchangedReads = new Map<string, { signature: string; value: unknown }>();
+
+/** What tells one version of a file from the next without reading it. Undefined when it can't be told. */
+async function fileSignature(file: string): Promise<string | undefined> {
+  try {
+    const { mtimeNs, ctimeNs, size, ino } = await fs.stat(file, { bigint: true });
+    return [mtimeNs, ctimeNs, size, ino].join(':');
+  } catch {
+    // telemetry-exempt: the read itself follows, and reports what's wrong.
+    return undefined;
+  }
+}
+
+export interface PluginStorageReadOptions {
+  /** The last value read, when the file hasn't changed since. It's shared: never change what comes back. */
+  reuseUnchanged?: boolean;
+}
+
+export async function readKey(req: PluginStorageReadRequest, options: PluginStorageReadOptions = {}): Promise<unknown> {
   const dir = path.join(getStorageDir(req.pluginId, req.scope, req.projectPath), 'kv');
   const file = path.join(dir, `${req.key}.json`);
   await assertSafePath(dir, `${req.key}.json`);
 
+  const signature = options.reuseUnchanged ? await fileSignature(file) : undefined;
+  const kept = signature ? unchangedReads.get(file) : undefined;
+  if (kept && kept.signature === signature) return kept.value;
+
   const primary = await readJsonFileOrQuarantine(file);
+  if (options.reuseUnchanged) {
+    unchangedReads.delete(file);
+    // A write during the read leaves it unsure which version this is, so it isn't kept. Nor is a backup's value.
+    if (primary.found && signature && await fileSignature(file) === signature) {
+      unchangedReads.set(file, { signature, value: primary.value });
+      if (unchangedReads.size > UNCHANGED_READS_MAX) unchangedReads.delete(unchangedReads.keys().next().value!);
+    }
+  }
   if (primary.found) return primary.value;
 
   // Primary missing, corrupt (and now quarantined) or unreadable — fall back

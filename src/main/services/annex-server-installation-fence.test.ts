@@ -614,6 +614,25 @@ describe('complete remote observation contract', () => {
     } finally { witness.mockRestore(); read.mockRestore(); }
   });
 
+  it('gives a phone the seq of an observation and nothing else, live and on replay, so its cursor has no hole', async () => {
+    const desktop = desktopViewer('desktop-reader'), phone = viewer('phone-reader');
+    // It says nothing about itself, as a Clubhouse Go from before `client=mobile`: its pairing says it's a phone.
+    _testing.wss!.emit('connection', phone.ws);
+    await vi.waitFor(() => expect(phone.count('snapshot')).toBe(1));
+    const before = replay.getLastSeq();
+    _testing.pushAgentObservation(agentId);
+    await vi.waitFor(() => expect(desktop.count('agent:observation')).toBe(1));
+    expect(desktop.count('seq:skipped')).toBe(0);
+    expect(phone.count('agent:observation')).toBe(0);
+    const skipped = () => phone.frames.map(frame => JSON.parse(frame)).filter(frame => frame.type === 'seq:skipped');
+    expect(skipped()).toEqual([{ type: 'seq:skipped', seq: before + 1 }]);
+    phone.ws.emit('message', JSON.stringify({ type: 'mobile:replay', since: before, epoch: _testing.mobileEpoch() }));
+    await vi.waitFor(() => expect(phone.count('replay:end')).toBe(1));
+    expect(phone.count('replay:gap')).toBe(0);
+    expect(skipped()).toEqual([{ type: 'seq:skipped', seq: before + 1 }, { type: 'seq:skipped', seq: before + 1, replayed: true }]);
+    phone.ws.emit('close', 1000);
+  });
+
   it('sends observation state only to authorized desktops in a mixed desktop/phone audience', async () => {
     const desktop = desktopViewer('desktop-reader'), phone = viewer('phone-reader');
     const before = replay.getLastSeq();

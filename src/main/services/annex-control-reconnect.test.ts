@@ -3,6 +3,7 @@ import { EventEmitter } from 'events';
 import * as tls from 'tls';
 import { Socket as NetSocket } from 'net';
 import { WebSocket, WebSocketServer } from 'ws';
+import { WS_DEFLATE_OPTIONS } from './annex-wire';
 import type { AnnexPeer } from '../../shared/types';
 import { CONTROL_CLOSE_REVOKED } from '../../shared/annex-control-protocol';
 import * as control from './annex-control';
@@ -635,6 +636,11 @@ describe('a link the other computer refused (#4351)', () => {
     control.setInboundAuthority({ accept: () => ({ ok: true, fingerprint: REMOTE, pin: PIN }), stillAllowed: () => true });
     control.handleControlUpgrade({ socket: {} } as never, {} as never, Buffer.alloc(0));
   }
+
+  it('offers compression on the connection it accepts', () => {
+    acceptFromThere();
+    expect(WebSocketServer).toHaveBeenCalledWith(expect.objectContaining({ perMessageDeflate: WS_DEFLATE_OPTIONS }));
+  });
 
   it.each([[403, 'peer_role_not_allowed'], [401, 'unauthorized'], [401, undefined]])('recovers by itself once a computer that answered %s %s allows it', async (status, error) => {
     maintain();
