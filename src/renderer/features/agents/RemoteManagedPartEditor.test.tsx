@@ -77,6 +77,16 @@ describe.each(kinds)('editing a library $noun on another computer', kind => {
     fireEvent.click(button(`Open recorded library ${short}`)); expect(d.props.onSaved).toHaveBeenCalledExactlyOnceWith('fork', 'copy'); expect(d.api.submit).toHaveBeenCalledOnce();
   });
 
+  it('goes back to the shared part, and says so only when the host shows it is no longer in use', async () => {
+    const start = async () => { const c = open(kind); c.api.read.mockResolvedValue(c.file({ forkedFrom: 'root' })); const view = render(<Field {...c.props} />); await screen.findByLabelText(kind.describe); return { c, view, back: () => fireEvent.click(button(`Back to shared ${short}`)) }; };
+    const done = await start(); done.c.api.read.mockResolvedValue(done.c.file({ forkedFrom: 'root' }, { selected: false })); done.back();
+    await waitFor(() => expect(done.c.props.onSaved).toHaveBeenCalledExactlyOnceWith('back_to_shared', 'original')); expect(done.c.api.submit).toHaveBeenCalledOnce();
+    expect(done.c.api.review).toHaveBeenCalledExactlyOnceWith('first-host', { target, revision: 'e'.repeat(64), readProof: 'b'.repeat(64), action: 'back_to_shared' }); done.view.unmount();
+    const still = await start(); still.back(); expect(await screen.findByRole('alert')).toHaveTextContent(`but the current ${noun} differs`); expect(still.c.props.onSaved).not.toHaveBeenCalled(); still.view.unmount();
+    const other = await start(); other.c.api.submit.mockResolvedValue(other.c.receipt({}, { partId: 'root' })); other.back();
+    expect(await screen.findByRole('alert')).toHaveTextContent(`The ${short} outcome or readback is unconfirmed.`); expect(other.c.props.onSaved).not.toHaveBeenCalled();
+  });
+
   it('lets a name that is taken be changed at once, but asks for a new read after any other refusal', async () => {
     const c = open(kind); c.api.review.mockRejectedValueOnce(new Error(`PRIVATE ${kind.prefix}_name_taken`)).mockRejectedValueOnce(new Error(`PRIVATE ${kind.prefix}_stale`));
     render(<Field {...c.props} />); await change(kind); save(kind);
