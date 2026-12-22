@@ -1,11 +1,11 @@
-import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { GitDiffPane, useWorkingTreeDiff } from './GitDiffPane';
 import type { CanvasWidgetComponentProps } from '../../../../shared/plugin-types';
-import type { GitInfo, GitStatusFile, GitWorktreeEntry } from '../../../../shared/types';
+import type { GitInfo, GitWorktreeEntry } from '../../../../shared/types';
 import type { RemoteWorktreeEntry } from '../../../../shared/remote-worktree';
 import { createGitTarget, refreshGitStatus, subscribeGitStatus } from './git-status-poll';
 import { statusInfo } from './status-info';
-import { evaluateSelectionPersistence } from './selection';
+import { GitStatusPane, partitionGitStatus, useGitSelectionPersistence } from './GitStatusPane';
 import { isRemoteProjectId, parseNamespacedId } from '../../../stores/remoteProjectStore';
 import { listRemoteWorktrees, selectableWorktrees } from '../canvas/remote-worktrees';
 import { Spinner } from '../../../components/Spinner';
@@ -46,9 +46,6 @@ export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMe
   const [remoteWorktrees, setRemoteWorktrees] = useState<RemoteWorktreeEntry[]>([]);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
-  // Consecutive polls in which the selected file was absent from a non-empty
-  // status. Used to avoid dropping the selection on a single transient read.
-  const selectionMissesRef = useRef(0);
 
   useEffect(() => {
     let active = true;
@@ -105,18 +102,7 @@ export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMe
 
   // Clear selection when the file genuinely disappears from status — but tolerate
   // transient/empty poll results so a flaky read doesn't reset the diff view.
-  useEffect(() => {
-    if (!selectedFile || !gitInfo || gitInfo.statusError) return;
-    const { drop, misses } = evaluateSelectionPersistence(
-      gitInfo.status,
-      selectedFile,
-      selectionMissesRef.current,
-    );
-    selectionMissesRef.current = misses;
-    if (drop) {
-      setSelectedFile(null);
-    }
-  }, [gitInfo, selectedFile]);
+  useGitSelectionPersistence(gitInfo, selectedFile, () => setSelectedFile(null));
 
   // The selected file's diff. It needs the file's staged status, and each new
   // status re-reads it.
@@ -176,13 +162,14 @@ export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMe
     );
   }
 
-  const staged = gitInfo.status.filter((f) => f.staged);
-  const unstaged = gitInfo.status.filter((f) => !f.staged && f.status !== '??' && f.status !== '?');
-  const untracked = gitInfo.status.filter((f) => f.status === '??' || f.status === '?');
-  const totalChanges = staged.length + unstaged.length + untracked.length;
+  const { staged, unstaged, untracked, totalChanges } = partitionGitStatus(gitInfo.status);
 
   // Compact mode: narrow width, just show the file list without diff pane
   const isCompact = size.width < 500;
+
+  const fileSections = (
+    <GitStatusPane host="card" staged={staged} unstaged={unstaged} untracked={untracked} collapsedSections={collapsedSections} selectedFile={selectedFile} onSelect={setSelectedFile} onToggle={toggleSection} />
+  );
 
   return (
     <div className="flex flex-col h-full" data-testid="git-diff-widget">
@@ -230,18 +217,14 @@ export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMe
       ) : isCompact ? (
         /* Compact: file list only */
         <div className="flex-1 overflow-y-auto min-h-0" data-testid="file-list">
-          <FileSection title="Staged" sectionKey="staged" files={staged} collapsed={collapsedSections} selectedFile={selectedFile} onSelect={setSelectedFile} onToggle={toggleSection} />
-          <FileSection title="Changes" sectionKey="changes" files={unstaged} collapsed={collapsedSections} selectedFile={selectedFile} onSelect={setSelectedFile} onToggle={toggleSection} />
-          <FileSection title="Untracked" sectionKey="untracked" files={untracked} collapsed={collapsedSections} selectedFile={selectedFile} onSelect={setSelectedFile} onToggle={toggleSection} />
+          {fileSections}
         </div>
       ) : (
         /* Full: file list + diff pane */
         <div className="flex flex-1 min-h-0">
           {/* File list */}
           <div className="w-52 flex-shrink-0 overflow-y-auto border-r border-surface-0" data-testid="file-list">
-            <FileSection title="Staged" sectionKey="staged" files={staged} collapsed={collapsedSections} selectedFile={selectedFile} onSelect={setSelectedFile} onToggle={toggleSection} />
-            <FileSection title="Changes" sectionKey="changes" files={unstaged} collapsed={collapsedSections} selectedFile={selectedFile} onSelect={setSelectedFile} onToggle={toggleSection} />
-            <FileSection title="Untracked" sectionKey="untracked" files={untracked} collapsed={collapsedSections} selectedFile={selectedFile} onSelect={setSelectedFile} onToggle={toggleSection} />
+            {fileSections}
           </div>
 
           {/* Diff pane */}
@@ -260,66 +243,6 @@ export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMe
             />
           </div>
         </div>
-      )}
-    </div>
-  );
-}
-
-// ── File Section ────────────────────────────────────────────────────
-
-interface FileSectionProps {
-  title: string;
-  sectionKey: string;
-  files: GitStatusFile[];
-  collapsed: Record<string, boolean>;
-  selectedFile: string | null;
-  onSelect: (path: string) => void;
-  onToggle: (key: string) => void;
-}
-
-function FileSection({ title, sectionKey, files, collapsed, selectedFile, onSelect, onToggle }: FileSectionProps) {
-  if (files.length === 0) return null;
-  const isCollapsed = collapsed[sectionKey] === true;
-
-  return (
-    <div className="px-1.5 py-1">
-      <button
-        className="w-full h-[30px] flex items-center gap-1.5 px-1.5 rounded-md text-xs text-ctp-overlay1 hover:bg-surface-0"
-        onClick={() => onToggle(sectionKey)}
-        aria-expanded={!isCollapsed}
-        data-testid={`section-${sectionKey}`}
-      >
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={`flex-shrink-0 transition-transform ${isCollapsed ? '' : 'rotate-90'}`}>
-          <path d="M9 6l6 6-6 6" />
-        </svg>
-        <span>{title}</span>
-        <span className="ml-auto">{files.length}</span>
-      </button>
-      {!isCollapsed && (
-        <ul>
-          {files.map((file) => {
-            const info = statusInfo(file.status);
-            const name = file.path.split('/').pop() || file.path;
-            const dir = file.path.includes('/') ? file.path.slice(0, file.path.lastIndexOf('/')) : '';
-            return (
-              <li key={file.path}>
-                <button
-                  className={`w-full h-[30px] flex items-center gap-2 px-1.5 rounded-md text-left ${
-                    selectedFile === file.path ? 'bg-surface-0' : 'hover:bg-surface-0'
-                  }`}
-                  onClick={() => onSelect(file.path)}
-                  aria-current={selectedFile === file.path || undefined}
-                  data-testid={`file-${file.path}`}
-                >
-                  <span className={`w-3 text-center text-xs font-mono flex-shrink-0 ${info.color}`} aria-hidden="true">{info.short}</span>
-                  <span className="sr-only">{info.label}</span>
-                  <span className="text-[13px] text-ctp-text truncate min-w-0">{name}</span>
-                  {dir && <span className="text-xs text-ctp-overlay1 truncate min-w-0">{dir}</span>}
-                </button>
-              </li>
-            );
-          })}
-        </ul>
       )}
     </div>
   );
