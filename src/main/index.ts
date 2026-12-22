@@ -31,7 +31,6 @@ import { bridgeServer as mcpBridgeServer } from './services/clubhouse-mcp';
 import { unpublishCliEndpoint } from './services/cli-endpoint';
 import { flushAllPending as flushPendingBroadcasts } from './util/ipc-broadcast';
 import { preWarmShellEnvironment } from './util/shell';
-import { initializeRipgrep } from './services/search-service';
 import { loadPendingResume } from './services/restart-session-service';
 import { applyWindowSecurityGuards } from './window-security-guards';
 import { installBrowserSessionGuard } from './browser-session-guard';
@@ -316,10 +315,6 @@ app.on('ready', async () => {
   // Pre-warm the shell environment cache in background so the first agent
   // wake doesn't pay the 500ms–2s login shell penalty.
   preWarmShellEnvironment();
-
-  // Pre-resolve ripgrep binary path in background so the first search
-  // doesn't block the main process with a synchronous `which` call.
-  initializeRipgrep();
 
   // Safe mode: check --safe-mode flag or startup marker crash counter.
   // Must run before registerAllHandlers(), which reads CLUBHOUSE_SAFE_MODE
