@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { CanvasFileTree } from '../plugins/builtin/canvas/CanvasFileTree';
+import { FileTreeView } from '../features/files/FileTreeView';
 import { MonacoEditor } from '../plugins/builtin/files/MonacoEditor';
 import { EXT_TO_LANG } from '../plugins/builtin/files/file-icons';
 import { RemoteSaveReconciliation } from '../plugins/RemoteSaveReconciliation';
@@ -86,8 +86,8 @@ export function AgentPanelFilesSurface({ scope }: { scope: AgentPanelScope }) {
     {target.satelliteId && path && <RemoteSaveReconciliation key={identity!} files={files} filePath={path} />}
     <div className="flex flex-1 min-h-0">
       <div className="w-32 min-w-0 overflow-auto border-r border-surface-0">
-        <CanvasFileTree key={`${key}:${target.root}`} projectPath={target.root} isAppMode selectedPath={path} showHidden
-          fileLoader={fileLoader} onSelectFile={file => {
+        <FileTreeView key={`${key}:${target.root}`} host="panel" selectedPath={path} showHidden
+          loadDir={fileLoader!} onSelectFile={file => {
             const relative = relativePanelPath(target.root, file);
             if (relative) useAgentPanelStore.getState().openFile(scope, relative);
           }} />

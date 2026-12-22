@@ -5,43 +5,12 @@ import type { FileNode } from '../../../../shared/types';
 import { fileState } from './state';
 import { deleteEntries } from './delete-entries';
 import { useToastStore } from '../../../stores/toastStore';
-import { getFileIconColor } from './file-icons';
-import { fuzzyMatch } from '../../../features/command-palette/fuzzy-match';
+import { collectAllDirPaths, filterTreeNodes, findNode, flattenVisibleNodes, getRelativePath, updateNodeChildren } from '../../../features/files/file-tree-model';
+import { useFileTree } from '../../../features/files/useFileTree';
+import { FileTreeView } from '../../../features/files/FileTreeView';
 import { PopupMenu, type MenuEntry, type MenuItem } from '../../../components/PopupMenu';
 
 // ── Icons ──────────────────────────────────────────────────────────────
-
-const FolderIcon = React.createElement('svg', {
-  width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none',
-  stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round',
-  className: 'text-ctp-overlay1 flex-shrink-0',
-}, React.createElement('path', { d: 'M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z' }));
-
-const FolderOpenIcon = React.createElement('svg', {
-  width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none',
-  stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round',
-  className: 'text-ctp-overlay1 flex-shrink-0',
-}, React.createElement('path', { d: 'M5 19a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4l2 3h9a2 2 0 0 1 2 2v1' }),
-   React.createElement('path', { d: 'M22 10H10a2 2 0 0 0-2 2l-1 7h15l1-7a2 2 0 0 0-2-2z' }));
-
-const FileIcon = (color: string) => React.createElement('svg', {
-  width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none',
-  stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round',
-  className: `${color} flex-shrink-0`,
-}, React.createElement('path', { d: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z' }),
-   React.createElement('polyline', { points: '14 2 14 8 20 8' }));
-
-const ChevronRight = React.createElement('svg', {
-  width: 12, height: 12, viewBox: '0 0 24 24', fill: 'none',
-  stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round',
-  className: 'flex-shrink-0 text-ctp-overlay0',
-}, React.createElement('polyline', { points: '9 18 15 12 9 6' }));
-
-const ChevronDown = React.createElement('svg', {
-  width: 12, height: 12, viewBox: '0 0 24 24', fill: 'none',
-  stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round',
-  className: 'flex-shrink-0 text-ctp-overlay0',
-}, React.createElement('polyline', { points: '6 9 12 15 18 9' }));
 
 const NewFileIcon = React.createElement('svg', {
   width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none',
@@ -71,352 +40,9 @@ const GitBranchIcon = React.createElement('svg', {
    React.createElement('circle', { cx: 6, cy: 18, r: 3 }),
    React.createElement('path', { d: 'M18 9a9 9 0 0 1-9 9' }));
 
-// ── Git status badge ───────────────────────────────────────────────────
-
-function GitBadge({ status }: { status: string }) {
-  let color = 'text-ctp-subtext0';
-  let letter = status.charAt(0).toUpperCase();
-
-  switch (letter) {
-    case 'M': color = 'text-ctp-warning'; break;
-    case '?': letter = 'U'; color = 'text-ctp-success'; break;
-    case 'A': color = 'text-ctp-success'; break;
-    case 'D': color = 'text-ctp-error'; break;
-    case 'R': color = 'text-ctp-info'; break;
-  }
-
-  return React.createElement('span', {
-    className: `font-mono text-[11px] font-semibold ${color} ml-auto flex-shrink-0 pl-1`,
-  }, letter);
-}
-
 // ── Helpers ────────────────────────────────────────────────────────────
 
 const notifyDeleteFailure = (message: string) => useToastStore.getState().addToast(message, 'error');
-
-function getRelativePath(fullPath: string, projectPath: string): string {
-  if (fullPath.startsWith(projectPath)) {
-    const rel = fullPath.slice(projectPath.length);
-    return rel.replace(/^[\\/]+/, '');
-  }
-  return fullPath;
-}
-
-function getExtension(name: string): string {
-  const dot = name.lastIndexOf('.');
-  return dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
-}
-
-function collectAllDirPaths(nodes: FileNode[]): Set<string> {
-  const dirs = new Set<string>();
-  const walk = (items: FileNode[]) => {
-    for (const n of items) {
-      if (n.isDirectory) {
-        dirs.add(n.path);
-        if (n.children) walk(n.children);
-      }
-    }
-  };
-  walk(nodes);
-  return dirs;
-}
-
-/** Merge a new shallow tree with the old tree, preserving lazily-loaded children */
-function mergeTreePreservingChildren(oldNodes: FileNode[], newNodes: FileNode[]): FileNode[] {
-  const oldMap = new Map<string, FileNode>();
-  for (const n of oldNodes) {
-    oldMap.set(n.path, n);
-  }
-
-  return newNodes.map(newNode => {
-    const oldNode = oldMap.get(newNode.path);
-    if (!oldNode || !newNode.isDirectory || !oldNode.isDirectory) {
-      return newNode;
-    }
-    if (oldNode.children && !newNode.children) {
-      // Shallow load lost children — preserve old lazily-loaded children
-      return { ...newNode, children: oldNode.children };
-    }
-    if (oldNode.children && newNode.children) {
-      // Both have children — recursively merge
-      return { ...newNode, children: mergeTreePreservingChildren(oldNode.children, newNode.children) };
-    }
-    return newNode;
-  });
-}
-
-/** Update children of a specific directory node in the tree */
-function updateNodeChildren(nodes: FileNode[], dirPath: string, children: FileNode[]): FileNode[] {
-  return nodes.map(n => {
-    if (n.path === dirPath) {
-      return { ...n, children };
-    }
-    if (n.isDirectory && n.children) {
-      return { ...n, children: updateNodeChildren(n.children, dirPath, children) };
-    }
-    return n;
-  });
-}
-
-/**
- * Filter the loaded tree nodes by a fuzzy query string.
- * Returns matched file nodes (and ancestor directories) plus:
- *   - matchInfos: map from node.path → matched char indices *within node.name*
- *   - autoExpand: set of directory paths that must be expanded to show matches
- */
-function filterTreeNodes(
-  nodes: FileNode[],
-  query: string,
-  projectPath: string,
-): {
-  filteredNodes: FileNode[];
-  matchInfos: Map<string, number[]>;
-  autoExpand: Set<string>;
-} {
-  const matchInfos = new Map<string, number[]>();
-  const autoExpand = new Set<string>();
-
-  function walk(items: FileNode[]): FileNode[] {
-    const results: FileNode[] = [];
-    for (const node of items) {
-      if (node.isDirectory) {
-        const filteredChildren = walk(node.children ?? []);
-        if (filteredChildren.length > 0) {
-          autoExpand.add(node.path);
-          results.push({ ...node, children: filteredChildren });
-        }
-      } else {
-        const relPath = getRelativePath(node.path, projectPath);
-        const result = fuzzyMatch(query, relPath);
-        if (result) {
-          // Map match indices from relPath into node.name
-          const nameStart = relPath.lastIndexOf('/') + 1;
-          const nameIndices = result.matches
-            .filter(i => i >= nameStart)
-            .map(i => i - nameStart);
-          matchInfos.set(node.path, nameIndices);
-          results.push(node);
-        }
-      }
-    }
-    return results;
-  }
-
-  return { filteredNodes: walk(nodes), matchInfos, autoExpand };
-}
-
-// ── HighlightedName ───────────────────────────────────────────────────
-
-/** Renders a filename with matched characters bolded/coloured. */
-function HighlightedName({ name, matches }: { name: string; matches: number[] }) {
-  if (!matches.length) {
-    return React.createElement('span', { className: 'truncate' }, name);
-  }
-
-  const matchSet = new Set(matches);
-  const parts: React.ReactNode[] = [];
-  let buf = '';
-  let inMatch = false;
-  let keyIdx = 0;
-
-  for (let i = 0; i <= name.length; i++) {
-    const charInMatch = i < name.length && matchSet.has(i);
-    if (i === name.length || charInMatch !== inMatch) {
-      if (buf) {
-        parts.push(
-          inMatch
-            ? React.createElement('span', {
-                key: keyIdx++,
-                className: 'text-ctp-warning font-bold',
-              }, buf)
-            : React.createElement('span', { key: keyIdx++ }, buf),
-        );
-      }
-      buf = i < name.length ? name[i] : '';
-      inMatch = charInMatch;
-    } else {
-      buf += name[i];
-    }
-  }
-
-  return React.createElement('span', { className: 'truncate' }, ...parts);
-}
-
-// ── Tree Node ─────────────────────────────────────────────────────────
-
-interface TreeNodeProps {
-  node: FileNode;
-  depth: number;
-  expanded: Set<string>;
-  onToggle: (path: string) => void;
-  onSelect: (path: string) => void;
-  onDoubleClick: (path: string) => void;
-  selected: string | null;
-  focused: string | null;
-  gitMap: Map<string, string>;
-  projectPath: string;
-  onContextMenu: (e: React.MouseEvent, node: FileNode) => void;
-  // Multi-select
-  multiSelectedPaths: Set<string>;
-  onClickWithMods: (e: React.MouseEvent, node: FileNode) => void;
-  // Drag-and-drop
-  dropTargetPath: string | null;
-  onDragStart: (e: React.DragEvent, node: FileNode) => void;
-  onDragOver: (e: React.DragEvent, node: FileNode) => void;
-  onDragLeave: (e: React.DragEvent) => void;
-  onDrop: (e: React.DragEvent, node: FileNode) => void;
-  // Filter
-  filterMatchInfo: Map<string, number[]>;
-}
-
-const TreeNode = React.memo(function TreeNodeInner({
-  node, depth, expanded, onToggle, onSelect, onDoubleClick,
-  selected, focused, gitMap, projectPath, onContextMenu,
-  multiSelectedPaths, onClickWithMods,
-  dropTargetPath, onDragStart, onDragOver, onDragLeave, onDrop,
-  filterMatchInfo,
-}: TreeNodeProps) {
-  const isExpanded = expanded.has(node.path);
-  const isSelected = selected === node.path;
-  const isFocused = focused === node.path;
-  const isMultiSelected = multiSelectedPaths.has(node.path);
-  const isDropTarget = dropTargetPath === node.path;
-  const ext = getExtension(node.name);
-  const relPath = getRelativePath(node.path, projectPath);
-  const gitStatus = gitMap.get(relPath);
-  const filterMatches = filterMatchInfo.get(node.path);
-
-  const bgClass = isDropTarget
-    ? 'bg-ctp-accent/20 text-ctp-text ring-1 ring-inset ring-ctp-accent/50'
-    : isSelected
-      ? 'bg-surface-0 text-ctp-text'
-      : isMultiSelected
-        ? 'bg-ctp-accent/15 text-ctp-text'
-        : isFocused
-          ? 'bg-surface-0 text-ctp-text'
-          : 'text-ctp-subtext1 hover:bg-surface-0 hover:text-ctp-text';
-
-  const handleClick = (e: React.MouseEvent) => {
-    if (e.metaKey || e.ctrlKey || e.shiftKey) {
-      onClickWithMods(e, node);
-      return;
-    }
-    if (node.isDirectory) {
-      onToggle(node.path);
-    } else {
-      onSelect(node.path);
-    }
-  };
-
-  const handleDoubleClick = () => {
-    if (!node.isDirectory) {
-      onDoubleClick(node.path);
-    }
-  };
-
-  const icon = node.isDirectory
-    ? (isExpanded ? FolderOpenIcon : FolderIcon)
-    : FileIcon(getFileIconColor(ext));
-
-  const chevron = node.isDirectory
-    ? (isExpanded ? ChevronDown : ChevronRight)
-    : React.createElement('span', { className: 'w-3 flex-shrink-0' });
-
-  const nameEl = filterMatches && filterMatches.length > 0
-    ? React.createElement(HighlightedName, { name: node.name, matches: filterMatches })
-    : React.createElement('span', { className: 'truncate' }, node.name);
-
-  const elements: React.ReactNode[] = [
-    React.createElement('div', {
-      key: node.path,
-      className: `mx-1.5 h-7 flex items-center gap-1.5 pr-2.5 cursor-pointer select-none text-[13px] rounded-md ${bgClass} transition-colors`,
-      style: { paddingLeft: `${10 + depth * 14}px` },
-      onClick: handleClick,
-      onDoubleClick: handleDoubleClick,
-      onContextMenu: (e: React.MouseEvent) => onContextMenu(e, node),
-      // Drag-and-drop
-      draggable: true,
-      onDragStart: (e: React.DragEvent) => onDragStart(e, node),
-      onDragOver: (e: React.DragEvent) => onDragOver(e, node),
-      onDragLeave: (e: React.DragEvent) => onDragLeave(e),
-      onDrop: (e: React.DragEvent) => onDrop(e, node),
-      'data-path': node.path,
-      role: 'treeitem',
-      tabIndex: -1,
-      'aria-expanded': node.isDirectory ? isExpanded : undefined,
-      'aria-selected': isSelected,
-      'aria-level': depth + 1,
-    },
-      chevron,
-      icon,
-      nameEl,
-      gitStatus ? React.createElement(GitBadge, { status: gitStatus }) : null,
-    ),
-  ];
-
-  // Render children if expanded
-  if (node.isDirectory && isExpanded && node.children) {
-    for (const child of node.children) {
-      elements.push(
-        React.createElement(TreeNode, {
-          key: child.path,
-          node: child,
-          depth: depth + 1,
-          expanded,
-          onToggle,
-          onSelect,
-          onDoubleClick,
-          selected,
-          focused,
-          gitMap,
-          projectPath,
-          onContextMenu,
-          multiSelectedPaths,
-          onClickWithMods,
-          dropTargetPath,
-          onDragStart,
-          onDragOver,
-          onDragLeave,
-          onDrop,
-          filterMatchInfo,
-        }),
-      );
-    }
-  }
-
-  return React.createElement(React.Fragment, null, ...elements);
-}, (prev, next) => {
-  if (prev.node !== next.node || prev.depth !== next.depth || prev.projectPath !== next.projectPath) return false;
-
-  const wasExpanded = prev.expanded.has(prev.node.path);
-  const isExpanded = next.expanded.has(next.node.path);
-  if (wasExpanded !== isExpanded) return false;
-
-  if ((prev.selected === prev.node.path) !== (next.selected === next.node.path)) return false;
-  if ((prev.focused === prev.node.path) !== (next.focused === next.node.path)) return false;
-
-  const prevRel = getRelativePath(prev.node.path, prev.projectPath);
-  if (prev.gitMap.get(prevRel) !== next.gitMap.get(prevRel)) return false;
-
-  if ((prev.multiSelectedPaths.has(prev.node.path)) !== (next.multiSelectedPaths.has(next.node.path))) return false;
-  if (prev.dropTargetPath === prev.node.path !== (next.dropTargetPath === next.node.path)) return false;
-
-  // Filter match info change
-  const prevMatch = prev.filterMatchInfo.get(prev.node.path);
-  const nextMatch = next.filterMatchInfo.get(next.node.path);
-  if (prevMatch !== nextMatch) {
-    if (!prevMatch || !nextMatch || prevMatch.length !== nextMatch.length) return false;
-  }
-
-  // Expanded nodes must re-render when collections change (children may be affected)
-  if (isExpanded && (prev.expanded !== next.expanded || prev.gitMap !== next.gitMap
-    || prev.selected !== next.selected || prev.focused !== next.focused
-    || prev.multiSelectedPaths !== next.multiSelectedPaths
-    || prev.dropTargetPath !== next.dropTargetPath
-    || prev.filterMatchInfo !== next.filterMatchInfo)) return false;
-
-  return true;
-});
 
 // ── Context menu ──────────────────────────────────────────────────────
 
@@ -449,8 +75,6 @@ export function FileTree({ api, scopeRoot = null, scopeKey = null }: {
   scopeKey?: string | null;
 }) {
   const watchStatus = useRemoteWatchStatus(api.files);
-  const [tree, setTree] = useState<FileNode[]>([]);
-  const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [focusedPath, setFocusedPath] = useState<string | null>(null);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [gitMap, setGitMap] = useState<Map<string, string>>(new Map());
@@ -478,8 +102,6 @@ export function FileTree({ api, scopeRoot = null, scopeKey = null }: {
 
   const containerRef = useRef<HTMLDivElement>(null);
   const watchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const expandedRef = useRef<Set<string>>(expanded);
-  expandedRef.current = expanded;
   selectedPathRef.current = selectedPath;
   const expandedSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -487,10 +109,18 @@ export function FileTree({ api, scopeRoot = null, scopeKey = null }: {
   // Expanded folders are saved per scope; the project root keeps the original key.
   const expandedKey = scopeKey ? `files:expandedPaths:${scopeKey}` : 'files:expandedPaths';
   const [showHidden, setShowHidden] = useState(() => api.settings.get<boolean>('showHiddenFiles') ?? true);
-  const loadVersionRef = useRef(0);
-  const loadLifetime = useMemo(() => ({}), [api, rootPath, projectPath, showHidden]);
-  const loadLifetimeRef = useRef<object | null>(loadLifetime); loadLifetimeRef.current = loadLifetime;
-  useEffect(() => { loadLifetimeRef.current = loadLifetime; return () => { if (loadLifetimeRef.current === loadLifetime) loadLifetimeRef.current = null; }; }, [loadLifetime]);
+  const listRoot = useCallback(
+    () => api.files.readTree(rootPath, { includeHidden: showHidden, depth: 1 }),
+    [api, rootPath, projectPath, showHidden],
+  );
+  const listDir = useCallback(
+    (dirPath: string) => api.files.readTree(getRelativePath(dirPath, projectPath), { includeHidden: showHidden, depth: 1 }),
+    [api, rootPath, projectPath, showHidden],
+  );
+  const {
+    tree, setTree, expanded, setExpanded, expandedRef, refresh: loadTree, loadInto, toggle,
+    lifetime: loadLifetime, lifetimeRef: loadLifetimeRef,
+  } = useFileTree({ listRoot, listDir });
 
   // Compute filtered view whenever filter text or tree changes
   const filterResult = useMemo(() => {
@@ -507,60 +137,10 @@ export function FileTree({ api, scopeRoot = null, scopeKey = null }: {
   }, [expanded, filterResult]);
 
   // Collect all visible nodes for keyboard navigation
-  const getVisibleNodes = useCallback((): FileNode[] => {
-    const result: FileNode[] = [];
-    const collect = (nodes: FileNode[]) => {
-      for (const node of nodes) {
-        result.push(node);
-        if (node.isDirectory && effectiveExpanded.has(node.path) && node.children) {
-          collect(node.children);
-        }
-      }
-    };
-    collect(displayTree);
-    return result;
-  }, [displayTree, effectiveExpanded]);
-
-  // Load tree from API — fetches root + expanded children, then applies a single setTree
-  const loadTree = useCallback(async () => {
-    const version = ++loadVersionRef.current;
-    try {
-      const nodes = await api.files.readTree(rootPath, { includeHidden: showHidden, depth: 1 });
-      if (loadLifetimeRef.current !== loadLifetime || loadVersionRef.current !== version) return;
-
-      // Re-fetch children for currently expanded folders so content stays fresh
-      const currentExpanded = expandedRef.current;
-      let expandedResults: Array<{ dirPath: string; children: FileNode[] }> = [];
-
-      if (currentExpanded.size > 0) {
-        const results = await Promise.all(
-          Array.from(currentExpanded).map(async (dirPath) => {
-            const relPath = getRelativePath(dirPath, projectPath);
-            try {
-              const children = await api.files.readTree(relPath, { includeHidden: showHidden, depth: 1 });
-              return { dirPath, children };
-            } catch {
-              return null;
-            }
-          }),
-        );
-        if (loadLifetimeRef.current !== loadLifetime || loadVersionRef.current !== version) return;
-        expandedResults = results.filter((r): r is { dirPath: string; children: FileNode[] } => r !== null);
-      }
-
-      // Single setTree — merge root and expanded children together to avoid double render
-      setTree(prev => {
-        let merged = mergeTreePreservingChildren(prev, nodes);
-        for (const result of expandedResults) {
-          merged = updateNodeChildren(merged, result.dirPath, result.children);
-        }
-        return merged;
-      });
-    } catch {
-      if (loadLifetimeRef.current !== loadLifetime || loadVersionRef.current !== version) return;
-      setTree([]);
-    }
-  }, [api, showHidden, rootPath, projectPath, loadLifetime]);
+  const getVisibleNodes = useCallback(
+    (): FileNode[] => flattenVisibleNodes(displayTree, effectiveExpanded),
+    [displayTree, effectiveExpanded],
+  );
 
   // Load git status
   const loadGitStatus = useCallback(async () => {
@@ -771,32 +351,15 @@ export function FileTree({ api, scopeRoot = null, scopeKey = null }: {
   }, [api, watchStatus.revision]);
 
   // Expand directory — lazy load children
-  const toggleExpand = useCallback(async (dirPath: string) => {
+  const toggleExpand = useCallback((dirPath: string) => {
     setFocusedPath(dirPath);
     // Wave 10 #2: clicking a folder selects it as the nav target so the
     // toolbar's New File/Folder lands inside it, not in the active editor's
     // parent dir.
     setNavSelectedPath(dirPath);
     setMultiSelectedPaths(new Set());
-    setExpanded((prev) => {
-      const next = new Set(prev);
-      if (next.has(dirPath)) {
-        next.delete(dirPath);
-      } else {
-        next.add(dirPath);
-      }
-      return next;
-    });
-
-    // Lazy load children if not yet loaded
-    const relPath = getRelativePath(dirPath, projectPath);
-    try {
-      const children = await api.files.readTree(relPath, { includeHidden: showHidden, depth: 1 });
-      setTree(prev => updateNodeChildren(prev, dirPath, children));
-    } catch {
-      // ignore
-    }
-  }, [api, projectPath, showHidden]);
+    toggle(dirPath, 'always');
+  }, [toggle]);
 
   // Select file — single-click opens as preview tab
   const selectFile = useCallback((path: string) => {
@@ -903,17 +466,7 @@ export function FileTree({ api, scopeRoot = null, scopeKey = null }: {
   const resolveTargetDir = useCallback((): string => {
     const candidate = navSelectedPath || selectedPath;
     if (!candidate) return rootPath === '.' ? '' : rootPath;
-    const findNode = (nodes: FileNode[]): FileNode | undefined => {
-      for (const n of nodes) {
-        if (n.path === candidate) return n;
-        if (n.children) {
-          const found = findNode(n.children);
-          if (found) return found;
-        }
-      }
-      return undefined;
-    };
-    const node = findNode(tree);
+    const node = findNode(tree, candidate);
     const relCandidate = getRelativePath(candidate, projectPath);
     if (node?.isDirectory) return relCandidate;
     return relCandidate.replace(/\/[^/]+$/, '') || (rootPath === '.' ? '' : rootPath);
@@ -932,17 +485,14 @@ export function FileTree({ api, scopeRoot = null, scopeKey = null }: {
       if (dir) {
         const absDir = `${projectPath}/${dir}`;
         setExpanded((prev) => new Set(prev).add(absDir));
-        try {
-          const children = await api.files.readTree(dir, { includeHidden: showHidden, depth: 1 });
-          setTree(prev => updateNodeChildren(prev, absDir, children));
-        } catch { /* ignore */ }
+        await loadInto(absDir);
       }
       loadTree();
       loadGitStatus();
     } catch (err) {
       api.ui.showError(`Failed to create file: ${err}`);
     }
-  }, [api, projectPath, showHidden, resolveTargetDir, loadTree, loadGitStatus]);
+  }, [api, projectPath, resolveTargetDir, loadInto, loadTree, loadGitStatus]);
 
   // New folder at root or selected directory
   const handleNewFolder = useCallback(async () => {
@@ -955,17 +505,14 @@ export function FileTree({ api, scopeRoot = null, scopeKey = null }: {
       if (dir) {
         const absDir = `${projectPath}/${dir}`;
         setExpanded((prev) => new Set(prev).add(absDir));
-        try {
-          const children = await api.files.readTree(dir, { includeHidden: showHidden, depth: 1 });
-          setTree(prev => updateNodeChildren(prev, absDir, children));
-        } catch { /* ignore */ }
+        await loadInto(absDir);
       }
       loadTree();
       loadGitStatus();
     } catch (err) {
       api.ui.showError(`Failed to create folder: ${err}`);
     }
-  }, [api, projectPath, showHidden, resolveTargetDir, loadTree, loadGitStatus]);
+  }, [api, projectPath, resolveTargetDir, loadInto, loadTree, loadGitStatus]);
 
   // File operations (context menu)
   const handleContextAction = useCallback(async (action: string, node: FileNode) => {
@@ -981,11 +528,7 @@ export function FileTree({ api, scopeRoot = null, scopeKey = null }: {
     const revealInsideFolder = async (dirNode: FileNode) => {
       if (!dirNode.isDirectory) return;
       setExpanded((prev) => new Set(prev).add(dirNode.path));
-      try {
-        const relPath = getRelativePath(dirNode.path, projectPath);
-        const children = await api.files.readTree(relPath, { includeHidden: showHidden, depth: 1 });
-        setTree(prev => updateNodeChildren(prev, dirNode.path, children));
-      } catch { /* ignore */ }
+      await loadInto(dirNode.path);
     };
 
     switch (action) {
@@ -1038,7 +581,7 @@ export function FileTree({ api, scopeRoot = null, scopeKey = null }: {
     // Refresh tree after operation
     loadTree();
     loadGitStatus();
-  }, [api, projectPath, showHidden, loadTree, loadGitStatus, multiSelectedPaths]);
+  }, [api, projectPath, loadInto, loadTree, loadGitStatus, multiSelectedPaths]);
 
   // Drag-and-drop handlers
   // dragSourcesRef holds *every* path included in the drag — the directly-
@@ -1360,36 +903,30 @@ export function FileTree({ api, scopeRoot = null, scopeKey = null }: {
     ),
 
     // Tree
-    React.createElement('div', { className: 'flex-1 overflow-auto pb-1' },
-      displayTree.length === 0
-        ? React.createElement('div', { className: 'px-3.5 py-1 text-xs text-ctp-overlay1' },
-            filterText ? 'No matching files' : 'No files found',
-          )
-        : displayTree.map((node) =>
-            React.createElement(TreeNode, {
-              key: node.path,
-              node,
-              depth: 0,
-              expanded: effectiveExpanded,
-              onToggle: toggleExpand,
-              onSelect: selectFile,
-              onDoubleClick: openFilePermanently,
-              selected: selectedPath,
-              focused: focusedPath,
-              gitMap,
-              projectPath,
-              onContextMenu: handleContextMenu,
-              multiSelectedPaths,
-              onClickWithMods: handleClickWithMods,
-              dropTargetPath,
-              onDragStart: handleDragStart,
-              onDragOver: handleDragOver,
-              onDragLeave: handleDragLeave,
-              onDrop: handleDrop,
-              filterMatchInfo,
-            }),
-          ),
-    ),
+    React.createElement(FileTreeView, {
+      host: 'tab',
+      nodes: displayTree,
+      emptyText: filterText ? 'No matching files' : 'No files found',
+      expanded: effectiveExpanded,
+      selected: selectedPath,
+      onToggle: toggleExpand,
+      onSelect: selectFile,
+      rowActions: {
+        focused: focusedPath,
+        gitMap,
+        projectPath,
+        multiSelectedPaths,
+        dropTargetPath,
+        filterMatchInfo,
+        onDoubleClick: openFilePermanently,
+        onClickWithMods: handleClickWithMods,
+        onContextMenu: handleContextMenu,
+        onDragStart: handleDragStart,
+        onDragOver: handleDragOver,
+        onDragLeave: handleDragLeave,
+        onDrop: handleDrop,
+      },
+    }),
 
     // Context menu
     contextMenu

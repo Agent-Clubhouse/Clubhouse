@@ -440,7 +440,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/main/ipc/managed-agents-handlers.test.ts","sha256":"15bc5d5acde859daf05493579598e72c4bf354a6b77b863f968a5de8efb91041"},
 
 
-    {"file":"src/renderer/chrome/AgentPanelFilesSurface.tsx","sha256":"82d52ef6efcc62395324a7238144d82738bd844ad0980a9e287458d64d811c48"},
+    {"file":"src/renderer/chrome/AgentPanelFilesSurface.tsx","sha256":"d8b1b5190f347c5fbad2575d47eff172f5506a2109b377aeec7d739f18885aee"},
     {"file":"src/main/ipc/agent-panel-handlers.test.ts","sha256":"4f9be21ed8b75b70aa8f0350ebf7788fb5c35d0bcd23382182cd957bd77f773c"},
     {"file":"src/main/ipc/agent-panel-handlers.ts","sha256":"a2dab9c0d6124dbaf1511f0aa5833d794dab30ee7e20af104abb10ee9a44681b"},
     {"file":"src/main/services/agent-panel-mcp-bridge.test.ts","sha256":"33ee16bee83ad650be6c60dddacfac7150f85f001976bad4b2b152b4b616f96f"},
