@@ -3,6 +3,7 @@ import { formatTokens } from './view-model';
 import { CompactControlTrigger, ControlPopover, ControlDetails, controlFieldClass } from './CompactControl';
 import { GaugeIcon } from './icons';
 import { contextRequestState } from '../../../../shared/chat/context-request';
+import { providerDescriptor } from '../../../../shared/providers/descriptors';
 import { useEffect, useRef, useState } from 'react';
 import type { Agent, DurableAgentConfig } from '../../../../shared/types';
 import { formatContextChoice } from '../../../../shared/context-window';
@@ -86,7 +87,7 @@ function ContextControl({ agent, state, disabled, path }: Props & { path?: strin
   const canEdit = field && field.editable !== 'never' && (field.editable === 'always' || saved?.remote?.sleeping);
   const request = state.contextRequest;
   const reportedLimit = state.contextLimits?.effectiveTokens ?? state.usage.context?.size;
-  const activation = saved?.config?.orchestrator === 'copilot-cli'
+  const activation = saved?.config && providerDescriptor(saved.config.orchestrator)?.supportsContextTierRequest
     ? contextRequestState(saved.choice, saved.config.model ?? null, state.model, request, options, state.contextLimits?.effectiveTokens ?? state.usage.context?.size)
     : 'not confirmed';
   return <div className="relative text-xs">

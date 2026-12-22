@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type {
   InstallationPlanEntry, InstallationReceipt, InstallationRef,
 } from '../../../shared/mcp-installation';
+import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { permittedMethods, publicName, type ReviewedTool } from './method-policy';
 
 type Launch = InstallationReceipt['launch'];
@@ -43,7 +44,7 @@ function pin(input: HostApproval) {
   const { launch, session, plan } = receipt;
   const { provider, driver, mode, adapterBuild, launchPolicyRevision, epoch } = plan;
   if (platform !== 'darwin' || start !== 'fresh' || routeApproved !== true || mode !== 'chat'
-    || provider !== 'claude-code' || driver !== 'claude_agent_sdk' || plan.version !== 1
+    || !providerDescriptor(provider)?.supportsMcpInstallations || driver !== 'claude_agent_sdk' || plan.version !== 1
     || plan.entries.length !== 1 || !publicName(alias) || alias === 'clubhouse') refuse();
   const entry: InstallationPlanEntry = Object.freeze({ ...plan.entries[0] });
   if (entry.enabled !== true || ![entry.generation, entry.revision, entry.appliedRevision, entry.partRevision,

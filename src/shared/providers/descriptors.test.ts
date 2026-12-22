@@ -167,6 +167,27 @@ describe('descriptors reproduce the former lists exactly', () => {
     ]);
   });
 
+  it('policy, MCP installation, terminal, session output and chat control behavior (#5489)', () => {
+    expect(BUILTIN_PROVIDER_IDS.map((id) => {
+      const d = providerDescriptor(id);
+      return [id, d?.legacyAccessMapping, d?.quickToolsIgnoreAccess, d?.requiresBridgeAuthForTools, d?.terminalActivityFromScreen];
+    })).toEqual([
+      ['claude-code', 'standard', undefined, undefined, undefined],
+      ['codex-cli', 'standard', undefined, undefined, undefined],
+      ['copilot-cli', undefined, true, undefined, undefined],
+      ['antigravity-cli', 'free_agent_bypass', undefined, true, true],
+    ]);
+    expect(BUILTIN_PROVIDER_IDS.map((id) => {
+      const d = providerDescriptor(id);
+      return [id, d?.sessionOutputInStateDir, d?.supportsMcpInstallations, d?.supportsContextTierRequest, d?.reportsSystemInitSkills];
+    })).toEqual([
+      ['claude-code', undefined, true, undefined, true],
+      ['codex-cli', undefined, undefined, undefined, undefined],
+      ['copilot-cli', true, undefined, true, undefined],
+      ['antigravity-cli', undefined, undefined, undefined, undefined],
+    ]);
+  });
+
   it('telemetry codes stay closed (attributes.ts and the six knownCli checks)', () => {
     for (const id of ['claude-code', 'codex-cli', 'copilot-cli', 'antigravity-cli']) expect(providerTelemetryCode(id)).toBe(id);
     for (const id of ['gemini-cli', '', null, undefined, '__proto__', 'toString']) expect(providerTelemetryCode(id)).toBe('other');

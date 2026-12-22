@@ -4,6 +4,7 @@
  * its exact session counts. A file on disk never stands in for one.
  */
 import type { Agent } from '../../../../shared/types';
+import { providerDescriptor } from '../../../../shared/providers/descriptors';
 import type { ChatViewState } from '../../../stores/chatStore';
 
 export type ProviderSkillsReport = NonNullable<ChatViewState['providerSkills']>;
@@ -27,7 +28,7 @@ export function reportedSkillsFor(
 ): ReportedSkills {
   if (!chat || chat.agentId !== agent.id) return { supported: false, report: null };
   const provider = effectiveProviderOf(agent, project);
-  const supported = provider !== null && provider === chat.provider && chat.provider === 'claude-code';
+  const supported = provider !== null && provider === chat.provider && Boolean(providerDescriptor(chat.provider)?.reportsSystemInitSkills);
   const r = chat.providerSkills;
   const report = supported && r && r.sessionId === chat.sessionId && r.driver === chat.driver && r.nativeSessionId === chat.nativeSessionId ? r : null;
   return { supported, report };

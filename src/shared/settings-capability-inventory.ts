@@ -210,7 +210,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/agents/settings/useLaunchWrapper.ts","sha256":"2b0eb1246415290668fa2cd68cad59bd8a251293bb56ffd7741ffbf7647d90a1"},
     {"file":"src/renderer/features/agents/settings/usePermissionRules.ts","sha256":"532ec6a1542f09e7a53b4b31532b63de02ef505f9f72fdf014bfb9ffa5d2f080"},
     {"file":"src/renderer/features/agents/settings/useQuickDefaults.ts","sha256":"51b7a29b46ee00f105f11c33273e8fa427a0ab907adf28e5bbb04ffc7e338462"},
-    {"file":"src/main/services/cli-config-scopes.ts","sha256":"e2214e8670e6e5ca9dc14a5e4d0138a3c21747bb05019930336118bc04c86979"},
+    {"file":"src/main/services/cli-config-scopes.ts","sha256":"4cf57e90cf38b58eb95b24395186a741a23ea9aecfacc607e5683b948c678c90"},
     {"file":"src/renderer/features/agents/CliConfigScopesSection.tsx","sha256":"46c91c0415c86c9d5cabf05ac1546e05874a4bc8c12603e2277d6c8e34eb1ba7"},
     {"file":"src/renderer/features/agents/agentSettingsPages.ts","sha256":"15065035c1f73864bbeb557105c3a4110f9a0417c683ce95d3bc1a71a38bcf0f"},
     {"file":"src/renderer/features/agents/helpers/AgentHelpersSettings.tsx","sha256":"8dc4d657c179b2c4b5ced64d0d2230d238bd0110b5fcf4454a4c435c926f4501"},

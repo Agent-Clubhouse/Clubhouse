@@ -5,6 +5,7 @@ import {
   helperLevelFromAccess, helperLevelFromLegacy, isAccessLevel as isFiveLevel, isHelperAccessLevel, isLegacyFreeAgent,
   legacyLaunchFor, legacyLaunchForHelperLevel, parseHelperAccessInput, type AccessLevel, type AgentAccessLevel, type HelperRequestedAccess,
 } from './agent-access';
+import { providerDescriptor } from './providers/descriptors';
 
 /**
  * Orchestration policy (#2228): whether an agent may start and manage helper
@@ -415,11 +416,12 @@ export function providerAccessLevel(
   providerId: string | undefined,
   launch: { freeAgentMode?: boolean; permissionMode?: FreeAgentPermissionMode },
 ): AgentAccessLevel {
-  if (providerId === 'claude-code' || providerId === 'codex-cli') {
+  const mapping = providerDescriptor(providerId)?.legacyAccessMapping;
+  if (mapping === 'standard') {
     // Both read an unset mode with FAM as auto.
     return helperLevelFromAccess(accessFromLegacy(launch.freeAgentMode, launch.permissionMode));
   }
-  if (providerId === 'antigravity-cli') {
+  if (mapping === 'free_agent_bypass') {
     return launch.freeAgentMode ? 'bypass' : 'standard';
   }
   if (launch.freeAgentMode) return 'bypass';

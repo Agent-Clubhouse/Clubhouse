@@ -24,6 +24,7 @@ import { isChatAgentBusy } from '../agent-runtime/chat-busy';
  */
 
 import { parseAgentAddress } from '../../../shared/agent-address';
+import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { QUICK_STEP_ACCESS, type ActionOwner, type ActionRunTrigger, type ActionStep, type ActionStepResult } from '../../../shared/actions';
 import type { MessageDelivery, RoutedMessagePart, RuntimeSendOptions } from '../../../shared/chat';
 import { setAgentChain } from '../app-event-bus';
@@ -367,7 +368,7 @@ export function createStepRunner(deps: StepDeps): StepRunner {
               // unattended run never waits at a prompt (#3033).
               access: QUICK_STEP_ACCESS,
               headless: true,
-              ...((orchestrator === 'antigravity-cli' || orchestrator === 'auto') && { requiresClubhouseTools: ctx.action.owner.kind === 'agent' }),
+              ...((Boolean(providerDescriptor(orchestrator)?.requiresBridgeAuthForTools) || orchestrator === 'auto') && { requiresClubhouseTools: ctx.action.owner.kind === 'agent' }),
               name: ctx.action.name,
               quickOwner: { kind: 'action', actionId: ctx.action.id },
               ...(ctx.action.owner.kind === 'agent' && { parentAgentId: ctx.action.owner.agentId }),
