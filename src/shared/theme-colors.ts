@@ -185,8 +185,15 @@ export interface ThemeSource extends Omit<ThemeDefinition, 'colors' | 'hljs' | '
   terminal: Derivable<TerminalColors, typeof TERMINAL_RULES>;
 }
 
+/** Throws for a value that isn't a full hex color: `completeThemePalette` would replace a typo without a word. */
 export function completeTheme(theme: ThemeSource): ThemeDefinition {
-  return { ...theme, ...completeThemePalette(theme) };
+  const palette = completeThemePalette(theme);
+  for (const part of ['colors', 'hljs', 'terminal'] as const) {
+    for (const [key, value] of Object.entries(theme[part])) {
+      if ((palette[part] as unknown as Record<string, unknown>)[key] !== value) throw new Error(`Theme ${theme.id}: ${part}.${key} is not a full hex color: ${String(value)}`);
+    }
+  }
+  return { ...theme, ...palette };
 }
 
 export function completeThemes(themes: readonly ThemeSource[]): readonly ThemeDefinition[] {

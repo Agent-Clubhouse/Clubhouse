@@ -132,4 +132,11 @@ describe('the built-in themes, which leave out what the rules give them', () => 
     const incomplete: ThemeSource['terminal'] = (({ magenta: _magenta, ...others }) => others)(terminal);
     expect(incomplete).not.toHaveProperty('magenta');
   });
+
+  it.each([['colors', 'accent'], ['hljs', 'keyword'], ['terminal', 'magenta']] as const)('refuse a mistyped %s.%s instead of replacing it', (part, key) => {
+    for (const typo of ['#ff00f', '#abc', 'red', '']) {
+      const source: ThemeSource = { ...mocha, id: 'plugin:x:typo', [part]: { ...mocha[part], [key]: typo } };
+      expect(() => completeTheme(source)).toThrow(`plugin:x:typo: ${part}.${key} is not a full hex color`);
+    }
+  });
 });
