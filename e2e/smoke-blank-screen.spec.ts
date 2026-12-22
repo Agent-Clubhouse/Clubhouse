@@ -15,7 +15,6 @@ import {
   FIXTURE_B,
   addProject,
   assertNotBlankScreen,
-  assertRunLayout,
   assertActiveProject,
   assertTitleBarContains,
   getTitleBarText,
@@ -23,7 +22,6 @@ import {
   projectButton,
   selectProject,
 } from './smoke-helpers';
-import { isNewLayout } from './layout';
 import { replayCompleteStartupHistory } from './startup-history';
 
 let electronApp: Awaited<ReturnType<typeof electron.launch>>;
@@ -34,19 +32,13 @@ const consoleErrors: string[] = [];
 
 async function expectProjectView(name: string) {
   await assertActiveProject(window, name);
-  if (await isNewLayout(window)) {
-    await expect(
-      window.getByTestId('start-page').getByRole('heading', { level: 1, name, exact: true }),
-    ).toBeVisible({ timeout: 5_000 });
-  } else {
-    await expect(window.getByTestId('no-active-agent')).toBeVisible({ timeout: 5_000 });
-  }
+  await expect(
+    window.getByTestId('start-page').getByRole('heading', { level: 1, name, exact: true }),
+  ).toBeVisible({ timeout: 5_000 });
 }
 
 async function expectHelpView() {
-  const content = (await isNewLayout(window))
-    ? window.getByTestId('help-article')
-    : window.getByText('Select a topic from the sidebar', { exact: true });
+  const content = window.getByTestId('help-article');
   await expect(content).toBeVisible({ timeout: 5_000 });
 }
 
@@ -94,7 +86,6 @@ test.beforeAll(async () => {
     ]);
     replayCompleteStartupHistory(messages, errors, collector.consoleMessage, collector.pageError);
   }
-  await assertRunLayout(window);
   // Preserve app-launch's deferred-startup negative-observation window. The
   // boundary ends here, before any navigation; later guards keep their scope.
   await window.waitForTimeout(2_000);
@@ -149,15 +140,10 @@ test.describe('Blank-Screen Prevention — Navigation', () => {
   });
 
   test('agent list or no-agent placeholder renders in project view', async () => {
-    // The previous test left project-smoke active with no agent open. Both
-    // layouts render the agent list (the new layout's project tree, Classic's
-    // accessory panel); Classic additionally shows the no-active-agent pane,
-    // while the new layout's equivalent start page is asserted by the earlier
+    // The previous test left project-smoke active with no agent open. The
+    // project tree is the agent list; the start page is asserted by the earlier
     // expectProjectView calls on this project.
     await expect(window.getByTestId('agent-list')).toBeVisible({ timeout: 5_000 });
-    if (!(await isNewLayout(window))) {
-      await expect(window.getByTestId('no-active-agent')).toBeVisible({ timeout: 5_000 });
-    }
     await assertNotBlankScreen(window);
   });
 
@@ -223,29 +209,16 @@ test.describe('Blank-Screen Prevention — Navigation', () => {
     const settingsBtn = window.locator('[data-testid="nav-settings"]');
     const helpBtn = window.locator('[data-testid="nav-help"]');
 
-    if (await isNewLayout(window)) {
-      // Settings and Help take the sidebar, so each project click goes back to
-      // the tree first.
-      await selectProject(window, 'project-smoke');
-      await settingsBtn.click();
-      await selectProject(window, 'project-b');
-      await helpBtn.click();
-      await selectProject(window, 'project-smoke');
-      await settingsBtn.click();
-      await helpBtn.click();
-      await selectProject(window, 'project-b');
-    } else {
-      const projSmoke = await projectButton(window, 'project-smoke');
-      const projB = await projectButton(window, 'project-b');
-      await projSmoke.click();
-      await settingsBtn.click();
-      await projB.click();
-      await helpBtn.click();
-      await projSmoke.click();
-      await settingsBtn.click();
-      await helpBtn.click();
-      await projB.click();
-    }
+    // Settings and Help take the sidebar, so each project click goes back to
+    // the tree first.
+    await selectProject(window, 'project-smoke');
+    await settingsBtn.click();
+    await selectProject(window, 'project-b');
+    await helpBtn.click();
+    await selectProject(window, 'project-smoke');
+    await settingsBtn.click();
+    await helpBtn.click();
+    await selectProject(window, 'project-b');
 
     await window.waitForTimeout(1_000);
     await assertNotBlankScreen(window);

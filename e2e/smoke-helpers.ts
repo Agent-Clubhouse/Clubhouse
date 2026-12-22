@@ -8,7 +8,6 @@ import { expect, Page } from '@playwright/test';
 import * as path from 'path';
 import * as fs from 'fs';
 import { reportActionFailure } from './renderer-diagnostics';
-import { isClassicRun, isNewLayout } from './layout';
 
 type ElectronApp = Awaited<ReturnType<typeof import('@playwright/test')._electron.launch>>;
 
@@ -58,31 +57,23 @@ export async function addProject(electronApp: ElectronApp, window: Page, dirPath
   });
 }
 
-/** Classic explorer navigation, with Chrome destinations for shared journeys. */
+/** Open a project surface by the id its tab had: the Canvas hub, chat, or an agent panel. */
 export async function clickExplorerTab(electronApp: ElectronApp, window: Page, testId: string) {
   try {
-    if (await isNewLayout(window)) {
-      if (testId === 'explorer-tab-plugin:canvas') return openProjectCanvas(window);
-      if (testId === 'explorer-tab-agents') {
-        await returnToAgentChat(window);
-        const close = window.getByRole('button', { name: 'Close panel', exact: true });
-        if (await close.isVisible()) await close.click();
-        return;
-      }
-      const surfaces: Record<string, PanelSurfaceName> = {
-        'explorer-tab-plugin:files': 'Files', 'explorer-tab-plugin:git': 'Changes',
-        'explorer-tab-plugin:terminal': 'Terminal', 'explorer-tab-plugin:browser': 'Browser',
-      };
-      const surface = surfaces[testId];
-      if (!surface) throw new Error(`No Chrome destination for ${testId}`);
-      return openAgentPanelSurface(window, surface);
+    if (testId === 'explorer-tab-plugin:canvas') return await openProjectCanvas(window);
+    if (testId === 'explorer-tab-agents') {
+      await returnToAgentChat(window);
+      const close = window.getByRole('button', { name: 'Close panel', exact: true });
+      if (await close.isVisible()) await close.click();
+      return;
     }
-    if (await window.locator('[data-testid="rail-container"]').count()) {
-      const point = await window.evaluate(() => ({ x: globalThis.innerWidth - 1, y: globalThis.innerHeight / 2 }));
-      await window.mouse.move(point.x, point.y);
-    }
-    // Preserve Classic's real hover-flyout transition and ordinary actionability.
-    await window.getByTestId(testId).click();
+    const surfaces: Record<string, PanelSurfaceName> = {
+      'explorer-tab-plugin:files': 'Files', 'explorer-tab-plugin:git': 'Changes',
+      'explorer-tab-plugin:terminal': 'Terminal', 'explorer-tab-plugin:browser': 'Browser',
+    };
+    const surface = surfaces[testId];
+    if (!surface) throw new Error(`No Chrome destination for ${testId}`);
+    return await openAgentPanelSurface(window, surface);
   } catch (cause) {
     await reportActionFailure(electronApp, window, testId, cause);
     throw cause;
@@ -181,12 +172,8 @@ export async function openCanvasFilePreview(window: Page): Promise<void> {
   await window.getByTestId('canvas-context-menu-plugin:files:file-viewer').click();
 }
 
-/** Assert navigation using the control that belongs to this layout. */
+/** Assert the project surface with this id is the one showing. */
 export async function expectProjectSurfaceActive(window: Page, id: string): Promise<void> {
-  if (!(await isNewLayout(window))) {
-    await expect(window.getByTestId(`explorer-tab-${id}`)).toHaveAttribute('data-active', 'true');
-    return;
-  }
   await expect(window.getByTestId('chrome-title-bar').locator('[data-testid^="explorer-tab-"]')).toHaveCount(0);
   if (id === 'plugin:canvas') { await expect(window.getByTestId('canvas-panel')).toBeVisible(); return; }
   if (id === 'agents') {
@@ -232,14 +219,9 @@ export async function getTitleBarText(window: Page): Promise<string> {
 // Navigation helpers
 // ---------------------------------------------------------------------------
 
-/**
- * A project's button in the sidebar, by its name: the rail icon on classic,
- * the tree row's header on the new layout.
- */
+/** A project's button in the sidebar, by its name: the tree row's header. */
 export async function projectButton(window: Page, name: string) {
-  return (await isNewLayout(window))
-    ? window.locator(`[data-testid="project-tree"] [role="treeitem"][aria-label="${name}"] button[data-active]`).first()
-    : window.locator(`[title="${name}"]`).first();
+  return window.locator(`[data-testid="project-tree"] [role="treeitem"][aria-label="${name}"] button[data-active]`).first();
 }
 
 /** Settings and Help replace the tree; panel tools and Canvas keep it visible. */
@@ -254,10 +236,6 @@ export async function showProjectTree(window: Page) {
 
 /** Select a project by name, from wherever the sidebar is. */
 export async function selectProject(window: Page, name: string) {
-  if (!(await isNewLayout(window))) {
-    await (await projectButton(window, name)).click();
-    return;
-  }
   await showProjectTree(window);
   const button = await projectButton(window, name);
   await button.click();
@@ -265,15 +243,10 @@ export async function selectProject(window: Page, name: string) {
 }
 
 /**
- * Assert the named project is the active one: the title bar on classic, the
- * tree on the new layout, whose breadcrumb drops the project name in a
- * narrow window.
+ * Assert the named project is the active one, by the tree: the breadcrumb
+ * drops the project name in a narrow window.
  */
 export async function assertActiveProject(window: Page, name: string) {
-  if (!(await isNewLayout(window))) {
-    await assertTitleBarContains(window, name);
-    return;
-  }
   await expect(await projectButton(window, name)).toHaveAttribute('data-active', 'true', { timeout: 10_000 });
 }
 
@@ -296,10 +269,6 @@ export async function projectIdFor(window: Page, dirPath: string): Promise<strin
  */
 export async function revealAgent(window: Page, agentId: string, timeout = 30_000) {
   const row = window.locator(`[data-testid="agent-item-${agentId}"]`);
-  if (!(await isNewLayout(window))) {
-    await expect(row).toBeVisible({ timeout });
-    return row;
-  }
   const tree = window.getByTestId('project-tree');
   await expect(async () => {
     if (!(await row.isVisible())) {
@@ -337,12 +306,12 @@ export async function openNewAgentPage(window: Page, projectName: string) {
 }
 
 export interface CreateDurableAgentOptions {
-  /** The project's name as the sidebar shows it. On classic the agent goes in the active project, as "+ Agent" does. */
+  /** The project's name as the sidebar shows it. */
   projectName: string;
   name: string;
   /** The CLI it runs on, by orchestrator id (`claude-code`, …). */
   orchestrator: string;
-  /** Its own worktree and branch. Off unless set, as on classic, where the checkbox starts off. */
+  /** Its own worktree and branch. Off unless set. */
   worktree?: boolean;
   /** An Access level (`full_access`, …). Unset leaves the app's Default access. */
   access?: string;
@@ -350,57 +319,46 @@ export interface CreateDurableAgentOptions {
 
 /**
  * Create a plain durable agent from the UI and return its id once its row
- * shows. Classic: the agent list's "+ Agent" dialog. New layout: the project
+ * shows: the project
  * row's New agent button, then the New agent page with Clubhouse managed off.
- * Both layouts make the new agent the active one.
+ * The app makes the new agent the active one.
  */
 export async function createDurableAgent(window: Page, opts: CreateDurableAgentOptions): Promise<string> {
   const worktree = opts.worktree ?? false;
   const item = window.locator(`[data-agent-name="${opts.name}"][data-testid^="agent-item-durable_"]`);
-  const newLayout = await isNewLayout(window);
-  if (!newLayout) {
-    await window.locator('button:has-text("+ Agent")').first().click();
-    await expect(window.locator('h2:has-text("New Agent")')).toBeVisible({ timeout: 5_000 });
-    await window.locator('input[type="text"]').first().fill(opts.name);
-    if (worktree) await window.getByText('Use git worktree', { exact: false }).click();
-    await window.locator('label:has-text("Runs on") select').selectOption(opts.orchestrator);
-    if (opts.access) await window.getByRole('combobox', { name: 'Access', exact: true }).selectOption(opts.access);
-    await window.locator('button:has-text("Create Agent")').click();
-  } else {
-    await openNewAgentPage(window, opts.projectName);
-    const page = window.getByTestId('new-agent-page');
+  await openNewAgentPage(window, opts.projectName);
+  const page = window.getByTestId('new-agent-page');
 
-    // A plain agent: Clubhouse managed is on by default in a fresh profile.
-    const managed = page.getByRole('switch', { name: 'Clubhouse managed' });
-    if (await managed.getAttribute('aria-checked') === 'true') await managed.click();
-    await expect(managed).toHaveAttribute('aria-checked', 'false');
-    await page.getByTestId('new-agent-name').fill(opts.name);
-    // Enabled once the project's git check is back, which decides the worktree row.
-    const submit = page.getByTestId('new-agent-submit');
-    await expect(submit).toBeEnabled({ timeout: 10_000 });
-    const runsOn = page.locator('#new-agent-orchestrator');
-    await runsOn.selectOption(opts.orchestrator);
-    await expect(runsOn).toHaveValue(opts.orchestrator);
-    // The worktree row is there only in a git project, where it starts on.
-    const ownWorktree = page.getByRole('switch', { name: 'Own worktree and branch' });
-    if (worktree) {
-      await expect(ownWorktree).toHaveAttribute('aria-checked', 'true');
-    } else if (await ownWorktree.count()) {
-      if (await ownWorktree.getAttribute('aria-checked') === 'true') await ownWorktree.click();
-      await expect(ownWorktree).toHaveAttribute('aria-checked', 'false');
-    }
-    if (opts.access) await page.getByTestId('new-agent-access').selectOption(opts.access);
-    await submit.click();
-    // A failed create keeps the page open with its reason; show that rather than a timeout.
-    await expect(async () => {
-      const error = page.getByTestId('new-agent-error');
-      if (await error.isVisible()) throw new Error(`New agent page: ${await error.textContent()}`);
-      await expect(page).toBeHidden({ timeout: 1_000 });
-    }).toPass({ timeout: 30_000 });
+  // A plain agent: Clubhouse managed is on by default in a fresh profile.
+  const managed = page.getByRole('switch', { name: 'Clubhouse managed' });
+  if (await managed.getAttribute('aria-checked') === 'true') await managed.click();
+  await expect(managed).toHaveAttribute('aria-checked', 'false');
+  await page.getByTestId('new-agent-name').fill(opts.name);
+  // Enabled once the project's git check is back, which decides the worktree row.
+  const submit = page.getByTestId('new-agent-submit');
+  await expect(submit).toBeEnabled({ timeout: 10_000 });
+  const runsOn = page.locator('#new-agent-orchestrator');
+  await runsOn.selectOption(opts.orchestrator);
+  await expect(runsOn).toHaveValue(opts.orchestrator);
+  // The worktree row is there only in a git project, where it starts on.
+  const ownWorktree = page.getByRole('switch', { name: 'Own worktree and branch' });
+  if (worktree) {
+    await expect(ownWorktree).toHaveAttribute('aria-checked', 'true');
+  } else if (await ownWorktree.count()) {
+    if (await ownWorktree.getAttribute('aria-checked') === 'true') await ownWorktree.click();
+    await expect(ownWorktree).toHaveAttribute('aria-checked', 'false');
   }
+  if (opts.access) await page.getByTestId('new-agent-access').selectOption(opts.access);
+  await submit.click();
+  // A failed create keeps the page open with its reason; show that rather than a timeout.
+  await expect(async () => {
+    const error = page.getByTestId('new-agent-error');
+    if (await error.isVisible()) throw new Error(`New agent page: ${await error.textContent()}`);
+    await expect(page).toBeHidden({ timeout: 1_000 });
+  }).toPass({ timeout: 30_000 });
   await expect(async () => {
     // Created agents start awake. One that stopped since is in its project's sleeping fold.
-    if (newLayout && !(await item.isVisible())) {
+    if (!(await item.isVisible())) {
       for (const fold of await window.locator('[data-testid^="sleeping-fold-"][aria-expanded="false"]').all()) await fold.click();
     }
     await expect(item).toBeVisible({ timeout: 1_000 });
@@ -411,36 +369,22 @@ export async function createDurableAgent(window: Page, opts: CreateDurableAgentO
 /** Open Settings from the sidebar. On the new layout this leaves it open if it already is. */
 export async function openSettings(window: Page) {
   const titleBar = window.locator('[data-testid="title-bar"]');
-  if (await isNewLayout(window)) {
-    const nav = window.getByTestId('settings-nav');
-    if (!(await nav.isVisible())) await window.getByTestId('nav-settings').click();
-    await expect(nav).toBeVisible({ timeout: 10_000 });
-    await expect(titleBar).toContainText('Settings', { timeout: 5_000 });
-    return;
-  }
-  const settingsBtn = window.locator('[data-testid="nav-settings"]');
-  await settingsBtn.click();
-  await window.waitForTimeout(500);
+  const nav = window.getByTestId('settings-nav');
+  if (!(await nav.isVisible())) await window.getByTestId('nav-settings').click();
+  await expect(nav).toBeVisible({ timeout: 10_000 });
   await expect(titleBar).toContainText('Settings', { timeout: 5_000 });
 }
 
 /** Close Settings with the sidebar's settings button. */
 export async function closeSettings(window: Page) {
-  if (await isNewLayout(window)) {
-    const nav = window.getByTestId('settings-nav');
-    if (await nav.isVisible()) await window.getByTestId('nav-settings').click();
-    await expect(nav).toBeHidden({ timeout: 10_000 });
-    return;
-  }
-  await window.locator('[data-testid="nav-settings"]').click();
-  await window.waitForTimeout(500);
+  const nav = window.getByTestId('settings-nav');
+  if (await nav.isVisible()) await window.getByTestId('nav-settings').click();
+  await expect(nav).toBeHidden({ timeout: 10_000 });
 }
 
 /** Go to an app settings page by its id (`display`, `about`, …). Settings must already be open. */
-export async function openSettingsPage(window: Page, page: string, label: string) {
-  const button = (await isNewLayout(window))
-    ? window.getByTestId(`settings-nav-app-${page}`)
-    : window.locator(`button:has-text("${label}")`).first();
+export async function openSettingsPage(window: Page, page: string, _label: string) {
+  const button = window.getByTestId(`settings-nav-app-${page}`);
   await expect(button).toBeVisible({ timeout: 5_000 });
   await button.click();
 }
@@ -450,26 +394,10 @@ export async function openSettingsPage(window: Page, page: string, label: string
  * Settings must already be open.
  */
 export async function navigateToDisplaySettings(window: Page) {
-  if (await isNewLayout(window)) {
-    await openSettingsPage(window, 'display', 'Display & UI');
-  } else {
-    const displayBtn = window.locator('button:has-text("Display & UI")');
-    await expect(displayBtn).toBeVisible({ timeout: 5_000 });
-    await displayBtn.click();
-    await window.waitForTimeout(500);
-  }
+  await openSettingsPage(window, 'display', 'Display & UI');
 
   const colorThemeHeading = window.locator('text=Color theme').first();
   await expect(colorThemeHeading).toBeVisible({ timeout: 5_000 });
-}
-
-/**
- * Fail fast if this launch isn't on the layout its job runs: new by default,
- * classic in the Classic layout E2E job. Otherwise a spec's layout branches
- * would quietly test the other one.
- */
-export async function assertRunLayout(window: Page) {
-  expect(await isNewLayout(window), isClassicRun ? 'Classic layout E2E run, so classic' : 'new layout by default').toBe(!isClassicRun);
 }
 
 /** Select the smoke project, from wherever the sidebar is. */

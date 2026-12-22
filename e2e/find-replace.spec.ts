@@ -8,9 +8,7 @@
  * Uses a dedicated fixture (project-find-replace) with a sample.ts file
  * containing known, repeated tokens for predictable match counts.
  *
- * Runs on the new layout, and on classic in the Classic layout E2E job
- * (#2843). Only opening the file differs: on the new layout the Files tab's
- * tree lives inside the agent's panel. The editor and its find widget are shared.
+ * The Files tree lives inside the agent's panel.
  *
  * NOTE: Cmd+H is intercepted by macOS to hide the app, so replace mode
  * is tested via Cmd+Option+F and the Toggle Replace button instead.
@@ -18,12 +16,10 @@
 import { test, expect, _electron as electron, Page } from '@playwright/test';
 import * as path from 'path';
 import { launchApp } from './launch';
-import { isNewLayout } from './layout';
 import {
   addProject,
   assertActiveProject,
   assertNotBlankScreen,
-  assertRunLayout,
   clickExplorerTab,
 } from './smoke-helpers';
 
@@ -117,7 +113,6 @@ test.beforeAll(async () => {
   // retry, so reusing the default Electron profile can restore a stale
   // project/tab/editor model and make the replay start midway through state.
   ({ electronApp, window } = await launchApp());
-  await assertRunLayout(window);
   // Ensure the window is wide enough for Monaco's find widget to show all
   // elements (matchesCount, toggle buttons). With the minimap enabled the
   // editor viewport is narrower and Monaco hides these at small widths.
@@ -144,15 +139,11 @@ test.afterAll(async () => {
 test.describe('Find Widget Activation', () => {
   test('navigate to Files tab and open sample.ts in editor', async () => {
     await clickExplorerTab(electronApp, window, 'explorer-tab-plugin:files');
-    const chrome = await isNewLayout(window);
-    let fileTree = window.locator('[role="tree"]');
-    if (chrome) {
-      await expect(window.getByTestId('project-tree')).toBeVisible();
-      await expect(window.getByTestId('chrome-title-bar').locator('[data-testid^="explorer-tab-"]')).toHaveCount(0);
-      await window.getByRole('button', { name: 'Expand panel', exact: true }).click();
-      fileTree = window.getByTestId('agent-panel-surface-files');
-    }
-    const fileNode = chrome ? fileTree.locator('[title="sample.ts"]') : fileTree.locator('[role="treeitem"][data-path$="sample.ts"]');
+    await expect(window.getByTestId('project-tree')).toBeVisible();
+    await expect(window.getByTestId('chrome-title-bar').locator('[data-testid^="explorer-tab-"]')).toHaveCount(0);
+    await window.getByRole('button', { name: 'Expand panel', exact: true }).click();
+    const fileTree = window.getByTestId('agent-panel-surface-files');
+    const fileNode = fileTree.locator('[title="sample.ts"]');
     await expect(fileNode).toBeVisible({ timeout: 10_000 });
     await fileNode.click();
 
@@ -303,7 +294,7 @@ test.describe('Replace Functionality', () => {
     const viewLines = window.locator('.monaco-editor .view-lines');
     await expect(viewLines).toContainText('_replacedName', { timeout: 5_000 });
     await expect(matchInfo).toHaveText('No results', { timeout: 5_000 });
-    const dirtyDot = (await isNewLayout(window) ? window.getByTestId('agent-panel-surface-files') : window.getByTestId('files-tab-strip')).getByTitle('Unsaved changes');
+    const dirtyDot = window.getByTestId('agent-panel-surface-files').getByTitle('Unsaved changes');
     await expect(dirtyDot).toBeVisible({ timeout: 5_000 });
   });
 
@@ -318,7 +309,7 @@ test.describe('Replace Functionality', () => {
     const viewLines = window.locator('.monaco-editor .view-lines');
     await expect(viewLines).toContainText('_defaultName', { timeout: 5_000 });
     await expect(viewLines).not.toContainText('_replacedName', { timeout: 5_000 });
-    const dirtyDot = (await isNewLayout(window) ? window.getByTestId('agent-panel-surface-files') : window.getByTestId('files-tab-strip')).getByTitle('Unsaved changes');
+    const dirtyDot = window.getByTestId('agent-panel-surface-files').getByTitle('Unsaved changes');
     await expect(dirtyDot).toBeHidden({ timeout: 5_000 });
   });
 });

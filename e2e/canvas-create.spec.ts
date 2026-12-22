@@ -17,16 +17,11 @@
  *
  * This is the test that should have existed before the regression was
  * possible.
- *
- * Runs on the new layout, and on classic in the Classic layout E2E job
- * (#2843). The project's Canvas tab and everything inside it are the same on
- * both; only reaching the tab differs.
  */
 import { test, expect, _electron as electron, Page } from '@playwright/test';
 import * as path from 'path';
 import { launchApp } from './launch';
-import { addProject, assertRunLayout, clickExplorerTab, openProjectCanvas } from './smoke-helpers';
-import { isNewLayout } from './layout';
+import { addProject, openProjectCanvas } from './smoke-helpers';
 
 let electronApp: Awaited<ReturnType<typeof electron.launch>>;
 let window: Page;
@@ -35,7 +30,6 @@ const FIXTURE_PROJECT = path.resolve(__dirname, 'fixtures/project-a');
 
 test.beforeAll(async () => {
   ({ electronApp, window } = await launchApp());
-  await assertRunLayout(window);
 });
 
 test.afterAll(async () => {
@@ -47,13 +41,9 @@ test('clicking the canvas + button → New Canvas creates a new canvas tab', asy
   await addProject(electronApp, window, FIXTURE_PROJECT);
 
   // 2. Select the project's Canvas tab, distinct from the app-wide Canvas
-  //    (the rail button on classic, the sidebar's app row on the new layout).
-  //    Chrome reaches project canvases through the Canvas left-nav hub.
-  if (!(await isNewLayout(window))) {
-    await expect(window.locator('[data-testid="explorer-tab-plugin:canvas"]')).toBeVisible({ timeout: 10_000 });
-  }
-  if (await isNewLayout(window)) await openProjectCanvas(window);
-  else await clickExplorerTab(electronApp, window, 'explorer-tab-plugin:canvas');
+  //    (the sidebar's app row). Project canvases are reached through the Canvas
+  //    left-nav hub.
+  await openProjectCanvas(window);
   const canvasPanel = window.locator('[data-testid="canvas-panel"]');
   await expect(canvasPanel).toBeVisible({ timeout: 10_000 });
 

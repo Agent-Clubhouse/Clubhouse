@@ -12,10 +12,9 @@ import { execSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { isNewLayout } from './layout';
 import { launchApp, type LaunchedApp } from './launch';
 import { createDisposableProfile, type DisposableProfile } from './app-profile';
-import { addProject, clickExplorerTab, openProjectCanvas } from './smoke-helpers';
+import { addProject, openProjectCanvas } from './smoke-helpers';
 
 const LEAD = 'durable_gpm_lead';
 const DEV = 'durable_gpm_dev';
@@ -97,8 +96,7 @@ test('removing a group project card keeps its members and board on another canva
   await window.evaluate((id) => window.clubhouse.groupProject.postBulletinMessage(id, 'notes', 'Board survives'), gp.id);
   await expect.poll(() => members(window, gp.id), { timeout: 15_000 }).toEqual([DEV, LEAD]);
 
-  if (await isNewLayout(window)) await openProjectCanvas(window);
-  else await clickExplorerTab(electronApp, window, 'explorer-tab-plugin:canvas');
+  await openProjectCanvas(window);
   const workspace = window.getByTestId('canvas-workspace');
   await expect(workspace).toBeVisible();
   const tabs = window.getByRole('tablist', { name: 'Canvases' }).getByRole('tab');

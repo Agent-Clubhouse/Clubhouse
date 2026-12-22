@@ -1,8 +1,6 @@
 import { test, expect, _electron as electron, Page } from '@playwright/test';
 import * as path from 'path';
 import { launchApp } from './launch';
-import { isNewLayout } from './layout';
-import { assertRunLayout } from './smoke-helpers';
 
 let electronApp: Awaited<ReturnType<typeof electron.launch>>;
 let window: Page;
@@ -82,7 +80,6 @@ async function isPaletteOpen(): Promise<boolean> {
 
 test.beforeAll(async () => {
   ({ electronApp, window } = await launchApp());
-  await assertRunLayout(window);
 
   // Add a project so the palette has project/agent entries
   await addProject(FIXTURE_A);
@@ -377,11 +374,9 @@ test.describe('Command Palette – Keyboard Navigation', () => {
     await expect(
       settingsShell.getByRole('heading', { level: 2, name: selectedLabel, exact: true }),
     ).toBeVisible({ timeout: 5_000 });
-    if (await isNewLayout(window)) {
-      await expect(window.locator('[data-testid="settings-nav"] [aria-current="page"]')).toHaveText(selectedLabel, {
-        timeout: 5_000,
-      });
-    }
+    await expect(window.locator('[data-testid="settings-nav"] [aria-current="page"]')).toHaveText(selectedLabel, {
+      timeout: 5_000,
+    });
   });
 });
 

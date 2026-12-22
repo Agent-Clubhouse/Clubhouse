@@ -24,8 +24,6 @@ import * as zlib from 'zlib';
 import selfsigned from 'selfsigned';
 import { createDisposableProfile } from './app-profile';
 import { launchApp } from './launch';
-import { isNewLayout } from './layout';
-import { assertRunLayout } from './smoke-helpers';
 
 interface Received {
   url: string;
@@ -142,8 +140,6 @@ test.describe('Telemetry export', () => {
     });
     try {
       await expect(window.locator('body')).toBeVisible();
-      await assertRunLayout(window);
-      const newLayout = await isNewLayout(window);
 
       const tracesBody = (items: Received[] = mock.received) => items.filter((r) => r.url === '/v1/traces').map((r) => r.body).join('\n');
       const logsBody = (items: Received[] = mock.received) => items.filter((r) => r.url === '/v1/logs').map((r) => r.body).join('\n');
@@ -179,8 +175,8 @@ test.describe('Telemetry export', () => {
       expect(preMetricsBody).toContain('service.instance.id');
       expect(preMetricsBody).toContain('clubhouse.install.id');
       expect(preMetricsBody).toContain(savedAtErrors.installId);
-      // The resource names the shell this session runs: v2 is the new layout, legacy is classic.
-      expect(preMetricsBody).toContain(`{"key":"clubhouse.ui.chrome","value":{"stringValue":"${newLayout ? 'v2' : 'legacy'}"}}`);
+      // The resource names the shell this session runs.
+      expect(preMetricsBody).toContain('{"key":"clubhouse.ui.chrome","value":{"stringValue":"v2"}}');
       expect(tracesBody(preTransition)).toContain('clubhouse.app.startup');
       expect(logsBody(preTransition)).toContain('clubhouse.app.config_snapshot');
 
@@ -279,7 +275,6 @@ test.describe('Telemetry export', () => {
         },
       });
       await expect(launched.window.locator('body')).toBeVisible();
-      await assertRunLayout(launched.window);
       const encryption = await secureStorageAvailable(launched.electronApp);
       await quitAndWait(launched.electronApp);
 
@@ -320,7 +315,6 @@ test.describe('Telemetry export', () => {
     });
     try {
       await expect(window.locator('body')).toBeVisible();
-      await assertRunLayout(window);
       const encryption = await secureStorageAvailable(electronApp);
       if (encryption) {
         // Migration runs after ready regardless of flags; wait for it.
@@ -446,7 +440,6 @@ test.describe('Telemetry export', () => {
     const { electronApp, window, userDataDir } = await launchApp({ experimental: { telemetry: true } });
     try {
       await expect(window.locator('body')).toBeVisible();
-      await assertRunLayout(window);
       await quitAndWait(electronApp);
       expect(fs.existsSync(path.join(userDataDir!, 'telemetry-settings.json'))).toBe(false);
       expect(fs.existsSync(path.join(userDataDir!, '.clubhouse', 'telemetry'))).toBe(false);

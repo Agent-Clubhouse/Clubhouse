@@ -1,15 +1,11 @@
 /**
  * Group project widget on a project canvas: create, then post to its bulletin.
- *
- * Runs on the new layout, and on classic in the Classic layout E2E job
- * (#2843). Only reaching the project's Canvas tab differs between them.
  */
 import { test, expect, _electron as electron, type Page } from '@playwright/test';
 import * as fs from 'fs';
 import * as path from 'path';
 import { launchApp } from './launch';
-import { addProject, assertRunLayout, clickExplorerTab, openProjectCanvas } from './smoke-helpers';
-import { isNewLayout } from './layout';
+import { addProject, openProjectCanvas } from './smoke-helpers';
 
 const FIXTURE_PROJECT = path.resolve(__dirname, 'fixtures/project-group-project');
 const FIXTURE_STATE = path.join(FIXTURE_PROJECT, '.clubhouse');
@@ -20,13 +16,7 @@ let window: Page;
 let userDataDir: string | undefined;
 
 async function navigateToCanvas(page: Page): Promise<void> {
-  // Chrome uses the Canvas left-nav hub; Classic retains its explorer tab.
-  if (!(await isNewLayout(page))) {
-    await expect(page.locator('[data-testid="explorer-tab-plugin:canvas"]')).toBeVisible({ timeout: 10_000 });
-  }
-  // On classic, addProject leaves the pointer on the rail, whose hover flyout covers the tab.
-  if (await isNewLayout(page)) await openProjectCanvas(page);
-  else await clickExplorerTab(electronApp, page, 'explorer-tab-plugin:canvas');
+  await openProjectCanvas(page);
   await expect(page.locator('[data-testid="canvas-panel"]')).toBeVisible({ timeout: 10_000 });
 }
 
@@ -38,7 +28,6 @@ test.beforeAll(async () => {
       'mcp-settings.json': { enabled: false, projectDefault: false },
     },
   }));
-  await assertRunLayout(window);
   await addProject(electronApp, window, FIXTURE_PROJECT);
   await navigateToCanvas(window);
 });

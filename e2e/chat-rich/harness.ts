@@ -6,8 +6,7 @@ import * as path from 'path';
 import { installFakeClis, ORCHESTRATOR_FOR_CLI, type FakeClis } from '../chat-fake-cli';
 import { launchApp, type ElectronApp } from '../launch';
 import { assertReviewReceipt, type ReviewEntry } from '../review-entry';
-import { isNewLayout } from '../layout';
-import { addProject, assertRunLayout, createDurableAgent } from '../smoke-helpers';
+import { addProject, createDurableAgent } from '../smoke-helpers';
 import { reportActionFailure } from '../renderer-diagnostics';
 import type { ChatFixtureCli } from '../../src/main/orchestrators/adapters/testing/fake-cli';
 import { buildChatScript, writeChatScript, type ChatScript } from '../../src/main/orchestrators/adapters/testing/chat-script';
@@ -22,8 +21,7 @@ import { SDK_FIXTURE_ENV, writeAuthenticatedSdkFixture } from './copilot-sdk-fix
  * `openRichChat` builds a scripted fixture (chat-script.ts) for one provider,
  * installs it as the fake CLI, launches the app with Chat and rich content on
  * by default, saves any flags the test asks for through the settings IPC, then
- * adds a project and opens a durable agent's chat, on the run's layout (new by
- * default, classic in the Classic layout E2E job). Every wait is on the DOM or
+ * adds a project and opens a durable agent's chat. Every wait is on the DOM or
  * the fake's report: no sleeps.
  */
 
@@ -214,7 +212,6 @@ export async function openRichChat(opts: RichChatOptions): Promise<RichChat> {
     electronApp = app.electronApp;
     const { window } = app;
     rendererWindow = window;
-    await assertRunLayout(window);
     if (opts.reviewEntry) {
       // Bootstrap enforces installation before product load; this verifies its
       // owned receipt and live accounting before any fixture project/agent work.
@@ -236,13 +233,9 @@ export async function openRichChat(opts: RichChatOptions): Promise<RichChat> {
       projectName: path.basename(projectDir), name, orchestrator: ORCHESTRATOR_FOR_CLI[opts.cli],
     });
     const item = window.getByTestId(`agent-item-${agentId}`);
-    if (await isNewLayout(window)) {
-      // The New agent page opens the agent it created. Clicking the row too
-      // would leave the pointer on it, and its hover card over the pane.
-      await expect(item).toHaveAttribute('data-active', 'true', { timeout: 10_000 });
-    } else {
-      await item.click();
-    }
+    // The New agent page opens the agent it created. Clicking the row too
+    // would leave the pointer on it, and its hover card over the pane.
+    await expect(item).toHaveAttribute('data-active', 'true', { timeout: 10_000 });
 
     // This agent's chat in the main pane: popouts, canvas cards and plugins have chat views of their own.
     const chat = window.locator(`[data-testid="chat-view"][data-agent-pane="${agentId}"][data-view-context="main"]`);

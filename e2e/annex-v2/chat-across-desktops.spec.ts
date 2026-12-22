@@ -16,8 +16,7 @@ import { buildChatScript, writeChatScript, CHAT_MEDIA } from '../../src/main/orc
 import { installFakeClis, type FakeClis } from '../chat-fake-cli';
 import { launchApp, type LaunchedApp } from '../launch';
 import { untrackOpenApp } from '../e2e-cleanup';
-import { addProject, assertRunLayout, createDurableAgent } from '../smoke-helpers';
-import { isNewLayout } from '../layout';
+import { addProject, createDurableAgent } from '../smoke-helpers';
 import { enableAnnexViaPreload } from './helpers';
 
 let fakes: FakeClis | undefined;
@@ -67,14 +66,11 @@ test('a controller reads and drives a chat agent on another desktop', async () =
   });
   controller = await launchApp({ label: 'controller', args: ['--disable-gpu'] });
   const sat = satellite.window;
-  await assertRunLayout(sat);
 
   // A durable chat agent on the satellite.
   await addProject(satellite.electronApp, sat, projectDir);
   const name = `remote-chat-${Date.now()}`;
   const agentId = await createDurableAgent(sat, { projectName: path.basename(projectDir), name, orchestrator: 'claude-code' });
-  // Classic opens the agent from its row; the new layout opens a created agent itself.
-  if (!(await isNewLayout(sat))) await sat.locator(`[data-testid="agent-item-${agentId}"]`).click();
   const chat = sat.locator(`[data-testid="chat-view"][data-agent-pane="${agentId}"][data-view-context="main"]`);
   await expect(chat).toHaveAttribute('data-state', 'idle', { timeout: 20_000 });
 
@@ -128,14 +124,9 @@ test('a controller reads and drives a chat agent on another desktop', async () =
   }, projectDir);
   const remoteAgentId = `remote||${target.id}||${agentId}`;
   const remoteProjectId = `remote||${target.id}||${project.id}`;
-  if (!(await isNewLayout(controller.window))) {
-    await controller.window.getByTestId(`host-satellite-${target.id}`).click();
-    await controller.window.getByTestId(`project-${remoteProjectId}`).click();
-  } else {
-    const group = controller.window.getByTestId(`project-group-${remoteProjectId}`);
-    const toggle = group.locator('[data-tree-toggle]');
-    if ((await toggle.getAttribute('aria-label'))?.startsWith('Expand ')) await toggle.click();
-  }
+  const group = controller.window.getByTestId(`project-group-${remoteProjectId}`);
+  const toggle = group.locator('[data-tree-toggle]');
+  if ((await toggle.getAttribute('aria-label'))?.startsWith('Expand ')) await toggle.click();
   await controller.window.getByTestId(`agent-item-${remoteAgentId}`).click();
   const remoteView = controller.window.locator(`[data-testid="chat-view"][data-agent-pane="${remoteAgentId}"][data-view-context="main"]`);
   await expect(remoteView).toHaveAttribute('data-state', 'idle');

@@ -3,10 +3,9 @@
  *
  * Verifies that theme and toggle settings persist across navigation,
  * project switches, and multiple roundtrips. Tests settings sub-page
- * navigation and completed-section collapse persistence.
+ * navigation.
  *
- * Issue #233 — Consolidated from smoke.spec.ts + PR #257. Runs on the new
- * layout, and on classic in the Classic layout E2E job (#2843).
+ * Issue #233 — Consolidated from smoke.spec.ts + PR #257.
  */
 import { test, expect, _electron as electron, Page } from '@playwright/test';
 import { launchApp } from './launch';
@@ -16,7 +15,6 @@ import {
   addProject,
   assertActiveProject,
   assertNotBlankScreen,
-  assertRunLayout,
   openSettings,
   closeSettings,
   openSettingsPage,
@@ -25,7 +23,6 @@ import {
   selectProject,
   getBaseColorVar,
 } from './smoke-helpers';
-import { isNewLayout } from './layout';
 
 let electronApp: Awaited<ReturnType<typeof electron.launch>>;
 let window: Page;
@@ -98,42 +95,14 @@ async function navigateToProject(name: 'project-smoke' | 'project-b') {
   await selectProject(window, name);
   await assertActiveProject(window, name);
   await expect(window.getByTestId('settings-shell')).toBeHidden({ timeout: 5_000 });
-  if (await isNewLayout(window)) {
-    await expect(
-      window.getByTestId('start-page').getByRole('heading', { level: 1, name, exact: true }),
-    ).toBeVisible({ timeout: 5_000 });
-    await expect(await projectButton(window, other)).toHaveAttribute('data-active', 'false', { timeout: 5_000 });
-  } else {
-    await expect(window.getByTestId('agent-list')).toBeVisible({ timeout: 5_000 });
-  }
-}
-
-async function expectCompletedCollapsedState(
-  toggle: ReturnType<Page['locator']>,
-  items: ReturnType<Page['locator']>,
-  collapsed: boolean,
-) {
-  await expect.poll(
-    () => items.evaluate((el) => el.style.maxHeight),
-    { timeout: 5_000 },
-  ).toMatch(collapsed ? /^0(px)?$/ : /^33vh$/);
-
-  const chevron = toggle.locator('svg');
-  if (collapsed) {
-    await expect(chevron).not.toHaveAttribute('class', /rotate-90/, { timeout: 5_000 });
-  } else {
-    await expect(chevron).toHaveAttribute('class', /rotate-90/, { timeout: 5_000 });
-  }
-
-  await expect.poll(
-    () => window.evaluate(() => localStorage.getItem('clubhouse_completed_collapsed')),
-    { timeout: 5_000 },
-  ).toBe(String(collapsed));
+  await expect(
+    window.getByTestId('start-page').getByRole('heading', { level: 1, name, exact: true }),
+  ).toBeVisible({ timeout: 5_000 });
+  await expect(await projectButton(window, other)).toHaveAttribute('data-active', 'false', { timeout: 5_000 });
 }
 
 test.beforeAll(async () => {
   ({ electronApp, window } = await launchApp());
-  await assertRunLayout(window);
 
   await addProject(electronApp, window, FIXTURE_SMOKE);
   await addProject(electronApp, window, FIXTURE_B);
@@ -259,56 +228,15 @@ test.describe('Settings Persistence — Navigation & Stability', () => {
       { page: 'about', label: 'About', heading: 'About' },
       { page: 'display', label: 'Display & UI', heading: 'Display & UI' },
     ];
-    if (await isNewLayout(window)) {
-      // Every page is in the sidebar's settings list.
-      for (const { page, label, heading } of subPages) {
-        await openSettingsPage(window, page, label);
-        await expect(window.getByTestId(`settings-nav-app-${page}`)).toHaveAttribute('aria-current', 'page', { timeout: 5_000 });
-        await expectSettingsPageHeading(heading);
-        await assertNotBlankScreen(window);
-      }
-    } else {
-      for (const { page, label, heading } of subPages) {
-        await openSettingsPage(window, page, label);
-        await expect(window.locator('nav button', { hasText: label }).first()).toHaveClass(/bg-surface-1/, { timeout: 5_000 });
-        await expectSettingsPageHeading(heading);
-        await assertNotBlankScreen(window);
-      }
+    // Every page is in the sidebar's settings list.
+    for (const { page, label, heading } of subPages) {
+      await openSettingsPage(window, page, label);
+      await expect(window.getByTestId(`settings-nav-app-${page}`)).toHaveAttribute('aria-current', 'page', { timeout: 5_000 });
+      await expectSettingsPageHeading(heading);
+      await assertNotBlankScreen(window);
     }
 
     await closeSettingsAndVerify();
-  });
-
-  test('completed section collapse persists in localStorage', async () => {
-    test.skip(await isNewLayout(window), 'The Completed footer is classic only; the new layout lists finished quick agents in its tree.');
-    await navigateToProject('project-smoke');
-
-    const toggle = window.locator('[data-testid="completed-toggle"]');
-    await expect(toggle).toBeVisible({ timeout: 5_000 });
-
-    const items = window.locator('[data-testid="completed-items"]');
-    await expect(items).toBeAttached({ timeout: 5_000 });
-    const initialMaxHeight = await items.evaluate((el) => el.style.maxHeight);
-    const wasCollapsed = initialMaxHeight === '0px' || initialMaxHeight === '0';
-
-    // Toggle collapse state
-    await toggle.click();
-    await expectCompletedCollapsedState(toggle, items, !wasCollapsed);
-
-    const storedValue = await window.evaluate(() =>
-      localStorage.getItem('clubhouse_completed_collapsed'),
-    );
-    const isNowCollapsed = storedValue === 'true';
-    expect(isNowCollapsed).not.toBe(wasCollapsed);
-
-    // Toggle back to restore
-    await toggle.click();
-    await expectCompletedCollapsedState(toggle, items, wasCollapsed);
-
-    const restoredValue = await window.evaluate(() =>
-      localStorage.getItem('clubhouse_completed_collapsed'),
-    );
-    expect(restoredValue === 'true').toBe(wasCollapsed);
   });
 
   test('3x roundtrip stability test (Nord theme)', async () => {

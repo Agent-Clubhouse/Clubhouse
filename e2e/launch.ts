@@ -11,8 +11,6 @@ import {
 import { recordElectronApp, trackOpenApp, untrackOpenApp } from './e2e-cleanup';
 import { installFrameMonitor } from './renderer-diagnostics';
 import { observeOwnedProcess } from './owned-process-receipts';
-import { classicRunSeedOver, isClassicRun, withRunLayout } from './layout';
-import * as fs from 'fs';
 
 const APP_PATH = path.resolve(__dirname, '..');
 const MAIN_ENTRY = path.join(APP_PATH, '.webpack', process.arch, 'main');
@@ -27,8 +25,7 @@ export interface LaunchOptions {
    * won't react to a later IPC write.
    *
    * Seeded as `experimental-settings.json` in the launch's profile. Leave
-   * `newChrome` unset to launch on the run's layout: the new one, or classic in
-   * the Classic layout E2E job (e2e/classic-specs.mjs).
+   * `newChrome` unset to launch on the default layout.
    */
   experimental?: Record<string, boolean>;
 
@@ -101,7 +98,7 @@ export async function launchApp(opts: LaunchOptions = {}): Promise<LaunchedApp> 
   let electronApp: ElectronApp;
   try {
     if (!ownsProfile) assertDisposableProfile(profile);
-    seedProfile(profile, { experimental: runExperimental(profile, opts), userDataFiles: opts.userDataFiles });
+    seedProfile(profile, { experimental: opts.experimental, userDataFiles: opts.userDataFiles });
     const env = buildLaunchEnv(process.env, { profile, pluginsDir: opts.pluginsDir, env: opts.env });
     electronApp = await electron.launch({
       ...(opts.executablePath ? { executablePath: opts.executablePath } : {}),
@@ -155,19 +152,6 @@ export async function launchApp(opts: LaunchOptions = {}): Promise<LaunchedApp> 
     }
     throw err;
   }
-}
-
-/**
- * The experimental flags to seed. When the spec passed none, the classic run
- * merges the classic flag into what a reused profile already saved rather
- * than replacing it, and leaves an unreadable file alone.
- */
-function runExperimental(profile: DisposableProfile, opts: LaunchOptions): Record<string, boolean> | undefined {
-  if (!isClassicRun || opts.experimental !== undefined || opts.userDataFiles?.['experimental-settings.json'] !== undefined) {
-    return withRunLayout(opts.experimental);
-  }
-  const file = path.join(profile.userDataDir, 'experimental-settings.json');
-  return classicRunSeedOver(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : undefined);
 }
 
 async function findRendererWindow(electronApp: ElectronApp) {

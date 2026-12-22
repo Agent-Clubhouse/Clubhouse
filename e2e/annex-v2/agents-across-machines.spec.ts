@@ -31,8 +31,7 @@ import { closeAnnexApp, type AnnexAppRole } from './close-app';
 import { assertDisposableProfile, createDisposableProfile, type DisposableProfile } from '../app-profile';
 import { untrackOpenApp } from '../e2e-cleanup';
 import { terminateOwnedProcess } from '../owned-process-receipts';
-import { addProject, assertRunLayout, createDurableAgent } from '../smoke-helpers';
-import { isNewLayout } from '../layout';
+import { addProject, createDurableAgent } from '../smoke-helpers';
 import { SDK_FIXTURE_ENV, writeAuthenticatedSdkFixture } from '../chat-rich/copilot-sdk-fixture';
 import { enableAnnexViaPreload } from './helpers';
 import { requireAgentToolForTarget, type ListedMcpTool } from '../../test/mcp-target-tools';
@@ -199,13 +198,6 @@ async function launchDesktop(label: string, fakes: FakeClis, deviceName: string,
     },
     env: fakes.env,
   });
-  try {
-    await assertRunLayout(app.window);
-  } catch (err) {
-    untrackOpenApp(app.electronApp);
-    await app.electronApp.close().catch((): undefined => undefined);
-    throw err;
-  }
   return app;
 }
 
@@ -214,8 +206,6 @@ async function startAgent(app: LaunchedApp, dir: string, name: string, orchestra
   const w = app.window;
   await addProject(app.electronApp, w, dir);
   const id = await createDurableAgent(w, { projectName: path.basename(dir), name, orchestrator });
-  // Classic opens the agent from its row; the new layout opens a created agent itself.
-  if (!(await isNewLayout(w))) await w.locator(`[data-testid="agent-item-${id}"]`).click();
   const chat = w.locator(`[data-testid="chat-view"][data-agent-pane="${id}"][data-view-context="main"]`);
   await expect(chat).toHaveAttribute('data-state', 'idle', { timeout: 20_000 });
   return id;
