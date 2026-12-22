@@ -12,9 +12,10 @@ import { GroupOperationStatus } from '../GroupOperationStatus';
 import { Tooltip } from '../../../components/Tooltip';
 import { hostLine } from '../../settings/GroupProjectScopeFields';
 import {
-  ALL_TOPICS_KEY, POLL_INTERVAL_MS, FIELD, GearIcon, IconButton,
+  ALL_TOPICS_KEY, FIELD, GearIcon, IconButton,
   ProjectScopeLine, RetentionSettings, ShieldIcon, TrashIcon, clearUnread, formatTime, openChannel, RemoteBoardNote, runRemoteBoardChange, senderShort, type RemoteBoardOutcome,
 } from './GroupProjectBoardParts';
+import { useBoardRefresh } from './useBoardRefresh';
 
 /**
  * A group project's board: topics with unread counts, the messages and the open
@@ -64,7 +65,7 @@ export function GroupProjectBoard({ groupProjectId, ctx, variant, onUpdateMetada
   const [postError, setPostError] = useState<string | null>(null);
 
   // Read state is pulled at call time rather than subscribed to, so marking a
-  // channel read doesn't tear down and restart the polling interval.
+  // channel read doesn't tear down and restart the refresh.
   const getLastRead = useBulletinReadStore((s) => s.getLastRead);
   const markTopicRead = useBulletinReadStore((s) => s.markTopicRead);
 
@@ -80,41 +81,35 @@ export function GroupProjectBoard({ groupProjectId, ctx, variant, onUpdateMetada
   const hostOnlyReason = copy ? `Only ${hostName} can do this. This computer holds a copy.` : null;
   const readOnly = copy && project?.network?.state === 'host-removed';
 
-  // Poll for digest + messages
-  useEffect(() => {
-    let cancelled = false;
-    const refresh = async () => {
-      if (cancelled) return;
-      try {
-        const digest = await fetchDigest(groupProjectId, getLastRead(groupProjectId));
-        if (!cancelled) {
-          // The channel the user has open counts as read, including messages
-          // that arrive while they are sitting on it.
-          const open = openChannel(digest, selectedTopic);
-          setTopics(clearUnread(digest, open));
-          if (open) markTopicRead(groupProjectId, open.topic, open.latestTimestamp);
-        }
-      } catch { /* telemetry-exempt: the next poll reads again */ }
-
-      // Message fetches stay unfiltered: `since` drives unread counts only,
-      // the panes still show the full history of the selected channel.
-      if (selectedTopic === ALL_TOPICS_KEY) {
-        try {
-          const allMsgs = await fetchAllMessages(groupProjectId);
-          if (!cancelled) setMessages(allMsgs);
-        } catch { /* telemetry-exempt: the next poll reads again */ }
-      } else if (selectedTopic) {
-        try {
-          const msgs = await fetchTopicMessages(groupProjectId, selectedTopic);
-          if (!cancelled) setMessages(msgs);
-        } catch { /* telemetry-exempt: the next poll reads again */ }
+  const loadBoard = useCallback(async (current: () => boolean): Promise<boolean> => {
+    let ok = true;
+    try {
+      const digest = await fetchDigest(groupProjectId, getLastRead(groupProjectId));
+      if (current()) {
+        // The channel the user has open counts as read, including messages
+        // that arrive while they are sitting on it.
+        const open = openChannel(digest, selectedTopic);
+        setTopics(clearUnread(digest, open));
+        if (open) markTopicRead(groupProjectId, open.topic, open.latestTimestamp);
       }
-    };
+    } catch { ok = false; /* telemetry-exempt: read again shortly */ }
 
-    refresh();
-    const interval = setInterval(refresh, POLL_INTERVAL_MS);
-    return () => { cancelled = true; clearInterval(interval); };
+    // Message fetches stay unfiltered: `since` drives unread counts only,
+    // the panes still show the full history of the selected channel.
+    if (selectedTopic === ALL_TOPICS_KEY) {
+      try {
+        const allMsgs = await fetchAllMessages(groupProjectId);
+        if (current()) setMessages(allMsgs);
+      } catch { ok = false; /* telemetry-exempt: read again shortly */ }
+    } else if (selectedTopic) {
+      try {
+        const msgs = await fetchTopicMessages(groupProjectId, selectedTopic);
+        if (current()) setMessages(msgs);
+      } catch { ok = false; /* telemetry-exempt: read again shortly */ }
+    }
+    return ok;
   }, [groupProjectId, selectedTopic, fetchDigest, fetchAllMessages, fetchTopicMessages, getLastRead, markTopicRead]);
+  useBoardRefresh({ groupProjectId, isRemote: ctx.isRemote, satelliteId: ctx.satelliteId }, loadBoard);
 
   // Sort messages newest-first by the numeric timestamp embedded in the message ID
   // (msg_<epoch_ms>_<random>) to match the backend's numeric sort order and avoid
@@ -137,7 +132,7 @@ export function GroupProjectBoard({ groupProjectId, ctx, variant, onUpdateMetada
     setSelectedTopic(topic);
     setSelectedMessageId(null);
     setMessages([]);
-    // Clear the badge immediately rather than waiting for the next poll.
+    // Clear the badge immediately rather than waiting for the next read.
     const open = openChannel(topics, topic);
     if (open) {
       markTopicRead(groupProjectId, open.topic, open.latestTimestamp);
@@ -179,7 +174,7 @@ export function GroupProjectBoard({ groupProjectId, ctx, variant, onUpdateMetada
   const [remoteBoardNote, setRemoteBoardNote] = useState<RemoteBoardOutcome | null>(null);
   const handleClearAll = useCallback(async () => {
     if (ctx.remoteBoard) {
-      // The computer that holds the board previews exactly what goes; the board refreshes on its next poll.
+      // The computer that holds the board previews exactly what goes; the board refreshes when it says so.
       const note = await runRemoteBoardChange(ctx.remoteBoard, { action: 'clear' });
       if (note) setRemoteBoardNote(note);
       return;

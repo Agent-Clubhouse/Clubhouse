@@ -433,6 +433,8 @@ import type { DigestSince } from '../../shared/group-project-types';
 import { encodeDigestSince } from '../../shared/digest-since';
 import { normalizeCertFingerprint, parsePairingUrl } from './annex-pairing-url';
 import { devicesChanged, onDevicesChanged, onDevicePresenceChanged } from './annex-device-signal';
+import { hostRosterChanged, markRosterChanged } from './group-change-signal';
+import { BULLETIN_CHANGED_EVENT, GROUP_CHANGE_EVENTS_FEATURE, ROSTER_CHANGED_EVENT, readChangedGroupIds } from '../../shared/group-change-events';
 import {
   annexProblemText,
   classifyConnectionError,
@@ -581,6 +583,8 @@ export interface SatelliteConnection {
   snapshotUnavailable?: boolean;
   /** Refused as not (or no longer) paired: pair again to connect. */
   needsPairing?: boolean;
+  /** It tells this computer when its group project boards and rosters change (#5470). Absent: an older one, or no live connection; poll it. */
+  groupChangeEvents?: boolean;
   /** Why the last attempt failed, and what to do. `lastError` is the same as one line. */
   problem?: AnnexProblem;
 }
@@ -1357,8 +1361,44 @@ async function getRemoteBufferSnapshot(satelliteId: string, agentId: string, ret
 // ---------------------------------------------------------------------------
 
 function broadcastSatellitesChanged(): void {
-  broadcastToAllWindows(IPC.ANNEX_CLIENT?.SATELLITES_CHANGED || 'annex-client:satellites-changed', getSatellites());
+  const connections = getSatellites();
+  const caughtUp = noteGroupChangePeers(connections);
+  noteRosterConnections(connections);
+  broadcastToAllWindows(IPC.ANNEX_CLIENT?.SATELLITES_CHANGED || 'annex-client:satellites-changed', connections);
+  // Its events begin here, so anything before them was missed: whatever is open from it reads again.
+  for (const id of caughtUp) {
+    hostRosterChanged(id, null);
+    broadcastSatelliteEvent(id, BULLETIN_CHANGED_EVENT, { projectIds: null });
+  }
   devicesChanged();
+}
+
+/** Satellites last published as telling this computer of group project changes. */
+const groupChangePeers = new Set<string>();
+
+/** Remembers which do now, and returns those that just began to. */
+function noteGroupChangePeers(connections: readonly SatelliteConnection[]): string[] {
+  const now = connections.filter((sat) => sat.groupChangeEvents).map((sat) => sat.id);
+  const began = now.filter((id) => !groupChangePeers.has(id));
+  groupChangePeers.clear();
+  for (const id of now) groupChangePeers.add(id);
+  return began;
+}
+
+/** The control connection agrees and closes on its own, apart from the state windows were last told. */
+function publishGroupChangePeers(): void {
+  const now = getSatellites().filter((sat) => sat.groupChangeEvents);
+  if (now.length !== groupChangePeers.size || now.some((sat) => !groupChangePeers.has(sat.id))) broadcastSatellitesChanged();
+}
+
+let rosterConnections = '';
+
+/** A roster shows which linked computers could be checked, and their names. A new snapshot is membership's to notice. */
+function noteRosterConnections(connections: readonly SatelliteConnection[]): void {
+  const seen = JSON.stringify(connections.map((sat) => [sat.id, sat.state, sat.alias, !!sat.snapshotUnavailable]));
+  if (seen === rosterConnections) return;
+  rosterConnections = seen;
+  markRosterChanged(null);
 }
 
 function broadcastDiscoveredChanged(): void {
@@ -1385,13 +1425,14 @@ function snapshotAdmissionCurrent(sat: SatelliteConnectionInternal): boolean {
 function toPublicConnection(s: SatelliteConnectionInternal): SatelliteConnection {
   const alias = annexPeers.peekPeerAlias(s.fingerprint) || s.alias;
   const liveStream = s.stream && s.stream.snapshotAccepted && satelliteStreamCurrent(s, s.stream);
+  const state = liveStream ? 'connected' : s.state;
   return {
     id: s.id,
     alias,
     icon: s.icon,
     color: s.color,
     fingerprint: s.fingerprint,
-    state: liveStream ? 'connected' : s.state,
+    state,
     host: s.host,
     mainPort: s.mainPort,
     pairingPort: s.pairingPort,
@@ -1402,6 +1443,7 @@ function toPublicConnection(s: SatelliteConnectionInternal): SatelliteConnection
     lastError: s.lastError,
     ...(s.snapshotUnavailable && { snapshotUnavailable: true }),
     ...(s.needsPairing && { needsPairing: true }),
+    ...(state === 'connected' && annexControl.peerAgreedFeature(s.fingerprint, GROUP_CHANGE_EVENTS_FEATURE) && { groupChangeEvents: true }),
     ...(s.problem && s.lastError && { problem: describeAnnexProblem(s.problem.code, alias, { ...s.problem, host: s.host }) }),
   };
 }
@@ -1924,6 +1966,8 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
       // A socket's first snapshot always stands. Seq only orders frames on one connection,
       // and restarts from zero when the satellite does, so a stale check would refuse it for good.
       if (!sat.snapshot || !streamsWithSnapshot.has(stream) || incoming.lastSeq >= sat.snapshot.lastSeq) {
+        // A new stream: what the one before it would have told may have been missed.
+        if (!streamsWithSnapshot.has(stream)) groupChangePeers.delete(sat.id);
         streamsWithSnapshot.add(stream);
         sat.lastError = null;
         sat.problem = null;
@@ -1969,6 +2013,13 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
         if (omitted) void fetchOmittedCanvases(sat);
         fetchSatelliteLeftOutIcons(sat);
       }
+      break;
+    }
+
+    case ROSTER_CHANGED_EVENT: {
+      // The copies here are main's: it asks the host again, then tells the windows.
+      const ids = readChangedGroupIds(msg.payload);
+      if (ids !== undefined) hostRosterChanged(sat.fingerprint, ids);
       break;
     }
 
@@ -7385,6 +7436,7 @@ export function startClient(): void {
     for (const key of controllerReadObservations.keys()) getControllerReadObservation(key);
     for (const lease of controllerReads) if (!controllerReadCurrent(lease)) lease.controller.abort();
     reconcileSatelliteStreams();
+    publishGroupChangePeers();
   });
   startControlConnections();
   startDiscovery();

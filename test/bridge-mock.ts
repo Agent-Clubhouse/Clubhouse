@@ -994,6 +994,8 @@ export function createBridgeMock() {
       setRole: async (groupProjectId: string) => ({ groupProjectId, own: { deliver: 'allow', wake: 'off' }, holders: [] }),
       setOwnGrant: async (groupProjectId: string) => ({ groupProjectId, own: { deliver: 'allow', wake: 'off' }, holders: [] }),
       onMembershipChanged: () => noop,
+      onBulletinChanged: () => noop,
+      onRosterChanged: () => noop,
       onChanged: () => noop,
       previewDelete: async () => undefined,
       remoteBoardRetentionRead: async () => undefined,

@@ -32,6 +32,8 @@ import { linkedAgents, linkedProjectCopies, verifyCopy } from './group-project-l
 import { listGroupProjectRoles } from './group-project-roles';
 import { readJsonFile, writeJsonFile } from './group-project-json-file';
 import { rosterCachePath } from './group-project-paths';
+import { markRosterChanged } from './group-change-signal';
+import type { ChangedGroupIds } from '../../shared/group-change-events';
 import { appLog } from './log-service';
 
 /** How the roster reaches a host; group-project-network.ts provides it. */
@@ -83,13 +85,33 @@ function provenanceOf(member: ResolvedGroupProjectMember, autoProject: boolean):
   return member.via === 'auto' ? 'auto' : 'explicit';
 }
 
+/** What the Members and Permissions lists show. A member's runtime status isn't in them, so an agent waking or working tells nobody. */
+function shownDigest(roster: { all: RosterMember[] } & Pick<RosterPage, 'copies' | 'copiesCut' | 'hostInventory' | 'machines'>): string {
+  const { all, copies, copiesCut, hostInventory, machines } = roster;
+  const members = all.map(({ status: _status, lastSeen: _lastSeen, ...shown }) => shown);
+  return createHash('sha256').update(JSON.stringify({ members, copies, copiesCut, hostInventory, machines })).digest('hex');
+}
+
+/** Rosters named by hosts are remembered one by one up to this many, then as everything that host has. */
+const TOLD_MAX = 1_000;
+
 class GroupProjectRosterService {
   private link: GroupProjectRosterLink | null = null;
   /** As host: when each computer asked, within the last minute. */
   private asks = new Map<string, number[]>();
   /** As a copy: the last roster read per group, and reads in flight. */
   private memory = new Map<string, CachedRoster>();
-  private inflight = new Map<string, Promise<GroupProjectRosterView>>();
+  private inflight = new Map<string, { view: Promise<GroupProjectRosterView>; from: number }>();
+  /** As host: what the computers that read each roster were last told or served. Empty: they hold different ones. */
+  private announced = new Map<string, string>();
+  /**
+   * As a copy: when hosts said their rosters changed, and when each roster kept here was asked for (#5470).
+   * Counted, not timed, so a change told while a read runs always counts as after it.
+   */
+  private tellings = 0;
+  private toldHosts = new Map<string, number>();
+  private toldRosters = new Map<string, number>();
+  private askedFrom = new Map<string, number>();
   private unsupported = new Map<string, number>();
 
   setLink(link: GroupProjectRosterLink | null): void {
@@ -184,11 +206,60 @@ class GroupProjectRosterService {
     if (!groupProjectHost.isNetworkMember(asker) || !groupProjectHost.selfMachine()) return notFound;
     const gp = await groupProjectHost.get(request.groupProjectId).catch((): null => null);
     if (!gp || groupProjectHost.isReplica(gp) || gp.scope?.reach !== 'network') return notFound;
-    const { all, ...rest } = await this.buildHostRoster(gp);
+    const built = await this.buildHostRoster(gp);
+    this.noteServed(gp.id, shownDigest(built));
+    const { all, ...rest } = built;
     return { ...rest, members: all.slice(request.offset, request.offset + request.limit), page: { offset: request.offset, total: all.length } };
   }
 
+  /** A computer read this roster. If the others were last given a different one, they are told. */
+  private noteServed(groupProjectId: string, digest: string): void {
+    const last = this.announced.get(groupProjectId);
+    if (last === digest) return;
+    this.announced.set(groupProjectId, last === undefined ? digest : '');
+    if (last !== undefined) markRosterChanged([groupProjectId]);
+  }
+
+  /** Of the rosters that may have changed (null: any), those other computers have read and that now show something else. */
+  async changedForReaders(ids: ChangedGroupIds): Promise<string[]> {
+    const changed: string[] = [];
+    for (const id of ids ?? [...this.announced.keys()]) {
+      if (!this.announced.has(id)) continue;
+      try {
+        const gp = await groupProjectHost.get(id);
+        if (!gp || groupProjectHost.isReplica(gp) || gp.scope?.reach !== 'network') {
+          this.announced.delete(id);
+          changed.push(id);
+          continue;
+        }
+        const digest = shownDigest(await this.buildHostRoster(gp));
+        if (this.announced.get(id) === digest) continue;
+        this.announced.set(id, digest);
+        changed.push(id);
+      } catch (err) {
+        // telemetry-exempt: readers are told, so they ask and see for themselves; logged
+        appLog('core:group-project', 'warn', 'Could not compare a group project roster with the one last sent', { meta: { groupProjectId: id, error: err instanceof Error ? err.message : String(err) } });
+        changed.push(id);
+      }
+    }
+    return changed;
+  }
+
   // ── The copy side ──
+
+  /** `machine` says these rosters it hosts changed, or (null) any may have: what is saved here is read again, however recent. */
+  hostChanged(machine: string, ids: ChangedGroupIds): void {
+    const host = machine.toLowerCase();
+    this.tellings++;
+    if (ids && this.toldRosters.size + ids.length <= TOLD_MAX) {
+      for (const id of ids) this.toldRosters.set(`${host} ${id}`, this.tellings);
+    } else this.toldHosts.set(host, this.tellings);
+  }
+
+  private toldAt(gp: GroupProject): number {
+    const host = gp.host?.machine?.toLowerCase() ?? '';
+    return Math.max(this.toldHosts.get(host) ?? 0, this.toldRosters.get(`${host} ${gp.id}`) ?? 0);
+  }
 
   /** The roster to show for a group project, from wherever it can honestly come. */
   async describe(groupProjectId: string): Promise<GroupProjectRosterView> {
@@ -196,10 +267,15 @@ class GroupProjectRosterService {
     if (!gp) throw new Error(`Group project ${groupProjectId} does not exist.`);
     if (!groupProjectHost.isReplica(gp)) return this.hostView(gp);
     const running = this.inflight.get(groupProjectId);
-    if (running) return running;
-    const next = this.replicaView(gp).finally(() => { if (this.inflight.get(groupProjectId) === next) this.inflight.delete(groupProjectId); });
-    this.inflight.set(groupProjectId, next);
-    return next;
+    if (running) {
+      // It asked before the host said this changed: its answer may be the old one, so ask again after it.
+      const again = () => this.describe(groupProjectId);
+      return this.toldAt(gp) > running.from ? running.view.then(again, again) : running.view;
+    }
+    const from = this.tellings;
+    const view = this.replicaView(gp, from).finally(() => { if (this.inflight.get(groupProjectId)?.view === view) this.inflight.delete(groupProjectId); });
+    this.inflight.set(groupProjectId, { view, from });
+    return view;
   }
 
   private async hostView(gp: GroupProject): Promise<GroupProjectRosterView> {
@@ -223,7 +299,7 @@ class GroupProjectRosterService {
     }
   }
 
-  private async replicaView(gp: GroupProject): Promise<GroupProjectRosterView> {
+  private async replicaView(gp: GroupProject, from: number): Promise<GroupProjectRosterView> {
     const host = gp.host!.machine!;
     const hostName = groupProjectHost.hostNameOf(gp);
     const unavailable = (reason: Extract<GroupProjectRosterView, { status: 'unavailable' }>['reason']): GroupProjectRosterView =>
@@ -241,7 +317,8 @@ class GroupProjectRosterService {
     const changedSince = !!cached && (gp.seq ?? 0) > cached.page.seq && (basis === undefined || basis !== cached.basis);
     const age = cached ? Date.now() - Date.parse(cached.fetchedAt) : Infinity;
     // A fetch time in the future (a clock moved back) is never fresh.
-    const fresh = age >= 0 && age < ROSTER_FRESH_MS && (!changedSince || age < ROSTER_MIN_REFETCH_MS);
+    const told = this.toldAt(gp) > (this.askedFrom.get(gp.id) ?? 0);
+    const fresh = !told && age >= 0 && age < ROSTER_FRESH_MS && (!changedSince || age < ROSTER_MIN_REFETCH_MS);
     if (cached && fresh) {
       return this.toView(gp, cached.page, 'cache', cached.fetchedAt, cached.truncated, changedSince ? 'changed' : undefined);
     }
@@ -255,6 +332,7 @@ class GroupProjectRosterService {
     if (fetched.kind === 'busy') return fromCache(changedSince ? 'changed' : 'failed', 'busy');
     if (fetched.kind !== 'ok') return fromCache(changedSince ? 'changed' : 'failed', 'failed');
     const entry: CachedRoster = { version: 1, fetchedAt: new Date().toISOString(), truncated: fetched.truncated, page: fetched.page, ...(basis && { basis }) };
+    this.askedFrom.set(gp.id, from);
     await this.save(gp.id, entry);
     return this.toView(gp, entry.page, 'live', entry.fetchedAt, entry.truncated);
   }
@@ -363,6 +441,11 @@ class GroupProjectRosterService {
     this.memory.clear();
     this.inflight.clear();
     this.unsupported.clear();
+    this.announced.clear();
+    this.tellings = 0;
+    this.toldHosts.clear();
+    this.toldRosters.clear();
+    this.askedFrom.clear();
   }
 }
 

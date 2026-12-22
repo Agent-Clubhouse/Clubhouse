@@ -27,6 +27,7 @@ interface Machine {
   bindings?: typeof import('./clubhouse-mcp/binding-manager');
   roster?: typeof import('./group-project-roster');
   roles?: typeof import('./group-project-roles');
+  signal?: typeof import('./group-change-signal');
 }
 
 const observed = new Map<string, Record<string, Array<{ agentId: string; runtimeStatus: string; lastSeen: string }>>>();
@@ -163,6 +164,7 @@ async function load(m: Machine): Promise<void> {
   m.bindings = await import('./clubhouse-mcp/binding-manager');
   m.roster = await import('./group-project-roster');
   m.roles = await import('./group-project-roles');
+  m.signal = await import('./group-change-signal');
   m.host.groupProjectHost.setNetworkLink(linkFor(m));
   m.roster.groupProjectRoster.setLink(rosterLinkFor(m));
   // These machines stand in for paired computers without a saved peer file: answer each as a saved, pinned pairing.
@@ -171,6 +173,7 @@ async function load(m: Machine): Promise<void> {
 
 async function unload(m: Machine): Promise<void> {
   await as(m, async () => { await m.host!.groupProjectHost.flushRegistry(); await m.host!.groupProjectHost.flushBoards(); });
+  m.signal!.resetGroupChangeSignalForTests();
   m.roster!.groupProjectRoster._resetForTesting();
   m.host!.groupProjectHost._resetForTesting();
   m.registry!.groupProjectRegistry._resetForTesting();
@@ -568,6 +571,66 @@ describe('the authoritative roster (#3548)', () => {
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() - 60_000 });
     expect(await roster(B, id)).toMatchObject({ source: 'live' });
     expect(rosterPosts.get('Desk')).toBeGreaterThan(posts!);
+  });
+
+  describe('change events (#5470)', () => {
+    const changed = (m: Machine, ids: string[] | null) => as(m, () => m.roster!.groupProjectRoster.changedForReaders(ids));
+    const told = (m: Machine, ids: string[] | null) => m.roster!.groupProjectRoster.hostChanged(A.fp.toUpperCase(), ids);
+
+    it('a host tells readers only when what the lists show changed, not when an agent wakes or works', async () => {
+      const id = await linkedGroup([B]);
+      // Nobody read it yet, so there is nobody to tell.
+      expect(await changed(A, [id])).toEqual([]);
+      await roster(B, id);
+      expect(await changed(A, null)).toEqual([]);
+      observed.set(B.name, { [id]: [{ agentId: 'builder_b', runtimeStatus: 'busy', lastSeen: '2026-11-18T00:00:00.000Z' }] });
+      expect(await changed(A, null)).toEqual([]);
+      await as(A, () => A.membership!.excludeMember(id, 'builder_a'));
+      expect(await changed(A, [id])).toEqual([id]);
+      expect(await changed(A, [id])).toEqual([]);
+      // A linked computer going away changes what the roster can vouch for.
+      down.add(B.name);
+      expect(await changed(A, null)).toEqual([id]);
+    });
+
+    it('a copy told of a change reads again at once, then keeps its saved roster', async () => {
+      const id = await linkedGroup([B]);
+      await roster(B, id);
+      await as(A, () => A.membership!.excludeMember(id, 'builder_a'));
+      expect(available(await roster(B, id))).toMatchObject({ source: 'cache' });
+      told(B, ['another']);
+      expect(available(await roster(B, id))).toMatchObject({ source: 'cache' });
+      told(B, [id]);
+      const view = available(await roster(B, id));
+      expect(view.source).toBe('live');
+      expect(view.members.map((m) => m.agentId)).not.toContain('builder_a');
+      const posts = rosterPosts.get('Desk');
+      expect(available(await roster(B, id))).toMatchObject({ source: 'cache' });
+      expect(rosterPosts.get('Desk')).toBe(posts);
+      // After a gap in the host's events, any roster it hosts may have changed.
+      told(B, null);
+      expect(available(await roster(B, id))).toMatchObject({ source: 'live' });
+    });
+
+    it('a change told while a read runs is read after it', async () => {
+      A.projects![0].agents = Array.from({ length: 250 }, (_, i) => ({ id: `agent_${String(i).padStart(4, '0')}`, name: `Agent ${i}` }));
+      const id = await linkedGroup([B]);
+      let later: Promise<GroupProjectRosterView> | undefined;
+      world.betweenPages = async () => { told(B, [id]); later = roster(B, id); };
+      expect(available(await roster(B, id))).toMatchObject({ source: 'live' });
+      expect(available(await later!)).toMatchObject({ source: 'live' });
+      // Two pages for each of two reads.
+      expect(rosterPosts.get('Desk')).toBe(4);
+    });
+
+    it('a copy\'s board is told once it catches up with a post', async () => {
+      const id = await linkedGroup([B]);
+      const heard = vi.fn();
+      B.signal!.onBoardChanged(heard);
+      await as(A, () => A.host!.groupProjectHost.post(id, 'Lead', 'general', 'hello'));
+      await as(B, () => B.host!.groupProjectHost.syncFrom(A.fp));
+      await vi.waitFor(() => expect(heard).toHaveBeenCalledWith([id]));
+    });
   });
 
   it('never brings back the folder of a copy that went', async () => {

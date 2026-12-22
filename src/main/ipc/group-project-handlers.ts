@@ -18,6 +18,7 @@ import { describeGroupProjectRoles, setOwnGrant } from '../services/group-projec
 import { addMember, answerAutoJoinOffer, describeMembership, excludeMember, onMembershipChanged, previewAutoJoin, setAutomaticMembership, confirmUnlinkedMembers } from '../services/group-project-membership';
 import { listCoverage } from '../services/group-project-coverage';
 import { groupProjectRoster } from '../services/group-project-roster';
+import { onBoardChanged, onHostRosterChanged, onRosterChanged } from '../services/group-change-signal';
 import * as annexEventBus from '../services/annex-event-bus';
 import { groupProjectRemoteCreate } from '../services/group-project-remote-create';
 import { appLog } from '../services/log-service';
@@ -114,6 +115,14 @@ export function registerGroupProjectHandlers(): void {
     if (change.part === 'deleted' && change.project) annexEventBus.emitGroupProjectChanged('deleted', change.project);
   });
   onMembershipChanged((projectId) => broadcastToAllWindows(IPC.GROUP_PROJECT.MEMBERSHIP_CHANGED, projectId));
+  // An open board or roster reads again on these rather than on a timer (#5470).
+  onBoardChanged((ids) => broadcastToAllWindows(IPC.GROUP_PROJECT.BULLETIN_CHANGED, ids));
+  onRosterChanged((ids) => broadcastToAllWindows(IPC.GROUP_PROJECT.ROSTER_CHANGED, ids));
+  onHostRosterChanged((machine, ids) => {
+    // Before the windows ask: the saved copy no longer counts as fresh.
+    groupProjectRoster.hostChanged(machine, ids);
+    broadcastToAllWindows(IPC.GROUP_PROJECT.ROSTER_CHANGED, ids);
+  });
 
   // Membership (#3357): the record, not canvas wires.
   ipcMain.handle(IPC.GROUP_PROJECT.LIST_MEMBERS, withHostValidatedArgs([stringArg()], (_event, id) => describeMembership(id as string), IPC.GROUP_PROJECT.LIST_MEMBERS));

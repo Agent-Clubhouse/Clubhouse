@@ -92,6 +92,33 @@ describe('#5526 capability features follow the current connection', () => {
   }
 });
 
+describe('#5470 group change events follow the current connection', () => {
+  const feature = 'group-change-events-v1';
+  const older = CONTROL_FEATURES.filter((name) => name !== feature);
+  const fingerprint = 'aa:bb:cc:dd';
+  for (const direction of ['in', 'out'] as const) {
+    it(`${direction}: an older peer connects as before and never agrees; the same peer, updated, does`, () => {
+      control.setInboundAuthority({ accept: () => ({ ok: false, status: 401, error: 'unauthorized', message: '' }), stillAllowed: () => true });
+      const connect = (offered: string[]) => {
+        const ws = new Socket();
+        control._attachForTesting(ws as never, fingerprint, 'PIN', direction);
+        if (direction === 'out') control._sendHelloForTesting(fingerprint);
+        ws.deliver({ v: 1, type: 'hello', features: offered });
+        expect(ws.readyState).toBe(1);
+        return ws;
+      };
+      const ws = connect(older);
+      expect(control.peerAgreedFeature(fingerprint, feature)).toBe(false);
+      expect(control.getLiveStatusLinks()[0].negotiatedFeatures).toEqual(older);
+      ws.close();
+      const updated = connect([...CONTROL_FEATURES]);
+      expect(control.peerAgreedFeature(fingerprint, feature)).toBe(true);
+      updated.close();
+      expect(control.peerAgreedFeature(fingerprint, feature)).toBe(false);
+    });
+  }
+});
+
 // Range profiles are synthetic; all frames still use control transport v1.
 describe('#5475 contract-range overlap and legacy fallback', () => {
   beforeEach(() => control.setInboundAuthority({

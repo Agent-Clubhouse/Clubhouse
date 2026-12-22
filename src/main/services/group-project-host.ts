@@ -66,6 +66,7 @@ import { getAgentGrantRevision } from './agent-grants-store';
 import { ControlRequestError } from './annex-control';
 import { deferGroupCreationNotification, assertGroupWriteCurrent, beforeGroupWriteEffect, currentGroupWriteScope, groupWritePrecondition, withGroupWriteScope, withoutGroupWriteScope, type GroupWriteAuthority, type GroupWriteScope } from './group-project-write-authority';
 import { projectLinksStore } from './project-links-store';
+import { markBoardChanged } from './group-change-signal';
 import type { GroupScopeMemberOutcome } from '../../shared/remote-group-scope-apply';
 import type { ScopeRecordTransition } from './group-project-registry';
 import type { McpBinding } from './clubhouse-mcp/types';
@@ -741,6 +742,8 @@ class GroupProjectHostService {
 
   private emit(change: GroupProjectChange): void {
     if (deferGroupCreationNotification(change.groupProjectId, () => this.emit(change))) return;
+    // Every board write, a trim and a copy catching up included, is told here once saved (#5470).
+    if (change.part !== 'membership') markBoardChanged([change.groupProjectId]);
     for (const listener of this.listeners) {
       try {
         withoutGroupWriteScope(() => listener(change));
@@ -2625,6 +2628,8 @@ class GroupProjectHostService {
   }
 
   private emitOperations(groupProjectId: string): void {
+    // A copy's board shows the posts waiting for its host.
+    markBoardChanged([groupProjectId]);
     for (const listener of this.operationListeners) {
       try {
         withoutGroupWriteScope(() => listener(groupProjectId));

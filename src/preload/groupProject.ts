@@ -12,6 +12,7 @@ import type {
 import type { GroupProjectRosterView } from '../shared/group-project-roster';
 import type { GroupBoardAdmission, GroupBoardReceipt, GroupBoardTarget, LocalGroupBoardChange, LocalGroupBoardView } from '../shared/remote-group-board';
 import type { GroupScopePreview } from '../shared/remote-group-scope';
+import type { ChangedGroupIds } from '../shared/group-change-events';
 
 export const groupProject = {
   groupProject: {
@@ -137,6 +138,18 @@ export const groupProject = {
     const listener = (_event: Electron.IpcRendererEvent, projectId: string) => callback(projectId);
     ipcRenderer.on(IPC.GROUP_PROJECT.MEMBERSHIP_CHANGED, listener);
     return () => { ipcRenderer.removeListener(IPC.GROUP_PROJECT.MEMBERSHIP_CHANGED, listener); };
+  },
+  /** #5470: boards here changed; read them again. Null names any of them. */
+  onBulletinChanged: (callback: (ids: ChangedGroupIds) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, ids: ChangedGroupIds) => callback(ids);
+    ipcRenderer.on(IPC.GROUP_PROJECT.BULLETIN_CHANGED, listener);
+    return () => { ipcRenderer.removeListener(IPC.GROUP_PROJECT.BULLETIN_CHANGED, listener); };
+  },
+  /** #5470: rosters changed, here or on their host; read them again. Null names any of them. */
+  onRosterChanged: (callback: (ids: ChangedGroupIds) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, ids: ChangedGroupIds) => callback(ids);
+    ipcRenderer.on(IPC.GROUP_PROJECT.ROSTER_CHANGED, listener);
+    return () => { ipcRenderer.removeListener(IPC.GROUP_PROJECT.ROSTER_CHANGED, listener); };
   },
   onChanged: (callback: (projects: unknown[]) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, projects: unknown[]) => callback(projects);

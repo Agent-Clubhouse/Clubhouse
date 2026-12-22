@@ -146,6 +146,9 @@ import { groupProjectRegistry } from './group-project-registry';
 import { groupProjectHost } from './group-project-host';
 import { getBulletinBoard } from './group-project-bulletin';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
+import * as annexControl from './annex-control';
+import { markBoardChanged, markRosterChanged, resetGroupChangeSignalForTests } from './group-change-signal';
+import { groupProjectRoster } from './group-project-roster';
 import type { BulletinMessage, GroupProject } from '../../shared/group-project-types';
 
 const { suiteCredentials, request, startAndPair, asUnpaired } = createAnnexServerTestHarness({
@@ -457,6 +460,54 @@ describe('annex-server group project routes, snapshot richness, and broadcasts',
   });
 
   // ── Real-time WebSocket broadcasts ──
+
+  describe('group change events (#5470)', () => {
+    afterEach(() => resetGroupChangeSignalForTests());
+
+    it('go only to a desktop that agreed to them; an older one and a phone get no new frame', async () => {
+      const agreed = 'aa:aa', older = 'bb:bb';
+      vi.spyOn(annexControl, 'peerAgreedFeature').mockImplementation((fp, feature) => fp === agreed && feature === 'group-change-events-v1');
+      const compare = vi.spyOn(groupProjectRoster, 'changedForReaders').mockResolvedValueOnce([]).mockResolvedValue(['gp_live']);
+      resetGroupChangeSignalForTests();
+      await startAndPair();
+      const socket = (fingerprint?: string) => {
+        const ws = Object.assign(new EventEmitter(), { readyState: 1, send: vi.fn(), ping: vi.fn(), close: vi.fn() });
+        if (fingerprint) annexServer._testing.wsPeerFingerprints.set(ws as never, fingerprint);
+        annexServer._testing.wss!.clients.add(ws as never);
+        return ws;
+      };
+      const newer = socket(agreed), old = socket(older), phone = socket();
+      const frames = (ws: ReturnType<typeof socket>) => ws.send.mock.calls.map(([raw]) => JSON.parse(raw as string) as { type: string; payload: unknown });
+      const changes = (ws: ReturnType<typeof socket>) => frames(ws).filter(({ type }) => type === 'bulletin:changed' || type === 'group-project:roster-changed');
+      const board = { type: 'bulletin:changed', payload: { projectIds: ['gp_live'] } };
+
+      markBoardChanged(['gp_live']);
+      await vi.waitFor(() => expect(changes(newer)).toEqual([board]));
+
+      // The first roster comparison finds nothing readers don't have, so nothing is sent.
+      markRosterChanged(null);
+      await vi.waitFor(() => expect(compare).toHaveBeenCalledExactlyOnceWith(null));
+      expect(changes(newer)).toEqual([board]);
+      markRosterChanged(['gp_live']);
+      await vi.waitFor(() => expect(changes(newer)).toEqual([board, { type: 'group-project:roster-changed', payload: { projectIds: ['gp_live'] } }]), { timeout: 8_000 });
+      expect(changes(old)).toEqual([]);
+      expect(changes(phone)).toEqual([]);
+
+      // The post event everyone already gets is unchanged.
+      const message: BulletinMessage = { id: 'msg_1', sender: 'a', topic: 'general', body: 'hi', timestamp: '2026-01-02T00:00:00.000Z' };
+      onBulletinMessageCb!('gp_live', message);
+      for (const ws of [newer, old, phone]) expect(frames(ws)).toContainEqual({ type: 'bulletin:message', payload: { projectId: 'gp_live', message } });
+    }, 15_000);
+
+    it('compares no roster while no agreed desktop is connected', async () => {
+      const compare = vi.spyOn(groupProjectRoster, 'changedForReaders').mockResolvedValue([]);
+      resetGroupChangeSignalForTests();
+      await startAndPair();
+      markRosterChanged(null);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(compare).not.toHaveBeenCalled();
+    });
+  });
 
   describe('real-time group project WebSocket broadcasts', () => {
     it('broadcasts group-project:changed, bulletin:message, and group-project:list only to OPEN WS clients and unsubscribes on stop', async () => {
