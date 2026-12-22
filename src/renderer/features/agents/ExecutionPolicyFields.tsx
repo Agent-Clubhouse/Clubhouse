@@ -1,4 +1,5 @@
 import { useId } from 'react';
+import { providerDescriptor } from '../../../shared/providers/descriptors';
 import {
   APPROVAL_POLICIES, APPROVAL_LABELS, SANDBOX_MODES, SANDBOX_LABELS,
   executionPolicyReason, supportsIndependentCodexPolicy, type AgentSandbox, type AgentApprovalPolicy,
@@ -15,7 +16,7 @@ export function ExecutionPolicyFields({ value, provider, runtime = 'chat', versi
   onChange: (patch: { sandbox?: AgentSandbox | null; approvalPolicy?: AgentApprovalPolicy | null }) => void;
 }) {
   const id = useId();
-  const versionReason = provider === 'codex-cli' && version && !supportsIndependentCodexPolicy(version)
+  const versionReason = Boolean(providerDescriptor(provider)?.independentExecutionPolicy) && version && !supportsIndependentCodexPolicy(version)
     ? 'Independent policy settings require verified Codex 0.163.0 or newer on the target host.' : undefined;
   const reason = versionReason ?? executionPolicyReason(provider, runtime, {});
   return <div className="flex flex-col gap-2">

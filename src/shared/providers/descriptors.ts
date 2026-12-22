@@ -113,6 +113,14 @@ export interface ProviderDescriptor {
   /** The hook server toggle leaves this provider's chat agents alone: only its
    * terminal agents use the hook file, and chat approvals come over the chat protocol. */
   terminalOnlyHooks?: true;
+  /** Takes independent sandbox and approval policies (`shared/execution-policy`). */
+  independentExecutionPolicy?: true;
+  /** The hook server is on for this provider unless a saved setting says otherwise. */
+  hookServerDefaultEnabled?: true;
+  /** What the person does once after turning the hook server on, shown under that toggle. */
+  hookEnableHint?: string;
+  /** A failed chat start never opens the terminal by itself (`shared/chat/start-failure`). */
+  explicitChatFailure?: true;
   /** Set when the hook server toggle tells the person about a hook file it
    * couldn't set up or clean up; the value is the runtime notice code. Absent
    * means a failure is only logged. */
@@ -155,6 +163,7 @@ const CLAUDE_CODE = {
   terminalUsageFormat: 'claude',
   stateDir: { env: 'CLAUDE_CONFIG_DIR', fallback: '.claude' },
   providerLocalMcpFile: { relative: '.mcp.json', format: 'json' },
+  hookServerDefaultEnabled: true,
   features: {
     common: { session_history: { support: 'supported' } },
     chat: {
@@ -197,6 +206,8 @@ const CODEX_CLI = {
   terminalUsageFormat: 'codex',
   stateDir: { env: 'CODEX_HOME', fallback: '.codex' },
   providerLocalMcpFile: { relative: '.codex/config.toml', format: 'toml' },
+  independentExecutionPolicy: true,
+  hookEnableHint: 'Approve once with /hooks in a Codex agent.',
   features: {
     common: { session_history: { support: 'supported' } },
     chat: {
@@ -305,6 +316,7 @@ const ANTIGRAVITY_CLI = {
   capacityTracked: true,
   experimental: true,
   providerLocalMcpFile: { relative: '.agents/mcp_config.json', format: 'json' },
+  explicitChatFailure: true,
   features: {
     common: {
       managed_instructions: {

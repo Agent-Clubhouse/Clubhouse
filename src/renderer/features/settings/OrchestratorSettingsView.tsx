@@ -14,6 +14,7 @@ import { SettingsPage, SettingsSection, SettingsField, SettingsBlock, settingsIn
 import { ACCESS_DESCRIPTIONS, ACCESS_LEVELS, accessLabel, type AccessLevel } from '../../../shared/agent-access';
 import { type AgentRuntimeMode, type ChatRuntimeSettings } from '../../../shared/chat';
 import { isGraduatedFlagOn } from '../../../shared/graduated-flags';
+import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { useChatIdleSettingsStore } from '../../stores/chatIdleSettingsStore';
 import { CHAT_IDLE_TIMEOUT_CHOICES } from '../../../shared/settings-definitions';
 
@@ -416,7 +417,7 @@ function AppAgentSettings() {
                     <SettingsField
                       label="Hook server"
                       help={'Permission requests and tool events from Terminal agents. Restart running agents to apply.'
-                        + (o.id === 'codex-cli' ? ' Approve once with /hooks in a Codex agent.' : '')}
+                        + (providerDescriptor(o.id)?.hookEnableHint ? ` ${providerDescriptor(o.id)?.hookEnableHint}` : '')}
                     >
                       <Toggle
                         aria-label={`Hook server for ${o.displayName}`}

@@ -1,3 +1,5 @@
+import { providerDescriptor } from './providers/descriptors';
+
 /** Explicit overrides only. Absence preserves each provider/runtime's legacy defaults. */
 export const SANDBOX_MODES = ['read-only', 'workspace-write', 'danger-full-access'] as const;
 export type AgentSandbox = typeof SANDBOX_MODES[number];
@@ -27,7 +29,7 @@ export function validateStoredExecutionPolicy(policy: { sandbox?: unknown; appro
 }
 /** Unsupported choices fail closed; switching provider or falling back never drops a restriction. */
 export function executionPolicyReason(provider: string | undefined, runtime: 'chat' | 'terminal' | 'headless', policy: ExecutionPolicy, resume = false): string | undefined {
-  if (provider !== 'codex-cli') return 'No verified mapping or enforcement of these Codex sandbox and approval policies for this provider/runtime. Its native permissions are unchanged.';
+  if (!providerDescriptor(provider)?.independentExecutionPolicy) return 'No verified mapping or enforcement of these Codex sandbox and approval policies for this provider/runtime. Its native permissions are unchanged.';
   if (runtime === 'headless' && resume) return 'Codex exec resume cannot apply independent sandbox or approval flags. Use chat or the terminal.';
   if (runtime === 'headless' && policy.approvalPolicy && policy.approvalPolicy !== 'never') return 'Headless Codex cannot show approval requests. Choose Never ask, chat or the terminal.';
   if (runtime === 'terminal' && policy.approvalPolicy === 'untrusted') return 'This Codex terminal only supports Ask when needed or Never ask. Untrusted-command approval requires chat.';

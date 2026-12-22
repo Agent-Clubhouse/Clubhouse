@@ -1,4 +1,4 @@
-import { ANTIGRAVITY_PROVIDER_ID } from '../../../shared/providers/antigravity';
+import { providerSessionHistory } from '../../../shared/providers/descriptors';
 import { ANTIGRAVITY_CLI_TRANSCRIPT_UNAVAILABLE } from './antigravity-transcript';
 import { useState, useEffect, useCallback, useRef, RefObject } from 'react';
 import { DISPATCHER_CONTROLLER_NAME } from '../../../shared/dispatcher-name';
@@ -312,8 +312,8 @@ export function SessionPickerDialog({ agentId, projectPath = '', orchestrator, r
 
         {!isLoading && !listError && visibleSessions.length === 0 && (
           <div className="flex flex-col items-center justify-center py-8 text-ctp-subtext0 text-sm gap-2">
-            <p>{remoteTarget && orchestrator === ANTIGRAVITY_PROVIDER_ID ? ANTIGRAVITY_CLI_TRANSCRIPT_UNAVAILABLE : 'No sessions found'}</p>
-            {remoteTarget && orchestrator === ANTIGRAVITY_PROVIDER_ID && <p>Clubhouse does not read Antigravity’s native session history.</p>}
+            <p>{remoteTarget && providerSessionHistory(orchestrator) === 'unsupported' ? ANTIGRAVITY_CLI_TRANSCRIPT_UNAVAILABLE : 'No sessions found'}</p>
+            {remoteTarget && providerSessionHistory(orchestrator) === 'unsupported' && <p>Clubhouse does not read Antigravity’s native session history.</p>}
             {!remoteTarget && <button
               type="button"
               onClick={() => setShowManual(true)}

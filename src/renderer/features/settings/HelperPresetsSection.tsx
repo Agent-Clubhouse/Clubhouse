@@ -27,6 +27,7 @@ import {
   type QuotaView,
 } from '../../../shared/helper-routing';
 import { defaultAutoBudgetPolicy, isAutoReserveProvider } from '../../../shared/helper-auto-budget';
+import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { Button } from '../../components/Button';
 import { Toggle } from '../../components/Toggle';
 import { focusHelperPreset, HelperParetoChart } from './HelperParetoChart';
@@ -372,7 +373,7 @@ export function HelperPresetsSection({ title = 'Presets by difficulty', autoLabe
                   </select>
                 </label>
               )}
-              {provider === 'copilot-cli' && view.autoCandidate && (
+              {providerDescriptor(provider)?.helperRouting.allowSetting === 'copilotAuto' && view.autoCandidate && (
                 <>
                   <label className="mt-1 flex items-center gap-2.5 text-[13px] text-ctp-text">
                     <Toggle
