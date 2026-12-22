@@ -256,7 +256,7 @@ export function createCrudSlice(set: SetAgentState, get: GetAgentState): AgentCr
       if (firstLoad) firstReads++;
       let read: ReadAgents;
       try {
-        const all = await window.clubhouse.agent.listDurable(projectPath, { briefDisposed: true });
+        const all: DurableAgentConfig[] = await window.clubhouse.agent.listDurable(projectPath, { briefDisposed: true });
         for (const config of all) {
           if (config.creation?.requestId) set((s) => replaceCreatingPlaceholder(s, projectId, config));
         }
