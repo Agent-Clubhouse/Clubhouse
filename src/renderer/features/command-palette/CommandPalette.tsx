@@ -67,6 +67,7 @@ function OpenCommandPalette() {
   const mode = useCommandPaletteStore((s) => s.mode);
   const close = useCommandPaletteStore((s) => s.close);
   const moveSelection = useCommandPaletteStore((s) => s.moveSelection);
+  const syncSelectedIndex = useCommandPaletteStore((s) => s.syncSelectedIndex);
   const selectedIndex = useCommandPaletteStore((s) => s.selectedIndex);
   const recordRecent = useCommandPaletteStore((s) => s.recordRecent);
   const isRecent = useCommandPaletteStore((s) => s.isRecent);
@@ -152,11 +153,62 @@ function OpenCommandPalette() {
     return mode === 'all' ? [...ranked, ...helpItems(helpSections, searchQuery)] : ranked;
   }, [modeFiltered, query, mode, isRecent, helpSections]);
 
+  // Keep the highlighted item anchored when async sources (settings flags,
+  // cross-project canvases, live agents) add or remove rows while the palette
+  // is open, without overriding explicit query resets.
+  const selectedItemIdRef = useRef<string | null>(null);
+  const prevQueryRef = useRef(query);
+  const prevItemsRef = useRef(filteredItems);
+  const prevIndexRef = useRef(selectedIndex);
+
+  useLayoutEffect(() => {
+    const queryChanged = prevQueryRef.current !== query;
+    const itemsChanged = prevItemsRef.current !== filteredItems;
+    const indexChanged = prevIndexRef.current !== selectedIndex;
+    prevQueryRef.current = query;
+    prevItemsRef.current = filteredItems;
+    prevIndexRef.current = selectedIndex;
+
+    if (queryChanged) {
+      selectedItemIdRef.current = filteredItems[selectedIndex]?.item.id ?? null;
+      return;
+    }
+
+    if (itemsChanged) {
+      const targetId = selectedItemIdRef.current;
+      if (targetId && filteredItems.length > 0) {
+        const nextIndex = filteredItems.findIndex((entry) => entry.item.id === targetId);
+        if (nextIndex !== -1) {
+          if (nextIndex !== selectedIndex) {
+            prevIndexRef.current = nextIndex;
+            syncSelectedIndex(nextIndex);
+          }
+          return;
+        }
+      }
+      const clamped = filteredItems.length > 0 ? Math.min(selectedIndex, filteredItems.length - 1) : 0;
+      if (clamped !== selectedIndex) {
+        prevIndexRef.current = clamped;
+        syncSelectedIndex(clamped);
+      }
+      selectedItemIdRef.current = filteredItems[clamped]?.item.id ?? null;
+      return;
+    }
+
+    if (indexChanged || selectedItemIdRef.current === null) {
+      selectedItemIdRef.current = filteredItems[selectedIndex]?.item.id ?? null;
+    }
+  }, [filteredItems, selectedIndex, query, syncSelectedIndex]);
+
   const executeItem = useCallback((item: CommandItem) => {
     recordRecent(item.id);
     close();
     item.execute();
   }, [recordRecent, close]);
+
+  const handleHover = useCallback((_index: number, item: CommandItem) => {
+    selectedItemIdRef.current = item.id;
+  }, []);
 
   // Keyboard handler — uses React onKeyDown on the overlay div so events
   // are caught during DOM bubbling, avoiding ordering issues with other
@@ -176,9 +228,13 @@ function OpenCommandPalette() {
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
       moveSelection(1, filteredItems.length - 1);
+      const nextIndex = useCommandPaletteStore.getState().selectedIndex;
+      selectedItemIdRef.current = filteredItems[nextIndex]?.item.id ?? null;
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       moveSelection(-1, filteredItems.length - 1);
+      const nextIndex = useCommandPaletteStore.getState().selectedIndex;
+      selectedItemIdRef.current = filteredItems[nextIndex]?.item.id ?? null;
     } else if (e.key === 'Enter') {
       e.preventDefault();
       const selected = filteredItems[selectedIndex];
@@ -201,7 +257,7 @@ function OpenCommandPalette() {
           className="pointer-events-auto w-[560px] max-w-full bg-ctp-mantle border border-surface-1 rounded-lg shadow-xl overflow-hidden"
         >
           <CommandPaletteInput listboxId={LISTBOX_ID} activeOptionId={activeOptionId} />
-          <CommandPaletteList id={LISTBOX_ID} items={filteredItems} onExecute={executeItem} />
+          <CommandPaletteList id={LISTBOX_ID} items={filteredItems} onExecute={executeItem} onHover={handleHover} />
           <div className="h-[30px] flex items-center gap-3 px-3 border-t border-surface-0 text-xs text-ctp-overlay1">
             <span className="flex gap-3" data-testid="command-palette-hints">
               {MODE_HINTS.map((hint) => (

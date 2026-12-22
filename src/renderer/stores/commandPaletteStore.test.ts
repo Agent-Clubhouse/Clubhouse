@@ -124,6 +124,13 @@ describe('commandPaletteStore', () => {
       useCommandPaletteStore.getState().moveSelection(1, 5);
       expect(useCommandPaletteStore.getState().lastInteraction).toBe('keyboard');
     });
+
+    it('stays at 0 when the list is empty (maxIndex < 0)', () => {
+      useCommandPaletteStore.setState({ selectedIndex: 2 });
+      useCommandPaletteStore.getState().moveSelection(-1, -1);
+      expect(useCommandPaletteStore.getState().selectedIndex).toBe(0);
+      expect(useCommandPaletteStore.getState().lastInteraction).toBe('keyboard');
+    });
   });
 
   describe('setSelectedIndex', () => {
@@ -134,6 +141,20 @@ describe('commandPaletteStore', () => {
 
     it('sets lastInteraction to pointer', () => {
       useCommandPaletteStore.getState().setSelectedIndex(2);
+      expect(useCommandPaletteStore.getState().lastInteraction).toBe('pointer');
+    });
+  });
+
+  describe('syncSelectedIndex', () => {
+    it('updates selectedIndex without changing lastInteraction', () => {
+      useCommandPaletteStore.setState({ selectedIndex: 4, lastInteraction: 'keyboard' });
+      useCommandPaletteStore.getState().syncSelectedIndex(5);
+      expect(useCommandPaletteStore.getState().selectedIndex).toBe(5);
+      expect(useCommandPaletteStore.getState().lastInteraction).toBe('keyboard');
+
+      useCommandPaletteStore.setState({ lastInteraction: 'pointer' });
+      useCommandPaletteStore.getState().syncSelectedIndex(2);
+      expect(useCommandPaletteStore.getState().selectedIndex).toBe(2);
       expect(useCommandPaletteStore.getState().lastInteraction).toBe('pointer');
     });
   });
