@@ -1,5 +1,5 @@
-import { LazyMonacoDiffEditor as MonacoDiffEditorLazy } from '../canvas/LazyMonacoDiffEditor';
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { GitDiffPane, useWorkingTreeDiff } from './GitDiffPane';
 import type { CanvasWidgetComponentProps } from '../../../../shared/plugin-types';
 import type { GitInfo, GitStatusFile, GitWorktreeEntry } from '../../../../shared/types';
 import type { RemoteWorktreeEntry } from '../../../../shared/remote-worktree';
@@ -13,6 +13,15 @@ import { GitStatusReadError } from './GitStatusReadError';
 import { WidgetPicker, projectRows } from '../canvas/WidgetPicker';
 
 export { statusInfo };
+
+const diffLoadingView = (
+  <div className="flex items-center justify-center h-full text-ctp-subtext0 text-xs">
+    <div className="flex items-center gap-2">
+      <Spinner size="sm" />
+      Loading diff…
+    </div>
+  </div>
+);
 
 // ── Component ───────────────────────────────────────────────────────
 
@@ -36,13 +45,7 @@ export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMe
   const [localWorktrees, setLocalWorktrees] = useState<GitWorktreeEntry[]>([]);
   const [remoteWorktrees, setRemoteWorktrees] = useState<RemoteWorktreeEntry[]>([]);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
-  const [diffData, setDiffData] = useState<{ original: string; modified: string } | null>(null);
-  const [diffLoading, setDiffLoading] = useState(false);
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
-  // Tracks which (file, staged) combo is currently displayed. Used to distinguish
-  // a real file switch (show "Loading diff…") from a background poll refresh
-  // (silently update so the diff doesn't flash).
-  const diffFetchKeyRef = useRef<string | null>(null);
   // Consecutive polls in which the selected file was absent from a non-empty
   // status. Used to avoid dropping the selection on a single transient read.
   const selectionMissesRef = useRef(0);
@@ -96,7 +99,6 @@ export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMe
   useEffect(() => {
     setGitInfo(null);
     setSelectedFile(null);
-    setDiffData(null);
     if (!target) return;
     return subscribeGitStatus(target, setGitInfo);
   }, [target]);
@@ -113,47 +115,18 @@ export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMe
     selectionMissesRef.current = misses;
     if (drop) {
       setSelectedFile(null);
-      setDiffData(null);
     }
   }, [gitInfo, selectedFile]);
 
-  // Fetch diff when file selected.
-  //
-  // Note: gitInfo is in the deps because we need the file's staged status.
-  // Each git status poll creates a new gitInfo object and re-runs this effect.
-  // To prevent the "Loading diff…" flash on every poll, we only show the
-  // loading state when the (file, staged) combo actually changes — background
-  // refreshes update diffData silently.
-  useEffect(() => {
-    if (!selectedFile || !git) {
-      setDiffData(null);
-      setDiffLoading(false);
-      diffFetchKeyRef.current = null;
-      return;
-    }
-    const file = gitInfo?.status.find((f) => f.path === selectedFile);
-    if (!file) return;
-    const fetchKey = `${selectedFile}|${file.staged}`;
-    const isFileSwitch = diffFetchKeyRef.current !== fetchKey;
-    diffFetchKeyRef.current = fetchKey;
-    if (isFileSwitch) {
-      setDiffLoading(true);
-      setDiffData(null);
-    }
-    let cancelled = false;
-    git.diff(selectedFile, file.staged)
-      .then((data: { original: string; modified: string }) => {
-        if (cancelled) return;
-        setDiffData((prev) => (prev && prev.original === data.original && prev.modified === data.modified ? prev : data));
-        setDiffLoading(false);
-      })
-      .catch(() => {
-        if (cancelled) return;
-        if (isFileSwitch) setDiffData(null);
-        setDiffLoading(false);
-      });
-    return () => { cancelled = true; };
-  }, [selectedFile, git, gitInfo]);
+  // The selected file's diff. It needs the file's staged status, and each new
+  // status re-reads it.
+  const selectedStatus = gitInfo?.status.find((f) => f.path === selectedFile);
+  const { diff: diffData, loading: diffLoading } = useWorkingTreeDiff({
+    git,
+    filePath: selectedFile,
+    staged: selectedStatus ? selectedStatus.staged : null,
+    revision: gitInfo,
+  });
 
   const handleSelectProject = useCallback((pid: string) => {
     onUpdateMetadata({ projectId: pid, worktreePath: null, worktreeId: null });
@@ -273,20 +246,18 @@ export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMe
 
           {/* Diff pane */}
           <div className="flex-1 min-w-0" data-testid="diff-pane">
-            {diffLoading ? (
-              <div className="flex items-center justify-center h-full text-ctp-subtext0 text-xs">
-                <div className="flex items-center gap-2">
-                  <Spinner size="sm" />
-                  Loading diff…
+            <GitDiffPane
+              loading={diffLoading}
+              diff={diffData}
+              filePath={selectedFile}
+              loadingView={diffLoadingView}
+              editorFallback={diffLoadingView}
+              emptyView={(
+                <div className="flex items-center justify-center h-full text-ctp-overlay1 text-xs">
+                  {selectedFile ? 'Loading…' : 'Select a file to see its diff'}
                 </div>
-              </div>
-            ) : diffData ? (
-              <MonacoDiffEditorLazy fallback={<div className="flex items-center justify-center h-full text-ctp-subtext0 text-xs"><div className="flex items-center gap-2"><Spinner size="sm" />Loading diff…</div></div>} original={diffData.original} modified={diffData.modified} filePath={selectedFile || ''} />
-            ) : (
-              <div className="flex items-center justify-center h-full text-ctp-overlay1 text-xs">
-                {selectedFile ? 'Loading…' : 'Select a file to see its diff'}
-              </div>
-            )}
+              )}
+            />
           </div>
         </div>
       )}

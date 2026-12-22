@@ -1,9 +1,9 @@
-import { LazyMonacoDiffEditor as MonacoDiffEditorLazy } from '../canvas/LazyMonacoDiffEditor';
 import { useOperationReceipt } from '../../../utils/use-operation-receipt';
 import React, { useEffect, useState, useCallback, useRef, useMemo, useSyncExternalStore } from 'react';
 import type { PluginContext, PluginAPI, PluginModule } from '../../../../shared/plugin-types';
 import type { GitLogEntry, GitStatusFile } from '../../../../shared/types';
 import type { RemoteWorktreeEntry } from '../../../../shared/remote-worktree';
+import { GitDiffPane, useWorkingTreeDiff, type GitDiffData } from './GitDiffPane';
 import { GitStatusReadError } from './GitStatusReadError';
 import { gitState, gitStateFor, gitWorktreeSelection, resetScopedGitState } from './state';
 import { GitCanvasWidget } from './GitCanvasWidget';
@@ -380,13 +380,6 @@ function ScopedMainPanel({ api, targetKey, selectedWorktreeId }: { api: PluginAP
       : createGitTarget(projectPath, projectId, scope?.agentId, scope?.blocked),
     [projectPath, projectId, scope?.agentId, scope?.blocked, selectedWorktreeId],
   );
-  const [diffData, setDiffData] = useState<{ original: string; modified: string } | null>(null);
-  const [loading, setLoading] = useState(false);
-  // Tracks which (file, staged) combo is currently displayed. Used to distinguish
-  // a real file switch (show "Loading diff...") from a background poll refresh
-  // (silently update so the diff doesn't flash).
-  const diffFetchKeyRef = useRef<string | null>(null);
-
   // Dynamic title
   useEffect(() => {
     if (selectedFile) {
@@ -400,62 +393,36 @@ function ScopedMainPanel({ api, targetKey, selectedWorktreeId }: { api: PluginAP
     return () => api.window.resetTitle();
   }, [api, selectedFile, selectedCommit]);
 
-  // Fetch diff when file selected from working changes.
-  //
-  // Note: gitInfo is in the deps because we need to read the file's staged
-  // status from it. Each git status poll creates a new gitInfo object and
-  // re-runs this effect. To prevent the "Loading diff..." flash on every poll,
-  // we only show the loading state when the (file, staged) combo actually
-  // changes — background refreshes update diffData silently.
-  useEffect(() => {
-    if (!selectedFile || (!projectPath && !projectId)) {
-      setDiffData(null);
-      setLoading(false);
-      diffFetchKeyRef.current = null;
-      return;
-    }
-    const file = gitInfo?.status.find((f) => f.path === selectedFile);
-    const staged = file?.staged ?? false;
-    const fetchKey = `${selectedFile}|${staged}`;
-    const isFileSwitch = diffFetchKeyRef.current !== fetchKey;
-    diffFetchKeyRef.current = fetchKey;
-    if (isFileSwitch) {
-      setLoading(true);
-      setDiffData(null);
-    }
-    let cancelled = false;
-    git.diff(selectedFile, staged)
-      .then((data: { original: string; modified: string }) => {
-        if (cancelled) return;
-        // Only update diffData if it actually changed, to avoid Monaco re-renders.
-        setDiffData((prev) => (prev && prev.original === data.original && prev.modified === data.modified ? prev : data));
-        setLoading(false);
-      })
-      .catch(() => {
-        if (cancelled) return;
-        if (isFileSwitch) setDiffData(null);
-        setLoading(false);
-      });
-    return () => { cancelled = true; };
-  }, [selectedFile, git, projectPath, projectId, gitInfo]);
+  // Diff of the file selected from working changes. A new status re-reads it.
+  const working = useWorkingTreeDiff({
+    git: projectPath || projectId ? git : null,
+    filePath: selectedFile,
+    staged: gitInfo?.status.find((f) => f.path === selectedFile)?.staged ?? false,
+    revision: gitInfo,
+  });
 
   // Fetch diff when file selected from commit detail
   const [commitFilePath, setCommitFilePath] = useState<string | null>(null);
+  const [commitFileDiff, setCommitFileDiff] = useState<GitDiffData | null>(null);
+  const [commitFileLoading, setCommitFileLoading] = useState(false);
   useEffect(() => {
     if (!selectedCommit || !commitFilePath || (!projectPath && !projectId)) {
-      if (selectedCommit && !commitFilePath) setDiffData(null);
+      setCommitFileDiff(null);
+      setCommitFileLoading(false);
       return;
     }
-    setLoading(true);
+    let cancelled = false;
+    setCommitFileLoading(true);
     git.commitDiff(selectedCommit, commitFilePath)
-      .then((data: { original: string; modified: string }) => { setDiffData(data); setLoading(false); })
-      .catch(() => { setDiffData(null); setLoading(false); });
+      .then((data: GitDiffData) => { if (cancelled) return; setCommitFileDiff(data); setCommitFileLoading(false); })
+      .catch(() => { if (cancelled) return; setCommitFileDiff(null); setCommitFileLoading(false); });
+    return () => { cancelled = true; };
   }, [selectedCommit, commitFilePath, git, projectPath, projectId]);
 
   // Reset commit file when commit changes
   useEffect(() => {
     setCommitFilePath(null);
-    setDiffData(null);
+    setCommitFileDiff(null);
   }, [selectedCommit]);
 
   // Commit detail view
@@ -490,11 +457,13 @@ function ScopedMainPanel({ api, targetKey, selectedWorktreeId }: { api: PluginAP
           }),
         ),
         h('div', { className: 'flex-1 min-w-0' },
-          loading
-            ? h('div', { className: 'flex items-center justify-center h-full text-ctp-subtext0 text-xs' }, 'Loading diff...')
-            : diffData
-              ? h(MonacoDiffEditorLazy, { original: diffData.original, modified: diffData.modified, filePath: commitFilePath || '' })
-              : h('div', { className: 'flex items-center justify-center h-full text-ctp-overlay0 text-xs' }, 'Select a file to view diff'),
+          h(GitDiffPane, {
+            loading: commitFileLoading,
+            diff: commitFileDiff,
+            filePath: commitFilePath,
+            loadingView: diffLoadingView,
+            emptyView: h('div', { className: 'flex items-center justify-center h-full text-ctp-overlay0 text-xs' }, 'Select a file to view diff'),
+          }),
         ),
       ),
     );
@@ -509,13 +478,15 @@ function ScopedMainPanel({ api, targetKey, selectedWorktreeId }: { api: PluginAP
       selectedFile && h('span', { className: 'text-[9px] text-ctp-subtext0 truncate' }, selectedFile),
     ),
     h('div', { className: 'flex-1 min-h-0' },
-      loading
-        ? h('div', { className: 'flex items-center justify-center h-full text-ctp-subtext0 text-xs' }, 'Loading diff...')
-        : diffData
-          ? h(MonacoDiffEditorLazy, { original: diffData.original, modified: diffData.modified, filePath: selectedFile || '' })
-          : h('div', { className: 'flex items-center justify-center h-full text-ctp-overlay0 text-xs' },
-              selectedFile ? 'Loading...' : 'Select a file to view diff',
-            ),
+      h(GitDiffPane, {
+        loading: working.loading,
+        diff: working.diff,
+        filePath: selectedFile,
+        loadingView: diffLoadingView,
+        emptyView: h('div', { className: 'flex items-center justify-center h-full text-ctp-overlay0 text-xs' },
+          selectedFile ? 'Loading...' : 'Select a file to view diff',
+        ),
+      }),
     ),
   );
 }
@@ -523,6 +494,8 @@ function ScopedMainPanel({ api, targetKey, selectedWorktreeId }: { api: PluginAP
 // ── Helpers ──────────────────────────────────────────────────────────
 
 const h = React.createElement;
+
+const diffLoadingView = h('div', { className: 'flex items-center justify-center h-full text-ctp-subtext0 text-xs' }, 'Loading diff...');
 
 
 
