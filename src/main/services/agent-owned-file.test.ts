@@ -80,7 +80,7 @@ describe('a private file per agent', () => {
   /** Runs `change` just before the nth look at a path. */
   function before(target: () => string, nth: number, change: () => void) {
     const lstat = fsp.lstat; let seen = 0; due = true;
-    vi.spyOn(fsp, 'lstat').mockImplementation((async (...args: Parameters<typeof lstat>) => { if (String(args[0]) === target() && ++seen === nth) { due = false; change(); } return lstat(...args); }) as typeof lstat);
+    vi.spyOn(fsp, 'lstat').mockImplementation((async (...args: Parameters<typeof lstat>) => { if (String(args[0]) === target() && ++seen === nth) { change(); due = false; } return lstat(...args); }) as typeof lstat);
   }
   // Windows doesn't rename a folder that holds an open file, so this can't happen there.
   const foldersMove = it.runIf(process.platform !== 'win32');
