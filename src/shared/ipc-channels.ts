@@ -877,6 +877,10 @@ export const IPC = {
     SET_OWN_GRANT: 'group-project:set-own-grant',
     /** Main → renderer: a group project's membership changed (its id). */
     MEMBERSHIP_CHANGED: 'group-project:membership-changed',
+    /** Main → renderer: boards here changed (their ids, or null for any), a burst at a time (#5470). */
+    BULLETIN_CHANGED: 'group-project:bulletin-changed',
+    /** Main → renderer: what a roster shows may have changed, here or on its host (ids, or null for any) (#5470). */
+    ROSTER_CHANGED: 'group-project:roster-changed',
   },
   MCP_BINDING: {
     GET_BINDINGS: 'mcp-binding:get-bindings',

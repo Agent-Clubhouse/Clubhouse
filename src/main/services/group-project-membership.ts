@@ -49,6 +49,7 @@ import { resolveGroupProjectScope } from '../../shared/group-project-scope';
 import { canvasWireBindingSource } from './canvas-wire-source';
 import { setRecordDecidesMembers } from './group-project-lifecycle';
 import { readAllCanvasStores } from './canvas-store-reader';
+import { markRosterChanged } from './group-change-signal';
 import { appLog } from './log-service';
 import { linkedAgents, previewLinkedAgents, linkedProjectCopies, watchLinkedAgents } from './group-project-linked-agents';
 import { groupProjectLabel } from '../../shared/group-project-labels';
@@ -481,6 +482,7 @@ export function onMembershipChanged(listener: (groupProjectId: string) => void):
 
 function notify(groupProjectId: string): void {
   groupProjectHost.notifyMembershipInventoryChanged(groupProjectId);
+  markRosterChanged([groupProjectId]);
   for (const fn of [...listeners]) {
     try { fn(groupProjectId); } catch (err) {
       // telemetry-exempt: one listener failing must not stop the others; logged
@@ -803,8 +805,9 @@ export function watchGroupProjectMembership(): () => void {
         appLog('core:group-project', 'warn', 'Could not refresh linked membership previews', { meta: { error: String(error) } });
       });
     }),
-    onAgentConfigChanged(() => scheduleReconcile()),
-    projectStore.onProjectsChanged(() => scheduleReconcile()),
+    // A roster also shows agent and project names, which change no membership.
+    onAgentConfigChanged(() => { scheduleReconcile(); markRosterChanged(null); }),
+    projectStore.onProjectsChanged(() => { scheduleReconcile(); markRosterChanged(null); }),
     groupProjectHost.onChange((change) => {
       // A deleted group project's members go at once; its record went with it.
       if (change.part === 'deleted') releaseMembershipBindings(change.groupProjectId);

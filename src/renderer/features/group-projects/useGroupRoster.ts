@@ -1,8 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { GroupProjectRosterMember, GroupProjectRosterView } from '../../../shared/group-project-roster';
+import { namesGroup } from '../../../shared/group-change-events';
+import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { useGroupProjectStore } from '../../stores/groupProjectStore';
 
-/** How often an open panel asks again: main's freshness window, so most asks are answered from its cache. */
+/** How often an open panel asks again when nothing tells it of changes: main's freshness window, so most asks are answered from its cache. */
 export const ROSTER_REREAD_MS = 15_000;
 /** A roster older than this is shown as possibly out of date, whatever its source said when it was read. */
 export const ROSTER_AGED_MS = 3 * ROSTER_REREAD_MS;
@@ -14,9 +16,12 @@ export function useIsCopy(groupProjectId: string): { copy: boolean; hostName: st
   return { copy, hostName };
 }
 
-/** Whether a fetched roster is older than the renderer will vouch for. A host's own roster never ages. */
-export function rosterAged(roster: Extract<GroupProjectRosterView, { status: 'available' }>, now = Date.now()): boolean {
-  if (roster.source === 'host') return false;
+/** `followed`: its connected host says when it changes (#5470), so what was fetched stands however long ago that was. */
+type AvailableRoster = Extract<GroupProjectRosterView, { status: 'available' }> & { followed?: boolean };
+
+/** Whether a fetched roster is older than the renderer will vouch for. A host's own roster never ages, nor one it is following. */
+export function rosterAged(roster: AvailableRoster, now = Date.now()): boolean {
+  if (roster.source === 'host' || roster.followed) return false;
   const age = now - Date.parse(roster.fetchedAt);
   return !(age >= 0 && age < ROSTER_AGED_MS);
 }
@@ -26,17 +31,29 @@ export function rosterAged(roster: Extract<GroupProjectRosterView, { status: 'av
  * changes (a membership change), when the copy catches up, and when its host
  * comes or goes. Null until the first read, and when a read fails: callers
  * then claim nothing beyond the list they already have.
+ *
+ * It reads again when told the roster changed (#5470): by this computer for its
+ * own group projects, and by a connected host that agreed to change events for a
+ * copy. Otherwise it asks on a timer: an older or absent host, or an answer that
+ * failed or is already stale.
  */
 export function useGroupRoster(groupProjectId: string, reload: unknown): GroupProjectRosterView | null {
   const [roster, setRoster] = useState<GroupProjectRosterView | null>(null);
   const seq = useGroupProjectStore((s) => s.projects.find((p) => p.id === groupProjectId)?.seq);
   const state = useGroupProjectStore((s) => s.projects.find((p) => p.id === groupProjectId)?.network?.state);
-  // An open panel reads again on the host's freshness interval, so a host that goes away shows as stale.
+  const host = useGroupProjectStore((s) => s.projects.find((p) => p.id === groupProjectId)?.host?.machine?.toLowerCase());
+  const hostTells = useAnnexClientStore((s) => !!host
+    && s.satellites.some((sat) => sat.id.toLowerCase() === host && sat.state === 'connected' && sat.groupChangeEvents === true));
   const [tick, setTick] = useState(0);
+  const onChange = window.clubhouse.groupProject?.onRosterChanged;
+  const told = !!onChange && roster?.status === 'available'
+    && (roster.source === 'host' || (hostTells && !roster.stale));
+  useEffect(() => onChange?.((ids) => { if (namesGroup(ids, groupProjectId)) setTick((n) => n + 1); }), [onChange, groupProjectId]);
   useEffect(() => {
+    if (told) return undefined;
     const timer = setInterval(() => setTick((n) => n + 1), ROSTER_REREAD_MS);
     return () => clearInterval(timer);
-  }, []);
+  }, [told]);
 
   useEffect(() => { setRoster(null); }, [groupProjectId]);
   useEffect(() => {
@@ -47,8 +64,8 @@ export function useGroupRoster(groupProjectId: string, reload: unknown): GroupPr
       () => { if (active) setRoster(null); },
     );
     return () => { active = false; };
-  }, [groupProjectId, reload, seq, state, tick]);
-  return roster;
+  }, [groupProjectId, reload, seq, state, hostTells, tick]);
+  return useMemo(() => (told && roster?.status === 'available' && roster.source !== 'host' ? { ...roster, followed: true } : roster), [told, roster]);
 }
 
 /** Whether the roster is a copy's (fetched from another host, or unavailable from it). False when this computer hosts the group or nothing is known yet. */
@@ -76,7 +93,7 @@ export function rosterUnavailableText(roster: Extract<GroupProjectRosterView, { 
 }
 
 /** What a roster can't vouch for: one sentence each, empty when it is complete. */
-export function rosterGaps(roster: Extract<GroupProjectRosterView, { status: 'available' }>, now = Date.now()): string[] {
+export function rosterGaps(roster: AvailableRoster, now = Date.now()): string[] {
   const gaps: string[] = [];
   if (!roster.stale && rosterAged(roster, now)) gaps.push(`As of ${time(roster.fetchedAt)}. ${roster.hostName} hasn't confirmed it since, so this may be out of date.`);
   const host = roster.source === 'host' ? 'this computer' : roster.hostName;
@@ -110,6 +127,6 @@ export function rosterMemberDetail(member: GroupProjectRosterMember): string {
 }
 
 /** Complete, and not too old to vouch for now. */
-export function rosterVouched(roster: Extract<GroupProjectRosterView, { status: 'available' }>, now = Date.now()): boolean {
+export function rosterVouched(roster: AvailableRoster, now = Date.now()): boolean {
   return roster.complete && !rosterAged(roster, now);
 }

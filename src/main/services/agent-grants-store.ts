@@ -15,6 +15,7 @@ import { readDisplaySettings, ownDisplayValue, displayInput, agentDisplayInput, 
 import { normalizeGrantChanges, type AgentGrantChanges, type GrantChange, type GrantChangeHistoryEntry, type GrantChangeMode, type GrantChangeOrigin } from '../../shared/agent-grant-changes';
 import { GRANT_REQUEST_REASON_MAX } from '../../shared/grant-requests';
 import { notifyToolGateChange } from './clubhouse-mcp/orchestration-gate';
+import { markRosterChanged } from './group-change-signal';
 import { randomUUID } from 'crypto';
 import { currentSettingsOrigin, type SettingsAuditSurface } from './settings-audit';
 
@@ -171,6 +172,8 @@ export async function updateAgentGrantChanges(
   if (recorded) revisionTrail.set(agentId, [...(revisionTrail.get(agentId) ?? []), recorded].slice(-REVISION_TRAIL_LIMIT));
   // The next call is checked against it; the CLI lists its tools again.
   notifyToolGateChange(agentId);
+  // Lead and admin on a group project are grants, and its roster shows them.
+  markRosterChanged(null);
   return next;
 }
 

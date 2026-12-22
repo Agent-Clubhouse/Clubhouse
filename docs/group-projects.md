@@ -128,12 +128,35 @@ membership record, inventory and role grants; on a copy, fetched from
   seconds). Board posts advance the sequence number but don't count, so a busy
   board doesn't use up the host's pages. A fetch time in the
   future is never fresh. With the host offline it shows the saved roster as
-  stale, with when it was read. An open panel asks again every 15 seconds,
-  shows "as of" the fetch time, and stops calling a roster complete once it is
-  45 seconds old. On a copy, until a roster arrives, the lists are labelled as
+  stale, with when it was read. An open panel shows "as of" the fetch time. It
+  asks again when told of a change (below), or otherwise every 15 seconds, and
+  then stops calling a roster complete once it is 45 seconds old. On a copy, until a roster arrives, the lists are labelled as
   this computer's.
 - **Older hosts** answer 404. The copy shows its own members, labelled
   "Members on this computer", and asks again after a minute.
+
+### Change events (#5470)
+
+An open board, canvas card or roster reads again when something changed, not on
+a timer. The host service marks a board after every saved write (post, delete,
+clear, trim, protection, a copy catching up); membership, grants, agent and
+project names and connections mark rosters (`group-change-signal.ts`). Marks are
+gathered, so a busy board tells at most once a second and rosters once every 5.
+
+- **Here.** Windows hear `group-project:bulletin-changed` and
+  `group-project:roster-changed`, with ids or null for any.
+- **Another computer.** `/ws` carries `bulletin:changed` and
+  `group-project:roster-changed` (`{ projectIds: string[] | null }`) only to a
+  desktop whose control connection agreed to `group-change-events-v1`. Phones and
+  older desktops never get them; `bulletin:message` is unchanged. The host tells
+  of a roster only when what the lists show differs from what readers were last
+  given. An agent's running state isn't shown there, so it tells nobody.
+- **Catching up.** When a computer begins telling, or its stream is new, the
+  Annex client reports "any changed", so whatever is open reads again. A saved
+  roster its host says changed is read again however recent it is.
+- **Fallback.** A board on a computer that is older, away or without a control
+  connection is polled every 5 seconds, and such a roster every 15. A failed
+  board read is tried again after 5 seconds; a stale or failed roster is polled.
 
 Changing members and roles stays on the existing host-enforced paths.
 
@@ -248,6 +271,7 @@ just-posted message even if older history has timestamps ahead of the clock.
 
 - `src/shared/group-project-types.ts`: registry and bulletin types.
 - `src/main/services/group-project-host.ts`: the one writer; serialization, sequence numbers, membership, tombstones.
+- `src/main/services/group-change-signal.ts`: says a board or roster may have changed (#5470).
 - `src/main/services/group-project-membership.ts`: membership policy and its binding source (#3357).
 - `src/main/services/group-project-delivery.ts`: post notices, coalescing and the rate limit (#3362).
 - `src/main/services/group-project-roles.ts`: lead and admin grants, the group project's own grants, migration (#3360).

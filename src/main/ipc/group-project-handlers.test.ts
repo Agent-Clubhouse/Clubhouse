@@ -124,6 +124,8 @@ import * as membershipService from '../services/group-project-membership';
 import * as coverageService from '../services/group-project-coverage';
 import { digestSinceArg, HOST_SENDER_REFUSED_ERROR } from './validation';
 import * as annexClient from '../services/annex-client';
+import { hostRosterChanged, markBoardChanged, markRosterChanged, resetGroupChangeSignalForTests } from '../services/group-change-signal';
+import { groupProjectRoster } from '../services/group-project-roster';
 
 type HandlerFn = (...args: unknown[]) => unknown;
 const handlers = new Map<string, HandlerFn>();
@@ -381,6 +383,31 @@ describe('group-project-handlers', () => {
 
   it('subscribes to registry onChange for broadcast', () => {
     expect(groupProjectRegistry.onChange).toHaveBeenCalled();
+  });
+
+  it('tells windows of board and roster changes, and refreshes a host\'s saved rosters before they ask (#5470)', () => {
+    resetGroupChangeSignalForTests();
+    _resetHandlersForTesting();
+    registerGroupProjectHandlers();
+    vi.useFakeTimers();
+    try {
+      markBoardChanged(['gp-1']);
+      markRosterChanged(null);
+      vi.advanceTimersByTime(100);
+      expect(broadcastToAllWindows).toHaveBeenCalledWith(IPC.GROUP_PROJECT.BULLETIN_CHANGED, ['gp-1']);
+      expect(broadcastToAllWindows).toHaveBeenCalledWith(IPC.GROUP_PROJECT.ROSTER_CHANGED, null);
+
+      const order: string[] = [];
+      const hostChanged = vi.spyOn(groupProjectRoster, 'hostChanged').mockImplementation(() => { order.push('saved'); });
+      vi.mocked(broadcastToAllWindows).mockImplementation(() => { order.push('windows'); });
+      hostRosterChanged('AA:BB', ['gp-2']);
+      expect(hostChanged).toHaveBeenCalledWith('aa:bb', ['gp-2']);
+      expect(broadcastToAllWindows).toHaveBeenLastCalledWith(IPC.GROUP_PROJECT.ROSTER_CHANGED, ['gp-2']);
+      expect(order).toEqual(['saved', 'windows']);
+    } finally {
+      vi.useRealTimers();
+      resetGroupChangeSignalForTests();
+    }
   });
 
   it('broadcasts project list when onChange fires', async () => {

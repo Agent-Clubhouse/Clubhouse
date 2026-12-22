@@ -242,17 +242,4 @@ describe('GroupProjectBoard without a canvas', () => {
       expect(screen.getByTestId('group-project-clear-all')).toBeDisabled();
     });
   });
-
-  it('keeps polling for new messages while it is open', async () => {
-    vi.useFakeTimers();
-    try {
-      render(<Harness />);
-      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-      const calls = vi.mocked(api().getBulletinDigest).mock.calls.length;
-      await act(async () => { await vi.advanceTimersByTimeAsync(5100); });
-      expect(vi.mocked(api().getBulletinDigest).mock.calls.length).toBeGreaterThan(calls);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
 });

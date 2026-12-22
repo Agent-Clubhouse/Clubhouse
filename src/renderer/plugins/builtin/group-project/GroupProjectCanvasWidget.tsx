@@ -16,9 +16,10 @@ import { useAgentStatus } from '../../../features/agents/agent-status-store';
 import { GroupProjectBoard } from '../../../features/group-projects/board/GroupProjectBoard';
 import { GroupProjectDefaultsPanel } from '../../../features/group-projects/board/GroupProjectDefaultsPanel';
 import {
-  IconButton, OpenIcon, POLL_INTERVAL_MS,
+  IconButton, OpenIcon,
   ProjectScopeLine, StarIcon,
 } from '../../../features/group-projects/board/GroupProjectBoardParts';
+import { useBoardRefresh } from '../../../features/group-projects/board/useBoardRefresh';
 import { currentViewSource, openGroupWorkspaceFrom } from '../../../features/group-projects/groupWorkspaceSource';
 
 const EXPANDED_WIDTH_THRESHOLD = 500;
@@ -251,21 +252,19 @@ function ProjectCard({
     if (!loaded) loadProjects();
   }, [loaded, loadProjects]);
 
-  // Poll bulletin digest for activity summary. The compact card has no channel
+  // Bulletin digest for the activity summary. The compact card has no channel
   // list to open, so it only reports unread — it never marks anything read.
-  useEffect(() => {
-    let cancelled = false;
-    const refresh = async () => {
-      if (cancelled) return;
-      try {
-        const digest = await fetchDigest(groupProjectId, getLastRead(groupProjectId));
-        if (!cancelled) setTopics(digest);
-      } catch { /* ignore */ }
-    };
-    refresh();
-    const interval = setInterval(refresh, POLL_INTERVAL_MS);
-    return () => { cancelled = true; clearInterval(interval); };
+  const loadDigest = useCallback(async (current: () => boolean): Promise<boolean> => {
+    try {
+      const digest = await fetchDigest(groupProjectId, getLastRead(groupProjectId));
+      if (current()) setTopics(digest);
+      return true;
+    } catch {
+      // telemetry-exempt: read again shortly
+      return false;
+    }
   }, [groupProjectId, fetchDigest, getLastRead]);
+  useBoardRefresh({ groupProjectId, isRemote: ctx.isRemote, satelliteId: ctx.satelliteId, followRead: true }, loadDigest);
 
   const description = project?.description || '';
 

@@ -179,6 +179,7 @@ import * as annexIdentity from './annex-identity';
 import * as annexTls from './annex-tls';
 import * as annexSettings from './annex-settings';
 import { devicesChanged, onDevicesChanged, resetDeviceSignalForTests } from './annex-device-signal';
+import { onHostRosterChanged, resetGroupChangeSignalForTests } from './group-change-signal';
 import { CONTROLLER_CHAT_MAX_BYTES } from '../../shared/controller-chat';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { IPC } from '../../shared/ipc-channels';
@@ -2259,6 +2260,58 @@ describe('annex-client', () => {
         subscriptions[0].handlers.onFrame(snapshot(4));
         expect(annexClient.getSatellite(fingerprint)?.snapshotReceipt).toEqual(expect.any(String));
       });
+    });
+
+    it('says which computer tells of group changes, passes them on, and catches up when they begin (#5470)', () => {
+      let agreed = false;
+      vi.spyOn(annexControl, 'peerAgreedFeature').mockImplementation((key, feature) => key === fingerprint && agreed && feature === 'group-change-events-v1');
+      const rosters = vi.fn();
+      onHostRosterChanged(rosters);
+      const events = () => vi.mocked(broadcastToAllWindows).mock.calls
+        .filter(([channel]) => channel === IPC.ANNEX_CLIENT.SATELLITE_EVENT)
+        .map(([, event]) => event as { satelliteId: string; type: string; payload: unknown });
+      const boards = () => events().filter((event) => event.type === 'bulletin:changed').map((event) => event.payload);
+      const snapshot = { type: 'snapshot', payload: { protocolVersion: 2, lastSeq: 1, projects: [], agents: {}, quickAgents: {} } };
+      try {
+        subscriptionCapable = true;
+        devicesChanged();
+        subscriptions[0].handlers.onFrame(snapshot);
+        // An older computer: connected, and nothing said about change events.
+        expect(annexClient.getSatellite(fingerprint)).toMatchObject({ state: 'connected' });
+        expect(annexClient.getSatellites()[0]).not.toHaveProperty('groupChangeEvents');
+        expect(rosters).not.toHaveBeenCalled();
+        expect(boards()).toEqual([]);
+
+        agreed = true;
+        devicesChanged();
+        expect(annexClient.getSatellites()[0].groupChangeEvents).toBe(true);
+        expect(rosters.mock.calls).toEqual([[fingerprint, null]]);
+        expect(boards()).toEqual([{ projectIds: null }]);
+        devicesChanged();
+        expect(rosters).toHaveBeenCalledTimes(1);
+
+        subscriptions[0].handlers.onFrame({ type: 'bulletin:changed', payload: { projectIds: ['gp1'] } });
+        subscriptions[0].handlers.onFrame({ type: 'group-project:roster-changed', payload: { projectIds: ['gp2'] } });
+        subscriptions[0].handlers.onFrame({ type: 'group-project:roster-changed', payload: { projectIds: 'gp2' } });
+        expect(boards()).toEqual([{ projectIds: null }, { projectIds: ['gp1'] }]);
+        expect(rosters.mock.calls).toEqual([[fingerprint, null], [fingerprint, ['gp2']]]);
+
+        // A new stream: what the old one would have said is lost, so everything is read again.
+        rosters.mockClear();
+        vi.mocked(broadcastToAllWindows).mockClear();
+        epoch++;
+        devicesChanged();
+        subscriptions[1].handlers.onFrame(snapshot);
+        expect(rosters).toHaveBeenCalledWith(fingerprint, null);
+        expect(boards()).toContainEqual({ projectIds: null });
+
+        agreed = false;
+        devicesChanged();
+        expect(annexClient.getSatellites()[0]).not.toHaveProperty('groupChangeEvents');
+      } finally {
+        resetGroupChangeSignalForTests();
+        vi.mocked(annexControl.peerAgreedFeature).mockRestore();
+      }
     });
 
     it('owns one reverse subscription and accepts its lower-sequence replacement snapshot', () => {

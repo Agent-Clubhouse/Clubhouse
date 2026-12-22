@@ -228,6 +228,8 @@ import * as annexIdentity from './annex-identity';
 import * as annexPeers from './annex-peers';
 import { authorize, authorizeControlLink, isRefusal, reauthorize, refuse, stillAuthorized, type AnnexAuthRefusal, type AnnexAuthResult, type AnnexAuthorizerDeps, type AnnexCaller, type AnnexPrincipal } from './annex-authorizer';
 import { devicesChanged, onDevicePresenceChanged } from './annex-device-signal';
+import { onBoardChanged, onRosterChanged } from './group-change-signal';
+import { BULLETIN_CHANGED_EVENT, GROUP_CHANGE_EVENTS_FEATURE, ROSTER_CHANGED_EVENT, type ChangedGroupIds } from '../../shared/group-change-events';
 import * as projectStore from './project-store';
 import * as agentConfig from './agent-config';
 import { deleteAgent, isAgentDeleteMode } from './agent-delete';
@@ -764,6 +766,7 @@ let unsubAgentSpawned: (() => void) | null = null;
 let unsubPermissionRequest: (() => void) | null = null;
 let unsubGroupProjectChanged: (() => void) | null = null;
 let unsubBulletinMessage: (() => void) | null = null;
+let unsubGroupChanges: (() => void) | null = null;
 let unsubGroupProjectRegistry: (() => void) | null = null;
 let unsubActionSnapshots: (() => void) | null = null;
 let unsubHelperRequests: (() => void) | null = null;
@@ -825,6 +828,7 @@ function unsubscribeEventBus(): void {
   unsubPermissionRequest?.();
   unsubGroupProjectChanged?.();
   unsubBulletinMessage?.();
+  unsubGroupChanges?.();
   unsubGroupProjectRegistry?.();
   unsubActionSnapshots?.();
   unsubHelperRequests?.();
@@ -840,6 +844,7 @@ function unsubscribeEventBus(): void {
   unsubPermissionRequest = null;
   unsubGroupProjectChanged = null;
   unsubBulletinMessage = null;
+  unsubGroupChanges = null;
   unsubGroupProjectRegistry = null;
   unsubActionSnapshots = null;
   unsubHelperRequests = null;
@@ -2422,6 +2427,31 @@ function sendFirstSnapshot(ws: WebSocket): void {
 
 function broadcastWs(message: object): void {
   broadcastFrame((message as { type?: string }).type ?? 'other', JSON.stringify(message));
+}
+
+/** A desktop whose control connection agreed to group change events (#5470). Never a phone or an older desktop: they'd get a frame they don't know. */
+function followsGroupChanges(client: WebSocket): boolean {
+  const fingerprint = wsPeerFingerprints.get(client);
+  return !!fingerprint && annexControl.peerAgreedFeature(fingerprint, GROUP_CHANGE_EVENTS_FEATURE);
+}
+
+function sendGroupChange(type: string, projectIds: ChangedGroupIds): void {
+  if (![...(wss?.clients ?? [])].some(followsGroupChanges)) return;
+  broadcastFrame(type, JSON.stringify({ type, payload: { projectIds } }), undefined, followsGroupChanges);
+}
+
+/** Rosters are compared with what was last sent, so other computers fetch pages only when one shows something new. */
+async function sendRosterChange(ids: ChangedGroupIds): Promise<void> {
+  if (![...(wss?.clients ?? [])].some(followsGroupChanges)) return;
+  try {
+    const { groupProjectRoster } = await import('./group-project-roster');
+    const changed = await groupProjectRoster.changedForReaders(ids);
+    if (changed.length > 0) sendGroupChange(ROSTER_CHANGED_EVENT, changed);
+  } catch (err) {
+    // telemetry-exempt: readers are told to look rather than left with an old roster; logged
+    appLog('core:annex', 'warn', 'Could not compare group project rosters', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    sendGroupChange(ROSTER_CHANGED_EVENT, ids);
+  }
 }
 
 function broadcastFrame(type: string, frame: string, form?: SnapshotForm, only?: (client: WebSocket) => boolean, audience?: LiveAudience): number {
@@ -13534,6 +13564,11 @@ function startServer(strict = false): Promise<void> {
   unsubBulletinMessage = annexEventBus.onBulletinMessage((projectId, message) => {
     broadcastWs({ type: 'bulletin:message', payload: { projectId, message } });
   });
+
+  // Beside `bulletin:message`, which phones and older desktops still get: every kind of board change, and rosters (#5470).
+  const offBoards = onBoardChanged((ids) => sendGroupChange(BULLETIN_CHANGED_EVENT, ids));
+  const offRosters = onRosterChanged((ids) => { void sendRosterChange(ids); });
+  unsubGroupChanges = () => { offBoards(); offRosters(); };
 
   // Helper starts and disposes waiting on the user (#159) are in the snapshot.
   const offProjectLinks = projectLinksStore().onChange((change) => {

@@ -37,6 +37,7 @@ import { GroupProjectHostError, groupProjectHost } from './group-project-host';
 import type { GroupProjectChange } from '../../shared/group-project-types';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
 import { onAppEvent } from './app-event-bus';
+import * as groupChangeSignal from './group-change-signal';
 import { clearPairedPeers, seedPairedPeers } from '../../../test/paired-peers-fixture';
 
 const dataDir = () => path.join(fixture.home, '.clubhouse-dev', 'group-projects');
@@ -81,6 +82,33 @@ afterEach(async () => {
   _resetAllBoardsForTesting();
   groupProjectHost._resetForTesting();
   await fsp.rm(fixture.home, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+});
+
+it('marks the board changed for every kind of board write, and for none that did nothing (#5470)', async () => {
+  const { id } = await groupProjectHost.create('Release');
+  const mark = vi.spyOn(groupChangeSignal, 'markBoardChanged');
+  const marked = async (write: () => Promise<unknown>) => {
+    mark.mockClear();
+    await write();
+    return mark.mock.calls.length > 0 && mark.mock.calls.every(([ids]) => ids?.length === 1 && ids[0] === id);
+  };
+  const posted: string[] = [];
+  const post = async () => { posted.push((await groupProjectHost.post(id, 'Lead', 'general', 'hello')).id); };
+  expect(await marked(post)).toBe(true);
+  // A new group project's general channel is already protected.
+  expect(await marked(() => groupProjectHost.setTopicProtected(id, 'general', true))).toBe(false);
+  expect(await marked(() => groupProjectHost.setTopicProtected(id, 'general', false))).toBe(true);
+  expect(await marked(() => groupProjectHost.setTopicProtected(id, 'general', false))).toBe(false);
+  expect(await marked(() => groupProjectHost.setTopicProtected(id, 'general', true))).toBe(true);
+  expect(await marked(() => groupProjectHost.setTopicProtected(id, 'general', false))).toBe(true);
+  expect(await marked(() => groupProjectHost.deleteMessage(id, 'general', posted[0]))).toBe(true);
+  expect(await marked(() => groupProjectHost.deleteMessage(id, 'general', 'msg_missing'))).toBe(false);
+  await post(); await post();
+  expect(await marked(() => groupProjectHost.setRetention(id, 1, 1))).toBe(true);
+  await post();
+  expect(await marked(() => groupProjectHost.deleteTopic(id, 'general'))).toBe(true);
+  await post();
+  expect(await marked(() => groupProjectHost.clearAll(id))).toBe(true);
 });
 
 describe('group project host: identity and creation', () => {

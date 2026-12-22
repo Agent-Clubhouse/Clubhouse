@@ -57,6 +57,7 @@ Object.defineProperty(globalThis, 'window', {
 import {
   useAnnexClientStore,
   initAnnexClientListener,
+  onRemoteBoardChanged,
   PAIRING_UNAVAILABLE_ERROR,
   REMOTE_SIZE_REFUSED_MESSAGE,
   _resetSizeRefusalsForTests,
@@ -379,6 +380,22 @@ describe('annexClientStore', () => {
       callback!([DISCOVERED_SERVICE]);
 
       expect(getState().discoveredServices).toEqual([DISCOVERED_SERVICE]);
+    });
+
+    it('passes on which boards a satellite says changed, and ignores a malformed event (#5470)', () => {
+      let callback: ((event: { satelliteId: string; type: string; payload: unknown }) => void) | undefined;
+      mockAnnexClient.onSatelliteEvent.mockImplementationOnce((cb) => { callback = cb; return vi.fn(); });
+      const heard = vi.fn();
+      const off = onRemoteBoardChanged(heard);
+      const cleanup = initAnnexClientListener();
+      callback!({ satelliteId: SATELLITE.id, type: 'bulletin:changed', payload: { projectIds: ['gp1'] } });
+      callback!({ satelliteId: SATELLITE.id, type: 'bulletin:changed', payload: { projectIds: null } });
+      callback!({ satelliteId: SATELLITE.id, type: 'bulletin:changed', payload: {} });
+      expect(heard.mock.calls).toEqual([[SATELLITE.id, ['gp1']], [SATELLITE.id, null]]);
+      off();
+      callback!({ satelliteId: SATELLITE.id, type: 'bulletin:changed', payload: { projectIds: null } });
+      expect(heard).toHaveBeenCalledTimes(2);
+      cleanup();
     });
 
     it('returns a cleanup function that unsubscribes all listeners', () => {
