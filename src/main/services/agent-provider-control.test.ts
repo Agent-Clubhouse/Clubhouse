@@ -7,8 +7,11 @@ import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { existsSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import type { ChatRuntimeSettings } from '../../shared/chat';
+import { RUNTIME_PREFERENCE_CASES } from './dispatcher/__fixtures__/runtime-preference-cases';
 import { agentRegistry } from './agent-registry';
-import { withAgentActivity, withAgentTransition } from './agent-transition';
+import { agentTransitionGeneration, withAgentActivity, withAgentTransition } from './agent-transition';
 import { changeAgentProvider, previewAgentProvider, verifyProviderStartPreview } from './agent-provider-control';
 const w = vi.hoisted(() => ({ defaults: {} as any, wrapper: undefined as any, config: {} as any, peers: [] as any[], missingPart: false, readFailed: false, aliasAllowed: true, syntheticCodexAlias: false, beforeAck: undefined as undefined | (() => void), afterWrite: undefined as undefined | (() => void), catalogEfforts: ['high', 'low'] as string[], inventoryReadable: true, available: true, instructions: 'same', blockContent: 'same', runtime: 'terminal', running: false, beforeEffect: undefined as undefined | (() => void), commitFailed: false, revision: 1, captureFailed: false, beforeCommit: undefined as undefined | (() => void), beforeAvailability: undefined as undefined | (() => void), handoff: null as import('./provider-move-handoff').ProviderMoveHandoff | null }));
 vi.mock('./provider-move-handoff', async (original) => ({
@@ -32,8 +35,14 @@ vi.mock('./agent-system', () => ({
 vi.mock('./mobile-agents', () => ({ effectiveOrchestrators: () => [{ id: 'claude-code' }, { id: 'codex-cli' }, { id: 'antigravity-cli' }, { id: 'copilot-cli' }] }));
 vi.mock('./agent-settings-service', () => ({ readProjectAgentDefaults: async () => w.defaults, readLaunchWrapper: async () => w.wrapper }));
 vi.mock('./free-agent-settings');
-vi.mock('./chat-runtime-settings', () => ({ isChatEnabled: () => true, resolveRuntimeMode: () => ({ mode: w.runtime }) }));
-vi.mock('./agent-runtime/chat-drivers', () => ({ resolveChatDriver: () => ({}) }));
+/** Chat on/off, the per-CLI settings (unset: every CLI at `w.runtime`) and whether a driver is registered. */
+const chat = vi.hoisted(() => ({ enabled: true, providerRuntime: undefined as ChatRuntimeSettings | undefined, driver: true, driverLookups: [] as unknown[][] }));
+vi.mock('./chat-runtime-settings', () => ({
+  isChatEnabled: () => chat.enabled,
+  getSettings: () => chat.providerRuntime ?? Object.fromEntries(['claude-code', 'codex-cli', 'copilot-cli', 'antigravity-cli'].map((id) => [id, { mode: w.runtime }])),
+  resolveRuntimeMode: () => ({ mode: w.runtime }), // managed-provider-transition still reads it.
+}));
+vi.mock('./agent-runtime/chat-drivers', () => ({ resolveChatDriver: (...args: unknown[]) => { chat.driverLookups.push(args); return chat.driver ? {} : undefined; } }));
 vi.mock('./agent-registry', () => ({ agentRegistry: { get: vi.fn(() => undefined), getAllRegistrations: () => new Map() } }));
 vi.mock('./session-capture-barrier', () => ({ sessionCaptureFor: () => undefined, hasSessionCaptureFailure: () => w.captureFailed, noteSessionCaptureFailure: () => { w.captureFailed = true; } }));
 // Choose models yourself (#3191): the Dispatcher's folder, and whether its models are chosen by hand.
@@ -48,6 +57,7 @@ beforeEach(() => {
   w.readFailed = false; w.wrapper = undefined; w.peers = []; w.missingPart = false; w.aliasAllowed = true; w.syntheticCodexAlias = false; w.beforeAck = undefined; w.afterWrite = undefined; w.catalogEfforts = ['high', 'low']; w.inventoryReadable = true; w.beforeEffect = undefined; w.commitFailed = false; w.revision = 1; w.defaults = {}; w.beforeCommit = undefined; w.runtime = 'terminal'; w.captureFailed = false; w.available = true; w.instructions = 'same'; w.blockContent = 'same'; w.running = false; w.beforeAvailability = undefined; w.handoff = null;
   vi.mocked(updateDurableConfig).mockClear(); vi.mocked(agentRegistry.get).mockReturnValue(undefined);
   dispatcherModels.byHand = false;
+  chat.enabled = true; chat.providerRuntime = undefined; chat.driver = true; chat.driverLookups = [];
 });
 describe('guided provider control', () => {
   it.each([false, true])('keeps the v1 recipient final mutation fence (retired=%s)', async (retired) => {
@@ -878,5 +888,66 @@ describe('handoff-gated provider moves (#5886)', () => {
     expect(w.config.sessionHistory).toEqual([{ sessionId: 'claude-native', orchestrator: 'claude-code' }]);
     expect(w.config.orchestration).toEqual({ control: 'hands-off' });
     expect(w.config.mcpIds).toEqual(['workiq']);
+  });
+});
+
+describe('runtime preference through resolveLaunchPlan (#5462)', () => {
+  const sha = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+  /** The v1 token spelled out, with the preference passed in, so any change to its shape or key order shows. */
+  const v1Token = (provider: string, mode: { mode: string; driver?: string }, blocked: string | null) => sha([
+    actor.key, '/fixture', w.config, agentTransitionGeneration('a'), provider, 'claude-code', 'sleeping',
+    w.defaults, mode, w.config.access ?? 'ask', sha(['same', 'same']), blocked,
+  ]);
+
+  it.each(RUNTIME_PREFERENCE_CASES)('keeps the preference, block and token: $name', async ({ provider, runtimeMode, chatEnabled, providerRuntime, mode, driver }) => {
+    chat.enabled = chatEnabled; chat.providerRuntime = providerRuntime;
+    if (runtimeMode) w.config.runtimeMode = runtimeMode;
+    const expected = { mode, ...(driver && { driver }) };
+    for (const registered of [true, false]) {
+      chat.driver = registered; chat.driverLookups = [];
+      const blocked = mode === 'chat' && !registered ? 'incompatible_runtime' : null;
+
+      const v1 = await previewAgentProvider('/fixture', 'a', provider, actor);
+      expect(v1).toMatchObject({ targetRuntime: mode, blocked, canSave: blocked === null });
+      expect(v1.expectedState).toBe(v1Token(provider, expected, blocked));
+      expect(chat.driverLookups).toEqual(mode === 'chat' ? [[provider, driver]] : []);
+
+      const v2 = await previewAgentProvider('/fixture', 'a', provider, actor, undefined, { contractVersion: 2 });
+      expect(JSON.stringify(v2.runtime)).toBe(JSON.stringify(expected));
+      expect(v2.runtime).toStrictEqual(expected);
+      if (blocked) expect(v2.blocked).toBe(blocked);
+    }
+    expect(updateDurableConfig).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: 'chat', enabled: true, setting: 'chat' as const, blocked: null },
+    { name: 'the terminal setting', enabled: true, setting: 'terminal' as const, blocked: 'incompatible_permissions' },
+    { name: 'Chat off', enabled: false, setting: 'chat' as const, blocked: 'incompatible_permissions' },
+  ])('checks Plan on Codex against the levels of $name', async ({ enabled, setting, blocked }) => {
+    chat.enabled = enabled; chat.providerRuntime = { 'codex-cli': { mode: setting } };
+    w.config.access = 'plan';
+    const p = await preview();
+    expect(p.blocked).toBe(blocked);
+    expect(p.expectedState).toBe(v1Token('codex-cli', { mode: enabled ? setting : 'terminal' }, blocked));
+  });
+
+  it.each([
+    { name: 'commits while the driver is unchanged', next: 'claude_stream_json' as const, stale: false },
+    { name: 'refuses when only the driver changed', next: 'claude_agent_sdk' as const, stale: true },
+  ])('$name at the final fence', async ({ next, stale }) => {
+    chat.providerRuntime = { 'claude-code': { mode: 'chat', driver: 'claude_stream_json' } };
+    const selection = { contractVersion: 2 as const, model: { kind: 'selected' as const, id: 'fixture-model' } };
+    const p = await previewAgentProvider('/fixture', 'a', 'claude-code', actor, undefined, selection);
+    expect(p).toMatchObject({ blocked: null, runtime: { mode: 'chat', driver: 'claude_stream_json' } });
+    w.beforeEffect = () => { chat.providerRuntime = { 'claude-code': { mode: 'chat', driver: next } }; };
+    const result = changeAgentProvider('/fixture', 'a', 'claude-code', p.expectedState, actor, selection);
+    if (stale) {
+      await expect(result).rejects.toMatchObject({ code: 'stale_state' });
+      expect(w.config.model).toBeUndefined();
+    } else {
+      await expect(result).resolves.toMatchObject({ status: 'changed' });
+      expect(w.config.model).toBe('fixture-model');
+    }
   });
 });

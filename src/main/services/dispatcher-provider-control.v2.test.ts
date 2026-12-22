@@ -103,7 +103,11 @@ vi.mock('./agent-system', () => ({
 vi.mock('./mobile-agents', () => ({ effectiveOrchestrators: () => [{ id: 'claude-code' }, { id: 'codex-cli' }, { id: 'antigravity-cli' }, { id: 'copilot-cli' }] }));
 vi.mock('./agent-settings-service', () => ({ readProjectAgentDefaults: async () => ({}), readLaunchWrapper: async () => undefined }));
 vi.mock('./free-agent-settings', () => ({ agentAccess: () => 'ask' }));
-vi.mock('./chat-runtime-settings', () => ({ isChatEnabled: () => true, resolveRuntimeMode: () => ({ mode: state.runtime }) }));
+vi.mock('./chat-runtime-settings', () => ({
+  isChatEnabled: () => true,
+  getSettings: () => Object.fromEntries(['claude-code', 'codex-cli', 'copilot-cli', 'antigravity-cli'].map((id) => [id, { mode: state.runtime }])),
+  resolveRuntimeMode: () => ({ mode: state.runtime }),
+}));
 vi.mock('./agent-runtime/chat-drivers', () => ({ resolveChatDriver: () => ({}) }));
 vi.mock('./agent-registry', () => ({ agentRegistry: { get: (id: string) => (id === 'dispatcher' ? { projectPath: '/dispatcher' } : undefined), getAllRegistrations: () => new Map() } }));
 vi.mock('./session-capture-barrier', () => ({ sessionCaptureFor: () => undefined, hasSessionCaptureFailure: () => false, noteSessionCaptureFailure: () => {} }));
