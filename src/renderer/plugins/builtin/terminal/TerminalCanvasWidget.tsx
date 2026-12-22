@@ -19,8 +19,7 @@ import { WidgetPicker, PickerBack, projectRows } from '../canvas/WidgetPicker';
 import { findRemoteWorktree, findRemoteWorktreeByRef, listRemoteWorktrees, unownedWorktrees } from '../canvas/remote-worktrees';
 import { Button } from '../../../components/Button';
 import { Tooltip } from '../../../components/Tooltip';
-
-type TerminalStatus = 'starting' | 'running' | 'exited';
+import { TerminalSessionPane, useShellSession, useShellExit, shellStatusLabel, shellStatusDotClass } from './TerminalSessionPane';
 
 /**
  * Create a TerminalIO adapter that routes PTY operations through the
@@ -106,10 +105,7 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
   const [worktrees, setWorktrees] = useState<GitWorktreeEntry[]>([]);
   const [remoteWorktrees, setRemoteWorktrees] = useState<RemoteWorktreeEntry[]>([]);
   const [loadingWorktrees, setLoadingWorktrees] = useState(true);
-  const [status, setStatus] = useState<TerminalStatus>('starting');
-  const [replayVersion, setReplayVersion] = useState(0);
-  const [exitCode, setExitCode] = useState<number | null>(null);
-  const spawnedRef = useRef(false);
+  const { status, exitCode, generation, remember, forget, resume, markStarting, markExited, start, attach, restart } = useShellSession();
 
   const sessionId = `canvas-widget-terminal:${widgetId}`;
 
@@ -170,107 +166,104 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
 
   // Spawn or reconnect when cwd is set
   const spawnTerminal = useCallback(async (dir: string) => {
-    setStatus('starting');
-    setExitCode(null);
-    try {
-      if (remote.isRemote && remote.satelliteId && remote.originalProjectId) {
-        if (worktreeId) {
-          await api.annex.ptySpawnShell(
-            remote.satelliteId, sessionId, remote.originalProjectId, undefined, worktreeId,
-          );
-        } else {
-          // A card made on the host names its worktree's folder; resolve by owning agent or opaque worktreeId.
-          let agentId = shellAgentId;
-          let resolvedWorktreeId: string | undefined;
-          if (!agentId && dir !== '__remote__' && dir !== activeProject?.path) {
-            const entries = await listRemoteWorktrees(remote.satelliteId, remote.originalProjectId);
-            agentId = findRemoteWorktree(entries, dir)?.agentId;
-            if (!agentId) {
-              const matched = findRemoteWorktreeByRef(entries, dir);
-              if (matched && isValidRemoteWorktreeId(matched.worktreeId)) {
-                resolvedWorktreeId = matched.worktreeId;
-              }
-            }
-            if (!agentId && !resolvedWorktreeId) throw new Error('This computer can\u2019t open that worktree. Choose another folder.');
-          }
-          if (resolvedWorktreeId) {
+    await start({
+      run: async () => {
+        if (remote.isRemote && remote.satelliteId && remote.originalProjectId) {
+          if (worktreeId) {
             await api.annex.ptySpawnShell(
-              remote.satelliteId, sessionId, remote.originalProjectId, undefined, resolvedWorktreeId,
+              remote.satelliteId, sessionId, remote.originalProjectId, undefined, worktreeId,
             );
           } else {
-            await api.annex.ptySpawnShell(
-              remote.satelliteId, sessionId, remote.originalProjectId, agentId,
-            );
+            // A card made on the host names its worktree's folder; resolve by owning agent or opaque worktreeId.
+            let agentId = shellAgentId;
+            let resolvedWorktreeId: string | undefined;
+            if (!agentId && dir !== '__remote__' && dir !== activeProject?.path) {
+              const entries = await listRemoteWorktrees(remote.satelliteId, remote.originalProjectId);
+              agentId = findRemoteWorktree(entries, dir)?.agentId;
+              if (!agentId) {
+                const matched = findRemoteWorktreeByRef(entries, dir);
+                if (matched && isValidRemoteWorktreeId(matched.worktreeId)) {
+                  resolvedWorktreeId = matched.worktreeId;
+                }
+              }
+              if (!agentId && !resolvedWorktreeId) throw new Error('This computer can\u2019t open that worktree. Choose another folder.');
+            }
+            if (resolvedWorktreeId) {
+              await api.annex.ptySpawnShell(
+                remote.satelliteId, sessionId, remote.originalProjectId, undefined, resolvedWorktreeId,
+              );
+            } else {
+              await api.annex.ptySpawnShell(
+                remote.satelliteId, sessionId, remote.originalProjectId, agentId,
+              );
+            }
           }
+        } else {
+          await window.clubhouse.pty.spawnShell(sessionId, dir);
         }
-      } else {
-        await window.clubhouse.pty.spawnShell(sessionId, dir);
-      }
-      setReplayVersion((version) => version + 1);
-      setStatus('running');
-    } catch (err) {
-      useToastStore.getState().addToast(`Could not open terminal: ${err instanceof Error ? err.message : String(err)}`, 'error');
-      setStatus('exited');
-    }
-  }, [sessionId, remote, api.annex, shellAgentId, worktreeId, activeProject?.path]);
+      },
+      onError: (err) => {
+        useToastStore.getState().addToast(`Could not open terminal: ${err instanceof Error ? err.message : String(err)}`, 'error');
+      },
+    });
+  }, [sessionId, remote, api.annex, shellAgentId, worktreeId, activeProject?.path, start]);
 
   useEffect(() => {
     if (!cwd) return;
-    if (spawnedRef.current) {
-      setStatus('running');
-      return;
-    }
+    if (resume(sessionId)) return;
     if (remote.isRemote) {
-      spawnedRef.current = true;
+      remember(sessionId);
       void spawnTerminal(cwd);
       return;
     }
     let active = true;
     const io = remoteIO ?? window.clubhouse.pty;
-    io.getBuffer(sessionId).then((buf: string) => {
-      if (!active) return;
-      if (buf && buf.length > 0) {
-        setStatus('running');
-      } else {
-        spawnTerminal(cwd);
-      }
-      spawnedRef.current = true;
+    attach({
+      getBuffer: () => io.getBuffer(sessionId),
+      isCurrent: () => active,
+      onAlive: () => remember(sessionId),
+      onMissing: () => {
+        void spawnTerminal(cwd);
+        remember(sessionId);
+      },
     });
     return () => { active = false; };
-  }, [sessionId, cwd, spawnTerminal, remoteIO, remote.isRemote]);
+  }, [sessionId, cwd, spawnTerminal, remoteIO, remote.isRemote, resume, remember, attach]);
 
   useEffect(() => {
     const previous = previousConnectionState.current;
     previousConnectionState.current = remoteConnectionState;
     if (!remote.isRemote || !cwd || previous === remoteConnectionState) return;
-    if (previous === 'connected') setStatus('starting');
+    if (previous === 'connected') markStarting();
     if (remoteConnectionState === 'connected') void spawnTerminal(cwd);
-  }, [remoteConnectionState, remote.isRemote, cwd, spawnTerminal]);
+  }, [remoteConnectionState, remote.isRemote, cwd, spawnTerminal, markStarting]);
 
   // Listen for exit
-  useEffect(() => {
-    if (!cwd) return;
+  const subscribeExit = useCallback((onExit: (code: number) => void) => {
+    if (!cwd) return undefined;
     const io = remoteIO ?? window.clubhouse.pty;
-    const removeListener = io.onExit((id: string, code: number) => {
-      if (id === sessionId) {
-        setStatus('exited');
-        setExitCode(code);
-      }
+    return io.onExit((id: string, code: number) => {
+      if (id === sessionId) onExit(code);
     });
-    return removeListener;
   }, [sessionId, cwd, remoteIO]);
+  useShellExit(subscribeExit, markExited);
+
+  const killShell = useCallback(async () => {
+    if (remote.isRemote && remote.satelliteId) await window.clubhouse.annexClient.ptyCloseShell(remote.satelliteId, sessionId);
+    else await window.clubhouse.pty.kill(sessionId);
+  }, [remote.isRemote, remote.satelliteId, sessionId]);
 
   const handleRestart = useCallback(async () => {
     if (!cwd) return;
-    spawnedRef.current = false;
-    try {
-      if (remote.isRemote && remote.satelliteId) await window.clubhouse.annexClient.ptyCloseShell(remote.satelliteId, sessionId);
-      else await window.clubhouse.pty.kill(sessionId);
-      await spawnTerminal(cwd);
-    } catch (error) {
-      useToastStore.getState().addToast(`Could not restart terminal: ${error instanceof Error ? error.message : String(error)}`, 'error');
-    }
-  }, [sessionId, cwd, spawnTerminal, remote.isRemote]);
+    await restart({
+      sessionId,
+      kill: killShell,
+      start: () => spawnTerminal(cwd),
+      onError: (error) => {
+        useToastStore.getState().addToast(`Could not restart terminal: ${error instanceof Error ? error.message : String(error)}`, 'error');
+      },
+    });
+  }, [sessionId, cwd, spawnTerminal, killShell, restart]);
 
   const handleSelectProject = useCallback((pid: string) => {
     setWorktrees([]);
@@ -286,15 +279,14 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
   const closeTerminal = useCallback(async () => {
     if (!cwd) return true;
     try {
-      if (remote.isRemote && remote.satelliteId) await window.clubhouse.annexClient.ptyCloseShell(remote.satelliteId, sessionId);
-      else await window.clubhouse.pty.kill(sessionId);
-      spawnedRef.current = false;
+      await killShell();
+      forget(sessionId);
       return true;
     } catch (error) {
       useToastStore.getState().addToast(`Could not close terminal: ${error instanceof Error ? error.message : String(error)}`, 'error');
       return false;
     }
-  }, [cwd, remote.isRemote, remote.satelliteId, sessionId]);
+  }, [cwd, killShell, forget, sessionId]);
 
   const handleBackToProjects = useCallback(async () => {
     if (await closeTerminal()) onUpdateMetadata({ projectId: null, cwd: null, shellAgentId: null, ...(worktreeId !== undefined && { worktreeId: null }) });
@@ -395,30 +387,21 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
         <span className="flex-1" />
         <span className="flex items-center gap-1.5 px-1.5 text-xs text-ctp-overlay1 flex-shrink-0" data-testid="canvas-terminal-status">
           <span
-            className={`w-2 h-2 rounded-full flex-shrink-0 ${
-              status === 'running' ? 'bg-ctp-success'
-                : status === 'exited' ? (exitCode ? 'bg-ctp-error' : 'border border-ctp-overlay0')
-                : 'border border-ctp-info'
-            }`}
+            className={`w-2 h-2 rounded-full flex-shrink-0 ${shellStatusDotClass(status, exitCode)}`}
             aria-hidden="true"
           />
-          {status === 'running' ? 'Running'
-            : status === 'exited' ? `Exited${exitCode !== null ? ` (${exitCode})` : ''}`
-            : 'Starting'}
+          {shellStatusLabel(status, exitCode)}
         </span>
         <Tooltip content="Restart terminal">
           <Button kind="quiet" aria-label="Restart terminal" icon={<RestartIcon />} onClick={handleRestart} />
         </Tooltip>
       </div>
-      <div className="flex-1 min-h-0">
-        {status !== 'starting' ? (
-          <ShellTerminal key={replayVersion} sessionId={sessionId} focused={true} io={remoteIO} remoteWindowsPty={remoteWindowsPty} />
-        ) : (
-          <div className="flex items-center justify-center h-full text-ctp-overlay1 text-xs">
-            Starting terminal
-          </div>
-        )}
-      </div>
+      <TerminalSessionPane
+        status={status}
+        Terminal={ShellTerminal}
+        terminalProps={{ sessionId, focused: true, io: remoteIO, remoteWindowsPty }}
+        replayKey={generation}
+      />
     </div>
   );
 }

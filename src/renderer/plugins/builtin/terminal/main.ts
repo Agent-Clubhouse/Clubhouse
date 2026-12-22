@@ -3,6 +3,7 @@ import type { PluginContext, PluginAPI, PluginModule } from '../../../../shared/
 import { terminalState, makeSessionId, MAX_TERMINAL_SESSIONS } from './state';
 import type { TerminalTarget } from './state';
 import { TerminalCanvasWidget } from './TerminalCanvasWidget';
+import { TerminalSessionPane, useShellSession, useShellExit, shellStatusLabel, shellStatusTextClass } from './TerminalSessionPane';
 import { useChromeScope } from '../../../chrome/scope';
 import { useChromeFlagStore } from '../../../chrome/chromeFlag';
 import { useChromeStore } from '../../../chrome/chromeStore';
@@ -10,8 +11,6 @@ import { rendererLog } from '../../renderer-logger';
 import { remoteTerminalAgentId, useRemoteTerminalState, isRemoteProjectId, parseRemoteTerminalProject } from '../../remote-terminal-target';
 import { listRemoteWorktrees, unownedWorktrees } from '../canvas/remote-worktrees';
 import type { RemoteWorktreeEntry } from '../../../../shared/remote-worktree';
-
-type TerminalStatus = 'starting' | 'running' | 'exited';
 
 /** Set by the mounted MainPanel so the `restart` command restarts its session. */
 let restartAction: (() => void) | null = null;
@@ -259,34 +258,26 @@ export function MainPanel({ api }: { api: PluginAPI }) {
     ? `${scope.agentName} has no worktree, so this is the project root`
     : target.kind === 'project' ? 'project root' : null;
 
-  const [status, setStatus] = useState<TerminalStatus>('starting');
-  const [spawnGeneration, setSpawnGeneration] = useState(0);
-  const [exitCode, setExitCode] = useState<number | null>(null);
+  const { status, exitCode, generation, remember, forget, resume, markStarting, markExited, start, attach, restart: restartShell } = useShellSession();
   const [errorMessage, setErrorMessage] = useState('');
   const [capNotice, setCapNotice] = useState('');
-  const spawnedSessionsRef = useRef(new Set<string>());
 
   const spawnTerminal = useCallback(async (sid: string, dir: string, current: () => boolean = () => true) => {
-    setStatus('starting');
-    setExitCode(null);
     setErrorMessage('');
-    try {
-      if (remote && target.worktreeId) await api.terminal.spawn(sid, dir, undefined, target.worktreeId);
-      else if (remote && target.agentId) await api.terminal.spawn(sid, dir, target.agentId);
-      else await api.terminal.spawn(sid, dir);
-      if (current()) {
-        if (!remote) spawnedSessionsRef.current.add(sid);
-        setSpawnGeneration((generation) => generation + 1);
-        setStatus('running');
-      }
-    } catch (error) {
-      logTerminalFailure('open', remote, terminalFailureClass(error));
-      if (current()) {
-        setStatus('exited');
-        if (remote) setErrorMessage(`Could not open terminal: ${terminalErrorDetail(error)}`);
-      }
-    }
-  }, [api, remote, target.agentId, target.worktreeId]);
+    await start({
+      run: async () => {
+        if (remote && target.worktreeId) await api.terminal.spawn(sid, dir, undefined, target.worktreeId);
+        else if (remote && target.agentId) await api.terminal.spawn(sid, dir, target.agentId);
+        else await api.terminal.spawn(sid, dir);
+      },
+      isCurrent: current,
+      onStarted: () => { if (!remote) remember(sid); },
+      onError: (error) => {
+        logTerminalFailure('open', remote, terminalFailureClass(error));
+        if (current() && remote) setErrorMessage(`Could not open terminal: ${terminalErrorDetail(error)}`);
+      },
+    });
+  }, [api, remote, target.agentId, target.worktreeId, start, remember]);
 
   // Keep at most MAX_TERMINAL_SESSIONS shells per project: close the least
   // recently shown idle ones. A shell running a command is never closed for
@@ -301,7 +292,7 @@ export function MainPanel({ api }: { api: PluginAPI }) {
         if (cancelled || terminalState.sessionCount(projectId) <= MAX_TERMINAL_SESSIONS) return;
         if (await api.terminal.isBusy(candidate).catch(() => true)) continue;
         terminalState.forgetSession(projectId, candidate);
-        spawnedSessionsRef.current.delete(candidate);
+        forget(candidate);
         api.terminal.kill(candidate).catch(() => {});
       }
       if (!cancelled && terminalState.sessionCount(projectId) > MAX_TERMINAL_SESSIONS && !overCapNoticeShown.has(projectId)) {
@@ -311,7 +302,7 @@ export function MainPanel({ api }: { api: PluginAPI }) {
       }
     })();
     return () => { cancelled = true; };
-  }, [api, projectId, sessionId, remote]);
+  }, [api, projectId, sessionId, remote, forget]);
 
   // Close the shells of agents that were deleted (their worktree is gone),
   // unless a command is still running in one.
@@ -323,19 +314,19 @@ export function MainPanel({ api }: { api: PluginAPI }) {
         if (now.has(id)) continue;
         const sid = makeSessionId(projectId, 'agent', id);
         terminalState.forgetSession(projectId, sid);
-        spawnedSessionsRef.current.delete(sid);
+        forget(sid);
         api.terminal.isBusy(sid).then((busy) => { if (!busy) api.terminal.kill(sid).catch(() => {}); }, () => {});
       }
       known = now;
     });
     return () => sub.dispose();
-  }, [api, projectId]);
+  }, [api, projectId, forget]);
 
   // Spawn or reconnect when target changes
   useEffect(() => {
     setErrorMessage('');
     if (remote) {
-      setStatus('starting');
+      markStarting();
       if (connectionState !== 'connected') return;
       let active = true;
       // This operation reattaches first on main; cached output is no proof of
@@ -343,60 +334,47 @@ export function MainPanel({ api }: { api: PluginAPI }) {
       void spawnTerminal(sessionId, cwd, () => active);
       return () => { active = false; };
     }
-    if (spawnedSessionsRef.current.has(sessionId)) {
-      // Already spawned in this lifecycle — just reconnect
-      setStatus('running');
-      return;
-    }
+    // Already spawned in this lifecycle — just reconnect
+    if (resume(sessionId)) return;
 
     let active = true;
     const current = () => active && currentTargetLife.current === targetLife;
     // Check for existing buffer (session alive from previous visit)
-    api.terminal.getBuffer(sessionId).then((buf) => {
-      if (!current()) return;
-      if (buf && buf.length > 0) {
-        setStatus('running');
-        spawnedSessionsRef.current.add(sessionId);
-      } else {
-        void spawnTerminal(sessionId, cwd, current);
-      }
+    attach({
+      getBuffer: () => api.terminal.getBuffer(sessionId),
+      isCurrent: current,
+      onAlive: () => remember(sessionId),
+      onMissing: () => { void spawnTerminal(sessionId, cwd, current); },
     });
     return () => { active = false; };
-  }, [api, sessionId, cwd, spawnTerminal, remote, connectionState, connectionGeneration, targetLife]);
+  }, [api, sessionId, cwd, spawnTerminal, remote, connectionState, connectionGeneration, targetLife, markStarting, resume, attach, remember]);
 
   // Listen for exit
-  useEffect(() => {
-    const sub = api.terminal.onExit(sessionId, (code) => {
-      setStatus('exited');
-      setExitCode(code);
-    });
+  const subscribeExit = useCallback((onExit: (code: number) => void) => {
+    const sub = api.terminal.onExit(sessionId, onExit);
     return () => sub.dispose();
   }, [api, sessionId]);
+  useShellExit(subscribeExit, markExited);
 
   const handleRestart = useCallback(async () => {
     const current = () => currentTargetLife.current === targetLife;
-    if (remote) {
-      try {
-        await api.terminal.kill(sessionId);
-        if (current()) await spawnTerminal(sessionId, cwd, current);
-      } catch (error) {
+    await restartShell({
+      sessionId,
+      kill: () => api.terminal.kill(sessionId),
+      start: () => spawnTerminal(sessionId, cwd, current),
+      isCurrent: current,
+      onError: remote ? (error) => {
         logTerminalFailure('restart', remote, terminalFailureClass(error));
         if (current()) setErrorMessage(`Could not restart terminal: ${terminalErrorDetail(error)}`);
-      }
-      return;
-    }
-    spawnedSessionsRef.current.delete(sessionId);
-    await api.terminal.kill(sessionId);
-    if (current()) await spawnTerminal(sessionId, cwd, current);
-  }, [api, sessionId, cwd, spawnTerminal, remote, targetLife]);
+      } : undefined,
+    });
+  }, [api, sessionId, cwd, spawnTerminal, remote, targetLife, restartShell]);
 
   useEffect(() => {
     const restart = () => { void handleRestart(); };
     restartAction = restart;
     return () => { if (restartAction === restart) restartAction = null; };
   }, [handleRestart]);
-
-  const ShellTerminal = api.terminal.ShellTerminal;
 
   // Dynamic title: show target context
   useEffect(() => {
@@ -407,13 +385,6 @@ export function MainPanel({ api }: { api: PluginAPI }) {
     }
     return () => api.window.resetTitle();
   }, [api, target.kind, target.label]);
-
-  const statusLabel =
-    status === 'starting' ? 'Starting' :
-    status === 'running' ? 'Running' :
-    `Exited${exitCode !== null ? ` (${exitCode})` : ''}`;
-
-  const statusColor = status === 'exited' ? 'text-ctp-red' : 'text-ctp-overlay1';
 
   return React.createElement('div', { className: 'flex flex-col h-full bg-ctp-base', 'data-testid': 'terminal-main-panel' },
     // Toolbar: the cwd, not the name the breadcrumb already shows
@@ -427,7 +398,7 @@ export function MainPanel({ api }: { api: PluginAPI }) {
       }, displayPath(cwd)),
       rootNote && React.createElement('span', { className: 'truncate flex-shrink min-w-0', 'data-testid': 'terminal-root-note' }, rootNote),
       React.createElement('span', { className: 'ml-auto flex items-center gap-1.5 flex-shrink-0' },
-        React.createElement('span', { className: statusColor, 'data-testid': 'terminal-status' }, statusLabel),
+        React.createElement('span', { className: shellStatusTextClass(status), 'data-testid': 'terminal-status' }, shellStatusLabel(status, exitCode)),
         React.createElement('button', {
           type: 'button',
           className: 'h-7 flex items-center gap-1.5 px-2 rounded-md text-xs text-ctp-subtext1 hover:text-ctp-text hover:bg-surface-0 transition-colors focus-ring',
@@ -456,11 +427,12 @@ export function MainPanel({ api }: { api: PluginAPI }) {
     errorMessage && React.createElement('div', { role: 'alert', className: 'px-3 py-1 text-xs text-ctp-red break-words' }, errorMessage),
     capNotice && React.createElement('div', { role: 'status', className: 'px-3 py-1 text-xs text-ctp-subtext1' }, capNotice),
     // Terminal body
-    React.createElement('div', { className: 'flex-1 min-h-0' },
-      status !== 'starting'
-        ? React.createElement(ShellTerminal, { key: `${sessionId}:${spawnGeneration}`, sessionId, focused: true })
-        : React.createElement('div', { className: 'flex items-center justify-center h-full text-ctp-overlay1 text-xs' }, 'Starting terminal'),
-    ),
+    React.createElement(TerminalSessionPane<{ sessionId: string; focused?: boolean }>, {
+      status,
+      Terminal: api.terminal.ShellTerminal,
+      terminalProps: { sessionId, focused: true },
+      replayKey: `${sessionId}:${generation}`,
+    }),
   );
 }
 
