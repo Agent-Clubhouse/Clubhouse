@@ -32,8 +32,10 @@
  * survives a restart. Clear chat leaves it alone; Forget everything drops the
  * held news (clearHeldNews).
  */
-import * as fs from 'fs';
+import * as fsp from 'fs/promises';
 import * as path from 'path';
+import { replaceFile } from '../../util/atomic-file';
+import { readStateFileSync, setAsideStateFileSync } from '../../util/state-file-backup';
 import { getBaseDirPath } from '../base-dir';
 import { appLog } from '../log-service';
 import { recordNewsTriage } from '../../telemetry/dispatcher-telemetry';
@@ -104,40 +106,83 @@ export function isChatHold(decision: ChatDecision | null): decision is ChatHold 
 // ── Triage state ──────────────────────────────────────────────────────────
 
 let state: TriageState | null = null;
+let loaded = false;
+/** Held news was forgotten before the file could be read, so its held news is dropped too. */
+let heldForgotten = false;
 let saving: Promise<void> = Promise.resolve();
 
 export function getNewsStatePath(): string {
   return path.join(getBaseDirPath(), 'dispatcher-news.json');
 }
 
-function readState(): TriageState {
-  if (state) return state;
-  try {
-    const parsed = JSON.parse(fs.readFileSync(getNewsStatePath(), 'utf8')) as Partial<TriageState>;
-    // An older file's `openRequests` count is left behind: requests are keyed now (dispatcher-requests).
-    state = {
-      held: Array.isArray(parsed.held) ? parsed.held.filter((h) => h && typeof h.text === 'string' && typeof h.at === 'number') : [],
-      shown: Array.isArray(parsed.shown) ? parsed.shown.filter((h) => h && typeof h.text === 'string' && typeof h.at === 'number') : [],
-      ...(typeof parsed.lastCheckInAt === 'number' && { lastCheckInAt: parsed.lastCheckInAt }),
-    };
-  } catch {
-    // telemetry-exempt: no file yet, or one that can't be read: start empty.
-    state = emptyTriageState();
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function parseState(text: string): TriageState {
+  const file = JSON.parse(text) as Partial<TriageState> | null;
+  if (!file || typeof file !== 'object' || Array.isArray(file)
+    || [file.held, file.shown].some((list) => list !== undefined && !Array.isArray(list))) {
+    throw new Error('Not a Dispatcher news file');
   }
+  const valid = (h: HeldNews) => h && typeof h.text === 'string' && typeof h.at === 'number';
+  // An older file's `openRequests` count is left behind: requests are keyed now (dispatcher-requests).
+  return {
+    held: (file.held ?? []).filter(valid),
+    shown: (file.shown ?? []).filter(valid),
+    ...(typeof file.lastCheckInAt === 'number' && { lastCheckInAt: file.lastCheckInAt }),
+  };
+}
+
+/** Not marked loaded while the file can't be read or set aside, so nothing is saved over it. */
+function readState(): TriageState {
+  if (loaded && state) return state;
+  const file = getNewsStatePath();
+  const read = readStateFileSync(file, { parse: parseState });
+  if (read.state === 'io-failed') {
+    appLog(NS, 'warn', 'Dispatcher news state not read', { meta: { error: errorText(read.error) } });
+    return (state ??= emptyTriageState());
+  }
+  if (read.state === 'corrupt') {
+    appLog(NS, 'warn', 'Dispatcher news state is damaged; setting it aside', { meta: { error: errorText(read.error) } });
+    try {
+      setAsideStateFileSync(file, { setAsidePath: (attempt) => `${file}.corrupt-${Date.now()}-${attempt}` });
+    } catch (err) {
+      // telemetry-exempt: logged; the damaged file stays where it is and is not saved over
+      appLog(NS, 'warn', 'Damaged Dispatcher news state not set aside', { meta: { error: errorText(err) } });
+      return (state ??= emptyTriageState());
+    }
+  }
+  loaded = true;
+  const saved = read.state === 'good' ? read.value : emptyTriageState();
+  if (!state) return (state = saved);
+  // What was held or shown while the file couldn't be read adds to what it holds.
+  const lastCheckInAt = state.lastCheckInAt ?? saved.lastCheckInAt;
+  state = {
+    held: [...(heldForgotten ? [] : saved.held), ...state.held],
+    shown: [...saved.shown, ...state.shown],
+    ...(lastCheckInAt !== undefined && { lastCheckInAt }),
+  };
+  persist(state);
   return state;
 }
 
 function writeState(next: TriageState): void {
   state = next;
+  const current = readState();
+  if (loaded) persist(current);
+}
+
+function persist(next: TriageState): void {
   const file = getNewsStatePath();
   const body = JSON.stringify(next, null, 2);
   saving = saving.then(async () => {
     try {
-      await fs.promises.mkdir(path.dirname(file), { recursive: true });
-      await fs.promises.writeFile(file, body, 'utf8');
+      await fsp.mkdir(path.dirname(file), { recursive: true });
+      await replaceFile(file, body, undefined);
     } catch (err) {
       // telemetry-exempt: the state stays in memory for this run; logged
-      appLog(NS, 'warn', 'Dispatcher news state not saved', { meta: { error: err instanceof Error ? err.message : String(err) } });
+      appLog(NS, 'warn', 'Dispatcher news state not saved', { meta: { error: errorText(err) } });
     }
   });
 }
@@ -153,6 +198,7 @@ export function heldNews(): readonly HeldNews[] {
  */
 export function clearHeldNews(): number {
   const current = readState();
+  if (!loaded) heldForgotten = true;
   const dropped = current.held.length;
   if (dropped > 0) writeState({ ...current, held: [] });
   return dropped;
@@ -356,6 +402,8 @@ export async function _resetDispatcherNewsForTesting(): Promise<void> {
   uninstall = null;
   clearAgentMessages();
   state = null;
+  loaded = false;
+  heldForgotten = false;
   saving = Promise.resolve();
 }
 

@@ -1,5 +1,6 @@
 import * as fsp from 'fs/promises';
 import { replaceFile } from '../../util/atomic-file';
+import { readStateFileSync, setAsideStateFileSync } from '../../util/state-file-backup';
 /**
  * The Dispatcher's usage, split into conversations and background work
  * (#3040). Counted from the chat events of its two agents: each finished turn
@@ -18,7 +19,6 @@ import { replaceFile } from '../../util/atomic-file';
  * terminal publishes no chat events, so it counts nothing.
  */
 import { TurnModel } from '../../telemetry/turn-model';
-import * as fs from 'fs';
 import * as path from 'path';
 import type { ChatEvent, TokenUsage } from '../../../shared/chat';
 import { emptyUsageSplit, type DispatcherUsageKind, type DispatcherUsageSplit, type DispatcherUsageTotals } from '../../../shared/dispatcher-usage';
@@ -73,26 +73,63 @@ function now(): number {
   return deps?.now() ?? Date.now();
 }
 
+function parseUsage(text: string): { days?: Record<string, DispatcherUsageSplit> } {
+  const file = JSON.parse(text) as { days?: Record<string, DispatcherUsageSplit> } | null;
+  const isRecord = (v: unknown) => !!v && typeof v === 'object' && !Array.isArray(v);
+  if (!file || !isRecord(file) || (file.days !== undefined && !isRecord(file.days))) throw new Error('Not Dispatcher usage totals');
+  return file;
+}
+
+function sumTotals(a: DispatcherUsageTotals, b: DispatcherUsageTotals): DispatcherUsageTotals {
+  const sum = { ...a };
+  for (const key of ['turns', 'turnsWithoutUsage', 'input', 'cachedInput', 'cacheWrite', 'output', 'reasoning', 'costUsd'] as const) sum[key] += b[key];
+  if (b.costIsEstimate) sum.costIsEstimate = true;
+  return sum;
+}
+
+/** Not marked loaded while the file can't be read or set aside, so nothing is saved over it. */
 function load(): void {
   if (loaded) return;
-  loaded = true;
-  try {
-    const raw = JSON.parse(fs.readFileSync(usageFile(), 'utf-8')) as { days?: Record<string, DispatcherUsageSplit> };
-    for (const [day, split] of Object.entries(raw.days ?? {})) {
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !split) continue;
-      const base = emptyUsageSplit(day);
-      days.set(day, {
-        day,
-        conversations: { ...base.conversations, ...split.conversations },
-        background: { ...base.background, ...split.background },
-      });
-    }
-  } catch (err) {
-    // telemetry-exempt: no file yet, or an unreadable one, starts the totals over
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-      appLog('core:dispatcher', 'warn', 'Could not read the Dispatcher usage totals', { meta: { error: err instanceof Error ? err.message : String(err) } });
+  const file = usageFile();
+  const read = readStateFileSync(file, { parse: parseUsage });
+  if (read.state === 'io-failed') {
+    appLog('core:dispatcher', 'warn', 'Could not read the Dispatcher usage totals', { meta: { error: errorText(read.error) } });
+    return;
+  }
+  if (read.state === 'corrupt') {
+    appLog('core:dispatcher', 'warn', 'The Dispatcher usage totals are damaged; setting them aside', { meta: { error: errorText(read.error) } });
+    try {
+      setAsideStateFileSync(file, { setAsidePath: (attempt) => `${file}.corrupt-${Date.now()}-${attempt}` });
+    } catch (err) {
+      // telemetry-exempt: logged; the damaged file stays where it is and is not saved over
+      appLog('core:dispatcher', 'warn', 'Could not set aside the damaged Dispatcher usage totals', { meta: { error: errorText(err) } });
+      return;
     }
   }
+  loaded = true;
+  // Turns counted while the file couldn't be read still have to be saved.
+  if (days.size > 0) scheduleSave();
+  if (read.state !== 'good') return;
+  for (const [day, split] of Object.entries(read.value.days ?? {})) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !split) continue;
+    const base = emptyUsageSplit(day);
+    const saved = {
+      day,
+      conversations: { ...base.conversations, ...split.conversations },
+      background: { ...base.background, ...split.background },
+    };
+    // Turns counted while the file couldn't be read add to what it holds.
+    const counted = days.get(day);
+    days.set(day, counted ? {
+      day,
+      conversations: sumTotals(saved.conversations, counted.conversations),
+      background: sumTotals(saved.background, counted.background),
+    } : saved);
+  }
+}
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }
 
 function trim(): void {
@@ -101,6 +138,8 @@ function trim(): void {
 }
 
 async function save(): Promise<void> {
+  load();
+  if (!loaded) return;
   trim();
   const body = { days: Object.fromEntries([...days.entries()].sort(([a], [b]) => a.localeCompare(b))) };
   const target = usageFile();

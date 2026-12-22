@@ -1,5 +1,6 @@
 import * as fsp from 'fs/promises';
 import { replaceFile } from '../../util/atomic-file';
+import { readStateFileSync, setAsideStateFileSync } from '../../util/state-file-backup';
 /**
  * The owner inbox: what Clubhouse holds for an agent that owns helpers.
  *
@@ -10,11 +11,11 @@ import { replaceFile } from '../../util/atomic-file';
  * the owner sleeps or Clubhouse restarts.
  *
  * Kept in `helper-owner-inbox.json` in the Clubhouse folder, written through
- * a temporary file after each change. Nothing here deletes, sleeps or disposes
- * an agent; it only remembers messages.
+ * a temporary file after each change. A file that can't be read is left alone,
+ * and nothing is saved until it has been read; a damaged one is set aside.
+ * Nothing here deletes, sleeps or disposes an agent; it only remembers messages.
  */
 
-import * as fs from 'fs';
 import * as path from 'path';
 import type { ChatQuestion, RoutedMessagePart } from '../../../shared/chat';
 import { getBaseDirPath } from '../base-dir';
@@ -103,24 +104,51 @@ function validItem(i: unknown): i is InboxItem {
     && (x.kind === 'question' || x.kind === 'tap' || x.kind === 'message') && typeof x.at === 'number';
 }
 
+function parseInbox(text: string): Partial<InboxFile> {
+  const file = JSON.parse(text) as Partial<InboxFile> | null;
+  if (!file || typeof file !== 'object' || Array.isArray(file)
+    || [file.routed, file.pending, file.reported].some((list) => list !== undefined && !Array.isArray(list))) {
+    throw new Error('Not a helper owner inbox');
+  }
+  return file;
+}
+
+/** Not marked loaded while the file can't be read or set aside, so nothing is saved over it. */
 function load(): void {
   if (loaded) return;
-  loaded = true;
-  try {
-    const raw = JSON.parse(fs.readFileSync(inboxFile(), 'utf-8')) as Partial<InboxFile>;
-    const cutoff = inboxNow() - ROUTED_QUESTION_TTL_MS;
-    for (const r of raw.routed ?? []) if (validRecord(r) && r.at >= cutoff) routed.set(r.id, r);
-    pending = (raw.pending ?? []).filter(validItem);
-    for (const id of raw.reported ?? []) if (typeof id === 'string') reported.add(id);
-  } catch (err) {
-    // telemetry-exempt: no file yet, or an unreadable one, starts empty
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-      appLog('core:orchestration', 'warn', 'Could not read the helper owner inbox', { meta: { error: errorText(err) } });
+  const file = inboxFile();
+  const read = readStateFileSync(file, { parse: parseInbox });
+  if (read.state === 'io-failed') {
+    appLog('core:orchestration', 'warn', 'Could not read the helper owner inbox', { meta: { error: errorText(read.error) } });
+    return;
+  }
+  if (read.state === 'corrupt') {
+    appLog('core:orchestration', 'warn', 'The helper owner inbox is damaged; setting it aside', { meta: { error: errorText(read.error) } });
+    try {
+      setAsideStateFileSync(file, { setAsidePath: (attempt) => `${file}.corrupt-${Date.now()}-${attempt}` });
+    } catch (err) {
+      // telemetry-exempt: logged; the damaged file stays where it is and is not saved over
+      appLog('core:orchestration', 'warn', 'Could not set aside the damaged helper owner inbox', { meta: { error: errorText(err) } });
+      return;
     }
   }
+  loaded = true;
+  if (read.state !== 'good') return;
+  const raw = read.value;
+  const cutoff = inboxNow() - ROUTED_QUESTION_TTL_MS;
+  // Anything added while the file couldn't be read is newer than what it holds, and still has to be saved.
+  if (routed.size + pending.length + reported.size > 0) scheduleSave();
+  for (const r of raw.routed ?? []) if (validRecord(r) && r.at >= cutoff && !routed.has(r.id)) routed.set(r.id, r);
+  const added = pending;
+  const saved = (raw.pending ?? []).filter(validItem).filter((s) => !added.some((i) => i.id === s.id
+    || (i.kind === 'tap' && s.kind === 'tap' && !!i.helperId && i.helperId === s.helperId && i.ownerId === s.ownerId)));
+  pending = [...saved, ...added];
+  for (const id of raw.reported ?? []) if (typeof id === 'string') reported.add(id);
 }
 
 async function save(): Promise<void> {
+  load();
+  if (!loaded) return;
   const body: InboxFile = { version: 1, routed: [...routed.values()], pending, reported: [...reported] };
   const target = inboxFile();
   try {
