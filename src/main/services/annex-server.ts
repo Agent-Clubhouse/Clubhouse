@@ -5955,7 +5955,8 @@ async function handleDurableDeleteRoute(ctx: AnnexRouteContext, match: RegExpMat
   const project = await findProjectById(projectId);
   if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
   readJsonBody(ctx, async (body) => {
-    const mode = body.mode ?? 'force';
+    // No default: a request that names no mode must not delete anything (#4504).
+    const mode = body.mode;
     if (!isAgentDeleteMode(mode)) { sendOperationRefusal(ctx, body, owner, 400, { error: 'invalid_mode' }); return; }
     // A patch is written to a file chosen on this machine, which a remote can't do.
     if (mode === 'save-patch') { sendOperationRefusal(ctx, body, owner, 400, { error: 'save_patch_needs_file' }); return; }
