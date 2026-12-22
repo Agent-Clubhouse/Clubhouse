@@ -3,10 +3,6 @@
  * "Claude: one driver, two transports"). Both run the user's own `claude`
  * and emit the same normalized events.
  */
-import { ClaudeSdkTransport } from './sdk-transport';
-import { ClaudeStreamTransport } from './stream-transport';
-import type { ClaudeTransport, ClaudeTransportKind, ClaudeTransportOptions } from './transport';
-
 export type * from './events';
 export type {
   ClaudeImageInput,

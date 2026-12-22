@@ -50,7 +50,6 @@ import { observeHelperBurn, predictHelperBurn, readBurnCalibrationIdentity, summ
 const HOUR_MS = 60 * 60_000;
 let budgetWindowStart = 0;
 let budgetUsed = 0;
-let budgetDropped = 0;
 let clock: () => number = Date.now;
 
 /** Local recording is on, at a level that records standard events. */
@@ -68,10 +67,7 @@ function admit(): boolean {
     budgetWindowStart = t;
     budgetUsed = 0;
   }
-  if (budgetUsed >= HELPER_TELEMETRY_LIMITS.maxEventsPerHour) {
-    budgetDropped++;
-    return false;
-  }
+  if (budgetUsed >= HELPER_TELEMETRY_LIMITS.maxEventsPerHour) return false;
   budgetUsed++;
   return true;
 }
@@ -812,7 +808,6 @@ export function _resetHelperUsageForTests(options: { now?: () => number } = {}):
   providerQuotaSampleTimes.clear();
   budgetWindowStart = 0;
   budgetUsed = 0;
-  budgetDropped = 0;
   clock = options.now ?? Date.now;
   ledger._resetLedgerForTests();
 }
