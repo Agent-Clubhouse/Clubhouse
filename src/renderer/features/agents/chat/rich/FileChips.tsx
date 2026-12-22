@@ -18,18 +18,15 @@ import { createPortal } from 'react-dom';
 import type { ChatFileInfo, ChatFilePreview, ChatFileUnavailable } from '../../../../../shared/chat';
 import { LAYER_PORTAL_ATTR } from '../../../../components/layers';
 import { Button } from '../../../../components/Button';
-import { ZipListingPreview } from '../../../../components/ZipListingPreview';
 import { useAgentStore } from '../../../../stores/agentStore';
 import { isRemoteAgentId, isRemoteProjectId } from '../../../../stores/remoteProjectStore';
-import { MarkdownPreview } from '../../../../plugins/builtin/files/MarkdownPreview';
-import { HtmlPreview } from '../../../../components/HtmlPreview';
+import { FileContentView } from '../../../files/FileContentView';
 import { isHtmlFile } from '../../../../utils/html-preview';
 import { languageFromPath, ReadOnlyMonacoEditor } from '../../../../plugins/builtin/canvas/ReadOnlyMonacoEditor';
 import { rendererLog } from '../../../../plugins/renderer-logger';
 import { openActiveAgentPanelFile } from '../../../../chrome/agentPanelChatBridge';
 import { findFilePaths, namesFileClearly, wholeFilePath, type FilePathMatch } from './file-paths';
 import { dataUrlOf } from './media';
-import { PdfPreview } from './PdfPreview';
 import type { TextMatcher } from './text-enrich';
 
 const PATH_ATTR = 'data-chat-path';
@@ -263,7 +260,7 @@ function PreviewBodyContent({ preview, target, showOpenHint = true, allowLocalFi
     void dataUrlOf({ mimeType: preview.mimeType, data: preview.data }).then((v) => { if (!cancelled) setSrc(v); }, () => { if (!cancelled) { setSrc(null); setEncodeFailedFor(preview); } });
     return () => { cancelled = true; };
   }, [preview]);
-  if (preview.kind === 'zip') return <ZipListingPreview preview={preview} />;
+  if (preview.kind === 'zip') return <FileContentView host="chat-preview" view={{ kind: 'zip', preview }} />;
   if (preview.kind === 'text' && preview.text !== undefined) {
     const markdown = preview.mimeType ? preview.mimeType === 'text/markdown' : languageFromPath(target.path) === 'markdown';
     const html = allowHtmlPreview && preview.previewUnavailableReason !== 'html_preview_unavailable' && isHtmlFile(target.path);
@@ -289,24 +286,20 @@ function PreviewBodyContent({ preview, target, showOpenHint = true, allowLocalFi
           </div>
         </div>}
         <div className="flex-1 min-h-[200px] overflow-hidden" data-testid="chat-file-preview-text">
-          {html && mode === 'preview' ? <HtmlPreview partial={!!preview.truncated} content={preview.text} identity={identity ?? target.path} target={htmlTarget ?? { path: target.path, agentId: agentId ?? undefined }} /> : markdown && mode === 'preview'
-            ? <MarkdownPreview content={preview.text} allowLocalFiles={allowLocalFiles} allowLocalImages={false} />
-            : <ReadOnlyMonacoEditor value={preview.text} filePath={target.path} {...(target.line !== undefined && { reveal: { line: target.line, ...(target.col !== undefined && { column: target.col }) } })} />}
+          <FileContentView host="chat-preview" view={html && mode === 'preview'
+            ? { kind: 'html', partial: !!preview.truncated, content: preview.text, identity: identity ?? target.path, target: htmlTarget ?? { path: target.path, agentId: agentId ?? undefined } }
+            : markdown && mode === 'preview'
+              ? { kind: 'markdown', content: preview.text, allowLocalFiles, allowLocalImages: false }
+              : { kind: 'slot', node: <ReadOnlyMonacoEditor value={preview.text} filePath={target.path} {...(target.line !== undefined && { reveal: { line: target.line, ...(target.col !== undefined && { column: target.col }) } })} /> }} />
         </div>
         {note && <div className="px-3 py-1 text-[11.5px] text-ctp-overlay1 border-t border-surface-0" data-testid="chat-file-preview-note">{note}</div>}
       </div>
     );
   }
-  if (src && preview.kind === 'image') {
-    return <div className="flex-1 min-h-0 flex items-center justify-center bg-ctp-crust p-2"><img src={src} alt="" className="max-w-full max-h-[340px] object-contain" data-testid="chat-file-preview-image" /></div>;
+  if (src && (preview.kind === 'image' || preview.kind === 'video' || preview.kind === 'audio')) {
+    return <FileContentView host="chat-preview" view={{ kind: preview.kind, src }} />;
   }
-  if (src && preview.kind === 'video') {
-    return <div className="flex-1 min-h-0 flex items-center justify-center bg-ctp-crust"><video src={src} controls className="max-w-full max-h-[340px]" data-testid="chat-file-preview-video" /></div>;
-  }
-  if (preview.kind === 'pdf' && preview.data) return <PdfPreview data={preview.data} />;
-  if (src && preview.kind === 'audio') {
-    return <div className="p-4"><audio src={src} controls className="w-full" data-testid="chat-file-preview-audio" /></div>;
-  }
+  if (preview.kind === 'pdf' && preview.data) return <FileContentView host="chat-preview" view={{ kind: 'pdf', data: preview.data }} />;
   if (preview.data && encodeFailedFor === preview) {
     return <div className="p-4 text-[12.5px] text-ctp-subtext0" data-testid="chat-file-preview-unavailable">This file can&apos;t be previewed here.</div>;
   }

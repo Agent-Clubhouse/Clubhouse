@@ -4,7 +4,7 @@ import { UNSAVED_CHANGES_QUERY_EVENT } from '../../../shared/unsaved-changes';
 import { fileState } from '../../plugins/builtin/files/state';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
-import { installUnsavedFilesGuard } from './unsavedFilesGuard';
+import { installUnsavedFilesGuard, registerUnsavedDraftSource } from './unsavedFilesGuard';
 
 describe('unsavedFilesGuard', () => {
   let remove: () => void;
@@ -96,5 +96,29 @@ describe('unsavedFilesGuard', () => {
     openFile(true);
     expect(unload()).toBe(true);
     expect(window.dispatchEvent(new Event(UNSAVED_CHANGES_QUERY_EVENT, { cancelable: true }))).toBe(false);
+  });
+
+  it('guards another draft source, even after App releases its install, until it is removed', async () => {
+    let names = ['card.ts'];
+    const unregister = registerUnsavedDraftSource({ names: () => names, discard: () => { names = []; } });
+    openFile(true);
+    switchTo('proj-b');
+    const message = screen.getByTestId('plugin-dialog-message').textContent;
+    expect(message).toContain('src/draft.ts');
+    expect(message).toContain('card.ts');
+    await answer('cancel');
+    expect(names).toEqual(['card.ts']);
+
+    remove();
+    fileState.reset();
+    expect(unload()).toBe(true);
+    switchTo('proj-b');
+    await answer('confirm');
+    expect(names).toEqual([]);
+    expect(active()).toBe('proj-b');
+
+    names = ['card.ts'];
+    unregister();
+    expect(unload()).toBe(false);
   });
 });

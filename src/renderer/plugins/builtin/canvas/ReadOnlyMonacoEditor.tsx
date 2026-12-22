@@ -21,9 +21,13 @@ interface ReadOnlyMonacoEditorProps {
   onSave?: (content: string) => void | Promise<void>;
   /** A place to show and select: past the end it stops at the last line. */
   reveal?: EditorLocation;
+  /** Unsaved text to open with in place of `value`, when the editor is created. */
+  draft?: string;
+  /** The editor's text after each edit. */
+  onChange?: (content: string) => void;
 }
 
-export function ReadOnlyMonacoEditor({ value, filePath, readOnly = true, onSave, reveal }: ReadOnlyMonacoEditorProps) {
+export function ReadOnlyMonacoEditor({ value, filePath, readOnly = true, onSave, reveal, draft, onChange }: ReadOnlyMonacoEditorProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<any>(null);
   const monacoRef = useRef<any>(null);
@@ -32,8 +36,8 @@ export function ReadOnlyMonacoEditor({ value, filePath, readOnly = true, onSave,
   const themeIdRef = useRef(themeId);
   // Latest props for the async editor creation and the Cmd+S handler — props can
   // change while Monaco is loading, and the keybinding outlives the mount render.
-  const latestPropsRef = useRef({ value, filePath, readOnly, onSave, reveal });
-  latestPropsRef.current = { value, filePath, readOnly, onSave, reveal };
+  const latestPropsRef = useRef({ value, filePath, readOnly, onSave, reveal, draft, onChange });
+  latestPropsRef.current = { value, filePath, readOnly, onSave, reveal, draft, onChange };
   /** File the editor's current model was created for. */
   const modelPathRef = useRef<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -56,7 +60,7 @@ export function ReadOnlyMonacoEditor({ value, filePath, readOnly = true, onSave,
 
       const latest = latestPropsRef.current;
       const language = languageFromPath(latest.filePath);
-      const model = m.editor.createModel(latest.value, language);
+      const model = m.editor.createModel(latest.draft ?? latest.value, language);
       modelPathRef.current = latest.filePath;
 
       const editor = m.editor.create(containerRef.current, {
@@ -102,6 +106,11 @@ export function ReadOnlyMonacoEditor({ value, filePath, readOnly = true, onSave,
         });
       });
 
+      editor.onDidChangeModelContent?.(() => {
+        const { onChange: changed, filePath: currentPath } = latestPropsRef.current;
+        if (changed && modelPathRef.current === currentPath) changed(editor.getModel()?.getValue() ?? '');
+      });
+
       editorRef.current = editor;
       if (latest.reveal) revealLocation(editor, latest.reveal);
       setLoading(false);
@@ -135,6 +144,8 @@ export function ReadOnlyMonacoEditor({ value, filePath, readOnly = true, onSave,
     const m = monacoRef.current;
     const editor = editorRef.current;
     const oldModel = editor.getModel();
+    // Already showing this text (it was just saved): keep the cursor, scroll and undo history.
+    if (modelPathRef.current === filePath && oldModel?.getValue() === value) return;
 
     const language = languageFromPath(filePath);
     const newModel = m.editor.createModel(value, language);

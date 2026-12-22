@@ -25,7 +25,10 @@ vi.mock('../files/monaco-theme', () => ({
         create: (_el: HTMLElement, options: any) => {
           let model = options.model;
           const commands = new Map<number, () => void>();
+          const listeners: Array<() => void> = [];
           const ed = {
+            listeners,
+            onDidChangeModelContent: (fn: () => void) => { listeners.push(fn); },
             options,
             commands,
             getModel: () => model,
@@ -118,5 +121,20 @@ describe('ReadOnlyMonacoEditor — async initialization', () => {
 
     rerender(<ReadOnlyMonacoEditor value="const x = 1;" filePath="a.ts" readOnly />);
     expect(fake.editors[0].updateOptions).toHaveBeenLastCalledWith({ readOnly: true, domReadOnly: true });
+  });
+
+  it('opens with a draft, reports edits, and keeps the model when value catches up with it', async () => {
+    const onChange = vi.fn();
+    const { rerender } = render(<ReadOnlyMonacoEditor value="saved" draft="unsaved" filePath="a.ts" onChange={onChange} />);
+    await waitFor(() => expect(fake.release).not.toBeNull());
+    await act(async () => { fake.release!(); });
+    await waitFor(() => expect(fake.editors.length).toBe(1));
+
+    expect(fake.createdModels.map((m) => m.value)).toEqual(['unsaved']);
+    fake.editors[0].listeners.forEach((fn: () => void) => fn());
+    expect(onChange).toHaveBeenCalledWith('unsaved');
+
+    rerender(<ReadOnlyMonacoEditor value="unsaved" filePath="a.ts" onChange={onChange} />);
+    expect(fake.createdModels).toHaveLength(1);
   });
 });
