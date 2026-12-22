@@ -5,10 +5,11 @@
  * WebAudio context and a hand-cranked frame clock.
  */
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Agent } from '../../../../shared/types';
 import { getAgentColorHex } from '../../../../shared/name-generator';
 import { VoiceCallOverlay, type VoiceCallOverlayProps } from './VoiceCallOverlay';
+import { CosmicIndicatorV3 } from './indicator/CallIndicator';
 import { levelOf, type LevelMeterDeps } from './useAudioLevel';
 import { resetVoiceCallStoreForTests, useVoiceCallStore } from './voiceCallStore';
 
@@ -67,6 +68,9 @@ function statusChanges(run: () => void): HTMLElement[] {
   run();
   return watched.filter(({ o }) => { const n = o.takeRecords().length; o.disconnect(); return n > 0; }).map(({ el }) => el);
 }
+
+// The indicator loads with the first call (#4515); these tests are about what it shows once it has.
+beforeAll(async () => { await CosmicIndicatorV3.preload(); });
 
 describe('the ring (the cosmic indicator, #5173)', () => {
   it("mounts the indicator in the Dispatcher's own colour (its color id through getAgentColorHex)", () => {

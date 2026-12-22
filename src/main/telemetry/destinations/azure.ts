@@ -24,8 +24,8 @@
 import { AzureMonitorTraceExporter, AzureMonitorMetricExporter, AzureMonitorLogExporter } from '@azure/monitor-opentelemetry-exporter';
 // Not in the package's export map. A relative path into node_modules is
 // resolved as a plain file by webpack, tsc and vitest alike, and lands on the
-// same CommonJS module instance the exporter's own `require` uses (webpack
-// and the vitest alias both pick the package's `require` condition).
+// same CommonJS module instance the exporter's own `require` uses (aliases in
+// webpack.main.config.ts and the vitest config pin the package to that build).
 import { ConfigurationManager } from '../../../../node_modules/@azure/monitor-opentelemetry-exporter/dist/commonjs/_configuration/configurationManager.js';
 import type { DestinationExporters } from './types';
 

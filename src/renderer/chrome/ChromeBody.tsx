@@ -26,7 +26,7 @@ import { ProjectHome } from './pages/ProjectChanges';
 import { FirstRun } from './pages/FirstRun';
 import { SatelliteStartPage } from './pages/SatelliteStartPage';
 import { ProjectListUnreadable } from '../features/projects/ProjectListUnreadable';
-import { NewAgentPage } from './pages/NewAgentPage';
+import { NewAgentPage } from './pages/LazyNewAgentPage';
 import { useAgentStore } from '../stores/agentStore';
 import { useQuickAgentStore } from '../stores/quickAgentStore';
 import { ChromeAgentDialogs } from './sidebar/ChromeAgentDialogs';

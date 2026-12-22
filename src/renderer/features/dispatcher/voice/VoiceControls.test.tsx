@@ -20,6 +20,7 @@ import { groupChatItems } from '../group-chat';
 import { VoiceControls } from './VoiceControls';
 import { VoiceCallHost } from './VoiceCallHost';
 import { VoiceCallButton } from './VoiceCallButton';
+import { CosmicIndicatorV3 } from './indicator/CallIndicator';
 import { VoiceCallPill } from './VoiceCallPill';
 import type { LevelContext, LevelMeterDeps } from './useAudioLevel';
 import { resetVoiceCallStoreForTests, useVoiceCallStore, voiceCall } from './voiceCallStore';
@@ -478,6 +479,9 @@ describe('useVoiceUsage (for the voice settings card, #5160)', () => {
 });
 
 describe('the call pill (#5158)', () => {
+  // The indicator loads with the first call (#4515); these tests are about what it shows once it has.
+  beforeAll(async () => { await CosmicIndicatorV3.preload(); });
+
   const pill = () => screen.queryByTestId('voice-call-pill');
 
   async function away() {

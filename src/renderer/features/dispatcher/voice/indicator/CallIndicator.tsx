@@ -19,8 +19,11 @@ import { getAgentColorHex } from '../../../../../shared/name-generator';
 import { agentInitials } from '../../../../../shared/agent-avatar';
 import { useAgentStore } from '../../../../stores/agentStore';
 import { useRemoteProjectStore } from '../../../../stores/remoteProjectStore';
-import { CosmicIndicatorV3 } from '../indicator-v3/CosmicIndicatorV3';
+import { lazyView } from '../../../../components/lazy-view';
 import type { IndicatorState } from './indicator-state';
+
+/** The drawing code loads with the first call (#4515). Its place stays empty until then, or if it can't load: the call says its state in words. */
+export const CosmicIndicatorV3 = lazyView('the call indicator', async () => (await import('../indicator-v3/CosmicIndicatorV3')).CosmicIndicatorV3, null, () => null);
 
 export type CallIndicatorStatus = 'connecting' | 'active' | 'standby' | 'ended';
 

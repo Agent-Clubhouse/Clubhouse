@@ -7,7 +7,6 @@ import { AgentTerminal } from '../features/agents/AgentTerminal';
 import { AgentRuntimePane } from '../features/agents/chat/AgentRuntimePane';
 import { SleepingAgent } from '../features/agents/SleepingAgent';
 import { HeadlessAgentView } from '../features/agents/HeadlessAgentView';
-import { AgentSettingsView } from '../features/agents/AgentSettingsView';
 import { QuickAgentGhost } from '../features/agents/QuickAgentGhost';
 import { HeadlessRunFinished } from '../features/agents/states/HeadlessRunFinished';
 import { PoppedOutPlaceholder } from '../features/popout/PoppedOutPlaceholder';
@@ -21,6 +20,9 @@ import { SettingsHostBar } from '../features/settings/SettingsHostBar';
 import { useSettingsHost } from '../features/settings/settingsHostStore';
 import { lazyView } from '../components/lazy-view';
 import type { SettingsPageProps } from '../features/settings/SettingsRoutes';
+
+/** An agent's own settings, with the agent builder inside, load the first time they open. */
+export const AgentSettingsView = lazyView('Agent settings', async () => (await import('../features/agents/AgentSettingsView')).AgentSettingsView);
 
 /** Settings loads the first time it opens, so launch doesn't pay for every page (#4515). */
 export const SettingsPage = lazyView<SettingsPageProps>('Settings', async () => (await import('../features/settings/SettingsRoutes')).SettingsPage);

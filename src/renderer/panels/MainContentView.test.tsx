@@ -154,6 +154,17 @@ describe('MainContentView selectedCompleted derivation', () => {
     expect(screen.getByTestId('group-projects-settings')).toBeInTheDocument();
   });
 
+  it('opens an agent\'s settings, loading them the first time', async () => {
+    await act(async () => { useAgentStore.setState({
+      agents: { a1: { id: 'a1', projectId: 'proj-1', name: 'a1', kind: 'durable', status: 'sleeping', color: 'indigo' } } as never,
+      activeAgentId: 'a1', agentSettingsOpenFor: 'a1',
+    }); });
+
+    render(<MainContentView />);
+    expect(screen.queryByTestId('sleeping-agent')).toBeNull();
+    expect(await screen.findByTestId('agent-settings')).toBeInTheDocument();
+  });
+
   it('shows QuickAgentGhost when a completed agent is selected', async () => {
     await act(async () => { useQuickAgentStore.setState({
       completedAgents: { 'proj-1': [completedAgent] },
