@@ -1,6 +1,6 @@
-import { ThemeDefinition } from '../../shared/types';
+import { completeTheme } from '../../shared/theme-colors';
 
-export const tokyoNight: ThemeDefinition = {
+export const tokyoNight = completeTheme({
   id: 'tokyo-night',
   name: 'Tokyo Night',
   type: 'dark',
@@ -15,22 +15,16 @@ export const tokyoNight: ThemeDefinition = {
     surface1: '#2f3549',
     surface2: '#3b4261',
     accent: '#7aa2f7',
-    link: '#7aa2f7',
     warning: '#e0af68',
     error: '#f7768e',
-    info: '#7aa2f7',
     success: '#9ece6a',
     accent2: '#bb9af7',
-    overlay: '#565f89',
     overlay0: '#444b6a',
     overlay1: '#565f89',
   },
   hljs: {
-    keyword: '#bb9af7',
-    string: '#9ece6a',
     number: '#ff9e64',
     comment: '#565f89',
-    function: '#7aa2f7',
     type: '#e0af68',
     variable: '#f7768e',
     regexp: '#b4f9f8',
@@ -38,23 +32,13 @@ export const tokyoNight: ThemeDefinition = {
     attribute: '#e0af68',
     symbol: '#f7768e',
     meta: '#ff9e64',
-    addition: '#9ece6a',
-    deletion: '#f7768e',
     property: '#73daca',
     punctuation: '#9aa5ce',
   },
   terminal: {
-    background: '#1a1b26',
-    foreground: '#a9b1d6',
     cursor: '#c0caf5',
-    cursorAccent: '#1a1b26',
     selectionBackground: '#3b426166',
-    selectionForeground: '#a9b1d6',
     black: '#414868',
-    red: '#f7768e',
-    green: '#9ece6a',
-    yellow: '#e0af68',
-    blue: '#7aa2f7',
     magenta: '#bb9af7',
     cyan: '#7dcfff',
     white: '#c0caf5',
@@ -67,4 +51,4 @@ export const tokyoNight: ThemeDefinition = {
     brightCyan: '#7dcfff',
     brightWhite: '#c0caf5',
   },
-};
+});

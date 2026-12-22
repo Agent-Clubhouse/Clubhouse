@@ -1,6 +1,6 @@
-import { ThemeDefinition } from '../../shared/types';
+import { completeTheme } from '../../shared/theme-colors';
 
-export const nord: ThemeDefinition = {
+export const nord = completeTheme({
   id: 'nord',
   name: 'Nord',
   type: 'dark',
@@ -15,22 +15,18 @@ export const nord: ThemeDefinition = {
     surface1: '#434c5e',
     surface2: '#4c566a',
     accent: '#88c0d0',
-    link: '#88c0d0',
     warning: '#ebcb8b',
     error: '#d98a90',
     info: '#81a1c1',
     success: '#a3be8c',
     accent2: '#5e81ac',
-    overlay: '#616e88',
     overlay0: '#4c566a',
     overlay1: '#616e88',
   },
   hljs: {
     keyword: '#81a1c1',
-    string: '#a3be8c',
     number: '#b48ead',
     comment: '#616e88',
-    function: '#88c0d0',
     type: '#ebcb8b',
     variable: '#d08770',
     regexp: '#bf616a',
@@ -38,23 +34,15 @@ export const nord: ThemeDefinition = {
     attribute: '#8fbcbb',
     symbol: '#d08770',
     meta: '#5e81ac',
-    addition: '#a3be8c',
     deletion: '#bf616a',
     property: '#8fbcbb',
     punctuation: '#81a1c1',
   },
   terminal: {
-    background: '#2e3440',
-    foreground: '#d8dee9',
     cursor: '#d8dee9',
-    cursorAccent: '#2e3440',
     selectionBackground: '#4c566a66',
-    selectionForeground: '#d8dee9',
     black: '#3b4252',
     red: '#bf616a',
-    green: '#a3be8c',
-    yellow: '#ebcb8b',
-    blue: '#81a1c1',
     magenta: '#b48ead',
     cyan: '#88c0d0',
     white: '#e5e9f0',
@@ -67,4 +55,4 @@ export const nord: ThemeDefinition = {
     brightCyan: '#8fbcbb',
     brightWhite: '#eceff4',
   },
-};
+});

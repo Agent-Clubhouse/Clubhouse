@@ -1,12 +1,12 @@
 /**
  * The Ocean collection, imported from the Clubhouse Workshop
  * `ocean-themes` pack (MIT, Workshop fa23929) as built-in themes (#2753).
- * Generated: palettes completed (`accent2`, `overlay0`, `overlay1`) and colors
- * that missed the contrast floors in `theme-contrast.ts` moved in lightness only.
+ * Generated: colors that missed the contrast floors in `theme-contrast.ts` moved
+ * in lightness only.
  */
-import type { ThemeDefinition } from '../../../shared/types';
+import { completeThemes } from '../../../shared/theme-colors';
 
-export const OCEAN_THEMES: readonly ThemeDefinition[] = [
+export const OCEAN_THEMES = completeThemes([
   {
     id: 'coral-reef',
     name: 'Coral Reef',
@@ -30,8 +30,6 @@ export const OCEAN_THEMES: readonly ThemeDefinition[] = [
       success: '#018053',
       accent2: '#2898b0',
       overlay: '#aa9592',
-      overlay0: '#b5a19d',
-      overlay1: '#9f8987',
     },
     hljs: {
       keyword: '#2394ac',
@@ -40,7 +38,6 @@ export const OCEAN_THEMES: readonly ThemeDefinition[] = [
       comment: '#a99992',
       function: '#5080b8',
       type: '#ae8000',
-      variable: '#2a2022',
       regexp: '#da6353',
       tag: '#5080b8',
       attribute: '#209790',
@@ -52,12 +49,7 @@ export const OCEAN_THEMES: readonly ThemeDefinition[] = [
       punctuation: '#6e585a',
     },
     terminal: {
-      background: '#faf5f2',
-      foreground: '#2a2022',
-      cursor: '#e06858',
-      cursorAccent: '#faf5f2',
       selectionBackground: '#d8c8c0',
-      selectionForeground: '#2a2022',
       black: '#2a2022',
       red: '#d04848',
       green: '#38a070',
@@ -99,8 +91,6 @@ export const OCEAN_THEMES: readonly ThemeDefinition[] = [
       success: '#2d7c6d',
       accent2: '#4080a8',
       overlay: '#7e9a8f',
-      overlay0: '#8ba89c',
-      overlay1: '#718c82',
     },
     hljs: {
       keyword: '#6858a0',
@@ -109,7 +99,6 @@ export const OCEAN_THEMES: readonly ThemeDefinition[] = [
       comment: '#83a292',
       function: '#4080a8',
       type: '#9d8522',
-      variable: '#182822',
       regexp: '#c06080',
       tag: '#4080a8',
       attribute: '#2a9090',
@@ -121,12 +110,7 @@ export const OCEAN_THEMES: readonly ThemeDefinition[] = [
       punctuation: '#405850',
     },
     terminal: {
-      background: '#f0f6f4',
-      foreground: '#182822',
-      cursor: '#3a8878',
-      cursorAccent: '#f0f6f4',
       selectionBackground: '#b4d0c4',
-      selectionForeground: '#182822',
       black: '#182822',
       red: '#c05048',
       green: '#3a8878',
@@ -171,8 +155,6 @@ export const OCEAN_THEMES: readonly ThemeDefinition[] = [
       success: '#327b5d',
       accent2: '#489070',
       overlay: '#8c9aa8',
-      overlay0: '#98a5b3',
-      overlay1: '#808f9d',
     },
     hljs: {
       keyword: '#3878b0',
@@ -181,7 +163,6 @@ export const OCEAN_THEMES: readonly ThemeDefinition[] = [
       comment: '#8b9baa',
       function: '#5868a8',
       type: '#9b8320',
-      variable: '#1a2430',
       regexp: '#b06080',
       tag: '#5868a8',
       attribute: '#2890a0',
@@ -193,12 +174,7 @@ export const OCEAN_THEMES: readonly ThemeDefinition[] = [
       punctuation: '#506070',
     },
     terminal: {
-      background: '#f0f4f8',
-      foreground: '#1a2430',
-      cursor: '#3878b0',
-      cursorAccent: '#f0f4f8',
       selectionBackground: '#c0cad6',
-      selectionForeground: '#1a2430',
       black: '#1a2430',
       red: '#c05050',
       green: '#489070',
@@ -244,39 +220,23 @@ export const OCEAN_THEMES: readonly ThemeDefinition[] = [
       success: '#40c890',
       accent2: '#4090c0',
       overlay: '#456078',
-      overlay0: '#39536b',
-      overlay1: '#516d85',
     },
     hljs: {
       keyword: '#30b8d0',
-      string: '#40c890',
       number: '#d0a050',
       comment: '#3c5868',
       function: '#4090c0',
       type: '#d0b050',
-      variable: '#c0d4e0',
       regexp: '#e090b0',
       tag: '#4090c0',
       attribute: '#40c8b0',
       symbol: '#b080d0',
       meta: '#e090b0',
-      addition: '#40c890',
-      deletion: '#e07070',
       property: '#40c8b0',
       punctuation: '#88a0b8',
     },
     terminal: {
-      background: '#0a1520',
-      foreground: '#c0d4e0',
-      cursor: '#30b8d0',
-      cursorAccent: '#0a1520',
-      selectionBackground: '#223850',
-      selectionForeground: '#c0d4e0',
       black: '#122030',
-      red: '#e07070',
-      green: '#40c890',
-      yellow: '#d0b050',
-      blue: '#4090c0',
       magenta: '#b080d0',
       cyan: '#30b8d0',
       white: '#88a0b8',
@@ -312,7 +272,6 @@ export const OCEAN_THEMES: readonly ThemeDefinition[] = [
       link: '#58a0c8',
       warning: '#c8a848',
       error: '#d06868',
-      info: '#4890b8',
       success: '#48b880',
       accent2: '#48b880',
       overlay: '#455868',
@@ -321,34 +280,20 @@ export const OCEAN_THEMES: readonly ThemeDefinition[] = [
     },
     hljs: {
       keyword: '#4890b8',
-      string: '#48b880',
       number: '#c89848',
       comment: '#415262',
       function: '#6880b0',
       type: '#c8a848',
-      variable: '#b0c0d4',
       regexp: '#c880a0',
       tag: '#6880b0',
       attribute: '#48b0a0',
       symbol: '#8870b0',
       meta: '#c880a0',
-      addition: '#48b880',
-      deletion: '#d06868',
       property: '#48b0a0',
       punctuation: '#708898',
     },
     terminal: {
-      background: '#080c14',
-      foreground: '#b0c0d4',
-      cursor: '#4890b8',
-      cursorAccent: '#080c14',
-      selectionBackground: '#1c2838',
-      selectionForeground: '#b0c0d4',
       black: '#0e1420',
-      red: '#d06868',
-      green: '#48b880',
-      yellow: '#c8a848',
-      blue: '#4890b8',
       magenta: '#8870b0',
       cyan: '#48b0a0',
       white: '#708898',
@@ -362,4 +307,4 @@ export const OCEAN_THEMES: readonly ThemeDefinition[] = [
       brightWhite: '#b0c0d4',
     },
   },
-];
+]);

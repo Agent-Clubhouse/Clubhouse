@@ -7,10 +7,10 @@
  * theme supplies, else filled from the built-in base for its type (Catppuccin
  * Latte for light, Mocha for dark). The renderer completes themes at
  * registration and main completes what the renderer syncs, so the desktop and
- * phones see the same full palette. Built-in themes are already complete and
- * come back as the same objects.
+ * phones see the same full palette. The built-in themes leave out what these
+ * rules give them (`completeTheme`), so changing a rule can change them too.
  */
-import type { HljsColors, TerminalColors, ThemeColors } from './types';
+import type { HljsColors, TerminalColors, ThemeColors, ThemeDefinition } from './types';
 import { catppuccinMocha } from '../renderer/themes/catppuccin-mocha';
 import { catppuccinLatte } from '../renderer/themes/catppuccin-latte';
 
@@ -98,7 +98,7 @@ function complete<T extends object>(
   return { value: (changed ? out : input) as T, source: self };
 }
 
-const COLOR_RULES: Partial<Record<keyof ThemeColors, Rule>> = {
+const COLOR_RULES = {
   subtext1: [['text', 'base'], (c) => mixColors(c.text, c.base, 0.1)],
   subtext0: [['text', 'base'], (c) => mixColors(c.text, c.base, 0.2)],
   surface0: [['base', 'text'], (c) => mixColors(c.base, c.text, 0.1)],
@@ -110,18 +110,18 @@ const COLOR_RULES: Partial<Record<keyof ThemeColors, Rule>> = {
   overlay0: [['surface2', 'subtext0'], (c) => mixColors(c.surface2, c.subtext0, 1 / 3)],
   overlay1: [['surface2', 'subtext0'], (c) => mixColors(c.surface2, c.subtext0, 2 / 3)],
   overlay: [['overlay1'], (c) => c.overlay1],
-};
+} satisfies Partial<Record<keyof ThemeColors, Rule>>;
 
 /** mantle and crust darken base: a lot on a dark theme, a little on a light one. */
-function shadeRules(dark: boolean): Partial<Record<keyof ThemeColors, Rule>> {
+function shadeRules(dark: boolean) {
   return {
     mantle: [['base'], (c) => mixColors(c.base, '#000000', dark ? 0.2 : 0.04)],
     crust: [['base'], (c) => mixColors(c.base, '#000000', dark ? 0.4 : 0.08)],
-  };
+  } satisfies Partial<Record<keyof ThemeColors, Rule>>;
 }
 
 /** Terminal keys with a UI color counterpart. */
-const TERMINAL_RULES: Partial<Record<keyof TerminalColors, Rule>> = {
+const TERMINAL_RULES = {
   background: [['base'], (c) => c.base],
   foreground: [['text'], (c) => c.text],
   cursor: [['accent'], (c) => c.accent],
@@ -132,10 +132,10 @@ const TERMINAL_RULES: Partial<Record<keyof TerminalColors, Rule>> = {
   green: [['success'], (c) => c.success],
   yellow: [['warning'], (c) => c.warning],
   blue: [['info'], (c) => c.info],
-};
+} satisfies Partial<Record<keyof TerminalColors, Rule>>;
 
 /** Syntax roles with a UI color counterpart. */
-const HLJS_RULES: Partial<Record<keyof HljsColors, Rule>> = {
+const HLJS_RULES = {
   keyword: [['accent2'], (c) => c.accent2],
   string: [['success'], (c) => c.success],
   number: [['warning'], (c) => c.warning],
@@ -145,7 +145,7 @@ const HLJS_RULES: Partial<Record<keyof HljsColors, Rule>> = {
   addition: [['success'], (c) => c.success],
   deletion: [['error'], (c) => c.error],
   punctuation: [['overlay1'], (c) => c.overlay1],
-};
+} satisfies Partial<Record<keyof HljsColors, Rule>>;
 
 /**
  * A full palette for a theme. Missing or malformed values are derived from
@@ -173,4 +173,22 @@ export function completeThemePalette(theme: {
     terminal: complete(theme.terminal, base.terminal, TERMINAL_RULES, colors.source).value,
     hljs: complete(theme.hljs, base.hljs, HLJS_RULES, colors.source).value,
   };
+}
+
+/** `T` with every key that `Rules` can derive left optional. */
+type Derivable<T, Rules> = Omit<T, keyof Rules> & Partial<T>;
+
+/** A built-in theme as it is written down. It must name each color that no rule derives, so nothing is taken from Latte or Mocha. */
+export interface ThemeSource extends Omit<ThemeDefinition, 'colors' | 'hljs' | 'terminal'> {
+  colors: Derivable<ThemeColors, typeof COLOR_RULES & ReturnType<typeof shadeRules>>;
+  hljs: Derivable<HljsColors, typeof HLJS_RULES>;
+  terminal: Derivable<TerminalColors, typeof TERMINAL_RULES>;
+}
+
+export function completeTheme(theme: ThemeSource): ThemeDefinition {
+  return { ...theme, ...completeThemePalette(theme) };
+}
+
+export function completeThemes(themes: readonly ThemeSource[]): readonly ThemeDefinition[] {
+  return themes.map(completeTheme);
 }

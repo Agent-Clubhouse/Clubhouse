@@ -1,6 +1,6 @@
-import { ThemeDefinition } from '../../shared/types';
+import { completeTheme } from '../../shared/theme-colors';
 
-export const solarizedDark: ThemeDefinition = {
+export const solarizedDark = completeTheme({
   id: 'solarized-dark',
   name: 'Solarized Dark',
   type: 'dark',
@@ -15,13 +15,11 @@ export const solarizedDark: ThemeDefinition = {
     surface1: '#0a4050',
     surface2: '#1a5060',
     accent: '#268bd2',
-    link: '#268bd2',
     warning: '#b58900',
     error: '#ec6b63',
     info: '#4ea0db',
     success: '#859900',
     accent2: '#2aa198',
-    overlay: '#586e75',
     overlay0: '#475b62',
     overlay1: '#586e75',
   },
@@ -30,7 +28,6 @@ export const solarizedDark: ThemeDefinition = {
     string: '#2aa198',
     number: '#d33682',
     comment: '#586e75',
-    function: '#268bd2',
     type: '#b58900',
     variable: '#cb4b16',
     regexp: '#dc322f',
@@ -38,22 +35,15 @@ export const solarizedDark: ThemeDefinition = {
     attribute: '#b58900',
     symbol: '#cb4b16',
     meta: '#d33682',
-    addition: '#859900',
     deletion: '#dc322f',
     property: '#2aa198',
     punctuation: '#657b83',
   },
   terminal: {
-    background: '#002b36',
-    foreground: '#839496',
     cursor: '#839496',
-    cursorAccent: '#002b36',
     selectionBackground: '#1a506066',
-    selectionForeground: '#839496',
     black: '#073642',
     red: '#dc322f',
-    green: '#859900',
-    yellow: '#b58900',
     blue: '#268bd2',
     magenta: '#d33682',
     cyan: '#2aa198',
@@ -67,4 +57,4 @@ export const solarizedDark: ThemeDefinition = {
     brightCyan: '#2aa198',
     brightWhite: '#fdf6e3',
   },
-};
+});

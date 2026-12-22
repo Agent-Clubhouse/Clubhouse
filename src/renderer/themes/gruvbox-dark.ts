@@ -1,6 +1,6 @@
-import { ThemeDefinition } from '../../shared/types';
+import { completeTheme } from '../../shared/theme-colors';
 
-export const gruvboxDark: ThemeDefinition = {
+export const gruvboxDark = completeTheme({
   id: 'gruvbox-dark',
   name: 'Gruvbox Dark',
   type: 'dark',
@@ -15,19 +15,15 @@ export const gruvboxDark: ThemeDefinition = {
     surface1: '#504945',
     surface2: '#665c54',
     accent: '#83a598',
-    link: '#83a598',
     warning: '#fabd2f',
     error: '#fb6c5c',
-    info: '#83a598',
     success: '#b8bb26',
     accent2: '#d3869b',
-    overlay: '#928374',
     overlay0: '#7c6f64',
     overlay1: '#928374',
   },
   hljs: {
     keyword: '#fb4934',
-    string: '#b8bb26',
     number: '#d3869b',
     comment: '#928374',
     function: '#fabd2f',
@@ -38,23 +34,15 @@ export const gruvboxDark: ThemeDefinition = {
     attribute: '#fabd2f',
     symbol: '#fe8019',
     meta: '#d3869b',
-    addition: '#b8bb26',
     deletion: '#fb4934',
     property: '#8ec07c',
     punctuation: '#a89984',
   },
   terminal: {
-    background: '#282828',
-    foreground: '#ebdbb2',
     cursor: '#ebdbb2',
-    cursorAccent: '#282828',
     selectionBackground: '#665c5466',
-    selectionForeground: '#ebdbb2',
     black: '#3c3836',
     red: '#fb4934',
-    green: '#b8bb26',
-    yellow: '#fabd2f',
-    blue: '#83a598',
     magenta: '#d3869b',
     cyan: '#8ec07c',
     white: '#d5c4a1',
@@ -67,4 +55,4 @@ export const gruvboxDark: ThemeDefinition = {
     brightCyan: '#8ec07c',
     brightWhite: '#fbf1c7',
   },
-};
+});
