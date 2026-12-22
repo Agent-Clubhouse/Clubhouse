@@ -36,13 +36,15 @@ function remoteView(satelliteId: string, view: Fields): Fields {
 
 const remoteViews = (satelliteId: string, views: unknown[]) => (views as Fields[]).map((view) => remoteView(satelliteId, view));
 
-/** Wires join agents. Zone wires start at a zone, whose id stays, and may end at an agent or a group. */
+/** What a wire ends at when it isn't an agent or a group is a card, and cards keep their ids. So do zones. */
+const targetIdOf = (kind: unknown): readonly string[] => (kind === 'agent' || kind === 'group-project' ? ['targetId'] : []);
+
 function remoteWires(satelliteId: string, { wireDefinitions, zoneWireDefinitions }: Pick<RemoteCanvasState, 'wireDefinitions' | 'zoneWireDefinitions'>) {
   const rewrite = (wires: unknown, idsOf: (wire: Fields) => readonly string[]) =>
     (Array.isArray(wires) ? wires.map((wire: Fields) => withRemoteIds(satelliteId, wire, idsOf({ ...wire }))) : undefined);
   return {
-    wireDefinitions: rewrite(wireDefinitions, () => ['agentId', 'targetId']),
-    zoneWireDefinitions: rewrite(zoneWireDefinitions, ({ targetType }) => (targetType === 'agent' || targetType === 'group-project' ? ['targetId'] : [])),
+    wireDefinitions: rewrite(wireDefinitions, ({ targetKind }) => ['agentId', ...targetIdOf(targetKind)]),
+    zoneWireDefinitions: rewrite(zoneWireDefinitions, ({ targetType }) => targetIdOf(targetType)),
   };
 }
 
@@ -61,14 +63,10 @@ export function remoteCanvasState(satelliteId: string, state: RemoteCanvasState)
 export function remoteCanvasAfterChange(satelliteId: string, change: CanvasChange, known?: RemoteCanvasState): RemoteCanvasState {
   const { wireDefinitions, zoneWireDefinitions } = remoteWires(satelliteId, change);
   const canvases = canvasesAfterChange((known?.canvases ?? []) as Array<{ id: string }>, { ...change, views: remoteViews(satelliteId, change.views) });
-  // A change that lists the tabs also carries every wire. Without the tabs, missing wires mean unchanged.
-  if (change.allCanvasTabs || !known) {
-    return { canvases, activeCanvasId: (change.allCanvasTabs && change.activeCanvasId) || change.canvasId, wireDefinitions, zoneWireDefinitions };
-  }
   return {
     canvases,
-    activeCanvasId: known.activeCanvasId,
-    wireDefinitions: wireDefinitions ?? known.wireDefinitions,
-    zoneWireDefinitions: zoneWireDefinitions ?? known.zoneWireDefinitions,
+    activeCanvasId: change.allCanvasTabs || !known ? (change.allCanvasTabs && change.activeCanvasId) || change.canvasId : known.activeCanvasId,
+    wireDefinitions: wireDefinitions ?? known?.wireDefinitions,
+    zoneWireDefinitions: zoneWireDefinitions ?? known?.zoneWireDefinitions,
   };
 }

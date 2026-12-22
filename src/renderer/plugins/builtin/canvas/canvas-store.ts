@@ -1100,14 +1100,12 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
 
       // Restore wire definitions from remote state if provided.
       // Wire definitions are already namespaced by the annex client handler.
-      const wireUpdate = remoteWireDefinitions && Array.isArray(remoteWireDefinitions) && remoteWireDefinitions.length > 0
+      // An empty list means all wires were removed; only an absent one leaves them as they are.
+      const wireUpdate = Array.isArray(remoteWireDefinitions)
         ? { wireDefinitions: remoteWireDefinitions as McpBindingEntry[] }
         : {};
 
-      // Restore zone wire definitions from remote state. Unlike bindings, an
-      // empty array is meaningful (all zone wires removed), so only skip when
-      // the field is absent entirely.
-      const zoneWireUpdate = remoteZoneWireDefinitions && Array.isArray(remoteZoneWireDefinitions)
+      const zoneWireUpdate = Array.isArray(remoteZoneWireDefinitions)
         ? { zoneWireDefinitions: remoteZoneWireDefinitions as ZoneWireDefinition[] }
         : {};
 
