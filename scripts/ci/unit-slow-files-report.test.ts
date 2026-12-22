@@ -113,7 +113,6 @@ describe('unit-slow-files-report (#4526)', () => {
         'playwright-traces-ubuntu-latest-1',
         'annex-traces-windows-2022-2',
         'chat-e2e-traces-ubuntu-latest-1',
-        'classic-e2e-traces-windows-2022-1',
         'webpack-ubuntu-latest',
         'packaged-runtime-Linux-X64-abc',
       ]) {

@@ -578,7 +578,7 @@ describe('e2e-retry-summary (#4528)', () => {
       const dir = makeTempDir();
       const emptyXmlPath = path.join(dir, 'empty.xml');
       writeFileSync(emptyXmlPath, junitXml([]), 'utf8');
-      const emptyReport = buildRetryReport(emptyXmlPath, { job: 'Classic layout E2E Tests (ubuntu-latest, 1/1)' });
+      const emptyReport = buildRetryReport(emptyXmlPath, { job: 'E2E Tests (ubuntu-latest, 1/3)' });
       expect(emptyReport.status).toBe('empty');
       expect(formatMarkdownSummary(emptyReport)).toContain('0 tests recorded in Playwright JUnit report');
       expect(formatRetryWarningAnnotation(emptyReport)).toBeNull();
@@ -1084,7 +1084,6 @@ describe('e2e-retry-summary (#4528)', () => {
         ['e2e-annex', 'Annex E2E Tests (${{ matrix.os }}, ${{ matrix.shard }}/6)', 'annex-traces-${{ matrix.os }}-${{ matrix.shard }}', `${runId}-e2e-annex-\${{ matrix.os }}-\${{ matrix.shard }}`],
         ['e2e-chat', 'Chat E2E Tests (${{ matrix.os }}, ${{ matrix.shard }}/3)', 'chat-e2e-traces-${{ matrix.os }}-${{ matrix.shard }}', `${runId}-e2e-chat-\${{ matrix.os }}-\${{ matrix.shard }}`],
         ['e2e-stable', 'Stable-mode E2E Tests (${{ matrix.os }})', 'stable-e2e-traces-${{ matrix.os }}', `${runId}-e2e-stable-\${{ matrix.os }}`],
-        ['e2e-classic', 'Classic layout E2E Tests (${{ matrix.os }}, ${{ matrix.shard }}/1)', 'classic-e2e-traces-${{ matrix.os }}-${{ matrix.shard }}', `${runId}-e2e-classic-\${{ matrix.os }}-\${{ matrix.shard }}`],
         ['macos-build', 'macOS build + E2E smoke', 'macos-build-results', `${runId}-macos-build`],
       ];
 

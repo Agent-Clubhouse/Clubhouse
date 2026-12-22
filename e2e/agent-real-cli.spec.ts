@@ -4,8 +4,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { ClaudeCodeProvider, CodexCliProvider, CopilotCliProvider } from '../src/main/orchestrators';
 import { launchApp } from './launch';
-import { addProject, assertRunLayout, openNewAgentPage, openSettings, revealAgent } from './smoke-helpers';
-import { isNewLayout } from './layout';
+import { addProject, openNewAgentPage, openSettings, revealAgent } from './smoke-helpers';
 
 type ProviderId = 'copilot-cli' | 'claude-code' | 'codex-cli';
 
@@ -112,21 +111,10 @@ async function assertFilesystemResponsive(window: Page): Promise<void> {
 
 /**
  * Open the new agent form, fill it for a durable agent with its own worktree on
- * the given CLI with Full access, and create it. Classic has the "+ Agent"
- * dialog, the new layout the New agent page.
+ * the given CLI with Full access, and create it. Uses the
+ * New agent page.
  */
 async function createDurableAgentFromUi(window: Page, name: string, orchestrator: ProviderId): Promise<void> {
-  if (!(await isNewLayout(window))) {
-    await window.locator('button:has-text("+ Agent")').first().click();
-    await expect(window.locator('h2:has-text("New Agent")')).toBeVisible({ timeout: 5_000 });
-
-    await window.locator('input[type="text"]').first().fill(name);
-    await window.getByText('Use git worktree', { exact: false }).click();
-    await window.locator('label:has-text("Runs on") select').selectOption(orchestrator);
-    await window.getByRole('combobox', { name: 'Access', exact: true }).selectOption('full_access');
-    await window.locator('button:has-text("Create Agent")').click();
-    return;
-  }
   await openNewAgentPage(window, path.basename(FIXTURE_DIR));
   const page = window.getByTestId('new-agent-page');
 
@@ -135,7 +123,7 @@ async function createDurableAgentFromUi(window: Page, name: string, orchestrator
   if (await managed.getAttribute('aria-checked') === 'true') await managed.click();
   await expect(managed).toHaveAttribute('aria-checked', 'false');
   await page.getByTestId('new-agent-name').fill(name);
-  // Own worktree is on by default here; classic's checkbox starts off.
+  // Own worktree is on by default here.
   await expect(page.getByRole('switch', { name: 'Own worktree and branch' })).toHaveAttribute('aria-checked', 'true', { timeout: 10_000 });
   await page.locator('#new-agent-orchestrator').selectOption(orchestrator);
   await page.getByTestId('new-agent-access').selectOption('full_access');
@@ -148,14 +136,10 @@ async function createDurableAgentFromUi(window: Page, name: string, orchestrator
   }).toPass({ timeout: 30_000 });
 }
 
-/** The agent's row doesn't show it asleep: no "Sleeping" on classic, an awake status dot on the new layout. */
+/** The agent's row doesn't show it asleep: it has an awake status dot. */
 async function expectNotSleeping(window: Page, row: Locator): Promise<void> {
-  if (await isNewLayout(window)) {
-    await expect(row).toBeVisible({ timeout: 5_000 });
-    await expect(row.locator('[data-dot]')).not.toHaveAttribute('data-dot', 'sleeping', { timeout: 5_000 });
-    return;
-  }
-  await expect(row).not.toContainText('Sleeping', { timeout: 5_000 });
+  await expect(row).toBeVisible({ timeout: 5_000 });
+  await expect(row.locator('[data-dot]')).not.toHaveAttribute('data-dot', 'sleeping', { timeout: 5_000 });
 }
 
 async function skipIfMissing(providerCase: ProviderCase): Promise<void> {
@@ -181,7 +165,6 @@ async function createThenWakeProviderAgent(providerCase: ProviderCase): Promise<
   let createdAgentId: string | null = null;
 
   try {
-    await assertRunLayout(window);
     await addProject(electronApp, window, FIXTURE_DIR);
     await revealAgent(window, sleeperId, 15_000);
 
@@ -202,11 +185,9 @@ async function createThenWakeProviderAgent(providerCase: ProviderCase): Promise<
     await sleeperItem.click();
     const wakeButton = window.locator('[data-testid="wake-button"]');
     await expect(wakeButton).toBeVisible({ timeout: 5_000 });
-    if (await isNewLayout(window)) {
-      // Let the row's hover card close before the click, as start-agent does.
-      await window.getByTestId('chrome-title-bar').hover({ position: { x: 400, y: 19 } });
-      await expect(window.getByTestId('agent-hover-card')).toHaveCount(0, { timeout: 5_000 });
-    }
+    // Let the row's hover card close before the click, as start-agent does.
+    await window.getByTestId('chrome-title-bar').hover({ position: { x: 400, y: 19 } });
+    await expect(window.getByTestId('agent-hover-card')).toHaveCount(0, { timeout: 5_000 });
     await wakeButton.click();
 
     await assertCliRunning(window, sleeperId);

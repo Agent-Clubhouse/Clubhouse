@@ -32,7 +32,6 @@ import { installFakeClis, type FakeClis } from './chat-fake-cli';
 import { connectMcp } from './mcp-agent';
 import { launchApp, type LaunchedApp } from './launch';
 import { createDisposableProfile, type DisposableProfile } from './app-profile';
-import { assertRunLayout } from './smoke-helpers';
 
 const AGENT = 'durable_browser_guard';
 // A fixed project id, registered before launch, so its Browser settings can be seeded too:
@@ -174,7 +173,6 @@ test('a Browser webview takes agent tools and refuses programmatic file:// loads
     env: fakes.env,
   });
   const { electronApp, window: w } = app;
-  await assertRunLayout(w);
 
   // An agent on the fake CLI, as an MCP client. The project was registered before launch.
   await expect(w.getByText(path.basename(projectDir)).first()).toBeVisible({ timeout: 15_000 });
@@ -299,7 +297,6 @@ test('with Allow file:// URLs on, a local file renders and a missing one gets a 
   seedProfile(profile.userDataDir, fileUrl, projectDir, true);
   app = await launchApp({ profile });
   const { electronApp, window: w } = app;
-  await assertRunLayout(w);
 
   await w.getByTestId('app-row-canvas').click();
   await w.getByTestId('canvas-hub').getByRole('button', { name: /^browser-board$/ }).click();

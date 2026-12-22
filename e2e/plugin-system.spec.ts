@@ -6,21 +6,16 @@
  * Uses a dedicated fixture (project-plugins) to avoid conflicts with other
  * parallel E2E test files.
  *
- * Runs on the new layout, and on classic in the Classic layout E2E job
- * (#2843). Classic retains explorer tabs. Chrome uses the Canvas left-nav
- * hub and per-agent panel rail. The plugin settings page
- * and the marketplace dialog are the same components on both.
+ * Project navigation uses the Canvas left-nav hub and the per-agent panel rail.
  */
 import { test, expect, _electron as electron, Page } from '@playwright/test';
 import * as http from 'node:http';
 import * as path from 'path';
 import { launchApp } from './launch';
-import { isNewLayout } from './layout';
 import {
   addProject,
   assertActiveProject,
   assertNotBlankScreen,
-  assertRunLayout,
   clickExplorerTab,
   ensurePanelAgent,
   expectProjectSurfaceActive,
@@ -214,14 +209,8 @@ async function redirectMarketplaceFetch(
 // Helpers
 // ---------------------------------------------------------------------------
 
-/** Built-in project navigation uses Classic tabs or Chrome's left nav and rail. */
+/** Built-in project navigation uses the left nav and the panel rail. */
 async function expectProjectTab(tabId: string, label?: string) {
-  if (!(await isNewLayout(window))) {
-    const tab = window.getByTestId(`explorer-tab-${tabId}`);
-    await expect(tab).toBeVisible({ timeout: 10_000 });
-    if (label) await expect(tab).toContainText(label);
-    return;
-  }
   await expect(window.getByTestId('chrome-title-bar').locator('[data-testid^="explorer-tab-"]')).toHaveCount(0);
   if (tabId === 'plugin:canvas') { await expect(window.getByTestId('app-row-canvas')).toBeVisible(); return; }
   await ensurePanelAgent(window);
@@ -236,43 +225,21 @@ async function clickTab(testId: string) {
 
 /** Go to the app's Plugins settings page. Settings must already be open. */
 async function navigateToPluginsSettings() {
-  if (await isNewLayout(window)) {
-    await openSettingsPage(window, 'plugins', 'Plugins');
-  } else {
-    // Use exact text match to avoid matching "project-plugins" in the sidebar
-    const pluginsBtn = window.locator('button', { hasText: /^Plugins$/ });
-    await expect(pluginsBtn).toBeVisible({ timeout: 5_000 });
-    await pluginsBtn.click();
-  }
+  await openSettingsPage(window, 'plugins', 'Plugins');
   await expect(window.locator('h2:has-text("Plugins")')).toBeVisible({ timeout: 5_000 });
 }
 
 /**
- * Ensure we're on the plugins project's view (not settings or help). Classic
- * clicks its rail icon when it shows. The new layout selects it in the
- * project tree, bringing the tree back first.
+ * Ensure we're on the plugins project's view (not settings or help): select it
+ * in the project tree, bringing the tree back first.
  */
 async function ensureProjectView() {
-  if (await isNewLayout(window)) {
-    await selectProject(window, 'project-plugins');
-    return;
-  }
-  const projBtn = window.locator('[title="project-plugins"]').first();
-  const isVisible = await projBtn.isVisible({ timeout: 3_000 }).catch(() => false);
-  if (isVisible) {
-    await projBtn.click();
-    await assertActiveProject(window, 'project-plugins');
-  }
+  await selectProject(window, 'project-plugins');
 }
 
 /** Close Settings and wait until it has closed. */
 async function closeSettingsView() {
   await closeSettings(window);
-  if (!(await isNewLayout(window))) {
-    await expect(window.locator('[data-testid="title-bar"]').first()).not.toContainText('Settings', {
-      timeout: 5_000,
-    });
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -284,7 +251,6 @@ test.beforeAll(async () => {
   try {
     ({ electronApp, window } = await launchApp());
     await redirectMarketplaceFetch(electronApp, marketplaceFixture.baseUrl);
-    await assertRunLayout(window);
   } catch (err) {
     await marketplaceFixture.close();
     marketplaceFixture = undefined;
@@ -401,21 +367,8 @@ test.describe('Built-in Plugin Loading', () => {
 
     await expectProjectSurfaceActive(window, 'agents');
 
-    if (await isNewLayout(window)) {
-      await expect(window.getByTestId('chrome-title-bar').locator('[data-testid^="explorer-tab-"]')).toHaveCount(0);
-      await expect(window.getByTestId('agent-panel')).toBeHidden();
-      return;
-    }
-
-    // Plugin tabs should not be active
-    const canvasTab = window.locator('[data-testid="explorer-tab-plugin:canvas"]');
-    await expect(canvasTab).toHaveAttribute('data-active', 'false', { timeout: 3_000 });
-
-    const terminalTab = window.locator('[data-testid="explorer-tab-plugin:terminal"]');
-    await expect(terminalTab).toHaveAttribute('data-active', 'false', { timeout: 3_000 });
-
-    const filesTab = window.locator('[data-testid="explorer-tab-plugin:files"]');
-    await expect(filesTab).toHaveAttribute('data-active', 'false', { timeout: 3_000 });
+    await expect(window.getByTestId('chrome-title-bar').locator('[data-testid^="explorer-tab-"]')).toHaveCount(0);
+    await expect(window.getByTestId('agent-panel')).toBeHidden();
   });
 
   test('rapid tab switching does not blank screen', async () => {
@@ -434,7 +387,7 @@ test.describe('Built-in Plugin Loading', () => {
 
     // After rapid switching, the final tab (Files) should be active and mounted
     await expectProjectSurfaceActive(window, 'plugin:files');
-    await expect(window.getByTestId(await isNewLayout(window) ? 'agent-panel-surface-files' : 'files-more-btn')).toBeVisible({ timeout: 10_000 });
+    await expect(window.getByTestId('agent-panel-surface-files')).toBeVisible({ timeout: 10_000 });
     await assertNotBlankScreen(window);
   });
 });
@@ -769,23 +722,13 @@ test.describe('Plugin Store State Integrity', () => {
 
     // Rapidly toggle settings 3 times. The settings button is in the sidebar
     // footer on both layouts, so it stays put while Settings opens and closes.
-    const newLayout = await isNewLayout(window);
     const settingsBtn = window.locator('[data-testid="nav-settings"]');
     const settingsNav = window.getByTestId('settings-nav');
-    const titleBar = window.locator('[data-testid="title-bar"]').first();
     for (let i = 0; i < 3; i++) {
       await settingsBtn.click();
-      if (newLayout) {
-        await expect(settingsNav).toBeVisible({ timeout: 5_000 });
-      } else {
-        await expect(titleBar).toContainText('Settings', { timeout: 5_000 });
-      }
+      await expect(settingsNav).toBeVisible({ timeout: 5_000 });
       await settingsBtn.click();
-      if (newLayout) {
-        await expect(settingsNav).toBeHidden({ timeout: 5_000 });
-      } else {
-        await expect(titleBar).not.toContainText('Settings', { timeout: 5_000 });
-      }
+      await expect(settingsNav).toBeHidden({ timeout: 5_000 });
     }
 
     // Ensure we're back on project view after rapid toggling
@@ -803,10 +746,9 @@ test.describe('Plugin Store State Integrity', () => {
 // PART E: Plugin Tab Restore on Project Switch (Issue #266)
 // ===========================================================================
 
-// Each project's own saved tab comes back when it's selected again, on both
-// layouts. On the new layout the tree stays beside Canvas (a full-pane tab)
-// and Terminal (whose target is the tree's selection, listTabs.ts), so the
-// switch can go through the tree.
+// Switching projects through the tree never blanks the screen. Selecting a
+// project in the tree shows its agents, so Canvas (a full-pane view) does not
+// come back; the Terminal panel does once an agent is open again.
 test.describe('Plugin Tab Restore on Project Switch', () => {
   const FIXTURE_B = path.resolve(__dirname, 'fixtures/project-b');
 
@@ -831,17 +773,11 @@ test.describe('Plugin Tab Restore on Project Switch', () => {
     await expect(canvasPanel).toBeHidden({ timeout: 5_000 });
     await assertNotBlankScreen(window);
 
-    // Switch back to project-plugins — Canvas tab and panel should restore
+    // Switch back to project-plugins — agents show, and Canvas stays hidden
     await selectProject(window, 'project-plugins');
     await assertActiveProject(window, 'project-plugins');
-    if (await isNewLayout(window)) {
-      await expectProjectSurfaceActive(window, 'agents');
-      await expect(canvasPanel).toBeHidden();
-      await assertNotBlankScreen(window);
-      return;
-    }
-    await expectProjectSurfaceActive(window, 'plugin:canvas');
-    await expect(canvasPanel).toBeVisible({ timeout: 10_000 });
+    await expectProjectSurfaceActive(window, 'agents');
+    await expect(canvasPanel).toBeHidden();
     await assertNotBlankScreen(window);
   });
 
@@ -850,7 +786,7 @@ test.describe('Plugin Tab Restore on Project Switch', () => {
     await selectProject(window, 'project-plugins');
     await assertActiveProject(window, 'project-plugins');
     await clickTab('explorer-tab-plugin:terminal');
-    const termPanel = window.getByTestId(await isNewLayout(window) ? 'agent-panel-surface-terminal' : 'terminal-main-panel');
+    const termPanel = window.getByTestId('agent-panel-surface-terminal');
     await expectProjectSurfaceActive(window, 'plugin:terminal');
     await expect(termPanel).toBeVisible({ timeout: 10_000 });
 
@@ -864,7 +800,7 @@ test.describe('Plugin Tab Restore on Project Switch', () => {
     // Switch back to project-plugins — Terminal tab and panel should restore
     await selectProject(window, 'project-plugins');
     await assertActiveProject(window, 'project-plugins');
-    if (await isNewLayout(window)) await ensurePanelAgent(window);
+    await ensurePanelAgent(window);
     await expectProjectSurfaceActive(window, 'plugin:terminal');
     await expect(termPanel).toBeVisible({ timeout: 10_000 });
     await assertNotBlankScreen(window);
@@ -879,8 +815,7 @@ test.describe('Plugin Tab Restore on Project Switch', () => {
     await expectProjectSurfaceActive(window, 'plugin:canvas');
     await expect(canvasPanel).toBeVisible({ timeout: 10_000 });
 
-    // The sidebar buttons: rail icons on classic, tree rows on the new layout,
-    // where Canvas keeps the tree showing.
+    // The sidebar buttons are tree rows; Canvas keeps the tree showing.
     const projPlugins = await projectButton(window, 'project-plugins');
     const projB = await projectButton(window, 'project-b');
 
@@ -895,13 +830,8 @@ test.describe('Plugin Tab Restore on Project Switch', () => {
     // no DOM event signals all superseded/final async switch effects have settled.
     await window.waitForTimeout(2_000);
     await assertActiveProject(window, 'project-plugins');
-    if (await isNewLayout(window)) {
-      await expectProjectSurfaceActive(window, 'agents');
-      await expect(canvasPanel).toBeHidden();
-    } else {
-      await expectProjectSurfaceActive(window, 'plugin:canvas');
-      await expect(canvasPanel).toBeVisible({ timeout: 10_000 });
-    }
+    await expectProjectSurfaceActive(window, 'agents');
+    await expect(canvasPanel).toBeHidden();
     await assertNotBlankScreen(window);
   });
 });
@@ -932,15 +862,15 @@ test.describe('Plugin System Console Errors (Part F)', () => {
 
     await clickTab('explorer-tab-plugin:terminal');
     await expectProjectSurfaceActive(window, 'plugin:terminal');
-    await expect(window.getByTestId(await isNewLayout(window) ? 'agent-panel-surface-terminal' : 'terminal-main-panel')).toBeVisible({ timeout: 10_000 });
+    await expect(window.getByTestId('agent-panel-surface-terminal')).toBeVisible({ timeout: 10_000 });
 
     await clickTab('explorer-tab-plugin:files');
     await expectProjectSurfaceActive(window, 'plugin:files');
-    await expect(window.getByTestId(await isNewLayout(window) ? 'agent-panel-surface-files' : 'files-more-btn')).toBeVisible({ timeout: 10_000 });
+    await expect(window.getByTestId('agent-panel-surface-files')).toBeVisible({ timeout: 10_000 });
 
     await clickTab('explorer-tab-agents');
     await expectProjectSurfaceActive(window, 'agents');
-    await expect(window.getByTestId(await isNewLayout(window) ? 'agent-panel-surface-files' : 'files-more-btn')).toBeHidden({ timeout: 5_000 });
+    await expect(window.getByTestId('agent-panel-surface-files')).toBeHidden({ timeout: 5_000 });
 
     // Open and close marketplace
     await openSettings(window);

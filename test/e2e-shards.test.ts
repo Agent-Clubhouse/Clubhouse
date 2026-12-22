@@ -24,7 +24,7 @@ function workflowJob(id: string): string {
   return WORKFLOW.slice(start, header.exec(WORKFLOW)?.index);
 }
 
-const E2E_JOB_ENV = { PLAYWRIGHT_IGNORE_ANNEX: '1', PLAYWRIGHT_IGNORE_CHAT_RICH: '1', CLUBHOUSE_E2E_LAYOUT: undefined, PLAYWRIGHT_CHAT_SHARD: undefined };
+const E2E_JOB_ENV = { PLAYWRIGHT_IGNORE_ANNEX: '1', PLAYWRIGHT_IGNORE_CHAT_RICH: '1', PLAYWRIGHT_CHAT_SHARD: undefined };
 
 describe('E2E and Annex E2E shard lists (#2843)', () => {
   it('put every spec the sharded E2E job runs in exactly one shard', async () => {
@@ -48,7 +48,7 @@ describe('E2E and Annex E2E shard lists (#2843)', () => {
       expect(job, id).toContain(`${env}: \${{ matrix.shard }}`);
       expect(job, id).not.toMatch(/--shard/);
       // The config refuses a second shard variable; keep the job from setting one.
-      for (const other of ['CLUBHOUSE_E2E_LAYOUT', 'PLAYWRIGHT_CHAT_SHARD', 'PLAYWRIGHT_CLASSIC_SHARD', E2E_SHARD_ENV, ANNEX_SHARD_ENV].filter((v) => v !== env)) {
+      for (const other of ['PLAYWRIGHT_CHAT_SHARD', E2E_SHARD_ENV, ANNEX_SHARD_ENV].filter((v) => v !== env)) {
         expect(job, `${id} sets ${other}`).not.toContain(other);
       }
       const matrix = /\n\s+shard: \[([^\]]*)\]/.exec(job)?.[1];

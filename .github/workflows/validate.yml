@@ -902,76 +902,6 @@ jobs:
         continue-on-error: true
         run: node scripts/ci/e2e-retry-summary.mjs --junit test-results/junit.xml --job "Stable-mode E2E Tests (${{ matrix.os }})" --step-summary --github-annotations
 
-  # The classic layout (#2843): the specs for classic-only UI, and a few short
-  # journeys whose navigation differs on classic. CLUBHOUSE_E2E_LAYOUT=classic
-  # makes the config run one of e2e/classic-specs.mjs's lists and launches
-  # default to classic. Linux and Windows only, in a job of its own so it never
-  # lengthens the E2E shards.
-  e2e-classic:
-    needs: [changes, build]
-    if: ${{ !cancelled() && needs.build.result == 'success' }}
-    name: Classic layout E2E Tests (${{ matrix.os }}, ${{ matrix.shard }}/1)
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(needs.changes.outputs.os_lw) }}
-        # One explicit list per shard (e2e/classic-specs.mjs), balanced by hand
-        # from measured times so no shard outlasts the E2E shards.
-        shard: [1]
-    env:
-      PLAYWRIGHT_JUNIT_OUTPUT_NAME: test-results/junit.xml
-      PLAYWRIGHT_JUNIT_SUITE_ID: ${{ github.run_id }}-${{ github.run_attempt }}-e2e-classic-${{ matrix.os }}-${{ matrix.shard }}
-      PLAYWRIGHT_JUNIT_INCLUDE_RETRIES: '1'
-      CLUBHOUSE_E2E_LAYOUT: classic
-      PLAYWRIGHT_CLASSIC_SHARD: ${{ matrix.shard }}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: '22.23.4'
-          cache: npm
-      - name: Exclude workspace from Windows Defender
-        if: runner.os == 'Windows'
-        continue-on-error: true
-        run: Add-MpPreference -ExclusionPath "${{ github.workspace }}"
-        shell: pwsh
-      # The Electron binary npm ci downloads (~100 MB), in its default cache dir per OS.
-      - uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cache/electron
-            ~/Library/Caches/electron
-            ~/AppData/Local/electron/Cache
-          key: electron-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-      - run: npm ci
-      - uses: actions/download-artifact@v8
-        with:
-          name: webpack-${{ matrix.os }}
-          path: .webpack/
-      - name: Restore owned native file-save artifact
-        run: node scripts/native-file-save-artifact.js
-      - id: run-e2e-non-linux
-        name: Run classic layout E2E tests
-        if: runner.os != 'Linux'
-        run: npx playwright test --reporter=line,junit,scripts/ci/e2e-retry-outcomes-reporter.mjs
-      - id: run-e2e-linux
-        name: Run classic layout E2E tests (Linux — requires virtual display)
-        if: runner.os == 'Linux'
-        run: xvfb-run --auto-servernum npx playwright test --reporter=line,junit,scripts/ci/e2e-retry-outcomes-reporter.mjs
-        env:
-          # chrome-sandbox is not SUID root on GitHub runners
-          ELECTRON_DISABLE_SANDBOX: '1'
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: classic-e2e-traces-${{ matrix.os }}-${{ matrix.shard }}
-          path: test-results/
-      - name: Summarize E2E retries
-        if: ${{ (success() || failure()) && (steps.run-e2e-non-linux.outcome != 'skipped' || steps.run-e2e-linux.outcome != 'skipped') }}
-        continue-on-error: true
-        run: node scripts/ci/e2e-retry-summary.mjs --junit test-results/junit.xml --job "Classic layout E2E Tests (${{ matrix.os }}, ${{ matrix.shard }}/1)" --step-summary --github-annotations
-
   # Static packaging guard for the Copilot SDK on the CI matrix. The real
   # runtime handshake requires separately authorized, sandboxed QA.
   # Reuse Build app's main facts (#5453). Without Build app, the Linux leg
@@ -1268,7 +1198,7 @@ jobs:
   # run are where they're checked. Any failed job there is reported on one open
   # tracking issue (labelled ci-main-failure), so it gets seen and fixed.
   report-main-failure:
-    needs: [changes, lint, actionlint, codex-schema-drift, typecheck, unit-and-component, unit-heavy-windows, build, e2e, e2e-annex, e2e-chat, e2e-stable, e2e-classic, copilot-sdk-chunk, macos-unit, macos-build, make-linux]
+    needs: [changes, lint, actionlint, codex-schema-drift, typecheck, unit-and-component, unit-heavy-windows, build, e2e, e2e-annex, e2e-chat, e2e-stable, copilot-sdk-chunk, macos-unit, macos-build, make-linux]
     if: ${{ always() && (github.event_name == 'push' || github.event_name == 'schedule') && contains(needs.*.result, 'failure') }}
     name: Report main failure
     runs-on: ubuntu-latest
@@ -1330,7 +1260,6 @@ jobs:
                   (r'E2E Tests \(([a-z0-9-]+), ([1-6])/[1-6]\)', 'playwright-traces'),
                   (r'Annex E2E Tests \(([a-z0-9-]+), ([1-6])/[1-6]\)', 'annex-traces'),
                   (r'Chat E2E Tests \(([a-z0-9-]+), ([1-6])/[1-6]\)', 'chat-e2e-traces'),
-                  (r'Classic layout E2E Tests \(([a-z0-9-]+), ([1-6])/[1-6]\)', 'classic-e2e-traces'),
               ]
               for pattern, prefix in patterns:
                   match = re.fullmatch(pattern, name)

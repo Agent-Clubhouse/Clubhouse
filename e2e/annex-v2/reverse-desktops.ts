@@ -8,8 +8,7 @@ import { pathToFileURL } from 'url';
 import { launchApp, type LaunchedApp } from '../launch';
 import { installFakeClis, type FakeClis } from '../chat-fake-cli';
 import { chatFixturePath } from '../../src/main/orchestrators/adapters/testing/fake-cli';
-import { addProject, assertRunLayout, createDurableAgent } from '../smoke-helpers';
-import { isNewLayout } from '../layout';
+import { addProject, createDurableAgent } from '../smoke-helpers';
 import { untrackOpenApp } from '../e2e-cleanup';
 import { attachHandoffRefusalsOnFailure } from '../handoff-stage-diagnostics';
 import type { McpToolResult } from '../../src/main/services/clubhouse-mcp/types';
@@ -151,10 +150,8 @@ export const test = base.extend<{ reverse: ReverseDesktops; reverseScenario: 'qu
           env: { ...cli.env, GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_SYSTEM: gitConfig, GIT_CONFIG_NOSYSTEM: '1' },
         });
         apps.push(app);
-        await assertRunLayout(app.window);
         await addProject(app.electronApp, app.window, root);
         const agentId = await createDurableAgent(app.window, { projectName: label, name: `reverse-${label}`, orchestrator: 'claude-code' });
-        if (!(await isNewLayout(app.window))) await app.window.getByTestId(`agent-item-${agentId}`).click();
         await expect(app.window.locator(`[data-testid="chat-view"][data-agent-pane="${agentId}"][data-view-context="main"]`)).toHaveAttribute('data-state', 'idle', { timeout: 20_000 });
         const projects: Array<{ id: string; path: string }> = await app.window.evaluate(() => window.clubhouse.project.list());
         const projectId = projects.find((project) => project.path === root)?.id;

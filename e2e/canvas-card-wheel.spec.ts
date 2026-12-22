@@ -9,15 +9,11 @@
  * are real, which the unit tests can't give.
  *
  * Note: the canvas right-click flow is known to flake on macOS/Windows CI.
- *
- * Runs on the new layout, and on classic in the Classic layout E2E job
- * (#2843). Only reaching the project's Canvas tab differs between them.
  */
 import { test, expect, _electron as electron, type Page } from '@playwright/test';
 import * as path from 'path';
 import { launchApp } from './launch';
-import { addProject, assertActiveProject, assertRunLayout, clickExplorerTab, openProjectCanvas } from './smoke-helpers';
-import { isNewLayout } from './layout';
+import { addProject, assertActiveProject, openProjectCanvas } from './smoke-helpers';
 
 const FIXTURE_PROJECT = path.resolve(__dirname, 'fixtures/project-a');
 
@@ -34,19 +30,12 @@ async function viewportTransform(): Promise<string> {
 
 test.beforeAll(async () => {
   ({ electronApp, window } = await launchApp());
-  await assertRunLayout(window);
   await expect(window.locator('[data-testid="nav-add-project"]')).toBeVisible({ timeout: 5_000 });
   await addProject(electronApp, window, FIXTURE_PROJECT);
-  // The active project chooses the Canvas hub section in Chrome and the explorer tab in Classic.
+  // The active project chooses the Canvas hub section.
   await assertActiveProject(window, path.basename(FIXTURE_PROJECT));
-  // Classic shows the Canvas tab in the explorer column. The new layout shows
-  // Chrome opens the project's board through the Canvas left-nav hub.
-  if (!(await isNewLayout(window))) {
-    const canvasTab = window.locator('[data-testid="explorer-tab-plugin:canvas"]');
-    await expect(canvasTab).toBeVisible({ timeout: 10_000 });
-  }
-  if (await isNewLayout(window)) await openProjectCanvas(window);
-  else await clickExplorerTab(electronApp, window, 'explorer-tab-plugin:canvas');
+  // The project's board opens through the Canvas left-nav hub.
+  await openProjectCanvas(window);
   await expect(window.locator('[data-testid="canvas-panel"]')).toBeVisible({ timeout: 10_000 });
 });
 

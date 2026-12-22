@@ -4,9 +4,7 @@
  * Verifies durable agent display (from agents.json), UI-driven creation,
  * deletion via context menu, and cross-project agent isolation.
  *
- * Issue #233 — Consolidated from smoke.spec.ts + PR #257. Runs on the new
- * layout, and on classic in the Classic layout E2E job (#2843). Where the two
- * layouts differ, each has its own test and skips the other's.
+ * Issue #233 — Consolidated from smoke.spec.ts + PR #257.
  */
 import { test, expect, _electron as electron, Page } from '@playwright/test';
 import { launchApp } from './launch';
@@ -16,7 +14,6 @@ import {
   addProject,
   assertActiveProject,
   assertNotBlankScreen,
-  assertRunLayout,
   navigateToSmokeProject,
   openNewAgentPage,
   projectIdFor,
@@ -24,7 +21,6 @@ import {
   writeAgentsJson,
   cleanupAgentsJson,
 } from './smoke-helpers';
-import { isNewLayout } from './layout';
 
 let electronApp: Awaited<ReturnType<typeof electron.launch>>;
 let window: Page;
@@ -40,7 +36,6 @@ test.beforeAll(async () => {
   ]);
 
   ({ electronApp, window } = await launchApp());
-  await assertRunLayout(window);
 
   // Add smoke project (agents.json was pre-written above)
   await addProject(electronApp, window, FIXTURE_SMOKE);
@@ -49,10 +44,8 @@ test.beforeAll(async () => {
   await revealAgent(window, 'smoke_agent_1');
 });
 
-/** Classic lists durable agents in draggable rows; the new layout's tree rows are the agent items. */
-const durableRows = async () => window.locator(
-  (await isNewLayout(window)) ? '[data-testid^="agent-item-"]' : '[data-testid^="durable-drag-"]',
-);
+/** Durable agents are the project tree's agent rows. */
+const durableRows = () => window.locator('[data-testid^="agent-item-"]');
 
 test.afterAll(async () => {
   cleanupAgentsJson();
@@ -81,7 +74,7 @@ test.describe('Agent Lifecycle — Fixture Agents', () => {
       window.locator('[data-agent-name="smoke-beta"]').first(),
     ).toBeVisible({ timeout: 5_000 });
 
-    const order = await (await durableRows()).evaluateAll(
+    const order = await durableRows().evaluateAll(
       (items) => items.map((el) => el.getAttribute('data-agent-id') || ''),
     );
 
@@ -101,18 +94,10 @@ test.describe('Agent Lifecycle — Fixture Agents', () => {
   });
 
   test('agent status displays correctly (sleeping for unstarted)', async () => {
-    if (await isNewLayout(window)) {
-      // The new layout puts sleeping agents in their project's "sleeping" fold.
-      const projectId = await projectIdFor(window, FIXTURE_SMOKE);
-      await expect(window.locator(`[data-testid="sleeping-fold-${projectId}"]`)).toContainText('2 sleeping', { timeout: 5_000 });
-      await revealAgent(window, 'smoke_agent_1');
-      return;
-    }
-    const agentItem = window.locator('[data-testid="agent-item-smoke_agent_1"]');
-    await expect(agentItem).toBeVisible({ timeout: 5_000 });
-
-    const itemText = await agentItem.textContent();
-    expect(itemText?.toLowerCase()).toContain('sleeping');
+    // The new layout puts sleeping agents in their project's "sleeping" fold.
+    const projectId = await projectIdFor(window, FIXTURE_SMOKE);
+    await expect(window.locator(`[data-testid="sleeping-fold-${projectId}"]`)).toContainText('2 sleeping', { timeout: 5_000 });
+    await revealAgent(window, 'smoke_agent_1');
   });
 
   test('clicking an agent selects it (active state)', async () => {
@@ -123,31 +108,14 @@ test.describe('Agent Lifecycle — Fixture Agents', () => {
     await assertNotBlankScreen(window);
   });
 
-  test('completed footer section is present (with regex pattern check)', async () => {
-    test.skip(await isNewLayout(window), 'The Completed footer is classic only; the new layout lists finished quick agents in its tree.');
-    await navigateToSmokeProject(window);
-    await assertActiveProject(window, 'project-smoke');
-
-    const footer = window.locator('[data-testid="completed-footer"]');
-    await expect(footer).toBeVisible({ timeout: 5_000 });
-
-    const toggle = window.locator('[data-testid="completed-toggle"]');
-    await expect(toggle).toHaveText(/Completed \(\d+\)/, { timeout: 5_000 });
-  });
-
   test('agent delete button visible via hover', async () => {
     const agentItem = await revealAgent(window, 'smoke_agent_2', 15_000);
 
     await agentItem.hover();
 
-    const deleteBtn = agentItem.locator('[data-testid="action-delete"]');
     const overflowBtn = agentItem.locator('[data-testid="action-overflow"]');
 
-    if (await isNewLayout(window)) {
-      await expect(overflowBtn).toBeVisible({ timeout: 5_000 });
-    } else {
-      await expect(deleteBtn.or(overflowBtn).first()).toBeVisible({ timeout: 5_000 });
-    }
+    await expect(overflowBtn).toBeVisible({ timeout: 5_000 });
   });
 
   test('cross-project agent guard (smoke agents NOT in project-b)', async () => {
@@ -155,110 +123,28 @@ test.describe('Agent Lifecycle — Fixture Agents', () => {
     await addProject(electronApp, window, FIXTURE_B);
     await assertActiveProject(window, 'project-b');
 
-    const newLayout = await isNewLayout(window);
-    const bGroup = newLayout
-      ? window.locator(`[data-testid="project-group-${await projectIdFor(window, FIXTURE_B)}"]`)
-      : null;
-    if (bGroup) {
-      await expect(bGroup).toBeVisible({ timeout: 10_000 });
-    } else {
-      await expect(window.locator('[data-testid="agent-list"]')).toBeVisible({ timeout: 5_000 });
-    }
+    const bGroup = window.locator(`[data-testid="project-group-${await projectIdFor(window, FIXTURE_B)}"]`);
+    await expect(bGroup).toBeVisible({ timeout: 10_000 });
 
     // Delayed negative guard: project-b has no agents, so async durable-agent
     // loading emits no DOM change on completion; observe briefly before
     // asserting that no smoke agents leak into project-b.
     await window.waitForTimeout(500);
 
-    if (bGroup) {
-      // The tree shows every project at once, so the guard is that project-b's
-      // group holds none of the smoke agents, and project-smoke's still does.
-      await expect(bGroup.locator('[data-testid^="agent-item-smoke"]')).toHaveCount(0);
-      await expect(bGroup.locator('[data-testid^="sleeping-fold-"]')).toHaveCount(0);
-      const smokeGroup = window.locator(`[data-testid="project-group-${await projectIdFor(window, FIXTURE_SMOKE)}"]`);
-      await revealAgent(window, 'smoke_agent_1');
-      await expect(smokeGroup.locator('[data-testid="agent-item-smoke_agent_1"]')).toBeVisible();
-      await navigateToSmokeProject(window);
-      return;
-    }
-
-    // Smoke agents should NOT be visible in project-b
-    await expect(window.locator('[data-testid^="agent-item-smoke"]')).toHaveCount(0);
-
+    // The tree shows every project at once, so the guard is that project-b's
+    // group holds none of the smoke agents, and project-smoke's still does.
+    await expect(bGroup.locator('[data-testid^="agent-item-smoke"]')).toHaveCount(0);
+    await expect(bGroup.locator('[data-testid^="sleeping-fold-"]')).toHaveCount(0);
+    const smokeGroup = window.locator(`[data-testid="project-group-${await projectIdFor(window, FIXTURE_SMOKE)}"]`);
+    await revealAgent(window, 'smoke_agent_1');
+    await expect(smokeGroup.locator('[data-testid="agent-item-smoke_agent_1"]')).toBeVisible();
     // Switch back to smoke project for subsequent tests
     await navigateToSmokeProject(window);
   });
 });
 
-// ---------------------------------------------------------------------------
-// UI dialog interactions
-// ---------------------------------------------------------------------------
-
-test.describe('Agent Lifecycle — Add Agent Dialog', () => {
-  test.beforeEach(async () => {
-    test.skip(await isNewLayout(window), 'The classic "+ Agent" dialog; the new layout has the New agent page.');
-  });
-
-  test('clicking "+ Agent" opens the add agent dialog', async () => {
-    await navigateToSmokeProject(window);
-
-    const addAgentBtn = window.locator('button:has-text("+ Agent")').first();
-    await expect(addAgentBtn).toBeVisible({ timeout: 5_000 });
-    await addAgentBtn.click();
-
-    const dialog = window.locator('h2:has-text("New Agent")');
-    await expect(dialog).toBeVisible({ timeout: 5_000 });
-  });
-
-  test('add agent dialog has all required fields', async () => {
-    const nameInput = window.locator('input[type="text"]').first();
-    await expect(nameInput).toBeVisible();
-    const defaultName = await nameInput.inputValue();
-    expect(defaultName.length).toBeGreaterThan(0);
-
-    const createBtn = window.locator('button:has-text("Create Agent")');
-    await expect(createBtn).toBeVisible();
-    const cancelBtn = window.locator('button:has-text("Cancel")');
-    await expect(cancelBtn).toBeVisible();
-  });
-
-  test('cancel closes dialog without creating', async () => {
-    const cancelBtn = window.locator('button:has-text("Cancel")');
-    await expect(cancelBtn).toBeVisible({ timeout: 5_000 });
-    await cancelBtn.click();
-
-    const dialog = window.locator('h2:has-text("New Agent")');
-    await expect(dialog).not.toBeVisible({ timeout: 3_000 });
-  });
-
-  test('submitting the form closes the dialog', async () => {
-    const addAgentBtn = window.locator('button:has-text("+ Agent")').first();
-    await expect(addAgentBtn).toBeVisible({ timeout: 5_000 });
-    await addAgentBtn.click();
-
-    const dialog = window.locator('h2:has-text("New Agent")');
-    await expect(dialog).toBeVisible({ timeout: 5_000 });
-
-    // Fill a name and submit — the dialog should close regardless of
-    // whether the orchestrator CLI is available (spawn may fail in CI).
-    const nameInput = window.locator('input[type="text"]').first();
-    await nameInput.fill('');
-    await nameInput.fill(AGENT_NAME);
-
-    const createBtn = window.locator('button:has-text("Create Agent")');
-    await expect(createBtn).toBeVisible({ timeout: 5_000 });
-    await createBtn.click();
-
-    await expect(dialog).not.toBeVisible({ timeout: 10_000 });
-  });
-});
-
 test.describe('Agent Lifecycle — New Agent Page', () => {
   const page = () => window.locator('[data-testid="new-agent-page"]');
-
-  test.beforeEach(async () => {
-    test.skip(!(await isNewLayout(window)), 'The new layout\'s New agent page; classic has the "+ Agent" dialog.');
-  });
 
   test('the project row opens the New agent page with its fields', async () => {
     await navigateToSmokeProject(window);
@@ -323,11 +209,9 @@ test.describe('Agent Lifecycle — Delete via Context Menu', () => {
 
     await expect(confirmHeader).toBeHidden({ timeout: 10_000 });
 
-    if (await isNewLayout(window)) {
-      // Its row only exists while the fold is open, so count what the fold says.
-      const projectId = await projectIdFor(window, FIXTURE_SMOKE);
-      await expect(window.locator(`[data-testid="sleeping-fold-${projectId}"]`)).toContainText('1 sleeping', { timeout: 10_000 });
-    }
+    // Its row only exists while the fold is open, so count what the fold says.
+    const projectId = await projectIdFor(window, FIXTURE_SMOKE);
+    await expect(window.locator(`[data-testid="sleeping-fold-${projectId}"]`)).toContainText('1 sleeping', { timeout: 10_000 });
     await expect(window.locator('[data-agent-name="smoke-beta"]')).toHaveCount(0, { timeout: 10_000 });
   });
 });
@@ -338,7 +222,6 @@ test.describe('Agent Lifecycle — Delete via Context Menu', () => {
 
 test.describe('Agent Lifecycle — Dropdown', () => {
   test('the New menu offers durable and quick agents (new layout)', async () => {
-    test.skip(!(await isNewLayout(window)), 'The new layout\'s New menu; classic has the "▾" dropdown.');
     await navigateToSmokeProject(window);
     await window.locator('[data-testid="chrome-new"]').click();
     await expect(window.getByRole('menuitem', { name: 'Durable agent…' })).toBeVisible({ timeout: 3_000 });
@@ -346,31 +229,5 @@ test.describe('Agent Lifecycle — Dropdown', () => {
     // The button toggles the menu.
     await window.locator('[data-testid="chrome-new"]').click();
     await expect(window.getByRole('menuitem', { name: 'Quick agent…' })).toBeHidden({ timeout: 3_000 });
-  });
-
-  test('agent creation dropdown (Durable vs Quick Agent options)', async () => {
-    test.skip(await isNewLayout(window), 'The classic "▾" dropdown; the new layout has the New menu.');
-    await navigateToSmokeProject(window);
-
-    const dropdownBtn = window.locator('button:has-text("▾")');
-    await expect(dropdownBtn).toBeVisible({ timeout: 5_000 });
-    await dropdownBtn.click();
-
-    const durableOption = window.locator('button:has-text("Durable")');
-    const quickOption = window.locator('button:has-text("Quick Agent")');
-
-    await expect(durableOption).toBeVisible({ timeout: 3_000 });
-    await expect(quickOption).toBeVisible({ timeout: 3_000 });
-
-    // Dismiss via the backdrop. Use force:true so Playwright fires the click
-    // directly on the backdrop element without checking for pointer-interception
-    // — the dropdown menu (z:50) can cover the backdrop (z:40) at the viewport
-    // centre on ubuntu CI, causing a plain click() to time out.
-    const backdrop = window.locator('.fixed.inset-0');
-    await expect(backdrop).toBeVisible({ timeout: 5_000 });
-    await backdrop.click({ force: true });
-    await expect(durableOption).toBeHidden({ timeout: 3_000 });
-    await expect(quickOption).toBeHidden({ timeout: 3_000 });
-    await expect(backdrop).toBeHidden({ timeout: 3_000 });
   });
 });

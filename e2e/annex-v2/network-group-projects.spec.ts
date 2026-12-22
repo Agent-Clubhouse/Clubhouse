@@ -14,7 +14,6 @@ import * as path from 'path';
 import { installFakeClis, type FakeClis } from '../chat-fake-cli';
 import { launchApp, type LaunchedApp } from '../launch';
 import { createDisposableProfile, type DisposableProfile } from '../app-profile';
-import { assertRunLayout } from '../smoke-helpers';
 import { enableAnnexViaPreload } from './helpers';
 import { cleanupResources, close, quietFixture } from './network-group-project-helpers';
 
@@ -45,7 +44,6 @@ async function launchDesktop(profile: DisposableProfile, label: string, fakes: F
     }),
     env: fakes.env,
   });
-  await assertRunLayout(app.window);
   return app;
 }
 

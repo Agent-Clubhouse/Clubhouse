@@ -10,9 +10,7 @@
  *
  * Addresses: GitHub Issue #234
  *
- * Runs on the new layout, and on classic in the Classic layout E2E job (#2843).
- * A pop-out renders the same test ids on both, with the new layout's bare
- * title bar on the new one. In the main window the new layout puts sleeping
+ * A pop-out has a bare title bar. In the main window sleeping
  * agents in their project's sleeping fold, which revealAgent opens.
  */
 import { test, expect, _electron as electron, Page } from '@playwright/test';
@@ -20,7 +18,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 
 import { launchApp } from './launch';
-import { addProject, assertRunLayout, projectIdFor, revealAgent } from './smoke-helpers';
+import { addProject, projectIdFor, revealAgent } from './smoke-helpers';
 
 let electronApp: Awaited<ReturnType<typeof electron.launch>>;
 let mainWindow: Page;
@@ -29,8 +27,8 @@ let mainWindow: Page;
 // close can wait for that exact window rather than a fixed delay.
 const popoutPages = new Map<number, Page>();
 
-// Use project-b to avoid sharing agents.json with agent-list-ui.spec.ts
-// (both suites run in parallel and would conflict on the same fixture).
+// Use project-b to avoid sharing agents.json with suites on project-a or
+// project-smoke (parallel suites would conflict on the same fixture).
 const FIXTURE_DIR = path.resolve(__dirname, 'fixtures/project-b');
 const AGENTS_JSON = path.join(FIXTURE_DIR, '.clubhouse', 'agents.json');
 
@@ -314,7 +312,6 @@ test.beforeAll(async () => {
 
   // These cover the CLI view in a pop-out: a fake PTY never answers as a chat runtime.
   ({ electronApp, window: mainWindow } = await launchApp({ experimental: { chat: false } }));
-  await assertRunLayout(mainWindow);
   await addProject(electronApp, mainWindow, FIXTURE_DIR);
   await waitForDurableAgents();
 });
@@ -856,9 +853,8 @@ test.describe('Main Window Independence', () => {
     await closePopoutAndWait(windowId);
     await expectAgentViewRestored();
 
-    // Agent list should still be visible and interactable. Both layouts keep
-    // the agent-list test id: the agent list on classic, the project tree on
-    // the new layout.
+    // Agent list should still be visible and interactable. The project
+    // tree carries the agent-list test id.
     const agentList = mainWindow.locator('[data-testid="agent-list"]');
     await expect(agentList).toBeVisible({ timeout: 5_000 });
 

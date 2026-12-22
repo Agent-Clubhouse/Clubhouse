@@ -4,8 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { installFakeClis, type FakeClis } from './chat-fake-cli';
 import { launchApp } from './launch';
-import { addProject, assertRunLayout, openNewAgentPage } from './smoke-helpers';
-import { isNewLayout } from './layout';
+import { addProject, openNewAgentPage } from './smoke-helpers';
 import type { ChatFixtureCli } from '../src/main/orchestrators/adapters/testing/fake-cli';
 
 /**
@@ -71,18 +70,10 @@ test.afterEach(async () => {
 /**
  * Create a plain durable agent on the given CLI in the project folder (not a
  * git repo, so no worktree), leaving Access at the Default access, Ask first,
- * so the permission fixtures' approval reaches the dock. Classic has the
- * "+ Agent" dialog, the new layout the New agent page.
+ * so the permission fixtures' approval reaches the dock. Uses the
+ * New agent page.
  */
 async function createAgent(window: Page, dir: string, name: string, orchestrator: string): Promise<void> {
-  if (!(await isNewLayout(window))) {
-    await window.locator('button:has-text("+ Agent")').first().click();
-    await expect(window.locator('h2:has-text("New Agent")')).toBeVisible({ timeout: 5_000 });
-    await window.locator('input[type="text"]').first().fill(name);
-    await window.locator('label:has-text("Runs on") select').selectOption(orchestrator);
-    await window.locator('button:has-text("Create Agent")').click();
-    return;
-  }
   await openNewAgentPage(window, path.basename(dir));
   const page = window.getByTestId('new-agent-page');
 
@@ -111,7 +102,6 @@ async function openChat(p: ProviderCase, fixture: string) {
   const app = await launchApp({ userDataFiles: USER_DATA_FILES, env: fakes.env });
   const { electronApp, window } = app;
   try {
-    await assertRunLayout(window);
 
     await addProject(electronApp, window, projectDir);
     const name = `chat-${p.cli}-${Date.now()}`;
@@ -121,12 +111,10 @@ async function openChat(p: ProviderCase, fixture: string) {
     await expect(item).toBeVisible({ timeout: 20_000 });
     const agentId = (await item.getAttribute('data-testid'))!.slice('agent-item-'.length);
     await item.click();
-    if (await isNewLayout(window)) {
-      // The row's hover card opens beside it while the pointer rests there, and
-      // could cover what a test clicks next; move off and let it close.
-      await window.getByTestId('chrome-title-bar').hover({ position: { x: 400, y: 19 } });
-      await expect(window.getByTestId('agent-hover-card')).toHaveCount(0, { timeout: 5_000 });
-    }
+    // The row's hover card opens beside it while the pointer rests there, and
+    // could cover what a test clicks next; move off and let it close.
+    await window.getByTestId('chrome-title-bar').hover({ position: { x: 400, y: 19 } });
+    await expect(window.getByTestId('agent-hover-card')).toHaveCount(0, { timeout: 5_000 });
 
     // This agent's chat in the main pane, whatever other chat views exist.
     const chat = window.locator(`[data-testid="chat-view"][data-agent-pane="${agentId}"][data-view-context="main"]`);

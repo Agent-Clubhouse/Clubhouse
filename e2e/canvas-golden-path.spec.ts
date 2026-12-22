@@ -19,16 +19,11 @@
  * running agent, the wire drag flow cannot be fully exercised without one.
  * Steps 6–7 inject wire state directly via evaluate() so the delete UI path
  * can still be validated end-to-end.
- *
- * Runs on the new layout, and on classic in the Classic layout E2E job
- * (#2843). The canvas itself is the same on both; only reaching the project's
- * Canvas tab differs, which navigateToCanvas handles.
  */
 import { test, expect, _electron as electron, type Page } from '@playwright/test';
 import * as path from 'path';
 import { launchApp } from './launch';
-import { addProject, assertActiveProject, assertRunLayout, clickExplorerTab, openProjectCanvas } from './smoke-helpers';
-import { isNewLayout } from './layout';
+import { addProject, assertActiveProject, openProjectCanvas } from './smoke-helpers';
 
 const FIXTURE_PROJECT = path.resolve(__dirname, 'fixtures/project-a');
 
@@ -36,17 +31,11 @@ let electronApp: Awaited<ReturnType<typeof electron.launch>>;
 let window: Page;
 
 /**
- * Navigate to the canvas panel for the active project. Classic shows the
- * Canvas tab in the explorer column. Chrome opens the Canvas left-nav hub
- * and chooses a board in the active project's section.
+ * Navigate to the canvas panel for the active project: open the Canvas
+ * left-nav hub and choose a board in the active project's section.
  */
 async function navigateToCanvas(win: Page) {
-  if (!(await isNewLayout(win))) {
-    const canvasTab = win.locator('[data-testid="explorer-tab-plugin:canvas"]');
-    await expect(canvasTab).toBeVisible({ timeout: 10_000 });
-  }
-  if (await isNewLayout(win)) await openProjectCanvas(win);
-  else await clickExplorerTab(electronApp, win, 'explorer-tab-plugin:canvas');
+  await openProjectCanvas(win);
   await expect(win.locator('[data-testid="canvas-panel"]')).toBeVisible({ timeout: 10_000 });
 }
 
@@ -97,12 +86,11 @@ async function expectPointerOn(win: Page, testId: string, x: number, y: number) 
 
 test.beforeAll(async () => {
   ({ electronApp, window } = await launchApp());
-  await assertRunLayout(window);
 
   // Add the project once — reused across all tests
   await expect(window.locator('[data-testid="nav-add-project"]')).toBeVisible({ timeout: 5_000 });
   await addProject(electronApp, window, FIXTURE_PROJECT);
-  // The active project chooses the Canvas hub section in Chrome and the explorer tab in Classic.
+  // The active project chooses the Canvas hub section.
   await assertActiveProject(window, path.basename(FIXTURE_PROJECT));
   await navigateToCanvas(window);
 });

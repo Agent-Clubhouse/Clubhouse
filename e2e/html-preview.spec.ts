@@ -3,8 +3,7 @@ import { test, expect } from '@playwright/test';
 import * as path from 'path';
 import { promises as fs } from 'fs';
 import { launchApp, type ElectronApp } from './launch';
-import { isNewLayout } from './layout';
-import { assertRunLayout, clickExplorerTab, openCanvasFilePreview } from './smoke-helpers';
+import { openCanvasFilePreview } from './smoke-helpers';
 import manifest from '../test/html-preview/manifest.json';
 import { installHtmlPreviewEvidence, collectHtmlPreviewEvidence, htmlPreviewSessionEvidenceFailures } from './html-preview-session-evidence';
 import { classifyHtmlPreviewNetlog, htmlPreviewEvidenceFailures, htmlPreviewFixtureEvidenceFailures, HTML_PREVIEW_RECORDING_CONTROL } from './html-preview-netlog';
@@ -12,7 +11,6 @@ import { classifyHtmlPreviewNetlog, htmlPreviewEvidenceFailures, htmlPreviewFixt
 type App = Awaited<ReturnType<typeof launchApp>>;
 async function start(): Promise<App> {
   const app = await launchApp();
-  await assertRunLayout(app.window);
   await app.electronApp.evaluate(
     ({ dialog, BrowserWindow }, dir) => {
       const win =
@@ -24,13 +22,11 @@ async function start(): Promise<App> {
     path.resolve(__dirname, '../test/html-preview'),
   );
   await app.window.getByTestId('nav-add-project').click();
-  if (await isNewLayout(app.window)) await openCanvasFilePreview(app.window);
-  else await clickExplorerTab(app.electronApp, app.window, 'explorer-tab-plugin:files');
+  await openCanvasFilePreview(app.window);
   return app;
 }
 async function open(app: App, file: string) {
-  if (await isNewLayout(app.window)) await app.window.locator(`[title="${file}"]`).click();
-  else await app.window.locator(`[role="treeitem"][data-path$="${file}"]`).click();
+  await app.window.locator(`[title="${file}"]`).click();
   const preview = app.window.getByRole('button', { name: 'Preview', exact: true });
   await preview.click();
   await expect(app.window.getByTestId('html-preview')).toBeVisible();
