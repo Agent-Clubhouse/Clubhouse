@@ -488,6 +488,9 @@ interface ConfigWatch {
 
 const configWatchers = new Map<string, ConfigWatch>();
 
+/** Why each project's folder couldn't be watched, as last logged. Every read tries again, so only a new reason is logged. */
+const loggedWatchFailures = new Map<string, string>();
+
 /**
  * How often a watched agents.json is checked for a change the watcher missed.
  * The watcher stays the fast path; this bounds how late a missed edit is seen.
@@ -1177,15 +1180,17 @@ function ensureConfigWatcher(projectPath: string): void {
   const previous = configWatchers.get(projectPath);
   if (previous) {
     // The check kept what it last saw, so a change in between is still found.
-    if (!previous.watch.isArmed() && previous.watch.arm() && previous.signature === null) {
-      void refreshAgentsFileSignature(previous, projectPath);
-    }
+    const wasArmed = previous.watch.isArmed();
+    if (!wasArmed && !previous.watch.arm()) return;
+    loggedWatchFailures.delete(projectPath);
+    if (!wasArmed && previous.signature === null) void refreshAgentsFileSignature(previous, projectPath);
     return;
   }
   const warnWatchFailed = (err: unknown): void => {
-    appLog('core:agent-config', 'warn', 'Failed to watch agents.json for external changes', {
-      meta: { projectPath, error: err instanceof Error ? err.message : String(err) },
-    });
+    const error = err instanceof Error ? err.message : String(err);
+    if (loggedWatchFailures.get(projectPath) === error) return;
+    loggedWatchFailures.set(projectPath, error);
+    appLog('core:agent-config', 'warn', 'Failed to watch agents.json for external changes', { meta: { projectPath, error } });
   };
   // This project's entry, while it is still the one for this watch.
   const current = (): ConfigWatch | undefined => {
@@ -1214,6 +1219,7 @@ function ensureConfigWatcher(projectPath: string): void {
     handle.stop();
     return;
   }
+  loggedWatchFailures.delete(projectPath);
   const watched: ConfigWatch = { watch: handle, signature: null, lastSelfWrite: null };
   configWatchers.set(projectPath, watched);
   void refreshAgentsFileSignature(watched, projectPath);
@@ -1523,12 +1529,13 @@ async function readAgents(projectPath: string): Promise<DurableAgentConfig[]> {
 
     const reassignment = reassignForeignAgentIds(projectPath, identity, diskAgents);
     const agents = reassignment?.agents ?? diskAgents;
+    // Baseline and snapshot describe what is on disk, so a reassignment is a
+    // pending local change that the flush persists (and merges, if needed).
+    const diskSnapshot = JSON.stringify(diskAgents);
     entry = {
       agents,
-      // Baseline and snapshot describe what is on disk, so a reassignment is a
-      // pending local change that the flush persists (and merges, if needed).
-      baselineAgents: cloneAgents(diskAgents),
-      diskSnapshot: JSON.stringify(diskAgents),
+      baselineAgents: JSON.parse(diskSnapshot) as DurableAgentConfig[],
+      diskSnapshot,
       agentsById: buildAgentsById(agents),
       dirty: false,
       revision: 0,
@@ -1811,11 +1818,13 @@ export function clearAgentConfigCache(projectPath?: string): void {
   }
   if (projectPath) {
     droppedBaselines.delete(projectPath);
+    loggedWatchFailures.delete(projectPath);
     configCache.delete(projectPath);
     const watched = configWatchers.get(projectPath);
     if (watched) closeConfigWatch(projectPath, watched);
   } else {
     droppedBaselines.clear();
+    loggedWatchFailures.clear();
     configCache.clear();
     agentIdOwners.clear();
     creationRecoveries.clear();
