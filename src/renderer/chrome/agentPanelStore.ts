@@ -46,6 +46,18 @@ const isSurface = (value: unknown): value is PanelSurface => {
   return id.length <= 128 && isValidPluginId(id) && !/[^a-z0-9-]/.test(id) && !RESERVED_PLUGIN_IDS.has(id);
 };
 
+export type PanelTabSurface = 'terminal' | 'browser';
+/** Appends an active Terminal or Browser tab. Mounting a Terminal tab is what spawns its shell. */
+export function appendPanelTab(innerTabs: AgentPanelState['innerTabs'], surface: PanelTabSurface): AgentPanelState['innerTabs'] {
+  const tabs = innerTabs[surface]?.tabs ?? [];
+  const id = crypto.randomUUID();
+  const label = surface === 'terminal' ? 'Terminal' : 'Browser';
+  let number = 1;
+  while (tabs.some(tab => tab.title === `${label} ${number}`)) number += 1;
+  const title = `${label} ${number}`;
+  return { ...innerTabs, [surface]: { tabs: [...tabs, { id, title }], activeTab: id } };
+}
+
 /** Versioned separately from Classic Explorer and old Chrome tab layouts; neither is rewritten. */
 export function loadAgentPanels(): Record<string, AgentPanelState> {
   try {
@@ -88,16 +100,29 @@ export const agentPanelShortcutAllowed = (): boolean => !hasOpenModal() || (!!sh
 interface PanelStore {
   panels: Record<string, AgentPanelState>;
   activeScope: AgentPanelScope | null;
+  /** Browser tabs explicitly opened while their scope is showing. In memory only, so restored tabs stay unloaded. */
+  liveBrowserTabs: Record<string, string[]>;
+  requestBrowserMount: (scope: AgentPanelScope, tabId: string) => void;
+  releaseBrowserMounts: (key: string) => void;
   setActiveScope: (scope: AgentPanelScope | null) => void;
   update: (scope: AgentPanelScope, patch: Partial<AgentPanelState>) => void;
   toggle: (scope: AgentPanelScope, surface?: PanelSurface) => void;
   markChanged: (scope: AgentPanelScope, surface: PanelSurface) => void;
+  addTab: (scope: AgentPanelScope, surface: PanelTabSurface) => void;
   openFile: (scope: AgentPanelScope, path: string, location?: PanelFileLocation) => void;
   setFileFollow: (scope: AgentPanelScope, follow: boolean) => void;
   agentEdited: (scope: AgentPanelScope, path: string, lines: ChangedLines[]) => void;
 }
 export const useAgentPanelStore = create<PanelStore>((set, get) => ({
-  panels: loadAgentPanels(), activeScope: null,
+  panels: loadAgentPanels(), activeScope: null, liveBrowserTabs: {},
+  requestBrowserMount: (scope, tabId) => {
+    const key = panelScopeKey(scope), tabs = get().liveBrowserTabs[key] ?? [];
+    if (!tabs.includes(tabId)) set({ liveBrowserTabs: { ...get().liveBrowserTabs, [key]: [...tabs, tabId] } });
+  },
+  releaseBrowserMounts: key => {
+    const { [key]: released, ...liveBrowserTabs } = get().liveBrowserTabs;
+    if (released) set({ liveBrowserTabs });
+  },
   setActiveScope: activeScope => set({ activeScope }),
   update: (scope, patch) => {
     const key = panelScopeKey(scope);
@@ -110,9 +135,19 @@ export const useAgentPanelStore = create<PanelStore>((set, get) => ({
   toggle: (scope, surface) => {
     if (surface && !panelSurfaceAllowed(scope, surface)) return;
     const current = get().panels[panelScopeKey(scope)] ?? DEFAULT_PANEL;
-    const next = surface ?? current.surface;
-    get().update(scope, { surface: next, open: surface ? !(current.open && current.surface === surface) : !current.open,
-      changed: { ...current.changed, [next]: false } });
+    const next = clampPanelSurface(scope, surface ?? current.surface);
+    const open = surface ? !(current.open && current.surface === surface) : !current.open;
+    // Seed a first tab only on an actual open, so a closed panel never spawns a shell.
+    // Remote browsers have no tabs to show.
+    const seed = open && (next === 'terminal' || (next === 'browser' && scope.hostId === 'local'))
+      && !current.innerTabs[next]?.tabs.length ? next : null;
+    get().update(scope, { surface: next, open, changed: { ...current.changed, [next]: false },
+      ...(seed ? { innerTabs: appendPanelTab(current.innerTabs, seed) } : {}) });
+  },
+  addTab: (scope, surface) => {
+    if (surface === 'browser' && scope.hostId !== 'local') return;
+    const current = get().panels[panelScopeKey(scope)] ?? DEFAULT_PANEL;
+    get().update(scope, { innerTabs: appendPanelTab(current.innerTabs, surface) });
   },
   markChanged: (scope, surface) => {
     const current = get().panels[panelScopeKey(scope)] ?? DEFAULT_PANEL;

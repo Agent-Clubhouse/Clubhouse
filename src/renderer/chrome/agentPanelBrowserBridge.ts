@@ -8,6 +8,7 @@ export function openPanelBrowser(scope: AgentPanelScope, url: string) {
   const existing = previous?.tabs.find(tab => tab.title === url);
   const id = existing?.id ?? crypto.randomUUID();
   const tabs = existing ? previous!.tabs : [...(previous?.tabs ?? []), { id, title: url }];
+  store.requestBrowserMount(scope, id);
   store.update(scope, { ...(panel.follow ? { open: true, surface: 'browser' as const } : {}),
     changed: { ...panel.changed, browser: !panel.follow },
     innerTabs: { ...panel.innerTabs, browser: { tabs: tabs.map(tab => tab.id === id ? { ...tab, changed: !panel.follow } : tab),

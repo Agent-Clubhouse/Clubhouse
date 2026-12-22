@@ -126,3 +126,21 @@ it('checks guest navigation against the latest protocol settings', () => {
   expect(api.unregisterTab).toHaveBeenCalled();
   expect(screen.getByRole('alert')).toHaveTextContent('Localhost URLs are disabled');
 });
+
+it('shows a New browser tab action after the last tab closes', () => {
+  useAgentPanelStore.getState().update(scope, { innerTabs: {} });
+  render(<AgentPanelBrowserSurface scope={scope} />);
+  fireEvent.click(screen.getByRole('button', { name: 'New browser tab' }));
+  expect(screen.getByLabelText('Address')).toHaveValue('');
+  expect(screen.getByText('Enter an allowed URL to browse.')).toBeInTheDocument();
+});
+
+it('applies flex layout only to the focused browser tab', () => {
+  useAgentPanelStore.getState().addTab(scope, 'browser');
+  render(<AgentPanelBrowserSurface scope={scope} />);
+  const [first, second] = screen.getAllByLabelText('Address').map(address => address.parentElement!.parentElement!);
+  expect(first).toHaveClass('hidden');
+  expect(first).not.toHaveClass('flex');
+  expect(second).toHaveClass('flex');
+  expect(second).not.toHaveClass('hidden');
+});

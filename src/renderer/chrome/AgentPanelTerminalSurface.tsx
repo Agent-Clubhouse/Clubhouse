@@ -5,6 +5,8 @@ import { tel } from '../telemetry';
 import { panelScopeKey, useAgentPanelStore, type AgentPanelScope } from './agentPanelStore';
 import { usePanelTarget } from './agentPanelChatBridge';
 import { openPanelBrowser } from './agentPanelBrowserBridge';
+import { panelButton } from './agentPanelStyles';
+import { EmptyState } from '../components/EmptyState';
 
 export function devServerLinks(text: string): string[] {
   return [...new Set(text.match(/https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):\d+(?:\/[^\s<>"']*)?/g) ?? [])];
@@ -43,15 +45,19 @@ function Session({ id, cwd, scope, focused, satelliteId }: { id: string; cwd: st
     return () => { active = false; tail = ''; off(); void kill().catch(error => tel.exception(error, { handled: true })); };
   }, [id, cwd, io, satelliteId, scope.projectId, scope.agentId]);
   const [sessionId, setSessionId] = useState('');
-  return <div hidden={!focused} className="h-full flex flex-col">
-    {error && <p role="alert">{error}</p>}
-    <div className="text-xs">{links.map(url => <button key={url} onClick={() => openPanelBrowser(scope, url)}>{url}</button>)}</div>
+  return <div hidden={!focused} className={`h-full flex-col ${focused ? 'flex' : 'hidden'}`}>
+    {error && <p role="alert" className="p-3 text-xs text-ctp-red">{error}</p>}
+    {links.length > 0 && <div className="flex flex-wrap gap-1 px-2 py-1 border-b border-surface-0 text-xs">{links.map(url => <button type="button" key={url} className={`${panelButton} max-w-full truncate`} onClick={() => openPanelBrowser(scope, url)}>{url}</button>)}</div>}
     {ready && <ShellTerminal sessionId={sessionId} io={io} focused={focused} />}
   </div>;
 }
 export function AgentPanelTerminalSurface({ scope }: { scope: AgentPanelScope }) {
   const target = usePanelTarget(scope);
   const tabs = useAgentPanelStore(s => s.panels[panelScopeKey(scope)]?.innerTabs.terminal);
-  if (!target) return <p className="p-4 text-sm">Agent worktree unavailable.</p>;
-  return <div className="h-full">{tabs?.tabs.map(tab => <Session key={`${tab.id}:${target.satelliteId}:${target.generation}`} satelliteId={target.satelliteId} id={tab.id} cwd={target.root} scope={scope} focused={tabs.activeTab === tab.id} />)}</div>;
+  if (!target) return <p className="p-4 text-sm text-ctp-subtext0">Agent worktree unavailable.</p>;
+  if (!tabs?.tabs.length) return <div className="h-full flex items-center justify-center p-4">
+    <EmptyState title="No terminals open" description="Start a shell in this agent's worktree."
+      action={<button type="button" aria-label="New terminal tab" className={`${panelButton} text-xs`} onClick={() => useAgentPanelStore.getState().addTab(scope, 'terminal')}>New terminal</button>} />
+  </div>;
+  return <div className="h-full">{tabs.tabs.map(tab => <Session key={`${tab.id}:${target.satelliteId}:${target.generation}`} satelliteId={target.satelliteId} id={tab.id} cwd={target.root} scope={scope} focused={tabs.activeTab === tab.id} />)}</div>;
 }

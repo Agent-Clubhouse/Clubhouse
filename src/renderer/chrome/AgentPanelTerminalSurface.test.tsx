@@ -65,3 +65,21 @@ it('does not join URL fragments across lines or beyond the bounded tail', async 
   act(() => receive(id, 'host:3000/dashboard\n'));
   expect(screen.queryByText('http://localhost:3000/dashboard')).toBeNull();
 });
+it('shows a New terminal action after the last tab closes', async () => {
+  useAgentPanelStore.getState().update(scope, { innerTabs: {} });
+  render(<AgentPanelTerminalSurface scope={scope} />);
+  expect(window.clubhouse.pty.spawnShell).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'New terminal tab' }));
+  await screen.findByText('Shell');
+  expect(window.clubhouse.pty.spawnShell).toHaveBeenCalledTimes(1);
+});
+it('applies flex layout only to the focused terminal tab', async () => {
+  useAgentPanelStore.getState().addTab(scope, 'terminal');
+  render(<AgentPanelTerminalSurface scope={scope} />);
+  await waitFor(() => expect(screen.getAllByText('Shell')).toHaveLength(2));
+  const [first, second] = screen.getAllByText('Shell').map(shell => shell.parentElement!);
+  expect(first).toHaveClass('hidden');
+  expect(first).not.toHaveClass('flex');
+  expect(second).toHaveClass('flex');
+  expect(second).not.toHaveClass('hidden');
+});
