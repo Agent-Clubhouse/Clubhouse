@@ -44,7 +44,8 @@ beforeEach(() => {
   setDeps();
   startDispatcherUsage();
 });
-afterEach(() => {
+afterEach(async () => {
+  await _flushDispatcherUsageForTesting();
   _resetDispatcherUsageForTesting();
   removeAllChatEventListeners();
   removeTestTempDirSync(tmp);
@@ -114,6 +115,28 @@ describe('Dispatcher usage is split into conversations and background work', () 
     expect(getDispatcherUsageSplit(DAY).background.input).toBe(10);
     expect(getDispatcherUsageSplit().conversations.input).toBe(20);
     expect(getDispatcherUsageDays().map((d) => d.day)).toEqual([DAY, '2026-11-10']);
+  });
+
+  it('a save under way writes to the file it started with', async () => {
+    const first = file;
+    turn(CHAT, 't1', { input: 5 });
+    await Promise.resolve(); // the queued save starts, and waits on its folder
+    file = path.join(tmp, 'next.json');
+    await _flushDispatcherUsageForTesting();
+
+    expect(fs.existsSync(file)).toBe(false);
+    expect(fs.readFileSync(first, 'utf-8')).toContain('"input": 5');
+  });
+
+  it('a save still queued at a reset writes nothing to the next file', async () => {
+    turn(CHAT, 't1', { input: 5 });
+    const earlier = _flushDispatcherUsageForTesting(); // taken before the reset drops the chain
+    _resetDispatcherUsageForTesting();
+    file = path.join(tmp, 'next.json');
+    setDeps();
+    await earlier;
+
+    expect(fs.existsSync(file)).toBe(false);
   });
 
   it('a day with nothing counted is all zeros, and callers get a copy', () => {

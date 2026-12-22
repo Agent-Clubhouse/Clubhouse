@@ -76,6 +76,8 @@ let pending: InboxItem[] = [];
 const reported = new Set<string>();
 let saving: Promise<void> = Promise.resolve();
 let saveQueued = false;
+/** Bumped by the test reset, so a save queued before it does nothing. */
+let generation = 0;
 
 function inboxFile(): string {
   return deps?.file() ?? path.join(getBaseDirPath(), 'helper-owner-inbox.json');
@@ -120,9 +122,10 @@ function load(): void {
 
 async function save(): Promise<void> {
   const body: InboxFile = { version: 1, routed: [...routed.values()], pending, reported: [...reported] };
+  const target = inboxFile();
   try {
-    await fsp.mkdir(path.dirname(inboxFile()), { recursive: true });
-    await replaceFile(inboxFile(), `${JSON.stringify(body, null, 2)}\n`, undefined);
+    await fsp.mkdir(path.dirname(target), { recursive: true });
+    await replaceFile(target, `${JSON.stringify(body, null, 2)}\n`, undefined);
   } catch (err) {
     // telemetry-exempt: logged; the inbox stays in memory and is written with the next change
     appLog('core:orchestration', 'warn', 'Could not save the helper owner inbox', { meta: { error: errorText(err) } });
@@ -132,7 +135,10 @@ async function save(): Promise<void> {
 function scheduleSave(): void {
   if (saveQueued) return;
   saveQueued = true;
+  const queuedFor = generation;
   saving = saving.then(() => {
+    // Reset since this was queued: the state it was to write is gone.
+    if (queuedFor !== generation) return;
     saveQueued = false;
     return save();
   });
@@ -234,6 +240,9 @@ export async function flushOwnerInbox(): Promise<void> {
 
 /** Forget what is in memory, so the next read loads the file again (a restart). */
 export function _reloadOwnerInboxForTesting(): void {
+  // `saving` is kept, so a flush still waits for a write already under way.
+  generation++;
+  saveQueued = false;
   loaded = false;
   routed.clear();
   pending = [];
