@@ -432,6 +432,43 @@ describe('useCommandSource', () => {
     expect(oc1.icon).toBe('canvas');
   });
 
+  it('asks for every other project\'s canvases at once, in project order', async () => {
+    const originalProjects = projectStoreState.projects;
+    projectStoreState.projects = [...originalProjects, { id: 'p3', name: 'Third', path: '/third', displayName: 'Third' }];
+    const replies = new Map<string, (canvases: unknown) => void>();
+    mockStorageRead.mockImplementation((req) => new Promise((resolve) => { replies.set(req.projectPath!, resolve); }));
+    try {
+      const { result } = await renderInAct();
+      expect([...replies.keys()]).toEqual(['/other', '/third']);
+
+      await act(async () => {
+        replies.get('/third')!([{ id: 'tc1', name: 'ThirdCanvas' }]);
+        replies.get('/other')!([{ id: 'oc1', name: 'OtherCanvas1' }]);
+      });
+
+      const ids = result.current.map((item) => item.id).filter((id) => /^canvas:project:p[23]:/.test(id));
+      expect(ids).toEqual(['canvas:project:p2:oc1', 'canvas:project:p3:tc1']);
+    } finally {
+      projectStoreState.projects = originalProjects;
+    }
+  });
+
+  it('opens with the canvases it read last time while it reads them again', async () => {
+    mockStorageRead.mockImplementation(async (req) => (req.projectPath === '/other' && req.key === 'canvas-instances'
+      ? [{ id: 'oc1', name: 'OtherCanvas1' }] : null));
+    const first = await renderInAct();
+    first.unmount();
+
+    mockStorageRead.mockImplementation(() => new Promise(() => {}));
+    const { result } = await renderInAct();
+    expect(result.current.map((item) => item.id)).toContain('canvas:project:p2:oc1');
+
+    // A canvas removed since then goes once the new read is in.
+    mockStorageRead.mockImplementation(async () => []);
+    const again = await renderInAct();
+    expect(again.result.current.map((item) => item.id)).not.toContain('canvas:project:p2:oc1');
+  });
+
   it('cross-project canvas execution pre-writes active canvas to storage then switches', async () => {
     mockStorageRead.mockImplementation(async (req) => {
       if (req.projectPath === '/other' && req.key === 'canvas-instances') {

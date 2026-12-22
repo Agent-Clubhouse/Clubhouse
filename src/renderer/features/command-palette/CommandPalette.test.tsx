@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, screen, fireEvent, act, createEvent, waitFor } from '@testing-library/react';
 import { Modal } from '../../components/Modal';
 import { CommandPalette } from './CommandPalette';
@@ -41,6 +41,29 @@ describe('CommandPalette', () => {
   it('renders nothing when closed', () => {
     render(<CommandPalette />);
     expect(screen.queryByTestId('command-palette-overlay')).toBeNull();
+  });
+
+  it('builds no list and reads no canvases until it opens, and stops when it closes', async () => {
+    const storageRead = vi.fn().mockResolvedValue(null);
+    window.clubhouse.plugin.storageRead = storageRead;
+    // The list reads every agent, so each build counts here.
+    let builds = 0;
+    const agents = { get 'agent-1'() { builds++; return { name: 'curious-tapir', projectId: 'p1', status: 'running', kind: 'durable' } as any; } };
+    useAgentStore.setState({ agents });
+
+    render(<CommandPalette />);
+    act(() => { useProjectStore.setState((s) => ({ projects: [...s.projects] })); });
+    expect(builds).toBe(0);
+    expect(storageRead).not.toHaveBeenCalled();
+
+    await act(async () => { useCommandPaletteStore.getState().open(); });
+    expect(screen.getByText('curious-tapir')).toBeInTheDocument();
+    expect(storageRead).toHaveBeenCalledWith(expect.objectContaining({ projectPath: '/home/user/another-proj', key: 'canvas-instances' }));
+
+    await act(async () => { useCommandPaletteStore.getState().close(); });
+    builds = 0;
+    act(() => { useProjectStore.setState((s) => ({ projects: [...s.projects] })); });
+    expect(builds).toBe(0);
   });
 
   it('renders overlay when open', () => {
