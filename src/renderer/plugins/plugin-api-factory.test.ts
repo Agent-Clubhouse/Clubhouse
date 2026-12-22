@@ -1,3 +1,4 @@
+import { useChromeStore } from '../chrome/chromeStore';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('./renderer-logger', async (importOriginal) => {
@@ -923,14 +924,33 @@ describe('plugin-api-factory', () => {
       });
     });
 
-    it('toggleSidebar does not throw', () => {
+    it('toggles the current sidebar through the navigation API', () => {
       const api = createPluginAPI(makeCtx(), undefined, allPermsManifest);
-      expect(() => api.navigation.toggleSidebar()).not.toThrow();
+      const wasCollapsed = useChromeStore.getState().sidebarCollapsed;
+      api.navigation.toggleSidebar();
+      expect(useChromeStore.getState().sidebarCollapsed).toBe(!wasCollapsed);
+      api.navigation.toggleSidebar();
+      expect(useChromeStore.getState().sidebarCollapsed).toBe(wasCollapsed);
     });
 
-    it('toggleAccessoryPanel does not throw', () => {
+    it('keeps the retired accessory toggle callable without touching legacy panel sizes', () => {
       const api = createPluginAPI(makeCtx(), undefined, allPermsManifest);
-      expect(() => api.navigation.toggleAccessoryPanel()).not.toThrow();
+      const key = 'clubhouse_panel_sizes';
+      localStorage.setItem(key, '{"explorerWidth":200}');
+      const read = vi.spyOn(Storage.prototype, 'getItem');
+      const write = vi.spyOn(Storage.prototype, 'setItem');
+      const remove = vi.spyOn(Storage.prototype, 'removeItem');
+      try {
+        api.navigation.toggleAccessoryPanel();
+        expect(read).not.toHaveBeenCalledWith(key);
+        expect(write).not.toHaveBeenCalledWith(key, expect.anything());
+        expect(remove).not.toHaveBeenCalledWith(key);
+      } finally {
+        read.mockRestore();
+        write.mockRestore();
+        remove.mockRestore();
+      }
+      expect(localStorage.getItem(key)).toBe('{"explorerWidth":200}');
     });
   });
 

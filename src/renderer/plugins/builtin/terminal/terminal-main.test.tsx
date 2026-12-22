@@ -304,13 +304,11 @@ describe('Terminal MainPanel', () => {
     expect(api.terminal.kill).not.toHaveBeenCalledWith('terminal:proj-1:agent:agent-2');
   });
 
-  describe('new chrome scope', () => {
+  describe('sidebar scope', () => {
     beforeEach(async () => {
-      const { useChromeFlagStore } = await import('../../../chrome/chromeFlag');
       const { useChromeStore } = await import('../../../chrome/chromeStore');
       const { useProjectStore } = await import('../../../stores/projectStore');
       const { useAgentStore } = await import('../../../stores/agentStore');
-      useChromeFlagStore.setState({ enabled: true });
       useChromeStore.setState({ projectScopeId: null });
       useProjectStore.setState({ projects: [{ id: 'proj-1', name: 'proj', path: '/project' }] as never, activeProjectId: 'proj-1' });
       useAgentStore.setState({
@@ -320,8 +318,12 @@ describe('Terminal MainPanel', () => {
     });
 
     afterEach(async () => {
-      const { useChromeFlagStore } = await import('../../../chrome/chromeFlag');
-      useChromeFlagStore.setState({ enabled: false });
+      const { useChromeStore } = await import('../../../chrome/chromeStore');
+      const { useProjectStore } = await import('../../../stores/projectStore');
+      const { useAgentStore } = await import('../../../stores/agentStore');
+      useChromeStore.setState({ projectScopeId: null });
+      useProjectStore.setState({ projects: [], activeProjectId: null });
+      useAgentStore.setState({ agents: {}, activeAgentId: null });
     });
 
     it('opens the selected agent worktree terminal, keyed by agent id', async () => {

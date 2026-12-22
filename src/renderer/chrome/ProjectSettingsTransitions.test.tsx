@@ -9,7 +9,6 @@ import { usePluginStore } from '../plugins/plugin-store';
 import { useAnnexClientStore } from '../stores/annexClientStore';
 import { namespacedProjectId, useRemoteProjectStore } from '../stores/remoteProjectStore';
 import { useChromeStore } from './chromeStore';
-import { useChromeFlagStore } from './chromeFlag';
 import { SettingsPage } from '../panels/MainContentView';
 import { handleProjectSwitch } from '../plugins/plugin-loader';
 import type { LaunchWrapperConfig, Project, SatelliteSnapshot } from '../../shared/types';
@@ -50,7 +49,6 @@ async function expectProject(target: string) {
 
 beforeEach(() => {
   localStorage.clear();
-  useChromeFlagStore.setState({ enabled: true });
   useProjectStore.setState({ projects, projectsLoaded: true, activeProjectId: 'p1', gitStatus: { p1: true, p2: true }, projectIcons: {} });
   useUIStore.setState({ explorerTab: 'settings', previousExplorerTab: 'agents', settingsContext: 'app', settingsSubPage: 'display', activeHostId: null, projectExplorerTab: {}, dispatcherOpen: false });
   useAgentStore.setState({ agents: {}, activeAgentId: null, agentSettingsOpenFor: null, projectActiveAgent: {}, loadDurableAgents: vi.fn(async () => {}) });

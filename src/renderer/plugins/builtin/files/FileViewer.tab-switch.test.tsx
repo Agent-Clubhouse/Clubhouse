@@ -4,7 +4,6 @@ import { FileViewer, clearFileCache, fileKey } from './FileViewer';
 import { disposeAllModels, getModelContent, isModelDirty } from './MonacoEditor';
 import { fileState } from './state';
 import { createMockAPI } from '../../testing';
-import { useChromeFlagStore } from '../../../chrome/chromeFlag';
 import { useChromeStore } from '../../../chrome/chromeStore';
 import { useProjectStore } from '../../../stores/projectStore';
 import { useAgentStore } from '../../../stores/agentStore';
@@ -64,10 +63,6 @@ beforeEach(() => {
   clearFileCache();
   disposeAllModels();
   fake.editors.length = 0;
-});
-
-afterEach(() => {
-  useChromeFlagStore.setState({ enabled: false });
 });
 
 const KEY = fileKey('/project', 'a.ts');
@@ -147,7 +142,6 @@ it('keeps unsaved edits across switching checkout scope and back', async () => {
     onWatchEvent: vi.fn(),
     offWatchEvent: vi.fn(),
   } as never;
-  useChromeFlagStore.setState({ enabled: true });
   useProjectStore.setState({ projects: [{ id: 'p1', name: 'fixture', path: '/project' }] as never, activeProjectId: 'p1' });
   useAgentStore.setState({
     agents: { a1: { id: 'a1', projectId: 'p1', name: 'agent', kind: 'durable', status: 'running', color: 'blue', worktreePath: '/elsewhere/wt' } as never },

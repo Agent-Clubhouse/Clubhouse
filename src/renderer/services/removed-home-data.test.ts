@@ -7,14 +7,15 @@ import { removeHomeViewData, SHORTCUT_OVERRIDES_KEY, VIEW_PREFS_KEY } from './re
 describe('removeHomeViewData', () => {
   beforeEach(() => { localStorage.clear(); logs.length = 0; });
 
-  it('removes the Home display preference and the Go to Home binding, keeping other bindings', () => {
+  it('removes the Home display preference and preserves the entire shortcut payload', () => {
     localStorage.setItem(VIEW_PREFS_KEY, JSON.stringify({ showHome: true }));
-    localStorage.setItem(SHORTCUT_OVERRIDES_KEY, JSON.stringify({ 'go-home': 'Meta+H', 'command-palette': 'Meta+P' }));
+    const shortcuts = JSON.stringify({ 'go-home': 'Meta+H', 'command-palette': 'Meta+P' });
+    localStorage.setItem(SHORTCUT_OVERRIDES_KEY, shortcuts);
 
-    expect(removeHomeViewData()).toEqual([VIEW_PREFS_KEY, SHORTCUT_OVERRIDES_KEY]);
+    expect(removeHomeViewData()).toEqual([VIEW_PREFS_KEY]);
     expect(localStorage.getItem(VIEW_PREFS_KEY)).toBeNull();
-    expect(JSON.parse(localStorage.getItem(SHORTCUT_OVERRIDES_KEY)!)).toEqual({ 'command-palette': 'Meta+P' });
-    expect(logs).toEqual([['core:startup', 'info', 'Removed data left by the Home view', { meta: { keys: [VIEW_PREFS_KEY, SHORTCUT_OVERRIDES_KEY] } }]]);
+    expect(localStorage.getItem(SHORTCUT_OVERRIDES_KEY)).toBe(shortcuts);
+    expect(logs).toEqual([['core:startup', 'info', 'Removed data left by the Home view', { meta: { keys: [VIEW_PREFS_KEY] } }]]);
   });
 
   it('writes nothing when there is nothing to remove', () => {

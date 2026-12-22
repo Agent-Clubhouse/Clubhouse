@@ -36,7 +36,6 @@ import { useAgentDetailsStore } from '../details/detailsStore';
 import { useNarrow } from '../pane/useNarrow';
 import { ChangesReview } from '../review/ChangesReview';
 import { useAgentReview } from '../review/useAgentReview';
-import { isNewChromeEnabled } from '../../../chrome/chromeFlag';
 import ChatView, { type ChatViewContext } from './ChatView';
 import { isRunningState } from './view-model';
 import { rendererLog } from '../../../plugins/renderer-logger';
@@ -362,7 +361,6 @@ function MainTerminal({ agent, terminal, runtime }: { agent: Agent; terminal: Re
           review={review.view}
           detailsToggle={<DetailsToggle />}
           showMenu
-          showName={!isNewChromeEnabled()}
         />
       </div>
       <ProviderRecoveryNotice agent={agent} onOpenTerminal={() => {

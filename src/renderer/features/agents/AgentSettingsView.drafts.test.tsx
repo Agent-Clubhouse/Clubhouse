@@ -9,8 +9,8 @@ import { useAgentStore } from '../../stores/agentStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import { useToastStore } from '../../stores/toastStore';
-import { useChromeFlagStore } from '../../chrome/chromeFlag';
 import { AgentSettingsView } from './AgentSettingsView';
+import { useAgentSettingsPages } from './agentSettingsPages';
 import { applyUpdates } from './details/useDurableConfig';
 import { SAVE_DRAFT_UNCONFIRMED } from './settings/confirmedWrite';
 
@@ -20,9 +20,6 @@ vi.mock('./CliConfigScopesSection', () => ({ CliConfigScopesSection: () => null 
 vi.mock('./AgentConfigRecoveryNotice', () => ({ AgentConfigRecoveryNotice: () => null }));
 vi.mock('../actions/AgentActionsPage', () => ({ AgentActionsPage: () => null }));
 vi.mock('../managed/ManagedGeneralSection', () => ({ ManagedGeneralSection: () => null }));
-vi.mock('./McpJsonSection', () => ({ McpJsonSection: () => null }));
-vi.mock('./CodexMcpSection', () => ({ CodexMcpSection: () => null }));
-vi.mock('./SkillsSection', () => ({ SkillsSection: () => null }));
 vi.mock('../../components/SettingsMonacoEditor', () => ({ SettingsMonacoEditor: () => null }));
 
 const agent: Agent = {
@@ -32,14 +29,10 @@ const agent: Agent = {
 
 /** What main and the files hold. Writes change them, reads copy them. */
 let config: { id: string; quickAgentDefaults?: QuickAgentDefaults };
-let rules: { allow?: string[]; deny?: string[] };
-let instructions: string;
 let managedChanged: Array<() => void> = [];
 
 const writes = {
   quick: () => vi.mocked(window.clubhouse.agent.updateDurableConfig),
-  permissions: () => vi.mocked(window.clubhouse.agentSettings.savePermissions),
-  instructions: () => vi.mocked(window.clubhouse.agentSettings.saveInstructions),
 };
 
 /** A pre-existing gate: entry never waits for settlement, and cleanup joins every started operation. */
@@ -66,19 +59,17 @@ function heldReadsOrWrites() {
 async function open(shown: Partial<Agent> = {}, ready = () => { expect(prompt()).toBeInTheDocument(); }) {
   useAgentStore.setState({ agents: { [agent.id]: { ...agent, ...shown } }, agentSettingsOpenFor: agent.id, agentIcons: {} });
   const view = render(<AgentSettingsView agent={{ ...agent, ...shown }} />);
+  // The quick defaults have their own page; queries by role only see the shown one.
+  act(() => useAgentSettingsPages.getState().setPage('quick'));
   await waitFor(() => {
     expect(window.clubhouse.agent.getDurableConfig).toHaveBeenCalledWith('/project', agent.id);
-    expect(editor()).toHaveValue(instructions);
-    expect(allow()).toHaveValue((rules.allow ?? []).join('\n'));
-    expect(within(screen.getByLabelText('Model', { selector: '#agent-settings-model' })).getByRole('option', { name: 'Opus' })).toBeInTheDocument();
+    expect(within(screen.getByLabelText('Model', { selector: '#agent-settings-model' })).getByRole('option', { name: 'Opus', hidden: true })).toBeInTheDocument();
     ready();
   });
   return view;
 }
 
 const change = (element: HTMLElement, value: string) => fireEvent.change(element, { target: { value } });
-const editor = () => screen.getByLabelText('Instructions');
-const allow = () => screen.getByLabelText('Allowed tools, one per line', { selector: '#agent-settings-perm-allow' });
 const prompt = () => screen.getByLabelText('Extra instructions');
 const quickModel = () => screen.getByLabelText('Model', { selector: '#agent-settings-qad-model' });
 const quickAccess = () => screen.getByLabelText('Quick agent access');
@@ -105,11 +96,10 @@ const press = async (name: 'Save' | 'Discard' | 'Read defaults again', pending?:
   }
 };
 const reload = async (ready: () => void) => {
-  const reads = [window.clubhouse.agent.getDurableConfig, window.clubhouse.agentSettings.readInstructions, window.clubhouse.agentSettings.readPermissions];
-  const before = reads.map((read) => vi.mocked(read).mock.calls.length);
+  const before = vi.mocked(window.clubhouse.agent.getDurableConfig).mock.calls.length;
   await act(async () => { fireEvent.click(screen.getByTestId('agent-settings-reload')); });
   await waitFor(() => {
-    reads.forEach((read, index) => expect(vi.mocked(read).mock.calls.length).toBeGreaterThan(before[index]));
+    expect(vi.mocked(window.clubhouse.agent.getDurableConfig).mock.calls.length).toBeGreaterThan(before);
     ready();
   });
 };
@@ -118,9 +108,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   managedChanged = [];
   config = { id: 'agent-1', quickAgentDefaults: { systemPrompt: 'Saved prompt', allowedTools: ['Edit'], defaultModel: 'sonnet' } };
-  rules = { allow: ['Read(**)'] };
-  instructions = 'Saved instructions';
-  useChromeFlagStore.setState({ enabled: false });
   useToastStore.setState({ toasts: [] });
   useProjectStore.setState({ projects: [{ id: 'proj-1', name: 'my-app', path: '/project' }], activeProjectId: 'proj-1' });
   useOrchestratorStore.setState({
@@ -137,11 +124,6 @@ beforeEach(() => {
   });
   window.clubhouse.agent.getModelOptions = vi.fn().mockResolvedValue([{ id: 'default', label: 'Default' }, { id: 'sonnet', label: 'Sonnet' }, { id: 'opus', label: 'Opus' }]);
   window.clubhouse.agent.getContextWindowOptions = vi.fn().mockResolvedValue({ configurable: false, state: 'unsupported', label: 'Context', reason: 'No context setting.' });
-  window.clubhouse.agentSettings.readInstructions = vi.fn(async () => ({ text: instructions, token: 'a'.repeat(64) }));
-  window.clubhouse.agentSettings.saveInstructions = vi.fn(async (_token, text) => { instructions = text; return { status: 'saved' as const, view: { text, token: 'b'.repeat(64) } }; });
-  window.clubhouse.agentSettings.readPermissions = vi.fn(async () => structuredClone(rules));
-  window.clubhouse.agentSettings.savePermissions = vi.fn(async (_path, written) => { rules = structuredClone(written); });
-  window.clubhouse.project.readMcpCatalog = vi.fn().mockResolvedValue([]);
   vi.spyOn(window.clubhouse.managed, 'onChanged').mockImplementation((callback) => {
     const listener = () => callback({} as never);
     managedChanged.push(listener);
@@ -151,7 +133,6 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
-  useChromeFlagStore.setState({ enabled: true });
 });
 
 interface Row {
@@ -165,7 +146,6 @@ interface Row {
   saved: () => unknown;
   savedBefore: unknown;
   savedAfter: unknown;
-  /** Instructions keep their own lines: a failed save uses up the read, so "save again" would not be true. */
   refused: string | RegExp;
   unconfirmed: string | RegExp;
 }
@@ -174,22 +154,6 @@ const quickBefore: QuickAgentDefaults = { systemPrompt: 'Saved prompt', allowedT
 const quick = { write: 'quick' as const, saved: () => config.quickAgentDefaults, savedBefore: quickBefore, refused: SAVE_DRAFT_UNCONFIRMED, unconfirmed: SAVE_DRAFT_UNCONFIRMED };
 
 const rows: Row[] = [
-  {
-    row: 'instructions', write: 'instructions',
-    edit: () => change(editor(), 'New instructions'),
-    kept: () => expect(editor()).toHaveValue('New instructions'),
-    before: () => expect(editor()).toHaveValue('Saved instructions'),
-    saved: () => instructions, savedBefore: 'Saved instructions', savedAfter: 'New instructions',
-    refused: /outcome is unknown\. Your draft is still here/, unconfirmed: /outcome is unknown\. Your draft is still here/,
-  },
-  {
-    row: 'permissions', write: 'permissions',
-    edit: () => change(allow(), 'Edit(**)'),
-    kept: () => expect(allow()).toHaveValue('Edit(**)'),
-    before: () => expect(allow()).toHaveValue('Read(**)'),
-    saved: () => rules, savedBefore: { allow: ['Read(**)'] }, savedAfter: { allow: ['Edit(**)'] },
-    refused: SAVE_DRAFT_UNCONFIRMED, unconfirmed: SAVE_DRAFT_UNCONFIRMED,
-  },
   {
     row: 'quick prompt', ...quick,
     edit: () => change(prompt(), 'New prompt'),
@@ -248,7 +212,7 @@ describe('a save-bar save (#4352)', () => {
 
   it.each(rows)('$row: a write the read-back doesn’t show keeps the edit and says so', async ({ write, edit, kept, saved, savedBefore, unconfirmed }) => {
     await open();
-    writes[write]().mockImplementation((async () => (write === 'instructions' ? { status: 'saved', view: { text: 'Something else', token: 'c'.repeat(64) } } : undefined)) as never);
+    writes[write]().mockImplementation((async () => undefined) as never);
     edit();
     await press('Save');
     kept();
@@ -257,7 +221,7 @@ describe('a save-bar save (#4352)', () => {
     expect(bar()).toBeInTheDocument();
   });
 
-  it.each(rows.filter((row) => row.write !== 'instructions'))('$row: a retry that is confirmed clears the line', async ({ write, edit, saved, savedAfter }) => {
+  it.each(rows)('$row: a retry that is confirmed clears the line', async ({ write, edit, saved, savedAfter }) => {
     await open();
     writes[write]().mockImplementationOnce((async () => { throw new Error('synthetic refusal'); }) as never);
     edit();
@@ -270,11 +234,11 @@ describe('a save-bar save (#4352)', () => {
 
   it('says so when the read-back itself fails', async () => {
     await open();
-    change(allow(), 'Edit(**)');
-    vi.mocked(window.clubhouse.agentSettings.readPermissions).mockRejectedValueOnce(new Error('read failed'));
+    change(prompt(), 'New prompt');
+    vi.mocked(window.clubhouse.agent.getDurableConfig).mockRejectedValueOnce(new Error('read failed'));
     await press('Save');
     expect(screen.getByRole('alert')).toHaveTextContent(SAVE_DRAFT_UNCONFIRMED);
-    expect(allow()).toHaveValue('Edit(**)');
+    expect(prompt()).toHaveValue('New prompt');
   });
 
   it('keeps an edit made while a save is out', async () => {
@@ -282,19 +246,21 @@ describe('a save-bar save (#4352)', () => {
     let cleanupFailure: { error: unknown } | undefined;
     let settlementChecked = false;
     try {
-      writes.permissions().mockImplementationOnce((_path, written) => held.start(() => { rules = written; }));
+      writes.quick().mockImplementationOnce((_path, _id, updates) => held.start(() => {
+        config = applyUpdates(config as never, updates as DurableConfigUpdates) as unknown as typeof config;
+      }));
       await open();
-      change(allow(), 'Edit(**)');
+      change(prompt(), 'First edit');
       await press('Save', held.entered);
-      change(allow(), 'Write(**)');
+      change(prompt(), 'Second edit');
       await held.releaseAndJoin();
       settlementChecked = true;
       await saveSettled();
-      expect(allow()).toHaveValue('Write(**)');
-      expect(bar()).toHaveTextContent('permissions');
+      expect(prompt()).toHaveValue('Second edit');
+      expect(bar()).toHaveTextContent('quick agent defaults');
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
       await press('Discard');
-      expect(allow()).toHaveValue('Edit(**)');
+      expect(prompt()).toHaveValue('First edit');
       expect(bar()).not.toBeInTheDocument();
     } finally {
       try {
@@ -317,8 +283,6 @@ describe('what counts as unsaved (#4352)', () => {
     await open();
     edit();
     expect(bar()).toBeInTheDocument();
-    if (row === 'instructions') change(editor(), 'Saved instructions');
-    if (row === 'permissions') change(allow(), 'Read(**)');
     if (row === 'quick prompt') change(prompt(), 'Saved prompt');
     if (row === 'quick model' || row === 'quick custom model') change(quickModel(), 'sonnet');
     // A level can be picked back only where one was saved.
@@ -369,16 +333,16 @@ describe('what counts as unsaved (#4352)', () => {
 
   it('ignores a Reload’s read that a save overtakes', async () => {
     await open();
-    change(allow(), 'Edit(**)');
-    const old = structuredClone(rules);
+    change(prompt(), 'Saved later');
+    const old = structuredClone(config);
     const held = heldReadsOrWrites();
     try {
-      vi.mocked(window.clubhouse.agentSettings.readPermissions).mockImplementationOnce(() => held.start(() => old));
+      vi.mocked(window.clubhouse.agent.getDurableConfig).mockImplementationOnce(() => held.start(() => old as never));
       await reload(held.entered);
       await press('Save');
-      // Deliver the older Read(**) result only after Edit(**) has been confirmed.
+      // Deliver the older result only after the save has been confirmed.
       await held.releaseAndJoin();
-      expect(allow()).toHaveValue('Edit(**)');
+      expect(prompt()).toHaveValue('Saved later');
       expect(bar()).not.toBeInTheDocument();
     } finally {
       await held.releaseAndJoin();

@@ -375,7 +375,6 @@ describe('catch reporting through the actual flat config', () => {
   });
 
   it.each([
-    'src/renderer/panels/ProjectRail.tsx',
     'src/renderer/features/dispatcher/ClearChat.tsx',
     'src/main/services/framebriar/feedback-service.ts',
     'src/main/services/scribe/scribe-store.ts',
@@ -437,8 +436,6 @@ describe('catch reporting through the actual flat config', () => {
     'src/renderer/features/agents/helpers/orchestration-hooks.ts',
     'src/renderer/features/agents/settings/AutoRoutingSection.tsx',
     'src/renderer/features/agents/settings/confirmedWrite.ts',
-    'src/renderer/features/agents/settings/useInstructionsSettings.ts',
-    'src/renderer/features/agents/settings/useLaunchWrapper.ts',
     'src/renderer/features/agents/settings/useQuickDefaults.ts',
     'src/renderer/features/agents/settings/useRuntimeSettings.ts',
     'src/renderer/features/agents/settings/useSaveBar.ts',

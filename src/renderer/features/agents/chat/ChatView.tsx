@@ -20,7 +20,6 @@ import { ChatContextControl } from './ChatContextControl';
 import { ChatAccessControl } from './ChatAccessControl';
 import { ChatHistory } from './ChatHistory';
 import { useRemoteChat } from './remote-chat';
-import { isNewChromeEnabled } from '../../../chrome/chromeFlag';
 import { ChatStream, type StreamJump } from './ChatStream';
 import { AgentDetails } from '../details/AgentDetails';
 import { DetailsToggle } from '../details/DetailsToggle';
@@ -576,7 +575,6 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
         state={session}
         runningTool={runningTool}
         showMenu={context === 'main'}
-        showName={context === 'main' && !isNewChromeEnabled()}
         onSwitchToTerminal={onSwitchToTerminal}
         switching={switching}
         detailsToggle={detailsToggle}

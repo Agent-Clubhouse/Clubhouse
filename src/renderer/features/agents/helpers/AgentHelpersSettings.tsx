@@ -1,7 +1,6 @@
 /**
  * The agent's Helpers settings page (#2232, mockup "Settings"): the same
- * orchestration switches as the Orchestration card beside the chat, for the
- * classic layout and for anyone who looks in Settings first. Each control
+ * orchestration switches as the Orchestration card beside the chat. Each control
  * saves on its own, like the card, so this page never joins the save bar.
  */
 

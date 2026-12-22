@@ -157,20 +157,6 @@ describe('FileViewerCanvasWidget unsaved edits', () => {
     expect(onUpdateMetadata).toHaveBeenCalledTimes(confirm ? 1 : 0);
   });
 
-  it('asks before switching worktrees', async () => {
-    window.clubhouse.git.listWorktrees = vi.fn(async () => [
-      { path: '/p', label: 'p', branch: 'main', isBare: true },
-      { path: '/wt', label: 'wt', branch: 'b', isBare: false },
-    ]);
-    const { widget, showConfirm, onUpdateMetadata } = setup();
-    render(widget('a.ts'));
-    await type('two');
-    const select = await screen.findByRole('combobox', { name: 'Switch worktree root' });
-    await act(async () => { fireEvent.change(select, { target: { value: '/wt' } }); });
-    expect(showConfirm).toHaveBeenCalledTimes(1);
-    expect(onUpdateMetadata).not.toHaveBeenCalled();
-  });
-
   it('asks before going back to projects', async () => {
     const { widget, showConfirm, onUpdateMetadata } = setup({ mode: 'app' });
     render(widget('a.ts'));

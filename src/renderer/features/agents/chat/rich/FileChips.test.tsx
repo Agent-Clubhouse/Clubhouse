@@ -1,4 +1,3 @@
-import { useChromeFlagStore } from '../../../../chrome/chromeFlag';
 import { panelScopeKey, useAgentPanelStore } from '../../../../chrome/agentPanelStore';
 import { useFilePreviewStore } from '../../../../stores/filePreviewStore';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -78,7 +77,6 @@ async function renderRich(ui: React.ReactElement, agentId: string | null = 'a1')
 }
 
 beforeEach(() => {
-  useChromeFlagStore.setState({ enabled: false });
   useAgentPanelStore.setState({ panels: {}, activeScope: null });
   resetRichChatContentFlag();
   clearFileChipCache();
@@ -98,8 +96,6 @@ beforeEach(() => {
   useAgentStore.setState({ activeAgentId: 'a1', agents: { a1: { id: 'a1', projectId: 'p1', name: 'a', kind: 'durable', status: 'running', color: 'indigo' } as never } });
   useProjectStore.setState({ activeProjectId: 'p1', projects: [{ id: 'p1', name: 'proj', path: '/repo' } as never] });
 });
-
-afterEach(() => useChromeFlagStore.setState({ enabled: false }));
 
 describe('file chips off', () => {
   it('renders markdown exactly as without chips', async () => {
@@ -232,7 +228,6 @@ describe('file chip locations (#2424)', () => {
   });
 
   it('opens the active agent Files panel at the chip location in Chrome without reviving a project tab', async () => {
-    useChromeFlagStore.setState({ enabled: true });
     const scope = { hostId: 'local', projectId: 'p1', agentId: 'a1' };
     useAgentPanelStore.setState({ activeScope: scope });
     fileAction.mockImplementation(async () => ({ kind: 'open-file', projectId: 'p1', relativePath: 'src/main.ts' }));

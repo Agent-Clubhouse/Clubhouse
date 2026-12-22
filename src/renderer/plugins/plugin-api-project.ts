@@ -12,7 +12,6 @@ import type { Agent } from '../../shared/types';
 import { useProjectStore } from '../stores/projectStore';
 import { useAgentStore } from '../stores/agentStore';
 import { useChromeStore } from '../chrome/chromeStore';
-import { isNewChromeEnabled } from '../chrome/chromeFlag';
 import { sidebarProjectOrder } from '../chrome/sidebar/sidebarProjectOrder';
 import { useRemoteProjectStore, isRemoteProjectId, parseNamespacedId } from '../stores/remoteProjectStore';
 
@@ -61,13 +60,13 @@ export function createProjectAPI(ctx: PluginContext): ProjectAPI {
 export function createProjectsAPI(): ProjectsAPI {
   return {
     list(): ProjectInfo[] {
-      // In the new sidebar's order (#2447), so a canvas card's picker matches it: pinned first,
-      // idle last. The classic layout shows store order, so it keeps that.
+      // In the sidebar's order (#2447), so a canvas card's picker matches it: pinned first,
+      // idle last.
       const projectState = useProjectStore.getState();
       const agents = Object.values(useAgentStore.getState().agents);
       const agentsByProject: Record<string, Agent[]> = {};
       for (const agent of agents) (agentsByProject[agent.projectId] ??= []).push(agent);
-      const ordered = isNewChromeEnabled() ? sidebarProjectOrder(projectState.projects, useChromeStore.getState(), {
+      const ordered = sidebarProjectOrder(projectState.projects, useChromeStore.getState(), {
         runningIds: new Set(agents.filter((a) => a.status === 'running').map((a) => a.projectId)),
         // Pickers open in app views (the canvas), where the sidebar exempts no selected project.
         activeProjectId: null,
@@ -76,7 +75,7 @@ export function createProjectsAPI(): ProjectsAPI {
         // local projects only, so each row is just itself.
         agentsByProject,
         agentActivity: useChromeStore.getState().agentActivity,
-      }) : projectState.projects;
+      });
       const local = ordered.map((p) => ({
         id: p.id,
         name: p.displayName || p.name,

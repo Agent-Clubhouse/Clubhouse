@@ -1,8 +1,4 @@
-import type { ReactNode } from 'react';
-import type { Agent } from '../../../../shared/types';
 import { Button } from '../../../components/Button';
-import { AgentAvatar } from '../AgentAvatar';
-import { requestCloseAgentSettings } from '../agentSettingsPages';
 import { MoonIcon } from '../chat/icons';
 
 export function ReloadButton({ onClick }: { onClick: () => void }) {
@@ -40,30 +36,6 @@ export function RunningLine({ managed, onSleep }: { managed: boolean; onSleep: (
       >
         Sleep
       </Button>
-    </div>
-  );
-}
-
-/** The classic shell has no breadcrumb, so it keeps a slim header to name the agent and go back. */
-export function ClassicHeader({ agent, iconUrl, right }: { agent: Agent; iconUrl: string | undefined; right: ReactNode }) {
-  return (
-    <div className="h-10 flex items-center gap-2.5 px-4 border-b border-surface-0 flex-shrink-0">
-      <button
-        type="button"
-        onClick={requestCloseAgentSettings}
-        className="w-7 h-7 -ml-1.5 rounded-md flex items-center justify-center text-ctp-subtext0 hover:bg-surface-0 hover:text-ctp-text cursor-pointer"
-        title="Back"
-        aria-label="Back"
-      >
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M19 12H5" />
-          <path d="M12 19l-7-7 7-7" />
-        </svg>
-      </button>
-      <AgentAvatar agent={agent} size="2xs" iconUrl={iconUrl} />
-      <span className="text-[13px] font-medium text-ctp-text truncate">{agent.name}</span>
-      <span className="text-xs text-ctp-overlay1">Settings</span>
-      <div className="ml-auto">{right}</div>
     </div>
   );
 }

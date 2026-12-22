@@ -16,7 +16,7 @@ import { manifest } from './manifest';
 export interface FilesScope {
   /** `api` pointed at the scope's cwd. The same object when there is no scope or it is the project root. */
   api: PluginAPI;
-  /** Tree root relative to `api.context.projectPath`, or null without a scope (classic layout, remote projects). */
+  /** Tree root relative to `api.context.projectPath`, or null without a scope (for example, remote projects). */
   root: string | null;
   /** Which set of open tabs is current: an agent's worktree, or null for the project root. */
   key: string | null;

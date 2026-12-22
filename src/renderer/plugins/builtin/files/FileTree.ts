@@ -32,14 +32,6 @@ const MoreIcon = React.createElement('svg', {
    React.createElement('circle', { cx: 12, cy: 12, r: 1.6 }),
    React.createElement('circle', { cx: 19, cy: 12, r: 1.6 }));
 
-const GitBranchIcon = React.createElement('svg', {
-  width: 12, height: 12, viewBox: '0 0 24 24', fill: 'none',
-  stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round',
-}, React.createElement('line', { x1: 6, y1: 3, x2: 6, y2: 15 }),
-   React.createElement('circle', { cx: 18, cy: 6, r: 3 }),
-   React.createElement('circle', { cx: 6, cy: 18, r: 3 }),
-   React.createElement('path', { d: 'M18 9a9 9 0 0 1-9 9' }));
-
 // ── Helpers ────────────────────────────────────────────────────────────
 
 const notifyDeleteFailure = (message: string) => useToastStore.getState().addToast(message, 'error');
@@ -65,9 +57,8 @@ function contextMenuItems(multiSelectCount: number, onAction: (action: string) =
 
 /**
  * `api` is already pointed at the scope (SidebarWrapper builds it once with
- * useFilesScope and shares it with SearchPanel). In the new chrome the root
- * follows the sidebar selection and the worktree picker is hidden (spec §4.5);
- * `scopeRoot` and `scopeKey` are null without a scope (classic layout, remote).
+ * useFilesScope and shares it with SearchPanel). The root follows the sidebar
+ * selection. A tree without a scope uses the project root.
  */
 export function FileTree({ api, scopeRoot = null, scopeKey = null }: {
   api: PluginAPI;
@@ -84,11 +75,7 @@ export function FileTree({ api, scopeRoot = null, scopeKey = null }: {
   // editor tab.  Used so the toolbar's New File/Folder targets the folder the
   // user picked, not the editor's parent dir.  Wave 10 #2.
   const [navSelectedPath, setNavSelectedPath] = useState<string | null>(null);
-  const scopeRootRef = useRef(scopeRoot);
-  scopeRootRef.current = scopeRoot;
-  const [rootPath, setRootPath] = useState<string>(() => scopeRoot ?? '.');
-  const [worktrees, setWorktrees] = useState<string[]>([]);
-  const [currentBranch, setCurrentBranch] = useState<string>('');
+  const rootPath = scopeRoot ?? '.';
   // Filter
   const [filterText, setFilterText] = useState<string>('');
   // Multi-select
@@ -158,39 +145,11 @@ export function FileTree({ api, scopeRoot = null, scopeKey = null }: {
     }
   }, [api, loadLifetime]);
 
-  // Load current branch — when viewing a worktree, resolve branch from that directory
-  const loadBranch = useCallback(async () => {
-    try {
-      const branch = await api.git.currentBranch(rootPath !== '.' ? rootPath : undefined);
-      if (loadLifetimeRef.current !== loadLifetime) return;
-      setCurrentBranch(branch);
-    } catch {
-      if (loadLifetimeRef.current !== loadLifetime) return;
-      setCurrentBranch('');
-    }
-  }, [api, rootPath, loadLifetime]);
-
   // Stable refs for load functions — used inside effects to avoid re-registration
   const loadTreeRef = useRef(loadTree);
   loadTreeRef.current = loadTree;
   const loadGitStatusRef = useRef(loadGitStatus);
   loadGitStatusRef.current = loadGitStatus;
-  const loadBranchRef = useRef(loadBranch);
-  loadBranchRef.current = loadBranch;
-
-  // Load worktree list
-  const loadWorktrees = useCallback(async () => {
-    try {
-      const entries = await api.files.readTree('.clubhouse/agents', { depth: 1 });
-      if (loadLifetimeRef.current !== loadLifetime) return;
-      setWorktrees(entries.filter((e) => e.isDirectory).map((e) => e.name));
-    } catch {
-      if (loadLifetimeRef.current !== loadLifetime) return;
-      setWorktrees([]);
-    }
-  }, [api, loadLifetime]);
-  const loadWorktreesRef = useRef(loadWorktrees);
-  loadWorktreesRef.current = loadWorktrees;
 
   // Reveal a file in the tree — expand parents, scroll to it, set selected
   const revealFile = useCallback(async (relPath: string) => {
@@ -240,13 +199,6 @@ export function FileTree({ api, scopeRoot = null, scopeKey = null }: {
     let cancelled = false;
     async function restore() {
       try {
-        const savedRoot = await api.storage.project.read('files:lastRootPath');
-        if (cancelled) return;
-        // In the new chrome the scope decides the root; the saved root is the legacy picker's.
-        if (scopeRootRef.current === null && typeof savedRoot === 'string' && savedRoot) {
-          setRootPath(savedRoot);
-        }
-
         // Restore expanded paths
         const savedExpanded = await api.storage.project.read(expandedKey);
         if (!cancelled && Array.isArray(savedExpanded) && savedExpanded.length > 0) {
@@ -286,9 +238,7 @@ export function FileTree({ api, scopeRoot = null, scopeKey = null }: {
   useEffect(() => {
     loadTreeRef.current();
     loadGitStatusRef.current();
-    loadBranchRef.current();
-    loadWorktrees();
-  }, [rootPath, showHidden, loadWorktrees]);
+  }, [api, rootPath, showHidden]);
 
   // Subscribe to fileState refresh signals + auto-reveal active file
   const lastRefreshRef = useRef(fileState.refreshCount);
@@ -304,8 +254,6 @@ export function FileTree({ api, scopeRoot = null, scopeKey = null }: {
         lastRefreshRef.current = fileState.refreshCount;
         loadTreeRef.current();
         loadGitStatusRef.current();
-        loadBranchRef.current();
-        loadWorktreesRef.current();
       }
 
       // Auto-reveal when the active file changes
@@ -339,8 +287,6 @@ export function FileTree({ api, scopeRoot = null, scopeKey = null }: {
         if (!active) return;
         loadTreeRef.current();
         loadGitStatusRef.current();
-        loadBranchRef.current();
-        loadWorktreesRef.current();
       }, 500);
     });
     return () => {
@@ -416,32 +362,19 @@ export function FileTree({ api, scopeRoot = null, scopeKey = null }: {
     setFocusedPath(node.path);
   }, [getVisibleNodes]);
 
-  // Handle root path change (worktree selector)
-  const resetForRoot = useCallback((newRoot: string) => {
-    setRootPath(newRoot);
+  // Worktrees outside the project can share the root '.', so track their
+  // actual directory when deciding whether to reset selection and expansion.
+  const scopeIdentity = `${projectPath}::${rootPath}`;
+  const lastScopeIdentityRef = useRef(scopeIdentity);
+  useEffect(() => {
+    if (lastScopeIdentityRef.current === scopeIdentity) return;
+    lastScopeIdentityRef.current = scopeIdentity;
     setExpanded(new Set());
     setSelectedPath(null);
     setFocusedPath(null);
     setMultiSelectedPaths(new Set());
     fileState.setSelectedPath(null);
-  }, []);
-  const handleRootChange = useCallback((newRoot: string) => {
-    resetForRoot(newRoot);
-    api.storage.project.write('files:lastRootPath', newRoot).catch(() => {});
-    api.storage.project.write('files:lastSelectedPath', '').catch(() => {});
-  }, [api, resetForRoot]);
-
-  // Follow scope changes without touching the legacy picker's saved root.
-  // Two worktrees outside the project both have the root '.', so the scope's
-  // directory, not just the root, decides when selection and expansion reset.
-  const scopeIdentity = scopeRoot === null ? null : `${projectPath}::${scopeRoot}`;
-  const lastScopeIdentityRef = useRef(scopeIdentity);
-  useEffect(() => {
-    if (scopeRoot === null) return;
-    const moved = lastScopeIdentityRef.current !== scopeIdentity;
-    lastScopeIdentityRef.current = scopeIdentity;
-    if (moved || scopeRoot !== rootPath) resetForRoot(scopeRoot);
-  }, [scopeRoot, scopeIdentity, rootPath, resetForRoot]);
+  }, [scopeIdentity, setExpanded]);
 
   // Expand all directories
   const expandAll = useCallback(async () => {
@@ -784,7 +717,7 @@ export function FileTree({ api, scopeRoot = null, scopeKey = null }: {
 
   const [moreMenu, setMoreMenu] = useState<{ x: number; y: number } | null>(null);
   const moreBtnRef = useRef<HTMLButtonElement>(null);
-  const refreshAll = () => { loadTree(); loadGitStatus(); loadBranch(); loadWorktrees(); };
+  const refreshAll = () => { loadTree(); loadGitStatus(); };
   const moreItems: MenuEntry[] = [
     { id: 'new-folder', label: 'New folder', onSelect: handleNewFolder },
     { id: 'sep-tree', separator: true },
@@ -813,45 +746,10 @@ export function FileTree({ api, scopeRoot = null, scopeKey = null }: {
     onDragEnter: handleDragEnter,
   },
     watchStatus.paused ? React.createElement('div', { role: 'status', className: 'px-3 py-1 text-xs text-ctp-subtext0' }, 'Live updates paused. ', React.createElement('button', { type: 'button', onClick: watchStatus.retry }, 'Retry')) : null,
-    // Header: one row (filter, new file, more). The classic layout adds its worktree picker above it.
+    // Header: filter, new file, and more actions.
     React.createElement('div', {
       className: 'flex flex-col flex-shrink-0 pt-1.5',
     },
-      // Classic layout only: branch and worktree picker. In the new chrome the
-      // sidebar selection picks the worktree and the scope line names it.
-      scopeRoot === null && (currentBranch || rootPath !== '.' || worktrees.length > 0)
-        ? React.createElement('div', {
-            className: 'flex items-center gap-2 px-3.5 pb-1.5 text-xs',
-          },
-            (currentBranch || rootPath !== '.')
-              ? React.createElement('div', {
-                  className: 'flex items-center gap-1 text-ctp-overlay1 flex-shrink-0',
-                  title: currentBranch ? `Branch: ${currentBranch}` : 'No worktree',
-                },
-                  GitBranchIcon,
-                  React.createElement('span', { className: 'truncate max-w-[120px]' },
-                    currentBranch || 'No worktree'),
-                )
-              : null,
-            worktrees.length > 0
-              ? React.createElement('select', {
-                  className: 'flex-1 min-w-0 h-7 text-xs bg-surface-0 text-ctp-text border-none rounded-md px-1.5 cursor-pointer truncate focus-ring',
-                  value: rootPath,
-                  onChange: (e: React.ChangeEvent<HTMLSelectElement>) => handleRootChange(e.target.value),
-                  title: 'Switch worktree root',
-                },
-                  React.createElement('option', { value: '.' }, '/ (root)'),
-                  ...worktrees.map((wt) =>
-                    React.createElement('option', {
-                      key: wt,
-                      value: `.clubhouse/agents/${wt}`,
-                    }, wt),
-                  ),
-                )
-              : null,
-          )
-        : null,
-
       React.createElement('div', {
         className: 'flex items-center gap-1 px-2 pb-1.5',
       },

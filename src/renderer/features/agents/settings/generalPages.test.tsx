@@ -39,7 +39,7 @@ const runtime = (over: Partial<RuntimeSettings> = {}): RuntimeSettings => ({
 describe('GeneralPage', () => {
   it('passes identity choices on', () => {
     const model = identity();
-    render(<GeneralPage agent={agent} identity={model} disabled={false} sharedFilesNote={false} />);
+    render(<GeneralPage agent={agent} identity={model} disabled={false} />);
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'calm-owl' } });
     expect(model.editName).toHaveBeenCalledWith('calm-owl');
     fireEvent.blur(screen.getByLabelText('Name'));
@@ -57,7 +57,7 @@ describe('GeneralPage', () => {
 
   it('removes an emoji, and shows a failed save under its row', () => {
     const model = identity({ colorStatus: { pending: false, failed: true, text: 'Not saved.' } });
-    render(<GeneralPage agent={{ ...agent, emoji: '🦉' }} identity={model} disabled={false} sharedFilesNote={false} />);
+    render(<GeneralPage agent={{ ...agent, emoji: '🦉' }} identity={model} disabled={false} />);
     fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
     expect(model.removeEmoji).toHaveBeenCalledOnce();
     expect(model.removeImage).not.toHaveBeenCalled();
@@ -65,12 +65,11 @@ describe('GeneralPage', () => {
   });
 
   it('locks identity while disabled and places what it is given', () => {
-    render(<GeneralPage agent={agent} identity={identity()} disabled sharedFilesNote runtime={<p>Runtime here</p>} managedSection={<p>Setup here</p>} />);
+    render(<GeneralPage agent={agent} identity={identity()} disabled runtime={<p>Runtime here</p>} managedSection={<p>Setup here</p>} />);
     expect(screen.getByLabelText('Name')).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Choose image…' })).toBeDisabled();
     expect(screen.getByText('Runtime here')).toBeInTheDocument();
     expect(screen.getByText('Setup here')).toBeInTheDocument();
-    expect(screen.getByText(/Skills and MCP settings live in the agent worktree/)).toBeInTheDocument();
   });
 });
 

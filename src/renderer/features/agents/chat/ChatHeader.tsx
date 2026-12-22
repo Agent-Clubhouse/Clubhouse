@@ -172,12 +172,10 @@ interface ChatHeaderProps {
   review?: ReviewView;
   /** Offer the agent's ⋯ menu (main pane only). */
   showMenu?: boolean;
-  /** Name the agent in the bar (the classic shell's main pane has no breadcrumb). */
-  showName?: boolean;
 }
 
 /** The chat runtime's pane toolbar: AgentPaneToolbar fed from the chat session. */
-export function ChatHeader({ agent, state, runningTool, onSwitchToTerminal, switching, detailsToggle, review, showMenu, showName }: ChatHeaderProps) {
+export function ChatHeader({ agent, state, runningTool, onSwitchToTerminal, switching, detailsToggle, review, showMenu }: ChatHeaderProps) {
   const now = useNow(state.state === 'running' && state.turnStartedAt !== null);
   // The Dispatcher shows working while a request is under way, as its sidebar row does (#3220).
   const requestsUnderWay = useDispatcherStore((s) => (s.state?.chatAgentId === agent.id ? s.state.requestsUnderWay : 0));
@@ -198,7 +196,6 @@ export function ChatHeader({ agent, state, runningTool, onSwitchToTerminal, swit
       review={review}
       detailsToggle={detailsToggle}
       showMenu={showMenu}
-      showName={showName}
     />
   );
 }

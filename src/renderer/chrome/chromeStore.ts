@@ -1,7 +1,6 @@
 import { create } from 'zustand';
 import { reportChromeActionFailed } from './telemetry';
 import { CHROME_STORAGE_KEY } from './storageKey';
-import { isNewChromeEnabled } from './chromeFlag';
 import { useAgentStore } from '../stores/agentStore';
 import { guarded } from '../stores/navigationGuard';
 import { touchMru } from './titlebar/overflow';
@@ -364,20 +363,8 @@ function persistChromeState(state: PersistedFields): void {
 }
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
-/**
- * Whether the store holds the saved state. With the new layout off it starts
- * from defaults without reading storage; the legacy agent list loads it on
- * first use (it shares collapsedAgentIds), and every change it makes loads
- * first, so a persist never overwrites the saved state with defaults.
- */
-let stateLoaded = false;
-
 export const useChromeStore = create<ChromeState>((set, get) => {
-  stateLoaded = isNewChromeEnabled();
   const schedulePersist = () => {
-    // Never write a store that skipped the saved state at startup: load it
-    // first (keeping changes made since), so defaults can't overwrite it.
-    ensureChromeStateLoaded();
     if (persistTimer) clearTimeout(persistTimer);
     persistTimer = setTimeout(() => {
       persistTimer = null;
@@ -399,9 +386,7 @@ export const useChromeStore = create<ChromeState>((set, get) => {
   };
 
   return {
-    // With the flag off the legacy shell runs and only the agent list's fold
-    // state is used (ensureChromeStateLoaded), so don't touch localStorage at startup.
-    ...(isNewChromeEnabled() ? loadChromeState() : DEFAULTS),
+    ...loadChromeState(),
     projectScopeId: null,
     sleepingFoldsClosedAway: [],
 
@@ -541,14 +526,12 @@ export const useChromeStore = create<ChromeState>((set, get) => {
     },
 
     toggleAgentCollapsed: (agentId) => {
-      ensureChromeStateLoaded();
       const current = get().collapsedAgentIds;
       set({ collapsedAgentIds: current.includes(agentId) ? current.filter((id) => id !== agentId) : [...current, agentId] });
       schedulePersist();
     },
 
     expandAgents: (agentIds) => {
-      ensureChromeStateLoaded();
       const open = new Set(agentIds);
       const current = get().collapsedAgentIds;
       if (!current.some((id) => open.has(id))) return;
@@ -557,7 +540,6 @@ export const useChromeStore = create<ChromeState>((set, get) => {
     },
 
     forgetAgents: (agentIds) => {
-      ensureChromeStateLoaded();
       const gone = new Set(agentIds);
       const s = get();
       const collapsedAgentIds = s.collapsedAgentIds.filter((id) => !gone.has(id));
@@ -637,8 +619,6 @@ export const useChromeStore = create<ChromeState>((set, get) => {
     },
 
     replaceProjectState: (state) => {
-      // Load the saved state first (new layout off), so its older copy can't land on top of main's later.
-      ensureChromeStateLoaded();
       const current = pickProjectState(get());
       if (JSON.stringify(current) === JSON.stringify(state)) return;
       set(state);
@@ -658,7 +638,7 @@ let projectStateSync: ProjectStateSync | null = null;
 export function connectProjectStateSync(api: Parameters<typeof startProjectStateSync>[0] | undefined): ProjectStateSync | null {
   projectStateSync?.stop();
   projectStateSync = api ? startProjectStateSync(api, {
-    // localStorage, whichever layout is on: the copy to hand over the first time.
+    // localStorage stores the first copy handed over to main.
     legacy: () => pickProjectState(loadChromeState()),
     replace: (state) => useChromeStore.getState().replaceProjectState(sanitizeProjectState(state)),
     onError: (err) => reportChromeActionFailed('project_state_sync', err),
@@ -696,27 +676,10 @@ export function syncProjectActivityWithAgents(): () => void {
   });
 }
 
-/** Load the saved state into the store once, if startup skipped it (new layout off). */
-export function ensureChromeStateLoaded(): void {
-  if (stateLoaded) return;
-  stateLoaded = true;
-  const saved = loadChromeState();
-  // A field already changed from its default in this session (by an action
-  // that didn't load first) keeps that change; every other field takes the
-  // saved value.
-  const current = useChromeStore.getState();
-  const changed = Object.fromEntries(
-    (Object.keys(DEFAULTS) as (keyof PersistedFields)[])
-      .filter((key) => JSON.stringify(current[key]) !== JSON.stringify(DEFAULTS[key]))
-      .map((key) => [key, current[key]]),
-  ) as Partial<PersistedFields>;
-  useChromeStore.setState({ ...saved, ...changed });
-}
-
 /**
  * Forget the fold state of agents that leave the agent store (deleted,
  * disposed, or gone from their project on reload), so stale ids don't pile up
- * in saved state. Started by both sidebars. Returns the unsubscribe.
+ * in saved state. Started by the sidebar. Returns the unsubscribe.
  */
 export function syncCollapsedAgentsWithAgents(): () => void {
   return useAgentStore.subscribe((state, prev) => {
@@ -733,7 +696,7 @@ export function syncCollapsedAgentsWithAgents(): () => void {
  * switch-agent-N, a popout, the plugin API, a spawn) ends the project scope, so
  * the header highlight and the scoped tabs move to that agent (spec §4.5). A
  * header selection clears the project's active agent, so this never undoes it.
- * Started by ChromeBody, so it only runs in the new shell. Returns the unsubscribe.
+ * Started by ChromeBody. Returns the unsubscribe.
  */
 export function syncProjectScopeWithActiveAgent(): () => void {
   return useAgentStore.subscribe((state, prev) => {

@@ -9,7 +9,6 @@ import { useAgentStore } from '../stores/agentStore';
 import { useChromeStore } from './chromeStore';
 import { usePluginStore } from '../plugins/plugin-store';
 import { useQuickAgentStore } from '../stores/quickAgentStore';
-import { useChromeFlagStore } from './chromeFlag';
 import type { SettingsSubPage } from '../../shared/types';
 
 vi.mock('../app-initializer', () => ({ initApp: async () => () => {} }));
@@ -27,7 +26,6 @@ const projects = [{ id: 'p1', name: 'Alpha', path: '/synthetic/alpha' }, { id: '
 beforeAll(async () => { await SettingsPage.preload(); });
 
 beforeEach(() => {
-  useChromeFlagStore.setState({ enabled: true });
   useProjectStore.setState({ projects, projectsLoaded: true, activeProjectId: 'p1', gitStatus: { p1: true, p2: true }, projectIcons: {} });
   useUIStore.setState({ explorerTab: 'settings', canvasNavigation: false, canvasNavigationProjectId: null, dispatcherOpen: false, previousExplorerTab: 'agents', settingsContext: 'app', settingsSubPage: 'display', activeHostId: null });
   useAgentStore.setState({ agents: {}, activeAgentId: null, agentSettingsOpenFor: null, loadDurableAgents: vi.fn(async () => {}) });

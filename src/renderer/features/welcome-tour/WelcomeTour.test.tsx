@@ -7,7 +7,6 @@ import { openWelcomeTour, startWelcomeTourIfDue, useWelcomeTourStore } from './w
 import { findHelpTopic, HELP_LINKS, LINKS_WITHOUT_STAND_IN, openHelpLink } from './tour-actions';
 import { SCENES } from './scenes';
 import { playScene } from './scene-engine';
-import { useChromeFlagStore } from '../../chrome/chromeFlag';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
 import { useAgentStore } from '../../stores/agentStore';
@@ -35,7 +34,6 @@ beforeEach(() => {
     getUpdateSettings: vi.fn(async () => ({ autoUpdate: false, lastSeenVersion: null })),
     getVersion: vi.fn(async () => '1.0.0'),
   });
-  useChromeFlagStore.setState({ enabled: true });
   useProjectStore.setState({ projects: [], activeProjectId: null } as never);
   useUIStore.setState({ explorerTab: 'agents', dispatcherOpen: false, activeHostId: null });
   useOrchestratorStore.setState({ allOrchestrators: [], availability: {} });
@@ -66,12 +64,6 @@ describe('startWelcomeTourIfDue', () => {
     seed({ seenVersion: WELCOME_TOUR_VERSION });
     await expect(startWelcomeTourIfDue()).resolves.toBe(false);
     expect(useWelcomeTourStore.getState().open).toBe(false);
-    expect(saved).toEqual([]);
-  });
-
-  it('waits for the new layout: a classic session neither opens it nor marks it', async () => {
-    useChromeFlagStore.setState({ enabled: false });
-    await expect(startWelcomeTourIfDue()).resolves.toBe(false);
     expect(saved).toEqual([]);
   });
 
@@ -218,12 +210,6 @@ describe('the tour', () => {
     expect(useWelcomeTourStore.getState().open).toBe(false);
     expect(spies.filter(([, spy]) => spy.mock.calls.length > 0).map(([name]) => name)).toEqual([]);
     expect(saved.at(-1)).toEqual({ seenVersion: WELCOME_TOUR_VERSION, variant: 'upgrade', variantVersion: WELCOME_TOUR_VERSION });
-  });
-
-  it('doesn\'t open from anywhere in the classic layout, where there\'s no pane for it', async () => {
-    useChromeFlagStore.setState({ enabled: false });
-    await openWelcomeTour();
-    expect(useWelcomeTourStore.getState().open).toBe(false);
   });
 
   it('reopens from Help at the first step, with the audience it was decided for', async () => {

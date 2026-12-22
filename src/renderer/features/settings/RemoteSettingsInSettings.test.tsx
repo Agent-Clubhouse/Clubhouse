@@ -14,7 +14,6 @@ import { useProjectStore } from '../../stores/projectStore';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { useAnnexStore } from '../../stores/annexStore';
 import { namespacedProjectId, useRemoteProjectStore } from '../../stores/remoteProjectStore';
-import { useChromeFlagStore } from '../../chrome/chromeFlag';
 import { useChromeStore } from '../../chrome/chromeStore';
 import { useDispatcherStore } from '../dispatcher/dispatcherStore';
 import { useRemoteDispatcherSelection } from '../dispatcher/remoteDispatcherSelection';
@@ -145,7 +144,6 @@ function seedSatellites() {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  useChromeFlagStore.setState({ enabled: true });
   useChromeStore.setState({ pinnedProjectIds: [], newAgent: null });
   useDispatcherStore.getState().setState(DISPATCHER_OFF);
   useRemoteDispatcherSelection.getState().select(null);
@@ -220,7 +218,6 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   useSettingsHostStore.setState({ hostId: null });
-  useChromeFlagStore.setState({ enabled: false });
 });
 
 describe('Settings computer selector and Editing label (#4700)', () => {
@@ -1841,7 +1838,6 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
     view.unmount();
   });
 });
-
 
 describe('remote plan limits (#4674)', () => {
   const props = { satelliteId: 'one', fingerprint: 'fp-one', hostName: 'Computer one', connected: true, generation: 1 };

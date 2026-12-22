@@ -5,7 +5,6 @@ import type { TerminalTarget } from './state';
 import { TerminalCanvasWidget } from './TerminalCanvasWidget';
 import { TerminalSessionPane, useShellSession, useShellExit, shellStatusLabel, shellStatusTextClass } from './TerminalSessionPane';
 import { useChromeScope } from '../../../chrome/scope';
-import { useChromeFlagStore } from '../../../chrome/chromeFlag';
 import { useChromeStore } from '../../../chrome/chromeStore';
 import { rendererLog } from '../../renderer-logger';
 import { remoteTerminalAgentId, useRemoteTerminalState, isRemoteProjectId, parseRemoteTerminalProject } from '../../remote-terminal-target';
@@ -224,10 +223,9 @@ export function MainPanel({ api }: { api: PluginAPI }) {
   // targets list. Agents without a worktree fall back to the project root.
   const scope = useChromeScope(api.context.projectId);
   const remote = isRemoteProjectId(projectId);
-  const chromeEnabled = useChromeFlagStore(s => s.enabled);
   const projectScopeId = useChromeStore(s => s.projectScopeId);
-  const { selectedAgent, activeAgent: activeRemoteAgent, connectionState, connectionGeneration } = useRemoteTerminalState(projectId, activeTarget?.agentId);
-  const selectedRemoteTarget: TerminalTarget | null = remote && chromeEnabled && projectScopeId !== projectId && selectedAgent?.kind === 'durable'
+  const { selectedAgent, connectionState, connectionGeneration } = useRemoteTerminalState(projectId);
+  const selectedRemoteTarget: TerminalTarget | null = remote && projectScopeId !== projectId && selectedAgent?.kind === 'durable'
     && remoteTerminalAgentId(projectId, selectedAgent)
     ? { sessionId: makeSessionId(projectId, 'agent', selectedAgent.id), label: selectedAgent.name,
         cwd: '__remote__', kind: 'agent', agentId: selectedAgent.id } : null;
@@ -240,9 +238,7 @@ export function MainPanel({ api }: { api: PluginAPI }) {
       }
     : null;
 
-  const remoteTarget = chromeEnabled ? selectedRemoteTarget ?? defaultTarget
-    : activeTarget?.kind === 'worktree' && activeTarget.worktreeId ? activeTarget
-    : activeTarget?.kind === 'agent' && remoteTerminalAgentId(projectId, activeRemoteAgent) ? activeTarget : defaultTarget;
+  const remoteTarget = selectedRemoteTarget ?? defaultTarget;
   const target = remote ? remoteTarget : scopedTarget || activeTarget || defaultTarget;
   const sessionId = target.sessionId;
   const cwd = target.cwd;

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { act, render, screen } from '@testing-library/react';
 import { useLayoutEffect } from 'react';
 import { useUIStore } from './uiStore';
@@ -6,7 +6,6 @@ import { useAgentStore } from './agentStore';
 import { useProjectStore } from './projectStore';
 import { useAnnexClientStore } from './annexClientStore';
 import { usePluginStore } from '../plugins/plugin-store';
-import { useChromeFlagStore } from '../chrome/chromeFlag';
 import { ChromeTitleBar } from '../chrome/ChromeTitleBar';
 import { DEFAULT_PANEL, PANEL_STORAGE_KEY, panelScopeKey, useAgentPanelStore } from '../chrome/agentPanelStore';
 import { useSidebarMode } from '../chrome/listTabs';
@@ -15,14 +14,12 @@ const scope = { hostId: 'local', projectId: 'p', agentId: 'a' };
 const key = panelScopeKey(scope);
 beforeEach(() => {
   localStorage.clear();
-  useChromeFlagStore.setState({ enabled: true });
   useUIStore.setState({ explorerTab: 'agents', previousExplorerTab: null, canvasNavigation: false, canvasNavigationProjectId: null, projectExplorerTab: {}, dispatcherOpen: false });
   useProjectStore.setState({ activeProjectId: 'p', projects: [{ id: 'p', name: 'Project', path: '/project' }] });
   useAgentStore.setState({ agents: { a: { id: 'a', projectId: 'p', name: 'Agent', kind: 'durable' } as never }, activeAgentId: 'a', projectActiveAgent: { p: 'a' }, agentSettingsOpenFor: null });
   usePluginStore.setState({ plugins: {}, pluginTitles: {} });
   useAgentPanelStore.setState({ activeScope: scope, panels: { [key]: { ...DEFAULT_PANEL, open: true, innerTabs: { files: { tabs: [{ id: 'keep.ts', title: 'keep.ts' }], activeTab: 'keep.ts' } } } } });
 });
-afterEach(() => useChromeFlagStore.setState({ enabled: false }));
 
 function RecoveredChrome() {
   const tab = useUIStore(state => state.explorerTab);
@@ -129,16 +126,5 @@ describe('Chrome retired title-tab recovery', () => {
     useUIStore.getState().setExplorerTab('plugin:canvas', 'p', { canvasNavigation: true });
     useUIStore.getState().restoreProjectView('p');
     expect(useUIStore.getState()).toMatchObject({ explorerTab: 'agents', canvasNavigation: false, canvasNavigationProjectId: null });
-  });
-  it('leaves Classic saved tabs, return routes and panel state intact', () => {
-    useChromeFlagStore.setState({ enabled: false });
-    useUIStore.setState({ projectExplorerTab: { p: 'plugin:files' }, previousExplorerTab: 'plugin:terminal' });
-    useUIStore.getState().restoreProjectView('p');
-    useUIStore.getState().normalizeChromeTabs();
-    expect(useUIStore.getState().explorerTab).toBe('plugin:files');
-    expect(useAgentPanelStore.getState().panels[key].open).toBe(true);
-    useUIStore.setState({ explorerTab: 'settings' });
-    useUIStore.getState().toggleSettings();
-    expect(useUIStore.getState().explorerTab).toBe('plugin:terminal');
   });
 });

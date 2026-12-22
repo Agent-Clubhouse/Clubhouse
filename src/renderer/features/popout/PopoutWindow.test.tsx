@@ -109,24 +109,11 @@ describe('PopoutWindow', () => {
     expect(unsubscribe).toHaveBeenCalled();
   });
 
-  it('has a bare title bar with the agent name in the new layout', async () => {
-    const { useChromeFlagStore } = await import('../../chrome/chromeFlag');
-    useChromeFlagStore.setState({ enabled: true });
-    try {
-      mockAgentState.agents = { a1: { id: 'a1', name: 'snazzy-fox' } } as never;
-      render(<PopoutWindow />);
-      expect(screen.getByTestId('popout-title').textContent).toBe('snazzy-fox');
-      expect(screen.getByTestId('popout-title-bar').className).not.toContain('justify-center');
-    } finally {
-      useChromeFlagStore.setState({ enabled: false });
-    }
-  });
-
-  it('names the agent in the legacy title bar too, with the flag off', () => {
+  it('has a bare title bar with the agent name', () => {
     mockAgentState.agents = { a1: { id: 'a1', name: 'snazzy-fox' } } as never;
     render(<PopoutWindow />);
     expect(screen.getByTestId('popout-title').textContent).toBe('snazzy-fox');
-    expect(screen.getByTestId('popout-agent-name').textContent).toBe('snazzy-fox');
+    expect(screen.getByTestId('popout-title-bar').className).not.toContain('justify-center');
   });
 
   it('puts Show in main window and Stop in the title bar once synced', async () => {

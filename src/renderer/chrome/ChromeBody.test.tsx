@@ -16,7 +16,6 @@ import { ChromeBody } from './ChromeBody';
 import { HelpView } from '../features/help/LazyHelp';
 import { NewAgentPage } from './pages/LazyNewAgentPage';
 import { DEFAULT_PANEL, panelScopeKey, useAgentPanelStore } from './agentPanelStore';
-import { useChromeFlagStore } from './chromeFlag';
 import { useChromeStore } from './chromeStore';
 import { GroupProjectsPane } from './coreAppViews';
 import { useGroupProjectsNavStore } from '../features/group-projects/groupProjectsNavStore';
@@ -32,7 +31,6 @@ import { DISPATCHER_OFF } from '../../shared/dispatcher-types';
 beforeAll(async () => { await Promise.all([HelpView.preload(), NewAgentPage.preload(), GroupProjectsPane.preload()]); });
 
 beforeEach(() => {
-  useChromeFlagStore.setState({ enabled: true });
   useAgentPanelStore.setState({ panels: {}, activeScope: null });
   useUIStore.setState({ explorerTab: 'agents', previousExplorerTab: null, canvasNavigation: false, activeHostId: null });
   useProjectStore.setState({ projects: [{ id: 'p1', name: 'Clubhouse', path: '/ch' }] as never, projectsLoaded: true, activeProjectId: 'p1' });
@@ -45,7 +43,7 @@ beforeEach(() => {
   useChromeStore.setState({ projectScopeId: null, newAgent: null, newAgentBusy: false, newAgentKnownIds: null });
 });
 
-afterEach(() => { cleanup(); useChromeFlagStore.setState({ enabled: false }); });
+afterEach(() => { cleanup(); });
 
 describe('ChromeBody core app views (#3544)', () => {
   it('renders remote creation while keeping the selected host', async () => {

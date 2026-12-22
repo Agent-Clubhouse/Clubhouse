@@ -24,7 +24,6 @@ import { useHelperDisposeRequestStore, describeHelperDispose } from './stores/he
 import { useHelperStartRequestStore } from './stores/helperStartRequestStore';
 import { useGrantRequestStore } from './stores/grantRequestStore';
 import { useFilePreviewStore } from './stores/filePreviewStore';
-import { isNewChromeEnabled } from './chrome/chromeFlag';
 import { openActiveAgentPanelFile } from './chrome/agentPanelChatBridge';
 import { useToastStore } from './stores/toastStore';
 import { useQuickAgentStore } from './stores/quickAgentStore';
@@ -35,7 +34,6 @@ import { useAppCanvasStore, getProjectCanvasStore, hasProjectCanvasStore, getKno
 import { applyCanvasMutation } from './plugins/builtin/canvas/canvas-sync';
 import type { AgentHookEvent, AgentStatus, CanvasMutation, HelperDisposeRequest, ResolvedProtocolAction } from '../shared/types';
 import { summarizeHeadlessTranscript } from '../shared/headless-transcript';
-import { fileState } from './plugins/builtin/files/state';
 import { initAnnexListener } from './stores/annexStore';
 import { initAnnexClientListener } from './stores/annexClientStore';
 import { initPluginSettingSyncListener } from './plugins/plugin-setting-sync';
@@ -835,13 +833,8 @@ let previousCleanup: (() => void) | null = null;
 
 /**
  * Apply a resolved protocol activation dispatched from the main process:
- *   - open-file: focus the owning project, switch to the file browser, and
- *     open the file. The openTab is deferred so the files panel finishes
- *     (re)mounting — and any previous panel finishes deactivating, which
- *     resets fileState — before we set the active tab. With a line, it goes
- *     to that line (and column).
- *   - open-folder: add the folder as a new project (which activates it) and
- *     switch to its file browser.
+ *   - open-file: open in the active Files panel or fall back to a preview.
+ *   - open-folder: add and activate the folder as a project.
  *   - open-file-not-found: preview the file read-only without a project.
  */
 export function handleProtocolAction(action: ResolvedProtocolAction): void {
@@ -852,29 +845,19 @@ export function handleProtocolAction(action: ResolvedProtocolAction): void {
         useToastStore.getState().addToast(`${action.relativePath} is in the Dispatcher’s folder, which doesn’t open in Files.`, 'error');
         break;
       }
-      if (isNewChromeEnabled()) {
-        const project = useProjectStore.getState().projects.find(item => item.id === action.projectId);
-        if (project) {
-          const path = `${project.path.replace(/[/\\]+$/, '')}/${action.relativePath}`;
-          if (!openActiveAgentPanelFile(path, action.line, action.column)) {
-            useFilePreviewStore.getState().open(path, action.line, action.column);
-          }
+      const project = useProjectStore.getState().projects.find(item => item.id === action.projectId);
+      if (project) {
+        const path = `${project.path.replace(/[/\\]+$/, '')}/${action.relativePath}`;
+        if (!openActiveAgentPanelFile(path, action.line, action.column)) {
+          useFilePreviewStore.getState().open(path, action.line, action.column);
         }
-        break;
       }
-      useProjectStore.getState().setActiveProject(action.projectId);
-      useUIStore.getState().setExplorerTab('plugin:files', action.projectId);
-      const { relativePath, line, column } = action;
-      setTimeout(() => {
-        if (line !== undefined) fileState.navigateToMatch(relativePath, line, column);
-        else fileState.openTab(relativePath, { preview: false });
-      }, 0);
       break;
     }
     case 'open-folder': {
       useProjectStore.getState().addProject(action.folderPath)
         .then((project) => {
-          useUIStore.getState().setExplorerTab(isNewChromeEnabled() ? 'agents' : 'plugin:files', project.id);
+          useUIStore.getState().setExplorerTab('agents', project.id);
         })
         .catch(() => {
           useToastStore.getState().addToast('Failed to open folder as a project', 'error');

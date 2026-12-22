@@ -187,57 +187,16 @@ describe('chromeStore', () => {
     });
   });
 
-  describe('lazy load', () => {
-    it('does not read localStorage at startup when the new layout is off', async () => {
-      vi.resetModules();
-      (window.clubhouse as { newChromeLayout?: boolean }).newChromeLayout = undefined;
-      localStorage.setItem(CHROME_STORAGE_KEY, JSON.stringify({ version: 1, sidebarWidth: 400 }));
-      const getItem = vi.spyOn(Storage.prototype, 'getItem');
-      const mod = await import('./chromeStore');
-      expect(getItem).not.toHaveBeenCalledWith(CHROME_STORAGE_KEY);
-      expect(mod.useChromeStore.getState().sidebarWidth).toBe(SIDEBAR_DEFAULT);
-      getItem.mockRestore();
-    });
-
-    it('loads the saved state on first use by the legacy agent list, and only then persists', async () => {
-      vi.resetModules();
-      (window.clubhouse as { newChromeLayout?: boolean }).newChromeLayout = undefined;
-      localStorage.setItem(CHROME_STORAGE_KEY, JSON.stringify({ version: 2, sidebarWidth: 400, pinnedProjectIds: ['p1'], collapsedAgentIds: ['lead'] }));
-      const mod = await import('./chromeStore');
-      expect(mod.useChromeStore.getState().collapsedAgentIds).toEqual([]);
-      vi.useFakeTimers();
-      // A fold change loads first, so the persist keeps what was saved.
-      mod.useChromeStore.getState().toggleAgentCollapsed('other');
-      expect(mod.useChromeStore.getState().collapsedAgentIds).toEqual(['lead', 'other']);
-      vi.advanceTimersByTime(400);
-      expect(mod.loadChromeState()).toMatchObject({ sidebarWidth: 400, pinnedProjectIds: ['p1'], collapsedAgentIds: ['lead', 'other'] });
-      vi.useRealTimers();
-    });
-
-    it('loads the saved state before any persist, keeping the change that triggered it', async () => {
-      vi.resetModules();
-      (window.clubhouse as { newChromeLayout?: boolean }).newChromeLayout = undefined;
-      localStorage.setItem(CHROME_STORAGE_KEY, JSON.stringify({ version: 2, sidebarWidth: 400, pinnedProjectIds: ['p1'] }));
-      const mod = await import('./chromeStore');
-      vi.useFakeTimers();
-      try {
-        // An action that doesn't load first: the persist path loads.
-        mod.useChromeStore.getState().setProjectSort('recent');
-        expect(mod.useChromeStore.getState()).toMatchObject({ projectSort: 'recent', sidebarWidth: 400, pinnedProjectIds: ['p1'] });
-        vi.advanceTimersByTime(400);
-        expect(mod.loadChromeState()).toMatchObject({ projectSort: 'recent', sidebarWidth: 400, pinnedProjectIds: ['p1'] });
-      } finally {
-        vi.useRealTimers();
-      }
-    });
-
-    it('loads persisted state at startup when the new layout is on', async () => {
-      vi.resetModules();
-      (window.clubhouse as { newChromeLayout?: boolean }).newChromeLayout = true;
-      localStorage.setItem(CHROME_STORAGE_KEY, JSON.stringify({ version: 1, sidebarWidth: 400 }));
-      const mod = await import('./chromeStore');
-      expect(mod.useChromeStore.getState().sidebarWidth).toBe(400);
-      (window.clubhouse as { newChromeLayout?: boolean }).newChromeLayout = undefined;
+  it('loads saved sidebar preferences at startup and preserves them when saving a change', async () => {
+    vi.resetModules();
+    localStorage.setItem(CHROME_STORAGE_KEY, JSON.stringify({ version: 2, sidebarWidth: 400, pinnedProjectIds: ['p1'], collapsedAgentIds: ['lead'], projectSort: 'recent', agentSort: 'manual' }));
+    const fresh = await import('./chromeStore');
+    expect(fresh.useChromeStore.getState()).toMatchObject({ sidebarWidth: 400, pinnedProjectIds: ['p1'], collapsedAgentIds: ['lead'] });
+    vi.useFakeTimers();
+    fresh.useChromeStore.getState().toggleAgentCollapsed('other');
+    vi.advanceTimersByTime(400);
+    expect(fresh.loadChromeState()).toMatchObject({
+      sidebarWidth: 400, pinnedProjectIds: ['p1'], collapsedAgentIds: ['lead', 'other'], projectSort: 'recent', agentSort: 'manual',
     });
   });
 

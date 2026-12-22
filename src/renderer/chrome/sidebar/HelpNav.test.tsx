@@ -1,16 +1,13 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { HelpNav } from './HelpNav';
 import { useUIStore } from '../../stores/uiStore';
 import { usePluginStore } from '../../plugins/plugin-store';
-import { useChromeFlagStore } from '../chromeFlag';
 
 beforeEach(() => {
-  useChromeFlagStore.setState({ enabled: true });
   useUIStore.setState({ explorerTab: 'help', helpSectionId: 'general', helpTopicId: null, helpSearchQuery: '' });
   usePluginStore.setState({ plugins: {}, appEnabled: [], projectEnabled: {} });
 });
-afterEach(() => useChromeFlagStore.setState({ enabled: false }));
 
 describe('HelpNav', () => {
   it('lists the groups with the active one open on its first topic', () => {

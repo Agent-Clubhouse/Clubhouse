@@ -1,7 +1,6 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { DisplaySettingsView } from './DisplaySettingsView';
 import { useThemeStore } from '../../stores/themeStore';
-import { useChromeFlagStore } from '../../chrome/chromeFlag';
 
 vi.mock('../../themes', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../../themes')>();
@@ -79,33 +78,17 @@ describe('DisplaySettingsView', () => {
     expect(save).toHaveBeenCalledTimes(2);
   });
 
-  it('has no Views section in the classic layout, since Home was removed', () => {
-    useChromeFlagStore.setState({ enabled: false });
-    try {
-      render(<DisplaySettingsView />);
-      expect(screen.queryByText('Views')).toBeNull();
-      expect(screen.queryByText('Home')).toBeNull();
-    } finally {
-      useChromeFlagStore.setState({ enabled: true });
-    }
-  });
-
-  it('shows the idle window and sidebar order in the new layout', async () => {
+  it('shows the idle window and sidebar order', async () => {
     const { useChromeStore } = await import('../../chrome/chromeStore');
-    useChromeFlagStore.setState({ enabled: true });
-    try {
-      render(<DisplaySettingsView />);
-      expect(screen.queryByText('Home')).toBeNull();
-      fireEvent.change(screen.getByTestId('idle-days'), { target: { value: '30' } });
-      expect(useChromeStore.getState().idleDays).toBe(30);
-      // Project and agent order (#2116).
-      fireEvent.change(screen.getByTestId('project-sort'), { target: { value: 'recent' } });
-      fireEvent.change(screen.getByTestId('agent-sort'), { target: { value: 'recent' } });
-      expect(useChromeStore.getState()).toMatchObject({ projectSort: 'recent', agentSort: 'recent' });
-      useChromeStore.setState({ projectSort: 'manual', agentSort: 'manual' });
-    } finally {
-      useChromeFlagStore.setState({ enabled: true });
-    }
+    render(<DisplaySettingsView />);
+    expect(screen.queryByText('Home')).toBeNull();
+    fireEvent.change(screen.getByTestId('idle-days'), { target: { value: '30' } });
+    expect(useChromeStore.getState().idleDays).toBe(30);
+    // Project and agent order (#2116).
+    fireEvent.change(screen.getByTestId('project-sort'), { target: { value: 'recent' } });
+    fireEvent.change(screen.getByTestId('agent-sort'), { target: { value: 'recent' } });
+    expect(useChromeStore.getState()).toMatchObject({ projectSort: 'recent', agentSort: 'recent' });
+    useChromeStore.setState({ projectSort: 'manual', agentSort: 'manual' });
   });
 
   it('has no layout switch or restart, whatever is saved, and leaves the saved layout alone (#3983)', () => {

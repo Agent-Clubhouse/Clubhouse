@@ -11,7 +11,6 @@ import { useClipboardSettingsStore } from '../../stores/clipboardSettingsStore';
 import { Toggle } from '../../components/Toggle';
 import { SettingsPage, SettingsSection, SettingsField } from './SettingsLayout';
 import { Button } from '../../components/Button';
-import { isNewChromeEnabled } from '../../chrome/chromeFlag';
 
 const ROW = 'flex items-center gap-3 min-h-[30px] py-1 border-t border-surface-0';
 const KBD = 'inline-flex items-center px-1.5 h-5 rounded border border-surface-1 text-xs font-mono text-ctp-subtext1';
@@ -192,7 +191,7 @@ export function KeyboardShortcutsSettingsView() {
   return (
     <SettingsPage
       title="Keyboard shortcuts"
-      description={isNewChromeEnabled() ? "Click a binding to record a new one. Panel shortcuts apply while an agent panel rail is visible." : "Click a binding to record a new one."}
+      description="Click a binding to record a new one. Panel shortcuts apply while an agent panel rail is visible."
       actions={hasAnyOverride ? (
         <Button onClick={resetAll} kind="ghost">
           Reset all to defaults

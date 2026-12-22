@@ -4,7 +4,6 @@ import { useStore } from 'zustand';
 import { useProjectStore } from '../../stores/projectStore';
 import { useAgentStore } from '../../stores/agentStore';
 import { useUIStore } from '../../stores/uiStore';
-import { usePanelStore } from '../../stores/panelStore';
 import { usePluginStore } from '../../plugins/plugin-store';
 import { useKeyboardShortcutsStore, formatBinding } from '../../stores/keyboardShortcutsStore';
 import { useAnnexStore } from '../../stores/annexStore';
@@ -14,7 +13,6 @@ import { pluginCommandRegistry } from '../../plugins/plugin-commands';
 import { CATEGORY, type CommandItem } from './command-registry';
 import { useSettingsCategories } from '../../panels/AccessoryPanel';
 import { openNewAgentOrDialog, openQuickPrompt } from '../../chrome/startPage';
-import { isNewChromeEnabled } from '../../chrome/chromeFlag';
 import { useChromeStore } from '../../chrome/chromeStore';
 import { agentDot, groupProjectAgents } from '../../chrome/sidebar/treeModel';
 import { DOT_LABEL } from '../agents/agent-status';
@@ -70,8 +68,6 @@ export function useCommandSource(): CommandItem[] {
   const pluginsMap = usePluginStore((s) => s.plugins);
   const projectEnabled = usePluginStore((s) => s.projectEnabled);
   const shortcuts = useKeyboardShortcutsStore((s) => s.shortcuts);
-  const toggleExplorerCollapse = usePanelStore((s) => s.toggleExplorerCollapse);
-  const toggleAccessoryCollapse = usePanelStore((s) => s.toggleAccessoryCollapse);
   const annexSettings = useAnnexStore((s) => s.settings);
   const satellites = useAnnexClientStore((s) => s.satellites);
   const satelliteProjects = useRemoteProjectStore((s) => s.satelliteProjects);
@@ -195,7 +191,7 @@ export function useCommandSource(): CommandItem[] {
   // agents) doesn't rebuild the entire 400+ line command list.
 
   const projectItems = useMemo((): CommandItem[] => {
-    return projects.map((p, i) => ({
+    return projects.map((p) => ({
       id: `project:${p.id}`,
       label: p.displayName || p.name,
       category: CATEGORY.projects,
@@ -203,23 +199,16 @@ export function useCommandSource(): CommandItem[] {
       detail: p.id === activeProjectId ? 'Active project' : p.path,
       project: p,
       projectIconUrl: projectIcons[p.id],
-      shortcut: getShortcut(shortcuts, `switch-project-${i + 1}`),
       execute: () => setActiveProject(p.id),
     }));
-  }, [projects, projectIcons, activeProjectId, shortcuts, setActiveProject]);
+  }, [projects, projectIcons, activeProjectId, setActiveProject]);
 
   const agentItems = useMemo((): CommandItem[] => {
     const items: CommandItem[] = [];
-    // switch-agent-N numbers: durable agents in the legacy shell, the sidebar's
-    // rows in the new one (command-actions.ts).
+    // Match the sidebar order used by the switch-agent shortcuts.
     const activeAgents = Object.values(agents).filter((a) => a.projectId === activeProjectId);
-    let numbered: string[];
-    if (isNewChromeEnabled()) {
-      const { durable, quick, sleeping } = groupProjectAgents(activeAgents);
-      numbered = [...durable, ...quick, ...sleeping].map((a) => a.id);
-    } else {
-      numbered = activeAgents.filter((a) => a.kind === 'durable').map((a) => a.id);
-    }
+    const { durable, quick, sleeping } = groupProjectAgents(activeAgents);
+    const numbered = [...durable, ...quick, ...sleeping].map((a) => a.id);
     for (const [agentId, agent] of Object.entries(agents)) {
       const project = projects.find((p) => p.id === agent.projectId);
       const index = numbered.indexOf(agentId);
@@ -302,7 +291,7 @@ export function useCommandSource(): CommandItem[] {
           detail: canvas.id === appActiveCanvasId && !activeProjectId ? 'App canvas, open' : 'App canvas',
           execute: () => {
             setActiveProject(null);
-            setExplorerTab(isNewChromeEnabled() ? 'plugin:app:canvas' : CANVAS_TAB, undefined, { canvasNavigation: true });
+            setExplorerTab('plugin:app:canvas', undefined, { canvasNavigation: true });
             useAppCanvasStore.getState().setActiveCanvas(canvas.id);
           },
         });
@@ -324,7 +313,7 @@ export function useCommandSource(): CommandItem[] {
       for (const pluginId of enabledPluginIds) {
         const entry = pluginsMap[pluginId];
         const tabLabel = entry?.manifest.contributes?.tab?.label;
-        if (tabLabel && (!isNewChromeEnabled() || (entry.manifest.contributes?.tab?.layout === 'full' && pluginId !== 'canvas'))) {
+        if (tabLabel && entry.manifest.contributes?.tab?.layout === 'full' && pluginId !== 'canvas') {
           items.push({
             id: `nav:plugin:${pluginId}`,
             label: `Go to ${tabLabel}`,
@@ -419,34 +408,22 @@ export function useCommandSource(): CommandItem[] {
       label: 'Toggle sidebar',
       category: CATEGORY.commands,
       shortcut: getShortcut(shortcuts, 'toggle-sidebar'),
-      execute: () => (isNewChromeEnabled() ? useChromeStore.getState().toggleSidebar() : toggleExplorerCollapse()),
+      execute: () => useChromeStore.getState().toggleSidebar(),
     });
-    // The new shell has no accessory column.
-    if (!isNewChromeEnabled()) {
-      items.push({
-        id: 'action:toggle-accessory',
-        label: 'Toggle accessory panel',
-        category: CATEGORY.commands,
-        shortcut: getShortcut(shortcuts, 'toggle-accessory'),
-        execute: () => toggleAccessoryCollapse(),
-      });
-    }
-    // The new shell: ⌘⇧N opens the New agent page with Durable chosen (#2031).
-    if (isNewChromeEnabled()) {
-      items.push({
-        id: 'action:new-agent',
-        label: 'New agent',
-        category: CATEGORY.commands,
-        shortcut: getShortcut(shortcuts, 'new-quick-agent'),
-        keywords: ['agent', 'durable', 'create'],
-        execute: () => openNewAgentOrDialog('durable'),
-      });
-    }
+    // ⌘⇧N opens the New agent page with Durable chosen (#2031).
+    items.push({
+      id: 'action:new-agent',
+      label: 'New agent',
+      category: CATEGORY.commands,
+      shortcut: getShortcut(shortcuts, 'new-quick-agent'),
+      keywords: ['agent', 'durable', 'create'],
+      execute: () => openNewAgentOrDialog('durable'),
+    });
     items.push({
       id: 'action:new-quick-agent',
       label: 'New quick agent',
       category: CATEGORY.commands,
-      shortcut: getShortcut(shortcuts, isNewChromeEnabled() ? 'open-quick-agent' : 'new-quick-agent'),
+      shortcut: getShortcut(shortcuts, 'open-quick-agent'),
       keywords: ['agent', 'mission', 'quick'],
       // The same as its shortcut: ⌘N's one-line prompt in the new layout (#2812).
       execute: () => openQuickPrompt(),
@@ -518,7 +495,7 @@ export function useCommandSource(): CommandItem[] {
     return items;
   }, [
     shortcuts, activeProjectId, annexSettings, annexStatus,
-    toggleSettings, toggleExplorerCollapse, toggleAccessoryCollapse,
+    toggleSettings,
     setSettingsContext, setSettingsSubPage, openProjectSettings,
   ]);
 
@@ -562,10 +539,10 @@ export function useCommandSource(): CommandItem[] {
     }),
   [pluginsMap]);
 
-  // The new shell (spec §4.3): hosts, and every satellite's projects and agents.
+  // List each host and its projects and agents (spec §4.3).
   // Opening one on another host switches host first.
   const hostItems = useMemo((): CommandItem[] => {
-    if (!isNewChromeEnabled() || satellites.length === 0) return [];
+    if (satellites.length === 0) return [];
     const items: CommandItem[] = [{
       id: 'host:local',
       label: 'Switch to this computer',

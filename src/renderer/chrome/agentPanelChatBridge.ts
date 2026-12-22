@@ -10,7 +10,6 @@ import { onRemoteChatEvent, useAnnexClientStore, type SatelliteConnection } from
 import { useChatStore, type ToolCallItem } from '../stores/chatStore';
 import { remoteFiles } from '../plugins/remote-files';
 import { tel } from '../telemetry';
-import { isNewChromeEnabled } from './chromeFlag';
 import { panelScopeKey, panelSurfaceAllowed, useAgentPanelStore, type AgentPanelScope, type ChangedLines } from './agentPanelStore';
 
 export interface PanelTarget {
@@ -42,7 +41,6 @@ export function resolvePanelTarget(scope: AgentPanelScope): PanelTarget | null {
 
 /** Open only the main window's current local durable agent, after main resolves the file action. */
 export function openActiveAgentPanelFile(path: string, line?: number, column?: number, agentId?: string): boolean {
-  if (!isNewChromeEnabled()) return false;
   const store = useAgentPanelStore.getState();
   const scope = store.activeScope;
   if (!scope || scope.hostId !== 'local' || !panelSurfaceAllowed(scope, 'files')

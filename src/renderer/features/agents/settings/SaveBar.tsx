@@ -2,17 +2,16 @@ import { Button } from '../../../components/Button';
 import { joinNames } from './joinNames';
 import type { SaveBarState } from './useSaveBar';
 
-export function SaveBar({ bar, isRunning, pageMode }: {
+export function SaveBar({ bar, isRunning }: {
   bar: Pick<SaveBarState, 'names' | 'saving' | 'saveAll' | 'discard'>;
   /** A running agent's edits wait until it sleeps. */
   isRunning: boolean;
-  pageMode: boolean;
 }) {
   if (bar.names.length === 0) return null;
   return (
     <div
       data-testid="agent-settings-save-bar"
-      className={`h-12 flex-shrink-0 flex items-center gap-2 pr-6 border-t border-surface-0 bg-ctp-mantle text-[13px] ${pageMode ? 'pl-10' : 'pl-6'}`}
+      className="h-12 flex-shrink-0 flex items-center gap-2 pl-10 pr-6 border-t border-surface-0 bg-ctp-mantle text-[13px]"
     >
       <span className="w-2 h-2 rounded-full flex-shrink-0 bg-ctp-warning" aria-hidden="true" />
       <span className="text-ctp-text truncate">Unsaved changes to {joinNames(bar.names)}</span>

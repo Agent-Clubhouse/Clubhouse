@@ -4,10 +4,8 @@ import { useUIStore } from '../../stores/uiStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { closeProjectFromUi } from '../projects/close-project';
 import { useAgentStore } from '../../stores/agentStore';
-import { usePanelStore } from '../../stores/panelStore';
 import { PANEL_SURFACES, panelSurfaceAllowed, toggleActiveAgentPanel, useAgentPanelStore } from '../../chrome/agentPanelStore';
 import { useChromeStore } from '../../chrome/chromeStore';
-import { isNewChromeEnabled } from '../../chrome/chromeFlag';
 import { FOCUS_ACTIVE_TERMINAL_EVENT } from '../agents/AgentTerminal';
 import { NEXT_AGENT_MESSAGE_EVENT, PREVIOUS_AGENT_MESSAGE_EVENT } from '../../stores/keyboardShortcutsStore';
 import { openNewAgentFromShortcut, openQuickPrompt } from '../../chrome/startPage';
@@ -38,20 +36,12 @@ export function getCommandActions(): CommandAction[] {
     },
     {
       id: 'toggle-sidebar',
-      execute: () => (isNewChromeEnabled()
-        ? useChromeStore.getState().toggleSidebar()
-        : usePanelStore.getState().toggleExplorerCollapse()),
-    },
-    {
-      id: 'toggle-accessory',
-      // The new chrome has no accessory column; writing the legacy panel state would
-      // leave a collapsed column behind when the flag is turned off (spec §5).
-      execute: () => { if (!isNewChromeEnabled()) usePanelStore.getState().toggleAccessoryCollapse(); },
+      execute: () => useChromeStore.getState().toggleSidebar(),
     },
     {
       id: 'new-quick-agent',
       global: true,
-      // The new shell opens the New agent page with Durable chosen (#2031).
+      // Opens the New agent page with Durable chosen (#2031).
       execute: () => openNewAgentFromShortcut(),
     },
     {
@@ -99,7 +89,7 @@ export function getCommandActions(): CommandAction[] {
     },
   ];
 
-  // switch-agent-1..9. The new shell counts the sidebar's rows (spec §5.3):
+  // switch-agent-1..9. Count the sidebar's rows (spec §5.3):
   // awake durable agents, running quick agents, then sleeping agents.
   for (let i = 1; i <= 9; i++) {
     actions.push({
@@ -110,15 +100,8 @@ export function getCommandActions(): CommandAction[] {
         if (!activeProjectId) return;
 
         const projectAgents = Object.values(agents).filter((a) => a.projectId === activeProjectId);
-        let ordered: typeof projectAgents;
-        if (isNewChromeEnabled()) {
-          const { durable, quick, sleeping } = groupProjectAgents(projectAgents);
-          ordered = [...durable, ...quick, ...sleeping];
-        } else {
-          // Get durable agents for the active project in order
-          ordered = projectAgents.filter((a) => a.kind === 'durable');
-        }
-
+        const { durable, quick, sleeping } = groupProjectAgents(projectAgents);
+        const ordered = [...durable, ...quick, ...sleeping];
         const target = ordered[i - 1];
         if (target) {
           useUIStore.getState().setExplorerTab('agents', activeProjectId);
@@ -129,7 +112,7 @@ export function getCommandActions(): CommandAction[] {
   }
 
   const panelScope = useAgentPanelStore.getState().activeScope;
-  if (isNewChromeEnabled() && panelScope) {
+  if (panelScope) {
     for (const [index, surface] of PANEL_SURFACES.entries()) {
       if (!panelSurfaceAllowed(panelScope, surface)) continue;
       actions.push({ id: `panel-surface-${index + 1}`, global: true,
@@ -137,20 +120,6 @@ export function getCommandActions(): CommandAction[] {
     }
     actions.push({ id: 'toggle-agent-panel', global: true,
       execute: () => toggleActiveAgentPanel() });
-  }
-
-  // switch-project-1..9
-  for (let i = 1; i <= 9; i++) {
-    actions.push({
-      id: `switch-project-${i}`,
-      execute: () => {
-        const { projects, setActiveProject } = useProjectStore.getState();
-        const target = projects[i - 1];
-        if (target) {
-          setActiveProject(target.id);
-        }
-      },
-    });
   }
 
   return actions;

@@ -1,6 +1,5 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import { getCommandActions } from './command-actions';
-import { useChromeFlagStore } from '../../chrome/chromeFlag';
 import { useAgentPanelStore, panelScopeKey } from '../../chrome/agentPanelStore';
 import { useUIStore } from '../../stores/uiStore';
 import { useProjectStore } from '../../stores/projectStore';
@@ -12,7 +11,6 @@ const run = (id: string) => getCommandActions().find((a) => a.id === id)!.execut
 const agent = (id: string, kind: string, status = 'running') => ({ id, projectId: 'p1', name: id, kind, status, color: 'blue' });
 
 beforeEach(() => {
-  useChromeFlagStore.setState({ enabled: true });
   useProjectStore.setState({ projects: [{ id: 'p1', name: 'A', path: '/a' }] as never, activeProjectId: 'p1' });
   useUIStore.setState({ explorerTab: 'agents', projectExplorerTab: {} });
   useAgentStore.setState({
@@ -25,8 +23,6 @@ beforeEach(() => {
     activeAgentId: null,
   });
 });
-
-afterEach(() => useChromeFlagStore.setState({ enabled: false }));
 
 describe('new-shell shortcut actions', () => {
   it('retires tab-N and registers fixed panel slots and toggle', () => {
@@ -66,11 +62,4 @@ describe('new-shell shortcut actions', () => {
     expect(useAgentStore.getState().activeAgentId).toBeNull();
   });
 
-  it('switch-agent-N keeps counting durable agents only in the legacy shell', () => {
-    useChromeFlagStore.setState({ enabled: false });
-    run('switch-agent-1');
-    expect(useAgentStore.getState().activeAgentId).toBe('s1');
-    run('switch-agent-3');
-    expect(useAgentStore.getState().activeAgentId).toBe('d2');
-  });
 });

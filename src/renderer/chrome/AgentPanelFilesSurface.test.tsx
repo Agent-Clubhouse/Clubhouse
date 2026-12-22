@@ -9,7 +9,6 @@ import { useProjectStore } from '../stores/projectStore';
 import { useRemoteProjectStore } from '../stores/remoteProjectStore';
 import { useAnnexClientStore } from '../stores/annexClientStore';
 import { createChatViewState, useChatStore } from '../stores/chatStore';
-import { useChromeFlagStore } from './chromeFlag';
 import { tel } from '../telemetry';
 import { Composer } from '../features/agents/chat/Composer';
 import { promptSource } from '../features/agents/chat/prompt-editor.testing';
@@ -52,7 +51,6 @@ function edited(path: string, agentId = 'agent') {
 }
 
 beforeEach(() => {
-  useChromeFlagStore.setState({ enabled: false });
   localStorage.clear(); seq = 0;
   useAgentPanelStore.setState({ panels: {}, activeScope: null });
   usePanelChatBridge.setState({ references: {} });
@@ -74,11 +72,10 @@ beforeEach(() => {
   vi.spyOn(window.clubhouse.file, 'onWatchEvent');
   vi.spyOn(window.clubhouse.file, 'offWatchEvent');
 });
-afterEach(() => { useChromeFlagStore.setState({ enabled: false }); cleanup(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe('agent panel Files host', () => {
   it('opens project-root agents at the requested location and exposes real dirty and cursor state', async () => {
-    useChromeFlagStore.setState({ enabled: true });
     useProjectStore.setState({ activeProjectId: 'project' });
     useAgentStore.setState({ agents: { agent: { ...agent, worktreePath: undefined } } });
     render(<AgentPanelShell scope={scope}><div>Chat</div></AgentPanelShell>);
@@ -104,7 +101,6 @@ describe('agent panel Files host', () => {
   });
 
   it('rejects chip navigation outside the active agent scope and preserves hidden panel state', () => {
-    useChromeFlagStore.setState({ enabled: true });
     useProjectStore.setState({ activeProjectId: 'project' });
     useAgentPanelStore.setState({ activeScope: scope });
     expect(openActiveAgentPanelFile('/work/other/file.ts', 1, 1, 'agent')).toBe(false);

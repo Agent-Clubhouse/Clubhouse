@@ -3,16 +3,14 @@ import { useAgentSettingsPages } from '../agentSettingsPages';
 import { UtilityTerminal } from '../UtilityTerminal';
 
 /**
- * Shell in worktree: the sidebar row (new chrome) or the row under the page
- * (classic) opens it. It starts closed for each agent, and once opened for one
+ * Shell in worktree: the sidebar row opens it. It starts closed for each agent, and once opened for one
  * its terminal stays mounted while collapsed.
  */
-export function ShellDrawer({ agentId, worktreePath, label, pageMode }: {
+export function ShellDrawer({ agentId, worktreePath, label }: {
   agentId: string;
   worktreePath: string;
   /** The folder as the row names it. */
   label: string;
-  pageMode: boolean;
 }) {
   const open = useAgentSettingsPages((s) => s.shellOpen);
   const setOpen = useAgentSettingsPages((s) => s.setShellOpen);
@@ -28,11 +26,11 @@ export function ShellDrawer({ agentId, worktreePath, label, pageMode }: {
     // Read from the store: `open` here can be from before it was cleared.
     if (open && useAgentSettingsPages.getState().shellOpen) setOpenedFor(agentId);
   }, [open, agentId]);
-  // In the new chrome the sidebar row opens it, so its row only shows while open.
+  // The sidebar row opens it, so its own row only shows while open.
   return (
     <div
       data-testid="agent-settings-shell"
-      className={`flex flex-col border-t border-surface-0 ${open ? 'flex-[1] min-h-0' : ''} ${pageMode && !open ? 'hidden' : ''}`}
+      className={`flex flex-col border-t border-surface-0 ${open ? 'flex-[1] min-h-0' : 'hidden'}`}
     >
       <button
         type="button"
