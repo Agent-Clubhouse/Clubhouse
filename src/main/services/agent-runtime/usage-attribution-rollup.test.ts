@@ -13,7 +13,7 @@ vi.mock('../project-store', () => ({ list: async () => [], projectPathKey: (p: s
 import type { ChatEvent } from '../../../shared/chat';
 import { rollupUsage } from '../../../shared/usage-rollup.mjs';
 // @ts-expect-error -- plain .mjs script, no types
-import { usageRecords } from '../../../../scripts/usage-rollup.mjs';
+import { storeLines, usageRecords } from '../../../../scripts/usage-rollup.mjs';
 import { publishChatEvent } from './chat-event-bus';
 import { _resetUsageAttributionForTesting, _setUsageAttributionDepsForTesting, startUsageAttributionLog } from './usage-attribution-log';
 
@@ -73,5 +73,29 @@ describe('usage log to rollup', () => {
     const result = rollupUsage(usageRecords([file]), { groupBy: ['provider', 'role', 'parentAgentId', 'source'] });
     expect(result.rows).toEqual([expect.objectContaining({ provider: 'codex-cli', role: 'helper', parentAgentId: 'orch', source: 'cumulative_delta', turns: 2, input: 150, cachedInput: 75, output: 2 })]);
     expect(result.sessionTotalsSkipped).toBe(1);
+  });
+});
+
+describe('usage store lines for the script', () => {
+  const file = (day: string) => path.join(tmp, `usage-${day}.jsonl`);
+  const today = new Date().toISOString().slice(0, 10);
+  const record = (recordId: string) => `${JSON.stringify({ ts: `${today}T00:00:00.000Z`, ns: 'core:usage', msg: 'Usage turn', meta: { recordId, output: 1 } })}\n`;
+  const read = () => {
+    const failed: string[] = [];
+    const lines = [...storeLines(tmp, (name: string) => failed.push(path.basename(name)))];
+    return { lines, failed };
+  };
+
+  it('leaves out files past retention', () => {
+    fs.writeFileSync(file(today), record('r1'));
+    fs.writeFileSync(file('2020-01-01'), record('old'));
+    expect(read()).toEqual({ lines: [record('r1').trimEnd()], failed: [] });
+  });
+
+  it.skipIf(process.platform === 'win32').each(['symlinkSync', 'linkSync'] as const)('refuses a file made with %s, and says so', (link) => {
+    const target = path.join(tmp, 'elsewhere');
+    fs.writeFileSync(target, record('r1'));
+    fs[link](target, file(today));
+    expect(read()).toEqual({ lines: [], failed: [`usage-${today}.jsonl`] });
   });
 });

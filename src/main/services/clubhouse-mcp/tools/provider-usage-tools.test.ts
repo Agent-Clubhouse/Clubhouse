@@ -67,3 +67,9 @@ it('never echoes provider failures and enforces the serialized byte bound', asyn
   expect(result.isError).toBe(true);
   expect(result.content[0].text).toBe('{"error":"provider_usage_unavailable"}');
 });
+
+it('returns where usage history starts and whether it is partial', async () => {
+  state.read.mockResolvedValueOnce({ version: 1, since: '2026-12-16', coverageStart: '2026-12-22', partialHistory: true, providers: [] });
+  const result = await callTool('dispatcher', 'read_provider_usage', {});
+  expect(JSON.parse(result.content[0].text!)).toMatchObject({ since: '2026-12-16', coverageStart: '2026-12-22', partialHistory: true });
+});

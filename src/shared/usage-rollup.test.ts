@@ -29,6 +29,27 @@ describe('rollupUsage', () => {
     expect(out.repeats).toBe(1);
   });
 
+  it('counts a turn once when the store and the log each stamped it, by its record id', () => {
+    const meta = { ...base, recordId: 'r1', input: 10, output: 1 };
+    // No turn id: the record id alone tells it apart, so it isn't "without an id" either.
+    const out = rollupUsage([turn(meta, '2026-11-24T10:00:00.000Z'), turn(meta, '2026-11-24T10:00:00.004Z')]);
+    expect(out.totals).toMatchObject({ turns: 1, input: 10, turnsWithoutId: 0 });
+    expect(out.repeats).toBe(1);
+  });
+
+  it('counts a resumed session that numbers its turns from 1 again, with or without record ids', () => {
+    const first = { ...base, turnId: 'turn-1', input: 10, output: 1 };
+    const resumed = { ...base, turnId: 'turn-1', input: 20, output: 2 };
+    expect(rollupUsage([turn(first), turn(resumed, '2026-11-24T18:00:00.000Z')]).totals).toMatchObject({ turns: 2, input: 30, output: 3 });
+    expect(rollupUsage([turn({ ...first, recordId: 'r1' }), turn({ ...resumed, recordId: 'r2' })]).totals).toMatchObject({ turns: 2, input: 30, output: 3 });
+  });
+
+  it('puts a turn on the day it ended, not the day its log line was stamped', () => {
+    const line = turn({ ...base, recordId: 'r1', at: '2026-11-23T23:59:59.999Z', input: 1 }, '2026-11-24T00:00:00.001Z');
+    expect(rollupUsage([line], { since: '2026-11-24' }).totals.turns).toBe(0);
+    expect(rollupUsage([line], { until: '2026-11-23' }).rows[0].day).toBe('2026-11-23');
+  });
+
   it('keeps a turn without usage as such, not as zeros, and a reported zero as zero', () => {
     const out = rollupUsage([turn({ ...base, turnId: 't1', completeness: 'none' }), turn({ ...base, turnId: 't2', input: 0, output: 0 })]);
     expect(out.totals).toMatchObject({ turns: 2, turnsWithoutUsage: 1, input: 0, output: 0, cachedInput: null, uncachedInput: null });

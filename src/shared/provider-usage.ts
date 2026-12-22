@@ -76,6 +76,10 @@ export interface ProviderUsageReport {
   readAt: string;
   days: UsageSummaryDays;
   since: string;
+  /** The UTC day from which usage history has no known hole; absent when not established. */
+  coverageStart?: string;
+  /** The period isn't known to be recorded whole: token counts are a lower bound. Absent when not established. */
+  partialHistory?: boolean;
   linesRecorded: boolean;
   noLines: boolean;
   providers: Array<{

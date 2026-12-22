@@ -1,18 +1,21 @@
 #!/usr/bin/env node
-// Totals of what each agent used, from the `core:usage` lines in the local
+// Totals of what each agent used, from the durable usage store
+// (~/.clubhouse/usage/usage-*.jsonl) and the `core:usage` lines in the local
 // log folder (~/.clubhouse/logs/telemetry-*.jsonl). Every provider an agent
 // ran in chat; see docs/usage-attribution.md for what is and isn't covered.
 // Reads only those lines' numbers and ids.
 //
 //   node scripts/usage-rollup.mjs                              # by day, provider, role, agent
 //   node scripts/usage-rollup.mjs --by provider,role --since 2026-11-24
-//   node scripts/usage-rollup.mjs --dir <log folder> --json
+//   node scripts/usage-rollup.mjs --dir <log folder> --json   # that folder only
+//   node scripts/usage-rollup.mjs --store <usage folder> --json
 
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { rollupUsage, USAGE_ROLLUP_DIMENSIONS } from '../src/shared/usage-rollup.mjs';
+import { keptUsageFiles, openPlainFile, USAGE_DAY_FILE_MAX_BYTES } from '../src/main/services/usage-store-files.mjs';
 import { readLines } from './codex-usage-summary.mjs';
 
 /** Parsed `core:usage` lines from the log files, skipping everything else unparsed. */
@@ -29,6 +32,27 @@ export function* usageRecords(files, read = readLines) {
   }
 }
 
+/**
+ * The store's lines, from the files the app would read: in retention, and plain
+ * files of the user's own. `failed` is told of each it can't read.
+ */
+export function* storeLines(dir, failed, since) {
+  let files;
+  try {
+    files = keptUsageFiles(dir, since);
+  } catch (err) {
+    if (err.code !== 'ENOENT') failed(dir, err);
+    return;
+  }
+  for (const file of files) {
+    try {
+      yield* readLines(openPlainFile(file, { maxBytes: USAGE_DAY_FILE_MAX_BYTES }));
+    } catch (err) {
+      failed(file, err);
+    }
+  }
+}
+
 function logFiles(dir) {
   if (!fs.existsSync(dir)) return [];
   return fs.readdirSync(dir).filter((n) => /^telemetry-.*\.jsonl$/.test(n)).sort().map((n) => path.join(dir, n));
@@ -41,7 +65,9 @@ function main(argv) {
     const i = argv.indexOf(name);
     return i === -1 ? undefined : argv[i + 1];
   };
-  const dir = arg('--dir') ?? path.join(os.homedir(), '.clubhouse', 'logs');
+  const home = path.join(os.homedir(), '.clubhouse');
+  const dir = arg('--dir') ?? path.join(home, 'logs');
+  const store = arg('--store') ?? (arg('--dir') === undefined ? path.join(home, 'usage') : undefined);
   const by = arg('--by')?.split(',').map((s) => s.trim());
   const bad = by?.filter((d) => !USAGE_ROLLUP_DIMENSIONS.includes(d)) ?? [];
   if (bad.length > 0) {
@@ -55,18 +81,25 @@ function main(argv) {
       process.exit(2);
     }
   }
-  const files = logFiles(dir);
-  const result = rollupUsage(usageRecords(files), { groupBy: by, since: arg('--since'), until: arg('--until') });
+  const logs = logFiles(dir);
+  let unreadable = 0;
+  const failed = (file, err) => {
+    unreadable++;
+    console.error(`Skipped ${file}: ${err.code ?? err.message}`);
+  };
+  // The store is one source: its files are opened one at a time, as they are read.
+  const sources = [...(store ? [store] : []), ...logs];
+  const result = rollupUsage(usageRecords(sources, (file) => (file === store ? storeLines(store, failed, arg('--since')) : readLines(file))), { groupBy: by, since: arg('--since'), until: arg('--until') });
   if (argv.includes('--json')) {
-    process.stdout.write(`${JSON.stringify({ files: files.length, ...result }, null, 2)}\n`);
+    process.stdout.write(`${JSON.stringify({ files: logs.length, unreadable, ...result }, null, 2)}\n`);
     return;
   }
   if (result.noLines) {
-    console.log(`No usage turn lines in ${files.length} log files. They are written by builds with usage attribution, while Settings › Logging is on with core:usage at info or lower.`);
+    console.log(`No usage turn lines in the usage store or ${logs.length} log files. They are written by builds with usage attribution, while Settings › Logging is on with core:usage at info or lower.`);
     return;
   }
   const t = result.totals;
-  console.log(`${files.length} log files; ${t.turns} turns (${t.turnsWithoutUsage} reported no usage, ${t.turnsWithoutId} without a turn id so a repeat can't be detected); ${result.sessionTotalsSkipped} session totals not added; ${result.repeats} repeated turns skipped; ${result.malformed} malformed lines`);
+  console.log(`${logs.length} log files${store ? ' and the usage store' : ''}; ${t.turns} turns (${t.turnsWithoutUsage} reported no usage, ${t.turnsWithoutId} without an id so a repeat can't be detected); ${result.sessionTotalsSkipped} session totals not added; ${result.repeats} repeated turns skipped; ${result.malformed} malformed lines`);
   console.log([...result.groupBy, 'turns', 'no usage', 'no id', 'input', 'uncached in', 'cached in', 'cache write', 'output', 'reasoning', 'sources', 'missing'].join('\t'));
   for (const r of result.rows) {
     const sources = Object.entries(r.sources).map(([k, n]) => `${k}:${n}`).join(',');

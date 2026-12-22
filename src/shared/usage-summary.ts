@@ -1,8 +1,9 @@
 /**
  * What Settings › Usage shows (docs/usage-attribution.md): each provider's
  * plan limits as the provider reports them, and the tokens Clubhouse's agents
- * used, from the local `core:usage` log lines. A limit a provider can't report
- * is `unknown`, never a percentage; a figure no turn reported is `null`, never 0.
+ * used, from the local usage store and `core:usage` log lines. A limit a
+ * provider can't report is `unknown`, never a percentage; a figure no turn
+ * reported is `null`, never 0.
  */
 import type { QuotaView } from './helper-routing';
 import type { QuotaHistorySampleV2, QuotaProjection } from './quota-pace';
@@ -53,6 +54,20 @@ export interface UsageSummary {
   days: UsageSummaryDays;
   /** First UTC day counted, `YYYY-MM-DD`. */
   since: string;
+  /**
+   * The UTC day, `YYYY-MM-DD`, from which usage history has no known hole. It
+   * can be before `since`. Turns logged before it still count when they fall in
+   * the period. Absent when no day can be named (nothing recorded, or a turn
+   * just went unrecorded), and on older hosts.
+   */
+  coverageStart?: string;
+  /**
+   * The period isn't known to be recorded whole, so totals are a lower bound.
+   * It can be true when `coverageStart` is `since` or earlier: recording began
+   * partway through that day, is off now, or only the logs reach back that far.
+   * Absent on older hosts, which can't say.
+   */
+  partialHistory?: boolean;
   providers: UsageSummaryProvider[];
   /** Turns by agent role (dispatcher, orchestrator, helper, quick, agent, unknown). */
   roles: UsageRoleRow[];

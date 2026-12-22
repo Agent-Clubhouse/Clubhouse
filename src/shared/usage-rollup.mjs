@@ -8,14 +8,18 @@
 // - A figure a line leaves out is not zero: `missing` counts the turns without it,
 //   and a figure no turn of a row (or of the totals) reported is `null`, not 0.
 //   A turn with no figures at all is in `turnsWithoutUsage`.
-// - A turn is added once per agent, session and turn id, so a log read twice
-//   (or a line repeated) doesn't double it. A turn line without a turn id can't
-//   be told from a repeat: it is added, and counted in `turnsWithoutId`.
+// - A turn is added once, so a turn in both the usage store and the log (or a
+//   line read twice) doesn't double. It is told by its `recordId`. A line from
+//   before record ids is told by agent, session, turn id and time: Claude and
+//   Copilot number turns from 1 again when a session resumes, so without the
+//   time a resumed session's turns would pass for repeats. A line with neither
+//   id is added, and counted in `turnsWithoutId`.
 // - `uncachedInput` is input minus cached input, from turns that report both
 //   (`null` when none did).
 // - An unreadable line (a `null` record) or a usage line without its fields is
 //   counted in `malformed`. `noLines` says no turn line was found at all.
-// - Days are UTC, from each line's own time.
+// - Days are UTC, from the turn's own time (`at`), else its line's: the log and
+//   the store stamp their lines apart, so midnight could fall between them.
 
 export const USAGE_ROLLUP_DIMENSIONS = ['day', 'provider', 'driver', 'model', 'effort', 'role', 'agentId', 'parentAgentId', 'source'];
 export const USAGE_ROLLUP_FIGURES = ['input', 'cachedInput', 'cacheWrite', 'output', 'reasoning'];
@@ -70,15 +74,17 @@ export function rollupUsage(records, options = {}) {
     }
     if (r.msg !== TURN) continue;
     const m = r.meta;
-    const day = typeof r.ts === 'string' ? r.ts.slice(0, 10) : '';
+    const ts = typeof m?.at === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(m.at) ? m.at : r.ts;
+    const day = typeof ts === 'string' ? ts.slice(0, 10) : '';
     if (!m || typeof m !== 'object' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) {
       malformed++;
       continue;
     }
     if ((since && day < since) || (until && day > until)) continue;
-    const hasId = typeof m.turnId === 'string' && m.turnId;
+    const recordId = text(m.recordId, '');
+    const hasId = recordId || text(m.turnId, '');
     if (hasId) {
-      const key = `${m.agentId}\u0000${m.sessionId}\u0000${m.turnId}`;
+      const key = recordId || `${m.agentId}\u0000${m.sessionId}\u0000${m.turnId}\u0000${ts}`;
       if (seen.has(key)) {
         repeats++;
         continue;

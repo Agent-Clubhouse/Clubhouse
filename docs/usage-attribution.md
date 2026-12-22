@@ -5,7 +5,8 @@ Where token use goes, per agent, from what providers report. Two parts:
 - **In the app, going forward:** `core:usage` log lines
   (`src/main/services/agent-runtime/usage-attribution-log.ts`). Every chat
   agent writes one line per finished turn: the Dispatcher, orchestrators,
-  helpers, quick agents and plain agents, on any provider.
+  helpers, quick agents and plain agents, on any provider. The same turns are
+  kept in a durable usage store (below), which totals are read from.
 - **After the fact, Codex only:** `scripts/codex-usage-summary.mjs` reads the
   rollout files Codex keeps under `~/.codex/sessions`.
 
@@ -18,10 +19,48 @@ are never exported. The diagnostics a feedback report carries keep only
 catalogued lines, and `core:usage` has no catalog entry, so its lines are
 dropped there too. Telemetry consent and export are not involved.
 
+### The usage store
+
+The diagnostic log rotates by size, so other namespaces' lines can push usage
+out within hours. Each finished turn or run is therefore also kept in
+`~/.clubhouse/usage/usage-YYYY-MM-DD.jsonl`, one file per UTC day
+(`src/main/services/usage-attribution-store.ts`).
+
+- **Logging settings.** It is written only while `core:usage` lines would be:
+  logging on, the namespace on, level `info` or lower. Turning any of those off
+  stops it. The Logging retention tier does not apply to it.
+- **Retention.** 90 days, by date only, so the log's
+  2,000-lines-an-hour cap and byte budget don't drop turns here. Old files are
+  removed at startup and daily, also with logging off, and never read. Turning
+  logging off keeps the rest; delete the folder to clear them.
+- **Content.** A fixed list of the fields below: ids, provider, model, effort,
+  role, provenance and counts. A text must be one short token with no slash,
+  backslash or space, and pass the log's redaction unchanged. A model id may
+  have one slash, after a known vendor (`github-copilot/gpt-5`; the list is
+  `MODEL_VENDORS`). Any other text is
+  left out and reads as `unknown`. No prompt, path or credential. It is never
+  exported.
+- **Files.** The folder and files are private to the user. A link, a file with
+  a second hard link, or anything but a plain file is refused, by the app
+  (reads, writes and removal) and the script. On macOS and Linux both must also
+  belong to the user, files are opened with `O_NOFOLLOW`, and what was opened
+  must be what was checked (device and inode). Windows has no owner, device or
+  inode check, so a file swapped between the check and the open isn't detected.
+- **Writes.** Each turn is flushed to disk. A day file holds at most 256 MB,
+  about 400,000 turns: a turn past that is not kept, and counts as a break.
+- **Session totals** and session starts stay in the log only.
+- **`tracking.json`** holds the time since when recording has had no known
+  break. When a write fails, it is replaced at once by a note that recording
+  broke. When a turn ends while recording is off, nothing is written: the file
+  is removed, if there is one. The time starts again at the next recorded turn.
+  A marker that is damaged, dated in the future, missing beside day files, or
+  from an unknown version counts as a break.
+
 Each line carries:
 
 | Field | Meaning |
 | --- | --- |
+| `recordId`, `at` | One id and one time per turn, the same in the log and the store (as the line's `ts`), so a turn read from both counts once and on one day. Lines from before they existed have neither |
 | `agentId`, `role`, `parentAgentId`, `projectId` | Who used it. The project is named by its Clubhouse id; no line carries a path. `role` is `dispatcher`, `helper`, `orchestrator`, `quick`, `agent` or `unknown`. `unknown` (with no parent) means the agent config hasn't been read yet; it is looked up again on the next line |
 | `sessionId`, `nativeSessionId`, `resumed` | The Clubhouse chat session, the provider's session or thread id, and whether this run continues an earlier native session |
 | `driver`, `provider`, `model`, `effort` | `unknown` when not established. A model change that names no effort (a model without effort levels, or a Codex server reroute) leaves effort `unknown` rather than carrying the earlier one |
@@ -38,25 +77,40 @@ hour turns.
 ### Totals
 
 ```
-node scripts/usage-rollup.mjs [--by day,provider,role,agentId] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--dir <log folder>] [--json]
+node scripts/usage-rollup.mjs [--by day,provider,role,agentId] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--dir <log folder>] [--store <usage folder>] [--json]
 ```
 
-- **What it reads.** The `core:usage` lines in `~/.clubhouse/logs/telemetry-*.jsonl`, nothing else.
-- **How it adds.** It sums the turn lines (`src/shared/usage-rollup.mjs`). Session totals are counted but never added. A turn read twice is added once. A line without a turn id is added too, but counted in `turnsWithoutId`, since a repeat of it can't be detected.
+- **What it reads.** The usage store and the `core:usage` lines in `~/.clubhouse/logs/telemetry-*.jsonl`, nothing else. With `--dir`, only that log folder, plus `--store` if given.
+- **How it adds.** It sums the turn lines (`src/shared/usage-rollup.mjs`). Session totals are counted but never added. A turn read twice is added once, by its `recordId`. An older line is told by agent, session, turn id and time: Claude and Copilot number turns from 1 again when a session resumes, so the turn id alone would drop a resumed session's turns as repeats. A line with neither id is added too, but counted in `turnsWithoutId`, since a repeat of it can't be detected.
 - **Unknown stays unknown.** A figure no turn reported is `null` in `--json` and `unknown` in the table, never 0; a reported 0 stays 0. `noLines` (or the message without `--json`) means no turn line was found, not zero use. Unreadable usage lines are counted in `malformed`.
 - **What it shows separately.** Total, uncached and cached input, cache writes, turns that reported no usage, the turns missing each figure, and the turns per source.
 - **Grouping.** `--by` picks any of `day`, `provider`, `driver`, `model`, `effort`, `role`, `agentId`, `parentAgentId` and `source`.
 - **Limits.**
   - It covers only what the logging settings let through and retention kept.
-  - It covers only turns that fit the recorder's diag budget.
+  - Turns from before the usage store are covered only if they fit the
+    recorder's diag budget and their log file is still there.
   - A day with logging off reads as no turns, not as zero use.
 
 ### Settings › Usage
 
 The Usage page (`src/renderer/features/settings/UsageSettingsView.tsx`) shows
 the same totals inside the app, for today or the last 7 days (UTC). The main
-process reads them from the local log through the same aggregator
-(`src/main/services/usage-summary.ts`).
+process reads them from the usage store and the local log through the same
+aggregator (`src/main/services/usage-summary.ts`).
+
+- **Coverage.** `coverageStart` is the UTC day from which history has no known
+  hole, and can be before `since`. `partialHistory` is false only when the
+  store has recorded every turn since the start of `since` and is still
+  recording. When it is true, totals are a lower bound. A day with no turns while recording was on is
+  covered. Turns logged before `coverageStart` still count when they fall in
+  the period.
+  - For the time before the store began, the logs can move `coverageStart`
+    earlier, but never make a period whole: logging turned off, or a log run
+    deleted whole, leaves no trace. Only finished turns count, from after the
+    last missing file, dropped-line notice or unreadable usage line.
+  - A stored day with a damaged line or a file that can't be read still counts
+    what is readable, but history then starts the day after it.
+  - `read_provider_usage` returns both fields too.
 
 - **Plan limits.** One row per provider descriptor, with providers whose
   limits can't be read (GitHub Copilot) last. A provider whose descriptor says
@@ -98,7 +152,7 @@ process reads them from the local log through the same aggregator
 - **Refresh.** One request asks each CLI for its limits again and reads the
   tokens, roles and dates again for the selected period. An answer for a
   period no longer selected changes only the limits.
-- **Cost.** The page reads only files written during the period and parses
+- **Cost.** The page reads only files from the period and parses
   only lines stamped within it. It makes one pass for the provider and role
   rows.
 - **By role.** Turns by role, covering the Dispatcher, orchestrators,

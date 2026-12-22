@@ -83,6 +83,8 @@ export async function readProviderUsage(days: UsageSummaryDays): Promise<Provide
   return {
     version: 1, readAt, days,
     since: summary.since,
+    ...(typeof summary.coverageStart === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(summary.coverageStart) && { coverageStart: summary.coverageStart }),
+    ...(typeof summary.partialHistory === 'boolean' && { partialHistory: summary.partialHistory }),
     linesRecorded: summary.linesRecorded === true, noLines: summary.noLines === true,
     providers: Object.values(PROVIDER_DESCRIPTORS).map((descriptor) => {
       const provider = summary.providers.find((item) => item.id === descriptor.id);

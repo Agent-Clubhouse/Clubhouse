@@ -20,6 +20,7 @@ import { getSettings as getThemeSettings } from './services/theme-service';
 import { getThemeColorsForTitleBar } from './title-bar-colors';
 import * as safeMode from './services/safe-mode';
 import { appLog } from './services/log-service';
+import { getSettings as getLoggingSettings } from './services/log-settings';
 import { removeCompanionState } from './services/companion-state-cleanup';
 import { startMainStallMonitor } from './services/main-stall-monitor';
 import { installProcessErrorHandlers } from './process-error-handlers';
@@ -84,9 +85,12 @@ import { configuredRecordingLevel } from './telemetry/bootstrap';
 import { installAgentTelemetry } from './telemetry/agent-telemetry';
 import { installChatTelemetry } from './telemetry/chat-telemetry';
 import { startUsageAttributionLog } from './services/agent-runtime/usage-attribution-log';
+import { startUsageStore, usageRecordingAllowed, usageStoreDir } from './services/usage-attribution-store';
 import { installHelperUsageTelemetry } from './telemetry/helper-usage';
 import { installActionsTelemetry } from './telemetry/actions-telemetry';
 import { getBaseDirPath } from './services/base-dir';
+import { redactDiagText } from './telemetry/diag';
+import { getLogDir } from './telemetry/local-control';
 import { installIpcTelemetry } from './telemetry/ipc-telemetry';
 import { installOsSessionEndFlush } from './os-session-end';
 import { getAgentOrchestrator } from './services/agent-registry';
@@ -148,7 +152,8 @@ installOsSessionEndFlush();
 installAgentTelemetry(getAgentOrchestrator);
 installChatTelemetry();
 installHelperUsageTelemetry({ ledgerFile: path.join(getBaseDirPath(), 'helper-decisions.json') });
-// Not telemetry: local log lines, written only as the logging settings allow.
+// Not telemetry: local usage records and log lines, written only as the logging settings allow.
+startUsageStore({ dir: usageStoreDir(getLogDir()), recording: () => usageRecordingAllowed(getLoggingSettings()), redact: redactDiagText });
 startUsageAttributionLog();
 // Before registerAllHandlers, so every app invoke handler is timed at the
 // Detailed level. Telemetry's own handlers (registered above) stay untimed.
