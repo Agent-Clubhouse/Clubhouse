@@ -143,7 +143,7 @@ export function createCrudSlice(set: SetAgentState, get: GetAgentState): AgentCr
 
     loadDurableAgents: async (projectId, projectPath) => {
       const firstLoad = !reconciledProjects.has(projectId);
-      const allConfigs: DurableAgentConfig[] = await window.clubhouse.agent.listDurable(projectPath);
+      const allConfigs: DurableAgentConfig[] = await window.clubhouse.agent.listDurable(projectPath, { briefDisposed: true });
       for (const config of allConfigs) {
         if (config.creation?.requestId) set((s) => replaceCreatingPlaceholder(s, projectId, config));
       }
@@ -216,14 +216,14 @@ export function createCrudSlice(set: SetAgentState, get: GetAgentState): AgentCr
     },
 
     syncDurableDisplay: async (projectPath) => {
-      const configs: DurableAgentConfig[] = await window.clubhouse.agent.listDurable(projectPath);
+      const configs: DurableAgentConfig[] = await window.clubhouse.agent.listDurable(projectPath, { briefDisposed: true });
       const iconChanged: Agent[] = [];
       set((s) => {
         let agents = s.agents;
         let agentIcons = s.agentIcons;
         for (const config of configs) {
           const agent = s.agents[config.id];
-          if (!agent || agent.kind !== 'durable') continue;
+          if (!agent || agent.kind !== 'durable' || isDisposedAgent(config)) continue;
           const refreshed = refreshCreation(agent, config);
           if (refreshed === agent && agent.name === config.name && agent.color === config.color && agent.emoji === config.emoji && agent.icon === config.icon) continue;
           const patched = { ...refreshed, name: config.name, color: config.color, emoji: config.emoji, icon: config.icon };
@@ -244,7 +244,7 @@ export function createCrudSlice(set: SetAgentState, get: GetAgentState): AgentCr
       // Only agents already shown before the read can be dropped: one added while
       // it was in flight (an in-app create) may be missing from a stale listing.
       const before = new Set(Object.keys(get().agents));
-      const configs: DurableAgentConfig[] = await window.clubhouse.agent.listDurable(projectPath);
+      const configs: DurableAgentConfig[] = await window.clubhouse.agent.listDurable(projectPath, { briefDisposed: true });
       const live = new Map(configs.filter((config) => !isDisposedAgent(config)).map((config) => [config.id, config]));
       for (const config of live.values()) {
         if (config.creation?.requestId) set((s) => replaceCreatingPlaceholder(s, projectId, config));

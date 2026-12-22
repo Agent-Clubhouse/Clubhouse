@@ -253,6 +253,16 @@ describe('agent-handlers', () => {
     expect(result).toEqual([{ id: 'a1', name: 'Bot', access: 'ask' }]);
   });
 
+  it('LIST_DURABLE cuts disposed helpers down only when asked, and never a live agent', async () => {
+    const live = { id: 'a1', name: 'Bot', color: 'indigo', createdAt: 'x', access: 'ask', lastSessionId: 's1' };
+    const gone = { id: 'h1', name: 'helper', color: 'rose', createdAt: 'y', access: 'full_access', parentAgentId: 'a1', disposedAt: 'z', sessionHistory: [{ sessionId: 's2' }] };
+    for (let i = 0; i < 3; i++) vi.mocked(agentConfig.listDurable).mockResolvedValueOnce([live, gone] as never);
+    const handler = handlers.get(IPC.AGENT.LIST_DURABLE)!;
+    expect(await handler({}, '/project')).toEqual([live, gone]);
+    expect(await handler({}, '/project', false)).toEqual([live, gone]);
+    expect(await handler({}, '/project', true)).toEqual([live, { id: 'h1', name: 'helper', color: 'rose', createdAt: 'y', disposedAt: 'z' }]);
+  });
+
   it('GET_RUNNING_STATUSES delegates to agentSystem.getRunningAgentIds', async () => {
     const handler = handlers.get(IPC.AGENT.GET_RUNNING_STATUSES)!;
     const result = await handler({}, ['running_one', 'sleeping_two']);

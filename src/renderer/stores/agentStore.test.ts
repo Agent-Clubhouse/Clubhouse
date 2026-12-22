@@ -1202,6 +1202,16 @@ describe('agentStore', () => {
   });
 
   describe('syncDurableDisplay (#2597)', () => {
+    it('leaves an agent alone when its record is a disposed helper\'s short row', async () => {
+      seedAgent({ id: 'h1', name: 'helper', color: 'rose', emoji: '🐙', projectId: 'p1', status: 'sleeping', kind: 'durable' });
+      const before = getState().agents;
+      mockAgent.listDurable.mockResolvedValue([{ id: 'h1', name: 'helper', color: 'rose', createdAt: 'x', disposedAt: 'y' }]);
+
+      await getState().syncDurableDisplay('/project');
+
+      expect(getState().agents).toBe(before);
+    });
+
     const config = (id: string, extra: Record<string, unknown> = {}) => ({ id, name: id, color: 'indigo', createdAt: '2024-01-01', ...extra });
 
     it('takes how loaded durable agents look, while they run too, and adds nothing', async () => {
@@ -1224,7 +1234,7 @@ describe('agentStore', () => {
 
       await getState().syncDurableDisplay('/base/dispatcher');
 
-      expect(mockAgent.listDurable).toHaveBeenCalledWith('/base/dispatcher');
+      expect(mockAgent.listDurable).toHaveBeenCalledWith('/base/dispatcher', { briefDisposed: true });
       expect(getState().agents['dispatcher']).toMatchObject({ color: 'rose', icon: 'dispatcher.2.png', projectId: '__dispatcher__', status: 'running' });
       expect(getState().agentIcons['dispatcher']).toBe('data:new');
     });
@@ -1282,7 +1292,7 @@ describe('agentStore', () => {
 
       await getState().syncDurableMembership('proj_1', '/project');
 
-      expect(mockAgent.listDurable).toHaveBeenCalledWith('/project');
+      expect(mockAgent.listDurable).toHaveBeenCalledWith('/project', { briefDisposed: true });
       expect(mockAgent.getRunningStatuses).toHaveBeenCalledWith(['created']);
       expect(getState().agents['created']).toMatchObject({
         projectId: 'proj_1', kind: 'durable', name: 'created', status: 'running', worktreePath: '/p/created', branch: 'created/standby',

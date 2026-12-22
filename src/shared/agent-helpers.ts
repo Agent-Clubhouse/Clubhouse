@@ -19,6 +19,12 @@ export function isDisposedAgent(config: Pick<DurableAgentConfig, 'disposedAt'> |
   return !!config?.disposedAt;
 }
 
+/** A disposed helper cut down to what tells a list that it's gone. */
+export function briefDisposedAgent(config: DurableAgentConfig): DurableAgentConfig {
+  const { id, name, color, createdAt, disposedAt } = config;
+  return { id, name, color, createdAt, disposedAt };
+}
+
 /**
  * Why `childId` can't take `parentId` as its parent, or null when it can.
  * Rejects self-parenting, unknown agents and any link that would make the
