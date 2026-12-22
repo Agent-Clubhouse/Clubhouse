@@ -16,18 +16,13 @@ import { TabBar } from './TabBar';
 import { MonacoEditor, disposeModel, disposeCleanModels, updateSavedContent, getSaveContent, isModelDirty } from './MonacoEditor';
 import { useFilesScope } from './filesScope';
 import { PopupMenu, type MenuEntry } from '../../../components/PopupMenu';
-import { MarkdownPreview } from './MarkdownPreview';
-import { HtmlPreview } from '../../../components/HtmlPreview';
 import { isHtmlFile } from '../../../utils/html-preview';
-import { BINARY_EXTENSIONS, IMAGE_EXTENSIONS, EXT_TO_LANG } from './file-icons';
+import { EXT_TO_LANG } from './file-icons';
+import { FileContentView, renderedFileView, type FileView } from '../../../features/files/FileContentView';
+import { MAX_TEXT_SIZE, classifyFile, getExtension, hasSourceToggle, loadFileContent, svgDataUrl, type FileType as ViewableType } from '../../../features/files/file-kind';
 import { tel } from '../../../telemetry';
 
 // ── Helpers ────────────────────────────────────────────────────────────
-
-function getExtension(filename: string): string {
-  const dot = filename.lastIndexOf('.');
-  return dot > 0 ? filename.slice(dot + 1).toLowerCase() : '';
-}
 
 function getFileName(path: string): string {
   return path.split('/').pop() || path;
@@ -37,15 +32,7 @@ function getLanguage(ext: string): string {
   return EXT_TO_LANG[ext] || 'plaintext';
 }
 
-const MAX_TEXT_SIZE = 1_000_000; // 1 MB
-const MAX_IMAGE_SIZE = 10_000_000; // 10 MB
-
-/** An SVG's Preview is drawn from its text, so every new text needs a new URL. */
-function svgDataUrl(text: string): string {
-  return `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(text)))}`;
-}
-
-type FileType = 'text' | 'binary' | 'image' | 'svg' | 'markdown' | 'html' | 'none' | 'too-large' | 'read-only';
+type FileType = ViewableType | 'none' | 'read-only';
 
 // Per-tab loaded file data (cached to avoid reloading on tab switch)
 interface LoadedFile {
@@ -270,7 +257,6 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
   // ── Load file when active tab changes ─────────────────────────────
 
   const readTabFile = useCallback(async (relativePath: string): Promise<LoadedFile> => {
-    const ext = getExtension(relativePath);
     const result: LoadedFile = {
       identity: keyOf(relativePath),
       filePath: relativePath,
@@ -278,35 +264,19 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
       binaryData: '',
       fileType: 'none',
     };
+    const remote = isRemoteProjectId(api.context.projectId || '');
 
     try {
-      if (BINARY_EXTENSIONS.has(ext)) {
-        result.fileType = 'binary';
-      } else if (IMAGE_EXTENSIONS.has(ext)) {
-        const stat = await api.files.stat(relativePath);
-        if (stat.size > MAX_IMAGE_SIZE) {
-          result.fileType = 'too-large';
-        } else {
-          result.binaryData = await api.files.readBinary(relativePath);
-          result.fileType = 'image';
-        }
-      } else if (ext === 'svg') {
-        const text = await api.files.readFile(relativePath);
-        result.content = text;
-        result.fileType = 'svg';
-        result.binaryData = svgDataUrl(text);
-      } else if (ext === 'md' || ext === 'mdx') {
-        result.content = await api.files.readFile(relativePath);
-        result.fileType = 'markdown';
-      } else {
-        const stat = await api.files.stat(relativePath);
-        if (stat.size > (isRemoteProjectId(api.context.projectId || '') ? ANNEX_FILE_LIMITS.stagedWriteBytes : MAX_TEXT_SIZE)) {
-          result.fileType = 'too-large';
-        } else {
-          result.content = await api.files.readFile(relativePath);
-          result.fileType = isHtmlFile(relativePath) ? 'html' : 'text';
-        }
-      }
+      const loaded = await loadFileContent(relativePath, {
+        stat: () => api.files.stat(relativePath),
+        readFile: () => api.files.readFile(relativePath),
+        readBinary: () => api.files.readBinary(relativePath),
+        preview: remote ? undefined : async () => (await window.clubhouse.file.preview(absoluteViewPath(checkoutRoot, relativePath)))?.preview,
+      }, remote ? ANNEX_FILE_LIMITS.stagedWriteBytes : MAX_TEXT_SIZE);
+      result.fileType = loaded.fileType;
+      result.content = loaded.content;
+      result.binaryData = loaded.binaryData;
+      result.preview = loaded.media;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       // A scoped Files API can refuse a local file even though #2478 permits
@@ -351,7 +321,7 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
         _fileCache.set(result.identity, result);
         setLoadedFile(result);
         // Reset preview mode for markdown/svg, unless a line in it was asked for
-        if (result.fileType === 'markdown' || result.fileType === 'svg' || result.fileType === 'html') {
+        if (hasSourceToggle(result.fileType)) {
           setPreviewMode(scrollTargetRef.current?.filePath === result.filePath ? 'source' : 'preview');
         }
         setLoading(false);
@@ -569,8 +539,9 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
           // A load error is always retried: its cause can clear without a new mtime.
           if (!cached.error && knownMtime !== undefined && stat.modifiedAt === knownMtime) continue;
 
-          // Images and failed loads have no editor content to protect: read them afresh.
-          if (cached.error || cached.fileType === 'image' || (cached.fileType === 'too-large' && IMAGE_EXTENSIONS.has(getExtension(filePath)))) {
+          // Images, media and failed loads have no editor content to protect: read them afresh.
+          const kind = classifyFile(filePath);
+          if (cached.error || cached.fileType === 'image' || cached.fileType === 'preview' || (cached.fileType === 'too-large' && (kind === 'image' || kind === 'media'))) {
             const reread = await readTabFile(filePath);
             if (!isCurrent() || _fileCache.get(key) !== cached) continue;
             // A failed re-read keeps the image already showing.
@@ -715,7 +686,7 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
 
   // True when the Monaco editor is the active view (drives the cursor position)
   const isEditorVisible = loadedFile.fileType === 'text' ||
-    ((loadedFile.fileType === 'markdown' || loadedFile.fileType === 'svg' || loadedFile.fileType === 'html') && previewMode === 'source');
+    (hasSourceToggle(loadedFile.fileType) && previewMode === 'source');
 
   // The path below the tree's root: a worktree's files without its folder prefix.
   const displayPath = scopeRoot && scopeRoot !== '.' && activeTab.filePath.startsWith(`${scopeRoot}/`)
@@ -733,7 +704,7 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
 
   // Right side of the tab strip: what the breadcrumb can't show
   const trailing = React.createElement(React.Fragment, null,
-    (loadedFile.fileType === 'markdown' || loadedFile.fileType === 'svg' || loadedFile.fileType === 'html')
+    hasSourceToggle(loadedFile.fileType)
       ? React.createElement('div', { className: 'flex items-center gap-0.5 p-0.5 rounded-md bg-surface-0 flex-shrink-0' },
           segment('preview', 'Preview'),
           segment('source', 'Source'),
@@ -757,132 +728,66 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
     }),
   );
 
+  const editor = (language: string) => React.createElement(MonacoEditor, {
+    key: keyOf(activeTab.filePath),
+    value: loadedFile.content,
+    language,
+    onSave: handleSave,
+    onDirtyChange: handleDirtyChange,
+    filePath: keyOf(activeTab.filePath),
+    initialScrollState: activeTab.scrollState,
+    onScrollStateChange: handleScrollStateChange,
+    scrollTo: scrollTarget?.filePath === activeTab.filePath ? scrollTarget : null,
+    onScrolledTo: clearScrollTarget,
+    onCursorChange: handleCursorChange,
+  });
+  const view = (content: FileView) => React.createElement(FileContentView, { host: 'tab', view: content });
+  const previewBody = (preview: ChatFilePreview) => React.createElement(PreviewBody, {
+    preview,
+    htmlTarget: { path: activeTab.filePath, root: api.context.projectPath, projectId: api.context.projectId },
+    allowHtmlPreview: true,
+    identity: keyOf(activeTab.filePath),
+    allowLocalFiles: !isRemoteProjectId(api.context.projectId || ''),
+    showOpenHint: false,
+    target: { path: activeTab.filePath, line: scrollTarget?.filePath === activeTab.filePath ? scrollTarget.line : undefined, col: scrollTarget?.column },
+  });
+
   let body: React.ReactElement;
 
   switch (loadedFile.fileType) {
     case 'none':
-      body = React.createElement('div', { role: 'alert', className: 'p-4 text-xs text-ctp-error' }, loadedFile.error || 'This file is not available.');
+      body = view({ kind: 'error', message: loadedFile.error || 'This file is not available.' });
       break;
 
     case 'read-only':
       body = React.createElement('div', { className: 'flex flex-col flex-1 min-h-0' },
         React.createElement('div', { className: 'px-3 py-1 text-xs text-ctp-overlay1' }, 'Read-only preview'),
-        loadedFile.preview ? React.createElement(PreviewBody, {
-          preview: loadedFile.preview,
-          htmlTarget: { path: activeTab.filePath, root: api.context.projectPath, projectId: api.context.projectId },
-          allowHtmlPreview: true,
-          identity: keyOf(activeTab.filePath),
-          allowLocalFiles: !isRemoteProjectId(api.context.projectId || ''),
-          showOpenHint: false,
-          target: { path: activeTab.filePath, line: scrollTarget?.filePath === activeTab.filePath ? scrollTarget.line : undefined, col: scrollTarget?.column },
-        }) : null,
+        loadedFile.preview ? previewBody(loadedFile.preview) : null,
+      );
+      break;
+
+    case 'preview':
+      body = React.createElement('div', { className: 'flex flex-col flex-1 min-h-0' },
+        loadedFile.preview ? previewBody(loadedFile.preview) : null,
       );
       break;
 
     case 'binary':
-      body = React.createElement('div', {
-        className: 'flex flex-col items-center justify-center flex-1 text-ctp-subtext0 gap-3',
-      },
-        React.createElement('p', { className: 'text-xs' }, 'Cannot display binary file'),
-        React.createElement(OpenInFinderButton, { api, relativePath: activeTab.filePath }),
-      );
-      break;
-
     case 'too-large':
-      body = React.createElement('div', {
-        className: 'flex flex-col items-center justify-center flex-1 text-ctp-subtext0 gap-3',
-      },
-        React.createElement('p', { className: 'text-xs' }, 'File too large to display'),
-        React.createElement(OpenInFinderButton, { api, relativePath: activeTab.filePath }),
-      );
+      body = view({ kind: loadedFile.fileType, action: React.createElement(OpenInFinderButton, { api, relativePath: activeTab.filePath }) });
       break;
 
-    case 'image':
-      body = React.createElement('div', {
-        className: 'flex items-center justify-center flex-1 p-4 overflow-auto',
-      },
-        React.createElement('img', {
-          src: loadedFile.binaryData,
-          alt: fileName,
-          className: 'max-w-full max-h-full object-contain',
-        }),
-      );
+    default: {
+      const rendered = renderedFileView(loadedFile, previewMode, {
+        alt: fileName,
+        identity: keyOf(activeTab.filePath),
+        target: { path: activeTab.filePath, root: api.context.projectPath, projectId: api.context.projectId },
+        allowLocalFiles: !isRemoteProjectId(api.context.projectId || ''),
+      });
+      const language = loadedFile.fileType === 'svg' ? 'xml' : loadedFile.fileType === 'text' ? lang : loadedFile.fileType;
+      body = view(rendered ?? { kind: 'slot', node: editor(language) });
       break;
-
-    case 'svg':
-      if (previewMode === 'preview') {
-        body = React.createElement('div', {
-          className: 'flex items-center justify-center flex-1 p-4 overflow-auto',
-        },
-          React.createElement('img', {
-            src: loadedFile.binaryData,
-            alt: fileName,
-            className: 'max-w-full max-h-full object-contain',
-          }),
-        );
-      } else {
-        body = React.createElement('div', { className: 'flex-1 min-h-0' },
-          React.createElement(MonacoEditor, {
-            key: keyOf(activeTab.filePath),
-            value: loadedFile.content,
-            language: 'xml',
-            onSave: handleSave,
-            onDirtyChange: handleDirtyChange,
-            filePath: keyOf(activeTab.filePath),
-            initialScrollState: activeTab.scrollState,
-            onScrollStateChange: handleScrollStateChange,
-            scrollTo: scrollTarget?.filePath === activeTab.filePath ? scrollTarget : null,
-            onScrolledTo: clearScrollTarget,
-            onCursorChange: handleCursorChange,
-          }),
-        );
-      }
-      break;
-
-    case 'html':
-    case 'markdown':
-      if (previewMode === 'preview') {
-        body = React.createElement('div', { className: 'flex-1 min-h-0 overflow-auto' },
-          loadedFile.fileType === 'html'
-            ? React.createElement(HtmlPreview, { content: loadedFile.content, identity: keyOf(activeTab.filePath), target: { path: activeTab.filePath, root: api.context.projectPath, projectId: api.context.projectId } })
-            : React.createElement(MarkdownPreview, { content: loadedFile.content, allowLocalFiles: !isRemoteProjectId(api.context.projectId || '') }),
-        );
-      } else {
-        body = React.createElement('div', { className: 'flex-1 min-h-0' },
-          React.createElement(MonacoEditor, {
-            key: keyOf(activeTab.filePath),
-            value: loadedFile.content,
-            language: loadedFile.fileType === 'html' ? 'html' : 'markdown',
-            onSave: handleSave,
-            onDirtyChange: handleDirtyChange,
-            filePath: keyOf(activeTab.filePath),
-            initialScrollState: activeTab.scrollState,
-            onScrollStateChange: handleScrollStateChange,
-            scrollTo: scrollTarget?.filePath === activeTab.filePath ? scrollTarget : null,
-            onScrolledTo: clearScrollTarget,
-            onCursorChange: handleCursorChange,
-          }),
-        );
-      }
-      break;
-
-    default: // text
-      body = React.createElement('div', { className: 'flex-1 min-h-0' },
-        React.createElement(MonacoEditor, {
-          key: keyOf(activeTab.filePath),
-          value: loadedFile.content,
-          language: lang,
-          onSave: handleSave,
-          onDirtyChange: handleDirtyChange,
-          filePath: keyOf(activeTab.filePath),
-          initialScrollState: activeTab.scrollState,
-          onScrollStateChange: handleScrollStateChange,
-          scrollTo: scrollTarget?.filePath === activeTab.filePath ? scrollTarget : null,
-          onScrolledTo: clearScrollTarget,
-          onCursorChange: handleCursorChange,
-        }),
-      );
-      break;
+    }
   }
 
   const dialogFileName = unsavedDialog
