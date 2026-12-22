@@ -1,4 +1,4 @@
-import { absoluteViewPath, chatLinkPath, isFileScopeDenied, openLocalFileLink } from './file-preview';
+import { absoluteViewPath, chatLinkPath, isFileScopeDenied, isSameRootPath, joinRootPath, openLocalFileLink } from './file-preview';
 import { useFilePreviewStore } from '../stores/filePreviewStore';
 
 it('recognizes scope denial wrapped by Electron without confusing OS failures', () => {
@@ -33,4 +33,14 @@ it('treats relative, absolute and Windows-style chat links as paths, and nothing
     'vscode://file/x', '//host/share/a', '\\\\host\\share\\a', 'a\nb']) {
     expect(chatLinkPath(href)).toBeNull();
   }
+});
+
+it('joins and compares root folders across separator styles', () => {
+  expect(joinRootPath('/project/', 'a.ts')).toBe('/project/a.ts');
+  expect(joinRootPath('C:\\project\\', 'a.ts')).toBe('C:\\project/a.ts');
+  expect(joinRootPath('/', '')).toBe('/');
+  expect(isSameRootPath('C:\\project', 'C:/project/')).toBe(true);
+  expect(isSameRootPath('/project', '/project/sub')).toBe(false);
+  // A backslash is part of a name outside Windows.
+  expect(isSameRootPath('/a\\b', '/a/b')).toBe(false);
 });

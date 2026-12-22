@@ -8,7 +8,7 @@ import { remoteFiles, remoteSaveNotice } from '../../remote-files';
 import React, { useState, useEffect, useMemo, useCallback, useId } from 'react';
 import type { ChatFilePreview } from '../../../../shared/chat';
 import { PreviewBody } from '../../../features/agents/chat/rich/FileChips';
-import { absoluteViewPath, isFileScopeDenied } from '../../../utils/file-preview';
+import { absoluteViewPath, isFileScopeDenied, isSameRootPath, joinRootPath } from '../../../utils/file-preview';
 import type { CanvasWidgetComponentProps, PluginAPI } from '../../../../shared/plugin-types';
 import type { GitWorktreeEntry, FileNode } from '../../../../shared/types';
 import type { RemoteWorktreeEntry } from '../../../../shared/remote-worktree';
@@ -33,14 +33,19 @@ function isMarkdownFile(path: string): boolean {
   return lower.endsWith('.md') || lower.endsWith('.mdx');
 }
 
+/** api.project only reaches the active project's main checkout; any other folder is named in full (#6129). */
+function usesDirectFiles(api: PluginAPI, isAppMode: boolean, rootPath: string): boolean {
+  return isAppMode || !isSameRootPath(rootPath, api.context.projectPath ?? '');
+}
+
 async function readProjectFile(
   api: PluginAPI,
   isAppMode: boolean,
   projectPath: string,
   relativePath: string,
 ): Promise<string> {
-  if (isAppMode) {
-    return window.clubhouse.file.read(`${projectPath}/${relativePath}`);
+  if (usesDirectFiles(api, isAppMode, projectPath)) {
+    return window.clubhouse.file.read(joinRootPath(projectPath, relativePath));
   }
   return api.project.readFile(relativePath);
 }
@@ -136,7 +141,7 @@ export function FileViewerCanvasWidget({ widgetId: _widgetId, api, metadata, onU
   const fileContent = currentFile && !currentFile.error ? currentFile.content : null;
 
   useEffect(() => {
-    if (!filePath || !fileKey || (!activeProject && !remote.isRemote) || (remote.isRemote && !remoteFileApi)) {
+    if (!filePath || !fileKey || (!remote.isRemote && (!activeProject || !rootPath)) || (remote.isRemote && !remoteFileApi)) {
       setLoadedFile(null);
       return;
     }
@@ -199,12 +204,12 @@ export function FileViewerCanvasWidget({ widgetId: _widgetId, api, metadata, onU
 
   const handleSave = useCallback(async (content: string) => {
     // Only save over the file whose content is actually loaded
-    if (!filePath || !fileKey || (!activeProject && !remote.isRemote) || !currentFile || currentFile.error || currentFile.preview) return;
+    if (!filePath || !fileKey || (!remote.isRemote && (!activeProject || !rootPath)) || !currentFile || currentFile.error || currentFile.preview) return;
     try {
       if (remote.isRemote && remote.satelliteId && remote.originalProjectId) {
         await remoteFileApi!.writeFile(filePath, content);
-      } else if (isAppMode) {
-        await window.clubhouse.file.write(`${rootPath}/${filePath}`, content);
+      } else if (usesDirectFiles(api, isAppMode, rootPath)) {
+        await window.clubhouse.file.write(joinRootPath(rootPath, filePath), content);
       } else {
         await api.project.writeFile(filePath, content);
       }
@@ -327,6 +332,8 @@ export function FileViewerCanvasWidget({ widgetId: _widgetId, api, metadata, onU
       <div className="flex flex-1 min-h-0">
         <ResizableSidebar defaultWidth={180} minWidth={120} maxWidth={400} className="overflow-hidden flex flex-col border-r border-surface-0">
           <CanvasFileTree
+            // A new folder starts a new tree: no stale listing or expanded folders from the last one.
+            key={rootPath}
             api={api}
             projectPath={rootPath}
             isAppMode={isAppMode}
