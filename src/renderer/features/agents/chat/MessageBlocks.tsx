@@ -1,6 +1,6 @@
 import { useRemoteChat } from './remote-chat';
 import { PromptMarkdown } from './PromptMarkdown';
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { renderMarkdownSafe } from '../../../utils/safe-markdown';
 import { isRemoteAgentId, isRemoteProjectId } from '../../../stores/remoteProjectStore';
 import { useSafeMarkdownLinks } from '../../../utils/safe-markdown-links';
@@ -20,6 +20,7 @@ import { useAgentStore } from '../../../stores/agentStore';
 import { findChatSenderAgent, useDispatcherStore } from '../../dispatcher/dispatcherStore';
 import { AgentAvatar } from '../AgentAvatar';
 import { useOpenState } from './transcript-expansion';
+import { createBlockSplitter } from './streaming-blocks';
 import { MessageAttachments } from './MessageAttachments';
 import { enrichMarkdownLinks, useRichLinks, useTokenHandlers } from './rich/RichLinks';
 import { useRichChatContent } from './rich/rich-flag';
@@ -37,6 +38,28 @@ import { VOICE_CALL_CARD_CODE } from '../../../../shared/chat/events';
 
 /** Markdown re-renders at most this often while a message streams. */
 const STREAMING_RENDER_MS = 80;
+
+// Rich chat content (#2350): web images wait for a click and local ones go through main (#2422); off, the HTML is as before.
+const renderHtml = (text: string, rich: boolean): string => (rich ? renderChatMarkdown(text) : renderMarkdownSafe(text));
+
+/**
+ * One top-level block of a streaming message (#4512). Memoized on its own
+ * source, so a block that is complete keeps its DOM while later ones arrive.
+ */
+const MarkdownBlock = memo(function MarkdownBlock({ source, rich, links, repo }: { source: string; rich: boolean; links: boolean; repo: string | null }) {
+  // The object is kept too: React may write the HTML again for a new one.
+  const markup = useMemo(() => ({ __html: renderHtml(source, rich) }), [source, rich]);
+  const el = useRef<HTMLDivElement>(null);
+  const enriched = useRef<typeof markup | null>(null);
+  useLayoutEffect(() => {
+    if (!el.current || !links) return;
+    // Same HTML, new context (the repo resolved): start again from React's markup.
+    if (enriched.current === markup) el.current.innerHTML = markup.__html;
+    enrichMarkdownLinks(el.current, repo);
+    enriched.current = markup;
+  }, [markup, links, repo]);
+  return <div ref={el} className="chat-markdown-block" dangerouslySetInnerHTML={markup} />;
+});
 
 export function Markdown({ text, streaming = false, className = '' }: { text: string; streaming?: boolean; className?: string }) {
   const [shown, setShown] = useState(text);
@@ -59,9 +82,11 @@ export function Markdown({ text, streaming = false, className = '' }: { text: st
   }, [text, streaming]);
   useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
 
-  // Rich chat content (#2350): web images wait for a click and local ones go through main (#2422); off, the HTML is as before.
   const rich = useRichChatContent();
-  const html = useMemo(() => (rich ? renderChatMarkdown(shown) : renderMarkdownSafe(shown)), [shown, rich]);
+  // While streaming, each block renders on its own; the finished message renders whole, so links defined in another block resolve.
+  const [splitBlocks] = useState(createBlockSplitter);
+  const blocks = useMemo(() => (streaming ? splitBlocks(shown) : null), [streaming, shown, splitBlocks]);
+  const html = useMemo(() => (streaming ? '' : renderHtml(shown, rich)), [streaming, shown, rich]);
   const mediaAgent = useContext(ChatMediaContext);
   const [viewing, setViewing] = useState<{ mediaRef: string; mimeType: string } | null>(null);
   // Rich links (#2351) rework the rendered, sanitized DOM; off, the element is exactly as before.
@@ -79,12 +104,16 @@ export function Markdown({ text, streaming = false, className = '' }: { text: st
   useLayoutEffect(() => {
     if (!el.current) return;
     const root = el.current;
+    if (streaming) {
+      // Each block enriches its own links. Chips, cards and local images wait for the message to finish.
+      scanMedia(root);
+      return;
+    }
     if (richLinks) {
       // Same HTML, new context (the repo resolved): start again from React's markup.
       if (enriched.current === html) root.innerHTML = html;
-      enrichMarkdownLinks(root, richLinks.repo, fileAgent && !streaming ? [fileMatcher] : []);
-      // Chips wait for the message to finish: a streaming message re-renders every few frames.
-      if (fileAgent && !streaming) {
+      enrichMarkdownLinks(root, richLinks.repo, fileAgent ? [fileMatcher] : []);
+      if (fileAgent) {
         markCodePaths(root);
         void hydrateFileChips(root, fileAgent).then(() => { if (root.isConnected) scanMedia(root, true); });
       }
@@ -92,11 +121,16 @@ export function Markdown({ text, streaming = false, className = '' }: { text: st
     }
     // The rebuilt DOM has no card hosts yet: drop the old cards (pausing them).
     scanMedia(root);
-    // Local images wait too, then load as they near the viewport. A remote chat imports on its host through its namespaced id (#4668).
+    // Local images load as they near the viewport. A remote chat imports on its host through its namespaced id (#4668).
     const localImageAgent = mediaAgent && (isRemoteAgentId(mediaAgent) || !remote) ? mediaAgent : null;
-    if (rich && !streaming) return hydrateLocalImages(root, localImageAgent);
+    if (rich) return hydrateLocalImages(root, localImageAgent);
     return undefined;
   }, [html, rich, richLinks, fileAgent, streaming, mediaAgent, remote, scanMedia]);
+  // The key gives the finished message its own element, so React never mixes block children with HTML it set.
+  const bodyKey = blocks ? 'blocks' : 'whole';
+  const body = blocks
+    ? { children: blocks.map((source, i) => <MarkdownBlock key={i} source={source} rich={rich} links={!!richLinks} repo={richLinks?.repo ?? null} />) }
+    : { dangerouslySetInnerHTML: { __html: html } };
   if (rich || richLinks) {
     const linkClick = richHandlers.onClick ?? onClick;
     const onRichClick = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -106,13 +140,13 @@ export function Markdown({ text, streaming = false, className = '' }: { text: st
     };
     return (
       <>
-        <div ref={el} className={`chat-markdown ${className}`} {...richHandlers} onClick={onRichClick} dangerouslySetInnerHTML={{ __html: html }} />
+        <div key={bodyKey} ref={el} className={`chat-markdown ${className}`} {...richHandlers} onClick={onRichClick} {...body} />
         {viewing && mediaAgent && <ImageLightbox agentId={mediaAgent} target={{ kind: 'stored', ...viewing }} onClose={() => setViewing(null)} />}
         {mediaCards.portals}
       </>
     );
   }
-  return <div className={`chat-markdown ${className}`} onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />;
+  return <div key={bodyKey} className={`chat-markdown ${className}`} onClick={onClick} {...body} />;
 }
 
 /** Source labels beside a sender. `mcp`, `system` and `group_project` messages say who sent them by name instead. */
