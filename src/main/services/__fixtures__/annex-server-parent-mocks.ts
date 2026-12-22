@@ -473,8 +473,7 @@ vi.mock('../annex-folder-setting-host', () => ({ createAnnexFolderSettings: () =
 vi.mock('../annex-checkpoint-host', () => ({ createAnnexCheckpoints: () => hostPickFixture.checkpoint }));
 vi.mock('../annex-agent-instructions-host', () => ({ createAnnexAgentInstructions: () => hostPickFixture.instructions }));
 vi.mock('../annex-managed-templates-host', () => ({ createAnnexManagedTemplates: () => hostPickFixture.managedTemplates }));
-vi.mock('../annex-managed-skills-host', () => ({ createAnnexManagedSkills: () => hostPickFixture.managedSkills }));
-vi.mock('../annex-managed-mcps-host', () => ({ createAnnexManagedMcps: () => hostPickFixture.managedMcps }));
+vi.mock('../annex-managed-payload-host', () => ({ createAnnexManagedSkills: () => hostPickFixture.managedSkills, createAnnexManagedMcps: () => hostPickFixture.managedMcps }));
 vi.mock('../annex-managed-parts-host', () => ({ createAnnexManagedParts: () => hostPickFixture.managedParts }));
 vi.mock('../annex-managed-setup-host', () => ({ createAnnexManagedSetup: () => hostPickFixture.managedSetup }));
 vi.mock('../annex-agent-provider-skills-host', () => ({ createAnnexAgentProviderSkills: () => hostPickFixture.providerSkills }));

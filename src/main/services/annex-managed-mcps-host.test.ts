@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
-import { createAnnexManagedMcps } from './annex-managed-mcps-host';
-import type { createManagedMcpSource } from './managed-mcp-source';
+import { createAnnexManagedMcps } from './annex-managed-payload-host';
+import type { createManagedMcpSource } from './managed-payload-source';
 import { ManagedPayloadStaging } from './managed-payload-staging';
 import { HostOperationError } from './annex-host-operations';
 import { MANAGED_PAYLOAD_LIMITS } from '../../shared/remote-managed-payloads';
