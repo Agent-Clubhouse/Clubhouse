@@ -27,7 +27,11 @@ vi.mock('./managed-agents', () => ({ managedAgents: () => ({
         : { kind: 'mcp', serverKey: 'clubhouse' }, droppedEnvValues: id === 'block' || id === 'skill' ? [] : state.droppedEnv,
   }),
 }) }));
-vi.mock('./chat-runtime-settings', () => ({ resolveRuntimeMode: () => ({ mode: state.runtime }) }));
+vi.mock('./chat-runtime-settings', () => ({
+  isChatEnabled: () => true,
+  getSettings: () => Object.fromEntries(['claude-code', 'codex-cli', 'copilot-cli', 'antigravity-cli'].map((id) => [id, { mode: state.runtime }])),
+  resolveRuntimeMode: () => ({ mode: state.runtime }),
+}));
 
 const provider = (id: string) => ({
   id,
