@@ -12,7 +12,9 @@ import { isDispatcherHelpersPath, isDispatcherPath } from '../dispatcher/dispatc
 import { agentRegistry } from '../agent-registry';
 import { agentTransitionGeneration } from '../agent-transition';
 import { resolveOrchestrator, resolveCommandPrefix } from '../agent-system';
-import { resolveRuntimeMode } from '../chat-runtime-settings';
+import { getSettings as getChatRuntimeSettings, isChatEnabled } from '../chat-runtime-settings';
+import { resolveLaunchPlan } from '../../../shared/agent-launch-plan';
+import type { AgentRuntimeMode } from '../../../shared/chat';
 import { resolveChatDriver } from './chat-drivers';
 import { chatLaunchEnvironment } from './chat-spawn';
 import { binaryIdentity, driverHealthKey, probeDriver, recordDriverSuccess } from './chat-driver-health';
@@ -52,6 +54,19 @@ function fileWitness(file: string): string {
 
 class RetryContextError extends Error {}
 
+/** The launch plan's Chat / CLI preference and driver (#5462). Both are hashed, so the
+ * shape and key order here are what `modeKey` and the fingerprint see. */
+function runtimePreference(providerId: string, agentOverride: AgentRuntimeMode | undefined) {
+  const chatEnabled = isChatEnabled();
+  const { runtime: { mode, driver } } = resolveLaunchPlan({ orchestrator: providerId, runtimeMode: agentOverride }, {
+    request: { kind: 'durable', orchestrator: providerId },
+    chatEnabled,
+    providerRuntime: chatEnabled ? getChatRuntimeSettings() : {}, // Not read with Chat off.
+    legacyPermissionMode: 'auto', // Only decides access, which isn't read here.
+  });
+  return driver ? { mode, driver } : { mode };
+}
+
 async function context(requestedProjectPath: string, agentId: string) {
   const registryVersion = projectRegistryMutationState();
   if (registryVersion.pending) throw new RetryContextError('Project settings are changing. Wait and check again.');
@@ -79,7 +94,7 @@ async function context(requestedProjectPath: string, agentId: string) {
   const provider = await resolveOrchestrator(projectPath, config.orchestrator);
   const active = agentRegistry.get(agentId);
   if (active && (path.resolve(active.projectPath) !== projectPath || active.orchestrator !== provider.id || (active.cwd && path.resolve(active.cwd) !== path.resolve(cwd)))) throw new RetryContextError('Agent target changed. Refresh before checking again.');
-  const mode = resolveRuntimeMode(provider.id, config.runtimeMode);
+  const mode = runtimePreference(provider.id, config.runtimeMode);
   if (mode.mode !== 'chat') throw new RetryContextError('Chat is off for this agent. No handshake was requested.');
   const driver = resolveChatDriver(provider.id, mode.driver);
   if (!driver || !provider.getBinaryPath) throw new RetryContextError('No registered chat driver or CLI binary is available.');
@@ -93,7 +108,7 @@ async function context(requestedProjectPath: string, agentId: string) {
   const activeKey = hash(active);
   const valid = () => {
     try {
-      const currentMode = resolveRuntimeMode(provider.id, config.runtimeMode);
+      const currentMode = runtimePreference(provider.id, config.runtimeMode);
       return !mutationWitness().some((m) => m.pending) && hash(mutationWitness()) === versions
       && agentConfigGeneration() === configVersion && agentTransitionGeneration(agentId) === transition
       && inputFiles() === files
