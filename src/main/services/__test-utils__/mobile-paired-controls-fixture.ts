@@ -7,7 +7,7 @@ import type { ManagedPartTarget, ManagedPartAction, ManagedPartChange } from '..
 import { normalizedManagedSetup, type ManagedSetupSelection } from '../../../shared/remote-managed-setup';
 import type { TemplateTarget, TemplateChange } from '../../../shared/remote-managed-templates';
 import type { ManagedSkillDraft } from '../../../shared/remote-managed-payloads';
-import type { createAnnexManagedSkills } from '../annex-managed-skills-host';
+import type { createAnnexManagedSkills } from '../annex-managed-payload-host';
 
 export const controlsRevision = 'a'.repeat(64);
 export const controlsTarget = { projectId: 'proj_app', agentId: 'durable_sleepy' };

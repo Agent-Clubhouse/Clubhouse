@@ -1,19 +1,29 @@
 /** Small private transport requests only. No route can invoke a native Builder effect or submit. */
 import { HostOperationError } from './annex-host-operations';
-import type { createAnnexManagedMcps } from './annex-managed-mcps-host';
+import type { AnnexManagedPayloads } from './annex-managed-payload-host';
 import { isManagedPartTarget, type ManagedPartTarget } from '../../shared/remote-managed-parts';
 import { isOperationId, isRevision } from '../../shared/remote-host-operation';
-import { MANAGED_MCP_CONTROL_BYTES } from '../../shared/remote-managed-mcps';
-export type ManagedMcpStageAction = 'begin' | 'chunk' | 'append' | 'seal' | 'status' | 'discard';
-const invalid = (): never => { throw new HostOperationError('managed_mcps_invalid_stage'); };
-function object(raw: unknown, allowed: string[]) {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(k => !allowed.includes(k))) return invalid();
-  return raw as Record<string, unknown>;
+import { MANAGED_SKILL_CONTROL_BYTES as CONTROL_BYTES, MANAGED_SKILLS_PREFIX } from '../../shared/remote-managed-payloads';
+import { MANAGED_MCPS_PREFIX } from '../../shared/remote-managed-mcps';
+export type ManagedPayloadStageAction = 'begin' | 'chunk' | 'append' | 'seal' | 'status' | 'discard';
+/** How each kind of staged part answers. */
+export interface ManagedPayloadStage {
+  /** Starts every error code. */
+  prefix: string;
+  /** What anything over the transport's limits is told. MCP content has no limit of its own, so for it this is about capacity. */
+  oversize?: 'staging_busy';
 }
-export async function dispatchManagedMcpStagingRoute(host: ReturnType<typeof createAnnexManagedMcps>, input: {
-  action: ManagedMcpStageAction; target: ManagedPartTarget; session?: string; offset?: string;
+export const SKILL_STAGE: ManagedPayloadStage = { prefix: MANAGED_SKILLS_PREFIX };
+export const MCP_STAGE: ManagedPayloadStage = { prefix: MANAGED_MCPS_PREFIX, oversize: 'staging_busy' };
+export async function dispatchManagedPayloadStagingRoute(kind: ManagedPayloadStage, host: AnnexManagedPayloads, input: {
+  action: ManagedPayloadStageAction; target: ManagedPartTarget; session?: string; offset?: string;
   readBody(limit: number): Promise<Buffer>;
 }, owner: string, current: () => void) {
+  const refuse = (reason: string): never => { throw new HostOperationError(`${kind.prefix}_${reason}`); }, invalid = (): never => refuse('invalid_stage');
+  const object = (raw: unknown, allowed: string[]) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(k => !allowed.includes(k))) return invalid();
+    return raw as Record<string, unknown>;
+  };
   current();
   if (!isManagedPartTarget(input.target) || input.action !== 'begin' && !isOperationId(input.session)) return invalid();
   const { target, session, action } = input;
@@ -23,8 +33,8 @@ export async function dispatchManagedMcpStagingRoute(host: ReturnType<typeof cre
   }
   if (action === 'status') return { data: host.status(target, owner, session!, current), assertRecoveryCurrent: current };
   let raw: unknown;
-  const bytes = await input.readBody(MANAGED_MCP_CONTROL_BYTES); current();
-  if (bytes.length > MANAGED_MCP_CONTROL_BYTES) throw new HostOperationError('managed_mcps_staging_busy');
+  const bytes = await input.readBody(CONTROL_BYTES); current();
+  if (bytes.length > CONTROL_BYTES) return refuse(kind.oversize ?? 'invalid_stage');
   try { raw = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); }
   catch { /* telemetry-exempt: malformed private bytes yield a bounded code. */ return invalid(); }
   if (action === 'begin') {

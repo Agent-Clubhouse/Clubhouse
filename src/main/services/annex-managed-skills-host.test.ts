@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
-import { createAnnexManagedSkills } from './annex-managed-skills-host';
-import type { createManagedSkillSource } from './managed-skill-source';
+import { createAnnexManagedSkills } from './annex-managed-payload-host';
+import type { createManagedSkillSource } from './managed-payload-source';
 import { ManagedPayloadStaging } from './managed-payload-staging';
 import { HostOperationError } from './annex-host-operations';
 import { MANAGED_PAYLOAD_LIMITS, MANAGED_SKILL_LIMITS, type ManagedSkillDraft } from '../../shared/remote-managed-payloads';

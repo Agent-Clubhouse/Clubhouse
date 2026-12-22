@@ -230,8 +230,7 @@ vi.mock('../annex-folder-setting-host', () => ({ createAnnexFolderSettings: () =
 vi.mock('../annex-checkpoint-host', () => ({ createAnnexCheckpoints: () => hostOpMock() }));
 vi.mock('../annex-agent-instructions-host', () => ({ createAnnexAgentInstructions: () => hostOpMock() }));
 vi.mock('../annex-managed-templates-host', () => ({ createAnnexManagedTemplates: () => hostOpMock() }));
-vi.mock('../annex-managed-skills-host', () => ({ createAnnexManagedSkills: () => stagedHostOpMock() }));
-vi.mock('../annex-managed-mcps-host', () => ({ createAnnexManagedMcps: () => stagedHostOpMock() }));
+vi.mock('../annex-managed-payload-host', () => ({ createAnnexManagedSkills: () => stagedHostOpMock(), createAnnexManagedMcps: () => stagedHostOpMock() }));
 vi.mock('../annex-managed-parts-host', () => ({ createAnnexManagedParts: () => hostOpMock() }));
 vi.mock('../annex-managed-setup-host', () => ({ createAnnexManagedSetup: () => hostOpMock() }));
 vi.mock('../annex-agent-provider-skills-host', () => ({ createAnnexAgentProviderSkills: () => ({ inventory: vi.fn(), ...hostOpMock() }) }));

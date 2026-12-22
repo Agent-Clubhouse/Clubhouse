@@ -17,8 +17,8 @@ vi.mock('../annex-managed-templates-host', async original => {
   const actual = await original<typeof import('../annex-managed-templates-host')>();
   return { ...actual, createAnnexManagedTemplates: () => templateControlsFixture(actual.createAnnexManagedTemplates) };
 });
-vi.mock('../annex-managed-skills-host', async original => {
-  const actual = await original<typeof import('../annex-managed-skills-host')>();
+vi.mock('../annex-managed-payload-host', async original => {
+  const actual = await original<typeof import('../annex-managed-payload-host')>();
   return { ...actual, createAnnexManagedSkills: () => skillControlsFixture(actual.createAnnexManagedSkills) };
 });
 vi.mock('../annex-agent-helper-template-host', async () => {
