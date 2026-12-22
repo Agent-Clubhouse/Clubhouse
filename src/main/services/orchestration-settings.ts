@@ -6,6 +6,7 @@ import { readDisplaySettings, displayInput, type DisplayReceipt, type DisplayVal
 import { DEFAULT_CONTROLLER_HELPER_CAP, DEFAULT_GLOBAL_HELPER_CAP, MAX_HELPER_LIMIT } from '../../shared/orchestration-policy';
 import { autoReserve, AUTO_RESERVE_PROVIDERS, isAutoBudgetPolicy, readAutoBudgetSetting, type AutoBudgetPolicy, type AutoBudgetRules, type AutoBudgetSetting } from '../../shared/helper-auto-budget';
 import { AUTO_LEVEL_FOLLOWS, AUTO_LEVELS, BUILTIN_PRESETS, PRESET_PROVIDERS, isAutoBoundLevel, normalizeSavedPresets, type AutoLevel, type PresetCell, type PresetProvider, type SavedPresets } from '../../shared/helper-routing';
+import { isExperimentalProvider } from '../../shared/providers/descriptors';
 import { GlobalHelperCapChangedError } from './orchestration-settings-errors';
 
 export { GlobalHelperCapChangedError };
@@ -334,7 +335,7 @@ let cellGenerationInitialization: Promise<void> | undefined;
 export async function ensurePresetCellGenerations(options: { antigravityEnabled?: boolean } = {}): Promise<void> {
   // A disabled experimental provider must not turn complete legacy metadata into a write.
   if (cellGenerationInitialization) await cellGenerationInitialization;
-  const legacy = PRESET_PROVIDERS.filter((provider) => provider !== 'antigravity-cli');
+  const legacy = PRESET_PROVIDERS.filter((provider) => !isExperimentalProvider(provider));
   const complete = (providers: readonly PresetProvider[]) => providers.every((provider) => AUTO_LEVELS.every((level) => getPresetCellGeneration(provider, level)));
   if (complete(legacy) && (!options.antigravityEnabled || complete(['antigravity-cli']))) return;
   const initializing = (async () => {

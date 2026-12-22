@@ -11,6 +11,7 @@ import { auditChanged, projectAuditTarget } from '../services/settings-audit';
 import { ipcMain, type IpcMainInvokeEvent } from 'electron';
 import { createLocalInstructionsEditor, LocalInstructionsStaleError } from '../services/local-agent-instructions';
 import { IPC } from '../../shared/ipc-channels';
+import { providerDescriptor } from '../../shared/providers/descriptors';
 import type { ProjectAgentDefaultsPatch } from '../../shared/types';
 import { assertPluginAgentDefaultsParts, withPluginParts, type PluginAgentDefaultsParts } from '../../shared/plugin-agent-defaults';
 import { isValidPluginId } from '../../shared/manifest-validator';
@@ -191,7 +192,7 @@ async function selectedCodexMcp(worktreePath: string, projectPath: string, agent
     || path.resolve(rows[0].worktreePath || projectPath) !== path.resolve(worktreePath)) throw new Error('codex_mcp_edit_unavailable');
   const agent = rows[0], witness = captureReadOnlyAgentTargetWitness({ project, agent });
   const provider = await resolveOrchestrator(projectPath, agent.orchestrator); documentCurrent();
-  if (provider.id !== 'codex-cli' || provider.conventions.settingsFormat !== 'toml' || provider.conventions.mcpConfigFile !== '.codex/config.toml') throw new Error('codex_mcp_edit_unavailable');
+  if (providerDescriptor(provider.id)?.providerLocalMcpFile?.format !== 'toml' || provider.conventions.settingsFormat !== 'toml' || provider.conventions.mcpConfigFile !== '.codex/config.toml') throw new Error('codex_mcp_edit_unavailable');
   const conventions = JSON.stringify(provider.conventions);
   const key = JSON.stringify([project.id, project.path, agent.id, agent.createdAt, worktreePath, provider.id, conventions]);
   const current = () => {

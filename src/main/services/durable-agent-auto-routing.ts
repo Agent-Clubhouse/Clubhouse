@@ -226,7 +226,7 @@ export async function resolveDurableAgentWakeProvider(
             const quota = antigravityAutoQuota(provider, rawQuota, now);
             const value = quotaSnapshotForSelection(quota, preset.model);
             const weekly = value.weeklyUsedPercent;
-            const incomplete = provider === 'antigravity-cli' && (quota.state === 'unknown' || typeof weekly !== 'number' || !Number.isFinite(weekly));
+            const incomplete = Boolean(providerDescriptor(provider)?.helperRouting.requireKnownWeeklyQuota) && (quota.state === 'unknown' || typeof weekly !== 'number' || !Number.isFinite(weekly));
             return { quota, value, refusalReason: autoQuotaRefusal(quota) ?? (incomplete ? 'quota_incomplete' as const : null) };
           },
         });

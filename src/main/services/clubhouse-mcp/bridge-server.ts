@@ -22,7 +22,7 @@ import type { AgentMcpConnection } from '../../../shared/types';
 import { recordMcpToolCall } from '../../telemetry/agent-signals';
 import { recordToolsList } from '../../telemetry/feature-events';
 import { trackOperation } from '../main-stall-monitor';
-import { ANTIGRAVITY_PROVIDER_ID } from '../../../shared/providers/antigravity';
+import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { sanitizeGeminiToolSchema } from './gemini-tool-schema';
 
 const MAX_BODY_SIZE = 1024 * 1024; // 1MB
@@ -154,7 +154,7 @@ function handleInitialize(id: number | string | null): JsonRpcResponse {
 /** Handle tools/list request. */
 function handleToolsList(agentId: string, id: number | string | null, admittedNonce: string): JsonRpcResponse {
   const original = getScopedToolList(agentId);
-  const tools = agentRegistry.get(agentId)?.orchestrator === ANTIGRAVITY_PROVIDER_ID
+  const tools = providerDescriptor(agentRegistry.get(agentId)?.orchestrator)?.sanitizeGeminiToolSchema === true
     ? original.map(tool => ({ ...tool, inputSchema: sanitizeGeminiToolSchema(tool.inputSchema) }))
     : original;
   // §12 H8: an empty list here is the "tools missing until canvas renders" bug (#1544).

@@ -121,6 +121,16 @@ export interface ProviderDescriptor {
   /** The hook server toggle leaves this provider's chat agents alone: only its
    * terminal agents use the hook file, and chat approvals come over the chat protocol. */
   terminalOnlyHooks?: true;
+  /** The provider's one chat driver: a driver saved by an older build is never read. */
+  fixedChatDriver?: 'copilot_sdk';
+  /** A headless run starts only on an existing Full access grant. */
+  headlessRequiresFullAccess?: true;
+  /** A terminal start refuses an Access level the CLI lacks, even for a record that isn't clamped. */
+  refusesUnsupportedTerminalAccess?: true;
+  /** Directed to `call_wire_tool` when the provider's capabilities don't say (#5887). */
+  prefersCallWireTool?: true;
+  /** MCP tool schemas are rewritten for Gemini before they are listed. */
+  sanitizeGeminiToolSchema?: true;
   /** Takes independent sandbox and approval policies (`shared/execution-policy`). */
   independentExecutionPolicy?: true;
   /** The hook server is on for this provider unless a saved setting says otherwise. */
@@ -265,6 +275,7 @@ const COPILOT_CLI = {
   providerLocalMcpFile: { relative: '.github/mcp.json', format: 'json' },
   instructionsInConfigDir: true,
   terminalOnlyHooks: true,
+  fixedChatDriver: 'copilot_sdk',
   hookRepairNoticeCode: 'copilot_hooks_repair',
   usageNote: 'Terminal runs and plan limits are not reported by the CLI.',
   features: {
@@ -330,6 +341,10 @@ const ANTIGRAVITY_CLI = {
   usageNote: 'ACP reports context fill rather than per-turn token counts; terminal runs are not metered.',
   providerLocalMcpFile: { relative: '.agents/mcp_config.json', format: 'json' },
   explicitChatFailure: true,
+  headlessRequiresFullAccess: true,
+  refusesUnsupportedTerminalAccess: true,
+  prefersCallWireTool: true,
+  sanitizeGeminiToolSchema: true,
   features: {
     common: {
       managed_instructions: {

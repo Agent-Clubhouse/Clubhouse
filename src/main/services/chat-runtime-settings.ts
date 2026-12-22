@@ -7,6 +7,7 @@ import { createSettingsStore, type SettingsCommitPrecondition } from './settings
 import * as experimentalSettings from './experimental-settings';
 import { readDisplaySettings, ownDisplayValue, displayInput, agentDisplayInput, type DisplayValue } from './display-settings';
 import { CHAT_DRIVER_IDS } from '../../shared/chat';
+import { providerDescriptor } from '../../shared/providers/descriptors';
 import type { AgentRuntimeMode, ChatDriverId, ChatRuntimeSettings } from '../../shared/chat';
 
 /** The flag's id in experimental settings (Settings › Agents & providers › Chat view). */
@@ -77,7 +78,7 @@ export function resolveRuntimeMode(provider: string, agentOverride?: AgentRuntim
   const setting = getSettings()[provider];
   // Copilot has one chat driver, the SDK. A saved driver from an older build
   // (copilot_acp, or copilot_sdk) is kept on disk for downgrades but never read.
-  const driver: ChatDriverId | undefined = provider === 'copilot-cli' ? 'copilot_sdk' : setting?.driver;
+  const driver: ChatDriverId | undefined = providerDescriptor(provider)?.fixedChatDriver ?? setting?.driver;
   return {
     mode: agentOverride ?? setting?.mode ?? DEFAULT_CHAT_PROVIDER_MODE,
     ...(driver ? { driver } : {}),
@@ -106,7 +107,7 @@ export function readRuntimeModeForDisplay(provider: string, agentOverride?: unkn
   if (mode === 'terminal') return { state: 'ok', value: { mode }, inputs };
   const configuredDriver = ownDisplayValue(setting, 'driver');
   // Retired Copilot driver keys remain ignored exactly as in the launch resolver.
-  const driver = provider === 'copilot-cli' ? 'copilot_sdk' : configuredDriver;
+  const driver = providerDescriptor(provider)?.fixedChatDriver ?? configuredDriver;
   if (driver !== undefined && (typeof driver !== 'string' || !CHAT_DRIVER_IDS.includes(driver as ChatDriverId))) return { state: 'unavailable', inputs };
   return { state: 'ok', value: { mode, ...(driver ? { driver: driver as ChatDriverId } : {}) }, inputs };
 }

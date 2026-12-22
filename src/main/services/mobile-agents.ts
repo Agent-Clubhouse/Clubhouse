@@ -21,6 +21,7 @@ import { dispatcherNotHonored, type MobileAccess, type MobileAccessLevel, type M
 import {
   ACCESS_DESCRIPTIONS, ACCESS_LEVELS as AGENT_ACCESS_LEVELS, accessLabel, accessLevelsFor, startableAccess, type AccessLevel, type AccessRuntime,
 } from '../../shared/agent-access';
+import { providerDescriptor } from '../../shared/providers/descriptors';
 import { agentAccess, getDefaultAccess } from './free-agent-settings';
 import { AGENT_IDLE_SLEEP_MINUTES, normalizeIdleSleep, resolveIdleSleep } from '../../shared/idle-sleep';
 import { AGENT_COLORS, generateDurableName } from '../../shared/name-generator';
@@ -373,7 +374,7 @@ export async function buildAgentSettings(
   const routing = mobileHelperRoutingDetail(config.routing);
   return {
     ...(routing && { routing }),
-    ...(!dispatcher && policyRead && providerVerified && orchestrator === 'codex-cli' && { executionPolicy: { ...mobileExecutionPolicyFacts(config, orchestrator), resolved: mobileResolvedPolicy(config, project.path, orchestrator) } }),
+    ...(!dispatcher && policyRead && providerVerified && Boolean(providerDescriptor(orchestrator)?.independentExecutionPolicy) && { executionPolicy: { ...mobileExecutionPolicyFacts(config, orchestrator), resolved: mobileResolvedPolicy(config, project.path, orchestrator) } }),
     agentId: config.id,
     projectId: project.id,
     ...(dispatcher && { isDispatcher: true as const }),
@@ -389,7 +390,7 @@ export async function buildAgentSettings(
       color: field(config.color, identity),
       emoji: field(config.emoji ?? null, identity),
       hasImageIcon: !!config.icon,
-      ...(!dispatcher && policyRead && providerVerified && orchestrator === 'codex-cli' && {
+      ...(!dispatcher && policyRead && providerVerified && Boolean(providerDescriptor(orchestrator)?.independentExecutionPolicy) && {
         sandbox: field(config.sandbox ?? null, config.managed ? 'always' : 'sleeping'),
         approvalPolicy: field(config.approvalPolicy ?? null, config.managed ? 'always' : 'sleeping'),
       }),

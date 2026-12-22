@@ -142,6 +142,19 @@ describe('descriptors reproduce the former lists exactly', () => {
     ]);
   });
 
+  it('chat driver, access refusal and MCP tool behavior (#5489)', () => {
+    expect(BUILTIN_PROVIDER_IDS.map((id) => {
+      const d = providerDescriptor(id);
+      return [id, d?.fixedChatDriver, d?.headlessRequiresFullAccess, d?.refusesUnsupportedTerminalAccess, d?.prefersCallWireTool, d?.sanitizeGeminiToolSchema];
+    })).toEqual([
+      ['claude-code', undefined, undefined, undefined, undefined, undefined],
+      ['codex-cli', undefined, undefined, undefined, undefined, undefined],
+      ['copilot-cli', 'copilot_sdk', undefined, undefined, undefined, undefined],
+      ['antigravity-cli', undefined, true, true, true, true],
+    ]);
+    for (const id of ['unknown-cli', '', '__proto__', 'constructor']) expect(providerDescriptor(id)).toBeUndefined();
+  });
+
   it('telemetry codes stay closed (attributes.ts and the six knownCli checks)', () => {
     for (const id of ['claude-code', 'codex-cli', 'copilot-cli', 'antigravity-cli']) expect(providerTelemetryCode(id)).toBe(id);
     for (const id of ['gemini-cli', '', null, undefined, '__proto__', 'toString']) expect(providerTelemetryCode(id)).toBe('other');

@@ -11,6 +11,7 @@ import { parseRemoteAppSettingsPatch, REMOTE_APP_SETTING_DEFINITIONS, validRemot
 import * as experimental from './experimental-settings';
 import * as annex from './annex-settings';
 import { isAntigravityHeldOff } from './orchestrator-settings';
+import { isExperimentalProvider } from '../../shared/providers/descriptors';
 import { DEFAULT_UPDATE_SETTINGS } from './update-settings';
 import { summarizeAnnexNetworkSettings } from './annex-settings-status';
 import { peekStoredSettingsSync, type SettingsCommitPrecondition } from './settings-store';
@@ -163,7 +164,7 @@ function chatRuntimeRow(key: RemoteAppSettingKey, provider: string, revision: st
       ? orchestrators.enabled === undefined ? ['claude-code'] : Array.isArray(orchestrators.enabled) ? orchestrators.enabled : null
       : null;
   // Antigravity held off by a preview opt-out counts as off until turned on again in Agents & CLIs.
-  const enabled = !!enabledList?.includes(provider) && !(provider === 'antigravity-cli' && isAntigravityHeldOff());
+  const enabled = !!enabledList?.includes(provider) && !(isExperimentalProvider(provider) && isAntigravityHeldOff());
   const reason = !chatOn ? 'Chat is off on this computer, so its agents open in Terminal.'
     : !available ? 'This CLI is not available on this computer.'
       : !enabled ? 'This CLI is turned off in Agents & CLIs on this computer.' : undefined;
