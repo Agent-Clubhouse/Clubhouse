@@ -30,17 +30,7 @@ import { pathExists } from '../fs-utils';
 import { injectMcpServerSection, stripMcpServerSection } from '../toml-utils';
 import type { McpServerDef } from '../../../shared/types';
 // Used only inside functions, so the import cycle with this module is safe.
-import { isAntigravityWorkspaceMcpPath, mergeAntigravityWorkspaceMcp, addAntigravityTemplateMcpServers } from '../../orchestrators/antigravity/mcp-config';
-
-/** Commands that should never be allowed as MCP server commands. */
-const DANGEROUS_COMMANDS = new Set([
-  'bash', 'sh', 'zsh', 'fish', 'csh', 'ksh', 'dash',
-  'cmd', 'cmd.exe', 'powershell', 'powershell.exe', 'pwsh',
-  'curl', 'wget', 'eval', 'exec',
-]);
-
-/** Shell metacharacters that should not appear in MCP server args. */
-const SHELL_META_RE = /[`$|;&<>(){}!\n\r]/;
+import { isAntigravityWorkspaceMcpPath, mergeAntigravityWorkspaceMcp } from '../../orchestrators/antigravity/mcp-config';
 
 /**
  * The variable carrying an agent's MCP/hook nonce. Set only in the spawned
@@ -79,79 +69,6 @@ function bridgeServerDef(mcpPort: number, agentId: string): McpServerDef {
     },
     env_vars: [...CLUBHOUSE_BRIDGE_ENV_VARS],
   };
-}
-
-/** Allowed top-level keys for an MCP server definition. */
-const ALLOWED_MCP_KEYS = new Set(['command', 'args', 'env', 'type', 'url']);
-
-/**
- * Validate an MCP server definition from a plugin template.
- * Throws if the definition is malformed or contains potentially malicious content.
- */
-export function validateMcpServerDef(name: string, def: unknown): asserts def is McpServerDef {
-  if (!def || typeof def !== 'object' || Array.isArray(def)) {
-    throw new Error(`MCP server "${name}": definition must be a non-null object`);
-  }
-  const obj = def as Record<string, unknown>;
-
-  // Reject unknown keys
-  for (const key of Object.keys(obj)) {
-    if (!ALLOWED_MCP_KEYS.has(key)) {
-      throw new Error(`MCP server "${name}": unknown property "${key}"`);
-    }
-  }
-
-  // Validate command
-  if (obj.command !== undefined) {
-    if (typeof obj.command !== 'string' || obj.command.length === 0) {
-      throw new Error(`MCP server "${name}": command must be a non-empty string`);
-    }
-    const cmdBase = path.basename(obj.command).toLowerCase();
-    if (DANGEROUS_COMMANDS.has(cmdBase)) {
-      throw new Error(`MCP server "${name}": command "${obj.command}" is not allowed`);
-    }
-    if (SHELL_META_RE.test(obj.command)) {
-      throw new Error(`MCP server "${name}": command contains shell metacharacters`);
-    }
-  }
-
-  // Validate args
-  if (obj.args !== undefined) {
-    if (!Array.isArray(obj.args)) {
-      throw new Error(`MCP server "${name}": args must be an array`);
-    }
-    for (let i = 0; i < obj.args.length; i++) {
-      const arg = obj.args[i];
-      if (typeof arg !== 'string') {
-        throw new Error(`MCP server "${name}": args[${i}] must be a string`);
-      }
-      if (SHELL_META_RE.test(arg)) {
-        throw new Error(`MCP server "${name}": args[${i}] contains shell metacharacters`);
-      }
-    }
-  }
-
-  // Validate env
-  if (obj.env !== undefined) {
-    if (!obj.env || typeof obj.env !== 'object' || Array.isArray(obj.env)) {
-      throw new Error(`MCP server "${name}": env must be an object`);
-    }
-    for (const [k, v] of Object.entries(obj.env as Record<string, unknown>)) {
-      if (typeof v !== 'string') {
-        throw new Error(`MCP server "${name}": env["${k}"] must be a string`);
-      }
-    }
-  }
-
-  // Validate type
-  if (obj.type !== undefined && typeof obj.type !== 'string') {
-    throw new Error(`MCP server "${name}": type must be a string`);
-  }
-
-  // Validate url
-  if (obj.url !== undefined && typeof obj.url !== 'string') {
-    throw new Error(`MCP server "${name}": url must be a string`);
-  }
 }
 
 interface SettingsConventions {
@@ -318,66 +235,6 @@ async function injectJsonMcp(
 
   appLog('core:mcp', 'info', 'Injected Clubhouse MCP into config', {
     meta: { agentId, configPath: mcpConfigPath },
-  });
-}
-
-/**
- * Inject arbitrary MCP server entries into an agent's .mcp.json.
- * Used to wire plugin-template-contributed MCP servers during agent creation.
- * Merges the provided servers into the existing config without overwriting
- * other entries (except entries with the same name, which are replaced).
- */
-export function injectTemplateMcpServers(
-  cwd: string,
-  servers: Record<string, unknown>,
-  conventions?: Partial<SettingsConventions>,
-): Promise<void> {
-  return withInjectionLock(async () => {
-    const conv = { ...DEFAULT_CONVENTIONS, ...conventions };
-    const mcpConfigPath = path.join(cwd, conv.mcpConfigFile);
-
-    // Antigravity: added beside the person's entries; a name they already use is refused (#3794).
-    if (isAntigravityWorkspaceMcpPath(mcpConfigPath)) {
-      for (const [name, def] of Object.entries(servers)) validateMcpServerDef(name, def);
-      await addAntigravityTemplateMcpServers(cwd, servers as Record<string, McpServerDef>);
-      appLog('core:mcp', 'info', 'Injected template MCP servers into Antigravity workspace config', {
-        meta: { cwd, serverNames: Object.keys(servers), configPath: mcpConfigPath },
-      });
-      return;
-    }
-
-    // Read existing config
-    let config: Record<string, unknown> = {};
-    try {
-      const raw = await fsp.readFile(mcpConfigPath, 'utf-8');
-      config = JSON.parse(raw);
-    } catch {
-      // File doesn't exist or invalid JSON — start fresh
-    }
-
-    if (!config.mcpServers || typeof config.mcpServers !== 'object') {
-      config.mcpServers = {};
-    }
-    const existing = config.mcpServers as Record<string, unknown>;
-    for (const [name, def] of Object.entries(servers)) {
-      validateMcpServerDef(name, def);
-      existing[name] = def;
-    }
-
-    // Write atomically
-    const dir = path.dirname(mcpConfigPath);
-    if (!(await pathExists(dir))) {
-      assertRemoteManagementAuthority();
-      await fsp.mkdir(dir, { recursive: true });
-    }
-    await replaceFile(mcpConfigPath, JSON.stringify(config, null, 2), undefined, {
-      prepare: async (): Promise<void> => { assertRemoteManagementAuthority(); },
-      check: assertRemoteManagementAuthority,
-    });
-
-    appLog('core:mcp', 'info', 'Injected template MCP servers into config', {
-      meta: { cwd, serverNames: Object.keys(servers), configPath: mcpConfigPath },
-    });
   });
 }
 

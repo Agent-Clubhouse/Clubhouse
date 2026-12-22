@@ -1,12 +1,9 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
   isViewFullyInRect,
-  computeTiledPositions,
-  snapPosition,
 } from './canvas-operations';
 import { createCanvasStore } from './canvas-store';
 import type { CanvasView } from './canvas-types';
-import { GRID_SIZE } from './canvas-types';
 
 // ── Helper to create a minimal view for testing ─────────────────────
 
@@ -56,94 +53,6 @@ describe('isViewFullyInRect', () => {
 
   it('rejects partially overlapping views with negative rects', () => {
     expect(isViewFullyInRect(view, { x: 250, y: 250, width: -100, height: -100 })).toBe(false);
-  });
-});
-
-// ── computeTiledPositions ───────────────────────────────────────────
-
-describe('computeTiledPositions', () => {
-  it('returns empty map for no views', () => {
-    const result = computeTiledPositions([], { x: 0, y: 0 });
-    expect(result.size).toBe(0);
-  });
-
-  it('places a single view at the snapped origin', () => {
-    const views = [makeView('v1', 500, 500)];
-    const result = computeTiledPositions(views, { x: 100, y: 100 });
-    expect(result.size).toBe(1);
-    const pos = result.get('v1')!;
-    expect(pos).toEqual(snapPosition({ x: 100, y: 100 }));
-  });
-
-  it('tiles two views side by side', () => {
-    const views = [makeView('v1', 0, 0, 200, 200), makeView('v2', 0, 0, 200, 200)];
-    const result = computeTiledPositions(views, { x: 0, y: 0 });
-    expect(result.size).toBe(2);
-
-    const pos1 = result.get('v1')!;
-    const pos2 = result.get('v2')!;
-    // 2 items → ceil(sqrt(2)) = 2 columns → same row
-    expect(pos1.y).toBe(pos2.y);
-    expect(pos2.x).toBeGreaterThan(pos1.x);
-  });
-
-  it('tiles four views in a 2×2 grid', () => {
-    const views = [
-      makeView('v1', 0, 0, 200, 200),
-      makeView('v2', 0, 0, 200, 200),
-      makeView('v3', 0, 0, 200, 200),
-      makeView('v4', 0, 0, 200, 200),
-    ];
-    const result = computeTiledPositions(views, { x: 0, y: 0 });
-    expect(result.size).toBe(4);
-
-    const pos1 = result.get('v1')!;
-    const pos2 = result.get('v2')!;
-    const pos3 = result.get('v3')!;
-    const pos4 = result.get('v4')!;
-
-    // 4 items → 2 columns: [v1, v2] on row 0, [v3, v4] on row 1
-    expect(pos1.x).toBe(pos3.x); // same column
-    expect(pos2.x).toBe(pos4.x); // same column
-    expect(pos1.y).toBe(pos2.y); // same row
-    expect(pos3.y).toBe(pos4.y); // same row
-    expect(pos3.y).toBeGreaterThan(pos1.y); // row 1 below row 0
-  });
-
-  it('respects gap parameter', () => {
-    const views = [makeView('v1', 0, 0, 200, 200), makeView('v2', 0, 0, 200, 200)];
-    const gap = 40;
-    const result = computeTiledPositions(views, { x: 0, y: 0 }, gap);
-    const pos1 = result.get('v1')!;
-    const pos2 = result.get('v2')!;
-
-    // Second column starts at: colWidths[0] + gap = 200 + 40 = 240 → snapped to 240
-    expect(pos2.x - pos1.x).toBe(snapPosition({ x: 200 + gap, y: 0 }).x);
-  });
-
-  it('handles views of different sizes', () => {
-    const views = [
-      makeView('v1', 0, 0, 300, 200),
-      makeView('v2', 0, 0, 200, 400),
-      makeView('v3', 0, 0, 300, 200),
-      makeView('v4', 0, 0, 200, 400),
-    ];
-    const result = computeTiledPositions(views, { x: 0, y: 0 });
-
-    // Column 0 max width: max(300, 300) = 300
-    // Column 1 offset: 300 + GRID_SIZE = 320
-    const pos2 = result.get('v2')!;
-    expect(pos2.x).toBe(snapPosition({ x: 300 + GRID_SIZE, y: 0 }).x);
-  });
-
-  it('snaps all positions to grid', () => {
-    const views = [makeView('v1', 0, 0, 213, 200), makeView('v2', 0, 0, 200, 200)];
-    const result = computeTiledPositions(views, { x: 3, y: 7 });
-
-    for (const pos of result.values()) {
-      expect(pos.x % GRID_SIZE).toBe(0);
-      expect(pos.y % GRID_SIZE).toBe(0);
-    }
   });
 });
 

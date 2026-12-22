@@ -14,8 +14,6 @@
  * - §5 Everything fits inside r = 0.88 of the half-width (B3).
  */
 
-export const COSMIC_CONTRACT_VERSION = 'cosmic-v1-1208';
-
 export const INDICATOR_STATES = ['idle', 'think', 'listen', 'speak', 'connecting'] as const;
 export type IndicatorState = (typeof INDICATOR_STATES)[number];
 
@@ -228,57 +226,9 @@ export function cloudScale(clock: IndicatorClock): number {
   return wI * 1 + wL * 0.94 + wT * 1 + wS * (1.03 + 0.06 * clock.envSlow + 0.04 * clock.envFast);
 }
 
-/** §5 The containment radius, in NDC: nothing has alpha beyond it. */
-export const CONTAINMENT_NDC = 0.88;
 /** The largest cloudScale can reach (speak, both envelopes at 1). */
 export const MAX_CLOUD_SCALE = 1.03 + 0.06 + 0.04;
-
-/** Where everything goes, in CSS pixels. */
-export interface IndicatorLayout {
-  /** The square drawn into, centred in the box. */
-  size: number;
-  cx: number;
-  cy: number;
-  /** Half the square: NDC 1. */
-  half: number;
-  /** CONTAINMENT_NDC × half: alpha is 0 from here out. */
-  outerR: number;
-  /** The dark sanctuary around the picture and waveform; the dust starts outside it. */
-  sanctuaryR: number;
-  /** The picture, a little above centre so the waveform sits below it. */
-  pictureR: number;
-  pictureCy: number;
-  /** The waveform row: its centre line, its width, and the tallest a bar reaches either side of it. */
-  waveCy: number;
-  waveWidth: number;
-  waveHalfMax: number;
-  /** 9 bars, or 7 at 140 px and under. */
-  bars: number;
-  /** The subtle harmonic trace shows at 220 px and up. */
-  harmonicTrace: boolean;
-  tier: 'S' | 'M' | 'L';
-}
 
 /** Below this the indicator draws nothing rather than overflow. */
 export const MIN_INDICATOR_SIZE = 48;
 
-export function layoutFor(width: number, height: number): IndicatorLayout | null {
-  const w = Number.isFinite(width) ? Math.max(0, width) : 0;
-  const h = Number.isFinite(height) ? Math.max(0, height) : 0;
-  const size = Math.floor(Math.min(w, h));
-  if (size < MIN_INDICATOR_SIZE) return null;
-  const half = size / 2;
-  const outerR = CONTAINMENT_NDC * half;
-  const sanctuaryR = 0.42 * half;
-  const pictureR = 0.2 * half;
-  return {
-    size, cx: w / 2, cy: h / 2, half, outerR, sanctuaryR,
-    pictureR, pictureCy: h / 2 - 0.1 * half,
-    waveCy: h / 2 + 0.22 * half,
-    waveWidth: 0.5 * half,
-    waveHalfMax: 0.085 * half,
-    bars: size <= 140 ? 7 : 9,
-    harmonicTrace: size >= 220,
-    tier: size <= 140 ? 'S' : size <= 390 ? 'M' : 'L',
-  };
-}

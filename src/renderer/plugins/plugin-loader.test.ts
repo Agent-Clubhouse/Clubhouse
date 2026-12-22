@@ -81,7 +81,6 @@ import {
   handleProjectSwitch,
   getActiveContext,
   getBuiltinProjectPluginIds,
-  discoverNewPlugins,
   refreshCommunityPlugins,
   pluginSystemReady,
   hotReloadPlugin,
@@ -1438,76 +1437,6 @@ describe('plugin-loader', () => {
       expect(getActiveContext('pp', 'proj-1')).toBeDefined();
       expect(getActiveContext('pp', 'proj-2')).toBeUndefined();
       expect(getActiveContext('pp')).toBeUndefined(); // Without projectId, different key
-    });
-  });
-
-  // ── discoverNewPlugins ──────────────────────────────────────────────
-
-  describe('discoverNewPlugins()', () => {
-    it('registers newly discovered plugins', async () => {
-      const manifest = makeManifest({ id: 'new-plug' });
-      mockPlugin.discoverCommunity.mockResolvedValue([
-        { manifest, pluginPath: '/plugins/new-plug', fromMarketplace: false },
-      ]);
-
-      const result = await discoverNewPlugins();
-
-      expect(result).toEqual(['new-plug']);
-      const store = usePluginStore.getState();
-      expect(store.plugins['new-plug']).toBeDefined();
-      expect(store.plugins['new-plug'].source).toBe('community');
-    });
-
-    it('skips already registered plugins', async () => {
-      usePluginStore.getState().registerPlugin(makeManifest({ id: 'existing' }), 'community', '/plugins/existing', 'registered');
-      mockPlugin.discoverCommunity.mockResolvedValue([
-        { manifest: makeManifest({ id: 'existing' }), pluginPath: '/plugins/existing', fromMarketplace: false },
-      ]);
-
-      const result = await discoverNewPlugins();
-
-      expect(result).toEqual([]);
-    });
-
-    it('registers marketplace source for plugins with fromMarketplace flag', async () => {
-      const manifest = makeManifest({ id: 'market-new' });
-      mockPlugin.discoverCommunity.mockResolvedValue([
-        { manifest, pluginPath: '/plugins/market-new', fromMarketplace: true },
-      ]);
-
-      const result = await discoverNewPlugins();
-
-      expect(result).toEqual(['market-new']);
-      expect(usePluginStore.getState().plugins['market-new'].source).toBe('marketplace');
-    });
-
-    it('registers only the first of two new folders with the same id', async () => {
-      mockPlugin.discoverCommunity.mockResolvedValue([
-        { manifest: makeManifest({ id: 'twice', name: 'First' }), pluginPath: '/plugins/first', fromMarketplace: false },
-        { manifest: makeManifest({ id: 'twice', name: 'Second' }), pluginPath: '/plugins/second', fromMarketplace: false },
-        { manifest: makeManifest({ id: 'canvas' }), pluginPath: '/plugins/canvas', fromMarketplace: false },
-      ]);
-
-      expect(await discoverNewPlugins()).toEqual(['twice']);
-      expect(usePluginStore.getState().plugins['twice'].manifest.name).toBe('First');
-      expect(usePluginStore.getState().plugins['canvas']).toBeUndefined();
-    });
-
-    it('registers incompatible new plugins', async () => {
-      mockPlugin.discoverCommunity.mockResolvedValue([
-        { manifest: { id: 'bad-new' }, pluginPath: '/plugins/bad-new', fromMarketplace: false },
-      ]);
-
-      const result = await discoverNewPlugins();
-
-      expect(result).toEqual(['bad-new']);
-      expect(usePluginStore.getState().plugins['bad-new'].status).toBe('incompatible');
-    });
-
-    it('returns empty array when no new plugins found', async () => {
-      mockPlugin.discoverCommunity.mockResolvedValue([]);
-      const result = await discoverNewPlugins();
-      expect(result).toEqual([]);
     });
   });
 

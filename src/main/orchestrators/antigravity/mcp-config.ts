@@ -26,17 +26,13 @@ import { ANTIGRAVITY_BRIDGE_SERVER_NAME, ANTIGRAVITY_PATHS } from '../../../shar
 import type { McpServerDef } from '../../../shared/types';
 import { readGlobalMcpServerNames } from './profile-reads';
 import {
-  AntigravityWorkspaceError, fail, finalText, insertLines, keysOf, memberLine, sha256, shapeProblem, slotOf, stripOwned, transact,
+  AntigravityWorkspaceError, fail, finalText, insertLines, keysOf, memberLine, sha256, slotOf, stripOwned, transact,
   type AntigravityWorkspaceErrorCode, type CommittedOwnership, type FileOptions as WorkspaceFileOptions,
 } from './workspace-json';
 
 export { fileReceiptStore, memoryReceiptStore, setAntigravityReceiptStore, type ReceiptStore } from './workspace-json';
 
 export const CLUBHOUSE_MCP_SERVER_NAME = ANTIGRAVITY_BRIDGE_SERVER_NAME;
-
-export function antigravityWorkspaceMcpPath(worktree: string): string {
-  return path.join(worktree, ...ANTIGRAVITY_PATHS.mcpConfig.split('/'));
-}
 
 export function isAntigravityWorkspaceMcpPath(file: string): boolean {
   const resolved = path.resolve(file);
@@ -179,33 +175,6 @@ export async function mergeAntigravityMcpServers(
     };
     const text = finalText(next.text, nextOwned, CREATED_SKELETON);
     return text === current ? 'unchanged' : { next: text, owned: nextOwned };
-  });
-  return { file, created };
-}
-
-/**
- * A plugin template's servers, written at agent creation like a `.mcp.json`
- * template entry: they become part of the person's config, with no receipt,
- * so no later Clubhouse cleanup removes them. A name already in use is refused.
- */
-export async function addAntigravityTemplateMcpServers(
-  worktree: string,
-  servers: Record<string, McpServerDef>,
-  options: FileOptions = {},
-): Promise<MergeOutcome> {
-  if (CLUBHOUSE_MCP_SERVER_NAME in servers) fail(MCP, 'collision', 'a template server may not be named "clubhouse"');
-  const names = Object.keys(servers).sort();
-  const { file, created } = await transact(worktree, MCP, options, (current, owned) => {
-    if (names.length === 0) return 'unchanged';
-    const base = current ?? CREATED_SKELETON;
-    const problem = shapeProblem(base, SERVERS);
-    if (problem) return fail(MCP, 'unparsable', problem);
-    const taken = names.filter((n) => namesOf(base).includes(n));
-    if (taken.length) fail(MCP, 'ambiguous_ownership', `MCP server ${taken.map((n) => JSON.stringify(n)).join(', ')} is already configured`);
-    const next = insertLines(base, SERVERS, names.map((n) => managedMemberText(n, servers[n])));
-    if (next.ok === false) return fail(MCP, next.code, next.reason);
-    // Not owned: the template entries (and any object added for them) are the person's now.
-    return { next: next.text, owned };
   });
   return { file, created };
 }

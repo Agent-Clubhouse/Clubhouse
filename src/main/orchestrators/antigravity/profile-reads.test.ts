@@ -1,6 +1,6 @@
 /**
- * Read-only Antigravity profile reads (#3794): allowlisted fields only, names
- * only from the global MCP config, BOM and comment tolerant, all under a temp
+ * Read-only Antigravity profile reads (#3794): names only from the global MCP
+ * config, BOM and comment tolerant, all under a temp
  * HOME whose bytes must not change.
  */
 import { removeTestTempDir } from '../../../../test/temp-dir';
@@ -10,11 +10,10 @@ import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import {
-  listInheritedProfilePaths, memberOf, parseJsonc, readAntigravityProfile, readGlobalMcpServerNames, serverNamesOf, toPlain,
+  memberOf, parseJsonc, readGlobalMcpServerNames, serverNamesOf, toPlain,
 } from './profile-reads';
 
 let home: string;
-const settingsFile = () => path.join(home, '.gemini', 'antigravity-cli', 'settings.json');
 const mcpFile = () => path.join(home, '.gemini', 'config', 'mcp_config.json');
 const put = async (file: string, text: string) => { await fsp.mkdir(path.dirname(file), { recursive: true }); await fsp.writeFile(file, text); };
 
@@ -36,28 +35,6 @@ describe('parseJsonc', () => {
 
   it('reports duplicate keys', () => {
     expect(memberOf(parseJsonc('{"a": 1, "a": 2}'), 'a')).toBe('duplicate');
-  });
-});
-
-describe('readAntigravityProfile', () => {
-  it('returns only auth.type, modelProvider and agentMode', async () => {
-    await put(settingsFile(), '﻿{\n // c\n "auth": {"type": "oauth-personal", "token": "SECRET"},\n "modelProvider": "gemini",\n "agentMode": "agent",\n "gcp": {"project": "p"},\n "permissions": {"allow": ["x"]},\n}');
-    const result = await readAntigravityProfile(home);
-    expect(result).toEqual({ status: 'ok', facts: { authType: 'oauth-personal', modelProvider: 'gemini', agentMode: 'agent' } });
-    expect(JSON.stringify(result)).not.toMatch(/SECRET|gcp|permissions/);
-  });
-
-  it('drops values outside a short identifier shape', async () => {
-    await put(settingsFile(), '{"auth": {"type": "AIza secret key with spaces"}, "modelProvider": 42}');
-    expect(await readAntigravityProfile(home)).toEqual({ status: 'ok', facts: {} });
-  });
-
-  it('absent, unparsable and duplicate-key files', async () => {
-    expect(await readAntigravityProfile(home)).toEqual({ status: 'absent' });
-    await put(settingsFile(), 'agentMode: agent'); // Hjson-only syntax: unknown, never a guess
-    expect(await readAntigravityProfile(home)).toEqual({ status: 'unknown' });
-    await put(settingsFile(), '{"modelProvider": "a", "modelProvider": "b"}');
-    expect(await readAntigravityProfile(home)).toEqual({ status: 'unknown' });
   });
 });
 
@@ -91,19 +68,3 @@ describe('readGlobalMcpServerNames', () => {
   });
 });
 
-describe('listInheritedProfilePaths', () => {
-  it('lists existing documented paths without changing any bytes', async () => {
-    await put(path.join(home, '.gemini', 'GEMINI.md'), 'rules');
-    await fsp.mkdir(path.join(home, '.gemini', 'config', 'skills'), { recursive: true });
-    await put(mcpFile(), '{}');
-    const before = fs.readdirSync(path.join(home, '.gemini'), { recursive: true }).map(String).sort();
-    const found = await listInheritedProfilePaths(home);
-    expect(found).toEqual([
-      path.join(home, '.gemini', 'GEMINI.md'),
-      path.join(home, '.gemini', 'config', 'skills'),
-      path.join(home, '.gemini', 'config', 'mcp_config.json'),
-    ]);
-    expect(fs.readdirSync(path.join(home, '.gemini'), { recursive: true }).map(String).sort()).toEqual(before);
-    expect(await fsp.readFile(mcpFile(), 'utf-8')).toBe('{}');
-  });
-});
