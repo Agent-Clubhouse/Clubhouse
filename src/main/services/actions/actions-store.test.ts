@@ -17,7 +17,8 @@ vi.mock('../settings-store', () => ({
 }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 
-import { createRunHistory, purgeStoredGroupProjectActions, sanitizeActions, settleInterruptedRuns, storedGroupProjectActions } from './actions-store';
+import { withRemoteManagementAuthority } from '../remote-management-authority';
+import { createActionsStorage, createRunHistory, purgeStoredGroupProjectActions, sanitizeActions, settleInterruptedRuns, storedGroupProjectActions } from './actions-store';
 
 describe('actions store', () => {
   it('persists stopped queues immediately and settles the in-flight run on reload (#4437)', async () => {
@@ -437,4 +438,42 @@ it('retains only target-bound well-formed deletion witnesses without changing le
   for (const deletionWitness of [null, {}, { ...witness, target: 'never-seen' }, { ...witness, pairing: 'invalid' }, { ...witness, observedAt: 201 }, { ...witness, observedAt: -1 }, { ...witness, observedAt: Infinity }]) {
     expect(migrate({ state: { nextAt: {}, waits: [{ ...base, deletionWitness }] } })).toEqual({ version: 1, actions: [], state: { nextAt: {}, waits: [base] } });
   }
+});
+
+describe('coalesced actions.json writes (#6133)', () => {
+  const state = (lastUse: number): EngineState => ({ nextAt: {}, waits: [], lastUse });
+  const written = () => save.mock.calls.filter(([file]) => file === 'actions.json').map(([, value]) => (value as { state: EngineState }).state.lastUse);
+
+  it('writes each separate save once', async () => {
+    const storage = createActionsStorage();
+    save.mockClear();
+    storage.save!([], state(1));
+    expect(written()).toEqual([1]);
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    storage.save!([], state(2));
+    expect(written()).toEqual([1, 2]);
+  });
+
+  it('coalesces saves made while one is going, and flush persists the latest', async () => {
+    const storage = createActionsStorage();
+    save.mockClear();
+    storage.save!([], state(1));
+    storage.saveState(state(2));
+    storage.save!([], state(3));
+    expect(written()).toEqual([1]);
+    expect(storage.load().state.lastUse).toBe(3);
+    await storage.flush!();
+    // The first write, one for everything since, and flush's own.
+    expect(written()).toEqual([1, 3, 3]);
+  });
+
+  it('writes at once under a remote management authority', async () => {
+    const storage = createActionsStorage();
+    save.mockClear();
+    await withRemoteManagementAuthority(() => {}, async () => {
+      storage.save!([], state(1));
+      storage.save!([], state(2));
+    });
+    expect(written()).toEqual([1, 2]);
+  });
 });
