@@ -1,21 +1,26 @@
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { lazyView } from '../../components/lazy-view';
 import { useChromeStore } from '../chromeStore';
 
-/** Esc and Cancel leave the page, as they do once it has loaded. */
+/**
+ * Esc and Cancel leave the page, as they do once it has loaded. Esc is handled
+ * on the page, not the window, so closing a dialog over it doesn't close both.
+ */
 function FailedPage({ children }: { children: ReactNode }) {
   const close = useChromeStore((s) => s.closeNewAgent);
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented) return;
-      e.preventDefault();
-      close();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [close]);
+  const page = useRef<HTMLDivElement>(null);
+  useEffect(() => { page.current?.focus(); }, []);
   return (
-    <div className="flex flex-col items-center justify-center gap-2 h-full text-xs">
+    <div
+      ref={page}
+      tabIndex={-1}
+      className="flex flex-col items-center justify-center gap-2 h-full text-xs outline-none"
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape' || e.defaultPrevented) return;
+        e.preventDefault();
+        close();
+      }}
+    >
       <div>{children}</div>
       <button type="button" className="px-2 py-1 rounded text-ctp-subtext0 hover:bg-surface-1 cursor-pointer" onClick={() => close()}>Cancel</button>
     </div>

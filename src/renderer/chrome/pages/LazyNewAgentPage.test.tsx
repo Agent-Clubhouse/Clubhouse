@@ -15,7 +15,7 @@ describe('the New agent page when its code cannot load', () => {
   });
 
   it('can be retried, or left with Cancel or Esc', async () => {
-    const view = render(<NewAgentPage request={{ kind: 'durable' } as never} />);
+    render(<NewAgentPage request={{ kind: 'durable' } as never} />);
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not load New agent.');
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(await screen.findByRole('alert')).toBeInTheDocument();
@@ -23,11 +23,11 @@ describe('the New agent page when its code cannot load', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(close).toHaveBeenCalledTimes(1);
-    fireEvent.keyDown(window, { key: 'Escape' });
+    // The page takes focus, so Esc works at once.
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
     expect(close).toHaveBeenCalledTimes(2);
-
-    view.unmount();
-    fireEvent.keyDown(window, { key: 'Escape' });
+    // Esc for something else, such as a dialog over the page, isn't the page's.
+    fireEvent.keyDown(document.body, { key: 'Escape' });
     expect(close).toHaveBeenCalledTimes(2);
   });
 });
