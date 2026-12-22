@@ -546,6 +546,28 @@ describe('ScribeInactivityEngine (#4753)', () => {
       expect(alert.summary).toContain('Deploy target');
     });
 
+    it('keeps a permission wait when another request is denied automatically', () => {
+      const h = createHarness();
+      h.engine.start();
+      h.runningLocal.set('agent-q', { name: 'reviewer', projectId: 'proj-a' });
+      h.localPendingInteraction.set('agent-q', { question: false, permission: true });
+      h.engine.registerRule({
+        id: 'rule-wait', kind: 'waiting_input', thresholdMinutes: 5,
+        targets: [{ kind: 'agent', agentId: 'agent-q' }], notifyOnHostOffline: false,
+      });
+      h.emitCollected({
+        type: 'agent.waiting', agentId: 'agent-q', via: 'chat', reason: 'permission',
+        pendingQuestion: null, pendingPermission: null, usage: null,
+      });
+      h.clock.advance(2 * 60_000);
+      h.emitChat({
+        v: 2, agentId: 'agent-q', sessionId: 'sess-1', seq: 1, ts: h.clock.now(),
+        type: 'permission_resolved', data: { requestId: 'hidden', optionId: 'deny', decision: 'deny', by: 'mode', unattendedAutoDeny: true },
+      });
+      h.clock.advance(10 * 60_000);
+      expect(h.emittedAlerts).toHaveLength(1);
+    });
+
     it('cancels waiting_input wait on question_resolved or permission_resolved chat events', () => {
       const h = createHarness();
       h.engine.start();

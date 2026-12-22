@@ -198,6 +198,12 @@ export interface SpawnAgentParams extends ExecutionPolicy {
   autoFailoverSwitch?: boolean;
   /** Main-only: marks that helper Auto wake re-routing already ran for this launch (e.g. from start_helper or wake_helper). */
   helperRoutingResolved?: boolean;
+  /**
+   * Main-only: an agent, an Action or a group started this run, not a person.
+   * On a helper, the CLI's own safety checks are then denied at once instead
+   * of waiting for someone. Unset is a person's start, whose prompts wait.
+   */
+  unattended?: boolean;
 }
 
 /** Why a start that asked to resume began a new session instead (#4619). */
@@ -1238,6 +1244,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
           ...(strictManagedAtWake && { strictManagedMcp: true }),
           sessionId: p.sessionId,
           interactive: p.interactive,
+          ...(p.unattended === true && { unattended: true }),
           ...(launchExtraArgs.length > 0 && { extraArgs: launchExtraArgs }),
           ...(preapprovedClubhouseTools && { preapprovedClubhouseTools }),
           ...(loadAllTools && { loadAllTools }),

@@ -55,7 +55,7 @@ import { noteChatStartFailure, noteNextStartNotice, takeNextStartNotices } from 
 import { chatResumeResult, recordResumeOutcome, recordSessionCapture } from '../../telemetry/session-telemetry';
 import { chatSleepInfo, recordSleep, takeKillRequest } from './sleep-reason';
 import { sessionOutputDir } from './session-output';
-import { hasActiveHelpers } from '../helper-activity';
+import { hasActiveHelpers, isRunByAnotherAgent } from '../helper-activity';
 import { chatIdleTimeoutMs, onAgentIdleSleepChange, setAgentIdleSleep } from '../chat-idle-settings';
 import { codePart, recordBreadcrumb } from '../breadcrumbs';
 import { routeHelperQuestion } from '../clubhouse-mcp/tools/helper-question-tools';
@@ -94,6 +94,8 @@ export interface ChatSpawnParams extends ExecutionPolicy {
   loadAllTools?: boolean;
   /** A quick agent someone will talk to (started from a phone) gets chat like a durable one. */
   interactive?: boolean;
+  /** Main-only: see SpawnAgentParams. */
+  unattended?: boolean;
   /** Main-only; a refusal fails this launch, never another driver or CLI fallback. */
   beforeCreate?: (runtime?: AgentRuntime) => void;
   /** Main-only Restart queue installation before a candidate driver opens. */
@@ -901,6 +903,9 @@ async function runChatStart(
       beforePrompt: () => captureBeforePrompt(params.agentId),
       // A hands-off orchestrator's helper asks its orchestrator, not the user (#2366).
       routeQuestion: (question) => routeHelperQuestion(params.agentId, question),
+      // Its orchestrator can't answer a permission prompt, and nobody else is watching for one.
+      // Not for a run a person started: they expect its prompts.
+      ...(params.kind === 'durable' && params.unattended === true && { unattended: () => isRunByAnotherAgent(params.agentId, durableConfig?.parentAgentId) }),
       // Into the agent's session history (the Sessions picker), not just
       // lastSessionId, as a terminal run's exit does.
       onNativeSessionId: (id) => recordChatSession(id),

@@ -61,6 +61,8 @@ export class FakeChatDriverSession implements ChatDriverSession {
   async answerQuestion(requestId: string, answers: ChatQuestionAnswers): Promise<void> { this.answers.push({ requestId, answers }); }
   /** Set by a driver with `declinesQuestions`. */
   declineQuestion?: (requestId: string, reason?: string) => Promise<void>;
+  /** Set by a test whose provider says why it asks. */
+  permissionReasonText?: (requestId: string) => string | undefined;
   readonly declined: Array<{ requestId: string; reason: string | undefined }> = [];
   async setLevel(level: PermissionLevel): Promise<void> { this.levels.push(level); }
   async setModel(modelId: string, effort?: string | null): Promise<void> { this.models.push({ modelId, effort }); }

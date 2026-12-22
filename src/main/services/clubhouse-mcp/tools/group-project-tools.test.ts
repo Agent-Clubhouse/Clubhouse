@@ -1081,6 +1081,7 @@ describe('GroupProjectTools', () => {
         cwd: '/test/proj/wt',
         kind: 'durable',
         mission: 'Start working on Mission 42',
+        unattended: true,
       }),
     );
     expect(mockBroadcastToAllWindows).toHaveBeenCalledWith('agent:agent-waking', 'agent-2');

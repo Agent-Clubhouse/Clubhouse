@@ -46,6 +46,17 @@ describe('chat status bridge', () => {
     expect(emit.mock.calls.map(([, e]) => e.message)).toEqual(['allow', 'deny', 'deny']);
   });
 
+  it('says nothing for an unattended denial, whose request was never shown', () => {
+    const emit = vi.fn();
+    const bridge = createStatusBridge(emit);
+    bridge(ev('permission_request', { requestId: 'shown', title: 'Push', toolName: 'Bash', options: [] }));
+    bridge(ev('permission_resolved', { requestId: 'hidden', decision: 'deny', by: 'mode', unattendedAutoDeny: true }));
+    expect(emit.mock.calls.map(([, e]) => e.kind)).toEqual(['permission_request']);
+    // The CLI's own mode closing one that was shown is not such a denial.
+    bridge(ev('permission_resolved', { requestId: 'shown', decision: 'deny', by: 'mode' }));
+    expect(emit.mock.calls.map(([, e]) => e.kind)).toEqual(['permission_request', 'permission_resolved']);
+  });
+
   it('reports failures as tool errors and ignores non-fatal errors', () => {
     const emit = vi.fn();
     const bridge = createStatusBridge(emit);
