@@ -5986,12 +5986,12 @@ describe('annex-server', () => {
       });
     });
 
-    it('POST /api/v1/projects/:id/agents/:agentId/delete deletes through the delete service, force by default', async () => {
+    it('POST /api/v1/projects/:id/agents/:agentId/delete deletes through the delete service with an explicit force', async () => {
       vi.mocked(projectStore.list).mockReturnValue([
         { id: 'proj_1', name: 'Test Project', path: '/test/path', icon: '' } as any,
       ]);
       const { port, token } = await startAndPair();
-      const res = await request(port, 'POST', '/api/v1/projects/proj_1/agents/durable_1/delete', {}, authHeaders(token));
+      const res = await request(port, 'POST', '/api/v1/projects/proj_1/agents/durable_1/delete', { mode: 'force' }, authHeaders(token));
 
       expect(res.status).toBe(200);
       expect(JSON.parse(res.body)).toMatchObject({ ok: true, deleted: true });
@@ -6031,6 +6031,11 @@ describe('annex-server', () => {
 
     it.each([
       [{ mode: 'nuke' }, 'invalid_mode'],
+      // Naming no mode is never a force delete (#4504).
+      [{}, 'invalid_mode'],
+      [{ mode: null }, 'invalid_mode'],
+      [{ mode: '' }, 'invalid_mode'],
+      [{ Mode: 'cleanup-branch' }, 'invalid_mode'],
       [{ mode: 'force', helpers: 'abandon' }, 'invalid_helpers'],
       // A remote can't choose a file on this machine.
       [{ mode: 'save-patch' }, 'save_patch_needs_file'],
