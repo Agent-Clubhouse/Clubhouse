@@ -37,19 +37,20 @@ export function applyUpdateRestart(data?: RestartData, validate?: () => void, be
         else await runAppShutdown('update', undefined, validate);
         validate?.();
       };
-      // Linux package installation and its OS authorization happen while agents
-      // are still running. Only successful installation permits shutdown.
-      if (process.platform === 'linux') {
-        validate?.();
-        await autoUpdateService.applyUpdate(undefined, { requireApplied: true, beforeRestart: shutDown, ...(validate && { validateInstall: validate }) });
-      } else {
-        await shutDown();
-        if (validate) await autoUpdateService.applyUpdate(undefined, { requireApplied: true });
-        else await autoUpdateService.applyUpdate();
-      }
+      // Unpacking or installing the update happens while agents are still running;
+      // only its success permits shutdown.
+      validate?.();
+      await autoUpdateService.applyUpdate(undefined, {
+        beforeRestart: shutDown,
+        // Without it a failed Linux update returns normally, and the catch below never runs.
+        ...((validate || process.platform === 'linux') && { requireApplied: true }),
+        ...(validate && { validateInstall: validate }),
+      });
+      // A desktop restart keeps its record here: applyUpdate only returns after app.exit().
       if (validate) await clearPendingResume();
     } catch (err) {
-      if (validate) await clearPendingResume();
+      // The app stays: a leftover record would resume these agents at some later launch.
+      await clearPendingResume();
       throw err;
     } finally {
       cancelAppShutdown();

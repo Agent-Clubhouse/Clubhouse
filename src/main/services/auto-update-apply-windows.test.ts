@@ -5,7 +5,8 @@ import * as path from 'path';
 // Hoisted mocks
 // ---------------------------------------------------------------------------
 
-const { mockExecFileSync, mockSpawn, mockPathExists, mockApp, mockGetSettings } = vi.hoisted(() => ({
+const { mockExecFile, mockExecFileSync, mockSpawn, mockPathExists, mockApp, mockGetSettings } = vi.hoisted(() => ({
+  mockExecFile: vi.fn(),
   mockExecFileSync: vi.fn(),
   mockSpawn: vi.fn(),
   mockPathExists: vi.fn(async () => false),
@@ -36,6 +37,7 @@ vi.mock('./log-service', () => ({
 }));
 
 vi.mock('child_process', () => ({
+  execFile: mockExecFile,
   execFileSync: mockExecFileSync,
   execSync: vi.fn(),
   spawn: mockSpawn,
@@ -119,6 +121,7 @@ function createSpawnedChild() {
 describe.skipIf(process.platform !== 'win32')('Windows update apply', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockExecFile.mockImplementation((_file: string, _args: string[], _options: unknown, done: (error: Error | null) => void) => { done(null); });
     mockGetSettings.mockReturnValue({ previewChannel: false });
     _setStatusForTesting({
       state: 'idle',
@@ -144,14 +147,15 @@ describe.skipIf(process.platform !== 'win32')('Windows update apply', () => {
 
       await applyUpdate(readyStatus);
 
-      expect(mockExecFileSync).toHaveBeenCalledWith(
+      expect(mockExecFile).toHaveBeenCalledWith(
         expect.stringContaining('Update.exe'),
         ['--update', expect.stringContaining('/squirrel/')],
         expect.objectContaining({ timeout: 300_000, windowsHide: true }),
+        expect.any(Function),
       );
     });
 
-    it('spawns Update.exe --processStart after execFileSync', async () => {
+    it('spawns Update.exe --processStart after Update.exe --update', async () => {
       mockPathExists.mockImplementation(async () => true);
       mockSpawn.mockReturnValue(createSpawnedChild());
 
@@ -189,6 +193,7 @@ describe.skipIf(process.platform !== 'win32')('Windows update apply', () => {
       const status = getStatus();
       expect(status.state).toBe('idle');
       await applyUpdateOnQuit();
+      expect(mockExecFile).not.toHaveBeenCalled();
       expect(mockExecFileSync).not.toHaveBeenCalled();
       expect(mockSpawn).not.toHaveBeenCalled();
       expect(mockPathExists).not.toHaveBeenCalled();
@@ -207,12 +212,13 @@ describe.skipIf(process.platform !== 'win32')('Windows update apply', () => {
       );
     });
 
-    it('does not call execFileSync (unlike applyUpdate)', async () => {
+    it('does not wait for Update.exe --update (unlike applyUpdate)', async () => {
       mockPathExists.mockImplementation(async () => true);
       mockSpawn.mockReturnValue(createSpawnedChild());
 
       await applyUpdateOnQuit(readyStatus);
 
+      expect(mockExecFile).not.toHaveBeenCalled();
       expect(mockExecFileSync).not.toHaveBeenCalled();
     });
 
@@ -292,10 +298,11 @@ describe.skipIf(process.platform !== 'win32')('Windows update apply', () => {
 
       await applyWindowsUpdate(context, { relaunch: true });
 
-      expect(mockExecFileSync).toHaveBeenCalledWith(
+      expect(mockExecFile).toHaveBeenCalledWith(
         expect.stringContaining('Update.exe'),
         ['--update', expect.stringContaining('/squirrel/')],
         expect.objectContaining({ timeout: 300_000, windowsHide: true }),
+        expect.any(Function),
       );
     });
 
@@ -318,6 +325,33 @@ describe.skipIf(process.platform !== 'win32')('Windows update apply', () => {
       );
     });
 
+    it('stops agents after Update.exe --update and before --processStart', async () => {
+      mockPathExists.mockImplementation(async () => true);
+      mockSpawn.mockReturnValue(createSpawnedChild());
+      const beforeRestart = vi.fn(async () => {
+        expect(mockExecFile).toHaveBeenCalledOnce();
+        expect(mockSpawn).not.toHaveBeenCalled();
+      });
+
+      await applyWindowsUpdate({ version: '1.0.0', downloadPath: '', artifactUrl: null }, { relaunch: true, beforeRestart });
+
+      expect(beforeRestart).toHaveBeenCalledOnce();
+      expect(mockSpawn).toHaveBeenCalledOnce();
+      expect(mockExecFileSync).not.toHaveBeenCalled();
+    });
+
+    it('leaves agents alone when Update.exe --update fails', async () => {
+      mockPathExists.mockImplementation(async () => true);
+      mockExecFile.mockImplementation((_file: string, _args: string[], _options: unknown, done: (error: Error | null) => void) => { done(new Error('update failed')); });
+      const beforeRestart = vi.fn(async () => {});
+
+      await expect(applyWindowsUpdate({ version: '1.0.0', downloadPath: '', artifactUrl: null }, { relaunch: true, beforeRestart }))
+        .rejects.toThrow('update failed');
+
+      expect(beforeRestart).not.toHaveBeenCalled();
+      expect(mockSpawn).not.toHaveBeenCalled();
+    });
+
     it('respects previewChannel setting', async () => {
       mockPathExists.mockImplementation(async () => true);
       mockSpawn.mockReturnValue(createSpawnedChild());
@@ -331,10 +365,11 @@ describe.skipIf(process.platform !== 'win32')('Windows update apply', () => {
 
       await applyWindowsUpdate(context, { relaunch: true });
 
-      expect(mockExecFileSync).toHaveBeenCalledWith(
+      expect(mockExecFile).toHaveBeenCalledWith(
         expect.stringContaining('Update.exe'),
         ['--update', expect.stringContaining('/preview/')],
         expect.any(Object),
+        expect.any(Function),
       );
     });
   });

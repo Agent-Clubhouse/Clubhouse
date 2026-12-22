@@ -27,7 +27,7 @@ vi.mock('./settings-store', () => ({
 
 vi.mock('https', () => ({ get: httpsGetSpy }));
 vi.mock('http', () => ({ get: vi.fn() }));
-vi.mock('child_process', () => ({ execFileSync: vi.fn(), spawn: mockSpawn }));
+vi.mock('child_process', () => ({ execFile: vi.fn(), execFileSync: vi.fn(), spawn: mockSpawn }));
 vi.mock('./fs-utils', () => ({ pathExists: async () => true }));
 vi.mock('./chat-runtime-settings', () => ({ isChatEnabled: () => false }));
 

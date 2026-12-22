@@ -3,7 +3,7 @@ import { EventEmitter } from 'events';
 import { PassThrough } from 'stream';
 import type { IncomingMessage } from 'http';
 import * as https from 'https';
-import { execFileSync, spawn } from 'child_process';
+import { execFile, execFileSync, spawn } from 'child_process';
 import { app } from 'electron';
 import { isNewerVersion, parseVersion, verifySHA256, appendTelemetryParams, isTransientError, withRetry, shellEscape, buildMacUpdateScript, buildMacQuitUpdateScript, getSquirrelReleasesUrl, getSquirrelUpdateExePath, applyUpdate, applyUpdateOnQuit, applyLinuxUpdate, applyMacUpdate, applyPlatformUpdate, applyWindowsUpdate, platformUpdateHandlers, writePendingUpdateInfo, readPendingUpdateInfo, readApplyAttempt, platformKey, linuxInstallerTools, preflightUpdate, _setStatusForTesting, getStatus, checkForUpdates, _rememberVerifiedInstallerForTesting, getUpdateInstallNotice, getReadyUpdateProblem, getReadyUpdateIdentity } from './auto-update-service';
 import * as telemetry from '../telemetry/facade';
@@ -14,6 +14,7 @@ import * as os from 'os';
 import * as crypto from 'crypto';
 
 vi.mock('child_process', () => ({
+  execFile: vi.fn(),
   execFileSync: vi.fn(),
   spawn: vi.fn(() => new EventEmitter()),
 }));
@@ -23,6 +24,21 @@ function successfulInstallerChild(): ReturnType<typeof spawn> {
   const child = new EventEmitter();
   queueMicrotask(() => { child.emit('spawn'); child.emit('close', 0, null); });
   return child as ReturnType<typeof spawn>;
+}
+
+/** Answers unzip and Update.exe --update: `run` may throw to fail the tool. */
+function mockUpdateTool(run: (file: string, args: string[]) => void = () => {}): void {
+  vi.mocked(execFile).mockImplementation(((file: string, args: string[], _options: unknown, done: (error: Error | null, stdout: string, stderr: string) => void) => {
+    let failure: Error | null = null;
+    try { run(file, args); } catch (error) { failure = error instanceof Error ? error : new Error(String(error)); }
+    queueMicrotask(() => done(failure, '', ''));
+    return new EventEmitter();
+  }) as unknown as typeof execFile);
+}
+
+/** unzip -o -q <zip> -d <dir> */
+function unzipApp(_file: string, args: string[]): void {
+  fs.mkdirSync(path.join(args[args.length - 1], 'Clubhouse.app'), { recursive: true });
 }
 
 async function flushMicrotasks(turns = 16): Promise<void> {
@@ -39,6 +55,7 @@ describe('auto-update-service', () => {
     _setStatusForTesting(getStatus());
     vi.spyOn(linuxInstallerTools, 'executable').mockImplementation(async (name) => `/usr/bin/${name}`);
     vi.mocked(spawn).mockImplementation(successfulInstallerChild);
+    mockUpdateTool();
     const getPath = app.getPath;
     vi.spyOn(app, 'getPath').mockImplementation((name) =>
       name === 'userData' || name === 'temp' ? testUserDataPath : getPath(name),
@@ -658,10 +675,7 @@ describe('auto-update-service', () => {
         const getPath = vi.spyOn(app, 'getPath').mockImplementation((name: string) =>
           name === 'exe' ? '/Applications/Clubhouse.app/Contents/MacOS/Clubhouse' : testUserDataPath,
         );
-        vi.mocked(execFileSync).mockImplementation(((_cmd: string, args: string[]) => {
-          if (_cmd === 'unzip') fs.mkdirSync(path.join(args[args.length - 1], 'Clubhouse.app'), { recursive: true });
-          return '';
-        }) as unknown as typeof execFileSync);
+        mockUpdateTool((file, args) => { if (file === 'unzip') unzipApp(file, args); });
         vi.mocked(spawn).mockImplementation(spawnedChild);
         const handler = route === 'fallback'
           ? vi.spyOn(platformUpdateHandlers, process.platform === 'darwin' ? 'applyMacUpdate' : process.platform === 'win32' ? 'applyWindowsUpdate' : 'applyLinuxUpdate').mockResolvedValue(false)
@@ -706,11 +720,7 @@ describe('auto-update-service', () => {
       const getPath = vi.spyOn(app, 'getPath').mockImplementation((name: string) =>
         name === 'exe' ? '/Applications/Clubhouse.app/Contents/MacOS/Clubhouse' : tempDir,
       );
-      vi.mocked(execFileSync).mockImplementation(((_cmd: string, args: string[]) => {
-        // unzip -o -q <zip> -d <dir>
-        fs.mkdirSync(path.join(args[args.length - 1], 'Clubhouse.app'), { recursive: true });
-        return '';
-      }) as unknown as typeof execFileSync);
+      mockUpdateTool(unzipApp);
       vi.mocked(spawn).mockImplementation(spawnedChild);
       const order: string[] = [];
       mockApp.exit = vi.fn(() => order.push('exit'));
@@ -734,10 +744,7 @@ describe('auto-update-service', () => {
       const getPath = vi.spyOn(app, 'getPath').mockImplementation((name: string) =>
         name === 'exe' ? '/Applications/Clubhouse.app/Contents/MacOS/Clubhouse' : tempDir,
       );
-      vi.mocked(execFileSync).mockImplementation(((_cmd: string, args: string[]) => {
-        fs.mkdirSync(path.join(args[args.length - 1], 'Clubhouse.app'), { recursive: true });
-        return '';
-      }) as unknown as typeof execFileSync);
+      mockUpdateTool(unzipApp);
       vi.mocked(spawn).mockImplementation(() => {
         const child = new EventEmitter();
         (child as EventEmitter & { unref: () => void }).unref = vi.fn();
@@ -780,7 +787,7 @@ describe('auto-update-service', () => {
 
     it('applyWindowsUpdate does not run beforeExit when Update.exe --update fails', async () => {
       const pathExists = vi.spyOn(fsUtils, 'pathExists').mockResolvedValue(true);
-      vi.mocked(execFileSync).mockImplementation(() => { throw new Error('update failed'); });
+      mockUpdateTool(() => { throw new Error('update failed'); });
       const beforeExit = vi.fn(async () => {});
 
       try {
@@ -802,7 +809,6 @@ describe('auto-update-service', () => {
     ])('rechecks the live Windows feed before installing approved %s (feed: %s)', async (approved, published, matches) => {
       const pathExists = vi.spyOn(fsUtils, 'pathExists').mockResolvedValue(true);
       vi.mocked(spawn).mockImplementation(spawnedChild);
-      vi.mocked(execFileSync).mockClear();
       const feed = `${'a'.repeat(40)} com.mason-allen.clubhouse-${published}-full.nupkg 1234\n`;
       vi.mocked(https.get).mockImplementation((_url, _options, callback) => {
         const response = Object.assign(new PassThrough(), { statusCode: 200 });
@@ -816,11 +822,10 @@ describe('auto-update-service', () => {
         );
         if (matches) {
           await expect(installing).resolves.toBe(true);
-          expect(execFileSync).toHaveBeenCalledWith(expect.any(String), ['--update', expect.any(String)], expect.any(Object));
+          expect(execFile).toHaveBeenCalledWith(expect.any(String), ['--update', expect.any(String)], expect.any(Object), expect.any(Function));
         } else {
           await expect(installing).rejects.toThrow('A newer update became available; request again');
-          // Only Update.exe matters here; Linux runners also see the platform's package-manager probes.
-          expect(execFileSync).not.toHaveBeenCalledWith(expect.any(String), ['--update', expect.any(String)], expect.anything());
+          expect(execFile).not.toHaveBeenCalled();
           expect(spawn).not.toHaveBeenCalled();
           expect(mockApp.exit).not.toHaveBeenCalled();
         }
@@ -863,6 +868,161 @@ describe('auto-update-service', () => {
       } finally {
         fs.unlinkSync(downloadPath);
       }
+    });
+  });
+
+  // #6127: agents stop only once everything that can fail without touching them has succeeded.
+  describe('preparation before agents stop', () => {
+    const mockApp = app as unknown as { exit?: unknown; relaunch?: unknown };
+    let order: string[];
+    const context = { downloadPath: '/tmp/Clubhouse.zip', version: '2.0.0', artifactUrl: null };
+    const beforeRestart = vi.fn();
+    const ready = () => ({
+      ...getStatus(), state: 'ready' as const, availableVersion: '2.0.0', downloadProgress: 100, error: null,
+      downloadPath: '/tmp/Clubhouse.zip', artifactUrl: 'https://example.com/Clubhouse-2.0.0.zip',
+    });
+
+    beforeEach(() => {
+      order = [];
+      beforeRestart.mockReset();
+      beforeRestart.mockImplementation(async () => { order.push('beforeRestart'); });
+      mockApp.exit = vi.fn(() => { order.push('exit'); });
+      mockApp.relaunch = vi.fn();
+      vi.spyOn(fsUtils, 'pathExists').mockResolvedValue(true);
+      vi.spyOn(telemetry, 'flushBeforeExit').mockResolvedValue(undefined);
+      vi.mocked(app.getPath).mockImplementation((name: string) =>
+        name === 'exe' ? '/Applications/Clubhouse.app/Contents/MacOS/Clubhouse' : testUserDataPath);
+      vi.mocked(spawn).mockImplementation((file, args) => {
+        order.push(file === 'bash' ? 'spawn updater' : `spawn ${(args as string[])[0]}`);
+        const child = Object.assign(new EventEmitter(), { unref: vi.fn() });
+        queueMicrotask(() => child.emit('spawn'));
+        return child as unknown as ReturnType<typeof spawn>;
+      });
+      mockUpdateTool((file, args) => {
+        order.push(file === 'unzip' ? 'unzip' : args[0]);
+        if (file === 'unzip') unzipApp(file, args);
+      });
+    });
+
+    afterEach(() => {
+      delete mockApp.exit;
+      delete mockApp.relaunch;
+      vi.restoreAllMocks();
+    });
+
+    it.each([
+      ['unzip fails', () => { throw new Error('bad archive'); }, 'bad archive'],
+      ['the archive holds no app', () => {}, 'No .app found in update archive'],
+    ])('macOS leaves agents alone when %s', async (_label, unzip, message) => {
+      mockUpdateTool(unzip);
+      await expect(applyMacUpdate(context, { relaunch: true, beforeRestart })).rejects.toThrow(message);
+      expect(beforeRestart).not.toHaveBeenCalled();
+      expect(spawn).not.toHaveBeenCalled();
+      expect(mockApp.exit).not.toHaveBeenCalled();
+    });
+
+    it('Windows leaves agents alone when Update.exe --update fails', async () => {
+      mockUpdateTool(() => { throw new Error('update failed'); });
+      await expect(applyWindowsUpdate(context, { relaunch: true, beforeRestart })).rejects.toThrow('update failed');
+      expect(beforeRestart).not.toHaveBeenCalled();
+      expect(spawn).not.toHaveBeenCalled();
+      expect(mockApp.exit).not.toHaveBeenCalled();
+    });
+
+    it('Windows leaves agents alone when the RELEASES feed cannot be read', async () => {
+      vi.mocked(https.get).mockImplementation((_url, _options, callback) => {
+        const response = Object.assign(new PassThrough(), { statusCode: 500 });
+        queueMicrotask(() => { callback?.(response as unknown as IncomingMessage); response.end(); });
+        return new EventEmitter() as ReturnType<typeof https.get>;
+      });
+      await expect(applyWindowsUpdate(context, { relaunch: true, requireApprovedVersion: true, beforeRestart }))
+        .rejects.toMatchObject({ category: 'feed' });
+      expect(execFile).not.toHaveBeenCalled();
+      expect(beforeRestart).not.toHaveBeenCalled();
+      expect(spawn).not.toHaveBeenCalled();
+    });
+
+    it('macOS stops agents after unpacking and before the updater starts', async () => {
+      await applyMacUpdate(context, {
+        relaunch: true, beforeRestart,
+        beforeInstall: () => { order.push('beforeInstall'); },
+        onCommit: () => { order.push('onCommit'); },
+        beforeExit: async () => { order.push('beforeExit'); },
+      });
+      expect(order).toEqual(['unzip', 'beforeInstall', 'beforeRestart', 'onCommit', 'spawn updater', 'beforeExit', 'exit']);
+      expect(execFileSync).not.toHaveBeenCalledWith('unzip', expect.anything(), expect.anything());
+    });
+
+    it('Windows stops agents after Update.exe --update and before the new app starts', async () => {
+      await applyWindowsUpdate(context, {
+        relaunch: true, beforeRestart,
+        beforeInstall: () => { order.push('beforeInstall'); },
+        onCommit: () => { order.push('onCommit'); },
+        beforeExit: async () => { order.push('beforeExit'); },
+      });
+      expect(order).toEqual(['beforeInstall', '--update', 'beforeRestart', 'onCommit', 'spawn --processStart', 'beforeExit', 'exit']);
+    });
+
+    it.each(['darwin', 'win32'] as const)('on %s the update stays ready until agents have stopped, then goes idle', async (platform) => {
+      vi.spyOn(process, 'platform', 'get').mockReturnValue(platform);
+      _setStatusForTesting(ready());
+      beforeRestart.mockImplementation(async () => { order.push(getStatus().state); });
+      mockApp.exit = vi.fn(() => { order.push(getStatus().state); });
+      await applyUpdate(undefined, { beforeRestart });
+      expect(order).toEqual(platform === 'darwin'
+        ? ['unzip', 'ready', 'spawn updater', 'idle'] : ['--update', 'ready', 'spawn --processStart', 'idle']);
+      expect(getStatus()).toMatchObject({ state: 'idle', availableVersion: null, downloadPath: null });
+    });
+
+    it.each(['darwin', 'win32'] as const)('on %s a refusal while stopping agents keeps its reason and the ready update', async (platform) => {
+      vi.spyOn(process, 'platform', 'get').mockReturnValue(platform);
+      const status = ready();
+      _setStatusForTesting(status);
+      const refusal = new Error('Another agent started working');
+      beforeRestart.mockRejectedValue(refusal);
+      await expect(applyUpdate(undefined, { beforeRestart })).rejects.toBe(refusal);
+      expect(getStatus()).toMatchObject({ state: 'ready', availableVersion: '2.0.0', downloadPath: status.downloadPath, error: null });
+      expect(spawn).not.toHaveBeenCalled();
+      expect(mockApp.exit).not.toHaveBeenCalled();
+    });
+
+    it('a preparation failure reports the error state without the consumed download', async () => {
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
+      _setStatusForTesting(ready());
+      mockUpdateTool(() => { throw new Error('bad archive'); });
+      await expect(applyUpdate(undefined, { beforeRestart })).rejects.toThrow('bad archive');
+      expect(beforeRestart).not.toHaveBeenCalled();
+      expect(getStatus()).toMatchObject({
+        state: 'error', error: 'Update failed: bad archive', errorCategory: 'install', availableVersion: '2.0.0', downloadPath: null,
+      });
+    });
+
+    it('skips update checks and install-on-quit while the restart is being prepared', async () => {
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
+      _setStatusForTesting(ready());
+      let failUnzip!: () => void;
+      vi.mocked(execFile).mockImplementation(((_file: string, _args: string[], _options: unknown, done: (error: Error) => void) => {
+        failUnzip = () => done(new Error('bad archive'));
+        return new EventEmitter();
+      }) as unknown as typeof execFile);
+      const applying = expect(applyUpdate(undefined, { beforeRestart })).rejects.toThrow('bad archive');
+      await vi.waitFor(() => expect(failUnzip).toBeTypeOf('function'));
+      vi.mocked(https.get).mockClear();
+      await checkForUpdates(true);
+      await applyUpdateOnQuit();
+      expect(https.get).not.toHaveBeenCalled();
+      expect(spawn).not.toHaveBeenCalled();
+      expect(getStatus().state).toBe('ready');
+      failUnzip();
+      await applying;
+    });
+
+    it('the relaunch-only fallback stops agents before relaunching', async () => {
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
+      vi.spyOn(platformUpdateHandlers, 'applyMacUpdate').mockResolvedValue(false);
+      mockApp.relaunch = vi.fn(() => { order.push('relaunch'); });
+      await applyUpdate(ready(), { beforeRestart });
+      expect(order).toEqual(['beforeRestart', 'relaunch', 'exit']);
     });
   });
 
@@ -1291,8 +1451,8 @@ describe('auto-update-service', () => {
     });
   });
 
-  // ── execFileSync arg-array construction (TC-HIGH) ──────────────────────────
-  // applyUpdate() calls execFileSync with array arguments (never a shell string)
+  // ── execFile arg-array construction (TC-HIGH) ──────────────────────────
+  // applyUpdate() calls execFile with array arguments (never a shell string)
   // to prevent shell injection. The tests below verify the arg-array construction
   // indirectly via the exported helper functions that build the argument values.
 
@@ -1324,7 +1484,7 @@ describe('auto-update-service', () => {
   describe('getSquirrelUpdateExePath — arg-array value safety', () => {
     it('resolves to an absolute path containing Update.exe', () => {
       const exePath = getSquirrelUpdateExePath();
-      // Must be an absolute OS path — safe to pass as a literal execFileSync arg.
+      // Must be an absolute OS path — safe to pass as a literal execFile arg.
       expect(path.isAbsolute(exePath)).toBe(true);
       expect(exePath).toContain('Update.exe');
     });
@@ -1343,7 +1503,7 @@ describe('auto-update-service', () => {
     it('all path arguments are individually shell-escaped via shellEscape()', () => {
       // Each arg must be wrapped in single quotes. This verifies that the script
       // construction uses shellEscape() for every path rather than raw interpolation,
-      // which matches how execFileSync-launched bash would interpret the args.
+      // which matches how execFile-launched bash would interpret the args.
       const script = buildMacUpdateScript(
         '/Applications/Clubhouse.app',
         '/tmp/new.app',

@@ -5,7 +5,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { createHash } from 'crypto';
-import { execFileSync, execSync, spawn } from 'child_process';
+import { execFile, execFileSync, execSync, spawn } from 'child_process';
 
 const fixture = vi.hoisted(() => ({ directory: '' }));
 vi.mock('electron', () => ({
@@ -13,7 +13,7 @@ vi.mock('electron', () => ({
   shell: { showItemInFolder: vi.fn() }, BrowserWindow: { getAllWindows: () => [] },
 }));
 vi.mock('./log-service', () => ({ appLog: vi.fn(), flush: vi.fn(), flushSync: vi.fn() }));
-vi.mock('child_process', () => ({ execSync: vi.fn(), execFileSync: vi.fn(), spawn: vi.fn() }));
+vi.mock('child_process', () => ({ execSync: vi.fn(), execFile: vi.fn(), execFileSync: vi.fn(), spawn: vi.fn() }));
 import { app } from 'electron';
 import { applyUpdate, applyUpdateOnQuit, applyLinuxUpdate, getStatus, _setStatusForTesting, _rememberVerifiedInstallerForTesting, linuxInstallerTools } from './auto-update-service';
 
@@ -50,6 +50,7 @@ function installedWithArgumentArray() {
   const args = vi.mocked(spawn).mock.calls[0][1] as string[];
   expect(args[3]).not.toBe(readyStatus.downloadPath);
   expect(execSync).not.toHaveBeenCalled();
+  expect(execFile).not.toHaveBeenCalled();
   expect(execFileSync).not.toHaveBeenCalled();
 }
 
