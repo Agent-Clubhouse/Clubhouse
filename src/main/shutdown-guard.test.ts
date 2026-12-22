@@ -280,6 +280,26 @@ describe('before-quit handler', () => {
     expect(appQuit).toHaveBeenCalledOnce();
   });
 
+  it('stops nothing and stays open when the person cancels the quit', async () => {
+    const shutdown = vi.fn().mockResolvedValue(undefined);
+    const appQuit = vi.fn();
+    const confirmQuit = vi.fn().mockResolvedValue(false);
+    const handler = createBeforeQuitHandler({
+      shutdown, applyUpdateOnQuit: async () => {}, appQuit, onCleanupError: vi.fn(), confirmQuit,
+    });
+    const preventDefault = vi.fn();
+    handler({ preventDefault });
+    await vi.waitFor(() => expect(confirmQuit).toHaveBeenCalledOnce());
+    await Promise.resolve();
+    expect(preventDefault).toHaveBeenCalledOnce();
+    expect(shutdown).not.toHaveBeenCalled();
+    expect(appQuit).not.toHaveBeenCalled();
+    confirmQuit.mockResolvedValue(true);
+    handler({ preventDefault });
+    await vi.waitFor(() => expect(appQuit).toHaveBeenCalledOnce());
+    expect(shutdown).toHaveBeenCalledOnce();
+  });
+
   it('a quit during an update restart waits for the same shutdown', async () => {
     vi.useFakeTimers();
     const app = fakeApp();

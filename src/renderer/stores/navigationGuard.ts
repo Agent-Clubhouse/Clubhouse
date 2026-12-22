@@ -14,7 +14,16 @@ export interface NavigationGuard {
   ask: (proceed: () => void) => void;
   /** True while a question is open, or answered navigations are queued behind it. */
   pending?: () => boolean;
+  /**
+   * What the guard protects against. A 'project' guard is asked only about
+   * opening another project (#6130), and about whatever follows while its
+   * question is open. Default 'any'.
+   */
+  scope?: NavigationScope;
 }
+
+/** 'project' marks a navigation that unloads the open project. */
+export type NavigationScope = 'any' | 'project';
 
 const guards = new Set<NavigationGuard>();
 let unguardedDepth = 0;
@@ -27,6 +36,8 @@ export function registerNavigationGuard(guard: NavigationGuard): () => void {
 
 /**
  * Run a navigation, or hand it to the first blocking guard to ask about.
+ * When that one says "Leave", the next blocking guard is asked, so one answer
+ * never discards what another guard protects.
  * Several guarded calls in one navigation (switch project, then tab, then
  * agent) are each handed over in order, and the guard runs them together on
  * "Leave".
@@ -35,16 +46,26 @@ export function registerNavigationGuard(guard: NavigationGuard): () => void {
  * the active one). It runs at once, unless a guard already holds queued
  * navigation: then it queues too, so the latest request wins (#5329).
  */
-export function guarded(action: () => void, isNoop?: () => boolean): void {
-  if (unguardedDepth === 0) {
-    for (const guard of guards) {
+export function guarded(action: () => void, isNoop?: () => boolean, scope: NavigationScope = 'any'): void {
+  if (unguardedDepth > 0) {
+    action();
+    return;
+  }
+  const queue = [...guards];
+  const askFrom = (index: number): void => {
+    for (let i = index; i < queue.length; i++) {
+      const guard = queue[i];
+      if (guard.scope === 'project' && scope !== 'project' && !guard.pending?.()) continue;
       if (!guard.blocks()) continue;
       if (isNoop?.() && !guard.pending?.()) continue;
-      guard.ask(() => runUnguarded(action));
+      guard.ask(() => askFrom(i + 1));
       return;
     }
-  }
-  action();
+    // Index 0 is a direct call; later ones follow an answer.
+    if (index === 0) action();
+    else runUnguarded(action);
+  };
+  askFrom(0);
 }
 
 /**

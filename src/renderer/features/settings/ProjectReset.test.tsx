@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { ProjectSettings } from './ProjectSettings';
+import { installUnsavedFilesGuard } from '../files/unsavedFilesGuard';
+import { fileState } from '../../plugins/builtin/files/state';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
 import { useToastStore } from '../../stores/toastStore';
@@ -46,6 +48,26 @@ describe('Reset project result', () => {
     expect(window.clubhouse.project.remove).not.toHaveBeenCalled();
     expect(useProjectStore.getState().projects).toEqual(projects);
     expect(useUIStore.getState().explorerTab).toBe('settings');
+  });
+
+  it('asks about unsaved files before deleting anything, and only once', async () => {
+    const remove = installUnsavedFilesGuard();
+    try {
+      fileState.setTabDirty(fileState.openTab('draft.ts').id, true);
+      await confirmReset();
+      await act(async () => { fireEvent.click(screen.getByTestId('plugin-dialog-cancel')); });
+      expect(window.clubhouse.project.resetProject).not.toHaveBeenCalled();
+      expect(window.clubhouse.project.remove).not.toHaveBeenCalled();
+
+      await act(async () => { fireEvent.click(screen.getByText('Delete .clubhouse/ and close')); });
+      await act(async () => { fireEvent.click(screen.getByTestId('plugin-dialog-confirm')); });
+      await waitFor(() => expect(window.clubhouse.project.remove).toHaveBeenCalledWith('p2'));
+      expect(window.clubhouse.project.resetProject).toHaveBeenCalledOnce();
+      expect(screen.queryByTestId('plugin-dialog')).toBeNull();
+    } finally {
+      remove();
+      fileState.reset();
+    }
   });
 
   it('closes the project once the delete succeeds', async () => {

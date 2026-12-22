@@ -30,6 +30,20 @@ interface ProjectState {
   loadProjectIcon: (project: Project) => Promise<void>;
 }
 
+/**
+ * The last project opened: its plugins, and their unsaved work, stay loaded
+ * while no project is selected, until a different one is opened (#6130).
+ */
+let loadedProjectId: string | null = null;
+
+/**
+ * Run something that closes a project. Closing the loaded one asks first; on
+ * Cancel the action is dropped (#6130).
+ */
+export function guardProjectClose(id: string, action: () => void): void {
+  guarded(action, () => id !== loadedProjectId, 'project');
+}
+
 export const useProjectStore = create<ProjectState>((set, get) => ({
   projects: [],
   projectsLoaded: false,
@@ -51,7 +65,9 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     };
     // Switching away unmounts the agent settings pane, so it asks first when
     // that holds unsaved edits (#4509). Choosing the current project doesn't.
-    guarded(switchTo, () => get().activeProjectId === id);
+    // Opening a different project also unloads Files and its drafts (#6130).
+    const unloads = id !== null && id !== loadedProjectId;
+    guarded(switchTo, () => get().activeProjectId === id, unloads ? 'project' : 'any');
   },
 
   loadProjects: async () => {
@@ -110,7 +126,11 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     const project = await window.clubhouse.project.add(path);
     // A folder that's already a project comes back as that project (#3236): select it, don't list it twice.
     set((s) => (s.projects.some((p) => p.id === project.id) ? {} : { projects: [...s.projects, project] }));
-    set({ activeProjectId: project.id });
+    guarded(
+      () => set({ activeProjectId: project.id }),
+      () => get().activeProjectId === project.id,
+      project.id !== loadedProjectId ? 'project' : 'any',
+    );
     get().checkGit(project.id, project.path);
     if (project.icon) {
       get().loadProjectIcon(project);
@@ -118,25 +138,30 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     return project;
   },
 
-  removeProject: async (id) => {
-    await window.clubhouse.project.remove(id);
-    set((s) => {
-      const projects = s.projects.filter((p) => p.id !== id);
-      const { [id]: _, ...gitStatus } = s.gitStatus;
-      const { [id]: __, ...projectIcons } = s.projectIcons;
-      const activeProjectId =
-        s.activeProjectId === id
-          ? projects[0]?.id ?? null
-          : s.activeProjectId;
-      return { projects, activeProjectId, gitStatus, projectIcons };
-    });
-    useBadgeStore.getState().clearProjectBadges(id);
-    // If settings was scoped to the removed project, fall back to app-level
-    // so re-entering settings doesn't land on an empty "Select a project" state.
-    if (useUIStore.getState().settingsContext === id) {
-      useUIStore.getState().setSettingsContext('app');
-    }
-  },
+  removeProject: (id) => new Promise<void>((resolve, reject) => {
+    const remove = async () => {
+      await window.clubhouse.project.remove(id);
+      set((s) => {
+        const projects = s.projects.filter((p) => p.id !== id);
+        const { [id]: _, ...gitStatus } = s.gitStatus;
+        const { [id]: __, ...projectIcons } = s.projectIcons;
+        const activeProjectId =
+          s.activeProjectId === id
+            ? projects[0]?.id ?? null
+            : s.activeProjectId;
+        return { projects, activeProjectId, gitStatus, projectIcons };
+      });
+      useBadgeStore.getState().clearProjectBadges(id);
+      // If settings was scoped to the removed project, fall back to app-level
+      // so re-entering settings doesn't land on an empty "Select a project" state.
+      if (useUIStore.getState().settingsContext === id) {
+        useUIStore.getState().setSettingsContext('app');
+      }
+    };
+    // Closing the loaded project asks first, before anything is unregistered.
+    // On Cancel the request is dropped and this never settles (#6130).
+    guardProjectClose(id, () => { remove().then(resolve, reject); });
+  }),
 
   pickAndAddProject: async () => {
     const dirPath = await window.clubhouse.project.pickDirectory();
@@ -214,3 +239,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     }
   },
 }));
+
+useProjectStore.subscribe((state) => {
+  if (state.activeProjectId) loadedProjectId = state.activeProjectId;
+});

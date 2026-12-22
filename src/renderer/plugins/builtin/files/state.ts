@@ -58,6 +58,18 @@ export function scopeId(projectId: string | null, scopeKey: string | null): stri
   return JSON.stringify([projectId, scopeKey]);
 }
 
+// ── Unsaved files ────────────────────────────────────────────────────
+
+/** Paths with unsaved edits, in the current scope and the ones set aside. */
+export function getDirtyFileNames(): string[] {
+  const scopes = [fileState.openTabs, ...[...fileState.scopeTabs.values()].map((s) => s.openTabs)];
+  return scopes.flatMap((tabs) => tabs.filter((tab) => tab.isDirty).map((tab) => tab.filePath));
+}
+
+export function hasDirtyFiles(): boolean {
+  return getDirtyFileNames().length > 0;
+}
+
 // ── File State (singleton) ───────────────────────────────────────────
 
 export const fileState = {

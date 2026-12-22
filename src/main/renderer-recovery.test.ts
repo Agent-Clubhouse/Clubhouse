@@ -38,7 +38,8 @@ const takeRecoveryNotice = (id: number) => notices.takePendingNotices(id, true).
 import { appLog } from './services/log-service';
 import { _resetBreadcrumbsForTests, recentBreadcrumbs } from './services/breadcrumbs';
 import {
-  MAX_RELOADS, RELOAD_WINDOW_MS, _resetRendererRecoveryForTests, installRendererRecovery,
+  MAX_RELOADS, RELOAD_WINDOW_MS, _resetRendererRecoveryForTests, clearWindowClosing, installRendererRecovery,
+  markAppQuitting,
 } from './renderer-recovery';
 
 const { EventEmitter } = require('node:events') as typeof import('node:events');
@@ -200,9 +201,26 @@ describe('renderer recovery (#4507)', () => {
   });
 
   describe('shutdown, closing and destroyed windows', () => {
-    it('does not reload a crash after before-quit, but still logs it', () => {
+    it('keeps recovering after a before-quit that was cancelled', () => {
       const wc = fakeWc(1);
       h.appEvents.emit('before-quit', { preventDefault: vi.fn() });
+      gone(wc, 'crashed');
+      expect(wc.reload).toHaveBeenCalledTimes(1);
+    });
+
+    it('recovers a window again once its cancelled close is cleared', () => {
+      const wc = fakeWc(1);
+      wins.get(1)!.emit('close', { defaultPrevented: false });
+      gone(wc, 'crashed');
+      expect(wc.reload).not.toHaveBeenCalled();
+      clearWindowClosing(1);
+      gone(wc, 'crashed');
+      expect(wc.reload).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not reload a crash once the quit is committed, but still logs it', () => {
+      const wc = fakeWc(1);
+      markAppQuitting();
       gone(wc, 'crashed');
       expect(wc.reload).not.toHaveBeenCalled();
       expect(h.showMessageBox).not.toHaveBeenCalled();
@@ -219,14 +237,14 @@ describe('renderer recovery (#4507)', () => {
       expect(wc.reload).toHaveBeenCalledTimes(MAX_RELOADS);
     });
 
-    it('ignores a pending dialog answered after before-quit', async () => {
+    it('ignores a pending dialog answered after the quit is committed', async () => {
       let resolve!: (v: { response: number }) => void;
       h.showMessageBox.mockReturnValue(new Promise((r) => { resolve = r; }));
       const wc = fakeWc(1);
       for (let i = 0; i <= MAX_RELOADS; i++) gone(wc, 'crashed');
       expect(h.showMessageBox).toHaveBeenCalledTimes(1);
       expect(takeRecoveryNotice(1)).toBe(true); // from the three earlier reloads
-      h.appEvents.emit('before-quit', { preventDefault: vi.fn() });
+      markAppQuitting();
       resolve({ response: 0 });
       await flush();
       expect(wc.reload).toHaveBeenCalledTimes(MAX_RELOADS);

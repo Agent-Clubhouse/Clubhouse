@@ -167,7 +167,7 @@ export function installRendererRecovery(): void {
   installed = true;
   app.on('browser-window-created', (_event, win) => track(win));
   for (const win of BrowserWindow.getAllWindows()) track(win);
-  app.on('before-quit', () => { quitting = true; });
+  // Not 'before-quit': unsaved edits can still cancel that quit (#6130).
   app.on('will-quit', () => { quitting = true; });
   app.on('render-process-gone', (_event, wc, details) => {
     try {
@@ -176,6 +176,16 @@ export function installRendererRecovery(): void {
       appLog('core:process', 'error', 'Renderer recovery failed', { meta: { error: error instanceof Error ? error.message : String(error) } });
     }
   });
+}
+
+/** The quit is going ahead: stop recovering windows. */
+export function markAppQuitting(): void {
+  quitting = true;
+}
+
+/** A window's close was cancelled after its `close` event: it is staying open. */
+export function clearWindowClosing(webContentsId: number): void {
+  closeEvents.delete(webContentsId);
 }
 
 /** Test-only reset. */

@@ -884,12 +884,12 @@ function startBackgroundQuotaSampler(setActivityListener: (listener: ChatEventLi
     const cleanup = () => {
       sampler.dispose();
       if (backgroundSampler === sampler) backgroundSampler = undefined;
-      if (typeof app?.removeListener === 'function') app.removeListener('before-quit', cleanup);
+      if (typeof app?.removeListener === 'function') app.removeListener('will-quit', cleanup);
     };
     stop = cleanup;
     backgroundSampler = sampler;
     sampler.start();
-    if (typeof app?.once === 'function' && typeof app?.removeListener === 'function') app.once('before-quit', cleanup);
+    if (typeof app?.once === 'function' && typeof app?.removeListener === 'function') app.once('will-quit', cleanup);
   }).catch((err: unknown) => {
     // telemetry-exempt: logged; on-demand quota reads continue without a sampler.
     stop?.();

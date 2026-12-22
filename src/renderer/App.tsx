@@ -43,6 +43,7 @@ import { ChromeTitleBar } from './chrome/ChromeTitleBar';
 import { ChromeBody } from './chrome/ChromeBody';
 import { RemoteProjectCloseHost } from './features/projects/RemoteProjectCloseHost';
 import { coreAppViewFor } from './chrome/coreAppViews';
+import { installUnsavedFilesGuard } from './features/files/unsavedFilesGuard';
 
 export function App() {
   // ── Routing state (minimal selectors for view switching) ────────────────
@@ -85,6 +86,9 @@ export function App() {
     observer.observe(node);
     bannerObserverRef.current = observer;
   }, []);
+
+  // Ask before a project switch or a window close drops unsaved Files edits.
+  useEffect(() => installUnsavedFilesGuard(), []);
 
   // ── One-time initialization & event bridge ──────────────────────────────
   useEffect(() => {

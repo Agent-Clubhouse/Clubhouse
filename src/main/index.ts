@@ -13,7 +13,7 @@ import { registerAllHandlers } from './ipc';
 import { setHostEntryUrl } from './ipc/host-sender';
 import { stopPeerNetworks } from './ipc/mcp-binding-handlers';
 import { startStaleSweep as startPtyStaleSweep, stopStaleSweep as stopPtyStaleSweep } from './services/pty-manager';
-import { cleanupWatchesForWindow, getActiveWatchCount, stopAllWatches } from './services/file-watch-service';
+import { cleanupWatchesForWebContents, getActiveWatchCount, stopAllWatches } from './services/file-watch-service';
 import { startStaleSweep as startHeadlessStaleSweep, stopStaleSweep as stopHeadlessStaleSweep } from './services/headless-manager';
 import { buildMenu } from './menu';
 import { getSettings as getThemeSettings } from './services/theme-service';
@@ -39,6 +39,7 @@ import { installAppPermissionHandlers } from './services/app-permissions';
 import { installClientCertificatePolicy } from './client-certificate-policy';
 import { generateCspNonce, getCspNonce, buildProductionCsp } from './csp-nonce';
 import { createBeforeQuitHandler } from './shutdown-guard';
+import { confirmQuitWithUnsavedChanges, installUnsavedChangesGuard } from './unsaved-changes-guard';
 import { runAppShutdown, setShutdownBegin } from './services/app-shutdown';
 import { suspendAnnexVoice } from './services/annex-voice-lifecycle';
 import { initProtocolHandler } from './services/protocol-service';
@@ -69,7 +70,7 @@ import { archiveSavedDispatcherLead } from './services/retired-dispatcher-lead';
 import * as projectStore from './services/project-store';
 import { initTelemetry, recordAppSession, flushBeforeExit, tel, ATTR } from './telemetry';
 import { installCrashTelemetry } from './telemetry/crash-handlers';
-import { installRendererRecovery } from './renderer-recovery';
+import { installRendererRecovery, markAppQuitting } from './renderer-recovery';
 import { installHealthTelemetry } from './telemetry/health';
 import { installWorkspaceTelemetry } from './telemetry/workspace-gauges';
 import {
@@ -279,11 +280,13 @@ const createWindow = (): void => {
   applyWindowSecurityGuards(mainWindow, MAIN_WINDOW_WEBPACK_ENTRY);
 
 
-  // Clean up file watchers when the window is about to close (before webContents is destroyed)
-  mainWindow.on('close', () => {
-    if (mainWindow) {
-      cleanupWatchesForWindow(mainWindow);
-    }
+  installUnsavedChangesGuard(mainWindow);
+
+  // Clean up file watchers once the window is gone. Not on 'close': unsaved
+  // edits can still cancel that, and the window then needs its watches (#6130).
+  const contentsId = mainWindow.webContents.id;
+  mainWindow.on('closed', () => {
+    cleanupWatchesForWebContents(contentsId);
   });
 
   // Show window once the renderer is ready (avoids white flash on startup).
@@ -712,10 +715,15 @@ setShutdownBegin(() => {
 });
 
 app.on('before-quit', createBeforeQuitHandler({
-  shutdown: (after) => runAppShutdown('quit', after),
+  // Reached only once the quit is confirmed.
+  shutdown: (after) => {
+    markAppQuitting();
+    return runAppShutdown('quit', after);
+  },
   flushTelemetry: () => flushBeforeExit(),
   applyUpdateOnQuit,
   appQuit: () => app.quit(),
+  confirmQuit: () => confirmQuitWithUnsavedChanges(mainWindow),
   onCleanupError: (operation, error) => {
     appLog('core:shutdown', 'error', `Failed to ${operation}: ${error instanceof Error ? error.message : String(error)}`);
   },
