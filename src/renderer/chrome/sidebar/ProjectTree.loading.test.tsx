@@ -56,7 +56,7 @@ beforeEach(() => {
   listDurable.mockImplementation(() => new Promise<DurableAgentConfig[]>((resolve, reject) => { answer = resolve; fail = reject; }));
   // Sleeping rows fold away; a running one is on screen.
   getRunningStatuses.mockResolvedValue(['lead']);
-  Object.assign(window.clubhouse.agent, { listDurable, getRunningStatuses, getBackupInfo: vi.fn().mockResolvedValue(null) });
+  Object.assign(window.clubhouse.agent, { listDurable, getRunningStatuses });
 });
 
 describe('a project whose agents are still loading (#4460)', () => {

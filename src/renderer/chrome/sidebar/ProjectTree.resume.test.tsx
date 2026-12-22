@@ -88,7 +88,6 @@ beforeEach(() => {
       agent: {
         listDurable: vi.fn().mockResolvedValue(configs),
         getRunningStatuses: vi.fn().mockResolvedValue([]),
-        getBackupInfo: vi.fn().mockResolvedValue(null),
         getDurableConfig: vi.fn((_path: string, id: string) => Promise.resolve(configs.find((c) => c.id === id) ?? null)),
         spawnAgent: vi.fn().mockResolvedValue(undefined),
         readIcon: vi.fn().mockResolvedValue(null),

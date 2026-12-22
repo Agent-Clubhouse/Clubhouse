@@ -90,7 +90,6 @@ export function createCrudSlice(set: SetAgentState, get: GetAgentState): AgentCr
   const slice: AgentCrudSlice = {
     agents: {},
     loadingAgentLists: {},
-    pendingRecovery: null,
 
     removeAgent: (id) => {
       clearPendingQuickDeleteFallback(id);
@@ -214,31 +213,6 @@ export function createCrudSlice(set: SetAgentState, get: GetAgentState): AgentCr
           .filter((config) => config.icon && agents[config.id])
           .map((config) => get().loadAgentIcon(agents[config.id])),
       );
-      // What views draw is in; the recovery check below adds nothing to it.
-      firstLoadOf(projectId).settle();
-
-      // Check if the backup has more agents — offer recovery if so
-      try {
-        const backupInfo = await window.clubhouse.agent.getBackupInfo(projectPath) as
-          { backupAgents: DurableAgentConfig[]; currentCount: number } | null;
-        if (backupInfo && backupInfo.backupAgents.length > allConfigs.length) {
-          const currentIds = new Set(allConfigs.map((c: DurableAgentConfig) => c.id));
-          const missing = backupInfo.backupAgents.filter((a: DurableAgentConfig) => !currentIds.has(a.id));
-          if (missing.length > 0) {
-            set({
-              pendingRecovery: {
-                backupAgentCount: backupInfo.backupAgents.length,
-                currentCount: allConfigs.length,
-                missingNames: missing.map((a: DurableAgentConfig) => a.name),
-                projectId,
-                projectPath,
-              },
-            });
-          }
-        }
-      } catch {
-        // Non-fatal — recovery check failed
-      }
     },
 
     syncDurableDisplay: async (projectPath) => {
@@ -327,43 +301,6 @@ export function createCrudSlice(set: SetAgentState, get: GetAgentState): AgentCr
         // Non-fatal: status self-corrects on the next poll tick or hook event.
       }
       await Promise.all(added.filter((agent) => agent.icon).map((agent) => get().loadAgentIcon(agent)));
-    },
-
-    restoreFromBackup: async (projectId, projectPath) => {
-      const result = await window.clubhouse.agent.restoreFromBackup(projectPath);
-      if (result.restoredCount > 0) {
-        // Reload agents into store
-        const configs: DurableAgentConfig[] = await window.clubhouse.agent.listDurable(projectPath);
-        const agents = { ...get().agents };
-        for (const config of configs) {
-          if (!agents[config.id] && !isDisposedAgent(config)) {
-            agents[config.id] = {
-              id: config.id,
-              projectId,
-              name: config.name,
-              kind: 'durable',
-              ...creationStatus(config),
-              color: config.color,
-              icon: config.icon,
-              emoji: config.emoji,
-              worktreePath: config.worktreePath,
-              branch: config.branch,
-              model: config.model,
-              orchestrator: config.orchestrator,
-              freeAgentMode: config.freeAgentMode,
-            access: config.access,
-              mcpIds: config.mcpIds,
-              ...parentLinkFields(config),
-            };
-          }
-        }
-        set({ agents, pendingRecovery: null });
-      }
-      return result.restoredCount;
-    },
-
-    dismissRecovery: () => {
-      set({ pendingRecovery: null });
     },
 
     whenDurableAgentsLoaded: (projectId, projectPath) => {
