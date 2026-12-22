@@ -69,4 +69,15 @@ describe('the chat emphasis and callout styles', () => {
     expect(callout).toContain(`background-color: rgb(var(--ctp-warning) / ${CALLOUT_FILL_ALPHA});`);
     expect(callout).toMatch(/\n\s*color: rgb\(var\(--ctp-text\)\);/);
   });
+
+  it('gives bold in a callout the text color too, and leaves its bold links to the link rule', () => {
+    const bold = `.chat-markdown p:where(.${NEEDS_YOU_CLASS}) strong`;
+    expect(rule(bold)).toContain('color: rgb(var(--ctp-text));');
+    // Equal specificity, so the later rule wins.
+    expect(css.indexOf('\n.chat-markdown a strong {')).toBeGreaterThan(css.indexOf(`\n${bold} {`));
+  });
+
+  it('spaces every block alike', () => {
+    for (const block of ['p', 'ol', 'pre', 'blockquote', 'table']) expect(rule(`.chat-markdown ${block}`), block).toMatch(/margin: 0 0 0\.625rem;/);
+  });
 });

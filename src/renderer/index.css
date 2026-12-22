@@ -652,7 +652,7 @@ select:not([multiple]):not([size]):not(.select-native) {
   border: 1px solid rgb(var(--ctp-surface0));
   padding: 0.5rem 0.75rem;
   border-radius: 0.5rem;
-  margin: 0 0 0.5rem;
+  margin: 0 0 0.625rem;
   overflow-x: auto;
 }
 .chat-markdown pre code { background: none; padding: 0; color: rgb(var(--ctp-subtext0)); }
@@ -673,7 +673,9 @@ code.chat-file-chip:hover { background: rgb(var(--ctp-surface1)); }
 /* A path chat can't show (missing, not a regular file): visible, not clickable; the title says why. */
 .chat-file-chip-muted { color: rgb(var(--ctp-overlay1)); text-decoration: underline dashed rgb(var(--ctp-surface2)); text-underline-offset: 2px; cursor: help; }
 .chat-markdown strong { color: rgb(var(--ctp-emphasis)); font-weight: 600; }
-/* A bold link still looks like a link. */
+/* Bold on the callout's fill takes the text color: emphasis falls short of 4.5:1 there in some light themes. */
+.chat-markdown p:where(.chat-needs-you) strong { color: rgb(var(--ctp-text)); }
+/* A bold link still looks like a link, in a callout too: this must come after the rule above. */
 .chat-markdown a strong { color: inherit; }
 /* Labels and callouts, tagged by lead-ins.ts. :where() keeps the first and last block's margin resets winning. */
 .chat-markdown strong.chat-lead-in { font-weight: 700; }
@@ -688,9 +690,8 @@ code.chat-file-chip:hover { background: rgb(var(--ctp-surface1)); }
   color: rgb(var(--ctp-text));
 }
 /* The edge carries the color. The fill stays faint so body text keeps 4.5:1 in every theme: CALLOUT_FILL_ALPHA in theme-contrast.ts. */
-.chat-markdown .chat-needs-you > .chat-lead-in { color: rgb(var(--ctp-text)); }
-.chat-markdown blockquote { border-left: 2px solid rgb(var(--ctp-surface1)); padding-left: 0.75rem; color: rgb(var(--ctp-subtext0)); margin: 0 0 0.5rem; }
-.chat-markdown table { display: block; width: max-content; max-width: 100%; overflow-x: auto; border-collapse: collapse; margin: 0 0 0.5rem; font-size: 0.8125rem; }
+.chat-markdown blockquote { border-left: 2px solid rgb(var(--ctp-surface1)); padding-left: 0.75rem; color: rgb(var(--ctp-subtext0)); margin: 0 0 0.625rem; }
+.chat-markdown table { display: block; width: max-content; max-width: 100%; overflow-x: auto; border-collapse: collapse; margin: 0 0 0.625rem; font-size: 0.8125rem; }
 /* Cells keep whole words: a wide table scrolls in its own box rather than squeezing to letters. */
 .chat-markdown th,
 .chat-markdown td { border: 1px solid rgb(var(--ctp-surface1)); padding: 0.25rem 0.5rem; text-align: left; overflow-wrap: normal; }
