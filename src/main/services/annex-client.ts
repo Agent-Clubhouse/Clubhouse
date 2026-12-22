@@ -3,22 +3,23 @@ import { selectedHostRequest, selectedHostErrorCode, marketplaceErrorCode } from
 import { RECONNECT_BASE_MS, RECONNECT_MAX_MS, RECONNECT_JITTER } from './backoff-constants';
 import { isRemoteHookRequest, isRemoteHookReply, HOOK_REMOTE_LIMITS, type RemoteHookRequest, type RemoteHookReply } from '../../shared/remote-managed-hooks';
 import type { VoiceBrokerHeartbeat } from '../../shared/voice-broker';
-import { MANAGED_MCPS_PREFIX, MANAGED_MCP_CONTROL_BYTES, isManagedMcpHeader, isLocalManagedMcpChange, isManagedMcpAdmission, isManagedMcpReceipt, type LocalManagedMcpView, type LocalManagedMcpChange, type ManagedMcpChange } from '../../shared/remote-managed-mcps';
+import { MANAGED_MCPS_PREFIX, isManagedMcpHeader, isLocalManagedMcpChange, isManagedMcpAdmission, isManagedMcpReceipt } from '../../shared/remote-managed-mcps';
 import { encodeManagedMcpDraft, parseManagedMcpDraft } from './managed-mcp-payload';
 import { finishHumanGroupRoleChange, isHumanGroupRolesView, isHumanGroupRoleChange, HUMAN_GROUP_ROLES_LIMITS, type HumanGroupRolesView, type HumanGroupRoleChange } from '../../shared/human-group-roles';
-import { MANAGED_TEMPLATES_PREFIX, MANAGED_TEMPLATES_BYTES, isTemplateTarget, isTemplateView, isTemplateChange, isTemplateAdmission, isTemplateReceipt, sameTemplateTarget, type TemplateTarget, type LocalTemplateView, type LocalTemplateChange } from '../../shared/remote-managed-templates';
+import { MANAGED_TEMPLATES_PREFIX, MANAGED_TEMPLATES_BYTES, isTemplateTarget, isTemplateView, isTemplateChange, isTemplateAdmission, isTemplateReceipt, sameTemplateTarget, type TemplateTarget } from '../../shared/remote-managed-templates';
 import { GROUP_DELETE_PREFIX as DELETE_PREFIX, GROUP_DELETE_LIMITS as DELETE_LIMITS, isGroupDeleteView, isGroupDeleteChange, isGroupDeleteAdmission, isGroupDeleteReceipt, type LocalGroupDeleteView, type LocalGroupDeleteChange, type GroupDeleteAdmission, type GroupDeleteReceipt, type GroupDeleteSummary } from '../../shared/remote-group-delete';
-import { MANAGED_SKILLS_PREFIX, MANAGED_SKILL_CONTROL_BYTES, MANAGED_PAYLOAD_LIMITS, isManagedSkillHeader, isManagedPayloadChunk, isManagedPayloadDescriptor, isLocalManagedSkillChange, isManagedSkillAdmission, isManagedSkillReceipt, type LocalManagedSkillView, type LocalManagedSkillChange, type ManagedSkillChange } from '../../shared/remote-managed-payloads';
+import { MANAGED_SKILLS_PREFIX, isManagedSkillHeader, isLocalManagedSkillChange, isManagedSkillAdmission, isManagedSkillReceipt, type ManagedSkillDraft } from '../../shared/remote-managed-payloads';
 import { parseManagedSkillDraft } from './managed-skill-payload';
 import { canonicalHash } from './asset-catalog/canonical-hash';
-import { MANAGED_PARTS_PREFIX, MANAGED_PARTS_LIMITS, isManagedPartTarget, sameManagedPartTarget, isManagedPartView, isManagedPartChange, isManagedPartAdmission, isManagedPartReceipt, type ManagedPartTarget, type LocalManagedPartView, type LocalManagedPartChange } from '../../shared/remote-managed-parts';
-import { MANAGED_SETUP_PREFIX, MANAGED_SETUP_LIMITS, isManagedSetupTarget, sameManagedSetupTarget, isManagedSetupView, isManagedSetupChange, isManagedSetupAdmission, isManagedSetupReceipt, type ManagedSetupTarget, type LocalManagedSetupView, type LocalManagedSetupChange } from '../../shared/remote-managed-setup';
+import { agentSubject, createReviewedOperations, type DocumentScope } from './annex-reviewed-operations';
+import { MANAGED_PARTS_PREFIX, MANAGED_PARTS_LIMITS, isManagedPartTarget, sameManagedPartTarget, isManagedPartView, isManagedPartChange, isManagedPartAdmission, isManagedPartReceipt, type ManagedPartTarget } from '../../shared/remote-managed-parts';
+import { MANAGED_SETUP_PREFIX, MANAGED_SETUP_LIMITS, isManagedSetupTarget, sameManagedSetupTarget, isManagedSetupView, isManagedSetupChange, isManagedSetupAdmission, isManagedSetupReceipt, type ManagedSetupTarget } from '../../shared/remote-managed-setup';
 import { isAgentLaunchCatalogTarget, isAgentLaunchCatalogView, isLaunchCatalog, isLaunchCatalogIds, LAUNCH_CATALOG_PREFIX, LAUNCH_CATALOG_LIMITS, type AgentLaunchCatalogTarget } from '../../shared/remote-agent-launch-catalog';
 import { parseProjectLinksOp, type ProjectLinksOp, type ProjectLinksView } from '../../shared/project-links';
 import type { ImportRetirementReview, ImportStatus, ImportUserResult } from '../../shared/project-import';
 import type { RemoteLaunchWrapperWriteResult } from '../../shared/remote-project-management';
 import { DELETE_PATCH_ARTIFACT_RESPONSE_MAX_BYTES } from '../../shared/delete-patch-recovery';
-import { CHECKPOINT_ERROR_PREFIX, CHECKPOINT_LIMITS, isCheckpointView, isCheckpointAdmission, isCheckpointReceipt, sameCheckpointTarget, type CheckpointTarget, type CheckpointChange } from '../../shared/remote-checkpoint-operation';
+import { CHECKPOINT_ERROR_PREFIX, CHECKPOINT_LIMITS, isCheckpointView, isCheckpointAdmission, isCheckpointReceipt, sameCheckpointTarget, type CheckpointTarget } from '../../shared/remote-checkpoint-operation';
 import { notePairingRenewed } from './annex-pairing-renewal';
 import { isAgentSessionResumeResult, type AgentSessionResumeResult } from '../../shared/agent-session-resume';
 import { UPDATE_RECOVERY_PATH, isUpdateRecovery, isUpdateRecoveryAction, type UpdateRecovery, type UpdateRecoveryAction } from '../../shared/annex-update-recovery';
@@ -510,8 +511,8 @@ import { AGENT_HELPER_TEMPLATE_LIMITS, isAgentHelperTemplateView, isAgentHelperT
 import { HOST_OPERATION_LIMITS } from '../../shared/remote-host-operation';
 import { HANDOFF_ARTIFACT_LIMITS, HANDOFF_ARTIFACT_ROUTES } from '../../shared/handoff-artifacts';
 import { HandoffArtifactError } from './handoff-artifact-errors';
-import { AGENT_ICON_ERROR_PREFIX, isAgentIconAdmission, isAgentIconReceipt, isAgentIconView, sameAgentIconTarget, type AgentIconChange, type AgentIconTarget } from '../../shared/remote-agent-icon';
-import { FOLDER_SETTING_ERROR_PREFIX, isFolderSettingAdmission, isFolderSettingReceipt, isFolderSettingsView, FOLDER_SETTING_LIMITS, sameFolderSettingTarget, type FolderSettingChange, type FolderSettingTarget } from '../../shared/remote-folder-setting';
+import { AGENT_ICON_ERROR_PREFIX, isAgentIconAdmission, isAgentIconReceipt, isAgentIconView, sameAgentIconTarget, type AgentIconAdmission, type AgentIconChange, type AgentIconTarget } from '../../shared/remote-agent-icon';
+import { FOLDER_SETTING_ERROR_PREFIX, isFolderSettingAdmission, isFolderSettingReceipt, isFolderSettingsView, FOLDER_SETTING_LIMITS, sameFolderSettingTarget, type FolderSettingTarget } from '../../shared/remote-folder-setting';
 import { ANNEX_STREAM_SCOPE_FRAME, isAnnexStreamScope } from '../../shared/annex-stream-scope';
 import { TerminalDropClient, type LocalTerminalDropIntent } from './terminal-file-drop-client';
 import type { LocalTerminalDropOperation, TerminalDropManifest } from '../../shared/terminal-file-drop';
@@ -524,12 +525,12 @@ import { GROUP_SCOPE_ERROR_PREFIX, GROUP_SCOPE_LIMITS, encodeGroupScopeQuery, is
 import type { GroupProjectScope } from '../../shared/group-project-types';
 import { AGENT_INSTRUCTIONS_ERROR_PREFIX, AGENT_INSTRUCTIONS_LIMITS, isAgentInstructionsView, isAgentInstructionsChange, isAgentInstructionsTarget,
   isAgentInstructionsAdmission, isAgentInstructionsReceipt, sameAgentInstructionsTarget,
-  type AgentInstructionsTarget, type LocalAgentInstructionsChange, type LocalAgentInstructionsView } from '../../shared/remote-agent-instructions';
-import { AGENT_PROVIDER_MCP_ERROR_PREFIX, AGENT_PROVIDER_MCP_LIMITS, isAgentProviderMcpView, isAgentProviderMcpChange, isAgentProviderMcpChangeShape, providerMcpMessageFits, isAgentProviderMcpTarget, isAgentProviderMcpAdmission, isAgentProviderMcpReceipt, sameAgentProviderMcpTarget, type AgentProviderMcpTarget, type LocalAgentProviderMcpChange, type LocalAgentProviderMcpView } from '../../shared/remote-agent-provider-mcp';
-import { AGENT_PERMISSIONS_ERROR_PREFIX, AGENT_PERMISSIONS_LIMITS, isAgentPermissionsView, isAgentPermissionsChange, isAgentPermissionsChangeShape, permissionsMessageFits, isAgentPermissionsTarget, isAgentPermissionsAdmission, isAgentPermissionsReceipt, sameAgentPermissionsTarget, type AgentPermissionsTarget, type LocalAgentPermissionsChange, type LocalAgentPermissionsView } from '../../shared/remote-agent-permissions';
+  type AgentInstructionsTarget } from '../../shared/remote-agent-instructions';
+import { AGENT_PROVIDER_MCP_ERROR_PREFIX, AGENT_PROVIDER_MCP_LIMITS, isAgentProviderMcpView, isAgentProviderMcpChange, isAgentProviderMcpChangeShape, providerMcpMessageFits, isAgentProviderMcpTarget, isAgentProviderMcpAdmission, isAgentProviderMcpReceipt, sameAgentProviderMcpTarget, type AgentProviderMcpTarget } from '../../shared/remote-agent-provider-mcp';
+import { AGENT_PERMISSIONS_ERROR_PREFIX, AGENT_PERMISSIONS_LIMITS, isAgentPermissionsView, isAgentPermissionsChange, isAgentPermissionsChangeShape, permissionsMessageFits, isAgentPermissionsTarget, isAgentPermissionsAdmission, isAgentPermissionsReceipt, sameAgentPermissionsTarget, type AgentPermissionsTarget } from '../../shared/remote-agent-permissions';
 import { AGENT_PROVIDER_SKILLS_ERROR_PREFIX, AGENT_PROVIDER_SKILLS_LIMITS, isAgentProviderSkillsAgent, isAgentProviderSkillsInventory,
   isAgentProviderSkillsView, isAgentProviderSkillsChange, isAgentProviderSkillsTarget, isAgentProviderSkillsAdmission, isAgentProviderSkillsReceipt, sameAgentProviderSkillsTarget,
-  type AgentProviderSkillsAgent, type AgentProviderSkillsTarget, type LocalAgentProviderSkillsChange, type LocalAgentProviderSkillsView } from '../../shared/remote-agent-provider-skills';
+  type AgentProviderSkillsAgent, type AgentProviderSkillsTarget } from '../../shared/remote-agent-provider-skills';
 import type { RemoteFileWatchUpdate } from '../../shared/remote-file-watch';
 import { RemoteDeletePatchClient } from './remote-delete-patch-client';
 import { DELETE_PATCH_RESPONSE_BYTES } from '../../shared/delete-patch-wire';
@@ -7453,7 +7454,7 @@ export function startClient(): void {
 export function stopClient(): void {
   controllerReadsRunning = false;
   // Instructions admissions belong to an original live document/transport, never a restarted client.
-  for (const [id, record] of hostOperationLeases) if (record.instructions) hostOperationLeases.delete(id);
+  reviewedOperations.retireDocuments();
   abortSatelliteRequests();
   for (const sat of satellites.values()) retireSatelliteStream(sat);
   abortControllerReads();
@@ -7640,75 +7641,36 @@ async function hostOperationRequest(host: string, prefix: string, route: string,
   return selectedHostRequest(requestSatelliteRaw, host, `/api/v1/${route}`, body, body !== undefined, { timeoutMs: 60_000, maxResponseBytes, okStatuses: [200, 202], notFoundCode: `${prefix}_not_supported_or_outcome_unknown`, refusedCode: `${prefix}_request_refused`, errorCode: (value, fallback) => { const code = selectedHostErrorCode(/^[a-z_]{1,100}$/)(value, fallback); return code.startsWith(`${prefix}_`) ? code : fallback; }, fatalUtf8: true, invalidResponseCode: `${prefix}_invalid_response` }, document && { signal: document.signal, beforeRequest: () => document.current(), afterRequest: () => document.current() });
 }
 /** Main-only physical document witness. The nonce is never accepted from a renderer or sent to a host. */
-export interface InstructionDocumentScope { nonce: string; signal: AbortSignal; current(): void }
-interface InstructionLeaseOwner { document: string; statusExpires: number }
-const hostOperationLeases = new Map<string, { host: string; prefix: string; subject: unknown; token: string; current: () => boolean; expires: number; used: boolean; instructions?: InstructionLeaseOwner }>();
-const instructionProofKey = randomBytes(32);
+export type InstructionDocumentScope = DocumentScope;
 // Object identity is private too: replacing a same-id satellite must not revive an old view.
-const instructionTransportIdentities = new WeakMap<SatelliteConnectionInternal, string>();
-function instructionTransport(host: string): SatelliteRequestLease {
+const satelliteIdentities = new WeakMap<SatelliteConnectionInternal, string>();
+function satelliteIdentity(satellite: SatelliteConnectionInternal): string {
+  let identity = satelliteIdentities.get(satellite);
+  if (!identity) { identity = randomBytes(16).toString('hex'); satelliteIdentities.set(satellite, identity); }
+  return identity;
+}
+/** The connection a request to this host would use now, or undefined when there is none. */
+function captureTransport(host: string): SatelliteRequestLease | undefined {
   const fingerprint = host.toLowerCase(), satellite = satelliteFor(fingerprint);
   const via = directSatelliteReady(fingerprint) ? 'direct' : reverseControllerReadReady(fingerprint) ? 'reverse' : undefined;
-  if (!via) throw new Error('agent_instructions_transport_retired');
-  const lease: SatelliteRequestLease = { fingerprint, via, trust: controllerReadTrust(fingerprint), satellite,
+  return via && { fingerprint, via, trust: controllerReadTrust(fingerprint), satellite,
     connectionEpoch: satellite ? connectionEpochs.get(satellite.id) ?? 0 : 0, linkEpoch: annexControl.getAcceptedLinkEpoch(fingerprint), controller: new AbortController() };
-  if (!satelliteRequestCurrent(lease)) throw new Error('agent_instructions_transport_retired');
+}
+function instructionTransport(host: string): SatelliteRequestLease {
+  const lease = captureTransport(host);
+  if (!lease || !satelliteRequestCurrent(lease)) throw new Error('agent_instructions_transport_retired');
   return lease;
 }
-function instructionReadProof(lease: SatelliteRequestLease, document: InstructionDocumentScope, target: AgentInstructionsTarget | TemplateTarget, revision: string): string {
-  document.current();
-  if (document.signal.aborted || !satelliteRequestCurrent(lease)) throw new Error('agent_instructions_transport_retired');
-  let identity: string | undefined;
-  if (lease.satellite) {
-    identity = instructionTransportIdentities.get(lease.satellite);
-    if (!identity) { identity = randomBytes(16).toString('hex'); instructionTransportIdentities.set(lease.satellite, identity); }
-  }
-  return createHmac('sha256', instructionProofKey).update(JSON.stringify([lease.fingerprint, lease.via, lease.trust, identity,
-    lease.connectionEpoch, lease.via === 'reverse' ? lease.linkEpoch : 0, document.nonce, ...('projectId' in target ? [target.projectId, target.agentId, 'name' in target ? target.name : null] : [{ feature: MANAGED_TEMPLATES_PREFIX, templateId: target.templateId ?? null }, null, null]), revision])).digest('hex');
-}
-function instructionDocumentCurrent(document: InstructionDocumentScope): boolean {
-  try { document.current(); return !document.signal.aborted; }
-  catch {
-    // telemetry-exempt: retired document; never log its private nonce or response.
-    return false;
-  }
-}
-let hostOperationsPending = 0;
-async function reviewHostOperation(host: string, prefix: string, route: string, subject: unknown, body: unknown, maxResponseBytes: number, valid: (v: unknown) => v is { operation: string; admission: string },
-  instruction?: { document: InstructionDocumentScope; readProof: string; target: AgentInstructionsTarget | TemplateTarget; revision: string }) {
-  for (const [id, record] of hostOperationLeases) if ((record.instructions && record.used ? record.instructions.statusExpires : record.expires) <= performance.now()) hostOperationLeases.delete(id);
-  if (hostOperationLeases.size + hostOperationsPending >= HOST_OPERATION_LIMITS.records) throw new Error(`${prefix}_busy`);
-  const fingerprint = host.toLowerCase(), satellite = satelliteFor(fingerprint);
-  const via = directSatelliteReady(fingerprint) ? 'direct' : reverseControllerReadReady(fingerprint) ? 'reverse' : undefined;
-  if (!via) throw new Error(`${prefix}_transport_retired`);
-  const lease: SatelliteRequestLease = { fingerprint, via, trust: controllerReadTrust(fingerprint), satellite,
-    connectionEpoch: satellite ? connectionEpochs.get(satellite.id) ?? 0 : 0, linkEpoch: annexControl.getAcceptedLinkEpoch(fingerprint), controller: new AbortController() };
-  if (instruction) {
-    const proof = instruction.readProof;
-    if (!([AGENT_INSTRUCTIONS_ERROR_PREFIX, AGENT_PROVIDER_SKILLS_ERROR_PREFIX, AGENT_PROVIDER_MCP_ERROR_PREFIX, AGENT_PERMISSIONS_ERROR_PREFIX, MANAGED_SETUP_PREFIX, MANAGED_PARTS_PREFIX, MANAGED_TEMPLATES_PREFIX, MANAGED_SKILLS_PREFIX, MANAGED_MCPS_PREFIX] as string[]).includes(prefix) || !/^[a-f0-9]{64}$/.test(proof)
-      || !timingSafeEqual(Buffer.from(proof, 'hex'), Buffer.from(instructionReadProof(lease, instruction.document, instruction.target, instruction.revision), 'hex'))) throw new Error(`${prefix}_read_retired`);
-  }
-  const expires = performance.now() + HOST_OPERATION_LIMITS.admissionMs;
-  hostOperationsPending++;
-  try {
-    const result = await hostOperationRequest(host, prefix, route, maxResponseBytes, body, instruction?.document);
-    if (!valid(result)) throw new Error(`${prefix}_invalid_response`);
-    if (!satelliteRequestCurrent(lease)) throw new Error(`${prefix}_transport_retired`);
-    hostOperationLeases.set(result.operation, { host: fingerprint, prefix, subject: structuredClone(subject), token: result.admission,
-      current: () => satelliteRequestCurrent(lease) && (!instruction || instructionDocumentCurrent(instruction.document)), expires, used: false,
-      ...(instruction && { instructions: { document: instruction.document.nonce, statusExpires: expires } }) });
-    return result;
-  } finally { hostOperationsPending--; }
-}
-async function submitHostOperation(host: string, prefix: string, route: string, subject: unknown, same: (a: never, b: never) => boolean, commit: { operation: string; admission: string }, document?: InstructionDocumentScope, maxResponseBytes: number = HOST_OPERATION_LIMITS.responseBytes) {
-  const lease = hostOperationLeases.get(commit.operation);
-  if (!lease || lease.used || lease.host !== host.toLowerCase() || lease.prefix !== prefix || lease.token !== commit.admission
-    || !(same as (a: unknown, b: unknown) => boolean)(lease.subject, subject) || lease.expires <= performance.now() || !lease.current()
-    || lease.instructions && (!document || document.nonce !== lease.instructions.document || !instructionDocumentCurrent(document))) throw new Error(`${prefix}_transport_retired`);
-  lease.used = true; // Even a lost result permits only a GET, never a second POST from this admission.
-  if (lease.instructions) lease.instructions.statusExpires = performance.now() + HOST_OPERATION_LIMITS.receiptMs;
-  return hostOperationRequest(host, prefix, route, maxResponseBytes, { operation: commit.operation, admission: commit.admission }, document);
-}
+const reviewedOperations = createReviewedOperations({
+  capture(host) {
+    const lease = captureTransport(host);
+    return lease && { host: lease.fingerprint, current: () => satelliteRequestCurrent(lease),
+      identity: () => [lease.fingerprint, lease.via, lease.trust, lease.satellite && satelliteIdentity(lease.satellite), lease.connectionEpoch, lease.via === 'reverse' ? lease.linkEpoch : 0] };
+  },
+  request: hostOperationRequest,
+});
+const agentRoute = (target: { projectId: string; agentId: string }) => `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}`;
+const partRoute = (target: ManagedPartTarget) => target.partId ? `parts/${encodeURIComponent(target.partId)}` : 'new';
 
 /** Read-only, original window/pair/transport-bound; never grants review or submit authority. */
 export async function requestNotificationSettings(host: string, document: InstructionDocumentScope): Promise<RemoteNotificationSnapshot> {
@@ -7747,272 +7709,43 @@ export async function requestOtherAppPreferences(host: string, document: Instruc
   if (!isOtherAppPreferences(result)) throw new Error('other_app_preferences_invalid_response');
   return result;
 }
-export async function requestAgentInstructions(host: string, target: AgentInstructionsTarget, document: InstructionDocumentScope): Promise<LocalAgentInstructionsView> {
-  if (!isAgentInstructionsTarget(target)) throw new Error('agent_instructions_invalid');
-  const lease = instructionTransport(host); document.current();
-  const result = await hostOperationRequest(host, AGENT_INSTRUCTIONS_ERROR_PREFIX, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/instructions`, AGENT_INSTRUCTIONS_LIMITS.encodedBytes, undefined, document);
-  if (!isAgentInstructionsView(result, target)) throw new Error('agent_instructions_invalid_response');
-  return { ...result, readProof: instructionReadProof(lease, document, target, result.revision) };
-}
-export async function reviewAgentInstructions(host: string, change: LocalAgentInstructionsChange, document: InstructionDocumentScope) {
-  const { readProof, ...raw } = change;
-  if (!isAgentInstructionsChange(raw) || typeof readProof !== 'string') throw new Error('agent_instructions_invalid');
-  const { target, ...body } = raw;
-  const result = await reviewHostOperation(host, AGENT_INSTRUCTIONS_ERROR_PREFIX, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/instructions/reviews`, target, body,
-    AGENT_INSTRUCTIONS_LIMITS.encodedBytes, (v): v is { operation: string; admission: string } => isAgentInstructionsAdmission(v, raw),
-    { document, readProof, target, revision: raw.revision });
-  if (!isAgentInstructionsAdmission(result, raw)) throw new Error('agent_instructions_invalid_response');
-  return result;
-}
-export async function submitAgentInstructions(host: string, target: AgentInstructionsTarget, commit: { operation: string; admission: string }, document: InstructionDocumentScope) {
-  const result = await submitHostOperation(host, AGENT_INSTRUCTIONS_ERROR_PREFIX, 'agent-instructions/operations', target, sameAgentInstructionsTarget, commit, document);
-  if (!isAgentInstructionsReceipt(result, target, commit.operation)) throw new Error('agent_instructions_invalid_response');
-  return result;
-}
-export async function requestAgentInstructionsOutcome(host: string, target: AgentInstructionsTarget, operation: string, document: InstructionDocumentScope) {
-  const lease = hostOperationLeases.get(operation);
-  if (!lease || lease.prefix !== AGENT_INSTRUCTIONS_ERROR_PREFIX || lease.host !== host.toLowerCase() || !lease.instructions || !lease.used
-    || lease.instructions.document !== document.nonce || !instructionDocumentCurrent(document) || !lease.current() || lease.instructions.statusExpires <= performance.now()
-    || !sameAgentInstructionsTarget(lease.subject as AgentInstructionsTarget, target)) throw new Error('agent_instructions_transport_retired');
-  const result = await hostOperationRequest(host, AGENT_INSTRUCTIONS_ERROR_PREFIX, `agent-instructions/operations/${encodeURIComponent(operation)}`, HOST_OPERATION_LIMITS.responseBytes, undefined, document);
-  if (!lease.current() || !isAgentInstructionsReceipt(result, target, operation)) throw new Error('agent_instructions_invalid_response');
-  return result;
-}
-const templatesRoute = (target: TemplateTarget) => `app/managed-templates/${target.templateId ? `templates/${encodeURIComponent(target.templateId)}` : 'new'}`;
-export async function requestManagedTemplates(host: string, target: TemplateTarget, document: InstructionDocumentScope): Promise<LocalTemplateView> {
-  if (!isTemplateTarget(target)) throw new Error('managed_templates_invalid');
-  const lease = instructionTransport(host); document.current();
-  const result = await hostOperationRequest(host, MANAGED_TEMPLATES_PREFIX, templatesRoute(target), MANAGED_TEMPLATES_BYTES, undefined, document);
-  if (!isTemplateView(result, target)) throw new Error('managed_templates_invalid_response');
-  return { ...result, readProof: instructionReadProof(lease, document, target, result.revision) };
-}
-export async function reviewManagedTemplates(host: string, change: LocalTemplateChange, document: InstructionDocumentScope) {
-  const { readProof, ...raw } = change;
-  if (!isTemplateChange(raw) || !/^[a-f0-9]{64}$/.test(readProof)) throw new Error('managed_templates_invalid');
-  const { target, ...body } = raw;
-  const result = await reviewHostOperation(host, MANAGED_TEMPLATES_PREFIX, templatesRoute(target) + '/reviews', target, body, MANAGED_TEMPLATES_BYTES,
-    (v): v is { operation: string; admission: string } => isTemplateAdmission(v, raw), { document, readProof, target, revision: raw.revision });
-  if (!isTemplateAdmission(result, raw)) throw new Error('managed_templates_invalid_response'); return result;
-}
-export async function submitManagedTemplates(host: string, target: TemplateTarget, commit: { operation: string; admission: string }, document: InstructionDocumentScope) {
-  const result = await submitHostOperation(host, MANAGED_TEMPLATES_PREFIX, 'managed-templates/operations', target, sameTemplateTarget, commit, document, MANAGED_TEMPLATES_BYTES);
-  if (!isTemplateReceipt(result, target, commit.operation)) throw new Error('managed_templates_invalid_response'); return result;
-}
-export async function requestManagedTemplatesOutcome(host: string, target: TemplateTarget, operation: string, document: InstructionDocumentScope) {
-  const lease = hostOperationLeases.get(operation);
-  if (!lease || lease.prefix !== MANAGED_TEMPLATES_PREFIX || lease.host !== host.toLowerCase() || !lease.instructions || !lease.used
-    || lease.instructions.document !== document.nonce || !instructionDocumentCurrent(document) || !lease.current() || lease.instructions.statusExpires <= performance.now()
-    || !sameTemplateTarget(lease.subject as TemplateTarget, target)) throw new Error('managed_templates_transport_retired');
-  const result = await hostOperationRequest(host, MANAGED_TEMPLATES_PREFIX, `managed-templates/operations/${encodeURIComponent(operation)}`, MANAGED_TEMPLATES_BYTES, undefined, document);
-  if (!lease.current() || !isTemplateReceipt(result, target, operation)) throw new Error('managed_templates_invalid_response'); return result;
-}
-
-export async function requestManagedSetup(host: string, target: ManagedSetupTarget, document: InstructionDocumentScope): Promise<LocalManagedSetupView> {
-  if (!isManagedSetupTarget(target)) throw new Error('managed_setup_invalid');
-  const lease = instructionTransport(host); document.current();
-  const result = await hostOperationRequest(host, MANAGED_SETUP_PREFIX, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/managed-setup`, MANAGED_SETUP_LIMITS.encodedBytes, undefined, document);
-  if (!isManagedSetupView(result, target)) throw new Error('managed_setup_invalid_response');
-  return { ...result, readProof: instructionReadProof(lease, document, target, result.revision) };
-}
-export async function reviewManagedSetup(host: string, change: LocalManagedSetupChange, document: InstructionDocumentScope) {
-  const { readProof, ...raw } = change;
-  if (!isManagedSetupChange(raw) || typeof readProof !== 'string') throw new Error('managed_setup_invalid');
-  const { target, ...body } = raw;
-  const result = await reviewHostOperation(host, MANAGED_SETUP_PREFIX, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/managed-setup/reviews`, target, body,
-    MANAGED_SETUP_LIMITS.encodedBytes, (v): v is { operation: string; admission: string } => isManagedSetupAdmission(v, raw),
-    { document, readProof, target, revision: raw.revision });
-  if (!isManagedSetupAdmission(result, raw)) throw new Error('managed_setup_invalid_response');
-  return result;
-}
-export async function submitManagedSetup(host: string, target: ManagedSetupTarget, commit: { operation: string; admission: string }, document: InstructionDocumentScope) {
-  const result = await submitHostOperation(host, MANAGED_SETUP_PREFIX, 'managed-setup/operations', target, sameManagedSetupTarget, commit, document);
-  if (!isManagedSetupReceipt(result, target, commit.operation)) throw new Error('managed_setup_invalid_response');
-  return result;
-}
-export async function requestManagedSetupOutcome(host: string, target: ManagedSetupTarget, operation: string, document: InstructionDocumentScope) {
-  const lease = hostOperationLeases.get(operation);
-  if (!lease || lease.prefix !== MANAGED_SETUP_PREFIX || lease.host !== host.toLowerCase() || !lease.instructions || !lease.used
-    || lease.instructions.document !== document.nonce || !instructionDocumentCurrent(document) || !lease.current() || lease.instructions.statusExpires <= performance.now()
-    || !sameManagedSetupTarget(lease.subject as ManagedSetupTarget, target)) throw new Error('managed_setup_transport_retired');
-  const result = await hostOperationRequest(host, MANAGED_SETUP_PREFIX, `managed-setup/operations/${encodeURIComponent(operation)}`, HOST_OPERATION_LIMITS.responseBytes, undefined, document);
-  if (!lease.current() || !isManagedSetupReceipt(result, target, operation)) throw new Error('managed_setup_invalid_response');
-  return result;
-}
-
-/** Main-only proof dimension, never sent in an HTTP body or supplied as a nonce by page code. */
-const managedPartsProofTarget = (target: ManagedPartTarget) => ({ ...target, name: JSON.stringify(['block', target.partId ?? null]) });
-const managedPartsRoute = (target: ManagedPartTarget) => `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/managed-blocks/${target.partId ? `parts/${encodeURIComponent(target.partId)}` : 'new'}`;
-export async function requestManagedParts(host: string, target: ManagedPartTarget, document: InstructionDocumentScope): Promise<LocalManagedPartView> {
-  if (!isManagedPartTarget(target)) throw new Error('managed_parts_invalid');
-  const lease = instructionTransport(host); document.current();
-  const result = await hostOperationRequest(host, MANAGED_PARTS_PREFIX, managedPartsRoute(target), MANAGED_PARTS_LIMITS.encodedBytes, undefined, document);
-  if (!isManagedPartView(result, target)) throw new Error('managed_parts_invalid_response');
-  return { ...result, readProof: instructionReadProof(lease, document, managedPartsProofTarget(target), result.revision) };
-}
-export async function reviewManagedParts(host: string, change: LocalManagedPartChange, document: InstructionDocumentScope) {
-  const { readProof, ...raw } = change;
-  if (!isManagedPartChange(raw) || typeof readProof !== 'string') throw new Error('managed_parts_invalid');
-  const { target, ...body } = raw;
-  const result = await reviewHostOperation(host, MANAGED_PARTS_PREFIX, managedPartsRoute(target) + '/reviews', target, body,
-    MANAGED_PARTS_LIMITS.encodedBytes, (v): v is { operation: string; admission: string } => isManagedPartAdmission(v, raw),
-    { document, readProof, target: managedPartsProofTarget(target), revision: raw.revision });
-  if (!isManagedPartAdmission(result, raw)) throw new Error('managed_parts_invalid_response');
-  return result;
-}
-export async function submitManagedParts(host: string, target: ManagedPartTarget, commit: { operation: string; admission: string }, document: InstructionDocumentScope) {
-  const result = await submitHostOperation(host, MANAGED_PARTS_PREFIX, 'managed-parts/operations', target, sameManagedPartTarget, commit, document);
-  if (!isManagedPartReceipt(result, target, commit.operation)) throw new Error('managed_parts_invalid_response');
-  return result;
-}
-export async function requestManagedPartsOutcome(host: string, target: ManagedPartTarget, operation: string, document: InstructionDocumentScope) {
-  const lease = hostOperationLeases.get(operation);
-  if (!lease || lease.prefix !== MANAGED_PARTS_PREFIX || lease.host !== host.toLowerCase() || !lease.instructions || !lease.used
-    || lease.instructions.document !== document.nonce || !instructionDocumentCurrent(document) || !lease.current() || lease.instructions.statusExpires <= performance.now()
-    || !sameManagedPartTarget(lease.subject as ManagedPartTarget, target)) throw new Error('managed_parts_transport_retired');
-  const result = await hostOperationRequest(host, MANAGED_PARTS_PREFIX, `managed-parts/operations/${encodeURIComponent(operation)}`, HOST_OPERATION_LIMITS.responseBytes, undefined, document);
-  if (!lease.current() || !isManagedPartReceipt(result, target, operation)) throw new Error('managed_parts_invalid_response');
-  return result;
-}
-
-/** Main-only skills proof domain; page code never supplies a transport/document nonce. */
-const managedSkillsProofTarget = (target: ManagedPartTarget) => ({ ...target, name: JSON.stringify(['skill', target.partId ?? null]) });
-const managedSkillsRoute = (target: ManagedPartTarget) => `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/managed-skills/${target.partId ? `parts/${encodeURIComponent(target.partId)}` : 'new'}`;
-export async function requestManagedSkills(host: string, target: ManagedPartTarget, document: InstructionDocumentScope): Promise<LocalManagedSkillView> {
-  if (!isManagedPartTarget(target)) throw new Error('managed_skills_invalid');
-  const lease = instructionTransport(host), route = managedSkillsRoute(target);
-  const current = () => { document.current(); if (!satelliteRequestCurrent(lease)) throw new Error('managed_skills_transport_retired'); };
-  current(); const header = await hostOperationRequest(host, MANAGED_SKILLS_PREFIX, route, 2 * 1024 * 1024, undefined, document); current();
-  if (!isManagedSkillHeader(header, target)) throw new Error('managed_skills_invalid_response');
-  const { payload, ...view } = header;
-  if (!payload || !header.part) return { ...view, part: null, readProof: instructionReadProof(lease, document, managedSkillsProofTarget(target), header.revision) };
-  const chunks: Buffer[] = []; let offset = 0;
-  do {
-    const chunk = await hostOperationRequest(host, MANAGED_SKILLS_PREFIX, `${route}/stages/${encodeURIComponent(payload.session)}/chunks?offset=${offset}`, MANAGED_SKILL_CONTROL_BYTES, undefined, document); current();
-    if (!isManagedPayloadChunk(chunk) || chunk.offset !== offset || chunk.total !== payload.bytes || chunk.digest !== payload.digest) throw new Error('managed_skills_invalid_response');
-    const bytes = Buffer.from(chunk.data, 'base64');
-    if (bytes.toString('base64') !== chunk.data || bytes.length !== chunk.next - offset || chunk.next < payload.bytes && chunk.next <= offset) throw new Error('managed_skills_invalid_response');
-    chunks.push(bytes); offset = chunk.next;
-  } while (offset < payload.bytes);
-  const bytes = Buffer.concat(chunks, payload.bytes);
-  if (createHash('sha256').update(bytes).digest('hex') !== payload.digest) throw new Error('managed_skills_invalid_response');
-  const draft = parseManagedSkillDraft(bytes, { builtin: header.part.builtin, preserve: true }); current();
-  if (draft.name !== header.part.name || draft.description !== header.part.description) throw new Error('managed_skills_invalid_response');
-  return { ...view, part: { ...header.part, content: draft.content }, readProof: instructionReadProof(lease, document, managedSkillsProofTarget(target), header.revision) };
-}
-export async function reviewManagedSkills(host: string, change: LocalManagedSkillChange, document: InstructionDocumentScope) {
-  if (!isLocalManagedSkillChange(change)) throw new Error('managed_skills_invalid');
-  const lease = instructionTransport(host), { target, revision, readProof, action } = change, route = managedSkillsRoute(target);
-  const current = () => { document.current(); if (!satelliteRequestCurrent(lease)) throw new Error('managed_skills_transport_retired'); };
-  const proof = () => {
-    current(); if (!timingSafeEqual(Buffer.from(readProof, 'hex'), Buffer.from(instructionReadProof(lease, document, managedSkillsProofTarget(target), revision), 'hex'))) throw new Error('managed_skills_read_retired');
-  };
-  proof(); const raw: ManagedSkillChange = { target, revision, action };
-  let expected: ReturnType<typeof parseManagedSkillDraft> | undefined;
-  if (change.draft) {
-    const bytes = Buffer.from(JSON.stringify(change.draft)); expected = parseManagedSkillDraft(bytes); proof();
-    const digest = createHash('sha256').update(bytes).digest('hex');
-    let stage = await hostOperationRequest(host, MANAGED_SKILLS_PREFIX, route + '/stages', MANAGED_SKILL_CONTROL_BYTES, { revision, bytes: bytes.length, digest }, document); proof();
-    if (!isManagedPayloadDescriptor(stage) || stage.mode !== 'write' || stage.state !== 'receiving' || stage.offset !== 0 || stage.bytes !== bytes.length || stage.digest !== digest) throw new Error('managed_skills_invalid_response');
-    const session = stage.session;
-    for (let offset = 0; offset < bytes.length; offset += MANAGED_PAYLOAD_LIMITS.chunkBytes) {
-      const next = Math.min(bytes.length, offset + MANAGED_PAYLOAD_LIMITS.chunkBytes);
-      stage = await hostOperationRequest(host, MANAGED_SKILLS_PREFIX, `${route}/stages/${encodeURIComponent(session)}/chunks`, MANAGED_SKILL_CONTROL_BYTES, { offset, data: bytes.subarray(offset, next).toString('base64') }, document); proof();
-      if (!isManagedPayloadDescriptor(stage) || stage.session !== session || stage.state !== 'receiving' || stage.mode !== 'write' || stage.bytes !== bytes.length || stage.offset !== next || stage.digest !== digest) throw new Error('managed_skills_invalid_response');
-    }
-    stage = await hostOperationRequest(host, MANAGED_SKILLS_PREFIX, `${route}/stages/${encodeURIComponent(session)}/seal`, MANAGED_SKILL_CONTROL_BYTES, {}, document); proof();
-    if (!isManagedPayloadDescriptor(stage) || stage.session !== session || stage.mode !== 'write' || stage.state !== 'sealed' || stage.bytes !== bytes.length || stage.offset !== bytes.length || stage.digest !== digest) throw new Error('managed_skills_invalid_response');
-    raw.stage = { session, digest };
-  }
-  const { target: _target, ...body } = raw;
-  const expectedBytes = expected?.content.files.reduce((n, f) => n + (f.encoding === 'base64' ? Buffer.from(f.content, 'base64').length : Buffer.byteLength(f.content)), 0);
-  const result = await reviewHostOperation(host, MANAGED_SKILLS_PREFIX, route + '/reviews', target, body, MANAGED_SKILL_CONTROL_BYTES,
-    (v): v is { operation: string; admission: string } => isManagedSkillAdmission(v, raw) && (!expected || v.summary.name === expected.name
-      && v.summary.description === expected.description && v.summary.skillName === expected.content.skillName && v.summary.files === expected.content.files.length
-      && v.summary.bytes === expectedBytes && v.summary.payloadHash === canonicalHash(expected.content)), { document, readProof, target: managedSkillsProofTarget(target), revision });
-  if (!isManagedSkillAdmission(result, raw)) throw new Error('managed_skills_invalid_response');
-  return result;
-}
-export async function submitManagedSkills(host: string, target: ManagedPartTarget, commit: { operation: string; admission: string }, document: InstructionDocumentScope) {
-  const result = await submitHostOperation(host, MANAGED_SKILLS_PREFIX, 'managed-skills/operations', target, sameManagedPartTarget, commit, document);
-  if (!isManagedSkillReceipt(result, target, commit.operation)) throw new Error('managed_skills_invalid_response'); return result;
-}
-export async function requestManagedSkillsOutcome(host: string, target: ManagedPartTarget, operation: string, document: InstructionDocumentScope) {
-  const lease = hostOperationLeases.get(operation);
-  if (!lease || lease.prefix !== MANAGED_SKILLS_PREFIX || lease.host !== host.toLowerCase() || !lease.instructions || !lease.used
-    || lease.instructions.document !== document.nonce || !instructionDocumentCurrent(document) || !lease.current() || lease.instructions.statusExpires <= performance.now()
-    || !sameManagedPartTarget(lease.subject as ManagedPartTarget, target)) throw new Error('managed_skills_transport_retired');
-  const result = await hostOperationRequest(host, MANAGED_SKILLS_PREFIX, `managed-skills/operations/${encodeURIComponent(operation)}`, HOST_OPERATION_LIMITS.responseBytes, undefined, document);
-  if (!lease.current() || !isManagedSkillReceipt(result, target, operation)) throw new Error('managed_skills_invalid_response'); return result;
-}
-
-/** Main-only skills proof domain; page code never supplies a transport/document nonce. */
-const managedMcpsProofTarget = (target: ManagedPartTarget) => ({ ...target, name: JSON.stringify(['mcp', target.partId ?? null]) });
-const managedMcpsRoute = (target: ManagedPartTarget) => `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/managed-mcps/${target.partId ? `parts/${encodeURIComponent(target.partId)}` : 'new'}`;
-export async function requestManagedMcps(host: string, target: ManagedPartTarget, document: InstructionDocumentScope): Promise<LocalManagedMcpView> {
-  if (!isManagedPartTarget(target)) throw new Error('managed_mcps_invalid');
-  const lease = instructionTransport(host), route = managedMcpsRoute(target);
-  const current = () => { document.current(); if (!satelliteRequestCurrent(lease)) throw new Error('managed_mcps_transport_retired'); };
-  current(); const header = await hostOperationRequest(host, MANAGED_MCPS_PREFIX, route, 2 * 1024 * 1024, undefined, document); current();
-  if (!isManagedMcpHeader(header, target)) throw new Error('managed_mcps_invalid_response');
-  const { payload, ...view } = header;
-  if (!payload || !header.part) return { ...view, part: null, readProof: instructionReadProof(lease, document, managedMcpsProofTarget(target), header.revision) };
-  const chunks: Buffer[] = []; let offset = 0;
-  do {
-    const chunk = await hostOperationRequest(host, MANAGED_MCPS_PREFIX, `${route}/stages/${encodeURIComponent(payload.session)}/chunks?offset=${offset}`, MANAGED_MCP_CONTROL_BYTES, undefined, document); current();
-    if (!isManagedPayloadChunk(chunk) || chunk.offset !== offset || chunk.total !== payload.bytes || chunk.digest !== payload.digest) throw new Error('managed_mcps_invalid_response');
-    const bytes = Buffer.from(chunk.data, 'base64');
-    if (bytes.toString('base64') !== chunk.data || bytes.length !== chunk.next - offset || chunk.next < payload.bytes && chunk.next <= offset) throw new Error('managed_mcps_invalid_response');
-    chunks.push(bytes); offset = chunk.next;
-  } while (offset < payload.bytes);
-  const bytes = Buffer.concat(chunks, payload.bytes);
-  if (createHash('sha256').update(bytes).digest('hex') !== payload.digest) throw new Error('managed_mcps_invalid_response');
-  const draft = parseManagedMcpDraft(bytes, { builtin: header.part.builtin, preserve: true }); current();
-  if (draft.name !== header.part.name || draft.description !== header.part.description) throw new Error('managed_mcps_invalid_response');
-  return { ...view, part: { ...header.part, content: draft.content }, readProof: instructionReadProof(lease, document, managedMcpsProofTarget(target), header.revision) };
-}
-export async function reviewManagedMcps(host: string, change: LocalManagedMcpChange, document: InstructionDocumentScope) {
-  if (!isLocalManagedMcpChange(change)) throw new Error('managed_mcps_invalid');
-  const lease = instructionTransport(host), { target, revision, readProof, action } = change, route = managedMcpsRoute(target);
-  const current = () => { document.current(); if (!satelliteRequestCurrent(lease)) throw new Error('managed_mcps_transport_retired'); };
-  const proof = () => {
-    current(); if (!timingSafeEqual(Buffer.from(readProof, 'hex'), Buffer.from(instructionReadProof(lease, document, managedMcpsProofTarget(target), revision), 'hex'))) throw new Error('managed_mcps_read_retired');
-  };
-  proof(); const raw: ManagedMcpChange = { target, revision, action };
-  let expected: ReturnType<typeof parseManagedMcpDraft> | undefined;
-  if (change.draft) {
-    const bytes = encodeManagedMcpDraft(change.draft); expected = parseManagedMcpDraft(bytes); proof();
-    const digest = createHash('sha256').update(bytes).digest('hex');
-    let stage = await hostOperationRequest(host, MANAGED_MCPS_PREFIX, route + '/stages', MANAGED_MCP_CONTROL_BYTES, { revision, bytes: bytes.length, digest }, document); proof();
-    if (!isManagedPayloadDescriptor(stage) || stage.mode !== 'write' || stage.state !== 'receiving' || stage.offset !== 0 || stage.bytes !== bytes.length || stage.digest !== digest) throw new Error('managed_mcps_invalid_response');
-    const session = stage.session;
-    for (let offset = 0; offset < bytes.length; offset += MANAGED_PAYLOAD_LIMITS.chunkBytes) {
-      const next = Math.min(bytes.length, offset + MANAGED_PAYLOAD_LIMITS.chunkBytes);
-      stage = await hostOperationRequest(host, MANAGED_MCPS_PREFIX, `${route}/stages/${encodeURIComponent(session)}/chunks`, MANAGED_MCP_CONTROL_BYTES, { offset, data: bytes.subarray(offset, next).toString('base64') }, document); proof();
-      if (!isManagedPayloadDescriptor(stage) || stage.session !== session || stage.state !== 'receiving' || stage.mode !== 'write' || stage.bytes !== bytes.length || stage.offset !== next || stage.digest !== digest) throw new Error('managed_mcps_invalid_response');
-    }
-    stage = await hostOperationRequest(host, MANAGED_MCPS_PREFIX, `${route}/stages/${encodeURIComponent(session)}/seal`, MANAGED_MCP_CONTROL_BYTES, {}, document); proof();
-    if (!isManagedPayloadDescriptor(stage) || stage.session !== session || stage.mode !== 'write' || stage.state !== 'sealed' || stage.bytes !== bytes.length || stage.offset !== bytes.length || stage.digest !== digest) throw new Error('managed_mcps_invalid_response');
-    raw.stage = { session, digest };
-  }
-  const { target: _target, ...body } = raw;
-  const result = await reviewHostOperation(host, MANAGED_MCPS_PREFIX, route + '/reviews', target, body, MANAGED_MCP_CONTROL_BYTES,
-    (v): v is { operation: string; admission: string } => isManagedMcpAdmission(v, raw) && (!expected || v.summary.name === expected.name
-      && v.summary.description === expected.description && v.summary.serverKey === expected.content.serverKey && v.summary.transport === expected.content.transport && v.summary.payloadHash === canonicalHash(expected.content)), { document, readProof, target: managedMcpsProofTarget(target), revision });
-  if (!isManagedMcpAdmission(result, raw)) throw new Error('managed_mcps_invalid_response');
-  return result;
-}
-export async function submitManagedMcps(host: string, target: ManagedPartTarget, commit: { operation: string; admission: string }, document: InstructionDocumentScope) {
-  const result = await submitHostOperation(host, MANAGED_MCPS_PREFIX, 'managed-mcps/operations', target, sameManagedPartTarget, commit, document);
-  if (!isManagedMcpReceipt(result, target, commit.operation)) throw new Error('managed_mcps_invalid_response'); return result;
-}
-export async function requestManagedMcpsOutcome(host: string, target: ManagedPartTarget, operation: string, document: InstructionDocumentScope) {
-  const lease = hostOperationLeases.get(operation);
-  if (!lease || lease.prefix !== MANAGED_MCPS_PREFIX || lease.host !== host.toLowerCase() || !lease.instructions || !lease.used
-    || lease.instructions.document !== document.nonce || !instructionDocumentCurrent(document) || !lease.current() || lease.instructions.statusExpires <= performance.now()
-    || !sameManagedPartTarget(lease.subject as ManagedPartTarget, target)) throw new Error('managed_mcps_transport_retired');
-  const result = await hostOperationRequest(host, MANAGED_MCPS_PREFIX, `managed-mcps/operations/${encodeURIComponent(operation)}`, HOST_OPERATION_LIMITS.responseBytes, undefined, document);
-  if (!lease.current() || !isManagedMcpReceipt(result, target, operation)) throw new Error('managed_mcps_invalid_response'); return result;
-}
+export const { read: requestAgentInstructions, review: reviewAgentInstructions, submit: submitAgentInstructions, outcome: requestAgentInstructionsOutcome } = reviewedOperations.forDocument({
+  prefix: AGENT_INSTRUCTIONS_ERROR_PREFIX, route: (target: AgentInstructionsTarget) => `${agentRoute(target)}/instructions`, operations: 'agent-instructions/operations',
+  bytes: AGENT_INSTRUCTIONS_LIMITS.encodedBytes, proofSubject: target => agentSubject(target),
+  isTarget: isAgentInstructionsTarget, sameTarget: sameAgentInstructionsTarget, isView: isAgentInstructionsView, isChange: isAgentInstructionsChange, isAdmission: isAgentInstructionsAdmission, isReceipt: isAgentInstructionsReceipt,
+});
+export const { read: requestManagedTemplates, review: reviewManagedTemplates, submit: submitManagedTemplates, outcome: requestManagedTemplatesOutcome } = reviewedOperations.forDocument({
+  prefix: MANAGED_TEMPLATES_PREFIX, route: (target: TemplateTarget) => `app/managed-templates/${target.templateId ? `templates/${encodeURIComponent(target.templateId)}` : 'new'}`, operations: 'managed-templates/operations',
+  bytes: MANAGED_TEMPLATES_BYTES, receiptBytes: MANAGED_TEMPLATES_BYTES, proofSubject: target => [{ feature: MANAGED_TEMPLATES_PREFIX, templateId: target.templateId ?? null }, null, null],
+  isTarget: isTemplateTarget, sameTarget: sameTemplateTarget, isView: isTemplateView, isChange: isTemplateChange, isAdmission: isTemplateAdmission, isReceipt: isTemplateReceipt,
+});
+export const { read: requestManagedSetup, review: reviewManagedSetup, submit: submitManagedSetup, outcome: requestManagedSetupOutcome } = reviewedOperations.forDocument({
+  prefix: MANAGED_SETUP_PREFIX, route: (target: ManagedSetupTarget) => `${agentRoute(target)}/managed-setup`, operations: 'managed-setup/operations',
+  bytes: MANAGED_SETUP_LIMITS.encodedBytes, proofSubject: target => agentSubject(target),
+  isTarget: isManagedSetupTarget, sameTarget: sameManagedSetupTarget, isView: isManagedSetupView, isChange: isManagedSetupChange, isAdmission: isManagedSetupAdmission, isReceipt: isManagedSetupReceipt,
+});
+export const { read: requestManagedParts, review: reviewManagedParts, submit: submitManagedParts, outcome: requestManagedPartsOutcome } = reviewedOperations.forDocument({
+  prefix: MANAGED_PARTS_PREFIX, route: (target: ManagedPartTarget) => `${agentRoute(target)}/managed-blocks/${partRoute(target)}`, operations: 'managed-parts/operations',
+  bytes: MANAGED_PARTS_LIMITS.encodedBytes, proofSubject: target => agentSubject(target, JSON.stringify(['block', target.partId ?? null])),
+  isTarget: isManagedPartTarget, sameTarget: sameManagedPartTarget, isView: isManagedPartView, isChange: isManagedPartChange, isAdmission: isManagedPartAdmission, isReceipt: isManagedPartReceipt,
+});
+export const { read: requestManagedSkills, review: reviewManagedSkills, submit: submitManagedSkills, outcome: requestManagedSkillsOutcome } = reviewedOperations.forStagedPart({
+  prefix: MANAGED_SKILLS_PREFIX, route: target => `${agentRoute(target)}/managed-skills/${partRoute(target)}`, operations: 'managed-skills/operations', kind: 'skill',
+  isHeader: isManagedSkillHeader, isLocalChange: isLocalManagedSkillChange, isAdmission: isManagedSkillAdmission, isReceipt: isManagedSkillReceipt,
+  encode: (draft: ManagedSkillDraft) => Buffer.from(JSON.stringify(draft)), parse: parseManagedSkillDraft,
+  describes({ summary }, { name, description, content }) {
+    const bytes = content.files.reduce((n, f) => n + (f.encoding === 'base64' ? Buffer.from(f.content, 'base64').length : Buffer.byteLength(f.content)), 0);
+    return summary.name === name && summary.description === description && summary.skillName === content.skillName && summary.files === content.files.length
+      && summary.bytes === bytes && summary.payloadHash === canonicalHash(content);
+  },
+});
+export const { read: requestManagedMcps, review: reviewManagedMcps, submit: submitManagedMcps, outcome: requestManagedMcpsOutcome } = reviewedOperations.forStagedPart({
+  prefix: MANAGED_MCPS_PREFIX, route: target => `${agentRoute(target)}/managed-mcps/${partRoute(target)}`, operations: 'managed-mcps/operations', kind: 'mcp',
+  isHeader: isManagedMcpHeader, isLocalChange: isLocalManagedMcpChange, isAdmission: isManagedMcpAdmission, isReceipt: isManagedMcpReceipt,
+  encode: encodeManagedMcpDraft, parse: parseManagedMcpDraft,
+  describes: ({ summary }, { name, description, content }) => summary.name === name && summary.description === description && summary.serverKey === content.serverKey
+    && summary.transport === content.transport && summary.payloadHash === canonicalHash(content),
+});
 
 export async function requestAgentProviderSkillsInventory(host: string, target: AgentProviderSkillsAgent, document: InstructionDocumentScope) {
   if (!isAgentProviderSkillsAgent(target)) throw new Error('agent_provider_skills_invalid');
@@ -8022,183 +7755,58 @@ export async function requestAgentProviderSkillsInventory(host: string, target: 
   return result;
 }
 
-export async function requestAgentProviderSkills(host: string, target: AgentProviderSkillsTarget, document: InstructionDocumentScope): Promise<LocalAgentProviderSkillsView> {
-  if (!isAgentProviderSkillsTarget(target)) throw new Error('agent_provider_skills_invalid');
-  const lease = instructionTransport(host); document.current();
-  const result = await hostOperationRequest(host, AGENT_PROVIDER_SKILLS_ERROR_PREFIX, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/skills/${encodeURIComponent(target.name)}`, AGENT_PROVIDER_SKILLS_LIMITS.encodedBytes, undefined, document);
-  if (!isAgentProviderSkillsView(result, target)) throw new Error('agent_provider_skills_invalid_response');
-  return { ...result, readProof: instructionReadProof(lease, document, target, result.revision) };
-}
-export async function reviewAgentProviderSkills(host: string, change: LocalAgentProviderSkillsChange, document: InstructionDocumentScope) {
-  const { readProof, ...raw } = change;
-  if (!isAgentProviderSkillsChange(raw) || typeof readProof !== 'string') throw new Error('agent_provider_skills_invalid');
-  const { target, ...body } = raw;
-  const result = await reviewHostOperation(host, AGENT_PROVIDER_SKILLS_ERROR_PREFIX, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/skills/${encodeURIComponent(target.name)}/reviews`, target, body,
-    AGENT_PROVIDER_SKILLS_LIMITS.encodedBytes, (v): v is { operation: string; admission: string } => isAgentProviderSkillsAdmission(v, raw),
-    { document, readProof, target, revision: raw.revision });
-  if (!isAgentProviderSkillsAdmission(result, raw)) throw new Error('agent_provider_skills_invalid_response');
-  return result;
-}
-export async function submitAgentProviderSkills(host: string, target: AgentProviderSkillsTarget, commit: { operation: string; admission: string }, document: InstructionDocumentScope) {
-  const result = await submitHostOperation(host, AGENT_PROVIDER_SKILLS_ERROR_PREFIX, 'agent-provider-skills/operations', target, sameAgentProviderSkillsTarget, commit, document);
-  if (!isAgentProviderSkillsReceipt(result, target, commit.operation)) throw new Error('agent_provider_skills_invalid_response');
-  return result;
-}
-export async function requestAgentProviderSkillsOutcome(host: string, target: AgentProviderSkillsTarget, operation: string, document: InstructionDocumentScope) {
-  const lease = hostOperationLeases.get(operation);
-  if (!lease || lease.prefix !== AGENT_PROVIDER_SKILLS_ERROR_PREFIX || lease.host !== host.toLowerCase() || !lease.instructions || !lease.used
-    || lease.instructions.document !== document.nonce || !instructionDocumentCurrent(document) || !lease.current() || lease.instructions.statusExpires <= performance.now()
-    || !sameAgentProviderSkillsTarget(lease.subject as AgentProviderSkillsTarget, target)) throw new Error('agent_provider_skills_transport_retired');
-  const result = await hostOperationRequest(host, AGENT_PROVIDER_SKILLS_ERROR_PREFIX, `agent-provider-skills/operations/${encodeURIComponent(operation)}`, HOST_OPERATION_LIMITS.responseBytes, undefined, document);
-  if (!lease.current() || !isAgentProviderSkillsReceipt(result, target, operation)) throw new Error('agent_provider_skills_invalid_response');
-  return result;
-}
-
-export async function requestAgentProviderMcp(host: string, target: AgentProviderMcpTarget, document: InstructionDocumentScope): Promise<LocalAgentProviderMcpView> {
-  if (!isAgentProviderMcpTarget(target)) throw new Error('agent_provider_mcp_invalid');
-  const lease = instructionTransport(host); document.current();
-  const result = await hostOperationRequest(host, AGENT_PROVIDER_MCP_ERROR_PREFIX, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/mcp-config`, AGENT_PROVIDER_MCP_LIMITS.encodedBytes, undefined, document);
-  if (!isAgentProviderMcpView(result, target)) throw new Error('agent_provider_mcp_invalid_response');
-  return { ...result, readProof: instructionReadProof(lease, document, target, result.revision) };
-}
-export async function reviewAgentProviderMcp(host: string, change: LocalAgentProviderMcpChange, document: InstructionDocumentScope) {
-  if (!change || typeof change !== 'object' || Array.isArray(change)) throw new Error('agent_provider_mcp_invalid');
-  const { readProof, ...raw } = change;
-  if (!isAgentProviderMcpChangeShape(raw) || typeof readProof !== 'string') throw new Error('agent_provider_mcp_invalid');
-  const { target, ...body } = raw;
-  if (!providerMcpMessageFits(body)) throw new Error('agent_provider_mcp_too_large');
-  if (!isAgentProviderMcpChange(raw)) throw new Error('agent_provider_mcp_invalid');
-  const result = await reviewHostOperation(host, AGENT_PROVIDER_MCP_ERROR_PREFIX, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/mcp-config/reviews`, target, body,
-    AGENT_PROVIDER_MCP_LIMITS.encodedBytes, (v): v is { operation: string; admission: string } => isAgentProviderMcpAdmission(v, raw),
-    { document, readProof, target, revision: raw.revision });
-  if (!isAgentProviderMcpAdmission(result, raw)) throw new Error('agent_provider_mcp_invalid_response');
-  return result;
-}
-export async function submitAgentProviderMcp(host: string, target: AgentProviderMcpTarget, commit: { operation: string; admission: string }, document: InstructionDocumentScope) {
-  const result = await submitHostOperation(host, AGENT_PROVIDER_MCP_ERROR_PREFIX, 'agent-provider-mcp/operations', target, sameAgentProviderMcpTarget, commit, document);
-  if (!isAgentProviderMcpReceipt(result, target, commit.operation)) throw new Error('agent_provider_mcp_invalid_response');
-  return result;
-}
-export async function requestAgentProviderMcpOutcome(host: string, target: AgentProviderMcpTarget, operation: string, document: InstructionDocumentScope) {
-  const lease = hostOperationLeases.get(operation);
-  if (!lease || lease.prefix !== AGENT_PROVIDER_MCP_ERROR_PREFIX || lease.host !== host.toLowerCase() || !lease.instructions || !lease.used
-    || lease.instructions.document !== document.nonce || !instructionDocumentCurrent(document) || !lease.current() || lease.instructions.statusExpires <= performance.now()
-    || !sameAgentProviderMcpTarget(lease.subject as AgentProviderMcpTarget, target)) throw new Error('agent_provider_mcp_transport_retired');
-  const result = await hostOperationRequest(host, AGENT_PROVIDER_MCP_ERROR_PREFIX, `agent-provider-mcp/operations/${encodeURIComponent(operation)}`, HOST_OPERATION_LIMITS.responseBytes, undefined, document);
-  if (!lease.current() || !isAgentProviderMcpReceipt(result, target, operation)) throw new Error('agent_provider_mcp_invalid_response');
-  return result;
-}
-
-export async function requestAgentPermissions(host: string, target: AgentPermissionsTarget, document: InstructionDocumentScope): Promise<LocalAgentPermissionsView> {
-  if (!isAgentPermissionsTarget(target)) throw new Error('agent_permissions_invalid');
-  const lease = instructionTransport(host); document.current();
-  const result = await hostOperationRequest(host, AGENT_PERMISSIONS_ERROR_PREFIX, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/permission-rules`, AGENT_PERMISSIONS_LIMITS.encodedBytes, undefined, document);
-  if (!isAgentPermissionsView(result, target)) throw new Error('agent_permissions_invalid_response');
-  return { ...result, readProof: instructionReadProof(lease, document, target, result.revision) };
-}
-export async function reviewAgentPermissions(host: string, change: LocalAgentPermissionsChange, document: InstructionDocumentScope) {
-  if (!change || typeof change !== 'object' || Array.isArray(change)) throw new Error('agent_permissions_invalid');
-  const { readProof, ...raw } = change;
-  if (!isAgentPermissionsChangeShape(raw) || typeof readProof !== 'string') throw new Error('agent_permissions_invalid');
-  const { target, ...body } = raw;
-  if (!permissionsMessageFits(body)) throw new Error('agent_permissions_too_large');
-  if (!isAgentPermissionsChange(raw)) throw new Error('agent_permissions_invalid');
-  const result = await reviewHostOperation(host, AGENT_PERMISSIONS_ERROR_PREFIX, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/permission-rules/reviews`, target, body,
-    AGENT_PERMISSIONS_LIMITS.encodedBytes, (v): v is { operation: string; admission: string } => isAgentPermissionsAdmission(v, raw),
-    { document, readProof, target, revision: raw.revision });
-  if (!isAgentPermissionsAdmission(result, raw)) throw new Error('agent_permissions_invalid_response');
-  return result;
-}
-export async function submitAgentPermissions(host: string, target: AgentPermissionsTarget, commit: { operation: string; admission: string }, document: InstructionDocumentScope) {
-  const result = await submitHostOperation(host, AGENT_PERMISSIONS_ERROR_PREFIX, 'agent-permissions/operations', target, sameAgentPermissionsTarget, commit, document);
-  if (!isAgentPermissionsReceipt(result, target, commit.operation)) throw new Error('agent_permissions_invalid_response');
-  return result;
-}
-export async function requestAgentPermissionsOutcome(host: string, target: AgentPermissionsTarget, operation: string, document: InstructionDocumentScope) {
-  const lease = hostOperationLeases.get(operation);
-  if (!lease || lease.prefix !== AGENT_PERMISSIONS_ERROR_PREFIX || lease.host !== host.toLowerCase() || !lease.instructions || !lease.used
-    || lease.instructions.document !== document.nonce || !instructionDocumentCurrent(document) || !lease.current() || lease.instructions.statusExpires <= performance.now()
-    || !sameAgentPermissionsTarget(lease.subject as AgentPermissionsTarget, target)) throw new Error('agent_permissions_transport_retired');
-  const result = await hostOperationRequest(host, AGENT_PERMISSIONS_ERROR_PREFIX, `agent-permissions/operations/${encodeURIComponent(operation)}`, HOST_OPERATION_LIMITS.responseBytes, undefined, document);
-  if (!lease.current() || !isAgentPermissionsReceipt(result, target, operation)) throw new Error('agent_permissions_invalid_response');
-  return result;
-}
+export const { read: requestAgentProviderSkills, review: reviewAgentProviderSkills, submit: submitAgentProviderSkills, outcome: requestAgentProviderSkillsOutcome } = reviewedOperations.forDocument({
+  prefix: AGENT_PROVIDER_SKILLS_ERROR_PREFIX, route: (target: AgentProviderSkillsTarget) => `${agentRoute(target)}/skills/${encodeURIComponent(target.name)}`, operations: 'agent-provider-skills/operations',
+  bytes: AGENT_PROVIDER_SKILLS_LIMITS.encodedBytes, proofSubject: target => agentSubject(target, target.name),
+  isTarget: isAgentProviderSkillsTarget, sameTarget: sameAgentProviderSkillsTarget, isView: isAgentProviderSkillsView, isChange: isAgentProviderSkillsChange, isAdmission: isAgentProviderSkillsAdmission, isReceipt: isAgentProviderSkillsReceipt,
+});
+export const { read: requestAgentProviderMcp, review: reviewAgentProviderMcp, submit: submitAgentProviderMcp, outcome: requestAgentProviderMcpOutcome } = reviewedOperations.forDocument({
+  prefix: AGENT_PROVIDER_MCP_ERROR_PREFIX, route: (target: AgentProviderMcpTarget) => `${agentRoute(target)}/mcp-config`, operations: 'agent-provider-mcp/operations',
+  bytes: AGENT_PROVIDER_MCP_LIMITS.encodedBytes, proofSubject: target => agentSubject(target), size: { isShape: isAgentProviderMcpChangeShape, fits: providerMcpMessageFits },
+  isTarget: isAgentProviderMcpTarget, sameTarget: sameAgentProviderMcpTarget, isView: isAgentProviderMcpView, isChange: isAgentProviderMcpChange, isAdmission: isAgentProviderMcpAdmission, isReceipt: isAgentProviderMcpReceipt,
+});
+export const { read: requestAgentPermissions, review: reviewAgentPermissions, submit: submitAgentPermissions, outcome: requestAgentPermissionsOutcome } = reviewedOperations.forDocument({
+  prefix: AGENT_PERMISSIONS_ERROR_PREFIX, route: (target: AgentPermissionsTarget) => `${agentRoute(target)}/permission-rules`, operations: 'agent-permissions/operations',
+  bytes: AGENT_PERMISSIONS_LIMITS.encodedBytes, proofSubject: target => agentSubject(target), size: { isShape: isAgentPermissionsChangeShape, fits: permissionsMessageFits },
+  isTarget: isAgentPermissionsTarget, sameTarget: sameAgentPermissionsTarget, isView: isAgentPermissionsView, isChange: isAgentPermissionsChange, isAdmission: isAgentPermissionsAdmission, isReceipt: isAgentPermissionsReceipt,
+});
 
 export async function requestCheckpoint(host: string, target: CheckpointTarget) {
   const result = await hostOperationRequest(host, CHECKPOINT_ERROR_PREFIX, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/checkpoints`, CHECKPOINT_LIMITS.responseBytes);
   if (!isCheckpointView(result, target)) throw new Error(`${CHECKPOINT_ERROR_PREFIX}_invalid_response`);
   return result;
 }
-export async function reviewCheckpoint(host: string, change: CheckpointChange) {
-  const { target, ...body } = change;
-  const result = await reviewHostOperation(host, CHECKPOINT_ERROR_PREFIX, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/checkpoints/reviews`, target, body,
-    CHECKPOINT_LIMITS.responseBytes, (v): v is { operation: string; admission: string } => isCheckpointAdmission(v, change));
-  if (!isCheckpointAdmission(result, change)) throw new Error(`${CHECKPOINT_ERROR_PREFIX}_invalid_response`);
-  return result;
-}
-export async function submitCheckpoint(host: string, target: CheckpointTarget, commit: { operation: string; admission: string }) {
-  const result = await submitHostOperation(host, CHECKPOINT_ERROR_PREFIX, 'checkpoint/operations', target, sameCheckpointTarget, commit);
-  if (!isCheckpointReceipt(result, target, commit.operation)) throw new Error(`${CHECKPOINT_ERROR_PREFIX}_invalid_response`);
-  return result;
-}
-export async function requestCheckpointOutcome(host: string, target: CheckpointTarget, operation: string) {
-  const result = await hostOperationRequest(host, CHECKPOINT_ERROR_PREFIX, `checkpoint/operations/${encodeURIComponent(operation)}`, CHECKPOINT_LIMITS.responseBytes);
-  if (!isCheckpointReceipt(result, target, operation)) throw new Error(`${CHECKPOINT_ERROR_PREFIX}_invalid_response`);
-  return result;
-}
+export const { review: reviewCheckpoint, submit: submitCheckpoint, outcome: requestCheckpointOutcome } = reviewedOperations.forPairing({
+  prefix: CHECKPOINT_ERROR_PREFIX, route: (target: CheckpointTarget) => `${agentRoute(target)}/checkpoints`, operations: 'checkpoint/operations',
+  bytes: CHECKPOINT_LIMITS.responseBytes, sameTarget: sameCheckpointTarget, isAdmission: isCheckpointAdmission, isReceipt: isCheckpointReceipt,
+});
 
 export async function requestAgentIcon(host: string, target: AgentIconTarget) {
   const result = await hostOperationRequest(host, AGENT_ICON_ERROR_PREFIX, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/icon`, HOST_OPERATION_LIMITS.responseBytes);
   if (!isAgentIconView(result, target)) throw new Error(`${AGENT_ICON_ERROR_PREFIX}_invalid_response`);
   return result;
 }
-export async function reviewAgentIcon(host: string, change: AgentIconChange) {
-  const { target, ...body } = change;
-  const result = await reviewHostOperation(host, AGENT_ICON_ERROR_PREFIX, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/icon/reviews`,
-    target, body, HOST_OPERATION_LIMITS.responseBytes, (v): v is { operation: string; admission: string } => isAgentIconAdmission(v, change));
-  if (!isAgentIconAdmission(result, change)) throw new Error(`${AGENT_ICON_ERROR_PREFIX}_invalid_response`);
-  if (change.action === 'set') {
-    // The host must describe the bytes this controller sent, not another image.
-    const bytes = Buffer.from(change.image.slice(change.image.indexOf(',') + 1), 'base64');
-    if (result.summary.bytes !== bytes.length || result.summary.digest !== createHash('sha256').update(bytes).digest('hex')) {
-      hostOperationLeases.delete(result.operation);
-      throw new Error(`${AGENT_ICON_ERROR_PREFIX}_invalid_response`);
-    }
-  }
-  return result;
+/** The host must describe the bytes this controller sent, not another image. */
+function describesIcon(value: unknown, change: AgentIconChange): value is AgentIconAdmission {
+  if (!isAgentIconAdmission(value, change)) return false;
+  if (change.action !== 'set') return true;
+  const bytes = Buffer.from(change.image.slice(change.image.indexOf(',') + 1), 'base64');
+  return value.summary.bytes === bytes.length && value.summary.digest === createHash('sha256').update(bytes).digest('hex');
 }
-export async function submitAgentIcon(host: string, target: AgentIconTarget, commit: { operation: string; admission: string }) {
-  const result = await submitHostOperation(host, AGENT_ICON_ERROR_PREFIX, 'agent-icon/operations', target, sameAgentIconTarget, commit);
-  if (!isAgentIconReceipt(result, target, commit.operation)) throw new Error(`${AGENT_ICON_ERROR_PREFIX}_invalid_response`);
-  return result;
-}
-export async function requestAgentIconOutcome(host: string, target: AgentIconTarget, operation: string) {
-  const result = await hostOperationRequest(host, AGENT_ICON_ERROR_PREFIX, `agent-icon/operations/${encodeURIComponent(operation)}`, HOST_OPERATION_LIMITS.responseBytes);
-  if (!isAgentIconReceipt(result, target, operation)) throw new Error(`${AGENT_ICON_ERROR_PREFIX}_invalid_response`);
-  return result;
-}
+export const { review: reviewAgentIcon, submit: submitAgentIcon, outcome: requestAgentIconOutcome } = reviewedOperations.forPairing({
+  prefix: AGENT_ICON_ERROR_PREFIX, route: (target: AgentIconTarget) => `${agentRoute(target)}/icon`, operations: 'agent-icon/operations',
+  bytes: HOST_OPERATION_LIMITS.responseBytes, sameTarget: sameAgentIconTarget, isAdmission: describesIcon, isReceipt: isAgentIconReceipt,
+});
 
 export async function requestFolderSettings(host: string) {
   const result = await hostOperationRequest(host, FOLDER_SETTING_ERROR_PREFIX, 'folder-settings', FOLDER_SETTING_LIMITS.responseBytes);
   if (!isFolderSettingsView(result)) throw new Error(`${FOLDER_SETTING_ERROR_PREFIX}_invalid_response`);
   return result;
 }
-export async function reviewFolderSetting(host: string, change: FolderSettingChange) {
-  const result = await reviewHostOperation(host, FOLDER_SETTING_ERROR_PREFIX, 'folder-settings/reviews', change.target, change,
-    HOST_OPERATION_LIMITS.responseBytes, (v): v is { operation: string; admission: string } => isFolderSettingAdmission(v, change));
-  if (!isFolderSettingAdmission(result, change)) throw new Error(`${FOLDER_SETTING_ERROR_PREFIX}_invalid_response`);
-  return result;
-}
-export async function submitFolderSetting(host: string, target: FolderSettingTarget, commit: { operation: string; admission: string }) {
-  const result = await submitHostOperation(host, FOLDER_SETTING_ERROR_PREFIX, 'folder-settings/operations', target, sameFolderSettingTarget, commit);
-  if (!isFolderSettingReceipt(result, target, commit.operation)) throw new Error(`${FOLDER_SETTING_ERROR_PREFIX}_invalid_response`);
-  return result;
-}
-export async function requestFolderSettingOutcome(host: string, target: FolderSettingTarget, operation: string) {
-  const result = await hostOperationRequest(host, FOLDER_SETTING_ERROR_PREFIX, `folder-settings/operations/${encodeURIComponent(operation)}`, HOST_OPERATION_LIMITS.responseBytes);
-  if (!isFolderSettingReceipt(result, target, operation)) throw new Error(`${FOLDER_SETTING_ERROR_PREFIX}_invalid_response`);
-  return result;
-}
+export const { review: reviewFolderSetting, submit: submitFolderSetting, outcome: requestFolderSettingOutcome } = reviewedOperations.forPairing({
+  prefix: FOLDER_SETTING_ERROR_PREFIX, route: (_target: FolderSettingTarget) => 'folder-settings', operations: 'folder-settings/operations', reviewBody: change => change,
+  bytes: HOST_OPERATION_LIMITS.responseBytes, sameTarget: sameFolderSettingTarget, isAdmission: isFolderSettingAdmission, isReceipt: isFolderSettingReceipt,
+});
 /** Main-owned capability for fixed scoped operations. Never expose its token through IPC or snapshots. */
 export function captureAnnexStreamScope(host: string): { token: string; via: 'direct' | 'reverse'; current(): boolean; onRetired(listener: () => void): () => void } {
   const fingerprint = host.toLowerCase(), satellite = satelliteFor(fingerprint), stream = satellite?.stream;
