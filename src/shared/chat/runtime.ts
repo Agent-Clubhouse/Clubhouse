@@ -819,6 +819,11 @@ export interface ChatDriver {
    */
   readonly optIn?: boolean;
   /**
+   * Its sessions apply `allowedTools` and `disallowedTools`. Unset: they are
+   * ignored, so a caller that depends on them must not use this driver.
+   */
+  readonly supportsToolRules?: boolean;
+  /**
    * Zero-token handshake used for availability checks, fallback decisions and
    * the nightly smoke test. `commandPrefix` launches the CLI the same way
    * start() will.

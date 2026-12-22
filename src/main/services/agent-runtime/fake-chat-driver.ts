@@ -73,6 +73,8 @@ export class FakeChatDriver implements ChatDriver {
   readonly sessions: FakeChatDriverSession[] = [];
   /** When set, a resume starts a fresh native session instead, giving this reason. */
   resumeFallback: 'not_found' | 'stalled' | undefined;
+  /** Set by a test that passes tool rules. */
+  supportsToolRules?: boolean;
 
   constructor(
     readonly id: ChatDriverId = 'claude_stream_json',
