@@ -11,6 +11,7 @@ import { goobersParityCalls } from './annex-goobers-parity-client';
 import { connectionCalls } from './annex-connections-client';
 import { RECONNECT_BASE_MS, RECONNECT_MAX_MS, RECONNECT_JITTER } from './backoff-constants';
 import { isRemoteHookRequest, isRemoteHookReply, HOOK_REMOTE_LIMITS, type RemoteHookRequest, type RemoteHookReply } from '../../shared/remote-managed-hooks';
+import { canvasesAfterChange, type CanvasChange } from '../../shared/canvas-change';
 import type { VoiceBrokerHeartbeat } from '../../shared/voice-broker';
 import { MANAGED_MCPS_PREFIX, isManagedMcpHeader, isLocalManagedMcpChange, isManagedMcpAdmission, isManagedMcpReceipt } from '../../shared/remote-managed-mcps';
 import { encodeManagedMcpDraft, parseManagedMcpDraft } from './managed-mcp-payload';
@@ -1912,7 +1913,7 @@ interface CanvasStateEvent {
   scope?: string;
   /** The change was too large for a frame, so this only says what changed. */
   stateOmitted?: { version: number; bytes: number };
-  state?: { canvasId: string; name: string; views: unknown[]; viewport: unknown; nextZIndex: number; zoomedViewId: string | null; selectedViewId?: string | null; allCanvasTabs?: Array<{ id: string; name: string }>; activeCanvasId?: string; wireDefinitions?: unknown[]; zoneWireDefinitions?: unknown[] };
+  state?: CanvasChange;
 }
 interface CanvasStateRecord { canvases: Array<{ id: string }>; activeCanvasId: string; wireDefinitions?: unknown[]; zoneWireDefinitions?: unknown[] }
 
@@ -1921,15 +1922,11 @@ interface CanvasStateRecord { canvases: Array<{ id: string }>; activeCanvasId: s
  * its id namespacing. With nothing known it's left out: it holds one canvas of perhaps
  * several, so it can't stand for the whole set, and absent keeps what a renderer has.
  */
-function mergeCanvasEvent(known: CanvasStateRecord | null | undefined, cs: NonNullable<CanvasStateEvent['state']>): CanvasStateRecord | null | undefined {
+function mergeCanvasEvent(known: CanvasStateRecord | null | undefined, cs: CanvasChange): CanvasStateRecord | null | undefined {
   if (!known) return known;
-  const canvas = { id: cs.canvasId, name: cs.name, views: cs.views, viewport: cs.viewport, nextZIndex: cs.nextZIndex, zoomedViewId: cs.zoomedViewId, selectedViewId: cs.selectedViewId ?? null };
-  const canvases = cs.allCanvasTabs
-    ? cs.allCanvasTabs.map((tab) => (tab.id === cs.canvasId ? canvas : known.canvases.find((c) => c.id === tab.id) ?? { id: tab.id, name: tab.name, views: [], viewport: { panX: 0, panY: 0, zoom: 1 }, nextZIndex: 0, zoomedViewId: null, selectedViewId: null }))
-    : known.canvases.some((c) => c.id === cs.canvasId) ? known.canvases.map((c) => (c.id === cs.canvasId ? canvas : c)) : [...known.canvases, canvas];
   return {
     ...known,
-    canvases,
+    canvases: canvasesAfterChange(known.canvases, cs),
     activeCanvasId: cs.activeCanvasId ?? known.activeCanvasId,
     ...(cs.wireDefinitions && { wireDefinitions: cs.wireDefinitions }),
     ...(cs.zoneWireDefinitions && { zoneWireDefinitions: cs.zoneWireDefinitions }),
