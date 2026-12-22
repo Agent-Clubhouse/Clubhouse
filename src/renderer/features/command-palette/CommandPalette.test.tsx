@@ -313,4 +313,128 @@ describe('CommandPalette', () => {
     useCommandPaletteStore.getState().setQuery('>set');
     expect(useCommandPaletteStore.getState().mode).toBe('commands');
   });
+
+  it('keeps the selected item anchored when async settings rows arrive after ArrowUp', async () => {
+    const prevIsPreviewEligible = window.clubhouse.app.isPreviewEligible;
+    let resolvePreview!: (eligible: boolean) => void;
+    window.clubhouse.app.isPreviewEligible = vi.fn(
+      () => new Promise<boolean>((resolve) => { resolvePreview = resolve; }),
+    );
+    try {
+      useCommandPaletteStore.setState({ isOpen: true });
+      render(<CommandPalette />);
+
+      const input = screen.getByRole('combobox');
+      const beforeOptions = screen.getAllByRole('option');
+      const initialLastText = beforeOptions[beforeOptions.length - 1].textContent;
+
+      // Wrap from first item to last before isPreviewEligible resolves.
+      fireEvent.keyDown(input, { key: 'ArrowUp' });
+      const wrappedOptions = screen.getAllByRole('option');
+      expect(wrappedOptions[wrappedOptions.length - 1]).toHaveAttribute('aria-selected', 'true');
+      expect(useCommandPaletteStore.getState().selectedIndex).toBe(beforeOptions.length - 1);
+
+      // Resolving isPreviewEligible(true) inserts "Experimental" earlier in the list.
+      await act(async () => {
+        resolvePreview(true);
+      });
+
+      const afterOptions = screen.getAllByRole('option');
+      expect(afterOptions.length).toBe(beforeOptions.length + 1);
+      const lastAfter = afterOptions[afterOptions.length - 1];
+      expect(lastAfter.textContent).toBe(initialLastText);
+      expect(lastAfter).toHaveAttribute('aria-selected', 'true');
+      expect(input).toHaveAttribute('aria-activedescendant', lastAfter.id);
+      expect(useCommandPaletteStore.getState().lastInteraction).toBe('keyboard');
+    } finally {
+      window.clubhouse.app.isPreviewEligible = prevIsPreviewEligible;
+    }
+  });
+
+  it('tracks the selected item when an earlier row is removed, and clamps if the selected item disappears', () => {
+    useAgentStore.setState({
+      agents: {
+        'agent-1': { name: 'curious-tapir', projectId: 'p1', status: 'running', kind: 'durable' } as any,
+        'agent-2': { name: 'quiet-otter', projectId: 'p1', status: 'running', kind: 'durable' } as any,
+      },
+    });
+    useCommandPaletteStore.setState({ isOpen: true });
+    render(<CommandPalette />);
+
+    const input = screen.getByRole('combobox');
+    const beforeCount = screen.getAllByRole('option').length;
+
+    // Select the last item, then remove an earlier agent row so the list shrinks by 1.
+    fireEvent.keyDown(input, { key: 'ArrowUp' });
+    const wrappedBefore = screen.getAllByRole('option');
+    const lastBeforeText = wrappedBefore[wrappedBefore.length - 1].textContent;
+
+    act(() => {
+      useAgentStore.setState({
+        agents: {
+          'agent-2': { name: 'quiet-otter', projectId: 'p1', status: 'running', kind: 'durable' } as any,
+        },
+      });
+    });
+
+    const afterEarlierRemoval = screen.getAllByRole('option');
+    expect(afterEarlierRemoval.length).toBe(beforeCount - 1);
+    const lastAfterRemoval = afterEarlierRemoval[afterEarlierRemoval.length - 1];
+    expect(lastAfterRemoval.textContent).toBe(lastBeforeText);
+    expect(lastAfterRemoval).toHaveAttribute('aria-selected', 'true');
+
+    // Now narrow to Agents mode (@), select the sole agent, and add/remove a second agent
+    // so removing the selected last item clamps selectedIndex into bounds.
+    act(() => {
+      useAgentStore.setState({
+        agents: {
+          'agent-1': { name: 'curious-tapir', projectId: 'p1', status: 'running', kind: 'durable' } as any,
+          'agent-2': { name: 'quiet-otter', projectId: 'p1', status: 'running', kind: 'durable' } as any,
+        },
+      });
+      useCommandPaletteStore.getState().setQuery('@');
+    });
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    expect(useCommandPaletteStore.getState().selectedIndex).toBe(1);
+    expect(screen.getAllByRole('option')[1]).toHaveAttribute('aria-selected', 'true');
+
+    // Remove the selected second agent: selectedIndex must clamp from 1 -> 0.
+    act(() => {
+      useAgentStore.setState({
+        agents: {
+          'agent-1': { name: 'curious-tapir', projectId: 'p1', status: 'running', kind: 'durable' } as any,
+        },
+      });
+    });
+    expect(useCommandPaletteStore.getState().selectedIndex).toBe(0);
+    expect(screen.getAllByRole('option')[0]).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('keeps a hovered item selected when a row is inserted in the same commit batch', () => {
+    useCommandPaletteStore.setState({ isOpen: true });
+    render(<CommandPalette />);
+
+    const beforeOptions = screen.getAllByRole('option');
+    const hoveredTarget = beforeOptions[beforeOptions.length - 1];
+    const hoveredText = hoveredTarget.textContent;
+
+    // Hover the last option and prepend a new agent in the same act() batch so
+    // pointer selection and list mutation commit together.
+    act(() => {
+      fireEvent.mouseEnter(hoveredTarget);
+      useAgentStore.setState((s) => ({
+        agents: {
+          ...s.agents,
+          'agent-new': { name: 'bright-fox', projectId: 'p1', status: 'running', kind: 'durable' } as any,
+        },
+      }));
+    });
+
+    const afterOptions = screen.getAllByRole('option');
+    expect(afterOptions.length).toBe(beforeOptions.length + 1);
+    const lastAfter = afterOptions[afterOptions.length - 1];
+    expect(lastAfter.textContent).toBe(hoveredText);
+    expect(lastAfter).toHaveAttribute('aria-selected', 'true');
+    expect(useCommandPaletteStore.getState().lastInteraction).toBe('pointer');
+  });
 });

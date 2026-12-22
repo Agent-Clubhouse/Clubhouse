@@ -53,6 +53,8 @@ interface CommandPaletteState {
   setQuery: (query: string) => void;
   moveSelection: (delta: number, maxIndex: number) => void;
   setSelectedIndex: (index: number) => void;
+  /** Keep selectedIndex aligned when the result list updates without overriding lastInteraction. */
+  syncSelectedIndex: (index: number) => void;
   recordRecent: (commandId: string) => void;
   isRecent: (commandId: string) => boolean;
 }
@@ -82,6 +84,7 @@ export const useCommandPaletteStore = create<CommandPaletteState>((set, get) => 
 
   moveSelection: (delta, maxIndex) => {
     set((s) => {
+      if (maxIndex < 0) return { selectedIndex: 0, lastInteraction: 'keyboard' };
       const next = s.selectedIndex + delta;
       if (next < 0) return { selectedIndex: maxIndex, lastInteraction: 'keyboard' };
       if (next > maxIndex) return { selectedIndex: 0, lastInteraction: 'keyboard' };
@@ -91,6 +94,10 @@ export const useCommandPaletteStore = create<CommandPaletteState>((set, get) => 
 
   setSelectedIndex: (index) => {
     set({ selectedIndex: index, lastInteraction: 'pointer' });
+  },
+
+  syncSelectedIndex: (index) => {
+    set({ selectedIndex: index });
   },
 
   recordRecent: (commandId) => {

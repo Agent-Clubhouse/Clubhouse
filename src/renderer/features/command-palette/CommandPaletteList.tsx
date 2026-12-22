@@ -7,11 +7,12 @@ interface Props {
   id: string;
   items: FuzzyFilterItem<CommandItem>[];
   onExecute: (item: CommandItem) => void;
+  onHover?: (index: number, item: CommandItem) => void;
 }
 
 export const optionId = (listboxId: string, index: number) => `${listboxId}-option-${index}`;
 
-export function CommandPaletteList({ id, items, onExecute }: Props) {
+export function CommandPaletteList({ id, items, onExecute, onHover }: Props) {
   const query = useCommandPaletteStore((s) => s.query);
   const selectedIndex = useCommandPaletteStore((s) => s.selectedIndex);
   const lastInteraction = useCommandPaletteStore((s) => s.lastInteraction);
@@ -61,7 +62,10 @@ export function CommandPaletteList({ id, items, onExecute }: Props) {
               scrollOnSelect={lastInteraction === 'keyboard'}
               onSelect={() => onExecute(filterItem.item)}
               onHover={() => {
-                if (index !== selectedIndex) setSelectedIndex(index);
+                if (index !== selectedIndex) {
+                  setSelectedIndex(index);
+                  onHover?.(index, filterItem.item);
+                }
               }}
             />
           ))}
