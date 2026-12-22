@@ -63,13 +63,19 @@ function call(overrides: Partial<VoiceCallLog> = {}): VoiceCallLog {
   };
 }
 
+/**
+ * replaceFile's staging sibling, `.<name>.tmp-<pid>-<n>`. A page being rewritten (its summary lands in
+ * the background) has one for a moment, and counting it saw two pages for one call (#6166).
+ */
+const STAGING_FILE = /^\..*\.tmp-\d+-\d+$/;
+
 function pagesUnder(dir: string): string[] {
   const out: string[] = [];
   const walk = (d: string) => {
     for (const entry of fs.readdirSync(d, { withFileTypes: true })) {
       const full = path.join(d, entry.name);
       if (entry.isDirectory()) walk(full);
-      else if (!entry.name.endsWith('.tmp')) out.push(path.relative(dir, full).split(path.sep).join('/'));
+      else if (!STAGING_FILE.test(entry.name)) out.push(path.relative(dir, full).split(path.sep).join('/'));
     }
   };
   if (fs.existsSync(dir)) walk(dir);
@@ -78,6 +84,17 @@ function pagesUnder(dir: string): string[] {
 
 function callPages(): string[] {
   return pagesUnder(root).filter((p) => p.startsWith('calls/'));
+}
+
+/** Each call page with the call it names, for the message of a failed page count. */
+function callPagesWithIds(): string {
+  return callPages().map((page) => `${page} (${/^Call: .*$/m.exec(readPage(page))?.[0] ?? 'no call id'})`).join(', ');
+}
+
+/** The current test's memory folder, fixed now: work that outlives its test can't move into the next one. */
+function boundRoot(): () => string {
+  const bound = root;
+  return () => bound;
 }
 
 function readPage(page: string): string {
@@ -94,7 +111,7 @@ beforeEach(() => {
   summarize = vi.fn<CallSummarizer>(async () => ({ ok: true, text: 'Asked about checkout; the cart page is done and payment is next.' }));
   context = new VoiceCallContextQueue();
   postCard = vi.fn(async (_card: VoiceCallCard) => {});
-  _setCallLogDepsForTesting({ enabled: () => true, memoryRoot: () => root, summarize, postCard, postContext: async (call, updateOnly) => { context.add(call, updateOnly); }, openRequestIds: () => [] });
+  _setCallLogDepsForTesting({ enabled: () => true, memoryRoot: boundRoot(), summarize, postCard, postContext: async (call, updateOnly) => { context.add(call, updateOnly); }, openRequestIds: () => [] });
   _setVoiceCallLogDepsForTesting({ enabled: () => true });
 });
 
@@ -467,7 +484,7 @@ describe('from the end of a call to memory', () => {
 
 describe('voice flag off', () => {
   it('stores nothing and starts no summary helper', async () => {
-    _setCallLogDepsForTesting({ enabled: () => false, memoryRoot: () => root, summarize });
+    _setCallLogDepsForTesting({ enabled: () => false, memoryRoot: boundRoot(), summarize });
     _setVoiceCallLogDepsForTesting({ enabled: () => false });
     const stop = startVoiceCallLog();
     try {
@@ -613,7 +630,7 @@ describe('the call card in the Dispatcher chat', () => {
     vi.doMock('../agent-runtime', () => ({ getAgentRuntime: () => ({ kind: 'chat', addNotice, sendMessage }) }));
     vi.doMock('./dispatcher-service', () => ({ getDispatcherChatAgentId: () => 'dispatcher-chat' }));
     try {
-      _setCallLogDepsForTesting({ enabled: () => true, memoryRoot: () => root, summarize });
+      _setCallLogDepsForTesting({ enabled: () => true, memoryRoot: boundRoot(), summarize });
       const stored = await storeCallLog(call());
       await stored!.summary;
       expect(addNotice).toHaveBeenCalledTimes(2);
@@ -687,7 +704,7 @@ describe('every way a call ends, including a crash', () => {
     try {
       await vi.waitFor(() => expect(fs.existsSync(journal())).toBe(false));
       const pages = callPages();
-      expect(pages).toHaveLength(1);
+      expect(pages, callPagesWithIds()).toHaveLength(1);
       const page = parseCallLogPage(readPage(pages[0]))!;
       expect(page.header.endReason).toBe('interrupted');
       expect(page.transcript).toContain('Before the crash I asked about checkout.');
@@ -703,7 +720,7 @@ describe('every way a call ends, including a crash', () => {
     const again = startVoiceCallLog();
     try {
       await vi.waitFor(() => expect(fs.existsSync(journal())).toBe(false));
-      expect(callPages()).toHaveLength(1);
+      expect(callPages(), callPagesWithIds()).toHaveLength(1);
       expect(postCard).not.toHaveBeenCalled();
     } finally {
       again();
@@ -716,7 +733,7 @@ describe('every way a call ends, including a crash', () => {
     let stop = startVoiceCallLog();
     await vi.waitFor(() => expect(fs.existsSync(journal())).toBe(false));
     stop();
-    _setCallLogDepsForTesting({ enabled: () => false, memoryRoot: () => root, summarize, postCard, postContext: async (call, updateOnly) => { context.add(call, updateOnly); } });
+    _setCallLogDepsForTesting({ enabled: () => false, memoryRoot: boundRoot(), summarize, postCard, postContext: async (call, updateOnly) => { context.add(call, updateOnly); } });
     fs.writeFileSync(journal(), JSON.stringify({ version: 1, call: { callId: 'x', startedAt: 'a', endedAt: 'b', turns: [{ speaker: 'person', at: 'a', text: 'hi' }] } }));
     stop = startVoiceCallLog();
     await vi.waitFor(() => expect(fs.existsSync(journal())).toBe(false));
