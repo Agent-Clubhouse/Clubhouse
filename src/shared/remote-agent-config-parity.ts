@@ -2,6 +2,7 @@ import { isValidPluginId } from './manifest-validator';
 import { isProviderSkillName } from './remote-agent-provider-skills';
 import { isSafeRemoteConfigId } from './remote-durable-config';
 import type { McpServerEntry, ProjectConfigBreakdown, ProvenancedConfigItem } from './types';
+import { isRecord } from './records';
 
 export const AGENT_CONFIG_PARITY_LIMITS = {
   maxResponseBytes: 512 * 1024,
@@ -115,16 +116,12 @@ export function remoteRemovePluginInjectionPath(projectId: string): string {
   return `/api/v1/projects/${encodeURIComponent(projectId)}/config-breakdown/remove`;
 }
 
-function isPlainObject(v: unknown): v is Record<string, unknown> {
-  return !!v && typeof v === 'object' && !Array.isArray(v);
-}
-
 function isMcpServerEntry(v: unknown): v is McpServerEntry {
-  if (!isPlainObject(v)) return false;
+  if (!isRecord(v)) return false;
   if (typeof v.name !== 'string' || typeof v.command !== 'string') return false;
   if (v.scope !== 'project') return false;
   if (v.args !== undefined && (!Array.isArray(v.args) || !v.args.every((a) => typeof a === 'string'))) return false;
-  if (v.env !== undefined && (!isPlainObject(v.env) || !Object.values(v.env).every((val) => typeof val === 'string'))) return false;
+  if (v.env !== undefined && (!isRecord(v.env) || !Object.values(v.env).every((val) => typeof val === 'string'))) return false;
   return true;
 }
 
@@ -133,7 +130,7 @@ export function isRemoteMcpServersResponse(
   projectId: string,
   agentId: string,
 ): value is RemoteMcpServersResponse {
-  if (!isPlainObject(value)) return false;
+  if (!isRecord(value)) return false;
   return value.version === 1
     && value.projectId === projectId
     && value.agentId === agentId
@@ -147,7 +144,7 @@ export function isRemoteDeleteSkillResponse(
   agentId: string,
   skillName: string,
 ): value is RemoteDeleteSkillResponse {
-  if (!isPlainObject(value)) return false;
+  if (!isRecord(value)) return false;
   return value.version === 1
     && value.projectId === projectId
     && value.agentId === agentId
@@ -156,9 +153,9 @@ export function isRemoteDeleteSkillResponse(
 }
 
 function isProvenancedItem(v: unknown): boolean {
-  if (!isPlainObject(v)) return false;
+  if (!isRecord(v)) return false;
   if (typeof v.id !== 'string' || typeof v.label !== 'string' || typeof v.value !== 'string') return false;
-  if (!isPlainObject(v.provenance)) return false;
+  if (!isRecord(v.provenance)) return false;
   const src = v.provenance.source;
   if (src === 'user' || src === 'built-in') return true;
   return src === 'plugin' && typeof v.provenance.pluginId === 'string';
@@ -168,9 +165,9 @@ export function isRemoteProjectConfigBreakdownResponse(
   value: unknown,
   projectId: string,
 ): value is RemoteProjectConfigBreakdownResponse {
-  if (!isPlainObject(value) || value.version !== 1 || value.projectId !== projectId) return false;
+  if (!isRecord(value) || value.version !== 1 || value.projectId !== projectId) return false;
   const b = value.breakdown;
-  if (!isPlainObject(b) || typeof b.userInstructions !== 'string') return false;
+  if (!isRecord(b) || typeof b.userInstructions !== 'string') return false;
   const itemArrays = [b.pluginInstructionBlocks, b.allowRules, b.denyRules, b.skills, b.agentTemplates, b.mcpServers];
   if (!itemArrays.every((arr) => Array.isArray(arr) && arr.every(isProvenancedItem))) return false;
   return Array.isArray(b.orphanedPluginIds) && b.orphanedPluginIds.every((id) => typeof id === 'string');
@@ -181,7 +178,7 @@ export function isRemoteRemovePluginInjectionResponse(
   projectId: string,
   itemId: string,
 ): value is RemoteRemovePluginInjectionResponse {
-  if (!isPlainObject(value)) return false;
+  if (!isRecord(value)) return false;
   return value.version === 1
     && value.projectId === projectId
     && value.itemId === itemId

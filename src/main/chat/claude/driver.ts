@@ -49,6 +49,7 @@ import { ClaudeStreamTransport } from './stream-transport';
 import { CLAUDE_EFFORTS, ClaudeStartupTimeoutError, type ClaudeEffort, type ClaudeImageInput, type ClaudeTransport, type ClaudeTransportLog, type ClaudeTransportOptions } from './transport';
 import { safeMcpErrorLine } from '../../services/mcp-error-text';
 import { isTelemetryExportTool } from '../../services/agent-runtime/telemetry-export-tool-display';
+import { isRecord } from '../../../shared/records';
 
 export type ClaudeChatDriverId = Extract<ChatDriverId, 'claude_agent_sdk' | 'claude_stream_json'>;
 
@@ -134,7 +135,6 @@ export function claudeToolKind(name: string): ToolKind {
 }
 
 type Obj = Record<string, unknown>;
-const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
 const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
 
@@ -177,7 +177,7 @@ export function claudeInputDiff(name: string, input: Obj): ToolCallContent[] | u
     return [{ type: 'diff', path: filePath, oldText: str(input.old_string) ?? '', newText: input.new_string }];
   }
   if (name === 'MultiEdit' && Array.isArray(input.edits)) {
-    const diffs = input.edits.filter(isObj).filter((e) => typeof e.new_string === 'string')
+    const diffs = input.edits.filter(isRecord).filter((e) => typeof e.new_string === 'string')
       .map((e): ToolCallContent => ({ type: 'diff', path: filePath, oldText: str(e.old_string) ?? '', newText: e.new_string as string }));
     return diffs.length > 0 ? diffs : undefined;
   }
@@ -193,7 +193,7 @@ export function claudeInputDiff(name: string, input: Obj): ToolCallContent[] | u
 
 /** Diff or terminal content from the CLI's typed tool_use_result, falling back to the result text. */
 export function claudeToolContent(name: string, input: Obj, result: unknown, text: string, cwd: string): ToolCallContent[] | undefined {
-  if (isObj(result)) {
+  if (isRecord(result)) {
     const filePath = str(result.filePath);
     if (filePath && typeof result.newString === 'string') {
       return [{ type: 'diff', path: filePath, oldText: str(result.oldString), newText: result.newString }];
@@ -211,7 +211,7 @@ export function claudeToolContent(name: string, input: Obj, result: unknown, tex
 
 function todoEntries(input: Obj): PlanEntry[] | undefined {
   if (!Array.isArray(input.todos)) return undefined;
-  return input.todos.filter(isObj).map((t) => ({
+  return input.todos.filter(isRecord).map((t) => ({
     content: str(t.content) ?? '',
     status: t.status === 'completed' || t.status === 'in_progress' ? t.status : 'pending',
   }));
@@ -225,7 +225,7 @@ export const CLAUDE_OPTION_DENY = 'deny';
 
 function describeSuggestion(s: ClaudePermissionUpdate): string | undefined {
   if (Array.isArray(s.rules)) {
-    return s.rules.filter(isObj).map((r) => (r.ruleContent ? `${String(r.toolName)}(${String(r.ruleContent)})` : String(r.toolName))).join(', ');
+    return s.rules.filter(isRecord).map((r) => (r.ruleContent ? `${String(r.toolName)}(${String(r.ruleContent)})` : String(r.toolName))).join(', ');
   }
   // A mode switch is named by its Clubhouse level ("Auto-accept edits"), not the CLI's mode id.
   if (s.type === 'setMode' && typeof s.mode === 'string') return PERMISSION_LEVEL_LABELS[levelFromClaudeMode(s.mode)];
@@ -252,14 +252,14 @@ export function claudePermissionOptions(suggestions: ClaudePermissionUpdate[]): 
  */
 export function claudeQuestions(input: Obj): ChatQuestion[] | undefined {
   if (!Array.isArray(input.questions)) return undefined;
-  const questions = input.questions.filter(isObj).map((q): ChatQuestion => {
+  const questions = input.questions.filter(isRecord).map((q): ChatQuestion => {
     const prompt = str(q.question) ?? '';
     return {
       id: prompt,
       prompt,
       header: str(q.header),
       options: Array.isArray(q.options)
-        ? q.options.filter(isObj).map((o) => ({ id: str(o.label) ?? '', label: str(o.label) ?? '', description: str(o.description) }))
+        ? q.options.filter(isRecord).map((o) => ({ id: str(o.label) ?? '', label: str(o.label) ?? '', description: str(o.description) }))
         : undefined,
       multiSelect: q.multiSelect === true,
       // Claude's own UI always offers "Other" with free text.
@@ -373,7 +373,7 @@ function sessionTokens(modelUsage: Record<string, unknown> | undefined) {
   if (!modelUsage) return undefined;
   let input = 0, output = 0, cachedInput = 0, cacheWrite = 0;
   for (const m of Object.values(modelUsage)) {
-    if (!isObj(m)) continue;
+    if (!isRecord(m)) continue;
     input += typeof m.inputTokens === 'number' ? m.inputTokens : 0;
     output += typeof m.outputTokens === 'number' ? m.outputTokens : 0;
     cachedInput += typeof m.cacheReadInputTokens === 'number' ? m.cacheReadInputTokens : 0;
@@ -423,24 +423,24 @@ function epochMs(v: unknown): number | undefined {
  * (API key, Bedrock, Vertex) or the reply has none.
  */
 export function planLimitsFromWire(response: unknown): UsageLimit[] | null {
-  if (!isObj(response) || response.rate_limits_available === false || !isObj(response.rate_limits)) return null;
+  if (!isRecord(response) || response.rate_limits_available === false || !isRecord(response.rate_limits)) return null;
   const rl = response.rate_limits;
   const out: UsageLimit[] = [];
   for (const [key, window] of Object.entries(LIMIT_WINDOWS)) {
     const w = rl[key];
-    if (!isObj(w)) continue;
+    if (!isRecord(w)) continue;
     const utilization = fromPercent(w.utilization as number | null);
     if (utilization === undefined && w.resets_at == null) continue;
     out.push({ window, ...(utilization !== undefined && { utilization }), ...(epochMs(w.resets_at) !== undefined && { resetsAt: epochMs(w.resets_at) }) });
   }
   for (const m of arr(rl.model_scoped)) {
-    if (!isObj(m) || typeof m.display_name !== 'string') continue;
+    if (!isRecord(m) || typeof m.display_name !== 'string') continue;
     const utilization = fromPercent(m.utilization as number | null);
     if (utilization === undefined) continue;
     out.push({ window: `week:${m.display_name}`, utilization, ...(epochMs(m.resets_at) !== undefined && { resetsAt: epochMs(m.resets_at) }) });
   }
   const extra = rl.extra_usage;
-  if (isObj(extra) && extra.is_enabled === true) {
+  if (isRecord(extra) && extra.is_enabled === true) {
     const utilization = fromPercent(extra.utilization as number | null);
     if (utilization !== undefined) out.push({ window: 'overage', utilization });
   }
@@ -454,7 +454,7 @@ export function planLimitsFromWire(response: unknown): UsageLimit[] | null {
  */
 export function claudeContextWindow(model: string | undefined, modelUsage: Record<string, unknown> | undefined, selected?: string): number | undefined {
   const windows = Object.entries(modelUsage ?? {}).flatMap(([id, u]) =>
-    (isObj(u) && typeof u.contextWindow === 'number' && u.contextWindow > 0 ? [[id, u.contextWindow] as const] : []));
+    (isRecord(u) && typeof u.contextWindow === 'number' && u.contextWindow > 0 ? [[id, u.contextWindow] as const] : []));
   const byId = (id: string | undefined) => (id ? windows.find(([k]) => k === id)?.[1] : undefined);
   // The model that served the call wins; its id may lack the selected id's suffix (`[1m]`).
   const known = byId(model) ?? (model ? windows.find(([k]) => k.startsWith(model))?.[1] : undefined) ?? byId(selected);
@@ -466,7 +466,7 @@ export function claudeContextWindow(model: string | undefined, modelUsage: Recor
 
 /** The working window and compaction point from a `get_context_usage` reply. */
 export function contextLimitsFromUsage(reply: unknown): ContextLimits | undefined {
-  if (!isObj(reply) || typeof reply.maxTokens !== 'number' || reply.maxTokens <= 0) return undefined;
+  if (!isRecord(reply) || typeof reply.maxTokens !== 'number' || reply.maxTokens <= 0) return undefined;
   const compactAt = reply.isAutoCompactEnabled !== false && typeof reply.autoCompactThreshold === 'number' ? reply.autoCompactThreshold : null;
   return {
     effectiveTokens: reply.maxTokens,
@@ -489,7 +489,7 @@ export const MCP_STATUS_TIMEOUT_MS = 5_000;
  */
 export function claudeMcpServersFromStatus(reply: unknown): ChatMcpServer[] | undefined {
   if (!Array.isArray(reply)) return undefined;
-  return reply.filter(isObj).flatMap((s) => {
+  return reply.filter(isRecord).flatMap((s) => {
     const name = str(s.name);
     if (!name) return [];
     const status = claudeMcpStatus(str(s.status) ?? '');
@@ -769,7 +769,7 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
       this.planUsageFailures = 0;
       const limits = planLimitsFromWire(response);
       if (!limits) {
-        if (isObj(response) && response.rate_limits_available === false) this.planUsageAvailable = false;
+        if (isRecord(response) && response.rate_limits_available === false) this.planUsageAvailable = false;
         return;
       }
       this.push({
@@ -920,7 +920,7 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
     const toolCallId = this.permissionTools.get(requestId);
     this.permissionTools.delete(requestId);
     // e.g. a revised plan for ExitPlanMode
-    const updatedInput = isObj(extras?.updatedInput) ? extras.updatedInput : undefined;
+    const updatedInput = isRecord(extras?.updatedInput) ? extras.updatedInput : undefined;
     // Nothing was answered: hold the request again, so a queued permission_cancelled is still recorded.
     const reopen = (message: string): never => {
       this.pendingPermissions.set(requestId, suggestions);

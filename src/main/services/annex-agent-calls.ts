@@ -77,6 +77,7 @@ import { peekCachedDurableConfig } from './agent-config';
 import * as heldPtyManager from './pty-manager';
 import { bindCreatedRecords, capturePairing, recordActive } from './pairing-bindings';
 import { exchangeConnectionDirections, receiveConnectionDirections, type ConnectionDirectionsReplicaPeer, type WireDirection } from './connection-directions-network';
+import { textResult } from './clubhouse-mcp/tool-result';
 
 export type { WireDirection } from './connection-directions-network';
 
@@ -320,10 +321,6 @@ function publicationEpochMatches(raw: unknown, expected: AnnexDeliveryEpoch): bo
 
 const selfFingerprint = (): string | undefined => annexIdentity.getIdentity()?.fingerprint.toLowerCase();
 
-function text(message: string, isError = false): McpToolResult {
-  return { content: [{ type: 'text', text: message }], ...(isError && { isError: true }) };
-}
-
 const describe = (agentId: string) => describeLocalAgent(agentId).catch((): undefined => undefined);
 
 /** A computer in this machine's network: a member that isn't a phone (D238). */
@@ -374,10 +371,10 @@ const payloadHash = agentCallPayloadHash;
 const queuedResult = (callId: string, message: string): McpToolResult => {
   const delivery = deliveries.get().deliveries.find((record) => record.callId === callId);
   if (delivery && ['delivered', 'refused', 'expired', 'indeterminate'].includes(delivery.state)) {
-    return text(JSON.stringify({ status: delivery.state, delivery_id: callId, message: `${message} The retained tool result is unavailable. Check the recipient before sending new work.` }), delivery.state !== 'delivered');
+    return textResult(JSON.stringify({ status: delivery.state, delivery_id: callId, message: `${message} The retained tool result is unavailable. Check the recipient before sending new work.` }), delivery.state !== 'delivered');
   }
   const expiresAt = delivery ? new Date(Date.parse(delivery.heldMessage?.issuedAt ?? delivery.queuedAt) + (delivery.heldMessage ? HELD_MESSAGE_TTL_MS : DELIVERY_MAX_AGE_MS)).toISOString() : undefined;
-  return text(JSON.stringify({
+  return textResult(JSON.stringify({
     status: 'queued', delivery_id: callId, expires_at: expiresAt,
     message: delivery?.heldMessage
       ? `${message} Held for up to 24 hours from the original send, with authorization checked again before delivery. It waits for an ordinary wake and never wakes the recipient. Use cancel_delivery with this delivery_id to cancel before input acceptance. This confirms stored work, not delivery or model execution.`
@@ -505,7 +502,7 @@ export async function cancelHeldDelivery(callerId: string, callId: string, asser
   if (!owned) {
     const completed = store.get().deliveries.find(record => record.callId === callId && record.callerId === callerId && record.heldMessage);
     if (completed) return heldCancellationStatus(completed);
-    return text('No waiting held message with that id belongs to you. It may already have reached the runtime.', true);
+    return textResult('No waiting held message with that id belongs to you. It may already have reached the runtime.', true);
   }
   const current = () => { assertCaller(); if (store !== deliveries || generation !== lifecycle) throw new Error('held_cancellation_retired'); };
   await store.update(file => {
@@ -516,7 +513,7 @@ export async function cancelHeldDelivery(callerId: string, callId: string, asser
   if (transport?.connected(owned.machine)) await flushOutbox(owned.machine);
   else retryLater(owned.machine);
   const status = store.get().deliveries.find(value => value.callId === callId && value.callerId === callerId);
-  return status ? heldCancellationStatus(status) : text('Cancellation is not confirmed. Read get_delivery before issuing new work.', true);
+  return status ? heldCancellationStatus(status) : textResult('Cancellation is not confirmed. Read get_delivery before issuing new work.', true);
 }
 
 function heldCancellationStatus(status: SenderDelivery): McpToolResult {
@@ -525,7 +522,7 @@ function heldCancellationStatus(status: SenderDelivery): McpToolResult {
   const messages = { cancelled: 'Cancelled before delivery.', too_late: 'The receiving runtime accepted the message before cancellation.', expired: 'Not delivered: expired.',
     not_delivered: 'The receiving host refused this message before input.', unknown: 'Prior input acceptance is unknown. Do not automatically resubmit this message.',
     cancelling: 'Cancellation is saved. No new delivery attempt will be authorized; a prior in-flight acceptance may already be too late to cancel.' };
-  return text(JSON.stringify({ delivery_id: status.callId, status: state, message: messages[state] }));
+  return textResult(JSON.stringify({ delivery_id: status.callId, status: state, message: messages[state] }));
 }
 
 function createHeldQueue(recipient: HeldMessageRecipient): HeldAgentDeliveryQueue {
@@ -810,19 +807,19 @@ async function executeForwardedRead(read: ForwardedRead): Promise<McpToolResult>
   const deadline = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    if (!read.current()) return text('The original caller or paired computer is unavailable.', true);
+    if (!read.current()) return textResult('The original caller or paired computer is unavailable.', true);
     const unavailable = read.unavailable?.();
     if (unavailable) return unavailable;
     read.start?.();
     const response = await Promise.race([read.read({ signal: deadline.signal, maxResponseBytes: AGENT_CALL_MAX_BYTES }),
       new Promise<never>((_resolve, reject) => { timer = setTimeout(() => { deadline.abort(); reject(new Error('read_timeout')); }, 10_000); timer.unref?.(); })]);
-    if (!read.current()) return text(read.changed, true);
+    if (!read.current()) return textResult(read.changed, true);
     const result = (response.body as { result?: McpToolResult } | null)?.result;
     if (response.status === 200 && result && Array.isArray(result.content) && Buffer.byteLength(JSON.stringify(result)) <= AGENT_CALL_MAX_BYTES) return read.accept(result);
     return read.refuse(response);
   } catch {
     // telemetry-exempt: keep a possibly consumed handle; never retain/replay private rows or retry a read.
-    return text(read.failed, true);
+    return textResult(read.failed, true);
   } finally { if (timer) clearTimeout(timer); read.finish?.(); }
 }
 
@@ -847,16 +844,16 @@ interface ForwardedCatalogRead {
 async function forwardCatalogRead(callerId: string, machineRef: string, authorize: () => boolean, followUp: ProjectReadFollowUp | undefined, policy: ForwardedCatalogRead): Promise<McpToolResult> {
   const ref = machineRef.trim().toLowerCase();
   const matches = annexPeers.listPeers().filter(peer => peer.fingerprint.toLowerCase() === ref || peer.alias?.toLowerCase() === ref);
-  if (!ref || matches.length !== 1) return text(matches.length > 1 ? 'That computer name is ambiguous. Use its full fingerprint.' : 'Name a paired Annex Network computer.', true);
+  if (!ref || matches.length !== 1) return textResult(matches.length > 1 ? 'That computer name is ambiguous. Use its full fingerprint.' : 'Name a paired Annex Network computer.', true);
   const machine = matches[0].fingerprint.toLowerCase(), owner = transport;
-  if (!owner) return text('The original caller or paired computer is unavailable.', true);
+  if (!owner) return textResult('The original caller or paired computer is unavailable.', true);
   policy.sweep();
   const held = followUp && policy.handles.get(policy.key(callerId, followUp));
-  if (followUp && (!held || held.machine !== machine || policy.exactFollowUpMachine && ref !== held.machine || held.busy || held.used)) return text('The original read handle is unavailable or already used. No read was resubmitted.', true);
+  if (followUp && (!held || held.machine !== machine || policy.exactFollowUpMachine && ref !== held.machine || held.busy || held.used)) return textResult('The original read handle is unavailable or already used. No read was resubmitted.', true);
   const original = held ?? readSourceAuthority(machine, owner, authorize, policy.pairings);
   return executeForwardedRead({
     current: () => (!held || held.expires > Date.now()) && original.current() && authorize(),
-    unavailable: () => policy.supported(owner) ? undefined : text(policy.unsupported, true),
+    unavailable: () => policy.supported(owner) ? undefined : textResult(policy.unsupported, true),
     start: () => { if (held) { held.busy = true; held.used = true; } },
     read: options => policy.read(owner, machine, { callerId, epoch: original.epoch, ...(followUp && { followUp }) }, options),
     accept: result => {
@@ -873,7 +870,7 @@ async function forwardCatalogRead(callerId: string, machineRef: string, authoriz
       policy.sweep();
       return result;
     },
-    refuse: response => text(response.status === 404 ? policy.missing : policy.unusable, true),
+    refuse: response => textResult(response.status === 404 ? policy.missing : policy.unusable, true),
     changed: 'The original caller or paired computer changed while reading. No catalog was returned.',
     failed: policy.failed,
     finish: () => {
@@ -976,7 +973,7 @@ export function renewAgentReadPairings(machine: string): void {
 function offlineAnswer(owner: AgentCallTransport, machine: string, now = Date.now()): McpToolResult {
   const at = owner.lastHeardAt?.(machine);
   const age = typeof at === 'number' && Number.isFinite(at) && at <= now ? Math.round((now - at) / 1000) : null;
-  return text(JSON.stringify({ status: 'offline', machine: { fingerprint: machine, name: owner.machineName(machine) ?? machine },
+  return textResult(JSON.stringify({ status: 'offline', machine: { fingerprint: machine, name: owner.machineName(machine) ?? machine },
     last_heard: { as_of: age === null ? null : new Date(at!).toISOString(), age_seconds: age }, message: 'That computer is offline. Nothing was sent or queued.' }), true);
 }
 
@@ -1047,18 +1044,18 @@ export function validDispatcherReadArgs(tool: unknown, args: unknown): args is R
 
 /** Explicit read on another computer's Dispatcher. Nothing is queued, cached or retried. */
 export async function forwardDispatcherRead(callerId: string, targetAddress: string, tool: string, rawArgs: Record<string, unknown>, authorize: () => boolean): Promise<McpToolResult> {
-  if (!FEDERATION_READ_TOOLS.has(tool)) return text('That tool has no read on another computer.', true);
+  if (!FEDERATION_READ_TOOLS.has(tool)) return textResult('That tool has no read on another computer.', true);
   const { machine: _machine, ...args } = rawArgs;
-  if (!validDispatcherReadArgs(tool, args)) return text(`The read's arguments must be plain values of at most ${DISPATCHER_READ_ARGS_MAX_BYTES} bytes.`, true);
+  if (!validDispatcherReadArgs(tool, args)) return textResult(`The read's arguments must be plain values of at most ${DISPATCHER_READ_ARGS_MAX_BYTES} bytes.`, true);
   const { agentId: targetId } = parseAgentAddress(targetAddress);
   const machine = remoteMachineOf(targetAddress), owner = transport, self = selfFingerprint();
-  if (!machine || !owner || !self || !targetId) return text('That computer is not connected to this one.', true);
-  if (!isNetworkComputer(machine)) return text('That computer is not in this computer\'s Annex Network.', true);
+  if (!machine || !owner || !self || !targetId) return textResult('That computer is not connected to this one.', true);
+  if (!isNetworkComputer(machine)) return textResult('That computer is not in this computer\'s Annex Network.', true);
   const link = () => federationDirection({ agentId: callerId }, { agentId: targetId, machineId: machine });
-  if (!link()) return text('Remote reads use this Dispatcher\'s controller connection to that computer, which is not set up.', true);
+  if (!link()) return textResult('Remote reads use this Dispatcher\'s controller connection to that computer, which is not set up.', true);
   const status = federationStatus({ agentId: callerId }, { agentId: targetId, machineId: machine });
-  if (status && status.state === 'unavailable') return text(status.reason, true);
-  if (!owner.readDispatcher) return text('This connection does not support reads on another computer.', true);
+  if (status && status.state === 'unavailable') return textResult(status.reason, true);
+  if (!owner.readDispatcher) return textResult('This connection does not support reads on another computer.', true);
   if (!owner.connected(machine)) return offlineAnswer(owner, machine);
   const original = readSourceAuthority(machine, owner, authorize, dispatcherReadPairings, { self, linked: () => !!link() });
   const stableArgs = structuredClone(args);
@@ -1072,8 +1069,8 @@ export async function forwardDispatcherRead(callerId: string, targetAddress: str
     },
     refuse: response => {
       const error = (response.body as { error?: unknown } | null)?.error;
-      if (response.status === 404) return text('That computer does not support this read.', true);
-      return text(typeof error === 'string' && /^[a-z_]{1,64}$/.test(error) ? `That computer refused the read (${error}).` : 'That computer did not return a usable result.', true);
+      if (response.status === 404) return textResult('That computer does not support this read.', true);
+      return textResult(typeof error === 'string' && /^[a-z_]{1,64}$/.test(error) ? `That computer refused the read (${error}).` : 'That computer did not return a usable result.', true);
     },
     changed: 'The original caller or paired computer changed while reading. Nothing was returned.',
     failed: 'The read was not confirmed. Nothing was queued or resubmitted.',
@@ -1131,15 +1128,15 @@ export async function forwardPreparedAgentCall(callerId: string, targetId: strin
   let heldSender: HeldAgentIdentity | undefined;
   if (args.hold_if_sleeping === true) {
     const projectPath = agentRegistry.get(callerId)?.projectPath;
-    if (!projectPath) return text('Held delivery needs the sender’s existing saved identity.', true);
+    if (!projectPath) return textResult('Held delivery needs the sender’s existing saved identity.', true);
     try {
       const saved = readHeldAgentIdentity(projectPath, callerId), cached = peekCachedDurableConfig(projectPath, callerId);
-      if (!saved || cached && heldAgentIdentityKey(cached) !== saved.identity) return text('The saved sender changed; no held message was admitted.', true);
+      if (!saved || cached && heldAgentIdentityKey(cached) !== saved.identity) return textResult('The saved sender changed; no held message was admitted.', true);
       heldSender = saved;
-    } catch { /* telemetry-exempt: a saved identity refusal never queues input. */ return text('The saved sender is unavailable; no held message was admitted.', true); }
+    } catch { /* telemetry-exempt: a saved identity refusal never queues input. */ return textResult('The saved sender is unavailable; no held message was admitted.', true); }
   }
   const self = selfFingerprint();
-  if (!machine || !self || !transport) return text('That agent is on another machine, which this one is not connected to.', true);
+  if (!machine || !self || !transport) return textResult('That agent is on another machine, which this one is not connected to.', true);
   const machineName = transport.machineName(machine) ?? 'the other computer';
   if (authorize) {
     const check = authorize;
@@ -1147,22 +1144,22 @@ export async function forwardPreparedAgentCall(callerId: string, targetId: strin
     const originalTrust = trust();
     authorize = () => !!originalTrust && trust() === originalTrust && check();
   }
-  if (!isNetworkComputer(machine)) return text(`${machineName} is not in this computer's Annex Network, so its agents can't be reached from here.`, true);
+  if (!isNetworkComputer(machine)) return textResult(`${machineName} is not in this computer's Annex Network, so its agents can't be reached from here.`, true);
   // A connection made under an earlier pairing with that computer sends nothing until the person turns it back on here.
   const saved = federationDirection({ agentId: callerId }, { agentId: to, machineId: machine }) ? undefined : getConnectionDirection({ agentId: callerId }, { agentId: to, machineId: machine });
-  if (saved && !connectionDirectionActive(saved)) return text(`This connection was made before ${machineName} was removed or paired again, so it is off. Turn it back on in the Connections card.`, true);
-  if (context !== undefined && !validContext(context)) return text('The trusted Annex causal context is invalid.', true);
+  if (saved && !connectionDirectionActive(saved)) return textResult(`This connection was made before ${machineName} was removed or paired again, so it is off. Turn it back on in the Connections card.`, true);
+  if (context !== undefined && !validContext(context)) return textResult('The trusted Annex causal context is invalid.', true);
   args = structuredClone(args);
   if (context) context = structuredClone(context);
   const controllerLink = federationDirection({ agentId: callerId }, { agentId: to, machineId: machine })
     ?? (direct && isRemoteDispatcherNewsTool(tool) ? federationMessageDirection({ agentId: callerId }, { agentId: to, machineId: machine }) : undefined);
-  if (direct && (!controllerLink || !direct.current())) return text('The remote Dispatcher or sender permission changed before delivery.', true);
+  if (direct && (!controllerLink || !direct.current())) return textResult('The remote Dispatcher or sender permission changed before delivery.', true);
   const toolRefusal = outgoingRemoteToolRefusal(tool, !!controllerLink);
-  if (toolRefusal) return text(toolRefusal, true);
+  if (toolRefusal) return textResult(toolRefusal, true);
   const controllerStatus = controllerLink && federationStatus({ agentId: callerId }, { agentId: to, machineId: machine });
-  if (controllerStatus && controllerStatus.state === 'unavailable') return text(controllerStatus.reason, true);
+  if (controllerStatus && controllerStatus.state === 'unavailable') return textResult(controllerStatus.reason, true);
   if (args.idempotency_key !== undefined && (typeof args.idempotency_key !== 'string' || !args.idempotency_key.trim() || args.idempotency_key.length > 200)) {
-    return text('idempotency_key must be a non-empty string of at most 200 characters.', true);
+    return textResult('idempotency_key must be a non-empty string of at most 200 characters.', true);
   }
   const epoch = outgoingEpoch(machine);
   // The caller's key identifies admission before a new causal root is created.
@@ -1187,7 +1184,7 @@ export async function forwardPreparedAgentCall(callerId: string, targetId: strin
   const fixedRoot = FEDERATION_MANAGEMENT_TOOLS.has(tool) && args.idempotency_key !== undefined;
   if (!retainedContext && !context && !fixedRoot) {
     try { context = resolveCause?.(args); }
-    catch (err) { return text(err instanceof FederationRefusal ? JSON.stringify({ error: err.details() }) : err instanceof Error ? err.message : String(err), true); } // telemetry-exempt: invalid ancestry selection is returned to the caller
+    catch (err) { return textResult(err instanceof FederationRefusal ? JSON.stringify({ error: err.details() }) : err instanceof Error ? err.message : String(err), true); } // telemetry-exempt: invalid ancestry selection is returned to the caller
   }
   context = fixedRoot ? { rootId: callId, depth: 0 } : retainedContext ?? context ?? { rootId: callId, depth: 0 };
   delete args.caused_by; // Local selector is not remote task data or part of idempotent payload identity.
@@ -1203,7 +1200,7 @@ export async function forwardPreparedAgentCall(callerId: string, targetId: strin
   };
   body.context = context ?? { rootId: body.callId, depth: 0 };
   if (args.hold_if_sleeping === true) {
-    if (tool !== 'send_message' || controllerLink || !directEpoch(epoch)) return text('Held delivery is available only for an ordinary remote agent message.', true);
+    if (tool !== 'send_message' || controllerLink || !directEpoch(epoch)) return textResult('Held delivery is available only for an ordinary remote agent message.', true);
     body.heldMessage = previous?.heldMessage ?? { version: 1, issuedAt: heldIssuedAt };
   }
 
@@ -1211,22 +1208,22 @@ export async function forwardPreparedAgentCall(callerId: string, targetId: strin
     body.wake = { version: 1, issuedAt: wake.issuedAt };
     if (wake.requestIds) body.wakeApproval = [...wake.requestIds];
   }
-  if (Buffer.byteLength(JSON.stringify(body)) > AGENT_CALL_MAX_BYTES) return text('That is too large to send to another computer. Send a shorter message, or a file it can read there.', true);
+  if (Buffer.byteLength(JSON.stringify(body)) > AGENT_CALL_MAX_BYTES) return textResult('That is too large to send to another computer. Send a shorter message, or a file it can read there.', true);
 
   return executeIdempotentForward<{ online: boolean; behind: boolean } | undefined, McpToolResult | undefined>({
     replay: () => {
       if (!QUEUED_TOOLS.has(tool) || !previous) return undefined;
-      if (previous.payloadHash !== payloadHash(body)) return text('idempotency_conflict: this delivery key already names different content. Use a new key for a new message.', true);
+      if (previous.payloadHash !== payloadHash(body)) return textResult('idempotency_conflict: this delivery key already names different content. Use a new key for a new message.', true);
       prepared?.(previous.callId);
       return previous.result ?? queuedResult(body.callId, `Delivery is ${previous.state}${previous.state !== 'delivered' && previous.reason ? `: ${previous.reason}` : ''}.`);
     },
     admit: async () => {
       if (controllerLink && LOOP_TOOLS.has(tool)) {
         try { await federationRequestRouter()?.before(callerId, machine, to, context, args, tool); }
-        catch (err) { return { result: text(err instanceof FederationRefusal ? JSON.stringify({ error: err.details() }) : err instanceof Error ? err.message : String(err), true) }; }
+        catch (err) { return { result: textResult(err instanceof FederationRefusal ? JSON.stringify({ error: err.details() }) : err instanceof Error ? err.message : String(err), true) }; }
       }
       // Counted here too, so the limit holds for messages both ways (D233).
-      if (LOOP_TOOLS.has(tool) && !hit(pairKey({ machine: self, agentId: callerId }, { machine, agentId: to }), LOOP_LIMIT.windowMs, LOOP_LIMIT.messages, now)) return { result: text(LOOP_MESSAGE, true) };
+      if (LOOP_TOOLS.has(tool) && !hit(pairKey({ machine: self, agentId: callerId }, { machine, agentId: to }), LOOP_LIMIT.windowMs, LOOP_LIMIT.messages, now)) return { result: textResult(LOOP_MESSAGE, true) };
       if (QUEUED_TOOLS.has(tool)) {
         // Keep FIFO within this sender-to-receiver lane; unrelated targets can proceed.
         const online = transport!.connected(machine);
@@ -1244,9 +1241,9 @@ export async function forwardPreparedAgentCall(callerId: string, targetId: strin
         prepared?.(body.callId);
         return { admission: { online, behind } };
       } else if (!transport!.connected(machine)) {
-        if (isReadTool(tool)) return { result: text(JSON.stringify({ status: 'offline', running: false, message: `${targetName} is on ${machineName}, which is offline.` }, null, 2)) };
+        if (isReadTool(tool)) return { result: textResult(JSON.stringify({ status: 'offline', running: false, message: `${targetName} is on ${machineName}, which is offline.` }, null, 2)) };
         if (FEDERATION_MANAGEMENT_TOOLS.has(tool)) return { result: offlineAnswer(transport!, machine) };
-        return { result: text(`${targetName} is on ${machineName}, which is offline, so this can't be done now.`, true) };
+        return { result: textResult(`${targetName} is on ${machineName}, which is offline, so this can't be done now.`, true) };
       }
       return { admission: undefined };
     },
@@ -1284,7 +1281,7 @@ export async function forwardWakeAgentCall(callerId: string, targetId: string, t
   options: { authorize?(): boolean; current?(): boolean; dispose?(): void; callId?: string; requestIds?: string[] }): Promise<McpToolResult> {
   sweepWakeCalls();
   const callId = options.callId ?? randomUUID();
-  const failure = (error: string) => text(JSON.stringify({ status: 'not_sent', callId, error }), true);
+  const failure = (error: string) => textResult(JSON.stringify({ status: 'not_sent', callId, error }), true);
   let held = sourceWakeCalls.get(callId), transferred = false;
   let admitted: SourceWakeCall | undefined;
   return executeIdempotentForward<SourceWakeCall, McpToolResult>({
@@ -1341,7 +1338,7 @@ export async function forwardWakeAgentCall(callerId: string, targetId: string, t
 
 async function dispatchWakeCall(original: SourceWakeCall, body: AgentCallBody): Promise<McpToolResult> {
   const owner = transport, store = deliveries, machine = remoteMachineOf(original.targetId)!;
-  const failure = (status: string, error: string) => text(JSON.stringify({ status, callId: body.callId, error,
+  const failure = (status: string, error: string) => textResult(JSON.stringify({ status, callId: body.callId, error,
     ...(status === 'unknown' && { message: 'The original wake outcome is unknown. Do not resubmit automatically; use the receipt GET and inspect the recipient before new work.' }),
   }), true);
   const current = () => sourceWakeCalls.get(original.callId) === original && original.current() && original.expiresAt > Date.now();
@@ -1387,7 +1384,7 @@ async function dispatchWakeCall(original: SourceWakeCall, body: AgentCallBody): 
     await store.update(file => {
       const record = file.deliveries.find(record => record.callId === body.callId)!;
       Object.assign(record, { state: receipt.state, reason: receipt.reason, updatedAt: receipt.receiptAt ?? new Date().toISOString(),
-        result: pending ? boundedDeliveryResult(result) : text(JSON.stringify({ status: receipt.state, callId: body.callId, error: 'wake_result_not_replayed' }), receipt.state !== 'delivered') });
+        result: pending ? boundedDeliveryResult(result) : textResult(JSON.stringify({ status: receipt.state, callId: body.callId, error: 'wake_result_not_replayed' }), receipt.state !== 'delivered') });
     }, Date.now(), pending ? { prepare: async () => { if (!authorized()) throw new Error('wake_call_retired'); }, check: () => { if (!authorized()) throw new Error('wake_call_retired'); } } : undefined);
     if (pending && authorized()) { original.pending = true; original.requestIds = requestIds; original.expiresAt = expiresAt; }
     return result;
@@ -1399,14 +1396,14 @@ async function send(machine: string, body: AgentCallBody, machineName: string, a
     try { return !authorize || authorize(); }
     catch { return false; /* telemetry-exempt: an unreadable current grant cannot authorize dispatch. */ }
   };
-  const revoked = () => text(JSON.stringify({ status: 'not_sent', callId: body.callId, error: 'authorization_changed' }), true);
+  const revoked = () => textResult(JSON.stringify({ status: 'not_sent', callId: body.callId, error: 'authorization_changed' }), true);
   if (!allowed()) return revoked();
   if (!isReadTool(body.tool)) {
     const store = deliveries;
     const generation = lifecycle;
     const owner = transport;
     const self = selfFingerprint();
-    if (!self || !directEpoch(body.epoch)) return text(JSON.stringify({ status: 'not_sent', callId: body.callId, error: 'pairing_unverified' }), true);
+    if (!self || !directEpoch(body.epoch)) return textResult(JSON.stringify({ status: 'not_sent', callId: body.callId, error: 'pairing_unverified' }), true);
     const from: ConnectionEnd = { agentId: body.from.agentId };
     const to: ConnectionEnd = { agentId: body.to, machineId: machine };
     const direction = deliveryHash(connectionAuthority(from, to));
@@ -1415,7 +1412,7 @@ async function send(machine: string, body: AgentCallBody, machineName: string, a
       epoch: { ...body.epoch }, createdAt };
     const prior = store.get().deliveries.find((r) => r.callId === body.callId);
     if (prior && prior.payloadHash !== payloadHash(body)) {
-      return text(JSON.stringify({ status: 'not_sent', callId: body.callId, error: 'idempotency_conflict', message: 'This key already names a different call. Use a new key for a new call.' }), true);
+      return textResult(JSON.stringify({ status: 'not_sent', callId: body.callId, error: 'idempotency_conflict', message: 'This key already names a different call. Use a new key for a new call.' }), true);
     }
     try {
       await store.update((file) => {
@@ -1434,14 +1431,14 @@ async function send(machine: string, body: AgentCallBody, machineName: string, a
       });
     } catch (error) {
       logFlushError(error);
-      return text(JSON.stringify({ status: 'not_sent', callId: body.callId, error: 'delivery_store_unavailable' }), true);
+      return textResult(JSON.stringify({ status: 'not_sent', callId: body.callId, error: 'delivery_store_unavailable' }), true);
     }
     // Admission added an await. A stored observation never authorizes dispatch
     // under a replacement pairing, service, or connection permission.
     if (generation !== lifecycle || store !== deliveries || owner !== transport || self !== selfFingerprint() || !owner?.connected(machine)
       || !directMember(machine) || deliveryHash(body.epoch) !== deliveryHash(outgoingEpoch(machine))
       || direction !== deliveryHash(connectionAuthority(from, to)) || !allowed()) {
-      return text(JSON.stringify({ status: 'not_sent', callId: body.callId, error: 'authorization_changed' }), true);
+      return textResult(JSON.stringify({ status: 'not_sent', callId: body.callId, error: 'authorization_changed' }), true);
     }
   }
   try {
@@ -1450,13 +1447,13 @@ async function send(machine: string, body: AgentCallBody, machineName: string, a
     if (response.status === 200 && result && Array.isArray(result.content)) return result;
     const refusal = response.body as { error?: unknown; message?: unknown } | null;
     if ([400, 403, 404, 429].includes(response.status) && typeof refusal?.error === 'string' && typeof refusal.message === 'string') {
-      return text(refusal.message, true);
+      return textResult(refusal.message, true);
     }
   } catch (err) {
     appLog('core:annex', 'warn', 'An agent call to another machine failed', { meta: { tool: body.tool, error: err instanceof Error ? err.message : String(err) } });
   }
-  if (isReadTool(body.tool)) return text(`No usable reply to the read from ${machineName}. Try again when the connection is available.`, true);
-  return text(JSON.stringify({
+  if (isReadTool(body.tool)) return textResult(`No usable reply to the read from ${machineName}. Try again when the connection is available.`, true);
+  return textResult(JSON.stringify({
     status: 'indeterminate', callId: body.callId,
     message: `No definitive receipt arrived from ${machineName}. The operation may have taken effect. Check the target before issuing another call.`,
   }), true);
@@ -1609,7 +1606,7 @@ async function revokeHeldSender(item: OutboxItem, reason: 'authorization_revoked
     waiting.heldCancellation = true; waiting.heldCancellationReason = reason; delete waiting.heldApprovalReceipt;
     const status = file.deliveries.find(value => value.callId === item.id)!;
     Object.assign(status, { state: 'indeterminate', reason: 'held_revocation_pending', failureNotified: false, updatedAt: new Date().toISOString(),
-      result: text('Authorization was withdrawn. Cancellation is pending; prior input acceptance is not yet confirmed. No new input will be sent.', true) });
+      result: textResult('Authorization was withdrawn. Cancellation is pending; prior input acceptance is not yet confirmed. No new input will be sent.', true) });
   });
   await notifyFailures();
 }
@@ -1632,7 +1629,7 @@ async function expireHeldSourceMessages(machine: string): Promise<void> {
     const status = deliveries.get().deliveries.find(record => record.callId === item.id);
     const unknown = !!item.heldApprovalSpent || !item.heldApprovalReceipt && !!status?.attempts;
     await finishDelivery(item, unknown ? 'indeterminate' : 'expired',
-      text(unknown ? 'The held delivery outcome is unknown. No input will be resubmitted.' : 'Not delivered: expired after 24 hours.', true),
+      textResult(unknown ? 'The held delivery outcome is unknown. No input will be resubmitted.' : 'Not delivered: expired after 24 hours.', true),
       item.heldApprovalSpent ? 'held_delivery_unconfirmed' : unknown ? 'cancellation_unconfirmed' : 'held_message_expired');
   }
 }
@@ -1715,7 +1712,7 @@ async function flushOutboxPass(machine: string, generation: number): Promise<voi
       if (item.heldCancellation) {
         const expired = Date.now() >= Date.parse(item.body.heldMessage!.issuedAt) + HELD_MESSAGE_TTL_MS;
         if (!session.connected(machine)) {
-          if (expired) { await finishDelivery(item, 'indeterminate', text('Cancellation cleanup expired while offline; prior acceptance is unknown. No new input will be sent.', true), 'cancellation_unconfirmed'); continue; }
+          if (expired) { await finishDelivery(item, 'indeterminate', textResult('Cancellation cleanup expired while offline; prior acceptance is unknown. No new input will be sent.', true), 'cancellation_unconfirmed'); continue; }
           return;
         }
         const query: DirectCallReceiptQuery = { callId: item.id, callerId: item.body.from.agentId, targetId: item.body.to, epoch: item.body.epoch!, payloadHash: payloadHash(item.body) };
@@ -1725,28 +1722,28 @@ async function flushOutboxPass(machine: string, generation: number): Promise<voi
           const state = (response.body as { state?: string } | null)?.state;
           const receipt = receiptOf(response.body, item.id);
           if (response.status === 200 && receipt?.state === 'delivered') {
-            await finishDelivery(item, 'delivered', text('The receiving runtime accepted the message before cancellation.')); continue;
+            await finishDelivery(item, 'delivered', textResult('The receiving runtime accepted the message before cancellation.')); continue;
           }
           if (response.status === 200 && state === 'cancelled') {
             const reason = item.heldCancellationReason ?? 'sender_cancelled';
-            await finishDelivery(item, reason === 'held_message_expired' ? 'expired' : 'refused', text(reason === 'authorization_revoked' ? 'Not delivered: the sender permission was revoked.' : reason === 'held_message_expired' ? 'Not delivered: expired after 24 hours.' : 'Cancelled before delivery.'), reason); continue;
+            await finishDelivery(item, reason === 'held_message_expired' ? 'expired' : 'refused', textResult(reason === 'authorization_revoked' ? 'Not delivered: the sender permission was revoked.' : reason === 'held_message_expired' ? 'Not delivered: expired after 24 hours.' : 'Cancelled before delivery.'), reason); continue;
           }
           if (response.status === 200 && receipt?.state === 'refused') {
-            await finishDelivery(item, receipt.reason === 'held_message_expired' ? 'expired' : 'refused', text(receipt.reason === 'held_message_expired' ? 'Not delivered: expired after 24 hours.' : 'The receiving host refused this message before input.', true), receipt.reason); continue;
+            await finishDelivery(item, receipt.reason === 'held_message_expired' ? 'expired' : 'refused', textResult(receipt.reason === 'held_message_expired' ? 'Not delivered: expired after 24 hours.' : 'The receiving host refused this message before input.', true), receipt.reason); continue;
           }
           if (response.status === 200 && ['too_late', 'unknown'].includes(state ?? '')) {
-            await finishDelivery(item, 'indeterminate', text('Cancellation could not confirm that input was prevented. This message will not be resubmitted.', true), 'cancellation_unconfirmed'); continue;
+            await finishDelivery(item, 'indeterminate', textResult('Cancellation could not confirm that input was prevented. This message will not be resubmitted.', true), 'cancellation_unconfirmed'); continue;
           }
         } catch { /* telemetry-exempt: persist cancellation and retry cleanup, never input. */ }
         if (expired) {
-          await finishDelivery(item, 'indeterminate', text('Cancellation cleanup expired; prior input acceptance is unknown. No new input will be sent.', true), 'cancellation_unconfirmed'); continue;
+          await finishDelivery(item, 'indeterminate', textResult('Cancellation cleanup expired; prior input acceptance is unknown. No new input will be sent.', true), 'cancellation_unconfirmed'); continue;
         }
         deferred.add(deliveryLane(item.body)); retryLater(machine); continue;
       }
       if (item.heldApprovalSpent) {
         const expired = Date.now() >= Date.parse(item.body.heldMessage!.issuedAt) + HELD_MESSAGE_TTL_MS;
         if (!isNetworkComputer(machine) || deliveryHash(item.body.epoch) !== deliveryHash(outgoingEpoch(machine)) || expired) {
-          await finishDelivery(item, 'indeterminate', text('The held delivery outcome is unknown. No input will be resubmitted.', true), 'held_delivery_unconfirmed'); continue;
+          await finishDelivery(item, 'indeterminate', textResult('The held delivery outcome is unknown. No input will be resubmitted.', true), 'held_delivery_unconfirmed'); continue;
         }
         if (!session.connected(machine)) return;
         try {
@@ -1754,50 +1751,50 @@ async function flushOutboxPass(machine: string, generation: number): Promise<voi
           if (generation !== lifecycle) return;
           if (receipt?.callId !== item.id || !Number.isFinite(Date.parse(receipt.receiptAt ?? ''))) throw new Error('held_delivery_state_unavailable');
           if (receipt.state === 'delivered') {
-            await finishDelivery(item, 'delivered', text('The receiving runtime accepted the held message.')); continue;
+            await finishDelivery(item, 'delivered', textResult('The receiving runtime accepted the held message.')); continue;
           }
           if (receipt.state === 'refused') {
-            await finishDelivery(item, 'refused', text('Not delivered: the receiving host refused the held message.', true), 'authorization_revoked'); continue;
+            await finishDelivery(item, 'refused', textResult('Not delivered: the receiving host refused the held message.', true), 'authorization_revoked'); continue;
           }
           if (receipt.state === 'indeterminate') {
-            await finishDelivery(item, 'indeterminate', text('The held delivery outcome is unknown. No input will be resubmitted.', true), 'held_delivery_unconfirmed'); continue;
+            await finishDelivery(item, 'indeterminate', textResult('The held delivery outcome is unknown. No input will be resubmitted.', true), 'held_delivery_unconfirmed'); continue;
           }
         } catch { /* telemetry-exempt: status-only transport retry, never an input submission. */ }
         heldDeferred.add(item.id); retryLater(machine); continue;
       }
       if (item.body.group) {
-        await finishDelivery(item, 'indeterminate', text('Group lifecycle calls are never automatically dispatched or resumed.', true), 'group_call_not_replayed');
+        await finishDelivery(item, 'indeterminate', textResult('Group lifecycle calls are never automatically dispatched or resumed.', true), 'group_call_not_replayed');
         continue;
       }
       if (item.body.heldMessage && Date.now() >= Date.parse(item.body.heldMessage.issuedAt) + HELD_MESSAGE_TTL_MS) {
         if (deliveries.get().deliveries.find(record => record.callId === item.id)!.attempts > 0) { await revokeHeldSender(item, 'held_message_expired'); continue; }
-        await finishDelivery(item, 'expired', text('Not delivered: expired after 24 hours.', true), 'held_message_expired'); continue;
+        await finishDelivery(item, 'expired', textResult('Not delivered: expired after 24 hours.', true), 'held_message_expired'); continue;
       }
       if (Date.now() - Date.parse(item.queuedAt) >= DELIVERY_MAX_AGE_MS) {
-        await finishDelivery(item, 'expired', text('Delivery expired after seven days without a receiving receipt.', true), 'expired');
+        await finishDelivery(item, 'expired', textResult('Delivery expired after seven days without a receiving receipt.', true), 'expired');
         continue;
       }
       if (!isNetworkComputer(machine)) {
-        await finishDelivery(item, 'refused', text('The target computer is no longer authorized in this Annex Network.', true), 'peer_revoked');
+        await finishDelivery(item, 'refused', textResult('The target computer is no longer authorized in this Annex Network.', true), 'peer_revoked');
         continue;
       }
       if (!item.body.epoch) {
-        await finishDelivery(item, 'indeterminate', text('This pending delivery predates durable claims and pairing-bound identities. Earlier input acceptance cannot be proven; automatic redelivery is disabled.', true), 'legacy_delivery_unverified');
+        await finishDelivery(item, 'indeterminate', textResult('This pending delivery predates durable claims and pairing-bound identities. Earlier input acceptance cannot be proven; automatic redelivery is disabled.', true), 'legacy_delivery_unverified');
         continue;
       }
       if (item.body.epoch && deliveryHash(item.body.epoch) !== deliveryHash(outgoingEpoch(machine))) {
         const attempted = deliveries.get().deliveries.find((r) => r.callId === item.id)!.attempts > 0;
-        await finishDelivery(item, attempted ? 'indeterminate' : 'refused', text('This delivery belongs to an earlier network pairing. No input was sent under the new authorization; any earlier acceptance is unconfirmed.', true), 'pairing_changed');
+        await finishDelivery(item, attempted ? 'indeterminate' : 'refused', textResult('This delivery belongs to an earlier network pairing. No input was sent under the new authorization; any earlier acceptance is unconfirmed.', true), 'pairing_changed');
         continue;
       }
       if (!recordActive('delivery', item.id, [machine])) {
         const attempted = deliveries.get().deliveries.find((r) => r.callId === item.id)!.attempts > 0;
-        await finishDelivery(item, attempted ? 'indeterminate' : 'refused', text('This delivery was queued before that computer was removed or paired again. No input was sent under the new pairing; any earlier acceptance is unconfirmed.', true), 'pairing_changed');
+        await finishDelivery(item, attempted ? 'indeterminate' : 'refused', textResult('This delivery was queued before that computer was removed or paired again. No input was sent under the new pairing; any earlier acceptance is unconfirmed.', true), 'pairing_changed');
         continue;
       }
       const pairingNow = capturePairing(machine);
       if (federationDirection({ agentId: item.body.from.agentId }, { agentId: item.body.to, machineId: machine }) && federationRequestRouter()?.allowed(machine, item.body.args, item.body.tool) === false) {
-        await finishDelivery(item, 'refused', text('The controller connection is paused after a fixed limit was reached.', true), 'controller_link_paused');
+        await finishDelivery(item, 'refused', textResult('The controller connection is paused after a fixed limit was reached.', true), 'controller_link_paused');
         continue;
       }
       const authorization = authorize ? await authorize(item) : { allowed: false as const, reason: 'Sender authorization is unavailable; this delivery cannot be sent.' };
@@ -1807,7 +1804,7 @@ async function flushOutboxPass(machine: string, generation: number): Promise<voi
         if (item.body.heldMessage && deliveries.get().deliveries.find(record => record.callId === item.id)!.attempts > 0) {
           await revokeHeldSender(item); continue;
         }
-        await finishDelivery(item, 'refused', text(authorization.reason, true), 'authorization_revoked');
+        await finishDelivery(item, 'refused', textResult(authorization.reason, true), 'authorization_revoked');
         continue;
       }
       if (!session.connected(machine)) return;
@@ -1838,7 +1835,7 @@ async function flushOutboxPass(machine: string, generation: number): Promise<voi
       }
       if (generation !== lifecycle) return;
       if (!supported) {
-        await finishDelivery(item, status.attempts ? 'indeterminate' : 'refused', text('The other computer does not support durable delivery. Update it before sending new work. No input was sent by this attempt; any earlier acceptance is unconfirmed.', true), 'durable_delivery_unsupported');
+        await finishDelivery(item, status.attempts ? 'indeterminate' : 'refused', textResult('The other computer does not support durable delivery. Update it before sending new work. No input was sent by this attempt; any earlier acceptance is unconfirmed.', true), 'durable_delivery_unsupported');
         continue;
       }
       await deliveries.update((file) => {
@@ -1854,11 +1851,11 @@ async function flushOutboxPass(machine: string, generation: number): Promise<voi
       if (currentAuthorization.allowed === false) {
         if (currentAuthorization.notReady) { await deferNotReady(item, machine, currentAuthorization.reason); deferred.add(deliveryLane(item.body)); continue; }
         if (item.body.heldMessage && status.attempts > 0) { await revokeHeldSender(item); continue; }
-        await finishDelivery(item, 'refused', text(currentAuthorization.reason, true), 'authorization_revoked');
+        await finishDelivery(item, 'refused', textResult(currentAuthorization.reason, true), 'authorization_revoked');
         continue;
       }
       if (!isNetworkComputer(machine) || !pairingNow() || deliveryHash(item.body.epoch) !== deliveryHash(outgoingEpoch(machine))) {
-        await finishDelivery(item, 'refused', text('The network pairing changed before input was sent.', true), 'pairing_changed');
+        await finishDelivery(item, 'refused', textResult('The network pairing changed before input was sent.', true), 'pairing_changed');
         continue;
       }
       if (!session.connected(machine)) return;
@@ -1892,23 +1889,23 @@ async function flushOutboxPass(machine: string, generation: number): Promise<voi
         const receipt = receiptOf(response.body, item.id);
         const answer = (response.body as { result?: McpToolResult } | null)?.result;
         if (item.body.heldMessage && response.status === 429 && (response.body as { error?: string } | null)?.error === 'held_message_capacity') {
-          await finishDelivery(item, 'refused', text('The recipient held-message queue is full, or its bounded storage has no room (20 per recipient, 200 per host). No older message was dropped.', true), 'held_message_capacity'); continue;
+          await finishDelivery(item, 'refused', textResult('The recipient held-message queue is full, or its bounded storage has no room (20 per recipient, 200 per host). No older message was dropped.', true), 'held_message_capacity'); continue;
         }
         if (receipt?.state === 'delivered' && response.status === 200 && answer && !answer.isError && Array.isArray(answer.content)) {
           await finishDelivery(item, 'delivered', answer);
           continue;
         }
         if (receipt?.state === 'indeterminate') {
-          await finishDelivery(item, 'indeterminate', text(receipt.reason ?? 'The receiver restarted during delivery. It will not run this call again; inspect the target before sending new work.', true), receipt.reason ?? 'receiver_interrupted');
+          await finishDelivery(item, 'indeterminate', textResult(receipt.reason ?? 'The receiver restarted during delivery. It will not run this call again; inspect the target before sending new work.', true), receipt.reason ?? 'receiver_interrupted');
           continue;
         }
         if (response.status >= 200 && response.status < 300 && (!receipt || receipt.state === 'delivered')) {
-          await finishDelivery(item, 'indeterminate', text('The other computer answered without a valid durable receiving-tool receipt. Input may already have been accepted; automatic redelivery is disabled.', true), receipt ? 'invalid_durable_receipt' : 'missing_durable_receipt');
+          await finishDelivery(item, 'indeterminate', textResult('The other computer answered without a valid durable receiving-tool receipt. Input may already have been accepted; automatic redelivery is disabled.', true), receipt ? 'invalid_durable_receipt' : 'missing_durable_receipt');
           continue;
         }
         if (receipt?.state === 'refused' || (response.status !== 200 && receipt?.state !== 'retry_later' && !transient(response.status, response.body, item.queuedAt))) {
           const message = (response.body as { message?: string } | null)?.message;
-          await finishDelivery(item, 'refused', answer ?? text(message ?? receipt?.reason ?? 'The other computer refused this delivery.', true), receipt?.reason ?? `http_${response.status}`);
+          await finishDelivery(item, 'refused', answer ?? textResult(message ?? receipt?.reason ?? 'The other computer refused this delivery.', true), receipt?.reason ?? `http_${response.status}`);
           continue;
         }
         reason = receipt?.reason ?? (answer?.isError ? 'tool_retry_later' : `http_${response.status}`);
@@ -1972,7 +1969,7 @@ type GroupForwardOutcome = { result: McpToolResult } | { response: Awaited<Retur
 export function forwardGroupAgentCall(callerId: string, targetId: string, group: GroupAgentCallIntent, tool: string,
   args: Record<string, unknown>, options: { authorize(): boolean | Promise<boolean>; current?(): boolean; dispose?(): void; callId?: string; requestIds?: string[] }): Promise<McpToolResult> {
   const callId = options.callId ?? randomUUID();
-  const failure = (status: string, error: string) => text(JSON.stringify({ status, error, callId,
+  const failure = (status: string, error: string) => textResult(JSON.stringify({ status, error, callId,
     ...(status === 'unknown' && { message: 'The original host outcome is unknown. Do not resubmit this call automatically; inspect the selected target before starting a new operation.' }),
   }), true);
   let admitted: GroupForwardAdmission | undefined, retainedSourceLifetime = false;
@@ -2075,7 +2072,7 @@ export function forwardGroupAgentCall(callerId: string, targetId: string, group:
           }
           await store.update(file => {
             const record = file.deliveries.find(record => record.callId === callId)!;
-            const retained = pending ? boundedDeliveryResult(result) : text(JSON.stringify({ status: receipt.state, callId, error: 'group_result_not_replayed' }), receipt.state !== 'delivered');
+            const retained = pending ? boundedDeliveryResult(result) : textResult(JSON.stringify({ status: receipt.state, callId, error: 'group_result_not_replayed' }), receipt.state !== 'delivered');
             Object.assign(record, { state: receipt.state, reason: receipt.reason, result: retained, updatedAt: receipt.receiptAt });
           });
           return result;
@@ -2167,13 +2164,13 @@ function receiveGroupAgentCall(machine: string, body: AgentCallBody, authority?:
         return undefined;
       },
       seen: (seen) => seen.hash === hash
-        ? { result: text(JSON.stringify({ status: 'unknown', callId: body.callId, error: 'group_call_in_flight' }), true), delivery: { callId: body.callId, state: 'indeterminate', receiptAt: new Date().toISOString() } }
+        ? { result: textResult(JSON.stringify({ status: 'unknown', callId: body.callId, error: 'group_call_in_flight' }), true), delivery: { callId: body.callId, state: 'indeterminate', receiptAt: new Date().toISOString() } }
         : { status: 400, error: 'idempotency_conflict', message: 'This call id is already running with different content.' },
       admit: (saved) => {
         if (saved && saved.state !== 'retry_later') return { outcome: replayReceipt(body, saved) };
         let held = pendingGroupCalls.get(key);
         if (held && held.until <= Date.now()) { pendingGroupCalls.delete(key); held = undefined; }
-        if (saved && (!held || held.hash !== hash)) return { outcome: { result: text(JSON.stringify({ status: 'unknown', callId: body.callId, error: 'group_operation_retired' }), true), delivery: { callId: body.callId, state: 'indeterminate', receiptAt: saved.updatedAt } } };
+        if (saved && (!held || held.hash !== hash)) return { outcome: { result: textResult(JSON.stringify({ status: 'unknown', callId: body.callId, error: 'group_operation_retired' }), true), delivery: { callId: body.callId, state: 'indeterminate', receiptAt: saved.updatedAt } } };
         if (!hit(`group-rate:${machine}/${body.from.agentId}>${body.to}`, RATE_LIMIT.windowMs, RATE_LIMIT.calls, Date.now())) return { outcome: { status: 429, error: 'rate_limited', message: 'Too many calls. Try again in a minute.' } };
         if (!held) {
           for (const [id, item] of pendingGroupCalls) if (item.until <= Date.now()) pendingGroupCalls.delete(id);
@@ -2205,18 +2202,18 @@ function receiveGroupAgentCall(machine: string, body: AgentCallBody, authority?:
             () => original.admission.run(current, body.groupApproval)));
           const pending = result.kind === 'pending';
           if (pending) original.until = Math.min(original.until, Date.parse(result.expiresAt));
-          const answer = result.kind === 'completed' ? result.result : text(JSON.stringify({ status: pending ? 'needs_approval' : 'refused', callId: body.callId,
+          const answer = result.kind === 'completed' ? result.result : textResult(JSON.stringify({ status: pending ? 'needs_approval' : 'refused', callId: body.callId,
             ...(pending ? { requestIds: result.requestIds, expiresAt: result.expiresAt,
               message: 'A person must answer on the receiving host. After that answer, use the same target and arguments with group_call_id and approval_request_ids once.' } : { error: result.code }) }), true);
           const state = pending ? 'retry_later' as const : result.kind === 'refused' || result.kind === 'completed' && result.refusedBeforeEffect
             ? 'refused' as const : answer.isError ? 'indeterminate' as const : 'delivered' as const;
           // Keep only the disposition, never a native private answer for a later duplicate.
-          const retained = pending ? boundedDeliveryResult(answer) : text(JSON.stringify({ status: state, callId: body.callId, error: 'group_result_not_replayed' }), state !== 'delivered');
+          const retained = pending ? boundedDeliveryResult(answer) : textResult(JSON.stringify({ status: state, callId: body.callId, error: 'group_result_not_replayed' }), state !== 'delivered');
           await store.update(file => Object.assign(file.inbox.find(record => record.key === key)!, { state, result: retained, updatedAt: at(), ...(pending && { reason: 'group_approval_pending' }) }));
           return { result: answer, delivery: { callId: body.callId, state, receiptAt: at(), ...(pending && { reason: 'group_approval_pending' }) } };
         } catch (error) {
           // The durable claim never turns an interrupted native boundary into a replayable refusal.
-          if (claimed) return { result: text(JSON.stringify({ status: 'unknown', callId: body.callId }), true), delivery: { callId: body.callId, state: 'indeterminate', receiptAt: at() } };
+          if (claimed) return { result: textResult(JSON.stringify({ status: 'unknown', callId: body.callId }), true), delivery: { callId: body.callId, state: 'indeterminate', receiptAt: at() } };
           try { current(); } catch { /* telemetry-exempt: revoked authority is an explicit pre-effect refusal. */ return refuse('authorization_revoked'); }
           return receiverStoreFailure(error);
         } finally {
@@ -2262,7 +2259,7 @@ function receiveWakeAgentCall(machine: string, body: AgentCallBody, authority?: 
         if (saved && saved.state !== 'retry_later') return { outcome: replayReceipt(body, saved) };
         sweepWakeCalls();
         let held = pendingWakeCalls.get(key);
-        if (saved && (!held || held.hash !== hash)) return { outcome: { result: text(JSON.stringify({ status: 'unknown', callId: body.callId, error: 'wake_operation_retired' }), true),
+        if (saved && (!held || held.hash !== hash)) return { outcome: { result: textResult(JSON.stringify({ status: 'unknown', callId: body.callId, error: 'wake_operation_retired' }), true),
           delivery: { callId: body.callId, state: 'indeterminate', receiptAt: saved.updatedAt } } };
         if (!saved && body.wakeApproval) return { outcome: refusal('unknown_wake_approval') };
         if (!held) {
@@ -2307,11 +2304,11 @@ function receiveWakeAgentCall(machine: string, body: AgentCallBody, authority?: 
             original.until = Math.min(original.until, Date.parse(planned.expiresAt));
             original.pending = true;
             state = 'retry_later'; reason = 'wake_approval_pending';
-            result = text(JSON.stringify({ status: 'needs_approval', callId: body.callId, requestIds: planned.requestIds, expiresAt: new Date(original.until).toISOString(),
+            result = textResult(JSON.stringify({ status: 'needs_approval', callId: body.callId, requestIds: planned.requestIds, expiresAt: new Date(original.until).toISOString(),
               message: 'Only a human on the receiving computer can answer this Ask. After that answer, repeat the same wake arguments with wake_call_id and these approval_request_ids. Nothing has started; timeout never approves.' }));
           } else if (planned.kind === 'refused') {
             state = 'refused'; reason = planned.code;
-            result = text(JSON.stringify({ status: 'refused', callId: body.callId, error: planned.code,
+            result = textResult(JSON.stringify({ status: 'refused', callId: body.callId, error: planned.code,
               message: planned.code === 'wake_grants_upgrade_required' ? 'Update the calling desktop, then start a new wake so the receiver can review that exact operation. Ask first has not been approved; nothing was started.' : `${planned.reason ?? 'The receiving host refused this wake.'} Nothing was started.`,
             }), true);
           } else {
@@ -2342,7 +2339,7 @@ function receiveWakeAgentCall(machine: string, body: AgentCallBody, authority?: 
           // telemetry-exempt: persist refusal before input or unknown after a possible effect.
           execution = false;
           state = started ? 'indeterminate' : 'refused'; reason = started ? 'wake_effect_unconfirmed' : 'authorization_revoked';
-          result = text(JSON.stringify({ status: state === 'indeterminate' ? 'unknown' : 'refused', callId: body.callId, error: reason,
+          result = textResult(JSON.stringify({ status: state === 'indeterminate' ? 'unknown' : 'refused', callId: body.callId, error: reason,
             message: started ? 'The wake outcome is unknown. Do not automatically resubmit it.' : 'The original wake authority changed. Nothing was started.' }), true);
         }
         try {
@@ -2387,7 +2384,7 @@ function receiveHeldMessage(machine: string, body: AgentCallBody, authority?: Gr
       validate: () => { current(); return undefined; },
       saved: (saved) => {
         if (saved.payloadHash !== hash) return { status: 400, error: 'idempotency_conflict', message: 'This delivery id names different content.' };
-        if (saved.state === 'claimed' && queue.isInFlight(key)) return { result: text(JSON.stringify({ status: 'held', delivery_id: body.callId, message: 'A single delivery attempt is in progress. It will not be submitted twice.' })),
+        if (saved.state === 'claimed' && queue.isInFlight(key)) return { result: textResult(JSON.stringify({ status: 'held', delivery_id: body.callId, message: 'A single delivery attempt is in progress. It will not be submitted twice.' })),
           delivery: { callId: body.callId, state: 'retry_later', reason: 'held_delivery_in_flight', receiptAt: saved.updatedAt } };
         return replayReceipt(body, saved);
       },
@@ -2722,7 +2719,7 @@ export function receiveAgentCall(senderMachine: string, raw: unknown, now = Date
         if (generation !== lifecycle || !isNetworkComputer(machine) || deliveryHash(currentEpoch) !== deliveryHash(outgoingEpoch(machine))
           || admission && !admission.current()
           || (dispatcher ? !dispatcher.isTarget(to.agentId) || !dispatcher.isAvailable(to.agentId) : !remoteDirectionPermits(current, body.tool))) {
-          result = { ...text('The connection was revoked before this call ran.', true), annexDelivery: { state: 'refused', reason: 'authorization_revoked' } };
+          result = { ...textResult('The connection was revoked before this call ran.', true), annexDelivery: { state: 'refused', reason: 'authorization_revoked' } };
         } else {
           try {
             result = await remoteCallers.run(caller, () => dispatcher
@@ -2732,7 +2729,7 @@ export function receiveAgentCall(senderMachine: string, raw: unknown, now = Date
           catch (err) {
             tel.exception(Object.assign(new Error('annex_delivery_receiver_tool_failed'), { stack: undefined }), { origin: 'main', handled: true });
             appLog('core:annex', 'error', 'A receiving agent tool failed after its durable claim', { meta: { callId: body.callId, error: err instanceof Error ? err.message : String(err) } });
-            result = { ...text('The receiving tool failed after starting. Its side effect is unknown; this call will not be run again.', true), annexDelivery: { state: 'indeterminate', reason: 'tool_interrupted' } };
+            result = { ...textResult('The receiving tool failed after starting. Its side effect is unknown; this call will not be run again.', true), annexDelivery: { state: 'indeterminate', reason: 'tool_interrupted' } };
           }
         }
         // Unclassified errors may follow a partial side effect. Only an explicit
@@ -2769,7 +2766,7 @@ function replayReceipt(body: AgentCallBody, record: ReceiverDelivery): AgentCall
   const queueLost = record.state === 'delivered' && record.reason === 'runtime_queued' && record.runtimeQueueSession !== runtimeQueueSession;
   const state = record.state === 'claimed' || queueLost ? 'indeterminate' : record.state;
   const reason = queueLost ? 'runtime_queue_lost' : record.state === 'claimed' ? 'receiver_interrupted' : record.reason;
-  const result = queueLost ? text('The receiver restarted after accepting input into its volatile runtime queue. Processing is unknown; this call will not be run again. Inspect the target before sending new work.', true) : record.result ?? text('The receiver restarted during this call. It will not run it again because input may already have been accepted. Inspect the target before sending new work.', true);
+  const result = queueLost ? textResult('The receiver restarted after accepting input into its volatile runtime queue. Processing is unknown; this call will not be run again. Inspect the target before sending new work.', true) : record.result ?? textResult('The receiver restarted during this call. It will not run it again because input may already have been accepted. Inspect the target before sending new work.', true);
   return {
     result,
     delivery: { callId: body.callId, state, receiptAt: record.updatedAt, ...(reason && { reason }) },

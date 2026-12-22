@@ -9,6 +9,7 @@ import { canonicalMemberAddress } from '../../shared/group-project-members';
 import { membershipPath } from './group-project-paths';
 import { readJsonFile, whileCurrent, writeJsonFile } from './group-project-json-file';
 import { currentGroupWriteScope, groupWritePrecondition } from './group-project-write-authority';
+import { isRecord } from '../../shared/records';
 
 // Synchronous identity/revision fence for a reviewed scope change, including a
 // change away and back to the same contents. Not an admission or replay ledger.
@@ -17,10 +18,6 @@ export const membershipRevisionWitness = (id: string): number => revisions.get(i
 
 export function emptyMembership(): GroupProjectMembership {
   return { version: 1, autoJoin: false, explicit: [], excluded: [] };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 /** Refuses a malformed record, and duplicate addresses, rather than guessing. */

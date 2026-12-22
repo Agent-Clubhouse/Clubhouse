@@ -1,16 +1,16 @@
 import { MAX_HELPER_LIMIT } from '../../shared/orchestration-policy';
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'crypto';
 import type { HelperSettingsIntent, HelperSettingsReceipt, HelperSettingsChange, RemoteHelperSettings } from '../../shared/remote-helper-settings';
+import { isRecord } from '../../shared/records';
 export class HelperSettingsError extends Error { constructor(readonly code: string) { super(code); } }
 export interface HelperSettingsHost {
   read(): Promise<RemoteHelperSettings>;
   change(change: HelperSettingsChange, current: () => void): Promise<void>;
 }
-const obj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const cap = (v: unknown) => typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= MAX_HELPER_LIMIT;
 export function parseHelperSettingsIntent(raw: unknown): HelperSettingsIntent {
-  if (!obj(raw) || Object.keys(raw).some(k => !['operation', 'admission', 'change'].includes(k)) || typeof raw.operation !== 'string' || !/^[a-f0-9-]{36}$/.test(raw.operation)
-    || typeof raw.admission !== 'string' || !raw.admission || raw.admission.length > 2048 || !obj(raw.change)) throw new HelperSettingsError('invalid_helper_settings_intent');
+  if (!isRecord(raw) || Object.keys(raw).some(k => !['operation', 'admission', 'change'].includes(k)) || typeof raw.operation !== 'string' || !/^[a-f0-9-]{36}$/.test(raw.operation)
+    || typeof raw.admission !== 'string' || !raw.admission || raw.admission.length > 2048 || !isRecord(raw.change)) throw new HelperSettingsError('invalid_helper_settings_intent');
   const c = raw.change;
   if (Object.keys(c).some(k => !['key', 'value', 'expected'].includes(k)) || !['defaultTemplate', 'templateChoice', 'globalHelperCap'].includes(c.key as string)
     || c.key === 'defaultTemplate' && [c.value, c.expected].some(v => typeof v !== 'string' || !v || v.length > 200)
@@ -36,7 +36,7 @@ export class AnnexHelperSettings {
       || !timingSafeEqual(createHmac('sha256', this.secret).update(payload).digest(), Buffer.from(signature, 'hex'))) throw new HelperSettingsError('helper_settings_admission_invalid');
     let raw: unknown;
     try { raw = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')); } catch { throw new HelperSettingsError('helper_settings_admission_invalid'); }
-    if (!obj(raw) || raw.operation !== intent.operation || raw.owner !== createHash('sha256').update(owner).digest('hex') || typeof raw.expires !== 'number' || !Number.isSafeInteger(raw.expires)) throw new HelperSettingsError('helper_settings_admission_invalid');
+    if (!isRecord(raw) || raw.operation !== intent.operation || raw.owner !== createHash('sha256').update(owner).digest('hex') || typeof raw.expires !== 'number' || !Number.isSafeInteger(raw.expires)) throw new HelperSettingsError('helper_settings_admission_invalid');
     if (this.time() >= raw.expires) throw new HelperSettingsError('helper_settings_admission_expired');
   }
   async read(current: () => void) { current(); const result = await this.host.read(); current(); return result; }

@@ -12,8 +12,9 @@ import * as fs from 'node:fs';
 import { captureReadOnlyProjectWitness } from './read-only-agent-target-witness';
 import { withHandoffControlAuthority } from './handoff-control-authority';
 import { sameExactFileIdentity } from '../util/exact-file-identity';
+import { compactResult } from './clubhouse-mcp/tool-result';
 
-const refused = (): McpToolResult => ({ isError: true, content: [{ type: 'text', text: JSON.stringify({ code: 'helper_creation_refused' }) }] });
+const refused = (): McpToolResult => compactResult({ code: 'helper_creation_refused' }, true);
 interface Context {
   agentId: string; projectPath: string; caller: GrantCaller; grants: Grant[];
   intent: Record<string, unknown>; owner: string; current(): void; approve: HandoffByHandApproval;

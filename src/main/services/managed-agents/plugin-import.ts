@@ -8,6 +8,7 @@ import { canonicalHash } from '../asset-catalog/canonical-hash';
 import { collisionKey, confinedPluginPath, isCatalogId, safePluginMetadata, validatePayload } from '../asset-catalog/validation';
 import { redactSecretValues } from '../../telemetry/diag-redaction';
 import { entries, missing, readFile, refuseDuplicateKeys, safeName, sourcePath, SourceError, mcpServerContent } from './discovery';
+import { isRecord } from '../../../shared/records';
 
 export const PLUGIN_IMPORT_VERSION = 1;
 export const PLUGIN_LIMITS = { candidates: 200, manifestBytes: 1024 * 1024, files: 1000, entries: 2000, depth: 16, fileBytes: 5 * 1024 * 1024, bundleBytes: 25 * 1024 * 1024 } as const;
@@ -32,7 +33,6 @@ const refuse = (code: PluginImportError['code']): never => { throw new PluginImp
   plugin_secret: 'The plugin contains credentials or unsafe metadata; the complete bundle was refused.',
   plugin_source_changed: 'The plugin source changed while it was inspected. Preview again.',
 }[code]); };
-const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 /** Bundles read by Claude Code's plugin rules. Keyed by bundle format, not by CLI. */
 const CLAUDE_PLUGIN_FORMAT_RULES: Partial<Record<ManagedPluginFormat, true>> = { 'claude-code': true };
 const isClaudePluginFormat = (format: ManagedPluginFormat): boolean => Object.prototype.hasOwnProperty.call(CLAUDE_PLUGIN_FORMAT_RULES, format);
@@ -106,7 +106,7 @@ async function locations(source: RegisteredPluginSource): Promise<Location[]> {
   }
   if (source.bundleRoot && await exists('plugin.json')) {
     const manifest = pluginJson((await readFile(source.root, 'plugin.json', PLUGIN_LIMITS.manifestBytes)).bytes.toString('utf8'));
-    if (!record(manifest)) return refuse('plugin_schema');
+    if (!isRecord(manifest)) return refuse('plugin_schema');
     add({ base: '', manifest: 'plugin.json', format: manifest.schemaVersion === 1 && manifest.id !== undefined ? 'clubhouse' : 'antigravity', name: 'plugin' });
   }
   return found;
@@ -210,19 +210,19 @@ async function readLocation(source: RegisteredPluginSource, loc: Location, candi
         const sanitize = (v: unknown, depth: number): unknown => {
           if (depth > PLUGIN_LIMITS.depth) return refuse('plugin_limit');
           if (Array.isArray(v)) return v.map(x => sanitize(x, depth + 1));
-          if (!record(v)) return v;
+          if (!isRecord(v)) return v;
           const clean: Record<string, unknown> = {};
           for (const [k, value] of Object.entries(v)) {
             if (k === 'env') {
               changed = true;
-              if (!record(value) || !Object.values(value).every(x => typeof x === 'string')) return refuse('plugin_schema');
+              if (!isRecord(value) || !Object.values(value).every(x => typeof x === 'string')) return refuse('plugin_schema');
               const names = Object.keys(value);
               if (names.some(n => !/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(n))) return refuse('plugin_schema');
               names.forEach(n => dropped.add(n));
               const existing = v.envVars ?? v.env_vars ?? [];
               if (!Array.isArray(existing) || !existing.every(n => typeof n === 'string')) return refuse('plugin_schema');
               clean.envVars = [...new Set([...existing, ...names])];
-            } else if ((k === 'envVars' || k === 'env_vars') && record(v.env)) continue;
+            } else if ((k === 'envVars' || k === 'env_vars') && isRecord(v.env)) continue;
             else clean[k] = sanitize(value, depth + 1);
           }
           return clean;
@@ -245,7 +245,7 @@ async function readLocation(source: RegisteredPluginSource, loc: Location, candi
   const json = (member: string) => { const file = get(member); return file ? pluginJson(text(file)) : undefined; };
   if (!validatePayload('hook', { event: 'unknown', sourceEvent: 'import-inventory', sourceContract: loc.format, files: inventory }).ok) return refuse('plugin_secret');
   const manifest = json(loc.manifest);
-  if (!record(manifest)) return refuse('plugin_schema');
+  if (!isRecord(manifest)) return refuse('plugin_schema');
   if (isClaudePluginFormat(loc.format) && typeof manifest.name !== 'string') return refuse('plugin_schema');
   const name = safeText(manifest.name, loc.name);
   if (!safeName(name)) return refuse('plugin_secret');
@@ -294,10 +294,10 @@ async function readLocation(source: RegisteredPluginSource, loc: Location, candi
       ...(readFrontMatterValue(content, 'description') !== undefined && { description: safeText(readFrontMatterValue(content, 'description')) }) });
   };
   const mcps = (raw: unknown) => {
-    if (!record(raw)) return refuse('plugin_schema');
+    if (!isRecord(raw)) return refuse('plugin_schema');
     for (const key of Object.keys(raw).sort()) {
       const server = raw[key];
-      if (!record(server)) return refuse('plugin_schema');
+      if (!isRecord(server)) return refuse('plugin_schema');
       const { envVars, ...native } = server;
       const { content } = mcpServerContent(key, { ...native, ...(envVars !== undefined && { env_vars: envVars }) });
       const { kind: _kind, ...payload } = content;
@@ -306,15 +306,15 @@ async function readLocation(source: RegisteredPluginSource, loc: Location, candi
   };
   const eventMap: Record<string, HookEvent> = { SessionStart: 'session.start', PreToolUse: 'tool.before', PostToolUse: 'tool.after', PostToolUseFailure: 'tool.failure', Stop: 'turn.stop', SessionEnd: 'session.end', UserPromptSubmit: 'user.prompt', PermissionRequest: 'permission.request', PreCompact: 'unknown', PostCompact: 'context.after_compact', BeforeAgent: 'model.before', AfterAgent: 'model.after', BeforeTool: 'tool.before', AfterTool: 'tool.after', AfterModel: 'model.after', BeforeModel: 'model.before' };
   const hooks = (raw: unknown) => {
-    if (!record(raw) || !record(raw.hooks)) return refuse('plugin_schema');
+    if (!isRecord(raw) || !isRecord(raw.hooks)) return refuse('plugin_schema');
     let index = 0;
     for (const [sourceEvent, groups] of Object.entries(raw.hooks)) {
       if (!Array.isArray(groups)) return refuse('plugin_schema');
       for (const group of groups) {
-        if (!record(group)) return refuse('plugin_schema');
+        if (!isRecord(group)) return refuse('plugin_schema');
         const handlers = Array.isArray(group.hooks) ? group.hooks : [group];
         for (const h of handlers) {
-          if (!record(h)) return refuse('plugin_schema');
+          if (!isRecord(h)) return refuse('plugin_schema');
           const event = eventMap[sourceEvent] ?? 'unknown';
           const command = h.command;
           if (command !== undefined && typeof command !== 'string') return refuse('plugin_schema');
@@ -344,7 +344,7 @@ async function readLocation(source: RegisteredPluginSource, loc: Location, candi
     const allowed = ['schemaVersion', 'id', 'name', 'description', 'version', 'constituents', 'repositoryUrl', 'commit'];
     if (manifest.schemaVersion !== 1 || !isCatalogId(manifest.id) || typeof manifest.name !== 'string' || typeof manifest.description !== 'string' || !Array.isArray(manifest.constituents) || Object.keys(manifest).some(k => !allowed.includes(k))) return refuse('plugin_schema');
     for (const item of manifest.constituents) {
-      if (!record(item) || !['skill', 'rule', 'mcp', 'hook'].includes(String(item.kind)) || !isCatalogId(item.key)
+      if (!isRecord(item) || !['skill', 'rule', 'mcp', 'hook'].includes(String(item.kind)) || !isCatalogId(item.key)
         || Object.keys(item).some(k => !['key', 'kind', 'path', 'payload', 'assetId', 'revision', 'sha256'].includes(k))
         || [item.path !== undefined, item.payload !== undefined, item.assetId !== undefined].filter(Boolean).length !== 1) return refuse('plugin_schema');
       const kind = item.kind as ChildKind;
@@ -389,10 +389,10 @@ async function readLocation(source: RegisteredPluginSource, loc: Location, candi
     }
     const mcpFile = loc.format === 'antigravity' ? 'mcp_config.json' : '.mcp.json';
     const mcp = json(mcpFile);
-    if (mcp !== undefined) { if (!record(mcp) || !record(mcp.mcpServers)) return refuse('plugin_schema'); mcps(mcp.mcpServers); }
+    if (mcp !== undefined) { if (!isRecord(mcp) || !isRecord(mcp.mcpServers)) return refuse('plugin_schema'); mcps(mcp.mcpServers); }
     if (isClaudePluginFormat(loc.format) && manifest.mcpServers !== undefined) {
-      if (record(manifest.mcpServers)) mcps(manifest.mcpServers);
-      else for (const member of paths(manifest.mcpServers, [])) { const config = json(member); if (!record(config) || !record(config.mcpServers)) return refuse('plugin_schema'); mcps(config.mcpServers); }
+      if (isRecord(manifest.mcpServers)) mcps(manifest.mcpServers);
+      else for (const member of paths(manifest.mcpServers, [])) { const config = json(member); if (!isRecord(config) || !isRecord(config.mcpServers)) return refuse('plugin_schema'); mcps(config.mcpServers); }
     }
     const hookFile = loc.format === 'antigravity' ? 'hooks.json' : 'hooks/hooks.json';
     if (json(hookFile) !== undefined) hooks(json(hookFile));

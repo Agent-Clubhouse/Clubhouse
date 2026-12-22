@@ -42,6 +42,8 @@ import {
   callKey, recordGrantRequest, consumeCallApprovalScope, onGrantRequestsChanged, peekGrantRequest, type ConsumedCallApproval,
 } from './grant-requests';
 import { appLog } from './log-service';
+import { isRecord } from '../../shared/records';
+import { errorText } from '../../shared/error-text';
 
 /** Answers kept per host, at most, and for how long after their last change. */
 const ANSWERS_MAX = 500;
@@ -52,8 +54,6 @@ const RATE_WINDOW_MS = 10 * 60 * 1000;
 /** Requests the asking computer keeps, and for how long. */
 const REQUESTS_MAX = 100;
 const REQUESTS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-
-const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 
 /** How this module reaches other computers; group-project-network.ts provides it, tests a fake. */
 export interface RemoteCreateLink {
@@ -123,10 +123,6 @@ class RefusedError extends Error {}
 
 function hashOf(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
-}
-
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
 }
 
 class GroupProjectRemoteCreate {

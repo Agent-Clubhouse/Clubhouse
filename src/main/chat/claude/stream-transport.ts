@@ -17,12 +17,12 @@ import {
   type ClaudeTransportOptions,
   type ClaudeUserInput,
 } from './transport';
+import { isRecord } from '../../../shared/records';
 
 const CONTROL_TIMEOUT_MS = 30_000;
 const CLOSE_GRACE_MS = 5_000;
 
 type Obj = Record<string, unknown>;
-const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 /**
  * Arguments for `claude -p` in stream-json mode with the control protocol on
@@ -262,7 +262,7 @@ export class ClaudeStreamTransport extends ClaudeTransportBase {
       this.log('warn', 'Malformed stream-json line from claude', { line: line });
       return;
     }
-    if (!isObj(msg) || typeof msg.type !== 'string') {
+    if (!isRecord(msg) || typeof msg.type !== 'string') {
       this.log('warn', 'stream-json line without a type', { line: line });
       return;
     }
@@ -282,7 +282,7 @@ export class ClaudeStreamTransport extends ClaudeTransportBase {
   }
 
   private onControlResponse(msg: Obj): void {
-    const response = isObj(msg.response) ? msg.response : {};
+    const response = isRecord(msg.response) ? msg.response : {};
     const requestId = typeof response.request_id === 'string' ? response.request_id : '';
     const pending = this.pendingControl.get(requestId);
     if (!pending) {
@@ -292,7 +292,7 @@ export class ClaudeStreamTransport extends ClaudeTransportBase {
     this.pendingControl.delete(requestId);
     clearTimeout(pending.timer);
     if (response.subtype === 'success') {
-      pending.resolve(isObj(response.response) ? response.response : {});
+      pending.resolve(isRecord(response.response) ? response.response : {});
     } else {
       pending.reject(new Error(`Claude control request '${pending.subtype}' failed: ${String(response.error ?? 'unknown error')}`));
     }
@@ -301,7 +301,7 @@ export class ClaudeStreamTransport extends ClaudeTransportBase {
   /** CLI → host requests: `can_use_tool` today; anything else is declined so the CLI never hangs. */
   private onControlRequest(msg: Obj): void {
     const requestId = typeof msg.request_id === 'string' ? msg.request_id : '';
-    const request = isObj(msg.request) ? msg.request : {};
+    const request = isRecord(msg.request) ? msg.request : {};
     if (request.subtype === 'can_use_tool') {
       if (this.hasNativePermission(requestId)) {
         this.log('warn', 'Claude request reuses an id still in flight; ignored');

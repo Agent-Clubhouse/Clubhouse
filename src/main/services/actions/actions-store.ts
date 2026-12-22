@@ -21,6 +21,7 @@ import { validateActionInput } from '../../../shared/actions/validate';
 import { appLog } from '../log-service';
 import { backupUnreadableSettings, createSettingsStore } from '../settings-store';
 import type { EngineState, EngineStorage, PersistedWait, RunHistory } from './engine';
+import { isRecord } from '../../../shared/records';
 
 interface StoredActions {
   version: 1;
@@ -28,15 +29,13 @@ interface StoredActions {
   state: EngineState;
 }
 
-const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
-
 function sanitizeDevice(raw: unknown): NonNullable<ActionRun['trigger']['device']> | null {
-  if (!isObject(raw) || typeof raw.id !== 'string' || typeof raw.name !== 'string' || (raw.kind !== 'computer' && raw.kind !== 'phone')) return null;
+  if (!isRecord(raw) || typeof raw.id !== 'string' || typeof raw.name !== 'string' || (raw.kind !== 'computer' && raw.kind !== 'phone')) return null;
   return { id: raw.id, name: raw.name, kind: raw.kind };
 }
 
 function sanitizeDeviceEvent(raw: unknown): ActionRunEvent | null {
-  if (!isObject(raw) || !isObject(raw.source) || raw.source.kind !== 'device'
+  if (!isRecord(raw) || !isRecord(raw.source) || raw.source.kind !== 'device'
     || typeof raw.at !== 'number' || !Number.isFinite(raw.at) || typeof raw.detail !== 'string'
     || (raw.event !== 'device.online' && raw.event !== 'device.offline')) return null;
   return {
@@ -55,7 +54,7 @@ export function sanitizeActions(raw: unknown): Action[] {
   if (!Array.isArray(raw)) return [];
   const out: Action[] = [];
   for (const item of raw) {
-    if (!isObject(item) || typeof item.id !== 'string' || !isObject(item.owner)) continue;
+    if (!isRecord(item) || typeof item.id !== 'string' || !isRecord(item.owner)) continue;
     const valid = validateActionInput(item, { allowPastEndsAt: true });
     if (!valid.ok) continue;
     const owner = item.owner as Action['owner'];
@@ -95,17 +94,17 @@ function sanitizeStarts(raw: Record<string, unknown>): Record<string, number[]> 
 
 function sanitizeState(raw: unknown): EngineState {
   const state: EngineState = { nextAt: {}, waits: [] };
-  if (!isObject(raw)) return state;
-  if (isObject(raw.offlineDevices)) {
+  if (!isRecord(raw)) return state;
+  if (isRecord(raw.offlineDevices)) {
     state.offlineDevices = {};
     for (const [id, stretch] of Object.entries(raw.offlineDevices)) {
-      if (!isObject(stretch) || typeof stretch.since !== 'number' || !Number.isFinite(stretch.since) || stretch.since < 0 || !Array.isArray(stretch.notifiedActionIds)) continue;
+      if (!isRecord(stretch) || typeof stretch.since !== 'number' || !Number.isFinite(stretch.since) || stretch.since < 0 || !Array.isArray(stretch.notifiedActionIds)) continue;
       state.offlineDevices[id.toLowerCase()] = { since: stretch.since, notifiedActionIds: [...new Set(stretch.notifiedActionIds.filter((value): value is string => typeof value === 'string'))] };
     }
   }
   if (typeof raw.lastUse === 'number' && Number.isFinite(raw.lastUse) && raw.lastUse >= 0) state.lastUse = raw.lastUse;
-  if (isObject(raw.idleFiredAt)) state.idleFiredAt = Object.fromEntries(Object.entries(raw.idleFiredAt).filter(([, at]) => typeof at === 'number' && Number.isFinite(at) && at >= 0)) as Record<string, number>;
-  if (isObject(raw.lastFiredDate)) {
+  if (isRecord(raw.idleFiredAt)) state.idleFiredAt = Object.fromEntries(Object.entries(raw.idleFiredAt).filter(([, at]) => typeof at === 'number' && Number.isFinite(at) && at >= 0)) as Record<string, number>;
+  if (isRecord(raw.lastFiredDate)) {
     state.lastFiredDate = {};
     for (const [id, date] of Object.entries(raw.lastFiredDate)) {
       if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
@@ -115,14 +114,14 @@ function sanitizeState(raw: unknown): EngineState {
       }
     }
   }
-  if (isObject(raw.nextAt)) {
+  if (isRecord(raw.nextAt)) {
     for (const [id, at] of Object.entries(raw.nextAt)) if (typeof at === 'number' && Number.isFinite(at)) state.nextAt[id] = at;
   }
-  if (isObject(raw.throttleStarts)) state.throttleStarts = sanitizeStarts(raw.throttleStarts);
-  if (isObject(raw.hourlyStarts)) state.hourlyStarts = sanitizeStarts(raw.hourlyStarts);
+  if (isRecord(raw.throttleStarts)) state.throttleStarts = sanitizeStarts(raw.throttleStarts);
+  if (isRecord(raw.hourlyStarts)) state.hourlyStarts = sanitizeStarts(raw.hourlyStarts);
   if (Array.isArray(raw.waits)) {
     for (const w of raw.waits) {
-      if (!isObject(w) || typeof w.actionId !== 'string' || typeof w.dueAt !== 'number' || typeof w.startedAt !== 'number') continue;
+      if (!isRecord(w) || typeof w.actionId !== 'string' || typeof w.dueAt !== 'number' || typeof w.startedAt !== 'number') continue;
       const deletionWitness = sanitizeRemoteDeletionWitness(w.deletionWitness, w.agentId, w.startedAt);
       const wait: PersistedWait = {
         actionId: w.actionId,
@@ -266,14 +265,14 @@ interface StoredHistory {
 }
 
 function sanitizeRun(raw: unknown): ActionRun | null {
-  if (!isObject(raw) || typeof raw.id !== 'string' || typeof raw.actionId !== 'string' || typeof raw.startedAt !== 'number') return null;
-  if (!isObject(raw.trigger) || typeof raw.trigger.kind !== 'string' || typeof raw.trigger.at !== 'number') return null;
+  if (!isRecord(raw) || typeof raw.id !== 'string' || typeof raw.actionId !== 'string' || typeof raw.startedAt !== 'number') return null;
+  if (!isRecord(raw.trigger) || typeof raw.trigger.kind !== 'string' || typeof raw.trigger.at !== 'number') return null;
   const outcomes = ['running', 'done', 'failed', 'cancelled', 'skipped', 'throttled', 'expired', 'uncertain'];
   if (typeof raw.outcome !== 'string' || !outcomes.includes(raw.outcome)) return null;
   const steps = Array.isArray(raw.steps)
-    ? raw.steps.filter((s): s is ActionRun['steps'][number] => isObject(s) && ACTION_STEP_KINDS.includes(s.kind as never) && (s.outcome === 'done' || s.outcome === 'failed') && typeof s.detail === 'string')
+    ? raw.steps.filter((s): s is ActionRun['steps'][number] => isRecord(s) && ACTION_STEP_KINDS.includes(s.kind as never) && (s.outcome === 'done' || s.outcome === 'failed') && typeof s.detail === 'string')
     : [];
-  const owner = isObject(raw.owner)
+  const owner = isRecord(raw.owner)
     && (raw.owner.kind === 'user' || raw.owner.kind === 'dispatcher' || raw.owner.kind === 'app'
       || (raw.owner.kind === 'agent' && typeof raw.owner.agentId === 'string')
       || (raw.owner.kind === 'group_project' && typeof raw.owner.groupProjectId === 'string' && !!raw.owner.groupProjectId.trim()))
@@ -358,7 +357,7 @@ const historyStore = createSettingsStore<StoredHistory>(
   { version: 1, runs: {} },
   (raw) => {
     const runs: Record<string, ActionRun[]> = {};
-    if (isObject(raw.runs)) {
+    if (isRecord(raw.runs)) {
       for (const [id, list] of Object.entries(raw.runs)) {
         if (!Array.isArray(list)) continue;
         const clean = list.map(sanitizeRun).filter((r): r is ActionRun => !!r);

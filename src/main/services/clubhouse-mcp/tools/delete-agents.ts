@@ -17,6 +17,8 @@ import { grantApprovalContext, registerGlobalTool } from '../tool-registry';
 import { isDispatcherAgent } from '../dispatcher-gate';
 import type { ToolGrantDeclaration } from '../tool-grants';
 import type { McpToolResult } from '../types';
+import { errorText } from '../../../../shared/error-text';
+import { jsonResult } from '../tool-result';
 
 // Resolution and approval belong to this operation, as for template pushes.
 const GRANT: ToolGrantDeclaration = { actions: ['agent.dispose'], target: 'agent_arg' };
@@ -24,10 +26,6 @@ interface TargetSnapshot { review: DeleteAgentReviewTarget; fingerprint: string;
 interface PlanItem { review: DeleteAgentsReviewItem; target?: TargetSnapshot; helpers: TargetSnapshot[] }
 interface Plan { kind: 'delete_agents'; version: number; until: number; context: string; items: PlanItem[] }
 
-function result(value: unknown, error = false): McpToolResult {
-  return { content: [{ type: 'text', text: JSON.stringify(value, null, 2) }], ...(error && { isError: true }) };
-}
-function text(error: unknown): string { return error instanceof Error ? error.message : String(error); }
 function targets(items: PlanItem[]) { return new Map([[GRANT, items.flatMap((row) => row.target ? [row.target.grant] : [])]]); }
 function context(caller: string, args: Record<string, unknown>, items: PlanItem[]) {
   return grantApprovalContext(caller, 'delete_agents', args, GRANT, targets(items));
@@ -92,7 +90,7 @@ async function prepare(caller: string, values: unknown[]): Promise<PlanItem[]> {
       review.status = 'ready';
     } catch (error) {
       // telemetry-exempt: every validation refusal is included in the review and result.
-      review.reason = text(error);
+      review.reason = errorText(error);
     }
   }
   // Overlapping cascades cannot describe independent consequences accurately.
@@ -128,7 +126,7 @@ async function prepare(caller: string, values: unknown[]): Promise<PlanItem[]> {
       }
     } catch (error) {
       // telemetry-exempt: included as a refused review row.
-      row.review.status = 'refused'; row.review.reason = text(error); delete row.target;
+      row.review.status = 'refused'; row.review.reason = errorText(error); delete row.target;
     }
   }
   return rows;
@@ -168,7 +166,7 @@ async function execute(caller: string, args: Record<string, unknown>, plan: Plan
         if (after.pending || after.generation !== registry.generation || Date.now() >= plan.until || callApprovalVersion(caller) !== plan.version || context(caller, args, plan.items) !== plan.context) throw new Error('Authorization changed while checking this target.');
       } catch (error) {
         // telemetry-exempt: retained in the individual receipt, including any earlier effects.
-        refusal = text(error);
+        refusal = errorText(error);
         throw error;
       }
     };
@@ -188,13 +186,13 @@ async function execute(caller: string, args: Record<string, unknown>, plan: Plan
       receipts.push({ ...base, status: deleted.ok ? 'done' : effects ? 'failed' : refusal || isDeleteRefusal(deleted) ? 'refused' : 'failed', reason: refusal ?? deleted.message, ...(effects && { effectsStarted: true }), result: deleted });
     } catch (error) {
       // telemetry-exempt: an individual failure never silently skips the remaining targets.
-      receipts.push({ ...base, status: !effects && refusal ? 'refused' : 'failed', reason: text(error), ...(effects && { effectsStarted: true }) });
+      receipts.push({ ...base, status: !effects && refusal ? 'refused' : 'failed', reason: errorText(error), ...(effects && { effectsStarted: true }) });
     }
   }
   const status = receipts.every((row) => row.status === 'done') ? 'done'
     : receipts.some((row) => row.status === 'done') ? 'partial'
       : receipts.some((row) => row.status === 'failed') ? 'failed' : 'refused';
-  return result({ status, items: receipts });
+  return jsonResult({ status, items: receipts });
 }
 
 export function registerDeleteAgentsTool(): void {
@@ -207,28 +205,28 @@ export function registerDeleteAgentsTool(): void {
       },
     } } } },
   }, async (caller, args) => {
-    if (!Array.isArray(args.items) || args.items.length < 1 || args.items.length > 50 || JSON.stringify(args).length > GRANT_REQUEST_DETAILS_MAX) return result({ status: 'refused', reason: 'Use between 1 and 50 items with reviewable arguments.' }, true);
+    if (!Array.isArray(args.items) || args.items.length < 1 || args.items.length > 50 || JSON.stringify(args).length > GRANT_REQUEST_DETAILS_MAX) return jsonResult({ status: 'refused', reason: 'Use between 1 and 50 items with reviewable arguments.' }, true);
     const key = callKey(caller, 'delete_agents', args);
     const approval = consumeCallApprovalScope(key);
     const saved = approval?.scope.snapshot as Plan | undefined;
     if (saved?.kind === 'delete_agents' && saved.context === approval?.scope.context) return execute(caller, args, saved);
     const waiting = listGrantRequests().find((request) => grantRequestKey(request.requestId) === key);
-    if (waiting) return result({ status: 'needs_approval', requestId: waiting.requestId, items: waiting.deleteReview?.items, message: 'This exact batch is already waiting in Needs you on this computer.' });
+    if (waiting) return jsonResult({ status: 'needs_approval', requestId: waiting.requestId, items: waiting.deleteReview?.items, message: 'This exact batch is already waiting in Needs you on this computer.' });
     const version = callApprovalVersion(caller);
     const items = await prepare(caller, args.items);
     const review: DeleteAgentsReview = { items: items.map((row) => row.review) };
-    if (!items.some((row) => row.target)) return result({ status: 'refused', items: review.items });
-    if (callApprovalVersion(caller) !== version) return result({ status: 'refused', reason: 'Permissions changed during review. Try again.', items: review.items });
+    if (!items.some((row) => row.target)) return jsonResult({ status: 'refused', items: review.items });
+    if (callApprovalVersion(caller) !== version) return jsonResult({ status: 'refused', reason: 'Permissions changed during review. Try again.', items: review.items });
     const projectPath = agentRegistry.get(caller)?.projectPath;
-    if (!projectPath) return result({ status: 'refused', reason: 'The caller is no longer registered.', items: review.items });
+    if (!projectPath) return jsonResult({ status: 'refused', reason: 'The caller is no longer registered.', items: review.items });
     const plan: Plan = { kind: 'delete_agents', version, until: Date.now() + GRANT_REQUEST_TTL_MS, context: context(caller, args, items), items };
     const recorded = recordGrantRequest(key, {
       kind: 'call', agentId: caller, agentName: await agentNameOf(caller, projectPath), projectPath,
       toolName: 'delete_agents', actions: ['agent.dispose'], where: 'the exact agents in this deletion batch',
       deleteReview: review, argumentsText: JSON.stringify(args, null, 2),
     }, Date.now(), { context: plan.context, asks: [{ action: 'agent.dispose', where: 'the exact agents in this deletion batch' }], snapshot: plan });
-    return recorded.ok ? result({ status: 'needs_approval', requestId: recorded.request.requestId, items: review.items,
+    return recorded.ok ? jsonResult({ status: 'needs_approval', requestId: recorded.request.requestId, items: review.items,
       message: 'Waiting in Needs you on this computer. The person approves the ready targets together. Repeat this exact call after approval.' })
-      : result({ status: 'refused', reason: 'Wait for an answer to your pending requests.', items: review.items });
+      : jsonResult({ status: 'refused', reason: 'Wait for an answer to your pending requests.', items: review.items });
   }, { group: 'dispatcher', grant: GRANT });
 }

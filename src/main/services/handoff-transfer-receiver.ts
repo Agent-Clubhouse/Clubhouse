@@ -9,6 +9,7 @@ import { HANDOFF_CHUNK_BYTES, isHandoffBase64, parseHandoffTransferRequest, type
 import { scanHandoffSecrets } from '../../shared/handoff-secrets';
 import type { HandoffSecretPolicy } from './handoff-secret-settings';
 import { HandoffSnapshotError, verifyHandoffSnapshot } from './handoff-snapshot';
+import { isRecord } from '../../shared/records';
 
 export class HandoffTransferInterrupted extends Error {
   constructor() { super('Handoff transfer interrupted; retained bytes can resume.'); }
@@ -18,7 +19,6 @@ export class HandoffTransferRefused extends Error {
   readonly diagnostic: HandoffTransferDiagnostic;
   constructor(code: unknown = 'unknown') { const diagnostic = parseHandoffTransferDiagnostic(code); super(`Handoff transfer refused: ${diagnostic}.`); this.diagnostic = diagnostic; }
 }
-const object = (raw: unknown): raw is Record<string, unknown> => !!raw && typeof raw === 'object' && !Array.isArray(raw);
 const identity = (stat: fs.BigIntStats) => [stat.dev, stat.ino, stat.mode].join(':');
 
 /** Pins every app-owned staging parent. Leaf opens additionally reject links and hardlinks. */
@@ -100,7 +100,7 @@ export async function receiveHandoffSnapshot(options: ReceiveHandoffSnapshotOpti
   let allocated = false;
   try {
     const reply = await request({ op: 'manifest', id: options.id });
-    if (!object(reply) || Object.keys(reply).length !== 1 || !('manifest' in reply)) throw new HandoffSnapshotError('hash_mismatch');
+    if (!isRecord(reply) || Object.keys(reply).length !== 1 || !('manifest' in reply)) throw new HandoffSnapshotError('hash_mismatch');
     const manifest = parseHandoffManifest(reply.manifest, bounds);
     const expected = options.expected; const summary = summarizeHandoffManifest(manifest);
     if (summary.fileCount !== expected.fileCount || summary.totalBytes !== expected.totalBytes || summary.sha256 !== expected.sha256
@@ -133,7 +133,7 @@ export async function receiveHandoffSnapshot(options: ReceiveHandoffSnapshotOpti
         done += offset; await options.progress?.(done, manifest.total_bytes);
         while (offset < artifact.size) {
           const reply = await request({ op: 'read', id: options.id, file: artifact.file, offset });
-          if (!object(reply) || Object.keys(reply).sort().join(',') !== 'data,eof,offset,sha256,totalBytes'
+          if (!isRecord(reply) || Object.keys(reply).sort().join(',') !== 'data,eof,offset,sha256,totalBytes'
             || reply.offset !== offset || reply.totalBytes !== artifact.size || typeof reply.data !== 'string'
             || reply.data.length > Math.ceil(HANDOFF_CHUNK_BYTES / 3) * 4 || !isHandoffBase64(reply.data)
             || typeof reply.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(reply.sha256)) throw new HandoffSnapshotError('hash_mismatch');

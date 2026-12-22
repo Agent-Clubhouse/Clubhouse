@@ -7,6 +7,7 @@ import { appLog } from '../log-service';
 import { markImportsChanged } from './change-signal';
 import { retirementFileWitness } from './retirement-witness';
 import { ACTIVE_PHASES, IMPORT_EFFECTS, ImportError, containsControlCharacters, validateGithubUrl, validateImportBranch, type ImportPlan, type ImportReceipt, type ImportState } from './types';
+import { isRecord } from '../../../shared/records';
 
 export const IMPORT_STATE_MAX_BYTES = 128 * 1024;
 /** In-flight imports and unused previews at once. Finished outcomes are history and don't count (#4523). */
@@ -40,10 +41,6 @@ async function verifyMissingParent(file: string): Promise<void> {
   throw new ImportError('history_unavailable', 'Import history absence exceeds the bounded parent inspection. Existing state was not replaced.');
 }
 
-function object(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 function keys(value: Record<string, unknown>, allowed: readonly string[]): boolean {
   return Object.keys(value).every((key) => allowed.includes(key));
 }
@@ -53,7 +50,7 @@ function boundedString(value: unknown, max = 4096): value is string {
 }
 
 function validPlan(value: unknown): value is ImportPlan {
-  if (!object(value) || !keys(value, ['id', 'agentId', 'url', 'defaultBranch', 'branch', 'commit', 'headCommit', 'destination', 'parent', 'parentIdentity', 'createdAt', 'expiresAt', 'effects'])) return false;
+  if (!isRecord(value) || !keys(value, ['id', 'agentId', 'url', 'defaultBranch', 'branch', 'commit', 'headCommit', 'destination', 'parent', 'parentIdentity', 'createdAt', 'expiresAt', 'effects'])) return false;
   if (typeof value.id !== 'string' || !ID.test(value.id) || !boundedString(value.agentId, 200)
     || !boundedString(value.url, 200) || !boundedString(value.branch, 200) || !boundedString(value.defaultBranch, 200)
     || typeof value.commit !== 'string' || !HASH.test(value.commit) || typeof value.headCommit !== 'string' || !HASH.test(value.headCommit)
@@ -72,7 +69,7 @@ function validPlan(value: unknown): value is ImportPlan {
 }
 
 function validReceipt(value: unknown): value is ImportReceipt {
-  return object(value) && keys(value, ['id', 'plan', 'phase', 'updatedAt', 'directoryIdentity', 'cloneCompleted', 'projectId', 'gitignore', 'reason', 'failedAt', 'progress', 'agentCreated', 'agentStarted', 'agentCreation', 'retirement'])
+  return isRecord(value) && keys(value, ['id', 'plan', 'phase', 'updatedAt', 'directoryIdentity', 'cloneCompleted', 'projectId', 'gitignore', 'reason', 'failedAt', 'progress', 'agentCreated', 'agentStarted', 'agentCreation', 'retirement'])
     && typeof value.id === 'string' && ID.test(value.id) && validPlan(value.plan)
     && typeof value.phase === 'string' && PHASES.has(value.phase)
     && typeof value.updatedAt === 'number' && Number.isSafeInteger(value.updatedAt)
@@ -82,7 +79,7 @@ function validReceipt(value: unknown): value is ImportReceipt {
     && (value.gitignore === undefined || ['updated', 'unchanged', 'failed'].includes(String(value.gitignore)))
     && (value.reason === undefined || (typeof value.reason === 'string' && /^[a-z_]{1,100}$/.test(value.reason)))
     && (value.failedAt === undefined || (typeof value.failedAt === 'string' && PHASES.has(value.failedAt)))
-    && (value.agentCreation === undefined || (object(value.agentCreation)
+    && (value.agentCreation === undefined || (isRecord(value.agentCreation)
       && keys(value.agentCreation, ['key', 'requestId', 'phase', 'agentId'])
       && typeof value.agentCreation.key === 'string' && /^[a-f0-9]{64}$/.test(value.agentCreation.key)
       && typeof value.agentCreation.requestId === 'string' && ID.test(value.agentCreation.requestId)
@@ -90,16 +87,16 @@ function validReceipt(value: unknown): value is ImportReceipt {
       && (value.agentCreation.agentId === undefined || boundedString(value.agentCreation.agentId, 200))
       && (value.agentCreation.receiptSaved === undefined || (value.agentCreation.receiptSaved === false && value.agentCreation.phase === 'completed'))
       && (value.agentCreation.phase !== 'completed' || boundedString(value.agentCreation.agentId, 200))))
-    && (value.retirement === undefined || (object(value.retirement)
+    && (value.retirement === undefined || (isRecord(value.retirement)
       && keys(value.retirement, ['id', 'importId', 'agentId', 'destination', 'directoryIdentity', 'project', 'outcome', 'reviewedAt', 'phase'])
       && typeof value.retirement.id === 'string' && ID.test(value.retirement.id)
       && value.retirement.importId === value.id && value.retirement.agentId === value.plan.agentId
       && value.retirement.destination === value.plan.destination
       && (value.retirement.directoryIdentity === undefined || boundedString(value.retirement.directoryIdentity, 100))
-      && (value.retirement.project === undefined || (object(value.retirement.project)
+      && (value.retirement.project === undefined || (isRecord(value.retirement.project)
         && keys(value.retirement.project, ['id', 'path']) && boundedString(value.retirement.project.id, 200)
         && value.retirement.project.path === value.plan.destination))
-      && object(value.retirement.outcome) && keys(value.retirement.outcome, ['phase', 'reason', 'failedAt'])
+      && isRecord(value.retirement.outcome) && keys(value.retirement.outcome, ['phase', 'reason', 'failedAt'])
       && ['failed', 'cancelled', 'interrupted'].includes(String(value.retirement.outcome.phase))
       && (value.retirement.outcome.reason === undefined || (typeof value.retirement.outcome.reason === 'string' && /^[a-z_]{1,100}$/.test(value.retirement.outcome.reason)))
       && (value.retirement.outcome.failedAt === undefined || ['reserved', 'initializing'].includes(String(value.retirement.outcome.failedAt)))
@@ -153,7 +150,7 @@ export function decodeImportState(raw: string): ImportState {
     // telemetry-exempt: the explicit corrupt-history result preserves the original bytes.
     throw invalid();
   }
-  if (!object(value) || !keys(value, ['version', 'plans', 'receipts']) || value.version !== 1
+  if (!isRecord(value) || !keys(value, ['version', 'plans', 'receipts']) || value.version !== 1
     || !Array.isArray(value.plans) || value.plans.length > IMPORT_HISTORY_MAX || !value.plans.every(validPlan)
     || !Array.isArray(value.receipts) || !value.receipts.every(validReceipt)
     || value.receipts.filter(isLiveReceipt).length > IMPORT_HISTORY_MAX

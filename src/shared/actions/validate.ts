@@ -33,6 +33,7 @@ import {
   type OverlapRule,
   type SchedulePreset,
 } from './types';
+import { isRecord } from '../records';
 
 /** Typed errors, so an agent can explain a refusal. */
 export type ActionErrorCode =
@@ -65,7 +66,6 @@ const MAX_CRON_LENGTH = 100;
 /** Year 3000: far enough for any real plan, and a finite timer target. */
 const MAX_ONCE_AT = Date.UTC(3000, 0, 1);
 
-const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const nonEmpty = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0 && v.length <= MAX_ID_LENGTH;
 
 function text(v: unknown, field: string, required: boolean): Result<string | undefined> {
@@ -80,13 +80,13 @@ function text(v: unknown, field: string, required: boolean): Result<string | und
 
 function validateSource(event: ActionEventKind, raw: unknown): Result<ActionEventSource> {
   if (GROUP_PROJECT_EVENT_KINDS.includes(event)) {
-    if (!isObject(raw) || raw.kind !== 'group_project' || !nonEmpty(raw.groupProjectId)) return { ok: false, error: 'Choose a group project to watch.' };
+    if (!isRecord(raw) || raw.kind !== 'group_project' || !nonEmpty(raw.groupProjectId)) return { ok: false, error: 'Choose a group project to watch.' };
     if (raw.topic !== undefined && (!nonEmpty(raw.topic) || event !== 'group_project.message_posted')) return { ok: false, error: 'A topic filter is only for posted messages.' };
     return { ok: true, value: { kind: 'group_project', groupProjectId: raw.groupProjectId, ...(typeof raw.topic === 'string' && { topic: raw.topic.trim() }) } };
   }
-  if (isObject(raw) && raw.kind === 'group_project') return { ok: false, error: 'A group project source is only for group project events.' };
+  if (isRecord(raw) && raw.kind === 'group_project') return { ok: false, error: 'A group project source is only for group project events.' };
   if (DEVICE_EVENT_KINDS.includes(event)) {
-    if (!isObject(raw) || raw.kind !== 'device') return { ok: false, error: 'Device events need a device source.' };
+    if (!isRecord(raw) || raw.kind !== 'device') return { ok: false, error: 'Device events need a device source.' };
     if (raw.deviceId !== undefined && !nonEmpty(raw.deviceId)) return { ok: false, error: 'Give a device id from list_devices, or leave it out for any device.' };
     if (raw.deviceKind !== undefined && raw.deviceKind !== 'computer' && raw.deviceKind !== 'phone') return { ok: false, error: 'The device kind must be computer or phone.' };
     return { ok: true, value: {
@@ -95,26 +95,26 @@ function validateSource(event: ActionEventKind, raw: unknown): Result<ActionEven
       ...((raw.deviceKind === 'computer' || raw.deviceKind === 'phone') && { deviceKind: raw.deviceKind }),
     } };
   }
-  if (isObject(raw) && raw.kind === 'device') return { ok: false, error: 'A device source is only for device events.' };
-  if (isObject(raw) && raw.kind === 'any') {
+  if (isRecord(raw) && raw.kind === 'device') return { ok: false, error: 'A device source is only for device events.' };
+  if (isRecord(raw) && raw.kind === 'any') {
     return ANY_AGENT_EVENT_KINDS.includes(event)
       ? { ok: true, value: { kind: 'any' } }
       : { ok: false, error: 'Any readable agent is only for finished or failed turns and quick agent finishes.' };
   }
   if (APP_EVENT_KINDS.includes(event)) {
-    if (event.startsWith('project.') && isObject(raw) && raw.kind === 'project' && nonEmpty(raw.projectId)) {
+    if (event.startsWith('project.') && isRecord(raw) && raw.kind === 'project' && nonEmpty(raw.projectId)) {
       return { ok: true, value: { kind: 'project', projectId: raw.projectId } };
     }
     return { ok: true, value: { kind: 'app' } };
   }
-  if (!isObject(raw)) return { ok: false, error: 'The trigger needs an agent or a project to watch.' };
+  if (!isRecord(raw)) return { ok: false, error: 'The trigger needs an agent or a project to watch.' };
   if (raw.kind === 'agent' && nonEmpty(raw.agentId)) return { ok: true, value: { kind: 'agent', agentId: raw.agentId } };
   if (raw.kind === 'project' && nonEmpty(raw.projectId)) return { ok: true, value: { kind: 'project', projectId: raw.projectId } };
   return { ok: false, error: 'The trigger needs an agent or a project to watch.' };
 }
 
 export function validateTrigger(raw: unknown): Result<ActionTrigger> {
-  if (!isObject(raw)) return { ok: false, error: 'A trigger is required.' };
+  if (!isRecord(raw)) return { ok: false, error: 'A trigger is required.' };
   if (raw.kind === 'schedule') {
     const preset: SchedulePreset = SCHEDULE_PRESETS.includes(raw.preset as never) ? raw.preset as SchedulePreset : 'cron';
     if (typeof raw.cron !== 'string') return { ok: false, error: 'A schedule needs a cron line.' };
@@ -183,7 +183,7 @@ export function validateTrigger(raw: unknown): Result<ActionTrigger> {
     if (raw.oncePerDay !== undefined && typeof raw.oncePerDay !== 'boolean') return { ok: false, error: 'Once per calendar day must be true or false.' };
     let throttle: { maxRuns: number; perMinutes: number } | undefined;
     if (raw.throttle !== undefined) {
-      if (!isObject(raw.throttle) || typeof raw.throttle.maxRuns !== 'number' || !Number.isSafeInteger(raw.throttle.maxRuns) || raw.throttle.maxRuns <= 0
+      if (!isRecord(raw.throttle) || typeof raw.throttle.maxRuns !== 'number' || !Number.isSafeInteger(raw.throttle.maxRuns) || raw.throttle.maxRuns <= 0
         || typeof raw.throttle.perMinutes !== 'number' || !Number.isSafeInteger(raw.throttle.perMinutes) || raw.throttle.perMinutes <= 0 || raw.throttle.perMinutes > MAX_DELAY_MINUTES) {
         return { ok: false, error: `Throttle needs positive whole runs and minutes, up to ${MAX_DELAY_MINUTES} minutes.` };
       }
@@ -206,7 +206,7 @@ export function validateTrigger(raw: unknown): Result<ActionTrigger> {
 
 export function validateStep(raw: unknown, index: number): Result<ActionStep> {
   const label = `Step ${index + 1}`;
-  if (!isObject(raw) || !ACTION_STEP_KINDS.includes(raw.kind as never)) return { ok: false, error: `${label} needs a type.` };
+  if (!isRecord(raw) || !ACTION_STEP_KINDS.includes(raw.kind as never)) return { ok: false, error: `${label} needs a type.` };
   const needAgent = (): Result<string> => nonEmpty(raw.agentId) ? { ok: true, value: raw.agentId } : { ok: false, error: `${label} needs an agent.` };
   switch (raw.kind) {
     case 'group_post': {
@@ -282,7 +282,7 @@ export interface ValidActionInput {
 
 /** Check and normalize action input. Unknown fields are dropped. */
 export function validateActionInput(raw: unknown, options: { now?: number; allowPastEndsAt?: boolean } = {}): Result<ValidActionInput> {
-  if (!isObject(raw)) return { ok: false, error: 'An action is required.' };
+  if (!isRecord(raw)) return { ok: false, error: 'An action is required.' };
   const trigger = validateTrigger(raw.trigger);
   if (!trigger.ok) return fail(trigger);
   const limits: { endsAt?: number; maxRuns?: number } = {};

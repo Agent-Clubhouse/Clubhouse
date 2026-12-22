@@ -41,6 +41,7 @@ import {
   REROUTE_PROMPT_WINDOW_MS, endRerouteOnSleep, forgetRerouteOnWake, markRerouteAwake, rerouteOnWake,
 } from './reroute-wake-notes';
 import { providerDescriptor } from '../../../shared/providers/descriptors';
+import { errorText } from '../../../shared/error-text';
 
 const MIN = 60_000;
 
@@ -122,10 +123,6 @@ const defaultDeps: TapWatcherDeps = {
 
 let deps: TapWatcherDeps = defaultDeps;
 const watches = new Map<string, Watch>();
-
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
 
 function minutes(ms: number): string {
   const m = Math.max(1, Math.round(ms / MIN));

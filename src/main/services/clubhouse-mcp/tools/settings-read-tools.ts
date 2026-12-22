@@ -17,6 +17,7 @@ import { appLog } from '../../log-service';
 import { listSettings, readSettings, SettingsReadError, type SettingsActor } from '../../settings-read-service';
 import { McpArgError, optionalBoolean, optionalNumber, optionalString } from './validation';
 import { forwardAgentCall, remoteMachineOf } from '../../annex-agent-calls';
+import { compactResult, errorResult } from '../tool-result';
 
 function actorFor(agentId: string): SettingsActor {
   if (isDispatcherAgent(agentId)) return { scope: 'all', agentId };
@@ -36,14 +37,14 @@ async function guarded(tool: string, agentId: string, run: () => unknown, forwar
   try {
     // Compact: every agent pays for this output in tokens.
     const result = await run();
-    return forwarded ? result as McpToolResult : { content: [{ type: 'text', text: JSON.stringify(result) }] };
+    return forwarded ? result as McpToolResult : compactResult(result);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     if (!(err instanceof SettingsReadError || err instanceof McpArgError)) {
       // telemetry-exempt: logged; the error reaches the agent as the tool result
       appLog('core:mcp', 'warn', `${tool} failed`, { meta: { agentId, error: message } });
     }
-    return { content: [{ type: 'text', text: message }], isError: true };
+    return errorResult(message);
   }
 }
 

@@ -2,8 +2,9 @@ import { PROVIDER_USAGE_MAX_BYTES } from '../../../../shared/provider-usage';
 import { readProviderUsage } from '../../provider-usage';
 import { registerGlobalTool } from '../tool-registry';
 import type { McpToolResult } from '../types';
+import { errorResult, textResult } from '../tool-result';
 
-const failure = (): McpToolResult => ({ content: [{ type: 'text', text: '{"error":"provider_usage_unavailable"}' }], isError: true });
+const failure = (): McpToolResult => errorResult('{"error":"provider_usage_unavailable"}');
 
 export function registerProviderUsageTools(): void {
   registerGlobalTool('read_provider_usage', {
@@ -21,11 +22,11 @@ export function registerProviderUsageTools(): void {
     },
   }, async (_agentId, args) => {
     if (Object.keys(args).some((key) => key !== 'days') || args.days !== undefined && args.days !== 1 && args.days !== 7) {
-      return { content: [{ type: 'text', text: '{"error":"invalid_arguments"}' }], isError: true };
+      return errorResult('{"error":"invalid_arguments"}');
     }
     try {
       const text = JSON.stringify(await readProviderUsage(args.days === 1 ? 1 : 7));
-      return Buffer.byteLength(text, 'utf8') <= PROVIDER_USAGE_MAX_BYTES ? { content: [{ type: 'text', text }] } : failure();
+      return Buffer.byteLength(text, 'utf8') <= PROVIDER_USAGE_MAX_BYTES ? textResult(text) : failure();
     } catch {
       // telemetry-exempt: static refusal only; provider errors can contain credentials
       return failure();

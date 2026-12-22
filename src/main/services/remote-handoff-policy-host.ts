@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { app } from 'electron';
 import { canonical } from '../../shared/canonical';
-import { HANDOFF_POLICY_FEATURE, policyObject, type HandoffPolicyChange } from '../../shared/remote-handoff-policy';
+import { HANDOFF_POLICY_FEATURE, type HandoffPolicyChange } from '../../shared/remote-handoff-policy';
 import { HANDOFF_TRANSFER_DEFAULTS } from '../../shared/handoff-manifest';
 import { getBaseDirPath } from './base-dir';
 import { peekProjectsChecked, projectRegistryMutationState } from './project-store';
@@ -12,6 +12,7 @@ import { getHandoffSecretSettings, setHandoffSecretSettings } from './handoff-se
 import { withSettingsSurface } from './settings-audit';
 import type { SettingsCommitPrecondition } from './settings-store';
 import { HandoffPolicyError, RemoteHandoffPolicy, type HandoffPolicyHost, type HandoffPolicySnapshot } from './remote-handoff-policy';
+import { isRecord } from '../../shared/records';
 
 interface Original { generation: number; files: Array<[string, string]> }
 const digest = (value: unknown) => createHash('sha256').update(canonical(value)).digest('hex');
@@ -30,7 +31,7 @@ function primary(file: string): Record<string, unknown> | undefined {
   if (stamp(file) === 'missing') return undefined;
   try {
     const value: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (!policyObject(value) || value.v !== 1 || !policyObject(value.projects) || Object.keys(value).some(k => k !== 'v' && k !== 'projects')) throw new Error('invalid');
+    if (!isRecord(value) || value.v !== 1 || !isRecord(value.projects) || Object.keys(value).some(k => k !== 'v' && k !== 'projects')) throw new Error('invalid');
     return value;
   }
   catch { throw new HandoffPolicyError('handoff_policy_unreadable'); } // telemetry-exempt: no private policy contents returned.

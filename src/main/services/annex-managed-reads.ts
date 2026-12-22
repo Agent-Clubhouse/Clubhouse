@@ -46,6 +46,7 @@ import { isSecretKey, REDACTED, redactSecretValues } from '../telemetry/diag-red
 import { isSecretEnvName } from './asset-catalog/validation';
 import type { previewManagedSetup } from './managed-agents/delivery';
 import type { ManagedAgentsService } from './managed-agents/service';
+import { isRecord } from '../../shared/records';
 
 export interface ManagedReadsReply { status: number; body: unknown }
 
@@ -95,7 +96,6 @@ function getDefaultDeps(): AnnexManagedReadsDeps {
   };
 }
 
-const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const refuse = (status: number, error: string): ManagedReadsReply => ({ status, body: { error } });
 const revoked = (): ManagedReadsReply => refuse(403, 'authorization_revoked');
 

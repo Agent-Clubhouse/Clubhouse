@@ -23,6 +23,7 @@ import {
   type TelemetryLevel,
 } from './attributes';
 import { DIAG_MAX_STRING_CHARS, isDiagLevel, isDiagNamespace, type DiagLevel } from './diag';
+import { isRecord } from '../records';
 
 export const RENDERER_PROTOCOL_VERSION = 1;
 /** Items per batch; the renderer flushes at 50, main drops anything past this. */
@@ -120,10 +121,6 @@ export function parseRendererReadyMarks(raw: unknown): RendererReadyMarks {
 const ERROR_TYPE_SET = new Set<string>(ERROR_TYPES);
 const OUTCOME_SET = new Set<string>(OUTCOMES);
 const TYPE_NAME = /^[A-Za-z_$][\w$.]{0,63}$/;
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
-}
 
 /** `meta` from a renderer: a plain object whose JSON fits the limit, else dropped. */
 function parseDiagMeta(raw: unknown): Record<string, unknown> | undefined {

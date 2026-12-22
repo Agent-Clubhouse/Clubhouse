@@ -99,6 +99,7 @@ import { SoundPackNotPublishedError } from './sound-pack-import-model';
 import * as soundService from './sound-service';
 import * as themeService from './theme-service';
 import { providerQuotaProjections, readUsageSummary } from './usage-summary';
+import { isPlainRecord } from '../../shared/records';
 
 export interface AppParityReply {
   status: number;
@@ -367,12 +368,6 @@ function sanitizeFeedbackStatus(raw: FeedbackStatus): FeedbackStatus {
     // Never forward host report ids over Annex.
     received: [],
   };
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
 }
 
 function hasOnlyBodyKeys(body: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {

@@ -22,6 +22,7 @@ import { validateCommandPrefix } from './command-prefix-validation';
 const LOG_NS = 'core:agent-settings';
 import { UnsupportedPermissionRulesError } from './permission-rules-error';
 import { MANAGED_SKILLS_MANIFEST, MAX_LISTED_SKILLS, skillsFolderOf } from '../../shared/skills-folder';
+import { isRecord } from '../../shared/records';
 export { UnsupportedPermissionRulesError } from './permission-rules-error';
 
 /** Check whether an error is a filesystem "file not found" (ENOENT). */
@@ -773,30 +774,29 @@ export async function listSkills(worktreePath: string, conv?: SettingsConvention
 }
 
 function assertStrictProjectSettings(value: unknown): asserts value is ProjectSettings {
-  const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
   const text = (v: unknown) => typeof v === 'string' && v.length <= 65_536;
   const names = validSettingsMcpIds;
   const invalid = () => { throw new Error('Project settings have an unsupported shape.'); };
-  if (!record(value)) return invalid();
-  for (const key of ['defaults', 'quickOverrides']) if (value[key] !== undefined && !record(value[key])) return invalid();
+  if (!isRecord(value)) return invalid();
+  for (const key of ['defaults', 'quickOverrides']) if (value[key] !== undefined && !isRecord(value[key])) return invalid();
   if (value.defaultMcps !== undefined && !names(value.defaultMcps)) return invalid();
   if (value.launchWrapper !== undefined) {
     const w = value.launchWrapper;
-    if (!record(w) || !text(w.binary) || !w.binary || !text(w.separator) || !record(w.orchestratorMap)) return invalid();
-    if (Object.keys(w.orchestratorMap).length > 100 || !Object.values(w.orchestratorMap).every((m) => record(m) && text(m.subcommand))) return invalid();
-    if (w.env !== undefined && (!record(w.env) || !Object.values(w.env).every(text))) return invalid();
+    if (!isRecord(w) || !text(w.binary) || !w.binary || !text(w.separator) || !isRecord(w.orchestratorMap)) return invalid();
+    if (Object.keys(w.orchestratorMap).length > 100 || !Object.values(w.orchestratorMap).every((m) => isRecord(m) && text(m.subcommand))) return invalid();
+    if (w.env !== undefined && (!isRecord(w.env) || !Object.values(w.env).every(text))) return invalid();
     for (const key of ['refreshCommandId', 'contributingPluginId']) if (w[key] !== undefined && !text(w[key])) return invalid();
   }
   if (value.agentDefaults !== undefined) {
     const d = value.agentDefaults;
-    if (!record(d)) return invalid();
+    if (!isRecord(d)) return invalid();
     const strings = new Set(['instructions', 'mcpJson', 'buildCommand', 'testCommand', 'lintCommand', 'profileId', 'commandPrefix', 'mission', 'persona']);
     for (const [key, v] of Object.entries(d)) {
       if (strings.has(key) && text(v)) continue;
       if (key === 'freeAgentMode' && typeof v === 'boolean') continue;
       if (key === 'helperAuto' && v === 'off') continue;
       if (key === 'sourceControlProvider' && (v === 'github' || v === 'azure-devops')) continue;
-      if (key === 'permissions' && record(v) && Object.entries(v).every(([k, list]) => ['allow', 'deny'].includes(k) && Array.isArray(list) && list.length <= 1000 && list.every(text))) continue;
+      if (key === 'permissions' && isRecord(v) && Object.entries(v).every(([k, list]) => ['allow', 'deny'].includes(k) && Array.isArray(list) && list.length <= 1000 && list.every(text))) continue;
       return invalid();
     }
   }
@@ -1382,7 +1382,6 @@ export interface ProjectSourceControlRead {
 }
 const PROJECT_SETTINGS_METADATA_MAX_BYTES = 256 * 1024;
 type ProjectSettingsMetadata = { state: 'ok'; raw: Readonly<Record<string, unknown>> } | { state: 'missing' } | { state: 'uncertain' };
-const projectSettingsRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 
 /** Private bounded primary snapshot shared by selected projections; never a raw-config API. */
 async function readProjectSettingsMetadata(projectPath: string): Promise<ProjectSettingsMetadata> {
@@ -1415,7 +1414,7 @@ async function readProjectSettingsMetadata(projectPath: string): Promise<Project
     if (!sameExactFileIdentity(before, after) || before.size !== after.size || before.mtimeNs !== after.mtimeNs
       || !sameExactFileIdentity(current, after) || current.size !== after.size || current.mtimeNs !== after.mtimeNs) return uncertain;
     const raw: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, length)));
-    if (!projectSettingsRecord(raw)) return uncertain;
+    if (!isRecord(raw)) return uncertain;
     return { state: 'ok', raw };
   } catch {
     // telemetry-exempt: opaque uncertainty replaces private paths or file payloads.
@@ -1432,7 +1431,7 @@ export async function readProjectSourceControlForSettings(projectPath: string): 
   if (evidence.state !== 'ok') return uncertain;
   const raw = evidence.raw;
   if (!Object.prototype.hasOwnProperty.call(raw, 'agentDefaults')) return unset;
-  if (!projectSettingsRecord(raw.agentDefaults)) return { ...uncertain, state: 'unavailable' };
+  if (!isRecord(raw.agentDefaults)) return { ...uncertain, state: 'unavailable' };
   if (!Object.prototype.hasOwnProperty.call(raw.agentDefaults, 'sourceControlProvider')) return unset;
   const value = raw.agentDefaults.sourceControlProvider;
   if (value !== 'github' && value !== 'azure-devops') return { stored: null, effective: null, source: 'project', state: 'unavailable' };

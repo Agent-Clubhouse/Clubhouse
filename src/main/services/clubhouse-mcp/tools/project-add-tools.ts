@@ -12,15 +12,12 @@ import { describeCallsForAsk } from '../ask-first';
 import * as projectStore from '../../project-store';
 import { checkProjectFolder, describeFolderGit, registerProjectFolder } from '../../project-add';
 import { appLog } from '../../log-service';
+import { compactResult } from '../tool-result';
 
 const DISPLAY_NAME_MAX = 200;
 
-function json(value: unknown, isError = false): McpToolResult {
-  return { content: [{ type: 'text', text: JSON.stringify(value) }], ...(isError && { isError: true }) };
-}
-
 function refused(reason: string, message: string): McpToolResult {
-  return json({ status: 'refused', reason, message }, true);
+  return compactResult({ status: 'refused', reason, message }, true);
 }
 
 async function addProject(agentId: string, args: Record<string, unknown>): Promise<McpToolResult> {
@@ -39,7 +36,7 @@ async function addProject(agentId: string, args: Record<string, unknown>): Promi
   const target = existing?.path ?? folder.path;
   const git = await describeFolderGit(target);
   if (existing) {
-    return json({
+    return compactResult({
       status: 'already_registered',
       projectId: existing.id,
       name: existing.displayName || existing.name,
@@ -50,7 +47,7 @@ async function addProject(agentId: string, args: Record<string, unknown>): Promi
     });
   }
   if (dryRun) {
-    return json({ status: 'would_add', path: folder.path, canonicalPath: folder.canonicalPath, ...git, gitignore: 'would_update_if_needed' });
+    return compactResult({ status: 'would_add', path: folder.path, canonicalPath: folder.canonicalPath, ...git, gitignore: 'would_update_if_needed' });
   }
 
   const result = await registerProjectFolder(folder.path);
@@ -71,7 +68,7 @@ async function addProject(agentId: string, args: Record<string, unknown>): Promi
     }
   }
   appLog('core:mcp', 'info', 'An agent added a project', { meta: { agentId, projectId: project.id, created: result.created } });
-  return json({
+  return compactResult({
     status: result.created ? 'added' : 'already_registered',
     projectId: project.id,
     name: project.displayName || project.name,
@@ -119,7 +116,7 @@ export function registerProjectAddTools(): void {
         const message = err instanceof Error ? err.message : String(err);
         // telemetry-exempt: logged; the error reaches the agent as the tool result
         appLog('core:mcp', 'warn', 'add_project failed', { meta: { agentId, error: message } });
-        return json({ status: 'failed', message }, true);
+        return compactResult({ status: 'failed', message }, true);
       }
     },
     { group: 'dispatcher', grant: { actions: ['project.add'], target: 'project_arg', from: { args: ['path'] } } },

@@ -24,10 +24,7 @@ import { startRequestsFor, useHelperStartRequestStore } from '../../../stores/he
 import { sameProjectPath } from '../../../utils/project-path';
 import { isDispatcherProjectId } from '../../dispatcher/dispatcherStore';
 import { closeDispatcher, openDispatcher } from '../../dispatcher/dispatcherNav';
-
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
+import { errorText } from '../../../../shared/error-text';
 
 // ── App-wide cap ────────────────────────────────────────────────────────
 

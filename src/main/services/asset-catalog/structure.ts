@@ -1,13 +1,13 @@
 /** Closed metadata validation. Projections cannot become a second payload/secret channel. */
 import type { AssetKind, AssetProjection, CatalogEntry } from '../../../shared/asset-catalog-types';
 import { hasOwn, isAssetId, nameIssues, ownerIssues, sourceIssues, validatePayload, confinedPluginPath, HOOK_EVENTS } from './validation';
-const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+import { isRecord } from '../../../shared/records';
 const closed = (v: Record<string, unknown>, fields: string[]) => Object.keys(v).every(k => fields.includes(k));
 const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every(s => typeof s === 'string');
 const hash = (v: unknown) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
 export const ASSET_KINDS: readonly AssetKind[] = ['mcp', 'skill', 'block', 'rule', 'hook', 'plugin'];
 export function isProjection(kind: AssetKind, raw: unknown): raw is AssetProjection {
-  if (!record(raw) || raw.kind !== kind) return false;
+  if (!isRecord(raw) || raw.kind !== kind) return false;
   switch (kind) {
     case 'block': return closed(raw, ['kind', 'bytes']) && Number.isSafeInteger(raw.bytes) && (raw.bytes as number) >= 0;
     case 'rule': return closed(raw, ['kind', 'bytes', 'activation']) && Number.isSafeInteger(raw.bytes) && (raw.bytes as number) >= 0
@@ -16,9 +16,9 @@ export function isProjection(kind: AssetKind, raw: unknown): raw is AssetProject
     case 'mcp': {
       if (!closed(raw, ['kind', 'serverKey', 'transport', 'envVars', 'auth', 'upstream'])) return false;
       const payload = { serverKey: raw.serverKey, transport: raw.transport, envVars: raw.envVars, ...(raw.auth && { auth: raw.auth }),
-        ...(raw.upstream && record(raw.upstream) && { upstream: { package: raw.upstream.package, ...(raw.upstream.version !== undefined && { version: raw.upstream.version }) } }),
+        ...(raw.upstream && isRecord(raw.upstream) && { upstream: { package: raw.upstream.package, ...(raw.upstream.version !== undefined && { version: raw.upstream.version }) } }),
         ...(raw.transport === 'stdio' ? { command: 'metadata-only' } : { url: 'https://example.com' }) };
-      return strings(raw.envVars) && validatePayload('mcp', payload, true).ok && (raw.upstream === undefined || record(raw.upstream)
+      return strings(raw.envVars) && validatePayload('mcp', payload, true).ok && (raw.upstream === undefined || isRecord(raw.upstream)
         && closed(raw.upstream, ['package', 'version', 'floating']) && typeof raw.upstream.floating === 'boolean');
     }
     case 'hook': return closed(raw, ['kind', 'event', 'sourceContract', 'filePaths', 'envVars']) && (HOOK_EVENTS as readonly unknown[]).includes(raw.event)
@@ -32,18 +32,18 @@ export function isProjection(kind: AssetKind, raw: unknown): raw is AssetProject
 }
 /** Saved copies are readable provenance; sourceIssues still refuses callers claiming a copy on writes. */
 function storedSource(raw: unknown): boolean {
-  if (record(raw) && raw.kind === 'copy') return closed(raw, ['kind', 'originAssetId', 'originRevision']) && isAssetId(raw.originAssetId)
+  if (isRecord(raw) && raw.kind === 'copy') return closed(raw, ['kind', 'originAssetId', 'originRevision']) && isAssetId(raw.originAssetId)
     && Number.isSafeInteger(raw.originRevision) && (raw.originRevision as number) >= 1;
   return sourceIssues(raw, true).length === 0;
 }
 export function isCatalogEntry(key: string, raw: unknown): raw is CatalogEntry {
-  if (!isAssetId(key) || !record(raw) || raw.id !== key || !closed(raw, ['id', 'kind', 'name', 'owner', 'source', 'createdAt', 'headRevision', 'revisions', 'deletedAt'])
+  if (!isAssetId(key) || !isRecord(raw) || raw.id !== key || !closed(raw, ['id', 'kind', 'name', 'owner', 'source', 'createdAt', 'headRevision', 'revisions', 'deletedAt'])
     || !(ASSET_KINDS as readonly unknown[]).includes(raw.kind) || nameIssues(raw.name).length || ownerIssues(raw.owner).length || !storedSource(raw.source)
     || typeof raw.createdAt !== 'string' || !Number.isSafeInteger(raw.headRevision) || (raw.headRevision as number) < 1
     || raw.deletedAt !== undefined && typeof raw.deletedAt !== 'string' || !Array.isArray(raw.revisions) || raw.revisions.length === 0) return false;
   let previous = 0;
   for (const r of raw.revisions) {
-    if (!record(r) || !closed(r, ['revision', 'savedAt', 'contentHash', 'projection']) || !Number.isSafeInteger(r.revision)
+    if (!isRecord(r) || !closed(r, ['revision', 'savedAt', 'contentHash', 'projection']) || !Number.isSafeInteger(r.revision)
       || (r.revision as number) <= previous || (r.revision as number) > (raw.headRevision as number) || typeof r.savedAt !== 'string'
       || !hash(r.contentHash) || !isProjection(raw.kind as AssetKind, r.projection)) return false;
     previous = r.revision as number;

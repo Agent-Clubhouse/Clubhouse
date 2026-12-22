@@ -1,5 +1,6 @@
 import { MOBILE_COMMAND_TYPES } from './mobile-control';
 import { PERMISSION_MESSAGE_MAX_CHARS, PERMISSION_PLAN_MAX_CHARS } from './chat/permission-input';
+import { isRecord } from './records';
 
 /** Answers must come from dedicated human UI handlers, never the generic command channel.
  * Grant answers retain their separate reviewedDigest path. Chat questions also belong to their human interaction surface. */
@@ -17,7 +18,6 @@ const CHAT_ANSWER_FIELDS: Readonly<Record<'chat.permission' | 'chat.question', r
   'chat.permission': ['type', 'agentId', 'sessionId', 'requestId', 'optionId', 'reviewedDigest', 'extras'],
   'chat.question': ['type', 'agentId', 'sessionId', 'requestId', 'answers'],
 };
-const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 // Lengths are UTF-16 code units (String.length), the same unit the host checks.
 const isText = (v: unknown, max: number): v is string => typeof v === 'string' && v.length > 0 && v.length <= max;
 

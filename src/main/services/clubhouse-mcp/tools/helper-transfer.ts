@@ -100,6 +100,8 @@ import {
 } from '../../persisted-bindings';
 import * as projectStore from '../../project-store';
 import { broadcastToAllWindows } from '../../../util/ipc-broadcast';
+import { errorText } from '../../../../shared/error-text';
+import { jsonResult, textResult } from '../tool-result';
 
 /** Maximum transfer note length kept for notifications and result payload. */
 export const TRANSFER_NOTE_MAX_LENGTH = 1000;
@@ -154,10 +156,6 @@ interface LocatedAgent {
   config: DurableAgentConfig;
 }
 
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
-
 function samePath(a: string, b: string): boolean {
   const norm = (p: string) => {
     const resolved = path.resolve(p);
@@ -172,14 +170,6 @@ function higherFiveLevel(a: AccessLevel, b: AccessLevel | undefined): AccessLeve
 }
 
 const GRANT_RANK = { off: 0, ask: 1, allow: 2 } as const;
-
-function textResult(text: string, isError = false): McpToolResult {
-  return { content: [{ type: 'text', text }], ...(isError && { isError: true }) };
-}
-
-function jsonResult(value: unknown): McpToolResult {
-  return { content: [{ type: 'text', text: JSON.stringify(value, null, 2) }] };
-}
 
 /** Collect every readable project path to search (caller's project, registered projects, and optionally controller store). */
 async function searchableProjectPaths(callerProjectPath: string, projects: readonly Project[], includeControllerStore: boolean): Promise<string[]> {

@@ -40,6 +40,7 @@ import { addedParts, projectPartKey, readRepoParts, registeredProject, type Part
 import { builtinPart, checkTemplateSettings, ManagedError, type ManagedAgentsService } from './service';
 import type { ManagedSetupCommitPrecondition } from '../agent-config';
 import type { SettingsCommitPrecondition } from '../settings-store';
+import { isRecord } from '../../../shared/records';
 
 const TEMPLATES = `${PROJECT_PARTS_FOLDER}/templates`;
 const MAX_TEMPLATE_BYTES = 256 * 1024;
@@ -89,10 +90,6 @@ function splitSettings(s: ManagedTemplateSettings): { plain: ManagedTemplateSett
   return { plain: plain as ManagedTemplateSettings, authority: authority as ManagedTemplateSettings };
 }
 
-function record(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 function refList(value: unknown, what: string): string[] {
   if (value === undefined) return [];
   if (!Array.isArray(value) || value.length > MAX_REFS || !value.every((v) => typeof v === 'string' && v.length > 0 && v.length <= 160)) {
@@ -113,14 +110,14 @@ function parseTemplate(text: string): ProjectTemplateFile {
   try { refuseDuplicateKeys(text); } catch {
     throw new SourceError('The template has a field twice. Remove the duplicate so it\'s clear which one counts.');
   }
-  if (!record(raw)) throw new SourceError('The template must be a JSON object.');
+  if (!isRecord(raw)) throw new SourceError('The template must be a JSON object.');
   if (Object.keys(raw).some((k) => !FIELDS.has(k))) throw new SourceError('The template has fields Clubhouse doesn\'t take (only id, name, description, setup and settings).');
   if (typeof raw.id !== 'string' || !ID_RE.test(raw.id) || !safeName(raw.id)) throw new SourceError('The template needs an id of letters, digits, dots, dashes or underscores.');
   if (typeof raw.name !== 'string' || !raw.name.trim() || nameIssues(raw.name.trim()).length > 0) throw new SourceError('The template needs a valid name.');
   if (raw.description !== undefined && (typeof raw.description !== 'string' || raw.description.length > 2000)) throw new SourceError('The template\'s description must be text.');
   const setup = raw.setup ?? {};
-  if (!record(setup) || Object.keys(setup).some((k) => !['blocks', 'skills', 'mcps'].includes(k))) throw new SourceError('The template\'s setup takes only blocks, skills and mcps.');
-  if (raw.settings !== undefined && (!record(raw.settings) || Object.keys(raw.settings).some((k) => !SETTINGS_FIELDS.has(k)))) {
+  if (!isRecord(setup) || Object.keys(setup).some((k) => !['blocks', 'skills', 'mcps'].includes(k))) throw new SourceError('The template\'s setup takes only blocks, skills and mcps.');
+  if (raw.settings !== undefined && (!isRecord(raw.settings) || Object.keys(raw.settings).some((k) => !SETTINGS_FIELDS.has(k)))) {
     throw new SourceError(`The template's settings take only ${[...SETTINGS_FIELDS].join(', ')}.`);
   }
   let settings: ManagedTemplateSettings;
@@ -139,7 +136,7 @@ function refusedKey(text: string | undefined): string | undefined {
   if (!text) return undefined;
   try {
     const raw: unknown = JSON.parse(text);
-    const id = record(raw) ? raw.id : undefined;
+    const id = isRecord(raw) ? raw.id : undefined;
     return typeof id === 'string' && ID_RE.test(id) && safeName(id) && redactSecretValues(id) === id ? id : undefined;
   } catch {
     // telemetry-exempt: not JSON, so it's listed by file name

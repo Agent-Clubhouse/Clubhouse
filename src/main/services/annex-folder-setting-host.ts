@@ -13,15 +13,15 @@ import { getSettingsForRenderer as getExperimentalSettings } from './experimenta
 import { readKey as readPluginStorage, writeKey as writePluginStorage } from './plugin-storage';
 import { goobersService, validateInstanceRoot } from './goobers-service';
 import { AnnexHostOperations, HostOperationError, type HostOperationAdapter } from './annex-host-operations';
+import { isRecord } from '../../shared/records';
 
 const fail = (reason: string): never => { throw new HostOperationError(`${PREFIX}_${reason}`); };
-const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const settingsStorageKey = (scope: string, pluginId: string) => `settings-${scope}-${pluginId}`;
 
 export interface FolderSettingRequest { target: FolderSettingTarget; revision: string; expected: string; value: string }
 export function parseFolderSettingChange(raw: unknown): FolderSettingRequest {
-  if (!object(raw) || Object.keys(raw).some(k => !['target', 'revision', 'expected', 'value'].includes(k)) || !isFolderSettingTarget(raw.target)
+  if (!isRecord(raw) || Object.keys(raw).some(k => !['target', 'revision', 'expected', 'value'].includes(k)) || !isFolderSettingTarget(raw.target)
     || !isRevision(raw.revision) || !isFolderSettingValue(raw.expected) || !isFolderSettingValue(raw.value)) return fail('invalid');
   return { target: raw.target, revision: raw.revision, expected: raw.expected, value: raw.value };
 }
@@ -110,7 +110,7 @@ export function createFolderSettingHost(overrides: Partial<FolderSettingHostDeps
     let stored: unknown;
     try { stored = await deps.readSettings(target.scope, target.pluginId); } catch { return fail('storage_unavailable'); }
     current();
-    if (stored !== undefined && !object(stored)) return fail('storage_unavailable');
+    if (stored !== undefined && !isRecord(stored)) return fail('storage_unavailable');
     const values = (stored ?? {}) as Record<string, unknown>;
     const raw = values[target.key] ?? setting.default;
     const value = typeof raw === 'string' && isFolderSettingValue(raw) ? raw : '';

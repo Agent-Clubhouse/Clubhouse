@@ -32,35 +32,29 @@ import { NEWS_KINDS, isNewsKind, type NewsKind } from '../../dispatcher/dispatch
 import { readDispatcherAbilities } from '../../dispatcher/dispatcher-teaching';
 import { noteRequestDone } from '../../dispatcher/dispatcher-requests';
 import { capabilitiesText } from '../../../../shared/dispatcher-teaching';
+import { errorText } from '../../../../shared/error-text';
+import { jsonResult, textResult } from '../tool-result';
 
 /** One request or report: long enough for a plan, short enough to stay a message. */
 export const MAX_CHANNEL_TEXT = 8_000;
 
-function text(value: string, isError = false): McpToolResult {
-  return { content: [{ type: 'text', text: value }], ...(isError && { isError }) };
-}
-
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
-
 function readText(args: Record<string, unknown>, key: string): string | McpToolResult {
   const value = requireString(args, key)?.trim();
-  if (!value) return text(`Missing required argument: ${key}`, true);
-  if (value.length > MAX_CHANNEL_TEXT) return text(`${key} is too long (${value.length} characters, at most ${MAX_CHANNEL_TEXT}). Keep it to what matters.`, true);
+  if (!value) return textResult(`Missing required argument: ${key}`, true);
+  if (value.length > MAX_CHANNEL_TEXT) return textResult(`${key} is too long (${value.length} characters, at most ${MAX_CHANNEL_TEXT}). Keep it to what matters.`, true);
   return value;
 }
 
 function failure(result: ChannelResult): McpToolResult | null {
   if (result.outcome === 'delivered' || result.outcome === 'started') return null;
-  return text(result.error ?? 'It could not be delivered.', true);
+  return textResult(result.error ?? 'It could not be delivered.', true);
 }
 
 /** A request id an agent passed: short, or nothing. */
 function readRequestId(args: Record<string, unknown>): string | undefined | McpToolResult {
   const id = optionalString(args, 'request_id')?.trim();
   if (!id) return undefined;
-  return id.length > 100 ? text('request_id is not a request id. Use the one from the hand-off, or leave it out.', true) : id;
+  return id.length > 100 ? textResult('request_id is not a request id. Use the one from the hand-off, or leave it out.', true) : id;
 }
 
 /** At most this many steps in one tell_user. */
@@ -70,9 +64,9 @@ const DONE_MAX = 10;
 function readDone(args: Record<string, unknown>): string[] | McpToolResult {
   if (args.done === undefined) return [];
   const list = typeof args.done === 'string' ? [args.done] : args.done;
-  if (!Array.isArray(list) || !list.every((d) => typeof d === 'string')) return text('done must be a list of short lines.', true);
+  if (!Array.isArray(list) || !list.every((d) => typeof d === 'string')) return textResult('done must be a list of short lines.', true);
   const steps = list.map((d) => d.trim()).filter(Boolean);
-  if (steps.length > DONE_MAX) return text(`done has ${steps.length} steps; send at most ${DONE_MAX}, the ones that matter for a retry.`, true);
+  if (steps.length > DONE_MAX) return textResult(`done has ${steps.length} steps; send at most ${DONE_MAX}, the ones that matter for a retry.`, true);
   return steps;
 }
 
@@ -110,12 +104,12 @@ export function registerDispatcherChatTools(): void {
       if (typeof requestId === 'object') return requestId;
       try {
         const result = await handOffToDispatcher(agentId, request, requestId);
-        return failure(result) ?? text(underWay(result));
+        return failure(result) ?? textResult(underWay(result));
       } catch (err) {
         // telemetry-exempt: logged, and the error reaches the agent as the tool result
         appLog('core:mcp', 'warn', 'start_work failed', { meta: { agentId, error: errorText(err) } });
-        if ((err as { code?: unknown })?.code === 'chat_input_outcome_unknown') return text("Delivery unknown. Clubhouse was restarting the agent and can't tell whether it got this message. It won't be resent automatically. Check the agent before sending it again.", true);
-        return text(`It could not be started: ${errorText(err)}`, true);
+        if ((err as { code?: unknown })?.code === 'chat_input_outcome_unknown') return textResult("Delivery unknown. Clubhouse was restarting the agent and can't tell whether it got this message. It won't be resent automatically. Check the agent before sending it again.", true);
+        return textResult(`It could not be started: ${errorText(err)}`, true);
       }
     },
     { group: 'dispatcherChat', grant: { actions: ['agent.message'], target: 'self' } },
@@ -138,12 +132,12 @@ export function registerDispatcherChatTools(): void {
     async (agentId, args) => {
       try {
         const read = await readDispatcherMemory(optionalString(args, 'page'));
-        return { content: [{ type: 'text', text: JSON.stringify(read, null, 2) }] };
+        return jsonResult(read);
       } catch (err) {
-        if (err instanceof MemoryReadError) return text(err.message, true);
+        if (err instanceof MemoryReadError) return textResult(err.message, true);
         // telemetry-exempt: logged, and the error reaches the agent as the tool result
         appLog('core:mcp', 'warn', 'read_memory failed', { meta: { agentId, error: errorText(err) } });
-        return text(`Memory could not be read: ${errorText(err)}`, true);
+        return textResult(`Memory could not be read: ${errorText(err)}`, true);
       }
     },
     { group: ['dispatcher', 'dispatcherChat'], grant: { actions: ['agent.read'], target: 'self' } },
@@ -164,14 +158,14 @@ export function registerDispatcherChatTools(): void {
     },
     async (agentId, args) => {
       const page = requireString(args, 'page')?.trim();
-      if (!page || typeof args.text !== 'string') return text('write_memory needs page and text.', true);
+      if (!page || typeof args.text !== 'string') return textResult('write_memory needs page and text.', true);
       try {
-        return text(JSON.stringify(await writeDispatcherMemory(page, args.text), null, 2));
+        return textResult(JSON.stringify(await writeDispatcherMemory(page, args.text), null, 2));
       } catch (err) {
-        if (err instanceof MemoryReadError) return text(err.message, true);
+        if (err instanceof MemoryReadError) return textResult(err.message, true);
         // telemetry-exempt: logged, and the error reaches the agent as the tool result
         appLog('core:mcp', 'warn', 'write_memory failed', { meta: { agentId, error: errorText(err) } });
-        return text(`Memory could not be written: ${errorText(err)}`, true);
+        return textResult(`Memory could not be written: ${errorText(err)}`, true);
       }
     },
     { group: 'dispatcher', grant: { actions: ['memory.write'], target: 'self' } },
@@ -187,11 +181,11 @@ export function registerDispatcherChatTools(): void {
     },
     async (agentId) => {
       try {
-        return text(capabilitiesText(await readDispatcherAbilities()));
+        return textResult(capabilitiesText(await readDispatcherAbilities()));
       } catch (err) {
         // telemetry-exempt: logged, and the error reaches the agent as the tool result
         appLog('core:mcp', 'warn', 'list_abilities failed', { meta: { agentId, error: errorText(err) } });
-        return text(`Your permissions could not be read: ${errorText(err)}`, true);
+        return textResult(`Your permissions could not be read: ${errorText(err)}`, true);
       }
     },
     { group: 'dispatcherChat', grant: { actions: ['agent.read'], target: 'self' } },
@@ -234,37 +228,37 @@ export function registerDispatcherChatTools(): void {
       const message = readText(args, 'message');
       if (typeof message !== 'string') return message;
       if (['present_url', 'present_artifact_path', 'present_title'].some(key => Object.prototype.hasOwnProperty.call(args, key))) {
-        if (Object.keys(args).some(key => !['message', 'kind', 'from', 'request_id', 'done', 'present_url', 'present_artifact_path', 'present_title'].includes(key))) return text('Unknown presentation argument.', true);
+        if (Object.keys(args).some(key => !['message', 'kind', 'from', 'request_id', 'done', 'present_url', 'present_artifact_path', 'present_title'].includes(key))) return textResult('Unknown presentation argument.', true);
         try {
           const result = await presentToDispatcherChat(agentId, { url: args.present_url, artifactPath: args.present_artifact_path, title: args.present_title, reason: message });
-          return failure(result) ?? text('Presentation request sent to the Dispatcher chat for its decision.');
+          return failure(result) ?? textResult('Presentation request sent to the Dispatcher chat for its decision.');
         } catch (err) {
           // telemetry-exempt: validation/delivery failure returned directly; no presentation target is logged.
-          return text(`Presentation request refused: ${errorText(err)}`, true);
+          return textResult(`Presentation request refused: ${errorText(err)}`, true);
         }
       }
-      if (args.kind !== undefined && !isNewsKind(args.kind)) return text(`kind must be one of ${NEWS_KINDS.join(', ')}.`, true);
+      if (args.kind !== undefined && !isNewsKind(args.kind)) return textResult(`kind must be one of ${NEWS_KINDS.join(', ')}.`, true);
       const kind: NewsKind | undefined = isNewsKind(args.kind) ? args.kind : undefined;
       const from = optionalString(args, 'from')?.trim();
       const request = readRequestId(args);
       if (typeof request === 'object') return request;
       const done = readDone(args);
       if (!Array.isArray(done)) return done;
-      if (done.length && !request) return text('done needs request_id: the steps belong to a request.', true);
+      if (done.length && !request) return textResult('done needs request_id: the steps belong to a request.', true);
       try {
         // Noted whatever becomes of the news: the steps are done either way.
         const noted = done.length && request ? noteRequestDone(request, done) : 0;
-        if (noted === null) return text(`There is no request ${request}, so the steps weren't noted. Use the id from the hand-off.`, true);
+        if (noted === null) return textResult(`There is no request ${request}, so the steps weren't noted. Use the id from the hand-off.`, true);
         const result = await deliverToChat(agentId, { message, ...(kind && { kind }), ...(from && { from }), ...(request && { request }) });
         const after = [noted ? `Noted ${noted} step${noted === 1 ? '' : 's'} done for request ${request}.` : '', result.note ?? ''].filter(Boolean).join(' ');
-        const withNote = (base: string) => text(after ? `${base} ${after}` : base);
+        const withNote = (base: string) => textResult(after ? `${base} ${after}` : base);
         if (result.held === 'later') return withNote(`Not shown yet. ${result.reason ?? 'Held for the next check-in summary.'}`);
         if (result.held === 'never') return withNote(`Not shown. ${result.reason ?? 'It was held back.'}`);
         return failure(result) ?? withNote('The user has it.');
       } catch (err) {
         // telemetry-exempt: logged, and the error reaches the agent as the tool result
         appLog('core:mcp', 'warn', 'tell_user failed', { meta: { agentId, error: errorText(err) } });
-        return text(`It could not be delivered: ${errorText(err)}`, true);
+        return textResult(`It could not be delivered: ${errorText(err)}`, true);
       }
     },
     { group: 'dispatcher', grant: { actions: ['user.notify'], target: 'app' } },

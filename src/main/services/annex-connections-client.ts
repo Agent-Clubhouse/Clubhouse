@@ -11,6 +11,7 @@ import { need } from './annex-host-call';
 import { needMachine, parityCall, type ParityRefusal, type ParityTransport } from './annex-parity-call';
 import type { McpBinding } from './clubhouse-mcp';
 import type { ConnectionToolCatalog } from './clubhouse-mcp/types';
+import { isRecord } from '../../shared/records';
 
 const { maxResponseBytes, maxGuidanceResponseBytes } = wire.CONNECTIONS_PARITY_LIMITS;
 /** Room for the envelope around an answer of the largest size. */
@@ -39,7 +40,7 @@ export function connectionCalls(request: ParityTransport) {
     method: 'GET', path, maxResponseBytes: limit + ENVELOPE_BYTES, refused: `reading ${what}`, result: `${what} response`, accepts, explain: conflict,
   });
   const list = async <T>(machine: string, path: string, what: string, name: string): Promise<T[]> => (
-    await get(machine, path, what, undefined, (value): value is Record<string, T[]> => wire.isPlainObject(value) && Array.isArray(value[name]))
+    await get(machine, path, what, undefined, (value): value is Record<string, T[]> => isRecord(value) && Array.isArray(value[name]))
   )[name];
   const post = <T>(machine: string, path: string, body: object, doing: string, limit: number = maxResponseBytes, result = `${doing} response`, accepts = parsed<T>) => parityCall<T>(request, machine, {
     method: 'POST', path, body: JSON.stringify(body), timeoutMs: WRITE_TIMEOUT_MS, maxResponseBytes: limit + ENVELOPE_BYTES, refused: doing, result, accepts, explain: writeConflict,
@@ -82,7 +83,7 @@ export function connectionCalls(request: ParityTransport) {
       needEndpoint(agentId, targetId);
       need(wire.isValidInstructionsMap(instructions), 'connection instructions');
       const preview = await post(machine, wire.remotePreviewConnectionGuidancePath(), { agentId, targetId, instructions }, 'previewing connection guidance', maxGuidanceResponseBytes,
-        'connection guidance preview response', (value): value is { descriptions: Record<string, string> } => wire.isPlainObject(value) && wire.isPlainObject(value.descriptions));
+        'connection guidance preview response', (value): value is { descriptions: Record<string, string> } => isRecord(value) && isRecord(value.descriptions));
       return preview.descriptions;
     },
     saveConnectionGuidance: async (machine: string, agentId: string, targetId: string, change: SaveConnectionGuidance): Promise<ConnectionGuidanceSnapshot> => {

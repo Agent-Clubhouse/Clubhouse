@@ -10,6 +10,7 @@
  */
 import { normalizeTemplateGrants, type TemplateGrant } from '../../../shared/agent-grant-changes';
 import type { ManagedPartKind } from '../../../shared/managed-agents-types';
+import { isRecord } from '../../../shared/records';
 
 /** One change an agent is without, with the value the push gave it (`null`: unset). */
 export type MissedChange =
@@ -48,8 +49,6 @@ export function forgetTemplateMisses(state: { unapplied?: MissedPushes }, templa
   delete state.unapplied[templateId];
   if (Object.keys(state.unapplied).length === 0) delete state.unapplied;
 }
-
-const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 
 function isMissedChange(v: unknown): v is MissedChange {
   if (!isRecord(v)) return false;

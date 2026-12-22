@@ -29,6 +29,7 @@ import { permissionDenialReason } from '../../chat/claude/permission-reason';
 import { appLog } from '../log-service';
 import { installationDelivery } from '../mcp-installations/launch-plan';
 import { ChatAgentRuntime, ChatStartCancelledError, type ChatAgentRuntimeOptions } from './chat-runtime';
+import { errorText } from '../../../shared/error-text';
 
 export type ChatOneShotStatus = 'completed' | 'failed' | 'cancelled';
 
@@ -124,8 +125,6 @@ const EXIT_CODE_GRACE_MS = 1_000;
 const MISSION_TURN_GRACE_MS = 1_000;
 
 interface Outcome { status: ChatOneShotStatus; exitCode: number; error?: string }
-
-const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 /** What the agent is told with a denial, where its driver can say. */
 const DENIED_MESSAGE = 'This run is unattended, so nobody can approve this. Continue without it.';

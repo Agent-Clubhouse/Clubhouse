@@ -50,6 +50,7 @@ import {
   type RemoteDispatcherTryPersonalityResponse,
 } from '../../shared/remote-dispatcher-parity';
 import { REDACTED, redactSecretValues } from '../telemetry/diag-redaction';
+import { isRecord } from '../../shared/records';
 
 export interface DispatcherParityReply {
   status: number;
@@ -98,10 +99,6 @@ const revoked = (): DispatcherParityReply => refuse(403, 'authorization_revoked'
 const committedRevoked = (): DispatcherParityReply => (
   refuse(409, 'dispatcher_parity_committed_connection_changed', { committed: true })
 );
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
 
 export function sanitizeConnectableAgentForRemote(agent: ConnectableAgent): RemoteConnectableAgent {
   return {
@@ -203,7 +200,7 @@ function hasOnlyKeys(raw: Record<string, unknown>, allowed: ReadonlySet<string>)
 const ALLOWED_CARD_KEYS = new Set(['purpose', 'contactWhen', 'owns']);
 
 function parseCardEditBody(raw: unknown): { fields: Partial<AgentCardFields>; containsRedacted: boolean } | null {
-  if (!isPlainRecord(raw)) return null;
+  if (!isRecord(raw)) return null;
   let containsRedacted = false;
   for (const [key, val] of Object.entries(raw)) {
     if (!ALLOWED_CARD_KEYS.has(key) || typeof val !== 'string') return null;
@@ -304,7 +301,7 @@ export function createAnnexDispatcherParityHost(deps: AnnexDispatcherParityHostD
     authorized: () => boolean,
   ): Promise<DispatcherParityReply> {
     if (!authorized()) return revoked();
-    if (!isPlainRecord(rawBody) || Object.keys(rawBody).length !== 1 || !('status' in rawBody)) {
+    if (!isRecord(rawBody) || Object.keys(rawBody).length !== 1 || !('status' in rawBody)) {
       return refuse(400, 'invalid_body');
     }
     const status = rawBody.status;
@@ -321,7 +318,7 @@ export function createAnnexDispatcherParityHost(deps: AnnexDispatcherParityHostD
     authorized: () => boolean,
   ): Promise<DispatcherParityReply> {
     if (!authorized()) return revoked();
-    if (!isPlainRecord(rawBody) || !hasOnlyKeys(rawBody, ALLOWED_SETUP_COMPLETE_KEYS)) {
+    if (!isRecord(rawBody) || !hasOnlyKeys(rawBody, ALLOWED_SETUP_COMPLETE_KEYS)) {
       return refuse(400, 'invalid_body');
     }
     let cleaned: DispatcherSetupInput;
@@ -367,7 +364,7 @@ export function createAnnexDispatcherParityHost(deps: AnnexDispatcherParityHostD
     authorized: () => boolean,
   ): Promise<DispatcherParityReply> {
     if (!authorized()) return revoked();
-    if (!isPlainRecord(rawBody) || !hasOnlyKeys(rawBody, ALLOWED_TRY_KEYS)) {
+    if (!isRecord(rawBody) || !hasOnlyKeys(rawBody, ALLOWED_TRY_KEYS)) {
       return refuse(400, 'invalid_body');
     }
     let cleaned: TryItOutRequest;
@@ -409,7 +406,7 @@ export function createAnnexDispatcherParityHost(deps: AnnexDispatcherParityHostD
 
   async function setLeadForRemote(rawBody: unknown, authorized: () => boolean): Promise<DispatcherParityReply> {
     if (!authorized()) return revoked();
-    if (!isPlainRecord(rawBody) || Object.keys(rawBody).length !== 1 || !('machine' in rawBody)) {
+    if (!isRecord(rawBody) || Object.keys(rawBody).length !== 1 || !('machine' in rawBody)) {
       return refuse(400, 'invalid_body');
     }
     const rawMachine = rawBody.machine;
@@ -421,19 +418,19 @@ export function createAnnexDispatcherParityHost(deps: AnnexDispatcherParityHostD
 
   async function takeBackFromLeadForRemote(rawBody: unknown, authorized: () => boolean): Promise<DispatcherParityReply> {
     if (!authorized()) return revoked();
-    if (!isPlainRecord(rawBody) || Object.keys(rawBody).length > 0) return refuse(400, 'invalid_body');
+    if (!isRecord(rawBody) || Object.keys(rawBody).length > 0) return refuse(400, 'invalid_body');
     return refuse(409, 'not_following_lead', { message: NOT_FOLLOWING });
   }
 
   async function followLeadAgainForRemote(rawBody: unknown, authorized: () => boolean): Promise<DispatcherParityReply> {
     if (!authorized()) return revoked();
-    if (!isPlainRecord(rawBody) || Object.keys(rawBody).length > 0) return refuse(400, 'invalid_body');
+    if (!isRecord(rawBody) || Object.keys(rawBody).length > 0) return refuse(400, 'invalid_body');
     return { status: 200, body: readLeadView() };
   }
 
   async function queueForLeadForRemote(rawBody: unknown, authorized: () => boolean): Promise<DispatcherParityReply> {
     if (!authorized()) return revoked();
-    if (!isPlainRecord(rawBody) || Object.keys(rawBody).length !== 1 || typeof rawBody.text !== 'string') {
+    if (!isRecord(rawBody) || Object.keys(rawBody).length !== 1 || typeof rawBody.text !== 'string') {
       return refuse(400, 'invalid_body');
     }
     if (rawBody.text.length > 64_000) return refuse(400, 'invalid_body');

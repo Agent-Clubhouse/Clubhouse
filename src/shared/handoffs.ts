@@ -1,4 +1,5 @@
 import { isMachineFingerprint, type AgentAddress } from './agent-address';
+import { isRecord } from './records';
 
 export const HANDOFF_SCHEMA_VERSION = 1;
 export const HANDOFF_LIMITS = {
@@ -88,7 +89,6 @@ export interface HandoffOffer {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const SHA256 = /^[0-9a-f]{64}$/;
 const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
-const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 const bounded = (value: unknown, max: number): value is string => typeof value === 'string' && value.trim().length > 0 && value.length <= max && !value.includes('\0');
 const integer = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 const keys = (value: Record<string, unknown>, allowed: string[]) => Object.keys(value).every((key) => allowed.includes(key));
@@ -102,41 +102,41 @@ export function sameHandoffAgent(a: HandoffAgent, b: HandoffAgent): boolean {
 }
 
 export function isHandoffAgent(value: unknown): value is HandoffAgent {
-  return object(value) && keys(value, ['agentId', 'machine'])
+  return isRecord(value) && keys(value, ['agentId', 'machine'])
     && bounded(value.agentId, 128) && !value.agentId.includes('@')
     && typeof value.machine === 'string' && value.machine === value.machine.toLowerCase() && isMachineFingerprint(value.machine);
 }
 
 function isTarget(value: unknown): value is HandoffTarget {
-  return isHandoffAgent(value) || (object(value) && keys(value, ['machine', 'via']) && value.via === 'dispatcher'
+  return isHandoffAgent(value) || (isRecord(value) && keys(value, ['machine', 'via']) && value.via === 'dispatcher'
     && typeof value.machine === 'string' && value.machine === value.machine.toLowerCase() && isMachineFingerprint(value.machine));
 }
 
 function isActor(value: unknown): value is HandoffActor {
-  return object(value) && (value.kind === 'agent'
+  return isRecord(value) && (value.kind === 'agent'
     ? keys(value, ['kind', 'address']) && isHandoffAgent(value.address)
     : value.kind === 'machine' && keys(value, ['kind', 'machine'])
       && typeof value.machine === 'string' && value.machine === value.machine.toLowerCase() && isMachineFingerprint(value.machine));
 }
 
 function isSummary(value: unknown): value is HandoffManifestSummary {
-  return object(value) && keys(value, ['fileCount', 'totalBytes', 'sha256']) && integer(value.fileCount)
+  return isRecord(value) && keys(value, ['fileCount', 'totalBytes', 'sha256']) && integer(value.fileCount)
     && integer(value.totalBytes) && typeof value.sha256 === 'string' && SHA256.test(value.sha256);
 }
 
 function isResult(value: unknown): value is HandoffResult {
-  return object(value) && keys(value, ['agent', 'worktree', 'branch', 'commit']) && isHandoffAgent(value.agent)
+  return isRecord(value) && keys(value, ['agent', 'worktree', 'branch', 'commit']) && isHandoffAgent(value.agent)
     && bounded(value.worktree, 4096) && bounded(value.branch, 256) && typeof value.commit === 'string' && COMMIT.test(value.commit);
 }
 
 function isCheckpoint(value: unknown): value is HandoffApplyCheckpoint {
-  return object(value) && keys(value, ['projectId', 'worktree', 'branch', 'stagingId'])
+  return isRecord(value) && keys(value, ['projectId', 'worktree', 'branch', 'stagingId'])
     && bounded(value.projectId, 128) && bounded(value.worktree, 4096) && bounded(value.branch, 256)
     && typeof value.stagingId === 'string' && UUID.test(value.stagingId);
 }
 
 function isFailure(value: unknown): value is HandoffFailure {
-  if (!object(value) || !keys(value, ['step', 'code'])) return false;
+  if (!isRecord(value) || !keys(value, ['step', 'code'])) return false;
   const codes: Record<HandoffFailure['step'], HandoffFailure['code']> = {
     authorization: 'authorization_changed', transfer: 'transfer_failed', verification: 'verification_failed',
     apply: 'apply_failed', wake: 'wake_failed', recovery: 'indeterminate_apply',
@@ -147,7 +147,7 @@ function isFailure(value: unknown): value is HandoffFailure {
 }
 
 function isTransition(value: unknown): value is HandoffTransition {
-  if (!object(value) || typeof value.operationId !== 'string' || !UUID.test(value.operationId)
+  if (!isRecord(value) || typeof value.operationId !== 'string' || !UUID.test(value.operationId)
     || !integer(value.at) || !isActor(value.by)
     || (value.reason !== undefined && !bounded(value.reason, HANDOFF_LIMITS.reason))) return false;
   const base = ['operationId', 'at', 'by', 'reason', 'state'];
@@ -223,7 +223,7 @@ function append(record: Handoff, event: HandoffTransition): Handoff {
 
 /** Reject rather than repair malformed or newer records, including rewritten history. */
 export function parseHandoff(value: unknown): Handoff {
-  requireValid(object(value) && keys(value, [
+  requireValid(isRecord(value) && keys(value, [
     'schemaVersion', 'id', 'createdAt', 'updatedAt', 'version', 'from', 'to', 'senderName', 'task', 'mode', 'manifest',
     'state', 'history', 'acceptance', 'progress', 'checkpoint', 'result', 'failure',
   ]));
@@ -231,7 +231,7 @@ export function parseHandoff(value: unknown): Handoff {
     && integer(value.createdAt) && integer(value.updatedAt) && integer(value.version)
     && isHandoffAgent(value.from) && isTarget(value.to) && !('agentId' in value.to && sameHandoffAgent(value.from, value.to))
     && (value.senderName === undefined || bounded(value.senderName, 128))
-    && object(value.task) && keys(value.task, ['title', 'brief'])
+    && isRecord(value.task) && keys(value.task, ['title', 'brief'])
     && bounded(value.task.title, HANDOFF_LIMITS.title) && bounded(value.task.brief, HANDOFF_LIMITS.brief)
     && (value.mode === 'branch' || value.mode === 'worktree') && (value.manifest === undefined || isSummary(value.manifest))
     && Array.isArray(value.history) && value.history.length > 0 && value.history.length <= HANDOFF_LIMITS.history);
@@ -264,7 +264,7 @@ export function parseHandoff(value: unknown): Handoff {
     const expected = replay[field];
     if (expected === undefined) requireValid(raw === undefined);
     else {
-      requireValid(object(raw) && keys(raw, Object.keys(expected)));
+      requireValid(isRecord(raw) && keys(raw, Object.keys(expected)));
       if (field === 'acceptance') {
         requireValid(isHandoffAgent(raw.by) && isHandoffAgent(raw.target) && replay.acceptance
           && sameHandoffAgent(raw.by, replay.acceptance.by) && sameHandoffAgent(raw.target, replay.acceptance.target));

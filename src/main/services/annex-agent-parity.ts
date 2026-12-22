@@ -46,6 +46,7 @@ import { redactSecretValues } from '../telemetry/diag-redaction';
 import type { HelperInProjectWithOwnership, HelperOwnershipStatus } from '../../shared/helper-ownership';
 import { helperOwnershipStatus } from './helper-ownership/helper-tap-watcher';
 import { agentRegistry } from './agent-registry';
+import { isPlainRecord } from '../../shared/records';
 
 export interface AgentParityReply {
   status: number;
@@ -155,12 +156,6 @@ const revoked = (): AgentParityReply => refuse(403, 'authorization_revoked');
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_REMOVE_DISPOSED_MANY = 5000;
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
 
 function hasOnlyBodyKeys(body: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {
   return Object.keys(body).every((k) => allowed.has(k) && !FORBIDDEN_KEYS.has(k));

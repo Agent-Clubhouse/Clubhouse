@@ -1,3 +1,4 @@
+import { isRecord } from '../../shared/records';
 /** Snapshot values crossed the JSON transport; comparison never depends on IPC clone identity. */
 export function sameSnapshotValue(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
@@ -11,8 +12,6 @@ export function sameSnapshotValue(a: unknown, b: unknown): boolean {
 }
 
 const absent = Symbol('absent snapshot field');
-const record = (value: unknown): value is Record<string, unknown> =>
-  !!value && typeof value === 'object' && !Array.isArray(value);
 
 /**
  * Apply only a cached source delta to the current renderer projection. Unchanged
@@ -32,10 +31,10 @@ export function applySnapshotDelta<T>(current: T, previous: unknown, next: unkno
     if (before === absent && value === absent) return structuredClone(after);
     // A live deletion/settlement is not undone by a cached edit to that old row.
     if (value === absent) { onConflict?.(); return absent; }
-    if (before === absent && record(value) && record(after)) before = {};
+    if (before === absent && isRecord(value) && isRecord(after)) before = {};
     if (Array.isArray(before) && Array.isArray(after) && Array.isArray(value)) {
       const indexed = (rows: unknown[]) => {
-        if (!rows.every((row) => record(row) && typeof row.id === 'string')) return null;
+        if (!rows.every((row) => isRecord(row) && typeof row.id === 'string')) return null;
         const entries = rows.map((row) => [(row as Record<string, unknown>).id as string, row] as const);
         return new Set(entries.map(([id]) => id)).size === rows.length ? Object.fromEntries(entries) : null;
       };
@@ -69,7 +68,7 @@ export function applySnapshotDelta<T>(current: T, previous: unknown, next: unkno
       }
       return structuredClone(after);
     }
-    if (record(before) && record(after) && record(value)) {
+    if (isRecord(before) && isRecord(after) && isRecord(value)) {
       const result = { ...value };
       const read = (object: Record<string, unknown>, key: string) => Object.prototype.hasOwnProperty.call(object, key) ? object[key] : absent;
       for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {

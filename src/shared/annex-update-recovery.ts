@@ -1,4 +1,5 @@
 import type { AppUpdateMode, AppUpdateStatus } from './app-update';
+import { isRecord } from './records';
 
 export const UPDATE_RECOVERY_MAX_WORKING_AGENTS = 50;
 export const UPDATE_RECOVERY_PATH = '/api/v1/annex/update-recovery';
@@ -33,30 +34,29 @@ export function summarizeUpdateRecoveryAgents(agents: Array<{ agentId: string; n
 
 /** Validate every field consumed by the recovery UI before crossing into the renderer. */
 export function isUpdateRecovery(value: unknown): value is UpdateRecovery {
-  const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
   const text = (v: unknown): v is string => typeof v === 'string';
   const nullableText = (v: unknown) => v === null || text(v);
   const integer = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;
-  if (!record(value) || value.version !== 1 || !text(value.epoch) || !value.epoch
-    || !record(value.machine) || !text(value.machine.fingerprint) || !value.machine.fingerprint || !text(value.machine.name)
-    || !record(value.snapshotVersions) || !integer(value.snapshotVersions.min) || value.snapshotVersions.min < 1
+  if (!isRecord(value) || value.version !== 1 || !text(value.epoch) || !value.epoch
+    || !isRecord(value.machine) || !text(value.machine.fingerprint) || !value.machine.fingerprint || !text(value.machine.name)
+    || !isRecord(value.snapshotVersions) || !integer(value.snapshotVersions.min) || value.snapshotVersions.min < 1
     || !integer(value.snapshotVersions.max) || value.snapshotVersions.max < value.snapshotVersions.min) return false;
   const update = value.update;
-  if (!record(update) || !['none', 'available', 'downloading', 'ready', 'unsupported'].includes(update.state as string)
+  if (!isRecord(update) || !['none', 'available', 'downloading', 'ready', 'unsupported'].includes(update.state as string)
     || !text(update.currentVersion) || !nullableText(update.availableVersion) || !nullableText(update.reason)
     || typeof update.downloadProgress !== 'number' || !Number.isFinite(update.downloadProgress)
     || update.downloadProgress < 0 || update.downloadProgress > 100) return false;
   if (update.request !== null) {
     const request = update.request;
-    if (!record(request) || !text(request.requestId) || !text(request.version)
+    if (!isRecord(request) || !text(request.requestId) || !text(request.version)
       || !['pending_approval', 'waiting_for_idle', 'restarting', 'failed', 'cancelled'].includes(request.state as string)
       || !nullableText(request.expiresAt) || !nullableText(request.error)) return false;
   }
   const approval = value.approval;
-  return approval === null || (record(approval) && text(approval.requestId) && !!approval.requestId
+  return approval === null || (isRecord(approval) && text(approval.requestId) && !!approval.requestId
     && text(approval.version) && text(approval.expiresAt)
     && Array.isArray(approval.answers) && approval.answers.every(text)
     && Array.isArray(approval.workingAgents)
-    && approval.workingAgents.every((agent) => record(agent) && text(agent.agentId) && text(agent.name))
+    && approval.workingAgents.every((agent) => isRecord(agent) && text(agent.agentId) && text(agent.name))
     && (approval.workingAgentCount === undefined || (integer(approval.workingAgentCount) && approval.workingAgentCount >= approval.workingAgents.length)));
 }

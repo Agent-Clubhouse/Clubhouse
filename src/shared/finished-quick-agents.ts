@@ -1,4 +1,5 @@
 import type { CompletedQuickAgent } from './types';
+import { isRecord } from './records';
 
 /**
  * Finished quick agents (#2467): the start page's "Finished, waiting on you"
@@ -48,7 +49,6 @@ export function applyFinishedQuickAgentOp(state: FinishedQuickAgents, op: Finish
   }
 }
 
-const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
 /** A finished-agent record from untrusted JSON, or null when it lacks what the list shows. */

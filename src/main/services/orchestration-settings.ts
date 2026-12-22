@@ -8,6 +8,7 @@ import { autoReserve, AUTO_RESERVE_PROVIDERS, isAutoBudgetPolicy, readAutoBudget
 import { AUTO_LEVEL_FOLLOWS, AUTO_LEVELS, BUILTIN_PRESETS, PRESET_PROVIDERS, isAutoBoundLevel, normalizeSavedPresets, type AutoLevel, type PresetCell, type PresetProvider, type SavedPresets } from '../../shared/helper-routing';
 import { isExperimentalProvider } from '../../shared/providers/descriptors';
 import { GlobalHelperCapChangedError } from './orchestration-settings-errors';
+import { isRecord } from '../../shared/records';
 
 export { GlobalHelperCapChangedError };
 
@@ -119,8 +120,6 @@ export function getSettings(): OrchestrationSettings {
   return Object.freeze(settings);
 }
 
-type JsonRecord = Record<string, unknown>;
-const isRecord = (value: unknown): value is JsonRecord => !!value && typeof value === 'object' && !Array.isArray(value);
 const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const RULE_FIELDS = ['id', 'provider', 'startMs', 'endMs', 'createdAtMs', 'zone'] as const;
 

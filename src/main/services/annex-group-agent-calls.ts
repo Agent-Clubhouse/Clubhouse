@@ -17,6 +17,7 @@ import { captureGroupCallRegistration } from './group-call-registration';
 import { getAgentRuntime } from './agent-runtime';
 import { processIdentity } from './pty-manager';
 import { capturePairing } from './pairing-bindings';
+import { compactResult } from './clubhouse-mcp/tool-result';
 
 export const GROUP_AGENT_CALL_TOOLS = ['sleep_agent', 'wake_agent', 'compact_agent', 'clear_agent'] as const;
 /** Switched on only after the caller/receiver and mixed-version proof is complete. */
@@ -175,13 +176,13 @@ export const nativeGroupCallReceiver: GroupCallReceiver = {
           ownsClear = true;
           await outsideGroupQueue(() => compactRuntime.clearContext(check));
           check();
-          return { kind: 'completed', result: { content: [{ type: 'text', text: JSON.stringify({ agentId: body.to, action: 'clear', status: 'submitted', providerCompletion: 'unconfirmed' }) }] } };
+          return { kind: 'completed', result: compactResult({ agentId: body.to, action: 'clear', status: 'submitted', providerCompletion: 'unconfirmed' }) };
         }
         if (body.tool === 'compact_agent') {
           if (!compactRuntime || compactRuntime.kind === 'chat' && !compactSession || !compactRuntime.isRunning()) return { kind: 'refused', code: 'group_compact_unavailable' };
           await outsideGroupQueue(() => compactRuntime.compact(check));
           check();
-          return { kind: 'completed', result: { content: [{ type: 'text', text: JSON.stringify({ agentId: body.to, action: 'compact', status: 'submitted', providerCompletion: 'unconfirmed' }) }] } };
+          return { kind: 'completed', result: compactResult({ agentId: body.to, action: 'compact', status: 'submitted', providerCompletion: 'unconfirmed' }) };
         }
         const result = await outsideGroupQueue(() => body.tool === 'sleep_agent'
           ? sleepAgent({ callerId: address, targetId: body.to, targetName: body.to, force: body.args.force === true, assertAuthorized: check })
@@ -202,7 +203,7 @@ export const nativeGroupCallReceiver: GroupCallReceiver = {
         if (result.isError) {
           const beforeEffect = body.tool === 'sleep_agent' && nativeStatus === 'refused' && (nativeReason === 'mid_turn' || nativeReason === 'turn_state_unknown');
           const code = beforeEffect ? `group_sleep_${nativeReason}` : 'group_native_failed';
-          return { kind: 'completed', result: { content: [{ type: 'text', text: JSON.stringify({ status: beforeEffect ? 'refused' : 'unknown', code }) }], isError: true }, ...(beforeEffect && { refusedBeforeEffect: true as const }) };
+          return { kind: 'completed', result: compactResult({ status: beforeEffect ? 'refused' : 'unknown', code }, true), ...(beforeEffect && { refusedBeforeEffect: true as const }) };
         }
         return { kind: 'completed', result };
       } finally { active = false; }

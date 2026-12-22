@@ -48,6 +48,7 @@ import { repoKeysFor } from './project-repo-keys';
 import { resetProjectDirectory } from './project-reset';
 import * as projectStateStore from './project-state-store';
 import * as projectStore from './project-store';
+import { isPlainRecord } from '../../shared/records';
 
 export interface ConfinedClubhouseFilesResult {
   files: string[];
@@ -165,12 +166,6 @@ const committedAfterRevoke = (): AppParityReply => ({
   status: 409,
   body: { error: 'authorization_revoked_after_commit', committed: true },
 });
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
 
 function hasOnlyBodyKeys(body: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {
   return Object.keys(body).every((k) => allowed.has(k) && !FORBIDDEN_KEYS.has(k));

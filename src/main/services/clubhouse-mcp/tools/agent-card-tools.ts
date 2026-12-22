@@ -14,10 +14,7 @@ import type { McpToolResult } from '../types';
 import { appLog } from '../../log-service';
 import { MAX_CARD_FIELD, UPDATE_CARD_TOOL, type AgentCardFields } from '../../dispatcher/dispatcher-agent-cards';
 import { getAgentCards, isWiredToDispatcher } from '../../dispatcher/dispatcher-agent-cards-watch';
-
-function text(value: string, isError = false): McpToolResult {
-  return { content: [{ type: 'text', text: value }], ...(isError && { isError }) };
-}
+import { textResult } from '../tool-result';
 
 const ARGS: ReadonlyArray<[string, keyof AgentCardFields]> = [
   ['purpose', 'purpose'],
@@ -31,14 +28,14 @@ export function readCardArgs(args: Record<string, unknown>): Partial<AgentCardFi
   for (const [arg, key] of ARGS) {
     const value = args[arg];
     if (value === undefined || value === null) continue;
-    if (typeof value !== 'string') return text(`${arg} must be text.`, true);
+    if (typeof value !== 'string') return textResult(`${arg} must be text.`, true);
     const trimmed = value.trim();
     if (trimmed.length > MAX_CARD_FIELD) {
-      return text(`${arg} is too long (${trimmed.length} characters, at most ${MAX_CARD_FIELD}). Keep it to a sentence or two.`, true);
+      return textResult(`${arg} is too long (${trimmed.length} characters, at most ${MAX_CARD_FIELD}). Keep it to a sentence or two.`, true);
     }
     fields[key] = trimmed;
   }
-  if (Object.keys(fields).length === 0) return text('Give at least one of purpose, contact_when or owns.', true);
+  if (Object.keys(fields).length === 0) return textResult('Give at least one of purpose, contact_when or owns.', true);
   return fields;
 }
 
@@ -65,13 +62,13 @@ export function registerAgentCardTools(): void {
       if ('content' in fields) return fields as McpToolResult;
       try {
         const result = await getAgentCards().saveOwnCard(agentId, fields);
-        if ('error' in result) return text(result.error, true);
-        return text('Saved your card. The Dispatcher reads it from now on.');
+        if ('error' in result) return textResult(result.error, true);
+        return textResult('Saved your card. The Dispatcher reads it from now on.');
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         // telemetry-exempt: logged, and the error reaches the agent as the tool result
         appLog('core:mcp', 'warn', `${UPDATE_CARD_TOOL} failed`, { meta: { agentId, error: message } });
-        return text(`Your card could not be saved: ${message}`, true);
+        return textResult(`Your card could not be saved: ${message}`, true);
       }
     },
     { group: 'dispatcherConnected', grant: { actions: ['agent.display'], target: 'self' } },

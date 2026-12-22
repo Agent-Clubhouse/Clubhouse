@@ -24,11 +24,11 @@ import type { RateLimitSnapshot } from './adapters/codex-protocol';
 import type { PlanQuotaReading, QuotaWindow } from '../../shared/helper-routing';
 import { buildCliSpawnEnv } from '../util/shell';
 import type { ModelProbeContext } from './model-probes';
+import { isRecord } from '../../shared/records';
 
 /** A reply that isn't the shape we know. The service treats it as a failed read. */
 export class QuotaShapeError extends Error {}
 
-const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const percent = (v: number): number => Math.round(Math.min(100, Math.max(0, v)));
 
@@ -59,20 +59,20 @@ function claudeWindow(name: string, raw: Record<string, unknown>, asOf: number):
 
 /** Limits from a `get_usage` reply. Throws QuotaShapeError on anything it doesn't recognize. */
 export function parseClaudeUsage(reply: unknown, asOf: number): PlanQuotaReading {
-  if (!isObj(reply) || typeof reply.rate_limits_available !== 'boolean') throw new QuotaShapeError('get_usage had no rate_limits_available');
+  if (!isRecord(reply) || typeof reply.rate_limits_available !== 'boolean') throw new QuotaShapeError('get_usage had no rate_limits_available');
   if (!reply.rate_limits_available) return { kind: 'not_applicable' };
-  if (!isObj(reply.rate_limits)) throw new QuotaShapeError('get_usage had no rate_limits');
+  if (!isRecord(reply.rate_limits)) throw new QuotaShapeError('get_usage had no rate_limits');
   const windows: QuotaWindow[] = [];
   for (const [key, name] of Object.entries(CLAUDE_WINDOWS)) {
     const raw = reply.rate_limits[key];
     if (raw === null || raw === undefined) continue;
-    if (!isObj(raw)) throw new QuotaShapeError(`get_usage ${key} wasn't an object`);
+    if (!isRecord(raw)) throw new QuotaShapeError(`get_usage ${key} wasn't an object`);
     windows.push(claudeWindow(name, raw, asOf));
   }
   const scoped = reply.rate_limits.model_scoped;
   if (Array.isArray(scoped)) {
     for (const raw of scoped) {
-      if (isObj(raw) && typeof raw.display_name === 'string' && raw.display_name) windows.push(claudeWindow(`week:${raw.display_name}`, raw, asOf));
+      if (isRecord(raw) && typeof raw.display_name === 'string' && raw.display_name) windows.push(claudeWindow(`week:${raw.display_name}`, raw, asOf));
     }
   }
   const calibrationPlan = QUOTA_CALIBRATION_PLANS.find((plan) => plan === reply.subscription_type);
@@ -110,11 +110,11 @@ function codexWindowName(minutes: number | null | undefined): string {
  * window (on one login it was the week), so a window is named by its duration.
  */
 export function parseCodexRateLimits(snapshot: unknown, asOf: number): PlanQuotaReading {
-  if (!isObj(snapshot)) throw new QuotaShapeError('account/rateLimits/read had no rateLimits');
+  if (!isRecord(snapshot)) throw new QuotaShapeError('account/rateLimits/read had no rateLimits');
   const { primary, secondary, rateLimitReachedType } = snapshot as unknown as RateLimitSnapshot;
   const raws = [primary, secondary].filter((w) => w !== null && w !== undefined);
   const windows: QuotaWindow[] = raws.map((raw): QuotaWindow => {
-    if (!isObj(raw)) throw new QuotaShapeError('account/rateLimits/read window wasn\'t an object');
+    if (!isRecord(raw)) throw new QuotaShapeError('account/rateLimits/read window wasn\'t an object');
     return {
       name: codexWindowName(raw.windowDurationMins),
       ...(finite(raw.usedPercent) && { usedPercent: percent(raw.usedPercent) }),
@@ -164,10 +164,10 @@ export async function probeCodexQuota(ctx: ModelProbeContext): Promise<PlanQuota
 // Antigravity exposes a free, non-interactive usage command. Never fall back.
 export function parseAgyUsage(reply: unknown, asOf: number): PlanQuotaReading {
   const fail = () => new QuotaShapeError('agy usage shape unavailable');
-  if (!isObj(reply) || !isObj(reply.command) || !isObj(reply.command.data) || !Array.isArray(reply.command.data.groups)) throw fail();
+  if (!isRecord(reply) || !isRecord(reply.command) || !isRecord(reply.command.data) || !Array.isArray(reply.command.data.groups)) throw fail();
   const windows: QuotaWindow[] = [];
   for (const group of reply.command.data.groups) {
-    if (!isObj(group) || typeof group.name !== 'string' || !Array.isArray(group.buckets)) throw fail();
+    if (!isRecord(group) || typeof group.name !== 'string' || !Array.isArray(group.buckets)) throw fail();
     const description = typeof group.description === 'string' ? /^Models within this group:\s*(.+)$/i.exec(group.description) : null;
     const seenModels = new Set<string>();
     const models = description ? description[1].split(',').map((entry) => entry.trim()).filter((entry) => {
@@ -178,7 +178,7 @@ export function parseAgyUsage(reply: unknown, asOf: number): PlanQuotaReading {
       return true;
     }).slice(0, 32) : [];
     for (const bucket of group.buckets) {
-      if (!isObj(bucket) || typeof bucket.name !== 'string' || typeof bucket.window !== 'string'
+      if (!isRecord(bucket) || typeof bucket.name !== 'string' || typeof bucket.window !== 'string'
         || !finite(bucket.remaining_fraction) || bucket.remaining_fraction < 0 || bucket.remaining_fraction > 1
         || (bucket.reset_time != null && epochMs(bucket.reset_time) === undefined)) throw fail();
       windows.push({

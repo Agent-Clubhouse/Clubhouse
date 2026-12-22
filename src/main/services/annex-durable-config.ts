@@ -26,6 +26,7 @@ import {
   redactMcpConfigsForRemote,
   redactMcpFlagValue,
 } from './remote-durable-config-redaction';
+import { isPlainRecord } from '../../shared/records';
 
 export { redactDurableConfigForRemote, redactMcpConfigsForRemote };
 
@@ -56,12 +57,6 @@ export interface DurableConfigProjectRef {
   path: string;
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
 function validateSafeString(value: unknown, maxLength: number): string {
   if (typeof value !== 'string' || value.length > maxLength || value.includes('\0')) {
     throw new DurableConfigRouteError('invalid_update', 400);
@@ -70,7 +65,7 @@ function validateSafeString(value: unknown, maxLength: number): string {
 }
 
 function validateQuickDefaultsPatch(raw: unknown): RemoteQuickAgentDefaultsPatch {
-  if (!isPlainObject(raw)) throw new DurableConfigRouteError('invalid_update', 400);
+  if (!isPlainRecord(raw)) throw new DurableConfigRouteError('invalid_update', 400);
   const keys = Object.keys(raw);
   if (keys.length === 0 || keys.some((k) => !ALLOWED_QUICK_KEYS.has(k) || FORBIDDEN_OBJECT_KEYS.has(k))) {
     throw new DurableConfigRouteError('invalid_update', 400);
@@ -113,7 +108,7 @@ function validateQuickDefaultsPatch(raw: unknown): RemoteQuickAgentDefaultsPatch
 
 function validateMcpConfigsPatch(raw: unknown): RemoteMcpConfigsPatch {
   if (raw === null) return null;
-  if (!isPlainObject(raw)) throw new DurableConfigRouteError('invalid_update', 400);
+  if (!isPlainRecord(raw)) throw new DurableConfigRouteError('invalid_update', 400);
   const serverEntries = Object.entries(raw);
   if (serverEntries.length > DURABLE_CONFIG_LIMITS.maxMcpServers) {
     throw new DurableConfigRouteError('invalid_update', 400);
@@ -132,7 +127,7 @@ function validateMcpConfigsPatch(raw: unknown): RemoteMcpConfigsPatch {
       out[serverId] = null;
       continue;
     }
-    if (!isPlainObject(flags)) throw new DurableConfigRouteError('invalid_update', 400);
+    if (!isPlainRecord(flags)) throw new DurableConfigRouteError('invalid_update', 400);
     const flagEntries = Object.entries(flags);
     if (flagEntries.length > DURABLE_CONFIG_LIMITS.maxMcpFlagsPerServer) {
       throw new DurableConfigRouteError('invalid_update', 400);
@@ -159,7 +154,7 @@ function validateMcpConfigsPatch(raw: unknown): RemoteMcpConfigsPatch {
 }
 
 export function validateRemoteDurableConfigPatch(raw: unknown): RemoteDurableConfigPatch {
-  if (!isPlainObject(raw)) throw new DurableConfigRouteError('invalid_update', 400);
+  if (!isPlainRecord(raw)) throw new DurableConfigRouteError('invalid_update', 400);
   const keys = Object.keys(raw);
   if (keys.length === 0 || keys.some((k) => !ALLOWED_PATCH_KEYS.has(k) || FORBIDDEN_OBJECT_KEYS.has(k))) {
     throw new DurableConfigRouteError('invalid_update', 400);

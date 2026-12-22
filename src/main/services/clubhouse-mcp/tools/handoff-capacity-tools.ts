@@ -1,5 +1,6 @@
 import { isMachineFingerprint } from '../../../../shared/agent-address';
 import { registerGlobalTool } from '../tool-registry';
+import { compactResult, errorResult } from '../tool-result';
 
 export function registerHandoffCapacityTools(): void {
   registerGlobalTool('probe_capacity', {
@@ -8,15 +9,15 @@ export function registerHandoffCapacityTools(): void {
   }, async (agentId, args) => {
     if (Object.keys(args).some((key) => key !== 'machine')
       || args.machine !== undefined && (typeof args.machine !== 'string' || !isMachineFingerprint(args.machine))) {
-      return { content: [{ type: 'text', text: 'Give only an optional machine fingerprint from list_devices.' }], isError: true };
+      return errorResult('Give only an optional machine fingerprint from list_devices.');
     }
     try {
       const { handoffCapacityService } = await import('../../handoff-capacity-host');
       const result = await handoffCapacityService().probe(agentId, typeof args.machine === 'string' ? args.machine.toLowerCase() : undefined);
-      return { content: [{ type: 'text', text: JSON.stringify(result) }] };
+      return compactResult(result);
     } catch {
       // telemetry-exempt: report no OS details or peer response content
-      return { content: [{ type: 'text', text: 'Capacity probe is unavailable or not authorized. Try again after checking device connectivity and device.read permissions.' }], isError: true };
+      return errorResult('Capacity probe is unavailable or not authorized. Try again after checking device connectivity and device.read permissions.');
     }
   }, { grant: { actions: ['device.read'], target: 'app' } });
 }

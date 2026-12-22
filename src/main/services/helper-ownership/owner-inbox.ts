@@ -20,6 +20,7 @@ import * as path from 'path';
 import type { ChatQuestion, RoutedMessagePart } from '../../../shared/chat';
 import { getBaseDirPath } from '../base-dir';
 import { appLog } from '../log-service';
+import { errorText } from '../../../shared/error-text';
 
 /** A helper question sent (or queued) to an owner and not answered by it yet. */
 export interface RoutedQuestionRecord {
@@ -86,10 +87,6 @@ function inboxFile(): string {
 
 export function inboxNow(): number {
   return deps?.now() ?? Date.now();
-}
-
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
 }
 
 function validRecord(r: unknown): r is RoutedQuestionRecord {

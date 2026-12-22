@@ -40,6 +40,7 @@ import {
   enqueueForOwner, inboxNow, listPending, markReported, pendingForOwner, removePending, wasReported,
   getRoutedQuestion, deleteRoutedQuestion, type InboxItem, type InboxItemKind,
 } from './owner-inbox';
+import { errorText } from '../../../shared/error-text';
 
 /** An owner asleep this long with items waiting is named to the Dispatcher, once. */
 export const OWNER_ASLEEP_REPORT_MS = 2 * 60 * 60 * 1000;
@@ -66,10 +67,6 @@ const dispatcherDelivery = () => import('../clubhouse-mcp/tools/dispatcher-deliv
 /** The Dispatcher's agent, asleep or awake, by the gate's lookup. */
 function isDispatcherAgentId(agentId: string): boolean {
   return isDispatcherCoordinatorId(agentId);
-}
-
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
 }
 
 function projectPathOf(agentId: string): string | undefined {

@@ -9,10 +9,9 @@ import { isDispatcherAgent } from '../dispatcher-gate';
 import { mcpCallAccess } from '../mcp-call-gate';
 import { checkToolGrant } from '../grant-check';
 import { registerGlobalTool } from '../tool-registry';
-import type { McpToolResult } from '../types';
+import { textResult } from '../tool-result';
 
 const WRITE_GRANT = { actions: ['settings.app.write'], target: 'app', askHandledByTool: true } as const;
-const text = (message: string, error = false): McpToolResult => ({ content: [{ type: 'text', text: message }], ...(error ? { isError: true } : {}) });
 let writes: Promise<unknown> = Promise.resolve();
 
 export function registerTelemetryExportTools(): void {
@@ -20,12 +19,12 @@ export function registerTelemetryExportTools(): void {
     description: 'Read this computer’s Application Insights and OTLP export settings: host only, detail level, on/off, health and set/not-set credential status. Never returns connection strings, instrumentation keys, header names/values, masked fragments or raw errors.',
     inputSchema: { type: 'object', additionalProperties: false, properties: {} },
   }, async (_agentId, args) => {
-    if (Object.keys(args).length) return text('get_telemetry_export takes no arguments.', true);
-    try { return text(JSON.stringify(await readTelemetryExport())); }
+    if (Object.keys(args).length) return textResult('get_telemetry_export takes no arguments.', true);
+    try { return textResult(JSON.stringify(await readTelemetryExport())); }
     catch {
       // telemetry-exempt: underlying errors can contain credentials; record only a fixed outcome
       appLog('core:mcp', 'warn', 'Telemetry export read failed');
-      return text(new TelemetryExportError().message, true);
+      return textResult(new TelemetryExportError().message, true);
     }
   }, { group: ['dispatcher', 'dispatcherChat'], grant: { actions: ['settings.app.read'], target: 'app' } });
 
@@ -44,7 +43,7 @@ export function registerTelemetryExportTools(): void {
     } },
   }, async (agentId, args) => {
     // A partial rollout must never fall back to raw approval or chat argument rendering.
-    if (!telemetryExportDisplaysReady()) return text('Telemetry export changes are unavailable until privacy integration is ready.', true);
+    if (!telemetryExportDisplaysReady()) return textResult('Telemetry export changes are unavailable until privacy integration is ready.', true);
     const run = async () => {
       try {
         const change = validateExportChange(args);
@@ -62,18 +61,18 @@ export function registerTelemetryExportTools(): void {
         const approval = await askFirst(agentId, 'update_telemetry_export', args,
           [{ action: 'settings.app.write', where: 'telemetry export settings' }], `telemetry-export:${plan.state}:${revision}:${version}`,
           undefined, describeTelemetryExportPreview(plan.preview));
-        if (approval.kind === 'asked') return text(approval.text);
+        if (approval.kind === 'asked') return textResult(approval.text);
         const assertAuthorized = () => {
           assertGrant();
           if (getAgentGrantRevision(agentId) !== revision || callApprovalVersion(agentId) !== version) throw new TelemetryExportError();
         };
         assertAuthorized();
         const result = await applyTelemetryExport(plan, assertAuthorized);
-        return text(JSON.stringify(result), !result.ok);
+        return textResult(JSON.stringify(result), !result.ok);
       } catch {
         // telemetry-exempt: fixed message only; never log or return the caught exception
         appLog('core:mcp', 'warn', 'Telemetry export change failed or was refused');
-        return text(new TelemetryExportError().message, true);
+        return textResult(new TelemetryExportError().message, true);
       }
     };
     const pending = writes.then(run, run);

@@ -10,6 +10,7 @@ import { redactChangeText } from '../read-only-display-text';
 import { display } from '../remote-details-presentation';
 import { MAX_CARD_FIELD, NO_ANSWER_MS, parseCard, type AgentCardDeps, type AgentCardFields, type CardRecord, type CardRequestReason } from './dispatcher-agent-cards';
 import { agentPagePath, memoryPaths, memorySlug, parseAgentPage, AGENT_CARD_PLACEHOLDER, AGENT_CARD_HEADING, AGENT_NOTES_HEADING } from './dispatcher-memory';
+import { isRecord } from '../../../shared/records';
 type CardRequest = NonNullable<CardRecord['request']>;
 
 export const DISPLAY_CARD_INDEX_BYTES = 1024 * 1024;
@@ -22,23 +23,22 @@ export interface DisplayAgentCard {
   truncated: Array<'contactWhen' | 'owns'>;
 }
 
-const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 function displayRecord(raw: unknown, agentId: string, projectPath: string): Pick<CardRecord, 'page' | 'connected' | 'request'> | null {
   if (raw === 'missing') return null;
-  if (raw === 'unreadable' || !record(raw) || raw.version !== 1 || !record(raw.agents)) throw new Error('card_index_unavailable');
+  if (raw === 'unreadable' || !isRecord(raw) || raw.version !== 1 || !isRecord(raw.agents)) throw new Error('card_index_unavailable');
   if (!Object.prototype.hasOwnProperty.call(raw.agents, agentId)) return null;
   const row = raw.agents[agentId];
   const norm = (p: string) => process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p);
-  if (!record(row) || typeof row.projectPath !== 'string' || !row.projectPath || row.projectPath.length > 4096 || norm(row.projectPath) !== norm(projectPath)
+  if (!isRecord(row) || typeof row.projectPath !== 'string' || !row.projectPath || row.projectPath.length > 4096 || norm(row.projectPath) !== norm(projectPath)
     || typeof row.page !== 'string' || row.page.length > 4096 || !row.page.trim() || typeof row.connected !== 'boolean') throw new Error('card_mapping_unavailable');
   const page = memorySlug(row.page);
   // The primary index is already byte-bounded. Inspect only page references
   // needed to refuse an ambiguous selected page, never unrelated card text.
-  for (const [id, other] of Object.entries(raw.agents)) if (id !== agentId && record(other) && typeof other.page === 'string' && memorySlug(other.page) === page) throw new Error('card_mapping_ambiguous');
+  for (const [id, other] of Object.entries(raw.agents)) if (id !== agentId && isRecord(other) && typeof other.page === 'string' && memorySlug(other.page) === page) throw new Error('card_mapping_ambiguous');
   let request: CardRequest | undefined;
   if (row.request !== undefined) {
     const r = row.request, date = (v: unknown): v is string => typeof v === 'string' && v.length <= 64 && Number.isFinite(Date.parse(v));
-    if (!record(r) || !['connect', 'setup'].includes(String(r.reason)) || !date(r.at) || r.deliveredAt !== undefined && !date(r.deliveredAt)) throw new Error('card_request_unavailable');
+    if (!isRecord(r) || !['connect', 'setup'].includes(String(r.reason)) || !date(r.at) || r.deliveredAt !== undefined && !date(r.deliveredAt)) throw new Error('card_request_unavailable');
     request = { reason: r.reason as CardRequestReason, at: r.at, ...(r.deliveredAt !== undefined && { deliveredAt: r.deliveredAt as string }) };
   }
   return { page: row.page, connected: row.connected, ...(request && { request }) };

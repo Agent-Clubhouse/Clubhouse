@@ -60,6 +60,7 @@ import { deleteAgent } from '../../agent-delete';
 import type { AgentDeleteResult, HelperDeleteChoice } from '../../../../shared/types';
 import { createDispatcherManagedAgent } from '../dispatcher-bootstrap';
 import { registerDeleteAgentsTool } from './delete-agents';
+import { errorResult, jsonResult } from '../tool-result';
 
 const ACTOR = 'Dispatcher';
 const KINDS: ManagedPartKind[] = ['block', 'skill', 'mcp'];
@@ -81,12 +82,6 @@ function shownTemplate<T extends { settings: ManagedTemplateSettings }>(template
 /** Refused rather than ignored, so a caller still sending it never gets a level it didn't pick (#3958). */
 const FREE_AGENT_MODE_REPLACED = 'settings.freeAgentMode was replaced by access. Pass settings.access instead (plan, ask, auto_edit, auto or full_access). Nothing was changed.';
 
-function json(value: unknown): McpToolResult {
-  return { content: [{ type: 'text', text: JSON.stringify(value, null, 2) }] };
-}
-function fail(text: string): McpToolResult {
-  return { content: [{ type: 'text', text }], isError: true };
-}
 
 class ArgError extends Error {}
 
@@ -258,26 +253,26 @@ function tool(name: string, grant: ToolGrant, description: string, properties: R
       return await handler(callerId, args);
     } catch (err) {
       // telemetry-exempt: the error reaches the Dispatcher as the tool result
-      if (err instanceof ArgError) return fail(err.message);
+      if (err instanceof ArgError) return errorResult(err.message);
       if (err instanceof ImportAgentReceiptError) return {
-        ...json({
+        ...jsonResult({
           status: 'partial', reason: err.reason, message: err.message, importId: err.importId, projectId: err.projectId,
           id: err.config.id, name: err.config.name, agentCreated: true, agentStarted: false, connectedToDispatcher: 'not_confirmed',
         }), isError: true,
       };
-      if (err instanceof ImportError) return { ...json({ status: 'refused', reason: err.reason, message: err.message }), isError: true };
-      if (err instanceof ManagedPartCreationError) return { ...json({ status: 'partial', receipt: err.receipt, message: err.message, assigned: false, providerLoaded: 'not_confirmed' }), isError: true };
+      if (err instanceof ImportError) return { ...jsonResult({ status: 'refused', reason: err.reason, message: err.message }), isError: true };
+      if (err instanceof ManagedPartCreationError) return { ...jsonResult({ status: 'partial', receipt: err.receipt, message: err.message, assigned: false, providerLoaded: 'not_confirmed' }), isError: true };
       if (name === 'create_managed_agent' && args.importId !== undefined) {
         const reason = err instanceof ManagedError ? err.code : 'operation_failed';
         appLog('core:mcp', 'warn', 'Imported-agent choices could not be validated', { meta: { callerId, reason } });
-        return { ...json({
+        return { ...jsonResult({
           status: 'refused', operation: 'agent_choices', reason,
           message: 'The separate imported-agent choices could not be validated. Check import status and template, CLI/model availability and access outside agent messages. Existing project/agent files are preserved; no creation or start is silently retried.',
         }), isError: true };
       }
-      if (err instanceof ManagedError) return fail(`${err.code}: ${err.message}`);
+      if (err instanceof ManagedError) return errorResult(`${err.code}: ${err.message}`);
       appLog('core:mcp', 'warn', `${name} failed`, { meta: { callerId, error: err instanceof Error ? err.message : String(err) } });
-      return fail(err instanceof Error ? err.message : String(err));
+      return errorResult(err instanceof Error ? err.message : String(err));
     }
   }, { group: ORCHESTRATOR_READS.has(name) ? ['dispatcher', 'orchestration'] : 'dispatcher', grant });
 }
@@ -321,9 +316,9 @@ async function authorizePushWrites(
   {
     const initial = checkToolGrant(callerId, PUSH_GRANTS, args, undefined, targets);
     if (initial.ok === false) {
-      if (initial.reason !== 'ask_first') return { asked: fail(initial.message) };
+      if (initial.reason !== 'ask_first') return { asked: errorResult(initial.message) };
       const outcome = await askFirst(callerId, 'push_agent_template', args, initial.asks, context);
-      if (outcome.kind === 'asked') return { asked: fail(outcome.text) };
+      if (outcome.kind === 'asked') return { asked: errorResult(outcome.text) };
       approval = outcome.approval;
     }
   }
@@ -508,14 +503,14 @@ export function registerManagedTools(): void {
       const inScope = await orchestratorScope(callerId);
       const parts = (await (kind === 'rule' || kind === 'hook' || kind === 'plugin' ? svc().listInertParts(kind) : svc().listParts(kind))).filter(isListed)
         .map((p) => (inScope ? { ...p, usedBy: p.usedBy.filter((u) => inScope(u.projectPath)) } : p));
-      return json(source === undefined ? parts : parts.filter((p) => p.builtin === (source === 'builtin')));
+      return jsonResult(source === undefined ? parts : parts.filter((p) => p.builtin === (source === 'builtin')));
     });
 
   tool('get_agent_part', { actions: ['library.read'], target: 'library' }, 'Read one agent part and revision. Inert plugin constituents return safe projections only; script bodies and environment values are never included.',
     { id: S }, ['id'],
     async (_c, args) => {
       const id = requireString(args, 'id');
-      return json(await svc().getInertPart?.(id) ?? await svc().getPart(id));
+      return jsonResult(await svc().getInertPart?.(id) ?? await svc().getPart(id));
     });
 
   tool('discover_agent_assets', [IMPORT_GRANTS[0], IMPORT_GRANTS[1]],
@@ -528,7 +523,7 @@ export function registerManagedTools(): void {
       const agent = await agentConfig.getDurableConfig(t.project.path, t.agentId);
       if (!agent?.worktreePath) throw new ArgError('This agent has no own source folder. Import accepts only a registered agent folder, never an arbitrary path.');
       const provider = await resolveOrchestrator(t.project.path, agent.orchestrator);
-      return json({ agentId: t.agentId, provider: provider.id, ...await discoverManagedAssets({ root: args.source === 'registered-project' ? t.project.path : agent.worktreePath, conventions: provider.conventions, registeredProject: args.source === 'registered-project',
+      return jsonResult({ agentId: t.agentId, provider: provider.id, ...await discoverManagedAssets({ root: args.source === 'registered-project' ? t.project.path : agent.worktreePath, conventions: provider.conventions, registeredProject: args.source === 'registered-project',
         ...(args.includePlugins === true && { plugins: { root: args.source === 'registered-project' ? t.project.path : agent.worktreePath, sourceKey: t.project.id, projectId: t.project.id } }) }, { includePlugins: args.includePlugins === true }) });
     });
 
@@ -556,7 +551,7 @@ export function registerManagedTools(): void {
         const plan = await prepareManagedAssetImport(svc(), source, request, t.project.id, callerId);
         const digest = digestOf('import_agent_asset', t.project.id, t.agentId, provider.id, plan.fingerprint, canonicalHash({ ...args, confirm: undefined }));
         const confirm = optionalString(args, 'confirm');
-        if (!confirm) return json({ status: 'needs_confirmation', confirm: issueConfirm(callerId, digest), ...plan.preview });
+        if (!confirm) return jsonResult({ status: 'needs_confirmation', confirm: issueConfirm(callerId, digest), ...plan.preview });
         redeemConfirm(callerId, confirm, digest);
         const part = await withAgentActivity<ManagedPartSummary | InertManagedPartSummary>(t.agentId, () => asDispatcher<ManagedPartSummary | InertManagedPartSummary>(callerId, () => plan.commit(ACTOR, async (assertSnapshot) => {
           const stableArgs = { ...args, project: t.project.path, agent: t.agentId };
@@ -578,7 +573,7 @@ export function registerManagedTools(): void {
             }
           };
         })));
-        return json({ status: mode === 'copy' ? 'imported' : mode === 'reimport' ? 'updated' : 'reused', part, assigned: false, providerLoaded: 'not_confirmed' });
+        return jsonResult({ status: mode === 'copy' ? 'imported' : mode === 'reimport' ? 'updated' : 'reused', part, assigned: false, providerLoaded: 'not_confirmed' });
       } finally { releaseProject(); }
     });
 
@@ -590,7 +585,7 @@ export function registerManagedTools(): void {
       const content = contentArg(args, kind);
       if (!content || content.kind !== kind) throw new ArgError('content must match kind');
       const input = { name: requireString(args, 'name'), description: optionalString(args, 'description'), content, actor: ACTOR };
-      return json(await asDispatcher(callerId, () => svc().createPart(input)));
+      return jsonResult(await asDispatcher(callerId, () => svc().createPart(input)));
     });
 
   tool('update_agent_part', { actions: ['library.write'], target: 'library' },
@@ -622,12 +617,12 @@ export function registerManagedTools(): void {
       if (given) redeemConfirm(callerId, given, digest);
       // The UI's rule (needsImpactDialog, D93): agents and templates together, so a template's future agents count (#3100).
       else if (part.usedBy.length + part.templates.length > 1) {
-        return json({ status: 'needs_confirmation', confirm: issueConfirm(callerId, digest),
+        return jsonResult({ status: 'needs_confirmation', confirm: issueConfirm(callerId, digest),
           reaches: part.usedBy.map((c) => ({ agent: c.agentName, project: c.projectName, running: c.running })),
           templates: part.templates.map((t) => t.name),
           note: 'Call again with the same arguments and this confirm token to save. Each agent gets the change at its next start; running ones keep their setup until restarted. Agents made from these templates later get it too.' });
       }
-      return json(await asDispatcher(callerId, () => svc().updatePart({ id, expectedRevision, expectedName, expectedDescription, name, description, content, actor: ACTOR })));
+      return jsonResult(await asDispatcher(callerId, () => svc().updatePart({ id, expectedRevision, expectedName, expectedDescription, name, description, content, actor: ACTOR })));
     });
 
   tool('fork_agent_part', [{ actions: ['library.write'], target: 'library' }, { actions: ['agent.grant'], target: 'agent_arg', ifArgs: ['agent'], from: { args: ['agent'], project: 'project' } }],
@@ -637,7 +632,7 @@ export function registerManagedTools(): void {
       const id = requireString(args, 'id');
       const target = args.agent !== undefined ? await resolveAgent(args) : null;
       const input = { id, ...(target && { agent: { projectPath: target.project.path, agentId: target.agentId } }), name: optionalString(args, 'name'), actor: ACTOR };
-      return json(await asDispatcher(callerId, () => svc().forkPart(input)));
+      return jsonResult(await asDispatcher(callerId, () => svc().forkPart(input)));
     });
 
   tool('delete_agent_part', { actions: ['library.write'], target: 'library' },
@@ -656,13 +651,13 @@ export function registerManagedTools(): void {
       const given = optionalString(args, 'confirm');
       if (given) redeemConfirm(callerId, given, digest);
       else if (part.usedBy.length > 0 || part.templates.length > 0) {
-        return json({ status: 'needs_confirmation', confirm: issueConfirm(callerId, digest),
+        return jsonResult({ status: 'needs_confirmation', confirm: issueConfirm(callerId, digest),
           reaches: part.usedBy.map((c) => ({ agent: c.agentName, project: c.projectName, running: c.running })),
           templates: part.templates.map((t) => t.name),
           note: `${mode === 'copy' ? 'Each agent gets its own copy of the part.' : 'The part is taken out of each agent.'} The templates drop it. Call again with the same arguments and this confirm token to delete.` });
       }
       await asDispatcher(callerId, () => svc().deletePart({ id, expectedRevision, mode }));
-      return json({ status: 'deleted' });
+      return jsonResult({ status: 'deleted' });
     });
 
   tool('get_agent_setup', { actions: ['agent.read'], target: 'agent_arg', from: { args: ['agent'], project: 'project' } },
@@ -670,7 +665,7 @@ export function registerManagedTools(): void {
     { project: PROJECT, agent: AGENT }, ['project', 'agent'],
     async (_c, args) => {
       const t = await resolveAgent(args);
-      return json({ setup: await svc().getSetup(t.project.path, t.agentId), status: await statusFor(t.project.path, t.agentId), compatibility: (await activationFor(t.project.path, t.agentId)).compatibility });
+      return jsonResult({ setup: await svc().getSetup(t.project.path, t.agentId), status: await statusFor(t.project.path, t.agentId), compatibility: (await activationFor(t.project.path, t.agentId)).compatibility });
     });
 
   tool('get_agent_activation', { actions: ['agent.read'], target: 'agent_arg', from: { args: ['agent'], project: 'project' } },
@@ -687,7 +682,7 @@ export function registerManagedTools(): void {
         attempts += result.verification.attempts;
         // Only a pending provider report can change by waiting; a block needs a fix, not another read.
         if (result.verification.reason !== 'awaiting_provider_report' || Date.now() >= deadline) {
-          return json({ ...result, verification: { ...result.verification, attempts } });
+          return jsonResult({ ...result, verification: { ...result.verification, attempts } });
         }
         await new Promise((resolve) => setTimeout(resolve, ACTIVATION_POLL_MS));
       }
@@ -719,9 +714,9 @@ export function registerManagedTools(): void {
       const check = checkToolGrant(callerId, SETUP_GRANT, args, undefined, targets);
       let approval: import('../../grant-requests').ConsumedCallApproval | undefined;
       if (check.ok === false) {
-        if (check.reason !== 'ask_first') return fail(check.message);
+        if (check.reason !== 'ask_first') return errorResult(check.message);
         const outcome = await askFirst(callerId, 'set_agent_setup', args, check.asks, context);
-        if (outcome.kind === 'asked') return fail(outcome.text);
+        if (outcome.kind === 'asked') return errorResult(outcome.text);
         approval = outcome.approval;
       }
       let prepared = pinned;
@@ -769,7 +764,7 @@ export function registerManagedTools(): void {
       const next = { ...current, ...(plugins !== undefined && { plugins }), blocks: idList(args, 'blocks'), skills: idList(args, 'skills'), mcps: idList(args, 'mcps') };
       const saved = await asDispatcher(callerId, () => svc().saveSetup(pinned.project.path, pinned.config.id, next, { precondition }));
       // Leaving the Clubhouse part out is ignored: saveSetup keeps it, and the result says so.
-      return json(keptClubhousePart(next.mcps, saved));
+      return jsonResult(keptClubhousePart(next.mcps, saved));
     });
 
   tool('switch_agent_to_managed', CONVERT_GRANTS,
@@ -781,13 +776,13 @@ export function registerManagedTools(): void {
       const digest = digestOf('switch_agent_to_managed', t.project.path, t.agentId, preview);
       const given = optionalString(args, 'confirm');
       if (!given) {
-        return json({ status: 'needs_confirmation', confirm: issueConfirm(callerId, digest), agent: t.agentName, ...preview,
+        return jsonResult({ status: 'needs_confirmation', confirm: issueConfirm(callerId, digest), agent: t.agentName, ...preview,
           note: 'These parts are made for this agent only. Ask the user, then call again with the same arguments and this confirm token.' });
       }
       redeemConfirm(callerId, given, digest);
       // One switch of an agent at a time, with the automatic one (D59): the second finds it managed.
       const setup = await withSwitchLock(t.agentId, () => asDispatcher(callerId, () => convertToManaged(t.project.path, t.agentId, { keep: true })));
-      return json({ status: 'switched', agent: t.agentName, setup: { blocks: setup.blocks, skills: setup.skills, mcps: setup.mcps },
+      return jsonResult({ status: 'switched', agent: t.agentName, setup: { blocks: setup.blocks, skills: setup.skills, mcps: setup.mcps },
         note: 'It gets this setup at its next start. To give it more parts, use set_agent_setup; restart_agent applies them to a running session.' });
     });
 
@@ -799,7 +794,7 @@ export function registerManagedTools(): void {
       const agent = await agentConfig.getDurableConfig(t.project.path, t.agentId);
       if (!agent?.managed) throw new ArgError(`${t.agentName} isn't Clubhouse managed.`);
       const provider = await resolveOrchestrator(t.project.path, agent.orchestrator).catch((): undefined => undefined);
-      return json(await previewManagedSetup({ service: svc(), projectPath: t.project.path, agent, provider }));
+      return jsonResult(await previewManagedSetup({ service: svc(), projectPath: t.project.path, agent, provider }));
     });
 
   /**
@@ -819,7 +814,7 @@ export function registerManagedTools(): void {
     {}, [],
     async (callerId) => {
       await orchestratorScope(callerId);
-      return json((await svc().listTemplates()).filter(isListed).map(shownTemplate));
+      return jsonResult((await svc().listTemplates()).filter(isListed).map(shownTemplate));
     });
 
   tool('save_agent_template', { actions: ['template.write'], target: 'library' },
@@ -835,7 +830,7 @@ export function registerManagedTools(): void {
           setup: { ...(plugins !== undefined && { plugins }), blocks: idList(args, 'blocks'), skills: idList(args, 'skills'), mcps: idList(args, 'mcps') },
           settings: settings ? sentSettings(settings, undefined) : {},
         };
-        return json(keptClubhousePart(input.setup.mcps, shownTemplate(await asDispatcher(callerId, () => svc().saveTemplate(input)))));
+        return jsonResult(keptClubhousePart(input.setup.mcps, shownTemplate(await asDispatcher(callerId, () => svc().saveTemplate(input)))));
       }
       // An edit merges what the call gave into the saved template.
       const current = await svc().getTemplate(id);
@@ -853,7 +848,7 @@ export function registerManagedTools(): void {
         },
         settings: settings ? sentSettings(settings, current.settings) : current.settings,
       };
-      return json(keptClubhousePart(input.setup.mcps, shownTemplate(await asDispatcher(callerId, () => svc().saveTemplate(input)))));
+      return jsonResult(keptClubhousePart(input.setup.mcps, shownTemplate(await asDispatcher(callerId, () => svc().saveTemplate(input)))));
     });
 
   tool('push_agent_template', PUSH_GRANTS.map((declaration) => ({ ...declaration, askHandledByTool: true })),
@@ -893,7 +888,7 @@ export function registerManagedTools(): void {
       const digest = digestOf('push_agent_template', id, current.setup, current.settings, current.updatedAt ?? null, next, chosen);
       const given = optionalString(args, 'confirm');
       if (!given) {
-        return json({ status: 'needs_confirmation', confirm: issueConfirm(callerId, digest), changes: preview.changes, agents: preview.targets, applyTo: chosen,
+        return jsonResult({ status: 'needs_confirmation', confirm: issueConfirm(callerId, digest), changes: preview.changes, agents: preview.targets, applyTo: chosen,
           note: 'Call again with the same arguments and this confirm token. To apply to other agents, preview again with them in agents.' });
       }
       // Validate without consuming: an Ask-first retry must retain this exact preview token.
@@ -954,7 +949,7 @@ export function registerManagedTools(): void {
       }
       await asDispatcher(callerId, () => svc().settleTemplatePush(id, settled));
       const skipped = results.filter((r) => !r.failed && !r.changed).map((r) => r.agentId);
-      return json({ status: 'pushed', applied, ...(skipped.length > 0 && { skipped }), failed,
+      return jsonResult({ status: 'pushed', applied, ...(skipped.length > 0 && { skipped }), failed,
         ...(failed.length > 0 && { note: 'What a failed agent missed is kept. To retry, call push_agent_template again with this template and those agents.' }) });
     });
 
@@ -970,14 +965,14 @@ export function registerManagedTools(): void {
       const digest = digestOf('delete_agent_template', id, template.updatedAt ?? null, agents.map((a) => a.agentId).sort(), isDefaultHelper);
       const given = optionalString(args, 'confirm');
       if (!given) {
-        return json({ status: 'needs_confirmation', confirm: issueConfirm(callerId, digest),
+        return jsonResult({ status: 'needs_confirmation', confirm: issueConfirm(callerId, digest),
           madeFromIt: agents.map((c) => ({ agent: c.agentName, project: c.projectName, running: c.running })),
           ...(isDefaultHelper && { defaultHelperTemplate: true }),
           note: `Agents made from ${template.name} keep their setup. New agents can't start from it.${isDefaultHelper ? ' It is the default helper template, so new helpers use the built-in Helper template instead.' : ''} Call again with the same id and this confirm token to delete.` });
       }
       redeemConfirm(callerId, given, digest);
       await asDispatcher(callerId, () => svc().deleteTemplate(id));
-      return json({ status: 'deleted' });
+      return jsonResult({ status: 'deleted' });
     });
 
   describeCallsForAsk('create_managed_agent', (args) => `Create ${String(args.name)} in ${String(args.project)}.${args.connectToDispatcher === true ? ' Connect only that new agent to the Dispatcher controller in both directions. Each direction can read, message and wake, with clear and compact off. Existing user switches stay as they are.' : ''}`);
@@ -1055,7 +1050,7 @@ export function registerManagedTools(): void {
         const creationCall = callKey(callerId, 'create_managed_agent', { ...args, project: project.path }).split('\0');
         const creationKey = creationCall[creationCall.length - 1];
         const existing = await projectImportService.agentCreationFor(callerId, importId, creationKey, agentConfig.listDurable);
-        if (existing) return json({
+        if (existing) return jsonResult({
           status: 'already_created', importId, projectId: project.id, id: existing.id, name: existing.name,
           agentCreated: true, agentStarted: false,
           message: 'This import already created its agent. Reuse this id; no agent or connection was recreated. Starting it is a separate requested and authorized wake.',
@@ -1089,7 +1084,7 @@ export function registerManagedTools(): void {
         const assertFilesystem = await projectImportService.agentFilesystemGuard(callerId, importId);
         const approvalArgs = { ...args, project: project.path, review, template: original.template };
         const approval = await approveImportCall(callerId, 'create_managed_agent', approvalArgs, CREATE_GRANTS, { agentReview: review });
-        if (approval.kind === 'asked') return json({ status: 'needs_approval', importId, projectId: project.id, agentCreated: false, agentStarted: false, message: approval.text });
+        if (approval.kind === 'asked') return jsonResult({ status: 'needs_approval', importId, projectId: project.id, agentCreated: false, agentStarted: false, message: approval.text });
         const assertCurrent = async () => {
           const current = await prepare();
           if (JSON.stringify(current) !== JSON.stringify(original)) throw new ImportError('agent_choice_changed', 'Template, effective settings or setup changed since human review. Choose and approve again; no further agent effect is authorized.');
@@ -1191,7 +1186,7 @@ export function registerManagedTools(): void {
           },
         })).finally(stopListening);
         delegated = true;
-        const answer = (r: { resumed: boolean; noSession?: boolean }) => json({ status: 'restarted', resumed: r.resumed,
+        const answer = (r: { resumed: boolean; noSession?: boolean }) => jsonResult({ status: 'restarted', resumed: r.resumed,
           ...(r.noSession && { note: 'There was no conversation to resume, so it started a new one.' }) });
         if (now) return answer(await restart);
         // Waiting for a turn can take long: answer after a short wait, and let the restart finish behind it.
@@ -1201,7 +1196,7 @@ export function registerManagedTools(): void {
           // telemetry-exempt: the persisted lifecycle receipt exposes failure after the tool answered.
           appLog('core:mcp', 'warn', 'restart_agent: restart after the turn failed', { meta: { callerId, agentId: t.agentId, code: err instanceof ManagedError ? err.code : 'restart_failed' } });
         });
-        return json({ status: 'waiting_for_turn_end', note: `${t.agentName} is mid-turn. It restarts when the turn ends, or not at all if it is still working after 30 minutes. Check the lifecycle outcome with get_agent_activation; waiting is not completion or activation proof.` });
+        return jsonResult({ status: 'waiting_for_turn_end', note: `${t.agentName} is mid-turn. It restarts when the turn ends, or not at all if it is still working after 30 minutes. Check the lifecycle outcome with get_agent_activation; waiting is not completion or activation proof.` });
       } finally { if (!delegated) stopListening(); }
     });
 
@@ -1246,7 +1241,7 @@ export function registerManagedTools(): void {
       appLog('core:mcp', 'info', result.ok ? 'delete_agent deleted an agent' : 'delete_agent refused', {
         meta: { callerId, agentId: t.agentId, worktree, helpers, force, ok: result.ok },
       });
-      return result.ok ? json(deletedFacts(t.agentName, worktree, result)) : { ...json(refusalFacts(t.agentName, result)), isError: true };
+      return result.ok ? jsonResult(deletedFacts(t.agentName, worktree, result)) : { ...jsonResult(refusalFacts(t.agentName, result)), isError: true };
     });
 }
 

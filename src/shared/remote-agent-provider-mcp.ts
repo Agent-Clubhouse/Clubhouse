@@ -1,4 +1,5 @@
 import { isHostOperationAdmission, isHostOperationReceipt, isRevision, type HostOperationAdmission, type HostOperationReceipt } from './remote-host-operation';
+import { isRecord } from './records';
 
 /** The bound is on complete serialized messages, not a separate raw-text limit. */
 export const AGENT_PROVIDER_MCP_LIMITS = { encodedBytes: 256 * 1024 } as const;
@@ -19,10 +20,9 @@ export type AgentProviderMcpResult = { saved: true; created: boolean; cleanupFai
   | { saved: false; directoriesCreated: boolean | null; fileWritten: false | null; cleanupFailed: boolean };
 export type AgentProviderMcpAdmission = HostOperationAdmission<AgentProviderMcpSummary>;
 export type AgentProviderMcpReceipt = HostOperationReceipt<AgentProviderMcpTarget, AgentProviderMcpResult>;
-const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const keys = (v: Record<string, unknown>, allowed: string[]) => Object.keys(v).every(k => allowed.includes(k));
 const id = (v: unknown): v is string => typeof v === 'string' && /^[a-zA-Z0-9_-]{1,200}$/.test(v);
-export const isAgentProviderMcpTarget = (v: unknown): v is AgentProviderMcpTarget => object(v) && keys(v, ['projectId', 'agentId']) && id(v.projectId) && id(v.agentId) && v.projectId !== 'dispatcher';
+export const isAgentProviderMcpTarget = (v: unknown): v is AgentProviderMcpTarget => isRecord(v) && keys(v, ['projectId', 'agentId']) && id(v.projectId) && id(v.agentId) && v.projectId !== 'dispatcher';
 export const sameAgentProviderMcpTarget = (a: AgentProviderMcpTarget, b: AgentProviderMcpTarget) => a.projectId === b.projectId && a.agentId === b.agentId;
 export function providerMcpMessageFits(value: unknown): boolean {
   try { return new TextEncoder().encode(JSON.stringify(value)).length <= AGENT_PROVIDER_MCP_LIMITS.encodedBytes; } catch { return false; }
@@ -40,25 +40,25 @@ const source = (v: Record<string, unknown>) => typeof v.provider === 'string' &&
   && ['agent-worktree', 'shared-project-root'].includes(String(v.scope)) && typeof v.missing === 'boolean'
   && (v.warning === undefined || typeof v.warning === 'string' && v.warning.length <= 1024);
 export function isAgentProviderMcpView(v: unknown, target: AgentProviderMcpTarget): v is AgentProviderMcpView {
-  return object(v) && keys(v, ['version', 'target', 'revision', 'content', 'provider', 'relative', 'scope', 'missing', 'warning', 'editable', 'reason'])
+  return isRecord(v) && keys(v, ['version', 'target', 'revision', 'content', 'provider', 'relative', 'scope', 'missing', 'warning', 'editable', 'reason'])
     && v.version === 1 && isAgentProviderMcpTarget(v.target) && sameAgentProviderMcpTarget(v.target, target) && isRevision(v.revision)
     && isAgentProviderMcpText(v.content) && source(v) && typeof v.editable === 'boolean' && providerMcpMessageFits(v)
     && (v.reason === undefined || v.reason === 'agent_running' && v.editable === false);
 }
 /** Shape only, so controller boundaries can distinguish a size refusal from malformed input. */
 export function isAgentProviderMcpChangeShape(v: unknown): v is AgentProviderMcpChange {
-  return object(v) && keys(v, ['target', 'revision', 'content']) && isAgentProviderMcpTarget(v.target) && isRevision(v.revision) && typeof v.content === 'string';
+  return isRecord(v) && keys(v, ['target', 'revision', 'content']) && isAgentProviderMcpTarget(v.target) && isRevision(v.revision) && typeof v.content === 'string';
 }
 export function isAgentProviderMcpChange(v: unknown): v is AgentProviderMcpChange {
   return isAgentProviderMcpChangeShape(v) && isAgentProviderMcpText(v.content);
 }
 export function isAgentProviderMcpAdmission(v: unknown, change: AgentProviderMcpChange): v is AgentProviderMcpAdmission {
-  return isHostOperationAdmission(v, (s): s is AgentProviderMcpSummary => object(s) && keys(s, ['provider', 'relative', 'scope', 'missing', 'warning', 'content'])
+  return isHostOperationAdmission(v, (s): s is AgentProviderMcpSummary => isRecord(s) && keys(s, ['provider', 'relative', 'scope', 'missing', 'warning', 'content'])
     && source(s) && s.content === change.content && isAgentProviderMcpText(s.content)) && providerMcpMessageFits(v);
 }
 export function isAgentProviderMcpReceipt(v: unknown, target: AgentProviderMcpTarget, operation: string): v is AgentProviderMcpReceipt {
   return isHostOperationReceipt(v, operation, AGENT_PROVIDER_MCP_ERROR_PREFIX, isAgentProviderMcpTarget,
-    (r): r is AgentProviderMcpResult => object(r) && typeof r.cleanupFailed === 'boolean' && (r.saved === true ? keys(r, ['saved', 'created', 'cleanupFailed']) && typeof r.created === 'boolean'
+    (r): r is AgentProviderMcpResult => isRecord(r) && typeof r.cleanupFailed === 'boolean' && (r.saved === true ? keys(r, ['saved', 'created', 'cleanupFailed']) && typeof r.created === 'boolean'
       : r.saved === false && keys(r, ['saved', 'directoriesCreated', 'fileWritten', 'cleanupFailed']) && (r.directoriesCreated === null || typeof r.directoriesCreated === 'boolean') && (r.fileWritten === null || r.fileWritten === false)))
     && sameAgentProviderMcpTarget(v.subject, target) && (v.result === undefined || (v.result.saved === true ? v.applied === true
       : v.applied === null || v.applied === false && v.result.directoriesCreated === false && v.result.fileWritten === false));

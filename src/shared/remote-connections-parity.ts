@@ -9,6 +9,7 @@ import type { AddCardConnection } from './connection-picker';
 import type { ConnectionSourceKind } from './connection-sources';
 import { shownReason } from './group-project-network';
 import { MCP_BIND_RESTORE, MCP_UNBIND_CANVAS_CLEANUP, type McpBindCause, type McpUnbindCause } from './mcp-unbind';
+import { isRecord } from './records';
 
 export const CONNECTIONS_PARITY_LIMITS = {
   maxIdLength: 200,
@@ -111,16 +112,12 @@ export function remoteAgentTargetPath(agentId: string): string {
   return `/api/v1/connections/agent-target?${new URLSearchParams({ agentId }).toString()}`;
 }
 
-export function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
 export function hasOnlyKeys(value: Record<string, unknown>, allowed: readonly string[]): boolean {
   return Object.keys(value).every((key) => allowed.includes(key));
 }
 
 export function isValidInstructionsMap(value: unknown): value is Record<string, string> {
-  if (!isPlainObject(value)) return false;
+  if (!isRecord(value)) return false;
   const entries = Object.entries(value);
   if (entries.length > CONNECTIONS_PARITY_LIMITS.maxInstructionEntries) return false;
   return entries.every(([k, v]) => (
@@ -135,7 +132,7 @@ export function isValidInstructionsMap(value: unknown): value is Record<string, 
 export function isValidSaveGuidanceRequest(
   value: unknown,
 ): value is { instructions: Record<string, string>; revision: string; replaceAcrossSources?: boolean } {
-  if (!isPlainObject(value) || !hasOnlyKeys(value, ['instructions', 'revision', 'replaceAcrossSources'])) return false;
+  if (!isRecord(value) || !hasOnlyKeys(value, ['instructions', 'revision', 'replaceAcrossSources'])) return false;
   if (!isValidInstructionsMap(value.instructions)) return false;
   if (typeof value.revision !== 'string' || !value.revision || value.revision.length > CONNECTIONS_PARITY_LIMITS.maxRevisionLength) {
     return false;
@@ -173,7 +170,7 @@ export function isValidConnectionSourceKind(value: unknown): value is Connection
 }
 
 export function isValidAddCardConnection(value: unknown): value is AddCardConnection {
-  if (!isPlainObject(value) || !hasOnlyKeys(value, ['agentId', 'targetId', 'targetKind', 'machineId', 'twoWay', 'allow', 'allowBack'])) {
+  if (!isRecord(value) || !hasOnlyKeys(value, ['agentId', 'targetId', 'targetKind', 'machineId', 'twoWay', 'allow', 'allowBack'])) {
     return false;
   }
   if (!isValidConnectionId(value.agentId) || !isValidConnectionId(value.targetId)) return false;
@@ -241,7 +238,7 @@ export function readSetDisabledToolsReply(status: number, text: string): RemoteS
   let body: Record<string, unknown> = {};
   try {
     const parsed: unknown = JSON.parse(text);
-    if (isPlainObject(parsed)) body = parsed;
+    if (isRecord(parsed)) body = parsed;
   } catch {
     // telemetry-exempt: no usable body, so the outcome is unknown, thrown below
   }
@@ -305,7 +302,7 @@ function isOptionalLabel(value: unknown): boolean {
 }
 
 export function isValidBindTarget(value: unknown): value is RemoteBindTarget {
-  if (!isPlainObject(value) || !hasOnlyKeys(value, ['targetId', 'targetKind', 'label', 'agentName', 'targetName', 'projectName'])) {
+  if (!isRecord(value) || !hasOnlyKeys(value, ['targetId', 'targetKind', 'label', 'agentName', 'targetName', 'projectName'])) {
     return false;
   }
   if (!isValidConnectionAddress(value.targetId)) return false;

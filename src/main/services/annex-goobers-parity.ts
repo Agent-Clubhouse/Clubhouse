@@ -32,6 +32,7 @@ import {
   type RemoteGoobersRootValidationResult,
 } from '../../shared/remote-goobers-parity';
 import { createDiagRedactor } from '../telemetry/diag-redaction';
+import { isRecord } from '../../shared/records';
 
 export interface GoobersParityReply { status: number; body: unknown; committed?: boolean }
 
@@ -115,7 +116,6 @@ function getDefaultDeps(): AnnexGoobersParityDeps {
   };
 }
 
-const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const refuse = (status: number, error: string): GoobersParityReply => ({ status, body: { error } });
 const revoked = (): GoobersParityReply => refuse(403, 'authorization_revoked');
 const outcomeUnknown = (): GoobersParityReply => ({ status: 409, body: { error: 'goobers_write_outcome_unknown', committed: true }, committed: true });

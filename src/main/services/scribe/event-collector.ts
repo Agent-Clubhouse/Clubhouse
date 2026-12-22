@@ -60,6 +60,7 @@ import {
   type RemoteObservedEvent,
   type ScribeRemoteObserverDeps,
 } from './remote-observer';
+import { compactResult, errorResult } from '../clubhouse-mcp/tool-result';
 
 export { SCRIBE_QUEUE_STATES, type ScribeQueueObservationState } from './queue-telemetry';
 export type { RemoteObservedEvent, ScribeRemoteObserverDeps } from './remote-observer';
@@ -2104,14 +2105,9 @@ export function readObservedEventsForCaller(
   const { isDispatcher, ...readOpts } = options;
   const decision = grantCheck.decideGrant(callerId, 'agent.observe', target, isDispatcher);
   if (decision.outcome !== 'allow') {
-    return {
-      content: [{ type: 'text', text: 'This host does not allow agent.observe on that target.' }],
-      isError: true,
-    };
+    return errorResult('This host does not allow agent.observe on that target.');
   }
-  return {
-    content: [{ type: 'text', text: JSON.stringify(readScopedObservedEvents(target, readOpts)) }],
-  };
+  return compactResult(readScopedObservedEvents(target, readOpts));
 }
 
 export function onScribeCollectedEvent(listener: (event: ScribeCollectedEvent) => void): () => void {

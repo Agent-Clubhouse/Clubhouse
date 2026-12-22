@@ -5,6 +5,7 @@ import type { DisplayReceipt, DisplayValue } from './display-settings';
 import { projectConnectionEndpointFieldsForDisplay, type ConnectionEndpointFields } from './connection-endpoint-fields-display';
 import { createReadOnlyMetadataBudget, readReadOnlyPrimaryMetadata, ReadOnlyMetadataLimitError } from './read-only-agent-target-witness';
 import { hasAsciiControl } from '../../shared/ascii-control';
+import { isRecord } from '../../shared/records';
 
 export const CONNECTION_METADATA_REQUESTS = 50;
 export const CONNECTION_METADATA_ROOTS = 16;
@@ -29,7 +30,6 @@ export type ConnectionEndpointMetadata =
   | { record: 'registered-primary'; fields: ConnectionEndpointFields }
   | { record: 'absent-from-primary' | 'project-not-registered' };
 
-const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const identifier = (v: unknown): v is string => typeof v === 'string' && !!v.trim() && v.length <= 200 && !hasAsciiControl(v);
 const folder = (v: unknown): v is string => typeof v === 'string' && !!v && v.length <= 4096 && path.isAbsolute(v) && !v.includes('\0');
 const current = (receipt: DisplayReceipt): boolean => { try { return receipt.current(); } catch { return false; } };
@@ -93,13 +93,13 @@ export function readConnectionEndpointMetadataForDisplay(requests: readonly Admi
     const snapshot = readReadOnlyPrimaryMetadata(base, 'projects.json', { budget });
     registryReceipt = snapshot.receipt;
     evidence.push(snapshot.receipt);
-    const rows = Array.isArray(snapshot.raw) ? snapshot.raw : record(snapshot.raw) && snapshot.raw.version === 1 ? snapshot.raw.projects : undefined;
+    const rows = Array.isArray(snapshot.raw) ? snapshot.raw : isRecord(snapshot.raw) && snapshot.raw.version === 1 ? snapshot.raw.projects : undefined;
     if (!Array.isArray(rows)) throw new Error('Invalid registered-project primary.');
     charge(rows.length); // All entries/nonmatches count, before any traversal.
     const ids = new Set<string>(), normalized = new Set<string>();
     registered = new Set();
     for (const row of rows) {
-      if (!record(row) || !identifier(row.id) || typeof row.name !== 'string' || !folder(row.path) || ids.has(row.id) || normalized.has(path.resolve(row.path))) throw new Error('Ambiguous registered-project primary.');
+      if (!isRecord(row) || !identifier(row.id) || typeof row.name !== 'string' || !folder(row.path) || ids.has(row.id) || normalized.has(path.resolve(row.path))) throw new Error('Ambiguous registered-project primary.');
       ids.add(row.id); normalized.add(path.resolve(row.path)); registered.add(row.path);
     }
   } catch (error) {
@@ -129,7 +129,7 @@ export function readConnectionEndpointMetadataForDisplay(requests: readonly Admi
       charge(snapshot.raw.length);
       const wanted = new Set(group.map((request) => request.agentId)), selected = new Map<string, Record<string, unknown>>(), ids = new Set<string>();
       for (const row of snapshot.raw) {
-        if (!record(row) || !identifier(row.id) || ids.has(row.id)) throw new Error('Ambiguous agent primary.');
+        if (!isRecord(row) || !identifier(row.id) || ids.has(row.id)) throw new Error('Ambiguous agent primary.');
         ids.add(row.id);
         if (wanted.has(row.id)) selected.set(row.id, row);
       }

@@ -54,6 +54,8 @@ import {
   type ActionView,
   type SchedulePreset,
 } from '../../../../shared/actions';
+import { isRecord } from '../../../../shared/records';
+import { compactResult, jsonResult } from '../tool-result';
 
 /** The permission each tool needs in the agent permission model (#2921). */
 export const ACTION_TOOL_PERMISSIONS = {
@@ -125,12 +127,8 @@ export function actionScope(callerId: string, groupApproved = false): ActionScop
 
 // ── Results ─────────────────────────────────────────────────────────────────
 
-function json(value: unknown): McpToolResult {
-  return { content: [{ type: 'text', text: JSON.stringify(value, null, 2) }] };
-}
-
 export function actionToolError(code: ActionToolErrorCode, message: string): McpToolResult {
-  return { content: [{ type: 'text', text: JSON.stringify({ error: { code, message } }) }], isError: true };
+  return compactResult({ error: { code, message } }, true);
 }
 
 const NOT_FOUND = 'No action with that id.';
@@ -168,7 +166,6 @@ function idArg(args: Record<string, unknown>): string {
 const SELF = 'self';
 
 type Obj = Record<string, unknown>;
-const isObject = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 interface InputContext {
   /** The calling ordinary agent's id, used for its own project too. */
@@ -221,7 +218,7 @@ function numberIn(v: unknown, field: string, min: number, max: number, fallback:
 }
 
 function prepareTrigger(raw: unknown, ctx: InputContext): unknown {
-  if (!isObject(raw)) return raw;
+  if (!isRecord(raw)) return raw;
   const t: Obj = { ...raw };
   if (t.kind === 'schedule' && (t.cron === undefined || t.cron === null || t.cron === '')) {
     const preset = t.preset as SchedulePreset;
@@ -236,7 +233,7 @@ function prepareTrigger(raw: unknown, ctx: InputContext): unknown {
     t.cron = presetToCron(preset, fields);
   }
   if (t.kind === 'once') t.at = onceAt(t.at);
-  if (t.kind === 'event' && isObject(t.source)) {
+  if (t.kind === 'event' && isRecord(t.source)) {
     const source: Obj = { ...t.source };
     // App and project events take no source, or may name one project.
     const appEvent = typeof t.event === 'string' && (t.event.startsWith('app.') || t.event.startsWith('project.'));
@@ -252,7 +249,7 @@ function prepareTrigger(raw: unknown, ctx: InputContext): unknown {
 function prepareSteps(raw: unknown, ctx: InputContext): unknown {
   if (!Array.isArray(raw)) return raw;
   return raw.map((step: unknown) => {
-    if (!isObject(step)) return step;
+    if (!isRecord(step)) return step;
     const s: Obj = { ...step };
     if ('agentId' in s) s.agentId = agentRef(s.agentId, ctx);
     if (s.kind === 'quick') {
@@ -517,9 +514,9 @@ async function guarded(tool: ActionToolName, callerId: string, args: Obj, handle
       ? await actions.withGroupActionLock(args.groupProjectId, run)
       : (tool === 'update_action' || tool === 'delete_action' || tool === 'run_action') && typeof args.id === 'string'
         ? await actions.changeActionOnHost(args.id, run) : await run();
-    const result = json(value);
+    const result = jsonResult(value);
     if (scope!.owner.kind === 'dispatcher' && (tool === 'create_action' || tool === 'update_action' || tool === 'subscribe')
-      && isObject(value) && isObject(value.action) && typeof value.action.id === 'string') {
+      && isRecord(value) && isRecord(value.action) && typeof value.action.id === 'string') {
       const action = actions.getAction(value.action.id);
       if (action) {
         try {

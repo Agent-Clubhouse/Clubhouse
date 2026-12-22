@@ -1,9 +1,8 @@
 import { getAnnexStatus } from '../../annex-status';
 import { appLog } from '../../log-service';
 import { registerGlobalTool } from '../tool-registry';
-import type { McpToolResult } from '../types';
+import { compactResult } from '../tool-result';
 
-const text = (value: unknown, isError = false): McpToolResult => ({ content: [{ type: 'text', text: JSON.stringify(value) }], ...(isError && { isError: true }) });
 const options = { grant: { actions: ['annex.read'], target: 'app' } } as const;
 type Status = ReturnType<typeof getAnnexStatus>;
 
@@ -16,15 +15,15 @@ export function registerAnnexStatusTools(): void {
     }, async (_agentId, args) => {
       if (Object.keys(args).some((key) => key !== 'peer_id' || peer === 'none')
         || (args.peer_id !== undefined && (typeof args.peer_id !== 'string' || !args.peer_id || args.peer_id.length > 256))
-        || (peer === 'required' && !args.peer_id)) return text({ error: 'invalid_arguments' }, true);
+        || (peer === 'required' && !args.peer_id)) return compactResult({ error: 'invalid_arguments' }, true);
       try {
         const status = getAnnexStatus();
         const peerId = args.peer_id as string | undefined;
-        if (peerId && !status.peers.some((item) => item.id === peerId)) return text({ error: 'peer_not_found' }, true);
-        return text(select(status, peerId));
+        if (peerId && !status.peers.some((item) => item.id === peerId)) return compactResult({ error: 'peer_not_found' }, true);
+        return compactResult(select(status, peerId));
       } catch {
         appLog('core:annex', 'warn', 'Annex status unavailable', { meta: { code: 'annex_status_unavailable' } });
-        return text({ error: 'annex_status_unavailable' }, true);
+        return compactResult({ error: 'annex_status_unavailable' }, true);
       }
     }, options);
   };

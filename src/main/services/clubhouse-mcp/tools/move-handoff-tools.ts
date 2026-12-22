@@ -20,10 +20,7 @@ import {
   MAX_MOVE_HANDOFF_SUMMARY_CHARS,
   writeMoveHandoff,
 } from '../../provider-move-handoff';
-
-function textError(message: string): McpToolResult {
-  return { content: [{ type: 'text', text: message }], isError: true };
-}
+import { compactResult, errorResult } from '../tool-result';
 
 export function registerMoveHandoffTools(): void {
   // Spelled out: the telemetry tool list test reads registrations from source.
@@ -49,24 +46,24 @@ export function registerMoveHandoffTools(): void {
     },
     async (agentId, args): Promise<McpToolResult> => {
       const refusal = checkLocalOnlyTool('write_move_handoff', !!(currentRemoteCaller() || remoteAskOrigin()));
-      if (refusal) return textError(refusal);
+      if (refusal) return errorResult(refusal);
       const unexpected = Object.keys(args).filter((key) => key !== 'summary');
       if (unexpected.length > 0) {
-        return textError(`Unexpected argument(s): ${unexpected.join(', ')}. Pass only summary.`);
+        return errorResult(`Unexpected argument(s): ${unexpected.join(', ')}. Pass only summary.`);
       }
       const rawSummary = args.summary;
       if (typeof rawSummary !== 'string' || !rawSummary.trim()) {
-        return textError('Missing required argument: summary (must be a non-empty string).');
+        return errorResult('Missing required argument: summary (must be a non-empty string).');
       }
 
       const registration = agentRegistry.get(agentId);
       if (!registration) {
-        return textError('Your agent is not running in Clubhouse.');
+        return errorResult('Your agent is not running in Clubhouse.');
       }
 
       const config = await getDurableConfig(registration.projectPath, agentId);
       if (!config || isDisposedAgent(config)) {
-        return textError('Only durable agents can write a provider-move handoff.');
+        return errorResult('Only durable agents can write a provider-move handoff.');
       }
 
       try {
@@ -80,23 +77,18 @@ export function registerMoveHandoffTools(): void {
             dirtyFiles: result.dirtyFiles,
           },
         });
-        return {
-          content: [{
-            type: 'text',
-            text: JSON.stringify({
-              handoffId: result.handoff.handoffId,
-              writtenAt: result.handoff.writtenAt,
-              bytes: result.bytes,
-              helperCount: result.helperCount,
-              dirtyFiles: result.dirtyFiles,
-            }),
-          }],
-        };
+        return compactResult({
+          handoffId: result.handoff.handoffId,
+          writtenAt: result.handoff.writtenAt,
+          bytes: result.bytes,
+          helperCount: result.helperCount,
+          dirtyFiles: result.dirtyFiles,
+        });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         // telemetry-exempt: logged without summary content; error reaches caller as tool result.
         appLog('core:mcp', 'warn', 'write_move_handoff failed', { meta: { agentId, error: message } });
-        return textError(`Could not write move handoff: ${message}`);
+        return errorResult(`Could not write move handoff: ${message}`);
       }
     },
     { group: 'agentMoveHandoff', grant: { actions: ['agent.read'], target: 'self' } },

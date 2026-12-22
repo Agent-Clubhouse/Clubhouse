@@ -16,9 +16,9 @@ import { nameIssues, validatePayload } from './asset-catalog/validation';
 import { canonicalHash } from './asset-catalog/canonical-hash';
 import * as config from './agent-config';
 import { HostOperationError } from './annex-host-operations';
+import { isRecord } from '../../shared/records';
 const fail = (code: string): never => { throw new HostOperationError(`${PREFIX}_${code}`); };
 const hash = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
-const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const same = (a: fs.BigIntStats, b: fs.BigIntStats) => a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
 /** Original aliases are allowed as locally. Observe their actual objects rather than introducing a link refusal. */
 function parents(file: string) {
@@ -84,32 +84,32 @@ export function createManagedPartSource(overrides: Partial<ManagedPartSourceDeps
       const catalogFile = path.join(deps.catalogDir(), 'catalog.json'), stateFile = path.join(deps.stateDir(), 'state.json');
       let catalog = read(catalogFile, 4 * 1024 * 1024), metadata = read(stateFile, 4 * 1024 * 1024, true);
       const index = catalog.value;
-      if (!record(index) || (index.version !== 2 && index.version !== ASSET_CATALOG_VERSION) || !record(index.assets)) return fail('unavailable');
+      if (!isRecord(index) || (index.version !== 2 && index.version !== ASSET_CATALOG_VERSION) || !isRecord(index.assets)) return fail('unavailable');
       const state = metadata.value;
-      if (state !== null && (!record(state) || state.version !== 1 || state.parts !== undefined && !record(state.parts) || state.templates !== undefined && !record(state.templates))) return fail('unavailable');
-      const metaParts = state && record(state) && record(state.parts) ? state.parts : {};
+      if (state !== null && (!isRecord(state) || state.version !== 1 || state.parts !== undefined && !isRecord(state.parts) || state.templates !== undefined && !isRecord(state.templates))) return fail('unavailable');
+      const metaParts = state && isRecord(state) && isRecord(state.parts) ? state.parts : {};
       let part: ManagedBlock | null = null, contentReceipt: ReturnType<typeof read> | undefined;
       if (target.partId) {
         const entry = index.assets[target.partId];
-        if (!record(entry) || entry.id !== target.partId || entry.kind !== 'block' || entry.deletedAt || !Number.isSafeInteger(entry.headRevision) || Number(entry.headRevision) < 1
-          || !record(entry.source) || !Array.isArray(entry.revisions)) return fail('target_unavailable');
-        const heads = entry.revisions.filter(r => record(r) && r.revision === entry.headRevision);
-        if (heads.length !== 1 || !record(heads[0])) return fail('unavailable');
+        if (!isRecord(entry) || entry.id !== target.partId || entry.kind !== 'block' || entry.deletedAt || !Number.isSafeInteger(entry.headRevision) || Number(entry.headRevision) < 1
+          || !isRecord(entry.source) || !Array.isArray(entry.revisions)) return fail('target_unavailable');
+        const heads = entry.revisions.filter(r => isRecord(r) && r.revision === entry.headRevision);
+        if (heads.length !== 1 || !isRecord(heads[0])) return fail('unavailable');
         contentReceipt = read(path.join(deps.catalogDir(), 'revisions', target.partId, `${entry.headRevision}.json`), 6 * MANAGED_PARTS_LIMITS.blockBytes + 4096);
         const payload = contentReceipt.value;
-        if (!record(payload) || payload.assetId !== target.partId || payload.revision !== entry.headRevision || !record(payload.payload)
+        if (!isRecord(payload) || payload.assetId !== target.partId || payload.revision !== entry.headRevision || !isRecord(payload.payload)
           || typeof payload.payload.content !== 'string' || Buffer.byteLength(payload.payload.content) > MANAGED_PARTS_LIMITS.blockBytes
           || canonicalHash(payload.payload) !== heads[0].contentHash) return fail('unavailable');
         const meta = metaParts[target.partId] ?? {};
-        if (!record(meta)) return fail('unavailable');
+        if (!isRecord(meta)) return fail('unavailable');
         const origin = typeof meta.forkedFrom === 'string' ? index.assets[meta.forkedFrom] : undefined;
         part = { id: target.partId, name: entry.name as string, revision: entry.headRevision as number, builtin: entry.source.kind === 'builtin',
           description: entry.source.kind === 'builtin' ? builtinPart(target.partId)?.description ?? '' : (meta.description ?? '') as string,
           content: payload.payload.content,
-          ...(typeof meta.forkedFrom === 'string' && record(origin) && !origin.deletedAt && ['block', 'skill', 'mcp'].includes(String(origin.kind)) && { forkedFrom: meta.forkedFrom }) };
+          ...(typeof meta.forkedFrom === 'string' && isRecord(origin) && !origin.deletedAt && ['block', 'skill', 'mcp'].includes(String(origin.kind)) && { forkedFrom: meta.forkedFrom }) };
       }
       const consumers = target.partId ? (await deps.consumers(target.partId)).map(c => ({ name: c.agentName, project: c.projectName, running: c.running })) : [];
-      const templates = target.partId ? [...builtinTemplates(), ...Object.values(state && record(state) ? (state.templates ?? {}) as Record<string, unknown> : {})].filter(t => record(t) && record(t.setup) && Array.isArray(t.setup.blocks) && t.setup.blocks.includes(target.partId)).map(t => (t as { name: string }).name) : [];
+      const templates = target.partId ? [...builtinTemplates(), ...Object.values(state && isRecord(state) ? (state.templates ?? {}) as Record<string, unknown> : {})].filter(t => isRecord(t) && isRecord(t.setup) && Array.isArray(t.setup.blocks) && t.setup.blocks.includes(target.partId)).map(t => (t as { name: string }).name) : [];
       const targetCurrent = (commit: boolean) => {
         try { if (commit) selected.targetCommitCurrent(); else selected.targetPublicationCurrent(); }
         catch (error) { if (error instanceof HostOperationError && error.code.startsWith('managed_setup_')) return fail(error.code.slice('managed_setup_'.length)); throw error; }
@@ -126,8 +126,8 @@ export function createManagedPartSource(overrides: Partial<ManagedPartSourceDeps
             if (!validatePayload('block', { content: next.content }).ok) return fail('invalid');
             if (change.action === 'create' || next.name !== part?.name) {
               if (nameIssues(next.name).length) return fail('invalid');
-              if (Object.values(index.assets as Record<string, unknown>).some(e => record(e) && e.kind === 'block' && !e.deletedAt && e.id !== target.partId
-                && !(record(e.source) && e.source.kind === 'builtin' && builtinPart(e.id as string)?.retired) && typeof e.name === 'string' && e.name.toLowerCase() === next.name.toLowerCase())) return fail('name_taken');
+              if (Object.values(index.assets as Record<string, unknown>).some(e => isRecord(e) && e.kind === 'block' && !e.deletedAt && e.id !== target.partId
+                && !(isRecord(e.source) && e.source.kind === 'builtin' && builtinPart(e.id as string)?.retired) && typeof e.name === 'string' && e.name.toLowerCase() === next.name.toLowerCase())) return fail('name_taken');
             }
             return next;
           }
@@ -143,7 +143,7 @@ export function createManagedPartSource(overrides: Partial<ManagedPartSourceDeps
             selection: change.action === 'update' ? 'not_requested' : setupAccepted ? 'observed' : 'unknown' });
           const refreshMetadata = () => {
             const next = read(stateFile, 4 * 1024 * 1024, true);
-            if (!record(next.value) || !record(next.value.parts) || !partId || !record(next.value.parts[partId])) return fail('stale');
+            if (!isRecord(next.value) || !isRecord(next.value.parts) || !partId || !isRecord(next.value.parts[partId])) return fail('stale');
             const row = next.value.parts[partId] as Record<string, unknown>;
             const description = change.action === 'fork' ? part!.description : draft?.description;
             if ((row.description ?? '') !== description || change.action === 'fork' && row.forkedFrom !== target.partId) return fail('stale');
@@ -153,7 +153,7 @@ export function createManagedPartSource(overrides: Partial<ManagedPartSourceDeps
             catalog: { check, effect: () => { touched = true; }, committed(entry: Readonly<CatalogEntry>) {
               accepted = true; partId = entry.id;
               const next = read(catalogFile, 4 * 1024 * 1024);
-              if (!record(next.value) || !record(next.value.assets) || hash(next.value.assets[entry.id]) !== hash(entry)) return fail('stale');
+              if (!isRecord(next.value) || !isRecord(next.value.assets) || hash(next.value.assets[entry.id]) !== hash(entry)) return fail('stale');
               catalog = next;
               // Original revision files stay immutable; update/fork writes a new one rather than replacing it.
               if (change.action === 'create') expectedSetup = normalizedManagedSetup({ ...selected.setup, blocks: [...selected.setup.blocks, entry.id] });

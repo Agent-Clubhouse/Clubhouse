@@ -24,6 +24,7 @@ import type { OrchestratorProvider } from '../orchestrators/types';
 import { isSessionCapable } from '../orchestrators/types';
 import { appLog } from './log-service';
 import { logTerminalRunUsage, type RunUsage } from './agent-runtime/usage-attribution-log';
+import { isRecord } from '../../shared/records';
 
 export const TERMINAL_USAGE_MAX_SCAN_BYTES = 256 * 1024 * 1024;
 /** Clock slack between Clubhouse's run bounds and the CLI's line stamps. */
@@ -65,7 +66,6 @@ export interface SessionMark {
 }
 
 type Rec = Record<string, unknown>;
-const isRec = (v: unknown): v is Rec => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 /** A file's complete lines, last first, at most `maxBytes` back from the end. `state.exhausted`: the top of the file was read. */
 async function* linesFromEnd(file: string, maxBytes: number, state: { exhausted: boolean }): AsyncGenerator<string> {
@@ -129,7 +129,7 @@ export async function readTerminalRunUsage(
     let o: Rec;
     try {
       const parsed: unknown = JSON.parse(line);
-      if (!isRec(parsed)) continue;
+      if (!isRecord(parsed)) continue;
       o = parsed;
     } catch {
       // telemetry-exempt: a line the CLI was still writing, or not JSON; it holds no usage we can read
@@ -143,7 +143,7 @@ export async function readTerminalRunUsage(
       break;
     }
     if (format === 'claude') {
-      const message = isRec(o.message) ? o.message : undefined;
+      const message = isRecord(o.message) ? o.message : undefined;
       if (o.type !== 'assistant' || !message) continue;
       const usage = readClaudeUsage(message.usage);
       if (!usage) continue;
@@ -162,7 +162,7 @@ export async function readTerminalRunUsage(
       records++;
       continue;
     }
-    const payload = isRec(o.payload) ? o.payload : undefined;
+    const payload = isRecord(o.payload) ? o.payload : undefined;
     if (!payload) continue;
     if (o.type === 'turn_context') {
       model ??= typeof payload.model === 'string' ? payload.model : undefined;

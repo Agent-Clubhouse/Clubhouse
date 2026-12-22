@@ -19,6 +19,7 @@ import { mcpCallAccess } from '../mcp-call-gate';
 import type { ToolGrantDeclaration } from '../tool-grants';
 import { registerGlobalTool } from '../tool-registry';
 import type { McpToolResult } from '../types';
+import { textResult } from '../tool-result';
 
 const actions: Record<InstallationTool, ToolGrantDeclaration['actions']> = {
   list_mcp_installations: ['agent.read'],
@@ -61,10 +62,6 @@ export interface InstallationToolHost {
 const disabled = 'Installation is not available for this CLI yet.';
 const refused = 'Installation request unavailable. Check the selection and permissions.';
 
-function reply(text: string, error = false): McpToolResult {
-  return { content: [{ type: 'text', text }], ...(error && { isError: true }) };
-}
-
 function health(status: InstallationStatus | undefined) {
   if (!status) throw new Error(refused);
   const { configuration, transport, authority, provider, identity, revocation } = status;
@@ -105,15 +102,15 @@ async function handle(
 ): Promise<McpToolResult> {
   try {
     const selection = parseInstallationCall(tool, args);
-    if (!selection) return reply('Invalid installation selection.', true);
+    if (!selection) return textResult('Invalid installation selection.', true);
     const registration = agentRegistry.get(caller);
     const nonce = registration?.nonce;
     const local = () => !!nonce && !!registration && agentRegistry.get(caller) === registration
       && registration.nonce === nonce && isDispatcherAgent(caller) && isDispatcherCoordinatorPath(registration.projectPath)
       && !captureRemoteManagementAuthority() && mcpCallAccess(caller, registration.projectPath) === 'open';
-    if (!local()) return reply(refused, true);
+    if (!local()) return textResult(refused, true);
     const registry = projectRegistryMutationState();
-    if (registry.pending) return reply(refused, true);
+    if (registry.pending) return textResult(refused, true);
     const grants = getAgentGrantRevision(caller);
     const gate = dispatcherGateVersion();
     const bindings = bindingManager.getVersion();
@@ -122,11 +119,11 @@ async function handle(
     const parts = agent.managed?.mcps;
     if (!local() || project.id !== selection.project || agent.id !== selection.agent || !parts
       || isDisposedAgent(agent) || agent.creation?.state === 'creating'
-      || new Set(parts).size !== parts.length || (selection.part && !parts.includes(selection.part))) return reply(refused, true);
+      || new Set(parts).size !== parts.length || (selection.part && !parts.includes(selection.part))) return textResult(refused, true);
     const inventory = peekCachedDurableConfigs(project.path);
-    if (inventory.state === 'too_large') return reply(refused, true);
+    if (inventory.state === 'too_large') return textResult(refused, true);
     const resolved = await resolvedAgentGrantTarget(caller, agent, project.path);
-    if (resolved.kind !== 'agent' || resolved.agentId !== agent.id || resolved.projectPath !== project.path) return reply(refused, true);
+    if (resolved.kind !== 'agent' || resolved.agentId !== agent.id || resolved.projectPath !== project.path) return textResult(refused, true);
     const targets: ArgTargets = new Map([[grant, [resolved]]]);
     const permission = () => {
       const state = projectRegistryMutationState();
@@ -137,17 +134,17 @@ async function handle(
       return check.ok === true ? 'allow' : check.reason === 'ask_first' ? 'ask' : 'deny';
     };
     const initial = permission();
-    if (initial === 'deny') return reply(refused, true);
+    if (initial === 'deny') return textResult(refused, true);
     const unsupported = tool === 'apply_mcp_install' || tool === 'reload_mcp_install';
-    if (!host) return reply(disabled, true);
+    if (!host) return textResult(disabled, true);
     const plan = host.prepare(tool, selection, target);
-    if (!plan) return reply(unsupported ? disabled : refused, true);
+    if (!plan) return textResult(unsupported ? disabled : refused, true);
     const { epoch, revision, enter } = plan;
     if (plan.tool !== tool || plan.selection !== selection || !Number.isSafeInteger(epoch) || epoch < 1
-      || !Number.isSafeInteger(revision) || revision < 1 || (enter && !selection.secretRef)) return reply(refused, true);
+      || !Number.isSafeInteger(revision) || revision < 1 || (enter && !selection.secretRef)) return textResult(refused, true);
     const current = () => plan.epoch === epoch && plan.revision === revision && plan.current() === true
       && permission() === initial;
-    if (!current()) return reply(refused, true);
+    if (!current()) return textResult(refused, true);
     if (initial === 'ask' || grant.actions.some(action => action !== 'agent.read')) {
       const preview = plan.preview;
       const notice = unsupported ? disabled : tool !== 'disconnect_mcp_install' ? undefined
@@ -159,17 +156,17 @@ async function handle(
         binding: [registration, nonce, grants, gate, bindings, initial, registry.generation, project.path,
           agent.createdAt, agent.managed?.updatedAt, agent.orchestrator, epoch, revision, ...parts],
       });
-      if (decision === 'pending') return reply('Waiting for your review in Needs you. Retry the same selection after approval.');
-      if (decision !== 'approved') return reply(refused, true);
+      if (decision === 'pending') return textResult('Waiting for your review in Needs you. Retry the same selection after approval.');
+      if (decision !== 'approved') return textResult(refused, true);
     }
-    if (!current()) return reply(refused, true);
-    if (unsupported) return reply(disabled, true);
+    if (!current()) return textResult(refused, true);
+    if (unsupported) return textResult(disabled, true);
     const result = await plan.perform(current);
-    if (!current()) return reply(refused, true);
-    return reply(JSON.stringify(projectResult(tool, selection, parts, result)));
+    if (!current()) return textResult(refused, true);
+    return textResult(JSON.stringify(projectResult(tool, selection, parts, result)));
   } catch {
     // telemetry-exempt: no arguments, host exceptions or transport details in tool errors.
-    return reply(refused, true);
+    return textResult(refused, true);
   }
 }
 

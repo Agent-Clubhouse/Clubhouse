@@ -14,9 +14,9 @@ import { bindingManager } from '../binding-manager';
 import { panelBrowserOwner, isReservedPanelBrowserTargetId, parsePanelBrowserTargetId } from '../../../../shared/panel-browser';
 import type { McpCommandDefinition } from '../mcp-adapter';
 import { mcpAdapter } from '../mcp-adapter';
-import type { McpToolResult } from '../types';
 import { appLog } from '../../log-service';
 import { requireString, numberWithDefault, stringWithDefault } from './validation';
+import { errorResult, textResult } from '../tool-result';
 
 /**
  * Read-only expressions that are safe to auto-allow without user confirmation.
@@ -281,14 +281,6 @@ function detachDebugger(wcId: number): void {
     }
   attachedDebuggers.delete(wcId);
   executionContexts.delete(wcId);
-}
-
-function textResult(text: string): McpToolResult {
-  return { content: [{ type: 'text', text }] };
-}
-
-function errorResult(text: string): McpToolResult {
-  return { content: [{ type: 'text', text }], isError: true };
 }
 
 /** Verify the agent has an active binding to the target widget. */

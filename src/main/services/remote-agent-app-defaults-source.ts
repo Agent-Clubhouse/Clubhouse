@@ -1,6 +1,6 @@
 /** Fixed app primaries only. No ordinary settings getters, detection, agents, project overrides or writes. */
 import * as path from 'path';
-import { capturePassivePreferences, isJsonObject as object, passiveField, passiveKey, passivePreference, readPassiveJsonFile, type PassiveJson } from './passive-json-file';
+import { capturePassivePreferences, passiveField, passiveKey, passivePreference, readPassiveJsonFile, type PassiveJson } from './passive-json-file';
 import { BUILTIN_PROVIDER_IDS, isBuiltinProviderId } from '../../shared/providers/descriptors';
 import { DEFAULT_ACCESS, isAccessLevel } from '../../shared/agent-access';
 import { CHAT_IDLE_SETTINGS } from '../../shared/settings-definitions';
@@ -9,6 +9,7 @@ import { readGraduatedFlagForDisplay } from './experimental-settings';
 import { readIdleSleepForDisplay } from './chat-idle-settings';
 import { DEFAULT_HOOK_SERVER_ORCHESTRATOR } from './orchestrator-settings';
 import { AGENT_APP_DEFAULTS_LIMITS, isAgentAppDefaultsSnapshot, type AgentAppDefaultsSnapshot, type AgentAppDefaultsView, type AppStored, type AppPreference, type AppEffective, type RuntimeMode, type QuickMode, type StoredQuickMode } from '../../shared/remote-agent-app-defaults';
+import { isRecord } from '../../shared/records';
 
 const FILES = ['orchestrator-settings.json', 'experimental-settings.json', 'chat-runtime-settings.json', 'headless-settings.json', 'free-agent-settings.json', 'chat-idle-settings.json', 'session-settings.json'] as const;
 const own = (v: Record<string, unknown>, key: string) => Object.prototype.hasOwnProperty.call(v, key) ? v[key] : undefined;
@@ -38,11 +39,11 @@ function capture(root: string) {
     let hookFile: PassiveJson = orchestrators, runtimeFile: PassiveJson = runtimes;
     if ('raw' in orchestrators) {
       const hooks = own(orchestrators.raw, 'hookServerEnabled');
-      hookFile = hooks === undefined ? { ...orchestrators, raw: {} } : object(hooks) ? { ...orchestrators, raw: hooks } : { reason: 'invalid', key: orchestrators.key };
+      hookFile = hooks === undefined ? { ...orchestrators, raw: {} } : isRecord(hooks) ? { ...orchestrators, raw: hooks } : { reason: 'invalid', key: orchestrators.key };
     }
     if ('raw' in runtimes) {
       const setting = own(runtimes.raw, id);
-      runtimeFile = setting === undefined ? { ...runtimes, raw: {} } : object(setting) ? { ...runtimes, raw: setting } : { reason: 'invalid', key: runtimes.key };
+      runtimeFile = setting === undefined ? { ...runtimes, raw: {} } : isRecord(setting) ? { ...runtimes, raw: setting } : { reason: 'invalid', key: runtimes.key };
     }
     const mode = preference(stored<RuntimeMode>(runtimeFile, 'mode', runtime), DEFAULT_CHAT_PROVIDER_MODE);
     if (chatEnabled.resolved.state === 'unavailable') mode.resolved = chatEnabled.resolved;

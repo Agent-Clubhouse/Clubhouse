@@ -19,6 +19,7 @@ import {
   listOrchestratorControls,
   setOrchestratorHelpers,
 } from '../../dispatcher-controls';
+import { compactResult, errorResult } from '../tool-result';
 
 type Handler = (agentId: string, args: Record<string, unknown>) => Promise<unknown>;
 
@@ -26,14 +27,14 @@ function guarded(tool: string, run: Handler): (agentId: string, args: Record<str
   return async (agentId, args) => {
     try {
       // Compact: readback stays small.
-      return { content: [{ type: 'text', text: JSON.stringify(await run(agentId, args)) }] };
+      return compactResult(await run(agentId, args));
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (!(err instanceof DispatcherControlError)) {
         // telemetry-exempt: logged; the error reaches the Dispatcher as the tool result
         appLog('core:mcp', 'warn', `${tool} failed`, { meta: { agentId, error: message } });
       }
-      return { content: [{ type: 'text', text: message }], isError: true };
+      return errorResult(message);
     }
   };
 }

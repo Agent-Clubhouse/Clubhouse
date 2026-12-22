@@ -5,6 +5,7 @@ import { getBaseDirPath } from './base-dir';
 import { peekMetadataFileForDisplaySync } from './settings-store';
 import type { DisplayReceipt, DisplayValue } from './display-settings';
 import { hasAsciiControl } from '../../shared/ascii-control';
+import { isRecord } from '../../shared/records';
 
 export const SAVED_LINK_DISPLAY_BYTES = 1024 * 1024;
 export const SAVED_LINK_DISPLAY_SCAN = 4096;
@@ -27,7 +28,6 @@ export interface SavedDispatcherLinksPage {
   /** Same native ID saved against another project is not this admitted agent. */
   excludedProjectRecords: number;
 }
-const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const id = (v: unknown): v is string => typeof v === 'string' && v.length <= 200 && !!v.trim() && !hasAsciiControl(v);
 const folder = (v: unknown): v is string => typeof v === 'string' && !!v && v.length <= 4096 && path.isAbsolute(v) && !v.includes('\0');
 const date = (v: unknown): v is string => typeof v === 'string' && !!v && v.length <= 128 && Number.isFinite(Date.parse(v));
@@ -62,7 +62,7 @@ function project(selected: string, projectPath: string, offset: number, baseDir:
   if (removalsKnown) {
     if (entries.length + (removals as unknown[]).length + (pendingRows as unknown[]).length > SAVED_LINK_DISPLAY_SCAN) { removalsKnown = false; removalReason = 'limit'; }
     else for (const removal of [...removals as unknown[], ...pendingRows as unknown[]]) {
-      if (!record(removal) || !id(removal.agentId) || !id(removal.targetId)) { removalsKnown = false; break; }
+      if (!isRecord(removal) || !id(removal.agentId) || !id(removal.targetId)) { removalsKnown = false; break; }
       if (removal.agentId !== selected && removal.targetId !== selected) continue;
       if (!date(removal.removedAt)) { removalsKnown = false; break; }
       // Ordinary pending records may omit paths when their original store was
@@ -73,7 +73,7 @@ function project(selected: string, projectPath: string, offset: number, baseDir:
   const rows: SavedDispatcherLinkDisplay[] = [], seen = new Set<string>();
   let excludedProjectRecords = 0;
   for (const entry of entries) {
-    if (!record(entry) || !id(entry.agentId) || !id(entry.targetId)) return unavailable();
+    if (!isRecord(entry) || !id(entry.agentId) || !id(entry.targetId)) return unavailable();
     if (entry.agentId !== selected && entry.targetId !== selected) continue;
     if (!folder(entry.agentProjectPath) || !folder(entry.targetProjectPath) || !id(entry.createdBy) || !date(entry.createdAt) || entry.agentId === entry.targetId) return unavailable();
     if ((entry.agentId === selected && entry.agentProjectPath !== projectPath) || (entry.targetId === selected && entry.targetProjectPath !== projectPath)) { excludedProjectRecords++; continue; }

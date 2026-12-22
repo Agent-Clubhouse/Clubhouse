@@ -19,6 +19,7 @@ import * as annexSettings from './annex-settings';
 import * as networkChannel from './annex-network-channel';
 import * as membership from './annex-network-membership';
 import type { AppParityReply } from './annex-app-parity';
+import { isPlainRecord } from '../../shared/records';
 
 export const MAX_NETWORK_MEMBERS_PARITY = 256;
 export const MAX_RENAME_FINGERPRINT_LENGTH = 256;
@@ -35,12 +36,6 @@ const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 const refuse = (status: number, error: string): AppParityReply => ({ status, body: { error } });
 const revoked = (): AppParityReply => refuse(403, 'authorization_revoked');
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
 
 function hasOnlyBodyKeys(body: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {
   return Object.keys(body).every((k) => allowed.has(k) && !FORBIDDEN_KEYS.has(k));

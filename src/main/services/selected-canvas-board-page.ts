@@ -6,9 +6,9 @@ import type { AgentConfigTarget } from './agent-config-reader';
 import type { DisplayReceipt } from './display-settings';
 import { display } from './remote-details-presentation';
 import { collectSelectedCanvasMemberships } from './selected-canvas-membership-page';
+import { isRecord } from '../../shared/records';
 
 const hash = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
-const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const label = (v: unknown, fallback: string) => display(typeof v === 'string' && v.trim() ? v : fallback, 240);
 const FALLBACK: Record<RemoteCanvasBoardView['type'], string> = { agent: 'Agent', anchor: 'Anchor', plugin: 'Plugin widget', 'sticky-note': 'Sticky note', zone: 'Zone' };
 class InvalidBoard extends Error {}
@@ -26,17 +26,17 @@ export async function readSelectedCanvasBoardPage(target: AgentConfigTarget, que
   if (collected.state === 'unavailable') return unavailable(collected.reason);
   const row = collected.selection === selection ? collected.rows.find((r) => r.key === member) : undefined;
   if (!row) return unavailable('changed');
-  const board = collected.stores.find((store) => store.scope === row.scope)?.raw.find((b) => record(b) && b.id === row.canvasId);
-  if (!record(board) || !Array.isArray(board.views)) return unavailable('changed');
+  const board = collected.stores.find((store) => store.scope === row.scope)?.raw.find((b) => isRecord(b) && b.id === row.canvasId);
+  if (!isRecord(board) || !Array.isArray(board.views)) return unavailable('changed');
   try {
     // Only the view types the page contract knows; any other (future) type is left out rather than failing the page.
     // The shared membership walk currently refuses unknown types first, so this is defense in depth.
-    const shown = board.views.filter((v) => record(v) && typeof v.type === 'string' && !REMOVED_CANVAS_VIEW_TYPES.has(v.type)
+    const shown = board.views.filter((v) => isRecord(v) && typeof v.type === 'string' && !REMOVED_CANVAS_VIEW_TYPES.has(v.type)
       && (REMOTE_CANVAS_BOARD_VIEW_TYPES as readonly string[]).includes(v.type)) as Array<Record<string, unknown>>;
     if (shown.length > REMOTE_CANVAS_BOARD_MAX_VIEWS) return unavailable('limit');
     const views = shown.map((v): RemoteCanvasBoardView => {
       const type = v.type as RemoteCanvasBoardView['type'], isMember = v.id === row.viewId;
-      const position = record(v.position) ? v.position : {}, size = record(v.size) ? v.size : {};
+      const position = isRecord(v.position) ? v.position : {}, size = isRecord(v.size) ? v.size : {};
       const geometry = [position.x, position.y, size.width, size.height, v.zIndex ?? 0];
       if (!geometry.every((n) => typeof n === 'number' && Number.isFinite(n)) || Number(size.width) < 0 || Number(size.height) < 0) throw new InvalidBoard();
       // Only the member view is named (the selected agent, already in this Details body). Other agents stay generic.

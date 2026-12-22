@@ -23,6 +23,7 @@ import { mcpBackupPath } from './mcp-backup';
 import { EXCLUDES_MANIFEST, instructionsFileRel, mcpServersOf, renderManagedInstructions, resolveManagedSetup, SKILLS_MANIFEST } from './delivery';
 import { antigravityPlainResults, writeAntigravityInstructionsFile } from './antigravity-instructions';
 import { providerDescriptor } from '../../../shared/providers/descriptors';
+import { errorText } from '../../../shared/error-text';
 
 /** The key the Clubhouse bridge has in every JSON MCP file. Every start writes it again, managed or not (D69). */
 const BRIDGE_KEY = 'clubhouse';
@@ -279,8 +280,6 @@ export async function previewSwitchToPlain(deps: PlainDeps, projectPath: string,
   return (await readState(deps, projectPath, agentId)).preview;
 }
 
-const reason = (err: unknown) => (err instanceof Error ? err.message : String(err));
-
 
 /**
  * Switch a managed agent to plain. Refused when its files changed since the
@@ -311,7 +310,7 @@ export async function switchToPlain(
   // The skill folders are the person's now: Clubhouse's list of what it wrote comes out.
   for (const rel of state.manifests) {
     // telemetry-exempt: collected and reported to the person below, with the reason.
-    await fsp.rm(path.join(worktree, rel), { force: true }).catch((err: unknown) => { failures.push(`Its skills list ${rel} couldn't be removed (${reason(err)}).`); });
+    await fsp.rm(path.join(worktree, rel), { force: true }).catch((err: unknown) => { failures.push(`Its skills list ${rel} couldn't be removed (${errorText(err)}).`); });
   }
   if (state.antigravity) {
     // Brought back: AGENTS.md without Clubhouse's block. Kept: the block's text stays as the person's, without its markers.
@@ -320,14 +319,14 @@ export async function switchToPlain(
       await writeAntigravityInstructionsFile(worktree, state.antigravity.current, bytes);
     } catch (err) {
       // telemetry-exempt: collected and reported to the person below, with the reason.
-      failures.push(`Its instructions file couldn't be written (${reason(err)}).`);
+      failures.push(`Its instructions file couldn't be written (${errorText(err)}).`);
     }
   } else if (choice.restoreInstructions && state.instructionsResult !== null) {
     try {
       await provider.writeInstructions(worktree, state.instructionsResult);
     } catch (err) {
       // telemetry-exempt: collected and reported to the person below, with the reason.
-      failures.push(`Its earlier instructions file couldn't be written (${reason(err)}). The copy is still at ${preview.instructions.before!.copy}.`);
+      failures.push(`Its earlier instructions file couldn't be written (${errorText(err)}). The copy is still at ${preview.instructions.before!.copy}.`);
     }
   }
   if (choice.restoreMcp && state.mcpResult !== null && provider.conventions.mcpConfigFile) {
@@ -336,7 +335,7 @@ export async function switchToPlain(
       await replaceFile(path.join(worktree, provider.conventions.mcpConfigFile), state.mcpResult, undefined);
     } catch (err) {
       // telemetry-exempt: collected and reported to the person below, with the reason.
-      failures.push(`Its earlier MCP file couldn't be written (${reason(err)}). The copy is still at ${preview.mcp!.before!.copy}.`);
+      failures.push(`Its earlier MCP file couldn't be written (${errorText(err)}). The copy is still at ${preview.mcp!.before!.copy}.`);
     }
   }
   appLog('core:managed', 'info', 'Switched a managed agent to plain', {

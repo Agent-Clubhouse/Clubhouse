@@ -48,6 +48,7 @@ import {
   type HelperHandoffHow,
 } from '../../../../shared/types';
 import { formatLandedProofNote } from '../../../../shared/helper-work-summary';
+import { errorText } from '../../../../shared/error-text';
 
 export { formatLandedProofNote };
 
@@ -65,10 +66,6 @@ function textResult(text: string, isError = false): McpToolResult {
 
 function jsonResult(value: unknown, isError = false): McpToolResult {
   return textResult(JSON.stringify(value, null, 2), isError);
-}
-
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
 }
 
 /** The caller's project, or null when it isn't running under Clubhouse. */

@@ -8,6 +8,7 @@ import { createReadOnlyMetadataBudget, readReadOnlyConnectionSourceMetadata, Rea
 import { readConnectionEndpointMetadataForDisplay, type AdmittedConnectionEndpoint, type ConnectionEndpointMetadata } from './connection-endpoint-metadata-display';
 import { display } from './remote-details-presentation';
 import { hasAsciiControl } from '../../shared/ascii-control';
+import { isRecord } from '../../shared/records';
 
 export interface SavedCanvasConnection {
   agentId: string; targetId: string; targetKind: 'agent' | 'browser' | 'group-project' | 'terminal';
@@ -24,7 +25,6 @@ export interface SavedCanvasConnectionPage {
 interface View { id: string; type: string; agentId?: string; projectId?: string; displayName?: string; pluginWidgetType?: string; metadata?: { groupProjectId?: string }; containedViewIds?: string[] }
 interface Canvas { id: string; views: View[] }
 interface Pair { agentId: string; targetId: string; targetKind: SavedCanvasConnection['targetKind']; label: string; disabledTools?: unknown }
-const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const key = (v: unknown): v is string => typeof v === 'string' && !!v.trim() && v.length <= 200 && !hasAsciiControl(v);
 const local = (v: string) => !v.includes('||') && !v.includes('@');
 const current = (r: DisplayReceipt) => { try { return r.current(); } catch { return false; } };
@@ -36,10 +36,10 @@ function canvases(raw: unknown): Canvas[] {
   if (!Array.isArray(raw) || !raw.length || raw.length > 4096) throw new Error('Invalid saved Canvas inventory.');
   const out: Canvas[] = [], ids = new Set<string>(), viewIds = new Set<string>(); let visits = raw.length, membershipVisits = 0;
   for (const c of raw) {
-    if (!record(c) || !key(c.id) || ids.has(c.id) || !Array.isArray(c.views) || (visits += c.views.length) > 4096) throw new Error('Ambiguous or oversized saved Canvas inventory.');
+    if (!isRecord(c) || !key(c.id) || ids.has(c.id) || !Array.isArray(c.views) || (visits += c.views.length) > 4096) throw new Error('Ambiguous or oversized saved Canvas inventory.');
     ids.add(c.id); const views: View[] = [];
     for (const v of c.views) {
-      if (!record(v) || !key(v.id) || typeof v.type !== 'string' || viewIds.has(v.id)) throw new Error('Ambiguous saved Canvas view.');
+      if (!isRecord(v) || !key(v.id) || typeof v.type !== 'string' || viewIds.has(v.id)) throw new Error('Ambiguous saved Canvas view.');
       viewIds.add(v.id); if (REMOVED_CANVAS_VIEW_TYPES.has(v.type)) continue;
       if (!['agent', 'anchor', 'plugin', 'sticky-note', 'zone'].includes(v.type)) throw new Error('Unknown saved Canvas view.');
       if (v.type === 'agent' && v.agentId !== null && !key(v.agentId)) throw new Error('Invalid agent view.');
@@ -47,7 +47,7 @@ function canvases(raw: unknown): Canvas[] {
       const view: View = { id: v.id, type: v.type, ...(key(v.agentId) && { agentId: v.agentId }), ...(key(v.projectId) && { projectId: v.projectId }),
         ...(typeof v.displayName === 'string' && v.displayName.length <= 1024 && { displayName: display(v.displayName, 240) }),
         ...(typeof v.pluginWidgetType === 'string' && v.pluginWidgetType.length <= 200 && { pluginWidgetType: v.pluginWidgetType }) };
-      if (record(v.metadata) && key(v.metadata.groupProjectId)) view.metadata = { groupProjectId: v.metadata.groupProjectId };
+      if (isRecord(v.metadata) && key(v.metadata.groupProjectId)) view.metadata = { groupProjectId: v.metadata.groupProjectId };
       if (v.type === 'zone') {
         if (!Array.isArray(v.containedViewIds) || (membershipVisits += v.containedViewIds.length) > 4096 || !v.containedViewIds.every(key)) throw new Error('Invalid or oversized zone membership.');
         view.containedViewIds = [...v.containedViewIds];
@@ -88,7 +88,7 @@ function zonePairs(raw: unknown, views: View[], selected: string): { pairs: Pair
   const wireIds = new Set<string>();
   for (const w of raw) {
     if (!charge()) break;
-    if (!record(w) || !key(w.id) || wireIds.has(w.id) || !key(w.sourceZoneId) || !key(w.targetId) || !['zone', 'agent', 'browser', 'group-project'].includes(String(w.targetType))) throw new Error('Invalid or ambiguous zone connection.');
+    if (!isRecord(w) || !key(w.id) || wireIds.has(w.id) || !key(w.sourceZoneId) || !key(w.targetId) || !['zone', 'agent', 'browser', 'group-project'].includes(String(w.targetType))) throw new Error('Invalid or ambiguous zone connection.');
     wireIds.add(w.id); const source = contents(w.sourceZoneId), sa = source.agents;
     if (w.targetType === 'agent') {
       const target = byAgent.get(w.targetId); if (!target?.agentId) continue;
@@ -146,7 +146,7 @@ export function readSavedCanvasConnectionsForDisplay(selected: { agentId: string
         if (!Array.isArray(data.raw) || data.raw.length > 4096) throw new Error('Saved connection limit.');
         const valid: Pair[] = [];
         for (const w of data.raw) {
-          if (!record(w) || !key(w.agentId) || !key(w.targetId) || !kinds.has(String(w.targetKind)) || typeof w.label !== 'string' || !w.label || w.label.length > 1024) { complete = false; unknownRows++; continue; }
+          if (!isRecord(w) || !key(w.agentId) || !key(w.targetId) || !kinds.has(String(w.targetKind)) || typeof w.label !== 'string' || !w.label || w.label.length > 1024) { complete = false; unknownRows++; continue; }
           valid.push({ agentId: w.agentId, targetId: w.targetId, targetKind: w.targetKind as Pair['targetKind'], label: w.label, disabledTools: w.disabledTools });
         }
         pairs = reconcilePersistedWires(valid, views);

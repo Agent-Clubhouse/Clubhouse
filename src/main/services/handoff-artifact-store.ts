@@ -9,13 +9,13 @@ import { artifactMetadataFindings, canonicalHandoffArtifactManifest, HANDOFF_ART
 import { scanHandoffSecrets } from '../../shared/handoff-secrets';
 import { peekStoredSettingsSync, replaceFile } from './settings-store';
 import { HandoffArtifactError } from './handoff-artifact-errors';
+import { isRecord } from '../../shared/records';
 
 export interface StoredHandoffArtifact { offer: HandoffArtifactOffer; direction: 'sent' | 'received'; owner: string }
 interface ArtifactFile { v: 1; records: StoredHandoffArtifact[] }
 const invalid = (): never => { throw new HandoffArtifactError('invalid'); };
-const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 function record(raw: unknown): StoredHandoffArtifact {
-  if (!object(raw) || Object.keys(raw).some(key => !['offer', 'direction', 'owner'].includes(key))
+  if (!isRecord(raw) || Object.keys(raw).some(key => !['offer', 'direction', 'owner'].includes(key))
     || !['sent', 'received'].includes(String(raw.direction)) || typeof raw.owner !== 'string' || !/^[a-zA-Z0-9:_-]{16,512}$/.test(raw.owner)) return invalid();
   let offer: HandoffArtifactOffer;
   try { offer = parseHandoffArtifactOffer(raw.offer); } catch { return invalid(); }
@@ -25,7 +25,7 @@ function record(raw: unknown): StoredHandoffArtifact {
   return { offer, direction: raw.direction as StoredHandoffArtifact['direction'], owner: raw.owner };
 }
 function file(raw: unknown): ArtifactFile {
-  if (!object(raw) || raw.v !== 1 || Object.keys(raw).some(key => key !== 'v' && key !== 'records')
+  if (!isRecord(raw) || raw.v !== 1 || Object.keys(raw).some(key => key !== 'v' && key !== 'records')
     || !Array.isArray(raw.records) || raw.records.length > HANDOFF_ARTIFACT_LIMITS.records) return invalid();
   const records = raw.records.map(record);
   if (new Set(records.map(value => value.offer.id)).size !== records.length) return invalid();
@@ -62,7 +62,7 @@ export class HandoffArtifactStore {
     if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n || before.size > 1024n * 1024n) return invalid();
     const stamp = (value: fs.BigIntStats) => [value.dev, value.ino, value.mode, value.nlink, value.size, value.mtimeNs, value.ctimeNs].join(':');
     const raw = peekStoredSettingsSync('artifact-handoffs.json', { maxBytes: 1024 * 1024 });
-    if (!object(raw) || app.getPath('userData') !== this.directory || stamp(fs.lstatSync(name, { bigint: true })) !== stamp(before)) return invalid();
+    if (!isRecord(raw) || app.getPath('userData') !== this.directory || stamp(fs.lstatSync(name, { bigint: true })) !== stamp(before)) return invalid();
     return { value: file(raw), stamp: stamp(before) };
   }
   private snapshot(): ArtifactFile {

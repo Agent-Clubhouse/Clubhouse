@@ -3,6 +3,7 @@ import type { AgentAddress } from '../../shared/connection-grants';
 import { directionKey } from '../../shared/connection-grants';
 import { peekStoredSettingsSync } from './settings-store';
 import type { DisplayValue, DisplayReceipt } from './display-settings';
+import { isRecord } from '../../shared/records';
 
 export const CONNECTION_DISPLAY_BYTES = 1024 * 1024;
 export const CONNECTION_DISPLAY_SCAN = 4096;
@@ -23,11 +24,10 @@ export interface ConnectionDirectionPage {
   omitted: number;
   nextOffset: number | null;
 }
-const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const identifier = (v: unknown): v is string => typeof v === 'string' && !!v && v.length <= 200;
 const date = (v: unknown): v is string => typeof v === 'string' && v.length <= 128 && Number.isFinite(Date.parse(v));
 function address(v: unknown): AgentAddress | undefined {
-  if (!record(v) || !identifier(v.agentId) || v.machineId !== undefined && (typeof v.machineId !== 'string' || v.machineId.length > 200)) return;
+  if (!isRecord(v) || !identifier(v.agentId) || v.machineId !== undefined && (typeof v.machineId !== 'string' || v.machineId.length > 200)) return;
   return { agentId: v.agentId, ...(v.machineId && { machineId: v.machineId as string }) };
 }
 function projectDirections(agentId: string, offset: number): DisplayValue<ConnectionDirectionPage> {
@@ -43,9 +43,9 @@ function projectDirections(agentId: string, offset: number): DisplayValue<Connec
   if (directions.length > CONNECTION_DISPLAY_SCAN) return unknown('limit');
   const selected: ConnectionDirectionDisplay[] = [], keys = new Set<string>();
   for (const r of directions) {
-    if (!record(r)) return unknown();
+    if (!isRecord(r)) return unknown();
     // Malformed fields on provably unrelated ends cannot erase selected info.
-    if (record(r.from) && identifier(r.from.agentId) && record(r.to) && identifier(r.to.agentId)
+    if (isRecord(r.from) && identifier(r.from.agentId) && isRecord(r.to) && identifier(r.to.agentId)
       && r.from.agentId !== agentId && r.to.agentId !== agentId) continue;
     const from = address(r.from), to = address(r.to);
     if (!from || !to) return unknown();
@@ -55,14 +55,14 @@ function projectDirections(agentId: string, offset: number): DisplayValue<Connec
       : !Array.isArray(v) ? unknown() : v.length > 100 ? unknown('limit')
       : v.every((tool) => identifier(tool) && tool.length <= 100) ? known([...new Set(v as string[])]) : unknown();
     const link = (v: unknown): DisplayValue<boolean> => v === undefined ? known(false)
-      : record(v) && date(v.createdAt) ? known(true) : unknown();
+      : isRecord(v) && date(v.createdAt) ? known(true) : unknown();
     const makers = (): ConnectionDirectionDisplay['makers'] => {
       if (r.agentLinks === undefined) return known([]);
       if (!Array.isArray(r.agentLinks)) return unknown();
       if (r.agentLinks.length > 50) return unknown('limit');
       const out: Array<{ agentId: string; machineId: string; name: DisplayValue<string | null> }> = [];
       for (const maker of r.agentLinks) {
-        if (!record(maker) || !identifier(maker.agentId) || !identifier(maker.machineId) || !date(maker.createdAt)
+        if (!isRecord(maker) || !identifier(maker.agentId) || !identifier(maker.machineId) || !date(maker.createdAt)
           || maker.removedAt !== undefined && !date(maker.removedAt)) return unknown();
         if (maker.removedAt !== undefined) continue;
         out.push({ agentId: maker.agentId, machineId: maker.machineId, name: maker.name === undefined || maker.name === '' ? known(null)

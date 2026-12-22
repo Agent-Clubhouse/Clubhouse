@@ -19,6 +19,7 @@ import { checkToolGrant, decideGrant } from '../grant-check';
 import { callGrantIsApproved, grantApprovalContext, registerGlobalTool } from '../tool-registry';
 import type { ToolGrantDeclaration } from '../tool-grants';
 import type { McpToolResult } from '../types';
+import { compactResult } from '../tool-result';
 
 type LinkTool = 'link_projects' | 'unlink_project' | 'keep_projects_separate';
 interface VisibleProject {
@@ -140,10 +141,6 @@ export async function projectLinkMcpAuthorization(actorId: string, raw: unknown)
   return allowed;
 }
 
-function json(value: unknown, isError = false): McpToolResult {
-  return { content: [{ type: 'text', text: JSON.stringify(value) }], ...(isError && { isError: true }) };
-}
-
 async function listLinks(): Promise<McpToolResult> {
   const projects = await visibleProjects();
   const keys = await repoKeysFor(projects.flatMap((p) => p.local && p.path ? [{ id: p.id, path: p.path }] : []));
@@ -153,7 +150,7 @@ async function listLinks(): Promise<McpToolResult> {
     .filter((remote) => !remote.local && remote.repoKey === keys[local.id]
       && !kept.has(pairKey(local.id, remote.id)) && !view.links.some((g) => g.includes(local.id) && g.includes(remote.id)))
     .map((remote) => ({ a: local.id, b: remote.id, repoKey: keys[local.id] })));
-  return json({ ...view, projects: projects.map(({ path: _path, ...p }) => ({ ...p, ...(p.local && keys[p.id] && { repoKey: keys[p.id] }) })), suggestions });
+  return compactResult({ ...view, projects: projects.map(({ path: _path, ...p }) => ({ ...p, ...(p.local && keys[p.id] && { repoKey: keys[p.id] }) })), suggestions });
 }
 
 export function registerProjectLinkTools(): void {
@@ -171,7 +168,7 @@ export function registerProjectLinkTools(): void {
       // telemetry-exempt: logged; the error reaches the caller as the tool result
       const message = error instanceof Error ? error.message : String(error);
       appLog('core:mcp', 'warn', 'list_project_links failed', { meta: { error: message } });
-      return json({ status: 'failed', message }, true);
+      return compactResult({ status: 'failed', message }, true);
     }
   }, { group: 'dispatcher', grant: { actions: ['project.read'], target: 'all_projects' } });
 
@@ -197,12 +194,12 @@ export function registerProjectLinkTools(): void {
       try {
         const op = linkOperation(tool, args);
         targetsFor(affectedIds(op), await visibleProjects());
-        return await calls.run({ agentId, tool, args, approvalVersion }, async () => json(await changeProjectLinks(op)));
+        return await calls.run({ agentId, tool, args, approvalVersion }, async () => compactResult(await changeProjectLinks(op)));
       } catch (error) {
         // telemetry-exempt: logged; the refusal or failure reaches the caller as the tool result
         const message = error instanceof Error ? error.message : String(error);
         appLog('core:mcp', 'warn', `${tool} failed or was refused`, { meta: { agentId, error: message } });
-        return json({ status: 'refused', message }, true);
+        return compactResult({ status: 'refused', message }, true);
       }
     }, { group: 'dispatcher', grant: tool === 'unlink_project' ? UNLINK_GRANT : PAIR_GRANT });
   }

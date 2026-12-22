@@ -46,14 +46,8 @@ import { describeHelper, helperStatus, nameOfProject, projectName } from './help
 import { numberWithDefault, requireString } from './validation';
 import { isDisposedAgent } from '../../../../shared/agent-helpers';
 import type { DurableAgentConfig, Project } from '../../../../shared/types';
-
-function jsonResult(value: unknown): McpToolResult {
-  return { content: [{ type: 'text', text: JSON.stringify(value, null, 2) }] };
-}
-
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
+import { errorText } from '../../../../shared/error-text';
+import { errorResult, jsonResult } from '../tool-result';
 
 interface ConnectedAgent {
   agent: DurableAgentConfig;
@@ -328,10 +322,7 @@ async function inspectHelper(args: Record<string, unknown>): Promise<McpToolResu
   const projects = await projectStore.list();
   const found = await findConnectedHelper(helperId, projects);
   if (!found) {
-    return {
-      content: [{ type: 'text', text: `"${helperId}" is not a helper of an agent connected to you. Call list_agents for the ids you can inspect.` }],
-      isError: true,
-    };
+    return errorResult(`"${helperId}" is not a helper of an agent connected to you. Call list_agents for the ids you can inspect.`);
   }
   const { entry, parent, parentProject } = found;
   const [described, recent] = await Promise.all([describeHelper(entry, projects), recentOutput(helperId, lines)]);
@@ -367,7 +358,7 @@ export function registerDispatcherTools(): void {
       } catch (err) {
         // telemetry-exempt: the error reaches the Dispatcher as the tool result
         appLog('core:mcp', 'warn', 'list_agents failed', { meta: { agentId, error: errorText(err) } });
-        return { content: [{ type: 'text', text: errorText(err) }], isError: true };
+        return errorResult(errorText(err));
       }
     },
     { group: ['dispatcher', 'dispatcherChat'], grant: { actions: ['agent.read'], target: 'all_agents' } },
@@ -399,7 +390,7 @@ export function registerDispatcherTools(): void {
       } catch (err) {
         // telemetry-exempt: the error reaches the Dispatcher as the tool result
         appLog('core:mcp', 'warn', 'inspect_helper failed', { meta: { agentId, error: errorText(err) } });
-        return { content: [{ type: 'text', text: errorText(err) }], isError: true };
+        return errorResult(errorText(err));
       }
     },
     { group: ['dispatcher', 'dispatcherChat'], grant: { actions: ['agent.read'], target: 'agent_arg', from: { args: ['helper'] } } },

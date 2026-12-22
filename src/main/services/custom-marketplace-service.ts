@@ -11,6 +11,7 @@ import type {
   CustomMarketplaceToggleRequest,
 } from '../../shared/marketplace-types';
 import { assertCustomMarketplaceUrl } from '../../shared/custom-marketplace-url';
+import { errorText } from '../../shared/error-text';
 
 /**
  * Custom marketplace list is persisted at:
@@ -28,10 +29,6 @@ function getStoragePath(): string {
     'kv',
     'custom-marketplaces.json',
   );
-}
-
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
 }
 
 function parseMarketplaces(text: string): CustomMarketplace[] {

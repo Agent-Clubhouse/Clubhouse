@@ -5,6 +5,7 @@
  */
 import { registerGlobalTool } from '../tool-registry';
 import { getDispatcherPresence } from '../../dispatcher-presence';
+import { compactResult } from '../tool-result';
 
 export function registerDispatcherPresenceTools(): void {
   registerGlobalTool(
@@ -16,7 +17,7 @@ export function registerDispatcherPresenceTools(): void {
         'Read-only. Name them by their label, never by id. Use the address only as a send target.',
       inputSchema: { type: 'object', properties: {}, required: [] },
     },
-    async () => ({ content: [{ type: 'text', text: JSON.stringify(getDispatcherPresence()) }] }),
+    async () => compactResult(getDispatcherPresence()),
     { grant: { actions: ['agent.read'], target: 'self' } },
   );
 }

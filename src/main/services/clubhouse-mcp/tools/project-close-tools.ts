@@ -6,14 +6,13 @@ import { listDurable, isSameProject } from '../../agent-config';
 import { agentRegistry } from '../../agent-registry';
 import { registerGlobalTool, approvedClosePreview } from '../tool-registry';
 import { describeCallsForAsk } from '../ask-first';
-import type { McpToolResult } from '../types';
+import { compactResult } from '../tool-result';
 
 // Maintainer decisions 2026-12-01: keep agents; reviewed force for risk; refuse awake (#3977).
 export const closePolicy = { agents: 'keep', workAtRisk: 'refuse_unless_forced', awake: 'refuse' } as const;
 export const closeRefusesAwake = (agents: { state: string }[]) => closePolicy.awake === 'refuse' && agents.some(a => a.state === 'running');
 export const closeRefusesRisk = (risk: boolean, forceApproved: boolean) => closePolicy.workAtRisk === 'refuse_unless_forced' && risk && !forceApproved;
 const exec = promisify(execFile);
-const json = (value: unknown, isError = false): McpToolResult => ({ content: [{ type: 'text', text: JSON.stringify(value) }], ...(isError && { isError }) });
 
 export async function previewCloseProject(projectId: string) {
   const project = (await projectStore.peekProjectsChecked({ strict: true })).projects.find(p => p.id === projectId);
@@ -68,11 +67,11 @@ export function registerProjectCloseTools(): void {
   }, async (_agentId, args) => {
     try {
       const preview = await previewCloseProject(String(args.projectId));
-      if (name === 'preview_close_project') return json(preview);
-      if (closeRefusesAwake(preview.agents)) return json(awakeCloseRefusal(preview), true);
-      if (closeRefusesRisk(preview.worktrees.some(w => !!(w.uncommittedFiles || w.unpushedCommits || w.inspectionError)), args.force === true && approvedClosePreview(preview))) return json({ status: 'refused', reason: 'work_at_risk', preview }, true);
+      if (name === 'preview_close_project') return compactResult(preview);
+      if (closeRefusesAwake(preview.agents)) return compactResult(awakeCloseRefusal(preview), true);
+      if (closeRefusesRisk(preview.worktrees.some(w => !!(w.uncommittedFiles || w.unpushedCommits || w.inspectionError)), args.force === true && approvedClosePreview(preview))) return compactResult({ status: 'refused', reason: 'work_at_risk', preview }, true);
       await projectStore.remove(preview.projectId);
-      return json({ status: 'closed', preview, agents: closePolicy.agents, message: 'Files and agents are untouched. Re-add the folder to restore the project.' });
-    } catch (error) { return json({ status: 'refused', reason: 'inspection_failed', message: String(error) }, true); }
+      return compactResult({ status: 'closed', preview, agents: closePolicy.agents, message: 'Files and agents are untouched. Re-add the folder to restore the project.' });
+    } catch (error) { return compactResult({ status: 'refused', reason: 'inspection_failed', message: String(error) }, true); }
   }, { group: 'dispatcher', grant: { actions: [name === 'close_project' ? 'project.remove' : 'project.read'], target: 'project_arg', from: { args: ['projectId'] } } });
 }

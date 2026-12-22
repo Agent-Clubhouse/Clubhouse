@@ -10,6 +10,7 @@
 
 import type { TokenUsage } from './chat';
 import { addTokenUsage, readClaudeUsage, readCodexUsage } from './provider-usage';
+import { isRecord } from './records';
 
 export interface HeadlessTranscriptSummary {
   /** The `result` event's text, else the last assistant text truncated to 500 chars. */
@@ -47,10 +48,6 @@ const SHELL_TOOLS = new Set(['shell']);
 
 const PATCH_HEADER = /^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/;
 
-function isRec(value: unknown): value is Rec {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 function num(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : 0;
 }
@@ -58,8 +55,8 @@ function num(value: unknown): number {
 /** Content blocks of an assistant or user message event. */
 function contentBlocks(event: Rec): Rec[] {
   const message = event.message;
-  if (!isRec(message) || !Array.isArray(message.content)) return [];
-  return message.content.filter(isRec);
+  if (!isRecord(message) || !Array.isArray(message.content)) return [];
+  return message.content.filter(isRecord);
 }
 
 /**
@@ -104,7 +101,7 @@ function filesForToolUse(name: string, input: Rec): string[] {
     // Codex file_change items: a list of { path, kind } changes.
     if (Array.isArray(input.changes)) {
       for (const change of input.changes) {
-        if (isRec(change) && typeof change.path === 'string' && change.path) files.push(change.path);
+        if (isRecord(change) && typeof change.path === 'string' && change.path) files.push(change.path);
         else if (typeof change === 'string' && change) files.push(change);
       }
     }
@@ -136,10 +133,10 @@ export function extractModifiedFiles(events: unknown[]): string[] {
   const seen = new Set<string>();
   const files: string[] = [];
   for (const event of events) {
-    if (!isRec(event) || event.type !== 'assistant') continue;
+    if (!isRecord(event) || event.type !== 'assistant') continue;
     for (const block of contentBlocks(event)) {
       if (block.type !== 'tool_use' || typeof block.name !== 'string') continue;
-      const input = isRec(block.input) ? block.input : {};
+      const input = isRecord(block.input) ? block.input : {};
       for (const file of filesForToolUse(block.name, input)) {
         if (!seen.has(file)) {
           seen.add(file);
@@ -189,7 +186,7 @@ export function summarizeHeadlessTranscript(events: unknown[]): HeadlessTranscri
   };
 
   for (const event of events) {
-    if (!isRec(event)) continue;
+    if (!isRecord(event)) continue;
 
     if (event.type === 'result') {
       if (typeof event.result === 'string' && event.result) summary = event.result;
@@ -198,7 +195,7 @@ export function summarizeHeadlessTranscript(events: unknown[]): HeadlessTranscri
       if (event.duration_ms != null) durationMs = num(event.duration_ms);
 
       const message = event.message;
-      const usage = isRec(message) ? readCodexUsage(message.usage) : undefined;
+      const usage = isRecord(message) ? readCodexUsage(message.usage) : undefined;
       if (usage) {
         sawMessageUsage = true;
         resultMessageUsage = addTokenUsage(resultMessageUsage, usage);
@@ -209,7 +206,7 @@ export function summarizeHeadlessTranscript(events: unknown[]): HeadlessTranscri
 
     if (event.type === 'assistant') {
       const message = event.message;
-      if (isRec(message)) {
+      if (isRecord(message)) {
         const usage = readClaudeUsage(message.usage);
         if (usage) {
           sawMessageUsage = true;
@@ -236,11 +233,11 @@ export function summarizeHeadlessTranscript(events: unknown[]): HeadlessTranscri
     }
 
     // Legacy streaming format fallback (no --verbose)
-    if (event.type === 'content_block_start' && isRec(event.content_block)) {
+    if (event.type === 'content_block_start' && isRecord(event.content_block)) {
       const block = event.content_block;
       if (block.type === 'tool_use' && typeof block.name === 'string' && block.name) addTool(block.name);
     }
-    if (event.type === 'content_block_delta' && isRec(event.delta)) {
+    if (event.type === 'content_block_delta' && isRecord(event.delta)) {
       const delta = event.delta;
       if (delta.type === 'text_delta' && typeof delta.text === 'string' && delta.text) {
         lastAssistantText += delta.text;

@@ -50,6 +50,7 @@ import {
   type GroupParityOwnGrantMode,
 } from '../../shared/remote-group-parity';
 import { isForbiddenAnnexDeviceNameCode, sanitizeAnnexDeviceName } from '../../shared/annex-device-name';
+import { isRecord } from '../../shared/records';
 
 export interface GroupParityReply { status: number; body: unknown; committed?: boolean }
 
@@ -183,7 +184,6 @@ function getDefaultDeps(): AnnexGroupParityDeps {
   };
 }
 
-const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const refuse = (status: number, error: string): GroupParityReply => ({ status, body: { error } });
 const revoked = (): GroupParityReply => refuse(403, 'authorization_revoked');
 const outcomeUnknown = (): GroupParityReply => ({ status: 409, body: { error: 'group_write_outcome_unknown', committed: true }, committed: true });

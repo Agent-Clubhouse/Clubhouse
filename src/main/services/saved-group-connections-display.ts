@@ -14,6 +14,7 @@ import { createReadOnlyMetadataBudget, readReadOnlyConnectionSourceMetadata, Rea
 import { matchLoadedIdentityForDisplay } from './annex-identity';
 import { display } from './remote-details-presentation';
 import { hasAsciiControl } from '../../shared/ascii-control';
+import { isRecord } from '../../shared/records';
 export interface SavedGroupConnection {
   groupId: string; name: string; membership: 'explicit' | 'auto' | 'excluded'; applicability: 'configured' | 'disposed' | 'excluded' | 'out-of-scope' | 'unknown';
   scope: 'app' | 'project' | 'unknown'; reach: 'local' | 'network' | 'unknown';
@@ -24,7 +25,6 @@ export interface SavedGroupConnectionPage {
   rows: SavedGroupConnection[]; complete: boolean; unknownRows: number; unavailableGroups: number; knownMatches: number;
   offset: number; next: { offset: number; projectOffset: number } | null;
 }
-const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const id = (v: unknown): v is string => typeof v === 'string' && !!v.trim() && v.length <= 200 && !hasAsciiControl(v);
 const groupId = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(v);
 const current = (r: DisplayReceipt) => { try { return r.current(); } catch { return false; } };
@@ -62,34 +62,34 @@ export function readSavedGroupConnectionsForDisplay(selected: { agentId: string;
     const hidden = new Set<string>();
     if (!tombstones.missing) {
       if (!Array.isArray(tombstones.raw) || tombstones.raw.length > 4096) return unknown('unreadable');
-      for (const t of tombstones.raw) { if (!record(t) || !groupId(t.groupProjectId)) return unknown('unreadable'); hidden.add(t.groupProjectId); }
+      for (const t of tombstones.raw) { if (!isRecord(t) || !groupId(t.groupProjectId)) return unknown('unreadable'); hidden.add(t.groupProjectId); }
     }
     if (registry.missing) return finish();
     if (!Array.isArray(registry.raw) || registry.raw.length > 4096) return unknown('limit');
-    const ids = new Set<string>(); for (const g of registry.raw) { if (!record(g) || !groupId(g.id) || ids.has(g.id) || typeof g.name !== 'string' || !g.name || g.name.length > 1024 || typeof g.createdAt !== 'string' || g.createdAt.length > 128 || !record(g.metadata) || g.description !== undefined && typeof g.description !== 'string' || g.instructions !== undefined && typeof g.instructions !== 'string') return unknown('unreadable'); ids.add(g.id); }
+    const ids = new Set<string>(); for (const g of registry.raw) { if (!isRecord(g) || !groupId(g.id) || ids.has(g.id) || typeof g.name !== 'string' || !g.name || g.name.length > 1024 || typeof g.createdAt !== 'string' || g.createdAt.length > 128 || !isRecord(g.metadata) || g.description !== undefined && typeof g.description !== 'string' || g.instructions !== undefined && typeof g.instructions !== 'string') return unknown('unreadable'); ids.add(g.id); }
     if (offset > 0 && offset >= registry.raw.length) return unknown('changed');
     const budget = createReadOnlyMetadataBudget(); let rowsLeft = 4096, consumed = 0;
     for (const g of registry.raw.slice(offset, offset + 8)) {
       if (!admitted() || !roots.value.receipt.current() || !registry.receipt.current() || !tombstones.receipt.current()) return unknown('changed');
-      consumed++; if (!record(g) || !groupId(g.id) || hidden.has(g.id)) continue;
+      consumed++; if (!isRecord(g) || !groupId(g.id) || hidden.has(g.id)) continue;
       try {
         const read = readReadOnlyConnectionSourceMetadata(path.join(home, directory, g.id), 'membership.json', { budget }); receipts.push(read.receipt);
         // Missing membership means unmanaged: Canvas/source records are separate,
         // not an inferred default empty membership or automatic migration.
         if (read.missing) continue;
         const m = read.raw;
-        if (!record(m) || m.version !== 1 || typeof m.autoJoin !== 'boolean' || !Array.isArray(m.explicit) || !Array.isArray(m.excluded)) throw new Error('Invalid saved membership.');
+        if (!isRecord(m) || m.version !== 1 || typeof m.autoJoin !== 'boolean' || !Array.isArray(m.explicit) || !Array.isArray(m.excluded)) throw new Error('Invalid saved membership.');
         if (m.explicit.length + m.excluded.length > rowsLeft) { if (m.explicit.length + m.excluded.length <= 4096 && consumed > 1) { consumed--; break; } page.complete = false; page.unavailableGroups++; continue; }
         rowsLeft -= m.explicit.length + m.excluded.length;
-        const scope: GroupProjectScope | undefined = record(g.scope) && (g.scope.reach === 'local' || g.scope.reach === 'network')
+        const scope: GroupProjectScope | undefined = isRecord(g.scope) && (g.scope.reach === 'local' || g.scope.reach === 'network')
           ? g.scope.level === 'app' && g.scope.projectId === undefined ? { level: 'app', reach: g.scope.reach }
             : g.scope.level === 'project' && id(g.scope.projectId) ? { level: 'project', projectId: g.scope.projectId, reach: g.scope.reach } : undefined : undefined;
         const inScope = scope === undefined ? undefined : scope.level === 'app' || scope.projectId === projectId;
-        const hostMachine = g.host === undefined || record(g.host) && g.host.machine === null ? null : record(g.host) && typeof g.host.machine === 'string' && g.host.machine.length <= 95 && isMachineFingerprint(g.host.machine) ? g.host.machine.toLowerCase() : undefined;
+        const hostMachine = g.host === undefined || isRecord(g.host) && g.host.machine === null ? null : isRecord(g.host) && typeof g.host.machine === 'string' && g.host.machine.length <= 95 && isMachineFingerprint(g.host.machine) ? g.host.machine.toLowerCase() : undefined;
         const localHost = hostMachine === null ? true : localMachine(hostMachine);
         const addresses = new Set<string>(); let explicit: Record<string, unknown> | undefined, excluded = false, ambiguous = false, policyAddress: string | undefined, relativeMemberAddress: string | undefined, memberProjectId: string | undefined;
         const relevant = (entry: unknown, exclusion = false): entry is Record<string, unknown> & { address: string } => {
-          if (!record(entry) || typeof entry.address !== 'string' || entry.address.length > 512) throw new Error('Invalid membership address.');
+          if (!isRecord(entry) || typeof entry.address !== 'string' || entry.address.length > 512) throw new Error('Invalid membership address.');
           const address = parseAgentAddress(entry.address.trim()); if (!id(address.agentId)) throw new Error('Invalid member ID.');
           const normalized = JSON.stringify([address.agentId, address.machine ?? hostMachine]); if (addresses.has(normalized)) throw new Error('Duplicate membership address.'); addresses.add(normalized);
           if (address.agentId !== agentId) return false;
@@ -97,15 +97,15 @@ export function readSavedGroupConnectionsForDisplay(selected: { agentId: string;
           if (machine === false) return false;
           const project = entry.projectId === projectId || entry.projectId === undefined && localHost === true && scope?.level === 'project' && scope.projectId === projectId
             || exclusion && entry.projectId === undefined && explicit !== undefined
-            || record(entry.autoProject) && entry.autoProject.projectId === projectId && localMachine(entry.autoProject.machine) === true;
+            || isRecord(entry.autoProject) && entry.autoProject.projectId === projectId && localMachine(entry.autoProject.machine) === true;
           if (machine !== true || !project) { ambiguous = true; return false; }
           relativeMemberAddress = hostMachine === undefined ? undefined : canonicalMemberAddress(entry.address, hostMachine === null && address.machine && machine === true ? address.machine : hostMachine);
           policyAddress = relativeMemberAddress;
           memberProjectId = id(entry.projectId) ? entry.projectId : localHost === true && scope?.level === 'project' ? scope.projectId : memberProjectId;
           return true;
         };
-        for (const e of m.explicit) { if (!record(e) || typeof e.addedAt !== 'string' || e.addedAt.length > 128 || !['durable', 'helper', 'quick'].includes(String(e.kind))) throw new Error('Invalid explicit member.'); if (relevant(e)) { if (explicit || !['durable', 'helper', 'quick'].includes(String(e.kind))) throw new Error('Ambiguous selected membership.'); explicit = e; } }
-        addresses.clear(); for (const e of m.excluded) { if (!record(e) || typeof e.excludedAt !== 'string' || e.excludedAt.length > 128) throw new Error('Invalid exclusion.'); if (relevant(e, true)) excluded = true; }
+        for (const e of m.explicit) { if (!isRecord(e) || typeof e.addedAt !== 'string' || e.addedAt.length > 128 || !['durable', 'helper', 'quick'].includes(String(e.kind))) throw new Error('Invalid explicit member.'); if (relevant(e)) { if (explicit || !['durable', 'helper', 'quick'].includes(String(e.kind))) throw new Error('Ambiguous selected membership.'); explicit = e; } }
+        addresses.clear(); for (const e of m.excluded) { if (!isRecord(e) || typeof e.excludedAt !== 'string' || e.excludedAt.length > 128) throw new Error('Invalid exclusion.'); if (relevant(e, true)) excluded = true; }
         const automatic = projectId !== DISPATCHER_PROJECT_ID && m.autoJoin && inScope === true && localHost === true && helper === false && disposed === false;
         const automaticUnknown = !explicit && !excluded && projectId !== DISPATCHER_PROJECT_ID && m.autoJoin && inScope !== false && localHost !== false && helper !== true && disposed !== true
           && (inScope === undefined || localHost === undefined || helper === undefined || disposed === undefined);
@@ -114,8 +114,8 @@ export function readSavedGroupConnectionsForDisplay(selected: { agentId: string;
         if (typeof g.name !== 'string' || !g.name || g.name.length > 1024) throw new Error('Invalid selected group name.');
         let disabled: unknown, switchSource: SavedGroupConnection['switchSource'] = 'absent';
         const key = policyAddress ?? (automatic ? agentId : undefined);
-        if (key !== undefined && record(m.disabledTools) && Object.prototype.hasOwnProperty.call(m.disabledTools, key)) { disabled = m.disabledTools[key]; switchSource = 'member'; }
-        else if (record(g.metadata) && Object.prototype.hasOwnProperty.call(g.metadata, 'defaultDisabledTools')) { disabled = g.metadata.defaultDisabledTools; switchSource = 'group'; }
+        if (key !== undefined && isRecord(m.disabledTools) && Object.prototype.hasOwnProperty.call(m.disabledTools, key)) { disabled = m.disabledTools[key]; switchSource = 'member'; }
+        else if (isRecord(g.metadata) && Object.prototype.hasOwnProperty.call(g.metadata, 'defaultDisabledTools')) { disabled = g.metadata.defaultDisabledTools; switchSource = 'group'; }
         const validTools = Array.isArray(disabled) && disabled.length <= 64 && disabled.every(id), toolList = validTools ? disabled as string[] : [], knownTools = toolList.filter((t) => (GROUP_PROJECT_TOOL_SUFFIXES as readonly string[]).includes(t));
         if (disabled !== undefined && !validTools) switchSource = 'invalid';
         const memberScope = scope && (relativeMemberAddress !== undefined || automatic)

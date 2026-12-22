@@ -17,10 +17,7 @@
 import type { TokenUsage } from '../../shared/chat';
 import { addTokenUsage, readClaudeUsage, readCodexUsage } from '../../shared/provider-usage';
 import type { UsageSource } from '../../shared/telemetry/helper-usage-contract';
-
-type Rec = Record<string, unknown>;
-
-const isRec = (v: unknown): v is Rec => typeof v === 'object' && v !== null && !Array.isArray(v);
+import { isRecord } from '../../shared/records';
 
 export interface HeadlessRunUsage {
   tokens: TokenUsage;
@@ -39,8 +36,8 @@ export class HeadlessUsageAccumulator {
   private sawAnonymous = false;
 
   note(event: unknown): void {
-    if (!isRec(event)) return;
-    const message = isRec(event.message) ? event.message : undefined;
+    if (!isRecord(event)) return;
+    const message = isRecord(event.message) ? event.message : undefined;
     if (event.type === 'assistant' && message) {
       const usage = readClaudeUsage(message.usage);
       if (!usage) return;

@@ -8,7 +8,7 @@ import { withAccess } from '../../shared/agent-access';
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import { validateStoredExecutionPolicy } from '../../shared/execution-policy';
 import { isListed, type ManagedTemplateSettings } from '../../shared/managed-agents-types';
-import { MANAGED_TEMPLATES_PREFIX as PREFIX, isTemplateDraft, templateObject as record, type TemplateTarget, type TemplateChange, type HostTemplate, type TemplateConsumer, type TemplateResult, type TemplateSummary } from '../../shared/remote-managed-templates';
+import { MANAGED_TEMPLATES_PREFIX as PREFIX, isTemplateDraft, type TemplateTarget, type TemplateChange, type HostTemplate, type TemplateConsumer, type TemplateResult, type TemplateSummary } from '../../shared/remote-managed-templates';
 import * as config from './agent-config';
 import * as projects from './project-store';
 import { getBaseDirPath } from './base-dir';
@@ -25,6 +25,7 @@ import { readTemplatePrimary } from './managed-template-files';
 import { grantKey, type TemplateGrant } from '../../shared/agent-grant-changes';
 import type { SettingsCommitPrecondition } from './settings-store';
 import { HostOperationError } from './annex-host-operations';
+import { isRecord } from '../../shared/records';
 const fail = (reason: string): never => { throw new HostOperationError(`${PREFIX}_${reason}`); };
 const hash = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const key = (projectId: string, agentId: string) => JSON.stringify([projectId, agentId]);
@@ -41,17 +42,17 @@ export function createManagedTemplateSource(overrides: Partial<ManagedTemplateSo
     current(); const root = deps.root(), settingsRoot = deps.settingsRoot(), stateFile = path.join(deps.stateDir(), 'state.json');
     let state = readTemplatePrimary(stateFile, true), grants = readTemplatePrimary(path.join(settingsRoot, 'agent-grants.json'), true);
     const accessFile = readTemplatePrimary(path.join(settingsRoot, 'free-agent-settings.json'), true);
-    if (accessFile.value !== null && !record(accessFile.value)) return fail('unavailable');
-    const rawMode = record(accessFile.value) ? accessFile.value.defaultMode : undefined;
+    if (accessFile.value !== null && !isRecord(accessFile.value)) return fail('unavailable');
+    const rawMode = isRecord(accessFile.value) ? accessFile.value.defaultMode : undefined;
     if (rawMode !== undefined && rawMode !== 'auto' && rawMode !== 'skip-all') return fail('unavailable');
     const mode = rawMode === 'auto' ? 'auto' : 'skip-all';
     const saved = state.value;
-    if (saved !== null && (!record(saved) || saved.version !== 1 || saved.templates !== undefined && !record(saved.templates))) return fail('unavailable');
-    const savedTemplates = record(saved) && record(saved.templates) ? saved.templates : {};
+    if (saved !== null && (!isRecord(saved) || saved.version !== 1 || saved.templates !== undefined && !isRecord(saved.templates))) return fail('unavailable');
+    const savedTemplates = isRecord(saved) && isRecord(saved.templates) ? saved.templates : {};
     const clean = (raw: unknown, id: string, builtin: boolean): HostTemplate => {
-      if (!record(raw)) return fail('unavailable');
-      if (record(raw.setup) && raw.setup.plugins !== undefined && (!Array.isArray(raw.setup.plugins) || raw.setup.plugins.length > 0)) return fail('unavailable');
-      const setup = record(raw.setup) ? Object.fromEntries(Object.entries(raw.setup).filter(([k]) => k !== 'plugins')) : raw.setup;
+      if (!isRecord(raw)) return fail('unavailable');
+      if (isRecord(raw.setup) && raw.setup.plugins !== undefined && (!Array.isArray(raw.setup.plugins) || raw.setup.plugins.length > 0)) return fail('unavailable');
+      const setup = isRecord(raw.setup) ? Object.fromEntries(Object.entries(raw.setup).filter(([k]) => k !== 'plugins')) : raw.setup;
       const draft = { name: raw.name, description: raw.description ?? '', setup, settings: raw.settings ?? {} };
       if (!isTemplateDraft(draft)) return fail('unavailable'); validateStoredExecutionPolicy(draft.settings);
       return { id, builtin, ...structuredClone(draft), settings: withAccess(draft.settings, mode) };
@@ -75,7 +76,7 @@ export function createManagedTemplateSource(overrides: Partial<ManagedTemplateSo
         for (const project of registered.projects) {
           const file = readTemplatePrimary(path.join(project.path, '.clubhouse', 'agents.json'), true);
           const raw = file.value ?? [];
-          if (!Array.isArray(raw) || raw.some(a => !record(a) || typeof a.id !== 'string' || typeof a.name !== 'string') || new Set(raw.map(a => a.id)).size !== raw.length) throw new Error('unavailable');
+          if (!Array.isArray(raw) || raw.some(a => !isRecord(a) || typeof a.id !== 'string' || typeof a.name !== 'string') || new Set(raw.map(a => a.id)).size !== raw.length) throw new Error('unavailable');
           // The primary policy is independent evidence: a warm cache must never conceal corruption on disk.
           const savedPolicies = new Map(raw.map(agent => {
             try { validateStoredExecutionPolicy(agent); return [agent.id, true] as const; }
@@ -165,7 +166,7 @@ export function createManagedTemplateSource(overrides: Partial<ManagedTemplateSo
             const observed = readTemplatePrimary(which === 'state' ? stateFile : path.join(settingsRoot, 'agent-grants.json'));
             if (hash(observed.value) !== hash(candidate)) throw new Error('unconfirmed');
             if (which === 'state') {
-              if (!record(candidate) || !record(candidate.templates)) throw new Error('unconfirmed');
+              if (!isRecord(candidate) || !isRecord(candidate.templates)) throw new Error('unconfirmed');
               if (!templateId) { const added = Object.keys(candidate.templates).filter(id => !Object.prototype.hasOwnProperty.call(savedTemplates, id)); if (added.length !== 1) throw new Error('unconfirmed'); templateId = added[0]; }
               state = observed;
             } else grants = observed;
@@ -231,7 +232,7 @@ export function createManagedTemplateSource(overrides: Partial<ManagedTemplateSo
           templateId = savedTemplate.id; check(); templateSaved = true;
           for (const project of projectSources.filter(p => p.accepted)) { check(); await deps.flush(project.project.path); check(); }
           for (const row of records) if (row.setup !== 'unknown' && row.settings !== 'unknown') row.persistence = 'observed';
-          const observed = record(state.value) && record(state.value.templates) && templateId ? clean(state.value.templates[templateId], templateId, false) : null;
+          const observed = isRecord(state.value) && isRecord(state.value.templates) && templateId ? clean(state.value.templates[templateId], templateId, false) : null;
           if (!observed) return fail('unavailable');
           const result: TemplateResult = { templateId, templateRevision: templateContentRevision(observed), template: 'saved', complete: records.every(r => r.persistence === 'observed'), consumers: records };
           return { applied: true as const, result };

@@ -1,3 +1,4 @@
+import { isRecord } from './records';
 /**
  * The Annex Network channel (#3060): what one member may tell another about the
  * network, and nothing else.
@@ -93,10 +94,6 @@ export type ParseResult =
 const FINGERPRINT = /^[0-9a-f]{2}(:[0-9a-f]{2}){15,31}$/i;
 const CERT_FINGERPRINT = /^[0-9a-f]{2}(:[0-9a-f]{2}){31}$/i;
 
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 function onlyKeys(value: Record<string, unknown>, allowed: readonly string[]): boolean {
   return Object.keys(value).every((k) => allowed.includes(k));
 }
@@ -128,7 +125,7 @@ function isPairingId(value: unknown): boolean {
 }
 
 function isMember(value: unknown): value is NetworkMember {
-  if (!isObject(value) || !onlyKeys(value, MEMBER_KEYS)) return false;
+  if (!isRecord(value) || !onlyKeys(value, MEMBER_KEYS)) return false;
   if (typeof value.fingerprint !== 'string' || !FINGERPRINT.test(value.fingerprint)) return false;
   if (!isText(value.publicKey, 512)) return false;
   if (typeof value.certFingerprint !== 'string' || !CERT_FINGERPRINT.test(value.certFingerprint)) return false;
@@ -141,7 +138,7 @@ function isMember(value: unknown): value is NetworkMember {
 }
 
 function isRemoval(value: unknown): value is NetworkRemoval {
-  return isObject(value) && onlyKeys(value, ['fingerprint', 'removedAt', 'pairingId', 'joinedAt'])
+  return isRecord(value) && onlyKeys(value, ['fingerprint', 'removedAt', 'pairingId', 'joinedAt'])
     && typeof value.fingerprint === 'string' && FINGERPRINT.test(value.fingerprint) && isTime(value.removedAt)
     && isPairingId(value.pairingId) && (value.joinedAt === undefined || isTime(value.joinedAt));
 }
@@ -155,7 +152,7 @@ export function parseNetworkMessage(raw: string | Buffer): ParseResult {
   if (size > NETWORK_MESSAGE_MAX_BYTES) return { ok: false, reason: 'too-large' };
   let data: unknown;
   try { data = JSON.parse(typeof raw === 'string' ? raw : raw.toString('utf8')); } catch { return { ok: false, reason: 'not-json' }; }
-  if (!isObject(data)) return { ok: false, reason: 'malformed' };
+  if (!isRecord(data)) return { ok: false, reason: 'malformed' };
   if (!NETWORK_MESSAGE_TYPES.includes(data.type as NetworkMessageType)) return { ok: false, reason: 'not-membership' };
   if (data.v !== NETWORK_PROTOCOL_VERSION) return { ok: false, reason: 'version' };
 

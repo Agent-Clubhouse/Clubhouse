@@ -12,6 +12,7 @@
 import type { ControlFeature } from '../../shared/annex-control-protocol';
 import { appLog } from './log-service';
 import { createPeerReconnectScheduler, type PeerReconnectScheduler } from './peer-reconnect-scheduler';
+import { isRecord } from '../../shared/records';
 
 export interface ReplicaChange { source?: string; recordsChanged: boolean }
 type ReplicaPage<R> = { records: R[]; next?: string };
@@ -69,7 +70,6 @@ export interface ReplicaNetworkOptions {
   /** Optional exchange for an online peer whose capability probe reported no support. */
   onUnsupported?(machine: string, current: () => boolean): Promise<void>;
 }
-const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 export const replicaCapabilities = (spec: Pick<ReplicaSpec<unknown>, 'pageSize'>) => ({ version: 1 as const, maxRecords: spec.pageSize });
@@ -77,7 +77,7 @@ export const replicaCapabilities = (spec: Pick<ReplicaSpec<unknown>, 'pageSize'>
 /** Called only after annex-server authenticates a currently pinned member desktop. */
 export async function receiveReplica<R>(spec: ReplicaSpec<R>, store: Pick<ReplicaStore<R>, 'migrate' | 'merge' | 'page'>, source: string, raw: unknown, current: () => boolean): Promise<Record<string, unknown>> {
   const changed = `${capital(spec.noun)} pairing changed.`;
-  if (!object(raw) || raw.version !== 1 || Object.keys(raw).some((k) => !['version', 'records', 'after', 'read'].includes(k))
+  if (!isRecord(raw) || raw.version !== 1 || Object.keys(raw).some((k) => !['version', 'records', 'after', 'read'].includes(k))
     || raw.read !== undefined && typeof raw.read !== 'boolean'
     || raw.after !== undefined && (typeof raw.after !== 'string' || raw.after.length > 2300)) throw new Error(`Invalid ${spec.plural} request.`);
   const records = raw.records === undefined ? [] : spec.parseIncoming(raw.records, spec.pageSize);
@@ -129,7 +129,7 @@ export async function exchangeReplica<R>(
     if (++pages > Math.ceil(spec.maxRecords / spec.pageSize) + 1) throw new Error(`Too many ${spec.noun} pages.`);
     const response = await post(spec.syncPath, { version: 1, ...(after !== undefined && { after }) });
     const body = response.body;
-    if (response.status !== 200 || !object(body) || body.version !== 1
+    if (response.status !== 200 || !isRecord(body) || body.version !== 1
       || body.next !== undefined && (typeof body.next !== 'string' || body.next.length > 2300 || after !== undefined && body.next <= after)) throw new Error(`Invalid ${spec.noun} sync response.`);
     const rows = spec.parse(body.records, spec.pageSize);
     // Cursors describe the original page, including records skipped for clock skew.
@@ -178,7 +178,7 @@ export function startReplicaNetwork<R>(spec: ReplicaSpec<R>, store: ReplicaStore
           if (probe.status !== 404 && probe.status !== 200) throw new Error(`${Noun} capability probe answered ${probe.status}.`);
           capability = {
             pairing,
-            supported: probe.status === 200 && object(probe.body) && probe.body.version === 1
+            supported: probe.status === 200 && isRecord(probe.body) && probe.body.version === 1
               && typeof probe.body.maxRecords === 'number' && probe.body.maxRecords >= spec.pageSize,
           };
           capabilities.set(machine, capability);

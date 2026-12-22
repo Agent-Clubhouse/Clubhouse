@@ -3,6 +3,7 @@ import tseslint from 'typescript-eslint';
 import importX from 'eslint-plugin-import-x';
 import { catchMustReport } from './eslint-rules/catch-must-report.mjs';
 import { noE2eWaitForTimeout, loadE2eWaitForTimeoutBaseline } from './eslint-rules/no-e2e-wait-for-timeout.mjs';
+import { noHelperCopies } from './eslint-rules/no-helper-copies.mjs';
 import { noMessageLiteralMatch, loadMessageLiteralMatchBaseline } from './eslint-rules/no-message-literal-match.mjs';
 import { noProviderIdComparison, loadProviderIdComparisonBaseline, PROVIDER_ID_COMPARISON_FILES, PROVIDER_ID_COMPARISON_IGNORES } from './eslint-rules/no-provider-id-comparison.mjs';
 import { noProductionSourceRead, loadSourceReadBaseline, sourceReadInventoryHash } from './eslint-rules/no-production-source-read.mjs';
@@ -361,6 +362,13 @@ export default tseslint.config(
     rules: {
       'clubhouse-errors/no-message-literal-match': ['error', { baseline: loadMessageLiteralMatchBaseline() }],
     },
+  },
+  {
+    // Fixtures keep what older versions had, and voice code imports only what test/voice-approval-boundary.test.ts lists.
+    files: ['src/**/*.ts', 'src/**/*.tsx'],
+    ignores: ['src/shared/records.ts', 'src/shared/error-text.ts', '**/*.test.ts', '**/*.test.tsx', '**/*.fixture.ts', '**/__fixtures__/**', 'src/main/services/voice/**'],
+    plugins: { 'clubhouse-helpers': { rules: { 'no-helper-copies': noHelperCopies } } },
+    rules: { 'clubhouse-helpers/no-helper-copies': 'error' },
   },
   {
     // Behaviour comes from ProviderDescriptor or OrchestratorProvider, not from

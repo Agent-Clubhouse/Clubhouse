@@ -16,9 +16,7 @@ import { helperAutoRuleStatus, isHelperAutoRuleChange } from '../../../../shared
 import { registerGlobalTool } from '../tool-registry';
 import { HelperRoutingError, readHelperRouting, updateHelperPresets } from '../../helper-routing';
 import { PRESET_PROVIDERS, type HelperRoutingUpdate } from '../../../../shared/helper-routing';
-import type { McpToolResult } from '../types';
-
-const json = (value: unknown, isError = false): McpToolResult => ({ content: [{ type: 'text', text: JSON.stringify(value) }], ...(isError && { isError: true }) });
+import { compactResult } from '../tool-result';
 
 /** Presets and provider-rule CRUD share this existing app-settings write tool. */
 function parseUpdate(args: Record<string, unknown>): HelperRoutingUpdate | string {
@@ -54,7 +52,7 @@ export function registerHelperPresetTools(): void {
     },
     async () => {
       const settings = await readHelperRouting();
-      return json({ revision: settings.revision, providers: settings.providers });
+      return compactResult({ revision: settings.revision, providers: settings.providers });
     },
     { grant: { actions: ['settings.app.read'], target: 'app' } },
   );
@@ -89,13 +87,13 @@ export function registerHelperPresetTools(): void {
     },
     async (_agentId, args) => {
       const update = parseUpdate(args);
-      if (typeof update === 'string') return json({ ok: false, code: 'invalid_helper_routing', message: update }, true);
+      if (typeof update === 'string') return compactResult({ ok: false, code: 'invalid_helper_routing', message: update }, true);
       try {
         const settings = await updateHelperPresets(update, { surface: 'mcp' });
-        return json({ ok: true, revision: settings.revision, providers: settings.providers, ...(update.autoRule && { rules: settings.autoRules?.rules ?? [] }) });
+        return compactResult({ ok: true, revision: settings.revision, providers: settings.providers, ...(update.autoRule && { rules: settings.autoRules?.rules ?? [] }) });
       } catch (err) {
         if (err instanceof HelperRoutingError) {
-          return json({ ok: false, code: err.code, message: err.message, ...(err.settings && { revision: err.settings.revision, providers: err.settings.providers, ...(update.autoRule && { rules: err.settings.autoRules?.rules ?? [] }) }) }, true);
+          return compactResult({ ok: false, code: err.code, message: err.message, ...(err.settings && { revision: err.settings.revision, providers: err.settings.providers, ...(update.autoRule && { rules: err.settings.autoRules?.rules ?? [] }) }) }, true);
         }
         throw err;
       }
@@ -111,7 +109,7 @@ function registerHelperAutoRuleTools(): void {
     inputSchema: { type: 'object', properties: {} },
   }, async () => {
     const settings = await readHelperRouting();
-    return json({ revision: settings.revision, serverTime: settings.serverTime,
+    return compactResult({ revision: settings.revision, serverTime: settings.serverTime,
       rules: (settings.autoRules?.rules ?? []).map((rule) => ({ ...rule, status: helperAutoRuleStatus(rule, Date.parse(settings.serverTime)) })) });
   }, { grant: { actions: ['settings.app.read'], target: 'app' } });
 

@@ -22,6 +22,7 @@ import type { GroupProjectMemberKind } from '../../shared/group-project-types';
 import { NoticeDirectoryFlusher } from './group-project-notice-ledger/durability';
 import { renameWithRetry } from './atomic-rename-retry';
 import { appLog } from './log-service';
+import { isRecord } from '../../shared/records';
 
 const LEDGER_FILENAME = 'group-project-delivery-ledger.json';
 const SIDECAR_FILENAME = 'group-project-delivery-ledger.compacted.ndjson';
@@ -357,10 +358,6 @@ export function deliveryFenceKey(boardIncarnation: string, postId: string, machi
   return `${boardIncarnation}\u0000${postId}\u0000${machineId}\u0000${agentId}`;
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
 function canonicalPostIds(postIds: readonly string[]): string[] {
   const unique = new Set<string>();
   for (const id of postIds) {
@@ -384,12 +381,12 @@ function sanitizePostSeqs(postIds: readonly string[], postSeqs?: Record<string, 
 }
 
 function validateRecord(raw: unknown): DeliveryAttemptRecord {
-  if (!isPlainRecord(raw)) throw new DeliveryLedgerUnavailableError('Invalid delivery ledger record.');
+  if (!isRecord(raw)) throw new DeliveryLedgerUnavailableError('Invalid delivery ledger record.');
   if (raw.version !== LEDGER_VERSION) throw new DeliveryLedgerUnavailableError('Unsupported delivery ledger record version.');
   if (typeof raw.attemptId !== 'string' || !raw.attemptId.trim()) throw new DeliveryLedgerUnavailableError('Invalid delivery attempt id.');
   if (typeof raw.groupProjectId !== 'string' || !raw.groupProjectId.trim()) throw new DeliveryLedgerUnavailableError('Invalid groupProjectId in delivery ledger.');
   if (!isValidBoardIncarnation(raw.boardIncarnation)) throw new DeliveryLedgerUnavailableError('Invalid boardIncarnation in delivery ledger.');
-  if (!isPlainRecord(raw.recipient)) throw new DeliveryLedgerUnavailableError('Invalid recipient in delivery ledger.');
+  if (!isRecord(raw.recipient)) throw new DeliveryLedgerUnavailableError('Invalid recipient in delivery ledger.');
   if (!isValidLocalMachineId(raw.recipient.machineId)) throw new DeliveryLedgerUnavailableError('Invalid recipient machineId in delivery ledger.');
   if (typeof raw.recipient.agentId !== 'string' || !raw.recipient.agentId.trim()) throw new DeliveryLedgerUnavailableError('Invalid recipient agentId in delivery ledger.');
   if (!VALID_KINDS.has(raw.recipient.kind as GroupProjectMemberKind)) throw new DeliveryLedgerUnavailableError('Invalid recipient kind in delivery ledger.');
@@ -413,7 +410,7 @@ function validateRecord(raw: unknown): DeliveryAttemptRecord {
 
   let postSeqs: Record<string, number> | undefined;
   if (raw.postSeqs !== undefined) {
-    if (!isPlainRecord(raw.postSeqs)) throw new DeliveryLedgerUnavailableError('Invalid postSeqs in delivery ledger.');
+    if (!isRecord(raw.postSeqs)) throw new DeliveryLedgerUnavailableError('Invalid postSeqs in delivery ledger.');
     postSeqs = {};
     for (const [k, v] of Object.entries(raw.postSeqs)) {
       if (!isValidPostId(k) || typeof v !== 'number' || !Number.isSafeInteger(v) || v < 0) {
@@ -446,7 +443,7 @@ function validateRecord(raw: unknown): DeliveryAttemptRecord {
 }
 
 function validateCompactedSummary(raw: unknown): CompactedRecipientSummary {
-  if (!isPlainRecord(raw)) throw new DeliveryLedgerUnavailableError('Invalid compacted summary in delivery ledger.');
+  if (!isRecord(raw)) throw new DeliveryLedgerUnavailableError('Invalid compacted summary in delivery ledger.');
   if (typeof raw.groupProjectId !== 'string' || !raw.groupProjectId.trim()) throw new DeliveryLedgerUnavailableError('Invalid groupProjectId in compacted summary.');
   if (!isValidBoardIncarnation(raw.boardIncarnation)) throw new DeliveryLedgerUnavailableError('Invalid boardIncarnation in compacted summary.');
   if (!isValidLocalMachineId(raw.machineId)) throw new DeliveryLedgerUnavailableError('Invalid machineId in compacted summary.');
@@ -460,7 +457,7 @@ function validateCompactedSummary(raw: unknown): CompactedRecipientSummary {
 
   let unfencedSeqs: Record<string, number> | undefined;
   if (raw.unfencedSeqs !== undefined) {
-    if (!isPlainRecord(raw.unfencedSeqs)) throw new DeliveryLedgerUnavailableError('Invalid unfencedSeqs in compacted summary.');
+    if (!isRecord(raw.unfencedSeqs)) throw new DeliveryLedgerUnavailableError('Invalid unfencedSeqs in compacted summary.');
     unfencedSeqs = {};
     for (const [k, v] of Object.entries(raw.unfencedSeqs)) {
       if (!isValidPostId(k) || typeof v !== 'number' || !Number.isSafeInteger(v) || v < 0) {
@@ -481,7 +478,7 @@ function validateCompactedSummary(raw: unknown): CompactedRecipientSummary {
 }
 
 function validateLedger(raw: unknown): PersistedDeliveryLedger {
-  if (!isPlainRecord(raw) || raw.version !== LEDGER_VERSION || !Array.isArray(raw.attempts)) {
+  if (!isRecord(raw) || raw.version !== LEDGER_VERSION || !Array.isArray(raw.attempts)) {
     throw new DeliveryLedgerUnavailableError('Invalid or unsupported delivery ledger format.');
   }
   const seenIds = new Set<string>();
@@ -511,7 +508,7 @@ function validateLedger(raw: unknown): PersistedDeliveryLedger {
 }
 
 function validateSidecarRecord(raw: unknown): CompactedSidecarRecord {
-  if (!isPlainRecord(raw) || raw.version !== LEDGER_VERSION) {
+  if (!isRecord(raw) || raw.version !== LEDGER_VERSION) {
     throw new DeliveryLedgerUnavailableError('Invalid delivery sidecar record.');
   }
   if (raw.kind === 'delta') {

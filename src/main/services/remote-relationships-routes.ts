@@ -1,6 +1,7 @@
 /** Isolated HTTP operation boundary; annex-server supplies its original authenticated scope. */
 import { REMOTE_RELATIONSHIP_CAPABILITY, parseRelationshipAction, parseRelationshipAdmission, parseRelationshipSelection } from '../../shared/remote-relationships';
 import { RelationshipError, RemoteRelationships } from './remote-relationships';
+import { isRecord } from '../../shared/records';
 
 export const RELATIONSHIP_REQUEST_MAX_BYTES = 16 * 1024;
 export interface RelationshipAuthority {
@@ -18,7 +19,6 @@ export interface RelationshipRouteRequest {
 export interface RelationshipRouteResponse { status: number; body: unknown; headers: { 'cache-control': 'no-store' } }
 const response = (status: number, body: unknown): RelationshipRouteResponse => ({ status, body, headers: { 'cache-control': 'no-store' } });
 const invalid = () => new RelationshipError('invalid_relationship_request', 400);
-const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 function exactKeys(value: Record<string, unknown>, keys: string[]) {
   if (Object.keys(value).length !== keys.length || keys.some(key => !Object.prototype.hasOwnProperty.call(value, key))) throw invalid();
 }
@@ -39,7 +39,7 @@ async function body(request: RelationshipRouteRequest): Promise<Record<string, u
   let parsed: unknown;
   try { parsed = JSON.parse(Buffer.from(bytes).toString('utf8')); }
   catch { throw invalid(); } // telemetry-exempt: a structured invalid-request response reaches the caller.
-  if (!object(parsed)) throw invalid();
+  if (!isRecord(parsed)) throw invalid();
   return parsed;
 }
 function parse<T>(fn: () => T): T {
@@ -92,7 +92,7 @@ export async function dispatchRelationshipRoute(service: RemoteRelationships, re
       default: throw invalid();
     }
     current();
-    return response(object(value) && value.state === 'pending' ? 202 : 200, value);
+    return response(isRecord(value) && value.state === 'pending' ? 202 : 200, value);
   } catch (error) {
     // telemetry-exempt: explicit bounded public state; never return service/OS/private diagnostics.
     if (!scope) return response(403, { error: 'relationship_authorization_revoked' });

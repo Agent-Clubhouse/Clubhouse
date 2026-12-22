@@ -5,33 +5,33 @@ import { ASSET_CATALOG_VERSION } from '../../../shared/asset-catalog-types';
 import type { DisplayReceipt } from '../display-settings';
 import { peekMetadataFileForDisplay, peekMetadataFileForDisplaySync, type PeekedSettings } from '../settings-store';
 import { isAssetId } from './validation';
+import { isRecord } from '../../../shared/records';
 
 export const CATALOG_DISPLAY_MAX_BYTES = 4 * 1024 * 1024;
 export const CATALOG_DISPLAY_MAX_HEADS = 100;
 export interface DisplayPartHead { id: string; kind: 'block' | 'skill' | 'mcp'; name: string; revision: number; builtin: boolean; skillName?: string }
 type Assets = Record<string, unknown>;
-const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const unavailable = (): never => { throw new Error('Managed display catalog metadata is unavailable.'); };
 function assets(raw: PeekedSettings): Assets {
   if (raw === 'missing') return {};
-  if (raw === 'unreadable' || (raw.version !== 2 && raw.version !== ASSET_CATALOG_VERSION) || !record(raw.assets)) return unavailable();
+  if (raw === 'unreadable' || (raw.version !== 2 && raw.version !== ASSET_CATALOG_VERSION) || !isRecord(raw.assets)) return unavailable();
   return raw.assets;
 }
 function selected(index: Assets, id: string): { head: DisplayPartHead | null; stamp: string } {
   if (!isAssetId(id)) return unavailable();
   if (!Object.prototype.hasOwnProperty.call(index, id)) return { head: null, stamp: 'missing' };
   const entry = index[id];
-  if (!record(entry) || entry.id !== id || !['block', 'skill', 'mcp'].includes(String(entry.kind))
-    || typeof entry.name !== 'string' || !entry.name || entry.name.length > 2048 || !record(entry.source)
+  if (!isRecord(entry) || entry.id !== id || !['block', 'skill', 'mcp'].includes(String(entry.kind))
+    || typeof entry.name !== 'string' || !entry.name || entry.name.length > 2048 || !isRecord(entry.source)
     || !['user', 'builtin', 'import', 'plugin', 'project', 'copy', 'managed-plugin-import'].includes(String(entry.source.kind))
     || !Number.isSafeInteger(entry.headRevision) || (entry.headRevision as number) < 1 || !Array.isArray(entry.revisions)) return unavailable();
   if (entry.deletedAt !== undefined) {
     if (typeof entry.deletedAt !== 'string' || !entry.deletedAt) return unavailable();
     return { head: null, stamp: 'missing' };
   }
-  const heads = entry.revisions.filter((revision) => record(revision) && revision.revision === entry.headRevision);
-  if (heads.length !== 1 || !record(heads[0]) || typeof heads[0].contentHash !== 'string' || !/^[0-9a-f]{64}$/.test(heads[0].contentHash)
-    || !record(heads[0].projection) || heads[0].projection.kind !== entry.kind) return unavailable();
+  const heads = entry.revisions.filter((revision) => isRecord(revision) && revision.revision === entry.headRevision);
+  if (heads.length !== 1 || !isRecord(heads[0]) || typeof heads[0].contentHash !== 'string' || !/^[0-9a-f]{64}$/.test(heads[0].contentHash)
+    || !isRecord(heads[0].projection) || heads[0].projection.kind !== entry.kind) return unavailable();
   const skillName = heads[0].projection.skillName;
   if (entry.kind === 'skill' && (typeof skillName !== 'string' || !skillName || skillName.length > 2048)) return unavailable();
   // Only a digest is retained by the outgoing receipt; no entry/config object.
@@ -74,7 +74,7 @@ export async function readSetupLibraryForDisplay(dir: string) {
   const stamp = createHash('sha256').update(JSON.stringify(snapshot)).digest('hex');
   const parts = Object.keys(snapshot).flatMap(id => {
     const entry = snapshot[id];
-    if (record(entry) && !['block', 'skill', 'mcp'].includes(String(entry.kind))) return [];
+    if (isRecord(entry) && !['block', 'skill', 'mcp'].includes(String(entry.kind))) return [];
     const value = selected(snapshot, id).head; return value ? [value] : [];
   });
   return { parts, receipt: { current: () => { try {

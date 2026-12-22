@@ -14,8 +14,7 @@ import { AUTO_OPTIMIZE_PENDING, AutoOptimizeControls, focusHelperPreset, HelperP
 import { orderedProviders } from './helper-auto-pick';
 import { SettingsBlock, SettingsField, SettingsPage, SettingsSection, settingsError, settingsHelp, settingsInput } from './SettingsLayout';
 import { remoteControlReason } from './remoteCapabilityReasons';
-
-const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+import { errorText } from '../../../shared/error-text';
 
 function resetPreview(providers: HelperRoutingSettings['providers']): Record<string, Partial<Record<AutoLevel, null>>> {
   const preview: Record<string, Partial<Record<AutoLevel, null>>> = Object.create(null);
@@ -113,7 +112,7 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
       // telemetry-exempt: the remote read error is shown in Settings.
       observation.reject();
       if (attempt === attemptRef.current) {
-        setReadError(messageOf(e));
+        setReadError(errorText(e));
         setRulesRead({ owner, loading: false });
         setBudgetRead({ owner, loading: false });
       }
@@ -163,7 +162,7 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
       setNotice('Host confirmed the helper presets.');
     } catch (e) {
       // telemetry-exempt: the remote command error is shown in Settings.
-      setError(messageOf(e));
+      setError(errorText(e));
     } finally {
       if (savesPreset) setPreviewMode(undefined);
       setBusy(false);

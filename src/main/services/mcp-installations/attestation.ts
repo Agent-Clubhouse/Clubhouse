@@ -1,12 +1,9 @@
 import { createHash, createPublicKey, verify, type KeyObject } from 'node:crypto';
 import { isRandomId, randomId, snapshotBinding, snapshotTarget, TYPES, type Binding } from './host-entry';
 import { bounded, fenced, live, type Operation } from './oauth';
+import { isRecord } from '../../../shared/records';
 
 type Json = Record<string, unknown>;
-
-function object(value: unknown): value is Json {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
 
 function exact(value: Json, keys: string[]): boolean {
   return Object.keys(value).length === keys.length && keys.every(key => Object.prototype.hasOwnProperty.call(value, key));
@@ -17,10 +14,10 @@ function parse(text: string): Json {
   const members = text.replace(/"(?:[^"\\]|\\.)*"/g, '').split(':').length - 1;
   let count = 0;
   const parsed: unknown = JSON.parse(text, (_key, value: unknown) => {
-    if (object(value)) count += Object.keys(value).length;
+    if (isRecord(value)) count += Object.keys(value).length;
     return value;
   });
-  if (!object(parsed) || count !== members) throw new Error('invalid-object');
+  if (!isRecord(parsed) || count !== members) throw new Error('invalid-object');
   return parsed;
 }
 
@@ -45,7 +42,7 @@ function parseKeys(raw: string): Map<string, VerificationKey> {
   if (!Array.isArray(keys) || keys.length > 64) throw new Error('invalid-key-set');
   const result = new Map<string, VerificationKey>();
   for (const item of keys) {
-    if (!object(item) || Object.keys(item).some(k => !['kid', 'alg', 'use', 'key_ops', 'kty', 'crv', 'x', 'y'].includes(k))
+    if (!isRecord(item) || Object.keys(item).some(k => !['kid', 'alg', 'use', 'key_ops', 'kty', 'crv', 'x', 'y'].includes(k))
       || typeof item.kid !== 'string' || !item.kid || result.has(item.kid)
       || item.kty !== 'EC' || item.crv !== 'P-256' || !isRandomId(item.x) || !isRandomId(item.y)
       || (item.alg !== undefined && item.alg !== 'ES256') || (item.use !== undefined && item.use !== 'sig')
@@ -154,7 +151,7 @@ export class ServiceVerifier {
         'generation', 'cnf', 'nonce', 'iat', 'exp', 'jti', 'status', ...(receipt ? ['request_id', 'coverage', 'revoked_at'] : [])])
         || c.v !== 1 || c.iss !== b.pins.issuer || c.aud !== b.clientId || c.client_id !== b.clientId
         || c.installation_id !== b.serviceId || c.resource !== b.pins.resource
-        || !object(c.cnf) || !exact(c.cnf, ['jkt']) || c.cnf.jkt !== b.jkt
+        || !isRecord(c.cnf) || !exact(c.cnf, ['jkt']) || c.cnf.jkt !== b.jkt
         || c.nonce !== nonce || typeof c.jti !== 'string' || !c.jti || c.status !== (receipt ? 'revoked' : 'active')
         || typeof c.iat !== 'number' || typeof c.exp !== 'number' || !Number.isSafeInteger(c.iat)
         || !Number.isSafeInteger(c.exp) || c.iat < issuedAt - 5 || c.iat > now + 5

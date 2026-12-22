@@ -11,6 +11,7 @@ import {
   isValidParityId,
 } from '../../shared/remote-agent-parity';
 import { parityCall, type ParityTransport } from './annex-parity-call';
+import { isPlainRecord } from '../../shared/records';
 
 export type AgentReadsTransport = ParityTransport;
 
@@ -29,12 +30,6 @@ const VALID_SCOPE_STATES = new Set<CliConfigState>([
 const SCOPES_KEYS = new Set(['status', 'scopes']);
 const SCOPE_KEYS = new Set(['scope', 'owner', 'readOnly', 'label', 'file', 'state', 'values']);
 const VALUE_KEYS = new Set(['key', 'value']);
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
 
 function hasExactKeys(record: Record<string, unknown>, expected: ReadonlySet<string>): boolean {
   const keys = Object.keys(record);

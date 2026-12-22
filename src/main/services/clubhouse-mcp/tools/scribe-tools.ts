@@ -56,6 +56,7 @@ import { registerGlobalTool } from '../tool-registry';
 import type { McpToolResult } from '../types';
 import { deliverToDispatcher } from './dispatcher-delivery';
 import { McpArgError, optionalNumber, optionalString, requireString } from './validation';
+import { jsonResult } from '../tool-result';
 
 const EVIDENCE_REF_ITEM_SCHEMA = {
   type: 'object',
@@ -104,13 +105,6 @@ const COMMON_FILTER_PROPERTIES = {
   offset: { type: 'number', minimum: 0, description: 'Pagination offset (default 0).' },
   maxResponseBytes: { type: 'number', minimum: 256, maximum: 262144, description: 'Maximum UTF-8 payload bytes (default 65536).' },
 };
-
-function jsonResult(value: unknown, isError = false): McpToolResult {
-  return {
-    content: [{ type: 'text', text: JSON.stringify(value, null, 2) }],
-    ...(isError ? { isError: true } : {}),
-  };
-}
 
 function errorResult(code: string, message: string): McpToolResult {
   return jsonResult({ error: { code, message } }, true);

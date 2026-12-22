@@ -8,6 +8,7 @@ import type { DisplayReceipt, DisplayValue } from './display-settings';
 import { readReadOnlyPrimaryMetadata, createReadOnlyMetadataBudget, ReadOnlyMetadataLimitError } from './read-only-agent-target-witness';
 import { display } from './remote-details-presentation';
 import { hasAsciiControl } from '../../shared/ascii-control';
+import { isRecord } from '../../shared/records';
 export const DISPLAY_REGISTERED_ROOT_PAGE = 16;
 export const DISPLAY_REGISTERED_ROOT_ROWS = 4096;
 export interface RegisteredProjectDisplayRoot { id: string; path: string; name: DisplayValue<string> }
@@ -24,7 +25,6 @@ export interface RegisteredProjectDisplayRoots {
   nextOffset: number | null;
   receipt: DisplayReceipt;
 }
-const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const id = (v: unknown): v is string => typeof v === 'string' && !!v.trim() && v.length <= 200 && !hasAsciiControl(v);
 const folder = (v: unknown): v is string => typeof v === 'string' && !!v && v.length <= 4096 && path.isAbsolute(v) && !v.includes('\0');
 const current = (r: DisplayReceipt) => { try { return r.current(); } catch { return false; } };
@@ -49,14 +49,14 @@ export function readRegisteredProjectRootsForDisplay(selected: { projectId: stri
   const base = getBaseDirPath();
   try {
     const snapshot = readReadOnlyPrimaryMetadata(base, 'projects.json', { budget: createReadOnlyMetadataBudget() });
-    const rows = Array.isArray(snapshot.raw) ? snapshot.raw : record(snapshot.raw) && snapshot.raw.version === 1 ? snapshot.raw.projects : undefined;
+    const rows = Array.isArray(snapshot.raw) ? snapshot.raw : isRecord(snapshot.raw) && snapshot.raw.version === 1 ? snapshot.raw.projects : undefined;
     if (!Array.isArray(rows)) return unknown('unreadable');
     if (rows.length > DISPLAY_REGISTERED_ROOT_ROWS) return unknown('limit');
     const ids = new Set<string>(), paths = new Set<string>(), projectPaths = new Map<string, string>(), page: RegisteredProjectDisplayRoot[] = [];
     let found = false, relatedProject: RegisteredProjectDisplayRoot | undefined;
     for (let index = 0; index < rows.length; index++) {
       const row = rows[index];
-      if (!record(row) || !id(row.id) || !folder(row.path) || ids.has(row.id) || paths.has(row.path)) return unknown('unreadable');
+      if (!isRecord(row) || !id(row.id) || !folder(row.path) || ids.has(row.id) || paths.has(row.path)) return unknown('unreadable');
       ids.add(row.id); paths.add(row.path); projectPaths.set(row.id, row.path); if (row.id === projectId && row.path === projectPath) found = true;
       const inPage = index >= offset && index < offset + DISPLAY_REGISTERED_ROOT_PAGE;
       if (!inPage && row.path !== relatedProjectPath) continue;

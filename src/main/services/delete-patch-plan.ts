@@ -22,10 +22,10 @@ import { captureOriginalPatchSourceSequence } from './delete-patch-sequence-sour
 import type { PatchRemovalProgressReceipt } from './delete-patch-removal';
 import { compareStoppedPatchRows, type StoppedPatchTarget } from './delete-patch-exit-rows';
 import { captureDeletePatchNativeMetadata } from './delete-patch-native-metadata';
+import { isRecord } from '../../shared/records';
 
 export class DeletePatchPlanError extends Error { constructor(readonly code: string) { super(code); } }
 const fail = (code = 'patch_plan_changed'): never => { throw new DeletePatchPlanError(code); };
-const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const text = (v: unknown, max = 256): v is string => typeof v === 'string' && v.length > 0 && v.length <= max && !v.includes('\0');
 const hash = (v: unknown) => createHash('sha256').update(canonical(v)).digest('hex');
 const key = (ref: PatchTargetRef) => canonical([ref.projectId, ref.agentId]);
@@ -83,8 +83,8 @@ export async function prepareHostDeletePatchPlan(rawSelection: DeletePatchSelect
     for (const [file, version] of files) if (stamp(file, version.namespace) !== version.value) fail();
   };
   const registryRaw = metadata(getBaseDirPath(), 'projects.json');
-  const projectValues = Array.isArray(registryRaw) ? registryRaw : record(registryRaw) && registryRaw.version === 1 ? registryRaw.projects : undefined;
-  if (!Array.isArray(projectValues) || projectValues.length > 31 || projectValues.some(p => !record(p) || !text(p.id) || !text(p.path, 4096)
+  const projectValues = Array.isArray(registryRaw) ? registryRaw : isRecord(registryRaw) && registryRaw.version === 1 ? registryRaw.projects : undefined;
+  if (!Array.isArray(projectValues) || projectValues.length > 31 || projectValues.some(p => !isRecord(p) || !text(p.id) || !text(p.path, 4096)
     || !path.isAbsolute(p.path) || !text(p.name) || p.displayName !== undefined && !text(p.displayName))) fail('patch_plan_registry_unavailable');
   const projects = structuredClone(projectValues) as Project[];
   if (new Set(projects.map(p => p.id)).size !== projects.length || new Set(projects.map(p => fs.realpathSync(p.path))).size !== projects.length) fail('patch_plan_registry_ambiguous');
@@ -93,10 +93,10 @@ export async function prepareHostDeletePatchPlan(rawSelection: DeletePatchSelect
   const rows: Row[] = [];
   for (const project of projects) {
     const values = metadata(project.path, '.clubhouse/agents.json');
-    if (!Array.isArray(values) || values.some(c => !record(c) || !text(c.id) || !text(c.name) || !text(c.createdAt)
+    if (!Array.isArray(values) || values.some(c => !isRecord(c) || !text(c.id) || !text(c.name) || !text(c.createdAt)
       || c.parentAgentId !== undefined && !text(c.parentAgentId) || c.parentProjectPath !== undefined && (!text(c.parentProjectPath, 4096) || !path.isAbsolute(c.parentProjectPath))
       || c.worktreePath !== undefined && (!text(c.worktreePath, 4096) || !path.isAbsolute(c.worktreePath)) || c.branch !== undefined && !text(c.branch, 1024)
-      || c.creation !== undefined && (!record(c.creation) || !text(c.creation.state)))) fail('patch_plan_agents_unavailable');
+      || c.creation !== undefined && (!isRecord(c.creation) || !text(c.creation.state)))) fail('patch_plan_agents_unavailable');
     for (const value of values as DurableAgentConfig[]) rows.push({ project, config: structuredClone(value), registration: hash([project, value]) });
     if (rows.length > 5000) fail('patch_plan_inventory_limit');
   }

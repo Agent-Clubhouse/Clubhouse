@@ -25,6 +25,7 @@ import {
 import { isCopilotClubhouseHookEntry } from '../orchestrators/copilot-hooks-document';
 import { isClubhouseHookCommand } from './clubhouse-owned-files';
 import { ANTIGRAVITY_STATUS_HOOK_NAME } from '../../shared/providers/antigravity';
+import { isRecord } from '../../shared/records';
 
 /**
  * Worktree-relative paths (POSIX separators) where providers let Clubhouse
@@ -191,10 +192,6 @@ function isTomlConfigPath(relPath: string): boolean {
 
 function isAntigravityJsoncPath(relPath: string): boolean {
   return matchesSuffix(relPath, '.agents/mcp_config.json') || matchesSuffix(relPath, '.agents/hooks.json');
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
 function isPlainTable(value: unknown): value is TomlTable {

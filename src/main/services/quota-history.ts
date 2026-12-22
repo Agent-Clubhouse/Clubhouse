@@ -8,6 +8,7 @@ import {
 import { appLog } from './log-service';
 import { outsideRemoteManagementCall } from './remote-management-authority';
 import { createSettingsStore } from './settings-store';
+import { isRecord } from '../../shared/records';
 
 export const QUOTA_HISTORY_RETENTION_MS = 15 * 24 * 60 * 60_000;
 export const QUOTA_HISTORY_FULL_RESOLUTION_MS = 48 * 60 * 60_000;
@@ -24,7 +25,6 @@ export interface QuotaHistoryStoreV2 {
   pacingCohorts: PersistedPacingCohort[];
 }
 
-const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 function publicKey(v: unknown): v is string {
   if (typeof v !== 'string' || v.length === 0 || v.length > MAX_KEY_LENGTH
@@ -37,7 +37,7 @@ function publicKey(v: unknown): v is string {
 }
 
 function activity(raw: unknown): QuotaActivity | undefined {
-  if (!isObj(raw)) return undefined;
+  if (!isRecord(raw)) return undefined;
   const count = (v: unknown): v is number => finite(v) && Number.isInteger(v) && v >= 0;
   return count(raw.fixedActive) && count(raw.helperActive)
     ? { fixedActive: raw.fixedActive, helperActive: raw.helperActive } : undefined;
@@ -46,7 +46,7 @@ function activity(raw: unknown): QuotaActivity | undefined {
 function sample(raw: unknown): QuotaHistorySampleV2 | undefined {
   // v1 was unversioned, with three-tuples. Project only the v2 allowlist.
   const row = Array.isArray(raw) && raw.length === 3 ? { at: raw[0], usedPercent: raw[1], resetsAt: raw[2] } : raw;
-  if (!isObj(row) || !finite(row.at) || row.at < 0 || !finite(row.usedPercent) || row.usedPercent < 0 || row.usedPercent > 100) return undefined;
+  if (!isRecord(row) || !finite(row.at) || row.at < 0 || !finite(row.usedPercent) || row.usedPercent < 0 || row.usedPercent > 100) return undefined;
   let resetsAt: number | null = null;
   if (row.resetsAt !== null) {
     if (!finite(row.resetsAt) || row.resetsAt < 0) return undefined;
@@ -95,8 +95,8 @@ export function compactQuotaHistory(samples: readonly QuotaHistorySampleV2[], no
 function normalize(raw: Record<string, unknown>): QuotaHistoryStoreV2 {
   const providers: QuotaHistoryStoreV2['providers'] = {};
   const now = Date.now();
-  for (const [provider, windows] of Object.entries(isObj(raw.providers) ? raw.providers : {})) {
-    if (!publicKey(provider) || !isObj(windows)) continue;
+  for (const [provider, windows] of Object.entries(isRecord(raw.providers) ? raw.providers : {})) {
+    if (!publicKey(provider) || !isRecord(windows)) continue;
     providers[provider] = Object.fromEntries(Object.entries(windows).filter(([key]) => publicKey(key))
       .map(([key, rows]): [string, QuotaHistorySampleV2[]] => [key, compactQuotaHistory(Array.isArray(rows)
         ? rows.map(sample).filter((s): s is QuotaHistorySampleV2 => s !== undefined) : [], now)])
