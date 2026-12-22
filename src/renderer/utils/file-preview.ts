@@ -13,6 +13,18 @@ export function absoluteViewPath(root: string, file: string): string {
   return /^(?:[A-Za-z]:[\\/]|[\\/]|~[\\/]|file:\/\/)/i.test(file) ? file : `${root}/${file}`;
 }
 
+/** Join a root and a path under it; `/` and `\` endings on the root aren't doubled. */
+export function joinRootPath(root: string, relativePath: string): string {
+  return relativePath ? `${root.replace(/[\\/]+$/, '')}/${relativePath}` : root;
+}
+
+/** Whether two paths name the same folder, ignoring trailing separators and Windows separator style. */
+export function isSameRootPath(a: string, b: string): boolean {
+  const comparable = (path: string) =>
+    (/^(?:[A-Za-z]:|\\\\)/.test(path) ? path.replace(/\\/g, '/') : path).replace(/\/+$/, '');
+  return comparable(a) === comparable(b);
+}
+
 /** Local absolute Markdown links are explicit view requests, never renderer navigation. */
 export function openLocalFileLink(href: string): boolean {
   if (!/^(?:\/(?!\/)|~[\\/]|[A-Za-z]:[\\/]|file:\/\/)/i.test(href)) return false;

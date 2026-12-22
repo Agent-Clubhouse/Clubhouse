@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import type { PluginAPI } from '../../../../shared/plugin-types';
 import type { FileNode } from '../../../../shared/types';
 import { getFileIconColor } from '../files/file-icons';
+import { isSameRootPath, joinRootPath } from '../../../utils/file-preview';
 
 // ── Icons ──────────────────────────────────────────────────────────────
 
@@ -64,8 +65,11 @@ async function loadChildren(
   projectPath: string,
   dirPath: string,
 ): Promise<FileNode[]> {
-  if (isAppMode) {
-    const fullPath = dirPath ? `${projectPath}/${dirPath}` : projectPath;
+  // No folder to list: never list the active project in its place.
+  if (!projectPath) return [];
+  // api.project always reads the active project's main checkout (#6129).
+  if (isAppMode || !isSameRootPath(projectPath, api.context.projectPath ?? '')) {
+    const fullPath = joinRootPath(projectPath, dirPath);
     const tree = await window.clubhouse.file.readTree(fullPath);
     return tree.map((node: { name: string; path: string; isDirectory: boolean }) => ({
       name: node.name,
