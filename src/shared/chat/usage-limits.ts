@@ -5,7 +5,7 @@
  */
 
 import { antigravityGroupForModel } from '../helper-routing';
-import { ANTIGRAVITY_PROVIDER_ID } from '../providers/antigravity';
+import { providerDescriptor } from '../providers/descriptors';
 import type { UsageLimit } from './events';
 
 export interface LimitScopeOptions {
@@ -157,9 +157,11 @@ export function scopeUsageLimits(
       .map((item) => item.group),
   )];
 
-  const isClaudeProvider = options.provider === 'claude-code';
-  const canMatchPoolGroup = !isClaudeProvider
-    && (hasPoolEntries || scopedGroups.length > 1 || options.provider === ANTIGRAVITY_PROVIDER_ID);
+  const descriptor = providerDescriptor(options.provider);
+  const suppressesPools = descriptor?.suppressesScopedUsagePools === true;
+  const reportsQuotaPools = descriptor?.helperRouting.quotaPools === true;
+  const canMatchPoolGroup = !suppressesPools
+    && (hasPoolEntries || scopedGroups.length > 1 || reportsQuotaPools);
 
   const groupEntries = scopedGroups.map((group) => {
     const models = new Map<string, string>();
@@ -182,7 +184,7 @@ export function scopeUsageLimits(
 
   // On a multi-pool provider (e.g. Antigravity), if the active model did not
   // resolve to any pool, keep all pool limits rather than dropping them all.
-  const isPoolScoped = !isClaudeProvider && (hasPoolEntries || options.provider === ANTIGRAVITY_PROVIDER_ID);
+  const isPoolScoped = !suppressesPools && (hasPoolEntries || reportsQuotaPools);
   if (isPoolScoped && !matchedGroup) {
     return { relevant: [...limits], other: [] };
   }
@@ -230,12 +232,13 @@ export function relevantUsageLimits(
 export function orderProviderQuotaGroups<T extends { group: string; bars: readonly { limitReached?: boolean; resetsAt: string | null }[] }>(
   providerId: string, groups: readonly T[], now: number,
 ): Array<T & { tier: 'primary' | 'secondary'; primary?: true }> {
+  const reportsQuotaPools = providerDescriptor(providerId)?.helperRouting.quotaPools === true;
   const gemini = antigravityGroupForModel('gemini', groups);
   const classified = groups.map((group) => {
-    const primary = providerId !== ANTIGRAVITY_PROVIDER_ID || group.group === gemini || /gemini/i.test(group.group);
+    const primary = !reportsQuotaPools || group.group === gemini || /gemini/i.test(group.group);
     return { ...group, tier: primary ? 'primary' as const : 'secondary' as const, ...(primary && { primary: true as const }) };
   });
   const reached = (g: T) => g.bars.some((b) => b.limitReached && (!b.resetsAt || !(Date.parse(b.resetsAt) <= now)));
   return classified.sort((a, b) => Number(a.tier === 'secondary') - Number(b.tier === 'secondary')
-    || (providerId === ANTIGRAVITY_PROVIDER_ID ? 0 : Number(reached(a)) - Number(reached(b))));
+    || (reportsQuotaPools ? 0 : Number(reached(a)) - Number(reached(b))));
 }

@@ -1,3 +1,5 @@
+import { providerDescriptor } from '../providers/descriptors';
+
 /** Limits apply to passive display metadata, never filesystem paths or commands. */
 export const MAX_REPORTED_SKILLS = 512;
 export const MAX_REPORTED_SKILL_NAME_LENGTH = 256;
@@ -25,12 +27,13 @@ export function reportedSkillNames(value: unknown): string[] | null {
 export function readProviderSkills(value: unknown): ChatProviderSkills | null {
   if (!value || typeof value !== 'object') return null;
   const report = value as Record<string, unknown>;
-  if (report.provider !== 'claude-code' || report.source !== 'system/init'
+  if (typeof report.provider !== 'string'
+    || providerDescriptor(report.provider)?.reportedSkillsContract !== 'claude_system_init' || report.source !== 'system/init'
     || (report.driver !== 'claude_agent_sdk' && report.driver !== 'claude_stream_json')
     || typeof report.nativeSessionId !== 'string' || !report.nativeSessionId
     || report.nativeSessionId.length > 512) return null;
   return {
-    provider: report.provider, driver: report.driver, source: report.source,
+    provider: 'claude-code', driver: report.driver, source: report.source,
     nativeSessionId: report.nativeSessionId, names: reportedSkillNames(report.names),
   };
 }

@@ -5,6 +5,7 @@ import type { ChatEvent } from '../../../../shared/chat';
 import { isChatDetailsValue } from '../../../../shared/chat/details-evidence';
 import { readProviderSkills, reportedSkillNames } from '../../../../shared/chat/provider-skills';
 import { reportedMcpToolNames } from '../../../../shared/chat/provider-inventory';
+import { providerDescriptor } from '../../../../shared/providers/descriptors';
 import { sameRemoteSessionHistoryBinding, type RemoteSessionHistoryBinding } from '../../../../shared/remote-session-history';
 import { DISPATCHER_PROJECT_ID } from '../../../../shared/dispatcher-types';
 import { useAnnexClientStore } from '../../../stores/annexClientStore';
@@ -49,7 +50,7 @@ function Report({ event, binding, childTools }: { event: ChatEvent; binding: Rem
   const skillBound = skills && skills.provider === binding.providerId && skills.driver === binding.driver && skills.nativeSessionId === binding.nativeSessionId;
   const inventory = d.providerInventory;
   const inventoryBound = inventory && inventory.provider === binding.providerId && inventory.driver === binding.driver && inventory.nativeSessionId === binding.nativeSessionId
-    && (inventory.provider === 'claude-code' && ['claude_agent_sdk', 'claude_stream_json'].includes(inventory.driver) && inventory.source === 'system/init'
+    && (providerDescriptor(inventory.provider)?.reportedSkillsContract === 'claude_system_init' && ['claude_agent_sdk', 'claude_stream_json'].includes(inventory.driver) && inventory.source === 'system/init'
       || inventory.provider === 'copilot' && inventory.driver === 'copilot_sdk' && inventory.source === 'session.skills_loaded');
   return <>
     {d.cliVersion !== undefined && <p>CLI version: {text(d.cliVersion) ? d.cliVersion : 'unavailable'}.</p>}

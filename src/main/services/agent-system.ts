@@ -44,7 +44,7 @@ import { assertGroupWakeRegistrationFence, registerGroupWake } from './group-wak
 import { waitReady as waitMcpBridgeReady, getCurrentAgentConnection } from './clubhouse-mcp/bridge-server';
 import { onAgentMcpConnected } from './clubhouse-mcp/connection-events';
 import { ANTIGRAVITY_BRIDGE_AUTH_DEADLINE_MS, AntigravityMcpConfigError, awaitAuthenticatedBridge, checkClubhouseCollisions, FENCE_REASONS } from '../orchestrators/antigravity/mcp-config';
-import { ANTIGRAVITY_PROVIDER_ID } from '../../shared/providers/antigravity';
+import { providerDescriptor } from '../../shared/providers/descriptors';
 import { injectClubhouseMcp } from './clubhouse-mcp/injection';
 import { isDispatcherAgent, isTrackedDispatcherChat, syncDispatcherGate } from './clubhouse-mcp/dispatcher-gate';
 import { setMcpCaller, setMcpCallerQuick } from './clubhouse-mcp/mcp-call-gate';
@@ -851,7 +851,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
       withErrorType('orchestrator_unknown', () => resolveOrchestrator(params.projectPath, params.orchestrator)),
     );
     facts.orchestrator = provider.id;
-    if (provider.id === 'antigravity-cli' && orchestratorSettings.isAntigravityHeldOff()) {
+    if (providerDescriptor(provider.id)?.experimental && orchestratorSettings.isAntigravityHeldOff()) {
       throw tagError(new Error('Antigravity CLI is off. Turn it on in Settings > Agents & CLIs to start this agent.'), 'preflight_failed');
     }
     if (assertReadOnlyManaged && provider.id !== firstConfig?.providerTransition?.provider) throw new MobileControlError('managed_transition_stale');
@@ -864,7 +864,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
     }
 
     // Copilot discovers repository hooks in every runtime, even with the Clubhouse hook server off.
-    if (provider.id === 'copilot-cli') await readCopilotHooksConfig(params.cwd);
+    if (providerDescriptor(provider.id)?.terminalOnlyHooks) await readCopilotHooksConfig(params.cwd);
 
     // Read project-level command prefix for shell environment setup
     commandPrefix = await resolveCommandPrefix(params.projectPath);
@@ -1094,7 +1094,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
     // they're the only way it gets anything done.
     const defaultQuickTools = params.kind === 'quick' && !params.allowedTools ? allowedTools : undefined;
     const filterQuickTools = (level: AccessLevel) => {
-      if (defaultQuickTools && provider.id !== 'copilot-cli') allowedTools = quickToolsForAccess(defaultQuickTools, level);
+      if (defaultQuickTools && !providerDescriptor(provider.id)?.omitsQuickDefaultAllowedTools) allowedTools = quickToolsForAccess(defaultQuickTools, level);
     };
     filterQuickTools(access);
     // The orchestration tools are listed from this gate (#2228); set it before the MCP connects.
@@ -1200,7 +1200,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
       isDispatcherChatPath(params.projectPath) && isTrackedDispatcherChat(params.agentId),
       isDispatcherCoordinatorPath(params.projectPath) && isDispatcherAgent(params.agentId),
     );
-    if (preapprovedClubhouseTools && provider.id === 'claude-code') {
+    if (preapprovedClubhouseTools && providerDescriptor(provider.id)?.supportsPreapprovedClubhouseTools) {
       allowedTools = [...(allowedTools ?? []), ...preapprovedClubhouseTools.map((tool) => `${claudeMcpToolPrefix('clubhouse')}${tool}`)];
     }
     // The Dispatcher sees every tool it holds, up to 120; Copilot's tool search hides ones already loaded (#3615).
@@ -1351,7 +1351,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
         // first, restored on exit), which Claude reads, and in the launch flags
         // for CLIs that take MCP servers only that way (Codex, Copilot).
         const mcpPort = provider.getCapabilities().headlessClubhouseTools === false ? 0 : await waitMcpBridgeReady().catch(() => 0);
-        if (provider.id === ANTIGRAVITY_PROVIDER_ID) await refuseAntigravityMcpCollisions(params.projectPath, undefined, null);
+        if (providerDescriptor(provider.id)?.managedMcpMergeModel === 'shared_user_file') await refuseAntigravityMcpCollisions(params.projectPath, undefined, null);
         // Not for a TOML CLI (Codex): the launch flags below are its only path (#1728).
         if (mcpPort > 0 && provider.conventions.settingsFormat !== 'toml') {
           const mcpConfigPath = path.join(params.cwd, provider.conventions.mcpConfigFile || '.mcp.json');
@@ -1600,7 +1600,7 @@ async function spawnPtyAgent(
   // as in chat. Writing it into .codex/config.toml too only made a folder
   // Codex asks the user to trust (#1728).
   const injectMcpFile = provider.conventions.settingsFormat !== 'toml';
-  if (provider.id === ANTIGRAVITY_PROVIDER_ID) {
+  if (providerDescriptor(provider.id)?.managedMcpMergeModel === 'shared_user_file') {
     await refuseAntigravityMcpCollisions(params.projectPath, durableConfig, quickManaged).catch(async (err) => {
       // Release the hooks snapshot taken above without a cleanup write: nothing was written yet.
       if (hookConfigPath) await configPipeline.preserveUnchangedSnapshot(hookConfigPath);
@@ -1824,7 +1824,7 @@ async function spawnPtyAgent(
     federation = prepareFederationInputs(params.agentId, inputs);
     await tel.step('clubhouse.pty.spawn', () => withErrorType('pty_spawn_failed', () => outsideRemoteManagementCall(() => ptyManager.spawn(...spawnArgs))));
     reportRecovery(ptyManager.isRunning(params.agentId) ? 'terminal_ready' : 'terminal_closed');
-    if (provider.id === ANTIGRAVITY_PROVIDER_ID) {
+    if (providerDescriptor(provider.id)?.managedMcpMergeModel === 'shared_user_file') {
       void outsideRemoteManagementCall(() => enforceAntigravityBridgeIdentity(params.agentId, nonce, spawnedAt)).catch((err: unknown) => {
         // The check itself failed: fail closed, as if the bridge never authenticated,
         // unless a newer run (new nonce) has replaced this one.

@@ -4,6 +4,7 @@ import { CHAT_DETAILS_LIST_LIMIT, isChatDetailsEvidence, isChatDetailsValue } fr
 import { reportedMcpToolNames } from '../../../shared/chat/provider-inventory';
 import { reportedSkillNames } from '../../../shared/chat/provider-skills';
 import { readProviderSkills } from '../../../shared/chat/provider-skills';
+import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { safeMcpErrorLine } from '../mcp-error-text';
 import { display } from '../remote-details-presentation';
 
@@ -60,7 +61,9 @@ export class ChatDetailsRecorder {
         if (info.mcpServers) set('mcpServers', bounded('mcpServers', info.mcpServers).map((m) => ({ name: text(m.name), status: m.status, ...(m.error && { error: text(safeMcpErrorLine(m.error) ?? 'MCP connection failed') }) })));
         if (info.providerInventory !== undefined) {
           const r = info.providerInventory;
-          const providerMatches = r.provider === 'claude-code' ? s.providerId === 'claude-code' : r.provider === 'copilot' && s.providerId === 'copilot-cli';
+          const providerMatches = providerDescriptor(r.provider)?.reportedSkillsContract === 'claude_system_init'
+            ? providerDescriptor(s.providerId)?.reportedSkillsContract === 'claude_system_init'
+            : r.provider === 'copilot' && providerDescriptor(s.providerId)?.fixedChatDriver === 'copilot_sdk';
           if (providerMatches && r.driver === s.driver && r.nativeSessionId === s.nativeSessionId) {
             const previous = s.values.inventory;
             const skillNames = r.skills === undefined ? previous?.skills : reportedSkillNames(r.skills);

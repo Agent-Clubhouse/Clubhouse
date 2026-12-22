@@ -45,6 +45,7 @@ import { ChatAgentRuntime, type PendingPermissionRequest } from './agent-runtime
 import { onChatEvent } from './agent-runtime/chat-event-bus';
 import { getSettings as getExperimentalSettings } from './experimental-settings';
 import { isGraduatedFlagOn } from '../../shared/graduated-flags';
+import { providerDescriptor } from '../../shared/providers/descriptors';
 import { VOICE_DISPATCHER_FLAG, VOICE_SPOKEN_APPROVALS_FLAG } from '../../shared/voice';
 import { appLog } from './log-service';
 import { containsSecretToken, isSecretKey, redactSecretValues } from '../telemetry/diag-redaction';
@@ -181,8 +182,9 @@ function spokenReason(r: PendingPermissionRequest): string | null {
 function baseReadBack(r: PendingPermissionRequest, roots: readonly string[]): VoiceApprovalShape {
   const input = inputOf(r);
   const tool = r.toolName ?? '';
+  const protocol = providerDescriptor(r.provider)?.voiceApprovalProtocol;
   const allRoots = [...(r.cwd ? [r.cwd] : []), ...roots];
-  if (r.provider === 'claude-code' && tool === 'Bash') {
+  if (protocol === 'claude' && tool === 'Bash') {
     if (Object.keys(input).some((k) => !CLAUDE_BASH_KEYS.has(k))) return { tapOnly: 'read-back: an input it cannot say' };
     const command = speakable(input.command);
     if (!command) return { tapOnly: 'read-back: the command is too long or not speakable' };
@@ -192,14 +194,14 @@ function baseReadBack(r: PendingPermissionRequest, roots: readonly string[]): Vo
     const background = input.run_in_background === true;
     return { kind: 'command', spoken: `${command}${outside ? ' outside the sandbox' : ''}${background ? ' in the background' : ''}` };
   }
-  if (r.provider === 'claude-code' && CLAUDE_EDIT_TOOLS.has(tool)) {
+  if (protocol === 'claude' && CLAUDE_EDIT_TOOLS.has(tool)) {
     const file = str(input.file_path) ?? str(input.notebook_path);
     // One file read back: an input that names a second one can't be said as one target.
     if (!file || otherPaths(input, file)) return { tapOnly: 'read-back: not one file' };
     const spoken = spokenPath(file, r.cwd, allRoots);
     return spoken ? { kind: 'edit', spoken } : { tapOnly: 'read-back: the path is too long or not speakable' };
   }
-  if (r.provider === 'codex-cli' && tool === 'commandExecution') {
+  if (protocol === 'codex' && tool === 'commandExecution') {
     // Unsupported contracts: stdin to a running command, another environment, or a network prompt say what runs, not what is asked.
     if (input.kind !== undefined && input.kind !== 'command') return { tapOnly: 'unsupported: not a command run' };
     if (input.environmentId !== undefined && input.environmentId !== null) return { tapOnly: 'unsupported: runs in another environment' };
@@ -221,7 +223,7 @@ function baseReadBack(r: PendingPermissionRequest, roots: readonly string[]): Vo
     return where ? { kind: 'command', spoken: `${command} in folder ${where}${reason}` } : { tapOnly: 'read-back: the folder is too long or not speakable' };
   }
   // Its request names no files, so the read-back would have no target.
-  if (r.provider === 'codex-cli' && tool === 'fileChange') return { tapOnly: 'unsupported: a file change without a file list' };
+  if (protocol === 'codex' && tool === 'fileChange') return { tapOnly: 'unsupported: a file change without a file list' };
   // Any other tool: its name, the CLI's own title when that says more, and every input it was given.
   const name = spokenToolName(tool);
   if (!name) return { tapOnly: 'read-back: the tool name is not speakable' };
@@ -236,7 +238,7 @@ function baseReadBack(r: PendingPermissionRequest, roots: readonly string[]): Vo
   if (args === null) return { tapOnly: 'read-back: the input is too long, secret or not speakable' };
   if (args) spoken = `${spoken}, with ${args}`;
   // Codex's permissions prompt: its allow-once option grants for the rest of the turn, and that is said.
-  if (r.provider === 'codex-cli' && allowOnce(r.options)?.optionId === 'grantForTurn') spoken = `${spoken}, for this turn`;
+  if (protocol === 'codex' && allowOnce(r.options)?.optionId === 'grantForTurn') spoken = `${spoken}, for this turn`;
   return { kind: 'tool', spoken };
 }
 

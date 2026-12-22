@@ -24,7 +24,8 @@ import type { ProviderControlReceipt, ProviderNextWake, ProviderSelection } from
 import { isDeepStrictEqual } from 'node:util';
 import { previewManagedProviderTransition, prepareManagedProviderTransition, managedProviderMarker, managedProviderCommitFence, providerSettingsCommitFence, type ManagedProviderDelivery, type ManagedProviderPlan } from './managed-provider-transition';
 import { renderManagedInstructions, resolveManagedSetup } from './managed-agents/delivery';
-import { ANTIGRAVITY_INSTRUCTIONS_MAX_BYTES, ANTIGRAVITY_PROVIDER_ID } from '../../shared/providers/antigravity';
+import { ANTIGRAVITY_INSTRUCTIONS_MAX_BYTES } from '../../shared/providers/antigravity';
+import { providerDescriptor } from '../../shared/providers/descriptors';
 import { readProviderSelectionCatalog, resolveProviderSelectionCatalog } from './provider-selection-catalog';
 import { readMoveHandoff } from './provider-move-handoff';
 import { stringifyWithExactIntegers } from '../util/exact-json';
@@ -155,7 +156,7 @@ export async function previewAgentProvider(projectPath: string, agentId: string,
   let planDelivery: ManagedProviderDelivery | undefined;
   try {
     let antigravityFingerprint: string | null = null;
-    if (config.managed && providerId === ANTIGRAVITY_PROVIDER_ID) {
+    if (config.managed && providerDescriptor(providerId)?.hasManagedInstructionsByteBudget) {
       const limit = await checkManagedAntigravityInstructionsLimit(projectPath, config);
       antigravityFingerprint = limit.fingerprint;
       if (limit.blocked) {
@@ -185,7 +186,7 @@ export async function previewAgentProvider(projectPath: string, agentId: string,
       }
     }
   } catch (err) {
-    if ((intent || providerId === ANTIGRAVITY_PROVIDER_ID) && config.managed) managedBlocked = err instanceof MobileControlError ? err.code : 'managed_instructions_unreadable';
+    if ((intent || providerDescriptor(providerId)?.hasManagedInstructionsByteBudget) && config.managed) managedBlocked = err instanceof MobileControlError ? err.code : 'managed_instructions_unreadable';
     /* telemetry-exempt: unreadable instructions block without logging their contents. */
   }
   const activeProvider = agentRegistry.get(agentId)?.orchestrator ?? null;
@@ -518,7 +519,7 @@ export async function verifyProviderStartPreview(projectPath: string, agentId: s
   // (managed chat, managed skills, and non-Codex targets delivered by deliverManagedSetup).
   if (!config?.managed) return fail('provider_start_unsupported');
   if (witness.delivery === 'managed_at_wake' && config.providerTransition) return fail('managed_transition_stale');
-  if (witness.delivery !== 'managed_at_wake' && (!config.providerTransition || provider !== 'codex-cli' || preview.targetRuntime !== 'terminal')) return fail('provider_start_unsupported');
+  if (witness.delivery !== 'managed_at_wake' && (!config.providerTransition || !providerDescriptor(provider)?.supportsReadOnlyManagedMcpArgs || preview.targetRuntime !== 'terminal')) return fail('provider_start_unsupported');
   if (!isDeepStrictEqual(providerNextWake(config, provider), expectedNextWake)) return fail('stale_state');
   if (!witness.assertCurrent) return fail('provider_start_unsupported');
   witness.assertCurrent(config);
