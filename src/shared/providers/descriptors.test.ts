@@ -145,12 +145,12 @@ describe('descriptors reproduce the former lists exactly', () => {
   it('chat driver, access refusal and MCP tool behavior (#5489)', () => {
     expect(BUILTIN_PROVIDER_IDS.map((id) => {
       const d = providerDescriptor(id);
-      return [id, d?.fixedChatDriver, d?.headlessRequiresFullAccess, d?.refusesUnsupportedTerminalAccess, d?.prefersCallWireTool, d?.sanitizeGeminiToolSchema];
+      return [id, d?.fixedChatDriver, d?.headlessRequiresFullAccess, d?.refusesUnsupportedTerminalAccess, d?.prefersCallWireTool, d?.sanitizeGeminiToolSchema, d?.mcpToolNameLimit];
     })).toEqual([
-      ['claude-code', undefined, undefined, undefined, undefined, undefined],
-      ['codex-cli', undefined, undefined, undefined, undefined, undefined],
-      ['copilot-cli', 'copilot_sdk', undefined, undefined, undefined, undefined],
-      ['antigravity-cli', undefined, true, true, true, true],
+      ['claude-code', undefined, undefined, undefined, undefined, undefined, undefined],
+      ['codex-cli', undefined, undefined, undefined, undefined, undefined, undefined],
+      ['copilot-cli', 'copilot_sdk', undefined, undefined, undefined, undefined, undefined],
+      ['antigravity-cli', undefined, true, true, true, true, 50],
     ]);
     for (const id of ['unknown-cli', '', '__proto__', 'constructor']) expect(providerDescriptor(id)).toBeUndefined();
   });
