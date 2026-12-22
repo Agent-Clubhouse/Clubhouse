@@ -20,6 +20,8 @@ const builtinHostImportAllowlist = new Set([
   'src/renderer/plugins/builtin/canvas/CanvasView.tsx',
   'src/renderer/plugins/builtin/canvas/CanvasWorkspace.tsx',
   'src/renderer/plugins/builtin/canvas/CanvasContextMenu.tsx',
+  // Adapts the shared file tree in features/files (#5458).
+  'src/renderer/plugins/builtin/canvas/CanvasFileTree.tsx',
   'src/renderer/plugins/builtin/canvas/ZoomedViewOverlay.tsx',
   'src/renderer/plugins/builtin/canvas/CanvasSearch.tsx',
   'src/renderer/plugins/builtin/canvas/CanvasControls.tsx',
