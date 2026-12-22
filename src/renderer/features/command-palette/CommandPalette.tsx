@@ -1,4 +1,4 @@
-import React, { useMemo, useCallback, useEffect, useRef, useState } from 'react';
+import React, { useMemo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useCommandPaletteStore } from '../../stores/commandPaletteStore';
 import { useUIStore } from '../../stores/uiStore';
 import { CommandPaletteInput } from './CommandPaletteInput';
@@ -73,14 +73,23 @@ function OpenCommandPalette() {
   const allCommands = useCommandSource();
   const dialogRef = useRef<HTMLDivElement>(null);
 
+  // Remember the opener in a layout effect: those all run before the search
+  // field's useEffect takes focus. StrictMode replays this on every open, after
+  // the field has focus, so never record anything inside the palette.
+  const openerRef = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const active = document.activeElement as HTMLElement | null;
+    if (!dialogRef.current?.contains(active)) openerRef.current = active;
+  }, []);
+
   // Focus goes back where it was when the palette closes. While open the
   // palette is the top layer, so a Modal under it leaves Tab and Esc alone (layers.ts).
   useEffect(() => {
     const token = Symbol('command-palette');
     pushModal(token);
-    const previous = document.activeElement as HTMLElement | null;
     return () => {
       removeModal(token);
+      const previous = openerRef.current;
       if (previous?.isConnected && (document.activeElement === document.body || dialogRef.current?.contains(document.activeElement))) {
         previous.focus();
       }
