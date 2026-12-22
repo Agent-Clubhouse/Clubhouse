@@ -48,6 +48,7 @@ vi.mock('fs/promises', async (importOriginal) => {
 import {
   AGENTS_FILE_CHECK_INTERVAL_MS,
   beginDurableCreation,
+  CACHED_DURABLE_CONFIGS_MAX_BYTES,
   clearAgentConfigCache,
   deleteUnregister,
   flushAgentConfig,
@@ -518,6 +519,26 @@ describe.each([0, 25])('agents.json watcher (#2729), stat taking %i ms extra', (
     }
   });
 
+  it('recognises its own flush however large agents.json is', async () => {
+    fs.writeFileSync(agentsFile, JSON.stringify([{ ...agent('first'), icon: 'x'.repeat(CACHED_DURABLE_CONFIGS_MAX_BYTES) }], null, 2));
+    await listDurable(projectPath);
+    await settle();
+    await renameDurable(projectPath, 'durable_watch_1', 'renamed-in-app');
+    await flushAgentConfig(projectPath);
+    await settle();
+    expect(fs.statSync(agentsFile).size).toBeGreaterThan(CACHED_DURABLE_CONFIGS_MAX_BYTES);
+
+    const changed = vi.fn();
+    const off = onAgentConfigChanged(changed);
+    try {
+      watchers[0].fire('change', 'agents.json');
+      expect(peekCachedDurableConfig(projectPath, 'durable_watch_1')?.name).toBe('renamed-in-app');
+      expect(changed).not.toHaveBeenCalled();
+    } finally {
+      off();
+    }
+  });
+
   it('does not parse agents.json again to save over its own last write', async () => {
     await listDurable(projectPath);
     await settle();
@@ -528,7 +549,7 @@ describe.each([0, 25])('agents.json watcher (#2729), stat taking %i ms extra', (
     const parse = vi.spyOn(JSON, 'parse');
     await renameDurable(projectPath, 'durable_watch_1', 'third');
     await flushAgentConfig(projectPath);
-    const parsed = parse.mock.calls.filter(([text]) => text === onDisk);
+    const parsed = parse.mock.calls.filter(([text]) => text === onDisk || (text.startsWith('[') && text.includes('durable_watch_1')));
     parse.mockRestore();
     expect(parsed).toEqual([]);
     expect(JSON.parse(fs.readFileSync(agentsFile, 'utf-8'))).toMatchObject([{ id: 'durable_watch_1', name: 'third' }]);
