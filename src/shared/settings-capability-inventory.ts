@@ -561,7 +561,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/main/services/dispatcher/dispatcher-forget.ts","sha256":"c40356be0602e9b68945197cf604a555c832f0f5542978877f89a7a70f1909b8"},
     {"file":"src/main/ipc/dispatcher-handlers.ts","sha256":"173ffd4cc1e98ec6478de2fd5b19eafee8eb5163c9f9d181103b1e081f7e4c70"},
     {"file":"src/main/services/managed-agents/agents.ts","sha256":"c2218dff6b452db4717768d6f66049785c74aae37700ac9845801605f47637c6"},
-    {"file":"src/main/services/clubhouse-mcp/tools/managed-tools.ts","sha256":"b46743ca52e7d4282cf36d6b43a995c89827f56828ebdb3a14df24e93b1f4f46"},
+    {"file":"src/main/services/clubhouse-mcp/tools/managed-tools.ts","sha256":"be3f6637b3b42f4cd2e2a97a98d92564aac9ec784dc877bc750c361ccd88e247"},
     {"file":"src/main/ipc/managed-agents-handlers.ts","sha256":"975df5dae5b64c0624dbb83e03beb13a95202e899b16f2a820e0cc0440af177a"},
     {"file":"src/main/services/managed-agents/compatibility.ts","sha256":"195265b4b9df3e598e0f1fb0c06aec66fd86e65da26e6fb1d83fe14ec8c0f149"},
     {"file":"src/main/services/managed-agents/plugin-consumer-fence.ts","sha256":"88eb3a3888d4c95b9eb39ff7a1748b5bb36434e40c832bdda93f683becbe73b4"},

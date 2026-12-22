@@ -31,7 +31,7 @@ vi.mock('../mcp-call-gate', async (original) => ({ ...await original<typeof impo
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => state.base } }));
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../../project-import/service', () => ({
-  projectImportService: { importForProject: vi.fn(async () => undefined) },
+  projectImportService: {},
 }));
 // Controller contract tests control the catalog verdict; context-window.test and
 // managed-agents/agents.test exercise real catalog validation independently.
