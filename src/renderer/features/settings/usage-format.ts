@@ -6,7 +6,7 @@
 import { orderProviderQuotaGroups } from '../../../shared/chat/usage-limits';
 import { formatTokenCount } from '../../../shared/dispatcher-settings-page';
 import type { QuotaBar, QuotaProjection } from '../../../shared/quota-pace';
-import type { UsageRollupTotals } from '../../../shared/usage-rollup.mjs';
+import type { UsageRollupFigure, UsageRollupTotals } from '../../../shared/usage-rollup.mjs';
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -103,18 +103,47 @@ export function projectionText(bar: Pick<QuotaBar, 'limitName'>, projection: Quo
 
 const tokens = (n: number | null): string => (n === null ? 'unknown' : formatTokenCount(n));
 
-/** "12 turns, 1.2M input (1.1M cached), 40K output, 9K reasoning", or "No usage logged". */
+const FIGURE_NAMES: ReadonlyArray<readonly [UsageRollupFigure, string]> = [
+  ['input', 'input'], ['cachedInput', 'cached input'], ['cacheWrite', 'cache writes'], ['output', 'output'], ['reasoning', 'reasoning'],
+];
+
+/**
+ * "2 turns didn’t report output" for each total that leaves some turns out.
+ * `missing` also counts the turns that reported nothing, which the row names
+ * on their own. A figure no turn reported has no total to call partial.
+ */
+function gaps(t: UsageRollupTotals): string[] {
+  return FIGURE_NAMES.flatMap(([key, name]) => {
+    const left = (t.missing[key] ?? 0) - t.turnsWithoutUsage;
+    return left > 0 && typeof t[key] === 'number' ? [`${plural(left, 'turn')} didn’t report ${name}`] : [];
+  });
+}
+
+/** "12 turns, 1.2M input (1.1M cached, 20K written to cache), 40K output, 9K reasoning", or "No usage logged". */
 export function usageText(t: UsageRollupTotals | undefined): string {
   if (!t || t.turns === 0) return 'No usage logged';
-  const turns = t.turns === 1 ? '1 turn' : `${t.turns} turns`;
+  const turns = plural(t.turns, 'turn');
+  const cache = [
+    ...(t.cachedInput !== null ? [`${tokens(t.cachedInput)} cached`] : []),
+    ...(typeof t.cacheWrite === 'number' ? [`${tokens(t.cacheWrite)} written to cache`] : []),
+  ];
   const parts = [
-    `${tokens(t.input)} input${t.cachedInput !== null ? ` (${tokens(t.cachedInput)} cached)` : ''}`,
+    `${tokens(t.input)} input${cache.length > 0 ? ` (${cache.join(', ')})` : ''}`,
     `${tokens(t.output)} output`,
     `${tokens(t.reasoning)} reasoning`,
   ];
   const none = t.turnsWithoutUsage > 0 ? `. ${t.turnsWithoutUsage} reported no usage` : '';
-  const noId = t.turnsWithoutId > 0 ? `. ${t.turnsWithoutId === 1 ? '1 turn' : `${t.turnsWithoutId} turns`} had no id and may be counted twice` : '';
-  return `${turns}, ${parts.join(', ')}${none}${noId}`;
+  const noId = t.turnsWithoutId > 0 ? `. ${plural(t.turnsWithoutId, 'turn')} had no id and may be counted twice` : '';
+  if (t.turnsWithoutUsage === t.turns) return `${turns}, token usage not reported${noId}`;
+  const left = gaps(t);
+  const partial = left.length > 0 ? `. Totals are partial: ${left.join(', ')}` : '';
+  return `${turns}, ${parts.join(', ')}${none}${partial}${noId}`;
+}
+
+/** A provider's row in Tokens used: its totals, or why there are none. `recorded`: whether usage lines are written now. */
+export function providerUsageText(t: UsageRollupTotals | undefined, recorded: boolean): string {
+  if (recorded || (t && t.turns > 0)) return usageText(t);
+  return `${usageText(t)}. Usage recording is off, so new turns aren’t counted`;
 }
 
 const ROLE_NAMES: Record<string, string> = {

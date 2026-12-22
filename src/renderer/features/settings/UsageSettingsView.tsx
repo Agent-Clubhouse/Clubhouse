@@ -12,20 +12,45 @@ import { Button } from '../../components/Button';
 import type { UsageSummary, UsageSummaryDays } from '../../../shared/usage-summary';
 import { SettingsField, SettingsPage, SettingsSection, settingsError, settingsHelp } from './SettingsLayout';
 import { isQuotaAnswer, loadShownQuotas, nextShownQuota, saveShownQuotas } from './usage-quota-cache';
-import { roleName, usageText } from './usage-format';
+import { providerUsageText, roleName, usageText } from './usage-format';
 import { UsageBurnChart } from './UsageBurnChart';
 import { PLAN_PROVIDERS, UsagePlanLimits } from './UsagePlanLimits';
 
-function usePlanLimits() {
+/**
+ * The page's plan limits and token totals. Opening the page, and Refresh, ask
+ * each CLI for its limits; that same answer also brings the token totals.
+ */
+function useUsage(days: UsageSummaryDays) {
   const [refreshId, setRefreshId] = useState(0);
   const [quotas, setQuotas] = useState(loadShownQuotas);
   const [refreshing, setRefreshing] = useState(true);
   const [missed, setMissed] = useState<ReadonlySet<string>>(new Set());
   const missedAt = useRef(new Map<string, number>());
+  const [summary, setSummary] = useState<UsageSummary | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const selectedDays = useRef(days);
+  const lastAsked = useRef(0);
+  const lastShown = useRef(0);
 
-  const take = useCallback((summary: UsageSummary) => {
+  /** One read of the token totals. Its answer counts only for the period still selected, and never over a later read's. */
+  const askTokens = useCallback((forDays: UsageSummaryDays) => {
+    const id = ++lastAsked.current;
+    const counts = () => forDays === selectedDays.current && id > lastShown.current;
+    return {
+      show: (loaded: UsageSummary) => {
+        if (!counts()) return;
+        lastShown.current = id;
+        setSummary(loaded);
+        setError(null);
+      },
+      // Shown on the page.
+      fail: (err: unknown) => { if (counts()) setError(`Couldn’t read usage. ${err instanceof Error ? err.message : String(err)}`); },
+    };
+  }, []);
+
+  const take = useCallback((loaded: UsageSummary) => {
     const now = Date.now();
-    const answered = summary.providers.filter((p) => isQuotaAnswer(p.quota));
+    const answered = loaded.providers.filter((p) => isQuotaAnswer(p.quota));
     setQuotas((before) => {
       const next = { ...before };
       for (const p of answered) {
@@ -44,28 +69,48 @@ function usePlanLimits() {
 
   useEffect(() => {
     let alive = true;
-    window.clubhouse.app.getUsageSummary(1, { refreshQuota: true }).then(
-      (summary) => {
+    const forDays = selectedDays.current;
+    const read = askTokens(forDays);
+    window.clubhouse.app.getUsageSummary(forDays, { refreshQuota: true }).then(
+      (loaded) => {
         if (!alive) return;
-        take(summary);
-        const unread = summary.providers.filter((p) => p.quotaKind === 'reader' && !isQuotaAnswer(p.quota)).map((p) => p.id);
+        read.show(loaded);
+        take(loaded);
+        const unread = loaded.providers.filter((p) => p.quotaKind === 'reader' && !isQuotaAnswer(p.quota)).map((p) => p.id);
         missedAt.current = new Map(unread.map((id) => [id, Date.now()]));
         setMissed(new Set(unread));
         setRefreshing(false);
       },
       // The page says the limits couldn’t be refreshed.
-      () => {
+      (err: unknown) => {
         if (!alive) return;
+        read.fail(err);
         missedAt.current = new Map(PLAN_PROVIDERS.map((p) => [p.id, Date.now()]));
         setMissed(new Set(PLAN_PROVIDERS.map((p) => p.id)));
         setRefreshing(false);
       },
     );
     return () => { alive = false; };
-  }, [take, refreshId]);
+  }, [take, askTokens, refreshId]);
 
-  const refresh = () => { setRefreshing(true); setRefreshId((id) => id + 1); };
-  return { quotas, refreshing, missed, take, refresh };
+  useEffect(() => {
+    let alive = true;
+    selectedDays.current = days;
+    setError(null);
+    const read = askTokens(days);
+    window.clubhouse.app.getUsageSummary(days).then(
+      (loaded) => {
+        if (!alive) return;
+        read.show(loaded);
+        take(loaded);
+      },
+      (err: unknown) => { if (alive) read.fail(err); },
+    );
+    return () => { alive = false; };
+  }, [days, take, askTokens]);
+
+  const refresh = () => { setError(null); setRefreshing(true); setRefreshId((id) => id + 1); };
+  return { quotas, refreshing, missed, summary, error, refresh };
 }
 
 export function UsageSettingsView() {
@@ -86,24 +131,7 @@ export function UsageSettingsView() {
   const active = tabs.some((t) => t.id === selected) ? selected : 'summary';
   const visibleIds = active === 'summary' ? enabled : [active];
   const [days, setDays] = useState<UsageSummaryDays>(1);
-  const [summary, setSummary] = useState<UsageSummary | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const { quotas, refreshing, missed, take, refresh } = usePlanLimits();
-
-  useEffect(() => {
-    let alive = true;
-    setError(null);
-    window.clubhouse.app.getUsageSummary(days).then(
-      (loaded) => {
-        if (!alive) return;
-        setSummary(loaded);
-        take(loaded);
-      },
-      // Shown on the page.
-      (err: unknown) => { if (alive) setError(`Couldn’t read usage. ${err instanceof Error ? err.message : String(err)}`); },
-    );
-    return () => { alive = false; };
-  }, [days, take]);
+  const { quotas, refreshing, missed, summary, error, refresh } = useUsage(days);
 
   const period = (
     <select
@@ -173,8 +201,8 @@ export function UsageSettingsView() {
               : 'No usage recorded for this period. Usage is recorded while Logging is on, with core:usage on at Info or more detail.'}
           </p>
         )}
-        {summary && !summary.noLines && summary.providers.filter((p) => visibleIds.includes(p.id)).map((p) => (
-          <SettingsField key={p.id} label={p.name} help={usageText(p.usage)} testId={`usage-tokens-${p.id}`} />
+        {summary?.providers.filter((p) => visibleIds.includes(p.id)).map((p) => (
+          <SettingsField key={p.id} label={p.name} help={providerUsageText(p.usage, summary.linesRecorded)} testId={`usage-tokens-${p.id}`} />
         ))}
         {active === 'summary' && summary && !summary.noLines && summary.otherProviders.map((p) => (
           <SettingsField key={p.provider} label={p.provider} help={usageText(p)} />
@@ -208,7 +236,7 @@ export function UsageSettingsView() {
       )}
       </div>
       <p className={`${settingsHelp} mt-4`}>
-        Copilot and Antigravity terminal runs aren’t counted. Input includes cached input.
+        Copilot and Antigravity terminal runs aren’t counted. Input includes cached input and cache writes.
       </p>
     </SettingsPage>
   );

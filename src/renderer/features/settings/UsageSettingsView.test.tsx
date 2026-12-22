@@ -61,8 +61,107 @@ describe('UsageSettingsView', () => {
   it('says no usage was recorded, and why, instead of showing zeros', async () => {
     mount(async () => ({ ...base, noLines: true, linesRecorded: false, roles: [], providers: base.providers.map(({ usage: _u, ...p }) => p) }));
     expect((await screen.findByTestId('usage-no-lines')).textContent).toContain('Usage is recorded while Logging is on');
-    expect(screen.queryByTestId('usage-tokens-codex-cli')).toBeNull();
+    for (const id of ['codex-cli', 'copilot-cli']) {
+      expect(screen.getByTestId(`usage-tokens-${id}`)).toHaveTextContent('No usage logged. Usage recording is off, so new turns aren’t counted');
+    }
     expect(screen.queryByTestId('usage-role-helper')).toBeNull();
+  });
+
+  it('keeps a row for every enabled provider when nothing is logged yet with logging on', async () => {
+    mount(async () => ({ ...base, noLines: true, roles: [], providers: base.providers.map(({ usage: _u, ...p }) => p) }));
+    expect((await screen.findByTestId('usage-no-lines')).textContent).toBe('No usage recorded for this period yet.');
+    for (const id of ['codex-cli', 'copilot-cli']) expect(screen.getByTestId(`usage-tokens-${id}`)).toHaveTextContent(/No usage logged$/);
+    fireEvent.click(screen.getByRole('tab', { name: 'GitHub Copilot' }));
+    expect(screen.getByTestId('usage-tokens-copilot-cli')).toHaveTextContent(/No usage logged$/);
+    expect(screen.queryByTestId('usage-tokens-codex-cli')).toBeNull();
+  });
+
+  it('says why a provider has no totals, and which totals are partial', async () => {
+    const [codex, copilot] = base.providers;
+    const none = { turns: 2, turnsWithoutUsage: 2, turnsWithoutId: 0, uncachedInput: null, sources: {}, input: null, cachedInput: null, cacheWrite: null, output: null, reasoning: null,
+      missing: { input: 2, cachedInput: 2, cacheWrite: 2, output: 2, reasoning: 2 } };
+    mount(async () => ({ ...base, linesRecorded: false, providers: [
+      { ...codex, usage: { ...codex.usage!, cacheWrite: 30, missing: { output: 1, reasoning: 3 } } },
+      { ...copilot, usage: none },
+      { id: 'claude-code', name: 'Claude Code', quotaKind: 'reader' },
+    ] }));
+    expect(await screen.findByTestId('usage-tokens-codex-cli')).toHaveTextContent('3 turns, 100 input (90 cached, 30 written to cache), 5 output, unknown reasoning. Totals are partial: 1 turn didn’t report output');
+    expect(screen.getByTestId('usage-tokens-copilot-cli')).toHaveTextContent('2 turns, token usage not reported');
+    expect(screen.getByTestId('usage-tokens-claude-code')).toHaveTextContent('No usage logged. Usage recording is off');
+    expect(screen.queryByTestId('usage-no-lines')).toBeNull();
+  });
+
+  describe('Refresh', () => {
+    type Read = { days: number; forced: boolean; answer: (summary: UsageSummary) => void; fail: (err: Error) => void };
+    const used = (days: 1 | 7, input: number, percent = 40): UsageSummary => ({
+      ...base, days, since: `since-${input}`,
+      providers: [{ ...base.providers[0], quota: { state: 'known', source: 'cli_query', asOf: new Date().toISOString(), weekly: { usedPercent: percent, resetsAt: null } }, usage: { ...base.providers[0].usage!, input } }, base.providers[1]],
+      roles: [{ ...base.roles[0], input }],
+    });
+    /** Mounts with every read held open, in the order the page asked. */
+    function held(): Read[] {
+      const reads: Read[] = [];
+      mount((days, options) => new Promise<UsageSummary>((answer, fail) => { reads.push({ days, forced: !!options, answer, fail }); }));
+      return reads;
+    }
+    const settle = (read: Read, summary: UsageSummary) => act(async () => { read.answer(summary); });
+    const refresh = () => fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    const pick = (days: 1 | 7) => fireEvent.change(screen.getByTestId('usage-period'), { target: { value: String(days) } });
+    const tokens = () => screen.getByTestId('usage-tokens-codex-cli').textContent;
+    async function opened(): Promise<Read[]> {
+      const reads = held();
+      expect(reads.map((r) => [r.days, r.forced])).toEqual([[1, true], [1, false]]);
+      await settle(reads[0], used(1, 100));
+      await settle(reads[1], used(1, 100));
+      return reads;
+    }
+
+    it('reads the limits, tokens, roles and dates again for the selected period, in one request', async () => {
+      const reads = await opened();
+      pick(7);
+      await settle(reads[2], used(7, 700));
+      refresh();
+      expect(reads.slice(3).map((r) => [r.days, r.forced])).toEqual([[7, true]]);
+      await settle(reads[3], used(7, 750, 55));
+      expect(tokens()).toContain('750 input');
+      expect(screen.getByTestId('usage-role-helper')).toHaveTextContent('750 input');
+      expect(screen.getByText('Since since-750 (UTC)')).toBeVisible();
+      expect(screen.getByTestId('usage-quota-codex-cli')).toHaveTextContent('55% used');
+    });
+
+    it('keeps the newly selected period when a refresh of the earlier one answers late', async () => {
+      const reads = await opened();
+      refresh();
+      pick(7);
+      await settle(reads[3], used(7, 700));
+      await settle(reads[2], used(1, 150, 60));
+      expect(tokens()).toContain('700 input');
+      // The limits don't depend on the period.
+      expect(screen.getByTestId('usage-quota-codex-cli')).toHaveTextContent('60% used');
+    });
+
+    it('keeps a later read of the same period when an earlier refresh answers or fails after it', async () => {
+      const reads = await opened();
+      refresh();
+      pick(7);
+      pick(1);
+      await settle(reads[4], used(1, 180));
+      await act(async () => { reads[2].fail(new Error('gone')); });
+      expect(tokens()).toContain('180 input');
+      expect(screen.queryByText(/Couldn’t read usage/)).toBeNull();
+    });
+
+    it('keeps the totals and says so when it fails, then clears that on the next answer', async () => {
+      const reads = await opened();
+      refresh();
+      await act(async () => { reads[2].fail(new Error('gone')); });
+      expect(screen.getByText('Couldn’t read usage. gone')).toBeVisible();
+      expect(tokens()).toContain('100 input');
+      refresh();
+      await settle(reads[3], used(1, 120));
+      expect(screen.queryByText(/Couldn’t read usage/)).toBeNull();
+      expect(tokens()).toContain('120 input');
+    });
   });
 
   describe('plan limits', () => {

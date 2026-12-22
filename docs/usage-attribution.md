@@ -85,11 +85,19 @@ process reads them from the local log through the same aggregator
     hours. It is written when a limit read finishes or a chat session reports
     limits; there is no timer. It doesn't depend on Logging and is never
     exported.
-- **Tokens used.** One row per provider. A row has turns, input (with
-  cached), output and reasoning. A figure no turn reported reads "unknown".
-  A provider with no lines reads "No usage logged".
+- **Tokens used.** One row per enabled provider, also when nothing was
+  logged. A row has turns, input (with cached, and cache writes when
+  reported), output and reasoning. A figure no turn reported reads "unknown",
+  and a row whose turns reported nothing reads "token usage not reported".
+  When only some turns reported a figure, the row says its totals are partial
+  and how many turns left it out.
+  A provider with no lines reads "No usage logged", and says so when usage
+  recording is off.
   Turns whose line had no turn id are named too ("N turns had no id and
   may be counted twice"), since a repeat of one can't be detected.
+- **Refresh.** One request asks each CLI for its limits again and reads the
+  tokens, roles and dates again for the selected period. An answer for a
+  period no longer selected changes only the limits.
 - **Cost.** The page reads only files written during the period and parses
   only lines stamped within it. It makes one pass for the provider and role
   rows.
