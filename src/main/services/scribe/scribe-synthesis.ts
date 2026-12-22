@@ -323,8 +323,8 @@ function addNullable(a: number | null, b: number | null | undefined): number | n
 export function modelFamilyOf(provider: string | null | undefined): string {
   const norm = (provider ?? '').trim().toLowerCase();
   if (!norm) return 'unknown';
-  if (norm === 'claude-code' || norm.includes('claude') || norm.includes('anthropic')) return 'anthropic';
-  if (norm === 'codex-cli' || norm.includes('codex') || norm.includes('openai')) return 'openai';
+  if (norm.includes('claude') || norm.includes('anthropic')) return 'anthropic';
+  if (norm.includes('codex') || norm.includes('openai')) return 'openai';
   if (norm === 'github-copilot' || norm.includes('copilot')) return 'copilot';
   if (norm.includes('gemini') || norm.includes('google') || norm.includes('antigravity')) return 'google';
   return norm;

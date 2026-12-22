@@ -23,7 +23,7 @@ import {
   effectiveHelperRequestedAccess, isLowerAccess, launchAccessFor, providerAccessLevel, rankHelperLaunch,
   type HelperAccessResolution, type HelperLaunch,
 } from './orchestration-policy';
-import { ANTIGRAVITY_PROVIDER_ID } from './providers/antigravity';
+import { providerDescriptor } from './providers/descriptors';
 import type {
   DurableAgentConfig, FreeAgentPermissionMode, LaunchWrapperConfig, OrchestratorId, SpawnMode,
 } from './types';
@@ -267,7 +267,7 @@ export function resolveRuntimeModePure(
   if (!settings.chatEnabled) return { mode: 'terminal' };
   const setting = settings.providerRuntime[provider];
   // Copilot has one chat driver; a saved one from an older build is never read.
-  const driver: ChatDriverId | undefined = provider === 'copilot-cli' ? 'copilot_sdk' : setting?.driver;
+  const driver: ChatDriverId | undefined = providerDescriptor(provider)?.fixedChatDriver ?? setting?.driver;
   return {
     mode: agentOverride ?? setting?.mode ?? 'chat',
     ...(driver ? { driver } : {}),
@@ -445,7 +445,7 @@ export function resolveLaunchPlan(
   if (!chatEligible) fallbackReason = 'kind';
   else if (!settings.chatEnabled) fallbackReason = 'chat_disabled';
   else if (preference.mode === 'chat') {
-    if (provider === 'copilot-cli' && facts.copilotTerminalHooks) refuse('chat_hooks_conflict');
+    if (providerDescriptor(provider)?.terminalOnlyHooks && facts.copilotTerminalHooks) refuse('chat_hooks_conflict');
     // With no driver there is no chat to fail, so every CLI opens the terminal.
     if (facts.chatCandidates?.length === 0) fallbackReason = 'no_driver';
     // A CLI with no lookup always opens the terminal; a failed lookup is a chat failure.
@@ -483,7 +483,7 @@ export function resolveLaunchPlan(
     }
   } else if (runner === 'headless') {
     // Antigravity runs headless only on an existing Full access grant.
-    if (provider === ANTIGRAVITY_PROVIDER_ID && access !== 'full_access') refuse('access_unavailable');
+    if (providerDescriptor(provider)?.headlessRequiresFullAccess && access !== 'full_access') refuse('access_unavailable');
     // A headless run can't ask: below Full access it runs at Auto's permission mode.
     launch = { freeAgentMode: launch.freeAgentMode, permissionMode: legacyLaunchFor(access).permissionMode };
   } else if (!legacyRecord) {
@@ -495,7 +495,7 @@ export function resolveLaunchPlan(
       clampedByRuntime = true;
       launch = legacyLaunchFor(startable, 'auto');
     }
-  } else if (provider === ANTIGRAVITY_PROVIDER_ID && !accessLevelsFor(provider, 'terminal').includes(access)) {
+  } else if (providerDescriptor(provider)?.refusesUnsupportedTerminalAccess && !accessLevelsFor(provider, 'terminal').includes(access)) {
     // Not clamped for a pre-#2761 record, and this CLI refuses a level it lacks.
     refuse('access_unavailable');
   }

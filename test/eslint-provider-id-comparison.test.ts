@@ -141,8 +141,8 @@ describe('checked-in provider id comparison baseline', () => {
       expect(existsSync(path.join(repoRoot, file)), `Remove the retired file from the baseline: ${file}`).toBe(true);
     }
     // Lower these ceilings whenever the baseline shrinks; they must never rise.
-    expect(keys.length).toBeLessThanOrEqual(50);
-    expect(Object.values(baseline).reduce((sum, count) => sum + count, 0)).toBeLessThanOrEqual(105);
+    expect(keys.length).toBeLessThanOrEqual(39);
+    expect(Object.values(baseline).reduce((sum, count) => sum + count, 0)).toBeLessThanOrEqual(88);
   });
 });
 

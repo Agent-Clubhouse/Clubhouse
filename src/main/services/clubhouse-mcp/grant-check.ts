@@ -22,7 +22,7 @@ import { parseAgentAddress, routeOf } from '../../../shared/agent-address';
 import { activeAgentLinks, CONNECTION_TOOLS, WAKE_TOOL, type ConnectionDirection } from '../../../shared/connection-grants';
 import { defaultGrants } from '../../../shared/default-grants';
 import { CROSS_PROJECT_OFF_MESSAGE, fiveLevelOf, ORCHESTRATION_OFF_MESSAGE } from '../../../shared/orchestration-policy';
-import { ANTIGRAVITY_PROVIDER_ID } from '../../../shared/providers/antigravity';
+import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { getProvider } from '../../orchestrators';
 import { agentRegistry } from '../agent-registry';
 import { getIdentity as getAnnexIdentity } from '../annex-identity';
@@ -60,7 +60,7 @@ export function prefersCallWireTool(agentId: string): boolean {
   if (!orchestrator) return false;
   const caps = getProvider(orchestrator)?.getCapabilities();
   if (caps?.prefersCallWireTool !== undefined) return !!caps.prefersCallWireTool;
-  return orchestrator === ANTIGRAVITY_PROVIDER_ID;
+  return providerDescriptor(orchestrator)?.prefersCallWireTool === true;
 }
 
 /**

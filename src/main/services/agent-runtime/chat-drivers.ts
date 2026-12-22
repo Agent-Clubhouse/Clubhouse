@@ -5,6 +5,7 @@
  */
 
 import type { ChatDriver, ChatDriverId } from '../../../shared/chat';
+import { providerDescriptor } from '../../../shared/providers/descriptors';
 
 const drivers = new Map<ChatDriverId, ChatDriver>();
 
@@ -17,8 +18,9 @@ export function registerChatDriver(driver: ChatDriver): () => void {
 
 /** The preferred driver if registered for this provider, else the first one for it that isn't opt-in. */
 export function resolveChatDriver(provider: string, preferred?: ChatDriverId): ChatDriver | undefined {
-  if (provider === 'copilot-cli') {
-    const selected = drivers.get(preferred ?? 'copilot_sdk');
+  const fixed = providerDescriptor(provider)?.fixedChatDriver;
+  if (fixed) {
+    const selected = drivers.get(preferred ?? fixed);
     return selected?.provider === provider ? selected : undefined;
   }
   if (preferred) {
