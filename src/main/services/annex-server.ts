@@ -133,7 +133,7 @@ import { summarizePendingQuestions, summarizePendingPermissions } from './agent-
 import { MobileCommandService, MobileControlError, chatControls, chatControlsOf, executeChatCommand, pendingInteractions, MOBILE_COMMAND_MAX_ENTRIES, MOBILE_COMMAND_TTL_MS } from './mobile-control';
 import { FULL_EVENT_MAX_BYTES, findFullEvent, forgetReviewedBy, fullEventDigest, queuedPermissionReview, rememberReviewed, wasReviewed } from './annex-full-events';
 import { isRevertRunning } from './agent-runtime/checkpoint-tracker';
-import { readChatTranscriptPage, readChatTranscriptEvent, listChatSessions } from './agent-runtime/chat-transcript';
+import { agentMediaDir, readChatTranscriptPage, readChatTranscriptEvent, listChatSessions } from './agent-runtime/chat-transcript';
 import { chatSessionFold, pendingOf, readRuntimeSessionFold, type PendingFold } from '../../shared/chat/session-folds';
 import { isGraduatedFeatureOn } from './experimental-settings';
 import { RICH_CHAT_CONTENT_FLAG } from '../../shared/chat';
@@ -258,6 +258,7 @@ import { SoundPackImportError } from './sound-pack-import-model';
 import { soundPackImportHost } from './sound-pack-import-host';
 import { SOUND_PACK_IMPORT_LIMITS, type SoundPackImportCommit } from '../../shared/remote-sound-pack-import';
 import { buildChatPage } from './annex-chat-pages';
+import { annexChatTail, configureAnnexChatTailProjection } from './annex-chat-tail';
 import { readControllerChat, resetControllerChatReads } from './annex-controller-chat';
 import { forgetAppendedNotes, MOBILE_PERSISTENT_APPROVALS, OUTER_TOOL_INPUT_MAX_BYTES, PERMISSION_INPUT_MAX_BYTES, boundChatEvent, boundToolInput, toolInputSizeBucket } from './annex-chat-bounds';
 import { ICON_TEMPORARILY_UNAVAILABLE, TEMPORARY_FAILURE_RETRY_MS as ICON_RETRY_MS, readIconImage, type IconImage } from './icon-images';
@@ -312,6 +313,7 @@ import {
   wsTraceparent,
 } from '../telemetry/annex-telemetry';
 import { validateAgentGitName } from '../../shared/agent-name';
+import { unseenPtySuffix } from '../../shared/pty-seq';
 import { ANNEX_BUFFER_HEADERS, annexPtyHost } from '../../shared/annex-pty';
 import { detectWindowsPty } from '../util/windows-pty';
 import { readStartupStatus } from './startup-status';
@@ -371,7 +373,7 @@ import { GOOBERS_PARITY_CONTROL_BODY_MAX_BYTES, GOOBERS_PARITY_VALIDATE_BODY_MAX
 import { createAnnexAgentAppDefaultsRead } from './annex-agent-app-defaults-host';
 import { createAnnexOtherAppPreferencesRead } from './annex-other-app-preferences-host';
 import { combinePrivateReadAssertions, sendPrivateJson } from './annex-private-read';
-import { COMPRESSION_CAPABILITY, CONDITIONAL_GET_CAPABILITY, WS_DEFLATE_OPTIONS } from './annex-wire';
+import { COMPRESSION_CAPABILITY, CONDITIONAL_GET_CAPABILITY, WS_DEFLATE_OPTIONS, etagMatches, weakEtag, withVary } from './annex-wire';
 import { createAnnexAgentProviderMcp } from './annex-agent-provider-mcp-host';
 import { createAnnexAgentPermissions } from './annex-agent-permissions-host';
 import { AGENT_PROVIDER_MCP_ERROR_PREFIX, AGENT_PROVIDER_MCP_LIMITS } from '../../shared/remote-agent-provider-mcp';
@@ -474,6 +476,7 @@ function resolveTrackedSocket(socket: import('stream').Duplex | null | undefined
 }
 let wss: WebSocketServer | null = null;
 // Existing lifecycle observations, forwarded on the existing status transport. No starts or writes.
+configureAnnexChatTailProjection(phoneChatEvent);
 onProviderRecoveryChanged(() => { if (wss) broadcastSnapshotRefresh(); });
 onAgentDisplayState((agentId, status) => {
   if (wss) { broadcastAndBuffer('agent:status', { agentId, status }); pushAgentObservation(agentId); }
@@ -710,7 +713,7 @@ const reverseSockets = new WeakSet<WebSocket>();
 const shellOwners = new Map<string, WebSocket>();
 onDevicePresenceChanged(() => {
   humanPairings.observe(); privateStreamScopes.revalidate();
-  for (const ws of wss?.clients ?? []) if (!firstSnapshotWaiters.has(ws)) issuePrivateStreamScope(ws);
+  for (const ws of wss?.clients ?? []) issuePrivateStreamScope(ws);
 });
 const streamScopeOwner = (fingerprint: string, pin: string | undefined, via: 'direct' | 'reverse') => JSON.stringify([fingerprint, pin, via]);
 let terminalDropHost: ReturnType<typeof createTerminalDropHost> | undefined;
@@ -728,6 +731,9 @@ export function reclaimTerminalDropStorage(): void {
 }
 
 function issuePrivateStreamScope(ws: WebSocket): void {
+  // Presence changes can run synchronously during connection setup. Both a
+  // first snapshot and a delta resume hold frames until the peer has a baseline.
+  if (heldFrames.has(ws) || !wsDeliveredSeq.has(ws)) return;
   if (wsAuthTypes.get(ws) !== 'mtls' || !streamScopeRequested.has(ws) || privateStreamScopes.tokenFor(ws)) return;
   const fingerprint = wsPeerFingerprints.get(ws); if (!fingerprint) return;
   const server = tlsServer, generation = serverGeneration, pairing = humanPairings.capture(fingerprint);
@@ -772,6 +778,7 @@ const SERVER_HEARTBEAT_INTERVAL_MS = 30_000; // 30s ping interval
 const wsLiveness = new Map<WebSocket, ReturnType<typeof socketLiveness>>();
 const heartbeatSweep = every(() => {
   if (!wss) return;
+  endUnauthorizedBackgroundLeases();
   try { endUnauthorizedDetachedShells(); } catch (err) {
     appLog('core:annex', 'error', 'Ending unauthorized detached shells failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
     tel.exception(Object.assign(new Error('annex_detached_shell_sweep_failed'), { stack: undefined }), { origin: 'main', handled: true });
@@ -799,6 +806,122 @@ function releaseMtlsLockIfLastClient(hasMtlsClient: boolean): boolean {
   sessionPaused = false;
   sessionPauseOwner = null;
   return true;
+}
+
+interface BackgroundLease {
+  key: string;
+  fingerprint: string;
+  incarnation: string;
+  ws: WebSocket;
+  timer: ReturnType<typeof setTimeout>;
+  expiresAt: number;
+  parkedAtSeq: number;
+  needsSnapshot: boolean;
+  snapshot?: SnapshotCursor;
+}
+
+interface SnapshotCursor { seq: number; revision: number }
+
+const wsSnapshotCursor = new WeakMap<WebSocket, SnapshotCursor>();
+const wsSessionIds = new WeakMap<WebSocket, string>();
+/** The last contiguous cursor handed to this socket, including its snapshot baseline. */
+const wsDeliveredSeq = new WeakMap<WebSocket, number>();
+const wsResumeOffers = new WeakMap<WebSocket, ResumeOffer>();
+const parkedSockets = new WeakMap<WebSocket, BackgroundLease>();
+const backgroundLeases = new Map<string, BackgroundLease>();
+
+function leaseIdentity(ws: WebSocket, sessionId: string) {
+  const fingerprint = wsPeerFingerprints.get(ws), incarnation = wsPeerIncarnations.get(ws);
+  if (!fingerprint || !incarnation || reverseSockets.has(ws) || !socketStillPaired(ws)) return;
+  return { key: JSON.stringify([fingerprint, incarnation, sessionId]), fingerprint, incarnation };
+}
+
+function forgetBackgroundLease(lease: BackgroundLease): void {
+  clearTimeout(lease.timer);
+  backgroundLeases.delete(lease.key);
+  parkedSockets.delete(lease.ws);
+}
+
+function releaseSocketLock(ws: WebSocket): void {
+  if (!lockingSockets.delete(ws)) return;
+  const otherSocket = [...(wss?.clients ?? [])].find(client => client.readyState === WebSocket.OPEN && lockingSockets.has(client));
+  const otherLease = [...backgroundLeases.values()].find(lease => lockingSockets.has(lease.ws));
+  if (releaseMtlsLockIfLastClient(!!(otherSocket || otherLease))) {
+    broadcastToAllWindows(IPC.ANNEX.LOCK_STATE_CHANGED, { locked: false, remainingMs: 0 });
+  } else if (sessionPauseOwner === wsPeerFingerprints.get(ws)) {
+    sessionPauseOwner = otherSocket ? wsPeerFingerprints.get(otherSocket) ?? null : otherLease?.fingerprint ?? null;
+  }
+}
+
+function endBackgroundLease(lease: BackgroundLease): void {
+  forgetBackgroundLease(lease);
+  releaseSocketLock(lease.ws);
+  lease.ws.terminate();
+}
+
+function endUnauthorizedBackgroundLeases(fingerprint?: string): void {
+  for (const lease of backgroundLeases.values()) {
+    if ((fingerprint === undefined || lease.fingerprint === fingerprint) && !controlStillAllowed(lease.ws)) endBackgroundLease(lease);
+  }
+}
+
+function parkMobileSocket(ws: WebSocket, payload?: Record<string, unknown>): void {
+  const sessionId = payload?.sessionId;
+  const bound = wsSessionIds.get(ws);
+  if (!validSessionId(sessionId) || (bound !== undefined && bound !== sessionId)) return;
+  const identity = leaseIdentity(ws, sessionId);
+  if (!identity) return;
+  const previous = backgroundLeases.get(identity.key);
+  if (previous && previous.ws !== ws) return;
+  if (previous && previous.expiresAt <= Date.now()) { endBackgroundLease(previous); return; }
+  if (previous) forgetBackgroundLease(previous);
+  const requested = payload?.leaseMs ?? payload?.graceMs;
+  const leaseMs = typeof requested === 'number' && Number.isFinite(requested)
+    ? Math.min(MAX_LEASE_MS, Math.max(10_000, requested)) : DEFAULT_LEASE_MS;
+  const expiresAt = Date.now() + leaseMs;
+  const delivered = wsDeliveredSeq.get(ws);
+  const parkedAtSeq = previous?.parkedAtSeq ?? delivered ?? 0;
+  const needsSnapshot = previous?.needsSnapshot ?? delivered === undefined;
+  const snapshot = previous ? previous.snapshot : wsSnapshotCursor.get(ws);
+  const lease: BackgroundLease = {
+    ...identity, ws, expiresAt, parkedAtSeq, needsSnapshot, snapshot, timer: setTimeout(() => endBackgroundLease(lease), leaseMs),
+  };
+  lease.timer.unref();
+  wsSessionIds.set(ws, sessionId);
+  backgroundLeases.set(lease.key, lease);
+  parkedSockets.set(ws, lease);
+  wsLiveness.get(ws)?.stop();
+  heldFrames.delete(ws);
+  firstSnapshotWaiters.delete(ws);
+  safeSend(ws, JSON.stringify({ type: 'lease:ack', payload: { version: 1, sessionId, leaseMs, expiresAt: new Date(expiresAt).toISOString(), lastSeq: parkedAtSeq } }));
+}
+
+function foregroundMobileSocket(ws: WebSocket, payload?: Record<string, unknown>): void {
+  const lease = parkedSockets.get(ws);
+  if (!lease || payload?.sessionId !== wsSessionIds.get(ws)) return;
+  if (lease.expiresAt <= Date.now()) { endBackgroundLease(lease); return; }
+  forgetBackgroundLease(lease);
+  wsLiveness.get(ws)?.start();
+  resumeMobileSocket(ws, mobileCommands.epoch, payload?.sinceSeq ?? lease.parkedAtSeq, { needsSnapshot: lease.needsSnapshot, snapshot: lease.snapshot });
+  resumeOwnedShellOutput(ws);
+}
+
+function reattachBackgroundLease(ws: WebSocket): BackgroundLease | undefined {
+  const sessionId = wsSessionIds.get(ws);
+  const identity = sessionId && leaseIdentity(ws, sessionId);
+  const lease = identity ? backgroundLeases.get(identity.key) : undefined;
+  if (!lease) return;
+  if (lease.expiresAt <= Date.now() || !controlStillAllowed(lease.ws)) {
+    endBackgroundLease(lease);
+    return;
+  }
+  forgetBackgroundLease(lease);
+  if (lockingSockets.delete(lease.ws)) {
+    lockingSockets.add(ws);
+    sessionPauseOwner = lease.fingerprint;
+  }
+  lease.ws.terminate();
+  return lease;
 }
 
 /** Unsubscribe all event bus listeners to prevent accumulation on restart cycles. */
@@ -1136,7 +1259,7 @@ function localQuickTargetCheck(agentId: string): () => void {
 }
 
 observeQuickAgentRuntimes(() => {
-  if (wss && wss.clients.size > 0) broadcastSnapshotRefresh();
+  noteSnapshotChange();
 });
 /** Pending removals of exited quick agents. Kept out of the entries because those are sent to phones, and a Timeout can't be serialized (#2639). */
 const quickAgentCleanupTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -1520,7 +1643,7 @@ function projectStateSnapshot(projectIds: string[], agents: Record<string, unkno
 
 // Pins, marks or activity changed on the desktop or from a phone: tell connected phones.
 onProjectStateChange(() => {
-  if (wss && wss.clients.size > 0) broadcastSnapshotRefresh();
+  noteSnapshotChange();
 });
 
 /**
@@ -1553,7 +1676,7 @@ function finishedQuickAgentsSnapshot(projectIds: string[]) {
 
 // A quick agent finished, or one was dismissed, on the desktop or from a phone: tell connected phones.
 onFinishedQuickAgentsChange(() => {
-  if (wss && wss.clients.size > 0) broadcastSnapshotRefresh();
+  noteSnapshotChange();
 });
 
 type DurableConfigs = Awaited<ReturnType<typeof agentConfig.listDurable>>;
@@ -2233,12 +2356,14 @@ const HELD_BYTES_MAX = 32 * 1024 * 1024;
 type LiveAudience = ReadonlyMap<WebSocket, () => boolean>;
 
 interface HeldFrames {
-  frames: (string | { data: string; current: () => boolean })[];
+  frames: { data: string; current?: () => boolean; seq?: number }[];
   bytes: number;
   /** A try at the snapshot failed and another is due: replies go out so commands work, events stay back. */
   retrying: boolean;
   /** The snapshot's `lastSeq`: every event after it is held. */
   cursor: number;
+  /** A resume gap needs a snapshot built after the mutation that made it a gap. */
+  requireFreshSnapshot?: boolean;
 }
 
 /**
@@ -2251,6 +2376,10 @@ const heldFrames = new WeakMap<WebSocket, HeldFrames>();
 /** Every socket with frames held: what the next build serves. */
 const firstSnapshotWaiters = new Set<WebSocket>();
 
+function holdFirstFrames(ws: WebSocket): void {
+  heldFrames.set(ws, { frames: [], bytes: 0, retrying: false, cursor: eventReplay.getLastSeq() });
+}
+
 /**
  * Hold a frame for later. Past the limits, what's held is dropped, and the cursor
  * stays where it was. The phone then sees a jump in seq after its snapshot, and
@@ -2259,8 +2388,8 @@ const firstSnapshotWaiters = new Set<WebSocket>();
  * either. iOS can't see a close code, and a phone reconnects within a second into
  * another build.
  */
-function holdFrame(held: HeldFrames, data: string, current?: () => boolean): void {
-  held.frames.push(current ? { data, current } : data);
+function holdFrame(held: HeldFrames, data: string, current?: () => boolean, seq?: number): void {
+  held.frames.push({ data, current, seq });
   held.bytes += Buffer.byteLength(data);
   if (held.frames.length <= HELD_FRAMES_MAX && held.bytes <= HELD_BYTES_MAX) return;
   appLog('core:annex', 'warn', 'Dropping held frames for a socket with no snapshot yet', {
@@ -2277,12 +2406,22 @@ function releaseFrames(ws: WebSocket): void {
   firstSnapshotWaiters.delete(ws);
   if (!held || ws.readyState !== WebSocket.OPEN) return;
   for (const frame of held.frames) {
-    if (typeof frame === 'string') ws.send(frame);
+    if (!frame.current) sendWithCursor(ws, frame.data, frame.seq);
     else {
       // Check and hand off in one main-loop turn. Bytes handed to the network cannot be recalled.
-      try { if (frame.current()) ws.send(frame.data); } catch { /* telemetry-exempt: a transport error may include the private frame. */ }
+      try { if (frame.current()) sendWithCursor(ws, frame.data, frame.seq); } catch { /* telemetry-exempt: a transport error may include the private frame. */ }
     }
   }
+}
+
+function sendWithCursor(ws: WebSocket, data: string, seq?: number, snapshotRevision?: number): void {
+  ws.send(data);
+  if (seq === undefined) return;
+  const previous = wsDeliveredSeq.get(ws);
+  if (snapshotRevision !== undefined) {
+    wsSnapshotCursor.set(ws, { seq, revision: snapshotRevision });
+    wsDeliveredSeq.set(ws, seq);
+  } else if (previous !== undefined && seq === previous + 1) wsDeliveredSeq.set(ws, seq);
 }
 
 /** After a failed build, how long until the next. Past the end, the last one repeats. */
@@ -2372,11 +2511,11 @@ function firstSnapshotFailed(ws: WebSocket): void {
 }
 
 /** Send a built snapshot as this socket's first, and what was held after it. False if it's too large to send. */
-function deliverFirstSnapshot(ws: WebSocket, held: HeldFrames, built: BuiltSnapshot, trigger: SnapshotTrigger): boolean {
+function deliverFirstSnapshot(ws: WebSocket, held: HeldFrames, built: BuiltSnapshot, trigger: SnapshotTrigger, revision = snapshotDirtyRevision): boolean {
   const frame = snapshotFrame({ ...built, payload: { ...built.payload, lastSeq: held.cursor } }, trigger, snapshotFormOf(ws), grantViewerOf(built, ws), wsSnapshotVersions.get(ws), wsApprovalFeatures.get(ws), ws);
   if (Buffer.byteLength(frame) > MOBILE_WS_FRAME_MAX_BYTES) return false;
   noteFrameSize(frame, 'snapshot');
-  ws.send(frame);
+  sendWithCursor(ws, frame, held.cursor, revision);
   releaseFrames(ws);
   issuePrivateStreamScope(ws);
   return true;
@@ -2393,7 +2532,7 @@ function deliverFirstSnapshot(ws: WebSocket, held: HeldFrames, built: BuiltSnaps
 function sendFirstSnapshot(ws: WebSocket): void {
   if (snapshotBlock && Date.now() < snapshotBlock.until) firstSnapshotFailed(ws);
   // The window is over but nothing has worked since, so connected phones are owed one too.
-  else if (snapshotBlock && !refreshInFlight) refreshSnapshotNow();
+  else if (!refreshInFlight && (snapshotBlock || snapshotDirtyRevision !== snapshotPublishedRevision)) refreshSnapshotNow();
   // A change already counting down goes with this build, rather than causing a second one just after it.
   else if (refreshDebounce) refreshSnapshotNow();
   else startSnapshotBuild();
@@ -2435,7 +2574,7 @@ async function sendRosterChange(ids: ChangedGroupIds): Promise<void> {
   }
 }
 
-function broadcastFrame(type: string, frame: string, form?: SnapshotForm, only?: (client: WebSocket) => boolean, audience?: LiveAudience): number {
+function broadcastFrame(type: string, frame: string, form?: SnapshotForm, only?: (client: WebSocket) => boolean, audience?: LiveAudience, seq?: number, snapshotRevision?: number): number {
   if (!wss) return 0;
   const data = enforceFrameLimit(frame, type);
   noteFrameSize(data, type);
@@ -2443,14 +2582,17 @@ function broadcastFrame(type: string, frame: string, form?: SnapshotForm, only?:
   for (const client of wss.clients) {
     if (client.readyState === WebSocket.OPEN && (!form || snapshotFormOf(client) === form) && (!only || only(client))) {
       try {
+        // Keep sequenced traffic in replay while parked. Sending later seqs
+        // would make a reconnect cursor skip the chat or PTY traffic it missed.
+        if (parkedSockets.has(client) && suppressedWhileParked(data, type)) continue;
         const held = heldFrames.get(client);
         // A socket waiting on its first snapshot gets it from the same build, with its own cursor.
         if (held && type === 'snapshot') continue;
         const current = audience?.get(client);
         // Synchronous with revocation and retirement, including when a previous send retired another viewer.
         if (audience && !current?.()) continue;
-        if (held) holdFrame(held, data, current);
-        else client.send(data);
+        if (held) holdFrame(held, data, current, seq);
+        else sendWithCursor(client, data, seq, snapshotRevision);
       } catch (err) {
         sendFailures++;
         if (audience) continue;
@@ -2711,11 +2853,11 @@ function broadcastAndBuffer(type: string, payload: unknown, context?: string, au
   const observation = type === 'agent:observation';
   // Shared replay carries only a gap. Catch-up reads the transcript under current read authority.
   const seq = audience ? pushWithheldEvent(observation ? 'observers' : 'controllers') : eventReplay.pushEvent(frameType, kept, tc, Buffer.byteLength(json));
-  broadcastFrame(frameType, `{"type":${JSON.stringify(frameType)},"payload":${json},"seq":${seq}${tc ? `,"tc":${JSON.stringify(tc)}` : ''}}`, undefined, undefined, audience);
+  broadcastFrame(frameType, `{"type":${JSON.stringify(frameType)},"payload":${json},"seq":${seq}${tc ? `,"tc":${JSON.stringify(tc)}` : ''}}`, undefined, undefined, audience, seq);
   // A phone never observes agents' state, and would otherwise see a jump at the next event it does get.
   if (observation) {
     broadcastFrame(SEQ_SKIPPED_EVENT, `{"type":"${SEQ_SKIPPED_EVENT}","seq":${seq}}`, undefined,
-      (client) => isPhoneSocket(client) && !audience?.get(client)?.());
+      (client) => isPhoneSocket(client) && !audience?.get(client)?.(), undefined, seq);
   }
 }
 
@@ -2765,24 +2907,102 @@ function withheldFrom(ws: WebSocket, event: eventReplay.BufferedEvent): boolean 
  * when its agent exited), because a phone reads a missing seq as a loss and reconnects.
  * What the phone should have had and can't get is still a `replay:gap`.
  */
-function replayToMobile(ws: WebSocket, requestedEpoch: unknown, since: unknown): 'ok' | 'gap' | 'send_failed' {
+type ReplayGapReason = 'epoch_mismatch' | 'evicted' | 'unreplayable' | 'invalid_cursor';
+interface ResumeOffer {
+  since?: number;
+  epoch: string | null;
+  sessionId?: string;
+  capsHash: string | null;
+}
+
+function parseCursor(value: string | null): number | undefined {
+  return value !== null && /^\d+$/.test(value) ? Number(value) : undefined;
+}
+
+function validSessionId(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 128 && /^[A-Za-z0-9._:-]+$/.test(value);
+}
+
+function configureMobileResume(ws: WebSocket, params: URLSearchParams): void {
+  const sessionId = params.get('sessionId');
+  if (validSessionId(sessionId)) wsSessionIds.set(ws, sessionId);
+  if (params.has('sinceSeq')) wsResumeOffers.set(ws, {
+    since: parseCursor(params.get('sinceSeq')), epoch: params.get('epoch'),
+    sessionId: wsSessionIds.get(ws), capsHash: params.get('capsHash'),
+  });
+}
+
+interface ResumeContext {
+  offer?: ResumeOffer;
+  reattachedLease?: boolean;
+  needsSnapshot?: boolean;
+  snapshot?: SnapshotCursor;
+}
+
+function replayToMobile(ws: WebSocket, requestedEpoch: unknown, since: unknown, sync?: ResumeContext): 'ok' | 'gap' | 'send_failed' {
   const epoch = mobileCommands.epoch, lastSeq = eventReplay.getLastSeq();
-  const from = requestedEpoch === epoch && typeof since === 'number' && Number.isSafeInteger(since) && since >= 0 && since <= lastSeq ? since : null;
-  const events = from === null ? null : eventReplay.getEventsKeptSince(from)?.filter((event) => !withheldFrom(ws, event)) ?? null;
-  if (from === null || events === null || events.some(cannotBeReplayed) || lastSeq - from - events.length > REPLAY_SKIPS_MAX) {
-    safeSend(ws, JSON.stringify({ type: 'replay:gap', epoch, oldestAvailable: eventReplay.getOldestSeq(), lastSeq }));
-    return 'gap';
+  const from = typeof since === 'number' && Number.isSafeInteger(since) && since >= 0 && since <= lastSeq ? since : null;
+  const events = requestedEpoch === epoch && from !== null
+    ? eventReplay.getEventsKeptSince(from)?.filter((event) => !withheldFrom(ws, event)) ?? null : null;
+  const send = (frame: object, seq?: number, snapshotRevision?: number) => (!sync || socketStillPaired(ws))
+    && safeSend(ws, JSON.stringify(frame), { duringResume: !!sync, seq, snapshotRevision });
+  const gap = (reason: ReplayGapReason) => {
+    send({ type: 'replay:gap', epoch, ...(sync && { reason }), oldestAvailable: eventReplay.getOldestSeq(), lastSeq });
+    return 'gap' as const;
+  };
+  if (from === null) return gap('invalid_cursor');
+  if (requestedEpoch !== epoch) return gap('epoch_mismatch');
+  if (events === null) return gap('evicted');
+  const revision = snapshotDirtyRevision;
+  if (sync) {
+    const hasSnapshot = sync.snapshot?.revision === revision && from >= sync.snapshot.seq;
+    const ambiguous = revision !== snapshotPublishedRevision || from <= snapshotDirtyThroughSeq;
+    if (sync.needsSnapshot || (ambiguous && !hasSnapshot)) return gap('unreplayable');
   }
+  if (events.some(cannotBeReplayed) || lastSeq - from - events.length > REPLAY_SKIPS_MAX) return gap('unreplayable');
   const count = lastSeq - from;
-  if (!safeSend(ws, JSON.stringify({ type: 'replay:start', epoch, fromSeq: count > 0 ? from + 1 : from, toSeq: lastSeq, count }))) return 'send_failed';
+  const fromSeq = count > 0 ? from + 1 : from;
+  if (sync?.offer) {
+    const capsEtag = weakEtag(JSON.stringify(mobileCapabilities(wsPeerFingerprints.get(ws))));
+    const capsHash = sync.offer.capsHash;
+    const capsMatched = capsHash === capsEtag || capsHash === capsEtag.slice(3, -1);
+    if (!send({ type: 'resume:ok', payload: {
+      version: 1, epoch, sessionId: sync.offer.sessionId ?? null, reattachedLease: sync.reattachedLease ?? false,
+      fromSeq, toSeq: lastSeq, count, capsMatched, capsEtag, ...(!capsMatched && { capabilitiesChanged: true }),
+    } })) return 'send_failed';
+  }
+  if (!send({ type: 'replay:start', epoch, fromSeq, toSeq: lastSeq, count })) return 'send_failed';
   let next = 0;
   for (let seq = from + 1; seq <= lastSeq; seq++) {
     const event = events[next]?.seq === seq ? events[next++] : undefined;
     const frame = event ? { type: event.type, payload: event.payload, seq, ...(event.tc && { tc: event.tc }), replayed: true }
       : { type: SEQ_SKIPPED_EVENT, seq, replayed: true };
-    if (!safeSend(ws, JSON.stringify(frame))) return 'send_failed';
+    if (!send(frame, seq)) return 'send_failed';
   }
-  return safeSend(ws, JSON.stringify({ type: 'replay:end', epoch })) ? 'ok' : 'send_failed';
+  return send({ type: 'replay:end', epoch, ...(sync && { lastSeq }) }, sync ? lastSeq : undefined, sync ? revision : undefined) ? 'ok' : 'send_failed';
+}
+
+/** Hold live traffic until replay has supplied a cursor or the first snapshot replaces it. */
+function resumeMobileSocket(ws: WebSocket, epoch: unknown, since: unknown, context: ResumeContext): void {
+  holdFirstFrames(ws);
+  const held = heldFrames.get(ws)!;
+  held.requireFreshSnapshot = true;
+  let result: ReturnType<typeof replayToMobile>;
+  try {
+    result = replayToMobile(ws, epoch, since, context);
+  } catch { // telemetry-exempt: recorded as a send failure below without frame contents
+    result = 'send_failed';
+  }
+  recordReplay(result);
+  if (result === 'gap' && socketStillPaired(ws)) {
+    firstSnapshotWaiters.add(ws);
+    sendFirstSnapshot(ws);
+  } else if (result === 'ok') {
+    releaseFrames(ws);
+    issuePrivateStreamScope(ws);
+  } else {
+    ws.terminate();
+  }
 }
 
 /** The frame:omitted payload for an event over the limit, in place of it, or null if it stays as it is. */
@@ -3299,9 +3519,103 @@ function detachShellsFor(ws: WebSocket, code?: number): void {
   }
 }
 
+interface ShellOutputChunk { data: string; outputSeq?: number }
+
+interface ParkedShellOutput {
+  chunks: ShellOutputChunk[];
+  bytes: number;
+  needsSnapshot: boolean;
+  restoring: boolean;
+}
+
+const PARKED_SHELL_OUTPUT_BYTES = 256 * 1024;
+const PARKED_SHELL_OUTPUT_CHUNKS = 256;
+// One backlog per exact shell claim, with at most MAX_SHELLS_PER_CONNECTION
+// retained per socket. Closing, detaching or moving a shell retires its claim.
+const parkedShellOutputs = new WeakMap<object, ParkedShellOutput>();
+
+function sendShellOutput(ws: WebSocket, agentId: string, { data, outputSeq }: ShellOutputChunk): void {
+  safeSend(ws, JSON.stringify({ type: 'pty:data', payload: { agentId, data, ...(outputSeq !== undefined && { outputSeq }) } }));
+}
+
+function publishOwnedShellOutput(ws: WebSocket, agentId: string, chunk: ShellOutputChunk): void {
+  const claim = shellReservations.get(agentId);
+  const parked = parkedSockets.has(ws);
+  let backlog = claim && parkedShellOutputs.get(claim);
+  if (!backlog && parked && claim) {
+    backlog = { chunks: [], bytes: 0, needsSnapshot: false, restoring: false };
+    parkedShellOutputs.set(claim, backlog);
+  }
+  if (!backlog) { sendShellOutput(ws, agentId, chunk); return; }
+  if (backlog.needsSnapshot) return;
+  backlog.bytes += Buffer.byteLength(chunk.data);
+  if (backlog.bytes > PARKED_SHELL_OUTPUT_BYTES || backlog.chunks.length >= PARKED_SHELL_OUTPUT_CHUNKS) {
+    backlog.needsSnapshot = true;
+    backlog.chunks = [];
+    backlog.bytes = 0;
+    return;
+  }
+  backlog.chunks.push(chunk);
+}
+
+function resumeOwnedShellOutput(ws: WebSocket): void {
+  for (const [sessionId, owner] of shellOwners) {
+    if (owner !== ws) continue;
+    const claim = shellReservations.get(sessionId);
+    const backlog = claim && parkedShellOutputs.get(claim);
+    if (claim && backlog && !backlog.restoring) void restoreOwnedShellOutput(ws, sessionId, claim, backlog);
+  }
+}
+
+async function restoreOwnedShellOutput(ws: WebSocket, sessionId: string, claim: object, backlog: ParkedShellOutput): Promise<void> {
+  const current = () => shellOwners.get(sessionId) === ws && shellReservations.get(sessionId) === claim && socketStillPaired(ws);
+  const type = 'pty:reattach-shell:ack';
+  let appliedSeq: number | undefined;
+  backlog.restoring = true;
+  try {
+    // The PTY mirror preserves the screen even when the raw backlog exceeded
+    // its budget. Output that arrives while it serializes still has its seq.
+    for (let attempt = 0; backlog.needsSnapshot && attempt < 2; attempt++) {
+      backlog.needsSnapshot = false;
+      const snapshot = await readBoundedPtyBuffer(sessionId, type);
+      if (!current()) return;
+      if (parkedSockets.has(ws)) { backlog.needsSnapshot = true; return; }
+      if (!snapshot) { backlog.needsSnapshot = true; break; }
+      if (!backlog.needsSnapshot) {
+        appliedSeq = snapshot.seq;
+        sendShellSnapshot(ws, sessionId, snapshot);
+      }
+    }
+    if (!current() || parkedSockets.has(ws)) return;
+    parkedShellOutputs.delete(claim);
+    if (backlog.needsSnapshot) { sendReattachError(ws, TERMINAL_UNAVAILABLE, sessionId); return; }
+    for (const chunk of backlog.chunks) {
+      if (!current()) break;
+      const data = appliedSeq === undefined ? chunk.data : unseenPtySuffix(chunk.data, chunk.outputSeq, appliedSeq);
+      if (data) sendShellOutput(ws, sessionId, { ...chunk, data });
+    }
+  } catch { // telemetry-exempt: the peer receives a bounded terminal error
+    if (current() && !parkedSockets.has(ws)) {
+      parkedShellOutputs.delete(claim);
+      sendReattachError(ws, TERMINAL_UNAVAILABLE, sessionId);
+    } else backlog.needsSnapshot = true;
+  } finally {
+    backlog.restoring = false;
+  }
+}
+
+function sendShellSnapshot(ws: WebSocket, sessionId: string, snapshot: NonNullable<Awaited<ReturnType<typeof readBoundedPtyBuffer>>>): void {
+  const { data, seq, cols, rows, scrollbackLines } = snapshot;
+  safeSend(ws, JSON.stringify({ type: 'pty:reattach-shell:ack', payload: {
+    sessionId, cwd: ptyManager.getShellCwd(sessionId), buffer: data, outputSeq: seq,
+    ...(cols !== undefined && rows !== undefined && { cols, rows }),
+    ...(scrollbackLines !== undefined && { scrollbackLines }),
+  } }));
+}
+
 /** A claim made by `pty:reattach-shell`, still waiting for its snapshot. */
-interface ShellClaim { reattach: true }
-const isReattachClaim = (claim: object | undefined): claim is ShellClaim => !!claim && (claim as Partial<ShellClaim>).reattach === true;
+interface ShellClaim { reattach: boolean }
+const isReattachClaim = (claim: object | undefined): boolean => !!claim && (claim as Partial<ShellClaim>).reattach === true;
 
 function sendReattachError(ws: WebSocket, code: string, sessionId: string | undefined, extra: Record<string, unknown> = {}): void {
   safeSend(ws, JSON.stringify({ type: 'error', payload: { message: code, code, op: 'pty:reattach-shell', ...(sessionId !== undefined && { sessionId }), ...extra } }));
@@ -3405,13 +3719,8 @@ async function handleReattachShellWs(ws: WebSocket, payload: Record<string, unkn
     sendReattachError(ws, failure, sessionId);
     return;
   }
-  shellReservations.set(sessionId, {});
-  const { data, seq, cols, rows, scrollbackLines } = snapshot;
-  safeSend(ws, JSON.stringify({ type: 'pty:reattach-shell:ack', payload: {
-    sessionId, cwd: ptyManager.getShellCwd(sessionId), buffer: data, outputSeq: seq,
-    ...(cols !== undefined && rows !== undefined && { cols, rows }),
-    ...(scrollbackLines !== undefined && { scrollbackLines }),
-  } }));
+  claim.reattach = false;
+  sendShellSnapshot(ws, sessionId, snapshot);
 }
 
 async function handleSpawnShellWs(ws: WebSocket, payload: Record<string, unknown>): Promise<void> {
@@ -4037,6 +4346,7 @@ async function handleTlsPair(req: http.IncomingMessage, res: http.ServerResponse
       && (stored.tlsCertificateFingerprint === certFingerprint || (stored === previous && replacesPin));
     annexPeers.addPeer(freshSavedPairing(annexPeers.withSavedRoutes(stored, pairedPeer, continuity)));
   }
+  endUnauthorizedBackgroundLeases(fingerprint);
   rememberClientHeader(req, fingerprint, certFingerprint);
   serverClientHeader(res);
   if (joins && !sessionOnly) membership.noteLocalJoin(fingerprint);
@@ -7835,17 +8145,20 @@ function pushNetworkToPhones(): void {
   networkPushTimer.unref?.();
 }
 
-async function handleMobileCapabilitiesRoute(ctx: AnnexRouteContext): Promise<void> {
+const DEFAULT_LEASE_MS = 180_000;
+const MAX_LEASE_MS = 300_000;
+
+function mobileCapabilities(mobilePrincipal: string | undefined) {
   // This feature is intentionally absent from the known control list until its separate reviewed activation.
-  const patchReady = deletePatchExecutorEnabled() && !!ctx.mobilePrincipal && annexControl.peerAgreedFeature(ctx.mobilePrincipal, DELETE_PATCH_EXECUTOR_FEATURE as Parameters<typeof annexControl.peerAgreedFeature>[1]);
-  sendConditionalJson(ctx, readCallerOf(ctx).waiting, {
+  const patchReady = deletePatchExecutorEnabled() && !!mobilePrincipal && annexControl.peerAgreedFeature(mobilePrincipal, DELETE_PATCH_EXECUTOR_FEATURE as Parameters<typeof annexControl.peerAgreedFeature>[1]);
+  return {
     client: localAnnexClientInfo(),
     version: 1, epoch: mobileCommands.epoch, controlAuth: 'mtls-pinned-client',
-    controlAvailable: !!ctx.mobilePrincipal, commands: MOBILE_COMMAND_TYPES.filter(type => type !== DELETE_PATCH_COMMAND || patchReady),
+    controlAvailable: !!mobilePrincipal, commands: MOBILE_COMMAND_TYPES.filter(type => type !== DELETE_PATCH_COMMAND || patchReady),
     ...(patchReady && { deleteSavePatch: DELETE_PATCH_CAPABILITY }),
     appSettings: { version: 1, path: '/api/v1/app/settings', writes: ['richChatContent', ...REMOTE_APP_SETTING_DEFINITIONS.map((row) => row.key)] },
     groupRoles: { version: 1, capability: HUMAN_GROUP_ROLES_CAPABILITY, path: '/api/v1/group-projects/{groupProjectId}/roles', outcomePath: '/api/v1/group-projects/{groupProjectId}/roles/operations/{operation}', localDesktopOnly: true, phoneAllowed: true, methods: ['GET', 'POST'], outcomeMethod: 'GET' },
-    handoffs: { ...MOBILE_HANDOFF_CAPABILITY, enabled: handoffControlAvailable(ctx.mobilePrincipal) },
+    handoffs: { ...MOBILE_HANDOFF_CAPABILITY, enabled: handoffControlAvailable(mobilePrincipal) },
     ...MOBILE_PAIRED_CONTROLS,
     groupCreate: { version: 1, capability: MOBILE_GROUP_CREATE_CAPABILITY, command: 'group.create', submitPath: '/api/v1/mobile/commands?receiptVersion=1', outcomePath: '/api/v1/mobile/command-receipt?epoch={epoch}&commandId={commandId}', resultOnGetOnly: true, pairedDesktopOnly: true },
     commandReceipts: { version: 1, submitPath: '/api/v1/mobile/commands?receiptVersion=1', path: '/api/v1/mobile/command-receipt?epoch={epoch}&commandId={commandId}', pendingStatus: 202 },
@@ -7888,6 +8201,9 @@ async function handleMobileCapabilitiesRoute(ctx: AnnexRouteContext): Promise<vo
       commands: ['app.update.check', 'app.update.request', 'app.update.cancel'], approvalCommand: 'grant.answer', approvalModeField: 'updateMode',
       modes: ['now', 'when_idle'], idleWaitMs: APP_UPDATE_IDLE_WAIT_MS },
     chatControls: { version: 1 },
+    chatDelta: { version: 1, path: '/api/v1/mobile/agents/{agentId}/chat', afterSeqParam: 'afterSeq', sessionIdParam: 'sessionId', defaultLimit: 100, maxLimit: 2000, supportsNotModified: true },
+    wsResume: { version: 1, params: ['sinceSeq', 'epoch', 'sessionId', 'capsHash'], frames: ['resume:ok', 'replay:start', 'replay:end', 'replay:gap'] },
+    backgroundLease: { version: 1, clientFrames: ['client:backgrounding', 'client:foreground'], serverFrames: ['lease:ack'], defaultLeaseMs: DEFAULT_LEASE_MS, maxLeaseMs: MAX_LEASE_MS },
     // The composer's / menu: a live chat snapshot's `slashCommands`, updated by `commands_available` events.
     slashCommands: { version: 1, snapshotField: 'slashCommands', event: 'commands_available', maxCommands: MOBILE_SLASH_COMMANDS_MAX },
     // A paired phone has full control (#2462): persistent approvals and Free Agent Mode, as on the desktop.
@@ -7922,7 +8238,11 @@ async function handleMobileCapabilitiesRoute(ctx: AnnexRouteContext): Promise<vo
     // App-wide helper presets (#2671). It lists only what works now.
     helperRouting: helperRoutingCapability(),
     ...phoneRoutes(),
-  });
+  };
+}
+
+async function handleMobileCapabilitiesRoute(ctx: AnnexRouteContext): Promise<void> {
+  sendConditionalJson(ctx, readCallerOf(ctx).waiting, mobileCapabilities(ctx.mobilePrincipal));
 }
 
 /**
@@ -7997,7 +8317,12 @@ async function handleMobilePairingDeleteRoute(ctx: AnnexRouteContext): Promise<v
     assertWritable: annexPeers.assertPairingStoreWritable,
     noteMemberRemoval: () => { original.current(); annexPeers.assertPairingStoreWritable(); membership.noteLocalRemoval(fingerprint); },
     removeSaved: () => annexPeers.removePeerIfCurrent(expected, original.current),
-    removeSession: () => { original.current(); mobileSessionPeers.delete(fingerprint); devicesChanged(); },
+    removeSession: () => {
+      original.current();
+      mobileSessionPeers.delete(fingerprint);
+      endUnauthorizedBackgroundLeases(fingerprint);
+      devicesChanged();
+    },
     finish: witness => {
       // A saved shadow is unrelated to a removed effective session. Let its
       // connections reauthorize normally; never revoke it by fingerprint.
@@ -8222,27 +8547,53 @@ async function handleControllerChatRoute(ctx: AnnexRouteContext, sessions = fals
   sendJson(ctx.res, result.status, result.body);
 }
 
+/** Read a registered live durable from caches already used by the runtime. */
+function cachedLiveMobileAgent(agentId: string): AgentLookupEntry | null {
+  const registration = agentRegistry.get(agentId);
+  if (registration?.runtime !== 'chat' || projectStore.projectRegistryMutationState().pending) return null;
+  const dispatcher = activeDispatcher(agentId);
+  if (dispatcher) return dispatcher;
+  const project = projectStore.peekListedProject(registration.projectPath);
+  const config = project && agentConfig.peekCachedDurableConfig(project.path, agentId);
+  return project && config ? { project, config } : null;
+}
+
+type ChatGapReason = 'session_changed' | 'evicted' | 'out_of_range' | 'not_running';
+
 async function handleMobileChatRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   const epoch = mobileCommands.epoch;
+  const caller = readCallerOf(ctx);
+  if (!caller.waiting()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
   try {
     const agentId = decodeURIComponent(match[1]);
-    // Direct desktop quick launches are not Annex's phone-tracked quick list.
-    // Admit only their exact attested current runtime under desktop read rights.
-    const quickRead = desktopDetailsAuthorized(ctx) ? await resolveReadOnlyQuickChatTarget(agentId, () => desktopDetailsAuthorized(ctx)) : null;
-    const durable = quickRead ? null : await findMobileAgent(agentId);
-    if (!quickRead && (!durable || isDisposedAgent(durable.config)) && !trackedQuickAgents.has(agentId)) {
-      sendJson(ctx.res, 404, { error: 'agent_not_found' }); return;
-    }
     const query = new URL(ctx.url, 'http://localhost').searchParams;
     const requestedSession = query.get('sessionId') ?? undefined;
     const beforeSeq = query.has('beforeSeq') ? Number(query.get('beforeSeq')) : undefined;
-    const limit = query.has('limit') ? Number(query.get('limit')) : 2000;
+    const afterSeq = parseCursor(query.get('afterSeq'));
+    const deltaRequested = query.has('afterSeq');
+    const limit = query.has('limit') ? Number(query.get('limit')) : deltaRequested ? 500 : 2000;
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 2000
       || (beforeSeq !== undefined && (!Number.isSafeInteger(beforeSeq) || beforeSeq < 1))
+      || (deltaRequested && (beforeSeq !== undefined || !Number.isSafeInteger(afterSeq)))
       || (requestedSession !== undefined && (requestedSession.length === 0 || requestedSession.length > 256))) {
       sendJson(ctx.res, 400, { error: 'invalid_query' }); return;
     }
-    if (quickRead && (beforeSeq !== undefined || requestedSession !== undefined && requestedSession !== quickRead.sessionId)) { sendJson(ctx.res, 404, { error: 'quick_session_unavailable' }); return; }
+
+    // Direct desktop quick launches need their exact project/runtime witness.
+    const admittedDesktopRead = desktopDetailsAuthorized(ctx);
+    const quickRead = admittedDesktopRead && knownQuickAgents().has(agentId)
+      ? await resolveReadOnlyQuickChatTarget(agentId, () => desktopDetailsAuthorized(ctx)) : null;
+    const cached = deltaRequested && !quickRead ? cachedLiveMobileAgent(agentId) : null;
+    const durable = quickRead ? null : cached ?? (deltaRequested && trackedQuickAgents.has(agentId) ? null : await findMobileAgent(agentId));
+    const readAuthorized = () => mobileCommands.epoch === epoch && caller.waiting()
+      && (!admittedDesktopRead || desktopDetailsAuthorized(ctx));
+    if (!readAuthorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    if (!quickRead && (!durable || isDisposedAgent(durable.config)) && !trackedQuickAgents.has(agentId)) {
+      sendJson(ctx.res, 404, { error: 'agent_not_found' }); return;
+    }
+    if (quickRead && (beforeSeq !== undefined || (!deltaRequested && requestedSession !== undefined && requestedSession !== quickRead.sessionId))) {
+      sendJson(ctx.res, 404, { error: 'quick_session_unavailable' }); return;
+    }
     const runtime = quickRead?.runtime ?? getAgentRuntime(agentId);
     const liveSessionId = runtime?.kind === 'chat' ? runtime.getSessionId?.() : undefined;
     const admittedNativeId = runtime?.kind === 'chat' ? runtime.getNativeSessionId?.() : undefined;
@@ -8252,78 +8603,111 @@ async function handleMobileChatRoute(ctx: AnnexRouteContext, match: RegExpMatchA
       && !['sleeping', 'error'].includes(runtime.getState()) && runtime.getSessionId?.() === liveSessionId
       && runtime.getNativeSessionId?.() === admittedNativeId && runtime.getDisplayRunId?.() === admittedDisplayId
       && agentRegistry.get(agentId) === admittedRegistration && agentRegistry.get(agentId)?.nonce === admittedNonce;
-    let live = runtime?.kind === 'chat' && runtime.isRunning() && (requestedSession === undefined || liveSessionId === requestedSession);
-    const admittedLive = live;
-    const admittedDesktopRead = desktopDetailsAuthorized(ctx);
-    const readAuthorized = () => mobileCommands.epoch === epoch && stillAuthorized(ctx.principal, authorizerDeps)
-      && (!(quickRead || admittedDesktopRead) || desktopDetailsAuthorized(ctx));
-    const historyBinding = !quickRead && !trackedQuickAgents.has(agentId) && durable && admittedDesktopRead && admittedLive
+    // A delta fallback always supplies the current session. An explicit legacy
+    // sessionId can still select archived history.
+    const selectedSession = deltaRequested ? undefined : requestedSession;
+    const live = runtime?.kind === 'chat' && runtime.isRunning()
+      && (selectedSession === undefined || liveSessionId === selectedSession);
+    // The desktop history receipt rereads the primary inventories. Preserve
+    // that legacy read surface without issuing a new receipt for a delta page.
+    const historyBinding = !deltaRequested && !quickRead && !trackedQuickAgents.has(agentId) && durable && admittedDesktopRead && live
       ? captureRemoteSessionHistoryBinding({ agent: durable.config, project: durable.project }, runtime!, readAuthorized) : undefined;
-    // A ranged read (#4449): the newest page (or the page before beforeSeq), and for a live session its folds.
-    const shownOne = (e: ChatEvent) => phoneChatEvents(agentId, [e])[0] ?? null;
-    const ranged = quickRead ? undefined : live && runtime.readTranscriptPage ? await runtime.readTranscriptPage({ beforeSeq, limit, shown: shownOne, whole: true })
-      : live ? undefined : await readChatTranscriptPage(agentId, { sessionId: requestedSession, beforeSeq, limit, shown: shownOne });
-    const events = quickRead ? (await runtime!.readTranscript({ passive: true, tail: 2001 })).events ?? []
-      : ranged ? [] : (await runtime!.readTranscript()).events ?? [];
-    if (!readAuthorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-    // Refuse before any downstream reader can fall back to global discovery.
-    if (admittedLive && !sameLiveRead() || quickRead && !quickRead.current()) { sendJson(ctx.res, 409, { error: 'chat_read_changed' }); return; }
-    const sessionId = requestedSession ?? (live ? liveSessionId : ranged ? (ranged.lastSeq !== undefined ? ranged.sessionId ?? undefined : undefined) : events[events.length - 1]?.sessionId);
-    live = live && getAgentRuntime(agentId) === runtime && runtime.isRunning() && runtime.getSessionId?.() === sessionId;
-    const current = events.filter((e) => e.sessionId === sessionId);
-    const rangedHere = ranged?.sessionId === sessionId ? ranged : undefined;
-    const fold = rangedHere?.fold ?? chatSessionFold();
-    // The Dispatcher's chat comes as its group chat shows it (#3043); the cursor and what's pending still read it all.
-    const shown = ranged ? rangedHere?.events ?? [] : phoneChatEvents(agentId, current);
-    const eligible = beforeSeq === undefined || ranged ? shown : shown.filter((e) => e.seq < beforeSeq);
-    // The agent's folders (#2457): relative paths resolve against the first. Older phones
-    // link only absolute paths under them; `contentAnyPath` says any readable path is served (#2478).
+    const mayAnswer = () => {
+      if (!readAuthorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return false; }
+      if ((live && !sameLiveRead()) || (quickRead && !quickRead.current()) || (historyBinding && !historyBinding.current())) {
+        const allowed = readAuthorized();
+        sendJson(ctx.res, allowed ? 409 : 403, { error: allowed ? 'chat_read_changed' : 'authorization_revoked' });
+        return false;
+      }
+      return true;
+    };
+    if (!mayAnswer()) return;
+    const tail = deltaRequested && live ? annexChatTail(runtime) : undefined;
+    const hot = tail?.sessionId === liveSessionId ? tail : undefined;
+    const gapFor = (sessionId?: string): ChatGapReason | undefined => {
+      if (afterSeq === undefined) return;
+      if (requestedSession !== undefined && sessionId !== undefined && requestedSession !== sessionId) return 'session_changed';
+      if (!hot) return 'not_running';
+      if (afterSeq > hot.lastSeq) return 'out_of_range';
+      if (afterSeq < hot.evictedThrough) return 'evicted';
+    };
+
     const richContent = isGraduatedFeatureOn(RICH_CHAT_CONTENT_FLAG);
-    // The new quick Details admission needs no file/link roots. Generic
-    // agentFolders can recover stores or reuse roots from a prior ID owner.
-    const contentRoots = richContent && !quickRead ? await agentFolders(agentId).catch((): string[] => []) : [];
-    if (!readAuthorized()) {
-      sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return;
+    let sessionId: string | undefined, lastSeq: number, contentRoots: string[];
+    let eligible: ChatEvent[] = [];
+    let fold = chatSessionFold();
+    let current: ChatEvent[] | undefined;
+    let earlier = false;
+    let gapReason = gapFor(liveSessionId);
+    const pageLimit = gapReason ? Math.min(limit, 100) : limit;
+    const useTail = hot && (!gapReason || hot.hasEvents() || hot.evictedThrough === 0);
+    if (useTail) {
+      ({ sessionId, lastSeq, fold } = hot);
+      earlier = hot.evictedThrough > 0;
+      const projectPath = admittedRegistration?.projectPath;
+      const cwd = admittedRegistration?.cwd;
+      // The active registration already has the path needed for relative
+      // links. Content routes independently verify any resolved file.
+      contentRoots = richContent && !quickRead && projectPath && path.isAbsolute(projectPath)
+        ? [...new Set([...(cwd && path.isAbsolute(cwd) ? [cwd] : []), projectPath, agentMediaDir(agentId)])] : [];
+    } else {
+      // The newest history (or the page before beforeSeq), plus the live folds.
+      const shownOne = (e: ChatEvent) => phoneChatEvents(agentId, [e])[0] ?? null;
+      const ranged = quickRead ? undefined : live && runtime.readTranscriptPage
+        ? await runtime.readTranscriptPage({ beforeSeq, limit: pageLimit, shown: shownOne, whole: true })
+        : live ? undefined : await readChatTranscriptPage(agentId, { sessionId: selectedSession, beforeSeq, limit: pageLimit, shown: shownOne });
+      const events = quickRead ? (await runtime!.readTranscript({ passive: true, tail: 2001 })).events ?? []
+        : ranged ? [] : (await runtime!.readTranscript()).events ?? [];
+      if (!mayAnswer()) return;
+      sessionId = selectedSession ?? (live ? liveSessionId : ranged ? (ranged.lastSeq !== undefined ? ranged.sessionId ?? undefined : undefined) : events[events.length - 1]?.sessionId);
+      const rangedHere = ranged?.sessionId === sessionId ? ranged : undefined;
+      current = ranged ? undefined : events.filter(e => e.sessionId === sessionId);
+      fold = rangedHere?.fold ?? fold;
+      const shown = current ? phoneChatEvents(agentId, current) : rangedHere?.events ?? [];
+      eligible = beforeSeq === undefined || ranged ? shown : shown.filter(e => e.seq < beforeSeq);
+      lastSeq = ranged ? rangedHere?.lastSeq ?? 0 : current?.[current.length - 1]?.seq ?? 0;
+      // telemetry-exempt: failure to discover optional paths leaves the link roots empty.
+      contentRoots = richContent && !quickRead ? await agentFolders(agentId).catch((): string[] => []) : [];
+      gapReason = gapFor(sessionId);
     }
-    if (admittedLive && !sameLiveRead() || quickRead && !quickRead.current()) { sendJson(ctx.res, 409, { error: 'chat_read_changed' }); return; }
-    const pending = live ? (ranged ? pendingOf(fold.pending) : pendingInteractions(current)) : { pendingPermissions: [], pendingQuestions: [] };
-    const page = buildChatPage({
-      eligible,
-      limit,
-      pendingPermissions: pending.pendingPermissions,
-      pendingQuestions: pending.pendingQuestions,
-      metadata: {
-        version: 1, epoch: mobileCommands.epoch, agentId, sessionId: sessionId ?? null,
-        canStart: !!durable && !isAgentRunning(agentId) && !mobileStartingAgents.has(agentId) && !(isDispatcherOffForStart(agentId)),
-        currentSessionId: runtime?.kind === 'chat' ? runtime.getSessionId?.() ?? null : null, readOnly: !live,
-        // Display-only identity, never the launch nonce; only the runtime that
-        // supplied this page may attest it after the preceding awaits.
-        displayRunId: live && admittedDesktopRead ? admittedDisplayId ?? null : null,
-        ...(historyBinding && { historyBinding: historyBinding.value }),
-        state: live ? runtime.getState() : 'sleeping', capabilities: live ? runtime.getCapabilities?.() ?? null : null,
-        lastSeq: ranged ? rangedHere?.lastSeq ?? 0 : current[current.length - 1]?.seq ?? 0,
-        contentRoots,
-        contentAnyPath: richContent && !quickRead,
-        ...(live ? runtime.getQueueState?.() ?? { queuedMessageIds: [], queueStateSeq: 0, queueRemovalSupported: false }
-          : { queuedMessageIds: [], queueStateSeq: 0, queueRemovalSupported: false }),
-        // The composer's level, model and effort pills, for chat.setLevel / chat.setModel (#2462).
-        chatControls: live ? (ranged ? chatControlsOf(fold.controls, runtime.getCapabilities?.()) : chatControls(current, runtime.getCapabilities?.())) : null,
-        // The composer's / menu; a page may not reach back to the session's commands_available.
-        slashCommands: live ? latestSlashCommands(ranged ? (fold.commands ? [fold.commands] : []) : current) : null,
-      },
-    });
-    if (page.stage !== 'whole') recordChatPageOverflow(page.stage);
-    if (page.ok === false) {
-      sendJson(ctx.res, 503, page.failure);
+
+    if (!mayAnswer()) return;
+    const pending = live ? current ? pendingInteractions(current) : pendingOf(fold.pending) : { pendingPermissions: [], pendingQuestions: [] };
+    const state = live ? runtime.getState() : 'sleeping';
+    const queue = (live ? runtime.getQueueState?.() : undefined) ?? { queuedMessageIds: [], queueStateSeq: 0, queueRemovalSupported: false };
+    const queueState = useTail ? { ...queue, ...hot.queue } : queue;
+    const etag = weakEtag(JSON.stringify([epoch, sessionId ?? null, lastSeq, weakEtag(JSON.stringify(pending)), queueState.queueStateSeq, state]));
+    const headers = { ETag: etag, 'Cache-Control': 'private, no-cache' };
+    if (!mayAnswer()) return;
+    if (etagMatches(ctx.req.headers?.['if-none-match'], etag)) {
+      sendEncodedJson(ctx.req, ctx.res, 304, '', { ...headers, Vary: withVary(ctx.res.getHeader?.('Vary'), 'Accept-Encoding') });
       return;
     }
-    if (!readAuthorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-    if (historyBinding && !historyBinding.current()) {
-      const allowed = readAuthorized();
-      sendJson(ctx.res, allowed ? 409 : 403, { error: allowed ? 'chat_read_changed' : 'authorization_revoked' }); return;
-    }
-    sendEncodedJson(ctx.req, ctx.res, 200, page.body);
+    if (useTail) eligible = gapReason ? hot.recentEvents(pageLimit + 1) : hot.eventsAfter(afterSeq!, pageLimit + 1);
+    const delta = afterSeq !== undefined && gapReason === undefined;
+    const capabilities = live ? runtime.getCapabilities?.() ?? null : null;
+    const page = buildChatPage({
+      eligible, limit: pageLimit, ...pending,
+      ...(deltaRequested && { paging: delta ? { delta: true } : { delta: false, earlier } }),
+      metadata: {
+        version: 1, epoch, agentId, sessionId: sessionId ?? null,
+        ...(deltaRequested && { delta, gap: !delta, ...(gapReason && { gapReason }), afterSeq }),
+        canStart: !!durable && !isAgentRunning(agentId) && !mobileStartingAgents.has(agentId) && !isDispatcherOffForStart(agentId),
+        currentSessionId: runtime?.kind === 'chat' ? runtime.getSessionId?.() ?? null : null, readOnly: !live,
+        displayRunId: live && admittedDesktopRead ? admittedDisplayId ?? null : null,
+        ...(historyBinding && { historyBinding: historyBinding.value }),
+        state, capabilities, lastSeq, contentRoots, contentAnyPath: richContent && !quickRead,
+        ...queueState,
+        chatControls: live ? (current ? chatControls(current, capabilities ?? undefined) : chatControlsOf(fold.controls, capabilities ?? undefined)) : null,
+        slashCommands: live ? latestSlashCommands(current ?? (fold.commands ? [fold.commands] : [])) : null,
+      },
+    });
+    if (!mayAnswer()) return;
+    if (page.stage !== 'whole') recordChatPageOverflow(page.stage);
+    if (page.ok === false) { sendJson(ctx.res, 503, page.failure); return; }
+    sendEncodedJson(ctx.req, ctx.res, 200, page.body, headers);
   } catch (err) {
+    if (!caller.waiting()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
     // telemetry-exempt: do not export transcript content; caller receives a bounded error.
     appLog('core:annex', 'warn', 'Mobile chat snapshot failed', { meta: boundedErrorMeta(err) });
     sendJson(ctx.res, 500, { error: 'chat_snapshot_failed' });
@@ -10664,14 +11048,19 @@ const MAX_PTY_INPUT_SIZE = 64 * 1024; // 64KB
  */
 export const WS_MAX_PAYLOAD = 11 * 1024 * 1024;
 
+function suppressedWhileParked(data: string, type = (JSON.parse(data) as { type?: string }).type): boolean {
+  return type === 'snapshot' || type === 'chat:event' || type === 'pty:data' || isReplayFrame(data);
+}
+
 function isReplayFrame(data: string): boolean {
   const { type, seq } = JSON.parse(data) as { type?: string; seq?: unknown };
   return seq !== undefined || type === 'replay:start' || type === 'replay:end';
 }
 
 /** Send data over a WebSocket only if the connection is still open. */
-function safeSend(ws: WebSocket, data: string): boolean {
+function safeSend(ws: WebSocket, data: string, { duringResume = false, seq, snapshotRevision }: { duringResume?: boolean; seq?: number; snapshotRevision?: number } = {}): boolean {
   if (ws.readyState === WebSocket.OPEN) {
+    if (parkedSockets.has(ws) && suppressedWhileParked(data)) return false;
     const tc = currentRequestTraceparent();
     if (tc) {
       const message = JSON.parse(data);
@@ -10683,8 +11072,8 @@ function safeSend(ws: WebSocket, data: string): boolean {
     const held = heldFrames.get(ws);
     // A reply can go ahead of the snapshot: a phone has no cursor yet, and takes the snapshot after it.
     // Replay can't, because it carries seqs: it waits with the events it might repeat.
-    if (held && !held.retrying && isReplayFrame(data)) holdFrame(held, data);
-    else ws.send(data);
+    if (held && !duringResume && !held.retrying && isReplayFrame(data)) holdFrame(held, data, undefined, seq);
+    else sendWithCursor(ws, data, seq, snapshotRevision);
     return true;
   }
   return false;
@@ -10841,6 +11230,16 @@ function handleWsMessage(ws: WebSocket, data: string, frame: WsFrameContext = {}
     voiceHeartbeat(ws, msg.payload);
     return;
   }
+
+  if (type === 'client:backgrounding') {
+    parkMobileSocket(ws, msg.payload);
+    return;
+  }
+  if (type === 'client:foreground') {
+    foregroundMobileSocket(ws, msg.payload);
+    return;
+  }
+  if (parkedSockets.has(ws) && (type === 'mobile:replay' || type === 'replay')) return;
 
   if (type === 'mobile:replay') {
     recordReplay(replayToMobile(ws, msg.epoch, msg.since));
@@ -11269,7 +11668,7 @@ const ANNEX_TCP_KEEP_ALIVE_MS = 15_000;
 const HTTP_STATUS_TEXT: Record<number, string> = { 401: 'Unauthorized', 403: 'Forbidden', 503: 'Service Unavailable' };
 
 /** Answers a WebSocket upgrade with a JSON error, the same body REST gives, then closes. */
-function refuseUpgrade(socket: import('net').Socket, status: 401 | 403 | 503, body: Record<string, unknown>): void {
+function refuseUpgrade(socket: import('stream').Duplex, status: 401 | 403 | 503, body: Record<string, unknown>): void {
   const json = JSON.stringify(body);
   socket.once('finish', () => socket.destroy());
   socket.end(`HTTP/1.1 ${status} ${HTTP_STATUS_TEXT[status]}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: close\r\n\r\n${json}`);
@@ -11436,7 +11835,7 @@ function startServer(strict = false): Promise<void> {
   wss = websocketServer;
 
   // WebSocket upgrade handler for the main server
-  mainServer.on('upgrade', (req: http.IncomingMessage, socket: any, head: Buffer) => {
+  mainServer.on('upgrade', (req, socket, head) => {
     if (!isCurrentServer(mainServer)) {
       socket.destroy();
       return;
@@ -11520,13 +11919,14 @@ function startServer(strict = false): Promise<void> {
       wsPeerIncarnations.set(ws, pairingIncarnationNow(peerFingerprintForWs));
       statusConnections.set(ws, { epoch: ++nextStatusConnection, connectedAt: new Date().toISOString(), transport: annexTransport(req.socket.remoteAddress), host: req.socket.remoteAddress, port: req.socket.remotePort });
       observeInboundEventSocket(ws, peerFingerprintForWs);
+      configureMobileResume(ws, urlObj.searchParams);
       websocketServer.emit('connection', ws, req);
     });
   });
 
   wss.on('headers', (headers) => { headers.push(`X-Clubhouse-Server: ${serializeAnnexClientHeader(localAnnexClientInfo())}`); });
 
-  wss.on('connection', async (ws) => {
+  wss.on('connection', (ws) => {
     // Each client owns its ping deadline, including reverse subscriptions.
     const heartbeat = socketLiveness({
       intervalMs: SERVER_HEARTBEAT_INTERVAL_MS,
@@ -11552,8 +11952,7 @@ function startServer(strict = false): Promise<void> {
     // reflects arriving again is safe, where one lost between the read and the cursor isn't.
     // Taken fresh for every connection, whichever build serves it: that's also how a phone gets
     // past a frame it can't receive, so it must never come from an earlier connection or build.
-    heldFrames.set(ws, { frames: [], bytes: 0, retrying: false, cursor: eventReplay.getLastSeq() });
-    firstSnapshotWaiters.add(ws);
+    holdFirstFrames(ws);
 
     // wsAuthTypes is set synchronously in handleUpgrade before 'connection' fires — safe to read here.
     const authType = wsAuthTypes.get(ws);
@@ -11566,7 +11965,8 @@ function startServer(strict = false): Promise<void> {
     const lockPeer = authType === 'mtls' ? findPairedPeer(wsPeerFingerprints.get(ws) ?? '') : undefined;
     // A phone that's a member is still a phone in someone's hand: it locks, as before (#3062).
     if (authType === 'mtls' && (lockPeer?.role !== 'member' || lockPeer.kind === 'phone')) lockingSockets.add(ws);
-    if (lockingSockets.has(ws)) {
+    const reattachedLease = reattachBackgroundLease(ws);
+    if (lockingSockets.has(ws) && !reattachedLease) {
       const fingerprint = wsPeerFingerprints.get(ws);
       const peer = lockPeer;
       // Track the latest connecting controller as lock owner.
@@ -11597,21 +11997,7 @@ function startServer(strict = false): Promise<void> {
       });
       reportClientCounts();
       detachShellsFor(ws, code);
-      if (lockingSockets.has(ws)) {
-        // Check if any other locking connections are still open
-        const hasMtlsClient = Array.from(wss?.clients || []).some(
-          (client) => client !== ws && client.readyState === WebSocket.OPEN && lockingSockets.has(client),
-        );
-        // Only release the lock when no mTLS clients remain — a disconnecting
-        // controller that "owned" the lock must not unlock while others are
-        // still connected (LB-OA-2026-05-01).
-        if (releaseMtlsLockIfLastClient(hasMtlsClient)) {
-          broadcastToAllWindows(IPC.ANNEX.LOCK_STATE_CHANGED, {
-            locked: false,
-            remainingMs: 0,
-          });
-        }
-      }
+      if (!parkedSockets.has(ws)) releaseSocketLock(ws);
     });
 
     // Listen for client messages (replay requests). A reverse subscription only receives (#3613 P4):
@@ -11624,8 +12010,12 @@ function startServer(strict = false): Promise<void> {
       });
     }
 
-    // Send snapshot on connect — async I/O after all event handlers are registered
-    sendFirstSnapshot(ws);
+    const offer = wsResumeOffers.get(ws);
+    if (offer) resumeMobileSocket(ws, offer.epoch, offer.since, { offer, reattachedLease: !!reattachedLease, needsSnapshot: reattachedLease?.needsSnapshot, snapshot: reattachedLease?.snapshot });
+    else {
+      firstSnapshotWaiters.add(ws);
+      sendFirstSnapshot(ws);
+    }
   });
 
   // Subscribe to event bus (clean up any stale listeners first)
@@ -11652,7 +12042,7 @@ function startServer(strict = false): Promise<void> {
     if (detachedShells.has(agentId)) return;
     const shellOwner = shellOwners.get(agentId);
     if (shellOwner) {
-      safeSend(shellOwner, JSON.stringify({ type: 'pty:data', payload: { agentId, data, ...(outputSeq !== undefined && { outputSeq }) } }));
+      publishOwnedShellOutput(shellOwner, agentId, { data, outputSeq });
       return;
     }
     // `outputSeq` lets a controller stitch this onto a /buffer snapshot (#2324).
@@ -11794,10 +12184,11 @@ function startServer(strict = false): Promise<void> {
   // A project's name, color or image, wherever it changed, or one added or removed. A burst is one snapshot.
   let projectsChangedTimer: ReturnType<typeof setTimeout> | null = null;
   const offProjects = projectStore.onProjectsChanged(() => {
+    snapshotDirtyRevision++;
     if (projectsChangedTimer) return;
     projectsChangedTimer = setTimeout(() => {
       projectsChangedTimer = null;
-      if (wss && wss.clients.size > 0) broadcastSnapshotRefresh();
+      if (wss?.clients.size) scheduleSnapshotRefresh();
     }, PROJECTS_CHANGED_DEBOUNCE_MS);
     projectsChangedTimer.unref?.();
   });
@@ -11854,7 +12245,7 @@ function startServer(strict = false): Promise<void> {
     });
   });
   unsubActionSnapshots = onAppEvent((event) => {
-    if (event.type === 'actions.changed' && wss && wss.clients.size > 0) broadcastSnapshotRefresh();
+    if (event.type === 'actions.changed') noteSnapshotChange();
   });
 
   staleEvictionInterval = setInterval(() => {
@@ -12117,6 +12508,8 @@ export function stop(): void {
   refreshInFlight = false;
   firstSnapshotWaiters.clear();
   refreshGeneration++;
+  snapshotDirtyRevision = snapshotPublishedRevision = 0;
+  snapshotDirtyThroughSeq = -1;
   abandonedSnapshotReads.clear();
   clearSnapshotBlock();
   if (snapshotOversizeRecheck) clearTimeout(snapshotOversizeRecheck);
@@ -12135,6 +12528,7 @@ export function stop(): void {
   }
 
   heartbeatSweep.stop();
+  for (const lease of backgroundLeases.values()) endBackgroundLease(lease);
   for (const heartbeat of wsLiveness.values()) heartbeat.stop();
   wsLiveness.clear();
 
@@ -12294,6 +12688,11 @@ let refreshFollowUp: ReturnType<typeof setTimeout> | null = null;
 let refreshDebounce: ReturnType<typeof setTimeout> | null = null;
 /** Bumped by stop(), so a build still running then can't start another afterwards. */
 let refreshGeneration = 0;
+/** Snapshot-only changes have no wire seq. Until a fresh broadcast, a later
+ * event cursor can still belong to a client that never got the changed state. */
+let snapshotDirtyRevision = 0;
+let snapshotPublishedRevision = 0;
+let snapshotDirtyThroughSeq = -1;
 
 /** After a refresh that raced a change, the next waits this long, so a storm of changes can't mean building nonstop. */
 const RACED_REFRESH_DELAY_MS = 250;
@@ -12344,6 +12743,19 @@ function snapshotStateChangedSince(seq: number, updateStateBefore: string): bool
  * on its own: a follow-up needs a real change during the build.
  */
 export function broadcastSnapshotRefresh(): void {
+  if (!wss) return;
+  snapshotDirtyRevision++;
+  scheduleSnapshotRefresh();
+}
+
+/** Remember catalog changes even when no socket is around to receive a refresh. */
+function noteSnapshotChange(): void {
+  if (!wss) return;
+  snapshotDirtyRevision++;
+  if (wss.clients.size) scheduleSnapshotRefresh();
+}
+
+function scheduleSnapshotRefresh(): void {
   // A socket still without its first snapshot is waiting on this build, so it isn't put off.
   // One already running takes the change as its follow-up.
   if (firstSnapshotWaiters.size > 0 || refreshInFlight) { refreshSnapshotNow(); return; }
@@ -12398,6 +12810,7 @@ function startSnapshotBuild(): void {
   const cursor = eventReplay.getLastSeq();
   const updateStateBefore = appUpdateStateKey(getAppUpdateStatus());
   const generation = refreshGeneration;
+  const dirtyRevision = snapshotDirtyRevision;
   let raced = false;
   readSnapshotSources().then(async (sources) => {
     if (generation !== refreshGeneration) return;
@@ -12409,6 +12822,8 @@ function startSnapshotBuild(): void {
     if (raced) built.payload.lastSeq = cursor;
     // Built once and encoded per form, so a phone that fetches images never gets one here.
     let oversize = false;
+    let sendFailed = false;
+    const publishedThrough = eventReplay.getLastSeq();
     if (broadcast) {
       // Observation leases belong to one exact socket, including reverse virtual sockets.
       for (const client of wss?.clients ?? []) {
@@ -12417,15 +12832,24 @@ function startSnapshotBuild(): void {
         const features = wsApprovalFeatures.get(client) ?? [];
         const frame = snapshotFrame(built, 'refresh', form, viewer, version, features, client);
         if (Buffer.byteLength(frame) > MOBILE_WS_FRAME_MAX_BYTES) oversize = true;
-        else if (broadcastFrame('snapshot', frame, form, socket => socket === client) > 0) recordSnapshotFailure('send_failed');
+        else if (broadcastFrame('snapshot', frame, form, socket => socket === client, undefined, built.payload.lastSeq as number, dirtyRevision) > 0) {
+          sendFailed = true;
+          recordSnapshotFailure('send_failed');
+        }
       }
     }
     for (const ws of [...firstSnapshotWaiters]) {
       const held = heldFrames.get(ws);
       if (!held || ws.readyState !== WebSocket.OPEN) continue;
+      if (held.requireFreshSnapshot && dirtyRevision !== snapshotDirtyRevision) {
+        refreshAgain = true;
+        continue;
+      }
+      if (held.requireFreshSnapshot && !socketStillPaired(ws)) { ws.terminate(); continue; }
       try {
-        if (!deliverFirstSnapshot(ws, held, built, 'connect')) oversize = true;
+        if (!deliverFirstSnapshot(ws, held, built, 'connect', dirtyRevision)) oversize = true;
       } catch (err) {
+        sendFailed = true;
         recordSnapshotFailure('send_failed');
         appLog('core:annex', 'error', 'Failed to send snapshot on connect', {
           meta: { error: err instanceof Error ? err.message : String(err) },
@@ -12437,6 +12861,12 @@ function startSnapshotBuild(): void {
       for (const ws of firstSnapshotWaiters) firstSnapshotFailed(ws);
     } else {
       clearSnapshotBlock();
+      // Cursors from before this handoff may have advanced on live events
+      // without receiving the new catalog. Require a fresh baseline for them.
+      if (broadcast && !sendFailed && dirtyRevision === snapshotDirtyRevision && dirtyRevision !== snapshotPublishedRevision) {
+        snapshotPublishedRevision = dirtyRevision;
+        snapshotDirtyThroughSeq = publishedThrough;
+      }
     }
   }).catch((err) => {
     if (generation !== refreshGeneration) return;
@@ -12452,7 +12882,7 @@ function startSnapshotBuild(): void {
     if (refreshAgain) {
       refreshAgain = false;
       // Waits like any other change, unless a socket is still owed its first: changes during builds can't mean building nonstop.
-      broadcastSnapshotRefresh();
+      scheduleSnapshotRefresh();
     } else if (raced) {
       refreshFollowUp = setTimeout(() => {
         refreshFollowUp = null;
@@ -12755,6 +13185,9 @@ const REVOKED_SOCKET_GRACE_MS = 250;
 
 /** With `incarnation`: only `/ws` sockets admitted under that saved pairing, and control links are left to the caller. */
 function closePeerSockets(fingerprint: string, code: number, reason: string, hard = false, incarnation?: string): void {
+  for (const lease of backgroundLeases.values()) {
+    if (lease.fingerprint === fingerprint && (incarnation === undefined || lease.incarnation === incarnation)) endBackgroundLease(lease);
+  }
   // Its control connections too: a revoked peer loses both directions, and pending requests fail as revoked.
   if (incarnation === undefined) annexControl.closeFor(fingerprint, hard ? 'both' : 'in', hard);
   if (!wss) return;
@@ -12875,6 +13308,7 @@ export function closeSocketsUnlessController(fingerprint: string): void {
 /** Remove every pairing and close every peer connection. */
 export function revokeAllPeers(): void {
   const fingerprints = new Set([...annexPeers.listPeers().map((p) => p.fingerprint), ...mobileSessionPeers.keys(),
+    ...[...backgroundLeases.values()].map(lease => lease.fingerprint),
     ...[...(wss?.clients ?? [])].map((ws) => wsPeerFingerprints.get(ws)).filter((fp): fp is string => !!fp)]);
   mobileSessionPeers.clear();
   try { annexPeers.removeAllPeers(); }
@@ -12926,6 +13360,7 @@ export const _testing = {
   handleManagedStatusBatchRoute,
   controllerSurface,
   mobileEpoch: () => mobileCommands.epoch,
+  configureMobileResume,
   PROJECTS_CHANGED_DEBOUNCE_MS,
   SNAPSHOT_REFRESH_DEBOUNCE_MS,
   /** Runs a refresh that's waiting out its debounce, as if the wait were over. */

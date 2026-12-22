@@ -28,6 +28,7 @@ export const CONDITIONAL_GET_CAPABILITY = {
     '/api/v1/mobile/dispatcher/settings',
     '/api/v1/mobile/helper-routing',
     '/api/v1/mobile/agents/{agentId}/settings',
+    '/api/v1/mobile/agents/{agentId}/chat',
   ],
 } as const;
 

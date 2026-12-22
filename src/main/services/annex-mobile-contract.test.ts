@@ -1422,6 +1422,11 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(res.body.handoffs).toMatchObject({ version: 1, enabled: true, commands: ['handoff.offer', 'handoff.respond', 'handoff.cancel'] });
     expect(res.body.groupRoles).toMatchObject({ phoneAllowed: true, methods: ['GET', 'POST'], outcomeMethod: 'GET' });
     expect(res.body.managedCreate).toEqual({ version: 1 });
+    expect(res.body.chatDelta).toEqual({
+      version: 1, path: '/api/v1/mobile/agents/{agentId}/chat', afterSeqParam: 'afterSeq', sessionIdParam: 'sessionId', defaultLimit: 100, maxLimit: 2000, supportsNotModified: true,
+    });
+    expect(res.body.wsResume).toEqual({ version: 1, params: ['sinceSeq', 'epoch', 'sessionId', 'capsHash'], frames: ['resume:ok', 'replay:start', 'replay:end', 'replay:gap'] });
+    expect(res.body.backgroundLease).toEqual({ version: 1, clientFrames: ['client:backgrounding', 'client:foreground'], serverFrames: ['lease:ack'], defaultLeaseMs: 180_000, maxLeaseMs: 300_000 });
     expect(res.body.providerControl).toEqual({ version: 1, preview: 'agent.providerPreview', change: 'agent.providerChange', stoppedAcknowledgment: true, strictStart: true });
     expect(res.body.providerControlV2).toMatchObject({ version: 2, requestContractVersion: 2, applyStartsAgent: false });
     expect(res.body.providerStartV2).toMatchObject({ version: 2, command: 'agent.start' });

@@ -8680,7 +8680,28 @@
           "maxImageBytes": 3932160,
           "version": 1
         },
+        "backgroundLease": {
+          "clientFrames": [
+            "client:backgrounding",
+            "client:foreground"
+          ],
+          "defaultLeaseMs": 180000,
+          "maxLeaseMs": 300000,
+          "serverFrames": [
+            "lease:ack"
+          ],
+          "version": 1
+        },
         "chatControls": {
+          "version": 1
+        },
+        "chatDelta": {
+          "afterSeqParam": "afterSeq",
+          "defaultLimit": 100,
+          "maxLimit": 2000,
+          "path": "/api/v1/mobile/agents/{agentId}/chat",
+          "sessionIdParam": "sessionId",
+          "supportsNotModified": true,
           "version": 1
         },
         "chatLinks": {
@@ -8764,7 +8785,8 @@
             "/api/v1/mobile/projects/imports",
             "/api/v1/mobile/dispatcher/settings",
             "/api/v1/mobile/helper-routing",
-            "/api/v1/mobile/agents/{agentId}/settings"
+            "/api/v1/mobile/agents/{agentId}/settings",
+            "/api/v1/mobile/agents/{agentId}/chat"
           ],
           "version": 1
         },
@@ -9371,7 +9393,22 @@
           "projectShell": true,
           "version": 1
         },
-        "version": 1
+        "version": 1,
+        "wsResume": {
+          "frames": [
+            "resume:ok",
+            "replay:start",
+            "replay:end",
+            "replay:gap"
+          ],
+          "params": [
+            "sinceSeq",
+            "epoch",
+            "sessionId",
+            "capsHash"
+          ],
+          "version": 1
+        }
       },
       "status": 200
     },
