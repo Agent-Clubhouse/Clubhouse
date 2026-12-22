@@ -24,7 +24,7 @@ vi.mock('./annex-peers', () => ({ trustOf: (peer: Record<string, unknown>) => ({
 state.base = fs.mkdtempSync(path.join(os.tmpdir(), 'annex-agent-calls-'));
 
 import {
-  AGENT_CALL_VERSION, agentDeliveryCapabilities, LOOP_LIMIT, RATE_LIMIT, READINESS_RETRY_MS, currentRemoteCaller, captureRemoteCallAdmission, captureControllerPublication, receiveProjectCatalog, receiveActionsCatalog, forwardActionsRead, canContinueActionsRead, canContinueProjectRead, forwardProjectRead, forwardAgentCall, forwardPreparedAgentCall, receiveAgentCall as receiveAgentCallNative, receiveDirections,
+  AGENT_CALL_VERSION, agentDeliveryCapabilities, LOOP_LIMIT, RATE_LIMIT, READINESS_RETRY_MS, CONNECTION_CHANGED_RETRY_MS, currentRemoteCaller, captureRemoteCallAdmission, captureControllerPublication, receiveProjectCatalog, receiveActionsCatalog, forwardActionsRead, canContinueActionsRead, canContinueProjectRead, forwardProjectRead, forwardAgentCall, forwardPreparedAgentCall, receiveAgentCall as receiveAgentCallNative, receiveDirections,
   remoteAgentName, shareForAnswer, startAgentCalls, _clearOutboxForTesting, syncDirectionsWith, waitingFor, flushOutbox, isNetworkComputer, getDelivery, reconcileDirectCall, receiveDirectCallReceipt, DirectCallReceiptStoreError,
   type DirectCallReceiptQuery, type AgentCallTransport, type RemoteCaller, type StartAgentCallsOptions,
   forwardGroupAgentCall, forwardWakeAgentCall, wakeCallFollowUpRefusal, forwardDispatcherRead, receiveDispatcherRead,
@@ -1847,6 +1847,31 @@ describe('durable receipts and crash boundaries (#3334)', () => {
       expect(status).toMatchObject({ state: 'retry_later', attempts: 0, reason: 'capability_check_unavailable' });
       expect(Date.parse(status.nextAttemptAt!) - Date.parse(status.updatedAt)).toBe(60_000);
     } finally { vi.useRealTimers(); }
+  });
+
+  it.each(['answered', 'failed'])('tries again shortly when the connection changes while the capability check is %s (#5816)', async (check) => {
+    vi.useFakeTimers();
+    try {
+      useMemoryDeliveryStore(); await vi.advanceTimersByTimeAsync(0); connected = false;
+      await forwardAgentCall('here', `there@${OTHER}`, 'Far agent', 'send_message', { message: 'during reconnect' });
+      const id = waitingFor(OTHER)[0].id;
+      let generation = 1;
+      transport.connectionGeneration = () => generation;
+      vi.spyOn(transport, 'supportsDurableDelivery').mockImplementationOnce(async () => {
+        generation++;
+        if (check === 'failed') throw new Error('route dropped');
+        return true;
+      });
+      respond = (_path, body) => delivered(body);
+      connected = true; posts = [];
+      await flushOutbox(OTHER);
+      expect(posts.filter((p) => p.path.endsWith('agent-call'))).toEqual([]);
+      const status = getDelivery('here', id)!;
+      expect(status).toMatchObject({ state: 'retry_later', attempts: 0, reason: check === 'failed' ? 'capability_check_unavailable' : 'connection_changed' });
+      expect(Date.parse(status.nextAttemptAt!) - Date.parse(status.updatedAt)).toBe(CONNECTION_CHANGED_RETRY_MS);
+      await vi.advanceTimersByTimeAsync(CONNECTION_CHANGED_RETRY_MS);
+      await vi.waitFor(() => expect(getDelivery('here', id)?.state).toBe('delivered'));
+    } finally { vi.useRealTimers(); delete transport.connectionGeneration; }
   });
 
   it('tries a newly queued idle lane promptly while another lane has a long timer', async () => {
