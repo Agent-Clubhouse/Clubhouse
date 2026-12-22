@@ -1,10 +1,11 @@
 import { useOperationReceipt } from '../../../utils/use-operation-receipt';
 import React, { useEffect, useState, useCallback, useRef, useMemo, useSyncExternalStore } from 'react';
 import type { PluginContext, PluginAPI, PluginModule } from '../../../../shared/plugin-types';
-import type { GitLogEntry, GitStatusFile } from '../../../../shared/types';
+import type { GitLogEntry } from '../../../../shared/types';
 import type { RemoteWorktreeEntry } from '../../../../shared/remote-worktree';
 import { GitDiffPane, useWorkingTreeDiff, type GitDiffData } from './GitDiffPane';
 import { GitStatusReadError } from './GitStatusReadError';
+import { GitStatusPane, partitionGitStatus } from './GitStatusPane';
 import { gitState, gitStateFor, gitWorktreeSelection, resetScopedGitState } from './state';
 import { GitCanvasWidget } from './GitCanvasWidget';
 import { useGitScope } from './useGitScope';
@@ -92,7 +93,7 @@ export function SidebarPanel({ api }: { api: PluginAPI }) {
 
 function ScopedSidebarPanel({ api, targetKey, selectedWorktreeId }: { api: PluginAPI; targetKey: string; selectedWorktreeId: string | null }) {
   const gitState = gitStateFor(targetKey);
-  const { gitInfo, commitLog, commitMessage, expandedSections } = useGitState(gitState);
+  const { gitInfo, commitLog, commitMessage, expandedSections, selectedFile } = useGitState(gitState);
   const projectId = api.context.projectId;
   // New chrome: the repository follows the sidebar selection (agent worktree or project root),
   // or an explicit host worktree selector override for remote projects (including unowned worktrees).
@@ -246,9 +247,7 @@ function ScopedSidebarPanel({ api, targetKey, selectedWorktreeId }: { api: Plugi
   }
 
   const status = gitInfo.statusError ? [] : gitInfo.status;
-  const staged = status.filter((f) => f.staged);
-  const unstaged = status.filter((f) => !f.staged && f.status !== '??' && f.status !== '?');
-  const untracked = status.filter((f) => f.status === '??' || f.status === '?');
+  const { staged, unstaged, untracked } = partitionGitStatus(status);
 
   return h('div', { className: 'flex flex-col h-full bg-ctp-mantle overflow-y-auto', 'data-testid': 'git-sidebar-panel' },
     worktreeSelectorBar,
@@ -267,23 +266,21 @@ function ScopedSidebarPanel({ api, targetKey, selectedWorktreeId }: { api: Plugi
       h('button', { className: 'text-xs text-ctp-subtext0 hover:text-ctp-text px-1', onClick: handlePush, title: 'Push', disabled: !gitInfo.branch }, '↑'),
     ),
     gitInfo.statusError && h(GitStatusReadError, { reason: gitInfo.statusError, onRetry: fetchGitInfo }),
-    // Staged
-    renderFileSection(gitState, 'Staged', 'staged', staged, expandedSections, handleSelectFile, handleUnstage, null),
-    // Unstaged
-    renderFileSection(gitState, 'Changes', 'unstaged', unstaged, expandedSections, handleSelectFile, null, handleStage),
-    // Untracked
-    renderFileSection(gitState, 'Untracked', 'untracked', untracked, expandedSections, handleSelectFile, null, handleStage),
-    // Stage all / Unstage all buttons
-    (staged.length > 0 || unstaged.length > 0 || untracked.length > 0) && h('div', { className: 'px-3 py-1 flex gap-1 border-b border-surface-0' },
-      (unstaged.length > 0 || untracked.length > 0) && h('button', {
-        className: 'text-xs px-2 py-0.5 rounded bg-surface-0 text-ctp-subtext0 hover:text-ctp-text transition-colors',
-        onClick: handleStageAll,
-      }, 'Stage All'),
-      staged.length > 0 && h('button', {
-        className: 'text-xs px-2 py-0.5 rounded bg-surface-0 text-ctp-subtext0 hover:text-ctp-text transition-colors',
-        onClick: handleUnstageAll,
-      }, 'Unstage All'),
-    ),
+    // Staged, Changes and Untracked, then Stage All / Unstage All
+    h(GitStatusPane, {
+      host: 'tab' as const,
+      staged,
+      unstaged,
+      untracked,
+      expandedSections,
+      selectedFile,
+      onSelect: handleSelectFile,
+      onToggle: (key: string) => gitState.toggleSection(key),
+      onStage: handleStage,
+      onUnstage: handleUnstage,
+      onStageAll: handleStageAll,
+      onUnstageAll: handleUnstageAll,
+    }),
     // Commit box
     staged.length > 0 && h('div', { className: 'px-3 py-2 border-b border-surface-0' },
       h('textarea', {
@@ -496,61 +493,6 @@ function ScopedMainPanel({ api, targetKey, selectedWorktreeId }: { api: PluginAP
 const h = React.createElement;
 
 const diffLoadingView = h('div', { className: 'flex items-center justify-center h-full text-ctp-subtext0 text-xs' }, 'Loading diff...');
-
-
-
-function renderFileSection(
-  gitState: ReturnType<typeof gitStateFor>,
-  title: string,
-  sectionKey: string,
-  files: GitStatusFile[],
-  expandedSections: Record<string, boolean>,
-  onSelect: (path: string) => void,
-  onSecondaryAction: ((path: string) => void) | null,
-  onPrimaryAction: ((path: string) => void) | null,
-) {
-  if (files.length === 0) return null;
-  const expanded = expandedSections[sectionKey] !== false;
-  return h(React.Fragment, null,
-    h('button', {
-      className: 'w-full flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-ctp-subtext0 uppercase tracking-wider border-b border-surface-0 hover:bg-surface-0',
-      onClick: () => gitState.toggleSection(sectionKey),
-    },
-      h('span', { className: `transition-transform ${expanded ? 'rotate-90' : ''}` }, '▸'),
-      `${title} (${files.length})`,
-    ),
-    expanded && h('div', { className: 'border-b border-surface-0' },
-      files.map((file) => {
-        const info = statusInfo(file.status, TAB_STATUS_COLORS);
-        const name = file.path.split('/').pop() || file.path;
-        const dir = file.path.includes('/') ? file.path.slice(0, file.path.lastIndexOf('/')) : '';
-        return h('div', {
-          key: file.path,
-          className: `flex items-center gap-1 px-3 py-1 cursor-pointer transition-colors ${
-            gitState.selectedFile === file.path ? 'bg-surface-1' : 'hover:bg-surface-0'
-          }`,
-          onClick: () => onSelect(file.path),
-        },
-          h('span', { className: `w-3 text-center text-[9px] font-bold flex-shrink-0 ${info.color}` }, info.short),
-          h('div', { className: 'flex-1 min-w-0' },
-            h('div', { className: 'text-[11px] text-ctp-text truncate' }, name),
-            dir && h('div', { className: 'text-[8px] text-ctp-overlay0 truncate' }, dir),
-          ),
-          onSecondaryAction && h('button', {
-            className: 'text-[9px] text-ctp-subtext0 hover:text-ctp-text px-1 flex-shrink-0',
-            onClick: (e: React.MouseEvent) => { e.stopPropagation(); onSecondaryAction(file.path); },
-            title: 'Unstage',
-          }, '−'),
-          onPrimaryAction && h('button', {
-            className: 'text-[9px] text-ctp-subtext0 hover:text-ctp-text px-1 flex-shrink-0',
-            onClick: (e: React.MouseEvent) => { e.stopPropagation(); onPrimaryAction(file.path); },
-            title: 'Stage',
-          }, '+'),
-        );
-      }),
-    ),
-  );
-}
 
 function renderCollapseSection(
   gitState: ReturnType<typeof gitStateFor>,

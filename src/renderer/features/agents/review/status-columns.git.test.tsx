@@ -26,12 +26,19 @@ describe('first porcelain row retains columns and full path', () => {
       waiting.set(operation, resolve);
       signal.addEventListener('abort', () => resolve({ result: Promise.resolve(`no ${operation} request`) }), { once: true });
     });
+    const returned = new Map<unknown, () => void>();
+    // The first info request made after `operation` has returned. The shared interval poll can
+    // ask for info while a slow mutation is still running, and that read may show the old row.
+    const nextInfoAfter = (operation: string) => new Promise<{ result: Promise<unknown> }>(resolve => {
+      returned.set(operation, () => { waiting.set('info', resolve); });
+      signal.addEventListener('abort', () => resolve({ result: Promise.resolve('no info request') }), { once: true });
+    });
     // A row changes only after the real stage/unstage and then a fresh real info read. Wait for those
     // two calls themselves, so Testing Library's default wait covers only the render that follows.
     const clickAndSettle = async (checkbox: HTMLElement, operation: 'stage' | 'unstage') => {
       // An abort listener added after the abort never fires, so do not start waiting then.
       signal.throwIfAborted();
-      const mutation = nextRequest(operation), freshInfo = nextRequest('info');
+      const mutation = nextRequest(operation), freshInfo = nextInfoAfter(operation);
       await act(async () => {
         fireEvent.click(checkbox);
         expect(await (await mutation).result).toMatchObject({ ok: true });
@@ -76,7 +83,13 @@ describe('first porcelain row retains columns and full path', () => {
         pendingGitOps.add(op);
         waiting.get(p.operation)?.({ result: op });
         waiting.delete(p.operation);
-        try { return await op; } finally { pendingGitOps.delete(op); }
+        try {
+          const value = await op;
+          // Armed before the app sees the result, so its own re-read is not missed.
+          returned.get(p.operation)?.();
+          returned.delete(p.operation);
+          return value;
+        } finally { pendingGitOps.delete(op); }
       });
       const initial = await gitService.getGitInfo(selected);
       expect(initial.status).toEqual([{ path: 'conflict.txt', status: 'M', staged: false }]);

@@ -128,4 +128,38 @@ describe('Changes review status reads', () => {
     expect(window.clubhouse.git.diff).toHaveBeenCalledTimes(2);
     expect(screen.queryAllByText('Loading…')).toHaveLength(0);
   });
+
+  it('reloads an open uncommitted diff when its file is staged or its status code changes', async () => {
+    render(renderReview());
+    await flush();
+    fireEvent.click(screen.getByRole('button', { name: 'Uncommitted' }));
+    await flush();
+    expect(window.clubhouse.git.diff).toHaveBeenCalledTimes(1);
+
+    status = [{ path: 'a.ts', status: 'M', staged: true }];
+    await tick();
+    expect(window.clubhouse.git.diff).toHaveBeenCalledTimes(2);
+    expect(window.clubhouse.git.diff).toHaveBeenLastCalledWith(cwd, 'a.ts', true);
+
+    status = [{ path: 'a.ts', status: 'D', staged: true }];
+    await tick();
+    expect(window.clubhouse.git.diff).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps the last list visible when a status re-read is rejected', async () => {
+    render(renderReview());
+    await flush();
+    info.mockClear();
+
+    status = [{ path: 'b.ts', status: 'M', staged: false }];
+    info.mockRejectedValueOnce(new Error('offline'));
+    await tick();
+    expect(info).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('checkbox', { name: 'Stage a.ts' })).toBeInTheDocument();
+    expect(screen.queryByRole('checkbox', { name: 'Stage b.ts' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    await tick();
+    expect(screen.getByRole('checkbox', { name: 'Stage b.ts' })).toBeInTheDocument();
+  });
 });
