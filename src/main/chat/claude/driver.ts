@@ -681,6 +681,11 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
     return this.transport.sessionId || this.opts.resumeNativeSessionId || undefined;
   }
 
+  /** Asked to carry on an earlier native session, by id or as the latest one. */
+  private get continuesSession(): boolean {
+    return !!this.opts.resumeNativeSessionId || !!this.opts.continueLatest;
+  }
+
   get events(): AsyncIterable<ChatEventDraft> {
     return this.queue;
   }
@@ -1156,7 +1161,7 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
             driver: this.driverId,
             provider: PROVIDER,
             cwd: this.opts.cwd,
-            resumed: !!this.opts.resumeNativeSessionId,
+            resumed: this.continuesSession,
             nativeSessionId: this.nativeSessionId,
             cliVersion,
             model: this.model,
@@ -1521,7 +1526,7 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
     this.lastTotalCostUsd = total;
     if (previous === undefined) {
       // The first result of a resumed session already carries the earlier turns.
-      return this.opts.resumeNativeSessionId ? undefined : total;
+      return this.continuesSession ? undefined : total;
     }
     // A mid-session /clear resets the running total.
     return total >= previous ? total - previous : total;
@@ -1605,6 +1610,7 @@ export function claudeTransportOptions(opts: ChatDriverStartOptions, log?: Claud
     ...(opts.contextWindow && { autocompact: opts.contextWindow }),
     appendSystemPrompt: opts.systemPrompt,
     resume: opts.resumeNativeSessionId,
+    ...(opts.continueLatest === true && { continueLatest: true }),
     mcpServers: opts.mcpServers as ClaudeTransportOptions['mcpServers'],
     // Allow rules, which Auto mode's classifier doesn't second-guess (#3578).
     ...(allowedTools.length > 0 && { allowedTools }),
@@ -1628,6 +1634,7 @@ export class ClaudeChatDriver implements ChatDriver {
   /** Both transports pass the rules to the CLI. */
   readonly supportsToolRules = true;
   readonly supportsNoSessionPersistence = true;
+  readonly supportsContinueLatest = true;
 
   constructor(
     readonly id: ClaudeChatDriverId,
@@ -1682,7 +1689,10 @@ export class ClaudeChatDriver implements ChatDriver {
     throwIfStartAborted(opts.signal);
     const installation = installationOf(opts);
     installationDelivery.require(opts.agentId, installation);
-    installation?.route(opts.provider, { mode: 'chat', driver: this.id }, !!(opts.resumeNativeSessionId || opts.commandPrefix));
+    if (opts.continueLatest && opts.resumeNativeSessionId) {
+      throw new Error('A chat session can\'t both resume a session id and continue the latest one');
+    }
+    installation?.route(opts.provider, { mode: 'chat', driver: this.id }, !!(opts.resumeNativeSessionId || opts.continueLatest || opts.commandPrefix));
     const transport = this.createTransport(claudeTransportOptions(opts, this.deps.log));
     const session = new ClaudeChatDriverSession(this.id, transport, opts, this.deps.log);
     try {

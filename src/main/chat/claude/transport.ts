@@ -32,6 +32,8 @@ export interface ClaudeTransportOptions {
   mcpServers?: Record<string, Record<string, unknown>>;
   /** Resume this native session id. */
   resume?: string;
+  /** Continue the most recent session in `cwd`. Ignored with `resume`. */
+  continueLatest?: boolean;
   /** With `resume`: branch into a new session id instead of appending. */
   forkSession?: boolean;
   /** With `resume`: resume from this message uuid. */

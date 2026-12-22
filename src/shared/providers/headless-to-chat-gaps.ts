@@ -25,11 +25,6 @@ export interface HeadlessToChatGap {
 export const HEADLESS_TO_CHAT_PROVIDER_GAPS: Readonly<Record<BuiltinProviderId, readonly HeadlessToChatGap[]>> = {
   'claude-code': [
     {
-      area: 'session',
-      headless: 'Resumes the latest session with --continue when no id is given.',
-      chat: 'Resumes only by session id.',
-    },
-    {
       area: 'exit_status',
       headless: 'Finishes when the process closes, with its own exit code. An exit 0 without a result counts as completed.',
       chat: 'Finishes at the first turn end, with a code derived from the outcome. An exit before the turn ends is always failed.',

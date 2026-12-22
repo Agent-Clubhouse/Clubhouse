@@ -95,6 +95,7 @@ export class ClaudeSdkTransport extends ClaudeTransportBase {
       mcpServers: opts.mcpServers as Options['mcpServers'],
       mcpServersDelivery: 'argv',
       resume: opts.resume,
+      ...(opts.continueLatest === true && !opts.resume && { continue: true }),
       forkSession: opts.forkSession,
       resumeSessionAt: opts.resumeSessionAt,
       includePartialMessages: opts.includePartialMessages ?? true,

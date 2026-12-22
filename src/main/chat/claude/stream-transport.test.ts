@@ -325,6 +325,16 @@ describe('buildStreamJsonArgs: --no-session-persistence (#5456)', () => {
   });
 });
 
+describe('buildStreamJsonArgs: --continue (#5456)', () => {
+  const base = { binary: 'claude', cwd: '/p', permissionMode: 'default' as const };
+  it('passes the flag only for continueLatest: true without a session id', () => {
+    expect(buildStreamJsonArgs(base)).not.toContain('--continue');
+    expect(buildStreamJsonArgs({ ...base, continueLatest: false })).not.toContain('--continue');
+    expect(buildStreamJsonArgs({ ...base, continueLatest: true })).toContain('--continue');
+    expect(buildStreamJsonArgs({ ...base, continueLatest: true, resume: 'native-1' })).not.toContain('--continue');
+  });
+});
+
 describe('Claude transport pre-write NonAdmission (#5187)', () => {
   it('refuses unstarted SDK and stream-json transports and unwritable stream-json stdin before onBeforeWrite', async () => {
     const onBeforeWrite = vi.fn();

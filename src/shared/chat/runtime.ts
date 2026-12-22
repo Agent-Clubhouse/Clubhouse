@@ -537,6 +537,12 @@ export interface ChatDriverStartOptions extends ExecutionPolicy {
    * must swallow the replayed updates rather than re-emit them as new events.
    */
   resumeNativeSessionId?: string;
+  /**
+   * Continue the most recent native session in `cwd`, when no id is known (a
+   * headless run's `--continue`). Never with `resumeNativeSessionId`. Only a
+   * driver with `supportsContinueLatest` honours it; the others ignore it.
+   */
+  continueLatest?: boolean;
   /** MCP servers to attach, keyed by name (the Clubhouse bridge plus project servers). */
   mcpServers?: Record<string, unknown>;
   /**
@@ -834,6 +840,11 @@ export interface ChatDriver {
    * so a caller that depends on it must not use this driver.
    */
   readonly supportsNoSessionPersistence?: boolean;
+  /**
+   * Its sessions honour `continueLatest`. Unset: they start a new session, so a
+   * caller that depends on it must not use this driver.
+   */
+  readonly supportsContinueLatest?: boolean;
   /**
    * Zero-token handshake used for availability checks, fallback decisions and
    * the nightly smoke test. `commandPrefix` launches the CLI the same way

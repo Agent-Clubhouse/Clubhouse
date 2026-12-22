@@ -148,6 +148,8 @@ export interface ChatAgentRuntimeOptions {
   beforeInput?: () => void;
   /** Continue this native session on start. */
   resumeNativeSessionId?: string;
+  /** `startSession` continues the latest native session without an id, so the run counts as resumed. */
+  continueLatest?: boolean;
   /** Clubhouse chat session to continue (keeps the transcript's sequence going). */
   sessionId?: string;
   /** Sequence number already written for `sessionId`. */
@@ -606,7 +608,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         driver: this.opts.driverId,
         provider: this.opts.provider,
         cwd: this.opts.cwd,
-        resumed: !!resumeNativeSessionId,
+        resumed: !!resumeNativeSessionId || !!this.opts.continueLatest,
         nativeSessionId: this.nativeSessionId,
         level: this.opts.level,
         capabilities: session.capabilities,
