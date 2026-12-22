@@ -19,24 +19,30 @@ interface Locations {
   platform: string; claudeHome: string; codexHome: string; copilotHome: string;
   programFiles: string; programData: string;
 }
-/** Paths are supplied by main's CLI environment conventions, never an IPC argument. */
-export function cliConfigSources(provider: CliConfigProvider, locations: Locations): Source[] {
-  const { platform, claudeHome, codexHome, copilotHome, programFiles, programData } = locations;
-  const user = (root: string, name: string, format: Source['format']): Source => ({ scope: 'global', owner: 'user', readOnly: true, label: 'Global user configuration', file: path.join(root, name), format });
-  const managed = (file: string, format: Source['format'], label = 'Managed policy file'): Source => ({ scope: 'managed', owner: 'admin', readOnly: true, label, file, format });
-  if (provider === 'claude-code') return [
+const user = (root: string, name: string, format: Source['format']): Source => ({ scope: 'global', owner: 'user', readOnly: true, label: 'Global user configuration', file: path.join(root, name), format });
+const managed = (file: string, format: Source['format'], label = 'Managed policy file'): Source => ({ scope: 'managed', owner: 'admin', readOnly: true, label, file, format });
+const CLI_CONFIG_SOURCES: Record<CliConfigProvider, (locations: Locations) => Source[]> = {
+  'claude-code': ({ platform, claudeHome, programFiles }) => [
     managed(path.join(platform === 'darwin' ? '/Library/Application Support/ClaudeCode' : platform === 'win32' ? path.join(programFiles, 'ClaudeCode') : '/etc/claude-code', 'managed-settings.json'), 'json'),
     user(claudeHome, 'settings.json', 'json'),
-  ];
-  if (provider === 'codex-cli') {
+  ],
+  'codex-cli': ({ platform, codexHome, programData }) => {
     const system = platform === 'win32' ? path.join(programData, 'OpenAI', 'Codex') : '/etc/codex';
     return [managed(path.join(system, 'requirements.toml'), 'toml'),
       managed(path.join(system, 'config.toml'), 'toml', 'System defaults (admin-owned)'),
       ...(platform === 'win32' ? [] : [managed(path.join(system, 'managed_config.toml'), 'toml', 'Legacy managed policy file')]),
       user(codexHome, 'config.toml', 'toml')];
-  }
-  return [managed(path.join(platform === 'darwin' ? '/Library/Application Support/GitHubCopilot' : platform === 'win32' ? path.join(programFiles, 'GitHubCopilot') : '/etc/github-copilot', 'managed-settings.json'), 'json'),
-    user(copilotHome, 'settings.json', 'jsonc')]; // config.json contains auth/internal state: NEVER open it.
+  },
+  'copilot-cli': ({ platform, copilotHome, programFiles }) => [
+    managed(path.join(platform === 'darwin' ? '/Library/Application Support/GitHubCopilot' : platform === 'win32' ? path.join(programFiles, 'GitHubCopilot') : '/etc/github-copilot', 'managed-settings.json'), 'json'),
+    user(copilotHome, 'settings.json', 'jsonc'), // config.json contains auth/internal state: NEVER open it.
+  ],
+};
+/** Paths are supplied by main's CLI environment conventions, never an IPC argument. */
+export function cliConfigSources(provider: CliConfigProvider, locations: Locations): Source[] {
+  // Any other id reads as Copilot; an inherited key is never called.
+  const sources = Object.prototype.hasOwnProperty.call(CLI_CONFIG_SOURCES, provider) ? CLI_CONFIG_SOURCES[provider] : CLI_CONFIG_SOURCES['copilot-cli'];
+  return sources(locations);
 }
 
 const secret = /(?:secret|password|credential|authorization|bearer|private[ _-]?key|\btoken\b|sk[-_]|gh[pousr]_|github_pat_|xox[baprs]-|-----BEGIN|https?:\/\/[^\s/]*@|[?&](?:key|token|auth)=|[A-Za-z0-9+/=_-]{40,})/i;

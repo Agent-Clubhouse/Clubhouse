@@ -157,6 +157,24 @@ export interface ProviderDescriptor {
   validatesStaticEffortValues?: true;
   /** Dispatcher-owned actions never start this provider. Antigravity waits on its desktop-control gate (#3799). */
   dispatcherUnsupported?: true;
+  /** How legacy free-agent launch settings rank as a helper access level (`providerAccessLevel`):
+   * `standard` reads them as Access does, `free_agent_bypass` ranks any free-agent start as bypass.
+   * Absent, like an unknown provider, takes the most permissive mapping. */
+  legacyAccessMapping?: 'standard' | 'free_agent_bypass';
+  /** A quick agent's saved tool list is used as is, whatever its Access level. */
+  quickToolsIgnoreAccess?: true;
+  /** An agent-owned Action step asks for the Clubhouse tools, which need the bridge to authenticate. */
+  requiresBridgeAuthForTools?: true;
+  /** Idle and Working are read from the terminal screen, and the screen is left alone where its hooks run. */
+  terminalActivityFromScreen?: true;
+  /** A session's output files sit in the CLI's session-state folder. */
+  sessionOutputInStateDir?: true;
+  /** MCP installations can be applied to its chat sessions. */
+  supportsMcpInstallations?: true;
+  /** The Context control shows whether the saved tier was requested and confirmed. */
+  supportsContextTierRequest?: true;
+  /** Its chat sessions report the skills they loaded. */
+  reportsSystemInitSkills?: true;
   /** Static feature policy; see `./features`. */
   features: ProviderFeatureDeclarations;
   /**
@@ -198,6 +216,9 @@ const CLAUDE_CODE = {
   hookServerDefaultEnabled: true,
   acceptsModelFamilyAliases: true,
   provenModelAliasMapping: true,
+  legacyAccessMapping: 'standard',
+  supportsMcpInstallations: true,
+  reportsSystemInitSkills: true,
   features: {
     common: { session_history: { support: 'supported' } },
     chat: {
@@ -241,6 +262,7 @@ const CODEX_CLI = {
   stateDir: { env: 'CODEX_HOME', fallback: '.codex' },
   providerLocalMcpFile: { relative: '.codex/config.toml', format: 'toml' },
   independentExecutionPolicy: true,
+  legacyAccessMapping: 'standard',
   hookEnableHint: 'Approve once with /hooks in a Codex agent.',
   features: {
     common: { session_history: { support: 'supported' } },
@@ -294,6 +316,9 @@ const COPILOT_CLI = {
   terminalOnlyHooks: true,
   fixedChatDriver: 'copilot_sdk',
   hookRepairNoticeCode: 'copilot_hooks_repair',
+  quickToolsIgnoreAccess: true,
+  sessionOutputInStateDir: true,
+  supportsContextTierRequest: true,
   usageNote: 'Terminal runs and plan limits are not reported by the CLI.',
   features: {
     common: { session_history: { support: 'supported' } },
@@ -365,6 +390,9 @@ const ANTIGRAVITY_CLI = {
   sanitizeGeminiToolSchema: true,
   validatesStaticEffortValues: true,
   dispatcherUnsupported: true,
+  legacyAccessMapping: 'free_agent_bypass',
+  requiresBridgeAuthForTools: true,
+  terminalActivityFromScreen: true,
   features: {
     common: {
       managed_instructions: {

@@ -1,6 +1,7 @@
 import { appLog } from './log-service';
 import { createHash } from 'crypto';
 import { ANTIGRAVITY_PROVIDER_ID, antigravityHooksSupported } from '../../shared/providers/antigravity';
+import { providerDescriptor } from '../../shared/providers/descriptors';
 import type { AgentDetailedStatus, TerminalPrompt, TerminalPromptKind } from '../../shared/types';
 
 // Recognition is bounded to the current screen, never scrollback. Patterns are
@@ -71,7 +72,7 @@ const isRule = (line: string) => /^─{10,}$/.test(line);
  * (IDLE_SETTLE_MS). Anything else is unknown.
  */
 export function recognizeTerminalActivity(provider: string, screen: string): TerminalActivity | undefined {
-  if (provider !== ANTIGRAVITY_PROVIDER_ID) return undefined;
+  if (!providerDescriptor(provider)?.terminalActivityFromScreen) return undefined;
   const lines = screen.slice(-16_384).split('\n').map((line) => line.trimEnd());
   while (lines.length > 0 && !lines[lines.length - 1]) lines.pop();
   let bottom = lines.length - 1;
@@ -85,7 +86,7 @@ export function recognizeTerminalActivity(provider: string, screen: string): Ter
 }
 
 /** agy's screen is read only where its hooks can't run; the other CLIs' prompts everywhere. */
-const readsScreen = (provider: string) => provider !== ANTIGRAVITY_PROVIDER_ID || !antigravityHooksSupported();
+const readsScreen = (provider: string) => !providerDescriptor(provider)?.terminalActivityFromScreen || !antigravityHooksSupported();
 
 /** No input delivery or approval resolution: this module only tracks visibility. */
 export class TerminalPromptState {

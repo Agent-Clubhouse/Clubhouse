@@ -2,6 +2,7 @@ import * as path from 'path';
 import { isDeepStrictEqual } from 'util';
 import { isAccessLevel, legacyLaunchFor, quickToolsForAccess } from '../../shared/agent-access';
 import type { FreeAgentPermissionMode } from '../../shared/types';
+import { providerDescriptor } from '../../shared/providers/descriptors';
 import type { SpawnAgentParams, spawnAccess } from './agent-system';
 
 type AccessConfig = { access?: unknown; freeAgentMode?: boolean };
@@ -40,7 +41,7 @@ function settings(p: SpawnAgentParams, defaults: StartDefaults) {
   const mode = p.permissionMode ?? defaults.mode;
   const access = defaults.accessFor(p, defaults.config, mode);
   const legacyRecord = !isAccessLevel(p.access) && !!defaults.config && !isAccessLevel(defaults.config.access);
-  const tools = p.allowedTools ?? (defaults.provider === 'copilot-cli'
+  const tools = p.allowedTools ?? (providerDescriptor(defaults.provider)?.quickToolsIgnoreAccess
     ? defaults.quickTools : quickToolsForAccess(defaults.quickTools, access));
   return { access, legacyRecord, launch: legacyLaunchFor(access, legacyRecord ? mode : 'auto'), tools: new Set(tools) };
 }

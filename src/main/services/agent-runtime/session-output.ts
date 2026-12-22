@@ -12,6 +12,7 @@
  */
 
 import * as path from 'path';
+import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { copilotSessionStateDir } from '../../orchestrators/copilot-session-state';
 import { getAgentRuntime } from './index';
 import { sessionFolderIn, verifySessionOutputDir } from './session-output-dir';
@@ -23,7 +24,7 @@ export { verifySessionOutputDir };
  * (nothing is checked on disk). Undefined for providers without one.
  */
 export function sessionOutputDir(provider: string, nativeSessionId: string | undefined, env: Record<string, string | undefined>): string | undefined {
-  if (provider === 'copilot-cli') return sessionFolderIn(copilotSessionStateDir(env), nativeSessionId);
+  if (providerDescriptor(provider)?.sessionOutputInStateDir) return sessionFolderIn(copilotSessionStateDir(env), nativeSessionId);
   return undefined;
 }
 

@@ -4,6 +4,7 @@ import { claudeMcpToolPrefix, type ProviderSessionReport } from '../../../shared
 import type { InstallationReceipt } from '../../../shared/mcp-installation';
 import type { ChatDriverProbe } from '../../../shared/chat/runtime';
 import { CLUBHOUSE_MCP_PART_ID } from '../../../shared/managed-agents-types';
+import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { captureLaunchAdmission } from '../launch-gate';
 
 const layers = ['native', 'project', 'agent', 'global', 'plugin', 'file', 'sdk', 'wrapper'] as const;
@@ -85,7 +86,7 @@ function snapshot(input: AppliedInstallation) {
   const { receipt, alias } = input;
   const { plan, launch, session } = receipt;
   const { version, provider, driver, mode, adapterBuild, launchPolicyRevision } = plan;
-  if (version !== 1 || provider !== 'claude-code' || driver !== 'claude_agent_sdk'
+  if (version !== 1 || !providerDescriptor(provider)?.supportsMcpInstallations || driver !== 'claude_agent_sdk'
     || mode !== 'chat' || plan.entries.length !== 1 || !validName(alias) || alias === 'clubhouse') refuse();
   const { hostInstance, projectRegistration, agentIncarnation, partId, partRevision, installationId,
     revision, generation, enabled, appliedRevision, brokerPolicyVersion, profileRevision } = plan.entries[0];
@@ -133,7 +134,7 @@ export interface InstallationLaunch {
 }
 
 function verifyRoute(provider: string, runtime: Runtime, incompatible: boolean) {
-  if (incompatible || provider !== 'claude-code' || runtime.mode !== 'chat'
+  if (incompatible || !providerDescriptor(provider)?.supportsMcpInstallations || runtime.mode !== 'chat'
     || (runtime.driver !== undefined && runtime.driver !== 'claude_agent_sdk')) refuse();
 }
 
@@ -332,7 +333,7 @@ export class InstallationDelivery {
       const allowed = new Set(pinned.tools.map(tool => prefix + tool));
       const matches = report?.driver === 'claude_agent_sdk'
         && report.nativeSessionId === receipt.session && report.inventory?.nativeSessionId === receipt.session
-        && report.inventory.driver === 'claude_agent_sdk' && report.inventory.provider === 'claude-code'
+        && report.inventory.driver === 'claude_agent_sdk' && Boolean(providerDescriptor(report.inventory.provider)?.supportsMcpInstallations)
         && report.inventory.source === 'system/init'
         && !report.inventory.mcpTools?.some(name => name.toLowerCase().startsWith(prefix) && !allowed.has(name))
         && this.#host.admitted(receipt) === true;
