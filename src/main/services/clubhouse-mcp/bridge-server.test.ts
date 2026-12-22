@@ -384,8 +384,8 @@ describe('BridgeServer', () => {
   it('leaves tools whose names Antigravity refuses out of its list, and still answers calls to them', async () => {
     const handler = vi.fn(async () => ({ content: [{ type: 'text' as const, text: 'sent' }] }));
     const inputSchema = { type: 'object' as const, properties: {} };
-    registerGlobalTool('call_wire_tool_probe', { description: 'Global', inputSchema }, handler);
-    registerToolTemplate('agent', 'send_message', { description: 'Send a message', inputSchema }, handler);
+    registerGlobalTool('call_wire_tool_probe', { description: 'Global', inputSchema }, handler, { grant: 'called_tool' });
+    registerToolTemplate('agent', 'send_message', { description: 'Send a message', inputSchema }, handler, { grant: 'called_tool' });
     let orchestrator = 'claude-code';
     mockAgentRegistryGet.mockImplementation(() => ({ projectPath: '/test', runtime: 'chat', orchestrator, nonce: 'test-nonce' }));
     bindingManager.bind('agent-1', { targetId: 'durable_1797930587375_ccc04b2e735a5f43', targetKind: 'agent', label: 'Reviewer', targetName: 'Reviewer', projectName: 'Clubhouse' });
