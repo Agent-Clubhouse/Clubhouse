@@ -8,6 +8,8 @@ import { ANNEX_CHAT_PARITY_LIMITS, createDefaultAnnexChatParityHost, validateCha
 import { ChatFileAccessError, MAX_STAT_PATHS } from './agent-runtime/chat-files';
 import { ManagedPayloadStaging } from './managed-payload-staging';
 import { readRunTranscriptBody, RunTranscriptQueryError, RunTranscriptRefusedError, RunTranscriptTooLargeError } from './annex-run-transcript';
+import { sendJson, sendJsonAndDrain } from './annex-http';
+import { createParityRoutes } from './annex-parity-routes';
 import { createDefaultAnnexAgentParityHost, type AgentParityReply } from './annex-agent-parity';
 import { createDefaultAnnexAgentReadsParityHost, type AgentReadsParityReply } from './annex-agent-reads-parity';
 import { createDefaultAnnexProjectParityHost, PROJECT_PARITY_WRITE_MAX_BYTES } from './annex-project-parity';
@@ -1407,50 +1409,7 @@ function dropUnconnectedPeers(now = Date.now()): void {
   }
 }
 
-function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
-  const json = JSON.stringify(body);
-  res.writeHead(status, {
-    'Content-Type': 'application/json',
-    'Content-Length': Buffer.byteLength(json),
-  });
-  res.end(json);
-}
-
 const MAX_BODY_SIZE = 1024 * 1024; // 1 MB
-
-/** How much of a refused upload is discarded, and for how long, so the client gets to read its answer. */
-const OVERSIZED_BODY_DRAIN_BYTES = 16 * 1024 * 1024;
-const OVERSIZED_BODY_DRAIN_MS = 10_000;
-
-/**
- * Answers a request whose upload won't be read, such as a body over its limit.
- * Ending the response closes the socket, and closing on unread upload bytes can
- * reset the connection and lose the answer, so the answer goes out now and the
- * response ends once the upload is over or a bound is hit.
- */
-function sendJsonAndDrain(req: http.IncomingMessage, res: http.ServerResponse, status: number, body: unknown): void {
-  const json = JSON.stringify(body);
-  res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(json), Connection: 'close' });
-  res.write(json);
-  if (req.readableEnded || req.destroyed) { res.end(); return; }
-  let discarded = 0;
-  const finish = () => {
-    clearTimeout(timer);
-    req.off('data', discard);
-    req.off('end', finish);
-    req.off('close', finish);
-    res.end();
-  };
-  const discard = (chunk: Buffer) => {
-    discarded += chunk.length;
-    if (discarded > OVERSIZED_BODY_DRAIN_BYTES) finish();
-  };
-  const timer = setTimeout(finish, OVERSIZED_BODY_DRAIN_MS);
-  req.on('data', discard);
-  req.on('end', finish);
-  req.on('close', finish);
-  req.resume();
-}
 
 function isBodyTooLarge(err: unknown): boolean {
   return err instanceof MobileUploadError && err.code === 'too_large';
@@ -6410,34 +6369,16 @@ async function handleWorktreeStatusRoute(ctx: AnnexRouteContext, match: RegExpMa
   }
 }
 
-function agentParityReadRoute(
-  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, authorized: () => boolean) => Promise<AgentParityReply>,
-  errorCode: string,
-) {
-  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
-    ctx.res.setHeader('Cache-Control', 'no-store');
-    if (ctx.requireMtls()) return;
-    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
-    const pairing = humanPairings.capture(principal.fingerprint);
-    const authorized = () => !!server && server === tlsServer && generation === serverGeneration && pairing.current()
-      && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
-      && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
-    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
-      if (!authorized()) throw new Error('agent_parity_authorization_revoked');
-    });
-    ctx.assertRecoveryCurrent = current;
-    try {
-      const reply = await run(ctx, match, authorized);
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-      sendPrivateJson(ctx.res, reply.status, reply.body, current);
-    } catch (err) {
-      // telemetry-exempt: never log raw agent paths, grants or settings content.
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-      appLog('core:annex', 'warn', 'Annex agent parity read failed', { meta: boundedErrorMeta(err) });
-      sendJson(ctx.res, 500, { error: errorCode });
-    }
-  }, { privateRead: true as const });
-}
+const parityRoutes = createParityRoutes<AnnexRouteContext>({
+  serving() { const server = tlsServer, generation = serverGeneration; return () => !!server && server === tlsServer && generation === serverGeneration; },
+  pairing: (fingerprint) => humanPairings.capture(fingerprint),
+  controls: (principal) => stillAuthorized(principal, authorizerDeps),
+  requestLive: reverseRequestLive,
+  asCaller(fingerprint, run) { const peer = findPairedPeer(fingerprint); return withSettingsSurface(peer ? controllerSurface(peer) : 'annex_desktop', fingerprint, run); },
+  failed: (family, route, error) => appLog('core:annex', 'warn', `Annex ${family} failed`, { meta: { route, ...boundedErrorMeta(error) } }),
+});
+
+const agentParityReadRoute = parityRoutes.reads<AgentParityReply>({ name: 'agent parity read' });
 
 const annexAgentParity = createDefaultAnnexAgentParityHost(() => broadcastSnapshotRefresh());
 
@@ -6446,119 +6387,9 @@ function getAnnexProjectParity() {
   return (annexProjectParityHost ??= createDefaultAnnexProjectParityHost(() => broadcastSnapshotRefresh()));
 }
 
-function projectParityReadRoute(
-  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, authorized: () => boolean) => Promise<AppParityReply>,
-  errorCode: string,
-) {
-  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
-    ctx.res.setHeader('Cache-Control', 'no-store');
-    if (ctx.requireMtls()) return;
-    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
-    const peer = findPairedPeer(principal.fingerprint);
-    if (!peer || !annexPeers.controlsThisMachine(peer)) {
-      sendJson(ctx.res, 403, { error: 'peer_role_not_allowed' });
-      return;
-    }
-    const pairing = humanPairings.capture(principal.fingerprint);
-    const authorized = () => {
-      const currentPeer = findPairedPeer(principal.fingerprint);
-      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
-        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
-        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
-        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
-    };
-    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
-      if (!authorized()) throw new Error('project_parity_authorization_revoked');
-    });
-    ctx.assertRecoveryCurrent = current;
-    try {
-      const reply = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
-        run(ctx, match, authorized),
-      );
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-      sendPrivateJson(ctx.res, reply.status, reply.body, current);
-    } catch (err) {
-      // telemetry-exempt: never log raw host paths or project settings content.
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-      appLog('core:annex', 'warn', 'Annex project parity read failed', { meta: boundedErrorMeta(err) });
-      sendJson(ctx.res, 500, { error: errorCode });
-    }
-  }, { privateRead: true as const });
-}
+const projectParityReadRoute = parityRoutes.reads<AppParityReply>({ name: 'project parity read', asCaller: true });
 
-function projectParityWriteRoute(
-  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, body: unknown, authorized: () => boolean) => Promise<AppParityReply>,
-  errorCode: string,
-) {
-  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
-    ctx.res.setHeader('Cache-Control', 'no-store');
-    if (ctx.requireMtls()) { ctx.req.resume(); return; }
-    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
-    const peer = findPairedPeer(principal.fingerprint);
-    if (!peer || !annexPeers.controlsThisMachine(peer)) {
-      sendJsonAndDrain(ctx.req, ctx.res, 403, { error: 'peer_role_not_allowed' });
-      return;
-    }
-    const pairing = humanPairings.capture(principal.fingerprint);
-    const authorized = () => {
-      const currentPeer = findPairedPeer(principal.fingerprint);
-      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
-        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
-        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
-        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
-    };
-    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
-      if (!authorized()) throw new Error('project_parity_authorization_revoked');
-    });
-    ctx.assertRecoveryCurrent = current;
-    let body: unknown = {};
-    try {
-      const raw = (await readCappedBody(ctx.req, PROJECT_PARITY_WRITE_MAX_BYTES)).toString('utf8').trim();
-      if (raw.length > 0) body = JSON.parse(raw);
-    } catch (err) {
-      // telemetry-exempt: never log raw write payload.
-      if (isBodyTooLarge(err)) {
-        sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' });
-        return;
-      }
-      sendJson(ctx.res, 400, { error: 'invalid_body' });
-      return;
-    }
-    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-    let committed = false;
-    try {
-      const reply = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
-        run(ctx, match, body, authorized),
-      );
-      committed = reply.committed === true;
-      if (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true) {
-        sendJson(ctx.res, 409, reply.body);
-        return;
-      }
-      if (!authorized()) {
-        if (committed) {
-          sendJson(ctx.res, 409, { error: 'authorization_revoked_after_commit', committed: true });
-          return;
-        }
-        sendJson(ctx.res, 403, { error: 'authorization_revoked' });
-        return;
-      }
-      sendPrivateJson(ctx.res, reply.status, reply.body, current);
-    } catch (err) {
-      // telemetry-exempt: never log raw host paths or project settings content.
-      if (!authorized()) {
-        if (committed) {
-          sendJson(ctx.res, 409, { error: 'authorization_revoked_after_commit', committed: true });
-          return;
-        }
-        sendJson(ctx.res, 403, { error: 'authorization_revoked' });
-        return;
-      }
-      appLog('core:annex', 'warn', 'Annex project parity write failed', { meta: boundedErrorMeta(err) });
-      sendJson(ctx.res, 500, { error: errorCode });
-    }
-  }, { privateRead: true as const });
-}
+const projectParityWriteRoute = parityRoutes.writes<AppParityReply>({ name: 'project parity write', maxBytes: PROJECT_PARITY_WRITE_MAX_BYTES, afterCommit: 'authorization_revoked_after_commit' });
 
 const handleProjectRepoKeysRoute = projectParityReadRoute(
   (_ctx, _match, authorized) => getAnnexProjectParity().readRepoKeys(authorized),
@@ -6644,59 +6475,7 @@ const handleProjectAgentBackupRoute = agentParityReadRoute(
 
 const AGENT_PARITY_WRITE_MAX_BYTES = 256 * 1024;
 
-function agentParityWriteRoute(
-  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, body: unknown, authorized: () => boolean) => Promise<AgentParityReply>,
-  errorCode: string,
-) {
-  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
-    ctx.res.setHeader('Cache-Control', 'no-store');
-    if (ctx.requireMtls()) { ctx.req.resume(); return; }
-    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
-    const pairing = humanPairings.capture(principal.fingerprint);
-    const authorized = () => {
-      const currentPeer = findPairedPeer(principal.fingerprint);
-      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
-        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
-        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
-        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
-    };
-    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
-      if (!authorized()) throw new Error('agent_parity_authorization_revoked');
-    });
-    ctx.assertRecoveryCurrent = current;
-    let body: unknown = {};
-    try {
-      const raw = (await readCappedBody(ctx.req, AGENT_PARITY_WRITE_MAX_BYTES)).toString('utf8').trim();
-      if (raw.length > 0) body = JSON.parse(raw);
-    } catch (err) {
-      // telemetry-exempt: never log raw write payload.
-      if (isBodyTooLarge(err)) {
-        sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' });
-        return;
-      }
-      sendJson(ctx.res, 400, { error: 'invalid_body' });
-      return;
-    }
-    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-    const peer = findPairedPeer(principal.fingerprint);
-    if (!peer || !annexPeers.controlsThisMachine(peer)) {
-      sendJson(ctx.res, 403, { error: 'authorization_revoked' });
-      return;
-    }
-    try {
-      const reply = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
-        run(ctx, match, body, authorized),
-      );
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-      sendPrivateJson(ctx.res, reply.status, reply.body, current);
-    } catch (err) {
-      // telemetry-exempt: never log raw agent paths, grants or settings content.
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-      appLog('core:annex', 'warn', 'Annex agent parity write failed', { meta: boundedErrorMeta(err) });
-      sendJson(ctx.res, 500, { error: errorCode });
-    }
-  }, { privateRead: true as const });
-}
+const agentParityWriteRoute = parityRoutes.writes<AgentParityReply>({ name: 'agent parity write', maxBytes: AGENT_PARITY_WRITE_MAX_BYTES });
 
 const handleAgentRemoveDisposedRoute = agentParityWriteRoute(
   (_ctx, match, body, authorized) => annexAgentParity.removeDisposed(match[1], match[2], body, authorized),
@@ -6741,273 +6520,31 @@ function getAnnexAgentReadsParity() {
  * `controlsThisMachine`, `withSettingsSurface`, strict empty query, live
  * authorization checks, home/env/token redaction and UTF-8 response caps.
  */
-function agentReadsParityRoute(
-  run: (match: RegExpMatchArray, authorized: () => boolean) => Promise<AgentReadsParityReply>,
-  errorCode: string,
-) {
-  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
-    ctx.res.setHeader('Cache-Control', 'no-store');
-    if (ctx.requireMtls()) return;
-    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration, epoch = mobileCommands.epoch;
-    const peer = findPairedPeer(principal.fingerprint);
-    if (!peer || !annexPeers.controlsThisMachine(peer)) {
-      sendJson(ctx.res, 403, { error: 'peer_role_not_allowed' });
-      return;
-    }
-    const pairing = humanPairings.capture(principal.fingerprint);
-    const authorized = () => {
-      const currentPeer = findPairedPeer(principal.fingerprint);
-      return !!server && server === tlsServer && generation === serverGeneration
-        && mobileCommands.epoch === epoch && pairing.current()
-        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
-        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
-        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
-    };
-    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
-      if (!authorized()) throw new Error('agent_reads_parity_authorization_revoked');
-    });
-    ctx.assertRecoveryCurrent = current;
-    const query = new URL(ctx.url, 'http://localhost').searchParams;
-    if ([...query.keys()].length > 0) {
-      sendJson(ctx.res, 400, { error: 'invalid_query' });
-      return;
-    }
-    try {
-      const reply = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
-        run(match, authorized),
-      );
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-      sendPrivateJson(ctx.res, reply.status, reply.body, current);
-    } catch {
-      // telemetry-exempt: never log raw host paths, env values or CLI configuration content.
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-      appLog('core:annex', 'warn', 'Annex agent parity read failed', { meta: { errorCode } });
-      sendJson(ctx.res, 500, { error: errorCode });
-    }
-  }, { privateRead: true as const });
-}
+const agentReadsParityRoute = parityRoutes.reads<AgentReadsParityReply>({ name: 'agent reads parity', asCaller: true, noQuery: true });
 
 const handleAgentCliConfigScopesRoute = agentReadsParityRoute(
-  (match, authorized) => getAnnexAgentReadsParity().readCliConfigScopes(match[1], match[2], authorized),
+  (_ctx, match, authorized) => getAnnexAgentReadsParity().readCliConfigScopes(match[1], match[2], authorized),
   'cli_config_scopes_failed',
 );
 
 const APP_PARITY_WRITE_MAX_BYTES = 128 * 1024;
 
-function appParityReadRoute(
-  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, authorized: () => boolean) => Promise<AppParityReply>,
-  errorCode: string,
-) {
-  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
-    ctx.res.setHeader('Cache-Control', 'no-store');
-    if (ctx.requireMtls()) return;
-    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
-    const pairing = humanPairings.capture(principal.fingerprint);
-    const authorized = () => {
-      const currentPeer = findPairedPeer(principal.fingerprint);
-      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
-        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
-        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
-        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
-    };
-    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
-      if (!authorized()) throw new Error('app_parity_authorization_revoked');
-    });
-    ctx.assertRecoveryCurrent = current;
-    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-    try {
-      const reply = await run(ctx, match, authorized);
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-      sendPrivateJson(ctx.res, reply.status, reply.body, current);
-    } catch (err) {
-      // telemetry-exempt: never log raw host paths or settings content.
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-      appLog('core:annex', 'warn', 'Annex app parity read failed', { meta: boundedErrorMeta(err) });
-      sendJson(ctx.res, 500, { error: errorCode });
-    }
-  }, { privateRead: true as const });
-}
+const appParityReadRoute = parityRoutes.reads<AppParityReply>({ name: 'app parity read' });
 
-function appParityWriteRoute(
-  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, body: unknown, authorized: () => boolean) => Promise<AppParityReply>,
-  errorCode: string,
-) {
-  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
-    ctx.res.setHeader('Cache-Control', 'no-store');
-    if (ctx.requireMtls()) { ctx.req.resume(); return; }
-    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
-    const pairing = humanPairings.capture(principal.fingerprint);
-    const authorized = () => {
-      const currentPeer = findPairedPeer(principal.fingerprint);
-      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
-        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
-        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
-        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
-    };
-    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
-      if (!authorized()) throw new Error('app_parity_authorization_revoked');
-    });
-    ctx.assertRecoveryCurrent = current;
-    let body: unknown = {};
-    try {
-      const raw = (await readCappedBody(ctx.req, APP_PARITY_WRITE_MAX_BYTES)).toString('utf8').trim();
-      if (raw.length > 0) body = JSON.parse(raw);
-    } catch (err) {
-      // telemetry-exempt: never log raw write payload.
-      if (isBodyTooLarge(err)) {
-        sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' });
-        return;
-      }
-      sendJson(ctx.res, 400, { error: 'invalid_body' });
-      return;
-    }
-    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-    const peer = findPairedPeer(principal.fingerprint);
-    if (!peer || !annexPeers.controlsThisMachine(peer)) {
-      sendJson(ctx.res, 403, { error: 'authorization_revoked' });
-      return;
-    }
-    let committed = false;
-    try {
-      const reply = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
-        run(ctx, match, body, authorized),
-      );
-      committed = reply.committed === true;
-      if (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true) {
-        sendJson(ctx.res, 409, reply.body);
-        return;
-      }
-      if (!authorized()) {
-        if (committed) {
-          sendJson(ctx.res, 409, { error: 'authorization_revoked_after_commit', committed: true });
-          return;
-        }
-        sendJson(ctx.res, 403, { error: 'authorization_revoked' });
-        return;
-      }
-      sendPrivateJson(ctx.res, reply.status, reply.body, current);
-    } catch (err) {
-      // telemetry-exempt: never log raw host paths or settings content.
-      if (!authorized()) {
-        if (committed) {
-          sendJson(ctx.res, 409, { error: 'authorization_revoked_after_commit', committed: true });
-          return;
-        }
-        sendJson(ctx.res, 403, { error: 'authorization_revoked' });
-        return;
-      }
-      appLog('core:annex', 'warn', 'Annex app parity write failed', { meta: boundedErrorMeta(err) });
-      sendJson(ctx.res, 500, { error: errorCode });
-    }
-  }, { privateRead: true as const });
-}
+const appParityWriteRoute = parityRoutes.writes<AppParityReply>({ name: 'app parity write', maxBytes: APP_PARITY_WRITE_MAX_BYTES, afterCommit: 'authorization_revoked_after_commit' });
 
 let annexLegacyDefaultsHost: ReturnType<typeof createDefaultAnnexLegacyDefaultsHost> | null = null;
 function getAnnexLegacyDefaults() {
   return (annexLegacyDefaultsHost ??= createDefaultAnnexLegacyDefaultsHost());
 }
 
-function legacyDefaultsReadRoute(
-  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, authorized: () => boolean) => Promise<LegacyDefaultsReply>,
-  errorCode: string,
-) {
-  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
-    ctx.res.setHeader('Cache-Control', 'no-store');
-    if (ctx.requireMtls()) return;
-    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
-    const peer = findPairedPeer(principal.fingerprint);
-    if (!peer || !annexPeers.controlsThisMachine(peer)) {
-      sendJson(ctx.res, 403, { error: 'peer_role_not_allowed' });
-      return;
-    }
-    const pairing = humanPairings.capture(principal.fingerprint);
-    const authorized = () => {
-      const currentPeer = findPairedPeer(principal.fingerprint);
-      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
-        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
-        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
-        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
-    };
-    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
-      if (!authorized()) throw new Error('legacy_defaults_authorization_revoked');
-    });
-    ctx.assertRecoveryCurrent = current;
-    try {
-      const reply = await run(ctx, match, authorized);
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-      sendPrivateJson(ctx.res, reply.status, reply.body, current);
-    } catch (err) {
-      // telemetry-exempt: never log raw host paths or legacy defaults content.
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-      appLog('core:annex', 'warn', 'Annex legacy defaults read failed', { meta: boundedErrorMeta(err) });
-      sendJson(ctx.res, 500, { error: errorCode });
-    }
-  }, { privateRead: true as const });
-}
+const legacyDefaultsReadRoute = parityRoutes.reads<LegacyDefaultsReply>({ name: 'legacy defaults read' });
 
-function legacyDefaultsWriteRoute(
-  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, authorized: () => boolean) => Promise<LegacyDefaultsReply>,
-  errorCode: string,
-) {
-  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
-    ctx.res.setHeader('Cache-Control', 'no-store');
-    if (ctx.requireMtls()) { ctx.req.resume(); return; }
-    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
-    const peer = findPairedPeer(principal.fingerprint);
-    if (!peer || !annexPeers.controlsThisMachine(peer)) {
-      sendJsonAndDrain(ctx.req, ctx.res, 403, { error: 'peer_role_not_allowed' });
-      return;
-    }
-    const pairing = humanPairings.capture(principal.fingerprint);
-    const authorized = () => {
-      const currentPeer = findPairedPeer(principal.fingerprint);
-      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
-        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
-        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
-        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
-    };
-    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
-      if (!authorized()) throw new Error('legacy_defaults_authorization_revoked');
-    });
-    ctx.assertRecoveryCurrent = current;
-    try {
-      let rawText: string;
-      try {
-        rawText = (await readCappedBody(ctx.req, LEGACY_DEFAULTS_PARITY_LIMITS.maxBodyBytes)).toString('utf8').trim();
-      } catch (error) {
-        if (isBodyTooLarge(error)) { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'body_too_large' }); return; }
-        sendJsonAndDrain(ctx.req, ctx.res, 400, { error: 'invalid_body' });
-        return;
-      }
-      if (rawText.length > 0) {
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(rawText);
-        } catch {
-          sendJsonAndDrain(ctx.req, ctx.res, 400, { error: 'invalid_body' });
-          return;
-        }
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || Object.keys(parsed).length > 0) {
-          sendJsonAndDrain(ctx.req, ctx.res, 400, { error: 'invalid_body' });
-          return;
-        }
-      }
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-      const reply = await run(ctx, match, authorized);
-      if (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true) {
-        sendJson(ctx.res, 409, reply.body);
-        return;
-      }
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-      sendPrivateJson(ctx.res, reply.status, reply.body, current);
-    } catch (err) {
-      // telemetry-exempt: never log raw host paths or legacy defaults content.
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-      appLog('core:annex', 'warn', 'Annex legacy defaults write failed', { meta: boundedErrorMeta(err) });
-      sendJson(ctx.res, 500, { error: errorCode });
-    }
-  }, { privateRead: true as const });
-}
+/** These take no arguments: the body is empty or `{}`. */
+const legacyDefaultsWriteRoute = (run: (ctx: AnnexRouteContext, match: RegExpMatchArray, authorized: () => boolean) => Promise<LegacyDefaultsReply>, errorCode: string) =>
+  parityRoutes.writes<LegacyDefaultsReply>({ name: 'legacy defaults write', asCaller: false, maxBytes: LEGACY_DEFAULTS_PARITY_LIMITS.maxBodyBytes, tooLarge: 'body_too_large' })(
+    async (ctx, match, body, authorized) => !body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length > 0
+      ? { status: 400, body: { error: 'invalid_body' } } : run(ctx, match, authorized), errorCode);
 
 function decodeSafeId(raw: string): string | null {
   try {
@@ -7097,43 +6634,7 @@ function getAnnexConnectionsParity() {
   return (annexConnectionsParityHost ??= createDefaultAnnexConnectionsParityHost());
 }
 
-function connectionsParityReadRoute(
-  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, authorized: () => boolean) => Promise<ConnectionsParityReply>,
-  errorCode: string,
-) {
-  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
-    ctx.res.setHeader('Cache-Control', 'no-store');
-    if (ctx.requireMtls()) return;
-    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
-    const peer = findPairedPeer(principal.fingerprint);
-    if (!peer || !annexPeers.controlsThisMachine(peer)) {
-      sendJson(ctx.res, 403, { error: 'peer_role_not_allowed' });
-      return;
-    }
-    const pairing = humanPairings.capture(principal.fingerprint);
-    const authorized = () => {
-      const currentPeer = findPairedPeer(principal.fingerprint);
-      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
-        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
-        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
-        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
-    };
-    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
-      if (!authorized()) throw new Error('connections_parity_authorization_revoked');
-    });
-    ctx.assertRecoveryCurrent = current;
-    try {
-      const reply = await run(ctx, match, authorized);
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-      sendPrivateJson(ctx.res, reply.status, reply.body, current);
-    } catch (err) {
-      // telemetry-exempt: never log raw host paths or connection content.
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-      appLog('core:annex', 'warn', 'Annex connections parity read failed', { meta: boundedErrorMeta(err) });
-      sendJson(ctx.res, 500, { error: errorCode });
-    }
-  }, { privateRead: true as const });
-}
+const connectionsParityReadRoute = parityRoutes.reads<ConnectionsParityReply>({ name: 'connections parity read' });
 
 function parseStrictQuery(url: string, required: readonly string[], optional: readonly string[] = []): Record<string, string> | null {
   const query = new URL(url, 'http://localhost').searchParams;
@@ -7200,65 +6701,9 @@ const handleConnectionsAgentTargetRoute = connectionsParityReadRoute(async (ctx,
   return getAnnexConnectionsParity().readAgentTarget(q.agentId, authorized);
 }, 'connections_agent_target_read_failed');
 
-function connectionsParityWriteRoute(
-  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, body: unknown, authorized: () => boolean) => Promise<ConnectionsParityReply>,
-  errorCode: string,
-  options: { maxBytes?: number; readOnly?: boolean } = {},
-) {
-  const maxBytes = options.maxBytes ?? CONNECTIONS_PARITY_LIMITS.maxBodyBytes;
-  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
-    ctx.res.setHeader('Cache-Control', 'no-store');
-    if (ctx.requireMtls()) { ctx.req.resume(); return; }
-    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
-    const peer = findPairedPeer(principal.fingerprint);
-    if (!peer || !annexPeers.controlsThisMachine(peer)) {
-      sendJsonAndDrain(ctx.req, ctx.res, 403, { error: 'peer_role_not_allowed' });
-      return;
-    }
-    const pairing = humanPairings.capture(principal.fingerprint);
-    const authorized = () => {
-      const currentPeer = findPairedPeer(principal.fingerprint);
-      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
-        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
-        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
-        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
-    };
-    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
-      if (!authorized()) throw new Error('connections_parity_authorization_revoked');
-    });
-    ctx.assertRecoveryCurrent = current;
-    let body: unknown;
-    try {
-      const rawText = (await readCappedBody(ctx.req, maxBytes)).toString('utf8').trim();
-      if (!rawText) { sendJsonAndDrain(ctx.req, ctx.res, 400, { error: 'invalid_body' }); return; }
-      body = JSON.parse(rawText);
-    } catch (error) {
-      // telemetry-exempt: bounded HTTP refusal; never log raw payload.
-      if (isBodyTooLarge(error)) { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'body_too_large' }); return; }
-      sendJsonAndDrain(ctx.req, ctx.res, 400, { error: 'invalid_body' });
-      return;
-    }
-    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-    try {
-      const reply = options.readOnly
-        ? await run(ctx, match, body, authorized)
-        : await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
-            run(ctx, match, body, authorized),
-          );
-      if (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true) {
-        sendJson(ctx.res, 409, reply.body);
-        return;
-      }
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-      sendPrivateJson(ctx.res, reply.status, reply.body, current);
-    } catch (err) {
-      // telemetry-exempt: never log raw host paths or connection content.
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-      appLog('core:annex', 'warn', 'Annex connections parity write failed', { meta: boundedErrorMeta(err) });
-      sendJson(ctx.res, 500, { error: errorCode });
-    }
-  }, { privateRead: true as const });
-}
+const CONNECTIONS_BODY = { maxBytes: CONNECTIONS_PARITY_LIMITS.maxBodyBytes, tooLarge: 'body_too_large', body: 'required' } as const;
+const connectionsParityPreviewRoute = parityRoutes.writes<ConnectionsParityReply>({ ...CONNECTIONS_BODY, name: 'connections parity preview', asCaller: false });
+const connectionsParityWriteRoute = parityRoutes.writes<ConnectionsParityReply>({ ...CONNECTIONS_BODY, name: 'connections parity write' });
 
 const handleConnectionsGuidanceGetRoute = connectionsParityReadRoute(async (ctx, _match, authorized) => {
   const q = parseStrictQuery(ctx.url, ['agentId', 'targetId']);
@@ -7272,22 +6717,22 @@ const handleConnectionsToolCatalogGetRoute = connectionsParityReadRoute(async (c
   return getAnnexConnectionsParity().readConnectionToolCatalog(q.agentId, q.targetId, authorized);
 }, 'connections_tool_catalog_read_failed');
 
-const handleConnectionsGuidancePreviewRoute = connectionsParityWriteRoute(
+const handleConnectionsGuidancePreviewRoute = connectionsParityPreviewRoute(
   (_ctx, _match, body, authorized) => getAnnexConnectionsParity().previewConnectionGuidanceForRemote(body, authorized),
   'connections_guidance_preview_failed',
-  { maxBytes: CONNECTIONS_PARITY_LIMITS.maxGuidanceBodyBytes, readOnly: true },
+  CONNECTIONS_PARITY_LIMITS.maxGuidanceBodyBytes,
 );
 
 const handleConnectionsGuidanceSaveRoute = connectionsParityWriteRoute(
   (_ctx, _match, body, authorized) => getAnnexConnectionsParity().saveConnectionGuidanceForRemote(body, authorized),
   'connections_guidance_save_failed',
-  { maxBytes: CONNECTIONS_PARITY_LIMITS.maxGuidanceBodyBytes },
+  CONNECTIONS_PARITY_LIMITS.maxGuidanceBodyBytes,
 );
 
 const handleConnectionsInstructionsSetRoute = connectionsParityWriteRoute(
   (_ctx, _match, body, authorized) => getAnnexConnectionsParity().setWireInstructionsForRemote(body, authorized),
   'connections_instructions_set_failed',
-  { maxBytes: CONNECTIONS_PARITY_LIMITS.maxGuidanceBodyBytes },
+  CONNECTIONS_PARITY_LIMITS.maxGuidanceBodyBytes,
 );
 
 const handleConnectionsCardAddRoute = connectionsParityWriteRoute(
@@ -7349,98 +6794,9 @@ function decodeSafeDispatcherId(raw: string): string | null {
   }
 }
 
-function dispatcherParityReadRoute(
-  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, authorized: () => boolean) => Promise<DispatcherParityReply>,
-  errorCode: string,
-) {
-  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
-    ctx.res.setHeader('Cache-Control', 'no-store');
-    if (ctx.requireMtls()) return;
-    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
-    const peer = findPairedPeer(principal.fingerprint);
-    if (!peer || !annexPeers.controlsThisMachine(peer)) {
-      sendJson(ctx.res, 403, { error: 'peer_role_not_allowed' });
-      return;
-    }
-    const pairing = humanPairings.capture(principal.fingerprint);
-    const authorized = () => {
-      const currentPeer = findPairedPeer(principal.fingerprint);
-      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
-        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
-        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
-        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
-    };
-    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
-      if (!authorized()) throw new Error('dispatcher_parity_authorization_revoked');
-    });
-    ctx.assertRecoveryCurrent = current;
-    try {
-      const reply = await run(ctx, match, authorized);
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-      sendPrivateJson(ctx.res, reply.status, reply.body, current);
-    } catch (err) {
-      // telemetry-exempt: never log raw host paths or card/setup content.
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-      appLog('core:annex', 'warn', 'Annex dispatcher parity read failed', { meta: boundedErrorMeta(err) });
-      sendJson(ctx.res, 500, { error: errorCode });
-    }
-  }, { privateRead: true as const });
-}
+const dispatcherParityReadRoute = parityRoutes.reads<DispatcherParityReply>({ name: 'dispatcher parity read' });
 
-function dispatcherParityWriteRoute(
-  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, body: unknown, authorized: () => boolean) => Promise<DispatcherParityReply>,
-  errorCode: string,
-  maxBodyBytes: number,
-) {
-  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
-    ctx.res.setHeader('Cache-Control', 'no-store');
-    if (ctx.requireMtls()) { ctx.req.resume(); return; }
-    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
-    const peer = findPairedPeer(principal.fingerprint);
-    if (!peer || !annexPeers.controlsThisMachine(peer)) {
-      sendJsonAndDrain(ctx.req, ctx.res, 403, { error: 'peer_role_not_allowed' });
-      return;
-    }
-    const pairing = humanPairings.capture(principal.fingerprint);
-    const authorized = () => {
-      const currentPeer = findPairedPeer(principal.fingerprint);
-      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
-        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
-        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
-        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
-    };
-    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
-      if (!authorized()) throw new Error('dispatcher_parity_authorization_revoked');
-    });
-    ctx.assertRecoveryCurrent = current;
-    let body: unknown = {};
-    try {
-      const raw = (await readCappedBody(ctx.req, maxBodyBytes)).toString('utf8').trim();
-      if (raw.length > 0) body = JSON.parse(raw);
-    } catch (error) {
-      if (isBodyTooLarge(error)) { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'body_too_large' }); return; }
-      sendJsonAndDrain(ctx.req, ctx.res, 400, { error: 'invalid_body' });
-      return;
-    }
-    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-    try {
-      const reply = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
-        run(ctx, match, body, authorized),
-      );
-      if (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true) {
-        sendJson(ctx.res, 409, reply.body);
-        return;
-      }
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-      sendPrivateJson(ctx.res, reply.status, reply.body, current);
-    } catch (err) {
-      // telemetry-exempt: never log raw host paths or card/setup content.
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-      appLog('core:annex', 'warn', 'Annex dispatcher parity write failed', { meta: boundedErrorMeta(err) });
-      sendJson(ctx.res, 500, { error: errorCode });
-    }
-  }, { privateRead: true as const });
-}
+const dispatcherParityWriteRoute = parityRoutes.writes<DispatcherParityReply>({ name: 'dispatcher parity write', maxBytes: DISPATCHER_PARITY_LIMITS.maxSmallBodyBytes, tooLarge: 'body_too_large' });
 
 const handleDispatcherConnectableAgentsRoute = dispatcherParityReadRoute(async (ctx, _match, authorized) => {
   const query = new URL(ctx.url, 'http://localhost').searchParams;
@@ -7663,120 +7019,9 @@ function getAnnexTelemetryParity() {
   return (annexTelemetryParityHost ??= createDefaultAnnexTelemetryParityHost(() => broadcastSnapshotRefresh()));
 }
 
-function telemetryParityReadRoute(
-  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, authorized: () => boolean) => Promise<TelemetryParityReply>,
-  errorCode: string,
-) {
-  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
-    ctx.res.setHeader('Cache-Control', 'no-store');
-    if (ctx.requireMtls()) return;
-    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
-    const peer = findPairedPeer(principal.fingerprint);
-    if (!peer || !annexPeers.controlsThisMachine(peer)) {
-      sendJson(ctx.res, 403, { error: 'peer_role_not_allowed' });
-      return;
-    }
-    const pairing = humanPairings.capture(principal.fingerprint);
-    const authorized = () => {
-      const currentPeer = findPairedPeer(principal.fingerprint);
-      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
-        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
-        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
-        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
-    };
-    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
-      if (!authorized()) throw new Error('telemetry_parity_authorization_revoked');
-    });
-    ctx.assertRecoveryCurrent = current;
-    try {
-      const reply = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
-        run(ctx, match, authorized),
-      );
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-      sendPrivateJson(ctx.res, reply.status, reply.body, current);
-    } catch (err) {
-      // telemetry-exempt: never log raw telemetry settings, paths or secrets.
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-      appLog('core:annex', 'warn', 'Annex telemetry parity read failed', { meta: boundedErrorMeta(err) });
-      sendJson(ctx.res, 500, { error: errorCode });
-    }
-  }, { privateRead: true as const });
-}
+const telemetryParityReadRoute = parityRoutes.reads<TelemetryParityReply>({ name: 'telemetry parity read', asCaller: true });
 
-function telemetryParityWriteRoute(
-  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, body: unknown, authorized: () => boolean) => Promise<TelemetryParityReply>,
-  errorCode: string,
-  maxBodyBytes = TELEMETRY_PARITY_WRITE_MAX_BYTES,
-) {
-  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
-    ctx.res.setHeader('Cache-Control', 'no-store');
-    if (ctx.requireMtls()) { ctx.req.resume(); return; }
-    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
-    const peer = findPairedPeer(principal.fingerprint);
-    if (!peer || !annexPeers.controlsThisMachine(peer)) {
-      sendJsonAndDrain(ctx.req, ctx.res, 403, { error: 'peer_role_not_allowed' });
-      return;
-    }
-    const pairing = humanPairings.capture(principal.fingerprint);
-    const authorized = () => {
-      const currentPeer = findPairedPeer(principal.fingerprint);
-      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
-        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
-        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
-        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
-    };
-    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
-      if (!authorized()) throw new Error('telemetry_parity_authorization_revoked');
-    });
-    ctx.assertRecoveryCurrent = current;
-    let body: unknown = {};
-    try {
-      const raw = (await readCappedBody(ctx.req, maxBodyBytes)).toString('utf8').trim();
-      if (raw.length > 0) body = JSON.parse(raw);
-    } catch (err) {
-      // telemetry-exempt: never log raw telemetry write payload.
-      if (isBodyTooLarge(err)) {
-        sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' });
-        return;
-      }
-      sendJson(ctx.res, 400, { error: 'invalid_body' });
-      return;
-    }
-    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-    let committed = false;
-    try {
-      const reply = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
-        run(ctx, match, body, authorized),
-      );
-      committed = reply.committed === true;
-      if (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true) {
-        sendJson(ctx.res, 409, reply.body);
-        return;
-      }
-      if (!authorized()) {
-        if (committed) {
-          sendJson(ctx.res, 409, { error: 'authorization_revoked_after_commit', committed: true });
-          return;
-        }
-        sendJson(ctx.res, 403, { error: 'authorization_revoked' });
-        return;
-      }
-      sendPrivateJson(ctx.res, reply.status, reply.body, current);
-    } catch (err) {
-      // telemetry-exempt: never log raw telemetry settings, paths or secrets.
-      if (!authorized()) {
-        if (committed) {
-          sendJson(ctx.res, 409, { error: 'authorization_revoked_after_commit', committed: true });
-          return;
-        }
-        sendJson(ctx.res, 403, { error: 'authorization_revoked' });
-        return;
-      }
-      appLog('core:annex', 'warn', 'Annex telemetry parity write failed', { meta: boundedErrorMeta(err) });
-      sendJson(ctx.res, 500, { error: errorCode });
-    }
-  }, { privateRead: true as const });
-}
+const telemetryParityWriteRoute = parityRoutes.writes<TelemetryParityReply>({ name: 'telemetry parity write', maxBytes: TELEMETRY_PARITY_WRITE_MAX_BYTES, afterCommit: 'authorization_revoked_after_commit' });
 
 const handleAppTelemetryStatusGetRoute = telemetryParityReadRoute(
   (_ctx, _match, authorized) => getAnnexTelemetryParity().readStatus(authorized),
@@ -7863,48 +7108,8 @@ async function getAnnexManagedReads() {
   return annexManagedReadsHost;
 }
 
-function managedReadRoute(
-  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, authorized: () => boolean, body?: unknown) => Promise<ManagedReadsReply>,
-  errorCode: string,
-  withBody = false,
-) {
-  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
-    ctx.res.setHeader('Cache-Control', 'no-store');
-    if (ctx.requireMtls()) { if (withBody) ctx.req.resume(); return; }
-    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
-    const pairing = humanPairings.capture(principal.fingerprint);
-    const authorized = () => !!server && server === tlsServer && generation === serverGeneration && pairing.current()
-      && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
-      && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
-    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
-      if (!authorized()) throw new Error('managed_read_authorization_revoked');
-    });
-    ctx.assertRecoveryCurrent = current;
-    let body: unknown;
-    if (withBody) {
-      try {
-        const raw = (await readCappedBody(ctx.req, MANAGED_READ_BODY_MAX_BYTES)).toString('utf8').trim();
-        if (raw.length > 0) body = JSON.parse(raw);
-      } catch (err) {
-        // telemetry-exempt: never log raw preview setup or settings payloads.
-        if (isBodyTooLarge(err)) { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' }); return; }
-        sendJson(ctx.res, 400, { error: 'invalid_body' });
-        return;
-      }
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-    }
-    try {
-      const reply = withBody ? await run(ctx, match, authorized, body) : await run(ctx, match, authorized);
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-      sendPrivateJson(ctx.res, reply.status, reply.body, current);
-    } catch (err) {
-      // telemetry-exempt: never log raw host paths or managed part content.
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-      appLog('core:annex', 'warn', 'Annex managed read failed', { meta: boundedErrorMeta(err) });
-      sendJson(ctx.res, 500, { error: errorCode });
-    }
-  }, { privateRead: true as const });
-}
+const managedReadRoute = parityRoutes.reads<ManagedReadsReply>({ name: 'managed read' });
+const managedPreviewRoute = parityRoutes.writes<ManagedReadsReply>({ name: 'managed preview', asCaller: false, maxBytes: MANAGED_READ_BODY_MAX_BYTES, body: 'undefined-when-empty' });
 
 const handleManagedPartsListRoute = managedReadRoute(
   async (ctx, _match, authorized) => (await getAnnexManagedReads()).listParts(new URL(ctx.url, 'http://localhost').searchParams, authorized),
@@ -7934,15 +7139,13 @@ const handleManagedProjectPartsRoute = managedReadRoute(
   async (_ctx, match, authorized) => (await getAnnexManagedReads()).projectParts(match[1], authorized),
   'managed_project_parts_failed',
 );
-const handleManagedPreviewDraftRoute = managedReadRoute(
-  async (_ctx, match, authorized, body) => (await getAnnexManagedReads()).previewDraft(match[1], body, authorized),
+const handleManagedPreviewDraftRoute = managedPreviewRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexManagedReads()).previewDraft(match[1], body, authorized),
   'managed_preview_draft_failed',
-  true,
 );
-const handleManagedPreviewRoute = managedReadRoute(
-  async (_ctx, match, authorized, body) => (await getAnnexManagedReads()).preview(match[1], match[2], body, authorized),
+const handleManagedPreviewRoute = managedPreviewRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexManagedReads()).preview(match[1], match[2], body, authorized),
   'managed_preview_failed',
-  true,
 );
 const handleManagedPreviewUnmanageRoute = managedReadRoute(
   async (_ctx, match, authorized) => (await getAnnexManagedReads()).previewUnmanage(match[1], match[2], authorized),
@@ -7966,72 +7169,11 @@ async function getAnnexManagedWrites() {
   return annexManagedWritesHost;
 }
 
-function managedWriteRoute(
-  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, body: unknown, authorized: () => boolean, peerFingerprint: string) => Promise<ManagedWritesReply>,
-  errorCode: string,
-  maxBodyBytes: number = MANAGED_WRITES_LIMITS.maxWriteBodyBytes,
-) {
-  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
-    ctx.res.setHeader('Cache-Control', 'no-store');
-    if (ctx.requireMtls()) { ctx.req.resume(); return; }
-    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
-    const initialPeer = findPairedPeer(principal.fingerprint);
-    if (!initialPeer || !annexPeers.controlsThisMachine(initialPeer)) {
-      sendJsonAndDrain(ctx.req, ctx.res, 403, { error: 'peer_role_not_allowed' });
-      return;
-    }
-    const pairing = humanPairings.capture(principal.fingerprint);
-    const authorized = () => {
-      const currentPeer = findPairedPeer(principal.fingerprint);
-      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
-        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
-        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
-        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
-    };
-    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
-      if (!authorized()) throw new Error('managed_write_authorization_revoked');
-    });
-    ctx.assertRecoveryCurrent = current;
-    let body: unknown;
-    try {
-      const raw = (await readCappedBody(ctx.req, maxBodyBytes)).toString('utf8').trim();
-      if (raw.length > 0) body = JSON.parse(raw);
-    } catch (err) {
-      // telemetry-exempt: never log raw managed part, template or agent write payloads.
-      if (isBodyTooLarge(err)) {
-        sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' });
-        return;
-      }
-      sendJson(ctx.res, 400, { error: 'invalid_body' });
-      return;
-    }
-    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-    const peer = findPairedPeer(principal.fingerprint);
-    if (!peer || !annexPeers.controlsThisMachine(peer)) {
-      sendJson(ctx.res, 403, { error: 'authorization_revoked' });
-      return;
-    }
-    try {
-      const reply = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
-        run(ctx, match, body, authorized, principal.fingerprint),
-      );
-      if (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true) {
-        sendJson(ctx.res, 409, reply.body);
-        return;
-      }
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-      sendPrivateJson(ctx.res, reply.status, reply.body, current);
-    } catch (err) {
-      // telemetry-exempt: never log raw host paths or managed part content.
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-      appLog('core:annex', 'warn', 'Annex managed write failed', { meta: boundedErrorMeta(err) });
-      sendJson(ctx.res, 500, { error: errorCode });
-    }
-  }, { privateRead: true as const });
-}
+const managedWriteRoute = parityRoutes.writes<ManagedWritesReply>({ name: 'managed write', maxBytes: MANAGED_WRITES_LIMITS.maxWriteBodyBytes, body: 'undefined-when-empty' });
 
 const managedHookRemote = new PluginHookRemote();
-const handleManagedHooksRoute = managedWriteRoute(async (ctx, match, body, authorized, principal) => {
+const handleManagedHooksRoute = managedWriteRoute(async (ctx, match, body, authorized) => {
+  const principal = ctx.principal.fingerprint;
   if (!isRemoteHookRequest(body)) return { status: 400, body: { error: 'managed_hooks_invalid' } };
   const project = await findProjectById(decodeURIComponent(match[1]));
   const agentId = decodeURIComponent(match[2]);
@@ -8093,7 +7235,7 @@ const handleManagedTemplateFromAgentRoute = managedWriteRoute(
   'managed_template_from_agent_failed',
 );
 const handleManagedAgentCreateRoute = managedWriteRoute(
-  async (_ctx, match, body, authorized, peerFingerprint) => (await getAnnexManagedWrites()).createAgent(match[1], body, authorized, peerFingerprint),
+  async (ctx, match, body, authorized) => (await getAnnexManagedWrites()).createAgent(match[1], body, authorized, ctx.principal.fingerprint),
   'managed_agent_create_failed',
 );
 const handleManagedAgentConvertRoute = managedWriteRoute(
@@ -8159,55 +7301,8 @@ async function getAnnexGroupParity() {
   return annexGroupParityHost;
 }
 
-function groupParityReadRoute(
-  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, authorized: () => boolean, body?: unknown) => Promise<GroupParityReply>,
-  errorCode: string,
-  withBody = false,
-  maxBodyBytes = GROUP_PARITY_BODY_MAX_BYTES,
-) {
-  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
-    ctx.res.setHeader('Cache-Control', 'no-store');
-    if (ctx.requireMtls()) { if (withBody) ctx.req.resume(); return; }
-    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
-    const pairing = humanPairings.capture(principal.fingerprint);
-    const authorized = () => {
-      const currentPeer = findPairedPeer(principal.fingerprint);
-      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
-        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
-        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
-        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
-    };
-    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
-      if (!authorized()) throw new Error('group_parity_authorization_revoked');
-    });
-    ctx.assertRecoveryCurrent = current;
-    let body: unknown;
-    if (withBody) {
-      try {
-        const raw = (await readCappedBody(ctx.req, maxBodyBytes)).toString('utf8').trim();
-        if (raw.length > 0) body = JSON.parse(raw);
-      } catch (err) {
-        // telemetry-exempt: never log raw preview payloads.
-        if (isBodyTooLarge(err)) { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' }); return; }
-        sendJson(ctx.res, 400, { error: 'invalid_body' });
-        return;
-      }
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-    }
-    const peer = findPairedPeer(principal.fingerprint);
-    if (!peer || !annexPeers.controlsThisMachine(peer)) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-    try {
-      const reply = withBody ? await run(ctx, match, authorized, body) : await run(ctx, match, authorized);
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-      sendPrivateJson(ctx.res, reply.status, reply.body, current);
-    } catch (err) {
-      // telemetry-exempt: never log raw host paths or group content.
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-      appLog('core:annex', 'warn', 'Annex group parity read failed', { meta: boundedErrorMeta(err) });
-      sendJson(ctx.res, 500, { error: errorCode });
-    }
-  }, { privateRead: true as const });
-}
+const groupParityReadRoute = parityRoutes.reads<GroupParityReply>({ name: 'group parity read' });
+const groupParityPreviewRoute = parityRoutes.writes<GroupParityReply>({ name: 'group parity preview', asCaller: false, maxBytes: GROUP_PARITY_MEMBERSHIP_BODY_MAX_BYTES, body: 'undefined-when-empty' });
 
 const handleGroupParityListRoute = groupParityReadRoute(
   async (ctx, _match, authorized) => (await getAnnexGroupParity()).listGroups(new URL(ctx.url, 'http://localhost').searchParams, authorized),
@@ -8237,11 +7332,9 @@ const handleGroupParityMembersRoute = groupParityReadRoute(
   async (_ctx, match, authorized) => (await getAnnexGroupParity()).listMembers(match[1], authorized),
   'group_members_read_failed',
 );
-const handleGroupParityPreviewAutoJoinRoute = groupParityReadRoute(
-  async (_ctx, _match, authorized, body) => (await getAnnexGroupParity()).previewAutoJoin(body, authorized),
+const handleGroupParityPreviewAutoJoinRoute = groupParityPreviewRoute(
+  async (_ctx, _match, body, authorized) => (await getAnnexGroupParity()).previewAutoJoin(body, authorized),
   'group_preview_auto_join_failed',
-  true,
-  GROUP_PARITY_MEMBERSHIP_BODY_MAX_BYTES,
 );
 const handleGroupParityCoverageRoute = groupParityReadRoute(
   async (ctx, _match, authorized) => (await getAnnexGroupParity()).getCoverage(new URL(ctx.url, 'http://localhost').searchParams, authorized),
@@ -8265,173 +7358,40 @@ async function getAnnexGoobersParity() {
   return annexGoobersParityHost;
 }
 
-function goobersParityRoute(
-  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, body: unknown, authorized: () => boolean) => Promise<GoobersParityReply>,
-  errorCode: string,
-  options: { withBody?: boolean; maxBodyBytes?: number } = {},
-) {
-  const withBody = options.withBody ?? false;
-  const maxBodyBytes = options.maxBodyBytes ?? GOOBERS_PARITY_CONTROL_BODY_MAX_BYTES;
-  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
-    ctx.res.setHeader('Cache-Control', 'no-store');
-    if (ctx.requireMtls()) { if (withBody) ctx.req.resume(); return; }
-    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
-    const pairing = humanPairings.capture(principal.fingerprint);
-    const authorized = () => {
-      const currentPeer = findPairedPeer(principal.fingerprint);
-      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
-        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
-        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
-        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
-    };
-    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
-      if (!authorized()) throw new Error('goobers_parity_authorization_revoked');
-    });
-    ctx.assertRecoveryCurrent = current;
-    let body: unknown;
-    if (withBody) {
-      try {
-        const raw = (await readCappedBody(ctx.req, maxBodyBytes)).toString('utf8').trim();
-        if (raw.length > 0) body = JSON.parse(raw);
-      } catch (err) {
-        // telemetry-exempt: never log raw Goobers paths or control payloads.
-        if (err instanceof MobileUploadError && err.statusCode === 413) { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' }); return; }
-        sendJson(ctx.res, 400, { error: 'invalid_body' });
-        return;
-      }
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-    }
-    const peer = findPairedPeer(principal.fingerprint);
-    if (!peer || !annexPeers.controlsThisMachine(peer)) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-    let committed = false;
-    try {
-      const reply = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
-        run(ctx, match, body, authorized),
-      );
-      if (reply.committed || (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true)) {
-        committed = true;
-      }
-      if (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true) {
-        sendJson(ctx.res, 409, reply.body);
-        return;
-      }
-      if (!authorized()) {
-        if (committed) { sendJson(ctx.res, 409, { error: 'goobers_write_outcome_unknown', committed: true }); return; }
-        sendJson(ctx.res, 403, { error: 'authorization_revoked' });
-        return;
-      }
-      sendPrivateJson(ctx.res, reply.status, reply.body, current);
-    } catch (err) {
-      // telemetry-exempt: never log raw host paths or Goobers state/stderr.
-      if (!authorized()) {
-        if (committed) { sendJson(ctx.res, 409, { error: 'goobers_write_outcome_unknown', committed: true }); return; }
-        sendJson(ctx.res, 403, { error: 'authorization_revoked' });
-        return;
-      }
-      appLog('core:annex', 'warn', 'Annex Goobers parity route failed', { meta: boundedErrorMeta(err) });
-      sendJson(ctx.res, 500, { error: errorCode });
-    }
-  }, { privateRead: true as const });
-}
+const goobersParityReadRoute = parityRoutes.reads<GoobersParityReply>({ name: 'Goobers parity read', asCaller: true });
+const goobersParityWriteRoute = parityRoutes.writes<GoobersParityReply>({ name: 'Goobers parity write', maxBytes: GOOBERS_PARITY_CONTROL_BODY_MAX_BYTES, body: 'undefined-when-empty', afterCommit: 'goobers_write_outcome_unknown' });
 
-const handleGoobersStateRoute = goobersParityRoute(
-  async (_ctx, _match, _body, authorized) => (await getAnnexGoobersParity()).getState(authorized),
+const handleGoobersStateRoute = goobersParityReadRoute(
+  async (_ctx, _match, authorized) => (await getAnnexGoobersParity()).getState(authorized),
   'goobers_state_failed',
 );
-const handleGoobersValidateRootRoute = goobersParityRoute(
+const handleGoobersValidateRootRoute = goobersParityWriteRoute(
   async (_ctx, _match, body, authorized) => (await getAnnexGoobersParity()).validateRoot(body, authorized),
   'goobers_validate_root_failed',
-  { withBody: true, maxBodyBytes: GOOBERS_PARITY_VALIDATE_BODY_MAX_BYTES },
+  GOOBERS_PARITY_VALIDATE_BODY_MAX_BYTES,
 );
-const handleGoobersListRunsRoute = goobersParityRoute(
-  async (ctx, _match, _body, authorized) => (await getAnnexGoobersParity()).listRuns(new URL(ctx.url, 'http://localhost').searchParams, authorized),
+const handleGoobersListRunsRoute = goobersParityReadRoute(
+  async (ctx, _match, authorized) => (await getAnnexGoobersParity()).listRuns(new URL(ctx.url, 'http://localhost').searchParams, authorized),
   'goobers_list_runs_failed',
 );
-const handleGoobersConnectRoute = goobersParityRoute(
+const handleGoobersConnectRoute = goobersParityWriteRoute(
   async (_ctx, _match, body, authorized) => (await getAnnexGoobersParity()).connect(body, authorized),
   'goobers_connect_failed',
-  { withBody: true, maxBodyBytes: GOOBERS_PARITY_CONTROL_BODY_MAX_BYTES },
 );
-const handleGoobersDisconnectRoute = goobersParityRoute(
+const handleGoobersDisconnectRoute = goobersParityWriteRoute(
   async (_ctx, _match, body, authorized) => (await getAnnexGoobersParity()).disconnect(body, authorized),
   'goobers_disconnect_failed',
-  { withBody: true, maxBodyBytes: GOOBERS_PARITY_CONTROL_BODY_MAX_BYTES },
 );
-const handleGoobersDaemonStartRoute = goobersParityRoute(
+const handleGoobersDaemonStartRoute = goobersParityWriteRoute(
   async (_ctx, _match, body, authorized) => (await getAnnexGoobersParity()).daemonStart(body, authorized),
   'goobers_daemon_start_failed',
-  { withBody: true, maxBodyBytes: GOOBERS_PARITY_CONTROL_BODY_MAX_BYTES },
 );
-const handleGoobersDaemonStopRoute = goobersParityRoute(
+const handleGoobersDaemonStopRoute = goobersParityWriteRoute(
   async (_ctx, _match, body, authorized) => (await getAnnexGoobersParity()).daemonStop(body, authorized),
   'goobers_daemon_stop_failed',
-  { withBody: true, maxBodyBytes: GOOBERS_PARITY_CONTROL_BODY_MAX_BYTES },
 );
 
-function groupParityWriteRoute(
-  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, body: unknown, authorized: () => boolean) => Promise<GroupParityReply>,
-  errorCode: string,
-  maxBodyBytes = GROUP_PARITY_BODY_MAX_BYTES,
-) {
-  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
-    ctx.res.setHeader('Cache-Control', 'no-store');
-    if (ctx.requireMtls()) { ctx.req.resume(); return; }
-    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
-    const pairing = humanPairings.capture(principal.fingerprint);
-    const authorized = () => {
-      const currentPeer = findPairedPeer(principal.fingerprint);
-      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
-        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
-        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
-        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
-    };
-    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
-      if (!authorized()) throw new Error('group_parity_authorization_revoked');
-    });
-    ctx.assertRecoveryCurrent = current;
-    let body: unknown;
-    try {
-      const raw = (await readCappedBody(ctx.req, maxBodyBytes)).toString('utf8').trim();
-      if (raw.length > 0) body = JSON.parse(raw);
-    } catch (err) {
-      // telemetry-exempt: never log raw group write payloads.
-      if (isBodyTooLarge(err)) { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' }); return; }
-      sendJson(ctx.res, 400, { error: 'invalid_body' });
-      return;
-    }
-    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-    const peer = findPairedPeer(principal.fingerprint);
-    if (!peer || !annexPeers.controlsThisMachine(peer)) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-    let committed = false;
-    try {
-      const reply = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
-        run(ctx, match, body, authorized),
-      );
-      if (reply.committed || (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true)) {
-        committed = true;
-      }
-      if (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true) {
-        sendJson(ctx.res, 409, reply.body);
-        return;
-      }
-      if (!authorized()) {
-        if (committed) { sendJson(ctx.res, 409, { error: 'group_write_outcome_unknown', committed: true }); return; }
-        sendJson(ctx.res, 403, { error: 'authorization_revoked' });
-        return;
-      }
-      sendPrivateJson(ctx.res, reply.status, reply.body, current);
-    } catch (err) {
-      // telemetry-exempt: never log raw host paths or group content.
-      if (!authorized()) {
-        if (committed) { sendJson(ctx.res, 409, { error: 'group_write_outcome_unknown', committed: true }); return; }
-        sendJson(ctx.res, 403, { error: 'authorization_revoked' });
-        return;
-      }
-      appLog('core:annex', 'warn', 'Annex group parity write failed', { meta: boundedErrorMeta(err) });
-      sendJson(ctx.res, 500, { error: errorCode });
-    }
-  }, { privateRead: true as const });
-}
+const groupParityWriteRoute = parityRoutes.writes<GroupParityReply>({ name: 'group parity write', maxBytes: GROUP_PARITY_BODY_MAX_BYTES, body: 'undefined-when-empty', afterCommit: 'group_write_outcome_unknown' });
 
 const handleGroupParityDismissRefusalsRoute = groupParityWriteRoute(
   async (_ctx, match, body, authorized) => (await getAnnexGroupParity()).dismissRefusals(match[1], body, authorized),
@@ -10159,82 +9119,15 @@ function getAnnexChatParity() {
  * `withSettingsSurface`, strict query/body/UTF-8 size caps, and authorization
  * rechecked at commit (returning `409 committed` if revoked after commit).
  */
-function chatParityWriteRoute(
-  maxBodyBytes: number,
-  run: (rawAgentId: string, rawBody: Buffer, authorized: () => boolean) => Promise<ChatParityReply>,
-  errorCode: string,
-) {
-  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
-    ctx.res.setHeader('Cache-Control', 'no-store');
-    if (ctx.requireMtls()) { ctx.req.resume(); return; }
-    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration, epoch = mobileCommands.epoch;
-    const peer = findPairedPeer(principal.fingerprint);
-    if (!peer || !annexPeers.controlsThisMachine(peer)) {
-      sendJsonAndDrain(ctx.req, ctx.res, 403, { error: 'peer_role_not_allowed' });
-      return;
-    }
-    const pairing = humanPairings.capture(principal.fingerprint);
-    const authorized = () => {
-      const currentPeer = findPairedPeer(principal.fingerprint);
-      return !!server && server === tlsServer && generation === serverGeneration
-        && mobileCommands.epoch === epoch && pairing.current()
-        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
-        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
-        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
-    };
-    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
-      if (!authorized()) throw new Error('chat_parity_authorization_revoked');
-    });
-    ctx.assertRecoveryCurrent = current;
-    const query = new URL(ctx.url, 'http://localhost').searchParams;
-    if ([...query.keys()].length > 0) {
-      sendJsonAndDrain(ctx.req, ctx.res, 400, { error: 'invalid_query' });
-      return;
-    }
-    let rawBody: Buffer;
-    try {
-      rawBody = await readCappedBody(ctx.req, maxBodyBytes);
-    } catch (error) {
-      // telemetry-exempt: never log raw request bytes or paths.
-      if (isBodyTooLarge(error)) { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'body_too_large' }); return; }
-      sendJsonAndDrain(ctx.req, ctx.res, 400, { error: 'invalid_body' });
-      return;
-    }
-    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-    let committed = false;
-    try {
-      const reply = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
-        run(match[1], rawBody, authorized),
-      );
-      committed = reply.committed === true || (reply.status === 409 && reply.body.committed === true);
-      if (reply.status === 409 && reply.body.committed === true) {
-        sendJson(ctx.res, 409, reply.body);
-        return;
-      }
-      if (!authorized()) {
-        if (committed) { sendJson(ctx.res, 409, { error: 'authorization_revoked', committed: true }); return; }
-        sendJson(ctx.res, 403, { error: 'authorization_revoked' });
-        return;
-      }
-      sendPrivateJson(ctx.res, reply.status, reply.body, current);
-    } catch {
-      // telemetry-exempt: never log file paths, image bytes or CLI environment.
-      if (committed) { sendJson(ctx.res, 409, { error: 'authorization_revoked', committed: true }); return; }
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-      appLog('core:annex', 'warn', 'Annex chat parity write failed', { meta: { errorCode } });
-      sendJson(ctx.res, 500, { error: errorCode });
-    }
-  }, { privateRead: true as const });
-}
+const chatParityWriteRoute = parityRoutes.writes<ChatParityReply>({ name: 'chat parity write', noQuery: true, maxBytes: ANNEX_CHAT_PARITY_LIMITS.retryHandshakeMaxBodyBytes, tooLarge: 'body_too_large', body: 'raw', afterCommit: 'authorization_revoked' });
 
 const handleMobileImportLocalImageRoute = chatParityWriteRoute(
-  ANNEX_CHAT_PARITY_LIMITS.importLocalImageMaxBodyBytes,
-  (rawAgentId, rawBody, authorized) => getAnnexChatParity().importLocalImage(rawAgentId, rawBody, authorized),
+  (_ctx, match, body, authorized) => getAnnexChatParity().importLocalImage(match[1], body as Buffer, authorized),
   'import_local_image_failed',
+  ANNEX_CHAT_PARITY_LIMITS.importLocalImageMaxBodyBytes,
 );
 const handleMobileRetryHandshakeRoute = chatParityWriteRoute(
-  ANNEX_CHAT_PARITY_LIMITS.retryHandshakeMaxBodyBytes,
-  (rawAgentId, rawBody, authorized) => getAnnexChatParity().retryHandshake(rawAgentId, rawBody, authorized),
+  (_ctx, match, body, authorized) => getAnnexChatParity().retryHandshake(match[1], body as Buffer, authorized),
   'retry_handshake_failed',
 );
 
