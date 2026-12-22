@@ -5,6 +5,7 @@ import * as path from 'path';
 import { createHash, randomUUID } from 'crypto';
 import { parseMcpJson } from '../../shared/mcp-config';
 import { planCodexMcpEdits, validateCodexMcpReplacement } from '../../shared/codex-mcp-edit';
+import { providerDescriptor } from '../../shared/providers/descriptors';
 import { AGENT_PROVIDER_MCP_LIMITS, MISSING_PROVIDER_MCP_JSON, isAgentProviderMcpText } from '../../shared/remote-agent-provider-mcp';
 import { captureAgentProviderMcpTarget } from './agent-provider-mcp-target';
 import { getMcpShadowWarning } from './agent-settings-service';
@@ -85,7 +86,7 @@ export async function captureAgentProviderMcpFile(projectPath: string, agentId: 
     };
     const current = () => check(native.current), publicationCurrent = () => check(native.publicationCurrent);
     current();
-    const codex = native.provider.id === 'codex-cli';
+    const codex = providerDescriptor(native.provider.id)?.providerLocalMcpFile?.format === 'toml';
     if (codex && !proof.original) return fail('missing_file');
     const content = await readPrimary(proof, current); current();
     if (codex) { try { planCodexMcpEdits(content); } catch { return fail('invalid_toml'); } }

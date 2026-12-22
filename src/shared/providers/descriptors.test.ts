@@ -106,6 +106,18 @@ describe('descriptors reproduce the former lists exactly', () => {
     for (const id of ['unknown-cli', '__proto__', 'constructor']) expect(providerDescriptor(id)?.providerLocalMcpFile).toBeUndefined();
   });
 
+  it('MCP format, instructions location and hook toggle behavior (#5489)', () => {
+    expect(BUILTIN_PROVIDER_IDS.map((id) => {
+      const d = providerDescriptor(id);
+      return [id, d?.providerLocalMcpFile?.format, d?.instructionsInConfigDir, d?.terminalOnlyHooks, d?.hookRepairNoticeCode];
+    })).toEqual([
+      ['claude-code', 'json', undefined, undefined, undefined],
+      ['codex-cli', 'toml', undefined, undefined, undefined],
+      ['copilot-cli', 'json', true, true, 'copilot_hooks_repair'],
+      ['antigravity-cli', 'json', undefined, undefined, undefined],
+    ]);
+  });
+
   it('telemetry codes stay closed (attributes.ts and the six knownCli checks)', () => {
     for (const id of ['claude-code', 'codex-cli', 'copilot-cli', 'antigravity-cli']) expect(providerTelemetryCode(id)).toBe(id);
     for (const id of ['gemini-cli', '', null, undefined, '__proto__', 'toString']) expect(providerTelemetryCode(id)).toBe('other');

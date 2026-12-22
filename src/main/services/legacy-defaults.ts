@@ -25,6 +25,7 @@ import type {
 import { hasLegacyAgentDefaults } from '../../shared/project-settings-ownership';
 import { isValidPluginId } from '../../shared/manifest-validator';
 import { isDisposedAgent } from '../../shared/agent-helpers';
+import { providerDescriptor } from '../../shared/providers/descriptors';
 import { replaceWildcards, type WildcardContext } from '../../shared/wildcard-replacer';
 import type { ManagedMcpContent, ManagedPartContent } from '../../shared/managed-agents-types';
 import type { OrchestratorProvider } from '../orchestrators/types';
@@ -160,8 +161,8 @@ function rel(file: string): string {
 
 function instructionsFile(provider: OrchestratorProvider): string {
   const conv = provider.conventions;
-  // Copilot reads its instructions from inside its config folder (managed-agents/delivery instructionsFileRel).
-  return provider.id === 'copilot-cli' ? path.join(conv.configDir, conv.legacyInstructionsFile) : conv.legacyInstructionsFile;
+  // Some CLIs read their instructions from inside their config folder (managed-agents/delivery instructionsFileRel).
+  return providerDescriptor(provider.id)?.instructionsInConfigDir ? path.join(conv.configDir, conv.legacyInstructionsFile) : conv.legacyInstructionsFile;
 }
 
 /**

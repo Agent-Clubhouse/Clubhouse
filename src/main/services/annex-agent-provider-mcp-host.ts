@@ -2,6 +2,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'crypto';
 import { parseMcpJson } from '../../shared/mcp-config';
 import { validateCodexMcpReplacement } from '../../shared/codex-mcp-edit';
+import { providerDescriptor } from '../../shared/providers/descriptors';
 import { captureAgentProviderMcpFile, ProviderMcpWriteError } from './agent-provider-mcp-files';
 import { peekProjectsChecked } from './project-store';
 import { AnnexHostOperations, HostOperationError, type HostOperationAdapter, type PreparedHostOperation } from './annex-host-operations';
@@ -85,7 +86,7 @@ export function createAnnexAgentProviderMcp(overrides: Partial<AgentProviderMcpH
       try {
         if (!matches(request.slot.owner, source.revision, request.revision)) return reject('stale');
         if (!source.editable) return reject('agent_running');
-        if (source.provider === 'codex-cli') { try { validateCodexMcpReplacement(source.content, request.content); } catch { return reject('invalid_toml'); } }
+        if (providerDescriptor(source.provider)?.providerLocalMcpFile?.format === 'toml') { try { validateCodexMcpReplacement(source.content, request.content); } catch { return reject('invalid_toml'); } }
         else { try { parseMcpJson(request.content); } catch { return reject('invalid_json'); } }
         const summary: AgentProviderMcpSummary = { provider: source.provider, relative: source.relative, scope: source.scope, missing: source.missing,
           ...(source.warning && { warning: source.warning }), content: request.content };
