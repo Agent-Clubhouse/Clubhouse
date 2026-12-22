@@ -1338,7 +1338,7 @@ describe('ChatView (store-bound)', () => {
     expect(screen.getByTestId('chat-stream')).toHaveTextContent('Loading the session…');
     expect(screen.queryByText(/No messages yet/)).not.toBeInTheDocument();
     await act(async () => finish(events));
-    await screen.findByTestId('chat-turn-footer');
+    await screen.findAllByTestId('chat-user-message');
     expect(screen.getByLabelText('Message')).toHaveAttribute('aria-placeholder', expect.stringMatching(/^Message /));
   });
 
