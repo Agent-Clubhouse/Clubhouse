@@ -2,9 +2,9 @@ import React, { useState, useEffect, useCallback, useRef, useSyncExternalStore }
 import type { PluginContext, PluginAPI, PluginModule } from '../../../../shared/plugin-types';
 import { browserState } from './state';
 import type { HistoryEntry } from './state';
-import { validateUrl, normalizeAddress } from './url-validation';
 import type { ProtocolSettings } from './url-validation';
 import { BrowserCanvasWidget } from './BrowserCanvasWidget';
+import { BrowserWebview, useBrowserWebview, useProtocolSettings } from './BrowserWebviewSurface';
 
 export function activate(ctx: PluginContext, api: PluginAPI): void {
   // Register commands
@@ -54,27 +54,6 @@ function useBrowserState() {
   const currentTitle = useSyncExternalStore(subscribe, getCurrentTitle);
   const history = useSyncExternalStore(subscribe, getHistory);
   return { currentUrl, currentTitle, history };
-}
-
-function useProtocolSettings(api: PluginAPI): ProtocolSettings {
-  const [settings, setSettings] = useState<ProtocolSettings>({
-    allowLocalhost: api.settings.get<boolean>('allowLocalhost') ?? false,
-    allowFileProtocol: api.settings.get<boolean>('allowFileProtocol') ?? false,
-  });
-
-  useEffect(() => {
-    const sub = api.settings.onChange((key: string) => {
-      if (key === 'allowLocalhost' || key === 'allowFileProtocol') {
-        setSettings({
-          allowLocalhost: api.settings.get<boolean>('allowLocalhost') ?? false,
-          allowFileProtocol: api.settings.get<boolean>('allowFileProtocol') ?? false,
-        });
-      }
-    });
-    return () => sub.dispose();
-  }, [api]);
-
-  return settings;
 }
 
 // ── Sidebar Panel ──────────────────────────────────────────────────────
@@ -152,15 +131,33 @@ export function SidebarPanel({ api }: { api: PluginAPI }) {
 
 export function MainPanel({ api }: { api: PluginAPI }) {
   const protocolSettings = useProtocolSettings(api);
-  const [addressBar, setAddressBar] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const webviewRef = useRef<HTMLWebViewElement>(null);
   const [navigatedUrl, setNavigatedUrl] = useState('');
   const [pageTitle, setPageTitle] = useState('');
   // Ref tracks current navigated URL to break browserState subscription recursion.
   // Without this, navigateTo → setCurrentPage → subscriber → navigateTo loops infinitely
   // because the subscriber closure captures a stale navigatedUrl.
   const navigatedUrlRef = useRef('');
+
+  const handleNavigated = useCallback((url: string) => {
+    setNavigatedUrl(url);
+    navigatedUrlRef.current = url; // Update ref BEFORE setCurrentPage to prevent recursion
+    browserState.setCurrentPage(url, '');
+  }, []);
+
+  const handlePageTitle = useCallback((title: string) => {
+    setPageTitle(title);
+    browserState.setCurrentPage(navigatedUrl, title);
+  }, [navigatedUrl]);
+
+  const {
+    webviewRef, addressBar, setAddressBar, error, navigateTo, handleKeyDown,
+    goBack, goForward, reload, toggleDevTools,
+  } = useBrowserWebview({
+    protocolSettings,
+    src: navigatedUrl,
+    onNavigate: handleNavigated,
+    onPageTitle: handlePageTitle,
+  });
 
   // Dynamic title
   useEffect(() => {
@@ -173,23 +170,6 @@ export function MainPanel({ api }: { api: PluginAPI }) {
     }
     return () => api.window.resetTitle();
   }, [api, pageTitle, navigatedUrl]);
-
-  const navigateTo = useCallback((rawUrl: string) => {
-    const url = normalizeAddress(rawUrl);
-    if (!url) return;
-
-    const result = validateUrl(url, protocolSettings);
-    if (!result.valid) {
-      setError(result.error || 'Invalid URL.');
-      return;
-    }
-
-    setError(null);
-    setAddressBar(url);
-    setNavigatedUrl(url);
-    navigatedUrlRef.current = url; // Update ref BEFORE setCurrentPage to prevent recursion
-    browserState.setCurrentPage(url, '');
-  }, [protocolSettings]);
 
   // Listen for external navigation requests (from sidebar history clicks)
   useEffect(() => {
@@ -205,79 +185,23 @@ export function MainPanel({ api }: { api: PluginAPI }) {
   // Listen for commands
   useEffect(() => {
     const unsub = browserState.onCommand((cmd) => {
-      const wv = webviewRef.current as any;
-      if (!wv) return;
       switch (cmd) {
         case 'reload':
-          if (wv.reload) wv.reload();
+          reload();
           break;
         case 'devtools':
-          if (wv.isDevToolsOpened?.()) {
-            wv.closeDevTools?.();
-          } else {
-            wv.openDevTools?.();
-          }
+          toggleDevTools();
           break;
         case 'back':
-          if (wv.goBack) wv.goBack();
+          goBack();
           break;
         case 'forward':
-          if (wv.goForward) wv.goForward();
+          goForward();
           break;
       }
     });
     return unsub;
-  }, []);
-
-  // Listen for webview page title changes
-  useEffect(() => {
-    const wv = webviewRef.current as any;
-    if (!wv) return;
-    const handleTitleUpdate = (e: any) => {
-      const title = e.title || '';
-      setPageTitle(title);
-      browserState.setCurrentPage(navigatedUrl, title);
-    };
-    wv.addEventListener?.('page-title-updated', handleTitleUpdate);
-    return () => {
-      wv.removeEventListener?.('page-title-updated', handleTitleUpdate);
-    };
-  }, [navigatedUrl]);
-
-  const handleNavigate = useCallback(() => {
-    navigateTo(addressBar);
-  }, [addressBar, navigateTo]);
-
-  const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
-    if (e.key === 'Enter') {
-      handleNavigate();
-    }
-  }, [handleNavigate]);
-
-  const handleBack = useCallback(() => {
-    const wv = webviewRef.current as any;
-    if (wv?.goBack) wv.goBack();
-  }, []);
-
-  const handleForward = useCallback(() => {
-    const wv = webviewRef.current as any;
-    if (wv?.goForward) wv.goForward();
-  }, []);
-
-  const handleReload = useCallback(() => {
-    const wv = webviewRef.current as any;
-    if (wv?.reload) wv.reload();
-  }, []);
-
-  const handleDevTools = useCallback(() => {
-    const wv = webviewRef.current as any;
-    if (!wv) return;
-    if (wv.isDevToolsOpened?.()) {
-      wv.closeDevTools?.();
-    } else {
-      wv.openDevTools?.();
-    }
-  }, []);
+  }, [reload, toggleDevTools, goBack, goForward]);
 
   return React.createElement('div', {
     className: 'flex flex-col h-full bg-ctp-base',
@@ -287,9 +211,9 @@ export function MainPanel({ api }: { api: PluginAPI }) {
     React.createElement('div', {
       className: 'h-8 flex items-center gap-0.5 px-2 border-b border-surface-0 flex-shrink-0',
     },
-      navButton('Back', 'browser-back-btn', handleBack, React.createElement('polyline', { points: '15 18 9 12 15 6' })),
-      navButton('Forward', 'browser-forward-btn', handleForward, React.createElement('polyline', { points: '9 18 15 12 9 6' })),
-      navButton('Reload', 'browser-reload-btn', handleReload,
+      navButton('Back', 'browser-back-btn', goBack, React.createElement('polyline', { points: '15 18 9 12 15 6' })),
+      navButton('Forward', 'browser-forward-btn', goForward, React.createElement('polyline', { points: '9 18 15 12 9 6' })),
+      navButton('Reload', 'browser-reload-btn', reload,
         React.createElement('polyline', { points: '23 4 23 10 17 10' }),
         React.createElement('path', { d: 'M20.49 15a9 9 0 1 1-2.12-9.36L23 10' }),
       ),
@@ -307,7 +231,7 @@ export function MainPanel({ api }: { api: PluginAPI }) {
       React.createElement('button', {
         type: 'button',
         className: 'h-7 flex items-center px-2.5 text-xs text-ctp-subtext1 hover:text-ctp-text hover:bg-surface-0 rounded-md transition-colors focus-ring',
-        onClick: handleDevTools,
+        onClick: toggleDevTools,
         title: 'Toggle DevTools',
         'data-testid': 'browser-devtools-btn',
       }, 'DevTools'),
@@ -324,15 +248,7 @@ export function MainPanel({ api }: { api: PluginAPI }) {
     // state sits on the theme.
     navigatedUrl
       ? React.createElement('div', { className: 'flex-1 min-h-0 bg-white' },
-          React.createElement('webview' as any, {
-            ref: webviewRef,
-            src: navigatedUrl,
-            partition: 'persist:plugin-browser',
-            className: 'w-full h-full',
-            nodeintegration: 'false',
-            sandbox: 'true',
-            contextIsolation: 'true',
-          }),
+          React.createElement(BrowserWebview, { webviewRef, src: navigatedUrl }),
         )
       : React.createElement('div', {
           className: 'flex-1 min-h-0 flex justify-center pt-[22vh] px-4',
