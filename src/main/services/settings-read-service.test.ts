@@ -8,6 +8,8 @@ import type { DurableAgentConfig } from '../../shared/types';
 import type { AgentRuntime, ChatDetailsEvidence, ChatDetailsValues } from '../../shared/chat';
 import * as contextCatalog from './context-window';
 import { getAllProviders, registerBuiltinProviders } from '../orchestrators';
+import { resolveRuntimeMode } from './chat-runtime-settings';
+import { RUNTIME_PREFERENCE_CASES } from './dispatcher/__fixtures__/runtime-preference-cases';
 
 const dirs = vi.hoisted(() => ({ userData: '', base: '' }));
 
@@ -17,13 +19,14 @@ vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 const spawnAgent = vi.hoisted(() => vi.fn());
 const getModelOptions = vi.hoisted(() => vi.fn());
 const checkAvailability = vi.hoisted(() => vi.fn());
-const choices = vi.hoisted(() => ({ runtime: undefined as import('../../shared/chat').AgentRuntime | undefined }));
+const choices = vi.hoisted(() => ({ runtime: undefined as import('../../shared/chat').AgentRuntime | undefined,
+  driver: true, clis: undefined as Array<{ id: string; capabilities: { permissions: boolean } }> | undefined }));
 vi.mock('./agent-system', () => ({
   spawnAgent,
   checkAvailability,
   isAgentRunning: () => false,
   killAgent: vi.fn(),
-  getAvailableOrchestrators: () => [
+  getAvailableOrchestrators: () => choices.clis ?? [
     { id: 'claude-code', capabilities: { permissions: true } },
     { id: 'codex-cli', capabilities: { permissions: false } },
   ],
@@ -34,7 +37,7 @@ vi.mock('./agent-system', () => ({
   }),
 }));
 vi.mock('./agent-creation', () => ({ parseStartCreationParams: vi.fn(), startDurableCreation: vi.fn() }));
-vi.mock('./agent-runtime/chat-drivers', () => ({ resolveChatDriver: () => ({}) }));
+vi.mock('./agent-runtime/chat-drivers', () => ({ resolveChatDriver: () => (choices.driver ? {} : undefined) }));
 vi.mock('./agent-runtime', () => ({ isChatAgent: () => false, getAgentRuntime: () => choices.runtime }));
 vi.mock('./git-service', () => ({ isInsideGitRepo: vi.fn(), getBranchChanges: vi.fn() }));
 vi.mock('./mobile-control', () => ({ MobileControlError: class extends Error {} }));
@@ -118,7 +121,7 @@ const read = async (actor: SettingsActor, request: ReadSettingsRequest) => {
 };
 
 beforeEach(() => {
-  choices.runtime = undefined;
+  choices.runtime = undefined; choices.driver = true; choices.clis = undefined;
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'settings-read-'));
   dirs.userData = path.join(root, 'user-data');
   dirs.base = path.join(root, 'base');
@@ -1401,5 +1404,51 @@ describe('passive Context and Effort catalog reads (#4142)', () => {
     }
     await expect(readSettings(ordinary(), { select, agentIds: ['peer'] })).rejects.toMatchObject({ code: 'out_of_scope' });
     expect(snapshot(root)).toEqual(before);
+  });
+});
+
+describe('provider_runtime through resolveLaunchPlan (#5462)', () => {
+  const KEY = 'app.defaults.provider_runtime';
+  const CLIS = ['claude-code', 'codex-cli', 'copilot-cli', 'antigravity-cli'];
+  const each = (mode: string) => Object.fromEntries(CLIS.map((id) => [id, mode]));
+  const readRuntime = async () => (await read(dispatcher, { select: [KEY], detail: true })).targets[0].settings[KEY];
+  beforeEach(() => { choices.clis = CLIS.map((id) => ({ id, capabilities: { permissions: true } })); });
+
+  // The app setting has no agent, so only the cases without an agent override apply.
+  it.each(RUNTIME_PREFERENCE_CASES.filter((c) => c.runtimeMode === undefined))('keeps the whole value: $name', async ({ provider, chatEnabled, providerRuntime, mode }) => {
+    writeApp('experimental-settings.json', { chat: chatEnabled });
+    writeApp('chat-runtime-settings.json', providerRuntime);
+    const setting = providerRuntime[provider];
+    const expected = {
+      stored: setting ? { [provider]: setting.mode } : {},
+      effective: { ...each(chatEnabled ? 'chat' : 'terminal'), [provider]: mode },
+      source: setting ? 'app' : 'default',
+    };
+    // The preference alone is reported: no registered driver doesn't change it.
+    for (const driver of [true, false]) {
+      choices.driver = driver;
+      resetAllSettingsStoresForTests();
+      const value = await readRuntime();
+      expect(value).toStrictEqual(expected);
+      expect(Object.keys(value.effective as object)).toEqual(CLIS);
+      expect(value.effective).toEqual(Object.fromEntries(CLIS.map((id) => [id, resolveRuntimeMode(id).mode])));
+    }
+  });
+
+  it('reports each CLI by its own setting, whatever an agent overrides', async () => {
+    writeAgents(one, [agent('a1', { runtimeMode: 'chat' })]);
+    writeApp('chat-runtime-settings.json', { 'codex-cli': { mode: 'terminal' }, 'copilot-cli': { mode: 'chat' } });
+    resetAllSettingsStoresForTests();
+    expect(await readRuntime()).toStrictEqual({
+      stored: { 'codex-cli': 'terminal', 'copilot-cli': 'chat' },
+      effective: { ...each('chat'), 'codex-cli': 'terminal' },
+      source: 'app',
+    });
+  });
+
+  it('is uncertain, at the defaults, when the saved settings are unreadable', async () => {
+    writeApp('chat-runtime-settings.json', '{ "codex-cli": { "mode": "term');
+    resetAllSettingsStoresForTests();
+    expect(await readRuntime()).toStrictEqual({ stored: null, effective: each('chat'), source: 'uncertain' });
   });
 });

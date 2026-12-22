@@ -509,7 +509,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/main/services/chat-idle-settings.ts","sha256":"e05a867304f3df326369de729201d93da55f46770bc41db2c3cfe7f377637f36"},
     {"file":"src/shared/settings-read-contract.ts","sha256":"486900a0956239b3ff9dd5504fd8e5ccb79793790fcabd5a655c4868d504a84c"},
     {"file":"src/shared/settings-discovery.ts","sha256":"3d9aeebcf2a069f533df28c1dc3aa9aa038336b10b214aad6d9633b973818520"},
-    {"file":"src/main/services/settings-read-service.ts","sha256":"e45486754c63dbe96528d4a728a05a2afd7a22fd829b58f1fcdca000bd753c4b"},
+    {"file":"src/main/services/settings-read-service.ts","sha256":"640d2b7dd3b11939dde9ceddee79f31d4a6e15e8149977ed58ac72694fe99738"},
     {"file":"src/main/services/clubhouse-mcp/tools/settings-read-tools.ts","sha256":"921832a03efe947e12da183b1fea058e028ef343321b9c774383ae6b3bbe8b72"},
     {"file":"src/main/services/clubhouse-mcp/tools/register-all.ts","sha256":"bf9a8080b4fb63fad318494baf636d873e4d03f40eaf1a2641142eff0bcf585c"},
     {"file":"src/shared/settings-definitions.ts","sha256":"8bc6b19b670b2f042e0c7e5477f7f1881abe7af5597c2be77e4c7eaebd2480e9"},
