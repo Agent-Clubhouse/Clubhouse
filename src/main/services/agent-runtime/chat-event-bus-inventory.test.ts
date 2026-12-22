@@ -27,7 +27,6 @@ const classified = {
   'main/services/scribe/scribe-runtime.ts': [excluded, excluded],
   'main/services/voice-approval-gate.ts': [excluded, excluded],
   'main/services/voice/dispatcher-port.ts': [excluded],
-  'main/telemetry/chat-telemetry.ts': [excluded],
 };
 
 const src = path.resolve(__dirname, '../../..');

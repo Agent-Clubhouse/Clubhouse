@@ -5,6 +5,7 @@ vi.mock('../services/agent-exit-broadcast', () => ({ onAgentExit: vi.fn() }));
 import type { ChatEvent } from '../../shared/chat';
 import { ATTR, type TelAttr } from '../../shared/telemetry/attributes';
 import { publishChatEvent, removeAllChatEventListeners } from '../services/agent-runtime/chat-event-bus';
+import { subscribeRunUsage, type RunUsageEvent } from '../services/agent-runtime/run-usage-meter';
 import { ChatFixture, chatFixture, FIXTURE_AGENT_ID, FIXTURE_PROVIDERS, FIXTURE_SCENARIOS, PROFILES, type FixtureProvider } from '../../renderer/features/agents/chat/fixtures';
 import { _activeRunsForTests, _resetAgentTelemetryForTests, installAgentTelemetry } from './agent-telemetry';
 import {
@@ -338,6 +339,101 @@ describe('review fixes', () => {
     publish(f.events);
     expect(counts('clubhouse.agent.tool_calls')).toHaveLength(1);
     expect(attr(spans('clubhouse.agent.turn')[0].attrs, 'clubhouse.turn.tool_calls')).toBe(1);
+  });
+});
+
+describe('token figures from the shared meter (#5471)', () => {
+  /** What another listener on the same meter is given for these events. */
+  function published(events: ChatEvent[]): RunUsageEvent[] {
+    const seen: RunUsageEvent[] = [];
+    const stop = subscribeRunUsage((usage) => seen.push(usage));
+    try { publish(events); } finally { stop(); }
+    return seen;
+  }
+  const spanTokens = () => spans('clubhouse.agent.turn').map((s) => [attr(s.attrs, 'gen_ai.usage.input_tokens'), attr(s.attrs, 'gen_ai.usage.output_tokens')]);
+  const counted = (type: 'input' | 'output') =>
+    counts('clubhouse.agent.tokens').filter((c) => attr(c.attrs, 'gen_ai.token.type') === type).map((c) => c.value);
+  /** A resumed Codex session: its running totals carry earlier use. */
+  function resumed(): ChatFixture {
+    const { driver, provider, capabilities } = PROFILES.codex;
+    return new ChatFixture().emit('session_started', { driver, provider, cwd: '/w', resumed: true, capabilities });
+  }
+
+  it('match the meter for a repeated turn, a resumed session, running totals and a subagent', () => {
+    const f = resumed();
+    f.prompt('t1', 'go');
+    f.emit('usage', { scope: 'session', threadId: 'main', coverage: 'main', tokens: { input: 9_100, output: 910 } }, { turnId: 't1' });
+    f.emit('subagent', { subagentId: 'sub', name: 'sub', status: 'running' }, { turnId: 't1' });
+    f.emit('usage', { scope: 'session', threadId: 'sub', subagentId: 'sub', coverage: 'main', tokens: { input: 40, output: 4 } }, { turnId: 't1' });
+    f.end('t1', { stopReason: 'end_turn', usage: { input: 100, output: 10 } });
+    f.end('t1', { stopReason: 'end_turn', usage: { input: 100, output: 10 } });
+    f.prompt('t2', 'only a usage event');
+    f.emit('usage', { scope: 'turn', tokens: { input: 200, output: 20 } }, { turnId: 't2' });
+    f.emit('usage', { scope: 'session', threadId: 'main', coverage: 'main', tokens: { input: 9_300, output: 930 } }, { turnId: 't2' });
+    f.end('t2', { stopReason: 'end_turn' });
+    f.prompt('t3', 'only a running total');
+    f.emit('usage', { scope: 'session', threadId: 'main', coverage: 'main', tokens: { input: 9_400, output: 940 } }, { turnId: 't3' });
+    f.end('t3', { stopReason: 'end_turn' });
+    f.emit('session_ended', { reason: 'idle_timeout' });
+
+    const turns = published(f.events).flatMap((u) => u.samples).filter((s) => s.kind === 'turn').map((s) => [s.figures.input, s.figures.output]);
+    expect(turns).toEqual([[100, 10], [200, 20], [undefined, undefined]]);
+    expect(spanTokens()).toEqual(turns);
+    expect(counted('input')).toEqual([100, 200]);
+    expect(counted('output')).toEqual([10, 20]);
+  });
+
+  it('counts the tokens of a turn id that starts and ends again only once', () => {
+    const f = session('codex');
+    for (let i = 0; i < 2; i++) f.prompt('t1', 'go').end('t1', { stopReason: 'end_turn', usage: { input: 100, output: 10 } });
+    publish(f.events);
+    expect(spanTokens()).toEqual([[100, 10], [undefined, undefined]]);
+    expect(counted('input')).toEqual([100]);
+    expect(counted('output')).toEqual([10]);
+  });
+
+  it('gives a turn cut off by the session end its own figures, never the running totals', () => {
+    const f = resumed();
+    f.prompt('t1', 'go');
+    f.emit('usage', { scope: 'turn', tokens: { input: 100, output: 10 }, costUsd: 0.5 }, { turnId: 't1' });
+    f.emit('usage', { scope: 'session', threadId: 'main', tokens: { input: 9_100, output: 910 }, costUsd: 9 }, { turnId: 't1' });
+    f.emit('session_ended', { reason: 'process_exit', exitCode: 1 });
+    const closing = published(f.events).flatMap((u) => u.samples);
+    expect(closing).toEqual([expect.objectContaining({ kind: 'final', figures: { input: 9_100, output: 910 } })]);
+    expect(spanTokens()).toEqual([[100, 10]]);
+    expect(counted('input')).toEqual([100]);
+    expect(counts('clubhouse.agent.cost').map((c) => c.value)).toEqual([0.5]);
+  });
+
+  it('gives a cut-off turn no tokens when only running totals were reported', () => {
+    const f = resumed();
+    f.prompt('t1', 'go');
+    f.emit('usage', { scope: 'session', threadId: 'main', tokens: { input: 9_100, output: 910 } }, { turnId: 't1' });
+    f.emit('session_ended', { reason: 'stopped' });
+    publish(f.events);
+    expect(spanTokens()).toEqual([[undefined, undefined]]);
+    expect(counts('clubhouse.agent.tokens')).toHaveLength(0);
+  });
+
+  it('drops only its own state when telemetry is turned off mid-turn', () => {
+    const f = session('codex').prompt('t1', 'go');
+    const opened = f.events.length;
+    f.emit('session_state', { state: 'running' });
+    const whileOff = f.events.length;
+    f.end('t1', { stopReason: 'end_turn', usage: { input: 100, output: 10 } });
+    const seen: RunUsageEvent[] = [];
+    const stop = subscribeRunUsage((usage) => seen.push(usage));
+    publish(f.events.slice(0, opened));
+    expect(_openTurnsForTests()).toBe(1);
+    setProducingRuntime(null);
+    publish(f.events.slice(opened, whileOff));
+    expect(_openTurnsForTests()).toBe(0);
+    setProducingRuntime(rt);
+    publish(f.events.slice(whileOff));
+    stop();
+    expect(spans('clubhouse.agent.turn')).toHaveLength(0);
+    expect(counts('clubhouse.agent.tokens')).toHaveLength(0);
+    expect(seen.flatMap((u) => u.samples).map((s) => s.figures)).toEqual([{ input: 100, output: 10 }]);
   });
 });
 

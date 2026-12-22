@@ -363,7 +363,7 @@ Structured mode (`structured-manager.ts` and its StreamJson, ACP and Codex adapt
 
 Metrics: `c.agent.turn.duration` (s), `c.agent.tokens` counter (unit `{token}`, split by `gen_ai.token.type` = `input`/`output`), `c.agent.cost` (USD, from headless `result.total_cost_usd` or chat usage events where present).
 
-**As built** (`src/main/telemetry/chat-telemetry.ts`, one subscriber on the chat event bus; chat imports nothing from telemetry):
+**As built** (`src/main/telemetry/chat-telemetry.ts`, one listener on the shared run usage meter, `src/main/services/agent-runtime/run-usage-meter.ts`, which reads the chat event bus and measures each turn's tokens):
 
 - `c.agent.turn` is replayed at `turn_ended` with explicit times. Span attributes are integers, so time to first token is `c.turn.time_to_first_token_ms` on the span and `c.agent.turn.time_to_first_token` (s) as a histogram. The first token is the main agent's first streamed reply or thinking text. Subagent text doesn't count.
 - `error.type` for a failed turn is the stop reason when it is `max_tokens` or `refusal`, otherwise the last chat `error` code in the turn. Chat's closed `ChatErrorCode` set is part of `ERROR_TYPES`, including `account_issue`, `hook_denied`, `service_unavailable` and `model_not_found`.
