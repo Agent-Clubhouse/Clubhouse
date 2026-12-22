@@ -1,6 +1,20 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
+import { readdirSync, readFileSync } from 'fs';
+import { join, relative, sep } from 'path';
 import { Toggle } from './Toggle';
+
+const RENDERER_ROOT = join(__dirname, '..');
+// JSX attribute, object property or conditional expression that sets the switch role.
+const SWITCH_ROLE = /\brole\s*(?:=\s*\{?|:)[^;{}<>\n]*?['"`]switch['"`]/;
+
+function sourceFiles(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) return sourceFiles(path);
+    return /\.tsx?$/.test(entry.name) && !/\.(test|spec)\./.test(entry.name) ? [path] : [];
+  });
+}
 
 describe('Toggle', () => {
   it('is a switch whose aria-checked follows checked', () => {
@@ -55,5 +69,21 @@ describe('Toggle', () => {
   it('passes through extra button props', () => {
     render(<Toggle checked={false} onChange={() => {}} data-testid="t" aria-labelledby="lbl" />);
     expect(screen.getByTestId('t')).toHaveAttribute('aria-labelledby', 'lbl');
+  });
+});
+
+describe('one switch component', () => {
+  it('recognizes the ways of hand-rolling a switch', () => {
+    for (const source of ['role="switch"', "role={'switch'}", "{ role: 'switch' }", "role={on ? 'switch' : undefined}"]) {
+      expect(source).toMatch(SWITCH_ROLE);
+    }
+    expect("screen.getByRole('switch')").not.toMatch(SWITCH_ROLE);
+  });
+
+  it('sets the switch role only in components/Toggle.tsx', () => {
+    const owners = sourceFiles(RENDERER_ROOT)
+      .filter((path) => SWITCH_ROLE.test(readFileSync(path, 'utf8')))
+      .map((path) => relative(RENDERER_ROOT, path).split(sep).join('/'));
+    expect(owners).toEqual(['components/Toggle.tsx']);
   });
 });

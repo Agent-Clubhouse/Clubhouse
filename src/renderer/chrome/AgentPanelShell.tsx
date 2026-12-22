@@ -4,6 +4,7 @@ import { useLegacyPluginTabs } from './pluginTabSurfaces';
 import { LegacyPluginSurface } from './LegacyPluginSurface';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { hasOpenModal, isInLayerPortal, isTopModal, pushModal, removeModal } from '../components/layers';
+import { Toggle } from '../components/Toggle';
 import { AgentPanelRail, SURFACE_LABELS } from './AgentPanelRail';
 import { DEFAULT_PANEL, clampPanelSurface, panelSurfaceAllowed, panelScopeKey, setAgentPanelSheetToken, useAgentPanelStore, type AgentPanelScope, type AgentPanelState, type PanelSurface } from './agentPanelStore';
 import { AgentPanelFilesSurface } from './AgentPanelFilesSurface';
@@ -166,8 +167,8 @@ export function AgentPanelShell({ scope, children, pluginSlot, renderSurface }: 
       style={expanded ? undefined : { width: overlay ? Math.min(width, Math.max(0, available - RAIL_WIDTH)) : width }}>
       <div className="flex flex-wrap items-center gap-1 p-2 border-b border-surface-0 text-xs">
         <strong className="mr-auto">{label}</strong>
-        {state.surface !== 'changes' && <label className={control}><input type="checkbox" role="switch" checked={state.surface === 'files' ? fileTab?.follow ?? state.follow : state.follow}
-          onChange={event => state.surface === 'files' ? useAgentPanelStore.getState().setFileFollow(scope!, event.target.checked) : patch({ follow: event.target.checked })} /> Follow</label>}
+        {state.surface !== 'changes' && <label className={`${control} inline-flex items-center gap-1.5`}><Toggle aria-label="Follow" checked={state.surface === 'files' ? fileTab?.follow ?? state.follow : state.follow}
+          onChange={follow => state.surface === 'files' ? useAgentPanelStore.getState().setFileFollow(scope!, follow) : patch({ follow })} /> Follow</label>}
         {state.surface === 'changes' && <label className={control}>Scope <select aria-label="Changes scope" value={state.changesScope ?? 'uncommitted'}
           onChange={event => patch({ changesScope: event.target.value as AgentPanelState['changesScope'] })}>
           <option value="uncommitted">Uncommitted</option><option value="branch">Branch</option><option value="turn">Last turn</option>
