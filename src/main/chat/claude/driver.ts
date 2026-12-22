@@ -1624,6 +1624,8 @@ export interface ClaudeChatDriverDeps {
 /** `ChatDriver` for Claude Code: `claude_agent_sdk` (default) or `claude_stream_json`. */
 export class ClaudeChatDriver implements ChatDriver {
   readonly provider = PROVIDER;
+  /** Both transports pass the rules to the CLI. */
+  readonly supportsToolRules = true;
 
   constructor(
     readonly id: ClaudeChatDriverId,

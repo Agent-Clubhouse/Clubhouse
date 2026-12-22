@@ -6,14 +6,20 @@ import type { ChatEvent, ChatEventDraft, PermissionLevel, PermissionOption } fro
 vi.mock('./chat-transcript', () => ({
   appendChatEvent: vi.fn(async () => undefined),
   readChatTranscript: vi.fn(async (): Promise<ChatEvent[]> => []),
+  listChatSessions: vi.fn(async () => []),
 }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
+// The registry, loaded for `registerRuntime`, also looks after terminals. No test here has one.
+vi.mock('../pty-manager', () => ({ isRunning: () => false, processIdentity: () => undefined }));
+vi.mock('./pty-runtime', () => ({ PtyAgentRuntime: class {} }));
 
 import * as permissionQueue from '../annex-permission-queue';
+import { installationDelivery } from '../mcp-installations/launch-plan';
 import { removeAllChatEventListeners } from './chat-event-bus';
 import { runChatOneShot, startChatOneShot, type ChatOneShotOptions } from './chat-one-shot';
-import { FakeChatDriver } from './fake-chat-driver';
+import { FakeChatDriver, type FakeChatDriverSession } from './fake-chat-driver';
+import { clearChatRuntimes, getAgentRuntime, listChatRuntimes } from './index';
 
 const CANCELLED = 143;
 const LEVELS: PermissionLevel[] = ['plan', 'ask', 'auto_edit', 'auto', 'full_access'];
@@ -27,6 +33,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
+  clearChatRuntimes();
   removeAllChatEventListeners();
   permissionQueue.reset();
 });
@@ -111,6 +119,7 @@ describe('a run that completes', () => {
   });
 
   it('passes the tool rules to the driver', async () => {
+    driver.supportsToolRules = true;
     const run = startChatOneShot(options({ allowedTools: ['Read'], disallowedTools: ['Write'] }));
     await missionSent();
     emit(turnStarted, turnEnded('end_turn'));
@@ -263,5 +272,126 @@ describe('requests nobody is there to answer', () => {
     await vi.waitFor(() => expect(driver.last.answers).toEqual([{ requestId: 'q1', answers: {} }]));
     emit(message('Picked one myself'), turnEnded('end_turn'));
     expect(await run.result).toMatchObject({ status: 'completed', summary: 'Picked one myself' });
+  });
+});
+
+describe('a run that could not be honoured', () => {
+  it.each([{ allowedTools: ['Read'] }, { disallowedTools: ['Write'] }])(
+    'refuses tool rules a driver does not enforce, before starting it: %o',
+    async (rules) => {
+      const createRuntime = vi.fn();
+      const result = await runChatOneShot(options({ ...rules, createRuntime }));
+      expect(result).toMatchObject({
+        status: 'failed', exitCode: 1, error: 'Driver "claude_stream_json" does not enforce allowedTools/disallowedTools', events: [],
+      });
+      expect(createRuntime).not.toHaveBeenCalled();
+      expect(driver.sessions).toHaveLength(0);
+    },
+  );
+
+  it('accepts empty tool rules on such a driver', async () => {
+    const run = startChatOneShot(options({ allowedTools: [], disallowedTools: [] }));
+    await missionSent();
+    emit(turnStarted, turnEnded('end_turn'));
+    expect(await run.result).toMatchObject({ status: 'completed' });
+  });
+
+  it('refuses an agent whose permission requests would not be published', async () => {
+    vi.spyOn(installationDelivery, 'require').mockImplementation(() => { throw new Error('installation'); });
+    const result = await runChatOneShot(options());
+    expect(result).toMatchObject({ status: 'failed', exitCode: 1, error: expect.stringContaining('MCP installation') });
+    expect(driver.sessions).toHaveLength(0);
+  });
+});
+
+describe('a mission that gets no turn of its own', () => {
+  const systemStarted: ChatEventDraft = { type: 'turn_started', data: { trigger: 'system' } };
+
+  /** The driver folds the mission into a turn already running. */
+  function steerTheMission(): void {
+    const start = driver.start.bind(driver);
+    driver.start = async (opts) => {
+      const session = await start(opts) as FakeChatDriverSession;
+      const send = session.send.bind(session);
+      session.send = (content) => send(content, 'steer');
+      return session;
+    };
+  }
+
+  it.each(['command_hidden', 'command_busy'] as const)('fails when the driver keeps it to itself (%s)', async (code) => {
+    const run = startChatOneShot(options({ mission: '/allow-all' }));
+    await missionSent();
+    emit({ type: 'notice', data: { level: 'info', code, message: 'Not sent to the CLI.' } });
+    expect(await run.result).toMatchObject({ status: 'failed', exitCode: 1, error: 'Not sent to the CLI.' });
+    expect(driver.last.closed).toBe(true);
+  });
+
+  it("ends with the agent's own turn when the mission was steered into it", async () => {
+    steerTheMission();
+    const run = startChatOneShot(options());
+    await missionSent();
+    emit(systemStarted, message('Answered in passing'), turnEnded('end_turn'));
+    expect(await run.result).toMatchObject({ status: 'completed', summary: 'Answered in passing' });
+  });
+
+  it('waits for a turn that starts right after instead', async () => {
+    steerTheMission();
+    const run = startChatOneShot(options());
+    await missionSent();
+    emit(systemStarted, turnEnded('end_turn'), turnStarted, message('The real answer'), turnEnded('end_turn'));
+    expect(await run.result).toMatchObject({ status: 'completed', summary: 'The real answer' });
+  });
+});
+
+describe('the runtime registry', () => {
+  it.each([true, false])('lists the runtime while it runs only when asked: %s', async (registerRuntime) => {
+    const run = startChatOneShot(options({ registerRuntime }));
+    await missionSent();
+    expect(listChatRuntimes()).toHaveLength(registerRuntime ? 1 : 0);
+    emit(turnStarted, turnEnded('end_turn'));
+    await run.result;
+    expect(listChatRuntimes()).toHaveLength(0);
+  });
+
+  it('reports a registered run stopped by someone else as cancelled', async () => {
+    const run = startChatOneShot(options({ registerRuntime: true }));
+    await missionSent();
+    emit(turnStarted);
+    await getAgentRuntime('one-shot')!.stop();
+    expect(await run.result).toMatchObject({ status: 'cancelled', exitCode: CANCELLED });
+    expect(listChatRuntimes()).toHaveLength(0);
+  });
+
+  it('does not take over an agent that already has a chat runtime', async () => {
+    const first = startChatOneShot(options({ registerRuntime: true }));
+    await missionSent();
+    const listed = getAgentRuntime('one-shot');
+    expect(await runChatOneShot(options({ registerRuntime: true }))).toMatchObject({ status: 'failed', exitCode: 1 });
+    expect(getAgentRuntime('one-shot')).toBe(listed);
+    expect(driver.sessions).toHaveLength(1);
+    first.cancel();
+    await first.result;
+  });
+});
+
+describe('bounded event capture', () => {
+  it.each([0, 2])('keeps the latest %i events, with the same summary and usage', async (maxEvents) => {
+    const run = startChatOneShot(options({ maxEvents }));
+    await missionSent();
+    emit(turnStarted, message('All done'), { type: 'turn_ended', data: { stopReason: 'end_turn', costUsd: 0.02 } });
+
+    const result = await run.result;
+
+    expect(result).toMatchObject({ summary: 'All done', usage: { costUsd: 0.02 }, eventsTruncated: true });
+    expect(result.events).toHaveLength(maxEvents);
+  });
+
+  it('keeps everything by default', async () => {
+    const run = startChatOneShot(options());
+    await missionSent();
+    emit(turnStarted, turnEnded('end_turn'));
+    const result = await run.result;
+    expect(result).not.toHaveProperty('eventsTruncated');
+    expect(result.events.map((e) => e.type)).toContain('session_started');
   });
 });

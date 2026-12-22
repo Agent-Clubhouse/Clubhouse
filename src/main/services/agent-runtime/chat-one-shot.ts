@@ -10,15 +10,22 @@
  * organization's policy, a user's ask rule). It is denied at once, at every
  * level: a headless run has nobody to approve it either.
  *
+ * A run is refused before anything starts when it could not be honoured: tool
+ * rules on a driver that ignores them, or an agent with an MCP installation,
+ * whose permission requests are not published (so nothing would deny them).
+ *
  * It drives ChatAgentRuntime through its public API only. What each provider's
  * headless command does that its chat driver can't yet is in
  * shared/providers/headless-to-chat-gaps.ts.
  */
 
 import * as os from 'os';
-import type { ChatDriver, ChatDriverStartOptions, ChatEvent, PermissionOption, RuntimeExitInfo, TokenUsage } from '../../../shared/chat';
+import type {
+  ChatDriver, ChatDriverStartOptions, ChatEvent, ChatEventDataMap, MessageDelivery, PermissionOption, RuntimeExitInfo, TokenUsage,
+} from '../../../shared/chat';
 import { appLog } from '../log-service';
-import { ChatAgentRuntime, type ChatAgentRuntimeOptions } from './chat-runtime';
+import { installationDelivery } from '../mcp-installations/launch-plan';
+import { ChatAgentRuntime, ChatStartCancelledError, type ChatAgentRuntimeOptions } from './chat-runtime';
 
 export type ChatOneShotStatus = 'completed' | 'failed' | 'cancelled';
 
@@ -36,6 +43,14 @@ export interface ChatOneShotOptions extends Omit<ChatDriverStartOptions, 'signal
   signal?: AbortSignal;
   /** Makes the runtime. For tests, and for callers that register or observe it. */
   createRuntime?: (options: ChatAgentRuntimeOptions) => ChatOneShotRuntime;
+  /**
+   * Lists the runtime in the agent-runtime registry while it runs, so app
+   * shutdown stops it. Only a ChatAgentRuntime can be listed. The run fails if
+   * the agent already has a chat runtime. Off by default.
+   */
+  registerRuntime?: boolean;
+  /** Most events kept in the result, the latest ones. Unset (or negative): all. Summary and usage are unaffected. */
+  maxEvents?: number;
 }
 
 /** A permission request the run answered. Always a denial: see the unattended rule above. */
@@ -74,8 +89,10 @@ export interface ChatOneShotResult {
   summary: string | null;
   usage: ChatOneShotUsage;
   appliedPermissions: ChatOneShotPermission[];
-  /** Everything the runtime published during the run, in order. */
+  /** Everything the runtime published during the run, in order; see `maxEvents`. */
   events: ChatEvent[];
+  /** Set when `maxEvents` dropped any event. */
+  eventsTruncated?: boolean;
   /** Why a failed run failed, when known. */
   error?: string;
 }
@@ -95,6 +112,12 @@ const CANCELLED_EXIT_CODE = 128 + os.constants.signals.SIGTERM;
  * a CLI that is still up.
  */
 const EXIT_CODE_GRACE_MS = 1_000;
+
+/**
+ * How long, after a turn of the agent's own that may have carried the mission,
+ * the mission's own turn has to start before that one counts as its turn.
+ */
+const MISSION_TURN_GRACE_MS = 1_000;
 
 interface Outcome { status: ChatOneShotStatus; exitCode: number; error?: string }
 
@@ -164,6 +187,7 @@ class OneShotReport {
 function runtimeOptions(options: ChatOneShotOptions): ChatAgentRuntimeOptions {
   const {
     driver, mission: _mission, signal: _signal, createRuntime: _createRuntime,
+    registerRuntime: _registerRuntime, maxEvents: _maxEvents,
     model, resumeNativeSessionId, ...start
   } = options;
   return {
@@ -186,13 +210,44 @@ function runtimeOptions(options: ChatOneShotOptions): ChatAgentRuntimeOptions {
   };
 }
 
+/** Why this run must not start at all, if it must not. */
+function refusal({ agentId, driver, allowedTools, disallowedTools }: ChatOneShotOptions): string | undefined {
+  if ((allowedTools?.length || disallowedTools?.length) && !driver.supportsToolRules) {
+    return `Driver "${driver.id}" does not enforce allowedTools/disallowedTools`;
+  }
+  // The same admission the runtime asks for before it publishes a permission request.
+  try {
+    installationDelivery.require(agentId);
+  } catch {
+    // telemetry-exempt: the run's result carries the refusal.
+    return `Agent "${agentId}" has an MCP installation, or its state can't be verified, so an unattended run can't answer its permission requests`;
+  }
+  return undefined;
+}
+
 async function execute(options: ChatOneShotOptions, cancelled: AbortSignal): Promise<ChatOneShotResult> {
   const { agentId, mission } = options;
   const events: ChatEvent[] = [];
   const appliedPermissions: ChatOneShotPermission[] = [];
   const report = new OneShotReport();
-  const result = (outcome: Outcome): ChatOneShotResult => ({ ...outcome, ...report.result(), appliedPermissions, events });
-  if (cancelled.aborted) return result({ status: 'cancelled', exitCode: CANCELLED_EXIT_CODE });
+  const maxEvents = options.maxEvents !== undefined && options.maxEvents >= 0 ? options.maxEvents : undefined;
+  let eventsTruncated = false;
+  let built: ChatOneShotResult | undefined;
+  const result = (outcome: Outcome): ChatOneShotResult => {
+    built = { ...outcome, ...report.result(), appliedPermissions, events, ...(eventsTruncated && { eventsTruncated }) };
+    return built;
+  };
+  const cancelledResult = () => result({ status: 'cancelled', exitCode: CANCELLED_EXIT_CODE });
+  if (cancelled.aborted) return cancelledResult();
+  const refused = refusal(options);
+  if (refused) return result({ status: 'failed', exitCode: 1, error: refused });
+
+  // Loaded on demand: the registry's module re-exports this one.
+  const registry = options.registerRuntime ? await import('./index') : undefined;
+  if (cancelled.aborted) return cancelledResult();
+  if (registry?.hasChatRuntime(agentId)) {
+    return result({ status: 'failed', exitCode: 1, error: `Agent "${agentId}" already has a chat runtime` });
+  }
 
   let settled = false;
   let finish!: (outcome: Outcome) => void;
@@ -207,6 +262,11 @@ async function execute(options: ChatOneShotOptions, cancelled: AbortSignal): Pro
   let turnRunning = false;
   let systemTurn = false;
   let lastError: string | undefined;
+  /** How the mission was delivered, once the runtime says so. */
+  let missionDelivery: MessageDelivery | undefined;
+  /** How the latest turn of the agent's own ended, while no other turn has started. */
+  let systemStop: ChatEventDataMap['turn_ended']['stopReason'] | undefined;
+  let systemTurnTimer: ReturnType<typeof setTimeout> | undefined;
 
   const fail = (exitCode: number, error = lastError) => finish({ status: 'failed', exitCode, ...(error !== undefined && { error }) });
   /** Fail, with the CLI's own exit code if it turns out to have exited. */
@@ -222,6 +282,28 @@ async function execute(options: ChatOneShotOptions, cancelled: AbortSignal): Pro
     // telemetry-exempt: the run's result carries the failure. There is no runtime to stop.
     return result({ status: 'failed', exitCode: 1, error: errorText(err) });
   }
+
+  const endRun = (stopReason: ChatEventDataMap['turn_ended']['stopReason']) => {
+    if (stopReason === 'cancelled') finish({ status: 'cancelled', exitCode: CANCELLED_EXIT_CODE });
+    else if (stopReason === 'error' || stopReason === 'timeout') failAfterGrace();
+    else if (stopReason === 'max_turns') fail(1, lastError ?? 'The run reached its turn limit.');
+    // A reply cut short or refused is still a successful result to headless.
+    else finish({ status: 'completed', exitCode: 0 });
+  };
+
+  /**
+   * A mission steered into the agent's own turn gets no turn of its own, so that
+   * turn's end is the run's. A queued one still has its turn coming, and a turn
+   * starting within the grace takes over.
+   */
+  const awaitMissionTurn = () => {
+    clearTimeout(systemTurnTimer);
+    const stopReason = systemStop;
+    if (stopReason === undefined || missionDelivery === undefined || missionDelivery === 'queued') return;
+    systemTurnTimer = setTimeout(() => {
+      if (!settled) endRun(stopReason);
+    }, MISSION_TURN_GRACE_MS);
+  };
 
   const denyPermission = async (data: Extract<ChatEvent, { type: 'permission_request' }>['data']) => {
     const option = denialOption(data.options);
@@ -257,6 +339,12 @@ async function execute(options: ChatOneShotOptions, cancelled: AbortSignal): Pro
 
   const onEvent = (event: ChatEvent) => {
     events.push(event);
+    if (maxEvents !== undefined && events.length > maxEvents) {
+      events.shift();
+      eventsTruncated = true;
+      // Events still arrive while the runtime stops, after the result is made.
+      if (built) built.eventsTruncated = true;
+    }
     if (settled) return;
     report.note(event);
     switch (event.type) {
@@ -272,23 +360,32 @@ async function execute(options: ChatOneShotOptions, cancelled: AbortSignal): Pro
       case 'error':
         lastError = event.data.message;
         return;
+      case 'user_message':
+        if (event.data.source !== 'mission') return;
+        missionDelivery = event.data.delivery;
+        // The turn it was steered into may have ended before the send did.
+        if (!turnRunning) awaitMissionTurn();
+        return;
+      case 'notice':
+        // The driver kept the mission to itself (a Copilot slash command): no turn will come for it.
+        if (event.data.code === 'command_hidden' || event.data.code === 'command_busy') fail(1, event.data.message);
+        return;
       case 'turn_started':
         turnRunning = true;
         systemTurn = event.data.trigger === 'system';
+        systemStop = undefined;
+        clearTimeout(systemTurnTimer);
         return;
       case 'turn_ended': {
         turnRunning = false;
-        // The agent's own work (e.g. a compaction) carries no mission.
+        // The agent's own work (e.g. a compaction) carries no mission, unless it was steered into it.
         if (systemTurn) {
           systemTurn = false;
+          systemStop = event.data.stopReason;
+          awaitMissionTurn();
           return;
         }
-        const { stopReason } = event.data;
-        if (stopReason === 'cancelled') finish({ status: 'cancelled', exitCode: CANCELLED_EXIT_CODE });
-        else if (stopReason === 'error' || stopReason === 'timeout') failAfterGrace();
-        else if (stopReason === 'max_turns') fail(1, lastError ?? 'The run reached its turn limit.');
-        // A reply cut short or refused is still a successful result to headless.
-        else finish({ status: 'completed', exitCode: 0 });
+        endRun(event.data.stopReason);
         return;
       }
     }
@@ -311,11 +408,14 @@ async function execute(options: ChatOneShotOptions, cancelled: AbortSignal): Pro
   const unsubscribe: Array<() => void> = [];
   try {
     unsubscribe.push(runtime.onEvent(onEvent), runtime.onExit(onExit));
+    if (runtime instanceof ChatAgentRuntime) registry?.registerChatRuntime(runtime);
     cancelled.addEventListener('abort', onCancel, { once: true });
     // Opens the session, then sends the mission as its first prompt.
     runtime.start(mission).catch((err: unknown) => {
       // telemetry-exempt: the run's result carries the failure.
-      if (opened) failAfterGrace(errorText(err));
+      // Stopped by someone else mid-start, e.g. the app shutting down.
+      if (err instanceof ChatStartCancelledError) finish({ status: 'cancelled', exitCode: CANCELLED_EXIT_CODE });
+      else if (opened) failAfterGrace(errorText(err));
       else fail(1, errorText(err));
     });
     const outcome = await finished;
@@ -325,6 +425,7 @@ async function execute(options: ChatOneShotOptions, cancelled: AbortSignal): Pro
     return result({ status: 'failed', exitCode: 1, error: errorText(err) });
   } finally {
     clearTimeout(graceTimer);
+    clearTimeout(systemTurnTimer);
     cancelled.removeEventListener('abort', onCancel);
     try {
       await runtime.stop();
@@ -332,6 +433,8 @@ async function execute(options: ChatOneShotOptions, cancelled: AbortSignal): Pro
       // telemetry-exempt: logged; the run's outcome is already known.
       appLog('core:chat', 'warn', 'Could not stop a one-shot chat run cleanly', { meta: { agentId, error: errorText(err) } });
     }
+    // After the stop, so shutdown still finds it while the CLI closes.
+    if (runtime instanceof ChatAgentRuntime) registry?.unregisterChatRuntime(agentId, runtime);
     for (const off of unsubscribe) off();
   }
 }
