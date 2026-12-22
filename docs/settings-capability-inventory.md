@@ -174,7 +174,9 @@ renders (`HtmlPreviewPermissions`, pinned under `surfaceSources`).
   list or revoke them. No remote route or agent can read them.
 
 `remote-editor-preferences-source.ts`, `html-preview-permissions.ts` and
-`html-preview-handlers.ts` are pinned. This review adds no new capability.
+`html-preview-handlers.ts` are pinned. So is `passive-json-file.ts`, the
+bounded file read that every passive settings source shares. This review adds
+no new capability.
 
 ### Keyboard shortcuts (`app.keyboard-shortcuts`)
 

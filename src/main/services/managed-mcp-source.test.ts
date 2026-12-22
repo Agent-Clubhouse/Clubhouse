@@ -22,7 +22,7 @@ vi.mock('./managed-agents/changed-notice', () => ({ noteManagedSettingsChanged: 
 vi.mock('./managed-agents', () => ({ managedAgents: fixture.deny }));
 vi.mock('./agent-grants-service', () => ({ applyTemplateGrants: fixture.deny }));
 import { createManagedSetupTarget } from './managed-setup-target';
-import { createManagedMcpSource, type ManagedMcpSourceDeps } from './managed-mcp-source';
+import { createManagedMcpSource, type ManagedPayloadSourceDeps } from './managed-payload-source';
 import { createManagedAgentsService, type ManagedAgentsService } from './managed-agents/service';
 import { createAssetCatalogStore, type AssetCatalogStore } from './asset-catalog/store';
 import { readSetupLibraryForDisplay } from './asset-catalog/display-metadata';
@@ -53,9 +53,9 @@ beforeEach(async () => {
 });
 afterEach(async () => { await captured?.close(); captured = undefined; clearAgentConfigCache(); await fsp.rm(fixture.home, { recursive: true, force: true }); });
 const target = (partId: string | undefined = mcpId): ManagedPartTarget => ({ projectId: 'project', agentId: id, ...(partId && { partId }) });
-const capture = (overrides: Partial<ManagedMcpSourceDeps> = {}) => createManagedMcpSource({ catalogDir: () => catalogDir, stateDir: () => stateDir, service: () => local,
+const capture = (overrides: Partial<ManagedPayloadSourceDeps> = {}) => createManagedMcpSource({ catalogDir: () => catalogDir, stateDir: () => stateDir, service: () => local,
   consumers: part => local.consumers(part), target: createManagedSetupTarget({ library: () => readSetupLibraryForDisplay(catalogDir) }), ...overrides });
-const prepare = async (selection = target(), overrides: Partial<ManagedMcpSourceDeps> = {}) => captured = await capture(overrides)(selection, current);
+const prepare = async (selection = target(), overrides: Partial<ManagedPayloadSourceDeps> = {}) => captured = await capture(overrides)(selection, current);
 it('reads a whole native MCP without metadata creation, cache warming or external effects', async () => {
   const before = await fsp.readFile(primary, 'utf8'), source = await prepare();
   expect(source.part).toMatchObject({ id: mcpId, builtin: false, content: { serverKey: 'original-mcp', command: 'node', envVars: ['MODE'] } });

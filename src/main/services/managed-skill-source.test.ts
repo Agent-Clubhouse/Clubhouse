@@ -22,7 +22,7 @@ vi.mock('./managed-agents/changed-notice', () => ({ noteManagedSettingsChanged: 
 vi.mock('./managed-agents', () => ({ managedAgents: fixture.deny }));
 vi.mock('./agent-grants-service', () => ({ applyTemplateGrants: fixture.deny }));
 import { createManagedSetupTarget } from './managed-setup-target';
-import { createManagedSkillSource, type ManagedSkillSourceDeps } from './managed-skill-source';
+import { createManagedSkillSource, type ManagedPayloadSourceDeps } from './managed-payload-source';
 import { createManagedAgentsService, type ManagedAgentsService } from './managed-agents/service';
 import { createAssetCatalogStore, type AssetCatalogStore } from './asset-catalog/store';
 import { readSetupLibraryForDisplay } from './asset-catalog/display-metadata';
@@ -53,9 +53,9 @@ beforeEach(async () => {
 });
 afterEach(async () => { await captured?.close(); captured = undefined; clearAgentConfigCache(); await fsp.rm(fixture.home, { recursive: true, force: true }); });
 const target = (partId: string | undefined = skillId): ManagedPartTarget => ({ projectId: 'project', agentId: id, ...(partId && { partId }) });
-const capture = (overrides: Partial<ManagedSkillSourceDeps> = {}) => createManagedSkillSource({ catalogDir: () => catalogDir, stateDir: () => stateDir, service: () => local,
+const capture = (overrides: Partial<ManagedPayloadSourceDeps> = {}) => createManagedSkillSource({ catalogDir: () => catalogDir, stateDir: () => stateDir, service: () => local,
   consumers: part => local.consumers(part), target: createManagedSetupTarget({ library: () => readSetupLibraryForDisplay(catalogDir) }), ...overrides });
-const prepare = async (selection = target(), overrides: Partial<ManagedSkillSourceDeps> = {}) => captured = await capture(overrides)(selection, current);
+const prepare = async (selection = target(), overrides: Partial<ManagedPayloadSourceDeps> = {}) => captured = await capture(overrides)(selection, current);
 it('reads a whole native skill without metadata creation, cache warming or external effects', async () => {
   const before = await fsp.readFile(primary, 'utf8'), source = await prepare();
   expect(source.part).toMatchObject({ id: skillId, builtin: false, content: { skillName: 'original-skill', files: [{ path: 'SKILL.md', content: 'Original text' }] } });

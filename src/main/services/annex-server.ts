@@ -7,8 +7,6 @@ import { readMobileChatStat } from './annex-chat-stat';
 import { ANNEX_CHAT_PARITY_LIMITS, createDefaultAnnexChatParityHost, validateChatParityAgentId, type ChatParityReply } from './annex-chat-parity';
 import { ChatFileAccessError, MAX_STAT_PATHS } from './agent-runtime/chat-files';
 import { ManagedPayloadStaging } from './managed-payload-staging';
-import { createAnnexManagedMcps } from './annex-managed-mcps-host';
-import { dispatchManagedMcpStagingRoute, type ManagedMcpStageAction } from './annex-managed-mcps-staging-routes';
 import { readRunTranscriptBody, RunTranscriptQueryError, RunTranscriptRefusedError, RunTranscriptTooLargeError } from './annex-run-transcript';
 import { createDefaultAnnexAgentParityHost, type AgentParityReply } from './annex-agent-parity';
 import { createDefaultAnnexAgentReadsParityHost, type AgentReadsParityReply } from './annex-agent-reads-parity';
@@ -65,8 +63,8 @@ import { MOBILE_GROUP_CREATE_CAPABILITY } from '../../shared/mobile-group-create
 import { createAnnexGroupDelete } from './annex-group-delete-host';
 import { GROUP_DELETE_PREFIX, GROUP_DELETE_LIMITS } from '../../shared/remote-group-delete';
 import { createAnnexManagedParts } from './annex-managed-parts-host';
-import { createAnnexManagedSkills } from './annex-managed-skills-host';
-import { dispatchManagedSkillStagingRoute, type ManagedSkillStageAction } from './annex-managed-skills-staging-routes';
+import { createAnnexManagedMcps, createAnnexManagedSkills, type AnnexManagedPayloads } from './annex-managed-payload-host';
+import { dispatchManagedPayloadStagingRoute, MCP_STAGE, SKILL_STAGE, type ManagedPayloadStage, type ManagedPayloadStageAction } from './annex-managed-payload-staging-routes';
 import { MANAGED_SKILLS_PREFIX, MANAGED_SKILL_CONTROL_BYTES } from '../../shared/remote-managed-payloads';
 import { MANAGED_PARTS_PREFIX, MANAGED_PARTS_LIMITS } from '../../shared/remote-managed-parts';
 import { runMobileHandoff } from './mobile-handoffs';
@@ -4784,7 +4782,7 @@ const hostOperationRoute = (kind: HostOperationKind, action: HostOperationAction
     options.privateRead ? { privateRead: true as const } : {});
 
 /** Private ephemeral chunks share the original paired human owner, never a native submit route. */
-const managedSkillStageRoute = (action: ManagedSkillStageAction) => Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+const managedPayloadStageRoute = ({ prefix, oversize }: ManagedPayloadStage, host: AnnexManagedPayloads) => (action: ManagedPayloadStageAction) => Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
   ctx.res.setHeader('Cache-Control', 'no-store');
   if (ctx.requireMtls()) { ctx.req.resume(); return; }
   const principal = ctx.principal, server = tlsServer, generation = serverGeneration;
@@ -4792,48 +4790,24 @@ const managedSkillStageRoute = (action: ManagedSkillStageAction) => Object.assig
   const owner = JSON.stringify([principal.fingerprint, principal.pin, principal.role, pairing.key, generation]);
   const current = () => {
     if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current() || !stillAuthorized(principal, authorizerDeps)
-      || !reverseRequestLive(ctx.req) || ctx.req.aborted || ctx.res.destroyed || ctx.req.socket?.destroyed) throw new HostOperationError('managed_skills_authorization_revoked');
+      || !reverseRequestLive(ctx.req) || ctx.req.aborted || ctx.res.destroyed || ctx.req.socket?.destroyed) throw new HostOperationError(`${prefix}_authorization_revoked`);
   };
   try {
-    const answer = await dispatchManagedSkillStagingRoute(managedSkills, {
+    const answer = await dispatchManagedPayloadStagingRoute({ prefix, oversize }, host, {
       action, target: { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]), ...(match[3] && { partId: decodeURIComponent(match[3]) }) },
       ...(match[4] && { session: decodeURIComponent(match[4]) }), ...(match[5] && { offset: match[5] }), readBody: limit => readCappedBody(ctx.req, limit),
     }, owner, current);
     current(); ctx.assertRecoveryCurrent = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, current, answer.assertRecoveryCurrent);
-    if (Buffer.byteLength(JSON.stringify(answer.data)) > MANAGED_SKILL_CONTROL_BYTES) throw new HostOperationError('managed_skills_unavailable');
+    if (Buffer.byteLength(JSON.stringify(answer.data)) > MANAGED_SKILL_CONTROL_BYTES) throw new HostOperationError(`${prefix}_unavailable`);
     sendPrivateJson(ctx.res, 200, answer.data, ctx.assertRecoveryCurrent);
   } catch (error) {
     // telemetry-exempt: only bounded refusals; never publish native paths, payloads or requester metadata.
-    const code = error instanceof HostOperationError && error.code.startsWith('managed_skills_') ? error.code : isBodyTooLarge(error) ? 'managed_skills_too_large' : 'managed_skills_unavailable';
+    const code = error instanceof HostOperationError && error.code.startsWith(`${prefix}_`) ? error.code : `${prefix}_${isBodyTooLarge(error) ? oversize ?? 'too_large' : 'unavailable'}`;
     if (ctx.method === 'POST') sendJsonAndDrain(ctx.req, ctx.res, hostOperationStatus(code), { error: code });
     else sendJson(ctx.res, hostOperationStatus(code), { error: code });
   }
 }, { privateRead: true as const });
-const managedMcpStageRoute = (action: ManagedMcpStageAction) => Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
-  ctx.res.setHeader('Cache-Control', 'no-store');
-  if (ctx.requireMtls()) { ctx.req.resume(); return; }
-  const principal = ctx.principal, server = tlsServer, generation = serverGeneration;
-  const pairing = humanPairings.capture(principal.fingerprint);
-  const owner = JSON.stringify([principal.fingerprint, principal.pin, principal.role, pairing.key, generation]);
-  const current = () => {
-    if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current() || !stillAuthorized(principal, authorizerDeps)
-      || !reverseRequestLive(ctx.req) || ctx.req.aborted || ctx.res.destroyed || ctx.req.socket?.destroyed) throw new HostOperationError('managed_mcps_authorization_revoked');
-  };
-  try {
-    const answer = await dispatchManagedMcpStagingRoute(managedMcps, {
-      action, target: { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]), ...(match[3] && { partId: decodeURIComponent(match[3]) }) },
-      ...(match[4] && { session: decodeURIComponent(match[4]) }), ...(match[5] && { offset: match[5] }), readBody: limit => readCappedBody(ctx.req, limit),
-    }, owner, current);
-    current(); ctx.assertRecoveryCurrent = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, current, answer.assertRecoveryCurrent);
-    if (Buffer.byteLength(JSON.stringify(answer.data)) > MANAGED_MCP_CONTROL_BYTES) throw new HostOperationError('managed_mcps_unavailable');
-    sendPrivateJson(ctx.res, 200, answer.data, ctx.assertRecoveryCurrent);
-  } catch (error) {
-    // telemetry-exempt: only bounded refusals; never publish native paths, payloads or requester metadata.
-    const code = error instanceof HostOperationError && error.code.startsWith('managed_mcps_') ? error.code : isBodyTooLarge(error) ? 'managed_mcps_staging_busy' : 'managed_mcps_unavailable';
-    if (ctx.method === 'POST') sendJsonAndDrain(ctx.req, ctx.res, hostOperationStatus(code), { error: code });
-    else sendJson(ctx.res, hostOperationStatus(code), { error: code });
-  }
-}, { privateRead: true as const });
+const managedSkillStageRoute = managedPayloadStageRoute(SKILL_STAGE, managedSkills), managedMcpStageRoute = managedPayloadStageRoute(MCP_STAGE, managedMcps);
 
 /** Only the selected host's three existing helper defaults; no generic app/orchestration writer. */
 async function handleHumanHelperSettingsRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {

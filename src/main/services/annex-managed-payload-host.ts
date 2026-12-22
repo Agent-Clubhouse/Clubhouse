@@ -1,27 +1,27 @@
-/** Private staged managed MCP parts: review a sealed digest, submit once, recover only the original outcome. */
+/** Private staged managed skills and MCP parts: review a sealed digest, submit once, recover only the original outcome. */
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { AnnexHostOperations, HostOperationError, type HostOperationAdapter } from './annex-host-operations';
 import { ManagedPayloadStaging } from './managed-payload-staging';
-import { createManagedMcpSource } from './managed-mcp-source';
-import { encodeManagedMcpDraft, parseManagedMcpDraft } from './managed-mcp-payload';
+import { createManagedMcpSource, createManagedSkillSource, type createManagedPayloadSource } from './managed-payload-source';
+import { MCP_PAYLOADS, SKILL_PAYLOADS, type ManagedPayloadKind, type PayloadChange, type PayloadDraft, type PayloadHeader, type PayloadSummary } from './managed-payload-kind';
 import { canonicalHash } from './asset-catalog/canonical-hash';
 import { validatePayload } from './asset-catalog/validation';
 import { isManagedPartTarget, type ManagedPartTarget, type ManagedPartResult } from '../../shared/remote-managed-parts';
 import { isRevision } from '../../shared/remote-host-operation';
-import { MANAGED_MCPS_PREFIX as PREFIX, isManagedMcpChange, isManagedMcpHeader,
-  type ManagedMcpChange, type ManagedMcpDraft, type ManagedMcpHeader, type ManagedMcpSummary } from '../../shared/remote-managed-mcps';
-const fail = (reason: string): never => { throw new HostOperationError(`${PREFIX}_${reason}`); };
-const subject = (target: ManagedPartTarget) => JSON.stringify(['mcp', target.projectId, target.agentId, target.partId ?? null]);
-const ownerSlot = Symbol('managed-mcps-owner');
+import { MANAGED_SKILLS_PREFIX as STAGING_PREFIX } from '../../shared/remote-managed-payloads';
+const ownerSlot = Symbol('managed-payload-owner');
+type Fail = (reason: string) => never;
+type Subject = (target: ManagedPartTarget) => string;
+type Capture<Draft extends PayloadDraft> = ReturnType<typeof createManagedPayloadSource<Draft>>;
 interface Slot { owner: string; assertion?: () => void; bind?: (operation: string) => void; cancel?: () => void }
-interface Request extends ManagedMcpChange { slot: Slot }
-function mcpStaging(staging: ManagedPayloadStaging): ManagedPayloadStaging {
+interface Request extends PayloadChange { slot: Slot }
+/** The shared staging area names skills in its codes. Each kind answers with its own. */
+function stagingFor(kind: { prefix: string; oversize?: string }, fail: Fail, staging: ManagedPayloadStaging): ManagedPayloadStaging {
+  if (kind.prefix === STAGING_PREFIX) return staging;
   const mapped = (error: unknown): never => {
-    if (error instanceof HostOperationError && error.code.startsWith('managed_skills_')) {
-      const reason = error.code.slice('managed_skills_'.length);
-      return fail(reason === 'too_large' ? 'staging_busy' : reason);
-    }
-    throw error;
+    if (!(error instanceof HostOperationError) || !error.code.startsWith(`${STAGING_PREFIX}_`)) throw error;
+    const reason = error.code.slice(STAGING_PREFIX.length + 1);
+    return fail(reason === 'too_large' && kind.oversize || reason);
   };
   return new Proxy(staging, { get(target, property) {
     const value = Reflect.get(target, property);
@@ -31,60 +31,60 @@ function mcpStaging(staging: ManagedPayloadStaging): ManagedPayloadStaging {
 }
 const noCancel = () => {};
 function asyncCleanup(cancel: () => void) { return async () => cancel(); }
-function cleanup(staging: ManagedPayloadStaging, owner: string, target: ManagedPartTarget, session: string, hold: string) {
+function cleanup(subject: Subject, staging: ManagedPayloadStaging, owner: string, target: ManagedPartTarget, session: string, hold: string) {
   return () => staging.finish(owner, subject(target), session, hold);
 }
-function summary(change: ManagedMcpChange, draft: ManagedMcpDraft, builtin = false): ManagedMcpSummary {
-  const checked = validatePayload('mcp', draft.content, builtin); if (!checked.ok) return fail('invalid_payload');
-  return { action: change.action, name: draft.name, description: draft.description,
-    serverKey: draft.content.serverKey, transport: draft.content.transport,
-    payloadHash: canonicalHash(checked.payload), shared: change.action === 'update', ...(change.stage && { stageDigest: change.stage.digest }) };
-}
 /** This factory retains ids/digests only; no ended review request, old source or complete payload. */
-function applyIntent(capture: ReturnType<typeof createManagedMcpSource>, staging: ManagedPayloadStaging, owner: string, change: ManagedMcpChange, expected: string, hold?: string) {
+function applyIntent<Draft extends PayloadDraft>(kind: ManagedPayloadKind<Draft, PayloadSummary>, fail: Fail, subject: Subject, capture: Capture<Draft>, staging: ManagedPayloadStaging, owner: string, change: PayloadChange, expected: string, hold?: string) {
   return async (fence: () => void) => {
     let source: Awaited<ReturnType<typeof capture>> | undefined;
     try {
       const lease = change.stage ? staging.claim(owner, subject(change.target), change.stage.session, hold!, change.stage.digest, fence) : undefined;
       const current = () => { fence(); lease?.assertCurrent(); };
-      const draft = lease && parseManagedMcpDraft(lease.bytes); current();
+      const draft = lease && kind.parseDraft(lease.bytes); current();
       source = await capture(change.target, current);
       if (source.revision !== expected) return fail('stale');
       source.validate(change.action, draft); current(); return await source.apply(change.action, draft, current);
     } finally { await source?.close(); }
   };
 }
-export function createAnnexManagedMcps(capture = createManagedMcpSource(), staging = new ManagedPayloadStaging()) {
-  staging = mcpStaging(staging);
+function createAnnexManagedPayloads<Draft extends PayloadDraft, Summary extends PayloadSummary>(kind: ManagedPayloadKind<Draft, Summary>, capture: Capture<Draft>, shared: ManagedPayloadStaging) {
+  const fail: Fail = reason => { throw new HostOperationError(`${kind.prefix}_${reason}`); }, staging = stagingFor(kind, fail, shared);
+  const subject: Subject = target => JSON.stringify([kind.kind, target.projectId, target.agentId, target.partId ?? null]);
+  const summary = (change: PayloadChange, draft: Draft, builtin = false): Summary => {
+    const checked = validatePayload(kind.kind, draft.content, builtin); if (!checked.ok) return fail('invalid_payload');
+    return { action: change.action, name: draft.name, description: draft.description, ...kind.describe(draft.content),
+      payloadHash: canonicalHash(checked.payload), shared: change.action === 'update', ...(change.stage && { stageDigest: change.stage.digest }) } as Summary;
+  };
   const key = randomBytes(32);
   const seal = (owner: string, target: ManagedPartTarget, revision: string) => createHmac('sha256', key).update(JSON.stringify([owner, subject(target), revision])).digest('hex');
   const matches = (owner: string, target: ManagedPartTarget, revision: string, expected: string) => isRevision(revision) && timingSafeEqual(Buffer.from(revision, 'hex'), Buffer.from(seal(owner, target, expected), 'hex'));
-  const adapter: HostOperationAdapter<Request, ManagedPartTarget, ManagedMcpSummary, ManagedPartResult> = {
+  const adapter: HostOperationAdapter<Request, ManagedPartTarget, Summary, ManagedPartResult> = {
     parse(raw) {
       const box = raw as { raw?: unknown; [ownerSlot]?: Slot } | null;
-      if (!box?.[ownerSlot]?.owner || !isManagedMcpChange(box.raw)) return fail('invalid');
+      if (!box?.[ownerSlot]?.owner || !kind.isChange(box.raw)) return fail('invalid');
       return { ...structuredClone(box.raw), slot: box[ownerSlot]! };
     },
     async prepare(request, current) {
       const { slot, ...change } = request;
       const reviewed = change.stage && staging.review(slot.owner, subject(change.target), change.stage.session, change.stage.digest, current);
-      const cancel = change.stage && reviewed ? cleanup(staging, slot.owner, change.target, change.stage.session, reviewed.hold) : noCancel;
+      const cancel = change.stage && reviewed ? cleanup(subject, staging, slot.owner, change.target, change.stage.session, reviewed.hold) : noCancel;
       let prepared = false, source: Awaited<ReturnType<typeof capture>> | undefined;
       try {
-        const draft = reviewed ? parseManagedMcpDraft(reviewed.bytes) : undefined;
+        const draft = reviewed ? kind.parseDraft(reviewed.bytes) : undefined;
         source = await capture(change.target, current);
         if (!matches(slot.owner, change.target, change.revision, source.revision)) return fail('stale');
         const checked = source.validate(change.action, draft), detail = summary(change, checked, source.part?.builtin);
         current(); source.publicationCurrent(); slot.assertion = source.publicationCurrent;
         if (change.stage && reviewed) slot.bind = operation => staging.bindOperation(slot.owner, subject(change.target), change.stage!.session, reviewed.hold, operation, current);
         slot.cancel = cancel; prepared = true;
-        return { subject: structuredClone(change.target), summary: detail, close: asyncCleanup(cancel), apply: applyIntent(capture, staging, slot.owner, change, source.revision, reviewed?.hold) };
+        return { subject: structuredClone(change.target), summary: detail, close: asyncCleanup(cancel), apply: applyIntent(kind, fail, subject, capture, staging, slot.owner, change, source.revision, reviewed?.hold) };
       } finally { await source?.close(); if (!prepared) cancel(); }
     },
   };
-  const engine = new AnnexHostOperations(PREFIX, adapter);
+  const engine = new AnnexHostOperations(kind.prefix, adapter);
   const checkedTarget = (target: ManagedPartTarget, owner: string) => { if (!owner || !isManagedPartTarget(target)) return fail('invalid'); };
-  const header = (source: Awaited<ReturnType<typeof capture>>, target: ManagedPartTarget, owner: string): Omit<ManagedMcpHeader, 'payload'> => {
+  const header = (source: Awaited<ReturnType<typeof capture>>, target: ManagedPartTarget, owner: string): Omit<PayloadHeader, 'payload'> => {
     const part = source.part && { id: source.part.id, name: source.part.name, description: source.part.description, revision: source.part.revision, builtin: source.part.builtin, ...(source.part.forkedFrom && { forkedFrom: source.part.forkedFrom }) };
     return { version: 1, target: structuredClone(target), revision: seal(owner, target, source.revision), part, selected: source.selected, consumers: source.consumers, templates: source.templates };
   };
@@ -94,8 +94,8 @@ export function createAnnexManagedMcps(capture = createManagedMcpSource(), stagi
       if (!target.partId) {
         const source = await capture(target, current);
         try {
-          const data: ManagedMcpHeader = { ...header(source, target, owner), payload: null };
-          if (!isManagedMcpHeader(data, target)) return fail('unavailable'); current(); source.publicationCurrent();
+          const data: PayloadHeader = { ...header(source, target, owner), payload: null };
+          if (!kind.isHeader(data, target)) return fail('unavailable'); current(); source.publicationCurrent();
           return { data, assertRecoveryCurrent: source.publicationCurrent };
         } finally { await source.close(); }
       }
@@ -104,16 +104,16 @@ export function createAnnexManagedMcps(capture = createManagedMcpSource(), stagi
         try {
           if (!source.part) return fail('target_unavailable');
           const part = source.part;
-          return { bytes: encodeManagedMcpDraft({ name: part.name, description: part.description, content: part.content }), data: header(source, target, owner), assertCurrent: source.publicationCurrent };
+          return { bytes: kind.encodeDraft({ name: part.name, description: part.description, content: part.content } as Draft), data: header(source, target, owner), assertCurrent: source.publicationCurrent };
         } finally { await source.close(); }
       }, current);
-      const data: ManagedMcpHeader = { ...read.data, payload: read.payload };
-      if (!isManagedMcpHeader(data, target)) { staging.discard(owner, subject(target), read.payload.session, current); return fail('unavailable'); }
+      const data: PayloadHeader = { ...read.data, payload: read.payload };
+      if (!kind.isHeader(data, target)) { staging.discard(owner, subject(target), read.payload.session, current); return fail('unavailable'); }
       return { data, assertRecoveryCurrent: read.assertRecoveryCurrent };
     },
     async begin(target: ManagedPartTarget, owner: string, request: { revision: string; bytes: number; digest: string }, current: () => void) {
       checkedTarget(target, owner);
-      if (request.bytes > staging.limits.payloadBytes) return fail('staging_busy');
+      if (kind.oversize && request.bytes > staging.limits.payloadBytes) return fail(kind.oversize);
       const data = await staging.beginFrom(owner, subject(target), request.bytes, request.digest, async () => {
         const source = await capture(target, current);
         try { if (!matches(owner, target, request.revision, source.revision)) return fail('stale'); current(); source.publicationCurrent(); return source.publicationCurrent; }
@@ -142,3 +142,6 @@ export function createAnnexManagedMcps(capture = createManagedMcpSource(), stagi
     },
   };
 }
+export type AnnexManagedPayloads = ReturnType<typeof createAnnexManagedPayloads>;
+export const createAnnexManagedSkills = (capture = createManagedSkillSource(), staging = new ManagedPayloadStaging()) => createAnnexManagedPayloads(SKILL_PAYLOADS, capture, staging);
+export const createAnnexManagedMcps = (capture = createManagedMcpSource(), staging = new ManagedPayloadStaging()) => createAnnexManagedPayloads(MCP_PAYLOADS, capture, staging);
