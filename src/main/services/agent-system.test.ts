@@ -9,7 +9,11 @@ import * as path from 'path';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { _setLocalWorkStoreForTesting, createLocalWorkStore } from './dispatcher-federation-local-work';
 import { app } from 'electron';
-import type { OrchestratorConventions } from '../orchestrators';
+import { getProvider, type OrchestratorConventions, type OrchestratorProvider } from '../orchestrators';
+import type { AgentRuntimeMode, ChatRuntimeSettings } from '../../shared/chat';
+import * as chatRuntimeSettings from './chat-runtime-settings';
+import { installationDelivery, type InstallationLaunch } from './mcp-installations/launch-plan';
+import { CHAT_DRIVER_PREFERENCE_CASES, RUNTIME_PREFERENCE_CASES, type RuntimePreferenceCase } from './dispatcher/__fixtures__/runtime-preference-cases';
 import { ATTR } from '../../shared/telemetry/attributes';
 import { IPC } from '../../shared/ipc-channels';
 import { setProducingRuntime } from '../telemetry/__test-utils__/producing-runtime';
@@ -5364,6 +5368,134 @@ describe('the MCP call gate is set before anything can call a tool', () => {
   });
 });
 
+
+describe('runtime preference from the launch plan (#5462)', () => {
+  const CASES = [...RUNTIME_PREFERENCE_CASES, ...CHAT_DRIVER_PREFERENCE_CASES];
+  const CLIS = [...new Set(CASES.map((c) => c.provider))];
+  const TERMINAL = 'reached the terminal';
+  const providers = new Map<string, unknown>(
+    [mockProvider, mockCodexProvider, mockCopilotProvider].map((p): [string, unknown] => [p.id, p]),
+  );
+  /** The exact object: no `driver` key when there is none. */
+  const expected = (c: Pick<RuntimePreferenceCase, 'mode' | 'driver'>) => (c.driver ? { mode: c.mode, driver: c.driver } : { mode: c.mode });
+  const casesFor = (provider: string): RuntimePreferenceCase[] => CASES.filter((c) => c.provider === provider);
+
+  let chatEnabled: boolean;
+  let providerRuntime: ChatRuntimeSettings;
+  let settingsReads: number;
+  function use(enabled: boolean, settings: ChatRuntimeSettings): void {
+    chatEnabled = enabled; providerRuntime = settings; settingsReads = 0;
+  }
+  function save(config: Record<string, unknown>, runtimeMode?: AgentRuntimeMode): void {
+    mockGetDurableConfig.mockReturnValue({ id: 'agent-1', name: 'agent-1', ...config, ...(runtimeMode && { runtimeMode }) } as never);
+  }
+  const start = async (extra: Partial<Parameters<typeof spawnAgent>[0]>): Promise<void> => {
+    untrackAgent('agent-1');
+    await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable', ...extra });
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    use(true, {});
+    vi.spyOn(chatRuntimeSettings, 'isChatEnabled').mockImplementation(() => chatEnabled);
+    vi.spyOn(chatRuntimeSettings, 'getSettings').mockImplementation(() => { settingsReads++; return providerRuntime; });
+    vi.mocked(getProvider).mockImplementation((id) => (providers.get(id) ?? { ...mockProvider, id }) as unknown as OrchestratorProvider);
+  });
+  afterEach(() => {
+    untrackAgent('agent-1');
+    mockGetDurableConfig.mockReset();
+    mockGetDurableConfig.mockImplementation(() => null);
+  });
+
+  /** Records the runtime the installation is planned with, and the one its route is checked with. */
+  function watchInstallation() {
+    const planned: Array<{ runtime: { mode: string; driver?: string }; settingsReads: number }> = [];
+    const route = vi.fn<InstallationLaunch['route']>();
+    vi.spyOn(installationDelivery, 'plan').mockImplementation((_agentId, read) => {
+      const before = settingsReads;
+      const facts = read();
+      planned.push({ runtime: 'driver' in facts ? { mode: facts.mode, driver: facts.driver } : { mode: facts.mode }, settingsReads: settingsReads - before });
+      return { route } as unknown as InstallationLaunch;
+    });
+    return { planned, route };
+  }
+
+  it.each(CLIS)('plans and routes an installation with the exact runtime on %s', async (provider) => {
+    const { planned, route } = watchInstallation();
+    mockTryStartChatAgent.mockResolvedValue('chat');
+    const cases = casesFor(provider);
+    expect(cases).toHaveLength(30);
+    for (const c of cases) {
+      use(c.chatEnabled, c.providerRuntime);
+      save({ orchestrator: provider }, c.runtimeMode);
+      planned.length = 0; route.mockClear();
+      await start({ orchestrator: provider });
+      expect(planned, c.name).toStrictEqual([{ runtime: expected(c), settingsReads: c.chatEnabled ? 1 : 0 }]);
+      expect(route.mock.calls, c.name).toStrictEqual([[provider, expected(c), false]]);
+      if (!c.chatEnabled) expect(settingsReads, c.name).toBe(0);
+    }
+  });
+
+  it.each([
+    { chat: true, runtimeMode: undefined, mode: 'chat', routed: 'terminal' },
+    { chat: true, runtimeMode: 'chat', mode: 'chat', routed: 'chat' },
+    { chat: true, runtimeMode: 'terminal', mode: 'terminal', routed: 'terminal' },
+    { chat: false, runtimeMode: undefined, mode: 'terminal', routed: 'terminal' },
+    { chat: false, runtimeMode: 'chat', mode: 'terminal', routed: 'terminal' },
+  ] as const)("plans an agent with no CLI at $mode with Chat $chat and override $runtimeMode, without the default CLI's setting", async ({ chat, runtimeMode, mode, routed }) => {
+    const { planned, route } = watchInstallation();
+    mockTryStartChatAgent.mockResolvedValue('chat');
+    for (const extra of [{}, { orchestrator: '' }]) {
+      use(chat, { 'claude-code': { mode: 'terminal', driver: 'claude_stream_json' } });
+      save({}, runtimeMode);
+      planned.length = 0; route.mockClear();
+      await start(extra);
+      expect(planned).toStrictEqual([{ runtime: { mode }, settingsReads: 0 }]);
+      // Once the CLI is resolved, its own setting counts.
+      expect(route.mock.calls).toStrictEqual([['claude-code', chat ? { mode: routed, driver: 'claude_stream_json' } : { mode: 'terminal' }, false]]);
+    }
+  });
+
+  it.each(CLIS)('refuses a strict resume that chat did not take only when %s prefers chat', async (provider) => {
+    vi.spyOn(agentRegistry, 'setNonce').mockImplementation(() => { throw new Error(TERMINAL); });
+    mockTryStartChatAgent.mockResolvedValue('terminal');
+    for (const c of casesFor(provider)) {
+      use(c.chatEnabled, c.providerRuntime);
+      save({ orchestrator: provider, lastSessionId: 'native', sessionHistory: [{ sessionId: 'native', orchestrator: provider }] }, c.runtimeMode);
+      await expect(start({ orchestrator: provider, resume: true, strictResume: true, sessionId: 'native' }), c.name)
+        .rejects.toThrow(c.mode === 'chat' ? 'resume_failed' : TERMINAL);
+      if (!c.chatEnabled) expect(settingsReads, c.name).toBe(0);
+    }
+  });
+
+  it.skipIf(!managedProviderPlatformCapability().supported).each(CLIS)('refuses a strict managed start that chat did not take only when %s prefers chat', async (provider) => {
+    vi.spyOn(agentRegistry, 'setNonce').mockImplementation(() => { throw new Error(TERMINAL); });
+    mockTryStartChatAgent.mockResolvedValue('terminal');
+    for (const c of casesFor(provider)) {
+      use(c.chatEnabled, c.providerRuntime);
+      // A skill keeps Codex off the read-only lane, which refuses earlier.
+      save({ orchestrator: provider, worktreePath: '/project/work', managed: { version: 1, blocks: [], skills: ['s1'], mcps: [] } }, c.runtimeMode);
+      await expect(start({ orchestrator: provider, cwd: '/project/work', strictManagedDelivery: true }), c.name)
+        .rejects.toThrow(c.mode === 'chat' ? 'managed_delivery_unsupported' : TERMINAL);
+      expect(mockTryStartChatAgent, c.name).toHaveBeenCalled();
+      mockTryStartChatAgent.mockClear();
+      if (!c.chatEnabled) expect(settingsReads, c.name).toBe(0);
+    }
+  });
+
+  // An Antigravity terminal needs its real MCP config and an authenticated bridge, so it isn't started here.
+  it.each([...providers.keys()])('says a start fell back to the terminal only when %s prefers chat', async (provider) => {
+    mockTryStartChatAgent.mockResolvedValue('terminal');
+    for (const c of casesFor(provider)) {
+      use(c.chatEnabled, c.providerRuntime);
+      save({ orchestrator: provider }, c.runtimeMode);
+      const outcomes: unknown[] = [];
+      await start({ orchestrator: provider, onOutcome: (o) => outcomes.push(o) });
+      expect(outcomes, c.name).toEqual([{ runtime: 'terminal', resumed: false, ...(c.mode === 'chat' && { terminalFallback: 'chat did not start' }) }]);
+      if (!c.chatEnabled) expect(settingsReads, c.name).toBe(0);
+    }
+  });
+});
 
 describe('withDispatcherStartModel (#3045, #3191)', () => {
   const base = { agentId: 'd', projectPath: '/dispatcher-folder', cwd: '/dispatcher-folder', kind: 'durable' as const, model: 'old', orchestrator: 'claude-code' as const, resume: true, sessionId: 's1' };
