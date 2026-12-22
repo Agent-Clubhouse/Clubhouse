@@ -465,7 +465,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/main/services/agent-icon-files.ts","sha256":"45c3f5aab5bb61e350e0146b2df24aaf6b5339ce3548b70ba04a077ef409b84b"},
     {"file":"src/main/services/managed-agents/helpers.ts","sha256":"977e4f829685b5da1801d778c8026f5a6f68ea447b0ca7678404ac06be4c1b9e"},
     {"file":"src/main/services/managed-agents/delivery.ts","sha256":"228a20732f9eb98c7daec7157f5f20033cf60eeda1d6804bf919efbc755bb542"},
-    {"file":"src/main/services/managed-agents/projection.ts","sha256":"4741980ca7eb747d31b3023c18619fa0ff56c966617e5e03ab7f83e755102a12"},
+    {"file":"src/main/services/managed-agents/projection.ts","sha256":"f1973718b61870628277adb162ebe23b24219cc91e9252f08bd7a77c752d811f"},
     {"file":"src/main/services/managed-agents/native-preflight.ts","sha256":"398482801a57e0ecd0d4d96a67a03ce0ab10b87732839a0d940a8c6b3e344c0b"},
 
     {"file":"src/main/services/asset-catalog/canonical-hash.ts","sha256":"36212902ecc2dbb2d9732f04e6c93629aafa5a0876103efaf1ba9932612eaf0a"},

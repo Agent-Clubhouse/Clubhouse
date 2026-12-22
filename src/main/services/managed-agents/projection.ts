@@ -253,31 +253,13 @@ export function planManagedPluginProjection(input: CanonicalProjectionInput): Ca
 
   for (const selection of input.selections) {
     const loaded = input.loadedPlugins.get(selection.id);
-    if (!loaded || 'missing' in loaded) {
-      const reason: ManagedPluginProjectionReason = {
-        code: 'missing_plugin',
-        message: `Selected plugin "${selection.id}" no longer exists in the library.`,
+    if (!loaded || 'missing' in loaded || 'corrupt' in loaded) {
+      const corrupt = !!loaded && 'corrupt' in loaded;
+      if (corrupt || selection.enabled) reasons.push({
+        code: corrupt ? 'corrupt_or_missing_constituent' : 'missing_plugin',
+        message: corrupt ? `Selected plugin "${selection.id}" failed integrity verification: ${loaded.message}` : `Selected plugin "${selection.id}" no longer exists in the library.`,
         affectedItems: [selection.id],
-      };
-      if (selection.enabled) reasons.push(reason);
-      pluginSummaries.push({
-        id: selection.id,
-        name: selection.id,
-        revision: 0,
-        bundleSha256: '',
-        enabled: selection.enabled,
-        excludedConstituents: [...selection.excludedConstituents],
-        blocked: true,
       });
-      continue;
-    }
-    if ('corrupt' in loaded) {
-      const reason: ManagedPluginProjectionReason = {
-        code: 'corrupt_or_missing_constituent',
-        message: `Selected plugin "${selection.id}" failed integrity verification: ${loaded.message}`,
-        affectedItems: [selection.id],
-      };
-      reasons.push(reason);
       pluginSummaries.push({
         id: selection.id,
         name: selection.id,
@@ -322,19 +304,9 @@ export function planManagedPluginProjection(input: CanonicalProjectionInput): Ca
       const itemRef = `${loaded.id}:${constituent.key}`;
       const child = childByKey.get(constituent.key);
 
-      if (!child || 'corrupt' in child) {
-        const msg = child && 'corrupt' in child
-          ? child.message
-          : `Pinned constituent "${constituent.key}" (${constituent.assetId}@r${constituent.revision}) is missing or corrupt.`;
-        const reason: ManagedPluginProjectionReason = {
-          code: 'corrupt_or_missing_constituent',
-          message: `Plugin "${loaded.name}": ${msg}`,
-          affectedItems: [itemRef],
-        };
-        if (selected) {
-          pluginBlocked = true;
-          reasons.push(reason);
-        }
+      /** What became of this constituent. Nothing is delivered or loaded yet. */
+      const receipt = ({ compatibility = 'unsupported', reasons: itemReasons, projection = {}, approval = 'not_required' }:
+        Pick<ManagedPluginConstituentReceipt, 'reasons'> & Partial<Pick<ManagedPluginConstituentReceipt, 'compatibility' | 'projection' | 'approval'>>) => {
         constituentReceipts.push({
           pluginId: loaded.id,
           pluginName: loaded.name,
@@ -345,15 +317,35 @@ export function planManagedPluginProjection(input: CanonicalProjectionInput): Ca
           constituentRevision: constituent.revision,
           sha256: constituent.sha256,
           target,
-          compatibility: 'unsupported',
-          reasons: [reason],
-          projection: {},
+          compatibility,
+          reasons: itemReasons,
+          projection,
           selected,
           excluded,
-          approval: 'not_required',
+          approval,
           delivery: 'not_materialized',
           providerLoaded: 'not_confirmed',
         });
+      };
+      /** A reason this constituent can't be used. It holds the plugin back unless it is excluded. */
+      const refuse = (code: ManagedPluginProjectionReasonCode, message: string, affectedItems = [itemRef]): ManagedPluginProjectionReason => {
+        const reason = { code, message, affectedItems };
+        if (selected) {
+          pluginBlocked = true;
+          reasons.push(reason);
+        }
+        return reason;
+      };
+      /** A constituent this build keeps, shows and never runs. */
+      const inert = (kind: 'rule' | 'hook' | 'mcp', code: ManagedPluginProjectionReasonCode, what: string, over: Omit<Parameters<typeof receipt>[0], 'reasons'>) => {
+        const message = `Plugin "${loaded.name}" ${what} Exclude "${constituent.key}" explicitly to enable this plugin's skills and always-on rules.`;
+        inertConstituents.push({ pluginId: loaded.id, constituentKey: constituent.key, kind, excluded, reason: code, message });
+        receipt({ reasons: [refuse(code, message)], ...over });
+      };
+
+      if (!child || 'corrupt' in child) {
+        const what = child && 'corrupt' in child ? child.message : `Pinned constituent "${constituent.key}" (${constituent.assetId}@r${constituent.revision}) is missing or corrupt.`;
+        receipt({ reasons: [refuse('corrupt_or_missing_constituent', `Plugin "${loaded.name}": ${what}`)] });
         continue;
       }
 
@@ -364,16 +356,7 @@ export function planManagedPluginProjection(input: CanonicalProjectionInput): Ca
 
         if (!isValidSkillFolder(skillName)) {
           compatibility = 'unsupported';
-          const reason: ManagedPluginProjectionReason = {
-            code: 'reserved_skill_name',
-            message: `Plugin "${loaded.name}" skill "${constituent.key}" targets reserved or unsafe folder "${skillName}".`,
-            affectedItems: [itemRef],
-          };
-          itemReasons.push(reason);
-          if (selected) {
-            pluginBlocked = true;
-            reasons.push(reason);
-          }
+          itemReasons.push(refuse('reserved_skill_name', `Plugin "${loaded.name}" skill "${constituent.key}" targets reserved or unsafe folder "${skillName}".`));
         } else if (selected && destinations) {
           const folderKey = skillName.toLowerCase();
           const existing = skillByFolder.get(folderKey);
@@ -383,15 +366,8 @@ export function planManagedPluginProjection(input: CanonicalProjectionInput): Ca
               const prev = skills[existing.index];
               prev.contributors = [...(prev.contributors ?? []), itemRef];
             } else {
-              const clashMsg = skillFolderClashMessage(existing.label, `${loaded.name} (${constituent.key})`, skillName);
-              const reason: ManagedPluginProjectionReason = {
-                code: 'skill_folder_collision',
-                message: clashMsg,
-                affectedItems: [existing.assetId, itemRef],
-              };
-              itemReasons.push(reason);
-              pluginBlocked = true;
-              reasons.push(reason);
+              itemReasons.push(refuse('skill_folder_collision',
+                skillFolderClashMessage(existing.label, `${loaded.name} (${constituent.key})`, skillName), [existing.assetId, itemRef]));
             }
           } else {
             const idx = skills.length;
@@ -420,27 +396,7 @@ export function planManagedPluginProjection(input: CanonicalProjectionInput): Ca
           }
         }
 
-        constituentReceipts.push({
-          pluginId: loaded.id,
-          pluginName: loaded.name,
-          pluginRevision: loaded.revision,
-          constituentKey: constituent.key,
-          constituentKind: 'skill',
-          constituentAssetId: constituent.assetId,
-          constituentRevision: constituent.revision,
-          sha256: constituent.sha256,
-          target,
-          compatibility,
-          reasons: itemReasons,
-          projection: {
-            destination: `${skillsRoot}/${skillName}`,
-          },
-          selected,
-          excluded,
-          approval: 'not_required',
-          delivery: 'not_materialized',
-          providerLoaded: 'not_confirmed',
-        });
+        receipt({ compatibility, reasons: itemReasons, projection: { destination: `${skillsRoot}/${skillName}` } });
         continue;
       }
 
@@ -461,144 +417,22 @@ export function planManagedPluginProjection(input: CanonicalProjectionInput): Ca
               constituentKey: constituent.key,
             });
           }
-          constituentReceipts.push({
-            pluginId: loaded.id,
-            pluginName: loaded.name,
-            pluginRevision: loaded.revision,
-            constituentKey: constituent.key,
-            constituentKind: 'rule',
-            constituentAssetId: constituent.assetId,
-            constituentRevision: constituent.revision,
-            sha256: constituent.sha256,
-            target,
-            compatibility: destinations ? 'supported' : 'unsupported',
-            reasons: [],
-            projection: {
-              destination: instructionsFile,
-              instructionBytes: ruleBytes,
-            },
-            selected,
-            excluded,
-            approval: 'not_required',
-            delivery: 'not_materialized',
-            providerLoaded: 'not_confirmed',
-          });
+          receipt({ compatibility: destinations ? 'supported' : 'unsupported', reasons: [], projection: { destination: instructionsFile, instructionBytes: ruleBytes } });
         } else {
           // Scoped/manual/model-decision rules stay strictly INERT in Phase 1B. Never flatten to always-on.
-          const reasonCode: ManagedPluginProjectionReasonCode = 'scoped_rule_unsupported';
-          const message = `Plugin "${loaded.name}" rule "${constituent.key}" uses ${activation} activation, which stays inert in Phase 1B. Exclude "${constituent.key}" explicitly to enable this plugin's skills and always-on rules.`;
-          const reason: ManagedPluginProjectionReason = { code: reasonCode, message, affectedItems: [itemRef] };
-          inertConstituents.push({
-            pluginId: loaded.id,
-            constituentKey: constituent.key,
-            kind: 'rule',
-            excluded,
-            reason: reasonCode,
-            message,
-          });
-          if (selected) {
-            pluginBlocked = true;
-            reasons.push(reason);
-          }
-          constituentReceipts.push({
-            pluginId: loaded.id,
-            pluginName: loaded.name,
-            pluginRevision: loaded.revision,
-            constituentKey: constituent.key,
-            constituentKind: 'rule',
-            constituentAssetId: constituent.assetId,
-            constituentRevision: constituent.revision,
-            sha256: constituent.sha256,
-            target,
-            compatibility: 'unsupported',
-            reasons: [reason],
-            projection: {
-              instructionBytes: ruleBytes,
-            },
-            selected,
-            excluded,
-            approval: 'not_required',
-            delivery: 'not_materialized',
-            providerLoaded: 'not_confirmed',
-          });
+          inert('rule', 'scoped_rule_unsupported', `rule "${constituent.key}" uses ${activation} activation, which stays inert in Phase 1B.`, { projection: { instructionBytes: ruleBytes } });
         }
         continue;
       }
 
       if (child.kind === 'hook') {
         // No production execution tuple is admitted by a status-hook adapter.
-        const reasonCode: ManagedPluginProjectionReasonCode = 'hook_execution_disabled';
-        const message = `Plugin "${loaded.name}" hook "${constituent.key}" (${child.payload.sourceEvent}) requires host Needs you review and verified provider/confinement evidence. Execution is unsupported for this tuple. Exclude "${constituent.key}" explicitly to enable this plugin's skills and always-on rules.`;
-        const reason: ManagedPluginProjectionReason = { code: reasonCode, message, affectedItems: [itemRef] };
-        inertConstituents.push({
-          pluginId: loaded.id,
-          constituentKey: constituent.key,
-          kind: 'hook',
-          excluded,
-          reason: reasonCode,
-          message,
-        });
-        if (selected) {
-          pluginBlocked = true;
-          reasons.push(reason);
-        }
-        constituentReceipts.push({
-          pluginId: loaded.id,
-          pluginName: loaded.name,
-          pluginRevision: loaded.revision,
-          constituentKey: constituent.key,
-          constituentKind: 'hook',
-          constituentAssetId: constituent.assetId,
-          constituentRevision: constituent.revision,
-          sha256: constituent.sha256,
-          target,
-          compatibility: 'unsupported',
-          reasons: [reason],
-          projection: {},
-          selected,
-          excluded,
-          approval: 'needs_review',
-          delivery: 'not_materialized',
-          providerLoaded: 'not_confirmed',
-        });
+        inert('hook', 'hook_execution_disabled', `hook "${constituent.key}" (${child.payload.sourceEvent}) requires host Needs you review and verified provider/confinement evidence. Execution is unsupported for this tuple.`, { approval: 'needs_review' });
         continue;
       }
 
       // Bundled MCP governance never supplies an ordinary MCP delivery entry.
-      const reasonCode: ManagedPluginProjectionReasonCode = 'bundled_mcp_disabled';
-      const message = `Plugin "${loaded.name}" bundled MCP "${constituent.key}" (${child.payload.serverKey}) is blocked — installation route disabled. Host-only review cannot activate it. Exclude "${constituent.key}" explicitly to enable this plugin's skills and always-on rules.`;
-      const reason: ManagedPluginProjectionReason = { code: reasonCode, message, affectedItems: [itemRef] };
-      inertConstituents.push({
-        pluginId: loaded.id,
-        constituentKey: constituent.key,
-        kind: 'mcp',
-        excluded,
-        reason: reasonCode,
-        message,
-      });
-      if (selected) {
-        pluginBlocked = true;
-        reasons.push(reason);
-      }
-      constituentReceipts.push({
-        pluginId: loaded.id,
-        pluginName: loaded.name,
-        pluginRevision: loaded.revision,
-        constituentKey: constituent.key,
-        constituentKind: 'mcp',
-        constituentAssetId: constituent.assetId,
-        constituentRevision: constituent.revision,
-        sha256: constituent.sha256,
-        target,
-        compatibility: 'unsupported',
-        reasons: [reason],
-        projection: {},
-        selected,
-        excluded,
-        approval: 'needs_review',
-        delivery: 'not_materialized',
-        providerLoaded: 'not_confirmed',
-      });
+      inert('mcp', 'bundled_mcp_disabled', `bundled MCP "${constituent.key}" (${child.payload.serverKey}) is blocked — installation route disabled. Host-only review cannot activate it.`, { approval: 'needs_review' });
     }
 
     pluginSummaries.push({

@@ -144,6 +144,9 @@ export interface PersistedInactivityWait {
   pendingPermission?: PendingPermissionSummary | null;
 }
 
+/** An agent something was just seen from, and where it runs. */
+interface ObservedAgent { agentId: string; projectId: string | null; machineId: string; remote: boolean; ts: number }
+
 export interface OfflineMachineRecord {
   since: number;
   deviceName: string;
@@ -1012,10 +1015,7 @@ export class ScribeInactivityEngine {
         changed = true;
       }
     }
-    if (changed) {
-      this.persist();
-      this.armTimer();
-    }
+    this.saveIf(changed);
   }
 
   private handleCollectedEvent(event: ScribeCollectedEvent): void {
@@ -1033,31 +1033,24 @@ export class ScribeInactivityEngine {
     }
 
     const machineId = normalizeMachineId(event.machineId, this.localMachine());
-    const remote = this.isRemoteMachine(machineId);
+    const where = { machineId, remote: this.isRemoteMachine(machineId), ts: event.ts };
 
     switch (event.type) {
       case 'agent.awake':
-        this.handleAgentAwake(event.agentId, event.projectId, machineId, remote, event.ts);
+        this.handleProgressEvent({ ...where, agentId: event.agentId, projectId: event.projectId }, { type: 'agent.awake', ts: event.ts });
         return;
 
       case 'turn.started':
-        this.handleTurnStarted(event.agentId, event.projectId, machineId, remote, event.ts);
+        this.handleTurnStarted({ ...where, agentId: event.agentId, projectId: event.projectId });
         return;
 
       case 'turn.ended':
-        this.handleProgressEvent(
-          event.agentId,
-          event.projectId,
-          machineId,
-          remote,
-          event.ts,
-          { type: 'turn.ended', ts: event.ts, detail: event.outcome },
-        );
+        this.handleProgressEvent({ ...where, agentId: event.agentId, projectId: event.projectId }, { type: 'turn.ended', ts: event.ts, detail: event.outcome });
         this.dropWaitsWhere((w) => w.kind === 'waiting_input' && w.machineId === machineId && w.agentId === event.agentId);
         return;
 
       case 'git.commit':
-        this.handleGitCommit(event.agentId, event.projectId, machineId, remote, event.ts, event.branch);
+        this.handleGitCommit({ ...where, agentId: event.agentId, projectId: event.projectId }, event.branch);
         return;
 
       case 'agent.asleep':
@@ -1068,30 +1061,11 @@ export class ScribeInactivityEngine {
         return;
 
       case 'agent.waiting':
-        this.handleAgentWaiting(
-          event.agentId,
-          event.projectId,
-          machineId,
-          remote,
-          event.ts,
-          event.reason,
-          event.pendingQuestion,
-          event.pendingPermission,
-        );
+        this.handleAgentWaiting({ ...where, agentId: event.agentId, projectId: event.projectId }, event.reason, event.pendingQuestion, event.pendingPermission);
         return;
 
       case 'message.queue':
-        this.handleMessageQueue(
-          event.agentId,
-          event.projectId,
-          machineId,
-          remote,
-          event.ts,
-          event.queuedAt,
-          event.messageId,
-          event.transport,
-          event.state,
-        );
+        this.handleMessageQueue({ ...where, agentId: event.agentId, projectId: event.projectId }, event.queuedAt, event.messageId, event.transport, event.state);
         return;
 
       default:
@@ -1122,161 +1096,82 @@ export class ScribeInactivityEngine {
       }
       const key = this.waitKey(rule.id, 'no_progress', machineId, target.agentId);
       if (this.waits.has(key)) continue;
-      const thresholdMs = rule.thresholdMinutes * 60_000;
       const offline = target.remote && (this.offlineMachines.has(machineId) || this.deps.isRemoteHostOnline(machineId) === false);
-      const wait: PersistedInactivityWait = {
-        key,
-        ruleId: rule.id,
-        ...(rule.scribeId ? { scribeId: rule.scribeId } : {}),
-        kind: 'no_progress',
-        machineId,
-        remote: target.remote,
-        agentId: target.agentId,
-        ...(target.projectId ? { projectId: target.projectId } : {}),
-        startedAt: now,
-        dueAt: now + thresholdMs,
-        ...(offline ? { pausedAt: now, remainingMs: thresholdMs } : {}),
-        lastEvent: { type: 'agent.awake', ts: now },
-      };
+      const wait = this.newWait(rule, { ...target, machineId, ts: now }, { type: 'agent.awake', ts: now }, { offline });
       if (this.putWait(wait)) changed = true;
     }
     return changed;
   }
 
-  private handleAgentAwake(
-    agentId: string,
-    projectId: string | null,
-    machineId: string,
-    remote: boolean,
-    ts: number,
-  ): void {
-    let changed = false;
-    for (const rule of this.rules.values()) {
-      if (rule.kind !== 'no_progress') continue;
-      if (!this.ruleCoversAgent(rule, { agentId, projectId, machineId })) continue;
-      const key = this.waitKey(rule.id, 'no_progress', machineId, agentId);
-      const thresholdMs = rule.thresholdMinutes * 60_000;
-      const offline = remote && this.offlineMachines.has(machineId);
-      const wait: PersistedInactivityWait = {
-        key,
-        ruleId: rule.id,
-        ...(rule.scribeId ? { scribeId: rule.scribeId } : {}),
-        kind: 'no_progress',
-        machineId,
-        remote,
-        agentId,
-        ...(projectId ? { projectId } : {}),
-        startedAt: ts,
-        dueAt: ts + thresholdMs,
-        ...(offline ? { pausedAt: ts, remainingMs: thresholdMs } : {}),
-        lastEvent: { type: 'agent.awake', ts },
-      };
-      if (this.putWait(wait)) changed = true;
-    }
-    if (changed) {
-      this.persist();
-      this.armTimer();
-    }
+  /** The rules of a kind that watch an agent. */
+  private rulesFor(kind: ScribeInactivityAlertKind, agent: ObservedAgent): ScribeInactivityRule[] {
+    return [...this.rules.values()].filter((rule) => rule.kind === kind && this.ruleCoversAgent(rule, agent));
   }
 
-  private handleTurnStarted(
-    agentId: string,
-    projectId: string | null,
-    machineId: string,
-    remote: boolean,
-    ts: number,
-  ): void {
+  /** A wait that starts now, or at `startedAt`. Paused from the start while the agent's computer is offline. */
+  private newWait(
+    rule: ScribeInactivityRule,
+    { agentId, projectId, machineId, remote, ts }: ObservedAgent,
+    lastEvent: ScribeLastEventSummary,
+    { startedAt = ts, messageId, offline = remote && this.offlineMachines.has(machineId) }: { startedAt?: number; messageId?: string; offline?: boolean } = {},
+  ): PersistedInactivityWait {
+    const dueAt = startedAt + rule.thresholdMinutes * 60_000;
+    return {
+      key: this.waitKey(rule.id, rule.kind, machineId, agentId, messageId),
+      ruleId: rule.id,
+      ...(rule.scribeId ? { scribeId: rule.scribeId } : {}),
+      kind: rule.kind,
+      machineId,
+      remote,
+      agentId,
+      ...(projectId ? { projectId } : {}),
+      ...(messageId ? { messageId } : {}),
+      startedAt,
+      dueAt,
+      ...(offline ? { pausedAt: ts, remainingMs: Math.max(0, dueAt - ts) } : {}),
+      lastEvent,
+    };
+  }
+
+  private saveIf(changed: boolean): void {
+    if (!changed) return;
+    this.persist();
+    this.armTimer();
+  }
+
+  /** The agent did something: every no-progress wait on it starts again. */
+  private handleProgressEvent(agent: ObservedAgent, lastEvent: ScribeLastEventSummary): void {
+    let changed = false;
+    for (const rule of this.rulesFor('no_progress', agent)) {
+      if (this.putWait(this.newWait(rule, agent, lastEvent))) changed = true;
+    }
+    this.saveIf(changed);
+  }
+
+  private handleTurnStarted(agent: ObservedAgent): void {
+    const { machineId, agentId, ts } = agent;
     let changed = this.dropWaitsWhere(
       (w) => w.kind === 'waiting_input' && w.machineId === machineId && w.agentId === agentId,
       false,
     );
-    for (const rule of this.rules.values()) {
-      if (rule.kind !== 'no_progress') continue;
-      if (!this.ruleCoversAgent(rule, { agentId, projectId, machineId })) continue;
-      const key = this.waitKey(rule.id, 'no_progress', machineId, agentId);
-      const existing = this.waits.get(key);
-      if (existing) {
-        existing.lastEvent = { type: 'turn.started', ts };
-        changed = true;
-      } else {
-        const thresholdMs = rule.thresholdMinutes * 60_000;
-        const offline = remote && this.offlineMachines.has(machineId);
-        if (this.putWait({
-          key,
-          ruleId: rule.id,
-          ...(rule.scribeId ? { scribeId: rule.scribeId } : {}),
-          kind: 'no_progress',
-          machineId,
-          remote,
-          agentId,
-          ...(projectId ? { projectId } : {}),
-          startedAt: ts,
-          dueAt: ts + thresholdMs,
-          ...(offline ? { pausedAt: ts, remainingMs: thresholdMs } : {}),
-          lastEvent: { type: 'turn.started', ts },
-        })) {
-          changed = true;
-        }
-      }
+    for (const rule of this.rulesFor('no_progress', agent)) {
+      const existing = this.waits.get(this.waitKey(rule.id, rule.kind, machineId, agentId));
+      const lastEvent: ScribeLastEventSummary = { type: 'turn.started', ts };
+      if (existing) existing.lastEvent = lastEvent;
+      if (existing || this.putWait(this.newWait(rule, agent, lastEvent))) changed = true;
     }
-    if (changed) {
-      this.persist();
-      this.armTimer();
-    }
+    this.saveIf(changed);
   }
 
-  private handleProgressEvent(
-    agentId: string,
-    projectId: string | null,
-    machineId: string,
-    remote: boolean,
-    ts: number,
-    lastEvent: ScribeLastEventSummary,
-  ): void {
-    let changed = false;
-    for (const rule of this.rules.values()) {
-      if (rule.kind !== 'no_progress') continue;
-      if (!this.ruleCoversAgent(rule, { agentId, projectId, machineId })) continue;
-      const key = this.waitKey(rule.id, 'no_progress', machineId, agentId);
-      const thresholdMs = rule.thresholdMinutes * 60_000;
-      const offline = remote && this.offlineMachines.has(machineId);
-      const wait: PersistedInactivityWait = {
-        key,
-        ruleId: rule.id,
-        ...(rule.scribeId ? { scribeId: rule.scribeId } : {}),
-        kind: 'no_progress',
-        machineId,
-        remote,
-        agentId,
-        ...(projectId ? { projectId } : {}),
-        startedAt: ts,
-        dueAt: ts + thresholdMs,
-        ...(offline ? { pausedAt: ts, remainingMs: thresholdMs } : {}),
-        lastEvent,
-      };
-      if (this.putWait(wait)) changed = true;
-    }
-    if (changed) {
-      this.persist();
-      this.armTimer();
-    }
-  }
-
-  private handleGitCommit(
-    agentId: string | null,
-    projectId: string | null,
-    machineId: string,
-    remote: boolean,
-    ts: number,
-    branch: string,
-  ): void {
+  private handleGitCommit({ agentId, ...where }: Omit<ObservedAgent, 'agentId'> & { agentId: string | null }, branch: string): void {
+    const { projectId, machineId, ts } = where;
     const lastEvent: ScribeLastEventSummary = {
       type: 'git.commit',
       ts,
       detail: scrubAndBound(branch, 120, scrubStructuredDetail),
     };
     if (agentId) {
-      this.handleProgressEvent(agentId, projectId, machineId, remote, ts, lastEvent);
+      this.handleProgressEvent({ agentId, ...where }, lastEvent);
       return;
     }
     if (!projectId) return;
@@ -1296,10 +1191,7 @@ export class ScribeInactivityEngine {
       wait.lastEvent = lastEvent;
       changed = true;
     }
-    if (changed) {
-      this.persist();
-      this.armTimer();
-    }
+    this.saveIf(changed);
   }
 
   private handleAgentStopped(agentId: string, machineId: string, deleted: boolean): void {
@@ -1311,116 +1203,47 @@ export class ScribeInactivityEngine {
   }
 
   private handleAgentWaiting(
-    agentId: string,
-    projectId: string | null,
-    machineId: string,
-    remote: boolean,
-    ts: number,
-    reason: 'question' | 'permission',
-    pendingQuestion: PendingQuestionSummary | null,
-    pendingPermission: PendingPermissionSummary | null,
+    agent: ObservedAgent,
+    waitingReason: 'question' | 'permission',
+    question: PendingQuestionSummary | null,
+    permission: PendingPermissionSummary | null,
   ): void {
-    const scrubbedQuestion = scrubPendingQuestion(pendingQuestion);
-    const scrubbedPermission = scrubPendingPermission(pendingPermission);
+    const pendingQuestion = scrubPendingQuestion(question);
+    const pendingPermission = scrubPendingPermission(permission);
     let changed = false;
-    for (const rule of this.rules.values()) {
-      if (rule.kind !== 'waiting_input') continue;
-      if (!this.ruleCoversAgent(rule, { agentId, projectId, machineId })) continue;
-      const key = this.waitKey(rule.id, 'waiting_input', machineId, agentId);
-      const existing = this.waits.get(key);
-      if (existing) {
-        // Keep existing startedAt/dueAt so repeated snapshots cannot starve the timer.
-        existing.waitingReason = reason;
-        existing.pendingQuestion = scrubbedQuestion;
-        existing.pendingPermission = scrubbedPermission;
-        existing.lastEvent = { type: 'agent.waiting', ts, detail: reason };
-        changed = true;
-        continue;
-      }
-      const thresholdMs = rule.thresholdMinutes * 60_000;
-      const offline = remote && this.offlineMachines.has(machineId);
-      if (this.putWait({
-        key,
-        ruleId: rule.id,
-        ...(rule.scribeId ? { scribeId: rule.scribeId } : {}),
-        kind: 'waiting_input',
-        machineId,
-        remote,
-        agentId,
-        ...(projectId ? { projectId } : {}),
-        startedAt: ts,
-        dueAt: ts + thresholdMs,
-        ...(offline ? { pausedAt: ts, remainingMs: thresholdMs } : {}),
-        lastEvent: { type: 'agent.waiting', ts, detail: reason },
-        waitingReason: reason,
-        pendingQuestion: scrubbedQuestion,
-        pendingPermission: scrubbedPermission,
-      })) {
-        changed = true;
-      }
+    for (const rule of this.rulesFor('waiting_input', agent)) {
+      const asked = { waitingReason, pendingQuestion, pendingPermission, lastEvent: { type: 'agent.waiting', ts: agent.ts, detail: waitingReason } };
+      const existing = this.waits.get(this.waitKey(rule.id, rule.kind, agent.machineId, agent.agentId));
+      // Keep existing startedAt/dueAt so repeated snapshots cannot starve the timer.
+      if (existing) Object.assign(existing, asked);
+      if (existing || this.putWait({ ...this.newWait(rule, agent, asked.lastEvent), ...asked })) changed = true;
     }
-    if (changed) {
-      this.persist();
-      this.armTimer();
-    }
+    this.saveIf(changed);
   }
 
-  private handleMessageQueue(
-    agentId: string,
-    projectId: string | null,
-    machineId: string,
-    remote: boolean,
-    ts: number,
-    queuedAt: number | null,
-    messageId: string,
-    transport: 'local_chat' | 'annex',
-    state: string,
-  ): void {
-    const normMessageId = boundPlainString(messageId, MAX_ID_CHARS);
-    if (!normMessageId) return;
+  private handleMessageQueue(agent: ObservedAgent, queuedAt: number | null, rawMessageId: string, transport: 'local_chat' | 'annex', state: string): void {
+    const { agentId, machineId, ts } = agent;
+    const messageId = boundPlainString(rawMessageId, MAX_ID_CHARS);
+    if (!messageId) return;
 
     if (state !== 'queued') {
       this.dropWaitsWhere(
         (w) => w.kind === 'queue_unpicked'
           && w.machineId === machineId
           && w.agentId === agentId
-          && w.messageId === normMessageId,
+          && w.messageId === messageId,
       );
       return;
     }
 
-    const start = typeof queuedAt === 'number' && Number.isFinite(queuedAt) ? queuedAt : ts;
+    const startedAt = typeof queuedAt === 'number' && Number.isFinite(queuedAt) ? queuedAt : ts;
     let changed = false;
-    for (const rule of this.rules.values()) {
-      if (rule.kind !== 'queue_unpicked') continue;
-      if (!this.ruleCoversAgent(rule, { agentId, projectId, machineId })) continue;
-      const key = this.waitKey(rule.id, 'queue_unpicked', machineId, agentId, normMessageId);
-      if (this.waits.has(key)) continue;
-      const thresholdMs = rule.thresholdMinutes * 60_000;
-      const offline = remote && this.offlineMachines.has(machineId);
-      if (this.putWait({
-        key,
-        ruleId: rule.id,
-        ...(rule.scribeId ? { scribeId: rule.scribeId } : {}),
-        kind: 'queue_unpicked',
-        machineId,
-        remote,
-        agentId,
-        ...(projectId ? { projectId } : {}),
-        messageId: normMessageId,
-        transport,
-        startedAt: start,
-        dueAt: start + thresholdMs,
-        ...(offline ? { pausedAt: ts, remainingMs: Math.max(0, start + thresholdMs - ts) } : {}),
-        lastEvent: { type: 'message.queue', ts, detail: `${transport}:queued` },
-      })) {
-        changed = true;
-      }
+    for (const rule of this.rulesFor('queue_unpicked', agent)) {
+      if (this.waits.has(this.waitKey(rule.id, rule.kind, machineId, agentId, messageId))) continue;
+      const wait = this.newWait(rule, agent, { type: 'message.queue', ts, detail: `${transport}:queued` }, { startedAt, messageId });
+      if (this.putWait({ ...wait, transport })) changed = true;
     }
-    if (changed) {
-      this.persist();
-      this.armTimer();
-    }
+    this.saveIf(changed);
   }
 
   private handleDeviceOffline(machineId: string, rawDeviceName: string, now: number): void {

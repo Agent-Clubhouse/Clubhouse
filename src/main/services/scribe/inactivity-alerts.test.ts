@@ -1095,3 +1095,189 @@ describe('ScribeInactivityEngine (#4753)', () => {
     });
   });
 });
+
+describe('ScribeInactivityEngine: which wait an event starts, keeps or restarts', () => {
+  const REMOTE = { agentId: 'far', projectId: 'proj-r', machineId: REMOTE_MACHINE_ID };
+  const NEAR = { agentId: 'near', projectId: 'proj-l' };
+  const MINUTE = 60_000;
+
+  /** An engine that watches everything with one ten-minute rule of `kind`. Nothing is awake yet. */
+  function watching(kind: 'no_progress' | 'waiting_input' | 'queue_unpicked', targets: ScribeTarget[] = [{ kind: 'all_readable' }]) {
+    const storage = createMemoryStorage();
+    const h = createHarness({ storage });
+    h.engine.start();
+    h.engine.registerRule({ id: 'rule', scribeId: 'scribe-1', kind, thresholdMinutes: 10, targets, notifyOnHostOffline: false });
+    return { ...h, storage, waits: () => h.engine.listWaits(), savedWaits: () => storage.saved.at(-1)?.waits };
+  }
+  const deviceOffline = { type: 'device.offline', agentId: null, machineId: REMOTE_MACHINE_ID, deviceName: 'Mac Studio', deviceKind: 'computer', usage: null } as const;
+  const queued = { type: 'message.queue', messageId: 'm1', transport: 'annex', state: 'queued', queuedAt: null } as const;
+
+  it('records the rule, its Scribe, the project and the event that started a wait', () => {
+    const h = watching('no_progress');
+    const now = h.clock.now();
+    h.emitCollected({ type: 'turn.ended', outcome: 'completed', ...NEAR });
+
+    expect(h.waits()).toEqual([{
+      key: `rule|no_progress|${LOCAL_MACHINE_ID}|near|`, ruleId: 'rule', scribeId: 'scribe-1', kind: 'no_progress',
+      machineId: LOCAL_MACHINE_ID, remote: false, agentId: 'near', projectId: 'proj-l',
+      startedAt: now, dueAt: now + 10 * MINUTE, lastEvent: { type: 'turn.ended', ts: now, detail: 'completed' },
+    }]);
+    expect(h.savedWaits()).toEqual(h.waits());
+  });
+
+  it.each([
+    ['no_progress', { type: 'turn.ended', outcome: 'completed' }],
+    ['no_progress', { type: 'turn.started' }],
+    ['waiting_input', { type: 'agent.waiting', reason: 'question', pendingQuestion: null, pendingPermission: null }],
+    ['queue_unpicked', queued],
+  ] as const)('a %s rule ignores %o from an agent it does not cover, and other kinds of rule ignore it', (kind, event) => {
+    const h = watching(kind, [{ kind: 'agent', agentId: 'near' }]);
+    h.emitCollected({ ...event, ...NEAR, agentId: 'someone-else' });
+    expect(h.waits()).toEqual([]);
+    h.emitCollected({ ...event, ...NEAR });
+    expect(h.waits().map((w) => [w.kind, w.agentId])).toEqual([[kind, 'near']]);
+
+    const other = watching(kind === 'no_progress' ? 'queue_unpicked' : 'no_progress');
+    other.emitCollected({ ...event, ...NEAR });
+    expect(other.waits()).toEqual([]);
+  });
+
+  it('starts paused while the agent\'s computer is offline, and counts from its return', () => {
+    const h = watching('no_progress');
+    h.emitCollected(deviceOffline);
+    h.emitCollected({ type: 'turn.ended', outcome: 'completed', ...REMOTE });
+    expect(h.waits()).toEqual([expect.objectContaining({ remote: true, pausedAt: h.clock.now(), remainingMs: 10 * MINUTE })]);
+
+    h.remoteHostOnline.set(REMOTE_MACHINE_ID, true);
+    h.runningRemote.set(REMOTE_MACHINE_ID, new Map([['far', { name: 'far', projectId: 'proj-r' }]]));
+    h.clock.advance(60 * MINUTE);
+    expect(h.emittedAlerts).toEqual([]);
+    h.emitCollected({ type: 'device.online', agentId: null, machineId: REMOTE_MACHINE_ID, deviceName: 'Mac Studio', deviceKind: 'computer', usage: null });
+    h.clock.advance(9 * MINUTE);
+    expect(h.emittedAlerts).toEqual([]);
+    h.clock.advance(1 * MINUTE);
+    expect(h.emittedAlerts).toHaveLength(1);
+  });
+
+  it('does not pause an agent on this computer because another one is offline', () => {
+    const h = watching('no_progress');
+    h.emitCollected(deviceOffline);
+    h.emitCollected({ type: 'turn.ended', outcome: 'completed', ...NEAR });
+    expect(h.waits()[0]).not.toHaveProperty('pausedAt');
+  });
+
+  it.each([
+    ['known offline from an event', true, undefined, true],
+    ['reported offline by the connection', false, false, true],
+    ['online', false, true, false],
+    ['not known yet', false, undefined, false],
+  ])('a new rule on an awake agent whose computer is %s', (_name, sawOffline, online, paused) => {
+    const h = createHarness();
+    h.engine.start();
+    h.engine.registerRule({ id: 'other', kind: 'queue_unpicked', thresholdMinutes: 10, targets: [{ kind: 'all_readable' }], notifyOnHostOffline: false });
+    if (sawOffline) h.emitCollected(deviceOffline);
+    h.remoteHostOnline.set(REMOTE_MACHINE_ID, online);
+    h.runningRemote.set(REMOTE_MACHINE_ID, new Map([['far', { name: 'far', projectId: 'proj-r' }]]));
+    h.engine.registerRule({ id: 'rule', kind: 'no_progress', thresholdMinutes: 10, targets: [{ kind: 'all_readable' }], notifyOnHostOffline: false });
+
+    expect(h.engine.listWaits()).toHaveLength(1);
+    expect(h.engine.listWaits()[0].remainingMs).toBe(paused ? 10 * MINUTE : undefined);
+  });
+
+  it('keeps a saved countdown across a restart instead of starting it again', () => {
+    const storage = createMemoryStorage();
+    const clock = new FakeClock();
+    const first = createHarness({ storage, clock });
+    first.engine.start();
+    first.runningLocal.set('near', { name: 'near', projectId: 'proj-l' });
+    first.engine.registerRule({ id: 'rule', kind: 'no_progress', thresholdMinutes: 10, targets: [{ kind: 'all_readable' }], notifyOnHostOffline: false });
+    const [before] = first.engine.listWaits();
+    first.engine.stop();
+
+    clock.advance(4 * MINUTE);
+    const second = createHarness({ storage, clock });
+    second.runningLocal.set('near', { name: 'near', projectId: 'proj-l' });
+    second.engine.start();
+    expect(second.engine.listWaits()).toEqual([before]);
+  });
+
+  it('a started turn begins a countdown, but does not restart one that is running', () => {
+    const h = watching('no_progress');
+    const start = h.clock.now();
+    h.emitCollected({ type: 'turn.started', ...NEAR });
+    expect(h.savedWaits()).toEqual([expect.objectContaining({ startedAt: start, lastEvent: { type: 'turn.started', ts: start } })]);
+
+    h.clock.advance(3 * MINUTE);
+    h.emitCollected({ type: 'turn.started', ...NEAR });
+    const kept = [expect.objectContaining({ startedAt: start, dueAt: start + 10 * MINUTE, lastEvent: { type: 'turn.started', ts: start + 3 * MINUTE } })];
+    expect(h.waits()).toEqual(kept);
+    expect(h.savedWaits()).toEqual(kept);
+  });
+
+  it('a second question replaces the first in the alert without restarting its countdown', () => {
+    const h = watching('waiting_input');
+    h.runningLocal.set('near', { name: 'near', projectId: 'proj-l' });
+    const start = h.clock.now();
+    const ask = (prompt: string) => h.emitCollected({
+      type: 'agent.waiting', reason: 'question', pendingPermission: null, pendingQuestion: { questions: [{ header: null, prompt, options: [] }] }, ...NEAR,
+    });
+    ask('Which port?');
+    const saves = h.storage.saved.length;
+    h.clock.advance(6 * MINUTE);
+    ask('Which host?');
+    expect(h.storage.saved.length).toBe(saves + 1);
+    expect(h.waits()).toEqual([expect.objectContaining({ startedAt: start, lastEvent: { type: 'agent.waiting', ts: start + 6 * MINUTE, detail: 'question' } })]);
+
+    h.clock.advance(4 * MINUTE);
+    expect(h.emittedAlerts.map((a) => a.pendingQuestion?.questions[0].prompt)).toEqual(['Which host?']);
+  });
+
+  it.each([
+    ['the time the message was queued', -4 * MINUTE, -4 * MINUTE],
+    ['now, without that time', null, 0],
+    ['now, when that time is not a number', Number.NaN, 0],
+  ])('a queued message counts from %s', (_name, offset, expected) => {
+    const h = watching('queue_unpicked');
+    const now = h.clock.now();
+    h.emitCollected({ ...queued, ...NEAR, queuedAt: offset === null ? null : now + offset });
+    expect(h.waits()).toEqual([expect.objectContaining({
+      messageId: 'm1', transport: 'annex', startedAt: now + expected, dueAt: now + expected + 10 * MINUTE,
+      lastEvent: { type: 'message.queue', ts: now, detail: 'annex:queued' },
+    })]);
+  });
+
+  it.each([[4, 6], [25, 0]])('a message queued %i minutes ago for an offline computer has %i minutes left', (age, left) => {
+    const h = watching('queue_unpicked');
+    h.emitCollected(deviceOffline);
+    h.emitCollected({ ...queued, ...REMOTE, queuedAt: h.clock.now() - age * MINUTE });
+    expect(h.waits()[0].remainingMs).toBe(left * MINUTE);
+  });
+
+  it('tracks each queued message once, and stops only the one that was picked up', () => {
+    const h = watching('queue_unpicked');
+    h.emitCollected({ ...queued, ...NEAR });
+    h.emitCollected({ ...queued, ...NEAR, messageId: 'm2' });
+    h.emitCollected({ ...queued, ...NEAR, messageId: '' });
+    const first = h.waits();
+    expect(first.map((w) => w.messageId)).toEqual(['m1', 'm2']);
+
+    h.clock.advance(MINUTE);
+    h.emitCollected({ ...queued, ...NEAR });
+    expect(h.waits()).toEqual(first);
+
+    h.emitCollected({ ...queued, ...NEAR, state: 'delivered' });
+    expect(h.waits().map((w) => w.messageId)).toEqual(['m2']);
+  });
+
+  it('a commit without an agent restarts the countdowns of its own project and computer only', () => {
+    const h = watching('no_progress');
+    const start = h.clock.now();
+    const agents = [NEAR, { agentId: 'near-2', projectId: 'proj-l' }, { agentId: 'elsewhere', projectId: 'proj-x' }, { ...REMOTE, projectId: 'proj-l' }];
+    for (const agent of agents) h.emitCollected({ type: 'turn.ended', outcome: 'completed', ...agent });
+    h.clock.advance(5 * MINUTE);
+    h.emitCollected({ type: 'git.commit', branch: 'main', agentId: null, projectId: 'proj-l' });
+
+    expect(h.waits().map((w) => [w.agentId, w.startedAt - start])).toEqual([['near', 5 * MINUTE], ['near-2', 5 * MINUTE], ['elsewhere', 0], ['far', 0]]);
+    expect(h.waits()[0].lastEvent).toEqual({ type: 'git.commit', ts: start + 5 * MINUTE, detail: 'main' });
+  });
+});
