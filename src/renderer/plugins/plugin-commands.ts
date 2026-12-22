@@ -12,7 +12,8 @@ class PluginCommandRegistry {
     this.commands.set(commandId, handler);
     return {
       dispose: () => {
-        this.commands.delete(commandId);
+        // A later registration under the same id belongs to someone else.
+        if (this.commands.get(commandId) === handler) this.commands.delete(commandId);
       },
     };
   }

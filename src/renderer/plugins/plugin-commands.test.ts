@@ -33,6 +33,22 @@ describe('PluginCommandRegistry', () => {
     await expect(pluginCommandRegistry.execute('test.command')).rejects.toThrow();
   });
 
+  it('keeps a later registration when an earlier one is disposed', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const first = vi.fn();
+    const second = vi.fn();
+    const stale = pluginCommandRegistry.register('test.owned', first);
+    const current = pluginCommandRegistry.register('test.owned', second);
+
+    stale.dispose();
+    await pluginCommandRegistry.execute('test.owned');
+    expect(second).toHaveBeenCalled();
+
+    current.dispose();
+    expect(pluginCommandRegistry.has('test.owned')).toBe(false);
+    vi.restoreAllMocks();
+  });
+
   it('has() returns true for registered commands', () => {
     pluginCommandRegistry.register('test.exists', vi.fn());
     expect(pluginCommandRegistry.has('test.exists')).toBe(true);

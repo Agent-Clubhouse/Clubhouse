@@ -91,6 +91,27 @@ describe('fileState.setScope', () => {
   });
 });
 
+describe('fileState project ownership', () => {
+  beforeEach(() => fileState.reset());
+
+  it('keeps the root tabs of two projects apart', () => {
+    fileState.setScope(null, 'p1');
+    fileState.openTab('README.md');
+
+    expect(fileState.setScope(null, 'p2')).toBe(true);
+    expect(fileState.openTabs).toHaveLength(0);
+
+    fileState.setScope(null, 'p1');
+    expect(fileState.getActiveTab()?.filePath).toBe('README.md');
+  });
+
+  it('gives tabs opened before any viewer mounted to the first project that claims them', () => {
+    fileState.openTab('README.md');
+    fileState.setScope(null, 'p1');
+    expect(fileState.getActiveTab()?.filePath).toBe('README.md');
+  });
+});
+
 describe('tabStateKey', () => {
   it('keeps the original key for the project root', () => {
     expect(tabStateKey(null)).toBe('files:tabState');
