@@ -22,12 +22,13 @@ vi.mock('electron', async original => ({
   ipcMain: { handle: vi.fn() },
   BrowserWindow: { fromWebContents: () => ({}), getAllWindows: () => [] },
 }));
-vi.mock('../agent-system', () => ({ isAgentRunning: () => true, isAgentStopping: () => false }));
+vi.mock('../agent-system', () => ({ isAgentRunning: () => true, isAgentStopping: () => false, getRunningAgentIds: vi.fn(), checkAvailability: vi.fn(), listSessions: vi.fn() }));
 vi.mock('../helper-index', () => ({ listHelpersEverywhere: async () => [] }));
 vi.mock('../experimental-settings', () => ({ getSettings: () => ({ voiceDispatcher: true, voiceSpokenApprovals: true }), isGraduatedFeatureOn: () => false }));
 vi.mock('../app-event-sources', () => ({ knownAgent: () => ({ name: 'Fixture' }) }));
 vi.mock('../dispatcher/dispatcher-service', () => ({
   getDispatcherChatAgentId: () => 'chat', getDispatcherAgentId: () => 'controller', dispatcherDisplayName: () => 'Dispatcher',
+  setDispatcherEnabled: vi.fn(), setDispatcherModels: vi.fn(), setDispatcherPersonality: vi.fn(),
 }));
 vi.mock('../../util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn(), onWindowBroadcast: () => () => {} }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));

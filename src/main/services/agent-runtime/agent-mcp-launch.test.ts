@@ -50,6 +50,7 @@ vi.mock('../agent-config', () => ({
   peekDurableConfigs: vi.fn(async () => fixture.agents),
   getDurableConfig: vi.fn(async (_p: string, id: string) => fixture.agents.find((a) => a.id === id)),
   touchSessionEntry: vi.fn(async () => {}), updateDurableConfig: vi.fn(async () => {}),
+  renameDurable: vi.fn(), updateDurable: vi.fn(), readAgentIconData: vi.fn(), removeAgentIcon: vi.fn(), getWorktreeStatus: vi.fn(), getDisposeChecks: vi.fn(), getBackupInfo: vi.fn(),
 }));
 vi.mock('../agent-system', () => ({
   resolveOrchestrator: vi.fn(async (_p: string, id?: string) => id === 'copilot-cli' ? copilot : claude),
@@ -58,6 +59,7 @@ vi.mock('../agent-system', () => ({
   spawnAgent: vi.fn(async (options: { resume?: boolean; sessionId?: string; orchestrator?: OrchestratorProvider['id'] }) => {
     await deliverForSpawn(root, agent, options.orchestrator === 'claude-code' ? claude : copilot); await start(options); fixture.running = true;
   }),
+  getRunningAgentIds: vi.fn(), checkAvailability: vi.fn(), listSessions: vi.fn(),
 }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 // Delivery records what it writes in Clubhouse's data folder before writing, so that folder has to be writable.

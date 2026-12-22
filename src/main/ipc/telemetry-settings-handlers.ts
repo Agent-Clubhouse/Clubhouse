@@ -16,7 +16,8 @@ import {
   type TelemetryFilterPreset,
 } from '../../shared/telemetry/settings-types';
 import * as control from '../telemetry/control';
-import { booleanArg, objectArg, stringArg, withHostSender, withHostValidatedArgs, type ArgValidator } from './validation';
+import { booleanArg, objectArg, stringArg, withHostSender, type ArgValidator } from './validation';
+import { handle } from './handle';
 
 function invalid(argName: string, message: string): never {
   throw new Error(`Invalid argument ${argName}: ${message}`);
@@ -84,39 +85,23 @@ const backfillRangeArg: ArgValidator<BackfillRange> = (value, argName) => {
 
 export function registerTelemetrySettingsHandlers(): void {
   ipcMain.handle(IPC.TELEMETRY_SETTINGS.GET_STATUS, withHostSender(() => control.getStatus(), IPC.TELEMETRY_SETTINGS.GET_STATUS));
-  ipcMain.handle(IPC.TELEMETRY_SETTINGS.SAVE_AZURE, withHostValidatedArgs(
-    [stringArg({ minLength: 1, maxLength: 4096 }), ackArg],
-    (_e, connectionString, ack) => control.saveAzureConnectionString(connectionString, ack),
-    IPC.TELEMETRY_SETTINGS.SAVE_AZURE,
-  ));
+  handle(IPC.TELEMETRY_SETTINGS.SAVE_AZURE, [stringArg({ minLength: 1, maxLength: 4096 }), ackArg], control.saveAzureConnectionString);
   ipcMain.handle(IPC.TELEMETRY_SETTINGS.CLEAR_AZURE, withHostSender(() => control.clearAzureConnectionString(), IPC.TELEMETRY_SETTINGS.CLEAR_AZURE));
-  ipcMain.handle(IPC.TELEMETRY_SETTINGS.SAVE_OTLP, withHostValidatedArgs(
-    [otlpConfigArg, ackArg],
-    (_e, input, ack) => control.saveOtlpConfig(input, ack),
-    IPC.TELEMETRY_SETTINGS.SAVE_OTLP,
-  ));
+  handle(IPC.TELEMETRY_SETTINGS.SAVE_OTLP, [otlpConfigArg, ackArg], control.saveOtlpConfig);
   ipcMain.handle(IPC.TELEMETRY_SETTINGS.CLEAR_OTLP, withHostSender(() => control.clearOtlpConfig(), IPC.TELEMETRY_SETTINGS.CLEAR_OTLP));
-  ipcMain.handle(IPC.TELEMETRY_SETTINGS.SET_ENABLED, withHostValidatedArgs(
-    [destinationArg, booleanArg(), ackArg],
-    (_e, destination, enabled, ack) => control.setEnabled(destination, enabled, ack),
-    IPC.TELEMETRY_SETTINGS.SET_ENABLED,
-  ));
-  ipcMain.handle(IPC.TELEMETRY_SETTINGS.SET_FILTER, withHostValidatedArgs(
-    [destinationArg, levelArg, presetArg],
-    (_e, destination, level, preset) => control.setFilter(destination, level, preset),
-    IPC.TELEMETRY_SETTINGS.SET_FILTER,
-  ));
-  ipcMain.handle(IPC.TELEMETRY_SETTINGS.SET_ADVANCED, withHostValidatedArgs([advancedArg], (_e, input) => control.setAdvanced(input), IPC.TELEMETRY_SETTINGS.SET_ADVANCED));
-  ipcMain.handle(IPC.TELEMETRY_SETTINGS.SEND_TEST, withHostValidatedArgs([destinationArg], (_e, destination) => control.sendTest(destination), IPC.TELEMETRY_SETTINGS.SEND_TEST));
+  handle(IPC.TELEMETRY_SETTINGS.SET_ENABLED, [destinationArg, booleanArg(), ackArg], control.setEnabled);
+  handle(IPC.TELEMETRY_SETTINGS.SET_FILTER, [destinationArg, levelArg, presetArg], control.setFilter);
+  handle(IPC.TELEMETRY_SETTINGS.SET_ADVANCED, [advancedArg], control.setAdvanced);
+  handle(IPC.TELEMETRY_SETTINGS.SEND_TEST, [destinationArg], control.sendTest);
   ipcMain.handle(IPC.TELEMETRY_SETTINGS.GET_PREVIEW, withHostSender(() => control.getPreview(), IPC.TELEMETRY_SETTINGS.GET_PREVIEW));
   ipcMain.handle(IPC.TELEMETRY_SETTINGS.RESET_ID, withHostSender(() => control.resetInstallId(), IPC.TELEMETRY_SETTINGS.RESET_ID));
   ipcMain.handle(IPC.TELEMETRY_SETTINGS.CLEAR_OFFLINE, withHostSender(() => control.clearOfflineQueue(), IPC.TELEMETRY_SETTINGS.CLEAR_OFFLINE));
   ipcMain.handle(IPC.TELEMETRY_SETTINGS.DELETE_LOCAL_DATA, withHostSender(() => control.deleteLocalData(), IPC.TELEMETRY_SETTINGS.DELETE_LOCAL_DATA));
   ipcMain.handle(IPC.TELEMETRY_SETTINGS.RESUME, withHostSender(() => control.resumeExport(), IPC.TELEMETRY_SETTINGS.RESUME));
   // Backfill on connect (#2920): nothing is sent until the user starts it.
-  ipcMain.handle(IPC.TELEMETRY_SETTINGS.BACKFILL_OFFER, withHostValidatedArgs([destinationArg], (_e, destination) => backfill.getBackfillOffer(destination), IPC.TELEMETRY_SETTINGS.BACKFILL_OFFER));
-  ipcMain.handle(IPC.TELEMETRY_SETTINGS.BACKFILL_START, withHostValidatedArgs([destinationArg, backfillRangeArg], (_e, destination, range) => backfill.startBackfill(destination, range), IPC.TELEMETRY_SETTINGS.BACKFILL_START));
-  ipcMain.handle(IPC.TELEMETRY_SETTINGS.BACKFILL_CANCEL, withHostValidatedArgs([destinationArg], (_e, destination) => backfill.cancelBackfill(destination), IPC.TELEMETRY_SETTINGS.BACKFILL_CANCEL));
-  ipcMain.handle(IPC.TELEMETRY_SETTINGS.BACKFILL_STATUS, withHostValidatedArgs([destinationArg], (_e, destination) => backfill.getBackfillStatus(destination), IPC.TELEMETRY_SETTINGS.BACKFILL_STATUS));
-  ipcMain.handle(IPC.TELEMETRY_SETTINGS.BACKFILL_DISMISS, withHostValidatedArgs([destinationArg], (_e, destination) => backfill.dismissBackfill(destination), IPC.TELEMETRY_SETTINGS.BACKFILL_DISMISS));
+  handle(IPC.TELEMETRY_SETTINGS.BACKFILL_OFFER, [destinationArg], backfill.getBackfillOffer);
+  handle(IPC.TELEMETRY_SETTINGS.BACKFILL_START, [destinationArg, backfillRangeArg], backfill.startBackfill);
+  handle(IPC.TELEMETRY_SETTINGS.BACKFILL_CANCEL, [destinationArg], backfill.cancelBackfill);
+  handle(IPC.TELEMETRY_SETTINGS.BACKFILL_STATUS, [destinationArg], backfill.getBackfillStatus);
+  handle(IPC.TELEMETRY_SETTINGS.BACKFILL_DISMISS, [destinationArg], backfill.dismissBackfill);
 }

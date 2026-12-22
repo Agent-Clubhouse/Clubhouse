@@ -188,6 +188,7 @@ vi.mock('../services/log-settings', () => ({
 
 vi.mock('../services/agent-system', () => ({
   resolveOrchestrator: vi.fn(async () => ({})),
+  getRunningAgentIds: vi.fn(), checkAvailability: vi.fn(), listSessions: vi.fn(),
 }));
 
 vi.mock('../services/annex-server', () => ({
@@ -224,6 +225,7 @@ vi.mock('../services/agent-config', () => ({
   onDurableCreationEvent: vi.fn(() => () => {}),
   listDurable: vi.fn(async () => []),
   onAgentConfigChanged: vi.fn(() => () => undefined),
+  renameDurable: vi.fn(), updateDurable: vi.fn(), readAgentIconData: vi.fn(), removeAgentIcon: vi.fn(), getWorktreeStatus: vi.fn(), getDisposeChecks: vi.fn(), getBackupInfo: vi.fn(),
 }));
 
 // ── Service mocks (process-handlers deps) ──────────────────────────────
@@ -290,6 +292,7 @@ vi.mock('../services/git-service', () => ({
   diff: vi.fn(() => ''),
   stash: vi.fn(),
   stashPop: vi.fn(),
+  discardFile: vi.fn(), pushUpstream: vi.fn(), isInsideGitRepo: vi.fn(),
 }));
 
 // ── Service mocks (agent-handlers deps) ────────────────────────────────
@@ -386,6 +389,7 @@ vi.mock('../services/custom-marketplace-service', () => ({
   add: vi.fn(),
   remove: vi.fn(),
   toggle: vi.fn(),
+  addCustomMarketplace: vi.fn(), removeCustomMarketplace: vi.fn(), toggleCustomMarketplace: vi.fn(),
 }));
 
 // ── Window-handlers: mock the theme helpers it imports ──────────────────

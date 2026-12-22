@@ -1,9 +1,10 @@
-import { ipcMain, shell } from 'electron';
+import { shell } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import * as gitService from '../services/git-service';
 import { getGithubRef } from '../services/github-ref-service';
 import type { GithubRefKind } from '../../shared/github-ref';
-import { booleanArg, numberArg, stringArg, withHostValidatedArgs } from './validation';
+import { booleanArg, numberArg, stringArg } from './validation';
+import { handle } from './handle';
 
 function deferInvocation<Result>(operation: () => Promise<Result> | Result): Promise<Result> {
   return new Promise((resolve, reject) => {
@@ -17,134 +18,73 @@ function deferInvocation<Result>(operation: () => Promise<Result> | Result): Pro
 
 export function registerGitHandlers(): void {
   // Only the profiled local UI reads coalesce; remote and effect reads stay independent.
-  ipcMain.handle(IPC.GIT.INFO, withHostValidatedArgs([stringArg()], async (_event, dirPath: string) => {
-    return deferInvocation(() => gitService.getGitInfo(dirPath, undefined, true));
-  }, IPC.GIT.INFO));
+  handle(IPC.GIT.INFO, [stringArg()], (dirPath) => deferInvocation(() => gitService.getGitInfo(dirPath, undefined, true)));
+  handle(IPC.GIT.CHECKOUT, [stringArg(), stringArg()], gitService.checkout);
+  handle(IPC.GIT.STAGE, [stringArg(), stringArg()], gitService.stage);
+  handle(IPC.GIT.UNSTAGE, [stringArg(), stringArg()], gitService.unstage);
+  handle(IPC.GIT.STAGE_ALL, [stringArg()], gitService.stageAll);
+  handle(IPC.GIT.UNSTAGE_ALL, [stringArg()], gitService.unstageAll);
+  handle(IPC.GIT.DISCARD, [stringArg(), stringArg(), booleanArg()], gitService.discardFile);
+  handle(IPC.GIT.COMMIT, [stringArg(), stringArg({ minLength: 0 })], gitService.commit);
+  handle(IPC.GIT.PUSH, [stringArg()], gitService.push);
+  handle(IPC.GIT.PULL, [stringArg()], gitService.pull);
 
-  ipcMain.handle(IPC.GIT.CHECKOUT, withHostValidatedArgs([stringArg(), stringArg()], (_event, dirPath: string, branch: string) => {
-    return gitService.checkout(dirPath, branch);
-  }, IPC.GIT.CHECKOUT));
+  handle(IPC.GIT.DIFF, [
+    stringArg(),
+    stringArg(),
+    booleanArg(),
+    stringArg({ optional: true }),
+    (value, argName): 'repo' | 'cwd' | undefined => {
+      if (value === undefined) return undefined;
+      if (value === 'repo' || value === 'cwd') return value;
+      throw new Error(`${argName} must be 'repo' or 'cwd'`);
+    },
+  ], (dirPath, filePath, staged, base, pathScope?: 'repo' | 'cwd') => pathScope
+      ? gitService.getFileDiff(dirPath, filePath, staged, base, undefined, pathScope)
+      : gitService.getFileDiff(dirPath, filePath, staged, base));
 
-  ipcMain.handle(IPC.GIT.STAGE, withHostValidatedArgs([stringArg(), stringArg()], (_event, dirPath: string, filePath: string) => {
-    return gitService.stage(dirPath, filePath);
-  }, IPC.GIT.STAGE));
+  handle(IPC.GIT.STASH, [stringArg()], gitService.stash);
+  handle(IPC.GIT.STASH_POP, [stringArg()], gitService.stashPop);
+  handle(IPC.GIT.LIST_WORKTREES, [stringArg()], (dirPath) => deferInvocation(() => gitService.listWorktrees(dirPath)));
 
-  ipcMain.handle(IPC.GIT.UNSTAGE, withHostValidatedArgs([stringArg(), stringArg()], (_event, dirPath: string, filePath: string) => {
-    return gitService.unstage(dirPath, filePath);
-  }, IPC.GIT.UNSTAGE));
-
-  ipcMain.handle(IPC.GIT.STAGE_ALL, withHostValidatedArgs([stringArg()], (_event, dirPath: string) => {
-    return gitService.stageAll(dirPath);
-  }, IPC.GIT.STAGE_ALL));
-
-  ipcMain.handle(IPC.GIT.UNSTAGE_ALL, withHostValidatedArgs([stringArg()], (_event, dirPath: string) => {
-    return gitService.unstageAll(dirPath);
-  }, IPC.GIT.UNSTAGE_ALL));
-
-  ipcMain.handle(IPC.GIT.DISCARD, withHostValidatedArgs([stringArg(), stringArg(), booleanArg()], (_event, dirPath: string, filePath: string, isUntracked: boolean) => {
-    return gitService.discardFile(dirPath, filePath, isUntracked);
-  }, IPC.GIT.DISCARD));
-
-  ipcMain.handle(IPC.GIT.COMMIT, withHostValidatedArgs([stringArg(), stringArg({ minLength: 0 })], (_event, dirPath: string, message: string) => {
-    return gitService.commit(dirPath, message);
-  }, IPC.GIT.COMMIT));
-
-  ipcMain.handle(IPC.GIT.PUSH, withHostValidatedArgs([stringArg()], (_event, dirPath: string) => {
-    return gitService.push(dirPath);
-  }, IPC.GIT.PUSH));
-
-  ipcMain.handle(IPC.GIT.PULL, withHostValidatedArgs([stringArg()], (_event, dirPath: string) => {
-    return gitService.pull(dirPath);
-  }, IPC.GIT.PULL));
-
-  ipcMain.handle(IPC.GIT.DIFF, withHostValidatedArgs(
-    [
-      stringArg(),
-      stringArg(),
-      booleanArg(),
-      stringArg({ optional: true }),
-      (value, argName): 'repo' | 'cwd' | undefined => {
-        if (value === undefined) return undefined;
-        if (value === 'repo' || value === 'cwd') return value;
-        throw new Error(`${argName} must be 'repo' or 'cwd'`);
-      },
-    ],
-    (_event, dirPath: string, filePath: string, staged: boolean, base?: string, pathScope?: 'repo' | 'cwd') => {
-      return pathScope
-        ? gitService.getFileDiff(dirPath, filePath, staged, base, undefined, pathScope)
-        : gitService.getFileDiff(dirPath, filePath, staged, base);
-    }, IPC.GIT.DIFF,
-  ));
-
-  ipcMain.handle(IPC.GIT.STASH, withHostValidatedArgs([stringArg()], (_event, dirPath: string) => {
-    return gitService.stash(dirPath);
-  }, IPC.GIT.STASH));
-
-  ipcMain.handle(IPC.GIT.STASH_POP, withHostValidatedArgs([stringArg()], (_event, dirPath: string) => {
-    return gitService.stashPop(dirPath);
-  }, IPC.GIT.STASH_POP));
-
-  ipcMain.handle(IPC.GIT.LIST_WORKTREES, withHostValidatedArgs([stringArg()], async (_event, dirPath: string) => {
-    return deferInvocation(() => gitService.listWorktrees(dirPath));
-  }, IPC.GIT.LIST_WORKTREES));
-
-  ipcMain.handle(IPC.GIT.LOG, withHostValidatedArgs(
+  handle(IPC.GIT.LOG,
     [stringArg(), numberArg({ integer: true, min: 1, optional: true }), numberArg({ integer: true, min: 0, optional: true })],
-    async (_event, dirPath: string, limit?: number, offset?: number) => {
-      return deferInvocation(() => gitService.getLog(dirPath, limit, offset));
-    }, IPC.GIT.LOG,
-  ));
+    (dirPath, limit, offset) => deferInvocation(() => gitService.getLog(dirPath, limit, offset)));
 
-  ipcMain.handle(IPC.GIT.SHOW_COMMIT, withHostValidatedArgs([stringArg(), stringArg()], async (_event, dirPath: string, hash: string) => {
-    return deferInvocation(() => gitService.showCommit(dirPath, hash));
-  }, IPC.GIT.SHOW_COMMIT));
+  handle(IPC.GIT.SHOW_COMMIT, [stringArg(), stringArg()], (dirPath, hash) => deferInvocation(() => gitService.showCommit(dirPath, hash)));
 
-  ipcMain.handle(IPC.GIT.COMMIT_DIFF, withHostValidatedArgs([stringArg(), stringArg(), stringArg()], async (_event, dirPath: string, hash: string, filePath: string) => {
-    return deferInvocation(() => gitService.getCommitFileDiff(dirPath, hash, filePath));
-  }, IPC.GIT.COMMIT_DIFF));
+  handle(IPC.GIT.COMMIT_DIFF,
+    [stringArg(), stringArg(), stringArg()],
+    (dirPath, hash, filePath) => deferInvocation(() => gitService.getCommitFileDiff(dirPath, hash, filePath)));
 
-  ipcMain.handle(IPC.GIT.HEAD_SHA, withHostValidatedArgs([stringArg()], async (_event, dirPath: string) => {
-    return deferInvocation(() => gitService.getHeadSha(dirPath));
-  }, IPC.GIT.HEAD_SHA));
+  handle(IPC.GIT.HEAD_SHA, [stringArg()], (dirPath) => deferInvocation(() => gitService.getHeadSha(dirPath)));
 
-  ipcMain.handle(IPC.GIT.DIFF_NUMSTAT, withHostValidatedArgs(
+  handle(IPC.GIT.DIFF_NUMSTAT,
     [stringArg(), stringArg({ optional: true, maxLength: 256 })],
-    async (_event, dirPath: string, base?: string) => {
-      return deferInvocation(() => gitService.getDiffNumstat(dirPath, base, undefined, true));
-    }, IPC.GIT.DIFF_NUMSTAT,
-  ));
-  ipcMain.handle(IPC.GIT.BRANCH_CHANGES, withHostValidatedArgs([stringArg(), stringArg({ optional: true, maxLength: 256 }), booleanArg({ optional: true })], async (_event, dirPath: string, base?: string, counts?: boolean) => {
-    return deferInvocation(() => gitService.getBranchChanges(dirPath, base, !!counts, undefined, true));
-  }, IPC.GIT.BRANCH_CHANGES));
+    (dirPath, base) => deferInvocation(() => gitService.getDiffNumstat(dirPath, base, undefined, true)));
+  handle(IPC.GIT.BRANCH_CHANGES,
+    [stringArg(), stringArg({ optional: true, maxLength: 256 }), booleanArg({ optional: true })],
+    (dirPath, base, counts) => deferInvocation(() => gitService.getBranchChanges(dirPath, base, !!counts, undefined, true)));
 
-  ipcMain.handle(IPC.GIT.BRANCH_LOG, withHostValidatedArgs([stringArg(), stringArg({ optional: true, maxLength: 256 })], async (_event, dirPath: string, base?: string) => {
-    return deferInvocation(() => gitService.getBranchLog(dirPath, base));
-  }, IPC.GIT.BRANCH_LOG));
+  handle(IPC.GIT.BRANCH_LOG,
+    [stringArg(), stringArg({ optional: true, maxLength: 256 })],
+    (dirPath, base) => deferInvocation(() => gitService.getBranchLog(dirPath, base)));
 
-  ipcMain.handle(IPC.GIT.BRANCH_FILE_PATCH, withHostValidatedArgs([stringArg(), stringArg(), stringArg({ optional: true, maxLength: 256 })], async (_event, dirPath: string, filePath: string, base?: string) => {
-    return deferInvocation(() => gitService.getBranchFilePatch(dirPath, filePath, base));
-  }, IPC.GIT.BRANCH_FILE_PATCH));
+  handle(IPC.GIT.BRANCH_FILE_PATCH,
+    [stringArg(), stringArg(), stringArg({ optional: true, maxLength: 256 })],
+    (dirPath, filePath, base) => deferInvocation(() => gitService.getBranchFilePatch(dirPath, filePath, base)));
 
-  ipcMain.handle(IPC.GIT.PULL_REQUEST_INFO, withHostValidatedArgs([stringArg()], async (_event, dirPath: string) => {
-    return deferInvocation(() => gitService.getPullRequestInfo(dirPath));
-  }, IPC.GIT.PULL_REQUEST_INFO));
-
-  ipcMain.handle(IPC.GIT.PUSH_BRANCH, withHostValidatedArgs([stringArg()], (_event, dirPath: string) => {
-    return gitService.pushUpstream(dirPath);
-  }, IPC.GIT.PUSH_BRANCH));
+  handle(IPC.GIT.PULL_REQUEST_INFO, [stringArg()], (dirPath) => deferInvocation(() => gitService.getPullRequestInfo(dirPath)));
+  handle(IPC.GIT.PUSH_BRANCH, [stringArg()], gitService.pushUpstream);
 
   // Opens only this repo's GitHub pull request or compare page (checked in openPullRequest).
-  ipcMain.handle(IPC.GIT.OPEN_PULL_REQUEST, withHostValidatedArgs([stringArg(), stringArg({ maxLength: 2048 })], (_event, dirPath: string, url: string) => {
-    return gitService.openPullRequest(dirPath, url, (u) => shell.openExternal(u));
-  }, IPC.GIT.OPEN_PULL_REQUEST));
+  handle(IPC.GIT.OPEN_PULL_REQUEST,
+    [stringArg(), stringArg({ maxLength: 2048 })],
+    (dirPath, url) => gitService.openPullRequest(dirPath, url, (u) => shell.openExternal(u)));
 
-  ipcMain.handle(IPC.GIT.GITHUB_REPO, withHostValidatedArgs([stringArg()], async (_event, dirPath: string) => {
-    return deferInvocation(() => gitService.getGithubRepo(dirPath, true));
-  }, IPC.GIT.GITHUB_REPO));
+  handle(IPC.GIT.GITHUB_REPO, [stringArg()], (dirPath) => deferInvocation(() => gitService.getGithubRepo(dirPath, true)));
 
   // The service validates repo, kind and id before anything reaches gh.
-  ipcMain.handle(IPC.GIT.GITHUB_REF, withHostValidatedArgs(
-    [stringArg({ maxLength: 201 }), stringArg({ maxLength: 16 }), stringArg({ maxLength: 40 })],
-    (_event, repo: string, kind: string, id: string) => getGithubRef(repo, kind as GithubRefKind, id), IPC.GIT.GITHUB_REF,
-  ));
+  handle(IPC.GIT.GITHUB_REF, [stringArg({ maxLength: 201 }), stringArg({ maxLength: 16 }), stringArg({ maxLength: 40 })],
+    (repo, kind, id) => getGithubRef(repo, kind as GithubRefKind, id));
 }

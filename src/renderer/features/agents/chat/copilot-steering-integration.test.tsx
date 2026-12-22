@@ -17,7 +17,7 @@ vi.mock('electron', () => ({
 }));
 vi.mock('../../../../main/services/agent-runtime', () => ({ getAgentRuntime: () => bridge.runtime, onChatEvent: () => () => {}, readChatTranscript: vi.fn(), listChatSessions: vi.fn() }));
 vi.mock('../../../../main/services/agent-runtime/chat-transcript', () => ({ appendChatEvent: async (e: ChatEvent) => { bridge.events.push(e); }, readChatTranscript: async () => [] }));
-vi.mock('../../../../main/services/agent-runtime/checkpoint-tracker', () => ({ isRevertRunning: async () => false }));
+vi.mock('../../../../main/services/agent-runtime/checkpoint-tracker', () => ({ isRevertRunning: async () => false, listTurns: vi.fn(), undoRevert: vi.fn() }));
 vi.mock('../../../../main/services/agent-runtime/chat-status-bridge', () => ({ createStatusBridge: () => ({ handle: vi.fn() }) }));
 vi.mock('../../../../main/services/agent-runtime/handshake-retry', () => ({ retryAgentHandshake: vi.fn() }));
 vi.mock('../../../../main/services/agent-runtime/runtime-info', () => ({ getAgentRuntimeInfo: vi.fn() }));

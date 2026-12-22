@@ -16,7 +16,8 @@ import { readLaunchWrapper, writeLaunchWrapper, readMcpCatalog, writeMcpCatalog,
 import { appLog } from '../services/log-service';
 import { isInsideGitRepo } from '../services/git-service';
 import { tel } from '../telemetry/facade';
-import { arrayArg, numberArg, objectArg, stringArg, withHostSender, withHostValidatedArgs } from './validation';
+import { arrayArg, numberArg, objectArg, stringArg, withHostSender } from './validation';
+import { handle } from './handle';
 import { assertAllowedPath } from '../services/path-sandbox';
 import type { IpcResponse } from '../../shared/ipc-types';
 import { applyProjectStateChange, hydrateProjectState, onProjectStateChange } from '../services/project-state-store';
@@ -44,43 +45,35 @@ function forwardProjectChanges(): void {
 export function registerProjectHandlers(): void {
   registerProjectImportHandlers();
   projectLinksStore().onChange(() => broadcastToAllWindows(IPC.PROJECT.LINKS_CHANGED, projectLinksStore().view()));
-  ipcMain.handle(IPC.PROJECT.LINKS_HYDRATE, withHostValidatedArgs([objectArg()], (_event, legacy) => hydrateProjectLinks(legacy), IPC.PROJECT.LINKS_HYDRATE));
-  ipcMain.handle(IPC.PROJECT.LINKS_APPLY, withHostValidatedArgs([objectArg()], (_event, op) => changeProjectLinks(op), IPC.PROJECT.LINKS_APPLY));
-  ipcMain.handle(IPC.PROJECT.GET_HANDOFF_TRANSFER_BOUNDS, withHostValidatedArgs([stringArg({ maxLength: 128 })], (_event, id) => getHandoffTransferBounds(id), IPC.PROJECT.GET_HANDOFF_TRANSFER_BOUNDS));
-  ipcMain.handle(IPC.PROJECT.SET_HANDOFF_TRANSFER_BOUNDS, withHostValidatedArgs([stringArg({ maxLength: 128 }), objectArg()], (_event, id, bounds) => setHandoffTransferBounds(id, bounds), IPC.PROJECT.SET_HANDOFF_TRANSFER_BOUNDS));
-  ipcMain.handle(IPC.PROJECT.GET_HANDOFF_SECRET_SETTINGS, withHostValidatedArgs([stringArg({ maxLength: 128 })], (_event, id) => getHandoffSecretSettings(id), IPC.PROJECT.GET_HANDOFF_SECRET_SETTINGS));
-  ipcMain.handle(IPC.PROJECT.SET_HANDOFF_SECRET_SETTINGS, withHostValidatedArgs([stringArg({ maxLength: 128 }), arrayArg(stringArg({ maxLength: 1024 }), { maxLength: HANDOFF_SECRET_MAX_PATHS })], (_event, id, names) => setHandoffSecretSettings(id, names), IPC.PROJECT.SET_HANDOFF_SECRET_SETTINGS));
+  handle(IPC.PROJECT.LINKS_HYDRATE, [objectArg()], hydrateProjectLinks);
+  handle(IPC.PROJECT.LINKS_APPLY, [objectArg()], changeProjectLinks);
+  handle(IPC.PROJECT.GET_HANDOFF_TRANSFER_BOUNDS, [stringArg({ maxLength: 128 })], getHandoffTransferBounds);
+  handle(IPC.PROJECT.SET_HANDOFF_TRANSFER_BOUNDS, [stringArg({ maxLength: 128 }), objectArg()], setHandoffTransferBounds);
+  handle(IPC.PROJECT.GET_HANDOFF_SECRET_SETTINGS, [stringArg({ maxLength: 128 })], getHandoffSecretSettings);
+  handle(IPC.PROJECT.SET_HANDOFF_SECRET_SETTINGS,
+    [stringArg({ maxLength: 128 }), arrayArg(stringArg({ maxLength: 1024 }), { maxLength: HANDOFF_SECRET_MAX_PATHS })],
+    setHandoffSecretSettings);
   // Pins, inactive marks and activity (#2458). Every window, and Annex, hears each change.
   onProjectStateChange((change) => broadcastToAllWindows(IPC.PROJECT.STATE_CHANGED, change));
   // Linked copies on other computers share Pin and Mark inactive.
   startLinkedProjectStateService();
   forwardProjectChanges();
 
-  ipcMain.handle(IPC.PROJECT.STATE_HYDRATE, withHostValidatedArgs([objectArg()], (_event, legacy: unknown) =>
-    hydrateProjectState(legacy), IPC.PROJECT.STATE_HYDRATE,
-  ));
+  handle(IPC.PROJECT.STATE_HYDRATE, [objectArg()], hydrateProjectState);
 
-  ipcMain.handle(IPC.PROJECT.STATE_APPLY, withHostValidatedArgs(
-    [stringArg({ maxLength: 128 }), numberArg({ integer: true, min: 1 }), objectArg()],
-    (_event, clientId: string, seq: number, rawOp: unknown) => {
-      const op = parseProjectStateOp(rawOp);
-      if (!op) throw new Error('Invalid project state op');
-      applyProjectStateChange(op, { clientId, seq });
-    }, IPC.PROJECT.STATE_APPLY,
-  ));
+  handle(IPC.PROJECT.STATE_APPLY, [stringArg({ maxLength: 128 }), numberArg({ integer: true, min: 1 }), objectArg()], (clientId, seq, rawOp: unknown) => {
+    const op = parseProjectStateOp(rawOp);
+    if (!op) throw new Error('Invalid project state op');
+    applyProjectStateChange(op, { clientId, seq });
+  });
 
   ipcMain.handle(IPC.PROJECT.LIST, withHostSender(async () => {
     return projectStore.list();
   }, IPC.PROJECT.LIST));
 
   // A folder that's already a project returns that project (#3236), which the window selects.
-  ipcMain.handle(IPC.PROJECT.ADD, withHostValidatedArgs([stringArg()], async (_event, dirPath: string) =>
-    (await registerProjectFolder(dirPath)).project, IPC.PROJECT.ADD,
-  ));
-
-  ipcMain.handle(IPC.PROJECT.REMOVE, withHostValidatedArgs([stringArg()], (_event, id: string) =>
-    tel.flow('clubhouse.project.remove', {}, () => projectStore.remove(id)), IPC.PROJECT.REMOVE,
-  ));
+  handle(IPC.PROJECT.ADD, [stringArg()], async (dirPath) => (await registerProjectFolder(dirPath)).project);
+  handle(IPC.PROJECT.REMOVE, [stringArg()], (id) => tel.flow('clubhouse.project.remove', {}, () => projectStore.remove(id)));
 
   ipcMain.handle(IPC.PROJECT.PICK_DIR, withHostSender(async (): Promise<IpcResponse<typeof IPC.PROJECT.PICK_DIR>> => {
     const win = BrowserWindow.getFocusedWindow();
@@ -95,13 +88,10 @@ export function registerProjectHandlers(): void {
 
   ipcMain.handle(IPC.PROJECT.REPO_KEYS, withHostSender(async () => repoKeysFor(await projectStore.list()), IPC.PROJECT.REPO_KEYS));
 
-  ipcMain.handle(IPC.PROJECT.CHECK_GIT, withHostValidatedArgs([stringArg()], async (_event, dirPath: string) => {
-    return isInsideGitRepo(dirPath);
-  }, IPC.PROJECT.CHECK_GIT));
+  handle(IPC.PROJECT.CHECK_GIT, [stringArg()], isInsideGitRepo);
 
   // execSync blocks the main process; the span makes that cost visible (spec §4.7).
-  ipcMain.handle(IPC.PROJECT.GIT_INIT, withHostValidatedArgs([stringArg()], (_event, dirPath: string) =>
-    tel.flow('clubhouse.project.git_init', {}, () => {
+  handle(IPC.PROJECT.GIT_INIT, [stringArg()], (dirPath) => tel.flow('clubhouse.project.git_init', {}, () => {
       try {
         execSync('git init', { cwd: dirPath, encoding: 'utf-8' });
         return true;
@@ -111,14 +101,11 @@ export function registerProjectHandlers(): void {
         });
         return false;
       }
-    }, { classify: (ok) => (ok ? 'ok' : { error: 'git_init_failed' }) }), IPC.PROJECT.GIT_INIT,
-  ));
+    }, { classify: (ok) => (ok ? 'ok' : { error: 'git_init_failed' }) }));
 
-  ipcMain.handle(IPC.PROJECT.UPDATE, withHostValidatedArgs([stringArg(), objectArg<Record<string, unknown>>()], async (_event, id: string, updates: Record<string, unknown>) => {
-    return projectStore.update(id, updates as any);
-  }, IPC.PROJECT.UPDATE));
+  handle(IPC.PROJECT.UPDATE, [stringArg(), objectArg()], projectStore.update);
 
-  ipcMain.handle(IPC.PROJECT.PICK_ICON, withHostValidatedArgs([stringArg()], async (_event, projectId: string) => {
+  handle(IPC.PROJECT.PICK_ICON, [stringArg()], async (projectId) => {
     const win = BrowserWindow.getFocusedWindow();
     if (!win) return null;
     const result = await dialog.showOpenDialog(win, {
@@ -128,15 +115,10 @@ export function registerProjectHandlers(): void {
     });
     if (result.canceled || result.filePaths.length === 0) return null;
     return projectStore.setIcon(projectId, result.filePaths[0]);
-  }, IPC.PROJECT.PICK_ICON));
+  });
 
-  ipcMain.handle(IPC.PROJECT.REORDER, withHostValidatedArgs([arrayArg(stringArg())], async (_event, orderedIds: string[]) => {
-    return projectStore.reorder(orderedIds);
-  }, IPC.PROJECT.REORDER));
-
-  ipcMain.handle(IPC.PROJECT.READ_ICON, withHostValidatedArgs([stringArg()], async (_event, filename: string) => {
-    return projectStore.readIconData(filename);
-  }, IPC.PROJECT.READ_ICON));
+  handle(IPC.PROJECT.REORDER, [arrayArg(stringArg())], projectStore.reorder);
+  handle(IPC.PROJECT.READ_ICON, [stringArg()], projectStore.readIconData);
 
   ipcMain.handle(IPC.PROJECT.PICK_IMAGE, withHostSender(async () => {
     const win = BrowserWindow.getFocusedWindow();
@@ -158,11 +140,9 @@ export function registerProjectHandlers(): void {
     return `data:${mime};base64,${data.toString('base64')}`;
   }, IPC.PROJECT.PICK_IMAGE));
 
-  ipcMain.handle(IPC.PROJECT.SAVE_CROPPED_ICON, withHostValidatedArgs([stringArg(), stringArg({ maxLength: ICON_DATA_URL_MAX_LENGTH })], async (_event, projectId: string, dataUrl: string) => {
-    return projectStore.saveCroppedIcon(projectId, dataUrl);
-  }, IPC.PROJECT.SAVE_CROPPED_ICON));
+  handle(IPC.PROJECT.SAVE_CROPPED_ICON, [stringArg(), stringArg({ maxLength: ICON_DATA_URL_MAX_LENGTH })], projectStore.saveCroppedIcon);
 
-  ipcMain.handle(IPC.PROJECT.LIST_CLUBHOUSE_FILES, withHostValidatedArgs([stringArg()], async (_event, projectPath: string): Promise<string[]> => {
+  handle(IPC.PROJECT.LIST_CLUBHOUSE_FILES, [stringArg()], async (projectPath) => {
     await assertAllowedPath(projectPath);
     const clubhouseDir = path.join(projectPath, '.clubhouse');
     try {
@@ -192,9 +172,9 @@ export function registerProjectHandlers(): void {
       });
       return [];
     }
-  }, IPC.PROJECT.LIST_CLUBHOUSE_FILES));
+  });
 
-  ipcMain.handle(IPC.PROJECT.RESET_PROJECT, withHostValidatedArgs([stringArg()], async (_event, projectPath: string): Promise<boolean> => {
+  handle(IPC.PROJECT.RESET_PROJECT, [stringArg()], async (projectPath) => {
     await assertAllowedPath(projectPath);
     const clubhouseDir = path.join(projectPath, '.clubhouse');
     try { await fsp.access(clubhouseDir); } catch { return true; }
@@ -204,9 +184,9 @@ export function registerProjectHandlers(): void {
       appLog('core:project', 'error', 'Failed to reset project directory', { meta: { projectPath, error: err instanceof Error ? err.message : String(err) } });
       return false;
     }
-  }, IPC.PROJECT.RESET_PROJECT));
+  });
 
-  ipcMain.handle(IPC.PROJECT.READ_LAUNCH_WRAPPER, withHostValidatedArgs([stringArg()], async (_event, projectPath: string) => {
+  handle(IPC.PROJECT.READ_LAUNCH_WRAPPER, [stringArg()], async (projectPath) => {
     await assertAllowedPath(projectPath);
     try {
       return await readLaunchWrapper(projectPath);
@@ -216,9 +196,9 @@ export function registerProjectHandlers(): void {
       });
       return undefined;
     }
-  }, IPC.PROJECT.READ_LAUNCH_WRAPPER));
+  });
 
-  ipcMain.handle(IPC.PROJECT.WRITE_LAUNCH_WRAPPER, withHostValidatedArgs([stringArg(), objectArg({ optional: true })], async (_event, projectPath: string, wrapper: unknown) => {
+  handle(IPC.PROJECT.WRITE_LAUNCH_WRAPPER, [stringArg(), objectArg({ optional: true })], async (projectPath, wrapper: unknown) => {
     await assertAllowedPath(projectPath);
     try {
       if (wrapper && (typeof wrapper !== 'object' || !('binary' in wrapper) || !('orchestratorMap' in wrapper))) {
@@ -231,9 +211,9 @@ export function registerProjectHandlers(): void {
       });
       throw err;
     }
-  }, IPC.PROJECT.WRITE_LAUNCH_WRAPPER));
+  });
 
-  ipcMain.handle(IPC.PROJECT.READ_MCP_CATALOG, withHostValidatedArgs([stringArg()], async (_event, projectPath: string) => {
+  handle(IPC.PROJECT.READ_MCP_CATALOG, [stringArg()], async (projectPath) => {
     await assertAllowedPath(projectPath);
     try {
       return await readMcpCatalog(projectPath);
@@ -243,9 +223,9 @@ export function registerProjectHandlers(): void {
       });
       return [];
     }
-  }, IPC.PROJECT.READ_MCP_CATALOG));
+  });
 
-  ipcMain.handle(IPC.PROJECT.WRITE_MCP_CATALOG, withHostValidatedArgs([stringArg(), arrayArg(objectArg())], async (_event, projectPath: string, catalog: unknown[]) => {
+  handle(IPC.PROJECT.WRITE_MCP_CATALOG, [stringArg(), arrayArg(objectArg())], async (projectPath, catalog: unknown[]) => {
     await assertAllowedPath(projectPath);
     try {
       await writeMcpCatalog(projectPath, catalog as any[]);
@@ -255,9 +235,9 @@ export function registerProjectHandlers(): void {
       });
       throw err;
     }
-  }, IPC.PROJECT.WRITE_MCP_CATALOG));
+  });
 
-  ipcMain.handle(IPC.PROJECT.READ_DEFAULT_MCPS, withHostValidatedArgs([stringArg()], async (_event, projectPath: string) => {
+  handle(IPC.PROJECT.READ_DEFAULT_MCPS, [stringArg()], async (projectPath) => {
     await assertAllowedPath(projectPath);
     try {
       return await readDefaultMcps(projectPath);
@@ -267,9 +247,9 @@ export function registerProjectHandlers(): void {
       });
       return [];
     }
-  }, IPC.PROJECT.READ_DEFAULT_MCPS));
+  });
 
-  ipcMain.handle(IPC.PROJECT.WRITE_DEFAULT_MCPS, withHostValidatedArgs([stringArg(), arrayArg(stringArg())], async (_event, projectPath: string, mcpIds: string[]) => {
+  handle(IPC.PROJECT.WRITE_DEFAULT_MCPS, [stringArg(), arrayArg(stringArg())], async (projectPath, mcpIds: string[]) => {
     await assertAllowedPath(projectPath);
     try {
       await writeDefaultMcps(projectPath, mcpIds);
@@ -279,9 +259,9 @@ export function registerProjectHandlers(): void {
       });
       throw err;
     }
-  }, IPC.PROJECT.WRITE_DEFAULT_MCPS));
+  });
 
-  ipcMain.handle(IPC.PROJECT.READ_WRAPPER_CATALOG_SNAPSHOT, withHostValidatedArgs([stringArg()], async (_event, projectPath: string) => {
+  handle(IPC.PROJECT.READ_WRAPPER_CATALOG_SNAPSHOT, [stringArg()], async (projectPath) => {
     try {
       return await readWrapperCatalogSnapshot(projectPath);
     } catch (err) {
@@ -290,9 +270,9 @@ export function registerProjectHandlers(): void {
       });
       return undefined;
     }
-  }, IPC.PROJECT.READ_WRAPPER_CATALOG_SNAPSHOT));
+  });
 
-  ipcMain.handle(IPC.PROJECT.WRITE_WRAPPER_CATALOG_SNAPSHOT, withHostValidatedArgs([stringArg(), objectArg({ optional: true })], async (_event, projectPath: string, snapshot: unknown) => {
+  handle(IPC.PROJECT.WRITE_WRAPPER_CATALOG_SNAPSHOT, [stringArg(), objectArg({ optional: true })], async (projectPath, snapshot: unknown) => {
     try {
       await writeWrapperCatalogSnapshot(projectPath, (snapshot as any) || undefined);
     } catch (err) {
@@ -301,6 +281,6 @@ export function registerProjectHandlers(): void {
       });
       throw err;
     }
-  }, IPC.PROJECT.WRITE_WRAPPER_CATALOG_SNAPSHOT));
+  });
   registerHandoffArtifactHandlers();
 }
