@@ -1,6 +1,6 @@
-import { ThemeDefinition } from '../../shared/types';
+import { completeTheme } from '../../shared/theme-colors';
 
-export const cyberpunk: ThemeDefinition = {
+export const cyberpunk = completeTheme({
   id: 'cyberpunk',
   name: 'Cyberpunk',
   type: 'dark',
@@ -22,40 +22,23 @@ export const cyberpunk: ThemeDefinition = {
     info: '#00e5ff',
     success: '#39ff14',
     accent2: '#00ffff',
-    overlay: '#6b5b95',
     overlay0: '#574a7a',
     overlay1: '#6b5b95',
   },
   hljs: {
     keyword: '#ff2d95',
-    string: '#39ff14',
-    number: '#ffe600',
     comment: '#6b5b95',
-    function: '#00e5ff',
     type: '#ff6e27',
-    variable: '#e0f0ff',
     regexp: '#ff2d95',
     tag: '#00e5ff',
     attribute: '#ff6e27',
     symbol: '#ffe600',
     meta: '#8a9bb5',
-    addition: '#39ff14',
-    deletion: '#ff3366',
     property: '#00e5ff',
-    punctuation: '#6b5b95',
   },
   terminal: {
-    background: '#0d0221',
-    foreground: '#e0f0ff',
-    cursor: '#ff2d95',
-    cursorAccent: '#0d0221',
     selectionBackground: '#2e1e6666',
-    selectionForeground: '#e0f0ff',
     black: '#1a0a3e',
-    red: '#ff3366',
-    green: '#39ff14',
-    yellow: '#ffe600',
-    blue: '#00e5ff',
     magenta: '#ff2d95',
     cyan: '#00ffff',
     white: '#a8b8d0',
@@ -68,4 +51,4 @@ export const cyberpunk: ThemeDefinition = {
     brightCyan: '#55ffff',
     brightWhite: '#e0f0ff',
   },
-};
+});

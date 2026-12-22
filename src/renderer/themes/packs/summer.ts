@@ -1,12 +1,12 @@
 /**
  * The Summer collection, imported from the Clubhouse Workshop
  * `summer-themes` pack (MIT, Workshop fa23929) as built-in themes (#2753).
- * Generated: palettes completed (`accent2`, `overlay0`, `overlay1`) and colors
- * that missed the contrast floors in `theme-contrast.ts` moved in lightness only.
+ * Generated: colors that missed the contrast floors in `theme-contrast.ts` moved
+ * in lightness only.
  */
-import type { ThemeDefinition } from '../../../shared/types';
+import { completeThemes } from '../../../shared/theme-colors';
 
-export const SUMMER_THEMES: readonly ThemeDefinition[] = [
+export const SUMMER_THEMES = completeThemes([
   {
     id: 'sunset-beach',
     name: 'Sunset Beach',
@@ -35,7 +35,6 @@ export const SUMMER_THEMES: readonly ThemeDefinition[] = [
       accent2: '#5483ab',
       overlay: '#a48674',
       overlay0: '#bea08d',
-      overlay1: '#a58775',
     },
     hljs: {
       keyword: '#b06090',
@@ -44,7 +43,6 @@ export const SUMMER_THEMES: readonly ThemeDefinition[] = [
       comment: '#a09081',
       function: '#5483ab',
       type: '#aa7504',
-      variable: '#3a2518',
       regexp: '#c36534',
       tag: '#5483ab',
       attribute: '#3a8880',
@@ -56,12 +54,7 @@ export const SUMMER_THEMES: readonly ThemeDefinition[] = [
       punctuation: '#6e5040',
     },
     terminal: {
-      background: '#fdf6f0',
-      foreground: '#3a2518',
-      cursor: '#c36534',
-      cursorAccent: '#fdf6f0',
       selectionBackground: '#e8d0bc',
-      selectionForeground: '#3a2518',
       black: '#3a2518',
       red: '#c84848',
       green: '#5a8a58',
@@ -103,8 +96,6 @@ export const SUMMER_THEMES: readonly ThemeDefinition[] = [
       success: '#357d5e',
       accent2: '#489070',
       overlay: '#839ca6',
-      overlay0: '#91abb5',
-      overlay1: '#758d97',
     },
     hljs: {
       keyword: '#6868b0',
@@ -113,7 +104,6 @@ export const SUMMER_THEMES: readonly ThemeDefinition[] = [
       comment: '#89a0a8',
       function: '#2495a5',
       type: '#9e8624',
-      variable: '#182830',
       regexp: '#c06888',
       tag: '#2495a5',
       attribute: '#4888a8',
@@ -125,12 +115,7 @@ export const SUMMER_THEMES: readonly ThemeDefinition[] = [
       punctuation: '#405860',
     },
     terminal: {
-      background: '#f0f8fa',
-      foreground: '#182830',
-      cursor: '#2898a8',
-      cursorAccent: '#f0f8fa',
       selectionBackground: '#bcd4dd',
-      selectionForeground: '#182830',
       black: '#182830',
       red: '#c05050',
       green: '#489070',
@@ -175,8 +160,6 @@ export const SUMMER_THEMES: readonly ThemeDefinition[] = [
       success: '#0d832c',
       accent2: '#3090b8',
       overlay: '#809f78',
-      overlay0: '#8daf85',
-      overlay1: '#738f6b',
     },
     hljs: {
       keyword: '#e05880',
@@ -185,7 +168,6 @@ export const SUMMER_THEMES: readonly ThemeDefinition[] = [
       comment: '#88a880',
       function: '#3090b8',
       type: '#b08207',
-      variable: '#1a3018',
       regexp: '#c060a0',
       tag: '#3090b8',
       attribute: '#2898a0',
@@ -197,12 +179,7 @@ export const SUMMER_THEMES: readonly ThemeDefinition[] = [
       punctuation: '#406038',
     },
     terminal: {
-      background: '#f2faf0',
-      foreground: '#1a3018',
-      cursor: '#e05880',
-      cursorAccent: '#f2faf0',
       selectionBackground: '#b8dab0',
-      selectionForeground: '#1a3018',
       black: '#1a3018',
       red: '#d04040',
       green: '#38a048',
@@ -244,8 +221,6 @@ export const SUMMER_THEMES: readonly ThemeDefinition[] = [
       success: '#467f36',
       accent2: '#4888b0',
       overlay: '#ae9d7a',
-      overlay0: '#bdac88',
-      overlay1: '#9f8e6c',
     },
     hljs: {
       keyword: '#9060a0',
@@ -254,26 +229,18 @@ export const SUMMER_THEMES: readonly ThemeDefinition[] = [
       comment: '#a8a081',
       function: '#4888b0',
       type: '#bd7e0c',
-      variable: '#382c18',
       regexp: '#c06868',
       tag: '#4888b0',
       attribute: '#308878',
       symbol: '#9060a0',
       meta: '#c06868',
       addition: '#508a40',
-      deletion: '#c04838',
       property: '#308878',
       punctuation: '#685838',
     },
     terminal: {
-      background: '#fdf8ee',
-      foreground: '#382c18',
-      cursor: '#c28216',
-      cursorAccent: '#fdf8ee',
       selectionBackground: '#e5d6b4',
-      selectionForeground: '#382c18',
       black: '#382c18',
-      red: '#c04838',
       green: '#508a40',
       yellow: '#c28216',
       blue: '#4888b0',
@@ -313,42 +280,25 @@ export const SUMMER_THEMES: readonly ThemeDefinition[] = [
       link: '#50c0d0',
       warning: '#d8b050',
       error: '#e07070',
-      info: '#40b8c8',
       success: '#50c080',
       accent2: '#50c080',
       overlay: '#4e6480',
-      overlay0: '#405573',
-      overlay1: '#5c738d',
     },
     hljs: {
       keyword: '#d080b0',
-      string: '#50c080',
       number: '#d8a050',
       comment: '#486070',
-      function: '#50c0d0',
       type: '#d8b050',
-      variable: '#c8d8e8',
       regexp: '#e090b0',
       tag: '#50c0d0',
       attribute: '#40c0a8',
       symbol: '#d080b0',
       meta: '#e090b0',
-      addition: '#50c080',
-      deletion: '#e07070',
       property: '#40c0a8',
       punctuation: '#90a8c0',
     },
     terminal: {
-      background: '#0c1828',
-      foreground: '#c8d8e8',
-      cursor: '#40b8c8',
-      cursorAccent: '#0c1828',
-      selectionBackground: '#243858',
-      selectionForeground: '#c8d8e8',
       black: '#142438',
-      red: '#e07070',
-      green: '#50c080',
-      yellow: '#d8b050',
       blue: '#4090c8',
       magenta: '#d080b0',
       cyan: '#40b8c8',
@@ -363,4 +313,4 @@ export const SUMMER_THEMES: readonly ThemeDefinition[] = [
       brightWhite: '#c8d8e8',
     },
   },
-];
+]);

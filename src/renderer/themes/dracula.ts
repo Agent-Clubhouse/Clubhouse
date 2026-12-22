@@ -1,6 +1,6 @@
-import { ThemeDefinition } from '../../shared/types';
+import { completeTheme } from '../../shared/theme-colors';
 
-export const dracula: ThemeDefinition = {
+export const dracula = completeTheme({
   id: 'dracula',
   name: 'Dracula',
   type: 'dark',
@@ -21,12 +21,10 @@ export const dracula: ThemeDefinition = {
     info: '#8be9fd',
     success: '#50fa7b',
     accent2: '#ff79c6',
-    overlay: '#6272a4',
     overlay0: '#506090',
     overlay1: '#6272a4',
   },
   hljs: {
-    keyword: '#ff79c6',
     string: '#f1fa8c',
     number: '#bd93f9',
     comment: '#6272a4',
@@ -38,22 +36,15 @@ export const dracula: ThemeDefinition = {
     attribute: '#50fa7b',
     symbol: '#ffb86c',
     meta: '#ff79c6',
-    addition: '#50fa7b',
     deletion: '#ff5555',
     property: '#66d9ef',
     punctuation: '#f8f8f2',
   },
   terminal: {
-    background: '#282a36',
-    foreground: '#f8f8f2',
     cursor: '#f8f8f2',
-    cursorAccent: '#282a36',
     selectionBackground: '#44475a99',
-    selectionForeground: '#f8f8f2',
     black: '#21222c',
     red: '#ff5555',
-    green: '#50fa7b',
-    yellow: '#f1fa8c',
     blue: '#bd93f9',
     magenta: '#ff79c6',
     cyan: '#8be9fd',
@@ -67,4 +58,4 @@ export const dracula: ThemeDefinition = {
     brightCyan: '#a4ffff',
     brightWhite: '#ffffff',
   },
-};
+});

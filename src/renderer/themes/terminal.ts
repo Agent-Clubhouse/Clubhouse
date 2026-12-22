@@ -1,6 +1,6 @@
-import { ThemeDefinition } from '../../shared/types';
+import { completeTheme } from '../../shared/theme-colors';
 
-export const terminalTheme: ThemeDefinition = {
+export const terminalTheme = completeTheme({
   id: 'terminal',
   name: 'Terminal',
   type: 'dark',
@@ -16,13 +16,11 @@ export const terminalTheme: ThemeDefinition = {
     surface1: '#252525',
     surface2: '#333333',
     accent: '#00ff00',
-    link: '#00ff00',
     warning: '#ffff00',
     error: '#ff3333',
     info: '#00aaff',
     success: '#00ff00',
     accent2: '#00ffff',
-    overlay: '#444444',
     overlay0: '#333333',
     overlay1: '#444444',
   },
@@ -39,23 +37,12 @@ export const terminalTheme: ThemeDefinition = {
     attribute: '#00ffcc',
     symbol: '#00dd00',
     meta: '#00ffaa',
-    addition: '#00ff00',
-    deletion: '#ff3333',
     property: '#00ff88',
     punctuation: '#008800',
   },
   terminal: {
-    background: '#0a0a0a',
-    foreground: '#00ff00',
-    cursor: '#00ff00',
-    cursorAccent: '#0a0a0a',
     selectionBackground: '#33333366',
-    selectionForeground: '#00ff00',
     black: '#1a1a1a',
-    red: '#ff3333',
-    green: '#00ff00',
-    yellow: '#ffff00',
-    blue: '#00aaff',
     magenta: '#ff00ff',
     cyan: '#00ffff',
     white: '#00cc00',
@@ -68,4 +55,4 @@ export const terminalTheme: ThemeDefinition = {
     brightCyan: '#66ffff',
     brightWhite: '#00ff00',
   },
-};
+});

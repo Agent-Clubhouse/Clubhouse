@@ -10,11 +10,11 @@
  * - Daybreak: early morning, cream into peach, pale rose and pale sky.
  * - Mist: calm, pale sage into soft lavender.
  */
-import type { ThemeDefinition } from '../../shared/types';
+import { completeTheme } from '../../shared/theme-colors';
 
 const COLLECTION = 'Gradients';
 
-export const aurora: ThemeDefinition = {
+export const aurora = completeTheme({
   id: 'aurora',
   name: 'Aurora',
   type: 'dark',
@@ -40,40 +40,27 @@ export const aurora: ThemeDefinition = {
     info: '#6fb8ff',
     success: '#b4e37a',
     accent2: '#b48cf2',
-    overlay: '#5f818a',
     overlay0: '#4b6a73',
     overlay1: '#5f818a',
   },
   hljs: {
-    keyword: '#b48cf2',
     string: '#7ce38b',
-    number: '#f2c86b',
     comment: '#668991',
     function: '#6fd3e8',
     type: '#e9a6f0',
-    variable: '#e3f1ef',
     regexp: '#ff9eb0',
     tag: '#6fd3e8',
     attribute: '#9ee0c8',
     symbol: '#f2c86b',
     meta: '#8fb0b3',
     addition: '#7ce38b',
-    deletion: '#ff8f7a',
     property: '#9ee0c8',
     punctuation: '#8fb0b3',
   },
   terminal: {
-    background: '#0b1a24',
-    foreground: '#e3f1ef',
-    cursor: '#5ee6a8',
-    cursorAccent: '#0b1a24',
     selectionBackground: '#22405399',
-    selectionForeground: '#e3f1ef',
     black: '#13293a',
-    red: '#ff8f7a',
     green: '#7ce38b',
-    yellow: '#f2c86b',
-    blue: '#6fb8ff',
     magenta: '#b48cf2',
     cyan: '#6fd3e8',
     white: '#b5cfcf',
@@ -86,9 +73,9 @@ export const aurora: ThemeDefinition = {
     brightCyan: '#93e3f1',
     brightWhite: '#e3f1ef',
   },
-};
+});
 
-export const canyon: ThemeDefinition = {
+export const canyon = completeTheme({
   id: 'canyon',
   name: 'Canyon',
   type: 'dark',
@@ -114,40 +101,24 @@ export const canyon: ThemeDefinition = {
     info: '#8fb8f0',
     success: '#a8cf7a',
     accent2: '#c79bd9',
-    overlay: '#85706a',
     overlay0: '#6e5a55',
     overlay1: '#85706a',
   },
   hljs: {
     keyword: '#e8875a',
-    string: '#a8cf7a',
-    number: '#f0c060',
     comment: '#8a756f',
-    function: '#7cc4d9',
     type: '#c79bd9',
-    variable: '#f3e6dc',
     regexp: '#f2789c',
     tag: '#e8875a',
     attribute: '#e6b48a',
     symbol: '#f0c060',
     meta: '#b39c90',
-    addition: '#a8cf7a',
-    deletion: '#f2789c',
     property: '#e6b48a',
     punctuation: '#b39c90',
   },
   terminal: {
-    background: '#1e1517',
-    foreground: '#f3e6dc',
-    cursor: '#e8875a',
-    cursorAccent: '#1e1517',
     selectionBackground: '#43323699',
-    selectionForeground: '#f3e6dc',
     black: '#2b1f22',
-    red: '#f2789c',
-    green: '#a8cf7a',
-    yellow: '#f0c060',
-    blue: '#8fb8f0',
     magenta: '#c79bd9',
     cyan: '#7cc4d9',
     white: '#d4c0b4',
@@ -160,9 +131,9 @@ export const canyon: ThemeDefinition = {
     brightCyan: '#9dd4e3',
     brightWhite: '#f3e6dc',
   },
-};
+});
 
-export const daybreak: ThemeDefinition = {
+export const daybreak = completeTheme({
   id: 'daybreak',
   name: 'Daybreak',
   type: 'light',
@@ -188,37 +159,27 @@ export const daybreak: ThemeDefinition = {
     info: '#2a67a8',
     success: '#2a703d',
     accent2: '#7a5aa6',
-    overlay: '#93807a',
     overlay0: '#a8968f',
     overlay1: '#93807a',
   },
   hljs: {
     keyword: '#a3402d',
     string: '#2f7a43',
-    number: '#8f5a00',
     comment: '#8c7a74',
     function: '#1f6fa8',
     type: '#7a4fa6',
-    variable: '#3a2a2a',
     regexp: '#a8203f',
     tag: '#a3402d',
     attribute: '#86560a',
     symbol: '#8f5a00',
     meta: '#725d58',
     addition: '#2f7a43',
-    deletion: '#a8203f',
     property: '#1f6fa8',
     punctuation: '#5a4644',
   },
   terminal: {
-    background: '#fdf6ef',
-    foreground: '#3a2a2a',
-    cursor: '#b84a32',
-    cursorAccent: '#fdf6ef',
     selectionBackground: '#e8d5c6',
-    selectionForeground: '#3a2a2a',
     black: '#4a3a38',
-    red: '#a8203f',
     green: '#2f7a43',
     yellow: '#8a5800',
     blue: '#1f6fa8',
@@ -234,9 +195,9 @@ export const daybreak: ThemeDefinition = {
     brightCyan: '#227979',
     brightWhite: '#f8ece1',
   },
-};
+});
 
-export const mist: ThemeDefinition = {
+export const mist = completeTheme({
   id: 'mist',
   name: 'Mist',
   type: 'light',
@@ -262,37 +223,27 @@ export const mist: ThemeDefinition = {
     info: '#2c6594',
     success: '#2a7048',
     accent2: '#6d5fa6',
-    overlay: '#85918a',
     overlay0: '#9aa59e',
     overlay1: '#85918a',
   },
   hljs: {
-    keyword: '#6d5fa6',
     string: '#2f7a4f',
     number: '#855800',
     comment: '#7f8b84',
     function: '#2f6a9a',
     type: '#8a4f7a',
-    variable: '#263029',
     regexp: '#b03a3a',
     tag: '#3a7360',
     attribute: '#7a5a20',
     symbol: '#855800',
     meta: '#57635b',
     addition: '#2f7a4f',
-    deletion: '#b03a3a',
     property: '#2f6a9a',
     punctuation: '#3f4b43',
   },
   terminal: {
-    background: '#f4f6f4',
-    foreground: '#263029',
-    cursor: '#3a7360',
-    cursorAccent: '#f4f6f4',
     selectionBackground: '#d6dfd9',
-    selectionForeground: '#263029',
     black: '#3a453e',
-    red: '#b03a3a',
     green: '#2f7a4f',
     yellow: '#7a5800',
     blue: '#2f6a9a',
@@ -308,7 +259,7 @@ export const mist: ThemeDefinition = {
     brightCyan: '#2f777b',
     brightWhite: '#eaeeeb',
   },
-};
+});
 
 /** In the order the picker shows them. */
-export const GRADIENT_THEMES: readonly ThemeDefinition[] = [aurora, canyon, daybreak, mist];
+export const GRADIENT_THEMES = [aurora, canyon, daybreak, mist];

@@ -1,6 +1,7 @@
+import { createHash } from 'crypto';
 import { describe, it, expect } from 'vitest';
 import { BUILTIN_THEMES } from '../renderer/themes';
-import { completeThemePalette, mixColors } from './theme-colors';
+import { completeTheme, completeThemePalette, mixColors, type ThemeSource } from './theme-colors';
 import { NEON_CYBERPUNK_THEME } from './__fixtures__/neon-cyberpunk-theme';
 
 const mocha = BUILTIN_THEMES['catppuccin-mocha'];
@@ -93,5 +94,49 @@ describe('mixColors', () => {
     expect(mixColors('#000000', '#ffffff', 0.5)).toBe('#808080');
     expect(mixColors('#282848', '#7878A0', 1)).toBe('#7878a0');
     expect(mixColors('#28284866', '#7878a0', 0)).toBe('#282848');
+  });
+});
+
+describe('the built-in themes, which leave out what the rules give them', () => {
+  /** One per theme, over its whole palette. If a rule changed on purpose, look at each theme listed here before you update it. */
+  const PALETTES: Record<string, string> = {
+    'catppuccin-mocha': 'e84fab78', 'catppuccin-latte': '52ef1164', 'solarized-dark': '1c741a97', 'terminal': '3423d883',
+    'nord': '299b694b', 'dracula': '976671ab', 'tokyo-night': '2b58f5d5', 'gruvbox-dark': '97da87c1', 'cyberpunk': 'f1d3f1f3',
+    'aurora': '1e608d07', 'canyon': 'd5c5b536', 'daybreak': '3daccadc', 'mist': '18186f7b', 'maple': 'c552ea76', 'harvest': 'be66cc34',
+    'pumpkin-spice': '78dfc654', 'amber-forest': '5eec4eea', 'twilight-ember': '011e21f6', 'frost': 'd7e36054', 'evergreen': '525fbd45',
+    'northern-lights': 'efe77f8f', 'snowfall': '5aced370', 'polar-night': '72fbea25', 'cherry-blossom': '6cd3cf3c',
+    'spring-meadow': '91707bf9', 'wisteria': '9d8967be', 'daffodil': 'f06c2fa9', 'moonlit-garden': 'e3458067',
+    'sunset-beach': '234c7fe4', 'ocean-breeze': '9fd22b79', 'tropical': 'e82620fb', 'golden-hour': '1636bc08',
+    'midnight-swim': 'f98a2183', 'coral-reef': 'e9060059', 'tide-pool': 'fa0416b2', 'pacific': '380c0599', 'deep-sea': 'a0b4c8ca',
+    'abyssal': '586eb62a', 'redmond': 'c6864980', 'mountain-view': '9fd1aac1', 'cupertino': '1d6d6adc', 'ai-lab': 'c8297bd7',
+    'seattle': '7839dba0', 'neon-cyberpunk': 'c28ff5db', 'synthwave': 'cf52c05a', 'neon-tokyo': '0f960a5b', 'electric': '7445a4d9',
+    'vaporwave': 'a8dbb642',
+  };
+  const fingerprint = (theme: object) => {
+    const { colors, hljs, terminal } = theme as Record<string, object>;
+    return createHash('sha256').update(JSON.stringify([colors, hljs, terminal].map(part => Object.entries(part).sort(([a], [b]) => (a < b ? -1 : 1))))).digest('hex').slice(0, 8);
+  };
+
+  it('keep every color they had', () => {
+    expect(Object.fromEntries(Object.entries(BUILTIN_THEMES).map(([id, theme]) => [id, fingerprint(theme)]))).toEqual(PALETTES);
+  });
+
+  it('keep a color they name, and get the rest from their own colors', () => {
+    const { colors, hljs, terminal, ...rest } = mocha;
+    const { variable: _variable, ...ownHljs } = hljs;
+    const { background: _background, ...ownTerminal } = terminal;
+    const source: ThemeSource = { ...rest, id: 'plugin:x:y', colors: { ...colors, base: '#010203', text: '#fefefe' }, hljs: ownHljs, terminal: { ...ownTerminal, foreground: '#abcdef' } };
+    const theme = completeTheme(source);
+    expect(theme).toMatchObject({ id: 'plugin:x:y', name: mocha.name, hljs: { variable: '#fefefe' }, terminal: { background: '#010203', foreground: '#abcdef' } });
+    // @ts-expect-error A color no rule derives must be named: `magenta` would come from Mocha.
+    const incomplete: ThemeSource['terminal'] = (({ magenta: _magenta, ...others }) => others)(terminal);
+    expect(incomplete).not.toHaveProperty('magenta');
+  });
+
+  it.each([['colors', 'accent'], ['hljs', 'keyword'], ['terminal', 'magenta']] as const)('refuse a mistyped %s.%s instead of replacing it', (part, key) => {
+    for (const typo of ['#ff00f', '#abc', 'red', '']) {
+      const source: ThemeSource = { ...mocha, id: 'plugin:x:typo', [part]: { ...mocha[part], [key]: typo } };
+      expect(() => completeTheme(source)).toThrow(`plugin:x:typo: ${part}.${key} is not a full hex color`);
+    }
   });
 });

@@ -1,12 +1,12 @@
 /**
  * The Spring collection, imported from the Clubhouse Workshop
  * `spring-themes` pack (MIT, Workshop fa23929) as built-in themes (#2753).
- * Generated: palettes completed (`accent2`, `overlay0`, `overlay1`) and colors
- * that missed the contrast floors in `theme-contrast.ts` moved in lightness only.
+ * Generated: colors that missed the contrast floors in `theme-contrast.ts` moved
+ * in lightness only.
  */
-import type { ThemeDefinition } from '../../../shared/types';
+import { completeThemes } from '../../../shared/theme-colors';
 
-export const SPRING_THEMES: readonly ThemeDefinition[] = [
+export const SPRING_THEMES = completeThemes([
   {
     id: 'cherry-blossom',
     name: 'Cherry Blossom',
@@ -46,7 +46,6 @@ export const SPRING_THEMES: readonly ThemeDefinition[] = [
       comment: '#9b8c94',
       function: '#5c7fa8',
       type: '#a3740e',
-      variable: '#3d2233',
       regexp: '#be5e77',
       tag: '#5c7fa8',
       attribute: '#3d8788',
@@ -58,12 +57,7 @@ export const SPRING_THEMES: readonly ThemeDefinition[] = [
       punctuation: '#6e5462',
     },
     terminal: {
-      background: '#fef6f8',
-      foreground: '#3d2233',
-      cursor: '#be5e77',
-      cursorAccent: '#fef6f8',
       selectionBackground: '#f0c5d2',
-      selectionForeground: '#3d2233',
       black: '#3d2233',
       red: '#c44d5e',
       green: '#558760',
@@ -105,8 +99,6 @@ export const SPRING_THEMES: readonly ThemeDefinition[] = [
       success: '#3b8044',
       accent2: '#5080b0',
       overlay: '#879e83',
-      overlay0: '#97ad91',
-      overlay1: '#788f75',
     },
     hljs: {
       keyword: '#7b60a8',
@@ -115,7 +107,6 @@ export const SPRING_THEMES: readonly ThemeDefinition[] = [
       comment: '#94a492',
       function: '#5080b0',
       type: '#a88530',
-      variable: '#1e3320',
       regexp: '#c06880',
       tag: '#5080b0',
       attribute: '#3a8f88',
@@ -127,12 +118,7 @@ export const SPRING_THEMES: readonly ThemeDefinition[] = [
       punctuation: '#465c44',
     },
     terminal: {
-      background: '#f5faf2',
-      foreground: '#1e3320',
-      cursor: '#4a8f52',
-      cursorAccent: '#f5faf2',
       selectionBackground: '#c5dabe',
-      selectionForeground: '#1e3320',
       black: '#1e3320',
       red: '#c05040',
       green: '#4a8f52',
@@ -178,8 +164,6 @@ export const SPRING_THEMES: readonly ThemeDefinition[] = [
       success: '#3e6f49',
       accent2: '#5c83b6',
       overlay: '#9688ae',
-      overlay0: '#a799bd',
-      overlay1: '#8a7ca3',
     },
     hljs: {
       keyword: '#8a5cb5',
@@ -188,7 +172,6 @@ export const SPRING_THEMES: readonly ThemeDefinition[] = [
       comment: '#9991a6',
       function: '#5c83b6',
       type: '#9c7c2b',
-      variable: '#2a1f3d',
       regexp: '#bd6585',
       tag: '#5c83b6',
       attribute: '#488a92',
@@ -200,12 +183,7 @@ export const SPRING_THEMES: readonly ThemeDefinition[] = [
       punctuation: '#584a72',
     },
     terminal: {
-      background: '#f9f5fc',
-      foreground: '#2a1f3d',
-      cursor: '#8a5cb5',
-      cursorAccent: '#f9f5fc',
       selectionBackground: '#d0c4e2',
-      selectionForeground: '#2a1f3d',
       black: '#2a1f3d',
       red: '#c04e68',
       green: '#5a8c65',
@@ -247,8 +225,6 @@ export const SPRING_THEMES: readonly ThemeDefinition[] = [
       success: '#4d7f3d',
       accent2: '#5080b0',
       overlay: '#a99d7c',
-      overlay0: '#b9ad8b',
-      overlay1: '#998d6d',
     },
     hljs: {
       keyword: '#9858a0',
@@ -257,26 +233,18 @@ export const SPRING_THEMES: readonly ThemeDefinition[] = [
       comment: '#a9a282',
       function: '#5080b0',
       type: '#b18615',
-      variable: '#3a3018',
       regexp: '#b86870',
       tag: '#5080b0',
       attribute: '#3a8878',
       symbol: '#9858a0',
       meta: '#b86870',
       addition: '#588a48',
-      deletion: '#c04838',
       property: '#3a8878',
       punctuation: '#665a3e',
     },
     terminal: {
-      background: '#fdfaf0',
-      foreground: '#3a3018',
-      cursor: '#b5891c',
-      cursorAccent: '#fdfaf0',
       selectionBackground: '#e2d8b8',
-      selectionForeground: '#3a3018',
       black: '#3a3018',
-      red: '#c04838',
       green: '#588a48',
       yellow: '#b5891c',
       blue: '#5080b0',
@@ -320,39 +288,23 @@ export const SPRING_THEMES: readonly ThemeDefinition[] = [
       success: '#78c088',
       accent2: '#88c0d8',
       overlay: '#626b8a',
-      overlay0: '#535c7c',
-      overlay1: '#717a99',
     },
     hljs: {
       keyword: '#c8a0e0',
-      string: '#78c088',
       number: '#d8a060',
       comment: '#586880',
       function: '#78b0d0',
       type: '#d8c070',
-      variable: '#d0d8ea',
       regexp: '#e0a0c0',
       tag: '#78b0d0',
       attribute: '#68c8c0',
       symbol: '#c8a0e0',
       meta: '#e0a0c0',
-      addition: '#78c088',
-      deletion: '#e08898',
       property: '#68c8c0',
       punctuation: '#a5aec8',
     },
     terminal: {
-      background: '#161b28',
-      foreground: '#d0d8ea',
-      cursor: '#a88ed0',
-      cursorAccent: '#161b28',
-      selectionBackground: '#363e60',
-      selectionForeground: '#d0d8ea',
       black: '#222840',
-      red: '#e08898',
-      green: '#78c088',
-      yellow: '#d8c070',
-      blue: '#78b0d0',
       magenta: '#c8a0e0',
       cyan: '#68c8c0',
       white: '#a5aec8',
@@ -366,4 +318,4 @@ export const SPRING_THEMES: readonly ThemeDefinition[] = [
       brightWhite: '#d0d8ea',
     },
   },
-];
+]);
