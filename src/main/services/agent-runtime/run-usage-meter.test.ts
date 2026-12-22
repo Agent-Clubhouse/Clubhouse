@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const bus = vi.hoisted(() => ({ subscribed: 0, unsubscribed: 0 }));
@@ -164,4 +166,14 @@ describe('run usage meter', () => {
     endTurn('t1', 7);
     expect(samples(seen).map((s) => s.figures.input)).toEqual([7]);
   });
+});
+
+it('is the only place that starts a run usage tracker, besides the accounting itself', () => {
+  const main = path.resolve(__dirname, '../..');
+  const makers = readdirSync(main, { recursive: true, encoding: 'utf8' })
+    .filter((file) => /\.[cm]?tsx?$/.test(file) && !/\.(test|qa)\./.test(file))
+    .filter((file) => /\bnew\s+RunUsageTracker\b/.test(readFileSync(path.join(main, file), 'utf8')))
+    .map((file) => file.split(path.sep).join('/'))
+    .sort();
+  expect(makers).toEqual(['services/agent-runtime/run-usage-meter.ts', 'telemetry/helper-usage-accounting.ts']);
 });
