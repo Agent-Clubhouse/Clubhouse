@@ -117,6 +117,17 @@ it('goes on judging the caller that asked, whatever happens to the request', asy
   await send(reads()(async () => { principal.fingerprint = 'cc:dd'; return { status: 200, body: {} }; }, 'failed'), undefined, { principal }).done;
   expect(controls.mock.calls.length).toBeGreaterThan(1); expect(controls.mock.calls.every(([asked]) => asked.fingerprint === 'aa:bb')).toBe(true); controls.mockRestore();
 });
+it('answers an error the family throws on purpose by its code, unless access has ended', async () => {
+  const family = { refusal: (error: unknown) => error instanceof RangeError ? { status: 404, code: error.message } : undefined }, refuse = async () => { throw new RangeError('thing_missing'); };
+  expect(await send(reads(family)(refuse, 'failed')).done).toMatchObject({ status: 404, body: { error: 'thing_missing' } }); expect(failed).not.toHaveBeenCalled();
+  expect(await send(reads(family)(async () => { throw new Error('other'); }, 'failed')).done).toMatchObject({ status: 500, body: { error: 'failed' } });
+  expect(await send(reads(family)(async () => { live.pairing = false; return refuse(); }, 'failed')).done).toMatchObject(REVOKED);
+});
+it('leaves the control connection to its own checks where a family says so', async () => {
+  const route = writes({ guarded: false, malformed: 'bad_thing' })(async () => ({ status: 200, body: {} }), 'failed'); expect(route.privateRead).toBeUndefined();
+  const { done, ctx } = send(route, '{}'); expect(await done).toMatchObject({ status: 200 }); expect(ctx.assertRecoveryCurrent).toBeUndefined();
+  expect(await send(route, '{').done).toMatchObject({ status: 400, body: { error: 'bad_thing' } });
+});
 it('says which route failed, and keeps the reason to the log', async () => {
   const error = new Error('/private/path'); expect(await send(reads()(async () => { throw error; }, 'things_read_failed')).done).toMatchObject({ status: 500, body: { error: 'things_read_failed' } });
   expect(failed).toHaveBeenCalledWith('test read', 'things_read_failed', error);

@@ -49,22 +49,26 @@ export interface ParityReads {
   asCaller?: boolean;
   /** Refuse any query. */
   noQuery?: boolean;
+  /** Default: true. The answer is checked once more as it leaves on a control connection. */
+  guarded?: false;
+  /** The answer for an error this family throws on purpose. */
+  refusal?(error: unknown): { status: number; code: string } | undefined;
 }
-export interface ParityWrites {
-  name: string;
+export interface ParityWrites extends ParityReads {
   /** Default: true. False for a preview, which sends a body but changes nothing, and for a change no audit names a caller for. */
   asCaller?: boolean;
-  noQuery?: boolean;
   maxBytes: number;
   /** The code for a body over the limit. Default: `payload_too_large`. */
-  tooLarge?: 'body_too_large';
+  tooLarge?: string;
+  /** The code for a body that can't be read as JSON. Default: `invalid_body`. */
+  malformed?: string;
   /** What an empty body means. Default: an empty object. `raw` hands over the bytes, whatever they are. */
   body?: 'undefined-when-empty' | 'required' | 'raw';
   /** Told with a 409 when the pairing ended after the change was made. Without it, the caller hears a 403. */
   afterCommit?: string;
 }
 
-type Handler<Ctx> = ((ctx: Ctx, match: RegExpMatchArray) => Promise<void>) & { privateRead: true };
+type Handler<Ctx> = ((ctx: Ctx, match: RegExpMatchArray) => Promise<void>) & { privateRead?: true };
 
 export function createParityRoutes<Ctx extends ParityContext>(deps: ParityRouteDeps) {
   async function answer(ctx: Ctx, family: ParityReads & Partial<ParityWrites>, errorCode: string, maxBytes: number | null,
@@ -76,7 +80,7 @@ export function createParityRoutes<Ctx extends ParityContext>(deps: ParityRouteD
     const authorized = () => serving() && pairing.current() && deps.controls(principal) && !isRefusal(ctx.reauthorize())
       && !req.aborted && !res.destroyed && deps.requestLive(req);
     const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => { if (!authorized()) throw new Error('parity_authorization_revoked'); });
-    ctx.assertRecoveryCurrent = current;
+    if (family.guarded !== false) ctx.assertRecoveryCurrent = current;
     const revoked = () => sendJson(res, 403, { error: 'authorization_revoked' });
 
     if (family.noQuery && new URL(ctx.url, 'http://localhost').searchParams.size > 0) {
@@ -89,7 +93,7 @@ export function createParityRoutes<Ctx extends ParityContext>(deps: ParityRouteD
       catch (error) {
         // telemetry-exempt: never log what was sent.
         if (error instanceof MobileUploadError && error.code === 'too_large') sendJsonAndDrain(req, res, 413, { error: family.tooLarge ?? 'payload_too_large' });
-        else sendJsonAndDrain(req, res, 400, { error: 'invalid_body' });
+        else sendJsonAndDrain(req, res, 400, { error: family.malformed ?? 'invalid_body' });
         return;
       }
     }
@@ -107,19 +111,21 @@ export function createParityRoutes<Ctx extends ParityContext>(deps: ParityRouteD
     } catch (error) {
       // telemetry-exempt: logged below by name and code only.
       if (!authorized()) { lost(); return; }
+      const known = family.refusal?.(error);
+      if (known) { sendJson(res, known.status, { error: known.code }); return; }
       deps.failed(family.name, errorCode, error);
       sendJson(res, 500, { error: errorCode });
     }
   }
-  const handler = (run: (ctx: Ctx, match: RegExpMatchArray) => Promise<void>): Handler<Ctx> => Object.assign(run, { privateRead: true as const });
+  const handler = (family: ParityReads, run: (ctx: Ctx, match: RegExpMatchArray) => Promise<void>): Handler<Ctx> => family.guarded === false ? run : Object.assign(run, { privateRead: true as const });
 
   return {
     /** Routes that only read, from the path and query. */
     reads: <Reply extends ParityReply>(family: ParityReads) => (run: (ctx: Ctx, match: RegExpMatchArray, authorized: () => boolean) => Promise<Reply>, errorCode: string) =>
-      handler((ctx, match) => answer(ctx, family, errorCode, null, authorized => run(ctx, match, authorized))),
+      handler(family, (ctx, match) => answer(ctx, family, errorCode, null, authorized => run(ctx, match, authorized))),
     /** Routes with a body. */
     writes: <Reply extends ParityReply>(family: ParityWrites) => (run: (ctx: Ctx, match: RegExpMatchArray, body: unknown, authorized: () => boolean) => Promise<Reply>, errorCode: string, maxBytes = family.maxBytes) =>
-      handler((ctx, match) => answer(ctx, { asCaller: true, ...family }, errorCode, maxBytes, (authorized, body) => run(ctx, match, body, authorized))),
+      handler(family, (ctx, match) => answer(ctx, { asCaller: true, ...family }, errorCode, maxBytes, (authorized, body) => run(ctx, match, body, authorized))),
   };
 }
 
