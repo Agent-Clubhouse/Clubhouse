@@ -12,7 +12,9 @@ import { sessionCaptureFor, hasSessionCaptureFailure, noteSessionCaptureFailure 
 import { effectiveOrchestrators } from './mobile-agents';
 import { readLaunchWrapper, readProjectAgentDefaults } from './agent-settings-service';
 import { isDisposedAgent } from '../../shared/agent-helpers';
-import { isChatEnabled, resolveRuntimeMode } from './chat-runtime-settings';
+import { resolveLaunchPlan } from '../../shared/agent-launch-plan';
+import type { AgentRuntimeMode, ChatDriverId } from '../../shared/chat';
+import { getSettings as getChatRuntimeSettings, isChatEnabled } from './chat-runtime-settings';
 import { resolveChatDriver } from './agent-runtime/chat-drivers';
 import { agentAccess } from './free-agent-settings';
 import { accessLevelsFor } from '../../shared/agent-access';
@@ -79,6 +81,23 @@ async function checkManagedAntigravityInstructionsLimit(projectPath: string, con
 }
 const snapshot = (value: DurableAgentConfig): DurableAgentConfig => JSON.parse(JSON.stringify(value));
 const fail = (code: string): never => { throw new MobileControlError(code, 409); };
+
+/**
+ * The launch plan's Chat / CLI preference for this CLI (#5462). Plan refusals
+ * aren't weighed here, so only the CLI and the saved override go in. The result
+ * is hashed into `expectedState`: keep its keys, their order, and no driver key
+ * when there is none.
+ */
+function runtimePreference(providerId: string, runtimeMode: AgentRuntimeMode | undefined): { mode: AgentRuntimeMode; driver?: ChatDriverId } {
+  const chatEnabled = isChatEnabled();
+  const { runtime } = resolveLaunchPlan({ runtimeMode }, {
+    request: { kind: 'durable', orchestrator: providerId },
+    chatEnabled,
+    providerRuntime: chatEnabled ? getChatRuntimeSettings() : {}, // Not read with Chat off.
+    legacyPermissionMode: 'auto', // Only decides access, which isn't read here.
+  });
+  return { mode: runtime.mode, ...(runtime.driver && { driver: runtime.driver }) };
+}
 
 function selectionIntent(selection: ProviderSelection) {
   if (selection.contractVersion !== undefined && selection.contractVersion !== 2) return fail('unsupported_version');
@@ -193,7 +212,7 @@ export async function previewAgentProvider(projectPath: string, agentId: string,
   const state = isAgentStopping(agentId) || sessionCaptureFor(agentId) ? 'stopping'
     : isAgentRunning(agentId) ? 'running' : activeProvider ? 'starting'
       : config.creation?.state === 'creating' ? 'creating' : 'sleeping';
-  const mode = resolveRuntimeMode(providerId, config.runtimeMode);
+  const mode = runtimePreference(providerId, config.runtimeMode);
   // The project's legacy permission rules can't be carried to another CLI, but they never reach a managed agent (#3243, #3245).
   const legacyRules = !config.managed && ((defaults?.permissions?.deny?.length ?? 0) > 0 || (defaults?.permissions?.allow?.length ?? 0) > 0);
   const markerWrite = intent ? needsManagedMarkerWrite(planDelivery, config, managedPlan?.markerStale) : false;
@@ -230,7 +249,7 @@ export async function previewAgentProvider(projectPath: string, agentId: string,
   await actor.assertAuthorized();
   const fresh = await getDurableConfig(projectPath, agentId, intent ? { forLaunch: true } : undefined);
   actor.assertLegacyCommitAuthorized?.(fresh);
-  if (hash(resolveRuntimeMode(providerId, config.runtimeMode)) !== hash(mode)) return fail('stale_state');
+  if (hash(runtimePreference(providerId, config.runtimeMode)) !== hash(mode)) return fail('stale_state');
   if (hash(fresh) !== hash(config) || agentTransitionGeneration(agentId) !== generation) return fail('stale_state');
   const freshHandoff = await readMoveHandoff(agentId);
   if ((freshHandoff?.handoffId ?? null) !== (handoff?.handoffId ?? null) || (freshHandoff?.digest ?? null) !== (handoff?.digest ?? null)) {
@@ -264,7 +283,7 @@ export async function previewAgentProvider(projectPath: string, agentId: string,
     const signedCatalog = catalog!.fingerprint;
     const verifyLive = (live: DurableAgentConfig, fileFence: (agent: DurableAgentConfig) => void) => {
       actor.assertCommitAuthorized?.();
-      if (!actor.assertCommitAuthorized || launchConfig(live) !== signedConfig || hash(resolveRuntimeMode(providerId, live.runtimeMode)) !== hash(mode)) return fail('stale_state');
+      if (!actor.assertCommitAuthorized || launchConfig(live) !== signedConfig || hash(runtimePreference(providerId, live.runtimeMode)) !== hash(mode)) return fail('stale_state');
       const currentCatalog = resolveProviderSelectionCatalog(provider.peekModels?.() ?? null, config.model, config.effort, !!config.model && config.model !== 'default', undefined, provider);
       if (currentCatalog.blocked || currentCatalog.fingerprint !== signedCatalog) return fail('stale_state');
       fileFence(live);
@@ -415,7 +434,7 @@ export async function changeAgentProvider(projectPath: string, agentId: string, 
         await updateDurableConfig(projectPath, agentId, updates, beforeCommit, { prepare: async () => {}, check: (agent) => {
           if (agent.managed || agent.providerTransition || updates.providerTransition) assertManagedProviderPlatform();
           actor.assertCommitAuthorized?.();
-          if (!actor.assertCommitAuthorized || hash(agent) !== before || hash(resolveRuntimeMode(provider, agent.runtimeMode)) !== hash(preview.runtime)) return fail('stale_state');
+          if (!actor.assertCommitAuthorized || hash(agent) !== before || hash(runtimePreference(provider, agent.runtimeMode)) !== hash(preview.runtime)) return fail('stale_state');
           const currentCatalog = resolveProviderSelectionCatalog(target.peekModels?.() ?? null, preview.contract!.proposed.model.value ?? undefined, preview.contract!.proposed.effort.value, !!preview.contract!.proposed.model.value, undefined, target);
           if (currentCatalog.blocked || currentCatalog.fingerprint !== previewWitness.catalogFingerprint) return fail('stale_state');
           assertFilesCurrent?.(agent);

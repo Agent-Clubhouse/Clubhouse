@@ -818,6 +818,7 @@ vi.mock('./chat-idle-settings', () => ({ chatIdleSettings: { getSettings: () => 
 vi.mock('./chat-runtime-settings', () => ({
   readRuntimeModeForDisplay: (_provider: string, override?: string) => ({ state: 'ok', value: { mode: override ?? 'chat' }, inputs: [] }),
   isChatEnabled: () => true,
+  getSettings: () => ({}),
   resolveRuntimeMode: (_provider: string, override?: string) => ({ mode: override ?? 'chat' }),
 }));
 vi.mock('./agent-runtime/chat-drivers', async (importOriginal) => ({
