@@ -474,12 +474,34 @@ describe('the kept scan of a file (#4449)', () => {
     const before = `${requestLine(1, 'a-req')}\n${lines(2, 30, 'same')}`;
     const file = await writeFixture(before);
     await expectSamePages([], [{ live: true, limit: 5 }]);
-    const inode = fs.statSync(file).ino;
+    const inode = fs.statSync(file, { bigint: true }).ino;
     // The same bytes where the scan ended, a different request at the start, and more after.
     fs.writeFileSync(`${file}.next`, `${before.replace('"a-req"', '"c-req"')}${lines(32, 5, 'more')}`);
     fs.renameSync(`${file}.next`, file);
-    expect(fs.statSync(file).ino).not.toBe(inode);
+    expect(fs.statSync(file, { bigint: true }).ino).not.toBe(inode);
     await expectSamePages([], [{ live: true, limit: 5 }]);
+  });
+
+  it('rebuilds when the new file id differs only past what a Number can hold, as on Windows', async () => {
+    const ids = [107_241_966_128_170_273n, 107_241_966_128_170_274n];
+    expect(Number(ids[0])).toBe(Number(ids[1]));
+    let ino = ids[0];
+    const before = `${requestLine(1, 'a-req')}\n${lines(2, 30, 'same')}`;
+    const file = await writeFixture(before);
+    vi.mocked(fsp.open).mockImplementation(async (...args: Parameters<typeof fsp.open>) => {
+      const handle = await realOpen(...args);
+      if (String(args[0]) !== file) return handle;
+      const stat = handle.stat.bind(handle) as (opts?: { bigint?: boolean }) => Promise<fs.Stats | fs.BigIntStats>;
+      (handle as unknown as { stat: unknown }).stat = async (opts?: { bigint?: boolean }) =>
+        Object.assign(await stat(opts), { ino: opts?.bigint ? ino : Number(ino) });
+      return handle;
+    });
+    const pending = async () => pendingOf((await readChatTranscriptPage(AGENT, { sessionId: 's1', limit: 5, whole: true })).fold!.pending)
+      .pendingPermissions.map((e) => e.data.requestId);
+    expect(await pending()).toEqual(['a-req']);
+    ino = ids[1];
+    fs.writeFileSync(file, `${before.replace('"a-req"', '"c-req"')}${lines(32, 5, 'more')}`);
+    expect(await pending()).toEqual(['c-req']);
   });
 
   it('keeps the scans of the 16 files read last and drops older ones', async () => {
