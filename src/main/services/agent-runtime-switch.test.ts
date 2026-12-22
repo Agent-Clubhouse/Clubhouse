@@ -1,10 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Project } from '../../shared/types';
-import type { AgentRuntime } from '../../shared/chat';
+import type { AgentRuntime, ChatRuntimeSettings, ProviderRuntimeSetting } from '../../shared/chat';
 const s = vi.hoisted(() => ({ mode: 'terminal' as 'chat' | 'terminal', running: true, identity: 'original', enabled: true, driver: true,
+  provider: 'claude-code', providerRuntime: {} as Record<string, unknown>,
   cacheLoaded: true,
   config: { id: 'a', name: 'Agent', color: 'blue', createdAt: 'created', orchestrator: 'claude-code', lastSessionId: 'old-session' } as Record<string, unknown>,
   phases: [] as string[], authorized: true, replacement: false, noSession: false, beforeFlush: undefined as (() => void) | undefined }));
+const lookups = vi.hoisted(() => ({
+  driver: vi.fn((_provider: string, _preferred?: string): object | undefined => s.driver ? {} : undefined),
+  settings: vi.fn(() => s.providerRuntime as ChatRuntimeSettings),
+}));
 const chat = vi.hoisted(() => ({ kind: 'chat', isRunning: () => s.running, getSessionId: vi.fn(() => 'app-session' as string | null), getNativeSessionId: vi.fn(() => 'exit-captured-session' as string | undefined) }));
 vi.mock('./agent-config', () => ({
   getDurableConfig: vi.fn(async () => { s.phases.push('read'); return structuredClone(s.config); }),
@@ -13,10 +18,10 @@ vi.mock('./agent-config', () => ({
   updateDurableConfig: vi.fn(async (_p, _a, patch, before) => { await before?.(); s.phases.push('write'); Object.assign(s.config, patch); if (patch.runtimeMode === null) delete s.config.runtimeMode; }),
   flushAgentConfig: vi.fn(async () => { s.phases.push('flush'); s.beforeFlush?.(); }),
 }));
-vi.mock('./agent-registry', () => ({ agentRegistry: { get: () => s.running ? { orchestrator: 'claude-code' } : undefined }, resolveOrchestrator: vi.fn(async () => ({ id: 'claude-code' })) }));
-vi.mock('./agent-runtime', () => ({ getAgentRuntime: () => s.mode === 'chat' ? chat : undefined, resolveChatDriver: () => s.driver ? {} : undefined }));
+vi.mock('./agent-registry', () => ({ agentRegistry: { get: () => s.running ? { orchestrator: s.provider } : undefined }, resolveOrchestrator: vi.fn(async () => ({ id: s.provider })) }));
+vi.mock('./agent-runtime', () => ({ getAgentRuntime: () => s.mode === 'chat' ? chat : undefined, resolveChatDriver: lookups.driver }));
 vi.mock('./pty-manager', () => ({ processIdentity: () => s.running && s.mode === 'terminal' ? s.identity : undefined }));
-vi.mock('./chat-runtime-settings', () => ({ isChatEnabled: () => s.enabled, resolveRuntimeMode: (_provider: string, override?: string) => ({ mode: !s.enabled ? 'terminal' : override ?? 'chat' }) }));
+vi.mock('./chat-runtime-settings', () => ({ isChatEnabled: () => s.enabled, getSettings: lookups.settings }));
 vi.mock('./agent-system', () => ({
   isAgentRunning: () => s.running,
   killAgent: vi.fn(async (_a, _p, _o, _t, options) => {
@@ -41,6 +46,7 @@ const authorized = () => { if (!s.authorized) throw new Error('Access revoked');
 
 beforeEach(() => {
   vi.clearAllMocks(); chat.getSessionId.mockReturnValue('app-session'); chat.getNativeSessionId.mockReturnValue('exit-captured-session'); clearSessionCaptures(); s.mode = 'terminal'; s.running = true; s.identity = 'original'; s.enabled = true; s.driver = true; s.cacheLoaded = true;
+  s.provider = 'claude-code'; s.providerRuntime = {};
   s.config = { id: 'a', name: 'Agent', color: 'blue', createdAt: 'created', orchestrator: 'claude-code', lastSessionId: 'old-session' };
   s.phases = []; s.authorized = true; s.replacement = false; s.noSession = false; s.beforeFlush = undefined;
 });
@@ -247,5 +253,71 @@ describe('shared host runtime transition', () => {
     expect(system.killAgent).not.toHaveBeenCalled();
     expect(system.spawnAgent).not.toHaveBeenCalled();
     expect(s.running).toBe(true);
+  });
+});
+
+describe('runtime preference through resolveLaunchPlan (#5462)', () => {
+  const PROVIDERS = ['claude-code', 'codex-cli', 'copilot-cli', 'antigravity-cli'] as const;
+  const SETTINGS: readonly (ProviderRuntimeSetting | undefined)[] = [undefined, { mode: 'terminal' }, { mode: 'chat', driver: 'claude_stream_json' }];
+  const save = (provider: string, overrides: Record<string, unknown> = {}) => {
+    s.provider = provider;
+    s.config = { ...s.config, orchestrator: provider, ...overrides };
+  };
+  const expectNoWork = () => {
+    expect(config.updateDurableConfig).not.toHaveBeenCalled();
+    expect(config.flushAgentConfig).not.toHaveBeenCalled();
+    expect(system.killAgent).not.toHaveBeenCalled();
+    expect(system.spawnAgent).not.toHaveBeenCalled();
+  };
+
+  it.each(PROVIDERS)('keeps the whole runtime payload for every preference on %s', async (provider) => {
+    s.running = false;
+    for (const runtimeMode of [undefined, 'chat', 'terminal'] as const) {
+      for (const setting of SETTINGS) {
+        for (const enabled of [true, false]) {
+          for (const driver of [true, false]) {
+            vi.clearAllMocks();
+            s.enabled = enabled; s.driver = driver;
+            s.providerRuntime = setting ? { [provider]: setting } : {};
+            save(provider, { runtimeMode });
+            const chatAvailable = enabled && driver;
+            const next = chatAvailable && (runtimeMode ?? setting?.mode ?? 'chat') === 'chat' ? 'chat' : 'terminal';
+            expect(await readAgentRuntimeInfo(project, 'a', authorized)).toStrictEqual({ version: 1, agentId: 'a', running: false,
+              chat: false, chatAvailable, switchAvailable: false, runtime: next, nextRuntime: next, sessionId: null });
+            const preferred = provider === 'copilot-cli' ? 'copilot_sdk' : setting && 'driver' in setting ? setting.driver : undefined;
+            expect(lookups.driver.mock.calls).toEqual(enabled ? [[provider, preferred]] : []);
+            if (!enabled) expect(lookups.settings).not.toHaveBeenCalled();
+            expectNoWork();
+          }
+        }
+      }
+    }
+  });
+
+  it.each(PROVIDERS)('reports the preference alone for a sleeping agent a start might refuse on %s', async (provider) => {
+    s.running = false;
+    save(provider, { runtimeMode: 'chat', providerTransition: { version: 2 }, sandbox: 'workspace-write',
+      approvalPolicy: 'never', parentAgentId: 'parent', access: 'auto', freeAgentMode: true });
+    const before = structuredClone(s.config);
+    expect(await readAgentRuntimeInfo(project, 'a', authorized)).toMatchObject({ chatAvailable: true, runtime: 'chat', nextRuntime: 'chat' });
+    expect(s.config).toStrictEqual(before);
+    expectNoWork();
+  });
+
+  it.each(PROVIDERS)('refuses Chat with the flag off or no driver before any work on %s', async (provider) => {
+    for (const [enabled, driver] of [[false, true], [true, false], [false, false]]) {
+      s.enabled = enabled; s.driver = driver;
+      save(provider, { runtimeMode: 'terminal' });
+      await expect(switchDurableAgentRuntime(project, 'a', 'chat', authorized)).rejects.toMatchObject(
+        { code: 'chat_unavailable', status: 409, message: 'Chat is not available for this CLI on the host.' });
+      expectNoWork();
+    }
+  });
+
+  it.each(PROVIDERS)('looks up the preferred driver before switching to Chat on %s', async (provider) => {
+    s.providerRuntime = { [provider]: { mode: 'terminal', driver: 'claude_stream_json' } };
+    save(provider, { runtimeMode: 'terminal' });
+    await expect(switchDurableAgentRuntime(project, 'a', 'chat', authorized)).resolves.toMatchObject({ runtime: 'chat', resumed: true });
+    expect(lookups.driver.mock.calls).toEqual([[provider, provider === 'copilot-cli' ? 'copilot_sdk' : 'claude_stream_json']]);
   });
 });
