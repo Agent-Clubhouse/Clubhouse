@@ -86,6 +86,16 @@ describe('descriptors reproduce the former lists exactly', () => {
     ]);
   });
 
+  it('terminal usage formats (terminal-usage.ts terminalUsageFormat)', () => {
+    expect(BUILTIN_PROVIDER_IDS.map((id) => [id, providerDescriptor(id)?.terminalUsageFormat])).toEqual([
+      ['claude-code', 'claude'],
+      ['codex-cli', 'codex'],
+      // Copilot and Antigravity session files are not read.
+      ['copilot-cli', undefined],
+      ['antigravity-cli', undefined],
+    ]);
+  });
+
   it('pins reviewed provider-local MCP editing to the same files and formats', () => {
     expect(Object.fromEntries(providerIdsWhere(d => !!d.providerLocalMcpFile).map(id => [id, providerDescriptor(id)?.providerLocalMcpFile]))).toEqual({
       'claude-code': { relative: '.mcp.json', format: 'json' },

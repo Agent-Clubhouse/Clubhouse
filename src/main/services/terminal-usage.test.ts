@@ -9,7 +9,7 @@ vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 
 import type { OrchestratorProvider } from '../orchestrators/types';
 import { appLog } from './log-service';
-import { _resetTerminalUsageForTesting, readTerminalRunUsage, recordTerminalRunUsage } from './terminal-usage';
+import { _resetTerminalUsageForTesting, readTerminalRunUsage, recordTerminalRunUsage, terminalUsageFormat } from './terminal-usage';
 
 const T0 = Date.parse('2026-11-24T10:00:00.000Z');
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -34,6 +34,19 @@ const claude = (at: number, id: string, usage: Record<string, number>, text = 'p
 });
 const codexRecord = (at: number, response: string, usage: Record<string, number>) => ({ timestamp: iso(at), type: 'token_usage_record', payload: { response_id: response, usage, thread_token_usage: { input_tokens: 9_999_999 } } });
 const codexContext = (at: number, model: string, effort: string) => ({ timestamp: iso(at), type: 'turn_context', payload: { model, effort, cwd: '/x' } });
+
+describe('terminalUsageFormat', () => {
+  it.each([
+    ['claude-code', 'claude'],
+    ['codex-cli', 'codex'],
+    ['copilot-cli', undefined],
+    ['antigravity-cli', undefined],
+    ['gemini-cli', undefined],
+    ['constructor', undefined],
+  ] as const)('%s reads as %s', (id, format) => {
+    expect(terminalUsageFormat(id)).toBe(format);
+  });
+});
 
 describe('readTerminalRunUsage', () => {
   it('Claude: only this run, once per message id, cache reads and writes joined to input', async () => {

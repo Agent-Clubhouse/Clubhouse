@@ -52,6 +52,9 @@ export type ProviderAutoPolicy = 'candidate' | 'opt_in' | 'excluded';
  */
 export type ProviderQuotaKind = 'reader' | 'unknown';
 
+/** The session-file format terminal usage is read from (main/services/terminal-usage.ts). */
+export type TerminalUsageFormat = 'claude' | 'codex';
+
 /** Mascot art keys; the renderer owns the drawings. A provider without one gets the generic robot. */
 export type ProviderMascot = 'claude' | 'codex' | 'copilot';
 
@@ -97,6 +100,8 @@ export interface ProviderDescriptor {
   };
   /** Reported in handoff capacity. The key set is a peer wire contract. */
   capacityTracked: boolean;
+  /** Absent when Clubhouse does not read a terminal run's usage for this provider. */
+  terminalUsageFormat?: TerminalUsageFormat;
   /** The variable that moves the CLI's state folder, and the folder's default under home. */
   stateDir?: { env: string; fallback: string };
   /** Fixed ordinary provider-local MCP file supported by the reviewed editor.
@@ -137,6 +142,7 @@ const CLAUDE_CODE = {
     budgetReserve: true,
   },
   capacityTracked: true,
+  terminalUsageFormat: 'claude',
   stateDir: { env: 'CLAUDE_CONFIG_DIR', fallback: '.claude' },
   providerLocalMcpFile: { relative: '.mcp.json', format: 'json' },
   features: {
@@ -178,6 +184,7 @@ const CODEX_CLI = {
     budgetReserve: true,
   },
   capacityTracked: true,
+  terminalUsageFormat: 'codex',
   stateDir: { env: 'CODEX_HOME', fallback: '.codex' },
   providerLocalMcpFile: { relative: '.codex/config.toml', format: 'toml' },
   features: {

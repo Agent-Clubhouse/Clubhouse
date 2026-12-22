@@ -4,6 +4,7 @@ import importX from 'eslint-plugin-import-x';
 import { catchMustReport } from './eslint-rules/catch-must-report.mjs';
 import { noE2eWaitForTimeout, loadE2eWaitForTimeoutBaseline } from './eslint-rules/no-e2e-wait-for-timeout.mjs';
 import { noMessageLiteralMatch, loadMessageLiteralMatchBaseline } from './eslint-rules/no-message-literal-match.mjs';
+import { noProviderIdComparison, loadProviderIdComparisonBaseline, PROVIDER_ID_COMPARISON_FILES, PROVIDER_ID_COMPARISON_IGNORES } from './eslint-rules/no-provider-id-comparison.mjs';
 import { noProductionSourceRead, loadSourceReadBaseline, sourceReadInventoryHash } from './eslint-rules/no-production-source-read.mjs';
 import { noUnitTestLiteralSleep, loadUnitTestLiteralSleepBaseline, unitTestLiteralSleepBaselineScopes } from './eslint-rules/no-unit-test-literal-sleep.mjs';
 import { requireDisableDescription } from './eslint-rules/require-disable-description.mjs';
@@ -364,6 +365,16 @@ export default tseslint.config(
     plugins: { 'clubhouse-errors': { rules: { 'no-message-literal-match': noMessageLiteralMatch } } },
     rules: {
       'clubhouse-errors/no-message-literal-match': ['error', { baseline: loadMessageLiteralMatchBaseline() }],
+    },
+  },
+  {
+    // Behaviour comes from ProviderDescriptor or OrchestratorProvider, not from
+    // comparing CLI ids (#5489). Existing comparisons are counted per file.
+    files: PROVIDER_ID_COMPARISON_FILES,
+    ignores: PROVIDER_ID_COMPARISON_IGNORES,
+    plugins: { 'clubhouse-providers': { rules: { 'no-provider-id-comparison': noProviderIdComparison } } },
+    rules: {
+      'clubhouse-providers/no-provider-id-comparison': ['error', { baseline: loadProviderIdComparisonBaseline() }],
     },
   },
   {
