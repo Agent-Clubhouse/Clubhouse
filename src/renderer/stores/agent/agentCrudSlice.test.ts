@@ -112,6 +112,28 @@ describe('agentCrudSlice – first loads of several projects', () => {
     expect(state().loadingAgentLists).toEqual({});
   });
 
+  it('does not wait on a project whose list came back unusable', async () => {
+    const { state, slice } = createTestStore({ loadingAgentLists: {} });
+    const bad = slice.loadDurableAgents('bad', '/bad');
+    const good = slice.loadDurableAgents('good', '/good');
+    answers['/bad'].resolve([null]);
+    answers['/good'].resolve([agent('g1')]);
+    await expect(bad).rejects.toThrow();
+    await good;
+    expect(Object.keys(state().agents)).toEqual(['g1']);
+  });
+
+  it('still shows every project when their status cannot be read', async () => {
+    (window as any).clubhouse.agent.getRunningStatuses = vi.fn().mockRejectedValue(new Error('busy'));
+    const { state, slice } = createTestStore({ loadingAgentLists: {} });
+    const loads = ['a', 'b'].map((p) => slice.loadDurableAgents(p, `/${p}`));
+    answers['/a'].resolve([agent('live-a')]);
+    answers['/b'].resolve([agent('b1')]);
+    await Promise.all(loads);
+    expect(Object.values(state().agents).map((a) => [a.id, a.status])).toEqual([['live-a', 'sleeping'], ['b1', 'sleeping']]);
+    expect(state().loadingAgentLists).toEqual({});
+  });
+
   it('leaves a record without an id out of the status question', async () => {
     const { state, slice } = createTestStore({ loadingAgentLists: {} });
     const loads = ['a', 'b'].map((p) => slice.loadDurableAgents(p, `/${p}`));

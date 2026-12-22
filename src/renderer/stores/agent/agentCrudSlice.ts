@@ -254,24 +254,23 @@ export function createCrudSlice(set: SetAgentState, get: GetAgentState): AgentCr
     loadDurableAgents: async (projectId, projectPath) => {
       const firstLoad = !reconciledProjects.has(projectId);
       if (firstLoad) firstReads++;
-      let all: DurableAgentConfig[];
+      let read: ReadAgents;
       try {
-        all = await window.clubhouse.agent.listDurable(projectPath, { briefDisposed: true });
+        const all = await window.clubhouse.agent.listDurable(projectPath, { briefDisposed: true });
+        for (const config of all) {
+          if (config.creation?.requestId) set((s) => replaceCreatingPlaceholder(s, projectId, config));
+        }
+        read = { projectId, all, shown: all.filter((config) => !isDisposedAgent(config) && !config.controllerHelper) };
       } catch (err) {
         if (firstLoad) firstReadEnded();
         throw err;
       }
-      for (const config of all) {
-        if (config.creation?.requestId) set((s) => replaceCreatingPlaceholder(s, projectId, config));
-      }
-      const shown = all.filter((config) => !isDisposedAgent(config) && !config.controllerHelper);
-      const read = { projectId, all, shown };
       await (firstLoad ? showWithOtherFirstLoads(read) : showAgents([read], false));
 
       // Load icons for agents that have them (in parallel)
       const { agents } = get();
       await Promise.all(
-        shown
+        read.shown
           .filter((config) => config.icon && agents[config.id])
           .map((config) => get().loadAgentIcon(agents[config.id])),
       );
