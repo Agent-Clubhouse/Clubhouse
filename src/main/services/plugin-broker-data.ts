@@ -38,8 +38,9 @@ import type {
   DirectoryEntry,
   FileEvent,
   PluginManifest,
+  PluginPermission,
 } from '../../shared/plugin-types';
-import type { FileNode, FileSearchOptions, Project } from '../../shared/types';
+import type { FileSearchOptions, Project } from '../../shared/types';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import * as fileService from './file-service';
 import { compileWatchGlob } from './file-watch-service';
@@ -55,7 +56,6 @@ import {
 import * as pluginManifestRegistry from './plugin-manifest-registry';
 import * as pluginStorage from './plugin-storage';
 import * as projectStore from './project-store';
-import type { searchFiles as searchFilesFn } from './search-service';
 
 const MAX_KEY_LENGTH = 256;
 const MAX_PATH_LENGTH = 4096;
@@ -655,6 +655,140 @@ async function resolveCrossProjectWorkspaceRoot(
   };
 }
 
+// ── What a plugin can do with files ──────────────────────────────────────
+
+interface FilesRoot {
+  rootDir: string;
+  canonicalRoot?: CanonicalRootPin;
+}
+
+/** One set of files a plugin can reach: how a call names it, what that needs, and where it is. */
+interface PluginFiles<TWhich> {
+  /** The start of its method names. */
+  name: string;
+  permissions: readonly PluginPermission[];
+  conditionalPermissions?: (which: TWhich) => readonly PluginPermission[];
+  watchPermissions: readonly PluginPermission[];
+  /** Which root, plugin or project the call names. Throws when the plugin can't name it. */
+  which: (params: Record<string, unknown>, toWatch: boolean) => TWhich;
+  /** Where the files are. Worked out here, never taken from the call. */
+  root: (ctx: PluginBrokerCallContext, which: TWhich, candidatePath?: string) => FilesRoot | Promise<FilesRoot>;
+}
+
+/** Find a path the plugin named, inside the files it can reach. Rejects a path that leads out of them. */
+type FindPath = (candidatePath: string, opts?: Pick<ScopedPathOptions, 'linkItself' | 'forbidRoot'>) => Promise<ResolvedScopedPath>;
+
+/** Check a call's parameters, and return what to do. */
+type FileOperation = (params: Record<string, unknown>) => (find: FindPath, deps: ResolvedDataDeps) => Promise<unknown>;
+
+const readFile: FileOperation = ({ relativePath }) => {
+  const file = requirePathArg(relativePath);
+  return async (find) => fileService.readFile((await find(file)).targetPath);
+};
+
+const readBinary: FileOperation = ({ relativePath }) => {
+  const file = requirePathArg(relativePath);
+  return async (find) => fileService.readBinary((await find(file)).targetPath);
+};
+
+const stat: FileOperation = ({ relativePath }) => {
+  const file = requirePathArg(relativePath);
+  return async (find) => fileService.stat((await find(file)).targetPath);
+};
+
+const exists: FileOperation = ({ relativePath }) => {
+  const file = requirePathArg(relativePath);
+  return async (find) => {
+    const { targetPath } = await find(file);
+    return fileService.stat(targetPath).then(() => true, () => false);
+  };
+};
+
+const listDir: FileOperation = ({ relativePath }) => {
+  const dir = optionalPathArg(relativePath);
+  return async (find): Promise<DirectoryEntry[]> => {
+    const nodes = await fileService.readTree((await find(dir)).targetPath, { depth: 1 });
+    return nodes.map((n) => ({ name: n.name, path: n.path, isDirectory: n.isDirectory }));
+  };
+};
+
+const readTree: FileOperation = ({ relativePath, options }) => {
+  const dir = optionalPathArg(relativePath);
+  const checked = optionalReadTreeOptions(options);
+  return async (find) => fileService.readTree((await find(dir)).targetPath, checked);
+};
+
+/** `readTree` without `includeHidden`, which a workspace doesn't offer. */
+const readVisibleTree: FileOperation = ({ relativePath, options }) => {
+  const dir = optionalPathArg(relativePath);
+  const depth = optionalReadTreeOptions(options)?.depth;
+  return async (find) => fileService.readTree((await find(dir)).targetPath, { depth });
+};
+
+const search: FileOperation = ({ query, options }) => {
+  if (typeof query !== 'string' || query.length > MAX_QUERY_LENGTH || query.includes('\0')) {
+    throw new Error('Invalid search query');
+  }
+  const checked = optionalSearchOptions(options);
+  return async (find) => {
+    const { realRoot } = await find('.');
+    const searchService = await import('./search-service');
+    return searchService.searchFiles(realRoot, query, checked);
+  };
+};
+
+const writeFile: FileOperation = ({ relativePath, content }) => {
+  const file = requirePathArg(relativePath);
+  const text = requireContentArg(content);
+  return async (find) => fileService.writeFile((await find(file)).targetPath, text);
+};
+
+/** Write a file in a workspace, which exists only once something is written to it. */
+const writeInWorkspace: FileOperation = ({ relativePath, content }) => {
+  const file = requirePathArg(relativePath);
+  const text = requireContentArg(content);
+  return async (find) => {
+    const { targetPath, realRoot } = await find(file, { forbidRoot: true });
+    await fsp.mkdir(realRoot, { recursive: true });
+    await fileService.writeFile(targetPath, text);
+  };
+};
+
+const mkdir: FileOperation = ({ relativePath }) => {
+  const dir = requirePathArg(relativePath);
+  return async (find) => fileService.mkdir((await find(dir)).targetPath);
+};
+
+const remove: FileOperation = ({ relativePath }) => {
+  const file = requirePathArg(relativePath);
+  return async (find) => fileService.deleteFile((await find(file, { linkItself: true, forbidRoot: true })).targetPath);
+};
+
+const rename: FileOperation = ({ oldPath, newPath }) => {
+  const from = requirePathArg(oldPath);
+  const to = requirePathArg(newPath);
+  return async (find) => {
+    const source = await find(from, { linkItself: true, forbidRoot: true });
+    const target = await find(to, { linkItself: true, forbidRoot: true });
+    await fileService.rename(source.targetPath, target.targetPath);
+  };
+};
+
+const copy: FileOperation = ({ sourcePath, destPath }) => {
+  const from = requirePathArg(sourcePath);
+  const to = requirePathArg(destPath);
+  return async (find) => {
+    const source = await find(from);
+    const target = await find(to, { forbidRoot: true });
+    await fileService.copy(source.targetPath, target.targetPath);
+  };
+};
+
+const showInFolder: FileOperation = ({ relativePath }) => {
+  const file = requirePathArg(relativePath);
+  return async (find, deps) => { deps.showItemInFolder((await find(file)).targetPath); };
+};
+
 // ── Scoped file watch manager ────────────────────────────────────────────
 
 interface PendingWatchStart {
@@ -960,91 +1094,43 @@ export function registerPluginBrokerDataMethods(
   ];
 
   for (const [methodScope, storageScope] of storageScopes) {
-    registerIfMissing<{ key: string }, unknown>({
-      method: `storage.${methodScope}.read`,
-      route: 'broker-main',
-      permissions: ['storage'],
-      validateParams: (raw) => {
-        const obj = asPlainObject(raw);
-        return { key: requireSafeKey(obj.key) };
-      },
-      handler: async (ctx, { key }) => {
-        const { kvDir, kvCanonicalRoot, projectPath } = await resolveStorageDirs(ctx, storageScope, deps);
-        await resolveWithDeps(kvDir, `${key}.json`, { canonicalRoot: kvCanonicalRoot });
-        await resolveWithDeps(kvDir, `${key}.json.bak`, { canonicalRoot: kvCanonicalRoot });
-        return pluginStorage.readKey({
-          pluginId: ctx.pluginId,
-          scope: storageScope,
-          key,
-          ...(projectPath ? { projectPath } : {}),
-        });
-      },
+    /** The plugin's own store in this scope, once `key`'s files are known to be inside it. */
+    const openStore = async (ctx: PluginBrokerCallContext, key?: string, opts: Pick<ScopedPathOptions, 'linkItself'> = {}) => {
+      const { kvDir, kvCanonicalRoot, projectPath } = await resolveStorageDirs(ctx, storageScope, deps);
+      if (key !== undefined) {
+        await resolveWithDeps(kvDir, `${key}.json`, { ...opts, canonicalRoot: kvCanonicalRoot });
+        await resolveWithDeps(kvDir, `${key}.json.bak`, { ...opts, canonicalRoot: kvCanonicalRoot });
+      }
+      return { pluginId: ctx.pluginId, scope: storageScope, ...(projectPath ? { projectPath } : {}) };
+    };
+    const method = <TParams, TResult>(
+      name: string,
+      validateParams: (raw: unknown) => TParams,
+      handler: (ctx: PluginBrokerCallContext, params: TParams) => Promise<TResult>,
+    ) => registerIfMissing<TParams, TResult>({ method: `storage.${methodScope}.${name}`, route: 'broker-main', permissions: ['storage'], validateParams, handler });
+    const keyOnly = (raw: unknown) => ({ key: requireSafeKey(asPlainObject(raw).key) });
+
+    method('read', keyOnly, async (ctx, { key }) => pluginStorage.readKey({ ...await openStore(ctx, key), key }));
+
+    method('write', (raw) => {
+      const obj = asPlainObject(raw);
+      const key = requireSafeKey(obj.key);
+      if (!('value' in obj) || obj.value === undefined) {
+        throw new Error('Storage write requires a defined value');
+      }
+      return { key, value: obj.value };
+    }, async (ctx, { key, value }) => {
+      await pluginStorage.writeKey({ ...await openStore(ctx, key), key, value });
     });
 
-    registerIfMissing<{ key: string; value: unknown }, void>({
-      method: `storage.${methodScope}.write`,
-      route: 'broker-main',
-      permissions: ['storage'],
-      validateParams: (raw) => {
-        const obj = asPlainObject(raw);
-        const key = requireSafeKey(obj.key);
-        if (!('value' in obj) || obj.value === undefined) {
-          throw new Error('Storage write requires a defined value');
-        }
-        return { key, value: obj.value };
-      },
-      handler: async (ctx, { key, value }) => {
-        const { kvDir, kvCanonicalRoot, projectPath } = await resolveStorageDirs(ctx, storageScope, deps);
-        await resolveWithDeps(kvDir, `${key}.json`, { canonicalRoot: kvCanonicalRoot });
-        await resolveWithDeps(kvDir, `${key}.json.bak`, { canonicalRoot: kvCanonicalRoot });
-        await pluginStorage.writeKey({
-          pluginId: ctx.pluginId,
-          scope: storageScope,
-          key,
-          value,
-          ...(projectPath ? { projectPath } : {}),
-        });
-      },
+    method('delete', keyOnly, async (ctx, { key }) => {
+      await pluginStorage.deleteKey({ ...await openStore(ctx, key, { linkItself: true }), key });
     });
 
-    registerIfMissing<{ key: string }, void>({
-      method: `storage.${methodScope}.delete`,
-      route: 'broker-main',
-      permissions: ['storage'],
-      validateParams: (raw) => {
-        const obj = asPlainObject(raw);
-        return { key: requireSafeKey(obj.key) };
-      },
-      handler: async (ctx, { key }) => {
-        const { kvDir, kvCanonicalRoot, projectPath } = await resolveStorageDirs(ctx, storageScope, deps);
-        await resolveWithDeps(kvDir, `${key}.json`, { linkItself: true, canonicalRoot: kvCanonicalRoot });
-        await resolveWithDeps(kvDir, `${key}.json.bak`, { linkItself: true, canonicalRoot: kvCanonicalRoot });
-        await pluginStorage.deleteKey({
-          pluginId: ctx.pluginId,
-          scope: storageScope,
-          key,
-          ...(projectPath ? { projectPath } : {}),
-        });
-      },
-    });
-
-    registerIfMissing<Record<string, never>, string[]>({
-      method: `storage.${methodScope}.list`,
-      route: 'broker-main',
-      permissions: ['storage'],
-      validateParams: (raw) => {
-        if (raw !== undefined) asPlainObject(raw);
-        return {};
-      },
-      handler: async (ctx) => {
-        const { projectPath } = await resolveStorageDirs(ctx, storageScope, deps);
-        return pluginStorage.listKeys({
-          pluginId: ctx.pluginId,
-          scope: storageScope,
-          ...(projectPath ? { projectPath } : {}),
-        });
-      },
-    });
+    method('list', (raw) => {
+      if (raw !== undefined) asPlainObject(raw);
+      return {};
+    }, async (ctx) => pluginStorage.listKeys(await openStore(ctx)));
   }
 
   // ── 2. Plugin Settings (`settings.set`) ──────────────────────────────
@@ -1104,694 +1190,98 @@ export function registerPluginBrokerDataMethods(
     },
   });
 
-  // ── 3. Scoped Files & External Roots (`files.*`) ─────────────────────
+  // ── 3. Files: `files.*`, `workspace.*`, `workspace.forPlugin.*`, `workspace.forProject.*` ──
 
-  const externalRootConditional = (params: { root?: string }) =>
-    params.root !== undefined ? (['files.external'] as const) : ([] as const);
-
-  registerIfMissing<
-    { root?: string; relativePath: string; options?: { includeHidden?: boolean; depth?: number } },
-    FileNode[]
-  >({
-    method: 'files.readTree',
-    route: 'broker-main',
-    permissions: ['files'],
-    conditionalPermissions: externalRootConditional,
-    validateParams: (raw) => {
-      const obj = asPlainObject(raw);
-      return {
-        root: optionalRootArg(obj.root),
-        relativePath: optionalPathArg(obj.relativePath, '.'),
-        options: optionalReadTreeOptions(obj.options),
-      };
-    },
-    handler: async (ctx, { root, relativePath, options }) => {
-      const { rootDir, canonicalRoot } = await resolveFilesRoot(ctx, root, relativePath, deps);
-      const { targetPath } = await resolveWithDeps(rootDir, relativePath, { canonicalRoot });
-      return fileService.readTree(targetPath, options);
-    },
-  });
-
-  registerIfMissing<{ root?: string; relativePath: string }, string>({
-    method: 'files.readFile',
-    route: 'broker-main',
-    permissions: ['files'],
-    conditionalPermissions: externalRootConditional,
-    validateParams: (raw) => {
-      const obj = asPlainObject(raw);
-      return {
-        root: optionalRootArg(obj.root),
-        relativePath: requirePathArg(obj.relativePath),
-      };
-    },
-    handler: async (ctx, { root, relativePath }) => {
-      const { rootDir, canonicalRoot } = await resolveFilesRoot(ctx, root, relativePath, deps);
-      const { targetPath } = await resolveWithDeps(rootDir, relativePath, { canonicalRoot });
-      return fileService.readFile(targetPath);
-    },
-  });
-
-  registerIfMissing<{ root?: string; relativePath: string }, string>({
-    method: 'files.readBinary',
-    route: 'broker-main',
-    permissions: ['files'],
-    conditionalPermissions: externalRootConditional,
-    validateParams: (raw) => {
-      const obj = asPlainObject(raw);
-      return {
-        root: optionalRootArg(obj.root),
-        relativePath: requirePathArg(obj.relativePath),
-      };
-    },
-    handler: async (ctx, { root, relativePath }) => {
-      const { rootDir, canonicalRoot } = await resolveFilesRoot(ctx, root, relativePath, deps);
-      const { targetPath } = await resolveWithDeps(rootDir, relativePath, { canonicalRoot });
-      return fileService.readBinary(targetPath);
-    },
-  });
-
-  registerIfMissing<{ root?: string; relativePath: string; content: string }, void>({
-    method: 'files.writeFile',
-    route: 'broker-main',
-    permissions: ['files'],
-    conditionalPermissions: externalRootConditional,
-    validateParams: (raw) => {
-      const obj = asPlainObject(raw);
-      return {
-        root: optionalRootArg(obj.root),
-        relativePath: requirePathArg(obj.relativePath),
-        content: requireContentArg(obj.content),
-      };
-    },
-    handler: async (ctx, { root, relativePath, content }) => {
-      const { rootDir, canonicalRoot } = await resolveFilesRoot(ctx, root, relativePath, deps);
-      const { targetPath } = await resolveWithDeps(rootDir, relativePath, { canonicalRoot });
-      await fileService.writeFile(targetPath, content);
-    },
-  });
-
-  registerIfMissing<{ root?: string; relativePath: string }, fileService.FileStatResult>({
-    method: 'files.stat',
-    route: 'broker-main',
-    permissions: ['files'],
-    conditionalPermissions: externalRootConditional,
-    validateParams: (raw) => {
-      const obj = asPlainObject(raw);
-      return {
-        root: optionalRootArg(obj.root),
-        relativePath: requirePathArg(obj.relativePath),
-      };
-    },
-    handler: async (ctx, { root, relativePath }) => {
-      const { rootDir, canonicalRoot } = await resolveFilesRoot(ctx, root, relativePath, deps);
-      const { targetPath } = await resolveWithDeps(rootDir, relativePath, { canonicalRoot });
-      return fileService.stat(targetPath);
-    },
-  });
-
-  registerIfMissing<{ root?: string; oldPath: string; newPath: string }, void>({
-    method: 'files.rename',
-    route: 'broker-main',
-    permissions: ['files'],
-    conditionalPermissions: externalRootConditional,
-    validateParams: (raw) => {
-      const obj = asPlainObject(raw);
-      return {
-        root: optionalRootArg(obj.root),
-        oldPath: requirePathArg(obj.oldPath),
-        newPath: requirePathArg(obj.newPath),
-      };
-    },
-    handler: async (ctx, { root, oldPath, newPath }) => {
-      const srcRoot = await resolveFilesRoot(ctx, root, oldPath, deps);
-      const dstRoot = await resolveFilesRoot(ctx, root, newPath, deps);
-      const { targetPath: oldTarget } = await resolveWithDeps(srcRoot.rootDir, oldPath, {
-        linkItself: true,
-        forbidRoot: true,
-        canonicalRoot: srcRoot.canonicalRoot,
+  /** Register the operations a plugin may use on one set of files, each as `<name>.<operation>`, and watching them. */
+  const registerFiles = <TWhich>(files: PluginFiles<TWhich>, operations: Record<string, FileOperation>): void => {
+    for (const [operation, prepare] of Object.entries(operations)) {
+      registerIfMissing<{ which: TWhich; run: ReturnType<FileOperation> }, unknown>({
+        method: `${files.name}.${operation}`,
+        route: 'broker-main',
+        permissions: files.permissions,
+        conditionalPermissions: ({ which }) => files.conditionalPermissions?.(which) ?? [],
+        validateParams: (raw) => {
+          const params = asPlainObject(raw);
+          return { which: files.which(params, false), run: prepare(params) };
+        },
+        handler: (ctx, { which, run }) => run(async (candidatePath, opts) => {
+          const { rootDir, canonicalRoot } = await files.root(ctx, which, candidatePath);
+          return resolveWithDeps(rootDir, candidatePath, { ...opts, canonicalRoot });
+        }, deps),
       });
-      const { targetPath: newTarget } = await resolveWithDeps(dstRoot.rootDir, newPath, {
-        linkItself: true,
-        forbidRoot: true,
-        canonicalRoot: dstRoot.canonicalRoot,
-      });
-      await fileService.rename(oldTarget, newTarget);
-    },
-  });
+    }
 
-  registerIfMissing<{ root?: string; sourcePath: string; destPath: string }, void>({
-    method: 'files.copy',
-    route: 'broker-main',
+    const channel = `${files.name}.watch`;
+    registerIfMissing<{ subscriptionId: string; which: TWhich; glob: string }, void>({
+      method: channel,
+      route: 'broker-main',
+      permissions: files.watchPermissions,
+      validateParams: (raw) => {
+        const params = asPlainObject(raw);
+        return {
+          subscriptionId: requireSubscriptionId(params.subscriptionId),
+          which: files.which(params, true),
+          glob: requireRelativeGlob(params.glob),
+        };
+      },
+      handler: (ctx, { subscriptionId, which, glob }) =>
+        watchRegistry.start(ctx, channel, subscriptionId, async () => files.root(ctx, which), glob, deps),
+    });
+    registerIfMissing<{ subscriptionId: string }, void>({
+      method: `${channel}.dispose`,
+      route: 'broker-main',
+      permissions: files.watchPermissions,
+      validateParams: (raw) => ({ subscriptionId: requireSubscriptionId(asPlainObject(raw).subscriptionId) }),
+      handler: (ctx, { subscriptionId }) => {
+        watchRegistry.stop(ctx.activationId, channel, subscriptionId);
+      },
+    });
+  };
+
+  // The project (or the plugin's own data), or an external root the person chose in Settings.
+  registerFiles<string | undefined>({
+    name: 'files',
     permissions: ['files'],
-    conditionalPermissions: externalRootConditional,
-    validateParams: (raw) => {
-      const obj = asPlainObject(raw);
-      return {
-        root: optionalRootArg(obj.root),
-        sourcePath: requirePathArg(obj.sourcePath),
-        destPath: requirePathArg(obj.destPath),
-      };
-    },
-    handler: async (ctx, { root, sourcePath, destPath }) => {
-      const srcRoot = await resolveFilesRoot(ctx, root, sourcePath, deps);
-      const dstRoot = await resolveFilesRoot(ctx, root, destPath, deps);
-      const { targetPath: srcTarget } = await resolveWithDeps(srcRoot.rootDir, sourcePath, {
-        canonicalRoot: srcRoot.canonicalRoot,
-      });
-      const { targetPath: destTarget } = await resolveWithDeps(dstRoot.rootDir, destPath, {
-        forbidRoot: true,
-        canonicalRoot: dstRoot.canonicalRoot,
-      });
-      await fileService.copy(srcTarget, destTarget);
-    },
-  });
-
-  registerIfMissing<{ root?: string; relativePath: string }, void>({
-    method: 'files.mkdir',
-    route: 'broker-main',
-    permissions: ['files'],
-    conditionalPermissions: externalRootConditional,
-    validateParams: (raw) => {
-      const obj = asPlainObject(raw);
-      return {
-        root: optionalRootArg(obj.root),
-        relativePath: requirePathArg(obj.relativePath),
-      };
-    },
-    handler: async (ctx, { root, relativePath }) => {
-      const { rootDir, canonicalRoot } = await resolveFilesRoot(ctx, root, relativePath, deps);
-      const { targetPath } = await resolveWithDeps(rootDir, relativePath, { canonicalRoot });
-      await fileService.mkdir(targetPath);
-    },
-  });
-
-  registerIfMissing<{ root?: string; relativePath: string }, void>({
-    method: 'files.delete',
-    route: 'broker-main',
-    permissions: ['files'],
-    conditionalPermissions: externalRootConditional,
-    validateParams: (raw) => {
-      const obj = asPlainObject(raw);
-      return {
-        root: optionalRootArg(obj.root),
-        relativePath: requirePathArg(obj.relativePath),
-      };
-    },
-    handler: async (ctx, { root, relativePath }) => {
-      const { rootDir, canonicalRoot } = await resolveFilesRoot(ctx, root, relativePath, deps);
-      const { targetPath } = await resolveWithDeps(rootDir, relativePath, {
-        linkItself: true,
-        forbidRoot: true,
-        canonicalRoot,
-      });
-      await fileService.deleteFile(targetPath);
-    },
-  });
-
-  registerIfMissing<{ root?: string; relativePath: string }, void>({
-    method: 'files.showInFolder',
-    route: 'broker-main',
-    permissions: ['files'],
-    conditionalPermissions: externalRootConditional,
-    validateParams: (raw) => {
-      const obj = asPlainObject(raw);
-      return {
-        root: optionalRootArg(obj.root),
-        relativePath: requirePathArg(obj.relativePath),
-      };
-    },
-    handler: async (ctx, { root, relativePath }) => {
-      const { rootDir, canonicalRoot } = await resolveFilesRoot(ctx, root, relativePath, deps);
-      const { targetPath } = await resolveWithDeps(rootDir, relativePath, { canonicalRoot });
-      deps.showItemInFolder(targetPath);
-    },
-  });
-
-  registerIfMissing<{ root?: string; query: string; options?: FileSearchOptions }, ReturnType<typeof searchFilesFn>>({
-    method: 'files.search',
-    route: 'broker-main',
-    permissions: ['files'],
-    conditionalPermissions: externalRootConditional,
-    validateParams: (raw) => {
-      const obj = asPlainObject(raw);
-      if (typeof obj.query !== 'string' || obj.query.length > MAX_QUERY_LENGTH || obj.query.includes('\0')) {
-        throw new Error('Invalid search query');
-      }
-      return {
-        root: optionalRootArg(obj.root),
-        query: obj.query,
-        options: optionalSearchOptions(obj.options),
-      };
-    },
-    handler: async (ctx, { root, query, options }) => {
-      const { rootDir, canonicalRoot } = await resolveFilesRoot(ctx, root, undefined, deps);
-      const { realRoot } = await resolveWithDeps(rootDir, '.', { canonicalRoot });
-      const searchService = await import('./search-service');
-      return searchService.searchFiles(realRoot, query, options);
-    },
-  });
-
-  // ── 4. Scoped File Watching (`files.watch`) ──────────────────────────
-
-  registerIfMissing<{ subscriptionId: string; glob: string }, void>({
-    method: 'files.watch',
-    route: 'broker-main',
-    permissions: ['files.watch'],
-    validateParams: (raw) => {
-      const obj = asPlainObject(raw);
-      if (obj.root !== undefined) {
+    conditionalPermissions: (root) => (root !== undefined ? ['files.external'] : []),
+    watchPermissions: ['files.watch'],
+    which: ({ root }, toWatch) => {
+      if (toWatch && root !== undefined) {
         throw new Error('watch() is not available on external roots');
       }
-      return {
-        subscriptionId: requireSubscriptionId(obj.subscriptionId),
-        glob: requireRelativeGlob(obj.glob),
-      };
+      return optionalRootArg(root);
     },
-    handler: (ctx, { subscriptionId, glob }) =>
-      watchRegistry.start(
-        ctx,
-        'files.watch',
-        subscriptionId,
-        () => resolveFilesRoot(ctx, undefined, undefined, deps),
-        glob,
-        deps,
-      ),
-  });
+    root: (ctx, root, candidatePath) => resolveFilesRoot(ctx, root, candidatePath, deps),
+  }, { readTree, readFile, readBinary, writeFile, stat, rename, copy, mkdir, delete: remove, showInFolder, search });
 
-  registerIfMissing<{ subscriptionId: string }, void>({
-    method: 'files.watch.dispose',
-    route: 'broker-main',
-    permissions: ['files.watch'],
-    validateParams: (raw) => {
-      const obj = asPlainObject(raw);
-      return { subscriptionId: requireSubscriptionId(obj.subscriptionId) };
-    },
-    handler: (ctx, { subscriptionId }) => {
-      watchRegistry.stop(ctx.activationId, 'files.watch', subscriptionId);
-    },
-  });
-
-  // ── 5. Own Workspace (`workspace.*`) ─────────────────────────────────
-
-  registerIfMissing<{ relativePath: string }, string>({
-    method: 'workspace.readFile',
-    route: 'broker-main',
+  registerFiles<void>({
+    name: 'workspace',
     permissions: ['workspace'],
-    validateParams: (raw) => ({ relativePath: requirePathArg(asPlainObject(raw).relativePath) }),
-    handler: async (ctx, { relativePath }) => {
-      const { rootDir, canonicalRoot } = resolveOwnWorkspaceRoot(ctx, deps);
-      const { targetPath } = await resolveWithDeps(rootDir, relativePath, { canonicalRoot });
-      return fileService.readFile(targetPath);
-    },
-  });
+    watchPermissions: ['workspace.watch'],
+    which: () => undefined,
+    root: (ctx) => resolveOwnWorkspaceRoot(ctx, deps),
+  }, { readFile, writeFile: writeInWorkspace, mkdir, delete: remove, stat, exists, listDir, readTree: readVisibleTree });
 
-  registerIfMissing<{ relativePath: string; content: string }, void>({
-    method: 'workspace.writeFile',
-    route: 'broker-main',
-    permissions: ['workspace'],
-    validateParams: (raw) => {
-      const obj = asPlainObject(raw);
-      return {
-        relativePath: requirePathArg(obj.relativePath),
-        content: requireContentArg(obj.content),
-      };
-    },
-    handler: async (ctx, { relativePath, content }) => {
-      const { rootDir, canonicalRoot } = resolveOwnWorkspaceRoot(ctx, deps);
-      const { targetPath, realRoot } = await resolveWithDeps(rootDir, relativePath, {
-        forbidRoot: true,
-        canonicalRoot,
-      });
-      await fsp.mkdir(realRoot, { recursive: true });
-      await fileService.writeFile(targetPath, content);
-    },
-  });
-
-  registerIfMissing<{ relativePath: string }, void>({
-    method: 'workspace.mkdir',
-    route: 'broker-main',
-    permissions: ['workspace'],
-    validateParams: (raw) => ({ relativePath: requirePathArg(asPlainObject(raw).relativePath) }),
-    handler: async (ctx, { relativePath }) => {
-      const { rootDir, canonicalRoot } = resolveOwnWorkspaceRoot(ctx, deps);
-      const { targetPath } = await resolveWithDeps(rootDir, relativePath, { canonicalRoot });
-      await fileService.mkdir(targetPath);
-    },
-  });
-
-  registerIfMissing<{ relativePath: string }, void>({
-    method: 'workspace.delete',
-    route: 'broker-main',
-    permissions: ['workspace'],
-    validateParams: (raw) => ({ relativePath: requirePathArg(asPlainObject(raw).relativePath) }),
-    handler: async (ctx, { relativePath }) => {
-      const { rootDir, canonicalRoot } = resolveOwnWorkspaceRoot(ctx, deps);
-      const { targetPath } = await resolveWithDeps(rootDir, relativePath, {
-        linkItself: true,
-        forbidRoot: true,
-        canonicalRoot,
-      });
-      await fileService.deleteFile(targetPath);
-    },
-  });
-
-  registerIfMissing<{ relativePath: string }, fileService.FileStatResult>({
-    method: 'workspace.stat',
-    route: 'broker-main',
-    permissions: ['workspace'],
-    validateParams: (raw) => ({ relativePath: requirePathArg(asPlainObject(raw).relativePath) }),
-    handler: async (ctx, { relativePath }) => {
-      const { rootDir, canonicalRoot } = resolveOwnWorkspaceRoot(ctx, deps);
-      const { targetPath } = await resolveWithDeps(rootDir, relativePath, { canonicalRoot });
-      return fileService.stat(targetPath);
-    },
-  });
-
-  registerIfMissing<{ relativePath: string }, boolean>({
-    method: 'workspace.exists',
-    route: 'broker-main',
-    permissions: ['workspace'],
-    validateParams: (raw) => ({ relativePath: requirePathArg(asPlainObject(raw).relativePath) }),
-    handler: async (ctx, { relativePath }) => {
-      const { rootDir, canonicalRoot } = resolveOwnWorkspaceRoot(ctx, deps);
-      const { targetPath } = await resolveWithDeps(rootDir, relativePath, { canonicalRoot });
-      try {
-        await fileService.stat(targetPath);
-        return true;
-      } catch {
-        return false;
-      }
-    },
-  });
-
-  registerIfMissing<{ relativePath: string }, DirectoryEntry[]>({
-    method: 'workspace.listDir',
-    route: 'broker-main',
-    permissions: ['workspace'],
-    validateParams: (raw) => ({ relativePath: optionalPathArg(asPlainObject(raw).relativePath, '.') }),
-    handler: async (ctx, { relativePath }) => {
-      const { rootDir, canonicalRoot } = resolveOwnWorkspaceRoot(ctx, deps);
-      const { targetPath } = await resolveWithDeps(rootDir, relativePath, { canonicalRoot });
-      const nodes = await fileService.readTree(targetPath, { depth: 1 });
-      return nodes.map((n) => ({ name: n.name, path: n.path, isDirectory: n.isDirectory }));
-    },
-  });
-
-  registerIfMissing<{ relativePath: string; options?: { depth?: number } }, FileNode[]>({
-    method: 'workspace.readTree',
-    route: 'broker-main',
-    permissions: ['workspace'],
-    validateParams: (raw) => {
-      const obj = asPlainObject(raw);
-      return {
-        relativePath: optionalPathArg(obj.relativePath, '.'),
-        options: optionalReadTreeOptions(obj.options),
-      };
-    },
-    handler: async (ctx, { relativePath, options }) => {
-      const { rootDir, canonicalRoot } = resolveOwnWorkspaceRoot(ctx, deps);
-      const { targetPath } = await resolveWithDeps(rootDir, relativePath, { canonicalRoot });
-      return fileService.readTree(targetPath, { depth: options?.depth });
-    },
-  });
-
-  registerIfMissing<{ subscriptionId: string; glob: string }, void>({
-    method: 'workspace.watch',
-    route: 'broker-main',
-    permissions: ['workspace.watch'],
-    validateParams: (raw) => {
-      const obj = asPlainObject(raw);
-      return {
-        subscriptionId: requireSubscriptionId(obj.subscriptionId),
-        glob: requireRelativeGlob(obj.glob),
-      };
-    },
-    handler: (ctx, { subscriptionId, glob }) =>
-      watchRegistry.start(
-        ctx,
-        'workspace.watch',
-        subscriptionId,
-        async () => resolveOwnWorkspaceRoot(ctx, deps),
-        glob,
-        deps,
-      ),
-  });
-
-  registerIfMissing<{ subscriptionId: string }, void>({
-    method: 'workspace.watch.dispose',
-    route: 'broker-main',
-    permissions: ['workspace.watch'],
-    validateParams: (raw) => ({ subscriptionId: requireSubscriptionId(asPlainObject(raw).subscriptionId) }),
-    handler: (ctx, { subscriptionId }) => {
-      watchRegistry.stop(ctx.activationId, 'workspace.watch', subscriptionId);
-    },
-  });
-
-  // ── 6. Cross-Plugin Workspace (`workspace.forPlugin.*` — READ-ONLY) ──
-
-  registerIfMissing<{ targetPluginId: string; relativePath: string }, string>({
-    method: 'workspace.forPlugin.readFile',
-    route: 'broker-main',
+  // Another plugin's workspace is READ-ONLY.
+  registerFiles<string>({
+    name: 'workspace.forPlugin',
     permissions: ['workspace.cross-plugin'],
-    validateParams: (raw) => {
-      const obj = asPlainObject(raw);
-      if (typeof obj.targetPluginId !== 'string' || obj.targetPluginId.length === 0) {
+    watchPermissions: ['workspace.cross-plugin', 'workspace.watch'],
+    which: ({ targetPluginId }) => {
+      if (typeof targetPluginId !== 'string' || targetPluginId.length === 0) {
         throw new Error('targetPluginId must be a non-empty string');
       }
-      return {
-        targetPluginId: obj.targetPluginId,
-        relativePath: requirePathArg(obj.relativePath),
-      };
+      return targetPluginId;
     },
-    handler: async (ctx, { targetPluginId, relativePath }) => {
-      const { rootDir, canonicalRoot } = resolveCrossPluginWorkspaceRoot(ctx, targetPluginId, deps);
-      const { targetPath } = await resolveWithDeps(rootDir, relativePath, { canonicalRoot });
-      return fileService.readFile(targetPath);
-    },
-  });
+    root: (ctx, targetPluginId) => resolveCrossPluginWorkspaceRoot(ctx, targetPluginId, deps),
+  }, { readFile, stat, exists, listDir });
 
-  registerIfMissing<{ targetPluginId: string; relativePath: string }, fileService.FileStatResult>({
-    method: 'workspace.forPlugin.stat',
-    route: 'broker-main',
-    permissions: ['workspace.cross-plugin'],
-    validateParams: (raw) => {
-      const obj = asPlainObject(raw);
-      if (typeof obj.targetPluginId !== 'string' || obj.targetPluginId.length === 0) {
-        throw new Error('targetPluginId must be a non-empty string');
-      }
-      return {
-        targetPluginId: obj.targetPluginId,
-        relativePath: requirePathArg(obj.relativePath),
-      };
-    },
-    handler: async (ctx, { targetPluginId, relativePath }) => {
-      const { rootDir, canonicalRoot } = resolveCrossPluginWorkspaceRoot(ctx, targetPluginId, deps);
-      const { targetPath } = await resolveWithDeps(rootDir, relativePath, { canonicalRoot });
-      return fileService.stat(targetPath);
-    },
-  });
-
-  registerIfMissing<{ targetPluginId: string; relativePath: string }, boolean>({
-    method: 'workspace.forPlugin.exists',
-    route: 'broker-main',
-    permissions: ['workspace.cross-plugin'],
-    validateParams: (raw) => {
-      const obj = asPlainObject(raw);
-      if (typeof obj.targetPluginId !== 'string' || obj.targetPluginId.length === 0) {
-        throw new Error('targetPluginId must be a non-empty string');
-      }
-      return {
-        targetPluginId: obj.targetPluginId,
-        relativePath: requirePathArg(obj.relativePath),
-      };
-    },
-    handler: async (ctx, { targetPluginId, relativePath }) => {
-      const { rootDir, canonicalRoot } = resolveCrossPluginWorkspaceRoot(ctx, targetPluginId, deps);
-      const { targetPath } = await resolveWithDeps(rootDir, relativePath, { canonicalRoot });
-      try {
-        await fileService.stat(targetPath);
-        return true;
-      } catch {
-        return false;
-      }
-    },
-  });
-
-  registerIfMissing<{ targetPluginId: string; relativePath: string }, DirectoryEntry[]>({
-    method: 'workspace.forPlugin.listDir',
-    route: 'broker-main',
-    permissions: ['workspace.cross-plugin'],
-    validateParams: (raw) => {
-      const obj = asPlainObject(raw);
-      if (typeof obj.targetPluginId !== 'string' || obj.targetPluginId.length === 0) {
-        throw new Error('targetPluginId must be a non-empty string');
-      }
-      return {
-        targetPluginId: obj.targetPluginId,
-        relativePath: optionalPathArg(obj.relativePath, '.'),
-      };
-    },
-    handler: async (ctx, { targetPluginId, relativePath }) => {
-      const { rootDir, canonicalRoot } = resolveCrossPluginWorkspaceRoot(ctx, targetPluginId, deps);
-      const { targetPath } = await resolveWithDeps(rootDir, relativePath, { canonicalRoot });
-      const nodes = await fileService.readTree(targetPath, { depth: 1 });
-      return nodes.map((n) => ({ name: n.name, path: n.path, isDirectory: n.isDirectory }));
-    },
-  });
-
-  registerIfMissing<{ subscriptionId: string; targetPluginId: string; glob: string }, void>({
-    method: 'workspace.forPlugin.watch',
-    route: 'broker-main',
-    permissions: ['workspace.cross-plugin', 'workspace.watch'],
-    validateParams: (raw) => {
-      const obj = asPlainObject(raw);
-      if (typeof obj.targetPluginId !== 'string' || obj.targetPluginId.length === 0) {
-        throw new Error('targetPluginId must be a non-empty string');
-      }
-      return {
-        subscriptionId: requireSubscriptionId(obj.subscriptionId),
-        targetPluginId: obj.targetPluginId,
-        glob: requireRelativeGlob(obj.glob),
-      };
-    },
-    handler: (ctx, { subscriptionId, targetPluginId, glob }) =>
-      watchRegistry.start(
-        ctx,
-        'workspace.forPlugin.watch',
-        subscriptionId,
-        async () => resolveCrossPluginWorkspaceRoot(ctx, targetPluginId, deps),
-        glob,
-        deps,
-      ),
-  });
-
-  registerIfMissing<{ subscriptionId: string }, void>({
-    method: 'workspace.forPlugin.watch.dispose',
-    route: 'broker-main',
-    permissions: ['workspace.cross-plugin', 'workspace.watch'],
-    validateParams: (raw) => ({ subscriptionId: requireSubscriptionId(asPlainObject(raw).subscriptionId) }),
-    handler: (ctx, { subscriptionId }) => {
-      watchRegistry.stop(ctx.activationId, 'workspace.forPlugin.watch', subscriptionId);
-    },
-  });
-
-  // ── 7. Cross-Project Workspace (`workspace.forProject.*`) ────────────
-
-  registerIfMissing<{ targetProjectId: string; relativePath: string }, string>({
-    method: 'workspace.forProject.readFile',
-    route: 'broker-main',
+  registerFiles<string>({
+    name: 'workspace.forProject',
     permissions: ['workspace.cross-project'],
-    validateParams: (raw) => {
-      const obj = asPlainObject(raw);
-      return {
-        targetProjectId: requireSafeKey(obj.targetProjectId),
-        relativePath: requirePathArg(obj.relativePath),
-      };
-    },
-    handler: async (ctx, { targetProjectId, relativePath }) => {
-      const { rootDir, canonicalRoot } = await resolveCrossProjectWorkspaceRoot(ctx, targetProjectId, deps);
-      const { targetPath } = await resolveWithDeps(rootDir, relativePath, { canonicalRoot });
-      return fileService.readFile(targetPath);
-    },
-  });
-
-  registerIfMissing<{ targetProjectId: string; relativePath: string; content: string }, void>({
-    method: 'workspace.forProject.writeFile',
-    route: 'broker-main',
-    permissions: ['workspace.cross-project'],
-    validateParams: (raw) => {
-      const obj = asPlainObject(raw);
-      return {
-        targetProjectId: requireSafeKey(obj.targetProjectId),
-        relativePath: requirePathArg(obj.relativePath),
-        content: requireContentArg(obj.content),
-      };
-    },
-    handler: async (ctx, { targetProjectId, relativePath, content }) => {
-      const { rootDir, canonicalRoot } = await resolveCrossProjectWorkspaceRoot(ctx, targetProjectId, deps);
-      const { targetPath, realRoot } = await resolveWithDeps(rootDir, relativePath, {
-        forbidRoot: true,
-        canonicalRoot,
-      });
-      await fsp.mkdir(realRoot, { recursive: true });
-      await fileService.writeFile(targetPath, content);
-    },
-  });
-
-  registerIfMissing<{ targetProjectId: string; relativePath: string }, boolean>({
-    method: 'workspace.forProject.exists',
-    route: 'broker-main',
-    permissions: ['workspace.cross-project'],
-    validateParams: (raw) => {
-      const obj = asPlainObject(raw);
-      return {
-        targetProjectId: requireSafeKey(obj.targetProjectId),
-        relativePath: requirePathArg(obj.relativePath),
-      };
-    },
-    handler: async (ctx, { targetProjectId, relativePath }) => {
-      const { rootDir, canonicalRoot } = await resolveCrossProjectWorkspaceRoot(ctx, targetProjectId, deps);
-      const { targetPath } = await resolveWithDeps(rootDir, relativePath, { canonicalRoot });
-      try {
-        await fileService.stat(targetPath);
-        return true;
-      } catch {
-        return false;
-      }
-    },
-  });
-
-  registerIfMissing<{ targetProjectId: string; relativePath: string }, DirectoryEntry[]>({
-    method: 'workspace.forProject.listDir',
-    route: 'broker-main',
-    permissions: ['workspace.cross-project'],
-    validateParams: (raw) => {
-      const obj = asPlainObject(raw);
-      return {
-        targetProjectId: requireSafeKey(obj.targetProjectId),
-        relativePath: optionalPathArg(obj.relativePath, '.'),
-      };
-    },
-    handler: async (ctx, { targetProjectId, relativePath }) => {
-      const { rootDir, canonicalRoot } = await resolveCrossProjectWorkspaceRoot(ctx, targetProjectId, deps);
-      const { targetPath } = await resolveWithDeps(rootDir, relativePath, { canonicalRoot });
-      const nodes = await fileService.readTree(targetPath, { depth: 1 });
-      return nodes.map((n) => ({ name: n.name, path: n.path, isDirectory: n.isDirectory }));
-    },
-  });
-
-  registerIfMissing<{ subscriptionId: string; targetProjectId: string; glob: string }, void>({
-    method: 'workspace.forProject.watch',
-    route: 'broker-main',
-    permissions: ['workspace.cross-project', 'workspace.watch'],
-    validateParams: (raw) => {
-      const obj = asPlainObject(raw);
-      return {
-        subscriptionId: requireSubscriptionId(obj.subscriptionId),
-        targetProjectId: requireSafeKey(obj.targetProjectId),
-        glob: requireRelativeGlob(obj.glob),
-      };
-    },
-    handler: (ctx, { subscriptionId, targetProjectId, glob }) =>
-      watchRegistry.start(
-        ctx,
-        'workspace.forProject.watch',
-        subscriptionId,
-        () => resolveCrossProjectWorkspaceRoot(ctx, targetProjectId, deps),
-        glob,
-        deps,
-      ),
-  });
-
-  registerIfMissing<{ subscriptionId: string }, void>({
-    method: 'workspace.forProject.watch.dispose',
-    route: 'broker-main',
-    permissions: ['workspace.cross-project', 'workspace.watch'],
-    validateParams: (raw) => ({ subscriptionId: requireSubscriptionId(asPlainObject(raw).subscriptionId) }),
-    handler: (ctx, { subscriptionId }) => {
-      watchRegistry.stop(ctx.activationId, 'workspace.forProject.watch', subscriptionId);
-    },
-  });
+    watchPermissions: ['workspace.cross-project', 'workspace.watch'],
+    which: ({ targetProjectId }) => requireSafeKey(targetProjectId),
+    root: (ctx, targetProjectId) => resolveCrossProjectWorkspaceRoot(ctx, targetProjectId, deps),
+  }, { readFile, writeFile: writeInWorkspace, exists, listDir });
 
   return { watchRegistry };
 }

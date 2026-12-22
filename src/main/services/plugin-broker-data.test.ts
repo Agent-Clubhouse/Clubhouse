@@ -810,6 +810,237 @@ describe('PluginBroker scoped data methods (#4939 step 5)', () => {
 
   // ── 7. Full SDK proxy <-> PluginBroker integration round-trip ────────
 
+  describe('every method, on each set of files it is offered for', () => {
+    const REFUSED = { ok: false, error: { code: 'namespace_violation' } };
+    const INVALID = { ok: false, error: { code: 'invalid_request' } };
+    const DENIED = { ok: false, error: { code: 'permission_denied' } };
+    const EVERYTHING: PluginPermission[] = ['files', 'files.external', 'files.watch', 'storage', 'workspace', 'workspace.watch', 'workspace.cross-plugin', 'workspace.cross-project'];
+    /** What each set of files needs (beyond `watch`), how a call names it, and the operations it offers. */
+    const SETS = {
+      files: { needs: ['files'], watch: 'files.watch', at: {}, operations: ['readTree', 'readFile', 'readBinary', 'writeFile', 'stat', 'rename', 'copy', 'mkdir', 'delete', 'showInFolder', 'search'] },
+      workspace: { needs: ['workspace'], watch: 'workspace.watch', at: {}, operations: ['readFile', 'writeFile', 'mkdir', 'delete', 'stat', 'exists', 'listDir', 'readTree'] },
+      'workspace.forPlugin': { needs: ['workspace.cross-plugin'], watch: 'workspace.watch', at: { targetPluginId: 'plugin-b' }, operations: ['readFile', 'stat', 'exists', 'listDir'] },
+      'workspace.forProject': { needs: ['workspace.cross-project'], watch: 'workspace.watch', at: { targetProjectId: 'proj-b' }, operations: ['readFile', 'writeFile', 'exists', 'listDir'] },
+    } as const;
+    type SetName = keyof typeof SETS;
+    const setNames = Object.keys(SETS) as SetName[];
+    const operations = setNames.flatMap((set) => SETS[set].operations.map((operation) => [set, operation] as const));
+
+    let folders: Record<SetName, string>;
+    let port: BrokerMessagePort;
+    const call = (method: string, params: Record<string, unknown> = {}) => sendRpc(port, method, params);
+    /** Call an operation with `file` as each path it takes. */
+    const on = (set: SetName, operation: string, file: string, more: Record<string, unknown> = {}) =>
+      call(`${set}.${operation}`, { ...SETS[set].at, relativePath: file, oldPath: file, newPath: 'moved.txt', sourcePath: file, destPath: 'copied.txt', content: 'new', query: 'note', ...more });
+    const mint = (permissions: PluginPermission[]) => {
+      manifests.set('plugin-a', makeManifest('plugin-a', permissions, { externalRoots: [{ settingKey: 'docsPath', root: 'docs' }] }));
+      port = broker.mintPort({ pluginId: 'plugin-a', projectId: 'proj-a' }).port;
+    };
+
+    beforeEach(async () => {
+      projectEnabledMap.get('proj-b')!.add('plugin-a');
+      manifests.set('plugin-b', makeManifest('plugin-b', ['workspace', 'workspace.shared']));
+      mint(EVERYTHING);
+      const data = path.join(homeDir, '.clubhouse', 'plugin-data');
+      folders = {
+        files: projectADir,
+        workspace: path.join(data, 'plugin-a', 'workspace'),
+        'workspace.forPlugin': path.join(data, 'plugin-b', 'workspace'),
+        'workspace.forProject': path.join(projectBDir, '.clubhouse', 'plugin-data', 'plugin-a'),
+      };
+      await fsp.writeFile(path.join(outsideDir, 'secret.txt'), 'secret');
+      for (const folder of Object.values(folders)) {
+        await fsp.mkdir(path.join(folder, 'sub', 'deep'), { recursive: true });
+        await fsp.writeFile(path.join(folder, 'note.txt'), 'a note');
+        await fsp.writeFile(path.join(folder, '.hidden'), '');
+      }
+    });
+
+    it('offers exactly these methods', () => {
+      const files = setNames.flatMap((set) => [...SETS[set].operations, 'watch', 'watch.dispose'].map((operation) => `${set}.${operation}`));
+      const storage = ['project', 'projectLocal', 'global'].flatMap((scope) => ['read', 'write', 'delete', 'list'].map((operation) => `storage.${scope}.${operation}`));
+      expect([...broker.listRegisteredMethods()].sort()).toEqual([...files, ...storage, 'settings.set'].sort());
+    });
+
+    it.each(operations)('%s.%s needs its permission, and no other', async (set, operation) => {
+      const needs: PluginPermission[] = [...SETS[set].needs];
+      mint(EVERYTHING.filter((permission) => !needs.includes(permission)));
+      expect(await on(set, operation, 'note.txt')).toMatchObject(DENIED);
+      mint([...needs, ...(set === 'files' ? [] : ['workspace' as const])]);
+      expect(await on(set, operation, operation === 'mkdir' ? 'made' : /Tree|Dir$/.test(operation) ? 'sub' : 'note.txt')).toMatchObject({ ok: true });
+    });
+
+    it.each(setNames.flatMap((set) => [[set, 'watch'], [set, 'watch.dispose']] as const))('%s.%s needs the watch permission as well', async (set, operation) => {
+      const params = { ...SETS[set].at, subscriptionId: 's1', glob: '**/*' };
+      for (const missing of new Set<PluginPermission>([SETS[set].watch, ...(set === 'files' ? [] : SETS[set].needs)])) {
+        mint(EVERYTHING.filter((permission) => permission !== missing));
+        expect(await call(`${set}.${operation}`, params)).toMatchObject(DENIED);
+      }
+      mint(EVERYTHING);
+      expect(await call(`${set}.${operation}`, params)).toMatchObject({ ok: true });
+    });
+
+    it.each(operations.filter(([, operation]) => operation !== 'search'))('%s.%s stays inside its own files', async (set, operation) => {
+      const linked = await trySymlink(outsideDir, path.join(folders[set], 'way-out'), 'dir');
+      for (const file of ['../note.txt', path.join(outsideDir, 'secret.txt'), ...(linked ? ['way-out/secret.txt'] : [])]) {
+        expect(await on(set, operation, file)).toMatchObject(REFUSED);
+        if (operation === 'rename') expect(await on(set, operation, 'note.txt', { newPath: file })).toMatchObject(REFUSED);
+        if (operation === 'copy') expect(await on(set, operation, 'note.txt', { destPath: file })).toMatchObject(REFUSED);
+      }
+      expect(await fsp.readdir(outsideDir)).toEqual(['secret.txt']);
+      expect(await fsp.readFile(path.join(outsideDir, 'secret.txt'), 'utf-8')).toBe('secret');
+      expect(await fsp.readFile(path.join(folders[set], 'note.txt'), 'utf-8')).toBe('a note');
+    });
+
+    it.each(operations.filter(([, operation]) => operation !== 'search'))('%s.%s refuses a path that isn\'t one', async (set, operation) => {
+      for (const file of ['', 7, 'a\0b', 'x'.repeat(4097)]) {
+        expect(await on(set, operation, file as string)).toMatchObject(INVALID);
+        if (operation === 'rename') expect(await on(set, operation, 'note.txt', { newPath: file })).toMatchObject(INVALID);
+        if (operation === 'copy') expect(await on(set, operation, 'note.txt', { destPath: file })).toMatchObject(INVALID);
+      }
+    });
+
+    it.each([['workspace', 'writeFile'], ['workspace', 'delete'], ['workspace.forProject', 'writeFile'], ['files', 'delete'], ['files', 'rename']] as const)('%s.%s refuses the folder itself', async (set, operation) => {
+      expect(await on(set, operation, '.')).toMatchObject(REFUSED);
+      expect(await fsp.readFile(path.join(folders[set], 'note.txt'), 'utf-8')).toBe('a note');
+    });
+
+    it('files.rename and files.copy refuse to replace the folder itself', async () => {
+      expect(await on('files', 'rename', 'sub', { newPath: '.' })).toMatchObject(REFUSED);
+      expect(await on('files', 'copy', 'sub', { destPath: '.' })).toMatchObject(REFUSED);
+    });
+
+    it.each(setNames)('%s: reads what is there', async (set) => {
+      const offered: readonly string[] = SETS[set].operations;
+      expect(await on(set, 'readFile', 'note.txt')).toMatchObject({ ok: true, result: 'a note' });
+      if (offered.includes('stat')) expect(await on(set, 'stat', 'note.txt')).toMatchObject({ ok: true, result: { size: 6, isFile: true, isDirectory: false } });
+      if (offered.includes('exists')) {
+        expect(await on(set, 'exists', 'note.txt')).toMatchObject({ ok: true, result: true });
+        expect(await on(set, 'exists', 'gone.txt')).toMatchObject({ ok: true, result: false });
+      }
+      if (offered.includes('listDir')) {
+        const root = await fsp.realpath(folders[set]);
+        const entries = { ok: true, result: [{ name: 'sub', path: path.join(root, 'sub'), isDirectory: true }, { name: 'note.txt', path: path.join(root, 'note.txt'), isDirectory: false }] };
+        expect(await call(`${set}.listDir`, { ...SETS[set].at })).toEqual(expect.objectContaining(entries));
+        expect(await on(set, 'listDir', 'sub')).toMatchObject({ ok: true, result: [{ name: 'deep' }] });
+      }
+    });
+
+    it('readTree starts at the root, and shows hidden files in a project but not in a workspace', async () => {
+      const names = async (set: SetName, options?: unknown) =>
+        ((await call(`${set}.readTree`, { options })) as { result: Array<{ name: string }> }).result.map((node) => node.name).filter((name) => name !== '.clubhouse');
+      expect(await names('files')).toEqual(['sub', 'note.txt']);
+      expect(await names('files', { includeHidden: true })).toEqual(expect.arrayContaining(['.hidden', 'note.txt']));
+      expect(await names('workspace', { includeHidden: true })).toEqual(['sub', 'note.txt']);
+      for (const set of ['files', 'workspace'] as const) {
+        const shallow = (await call(`${set}.readTree`, { options: { depth: 1 } })) as { result: Array<{ name: string; children?: unknown[] }> };
+        expect(shallow.result.find((node) => node.name === 'sub')?.children ?? []).toEqual([]);
+        expect(await call(`${set}.readTree`, { options: { depth: -1 } })).toMatchObject(INVALID);
+      }
+    });
+
+    it.each(['workspace', 'workspace.forProject'] as const)('%s.writeFile creates the workspace when it isn\'t there yet', async (set) => {
+      await fsp.rm(folders[set], { recursive: true });
+      expect(await on(set, 'writeFile', 'first.txt')).toMatchObject({ ok: true });
+      expect(await fsp.readFile(path.join(folders[set], 'first.txt'), 'utf-8')).toBe('new');
+      expect(await on(set, 'writeFile', 'first.txt', { content: 3 })).toMatchObject(INVALID);
+    });
+
+    it('files: changes only what the call names', async () => {
+      const at = (...names: string[]) => path.join(projectADir, ...names);
+      expect(await on('files', 'writeFile', 'made.txt', { content: 3 })).toMatchObject(INVALID);
+      expect(await on('files', 'writeFile', 'made.txt')).toMatchObject({ ok: true });
+      expect(await on('files', 'copy', 'made.txt')).toMatchObject({ ok: true });
+      expect(await on('files', 'rename', 'made.txt')).toMatchObject({ ok: true });
+      expect(await on('files', 'mkdir', 'a/b')).toMatchObject({ ok: true });
+      expect([at('made.txt'), at('moved.txt'), at('copied.txt'), at('a', 'b')].map((file) => fs.existsSync(file))).toEqual([false, true, true, true]);
+      expect(await fsp.readFile(at('copied.txt'), 'utf-8')).toBe('new');
+
+      expect(await on('files', 'readBinary', 'note.txt')).toMatchObject({ ok: true, result: expect.stringContaining(Buffer.from('a note').toString('base64')) });
+      expect(await on('files', 'showInFolder', 'note.txt')).toMatchObject({ ok: true });
+      expect(showItemInFolderMock.mock.calls).toEqual([[await fsp.realpath(at('note.txt'))]]);
+    });
+
+    it.each(['files', 'workspace'] as const)('%s: moves and deletes a link, never what it points to', async (set) => {
+      if (!await trySymlink(path.join(outsideDir, 'secret.txt'), path.join(folders[set], 'link'), 'file')) return;
+      if (set === 'files') {
+        expect(await on(set, 'rename', 'link', { newPath: 'link-2' })).toMatchObject({ ok: true });
+        expect(await on(set, 'rename', 'link-2', { newPath: 'link' })).toMatchObject({ ok: true });
+        expect(await on(set, 'copy', 'note.txt', { destPath: 'link' })).toMatchObject(REFUSED);
+        await fsp.symlink(path.join(outsideDir, 'secret.txt'), path.join(folders[set], 'replaced'), 'file');
+        expect(await on(set, 'rename', 'note.txt', { newPath: 'replaced' })).toMatchObject({ ok: true });
+        expect(await fsp.readFile(path.join(folders[set], 'replaced'), 'utf-8')).toBe('a note');
+      }
+      expect(await on(set, 'delete', 'link')).toMatchObject({ ok: true });
+      expect(fs.existsSync(path.join(folders[set], 'link'))).toBe(false);
+      expect(await fsp.readFile(path.join(outsideDir, 'secret.txt'), 'utf-8')).toBe('secret');
+    });
+
+    it('files.search looks through the project, and refuses a query that is too long', async () => {
+      const found = await call('files.search', { query: 'a note' });
+      expect(found).toMatchObject({ ok: true });
+      expect(JSON.stringify(found)).toContain('note.txt');
+      expect(JSON.stringify(found)).not.toContain('secret.txt');
+      for (const query of ['x'.repeat(1025), 'a\0', 4]) expect(await call('files.search', { query })).toMatchObject(INVALID);
+      expect(await call('files.search', { query: 'a', options: 'all' })).toMatchObject(INVALID);
+    });
+
+    it.each(SETS.files.operations)('files.%s on an external root needs files.external as well', async (operation) => {
+      mint(['files']);
+      expect(await on('files', operation, 'guide.md', { root: 'docs' })).toMatchObject(DENIED);
+      mint(['files', 'files.external']);
+      expect(await on('files', operation, 'guide.md', { root: 'undeclared' })).toMatchObject(DENIED);
+      expect(await on('files', operation, 'guide.md', { root: '' })).toMatchObject(INVALID);
+    });
+
+    it('reads an external root the person chose, but never watches it', async () => {
+      await fsp.writeFile(path.join(externalRootDir, 'guide.md'), '# Guide');
+      await pluginStorage.writeKey({ pluginId: '_system', scope: 'global', key: 'settings-proj-a-plugin-a', value: { docsPath: externalRootDir } });
+      expect(await on('files', 'readFile', 'guide.md', { root: 'docs' })).toMatchObject({ ok: true, result: '# Guide' });
+      expect(await call('files.watch', { subscriptionId: 's1', glob: '**/*', root: 'docs' })).toMatchObject(INVALID);
+    });
+
+    it.each(setNames)('%s.watch refuses a bad glob or subscription', async (set) => {
+      const good = { ...SETS[set].at, subscriptionId: 's1', glob: '**/*' };
+      expect(await call(`${set}.watch`, { ...good, glob: '../*' })).toMatchObject(INVALID);
+      expect(await call(`${set}.watch`, { ...good, subscriptionId: 'not one' })).toMatchObject(INVALID);
+      expect(await call(`${set}.watch.dispose`, { subscriptionId: 'not one' })).toMatchObject(INVALID);
+    });
+
+    it.each(['readFile', 'stat', 'exists', 'listDir', 'watch'])('workspace.forPlugin.%s reaches only a plugin that shares its workspace', async (operation) => {
+      const more = { subscriptionId: 's1', glob: '**/*' };
+      manifests.set('plugin-c', makeManifest('plugin-c', ['workspace']));
+      for (const targetPluginId of ['plugin-c', 'unknown']) expect(await on('workspace.forPlugin', operation, 'note.txt', { ...more, targetPluginId })).toMatchObject(DENIED);
+      expect(await on('workspace.forPlugin', operation, 'note.txt', { ...more, targetPluginId: '_system' })).toMatchObject(REFUSED);
+      for (const targetPluginId of ['', 4, undefined]) expect(await on('workspace.forPlugin', operation, 'note.txt', { ...more, targetPluginId })).toMatchObject(INVALID);
+    });
+
+    it.each(['readFile', 'writeFile', 'exists', 'listDir', 'watch'])('workspace.forProject.%s reaches only a project that has the plugin on', async (operation) => {
+      const more = { subscriptionId: 's1', glob: '**/*' };
+      projectEnabledMap.get('proj-b')!.delete('plugin-a');
+      expect(await on('workspace.forProject', operation, 'note.txt', more)).toMatchObject(DENIED);
+      for (const targetProjectId of ['../proj-b', '', undefined, 'unknown']) expect(await on('workspace.forProject', operation, 'note.txt', { ...more, targetProjectId })).toMatchObject(INVALID);
+    });
+
+    it('storage: refuses a linked key or backup, and only ever deletes a linked backup\'s link', async () => {
+      const kv = path.join(homeDir, '.clubhouse', 'plugin-data', 'plugin-a', 'kv');
+      await fsp.mkdir(kv, { recursive: true });
+      const outside = path.join(outsideDir, 'secret.txt');
+      for (const suffix of ['.json', '.json.bak']) {
+        if (!await trySymlink(outside, path.join(kv, `linked${suffix}`), 'file')) return;
+        expect(await call('storage.global.read', { key: 'linked' })).toMatchObject(REFUSED);
+        expect(await call('storage.global.write', { key: 'linked', value: 1 })).toMatchObject(REFUSED);
+        expect(await call('storage.global.delete', { key: 'linked' })).toMatchObject({ ok: suffix === '.json.bak' });
+        expect(await fsp.readdir(kv)).toEqual(suffix === '.json.bak' ? [] : ['linked.json']);
+        expect(await fsp.readFile(outside, 'utf-8')).toBe('secret');
+        await fsp.rm(path.join(kv, `linked${suffix}`), { force: true });
+      }
+      expect(await call('storage.global.write', { key: 'plain' })).toMatchObject(INVALID);
+      expect(await call('storage.global.write', { key: 'plain', value: null })).toMatchObject({ ok: true });
+      expect(await call('storage.global.list')).toMatchObject({ ok: true, result: ['plain'] });
+    });
+  });
+
   describe('createIsolatedPluginAPI <-> PluginBroker integration', () => {
     it('wires storage, settings, files, externalRoots, and workspace through the broker port without sending pluginId', async () => {
       const manifest = makeManifest('plugin-a', [
