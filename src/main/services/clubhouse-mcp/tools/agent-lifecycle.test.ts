@@ -724,6 +724,7 @@ describe('agent-lifecycle', () => {
       expect(system.spawnAgent).toHaveBeenCalledWith(expect.objectContaining({
         orchestrator: 'claude-code',
         resume: false,
+        unattended: true,
         mission: expect.stringContaining('Must survive failed spawn'),
       }));
       expect(mocks.updateDurableConfig).toHaveBeenCalledWith('/proj', 'target', {

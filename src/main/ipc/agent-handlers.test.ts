@@ -907,7 +907,12 @@ describe('agent-handlers', () => {
     const params = { agentId: 'a1', projectPath: '/p', cwd: '/p', kind: 'durable' as const };
     const handler = handlers.get(IPC.AGENT.SPAWN_AGENT)!;
     await handler({}, params);
-    expect(agentSystem.spawnAgent).toHaveBeenCalledWith(params);
+    expect(agentSystem.spawnAgent).toHaveBeenCalledWith({ ...params, unattended: false });
+  });
+
+  it("SPAWN_AGENT is always a person's start, whatever the renderer sends", async () => {
+    await handlers.get(IPC.AGENT.SPAWN_AGENT)!({}, { agentId: 'helper-1', projectPath: '/p', cwd: '/p', kind: 'durable', unattended: true });
+    expect(vi.mocked(agentSystem.spawnAgent).mock.calls.at(-1)![0].unattended).toBe(false);
   });
 
   it('SPAWN_AGENT takes a quick launch\'s part changes as a bounded list of ids (#2928)', async () => {
@@ -915,7 +920,7 @@ describe('agent-handlers', () => {
     const quick = (managedTemplate: unknown) => ({ agentId: 'q1', projectPath: '/p', cwd: '/p', kind: 'quick', managedTemplate });
     const ok = quick({ id: 't', agentName: 'q', addParts: ['a'], removeParts: ['b'] });
     await handler({}, ok);
-    expect(agentSystem.spawnAgent).toHaveBeenCalledWith({ ...ok, quickOwner: { kind: 'user' }, chain: [] });
+    expect(agentSystem.spawnAgent).toHaveBeenCalledWith({ ...ok, unattended: false, quickOwner: { kind: 'user' }, chain: [] });
     vi.mocked(agentSystem.spawnAgent).mockClear();
     for (const bad of [
       { id: 't', agentName: 'q', addParts: 'a' },
@@ -932,7 +937,7 @@ describe('agent-handlers', () => {
     const handler = handlers.get(IPC.AGENT.SPAWN_AGENT)!;
     const quick = { agentId: 'q1', projectPath: '/p', cwd: '/p', kind: 'quick', name: 'Review', parentAgentId: 'lead' };
     await handler({}, { ...quick, quickOwner: { kind: 'action', actionId: 'spoofed' }, chain: ['spoofed'] });
-    expect(agentSystem.spawnAgent).toHaveBeenCalledWith({ ...quick, quickOwner: { kind: 'user' }, chain: [] });
+    expect(agentSystem.spawnAgent).toHaveBeenCalledWith({ ...quick, unattended: false, quickOwner: { kind: 'user' }, chain: [] });
     for (const bad of [{ name: '' }, { name: 7 }, { parentAgentId: '' }, { parentAgentId: [] }]) {
       await expect(Promise.resolve().then(() => handler({}, { ...quick, ...bad }))).rejects.toThrow();
     }

@@ -25,7 +25,7 @@ import { activateLocalCausalInput, withLocalCausalInput } from '../dispatcher-fe
 import { captureFederationInputs, federationTurnInputs, federationAncestryKnown, markFederationInputOwnershipUnknown, prepareFederationInput, prepareFederationInputs, markFederationTurnOwnershipUnknown, confirmFederationTurnInputReceipt, rejectFederationTurnInputReceipt, settleFederationInputOwnership } from '../dispatcher-federation-context';
 import type { FederatedRequest } from '../../../shared/dispatcher-federation-requests';
 import { ACCESS_LEVELS as FIVE_LEVELS } from '../../../shared/agent-access';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import {
   CHAT_CONTRACT_VERSION,
   coalesceUpdateContent,
@@ -87,6 +87,9 @@ import { captureInstallationOutput, publishChatEvent, publishInstallationTermina
 import { getAgentRuntime } from './index';
 import { installationDelivery } from '../mcp-installations/launch-plan';
 import * as permissionQueue from '../annex-permission-queue';
+import { isCliOwnCheck, permissionDenialReason } from '../../chat/claude/permission-reason';
+import { canonical } from '../../../shared/canonical';
+import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { broadcastToAllWindows } from '../../util/ipc-broadcast';
 import { IPC } from '../../../shared/ipc-channels';
 import { appLog } from '../log-service';
@@ -116,6 +119,11 @@ const BEFORE_PROMPT_TIMEOUT_MS = 5000;
 const INSTALLATION_STREAM_FAILURE = 'The chat driver stream ended unexpectedly.';
 /** Chat permission requests wait for the user; the queue entry only needs to outlive them. */
 const CHAT_PERMISSION_QUEUE_TIMEOUT_MS = 24 * 60 * 60 * 1000;
+type PermissionAsk = Extract<ChatEventDraft, { type: 'permission_request' }>;
+/** Tools whose ask is itself a question to a person, never a safety check. */
+const PERSON_TOOLS: ReadonlySet<string> = new Set(['AskUserQuestion', 'ExitPlanMode']);
+/** The same call denied this many times in a row is left for a person, so an agent can't retry it forever. */
+const MAX_REPEATED_DENIALS = 3;
 const HELD_MESSAGE_WARNING_MS = 10 * 60 * 1000;
 const HELD_TURN_WARNING_MS = 30 * 60 * 1000;
 const HELD_WARNING_INTERVAL_MS = 10 * 60 * 1000;
@@ -186,6 +194,12 @@ export interface ChatAgentRuntimeOptions {
    * delivered to, or null to ask the user. Never throws past the runtime.
    */
   routeQuestion?: (question: ChatEventDataMap['question']) => Promise<QuestionRoute | null>;
+  /**
+   * Whether nobody watches this agent's prompts, asked at each one: another
+   * agent started this run and still runs it. At Full access, the CLI's own checks (`asksAtFullAccess`)
+   * are then denied at once, with its reason. Never allows anything.
+   */
+  unattended?: () => boolean;
   /** Called once when the runtime ends for good (stop, idle timeout or process exit). */
   onEnded?: (reason: SessionEndReason, exitCode: number) => void;
   /** Called whenever the CLI reports a native session id (for resume on the next wake). */
@@ -462,6 +476,12 @@ export class ChatAgentRuntime implements AgentRuntime {
    * through listPendingPermissions.
    */
   private readonly permissionRequests = new Map<string, PendingPermissionRequest>();
+  /** The level the session runs at now, as far as is known; never Full access before it is confirmed. */
+  private liveLevel: PermissionLevel | undefined;
+  /** The session a setLevel took effect on: what its handshake said about the level is out of date. */
+  private levelSetOn: ChatDriverSession | undefined;
+  /** The last call denied as unattended (a digest), and how many times in a row. */
+  private lastDenied: { call: string; count: number } | undefined;
   private resumingQueue = false;
   /** Questions awaiting an answer, so a late or duplicate answer is ignored. */
   private readonly questions = new Set<string>();
@@ -551,6 +571,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     // A new driver session never echoes answers given in the old one.
     this.answeredHere.clear();
     this.closedInFlight.clear();
+    this.lastDenied = undefined;
     await this.setState('starting');
     check?.();
     // A new session (start, /clear) runs at the spawn level, whatever the
@@ -698,6 +719,8 @@ export class ChatAgentRuntime implements AgentRuntime {
         // The runtime wrote this run's session_started; a driver's own start
         // carries facts learned at its handshake, written as session_info.
         let draft = incoming.type === 'session_started' ? startFacts(incoming.data) : incoming;
+        // observe() applies the level in this same tick, so no setLevel can finish between the two. emit() checks again.
+        draft = draft && this.withoutStaleLevel(session, draft);
         if (!draft) continue;
         if (draft.type === 'session_ended') {
           reported = draft.data;
@@ -714,10 +737,18 @@ export class ChatAgentRuntime implements AgentRuntime {
           await this.observe(draft);
           // Observation retains native settlement identities. Only the display
           // copy reaches transcript, listeners and the mirrored prompt below.
+          const native = draft;
           draft = this.telemetryExportDisplay.project(draft);
           if (this.closingForClear) await this.closingForClear;
           if (this.session !== session) break;
           this.noteUncertainTurn(session, draft);
+          // Before it is published: a request nobody has to answer alerts nobody.
+          if (native.type === 'permission_request' && draft.type === 'permission_request') {
+            if (await this.denyUnattended(native, draft)) continue;
+            this.lastDenied = undefined;
+          }
+          // A person sees it from here, however soon it is answered. One routed to the parent is not theirs.
+          if (draft.type === 'question' && !draft.data.routedTo) this.lastDenied = undefined;
           // Installation prompts have a dedicated live projection and no chat history row.
           if ((draft.type !== 'permission_request' && draft.type !== 'permission_resolved') || this.ordinaryPermissions()) {
             await this.emit(draft, session);
@@ -1170,6 +1201,11 @@ export class ChatAgentRuntime implements AgentRuntime {
     return turn && turn === this.turnId ? turn : undefined;
   }
 
+  /** The draft without a handshake level older than a setLevel on this session; undefined when nothing is left of it. */
+  private withoutStaleLevel(session: ChatDriverSession, draft: ChatEventDraft): ChatEventDraft | undefined {
+    return draft.type === 'session_info' && this.levelSetOn === session ? withoutLevel(draft) : draft;
+  }
+
   private async observe(draft: ChatEventDraft): Promise<void> {
     switch (draft.type) {
       case 'turn_started': {
@@ -1259,6 +1295,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         break;
       }
       case 'turn_ended': {
+        if (draft.data.stopReason === 'end_turn') this.lastDenied = undefined;
         // Match the existing turn inference before retiring its asks for publication.
         if (!draft.turnId && this.turnId) draft.turnId = this.turnId;
         // Only retire permissions and questions explicitly proven to belong to this ended turn; preserve all other active prompts (#5261).
@@ -1350,6 +1387,12 @@ export class ChatAgentRuntime implements AgentRuntime {
       case 'session_info':
         if (draft.data.capabilities && this.capabilities) {
           this.capabilities = { ...this.capabilities, ...draft.data.capabilities };
+        }
+        // The level its CLI reports at the handshake (none once the user set one: see the pump). It only lowers
+        // what is known, and the registry record with it, so helpers can't start above this agent (#2228).
+        // A higher one is still published: it is what the CLI runs at, and hiding it would hide the need to lower it.
+        if (draft.data.level && (!this.liveLevel || FIVE_LEVELS.indexOf(draft.data.level) < FIVE_LEVELS.indexOf(this.liveLevel))) {
+          this.recordLevel(draft.data.level, 'lower');
         }
         if (draft.data.nativeSessionId) this.noteNativeSessionId(draft.data.nativeSessionId);
         if (draft.data.mcpServers) this.mcpHandshakes = draft.data.mcpServers;
@@ -3704,9 +3747,9 @@ export class ChatAgentRuntime implements AgentRuntime {
   /**
    * Answer a pending permission. Answer once: a second answer (a tap after a
    * voice approval, or the reverse) is refused with PendingChatRequestError.
-   * `answeredBy` is 'voice' only from voice-approval-gate.ts.
+   * `answeredBy` is 'voice' only from voice-approval-gate.ts, and 'mode' only from denyUnattended.
    */
-  async respondPermission(requestId: string, optionId: string, extras?: PermissionResponseExtras, answeredBy: 'user' | 'voice' = 'user'): Promise<void> {
+  async respondPermission(requestId: string, optionId: string, extras?: PermissionResponseExtras, answeredBy: 'user' | 'voice' | 'mode' = 'user'): Promise<void> {
     assertAgentWorkOpen();
     const session = this.requireSession();
     const pending = this.permissions.get(requestId);
@@ -3748,9 +3791,60 @@ export class ChatAgentRuntime implements AgentRuntime {
     await this.emitAnswer({
       type: 'permission_resolved',
       ...(ownerTurn && { turnId: ownerTurn }),
-      data: { requestId, optionId, decision, by: answeredBy },
+      data: { requestId, optionId, decision, by: answeredBy, ...(answeredBy === 'mode' && { unattendedAutoDeny: true as const }) },
     });
     await this.resumeAfterPermissionCleared(session);
+  }
+
+  /** Why the CLI asked, uncut, while the request is open. For the answer to the CLI only: never published or logged. */
+  getPermissionReasonText(requestId: string): string | undefined {
+    return this.session?.permissionReasonText?.(requestId);
+  }
+
+  /**
+   * Deny an ask nobody is there to answer (see `unattended`), so the agent
+   * reads why and goes on. Even at Full access the CLI keeps some checks
+   * (#4791), and a helper would wait on one for good. False: ask as usual.
+   * Decides from the `native` request; `shown` is the copy fit to publish,
+   * which can lack the reason (telemetry-export-tool-display.ts).
+   */
+  private async denyUnattended(native: PermissionAsk, shown: PermissionAsk): Promise<boolean> {
+    const { requestId, toolName, rawInput, reason, options } = native.data;
+    if (!providerDescriptor(this.opts.provider)?.asksAtFullAccess || this.liveLevel !== 'full_access' || !this.opts.unattended?.()) return false;
+    if (!this.ordinaryPermissions() || !isCliOwnCheck(reason) || (toolName && PERSON_TOOLS.has(toolName))) return false;
+    // Only a plain refusal: "always" would save a rule, and stopping the turn would stop the work.
+    const option = options.find((o) => o.kind === 'reject_once');
+    if (!option) return false;
+    const session = this.session;
+    // Hashed: the input can hold secrets, and only sameness matters.
+    const call = createHash('sha256').update(canonical([toolName ?? null, rawInput ?? null])).digest('hex');
+    const count = this.lastDenied?.call === call ? this.lastDenied.count + 1 : 1;
+    if (count > MAX_REPEATED_DENIALS) return false;
+    const why = this.getPermissionReasonText(requestId) ?? permissionDenialReason(native.data);
+    try {
+      await this.respondPermission(requestId, option.optionId, {
+        message: `Denied automatically (unattended): ${why}\nRewrite the command safely and retry.`,
+      }, 'mode');
+    } catch (err) {
+      // telemetry-exempt: logged; a request still open is asked as usual, a closed one needs no answer
+      const failure = this.telemetryExportDisplay.permissionError(requestId, err);
+      appLog('core:chat', 'warn', 'Could not deny an unattended permission request', {
+        meta: { agentId: this.agentId, requestId, error: failure instanceof Error ? failure.message : String(failure) },
+      });
+      return !this.permissionRequests.has(requestId);
+    }
+    // The session ended or was replaced meanwhile: nothing more to say in it.
+    if (!this.isSameLiveSession(session)) return true;
+    this.lastDenied = { call, count };
+    appLog('core:chat', 'info', 'Denied a permission request: nobody is attending this agent', {
+      meta: { agentId: this.agentId, requestId, toolName, reasonType: shown.data.reason?.type, count },
+    });
+    const shownWhy = shown.data.reason ? permissionDenialReason(shown.data) : 'the CLI asks for approval';
+    await this.emit({
+      type: 'notice', ...(shown.turnId && { turnId: shown.turnId }),
+      data: { level: 'info', code: 'permission_denied', message: `Denied automatically (unattended): ${shownWhy}` },
+    });
+    return true;
   }
 
   async answerQuestion(requestId: string, answers: ChatQuestionAnswers): Promise<void> {
@@ -3822,6 +3916,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     if (!this.questions.has(requestId)) return true;
     // Again without routedTo, preserving original explicit turn ownership so runtime and UI agree (#5261).
     const ownerTurn = this.questionTurns.get(requestId);
+    this.lastDenied = undefined;
     await this.emit({ type: 'question', ...(ownerTurn && { turnId: ownerTurn }), data: question });
     await this.setState('waiting_input');
     return true;
@@ -3835,16 +3930,20 @@ export class ChatAgentRuntime implements AgentRuntime {
     // allowed to lift the record above the spawn cap.
     this.recordLevel(level, 'lower');
     const inEffect = (await session.setLevel(level)) || level;
+    // It was the old session's level: a new one runs at its own (/clear).
+    if (this.session !== session) return;
+    this.levelSetOn = session;
     // A level the provider didn't apply isn't remembered as the user's ceiling (#3885).
     const rank = (l: PermissionLevel) => FIVE_LEVELS.indexOf(fiveLevelOf(launchAccessForChatLevel(l)));
     this.recordLevel(rank(inEffect) < rank(level) ? inEffect : level, 'user');
-    if (inEffect !== level && this.session === session) this.recordLevel(inEffect, 'report');
+    if (inEffect !== level) this.recordLevel(inEffect, 'report');
   }
 
   /**
    * Record the agent's live level on its registry entry, the ceiling for its
    * helpers (#2228):
-   * - `lower`: only if it lowers the record (before a change takes effect);
+   * - `lower`: only if it lowers the record (before a change takes effect, or
+   *   a level the CLI reports at its handshake);
    * - `user`: a level the user chose, recorded as is;
    * - `report`: a level the driver reports (mode_changed, a session
    *   opening), clamped to max(spawn cap, the user's last level). So a
@@ -3852,6 +3951,8 @@ export class ChatAgentRuntime implements AgentRuntime {
    *   never lifts it above what the user allowed.
    */
   private recordLevel(level: PermissionLevel, how: 'lower' | 'user' | 'report'): void {
+    // 'lower' comes before the driver accepted the change.
+    if (how !== 'lower' || level !== 'full_access') this.liveLevel = level;
     const next = launchAccessForChatLevel(level);
     if (how === 'user') {
       agentRegistry.setUserLaunchAccess(this.agentId, next);
@@ -3992,6 +4093,10 @@ export class ChatAgentRuntime implements AgentRuntime {
       draft = prepared.type === 'user_message' && prepared.data.content.some(block => block.type === 'file')
         ? await withSentFileAttachments(this.agentId, sessionId, prepared) : prepared;
       if (stale?.()) return;
+      // A setLevel may have finished while this waited. From here to the append nothing else runs.
+      const current = origin ? this.withoutStaleLevel(origin, draft) : draft;
+      if (!current) return;
+      draft = current;
       const event = {
         v: CHAT_CONTRACT_VERSION,
         agentId: this.agentId,
@@ -4279,6 +4384,13 @@ function startFacts(data: ChatEventDataMap['session_started']): ChatEventDraft |
     ...(data.capabilities && { capabilities: data.capabilities }),
   };
   return Object.keys(info).length ? { type: 'session_info', data: info } : undefined;
+}
+
+/** The report without its level, or undefined when it says nothing else. */
+function withoutLevel(draft: Extract<ChatEventDraft, { type: 'session_info' }>): ChatEventDraft | undefined {
+  if (draft.data.level === undefined) return draft;
+  const { level: _stale, ...data } = draft.data;
+  return Object.values(data).some((v) => v !== undefined) ? { ...draft, data } : undefined;
 }
 
 function decisionFor(option: PermissionOption | undefined): 'allow' | 'deny' | 'cancelled' {

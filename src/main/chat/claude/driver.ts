@@ -44,10 +44,11 @@ import { throwIfStartAborted, untilStartAborted } from '../../orchestrators/adap
 import type { ClaudeChatEvent, ClaudeCommand, ClaudePermissionMode, ClaudePermissionUpdate, ClaudeUsage } from './events';
 import { lookupClaudeCliVersion, type ClaudeVersionLookup } from './cli-version';
 import { ClaudeSdkTransport } from './sdk-transport';
-import { claudePermissionReason, permissionReasonText } from './permission-reason';
+import { claudePermissionReason, loggableReasonType, permissionReasonText } from './permission-reason';
 import { ClaudeStreamTransport } from './stream-transport';
 import { CLAUDE_EFFORTS, ClaudeStartupTimeoutError, type ClaudeEffort, type ClaudeImageInput, type ClaudeTransport, type ClaudeTransportLog, type ClaudeTransportOptions } from './transport';
 import { safeMcpErrorLine } from '../../services/mcp-error-text';
+import { isTelemetryExportTool } from '../../services/agent-runtime/telemetry-export-tool-display';
 
 export type ClaudeChatDriverId = Extract<ChatDriverId, 'claude_agent_sdk' | 'claude_stream_json'>;
 
@@ -565,6 +566,8 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
   private readonly pendingPermissions = new Map<string, ClaudePermissionUpdate[]>();
   /** The tool call each pending permission is for: requestId → toolCallId. */
   private readonly permissionTools = new Map<string, string>();
+  /** The CLI's own words for each pending permission, uncut: requestId → decision_reason. */
+  private readonly permissionReasons = new Map<string, string>();
   /** AskUserQuestion requests, surfaced as `question`: requestId → tool input. */
   private readonly pendingQuestions = new Map<string, Obj>();
   /** Subagent names from task_started; later task_* messages don't repeat them. */
@@ -906,6 +909,10 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
     await this.transport.interrupt();
   }
 
+  permissionReasonText(requestId: string): string | undefined {
+    return this.permissionReasons.get(requestId);
+  }
+
   async respondPermission(requestId: string, optionId: string, extras?: PermissionResponseExtras): Promise<void> {
     const suggestions = this.pendingPermissions.get(requestId);
     if (!suggestions) throw new Error(`No pending Claude permission request ${requestId}`);
@@ -932,6 +939,7 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
       return reopen(`Unknown Claude permission option ${optionId}`);
     }
     if (!sent) reopen(`Claude permission request ${requestId} is no longer open`);
+    this.permissionReasons.delete(requestId);
     // An approved, edited plan replaces the one shown for review, so the
     // transcript matches what Claude was told to implement.
     const tool = toolCallId ? this.tools.get(toolCallId) : undefined;
@@ -1166,6 +1174,8 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
       case 'initialized': {
         const cliVersion = str(ev.raw.claude_code_version);
         const mode = str(ev.raw.current_permission_mode);
+        // Where the CLI is, so a later change from it is reported. Not once it answered a change: this is older.
+        if (mode && !this.levelAnswered) this.level = levelFromClaudeMode(mode);
         this.push({
           type: 'session_started',
           data: {
@@ -1220,7 +1230,8 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
         });
         // A per-turn init reports the model the turn started with, before any /model in it ran.
         if (ev.model) this.noteModel(this.menuId(ev.model), this.effort);
-        if (ev.permissionMode) this.changeLevel(levelFromClaudeMode(ev.permissionMode), ev.permissionMode);
+        // Nor its mode once the CLI answered a change: it can be older. A later native change comes as mode_changed.
+        if (ev.permissionMode && !this.levelAnswered) this.changeLevel(levelFromClaudeMode(ev.permissionMode), ev.permissionMode);
         if (mcpServers) void this.readMcpStatus(mcpServers);
         return;
       }
@@ -1292,6 +1303,7 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
         }
         this.pendingPermissions.set(ev.requestId, ev.suggestions);
         if (ev.toolCallId) this.permissionTools.set(ev.requestId, ev.toolCallId);
+        if (ev.decisionReason?.trim()) this.permissionReasons.set(ev.requestId, ev.decisionReason);
         // For a check Claude Code keeps in every mode, why it asked matters more than what the tool does (#4791).
         const reason = claudePermissionReason(ev);
         const reasonText = reason && permissionReasonText(reason);
@@ -1320,17 +1332,21 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
         }
         if (!this.pendingPermissions.delete(ev.requestId)) return;
         this.permissionTools.delete(ev.requestId);
+        this.permissionReasons.delete(ev.requestId);
         this.push({ type: 'permission_resolved', data: { requestId: ev.requestId, decision: 'cancelled', by: 'agent' } }, true);
         return;
-      case 'permission_denied':
-        // Which check refused it, so a denial can be explained from the log (#3578). Not the call's input.
+      case 'permission_denied': {
+        // Which check refused it, so a denial can be explained from the log (#3578). Not the call's input,
+        // nor the CLI's words on a telemetry export tool (or an unnamed one), which can quote credentials.
+        const quotable = !!ev.toolName && !isTelemetryExportTool(ev.toolName);
         this.log?.('info', '[claude-chat] Tool call denied by the permission mode', {
           toolName: ev.toolName,
-          reasonType: str(ev.raw.decision_reason_type),
-          reason: str(ev.raw.decision_reason)?.slice(0, 500),
+          reasonType: loggableReasonType(str(ev.raw.decision_reason_type)),
+          ...(quotable && { reason: str(ev.raw.decision_reason)?.slice(0, 500) }),
         });
         this.push({ type: 'notice', data: { level: 'info', code: 'permission_denied', message: `${ev.toolName ?? 'A tool'} was denied by the permission mode` } }, true);
         return;
+      }
       case 'turn_ended': {
         const stopReason = this.stopReason(ev);
         if (stopReason === 'error') {
@@ -1487,6 +1503,7 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
           this.push({ type: 'question_resolved', data: { requestId, answers: {}, cancelled: true } }, true);
         }
         this.pendingPermissions.clear();
+        this.permissionReasons.clear();
         this.pendingQuestions.clear();
         this.push({
           type: 'session_ended',

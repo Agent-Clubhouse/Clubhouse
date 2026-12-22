@@ -722,6 +722,31 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
     ({ kind: 'turn_ended', subtype: 'success', isError: false, ...over });
   const settle = () => new Promise((r) => setImmediate(r));
 
+  it("keeps the CLI's exact reason while a request is open, and only a shortened copy in the event", async () => {
+    const { transport, session, drafts } = await scripted();
+    const exact = `  Contains ${'x'.repeat(2000)} \${(f)var}\n`;
+    const ask = (requestId: string) => transport.emit({
+      kind: 'permission_request', requestId, toolName: 'Bash', input: { command: 'ls' }, suggestions: [], decisionReason: exact, decisionReasonType: 'safetyCheck',
+    });
+    ask('p1');
+    const request = await drafts.waitFor('permission_request');
+    expect(session.permissionReasonText?.('p1')).toBe(exact);
+    expect(request.data.reason?.detail).toHaveLength(500);
+    expect(JSON.stringify(request)).not.toContain('x'.repeat(600));
+    transport.openRequests = false;
+    await expect(session.respondPermission('p1', 'deny')).rejects.toThrow('no longer open');
+    expect(session.permissionReasonText?.('p1')).toBe(exact);
+    transport.openRequests = true;
+    await session.respondPermission('p1', 'deny');
+    expect(session.permissionReasonText?.('p1')).toBeUndefined();
+    ask('p2');
+    await drafts.waitFor('permission_request', (d) => d.data.requestId === 'p2');
+    transport.emit({ kind: 'permission_cancelled', requestId: 'p2' });
+    await drafts.waitFor('permission_resolved', (d) => d.data.requestId === 'p2');
+    expect(session.permissionReasonText?.('p2')).toBeUndefined();
+    await session.close();
+  });
+
   it('refuses an answer to a request the CLI has withdrawn, and records the cancellation (#4413)', async () => {
     const { transport, session, drafts } = await scripted();
     transport.emit({ kind: 'permission_request', requestId: 'p1', toolName: 'Bash', input: { command: 'ls' }, suggestions: [] });
@@ -1455,6 +1480,44 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
     expect(drafts.of('mode_changed').map((d) => d.data)).toEqual([{ level: 'plan', nativeMode: 'plan' }]);
   });
 
+  it('reports a change from the mode the handshake named, even back to the level asked for', async () => {
+    const { session, transport, drafts } = await scripted({ level: 'full_access' });
+    const handshake = () => transport.emit({ kind: 'initialized', commands: [], models: [], raw: { current_permission_mode: 'default' } });
+    handshake();
+    await settle();
+    await session.setLevel('full_access');
+    // A late one doesn't undo the change.
+    handshake();
+    await session.setLevel('full_access');
+    await settle();
+    expect(drafts.of('mode_changed').map((d) => d.data.level)).toEqual(['full_access']);
+  });
+
+  it('keeps the level set over a late system/init, and still reports a newer native change', async () => {
+    const { session, transport, drafts } = await scripted();
+    // As the real transports do from the frame's session_id; this one stamps its own on every event.
+    transport.sessionId = 'native-1';
+    const levels = () => drafts.of('mode_changed').map((d) => d.data.level);
+    const init = (permissionMode: string) => transport.emit(new ClaudeNormalizer().normalize({
+      type: 'system', subtype: 'init', session_id: 'native-1', model: 'opus', cwd: '/', permissionMode, claude_code_version: '2.1.300', tools: [], slash_commands: [],
+    })[0]);
+    // Before any change it is the CLI's own word.
+    init('acceptEdits');
+    await settle();
+    expect(levels()).toEqual(['auto_edit']);
+
+    await session.setLevel('plan');
+    init('acceptEdits');
+    await settle();
+    expect(levels()).toEqual(['auto_edit', 'plan']);
+    // Its other facts are still taken.
+    expect(drafts.of('session_info').filter((d) => d.data.nativeSessionId === 'native-1')).toHaveLength(2);
+
+    transport.emit({ kind: 'mode_changed', permissionMode: 'default' });
+    await settle();
+    expect(levels()).toEqual(['auto_edit', 'plan', 'ask']);
+  });
+
   it('maps system/status permission mode changes', async () => {
     const { transport, drafts } = await scripted();
     transport.emit({ kind: 'mode_changed', permissionMode: 'acceptEdits' });
@@ -1788,6 +1851,22 @@ describe('pre-approved Clubhouse tools (#3578)', () => {
       toolName: 'mcp__clubhouse__start_work', reasonType: 'classifier', reason: 'Relays an approval the user did not give in this session',
     });
     expect(JSON.stringify(log.mock.calls)).not.toContain('PRIVATE-REQUEST-3578');
+    await session.close();
+  });
+
+  it.each(['mcp__clubhouse__update_telemetry_export', 'mcp__clubhouse__get_telemetry_export', undefined])('a denial of %s logs none of the CLI\'s own words', async (toolName) => {
+    const log = vi.fn();
+    const transport = new ScriptedTransport();
+    const session = await new ClaudeChatDriver('claude_agent_sdk', { createTransport: () => transport, log }).start(opts);
+    const drafts = new Drafts(session.events);
+    const secret = 'InstrumentationKey=private-denied';
+    transport.emit(new ClaudeNormalizer().normalize({
+      type: 'system', subtype: 'permission_denied', ...(toolName && { tool_name: toolName }), tool_use_id: 't1',
+      decision_reason_type: secret, decision_reason: `because of ${secret}`, message: secret, tool_input: { connection_string: secret },
+    })[0]);
+    const notice = await drafts.waitFor('notice', (d) => d.data.code === 'permission_denied');
+    expect(log).toHaveBeenCalledWith('info', '[claude-chat] Tool call denied by the permission mode', { toolName, reasonType: 'unknown' });
+    expect(JSON.stringify([log.mock.calls, notice])).not.toContain(secret);
     await session.close();
   });
 });

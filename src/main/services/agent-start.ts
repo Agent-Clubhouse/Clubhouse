@@ -34,6 +34,7 @@ function sameRequest(a: SpawnAgentParams, b: SpawnAgentParams): boolean {
     && a.agentFile === b.agentFile && a.agentSource === b.agentSource && a.parentAgentId === b.parentAgentId
     && !!a.interactive === !!b.interactive && !!a.headless === !!b.headless && !!a.strictManagedDelivery === !!b.strictManagedDelivery
     && !!a.autoFailoverSwitch === !!b.autoFailoverSwitch && !!a.helperRoutingResolved === !!b.helperRoutingResolved
+    && !!a.unattended === !!b.unattended
     && a.requiresClubhouseTools === b.requiresClubhouseTools && isDeepStrictEqual(a.managedTemplate, b.managedTemplate);
 }
 

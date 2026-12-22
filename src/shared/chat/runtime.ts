@@ -751,6 +751,11 @@ export interface ChatDriverSession {
    * doesn't report them. The iterable ends when the process exits.
    */
   readonly events: AsyncIterable<ChatEventDraft>;
+  /**
+   * Why the provider asked, exactly as it said, while the request is open.
+   * The event carries a shortened copy for display. Never written anywhere.
+   */
+  permissionReasonText?(requestId: string): string | undefined;
 
   /**
    * Send content. Returns how it was delivered (a driver without steer reports 'queued' or 'prompt').

@@ -44,7 +44,8 @@ export function telemetryExportArgumentDisplay(raw: unknown): Record<string, unk
     test_connection: a.test_connection === true,
   });
 }
-const protectedTool = (name?: string) => ['get_telemetry_export', 'update_telemetry_export'].includes(clubhouseToolName(name) ?? '');
+/** A tool whose arguments and the CLI's words about them can hold credentials. */
+export const isTelemetryExportTool = (name?: string): boolean => ['get_telemetry_export', 'update_telemetry_export'].includes(clubhouseToolName(name) ?? '');
 
 /** One instance per runtime. Only IDs and safe projections, never credential copies. */
 export class TelemetryExportToolDisplay {
@@ -54,7 +55,7 @@ export class TelemetryExportToolDisplay {
     return this.requests.has(requestId) ? new Error('The telemetry export permission response could not be applied.') : error;
   }
   project(draft: ChatEventDraft): ChatEventDraft {
-    if (draft.type === 'tool_call' && protectedTool(draft.data.toolName)) {
+    if (draft.type === 'tool_call' && isTelemetryExportTool(draft.data.toolName)) {
       this.calls.add(draft.data.toolCallId);
       return { ...draft, data: {
         toolCallId: draft.data.toolCallId, toolName: draft.data.toolName, subagentId: draft.data.subagentId, kind: 'other',
@@ -67,7 +68,7 @@ export class TelemetryExportToolDisplay {
         title: 'Telemetry export settings', content: [{ type: 'text', text: 'Telemetry export request finished. Credentials are write-only.' }],
       } };
     }
-    if (draft.type === 'permission_request' && (protectedTool(draft.data.toolName) || this.calls.has(draft.data.toolCallId ?? ''))) {
+    if (draft.type === 'permission_request' && (isTelemetryExportTool(draft.data.toolName) || this.calls.has(draft.data.toolCallId ?? ''))) {
       this.requests.add(draft.data.requestId);
       if (draft.data.toolCallId) this.calls.add(draft.data.toolCallId);
       return { ...draft, data: {

@@ -592,7 +592,7 @@ describe('start_helper', () => {
 
     expect(mockSpawnAgent).toHaveBeenCalledTimes(1);
     const spawn = mockSpawnAgent.mock.calls[0][0];
-    expect(spawn).toMatchObject({ agentId: 'helper_fixer', projectPath: PROJECT, cwd: worktreeOf('fixer-1'), kind: 'durable' });
+    expect(spawn).toMatchObject({ agentId: 'helper_fixer', projectPath: PROJECT, cwd: worktreeOf('fixer-1'), kind: 'durable', unattended: true });
     expect(spawn.mission).toContain('Fix the bug');
     expect(spawn.mission).toContain('message_parent');
     expect(spawn.missionRouted).toEqual([{ sender: { agentId: 'orch', name: expect.any(String) }, text: 'Fix the bug' }]);
@@ -1876,6 +1876,7 @@ describe('start_helper cli "auto" (#2671)', () => {
       model: 'opus',
       resume: true,
       sessionId: 'claude-sess-keep',
+      unattended: true,
       mission: expect.stringContaining('Keep going'),
     });
     expect(vi.mocked(appLog)).toHaveBeenCalledWith(

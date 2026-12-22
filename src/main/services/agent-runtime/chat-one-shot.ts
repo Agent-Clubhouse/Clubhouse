@@ -25,6 +25,7 @@ import * as os from 'os';
 import type {
   ChatDriver, ChatDriverStartOptions, ChatEvent, ChatEventDataMap, MessageDelivery, PermissionOption, RuntimeExitInfo, TokenUsage,
 } from '../../../shared/chat';
+import { permissionDenialReason } from '../../chat/claude/permission-reason';
 import { appLog } from '../log-service';
 import { installationDelivery } from '../mcp-installations/launch-plan';
 import { ChatAgentRuntime, ChatStartCancelledError, type ChatAgentRuntimeOptions } from './chat-runtime';
@@ -35,7 +36,7 @@ export type ChatOneShotStatus = 'completed' | 'failed' | 'cancelled';
 export type ChatOneShotRuntime = Pick<ChatAgentRuntime,
   'start' | 'stop' | 'interrupt' | 'onEvent' | 'onExit' | 'respondPermission' | 'answerQuestion'
   | 'getPendingPermissionOptions' | 'hasPendingQuestion'>
-  & Partial<Pick<ChatAgentRuntime, 'declineQuestion'>>;
+  & Partial<Pick<ChatAgentRuntime, 'declineQuestion' | 'getPermissionReasonText'>>;
 
 export interface ChatOneShotOptions extends Omit<ChatDriverStartOptions, 'signal'> {
   /** Runs the CLI. The caller picks it, e.g. with resolveChatDriver. */
@@ -336,8 +337,9 @@ async function execute(options: ChatOneShotOptions, cancelled: AbortSignal): Pro
       fail(1, `"${data.title}" needs approval and offers no way to refuse.`);
       return;
     }
+    const why = runtime.getPermissionReasonText?.(data.requestId) ?? permissionDenialReason(data);
     try {
-      await runtime.respondPermission(data.requestId, option.optionId, { message: DENIED_MESSAGE });
+      await runtime.respondPermission(data.requestId, option.optionId, { message: why ? `${DENIED_MESSAGE} Reason: ${why}` : DENIED_MESSAGE });
       appliedPermissions.push({
         requestId: data.requestId,
         ...(data.toolName !== undefined && { toolName: data.toolName }),

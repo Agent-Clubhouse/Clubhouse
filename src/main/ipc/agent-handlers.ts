@@ -686,7 +686,8 @@ export function registerAgentHandlers(): void {
       try {
         // Provenance is main-owned. A desktop start is the person even when
         // it uses a durable agent's worktree and quick-agent defaults.
-        await agentSystem.spawnAgent({ ...params, ...(params.kind === 'quick' && { quickOwner: { kind: 'user' }, chain: [] }) });
+        // A helper someone starts here shows them its prompts.
+        await agentSystem.spawnAgent({ ...params, unattended: false, ...(params.kind === 'quick' && { quickOwner: { kind: 'user' }, chain: [] }) });
       } catch (err) {
         const logRedactor = new LogRedactor();
         logRedactor.remember(params);

@@ -609,6 +609,7 @@ async function finishHelperStart(
       permissionMode: finalLaunch.permissionMode,
       access: finalLaunch.access,
       helperRoutingResolved: true,
+      unattended: true,
       onOutcome: (o) => { spawnOutcome = o; },
       onLaunchAccess: (a) => { actualLaunch = a; },
     });
@@ -1776,6 +1777,7 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
       resume,
       ...(resume && sessionId && { sessionId }),
       helperRoutingResolved: true,
+      unattended: true,
       onOutcome: (o) => { spawnOutcome = o; },
       onLaunchAccess: (a) => { actualLaunch = a; },
     });

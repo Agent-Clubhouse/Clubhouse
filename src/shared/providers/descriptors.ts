@@ -155,6 +155,8 @@ export interface ProviderDescriptor {
   /** What `acceptsModel` allows beyond exact ids has a reviewed mapping back to
    * catalog entries, so a selection can borrow that entry's effort levels. */
   provenModelAliasMapping?: true;
+  /** Asks at Full access too, for checks it keeps in every mode (#4791). On an unattended agent those are denied, not left waiting. */
+  asksAtFullAccess?: true;
   /** `--effort` is checked against the CLI's documented values, even without per-model metadata. */
   validatesStaticEffortValues?: true;
   /** Dispatcher-owned actions never start this provider. Antigravity waits on its desktop-control gate (#3799). */
@@ -240,6 +242,7 @@ const CLAUDE_CODE = {
   acceptsModelFamilyAliases: true,
   provenModelAliasMapping: true,
   legacyAccessMapping: 'standard',
+  asksAtFullAccess: true,
   supportsMcpInstallations: true,
   reportsSystemInitSkills: true,
   usesClaudeGitExcludes: true,
