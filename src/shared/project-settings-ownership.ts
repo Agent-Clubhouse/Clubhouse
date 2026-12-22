@@ -40,13 +40,6 @@ export const AGENT_DEFAULTS_OWNERSHIP: Readonly<Record<keyof Required<ProjectAge
 /** The legacy keys, in the order the settings page shows them. */
 export const LEGACY_AGENT_DEFAULT_KEYS = ['instructions', 'permissions', 'mcpJson', 'buildCommand', 'testCommand', 'lintCommand'] as const;
 
-export type LegacyAgentDefaultKey = (typeof LEGACY_AGENT_DEFAULT_KEYS)[number];
-
-/** The keys a project's settings page edits. */
-export function isEnvironmentKey(key: keyof ProjectAgentDefaults): boolean {
-  return AGENT_DEFAULTS_OWNERSHIP[key] === 'environment';
-}
-
 /** True when the project still has a legacy value saved. Blank text and empty lists count as none. */
 export function hasLegacyAgentDefaults(defaults: ProjectAgentDefaults): boolean {
   return !!(defaults.instructions?.trim()
