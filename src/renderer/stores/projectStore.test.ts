@@ -137,16 +137,23 @@ describe('projectStore', () => {
       expect(getState().projectsError).toBeNull();
     });
 
-    it('checks git status for every project', async () => {
+    it('checks git status for the active project only, and for another once it opens', async () => {
       const projects = [makeProject(), makeProject({ id: 'proj_2', name: 'other', path: '/other' })];
       mockProject.list.mockResolvedValueOnce(projects);
       mockProject.checkGit.mockResolvedValue(false);
+      useProjectStore.setState({ activeProjectId: 'proj_2' });
 
       await getState().loadProjects();
+      expect(mockProject.checkGit.mock.calls).toEqual([['/other']]);
 
-      expect(mockProject.checkGit).toHaveBeenCalledTimes(2);
-      expect(mockProject.checkGit).toHaveBeenCalledWith('/home/user/my-project');
-      expect(mockProject.checkGit).toHaveBeenCalledWith('/other');
+      getState().setActiveProject('proj_1');
+      expect(mockProject.checkGit.mock.calls).toEqual([['/other'], ['/home/user/my-project']]);
+    });
+
+    it('checks no project while none is open', async () => {
+      mockProject.list.mockResolvedValueOnce([makeProject()]);
+      await getState().loadProjects();
+      expect(mockProject.checkGit).not.toHaveBeenCalled();
     });
 
     it('loads icons for projects that have them', async () => {
@@ -232,6 +239,7 @@ describe('projectStore', () => {
       await getState().removeProject('proj_1');
 
       expect(getState().activeProjectId).toBe('proj_2');
+      expect(mockProject.checkGit.mock.calls).toEqual([['/other']]);
     });
 
     it('sets activeProjectId to null when all projects removed', async () => {
