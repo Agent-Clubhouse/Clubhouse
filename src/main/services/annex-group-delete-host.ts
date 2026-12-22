@@ -1,6 +1,6 @@
 /** Paired-desktop deletion uses the local cascade and retains only original-owner outcomes. */
-import { createHmac, randomBytes, timingSafeEqual } from 'crypto';
-import { AnnexHostOperations, HostOperationError, type HostOperationAdapter } from './annex-host-operations';
+import { HostOperationError } from './annex-host-operations';
+import { askerOf, limitedReads, reviewedChanges, revisionSeal } from './annex-reviewed-changes';
 import { groupProjectHost } from './group-project-host';
 import { groupProjectDeletion } from './group-project-management';
 import { readGroupProjectDeletionInventory } from './group-project-delete-inventory';
@@ -32,13 +32,9 @@ const defaults = {
   flush: flushOpenCanvases,
 };
 export type GroupDeleteHostDeps = typeof defaults;
-const slotKey = Symbol('group-delete-owner');
-interface Slot { owner: string; asker: string; assertion?: () => void }
-interface Request { change: GroupDeleteChange; slot: Slot }
 export function createAnnexGroupDelete(overrides: Partial<GroupDeleteHostDeps> = {}, options: { onSettled?: (receipt: GroupDeleteReceipt) => void } = {}) {
-  const deps = { ...defaults, ...overrides }, key = randomBytes(32), readers = new Map<string, number>();
-  let reads = 0;
-  const seal = (owner: string, state: Awaited<ReturnType<GroupDeleteHostDeps['state']>>) => createHmac('sha256', key).update(canonical([owner, state.key])).digest('hex');
+  const deps = { ...defaults, ...overrides }, { seal, matches } = revisionSeal();
+  const limited = limitedReads(LIMIT, () => reject('busy'));
   const capture = async (target: GroupDeleteTarget, owner: string, asker: string, current: () => void) => {
     current();
     if (!owner || !isGroupBoardTarget(target)) return reject('invalid');
@@ -51,32 +47,28 @@ export function createAnnexGroupDelete(overrides: Partial<GroupDeleteHostDeps> =
     return { version: 1, target: structuredClone(target), members: structuredClone(state.members), impact: { ...structuredClone(impact), incompleteWindows } };
   };
   async function read(target: GroupDeleteTarget, owner: string, asker: string, current: () => void) {
-    if (reads >= LIMIT.inFlight || (readers.get(owner) ?? 0) >= LIMIT.perAsker) return reject('busy');
-    reads++; readers.set(owner, (readers.get(owner) ?? 0) + 1);
-    try {
+    return limited(owner, async () => {
       // Match local consent: ask open host canvases to save before inventorying.
       const flushed = await deps.flush(); current();
       const state = await capture(target, owner, asker, current);
-      const data: GroupDeleteView = { ...summary(target, state, !flushed.complete), revision: seal(owner, state) };
+      const data: GroupDeleteView = { ...summary(target, state, !flushed.complete), revision: seal(owner, state.key) };
       if (!isGroupDeleteView(data, target) || Buffer.byteLength(JSON.stringify(data)) > LIMIT.responseBytes) return reject('too_large');
       return { data, assertRecoveryCurrent: state.check };
-    } finally { reads--; const left = (readers.get(owner) ?? 1) - 1; if (left) readers.set(owner, left); else readers.delete(owner); }
+    });
   }
-  const adapter: HostOperationAdapter<Request, GroupDeleteTarget, GroupDeleteSummary, GroupDeleteResult> = {
-    parse(raw) {
-      const box = raw as { raw?: unknown; [slotKey]?: Slot } | null;
-      if (!box?.[slotKey]?.owner || !isGroupDeleteChange(box.raw)) return reject('invalid');
-      return { change: structuredClone(box.raw), slot: box[slotKey]! };
-    },
-    async prepare({ change, slot }, current) {
-      const state = await capture(change.target, slot.owner, slot.asker, current);
-      if (!timingSafeEqual(Buffer.from(seal(slot.owner, state), 'hex'), Buffer.from(change.revision, 'hex'))) return reject('stale');
+  return { read, operations: reviewedChanges<GroupDeleteChange, GroupDeleteTarget, GroupDeleteSummary, GroupDeleteResult>({
+    prefix: PREFIX, onSettled: options.onSettled, submitWaits: true,
+    parse: raw => isGroupDeleteChange(raw) ? structuredClone(raw) : reject('invalid'),
+    async prepare(change, review, current) {
+      const { owner } = review, asker = askerOf(owner);
+      const state = await capture(change.target, owner, asker, current);
+      if (!matches(change.revision, owner, state.key)) return reject('stale');
       // A private review is a second native impact check, including window flush status.
       const flushed = await deps.flush(); current(); state.check();
       const reviewed = summary(change.target, state, !flushed.complete);
       if (!isGroupDeleteSummary(reviewed, change.target) || Buffer.byteLength(JSON.stringify(reviewed)) + 512 > LIMIT.responseBytes) return reject('too_large');
-      slot.assertion = state.check;
-      return { subject: structuredClone(change.target), summary: reviewed, close: async () => undefined,
+      review.assertion = state.check;
+      return { subject: structuredClone(change.target), summary: reviewed,
         apply: async fence => {
           const result: GroupDeleteResult = { stages: GROUP_DELETE_STAGES.map(stage => ({ stage, state: 'not_started' })), members: reviewed.members.map(m => ({ address: m.address, binding: 'unresolved' })) };
           const before = new Set(state.bindings());
@@ -84,7 +76,7 @@ export function createAnnexGroupDelete(overrides: Partial<GroupDeleteHostDeps> =
           let tombstoneCompleted = false;
           try {
             fence(); state.check();
-            if (!await deps.allowed(slot.asker, change.target.groupProjectId)) return reject('target_unavailable');
+            if (!await deps.allowed(asker, change.target.groupProjectId)) return reject('target_unavailable');
             const latest = await deps.state(change.target.groupProjectId); fence(); state.check(); latest.check();
             if (latest.key !== state.key) return reject('stale');
             await withGroupWriteScope({ groupProjectId: change.target.groupProjectId, active: true, effects,
@@ -116,24 +108,5 @@ export function createAnnexGroupDelete(overrides: Partial<GroupDeleteHostDeps> =
           }
         } };
     },
-  };
-  const engine = new AnnexHostOperations(PREFIX, adapter, options);
-  return { read, operations: {
-    async admit(owner: string, raw: unknown, current: () => void) {
-      let asker = '';
-      try { const tuple: unknown = JSON.parse(owner); if (Array.isArray(tuple) && typeof tuple[0] === 'string') asker = tuple[0]; } catch { /* telemetry-exempt: malformed owners fail closed without exposing their contents. */ }
-      const slot: Slot = { owner, asker };
-      const data = await engine.admit(owner, { raw, [slotKey]: slot }, current);
-      if (!slot.assertion) return reject('authorization_revoked');
-      current(); slot.assertion(); return { data, assertRecoveryCurrent: slot.assertion };
-    },
-    async submit(owner: string, raw: unknown, current: () => void, track?: (work: Promise<void>) => void) {
-      let work: Promise<void> | undefined;
-      const receipt = await engine.submit(owner, raw, current, task => { work = task; track?.(task); });
-      if (work) await work;
-      return engine.status(owner, receipt.operation, current);
-    },
-    status: (owner: string, operation: string, current: () => void) => engine.status(owner, operation, current),
-    close: () => engine.close(),
-  } };
+  }) };
 }
