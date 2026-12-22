@@ -1,6 +1,6 @@
 import { isManagedHookRequest } from '../../shared/remote-managed-hooks';
 import type { ManagedHookRequest } from '../../shared/managed-hook-types';
-import { remoteManaged } from '../services/remote-managed';
+import { parseRemoteManagedAddress, remoteManaged, remoteManagedStatusBatch } from '../services/remote-managed';
 /**
  * IPC for Clubhouse-managed agents (#2819). Every call returns a
  * ManagedResult so the renderer gets a code and plain message, never a raw
@@ -296,11 +296,32 @@ export function registerManagedAgentsHandlers(): void {
     (_e, projectPath, agentId) => result(() => previewConvert(projectPath, agentId)), IPC.MANAGED.PREVIEW_CONVERT));
   ipcMain.handle(IPC.MANAGED.APPLY_SETTINGS, withHostValidatedArgs([stringArg(), idArg(), objectArg<ManagedTemplateSettings>()],
     (_e, projectPath, agentId, settings) => result(() => applyManagedSettings(projectPath, agentId, settings)), IPC.MANAGED.APPLY_SETTINGS));
-  const status = (projectPath: string, agentId: string, heads?: ReturnType<typeof statusBatchHeads>) => result(async () => {
-    const remote = await remoteManaged<Awaited<ReturnType<typeof statusFor>>>(agentId, 'status');
-    if (remote) return remoteValue(remote);
-    return heads ? statusFor(projectPath, agentId, heads) : statusFor(projectPath, agentId);
+  type Status = Awaited<ReturnType<typeof statusFor>>;
+  const status = (projectPath: string, agentId: string) => result(async () => {
+    const remote = await remoteManaged<Status>(agentId, 'status');
+    return remote ? remoteValue(remote) : statusFor(projectPath, agentId);
   });
+  /** One request per paired computer (#5545), beside this computer's own reads. Answers in the order asked. */
+  const statusBatch = async (agents: Array<{ projectPath: string; agentId: string }>): Promise<Array<ManagedResult<Status>>> => {
+    const heads = statusBatchHeads();
+    const hosts = new Map<string, string[]>();
+    const batches = new Map<string, Promise<ManagedResult<Array<ManagedResult<Status>>>>>();
+    const reads = agents.map(({ projectPath, agentId }) => {
+      try {
+        const remote = parseRemoteManagedAddress(agentId);
+        if (!remote) return () => result(() => statusFor(projectPath, agentId, heads));
+        const ids = hosts.get(remote.hostId) ?? [];
+        hosts.set(remote.hostId, ids);
+        const at = ids.push(remote.agentId) - 1;
+        return () => result(async () => remoteValue(remoteValue(await batches.get(remote.hostId)!)[at]));
+      } catch (err) {
+        // telemetry-exempt: a malformed address is logged by `result` and fails its own entry alone.
+        return () => result<Status>(async () => { throw err; });
+      }
+    });
+    for (const [hostId, ids] of hosts) batches.set(hostId, result(() => remoteManagedStatusBatch<Status>(hostId, ids)));
+    return Promise.all(reads.map((read) => read()));
+  };
   ipcMain.handle(IPC.MANAGED.STATUS, withHostValidatedArgs([stringArg(), remoteIdArg()],
     (_e, projectPath, agentId) => status(projectPath, agentId), IPC.MANAGED.STATUS));
   // One call for a list of agents (#5445). Each answers for itself: one that fails doesn't fail the others.
@@ -309,10 +330,7 @@ export function registerManagedAgentsHandlers(): void {
       stringArg()(v.projectPath, 'projectPath');
       remoteIdArg()(v.agentId, 'agentId');
     } }), { maxLength: 2000 })],
-    (_e, agents) => result(async () => {
-      const heads = statusBatchHeads();
-      return Promise.all(agents.map((a) => status(a.projectPath, a.agentId, heads)));
-    }), IPC.MANAGED.STATUS_BATCH,
+    (_e, agents) => result(() => statusBatch(agents)), IPC.MANAGED.STATUS_BATCH,
   ));
   ipcMain.handle(IPC.MANAGED.DISMISS_MIGRATION_NOTICE, withHostValidatedArgs([stringArg(), idArg()],
     (_e, projectPath, agentId) => result(() => dismissMigrationNotice(projectPath, agentId)), IPC.MANAGED.DISMISS_MIGRATION_NOTICE));

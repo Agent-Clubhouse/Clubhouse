@@ -1,5 +1,5 @@
 /**
- * Rows share one status read and one change subscription (#5445).
+ * Rows share one status read per computer (#5545) and one change subscription (#5445).
  */
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -76,18 +76,59 @@ describe('managed status for a list of rows', () => {
     expect(status).toHaveBeenCalledTimes(1);
   });
 
-  it('reads a paired computer\'s agents one request each, without holding up this computer\'s rows', async () => {
-    const remote = ['remote||sat||x', 'remote||sat||y'];
-    // An older peer, or a slow one: it answers one agent at a time and this one never does.
-    status.mockImplementation((_p: string, agentId: string) => (agentId === remote[1] ? new Promise(() => {}) : Promise.resolve(answer(agentId))));
-    render(<>{[...remote, 'a', 'b'].map((id) => <Row key={id} id={id} />)}</>);
-    await waitFor(() => expect(text('b')).toEqual(['b was edited']));
-    expect(text(remote[0])).toEqual([`${remote[0]} was edited`]);
-    expect(status.mock.calls).toEqual(remote.map((id) => ['/p', id]));
-    expect(statusBatch.mock.calls).toEqual([[[{ projectPath: '/p', agentId: 'a' }, { projectPath: '/p', agentId: 'b' }]]]);
+  const asked = (...agentIds: string[]) => agentIds.map((agentId) => ({ projectPath: '/p', agentId }));
+
+  it('reads all of a paired computer\'s rows with one call, on mount and on each managed change', async () => {
+    const remote = ids.map((id) => `remote||sat||${id}`);
+    render(<>{remote.map((id) => <Row key={id} id={id} />)}</>);
+    await waitFor(() => expect(text(remote[7])).toEqual([`${remote[7]} was edited`]));
+    expect(statusBatch.mock.calls).toEqual([[asked(...remote)]]);
     broadcast();
-    expect(status).toHaveBeenCalledTimes(4);
     expect(statusBatch).toHaveBeenCalledTimes(2);
+    expect(statusBatch).toHaveBeenLastCalledWith(asked(...remote));
+    expect(status).not.toHaveBeenCalled();
+  });
+
+  it('asks each computer separately, so one that never answers holds up only its own rows', async () => {
+    const slow = ['remote||slow||x', 'remote||slow||y'];
+    const other = ['remote||other||x', 'remote||other||y'];
+    statusBatch.mockImplementation((agents: Array<{ agentId: string }>) => (agents[0].agentId === slow[0]
+      ? new Promise(() => {})
+      : Promise.resolve({ ok: true, value: agents.map((a) => answer(a.agentId)) })));
+    render(<>{[slow[0], 'a', other[0], slow[1], 'b', other[1]].map((id) => <Row key={id} id={id} />)}</>);
+    await waitFor(() => expect(text('b')).toEqual(['b was edited']));
+    await waitFor(() => expect(text(other[1])).toEqual([`${other[1]} was edited`]));
+    expect(text('a')).toEqual(['a was edited']);
+    expect(text(other[0])).toEqual([`${other[0]} was edited`]);
+    expect(slow.flatMap(text)).toEqual(['', '']);
+    expect(statusBatch.mock.calls).toEqual([[asked(...slow)], [asked('a', 'b')], [asked(...other)]]);
+    broadcast();
+    expect(statusBatch).toHaveBeenCalledTimes(6);
+    expect(status).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['rejects', () => Promise.reject(new Error('offline'))],
+    ['is refused', () => Promise.resolve({ ok: false, code: 'failed' })],
+  ])('reads alone only the rows of the computer whose batch %s', async (_name, reply) => {
+    const bad = ['remote||bad||x', 'remote||bad||y'];
+    const good = ['remote||good||x', 'remote||good||y'];
+    statusBatch.mockImplementation((agents: Array<{ agentId: string }>) => (agents[0].agentId === bad[0]
+      ? reply()
+      : Promise.resolve({ ok: true, value: agents.map((a) => answer(a.agentId)) })));
+    render(<>{[...bad, ...good, 'a', 'b'].map((id) => <Row key={id} id={id} />)}</>);
+    await waitFor(() => expect(text(bad[1])).toEqual([`${bad[1]} was edited`]));
+    await waitFor(() => expect(text('b')).toEqual(['b was edited']));
+    expect(text(good[1])).toEqual([`${good[1]} was edited`]);
+    expect(status.mock.calls).toEqual(bad.map((id) => ['/p', id]));
+    expect(statusBatch).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps a malformed remote id out of every computer\'s call', async () => {
+    render(<>{['remote||sat', 'a', 'b'].map((id) => <Row key={id} id={id} />)}</>);
+    await waitFor(() => expect(text('b')).toEqual(['b was edited']));
+    expect(status.mock.calls).toEqual([['/p', 'remote||sat']]);
+    expect(statusBatch.mock.calls).toEqual([[asked('a', 'b')]]);
   });
 
   it('shows one agent\'s failure on its row alone', async () => {

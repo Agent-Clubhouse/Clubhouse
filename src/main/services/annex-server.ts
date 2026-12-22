@@ -10988,6 +10988,51 @@ async function handleManagedRemoteRoute(ctx: AnnexRouteContext): Promise<void> {
   }
 }
 
+/** Room for 2,000 ids of 256 characters. */
+const MANAGED_STATUS_BATCH_MAX_BYTES = 524_288;
+
+/** The ids a batched status request names, or null for a body of any other shape. */
+function managedStatusBatchIds(raw: string): string[] | null {
+  const input: unknown = parseJsonBody(raw);
+  if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some((key) => key !== 'agentIds')) return null;
+  const ids: unknown = (input as { agentIds?: unknown }).agentIds;
+  if (!Array.isArray(ids) || ids.length > 2000) return null;
+  return ids.every((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 256) ? ids : null;
+}
+
+/** The managed route's `status` for many agents (#5545): one answer per id, in order, behind the same checks. */
+async function handleManagedStatusBatchRoute(ctx: AnnexRouteContext): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (ctx.requireMtls()) { ctx.req.resume(); return; }
+  const pairing = commandPairing(ctx);
+  const assertAuthorized = () => {
+    if (!pairing || commandPairing(ctx) !== pairing || !ctx.reauthorize().ok) throw new Error('Authorization changed.');
+  };
+  try {
+    const agentIds = managedStatusBatchIds((await readCappedBody(ctx.req, MANAGED_STATUS_BATCH_MAX_BYTES)).toString());
+    if (!agentIds) { sendJson(ctx.res, 400, { ok: false, code: 'failed', message: 'Invalid managed status batch request.' }); return; }
+    assertAuthorized();
+    const managed = await import('./managed-agents');
+    const heads = managed.statusBatchHeads();
+    const results = await Promise.all(agentIds.map(async (id) => {
+      try {
+        const info = await findMobileAgent(id);
+        if (!info || isDisposedAgent(info.config)) return { ok: false as const, code: 'failed' as const, message: 'Agent no longer exists.' };
+        return { ok: true as const, value: await managed.statusFor(info.project.path, id, heads) };
+      } catch (error) {
+        // telemetry-exempt: this agent's own answer carries the failure, as the single-agent route's does.
+        return { ok: false as const, code: 'failed' as const, message: error instanceof Error ? error.message : 'Managed operation failed.' };
+      }
+    }));
+    assertAuthorized();
+    sendJson(ctx.res, 200, { ok: true, results });
+  } catch (error) {
+    if (isBodyTooLarge(error)) { refuseOversizedBody(ctx.req, ctx.res, MANAGED_STATUS_BATCH_MAX_BYTES); return; }
+    // telemetry-exempt: the asking computer gets the failure, as from the single-agent route.
+    sendJson(ctx.res, 200, { ok: false, code: 'failed', message: error instanceof Error ? error.message : 'Managed operation failed.' });
+  }
+}
+
 async function handleMobileCommandRoute(ctx: AnnexRouteContext, dedicatedPatch = false): Promise<void> {
   ctx.res.setHeader('Cache-Control', 'no-store');
   const versions = new URL(ctx.url, 'https://localhost').searchParams.getAll('receiptVersion');
@@ -11607,6 +11652,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/chat\/events\/([^/?]+)(\?.*)?$/, handler: handleMobileFullEventRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/command-receipt(\?.*)?$/, handler: Object.assign(handleMobileCommandReceiptRoute, { privateRead: true as const }) },
   { method: 'POST', pattern: /^\/api\/v1\/agents\/([^/]+)\/managed$/, handler: handleManagedRemoteRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/agents\/managed-status-batch$/, handler: handleManagedStatusBatchRoute },
   { method: 'POST', pattern: /^\/api\/v1\/mobile\/commands(?:\?receiptVersion=1)?$/, handler: (ctx: AnnexRouteContext) => handleMobileCommandRoute(ctx) },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/projects\/([^/]+)\/create-options$/, handler: handleMobileCreateOptionsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/settings$/, handler: handleMobileAgentSettingsRoute },
@@ -14639,6 +14685,7 @@ export const _testing = {
   handleAgentRuntimeRoute,
   handleSessionResumeRoute,
   handleManagedRemoteRoute,
+  handleManagedStatusBatchRoute,
   controllerSurface,
   mobileEpoch: () => mobileCommands.epoch,
   PROJECTS_CHANGED_DEBOUNCE_MS,

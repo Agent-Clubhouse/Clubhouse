@@ -2381,6 +2381,113 @@ describe('annex-server', () => {
     });
   });
 
+  describe('batched managed status (#5545)', () => {
+    const ROUTE = '/api/v1/agents/managed-status-batch';
+    const refused = { ok: false, code: 'failed', message: 'Authorization changed.' };
+    const heads = async () => ({});
+
+    function setUp(status: (projectPath: string, agentId: string) => Promise<unknown>) {
+      // A project of its own: the server keeps its agent lookup for a while per project list.
+      vi.mocked(projectStore.list).mockReturnValue([{ id: 'batch', name: 'Batch', path: '/test/batch' }] as never);
+      vi.mocked(agentConfigModule.listDurable).mockReturnValue(['a', 'b', 'c'].map((id) => ({
+        id, name: id, color: 'indigo', createdAt: '2026-01-01', ...(id === 'c' && { disposedAt: '2026-01-02' }),
+      })) as never);
+      return {
+        heads: vi.spyOn(managedAgentService, 'statusBatchHeads').mockReturnValue(heads as never),
+        status: vi.spyOn(managedAgentService, 'statusFor').mockImplementation(status as never),
+      };
+    }
+
+    it('refuses an unpaired caller, and stops at the mTLS refusal, without reading an agent', async () => {
+      const spies = setUp(async () => ({}));
+      const resume = vi.fn();
+      const setHeader = vi.fn();
+      const requireMtls = vi.fn(() => true);
+      await annexServer._testing.handleManagedStatusBatchRoute({ req: { resume }, res: { setHeader }, requireMtls } as never);
+      expect(resume).toHaveBeenCalledTimes(1);
+      expect(setHeader).toHaveBeenCalledWith('Cache-Control', 'no-store');
+      const { port } = await startAndPair();
+      asUnpaired();
+      expect((await request(port, 'POST', ROUTE, { agentIds: ['a'] })).status).toBe(401);
+      expect(spies.heads).not.toHaveBeenCalled();
+      expect(spies.status).not.toHaveBeenCalled();
+    });
+
+    it('answers each agent in order from one library read, whatever happens to the others', async () => {
+      const spies = setUp(async (_path, id) => {
+        if (id === 'b') throw new Error('That revision could not be read.');
+        return { managed: true, running: true };
+      });
+      const { port } = await startAndPair();
+      const response = await request(port, 'POST', ROUTE, { agentIds: ['missing', 'b', 'c', 'a'] });
+      expect(response.status).toBe(200);
+      const gone = { ok: false, code: 'failed', message: 'Agent no longer exists.' };
+      expect(JSON.parse(response.body)).toEqual({ ok: true, results: [
+        gone, { ok: false, code: 'failed', message: 'That revision could not be read.' }, gone, { ok: true, value: { managed: true, running: true } },
+      ] });
+      expect(spies.heads).toHaveBeenCalledTimes(1);
+      expect(spies.status).toHaveBeenCalledTimes(2);
+      expect(spies.status).toHaveBeenCalledWith('/test/batch', 'a', heads);
+      expect(spies.status).toHaveBeenCalledWith('/test/batch', 'b', heads);
+    });
+
+    it('sends no result once the pairing is gone', async () => {
+      const spies = setUp(async () => {
+        vi.mocked(annexPeers.getPeer).mockReturnValue(null as never);
+        return { managed: true, changes: ['PRIVATE'] };
+      });
+      const { port } = await startAndPair();
+      try {
+        const response = await request(port, 'POST', ROUTE, { agentIds: ['a', 'missing'] });
+        expect(spies.status).toHaveBeenCalledTimes(1);
+        expect(response.status).toBe(200);
+        expect(JSON.parse(response.body)).toEqual(refused);
+      } finally { vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never); }
+    });
+
+    it('sends no result when the computer was paired again during the read', async () => {
+      setUp(async () => {
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, pairedAt: '2026-02-02T00:00:00.000Z' } as never);
+        return { managed: true };
+      });
+      const { port } = await startAndPair();
+      try {
+        expect(JSON.parse((await request(port, 'POST', ROUTE, { agentIds: ['a'] })).body)).toEqual(refused);
+      } finally { vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never); }
+    });
+
+    it('refuses a body of any other shape with 400, and one over the limit with 413', async () => {
+      const spies = setUp(async () => ({}));
+      const { port } = await startAndPair();
+      const bodies: unknown[] = [
+        null, [], 'a', {}, { agentIds: 'a' }, { agentIds: [1] }, { agentIds: [''] }, { agentIds: ['x'.repeat(257)] },
+        { agentIds: ['a'], operation: 'working' }, { agentIds: Array.from({ length: 2001 }, () => 'a') },
+      ];
+      for (const body of bodies) {
+        const response = await request(port, 'POST', ROUTE, body);
+        expect(response.status, JSON.stringify(body)?.slice(0, 80)).toBe(400);
+        expect(JSON.parse(response.body)).toEqual({ ok: false, code: 'failed', message: 'Invalid managed status batch request.' });
+      }
+      expect((await request(port, 'POST', ROUTE, { agentIds: ['x'.repeat(524_288)] })).status).toBe(413);
+      expect(spies.heads).not.toHaveBeenCalled();
+      expect(JSON.parse((await request(port, 'POST', ROUTE, { agentIds: [] })).body)).toEqual({ ok: true, results: [] });
+      // The most and longest ids allowed fit under the body limit.
+      const full = await request(port, 'POST', ROUTE, { agentIds: Array.from({ length: 2000 }, () => 'x'.repeat(256)) });
+      expect(full.status).toBe(200);
+      expect(JSON.parse(full.body).results).toHaveLength(2000);
+    });
+
+    it('leaves the single-agent route\'s response and read as they were', async () => {
+      const spies = setUp(async () => ({ managed: true, running: true }));
+      const { port } = await startAndPair();
+      const response = await request(port, 'POST', '/api/v1/agents/a/managed', { operation: 'status' });
+      expect(response.status).toBe(200);
+      expect(JSON.parse(response.body)).toEqual({ ok: true, value: { managed: true, running: true } });
+      expect(spies.status.mock.calls).toEqual([['/test/batch', 'a']]);
+      expect(spies.heads).not.toHaveBeenCalled();
+    });
+  });
+
   describe('read-only restart status over the existing managed host transport', () => {
     it('returns only the shared selected-host projection and no lifecycle action', async () => {
       vi.mocked(projectStore.list).mockReturnValue([{ id: 'p', name: 'Project', path: '/test/project' }] as never);
