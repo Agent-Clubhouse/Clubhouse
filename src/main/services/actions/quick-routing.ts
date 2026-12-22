@@ -7,10 +7,10 @@ import { autoOffRefusal, decideAutoPlan, planHelperStart, readHelperAuto } from 
 import { startQuickAgent, type StartQuickAgentParams } from '../quick-agent-service';
 import { onAgentExit } from '../agent-exit-broadcast';
 import { isAgentRunning } from '../agent-system';
-import { ANTIGRAVITY_PROVIDER_ID } from '../../../shared/providers/antigravity';
+import { providerDescriptor } from '../../../shared/providers/descriptors';
 
 function assertActionProvider(owner: ActionOwner, provider: string): void {
-  if (owner.kind === 'dispatcher' && provider === ANTIGRAVITY_PROVIDER_ID) {
+  if (owner.kind === 'dispatcher' && providerDescriptor(provider)?.dispatcherUnsupported) {
     throw new Error('The Dispatcher does not use Antigravity CLI.');
   }
 }

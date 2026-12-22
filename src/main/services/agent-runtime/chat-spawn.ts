@@ -22,6 +22,7 @@ import * as path from 'path';
 import type { OrchestratorProvider } from '../../orchestrators';
 import type { FreeAgentPermissionMode, DurableAgentConfig } from '../../../shared/types';
 import { accessFromLegacy } from '../../../shared/agent-access';
+import { providerDescriptor } from '../../../shared/providers/descriptors';
 import type { AgentRuntime, ChatEventDataMap, PermissionLevel, RoutedMessagePart, SessionEndReason } from '../../../shared/chat';
 import { agentRegistry, getAgentNonce, untrackAgent } from '../agent-registry';
 import * as configPipeline from '../config-pipeline';
@@ -141,9 +142,9 @@ function driverLabel(driver: ChatDriver): string {
 
 /** Copilot has one chat driver, so a failed start opens the CLI view (#2868); say what to do next. */
 function copilotRecoveryHint(provider: string, driver?: ChatDriver['id'], failures = ''): string {
-  const protocolRecovery = provider === 'copilot-cli' && driver === 'copilot_sdk' ? copilotProtocolRecovery(failures) : undefined;
+  const protocolRecovery = providerDescriptor(provider)?.fixedChatDriver === 'copilot_sdk' && driver === 'copilot_sdk' ? copilotProtocolRecovery(failures) : undefined;
   if (protocolRecovery) return `. ${protocolRecovery}`;
-  return provider === 'copilot-cli' && driver === 'copilot_sdk'
+  return providerDescriptor(provider)?.fixedChatDriver === 'copilot_sdk' && driver === 'copilot_sdk'
     ? '. Copilot chat failed to start. Resolve the reported problem, then sleep and wake the agent to try chat again.'
     : '';
 }
@@ -156,8 +157,9 @@ function copilotRecoveryHint(provider: string, driver?: ChatDriver['id'], failur
  */
 export function chatDriverCandidates(provider: string, preferred?: ChatDriver['id']): ChatDriver[] {
   // Copilot has one chat driver; when it fails the agent opens in the CLI view.
-  if (provider === 'copilot-cli') {
-    const selected = preferred ?? 'copilot_sdk';
+  const fixed = providerDescriptor(provider)?.fixedChatDriver;
+  if (fixed) {
+    const selected = preferred ?? fixed;
     return listChatDrivers().filter((driver) => driver.provider === provider && driver.id === selected);
   }
   const first = resolveChatDriver(provider, preferred);
@@ -413,7 +415,7 @@ export async function tryStartChatAgent(
   const resolved = resolveRuntimeMode(provider.id, durableConfig?.runtimeMode);
   params.installation?.route(provider.id, resolved, !!(params.resume || params.sessionId || commandPrefix || !durableConfig?.managed));
   if (resolved.mode !== 'chat') return 'terminal';
-  if (provider.id === 'copilot-cli') await assertNoCopilotTerminalHooksForChat(params.cwd);
+  if (providerDescriptor(provider.id)?.terminalOnlyHooks) await assertNoCopilotTerminalHooksForChat(params.cwd);
   const candidates = chatDriverCandidates(provider.id, resolved.driver);
   if (params.installation) {
     if (candidates[0]?.id !== 'claude_agent_sdk' || !provider.getBinaryPath) params.installation.refuse();

@@ -155,6 +155,18 @@ describe('descriptors reproduce the former lists exactly', () => {
     for (const id of ['unknown-cli', '', '__proto__', 'constructor']) expect(providerDescriptor(id)).toBeUndefined();
   });
 
+  it('model, effort and Dispatcher behavior (#5489)', () => {
+    expect(BUILTIN_PROVIDER_IDS.map((id) => {
+      const d = providerDescriptor(id);
+      return [id, d?.helperRouting.allowsDefaultModelPreset, d?.helperRouting.cliAutoModelAlias, d?.acceptsModelFamilyAliases, d?.provenModelAliasMapping, d?.validatesStaticEffortValues, d?.dispatcherUnsupported];
+    })).toEqual([
+      ['claude-code', undefined, undefined, true, true, undefined, undefined],
+      ['codex-cli', undefined, undefined, undefined, undefined, undefined, undefined],
+      ['copilot-cli', undefined, 'auto', undefined, undefined, undefined, undefined],
+      ['antigravity-cli', true, undefined, undefined, undefined, true, true],
+    ]);
+  });
+
   it('telemetry codes stay closed (attributes.ts and the six knownCli checks)', () => {
     for (const id of ['claude-code', 'codex-cli', 'copilot-cli', 'antigravity-cli']) expect(providerTelemetryCode(id)).toBe(id);
     for (const id of ['gemini-cli', '', null, undefined, '__proto__', 'toString']) expect(providerTelemetryCode(id)).toBe('other');

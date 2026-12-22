@@ -19,7 +19,7 @@ import { claimTreeCleanupFailureLog, killStructuredChild, ownStructuredChildTree
 import { cleanSpawnEnv, getShellEnvironment } from '../util/shell';
 import type { StreamJsonEvent } from './jsonl-parser';
 import type { PermissionLevel } from '../../shared/chat/capabilities';
-import { ANTIGRAVITY_PROVIDER_ID } from '../../shared/providers/antigravity';
+import { providerDescriptor } from '../../shared/providers/descriptors';
 
 export interface HeadlessPromptRequest {
   provider: string;
@@ -123,7 +123,7 @@ export async function runHeadlessPrompt(req: HeadlessPromptRequest, deps: Headle
   const provider = (deps.provider ?? getProvider)(req.provider);
   if (!provider || !isHeadlessCapable(provider)) return { ok: false, error: `${req.provider} can't run a one-off prompt.` };
   const access = req.access ?? deps.authorizedAccess ?? 'ask';
-  if (provider.id === ANTIGRAVITY_PROVIDER_ID && access === 'full_access' && deps.authorizedAccess !== 'full_access') {
+  if (providerDescriptor(provider.id)?.headlessRequiresFullAccess && access === 'full_access' && deps.authorizedAccess !== 'full_access') {
     return { ok: false, error: 'This caller has no Full access grant for an Antigravity one-off run.' };
   }
   let cwd: string;
@@ -137,7 +137,7 @@ export async function runHeadlessPrompt(req: HeadlessPromptRequest, deps: Headle
       ...(req.effort && { effort: req.effort }),
       mission: req.prompt,
       noSessionPersistence: provider.getCapabilities().headlessSessionPersistence !== 'native-only',
-      ...(provider.id === ANTIGRAVITY_PROVIDER_ID && { access }),
+      ...(providerDescriptor(provider.id)?.headlessRequiresFullAccess && { access }),
       ...(provider.getCapabilities().headlessClubhouseTools === false && { requiresClubhouseTools: false }),
       // A short answer needs no tools, and the prompt may quote text an agent wrote.
       disallowedTools: NO_TOOLS,

@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import type { ModelList, OrchestratorProvider } from '../orchestrators/types';
 import { MODEL_LIST_TTL_MS } from '../orchestrators/base-provider';
 import { isEffortValue } from '../../shared/agent-helpers';
+import { providerDescriptor } from '../../shared/providers/descriptors';
 
 export function resolveProviderSelectionCatalog(list: ModelList | null, model: string | undefined, effort: string | null | undefined, requireModel: boolean, now = Date.now(), policy?: Pick<OrchestratorProvider, 'id' | 'acceptsModel'>) {
   const state = !list ? 'unavailable' : list.source !== 'live' || list.via !== 'handshake' || list.liveError ? 'fallback'
@@ -17,7 +18,7 @@ export function resolveProviderSelectionCatalog(list: ModelList | null, model: s
   let matchedBy = !selected ? 'provider_default' : 'catalog_id';
   if (selected && !matches.length) { matches = models.filter((m) => m.resolvedId === selected); matchedBy = 'catalog_resolved_id'; }
   let aliasUnverified = false;
-  if (selected && !matches.length && state === 'current' && policy?.id === 'claude-code' && policy.acceptsModel && list) {
+  if (selected && !matches.length && state === 'current' && providerDescriptor(policy?.id)?.provenModelAliasMapping && policy?.acceptsModel && list) {
     let authorized = false;
     try { authorized = policy.acceptsModel(selected, list); }
     catch { aliasUnverified = true; /* telemetry-exempt: an unverified alias is refused, never substituted. */ }

@@ -6,6 +6,7 @@
  */
 
 import { antigravityEffortError } from '../../shared/providers/antigravity';
+import { providerDescriptor } from '../../shared/providers/descriptors';
 import { appLog } from './log-service';
 import { observeHelperModelCatalog } from './helper-model-catalog';
 import { getProvider } from '../orchestrators';
@@ -86,7 +87,7 @@ function modelEntry(list: ModelList, model: string | undefined, includeDefaultId
  * metadata, and respects advertised per-model levels when present. Never throws.
  */
 export async function checkHelperEffort(cli: string | undefined, model: string | undefined, effort: string): Promise<ModelCheck> {
-  const agy = cli === 'antigravity-cli';
+  const agy = providerDescriptor(cli)?.validatesStaticEffortValues;
   const invalid = agy ? antigravityEffortError(effort) : undefined;
   if (invalid) return { ok: false, message: invalid };
   const unchecked = (why: string): ModelCheck => ({
