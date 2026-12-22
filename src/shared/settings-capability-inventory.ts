@@ -416,7 +416,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/main/services/annex-server.ts","sha256":"8ea5cc5b4b9fa14ad35016ddd050412ec725eb130dd90318c0f19a16ee0df06b"},
     {"file":"src/preload/agentArtifact.ts","sha256":"1b501c0e61c816270ff83cccb6d1cc7e81236d45020b1b4f4d3b883718cce98e"},
     {"file":"src/shared/agent-artifact-types.ts","sha256":"9f4201ec16ebf1eb45734f7f628ac7ad8024be0463d10e5293f5101a4fcb9b54"},
-    {"file":"src/preload/index.test.ts","sha256":"cdf66cc3d804b6f0f156335746b720061d7ff014ead346593f3e589a2ca9f532"},
+    {"file":"src/preload/index.test.ts","sha256":"b6d01cfaa03f014912aa014db76ea198d5bc9b2210de4d71ae6e146e15988d7e"},
     {"file":"src/preload/index.ts","sha256":"4fa63f45c3ce481953570012f51df3b3d39388293dc5eb1db2b6a26b31a171a0"},
     {"file":"test/bridge-mock.ts","sha256":"7959014a016339977169df81bab53604b986907c81ee4e3dc3e1f591b1255212"},
     {"file":"webpack.main.config.ts","sha256":"7e73325bf6b02b9d19fa148a149ba41368834c5bad5150cf002352fd9da266c0"},
