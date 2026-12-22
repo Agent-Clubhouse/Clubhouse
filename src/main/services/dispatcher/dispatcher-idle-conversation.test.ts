@@ -10,11 +10,14 @@ import { _resetDispatcherProcessExitsForTesting, noteDispatcherProcessExit } fro
 import { isRestartDeclined, RestartDeclined } from './dispatcher-restart-agent';
 import { _resetIdleConversationForTesting, noteIdleWorkActivity, prepareWorkAfterInactivity, WORK_CONVERSATION_IDLE_MS, type IdleConversationDeps } from './dispatcher-idle-conversation';
 import { startDispatcherWorkFresh } from './dispatcher-clear-chat';
+import * as agentConfig from '../agent-config';
+import type { DurableAgentConfig } from '../../../shared/types';
+import { RUNTIME_PREFERENCE_CASES } from './__test-utils__/runtime-preference-cases';
 
-const h = vi.hoisted(() => ({ base: '' }));
+const h = vi.hoisted(() => ({ base: '', chatEnabled: true, providerRuntime: {} as Record<string, { mode: 'chat' | 'terminal'; driver?: string }> }));
 vi.mock('../base-dir', () => ({ getBaseDirPath: () => h.base }));
 vi.mock('../agent-config', () => ({ getDurableConfig: vi.fn(async () => ({ id: 'work', orchestrator: 'claude-code' })) }));
-vi.mock('../chat-runtime-settings', () => ({ resolveRuntimeMode: vi.fn(() => ({ mode: 'chat' })) }));
+vi.mock('../chat-runtime-settings', () => ({ isChatEnabled: () => h.chatEnabled, getSettings: () => h.providerRuntime }));
 vi.mock('../agent-runtime', () => ({ getAgentRuntime: () => undefined }));
 vi.mock('../agent-system', () => ({ isAgentStarting: () => false }));
 vi.mock('../helper-activity', () => ({ hasActiveHelpers: () => false }));
@@ -33,6 +36,8 @@ beforeEach(async () => {
   vi.useFakeTimers();
   vi.setSystemTime(1_800_000_000_000);
   vi.clearAllMocks();
+  h.chatEnabled = true;
+  h.providerRuntime = {};
   fs.rmSync(path.join(h.base, 'dispatcher-work-activity.json'), { force: true });
 });
 afterEach(async () => {
@@ -191,5 +196,33 @@ describe('a new work conversation after a quiet day', () => {
     await _resetIdleConversationForTesting();
     expect(await prepareWorkAfterInactivity('work', 'next', false, f.deps)).toBe(false);
     expect(f.startFresh).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('a sleeping controller’s saved Chat / CLI preference (#5462)', () => {
+  const sleeping = () => {
+    const f = fixture(); f.deps.runtimeOf = () => undefined; f.deps.isChatMode = undefined;
+    return f;
+  };
+  const saved = (config: Partial<DurableAgentConfig>) => vi.mocked(agentConfig.getDurableConfig).mockResolvedValueOnce({ id: 'work', ...config } as DurableAgentConfig);
+
+  it.each(RUNTIME_PREFERENCE_CASES)('renews only a chat controller: $name', async ({ provider, runtimeMode, chatEnabled, providerRuntime, mode }) => {
+    h.chatEnabled = chatEnabled; h.providerRuntime = providerRuntime;
+    saved({ orchestrator: provider, runtimeMode });
+    const f = sleeping();
+    expect(await prepareWorkAfterInactivity('work', 'incoming', false, f.deps)).toBe(mode === 'chat');
+    expect(f.startFresh).toHaveBeenCalledTimes(mode === 'chat' ? 1 : 0);
+    expect(agentConfig.getDurableConfig).toHaveBeenCalledWith(expect.any(String), 'work', { forLaunch: true });
+  });
+  it('reads the claude-code setting when no CLI is saved', async () => {
+    h.providerRuntime = { 'claude-code': { mode: 'terminal' } };
+    saved({});
+    expect(await prepareWorkAfterInactivity('work', 'incoming', false, sleeping().deps)).toBe(false);
+  });
+  it('keeps the conversation when the saved config cannot be read', async () => {
+    vi.mocked(agentConfig.getDurableConfig).mockRejectedValueOnce(new Error('unreadable'));
+    const f = sleeping();
+    expect(await prepareWorkAfterInactivity('work', 'incoming', false, f.deps)).toBe(false);
+    expect(f.commitRollover).not.toHaveBeenCalled();
   });
 });

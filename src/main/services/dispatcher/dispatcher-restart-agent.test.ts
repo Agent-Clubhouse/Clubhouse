@@ -2,15 +2,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentRuntime, ChatRestartCustody, RuntimePendingSnapshot } from '../../../shared/chat';
 import type { SpawnAgentParams } from '../agent-system';
 import type { DurableAgentConfig } from '../../../shared/types';
-import { _resetDurableRestartForTesting, RESTART_HOLD_LIMIT_MS, hasHeldDurableRestart, restartDurableAgent, type DurableRestartDeps } from './dispatcher-restart-agent';
+import { RUNTIME_PREFERENCE_CASES } from './__test-utils__/runtime-preference-cases';
+import { _resetDurableRestartForTesting, assertDurableRestartCanStart, RESTART_HOLD_LIMIT_MS, hasHeldDurableRestart, restartDurableAgent, type DurableRestartDeps } from './dispatcher-restart-agent';
 import { _resetDispatcherDeliveryHoldForTesting, dispatcherStopGeneration } from '../clubhouse-mcp/tools/dispatcher-delivery-hold';
 
+const chat = vi.hoisted(() => ({ enabled: true, providerRuntime: {} as Record<string, { mode: 'chat' | 'terminal'; driver?: string }> }));
+vi.mock('../chat-runtime-settings', () => ({ isChatEnabled: () => chat.enabled, getSettings: () => chat.providerRuntime }));
 vi.mock('../agent-system', () => ({ isAgentStarting: () => false, killAgent: vi.fn(), isAgentRunning: vi.fn(), spawnAgent: vi.fn() }));
 vi.mock('../agent-config', () => ({ getDurableConfig: vi.fn() }));
 vi.mock('../agent-runtime', () => ({ getAgentRuntime: vi.fn() }));
 vi.mock('../agent-registry', () => ({ agentRegistry: { get: vi.fn() } }));
 
-beforeEach(() => { _resetDurableRestartForTesting(); _resetDispatcherDeliveryHoldForTesting(); });
+beforeEach(() => { _resetDurableRestartForTesting(); _resetDispatcherDeliveryHoldForTesting(); chat.enabled = true; chat.providerRuntime = {}; });
 
 function fixture(hadOriginInput = false) {
   const custody: ChatRestartCustody = Object.freeze({ hadOriginInput, restoredMessageIds: ['first', 'second'], restoredTaskIds: ['local', 'remote'], unknownMessageIds: ['inflight'], unknownTaskIds: ['maybe-ran'], withdrawnApprovalCount: 0 });
@@ -452,4 +455,21 @@ it('does not record a process stop when Restart fails before stopping', async ()
   f.stop.mockRejectedValueOnce(new Error('still running'));
   await expect(restartDurableAgent(f.options, f.deps)).rejects.toThrow('has not confirmed');
   expect(dispatcherStopGeneration('durable')).toBe(before);
+});
+
+describe('the saved Chat / CLI preference before Restart (#5462)', () => {
+  const REFUSED = 'Restart cannot switch this chat to a terminal CLI. Choose a chat CLI and try again. This attempt did not change the current session.';
+  const check = (config: Partial<DurableAgentConfig>) => assertDurableRestartCanStart('durable', '/made-up-project',
+    { readConfig: async () => ({ id: 'durable', ...config } as DurableAgentConfig) });
+
+  it.each(RUNTIME_PREFERENCE_CASES)('allows only a chat preference: $name', async ({ provider, runtimeMode, chatEnabled, providerRuntime, mode }) => {
+    chat.enabled = chatEnabled; chat.providerRuntime = providerRuntime;
+    const result = check({ orchestrator: provider, runtimeMode });
+    if (mode === 'chat') await expect(result).resolves.toBeUndefined();
+    else await expect(result).rejects.toHaveProperty('message', REFUSED);
+  });
+  it('reads the claude-code setting when no CLI is saved', async () => {
+    chat.providerRuntime = { 'claude-code': { mode: 'terminal' } };
+    await expect(check({})).rejects.toHaveProperty('message', REFUSED);
+  });
 });

@@ -28,13 +28,15 @@ const mocks = vi.hoisted(() => ({
   dispatcherEnabled: true,
   budgetBlocked: false,
   chatMode: true,
+  providerRuntime: {} as Record<string, { mode: 'chat' | 'terminal'; driver?: string }>,
+  resolveChatDriver: vi.fn((_provider: string, _driver?: string) => ({})),
   bindings: [] as Array<{ targetId: string; disabledTools?: string[] }>,
   senderRegistration: { projectPath: '/synthetic-sender', runtime: 'chat' },
 }));
 vi.mock('../../dispatcher/dispatcher-idle-conversation', () => ({ prepareWorkAfterInactivity: vi.fn(async () => false) }));
 vi.mock('../../dispatcher/dispatcher-recovery-budget', () => ({ dispatcherRecoveryBudget: { blocked: () => mocks.budgetBlocked } }));
-vi.mock('../../chat-runtime-settings', () => ({ resolveRuntimeMode: () => ({ mode: mocks.chatMode ? 'chat' : 'terminal' }) }));
-vi.mock('../../agent-runtime/chat-drivers', () => ({ resolveChatDriver: () => ({}) }));
+vi.mock('../../chat-runtime-settings', () => ({ isChatEnabled: () => mocks.chatMode, getSettings: () => mocks.providerRuntime }));
+vi.mock('../../agent-runtime/chat-drivers', () => ({ resolveChatDriver: mocks.resolveChatDriver }));
 vi.mock('../../agent-registry', () => ({ agentRegistry: { get: mocks.registryGet, setUserLaunchAccess: vi.fn(), reportLaunchAccess: vi.fn() } }));
 vi.mock('../../agent-runtime', () => ({ getAgentRuntime: mocks.getAgentRuntime }));
 vi.mock('../../agent-runtime/chat-transcript', () => ({ appendChatEvent: vi.fn(async () => {}), readChatTranscript: vi.fn(async () => []) }));
@@ -69,6 +71,7 @@ import {
   wakeDispatcher, deliverToDispatcher, dispatcherInboxId, holdDispatcherDeliveries, isDispatcherTarget, sleepingDispatcherHint, _resetDispatcherDeliveryForTesting,
   type DispatcherDeliveryRequest,
 } from './dispatcher-delivery';
+import { RUNTIME_PREFERENCE_CASES } from '../../dispatcher/__test-utils__/runtime-preference-cases';
 import { clearAgentMessages, findInInbox } from '../../dispatcher/dispatcher-news-inbox';
 import { AgentStoppingError } from '../../agent-runtime/agent-stopping';
 import { ChatAgentRuntime, ChatInputOutcomeUnknownError } from '../../agent-runtime/chat-runtime';
@@ -104,6 +107,8 @@ describe('messages to the Dispatcher (#3037)', () => {
     mocks.dispatcherEnabled = true;
     mocks.budgetBlocked = false;
     mocks.chatMode = true;
+    mocks.providerRuntime = {};
+    mocks.resolveChatDriver.mockReturnValue({});
     mocks.bindings = [{ targetId: 'disp' }];
     running = false;
     system.isAgentRunning.mockImplementation((id: string) => id === 'disp' && running);
@@ -771,6 +776,21 @@ describe('messages to the Dispatcher (#3037)', () => {
     // Other flag changes leave this session alone.
     await wakeDispatcher(req, { refreshRuntime: true });
     expect(system.spawnAgent).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(RUNTIME_PREFERENCE_CASES)('requests the runtime of the saved preference: $name (#5462)', async ({ provider, runtimeMode, chatEnabled, providerRuntime, mode, driver }) => {
+    mocks.getDurableConfig.mockResolvedValue({ id: 'disp', name: 'Dispatcher', orchestrator: provider, runtimeMode });
+    const registration = { projectPath: DISPATCHER_PATH, orchestrator: provider, runtime: 'pty' };
+    mocks.registryGet.mockImplementation(() => running ? registration : undefined);
+    const req = { callerId: 'disp', targetId: 'disp', targetName: 'Dispatcher' };
+    mocks.chatMode = false;
+    expect((await wakeDispatcher(req)).isError).toBeFalsy();
+    mocks.chatMode = chatEnabled;
+    mocks.providerRuntime = providerRuntime;
+    await wakeDispatcher(req, { refreshRuntime: true });
+    expect(mocks.resolveChatDriver).toHaveBeenLastCalledWith(provider, driver);
+    // The idle terminal session only moves when Chat is now wanted.
+    expect(system.killAgent.mock.calls.map((call) => call[2])).toEqual(mode === 'chat' ? [provider] : []);
   });
 
   it('a settings change never starts an asleep controller (#5660)', async () => {

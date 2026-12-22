@@ -8,11 +8,11 @@ import * as agentConfig from '../agent-config';
 import * as agentSystem from '../agent-system';
 import { getAgentRuntime } from '../agent-runtime';
 import { agentRegistry } from '../agent-registry';
-import { resolveRuntimeMode } from '../chat-runtime-settings';
 import { noteDispatcherProcessStopped, releaseDispatcherAfterRestart } from '../clubhouse-mcp/tools/dispatcher-delivery-hold';
 import type { AgentRuntime, ChatRestartCustody } from '../../../shared/chat';
 import type { DurableAgentConfig } from '../../../shared/types';
 import type { OrchestratorId } from '../../orchestrators';
+import { dispatcherRuntimePreference } from './dispatcher-runtime-preference';
 
 export const RESTART_HOLD_LIMIT_MS = 30 * 60_000;
 
@@ -239,7 +239,7 @@ export function restartDurableAgent(options: DurableRestartOptions, deps: Durabl
 }
 
 function assertChatRestartMode(config: DurableAgentConfig, deps: DurableRestartDeps): void {
-  const mode = deps.runtimeMode?.(config) ?? resolveRuntimeMode(config.orchestrator ?? 'claude-code', config.runtimeMode).mode;
+  const mode = deps.runtimeMode?.(config) ?? dispatcherRuntimePreference(config.orchestrator ?? 'claude-code', config.runtimeMode).mode;
   if (mode !== 'chat') throw new Error('Restart cannot switch this chat to a terminal CLI. Choose a chat CLI and try again. This attempt did not change the current session.');
 }
 

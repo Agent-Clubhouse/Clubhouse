@@ -7,13 +7,13 @@ import * as agentConfig from '../agent-config';
 import { getAgentRuntime } from '../agent-runtime';
 import { isAgentStarting } from '../agent-system';
 import { getBaseDirPath } from '../base-dir';
-import { resolveRuntimeMode } from '../chat-runtime-settings';
 import { hasActiveHelpers } from '../helper-activity';
 import { isAnyVoiceCallActive } from '../voice/voice-busy';
 import { dispatcherNeedsRestart } from '../clubhouse-mcp/tools/dispatcher-delivery-hold';
 import { getDispatcherPath } from './dispatcher-paths';
 import { getDispatcherProcessLoss } from './dispatcher-process-exits';
 import { getRequests } from './dispatcher-requests';
+import { dispatcherRuntimePreference } from './dispatcher-runtime-preference';
 import { hasHeldDurableRestart, isRestartDeclined, RestartDeclined } from './dispatcher-restart-agent';
 import { getDispatcherAgentId } from './dispatcher-service';
 import { dispatcherRecoveryBudget } from './dispatcher-recovery-budget';
@@ -59,7 +59,7 @@ async function isSavedControllerChatMode(agentId: string): Promise<boolean> {
   try {
     const config = await agentConfig.getDurableConfig(getDispatcherPath(), agentId, { forLaunch: true });
     if (!config) return false;
-    return resolveRuntimeMode(config.orchestrator ?? 'claude-code', config.runtimeMode).mode === 'chat';
+    return dispatcherRuntimePreference(config.orchestrator ?? 'claude-code', config.runtimeMode).mode === 'chat';
   } catch {
     // telemetry-exempt: unreadable config keeps existing sleeping conversation without blocking delivery
     return false;
