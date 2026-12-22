@@ -13,6 +13,8 @@
  * lowest values are Solarized Dark's link and accent (4.08), subtext0 (3.37),
  * and Catppuccin Latte's syntax colors (string 2.96, type 2.31).
  *
+ * Every theme also keeps `emphasis`, chat's bold text, at 4.5:1 on base, mantle and every gradient stop.
+ *
  * Every theme also keeps `error`, the danger button's text (#5826), at 3:1 on base, mantle,
  * every gradient stop and `surface0`, the button's hover fill (see `themes.test.ts`).
  *
@@ -31,6 +33,7 @@ export const UI_FLOORS = {
   success: 4.5,
   subtext1: 4.5,
   link: 4.5,
+  emphasis: 4.5,
   subtext0: 3,
   accent: 3,
   accent2: 3,

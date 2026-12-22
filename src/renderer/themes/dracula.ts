@@ -21,6 +21,7 @@ export const dracula = completeTheme({
     info: '#8be9fd',
     success: '#50fa7b',
     accent2: '#ff79c6',
+    emphasis: '#ffb86c',
     overlay0: '#506090',
     overlay1: '#6272a4',
   },

@@ -28,6 +28,7 @@ describe('completeThemePalette (#2472)', () => {
       overlay: '#5d5d83',
       overlay0: '#434365',
       overlay1: '#5d5d83',
+      emphasis: NEON_CYBERPUNK_THEME.colors.text,
     });
     expect(palette.terminal).toBe(NEON_CYBERPUNK_THEME.terminal);
     expect(palette.hljs).toBe(NEON_CYBERPUNK_THEME.hljs);
@@ -54,6 +55,14 @@ describe('completeThemePalette (#2472)', () => {
     expect(colors.overlay0).toBe(mixColors(colors.surface2, colors.subtext0, 1 / 3));
     expect(terminal).toMatchObject({ background: base, foreground: text, cursor: accent, red: mocha.terminal.red, magenta: mocha.terminal.magenta });
     expect(hljs).toMatchObject({ keyword: accent, variable: text, comment: colors.overlay0, string: mocha.hljs.string });
+  });
+
+  it('gives a theme without an emphasis its own text color, not the base theme\'s emphasis, and keeps one it names', () => {
+    const { emphasis: _emphasis, ...without } = latte.colors;
+    const colors = { ...without, text: '#222222' };
+    expect(completeThemePalette({ type: 'light', colors }).colors.emphasis).toBe('#222222');
+    expect(completeThemePalette({ type: 'light', colors: { ...colors, emphasis: 'plum' } }).colors.emphasis).toBe('#222222');
+    expect(completeThemePalette({ type: 'light', colors: { ...colors, emphasis: '#663399' } }).colors.emphasis).toBe('#663399');
   });
 
   it.each([
@@ -100,17 +109,17 @@ describe('mixColors', () => {
 describe('the built-in themes, which leave out what the rules give them', () => {
   /** One per theme, over its whole palette. If a rule changed on purpose, look at each theme listed here before you update it. */
   const PALETTES: Record<string, string> = {
-    'catppuccin-mocha': 'e84fab78', 'catppuccin-latte': '52ef1164', 'solarized-dark': '1c741a97', 'terminal': '3423d883',
-    'nord': '299b694b', 'dracula': '976671ab', 'tokyo-night': '2b58f5d5', 'gruvbox-dark': '97da87c1', 'cyberpunk': 'f1d3f1f3',
-    'aurora': '1e608d07', 'canyon': 'd5c5b536', 'daybreak': '3daccadc', 'mist': '18186f7b', 'maple': 'c552ea76', 'harvest': 'be66cc34',
-    'pumpkin-spice': '78dfc654', 'amber-forest': '5eec4eea', 'twilight-ember': '011e21f6', 'frost': 'd7e36054', 'evergreen': '525fbd45',
-    'northern-lights': 'efe77f8f', 'snowfall': '5aced370', 'polar-night': '72fbea25', 'cherry-blossom': '6cd3cf3c',
-    'spring-meadow': '91707bf9', 'wisteria': '9d8967be', 'daffodil': 'f06c2fa9', 'moonlit-garden': 'e3458067',
-    'sunset-beach': '234c7fe4', 'ocean-breeze': '9fd22b79', 'tropical': 'e82620fb', 'golden-hour': '1636bc08',
-    'midnight-swim': 'f98a2183', 'coral-reef': 'e9060059', 'tide-pool': 'fa0416b2', 'pacific': '380c0599', 'deep-sea': 'a0b4c8ca',
-    'abyssal': '586eb62a', 'redmond': 'c6864980', 'mountain-view': '9fd1aac1', 'cupertino': '1d6d6adc', 'ai-lab': 'c8297bd7',
-    'seattle': '7839dba0', 'neon-cyberpunk': 'c28ff5db', 'synthwave': 'cf52c05a', 'neon-tokyo': '0f960a5b', 'electric': '7445a4d9',
-    'vaporwave': 'a8dbb642',
+    'catppuccin-mocha': '48c4efe3', 'catppuccin-latte': '9119fe6e', 'solarized-dark': '7ede8f30', 'terminal': '69665850',
+    'nord': 'daee5e4e', 'dracula': '65be5960', 'tokyo-night': '398d6313', 'gruvbox-dark': 'f3a3c671', 'cyberpunk': 'c32b6d77',
+    'aurora': 'de0e85d1', 'canyon': 'ba675578', 'daybreak': 'c7bca5e7', 'mist': 'ce94cdfe', 'maple': '3d8764c8', 'harvest': '70a9600a',
+    'pumpkin-spice': '8ecedcb7', 'amber-forest': '7d558af7', 'twilight-ember': '97baf332', 'frost': 'c5c99ee4', 'evergreen': '4fa40817',
+    'northern-lights': '767b36f0', 'snowfall': '795f0b54', 'polar-night': 'de87fbcb', 'cherry-blossom': 'f67707d2',
+    'spring-meadow': '32af9440', 'wisteria': '73358363', 'daffodil': '4a2214e6', 'moonlit-garden': '198e0827',
+    'sunset-beach': '1ae00915', 'ocean-breeze': 'e8f84323', 'tropical': '9e5de006', 'golden-hour': '7eceee61',
+    'midnight-swim': '270dd9f8', 'coral-reef': '0eedd62f', 'tide-pool': '4431d67a', 'pacific': '80826374', 'deep-sea': 'c8c8ddde',
+    'abyssal': '0a3a3418', 'redmond': '88a258ad', 'mountain-view': '5936d200', 'cupertino': 'bf4a9169', 'ai-lab': '06b14532',
+    'seattle': '16066a63', 'neon-cyberpunk': '50a39b64', 'synthwave': '87924a72', 'neon-tokyo': 'b768afd2', 'electric': '50cf824f',
+    'vaporwave': 'b7d0197b',
   };
   const fingerprint = (theme: object) => {
     const { colors, hljs, terminal } = theme as Record<string, object>;

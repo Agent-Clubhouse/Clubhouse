@@ -293,7 +293,7 @@ describe('Workshop pack themes (#2753)', () => {
       it('meets the UI floors against base and every background gradient stop', () => {
         for (const [key, floor] of Object.entries(UI_FLOORS)) {
           for (const bg of backdrops) {
-            expect(floorRatio(t.colors[key as keyof typeof UI_FLOORS], bg), `${key} on ${bg}`).toBeGreaterThanOrEqual(floor);
+            expect(floorRatio(t.colors[key as keyof typeof UI_FLOORS]!, bg), `${key} on ${bg}`).toBeGreaterThanOrEqual(floor);
           }
         }
       });
@@ -317,6 +317,20 @@ describe('Workshop pack themes (#2753)', () => {
           for (const key of keys) expect(floorRatio(t.terminal[key], bg), `${key} on ${bg}`).toBeGreaterThanOrEqual(TERMINAL_COLOR_FLOOR);
         }
       });
+    });
+  }
+});
+
+describe('chat emphasis', () => {
+  for (const id of THEME_IDS) {
+    const { colors, gradients } = THEMES[id];
+
+    it(`${id}: emphasis is its own color and reads at 4.5:1 on base, mantle and every gradient stop`, () => {
+      // Text is what a theme without an emphasis gets, so this also catches a built-in that forgot to name one.
+      expect([colors.text, colors.accent, colors.link, colors.warning, colors.error]).not.toContain(colors.emphasis);
+      for (const bg of [colors.base, colors.mantle, ...gradientStops(gradients?.background)]) {
+        expect(floorRatio(colors.emphasis!, bg), `on ${bg}`).toBeGreaterThanOrEqual(UI_FLOORS.emphasis);
+      }
     });
   }
 });
@@ -398,6 +412,7 @@ describe('registerTheme color fallbacks (#2472)', () => {
       overlay: '#5d5d83',
       overlay0: '#434365',
       overlay1: '#5d5d83',
+      emphasis: NEON_CYBERPUNK_THEME.colors.text,
     });
   });
 

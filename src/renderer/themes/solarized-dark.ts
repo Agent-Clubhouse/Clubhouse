@@ -20,6 +20,7 @@ export const solarizedDark = completeTheme({
     info: '#4ea0db',
     success: '#859900',
     accent2: '#2aa198',
+    emphasis: '#eee8d5',
     overlay0: '#475b62',
     overlay1: '#586e75',
   },

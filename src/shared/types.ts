@@ -1818,6 +1818,8 @@ export interface ThemeColors {
   overlay: string;
   overlay0: string;
   overlay1: string;
+  /** Bold text and headings in chat. Must not read as a link. Unset means the theme's text color. */
+  emphasis?: string;
   /** Mascot brand tints (#2019). Unset falls back to the defaults in index.css. */
   brandClaude?: string;
   brandClaudeInk?: string;

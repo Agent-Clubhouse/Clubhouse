@@ -20,9 +20,10 @@ export function selectChevron(hex: string | undefined): string {
   return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
 }
 
-/** The mascot brand tints (#2019); each is optional on a theme. */
-function brandColorMap(theme: ThemeDefinition): Record<string, string | undefined> {
+/** Colors a theme may leave out, for index.css to default: chat emphasis and the mascot brand tints (#2019). */
+function optionalColorMap(theme: ThemeDefinition): Record<string, string | undefined> {
   return {
+    '--ctp-emphasis': theme.colors.emphasis,
     '--brand-claude': theme.colors.brandClaude,
     '--brand-claude-ink': theme.colors.brandClaudeInk,
     '--brand-copilot': theme.colors.brandCopilot,
@@ -82,9 +83,9 @@ export function applyTheme(theme: ThemeDefinition, options?: ApplyThemeOptions):
   s.setProperty('--select-chevron', chevron);
   cache['--select-chevron'] = chevron;
 
-  // Optional brand tints: clear an unset one so the previous theme's value
+  // Optional colors: clear an unset one so the previous theme's value
   // doesn't linger and the index.css default applies.
-  for (const [varName, hex] of Object.entries(brandColorMap(theme))) {
+  for (const [varName, hex] of Object.entries(optionalColorMap(theme))) {
     if (hex === undefined) {
       s.removeProperty(varName);
       continue;
@@ -240,13 +241,14 @@ export function themeToStyleVars(theme: ThemeDefinition): Record<string, string>
   for (const [varName, hex] of Object.entries(colorMap)) {
     if (hex !== undefined) vars[varName] = hexToRgbChannels(hex);
   }
-  for (const [varName, hex] of Object.entries(brandColorMap(theme))) {
+  for (const [varName, hex] of Object.entries(optionalColorMap(theme))) {
     if (hex !== undefined) vars[varName] = hexToRgbChannels(hex);
   }
   vars['--select-chevron'] = selectChevron(theme.colors.overlay1);
-  // A zone's own text color, so Codex flips with the zone's theme.
-  if (theme.colors.brandCodex === undefined && theme.colors.text) {
-    vars['--brand-codex'] = hexToRgbChannels(theme.colors.text);
+  // The defaults that follow the text color use the zone's own, not the app theme's.
+  if (theme.colors.text) {
+    vars['--brand-codex'] ??= hexToRgbChannels(theme.colors.text);
+    vars['--ctp-emphasis'] ??= hexToRgbChannels(theme.colors.text);
   }
 
   return vars;

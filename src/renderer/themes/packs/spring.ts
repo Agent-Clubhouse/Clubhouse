@@ -35,6 +35,7 @@ export const SPRING_THEMES = completeThemes([
       info: '#41638a',
       success: '#396b46',
       accent2: '#5c7fa8',
+      emphasis: '#6a4a9a',
       overlay: '#a67f8d',
       overlay0: '#c397a6',
       overlay1: '#a2808e',
@@ -98,6 +99,7 @@ export const SPRING_THEMES = completeThemes([
       info: '#4675a5',
       success: '#3b8044',
       accent2: '#5080b0',
+      emphasis: '#7b60a8',
       overlay: '#879e83',
     },
     hljs: {
@@ -163,6 +165,7 @@ export const SPRING_THEMES = completeThemes([
       info: '#416697',
       success: '#3e6f49',
       accent2: '#5c83b6',
+      emphasis: '#286a68',
       overlay: '#9688ae',
     },
     hljs: {
@@ -224,6 +227,7 @@ export const SPRING_THEMES = completeThemes([
       info: '#4776a6',
       success: '#4d7f3d',
       accent2: '#5080b0',
+      emphasis: '#97579f',
       overlay: '#a99d7c',
     },
     hljs: {
@@ -287,6 +291,7 @@ export const SPRING_THEMES = completeThemes([
       info: '#78b0d0',
       success: '#78c088',
       accent2: '#88c0d8',
+      emphasis: '#d8b0f0',
       overlay: '#626b8a',
     },
     hljs: {
