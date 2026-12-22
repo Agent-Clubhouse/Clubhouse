@@ -5,6 +5,7 @@ import * as path from 'path';
 import { ATTR } from '../../shared/telemetry/attributes';
 import { OrchestratorProvider } from '../orchestrators/types';
 import { appLog } from './log-service';
+import { replaceFile } from '../util/atomic-file';
 import { pathExists } from './fs-utils';
 import { isAntigravityWorkspaceMcpPath, restoreAntigravityWorkspaceMcp } from '../orchestrators/antigravity/mcp-config';
 import { isAntigravityHooksPath, removeAntigravityHooks } from '../orchestrators/antigravity/hooks';
@@ -82,7 +83,9 @@ async function cleanupCopilotHooksFile(file: string, options?: ConfigCleanupOpti
 }
 
 interface FileSnapshot {
-  originalContent: string | null; // null = file didn't exist before us
+  originalContent: string | null; // null = file didn't exist before us, or see readFailed
+  /** The file was there but could not be read, so cleanup must never delete it. */
+  readFailed: boolean;
   refCount: number;
   preserveIfUnchanged?: boolean;
 }
@@ -132,14 +135,21 @@ export function snapshotFile(agentId: string, filePath: string): Promise<void> {
 
     if (!snapshots.has(absPath)) {
       let originalContent: string | null = null;
+      let readFailed = false;
       try {
         originalContent = await fsp.readFile(absPath, 'utf-8');
-      } catch {
-        // File doesn't exist yet — we'll delete it on restore
+      } catch (err) {
+        // Only ENOENT means there is no file yet (restore may then delete ours).
+        if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+          readFailed = true;
+          appLog('core:config-pipeline', 'warn', 'Snapshot read failed; cleanup will not delete this file', {
+            meta: { filePath: absPath, error: err instanceof Error ? err.message : String(err) },
+          });
+        }
       }
-      snapshots.set(absPath, { originalContent, refCount: 0 });
+      snapshots.set(absPath, { originalContent, readFailed, refCount: 0 });
       appLog('core:config-pipeline', 'info', `Snapshot saved`, {
-        meta: { filePath: absPath, existed: originalContent !== null },
+        meta: { filePath: absPath, existed: originalContent !== null || readFailed },
       });
     }
 
@@ -360,23 +370,6 @@ export function stripClubhouseHooksFromFile(filePath: string, options?: ConfigCl
   });
 }
 
-/**
- * Old snapshots may hold injected bridge entries or stored MCP nonces.
- * Text that isn't a JSON object is returned as is.
- */
-function cleanJsonSnapshotText(content: string): string {
-  try {
-    const parsed = JSON.parse(content);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return content;
-    const before = JSON.stringify(parsed);
-    const cleaned = scrubClubhouseNonce(stripClubhouseMcp(parsed));
-    return before === JSON.stringify(cleaned) ? content : JSON.stringify(cleaned, null, 2);
-  } catch {
-    // telemetry-exempt: not JSON, so there is no entry to scrub; restore it as it was.
-    return content;
-  }
-}
-
 /** Check if a file path looks like a TOML config file. */
 function isTomlFile(filePath: string): boolean {
   return filePath.endsWith('.toml');
@@ -413,33 +406,41 @@ async function restoreSnapshot(absPath: string, snapshot: FileSnapshot, options?
     await cleanupCopilotHooksFile(absPath, options);
     return;
   }
+  // Both restores work from the current bytes only. A read, write or delete
+  // that fails lands here and nothing else is done to the file: never a delete
+  // or a write-back of the snapshot (#6128).
   try {
-    if (snapshot.originalContent === null) {
-      // File didn't exist before us — do a smart cleanup of the current file
-      // instead of deleting it, since permissions or other settings may have
-      // been written after the snapshot was taken.
-      if (await pathExists(absPath)) {
-        if (isTomlFile(absPath)) {
-          await restoreTomlSnapshot(absPath, null);
-        } else {
-          await restoreJsonSnapshot(absPath, null);
-        }
-      }
+    const existed = snapshot.originalContent !== null || snapshot.readFailed;
+    // A file we created may hold settings written since, so it is cleaned, not just deleted.
+    if (!existed && !(await pathExists(absPath))) return;
+    if (isTomlFile(absPath)) {
+      await restoreTomlSnapshot(absPath, existed);
     } else {
-      // File existed before — read current state, strip our entries, and
-      // preserve any settings added after snapshot.
-      if (isTomlFile(absPath)) {
-        await restoreTomlSnapshot(absPath, snapshot.originalContent);
-      } else {
-        await restoreJsonSnapshot(absPath, snapshot.originalContent);
-      }
+      await restoreJsonSnapshot(absPath, existed);
     }
   } catch (err) {
-    appLog('core:config-pipeline', 'error', `Failed to restore`, {
+    appLog('core:config-pipeline', 'warn', `Failed to restore`, {
       meta: { filePath: absPath, error: err instanceof Error ? err.message : String(err) },
       telemetry: { event: 'clubhouse.config.restore_failed', attrs: [ATTR.configFormat(isTomlFile(absPath) ? 'toml' : 'json')] },
     });
   }
+}
+
+/** The current text, or null when the file is already gone. Other read errors throw. */
+async function readIfPresent(absPath: string): Promise<string | null> {
+  try {
+    return await fsp.readFile(absPath, 'utf-8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+/** Atomic, and written to a symlink's target so a linked config stays linked. */
+async function writeRestored(absPath: string, body: string): Promise<void> {
+  const target = await fsp.realpath(absPath);
+  assertRemoteManagementAuthority();
+  await replaceFile(target, body, undefined);
 }
 
 async function restoreAntigravityHooksFile(absPath: string, options?: ConfigCleanupOptions): Promise<boolean> {
@@ -483,77 +484,55 @@ async function restoreAntigravityMcpFile(absPath: string, options?: ConfigCleanu
   }
 }
 
-async function restoreJsonSnapshot(absPath: string, originalContent: string | null): Promise<void> {
-  if (originalContent === null) {
-    try {
-      const current = JSON.parse(await fsp.readFile(absPath, 'utf-8'));
-      const cleaned = scrubClubhouseNonce(stripClubhouseMcp(stripClubhouseHooks(current)));
-      if (cleaned.mcpServers && typeof cleaned.mcpServers === 'object' && Object.keys(cleaned.mcpServers).length === 0) {
-        delete cleaned.mcpServers;
-      }
-      if (Object.keys(cleaned).length === 0) {
-        assertRemoteManagementAuthority();
-        await fsp.unlink(absPath);
-        appLog('core:config-pipeline', 'info', `Restored (deleted, no remaining settings)`, { meta: { filePath: absPath } });
-      } else {
-        assertRemoteManagementAuthority();
-        await fsp.writeFile(absPath, JSON.stringify(cleaned, null, 2), 'utf-8');
-        appLog('core:config-pipeline', 'info', `Restored (stripped Clubhouse hooks, preserved other settings)`, { meta: { filePath: absPath } });
-      }
-    } catch {
+async function restoreJsonSnapshot(absPath: string, existed: boolean): Promise<void> {
+  const text = await readIfPresent(absPath);
+  if (text === null) return;
+  let current: unknown;
+  let parseError: string | undefined;
+  try {
+    current = JSON.parse(text);
+  } catch (err) {
+    // telemetry-exempt: reported by the warning below; only the error name, as its message quotes the file.
+    parseError = err instanceof Error ? err.name : 'unknown';
+  }
+  if (!current || typeof current !== 'object' || Array.isArray(current)) {
+    appLog('core:config-pipeline', 'warn', 'Restore skipped: invalid JSON; left unchanged', {
+      meta: { filePath: absPath, error: parseError ?? 'not a JSON object' },
+    });
+    return;
+  }
+  const cleaned = scrubClubhouseNonce(stripClubhouseMcp(stripClubhouseHooks(current as Record<string, unknown>)));
+  if (!existed) {
+    if (cleaned.mcpServers && typeof cleaned.mcpServers === 'object' && Object.keys(cleaned.mcpServers).length === 0) {
+      delete cleaned.mcpServers;
+    }
+    if (Object.keys(cleaned).length === 0) {
       assertRemoteManagementAuthority();
       await fsp.unlink(absPath);
-      appLog('core:config-pipeline', 'info', `Restored (deleted, not valid JSON)`, { meta: { filePath: absPath } });
-    }
-  } else {
-    try {
-      const current = JSON.parse(await fsp.readFile(absPath, 'utf-8'));
-      const cleaned = scrubClubhouseNonce(stripClubhouseMcp(stripClubhouseHooks(current)));
-      assertRemoteManagementAuthority();
-      await fsp.writeFile(absPath, JSON.stringify(cleaned, null, 2), 'utf-8');
-      appLog('core:config-pipeline', 'info', `Restored (stripped Clubhouse hooks)`, { meta: { filePath: absPath } });
-    } catch {
-      assertRemoteManagementAuthority();
-      await fsp.writeFile(absPath, cleanJsonSnapshotText(originalContent), 'utf-8');
-      appLog('core:config-pipeline', 'info', `Restored original (current file corrupt)`, { meta: { filePath: absPath } });
+      appLog('core:config-pipeline', 'info', `Restored (deleted, no remaining settings)`, { meta: { filePath: absPath } });
+      return;
     }
   }
+  await writeRestored(absPath, JSON.stringify(cleaned, null, 2));
+  appLog('core:config-pipeline', 'info', `Restored (stripped Clubhouse entries)`, { meta: { filePath: absPath } });
 }
 
-async function restoreTomlSnapshot(absPath: string, originalContent: string | null): Promise<void> {
-  if (originalContent === null) {
-    // File didn't exist before — strip Clubhouse MCP entry, delete if empty
-    try {
-      const current = await fsp.readFile(absPath, 'utf-8');
-      const cleaned = scrubClubhouseNonceToml(stripClubhouseMcpToml(current)).trim();
-      if (cleaned.length === 0) {
-        assertRemoteManagementAuthority();
-        await fsp.unlink(absPath);
-        appLog('core:config-pipeline', 'info', `Restored TOML (deleted, no remaining config)`, { meta: { filePath: absPath } });
-      } else {
-        assertRemoteManagementAuthority();
-        await fsp.writeFile(absPath, cleaned + '\n', 'utf-8');
-        appLog('core:config-pipeline', 'info', `Restored TOML (stripped Clubhouse MCP, preserved other config)`, { meta: { filePath: absPath } });
-      }
-    } catch {
-      // File can't be read — try to delete
-      try { assertRemoteManagementAuthority(); await fsp.unlink(absPath); } catch { /* already gone */ }
-      appLog('core:config-pipeline', 'info', `Restored TOML (deleted, unreadable)`, { meta: { filePath: absPath } });
-    }
-  } else {
-    // File existed before — strip Clubhouse MCP from current state
-    try {
-      const current = await fsp.readFile(absPath, 'utf-8');
-      const cleaned = scrubClubhouseNonceToml(stripClubhouseMcpToml(current));
+async function restoreTomlSnapshot(absPath: string, existed: boolean): Promise<void> {
+  const current = await readIfPresent(absPath);
+  if (current === null) return;
+  let cleaned = scrubClubhouseNonceToml(stripClubhouseMcpToml(current));
+  if (!existed) {
+    cleaned = cleaned.trim();
+    if (cleaned.length === 0) {
       assertRemoteManagementAuthority();
-      await fsp.writeFile(absPath, cleaned, 'utf-8');
-      appLog('core:config-pipeline', 'info', `Restored TOML (stripped Clubhouse MCP)`, { meta: { filePath: absPath } });
-    } catch {
-      assertRemoteManagementAuthority();
-      await fsp.writeFile(absPath, scrubClubhouseNonceToml(originalContent), 'utf-8');
-      appLog('core:config-pipeline', 'info', `Restored TOML original (current file unreadable)`, { meta: { filePath: absPath } });
+      await fsp.unlink(absPath);
+      appLog('core:config-pipeline', 'info', `Restored TOML (deleted, no remaining config)`, { meta: { filePath: absPath } });
+      return;
     }
+    cleaned += '\n';
   }
+  await writeRestored(absPath, cleaned);
+  appLog('core:config-pipeline', 'info', `Restored TOML (stripped Clubhouse MCP)`, { meta: { filePath: absPath } });
 }
 
 /** For testing: reset all internal state */
