@@ -88,6 +88,8 @@ export interface NativePreflightOptions {
    * symlinks, and plugin-bearing setups ALWAYS strictly inspect `.agents/mcp_config.json`.
    */
   allowUntrackedAntigravityUserMcp?: boolean;
+  /** Enforcing only: called right before an input is removed from the worktree; throwing keeps it there. */
+  beforeRemove?: () => Promise<void>;
 }
 
 /**
@@ -1331,7 +1333,7 @@ export function assertNoAmbientNativeInputsSync(worktree: string, providerId: st
   }
 }
 
-async function isolatePath(worktree: string, relativePath: string, backupRoot: string): Promise<string> {
+async function isolatePath(worktree: string, relativePath: string, backupRoot: string, beforeRemove?: () => Promise<void>): Promise<string> {
   const fullPath = path.join(worktree, relativePath);
   if (!(await pathIsSafeWithoutLinks(worktree, fullPath))) {
     throw new ManagedStartRefused('native_input_unisolated', `Refused to isolate ${relativePath} because it is reached through a link.`);
@@ -1344,6 +1346,8 @@ async function isolatePath(worktree: string, relativePath: string, backupRoot: s
     await fsp.mkdir(destDir, { recursive: true });
     assertRemoteManagementAuthority();
     await fsp.cp(fullPath, dest, { recursive: true, verbatimSymlinks: true });
+    // After the copy, which takes time, so that nothing comes between this and the removal.
+    await beforeRemove?.();
     assertRemoteManagementAuthority();
     await fsp.rm(fullPath, { recursive: true, force: true });
     // Verify removal actually succeeded before trusting isolation.
@@ -1409,7 +1413,7 @@ async function evaluatePreflight(
       const canIsolate = item.allowIsolate && safeNoLinks && trackedState === false && !!backupRoot;
 
       if (canIsolate && mode === 'enforce') {
-        const isolated = await isolatePath(worktree, item.relativePath, backupRoot!);
+        const isolated = await isolatePath(worktree, item.relativePath, backupRoot!, options.beforeRemove);
         isolatedPaths.push(isolated);
         findings.push({
           provider: providerId,

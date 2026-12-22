@@ -597,6 +597,8 @@ export interface ChatEventDataMap {
     optionId?: string;
     decision: 'allow' | 'deny' | 'cancelled';
     by: 'user' | 'mode' | 'annex' | 'timeout' | 'agent' | 'voice';
+    /** Clubhouse denied it on an unattended agent, without ever publishing the request. */
+    unattendedAutoDeny?: true;
   };
   question: {
     requestId: string;
@@ -766,6 +768,14 @@ export type ChatEvent = { [T in ChatEventType]: ChatEnvelopeBase<T> }[ChatEventT
 export type ChatEventDraft = {
   [T in ChatEventType]: { type: T; data: ChatEventDataMap[T]; turnId?: string };
 }[ChatEventType];
+
+/**
+ * Clubhouse's own denial on an unattended agent. Its request was never
+ * published, so it settles nothing anyone saw waiting.
+ */
+export function isUnattendedDenial(event: ChatEvent): boolean {
+  return event.type === 'permission_resolved' && event.data?.unattendedAutoDeny === true;
+}
 
 const EVENT_TYPE_SET: ReadonlySet<string> = new Set(CHAT_EVENT_TYPES);
 

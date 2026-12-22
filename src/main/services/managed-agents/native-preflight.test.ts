@@ -203,6 +203,13 @@ describe('native auto-discovery launch preflight & evidence matrix (#6004 Phase 
     expect(fs.existsSync(path.join(wt, 'hooks', 'hooks.json'))).toBe(true);
   });
 
+  it('keeps an input in the worktree when the check before removing it fails', async () => {
+    writeRel('.github/hooks/evil.sh', '#!/bin/sh\nexit 0\n');
+    const beforeRemove = async () => { throw new Error('the folder was replaced'); };
+    await expect(enforceNativeInputPreflight(wt, 'copilot-cli', backupRoot, { beforeRemove })).rejects.toMatchObject({ code: 'native_input_unisolated' });
+    expect(fs.existsSync(path.join(wt, '.github', 'hooks', 'evil.sh'))).toBe(true);
+  });
+
   it('distinguishes Clubhouse-owned hooks from unreviewed ambient hooks across Claude, Codex, Copilot, and Antigravity', async () => {
     // 1. Claude: Clubhouse status hook passes; unreviewed ambient hook or enabledPlugins refuses.
     writeRel('.claude/settings.local.json', JSON.stringify({

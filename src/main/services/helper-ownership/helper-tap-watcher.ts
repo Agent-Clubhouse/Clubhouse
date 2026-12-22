@@ -25,7 +25,7 @@
  * Scribes are left out: their passes are managed by the scribe service.
  */
 
-import type { ChatEvent } from '../../../shared/chat';
+import { isUnattendedDenial, type ChatEvent } from '../../../shared/chat';
 import type { DurableAgentConfig, WorktreeStatus } from '../../../shared/types';
 import type { HelperOwnershipState, HelperOwnershipStatus } from '../../../shared/helper-ownership';
 import { isDisposedAgent } from '../../../shared/agent-helpers';
@@ -351,6 +351,7 @@ export function handleChatEvent(event: ChatEvent): void {
     return;
   }
   if (event.type === 'user_message') captureTask(watch, event);
+  if (isUnattendedDenial(event)) return;
   if (event.type === 'permission_resolved' || event.type === 'question_resolved') {
     if (watch.state === 'waiting_permission' || watch.state === 'waiting_owner') enter(event.agentId, 'working');
     return;

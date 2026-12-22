@@ -118,6 +118,17 @@ describe('thresholds and backoff', () => {
     expect(delivered[1].text).toContain('running for 15 min with no output');
   });
 
+  it.each(['permission', 'question'])('keeps waiting on an open %s when another request is denied automatically', async (reason) => {
+    live = reason === 'permission' ? 'waiting_permission' : 'waiting_input';
+    handleAppEvent(ev({ type: 'agent.waiting', agentId: 'h1', via: 'chat', reason }));
+    await advance(2 * MIN);
+    handleChatEvent({ type: 'permission_resolved', agentId: 'h1', ts: Date.now(), data: { requestId: 'hidden', optionId: 'deny', decision: 'deny', by: 'mode', unattendedAutoDeny: true } } as unknown as ChatEvent);
+    expect(helperOwnershipStatus('h1', true).state).toBe(reason === 'permission' ? 'waiting_permission' : 'waiting_owner');
+    // The wait's own clock runs on.
+    await advance(WAITING_TAP_MS - 2 * MIN);
+    expect(delivered).toHaveLength(1);
+  });
+
   it('taps about a question routed to its owner after 5 min, naming answer_helper_question and escalate', async () => {
     live = 'running';
     routedOpen = true;

@@ -527,6 +527,8 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
         freeAgentMode: agentConfig.freeAgentMode,
         resume,
         sessionId: resume ? agentConfig.lastSessionId : undefined,
+        // Every caller is an agent, an Action, a group or a handoff.
+        unattended: true,
         onOutcome: (o) => { outcome = o; },
         ...(admission && { beforeCreate: (runtime?: AgentRuntime) => {
           if (!admits('create', durable)) throw new Error(wakeRefusal);

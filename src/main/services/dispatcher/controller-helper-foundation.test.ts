@@ -278,6 +278,23 @@ describe('Dispatcher controller helper isolated store & worktrees (#4749 PR 1)',
     expect(git(repoDir, 'branch', '--list', 'repo-audit/standby')).toBe('');
   });
 
+  it('keeps the folder around a controller helper worktree when something else is in it', async () => {
+    const storePath = getDispatcherHelpersPath();
+    const handle = await beginDurableCreation(storePath, {
+      name: 'repo-audit', color: 'emerald', parentAgentId: CONTROLLER_ID, parentProjectPath: getDispatcherPath(),
+      disposable: true, controllerHelper: true, targetProjectPath: repoDir,
+    });
+    const ready = await handle.done;
+    await flushAllAgentConfigs();
+    const other = path.join(getControllerHelperDir(ready.id), 'other', 'work.txt');
+    fs.mkdirSync(path.dirname(other));
+    fs.writeFileSync(other, 'mine\n');
+
+    expect((await disposeHelper(storePath, ready.id, { expectedParentId: CONTROLLER_ID })).ok).toBe(true);
+    expect(fs.existsSync(ready.worktreePath!)).toBe(false);
+    expect(fs.readFileSync(other, 'utf-8')).toBe('mine\n');
+  });
+
   it('refuses writing a controller helper into dispatcher/.clubhouse/agents.json or a project store', async () => {
     await expect(beginDurableCreation(getDispatcherPath(), {
       name: 'bad-place',

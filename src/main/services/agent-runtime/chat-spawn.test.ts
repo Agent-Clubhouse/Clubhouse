@@ -208,6 +208,40 @@ describe('chat spawn permission origin', () => {
     expect(options).not.toHaveProperty('installationOwnsOutput');
   });
 
+  it('marks a helper unattended only while another agent runs it', async () => {
+    const helper = { ...config, id: params.agentId, managed: undefined, parentAgentId: 'orch' } as DurableAgentConfig;
+    try {
+      expect(await tryStartChatAgent({ ...params, access: 'full_access', unattended: true }, provider, undefined, helper)).toBe('chat');
+      const options = optionsFor(params.agentId);
+      expect(options.level).toBe('full_access');
+      // Not in the agent list yet: its saved parent counts.
+      expect(options.unattended?.()).toBe(true);
+      known.set(params.agentId, { projectPath: '/p', parentAgentId: 'orch' });
+      expect(options.unattended?.()).toBe(true);
+      // Kept as an ordinary agent while it runs.
+      known.set(params.agentId, { projectPath: '/p' });
+      expect(options.unattended?.()).toBe(false);
+    } finally { known.clear(); }
+  });
+
+  it.each([undefined, false])('leaves a helper a person started attended, its parent notwithstanding (unattended: %s)', async (unattended) => {
+    const helper = { ...config, id: params.agentId, managed: undefined, parentAgentId: 'orch' } as DurableAgentConfig;
+    known.set(params.agentId, { projectPath: '/p', parentAgentId: 'orch' });
+    try {
+      expect(await tryStartChatAgent({ ...params, access: 'full_access', unattended }, provider, undefined, helper)).toBe('chat');
+      expect(optionsFor(params.agentId)).not.toHaveProperty('unattended');
+    } finally { known.clear(); }
+  });
+
+  it("does not mark a person's own agent, or a quick agent in chat, unattended", async () => {
+    // Woken by another agent, but nobody's helper.
+    expect(await tryStartChatAgent({ ...params, access: 'full_access', unattended: true }, provider, undefined, null)).toBe('chat');
+    expect(optionsFor(params.agentId).unattended?.()).toBe(false);
+    await getAgentRuntime(params.agentId)?.stop();
+    expect(await tryStartChatAgent({ ...params, kind: 'quick', interactive: true, access: 'full_access', unattended: true }, provider, undefined, null)).toBe('chat');
+    expect(optionsFor(params.agentId)).not.toHaveProperty('unattended');
+  });
+
   it('binds installation permissions and output to the same issued launch and receipt generation', async () => {
     const installation = installationDelivery.plan(agentId, route)!;
     expect(installation).toBeDefined();

@@ -38,6 +38,16 @@ export function hasActiveHelpers(parentAgentId: string): boolean {
   return false;
 }
 
+/**
+ * True while another agent runs this one, so nobody watches its prompts. Read
+ * live: a helper kept as an ordinary agent stops being one while it runs.
+ * `savedParent` stands in until the agent list has read a new helper.
+ */
+export function isRunByAnotherAgent(agentId: string, savedParent: string | undefined): boolean {
+  const known = knownAgents().get(agentId);
+  return !!(known ? known.parentAgentId : savedParent);
+}
+
 /** For tests. */
 export function resetHelperSpawning(): void {
   spawning.clear();

@@ -526,6 +526,17 @@ describe('agent-system', () => {
       await spawnAgent({ agentId: 'local-wake-input', projectPath: '/project', cwd: '/project', kind: 'durable', mission: 'local message' });
       expect(mockTryStartChatAgent.mock.calls.at(-1)![0]).not.toHaveProperty('beforeInput');
     });
+
+    it("tells chat startup a run is unattended only when its caller said so", async () => {
+      const started = async (unattended?: boolean) => {
+        mockTryStartChatAgent.mockResolvedValueOnce('terminal');
+        await spawnAgent({ agentId: `unattended-${unattended}`, projectPath: '/project', cwd: '/project', kind: 'durable', unattended });
+        return mockTryStartChatAgent.mock.calls.at(-1)![0];
+      };
+      expect((await started(true)).unattended).toBe(true);
+      expect(await started(false)).not.toHaveProperty('unattended');
+      expect(await started()).not.toHaveProperty('unattended');
+    });
     it('#3998 a deferred start reports login-required until its actual terminal creation completes', async () => {
       const id = 'queued-recovery-fixture';
       let release!: () => void;
@@ -843,6 +854,7 @@ describe('agent-system', () => {
           ['missing working directory', {}, { cwd: '' }],
           ['unknown project path', {}, { projectPath: 'relative' }],
           ['agent kind', {}, { kind: 'quick' }],
+          ['person or agent behind it', {}, { unattended: true }],
         ];
         it.each(mismatches)('refuses a different %s without replacing the leading start', async (_label, first, other) => {
           const { atCreate, release } = holdProcessCreate();

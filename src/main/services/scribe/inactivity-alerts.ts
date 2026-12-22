@@ -29,7 +29,7 @@
  */
 
 import * as path from 'path';
-import type { ChatEvent } from '../../../shared/chat';
+import { isUnattendedDenial, type ChatEvent } from '../../../shared/chat';
 import { agentRegistry } from '../agent-registry';
 import { getAgentRuntime } from '../agent-runtime';
 import { onChatEvent } from '../agent-runtime/chat-event-bus';
@@ -1003,6 +1003,7 @@ export class ScribeInactivityEngine {
   private handleChatEvent(event: ChatEvent): void {
     if (!this.started || this.rules.size === 0) return;
     if (event.type !== 'question_resolved' && event.type !== 'permission_resolved') return;
+    if (isUnattendedDenial(event)) return;
     const reason: 'question' | 'permission' = event.type === 'question_resolved' ? 'question' : 'permission';
     let changed = false;
     for (const [key, wait] of [...this.waits.entries()]) {

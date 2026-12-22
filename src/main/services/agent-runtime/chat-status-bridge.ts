@@ -6,7 +6,7 @@
  */
 
 import type { AgentHookEvent } from '../../../shared/types';
-import type { ChatEvent } from '../../../shared/chat';
+import { isUnattendedDenial, type ChatEvent } from '../../../shared/chat';
 
 /** Map a chat event to a hook event, or null when it doesn't change status. */
 export function chatEventToHookEvent(event: ChatEvent, toolNames: Map<string, string>): AgentHookEvent | null {
@@ -38,6 +38,8 @@ export function chatEventToHookEvent(event: ChatEvent, toolNames: Map<string, st
         ...(event.data.reason?.keptInFullAccess && { permissionReason: event.data.reason.summary }),
       };
     case 'permission_resolved':
+      // Another prompt may still wait, and this one was never shown.
+      if (isUnattendedDenial(event)) return null;
       // As the hook server reports it: the decision rides in `message`, which
       // picks the granted or denied sound. A cancelled turn counts as denied.
       return { kind: 'permission_resolved', message: event.data.decision === 'allow' ? 'allow' : 'deny', timestamp };

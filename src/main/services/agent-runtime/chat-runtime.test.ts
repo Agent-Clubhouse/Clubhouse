@@ -6,7 +6,7 @@ import * as localCausalWork from '../dispatcher-federation-local-work';
 import type { FederatedRequest } from '../../../shared/dispatcher-federation-requests';
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll, onTestFinished } from 'vitest';
 import { chatControls } from '../mobile-control';
-import type { ChatEvent, ChatCapabilities, ChatSendReceipt, ChatDriverSendOptions, ChatTurnInputReceipt, ContentBlock, MessageDelivery } from '../../../shared/chat';
+import type { ChatEvent, ChatEventDraft, ChatCapabilities, ChatSendReceipt, ChatDriverSendOptions, ChatTurnInputReceipt, ContentBlock, MessageDelivery } from '../../../shared/chat';
 import { ChatNonAdmissionError, DELIVERY_UNKNOWN_COMMIT_TIMEOUT_MS } from '../../../shared/chat';
 import { MINIMAL_CHAT_CAPABILITIES } from '../../../shared/chat';
 
@@ -53,6 +53,7 @@ import { _forgetSentPermissionsForTest, isIncompletePermission } from '../annex-
 import * as permissionQueue from '../annex-permission-queue';
 import { agentRegistry } from '../agent-registry';
 import { accessLevelOf } from '../../../shared/orchestration-policy';
+import { chatSessionFoldOf } from '../../../shared/chat/session-folds';
 import { appLog } from '../log-service';
 import { takeNextStartNotices } from './stale-session';
 import { closeAgentWork, hasAgentWorkInFlight, reopenLaunches } from '../launch-gate';
@@ -5379,6 +5380,461 @@ describe('ChatAgentRuntime', () => {
     const resolved = transcript.find((e) => e.type === 'permission_resolved');
     expect(resolved?.type === 'permission_resolved' && resolved.data).toMatchObject({ decision: 'allow', by: 'annex' });
     expect(runtime.getState()).toBe('running');
+  });
+
+  describe('unattended Claude Code asks at Full access', () => {
+    type Ask = Extract<ChatEventDraft, { type: 'permission_request' }>['data'];
+    const ask = (over: Partial<Ask> = {}): ChatEventDraft => ({
+      type: 'permission_request',
+      data: {
+        requestId: 'u1', title: 'Run rm', toolName: 'Bash', rawInput: { command: 'rm -rf $DIR/*' },
+        reason: { summary: 'Safety check', detail: 'Dangerous rm on $DIR/*', type: 'safetyCheck', keptInFullAccess: true },
+        options: [
+          { optionId: 'allow', kind: 'allow_once', label: 'Allow' },
+          { optionId: 'deny', kind: 'reject_once', label: 'Deny' },
+        ],
+        ...over,
+      },
+    });
+    async function started(extra: Parameters<typeof makeRuntime>[1] = {}) {
+      const driver = new FakeChatDriver();
+      const level = extra.level ?? 'full_access';
+      const made = makeRuntime(driver, {
+        level, unattended: () => true,
+        startSession: () => driver.start({ agentId: 'agent-1', provider: 'claude-code', cwd: '/repo', binaryPath: '/bin/claude', level }),
+        ...extra,
+      });
+      await made.runtime.start();
+      driver.last.emit({ type: 'turn_started', data: { trigger: 'prompt' } });
+      await flush();
+      return { driver, ...made };
+    }
+    /** As spawned at Full access; `recorded` is the ceiling its helpers get. */
+    function registerFull() {
+      agentRegistry.register('agent-1', { projectPath: '/repo', orchestrator: 'claude-code', runtime: 'chat' });
+      agentRegistry.setLaunchCap('agent-1', { freeAgentMode: true, permissionMode: 'skip-all', access: 'full_access' });
+    }
+    const recorded = () => agentRegistry.get('agent-1')?.launchAccess?.access;
+    afterEach(() => agentRegistry.untrack('agent-1'));
+    const question = (requestId: string): ChatEventDraft => ({
+      type: 'question', data: { requestId, questions: [{ id: 'a', prompt: 'Which?', multiSelect: false, allowFreeText: true }] },
+    });
+    async function expectWaiting(test: Awaited<ReturnType<typeof started>>) {
+      await flush();
+      expect(test.driver.last.responses).toEqual([]);
+      expect(test.runtime.getState()).toBe('waiting_permission');
+      expect(permissionQueue.listPendingForAgent('agent-1')).toHaveLength(1);
+      await test.runtime.stop();
+    }
+
+    it.each([
+      ['a $VAR removal', { type: 'safetyCheck', code: 'wide_removal', keptInFullAccess: true as const }, 'Dangerous rm on $DIR/*'],
+      ['zsh expansion', { type: 'safetyCheck', keptInFullAccess: true as const }, 'Contains zsh expansion ${(f)var}'],
+      ['a symlink that leaves the project', { type: 'safetyCheck', keptInFullAccess: true as const }, 'Symlink points outside the project'],
+    ])('denies %s at once with the exact reason, and the session goes on', async (_label, reason, detail) => {
+      const { driver, runtime, onEnded } = await started();
+      const states: string[] = [];
+      runtime.onEvent((e) => { if (e.type === 'session_state') states.push(e.data.state); });
+      driver.last.emit(ask({ reason: { summary: 'Asks', detail, ...reason } }));
+      await flush();
+
+      const denied = `Denied automatically (unattended): ${detail}`;
+      expect(driver.last.responses).toEqual([{ requestId: 'u1', optionId: 'deny', extras: { message: `${denied}\nRewrite the command safely and retry.` } }]);
+      expect(states).not.toContain('waiting_permission');
+      expect(runtime.getState()).toBe('running');
+      expect(permissionQueue.listPendingForAgent('agent-1')).toEqual([]);
+      expect(runtime.listPendingPermissions()).toEqual([]);
+      // Published as an answer, never as an ask that would alert someone.
+      expect(types()).not.toContain('permission_request');
+      expect(transcript.filter((e) => e.type === 'permission_resolved').map((e) => e.data)).toEqual([{ requestId: 'u1', optionId: 'deny', decision: 'deny', by: 'mode', unattendedAutoDeny: true }]);
+      expect(transcript.find((e) => e.type === 'notice')?.data).toMatchObject({ code: 'permission_denied', message: denied });
+      expect(driver.last.closed).toBe(false);
+      expect(driver.last.interrupts).toBe(0);
+      expect(onEnded).not.toHaveBeenCalled();
+      await runtime.stop();
+    });
+
+    it.each([
+      ['an agent nobody else runs', { unattended: () => false }],
+      ['an agent with no unattended signal', { unattended: undefined }],
+      ['another CLI', { provider: 'codex-cli' }],
+      ['Ask first', { level: 'ask' as const }],
+      ['Plan', { level: 'plan' as const }],
+      ['Auto-accept edits', { level: 'auto_edit' as const }],
+      ['Auto', { level: 'auto' as const }],
+    ])('still asks a person for %s', async (_label, extra) => {
+      const test = await started(extra);
+      test.driver.last.emit(ask());
+      await expectWaiting(test);
+    });
+
+    it.each([
+      ['no refusal', { options: [{ optionId: 'allow', kind: 'allow_once' as const, label: 'Allow' }] }],
+      ['only refusals that save a rule or stop the turn', { options: [
+        { optionId: 'never', kind: 'reject_always' as const, label: 'Never' }, { optionId: 'stop', kind: 'cancel_turn' as const, label: 'Stop' },
+      ] }],
+      ['no reason', { reason: undefined }],
+      ['a reason with no category', { reason: { summary: 'Claude Code asks for approval' } }],
+      ["the user's own ask rule", { reason: { summary: 'Rule', type: 'rule' } }],
+      ["the user's hook", { reason: { summary: 'Hook', type: 'hook' } }],
+      ["the organization's policy", { reason: { summary: 'Policy', type: 'other', code: 'org_ask_ceiling' } }],
+      ["the category 'other'", { reason: { summary: 'Other', type: 'other' } }],
+      ['a category Clubhouse does not know', { reason: { summary: 'Novel', type: 'novel' } }],
+      ['a compound command, whose parts are not listed', { reason: { summary: 'Part', type: 'subcommandResults' } }],
+      ['a compound command with a removal in it', { reason: { summary: 'Part', type: 'subcommandResults', code: 'wide_removal', keptInFullAccess: true as const } }],
+      ['a plan approval', { toolName: 'ExitPlanMode' }],
+      ['a question it could not parse', { toolName: 'AskUserQuestion' }],
+    ])('still asks a person for a request with %s', async (_label, over) => {
+      const test = await started();
+      test.driver.last.emit(ask(over));
+      await expectWaiting(test);
+    });
+
+    it('leaves questions open', async () => {
+      const { driver, runtime } = await started();
+      driver.last.emit({ type: 'question', data: { requestId: 'q', questions: [{ id: 'a', prompt: 'Which?', multiSelect: false, allowFreeText: true }] } });
+      await flush();
+      expect(runtime.hasPendingQuestion('q')).toBe(true);
+      expect(runtime.getState()).toBe('waiting_input');
+      await runtime.stop();
+    });
+
+    it('asks again once the live level is lowered', async () => {
+      const test = await started();
+      await test.runtime.setLevel('ask');
+      test.driver.last.emit(ask());
+      await expectWaiting(test);
+    });
+
+    it('asks again when the CLI reports a lower level', async () => {
+      const test = await started();
+      test.driver.last.emit({ type: 'mode_changed', data: { level: 'auto' } });
+      test.driver.last.emit(ask());
+      await expectWaiting(test);
+    });
+
+    it('asks a person when the handshake reports a lower level, before any mode change', async () => {
+      registerFull();
+      const test = await started();
+      expect(recorded()).toBe('full_access');
+      test.driver.last.emit({ type: 'session_started', data: { driver: 'claude_stream_json', provider: 'claude-code', cwd: '/repo', resumed: false, level: 'ask', capabilities: MINIMAL_CHAT_CAPABILITIES } });
+      test.driver.last.emit(ask());
+      await flush();
+      // The ceiling for its helpers lowers with it (#2228).
+      expect(recorded()).toBe('ask');
+      await expectWaiting(test);
+    });
+
+    it.each(['full_access', 'auto'] as const)('never raises from a late %s handshake after the person lowered the level', async (level) => {
+      registerFull();
+      const test = await started();
+      await test.runtime.setLevel('ask');
+      test.driver.last.emit({ type: 'session_info', data: { level } });
+      test.driver.last.emit({ type: 'session_info', data: { level, model: undefined, title: undefined } });
+      test.driver.last.emit(ask());
+      await flush();
+      expect(recorded()).toBe('ask');
+      // It said nothing else, so nothing is published.
+      expect(types()).not.toContain('session_info');
+      await expectWaiting(test);
+    });
+
+    it.each([
+      ['a higher', 'full_access', 'ask', 'full_access'],
+      ['a higher', 'full_access', 'ask', 'auto'],
+      ['a lower', 'ask', 'full_access', 'ask'],
+    ] as const)('drops the level of %s handshake older than the level the person set (%s, set to %s, reports %s)', async (_label, level, chosen, stale) => {
+      registerFull();
+      const { driver, runtime } = await started({ level });
+      const apply = driver.last.setLevel.bind(driver.last);
+      driver.last.setLevel = async (next) => { await apply(next); driver.last.emit({ type: 'mode_changed', data: { level: next } }); };
+      await runtime.setLevel(chosen);
+      driver.last.emit({ type: 'session_started', data: { driver: 'claude_stream_json', provider: 'claude-code', cwd: '/repo', resumed: false, cliVersion: '2.1.300', level: stale, capabilities: MINIMAL_CHAT_CAPABILITIES } });
+      await flush();
+      const info = transcript.filter((e) => e.type === 'session_info').map((e) => e.data);
+      expect(info).toEqual([{ cliVersion: '2.1.300', capabilities: MINIMAL_CHAT_CAPABILITIES }]);
+      // What the desktop and a phone compare a new choice with.
+      expect(chatSessionFoldOf(transcript).controls.level).toBe(chosen);
+      expect(chatControls(runtime.getSessionControlEvents(), runtime.getCapabilities()).level).toBe(chosen);
+      expect(recorded()).toBe(chosen);
+      // The live level is still the one set: only at Full access is the ask denied.
+      driver.last.emit(ask());
+      await flush();
+      expect(driver.last.responses).toHaveLength(chosen === 'full_access' ? 1 : 0);
+      await runtime.stop();
+    });
+
+    it('publishes no handshake level when a level is set between taking it and publishing it', async () => {
+      registerFull();
+      const { driver, runtime } = await started();
+      const report = agentRegistry.reportLaunchAccess.bind(agentRegistry);
+      let setting: Promise<void> | undefined;
+      const spy = vi.spyOn(agentRegistry, 'reportLaunchAccess').mockImplementationOnce((id, access) => {
+        setting = runtime.setLevel('full_access');
+        report(id, access);
+      });
+      driver.last.emit({ type: 'session_info', data: { level: 'ask', title: 'Named' } });
+      await flush();
+      spy.mockRestore();
+      expect(setting).toBeDefined();
+      await setting;
+      expect(transcript.filter((e) => e.type === 'session_info').map((e) => e.data)).toEqual([{ title: 'Named' }]);
+      expect(chatSessionFoldOf(transcript).controls.level).toBe('full_access');
+      expect(recorded()).toBe('full_access');
+      driver.last.emit(ask());
+      await flush();
+      expect(driver.last.responses).toHaveLength(1);
+      await runtime.stop();
+    });
+
+    it.each([
+      ['an earlier append', { title: 'Named' }],
+      ['an earlier append', {}],
+      ['its own media step', { title: 'Named' }],
+    ])('publishes no handshake level when a level is set while the event waits on %s (also saying %j)', async (held, rest: { title?: string }) => {
+      registerFull();
+      const { driver, runtime } = await started();
+      const inner = runtime as unknown as { media: import('./chat-media').ChatMediaPolicy; emit(draft: ChatEventDraft): Promise<void> };
+      let release!: () => void;
+      const hold = new Promise<void>((resolve) => { release = resolve; });
+      const media = vi.spyOn(inner.media, 'apply');
+      let earlier: Promise<void> | undefined;
+      try {
+        if (held === 'its own media step') {
+          media.mockImplementationOnce(async (draft) => { await hold; return draft; });
+        } else {
+          vi.mocked(appendChatEvent).mockImplementationOnce(async (event) => { transcript.push(event); await hold; });
+          earlier = inner.emit({ type: 'notice', data: { level: 'info', code: 'earlier', message: 'Earlier' } });
+        }
+        driver.last.emit({ type: 'session_info', data: { level: 'ask', ...rest } });
+        await flush();
+        // Taken, and queued to be written, before the person's choice.
+        expect(recorded()).toBe('ask');
+        await runtime.setLevel('full_access');
+      } finally {
+        release();
+        media.mockRestore();
+      }
+      await earlier;
+      await flush();
+      const infos = [transcript, runtime.getSessionControlEvents()].map((events) => events.filter((e) => e.type === 'session_info').map((e) => e.data));
+      expect(infos).toEqual(rest.title ? [[rest], [rest]] : [[], []]);
+      expect(chatSessionFoldOf(transcript).controls.level).toBe('full_access');
+      expect(recorded()).toBe('full_access');
+      await runtime.stop();
+    });
+
+    it('takes the handshake of the session /clear opens, after a level set on the old one', async () => {
+      registerFull();
+      const test = await started();
+      await test.runtime.setLevel('full_access');
+      await test.runtime.clearContext();
+      test.driver.last.emit({ type: 'session_info', data: { level: 'ask' } });
+      await flush();
+      expect(recorded()).toBe('ask');
+      expect(chatSessionFoldOf(transcript).controls.level).toBe('ask');
+      test.driver.last.emit(ask());
+      await expectWaiting(test);
+    });
+
+    it('publishes a handshake above the level asked for, without raising the record or arming', async () => {
+      registerFull();
+      const test = await started({ level: 'ask' });
+      test.driver.last.emit({ type: 'session_info', data: { level: 'full_access' } });
+      test.driver.last.emit(ask());
+      await flush();
+      expect(recorded()).toBe('ask');
+      expect(chatSessionFoldOf(transcript).controls.level).toBe('full_access');
+      await expectWaiting(test);
+    });
+
+    it('ignores a level change that finishes after /clear opened another session', async () => {
+      registerFull();
+      const { driver, runtime } = await started({ level: 'ask' });
+      let finish!: () => void;
+      driver.last.setLevel = () => new Promise<void>((resolve) => { finish = resolve; });
+      const raising = runtime.setLevel('full_access');
+      await runtime.clearContext();
+      finish();
+      await raising;
+      expect(recorded()).toBe('ask');
+      driver.last.emit(ask());
+      await flush();
+      expect(driver.last.responses).toEqual([]);
+      expect(runtime.getState()).toBe('waiting_permission');
+      await runtime.stop();
+    });
+
+    it("sends the CLI's exact reason, and publishes only the display copy", async () => {
+      const { driver, runtime } = await started();
+      const exact = `  ${'long '.repeat(300)}reason\n`;
+      driver.last.permissionReasonText = (id) => (id === 'u1' ? exact : undefined);
+      driver.last.emit(ask());
+      await flush();
+      expect(driver.last.responses[0].extras?.message).toBe(`Denied automatically (unattended): ${exact}\nRewrite the command safely and retry.`);
+      expect(JSON.stringify(transcript)).not.toContain('long long');
+      await runtime.stop();
+    });
+
+    describe('on a protected telemetry export tool, whose display copy has no reason', () => {
+      const secret = 'InstrumentationKey=private-ask';
+      const protectedAsk = (type: string) => ask({
+        toolName: 'mcp__clubhouse__update_telemetry_export', rawInput: { connection_string: secret }, reason: { summary: 'Asks', detail: `asks for ${secret}`, type },
+      });
+
+      it.each(['rule', 'hook', secret])('still asks a person for the category %s, and leaks nothing', async (type) => {
+        vi.mocked(appLog).mockClear();
+        const test = await started();
+        test.driver.last.emit(protectedAsk(type));
+        await expectWaiting(test);
+        expect(JSON.stringify(transcript)).not.toContain(secret);
+        expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain(secret);
+      });
+
+      it("denies the CLI's own check without publishing its text", async () => {
+        vi.mocked(appLog).mockClear();
+        const { driver, runtime } = await started();
+        driver.last.emit(protectedAsk('safetyCheck'));
+        await flush();
+        expect(driver.last.responses).toHaveLength(1);
+        // Not even the native category: the display copy has none.
+        const logged = vi.mocked(appLog).mock.calls.find((c) => String(c[2]).startsWith('Denied a permission request'));
+        expect(logged?.[3]?.meta).toMatchObject({ requestId: 'u1', reasonType: undefined });
+        expect(JSON.stringify(transcript)).not.toContain(secret);
+        expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain(secret);
+        await runtime.stop();
+      });
+    });
+
+    it('denies a check while another permission still waits, and leaves that one waiting', async () => {
+      const { driver, runtime } = await started();
+      driver.last.emit(ask({ requestId: 'rule', reason: { summary: 'Rule', type: 'rule' } }));
+      await flush();
+      driver.last.emit(ask());
+      await flush();
+      expect(driver.last.responses.map((r) => r.requestId)).toEqual(['u1']);
+      expect(runtime.getState()).toBe('waiting_permission');
+      expect(runtime.listPendingPermissions().map((p) => p.requestId)).toEqual(['rule']);
+      await runtime.stop();
+    });
+
+    it('denies a check while a question still waits, and leaves it open', async () => {
+      const { driver, runtime } = await started();
+      driver.last.emit({ type: 'question', data: { requestId: 'q', questions: [{ id: 'a', prompt: 'Which?', multiSelect: false, allowFreeText: true }] } });
+      await flush();
+      driver.last.emit(ask());
+      await flush();
+      expect(driver.last.responses.map((r) => r.requestId)).toEqual(['u1']);
+      expect(runtime.getState()).toBe('waiting_input');
+      expect(runtime.hasPendingQuestion('q')).toBe(true);
+      await runtime.stop();
+    });
+
+    it('counts the same call whatever its key order', async () => {
+      const { driver, runtime } = await started();
+      const inputs = [{ a: 1, b: { c: 2, d: 3 } }, { b: { d: 3, c: 2 }, a: 1 }, { a: 1, b: { d: 3, c: 2 } }, { b: { c: 2, d: 3 }, a: 1 }];
+      inputs.forEach((rawInput, i) => driver.last.emit(ask({ requestId: `k${i}`, rawInput })));
+      await flush();
+      expect(driver.last.responses).toHaveLength(3);
+      expect(runtime.getState()).toBe('waiting_permission');
+      await runtime.stop();
+    });
+
+    it.each([
+      ['another prompt that a person gets', async ({ driver, runtime }: Awaited<ReturnType<typeof started>>) => {
+        driver.last.emit(ask({ requestId: 'other', reason: { summary: 'Rule', type: 'rule' } }));
+        await flush();
+        await runtime.respondPermission('other', 'allow');
+      }],
+      ['a question a person gets', async ({ driver, runtime }: Awaited<ReturnType<typeof started>>) => {
+        driver.last.emit(question('q'));
+        await flush();
+        await runtime.answerQuestion('q', { a: 'x' });
+      }],
+      ['a question answered the moment it is published', async ({ driver, runtime }: Awaited<ReturnType<typeof started>>) => {
+        const answers: Promise<void>[] = [];
+        const off = runtime.onEvent((e) => { if (e.type === 'question') answers.push(runtime.answerQuestion('q', { a: 'x' })); });
+        driver.last.emit(question('q'));
+        await flush();
+        off();
+        expect(answers).toHaveLength(1);
+        await answers[0];
+      }],
+      ['a completed turn', async ({ driver }: Awaited<ReturnType<typeof started>>) => {
+        driver.last.emit({ type: 'turn_ended', data: { stopReason: 'end_turn' } });
+        driver.last.emit({ type: 'turn_started', data: { trigger: 'prompt' } });
+      }],
+      ['/clear', async ({ driver, runtime }: Awaited<ReturnType<typeof started>>) => {
+        await runtime.clearContext();
+        driver.last.emit({ type: 'turn_started', data: { trigger: 'prompt' } });
+      }],
+    ])('starts the count over after %s', async (_label, between) => {
+      const test = await started();
+      const deny = vi.spyOn(test.runtime, 'respondPermission');
+      const denied = () => deny.mock.calls.filter((c) => c[3] === 'mode').length;
+      for (const requestId of ['r1', 'r2', 'r3']) test.driver.last.emit(ask({ requestId }));
+      await flush();
+      expect(denied()).toBe(3);
+      await between(test);
+      await flush();
+      test.driver.last.emit(ask({ requestId: 'r4' }));
+      await flush();
+      expect(denied()).toBe(4);
+      expect(test.runtime.listPendingPermissions()).toEqual([]);
+      await test.runtime.stop();
+    });
+
+    it('keeps counting across a question its parent gets, until that one is passed to a person', async () => {
+      const { driver, runtime } = await started({ routeQuestion: async () => ({ agentId: 'orch', name: 'Orch' }) });
+      const deny = vi.spyOn(runtime, 'respondPermission');
+      const denied = () => deny.mock.calls.filter((c) => c[3] === 'mode').length;
+      for (const requestId of ['r1', 'r2']) driver.last.emit(ask({ requestId }));
+      driver.last.emit(question('q'));
+      driver.last.emit(ask({ requestId: 'r3' }));
+      await flush();
+      expect(runtime.hasPendingQuestion('q')).toBe(true);
+      expect(denied()).toBe(3);
+      expect(await runtime.escalateQuestion('q', 'Passed on')).toBe(true);
+      await runtime.answerQuestion('q', { a: 'x' });
+      for (const requestId of ['r4', 'r5', 'r6']) driver.last.emit(ask({ requestId }));
+      await flush();
+      expect(denied()).toBe(6);
+      // A routed question alone starts nothing over.
+      driver.last.emit(question('q2'));
+      driver.last.emit(ask({ requestId: 'r7' }));
+      await flush();
+      expect(denied()).toBe(6);
+      expect(runtime.listPendingPermissions().map((p) => p.requestId)).toEqual(['r7']);
+      await runtime.stop();
+    });
+
+    it('keeps counting across a turn that failed', async () => {
+      const { driver, runtime } = await started();
+      for (const requestId of ['r1', 'r2', 'r3']) driver.last.emit(ask({ requestId }));
+      driver.last.emit({ type: 'turn_ended', data: { stopReason: 'error' } });
+      driver.last.emit({ type: 'turn_started', data: { trigger: 'prompt' } });
+      driver.last.emit(ask({ requestId: 'r4' }));
+      await flush();
+      expect(runtime.listPendingPermissions().map((p) => p.requestId)).toEqual(['r4']);
+      await runtime.stop();
+    });
+
+    it('stops denying the same call after three in a row', async () => {
+      const { driver, runtime } = await started();
+      for (const requestId of ['r1', 'r2', 'r3', 'r4']) driver.last.emit(ask({ requestId }));
+      await flush();
+      expect(driver.last.responses.map((r) => r.requestId)).toEqual(['r1', 'r2', 'r3']);
+      expect(runtime.getState()).toBe('waiting_permission');
+      expect(runtime.listPendingPermissions().map((p) => p.requestId)).toEqual(['r4']);
+      await runtime.stop();
+    });
+
+    it('asks a person when the denial cannot be sent', async () => {
+      const test = await started();
+      test.driver.last.respondPermission = async () => { throw new Error('stdin closed'); };
+      test.driver.last.emit(ask());
+      await expectWaiting(test);
+    });
   });
 
   it('exposes only unsettled approval options while an answer is in flight', async () => {

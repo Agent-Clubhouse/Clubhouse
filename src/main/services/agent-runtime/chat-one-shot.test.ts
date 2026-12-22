@@ -304,6 +304,23 @@ describe('requests nobody is there to answer', () => {
     ]);
   });
 
+  it("tells the agent the CLI's own reason with the denial", async () => {
+    const run = startChatOneShot(options({ level: 'full_access' }));
+    await missionSent();
+    const detail = "Can't rule out a dangerous removal: rm -rf $DIR/*";
+    const request = permission('p1');
+    if (request.type !== 'permission_request') throw new Error('fixture');
+    emit(turnStarted, { ...request, data: { ...request.data, description: 'Clean the build', reason: { summary: 'Safety check', detail, type: 'safetyCheck', keptInFullAccess: true } } });
+    await vi.waitFor(() => expect(driver.last.responses).toHaveLength(1));
+    expect(driver.last.responses[0].extras?.message).toBe(`This run is unattended, so nobody can approve this. Continue without it. Reason: ${detail}`);
+    driver.last.permissionReasonText = () => ' the exact, uncut reason ';
+    emit({ ...request, data: { ...request.data, requestId: 'p2' } });
+    await vi.waitFor(() => expect(driver.last.responses).toHaveLength(2));
+    expect(driver.last.responses[1].extras?.message).toMatch(/Reason: {2}the exact, uncut reason $/);
+    emit(turnEnded('end_turn'));
+    expect(await run.result).toMatchObject({ status: 'completed' });
+  });
+
   it('never picks a refusal that saves a rule', async () => {
     const run = startChatOneShot(options());
     await missionSent();

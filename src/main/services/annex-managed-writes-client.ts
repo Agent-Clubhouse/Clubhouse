@@ -68,6 +68,7 @@ import {
   type RemoteUpdateProjectTemplateResponse,
 } from '../../shared/remote-managed-writes';
 import { MANAGED_PARITY_COMMITTED_ERROR } from './annex-managed-writes';
+import { parseParityJson, readParityRefusal, type ParityRefusal } from './annex-parity-call';
 
 export type ManagedWritesMethod = 'POST' | 'PATCH' | 'DELETE';
 
@@ -89,38 +90,21 @@ function assertValidParityId(id: string, label: string): void {
   if (!isValidParityId(id)) throw new Error(`Invalid ${label}`);
 }
 
-function parseJson(body: Buffer, label: string): unknown {
-  if (body.byteLength > MAX_RESPONSE) throw new Error(`${label} response too large`);
-  try {
-    return JSON.parse(body.toString('utf8'));
-  } catch {
-    // telemetry-exempt: malformed remote JSON surfaces a bounded client error.
-    throw new Error(`Invalid ${label} response`);
+async function write<T>(transport: ManagedWritesTransport, fingerprint: string, method: ManagedWritesMethod, urlPath: string, input: unknown,
+  label: string, accepts: (value: unknown) => value is T): Promise<T> {
+  const response = await transport(fingerprint, method, urlPath, input, { maxResponseBytes: MAX_RESPONSE });
+  const tooLarge = response.body.byteLength > MAX_RESPONSE;
+  if (response.status !== 200) {
+    const { error, message, committed } = tooLarge ? {} as Partial<ParityRefusal> : readParityRefusal(response);
+    if (response.status === 409 && committed === true) throw new Error(MANAGED_PARITY_COMMITTED_ERROR);
+    if (typeof message === 'string' && message.length > 0 && message.length <= 500) throw new Error(message);
+    if (typeof error === 'string' && error.length > 0 && error.length <= 128) throw new Error(`${label} refused (${error})`);
+    throw new Error(`${label} failed (${response.status})`);
   }
-}
-
-function throwWriteRefusal(response: { status: number; body: Buffer }, label: string): never {
-  if (response.body.byteLength > 0 && response.body.byteLength <= MAX_RESPONSE) {
-    let parsed: { error?: unknown; message?: unknown; committed?: unknown } | null = null;
-    try {
-      const raw: unknown = JSON.parse(response.body.toString('utf8'));
-      if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-        parsed = raw as { error?: unknown; message?: unknown; committed?: unknown };
-      }
-    } catch {
-      // telemetry-exempt: non-JSON refusal body falls back to generic status error.
-    }
-    if (response.status === 409 && parsed?.committed === true) {
-      throw new Error(MANAGED_PARITY_COMMITTED_ERROR);
-    }
-    if (typeof parsed?.message === 'string' && parsed.message.length > 0 && parsed.message.length <= 500) {
-      throw new Error(parsed.message);
-    }
-    if (typeof parsed?.error === 'string' && parsed.error.length > 0 && parsed.error.length <= 128) {
-      throw new Error(`${label} refused (${parsed.error})`);
-    }
-  }
-  throw new Error(`${label} failed (${response.status})`);
+  if (tooLarge) throw new Error(`${label} response too large`);
+  const value = parseParityJson(response.body);
+  if (!accepts(value)) throw new Error(`Invalid ${label} response`);
+  return value;
 }
 
 export async function createRemoteManagedPart(
@@ -128,11 +112,7 @@ export async function createRemoteManagedPart(
   fingerprint: string,
   input: RemoteCreateManagedPartInput,
 ): Promise<RemoteManagedPartSummary> {
-  const response = await transport(fingerprint, 'POST', MANAGED_PARTS_CREATE_PATH, input, { maxResponseBytes: MAX_RESPONSE });
-  if (response.status !== 200) throwWriteRefusal(response, 'create managed part');
-  const parsed = parseJson(response.body, 'create managed part');
-  if (!isRemoteManagedPartSummaryResponse(parsed)) throw new Error('Invalid create managed part response');
-  return parsed.part;
+  return (await write(transport, fingerprint, 'POST', MANAGED_PARTS_CREATE_PATH, input, 'create managed part', isRemoteManagedPartSummaryResponse)).part;
 }
 
 export async function updateRemoteManagedPart(
@@ -142,11 +122,7 @@ export async function updateRemoteManagedPart(
   input: RemoteUpdateManagedPartInput,
 ): Promise<RemoteManagedPartSummary> {
   assertValidPartId(partId, 'partId');
-  const response = await transport(fingerprint, 'PATCH', managedPartUpdatePath(partId), input, { maxResponseBytes: MAX_RESPONSE });
-  if (response.status !== 200) throwWriteRefusal(response, 'update managed part');
-  const parsed = parseJson(response.body, 'update managed part');
-  if (!isRemoteManagedPartSummaryResponse(parsed)) throw new Error('Invalid update managed part response');
-  return parsed.part;
+  return (await write(transport, fingerprint, 'PATCH', managedPartUpdatePath(partId), input, 'update managed part', isRemoteManagedPartSummaryResponse)).part;
 }
 
 export async function forkRemoteManagedPart(
@@ -160,11 +136,7 @@ export async function forkRemoteManagedPart(
     assertValidParityId(input.agent.projectId, 'projectId');
     assertValidParityId(input.agent.agentId, 'agentId');
   }
-  const response = await transport(fingerprint, 'POST', managedPartForkPath(partId), input, { maxResponseBytes: MAX_RESPONSE });
-  if (response.status !== 200) throwWriteRefusal(response, 'fork managed part');
-  const parsed = parseJson(response.body, 'fork managed part');
-  if (!isRemoteManagedPartSummaryResponse(parsed)) throw new Error('Invalid fork managed part response');
-  return parsed.part;
+  return (await write(transport, fingerprint, 'POST', managedPartForkPath(partId), input, 'fork managed part', isRemoteManagedPartSummaryResponse)).part;
 }
 
 export async function deleteRemoteManagedPart(
@@ -174,10 +146,7 @@ export async function deleteRemoteManagedPart(
   input: RemoteDeleteManagedPartInput,
 ): Promise<void> {
   assertValidPartId(partId, 'partId');
-  const response = await transport(fingerprint, 'POST', managedPartDeletePath(partId), input, { maxResponseBytes: MAX_RESPONSE });
-  if (response.status !== 200) throwWriteRefusal(response, 'delete managed part');
-  const parsed = parseJson(response.body, 'delete managed part');
-  if (!isRemoteManagedDeletedResponse(parsed)) throw new Error('Invalid delete managed part response');
+  await write(transport, fingerprint, 'POST', managedPartDeletePath(partId), input, 'delete managed part', isRemoteManagedDeletedResponse);
 }
 
 export async function restoreRemotePartRevision(
@@ -187,11 +156,7 @@ export async function restoreRemotePartRevision(
   input: RemoteRestorePartRevisionInput,
 ): Promise<RemoteManagedPartSummary> {
   assertValidPartId(partId, 'partId');
-  const response = await transport(fingerprint, 'POST', managedPartRestoreRevisionPath(partId), input, { maxResponseBytes: MAX_RESPONSE });
-  if (response.status !== 200) throwWriteRefusal(response, 'restore part revision');
-  const parsed = parseJson(response.body, 'restore part revision');
-  if (!isRemoteManagedPartSummaryResponse(parsed)) throw new Error('Invalid restore part revision response');
-  return parsed.part;
+  return (await write(transport, fingerprint, 'POST', managedPartRestoreRevisionPath(partId), input, 'restore part revision', isRemoteManagedPartSummaryResponse)).part;
 }
 
 export async function deleteRemoteManagedTemplate(
@@ -200,10 +165,7 @@ export async function deleteRemoteManagedTemplate(
   templateId: string,
 ): Promise<void> {
   assertValidPartId(templateId, 'templateId');
-  const response = await transport(fingerprint, 'DELETE', managedTemplateDeletePath(templateId), undefined, { maxResponseBytes: MAX_RESPONSE });
-  if (response.status !== 200) throwWriteRefusal(response, 'delete managed template');
-  const parsed = parseJson(response.body, 'delete managed template');
-  if (!isRemoteManagedDeletedResponse(parsed)) throw new Error('Invalid delete managed template response');
+  await write(transport, fingerprint, 'DELETE', managedTemplateDeletePath(templateId), undefined, 'delete managed template', isRemoteManagedDeletedResponse);
 }
 
 export async function createRemoteTemplateFromAgent(
@@ -215,11 +177,7 @@ export async function createRemoteTemplateFromAgent(
 ): Promise<ManagedTemplate> {
   assertValidParityId(projectId, 'projectId');
   assertValidParityId(agentId, 'agentId');
-  const response = await transport(fingerprint, 'POST', managedTemplateFromAgentPath(projectId, agentId), input, { maxResponseBytes: MAX_RESPONSE });
-  if (response.status !== 200) throwWriteRefusal(response, 'template from agent');
-  const parsed = parseJson(response.body, 'template from agent');
-  if (!isRemoteManagedTemplateResponse(parsed)) throw new Error('Invalid template from agent response');
-  return parsed.template;
+  return (await write(transport, fingerprint, 'POST', managedTemplateFromAgentPath(projectId, agentId), input, 'template from agent', isRemoteManagedTemplateResponse)).template;
 }
 
 export async function createRemoteManagedAgent(
@@ -229,11 +187,7 @@ export async function createRemoteManagedAgent(
   input: RemoteCreateManagedAgentInput,
 ): Promise<RemoteCreatedManagedAgent> {
   assertValidParityId(projectId, 'projectId');
-  const response = await transport(fingerprint, 'POST', managedCreateAgentPath(projectId), input, { maxResponseBytes: MAX_RESPONSE });
-  if (response.status !== 200) throwWriteRefusal(response, 'create managed agent');
-  const parsed = parseJson(response.body, 'create managed agent');
-  if (!isRemoteManagedCreatedAgentResponse(parsed)) throw new Error('Invalid create managed agent response');
-  return parsed.agent;
+  return (await write(transport, fingerprint, 'POST', managedCreateAgentPath(projectId), input, 'create managed agent', isRemoteManagedCreatedAgentResponse)).agent;
 }
 
 export async function convertRemoteAgentToManaged(
@@ -245,11 +199,7 @@ export async function convertRemoteAgentToManaged(
 ): Promise<ManagedAgentSetup> {
   assertValidParityId(projectId, 'projectId');
   assertValidParityId(agentId, 'agentId');
-  const response = await transport(fingerprint, 'POST', managedConvertAgentPath(projectId, agentId), input, { maxResponseBytes: MAX_RESPONSE });
-  if (response.status !== 200) throwWriteRefusal(response, 'convert agent to managed');
-  const parsed = parseJson(response.body, 'convert agent to managed');
-  if (!isRemoteManagedSetupResponse(parsed)) throw new Error('Invalid convert agent response');
-  return parsed.setup;
+  return (await write(transport, fingerprint, 'POST', managedConvertAgentPath(projectId, agentId), input, 'convert agent to managed', isRemoteManagedSetupResponse)).setup;
 }
 
 export async function unmanageRemoteAgent(
@@ -261,10 +211,7 @@ export async function unmanageRemoteAgent(
 ): Promise<void> {
   assertValidParityId(projectId, 'projectId');
   assertValidParityId(agentId, 'agentId');
-  const response = await transport(fingerprint, 'POST', managedUnmanageAgentPath(projectId, agentId), input, { maxResponseBytes: MAX_RESPONSE });
-  if (response.status !== 200) throwWriteRefusal(response, 'unmanage agent');
-  const parsed = parseJson(response.body, 'unmanage agent');
-  if (!isRemoteManagedUnmanagedResponse(parsed)) throw new Error('Invalid unmanage agent response');
+  await write(transport, fingerprint, 'POST', managedUnmanageAgentPath(projectId, agentId), input, 'unmanage agent', isRemoteManagedUnmanagedResponse);
 }
 
 export async function applyRemoteManagedSettings(
@@ -276,10 +223,7 @@ export async function applyRemoteManagedSettings(
 ): Promise<void> {
   assertValidParityId(projectId, 'projectId');
   assertValidParityId(agentId, 'agentId');
-  const response = await transport(fingerprint, 'POST', managedApplySettingsPath(projectId, agentId), input, { maxResponseBytes: MAX_RESPONSE });
-  if (response.status !== 200) throwWriteRefusal(response, 'apply managed settings');
-  const parsed = parseJson(response.body, 'apply managed settings');
-  if (!isRemoteManagedSettingsAppliedResponse(parsed)) throw new Error('Invalid apply managed settings response');
+  await write(transport, fingerprint, 'POST', managedApplySettingsPath(projectId, agentId), input, 'apply managed settings', isRemoteManagedSettingsAppliedResponse);
 }
 
 export async function setRemoteClubhouseFeatures(
@@ -291,11 +235,7 @@ export async function setRemoteClubhouseFeatures(
 ): Promise<boolean> {
   assertValidParityId(projectId, 'projectId');
   assertValidParityId(agentId, 'agentId');
-  const response = await transport(fingerprint, 'PATCH', managedClubhouseFeaturesPath(projectId, agentId), input, { maxResponseBytes: MAX_RESPONSE });
-  if (response.status !== 200) throwWriteRefusal(response, 'set clubhouse features');
-  const parsed = parseJson(response.body, 'set clubhouse features');
-  if (!isRemoteManagedClubhouseFeaturesResponse(parsed)) throw new Error('Invalid set clubhouse features response');
-  return parsed.on;
+  return (await write(transport, fingerprint, 'PATCH', managedClubhouseFeaturesPath(projectId, agentId), input, 'set clubhouse features', isRemoteManagedClubhouseFeaturesResponse)).on;
 }
 
 export async function removeRemotePersonaCopies(
@@ -308,11 +248,7 @@ export async function removeRemotePersonaCopies(
   assertValidParityId(projectId, 'projectId');
   assertValidParityId(agentId, 'agentId');
   assertValidPartId(input.id, 'partId');
-  const response = await transport(fingerprint, 'POST', managedRemovePersonaCopiesPath(projectId, agentId), input, { maxResponseBytes: MAX_RESPONSE });
-  if (response.status !== 200) throwWriteRefusal(response, 'remove persona copies');
-  const parsed = parseJson(response.body, 'remove persona copies');
-  if (!isRemoteManagedPersonaCopiesRemovalResponse(parsed)) throw new Error('Invalid remove persona copies response');
-  return parsed.removal;
+  return (await write(transport, fingerprint, 'POST', managedRemovePersonaCopiesPath(projectId, agentId), input, 'remove persona copies', isRemoteManagedPersonaCopiesRemovalResponse)).removal;
 }
 
 export async function reviewRemoteProjectPart(
@@ -322,11 +258,7 @@ export async function reviewRemoteProjectPart(
   input: RemoteReviewProjectPartInput,
 ): Promise<ProjectPartReview> {
   assertValidParityId(projectId, 'projectId');
-  const response = await transport(fingerprint, 'POST', managedReviewProjectPartPath(projectId), input, { maxResponseBytes: MAX_RESPONSE });
-  if (response.status !== 200) throwWriteRefusal(response, 'review project part');
-  const parsed = parseJson(response.body, 'review project part');
-  if (!isRemoteProjectPartReviewResponse(parsed)) throw new Error('Invalid review project part response');
-  return parsed.review;
+  return (await write(transport, fingerprint, 'POST', managedReviewProjectPartPath(projectId), input, 'review project part', isRemoteProjectPartReviewResponse)).review;
 }
 
 export async function addRemoteProjectPart(
@@ -336,11 +268,7 @@ export async function addRemoteProjectPart(
   input: RemoteAddProjectPartInput,
 ): Promise<RemoteManagedPartSummary> {
   assertValidParityId(projectId, 'projectId');
-  const response = await transport(fingerprint, 'POST', managedAddProjectPartPath(projectId), input, { maxResponseBytes: MAX_RESPONSE });
-  if (response.status !== 200) throwWriteRefusal(response, 'add project part');
-  const parsed = parseJson(response.body, 'add project part');
-  if (!isRemoteManagedPartSummaryResponse(parsed)) throw new Error('Invalid add project part response');
-  return parsed.part;
+  return (await write(transport, fingerprint, 'POST', managedAddProjectPartPath(projectId), input, 'add project part', isRemoteManagedPartSummaryResponse)).part;
 }
 
 export async function updateRemoteProjectPart(
@@ -352,11 +280,7 @@ export async function updateRemoteProjectPart(
 ): Promise<RemoteManagedPartSummary> {
   assertValidParityId(projectId, 'projectId');
   assertValidPartId(partId, 'partId');
-  const response = await transport(fingerprint, 'POST', managedUpdateProjectPartPath(projectId, partId), input, { maxResponseBytes: MAX_RESPONSE });
-  if (response.status !== 200) throwWriteRefusal(response, 'update project part');
-  const parsed = parseJson(response.body, 'update project part');
-  if (!isRemoteManagedPartSummaryResponse(parsed)) throw new Error('Invalid update project part response');
-  return parsed.part;
+  return (await write(transport, fingerprint, 'POST', managedUpdateProjectPartPath(projectId, partId), input, 'update project part', isRemoteManagedPartSummaryResponse)).part;
 }
 
 export async function keepRemoteProjectPart(
@@ -368,10 +292,7 @@ export async function keepRemoteProjectPart(
 ): Promise<void> {
   assertValidParityId(projectId, 'projectId');
   assertValidPartId(partId, 'partId');
-  const response = await transport(fingerprint, 'POST', managedKeepProjectPartPath(projectId, partId), input, { maxResponseBytes: MAX_RESPONSE });
-  if (response.status !== 200) throwWriteRefusal(response, 'keep project part');
-  const parsed = parseJson(response.body, 'keep project part');
-  if (!isRemoteManagedKeptResponse(parsed)) throw new Error('Invalid keep project part response');
+  await write(transport, fingerprint, 'POST', managedKeepProjectPartPath(projectId, partId), input, 'keep project part', isRemoteManagedKeptResponse);
 }
 
 export async function reviewRemoteProjectTemplate(
@@ -381,11 +302,7 @@ export async function reviewRemoteProjectTemplate(
   input: RemoteReviewProjectTemplateInput,
 ): Promise<RemoteProjectTemplateReview> {
   assertValidParityId(projectId, 'projectId');
-  const response = await transport(fingerprint, 'POST', managedReviewProjectTemplatePath(projectId), input, { maxResponseBytes: MAX_RESPONSE });
-  if (response.status !== 200) throwWriteRefusal(response, 'review project template');
-  const parsed = parseJson(response.body, 'review project template');
-  if (!isRemoteProjectTemplateReviewResponse(parsed)) throw new Error('Invalid review project template response');
-  return parsed.review;
+  return (await write(transport, fingerprint, 'POST', managedReviewProjectTemplatePath(projectId), input, 'review project template', isRemoteProjectTemplateReviewResponse)).review;
 }
 
 export async function addRemoteProjectTemplate(
@@ -395,11 +312,7 @@ export async function addRemoteProjectTemplate(
   input: RemoteAddProjectTemplateInput,
 ): Promise<ManagedTemplate> {
   assertValidParityId(projectId, 'projectId');
-  const response = await transport(fingerprint, 'POST', managedAddProjectTemplatePath(projectId), input, { maxResponseBytes: MAX_RESPONSE });
-  if (response.status !== 200) throwWriteRefusal(response, 'add project template');
-  const parsed = parseJson(response.body, 'add project template');
-  if (!isRemoteManagedTemplateResponse(parsed)) throw new Error('Invalid add project template response');
-  return parsed.template;
+  return (await write(transport, fingerprint, 'POST', managedAddProjectTemplatePath(projectId), input, 'add project template', isRemoteManagedTemplateResponse)).template;
 }
 
 export async function updateRemoteProjectTemplate(
@@ -411,11 +324,7 @@ export async function updateRemoteProjectTemplate(
 ): Promise<RemoteUpdateProjectTemplateResponse> {
   assertValidParityId(projectId, 'projectId');
   assertValidPartId(templateId, 'templateId');
-  const response = await transport(fingerprint, 'POST', managedUpdateProjectTemplatePath(projectId, templateId), input, { maxResponseBytes: MAX_RESPONSE });
-  if (response.status !== 200) throwWriteRefusal(response, 'update project template');
-  const parsed = parseJson(response.body, 'update project template');
-  if (!isRemoteUpdateProjectTemplateResponse(parsed)) throw new Error('Invalid update project template response');
-  return parsed;
+  return write(transport, fingerprint, 'POST', managedUpdateProjectTemplatePath(projectId, templateId), input, 'update project template', isRemoteUpdateProjectTemplateResponse);
 }
 
 export async function keepRemoteProjectTemplate(
@@ -427,8 +336,5 @@ export async function keepRemoteProjectTemplate(
 ): Promise<void> {
   assertValidParityId(projectId, 'projectId');
   assertValidPartId(templateId, 'templateId');
-  const response = await transport(fingerprint, 'POST', managedKeepProjectTemplatePath(projectId, templateId), input, { maxResponseBytes: MAX_RESPONSE });
-  if (response.status !== 200) throwWriteRefusal(response, 'keep project template');
-  const parsed = parseJson(response.body, 'keep project template');
-  if (!isRemoteManagedKeptResponse(parsed)) throw new Error('Invalid keep project template response');
+  await write(transport, fingerprint, 'POST', managedKeepProjectTemplatePath(projectId, templateId), input, 'keep project template', isRemoteManagedKeptResponse);
 }

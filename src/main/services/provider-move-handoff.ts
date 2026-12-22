@@ -4,9 +4,6 @@
  * - Stores one verified JSON handoff record per agent under Clubhouse's owned
  *   app-data directory (never inside the agent's git worktree, so uncommitted
  *   repository files are never polluted or modified).
- * - Enforces trusted-root parent-chain verification, exclusive 0600 temp files
- *   with fsync + atomic rename, and descriptor dev/ino/nlink/uid verification
- *   on read and unlink.
  * - Sanitizes ANSI/control sequences, redacts recognized secret values, bounds
  *   payload size (<= 32 KiB total, <= 16 KiB summary), and verifies a canonical
  *   SHA-256 content digest on every read (fail closed -> null).
@@ -15,14 +12,12 @@
  *   omit helpers.
  */
 import * as crypto from 'node:crypto';
-import * as fs from 'node:fs';
-import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
-import { app } from 'electron';
 import type { DurableAgentConfig, OrchestratorId, Project } from '../../shared/types';
 import { canonical } from '../../shared/canonical';
 import { hasAsciiControl } from '../../shared/ascii-control';
 import { redactSecretValues } from '../telemetry/diag-redaction';
+import { agentOwnedFile, isSafeAgentId } from './agent-owned-file';
 import { getAgentRuntime } from './agent-runtime';
 import * as agentConfig from './agent-config';
 import { agentRegistry } from './agent-registry';
@@ -35,6 +30,7 @@ import * as projectStore from './project-store';
 
 export const MOVE_HANDOFF_FILENAME = 'move-handoff.json';
 export const MAX_MOVE_HANDOFF_FILE_BYTES = 32 * 1024;
+const moveHandoff = agentOwnedFile(MOVE_HANDOFF_FILENAME, 'move handoff', MAX_MOVE_HANDOFF_FILE_BYTES);
 export const MAX_MOVE_HANDOFF_SUMMARY_CHARS = 16 * 1024;
 export const DEFAULT_MAX_HANDOFF_WAKE_CHARS = 12_000;
 const MAX_HELPER_ENTRIES = 100;
@@ -87,146 +83,22 @@ export interface WriteMoveHandoffResult {
 
 type ProviderMoveHandoffBody = Omit<ProviderMoveHandoff, 'digest'>;
 
-function sanitizeMultiline(raw: string, maxChars: number): { text: string; truncated: boolean } {
-  const normalized = raw.replace(/\r\n?/g, '\n');
-  const cleaned = redactSecretValues(normalized.replace(ANSI_AND_CONTROL, '')).trim();
+/** Strips terminal codes and recognized secrets, and cuts what is too long. */
+export function sanitizeText(raw: string, maxChars: number): { text: string; truncated: boolean } {
+  const cleaned = redactSecretValues(raw.replace(ANSI_AND_CONTROL, '')).trim();
   if (cleaned.length <= maxChars) return { text: cleaned, truncated: false };
   const cut = Math.max(0, maxChars - 12);
   return { text: `${cleaned.slice(0, cut)}…[truncated]`, truncated: true };
+}
+
+function sanitizeMultiline(raw: string, maxChars: number): { text: string; truncated: boolean } {
+  return sanitizeText(raw.replace(/\r\n?/g, '\n'), maxChars);
 }
 
 function sanitizeInline(raw: string, maxChars = MAX_FIELD_CHARS): string {
   const cleaned = redactSecretValues(raw.replace(ANSI_AND_CONTROL, '').replace(/[\r\n\t]+/g, ' ')).trim();
   if (cleaned.length <= maxChars) return cleaned;
   return `${cleaned.slice(0, Math.max(0, maxChars - 1))}…`;
-}
-
-function isSafeAgentId(agentId: string): boolean {
-  return !!agentId && agentId !== '.' && agentId !== '..' && !/[\\/\0]/.test(agentId);
-}
-
-function segment(id: string): string {
-  return encodeURIComponent(id).replace(/\./g, '%2E');
-}
-
-function isOwnedByCurrentUser(st: fs.BigIntStats): boolean {
-  if (typeof process.getuid !== 'function') return true;
-  return st.uid === BigInt(process.getuid());
-}
-
-function sameInode(a: fs.BigIntStats, b: fs.BigIntStats): boolean {
-  return a.dev === b.dev && a.ino === b.ino;
-}
-
-function assertOwnedRegularFile(lst: fs.BigIntStats, fst: fs.BigIntStats): void {
-  if (!lst.isFile() || lst.isSymbolicLink() || !fst.isFile()) {
-    throw new Error('Refusing non-regular move handoff file');
-  }
-  if (!sameInode(lst, fst)) {
-    throw new Error('Move handoff file identity changed during check');
-  }
-  if (lst.nlink !== 1n || fst.nlink !== 1n) {
-    throw new Error('Refusing hard-linked move handoff file');
-  }
-  if (!isOwnedByCurrentUser(lst) || !isOwnedByCurrentUser(fst)) {
-    throw new Error('Refusing move handoff file not owned by current user');
-  }
-}
-
-interface VerifiedDirChain {
-  dir: string;
-  entries: Array<{ path: string; stat: fs.BigIntStats }>;
-}
-
-function chainSegmentsForAgent(agentId: string): { userData: string; segments: string[] } | null {
-  if (!isSafeAgentId(agentId)) return null;
-  const userData = path.resolve(app.getPath('userData'));
-  return { userData, segments: ['agent-logs', 'chat', segment(agentId)] };
-}
-
-async function verifyOwnedDirChain(agentId: string, createMissing: boolean): Promise<VerifiedDirChain | null> {
-  const spec = chainSegmentsForAgent(agentId);
-  if (!spec) {
-    if (createMissing) throw new Error('Unsafe agent ID or app-data root');
-    return null;
-  }
-
-  let trustedRoot: string;
-  try {
-    trustedRoot = await fsp.realpath(spec.userData);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT' && createMissing) {
-      await fsp.mkdir(spec.userData, { recursive: true, mode: 0o700 });
-      trustedRoot = await fsp.realpath(spec.userData);
-    } else if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      return null;
-    } else {
-      throw err;
-    }
-  }
-
-  const rootStat = await fsp.lstat(trustedRoot, { bigint: true });
-  if (!rootStat.isDirectory() || rootStat.isSymbolicLink() || !isOwnedByCurrentUser(rootStat)) {
-    if (createMissing) throw new Error('Refusing unsafe userData directory');
-    return null;
-  }
-
-  const entries: Array<{ path: string; stat: fs.BigIntStats }> = [{ path: trustedRoot, stat: rootStat }];
-  let current = trustedRoot;
-  for (const part of spec.segments) {
-    current = path.join(current, part);
-    let st: fs.BigIntStats;
-    try {
-      st = await fsp.lstat(current, { bigint: true });
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-        if (!createMissing) return null;
-        try {
-          await fsp.mkdir(current, { mode: 0o700 });
-        } catch (mkdirErr) {
-          if ((mkdirErr as NodeJS.ErrnoException).code !== 'EEXIST') throw mkdirErr;
-        }
-        st = await fsp.lstat(current, { bigint: true });
-      } else {
-        throw err;
-      }
-    }
-    if (!st.isDirectory() || st.isSymbolicLink() || !isOwnedByCurrentUser(st)) {
-      if (createMissing) throw new Error('Refusing symlinked or unsafe parent directory');
-      return null;
-    }
-    entries.push({ path: current, stat: st });
-  }
-
-  if (await fsp.realpath(current) !== current) {
-    if (createMissing) throw new Error('Refusing redirected agent directory');
-    return null;
-  }
-
-  return { dir: current, entries };
-}
-
-async function assertDirChainUnchanged(chain: VerifiedDirChain): Promise<void> {
-  for (const entry of chain.entries) {
-    const st = await fsp.lstat(entry.path, { bigint: true });
-    if (!st.isDirectory() || st.isSymbolicLink() || !isOwnedByCurrentUser(st) || !sameInode(st, entry.stat)) {
-      throw new Error('Parent directory chain changed during move handoff operation');
-    }
-  }
-}
-
-async function syncDirectoryBestEffort(dir: string, expectedStat: fs.BigIntStats): Promise<void> {
-  if (process.platform === 'win32') return;
-  let dirHandle: fsp.FileHandle | undefined;
-  try {
-    dirHandle = await fsp.open(dir, fs.constants.O_RDONLY | (fs.constants.O_DIRECTORY ?? 0) | (fs.constants.O_NOFOLLOW ?? 0));
-    const st = await dirHandle.stat({ bigint: true });
-    if (sameInode(st, expectedStat)) await dirHandle.sync();
-  } catch {
-    // telemetry-exempt: directory fsync is best-effort on filesystems that disallow it.
-  } finally {
-    await dirHandle?.close().catch((): void => undefined);
-  }
 }
 
 function computeHandoffDigest(body: ProviderMoveHandoffBody): string {
@@ -442,6 +314,11 @@ function parseVerifiedHandoff(raw: unknown, expectedAgentId: string): ProviderMo
   return { ...body, digest: rec.digest };
 }
 
+function parseStored(contents: string, agentId: string): ProviderMoveHandoff | null {
+  // telemetry-exempt: a corrupt handoff fails closed to none.
+  try { return parseVerifiedHandoff(JSON.parse(contents), agentId); } catch { return null; }
+}
+
 /**
  * Atomically write a verified self-handoff for `agentId` into Clubhouse's owned
  * app-data directory. Never writes to or modifies the agent's git worktree.
@@ -512,63 +389,14 @@ export async function writeMoveHandoff(
     throw new Error('Move handoff exceeds maximum allowed size');
   }
 
-  const chain = await verifyOwnedDirChain(agentId, true);
-  if (!chain) throw new Error('Could not verify owned directory for move handoff');
-
-  const file = path.join(chain.dir, MOVE_HANDOFF_FILENAME);
-  try {
-    const existing = await fsp.lstat(file, { bigint: true });
-    if (!existing.isFile() || existing.isSymbolicLink() || existing.nlink !== 1n || !isOwnedByCurrentUser(existing)) {
-      throw new Error('Refusing unsafe existing move handoff destination');
-    }
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
-  }
-
-  const tmp = path.join(chain.dir, `${MOVE_HANDOFF_FILENAME}.${process.pid}.${crypto.randomBytes(12).toString('hex')}.tmp`);
-  let handle: fsp.FileHandle | undefined;
-  let tmpStat: fs.BigIntStats | undefined;
-  let renamed = false;
-  try {
-    const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0);
-    handle = await fsp.open(tmp, flags, 0o600);
-    tmpStat = await handle.stat({ bigint: true });
-    if (!tmpStat.isFile() || tmpStat.nlink !== 1n || !isOwnedByCurrentUser(tmpStat)) {
-      throw new Error('Refusing unexpected temp file descriptor');
-    }
-    if (process.platform !== 'win32') await handle.chmod(0o600);
-    await handle.writeFile(built.payload, 'utf8');
-    await handle.sync();
-    await assertDirChainUnchanged(chain);
-    const tmpLinkStat = await fsp.lstat(tmp, { bigint: true });
-    assertOwnedRegularFile(tmpLinkStat, tmpStat);
-    await handle.close();
-    handle = undefined;
-
-    await fsp.rename(tmp, file);
-    renamed = true;
-    await syncDirectoryBestEffort(chain.dir, chain.entries[chain.entries.length - 1].stat);
-
-    return {
-      handoff: built.handoff,
-      bytes,
-      helperCount: built.handoff.helpers.length,
-      dirtyFiles: built.handoff.worktree?.dirtyFiles ?? 0,
-      truncated,
-    };
-  } finally {
-    if (handle) await handle.close().catch((): void => undefined);
-    if (!renamed && tmpStat) {
-      try {
-        const cur = await fsp.lstat(tmp, { bigint: true });
-        if (cur.isFile() && !cur.isSymbolicLink() && cur.nlink === 1n && sameInode(cur, tmpStat)) {
-          await fsp.unlink(tmp);
-        }
-      } catch {
-        // telemetry-exempt: temp cleanup best-effort.
-      }
-    }
-  }
+  await moveHandoff.write(agentId, built.payload);
+  return {
+    handoff: built.handoff,
+    bytes,
+    helperCount: built.handoff.helpers.length,
+    dirtyFiles: built.handoff.worktree?.dirtyFiles ?? 0,
+    truncated,
+  };
 }
 
 /**
@@ -577,28 +405,8 @@ export async function writeMoveHandoff(
  * oversized, malformed, bound to a different agentId, or digest-mismatched.
  */
 export async function readMoveHandoff(agentId: string): Promise<ProviderMoveHandoff | null> {
-  let handle: fsp.FileHandle | undefined;
-  try {
-    const chain = await verifyOwnedDirChain(agentId, false);
-    if (!chain) return null;
-    const file = path.join(chain.dir, MOVE_HANDOFF_FILENAME);
-    const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
-    handle = await fsp.open(file, flags);
-    const [lst, fst] = await Promise.all([
-      fsp.lstat(file, { bigint: true }),
-      handle.stat({ bigint: true }),
-    ]);
-    assertOwnedRegularFile(lst, fst);
-    await assertDirChainUnchanged(chain);
-    if (fst.size > BigInt(MAX_MOVE_HANDOFF_FILE_BYTES)) return null;
-    const parsed: unknown = JSON.parse(await handle.readFile('utf8'));
-    return parseVerifiedHandoff(parsed, agentId);
-  } catch {
-    // telemetry-exempt: missing, unreadable, corrupt, or unsafe handoff fails closed to null.
-    return null;
-  } finally {
-    await handle?.close().catch((): void => undefined);
-  }
+  const contents = await moveHandoff.read(agentId);
+  return contents === null ? null : parseStored(contents, agentId);
 }
 
 /**
@@ -606,38 +414,7 @@ export async function readMoveHandoff(agentId: string): Promise<ProviderMoveHand
  * When `expectedHandoffId` is given, only removes the file if it still holds that exact handoff.
  */
 export async function clearMoveHandoff(agentId: string, expectedHandoffId?: string): Promise<void> {
-  let handle: fsp.FileHandle | undefined;
-  try {
-    const chain = await verifyOwnedDirChain(agentId, false);
-    if (!chain) return;
-    const file = path.join(chain.dir, MOVE_HANDOFF_FILENAME);
-    const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
-    handle = await fsp.open(file, flags);
-    const [lst, fst] = await Promise.all([
-      fsp.lstat(file, { bigint: true }),
-      handle.stat({ bigint: true }),
-    ]);
-    assertOwnedRegularFile(lst, fst);
-    await assertDirChainUnchanged(chain);
-    if (expectedHandoffId !== undefined) {
-      if (fst.size > BigInt(MAX_MOVE_HANDOFF_FILE_BYTES)) return;
-      const parsed: unknown = JSON.parse(await handle.readFile('utf8'));
-      const verified = parseVerifiedHandoff(parsed, agentId);
-      if (!verified || verified.handoffId !== expectedHandoffId) return;
-    }
-    await handle.close();
-    handle = undefined;
-
-    const preUnlink = await fsp.lstat(file, { bigint: true });
-    assertOwnedRegularFile(preUnlink, fst);
-    await assertDirChainUnchanged(chain);
-    await fsp.unlink(file);
-    await syncDirectoryBestEffort(chain.dir, chain.entries[chain.entries.length - 1].stat);
-  } catch {
-    // telemetry-exempt: already removed, missing, or refused as unsafe.
-  } finally {
-    await handle?.close().catch((): void => undefined);
-  }
+  await moveHandoff.remove(agentId, expectedHandoffId === undefined ? undefined : (contents) => parseStored(contents, agentId)?.handoffId === expectedHandoffId);
 }
 
 /**

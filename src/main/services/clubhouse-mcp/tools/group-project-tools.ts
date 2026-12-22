@@ -522,6 +522,7 @@ export function registerGroupProjectTools(): void {
           freeAgentMode: agentConfig.freeAgentMode,
           resume,
           sessionId: resume ? agentConfig.lastSessionId : undefined,
+          unattended: true,
         });
 
         appLog('core:group-project', 'info', 'Agent woken via GP tool', {
