@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import { lazyView } from '../../components/lazy-view';
 import { useChromeStore } from '../chromeStore';
 
@@ -9,7 +9,7 @@ import { useChromeStore } from '../chromeStore';
 function FailedPage({ children }: { children: ReactNode }) {
   const close = useChromeStore((s) => s.closeNewAgent);
   const page = useRef<HTMLDivElement>(null);
-  useEffect(() => { page.current?.focus(); }, []);
+  useLayoutEffect(() => { page.current?.focus(); }, []);
   return (
     <div
       ref={page}
