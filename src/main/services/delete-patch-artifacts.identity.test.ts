@@ -17,18 +17,26 @@ const ids = vi.hoisted(() => {
   const fixedNs = 1_765_000_000_123_456_789n;
   const state = { prefix: '', next: 0n, byIno: new Map<bigint, bigint>() };
   const fixedMs = Number(fixedNs / 1_000_000_000n) * 1e3 + Number(fixedNs % 1_000_000_000n) / 1e6;
-  /** Bigint calls see the exact mocked ID; Number calls see it rounded, as on a real host. */
+  /**
+   * Bigint calls see the exact mocked ID; Number calls see it rounded, as on a real host.
+   * Only names under the prefix are mocked, and only exact IDs are remembered: a real NTFS
+   * ID rounded to a Number can equal another object's exact ID, such as the parent's.
+   */
   const override = <T extends { ino: bigint | number }>(s: T, name?: string): T => {
-    const key = BigInt(s.ino);
-    let fake = state.byIno.get(key);
-    if (fake === undefined && state.prefix && name !== undefined && String(name).startsWith(state.prefix)) {
-      fake = base + state.next++;
-      state.byIno.set(key, fake);
+    if (!state.prefix || name === undefined || !String(name).startsWith(state.prefix)) return s;
+    const real = s.ino;
+    let values;
+    if (typeof real === 'bigint') {
+      let fake = state.byIno.get(real);
+      if (fake === undefined) {
+        fake = base + state.next++;
+        state.byIno.set(real, fake);
+      }
+      values = { ino: fake, birthtimeNs: fixedNs, mtimeNs: fixedNs, ctimeNs: fixedNs };
+    } else {
+      // Every mocked ID rounds to the same Number.
+      values = { ino: Number(base), birthtimeMs: fixedMs, mtimeMs: fixedMs, ctimeMs: fixedMs };
     }
-    if (fake === undefined) return s;
-    const values = typeof s.ino === 'bigint'
-      ? { ino: fake, birthtimeNs: fixedNs, mtimeNs: fixedNs, ctimeNs: fixedNs }
-      : { ino: Number(fake), birthtimeMs: fixedMs, mtimeMs: fixedMs, ctimeMs: fixedMs };
     return Object.assign(Object.create(Object.getPrototypeOf(s)), s, values);
   };
   return { base, state, override };
