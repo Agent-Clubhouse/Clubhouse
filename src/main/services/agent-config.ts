@@ -294,7 +294,7 @@ interface AgentFieldOwnership { snapshot: Map<string, DurableAgentConfig>; field
 
 interface CacheEntry {
   agents: DurableAgentConfig[];
-  baselineAgents: DurableAgentConfig[];
+  /** The records as last read from or written to disk, as text. Parse it ({@link baselineOf}) only when the records themselves are needed. */
   diskSnapshot: string;
   agentsById: Map<string, DurableAgentConfig>;
   dirty: boolean;
@@ -444,6 +444,11 @@ export function retireUnpersistedAgentConfig(precondition: SettingsCommitPrecond
   }
 }
 
+/** The caller's own copy of the records last acknowledged on disk. */
+function baselineOf(entry: Pick<CacheEntry, 'diskSnapshot'>): DurableAgentConfig[] {
+  return JSON.parse(entry.diskSnapshot) as DurableAgentConfig[];
+}
+
 function buildAgentsById(agents: DurableAgentConfig[]): Map<string, DurableAgentConfig> {
   return new Map(agents.map((a) => [a.id, a]));
 }
@@ -459,7 +464,7 @@ const configCache = new Map<string, CacheEntry>();
 // Keep the disk baseline separately until the next read/write, bounded even if
 // projects are never read again. Evicted entries use the guarded cold read.
 const MAX_DROPPED_BASELINES = 128;
-const droppedBaselines = new Map<string, Pick<CacheEntry, 'baselineAgents' | 'diskSnapshot'>>();
+const droppedBaselines = new Map<string, Pick<CacheEntry, 'diskSnapshot'>>();
 // Cold writes await readAgentsFromDisk before installing or updating a cache entry.
 // Track active per-project cold writes so an intervening write, watcher change, or
 // cache drop/clear invalidates the stale caller list instead of overwriting edits.
@@ -981,8 +986,8 @@ export function normalizeHelperFields(agents: DurableAgentConfig[]): number {
   return changed.size;
 }
 
-async function writeAgentsToDisk(projectPath: string, agents: DurableAgentConfig[], precondition?: SettingsCommitPrecondition, committed?: () => void): Promise<void> {
-  await writeAgentsToDiskWithOptions(projectPath, agents, { skipBackup: false, precondition, committed });
+async function writeAgentsToDisk(projectPath: string, agents: DurableAgentConfig[], options: { precondition?: SettingsCommitPrecondition; committed?(): void; snapshot?: string } = {}): Promise<void> {
+  await writeAgentsToDiskWithOptions(projectPath, agents, { ...options, skipBackup: false });
 }
 
 async function writeAgentsToDiskSkippingBackup(projectPath: string, agents: DurableAgentConfig[]): Promise<void> {
@@ -1041,7 +1046,8 @@ export function durableConfigFailure(error: unknown): DurableConfigUpdateFailure
 async function writeAgentsToDiskWithOptions(
   projectPath: string,
   agents: DurableAgentConfig[],
-  options: { skipBackup?: boolean; precondition?: SettingsCommitPrecondition; committed?(): void },
+  /** `snapshot`: `JSON.stringify(agents)`, when the caller already has it. */
+  options: { skipBackup?: boolean; precondition?: SettingsCommitPrecondition; committed?(): void; snapshot?: string },
 ): Promise<void> {
   const scope = currentCreationGit();
   const assertPrimaryStorage = async () => {
@@ -1076,7 +1082,7 @@ async function writeAgentsToDiskWithOptions(
   const selfWrite = {
     hash: hashAgentsFile(serializedBuffer),
     bytes: serializedBuffer.byteLength,
-    diskSnapshot: JSON.stringify(agents),
+    diskSnapshot: options.snapshot ?? JSON.stringify(agents),
   };
   const primaryPrecondition: CommitPrecondition = {
     prepare: assertPrimaryStorage,
@@ -1237,6 +1243,12 @@ function onConfigWatcherFailed(projectPath: string): void {
 
 function hashAgentsFile(raw: Buffer): string {
   return createHash('sha256').update(raw).digest('hex');
+}
+
+/** Whether text just read from agents.json is byte for byte what the app wrote last, so it needs no parsing. */
+function isOwnAgentsText(projectPath: string, entry: CacheEntry, text: string): boolean {
+  const selfWrite = configWatchers.get(projectPath)?.lastSelfWrite;
+  return !!selfWrite && selfWrite.diskSnapshot === entry.diskSnapshot && hashAgentsFile(Buffer.from(text, 'utf-8')) === selfWrite.hash;
 }
 
 /** Whether agents.json on disk still matches the app's own most recent flush (#4781). */
@@ -1404,7 +1416,8 @@ function startFlush(projectPath: string, entry: CacheEntry): NonNullable<CacheEn
     await new Promise<void>((resolve) => setImmediate(resolve));
     // Callers mutate agents in place, so only this immutable revision is acknowledged.
     const revision = entry.revision;
-    const snapshot = cloneAgents(entry.agents);
+    const snapshotText = JSON.stringify(entry.agents);
+    const snapshot = JSON.parse(snapshotText) as DurableAgentConfig[];
     const guards = (entry.persistence ?? []).filter(row => row.revision <= revision);
     covered = guards;
     const precondition: SettingsCommitPrecondition | undefined = guards.length ? {
@@ -1412,11 +1425,11 @@ function startFlush(projectPath: string, entry: CacheEntry): NonNullable<CacheEn
       check: () => { for (const row of guards) checkGuard(row); },
     } : undefined;
     if (precondition) { await precondition.prepare(); precondition.check(); }
-    const baseline = entry.baselineAgents;
+    const saved = entry.diskSnapshot;
     let agentsToWrite = snapshot;
     let externalAgents: DurableAgentConfig[] | null = null;
     const currentRaw = await readConfigFileIfPresent(agentsConfigPath(projectPath));
-    if (currentRaw !== null) {
+    if (currentRaw !== null && !isOwnAgentsText(projectPath, entry, currentRaw)) {
       let currentAgents: DurableAgentConfig[];
       try {
         const parsed: unknown = JSON.parse(currentRaw);
@@ -1432,23 +1445,23 @@ function startFlush(projectPath: string, entry: CacheEntry): NonNullable<CacheEn
           meta: { projectPath },
         });
         externalAgents = currentAgents;
-        agentsToWrite = mergeExternalAgents(baseline, snapshot, currentAgents);
+        agentsToWrite = mergeExternalAgents(baselineOf({ diskSnapshot: saved }), snapshot, currentAgents);
       }
     }
+    const written = agentsToWrite === snapshot ? snapshotText : JSON.stringify(agentsToWrite);
     let backupFailure: AgentConfigBackupGuardError | undefined;
     try {
-      await writeAgentsToDisk(projectPath, agentsToWrite, precondition, () => {
+      await writeAgentsToDisk(projectPath, agentsToWrite, { precondition, snapshot: written, committed: () => {
         primaryCommitted = true;
         for (const row of guards) for (const writer of row.fields.values()) { writer.committed = true; writer.retired = false; }
-      });
+      } });
     } catch (error) {
       if (!(error instanceof AgentConfigBackupGuardError)) throw error;
       backupFailure = error;
     }
     // These fences covered an observed primary commit; newer dirty revisions retain theirs.
     if (entry.persistence) entry.persistence = entry.persistence.filter(row => row.revision > revision);
-    entry.baselineAgents = cloneAgents(agentsToWrite);
-    entry.diskSnapshot = JSON.stringify(agentsToWrite);
+    entry.diskSnapshot = written;
     if (primaryCommitted) delete entry.partial;
     // A concurrently retired newer revision was not in this committed snapshot. Retire only those remaining rows.
     retireRefusedAgentChanges(projectPath, entry);
@@ -1464,7 +1477,7 @@ function startFlush(projectPath: string, entry: CacheEntry): NonNullable<CacheEn
     } else if (externalAgents) {
       // A newer mutation landed mid-write. Fold the external edits we just
       // merged into it and stay dirty so the barrier writes the newer state.
-      entry.agents = mergeExternalAgents(baseline, entry.agents, externalAgents);
+      entry.agents = mergeExternalAgents(baselineOf({ diskSnapshot: saved }), entry.agents, externalAgents);
       entry.agentsById = buildAgentsById(entry.agents);
     }
     if (backupFailure) throw backupFailure;
@@ -1534,13 +1547,11 @@ async function readAgents(projectPath: string): Promise<DurableAgentConfig[]> {
 
     const reassignment = reassignForeignAgentIds(projectPath, identity, diskAgents);
     const agents = reassignment?.agents ?? diskAgents;
-    // Baseline and snapshot describe what is on disk, so a reassignment is a
-    // pending local change that the flush persists (and merges, if needed).
-    const diskSnapshot = JSON.stringify(diskAgents);
     entry = {
       agents,
-      baselineAgents: JSON.parse(diskSnapshot) as DurableAgentConfig[],
-      diskSnapshot,
+      // What is on disk, so a reassignment is a pending local change that the
+      // flush persists (and merges, if needed).
+      diskSnapshot: JSON.stringify(diskAgents),
       agentsById: buildAgentsById(agents),
       dirty: false,
       revision: 0,
@@ -1597,7 +1608,7 @@ async function writeAgents(projectPath: string, agents: DurableAgentConfig[], de
     } finally {
       inFlightColdWrites.delete(coldWrite);
     }
-    baseline = { baselineAgents: cloneAgents(disk.agents), diskSnapshot: JSON.stringify(disk.agents) };
+    baseline = { diskSnapshot: JSON.stringify(disk.agents) };
     // A reader/writer may have installed an entry while disk I/O was pending.
     entry = configCache.get(projectPath);
     assertAgentMutationAuthority();
@@ -1614,7 +1625,6 @@ async function writeAgents(projectPath: string, agents: DurableAgentConfig[], de
   if (!entry) {
     entry = {
       agents,
-      baselineAgents: baseline!.baselineAgents,
       diskSnapshot: baseline!.diskSnapshot,
       agentsById: buildAgentsById(agents),
       dirty: true,
@@ -1790,10 +1800,7 @@ function dropCacheEntry(projectPath: string, entry: CacheEntry): void {
   invalidateColdWrites(projectPath);
   if (!entry.dirty && !entry.pendingFlush) {
     droppedBaselines.delete(projectPath);
-    droppedBaselines.set(projectPath, {
-      baselineAgents: cloneAgents(entry.baselineAgents),
-      diskSnapshot: entry.diskSnapshot,
-    });
+    droppedBaselines.set(projectPath, { diskSnapshot: entry.diskSnapshot });
     if (droppedBaselines.size > MAX_DROPPED_BASELINES) {
       droppedBaselines.delete(droppedBaselines.keys().next().value!);
     }
@@ -2143,7 +2150,7 @@ export function commitPatchMembership(projectPath: string, originalRows: readonl
         expected = JSON.stringify(accepted);
         entry.agents = accepted; entry.agentsById = buildAgentsById(accepted);
         expectedAgents = accepted; originalRowsByPosition = [...accepted];
-        entry.baselineAgents = cloneAgents(accepted); entry.diskSnapshot = expected;
+        entry.diskSnapshot = expected;
         entry.revision++; revision = entry.revision; entry.dirty = false; entry.flushFailures = 0;
         syncAgentIdClaims(identity, accepted);
         notifyAgentConfigChanged(projectPath);
@@ -2895,14 +2902,14 @@ async function updateDurableConfigInner(
     }
     throw err;
   }
-  // baselineAgents is the exact last acknowledged disk snapshot, including any
+  // The baseline is the exact last acknowledged disk snapshot, including any
   // accepted external merge. Never expose the mutable cache or acknowledge
   // before flush succeeds. Receipt observers cannot undo an acknowledged write.
   if (onPersisted && rollbackProvider) {
     let persisted: DurableAgentConfig | null = null;
     try {
-      const row = configCache.get(projectPath)?.baselineAgents.find((item) => item.id === agentId);
-      if (row) persisted = cloneAgent(row);
+      const saved = configCache.get(projectPath);
+      persisted = (saved && baselineOf(saved).find((item) => item.id === agentId)) ?? null;
     } catch { /* telemetry-exempt: missing receipt evidence remains explicitly unverified. */ }
     try { onPersisted(persisted); }
     catch { /* telemetry-exempt: an observer failure must not turn durable success into a failed save. */ }
