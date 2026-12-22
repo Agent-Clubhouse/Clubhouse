@@ -17,6 +17,27 @@ const hoisted = vi.hoisted(() => ({
   baseDir: '',
   running: new Set<string>(),
   onKill: null as null | ((agentId: string) => void),
+  /** Runs between a dispose's checks and its removal. */
+  afterChecks: null as null | (() => void),
+  /** Set to fail the next look at a worktree, and only that one. */
+  witnessFails: false,
+}));
+
+vi.mock('./clubhouse-delivered-files', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./clubhouse-delivered-files')>();
+  return {
+    ...actual,
+    witnessWorktree: async (worktree: string) => {
+      if (!hoisted.witnessFails) return actual.witnessWorktree(worktree);
+      hoisted.witnessFails = false;
+      throw new Error('cannot read the folder');
+    },
+  };
+});
+
+vi.mock('./scribe/event-collector', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./scribe/event-collector')>(),
+  captureHelperSnapshotBeforeDispose: async () => { hoisted.afterChecks?.(); },
 }));
 
 vi.mock('./base-dir', () => ({ getBaseDirPath: () => hoisted.baseDir }));
@@ -47,6 +68,9 @@ import {
   setHelperHandoff,
 } from './agent-config';
 import { agentScratchDir } from './agent-scratch';
+import { beginClubhouseDelivery } from './clubhouse-owned-files';
+import { rootFileExcludes } from './managed-agents/delivery';
+import { ClaudeCodeProvider } from '../orchestrators/claude-code-provider';
 import { disposeHelperForUser } from './helper-dispose-decisions';
 import { formatLandedProofNote } from '../../shared/helper-work-summary';
 import type { DurableAgentConfig } from '../../shared/types';
@@ -123,6 +147,8 @@ beforeEach(() => {
   clearAgentConfigCache();
   hoisted.running.clear();
   hoisted.onKill = null;
+  hoisted.afterChecks = null;
+  hoisted.witnessFails = false;
 
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-dispose-landed-'));
   hoisted.baseDir = path.join(root, 'base');
@@ -146,6 +172,104 @@ afterEach(async () => {
   await flushAllAgentConfigs();
   clearAgentConfigCache();
   removeTestTempDirSync(root);
+});
+
+describe('files Clubhouse delivered into the helper\'s worktree', () => {
+  async function seedDelivered(): Promise<string> {
+    writeAndCommit(project, 'CLAUDE.md', 'project notes\n', 'add CLAUDE.md');
+    git(['push', '-q', 'origin', 'main']);
+    seedDefaultFamily();
+    const wt = worktreePathFor('helper');
+    for (const [rel, content] of [
+      ['CLAUDE.md', 'You are a helper.\n'],
+      ['.mcp.json', JSON.stringify({ mcpServers: { workiq: { command: 'npx' } } })],
+    ]) {
+      fs.writeFileSync(path.join(wt, rel), content);
+      await (await beginClubhouseDelivery(wt, [rel])).record(rel, content);
+    }
+    return wt;
+  }
+
+  it('disposes a helper that left them as delivered, without force', async () => {
+    const wt = await seedDelivered();
+    expect(await getDisposeChecks(project, HELPER)).toMatchObject({ dirty: 0, unpushed: 0 });
+    expect((await disposeHelper(project, HELPER)).ok).toBe(true);
+    expect(fs.existsSync(wt)).toBe(false);
+  });
+
+  /** As a managed start leaves a project that commits neither file: both hidden from git by info/exclude. */
+  async function seedExcluded(): Promise<string> {
+    seedDefaultFamily();
+    const wt = worktreePathFor('helper');
+    const exclude = path.join(project, '.git', 'info', 'exclude');
+    fs.appendFileSync(exclude, `\n${(await rootFileExcludes(wt, new ClaudeCodeProvider())).join('\n')}\n`);
+    for (const [rel, content] of [['CLAUDE.md', 'You are a helper.\n'], ['.mcp.json', JSON.stringify({ mcpServers: {} })]]) {
+      fs.writeFileSync(path.join(wt, rel), content);
+      await (await beginClubhouseDelivery(wt, [rel])).record(rel, content);
+    }
+    expect(git(['status', '--porcelain'], wt)).toBe('');
+    return wt;
+  }
+
+  it('disposes a helper whose excluded delivered files are untouched', async () => {
+    await seedExcluded();
+    expect((await getDisposeChecks(project, HELPER)).dirty).toBe(0);
+    expect((await disposeHelper(project, HELPER)).ok).toBe(true);
+  });
+
+  it('holds a helper that edited an excluded delivered file, which git status does not list', async () => {
+    const wt = await seedExcluded();
+    fs.appendFileSync(path.join(wt, 'CLAUDE.md'), 'a lesson learned\n');
+    expect((await getDisposeChecks(project, HELPER)).dirty).toBe(1);
+    expect((await disposeHelper(project, HELPER)).ok).toBe(false);
+    expect(fs.existsSync(wt)).toBe(true);
+  });
+
+  it('drops the receipt with the worktree, so one made again at that path starts without it', async () => {
+    const wt = await seedExcluded();
+    const receipts = () => fs.readdirSync(path.join(hoisted.baseDir, 'delivered-files'));
+    expect(receipts()).toHaveLength(1);
+    expect((await disposeHelper(project, HELPER)).ok).toBe(true);
+    expect(receipts()).toEqual([]);
+    expect(fs.existsSync(wt)).toBe(false);
+  });
+
+  it('fails the check, rather than looking again later, when the folder cannot be read before it', async () => {
+    const wt = await seedDelivered();
+    hoisted.witnessFails = true;
+    const result = await disposeHelper(project, HELPER, { force: true });
+    expect(result.ok).toBe(false);
+    expect(result.checks?.error).toContain('cannot read the folder');
+    expect(fs.existsSync(wt)).toBe(true);
+
+    hoisted.witnessFails = true;
+    const cascade = await resolveHelpersForDelete(project, ORCH, 'dispose', { force: true });
+    expect(cascade.ok).toBe(false);
+    expect(cascade.blocked?.[0].checks.error).toContain('cannot read the folder');
+    expect(fs.existsSync(wt)).toBe(true);
+  });
+
+  it('removes nothing when another folder took the worktree\'s place after the checks', async () => {
+    const wt = await seedDelivered();
+    hoisted.afterChecks = () => {
+      hoisted.afterChecks = null;
+      fs.renameSync(wt, `${wt}.old`);
+      fs.mkdirSync(wt);
+      fs.writeFileSync(path.join(wt, 'mine.txt'), 'mine\n');
+    };
+    const result = await disposeHelper(project, HELPER);
+    expect(result.ok).toBe(false);
+    expect(result.message).toContain('was replaced');
+    expect(fs.readFileSync(path.join(wt, 'mine.txt'), 'utf-8')).toBe('mine\n');
+  });
+
+  it('holds a helper that edited one of them', async () => {
+    const wt = await seedDelivered();
+    fs.appendFileSync(path.join(wt, 'CLAUDE.md'), 'a lesson learned\n');
+    expect((await getDisposeChecks(project, HELPER)).dirty).toBe(1);
+    expect((await disposeHelper(project, HELPER)).ok).toBe(false);
+    expect(fs.existsSync(wt)).toBe(true);
+  });
 });
 
 describe('Cause 1: git-proven landed content on remote default branch (#5883)', () => {
