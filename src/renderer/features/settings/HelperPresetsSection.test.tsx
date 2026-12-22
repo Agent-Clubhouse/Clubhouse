@@ -788,4 +788,50 @@ describe('Auto-optimize', () => {
     render(<HelperPresetsSection />);
     expect(await screen.findByRole('button', { name: 'Auto-optimize' })).toBeDisabled();
   });
+
+  describe('Tuning one CLI on the chart (#6238)', () => {
+    it('saves a clicked result for the chosen difficulty, with the revision it was made from', async () => {
+      render(<HelperPresetsSection />);
+      await screen.findByTestId('helper-pareto-chart');
+      expect(chart().queryAllByTestId('helper-pareto-landscape-point')).toHaveLength(0);
+      fireEvent.click(chart().getByRole('tab', { name: 'Claude Code' }));
+      fireEvent.click(within(chart().getByRole('group', { name: 'Difficulty to assign' })).getByRole('button', { name: /^Medium/ }));
+      fireEvent.click(chart().getByRole('button', { name: /^Benchmark result: claude-sonnet-5.6, high effort/ }));
+      expect(app().updateHelperRouting).toHaveBeenCalledTimes(1);
+      expect(app().updateHelperRouting).toHaveBeenCalledWith({
+        revision: 'r1.0', cells: [{ provider: 'claude-code', difficulty: 'medium', model: 'claude-sonnet-5-6', effort: 'high' }],
+      });
+      await waitFor(() => expect(chart().getByRole('status')).toHaveTextContent('Claude Code Medium now uses claude-sonnet-5-6 · high.'));
+    });
+
+    it('keeps Copilot in the overview, with its coverage, while its last-resort switch is off', async () => {
+      app().getHelperRouting.mockResolvedValue({ ...benchmarked(), copilotAuto: false });
+      render(<HelperPresetsSection />);
+      await screen.findByTestId('helper-pareto-chart');
+      const card = chart().getByRole('button', { name: /^Copilot.*Coverage/ });
+      expect(card).toHaveAttribute('aria-pressed', 'true');
+      expect(card).toHaveTextContent('Excluded from Auto');
+    });
+
+    it('opens the Auto-optimize review from the alert, for only the CLI being tuned', async () => {
+      render(<HelperPresetsSection />);
+      await screen.findByTestId('helper-pareto-chart');
+      const alert = () => within(chart().getByTestId('helper-pareto-alert'));
+      fireEvent.click(alert().getByRole('button', { name: 'Tune Claude Code' }));
+      fireEvent.click(alert().getByRole('button', { name: 'Preview Auto-optimize' }));
+      expect(screen.getByTestId('helper-optimize-claude-code-hard')).toBeVisible();
+      expect(screen.getByTestId('helper-optimize-notes')).not.toHaveTextContent('Copilot');
+      expect(alert().queryByRole('button', { name: 'Preview Auto-optimize' })).toBeNull();
+      fireEvent.click(chart().getByRole('tab', { name: 'All providers' }));
+      expect(screen.getByTestId('helper-optimize-notes')).toHaveTextContent('Copilot');
+      expect(app().updateHelperRouting).not.toHaveBeenCalled();
+    });
+
+    it('drops the alert once the presets are optimal', async () => {
+      app().getHelperRouting.mockResolvedValue(benchmarked('r2.0', true));
+      render(<HelperPresetsSection />);
+      await screen.findByTestId('helper-pareto-chart');
+      expect(chart().queryByTestId('helper-pareto-alert')).toBeNull();
+    });
+  });
 });

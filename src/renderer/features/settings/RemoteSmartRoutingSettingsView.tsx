@@ -71,7 +71,9 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
   const [readError, setReadError] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const modelControl = useRef<HTMLSelectElement>(null);
-  const optimize = useAutoOptimize(routing?.providers);
+  /** The CLI whose tab is open on the chart. Auto-optimize suggests and saves changes for only that one. */
+  const [focusProvider, setFocusProvider] = useState<string>();
+  const optimize = useAutoOptimize(routing?.providers, focusProvider);
   const chartProviders = useMemo((): [string, ProviderRoutingView][] => (routing ? orderedProviders(routing.providers) : []), [routing]);
 
   const takeRouting = (value: HelperRoutingSettings) => {
@@ -121,8 +123,9 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
   useEffect(() => {
     // A review of one connection's presets doesn't carry over to the next.
     optimize.setOpen(false);
+    setFocusProvider(undefined);
     if (connected) void load();
-  }, [satelliteId, connected]);
+  }, [satelliteId, connected, satellite?.connectionGeneration]);
 
   const saveRouting = async (kind: 'options' | 'cell' | 'reset' | 'optimize') => {
     const savesPreset = kind !== 'options';
@@ -251,6 +254,7 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
                 <HelperParetoChart providers={chartProviders} preview={preview} remoteHostName={hostName}
                   pendingLabel={pendingLabel} copilotAuto={routing.copilotAuto}
                   benchmarkId={optimize.benchmarkId} onBenchmarkChange={optimize.setBenchmarkId}
+                  focusProvider={focusProvider} onFocusProviderChange={setFocusProvider}
                   canJumpToPreset={!locked && !cellDirty}
                   onJumpToPreset={(nextProvider, nextLevel) => {
                     flushSync(() => chooseCell(nextProvider, nextLevel));

@@ -13,7 +13,9 @@ import {
 } from '../../../shared/helper-benchmarks';
 import { BUILTIN_PROVIDER_IDS, providerDescriptor } from '../../../shared/providers/descriptors';
 import { Button } from '../../components/Button';
+import { TabList, tabPanelProps } from '../../components/TabList';
 import { orderedProviders, providerName, type Eligible } from './helper-auto-pick';
+import { assignableCells, suboptimalChoices, type SuboptimalChoice } from './helper-chart-tuning';
 import { settingsHelp, settingsInput } from './SettingsLayout';
 
 interface HelperParetoChartProps {
@@ -28,6 +30,15 @@ interface HelperParetoChartProps {
   /** The selected dataset, for a page that needs it too. Unset, the chart keeps its own selection. */
   benchmarkId?: string;
   onBenchmarkChange?: (id: string) => void;
+  /** The CLI being tuned, for a page that needs it too. Used with `onFocusProviderChange`; without that the chart keeps its own. */
+  focusProvider?: string;
+  onFocusProviderChange?: (provider: string | undefined) => void;
+  /** Saves one preset picked on the chart, and says whether it was saved. Unset, the chart only shows results. */
+  onAssignPreset?: (provider: string, tier: AutoLevel, cell: PresetCell) => Promise<boolean>;
+  /** Something is being saved, so picking on the chart waits. */
+  assignDisabled?: boolean;
+  /** Opens the Auto-optimize review. Unset when it has nothing to suggest. */
+  onPreviewOptimize?: () => void;
 }
 
 type JumpToPreset = NonNullable<HelperParetoChartProps['onJumpToPreset']>;
@@ -213,6 +224,23 @@ const RIGHT = 565;
 const TOP = 16;
 const BOTTOM = 211;
 
+interface PlacedLabel { x: number; y: number; anchor: 'start' | 'middle' | 'end'; text: string }
+
+/** Puts each label above its mark, or in the nearest free row when that would cover another label. */
+function placeLabels(items: ReadonlyArray<{ x: number; y: number; text: string }>): PlacedLabel[] {
+  const boxes: Array<{ left: number; right: number; y: number }> = [];
+  return items.map(({ x, y, text }) => {
+    const width = text.length * 5.8;
+    const anchor = x + width / 2 > RIGHT + 30 ? 'end' : x - width / 2 < LEFT ? 'start' : 'middle';
+    const left = anchor === 'end' ? x - width : anchor === 'start' ? x : x - width / 2;
+    const rows = [y - 13, y + 21, y - 25, y + 33, y - 37, y + 45].filter((row) => row > 8 && row < BOTTOM);
+    const free = rows.find((row) => boxes.every((box) => Math.abs(box.y - row) >= 11 || left > box.right + 4 || left + width < box.left - 4));
+    const row = free ?? rows[0] ?? y - 13;
+    boxes.push({ left, right: left + width, y: row });
+    return { x, y: row, anchor, text };
+  });
+}
+
 function pointCoordinates(point: ParetoPoint, x: (cost: number) => number) {
   if (!point.match.plottable) return null;
   const { costUsdPerTask, successRatePct } = point.match.entry;
@@ -220,27 +248,31 @@ function pointCoordinates(point: ParetoPoint, x: (cost: number) => number) {
 }
 
 function Plot({
-  view, currentView, landscape, landscapeKey, pinnedKey, landscapeUse, costDomain, metricLabel, logarithmic, activeTier, inspected,
-  onPointFocus, onInspect, onDismiss, onLandscapeHover, onLandscapeFocus, onLandscapePin, onLandscapeDismiss,
+  view, currentView, detailed, landscape, landscapeKey, landscapePressed, landscapeAction, landscapeUse, costDomain, metricLabel, logarithmic, activeTier, inspected,
+  onPointFocus, onInspect, onDismiss, onLandscapeHover, onLandscapeFocus, onLandscapeActivate, onLandscapeDismiss,
 }: {
   view: ParetoView;
   /** What presets use now, while `view` shows a preview. */
   currentView?: ParetoView;
+  /** One CLI's results, with its difficulties as labels. Every result is a control, so the difficulties aren't. */
+  detailed: boolean;
   landscape: readonly ProviderLandscape[];
   landscapeKey?: string;
-  pinnedKey?: string;
+  landscapePressed: (point: LandscapePoint) => boolean;
+  /** What activating a result does. Null when it only shows details. */
+  landscapeAction: (point: LandscapePoint) => { text: string; disabled: boolean } | null;
   landscapeUse: (point: LandscapePoint) => string | null;
   costDomain: { min: number; max: number };
   metricLabel: string;
   logarithmic: boolean;
-  activeTier: AutoLevel;
+  activeTier?: AutoLevel;
   inspected?: ParetoPoint;
   onPointFocus: (tier: AutoLevel) => void;
   onInspect: (point: ParetoPoint) => void;
   onDismiss: () => void;
   onLandscapeHover: (key: string | undefined) => void;
   onLandscapeFocus: (key: string | undefined) => void;
-  onLandscapePin: (key: string) => void;
+  onLandscapeActivate: (point: LandscapePoint) => void;
   onLandscapeDismiss: () => void;
 }) {
   const [rovingKey, setRovingKey] = useState<string>();
@@ -256,7 +288,9 @@ function Plot({
       No visible tiers have both a measured {metricLabel.toLowerCase()} and a known cost. Show data to review individual tiers.
     </p>
   );
-  if (!points.length && !landscapePoints.length) return <div role="region" aria-label="Helper preset Pareto plot">{noTiers}</div>;
+  if (!points.length && !landscapePoints.length) {
+    return <div role="region" aria-label="Helper preset Pareto plot" className="rounded-md border border-surface-1 bg-surface-0/30 px-3 py-6 text-center">{noTiers}</div>;
+  }
 
   const tabStop = points.find((point) => pointKey(point) === rovingKey) ?? points[0];
   const landscapeTabStop = landscapePoints.find(({ key }) => key === landscapeRovingKey) ?? landscapePoints[0];
@@ -324,7 +358,7 @@ function Plot({
       }
       case 'Enter':
       case ' ':
-        onLandscapePin(point.key);
+        onLandscapeActivate(point);
         break;
       case 'Escape':
         onLandscapeDismiss();
@@ -336,12 +370,19 @@ function Plot({
   };
   const previewed = new Set<string>(currentView ? view.providers.filter((series) => series.points.some(({ pending }) => pending)).map(({ provider }) => provider) : []);
 
+  // Difficulties that share a result share its label.
+  const labels = !detailed ? [] : placeLabels(view.providers.flatMap(({ coincidentGroups }, index) => seriesPoints[index].flatMap((point) => {
+    const coordinates = pointCoordinates(point, x);
+    const tiers = coincidentGroups.find((group) => group.tiers.includes(point.tier))?.tiers ?? [point.tier];
+    return coordinates && tiers[0] === point.tier ? [{ ...coordinates, text: tiers.map((level) => TIERS[level]).join(', ') }] : [];
+  })));
+
   return (
-    <div role="region" aria-label="Helper preset Pareto plot" className="rounded-md bg-surface-0/40">
+    <div role="region" aria-label="Helper preset Pareto plot" className="rounded-md border border-surface-1 bg-surface-0/30 p-2">
       {noTiers}
       <p className="sr-only">
-        Benchmark results come first, then preset tiers. In either group, use Left and Right to move along a provider, Up and Down to change provider,
-        Enter or Space to inspect, and Escape to dismiss.
+        {detailed ? 'Each mark is a benchmarked model and effort. Use Left and Right to move by cost, Enter or Space to select, and Escape to dismiss.'
+          : 'Each mark is a selected difficulty. Use Left and Right to move along a provider, Up and Down to change provider, Enter or Space to inspect, and Escape to dismiss.'}
       </p>
       <svg viewBox="0 0 600 260" className="w-full h-auto select-none">
         <g aria-hidden="true" className="text-ctp-subtext0" fill="currentColor" fontSize="11">
@@ -368,27 +409,29 @@ function Plot({
           />
         ))}
         {landscapeSeries.flatMap((series, seriesIndex) => series.map((point) => {
-          const { key, provider, entry, standing } = point;
+          const { key, provider, entry, standing, available } = point;
+          const action = landscapeAction(point);
           const style = providerStyle(provider);
           const onFrontier = standing === 'frontier';
           const use = landscapeUse(point);
           return (
             <g
               key={key} ref={(element) => { if (element) landscapeControls.current.set(key, element); else landscapeControls.current.delete(key); }}
-              role="button" tabIndex={key === landscapeTabStop?.key ? 0 : -1} aria-pressed={pinnedKey === key}
-              aria-label={`Benchmark result: ${entry.canonicalModelId}, ${entry.effort} effort, ${providerName(provider)}, ${metricLabel.toLowerCase()} ${formatSuccess(entry)}, ${formatCost(entry.costUsdPerTask)} per task. ${standingText(point, metricLabel)}.${use ? ` ${use}.` : ''}`}
+              role="button" tabIndex={key === landscapeTabStop?.key ? 0 : -1} aria-pressed={landscapePressed(point)}
+              aria-disabled={action?.disabled || undefined}
+              aria-label={`Benchmark result: ${entry.canonicalModelId}, ${entry.effort} effort, ${providerName(provider)}, ${metricLabel.toLowerCase()} ${formatSuccess(entry)}, ${formatCost(entry.costUsdPerTask)} per task. ${standingText(point, metricLabel)}.${use ? ` ${use}.` : ''}${action ? ` ${action.text}` : ''}`}
               transform={`translate(${x(entry.costUsdPerTask ?? 0)} ${y(entry.successRatePct ?? 0)})`}
               className={`group cursor-pointer focus:outline-none ${style.color}`}
               onMouseEnter={() => onLandscapeHover(key)} onMouseLeave={() => onLandscapeHover(undefined)}
               onFocus={() => { setLandscapeRovingKey(key); onLandscapeFocus(key); }} onBlur={() => onLandscapeFocus(undefined)}
-              onClick={() => { landscapeControls.current.get(key)?.focus(); onLandscapePin(key); }}
+              onClick={() => { landscapeControls.current.get(key)?.focus(); onLandscapeActivate(point); }}
               onKeyDown={(event) => handleLandscapeKey(event, point, seriesIndex)}
               data-testid="helper-pareto-landscape-point" data-provider={provider} data-standing={standing}
             >
-              <circle r="7" fill="transparent" aria-hidden="true" />
+              <circle r="8" fill="transparent" aria-hidden="true" />
               <g aria-hidden="true" pointerEvents="none">
-                <g transform="scale(0.62)" opacity={onFrontier ? 0.75 : 0.5}><ProviderMarker shape={style.shape} hollow={!onFrontier} /></g>
-                <circle r="7" fill="none" stroke="currentColor" strokeWidth="1.5"
+                <g transform="scale(0.7)" opacity={available === false ? 0.3 : onFrontier ? 0.8 : 0.5}><ProviderMarker shape={style.shape} hollow={!onFrontier} /></g>
+                <circle r={use ? 12 : 7} fill="none" stroke="currentColor" strokeWidth="1.5"
                   className={`text-ctp-text ${landscapeKey === key ? 'opacity-100' : 'opacity-0 group-focus-visible:opacity-100'}`} />
               </g>
             </g>
@@ -437,11 +480,31 @@ function Plot({
             const { costUsdPerTask, successRatePct } = point.match.entry;
             const coincident = coincidentGroups.find((group) => group.costUsdPerTask === costUsdPerTask && group.successRatePct === successRatePct);
             const count = coincident?.tiers.length ?? 1;
-            const active = (coincident?.tiers ?? [point.tier]).includes(activeTier);
+            const tiers = coincident?.tiers ?? [point.tier];
+            const active = !!activeTier && tiers.includes(activeTier);
             const selected = inspected && pointKey(inspected) === key;
             const dominated = view.dominations.some(({ dominated }) => pointKey(dominated) === key);
             // Only the final group member draws the shared marker. Every tier owns a focusable hit area.
             const drawMarker = !coincident || coincident.tiers[count - 1] === point.tier;
+            const marks = (
+              <g aria-hidden="true" pointerEvents="none">
+                {drawMarker && (
+                  <>
+                    {(active || count > 1) && <circle r="8" fill="none" stroke="currentColor" strokeWidth={active ? 2.5 : 1} />}
+                    <ProviderMarker shape={style.shape} />
+                    {count > 1 && !detailed && <text x="10" y="-8" fill="currentColor" fontSize="10" fontWeight="bold">×{count}</text>}
+                  </>
+                )}
+                {dominated && <circle r="10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeDasharray="2 2" className="text-ctp-red" />}
+                {!detailed && (
+                  <circle r="12" fill="none" stroke="currentColor" strokeWidth="2"
+                    className={`text-ctp-text ${selected ? 'opacity-100' : 'opacity-0 group-focus-visible:opacity-100'}`} />
+                )}
+              </g>
+            );
+            if (detailed) {
+              return <g key={key} transform={`translate(${coordinates.x} ${coordinates.y})`} className={style.color} pointerEvents="none">{marks}</g>;
+            }
             return (
               <g
                 key={key} ref={(element) => { if (element) controls.current.set(key, element); else controls.current.delete(key); }}
@@ -457,22 +520,17 @@ function Plot({
                 data-shape={style.shape}
               >
                 <circle r="12" fill="transparent" aria-hidden="true" />
-                <g aria-hidden="true" pointerEvents="none">
-                  {drawMarker && (
-                    <>
-                      {(active || count > 1) && <circle r="8" fill="none" stroke="currentColor" strokeWidth={active ? 2.5 : 1} />}
-                      <ProviderMarker shape={style.shape} />
-                      {count > 1 && <text x="10" y="-8" fill="currentColor" fontSize="10" fontWeight="bold">×{count}</text>}
-                    </>
-                  )}
-                  {dominated && <circle r="10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeDasharray="2 2" className="text-ctp-red" />}
-                  <circle r="12" fill="none" stroke="currentColor" strokeWidth="2"
-                    className={`text-ctp-text ${selected ? 'opacity-100' : 'opacity-0 group-focus-visible:opacity-100'}`} />
-                </g>
+                {marks}
               </g>
             );
           });
         })}
+        {labels.map(({ x: labelX, y: labelY, anchor, text }) => (
+          <text key={text} data-testid="helper-pareto-tier-label" x={labelX} y={labelY} textAnchor={anchor} aria-hidden="true" pointerEvents="none"
+            className="text-ctp-text" fill="currentColor" fontSize="10.5" fontWeight="600" stroke="rgb(var(--ctp-base))" strokeWidth="3" paintOrder="stroke">
+            {text}
+          </text>
+        ))}
       </svg>
     </div>
   );
@@ -580,13 +638,40 @@ function BenchmarkTable({ id, rows, metricLabel, caption, onInspect, jump }: {
 const LANDSCAPE_COLUMNS = (metricLabel: string) => ['Provider', 'Model', 'Effort', metricLabel, 'Approx. Cost/Task', 'Standing', 'Presets', 'Availability'];
 const ALL_PROVIDERS = '';
 
+/** Lets each table row be saved for `tier`. It covers results the plot can't place, too. */
+interface RowAssignment {
+  tier: AutoLevel;
+  state: (point: LandscapePoint) => 'assignable' | 'current' | 'unavailable';
+  disabled: boolean;
+  onAssign: (point: LandscapePoint) => void;
+}
+
+/** One button before and after saving, never natively disabled, so keyboard focus stays on the row. */
+function AssignButton({ point, assign: { tier, state, disabled, onAssign } }: {
+  point: LandscapePoint;
+  assign: RowAssignment;
+}) {
+  const status = state(point);
+  if (status === 'unavailable') return <span className="text-ctp-subtext0">Can’t be assigned</span>;
+  const current = status === 'current';
+  const inert = current || disabled;
+  return (
+    <Button aria-disabled={inert || undefined} className={inert ? 'opacity-50' : ''}
+      aria-label={current ? `${TIERS[tier]} uses ${entryName(point.entry)} now` : `Use ${entryName(point.entry)} for ${TIERS[tier]}`}
+      onClick={() => { if (!inert) onAssign(point); }}>
+      {current ? 'In use' : `Use for ${TIERS[tier]}`}
+    </Button>
+  );
+}
+
 /** Every benchmarked model and effort as text, for anyone not using the plot. */
-function LandscapeTable({ id, landscape, metricLabel, benchmarkName, use }: {
+function LandscapeTable({ id, landscape, metricLabel, benchmarkName, use, assign }: {
   id: string;
   landscape: readonly ProviderLandscape[];
   metricLabel: string;
   benchmarkName: string;
   use: (point: LandscapePoint) => string | null;
+  assign?: RowAssignment;
 }) {
   const [filter, setFilter] = useState(ALL_PROVIDERS);
   // A filter for a CLI that was hidden since shows every visible one.
@@ -596,20 +681,22 @@ function LandscapeTable({ id, landscape, metricLabel, benchmarkName, use }: {
   const missing = shown.filter(({ points }) => !points.length).map(({ provider }) => providerName(provider));
   return (
     <div id={id} className="space-y-2">
-      <label className="flex items-center gap-2">
+      {landscape.length > 1 && <label className="flex items-center gap-2">
         Show results for
         <select className={settingsInput} value={chosen} onChange={(event) => setFilter(event.currentTarget.value)}>
           <option value={ALL_PROVIDERS}>All visible CLIs</option>
           {landscape.map(({ provider }) => <option key={provider} value={provider}>{providerName(provider)}</option>)}
         </select>
-      </label>
+      </label>}
       {missing.length > 0 && <p className={settingsHelp}>No results in this benchmark: {missing.join(', ')}.</p>}
       {rows.length > 0 && (
         <div className="overflow-x-auto">
           <table className="w-full min-w-[720px] border-collapse text-left text-xs">
             <caption className="py-2 text-left text-ctp-subtext0">All benchmarked models · {benchmarkName} · Cheapest first for each CLI</caption>
             <thead className="bg-surface-0">
-              <tr>{LANDSCAPE_COLUMNS(metricLabel).map((label) => <th key={label} scope="col" className="px-2 py-1.5">{label}</th>)}</tr>
+              <tr>{LANDSCAPE_COLUMNS(metricLabel).map((label) => <th key={label} scope="col" className="px-2 py-1.5">{label}</th>)}
+                {assign && <th scope="col" className="px-2 py-1.5">Assign</th>}
+              </tr>
             </thead>
             <tbody>
               {rows.map((point) => (
@@ -623,6 +710,7 @@ function LandscapeTable({ id, landscape, metricLabel, benchmarkName, use }: {
                   <td>{standingText(point, metricLabel)}</td>
                   <td>{use(point) ?? 'Not used'}</td>
                   <td>{availabilityText(point)}</td>
+                  {assign && <td><AssignButton point={point} assign={assign} /></td>}
                 </tr>
               ))}
             </tbody>
@@ -645,21 +733,26 @@ const signed = (value: number, text: string) => `${value > 0 ? '+' : value < 0 ?
  * Auto-optimize for a page that edits presets. It only computes from what the
  * page already loaded. While `open`, the proposal follows the selected
  * benchmark and the presets, so what is shown is always what would be saved.
+ * `scope` limits it to one CLI, while the page tunes only that one.
  */
-export function useAutoOptimize(providers: Readonly<Record<string, ProviderRoutingView>> | undefined) {
+export function useAutoOptimize(providers: Readonly<Record<string, ProviderRoutingView>> | undefined, scope?: string) {
   const { benchmarks } = BUNDLED_BENCHMARK_CATALOG;
   const [open, setOpen] = useState(false);
   const [benchmarkId, setBenchmarkId] = useState(benchmarks[0]?.id);
   const proposals = useMemo(() => {
-    const entries = providers ? orderedProviders(providers) : [];
+    const all = providers ? orderedProviders(providers) : [];
+    const scoped = all.filter(([provider]) => provider === scope);
+    const entries = scoped.length ? scoped : all;
     return new Map(benchmarks.map((item): [string, AutoOptimizeProposal] => [item.id, computeAutoOptimizeProposal(item, entries)]));
-  }, [benchmarks, providers]);
+  }, [benchmarks, providers, scope]);
   const benchmark = benchmarks.find(({ id }) => id === benchmarkId) ?? benchmarks[0];
   const proposal = open && benchmark ? proposals.get(benchmark.id) : undefined;
   const preview = useMemo(() => (proposal ? autoOptimizePreview(proposal) : undefined), [proposal]);
   return {
     open, setOpen, benchmark, benchmarkId, setBenchmarkId, proposal, preview,
     canOptimize: [...proposals.values()].some((item) => item.providers.length > 0),
+    /** The selected benchmark suggests at least one change. */
+    hasSuggestion: !!benchmark && !!proposals.get(benchmark.id)?.hasChanges,
   };
 }
 
@@ -753,11 +846,90 @@ export function AutoOptimizeControls({ optimize, disabled, busy, error, onApply 
   );
 }
 
+/** Whether a CLI is on and what Smart routing does with it, in a few words. Empty when there is nothing to add. */
+function providerStatus(provider: string, view: ProviderRoutingView, copilotAuto: boolean): string {
+  const excluded = !view.autoEligible || view.autoCandidate === false
+    || (providerDescriptor(provider)?.helperRouting.allowSetting === 'copilotAuto' && !copilotAuto);
+  return [
+    view.autoEligible && view.enabled === false && 'Disabled',
+    view.autoEligible && view.available === false && 'Unavailable',
+    excluded ? 'Excluded from Auto' : isLastResortProvider(provider) && 'Last resort',
+  ].filter(Boolean).join(' · ');
+}
+
+/** Coverage in one short line. A CLI with nothing to plot says why. */
+function coverageSummary({ plottable, total, unbenchmarked }: ParetoView['providers'][number]['coverage'], benchmarkName: string): string {
+  const base = `Coverage: ${plottable}/${total} tiers`;
+  if (plottable) return base;
+  return `${base} · ${unbenchmarked === total ? `Unbenchmarked in ${benchmarkName}` : `No score and cost in ${benchmarkName}`}`;
+}
+
+const tierList = (tiers: readonly AutoLevel[]) => tiers.map((level) => TIERS[level]).join(', ');
+
+function suboptimalText({ entry, kind, better, betterTier }: SuboptimalChoice): string {
+  const selected = `${entryName(entry)} scores ${formatSuccess(entry)} for ${formatCost(entry.costUsdPerTask)}.`;
+  const other = `${entryName(better)} scores ${formatSuccess(better)} for ${formatCost(better.costUsdPerTask)}`;
+  return kind === 'out-of-order' && betterTier ? `${selected} ${TIERS[betterTier]} already scores higher: ${other}.` : `${selected} ${other}.`;
+}
+
+/** Selected difficulties with a better option on the same CLI. One line for each CLI, or each choice while tuning one. */
+function SuboptimalAlert({ choices, tuning, onTune, onPreviewOptimize }: {
+  choices: readonly SuboptimalChoice[];
+  tuning: boolean;
+  onTune: (choice: SuboptimalChoice) => void;
+  onPreviewOptimize?: () => void;
+}) {
+  const headingId = useId();
+  if (!choices.length) return null;
+  const byProvider = [...new Set(choices.map(({ provider }) => provider))].map((provider) => choices.filter((choice) => choice.provider === provider));
+  const count = choices.reduce((sum, { tiers }) => sum + tiers.length, 0);
+  return (
+    <section aria-labelledby={headingId} data-testid="helper-pareto-alert" className="space-y-2 rounded-md border border-surface-1 bg-surface-0/30 p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-ctp-yellow" />
+        <h5 id={headingId} className="min-w-0 flex-1 font-medium">
+          {count === 1 ? '1 difficulty has a better option on this benchmark' : `${count} difficulties have a better option on this benchmark`}
+        </h5>
+        {onPreviewOptimize && <Button onClick={onPreviewOptimize}>Preview Auto-optimize</Button>}
+      </div>
+      <ul className="space-y-1.5 text-ctp-subtext0">
+        {tuning ? choices.map((choice) => (
+          <li key={benchmarkEntryKey(choice.entry)} className="break-words">
+            <span className="font-medium text-ctp-text">{tierList(choice.tiers)}</span>: {suboptimalText(choice)}
+          </li>
+        )) : byProvider.map((group) => {
+          const [first] = group;
+          const tiers = AUTO_LEVELS.filter((level) => group.some((choice) => choice.tiers.includes(level)));
+          return (
+            <li key={first.provider} className="flex flex-wrap items-center gap-2">
+              <span className="min-w-0 flex-1"><span className="font-medium text-ctp-text">{providerName(first.provider)}</span> · {tierList(tiers)}</span>
+              <Button kind="quiet" onClick={() => onTune(first)}>Tune {providerName(first.provider)}</Button>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+const tabClass = (selected: boolean) =>
+  `focus-ring rounded-md border px-2.5 py-1 text-xs font-medium ${selected ? 'border-surface-1 bg-surface-0 text-ctp-text' : 'border-transparent text-ctp-subtext0 hover:bg-surface-0/60'}`;
+
+const plottedCosts = (view: ParetoView | undefined) =>
+  view?.providers.flatMap(({ points }) => points.flatMap(({ match }) => (match.plottable ? [match.entry.costUsdPerTask] : []))) ?? [];
+
+/**
+ * Smart routing's benchmark chart (#6101, #6238). The overview shows only what
+ * each CLI's difficulties use now. A CLI's own tab shows every result it has,
+ * and where the page can save, picking one assigns it to the chosen difficulty.
+ */
 export function HelperParetoChart({
   providers, catalog = BUNDLED_BENCHMARK_CATALOG, preview, pendingLabel, remoteHostName,
   canJumpToPreset = true, onJumpToPreset, copilotAuto = true, benchmarkId: controlledBenchmarkId, onBenchmarkChange,
+  focusProvider, onFocusProviderChange, onAssignPreset, assignDisabled = false, onPreviewOptimize,
 }: HelperParetoChartProps) {
   const headingId = useId();
+  const tabsId = useId();
   const tableId = useId();
   const axisHelpId = useId();
   const inspectionId = useId();
@@ -765,39 +937,60 @@ export function HelperParetoChart({
   const inspectionTrigger = useRef<Element | null>(null);
   const dataToggle = useRef<HTMLButtonElement>(null);
   const landscapeTableId = useId();
+  const comparisonId = useId();
   const [ownBenchmarkId, setOwnBenchmarkId] = useState(catalog.benchmarks[0]?.id);
   const benchmarkId = controlledBenchmarkId ?? ownBenchmarkId;
+  const [ownFocus, setOwnFocus] = useState<string>();
   const [preferLog, setPreferLog] = useState(true);
-  const [hiddenProviders, setHiddenProviders] = useState<ReadonlySet<string>>(new Set());
+  /** Only what the person changed: a CLI that is turned off starts hidden, and any other starts shown. */
+  const [visibility, setVisibility] = useState<ReadonlyMap<string, boolean>>(new Map());
   const [tier, setTier] = useState<AutoLevel>('medium');
   const [hoverTier, setHoverTier] = useState<AutoLevel>();
   const [focusTier, setFocusTier] = useState<AutoLevel>();
   const [selection, setSelection] = useState<PointReference>();
   const [showTable, setShowTable] = useState(false);
   const [showLandscape, setShowLandscape] = useState(false);
+  const [showComparison, setShowComparison] = useState(false);
   const [hoverKey, setHoverKey] = useState<string>();
   const [focusKey, setFocusKey] = useState<string>();
   const [pinnedKey, setPinnedKey] = useState<string>();
+  const [saveNotice, setSaveNotice] = useState<string>();
 
   const benchmark = catalog.benchmarks.find(({ id }) => id === benchmarkId) ?? catalog.benchmarks[0];
   // Keep preset rows and previews readable with an empty catalog. An empty entry list cannot produce observations.
   const emptyBenchmark: BenchmarkDataset = { ...BUNDLED_BENCHMARK_CATALOG.benchmarks[0], entries: [] };
   const metricLabel = benchmark?.metricLabel ?? 'Score';
+  const benchmarkName = benchmark ? `${benchmark.name} ${benchmark.version}` : 'Helper benchmarks';
   const providerViews = new Map(providers);
+  const tunable = providers.filter(([, view]) => view.autoEligible).map(([provider]) => provider);
+  const requested = onFocusProviderChange ? focusProvider : ownFocus;
+  // A CLI that is gone since shows the overview.
+  const tuned = requested !== undefined && tunable.includes(requested) ? requested : undefined;
+  const isVisible = (provider: string) => {
+    const item = providerViews.get(provider);
+    return visibility.get(provider) ?? !(item?.autoEligible && item.enabled === false);
+  };
+  const isShown = (provider: string) => (tuned === undefined ? isVisible(provider) : provider === tuned);
   const inputs = providers.map(([provider, view]) => benchmarkInput(provider, view));
-  const visibleInputs = inputs.filter(({ provider }) => !hiddenProviders.has(provider));
-  const view = buildParetoView({ providers: visibleInputs, benchmark: benchmark ?? emptyBenchmark, preview });
-  const currentView = preview ? buildParetoView({ providers: visibleInputs, benchmark: benchmark ?? emptyBenchmark }) : undefined;
+  const shownInputs = inputs.filter(({ provider }) => isShown(provider));
+  const view = buildParetoView({ providers: shownInputs, benchmark: benchmark ?? emptyBenchmark, preview });
+  const currentView = preview ? buildParetoView({ providers: shownInputs, benchmark: benchmark ?? emptyBenchmark }) : undefined;
   const fullLandscape = useMemo((): ProviderLandscape[] => (benchmark ? buildBenchmarkLandscape(benchmark, providers) : []), [benchmark, providers]);
-  const landscape = fullLandscape.filter(({ provider }) => !hiddenProviders.has(provider));
-  const landscapeCosts = landscape.flatMap(({ points }) => points.flatMap(({ entry }) => (isPlottableEntry(entry) ? [entry.costUsdPerTask] : [])));
-  // Every tier's observation is one of its provider's results, so this covers the tiers too.
-  const costDomain = landscapeCosts.length
-    ? { min: Math.min(...landscapeCosts), max: Math.max(...landscapeCosts), hasZeroCost: landscapeCosts.includes(0) } : view.costDomain;
+  const offered = useMemo(() => new Map(benchmark
+    ? providers.map(([provider, item]): [string, Map<string, PresetCell>] => [provider, assignableCells(provider, item, benchmark)]) : []), [benchmark, providers]);
+  const landscape = fullLandscape.filter(({ provider }) => isShown(provider));
+  const candidates = tuned === undefined ? [] : landscape;
+  const costs = [
+    ...candidates.flatMap(({ points }) => points.flatMap(({ entry }) => (isPlottableEntry(entry) ? [entry.costUsdPerTask] : []))),
+    ...plottedCosts(view), ...plottedCosts(currentView),
+  ];
+  const costDomain = costs.length ? { min: Math.min(...costs), max: Math.max(...costs), hasZeroCost: costs.includes(0) } : view.costDomain;
+  // The alert is about what is saved, so a preview doesn't clear it.
+  const suboptimal = benchmark ? suboptimalChoices(currentView ?? view, benchmark, providers, offered) : [];
   const currentUses = tierUses(currentView ?? view);
   const previewUses = tierUses(view, ({ pending }) => pending);
   const landscapeUse = ({ key }: LandscapePoint): string | null => {
-    const describe = (label: string, tiers: AutoLevel[] | undefined) => (tiers ? `${label} ${tiers.map((level) => TIERS[level]).join(', ')}` : null);
+    const describe = (label: string, tiers: AutoLevel[] | undefined) => (tiers ? `${label} ${tierList(tiers)}` : null);
     return [describe('Selected for', currentUses.get(key)), describe('Previewed for', previewUses.get(key))].filter(Boolean).join('. ') || null;
   };
   const landscapeKey = hoverKey ?? focusKey ?? pinnedKey;
@@ -807,10 +1000,54 @@ export function HelperParetoChart({
     setFocusKey(undefined);
     setPinnedKey(undefined);
   };
+
+  const openProvider = (next: string | undefined, nextTier?: AutoLevel) => {
+    setOwnFocus(next);
+    onFocusProviderChange?.(next);
+    if (nextTier) setTier(nextTier);
+    setSelection(undefined);
+    setSaveNotice(undefined);
+    clearLandscape();
+  };
+  /** For a control that goes away with the view it is in: its tab stays, so focus moves there. */
+  const openProviderFromPanel = (next: string | undefined, nextTier?: AutoLevel) => {
+    openProvider(next, nextTier);
+    document.getElementById(tabPanelProps(tabsId, next ?? ALL_PROVIDERS)['aria-labelledby'])?.focus();
+  };
+
+  const tunedView = tuned === undefined ? undefined : providerViews.get(tuned);
+  const tunedCells = tunedView?.autoEligible ? tunedView.cells : undefined;
+  const assigning = !!onAssignPreset && AUTO_LEVELS.some((level) => tunedCells?.[level]?.editable);
+  const usesNow = ({ key }: LandscapePoint) => !!currentUses.get(key)?.includes(tier);
+  const assignment = (point: LandscapePoint): { cell: PresetCell | null; text: string } | null => {
+    if (!assigning || tuned === undefined) return null;
+    const target = tunedCells?.[tier];
+    if (!target?.editable) return { cell: null, text: `${TIERS[tier]} can’t be changed here.` };
+    // A stale choice runs something else for now. Picking what it runs saves that instead.
+    if (usesNow(point) && target.state !== 'stale') return { cell: null, text: `${TIERS[tier]} uses this now.` };
+    const cell = offered.get(tuned)?.get(point.key) ?? null;
+    return { cell, text: cell ? `Select to use for ${TIERS[tier]}.` : 'Not in the CLI’s model list, so it can’t be assigned.' };
+  };
+  const assign = (point: LandscapePoint) => {
+    const cell = assignment(point)?.cell;
+    if (!cell || !onAssignPreset || tuned === undefined || assignDisabled) return;
+    const name = `${providerName(tuned)} ${TIERS[tier]}`;
+    setSaveNotice(undefined);
+    void onAssignPreset(tuned, tier, cell).then((saved) => {
+      setSaveNotice(saved ? `${name} now uses ${choiceName(cell.model, cell.effort)}.` : `${name} wasn’t saved.`);
+    });
+  };
+  const activate = (point: LandscapePoint) => {
+    setPinnedKey(point.key);
+    assign(point);
+  };
+  const unplotted = candidates.flatMap(({ points }) => points.filter(({ entry }) => !isPlottableEntry(entry))).length;
+
+  const comparing = tuned === undefined && showComparison;
   const activeTier = hoverTier ?? focusTier ?? tier;
   const tierIndex = AUTO_LEVELS.indexOf(activeTier);
   const baseline = view.providers.find(({ points }) => points[tierIndex].match.entry !== null) ?? view.providers[0];
-  const comparisons = baseline ? tierComparisons(view, activeTier, baseline.provider) : [];
+  const comparisons = comparing && baseline ? tierComparisons(view, activeTier, baseline.provider) : [];
   const rows = view.providers.flatMap(({ coverage, points }) => points.map((point): DataRow => {
     const providerView = providerViews.get(point.provider);
     const resolution = providerView?.autoEligible ? providerView.choices.models.find(({ id }) => id === point.effectiveModel)?.resolvedId : undefined;
@@ -830,7 +1067,8 @@ export function HelperParetoChart({
   };
   const inspect = (point: ParetoPoint) => {
     setSelection(point);
-    setTier(point.tier);
+    // While tuning, the difficulty is what a pick is saved to, so only its own buttons change it.
+    if (tuned === undefined) setTier(point.tier);
   };
   const dismiss = () => {
     setSelection(undefined);
@@ -842,188 +1080,255 @@ export function HelperParetoChart({
     }
   };
   const toggleProvider = (provider: string) => {
-    setHiddenProviders((previous) => {
-      const next = new Set(previous);
-      if (!next.delete(provider)) next.add(provider);
-      return next;
-    });
+    const next = !isVisible(provider);
+    setVisibility((previous) => new Map(previous).set(provider, next));
     if (selection?.provider === provider) setSelection(undefined);
   };
   const logarithmic = preferLog && !costDomain.hasZeroCost;
   const pending = pendingLabel ?? (rows.some(({ point }) => point.pending) ? 'Previewing unsaved change…' : null);
-  const benchmarkName = benchmark ? `${benchmark.name} ${benchmark.version}` : 'Helper benchmarks';
+  const landscapeAssignment = landscapePoint && assignment(landscapePoint);
+  const tunedSeries = tuned === undefined ? undefined : view.providers[0];
+  const tunedStatus = tuned !== undefined && tunedView ? providerStatus(tuned, tunedView, copilotAuto) : '';
 
   return (
-    <section data-testid="helper-pareto-chart" aria-labelledby={headingId} className="space-y-3 text-xs text-ctp-text">
-      <div className="flex flex-wrap items-end justify-between gap-2">
-        <h4 id={headingId} className="self-center text-[13px] font-semibold">Helper preset Pareto curves</h4>
-        <div className="flex flex-wrap items-center gap-2">
-          <label className="flex items-center gap-2">
-            Benchmark
-            <select className={settingsInput} value={benchmark?.id ?? ''} disabled={!benchmark}
-              onChange={(event) => {
-                setOwnBenchmarkId(event.currentTarget.value);
-                onBenchmarkChange?.(event.currentTarget.value);
-                setSelection(undefined);
-                clearLandscape();
-              }}>
-              {catalog.benchmarks.map((item) => <option key={item.id} value={item.id}>{item.name} {item.version}</option>)}
-            </select>
-          </label>
-          <div role="group" aria-label="Cost axis scale" className="flex gap-1">
-            <Button kind={logarithmic ? 'primary' : 'ghost'} aria-pressed={logarithmic} disabled={costDomain.hasZeroCost}
-              aria-describedby={costDomain.hasZeroCost ? axisHelpId : undefined} onClick={() => setPreferLog(true)}>Log</Button>
-            <Button kind={logarithmic ? 'ghost' : 'primary'} aria-pressed={!logarithmic} onClick={() => setPreferLog(false)}>Linear</Button>
+    <section data-testid="helper-pareto-chart" aria-labelledby={headingId} className="space-y-4 text-xs text-ctp-text">
+      <div className="space-y-1">
+        <div className="flex flex-wrap items-end justify-between gap-2">
+          <h4 id={headingId} className="self-center text-[13px] font-semibold">Helper preset Pareto curves</h4>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="flex items-center gap-2">
+              Benchmark
+              <select className={settingsInput} value={benchmark?.id ?? ''} disabled={!benchmark}
+                onChange={(event) => {
+                  setOwnBenchmarkId(event.currentTarget.value);
+                  onBenchmarkChange?.(event.currentTarget.value);
+                  setSelection(undefined);
+                  setSaveNotice(undefined);
+                  clearLandscape();
+                }}>
+                {catalog.benchmarks.map((item) => <option key={item.id} value={item.id}>{item.name} {item.version}</option>)}
+              </select>
+            </label>
+            <div role="group" aria-label="Cost axis scale" className="flex gap-1">
+              <Button kind={logarithmic ? 'primary' : 'ghost'} aria-pressed={logarithmic} disabled={costDomain.hasZeroCost}
+                aria-describedby={costDomain.hasZeroCost ? axisHelpId : undefined} onClick={() => setPreferLog(true)}>Log</Button>
+              <Button kind={logarithmic ? 'ghost' : 'primary'} aria-pressed={!logarithmic} onClick={() => setPreferLog(false)}>Linear</Button>
+            </div>
           </div>
         </div>
+        <p className={settingsHelp}>
+          {benchmark ? `${benchmarkName} · ${benchmark.metric} · ${benchmark.taskCount} tasks · Snapshot ${benchmark.snapshotDate}` : 'No benchmark dataset is available.'}
+        </p>
+        {remoteHostName && <p className={settingsHelp}>Comparing presets for {remoteHostName} against viewer-bundled benchmarks ({catalog.asOf})</p>}
+        {costDomain.hasZeroCost && <p id={axisHelpId} className={settingsHelp}>A visible result costs $0.00 per task. Zero cannot be shown on a log scale.</p>}
       </div>
-      {costDomain.hasZeroCost && <p id={axisHelpId} className={settingsHelp}>A visible result costs $0.00 per task. Zero cannot be shown on a log scale.</p>}
-      <div className="space-y-1 rounded-md border border-surface-1 bg-surface-0/40 p-2.5 text-ctp-subtext0">
-        {remoteHostName && <p>Comparing presets for {remoteHostName} against viewer-bundled benchmarks ({catalog.asOf})</p>}
-        {benchmark ? (
-          <>
-            <p className="text-ctp-text">{benchmarkName} · {benchmark.metric} · {benchmark.taskCount} tasks · Snapshot {benchmark.snapshotDate}</p>
-            <p>Harness: {benchmark.harnessSummary}</p>
-            <p>Cost methodology: {benchmark.costMethodology} · Denominator: {benchmark.costDenominator}</p>
-            <p className="flex flex-wrap gap-x-3">
-              {benchmark.sources.map(({ label, url }) => <a key={`${label}/${url}`} href={url} target="_blank" rel="noreferrer" className="text-ctp-blue underline">{label}</a>)}
+      {tunable.length > 0 && (
+        <TabList label="Providers to chart" idPrefix={tabsId} value={tuned ?? ALL_PROVIDERS} className="flex flex-wrap gap-1" tabClassName={tabClass}
+          options={[{ id: ALL_PROVIDERS, label: 'All providers' }, ...tunable.map((provider) => ({ id: provider, label: providerName(provider) }))]}
+          onChange={(next) => openProvider(next === ALL_PROVIDERS ? undefined : next)} />
+      )}
+      <div {...(tunable.length ? tabPanelProps(tabsId, tuned ?? ALL_PROVIDERS) : {})} className="space-y-4">
+        {tuned !== undefined && tunedSeries && (
+          <div className="flex flex-wrap items-center gap-2" data-testid="helper-pareto-tuning">
+            <svg viewBox="-9 -9 18 18" aria-hidden="true" className={`h-4 w-4 shrink-0 ${providerStyle(tuned).color}`}><ProviderMarker shape={providerStyle(tuned).shape} /></svg>
+            <p className="min-w-0 flex-1">
+              <span className="font-medium">{providerName(tuned)}</span>
+              <span className="text-ctp-subtext0">{tunedStatus && ` · ${tunedStatus}`} · {coverageSummary(tunedSeries.coverage, benchmarkName)}</span>
             </p>
-          </>
-        ) : <p>No benchmark dataset is available.</p>}
-        <p>Public benchmarks are advisory. They do not affect Auto selection or use local quota and runtime telemetry.</p>
-      </div>
-      <div role="group" aria-label="Provider visibility" className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-        {providers.map(([provider, providerView]) => {
-          const visibleSeries = view.providers.find((item) => item.provider === provider);
-          const coverage = visibleSeries?.coverage ?? buildParetoView({
-            providers: inputs.filter((input) => input.provider === provider), benchmark: benchmark ?? emptyBenchmark, preview,
-          }).providers[0].coverage;
-          const style = providerStyle(provider);
-          const status = [
-            providerView.autoEligible && providerView.enabled === false && 'Disabled',
-            providerView.autoEligible && providerView.available === false && 'Unavailable',
-            !providerView.autoEligible || providerView.autoCandidate === false || (providerDescriptor(provider)?.helperRouting.allowSetting === 'copilotAuto' && !copilotAuto)
-              ? 'Excluded from Auto' : isLastResortProvider(provider) && 'Last resort',
-          ].filter(Boolean).join(' · ');
-          return (
-            <button key={provider} type="button" aria-pressed={!!visibleSeries}
-              onClick={() => toggleProvider(provider)} data-shape={style.shape}
-              className={`focus-ring flex items-start gap-2 rounded-md border border-surface-1 p-2 text-left ${visibleSeries ? 'bg-surface-0' : 'text-ctp-subtext0'}`}>
-              <svg viewBox="-9 -9 18 18" aria-hidden="true" className={`h-4 w-4 shrink-0 ${style.color}`}><ProviderMarker shape={style.shape} /></svg>
-              <span>
-                <span className="font-medium">{providerName(provider)}</span>{status && <span> · {status}</span>}
-                <span className="block text-ctp-subtext0">{coverageText(coverage)}</span>
-              </span>
-            </button>
-          );
-        })}
-      </div>
-      <div role="group" aria-label="Compare difficulty tiers" className="flex flex-wrap gap-1.5">
-        {AUTO_LEVELS.map((level) => (
-          <Button key={level} kind={activeTier === level ? 'primary' : 'ghost'} aria-pressed={tier === level}
-            onMouseEnter={() => setHoverTier(level)} onMouseLeave={() => setHoverTier(undefined)}
-            onFocus={() => setFocusTier(level)} onBlur={() => setFocusTier(undefined)} onClick={() => setTier(level)}>
-            {TIERS[level]}
-          </Button>
-        ))}
-      </div>
-      {baseline && (
-        <div className="rounded-md border border-surface-1 px-2.5 py-2" data-testid="helper-pareto-comparison">
-          <p className="font-medium">{TIERS[activeTier]} comparison · Baseline: {providerName(baseline.provider)}</p>
-          <ul className="mt-1 space-y-0.5 text-ctp-subtext0">
-            {comparisons.map(({ provider, costRatio, successDeltaPp, sameHarness, sameCostBasis }, index) => {
-              const baseEntry = baseline.points[tierIndex].match.entry;
-              const entry = view.providers[index].points[tierIndex].match.entry;
-              const harness = baseEntry && entry ? (sameHarness ? 'Same harness' : 'Different harness') : 'Harness: Unavailable';
-              const basis = baseEntry && entry && baseEntry.costBasis !== 'unavailable' && entry.costBasis !== 'unavailable'
-                ? (sameCostBasis ? 'Same cost basis' : 'Different cost basis') : 'Cost basis: Unavailable';
+            <Button kind="quiet" onClick={() => openProviderFromPanel(undefined)}>Back to all providers</Button>
+          </div>
+        )}
+        <SuboptimalAlert choices={suboptimal} tuning={tuned !== undefined} onPreviewOptimize={onPreviewOptimize}
+          onTune={({ provider, tiers }) => openProviderFromPanel(provider, tiers[0])} />
+        {tuned === undefined ? (
+          <div role="group" aria-label="Provider visibility" className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {providers.map(([provider, providerView]) => {
+              const visibleSeries = view.providers.find((item) => item.provider === provider);
+              const coverage = visibleSeries?.coverage ?? buildParetoView({
+                providers: inputs.filter((input) => input.provider === provider), benchmark: benchmark ?? emptyBenchmark, preview,
+              }).providers[0].coverage;
+              const style = providerStyle(provider);
+              const status = providerStatus(provider, providerView, copilotAuto);
               return (
-                <li key={provider}>
-                  {providerName(provider)} · Cost ratio: {costRatio === null ? UNAVAILABLE : `${number.format(costRatio)}×`}
-                  {` · ${metricLabel} delta: `}{successDeltaPp === null ? UNAVAILABLE : `${successDeltaPp > 0 ? '+' : ''}${number.format(successDeltaPp)} pp`}
-                  {' · '}{harness} · {basis}
-                </li>
+                <button key={provider} type="button" aria-pressed={!!visibleSeries}
+                  onClick={() => toggleProvider(provider)} data-shape={style.shape}
+                  className={`focus-ring flex items-start gap-2 rounded-md border border-surface-1 p-2 text-left ${visibleSeries ? 'bg-surface-0/30' : 'text-ctp-subtext0 opacity-70'}`}>
+                  <svg viewBox="-9 -9 18 18" aria-hidden="true" className={`h-4 w-4 shrink-0 ${style.color}`}><ProviderMarker shape={style.shape} hollow={!visibleSeries} /></svg>
+                  <span>
+                    <span className="font-medium">{providerName(provider)}</span>{status && <span className="text-ctp-subtext0"> · {status}</span>}
+                    <span className="block text-ctp-subtext0">{coverageSummary(coverage, benchmarkName)}</span>
+                  </span>
+                </button>
               );
             })}
-          </ul>
-        </div>
-      )}
-      <Plot view={view} currentView={currentView} landscape={landscape} landscapeKey={landscapePoint?.key} pinnedKey={pinnedKey}
-        landscapeUse={landscapeUse} costDomain={costDomain}
-        onLandscapeHover={setHoverKey} onLandscapeFocus={setFocusKey} onLandscapePin={setPinnedKey} onLandscapeDismiss={clearLandscape}
-        metricLabel={metricLabel} logarithmic={logarithmic} activeTier={activeTier} inspected={inspected?.point}
-        onPointFocus={setTier}
-        onInspect={(point) => { inspectionTrigger.current = document.activeElement; inspect(point); }} onDismiss={() => setSelection(undefined)} />
-      {landscapeCosts.length > 0 && (
-        <div className="min-h-[52px] space-y-0.5 text-ctp-subtext0" data-testid="helper-pareto-landscape-detail">
-          {landscapePoint ? (
-            <>
-              <p className="font-medium text-ctp-text">{entryName(landscapePoint.entry)} · {providerName(landscapePoint.provider)}</p>
-              <p>{metricLabel}: {formatSuccess(landscapePoint.entry)} · Approx. cost/task: {formatCost(landscapePoint.entry.costUsdPerTask)} · {standingText(landscapePoint, metricLabel)}</p>
-              <p>{landscapeUse(landscapePoint) ?? 'Not selected for a tier'} · {availabilityText(landscapePoint)}</p>
-            </>
-          ) : (
-            <p>
-              Small marks are every benchmarked model and effort. Filled marks are on that CLI’s Pareto frontier, joined by a faint guide line.
-              Hollow marks are beaten by a cheaper or higher-scoring result on the same CLI. Point at, focus or select any mark for its details.
-            </p>
+          </div>
+        ) : assigning ? (
+          <div className="space-y-1.5">
+            <div role="group" aria-label="Difficulty to assign" className="grid grid-cols-2 gap-1.5 sm:grid-cols-5">
+              {AUTO_LEVELS.filter((level) => tunedCells?.[level]).map((level) => {
+                const effective = tunedCells?.[level].effective;
+                return (
+                  <button key={level} type="button" aria-pressed={tier === level} disabled={!tunedCells?.[level].editable}
+                    onClick={() => { setTier(level); setSaveNotice(undefined); }}
+                    className={`focus-ring min-w-0 rounded-md border px-2.5 py-1.5 text-left disabled:opacity-50 ${tier === level ? 'border-ctp-accent bg-surface-0' : 'border-surface-1 hover:bg-surface-0/60'}`}>
+                    <span className="block font-medium">{TIERS[level]}</span>{' '}
+                    <span className="block break-words text-ctp-subtext0">{effective ? choiceName(effective.model, effective.effort) : UNAVAILABLE}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <p className={settingsHelp}>Choose a difficulty, then select a mark on the chart to use that model and effort for it. It’s saved right away.</p>
+          </div>
+        ) : (
+          <p className={settingsHelp}>This chart only shows results here. To change a preset, use the preset controls on this page.</p>
+        )}
+        <Plot view={view} currentView={currentView} detailed={tuned !== undefined} landscape={candidates} landscapeKey={landscapePoint?.key}
+          landscapePressed={(point) => (assigning ? usesNow(point) : pinnedKey === point.key)}
+          landscapeAction={(point) => {
+            const action = assignment(point);
+            return action && { text: action.text, disabled: !action.cell || assignDisabled };
+          }}
+          landscapeUse={landscapeUse} costDomain={costDomain}
+          onLandscapeHover={setHoverKey} onLandscapeFocus={setFocusKey} onLandscapeActivate={activate} onLandscapeDismiss={clearLandscape}
+          metricLabel={metricLabel} logarithmic={logarithmic} activeTier={comparing ? activeTier : assigning ? tier : undefined} inspected={inspected?.point}
+          onPointFocus={setTier}
+          onInspect={(point) => { inspectionTrigger.current = document.activeElement; inspect(point); }} onDismiss={() => setSelection(undefined)} />
+        {costs.length > 0 && (
+          <div className="min-h-[52px] space-y-0.5 text-ctp-subtext0" data-testid="helper-pareto-landscape-detail">
+            {landscapePoint ? (
+              <>
+                <p className="font-medium text-ctp-text">{entryName(landscapePoint.entry)} · {providerName(landscapePoint.provider)}</p>
+                <p>{metricLabel}: {formatSuccess(landscapePoint.entry)} · Approx. cost/task: {formatCost(landscapePoint.entry.costUsdPerTask)} · {standingText(landscapePoint, metricLabel)}</p>
+                <p>{landscapeUse(landscapePoint) ?? 'Not selected for a tier'} · {availabilityText(landscapePoint)}</p>
+                {landscapeAssignment && <p>{landscapeAssignment.text}</p>}
+              </>
+            ) : tuned === undefined ? (
+              <p>Each mark is a model your difficulties use now. Point at one for its score and cost, or select it to inspect. Open a provider to see its other models.</p>
+            ) : (
+              <p>
+                Labeled marks are your difficulties. Small filled marks are on this CLI’s Pareto frontier, and hollow ones are beaten by a cheaper or
+                higher-scoring result. The faintest aren’t in its model list.
+              </p>
+            )}
+          </div>
+        )}
+        <div className="space-y-1 text-ctp-subtext0 empty:hidden">
+          {unplotted > 0 && (
+            <p>{unplotted === 1 ? '1 result has' : `${unplotted} results have`} no known score or cost, so the chart leaves {unplotted === 1 ? 'it' : 'them'} out. Show all benchmarked models to see {unplotted === 1 ? 'it' : 'them'}.</p>
+          )}
+          {currentView && view.providers.some(({ points }) => points.some(({ pending: isPending }) => isPending)) && (
+            <p>The dotted path with hollow marks is what presets use now. The solid path is the preview.</p>
+          )}
+          {view.providers.some(({ segments }) => segments.some(({ regression }) => regression)) && <p>Dashed segments: {regressionWarning(metricLabel)}.</p>}
+          {view.dominations.length > 0 && (
+            <p>Dotted rings mark strictly dominated tiers. A comparable tier costs less or has a higher {metricLabel.toLowerCase()}, without a trade-off.</p>
           )}
         </div>
-      )}
-      {currentView && view.providers.some(({ points }) => points.some(({ pending }) => pending)) && (
-        <p className="text-ctp-subtext0">The dotted path with hollow marks is what presets use now. The solid path is the preview.</p>
-      )}
-      {view.providers.some(({ segments }) => segments.some(({ regression }) => regression)) && (
-        <p className="text-ctp-yellow">Dashed segments: {regressionWarning(metricLabel)}.</p>
-      )}
-      {view.dominations.length > 0 && (
-        <p className="text-ctp-red">Dotted rings mark strictly dominated tiers. A comparable tier costs less or has a higher {metricLabel.toLowerCase()}, without a trade-off.</p>
-      )}
-      <div aria-live="polite" aria-atomic="true" role="status" className="text-ctp-subtext0">
-        {pending && <p>{pending}</p>}
-        {inspected && <p>Inspecting {pointName(inspected.point)}.</p>}
-      </div>
-      <section ref={panel} tabIndex={-1} aria-labelledby={inspectionId} hidden={!inspected}
-        className="space-y-2 rounded-md border border-surface-1 bg-surface-0 p-2.5"
-        onKeyDown={(event) => { if (event.key === 'Escape') dismiss(); }}>
-        <div className="flex items-center justify-between gap-2">
-          <h5 id={inspectionId} className="font-semibold">Preset inspection{inspected ? ` · ${pointName(inspected.point)}` : ''}</h5>
-          <Button kind="quiet" onClick={dismiss}>Dismiss inspection</Button>
+        <div aria-live="polite" aria-atomic="true" role="status" className="text-ctp-subtext0">
+          {pending && <p>{pending}</p>}
+          {!pending && saveNotice && <p>{saveNotice}</p>}
+          {inspected && <p>Inspecting {pointName(inspected.point)}.</p>}
         </div>
-        {related.map(({ point, warnings, provenance: source, resolvedModel }) => {
-          const entry = point.match.entry;
-          const goTo = jump(point);
-          return (
-            <div key={pointKey(point)} className="space-y-1 border-t border-surface-1 pt-2">
-              {related.length > 1 && <h6 className="font-medium">{TIERS[point.tier]}</h6>}
-              <PointModel point={point} resolvedModel={resolvedModel} />
-              <p>{metricLabel}: {formatSuccess(entry)} · Approx. cost/task: {formatCost(entry?.costUsdPerTask)} · Cost basis: {entry ? COST_BASIS[entry.costBasis] : UNAVAILABLE}</p>
-              <p>Harness: {entry?.harness ?? UNAVAILABLE} · {source}</p>
-              {entry && <p>Benchmark run: {entry.canonicalModelId} · {entry.effort} effort · <a href={entry.sourceUrl} target="_blank" rel="noreferrer" className="text-ctp-blue underline">Benchmark source</a></p>}
-              <PointWarnings warnings={warnings} />
-              {goTo && <Button kind="quiet" aria-label={`Go to preset: ${pointName(point)}`} onClick={() => goTo(point.provider, point.tier)}>Go to preset</Button>}
-            </div>
-          );
-        })}
-      </section>
-      <Button ref={dataToggle} onClick={() => setShowTable((visible) => !visible)} aria-expanded={showTable} aria-controls={showTable ? tableId : undefined}>
-        {showTable ? 'Hide data' : 'Show data'}
-      </Button>
-      {showTable && <BenchmarkTable id={tableId} rows={rows} metricLabel={metricLabel} jump={jump}
-        onInspect={(point, trigger) => {
-          inspectionTrigger.current = trigger;
-          flushSync(() => inspect(point));
-          panel.current?.focus();
-        }}
-        caption={benchmark ? `${benchmarkName} · ${benchmark.snapshotDate} · ${benchmark.harnessSummary}` : 'Helper presets · No benchmark dataset available'} />}
-      {benchmark && (
-        <div className="space-y-2">
-          <Button onClick={() => setShowLandscape((visible) => !visible)} aria-expanded={showLandscape} aria-controls={showLandscape ? landscapeTableId : undefined}>
-            {showLandscape ? 'Hide all benchmarked models' : 'Show all benchmarked models'}
+        <section ref={panel} tabIndex={-1} aria-labelledby={inspectionId} hidden={!inspected}
+          className="space-y-2 rounded-md border border-surface-1 bg-surface-0/30 p-3"
+          onKeyDown={(event) => { if (event.key === 'Escape') dismiss(); }}>
+          <div className="flex items-center justify-between gap-2">
+            <h5 id={inspectionId} className="font-semibold">Preset inspection{inspected ? ` · ${pointName(inspected.point)}` : ''}</h5>
+            <Button kind="quiet" onClick={dismiss}>Dismiss inspection</Button>
+          </div>
+          {related.map(({ point, warnings, provenance: source, resolvedModel }) => {
+            const entry = point.match.entry;
+            const goTo = jump(point);
+            return (
+              <div key={pointKey(point)} className="space-y-1 border-t border-surface-1 pt-2">
+                {related.length > 1 && <h6 className="font-medium">{TIERS[point.tier]}</h6>}
+                <PointModel point={point} resolvedModel={resolvedModel} />
+                <p>{metricLabel}: {formatSuccess(entry)} · Approx. cost/task: {formatCost(entry?.costUsdPerTask)} · Cost basis: {entry ? COST_BASIS[entry.costBasis] : UNAVAILABLE}</p>
+                <p>Harness: {entry?.harness ?? UNAVAILABLE} · {source}</p>
+                {entry && <p>Benchmark run: {entry.canonicalModelId} · {entry.effort} effort · <a href={entry.sourceUrl} target="_blank" rel="noreferrer" className="text-ctp-blue underline">Benchmark source</a></p>}
+                <PointWarnings warnings={warnings} />
+                {goTo && <Button kind="quiet" aria-label={`Go to preset: ${pointName(point)}`} onClick={() => goTo(point.provider, point.tier)}>Go to preset</Button>}
+              </div>
+            );
+          })}
+        </section>
+        <div className="flex flex-wrap gap-2">
+          <Button ref={dataToggle} onClick={() => setShowTable((visible) => !visible)} aria-expanded={showTable} aria-controls={showTable ? tableId : undefined}>
+            {showTable ? 'Hide data' : 'Show data'}
           </Button>
-          {showLandscape && <LandscapeTable id={landscapeTableId} landscape={landscape} metricLabel={metricLabel} benchmarkName={benchmarkName} use={landscapeUse} />}
+          {benchmark && (
+            <Button onClick={() => setShowLandscape((visible) => !visible)} aria-expanded={showLandscape} aria-controls={showLandscape ? landscapeTableId : undefined}>
+              {showLandscape ? 'Hide all benchmarked models' : 'Show all benchmarked models'}
+            </Button>
+          )}
+          {tuned === undefined && baseline && (
+            <Button onClick={() => setShowComparison((visible) => !visible)} aria-expanded={showComparison} aria-controls={showComparison ? comparisonId : undefined}>
+              {showComparison ? 'Hide comparison' : 'Compare providers'}
+            </Button>
+          )}
         </div>
-      )}
+        {comparing && baseline && (
+          <div id={comparisonId} className="space-y-2">
+            <div role="group" aria-label="Compare difficulty tiers" className="flex flex-wrap gap-1.5">
+              {AUTO_LEVELS.map((level) => (
+                <Button key={level} kind={activeTier === level ? 'primary' : 'ghost'} aria-pressed={tier === level}
+                  onMouseEnter={() => setHoverTier(level)} onMouseLeave={() => setHoverTier(undefined)}
+                  onFocus={() => setFocusTier(level)} onBlur={() => setFocusTier(undefined)} onClick={() => setTier(level)}>
+                  {TIERS[level]}
+                </Button>
+              ))}
+            </div>
+            <div className="rounded-md border border-surface-1 bg-surface-0/30 p-3" data-testid="helper-pareto-comparison">
+              <p className="font-medium">{TIERS[activeTier]} comparison · Baseline: {providerName(baseline.provider)}</p>
+              <ul className="mt-1 space-y-0.5 text-ctp-subtext0">
+                {comparisons.map(({ provider, costRatio, successDeltaPp, sameHarness, sameCostBasis }, index) => {
+                  const baseEntry = baseline.points[tierIndex].match.entry;
+                  const entry = view.providers[index].points[tierIndex].match.entry;
+                  const harness = baseEntry && entry ? (sameHarness ? 'Same harness' : 'Different harness') : 'Harness: Unavailable';
+                  const basis = baseEntry && entry && baseEntry.costBasis !== 'unavailable' && entry.costBasis !== 'unavailable'
+                    ? (sameCostBasis ? 'Same cost basis' : 'Different cost basis') : 'Cost basis: Unavailable';
+                  return (
+                    <li key={provider}>
+                      {providerName(provider)} · Cost ratio: {costRatio === null ? UNAVAILABLE : `${number.format(costRatio)}×`}
+                      {` · ${metricLabel} delta: `}{successDeltaPp === null ? UNAVAILABLE : `${successDeltaPp > 0 ? '+' : ''}${number.format(successDeltaPp)} pp`}
+                      {' · '}{harness} · {basis}
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          </div>
+        )}
+        {showTable && <BenchmarkTable id={tableId} rows={rows} metricLabel={metricLabel} jump={jump}
+          onInspect={(point, trigger) => {
+            inspectionTrigger.current = trigger;
+            flushSync(() => inspect(point));
+            panel.current?.focus();
+          }}
+          caption={benchmark ? `${benchmarkName} · ${benchmark.snapshotDate} · ${benchmark.harnessSummary}` : 'Helper presets · No benchmark dataset available'} />}
+        {benchmark && showLandscape && (
+          <LandscapeTable id={landscapeTableId} landscape={landscape} metricLabel={metricLabel} benchmarkName={benchmarkName} use={landscapeUse}
+            assign={assigning ? {
+              tier, disabled: assignDisabled, onAssign: assign,
+              state: (point) => (assignment(point)?.cell ? 'assignable' : usesNow(point) ? 'current' : 'unavailable'),
+            } : undefined} />
+        )}
+      </div>
+      <div className="space-y-1.5 text-ctp-subtext0">
+        <p>Public benchmarks are advisory. They do not affect Auto selection or use local quota and runtime telemetry.</p>
+        {benchmark && (
+          <details>
+            <summary className="focus-ring w-fit cursor-pointer rounded">About this benchmark</summary>
+            <div className="mt-1.5 space-y-1">
+              <p>Harness: {benchmark.harnessSummary}</p>
+              <p>Cost methodology: {benchmark.costMethodology} · Denominator: {benchmark.costDenominator}</p>
+              <p className="flex flex-wrap gap-x-3">
+                {benchmark.sources.map(({ label, url }) => <a key={`${label}/${url}`} href={url} target="_blank" rel="noreferrer" className="text-ctp-blue underline">{label}</a>)}
+              </p>
+            </div>
+          </details>
+        )}
+      </div>
     </section>
   );
 }
