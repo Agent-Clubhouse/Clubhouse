@@ -82,6 +82,6 @@ Press `⌘N` to give a quick agent a one-line job in the project you're looking 
 
 Each project remembers its selected agent. Each agent keeps its own panel state.
 
-## The classic layout
+## If you used the classic layout
 
-The layout from before 1.0, with its rail of projects and agent column, is still there for now. Turn on **Classic layout** in **Settings > Display & UI**, under **Layout**, and restart Clubhouse. The classic layout will go away in a future update.
+The classic layout, with its rail of projects and agent column, has been removed. [Coming from classic](#help:coming-from-classic) says where things went.

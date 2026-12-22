@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { HELP_SECTIONS, CHROME_HELP_SECTIONS, GROUP_PROJECT_TOPICS } from './help-content';
+import { HELP_SECTIONS, GROUP_PROJECT_TOPICS } from './help-content';
 
 describe('Group projects and Handoffs refresh (#3552, #3898)', () => {
-  const find = (id: string) => [...HELP_SECTIONS, ...CHROME_HELP_SECTIONS].flatMap((s) => s.topics).concat(GROUP_PROJECT_TOPICS).find((t) => t.id === id)!.content;
+  const find = (id: string) => HELP_SECTIONS.flatMap((s) => s.topics).find((t) => t.id === id)!.content;
 
   it('says what lead and admin can do, and names the group switches and Post notifications', () => {
     const content = find('group-projects');

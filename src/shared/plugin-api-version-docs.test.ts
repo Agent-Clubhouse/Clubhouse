@@ -30,7 +30,7 @@ describe('plugin API versions in the docs match the code', () => {
     expect(doc).not.toMatch(/\| v\d+\.\d+ \| wip \|/);
   });
 
-  it.each(['plugins-creating.md', 'plugins-creating.chrome.md'])('help %s names the loadable versions', (file) => {
+  it.each(['plugins-creating.chrome.md'])('help %s names the loadable versions', (file) => {
     const text = read(path.join('src/renderer/features/help/content', file));
     const loads = SUPPORTED_PLUGIN_API_VERSIONS.map(fmt);
     expect(text).toContain(`Clubhouse loads ${loads.slice(0, -1).join(', ')} and ${loads[loads.length - 1]}`);

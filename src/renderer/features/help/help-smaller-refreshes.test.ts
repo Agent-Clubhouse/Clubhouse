@@ -1,9 +1,9 @@
 import { describe, it, expect } from 'vitest';
-import { HELP_SECTIONS, CHROME_HELP_SECTIONS } from './help-content';
+import { HELP_SECTIONS } from './help-content';
 
 describe('Smaller refreshes (#3901)', () => {
-  const all = () => [...HELP_SECTIONS, ...CHROME_HELP_SECTIONS].flatMap((s) => s.topics);
-  const chrome = (id: string) => CHROME_HELP_SECTIONS.flatMap((s) => s.topics).find((t) => t.id === id)!.content;
+  const all = () => HELP_SECTIONS.flatMap((s) => s.topics);
+  const chrome = (id: string) => HELP_SECTIONS.flatMap((s) => s.topics).find((t) => t.id === id)!.content;
 
   it('updates themes, updates, troubleshooting and plugins to what ships', () => {
     expect(chrome('settings-themes')).toContain('**Search themes**');

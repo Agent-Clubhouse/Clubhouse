@@ -11,7 +11,6 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
-import { HelpSearchInput } from './help/HelpSearchInput';
 import { CommandPaletteInput } from './command-palette/CommandPaletteInput';
 
 // ── CommandPaletteStore mock ───────────────────────────────────────────────
@@ -33,19 +32,6 @@ function assertNoAdHocFocusPattern(el: HTMLElement): void {
   expect(cls, 'should not contain focus:border-ctp-accent').not.toContain('focus:border-ctp-accent');
   expect(cls, 'should not contain "outline-none focus:border"').not.toMatch(/outline-none.*focus:border/);
 }
-
-// ─────────────────────────────────────────────────────────────────────────
-// HelpSearchInput
-// ─────────────────────────────────────────────────────────────────────────
-
-describe('HelpSearchInput — focus ring (VQ-FI-01)', () => {
-  it('search input carries focus-ring class (was: bare outline-none)', () => {
-    render(<HelpSearchInput query="" onQueryChange={vi.fn()} />);
-    const input = screen.getByPlaceholderText('Search help...');
-    expect(input.className).toContain('focus-ring');
-    assertNoAdHocFocusPattern(input);
-  });
-});
 
 // ─────────────────────────────────────────────────────────────────────────
 // CommandPaletteInput  (WCAG zero-indicator fix)

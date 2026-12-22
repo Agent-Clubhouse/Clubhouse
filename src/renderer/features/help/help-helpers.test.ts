@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { HELP_SECTIONS, CHROME_HELP_SECTIONS } from './help-content';
+import { HELP_SECTIONS } from './help-content';
 
-describe('Helpers and Smart routing in the new layout (#3896)', () => {
-  const content = CHROME_HELP_SECTIONS.flatMap((s) => s.topics).find((t) => t.id === 'agents-orchestrated-helpers')!.content;
+describe('Helpers and Smart routing (#3896)', () => {
+  const content = HELP_SECTIONS.flatMap((s) => s.topics).find((t) => t.id === 'agents-orchestrated-helpers')!.content;
 
   it('names the settings, presets and Smart routing rules that ship', () => {
     for (const part of [
@@ -23,9 +23,6 @@ describe('Helpers and Smart routing in the new layout (#3896)', () => {
   });
 
   it('no longer says a CLI near its limit goes last', () => {
-    for (const sections of [HELP_SECTIONS, CHROME_HELP_SECTIONS]) {
-      const text = sections.flatMap((s) => s.topics).find((t) => t.id === 'agents-orchestrated-helpers')!.content;
-      expect(text).not.toContain('close to any of its limits goes last');
-    }
+    expect(content).not.toContain('close to any of its limits goes last');
   });
 });
