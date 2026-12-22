@@ -148,7 +148,10 @@ export interface ChatAgentRuntimeOptions {
   beforeInput?: () => void;
   /** Continue this native session on start. */
   resumeNativeSessionId?: string;
-  /** `startSession` continues the latest native session without an id, so the run counts as resumed. */
+  /**
+   * The first `startSession` continues the latest native session without an id,
+   * so that session counts as resumed. One opened by clearContext() is fresh.
+   */
   continueLatest?: boolean;
   /** Clubhouse chat session to continue (keeps the transcript's sequence going). */
   sessionId?: string;
@@ -524,7 +527,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       await activateLocalCausalInput(this.agentId, resumedInputs);
       prepareFederationInputs(this.agentId, resumedInputs, 'prompt', this.sessionId);
     }
-    await this.openSession(this.opts.resumeNativeSessionId, undefined, resumedInputs.length > 0);
+    await this.openSession(this.opts.resumeNativeSessionId, undefined, resumedInputs.length > 0, this.opts.continueLatest);
     if (mission && (typeof mission !== 'string' || mission.trim() !== '')) {
       await this.sendMessage(mission, { source: 'mission', delivery: 'prompt', ...(routed && { routed }), ...(this.opts.beforeInput && { beforeInput: this.opts.beforeInput }) });
     }
@@ -535,7 +538,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     return this.stopRequested;
   }
 
-  private async openSession(resumeNativeSessionId: string | undefined, assertAuthorized?: () => void, initialOriginInput = false): Promise<void> {
+  private async openSession(resumeNativeSessionId: string | undefined, assertAuthorized?: () => void, initialOriginInput = false, continueLatest = false): Promise<void> {
     // A fatal failure let go of the last session; the runtime ends, nothing replaces it.
     if (this.failing) throw new Error('The chat session is ending after a failure.');
     let expected = this.session;
@@ -608,7 +611,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         driver: this.opts.driverId,
         provider: this.opts.provider,
         cwd: this.opts.cwd,
-        resumed: !!resumeNativeSessionId || !!this.opts.continueLatest,
+        resumed: !!resumeNativeSessionId || continueLatest,
         nativeSessionId: this.nativeSessionId,
         level: this.opts.level,
         capabilities: session.capabilities,

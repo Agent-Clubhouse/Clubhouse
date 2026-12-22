@@ -18,6 +18,7 @@ import * as permissionQueue from '../annex-permission-queue';
 import { installationDelivery } from '../mcp-installations/launch-plan';
 import { removeAllChatEventListeners } from './chat-event-bus';
 import { runChatOneShot, startChatOneShot, type ChatOneShotOptions } from './chat-one-shot';
+import { ChatAgentRuntime } from './chat-runtime';
 import { FakeChatDriver, type FakeChatDriverSession } from './fake-chat-driver';
 import { clearChatRuntimes, getAgentRuntime, listChatRuntimes } from './index';
 
@@ -177,6 +178,24 @@ describe('a run that completes', () => {
     expect(result.error).toMatch(error);
     expect(createRuntime).not.toHaveBeenCalled();
     expect(driver.sessions).toHaveLength(0);
+  });
+
+  it('continues the latest session once: a cleared session opens fresh (#5456)', async () => {
+    driver.supportsContinueLatest = true;
+    let runtime: ChatAgentRuntime | undefined;
+    const run = startChatOneShot(options({
+      continueLatest: true,
+      createRuntime: (o) => {
+        runtime = new ChatAgentRuntime(o);
+        return runtime;
+      },
+    }));
+    await missionSent();
+    await runtime?.clearContext();
+    run.cancel();
+    const { events } = await run.result;
+    expect(driver.sessions.map((s) => s.startOptions?.continueLatest)).toEqual([true, undefined]);
+    expect(events.flatMap((e) => (e.type === 'session_started' ? [e.data.resumed] : []))).toEqual([true, false]);
   });
 
   it('does not end on a turn the agent started for its own work', async () => {

@@ -190,8 +190,10 @@ function runtimeOptions(options: ChatOneShotOptions): ChatAgentRuntimeOptions {
   const {
     driver, mission: _mission, signal: _signal, createRuntime: _createRuntime,
     registerRuntime: _registerRuntime, maxEvents: _maxEvents,
-    model, resumeNativeSessionId, ...start
+    model, resumeNativeSessionId, continueLatest, ...start
   } = options;
+  // For the first session only: one opened after clearContext() starts fresh.
+  let latestPending = continueLatest === true;
   return {
     agentId: start.agentId,
     permissionLaunch: { kind: 'ordinary', agentId: start.agentId },
@@ -201,16 +203,21 @@ function runtimeOptions(options: ChatOneShotOptions): ChatAgentRuntimeOptions {
     level: start.level,
     systemPrompt: start.systemPrompt,
     resumeNativeSessionId,
-    ...(start.continueLatest && { continueLatest: true }),
+    ...(continueLatest && { continueLatest: true }),
     // The run ends itself; an idle sleep would look like an exit.
     idleTimeoutMs: 0,
-    startSession: (resumeId, signal) => driver.start({
-      ...start,
-      ...(model && model !== 'default' && { model }),
+    startSession: (resumeId, signal) => {
       // A known id wins over "latest", as for headless.
-      ...(resumeId && { resumeNativeSessionId: resumeId, continueLatest: undefined }),
-      signal,
-    }),
+      const latest = latestPending && !resumeId;
+      latestPending = false;
+      return driver.start({
+        ...start,
+        ...(model && model !== 'default' && { model }),
+        ...(resumeId && { resumeNativeSessionId: resumeId }),
+        ...(latest && { continueLatest: true }),
+        signal,
+      });
+    },
   };
 }
 

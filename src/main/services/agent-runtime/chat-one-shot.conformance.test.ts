@@ -20,14 +20,14 @@ vi.mock('../pty-manager', () => ({ validateSpawnCwd: vi.fn(async () => undefined
 
 import { removeTestTempDir } from '../../../../test/temp-dir';
 import { summarizeHeadlessTranscript } from '../../../shared/headless-transcript';
-import { ClaudeChatDriver } from '../../chat/claude';
+import { ClaudeChatDriver, ClaudeStreamTransport, type ClaudeTransportOptions } from '../../chat/claude';
 import { ClaudeCodeProvider } from '../../orchestrators/claude-code-provider';
 import * as permissionQueue from '../annex-permission-queue';
 import { onAppEvent, resetAppEventBus } from '../app-event-bus';
 import { isHeadless, kill, readTranscript, spawnHeadless } from '../headless-manager';
 import { HeadlessUsageAccumulator } from '../headless-usage';
 import { onChatEvent, removeAllChatEventListeners } from './chat-event-bus';
-import { startChatOneShot, type ChatOneShotHandle, type ChatOneShotResult, type ChatOneShotStatus, type ChatOneShotUsage } from './chat-one-shot';
+import { startChatOneShot, type ChatOneShotHandle, type ChatOneShotOptions, type ChatOneShotResult, type ChatOneShotStatus, type ChatOneShotUsage } from './chat-one-shot';
 
 const FAKE_CLAUDE = path.join(__dirname, '__fixtures__', 'fake-one-shot-claude.mjs');
 const HEADLESS_AGENT = 'conformance-headless';
@@ -152,13 +152,14 @@ async function runHeadless({ level, ...mission }: Mission): Promise<Observed> {
   };
 }
 
-async function runChat(mission: Mission): Promise<{ observed: Observed; result: ChatOneShotResult }> {
+async function runChat(mission: Mission, extra: Partial<ChatOneShotOptions> = {}): Promise<{ observed: Observed; result: ChatOneShotResult }> {
   const cwd = await projectDir('chat');
   let spoke = false;
   onChatEvent((event) => { spoke ||= event.agentId === CHAT_AGENT && event.type === 'agent_message'; });
   const run = startChatOneShot({
     ...mission, ...SHARED, cwd, agentId: CHAT_AGENT, provider: 'claude-code', binaryPath: binary,
     driver: new ClaudeChatDriver('claude_stream_json'),
+    ...extra,
   });
   chatRun = run;
   if (mission.mission === 'wait') {
@@ -242,5 +243,42 @@ describe('one-shot chat runs match headless runs (Claude)', () => {
 
     expect(headless).toEqual({ status: 'cancelled', exitCode: 143, summary: 'Working on it', tools: [], files: { 'started.txt': 'started' } });
     expect(chat).toEqual(headless);
+  });
+});
+
+/** The real Claude driver over its real stream-json transport, noting what each transport is given. */
+function recordingDriver(seen: ClaudeTransportOptions[]): ClaudeChatDriver {
+  return new ClaudeChatDriver('claude_stream_json', {
+    createTransport: (_id, options) => {
+      seen.push(options);
+      return new ClaudeStreamTransport(options);
+    },
+  });
+}
+
+describe('one-shot session options reach the Claude transport (#5456)', () => {
+  it('persistSession: false, and the run completes', async () => {
+    const seen: ClaudeTransportOptions[] = [];
+    const { result } = await runChat({ mission: 'write', level: 'auto' }, { driver: recordingDriver(seen), persistSession: false });
+
+    expect(result).toMatchObject({ status: 'completed', exitCode: 0, summary: 'Wrote notes.txt' });
+    expect(seen).toHaveLength(1);
+    expect(seen[0].persistSession).toBe(false);
+    expect(seen[0]).not.toHaveProperty('continueLatest');
+  });
+
+  it('continueLatest: true, marked resumed, with no cost of its own for the first turn', async () => {
+    const seen: ClaudeTransportOptions[] = [];
+    const { result } = await runChat({ mission: 'write', level: 'auto' }, { driver: recordingDriver(seen), continueLatest: true });
+
+    expect(result).toMatchObject({ status: 'completed', exitCode: 0, summary: 'Wrote notes.txt' });
+    expect(seen).toHaveLength(1);
+    expect(seen[0].continueLatest).toBe(true);
+    expect(seen[0].resume).toBeUndefined();
+    expect(result.events.flatMap((e) => (e.type === 'session_started' ? [e.data.resumed] : []))).toEqual([true]);
+    // The CLI's total includes the earlier conversation, so none of it is the turn's.
+    expect(result.events.flatMap((e) => (e.type === 'turn_ended' ? [e.data.costUsd] : []))).toEqual([undefined]);
+    // The run still reports the session's total, as headless does.
+    expect(result.usage).toEqual(USAGE);
   });
 });
