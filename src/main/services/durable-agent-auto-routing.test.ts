@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { accessLevelsFor, savedAccess, type AccessLevel } from '../../shared/agent-access';
 import { executionPolicyReason, hasExecutionPolicy, type ExecutionPolicy } from '../../shared/execution-policy';
+import type { ChatRuntimeSettings } from '../../shared/chat';
 import type { DurableAgentConfig, FreeAgentPermissionMode } from '../../shared/types';
 import type { QuotaView } from '../../shared/helper-routing';
+import { CHAT_DRIVER_PREFERENCE_CASES, RUNTIME_PREFERENCE_CASES } from './dispatcher/__fixtures__/runtime-preference-cases';
 import type { AutoLevelResolution } from './helper-routing';
 
 const M = vi.hoisted(() => ({
@@ -15,7 +17,7 @@ const M = vi.hoisted(() => ({
   quotas: new Map<string, QuotaView>(),
   access: 'auto' as 'plan' | 'ask' | 'auto_edit' | 'auto' | 'full_access',
   chatEnabled: true,
-  runtimeMode: { mode: 'chat' as 'chat' | 'terminal', driver: 'sdk' },
+  providerRuntime: {} as ChatRuntimeSettings,
   hasChatDriver: new Map<string, boolean>(),
   permissions: true,
 }));
@@ -60,7 +62,7 @@ vi.mock('./free-agent-settings', () => ({
 
 vi.mock('./chat-runtime-settings', () => ({
   isChatEnabled: vi.fn(() => M.chatEnabled),
-  resolveRuntimeMode: vi.fn(() => M.runtimeMode),
+  getSettings: vi.fn(() => M.providerRuntime),
 }));
 
 vi.mock('./agent-runtime/chat-drivers', () => ({
@@ -74,7 +76,7 @@ vi.mock('./log-service', () => ({
 import { getProvider } from '../orchestrators';
 import { resolveChatDriver } from './agent-runtime/chat-drivers';
 import { readProjectAgentDefaults } from './agent-settings-service';
-import { resolveRuntimeMode } from './chat-runtime-settings';
+import { getSettings as getChatRuntimeSettings } from './chat-runtime-settings';
 import { agentAccess } from './free-agent-settings';
 import { resolveAutoLevel } from './helper-routing';
 import { readProviderQuota } from './provider-quota';
@@ -109,7 +111,7 @@ describe('durable-agent-auto-routing service (#4766)', () => {
     M.access = 'auto';
     M.permissions = true;
     M.chatEnabled = true;
-    M.runtimeMode = { mode: 'chat', driver: 'sdk' };
+    M.providerRuntime = {};
     M.hasChatDriver = new Map([['claude-code', true], ['codex-cli', true], ['copilot-cli', true]]);
     M.presets = new Map<string, AutoLevelResolution>([
       ['claude-code:hard', { ok: true, provider: 'claude-code', level: 'hard', model: 'opus', effort: 'high', source: 'builtin_mapping', fallback: 'none' }],
@@ -264,6 +266,7 @@ describe('durable Auto compatibility through resolveLaunchPlan (#5462)', () => {
     M.coolingDown = new Set();
     M.permissions = true;
     M.chatEnabled = true;
+    M.providerRuntime = {};
     M.hasChatDriver = new Map();
     M.presets = new Map(PROVIDERS.map((p): [string, AutoLevelResolution] => [
       `${p}:hard`, { ok: true, provider: p, level: 'hard', model: 'default', effort: null, source: 'builtin_mapping', fallback: 'none' },
@@ -275,9 +278,6 @@ describe('durable Auto compatibility through resolveLaunchPlan (#5462)', () => {
 
   async function exclusionFor(provider: Provider, config: DurableAgentConfig, legacyMode: FreeAgentPermissionMode = 'auto'): Promise<Exclusion> {
     vi.mocked(agentAccess).mockImplementationOnce((record) => savedAccess(record, legacyMode));
-    vi.mocked(resolveRuntimeMode).mockImplementationOnce((_p, override) => (
-      M.chatEnabled ? { mode: override ?? 'chat' } : { mode: 'terminal' }
-    ));
     const res = await resolveDurableAgentWakeProvider({ agentId: 'agent-1', projectPath: '/proj', config, currentProvider: null });
     expect(res.evaluations).toHaveLength(1);
     return (res.evaluations[0].excluded ?? null) as Exclusion;
@@ -358,12 +358,20 @@ describe('durable Auto compatibility through resolveLaunchPlan (#5462)', () => {
     expect(await exclusionFor(provider, autoConfig(provider, overrides))).toBe(expected);
   });
 
-  it('looks up the chat driver the runtime preference names', async () => {
-    vi.mocked(resolveRuntimeMode).mockReturnValueOnce({ mode: 'chat', driver: 'copilot_sdk' });
-    await resolveDurableAgentWakeProvider({
-      agentId: 'agent-1', projectPath: '/proj', config: autoConfig('copilot-cli', {}), currentProvider: null,
-    });
-    expect(resolveChatDriver).toHaveBeenCalledWith('copilot-cli', 'copilot_sdk');
+  it.each(PROVIDERS)('judges the saved mode and looks up the driver it names on %s', async (provider) => {
+    const cases = [...RUNTIME_PREFERENCE_CASES, ...CHAT_DRIVER_PREFERENCE_CASES].filter((c) => c.provider === provider);
+    expect(cases).toHaveLength(30);
+    M.hasChatDriver = new Map([[provider, false]]); // Refuses exactly the chat preferences.
+    for (const { name, runtimeMode, chatEnabled, providerRuntime, mode, driver } of cases) {
+      M.chatEnabled = chatEnabled;
+      M.providerRuntime = providerRuntime;
+      vi.mocked(resolveChatDriver).mockClear();
+      vi.mocked(getChatRuntimeSettings).mockClear();
+      const config = autoConfig(provider, { access: 'ask', ...(runtimeMode && { runtimeMode }) });
+      expect(await exclusionFor(provider, config), name).toBe(mode === 'chat' ? 'incompatible_runtime' : null);
+      expect(vi.mocked(resolveChatDriver).mock.calls, name).toEqual(mode === 'chat' ? [[provider, driver]] : []);
+      expect(getChatRuntimeSettings, name).toHaveBeenCalledTimes(chatEnabled ? 1 : 0);
+    }
   });
 
   it.each<[string, DurableAgentConfig['autoRouting'], 'off' | undefined]>([
@@ -377,7 +385,7 @@ describe('durable Auto compatibility through resolveLaunchPlan (#5462)', () => {
     await resolveDurableAgentWakeProvider({ agentId: 'agent-1', projectPath: '/proj', config, currentProvider: 'claude-code' });
     expect(getProvider).not.toHaveBeenCalled();
     expect(agentAccess).not.toHaveBeenCalled();
-    expect(resolveRuntimeMode).not.toHaveBeenCalled();
+    expect(getChatRuntimeSettings).not.toHaveBeenCalled();
     expect(resolveChatDriver).not.toHaveBeenCalled();
     expect(resolveAutoLevel).not.toHaveBeenCalled();
     expect(readProviderQuota).not.toHaveBeenCalled();

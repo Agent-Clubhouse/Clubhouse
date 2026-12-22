@@ -125,6 +125,7 @@ const R = vi.hoisted(() => ({
   throws: false,
   coolingDown: false,
   mapping: true,
+  /** The CLI has a chat driver, so its default Chat preference can run. */
   runtime: true,
   permissions: true,
   headless: true,
@@ -179,8 +180,8 @@ vi.mock('../telemetry/feature-events', () => ({ helperPresetsChanged: () => unde
 vi.mock('./log-service', () => ({ appLog: () => undefined }));
 vi.mock('./agent-settings-service', () => ({ readProjectAgentDefaults: async () => ({}) }));
 vi.mock('./free-agent-settings', () => ({ agentAccess: () => 'auto' }));
-vi.mock('./chat-runtime-settings', () => ({ isChatEnabled: () => R.runtime, resolveRuntimeMode: () => ({ mode: 'chat', driver: 'sdk' }) }));
-vi.mock('./agent-runtime/chat-drivers', () => ({ resolveChatDriver: () => ({}) }));
+vi.mock('./chat-runtime-settings', () => ({ isChatEnabled: () => true, getSettings: () => ({}) }));
+vi.mock('./agent-runtime/chat-drivers', () => ({ resolveChatDriver: (): object | undefined => (R.runtime ? {} : undefined) }));
 vi.mock('./dispatcher/dispatcher-paths', () => ({ getDispatcherHelpersPath: () => '/project' }));
 vi.mock('../telemetry/helper-decision-ledger', () => ({ forecastHistory: () => [] }));
 vi.mock('./helper-burn-pressure', () => ({ preparePressure: () => undefined }));
