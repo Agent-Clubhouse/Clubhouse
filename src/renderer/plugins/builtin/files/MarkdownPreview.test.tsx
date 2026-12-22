@@ -188,3 +188,16 @@ it('allows only explicit image sources and same-document SVG resources when loca
   expect(container.querySelectorAll('use[href]')).toHaveLength(1);
   expect(container.querySelector('picture, source, video, object, [srcset], [poster], [data]')).toBeNull();
 });
+
+it('sets up code highlighting only once a document has a code block', async () => {
+  vi.resetModules();
+  const fresh = await import('./MarkdownPreview');
+  const { default: hljs } = await import('highlight.js/lib/core');
+
+  fresh.splitMermaidSegments('# No code here');
+  expect(hljs.listLanguages()).toEqual([]);
+
+  const [segment] = fresh.splitMermaidSegments('```ts\nconst x = 1;\n```');
+  expect(segment).toMatchObject({ kind: 'html', html: expect.stringContaining('<span class="hljs-keyword">const</span>') });
+  expect(hljs.listLanguages()).toHaveLength(18);
+});
