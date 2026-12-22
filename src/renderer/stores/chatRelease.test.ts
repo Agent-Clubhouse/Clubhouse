@@ -9,6 +9,7 @@ import { MINIMAL_CHAT_CAPABILITIES } from '../../shared/chat';
 import {
   chatEventCount,
   holdChatItems,
+  KEPT_UNVIEWED_EVENTS,
   KEPT_UNVIEWED_TRANSCRIPTS,
   resetChatItemHolders,
   useChatStore,
@@ -103,6 +104,35 @@ describe('releasing transcripts nobody shows', () => {
       if (!kept.includes(id)) expect(useChatStore.getState().loaded[id]).toBeFalsy();
     }
     open.unmount();
+  });
+
+  it('releases a recently viewed agent once it has run on for a transcript tail with no view', async () => {
+    const live = (from: number, count: number) => act(() => {
+      for (let i = 0; i < count; i++) {
+        useChatStore.getState().applyEvent({ v: 2, agentId: 'busy', sessionId: 'busy-s', seq: from + i, ts: from + i, type: 'tool_call', data: { toolCallId: `c${from + i}`, kind: 'read', title: 'read', status: 'completed' } } as ChatEvent);
+      }
+    });
+    const view = renderHook(() => useChatTranscript('busy', 1500));
+    await vi.waitFor(() => expect(useChatStore.getState().loaded.busy).toBe(true));
+    // On screen it keeps everything, however long it runs.
+    live(10_000, KEPT_UNVIEWED_EVENTS + 1);
+    expect(useChatStore.getState().agents.busy.items.length).toBeGreaterThan(KEPT_UNVIEWED_EVENTS);
+    view.unmount();
+
+    live(20_000, KEPT_UNVIEWED_EVENTS);
+    expect(withItems()).toEqual(['busy']);
+    live(30_000, 1);
+    expect(withItems()).toEqual([]);
+    expect(useChatStore.getState().agents.busy.sessionId).toBe('busy-s');
+    expect(useChatStore.getState().loaded.busy).toBeFalsy();
+
+    // Showing it again reads the transcript, and starts the count over.
+    const again = renderHook(() => useChatTranscript('busy', 1500));
+    await vi.waitFor(() => expect(useChatStore.getState().loaded.busy).toBe(true));
+    expect(withItems()).toEqual(['busy']);
+    again.unmount();
+    live(40_000, 10);
+    expect(withItems()).toEqual(['busy']);
   });
 
   it('an agent never viewed keeps only its session from live events', () => {

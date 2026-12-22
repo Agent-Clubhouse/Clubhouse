@@ -1327,11 +1327,36 @@ export function chatEventCount(agentId: string): number {
 /** How many unviewed agents keep their transcript items: the most recently viewed ones. */
 export const KEPT_UNVIEWED_TRANSCRIPTS = 8;
 
+/**
+ * How many live events a recently viewed agent may get while no view shows it.
+ * Past this its items are released like any other's: the next view would read
+ * only this many back, and a busy agent adds megabytes an hour.
+ */
+export const KEPT_UNVIEWED_EVENTS = CHAT_TRANSCRIPT_TAIL;
+
 /** Mounted views (and summaries) that read each agent's items. */
 const itemHolders = new Map<string, number>();
 
 /** Agents a view held most recently, newest first, at most KEPT_UNVIEWED_TRANSCRIPTS. */
 let recentlyViewed: string[] = [];
+
+/** Live events each recently viewed agent got since a view last held it. */
+const unviewedEvents = new Map<string, number>();
+
+/** Counts a live event for an agent no view holds; after KEPT_UNVIEWED_EVENTS it's no longer recently viewed. */
+function noteUnviewedEvent(agentId: string): void {
+  if (itemHolders.has(agentId) || !recentlyViewed.includes(agentId)) {
+    unviewedEvents.delete(agentId);
+    return;
+  }
+  const count = (unviewedEvents.get(agentId) ?? 0) + 1;
+  if (count <= KEPT_UNVIEWED_EVENTS) {
+    unviewedEvents.set(agentId, count);
+    return;
+  }
+  unviewedEvents.delete(agentId);
+  recentlyViewed = recentlyViewed.filter((id) => id !== agentId);
+}
 
 /** Whether this window releases items at all: initChatRelease (stores/chatRelease.ts) turns it on. */
 let itemReleaseOn = false;
@@ -1360,6 +1385,7 @@ function keepsItems(agentId: string, state: ChatViewState | undefined, loading: 
  */
 export function holdChatItems(agentId: string): () => void {
   itemHolders.set(agentId, (itemHolders.get(agentId) ?? 0) + 1);
+  unviewedEvents.delete(agentId);
   recentlyViewed = [agentId, ...recentlyViewed.filter((id) => id !== agentId)].slice(0, KEPT_UNVIEWED_TRANSCRIPTS);
   releaseUnviewedChatItems();
   let held = true;
@@ -1404,6 +1430,7 @@ export function releaseUnviewedChatItems(): void {
 /** For tests: forget every holder and the recently viewed list. */
 export function resetChatItemHolders(): void {
   itemHolders.clear();
+  unviewedEvents.clear();
   recentlyViewed = [];
 }
 
@@ -1647,6 +1674,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         buffer.push(event);
         return;
       }
+      noteUnviewedEvent(event.agentId);
       const prev = get().agents[event.agentId];
       let next = reduceChatEvent(prev, event);
       if (next === prev) return;
@@ -1675,6 +1703,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       pendingLive.delete(agentId);
       liveEventCounts.delete(agentId);
       lastLoadTail.delete(agentId);
+      unviewedEvents.delete(agentId);
       recentlyViewed = recentlyViewed.filter((id) => id !== agentId);
       set((s) => {
         const agents = { ...s.agents };
