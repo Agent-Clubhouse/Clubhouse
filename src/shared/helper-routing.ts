@@ -744,7 +744,7 @@ export function antigravityAutoQuota(
   options: AntigravityAutoQuotaOptions = {},
 ): QuotaView {
   // Any reading with grouped buckets is projected the same way, so another CLI that reports pools needs no special case (#5689).
-  if ((provider !== 'antigravity-cli' && !quota.buckets?.length) || quota.state === 'unknown') return quota;
+  if ((!providerDescriptor(provider)?.helperRouting.quotaPools && !quota.buckets?.length) || quota.state === 'unknown') return quota;
   const asOf = parseFiniteMs(quota.asOf) ?? NaN;
   const allBuckets = quota.buckets ?? [];
   const targetGroup = options.group

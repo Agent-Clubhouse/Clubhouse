@@ -39,7 +39,7 @@ import {
 import type { UsageLimit } from '../../shared/chat/events';
 import { getProvider } from '../orchestrators';
 import type { OrchestratorId } from '../orchestrators';
-import { ANTIGRAVITY_PROVIDER_ID } from '../../shared/providers/antigravity';
+import { providerDescriptor } from '../../shared/providers/descriptors';
 import { helperAutoCooldown, helperQuotaRead } from '../telemetry/feature-events';
 import { recordQuotaSample } from '../telemetry/helper-usage';
 import { isLoginRequiredError } from './agent-runtime/login-error';
@@ -777,7 +777,7 @@ export function watchSessionQuota(options: { backgroundSampling?: boolean } = {}
     if (!registration?.orchestrator) return;
     // Antigravity's authoritative quota is bucket-structured (`agy_bucket` from `agy usage --json`);
     // merging flattened chat-session windows (`week`/`5h`) would drop group/bucket metadata.
-    if (registration.orchestrator === ANTIGRAVITY_PROVIDER_ID) return;
+    if (providerDescriptor(registration.orchestrator)?.helperRouting.quotaPools) return;
     try {
       const now = Date.now();
       const providerId = registration.orchestrator;

@@ -6,6 +6,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { autoReserve, isAutoReserveProvider, type AutoBudgetPolicy } from '../../../shared/helper-auto-budget';
+import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import { Button } from '../../components/Button';
 import type { UsageSummary, UsageSummaryDays } from '../../../shared/usage-summary';
@@ -119,6 +120,7 @@ export function UsageSettingsView() {
 
   const activeTabInfo = active === 'summary' ? undefined : providers.find((p) => p.id === active);
   const activeProvider = active === 'summary' ? undefined : summary?.providers.find((p) => p.id === active);
+  const usageNote = providerDescriptor(active)?.usageNote;
   const activeCeiling = active !== 'summary' && reservePolicy?.enabled && isAutoReserveProvider(active)
     ? 100 - autoReserve(reservePolicy.reserves, active)
     : undefined;
@@ -161,8 +163,7 @@ export function UsageSettingsView() {
           />
         </SettingsSection>
       )}
-      {active === 'antigravity-cli' && <p className={settingsHelp}>ACP reports context fill rather than per-turn token counts; terminal runs are not metered.</p>}
-      {active === 'copilot-cli' && <p className={settingsHelp}>Terminal runs and plan limits are not reported by the CLI.</p>}
+      {usageNote && <p className={settingsHelp}>{usageNote}</p>}
 
       <SettingsSection title="Tokens used" meta={summary ? `Since ${summary.since} (UTC)` : undefined} actions={period}>
         {summary?.noLines && (
