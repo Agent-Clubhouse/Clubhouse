@@ -32,7 +32,10 @@ async function syncDesktop(dir: string) {
   vi.doMock('../../src/main/services/clubhouse-mcp/binding-manager', () => ({
     bindingManager: { onChange: () => () => {}, getAllBindings: (): [] => [], getBindingsForAgent: (): [] => [] },
   }));
-  vi.doMock('../../src/main/services/clubhouse-mcp/grant-check', () => ({ callerGrants: (): [] => [] }));
+  vi.doMock('../../src/main/services/clubhouse-mcp/grant-check', () => ({
+    callerGrants: (): [] => [],
+    setHandoffParticipantCheck: () => {},
+  }));
   vi.doMock('../../src/main/services/clubhouse-mcp/orchestration-gate', () => ({
     onOrchestrationGateChange: () => () => {}, notifyToolGateChange: () => {},
     isOrchestrationEnabled: () => true, isCrossProjectEnabled: () => true, orchestrationControl: (): OrchestrationControl => 'hands-off',

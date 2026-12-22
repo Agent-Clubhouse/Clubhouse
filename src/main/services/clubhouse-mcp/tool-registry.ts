@@ -18,11 +18,16 @@ import { buildToolKey } from './binding-tool-key';
 import { agentRegistry } from '../agent-registry';
 import { groupProjectRegistry } from '../group-project-registry';
 import { appLog } from '../log-service';
-import { isCrossProjectEnabled, isOrchestrationEnabled, onOrchestrationGateChange } from './orchestration-gate';
-import { dispatcherGateVersion, isDispatcherAgent, isDispatcherChatAgent, isTrackedDispatcher, isTrackedDispatcherChat } from './dispatcher-gate';
-import { isMcpCallerScribe, mcpCallAccess, mcpCallerKind } from './mcp-call-gate';
-import { CROSS_PROJECT_OFF_MESSAGE, MCP_CALLER_UNKNOWN_MESSAGE, ORCHESTRATION_OFF_MESSAGE } from '../../../shared/orchestration-policy';
-import { callerGrants, hasConnectionRead, checkToolGrant, checkToolGrantWithEvidence, checkWireToolGrant, connectionWakeOn, isListable, type GrantCheck, type GrantCheckWire } from './grant-check';
+import { onOrchestrationGateChange } from './orchestration-gate';
+import { dispatcherGateVersion, isDispatcherAgent } from './dispatcher-gate';
+import { isMcpCallerScribe, mcpCallAccess } from './mcp-call-gate';
+import { MCP_CALLER_UNKNOWN_MESSAGE } from '../../../shared/orchestration-policy';
+import {
+  callerGrants, checkToolGrant, checkToolGrantWithEvidence, checkWireToolGrant,
+  connectionWakeOn, DISPATCHER_ONLY_MESSAGE, groupOffersDispatcherActions, isListable, keepsFirstToolList,
+  setDispatcherConnectionCheck, setHandoffParticipantCheck as setGrantHandoffParticipantCheck, toolGroupAllows, toolGroupRefusal,
+  type GrantCheck, type GrantCheckWire, type ToolGroups,
+} from './grant-check';
 import { askFirst, type AskFirstRefusal } from './ask-first';
 import { callKey, callApprovalVersion, type ConsumedCallApproval } from '../grant-requests';
 import { resolveArgTargets, resolveGroupProjectArgs, type ArgTargets } from './arg-targets';
@@ -33,8 +38,6 @@ import { connectionAuthority } from '../connection-grants-store';
 import { localizeAgentArgs } from './agent-addresses';
 import { forwardAgentCall, forwardDispatcherRead, forwardGroupAgentCall, groupCallFollowUpRefusal, forwardWakeAgentCall, wakeCallFollowUpRefusal, remoteMachineOf } from '../annex-agent-calls';
 import { FEDERATION_MANAGEMENT_TOOLS, FEDERATION_READ_TOOLS, federationDirection } from '../dispatcher-federation-policy';
-import { getProvider } from '../../orchestrators';
-import { ANTIGRAVITY_PROVIDER_ID } from '../../../shared/providers/antigravity';
 import { formatAgentAddress, parseAgentAddress } from '../../../shared/agent-address';
 import { remoteFederationController } from '../dispatcher-federation';
 import { getDispatcherPresence } from '../dispatcher-presence';
@@ -44,10 +47,17 @@ import { captureGroupCallRegistration, resetGroupCallRegistrationsForTesting } f
 import { heldMessageApprovalFactory } from '../held-message-approval';
 import { effectiveAgentGrants } from '../agent-grants-service';
 import { getIdentity as getAnnexIdentity } from '../annex-identity';
-
-/** The refusal a Dispatcher tool returns for any other agent. */
-export const DISPATCHER_ONLY_MESSAGE = 'Only the Dispatcher can use this tool.';
 import type { McpRefusalReason } from '../../telemetry/agent-signals';
+
+export {
+  DISPATCHER_ONLY_MESSAGE, keepsFirstToolList, prefersCallWireTool, setDispatcherConnectionCheck,
+  type ToolGroup, type ToolGroups,
+} from './grant-check';
+
+export function setHandoffParticipantCheck(check: (agentId: string) => boolean): void {
+  setGrantHandoffParticipantCheck(check);
+  invalidateToolListCache();
+}
 
 const approvedCall = new AsyncLocalStorage<{ key: string; approval?: ConsumedCallApproval }>();
 
@@ -77,163 +87,12 @@ export function callGrantIsApproved(agentId: string, toolName: string, args: Rec
     && check.asks.every((ask) => approval.scope.asks.some((approved) => approved.action === ask.action && approved.where === ask.where));
 }
 
-/**
- * Whether the agent's CLI keeps the tool list it read at session start (#2603).
- * An agent that isn't tracked gets the listing of a CLI that refreshes.
- */
-export function keepsFirstToolList(agentId: string): boolean {
-  const orchestrator = agentRegistry.get(agentId)?.orchestrator;
-  return !!orchestrator && !!getProvider(orchestrator)?.getCapabilities().ignoresToolListChanged;
-}
-
-/**
- * Whether the agent's CLI should be directed straight to `call_wire_tool`
- * instead of per-connection wire tools (`clubhouse__*`, `group__*`), because
- * the CLI does not enable per-connection wire tools (#5887).
- */
-export function prefersCallWireTool(agentId: string): boolean {
-  const orchestrator = agentRegistry.get(agentId)?.orchestrator;
-  if (!orchestrator) return false;
-  const caps = getProvider(orchestrator)?.getCapabilities();
-  if (caps?.prefersCallWireTool !== undefined) return !!caps.prefersCallWireTool;
-  return orchestrator === ANTIGRAVITY_PROVIDER_ID;
-}
-
 /** Check if a value matches a JSON Schema type (handles array vs object correctly). */
 function matchesJsonSchemaType(value: unknown, schemaType: string): boolean {
   if (schemaType === 'integer') return typeof value === 'number' && Number.isInteger(value);
   if (schemaType === 'array') return Array.isArray(value);
   if (schemaType === 'object') return typeof value === 'object' && !Array.isArray(value) && value !== null;
   return typeof value === schemaType;
-}
-
-/**
- * A tool group gates its tools per agent: they are listed only for agents the
- * group is on for, and callTool refuses them for any other agent, so a client
- * holding a stale tool list can't reach them either.
- * - `orchestration` (#2228): helper and connection tools, on when the agent's
- *   "Let this agent orchestrate" policy is on.
- * - `crossProject` (#2512): tools that reach other projects (list_projects),
- *   on when orchestration and the agent's "Cross-project helpers" are both on.
- * - `dispatcher` (#2536): the Dispatcher's tools, on only for the running
- *   Dispatcher while it is turned on. The Dispatcher controller also opens
- *   `orchestration` and `crossProject` while turned on (#4749); `dispatcherChat`
- *   stays strictly blocked from both groups, whatever its policy says.
- * - `agentConfiguration`: configuration writes for ordinary callers and the
- *   enabled controller, never Dispatcher chat, even with a retained grant.
- * - `dispatcherChat` (#3036): the tools of the Dispatcher's chat, on only for
- *   the running chat while the Dispatcher is turned on. Reading, and handing
- *   work to the Dispatcher; the chat never acts on agents itself.
- * - `fixedToolList` (#2603): the way to a wire added after the session started,
- *   on for agents whose CLI never re-reads its tool list.
- * - `actions` (#2952): the Actions tools, on for every agent that can own an
- *   action: not for quick agents, which end with their task, not for the
- *   Dispatcher while it is turned off, and never for its chat.
- * - `connections` (#3336): connection management for every caller, subject to grants.
- * - `connectionReads`: viewing connections, following management until explicitly set.
- * - `dispatcherConnected` (#3041): tools for agents connected to the
- *   Dispatcher (update_my_card), on while the agent has its wire to the
- *   Dispatcher. Also listed for agents whose CLI keeps its first tool list,
- *   which can't pick the tool up when they connect later; the tool itself
- *   refuses an agent that isn't connected. Never for the Dispatcher's agents.
- *
- * A tool may name several groups; it is available when any of them is on.
- */
-export type ToolGroup = 'agentPanel' | 'agentConfiguration' | 'orchestration' | 'crossProject' | 'dispatcher' | 'dispatcherChat' | 'fixedToolList' | 'actions' | 'groupProjects' | 'connections' | 'connectionReads' | 'dispatcherConnected' | 'handoffs' | 'annexPeerFetch' | 'agentDelivery' | 'agentMoveHandoff';
-
-/**
- * Whether an agent has its wire to the Dispatcher. Set by the agent card tools
- * when they register (the check needs the Dispatcher's id, which this module
- * can't import); until then nobody is connected, so the group fails closed.
- */
-let connectedToDispatcher: (agentId: string) => boolean = () => false;
-
-export function setDispatcherConnectionCheck(check: ((agentId: string) => boolean) | null): void {
-  connectedToDispatcher = check ?? (() => false);
-}
-
-let handoffParticipantCheck: (agentId: string) => boolean = () => false;
-export function setHandoffParticipantCheck(check: (agentId: string) => boolean): void { handoffParticipantCheck = check; invalidateToolListCache(); }
-
-/** One group, or several (any one of them opens the tool). */
-export type ToolGroups = ToolGroup | readonly ToolGroup[];
-
-interface ToolGroupGate {
-  isEnabled: (agentId: string) => boolean;
-  refusal: string;
-}
-
-const toolGroupGates: Record<ToolGroup, ToolGroupGate> = {
-  agentPanel: {
-    isEnabled: agentId => !isMcpCallerScribe(agentId) && (!isTrackedDispatcher(agentId) || isTrackedDispatcherChat(agentId)),
-    refusal: 'This caller does not have an agent panel.',
-  },
-  agentDelivery: {
-    isEnabled: agentId => !isTrackedDispatcherChat(agentId) && !isMcpCallerScribe(agentId),
-    refusal: 'Dispatcher chat reads delivery status only. Hand delivery changes to the controller.',
-  },
-  agentMoveHandoff: {
-    isEnabled: (agentId) => !isTrackedDispatcherChat(agentId) && !isMcpCallerScribe(agentId) && mcpCallerKind(agentId) !== 'quick',
-    refusal: 'Only durable agents can write a provider-move handoff.',
-  },
-  orchestration: {
-    isEnabled: (agentId) => !isTrackedDispatcherChat(agentId) && !isMcpCallerScribe(agentId)
-      && (isDispatcherAgent(agentId) || (!isTrackedDispatcher(agentId) && isOrchestrationEnabled(agentId))),
-    refusal: ORCHESTRATION_OFF_MESSAGE,
-  },
-  crossProject: {
-    isEnabled: (agentId) => !isTrackedDispatcherChat(agentId) && !isMcpCallerScribe(agentId)
-      && (isDispatcherAgent(agentId) || (!isTrackedDispatcher(agentId) && isCrossProjectEnabled(agentId))),
-    refusal: CROSS_PROJECT_OFF_MESSAGE,
-  },
-  dispatcher: { isEnabled: agentId => !isMcpCallerScribe(agentId) && isDispatcherAgent(agentId), refusal: DISPATCHER_ONLY_MESSAGE },
-  agentConfiguration: {
-    isEnabled: (agentId) => !isTrackedDispatcherChat(agentId) && !isMcpCallerScribe(agentId) && (!isTrackedDispatcher(agentId) || isDispatcherAgent(agentId)),
-    refusal: 'Dispatcher chat cannot configure agents. Hand this change to the controller with start_work.',
-  },
-  annexPeerFetch: {
-    isEnabled: (agentId) => !isTrackedDispatcherChat(agentId) && !isMcpCallerScribe(agentId) && (!isTrackedDispatcher(agentId) || isDispatcherAgent(agentId)),
-    refusal: 'Dispatcher chat reads cached peer reports only. Hand fresh report requests to start_work.',
-  },
-  dispatcherChat: { isEnabled: agentId => !isMcpCallerScribe(agentId) && isDispatcherChatAgent(agentId), refusal: DISPATCHER_ONLY_MESSAGE },
-  actions: {
-    isEnabled: (agentId) => !isMcpCallerScribe(agentId) && (isTrackedDispatcher(agentId) ? isDispatcherAgent(agentId) : mcpCallerKind(agentId) !== 'quick'),
-    refusal: 'Actions aren’t available to you: quick agents can’t own actions, and the Dispatcher can’t use them while it is turned off.',
-  },
-  handoffs: {
-    isEnabled: (agentId) => !isMcpCallerScribe(agentId) && (callerGrants(agentId).some((grant) => grant.action === 'handoff.offer' || grant.action === 'handoff.accept') || handoffParticipantCheck(agentId)),
-    refusal: 'Handoffs require handoff.offer or handoff.accept permissions, or a retained handoff you participate in.',
-  },
-  groupProjects: {
-    isEnabled: (agentId) => !isMcpCallerScribe(agentId) && (!isTrackedDispatcher(agentId) || isDispatcherAgent(agentId)),
-    refusal: 'Group Project management in Dispatcher chat must be handed off to the controller.',
-  },
-  connectionReads: {
-    isEnabled: (agentId) => !isMcpCallerScribe(agentId) && (!isTrackedDispatcher(agentId) || isDispatcherAgent(agentId) || isDispatcherChatAgent(agentId)) && hasConnectionRead(agentId),
-    refusal: 'Viewing connections needs connection.read or a connection.manage permission it follows.',
-  },
-  connections: {
-    isEnabled: (agentId) => !isMcpCallerScribe(agentId) && (!isTrackedDispatcher(agentId) || isDispatcherAgent(agentId) || isDispatcherChatAgent(agentId))
-      && callerGrants(agentId).some((grant) => grant.action === 'connection.manage'),
-    refusal: 'Connection management needs a connection.manage grant.',
-  },
-  dispatcherConnected: {
-    isEnabled: (agentId) => !isTrackedDispatcher(agentId) && !isMcpCallerScribe(agentId) && (connectedToDispatcher(agentId) || keepsFirstToolList(agentId)),
-    refusal: 'Only agents connected to the Dispatcher can use this tool.',
-  },
-  fixedToolList: {
-    isEnabled: (agentId) => keepsFirstToolList(agentId) || prefersCallWireTool(agentId),
-    refusal: 'Your CLI refreshes its tool list, so call the connection\'s own tools instead.',
-  },
-};
-
-function groupList(group: ToolGroups): readonly ToolGroup[] {
-  return typeof group === 'string' ? [group] : group;
-}
-
-/** Whether a tool in `group` (or in no group) is available to an agent. */
-function groupAllows(group: ToolGroups | undefined, agentId: string): boolean {
-  return !group || groupList(group).some((g) => toolGroupGates[g].isEnabled(agentId));
 }
 
 /**
@@ -253,8 +112,13 @@ export function refusalReasonOf(result: McpToolResult): McpRefusalReason | undef
   return refusals.get(result);
 }
 
-function groupRefusal(group: ToolGroups): McpToolResult {
-  return refuse('group_off', toolGroupGates[groupList(group)[0]].refusal);
+function refuseIfToolGroupOff(agentId: string, toolName: string, group?: ToolGroups): McpToolResult | undefined {
+  if (!group || toolGroupAllows(agentId, group)) return undefined;
+  appLog('core:mcp', 'info', 'Tool call refused: tool group is off for this agent', {
+    meta: { agentId, toolName, group },
+  });
+  const refusal = toolGroupRefusal(group);
+  return refuse(refusal.reason, refusal.message);
 }
 
 export interface ToolRegistrationOptions {
@@ -624,12 +488,10 @@ export async function preflightDispatcherTool(agentId: string, name: string, arg
   if (!tool || (wire && checkWireToolGrant(agentId, { binding: wire, toolSuffix: name, wakeOn: true }))) return false;
   const { grantsFromFacts } = await import('../agent-grants-service');
   const grants = grantsFromFacts(agentId, { dispatcher: true, helper: false, orchestrates: true, crossProject: true });
-  const groups = tool.group && groupList(tool.group);
-  if (groups && !groups.some(g => ['dispatcher', 'orchestration', 'crossProject', 'agentConfiguration', 'annexPeerFetch', 'actions', 'agentDelivery', 'groupProjects'].includes(g)
-    || g === 'handoffs' && (grants.some(grant => grant.action === 'handoff.offer' || grant.action === 'handoff.accept') || handoffParticipantCheck(agentId))
-    || g === 'connectionReads' && hasConnectionRead(agentId, { caller: { kind: 'agent', agentId, projectPath: state.path }, grants })
-    || g === 'connections' && grants.some(grant => grant.action === 'connection.manage')
-    || g === 'fixedToolList' && (keepsFirstToolList(agentId) || prefersCallWireTool(agentId)))) return false;
+  if (!toolGroupAllows(agentId, tool.group, {
+    caller: { kind: 'agent', agentId, projectPath: state.path },
+    grants,
+  })) return false;
   const schema = tool.definition.inputSchema;
   const properties = schema.properties as Record<string, { type?: string }> | undefined;
   if ((schema.required as string[] | undefined)?.some(key => args[key] === undefined || args[key] === null)
@@ -788,9 +650,6 @@ export function grantToolMap(): GrantToolMap {
   return tools;
 }
 
-/** The groups whose tools the Dispatcher can call, through its controller or its chat, as toolGroupGates opens them. */
-const DISPATCHER_TOOL_GROUPS: ReadonlySet<ToolGroup> = new Set(['agentConfiguration', 'dispatcher', 'dispatcherChat', 'orchestration', 'crossProject', 'actions', 'groupProjects', 'connectionReads', 'handoffs', 'annexPeerFetch', 'agentDelivery', 'agentMoveHandoff']);
-
 /**
  * The grant actions a registered tool lets the running Dispatcher use (#3238):
  * global tools in no group or in one of its groups, and the tools on its wires
@@ -800,7 +659,7 @@ export function dispatcherToolActions(): Set<GrantAction> {
   const out = new Set<GrantAction>();
   const add = (grant: ToolGrant | undefined, group: ToolGroups | undefined) => {
     if (!grant || isToolGrantPassThrough(grant)) return;
-    if (group && !groupList(group).some((g) => DISPATCHER_TOOL_GROUPS.has(g))) return;
+    if (!groupOffersDispatcherActions(group)) return;
     for (const d of toolGrantDeclarations(grant)) for (const action of d.actions) out.add(action);
   };
   for (const t of toolTemplates.get('agent') ?? []) add(t.grant, t.group);
@@ -880,7 +739,7 @@ function templateListable(
   template: ToolTemplate,
   wire = wireOf(binding),
 ): boolean {
-  return groupAllows(template.group, binding.agentId)
+  return toolGroupAllows(binding.agentId, template.group)
     && isListable(checkToolGrant(binding.agentId, template.grant, {}, { ...wire, toolSuffix: template.nameSuffix }, undefined, true));
 }
 
@@ -1006,7 +865,7 @@ export function getScopedToolList(agentId: string): McpToolDefinition[] {
   const scribeCaller = isMcpCallerScribe(agentId);
   const scribeHeldActions = scribeCaller ? new Set(callerGrants(agentId).map((g) => g.action)) : undefined;
   for (const [, tool] of globalTools) {
-    if (!groupAllows(tool.group, agentId)) continue;
+    if (!toolGroupAllows(agentId, tool.group)) continue;
     // Scribes never act (#4750): omit argument-targeted global tools whose actions the scribe does not hold.
     if (scribeHeldActions && tool.grant && !isToolGrantPassThrough(tool.grant)) {
       const unconditional = toolGrantDeclarations(tool.grant).filter((d) => !d.ifArgs && !d.ifTrue && !d.ifAnyAgentSource);
@@ -1059,12 +918,8 @@ export async function callTool(
     // Preserve the raw agent reference for own-read authorization before localization.
     const originalArgs = { ...args };
     // Checked at call time too: the client's tool list may be stale.
-    if (globalTool.group && !groupAllows(globalTool.group, agentId)) {
-      appLog('core:mcp', 'info', 'Tool call refused: tool group is off for this agent', {
-        meta: { agentId, toolName, group: globalTool.group },
-      });
-      return groupRefusal(globalTool.group);
-    }
+    const groupRefusal = refuseIfToolGroupOff(agentId, toolName, globalTool.group);
+    if (groupRefusal) return groupRefusal;
     // Installation handlers check exact grants and host review before any call key or generic Ask.
     if (isInstallationTool(toolName)) {
       if (access !== 'open' || !isDispatcherAgent(agentId)) return refuse('tool_denied', DISPATCHER_ONLY_MESSAGE);
@@ -1104,7 +959,7 @@ export async function callTool(
       const tool = globalTool;
       const authorize = () => agentRegistry.get(agentId) === originalCaller && originalCaller?.nonce === originalNonce
         && mcpCallAccess(agentId, originalCaller?.projectPath) === 'open' && globalTools.get(toolName) === tool
-        && (!tool.group || groupAllows(tool.group, agentId)) && getScopedToolList(agentId).some((t) => t.name === toolName);
+        && toolGroupAllows(agentId, tool.group) && getScopedToolList(agentId).some((t) => t.name === toolName);
       return forwardDispatcherRead(agentId, peer.address!, toolName, args, authorize);
     }
     // Before any local resolution: another computer's Dispatcher runs the same tool itself (#4011).
@@ -1117,7 +972,7 @@ export async function callTool(
       const tool = globalTool;
       const authorize = () => agentRegistry.get(agentId) === originalCaller && originalCaller?.nonce === originalNonce
         && mcpCallAccess(agentId, originalCaller?.projectPath) === 'open' && globalTools.get(toolName) === tool
-        && (!tool.group || groupAllows(tool.group, agentId)) && getScopedToolList(agentId).some((t) => t.name === toolName);
+        && toolGroupAllows(agentId, tool.group) && getScopedToolList(agentId).some((t) => t.name === toolName);
       return forwardAgentCall(agentId, peer.address!, peer.label, toolName, remoteArgs, Date.now(), undefined, authorize);
     }
     if (FEDERATION_MANAGEMENT_TOOLS.has(toolName) && args.idempotency_key !== undefined) return refuse('invalid_args', 'idempotency_key applies only with machine.');
@@ -1197,12 +1052,8 @@ export async function callTool(
     return refuse('unknown_tool', `Unknown tool action: ${parsed.suffix}`);
   }
 
-  if (template.group && !groupAllows(template.group, agentId)) {
-    appLog('core:mcp', 'info', 'Tool call refused: tool group is off for this agent', {
-      meta: { agentId, toolName, group: template.group },
-    });
-    return groupRefusal(template.group);
-  }
+  const groupRefusal = refuseIfToolGroupOff(agentId, toolName, template.group);
+  if (groupRefusal) return groupRefusal;
 
   // Preserve switch refusals ahead of argument validation and grant resolution, even with a stale list.
   const wireRefusal = checkWireToolGrant(agentId, { binding, toolSuffix: parsed.suffix });
@@ -1275,7 +1126,7 @@ export async function callTool(
   }) : () => {};
   const currentWakeSource = () => !wakeBindingRetired && agentRegistry.get(agentId) === originalCaller && originalCaller?.nonce === originalNonce
     && canonical([originalCaller?.projectPath, originalCaller?.orchestrator, originalCaller?.runtime, originalCaller?.launchAccess]) === callerBasis
-    && mcpCallAccess(agentId, originalCaller?.projectPath) !== 'closed' && (!template.group || groupAllows(template.group, agentId))
+    && mcpCallAccess(agentId, originalCaller?.projectPath) !== 'closed' && toolGroupAllows(agentId, template.group)
     && bindingManager.getBindingsForAgent(agentId).includes(binding) && bindingBasis() === wakeBindingBasis
     && !checkWireToolGrant(agentId, { binding, toolSuffix: WAKE_TOOL })
     && canonical(callerGrants(agentId)) === wakePolicy && getAgentGrantRevision(agentId) === wakeRevision && (!wakeUsesApproval || callApprovalVersion(agentId) === wakeApprovalVersion);
@@ -1361,7 +1212,7 @@ export async function callTool(
           const current = bindingManager.getBindingsForAgent(agentId).find(b => b.targetKind === 'agent' && b.targetId === binding.targetId);
           if (current !== binding || agentRegistry.get(agentId) !== originalCaller || originalCaller?.nonce !== originalNonce
             || mcpCallAccess(agentId, originalCaller?.projectPath) === 'closed'
-            || (template.group && !groupAllows(template.group, agentId))
+            || !toolGroupAllows(agentId, template.group)
             || (!remoteWake && checkWireToolGrant(agentId, { binding: current, toolSuffix: WAKE_TOOL }))) return false;
           const check = checkToolGrant(agentId, template.grant, stableArgs, wireOf(current), targets);
           const context = grantApprovalContext(agentId, toolName, stableArgs, template.grant!, targets, wireOf(current));
@@ -1487,8 +1338,8 @@ export function _annotationCatalogKeysForTesting(): string[] {
 /** For testing: clear all registered templates and global tools. */
 export function _resetForTesting(): void {
   resetGroupCallRegistrationsForTesting();
-  handoffParticipantCheck = () => false;
-  connectedToDispatcher = () => false;
+  setGrantHandoffParticipantCheck(() => false);
+  setDispatcherConnectionCheck(null);
   toolTemplates.clear();
   globalTools.clear();
   toolListCache.clear();

@@ -4,17 +4,14 @@
  * The tool list applies the same off switch and grant rules. A call needs a
  * grant for every action it declares (#2967), on the target the call reaches.
  *
- * The old checks (tool groups, wires, per-handler checks) still run, so this
- * can only narrow what an agent could do. What it narrows now are the epic's
- * two gap fixes: a helper reaches its orchestrator only to message it (not to
- * read, clear or compact it), and nothing connected to the Dispatcher can
- * reset it.
+ * Per-handler checks still run after these checks. A helper reaches its
+ * orchestrator only to message it (not to read, clear or compact it), and
+ * nothing connected to the Dispatcher can reset it.
  *
  * Targets named in a call's arguments (`agent_arg`, `project_arg`) are
  * resolved before the check at call time (arg-targets.ts, #2974), from the
  * arguments each declaration names. One that doesn't resolve is left to the
- * tool, which says it wasn't found; the tools' own checks still run behind
- * this one until the tool groups go too. Plugin tools get no new access, and
+ * tool, which says it wasn't found. Plugin tools get no new access, and
  * call_wire_tool's inner call is checked as its own tool.
  *
  * Grants are a cooperative guardrail on the Clubhouse MCP, not a sandbox.
@@ -24,12 +21,14 @@ import { evaluateGrant, GRANT_REFUSAL_MESSAGES, widerOrSame, type Grant, type Gr
 import { parseAgentAddress, routeOf } from '../../../shared/agent-address';
 import { WAKE_TOOL } from '../../../shared/connection-grants';
 import { defaultGrants } from '../../../shared/default-grants';
-import { CROSS_PROJECT_OFF_MESSAGE, fiveLevelOf } from '../../../shared/orchestration-policy';
+import { CROSS_PROJECT_OFF_MESSAGE, fiveLevelOf, ORCHESTRATION_OFF_MESSAGE } from '../../../shared/orchestration-policy';
+import { ANTIGRAVITY_PROVIDER_ID } from '../../../shared/providers/antigravity';
+import { getProvider } from '../../orchestrators';
 import { agentRegistry } from '../agent-registry';
 import { getIdentity as getAnnexIdentity } from '../annex-identity';
 import { bindingManager } from './binding-manager';
-import { isDispatcherCoordinatorId, isDispatcherAgent, isTrackedDispatcher, isTrackedDispatcherChat } from './dispatcher-gate';
-import { isMcpCallerScribe, mcpCallerParent, mcpCallerScribeTargets } from './mcp-call-gate';
+import { isDispatcherCoordinatorId, isDispatcherAgent, isDispatcherChatAgent, isTrackedDispatcher, isTrackedDispatcherChat } from './dispatcher-gate';
+import { isMcpCallerScribe, mcpCallerKind, mcpCallerParent, mcpCallerScribeTargets } from './mcp-call-gate';
 import { getAgentGrantChanges, readAgentGrantChangesForDisplay } from '../agent-grants-store';
 import { connectionAuthority, localConnectionWakeOn } from '../connection-grants-store';
 import { applyGrantChanges, connectionReadDecision as decideConnectionRead, connectionReadScope, hasConnectionRead as canViewConnections, type TemplateGrant } from '../../../shared/agent-grant-changes';
@@ -37,6 +36,209 @@ import { isCrossProjectEnabled, isOrchestrationEnabled, orchestrationControl } f
 import { toolGrantDeclarations, type ToolGrant, type ToolGrantDeclaration, type ToolGrantTarget } from './tool-grants';
 import type { ArgTargets } from './arg-targets';
 import type { McpBinding } from './types';
+
+/** The refusal a Dispatcher tool returns for any other agent. */
+export const DISPATCHER_ONLY_MESSAGE = 'Only the Dispatcher can use this tool.';
+
+/**
+ * Whether the agent's CLI keeps the tool list it read at session start (#2603).
+ * An agent that isn't tracked gets the listing of a CLI that refreshes.
+ */
+export function keepsFirstToolList(agentId: string): boolean {
+  const orchestrator = agentRegistry.get(agentId)?.orchestrator;
+  return !!orchestrator && !!getProvider(orchestrator)?.getCapabilities().ignoresToolListChanged;
+}
+
+/**
+ * Whether the agent's CLI should be directed straight to `call_wire_tool`
+ * instead of per-connection wire tools (`clubhouse__*`, `group__*`), because
+ * the CLI does not enable per-connection wire tools (#5887).
+ */
+export function prefersCallWireTool(agentId: string): boolean {
+  const orchestrator = agentRegistry.get(agentId)?.orchestrator;
+  if (!orchestrator) return false;
+  const caps = getProvider(orchestrator)?.getCapabilities();
+  if (caps?.prefersCallWireTool !== undefined) return !!caps.prefersCallWireTool;
+  return orchestrator === ANTIGRAVITY_PROVIDER_ID;
+}
+
+/**
+ * A tool group gates its tools per agent: they are listed only for agents the
+ * group is on for, and callTool refuses them for any other agent, so a client
+ * holding a stale tool list can't reach them either.
+ * - `orchestration` (#2228): helper and connection tools, on when the agent's
+ *   "Let this agent orchestrate" policy is on.
+ * - `crossProject` (#2512): tools that reach other projects (list_projects),
+ *   on when orchestration and the agent's "Cross-project helpers" are both on.
+ * - `dispatcher` (#2536): the Dispatcher's tools, on only for the running
+ *   Dispatcher while it is turned on. The Dispatcher controller also opens
+ *   `orchestration` and `crossProject` while turned on (#4749); `dispatcherChat`
+ *   stays strictly blocked from both groups, whatever its policy says.
+ * - `agentConfiguration`: configuration writes for ordinary callers and the
+ *   enabled controller, never Dispatcher chat, even with a retained grant.
+ * - `dispatcherChat` (#3036): the tools of the Dispatcher's chat, on only for
+ *   the running chat while the Dispatcher is turned on. Reading, and handing
+ *   work to the Dispatcher; the chat never acts on agents itself.
+ * - `fixedToolList` (#2603): the way to a wire added after the session started,
+ *   on for agents whose CLI never re-reads its tool list.
+ * - `actions` (#2952): the Actions tools, on for every agent that can own an
+ *   action: not for quick agents, which end with their task, not for the
+ *   Dispatcher while it is turned off, and never for its chat.
+ * - `connections` (#3336): connection management for every caller, subject to grants.
+ * - `connectionReads`: viewing connections, following management until explicitly set.
+ * - `dispatcherConnected` (#3041): tools for agents connected to the
+ *   Dispatcher (update_my_card), on while the agent has its wire to the
+ *   Dispatcher. Also listed for agents whose CLI keeps its first tool list,
+ *   which can't pick the tool up when they connect later; the tool itself
+ *   refuses an agent that isn't connected. Never for the Dispatcher's agents.
+ *
+ * A tool may name several groups; it is available when any of them is on.
+ */
+export type ToolGroup = 'agentPanel' | 'agentConfiguration' | 'orchestration' | 'crossProject' | 'dispatcher' | 'dispatcherChat' | 'fixedToolList' | 'actions' | 'groupProjects' | 'connections' | 'connectionReads' | 'dispatcherConnected' | 'handoffs' | 'annexPeerFetch' | 'agentDelivery' | 'agentMoveHandoff';
+
+/**
+ * Whether an agent has its wire to the Dispatcher. Set by the agent card tools
+ * when they register (the check needs the Dispatcher's id, which this module
+ * can't import); until then nobody is connected, so the group fails closed.
+ */
+let connectedToDispatcher: (agentId: string) => boolean = () => false;
+
+export function setDispatcherConnectionCheck(check: ((agentId: string) => boolean) | null): void {
+  connectedToDispatcher = check ?? (() => false);
+}
+
+let handoffParticipantCheck: (agentId: string) => boolean = () => false;
+export function setHandoffParticipantCheck(check: (agentId: string) => boolean): void {
+  handoffParticipantCheck = check;
+}
+
+/** One group, or several (any one of them opens the tool). */
+export type ToolGroups = ToolGroup | readonly ToolGroup[];
+
+type PassiveDispatcherEvidence = { caller: GrantCaller; grants: Grant[] };
+
+interface ToolGroupGate {
+  isEnabled: (agentId: string) => boolean;
+  passiveDispatcher?: true | ((agentId: string, evidence: PassiveDispatcherEvidence) => boolean);
+  refusal: string;
+}
+
+function hasHandoffAccess(agentId: string, grants: Grant[]): boolean {
+  return grants.some((grant) => grant.action === 'handoff.offer' || grant.action === 'handoff.accept') || handoffParticipantCheck(agentId);
+}
+
+function hasConnectionManageGrant(grants: Grant[]): boolean {
+  return grants.some((grant) => grant.action === 'connection.manage');
+}
+
+function hasFixedToolListAccess(agentId: string): boolean {
+  return keepsFirstToolList(agentId) || prefersCallWireTool(agentId);
+}
+
+const toolGroupGates: Record<ToolGroup, ToolGroupGate> = {
+  agentPanel: {
+    isEnabled: agentId => !isMcpCallerScribe(agentId) && (!isTrackedDispatcher(agentId) || isTrackedDispatcherChat(agentId)),
+    refusal: 'This caller does not have an agent panel.',
+  },
+  agentDelivery: {
+    isEnabled: agentId => !isTrackedDispatcherChat(agentId) && !isMcpCallerScribe(agentId),
+    passiveDispatcher: true,
+    refusal: 'Dispatcher chat reads delivery status only. Hand delivery changes to the controller.',
+  },
+  agentMoveHandoff: {
+    isEnabled: (agentId) => !isTrackedDispatcherChat(agentId) && !isMcpCallerScribe(agentId) && mcpCallerKind(agentId) !== 'quick',
+    refusal: 'Only durable agents can write a provider-move handoff.',
+  },
+  orchestration: {
+    isEnabled: (agentId) => !isTrackedDispatcherChat(agentId) && !isMcpCallerScribe(agentId)
+      && (isDispatcherAgent(agentId) || (!isTrackedDispatcher(agentId) && isOrchestrationEnabled(agentId))),
+    passiveDispatcher: true,
+    refusal: ORCHESTRATION_OFF_MESSAGE,
+  },
+  crossProject: {
+    isEnabled: (agentId) => !isTrackedDispatcherChat(agentId) && !isMcpCallerScribe(agentId)
+      && (isDispatcherAgent(agentId) || (!isTrackedDispatcher(agentId) && isCrossProjectEnabled(agentId))),
+    passiveDispatcher: true,
+    refusal: CROSS_PROJECT_OFF_MESSAGE,
+  },
+  dispatcher: {
+    isEnabled: agentId => !isMcpCallerScribe(agentId) && isDispatcherAgent(agentId),
+    passiveDispatcher: true,
+    refusal: DISPATCHER_ONLY_MESSAGE,
+  },
+  agentConfiguration: {
+    isEnabled: (agentId) => !isTrackedDispatcherChat(agentId) && !isMcpCallerScribe(agentId) && (!isTrackedDispatcher(agentId) || isDispatcherAgent(agentId)),
+    passiveDispatcher: true,
+    refusal: 'Dispatcher chat cannot configure agents. Hand this change to the controller with start_work.',
+  },
+  annexPeerFetch: {
+    isEnabled: (agentId) => !isTrackedDispatcherChat(agentId) && !isMcpCallerScribe(agentId) && (!isTrackedDispatcher(agentId) || isDispatcherAgent(agentId)),
+    passiveDispatcher: true,
+    refusal: 'Dispatcher chat reads cached peer reports only. Hand fresh report requests to start_work.',
+  },
+  dispatcherChat: { isEnabled: agentId => !isMcpCallerScribe(agentId) && isDispatcherChatAgent(agentId), refusal: DISPATCHER_ONLY_MESSAGE },
+  actions: {
+    isEnabled: (agentId) => !isMcpCallerScribe(agentId) && (isTrackedDispatcher(agentId) ? isDispatcherAgent(agentId) : mcpCallerKind(agentId) !== 'quick'),
+    passiveDispatcher: true,
+    refusal: 'Actions aren’t available to you: quick agents can’t own actions, and the Dispatcher can’t use them while it is turned off.',
+  },
+  handoffs: {
+    isEnabled: (agentId) => !isMcpCallerScribe(agentId) && hasHandoffAccess(agentId, callerGrants(agentId)),
+    passiveDispatcher: (agentId, { grants }) => hasHandoffAccess(agentId, grants),
+    refusal: 'Handoffs require handoff.offer or handoff.accept permissions, or a retained handoff you participate in.',
+  },
+  groupProjects: {
+    isEnabled: (agentId) => !isMcpCallerScribe(agentId) && (!isTrackedDispatcher(agentId) || isDispatcherAgent(agentId)),
+    passiveDispatcher: true,
+    refusal: 'Group Project management in Dispatcher chat must be handed off to the controller.',
+  },
+  connectionReads: {
+    isEnabled: (agentId) => !isMcpCallerScribe(agentId) && (!isTrackedDispatcher(agentId) || isDispatcherAgent(agentId) || isDispatcherChatAgent(agentId)) && hasConnectionRead(agentId),
+    passiveDispatcher: hasConnectionRead,
+    refusal: 'Viewing connections needs connection.read or a connection.manage permission it follows.',
+  },
+  connections: {
+    isEnabled: (agentId) => !isMcpCallerScribe(agentId) && (!isTrackedDispatcher(agentId) || isDispatcherAgent(agentId) || isDispatcherChatAgent(agentId))
+      && hasConnectionManageGrant(callerGrants(agentId)),
+    passiveDispatcher: (_agentId, { grants }) => hasConnectionManageGrant(grants),
+    refusal: 'Connection management needs a connection.manage grant.',
+  },
+  dispatcherConnected: {
+    isEnabled: (agentId) => !isTrackedDispatcher(agentId) && !isMcpCallerScribe(agentId) && (connectedToDispatcher(agentId) || keepsFirstToolList(agentId)),
+    refusal: 'Only agents connected to the Dispatcher can use this tool.',
+  },
+  fixedToolList: {
+    isEnabled: hasFixedToolListAccess,
+    passiveDispatcher: hasFixedToolListAccess,
+    refusal: 'Your CLI refreshes its tool list, so call the connection\'s own tools instead.',
+  },
+};
+
+function groupList(group: ToolGroups): readonly ToolGroup[] {
+  return typeof group === 'string' ? [group] : group;
+}
+
+/** Passive preflight supplies evidence for the validated Dispatcher before its runtime exists. */
+export function toolGroupAllows(agentId: string, group: ToolGroups | undefined, passiveDispatcher?: PassiveDispatcherEvidence): boolean {
+  return !group || groupList(group).some((name) => {
+    const gate = toolGroupGates[name];
+    if (!passiveDispatcher) return gate.isEnabled(agentId);
+    const preflight = gate?.passiveDispatcher;
+    return typeof preflight === 'function' ? preflight(agentId, passiveDispatcher) : preflight === true;
+  });
+}
+
+/** After a group check refuses a tool, use the first group's refusal message. */
+export function toolGroupRefusal(group: ToolGroups): { reason: 'group_off'; message: string } {
+  return { reason: 'group_off', message: toolGroupGates[groupList(group)[0]].refusal };
+}
+
+/** Groups counted when offering grant abilities for the Dispatcher controller and chat. */
+const DISPATCHER_TOOL_GROUPS: ReadonlySet<ToolGroup> = new Set(['agentConfiguration', 'dispatcher', 'dispatcherChat', 'orchestration', 'crossProject', 'actions', 'groupProjects', 'connectionReads', 'handoffs', 'annexPeerFetch', 'agentDelivery', 'agentMoveHandoff']);
+
+export function groupOffersDispatcherActions(group: ToolGroups | undefined): boolean {
+  return !group || groupList(group).some((name) => DISPATCHER_TOOL_GROUPS.has(name));
+}
 
 /** One action a call needs that is set to Ask first, and where (in the caller's terms). */
 export interface AskedAction { action: GrantAction; where: string; requestTarget?: 'remote_dispatcher' }
