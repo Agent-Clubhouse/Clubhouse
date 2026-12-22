@@ -30,11 +30,16 @@ function productionFiles(dir: string): string[] {
 const PERSON_AUTHOR = /label:\s*'user'/;
 const normalize = (source: string) => source.replace(/\r\n/g, '\n');
 
-/** Annex group-project route handlers that name a person author, and whether each requires mTLS. */
+/**
+ * Annex group-project route handlers that name a person author, and whether each requires mTLS: in its own body, or
+ * by being built with `groupParityWriteRoute`, whose shared entry point does (annex-parity-routes.test.ts).
+ */
 function personRoutes(source: string): Array<{ name: string; mtls: boolean }> {
-  return [...source.matchAll(/async function (handleGroupProject\w+Route)\([^)]*\)[^{]*\{([\s\S]*?)\n\}\n/g)]
-    .filter(([, , body]) => PERSON_AUTHOR.test(body))
-    .map(([, name, body]) => ({ name, mtls: /ctx\.requireMtls\(\)/.test(body) }));
+  const written = [...source.matchAll(/async function (handleGroupProject\w+Route)\([^)]*\)[^{]*\{([\s\S]*?)\n\}\n/g)]
+    .map(([, name, body]) => ({ name, body, mtls: /ctx\.requireMtls\(\)/.test(body) }));
+  const built = [...source.matchAll(/const (handleGroupProject\w+Route) = (\w+)\(([\s\S]*?)\n\);\n/g)]
+    .map(([, name, builder, body]) => ({ name, body, mtls: builder === 'groupParityWriteRoute' }));
+  return [...written, ...built].filter(({ body }) => PERSON_AUTHOR.test(body)).map(({ name, mtls }) => ({ name, mtls }));
 }
 
 describe('person authors only at person entry points (#3664)', () => {
@@ -47,8 +52,10 @@ describe('person authors only at person entry points (#3664)', () => {
   });
 
   it('gives every Annex group-project write route that names a person mTLS, the paired-person transport', () => {
-    const routes = personRoutes(read('services/annex-server.ts'));
-    expect(routes.length).toBeGreaterThanOrEqual(5);
+    const source = read('services/annex-server.ts');
+    const routes = personRoutes(source);
+    // Every person author in the file belongs to a route found here, however that route is written.
+    expect(routes).toHaveLength(source.match(new RegExp(PERSON_AUTHOR, 'g'))!.length);
     for (const route of routes) expect(route).toEqual({ name: route.name, mtls: true });
   });
 
@@ -71,11 +78,20 @@ describe('person authors only at person entry points (#3664)', () => {
       'async function handleGroupProjectOpenRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {',
       "  await setProjectPolling(id, true, { author: { label: 'user' } });",
       '}',
+      'const handleGroupProjectBuiltRoute = groupParityWriteRoute(',
+      "  async (_ctx, match, body) => setOwnGrant(match[1], body, { label: 'user' }),",
+      "  'failed',",
+      ');',
+      'const handleGroupProjectOtherRoute = someOtherRoute(',
+      "  async (_ctx, match, body) => setOwnGrant(match[1], body, { label: 'user' }),",
+      ');',
       '',
     ].join(eol);
     expect(personRoutes(normalize(fixture))).toEqual([
       { name: 'handleGroupProjectGuardedRoute', mtls: true },
       { name: 'handleGroupProjectOpenRoute', mtls: false },
+      { name: 'handleGroupProjectBuiltRoute', mtls: true },
+      { name: 'handleGroupProjectOtherRoute', mtls: false },
     ]);
   });
 
