@@ -416,7 +416,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/main/services/agent-artifact/snapshot-store.test.ts","sha256":"988e8ab43a6236d9e0d58be10e1b3b05751007723f6c0b2a113791c85c98df11"},
     {"file":"src/main/services/agent-artifact/snapshot-store.ts","sha256":"f725b098f2cad4bd34cbf29f0b2b40668cd033a60834fb1ca62461138c240ddb"},
     {"file":"src/main/services/annex-client.ts","sha256":"50ef14c6f70918a961dd42e645a45e9bd17c040b07a39b11fdf04fa4f5b08e0f"},
-    {"file":"src/main/services/annex-server.ts","sha256":"9c7c0aa7a83fd0dc709083a364a341f20e7b48ace588747ca2ce95ce6625f0de"},
+    {"file":"src/main/services/annex-server.ts","sha256":"831cc320be21cf8ae6f501e6122dc42308ee544c12855969ff4de34384dc7e17"},
     {"file":"src/preload/agentArtifact.ts","sha256":"1b501c0e61c816270ff83cccb6d1cc7e81236d45020b1b4f4d3b883718cce98e"},
     {"file":"src/shared/agent-artifact-types.ts","sha256":"9f4201ec16ebf1eb45734f7f628ac7ad8024be0463d10e5293f5101a4fcb9b54"},
     {"file":"src/preload/index.test.ts","sha256":"b6d01cfaa03f014912aa014db76ea198d5bc9b2210de4d71ae6e146e15988d7e"},
