@@ -8,7 +8,7 @@ import { createTypeScriptWorkerConfig } from 'fork-ts-checker-webpack-plugin/lib
 import forgeConfig, { packagerExecutableName } from '../../forge.config';
 import { mainConfig } from '../../webpack.main.config';
 import { rendererConfig, rendererAssetPlugins } from '../../webpack.renderer.config';
-import { createRendererPlugins, createTypecheckPlugins } from '../../webpack.plugins';
+import { createRendererPlugins, createTypecheckPlugins, FORK_TS_CHECKER_OPTIONS } from '../../webpack.plugins';
 
 /**
  * Regression coverage for #1833: `executableName` doubles as
@@ -55,7 +55,7 @@ describe('webpack target plugins and the standalone typecheck gate', () => {
 
   it.each([
     {},
-    { CI: 'true' }, // Release and stable-candidate stay unmarked.
+    { CI: 'true' }, // Dispatch-only stable-candidate stays unmarked.
     { CLUBHOUSE_STANDALONE_TYPECHECK: '1' }, // A local start keeps feedback.
     { CI: 'false', CLUBHOUSE_STANDALONE_TYPECHECK: '1' },
     { CI: 'true', CLUBHOUSE_STANDALONE_TYPECHECK: '0' },
@@ -92,7 +92,8 @@ describe('webpack target plugins and the standalone typecheck gate', () => {
 
   it('uses the same project tsconfig and semantic diagnostics as the standalone tsc gate', () => {
     const root = path.resolve(__dirname, '../..');
-    const checker = createTypeScriptWorkerConfig({ options: { context: root } } as Compiler, undefined);
+    const checker = createTypeScriptWorkerConfig({ options: { context: root } } as Compiler, FORK_TS_CHECKER_OPTIONS.typescript);
+    expect(checker.memoryLimit).toBe(4096);
     expect(checker.configFile).toBe(path.join(root, 'tsconfig.json'));
     expect(checker.context).toBe(root);
     expect(checker.configOverwrite).toEqual({});
@@ -105,8 +106,13 @@ describe('webpack target plugins and the standalone typecheck gate', () => {
     expect(validate).toContain("CLUBHOUSE_STANDALONE_TYPECHECK: '1'");
     expect(validate).toContain("if: ${{ !cancelled() && needs.changes.result == 'success' }}");
     expect(validate).toContain('- run: npx tsc --noEmit');
-    for (const file of ['release.yml', 'stable-candidate.yml']) {
-      expect(readFileSync(path.join(root, '.github/workflows', file), 'utf8')).not.toContain('CLUBHOUSE_STANDALONE_TYPECHECK');
-    }
+    const release = readFileSync(path.join(root, '.github/workflows/release.yml'), 'utf8');
+    expect(release).toContain("CLUBHOUSE_STANDALONE_TYPECHECK: '1'");
+    expect(release).toContain('NODE_OPTIONS: --max-old-space-size=4096');
+    expect(release).toContain('run: npm run typecheck');
+    expect(release).toContain('needs: [verify-tag, typecheck, validate-update-scripts-macos]');
+    expect(release).toContain('needs: [verify-tag, typecheck, validate-update-scripts-windows]');
+    expect(release).toContain('needs: [verify-tag, typecheck]');
+    expect(readFileSync(path.join(root, '.github/workflows/stable-candidate.yml'), 'utf8')).not.toContain('CLUBHOUSE_STANDALONE_TYPECHECK');
   });
 });
