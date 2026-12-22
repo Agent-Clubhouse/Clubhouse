@@ -119,3 +119,38 @@ describe('persisted plugin surface validation', () => {
     expect(loadAgentPanels()[panelScopeKey(scope)]).toMatchObject({ open: true, surface: `plugin:${id}` });
   });
 });
+
+describe('first Terminal and Browser tab', () => {
+  const local = { ...scope, hostId: 'local' };
+  const tabs = (surface: 'terminal' | 'browser') => useAgentPanelStore.getState().panels[panelScopeKey(local)]?.innerTabs[surface]?.tabs;
+  it.each([['terminal', 'Terminal 1'], ['browser', 'Browser 1']] as const)('creates one %s tab when the panel opens, not while closed', (surface, title) => {
+    const store = useAgentPanelStore.getState();
+    store.update(local, { surface });
+    store.markChanged(local, surface);
+    expect(tabs(surface)).toBeUndefined();
+    store.toggle(local);
+    expect(tabs(surface)?.map(tab => tab.title)).toEqual([title]);
+    store.toggle(local);
+    store.toggle(local, surface);
+    expect(tabs(surface)).toHaveLength(1);
+  });
+  it('does not create a tab when the toggle closes the panel', () => {
+    const store = useAgentPanelStore.getState();
+    store.update(local, { open: true, surface: 'terminal' });
+    store.toggle(local, 'terminal');
+    expect(tabs('terminal')).toBeUndefined();
+  });
+  it.each([['terminal', 'Terminal'], ['browser', 'Browser']] as const)('never repeats a %s title after an earlier tab closes', (surface, label) => {
+    const store = useAgentPanelStore.getState();
+    store.addTab(local, surface);
+    store.addTab(local, surface);
+    store.update(local, { innerTabs: { [surface]: { tabs: tabs(surface)!.slice(1), activeTab: tabs(surface)![1].id } } });
+    store.addTab(local, surface);
+    store.addTab(local, surface);
+    expect(tabs(surface)?.map(tab => tab.title)).toEqual([`${label} 2`, `${label} 1`, `${label} 3`]);
+  });
+  it('does not create a browser tab for a remote agent', () => {
+    useAgentPanelStore.getState().toggle(scope, 'browser');
+    expect(useAgentPanelStore.getState().panels[panelScopeKey(scope)].innerTabs.browser).toBeUndefined();
+  });
+});

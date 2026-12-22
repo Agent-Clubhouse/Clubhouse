@@ -4,6 +4,8 @@ import { MonacoEditor } from '../plugins/builtin/files/MonacoEditor';
 import { EXT_TO_LANG } from '../plugins/builtin/files/file-icons';
 import { RemoteSaveReconciliation } from '../plugins/RemoteSaveReconciliation';
 import { tel } from '../telemetry';
+import { EmptyState } from '../components/EmptyState';
+import { panelButton } from './agentPanelStyles';
 import { panelFiles, panelTargetCurrent, relativePanelPath, usePanelChatBridge, usePanelTarget } from './agentPanelChatBridge';
 import { DEFAULT_PANEL, agentPanelShortcutAllowed, panelScopeKey, useAgentPanelStore, type AgentPanelScope, type ChangedLines } from './agentPanelStore';
 
@@ -72,20 +74,20 @@ export function AgentPanelFilesSurface({ scope }: { scope: AgentPanelScope }) {
     }
   };
 
-  if (!target || !files) return <p role="status" className="p-3 text-xs">This agent worktree is unavailable. Reconnect to its host or select the agent again.</p>;
+  if (!target || !files) return <p role="status" className="p-3 text-xs text-ctp-subtext0">This agent worktree is unavailable. Reconnect to its host or select the agent again.</p>;
   return <div className="h-full min-h-0 flex flex-col">
-    <div className="flex items-center gap-2 px-2 py-1 text-xs border-b border-surface-0">
+    <div className="flex items-center gap-2 px-2 py-1 min-h-[34px] text-xs text-ctp-subtext0 border-b border-surface-0 bg-ctp-mantle">
       <span data-testid="files-active-path" className="truncate mr-auto">{path ?? 'Select a file in this agent worktree'}</span>
       {dirty && <span title="Unsaved changes">Unsaved</span>}
       {path && <span data-testid="files-cursor">Ln {position.line}, Col {position.column}</span>}
-      {selected && path && <button type="button" className="px-2 py-1 rounded hover:bg-surface-0" onClick={() => {
+      {selected && path && <button type="button" className={`${panelButton} flex-shrink-0 text-ctp-text`} onClick={() => {
         usePanelChatBridge.getState().add(scope, { path, ...selected });
       }}>Add to chat</button>}
     </div>
-    {saveError && <p role="alert" className="p-2 text-xs">{saveError}</p>}
+    {saveError && <p role="alert" className="p-2 text-xs text-ctp-red">{saveError}</p>}
     {target.satelliteId && path && <RemoteSaveReconciliation key={identity!} files={files} filePath={path} />}
     <div className="flex flex-1 min-h-0">
-      <div className="w-32 min-w-0 overflow-auto border-r border-surface-0">
+      <div className="w-44 min-w-[140px] overflow-auto border-r border-surface-0">
         <FileTreeView key={`${key}:${target.root}`} host="panel" selectedPath={path} showHidden
           loadDir={fileLoader!} onSelectFile={file => {
             const relative = relativePanelPath(target.root, file);
@@ -103,7 +105,10 @@ export function AgentPanelFilesSurface({ scope }: { scope: AgentPanelScope }) {
               if (lines) stopFollowing();
             }} changedLines={tab?.changedLines}
             scrollTo={reveal} canFocusEditor={agentPanelShortcutAllowed} />
-          : <p role="status" className="p-3 text-xs">{path ? 'Loading file…' : 'Select a file to view.'}</p>}
+          : path ? <p role="status" className="p-3 text-xs text-ctp-subtext0">Loading file…</p>
+          : <div role="status" className="h-full flex items-center justify-center p-3"><EmptyState
+              icon={<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="M6 3h8l4 4v14H6z" /><path d="M14 3v5h4" /></svg>}
+              title="Select a file to view." description="Choose a file from the tree." /></div>}
       </div>
     </div>
   </div>;

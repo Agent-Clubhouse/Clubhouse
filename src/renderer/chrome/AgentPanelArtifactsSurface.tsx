@@ -2,8 +2,9 @@ import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from
 import { AGENT_ARTIFACT_REMOTE_DISCLOSURE, type AgentArtifactConfirmation, type AgentArtifactFrame, type AgentArtifactInput, type AgentArtifactMetadata, type AgentArtifactObservation, type AgentArtifactPin } from '../../shared/agent-artifact-types';
 import { DEFAULT_PANEL, panelScopeKey, useAgentPanelStore, type AgentPanelScope, type SurfaceTabs } from './agentPanelStore';
 import { tel } from '../telemetry';
+import { panelButton, panelField } from './agentPanelStyles';
+import { EmptyState } from '../components/EmptyState';
 
-const control = 'px-2 py-1 rounded border border-surface-1 disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ctp-blue';
 const report = (error: unknown) => tel.exception(error, { handled: true });
 
 /** Host chrome renders trusted native pixels; the artifact never enters the app DOM. */
@@ -166,23 +167,23 @@ export function AgentPanelArtifactsSurface({ scope, active = true }: { scope: Ag
       : [...existing.tabs, { id, title: artifacts.find(row => row.artifactId === id)?.title ?? id, artifactId: id, version, changed: false }];
     useAgentPanelStore.getState().update(scope, { changed: { ...panel.changed, artifacts: nextTabs.some(tab => tab.changed) }, innerTabs: { ...panel.innerTabs, artifacts: { tabs: nextTabs, activeTab: id } } });
   };
-  if (scope.hostId !== 'local') return <p className="p-4 text-sm">Artifacts are unavailable on this remote panel.</p>;
+  if (scope.hostId !== 'local') return <p className="p-4 text-sm text-ctp-subtext0">Artifacts are unavailable on this remote panel.</p>;
   return <div className="h-full flex flex-col min-h-0 text-sm">
-    {error && <p role="alert" className="p-2">{error}</p>}
-    {error && selection && !frame && <button type="button" className={control} disabled={busy} onClick={() => setReload(value => value + 1)}>Reopen artifact</button>}
-    {!artifacts.length ? <p className="p-4">No artifacts yet. Your agent can publish a folder with artifact_show.</p> : <>
-      <header className="flex flex-wrap gap-2 p-2 items-center">
-        {artifacts.length > 1 ? <label>Artifact <select aria-label="Artifact" value={selection?.id ?? ''} onChange={event => { const row = artifacts.find(a => a.artifactId === event.target.value); if (row) choose(row.artifactId, row.latestVersion); }}>{artifacts.map(row => <option key={row.artifactId} value={row.artifactId}>{row.title}</option>)}</select></label> : <strong>{selected?.title}</strong>}
-        <button type="button" className={control} aria-label="Previous version" disabled={versionIndex <= 0 || busy} onClick={() => selected && choose(selected.artifactId, selected.versions[versionIndex - 1])}>←</button>
-        <span>Version {selection?.version}</span>
-        <button type="button" className={control} aria-label="Next version" disabled={!selected || versionIndex >= selected.versions.length - 1 || busy} onClick={() => selected && choose(selected.artifactId, selected.versions[versionIndex + 1])}>→</button>
-        <button type="button" className={control} aria-pressed={commentMode} onClick={() => setCommentMode(!commentMode)}>Comment</button>
-        <button type="button" className={control} aria-expanded={showPins} onClick={() => setShowPins(!showPins)}>Pins / Comments</button>
-        {frame?.dirty && <button type="button" className={control} disabled={busy} onClick={() => void run(async id => { const value = await api.previewChanges(id); if (currentView.current === id) { setObservation(null); setPreview(value); } })}>Send changes</button>}
+    {error && <p role="alert" className="p-2 text-xs text-ctp-red">{error}</p>}
+    {error && selection && !frame && <button type="button" className={panelButton} disabled={busy} onClick={() => setReload(value => value + 1)}>Reopen artifact</button>}
+    {!artifacts.length ? <div className="flex-1 flex items-center justify-center p-4"><EmptyState title="No artifacts yet" description="Your agent can publish a folder with artifact_show." /></div> : <>
+      <header className="flex flex-wrap gap-1.5 px-2 py-1.5 items-center text-xs">
+        {artifacts.length > 1 ? <label className="inline-flex items-center gap-1.5 text-ctp-subtext0">Artifact <select aria-label="Artifact" className={panelField} value={selection?.id ?? ''} onChange={event => { const row = artifacts.find(a => a.artifactId === event.target.value); if (row) choose(row.artifactId, row.latestVersion); }}>{artifacts.map(row => <option key={row.artifactId} value={row.artifactId}>{row.title}</option>)}</select></label> : <strong className="mr-1 truncate">{selected?.title}</strong>}
+        <button type="button" className={panelButton} aria-label="Previous version" disabled={versionIndex <= 0 || busy} onClick={() => selected && choose(selected.artifactId, selected.versions[versionIndex - 1])}>←</button>
+        <span className="text-ctp-subtext0 tabular-nums">Version {selection?.version}</span>
+        <button type="button" className={panelButton} aria-label="Next version" disabled={!selected || versionIndex >= selected.versions.length - 1 || busy} onClick={() => selected && choose(selected.artifactId, selected.versions[versionIndex + 1])}>→</button>
+        <button type="button" className={panelButton} aria-pressed={commentMode} onClick={() => setCommentMode(!commentMode)}>Comment</button>
+        <button type="button" className={panelButton} aria-expanded={showPins} onClick={() => setShowPins(!showPins)}>Pins / Comments</button>
+        {frame?.dirty && <button type="button" className={panelButton} disabled={busy} onClick={() => void run(async id => { const value = await api.previewChanges(id); if (currentView.current === id) { setObservation(null); setPreview(value); } })}>Send changes</button>}
       </header>
-      <div className="px-2 text-xs border-y border-surface-1">
+      <div className="flex flex-col gap-1 px-3 py-2 text-xs text-ctp-subtext0 border-y border-surface-0 bg-ctp-mantle">
         <p>{AGENT_ARTIFACT_REMOTE_DISCLOSURE}</p>
-        <label><input type="checkbox" checked={consent || consentPending === 'enable'} disabled={!view || consentPending === 'revoke' || (busy && !consent && consentPending !== 'enable')} onChange={event => void changeConsent(event.target.checked)} /> Allow remote content for this version</label>
+        <label className="inline-flex items-center gap-1.5 text-ctp-text"><input type="checkbox" checked={consent || consentPending === 'enable'} disabled={!view || consentPending === 'revoke' || (busy && !consent && consentPending !== 'enable')} onChange={event => void changeConsent(event.target.checked)} /> Allow remote content for this version</label>
         {consentPending && <p role="status">{consentPending === 'enable' ? 'Enabling remote content… Uncheck to revoke immediately.' : 'Revoking remote content…'}</p>}
       </div>
       {showPins && <aside aria-label="Artifact pins" className="p-2 max-h-48 overflow-auto">
@@ -202,14 +203,14 @@ export function AgentPanelArtifactsSurface({ scope, active = true }: { scope: Ag
       </div>
       {(observation || preview) && <div role="dialog" aria-label="Review artifact message" className="p-3 border border-surface-1 max-h-80 overflow-auto">
         {observation && <><p>Anchor: <code>{observation.anchor.selector}</code></p><blockquote>{observation.anchor.textQuote}</blockquote>
-          {!preview && <><label>Comment text<textarea aria-label="Comment text" maxLength={2000} value={comment} onChange={event => setComment(event.target.value)} /></label>
-            <button type="button" className={control} disabled={busy || !comment.trim()} onClick={() => void run(async id => { const value = await api.previewComment(id, observation.token, comment); if (currentView.current === id) setPreview(value); })}>Review comment</button></>}
+          {!preview && <><label>Comment text<textarea aria-label="Comment text" className={`${panelField} block w-full my-1`} maxLength={2000} value={comment} onChange={event => setComment(event.target.value)} /></label>
+            <button type="button" className={panelButton} disabled={busy || !comment.trim()} onClick={() => void run(async id => { const value = await api.previewComment(id, observation.token, comment); if (currentView.current === id) setPreview(value); })}>Review comment</button></>}
         </>}
         {preview && <><p>Untrusted artifact content — review the exact message below.</p>{preview.image && <img src={preview.image} alt="Native cropped preview of comment anchor" />}
           {preview.kind === 'comment' && <p>{comment}</p>}
           <details open={preview.kind === 'send-changes'}><summary>Exact message payload</summary><pre className="text-xs whitespace-pre-wrap break-words">{preview.payload}</pre></details>
-          <button type="button" className={control} disabled={busy} onClick={() => void run(async id => { await api.confirm(preview.token); if (currentView.current === id) { setPreview(null); setObservation(null); setComment(''); setPins(await api.pins(id)); } })}>Confirm &amp; Send</button></>}
-        <button type="button" className={control} disabled={busy} onClick={() => { setPreview(null); setObservation(null); }}>Cancel</button>
+          <button type="button" className={panelButton} disabled={busy} onClick={() => void run(async id => { await api.confirm(preview.token); if (currentView.current === id) { setPreview(null); setObservation(null); setComment(''); setPins(await api.pins(id)); } })}>Confirm &amp; Send</button></>}
+        <button type="button" className={panelButton} disabled={busy} onClick={() => { setPreview(null); setObservation(null); }}>Cancel</button>
       </div>}
     </>}
   </div>;

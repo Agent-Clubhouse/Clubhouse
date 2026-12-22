@@ -13,6 +13,7 @@ import { AgentPanelArtifactsSurface } from './AgentPanelArtifactsSurface';
 import { AgentPanelBrowserSurface } from './AgentPanelBrowserSurface';
 import { AgentPanelChangesSurface } from './AgentPanelChangesSurface';
 import { useAgentPanelEditBridge } from './agentPanelChatBridge';
+import { panelButton, panelField } from './agentPanelStyles';
 
 export const PANEL_MIN = 280;
 export const CHAT_MIN = 320;
@@ -23,7 +24,6 @@ export function panelGeometry(available: number, preferred: number) {
   return { canSplit: available >= RAIL_WIDTH + DIVIDER_WIDTH + CHAT_MIN + PANEL_MIN,
     width: Math.min(Math.max(PANEL_MIN, preferred), max), max };
 }
-const control = 'px-2 py-1 rounded hover:bg-surface-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ctp-blue';
 const focusable = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"]), [contenteditable="true"]';
 
 /** Stable chat position: opening, resizing or expanding never unmounts the composer. */
@@ -45,6 +45,10 @@ export function AgentPanelShell({ scope, children, pluginSlot, renderSurface }: 
   // Clamp during render as well as in the store: persisted/queued state must never mount a forbidden surface.
   const surface = clampPanelSurface(scope, savedState.surface);
   const state = surface === savedState.surface ? savedState : { ...savedState, surface };
+  // A background open (Follow off) needs its guest registered before anyone visits Browser.
+  const liveBrowserTabs = useAgentPanelStore(s => key ? s.liveBrowserTabs[key] : undefined);
+  // Leaving a scope drops its requests, so returning with the panel closed loads nothing.
+  useLayoutEffect(() => key ? () => useAgentPanelStore.getState().releaseBrowserMounts(key) : undefined, [key]);
   useLayoutEffect(() => {
     if (scope && surface !== savedState.surface) useAgentPanelStore.getState().update(scope, { surface });
   }, [scope, surface, savedState.surface]);
@@ -71,6 +75,18 @@ export function AgentPanelShell({ scope, children, pluginSlot, renderSurface }: 
     setMountedSurfaces(current => current.some(entry => entry.key === key && entry.surface === state.surface)
       ? current : [...current, { key, scope, surface: state.surface }]);
   }, [scope, key, visible, state.surface, renderSurface]);
+  // Mounting a Terminal spawns its shells and mounting the Browser loads its pages, so wait until
+  // the surface is shown for this scope. It then stays mounted until the scope changes.
+  const [visited, setVisited] = useState<{ key: string | null; surfaces: readonly PanelSurface[] }>({ key: null, surfaces: [] });
+  useLayoutEffect(() => {
+    setVisited(current => {
+      const surfaces = current.key === key ? current.surfaces : [];
+      if (visible && !surfaces.includes(state.surface)) return { key, surfaces: [...surfaces, state.surface] };
+      return current.key === key ? current : { key, surfaces };
+    });
+  }, [key, visible, state.surface]);
+  const hasShown = (surface: PanelSurface) => (visible && state.surface === surface)
+    || (visited.key === key && visited.surfaces.includes(surface));
 
   useLayoutEffect(() => {
     const el = root.current;
@@ -135,6 +151,9 @@ export function AgentPanelShell({ scope, children, pluginSlot, renderSurface }: 
   }, [modal, key]);
 
   const tabs = state.innerTabs[state.surface];
+  const tabSurface = state.surface === 'terminal' || state.surface === 'browser' ? state.surface : null;
+  // Remote browser streaming is unavailable, so a remote agent cannot add Browser tabs.
+  const canAddTab = tabSurface === 'terminal' || (tabSurface === 'browser' && scope?.hostId === 'local');
   const fileTab = state.innerTabs.files?.tabs.find(tab => tab.id === state.innerTabs.files?.activeTab);
   const label = pluginTab?.label ?? SURFACE_LABELS[state.surface] ?? 'Files';
   const resize = (value: number) => patch({ width: Math.round(Math.max(PANEL_MIN, Math.min(max, value))) });
@@ -165,48 +184,47 @@ export function AgentPanelShell({ scope, children, pluginSlot, renderSurface }: 
       hidden={!visible} inert={!visible ? true : undefined} data-testid="agent-panel" data-mode={expanded ? 'expanded' : overlay ? 'sheet' : 'split'}
       className={`min-w-0 min-h-0 flex-col bg-ctp-base border-l border-surface-1 ${visible ? 'flex' : ''} ${overlay && !expanded ? 'absolute inset-y-0 right-[40px] z-20 shadow-xl' : ''} ${expanded ? 'flex-1' : 'flex-shrink-0'}`}
       style={expanded ? undefined : { width: overlay ? Math.min(width, Math.max(0, available - RAIL_WIDTH)) : width }}>
-      <div className="flex flex-wrap items-center gap-1 p-2 border-b border-surface-0 text-xs">
-        <strong className="mr-auto">{label}</strong>
-        {state.surface !== 'changes' && <label className={`${control} inline-flex items-center gap-1.5`}><Toggle aria-label="Follow" checked={state.surface === 'files' ? fileTab?.follow ?? state.follow : state.follow}
+      <div className="flex flex-wrap items-center gap-1 px-2 py-1.5 border-b border-surface-0 bg-ctp-mantle text-xs">
+        <strong className="mr-auto pl-1 truncate">{label}</strong>
+        {state.surface !== 'changes' && state.surface !== 'terminal' && <label className="inline-flex items-center gap-1.5 px-1 py-1 text-ctp-subtext0"><Toggle aria-label="Follow" checked={state.surface === 'files' ? fileTab?.follow ?? state.follow : state.follow}
           onChange={follow => state.surface === 'files' ? useAgentPanelStore.getState().setFileFollow(scope!, follow) : patch({ follow })} /> Follow</label>}
-        {state.surface === 'changes' && <label className={control}>Scope <select aria-label="Changes scope" value={state.changesScope ?? 'uncommitted'}
+        {state.surface === 'changes' && <label className="inline-flex items-center gap-1.5 px-1 text-ctp-subtext0">Scope <select aria-label="Changes scope" className={panelField} value={state.changesScope ?? 'uncommitted'}
           onChange={event => patch({ changesScope: event.target.value as AgentPanelState['changesScope'] })}>
           <option value="uncommitted">Uncommitted</option><option value="branch">Branch</option><option value="turn">Last turn</option>
         </select></label>}
-        <button type="button" className={control} aria-label={expanded ? 'Restore chat and panel' : 'Expand panel'} aria-pressed={expanded}
+        <button type="button" className={`${panelButton} ${expanded ? 'bg-surface-0' : ''}`} aria-label={expanded ? 'Restore chat and panel' : 'Expand panel'} aria-pressed={expanded}
           onClick={() => patch({ expanded: !state.expanded })}>{expanded ? 'Restore' : 'Expand'}</button>
-        <button type="button" className={control} aria-label="Pin panel beside chat" aria-pressed={!overlay}
+        <button type="button" className={`${panelButton} ${!overlay ? 'bg-surface-0' : ''}`} aria-label="Pin panel beside chat" aria-pressed={!overlay}
           disabled={!canSplit} title={!canSplit ? 'Widen the chat area to fit a panel beside chat' : overlay ? 'Pin beside chat' : 'Show as sheet'}
           onClick={() => patch({ sheet: !overlay, expanded: false })}>Pin</button>
-        <button type="button" className={control} aria-label="Close panel" onClick={close}>Close</button>
+        <button type="button" className={panelButton} aria-label="Close panel" onClick={close}>Close</button>
       </div>
-      <div role="tablist" aria-label={`${label} tabs`} className="flex items-center border-b border-surface-0 overflow-x-auto text-xs">
-        {(tabs?.tabs ?? []).map(tab => <button key={tab.id} type="button" role="tab" id={`agent-panel-tab-${tab.id}`} aria-controls="agent-panel-inner-content" aria-selected={tabs?.activeTab === tab.id}
-          tabIndex={tabs?.activeTab === tab.id ? 0 : -1} className={control}
-          onKeyDown={event => {
-            if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-            const all = tabs?.tabs ?? []; if (!all.length) return;
-            event.preventDefault();
-            const index = all.findIndex(t => t.id === tab.id);
-            const next = event.key === 'Home' ? 0 : event.key === 'End' ? all.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : all.length - 1)) % all.length;
-            if (state.surface === 'files') useAgentPanelStore.getState().openFile(scope!, all[next].id);
-            else patch({ innerTabs: { ...state.innerTabs, [state.surface]: { ...tabs!, activeTab: all[next].id, tabs: tabs!.tabs.map(t => t.id === all[next].id && state.surface === 'artifacts' ? { ...t, version: t.pendingVersion ?? t.version, pendingVersion: undefined, changed: false } : t) } } });
-            (event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next])?.focus();
-          }}
-          onClick={() => state.surface === 'files' ? useAgentPanelStore.getState().openFile(scope!, tab.id)
-            : patch({ innerTabs: { ...state.innerTabs, [state.surface]: { ...tabs!, activeTab: tab.id, tabs: tabs!.tabs.map(t => t.id === tab.id && state.surface === 'artifacts' ? { ...t, version: t.pendingVersion ?? t.version, pendingVersion: undefined, changed: false } : t) } } })}>
-          {tab.title}{tab.changed && <span aria-label="New activity"> ●</span>}
-        </button>)}
-        {(state.surface === 'terminal' || state.surface === 'browser') && tabs?.tabs.map(tab => <button key={`close:${tab.id}`} aria-label={`Close ${tab.title}`} className={control} onClick={() => {
-          const remaining = tabs.tabs.filter(t => t.id !== tab.id);
-          patch({ innerTabs: { ...state.innerTabs, [state.surface]: { tabs: remaining, activeTab: tabs.activeTab === tab.id ? remaining[0]?.id ?? null : tabs.activeTab } } });
-        }}>×</button>)}
-        {(state.surface === 'terminal' || state.surface === 'browser') && <button type="button" className={control} aria-label={`New ${label.toLowerCase()} tab`}
-          onClick={() => {
-            const id = crypto.randomUUID();
-            patch({ innerTabs: { ...state.innerTabs, [state.surface]: { tabs: [...(tabs?.tabs ?? []), { id, title: `${label} ${(tabs?.tabs.length ?? 0) + 1}` }], activeTab: id } } });
-          }}>+</button>}
-      </div>
+      {!!tabs?.tabs.length && <div role="tablist" aria-label={`${label} tabs`} className="flex items-center gap-1 px-2 py-1 border-b border-surface-0 overflow-x-auto text-xs">
+        {tabs.tabs.map(tab => <div key={tab.id} role="presentation" className={`flex flex-shrink-0 items-center rounded border ${tabs?.activeTab === tab.id ? 'bg-surface-0 border-surface-1 text-ctp-text' : 'border-transparent text-ctp-subtext0 hover:bg-surface-0'}`}>
+          <button type="button" role="tab" id={`agent-panel-tab-${tab.id}`} aria-controls="agent-panel-inner-content" aria-selected={tabs?.activeTab === tab.id}
+            tabIndex={tabs?.activeTab === tab.id ? 0 : -1} className="flex items-center gap-1 px-2 py-1 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-ctp-blue"
+            onKeyDown={event => {
+              if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+              const all = tabs?.tabs ?? []; if (!all.length) return;
+              event.preventDefault();
+              const index = all.findIndex(t => t.id === tab.id);
+              const next = event.key === 'Home' ? 0 : event.key === 'End' ? all.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : all.length - 1)) % all.length;
+              if (state.surface === 'files') useAgentPanelStore.getState().openFile(scope!, all[next].id);
+              else patch({ innerTabs: { ...state.innerTabs, [state.surface]: { ...tabs!, activeTab: all[next].id, tabs: tabs!.tabs.map(t => t.id === all[next].id && state.surface === 'artifacts' ? { ...t, version: t.pendingVersion ?? t.version, pendingVersion: undefined, changed: false } : t) } } });
+              (event.currentTarget.closest('[role="tablist"]')?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next])?.focus();
+            }}
+            onClick={() => state.surface === 'files' ? useAgentPanelStore.getState().openFile(scope!, tab.id)
+              : patch({ innerTabs: { ...state.innerTabs, [state.surface]: { ...tabs!, activeTab: tab.id, tabs: tabs!.tabs.map(t => t.id === tab.id && state.surface === 'artifacts' ? { ...t, version: t.pendingVersion ?? t.version, pendingVersion: undefined, changed: false } : t) } } })}>
+            <span className="max-w-[180px] truncate">{tab.title}</span>{tab.changed && <span aria-label="New activity"> ●</span>}
+          </button>
+          {tabSurface && <button type="button" aria-label={`Close ${tab.title}`} className="mr-0.5 px-1 rounded hover:bg-surface-1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ctp-blue" onClick={() => {
+            const remaining = tabs!.tabs.filter(t => t.id !== tab.id);
+            patch({ innerTabs: { ...state.innerTabs, [tabSurface]: { tabs: remaining, activeTab: tabs!.activeTab === tab.id ? remaining[0]?.id ?? null : tabs!.activeTab } } });
+          }}>×</button>}
+        </div>)}
+        {canAddTab && <button type="button" className={`${panelButton} flex-shrink-0`} aria-label={`New ${label.toLowerCase()} tab`}
+          onClick={() => useAgentPanelStore.getState().addTab(scope!, tabSurface!)}>+</button>}
+      </div>}
       <div id="agent-panel-inner-content" role={tabs?.activeTab ? 'tabpanel' : undefined} aria-labelledby={tabs?.activeTab ? `agent-panel-tab-${tabs.activeTab}` : undefined} className="flex-1 min-h-0 overflow-auto" data-testid={`agent-panel-surface-${state.surface}`}>
         {pluginTab && <LegacyPluginSurface key={`${key}:${pluginTab.id}`} tab={pluginTab} />}
         {renderSurface ? mountedSurfaces.filter(entry => panelSurfaceAllowed(scope, entry.surface)).map(entry => <div key={`${entry.key}:${entry.surface}`}
@@ -216,8 +234,8 @@ export function AgentPanelShell({ scope, children, pluginSlot, renderSurface }: 
           {panelSurfaceAllowed(scope, 'files') && <div hidden={state.surface !== 'files'} inert={state.surface !== 'files' ? true : undefined} className="h-full"><AgentPanelFilesSurface key={`files:${key}`} scope={scope} /></div>}
           {panelSurfaceAllowed(scope, 'changes') && <div hidden={state.surface !== 'changes'} inert={state.surface !== 'changes' ? true : undefined} className="h-full"><AgentPanelChangesSurface key={`changes:${key}`} scope={scope} /></div>}
           <div hidden={state.surface !== 'artifacts'} inert={state.surface !== 'artifacts' ? true : undefined} className="h-full"><AgentPanelArtifactsSurface key={`artifacts:${key}`} scope={scope} active={visible && state.surface === 'artifacts'} /></div>
-          {panelSurfaceAllowed(scope, 'terminal') && <div hidden={state.surface !== 'terminal'} className="h-full"><AgentPanelTerminalSurface key={`terminal:${key}`} scope={scope} /></div>}
-          <div hidden={state.surface !== 'browser'} className="h-full"><AgentPanelBrowserSurface key={`browser:${key}`} scope={scope} /></div>
+          {panelSurfaceAllowed(scope, 'terminal') && hasShown('terminal') && <div hidden={state.surface !== 'terminal'} className="h-full"><AgentPanelTerminalSurface key={`terminal:${key}`} scope={scope} /></div>}
+          {(hasShown('browser') || !!liveBrowserTabs?.length) && <div hidden={state.surface !== 'browser'} className="h-full"><AgentPanelBrowserSurface key={`browser:${key}`} scope={scope} allowedTabIds={hasShown('browser') ? undefined : liveBrowserTabs} /></div>}
         </> : null}
       </div>
     </section>

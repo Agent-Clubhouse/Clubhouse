@@ -28,9 +28,17 @@ export function useAgentPanelMcpSync(scope: AgentPanelScope | null): void {
  let through = lastAppliedSeq.get(scope.agentId) ?? 0;
  let state: PaneState = snapshot();
  let changed = false;
+ const browserTabs: string[] = [];
  for (const command of commands) {
  if (command.seq <= through) continue;
- state = applyPaneRequest(state, command.request);
+ const request = command.request;
+ const previousTab = state.innerTabs.browser?.activeTab;
+ state = applyPaneRequest(state, request);
+ if (request?.surface === 'browser') {
+ // Mirrors the tab openPane targets: the URL's tab, else the one already active.
+ const tabId = request.url ? state.innerTabs.browser?.tabs.find(tab => tab.title === request.url)?.id : previousTab ?? 'browser';
+ if (tabId) browserTabs.push(tabId);
+ }
  through = command.seq;
  changed = true;
  }
@@ -39,6 +47,7 @@ export function useAgentPanelMcpSync(scope: AgentPanelScope | null): void {
  useAgentPanelStore.getState().update(scope, state as Partial<AgentPanelState>);
  applying = false;
  lastAppliedSeq.set(scope.agentId, through);
+ for (const tabId of browserTabs) useAgentPanelStore.getState().requestBrowserMount(scope, tabId);
  }
  hydrating = false;
  await publish();

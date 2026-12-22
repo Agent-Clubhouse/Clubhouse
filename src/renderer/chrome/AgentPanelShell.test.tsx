@@ -53,11 +53,12 @@ describe('agent panel shell', () => {
     expect(screen.queryByTestId('persistent-terminal')).toBeNull();
     expect(filesSurface.AgentPanelFilesSurface).not.toHaveBeenCalled();
     expect(changesSurface.AgentPanelChangesSurface).not.toHaveBeenCalled();
-    expect(lifecycle.mount.mock.calls.map(call => call[0])).toEqual(['artifacts', 'browser']);
+    expect(lifecycle.mount.mock.calls.map(call => call[0])).toEqual(['artifacts']);
     expect(screen.getByTestId('agent-panel-surface-artifacts')).toBeVisible();
-    const browser = screen.getByTestId('persistent-browser');
+    expect(screen.queryByTestId('persistent-browser')).toBeNull();
     const artifacts = screen.getByTestId('persistent-artifacts');
     fireEvent.click(screen.getByRole('button', { name: /^Browser$/ }));
+    const browser = screen.getByTestId('persistent-browser');
     fireEvent.click(screen.getByRole('button', { name: 'New browser tab' }));
     fireEvent.click(screen.getByRole('button', { name: /^Artifacts$/ }));
     expect(screen.getByTestId('persistent-browser')).toBe(browser);
@@ -228,7 +229,6 @@ describe('agent panel shell', () => {
   it('hides rail and actions with no scope, restoring the selected agent state on return', () => {
     const view = render(shell());
     fireEvent.click(screen.getByRole('button', { name: /^Terminal$/ }));
-    fireEvent.click(screen.getByRole('button', { name: 'New terminal tab' }));
     view.rerender(<AgentPanelShell scope={null}><div>Settings or Canvas</div></AgentPanelShell>);
     expect(screen.queryByRole('toolbar')).toBeNull();
     expect(useAgentPanelStore.getState().activeScope).toBeNull();
@@ -263,7 +263,9 @@ describe('agent panel shell', () => {
   it.each(['Terminal', 'Browser', 'Artifacts'])('preserves native surface mounts across %s to legacy plugin switches', surface => {
     vi.mocked(useLegacyPluginTabs).mockReturnValue([{ id: 'notes', label: 'Notes', mode: 'project', layout: 'sidebar-content' }]);
     render(shell());
-    fireEvent.click(screen.getByRole('button', { name: surface }));
+    fireEvent.click(screen.getByRole('button', { name: 'Terminal' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Browser' }));
+    if (surface !== 'Browser') fireEvent.click(screen.getByRole('button', { name: surface }));
     const terminal = screen.getByTestId('persistent-terminal');
     const browser = screen.getByTestId('persistent-browser');
     const artifacts = screen.getByTestId('persistent-artifacts');
@@ -284,6 +286,38 @@ describe('agent panel shell', () => {
     }
     expect(lifecycle.mount.mock.calls).toEqual([['artifacts'], ['terminal'], ['browser']]);
     expect(lifecycle.unmount).not.toHaveBeenCalled();
+  });
+  it('keeps each close button beside its own tab without nesting buttons', () => {
+    render(shell());
+    fireEvent.click(screen.getByRole('button', { name: /^Terminal$/ }));
+    expect(screen.queryByRole('switch', { name: /^Follow$/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'New terminal tab' }));
+    const list = screen.getByRole('tablist', { name: 'Terminal tabs' });
+    expect(within(list).getAllByRole('button').concat(within(list).getAllByRole('tab'))).toHaveLength(5);
+    expect(Array.from(list.querySelectorAll('button'), button => button.getAttribute('aria-label') ?? button.textContent))
+      .toEqual(['Terminal 1', 'Close Terminal 1', 'Terminal 2', 'Close Terminal 2', 'New terminal tab']);
+    expect(list.querySelector('button button')).toBeNull();
+    const second = within(list).getByRole('tab', { name: 'Terminal 2' });
+    fireEvent.keyDown(second, { key: 'ArrowLeft' });
+    expect(within(list).getByRole('tab', { name: 'Terminal 1' })).toHaveFocus();
+    expect(within(list).getByRole('tab', { name: 'Terminal 1' })).toHaveAttribute('aria-selected', 'true');
+  });
+  it.each(['Terminal', 'Browser', 'Artifacts'])('omits the tab bar for %s with no tabs', surface => {
+    render(shell());
+    fireEvent.click(screen.getByRole('button', { name: surface }));
+    act(() => useAgentPanelStore.getState().update(scope, { innerTabs: {} }));
+    expect(screen.queryByRole('tablist')).toBeNull();
+    expect(screen.queryByRole('button', { name: /^New .* tab$/ })).toBeNull();
+  });
+  it('offers no new Browser tab to a remote agent', () => {
+    const remote = { ...scope, hostId: 'remote:pinned' };
+    useAgentPanelStore.setState({ panels: { [panelScopeKey(remote)]: { ...DEFAULT_PANEL, open: true, surface: 'browser',
+      innerTabs: { browser: { tabs: [{ id: 'saved', title: 'Saved page' }], activeTab: 'saved' } } } } });
+    render(<AgentPanelShell scope={remote}>Chat</AgentPanelShell>);
+    expect(screen.getByRole('tab', { name: 'Saved page' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'New browser tab' })).toBeNull();
+    act(() => useAgentPanelStore.getState().addTab(remote, 'browser'));
+    expect(useAgentPanelStore.getState().panels[panelScopeKey(remote)].innerTabs.browser?.tabs).toHaveLength(1);
   });
   it('computes split bounds after the sidebar, not from the window', () => {
     expect(panelGeometry(1200 - 480, 600)).toMatchObject({ canSplit: true, width: 354 });

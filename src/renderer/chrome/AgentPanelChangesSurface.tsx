@@ -5,6 +5,7 @@ import { isRemoteAgentChanges, type RemoteAgentChanges, type RemoteChangedFile }
 import { FileList, type DiffResult } from '../features/agents/details/ChangesCard';
 import { createReviewGit } from '../features/agents/review/review-git';
 import { tel } from '../telemetry';
+import { panelButton } from './agentPanelStyles';
 import { DEFAULT_PANEL, panelScopeKey, useAgentPanelStore, type AgentPanelScope } from './agentPanelStore';
 import { panelTargetCurrent, usePanelTarget } from './agentPanelChatBridge';
 
@@ -123,17 +124,21 @@ export function AgentPanelChangesSurface({ scope }: { scope: AgentPanelScope }) 
     return diff ? { type: 'diff', path, oldText: diff.original, newText: diff.modified } : { unavailable: 'No text diff is available for this path.' };
   }, [git, target, current, changesScope, scope.agentId, revision, refresh]);
 
-  if (!target) return <p role="status" className="p-3 text-xs">This agent worktree is unavailable. Reconnect to its host or select the agent again.</p>;
-  return <div className="h-full overflow-auto text-xs">
-    <button type="button" className="m-2 px-2 py-1 rounded hover:bg-surface-0" onClick={() => setRefresh(value => value + 1)}>Refresh changes</button>
-    {error?.key === readKey ? <p role="alert" className="p-3">{error.message}</p> : !current ? <p role="status" className="p-3">Loading changes…</p> : <>
-      {current.note && <p role="status" className="px-3 py-2">{current.note}</p>}
-      {current.files.length ? <FileList key={`${key}:${changesScope}:${offset}`} files={current.files} loadDiff={loadDiff} />
-        : !current.note && <p className="p-3">No changes in this scope.</p>}
-      {current.remote && <div className="flex gap-2 p-2">
-        {offset > 0 && <button type="button" onClick={() => setOffset(0)}>First changes</button>}
-        {current.remote.nextOffset !== null && <button type="button" onClick={() => setOffset(current.remote!.nextOffset!)}>More changes</button>}
-      </div>}
-    </>}
+  if (!target) return <p role="status" className="p-3 text-xs text-ctp-subtext0">This agent worktree is unavailable. Reconnect to its host or select the agent again.</p>;
+  return <div className="h-full min-h-0 flex flex-col text-xs">
+    <div className="flex items-center justify-end px-2 py-1 border-b border-surface-0">
+      <button type="button" className={panelButton} onClick={() => setRefresh(value => value + 1)}>Refresh changes</button>
+    </div>
+    <div className="flex-1 min-h-0 overflow-auto py-1">
+      {error?.key === readKey ? <p role="alert" className="p-3 text-ctp-red">{error.message}</p> : !current ? <p role="status" className="p-3 text-ctp-subtext0">Loading changes…</p> : <>
+        {current.note && <p role="status" className="px-3 py-2 text-ctp-subtext0">{current.note}</p>}
+        {current.files.length ? <div className="px-2"><FileList key={`${key}:${changesScope}:${offset}`} files={current.files} loadDiff={loadDiff} /></div>
+          : !current.note && <p className="p-4 text-center text-ctp-subtext0">No changes in this scope.</p>}
+        {current.remote && <div className="flex gap-2 p-2">
+          {offset > 0 && <button type="button" className={panelButton} onClick={() => setOffset(0)}>First changes</button>}
+          {current.remote.nextOffset !== null && <button type="button" className={panelButton} onClick={() => setOffset(current.remote!.nextOffset!)}>More changes</button>}
+        </div>}
+      </>}
+    </div>
   </div>;
 }

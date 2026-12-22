@@ -16,7 +16,7 @@ beforeEach(() => {
  publishPaneState('caller', emptyPane(), pending.length ? pending[pending.length - 1].seq : 0);
  resetPaneAppliedSequencesForTesting();
  localStorage.clear();
- useAgentPanelStore.setState({ panels: {}, activeScope: null });
+ useAgentPanelStore.setState({ panels: {}, activeScope: null, liveBrowserTabs: {} });
  window.clubhouse.agentPanel.sync = vi.fn<typeof window.clubhouse.agentPanel.sync>().mockResolvedValue([]);
  window.clubhouse.agentPanel.publish = vi.fn<typeof window.clubhouse.agentPanel.publish>().mockResolvedValue(undefined);
  window.clubhouse.agentPanel.onCommand = vi.fn<typeof window.clubhouse.agentPanel.onCommand>().mockReturnValue(() => {});
@@ -38,6 +38,7 @@ it.each([{ follow: true, dispatcher: false }, { follow: false, dispatcher: false
  expect(state.open).toBe(true);
  expect(state.surface).toBe(follow ? 'browser' : dispatcher ? 'artifacts' : 'files');
  expect(state.changed.browser).toBe(!follow);
+ expect(useAgentPanelStore.getState().liveBrowserTabs[targetKey]).toEqual([state.innerTabs.browser?.tabs[0].id]);
  expect(state.innerTabs.browser?.tabs[0]).toMatchObject({ title: request.url, changed: !follow });
  const view = render(<AgentPanelBrowserSurface scope={targetScope} />);
  expect(view.container.querySelector('webview')?.getAttribute('src')).toBe(request.url);

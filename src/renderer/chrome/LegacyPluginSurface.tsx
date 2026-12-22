@@ -15,11 +15,13 @@ function LegacySidebar({ tab }: { tab: LegacyPluginTab }) {
   const ctx = getActiveContext(tab.id, tab.mode === 'app' ? undefined : projectId ?? undefined);
   const api = useMemo(() => ctx ? createPluginAPI(ctx, tab.mode, entry?.manifest) : null, [ctx, tab.mode, entry?.manifest, revision]);
   const Sidebar = mod?.SidebarPanel;
-  return Sidebar && api ? <PluginErrorBoundary pluginId={tab.id}><PluginAPIProvider api={api}><Sidebar api={api} /></PluginAPIProvider></PluginErrorBoundary> : null;
+  return Sidebar && api ? <div className="max-h-[40%] overflow-auto border-b border-surface-0">
+    <PluginErrorBoundary pluginId={tab.id}><PluginAPIProvider api={api}><Sidebar api={api} /></PluginAPIProvider></PluginErrorBoundary>
+  </div> : null;
 }
 export function LegacyPluginSurface({ tab }: { tab: LegacyPluginTab }) {
   return <div className="h-full min-h-0 flex flex-col" data-testid={`legacy-plugin-surface-${tab.id}`}>
-    <div className="max-h-[40%] overflow-auto border-b border-surface-0"><LegacySidebar tab={tab} /></div>
+    <LegacySidebar tab={tab} />
     <div className="flex-1 min-h-0"><PluginContentView pluginId={tab.id} mode={tab.mode} /></div>
   </div>;
 }
