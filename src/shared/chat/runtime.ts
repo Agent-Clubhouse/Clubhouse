@@ -564,6 +564,12 @@ export interface ChatDriverStartOptions extends ExecutionPolicy {
   allowedTools?: readonly string[];
   disallowedTools?: readonly string[];
   /**
+   * False: the CLI saves no session for this run, so it can't be resumed later.
+   * Unset or true: saved as usual. Only a driver with
+   * `supportsNoSessionPersistence` honours it; the others ignore it.
+   */
+  persistSession?: boolean;
+  /**
    * Offer the model every tool on every request instead of behind the CLI's
    * tool search, up to the driver's ceiling (Copilot: 120 tools in all; above
    * it the driver hides Clubhouse tools outside the Dispatcher's core set until
@@ -823,6 +829,11 @@ export interface ChatDriver {
    * ignored, so a caller that depends on them must not use this driver.
    */
   readonly supportsToolRules?: boolean;
+  /**
+   * Its sessions honour `persistSession: false`. Unset: they are saved anyway,
+   * so a caller that depends on it must not use this driver.
+   */
+  readonly supportsNoSessionPersistence?: boolean;
   /**
    * Zero-token handshake used for availability checks, fallback decisions and
    * the nightly smoke test. `commandPrefix` launches the CLI the same way

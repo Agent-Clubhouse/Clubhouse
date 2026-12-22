@@ -54,6 +54,7 @@ export function buildStreamJsonArgs(opts: ClaudeTransportOptions): string[] {
   if (opts.allowedTools?.length) args.push('--allowedTools', opts.allowedTools.join(','));
   if (opts.disallowedTools?.length) args.push('--disallowedTools', opts.disallowedTools.join(','));
   for (const dir of opts.additionalDirectories ?? []) args.push('--add-dir', dir);
+  if (opts.persistSession === false) args.push('--no-session-persistence');
   return args;
 }
 

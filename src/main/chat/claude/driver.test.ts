@@ -1689,6 +1689,16 @@ describe('context limits (#2660)', () => {
   });
 });
 
+describe('a session that is not saved (#5456)', () => {
+  const opts = { agentId: 'a', provider: 'claude-code', cwd: '/', binaryPath: 'claude', level: 'ask' as const };
+
+  it('is asked of the transport only for persistSession: false', () => {
+    expect(claudeTransportOptions({ ...opts, persistSession: false }).persistSession).toBe(false);
+    expect(claudeTransportOptions(opts)).not.toHaveProperty('persistSession');
+    expect(claudeTransportOptions({ ...opts, persistSession: true })).not.toHaveProperty('persistSession');
+  });
+});
+
 describe('pre-approved Clubhouse tools (#3578)', () => {
   const opts = { agentId: 'a', provider: 'claude-code', cwd: '/', binaryPath: 'claude', level: 'auto' as const };
 

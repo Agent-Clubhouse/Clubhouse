@@ -75,6 +75,8 @@ export class FakeChatDriver implements ChatDriver {
   resumeFallback: 'not_found' | 'stalled' | undefined;
   /** Set by a test that passes tool rules. */
   supportsToolRules?: boolean;
+  /** Set by a test that asks for no saved session. */
+  supportsNoSessionPersistence?: boolean;
 
   constructor(
     readonly id: ChatDriverId = 'claude_stream_json',

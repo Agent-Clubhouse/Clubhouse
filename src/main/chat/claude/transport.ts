@@ -40,6 +40,8 @@ export interface ClaudeTransportOptions {
   appendSystemPrompt?: string;
   allowedTools?: string[];
   disallowedTools?: string[];
+  /** False: the CLI saves no session to disk, so it can't be resumed. Default true. */
+  persistSession?: boolean;
   additionalDirectories?: string[];
   /** Extra env layered over the shell environment. */
   env?: Record<string, string>;

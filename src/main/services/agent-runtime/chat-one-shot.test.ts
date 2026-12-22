@@ -127,6 +127,31 @@ describe('a run that completes', () => {
     expect(driver.last.startOptions).toMatchObject({ allowedTools: ['Read'], disallowedTools: ['Write'] });
   });
 
+  it('passes persistSession: false to a driver that honours it (#5456)', async () => {
+    driver.supportsNoSessionPersistence = true;
+    const run = startChatOneShot(options({ persistSession: false }));
+    await missionSent();
+    emit(turnStarted, turnEnded('end_turn'));
+    expect(await run.result).toMatchObject({ status: 'completed' });
+    expect(driver.last.startOptions).toMatchObject({ persistSession: false });
+  });
+
+  it('refuses persistSession: false before making a runtime on a driver that saves anyway (#5456)', async () => {
+    const createRuntime = vi.fn(() => { throw new Error('no runtime expected'); });
+    expect(await runChatOneShot(options({ persistSession: false, createRuntime }))).toMatchObject({
+      status: 'failed', exitCode: 1, error: `Driver "${driver.id}" cannot run without saving a session`, events: [],
+    });
+    expect(createRuntime).not.toHaveBeenCalled();
+    expect(driver.sessions).toHaveLength(0);
+  });
+
+  it.each([undefined, true])('runs on any driver with persistSession %s (#5456)', async (persistSession) => {
+    const run = startChatOneShot(options({ persistSession }));
+    await missionSent();
+    emit(turnStarted, turnEnded('end_turn'));
+    expect(await run.result).toMatchObject({ status: 'completed' });
+  });
+
   it('does not end on a turn the agent started for its own work', async () => {
     const run = startChatOneShot(options());
     await missionSent();

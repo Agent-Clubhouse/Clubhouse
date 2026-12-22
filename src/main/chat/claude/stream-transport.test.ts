@@ -316,6 +316,15 @@ describe('buildStreamJsonArgs: --autocompact (#2660)', () => {
   });
 });
 
+describe('buildStreamJsonArgs: --no-session-persistence (#5456)', () => {
+  const base = { binary: 'claude', cwd: '/p', permissionMode: 'default' as const };
+  it('passes the flag only for persistSession: false', () => {
+    expect(buildStreamJsonArgs(base)).not.toContain('--no-session-persistence');
+    expect(buildStreamJsonArgs({ ...base, persistSession: true })).not.toContain('--no-session-persistence');
+    expect(buildStreamJsonArgs({ ...base, persistSession: false })).toContain('--no-session-persistence');
+  });
+});
+
 describe('Claude transport pre-write NonAdmission (#5187)', () => {
   it('refuses unstarted SDK and stream-json transports and unwritable stream-json stdin before onBeforeWrite', async () => {
     const onBeforeWrite = vi.fn();
