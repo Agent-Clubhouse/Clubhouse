@@ -48,7 +48,7 @@ import { approveHelperStart, declineHelperStart } from '../services/clubhouse-mc
 import { tel, tagError, withErrorType } from '../telemetry/facade';
 import { orchestratorAttr } from '../telemetry/spawn-telemetry';
 import { assertAgentGitName } from '../../shared/agent-name';
-import { isDisposedAgent } from '../../shared/agent-helpers';
+import { briefDisposedAgent, isDisposedAgent } from '../../shared/agent-helpers';
 import type { DurableWorktreeOptions } from '../../shared/types';
 import type { DurableCreationCopyOptions } from '../services/agent-config';
 import { onDurableCreationEvent, parseStartCreationParams, parseWorktreeOptions } from '../services/agent-creation';
@@ -245,14 +245,14 @@ function remoteDurableTarget(projectRef: string, agentId: string): { machine: st
 export function registerAgentHandlers(): void {
   forwardConfigChanges();
   ipcMain.handle(IPC.AGENT.LIST_DURABLE, withHostValidatedArgs(
-    [stringArg()],
-    async (_event, projectPath) => {
+    [stringArg(), booleanArg({ optional: true })],
+    async (_event, projectPath, briefDisposed) => {
       // Controller helpers live in an isolated store and never appear in regular agent/project UIs (#4749).
       if (dispatcher.isDispatcherHelpersPath?.(projectPath)) return [];
       // Access (#2761) filled in for agents saved before it, so the renderer shows the real level.
       return (await agentConfig.listDurable(projectPath))
         .filter((c) => !c.controllerHelper)
-        .map((c) => withSavedAccess(c, projectPath));
+        .map((c) => (briefDisposed && isDisposedAgent(c) ? briefDisposedAgent(c) : withSavedAccess(c, projectPath)));
     },
     IPC.AGENT.LIST_DURABLE,
   ));

@@ -46,8 +46,12 @@ export const agent = {
   /** Allow or decline a permission request. Main tells the agent. */
   answerGrantRequest: (requestId: string, allow: boolean, updateMode?: import('../shared/app-update').AppUpdateMode, reviewedDigest?: string): Promise<GrantRequestAnswer> =>
     ipcRenderer.invoke(IPC.AGENT.ANSWER_GRANT_REQUEST, requestId, allow, updateMode, ...(reviewedDigest === undefined ? [] : [reviewedDigest])),
-  listDurable: (projectPath: string) =>
-    ipcRenderer.invoke(IPC.AGENT.LIST_DURABLE, projectPath),
+  /**
+   * A project's agents. With `briefDisposed`, disposed helpers, which can be
+   * nearly all of a project's records, come as {@link briefDisposedAgent} rows.
+   */
+  listDurable: (projectPath: string, options?: { briefDisposed?: boolean }) =>
+    ipcRenderer.invoke(IPC.AGENT.LIST_DURABLE, projectPath, options?.briefDisposed),
   getRunningStatuses: (agentIds: string[]): Promise<string[]> =>
     ipcRenderer.invoke(IPC.AGENT.GET_RUNNING_STATUSES, agentIds),
   /** `creationOptions.copyLegacyDefaults`: copy the project's legacy agent defaults into it, as asked on the New agent page (#3245). */

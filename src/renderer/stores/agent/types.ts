@@ -40,20 +40,10 @@ export interface AgentUISlice {
   closeDeleteDialog: () => void;
 }
 
-export interface AgentBackupInfo {
-  backupAgentCount: number;
-  currentCount: number;
-  missingNames: string[];
-  projectId: string;
-  projectPath: string;
-}
-
 export interface AgentCrudSlice {
   agents: Record<string, Agent>;
   /** Projects whose first read of agents is still in flight (#4460): show "loading", not "none". */
   loadingAgentLists: Record<string, true>;
-  /** Set when a backup has more agents than current — signals the UI to offer recovery */
-  pendingRecovery: AgentBackupInfo | null;
   removeAgent: (id: string) => void;
   renameAgent: (id: string, newName: string, projectPath: string) => Promise<void>;
   updateAgent: (
@@ -76,8 +66,6 @@ export interface AgentCrudSlice {
    * an Action, another window) (#3183).
    */
   syncDurableMembership: (projectId: string, projectPath: string) => Promise<void>;
-  restoreFromBackup: (projectId: string, projectPath: string) => Promise<number>;
-  dismissRecovery: () => void;
 }
 
 export interface AgentLifecycleSlice {

@@ -610,7 +610,6 @@ describe('initApp – project agents are in before plugins start (#5444)', () =>
     window.clubhouse.agent.listDurable = vi.fn().mockResolvedValue([config()]);
     window.clubhouse.agent.getRunningStatuses = vi.fn().mockResolvedValue([`${projectId}-agent`]);
     window.clubhouse.agent.readIcon = vi.fn().mockResolvedValue('data:image/png;base64,QQ==');
-    window.clubhouse.agent.getBackupInfo = vi.fn().mockResolvedValue(null);
   });
 
   afterEach(() => {
@@ -652,14 +651,6 @@ describe('initApp – project agents are in before plugins start (#5444)', () =>
     await vi.advanceTimersByTimeAsync(0);
     expect(seen).toEqual([{ status: 'running', icon: 'data:image/png;base64,QQ==' }]);
     expect(window.clubhouse.agent.listDurable).toHaveBeenCalledTimes(1);
-  });
-
-  it('does not wait for the backup recovery check, which adds no agent', async () => {
-    window.clubhouse.agent.getBackupInfo = vi.fn(() => new Promise<never>(() => {}));
-    const done = start();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(done).toHaveBeenCalledTimes(1);
-    expect(seen).toHaveLength(1);
   });
 
   it('starts plugins when a project\'s agents cannot be read', async () => {

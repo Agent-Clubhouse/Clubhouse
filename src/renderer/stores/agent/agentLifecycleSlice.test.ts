@@ -23,7 +23,6 @@ function createMinimalState(overrides: Partial<AgentState> = {}): AgentState {
     resumeAgentNames: {},
     resumeErrors: {},
     agentIcons: {},
-    pendingRecovery: null,
     ...overrides,
   } as AgentState;
 }

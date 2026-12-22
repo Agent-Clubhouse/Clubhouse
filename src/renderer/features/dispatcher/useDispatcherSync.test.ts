@@ -32,7 +32,7 @@ describe('useDispatcherSync', () => {
     window.clubhouse.dispatcher.get = vi.fn().mockResolvedValue(ON);
     renderHook(() => useDispatcherSync());
     await waitFor(() => expect(useAgentStore.getState().agents.disp).toBeTruthy());
-    expect(window.clubhouse.agent.listDurable).toHaveBeenCalledWith('dispatcher-dir');
+    expect(window.clubhouse.agent.listDurable).toHaveBeenCalledWith('dispatcher-dir', { briefDisposed: true });
     expect(useAgentStore.getState().agents.disp).toMatchObject({ projectId: DISPATCHER_PROJECT_ID, kind: 'durable', status: 'sleeping', model: 'opus' });
     // Agent views find its folder through the synthetic id.
     expect(findLocalProject(DISPATCHER_PROJECT_ID)).toEqual({ id: DISPATCHER_PROJECT_ID, name: 'Dispatcher', path: 'dispatcher-dir' });

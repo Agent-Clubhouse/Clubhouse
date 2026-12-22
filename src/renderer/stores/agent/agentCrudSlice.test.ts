@@ -19,7 +19,6 @@ function createMinimalState(overrides: Partial<AgentState> = {}): AgentState {
     cancelledAgentIds: {},
     resumingAgents: {},
     agentIcons: {},
-    pendingRecovery: null,
     loadAgentIcon: vi.fn(),
     ...overrides,
   } as unknown as AgentState;
@@ -56,7 +55,7 @@ describe('agentCrudSlice – loadDurableAgents', () => {
     vi.clearAllMocks();
     (window as any).clubhouse.agent.listDurable = vi.fn().mockResolvedValue([CONFIG]);
     (window as any).clubhouse.agent.getRunningStatuses = vi.fn().mockResolvedValue([]);
-    (window as any).clubhouse.agent.getBackupInfo = vi.fn().mockResolvedValue(null);
+    (window as any).clubhouse.agent.getBackupInfo = vi.fn();
   });
 
   it('seeds model from the durable config for a newly loaded agent', async () => {
@@ -65,6 +64,15 @@ describe('agentCrudSlice – loadDurableAgents', () => {
     await slice.loadDurableAgents(PROJECT_ID, PROJECT_PATH);
 
     expect(state().agents['durable-1']?.model).toBe('sonnet');
+  });
+
+  it('reads the records once, and never the backup', async () => {
+    const { slice } = createTestStore();
+
+    await slice.loadDurableAgents(PROJECT_ID, PROJECT_PATH);
+
+    expect(window.clubhouse.agent.listDurable).toHaveBeenCalledTimes(1);
+    expect(window.clubhouse.agent.getBackupInfo).not.toHaveBeenCalled();
   });
 
   it('re-hydrates model on an agent already present in the store', async () => {
@@ -166,58 +174,5 @@ describe('agentCrudSlice – loadDurableAgents', () => {
     expect(state().agents['durable-1']).toMatchObject({ status: 'sleeping' });
     expect(state().agents['durable-1']?.creationFailed).toBeFalsy();
     expect(state().agents['durable-1']?.errorMessage).toBeUndefined();
-  });
-});
-
-describe('agentCrudSlice – backup recovery', () => {
-  const RESTORED = { id: 'durable-2', name: 'Restored Agent', color: 'red' } as any;
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    (window as any).clubhouse.agent.getRunningStatuses = vi.fn().mockResolvedValue([]);
-  });
-
-  it('records the detecting project on pendingRecovery', async () => {
-    (window as any).clubhouse.agent.listDurable = vi.fn().mockResolvedValue([CONFIG]);
-    (window as any).clubhouse.agent.getBackupInfo = vi.fn().mockResolvedValue({
-      backupAgents: [CONFIG, RESTORED],
-      currentCount: 1,
-    });
-    const { state, slice } = createTestStore();
-
-    await slice.loadDurableAgents(PROJECT_ID, PROJECT_PATH);
-
-    expect(state().pendingRecovery).toMatchObject({ projectId: PROJECT_ID, projectPath: PROJECT_PATH });
-  });
-
-  it('assigns restored agents to the restoring project, not an arbitrary loaded one', async () => {
-    // Regression: restored agents previously took the projectId of whichever
-    // agent happened to be first in the store — usually another project.
-    (window as any).clubhouse.agent.restoreFromBackup = vi.fn().mockResolvedValue({ restoredCount: 1, agents: [] });
-    (window as any).clubhouse.agent.listDurable = vi.fn().mockResolvedValue([RESTORED]);
-    const { state, slice } = createTestStore({
-      agents: {
-        'other-agent': { id: 'other-agent', projectId: 'other-proj', name: 'Other', kind: 'durable', status: 'sleeping', color: 'green' },
-      } as any,
-    });
-
-    await slice.restoreFromBackup(PROJECT_ID, PROJECT_PATH);
-
-    expect(state().agents['durable-2']?.projectId).toBe(PROJECT_ID);
-    expect(state().agents['other-agent']?.projectId).toBe('other-proj');
-  });
-
-  it('restores a helper with its parent link and creation state (#2231)', async () => {
-    (window as any).clubhouse.agent.restoreFromBackup = vi.fn().mockResolvedValue({ restoredCount: 2, agents: [] });
-    (window as any).clubhouse.agent.listDurable = vi.fn().mockResolvedValue([
-      { ...RESTORED, parentAgentId: 'lead' },
-      { ...RESTORED, id: 'durable-3', parentAgentId: 'lead', creation: { state: 'failed', startedAt: '2026-10-18T00:00:00Z', reason: 'No disk space' } },
-    ]);
-    const { state, slice } = createTestStore();
-
-    await slice.restoreFromBackup(PROJECT_ID, PROJECT_PATH);
-
-    expect(state().agents['durable-2']).toMatchObject({ parentAgentId: 'lead', status: 'sleeping' });
-    expect(state().agents['durable-3']).toMatchObject({ parentAgentId: 'lead', status: 'error', creationFailed: true, errorMessage: 'No disk space' });
   });
 });
