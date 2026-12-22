@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useRef, useMemo, useState } from 'react';
-import { Terminal, type IWindowsPty } from '@xterm/xterm';
-import { FitAddon } from '@xterm/addon-fit';
+import type { IWindowsPty, Terminal } from '@xterm/xterm';
+import type { FitAddon } from '@xterm/addon-fit';
 import { localWindowsPtyOptions } from '../terminal/windows-pty';
-import { useThemeStore } from '../../stores/themeStore';
-import { getTheme } from '../../themes';
+import { useXtermHost, useXtermAppearance } from '../terminal/useXtermHost';
 import { useClipboardSettingsStore } from '../../stores/clipboardSettingsStore';
 import { useAgentStore } from '../../stores/agentStore';
 import { useAnnexClientStore, satellitePtyDataBus } from '../../stores/annexClientStore';
@@ -51,13 +50,6 @@ interface Props {
 }
 
 export function AgentTerminal({ agentId, focused, zoneThemeId }: Props) {
-  const containerRef = useRef<HTMLDivElement>(null);
-  // xterm mounts into this unpadded child of the padded container: FitAddon
-  // measures the xterm element's parent, so mounting directly into the padded
-  // container counted the padding as terminal space and clipped the last row.
-  const xtermHostRef = useRef<HTMLDivElement>(null);
-  const terminalRef = useRef<Terminal | null>(null);
-  const fitAddonRef = useRef<FitAddon | null>(null);
   const diagRef = useRef<TerminalRenderDiagnostics | null>(null);
   // False while a mount replays the buffer snapshot: fit triggers must not
   // resize the terminal mid-replay or send a size before the replay is drawn.
@@ -67,22 +59,6 @@ export function AgentTerminal({ agentId, focused, zoneThemeId }: Props) {
   const ptySizeRef = useRef<PtySize | null>(null);
   // Set from useTerminalFit below; read by long-lived callbacks.
   const fitControlsRef = useRef<TerminalFitControls | null>(null);
-  const globalTerminalColors = useThemeStore((s) => s.theme.terminal);
-  const hasGradientBg = useThemeStore((s) => s.experimentalGradients && !!s.theme.gradients?.background);
-  const terminalColors = useMemo(() => {
-    if (zoneThemeId) {
-      const zoneTheme = getTheme(zoneThemeId);
-      if (zoneTheme) return zoneTheme.terminal;
-    }
-    return globalTerminalColors;
-  }, [zoneThemeId, globalTerminalColors]);
-  const effectiveTerminalColors = useMemo(
-    () => hasGradientBg && !zoneThemeId ? { ...terminalColors, background: 'transparent' } : terminalColors,
-    [terminalColors, hasGradientBg, zoneThemeId],
-  );
-  const experimentalMonoFont = useThemeStore(
-    (s) => s.experimentalGradients ? (s.theme.fonts?.mono ?? s.theme.fontOverride) : undefined,
-  );
   const clipboardCompat = useClipboardSettingsStore((s) => s.clipboardCompat);
   const loadClipboard = useClipboardSettingsStore((s) => s.loadSettings);
 
@@ -127,41 +103,9 @@ export function AgentTerminal({ agentId, focused, zoneThemeId }: Props) {
   const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hasReceivedDataRef = useRef(false);
 
-  const finishResume = useCallback(() => {
-    clearResuming(agentId);
-    // Re-fit the terminal to fix rendering glitches from the replay burst.
-    // Preserve scroll position — fit() triggers an xterm buffer reflow that
-    // can jump the viewport to the top.
-    fitControlsRef.current?.refit('resume-settle');
-    // fit() reflow can blur xterm's helper textarea; re-focus if this
-    // pane is still focused so the user can type immediately after
-    // the resume overlay dismisses.
-    requestAnimationFrame(() => {
-      if (focusedRef.current) terminalRef.current?.focus();
-    });
-  }, [agentId, clearResuming]);
-
   useEffect(() => { loadClipboard(); }, [loadClipboard]);
 
-  useEffect(() => {
-    if (!containerRef.current || !xtermHostRef.current) return;
-
-    const term = new Terminal({
-      theme: effectiveTerminalColors,
-      fontFamily: '"SF Mono", "Cascadia Code", "Fira Code", Menlo, monospace',
-      fontSize: 13,
-      lineHeight: 1.3,
-      scrollback: 10_000,
-      cursorBlink: true,
-      cursorStyle: 'bar',
-      allowProposedApi: true,
-      allowTransparency: true,
-      ...(isRemote ? {} : localWindowsPtyOptions()),
-    });
-
-    const fitAddon = new FitAddon();
-    term.loadAddon(fitAddon);
-    term.open(xtermHostRef.current);
+  const attachTerminal = (term: Terminal, fitAddon: FitAddon) => {
     // Inline TUIs (Copilot, Claude Code) must not leave a stale frame copy
     // when the terminal narrows (#2359).
     attachInlineFrameGuard(term);
@@ -188,7 +132,7 @@ export function AgentTerminal({ agentId, focused, zoneThemeId }: Props) {
     // don't fight whatever triggered the blur.  Any legitimate focus
     // move (user tabs or clicks something else) has a non-null
     // relatedTarget and is left alone.
-    const helperTextarea = containerRef.current.querySelector<HTMLTextAreaElement>('.xterm-helper-textarea');
+    const helperTextarea = containerRef.current!.querySelector<HTMLTextAreaElement>('.xterm-helper-textarea');
     const onHelperBlur = (ev: FocusEvent) => {
       if (ev.relatedTarget) return;
       if (!focusedRef.current) return;
@@ -283,9 +227,6 @@ export function AgentTerminal({ agentId, focused, zoneThemeId }: Props) {
           .catch((err: unknown) => replayFailed(err, 'remote/annex'));
       }
     });
-
-    terminalRef.current = term;
-    fitAddonRef.current = fitAddon;
 
     // Forward user input to PTY (local or remote)
     const inputDisposable = term.onData((data) => {
@@ -479,11 +420,31 @@ export function AgentTerminal({ agentId, focused, zoneThemeId }: Props) {
       detachInlineFrameGuard(term);
       diag.dispose();
       if (diagRef.current === diag) diagRef.current = null;
-      term.dispose();
-      terminalRef.current = null;
-      fitAddonRef.current = null;
     };
+  };
+  const host = useXtermHost({
+    zoneThemeId,
+    terminalOptions: () => ({
+      scrollback: 10_000,
+      ...(isRemote ? {} : localWindowsPtyOptions()),
+    }),
+    onAttach: attachTerminal,
   }, [agentId, isRemote, remoteParts, remoteConnected]);
+  const { containerRef, xtermHostRef, terminalRef, fitAddonRef } = host;
+
+  const finishResume = useCallback(() => {
+    clearResuming(agentId);
+    // Re-fit the terminal to fix rendering glitches from the replay burst.
+    // Preserve scroll position — fit() triggers an xterm buffer reflow that
+    // can jump the viewport to the top.
+    fitControlsRef.current?.refit('resume-settle');
+    // fit() reflow can blur xterm's helper textarea; re-focus if this
+    // pane is still focused so the user can type immediately after
+    // the resume overlay dismisses.
+    requestAnimationFrame(() => {
+      if (focusedRef.current) terminalRef.current?.focus();
+    });
+  }, [agentId, clearResuming]);
 
   // The satellite's pty backend can arrive or change (reconnect to an updated
   // satellite) while the terminal stays mounted, so it is applied here rather
@@ -606,22 +567,13 @@ export function AgentTerminal({ agentId, focused, zoneThemeId }: Props) {
     return cleanup;
   }, [clipboardCompat, agentId, isRemote, remoteParts, sendClipboardImage, remoteConnected]);
 
-  // Live-update theme on existing terminal instances.  Mutating xterm
-  // options re-renders internals and can drop focus from the helper
-  // textarea; re-focus when this pane is the active one so typing
-  // doesn't silently stop after a theme swap.
-  useEffect(() => {
-    if (terminalRef.current) {
-      terminalRef.current.options.theme = effectiveTerminalColors;
-      if (focusedRef.current) terminalRef.current.focus();
-    }
-  }, [effectiveTerminalColors]);
-
-  useEffect(() => {
-    if (!terminalRef.current || !experimentalMonoFont) return;
-    terminalRef.current.options.fontFamily = experimentalMonoFont;
-    if (focusedRef.current) terminalRef.current.focus();
-  }, [experimentalMonoFont, remoteConnected]);
+  // Live theme and font updates.  Mutating xterm options re-renders internals
+  // and can drop focus from the helper textarea; re-focus when this pane is the
+  // active one so typing doesn't silently stop after a theme swap.
+  useXtermAppearance(host, {
+    onApplied: (term) => { if (focusedRef.current) term.focus(); },
+    reapplyFontKey: remoteConnected,
+  });
 
   // Keyboard shortcut escape hatch: when the user fires
   // `focus-active-terminal` (default Ctrl/Cmd+Shift+T), the dispatcher in

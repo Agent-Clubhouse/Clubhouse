@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useFileDrop } from './useFileDrop';
 import { useRemoteTerminalDrop } from './useRemoteTerminalDrop';
-import { Terminal, type IWindowsPty } from '@xterm/xterm';
-import { FitAddon } from '@xterm/addon-fit';
+import type { IWindowsPty, Terminal } from '@xterm/xterm';
+import type { FitAddon } from '@xterm/addon-fit';
 import { localWindowsPtyOptions } from './windows-pty';
-import { useThemeStore } from '../../stores/themeStore';
+import { useXtermHost, useXtermAppearance } from './useXtermHost';
 import { useClipboardSettingsStore } from '../../stores/clipboardSettingsStore';
 import { attachClipboardHandlers } from './clipboard';
 import { useTerminalFit, hasMeasurableSize, type PtySize, type TerminalFitControls } from './useTerminalFit';
@@ -65,13 +65,6 @@ interface Props {
 }
 
 export function ShellTerminal({ sessionId, focused, io, remoteWindowsPty }: Props) {
-  const containerRef = useRef<HTMLDivElement>(null);
-  // xterm mounts into this unpadded child of the padded container: FitAddon
-  // measures the xterm element's parent, so mounting directly into the padded
-  // container counted the padding as terminal space and clipped the last row.
-  const xtermHostRef = useRef<HTMLDivElement>(null);
-  const terminalRef = useRef<Terminal | null>(null);
-  const fitAddonRef = useRef<FitAddon | null>(null);
   const diagRef = useRef<TerminalRenderDiagnostics | null>(null);
 
   // Use a ref for the IO layer so that changes to `io` don't trigger a full
@@ -96,38 +89,13 @@ export function ShellTerminal({ sessionId, focused, io, remoteWindowsPty }: Prop
   const dropHost = io?.fileDropHost?.();
   const remoteDrop = useRemoteTerminalDrop(dropHost, sessionId, io, () => ptyRef.current === io && io?.fileDropHost?.() === dropHost);
 
-  const terminalColors = useThemeStore((s) => s.theme.terminal);
-  const hasGradientBg = useThemeStore((s) => s.experimentalGradients && !!s.theme.gradients?.background);
-  const effectiveTerminalColors = useMemo(
-    () => hasGradientBg ? { ...terminalColors, background: 'transparent' } : terminalColors,
-    [terminalColors, hasGradientBg],
-  );
-  const experimentalMonoFont = useThemeStore(
-    (s) => s.experimentalGradients ? (s.theme.fonts?.mono ?? s.theme.fontOverride) : undefined,
-  );
   const clipboardCompat = useClipboardSettingsStore((s) => s.clipboardCompat);
   const loadClipboard = useClipboardSettingsStore((s) => s.loadSettings);
 
   useEffect(() => { loadClipboard(); }, [loadClipboard]);
 
   // ── Terminal creation — only depends on sessionId ────────────────
-  useEffect(() => {
-    if (!containerRef.current || !xtermHostRef.current) return;
-
-    const term = new Terminal({
-      theme: effectiveTerminalColors,
-      fontFamily: '"SF Mono", "Cascadia Code", "Fira Code", Menlo, monospace',
-      fontSize: 13,
-      lineHeight: 1.3,
-      cursorBlink: true,
-      cursorStyle: 'bar',
-      allowProposedApi: true,
-      allowTransparency: true,
-    });
-
-    const fitAddon = new FitAddon();
-    term.loadAddon(fitAddon);
-    term.open(xtermHostRef.current);
+  const attachTerminal = (term: Terminal, fitAddon: FitAddon) => {
     const diag = createTerminalRenderDiagnostics({ sessionId, surface: 'shell', remote: io !== undefined });
     diag.attach(term, fitAddon);
     diagRef.current = diag;
@@ -189,9 +157,6 @@ export function ShellTerminal({ sessionId, focused, io, remoteWindowsPty }: Prop
       });
     });
 
-    terminalRef.current = term;
-    fitAddonRef.current = fitAddon;
-
     // Intercept Shift+Enter and Ctrl+Enter to insert a newline instead of
     // executing the command.  We write a literal newline (\n) to the PTY —
     // most shells (zsh, bash, fish) treat this as a line continuation when
@@ -224,11 +189,10 @@ export function ShellTerminal({ sessionId, focused, io, remoteWindowsPty }: Prop
       binaryDisposable.dispose();
       diag.dispose();
       if (diagRef.current === diag) diagRef.current = null;
-      term.dispose();
-      terminalRef.current = null;
-      fitAddonRef.current = null;
     };
-  }, [sessionId]);
+  };
+  const host = useXtermHost({ onAttach: attachTerminal }, [sessionId]);
+  const { containerRef, xtermHostRef, terminalRef, fitAddonRef } = host;
 
   // The local PTY's backend is fixed; a remote (canvas satellite) PTY's comes
   // from the caller (#2320, #2352). Set after creation because `io` and the
@@ -355,16 +319,7 @@ export function ShellTerminal({ sessionId, focused, io, remoteWindowsPty }: Prop
     return cleanup;
   }, [clipboardCompat, sessionId]);
 
-  useEffect(() => {
-    if (terminalRef.current) {
-      terminalRef.current.options.theme = effectiveTerminalColors;
-    }
-  }, [effectiveTerminalColors]);
-
-  useEffect(() => {
-    if (!terminalRef.current || !experimentalMonoFont) return;
-    terminalRef.current.options.fontFamily = experimentalMonoFont;
-  }, [experimentalMonoFont]);
+  useXtermAppearance(host);
 
   const handleMouseDown = useCallback(() => {
     terminalRef.current?.focus();
