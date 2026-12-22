@@ -1539,7 +1539,7 @@ export function registerAnnexClientHandlers(): void {
     prefix: 'folder_setting', isTarget: isFolderSettingTarget, changeKeys: ['target', 'revision', 'expected', 'value'],
     isChange: (change: Record<string, unknown>): change is Record<string, unknown> & FolderSettingChange => isFolderSettingTarget(change.target) && isRevision(change.revision) && isFolderSettingValue(change.expected) && isFolderSettingValue(change.value),
     // One read lists every folder setting, so it names no target.
-    otherRead: (action, _raw, host) => action === 'read' ? annexClient.requestFolderSettings(host) : undefined, read: host => annexClient.requestFolderSettings(host),
+    otherRead: (action, _raw, host) => action === 'read' ? annexClient.requestFolderSettings(host) : undefined,
     review: annexClient.reviewFolderSetting, submit: annexClient.submitFolderSetting, outcome: annexClient.requestFolderSettingOutcome,
   }));
   ipcMain.handle(IPC.ANNEX_CLIENT.PAIRING_RECOVERY, withHostSender(async (event, fingerprint: unknown, raw: unknown) => {

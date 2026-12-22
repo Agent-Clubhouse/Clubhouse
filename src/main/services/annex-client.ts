@@ -7,11 +7,11 @@ import { MANAGED_MCPS_PREFIX, isManagedMcpHeader, isLocalManagedMcpChange, isMan
 import { encodeManagedMcpDraft, parseManagedMcpDraft } from './managed-mcp-payload';
 import { finishHumanGroupRoleChange, isHumanGroupRolesView, isHumanGroupRoleChange, HUMAN_GROUP_ROLES_LIMITS, type HumanGroupRolesView, type HumanGroupRoleChange } from '../../shared/human-group-roles';
 import { MANAGED_TEMPLATES_PREFIX, MANAGED_TEMPLATES_BYTES, isTemplateTarget, isTemplateView, isTemplateChange, isTemplateAdmission, isTemplateReceipt, sameTemplateTarget, type TemplateTarget } from '../../shared/remote-managed-templates';
-import { GROUP_DELETE_PREFIX as DELETE_PREFIX, GROUP_DELETE_LIMITS as DELETE_LIMITS, isGroupDeleteView, isGroupDeleteChange, isGroupDeleteAdmission, isGroupDeleteReceipt, type LocalGroupDeleteView, type LocalGroupDeleteChange, type GroupDeleteAdmission, type GroupDeleteReceipt, type GroupDeleteSummary } from '../../shared/remote-group-delete';
+import { GROUP_DELETE_PREFIX as DELETE_PREFIX, GROUP_DELETE_LIMITS as DELETE_LIMITS, isGroupDeleteView, isGroupDeleteChange, isGroupDeleteAdmission, isGroupDeleteReceipt } from '../../shared/remote-group-delete';
 import { MANAGED_SKILLS_PREFIX, isManagedSkillHeader, isLocalManagedSkillChange, isManagedSkillAdmission, isManagedSkillReceipt, type ManagedSkillDraft } from '../../shared/remote-managed-payloads';
 import { parseManagedSkillDraft } from './managed-skill-payload';
 import { canonicalHash } from './asset-catalog/canonical-hash';
-import { agentSubject, createReviewedOperations, type DocumentScope } from './annex-reviewed-operations';
+import { agentSubject, createReviewedOperations, documentCurrent, type DocumentScope } from './annex-reviewed-operations';
 import { MANAGED_PARTS_PREFIX, MANAGED_PARTS_LIMITS, isManagedPartTarget, sameManagedPartTarget, isManagedPartView, isManagedPartChange, isManagedPartAdmission, isManagedPartReceipt, type ManagedPartTarget } from '../../shared/remote-managed-parts';
 import { MANAGED_SETUP_PREFIX, MANAGED_SETUP_LIMITS, isManagedSetupTarget, sameManagedSetupTarget, isManagedSetupView, isManagedSetupChange, isManagedSetupAdmission, isManagedSetupReceipt, type ManagedSetupTarget } from '../../shared/remote-managed-setup';
 import { isAgentLaunchCatalogTarget, isAgentLaunchCatalogView, isLaunchCatalog, isLaunchCatalogIds, LAUNCH_CATALOG_PREFIX, LAUNCH_CATALOG_LIMITS, type AgentLaunchCatalogTarget } from '../../shared/remote-agent-launch-catalog';
@@ -400,7 +400,7 @@ import { isRemoteAgentChanges, isRemoteChangesQuery, REMOTE_CHANGES_MAX_BYTES, t
 import type { PermissionResolveOutcome } from '../../shared/permission-types';
 import { applyFetchedIcons, fetchLeftOutIcons, newRemoteIconState, type IconFetchResult, type IconKind, type RemoteIconState } from './remote-icon-fetch';
 import { ANNEX_FRAME_MAX_BYTES, ICON_SERVED_MAX_BYTES } from '../../shared/icon-limits';
-import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'crypto';
+import { createHash, randomBytes, randomUUID } from 'crypto';
 import type * as http from 'http';
 import { bracketHost, pinnedPost, plainGet, requestOnce, requestOverRoute } from './annex-request';
 import * as tls from 'tls';
@@ -517,9 +517,8 @@ import { ANNEX_STREAM_SCOPE_FRAME, isAnnexStreamScope } from '../../shared/annex
 import { TerminalDropClient, type LocalTerminalDropIntent } from './terminal-file-drop-client';
 import type { LocalTerminalDropOperation, TerminalDropManifest } from '../../shared/terminal-file-drop';
 import { RemoteFileWatchClient, readWatchResponse } from './remote-file-watch-client';
-import { GROUP_BOARD_ERROR_PREFIX, GROUP_BOARD_LIMITS, isGroupBoardAdmission, isGroupBoardChange, isGroupBoardReceipt, isGroupBoardTarget, isGroupBoardView, sameGroupBoardTarget,
-  type GroupBoardAdmission, type GroupBoardReceipt, type GroupBoardTarget, type LocalGroupBoardChange, type LocalGroupBoardView } from '../../shared/remote-group-board';
-import { GROUP_SCOPE_APPLY_PREFIX as SCOPE_APPLY_PREFIX, GROUP_SCOPE_APPLY_LIMITS as SCOPE_APPLY_LIMITS, isGroupScopeApplyView, isGroupScopeApplyChange, isGroupScopeApplyAdmission, isGroupScopeApplyReceipt, type LocalGroupScopeApplyView, type LocalGroupScopeApplyChange, type GroupScopeApplyAdmission, type GroupScopeApplyReceipt, type GroupScopeApplySummary } from '../../shared/remote-group-scope-apply';
+import { GROUP_BOARD_ERROR_PREFIX, GROUP_BOARD_LIMITS, isGroupBoardAdmission, isGroupBoardChange, isGroupBoardReceipt, isGroupBoardTarget, isGroupBoardView, sameGroupBoardTarget, type GroupBoardTarget } from '../../shared/remote-group-board';
+import { GROUP_SCOPE_APPLY_PREFIX as SCOPE_APPLY_PREFIX, GROUP_SCOPE_APPLY_LIMITS as SCOPE_APPLY_LIMITS, isGroupScopeApplyView, isGroupScopeApplyChange, isGroupScopeApplyAdmission, isGroupScopeApplyReceipt, type GroupScopeApplyView, type LocalGroupScopeApplyView } from '../../shared/remote-group-scope-apply';
 import { GROUP_SCOPE_ERROR_PREFIX, GROUP_SCOPE_LIMITS, encodeGroupScopeQuery, isGroupScopePreview, isGroupScopeTarget, isGroupScopeValue,
   type GroupScopePreview, type GroupScopeTarget } from '../../shared/remote-group-scope';
 import type { GroupProjectScope } from '../../shared/group-project-types';
@@ -3340,101 +3339,64 @@ export async function requestGroupProjectSetRole(fingerprint: string, groupProje
 }
 
 // ---------------------------------------------------------------------------
+// Reviewed host operations (HOST-15): agent icons and folder settings. Each review is bound to the
+// original authenticated transport lease; a submit uses it once; a lost reply is recovered by GET only.
+// ---------------------------------------------------------------------------
+async function hostOperationRequest(host: string, prefix: string, route: string, maxResponseBytes: number, body?: unknown, document?: InstructionDocumentScope,
+  notFoundCode = `${prefix}_not_supported_or_outcome_unknown`): Promise<unknown> {
+  return selectedHostRequest(requestSatelliteRaw, host, `/api/v1/${route}`, body, body !== undefined, { timeoutMs: 60_000, maxResponseBytes, okStatuses: [200, 202], notFoundCode, refusedCode: `${prefix}_request_refused`, errorCode: (value, fallback) => { const code = selectedHostErrorCode(/^[a-z_]{1,100}$/)(value, fallback); return code.startsWith(`${prefix}_`) ? code : fallback; }, fatalUtf8: true, invalidResponseCode: `${prefix}_invalid_response` }, document && { signal: document.signal, beforeRequest: () => document.current(), afterRequest: () => document.current() });
+}
+/** Main-only physical document witness. The nonce is never accepted from a renderer or sent to a host. */
+export type InstructionDocumentScope = DocumentScope;
+// Object identity is private too: replacing a same-id satellite must not revive an old view.
+const satelliteIdentities = new WeakMap<SatelliteConnectionInternal, string>();
+function satelliteIdentity(satellite: SatelliteConnectionInternal): string {
+  let identity = satelliteIdentities.get(satellite);
+  if (!identity) { identity = randomBytes(16).toString('hex'); satelliteIdentities.set(satellite, identity); }
+  return identity;
+}
+/** The connection a request to this host would use now, or undefined when there is none. */
+function captureTransport(host: string): SatelliteRequestLease | undefined {
+  const fingerprint = host.toLowerCase(), satellite = satelliteFor(fingerprint);
+  const via = directSatelliteReady(fingerprint) ? 'direct' : reverseControllerReadReady(fingerprint) ? 'reverse' : undefined;
+  return via && { fingerprint, via, trust: controllerReadTrust(fingerprint), satellite,
+    connectionEpoch: satellite ? connectionEpochs.get(satellite.id) ?? 0 : 0, linkEpoch: annexControl.getAcceptedLinkEpoch(fingerprint), controller: new AbortController() };
+}
+function instructionTransport(host: string): SatelliteRequestLease {
+  const lease = captureTransport(host);
+  if (!lease || !satelliteRequestCurrent(lease)) throw new Error('agent_instructions_transport_retired');
+  return lease;
+}
+const reviewedOperations = createReviewedOperations({
+  capture(host) {
+    const lease = captureTransport(host);
+    return lease && { host: lease.fingerprint, current: () => satelliteRequestCurrent(lease),
+      identity: () => [lease.fingerprint, lease.via, lease.trust, lease.satellite && satelliteIdentity(lease.satellite), lease.connectionEpoch, lease.via === 'reverse' ? lease.linkEpoch : 0] };
+  },
+  request: hostOperationRequest,
+});
+const agentRoute = (target: { projectId: string; agentId: string }) => `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}`;
+const partRoute = (target: ManagedPartTarget) => target.partId ? `parts/${encodeURIComponent(target.partId)}` : 'new';
+
+// ---------------------------------------------------------------------------
 // Reviewed group board trim and clear (#3999). A human window reads the host's board view, the host
 // previews exactly what would go, one submit applies it, and a lost reply is recovered by GET only.
 // Each step is bound to the original window and the original authenticated transport.
 // ---------------------------------------------------------------------------
 /** Main-only physical window witness. The nonce is never accepted from a renderer or sent to a host. */
 export type GroupBoardWindowScope = InstructionDocumentScope;
-interface GroupBoardLease { host: string; target: GroupBoardTarget; token: string; window: string; transport: SatelliteRequestLease; expires: number; used: boolean; statusExpires: number }
-const groupBoardLeases = new Map<string, GroupBoardLease>();
-const groupBoardProofKey = randomBytes(32);
-const groupBoardTransportIdentities = new WeakMap<SatelliteConnectionInternal, string>();
-let groupBoardPending = 0;
 function groupBoardTransport(host: string): SatelliteRequestLease {
-  const fingerprint = host.toLowerCase(), satellite = satelliteFor(fingerprint);
-  const via = directSatelliteReady(fingerprint) ? 'direct' : reverseControllerReadReady(fingerprint) ? 'reverse' : undefined;
-  if (!via) throw new Error('group_board_transport_retired');
-  const lease: SatelliteRequestLease = { fingerprint, via, trust: controllerReadTrust(fingerprint), satellite,
-    connectionEpoch: satellite ? connectionEpochs.get(satellite.id) ?? 0 : 0, linkEpoch: annexControl.getAcceptedLinkEpoch(fingerprint), controller: new AbortController() };
-  if (!satelliteRequestCurrent(lease)) throw new Error('group_board_transport_retired');
+  const lease = captureTransport(host);
+  if (!lease || !satelliteRequestCurrent(lease)) throw new Error('group_board_transport_retired');
   return lease;
 }
-function groupBoardReadProof(lease: SatelliteRequestLease, window: GroupBoardWindowScope, target: GroupBoardTarget, revision: string): string {
-  window.current();
-  if (window.signal.aborted || !satelliteRequestCurrent(lease)) throw new Error('group_board_transport_retired');
-  let identity: string | undefined;
-  if (lease.satellite) {
-    identity = groupBoardTransportIdentities.get(lease.satellite);
-    if (!identity) { identity = randomBytes(16).toString('hex'); groupBoardTransportIdentities.set(lease.satellite, identity); }
-  }
-  return createHmac('sha256', groupBoardProofKey).update(JSON.stringify([lease.fingerprint, lease.via, lease.trust, identity,
-    lease.connectionEpoch, lease.via === 'reverse' ? lease.linkEpoch : 0, window.nonce, target.groupProjectId, revision])).digest('hex');
-}
-function groupBoardWindowCurrent(window: GroupBoardWindowScope): boolean {
-  try { window.current(); return !window.signal.aborted; }
-  catch {
-    // telemetry-exempt: a retired window; never log its private nonce.
-    return false;
-  }
-}
-/** A host that predates this route answers an unknown path with 404; say so instead of guessing an outcome. */
-async function groupBoardHostRequest(host: string, route: string, window: GroupBoardWindowScope, body?: unknown, legacyRefusal = true): Promise<unknown> {
-  try { return await hostOperationRequest(host, GROUP_BOARD_ERROR_PREFIX, route, GROUP_BOARD_LIMITS.responseBytes, body, window); }
-  catch (error) {
-    if (legacyRefusal && error instanceof Error && error.message === `${GROUP_BOARD_ERROR_PREFIX}_not_supported_or_outcome_unknown`) throw new Error('group_board_host_unsupported');
-    throw error;
-  }
-}
-export async function requestGroupBoard(host: string, target: GroupBoardTarget, window: GroupBoardWindowScope): Promise<LocalGroupBoardView> {
-  if (!isGroupBoardTarget(target)) throw new Error('group_board_invalid');
-  const lease = groupBoardTransport(host); window.current();
-  const result = await groupBoardHostRequest(host, `group-projects/${encodeURIComponent(target.groupProjectId)}/board-retention`, window);
-  if (!isGroupBoardView(result, target)) throw new Error('group_board_invalid_response');
-  return { ...result, readProof: groupBoardReadProof(lease, window, target, result.revision) };
-}
-export async function reviewGroupBoard(host: string, change: LocalGroupBoardChange, window: GroupBoardWindowScope): Promise<GroupBoardAdmission> {
-  const { readProof, ...raw } = change;
-  if (!isGroupBoardChange(raw) || typeof readProof !== 'string' || !/^[a-f0-9]{64}$/.test(readProof)) throw new Error('group_board_invalid');
-  for (const [id, record] of groupBoardLeases) if ((record.used ? record.statusExpires : record.expires) <= performance.now()) groupBoardLeases.delete(id);
-  if (groupBoardLeases.size + groupBoardPending >= HOST_OPERATION_LIMITS.records) throw new Error('group_board_busy');
-  const lease = groupBoardTransport(host);
-  // The review must come from the same window over the same transport that read this revision.
-  if (!timingSafeEqual(Buffer.from(readProof, 'hex'), Buffer.from(groupBoardReadProof(lease, window, raw.target, raw.revision), 'hex'))) throw new Error('group_board_read_retired');
-  const { target, ...body } = raw;
-  const expires = performance.now() + HOST_OPERATION_LIMITS.admissionMs;
-  groupBoardPending++;
-  try {
-    const result = await groupBoardHostRequest(host, `group-projects/${encodeURIComponent(target.groupProjectId)}/board-retention/reviews`, window, body);
-    if (!isGroupBoardAdmission(result, raw)) throw new Error('group_board_invalid_response');
-    if (!satelliteRequestCurrent(lease) || !groupBoardWindowCurrent(window)) throw new Error('group_board_transport_retired');
-    groupBoardLeases.set(result.operation, { host: lease.fingerprint, target: structuredClone(target), token: result.admission, window: window.nonce,
-      transport: lease, expires, used: false, statusExpires: expires });
-    return result;
-  } finally { groupBoardPending--; }
-}
-function groupBoardLeaseFor(host: string, target: GroupBoardTarget, operation: string, window: GroupBoardWindowScope): GroupBoardLease {
-  const lease = groupBoardLeases.get(operation);
-  if (!lease || lease.host !== host.toLowerCase() || !sameGroupBoardTarget(lease.target, target) || lease.window !== window.nonce
-    || !groupBoardWindowCurrent(window) || !satelliteRequestCurrent(lease.transport)) throw new Error('group_board_transport_retired');
-  return lease;
-}
-export async function submitGroupBoard(host: string, target: GroupBoardTarget, commit: { operation: string; admission: string }, window: GroupBoardWindowScope): Promise<GroupBoardReceipt> {
-  const lease = groupBoardLeaseFor(host, target, commit.operation, window);
-  if (lease.used || lease.token !== commit.admission || lease.expires <= performance.now()) throw new Error('group_board_transport_retired');
-  lease.used = true; // Even a lost result permits only a GET, never a second POST from this admission.
-  lease.statusExpires = performance.now() + HOST_OPERATION_LIMITS.receiptMs;
-  const result = await groupBoardHostRequest(host, 'group-board/operations', window, { operation: commit.operation, admission: commit.admission }, false);
-  if (!isGroupBoardReceipt(result, target, commit.operation)) throw new Error('group_board_invalid_response');
-  return result;
-}
-export async function requestGroupBoardOutcome(host: string, target: GroupBoardTarget, operation: string, window: GroupBoardWindowScope): Promise<GroupBoardReceipt> {
-  const lease = groupBoardLeaseFor(host, target, operation, window);
-  if (!lease.used || lease.statusExpires <= performance.now()) throw new Error('group_board_transport_retired');
-  const result = await groupBoardHostRequest(host, `group-board/operations/${encodeURIComponent(operation)}`, window, undefined, false);
-  if (!satelliteRequestCurrent(lease.transport) || !isGroupBoardReceipt(result, target, operation)) throw new Error('group_board_invalid_response');
-  return result;
-}
+const groupSubject = (target: GroupBoardTarget): unknown[] => [target.groupProjectId];
+const groupRoute = (target: GroupBoardTarget) => `group-projects/${encodeURIComponent(target.groupProjectId)}`;
+export const { read: requestGroupBoard, review: reviewGroupBoard, submit: submitGroupBoard, outcome: requestGroupBoardOutcome } = reviewedOperations.forDocument({
+  prefix: GROUP_BOARD_ERROR_PREFIX, route: (target: GroupBoardTarget) => `${groupRoute(target)}/board-retention`, operations: 'group-board/operations', unsupported: ['read', 'review'],
+  bytes: GROUP_BOARD_LIMITS.responseBytes, receiptBytes: GROUP_BOARD_LIMITS.responseBytes, proofSubject: groupSubject,
+  isTarget: isGroupBoardTarget, sameTarget: sameGroupBoardTarget, isView: isGroupBoardView, isChange: isGroupBoardChange, isAdmission: isGroupBoardAdmission, isReceipt: isGroupBoardReceipt,
+});
 
 /**
  * Read-only scope preview of a group project on the paired computer that holds it (#3999). A GET from the
@@ -3446,142 +3408,29 @@ export async function requestGroupScopePreview(host: string, target: GroupScopeT
   const query = encodeGroupScopeQuery(scope);
   if (query.length > GROUP_SCOPE_LIMITS.queryChars) throw new Error('group_scope_invalid');
   const lease = groupBoardTransport(host); window.current();
-  let result: unknown;
-  try {
-    result = await hostOperationRequest(host, GROUP_SCOPE_ERROR_PREFIX,
-      `group-projects/${encodeURIComponent(target.groupProjectId)}/scope-preview?${query}`, GROUP_SCOPE_LIMITS.responseBytes, undefined, window);
-  } catch (error) {
-    // A host that predates this route answers 404: a read changed nothing there, so say it needs an update.
-    if (error instanceof Error && error.message === `${GROUP_SCOPE_ERROR_PREFIX}_not_supported_or_outcome_unknown`) throw new Error('group_scope_host_unsupported');
-    throw error;
-  }
-  if (!satelliteRequestCurrent(lease) || !groupBoardWindowCurrent(window)) throw new Error('group_scope_transport_retired');
+  // A host that predates this route answers 404: a read changed nothing there, so say it needs an update.
+  const result = await hostOperationRequest(host, GROUP_SCOPE_ERROR_PREFIX, `${groupRoute(target)}/scope-preview?${query}`, GROUP_SCOPE_LIMITS.responseBytes, undefined, window, 'group_scope_host_unsupported');
+  if (!satelliteRequestCurrent(lease) || !documentCurrent(window)) throw new Error('group_scope_transport_retired');
   if (!isGroupScopePreview(result, target, scope)) throw new Error('group_scope_invalid_response');
   return result;
 }
 
-// Private, bounded leases for scope APPLY. Kept separately from #4136 and
-// from board admissions; a feature can never consume another feature's token.
-interface GroupScopeApplyLease extends GroupBoardLease { summary: GroupScopeApplySummary }
-const groupScopeApplyLeases = new Map<string, GroupScopeApplyLease>();
-let groupScopeApplyPending = 0;
-async function scopeApplyRequest(host: string, route: string, window: GroupBoardWindowScope, body?: unknown, reading = false): Promise<unknown> {
-  try { return await hostOperationRequest(host, SCOPE_APPLY_PREFIX, route, SCOPE_APPLY_LIMITS.responseBytes, body, window); }
-  catch (error) {
-    if (reading && error instanceof Error && error.message === `${SCOPE_APPLY_PREFIX}_not_supported_or_outcome_unknown`) throw new Error(`${SCOPE_APPLY_PREFIX}_host_unsupported`);
-    throw error;
-  }
-}
+const groupScopeApply = reviewedOperations.forQueriedDocument({
+  prefix: SCOPE_APPLY_PREFIX, route: (target: GroupScopeTarget) => `${groupRoute(target)}/scope-change`, operations: 'group-scope/operations', unsupported: ['read'], keepSummary: true,
+  bytes: SCOPE_APPLY_LIMITS.responseBytes, receiptBytes: SCOPE_APPLY_LIMITS.responseBytes, proofSubject: groupSubject,
+  isTarget: isGroupScopeTarget, sameTarget: sameGroupBoardTarget, isChange: isGroupScopeApplyChange, isAdmission: isGroupScopeApplyAdmission, isReceipt: isGroupScopeApplyReceipt,
+});
+export const { review: reviewGroupScopeApply, submit: submitGroupScopeApply, outcome: requestGroupScopeApplyOutcome } = groupScopeApply;
 export async function requestGroupScopeApply(host: string, target: GroupScopeTarget, scope: GroupProjectScope, window: GroupBoardWindowScope): Promise<LocalGroupScopeApplyView> {
-  if (!isGroupScopeTarget(target) || !isGroupScopeValue(scope)) throw new Error(`${SCOPE_APPLY_PREFIX}_invalid`);
-  const query = encodeGroupScopeQuery(scope);
-  if (query.length > SCOPE_APPLY_LIMITS.queryChars) throw new Error(`${SCOPE_APPLY_PREFIX}_invalid`);
-  const transport = groupBoardTransport(host); window.current();
-  const result = await scopeApplyRequest(host, `group-projects/${encodeURIComponent(target.groupProjectId)}/scope-change?${query}`, window, undefined, true);
-  if (!isGroupScopeApplyView(result, target, scope)) throw new Error(`${SCOPE_APPLY_PREFIX}_invalid_response`);
-  return { ...result, readProof: groupBoardReadProof(transport, window, target, result.revision) };
+  const query = isGroupScopeValue(scope) ? encodeGroupScopeQuery(scope) : undefined;
+  if (query === undefined || query.length > SCOPE_APPLY_LIMITS.queryChars) throw new Error(`${SCOPE_APPLY_PREFIX}_invalid`);
+  return groupScopeApply.read(host, target, `?${query}`, (value, of): value is GroupScopeApplyView => isGroupScopeApplyView(value, of, scope), window);
 }
-export async function reviewGroupScopeApply(host: string, change: LocalGroupScopeApplyChange, window: GroupBoardWindowScope): Promise<GroupScopeApplyAdmission> {
-  const { readProof, ...raw } = change;
-  if (!isGroupScopeApplyChange(raw) || typeof readProof !== 'string' || !/^[a-f0-9]{64}$/.test(readProof)) throw new Error(`${SCOPE_APPLY_PREFIX}_invalid`);
-  for (const [id, entry] of groupScopeApplyLeases) if ((entry.used ? entry.statusExpires : entry.expires) <= performance.now()) groupScopeApplyLeases.delete(id);
-  if (groupScopeApplyLeases.size + groupScopeApplyPending >= HOST_OPERATION_LIMITS.records) throw new Error(`${SCOPE_APPLY_PREFIX}_busy`);
-  const transport = groupBoardTransport(host);
-  if (!timingSafeEqual(Buffer.from(readProof, 'hex'), Buffer.from(groupBoardReadProof(transport, window, raw.target, raw.revision), 'hex'))) throw new Error(`${SCOPE_APPLY_PREFIX}_read_retired`);
-  const { target, ...body } = raw, expires = performance.now() + HOST_OPERATION_LIMITS.admissionMs;
-  groupScopeApplyPending++;
-  try {
-    const result = await scopeApplyRequest(host, `group-projects/${encodeURIComponent(target.groupProjectId)}/scope-change/reviews`, window, body);
-    if (!isGroupScopeApplyAdmission(result, raw)) throw new Error(`${SCOPE_APPLY_PREFIX}_invalid_response`);
-    if (!satelliteRequestCurrent(transport) || !groupBoardWindowCurrent(window)) throw new Error(`${SCOPE_APPLY_PREFIX}_transport_retired`);
-    groupScopeApplyLeases.set(result.operation, { host: transport.fingerprint, target: structuredClone(target), token: result.admission, window: window.nonce,
-      transport, expires, used: false, statusExpires: expires, summary: structuredClone(result.summary) });
-    return result;
-  } finally { groupScopeApplyPending--; }
-}
-function scopeApplyLease(host: string, target: GroupScopeTarget, operation: string, window: GroupBoardWindowScope): GroupScopeApplyLease {
-  const entry = groupScopeApplyLeases.get(operation);
-  if (!entry || entry.host !== host.toLowerCase() || !sameGroupBoardTarget(entry.target, target) || entry.window !== window.nonce
-    || !groupBoardWindowCurrent(window) || !satelliteRequestCurrent(entry.transport)) throw new Error(`${SCOPE_APPLY_PREFIX}_transport_retired`);
-  return entry;
-}
-export async function submitGroupScopeApply(host: string, target: GroupScopeTarget, commit: { operation: string; admission: string }, window: GroupBoardWindowScope): Promise<GroupScopeApplyReceipt> {
-  const entry = scopeApplyLease(host, target, commit.operation, window);
-  if (entry.used || entry.token !== commit.admission || entry.expires <= performance.now()) throw new Error(`${SCOPE_APPLY_PREFIX}_transport_retired`);
-  entry.used = true; entry.statusExpires = performance.now() + HOST_OPERATION_LIMITS.receiptMs;
-  // Lookup is already retained, and the original admission is consumed BEFORE
-  // the only POST. A lost/uncertain response permits only owner status GETs.
-  const result = await scopeApplyRequest(host, 'group-scope/operations', window, { operation: commit.operation, admission: commit.admission });
-  if (!satelliteRequestCurrent(entry.transport) || !isGroupScopeApplyReceipt(result, target, commit.operation, entry.summary)) throw new Error(`${SCOPE_APPLY_PREFIX}_invalid_response`);
-  return result;
-}
-export async function requestGroupScopeApplyOutcome(host: string, target: GroupScopeTarget, operation: string, window: GroupBoardWindowScope): Promise<GroupScopeApplyReceipt> {
-  const entry = scopeApplyLease(host, target, operation, window);
-  if (!entry.used || entry.statusExpires <= performance.now()) throw new Error(`${SCOPE_APPLY_PREFIX}_transport_retired`);
-  const result = await scopeApplyRequest(host, `group-scope/operations/${encodeURIComponent(operation)}`, window);
-  if (!satelliteRequestCurrent(entry.transport) || !isGroupScopeApplyReceipt(result, target, operation, entry.summary)) throw new Error(`${SCOPE_APPLY_PREFIX}_invalid_response`);
-  return result;
-}
-
-// Private deletion admissions are separate from every other operation family.
-interface GroupDeleteLease extends GroupBoardLease { summary: GroupDeleteSummary }
-const groupDeleteLeases = new Map<string, GroupDeleteLease>();
-let groupDeletePending = 0;
-async function groupDeleteRequest(host: string, route: string, window: GroupBoardWindowScope, body?: unknown, reading = false): Promise<unknown> {
-  try { return await hostOperationRequest(host, DELETE_PREFIX, route, DELETE_LIMITS.responseBytes, body, window); }
-  catch (error) {
-    if (reading && error instanceof Error && error.message === `${DELETE_PREFIX}_not_supported_or_outcome_unknown`) throw new Error(`${DELETE_PREFIX}_host_unsupported`);
-    throw error;
-  }
-}
-export async function requestGroupDelete(host: string, target: GroupScopeTarget, window: GroupBoardWindowScope): Promise<LocalGroupDeleteView> {
-  if (!isGroupScopeTarget(target)) throw new Error(`${DELETE_PREFIX}_invalid`);
-  const transport = groupBoardTransport(host); window.current();
-  const result = await groupDeleteRequest(host, `group-projects/${encodeURIComponent(target.groupProjectId)}/delete-impact`, window, undefined, true);
-  if (!isGroupDeleteView(result, target)) throw new Error(`${DELETE_PREFIX}_invalid_response`);
-  return { ...result, readProof: groupBoardReadProof(transport, window, target, result.revision) };
-}
-export async function reviewGroupDelete(host: string, change: LocalGroupDeleteChange, window: GroupBoardWindowScope): Promise<GroupDeleteAdmission> {
-  const { readProof, ...raw } = change;
-  if (!isGroupDeleteChange(raw) || typeof readProof !== 'string' || !/^[a-f0-9]{64}$/.test(readProof)) throw new Error(`${DELETE_PREFIX}_invalid`);
-  for (const [id, entry] of groupDeleteLeases) if ((entry.used ? entry.statusExpires : entry.expires) <= performance.now()) groupDeleteLeases.delete(id);
-  if (groupDeleteLeases.size + groupDeletePending >= HOST_OPERATION_LIMITS.records) throw new Error(`${DELETE_PREFIX}_busy`);
-  const transport = groupBoardTransport(host);
-  if (!timingSafeEqual(Buffer.from(readProof, 'hex'), Buffer.from(groupBoardReadProof(transport, window, raw.target, raw.revision), 'hex'))) throw new Error(`${DELETE_PREFIX}_read_retired`);
-  const { target, ...body } = raw, expires = performance.now() + HOST_OPERATION_LIMITS.admissionMs;
-  groupDeletePending++;
-  try {
-    const result = await groupDeleteRequest(host, `group-projects/${encodeURIComponent(target.groupProjectId)}/delete-impact/reviews`, window, body);
-    if (!isGroupDeleteAdmission(result, raw)) throw new Error(`${DELETE_PREFIX}_invalid_response`);
-    if (!satelliteRequestCurrent(transport) || !groupBoardWindowCurrent(window)) throw new Error(`${DELETE_PREFIX}_transport_retired`);
-    groupDeleteLeases.set(result.operation, { host: transport.fingerprint, target: structuredClone(target), token: result.admission, window: window.nonce,
-      transport, expires, used: false, statusExpires: expires, summary: structuredClone(result.summary) });
-    return result;
-  } finally { groupDeletePending--; }
-}
-function groupDeleteLease(host: string, target: GroupScopeTarget, operation: string, window: GroupBoardWindowScope): GroupDeleteLease {
-  const entry = groupDeleteLeases.get(operation);
-  if (!entry || entry.host !== host.toLowerCase() || !sameGroupBoardTarget(entry.target, target) || entry.window !== window.nonce
-    || !groupBoardWindowCurrent(window) || !satelliteRequestCurrent(entry.transport)) throw new Error(`${DELETE_PREFIX}_transport_retired`);
-  return entry;
-}
-export async function submitGroupDelete(host: string, target: GroupScopeTarget, commit: { operation: string; admission: string }, window: GroupBoardWindowScope): Promise<GroupDeleteReceipt> {
-  const entry = groupDeleteLease(host, target, commit.operation, window);
-  if (entry.used || entry.token !== commit.admission || entry.expires <= performance.now()) throw new Error(`${DELETE_PREFIX}_transport_retired`);
-  entry.used = true; entry.statusExpires = performance.now() + HOST_OPERATION_LIMITS.receiptMs;
-  // Lookup is already retained, and the original admission is consumed BEFORE
-  // the only POST. A lost/uncertain response permits only owner status GETs.
-  const result = await groupDeleteRequest(host, 'group-delete/operations', window, { operation: commit.operation, admission: commit.admission });
-  if (!satelliteRequestCurrent(entry.transport) || !isGroupDeleteReceipt(result, target, commit.operation, entry.summary)) throw new Error(`${DELETE_PREFIX}_invalid_response`);
-  return result;
-}
-export async function requestGroupDeleteOutcome(host: string, target: GroupScopeTarget, operation: string, window: GroupBoardWindowScope): Promise<GroupDeleteReceipt> {
-  const entry = groupDeleteLease(host, target, operation, window);
-  if (!entry.used || entry.statusExpires <= performance.now()) throw new Error(`${DELETE_PREFIX}_transport_retired`);
-  const result = await groupDeleteRequest(host, `group-delete/operations/${encodeURIComponent(operation)}`, window);
-  if (!satelliteRequestCurrent(entry.transport) || !isGroupDeleteReceipt(result, target, operation, entry.summary)) throw new Error(`${DELETE_PREFIX}_invalid_response`);
-  return result;
-}
+export const { read: requestGroupDelete, review: reviewGroupDelete, submit: submitGroupDelete, outcome: requestGroupDeleteOutcome } = reviewedOperations.forDocument({
+  prefix: DELETE_PREFIX, route: (target: GroupScopeTarget) => `${groupRoute(target)}/delete-impact`, operations: 'group-delete/operations', unsupported: ['read'], keepSummary: true,
+  bytes: DELETE_LIMITS.responseBytes, receiptBytes: DELETE_LIMITS.responseBytes, proofSubject: groupSubject,
+  isTarget: isGroupScopeTarget, sameTarget: sameGroupBoardTarget, isView: isGroupDeleteView, isChange: isGroupDeleteChange, isAdmission: isGroupDeleteAdmission, isReceipt: isGroupDeleteReceipt,
+});
 
 export function requestGroupProjectSetPolling(
   fingerprint: string,
@@ -7633,45 +7482,6 @@ export const requestHandoffPolicy = (host: string, projectId: string, current: (
 export const submitHandoffPolicy = (host: string, intent: HandoffPolicyIntent, change: HandoffPolicyChange, current: () => void) => handoffPolicyClientFor(host, current).submit(intent, change);
 export const requestHandoffPolicyOutcome = (host: string, intent: HandoffPolicyIntent, current: () => void) => handoffPolicyClientFor(host, current).status(intent);
 
-// ---------------------------------------------------------------------------
-// Reviewed host operations (HOST-15): agent icons and folder settings. Each review is bound to the
-// original authenticated transport lease; a submit uses it once; a lost reply is recovered by GET only.
-// ---------------------------------------------------------------------------
-async function hostOperationRequest(host: string, prefix: string, route: string, maxResponseBytes: number, body?: unknown, document?: InstructionDocumentScope): Promise<unknown> {
-  return selectedHostRequest(requestSatelliteRaw, host, `/api/v1/${route}`, body, body !== undefined, { timeoutMs: 60_000, maxResponseBytes, okStatuses: [200, 202], notFoundCode: `${prefix}_not_supported_or_outcome_unknown`, refusedCode: `${prefix}_request_refused`, errorCode: (value, fallback) => { const code = selectedHostErrorCode(/^[a-z_]{1,100}$/)(value, fallback); return code.startsWith(`${prefix}_`) ? code : fallback; }, fatalUtf8: true, invalidResponseCode: `${prefix}_invalid_response` }, document && { signal: document.signal, beforeRequest: () => document.current(), afterRequest: () => document.current() });
-}
-/** Main-only physical document witness. The nonce is never accepted from a renderer or sent to a host. */
-export type InstructionDocumentScope = DocumentScope;
-// Object identity is private too: replacing a same-id satellite must not revive an old view.
-const satelliteIdentities = new WeakMap<SatelliteConnectionInternal, string>();
-function satelliteIdentity(satellite: SatelliteConnectionInternal): string {
-  let identity = satelliteIdentities.get(satellite);
-  if (!identity) { identity = randomBytes(16).toString('hex'); satelliteIdentities.set(satellite, identity); }
-  return identity;
-}
-/** The connection a request to this host would use now, or undefined when there is none. */
-function captureTransport(host: string): SatelliteRequestLease | undefined {
-  const fingerprint = host.toLowerCase(), satellite = satelliteFor(fingerprint);
-  const via = directSatelliteReady(fingerprint) ? 'direct' : reverseControllerReadReady(fingerprint) ? 'reverse' : undefined;
-  return via && { fingerprint, via, trust: controllerReadTrust(fingerprint), satellite,
-    connectionEpoch: satellite ? connectionEpochs.get(satellite.id) ?? 0 : 0, linkEpoch: annexControl.getAcceptedLinkEpoch(fingerprint), controller: new AbortController() };
-}
-function instructionTransport(host: string): SatelliteRequestLease {
-  const lease = captureTransport(host);
-  if (!lease || !satelliteRequestCurrent(lease)) throw new Error('agent_instructions_transport_retired');
-  return lease;
-}
-const reviewedOperations = createReviewedOperations({
-  capture(host) {
-    const lease = captureTransport(host);
-    return lease && { host: lease.fingerprint, current: () => satelliteRequestCurrent(lease),
-      identity: () => [lease.fingerprint, lease.via, lease.trust, lease.satellite && satelliteIdentity(lease.satellite), lease.connectionEpoch, lease.via === 'reverse' ? lease.linkEpoch : 0] };
-  },
-  request: hostOperationRequest,
-});
-const agentRoute = (target: { projectId: string; agentId: string }) => `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}`;
-const partRoute = (target: ManagedPartTarget) => target.partId ? `parts/${encodeURIComponent(target.partId)}` : 'new';
-
 /** Read-only, original window/pair/transport-bound; never grants review or submit authority. */
 export async function requestNotificationSettings(host: string, document: InstructionDocumentScope): Promise<RemoteNotificationSnapshot> {
   const lease = instructionTransport(host); document.current();
@@ -7716,7 +7526,7 @@ export const { read: requestAgentInstructions, review: reviewAgentInstructions, 
 });
 export const { read: requestManagedTemplates, review: reviewManagedTemplates, submit: submitManagedTemplates, outcome: requestManagedTemplatesOutcome } = reviewedOperations.forDocument({
   prefix: MANAGED_TEMPLATES_PREFIX, route: (target: TemplateTarget) => `app/managed-templates/${target.templateId ? `templates/${encodeURIComponent(target.templateId)}` : 'new'}`, operations: 'managed-templates/operations',
-  bytes: MANAGED_TEMPLATES_BYTES, receiptBytes: MANAGED_TEMPLATES_BYTES, proofSubject: target => [{ feature: MANAGED_TEMPLATES_PREFIX, templateId: target.templateId ?? null }, null, null],
+  bytes: MANAGED_TEMPLATES_BYTES, receiptBytes: MANAGED_TEMPLATES_BYTES, proofSubject: target => [target.templateId ?? null],
   isTarget: isTemplateTarget, sameTarget: sameTemplateTarget, isView: isTemplateView, isChange: isTemplateChange, isAdmission: isTemplateAdmission, isReceipt: isTemplateReceipt,
 });
 export const { read: requestManagedSetup, review: reviewManagedSetup, submit: submitManagedSetup, outcome: requestManagedSetupOutcome } = reviewedOperations.forDocument({
@@ -7726,11 +7536,11 @@ export const { read: requestManagedSetup, review: reviewManagedSetup, submit: su
 });
 export const { read: requestManagedParts, review: reviewManagedParts, submit: submitManagedParts, outcome: requestManagedPartsOutcome } = reviewedOperations.forDocument({
   prefix: MANAGED_PARTS_PREFIX, route: (target: ManagedPartTarget) => `${agentRoute(target)}/managed-blocks/${partRoute(target)}`, operations: 'managed-parts/operations',
-  bytes: MANAGED_PARTS_LIMITS.encodedBytes, proofSubject: target => agentSubject(target, JSON.stringify(['block', target.partId ?? null])),
+  bytes: MANAGED_PARTS_LIMITS.encodedBytes, proofSubject: target => agentSubject(target, target.partId),
   isTarget: isManagedPartTarget, sameTarget: sameManagedPartTarget, isView: isManagedPartView, isChange: isManagedPartChange, isAdmission: isManagedPartAdmission, isReceipt: isManagedPartReceipt,
 });
 export const { read: requestManagedSkills, review: reviewManagedSkills, submit: submitManagedSkills, outcome: requestManagedSkillsOutcome } = reviewedOperations.forStagedPart({
-  prefix: MANAGED_SKILLS_PREFIX, route: target => `${agentRoute(target)}/managed-skills/${partRoute(target)}`, operations: 'managed-skills/operations', kind: 'skill',
+  prefix: MANAGED_SKILLS_PREFIX, route: target => `${agentRoute(target)}/managed-skills/${partRoute(target)}`, operations: 'managed-skills/operations',
   isHeader: isManagedSkillHeader, isLocalChange: isLocalManagedSkillChange, isAdmission: isManagedSkillAdmission, isReceipt: isManagedSkillReceipt,
   encode: (draft: ManagedSkillDraft) => Buffer.from(JSON.stringify(draft)), parse: parseManagedSkillDraft,
   describes({ summary }, { name, description, content }) {
@@ -7740,7 +7550,7 @@ export const { read: requestManagedSkills, review: reviewManagedSkills, submit: 
   },
 });
 export const { read: requestManagedMcps, review: reviewManagedMcps, submit: submitManagedMcps, outcome: requestManagedMcpsOutcome } = reviewedOperations.forStagedPart({
-  prefix: MANAGED_MCPS_PREFIX, route: target => `${agentRoute(target)}/managed-mcps/${partRoute(target)}`, operations: 'managed-mcps/operations', kind: 'mcp',
+  prefix: MANAGED_MCPS_PREFIX, route: target => `${agentRoute(target)}/managed-mcps/${partRoute(target)}`, operations: 'managed-mcps/operations',
   isHeader: isManagedMcpHeader, isLocalChange: isLocalManagedMcpChange, isAdmission: isManagedMcpAdmission, isReceipt: isManagedMcpReceipt,
   encode: encodeManagedMcpDraft, parse: parseManagedMcpDraft,
   describes: ({ summary }, { name, description, content }) => summary.name === name && summary.description === description && summary.serverKey === content.serverKey

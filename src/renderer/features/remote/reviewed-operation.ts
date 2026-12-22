@@ -66,6 +66,8 @@ const REASONS: Record<string, string> = {
   unchanged: ' because it already has that value',
   expired: ' because the review expired',
   authorization_revoked: ' because the pairing changed',
+  read_retired: ' because the original host or document connection changed',
+  transport_retired: ' because the original host or document connection changed',
 };
 function reasonText(code?: string): string {
   if (!code) return '';
@@ -73,17 +75,13 @@ function reasonText(code?: string): string {
   if (code === 'checkpoint_unavailable') return ' because that checkpoint action is no longer available';
   if (code === 'checkpoint_too_large') return ' because the checkpoint result exceeds the host response limit';
   if (code === 'agent_instructions_too_large') return ' because complete instructions must fit the host limit of 32 KiB';
-  if (code === 'agent_instructions_read_retired' || code === 'agent_instructions_transport_retired') return ' because the original host or document connection changed';
-  if (code === 'agent_provider_skills_read_retired' || code === 'agent_provider_skills_transport_retired') return ' because the original host or document connection changed';
   if (code === 'agent_provider_mcp_too_large') return ' because this definition is too large to edit remotely; edit it on that computer';
   if (code === 'agent_provider_mcp_linked_file') return ' because this editor refuses symbolic and hard links; edit it on that computer';
   if (code === 'agent_provider_mcp_invalid_toml') return ' because only valid edits to existing Codex MCP values are supported; keep unrelated settings, comments and formatting unchanged';
   if (code === 'agent_provider_mcp_missing_file') return ' because the Codex TOML file must already exist, as in the local editor';
   if (code === 'agent_provider_mcp_invalid_json') return ' because the replacement is not a valid MCP JSON definition';
-  if (code === 'agent_provider_mcp_read_retired' || code === 'agent_provider_mcp_transport_retired') return ' because the original host or document connection changed';
   if (code === 'agent_permissions_too_large') return ' because the complete rules exceed the transport limit; edit them on that computer';
   if (code === 'agent_permissions_invalid_rules') return ' because allow and deny rules must be lists of strings';
-  if (code === 'agent_permissions_read_retired' || code === 'agent_permissions_transport_retired') return ' because the original host or document connection changed';
   const reason = code.replace(/^(agent_icon|folder_setting|checkpoint|agent_instructions|agent_provider_skills|agent_provider_mcp|agent_permissions|managed_setup|managed_parts|managed_templates|managed_skills|managed_mcps)_/, '');
   return REASONS[reason] ?? '';
 }

@@ -8587,6 +8587,31 @@ describe('annex-client', () => {
       });
     });
 
+    describe('what a group change was reviewed for (#3999)', () => {
+      const target = { groupProjectId: 'gp_kept' }, scope = { level: 'app' as const, reach: 'local' as const }, revision = 'a'.repeat(64);
+      const window = () => { const controller = new AbortController(); return { nonce: '1'.repeat(32), signal: controller.signal, current() { /* open */ } }; };
+      beforeEach(() => { vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'pin', pairingId: 'original' } as never); });
+      it('refuses a scope result about a member the person was not shown', async () => {
+        const open = window(), summary = { version: 1, target, scope, leaving: [{ address: 'leaver', name: 'Leaver' }], returning: [] };
+        answers.push({ status: 200, body: { ...summary, revision, saved: { level: 'app', reach: 'network' }, projects: [], options: { network: { available: true } } } });
+        const view = await annexClient.requestGroupScopeApply(FP, target, scope, open), admission = { operation: crypto.randomUUID(), admission: 'b'.repeat(64), summary };
+        answers.push({ status: 200, body: admission }); await annexClient.reviewGroupScopeApply(FP, { target, scope, revision, readProof: view.readProof }, open);
+        const receipt = (address: string) => ({ operation: admission.operation, subject: target, state: 'settled', applied: null, error: 'group_scope_apply_outcome_unknown', result: { members: [{ address, kind: 'leaving', membership: 'saved', binding: 'unresolved' }] } });
+        answers.push({ status: 200, body: receipt('stranger') }, { status: 200, body: receipt('stranger') }, { status: 200, body: receipt('leaver') });
+        await expect(annexClient.submitGroupScopeApply(FP, target, admission, open)).rejects.toThrow('group_scope_apply_invalid_response');
+        await expect(annexClient.requestGroupScopeApplyOutcome(FP, target, admission.operation, open)).rejects.toThrow('group_scope_apply_invalid_response');
+        expect(await annexClient.requestGroupScopeApplyOutcome(FP, target, admission.operation, open)).toEqual(receipt('leaver'));
+      });
+      it('says an older host needs an update when the read is missing there, but not after a review was sent', async () => {
+        const open = window(), summary = { version: 1, target, members: [], impact: { members: [], exclusions: [], canvases: [], actions: [], grants: [], messages: 0, topics: 0, machines: [], incompleteWindows: false } };
+        answers.push({ status: 404, body: {} }, { status: 404, body: {} });
+        await expect(annexClient.requestGroupScopeApply(FP, target, scope, open)).rejects.toThrow('group_scope_apply_host_unsupported');
+        await expect(annexClient.requestGroupDelete(FP, target, open)).rejects.toThrow('group_delete_host_unsupported');
+        answers.push({ status: 200, body: { ...summary, revision } }, { status: 404, body: {} });
+        const view = await annexClient.requestGroupDelete(FP, target, open);
+        await expect(annexClient.reviewGroupDelete(FP, { target, revision, readProof: view.readProof }, open)).rejects.toThrow('group_delete_not_supported_or_outcome_unknown');
+      });
+    });
     describe('read-only group scope preview transport (#3999)', () => {
       const target = { groupProjectId: 'gp_scope' };
       const scope = { level: 'project' as const, projectId: 'host-proj', reach: 'network' as const };
