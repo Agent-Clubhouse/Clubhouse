@@ -3,6 +3,8 @@ import type { ChatEvent } from '../../../shared/chat';
 import type { DurableAgentConfig, HelperDisposeChecks } from '../../../shared/types';
 import type { AppEvent } from '../app-event-bus';
 import type { LedgerEntry } from '../../telemetry/helper-decision-ledger';
+import { publishChatEvent } from '../agent-runtime/chat-event-bus';
+import { subscribeRunUsage, type RunUsageEvent } from '../agent-runtime/run-usage-meter';
 import {
   DEFAULT_RING_CAPACITY,
   MAX_ERROR_CHARS,
@@ -20,11 +22,14 @@ import {
   type ScribeTarget,
 } from './event-collector';
 
+/** Meter subscriptions of the test, its collectors' and the app's own. */
+const meterStops: Array<() => void> = [];
+
 interface Harness {
   collector: ScribeEventCollector;
   deps: ScribeCollectorDeps;
   appListeners: Set<(event: AppEvent) => void>;
-  chatListeners: Set<(event: ChatEvent) => void>;
+  chatListeners: Set<(usage: RunUsageEvent) => void>;
   projectListeners: Set<() => void>;
   emitApp: (event: AppEvent) => void;
   emitChat: (event: ChatEvent) => void;
@@ -45,7 +50,7 @@ interface Harness {
 function makeHarness(opts: { machineId?: string | null; ringCapacity?: number } = {}): Harness {
   let now = 1_700_000_000_000;
   const appListeners = new Set<(event: AppEvent) => void>();
-  const chatListeners = new Set<(event: ChatEvent) => void>();
+  const chatListeners = new Set<(usage: RunUsageEvent) => void>();
   const projectListeners = new Set<() => void>();
   const configs = new Map<string, DurableAgentConfig>();
   const known = new Map<string, { projectPath: string; name?: string; parentAgentId?: string; quick?: boolean }>();
@@ -75,9 +80,12 @@ function makeHarness(opts: { machineId?: string | null; ringCapacity?: number } 
       appListeners.add(listener);
       return () => { appListeners.delete(listener); };
     },
-    onChatEvent: (listener) => {
+    subscribeRunUsage: (listener) => {
       chatListeners.add(listener);
-      return () => { chatListeners.delete(listener); };
+      const stop = subscribeRunUsage(listener);
+      const off = () => { chatListeners.delete(listener); stop(); };
+      meterStops.push(off);
+      return off;
     },
     onProjectsChanged: (listener) => {
       projectListeners.add(listener);
@@ -105,9 +113,7 @@ function makeHarness(opts: { machineId?: string | null; ringCapacity?: number } 
   const emitApp = (event: AppEvent) => {
     for (const listener of [...appListeners]) listener(event);
   };
-  const emitChat = (event: ChatEvent) => {
-    for (const listener of [...chatListeners]) listener(event);
-  };
+  const emitChat = (event: ChatEvent) => publishChatEvent(event);
 
   return {
     collector,
@@ -165,7 +171,13 @@ function makeChatEvent<T extends ChatEvent['type']>(
 }
 
 describe('ScribeEventCollector (#4752 PR 1)', () => {
+  beforeEach(() => {
+    // The app's own usage listeners keep the meter measuring from launch, before any scribe registers.
+    meterStops.push(subscribeRunUsage(() => {}));
+  });
+
   afterEach(() => {
+    for (const stop of meterStops.splice(0)) stop();
     vi.restoreAllMocks();
   });
 
@@ -463,7 +475,7 @@ describe('ScribeEventCollector (#4752 PR 1)', () => {
         tokens: { input: 1200, output: 0 }, // 0 is reported zero; cachedInput/cacheWrite/reasoning are unreported!
         context: { used: 45_000, size: 200_000 },
       }, 'turn-1'));
-      // Simulate real app-event-sources order: app-event-bus turn.ended fires BEFORE collector's onChatEvent('turn_ended')!
+      // App events published before the collector hears of the chat event are filled in afterwards.
       h.emitApp({ type: 'turn.ended', agentId: 'h1', via: 'chat', outcome: 'completed', at: 2000 });
       h.emitApp({ type: 'helper.finished', agentId: 'h1', parentAgentId: 'orch-1', projectPath: '/repo/one', at: 2000 });
       h.emitChat(makeChatEvent('h1', 'sess-1', 5, 2000, 'turn_ended', {
@@ -549,6 +561,67 @@ describe('ScribeEventCollector (#4752 PR 1)', () => {
         reasoning: null,
         completeness: 'none',
       });
+    });
+  });
+
+  describe('turn usage in the order the app publishes it', () => {
+    const session = { driver: 'claude_agent_sdk', provider: 'claude-code', cwd: '/repo/one', resumed: false, capabilities: {} as never } as const;
+
+    async function watched(): Promise<Harness> {
+      const h = makeHarness();
+      h.known.set('h1', { projectPath: '/repo/one', parentAgentId: 'orch-1' });
+      h.registrations.set('h1', { projectPath: '/repo/one', orchestrator: 'claude-code', runtime: 'chat', registeredAt: 500 });
+      h.collector.registerTargets('scribe-1', [{ kind: 'all_readable' }]);
+      await Promise.resolve();
+      h.emitChat(makeChatEvent('h1', 'sess-1', 1, 1000, 'session_started', session));
+      return h;
+    }
+    const usages = (h: Harness) => h.collector.readEvents().events.flatMap((e) =>
+      (e.type === 'turn.ended' || e.type === 'helper.finished' ? [[e.type, e.usage.input]] : []));
+
+    // The meter hears turn_ended first, then helper.finished and turn.ended follow, stamped with their own time.
+    it.each([{ delayMs: 0 }, { delayMs: 3 }])('gives turn.ended its usage and helper.finished none, $delayMs ms after the chat event', async ({ delayMs }) => {
+      const h = await watched();
+      for (const [turnId, input, at] of [['t1', 10, 2000], ['t2', 20, 3000]] as const) {
+        h.emitChat(makeChatEvent('h1', 'sess-1', 2, at - 500, 'turn_started', { trigger: 'prompt' }, turnId));
+        h.emitChat(makeChatEvent('h1', 'sess-1', 3, at, 'turn_ended', { stopReason: 'end_turn', usage: { input, output: 1 } }, turnId));
+        h.emitApp({ type: 'helper.finished', agentId: 'h1', parentAgentId: 'orch-1', projectPath: '/repo/one', at: at + delayMs });
+        h.emitApp({ type: 'turn.ended', agentId: 'h1', via: 'chat', outcome: 'completed', at: at + delayMs });
+      }
+      expect(usages(h)).toEqual([['helper.finished', null], ['turn.ended', 10], ['helper.finished', null], ['turn.ended', 20]]);
+    });
+
+    it('never gives a turn the usage of the one before it', async () => {
+      const h = await watched();
+      h.emitChat(makeChatEvent('h1', 'sess-1', 2, 1500, 'turn_started', { trigger: 'prompt' }, 't1'));
+      h.emitChat(makeChatEvent('h1', 'sess-1', 3, 2000, 'turn_ended', { stopReason: 'end_turn', usage: { input: 10, output: 1 } }, 't1'));
+      h.emitChat(makeChatEvent('h1', 'sess-1', 4, 2500, 'turn_started', { trigger: 'prompt' }, 't2'));
+      h.emitApp({ type: 'turn.ended', agentId: 'h1', via: 'chat', outcome: 'completed', at: 3000 });
+      expect(usages(h)).toEqual([['turn.ended', null]]);
+      h.emitChat(makeChatEvent('h1', 'sess-1', 5, 3000, 'turn_ended', { stopReason: 'end_turn', usage: { input: 20, output: 1 } }, 't2'));
+      expect(usages(h)).toEqual([['turn.ended', 20]]);
+    });
+
+    it('closes with the running total of the session a failed context clear left', async () => {
+      const h = await watched();
+      h.emitChat(makeChatEvent('h1', 'sess-1', 2, 2000, 'usage', { scope: 'session', coverage: 'inclusive', tokens: { input: 700, output: 70 } }));
+      // The replacement session never started, but its end is published.
+      h.emitChat(makeChatEvent('h1', 'sess-2', 1, 2500, 'session_ended', { reason: 'error' }));
+      h.emitApp({ type: 'agent.asleep', agentId: 'h1', exitCode: 1, at: 2600 });
+      await h.collector.flushPendingSnapshots();
+      const asleep = h.collector.readEvents({ types: ['agent.asleep'] }).events[0];
+      expect(asleep?.type === 'agent.asleep' && asleep.usage).toMatchObject({ input: 700, output: 70, scope: 'inclusive' });
+      expect(h.collector.readEvents({ types: ['helper.snapshot'] }).events).toEqual([expect.objectContaining({ reason: 'error' })]);
+    });
+
+    it('reports no usage for a chat that fell back to the terminal', async () => {
+      const h = await watched();
+      h.emitChat(makeChatEvent('h1', 'sess-1', 2, 2000, 'usage', { scope: 'session', coverage: 'inclusive', tokens: { input: 700, output: 70 } }));
+      h.emitChat(makeChatEvent('h1', 'sess-1', 3, 2500, 'session_ended', { reason: 'fallback' }));
+      h.emitApp({ type: 'agent.asleep', agentId: 'h1', exitCode: 0, at: 2600 });
+      const asleep = h.collector.readEvents({ types: ['agent.asleep'] }).events[0];
+      expect(asleep?.type === 'agent.asleep' && asleep.usage).toBeNull();
+      await h.collector.flushPendingSnapshots();
     });
   });
 
@@ -778,7 +851,11 @@ describe('ScribeEventCollector (#4752 PR 1)', () => {
       h.registrations.set('a-mid', { projectPath: '/repo/one', orchestrator: 'claude-code', runtime: 'chat', registeredAt: 500 });
       h.configs.set('a-mid', durableConfig('a-mid', { orchestrator: 'claude-code', model: 'claude-opus-4-5', effort: 'high' }));
 
-      // Register AFTER session already started (no session_started event seen).
+      // The session and its turn began before any scribe registered: only the meter saw them.
+      h.emitChat(makeChatEvent('a-mid', 'sess-mid', 1, 600, 'session_started', {
+        driver: 'claude_agent_sdk', provider: 'claude-code', cwd: '/repo/one', resumed: false, capabilities: {} as never,
+      }));
+      h.emitChat(makeChatEvent('a-mid', 'sess-mid', 2, 1500, 'turn_started', { trigger: 'prompt' }, 'turn-mid'));
       h.collector.registerTargets('scribe-mid', [{ kind: 'agent', agentId: 'a-mid' }]);
       await Promise.resolve();
 

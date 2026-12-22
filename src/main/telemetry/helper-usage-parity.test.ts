@@ -24,6 +24,7 @@ import { broadcastAgentExit } from '../services/agent-exit-broadcast';
 import { publishChatEvent } from '../services/agent-runtime/chat-event-bus';
 import { _resetUsageAttributionForTesting, _setUsageAttributionDepsForTesting, startUsageAttributionLog } from '../services/agent-runtime/usage-attribution-log';
 import { passThroughSink } from './__test-utils__/producing-runtime';
+import { RUN_USAGE_FIXTURE } from './__test-utils__/run-usage-fixture';
 import { abortPending, setLocalSink } from './facade';
 import * as ledger from './helper-decision-ledger';
 import { _resetHelperUsageForTests, installHelperUsageTelemetry, recordHelperDecision } from './helper-usage';
@@ -77,20 +78,8 @@ function send(type: ChatEventType, data: unknown, turnId?: string): void {
   publishChatEvent({ v: 2, agentId: 'helper-1', sessionId: 's1', seq, ts: NOW + seq, type, data, ...(turnId && { turnId }) } as unknown as ChatEvent);
 }
 
-/** A resumed Codex helper with a subagent: running totals, one turn delivered twice, and one that reports nothing. */
 function runFixture(): void {
-  send('session_started', { driver: 'codex_app_server', provider: 'codex-cli', cwd: '/w', resumed: true, model: 'gpt-6.1-terra', capabilities: {} });
-  send('turn_started', { trigger: 'prompt' }, 't1');
-  send('usage', { scope: 'turn', coverage: 'main', tokens: { input: 100, cachedInput: 80, output: 10 } }, 't1');
-  send('usage', { scope: 'session', threadId: 'main', coverage: 'main', tokens: { input: 9_100, output: 910 } }, 't1');
-  send('subagent', { subagentId: 'sub' }, 't1');
-  send('usage', { scope: 'session', threadId: 'sub', subagentId: 'sub', coverage: 'main', tokens: { input: 40, output: 4 } }, 't1');
-  for (let i = 0; i < 2; i++) send('turn_ended', { stopReason: 'end_turn', durationMs: 25, usage: { input: 100, cachedInput: 80, output: 10 } }, 't1');
-  send('turn_started', { trigger: 'prompt' }, 't2');
-  send('usage', { scope: 'session', threadId: 'main', coverage: 'main', tokens: { input: 9_300, output: 930 } }, 't2');
-  send('turn_ended', { stopReason: 'end_turn', durationMs: 30, usage: { input: 200, output: 20, reasoning: 0 } }, 't2');
-  send('turn_started', { trigger: 'prompt' }, 't3');
-  send('turn_ended', { stopReason: 'end_turn', durationMs: 5 }, 't3');
+  for (const event of RUN_USAGE_FIXTURE) send(event.type, event.data, event.turnId);
 }
 
 /** The usage log's name for a fact, and helper telemetry's. */

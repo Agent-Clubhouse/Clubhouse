@@ -79,7 +79,7 @@ describe('run usage meter', () => {
     expect(second.seen).toEqual(first.seen);
   });
 
-  it('keeps each agent session apart, and publishes only sessions it saw start', () => {
+  it('keeps each agent session apart, and measures only sessions it saw start', () => {
     const { seen } = listen();
     endTurn('t1', 1);
     start('s1');
@@ -115,7 +115,14 @@ describe('run usage meter', () => {
     first.stop();
     const { seen } = listen();
     endTurn('t1', 1);
-    expect(seen).toEqual([]);
+    expect(samples(seen)).toEqual([]);
+  });
+
+  it('passes on the events of a session it did not see start, without figures', () => {
+    const { seen } = listen();
+    endTurn('t1', 1);
+    emit('session_ended', { reason: 'error' });
+    expect(seen.map((u) => [u.event.type, u.samples])).toEqual([['turn_started', []], ['turn_ended', []], ['session_ended', []]]);
   });
 
   it('reads a session before it ends without taking anything from its end', () => {
