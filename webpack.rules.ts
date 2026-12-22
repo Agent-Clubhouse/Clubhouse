@@ -1,7 +1,7 @@
 import type { ModuleOptions } from 'webpack';
 
-// Preserve import() for webpack in the renderer; Node entry points stay CommonJS.
-export function createRules(module: 'commonjs' | 'esnext' = 'commonjs'): Required<ModuleOptions>['rules'] {
+/** TypeScript keeps ES modules here so webpack can drop unused exports, join modules and split at import(). */
+export function createRules(): Required<ModuleOptions>['rules'] {
   return [
     // Add support for native node modules
     {
@@ -27,7 +27,7 @@ export function createRules(module: 'commonjs' | 'esnext' = 'commonjs'): Require
         loader: 'ts-loader',
         options: {
           transpileOnly: true,
-          compilerOptions: { module },
+          compilerOptions: { module: 'esnext' },
         },
       },
     },

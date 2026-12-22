@@ -4,7 +4,7 @@ import CopyWebpackPlugin from 'copy-webpack-plugin';
 
 import { createRules } from './webpack.rules';
 
-const rendererRules = createRules('esnext');
+const rendererRules = createRules();
 import { createRendererPlugins } from './webpack.plugins';
 
 // Monaco editor ships its own CSS — use a simpler loader without PostCSS

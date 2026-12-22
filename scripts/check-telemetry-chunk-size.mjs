@@ -31,7 +31,7 @@ const fmt = (n) => `${(n / 1024 / 1024).toFixed(2)} MB`;
 export function assertTelemetryChunks(facts) {
   const groupBytes = (name) => {
     const ids = lazyChunkIds(facts, name);
-    if (!ids) throw new Error(`Chunk group "${name}" was not emitted: is lazy-chunks.js still plain JS with webpackChunkName comments?`);
+    if (!ids) throw new Error(`Chunk group "${name}" was not emitted: does lazy-chunks.js still have its webpackChunkName comments?`);
     return { ids, bytes: bytesOfChunks(facts, ids) };
   };
 
