@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { skipFsync } from '../../../test/skip-fsync';
 import type { ManagedTemplate } from '../../shared/managed-agents-types';
 import type { DurableAgentConfig } from '../../shared/types';
@@ -62,6 +62,7 @@ vi.mock('./orchestrator-settings', () => ({ getSettings: vi.fn(() => ({ enabled:
 vi.mock('./chat-idle-settings', () => ({ chatIdleSettings: { getSettings: () => ({ idleTimeoutMinutes: 30 }) } }));
 vi.mock('./chat-runtime-settings', () => ({
   isChatEnabled: vi.fn(() => true),
+  getSettings: vi.fn(() => ({})),
   readRuntimeModeForDisplay: vi.fn((_provider: string, override?: string) => ({ state: 'ok', value: { mode: override ?? 'chat' }, inputs: [] })),
   resolveRuntimeMode: vi.fn((_provider: string, override?: string) => ({ mode: override ?? 'chat' })),
 }));
@@ -88,7 +89,8 @@ import { startDurableCreation } from './agent-creation';
 import { checkAvailability, getAvailableOrchestrators, resolveOrchestrator } from './agent-system';
 import { dispatcherEnablement } from './dispatcher/dispatcher-settings';
 import { readProjectAgentDefaults } from './agent-settings-service';
-import { isChatEnabled } from './chat-runtime-settings';
+import { getSettings as getChatRuntimeSettings, isChatEnabled } from './chat-runtime-settings';
+import { resolveChatDriver } from './agent-runtime/chat-drivers';
 import { isChatAgent } from './agent-runtime';
 import { isInsideGitRepo } from './git-service';
 import { readBranchChanges } from './annex-git-read';
@@ -96,7 +98,7 @@ import { MobileControlError } from './mobile-control';
 import { setOrchestrationPolicy, OrchestrationPolicyChangedError } from './orchestration-policy';
 import * as orchestrationSettings from './orchestration-settings';
 import { invalidateProviderAvailabilityDisplay } from './provider-availability-display';
-import { buildAgentDetails, buildAgentSettings, buildAgentSettingsOptions, buildCreateOptions, createMobileAgent, maxHelpersCap, updateMobileAgent, updateMobileDispatcher } from './mobile-agents';
+import { buildAgentDetails, buildAgentSettings, buildAgentSettingsOptions, buildCreateOptions, createMobileAgent, maxHelpersCap, mobileExecutionPolicyFacts, updateMobileAgent, updateMobileDispatcher } from './mobile-agents';
 
 const project = { id: 'p1', path: '/work/app' };
 const orchestrator = (id: string, permissions = true) => ({ id, displayName: id, shortName: id.slice(0, 2), capabilities: { permissions } });
@@ -1247,4 +1249,46 @@ it('persists an existing sleeping phone target Context without starting it and r
     expect(system.spawnAgent).not.toHaveBeenCalled(); expect(system.killAgent).not.toHaveBeenCalled();
     expect(await contextWindowForLaunch(root, saved.orchestrator, saved.id, saved.model, saved.contextWindow)).toEqual({ value: 'long_context' });
   } finally { native.clearAgentConfigCache(); await fs.rm(root, { recursive: true, force: true }); }
+});
+
+describe('runtime preference (#5462)', () => {
+  const restore = vi.mocked(resolveChatDriver).getMockImplementation()!;
+  afterEach(() => {
+    vi.mocked(isChatEnabled).mockReturnValue(true);
+    vi.mocked(getChatRuntimeSettings).mockReturnValue({});
+    vi.mocked(resolveChatDriver).mockImplementation(restore);
+  });
+
+  it('gives a phone the same runtime across Chat on and off, CLI settings, agent overrides and missing drivers', async () => {
+    const settings = [undefined, { mode: 'chat' as const }, { mode: 'terminal' as const }, { mode: 'chat' as const, driver: 'claude_stream_json' as const }];
+    for (const orchestrator of ['claude-code', 'codex-cli', 'copilot-cli', 'antigravity-cli']) {
+      for (const runtimeMode of [undefined, 'chat' as const, 'terminal' as const]) {
+        for (const enabled of [true, false]) {
+          for (const setting of settings) {
+            for (const registered of [true, false]) {
+              vi.mocked(isChatEnabled).mockReturnValue(enabled);
+              vi.mocked(getChatRuntimeSettings).mockReturnValue(setting ? { [orchestrator]: setting } : {});
+              vi.mocked(resolveChatDriver).mockClear().mockImplementation(() => (registered ? {} as never : undefined));
+              const config = agent({ orchestrator, runtimeMode });
+              const label = JSON.stringify({ orchestrator, runtimeMode, enabled, setting, registered });
+
+              const { runtime } = (await buildAgentSettings(project, config, undefined, { passiveContext: true })).settings;
+              const facts = mobileExecutionPolicyFacts(config, orchestrator);
+
+              const chat = enabled && (runtimeMode ?? setting?.mode ?? 'chat') === 'chat' && registered;
+              const resolved = chat ? 'chat' : 'terminal';
+              // As sent: the keys and their order too.
+              expect(JSON.stringify(runtime), label).toBe(JSON.stringify({ value: runtimeMode ?? 'default', editable: enabled && registered ? 'sleeping' : 'never', resolved }));
+              expect(facts.runtime, label).toBe(resolved);
+              // Copilot's one driver wins over a saved one; with Chat off no driver is looked up.
+              const driver = orchestrator === 'copilot-cli' ? 'copilot_sdk' : setting && 'driver' in setting ? setting.driver : undefined;
+              const lookups = vi.mocked(resolveChatDriver).mock.calls;
+              expect(lookups.length > 0, label).toBe(enabled);
+              for (const lookup of lookups) expect(lookup, label).toEqual([orchestrator, driver]);
+            }
+          }
+        }
+      }
+    }
+  });
 });

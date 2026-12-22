@@ -794,6 +794,7 @@ vi.mock('./orchestrator-settings', () => ({ getSettings: () => ({ enabled: ['cla
 vi.mock('./chat-idle-settings', () => ({ chatIdleSettings: { getSettings: () => ({ idleTimeoutMinutes: 30 }) } }));
 vi.mock('./chat-runtime-settings', () => ({
     isChatEnabled: () => true,
+    getSettings: () => ({}),
     resolveRuntimeMode: (_provider: string, override?: string) => ({ mode: override ?? 'chat' }),
 }));
 vi.mock('./agent-runtime/chat-drivers', async (importOriginal) => ({
