@@ -48,6 +48,7 @@ export function buildStreamJsonArgs(opts: ClaudeTransportOptions): string[] {
     args.push('--mcp-config', JSON.stringify({ mcpServers: opts.mcpServers }));
   }
   if (opts.resume) args.push('--resume', opts.resume);
+  else if (opts.continueLatest === true) args.push('--continue');
   if (opts.resume && opts.forkSession) args.push('--fork-session');
   if (opts.resume && opts.resumeSessionAt) args.push('--resume-session-at', opts.resumeSessionAt);
   if (opts.appendSystemPrompt) args.push('--append-system-prompt', opts.appendSystemPrompt);

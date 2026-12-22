@@ -152,6 +152,33 @@ describe('a run that completes', () => {
     expect(await run.result).toMatchObject({ status: 'completed' });
   });
 
+  it.each([
+    { continueLatest: true, continues: true },
+    { continueLatest: false, continues: false },
+    { continueLatest: undefined, continues: false },
+  ])('continueLatest $continueLatest reaches the driver, and marks the run resumed only when true (#5456)', async ({ continueLatest, continues }) => {
+    driver.supportsContinueLatest = true;
+    const run = startChatOneShot(options({ continueLatest }));
+    await missionSent();
+    emit(turnStarted, turnEnded('end_turn'));
+    const { events } = await run.result;
+    expect(driver.last.startOptions?.continueLatest === true).toBe(continues);
+    expect(events.find((e) => e.type === 'session_started')?.data).toMatchObject({ resumed: continues });
+  });
+
+  it.each([
+    { supported: false, resumeNativeSessionId: undefined, error: /cannot continue the latest session/ },
+    { supported: true, resumeNativeSessionId: 'native-1', error: /cannot both resume a session id and continue the latest one/ },
+  ])('refuses continueLatest before making a runtime (driver support: $supported) (#5456)', async ({ supported, resumeNativeSessionId, error }) => {
+    driver.supportsContinueLatest = supported;
+    const createRuntime = vi.fn(() => { throw new Error('no runtime expected'); });
+    const result = await runChatOneShot(options({ continueLatest: true, resumeNativeSessionId, createRuntime }));
+    expect(result).toMatchObject({ status: 'failed', exitCode: 1, events: [] });
+    expect(result.error).toMatch(error);
+    expect(createRuntime).not.toHaveBeenCalled();
+    expect(driver.sessions).toHaveLength(0);
+  });
+
   it('does not end on a turn the agent started for its own work', async () => {
     const run = startChatOneShot(options());
     await missionSent();

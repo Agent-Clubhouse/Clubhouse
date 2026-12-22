@@ -77,6 +77,8 @@ export class FakeChatDriver implements ChatDriver {
   supportsToolRules?: boolean;
   /** Set by a test that asks for no saved session. */
   supportsNoSessionPersistence?: boolean;
+  /** Set by a test that continues the latest session. */
+  supportsContinueLatest?: boolean;
 
   constructor(
     readonly id: ChatDriverId = 'claude_stream_json',

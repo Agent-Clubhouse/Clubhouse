@@ -12,7 +12,8 @@
  *
  * A run is refused before anything starts when it could not be honoured: tool
  * rules on a driver that ignores them, no saved session on a driver that saves
- * one anyway, or an agent with an MCP installation, whose permission requests
+ * one anyway, continuing the latest session on a driver that can't (or along
+ * with a session id), or an agent with an MCP installation, whose permission requests
  * are not published (so nothing would deny them).
  *
  * It drives ChatAgentRuntime through its public API only. What each provider's
@@ -200,24 +201,33 @@ function runtimeOptions(options: ChatOneShotOptions): ChatAgentRuntimeOptions {
     level: start.level,
     systemPrompt: start.systemPrompt,
     resumeNativeSessionId,
+    ...(start.continueLatest && { continueLatest: true }),
     // The run ends itself; an idle sleep would look like an exit.
     idleTimeoutMs: 0,
     startSession: (resumeId, signal) => driver.start({
       ...start,
       ...(model && model !== 'default' && { model }),
-      ...(resumeId && { resumeNativeSessionId: resumeId }),
+      // A known id wins over "latest", as for headless.
+      ...(resumeId && { resumeNativeSessionId: resumeId, continueLatest: undefined }),
       signal,
     }),
   };
 }
 
 /** Why this run must not start at all, if it must not. */
-function refusal({ agentId, driver, allowedTools, disallowedTools, persistSession }: ChatOneShotOptions): string | undefined {
+function refusal(options: ChatOneShotOptions): string | undefined {
+  const { agentId, driver, allowedTools, disallowedTools, persistSession, continueLatest, resumeNativeSessionId } = options;
   if ((allowedTools?.length || disallowedTools?.length) && !driver.supportsToolRules) {
     return `Driver "${driver.id}" does not enforce allowedTools/disallowedTools`;
   }
   if (persistSession === false && !driver.supportsNoSessionPersistence) {
     return `Driver "${driver.id}" cannot run without saving a session`;
+  }
+  if (continueLatest && !driver.supportsContinueLatest) {
+    return `Driver "${driver.id}" cannot continue the latest session`;
+  }
+  if (continueLatest && resumeNativeSessionId) {
+    return 'A run cannot both resume a session id and continue the latest one';
   }
   // The same admission the runtime asks for before it publishes a permission request.
   try {

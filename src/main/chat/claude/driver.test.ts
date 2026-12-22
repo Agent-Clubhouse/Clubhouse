@@ -1213,6 +1213,23 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
     expect(drafts.of('turn_ended').map((d) => d.data.costUsd)).toEqual([undefined, 0.25]);
   });
 
+  it('counts a continued latest session as resumed (#5456)', async () => {
+    const { session, transport, drafts } = await scripted({ continueLatest: true });
+    await session.send([{ type: 'text', text: 'go' }], 'prompt');
+    transport.emit(result({ totalCostUsd: 1.5 }));
+    await settle();
+    expect(drafts.of('session_started').map((d) => d.data.resumed)).toEqual([true]);
+    expect(drafts.of('turn_ended').map((d) => d.data.costUsd)).toEqual([undefined]);
+  });
+
+  it('refuses both a session id and continueLatest before making a transport (#5456)', async () => {
+    const createTransport = vi.fn(() => new ScriptedTransport());
+    const driver = new ClaudeChatDriver('claude_agent_sdk', { createTransport });
+    await expect(driver.start({ agentId: 'a', provider: 'claude-code', cwd: os.tmpdir(), binaryPath: 'claude', level: 'ask', resumeNativeSessionId: 'old', continueLatest: true }))
+      .rejects.toThrow('continue the latest one');
+    expect(createTransport).not.toHaveBeenCalled();
+  });
+
   it('reports exactly one error per failed turn, with a contract code', async () => {
     const { session, transport, drafts } = await scripted();
     await session.send([{ type: 'text', text: 'go' }], 'prompt');
@@ -1696,6 +1713,16 @@ describe('a session that is not saved (#5456)', () => {
     expect(claudeTransportOptions({ ...opts, persistSession: false }).persistSession).toBe(false);
     expect(claudeTransportOptions(opts)).not.toHaveProperty('persistSession');
     expect(claudeTransportOptions({ ...opts, persistSession: true })).not.toHaveProperty('persistSession');
+  });
+});
+
+describe('continuing the latest session (#5456)', () => {
+  const opts = { agentId: 'a', provider: 'claude-code', cwd: '/', binaryPath: 'claude', level: 'ask' as const };
+
+  it('is asked of the transport only for continueLatest: true', () => {
+    expect(claudeTransportOptions({ ...opts, continueLatest: true }).continueLatest).toBe(true);
+    expect(claudeTransportOptions(opts)).not.toHaveProperty('continueLatest');
+    expect(claudeTransportOptions({ ...opts, continueLatest: false })).not.toHaveProperty('continueLatest');
   });
 });
 
