@@ -12,7 +12,6 @@ vi.mock('./project-store', () => ({ peekProjectsChecked: async () => ({ readable
 vi.mock('./agent-config', async (original) => ({ ...await original<typeof import('./agent-config')>(), peekDurableConfigsChecked: async () => ({ readable: true, agents: [{ id: 'selected', name: 'Selected', color: '', createdAt: '' }] }) }));
 import { resolveAgentConfigTarget } from './agent-config-reader';
 import { resetAllSettingsStoresForTests } from './settings-store';
-import { resetNewChromeCacheForTests } from '../window-chrome';
 let root: string;
 async function disk() {
   return Object.fromEntries(await Promise.all((await fs.readdir(root)).map(async (name) => {
@@ -22,9 +21,9 @@ async function disk() {
 }
 beforeEach(async () => {
   root = await fs.mkdtemp(path.join(os.tmpdir(), 'clubhouse-passive-role-'));
-  vi.spyOn(app, 'getPath').mockReturnValue(root); resetAllSettingsStoresForTests(); resetNewChromeCacheForTests();
+  vi.spyOn(app, 'getPath').mockReturnValue(root); resetAllSettingsStoresForTests();
 });
-afterEach(async () => { resetAllSettingsStoresForTests(); resetNewChromeCacheForTests(); vi.restoreAllMocks(); await removeTestTempDir(root); });
+afterEach(async () => { resetAllSettingsStoresForTests(); vi.restoreAllMocks(); await removeTestTempDir(root); });
 it.each(['dispatcher-settings.json', 'experimental-settings.json', 'free-agent-settings.json'])('strict selected identity does not read/recover unrelated cold %s', async (filename) => {
   for (const name of ['dispatcher-settings.json', 'experimental-settings.json', 'free-agent-settings.json']) {
     await fs.writeFile(path.join(root, name), name === filename ? 'broken selected global file' : '{}');

@@ -73,7 +73,7 @@ const MOVED: Array<[before: string, now: string, note: string]> = [
   ['Free Agent Mode', 'Access', 'Set to what you had, on each agent'],
   ['Personas, Clubhouse Mode', 'Managed agents', 'Your agents are built from parts now'],
   ['Annex, Annex control', 'Annex Network', 'One page for all your computers'],
-  ['The classic layout', 'The new layout', 'Classic stays in Settings › Display & UI for now'],
+  ['The classic layout', 'The new layout', 'Your projects, order and shortcuts come along'],
   ['Home, Hub, Lounge, KanBoss, Bug Report', 'Removed', 'Along with their saved data'],
 ];
 

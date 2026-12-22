@@ -64,7 +64,7 @@ const W = vi.hoisted(() => ({
     projectStateReady: true,
     finishedReady: true,
     // The app-wide Dispatcher (#2533): off unless a test turns it on.
-    dispatcher: { enabled: false, newLayout: true, running: false, classicUnsaved: false },
+    dispatcher: { enabled: false, running: false },
     dispatcherRequestsUnderWay: 0,
     // Settings > Dispatcher's own values (#3206): Behavior, Choose models yourself and the personality.
     dispatcherSettings: null as null | {
@@ -104,7 +104,7 @@ vi.mock('./update-restart-service', () => ({ applyUpdateRestart: W.updateApply, 
 vi.mock('./dispatcher/dispatcher-service', () => {
     const config = () => (W.durables[DISPATCHER_PATH] ?? [])[0] ?? null;
     const enabled = () => W.dispatcher.enabled;
-    const state = () => ({ enabled: enabled(), flagOn: true, savedOn: W.dispatcher.enabled, classic: !W.dispatcher.newLayout, offReason: enabled() ? null : W.dispatcher.classicUnsaved ? 'classic_layout' : 'switch_off', running: W.dispatcher.running, agentId: config()?.id ?? null,
+    const state = () => ({ enabled: enabled(), flagOn: true, savedOn: W.dispatcher.enabled, classic: false, offReason: enabled() ? null : 'switch_off', running: W.dispatcher.running, agentId: config()?.id ?? null,
         path: config() ? DISPATCHER_PATH : null, config: config() ? { ...config() } : null,
         // Phones see the Dispatcher's chat (#3036); here the one record stands for it, so the contract is unchanged.
         chatAgentId: config()?.id ?? null, chatPath: config() ? DISPATCHER_PATH : null, chatRunning: W.dispatcher.running, requestsUnderWay: W.dispatcherRequestsUnderWay,
@@ -186,7 +186,6 @@ vi.mock('./dispatcher/dispatcher-settings', () => ({
         reason: W.dispatcher.enabled ? null : 'switch_off',
     }),
 }));
-vi.mock('../window-chrome', () => ({ newChromeEnabled: () => W.dispatcher.newLayout }));
 vi.mock('./annex-chat-content', () => ({ readMobileChatContent: async () => ({ kind: 'text', name: 'README.md', text: '# App' }) }));
 vi.mock('./agent-runtime/chat-files', async (importOriginal) => ({
     ...await importOriginal<typeof import('./agent-runtime/chat-files')>(),
@@ -950,7 +949,7 @@ function resetWorld() {
                 idleSleep: 'never', runtimeMode: 'chat', createdAt: '2026-10-07T09:00:00.000Z', lastSessionId: 'sess_dispatch' },
         ],
     };
-    W.dispatcher = { enabled: false, newLayout: true, running: false, classicUnsaved: false };
+    W.dispatcher = { enabled: false, running: false };
     W.dispatcherRequestsUnderWay = 0;
     W.dispatcherSettings = { level: 'standard', models: { byHand: false, chat: null, work: null }, personality: { preset: 'concise', text: 'Be short and direct. Lead with the answer, use as few words as it takes, and skip pleasantries. Add detail only when asked.' } };
     W.running = new Set(['durable_term']);

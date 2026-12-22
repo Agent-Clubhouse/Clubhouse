@@ -3,28 +3,25 @@ import { execSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { createDisposableProfile, seedProfile, type DisposableProfile } from './app-profile';
+import { createDisposableProfile, type DisposableProfile } from './app-profile';
 import { installFakeClis, type FakeClis } from './chat-fake-cli';
 import { launchApp, type ElectronApp, type LaunchedApp, type LaunchOptions } from './launch';
 import { clickExplorerTab, addProject } from './smoke-helpers';
-import { BETA_FLAGS, betaFiles } from './stable-state-seeds.mjs';
 
 /**
- * Which layout each saved state starts on, and what comes through the switch:
- * a fresh install, a stable upgrader and a saved false here, and a beta user with
- * everything on also here for the classic path. The same beta user on the default
- * path is in e2e/stable-mode.spec.ts.
+ * The new layout always opens (#3983): on a fresh install, over a saved
+ * `newChrome: false`, and when the saved flags can't be read. What a classic
+ * user saved stays on disk, and pop-out windows get the new layout too.
  *
- * This build plays both sides of the upgrade: a classic session writes the state,
- * then a launch with no saved flag reads it. An upgrade from a released build is
- * not run. See docs/ci.md for the budget: this runs in the Stable-mode E2E job.
+ * This build plays both sides of the upgrade: one session writes the state, then
+ * a relaunch reads it. An upgrade from a released build is not run. See
+ * docs/ci.md for the budget: this runs in the Stable-mode E2E job.
  *
  * The last group is a smoke of the default layout's paths. It lives here because
  * this file already runs in that job on Linux and Windows.
  */
 
 const STABLE_BUILD = { CLUBHOUSE_TEST_STABLE_BUILD: '1' };
-const OVERRIDES_KEY = 'clubhouse_keyboard_shortcut_overrides';
 const CHROME_KEY = 'clubhouse_chrome_v2';
 /** Saved by the removed onboarding modal; startup deletes it. */
 const ONBOARDING_KEY = 'clubhouse_onboarding';
@@ -32,7 +29,6 @@ const FLAGS_FILE = 'experimental-settings.json';
 
 let app: LaunchedApp | undefined;
 let profile: DisposableProfile | undefined;
-let fakes: FakeClis | undefined;
 const tempDirs: string[] = [];
 
 test.afterEach(async () => {
@@ -40,8 +36,6 @@ test.afterEach(async () => {
   app = undefined;
   profile?.dispose();
   profile = undefined;
-  await fakes?.cleanup();
-  fakes = undefined;
   for (const dir of tempDirs.splice(0)) {
     await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   }
@@ -68,35 +62,23 @@ function makeProject(name: string, { owner = tempDirs, agents = [] }: { owner?: 
   return dir;
 }
 
+const launchedNew = (w: Page) => w.evaluate(() => (window.clubhouse as { newChromeLayout?: unknown }).newChromeLayout);
+
 async function expectNewLayout(w: Page): Promise<void> {
   await expect(w.locator('[data-testid="chrome-title-bar"]')).toBeVisible({ timeout: 15_000 });
   await expect(w.locator('[data-testid="chrome-sidebar"]')).toBeVisible();
-  expect(await w.evaluate(() => (window.clubhouse as { newChromeLayout?: unknown }).newChromeLayout)).toBe(true);
-}
-
-async function expectClassicLayout(w: Page): Promise<void> {
-  await expect(w.locator('[data-testid="title-bar"]')).toBeVisible({ timeout: 15_000 });
-  await expect(w.locator('[data-testid="chrome-title-bar"]')).toHaveCount(0);
-  await expect(w.locator('[data-testid="chrome-sidebar"]')).toHaveCount(0);
-  expect(await w.evaluate(() => (window.clubhouse as { newChromeLayout?: unknown }).newChromeLayout)).toBe(false);
+  expect(await launchedNew(w)).toBe(true);
 }
 
 const savedFlagsText = (target: DisposableProfile) => fs.promises.readFile(path.join(target.userDataDir, FLAGS_FILE), 'utf8');
-const savedNewChrome = async (target: DisposableProfile) => JSON.parse(await savedFlagsText(target)).newChrome;
 const readStorage = (w: Page, key: string) => w.evaluate((k) => localStorage.getItem(k), key);
 const projectOrder = (w: Page) => w.evaluate(async () => (await window.clubhouse.project.list() as Array<{ id: string }>).map((p) => p.id));
 const treeOrder = (w: Page) => w.locator('[data-testid^="project-group-"]').evaluateAll(
   (rows) => rows.map((row) => (row as HTMLElement).dataset.testid!.replace('project-group-', '')),
 );
 
-async function openSettingsPage(w: Page, label: string): Promise<void> {
-  const nav = w.getByRole('button', { name: label, exact: true });
-  if (!(await nav.isVisible().catch(() => false))) await w.locator('[data-testid="nav-settings"]').click();
-  await nav.click();
-}
-
-const classicToggle = (w: Page) => w.getByRole('switch', { name: 'Classic layout' });
-const restartButton = (w: Page) => w.getByRole('button', { name: 'Restart', exact: true });
+const agentOrder = (w: Page, dir: string) => w.evaluate(async (p) => (await window.clubhouse.agent.listDurable(p) as Array<{ id: string }>).map((a) => a.id), dir);
+const savedAgent = (id: string, name: string) => ({ id, name, color: 'emerald', createdAt: new Date().toISOString(), orchestrator: 'claude-code' });
 
 test('fresh install: the new layout and its first-run page', async () => {
   profile = createDisposableProfile({ label: 'layout-fresh' });
@@ -114,138 +96,112 @@ test('fresh install: the new layout and its first-run page', async () => {
   if (fs.existsSync(path.join(profile.userDataDir, FLAGS_FILE))) expect(JSON.parse(await savedFlagsText(profile))).not.toHaveProperty('newChrome');
 });
 
-test('unreadable flags: the classic layout, and the file is left as it was', async () => {
+test('unreadable flags: the new layout, and the file is left as it was', async () => {
   profile = createDisposableProfile({ label: 'layout-corrupt' });
   fs.writeFileSync(path.join(profile.userDataDir, FLAGS_FILE), '{"newChrome": fal');
   const w = await launch();
 
-  await expectClassicLayout(w);
-  // The switch agrees with the layout, so there's no restart to offer.
-  await openSettingsPage(w, 'Display & UI');
-  await expect(classicToggle(w)).toHaveAttribute('aria-checked', 'true');
-  await expect(restartButton(w)).toHaveCount(0);
+  await expectNewLayout(w);
+  // Off, not on by default: the file may hold a saved opt-out.
+  expect(await w.evaluate(async () => (await window.clubhouse.dispatcher.get()).enabled)).toBe(false);
   await quit();
   expect(await savedFlagsText(profile)).toBe('{"newChrome": fal');
 });
 
-test('saved false: the classic layout, and the Display toggle survives relaunches both ways', async () => {
-  profile = createDisposableProfile({ label: 'layout-saved-false' });
-  let w = await launch({ experimental: { newChrome: false } });
-  const seeded = await savedFlagsText(profile);
-
-  await expectClassicLayout(w);
-  await openSettingsPage(w, 'Display & UI');
-  await expect(classicToggle(w)).toHaveAttribute('aria-checked', 'true');
-  await expect(restartButton(w)).toHaveCount(0);
-  // Nothing rewrites a saved choice until the person changes it.
-  expect(await savedFlagsText(profile)).toBe(seeded);
-
-  await classicToggle(w).click();
-  await expect(classicToggle(w)).toHaveAttribute('aria-checked', 'false');
-  await expect(restartButton(w)).toBeVisible();
-  await expect.poll(() => savedNewChrome(profile!)).toBe(true);
-  await quit();
-
-  w = await launch();
-  await expectNewLayout(w);
-  await openSettingsPage(w, 'Display & UI');
-  await expect(classicToggle(w)).toHaveAttribute('aria-checked', 'false');
-  await expect(restartButton(w)).toHaveCount(0);
-
-  await classicToggle(w).click();
-  await expect(classicToggle(w)).toHaveAttribute('aria-checked', 'true');
-  await expect(restartButton(w)).toBeVisible();
-  await expect.poll(() => savedNewChrome(profile!)).toBe(false);
-  await quit();
-
-  w = await launch();
-  await expectClassicLayout(w);
-  await openSettingsPage(w, 'Display & UI');
-  await expect(classicToggle(w)).toHaveAttribute('aria-checked', 'true');
-});
-
-test('stable upgrader: projects, order and shortcuts come through, on the default and back on classic', async () => {
+test('upgrade from a saved classic layout: the new layout, with everything that was saved still on disk', async () => {
   profile = createDisposableProfile({ label: 'layout-upgrader' });
-  const overrides = {
-    'command-palette': 'Meta+Shift+K',
-    'switch-agent-1': 'Meta+Shift+1',
-    // Retired in the new layout: left out there, kept for classic.
-    'switch-project-1': 'Meta+Alt+P',
-    // Go to Home was removed with Home: its saved binding is deleted at startup.
-    'go-home': 'Meta+Shift+J',
-  };
-  const { 'go-home': _removed, ...kept } = overrides;
-
-  // A stable session: the classic layout, two projects in a chosen order, and old onboarding state.
   let w = await launch({ experimental: { newChrome: false } });
-  await expectClassicLayout(w);
-  await addProject(app!.electronApp, w, makeProject('layout-alpha'));
+  const seededFlags = await savedFlagsText(profile);
+  await expectNewLayout(w);
+
+  // What a classic user has: two projects in a chosen order, one with agents in a chosen order.
+  const alpha = makeProject('layout-alpha', { agents: [savedAgent('durable_layout_one', 'layout-one'), savedAgent('durable_layout_two', 'layout-two')] });
+  await addProject(app!.electronApp, w, alpha);
   await addProject(app!.electronApp, w, makeProject('layout-beta'));
   const added = await projectOrder(w);
   expect(added).toHaveLength(2);
   const order = [...added].reverse();
   await w.evaluate((ids) => window.clubhouse.project.reorder(ids), order);
+  const agents = ['durable_layout_two', 'durable_layout_one'];
+  await w.evaluate(({ dir, ids }) => window.clubhouse.agent.reorderDurable(dir, ids), { dir: alpha, ids: agents });
+
+  // The classic shell's own keys, as it wrote them.
+  const classicKeys: Record<string, string> = {
+    clubhouse_panel_sizes: JSON.stringify({ explorerWidth: 260, explorerCollapsed: false, accessoryWidth: 320, accessoryCollapsed: true, railPinned: true, railWidth: 240 }),
+    clubhouse_completed_collapsed: 'true',
+    clubhouse_keyboard_shortcut_overrides: JSON.stringify({
+      'command-palette': 'Meta+Shift+K',
+      'switch-agent-1': 'Meta+Shift+1',
+      // Retired in the new layout: not seeded there, and still kept.
+      'switch-project-1': 'Meta+Alt+P',
+    }),
+    ...Object.fromEntries(added.map((id) => [`clubhouse_explorer_tab_order_${id}`, JSON.stringify(['plugin:files', 'agents'])])),
+  };
   // The stores' own writes have settled, and nothing writes these again on the way out.
   await w.waitForTimeout(1_000);
-  await w.evaluate(({ overridesKey, chromeKey, onboardingKey, saved }) => {
-    localStorage.setItem(overridesKey, JSON.stringify(saved));
+  await w.evaluate(({ chromeKey, keys }) => {
     localStorage.removeItem(chromeKey);
-    localStorage.setItem(onboardingKey, JSON.stringify({ completed: false, cohort: null }));
-  }, { overridesKey: OVERRIDES_KEY, chromeKey: CHROME_KEY, onboardingKey: ONBOARDING_KEY, saved: overrides });
+    for (const [key, value] of Object.entries(keys)) localStorage.setItem(key, value);
+  }, { chromeKey: CHROME_KEY, keys: classicKeys });
   await quit();
+  expect(await savedFlagsText(profile)).toBe(seededFlags);
 
-  // The upgrade: the flag was never saved.
-  fs.rmSync(path.join(profile.userDataDir, FLAGS_FILE));
   w = await launch();
   await expectNewLayout(w);
   await expect(w.locator('[data-testid="project-tree"]')).toBeVisible({ timeout: 15_000 });
   await expect.poll(() => treeOrder(w)).toEqual(order);
-  // Nothing starts out idle, a project opens, and there is no first-run page.
-  await expect(w.locator('[data-testid="idle-projects"]')).toHaveCount(0);
   await expect(w.locator('[data-testid="first-run"]')).toHaveCount(0);
-  await expect(w.locator('[data-testid^="project-"][data-active="true"]')).toHaveCount(1);
-  // The removed onboarding modal's saved state is deleted at startup.
-  await expect.poll(() => readStorage(w, ONBOARDING_KEY)).toBeNull();
-  expect(JSON.parse(await readStorage(w, CHROME_KEY) ?? '{}').shortcuts?.overrides).toEqual({
+  // The Dispatcher no longer needs anything saved to be on for a classic user.
+  await expect(w.locator('[data-testid="dispatcher-row"]')).toBeVisible({ timeout: 15_000 });
+  // The new layout's shortcuts are seeded from the classic set.
+  await expect.poll(async () => JSON.parse(await readStorage(w, CHROME_KEY) ?? '{}').shortcuts?.overrides).toEqual({
     'command-palette': 'Meta+Shift+K',
     'switch-agent-1': 'Meta+Shift+1',
   });
-  expect(JSON.parse(await readStorage(w, OVERRIDES_KEY) ?? '{}')).toEqual(kept);
-  expect(await projectOrder(w)).toEqual(order);
-  expect(fs.existsSync(path.join(profile.userDataDir, FLAGS_FILE))).toBe(false);
-  await quit();
+  // Nothing offers the classic layout any more.
+  await w.locator('[data-testid="nav-settings"]').click();
+  await w.getByRole('button', { name: 'Display & UI', exact: true }).click();
+  await expect(w.getByRole('switch', { name: 'Theme gradients & fonts' })).toBeVisible({ timeout: 10_000 });
+  await expect(w.getByRole('switch', { name: 'Classic layout' })).toHaveCount(0);
 
-  // Back to classic: everything as it was.
-  seedProfile(profile, { experimental: { newChrome: false } });
-  w = await launch();
-  await expectClassicLayout(w);
-  expect(JSON.parse(await readStorage(w, OVERRIDES_KEY) ?? '{}')).toEqual(kept);
+  for (const [key, value] of Object.entries(classicKeys)) expect(await readStorage(w, key), key).toBe(value);
   expect(await projectOrder(w)).toEqual(order);
+  expect(await agentOrder(w, alpha)).toEqual(agents);
+  await quit();
+  expect(await savedFlagsText(profile)).toBe(seededFlags);
+  expect(JSON.parse(seededFlags)).toEqual({ newChrome: false });
 });
 
-test('beta user on classic: a Dispatcher that is on can be turned off, and then not on', async () => {
-  profile = createDisposableProfile({ label: 'layout-beta-classic' });
-  fakes = await installFakeClis({ claude: 'session-info' });
-  const flags = { ...BETA_FLAGS, newChrome: false };
-  const w = await launch({ experimental: flags, userDataFiles: betaFiles(true), env: { ...STABLE_BUILD, ...fakes.env } });
+test('pop-out windows get the new layout too with a saved classic layout', async () => {
+  profile = createDisposableProfile({ label: 'layout-popout' });
+  const w = await launch({ experimental: { newChrome: false } });
+  const seededFlags = await savedFlagsText(profile);
+  await expectNewLayout(w);
+  await addProject(app!.electronApp, w, makeProject('layout-popout', { agents: [savedAgent('durable_layout_popout', 'layout-popout-agent')] }));
+  const [projectId] = await projectOrder(w);
 
-  await expectClassicLayout(w);
-  await expect(w.locator('[data-testid="dispatcher-row"]')).toHaveCount(0);
-  expect(await w.evaluate(() => window.clubhouse.app.getExperimentalSettings())).toEqual(flags);
+  const windowId = await w.evaluate((id) => window.clubhouse.window.createPopout({ type: 'agent', agentId: 'durable_layout_popout', projectId: id }), projectId);
+  const match: { popout?: Page } = {};
+  await expect.poll(async () => {
+    for (const page of app!.electronApp.windows()) {
+      if (page === w || page.isClosed() || page.url().startsWith('devtools://')) continue;
+      if (await page.locator('[data-testid="popout-window"]').count().catch(() => 0)) match.popout = page;
+    }
+    return match.popout !== undefined;
+  }, { timeout: 15_000 }).toBe(true);
+  const popout = match.popout!;
+  expect(await launchedNew(popout)).toBe(true);
+  await expect(popout.locator('[data-testid="popout-agent-name"]')).toHaveText('layout-popout-agent', { timeout: 15_000 });
+  await expect(popout.locator('[data-testid="popout-syncing"]')).toHaveCount(0, { timeout: 15_000 });
 
-  await openSettingsPage(w, 'Dispatcher');
-  const dispatcher = w.getByRole('switch', { name: 'Turn on Dispatcher' });
-  await expect(dispatcher).toHaveAttribute('aria-checked', 'true');
-  await expect(dispatcher).toBeEnabled();
-  await dispatcher.click();
-  await expect(dispatcher).toHaveAttribute('aria-checked', 'false', { timeout: 15_000 });
-  await expect(dispatcher).toBeDisabled();
-  await expect(w.locator('#dispatcher-enabled-help')).toHaveText('The Dispatcher needs the new layout. Turn off Classic layout in Settings > Display & UI, then restart Clubhouse.');
+  await w.evaluate((id) => window.clubhouse.window.closePopout(id), windowId);
+  await expect.poll(() => popout.isClosed(), { timeout: 10_000 }).toBe(true);
+  await expectNewLayout(w);
+  expect(await savedFlagsText(profile)).toBe(seededFlags);
 });
 
 /**
- * A smoke: each path works once, on one launch with no pinned flags. It is not the
- * depth the classic layout's specs have, and doesn't replace them. `claude` is the
+ * A smoke: each path works once, on one launch with no pinned flags. `claude` is the
  * fake CLI and the other providers point at nothing, so no prompt can reach a real one.
  */
 test.describe.serial('default path smoke', () => {

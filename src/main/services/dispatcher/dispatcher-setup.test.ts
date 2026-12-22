@@ -11,8 +11,7 @@ vi.mock('../settings-store', () => ({
     };
   },
 }));
-vi.mock('../experimental-settings', () => ({ getSettings: () => ({}) }));
-vi.mock('../../window-chrome', () => ({ newChromeEnabled: () => true }));
+vi.mock('../experimental-settings', () => ({ getSettings: () => ({}), isGraduatedFeatureOn: () => true }));
 vi.mock('../helper-routing', () => ({ resolveAutoLevel: vi.fn() }));
 // The real runner is never reached: every test stubs it, so no CLI runs and no tokens are spent.
 vi.mock('../headless-prompt', () => ({ runHeadlessPrompt: vi.fn(async () => { throw new Error('a test reached the real runner'); }) }));

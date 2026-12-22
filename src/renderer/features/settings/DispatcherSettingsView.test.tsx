@@ -177,33 +177,17 @@ describe('DispatcherSettingsView', () => {
       expect(alert.className).toContain('text-ctp-error');
     });
 
-    it('on the classic layout, missing or off can\'t be turned on, and says what to change (#2565)', async () => {
-      for (const offState of [
-        { ...OFF, classic: true, offReason: 'classic_layout' as const },
-        { ...OFF, classic: true, offReason: 'switch_off' as const },
-      ]) {
-        state = offState;
+    it('can be turned on from every off state (#3983)', async () => {
+      for (const offReason of ['switch_off', 'experimental_off'] as const) {
+        state = { ...OFF, offReason };
+        vi.mocked(window.clubhouse.dispatcher.setEnabled).mockClear();
         const { unmount } = render(<DispatcherSettingsView />);
         const toggle = await screen.findByRole('switch', { name: 'Turn on Dispatcher' });
-        expect((toggle as HTMLButtonElement).disabled).toBe(true);
-        expect(document.getElementById('dispatcher-enabled-help')?.textContent)
-          .toBe('The Dispatcher needs the new layout. Turn off Classic layout in Settings > Display & UI, then restart Clubhouse.');
-        fireEvent.click(toggle);
-        expect(window.clubhouse.dispatcher.setEnabled).not.toHaveBeenCalled();
+        expect((toggle as HTMLButtonElement).disabled).toBe(false);
+        await act(async () => { fireEvent.click(toggle); });
+        expect(window.clubhouse.dispatcher.setEnabled).toHaveBeenCalledWith(true);
         unmount();
       }
-    });
-
-    it('on the classic layout, a saved on can be turned off, and the page says it won\'t turn back on (#2565)', async () => {
-      state = { ...ON, classic: true };
-      render(<DispatcherSettingsView />);
-      const on = await screen.findByRole('switch', { name: 'Turn on Dispatcher' });
-      expect((on as HTMLButtonElement).disabled).toBe(false);
-      const help = document.getElementById('dispatcher-enabled-help')?.textContent;
-      expect(help).toContain('It has no row here because its row and view are in the new layout only.');
-      expect(help).toContain('can’t be turned back on');
-      await act(async () => { fireEvent.click(on); });
-      expect(window.clubhouse.dispatcher.setEnabled).toHaveBeenCalledWith(false);
     });
   });
 
@@ -729,14 +713,12 @@ describe('DispatcherSettingsView', () => {
     });
   });
 
-  describe('help text in every combination', () => {
-    const help = (s: Partial<DispatcherState>) => dispatcherSwitchHelp({ enabled: false, classic: false, ...s });
+  describe('help text, on and off', () => {
+    const help = (s: Partial<DispatcherState>) => dispatcherSwitchHelp({ enabled: false, ...s });
 
     it.each([
-      ['new layout, on', { enabled: true }, ['On by default in the new layout.', 'stays asleep', 'memory are kept'], ['Classic layout', 'Clubhouse MCP']],
-      ['new layout, off', {}, ['On by default in the new layout, and turned off here.'], ['Classic layout', 'Clubhouse MCP']],
-      ['classic, saved on', { enabled: true, classic: true }, ['Classic layout in Settings > Display & UI, then restart Clubhouse.', 'can’t be turned back on'], ['Clubhouse MCP']],
-      ['classic, off', { classic: true }, ['The Dispatcher needs the new layout.', 'Classic layout in Settings > Display & UI, then restart Clubhouse.'], ['Clubhouse MCP']],
+      ['on', { enabled: true }, ['On by default.', 'stays asleep', 'memory are kept'], ['layout', 'Clubhouse MCP']],
+      ['off', {}, ['On by default, and turned off here.'], ['layout', 'Clubhouse MCP']],
     ] as const)('%s', (_name, s, has, hasNot) => {
       const text = help(s);
       for (const part of has) expect(text).toContain(part);

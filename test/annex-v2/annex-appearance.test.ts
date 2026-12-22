@@ -55,9 +55,6 @@ import * as annexServer from '../../src/main/services/annex-server';
 import * as agentConfig from '../../src/main/services/agent-config';
 import * as projectStore from '../../src/main/services/project-store';
 import * as dispatcher from '../../src/main/services/dispatcher/dispatcher-service';
-import * as experimentalSettings from '../../src/main/services/experimental-settings';
-import { resetNewChromeCacheForTests } from '../../src/main/window-chrome';
-import { NEW_CHROME_FLAG } from '../../src/shared/chrome-flag';
 import { agentRegistry } from '../../src/main/services/agent-registry';
 import { CLI_TOKEN_HEADER, handleCliRequest, publishCliEndpoint, unpublishCliEndpoint } from '../../src/main/services/cli-endpoint';
 import { registerAgentHandlers } from '../../src/main/ipc/agent-handlers';
@@ -448,8 +445,6 @@ describe('every appearance change reaches a phone as a snapshot', () => {
     const dispatcherPath = () => dispatcher.getDispatcherState().path!;
 
     it('turned on', async () => {
-      experimentalSettings.saveSettings({ ...experimentalSettings.getSettings(), [NEW_CHROME_FLAG]: true });
-      resetNewChromeCacheForTests();
       await expectSnapshotAfter(() => dispatcher.setDispatcherEnabled(true), (p) => !!shown(p));
       dispatcherId = dispatcher.getDispatcherAgentId()!;
       // A phone sees the chat the user talks to (#3036), never the agent that holds the Dispatcher's id.

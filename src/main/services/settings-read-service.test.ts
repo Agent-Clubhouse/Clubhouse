@@ -58,7 +58,6 @@ import { isOrchestrationEnabled, onOrchestrationGateChange, setOrchestrationEnab
 import { getOrchestrationPolicy } from './orchestration-policy';
 import { peekProjects } from './project-store';
 import { resetAllSettingsStoresForTests } from './settings-store';
-import { resetNewChromeCacheForTests } from '../window-chrome';
 import {
   KEY_ALIASES, listSettings, MAX_PAGE, MAX_PAGE_CHARS, MAX_SELECT, readSettings, SettingsReadError,
   type ReadSettingsRequest, type SettingsActor,
@@ -303,9 +302,8 @@ describe('the allowlist', () => {
 
 describe('settings derived off, with a reason', () => {
   const dispatcherEnabled = async () => (await read(dispatcher, { select: ['app.system.dispatcher_enabled'], detail: true })).targets[0].settings['app.system.dispatcher_enabled'];
-  const layout = (on: boolean) => {
+  const savedLayout = (on: boolean) => {
     writeApp('experimental-settings.json', { newChrome: on });
-    resetNewChromeCacheForTests();
     resetAllSettingsStoresForTests();
   };
   afterEach(() => {
@@ -313,29 +311,25 @@ describe('settings derived off, with a reason', () => {
     fs.rmSync(path.join(dirs.userData, 'dispatcher-settings.json'), { force: true });
     fs.rmSync(path.join(dirs.userData, 'mcp-settings.json'), { force: true });
     fs.rmSync(path.join(dirs.userData, 'clubhouse-mode-settings.json'), { force: true });
-    resetNewChromeCacheForTests();
     resetAllSettingsStoresForTests();
   });
 
-  it('reports the Dispatcher on by default in the new layout, and off by default on the classic', async () => {
-    layout(true);
+  it.each([true, false])('reports the Dispatcher on by default, with newChrome saved %s (#3983)', async (on) => {
+    savedLayout(on);
     expect(await dispatcherEnabled()).toEqual({ stored: null, effective: true, source: 'default' });
-    layout(false);
-    expect(await dispatcherEnabled()).toEqual({ stored: null, effective: false, source: 'default', reason: 'classic_layout' });
   });
 
-  it('reports a saved switch as the app\'s, on either layout', async () => {
+  it('reports a saved switch as the app\'s, whatever layout is saved', async () => {
     writeApp('dispatcher-settings.json', { enabled: true });
-    layout(false);
+    savedLayout(false);
     expect(await dispatcherEnabled()).toEqual({ stored: true, effective: true, source: 'app' });
     writeApp('dispatcher-settings.json', { enabled: false });
-    layout(true);
+    savedLayout(true);
     expect(await dispatcherEnabled()).toEqual({ stored: false, effective: false, source: 'app', reason: 'switch_off' });
   });
 
   it('reads a saved experimental false', async () => {
     writeApp('experimental-settings.json', { newChrome: true, dispatcher: false });
-    resetNewChromeCacheForTests();
     resetAllSettingsStoresForTests();
     expect(await dispatcherEnabled()).toEqual({ stored: null, effective: false, source: 'app', reason: 'experimental_off' });
   });
@@ -350,14 +344,14 @@ describe('settings derived off, with a reason', () => {
   it('with MCP on, reads the connection off while the Dispatcher\'s switch is', async () => {
     writeAgents(one, [orchestrated()]);
     writeApp('dispatcher-settings.json', { enabled: false });
-    layout(true);
+    savedLayout(true);
     expect((await policy())['agent.orchestration.connect_to_dispatcher']).toEqual({ stored: true, effective: false, source: 'app', reason: 'dispatcher_off' });
   });
 
   it('applies every saved value, whatever an old MCP setting or mcpOverride says', async () => {
     writeAgents(one, [{ ...orchestrated(), mcpOverride: false } as never]);
     writeApp('mcp-settings.json', { enabled: false, projectOverrides: { [one]: false } });
-    layout(true);
+    savedLayout(true);
     const settings = await policy();
     for (const key of ['orchestrate', 'cross_project_helpers', 'connect_to_dispatcher']) {
       expect(settings[`agent.orchestration.${key}`]).toEqual({ stored: true, effective: true, source: 'agent' });
@@ -367,7 +361,7 @@ describe('settings derived off, with a reason', () => {
   it('a helper orchestrates as saved and is never connected', async () => {
     writeAgents(one, [agent('a1'), agent('h1', { parentAgentId: 'a1', orchestration: { orchestrate: true, connectToDispatcher: true } })]);
     writeApp('mcp-settings.json', { enabled: false });
-    layout(true);
+    savedLayout(true);
     const { settings } = (await read(ordinary('h1'), { select: ['agent.orchestration.orchestrate', 'agent.orchestration.connect_to_dispatcher'], detail: true })).targets[0];
     expect(settings['agent.orchestration.orchestrate']).toEqual({ stored: true, effective: true, source: 'agent' });
     expect(settings['agent.orchestration.connect_to_dispatcher']).toMatchObject({ effective: false });
