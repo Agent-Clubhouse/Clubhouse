@@ -9,6 +9,7 @@
  */
 import { registerGlobalTool } from '../tool-registry';
 import { remoteAskOrigin } from '../ask-origin';
+import { checkLocalOnlyTool } from '../grant-check';
 import type { McpToolResult } from '../types';
 import { currentRemoteCaller } from '../../annex-agent-calls';
 import { agentRegistry } from '../../agent-registry';
@@ -47,9 +48,8 @@ export function registerMoveHandoffTools(): void {
       },
     },
     async (agentId, args): Promise<McpToolResult> => {
-      if (currentRemoteCaller() || remoteAskOrigin()) {
-        return textError('Move handoffs can only be written by the local agent itself.');
-      }
+      const refusal = checkLocalOnlyTool('write_move_handoff', !!(currentRemoteCaller() || remoteAskOrigin()));
+      if (refusal) return textError(refusal);
       const unexpected = Object.keys(args).filter((key) => key !== 'summary');
       if (unexpected.length > 0) {
         return textError(`Unexpected argument(s): ${unexpected.join(', ')}. Pass only summary.`);

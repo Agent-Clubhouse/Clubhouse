@@ -50,8 +50,8 @@ import {
   type ScribeFindingStatus,
   type ScribeWakePolicy,
 } from '../../scribe/scribe-types';
-import { callerGrants } from '../grant-check';
-import { isMcpCallerScribe, isMcpCallerScribeJudge } from '../mcp-call-gate';
+import { callerGrants, checkScribeToolsCaller } from '../grant-check';
+import { isMcpCallerScribe } from '../mcp-call-gate';
 import { registerGlobalTool } from '../tool-registry';
 import type { McpToolResult } from '../types';
 import { deliverToDispatcher } from './dispatcher-delivery';
@@ -183,9 +183,8 @@ async function defaultRouteFindingToDispatcher(event: FindingRouteEvent): Promis
  * writes cannot cross into another scribe's data.
  */
 async function resolveScopedScribeId(agentId: string): Promise<string | null> {
-  if (isMcpCallerScribeJudge(agentId)) {
-    throw new ScribeNotAllowedError('Scribe judge helpers have no access to Scribe tools.');
-  }
+  const refusal = checkScribeToolsCaller(agentId);
+  if (refusal) throw new ScribeNotAllowedError(refusal);
   if (!isMcpCallerScribe(agentId)) return null;
   const hasAnyObserve = callerGrants(agentId).some(
     (g) => g.action === 'agent.observe' && g.target.kind === 'any' && g.mode === 'allow',

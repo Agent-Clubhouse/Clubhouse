@@ -28,7 +28,7 @@ import { agentRegistry } from '../agent-registry';
 import { getIdentity as getAnnexIdentity } from '../annex-identity';
 import { bindingManager } from './binding-manager';
 import { isDispatcherCoordinatorId, isDispatcherAgent, isDispatcherChatAgent, isTrackedDispatcher, isTrackedDispatcherChat } from './dispatcher-gate';
-import { isMcpCallerScribe, mcpCallerKind, mcpCallerParent, mcpCallerScribeTargets } from './mcp-call-gate';
+import { isMcpCallerScribe, isMcpCallerScribeJudge, mcpCallerKind, mcpCallerParent, mcpCallerScribeTargets } from './mcp-call-gate';
 import { getAgentGrantChanges, readAgentGrantChangesForDisplay } from '../agent-grants-store';
 import { FEDERATION_MANAGEMENT_TOOLS, FEDERATION_READ_TOOLS, federationCallable } from '../dispatcher-federation-policy';
 import { connectionAuthority, localConnectionWakeOn } from '../connection-grants-store';
@@ -260,6 +260,24 @@ export function isListable(check: GrantCheck): boolean {
 
 const OK: GrantCheck = { ok: true };
 
+/** A live wire, a saved direction or a group member's record, as far as its switches go. */
+type Switched = { disabledTools?: readonly string[] };
+
+/** Whether a connection's switch for a tool is off. No connection has no switch: callers check that first. */
+export function connectionToolOff(connection: Switched | undefined, tool: string): boolean {
+  return !!connection?.disabledTools?.includes(tool);
+}
+
+/** Whether a group's record switches a tool off for one member. */
+export function groupMemberToolOff(membership: { disabledTools?: Readonly<Record<string, readonly string[]>> }, member: string, tool: string): boolean {
+  return connectionToolOff({ disabledTools: membership.disabledTools?.[member] }, tool);
+}
+
+/** Whether a Dispatcher control (sleep or provider) is off. A denied sleep control can't be bypassed by a provider control. */
+export function dispatcherControlOff(connection: Switched | undefined, tool: string): boolean {
+  return connectionToolOff(connection, tool) || connectionToolOff(connection, 'sleep_agent');
+}
+
 /** What the check needs about the call's wire, when it has one. */
 export interface GrantCheckWire {
   binding: Pick<McpBinding, 'targetId' | 'targetKind'> & { disabledTools?: readonly string[] };
@@ -289,7 +307,7 @@ function checkConnectionWakeGrant(agentId: string, wire?: GrantCheckWire): WireT
 }
 
 function checkDisabledWireToolGrant(wire?: GrantCheckWire): WireToolRefusal | undefined {
-  if (!wire || wire.toolSuffix === undefined || !wire.binding.disabledTools?.includes(wire.toolSuffix)) return undefined;
+  if (!wire || wire.toolSuffix === undefined || !connectionToolOff(wire.binding, wire.toolSuffix)) return undefined;
   return { ok: false, reason: 'tool_denied', message: `${wire.toolSuffix} is turned off on this connection.` };
 }
 
@@ -345,7 +363,7 @@ function remoteDirectionConnected(direction: RemoteDirection | undefined): boole
 
 /** Whether a direction still carries a tool, for rechecking a call admitted earlier. */
 export function remoteDirectionPermits(direction: RemoteDirection | undefined, tool: string, controllerLink?: () => boolean): boolean {
-  return remoteDirectionConnected(direction) && !direction?.disabledTools.includes(tool)
+  return remoteDirectionConnected(direction) && !connectionToolOff(direction, tool)
     && (!controllerLink?.() || federationCallable(tool));
 }
 
@@ -362,7 +380,7 @@ export function checkRemoteToolRoute(tool: string, groupCall: boolean): RemoteTo
 /** A setup read needs the connection, or the other computer's verified Dispatcher; its switch applies to both. */
 export function checkIncomingConfigurationRead(tool: string, direction: RemoteDirection | undefined, isDispatcher: () => boolean): RemoteToolRefusal | undefined {
   if (!remoteDirectionConnected(direction) && !isDispatcher()) return remoteNotConnected();
-  if (direction?.disabledTools.includes(tool)) return remoteRefusal('tool_denied', 'Configuration reads are off on this connection.');
+  if (connectionToolOff(direction, tool)) return remoteRefusal('tool_denied', 'Configuration reads are off on this connection.');
   return undefined;
 }
 
@@ -388,8 +406,8 @@ export function checkIncomingRemoteTool({ tool, args, dispatcher, ...lookup }: I
   const direction = lookup.direction();
   if (!dispatcher) {
     if (!remoteDirectionConnected(direction)) return remoteNotConnected();
-    if (direction?.disabledTools.includes(tool)) return remoteRefusal('tool_denied', `${tool} is turned off on this connection.`);
-    if (tool === WAKE_TOOL && args.message !== undefined && args.message !== null && direction?.disabledTools.includes('send_message')) {
+    if (connectionToolOff(direction, tool)) return remoteRefusal('tool_denied', `${tool} is turned off on this connection.`);
+    if (tool === WAKE_TOOL && args.message !== undefined && args.message !== null && connectionToolOff(direction, 'send_message')) {
       return remoteRefusal('tool_denied', 'Sending a first prompt is turned off on this connection.');
     }
   }
@@ -406,6 +424,66 @@ export function outgoingRemoteToolRefusal(tool: string, controllerLink: boolean)
   if (controllerLink && !federationCallable(tool) && !isConfigurationReadTool(tool)) return 'That tool is fixed off on controller connections.';
   if (!controllerLink && FEDERATION_MANAGEMENT_TOOLS.has(tool)) return 'Management on another computer uses this Dispatcher\'s controller connection to it, which is not set up.';
   return undefined;
+}
+
+// ── Callers and targets a tool's own handler refuses ───────────────────────
+// Each returns the refusal to show, or undefined. The handler keeps its place in
+// its own checks and its error type. `remoteOrigin` is the handler's to work out:
+// the modules that know it import this one.
+
+/** request_grant changes the caller's own permissions: only from this computer, never a Scribe or the Dispatcher's chat. */
+export function checkGrantRequestCaller(agentId: string, remoteOrigin: boolean): string | undefined {
+  if (remoteOrigin) return 'Permission changes cannot be requested from a remote caller or remote management context.';
+  if (isMcpCallerScribe(agentId)) return 'Scribes are observe-only and cannot request or change permissions.';
+  if (isTrackedDispatcherChat(agentId)) return 'Dispatcher chat cannot request or change permissions.';
+  return undefined;
+}
+
+const LOCAL_ONLY_REFUSALS = {
+  write_helper_closeout: 'Helper closeouts can only be written locally by the helper or its direct parent.',
+  write_move_handoff: 'Move handoffs can only be written by the local agent itself.',
+} as const;
+
+/** Tools an agent runs only on its own computer. */
+export function checkLocalOnlyTool(tool: keyof typeof LOCAL_ONLY_REFUSALS, remoteOrigin: boolean): string | undefined {
+  return remoteOrigin ? LOCAL_ONLY_REFUSALS[tool] : undefined;
+}
+
+/** Who can't own or manage Actions: the Dispatcher's agents while it is off (its chat always), and quick agents. */
+export function checkActionsCaller(agentId: string): string | undefined {
+  if (isDispatcherAgent(agentId)) return undefined;
+  if (isTrackedDispatcher(agentId)) return 'The Dispatcher is turned off, so it can’t manage actions.';
+  if (mcpCallerKind(agentId) === 'quick') return 'Quick agents can’t own actions, because they end when their task does. Ask the person or the agent that started you to set one up.';
+  return undefined;
+}
+
+/** Roles that never transfer a helper. */
+export function checkHelperTransferCaller(agentId: string): string | undefined {
+  if (isTrackedDispatcherChat(agentId)) return 'Dispatcher chat cannot transfer helpers. Hand this to the Dispatcher controller.';
+  if (isMcpCallerScribe(agentId)) return 'Scribe agents are observe-only and cannot transfer helpers.';
+  if (mcpCallerKind(agentId) === 'quick') return 'Quick agents cannot transfer helpers.';
+  return undefined;
+}
+
+/** A Scribe's judge helper reads nothing of the Scribe's. */
+export function checkScribeToolsCaller(agentId: string): string | undefined {
+  return isMcpCallerScribeJudge(agentId) ? 'Scribe judge helpers have no access to Scribe tools.' : undefined;
+}
+
+/** The surfaces the Dispatcher's chat can open in its panel. */
+export function checkPaneSurface(agentId: string, surface: string): string | undefined {
+  return isTrackedDispatcherChat(agentId) && !['browser', 'artifacts'].includes(surface) ? 'Dispatcher Chat supports only Browser and Artifacts' : undefined;
+}
+
+/** delete_agents never takes the caller or the Dispatcher, asleep or awake. */
+export function checkDeleteAgentsTarget(callerId: string, targetId: string): string | undefined {
+  return targetId === callerId || isDispatcherAgent(targetId) || isTrackedDispatcher(targetId) || isDispatcherCoordinatorId(targetId)
+    ? 'Never yourself or the Dispatcher.' : undefined;
+}
+
+/** restart_agent and delete_agent never act on the caller. */
+export function checkSelfTarget(operation: 'restart' | 'delete', callerId: string, targetId: string): string | undefined {
+  return targetId === callerId ? `You can't ${operation} yourself.` : undefined;
 }
 
 /** How the wire's target stands to the caller. The caller's orchestrator is its parent, not a connection. */

@@ -42,7 +42,7 @@ import { capturePairing, recordActive } from './pairing-bindings';
 import { connectionAuthority, listConnectionDirectionsForInspection, localConnectionWakeOn, onConnectionGrantsChanged } from './connection-grants-store';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
 import { notifyToolGateChange, onOrchestrationGateChange, isOrchestrationEnabled, isCrossProjectEnabled, orchestrationControl } from './clubhouse-mcp/orchestration-gate';
-import { callerGrants } from './clubhouse-mcp/grant-check';
+import { callerGrants, connectionToolOff } from './clubhouse-mcp/grant-check';
 import { callTool, setHandoffParticipantCheck } from './clubhouse-mcp/tool-registry';
 import { bindHandoffAgreementRecipient, handoffAgreementCallApproved, handoffAgreementCallCurrent } from './clubhouse-mcp/handoff-permissions';
 import { withCapacityDeadline } from './handoff-capacity';
@@ -218,7 +218,7 @@ export async function readHandoffTargets(agentId: string, id: string | undefined
               isDispatcher: record.from.machine === ownMachine() && isDispatcherAgentId(record.from.agentId), ...(sender && { projectPath: sender.projectPath }) };
             const peer: GrantCallTarget = { kind: 'agent', agentId: agent.id, projectPath: project.path, relations: ['connected'], isDispatcher: false };
             if (!inspectedConnection(actor.address, target) || !localWakeOn(direction, binding?.enabledTools)
-              || !direction && binding?.disabledTools?.includes(WAKE_TOOL) || !switches.allowed.includes('send_message')
+              || !direction && connectionToolOff(binding, WAKE_TOOL) || !switches.allowed.includes('send_message')
               || evaluateGrant({ caller: { kind: 'agent', agentId: agent.id, projectPath: project.path }, action: 'handoff.accept', target: senderTarget }, targetGrants).outcome !== 'allow'
               || !(['agent.wake', 'agent.message'] as const).every(action => evaluateGrant({ caller, action, target: peer }, grants).outcome === 'allow')) agentReason = 'permission_denied';
           }

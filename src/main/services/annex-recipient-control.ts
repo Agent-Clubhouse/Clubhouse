@@ -4,6 +4,7 @@ import { canonical } from '../../shared/canonical';
 import { activeAgentLinks } from '../../shared/connection-grants';
 import { captureRemoteCallAdmission, currentRemoteCaller, isNetworkComputer } from './annex-agent-calls';
 import { agentRegistry } from './agent-registry';
+import { dispatcherControlOff } from './clubhouse-mcp/grant-check';
 import { connectionAuthority } from './connection-grants-store';
 import { remoteFederationController } from './dispatcher-federation';
 import { takeOwnDispatcherControl } from './federation-own-control';
@@ -65,8 +66,7 @@ export function captureRecipientDispatcherControl(callerId: string, targetId: st
     }
     const current = direction();
     if (!current || current.removedByUser || !(current.link || current.cardLink || activeAgentLinks(current).length)
-      || canonical(current) !== originalDirection || current.disabledTools.includes(tool)
-      || (tool !== 'sleep_agent' && current.disabledTools.includes('sleep_agent'))
+      || canonical(current) !== originalDirection || dispatcherControlOff(current, tool)
       || agentRegistry.get(targetId) !== target || target?.nonce !== originalNonce
       || registration.pending || projectRegistryMutationState().pending
       || projectRegistryMutationState().generation !== registration.generation) {

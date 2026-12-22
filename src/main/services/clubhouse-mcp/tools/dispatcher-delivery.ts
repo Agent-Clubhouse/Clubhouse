@@ -36,7 +36,7 @@ import { getDispatcherAgentId, getDispatcherPath, isDispatcherAgentId, isDispatc
 import { recordAgentMessage } from '../../dispatcher/dispatcher-news-inbox';
 import { appLog } from '../../log-service';
 import { askFirst } from '../ask-first';
-import { decideGrant } from '../grant-check';
+import { connectionToolOff, decideGrant } from '../grant-check';
 import type { GrantCallTarget, GrantDecision } from '../../../../shared/agent-grants';
 import type { MessageDelivery, RoutedMessagePart, RuntimeSendOptions } from '../../../../shared/chat';
 import type { McpToolResult } from '../types';
@@ -210,7 +210,7 @@ export function deliverToDispatcher(req: DispatcherDeliveryRequest): Promise<Dis
     if (action || wakeAsReceiver || isDispatcherIdentityAgentId(senderId)) return;
     const current = bindingManager.getBindingsForAgent(senderId).find(item => item.targetId === targetId || item.targetId === inboxId);
     const decision = decideGrant(senderId, 'agent.message', DISPATCHER_TARGET).outcome;
-    if (!current || current.disabledTools?.includes('send_message') || decision !== 'allow' && !(decision === 'ask' && decisionAtAdmission === 'ask')) throw new Error('The connection or message permission changed before delivery.');
+    if (!current || connectionToolOff(current, 'send_message') || decision !== 'allow' && !(decision === 'ask' && decisionAtAdmission === 'ask')) throw new Error('The connection or message permission changed before delivery.');
   };
   return inOrder(inboxId, async (heldForRestart, admit, wasHeld) => {
     const delivery = await withCapturedOrigin(captured, () => { admit(); return deliver(inboxId, req, heldForRestart, () => releaseAdmission(heldForRestart), wasHeld); });
@@ -249,7 +249,7 @@ export function wakeDispatcher(req: WakeAgentRequest, options: { refreshRuntime?
   const checkWake = () => {
     if (own) return true;
     const binding = bindingManager.getBindingsForAgent(req.callerId).find(item => item.targetId === req.targetId || item.targetId === inboxId);
-    if (!binding || binding.disabledTools?.includes('wake_agent')) return false;
+    if (!binding || connectionToolOff(binding, 'wake_agent')) return false;
     const wake = decideGrant(req.callerId, 'agent.wake', DISPATCHER_TARGET).outcome;
     if (wake !== 'allow' && !(wake === 'ask' && wakeAtAdmission === 'ask')) return false;
     if (req.mission) {

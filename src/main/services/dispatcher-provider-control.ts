@@ -7,6 +7,7 @@ import { previewAgentProvider, changeAgentProvider, type ProviderMoveCommitOptio
 import { chatTranscriptHead } from './agent-runtime/chat-transcript';
 import { agentRegistry } from './agent-registry';
 import { isDispatcherAgent } from './clubhouse-mcp/dispatcher-gate';
+import { dispatcherControlOff } from './clubhouse-mcp/grant-check';
 import { mcpCallAccess } from './clubhouse-mcp/mcp-call-gate';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
 import { isBindingRemovedByUser } from './persisted-bindings';
@@ -81,8 +82,7 @@ export async function dispatcherProviderControl(callerId: string, targetId: stri
     if (callerId === targetId) refuse('self_target');
     const wire = wireOf();
     if (!wire || isBindingRemovedByUser(callerId, targetId)) refuse('permission_revoked');
-    // A denied sleep control cannot be bypassed by the new saved-provider control.
-    if (wire!.disabledTools?.some((tool) => [suffix, 'sleep_agent'].includes(tool))) refuse('tool_denied');
+    if (dispatcherControlOff(wire, suffix)) refuse('tool_denied');
     if (signatureOf(wire) !== signature) refuse('permission_revoked');
   };
   const assertAuthorized = async () => {

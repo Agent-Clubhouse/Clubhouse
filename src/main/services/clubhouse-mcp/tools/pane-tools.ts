@@ -1,4 +1,4 @@
-import { isTrackedDispatcherChat } from '../dispatcher-gate';
+import { checkPaneSurface } from '../grant-check';
 import { registerGlobalTool } from '../tool-registry';
 import { paneState, commandPane } from '../../agent-panel-mcp-bridge';
 import { validatePaneOpen } from '../../../../shared/agent-panel-mcp';
@@ -14,7 +14,8 @@ export function registerPaneTools(): void {
  }, async (agentId, args) => {
  try {
  if (name !== 'pane_open' && Object.keys(args).length) throw new Error('Only the calling agent’s own panel is allowed; targeting arguments refused');
- if (name === 'pane_open' && isTrackedDispatcherChat(agentId) && !['browser', 'artifacts'].includes(String(args.surface))) throw new Error('Dispatcher Chat supports only Browser and Artifacts');
+ const refusal = name === 'pane_open' ? checkPaneSurface(agentId, String(args.surface)) : undefined;
+ if (refusal) throw new Error(refusal);
  const state = name === 'pane_state' ? paneState(agentId) : commandPane(agentId, name === 'pane_open' ? validatePaneOpen(args) : null);
  return { content: [{ type: 'text', text: JSON.stringify(state) }] };
  } catch (error) {

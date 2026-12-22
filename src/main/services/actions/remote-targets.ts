@@ -12,6 +12,7 @@ import { getIdentity } from '../annex-identity';
 import { getPeer, peerNeedsPairing } from '../annex-peers';
 import { savedPairingIncarnation } from '../annex-pairing-incarnation';
 import { forwardPreparedAgentCall, getDelivery, isNetworkComputer } from '../annex-agent-calls';
+import { connectionToolOff } from '../clubhouse-mcp/grant-check';
 import { connectionAuthority } from '../connection-grants-store';
 import type { StepContext } from './engine';
 import type { AppEvent } from '../app-event-bus';
@@ -92,7 +93,7 @@ export function remoteSourceRefusal(sender: string | undefined, target: string, 
   if (sender) {
     if (parseAgentAddress(sender).machine || !remoteActionConnected(sender, target)) return 'This Action needs an active connection from its local owner to the remote agent.';
     const direction = connectionAuthority({ agentId: sender }, { agentId, machineId: machine });
-    if (direction?.disabledTools.includes('get_status')) return 'Enable get_status on the owner’s connection to read the remote agent.';
+    if (connectionToolOff(direction, 'get_status')) return 'Enable get_status on the owner’s connection to read the remote agent.';
   }
   if (!['agent.woke', 'agent.slept', 'agent.created', 'agent.deleted', 'agent.error', 'agent.idle', 'agent.waiting'].includes(event)) return `The paired computer’s pushed feed cannot supply ${event}. Choose a snapshot state event instead.`;
   if ((event === 'agent.idle' || event === 'agent.waiting') && !remoteActionState(target)?.detailed) return `This paired computer does not supply ${event} in its pushed snapshots. Older peers may omit turn state.`;
@@ -170,7 +171,7 @@ export function remoteMessageRefusal(sender: string, target: string): string | n
   if (!remoteActionAgent(target)) return 'The remote target is unknown or is not an ordinary durable agent.';
   const direction = connectionAuthority({ agentId: sender }, { agentId, machineId: machine });
   if (!direction || (!direction.link && !direction.cardLink && !activeAgentLinks(direction).length)) return 'This Action needs an active connection from its owner to the remote agent.';
-  if (direction.disabledTools.includes('send_message')) return 'Enable send_message on the owner’s connection to the remote agent.';
+  if (connectionToolOff(direction, 'send_message')) return 'Enable send_message on the owner’s connection to the remote agent.';
   return null;
 }
 

@@ -84,7 +84,10 @@ vi.mock('./handoff-capacity', async (original) => {
     return operation(signal);
   }) };
 });
-vi.mock('./clubhouse-mcp/grant-check', () => ({ callerGrants: (): [] => [] }));
+vi.mock('./clubhouse-mcp/grant-check', () => ({
+  callerGrants: (): [] => [],
+  connectionToolOff: (connection: { disabledTools?: readonly string[] } | undefined, tool: string) => !!connection?.disabledTools?.includes(tool),
+}));
 vi.mock('./clubhouse-mcp/tool-registry', () => ({ callTool: (...args: unknown[]) => state.create(...args), setHandoffParticipantCheck: (check: (id: string) => boolean) => { state.participant = check; } }));
 vi.mock('./clubhouse-mcp/handoff-permissions', () => ({ handoffAgreementCallApproved: async () => state.allowed }));
 vi.mock('./managed-agents', () => ({ managedAgents: () => ({ defaultHelperTemplateId: async () => 'person-helper-template' }) }));

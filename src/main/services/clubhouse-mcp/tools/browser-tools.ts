@@ -8,7 +8,7 @@ import { canonical } from '../../../../shared/canonical';
 import { agentRegistry } from '../../agent-registry';
 import { callApprovalVersion } from '../../grant-requests';
 import { requestBrowserEvaluateApproval } from '../../browser-evaluate-approval';
-import { callerGrants } from '../grant-check';
+import { callerGrants, connectionToolOff } from '../grant-check';
 import { BROWSER_WEBVIEW_PARTITION } from '../../../../shared/browser-partition';
 import { bindingManager } from '../binding-manager';
 import { panelBrowserOwner, isReservedPanelBrowserTargetId, parsePanelBrowserTargetId } from '../../../../shared/panel-browser';
@@ -552,7 +552,7 @@ export function registerBrowserTools(): void {
           && attachedDebuggers.get(wc.id) === true
           && [...(executionContexts.get(wc.id)?.values() ?? [])].some((c) => c.uniqueId === context.uniqueId)
           && agentRegistry.get(agentId) === registration && registration.nonce === nonce
-          && bindingManager.getBindingsForAgent(agentId).includes(binding!) && !binding?.disabledTools?.includes('evaluate')
+          && bindingManager.getBindingsForAgent(agentId).includes(binding!) && !connectionToolOff(binding, 'evaluate')
           && canonical(callerGrants(agentId)) === grants && callApprovalVersion(agentId) === version;
         const approval = await requestBrowserEvaluateApproval({ agentId, widgetId: targetId, webContentsId: wc.id, url, uniqueContextId, expression }, {
           projectPath: registration.projectPath, agentName: binding?.agentName ?? agentId,

@@ -1,7 +1,7 @@
 import { deliverToAgent } from './deliver-to-agent';
 import { formatAgentAddress } from '../../shared/agent-address';
 import type { McpToolResult } from './clubhouse-mcp/types';
-import { callerGrants, decideGrant } from './clubhouse-mcp/grant-check';
+import { callerGrants, checkIncomingConfigurationRead, decideGrant, remoteDirectionPermits } from './clubhouse-mcp/grant-check';
 import { remoteFederationController } from './dispatcher-federation';
 import { isNetworkComputer, type AuthorizedProjectCatalog, type ProjectCatalogReadContext } from './annex-agent-calls';
 import * as annexPeers from './annex-peers';
@@ -106,7 +106,7 @@ export async function authorizeQueuedAnnexCall(item: DeliveryOutboxItem): Promis
       ? { allowed: false, reason: 'The receiving Dispatcher has not published its controller yet.', notReady: true }
       : refuse('The sender no longer has an Allow grant for agent.message on this connection.');
   }
-  if ((!direction?.link && !direction?.cardLink && !activeAgentLinks(direction).length) || direction.disabledTools.includes(item.body.tool)) return refuse('The sender connection or its tool permission was removed.');
+  if (!remoteDirectionPermits(direction, item.body.tool)) return refuse('The sender connection or its tool permission was removed.');
   const decision = evaluateGrant({
     caller: { kind: 'agent', agentId: callerId, projectPath },
     action: 'agent.message',
@@ -242,7 +242,7 @@ export async function readConfigForRemoteCaller(machine: string, agentId: string
     const direction = connectionAuthority({ agentId, machineId: machine }, { agentId: targetId });
     const connected = !!(direction?.link || direction?.cardLink || activeAgentLinks(direction).length);
     const dispatcher = isConfigDispatcher(machine, agentId);
-    if ((settingsRead && !dispatcher) || (!connected && !dispatcher) || direction?.disabledTools.includes(tool)) return false;
+    if ((settingsRead && !dispatcher) || checkIncomingConfigurationRead(tool, direction, () => dispatcher)) return false;
     return decideGrant(address, 'agent.read', { kind: 'agent', agentId: targetId, relations: connected ? ['connected'] : [] }, dispatcher).outcome === 'allow';
   };
   const refused = (): McpToolResult => ({ content: [{ type: 'text', text: 'The receiving host does not allow agent.read on that target.' }], isError: true });

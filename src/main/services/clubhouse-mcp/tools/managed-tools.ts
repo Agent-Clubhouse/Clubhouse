@@ -50,7 +50,7 @@ import { canonicalHash } from '../../asset-catalog/canonical-hash';
 import { CLUBHOUSE_MCP_PART_ID, CLUBHOUSE_PART_ALWAYS_ON, isListed, managedPluginSelections, type ManagedPartSummary, type InertManagedPartSummary, type ManagedPartContent, type ManagedPartKind, type ManagedPluginSelection, type ManagedTemplateSettings } from '../../../../shared/managed-agents-types';
 import type { DurableAgentConfig, Project } from '../../../../shared/types';
 import { agentRegistry } from '../../agent-registry';
-import { capToHolder, checkToolGrant } from '../grant-check';
+import { capToHolder, checkSelfTarget, checkToolGrant } from '../grant-check';
 import { callApprovalVersion } from '../../grant-requests';
 import { askFirst, describeCallsForAsk } from '../ask-first';
 import { REMOTE_MANAGEMENT_PROPERTIES } from '../../dispatcher-federation-policy';
@@ -1146,7 +1146,8 @@ export function registerManagedTools(): void {
       let delegated = false;
       try {
         const t = await resolveAgent(args);
-        if (t.agentId === callerId) throw new ArgError('You can\'t restart yourself.');
+        const refusal = checkSelfTarget('restart', callerId, t.agentId);
+        if (refusal) throw new ArgError(refusal);
         const status = await statusFor(t.project.path, t.agentId);
         if (!status.managed) throw new ArgError(`${t.agentName} isn't Clubhouse managed. restart_agent only restarts managed agents.`);
         if (!status.running) throw new ArgError(`${t.agentName} isn't running. It gets its setup when it next starts; restart_agent never wakes an agent.`);
@@ -1229,7 +1230,8 @@ export function registerManagedTools(): void {
       if (!(WORKTREE_CHOICES as readonly string[]).includes(worktree)) throw new ArgError(`worktree must be one of ${WORKTREE_CHOICES.join(', ')}`);
       const force = optionalBoolean(args, 'force') === true;
       const t = await resolveAgent(args);
-      if (t.agentId === callerId) throw new ArgError('You can\'t delete yourself.');
+      const refusal = checkSelfTarget('delete', callerId, t.agentId);
+      if (refusal) throw new ArgError(refusal);
       // Only an agent the grant check saw: it resolves the same arguments, and a name it couldn't place got no check.
       const [checked] = [...(await resolveArgTargets(callerId, DELETE_GRANT, args)).values()];
       if (!checked?.some((target) => !!target.projectPath && path.resolve(target.projectPath) === path.resolve(t.project.path))) {
