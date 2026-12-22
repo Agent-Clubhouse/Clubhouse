@@ -2,7 +2,8 @@ import { isRemoteProjectId } from '../../stores/remoteProjectStore';
 import { RemoteHandoffProjectSettings } from './RemoteHandoffProjectSettings';
 import { HandoffTransferSettingsSection } from './HandoffTransferSettingsSection';
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import { useProjectStore } from '../../stores/projectStore';
+import { runUnguarded } from '../../stores/navigationGuard';
+import { guardProjectClose, useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
 import { useAgentStore } from '../../stores/agentStore';
 import { useToastStore } from '../../stores/toastStore';
@@ -433,7 +434,7 @@ function RemoveProjectSection({ projectId, projectPath, projectName }: { project
   const toggleSettings = useUIStore((s) => s.toggleSettings);
   const [showResetDialog, setShowResetDialog] = useState(false);
 
-  const handleReset = async () => {
+  const reset = async () => {
     try {
       if (!(await window.clubhouse.project.resetProject(projectPath))) return false;
     } catch {
@@ -442,9 +443,16 @@ function RemoveProjectSection({ projectId, projectPath, projectName }: { project
     }
     setShowResetDialog(false);
     toggleSettings();
-    await unregisterProject(projectId);
+    // Already asked below, so closing must not ask again.
+    await runUnguarded(() => unregisterProject(projectId));
     return true;
   };
+
+  // Ask about unsaved edits before anything is deleted. On Cancel this never
+  // settles and the reset dialog stays as it was (#6130).
+  const handleReset = () => new Promise<boolean>((resolve) => {
+    guardProjectClose(projectId, () => { void reset().then(resolve); });
+  });
 
   return (
     <>

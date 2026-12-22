@@ -447,7 +447,7 @@ export class GoobersService {
     if (this.teardownRegistered) return;
     this.teardownRegistered = true;
     try {
-      app.on('before-quit', () => this.teardown());
+      app.on('will-quit', () => this.teardown());
     } catch {
       // See registerFocusListener — best-effort outside a real Electron app.
     }

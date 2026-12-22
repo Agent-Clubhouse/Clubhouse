@@ -862,7 +862,7 @@ describe('GoobersService — polling suspend/resume (§7.7)', () => {
     expect(service.isWatchingAddressFileForTests).toBe(false);
   });
 
-  it('registers a before-quit teardown handler and clears the watcher/poll interval on teardown()', async () => {
+  it('registers a will-quit teardown handler and clears the watcher/poll interval on teardown()', async () => {
     mockGetAllWindows.mockReturnValue([visibleWindow()]);
     fs.writeFileSync(path.join(tmpRoot, 'instance.yaml'), 'kind: Instance\n');
     fs.writeFileSync(path.join(tmpRoot, '.instance-id'), 'eaf74575d8de50fa5471027ba7fd15cb\n');
@@ -874,7 +874,7 @@ describe('GoobersService — polling suspend/resume (§7.7)', () => {
     service.subscribe();
     await flush();
     expect(service.isWatchingAddressFileForTests).toBe(true);
-    expect(mockAppOn).toHaveBeenCalledWith('before-quit', expect.any(Function));
+    expect(mockAppOn).toHaveBeenCalledWith('will-quit', expect.any(Function));
 
     (service as unknown as { teardown: () => void }).teardown();
     expect(service.isWatchingAddressFileForTests).toBe(false);

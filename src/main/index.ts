@@ -70,7 +70,7 @@ import { archiveSavedDispatcherLead } from './services/retired-dispatcher-lead';
 import * as projectStore from './services/project-store';
 import { initTelemetry, recordAppSession, flushBeforeExit, tel, ATTR } from './telemetry';
 import { installCrashTelemetry } from './telemetry/crash-handlers';
-import { installRendererRecovery } from './renderer-recovery';
+import { installRendererRecovery, markAppQuitting } from './renderer-recovery';
 import { installHealthTelemetry } from './telemetry/health';
 import { installWorkspaceTelemetry } from './telemetry/workspace-gauges';
 import {
@@ -715,7 +715,11 @@ setShutdownBegin(() => {
 });
 
 app.on('before-quit', createBeforeQuitHandler({
-  shutdown: (after) => runAppShutdown('quit', after),
+  // Reached only once the quit is confirmed.
+  shutdown: (after) => {
+    markAppQuitting();
+    return runAppShutdown('quit', after);
+  },
   flushTelemetry: () => flushBeforeExit(),
   applyUpdateOnQuit,
   appQuit: () => app.quit(),

@@ -36,6 +36,14 @@ interface ProjectState {
  */
 let loadedProjectId: string | null = null;
 
+/**
+ * Run something that closes a project. Closing the loaded one asks first; on
+ * Cancel the action is dropped (#6130).
+ */
+export function guardProjectClose(id: string, action: () => void): void {
+  guarded(action, () => id !== loadedProjectId, 'project');
+}
+
 export const useProjectStore = create<ProjectState>((set, get) => ({
   projects: [],
   projectsLoaded: false,
@@ -152,7 +160,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     };
     // Closing the loaded project asks first, before anything is unregistered.
     // On Cancel the request is dropped and this never settles (#6130).
-    guarded(() => { remove().then(resolve, reject); }, () => id !== loadedProjectId, 'project');
+    guardProjectClose(id, () => { remove().then(resolve, reject); });
   }),
 
   pickAndAddProject: async () => {
