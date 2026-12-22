@@ -4,7 +4,7 @@
  * deliberately leaked into the entry chunk. No build of the app itself.
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import webpack from 'webpack';
@@ -84,7 +84,8 @@ async function build(name: string, leaks: string[], target = 'electron-main'): P
 }
 
 beforeAll(async () => {
-  dir = mkdtempSync(path.join(tmpdir(), 'main-bundle-facts-test-'));
+  // The real path: a guard started through macOS's /var symlink doesn't see that it's the script being run.
+  dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'main-bundle-facts-test-')));
   cleanFile = await build('clean', []);
   leakyFile = await build('leaky', [CLAUDE, COPILOT, TELEMETRY, './services/' + VOICE_LAZY_FILES[0] + '.ts']);
   wrongTargetFile = await build('wrong-target', [], 'node');
