@@ -674,9 +674,10 @@ const QUEUED_TEXT = /"delivery"\s*:\s*"queued"/;
 interface LineBlock { start: number; end: number; minSeq: number; maxSeq: number }
 interface TranscriptScan {
   sessionId: string;
-  dev: number;
-  ino: number;
-  mtimeMs: number;
+  /** Exact: Windows file ids are 64-bit, and as Numbers two different files can round to the same one. */
+  dev: bigint;
+  ino: bigint;
+  mtimeNs: bigint;
   /** Bytes through the last line break. A last line without one is read again each time. */
   scanned: number;
   boundary: Buffer;
@@ -795,22 +796,23 @@ async function* linesBackward(handle: fsp.FileHandle, start: number, end: number
 }
 
 /** This file's scan, brought up to its current end. Rebuilt when the file was replaced, cut or rewritten. */
-async function currentScan(handle: fsp.FileHandle, file: string, id: string, stat: fs.Stats): Promise<TranscriptScan> {
+async function currentScan(handle: fsp.FileHandle, file: string, id: string, stat: fs.BigIntStats): Promise<TranscriptScan> {
+  const size = Number(stat.size);
   let scan = scans.get(file);
-  if (scan && (scan.sessionId !== id || scan.dev !== stat.dev || scan.ino !== stat.ino || stat.size < scan.scanned
-    || (stat.size === scan.scanned && stat.mtimeMs !== scan.mtimeMs)
+  if (scan && (scan.sessionId !== id || scan.dev !== stat.dev || scan.ino !== stat.ino || size < scan.scanned
+    || (size === scan.scanned && stat.mtimeNs !== scan.mtimeNs)
     || !(await readAt(handle, scan.scanned - scan.boundary.length, scan.scanned)).equals(scan.boundary))) scan = undefined;
   if (!scan) {
-    scan = { sessionId: id, dev: stat.dev, ino: stat.ino, mtimeMs: stat.mtimeMs, scanned: 0, boundary: Buffer.alloc(0), blocks: [], fold: chatSessionFold(), queued: [] };
+    scan = { sessionId: id, dev: stat.dev, ino: stat.ino, mtimeNs: stat.mtimeNs, scanned: 0, boundary: Buffer.alloc(0), blocks: [], fold: chatSessionFold(), queued: [] };
   }
   // Out of the cache while it grows: a read that fails partway must not leave it half updated.
   scans.delete(file);
-  if (stat.size > scan.scanned) {
+  if (size > scan.scanned) {
     const target = scan;
-    target.scanned = await scanLines(handle, target.scanned, stat.size, (text, start, end) => scanLine(target, text, start, end));
+    target.scanned = await scanLines(handle, target.scanned, size, (text, start, end) => scanLine(target, text, start, end));
     target.boundary = await readAt(handle, Math.max(0, target.scanned - BOUNDARY_BYTES), target.scanned);
   }
-  scan.mtimeMs = stat.mtimeMs;
+  scan.mtimeNs = stat.mtimeNs;
   scans.delete(file);
   scans.set(file, scan);
   while (scans.size > SCAN_CACHE_MAX) scans.delete(scans.keys().next().value!);
@@ -837,16 +839,17 @@ export function readChatTranscriptPage(agentId: string, opts: RuntimeTranscriptP
     const handle = await openTranscript(transcriptPath(agentId, id));
     if (!handle) return page;
     try {
-      const stat = await handle.stat();
+      const stat = await handle.stat({ bigint: true });
+      const size = Number(stat.size);
       const before = opts.beforeSeq;
       const scan = opts.whole || before !== undefined ? await currentScan(handle, transcriptPath(agentId, id), id, stat) : undefined;
       // Newest first. Without a scan, the file from its end.
       const all: Array<[number, number]> = scan
-        ? [[scan.scanned, stat.size], ...scan.blocks.map((b): [number, number] => [b.start, b.end]).reverse()] : [[0, stat.size]];
+        ? [[scan.scanned, size], ...scan.blocks.map((b): [number, number] => [b.start, b.end]).reverse()] : [[0, size]];
       const eligibleIn = scan && before !== undefined
         ? [all[0], ...scan.blocks.filter((b) => b.minSeq < before).map((b): [number, number] => [b.start, b.end]).reverse()] : all;
       const tail: ChatEvent[] = [];
-      let tailStart = stat.size;
+      let tailStart = size;
       const want = opts.limit + 1;
       walk: for (const [start, end] of eligibleIn) {
         for await (const line of linesBackward(handle, start, end)) {
@@ -881,8 +884,8 @@ export function readChatTranscriptPage(agentId: string, opts: RuntimeTranscriptP
       page.events = older.length ? [...older, ...tail] : tail;
       if (scan && opts.whole) {
         const fold = cloneChatSessionFold(scan.fold);
-        if (stat.size > scan.scanned) {
-          const event = sessionEvent((await readAt(handle, scan.scanned, stat.size)).toString('utf-8'), id);
+        if (size > scan.scanned) {
+          const event = sessionEvent((await readAt(handle, scan.scanned, size)).toString('utf-8'), id);
           if (event && SESSION_FOLD_TYPES.has(event.type)) foldChatSession(fold, event);
         }
         page.fold = fold;
@@ -908,10 +911,11 @@ export function readChatTranscriptEvent(agentId: string, opts: { sessionId?: str
     const handle = await openTranscript(file);
     if (!handle) return undefined;
     try {
-      const stat = await handle.stat();
+      const stat = await handle.stat({ bigint: true });
+      const size = Number(stat.size);
       const scan = await currentScan(handle, file, id, stat);
       const ranges = scan.blocks.filter((b) => b.minSeq <= opts.seq && opts.seq <= b.maxSeq).map((b): [number, number] => [b.start, b.end]);
-      if (stat.size > scan.scanned) ranges.push([scan.scanned, stat.size]);
+      if (size > scan.scanned) ranges.push([scan.scanned, size]);
       for (const [start, end] of ranges) {
         for (const text of (await readAt(handle, start, end)).toString('utf-8').split('\n')) {
           const event = sessionEvent(text, id);
