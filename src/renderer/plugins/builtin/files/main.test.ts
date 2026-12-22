@@ -12,7 +12,7 @@ vi.mock('./MonacoEditor', () => ({
   getModelContent: vi.fn(() => ''),
 }));
 
-import { validateManifest } from '../../manifest-validator';
+import { validateBuiltinManifest } from '../../manifest-validator';
 import { manifest } from './manifest';
 import * as filesModule from './main';
 import { clearFileCache } from './FileViewer';
@@ -20,7 +20,7 @@ import { clearFileCache } from './FileViewer';
 describe('files plugin', () => {
   describe('manifest', () => {
     it('passes validation', () => {
-      const result = validateManifest(manifest);
+      const result = validateBuiltinManifest(manifest);
       expect(result.valid).toBe(true);
       expect(result.errors).toHaveLength(0);
     });

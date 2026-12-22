@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { validateManifest, isValidPluginId } from './manifest-validator';
+import { validateManifest, validateBuiltinManifest, isValidPluginId, RESERVED_BUILTIN_PLUGIN_IDS } from './manifest-validator';
 
 /** Minimal valid manifest for API 0.9 */
 function validManifest(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -59,15 +59,32 @@ describe('validateManifest', () => {
     const result = validateManifest(validManifest({ id: 'group-projects' }));
     expect(result.valid).toBe(false);
     expect(result.errors.join(' ')).toContain('reserved for a built-in app view');
-    // The built-in Canvas widget plugin is a different id and stays valid.
-    expect(validateManifest(validManifest({ id: 'group-project' })).valid).toBe(true);
+    // The built-in Canvas widget plugin is a different id and stays valid for the app's own manifest.
+    expect(validateBuiltinManifest(validManifest({ id: 'group-project' })).valid).toBe(true);
+  });
+
+  it.each([...RESERVED_BUILTIN_PLUGIN_IDS])('reserves built-in plugin id %j for the app\'s own manifest', (id) => {
+    const external = validateManifest(validManifest({ id }));
+    expect(external.valid).toBe(false);
+    expect(external.manifest).toBeUndefined();
+    expect(external.errors).toEqual([`Plugin id "${id}" is reserved for a built-in plugin`]);
+    expect(validateBuiltinManifest(validManifest({ id })).valid).toBe(true);
+  });
+
+  it.each(['terminal-tools', 'my-files', 'github', 'review'])('accepts external id %j, which no built-in plugin uses', (id) => {
+    expect(validateManifest(validManifest({ id })).valid).toBe(true);
+  });
+
+  it('applies every other rule to a built-in manifest', () => {
+    expect(validateBuiltinManifest(validManifest({ id: 'canvas-hub' })).valid).toBe(false);
+    expect(validateBuiltinManifest(validManifest({ id: 'files', name: '' })).valid).toBe(false);
   });
 
   it('reserves the Canvas Hub route while keeping the Canvas plugin id valid', () => {
     const result = validateManifest(validManifest({ id: 'canvas-hub' }));
     expect(result.valid).toBe(false);
     expect(result.errors.join(' ')).toContain('reserved for a built-in app view');
-    expect(validateManifest(validManifest({ id: 'canvas' })).valid).toBe(true);
+    expect(validateBuiltinManifest(validManifest({ id: 'canvas' })).valid).toBe(true);
   });
 
   it('rejects invalid id format', () => {

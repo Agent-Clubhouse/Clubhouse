@@ -1,10 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import { manifest } from './manifest';
-import { validateManifest } from '../../manifest-validator';
+import { validateBuiltinManifest } from '../../manifest-validator';
 
 describe('files plugin manifest', () => {
   it('passes manifest validation', () => {
-    const result = validateManifest(manifest);
+    const result = validateBuiltinManifest(manifest);
     expect(result.valid).toBe(true);
     expect(result.errors).toEqual([]);
   });

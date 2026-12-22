@@ -1,4 +1,4 @@
-import { validateManifest } from '../manifest-validator';
+import { validateBuiltinManifest } from '../manifest-validator';
 import type { BuiltinPlugin } from './index';
 
 interface ValidationResult {
@@ -13,7 +13,7 @@ export function validateBuiltinPlugin(plugin: BuiltinPlugin): ValidationResult {
   const errors: string[] = [];
 
   // Validate manifest
-  const manifestResult = validateManifest(plugin.manifest);
+  const manifestResult = validateBuiltinManifest(plugin.manifest);
   if (!manifestResult.valid) {
     errors.push(...manifestResult.errors);
   }

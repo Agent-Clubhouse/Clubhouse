@@ -22,6 +22,8 @@ import type {
 } from '../../shared/marketplace-types';
 import { SUPPORTED_REGISTRY_VERSION } from '../../shared/marketplace-types';
 import { isValidPluginId } from '../../shared/manifest-validator';
+import { assertCustomMarketplaceUrl } from '../../shared/custom-marketplace-url';
+import { REMOVED_PLUGIN_PERMISSIONS } from '../../shared/removed-plugin-features';
 import { isRetiredPlugin, retiredPluginMessage } from '../../shared/retired-plugins';
 import { tel } from '../telemetry/facade';
 import type { SpanHandle } from '../telemetry/types';
@@ -44,6 +46,8 @@ export const saveMarketplaceSettings = marketplaceSettingsStore.save;
 
 const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 const FETCH_TIMEOUT_MS = 30_000; // 30 seconds for registry/metadata fetches
+const MAX_REGISTRY_REDIRECTS = 5;
+const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
 const DOWNLOAD_TIMEOUT_MS = 60_000; // 60 seconds for plugin zip downloads
 
 let registryCache: { data: MarketplaceFetchResult; fetchedAt: number } | null = null;
@@ -115,10 +119,33 @@ export async function fetchCustomRegistry(marketplace: CustomMarketplace): Promi
     (span) => fetchCustomRegistryNow(marketplace, span), classifyFetchError);
 }
 
+/**
+ * Fetch a file of a custom marketplace. Redirects are followed one at a time,
+ * so every address is checked before it is requested. The timeout covers the
+ * whole chain.
+ */
+async function fetchCustomMarketplaceFile(url: string): Promise<Response> {
+  const signal = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+  let currentUrl = url;
+  for (let redirects = 0; redirects <= MAX_REGISTRY_REDIRECTS; redirects++) {
+    assertCustomMarketplaceUrl(currentUrl);
+    const res = await fetch(currentUrl, { redirect: 'manual', signal });
+    if (!REDIRECT_STATUSES.has(res.status)) return res;
+    const location = res.headers?.get?.('location');
+    if (!location) throw new Error('Custom marketplace redirected without saying where.');
+    currentUrl = new URL(location, currentUrl).toString();
+  }
+  throw new Error(`Custom marketplace redirected more than ${MAX_REGISTRY_REDIRECTS} times.`);
+}
+
 async function fetchCustomRegistryNow(marketplace: CustomMarketplace, span: SpanHandle): Promise<{
   registry: MarketplaceRegistry;
   featured: MarketplaceFeatured | null;
 }> {
+  // The saved list can be edited by hand, so the URL is checked again here. A
+  // refused entry stays listed with this error, so it can still be removed.
+  assertCustomMarketplaceUrl(marketplace.url);
+
   // Check cache
   const cached = customRegistryCache.get(marketplace.id);
   if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
@@ -129,7 +156,7 @@ async function fetchCustomRegistryNow(marketplace: CustomMarketplace, span: Span
 
   appLog('marketplace', 'info', `Fetching custom registry: ${marketplace.name} (${marketplace.url})`);
 
-  const registryRes = await fetch(marketplace.url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+  const registryRes = await fetchCustomMarketplaceFile(marketplace.url);
   span.set(ATTR.httpStatusCode(registryRes.status));
   if (!registryRes.ok) {
     throw new Error(`Failed to fetch custom registry "${marketplace.name}": ${registryRes.status} ${registryRes.statusText}`);
@@ -145,7 +172,7 @@ async function fetchCustomRegistryNow(marketplace: CustomMarketplace, span: Span
   try {
     const baseUrl = marketplace.url.replace(/\/[^/]*$/, '');
     const featuredUrl = `${baseUrl}/featured.json`;
-    const featuredRes = await fetch(featuredUrl, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+    const featuredRes = await fetchCustomMarketplaceFile(featuredUrl);
     if (featuredRes.ok) {
       featured = await featuredRes.json();
     }
@@ -306,6 +333,63 @@ async function installPluginMeasured(req: MarketplaceInstallRequest, execution?:
   }, { classify: (r) => (r.success ? 'ok' : { error: 'install_failed' }) });
 }
 
+/** What the listing a plugin is installed from says about it. */
+interface ListedRelease {
+  api?: number;
+  permissions?: string[];
+}
+
+/**
+ * The release `req` refers to in the registries fetched so far, or undefined
+ * when none lists that exact artifact. A custom registry is unchecked JSON, so
+ * a field it leaves out or mistypes is not compared.
+ */
+function findListedRelease(req: MarketplaceInstallRequest): ListedRelease | undefined {
+  const registries = [...customRegistryCache.values()].map((entry) => entry.data);
+  if (registryCache) registries.unshift(registryCache.data.registry);
+  for (const registry of registries) {
+    if (!Array.isArray(registry?.plugins)) continue;
+    for (const plugin of registry.plugins) {
+      if (plugin?.id !== req.pluginId) continue;
+      const release = plugin.releases?.[req.version];
+      if (!release || release.asset !== req.assetUrl || release.sha256 !== req.sha256) continue;
+      return {
+        api: typeof release.api === 'number' ? release.api : undefined,
+        // Validation drops these from the manifest, so drop them here too.
+        permissions: Array.isArray(release.permissions)
+          ? release.permissions.filter((p) => !(REMOVED_PLUGIN_PERMISSIONS as readonly string[]).includes(p))
+          : undefined,
+      };
+    }
+  }
+  return undefined;
+}
+
+const sortedList = (values: readonly string[]): string => JSON.stringify([...values].sort());
+
+/**
+ * Why a downloaded archive's manifest can't be installed for `req`, or null
+ * when it can. validateManifest also refuses reserved ids and unsupported
+ * plugin API versions.
+ */
+function archiveManifestError(raw: unknown, req: MarketplaceInstallRequest, expected: ListedRelease = {}): string | null {
+  const { valid, manifest, errors } = validateManifest(raw);
+  if (!valid || !manifest) return `Downloaded plugin has an invalid manifest.json: ${errors.join('; ')}`;
+  if (manifest.id !== req.pluginId) {
+    return `Downloaded plugin manifest has id "${manifest.id}", expected "${req.pluginId}"`;
+  }
+  if (manifest.version !== req.version) {
+    return `Downloaded plugin manifest has version "${manifest.version}", expected "${req.version}"`;
+  }
+  if (expected.api !== undefined && manifest.engine.api !== expected.api) {
+    return `Downloaded plugin manifest uses plugin API ${manifest.engine.api}, but its listing says ${expected.api}`;
+  }
+  if (expected.permissions && sortedList(manifest.permissions ?? []) !== sortedList(expected.permissions)) {
+    return 'Downloaded plugin manifest permissions do not match its listing';
+  }
+  return null;
+}
+
 async function installPluginNow(req: MarketplaceInstallRequest, track: InstallTrack, execution?: MarketplaceInstallExecution): Promise<MarketplaceInstallResult> {
   const { pluginId, assetUrl, sha256 } = req;
 
@@ -392,10 +476,15 @@ async function installPluginNow(req: MarketplaceInstallRequest, track: InstallTr
       return { success: false, error: 'Downloaded plugin does not contain a manifest.json' };
     }
 
+    // Every install and update checks the archive's own manifest before anything is swapped.
+    const raw: unknown = JSON.parse(await fsp.readFile(path.join(extractDir, 'manifest.json'), 'utf8'));
+    const manifestError = archiveManifestError(raw, req, execution ? execution.expected : findListedRelease(req));
+    if (manifestError) {
+      appLog('marketplace', 'error', `Refusing to install ${pluginId}: ${manifestError}`);
+      return { success: false, error: execution ? 'reviewed_artifact_manifest_mismatch' : manifestError };
+    }
+
     if (execution) {
-      const raw = JSON.parse(await fsp.readFile(path.join(extractDir, 'manifest.json'), 'utf8'));
-      const checked = validateManifest(raw);
-      if (!checked.valid || !checked.manifest || checked.manifest.id !== pluginId || checked.manifest.version !== req.version || checked.manifest.engine?.api !== execution.expected.api || JSON.stringify([...(checked.manifest.permissions ?? [])].sort()) !== JSON.stringify([...execution.expected.permissions].sort())) return { success: false, error: 'reviewed_artifact_manifest_mismatch' };
       execution.check();
       if (installedPluginIdentity(pluginId) !== execution.expected.installedIdentity) return { success: false, error: 'stale_installed_plugin' };
     }

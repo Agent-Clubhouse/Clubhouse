@@ -1,10 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import { manifest } from './manifest';
-import { validateManifest } from '../../manifest-validator';
+import { validateBuiltinManifest } from '../../manifest-validator';
 
 describe('goobers manifest', () => {
-  it('passes validateManifest()', () => {
-    const result = validateManifest(manifest);
+  it('passes validateBuiltinManifest()', () => {
+    const result = validateBuiltinManifest(manifest);
     expect(result.errors).toHaveLength(0);
     expect(result.valid).toBe(true);
   });

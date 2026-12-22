@@ -30,6 +30,7 @@ import {
   refreshManifest,
   registerTrustedManifest,
   getManifest,
+  getOwnedPluginRoot,
   getAllowedCommands,
   unregisterManifest,
   clear,
@@ -266,6 +267,82 @@ describe('plugin-manifest-registry', () => {
         meta: expect.objectContaining({ pluginPath: '/plugins/broken-plugin' }),
       }),
     );
+  });
+
+  describe('plugin id ownership', () => {
+    const found = (id: string, folder: string, allowedCommands = ['git']) => ({
+      manifest: makeManifest({ id, allowedCommands }), pluginPath: `/plugins/${folder}`, fromMarketplace: false,
+    });
+    const discover = (...plugins: ReturnType<typeof found>[]) => vi.mocked(pluginDiscovery.discoverCommunityPlugins).mockResolvedValue(plugins);
+    const skipped = (meta: Record<string, string>) => expect(appLog).toHaveBeenCalledWith(
+      'core:plugins', 'warn', 'Skipping community plugin: its id is already in use', { meta },
+    );
+
+    it.each(['terminal', 'files', 'goobers'])('keeps the built-in %s manifest when a plugin folder uses its id', async (id) => {
+      const builtin = getManifest(id);
+      discover(found(id, 'folder'));
+
+      await initializeTrustedManifests();
+      expect(getManifest(id)).toEqual(builtin);
+      skipped({ pluginId: id, pluginPath: '/plugins/folder', ownerPath: 'built-in' });
+
+      await refreshManifest(id);
+      expect(getManifest(id)).toEqual(builtin);
+
+      registerTrustedManifest(id, makeManifest({ id }));
+      expect(getManifest(id)).toEqual(builtin);
+    });
+
+    it('keeps the first folder with an id and skips the next', async () => {
+      discover(found('shared-id', 'first', ['git']), found('shared-id', 'second', ['node']));
+      await initializeTrustedManifests();
+      expect(getAllowedCommands('shared-id')).toEqual(['git']);
+      skipped({ pluginId: 'shared-id', pluginPath: '/plugins/second', ownerPath: '/plugins/first' });
+    });
+
+    it('refreshes from the owning folder whatever order folders are found in', async () => {
+      discover(found('shared-id', 'owner', ['git']));
+      await initializeTrustedManifests();
+
+      discover(found('shared-id', 'added-later', ['node']), found('shared-id', 'owner', ['git', 'npm']));
+      await refreshManifest('shared-id');
+      expect(getAllowedCommands('shared-id')).toEqual(['git', 'npm']);
+    });
+
+    it('returns the folder the registered manifest came from', async () => {
+      discover(found('shared-id', 'owner'));
+      await initializeTrustedManifests();
+      expect(await getOwnedPluginRoot('shared-id')).toBe('/plugins/owner');
+
+      discover(found('shared-id', 'added-later'), found('shared-id', 'owner'));
+      expect(await getOwnedPluginRoot('shared-id')).toBe('/plugins/owner');
+
+      // Once the owner is gone, another folder counts only after a refresh registers its manifest.
+      discover(found('shared-id', 'added-later'));
+      expect(await getOwnedPluginRoot('shared-id')).toBeUndefined();
+      await refreshManifest('shared-id');
+      expect(await getOwnedPluginRoot('shared-id')).toBe('/plugins/added-later');
+    });
+
+    it('returns no folder for a built-in or unknown plugin', async () => {
+      expect(await getOwnedPluginRoot('files')).toBeUndefined();
+      expect(await getOwnedPluginRoot('unknown')).toBeUndefined();
+    });
+
+    it.each(['removed from disk', 'unregistered'])('lets another folder use the id once the owner is %s', async (how) => {
+      discover(found('shared-id', 'owner', ['git']));
+      await initializeTrustedManifests();
+
+      const next = found('shared-id', 'next', ['node']);
+      if (how === 'unregistered') {
+        unregisterManifest('shared-id');
+        discover(next, found('shared-id', 'owner', ['git']));
+      } else {
+        discover(next);
+      }
+      await refreshManifest('shared-id');
+      expect(getAllowedCommands('shared-id')).toEqual(['node']);
+    });
   });
 
   it('does not load any manifests in safe mode', async () => {
