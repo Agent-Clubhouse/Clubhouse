@@ -372,15 +372,24 @@ describe('reading a large store', () => {
 
   it('answers as a scan of every entry would, malformed and repeated entries included', () => {
     let seed = 7;
-    const next = (n: number) => { seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648; return seed % n; };
+    const next = (n: number) => { seed = (Math.imul(seed, 1_103_515_245) + 12_345) >>> 0; return (seed >>> 16) % n; };
     // Ids with the separators of a direction key in them must not be taken for one another.
-    const ids = ['a', 'b', 'a>/b', '/a', 'm/a', 'c', 'd', '__proto__'];
+    const ids = ['a', 'b', 'a>/b', 'b>/c', '/a', 'm/a', 'c', '__proto__'];
     const end = () => ({ agentId: ids[next(ids.length)], ...(next(3) === 0 && { machineId: ['m', 'n'][next(2)] }) });
     const directions: unknown[] = Array.from({ length: 300 }, (_, i) => (next(12) === 0
       ? [null, { from: { agentId: '' }, to: end() }, { from: end() }, 'x'][next(4)]
       : { from: end(), to: end(), disabledTools: [`tool-${i}`, `tool-${i}`, 3], updatedAt: at(i), ...(next(4) === 0 && { link: { createdAt: at(i) } }) }));
+    // Two directions with one joined key, first and last in the file.
+    const joined = [{ from: { agentId: 'a>/b' }, to: { agentId: 'c' } }, { from: { agentId: 'a' }, to: { agentId: 'b>/c' } }];
+    expect(shared.directionKey(joined[0].from, joined[0].to)).toBe(shared.directionKey(joined[1].from, joined[1].to));
+    directions.unshift({ ...joined[0], disabledTools: ['first'], updatedAt: at(400) });
+    directions.push({ ...joined[1], disabledTools: ['last'], updatedAt: at(401) });
     save(directions);
     const scan = directions.map(shared.normalizeConnectionDirection).filter((d): d is Direction => !!d);
+    // The list holds what this test is about: every id on both ends, bad entries and repeats.
+    for (const side of ['from', 'to'] as const) expect(new Set(scan.map((d) => d[side].agentId))).toEqual(new Set(ids));
+    expect(new Set(directions.filter((d) => !shared.normalizeConnectionDirection(d)).map((d) => Object.keys(Object(d)).join())).size).toBe(4);
+    expect(new Set(scan.map((d) => JSON.stringify([d.from, d.to]))).size).toBeLessThan(scan.length);
     const same = (a: Direction['from'], b: Direction['from']) => a.agentId === b.agentId && (a.machineId ?? '') === (b.machineId ?? '');
 
     expect(listAllConnectionDirections()).toEqual(scan);
@@ -396,26 +405,39 @@ describe('reading a large store', () => {
     save(Array.from({ length: 2_000 }, (_, i) => ({ from: { agentId: `helper-${i}` }, to: { agentId: `owner-${i % 4}` }, disabledTools: [], updatedAt: at(i) })));
     const from = { agentId: 'helper-1201' }, to = { agentId: 'owner-1' };
     expect(getConnectionDirection(from, to)?.updatedAt).toBe(at(1_201));
-    const normalize = vi.spyOn(Array.prototype, 'map');
-    expect(getConnectionDirection(from, to)?.updatedAt).toBe(at(1_201));
-    const mapped = normalize.mock.contexts.filter((list) => (list as unknown[]).length >= 500);
-    normalize.mockRestore();
-    expect(mapped).toEqual([]);
+    const lengths: number[] = [];
+    const spies = (['map', 'find', 'filter'] as const).map((name) => {
+      const real = Array.prototype[name] as (...args: unknown[]) => unknown;
+      return vi.spyOn(Array.prototype, name).mockImplementation(function (this: unknown[], ...args: unknown[]) {
+        lengths[lengths.length] = this.length;
+        return real.apply(this, args) as never;
+      });
+    });
+    let found: Direction | undefined;
+    try { found = getConnectionDirection(from, to); } finally { for (const spy of spies) spy.mockRestore(); }
+    expect(found?.updatedAt).toBe(at(1_201));
+    expect(lengths.length).toBeGreaterThan(0);
+    expect(Math.max(...lengths)).toBeLessThan(500);
   });
 
   it('sees every change at once: saved, removed, rolled back and reloaded', async () => {
     expect(getConnectionDirection(A, B)).toBeUndefined();
     await setConnectionTools(A, B, ['send_file']);
     expect(getConnectionDirection(A, B)?.disabledTools).toEqual(['send_file']);
-    const pending = setConnectionTools(A, B, ['wake']);
-    await pending;
+    await setConnectionTools(A, B, ['wake']);
     expect(getConnectionDirection(A, B)?.disabledTools).toEqual(['wake']);
 
-    const rename = vi.spyOn(fs.promises, 'rename').mockRejectedValue(new Error('disk full'));
+    // Read while the save that will fail is still being written.
+    const during: Array<string[] | undefined> = [];
+    const rename = vi.spyOn(fs.promises, 'rename').mockImplementation(async () => {
+      during.push(getConnectionDirection(A, B)?.disabledTools);
+      throw new Error('disk full');
+    });
     const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
     await expect(setConnectionTools(A, B, ['read_output'])).rejects.toThrow('disk full');
     rename.mockRestore();
     quiet.mockRestore();
+    expect(during[0]).toEqual(['read_output']);
     expect(getConnectionDirection(A, B)?.disabledTools).toEqual(['wake']);
 
     await setConnectionTools(A, Z, []);
