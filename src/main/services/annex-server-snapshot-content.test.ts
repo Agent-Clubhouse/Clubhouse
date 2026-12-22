@@ -970,6 +970,12 @@ describe('annex-server', () => {
       expect(await snapshotCanvases(all)).toEqual({ project: sent, app: sent });
     }, 10_000);
 
+    it.each([['canvas-wires', 'zoneWireDefinitions'], ['canvas-zone-wires', 'wireDefinitions']])('still sends the canvases when %s can\'t be read', async (unreadable, other) => {
+      const read = saved({ 'canvas-instances': canvases });
+      const sent = await snapshotCanvases((opts) => { if (opts.key === unreadable) throw new Error('EACCES'); return read(opts); });
+      expect(sent.project).toEqual({ canvases, activeCanvasId: 'c1', [other]: [] });
+    });
+
     it('says there are none when none are saved, and nothing when what is saved is no list', async () => {
       expect((await snapshotCanvases(saved({ 'canvas-instances': canvases, 'canvas-wires': [] }))).project)
         .toEqual({ canvases, activeCanvasId: 'c1', wireDefinitions: [], zoneWireDefinitions: [] });
