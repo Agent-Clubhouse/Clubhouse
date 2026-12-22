@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('electron', () => ({ ipcMain: { handle: vi.fn() }, BrowserWindow: { getAllWindows: () => [], fromWebContents: vi.fn() } }));
 vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
-vi.mock('../services/project-store', () => ({ onProjectsChanged: vi.fn(() => () => undefined) }));
+vi.mock('../services/project-store', () => ({ onProjectsChanged: vi.fn((): (() => void) => (): undefined => undefined) }));
 vi.mock('../services/project-import/user-operations', () => ({
   listProjectImportsForUser: vi.fn(), cancelProjectImportForUser: vi.fn(),
   reviewProjectImportRetirementForUser: vi.fn(), retireProjectImportForUser: vi.fn(),
