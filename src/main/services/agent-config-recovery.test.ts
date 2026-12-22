@@ -55,7 +55,6 @@ import * as fsp from 'fs/promises';
 import { pathExists } from './fs-utils';
 import {
   validateAgentConfigs,
-  auditRecovery,
   listDurable as passiveListDurable,
   initializeDurableProject,
   clearAgentConfigCache,
@@ -198,65 +197,6 @@ describe('readAgentsFromDisk — deduplication', () => {
 
     // writeFile is called for dedup persistence only — not called when no dupes
     // (The normal cache flush happens via scheduleFlush, not direct writeFile)
-  });
-});
-
-describe('auditRecovery', () => {
-  it('reports healthy when disk and running state match', async () => {
-    const agents = [
-      { id: 'agent-a', name: 'noble-moose', color: 'blue' },
-      { id: 'agent-b', name: 'mega-camel', color: 'red' },
-    ];
-    mockAgentsFile(agents);
-
-    const result = await auditRecovery(PROJECT_PATH, new Set(['agent-a', 'agent-b']));
-    expect(result.healthy).toBe(true);
-    expect(result.missingFromDisk).toHaveLength(0);
-    expect(result.ghostAgents).toHaveLength(0);
-    expect(result.duplicateIds).toHaveLength(0);
-  });
-
-  it('detects running agents not found in disk config', async () => {
-    const agents = [
-      { id: 'agent-a', name: 'noble-moose', color: 'blue' },
-    ];
-    mockAgentsFile(agents);
-
-    const result = await auditRecovery(PROJECT_PATH, new Set(['agent-a', 'agent-phantom']));
-    expect(result.healthy).toBe(false);
-    expect(result.missingFromDisk).toContain('agent-phantom');
-  });
-
-  it('detects ghost agents (name matches ID pattern)', async () => {
-    const agents = [
-      { id: 'durable_123_abc', name: 'durable_123_abc', color: 'blue' },
-      { id: 'durable_456_def', name: 'good-agent', color: 'red' },
-    ];
-    mockAgentsFile(agents);
-
-    const result = await auditRecovery(PROJECT_PATH, new Set());
-    expect(result.healthy).toBe(false);
-    expect(result.ghostAgents).toHaveLength(1);
-    expect(result.ghostAgents[0].id).toBe('durable_123_abc');
-  });
-
-  it('detects missing names as ghost agents', async () => {
-    const agents = [
-      { id: 'durable_123_abc', color: 'blue' }, // no name field
-    ];
-    mockAgentsFile(agents);
-
-    const result = await auditRecovery(PROJECT_PATH, new Set());
-    expect(result.healthy).toBe(false);
-    expect(result.ghostAgents).toHaveLength(1);
-    expect(result.ghostAgents[0].name).toBe('(missing)');
-  });
-
-  it('reports healthy with no agents on disk and no running agents', async () => {
-    mockAgentsFile([]);
-
-    const result = await auditRecovery(PROJECT_PATH, new Set());
-    expect(result.healthy).toBe(true);
   });
 });
 

@@ -17,8 +17,3 @@ export function setMcpBridgeStarter(starter: () => void): void {
 export function ensureMcpBridge(): void {
   startBridge?.();
 }
-
-/** For testing. */
-export function _resetMcpBridgeStarterForTesting(): void {
-  startBridge = null;
-}

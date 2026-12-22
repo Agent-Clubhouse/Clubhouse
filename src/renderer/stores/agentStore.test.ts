@@ -64,7 +64,6 @@ describe('agentStore', () => {
       activeAgentId: null,
       agentSettingsOpenFor: null,
       deleteDialogAgent: null,
-      agentActivity: {},
       agentSpawnedAt: {},
       agentTerminalAt: {},
       agentDetailedStatus: {},
@@ -636,78 +635,6 @@ describe('agentStore', () => {
     });
   });
 
-  describe('recordActivity', () => {
-    it('coalesces rapid activity updates for the same agent', () => {
-      vi.useFakeTimers();
-      const now = Date.now();
-      vi.setSystemTime(now);
-
-      seedAgent({ id: 'a_activity' });
-
-      getState().recordActivity('a_activity');
-      const firstActivity = getState().agentActivity;
-      expect(firstActivity['a_activity']).toBe(now);
-
-      vi.advanceTimersByTime(50);
-      getState().recordActivity('a_activity');
-
-      expect(getState().agentActivity).toBe(firstActivity);
-      expect(getState().agentActivity['a_activity']).toBe(now);
-
-      vi.advanceTimersByTime(49);
-      expect(getState().agentActivity).toBe(firstActivity);
-
-      vi.advanceTimersByTime(1);
-      expect(getState().agentActivity).not.toBe(firstActivity);
-      expect(getState().agentActivity['a_activity']).toBe(now + 100);
-    });
-
-    it('tracks activity independently per agent while throttling bursts', () => {
-      vi.useFakeTimers();
-      const now = Date.now();
-      vi.setSystemTime(now);
-
-      seedAgent({ id: 'a_one' });
-      seedAgent({ id: 'a_two' });
-
-      getState().recordActivity('a_one');
-
-      vi.advanceTimersByTime(50);
-      getState().recordActivity('a_one');
-      getState().recordActivity('a_two');
-
-      expect(getState().agentActivity).toEqual({
-        a_one: now,
-        a_two: now + 50,
-      });
-
-      vi.advanceTimersByTime(50);
-      expect(getState().agentActivity).toEqual({
-        a_one: now + 100,
-        a_two: now + 50,
-      });
-    });
-
-    it('cancels pending trailing updates when an agent is removed', () => {
-      vi.useFakeTimers();
-      const now = Date.now();
-      vi.setSystemTime(now);
-
-      seedAgent({ id: 'a_removed' });
-
-      getState().recordActivity('a_removed');
-
-      vi.advanceTimersByTime(50);
-      getState().recordActivity('a_removed');
-
-      getState().removeAgent('a_removed');
-      vi.advanceTimersByTime(50);
-
-      expect(getState().agents['a_removed']).toBeUndefined();
-      expect(getState().agentActivity['a_removed']).toBeUndefined();
-    });
-  });
-
   describe('toolVerb (tested via handleHookEvent)', () => {
     it('tool verb from event is used as message', () => {
       const mappings: Record<string, string> = {
@@ -819,7 +746,6 @@ describe('agentStore', () => {
         activeAgentId: 'a_cleanup',
         agentSettingsOpenFor: 'a_cleanup',
         deleteDialogAgent: 'a_cleanup',
-        agentActivity: { a_cleanup: 10, keep: 20 },
         agentSpawnedAt: { a_cleanup: 11, keep: 21 },
         agentTerminalAt: { a_cleanup: 12, keep: 22 },
         agentDetailedStatus: {
@@ -833,7 +759,6 @@ describe('agentStore', () => {
 
       getState().removeAgent('a_cleanup');
 
-      expect(getState().agentActivity['a_cleanup']).toBeUndefined();
       expect(getState().agentSpawnedAt['a_cleanup']).toBeUndefined();
       expect(getState().agentTerminalAt['a_cleanup']).toBeUndefined();
       expect(getState().agentDetailedStatus['a_cleanup']).toBeUndefined();
@@ -844,7 +769,7 @@ describe('agentStore', () => {
       expect(getState().deleteDialogAgent).toBeNull();
       expect(getState().projectActiveAgent.proj_1).toBeUndefined();
       expect(getState().projectActiveAgent.proj_2).toBe('keep');
-      expect(getState().agentActivity.keep).toBe(20);
+      expect(getState().agentSpawnedAt.keep).toBe(21);
       expect(getState().agentIcons.keep).toBe('icon-keep');
     });
   });

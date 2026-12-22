@@ -47,8 +47,3 @@ export function registerActionsHandlers(): void {
     IPC.ACTIONS.HISTORY,
   ));
 }
-
-/** For tests. */
-export function _resetActionsHandlersForTesting(): void {
-  registered = false;
-}

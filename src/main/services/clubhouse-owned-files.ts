@@ -312,14 +312,6 @@ export async function withoutClubhouseOwnedChanges<T extends ChangedPath>(cwd: s
   return changes.filter((_, i) => !owned[i]);
 }
 
-/** Parse `git status --porcelain` lines into changed paths. */
-export function parsePorcelain(status: string): ChangedPath[] {
-  return porcelainLines(status).map((line) => ({
-    path: line.slice(3),
-    status: line.slice(0, 2).trim(),
-  }));
-}
-
 function porcelainLines(status: string): string[] {
   return status.split('\n').filter((line) => line.trim());
 }

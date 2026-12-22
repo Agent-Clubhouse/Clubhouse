@@ -210,10 +210,6 @@ export interface PermissionsConfig {
   deny?: string[];
 }
 
-export interface McpConfig {
-  mcpServers: Record<string, McpServerDef>;
-}
-
 export interface McpServerDef {
   command?: string;
   args?: string[];
@@ -1693,8 +1689,6 @@ export interface VersionHistoryEntry {
   releaseNotes: string;
 }
 
-export type VersionHistory = VersionHistoryEntry[];
-
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error' | 'fatal';
 
 export const LOG_LEVEL_PRIORITY: Record<LogLevel, number> = {
@@ -2098,14 +2092,6 @@ export interface AgentDetailedStatus {
   message: string;
   toolName?: string;
   timestamp: number;
-}
-
-export interface AnnexApprovalResponse {
-  type: 'permission_response';
-  agentId: string;
-  requestId: string;
-  approved: boolean;
-  reason?: string;
 }
 
 export interface WorktreeStatus {

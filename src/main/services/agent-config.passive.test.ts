@@ -12,7 +12,7 @@ vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./agent-system', () => ({ resolveOrchestrator: vi.fn() }));
 vi.mock('./agent-settings-service', () => ({ readProjectAgentDefaults: vi.fn(async () => ({})) }));
 vi.mock('./chat-idle-settings', () => ({ setAgentIdleSleep: vi.fn() }));
-import { addSessionEntry, auditRecovery, clearAgentConfigCache, getBackupInfo, getDurableConfig, getParentAgent, getSessionHistory, getWorktreeStatus, initializeDurableProjects, onAgentConfigChanged, peekCachedDurableConfig, listDurable, listHelpers, quarantineSession, restoreFromBackup, updateSessionId } from './agent-config';
+import { addSessionEntry, clearAgentConfigCache, getBackupInfo, getDurableConfig, getParentAgent, getSessionHistory, getWorktreeStatus, initializeDurableProjects, onAgentConfigChanged, peekCachedDurableConfig, listDurable, listHelpers, quarantineSession, restoreFromBackup, updateSessionId } from './agent-config';
 
 let project: string;
 let primary: string;
@@ -50,7 +50,6 @@ describe('passive durable reads and deliberate backup recovery (#3686)', () => {
     await listHelpers(project, saved.id);
     await getParentAgent(project, saved.id);
     await getWorktreeStatus(project, saved.id);
-    await auditRecovery(project, new Set());
     expect(await getBackupInfo(project)).toMatchObject({ recoveryRequired: true, backupAgents: [older] });
     expect(fs.readFileSync(primary, 'utf8')).toBe('{corrupt primary');
     expect(fs.readFileSync(backup, 'utf8')).toBe(JSON.stringify([older]));

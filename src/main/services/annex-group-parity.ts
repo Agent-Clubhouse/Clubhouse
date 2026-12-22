@@ -7,7 +7,7 @@ import { deliverWithRuntime } from './deliver-with-runtime';
  * lazily via dynamic import, bounding list/response sizes, redacting secrets,
  * and sanitizing embedded host paths. Reads never rewrite saved group data.
  */
-import { ANNEX_CONFIG_FORMAT_CONTRACTS, sanitizeEmbeddedPaths as sanitizeText } from './annex-config-format';
+import { sanitizeEmbeddedPaths as sanitizeText } from './annex-config-format';
 import type { GroupProjectRosterView } from '../../shared/group-project-roster';
 import {
   GROUP_CREATE_REQUEST_MISSING_MESSAGE,
@@ -819,6 +819,3 @@ export function createAnnexGroupParityHost(deps: AnnexGroupParityDeps = getDefau
 export function createDefaultAnnexGroupParityHost() {
   return createAnnexGroupParityHost(getDefaultDeps());
 }
-
-/** Formatting contract for this route family. */
-export const GroupParityFormatContract = ANNEX_CONFIG_FORMAT_CONTRACTS.groupParity;

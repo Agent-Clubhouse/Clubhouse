@@ -194,12 +194,6 @@ export function isKnownControllerHelper(agentId: string | undefined | null): boo
   return agents.get(agentId)?.controllerHelper === true;
 }
 
-/** True when `agentId` is a known observe-only Scribe pass helper (#4755). */
-export function isKnownScribeAgent(agentId: string | undefined | null): boolean {
-  if (!agentId) return false;
-  return agents.get(agentId)?.scribe === true;
-}
-
 let stop: (() => void) | null = null;
 
 /** Start feeding the bus. Reads every project once for the created and deleted baseline. */

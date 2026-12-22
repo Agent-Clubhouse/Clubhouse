@@ -117,7 +117,6 @@ export interface ManagedPluginPayload {
   bundleSha256: string;
   provenance: ManagedPluginProvenance;
 }
-export type ManagedPluginRevision = ManagedPluginPayload;
 
 export interface AssetPayloadByKind {
   mcp: McpAssetPayload;

@@ -14,10 +14,6 @@
  */
 export type HelperOwnershipState = 'working' | 'waiting_permission' | 'waiting_owner' | 'stuck' | 'idle' | 'asleep';
 
-export const HELPER_OWNERSHIP_STATES: readonly HelperOwnershipState[] = [
-  'working', 'waiting_permission', 'waiting_owner', 'stuck', 'idle', 'asleep',
-];
-
 export interface HelperOwnershipStatus {
   state: HelperOwnershipState;
   /** Epoch ms it has been in that state since, or null when unknown (nothing seen this run). */

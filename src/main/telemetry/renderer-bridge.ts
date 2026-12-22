@@ -161,10 +161,6 @@ export function onRendererReady(listener: (atMs: number, marks: RendererReadyMar
   return () => readyListeners.delete(listener);
 }
 
-export function getRendererReadyAt(): number | null {
-  return rendererReadyAt;
-}
-
 /** Handle one `telemetry:emit` batch from a renderer. */
 export function handleRendererEmit(sender: Pick<WebContents, 'id'>, raw: unknown): void {
   // Cheap exit while disabled: renderers shouldn't send, but never trust that.

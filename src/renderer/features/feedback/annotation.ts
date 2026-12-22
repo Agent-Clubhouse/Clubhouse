@@ -12,8 +12,6 @@ export const INKS = [
   { id: 'white', label: 'White', color: '#ffffff' },
 ] as const;
 
-export type InkColor = (typeof INKS)[number]['color'];
-
 export interface Point { x: number; y: number }
 
 export interface Stroke {

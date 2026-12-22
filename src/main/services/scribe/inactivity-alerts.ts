@@ -2077,12 +2077,6 @@ export function startScribeInactivityEngine(): () => void {
   };
 }
 
-export function registerScribeInactivityRule(rule: ScribeInactivityRule): () => void {
-  const engine = getScribeInactivityEngine();
-  engine.start();
-  return engine.registerRule(rule);
-}
-
 export function registerScribeInactivityAlerts(
   scribeId: string,
   defaultTargets: readonly ScribeTarget[],
@@ -2094,16 +2088,8 @@ export function registerScribeInactivityAlerts(
   return engine.registerScribeAlerts(scribeId, defaultTargets, alerts, label);
 }
 
-export function unregisterScribeInactivityRule(ruleId: string): boolean {
-  return singleton ? singleton.unregisterRule(ruleId) : false;
-}
-
 export function unregisterScribeInactivityRulesForScribe(scribeId: string): number {
   return singleton ? singleton.unregisterScribeRules(scribeId) : 0;
-}
-
-export function listScribeInactivityRules(): ScribeInactivityRule[] {
-  return singleton ? singleton.listRules() : [];
 }
 
 export function listPersistedScribeInactivityWaits(): PersistedInactivityWait[] {

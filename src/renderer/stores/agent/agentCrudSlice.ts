@@ -2,7 +2,6 @@ import { Agent, DurableAgentConfig } from '../../../shared/types';
 import { isDisposedAgent } from '../../../shared/agent-helpers';
 import { AgentCrudSlice, AgentState, GetAgentState, SetAgentState } from './types';
 import { isCreatingPlaceholderId, markFoundRunning, removeAgentsFromState } from './agentUtils';
-import { clearPendingActivityTimer } from './activityTimers';
 import { clearPendingQuickDeleteFallback } from './agentLifecycleSlice';
 import { parentLinkFields } from './parentLink';
 
@@ -94,7 +93,6 @@ export function createCrudSlice(set: SetAgentState, get: GetAgentState): AgentCr
     pendingRecovery: null,
 
     removeAgent: (id) => {
-      clearPendingActivityTimer(id);
       clearPendingQuickDeleteFallback(id);
       set((s) => removeAgentsFromState(s, [id]));
     },
@@ -312,7 +310,6 @@ export function createCrudSlice(set: SetAgentState, get: GetAgentState): AgentCr
         if (removed.length === 0 && added.length === 0 && !changed) return s;
         return { ...base, agents };
       });
-      for (const id of removed) clearPendingActivityTimer(id);
       if (added.length === 0) return;
       // One started right after it was created (e.g. by the Dispatcher) shows as running.
       try {

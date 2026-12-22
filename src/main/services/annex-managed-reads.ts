@@ -6,7 +6,7 @@
  * filesystem paths, redacting secrets/credentials, bounding response sizes,
  * and loading managed-agents / provider services lazily via dynamic import.
  */
-import { ANNEX_CONFIG_FORMAT_CONTRACTS, redactArgs, redactEnv, sanitizeDisplayPath, sanitizeEmbeddedPaths } from './annex-config-format';
+import { redactArgs, redactEnv, sanitizeDisplayPath, sanitizeEmbeddedPaths } from './annex-config-format';
 import * as path from 'path';
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import type {
@@ -598,6 +598,3 @@ export function createAnnexManagedReadsHost(deps: AnnexManagedReadsDeps = getDef
 export function createDefaultAnnexManagedReadsHost() {
   return createAnnexManagedReadsHost(getDefaultDeps());
 }
-
-/** Formatting contract for this route family. */
-export const ManagedReadsFormatContract = ANNEX_CONFIG_FORMAT_CONTRACTS.managedReads;

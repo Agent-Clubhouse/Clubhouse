@@ -15,8 +15,6 @@ import { wsHandlerSafeSend } from './eslint-rules/ws-handler-safe-send.mjs';
 import { VOICE_ARBITER_FORBIDDEN_IMPORT_REGEX, VOICE_CONSENT_ARBITER, VOICE_FORBIDDEN_CALLS, VOICE_FORBIDDEN_IMPORT_REGEX } from './eslint-rules/voice-approval-boundary.mjs';
 
 const builtinHostImportAllowlist = new Set([
-  'src/renderer/plugins/builtin/agent-queue/main.ts',
-  'src/renderer/plugins/builtin/agent-queue/AgentQueueCanvasWidget.tsx',
   'src/renderer/plugins/builtin/browser/BrowserCanvasWidget.tsx',
   'src/renderer/plugins/builtin/canvas/AgentCanvasView.tsx',
   'src/renderer/plugins/builtin/canvas/CanvasView.tsx',
@@ -65,11 +63,6 @@ const builtinHostImportAllowlist = new Set([
   'src/renderer/plugins/builtin/group-project/GroupProjectPanelSidebar.tsx',
   'src/renderer/plugins/builtin/group-project/main.ts',
   'src/renderer/plugins/builtin/group-project/useGroupProjectContext.ts',
-  'src/renderer/plugins/builtin/hub/AgentPicker.tsx',
-  'src/renderer/plugins/builtin/hub/CrossProjectAgentPicker.tsx',
-  'src/renderer/plugins/builtin/hub/HubPane.tsx',
-  'src/renderer/plugins/builtin/hub/main.ts',
-  'src/renderer/plugins/builtin/sessions/main.ts',
   'src/renderer/plugins/builtin/terminal/TerminalCanvasWidget.tsx',
 ]);
 

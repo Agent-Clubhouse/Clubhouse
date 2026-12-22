@@ -45,8 +45,3 @@ export function getInstallKind(): Promise<InstallKind> {
   if (!cached) cached = detect().catch(() => 'linux_other' as const);
   return cached;
 }
-
-/** Test-only reset. */
-export function _resetInstallKindForTests(): void {
-  cached = null;
-}

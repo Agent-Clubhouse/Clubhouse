@@ -14199,27 +14199,6 @@ function startSnapshotBuild(): void {
   });
 }
 
-/**
- * Run a recovery audit for all projects — compares running agents (in the
- * agent registry) against disk configs. Logs discrepancies as warnings.
- *
- * Call after server start or after a batch of agents are woken to validate
- * that the in-memory state matches persistent storage.
- */
-export async function runRecoveryAudit(): Promise<void> {
-  const projects = await projectStore.list();
-  const runningRegistrations = agentRegistry.getAllRegistrations();
-  const runningIds = new Set(runningRegistrations.keys());
-
-  appLog('core:annex', 'info', 'Running post-recovery audit', {
-    meta: { projectCount: projects.length, runningAgentCount: runningIds.size },
-  });
-
-  for (const proj of projects) {
-    await agentConfig.auditRecovery(proj.path, runningIds);
-  }
-}
-
 /** Broadcast theme change to all connected WS clients. */
 export function broadcastThemeChanged(): void {
   broadcastWs({ type: 'theme:changed', payload: { ...getThemeColors(), terminalColors: getTerminalColors() } });
@@ -14672,11 +14651,6 @@ export function connectedPeerFingerprints(): Set<string> {
 /** Phones paired for this session only: listed with the other devices, and gone when Annex stops. */
 export function sessionOnlyPeers(): AnnexPeer[] {
   return [...mobileSessionPeers.values()];
-}
-
-/** Get the auth type of a WebSocket connection. Used by protocol V2 to gate control messages. */
-export function getWsAuthType(ws: WebSocket): WsAuthType {
-  return wsAuthTypes.get(ws) || 'bearer';
 }
 
 /** @internal Exposed for testing only. */

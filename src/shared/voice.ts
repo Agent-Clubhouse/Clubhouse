@@ -292,9 +292,6 @@ export const GPT_LIVE_DESCRIPTOR: GptLiveDescriptor = Object.freeze({
 /** The voice backend this build uses. */
 export const VOICE_BACKEND: GptLiveDescriptor = GPT_LIVE_DESCRIPTOR;
 
-/** Seconds of silence before the backend puts a session in standby. */
-export const VOICE_STANDBY_AFTER_S = VOICE_BACKEND.standbyAfterS;
-
 /** A call that stays in standby (no speech) this many minutes ends. Clubhouse's rule, for any backend. */
 export const VOICE_STANDBY_END_MINUTES = 5;
 
@@ -629,12 +626,6 @@ export function isVoiceStartResult(value: unknown): value is VoiceStartResult {
   if (v.ok === true) return Object.keys(v).length === 3 && isString(v.sessionId) && isString(v.answerSdp);
   return v.ok === false && Object.keys(v).length === 3 && isString(v.message)
     && (VOICE_START_ERROR_CODES as readonly unknown[]).includes(v.code);
-}
-
-export function isVoiceSessionEnded(value: unknown): value is VoiceSessionEnded {
-  if (!value || typeof value !== 'object') return false;
-  const v = value as Record<string, unknown>;
-  return Object.keys(v).length === 2 && isString(v.sessionId) && (VOICE_END_REASONS as readonly unknown[]).includes(v.reason);
 }
 
 /** Whether a live call is talking or waiting quietly in the backend's cheaper standby. */

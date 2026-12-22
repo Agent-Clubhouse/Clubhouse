@@ -27,8 +27,6 @@ import {
 } from '../indicator-v2/indicator-v2-state';
 import { COSMIC_ORBITAL_SPEC } from '../../../../../shared/voice/cosmic-orbital-spec';
 
-export const COSMIC_V3_CONTRACT_VERSION = 'cosmic-v3-1208';
-
 /**
  * Exponential time constant (seconds of visual time) for per-mote orbital
  * morphing between states. Driven by `visualDt` so Reduce Motion (0.22x)

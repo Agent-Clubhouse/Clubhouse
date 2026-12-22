@@ -172,10 +172,6 @@ function isKind(kind: string): kind is ManagedPartKind {
   return (KINDS as string[]).includes(kind);
 }
 
-export function emptySetup(): ManagedAgentSetup {
-  return { version: 1, blocks: [], skills: [], mcps: [], plugins: [] };
-}
-
 /**
  * The Clubhouse MCP part is in every managed setup and template, first, and
  * can't be left out: the Clubhouse MCP always runs (the maintainer, 2026-11-07).
@@ -2477,10 +2473,6 @@ function refuseSkillFolderClash(skills: Array<{ name: string; skillName: string 
 /** A retired built-in part (D71): its name is free for new parts, since nothing lists it. */
 function isRetiredBuiltin(entry: CatalogEntry): boolean {
   return entry.source.kind === 'builtin' && BUILTINS.get(entry.id)?.retired === true;
-}
-
-export function isBuiltinPart(id: string): boolean {
-  return BUILTINS.has(id);
 }
 
 export function builtinPart(id: string): BuiltinPart | undefined {

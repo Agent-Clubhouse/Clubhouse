@@ -51,13 +51,6 @@ export interface JsonRpcResponse {
   error?: { code: number; message: string; data?: unknown };
 }
 
-/** MCP JSON-RPC notification (no id). */
-export interface JsonRpcNotification {
-  jsonrpc: '2.0';
-  method: string;
-  params?: Record<string, unknown>;
-}
-
 /** MCP hints describe possible effects, never authorization or approval policy. */
 export interface McpToolAnnotations {
   readOnlyHint: boolean;
@@ -106,11 +99,3 @@ export type McpToolHandler = (
   agentId: string,
   args: Record<string, unknown>,
 ) => Promise<McpToolResult>;
-
-/** A registered tool with its definition and handler. */
-export interface RegisteredTool {
-  definition: McpToolDefinition;
-  handler: McpToolHandler;
-  /** Which target kind this tool belongs to (for scoping). */
-  targetKind: BindingTargetKind;
-}

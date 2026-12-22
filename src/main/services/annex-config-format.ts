@@ -85,4 +85,3 @@ export const ANNEX_CONFIG_FORMAT_CONTRACTS = {
     secrets: 'secret values; names additionally use device-name character rules; no flag/env key pass',
   },
 } as const;
-export type AnnexConfigFormatRoute = keyof typeof ANNEX_CONFIG_FORMAT_CONTRACTS;

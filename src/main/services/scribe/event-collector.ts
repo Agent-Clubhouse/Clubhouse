@@ -2097,14 +2097,6 @@ export function unregisterScribeTargets(id: string): boolean {
   return singleton ? singleton.unregisterTargets(id) : false;
 }
 
-export function hasActiveScribeTargets(): boolean {
-  return singleton ? singleton.hasActiveRegistrations() : false;
-}
-
-export function listScribeRegistrations(): ScribeTargetRegistration[] {
-  return singleton ? singleton.listRegistrations() : [];
-}
-
 export function readScribeEvents(options?: ReadScribeEventsOptions): ReadScribeEventsResult {
   return getScribeEventCollector().readEvents(options);
 }
@@ -2146,11 +2138,6 @@ export function readObservedEventsForCaller(
   };
 }
 
-export async function pollScribeRemoteTargetsNow(): Promise<void> {
-  if (!singleton) return;
-  await singleton.pollRemoteTargetsNow();
-}
-
 export function onScribeCollectedEvent(listener: (event: ScribeCollectedEvent) => void): () => void {
   return getScribeEventCollector().onCollectedEvent(listener);
 }
@@ -2166,11 +2153,6 @@ export async function captureHelperSnapshotBeforeDispose(
 ): Promise<ScribeHelperSnapshotEvent | null> {
   if (!singleton || !singleton.hasActiveRegistrations()) return null;
   return singleton.captureHelperSnapshotBeforeDispose(projectPath, agent, checks);
-}
-
-export async function flushScribePendingSnapshots(): Promise<void> {
-  if (!singleton) return;
-  await singleton.flushPendingSnapshots();
 }
 
 export function _resetScribeEventCollectorForTesting(): void {

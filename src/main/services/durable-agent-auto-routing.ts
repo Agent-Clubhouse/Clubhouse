@@ -46,10 +46,6 @@ export function noteDurableAgentAutoSwitch(agentId: string, now = Date.now()): v
   lastAutoSwitchAt.set(agentId, now);
 }
 
-export function getLastDurableAgentAutoSwitchAt(agentId: string): number | undefined {
-  return lastAutoSwitchAt.get(agentId);
-}
-
 export function _resetDurableAgentAutoRoutingForTesting(): void {
   lastAutoSwitchAt.clear();
 }

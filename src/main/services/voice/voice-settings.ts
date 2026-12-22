@@ -89,11 +89,6 @@ export function readVoiceChoices(): VoiceChoices {
   };
 }
 
-/** Save a provider choice, and that provider's voice when given. Ids only; checked by the caller against what's offered. */
-export async function saveVoiceChoice(provider: string, voice?: string): Promise<VoiceChoices> {
-  return saveVoiceChoices({ provider, voice });
-}
-
 /**
  * Save the validated non-secret Azure Foundry resource endpoint (or clear it
  * with ''), and the tenant ID when given ('' clears it). Nothing is saved if

@@ -418,9 +418,6 @@ function displayField<T>(key: 'globalHelperCap' | 'controllerHelperCap' | 'autoH
 export function readGlobalHelperCapForDisplay(options: { receipts?: DisplayReceipt[] } = {}): DisplayValue<number> {
   return displayField('globalHelperCap', DEFAULT_GLOBAL_HELPER_CAP, validCap, options);
 }
-export function readControllerHelperCapForDisplay(options: { receipts?: DisplayReceipt[] } = {}): DisplayValue<number> {
-  return displayField('controllerHelperCap', DEFAULT_CONTROLLER_HELPER_CAP, validCap, options);
-}
 export function readAutoHelpersForDisplay(options: { receipts?: DisplayReceipt[] } = {}): DisplayValue<boolean> {
   return displayField('autoHelpers', false, (value): value is boolean => typeof value === 'boolean', options);
 }

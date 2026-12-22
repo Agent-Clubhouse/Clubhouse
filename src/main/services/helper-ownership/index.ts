@@ -6,15 +6,10 @@
  * deletes an agent.
  */
 
-import { startOwnerDelivery, stopOwnerDelivery } from './owner-delivery';
-import { startHelperTapWatcher, stopHelperTapWatcher } from './helper-tap-watcher';
+import { startOwnerDelivery } from './owner-delivery';
+import { startHelperTapWatcher } from './helper-tap-watcher';
 
 export function startHelperOwnership(): void {
   startOwnerDelivery();
   startHelperTapWatcher();
-}
-
-export function stopHelperOwnership(): void {
-  stopHelperTapWatcher();
-  stopOwnerDelivery();
 }

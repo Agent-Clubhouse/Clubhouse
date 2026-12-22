@@ -79,13 +79,11 @@ function resetStores() {
     agents: { [defaultAgent.id]: defaultAgent },
     activeAgentId: defaultAgent.id,
     agentIcons: {},
-    agentActivity: {},
     spawnQuickAgent: vi.fn(),
     spawnDurableAgent: vi.fn(),
     loadDurableAgents: vi.fn(),
     deleteDialogAgent: null,
     reorderAgents: vi.fn(),
-    recordActivity: vi.fn(),
     setActiveAgent: vi.fn(),
   });
   useProjectStore.setState({
@@ -494,7 +492,6 @@ describe('AgentList child agent grouping', () => {
         [orphanQuick.id]: orphanQuick,
       },
       activeAgentId: durable.id,
-      agentActivity: {},
     });
 
     render(<AgentList />);
@@ -516,7 +513,6 @@ describe('AgentList child agent grouping', () => {
     useAgentStore.setState({
       agents: { [durable.id]: durable },
       activeAgentId: durable.id,
-      agentActivity: {},
     });
 
     const childCompleted: CompletedQuickAgent = {
@@ -560,7 +556,6 @@ describe('AgentList child agent grouping', () => {
     useAgentStore.setState({
       agents: { [durable.id]: durable },
       activeAgentId: durable.id,
-      agentActivity: {},
     });
 
     const base = {
@@ -614,18 +609,6 @@ describe('AgentList onData throttle', () => {
   it('records activity immediately on first onData call', () => {
     render(<AgentList />);
     act(() => { onDataCallback('agent-1'); });
-    expect(activityTimestamps['agent-1']).toBeDefined();
-  });
-
-  it('does not trigger store recordActivity from PTY data', () => {
-    const recordActivitySpy = vi.fn();
-    useAgentStore.setState({ recordActivity: recordActivitySpy });
-
-    render(<AgentList />);
-    act(() => { onDataCallback('agent-1'); });
-
-    // Activity is tracked in module-level map, NOT the Zustand store
-    expect(recordActivitySpy).not.toHaveBeenCalled();
     expect(activityTimestamps['agent-1']).toBeDefined();
   });
 

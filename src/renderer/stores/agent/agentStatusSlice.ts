@@ -7,27 +7,12 @@ import {
   STALE_THRESHOLD_MS,
   COMPLETED_QUICK_AGENT_RETENTION_MS,
   MAX_COMPLETED_QUICK_AGENTS,
-  ACTIVITY_UPDATE_THROTTLE_MS,
-  MAX_ACTIVITY_ENTRIES,
   protectedAgentIds,
   removeAgentsFromState,
 } from './agentUtils';
-import { pendingActivityTimers, clearPendingActivityTimer, clearPendingActivityTimers } from './activityTimers';
 
 export function createStatusSlice(set: SetAgentState, get: GetAgentState): AgentStatusSlice {
-  const commitActivity = (id: string, timestamp: number) => {
-    set((s) => {
-      if (!s.agents[id]) return s;
-      const previous = s.agentActivity[id];
-      if (previous !== undefined && timestamp <= previous) return s;
-      return {
-        agentActivity: { ...s.agentActivity, [id]: timestamp },
-      };
-    });
-  };
-
   return {
-    agentActivity: {},
     agentSpawnedAt: {},
     agentTerminalAt: {},
     agentDetailedStatus: {},
@@ -225,7 +210,6 @@ export function createStatusSlice(set: SetAgentState, get: GetAgentState): Agent
 
     /** Periodic cleanup for stale detailed statuses and lingering completed quick agents */
     clearStaleStatuses: () => {
-      const prunedQuickIds = new Set<string>();
       set((state) => {
         const now = Date.now();
         let workingState = state;
@@ -279,26 +263,18 @@ export function createStatusSlice(set: SetAgentState, get: GetAgentState): Agent
         if (quickIdsToRemove.size === 0) {
           result = changed ? { agentDetailedStatus: updated } : {};
         } else {
-          for (const agentId of quickIdsToRemove) {
-            prunedQuickIds.add(agentId);
-          }
           result = removeAgentsFromState(workingState, quickIdsToRemove) as Partial<AgentState>;
         }
 
-        // Phase 3: Evict orphaned activity/spawn/terminal entries for agents
-        // that no longer exist, and cap agentActivity at MAX_ACTIVITY_ENTRIES.
+        // Phase 3: Evict orphaned spawn/terminal entries for agents that no longer exist.
         const currentAgents = result.agents ?? state.agents;
         const currentAgentIds = new Set(Object.keys(currentAgents));
 
-        const currentActivity = result.agentActivity ?? state.agentActivity;
         const currentSpawnedAt = result.agentSpawnedAt ?? state.agentSpawnedAt;
         const currentTerminalAt = result.agentTerminalAt ?? state.agentTerminalAt;
 
-        // Find orphaned IDs across all three maps
+        // Find orphaned IDs across both maps
         const orphanedIds = new Set<string>();
-        for (const id of Object.keys(currentActivity)) {
-          if (!currentAgentIds.has(id)) orphanedIds.add(id);
-        }
         for (const id of Object.keys(currentSpawnedAt)) {
           if (!currentAgentIds.has(id)) orphanedIds.add(id);
         }
@@ -307,59 +283,12 @@ export function createStatusSlice(set: SetAgentState, get: GetAgentState): Agent
         }
 
         if (orphanedIds.size > 0) {
-          result.agentActivity = omitRecordKeys(currentActivity, orphanedIds);
           result.agentSpawnedAt = omitRecordKeys(currentSpawnedAt, orphanedIds);
           result.agentTerminalAt = omitRecordKeys(currentTerminalAt, orphanedIds);
-          for (const id of orphanedIds) prunedQuickIds.add(id);
-        }
-
-        // Cap agentActivity at MAX_ACTIVITY_ENTRIES (LRU by timestamp)
-        const activity = result.agentActivity ?? currentActivity;
-        const activityKeys = Object.keys(activity);
-        if (activityKeys.length > MAX_ACTIVITY_ENTRIES) {
-          const sorted = activityKeys.sort((a, b) => (activity[b] ?? 0) - (activity[a] ?? 0));
-          const toEvict = new Set(sorted.slice(MAX_ACTIVITY_ENTRIES));
-          result.agentActivity = omitRecordKeys(activity, toEvict);
         }
 
         return Object.keys(result).length > 0 ? result : state;
       });
-      clearPendingActivityTimers(prunedQuickIds);
-    },
-
-    recordActivity: (id) => {
-      const state = get();
-      if (!state.agents[id]) {
-        clearPendingActivityTimer(id);
-        return;
-      }
-
-      const now = Date.now();
-      const last = state.agentActivity[id] ?? 0;
-      const elapsed = now - last;
-
-      if (elapsed >= ACTIVITY_UPDATE_THROTTLE_MS) {
-        clearPendingActivityTimer(id);
-        commitActivity(id, now);
-        return;
-      }
-
-      if (pendingActivityTimers.has(id)) {
-        return;
-      }
-
-      const delay = ACTIVITY_UPDATE_THROTTLE_MS - elapsed;
-      const timer = setTimeout(() => {
-        pendingActivityTimers.delete(id);
-        commitActivity(id, Date.now());
-      }, delay);
-      pendingActivityTimers.set(id, timer);
-    },
-
-    isAgentActive: (id) => {
-      const last = get().agentActivity[id];
-      if (!last) return false;
-      return Date.now() - last < 3000;
     },
   };
 }

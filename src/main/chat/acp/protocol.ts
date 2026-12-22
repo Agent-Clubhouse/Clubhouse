@@ -231,7 +231,6 @@ export type SessionUpdate =
 
 export interface SessionNotification { sessionId: string; update: SessionUpdate | { sessionUpdate: string } }
 
-export interface PromptRequest { sessionId: string; prompt: ContentBlock[] }
 export interface PromptResponse { stopReason: StopReason }
 
 export interface PermissionOption { optionId: string; name: string; kind: PermissionOptionKind }

@@ -1,5 +1,4 @@
 import type { ReactNode } from 'react';
-import { RESERVED_APP_VIEW_IDS } from '../../shared/manifest-validator';
 
 /**
  * Entries in the sidebar's app row that the app itself provides, beside the
@@ -48,8 +47,3 @@ export const CHROME_CORE_APP_ITEMS: readonly CoreAppItem[] = [
 export const coreAppItemFor = (id: string): CoreAppItem | undefined => CORE_APP_ITEMS.find((item) => item.id === id);
 
 export const chromeCoreAppItemFor = (id: string): CoreAppItem | undefined => CHROME_CORE_APP_ITEMS.find((item) => item.id === (id === CANVAS_HUB_VIEW_ID ? CANVAS_VIEW_ID : id));
-
-/** Whether an app view id belongs to the app, so no plugin can take it. The manifest validator enforces the same list. */
-export function isReservedAppViewId(id: string): boolean {
-  return RESERVED_APP_VIEW_IDS.includes(id);
-}

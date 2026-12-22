@@ -40,9 +40,6 @@ const BASE_DEFAULT_IDS = BASE_DEFAULT_PLUGIN_IDS;
 /** Canvas sub-plugin IDs — hidden from the plugin list unless canvas is enabled. */
 export const CANVAS_SUB_PLUGIN_IDS: ReadonlySet<string> = new Set(['group-project', 'sticky-note']);
 
-/** Canvas sub-plugin IDs that are always loaded (not behind experimental flags). */
-export const STABLE_CANVAS_SUB_PLUGIN_IDS: ReadonlySet<string> = new Set(['group-project', 'sticky-note']);
-
 export function getBuiltinPlugins(experimentalFlags: ExperimentalFlags = {}): BuiltinPlugin[] {
   const plugins: BuiltinPlugin[] = [
     { manifest: terminalManifest, module: terminalModule },

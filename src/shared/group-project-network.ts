@@ -183,8 +183,6 @@ export type WriteOp =
   | { op: 'ensureChannels' }
   | { op: 'ensureInbox'; agentName: string; address: string };
 
-export type WriteOpName = WriteOp['op'];
-
 /** Who asked for a write: an agent on the sending computer, or the person. */
 export interface WriteAuthor {
   agentId?: string;

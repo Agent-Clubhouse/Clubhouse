@@ -314,7 +314,7 @@ Addresses are host-relative machine-qualified agent addresses (#3063): an
 agent on the host machine is its bare id, and one on another machine is
 `<id>@<fingerprint>`. This machine's own qualified address is stored in its
 bare form. The same address twice is refused. Names are display only, so two
-agents with the same name stay distinct. `memberAddress` and `sameMember` are in
+agents with the same name stay distinct. `memberAddress` is in
 `src/shared/group-project-members.ts`.
 
 Inbox channels record the address that owns them (`inboxOwners` in
