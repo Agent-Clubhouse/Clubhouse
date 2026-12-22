@@ -73,7 +73,7 @@ Federated `hand_off_request` is separate from ordinary news. Its receiving reque
 
 Sender grants, connection switches and peer membership are checked again before each attempt. Refusal, expiry and indeterminate delivery produce a durable pending sender notice and a sender-owned `action_history` receipt (`id: annex-delivery:<delivery_id>`), never an executable Action. Native notice correlation avoids repeating a notice already recorded in the current chat transcript; PTY notice acceptance does not prove a model read it.
 
-Both desktops need delivery protocol version 1 (atomic claim/receipt, boundary `runtime-accepted`). Before every attempt, the sender negotiates it over pinned-member `POST /api/v1/network/agent-delivery-capabilities`; no positive capability cache survives a downgrade. Unsupported peers are explicitly refused before input, with an update-required history/notice; a lost capability answer safely retries before any input. A legacy transport-only HTTP 200 is indeterminate with `missing_durable_receipt` and is never automatically resent. Pending entries migrated from the old outbox are also quarantined: their earlier acceptance cannot be proven. Inspect those targets before creating new work.
+Both desktops need delivery protocol version 1 (atomic claim/receipt, boundary `runtime-accepted`). The sender negotiates it over pinned-member `POST /api/v1/network/agent-delivery-capabilities`, once per connection: durable delivery, group calls, wake grants and held messages share that answer (#5526). Only a 200 or a 404 is kept, and only until the connection ends, so no positive capability cache survives a downgrade; a 503 (delivery store not readable) or a lost answer is asked again on the next attempt. Unsupported peers are explicitly refused before input, with an update-required history/notice; a lost capability answer safely retries before any input. A legacy transport-only HTTP 200 is indeterminate with `missing_durable_receipt` and is never automatically resent. Pending entries migrated from the old outbox are also quarantined: their earlier acceptance cannot be proven. Inspect those targets before creating new work.
 
 A `POST /api/v1/network/agent-call` body the receiver cannot classify is treated as guarded (#4131). A body that is not a JSON object, is over the size limit, does not parse as an agent call, or carries any `group` field gets no replayable answer: a retry gets `replay_unavailable`, it is never part of a bulk response, and its reply goes out as a private JSON response. Unclassifiable means guarded, so such a body never becomes a replayable answer. This is by design.
 
@@ -375,7 +375,10 @@ following group-project replication and delivery capability negotiation:
 The request contains `version: 1`, optional `records`, an optional `after` cursor,
 and optional `read: false` for a publication without a response page. A read
 returns `version`, `records`, and `next` when another page remains. Peers without
-the capability are skipped. Changes push to connected members; connect and
+the capability are skipped. A peer whose open control connection agreed to
+`replicated-sets-v1` serves this set, linked project state and federation
+controllers at version 1, so the capability request is skipped (#5526); without
+that agreement it is sent as before. Changes push to connected members; connect and
 reconnect push and pull for catch-up. `/network` remains membership-only; its
 socket protocol is unchanged. Phones and one-to-one controller pairings cannot
 use these member replication routes.

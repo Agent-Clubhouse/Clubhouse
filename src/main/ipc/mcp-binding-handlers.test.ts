@@ -267,6 +267,7 @@ import { resetAllSettingsStoresForTests } from '../services/settings-store';
 import type { AnnexPeer } from '../../shared/types';
 import { readActionsForRemoteCaller } from '../services/annex-actions-read';
 import * as annexClient from '../services/annex-client';
+import * as annexControl from '../services/annex-control';
 import { runAgentToolForRemoteCaller } from '../services/clubhouse-mcp/tool-registry';
 import { authorizeQueuedAnnexCall, readProjectsForRemoteCaller, reportAnnexDeliveryFailure } from '../services/annex-agent-call-host';
 import * as projectStore from '../services/project-store';
@@ -424,6 +425,23 @@ describe('mcp-binding-handlers registration', () => {
     const receiptGet = vi.spyOn(annexClient, 'requestDirectCallReceipt').mockResolvedValue({ callId: receiptQuery.callId, state: 'pending', receiptAt: new Date().toISOString() });
     await transport.readDeliveryReceipt!('selected-host', receiptQuery);
     expect(receiptGet).toHaveBeenCalledWith('selected-host', receiptQuery); expect(post).not.toHaveBeenCalled();
+    const durable = vi.spyOn(annexClient, 'supportsDurableDelivery').mockResolvedValue(true);
+    expect(await transport.supportsDurableDelivery('selected-host')).toBe(true);
+    expect(durable).toHaveBeenCalledExactlyOnceWith('selected-host'); expect(post).not.toHaveBeenCalled();
+    durable.mockRestore();
+    const agreed = vi.spyOn(annexControl, 'peerAgreedFeature').mockImplementation((machine, feature) => machine === 'selected-host' && feature === 'replicated-sets-v1');
+    for (const { peerAgreedFeature } of [
+      vi.mocked(startProjectLinksNetwork).mock.calls[0][0].transport,
+      vi.mocked(startLinkedProjectStateNetwork).mock.calls[0][0].transport,
+      vi.mocked(startFederationControllerNetwork).mock.calls[0][0].transport,
+      vi.mocked(startGroupProjectNetwork).mock.calls[0][0].transport,
+    ]) {
+      if (!peerAgreedFeature) throw new Error('The feature lookup is not wired');
+      expect(peerAgreedFeature('selected-host', 'replicated-sets-v1')).toBe(true);
+      expect(peerAgreedFeature('selected-host', 'group-remote-create-v1')).toBe(false);
+      expect(peerAgreedFeature('other-host', 'replicated-sets-v1')).toBe(false);
+    }
+    agreed.mockRestore();
     await transport.post('selected-host', '/api/v1/network/agent-call', { tool: 'get_status' });
     expect(post.mock.calls[0]).toEqual(['selected-host', '/api/v1/network/agent-call', { tool: 'get_status' }]);
     expect(authorizeQueuedCall).toBe(authorizeQueuedAnnexCall);
@@ -1037,6 +1055,7 @@ describe('Dispatcher presence transport', () => {
       vi.spyOn(annexMembership, 'ownPairing').mockReturnValue(undefined),
       vi.spyOn(annexSettings, 'networkEnabled').mockReturnValue(!pausedHere),
       vi.spyOn(annexClient, 'canReachMachine').mockImplementation(() => reachable),
+      vi.spyOn(annexClient, 'supportsDurableDelivery').mockResolvedValue(true),
       vi.spyOn(annexClient, 'onMachineReachable').mockImplementation(listener => {
         reconnect.add(listener);
         return () => { reconnect.delete(listener); };
@@ -1048,9 +1067,6 @@ describe('Dispatcher presence transport', () => {
       }),
     ];
     const post = vi.spyOn(annexClient, 'postToMachine').mockImplementation(async (_machine, path, body) => {
-      if (path === '/api/v1/network/agent-delivery-capabilities') {
-        return { status: 200, body: { deliveryVersion: 1, receiptBoundary: 'runtime-accepted' } };
-      }
       if (path === '/api/v1/network/agent-call') {
         return { status: 200, body: {
           result: { content: [{ type: 'text', text: 'Delivered' }] },

@@ -61,6 +61,37 @@ describe('#4012 hello intersection with legacy and current feature profiles', ()
   }
 });
 
+describe('#5526 capability features follow the current connection', () => {
+  const features = ['replicated-sets-v1', 'group-remote-create-v1'] as const;
+  const older = CONTROL_FEATURES.filter((feature) => !features.some((added) => added === feature));
+  const fingerprint = 'aa:bb:cc:dd';
+  const agreed = () => features.map((feature) => control.peerAgreedFeature(fingerprint, feature));
+  for (const direction of ['in', 'out'] as const) {
+    it.each([
+      { name: 'downgrade', first: [...CONTROL_FEATURES], second: older },
+      { name: 'upgrade', first: older, second: [...CONTROL_FEATURES] },
+    ])(`${direction}: a reconnect after a peer $name uses only the new hello`, ({ first, second }) => {
+      const connect = (offered: string[]) => {
+        const ws = new Socket();
+        control._attachForTesting(ws as never, fingerprint, 'PIN', direction);
+        expect(agreed()).toEqual([false, false]);
+        if (direction === 'out') control._sendHelloForTesting(fingerprint);
+        ws.deliver({ v: 1, type: 'hello', features: offered });
+        expect(ws.readyState).toBe(1);
+        return ws;
+      };
+      const has = (offered: string[]) => features.map((feature) => offered.includes(feature));
+      control.setInboundAuthority({ accept: () => ({ ok: false, status: 401, error: 'unauthorized', message: '' }), stillAllowed: () => true });
+      const ws = connect(first);
+      expect(agreed()).toEqual(has(first));
+      ws.close();
+      expect(agreed()).toEqual([false, false]);
+      connect(second);
+      expect(agreed()).toEqual(has(second));
+    });
+  }
+});
+
 // Range profiles are synthetic; all frames still use control transport v1.
 describe('#5475 contract-range overlap and legacy fallback', () => {
   beforeEach(() => control.setInboundAuthority({

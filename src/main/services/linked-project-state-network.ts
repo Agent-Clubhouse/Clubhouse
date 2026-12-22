@@ -11,7 +11,7 @@ import { receiveReplica, replicaCapabilities, startReplicaNetwork, type ReplicaN
 
 export const LINKED_PROJECT_STATE_REPLICA: ReplicaSpec<LinkedProjectStateRecord> = {
   noun: 'linked project state', plural: 'linked project state',
-  capabilitiesPath: LINKED_PROJECT_STATE_CAPABILITIES_PATH, syncPath: LINKED_PROJECT_STATE_SYNC_PATH,
+  capabilitiesPath: LINKED_PROJECT_STATE_CAPABILITIES_PATH, controlFeature: 'replicated-sets-v1', syncPath: LINKED_PROJECT_STATE_SYNC_PATH,
   pageSize: LINKED_PROJECT_STATE_PAGE_SIZE, maxRecords: LINKED_PROJECT_STATE_MAX_RECORDS,
   parse: parseLinkedStateRecords,
   parseIncoming: (raw, max) => parseIncomingLinkedStateRecords(raw, max),

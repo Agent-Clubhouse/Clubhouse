@@ -1480,6 +1480,75 @@ describe('annex-client', () => {
       await expect(annexClient.supportsHeldAgentMessages(fingerprint)).resolves.toBe(expected);
       expect(https.request).not.toHaveBeenCalled();
     });
+    describe('one delivery negotiation per connection (#5526)', () => {
+      const full = { deliveryVersion: 1, receiptBoundary: 'runtime-accepted', groupCallVersion: 1, wakeGrantVersion: 1, heldMessageVersion: 1 };
+      const reply = (status: number, body: unknown = {}) => ({ status, headers: {}, body: Buffer.from(JSON.stringify(body)) });
+      const all = () => Promise.all([
+        annexClient.supportsDurableDelivery(fingerprint), annexClient.supportsGroupAgentCalls(fingerprint),
+        annexClient.supportsAgentWakeGrants(fingerprint), annexClient.supportsHeldAgentMessages(fingerprint),
+      ]);
+      const requests = () => vi.mocked(annexControl.request).mock.calls.length;
+
+      it('shares one request between all four checks, at once and afterwards', async () => {
+        let answer!: (response: ReturnType<typeof reply>) => void;
+        vi.mocked(annexControl.request).mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+        const first = all();
+        await vi.waitFor(() => expect(answer).toBeTypeOf('function'));
+        answer(reply(200, full));
+        await expect(first).resolves.toEqual([true, true, true, true]);
+        await expect(all()).resolves.toEqual([true, true, true, true]);
+        await expect(annexClient.supportsDurableDelivery(fingerprint.toUpperCase())).resolves.toBe(true);
+        expect(requests()).toBe(1);
+      });
+
+      it('reads each contract on its own from the shared answer', async () => {
+        vi.mocked(annexControl.request).mockResolvedValueOnce(reply(200, { deliveryVersion: 1, receiptBoundary: 'runtime-accepted', wakeGrantVersion: 1 }));
+        await expect(all()).resolves.toEqual([true, false, true, false]);
+        epoch++;
+        vi.mocked(annexControl.request).mockResolvedValueOnce(reply(200, { ...full, receiptBoundary: 'other' }));
+        await expect(all()).resolves.toEqual([false, false, false, false]);
+        expect(requests()).toBe(2);
+      });
+
+      it('keeps an older peer without the route unsupported for that connection', async () => {
+        vi.mocked(annexControl.request).mockResolvedValueOnce(reply(404));
+        await expect(all()).resolves.toEqual([false, false, false, false]);
+        await expect(all()).resolves.toEqual([false, false, false, false]);
+        expect(requests()).toBe(1);
+      });
+
+      it('asks again on a new connection: downgrade, then upgrade', async () => {
+        vi.mocked(annexControl.request).mockResolvedValueOnce(reply(200, full));
+        await expect(all()).resolves.toEqual([true, true, true, true]);
+        epoch++;
+        vi.mocked(annexControl.request).mockResolvedValueOnce(reply(404));
+        await expect(all()).resolves.toEqual([false, false, false, false]);
+        epoch++;
+        vi.mocked(annexControl.request).mockResolvedValueOnce(reply(200, full));
+        await expect(all()).resolves.toEqual([true, true, true, true]);
+        expect(requests()).toBe(3);
+      });
+
+      it.each([503, 403, 500])('throws a %i to every waiting caller and asks again next time', async (status) => {
+        vi.mocked(annexControl.request).mockResolvedValueOnce(reply(status, { error: 'delivery_store_unavailable' }));
+        const results = await Promise.allSettled([annexClient.supportsDurableDelivery(fingerprint), annexClient.supportsGroupAgentCalls(fingerprint)]);
+        expect(results.map((result) => result.status)).toEqual(['rejected', 'rejected']);
+        expect(requests()).toBe(1);
+        vi.mocked(annexControl.request).mockResolvedValueOnce(reply(200, full));
+        await expect(annexClient.supportsDurableDelivery(fingerprint)).resolves.toBe(true);
+        expect(requests()).toBe(2);
+      });
+
+      it('does not keep a failed request, or an answer that arrives after its connection ended', async () => {
+        vi.mocked(annexControl.request).mockRejectedValueOnce(new annexControl.ControlRequestError('timeout', true, 'probe'));
+        await expect(annexClient.supportsDurableDelivery(fingerprint)).rejects.toMatchObject({ code: 'timeout' });
+        vi.mocked(annexControl.request).mockImplementationOnce(async () => { epoch++; return reply(200, full); });
+        await expect(annexClient.supportsDurableDelivery(fingerprint)).rejects.toMatchObject({ code: 'transport_unavailable' });
+        vi.mocked(annexControl.request).mockResolvedValueOnce(reply(404));
+        await expect(annexClient.supportsDurableDelivery(fingerprint)).resolves.toBe(false);
+        expect(requests()).toBe(3);
+      });
+    });
     it('rechecks a held admission with a bounded pinned GET and no mutation replay', async () => {
       const query = { callId: 'held-call', callerId: 'source', targetId: 'recipient', epoch: { sender: 's', receiver: 'r' }, payloadHash: 'a'.repeat(64) };
       vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify({ version: 1, allowed: true })) });

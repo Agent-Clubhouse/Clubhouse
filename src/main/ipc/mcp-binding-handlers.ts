@@ -84,6 +84,8 @@ import { authorizeQueuedAnnexCall, isConfigDispatcher, readConfigForRemoteCaller
 import { nativeHeldMessageRecipient } from '../services/annex-held-recipient';
 import * as annexPeers from '../services/annex-peers';
 import * as annexClient from '../services/annex-client';
+import * as annexControl from '../services/annex-control';
+import type { ControlFeature } from '../../shared/annex-control-protocol';
 import { runAgentToolForRemoteCaller } from '../services/clubhouse-mcp/tool-registry';
 import { mcpCallerKind } from '../services/clubhouse-mcp/mcp-call-gate';
 import * as projectStore from '../services/project-store';
@@ -576,6 +578,8 @@ export function restorePersistedBindings(): Promise<void> {
     // And its memory pages for them, keyed by machine-qualified address.
     stopWatchingPeerPages = watchPeerPages({ remotes: () => getDispatcherPresence().remotes, enabled: isDispatcherEnabled, onChanged: onDispatcherPresenceChanged });
     const onConnected = (listener: (machine: string) => void) => annexClient.onMachineReachable(listener);
+    // Read from the open control connection each time (#5526); without one, callers ask over HTTP as before.
+    const peerAgreedFeature = (machine: string, feature: ControlFeature) => annexControl.peerAgreedFeature(machine, feature);
     const reconnect = createPeerReconnectScheduler(onConnected);
     peerReconnectScheduler = reconnect;
     stopAgentCalls = startAgentCalls({
@@ -593,14 +597,7 @@ export function restorePersistedBindings(): Promise<void> {
         readProjectCatalog: (machine, query, options) => annexClient.requestAgentProjectCatalog(machine, query, options),
         readActionsCatalog: (machine, query, options) => annexClient.requestAgentActionsCatalog(machine, query, options),
         readDispatcher: (machine, query, options) => annexClient.requestDispatcherRead(machine, query, options),
-        supportsDurableDelivery: async (machine) => {
-          const response = await annexClient.postToMachine(machine, '/api/v1/network/agent-delivery-capabilities', {});
-          if (response.status === 404) return false;
-          if (response.status !== 200) throw new Error(`Durable delivery negotiation failed (${response.status}).`);
-          return !!response.body && typeof response.body === 'object'
-            && 'deliveryVersion' in response.body && response.body.deliveryVersion === 1
-            && 'receiptBoundary' in response.body && response.body.receiptBoundary === 'runtime-accepted';
-        },
+        supportsDurableDelivery: (machine) => annexClient.supportsDurableDelivery(machine),
         supportsGroupCalls: (machine) => annexClient.supportsGroupAgentCalls(machine),
         supportsWakeGrants: (machine) => annexClient.supportsAgentWakeGrants(machine),
         supportsHeldMessages: (machine) => annexClient.supportsHeldAgentMessages(machine),
@@ -631,6 +628,7 @@ export function restorePersistedBindings(): Promise<void> {
         connected: (machine) => annexClient.canReachMachine(machine),
         post: (machine, urlPath, body) => annexClient.postToMachine(machine, urlPath, body, { maxResponseBytes: 1024 * 1024 }),
         onConnected,
+        peerAgreedFeature,
       },
       isMember: (machine) => networkEnabled() && isNetworkComputer(machine),
       members: () => networkEnabled() ? computerMembers() : [],
@@ -658,6 +656,7 @@ export function restorePersistedBindings(): Promise<void> {
         connected: (machine) => annexClient.canReachMachine(machine),
         post: (machine, urlPath, body, options) => annexClient.postToMachine(machine, urlPath, body, options),
         onConnected,
+        peerAgreedFeature,
         machineName: (machine) => annexClient.machineAlias(machine) || annexPeers.listPeers().find((p) => p.fingerprint.toLowerCase() === machine.toLowerCase())?.alias,
       },
       isMember: (machine) => isNetworkComputer(machine),

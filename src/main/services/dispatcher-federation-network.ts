@@ -36,7 +36,7 @@ function parseControllers(raw: unknown, max: number): FederationControllerRecord
 
 export const FEDERATION_CONTROLLER_REPLICA: ReplicaSpec<FederationControllerRecord> = {
   noun: 'federation controller', plural: 'federation controllers',
-  capabilitiesPath: '/api/v1/network/federation-controller-capabilities', syncPath: '/api/v1/network/federation-controller',
+  capabilitiesPath: '/api/v1/network/federation-controller-capabilities', controlFeature: 'replicated-sets-v1', syncPath: '/api/v1/network/federation-controller',
   pageSize: 1, maxRecords: 1, parse: parseControllers, parseIncoming: parseControllers, keyOf: row => row.machine,
 };
 export const federationControllerCapabilities = () => replicaCapabilities(FEDERATION_CONTROLLER_REPLICA);
