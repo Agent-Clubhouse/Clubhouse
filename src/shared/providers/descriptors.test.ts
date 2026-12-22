@@ -188,6 +188,19 @@ describe('descriptors reproduce the former lists exactly', () => {
     ]);
   });
 
+  it('managed delivery behavior (#5489)', () => {
+    expect(BUILTIN_PROVIDER_IDS.map((id) => {
+      const d = providerDescriptor(id);
+      return [id, d?.hasManagedInstructionsByteBudget, d?.managedMcpMergeModel, d?.usesClaudeGitExcludes, d?.usesAgentsMdInstructions, d?.supportsReadOnlyManagedMcpArgs];
+    })).toEqual([
+      ['claude-code', undefined, undefined, true, undefined, undefined],
+      ['codex-cli', undefined, undefined, undefined, true, true],
+      ['copilot-cli', undefined, undefined, undefined, undefined, undefined],
+      ['antigravity-cli', true, 'shared_user_file', undefined, true, undefined],
+    ]);
+    for (const id of ['unknown-cli', '', '__proto__', 'constructor', undefined]) expect(providerDescriptor(id)).toBeUndefined();
+  });
+
   it('telemetry codes stay closed (attributes.ts and the six knownCli checks)', () => {
     for (const id of ['claude-code', 'codex-cli', 'copilot-cli', 'antigravity-cli']) expect(providerTelemetryCode(id)).toBe(id);
     for (const id of ['gemini-cli', '', null, undefined, '__proto__', 'toString']) expect(providerTelemetryCode(id)).toBe('other');

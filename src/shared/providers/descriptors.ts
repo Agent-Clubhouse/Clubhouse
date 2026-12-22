@@ -175,6 +175,17 @@ export interface ProviderDescriptor {
   supportsContextTierRequest?: true;
   /** Its chat sessions report the skills they loaded. */
   reportsSystemInitSkills?: true;
+  /** Managed instructions must fit a byte budget, so a setup is projected and checked before it is saved or delivered. */
+  hasManagedInstructionsByteBudget?: true;
+  /** Managed MCP servers are merged into a file that also holds the person's own,
+   * rather than written over it. Absent means Clubhouse writes the file or passes launch flags. */
+  managedMcpMergeModel?: 'shared_user_file';
+  /** Managed delivery writes `claudeMdExcludes` to keep parent CLAUDE.md files unread. */
+  usesClaudeGitExcludes?: true;
+  /** The CLI reads AGENTS.md, so a start never strips an earlier managed block from it. */
+  usesAgentsMdInstructions?: true;
+  /** The read-only managed terminal lane can pass this CLI its MCP servers as launch arguments. */
+  supportsReadOnlyManagedMcpArgs?: true;
   /** Static feature policy; see `./features`. */
   features: ProviderFeatureDeclarations;
   /**
@@ -219,6 +230,7 @@ const CLAUDE_CODE = {
   legacyAccessMapping: 'standard',
   supportsMcpInstallations: true,
   reportsSystemInitSkills: true,
+  usesClaudeGitExcludes: true,
   features: {
     common: { session_history: { support: 'supported' } },
     chat: {
@@ -262,6 +274,8 @@ const CODEX_CLI = {
   stateDir: { env: 'CODEX_HOME', fallback: '.codex' },
   providerLocalMcpFile: { relative: '.codex/config.toml', format: 'toml' },
   independentExecutionPolicy: true,
+  usesAgentsMdInstructions: true,
+  supportsReadOnlyManagedMcpArgs: true,
   legacyAccessMapping: 'standard',
   hookEnableHint: 'Approve once with /hooks in a Codex agent.',
   features: {
@@ -393,6 +407,9 @@ const ANTIGRAVITY_CLI = {
   legacyAccessMapping: 'free_agent_bypass',
   requiresBridgeAuthForTools: true,
   terminalActivityFromScreen: true,
+  hasManagedInstructionsByteBudget: true,
+  managedMcpMergeModel: 'shared_user_file',
+  usesAgentsMdInstructions: true,
   features: {
     common: {
       managed_instructions: {

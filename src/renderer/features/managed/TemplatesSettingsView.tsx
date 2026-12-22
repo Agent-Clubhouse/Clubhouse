@@ -2,7 +2,7 @@ import { ExecutionPolicyFields } from '../agents/ExecutionPolicyFields';
 import { useId, useState } from 'react';
 import { TabList, tabPanelProps } from '../../components/TabList';
 import { isListed, type ManagedTemplate, type ManagedTemplateChange, type ManagedTemplatePushTarget } from '../../../shared/managed-agents-types';
-import { ANTIGRAVITY_PROVIDER_ID } from '../../../shared/providers/antigravity';
+import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { DEFAULT_MAX_HELPERS, MAX_HELPER_LIMIT, ORCHESTRATION_DEFAULTS } from '../../../shared/orchestration-policy';
 import { normalizeIdleSleep } from '../../../shared/idle-sleep';
 import { ACCESS_DESCRIPTIONS, ACCESS_LEVELS, accessLabel, accessLevelsFor, isAccessLevel, type AccessLevel } from '../../../shared/agent-access';
@@ -117,7 +117,7 @@ function TemplateEditor({ initial, onDone }: { initial: TemplateDraft; onDone: (
   const settings = draft.settings;
   const allOrchestrators = useOrchestratorStore((st) => st.allOrchestrators);
   const cli = settings.orchestrator ?? '';
-  const isAntigravity = cli === ANTIGRAVITY_PROVIDER_ID;
+  const isAntigravity = !!providerDescriptor(cli)?.hasManagedInstructionsByteBudget;
   const hasPlugins = (draft.setup.plugins?.length ?? 0) > 0;
   const shouldCheckProjection = isAntigravity || hasPlugins;
   const projectionPreview = useSetupProjectionPreview(

@@ -50,7 +50,8 @@ import { builtinPart, ManagedError, withClubhouseSetup, type ManagedAgentsServic
 import { BUILTIN_BLOCK_IDS, withWorkingIdentity } from './builtins';
 import { MANAGED_SKILLS_MANIFEST, skillsFolderOf } from '../../../shared/skills-folder';
 import { helperTemplateFor } from './helpers';
-import { ANTIGRAVITY_GLOBAL_PATHS, ANTIGRAVITY_PATHS, ANTIGRAVITY_PROVIDER_ID } from '../../../shared/providers/antigravity';
+import { ANTIGRAVITY_GLOBAL_PATHS, ANTIGRAVITY_PATHS } from '../../../shared/providers/antigravity';
+import { providerDescriptor } from '../../../shared/providers/descriptors';
 import {
   commitAntigravityInstructions,
   evaluateAntigravityInstructionsBudget,
@@ -1034,7 +1035,6 @@ async function writeSkills(worktree: string, provider: OrchestratorProvider, ski
 
 const CLAUDE_CODE_ID = 'claude-code';
 const COPILOT_ID = 'copilot-cli';
-const CODEX_ID = 'codex-cli';
 
 function forwardSlashes(p: string): string {
   return p.replace(/\\/g, '/');
@@ -1427,7 +1427,7 @@ export async function deliverManagedSetup(params: {
   }
   const instructions = await renderManagedInstructions(projectPath, agent, resolved, provider.id);
   const worktree = agent.worktreePath;
-  const antigravity = provider.id === ANTIGRAVITY_PROVIDER_ID;
+  const antigravity = providerDescriptor(provider.id)?.managedMcpMergeModel === 'shared_user_file';
   const hasPlugins = (agent.managed.plugins?.length ?? 0) > 0;
   const preflightOpts = {
     admittedMcpServers: servers,
@@ -1466,7 +1466,7 @@ export async function deliverManagedSetup(params: {
       appLog('core:managed', 'info', `${projectOwnSkillNote(folder)}; its built-in isn't delivered`, { meta: { agentId: agent.id, folder } });
     }
     if (!antigravity && !params.installation) await writeMcpFile(worktree, provider, servers);
-    if (provider.id === CLAUDE_CODE_ID) await writeClaudeExcludes(worktree, provider);
+    if (providerDescriptor(provider.id)?.usesClaudeGitExcludes) await writeClaudeExcludes(worktree, provider);
     // Another CLI doesn't read them, so the entries Clubhouse added for Claude Code come out.
     else await removeManagedClaudeExcludes(worktree);
     // The servers Clubhouse merged into Antigravity's MCP file for an earlier start come out, by its receipt; the person's stay.
@@ -1478,7 +1478,7 @@ export async function deliverManagedSetup(params: {
       });
     }
     // Another CLI that doesn't use AGENTS.md cleans up a stale untracked managed AGENTS.md (or strips any legacy Antigravity block from a tracked one). Codex replaces AGENTS.md whole.
-    if (!antigravity && provider.id !== CODEX_ID) {
+    if (!providerDescriptor(provider.id)?.usesAgentsMdInstructions) {
       await removeAntigravityInstructionsBlock(worktree, (rel) => isTrackedFile(worktree, rel)).catch((err: unknown) => {
         // telemetry-exempt: logged; this CLI's start goes ahead as it did before #3792.
         appLog('core:managed', 'warn', 'Could not clean up AGENTS.md from an earlier Antigravity start', { meta: { agentId: agent.id, error: err instanceof Error ? err.message : String(err) } });
@@ -1795,7 +1795,7 @@ export async function previewManagedSetup(params: {
     : params.projectOwnFrom && params.provider
       ? await projectOwnSkills(params.projectOwnFrom, params.provider, resolved.skills, [])
       : new Set<string>();
-  const antigravityBudget = params.provider?.id === ANTIGRAVITY_PROVIDER_ID
+  const antigravityBudget = providerDescriptor(params.provider?.id)?.managedMcpMergeModel === 'shared_user_file'
     ? evaluateAntigravityInstructionsBudget(
         instructions,
         resolved.blocks.map((b) => ({
@@ -1812,7 +1812,7 @@ export async function previewManagedSetup(params: {
   const nativeInputPreflight = worktree && params.provider
     ? await inspectNativeInputs(worktree, params.provider.id, undefined, {
         admittedMcpServers: previewServers,
-        allowUntrackedAntigravityUserMcp: params.provider.id === ANTIGRAVITY_PROVIDER_ID && !(setup.plugins?.length),
+        allowUntrackedAntigravityUserMcp: providerDescriptor(params.provider.id)?.managedMcpMergeModel === 'shared_user_file' && !(setup.plugins?.length),
       })
     : undefined;
   return {
