@@ -10,6 +10,9 @@ import * as annexPeers from './annex-peers';
 import { textResult } from './clubhouse-mcp/tool-result';
 import type { McpToolResult } from './clubhouse-mcp/types';
 
+export const AGENT_CALL_VERSION = 1;
+/** A copy dated further ahead than this is taken as made now: another machine's clock can't pin it forever. */
+export const CLOCK_SKEW_MS = 5 * 60_000;
 export const AGENT_CALL_MAX_BYTES = 512 * 1024;
 
 export const selfFingerprint = (): string | undefined => annexIdentity.getIdentity()?.fingerprint.toLowerCase();
