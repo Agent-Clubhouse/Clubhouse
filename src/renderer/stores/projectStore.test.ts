@@ -500,6 +500,18 @@ describe('projectStore', () => {
   });
 
   describe('syncProjectDisplay (#2597)', () => {
+    it('checks git for a project opened before the list that has it arrived', async () => {
+      const known = makeProject({ id: 'a' });
+      useProjectStore.setState({ projects: [known], projectsLoaded: true, gitStatus: { a: true } });
+      getState().setActiveProject('imported');
+      expect(mockProject.checkGit).not.toHaveBeenCalled();
+      mockProject.list.mockResolvedValue([known, makeProject({ id: 'imported', path: '/imported' }), makeProject({ id: 'other', path: '/other' })]);
+
+      await getState().syncProjectDisplay();
+
+      expect(mockProject.checkGit.mock.calls).toEqual([['/imported']]);
+    });
+
     it('takes how projects look, keeping the order and adding new projects at the end (#3239)', async () => {
       const a = makeProject({ id: 'a' });
       const b = makeProject({ id: 'b', name: 'b' });

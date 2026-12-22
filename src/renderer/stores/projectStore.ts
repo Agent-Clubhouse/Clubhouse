@@ -107,6 +107,8 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     const added = get().projectsLoaded ? listed.filter((p) => !knownIds.has(p.id)) : [];
     if (added.length === 0 && updated.every((p, i) => p === known[i])) return;
     set({ projects: [...updated, ...added] });
+    // A project can be opened before the list that has it arrives.
+    checkActiveGit(get);
     const iconChanged = updated.filter((p, i) => p.icon !== known[i].icon);
     set((s) => {
       const projectIcons = { ...s.projectIcons };
@@ -114,9 +116,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
       return { projectIcons };
     });
     for (const p of iconChanged) void get().loadProjectIcon(p);
-    for (const p of added) {
-      if (p.icon) void get().loadProjectIcon(p);
-    }
+    for (const p of added) if (p.icon) void get().loadProjectIcon(p);
   },
 
   addProject: async (path) => {

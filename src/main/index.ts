@@ -507,7 +507,7 @@ app.on('ready', async () => {
   startupCanCreateWindow = true;
   createWindow();
 
-  // Everything below starts once the window is loading, so none of it holds the window back (#4460).
+  // Everything below starts after the window does, so the window isn't created late (#4460).
 
   // In the background, never blocking startup: the settings migration (D61), and the built-in
   // agent parts (#2902) install or update, then sleeping legacy-configured agents switch to managed once (D59).
