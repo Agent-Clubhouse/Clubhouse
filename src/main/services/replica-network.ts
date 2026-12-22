@@ -9,6 +9,7 @@
  * a computer pushes its full set in bounded pages, then pulls the other's by
  * cursor, on connect, reconnect, membership change and local change.
  */
+import type { ControlFeature } from '../../shared/annex-control-protocol';
 import { appLog } from './log-service';
 import { createPeerReconnectScheduler, type PeerReconnectScheduler } from './peer-reconnect-scheduler';
 
@@ -28,6 +29,8 @@ export interface ReplicaSpec<R> {
   noun: string;
   plural: string;
   capabilitiesPath: string;
+  /** Agreed on the live control connection, it stands in for the capability request (#5526). Absent: always ask. */
+  controlFeature?: ControlFeature;
   syncPath: string;
   pageSize: number;
   maxRecords: number;
@@ -49,6 +52,8 @@ export interface ReplicaNetworkOptions {
     connected(machine: string): boolean;
     post(machine: string, path: string, body: Record<string, unknown>): Promise<ReplicaTransportResponse>;
     onConnected(listener: (machine: string) => void): () => void;
+    /** Whether a control connection open to that computer now agreed to `feature`. Read per pass, never kept. */
+    peerAgreedFeature?(machine: string, feature: ControlFeature): boolean;
   };
   members(): string[];
   isMember(machine: string): boolean;
@@ -165,8 +170,10 @@ export function startReplicaNetwork<R>(spec: ReplicaSpec<R>, store: ReplicaStore
     try {
       await store.migrate();
       while (current() && dirty.delete(machine)) {
+        // Static support only: a pause or refusal is still the sync request's own answer.
+        const agreed = !!spec.controlFeature && options.transport.peerAgreedFeature?.(machine, spec.controlFeature) === true;
         let capability = capabilities.get(machine);
-        if (!capability || capability.pairing !== pairing) {
+        if (!agreed && (!capability || capability.pairing !== pairing)) {
           const probe = await post(spec.capabilitiesPath, {});
           if (probe.status !== 404 && probe.status !== 200) throw new Error(`${Noun} capability probe answered ${probe.status}.`);
           capability = {
@@ -176,7 +183,7 @@ export function startReplicaNetwork<R>(spec: ReplicaSpec<R>, store: ReplicaStore
           };
           capabilities.set(machine, capability);
         }
-        if (!capability.supported) {
+        if (!agreed && !capability?.supported) {
           setSynced(machine, false);
           if (current()) await options.onUnsupported?.(machine, current);
           continue;

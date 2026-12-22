@@ -246,6 +246,12 @@ export type RemoteCreateAnswer =
 
 /** `memberTools`, `defaultTools`: the versions of per-tool changes this host takes; absent on an older one. */
 export interface RemoteCreateCapabilities { v: 1; remoteCreate: number; memberTools?: number; defaultTools?: number }
+/**
+ * What a host that agreed to the `group-remote-create-v1` control feature takes (#5526).
+ * Literal and frozen, never the current version constants: when one of those goes up,
+ * this no longer satisfies it and that host is asked over HTTP again.
+ */
+export const GROUP_REMOTE_CREATE_V1_CAPABILITIES: Readonly<RemoteCreateCapabilities> = { v: 1, remoteCreate: 1, memberTools: 2, defaultTools: 1 };
 /** 2: also takes `held`. A host that would drop it is treated as older. */
 export const GROUP_PROJECT_MEMBER_TOOLS_VERSION = 2;
 export const GROUP_PROJECT_DEFAULT_TOOLS_VERSION = 1;

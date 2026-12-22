@@ -21,6 +21,7 @@ import { REMOTE_CREATE_TOOL, type RemoteCreateReview } from '../../shared/grant-
 import { createHash, randomUUID } from 'crypto';
 import {
   GROUP_PROJECT_CREATE_CAPABILITIES_PATH, GROUP_PROJECT_CREATE_PATH, GROUP_PROJECT_MEMBER_TOOLS_VERSION, GROUP_PROJECT_REMOTE_CREATE_VERSION, GROUP_PROJECT_DEFAULT_TOOLS_VERSION,
+  GROUP_REMOTE_CREATE_V1_CAPABILITIES,
   readRemoteCreateAnswer, readRemoteCreateRequest, supportsRemoteCreate,
   type RemoteCreateAnswer, type RemoteCreateCapabilities, type RemoteCreateRequest, type RemoteCreateAuthor,
 } from '../../shared/group-project-network';
@@ -61,6 +62,8 @@ export interface RemoteCreateLink {
   members(): string[];
   machineName(machine: string): string | undefined;
   post(machine: string, path: string, body: Record<string, unknown>): Promise<{ status: number; body: unknown }>;
+  /** Whether the live control connection agreed to `group-remote-create-v1` (#5526). Absent or false: ask over HTTP. */
+  agreedCreate?(machine: string): boolean;
 }
 
 /** What the host needs from the rest of the app. */
@@ -535,8 +538,15 @@ class GroupProjectRemoteCreate {
     return hosts;
   }
 
+  /** What was last asked of that computer. It may have been updated, or rolled back, while away. */
+  forgetHostSupport(machine: string): void {
+    this.capabilityCache.delete(machine.toLowerCase());
+  }
+
   /** Whether a host takes remote create; null when it couldn't be asked. */
   private async supports(machine: string): Promise<boolean | null> {
+    // Read each time and never kept, so it ends with the connection that agreed to it.
+    if (this.link?.agreedCreate?.(machine) && supportsRemoteCreate(GROUP_REMOTE_CREATE_V1_CAPABILITIES)) return true;
     const cached = this.capabilityCache.get(machine);
     if (cached && Date.now() - cached.at < 60_000) return cached.supported;
     try {

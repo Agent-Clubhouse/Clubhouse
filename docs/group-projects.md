@@ -145,7 +145,8 @@ request, with a `requestId`, in `group-projects/network-create-requests.json`
 before sending it to `POST /api/v1/network/group-projects/create` over the
 pinned mTLS route; every retry sends the saved request unchanged. Nothing is
 queued: an unreachable host gets nothing. A host without
-`POST .../create-capabilities` (404) is listed as needing an update.
+`POST .../create-capabilities` (404) is listed as needing an update. A host whose
+open control connection agreed to `group-remote-create-v1` isn't asked (#5526).
 
 The host never creates on the request alone. A person's remote create is always
 Ask first there (#3543 decision 3: the destination's approval applies, a

@@ -149,6 +149,21 @@ describe('controller-only pinned desktop replica', () => {
     expect(fallback).not.toHaveBeenCalled();
   });
 
+  it('an agreed peer that refuses the sync is still asked whether it paused directions (#5526)', async () => {
+    const a = desktop(A, B), b = desktop(B, A), ab = options(a, b);
+    const fallback = vi.fn(async () => {});
+    ab.value.onLegacyPeer = fallback;
+    ab.value.transport.peerAgreedFeature = (_machine, feature) => feature === 'replicated-sets-v1';
+    const post = vi.fn(async (_machine: string, path: string) => ({
+      status: 403, body: { error: path === CONNECTION_DIRECTIONS_REPLICA.capabilitiesPath ? CONNECTION_DIRECTIONS_PAUSED : 'not_a_computer' },
+    }));
+    ab.value.transport.post = post;
+    stops.push(startFederationControllerNetwork(ab.value));
+    await vi.waitFor(() => expect(fallback).toHaveBeenCalledTimes(1));
+    expect(post.mock.calls.map(([, path]) => path)).toEqual([spec.syncPath, CONNECTION_DIRECTIONS_REPLICA.capabilitiesPath]);
+    expect(a.saves).toBe(0);
+  });
+
   it.each(['sender', 'receiver'] as const)('refuses an earlier %s pairing without learning or activating', async key => {
     const a = desktop(A, B), b = desktop(B, A), epoch = { ...b.owner.publication(A).epoch, [key]: 'earlier' };
     await expect(receiveFederationController(B, { version: 1, records: [{ machine: B, controller: b.owner.local() }], epoch }, () => true, a.owner)).rejects.toThrow('epoch mismatch');

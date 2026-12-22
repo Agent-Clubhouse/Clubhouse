@@ -1146,6 +1146,7 @@ function disposeMirrors(satelliteId: string): void {
     if (key.startsWith(`${satelliteId}:`)) disposeMirror(key);
   }
   connectionEpochs.delete(satelliteId);
+  deliverySupport.delete(satelliteId.toLowerCase());
   lastConfirmed.delete(satelliteId.toLowerCase());
 }
 
@@ -1154,6 +1155,7 @@ function disposeAllMirrors(): void {
   for (const key of [...remoteStreams.keys()]) disposeMirror(key);
   seededBuffers.clear();
   connectionEpochs.clear();
+  deliverySupport.clear();
   lastConfirmed.clear();
 }
 
@@ -3709,30 +3711,70 @@ export async function requestAgentProjectCatalog(machine: string, query: import(
   return { status: response.status, body: JSON.parse(response.body.toString('utf8')) };
 }
 
+/** What one computer's delivery capability answer says it takes. */
+interface AgentDeliverySupport { durable: boolean; groupCalls: boolean; wakeGrants: boolean; heldMessages: boolean }
+/** One answer, or the request for it, per computer; good only on the connection it was asked on (#5526). */
+const deliverySupport = new Map<string, { connection: string; answer: Promise<AgentDeliverySupport> }>();
+
+/** The pinned connection a request to `machine` would use now, by the same route order as requestSatelliteRaw. */
+function deliveryConnection(machine: string): string {
+  const sat = satelliteFor(machine);
+  const key = sat?.fingerprint ?? machine.toLowerCase();
+  return JSON.stringify([
+    controllerReadTrust(key) ?? null, sat ? connectionEpochs.get(sat.id) ?? 0 : 0,
+    directSatelliteReady(key) ? 'direct' : annexControl.getAcceptedLinkEpoch(key),
+  ]);
+}
+
+async function askDeliverySupport(machine: string): Promise<AgentDeliverySupport> {
+  const response = await postToMachine(machine, '/api/v1/network/agent-delivery-capabilities', {}, { maxResponseBytes: 4096 });
+  if (response.status !== 404 && response.status !== 200) throw new Error(`Durable delivery negotiation failed (${response.status}).`);
+  const body = response.status === 200 ? response.body as Record<string, unknown> | null : null;
+  const durable = !!body && body.deliveryVersion === 1 && body.receiptBoundary === 'runtime-accepted';
+  return {
+    durable, groupCalls: durable && body.groupCallVersion === 1,
+    wakeGrants: durable && body.wakeGrantVersion === 1, heldMessages: durable && body.heldMessageVersion === 1,
+  };
+}
+
+/**
+ * Asks a computer once per connection which delivery contracts it takes; callers
+ * at the same time share the request. Only a 200 or a 404 is kept. Any other
+ * answer or failure throws and the next caller asks again: a computer whose
+ * delivery store can't be read yet answers 503, which is why this stays a request
+ * and not a control feature. Once it has answered 200 its store is loaded and its
+ * receivers are registered for as long as it runs, so the answer holds until the
+ * connection ends.
+ */
+function negotiateAgentDelivery(machine: string): Promise<AgentDeliverySupport> {
+  const key = machine.toLowerCase(), connection = deliveryConnection(machine);
+  const known = deliverySupport.get(key);
+  if (known?.connection === connection) return known.answer;
+  const answer = askDeliverySupport(machine);
+  const entry = { connection, answer };
+  deliverySupport.set(key, entry);
+  // telemetry-exempt: every caller gets this rejection from `answer`; this only stops it being kept.
+  void answer.catch(() => { if (deliverySupport.get(key) === entry) deliverySupport.delete(key); });
+  return answer;
+}
+
+/** The atomic claim/receipt protocol, version 1. */
+export async function supportsDurableDelivery(machine: string): Promise<boolean> {
+  return (await negotiateAgentDelivery(machine)).durable;
+}
+
 /** Negotiate the distinct group-intent contract on this pinned selected machine. */
 export async function supportsGroupAgentCalls(machine: string): Promise<boolean> {
-  const response = await postToMachine(machine, '/api/v1/network/agent-delivery-capabilities', {}, { maxResponseBytes: 4096 });
-  if (response.status === 404) return false;
-  if (response.status !== 200) throw new Error('group_call_negotiation_unavailable');
-  const body = response.body as Record<string, unknown> | null;
-  return !!body && body.deliveryVersion === 1 && body.receiptBoundary === 'runtime-accepted' && body.groupCallVersion === 1;
+  return (await negotiateAgentDelivery(machine)).groupCalls;
 }
 
 /** Ordinary wakes require the recipient's grant/Ask contract, not just input receipts. */
 export async function supportsAgentWakeGrants(machine: string): Promise<boolean> {
-  const response = await postToMachine(machine, '/api/v1/network/agent-delivery-capabilities', {}, { maxResponseBytes: 4096 });
-  if (response.status === 404) return false;
-  if (response.status !== 200) throw new Error('wake_grant_negotiation_unavailable');
-  const body = response.body as Record<string, unknown> | null;
-  return !!body && body.deliveryVersion === 1 && body.receiptBoundary === 'runtime-accepted' && body.wakeGrantVersion === 1;
+  return (await negotiateAgentDelivery(machine)).wakeGrants;
 }
 
 export async function supportsHeldAgentMessages(machine: string): Promise<boolean> {
-  const response = await postToMachine(machine, '/api/v1/network/agent-delivery-capabilities', {}, { maxResponseBytes: 4096 });
-  if (response.status === 404) return false;
-  if (response.status !== 200) throw new Error('held_message_negotiation_unavailable');
-  const body = response.body as Record<string, unknown> | null;
-  return !!body && body.deliveryVersion === 1 && body.receiptBoundary === 'runtime-accepted' && body.heldMessageVersion === 1;
+  return (await negotiateAgentDelivery(machine)).heldMessages;
 }
 
 /** Rechecks only a retained source admission; no approval or execution is requested. */

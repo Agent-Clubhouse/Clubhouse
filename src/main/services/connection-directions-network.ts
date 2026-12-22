@@ -39,6 +39,7 @@ function parseDirections(raw: unknown, max: number): WireDirection[] {
 
 export const CONNECTION_DIRECTIONS_REPLICA: ReplicaSpec<WireDirection> = {
   noun: 'connection direction', plural: 'connection directions',
+  // No controlFeature: this probe also says whether the peer has paused direction sync, before any are sent.
   capabilitiesPath: '/api/v1/network/connection-directions-capabilities', syncPath: '/api/v1/network/connection-directions',
   pageSize: 32, maxRecords: 250_000, parse: parseDirections, parseIncoming: parseDirections, keyOf,
 };

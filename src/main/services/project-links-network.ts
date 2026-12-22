@@ -13,7 +13,7 @@ import { receiveReplica, replicaCapabilities, startReplicaNetwork, type ReplicaN
 
 export const PROJECT_LINKS_REPLICA: ReplicaSpec<ProjectLinkRecord> = {
   noun: 'project link', plural: 'project links',
-  capabilitiesPath: PROJECT_LINKS_CAPABILITIES_PATH, syncPath: PROJECT_LINKS_SYNC_PATH,
+  capabilitiesPath: PROJECT_LINKS_CAPABILITIES_PATH, controlFeature: 'replicated-sets-v1', syncPath: PROJECT_LINKS_SYNC_PATH,
   pageSize: PROJECT_LINKS_PAGE_SIZE, maxRecords: PROJECT_LINKS_MAX_RECORDS,
   parse: parseProjectLinkRecords,
   parseIncoming: (raw, max) => parseIncomingProjectLinkRecords(raw, max),

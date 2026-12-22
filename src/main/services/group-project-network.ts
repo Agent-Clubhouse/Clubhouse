@@ -10,10 +10,11 @@ import { listGrantRequests, onGrantRequestsChanged } from './grant-requests';
  * the pinned mTLS connection.
  */
 import {
-  GROUP_PROJECT_CHANGED_PATH, GROUP_PROJECT_CREATE_CAPABILITIES_PATH, GROUP_PROJECT_SYNC_PATH, GROUP_PROJECT_WRITE_PATH,
+  GROUP_PROJECT_CHANGED_PATH, GROUP_PROJECT_CREATE_CAPABILITIES_PATH, GROUP_PROJECT_SYNC_PATH, GROUP_PROJECT_WRITE_PATH, GROUP_REMOTE_CREATE_V1_CAPABILITIES,
   readChangedNotice, readSyncRequest, readSyncResponse, readWriteRequest, readWriteResponse, supportsDefaultTools, supportsMemberTools,
   type ChangedNotice, type QueuedWrite, type RemoteCreateAnswer, type RemoteCreateCapabilities, type SyncRequest, type SyncResponse, type WriteResponse,
 } from '../../shared/group-project-network';
+import type { ControlFeature } from '../../shared/annex-control-protocol';
 import type { GroupProjectNetworkRefusal } from '../../shared/group-project-types';
 import { groupProjectHost } from './group-project-host';
 import { groupProjectRemoteCreate } from './group-project-remote-create';
@@ -27,6 +28,8 @@ export interface GroupProjectNetworkTransport {
   connected(machine: string): boolean;
   post(machine: string, path: string, body: Record<string, unknown>, options?: { maxResponseBytes?: number }): Promise<{ status: number; body: unknown }>;
   onConnected(listener: (machine: string) => void): () => void;
+  /** Whether a control connection open to that computer now agreed to `feature`. */
+  peerAgreedFeature?(machine: string, feature: ControlFeature): boolean;
   machineName(machine: string): string | undefined;
 }
 
@@ -117,8 +120,10 @@ export function startGroupProjectNetwork(start: StartGroupProjectNetworkOptions)
       }
     }
   };
-  // Asked of the host being written to. An older one answers 404, or leaves the field out.
+  const agreedCreate = (machine: string) => start.transport.peerAgreedFeature?.(machine, 'group-remote-create-v1') === true;
+  // Agreed on the live control connection (#5526), or asked of the host being written to. An older one answers 404, or leaves the field out.
   const askHost = async (machine: string, takes: (body: unknown) => boolean): Promise<boolean | null> => {
+    if (agreedCreate(machine) && takes(GROUP_REMOTE_CREATE_V1_CAPABILITIES)) return true;
     try {
       const response = await start.transport.post(machine, GROUP_PROJECT_CREATE_CAPABILITIES_PATH, {});
       if (response.status === 404) return false;
@@ -152,6 +157,7 @@ export function startGroupProjectNetwork(start: StartGroupProjectNetworkOptions)
     members: () => start.members(),
     machineName: (machine) => start.transport.machineName(machine),
     post: (machine, path, body) => start.transport.post(machine, path, body),
+    agreedCreate,
   });
 
   // The host's roster (#3548): read-only, asked for when a person looks.
@@ -169,6 +175,7 @@ export function startGroupProjectNetwork(start: StartGroupProjectNetworkOptions)
       if (!start.isMember(machine)) return;
       // It may have been updated, or rolled back, while away.
       groupProjectHost.forgetHostSupport(machine);
+      groupProjectRemoteCreate.forgetHostSupport(machine);
       void pullFrom(machine);
     },
   });
@@ -231,7 +238,10 @@ export function startGroupProjectNetwork(start: StartGroupProjectNetworkOptions)
   const offMembers = start.onMembershipChanged(() => {
     const now = new Set(start.members().map((m) => m.toLowerCase()));
     for (const machine of known) {
-      if (!now.has(machine)) void groupProjectHost.machineRemoved(machine).catch((err) => logFailure('removing a computer', machine, err));
+      if (now.has(machine)) continue;
+      groupProjectHost.forgetHostSupport(machine);
+      groupProjectRemoteCreate.forgetHostSupport(machine);
+      void groupProjectHost.machineRemoved(machine).catch((err) => logFailure('removing a computer', machine, err));
     }
     known = now;
   });
