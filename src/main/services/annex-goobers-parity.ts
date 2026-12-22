@@ -33,8 +33,10 @@ import {
 } from '../../shared/remote-goobers-parity';
 import { createDiagRedactor } from '../telemetry/diag-redaction';
 import { isRecord } from '../../shared/records';
+import { answerWith, refuse, revoked, whileAuthorized, type ParityAccess } from './annex-parity-access';
+import type { ParityReply } from './annex-parity-routes';
 
-export interface GoobersParityReply { status: number; body: unknown; committed?: boolean }
+export type GoobersParityReply = ParityReply;
 
 const WINDOWS_ABS_RE = /^[A-Za-z]:[\\/]/;
 const QUOTED_PATH_RE = /(["'`])((?:<home>[\\/][^"'`\r\n]+|(?:\/[^"'`\r\n/]+){2,}\/?|[A-Za-z]:\\[^"'`\r\n]+))\1/g;
@@ -53,13 +55,6 @@ const EMBEDDED_WIN_PATH_RE = new RegExp(
 );
 // eslint-disable-next-line no-control-regex -- intentionally rejects ASCII control characters in remote Goobers inputs
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
-
-class GoobersParityAuthorizationRevokedError extends Error {
-  constructor() {
-    super('authorization_revoked');
-    this.name = 'GoobersParityAuthorizationRevokedError';
-  }
-}
 
 export interface AnnexGoobersParityDeps {
   isSupportedPlatform: () => Promise<boolean>;
@@ -116,9 +111,7 @@ function getDefaultDeps(): AnnexGoobersParityDeps {
   };
 }
 
-const refuse = (status: number, error: string): GoobersParityReply => ({ status, body: { error } });
-const revoked = (): GoobersParityReply => refuse(403, 'authorization_revoked');
-const outcomeUnknown = (): GoobersParityReply => ({ status: 409, body: { error: 'goobers_write_outcome_unknown', committed: true }, committed: true });
+const outcomeUnknown = (): ParityReply => ({ status: 409, body: { error: 'goobers_write_outcome_unknown', committed: true }, committed: true });
 
 function trimSanitizedPath(clean: string): string {
   if (clean === '<home>' || clean === '<home>/' || clean === '<home>\\') {
@@ -328,210 +321,82 @@ export function createAnnexGoobersParityHost(deps: AnnexGoobersParityDeps = getD
     sanitizeRunList,
     sanitizeValidationResult,
   } = createGoobersSanitizer(deps.homeDir ?? os.homedir());
-  function cappedOk(body: unknown): GoobersParityReply {
+
+  function cappedOk(body: unknown): ParityReply {
     if (Buffer.byteLength(JSON.stringify(body), 'utf8') > maxBytes) return refuse(413, 'response_too_large');
     return { status: 200, body };
   }
 
-  async function getState(authorized: () => boolean): Promise<GoobersParityReply> {
-    if (!authorized()) return revoked();
-    const supported = await deps.isSupportedPlatform();
-    if (!authorized()) return revoked();
-    if (!supported) {
-      const unsupported = await deps.unsupportedPlatform();
-      if (!authorized()) return revoked();
-      return cappedOk(sanitizeErrorEnvelope(unsupported));
-    }
-    const assertAuthorized = () => { if (!authorized()) throw new GoobersParityAuthorizationRevokedError(); };
-    try {
-      await deps.subscribe(assertAuthorized);
-    } catch (err) {
-      // telemetry-exempt: revoked authorization maps to 403; unexpected errors rethrow to annex-server.
-      if (err instanceof GoobersParityAuthorizationRevokedError) return revoked();
-      throw err;
-    }
-    if (!authorized()) return revoked();
-    const state = await deps.getState();
-    if (!authorized()) return revoked();
-    return cappedOk(sanitizeConnectionState(state));
+  /** Answers with why, where Goobers can't run. */
+  async function requirePlatform({ step }: ParityAccess): Promise<void> {
+    if (await step(() => deps.isSupportedPlatform())) return;
+    answerWith(cappedOk(sanitizeErrorEnvelope(await step(() => deps.unsupportedPlatform()))));
   }
 
-  async function validateRoot(body: unknown, authorized: () => boolean): Promise<GoobersParityReply> {
-    if (!authorized()) return revoked();
-    const supported = await deps.isSupportedPlatform();
-    if (!authorized()) return revoked();
-    if (!supported) {
-      const unsupported = await deps.unsupportedPlatform();
-      if (!authorized()) return revoked();
-      return cappedOk(sanitizeErrorEnvelope(unsupported));
-    }
+  const getState = (authorized: () => boolean): Promise<ParityReply> => whileAuthorized(authorized, async (access) => {
+    await requirePlatform(access);
+    await access.step(() => deps.subscribe(access.check));
+    return cappedOk(sanitizeConnectionState(await access.step(() => deps.getState())));
+  });
+
+  const validateRoot = (body: unknown, authorized: () => boolean): Promise<ParityReply> => whileAuthorized(authorized, async (access) => {
+    await requirePlatform(access);
     if (!isRecord(body) || Object.keys(body).some((k) => k !== 'path') || !isValidGoobersRootPathInput(body.path)) {
       return refuse(400, 'invalid_body');
     }
-    const assertAuthorized = () => { if (!authorized()) throw new GoobersParityAuthorizationRevokedError(); };
-    let result: RemoteGoobersRootValidationResult;
-    try {
-      result = await deps.validateInstanceRoot(body.path, assertAuthorized);
-    } catch (err) {
-      // telemetry-exempt: revoked authorization maps to 403; unexpected errors rethrow to annex-server.
-      if (err instanceof GoobersParityAuthorizationRevokedError) return revoked();
-      throw err;
-    }
-    if (!authorized()) return revoked();
-    return cappedOk(sanitizeValidationResult(result));
-  }
+    const root = body.path;
+    return cappedOk(sanitizeValidationResult(await access.step(() => deps.validateInstanceRoot(root, access.check))));
+  });
 
-  async function listRuns(params: URLSearchParams, authorized: () => boolean): Promise<GoobersParityReply> {
-    if (!authorized()) return revoked();
-    const supported = await deps.isSupportedPlatform();
-    if (!authorized()) return revoked();
-    if (!supported) {
-      const unsupported = await deps.unsupportedPlatform();
-      if (!authorized()) return revoked();
-      return cappedOk(sanitizeErrorEnvelope(unsupported));
-    }
+  const listRuns = (params: URLSearchParams, authorized: () => boolean): Promise<ParityReply> => whileAuthorized(authorized, async (access) => {
+    await requirePlatform(access);
     const query = parseRunListQueryParams(params);
     if (!query) return refuse(400, 'invalid_query');
-    const assertAuthorized = () => { if (!authorized()) throw new GoobersParityAuthorizationRevokedError(); };
-    let result: RunList | RemoteGoobersErrorEnvelope;
-    try {
-      result = await deps.listRuns(query, assertAuthorized);
-    } catch (err) {
-      // telemetry-exempt: revoked authorization maps to 403; unexpected errors rethrow to annex-server.
-      if (err instanceof GoobersParityAuthorizationRevokedError) return revoked();
-      throw err;
-    }
-    if (!authorized()) return revoked();
-    if (isRemoteGoobersErrorEnvelope(result)) return cappedOk(sanitizeErrorEnvelope(result));
-    return cappedOk(sanitizeRunList(result));
-  }
+    const result = await access.step(() => deps.listRuns(query, access.check));
+    return cappedOk(isRemoteGoobersErrorEnvelope(result) ? sanitizeErrorEnvelope(result) : sanitizeRunList(result));
+  });
 
-  async function connect(body: unknown, authorized: () => boolean): Promise<GoobersParityReply> {
-    if (!authorized()) return revoked();
-    if (!isEmptyControlBody(body)) return refuse(400, 'invalid_body');
-    const supported = await deps.isSupportedPlatform();
-    if (!authorized()) return revoked();
-    if (!supported) {
-      const unsupported = await deps.unsupportedPlatform();
-      if (!authorized()) return revoked();
-      return cappedOk(sanitizeErrorEnvelope(unsupported));
-    }
-    let committed = false;
-    const beforeConnect = () => {
-      if (!authorized()) throw new GoobersParityAuthorizationRevokedError();
-      committed = true;
-    };
-    try {
-      const result = await deps.connect(beforeConnect);
-      if (!authorized()) return committed ? outcomeUnknown() : revoked();
-      const sanitized = isRemoteGoobersErrorEnvelope(result)
-        ? sanitizeErrorEnvelope(result)
-        : sanitizeConnectionState(result);
-      const reply = cappedOk(sanitized);
-      return committed ? { ...reply, committed: true } : reply;
-    } catch (err) {
-      // telemetry-exempt: admitted connect reports outcome_unknown; pre-connect revocation maps to 403.
-      if (committed) return outcomeUnknown();
-      if (err instanceof GoobersParityAuthorizationRevokedError) return revoked();
-      throw err;
-    }
-  }
-
-  async function disconnect(body: unknown, authorized: () => boolean): Promise<GoobersParityReply> {
-    if (!authorized()) return revoked();
-    if (!isEmptyControlBody(body)) return refuse(400, 'invalid_body');
-    const supported = await deps.isSupportedPlatform();
-    if (!authorized()) return revoked();
-    if (!supported) {
-      const unsupported = await deps.unsupportedPlatform();
-      if (!authorized()) return revoked();
-      return cappedOk(sanitizeErrorEnvelope(unsupported));
-    }
-    let committed = false;
-    const beforeDisconnect = () => {
-      if (!authorized()) throw new GoobersParityAuthorizationRevokedError();
-      committed = true;
-    };
-    try {
-      const result = await deps.disconnect(beforeDisconnect);
-      if (isRemoteGoobersErrorEnvelope(result)) {
-        if (!authorized()) return revoked();
-        return cappedOk(sanitizeErrorEnvelope(result));
+  /**
+   * A route that changes something. The service calls `begin` right before the change: until then an
+   * ended pairing stops it, and from then on a failure or an ended pairing means the outcome is unknown.
+   * `notDone`: the service says it made no change after all.
+   */
+  function change(run: (begin: () => void) => Promise<{ body: unknown; notDone?: boolean }>) {
+    return (body: unknown, authorized: () => boolean): Promise<ParityReply> => whileAuthorized(authorized, async (access) => {
+      if (!isEmptyControlBody(body)) return refuse(400, 'invalid_body');
+      await requirePlatform(access);
+      let committed = false;
+      try {
+        const { body: answer, notDone } = await run(() => { access.check(); committed = true; });
+        if (notDone) committed = false;
+        if (!authorized()) return committed ? outcomeUnknown() : revoked();
+        const reply = cappedOk(answer);
+        return committed ? { ...reply, committed: true } : reply;
+      } catch (err) {
+        // telemetry-exempt: a change that began reports outcome_unknown; anything before it is thrown on.
+        if (committed) return outcomeUnknown();
+        throw err;
       }
-      if (!authorized()) return committed ? outcomeUnknown() : revoked();
-      const reply = cappedOk({ ok: true as const });
-      return committed ? { ...reply, committed: true } : reply;
-    } catch (err) {
-      // telemetry-exempt: admitted disconnect reports outcome_unknown; pre-disconnect revocation maps to 403.
-      if (committed) return outcomeUnknown();
-      if (err instanceof GoobersParityAuthorizationRevokedError) return revoked();
-      throw err;
-    }
+    });
   }
 
-  async function daemonStart(body: unknown, authorized: () => boolean): Promise<GoobersParityReply> {
-    if (!authorized()) return revoked();
-    if (!isEmptyControlBody(body)) return refuse(400, 'invalid_body');
-    const supported = await deps.isSupportedPlatform();
-    if (!authorized()) return revoked();
-    if (!supported) {
-      const unsupported = await deps.unsupportedPlatform();
-      if (!authorized()) return revoked();
-      return cappedOk(sanitizeErrorEnvelope(unsupported));
-    }
-    let committed = false;
-    const beforeSpawn = () => {
-      if (!authorized()) throw new GoobersParityAuthorizationRevokedError();
-      committed = true;
-    };
-    try {
-      const result = await deps.daemonStart(beforeSpawn);
-      if (!authorized()) return committed ? outcomeUnknown() : revoked();
-      const sanitized: RemoteGoobersDaemonStartResult = {
-        ...result,
-        ...(result.error !== undefined && { error: sanitizeText(result.error) }),
-      };
-      const reply = cappedOk(sanitized);
-      return committed ? { ...reply, committed: true } : reply;
-    } catch (err) {
-      // telemetry-exempt: admitted daemon spawn reports outcome_unknown; pre-spawn revocation maps to 403.
-      if (committed) return outcomeUnknown();
-      if (err instanceof GoobersParityAuthorizationRevokedError) return revoked();
-      throw err;
-    }
-  }
+  const connect = change(async (begin) => {
+    const result = await deps.connect(begin);
+    return { body: isRemoteGoobersErrorEnvelope(result) ? sanitizeErrorEnvelope(result) : sanitizeConnectionState(result) };
+  });
 
-  async function daemonStop(body: unknown, authorized: () => boolean): Promise<GoobersParityReply> {
-    if (!authorized()) return revoked();
-    if (!isEmptyControlBody(body)) return refuse(400, 'invalid_body');
-    const supported = await deps.isSupportedPlatform();
-    if (!authorized()) return revoked();
-    if (!supported) {
-      const unsupported = await deps.unsupportedPlatform();
-      if (!authorized()) return revoked();
-      return cappedOk(sanitizeErrorEnvelope(unsupported));
-    }
-    let committed = false;
-    const beforeSpawn = () => {
-      if (!authorized()) throw new GoobersParityAuthorizationRevokedError();
-      committed = true;
-    };
-    try {
-      const result = await deps.daemonStop(beforeSpawn);
-      if (!authorized()) return committed ? outcomeUnknown() : revoked();
-      const sanitized: RemoteGoobersDaemonStopResult = {
-        ...result,
-        ...(result.error !== undefined && { error: sanitizeText(result.error) }),
-      };
-      const reply = cappedOk(sanitized);
-      return committed ? { ...reply, committed: true } : reply;
-    } catch (err) {
-      // telemetry-exempt: admitted daemon stop reports outcome_unknown; pre-spawn revocation maps to 403.
-      if (committed) return outcomeUnknown();
-      if (err instanceof GoobersParityAuthorizationRevokedError) return revoked();
-      throw err;
-    }
-  }
+  const disconnect = change(async (begin) => {
+    const result = await deps.disconnect(begin);
+    return isRemoteGoobersErrorEnvelope(result) ? { body: sanitizeErrorEnvelope(result), notDone: true } : { body: { ok: true } };
+  });
+
+  const daemonChange = (run: (begin: () => void) => Promise<RemoteGoobersDaemonStartResult | RemoteGoobersDaemonStopResult>) =>
+    change(async (begin) => {
+      const result = await run(begin);
+      return { body: { ...result, ...(result.error !== undefined && { error: sanitizeText(result.error) }) } };
+    });
+  const daemonStart = daemonChange((begin) => deps.daemonStart(begin));
+  const daemonStop = daemonChange((begin) => deps.daemonStop(begin));
 
   return {
     getState,
