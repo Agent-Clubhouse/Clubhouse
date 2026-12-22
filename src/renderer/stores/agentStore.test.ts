@@ -1203,6 +1203,7 @@ describe('agentStore', () => {
 
   describe('syncDurableDisplay (#2597)', () => {
     it('leaves an agent alone when its record is a disposed helper\'s short row', async () => {
+      const mockAgent = window.clubhouse.agent as any;
       seedAgent({ id: 'h1', name: 'helper', color: 'rose', emoji: '🐙', projectId: 'p1', status: 'sleeping', kind: 'durable' });
       const before = getState().agents;
       mockAgent.listDurable.mockResolvedValue([{ id: 'h1', name: 'helper', color: 'rose', createdAt: 'x', disposedAt: 'y' }]);
