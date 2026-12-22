@@ -19,7 +19,7 @@
 
 import { evaluateGrant, GRANT_REFUSAL_MESSAGES, widerOrSame, type Grant, type GrantAction, type GrantCallTarget, type GrantCaller, type GrantDecision, type GrantRefusal } from '../../../shared/agent-grants';
 import { parseAgentAddress, routeOf } from '../../../shared/agent-address';
-import { WAKE_TOOL } from '../../../shared/connection-grants';
+import { activeAgentLinks, CONNECTION_TOOLS, WAKE_TOOL, type ConnectionDirection } from '../../../shared/connection-grants';
 import { defaultGrants } from '../../../shared/default-grants';
 import { CROSS_PROJECT_OFF_MESSAGE, fiveLevelOf, ORCHESTRATION_OFF_MESSAGE } from '../../../shared/orchestration-policy';
 import { ANTIGRAVITY_PROVIDER_ID } from '../../../shared/providers/antigravity';
@@ -30,6 +30,7 @@ import { bindingManager } from './binding-manager';
 import { isDispatcherCoordinatorId, isDispatcherAgent, isDispatcherChatAgent, isTrackedDispatcher, isTrackedDispatcherChat } from './dispatcher-gate';
 import { isMcpCallerScribe, mcpCallerKind, mcpCallerParent, mcpCallerScribeTargets } from './mcp-call-gate';
 import { getAgentGrantChanges, readAgentGrantChangesForDisplay } from '../agent-grants-store';
+import { FEDERATION_MANAGEMENT_TOOLS, FEDERATION_READ_TOOLS, federationCallable } from '../dispatcher-federation-policy';
 import { connectionAuthority, localConnectionWakeOn } from '../connection-grants-store';
 import { applyGrantChanges, connectionReadDecision as decideConnectionRead, connectionReadScope, hasConnectionRead as canViewConnections, type TemplateGrant } from '../../../shared/agent-grant-changes';
 import { isCrossProjectEnabled, isOrchestrationEnabled, orchestrationControl } from './orchestration-gate';
@@ -295,6 +296,116 @@ function checkDisabledWireToolGrant(wire?: GrantCheckWire): WireToolRefusal | un
 /** Calls check Wake it before disabledTools and before resolving arguments. */
 export function checkWireToolGrant(agentId: string, wire?: GrantCheckWire): WireToolRefusal | undefined {
   return checkConnectionWakeGrant(agentId, wire) ?? checkDisabledWireToolGrant(wire);
+}
+
+// ── Tools across computers ─────────────────────────────────────────────────
+// annex-agent-calls.ts owns membership, pairing, limits, receipts and transport.
+// It passes what it knows here to decide which tool may cross. The controller's
+// own tool sets are data in dispatcher-federation-policy.ts.
+
+/** The tools another machine's agent may call here: what a connection carries, and wake (D232). */
+export const AGENT_CALL_TOOLS: ReadonlySet<string> = new Set([...CONNECTION_TOOLS.map((t) => t.tool), WAKE_TOOL]);
+const CONFIGURATION_READ_TOOLS: ReadonlySet<string> = new Set(['read_agent_config', 'read_settings', 'list_settings']);
+const REMOTE_DISPATCHER_NEWS_TOOLS: ReadonlySet<string> = new Set(['send_message', 'send_file']);
+
+/** Setup reads, which never use the input or delivery ledger. */
+export function isConfigurationReadTool(tool: string): boolean {
+  return CONFIGURATION_READ_TOOLS.has(tool);
+}
+
+/** The tools that carry news to another machine's Dispatcher. */
+export function isRemoteDispatcherNewsTool(tool: string): boolean {
+  return REMOTE_DISPATCHER_NEWS_TOOLS.has(tool);
+}
+
+/** An ordinary or news wire to another machine's Dispatcher offers only the news tools. */
+export function wireToolEligible(toolSuffix: string, remoteDispatcherNewsWire: boolean): boolean {
+  return !remoteDispatcherNewsWire || isRemoteDispatcherNewsTool(toolSuffix);
+}
+
+/** What the receiving computer answers a tool it doesn't allow. */
+export interface RemoteToolRefusal {
+  status: 403;
+  error: 'tool_not_allowed' | 'tool_denied' | 'not_connected' | 'dispatcher_off';
+  message: string;
+}
+
+type RemoteDirection = Pick<ConnectionDirection, 'link' | 'cardLink' | 'agentLinks' | 'disabledTools'>;
+
+function remoteRefusal(error: RemoteToolRefusal['error'], message: string): RemoteToolRefusal {
+  return { status: 403, error, message };
+}
+
+// The same answer whether or not the agent exists, as for local wires.
+const remoteNotConnected = () => remoteRefusal('not_connected', 'That agent is not connected to you on its computer.');
+
+function remoteDirectionConnected(direction: RemoteDirection | undefined): boolean {
+  return !!(direction?.link || direction?.cardLink || activeAgentLinks(direction).length);
+}
+
+/** Whether a direction still carries a tool, for rechecking a call admitted earlier. */
+export function remoteDirectionPermits(direction: RemoteDirection | undefined, tool: string, controllerLink?: () => boolean): boolean {
+  return remoteDirectionConnected(direction) && !direction?.disabledTools.includes(tool)
+    && (!controllerLink?.() || federationCallable(tool));
+}
+
+/** Refuses a tool sent as an agent call that has its own route, or that a group call can't carry. */
+export function checkRemoteToolRoute(tool: string, groupCall: boolean): RemoteToolRefusal | undefined {
+  if (tool === 'list_actions') return remoteRefusal('tool_not_allowed', 'Actions inventories require the dedicated read route.');
+  if (FEDERATION_READ_TOOLS.has(tool)) return remoteRefusal('tool_not_allowed', 'Dispatcher reads require the dedicated read route.');
+  if (groupCall) return FEDERATION_MANAGEMENT_TOOLS.has(tool) ? remoteRefusal('tool_not_allowed', 'Management calls are never group calls.') : undefined;
+  // Dispatcher reads include list_projects today; this keeps it off the call route if that changes.
+  if (tool === 'list_projects') return remoteRefusal('tool_not_allowed', 'Project catalogs require the dedicated read route.');
+  return undefined;
+}
+
+/** A setup read needs the connection, or the other computer's verified Dispatcher; its switch applies to both. */
+export function checkIncomingConfigurationRead(tool: string, direction: RemoteDirection | undefined, isDispatcher: () => boolean): RemoteToolRefusal | undefined {
+  if (!remoteDirectionConnected(direction) && !isDispatcher()) return remoteNotConnected();
+  if (direction?.disabledTools.includes(tool)) return remoteRefusal('tool_denied', 'Configuration reads are off on this connection.');
+  return undefined;
+}
+
+/** What the receiving computer knows about a call. Each lookup runs only once the checks before it pass. */
+export interface IncomingRemoteCall {
+  tool: string;
+  args: Readonly<Record<string, unknown>>;
+  /** Set when the target is this computer's Dispatcher. */
+  dispatcher?: { isAvailable: () => boolean };
+  direction: () => RemoteDirection | undefined;
+  /** Whether the sender reaches the target over its controller connection. */
+  controllerLink: () => boolean;
+}
+
+/** The target's tools, its availability, the connection and its switches, then the controller's fixed tools. */
+export function checkIncomingRemoteTool({ tool, args, dispatcher, ...lookup }: IncomingRemoteCall): RemoteToolRefusal | undefined {
+  if (!(dispatcher ? federationCallable(tool) : AGENT_CALL_TOOLS.has(tool))) {
+    return remoteRefusal('tool_not_allowed', `${tool} can't be used from another computer for that target.`);
+  }
+  if (dispatcher && !dispatcher.isAvailable()) {
+    return remoteRefusal('dispatcher_off', 'That computer\'s Dispatcher is off. A person turns it on there. Nothing ran.');
+  }
+  const direction = lookup.direction();
+  if (!dispatcher) {
+    if (!remoteDirectionConnected(direction)) return remoteNotConnected();
+    if (direction?.disabledTools.includes(tool)) return remoteRefusal('tool_denied', `${tool} is turned off on this connection.`);
+    if (tool === WAKE_TOOL && args.message !== undefined && args.message !== null && direction?.disabledTools.includes('send_message')) {
+      return remoteRefusal('tool_denied', 'Sending a first prompt is turned off on this connection.');
+    }
+  }
+  const controllerLink = lookup.controllerLink();
+  if (controllerLink && !federationCallable(tool)) return remoteRefusal('tool_denied', 'That tool is fixed off on controller connections.');
+  if (FEDERATION_MANAGEMENT_TOOLS.has(tool) && (!dispatcher || !controllerLink)) {
+    return remoteRefusal('tool_not_allowed', 'Management runs only on this computer\'s Dispatcher, over its controller connection.');
+  }
+  return undefined;
+}
+
+/** The sending computer's refusal of a tool, before anything is sent. */
+export function outgoingRemoteToolRefusal(tool: string, controllerLink: boolean): string | undefined {
+  if (controllerLink && !federationCallable(tool) && !isConfigurationReadTool(tool)) return 'That tool is fixed off on controller connections.';
+  if (!controllerLink && FEDERATION_MANAGEMENT_TOOLS.has(tool)) return 'Management on another computer uses this Dispatcher\'s controller connection to it, which is not set up.';
+  return undefined;
 }
 
 /** How the wire's target stands to the caller. The caller's orchestrator is its parent, not a connection. */

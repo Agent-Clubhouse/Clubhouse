@@ -26,6 +26,7 @@ import {
   callerGrants, checkToolGrant, checkToolGrantWithEvidence, checkWireToolGrant,
   connectionWakeOn, DISPATCHER_ONLY_MESSAGE, groupOffersDispatcherActions, isListable, keepsFirstToolList,
   setDispatcherConnectionCheck, setHandoffParticipantCheck as setGrantHandoffParticipantCheck, toolGroupAllows, toolGroupRefusal,
+  wireToolEligible,
   type GrantCheck, type GrantCheckWire, type ToolGroups,
 } from './grant-check';
 import { askFirst, type AskFirstRefusal } from './ask-first';
@@ -425,8 +426,6 @@ function templatesFor(binding: McpBinding): ToolTemplate[] | undefined {
  */
 const SLEEPING_TARGET_TOOLS: ReadonlySet<string> = new Set(['send_message', 'get_status', 'wake_agent', 'preview_provider', 'change_provider']);
 
-const REMOTE_DISPATCHER_WIRE_TOOLS: ReadonlySet<string> = new Set(['send_message', 'send_file']);
-
 /** Identify the published controller by address, never by its display label. */
 function isRemoteDispatcherWire(binding: Pick<McpBinding, 'targetKind' | 'targetId'>): boolean {
   if (binding.targetKind !== 'agent' || !remoteMachineOf(binding.targetId)) return false;
@@ -763,7 +762,7 @@ export function getConnectionToolCatalog(
     tools: templates.map((template) => ({
       suffix: template.nameSuffix,
       description: template.definition.description,
-      available: (!isRemoteDispatcherNewsWire(binding) || REMOTE_DISPATCHER_WIRE_TOOLS.has(template.nameSuffix))
+      available: wireToolEligible(template.nameSuffix, isRemoteDispatcherNewsWire(binding))
         && templateListable(binding, template, wire),
     })),
   };
@@ -825,7 +824,7 @@ export function getScopedToolList(agentId: string): McpToolDefinition[] {
     const isTargetSleeping = followsTargetState && !agentRegistry.get(binding.targetId);
 
     for (const template of templates) {
-      if (remoteDispatcherNewsWires.has(binding.targetId) && !REMOTE_DISPATCHER_WIRE_TOOLS.has(template.nameSuffix)) continue;
+      if (!wireToolEligible(template.nameSuffix, remoteDispatcherNewsWires.has(binding.targetId))) continue;
       if (isTargetSleeping && !SLEEPING_TARGET_TOOLS.has(template.nameSuffix)) {
         continue;
       }

@@ -120,9 +120,9 @@ Scribe draws on experience from an earlier external "watcher" workflow: a standa
 
 ### 4.1 Dispatcher Controller Generic Helpers
 
-Today the Dispatcher controller is explicitly prevented from spawning helpers at three layers:
+The Dispatcher controller was originally prevented from spawning helpers at three layers:
 
-1. **Tool gates (`src/main/services/clubhouse-mcp/tool-registry.ts`):** `orchestration` checks `!isTrackedDispatcher(agentId) && isOrchestrationEnabled(agentId)`, and `crossProject` checks `!isTrackedDispatcher(agentId) && isCrossProjectEnabled(agentId)`. `DISPATCHER_TOOL_GROUPS` omits both groups. Notably, `orchestration` gates the full helper toolset (`start_helper`, `list_helpers`, `sleep_helper`, `wake_helper`, `dispose_helper`, `hand_off`, `answer_helper_question`, `list_models`, helper connection tools, and managed-tool reads)—all of which must be reviewed when enabling controller helpers.
+1. **Tool gates (`src/main/services/clubhouse-mcp/grant-check.ts`):** the `orchestration` and `crossProject` groups now open for the Dispatcher controller while it is turned on, and for ordinary agents through `isOrchestrationEnabled(agentId)` and `isCrossProjectEnabled(agentId)`. They stay closed to the Dispatcher chat and to scribes. `DISPATCHER_TOOL_GROUPS`, the groups counted when offering grant abilities for the controller and its chat, includes both. Notably, `orchestration` gates the full helper toolset (`start_helper`, `list_helpers`, `sleep_helper`, `wake_helper`, `dispose_helper`, `hand_off`, `answer_helper_question`, `list_models`, helper connection tools, and managed-tool reads)—all of which must be reviewed when enabling controller helpers.
 2. **Grants (`src/shared/default-grants.ts`, `src/main/services/clubhouse-mcp/grant-check.ts`, `src/main/services/agent-grants-service.ts`):** `defaultGrants()` gates orchestrator helper grants on `facts.orchestrates && !facts.dispatcher`, and `factsOf()` forces `orchestrates: false, crossProject: false` for tracked Dispatchers.
 3. **Auto routing (`src/shared/helper-routing.ts`, `docs/helper-auto-routing.md`):** Precedence rule #1 is `dispatcher_locked`.
 

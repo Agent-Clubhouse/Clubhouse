@@ -25,13 +25,13 @@ import { federationRequestRouter } from './dispatcher-federation-policy';
  *   back; reads say it's offline; other calls are refused (D235).
  */
 
-import { FEDERATION_MANAGEMENT_TOOLS, FEDERATION_READ_TOOLS, FEDERATION_TOOLS, federationCallable, federationDirection, federationMessageDirection, federationStatus, type FederationPublicationGuard } from './dispatcher-federation-policy';
+import { FEDERATION_MANAGEMENT_TOOLS, FEDERATION_READ_TOOLS, federationDirection, federationMessageDirection, federationStatus, type FederationPublicationGuard } from './dispatcher-federation-policy';
 import { AsyncLocalStorage } from 'async_hooks';
 import { HANDOFF_STATES } from '../../shared/handoffs';
 import { randomUUID } from 'crypto';
 import { tel } from '../telemetry/facade';
 import { formatAgentAddress, parseAgentAddress, routeOf } from '../../shared/agent-address';
-import { CONNECTION_TOOLS, WAKE_TOOL, localWakeOn, type AgentAddress as ConnectionEnd, type ConnectionDirection } from '../../shared/connection-grants';
+import { WAKE_TOOL, localWakeOn, type AgentAddress as ConnectionEnd, type ConnectionDirection } from '../../shared/connection-grants';
 import type { McpToolResult } from './clubhouse-mcp/types';
 import * as annexIdentity from './annex-identity';
 import * as annexPeers from './annex-peers';
@@ -58,6 +58,10 @@ import {
 import type { GroupCallAdmission, GroupCallReceiver } from './annex-group-agent-calls';
 import type { WakeGrantAdmission, WakeGrantReceiver } from './annex-agent-wake-grants';
 import { GRANT_REQUEST_TTL_MS } from '../../shared/grant-requests';
+import {
+  checkIncomingConfigurationRead, checkIncomingRemoteTool, checkRemoteToolRoute, isConfigurationReadTool,
+  isRemoteDispatcherNewsTool, outgoingRemoteToolRefusal, remoteDirectionPermits,
+} from './clubhouse-mcp/grant-check';
 import { onOrchestrationGateChange } from './clubhouse-mcp/orchestration-gate';
 import { agentRegistry } from './agent-registry';
 import type { DurableAgentLocation } from './clubhouse-mcp/tools/agent-lifecycle';
@@ -80,14 +84,14 @@ export const AGENT_CALL_VERSION = 1;
 
 /** Wake, across machines: a switch of its own on the connection, as each connection tool has (D232). */
 export { WAKE_TOOL };
-/** The tools another machine's agent may call here: what a connection carries, and wake (D232). */
-export const AGENT_CALL_TOOLS: ReadonlySet<string> = new Set([...CONNECTION_TOOLS.map((t) => t.tool), WAKE_TOOL]);
+export { AGENT_CALL_TOOLS } from './clubhouse-mcp/grant-check';
 /** Tools whose call waits for an offline machine; the rest answer at once. */
 const QUEUED_TOOLS = new Set(['send_message', 'send_file', 'hand_off_request']);
 /** Tools that put something in front of the other agent, counted by the loop limit. */
 const LOOP_TOOLS = new Set(['send_message', 'send_file', 'hand_off_request', WAKE_TOOL]);
-const SETUP_READ_TOOLS = new Set(['read_agent_config', 'read_settings', 'list_settings']);
-const READ_TOOLS = new Set(['get_status', 'read_output', 'check_connectivity', ...SETUP_READ_TOOLS]);
+const READ_TOOLS = new Set(['get_status', 'read_output', 'check_connectivity']);
+/** Reads leave no delivery receipt, and say so when the other computer is offline. */
+const isReadTool = (tool: string): boolean => READ_TOOLS.has(tool) || isConfigurationReadTool(tool);
 
 export const AGENT_CALL_MAX_BYTES = 512 * 1024;
 /** Per direction, on the receiving machine (D233). */
@@ -107,7 +111,6 @@ const NAMES_MAX = 2000;
 const CLOCK_SKEW_MS = 5 * 60_000;
 /** How long a queued message refused as "not connected" is tried again, in case the link hasn't arrived there yet. */
 const NOT_CONNECTED_GRACE_MS = 10 * 60_000;
-const DISPATCHER_CALL_TOOLS: ReadonlySet<string> = new Set([...FEDERATION_TOOLS, ...FEDERATION_MANAGEMENT_TOOLS]);
 
 // ── Who is calling ──────────────────────────────────────────────────────────
 
@@ -608,7 +611,7 @@ function directEpoch(epoch: AnnexDeliveryEpoch | undefined): epoch is AnnexDeliv
 function directClaimCurrent(claim: DirectCallProvenance | undefined, now: number): claim is DirectCallProvenance {
   if (!claim || claim.version !== 1 || claim.localMachine !== selfFingerprint() || typeof claim.machine !== 'string'
     || [claim.callerId, claim.targetId, claim.tool, claim.createdAt].some((value) => typeof value !== 'string' || !value || value.length > 200)
-    || claim.callerId.includes('@') || claim.targetId.includes('@') || QUEUED_TOOLS.has(claim.tool) || READ_TOOLS.has(claim.tool)
+    || claim.callerId.includes('@') || claim.targetId.includes('@') || QUEUED_TOOLS.has(claim.tool) || isReadTool(claim.tool)
     || !directEpoch(claim.epoch) || !directMember(claim.machine)) return false;
   const age = now - Date.parse(claim.createdAt);
   return Number.isFinite(age) && age >= -CLOCK_SKEW_MS && age < DELIVERY_RETENTION_MS;
@@ -620,9 +623,7 @@ function directPermission(machine: string, caller: string, target: string, tool:
   const direction = connectionAuthority(from, to);
   // A retained claim does not confer a link or permission. Unrepresented
   // Dispatcher policy cannot be inferred from its earlier successful call.
-  if (!direction?.link && !direction?.cardLink && !activeAgentLinks(direction).length) return false;
-  if (direction?.disabledTools.includes(tool)) return false;
-  if (federationDirection(from, to) && !federationCallable(tool)) return false;
+  if (!remoteDirectionPermits(direction, tool, () => !!federationDirection(from, to))) return false;
   if (incoming && remoteDispatcher?.isTarget(target) && !remoteDispatcher.isAvailable(target)) return false;
   return true;
 }
@@ -1152,10 +1153,10 @@ export async function forwardPreparedAgentCall(callerId: string, targetId: strin
   args = structuredClone(args);
   if (context) context = structuredClone(context);
   const controllerLink = federationDirection({ agentId: callerId }, { agentId: to, machineId: machine })
-    ?? (direct && ['send_message', 'send_file'].includes(tool) ? federationMessageDirection({ agentId: callerId }, { agentId: to, machineId: machine }) : undefined);
+    ?? (direct && isRemoteDispatcherNewsTool(tool) ? federationMessageDirection({ agentId: callerId }, { agentId: to, machineId: machine }) : undefined);
   if (direct && (!controllerLink || !direct.current())) return text('The remote Dispatcher or sender permission changed before delivery.', true);
-  if (controllerLink && !federationCallable(tool) && !SETUP_READ_TOOLS.has(tool)) return text('That tool is fixed off on controller connections.', true);
-  if (FEDERATION_MANAGEMENT_TOOLS.has(tool) && !controllerLink) return text('Management on another computer uses this Dispatcher\'s controller connection to it, which is not set up.', true);
+  const toolRefusal = outgoingRemoteToolRefusal(tool, !!controllerLink);
+  if (toolRefusal) return text(toolRefusal, true);
   const controllerStatus = controllerLink && federationStatus({ agentId: callerId }, { agentId: to, machineId: machine });
   if (controllerStatus && controllerStatus.state === 'unavailable') return text(controllerStatus.reason, true);
   if (args.idempotency_key !== undefined && (typeof args.idempotency_key !== 'string' || !args.idempotency_key.trim() || args.idempotency_key.length > 200)) {
@@ -1241,7 +1242,7 @@ export async function forwardPreparedAgentCall(callerId: string, targetId: strin
         prepared?.(body.callId);
         return { admission: { online, behind } };
       } else if (!transport!.connected(machine)) {
-        if (READ_TOOLS.has(tool)) return { result: text(JSON.stringify({ status: 'offline', running: false, message: `${targetName} is on ${machineName}, which is offline.` }, null, 2)) };
+        if (isReadTool(tool)) return { result: text(JSON.stringify({ status: 'offline', running: false, message: `${targetName} is on ${machineName}, which is offline.` }, null, 2)) };
         if (FEDERATION_MANAGEMENT_TOOLS.has(tool)) return { result: offlineAnswer(transport!, machine) };
         return { result: text(`${targetName} is on ${machineName}, which is offline, so this can't be done now.`, true) };
       }
@@ -1398,7 +1399,7 @@ async function send(machine: string, body: AgentCallBody, machineName: string, a
   };
   const revoked = () => text(JSON.stringify({ status: 'not_sent', callId: body.callId, error: 'authorization_changed' }), true);
   if (!allowed()) return revoked();
-  if (!READ_TOOLS.has(body.tool)) {
+  if (!isReadTool(body.tool)) {
     const store = deliveries;
     const generation = lifecycle;
     const owner = transport;
@@ -1452,7 +1453,7 @@ async function send(machine: string, body: AgentCallBody, machineName: string, a
   } catch (err) {
     appLog('core:annex', 'warn', 'An agent call to another machine failed', { meta: { tool: body.tool, error: err instanceof Error ? err.message : String(err) } });
   }
-  if (READ_TOOLS.has(body.tool)) return text(`No usable reply to the read from ${machineName}. Try again when the connection is available.`, true);
+  if (isReadTool(body.tool)) return text(`No usable reply to the read from ${machineName}. Try again when the connection is available.`, true);
   return text(JSON.stringify({
     status: 'indeterminate', callId: body.callId,
     message: `No definitive receipt arrived from ${machineName}. The operation may have taken effect. Check the target before issuing another call.`,
@@ -2616,42 +2617,35 @@ export function receiveAgentCall(senderMachine: string, raw: unknown, now = Date
     }
     const to = parseAgentAddress(body.to);
     if (!self || !routeOf(to, self).local) return Promise.resolve({ status: 404, error: 'wrong_machine', message: 'That agent is not on this computer.' });
-    if (body.tool === 'list_actions') return Promise.resolve({ status: 403, error: 'tool_not_allowed', message: 'Actions inventories require the dedicated read route.' });
-    if (FEDERATION_READ_TOOLS.has(body.tool)) return Promise.resolve({ status: 403, error: 'tool_not_allowed', message: 'Dispatcher reads require the dedicated read route.' });
-    if (body.group && FEDERATION_MANAGEMENT_TOOLS.has(body.tool)) return Promise.resolve({ status: 403, error: 'tool_not_allowed', message: 'Management calls are never group calls.' });
+    const routeRefusal = checkRemoteToolRoute(body.tool, !!body.group);
+    if (routeRefusal) return Promise.resolve(routeRefusal);
     if (body.group) return receiveGroupAgentCall(machine, body, groupAuthority);
-    if (body.tool === 'list_projects') return Promise.resolve({ status: 403, error: 'tool_not_allowed', message: 'Project catalogs require the dedicated read route.' });
     // Config reads use the same pinned member transport, but never the input/delivery ledger.
     // Only an authenticated federated controller may read without a stored connection.
-    if (SETUP_READ_TOOLS.has(body.tool)) return (async (): Promise<AgentCallOutcome> => {
+    if (isConfigurationReadTool(body.tool)) return (async (): Promise<AgentCallOutcome> => {
       const memberReady = () => isNetworkComputer(machine) && !annexPeers.listPeers().find((p) => p.fingerprint.toLowerCase() === machine)?.networkPending;
       if (!memberReady()) {
         return { status: 403, error: 'peer_revoked', message: 'That computer has not completed its Annex Network membership.' };
       }
-      if (!configReader) return { status: 404, error: 'unavailable', message: 'Configuration reads are not available on this computer.' };
+      const reader = configReader;
+      if (!reader) return { status: 404, error: 'unavailable', message: 'Configuration reads are not available on this computer.' };
       const from: ConnectionEnd = { agentId: body.from.agentId, machineId: machine };
-      const direction = connectionAuthority(from, { agentId: to.agentId });
-      const connected = !!(direction?.link || direction?.cardLink || activeAgentLinks(direction).length);
-      if (!connected && !configReader.isDispatcher(machine, body.from.agentId)) return { status: 403, error: 'not_connected', message: 'That agent is not connected to you on its computer.' };
-      if (direction?.disabledTools.includes(body.tool)) return { status: 403, error: 'tool_denied', message: 'Configuration reads are off on this connection.' };
+      const refusal = checkIncomingConfigurationRead(body.tool, connectionAuthority(from, { agentId: to.agentId }), () => reader.isDispatcher(machine, body.from.agentId));
+      if (refusal) return refusal;
       if (!hit(`rate:${machine}/${body.from.agentId}>${to.agentId}`, RATE_LIMIT.windowMs, RATE_LIMIT.calls, now)) return { status: 429, error: 'rate_limited', message: 'Too many calls. Try again in a minute.' };
-      const result = await configReader.read(machine, body.from.agentId, to.agentId, body.tool as 'read_agent_config' | 'list_settings' | 'read_settings', body.args);
+      const result = await reader.read(machine, body.from.agentId, to.agentId, body.tool as 'read_agent_config' | 'list_settings' | 'read_settings', body.args);
       if (generation !== lifecycle || !memberReady() || deliveryHash(currentEpoch) !== deliveryHash(outgoingEpoch(machine))) return { status: 403, error: 'authorization_revoked', message: 'The member connection changed while reading configuration.' };
       return { result };
     })();
     const dispatcher = remoteDispatcher?.isTarget(to.agentId) ? remoteDispatcher : undefined;
-    if (!(dispatcher ? DISPATCHER_CALL_TOOLS : AGENT_CALL_TOOLS).has(body.tool)) return Promise.resolve({ status: 403, error: 'tool_not_allowed', message: `${body.tool} can't be used from another computer for that target.` });
-    if (dispatcher && !dispatcher.isAvailable(to.agentId)) return Promise.resolve({ status: 403, error: 'dispatcher_off', message: 'That computer\'s Dispatcher is off. A person turns it on there. Nothing ran.' });
     const from: ConnectionEnd = { agentId: body.from.agentId, machineId: machine };
-    const direction = connectionAuthority(from, { agentId: to.agentId });
-    // The same answer whether or not the agent exists, as for local wires.
-    if (!dispatcher && !direction?.link && !direction?.cardLink && !activeAgentLinks(direction).length) return Promise.resolve({ status: 403, error: 'not_connected', message: 'That agent is not connected to you on its computer.' });
-    if (!dispatcher && direction?.disabledTools.includes(body.tool)) return Promise.resolve({ status: 403, error: 'tool_denied', message: `${body.tool} is turned off on this connection.` });
-    if (!dispatcher && body.tool === WAKE_TOOL && body.args.message !== undefined && body.args.message !== null && direction?.disabledTools.includes('send_message')) {
-      return Promise.resolve({ status: 403, error: 'tool_denied', message: 'Sending a first prompt is turned off on this connection.' });
-    }
-    if (federationDirection(from, { agentId: to.agentId }) && !federationCallable(body.tool)) return Promise.resolve({ status: 403, error: 'tool_denied', message: 'That tool is fixed off on controller connections.' });
-    if (FEDERATION_MANAGEMENT_TOOLS.has(body.tool) && (!dispatcher || !federationDirection(from, { agentId: to.agentId }))) return Promise.resolve({ status: 403, error: 'tool_not_allowed', message: 'Management runs only on this computer\'s Dispatcher, over its controller connection.' });
+    const refusal = checkIncomingRemoteTool({
+      tool: body.tool, args: body.args,
+      ...(dispatcher && { dispatcher: { isAvailable: () => dispatcher.isAvailable(to.agentId) } }),
+      direction: () => connectionAuthority(from, { agentId: to.agentId }),
+      controllerLink: () => !!federationDirection(from, { agentId: to.agentId }),
+    });
+    if (refusal) return Promise.resolve(refusal);
     // Keep the admitted authority, rather than recapturing it in the handler after I/O.
     const admission = !dispatcher && body.tool === WAKE_TOOL ? receiveWakeAdmission(machine, body.from.agentId, to.agentId, body.args) : undefined;
     const key = `${machine}/${deliveryHash(currentEpoch)}/${body.callId}`;
@@ -2706,7 +2700,7 @@ export function receiveAgentCall(senderMachine: string, raw: unknown, now = Date
             if (existing) { existing.state = 'claimed'; existing.updatedAt = at; delete existing.result; delete existing.reason; }
             else {
               const record: DirectReceiverDelivery = { key, payloadHash: hash, state: 'claimed', createdAt: at, updatedAt: at };
-              if (!QUEUED_TOOLS.has(body.tool) && !READ_TOOLS.has(body.tool) && directEpoch(body.epoch)) {
+              if (!QUEUED_TOOLS.has(body.tool) && !isReadTool(body.tool) && directEpoch(body.epoch)) {
                 record.directCall = { version: 1, localMachine: self, machine, callerId: body.from.agentId, targetId: to.agentId, tool: body.tool,
                   epoch: { ...body.epoch }, createdAt: at };
               }
@@ -2723,7 +2717,7 @@ export function receiveAgentCall(senderMachine: string, raw: unknown, now = Date
         let result: AgentToolRunResult;
         if (generation !== lifecycle || !isNetworkComputer(machine) || deliveryHash(currentEpoch) !== deliveryHash(outgoingEpoch(machine))
           || admission && !admission.current()
-          || (dispatcher ? !dispatcher.isTarget(to.agentId) || !dispatcher.isAvailable(to.agentId) : (!current?.link && !current?.cardLink && !activeAgentLinks(current).length) || current.disabledTools.includes(body.tool))) {
+          || (dispatcher ? !dispatcher.isTarget(to.agentId) || !dispatcher.isAvailable(to.agentId) : !remoteDirectionPermits(current, body.tool))) {
           result = { ...text('The connection was revoked before this call ran.', true), annexDelivery: { state: 'refused', reason: 'authorization_revoked' } };
         } else {
           try {
