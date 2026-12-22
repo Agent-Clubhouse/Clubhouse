@@ -252,9 +252,9 @@ const createWindow = (): void => {
     show: false,
     icon: path.resolve(__dirname, 'icon.png'),
     autoHideMenuBar: true,
-    // macOS keeps the traffic lights; Windows (and Linux in the new layout)
-    // draws themed controls over the app's title bar (window-chrome.ts).
-    ...titleBarOptions(process.platform, newChromeEnabled(), themeColors),
+    // macOS keeps the traffic lights; Windows and Linux
+    // draw themed controls over the app's title bar (window-chrome.ts).
+    ...titleBarOptions(process.platform, themeColors),
     backgroundColor: themeColors.bg,
     webPreferences: {
       preload: MAIN_WINDOW_PRELOAD_WEBPACK_ENTRY,

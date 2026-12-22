@@ -11,20 +11,19 @@ export { DEFAULT_DISPATCHER_NAME } from './dispatcher-name';
  * - `switch_off`: its switch is saved off.
  * - `experimental_off`: nothing on its switch, and a saved experimental
  *   `dispatcher: false` from before the flag was removed.
- * - `classic_layout`: nothing on its switch, and the classic layout, which has
- *   no way to reach it.
+ * - `classic_layout`: never given by this version, which always opens the new
+ *   layout (#3983). An older paired computer on the classic layout still sends it.
  *
  * Clubhouse MCP is never a reason: it always runs.
  */
 export type DispatcherOffReason = 'switch_off' | 'experimental_off' | 'classic_layout';
 
-/** The saved values and session facts that decide whether the Dispatcher is on. */
+/** The saved values that decide whether the Dispatcher is on. */
 export interface DispatcherEnablementInput {
   /** `enabled` in dispatcher-settings.json, when it is there. */
   saved: boolean | undefined;
   /** isGraduatedFlagOn for `dispatcher` in experimental-settings.json: only a saved false reads off. */
   graduatedFlagOn: boolean;
-  newLayout: boolean;
 }
 
 export interface DispatcherEnablement {
@@ -35,20 +34,16 @@ export interface DispatcherEnablement {
 }
 
 /**
- * On by default in the new layout. An explicit switch value wins over every
- * default, so a saved true stays on in the classic layout too.
+ * On by default. An explicit switch value wins over the default and over the
+ * retired experimental flag.
  */
-export function resolveDispatcherEnablement({ saved, graduatedFlagOn, newLayout }: DispatcherEnablementInput): DispatcherEnablement {
+export function resolveDispatcherEnablement({ saved, graduatedFlagOn }: DispatcherEnablementInput): DispatcherEnablement {
   let reason: DispatcherOffReason | null = null;
   if (saved === false) reason = 'switch_off';
   else if (saved !== true && !graduatedFlagOn) reason = 'experimental_off';
-  else if (saved !== true && !newLayout) reason = 'classic_layout';
   const savedOn = reason === null;
   return { savedOn, enabled: savedOn, reason };
 }
-
-/** The refusal for turning the Dispatcher on in the classic layout (#2565). */
-export const DISPATCHER_CLASSIC_MESSAGE = 'The Dispatcher needs the new layout. Turn off Classic layout in Settings > Display & UI, then restart Clubhouse.';
 
 /**
  * What the renderer and other services see of the app-wide Dispatcher
@@ -67,7 +62,7 @@ export interface DispatcherState {
   savedOn: boolean;
   /** Why `enabled` is false, or null while it is on. */
   offReason: DispatcherOffReason | null;
-  /** This session runs the classic layout. */
+  /** The session runs the classic layout: always false here (#3983). An older paired computer may send true. */
   classic: boolean;
   /** Its agent is running. It can be while `enabled` is false, until it stops. */
   running: boolean;

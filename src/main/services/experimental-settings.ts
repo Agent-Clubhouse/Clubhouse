@@ -107,13 +107,16 @@ async function updateFlags(fn: (current: ExperimentalSettings) => ExperimentalSe
  * Off while the file can't be read: a saved false in it is an opt-out, so it isn't guessed away.
  * Each has a switch outside Experimental, so a false written over the file has a way back.
  * Azure Voice Live needs voice too, so it is off with it.
+ * The Dispatcher's old flag is one too: its way back is the switch in Settings > Dispatcher, which wins over it.
+ * The layout flag no longer chooses a layout (#3983). It stays here so a saved
+ * false lost with the file is still saved as false, for older versions and paired computers.
  */
-const OFF_WHEN_UNREADABLE = ['chat', RICH_CHAT_CONTENT_FLAG, NEW_CHROME_FLAG, VOICE_DISPATCHER_FLAG];
+const OFF_WHEN_UNREADABLE = ['chat', RICH_CHAT_CONTENT_FLAG, NEW_CHROME_FLAG, VOICE_DISPATCHER_FLAG, 'dispatcher'];
 
 /** What those read as, for the renderer and for a write over the file: a choice in it isn't guessed away. */
 const offWhenUnreadable = (): ExperimentalSettings => Object.fromEntries(OFF_WHEN_UNREADABLE.map((key) => [key, false]));
 
-/** Chat, rich content or voice: on unless saved off, and off while the file can't be read. */
+/** Chat, rich content, voice or the Dispatcher's old flag: on unless saved off, and off while the file can't be read. */
 export function isGraduatedFeatureOn(key: string): boolean {
   return !savedSettingsUnreadable() && isGraduatedFlagOn(getSettings(), key);
 }

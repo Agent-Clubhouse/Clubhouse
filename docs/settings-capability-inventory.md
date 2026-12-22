@@ -139,10 +139,13 @@ This review lists every component in `DisplaySettingsView.tsx`. The test
 requires the list to match the file's components, so a new component can't
 add controls that nobody reviewed.
 
-- Classic layout (`newChrome`) and Theme gradients & fonts (`themeGradients`)
-  are graduated flags in `experimental-settings.json`. Both already have a
-  paired-host read and a revisioned write through the app settings catalog,
-  which is unchanged. Restart Clubhouse is an action.
+- Theme gradients & fonts (`themeGradients`) is a graduated flag in
+  `experimental-settings.json`. It already has a paired-host read and a
+  revisioned write through the app settings catalog, which is unchanged.
+- The Classic layout switch and its Restart Clubhouse action were removed
+  (#3983). The new layout always opens. A saved `newChrome` stays on disk, and
+  its catalog key `experimental.newChrome` stays readable and writable by a
+  paired computer, with no effect on this version.
 - Idle projects and the project and agent order live only in the renderer's
   `localStorage` chrome state. No main-process store, remote client or agent
   can read them.

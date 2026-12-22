@@ -194,7 +194,7 @@ test.describe('Settings Persistence — Theme', () => {
 // ---------------------------------------------------------------------------
 
 test.describe('Settings Persistence — Display', () => {
-  test('Display settings have the Classic layout switch and no Home toggle', async () => {
+  test('Display settings have neither a Classic layout switch nor a Home toggle', async () => {
     const titleBar = window.locator('[data-testid="title-bar"]');
     const titleText = await titleBar.textContent();
     if (!titleText?.includes('Settings')) {
@@ -204,7 +204,9 @@ test.describe('Settings Persistence — Display', () => {
     await navigateToDisplaySettings(window);
     await expectSettingsPageHeading('Display & UI');
 
-    await expect(window.locator('[role="switch"][aria-label="Classic layout"]').first()).toBeVisible({ timeout: 5_000 });
+    // The page's own switch is up, so the missing ones aren't just late.
+    await expect(window.locator('[role="switch"][aria-label="Theme gradients & fonts"]').first()).toBeVisible({ timeout: 5_000 });
+    await expect(window.locator('[role="switch"][aria-label="Classic layout"]')).toHaveCount(0);
     await expect(window.locator('[role="switch"][aria-label="Home"]')).toHaveCount(0);
   });
 });

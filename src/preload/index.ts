@@ -51,7 +51,7 @@ import { agentArtifact } from './agentArtifact';
 export const api = {
   agentArtifact,
   platform: process.platform as 'darwin' | 'win32' | 'linux',
-  /** True when main started this window with the new chrome layout (fixed for the session). */
+  /** Main starts every window with the new chrome layout, so this is always true in the app (#3983). */
   newChromeLayout: process.argv.includes(NEW_CHROME_ARG),
   /** Windows only: the local pty backend, for xterm's `windowsPty` option. */
   windowsPty: parseWindowsPtyArg(process.argv),

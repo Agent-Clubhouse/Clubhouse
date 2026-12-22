@@ -52,7 +52,7 @@ import { listLogNamespaces } from '../../shared/log-namespaces';
 import { settingsChanged, themeChanged } from '../telemetry/feature-events';
 import * as helperRouting from '../services/helper-routing';
 import type { HelperRoutingReadOptions, HelperRoutingUpdate, HelperRoutingUpdateResult } from '../../shared/helper-routing';
-import { newChromeEnabled, usesTitleBarOverlay } from '../window-chrome';
+import { usesTitleBarOverlay } from '../window-chrome';
 import { OPEN_EXTERNAL_ALLOWED_PROTOCOLS } from '../navigation-guard';
 import { getWelcomeTourState, saveWelcomeTourState } from '../services/welcome-tour-state';
 import type { WelcomeTourState } from '../../shared/welcome-tour';
@@ -253,7 +253,7 @@ export function registerAppHandlers(): void {
   ));
 
   // Update the title bar overlay colors on ALL windows when the theme changes
-  // (Windows, and Linux in the new layout: window-chrome.ts)
+  // (Windows and Linux: window-chrome.ts)
   ipcMain.handle(IPC.APP.UPDATE_TITLE_BAR_OVERLAY, withHostValidatedArgs(
     [objectArg<{ color: string; symbolColor: string }>({
       validate: (v, name) => {
@@ -262,7 +262,7 @@ export function registerAppHandlers(): void {
       },
     })],
     (_event, colors) => {
-      if (!usesTitleBarOverlay(process.platform, newChromeEnabled())) return;
+      if (!usesTitleBarOverlay(process.platform)) return;
       for (const win of BrowserWindow.getAllWindows()) {
         if (!win.isDestroyed()) {
           win.setTitleBarOverlay({

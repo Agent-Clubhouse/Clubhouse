@@ -156,10 +156,10 @@ Turning something off never rewrites what depends on it. The dependent value rea
 | --- | --- | --- |
 | `connect_to_dispatcher` | `dispatcher_off` | The Dispatcher is off. |
 | `dispatcher_enabled` | `switch_off` | Its switch is saved off. |
-| `dispatcher_enabled` | `classic_layout` | Nothing is saved and this session runs the classic layout. `source` is `default`. A saved `true` stays on there. |
+| `dispatcher_enabled` | `classic_layout` | Retained for compatibility and never returned since #3983: the new layout always opens. |
 | `dispatcher_enabled` | `experimental_off` | Nothing is saved on its switch, and `experimental-settings.json` has `dispatcher: false` from before the flag was removed. |
 
-`dispatcher_enabled` with nothing saved reads `source: default`, `effective: true` in the new layout. The `mcp_off` and `helper_report_only` reasons are gone with the MCP switches.
+`dispatcher_enabled` with nothing saved reads `source: default`, `effective: true`. The `mcp_off` and `helper_report_only` reasons are gone with the MCP switches.
 
 `effective` says what the settings give. A running agent keeps the connection it started with, so some of its tools outlast a change.
 

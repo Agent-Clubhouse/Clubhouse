@@ -66,13 +66,13 @@ Status as of 2026-10-16:
 
 ### 4.1 Flag and shell
 
-- The flag `newChrome` is stored with `ExperimentalSettings` in `src/shared/types.ts`. Since v1.0.0 a missing or true value means the new layout, and a saved false means classic, set by **Classic layout** in Settings > Display & UI. Unreadable settings start on classic.
+- The flag `newChrome` is stored with `ExperimentalSettings` in `src/shared/types.ts`. It no longer chooses the layout (#3983): the new one always opens, whatever is saved and even when the settings can't be read. The saved value is never deleted, and a paired computer can still read and write it.
 - `App.tsx` picks one of two shells:
   - Classic layout: `TitleBar` + `RailSection` + `ProjectPanelLayout`.
   - New chrome layout: `ChromeTitleBar` (`src/renderer/chrome/ChromeTitleBar.tsx`) and `ChromeBody` (`src/renderer/chrome/ChromeBody.tsx`).
 - Banners, dialogs, the command palette and toasts stay shared outside both shells.
 - Views inside the pane (sleeping, headless, finished quick agent, settings pages and the like) are restyled in both shells. Only the frame and layout (title bar, sidebar, where things live) are gated on the flag.
-- The main process also reads the flag at window creation for the Linux overlay (§4.7). On Linux, toggling the flag requires a restart, and the settings toggle says so.
+- The main process still tells each window it runs the new layout, with a launch argument that preload exposes as `newChromeLayout`.
 
 ### 4.2 Modules (`src/renderer/chrome/`)
 
@@ -114,7 +114,7 @@ Status as of 2026-10-16:
 | `src/renderer/plugins/builtin/review` | New entry point from “Needs you”, with Needs Attention Only preset. |
 | `src/renderer/panels/SatelliteSection.tsx` | Classic host rows; in the new layout, host filtering moves to `sidebar/ShowMenu.tsx`. |
 | `src/renderer/features/popout/` | Bare title bar with platform padding. |
-| `src/main/index.ts`, `src/main/ipc/window-handlers.ts` | Linux: `titleBarStyle: 'hidden'` + `titleBarOverlay` when `newChrome` is on. |
+| `src/main/index.ts`, `src/main/ipc/window-handlers.ts` | Linux: `titleBarStyle: 'hidden'` + `titleBarOverlay`, as on Windows. |
 | `src/renderer/index.css` | Overlay padding on Linux as well as Windows. Theme tokens for any new surfaces. |
 | `src/renderer/features/agents/QuickAgentDialog.tsx` | ⌘⇧N opens the start page composer for the selected project. The dialog remains in the legacy shell. |
 
@@ -164,7 +164,7 @@ All new state lives under new keys. The legacy shell keeps reading its own keys 
 
 - `sidebarWidth` defaults to 264. Nothing is carried over from `explorerWidth` or `accessoryWidth`, because the columns are not comparable.
 - `sidebarCollapsed` defaults to false.
-- `railPinned` and `railWidth` are ignored by the new shell. The legacy keys are deleted when the legacy shell is removed.
+- `railPinned` and `railWidth` are ignored by the new shell. The legacy keys stay on disk after the legacy shell is removed (#3984).
 
 ### 5.2 View preferences
 
@@ -375,9 +375,9 @@ Twenty-five E2E files use the old IDs, counting helpers and fixtures. All of the
 |---|---|---|
 | Experimental | `newChrome` off by default, toggled in Settings → Experimental | Phases 1–3 landed. Maintainer dogfoods daily. No P0 or P1 bugs open. |
 | Stable, opt-in | Flag graduates to a regular setting (“Use the new layout”), still off by default. Preview channel defaults it on. | Phase 4 landed. Telemetry checklist items 1–4 pass. E2E green on both shells on all three OSes. |
-| Default (current, v1.0.0) | On for everyone, with “Classic layout” in Settings > Display & UI, on any build | Checklist item 5 passes over at least one release on the preview channel. The plugin-author note is published. |
+| Default (v1.0.0) | On for everyone, with “Classic layout” in Settings > Display & UI, on any build | Checklist item 5 passes over at least one release on the preview channel. The plugin-author note is published. |
 | Dual support | Classic layout still available but frozen (no new features) | Bounded to two stable releases after Default. |
-| Legacy removal | Delete the §4.4 files and the legacy keys (§5). Remove the setting. | No blocking issues filed against the new shell during dual support. |
+| Legacy removal (current, #3984) | The new layout always opens and the setting is gone (#3983). Delete the §4.4 files (#3982). Saved legacy values, the legacy keys (§5) included, are never deleted. | No blocking issues filed against the new shell during dual support. |
 
 The plan is to move through Experimental and Stable quickly, so dual support stays short but not abrupt.
 

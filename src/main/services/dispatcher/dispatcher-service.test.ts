@@ -14,7 +14,6 @@ const h = vi.hoisted(() => ({
   peers: [] as AnnexPeer[],
   baseDir: '',
   experimental: {} as Record<string, boolean>,
-  newLayout: true,
   detection: Promise.resolve() as Promise<void>,
   enabledProviders: ['claude-code'] as string[],
   agents: new Map<string, DurableAgentConfig[]>(),
@@ -38,7 +37,6 @@ vi.mock('./dispatcher-recovery-budget', () => ({ dispatcherRecoveryBudget: { blo
 vi.mock('../base-dir', () => ({ getBaseDirPath: () => h.baseDir }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../experimental-settings', () => ({ getSettings: () => h.experimental, isGraduatedFeatureOn: (key: string) => h.experimental[key] !== false }));
-vi.mock('../../window-chrome', () => ({ newChromeEnabled: () => h.newLayout }));
 vi.mock('../orchestrator-settings', () => ({ getSettings: () => ({ enabled: h.enabledProviders }), whenDefaultsDetected: () => h.detection }));
 // The Auto mapping (#3044), faked per provider so no CLI is asked for its models.
 vi.mock('../helper-routing', () => ({
@@ -169,7 +167,6 @@ import { dispatcherSkills } from './dispatcher-skills';
 import { getSettings, updateSettings } from './dispatcher-settings';
 import { _resetDispatcherBehaviorForTesting, getDispatcherBehaviorPlan } from './dispatcher-behavior';
 import { agentRegistry, untrackAgent } from '../agent-registry';
-import { DISPATCHER_CLASSIC_MESSAGE } from '../../../shared/dispatcher-types';
 import { DEFAULT_DISPATCHER_PERSONALITY, PERSONALITY_PRESET_TEXT, personalityInstructions } from '../../../shared/dispatcher-personality';
 
 const dispatcherDir = () => path.join(h.baseDir, 'dispatcher');
@@ -184,7 +181,6 @@ beforeEach(async () => {
   h.federation = true;
   h.peers = [];
   h.experimental = {};
-  h.newLayout = true;
   h.detection = Promise.resolve();
   h.enabledProviders = ['claude-code'];
   h.agents.clear();
@@ -347,31 +343,24 @@ describe('gating', () => {
     expect(fs.readFileSync(path.join(dispatcherDir(), 'AGENTS.md'), 'utf-8')).toContain(svc.DISPATCHER_INSTRUCTIONS);
   });
 
-  it('is off on the classic layout with nothing saved, and creates nothing at start-up', async () => {
-    h.newLayout = false;
+  it('is on with a classic layout saved, and can be turned off and on again (#3983)', async () => {
+    h.experimental = { newChrome: false };
     await svc.initDispatcher();
-    expect(svc.isDispatcherEnabled()).toBe(false);
-    expect(svc.getDispatcherState()).toMatchObject({ enabled: false, savedOn: false, offReason: 'classic_layout', classic: true, agentId: null, path: null, config: null });
-    expect(fs.existsSync(dispatcherDir())).toBe(false);
-    expect(agentConfig.createDurable).not.toHaveBeenCalled();
-  });
-
-  it('keeps a saved true on, on the classic layout: it can be turned off, and not back on (#2565)', async () => {
-    await updateSettings(() => ({ enabled: true }));
-    h.newLayout = false;
-    await svc.initDispatcher();
-    expect(svc.getDispatcherState()).toMatchObject({ enabled: true, classic: true, agentId: 'durable_1' });
-    await svc.setDispatcherEnabled(true); // Already on: nothing to refuse.
+    expect(svc.getDispatcherState()).toMatchObject({ enabled: true, offReason: null, classic: false, agentId: 'durable_1' });
+    // On by default: nothing is saved for it.
+    expect(getSettings().enabled).toBeUndefined();
     await svc.setDispatcherEnabled(false);
-    expect(svc.getDispatcherState()).toMatchObject({ enabled: false, offReason: 'switch_off' });
-    await expect(svc.setDispatcherEnabled(true)).rejects.toThrow(DISPATCHER_CLASSIC_MESSAGE);
-    expect(getSettings().enabled).toBe(false);
+    expect(svc.getDispatcherState()).toMatchObject({ enabled: false, offReason: 'switch_off', classic: false });
+    await svc.setDispatcherEnabled(true);
+    expect(svc.getDispatcherState()).toMatchObject({ enabled: true, offReason: null });
+    expect(getSettings().enabled).toBe(true);
+    expect(h.experimental).toEqual({ newChrome: false });
   });
 
   it('counts each time its switch turns it off or on, and not a switch to what it already is (#3206)', async () => {
     await svc.initDispatcher();
     const before = svc.getDispatcherSwitchGeneration();
-    await svc.setDispatcherEnabled(true); // On by default in the new layout: no change.
+    await svc.setDispatcherEnabled(true); // On by default: no change.
     expect(svc.getDispatcherSwitchGeneration()).toBe(before);
     await svc.setDispatcherEnabled(false);
     await svc.setDispatcherEnabled(true);
@@ -390,13 +379,7 @@ describe('gating', () => {
     expect(agentSystem.spawnAgent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentId: 'durable_1' }));
   });
 
-  it('refuses turning it on from missing on the classic layout, and saves nothing', async () => {
-    h.newLayout = false;
-    await expect(svc.setDispatcherEnabled(true)).rejects.toThrow(DISPATCHER_CLASSIC_MESSAGE);
-    expect(getSettings().enabled).toBeUndefined();
-  });
-
-  it('keeps a saved false off, in the new layout, and creates nothing', async () => {
+  it('keeps a saved false off, and creates nothing', async () => {
     await updateSettings(() => ({ enabled: false }));
     await svc.initDispatcher();
     expect(svc.getDispatcherState()).toMatchObject({ enabled: false, savedOn: false, offReason: 'switch_off', agentId: null });

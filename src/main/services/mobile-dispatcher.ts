@@ -50,17 +50,20 @@ export function isDispatcherChatLockedByVoice(agentId: string | undefined): bool
 type DurableConfig = NonNullable<DispatcherState['config']>;
 
 /**
- * Why it is off, as a phone reads it. The phone's `mcp_off` is never sent any
- * more: the Clubhouse MCP always runs.
+ * Why it is off, as a phone reads it. Only `switched_off` is sent. The other
+ * codes stay reserved in the phone contract: `mcp_off` (the Clubhouse MCP always
+ * runs) and `classic_layout` (the new layout always opens, #3983).
  */
 type OffReason = 'switched_off' | 'classic_layout';
 
+/** The 409 for turning it on in the classic layout. Reserved in the phone contract and never sent (#3983). */
+export const DISPATCHER_LAYOUT_OFF_CODE = 'dispatcher_layout_off';
+
 function offReasonOf(state: DispatcherState): OffReason | null {
-  if (state.enabled) return null;
-  return state.offReason === 'classic_layout' ? 'classic_layout' : 'switched_off';
+  return state.enabled ? null : 'switched_off';
 }
 
-/** Its routes answer while it is on. Switched off or on the classic layout they answer as they always have. */
+/** Its routes answer while it is on. Switched off they answer as they always have. */
 function isReachable(state: DispatcherState): boolean {
   return state.enabled;
 }
@@ -128,7 +131,6 @@ type AgentView = (config: DurableConfig) => { status?: string } | DurableConfig;
 export function dispatcherOffFields(state: DispatcherState, view: AgentView) {
   const offReason = offReasonOf(state);
   if (!offReason) return {};
-  const detail = offReason === 'classic_layout' ? 'Needs the new layout' : 'Turned off';
   const record = dispatcherRecord();
   const agent = record ? view(record) : null;
   return {
@@ -136,7 +138,7 @@ export function dispatcherOffFields(state: DispatcherState, view: AgentView) {
     running: state.chatRunning,
     // What the agent itself says, so the two can't differ. Before it exists, nothing is running.
     status: (agent as { status?: string } | null)?.status ?? (state.chatRunning ? 'running' : 'sleeping'),
-    detail,
+    detail: 'Turned off',
     commandsWhileOff: [...dispatcherCommandsWhileOff(state)],
     agent,
   };
@@ -151,7 +153,7 @@ export function dispatcherSnapshotFlags(state: DispatcherState = dispatcher.getD
 /** Settings > Dispatcher from a phone (#3206): its read route and commands, beside dispatcher.setEnabled. */
 export const DISPATCHER_SETTINGS_COMMANDS = ['dispatcher.update', 'dispatcher.setModels', 'dispatcher.clearChat', 'dispatcher.forgetEverything'] as const;
 
-/** The capabilities' `dispatcher`. Turning it on needs `newLayout`; off always works. `flagOn` is always true. */
+/** The capabilities' `dispatcher`. `newLayout` and `flagOn` are always true, and stay for phones that read them. */
 export function dispatcherCapability(view: AgentView = (config) => config) {
   const state = dispatcher.getDispatcherState();
   return {
@@ -165,16 +167,12 @@ export function dispatcherCapability(view: AgentView = (config) => config) {
 }
 
 /**
- * dispatcher.setEnabled: Settings > Dispatcher's switch. On needs the new layout
- * (its view is in the new layout only, #2565); one that is still on can always
- * be turned off, in every state.
+ * dispatcher.setEnabled: Settings > Dispatcher's switch. It can be turned on or
+ * off in every state.
  */
 export async function setDispatcherEnabledFromPhone(enabled: boolean, assertAuthorized: () => void): Promise<MobileDispatcherChange> {
   const state = dispatcher.getDispatcherState();
   if (enabled && state.enabled) return dispatcherChange(state);
-  if (enabled && !state.savedOn && !newChromeEnabled()) {
-    throw new MobileControlError('dispatcher_layout_off', 409, 'rejected', 'The Dispatcher needs the new layout. Turn off Classic layout in Settings > Display & UI on the desktop, then restart Clubhouse.');
-  }
   assertAuthorized();
   return dispatcherChange(await dispatcher.setDispatcherEnabled(enabled));
 }

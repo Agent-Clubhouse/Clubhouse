@@ -196,7 +196,7 @@ export function registerWindowHandlers(): void {
       minHeight: 300,
       title: params.title || `Clubhouse — ${params.type === 'agent' ? 'Agent' : 'Canvas'}`,
       show: false,
-      ...titleBarOptions(process.platform, newChromeEnabled(), themeColors),
+      ...titleBarOptions(process.platform, themeColors),
       backgroundColor: themeColors.bg,
       webPreferences: {
         preload: MAIN_WINDOW_PRELOAD_WEBPACK_ENTRY,

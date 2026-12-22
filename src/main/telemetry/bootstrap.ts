@@ -147,9 +147,9 @@ function annexRole(): ResourceInputs['annexRole'] {
 }
 
 /**
- * The chrome shell for this session, as the windows were told. Switching takes
- * effect on the next launch, so the value cannot change mid-session
- * (docs/chrome-redesign-spec.md §4.1, §8).
+ * The chrome shell for this session, as the windows were told: always `v2` since
+ * the classic layout was retired (#3983). The attribute and its `legacy` value
+ * stay for records from earlier versions (docs/chrome-redesign-spec.md §4.1, §8).
  */
 export function uiChrome(): ResourceInputs['uiChrome'] {
   return newChromeEnabled() ? 'v2' : 'legacy';

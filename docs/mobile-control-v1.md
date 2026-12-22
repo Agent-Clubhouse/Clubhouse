@@ -1495,7 +1495,7 @@ A held start's helper request has `requestedRouting:{provider,model,effort,diffi
 
 ## Dispatcher
 
-The app-wide Dispatcher (#2533): one durable agent that coordinates the orchestrators in every project. It lives in its own folder under the Clubhouse base dir, which is no git repo, and is in no project, so it never appears in `projects`, `agents{}`, `GET /api/v1/projects` or `GET /api/v1/projects/:id/agents`. It is on by default in the new layout, unless the switch in Settings > Dispatcher is saved off. In the classic layout it is on only if that switch was saved on. The Clubhouse MCP always runs, so it never turns the Dispatcher off. Gated on `dispatcher.version >= 1` in capabilities:
+The app-wide Dispatcher (#2533): one durable agent that coordinates the orchestrators in every project. It lives in its own folder under the Clubhouse base dir, which is no git repo, and is in no project, so it never appears in `projects`, `agents{}`, `GET /api/v1/projects` or `GET /api/v1/projects/:id/agents`. It is on by default, unless the switch in Settings > Dispatcher is saved off. The Clubhouse MCP always runs, so it never turns the Dispatcher off. Gated on `dispatcher.version >= 1` in capabilities:
 
 ```json
 "dispatcher":{"version":1,"enabled":false,"flagOn":true,"requestsUnderWay":0,"voiceCallActive":false,"newLayout":true,"projectId":"__dispatcher__",
@@ -1507,7 +1507,7 @@ The app-wide Dispatcher (#2533): one durable agent that coordinates the orchestr
 - **flagOn**: always `true`. It was `false` while Clubhouse MCP was off at app level, which can no longer happen. The experimental flag it once reported is gone.
 - **requestsUnderWay**: optional non-negative count of user requests handed off from the chat with no outcome back yet (#3261). Present on capabilities, the snapshot's `dispatcher` (when non-null), `dispatcher:changed` and the `dispatcher.setEnabled` result, whether enabled or off. Older desktops omit it; treat absence as zero. Older phones can ignore it.
 - **voiceCallActive**: optional boolean indicating whether a live voice call with the Dispatcher (desktop or paired device) is currently starting or active (#5929). Present on capabilities, the snapshot's `dispatcher` (when non-null), `dispatcher:changed` and the `dispatcher.setEnabled` result. While `true`, Dispatcher Chat text input is locked until the call ends (`chat.send` for the Dispatcher Chat agent returns HTTP 409 `voice_call_active`; approvals, questions, and non-Dispatcher agents are unaffected). Older desktops omit it; treat absence as `false`. Older phones can ignore it.
-- **newLayout**: the desktop runs the New layout this session. The Dispatcher's view is in the new layout only, so turning it on needs it; one that is still on can always be turned off.
+- **newLayout**: always `true` (#3983). Older desktops send `false` while they run the classic layout, where the Dispatcher can be turned off but not on. The field stays, so keep reading it.
 - **settings**: present when the desktop has the [Dispatcher settings](#dispatcher-settings) route and its four commands, which `commands` also lists. Gate them on `settings.version >= 1`.
 
 ### Snapshot
@@ -1535,27 +1535,27 @@ Optional fields on the snapshot's `dispatcher`, `dispatcher:changed` and the cap
 
 | Field | Meaning |
 | --- | --- |
-| `offReason` | `switched_off` (its switch is off) or `classic_layout` (the classic layout with nothing saved on). Saved on with the classic layout is on. `mcp_off` is no longer sent. Tolerate other values. |
+| `offReason` | `switched_off` (its switch is off). `classic_layout` (an older desktop on the classic layout, with nothing saved on) is retained for compatibility and never sent since #3983. `mcp_off` is no longer sent. Tolerate other values. |
 | `running` | Whether its session is running. |
 | `status` | The same as `agent.status`, which for a desktop agent is `running` or `sleeping`. |
-| `detail` | Plain text to show. `Turned off` or `Needs the new layout`. |
+| `detail` | Plain text to show: `Turned off`. Older desktops also send `Needs the new layout`, with `classic_layout`. |
 | `commandsWhileOff` | What is accepted for its id now. |
 | `agent` | The record, in the same shape as `agents[projectId][]`, or `null` before it was first created. The snapshot's `dispatcher` keeps it while it is off, so history isn't lost. |
 
 | State | `commandsWhileOff` | Reads | Anything else |
 | --- | --- | --- | --- |
 | `switched_off` | `dispatcher.setEnabled` | 404 `agent_not_found`, as ever | 409 `dispatcher_off`, as ever |
-| `classic_layout` | `dispatcher.setEnabled` | 404 `agent_not_found`, as ever | 409 `dispatcher_off`, as ever |
+| `classic_layout` (retained for compatibility, never sent since #3983) | `dispatcher.setEnabled` | 404 `agent_not_found`, as ever | 409 `dispatcher_off`, as ever |
 
 - `dispatcher.setEnabled` with `enabled: false` always works. With `true` it answers as under [dispatcher.setEnabled](#dispatchersetenabled).
 - A shell in its folder is only for while it is on.
 - The `mcp_off` states are gone: the Clubhouse MCP always runs.
 
-Fixtures: `dispatcher-off-states.json` and `dispatcher-off-routes.json` for every state. Fixtures from before these fields show the older shape: they are what a phone that doesn't know the fields reads.
+Fixtures: `dispatcher-off-states.json` and `dispatcher-off-routes.json` for `switched_off`, the only off state sent. The `classic_layout` and `dispatcher_layout_off` codes stay defined but are never sent, so they have no fixtures since #3983. Fixtures from before these fields show the older shape: they are what a phone that doesn't know the fields reads.
 
 ### dispatcher.setEnabled
 
-`{type:"dispatcher.setEnabled", enabled:bool}` is Settings > Dispatcher's switch. Result `{enabled, flagOn, agentId, requestsUnderWay, voiceCallActive}`, as `dispatcher:changed` (`requestsUnderWay` and `voiceCallActive` are optional on older desktops). Turning it off stops the agent and keeps its folder, notes and config, so turning it on again carries on. Refusals (409): `dispatcher_layout_off` (turning it on while the desktop runs the classic layout, unless its switch is already saved on). Turning on one that is on, or off one that is off, succeeds with the current state.
+`{type:"dispatcher.setEnabled", enabled:bool}` is Settings > Dispatcher's switch. Result `{enabled, flagOn, agentId, requestsUnderWay, voiceCallActive}`, as `dispatcher:changed` (`requestsUnderWay` and `voiceCallActive` are optional on older desktops). Turning it off stops the agent and keeps its folder, notes and config, so turning it on again carries on. Turning it on is never refused for the layout. The 409 `dispatcher_layout_off` (an older desktop on the classic layout) is retained for compatibility and never sent since #3983. Turning on one that is on, or off one that is off, succeeds with the current state.
 
 ### Its agent
 

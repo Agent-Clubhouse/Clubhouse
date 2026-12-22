@@ -394,7 +394,7 @@
         "helperRequests": [],
         "helperRoutingRevision": "r16.3",
         "idleDays": 7,
-        "lastSeq": 169,
+        "lastSeq": 165,
         "machine": {
           "fingerprint": "aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa",
           "name": "Studio Mac"
