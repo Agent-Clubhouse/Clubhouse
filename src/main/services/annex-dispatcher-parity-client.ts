@@ -35,80 +35,27 @@ import {
   type RemoteDispatcherSetupState,
 } from '../../shared/remote-dispatcher-parity';
 import { TRY_IT_OUT_TIMEOUT_MS } from './dispatcher/dispatcher-setup';
+import { parityCall, type ParityTransport, type ParityRefusal } from './annex-parity-call';
 
-export interface DispatcherParityRequest {
-  method: 'GET' | 'POST' | 'PATCH';
-  path: string;
-  body?: string;
-  headers?: Record<string, string>;
-  timeoutMs: number;
-  maxResponseBytes: number;
-}
-
-export type DispatcherParityTransport = (
-  machine: string,
-  input: DispatcherParityRequest,
-) => Promise<{ status: number; body: Buffer }>;
+export type DispatcherParityTransport = ParityTransport;
 
 const MAX_RESPONSE = DISPATCHER_PARITY_LIMITS.maxResponseBytes + 1024;
 
-function assertMachine(machine: string): void {
-  if (!machine || machine.length > 256 || /[\0\r\n]/.test(machine)) {
-    throw new Error('Invalid remote host');
-  }
-}
-
-function parseJson(body: Buffer, label: string): unknown {
-  try {
-    return JSON.parse(body.toString('utf8'));
-  } catch {
-    throw new Error(`Invalid ${label} from the other computer`);
-  }
-}
-
-function throwWriteRefusal(response: { status: number; body: Buffer }, defaultMessage: string): never {
-  if ((response.status === 400 || response.status === 409) && response.body.byteLength <= MAX_RESPONSE) {
-    let parsed: { error?: unknown; committed?: unknown } | null = null;
-    try {
-      const raw: unknown = JSON.parse(response.body.toString('utf8'));
-      if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-        parsed = raw as { error?: unknown; committed?: unknown };
-      }
-    } catch {
-      // telemetry-exempt: malformed refusal body falls back to generic status error
-    }
-    if (response.status === 400 && parsed?.error === 'card_contains_redacted_placeholder') {
-      throw new Error('Cannot save an agent card containing a redacted secret placeholder.');
-    }
-    if (response.status === 409 && parsed?.committed === true) {
-      throw new Error('dispatcher_parity_committed_connection_changed');
-    }
-    if (response.status === 409 && parsed?.error === 'agent_cards_unavailable') {
-      throw new Error("Agent descriptions aren't available yet.");
-    }
-  }
-  throw new Error(`${defaultMessage} (HTTP ${response.status})`);
+function explain({ status, error, committed }: ParityRefusal): string | undefined {
+  if (status === 400 && error === 'card_contains_redacted_placeholder') return 'Cannot save an agent card containing a redacted secret placeholder.';
+  if (status !== 409) return undefined;
+  if (committed === true) return 'dispatcher_parity_committed_connection_changed';
+  return error === 'agent_cards_unavailable' ? "Agent descriptions aren't available yet." : undefined;
 }
 
 export async function listRemoteConnectableAgents(
   request: DispatcherParityTransport,
   machine: string,
 ): Promise<RemoteConnectableAgent[]> {
-  assertMachine(machine);
-  const response = await request(machine, {
-    method: 'GET',
-    path: REMOTE_DISPATCHER_CONNECTABLE_AGENTS_PATH,
-    timeoutMs: 15_000,
-    maxResponseBytes: MAX_RESPONSE,
-  });
-  if (response.status !== 200 || response.body.byteLength > MAX_RESPONSE) {
-    throw new Error(`The other computer refused listing connectable agents (HTTP ${response.status})`);
-  }
-  const parsed = parseJson(response.body, 'connectable agents');
-  if (!isRemoteConnectableAgentsResponse(parsed)) {
-    throw new Error('Invalid connectable agents from the other computer');
-  }
-  return parsed.agents;
+  return (await parityCall(request, machine, {
+    method: 'GET', path: REMOTE_DISPATCHER_CONNECTABLE_AGENTS_PATH, maxResponseBytes: MAX_RESPONSE,
+    refused: 'listing connectable agents', result: 'connectable agents', accepts: isRemoteConnectableAgentsResponse,
+  })).agents;
 }
 
 export async function readRemoteAgentCard(
@@ -116,22 +63,11 @@ export async function readRemoteAgentCard(
   machine: string,
   agentId: string,
 ): Promise<AgentCardView | null> {
-  assertMachine(machine);
   if (!isSafeRemoteDispatcherId(agentId)) throw new Error('Invalid remote agent');
-  const response = await request(machine, {
-    method: 'GET',
-    path: remoteDispatcherAgentCardPath(agentId),
-    timeoutMs: 15_000,
-    maxResponseBytes: MAX_RESPONSE,
-  });
-  if (response.status !== 200 || response.body.byteLength > MAX_RESPONSE) {
-    throw new Error(`The other computer refused reading the agent card (HTTP ${response.status})`);
-  }
-  const parsed = parseJson(response.body, 'agent card');
-  if (!isRemoteAgentCardResponse(parsed, agentId)) {
-    throw new Error('Invalid agent card from the other computer');
-  }
-  return parsed.view;
+  return (await parityCall(request, machine, {
+    method: 'GET', path: remoteDispatcherAgentCardPath(agentId), maxResponseBytes: MAX_RESPONSE,
+    refused: 'reading the agent card', result: 'agent card', accepts: (value) => isRemoteAgentCardResponse(value, agentId),
+  })).view;
 }
 
 export async function saveRemoteAgentCard(
@@ -140,24 +76,13 @@ export async function saveRemoteAgentCard(
   agentId: string,
   fields: Partial<AgentCardFields>,
 ): Promise<AgentCardView> {
-  assertMachine(machine);
   if (!isSafeRemoteDispatcherId(agentId)) throw new Error('Invalid remote agent');
   const cleaned = cleanCardEdit(fields);
-  const response = await request(machine, {
-    method: 'PATCH',
-    path: remoteDispatcherAgentCardPath(agentId),
-    body: JSON.stringify(cleaned),
-    headers: { 'content-type': 'application/json' },
-    timeoutMs: 15_000,
-    maxResponseBytes: MAX_RESPONSE,
+  const parsed = await parityCall(request, machine, {
+    method: 'PATCH', path: remoteDispatcherAgentCardPath(agentId), body: JSON.stringify(cleaned), maxResponseBytes: MAX_RESPONSE,
+    refused: 'saving the agent card', result: 'saved agent card', accepts: (value) => isRemoteAgentCardResponse(value, agentId), explain,
   });
-  if (response.status !== 200 || response.body.byteLength > MAX_RESPONSE) {
-    throwWriteRefusal(response, 'The other computer refused saving the agent card');
-  }
-  const parsed = parseJson(response.body, 'saved agent card');
-  if (!isRemoteAgentCardResponse(parsed, agentId) || parsed.view === null) {
-    throw new Error('Invalid saved agent card from the other computer');
-  }
+  if (parsed.view === null) throw new Error('Invalid saved agent card from the other computer');
   return parsed.view;
 }
 
@@ -165,21 +90,10 @@ export async function readRemoteDispatcherTeaching(
   request: DispatcherParityTransport,
   machine: string,
 ): Promise<DispatcherTeaching> {
-  assertMachine(machine);
-  const response = await request(machine, {
-    method: 'GET',
-    path: REMOTE_DISPATCHER_TEACHING_PATH,
-    timeoutMs: 15_000,
-    maxResponseBytes: MAX_RESPONSE,
-  });
-  if (response.status !== 200 || response.body.byteLength > MAX_RESPONSE) {
-    throw new Error(`The other computer refused reading Dispatcher teaching (HTTP ${response.status})`);
-  }
-  const parsed = parseJson(response.body, 'Dispatcher teaching');
-  if (!isRemoteDispatcherTeachingResponse(parsed)) {
-    throw new Error('Invalid Dispatcher teaching from the other computer');
-  }
-  return parsed.teaching;
+  return (await parityCall(request, machine, {
+    method: 'GET', path: REMOTE_DISPATCHER_TEACHING_PATH, maxResponseBytes: MAX_RESPONSE,
+    refused: 'reading Dispatcher teaching', result: 'Dispatcher teaching', accepts: isRemoteDispatcherTeachingResponse,
+  })).teaching;
 }
 
 export async function checkRemoteDispatcherBehavior(
@@ -188,23 +102,12 @@ export async function checkRemoteDispatcherBehavior(
   provider: string,
   level: DispatcherBehavior,
 ): Promise<DispatcherBehaviorAuto> {
-  assertMachine(machine);
   if (!isSafeRemoteDispatcherId(provider)) throw new Error('Invalid provider');
   if (!isDispatcherBehavior(level)) throw new Error('Invalid Behavior');
-  const response = await request(machine, {
-    method: 'GET',
-    path: remoteDispatcherCheckBehaviorPath(provider, level),
-    timeoutMs: 15_000,
-    maxResponseBytes: MAX_RESPONSE,
-  });
-  if (response.status !== 200 || response.body.byteLength > MAX_RESPONSE) {
-    throw new Error(`The other computer refused checking Dispatcher behavior (HTTP ${response.status})`);
-  }
-  const parsed = parseJson(response.body, 'Dispatcher behavior check');
-  if (!isRemoteDispatcherCheckBehaviorResponse(parsed, provider, level)) {
-    throw new Error('Invalid Dispatcher behavior check from the other computer');
-  }
-  return parsed.auto;
+  return (await parityCall(request, machine, {
+    method: 'GET', path: remoteDispatcherCheckBehaviorPath(provider, level), maxResponseBytes: MAX_RESPONSE,
+    refused: 'checking Dispatcher behavior', result: 'Dispatcher behavior check', accepts: (value) => isRemoteDispatcherCheckBehaviorResponse(value, provider, level),
+  })).auto;
 }
 
 export async function setRemoteDispatcherSetupStatus(
@@ -212,24 +115,11 @@ export async function setRemoteDispatcherSetupStatus(
   machine: string,
   status: Exclude<DispatcherSetupStatus, 'pending'>,
 ): Promise<RemoteDispatcherSetupState> {
-  assertMachine(machine);
   if (status !== 'later' && status !== 'done') throw new Error('Invalid setup status');
-  const response = await request(machine, {
-    method: 'POST',
-    path: REMOTE_DISPATCHER_SETUP_STATUS_PATH,
-    body: JSON.stringify({ status }),
-    headers: { 'content-type': 'application/json' },
-    timeoutMs: 15_000,
-    maxResponseBytes: MAX_RESPONSE,
-  });
-  if (response.status !== 200 || response.body.byteLength > MAX_RESPONSE) {
-    throwWriteRefusal(response, 'The other computer refused updating Dispatcher setup status');
-  }
-  const parsed = parseJson(response.body, 'Dispatcher setup state');
-  if (!isRemoteDispatcherSetupStateResponse(parsed)) {
-    throw new Error('Invalid Dispatcher setup state from the other computer');
-  }
-  return parsed.state;
+  return (await parityCall(request, machine, {
+    method: 'POST', path: REMOTE_DISPATCHER_SETUP_STATUS_PATH, body: JSON.stringify({ status }), maxResponseBytes: MAX_RESPONSE,
+    refused: 'updating Dispatcher setup status', result: 'Dispatcher setup state', accepts: isRemoteDispatcherSetupStateResponse, explain,
+  })).state;
 }
 
 export async function completeRemoteDispatcherSetup(
@@ -237,25 +127,12 @@ export async function completeRemoteDispatcherSetup(
   machine: string,
   input: DispatcherSetupInput,
 ): Promise<RemoteDispatcherSetupState> {
-  assertMachine(machine);
   const cleaned = cleanSetupInput(input);
   if (!isSafeRemoteDispatcherId(cleaned.provider)) throw new Error('Invalid provider');
-  const response = await request(machine, {
-    method: 'POST',
-    path: REMOTE_DISPATCHER_SETUP_COMPLETE_PATH,
-    body: JSON.stringify(cleaned),
-    headers: { 'content-type': 'application/json' },
-    timeoutMs: 30_000,
-    maxResponseBytes: MAX_RESPONSE,
-  });
-  if (response.status !== 200 || response.body.byteLength > MAX_RESPONSE) {
-    throwWriteRefusal(response, 'The other computer refused completing Dispatcher setup');
-  }
-  const parsed = parseJson(response.body, 'Dispatcher setup state');
-  if (!isRemoteDispatcherSetupStateResponse(parsed)) {
-    throw new Error('Invalid Dispatcher setup state from the other computer');
-  }
-  return parsed.state;
+  return (await parityCall(request, machine, {
+    method: 'POST', path: REMOTE_DISPATCHER_SETUP_COMPLETE_PATH, body: JSON.stringify(cleaned), timeoutMs: 30_000, maxResponseBytes: MAX_RESPONSE,
+    refused: 'completing Dispatcher setup', result: 'Dispatcher setup state', accepts: isRemoteDispatcherSetupStateResponse, explain,
+  })).state;
 }
 
 export async function tryRemoteDispatcherPersonality(
@@ -263,23 +140,10 @@ export async function tryRemoteDispatcherPersonality(
   machine: string,
   req: TryItOutRequest,
 ): Promise<TryItOutResult> {
-  assertMachine(machine);
   const cleaned = cleanTryItOutRequest(req);
   if (!isSafeRemoteDispatcherId(cleaned.provider)) throw new Error('Invalid provider');
-  const response = await request(machine, {
-    method: 'POST',
-    path: REMOTE_DISPATCHER_TRY_PERSONALITY_PATH,
-    body: JSON.stringify(cleaned),
-    headers: { 'content-type': 'application/json' },
-    timeoutMs: TRY_IT_OUT_TIMEOUT_MS + 10_000,
-    maxResponseBytes: MAX_RESPONSE,
-  });
-  if (response.status !== 200 || response.body.byteLength > MAX_RESPONSE) {
-    throw new Error(`The other computer refused trying Dispatcher personality (HTTP ${response.status})`);
-  }
-  const parsed = parseJson(response.body, 'Dispatcher try-personality result');
-  if (!isRemoteDispatcherTryPersonalityResponse(parsed)) {
-    throw new Error('Invalid Dispatcher try-personality result from the other computer');
-  }
-  return parsed.result;
+  return (await parityCall(request, machine, {
+    method: 'POST', path: REMOTE_DISPATCHER_TRY_PERSONALITY_PATH, body: JSON.stringify(cleaned), timeoutMs: TRY_IT_OUT_TIMEOUT_MS + 10_000, maxResponseBytes: MAX_RESPONSE,
+    refused: 'trying Dispatcher personality', result: 'Dispatcher try-personality result', accepts: isRemoteDispatcherTryPersonalityResponse,
+  })).result;
 }
