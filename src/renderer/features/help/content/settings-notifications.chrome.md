@@ -24,7 +24,7 @@ The Dock icon can show badge counts. Agent panel rail icons show dots for activi
 | Setting | Controls |
 |---------|----------|
 | **Show badges** | All badges |
-| **Plugin badges** | Plugin badge counts, including Classic tabs |
+| **Plugin badges** | Plugin badge counts |
 | **Clear all badges** | Its **Clear** button removes every badge now |
 
 Each project can override these. Open the project's settings and pick **Notifications & alerts**. Each badge setting there can be **Global**, which follows the app setting, or **On** or **Off** for that project.

@@ -1,11 +1,10 @@
 import { useMemo } from 'react';
 import { usePluginStore } from '../../plugins/plugin-store';
-import { useChromeFlagStore } from '../../chrome/chromeFlag';
 import { getHelpSections, HelpSection, HelpTopic } from './help-content';
 import { getPluginHelpTopics } from './plugin-help';
 
 export interface HelpSections {
-  /** The active shell's built-in sections. */
+  /** The built-in sections. */
   builtIn: HelpSection[];
   /** One section per enabled plugin, app-wide or in any project. */
   plugins: HelpSection[];
@@ -13,9 +12,8 @@ export interface HelpSections {
   all: HelpSection[];
 }
 
-/** Every help section for the active shell, plugin sections included. */
+/** Every help section, plugin sections included. */
 export function useHelpSections(): HelpSections {
-  const newChrome = useChromeFlagStore((s) => s.enabled);
   const projectEnabled = usePluginStore((s) => s.projectEnabled);
   const appEnabled = usePluginStore((s) => s.appEnabled);
   const plugins = usePluginStore((s) => s.plugins);
@@ -33,15 +31,14 @@ export function useHelpSections(): HelpSections {
       }));
   }, [projectEnabled, appEnabled, plugins]);
 
-  // getHelpSections reads the shell flag itself; newChrome is listed so the memo follows it.
-  const builtIn = useMemo(() => getHelpSections(), [newChrome]);
+  const builtIn = getHelpSections();
   const all = useMemo(() => [...builtIn, ...pluginSections], [builtIn, pluginSections]);
   return { builtIn, plugins: pluginSections, all };
 }
 
 /**
- * The section and topic Help shows. With no topic picked yet, the new shell
- * opens the section's first topic, so the pane is never empty.
+ * The section and topic Help shows. With no topic picked yet,
+ * `fallbackToFirst` opens the section's first topic, so the pane is never empty.
  */
 export function resolveHelpSelection(
   sections: HelpSection[],

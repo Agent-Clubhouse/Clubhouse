@@ -37,6 +37,6 @@ Agent defaults a project saved before managed agents are kept as they were, read
 
 ## The classic layout
 
-**Classic layout** is in **Settings > Display & UI**, under **Layout**. It takes effect after a restart. The classic layout will go away in a future update.
+The classic layout has been removed. Clubhouse has one layout, and no setting brings the old one back.
 
 See also [Navigation and layout](#help:navigation), [Durable agents](#help:agents-durable)

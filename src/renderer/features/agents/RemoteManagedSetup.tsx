@@ -3,30 +3,21 @@ import { ManagedPartField } from './RemoteManagedParts';
 import { ManagedSkillField } from './RemoteManagedSkillParts';
 import type { ManagedPartAction } from '../../../shared/remote-managed-parts';
 import { useLayoutEffect, useRef, useState } from 'react';
+import { useOwnedDraft, useRemoteAgentScope, type RemoteAgentEditorProps } from './RemoteFileEditor';
 import { Button } from '../../components/Button';
 import { CLUBHOUSE_MCP_PART_ID } from '../../../shared/managed-agents-types';
 import { isManagedSetupView, type ManagedSetupSelection, type ManagedSetupView, type ManagedSetupTarget, type LocalManagedSetupView, type LocalManagedSetupChange, type ManagedSetupAdmission, type ManagedSetupReceipt } from '../../../shared/remote-managed-setup';
-import type { Agent } from '../../../shared/types';
-import { parseNamespacedId } from '../../stores/remoteProjectStore';
-import { useAnnexClientStore } from '../../stores/annexClientStore';
-import { useRemoteHumanLifetime, remoteHumanLifetime } from '../actions/remoteHumanLifetime';
 import { describeReceipt, describeRefusal, ReviewedOperationError, runReviewedOperation } from '../remote/reviewed-operation';
 
 /** Local draft only. Choices and names come exclusively from the selected host library. */
 export function ManagedSetupDraft({ source, scopeId, active, busy, onDirty, onSave, onEditBlock, onEditSkill, onEditMcp }: {
   source: ManagedSetupView; scopeId: string; active: boolean; busy: boolean; onDirty(value: boolean): void; onSave(setup: ManagedSetupSelection, revision: string): void; onEditBlock?(id?: string): void; onEditSkill?(id?: string): void; onEditMcp?(id?: string): void;
 }) {
-  const identity = JSON.stringify([scopeId, active, source.revision]);
-  const owner = useRef({ identity, token: Symbol() });
-  if (owner.current.identity !== identity) owner.current = { identity, token: Symbol() };
-  const token = owner.current.token;
-  const [draft, setDraft] = useState<{ token: symbol; value: ManagedSetupSelection }>();
-  const value = draft?.token === token ? draft.value : source.setup;
+  const { draft, owned, change, discard } = useOwnedDraft<ManagedSetupSelection>([scopeId, active, source.revision], onDirty);
+  const value = draft ?? source.setup;
   const dirty = JSON.stringify(value) !== JSON.stringify(source.setup), disabled = !active || busy;
-  useLayoutEffect(() => { setDraft(undefined); onDirty(false); return () => onDirty(false); }, [token]);
   const update = (next: ManagedSetupSelection) => {
-    if (disabled || owner.current.token !== token) return;
-    setDraft({ token, value: next }); onDirty(JSON.stringify(next) !== JSON.stringify(source.setup));
+    if (!disabled && owned()) change(next, JSON.stringify(next) !== JSON.stringify(source.setup));
   };
   if (!active) return <p>Read managed setup again after reconnecting to the selected host.</p>;
   return <div className="space-y-3">
@@ -54,8 +45,8 @@ export function ManagedSetupDraft({ source, scopeId, active, busy, onDirty, onSa
     {onEditBlock && <Button kind="quiet" disabled={disabled || dirty} onClick={() => onEditBlock()}>Write a new block</Button>}
     {onEditSkill && <Button kind="quiet" disabled={disabled || dirty} onClick={() => onEditSkill()}>Write a new skill</Button>}
     {onEditMcp && <Button kind="quiet" disabled={disabled || dirty} onClick={() => onEditMcp()}>Write a new MCP server</Button>}
-    <Button disabled={disabled || !dirty} onClick={() => { if (active && !busy && owner.current.token === token) onSave(value, source.revision); }}>Save managed setup</Button>
-    <Button kind="quiet" disabled={disabled || !dirty} onClick={() => { setDraft(undefined); onDirty(false); }}>Discard managed setup</Button>
+    <Button disabled={disabled || !dirty} onClick={() => { if (active && !busy && owned()) onSave(value, source.revision); }}>Save managed setup</Button>
+    <Button kind="quiet" disabled={disabled || !dirty} onClick={discard}>Discard managed setup</Button>
   </div>;
 }
 
@@ -187,10 +178,7 @@ export function ManagedSetupField({ host, target, generation, connected, disable
   </section>;
 }
 
-export function RemoteManagedSetup({ agent, disabled, onDirty, onBusy }: { agent: Agent; disabled: boolean; onDirty(value: boolean): void; onBusy(value: boolean): void }) {
-  const address = parseNamespacedId(agent.id), project = parseNamespacedId(agent.projectId), host = address?.satelliteId ?? '';
-  const human = useRemoteHumanLifetime(host), selected = useAnnexClientStore(state => state.satellites.find(value => value.fingerprint === host));
-  if (!address || !project || project.satelliteId !== host || agent.kind !== 'durable') return null;
-  return <ManagedSetupField host={host} target={{ projectId: project.agentId, agentId: address.agentId }} generation={JSON.stringify([human, agent.orchestrator, agent.worktreePath])}
-    connected={selected?.state === 'connected' && !selected.needsPairing} current={() => remoteHumanLifetime(host) === human} disabled={disabled} onDirty={onDirty} onBusy={onBusy} />;
+export function RemoteManagedSetup({ agent, ...page }: RemoteAgentEditorProps) {
+  const scope = useRemoteAgentScope(agent);
+  return scope ? <ManagedSetupField {...scope} {...page} /> : null;
 }

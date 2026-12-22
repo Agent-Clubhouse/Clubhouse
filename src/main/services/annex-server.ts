@@ -11299,7 +11299,7 @@ function trackServer(server: http.Server | https.Server): void {
       meta: { error: err.message, ...(err.code && { code: err.code }), generation, current },
     });
   });
-  server.on('connection', (socket) => {
+  server.on('connection', (socket: import('net').Socket) => {
     if (!isCurrentServer(server)) {
       socket.destroy();
       return;

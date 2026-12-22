@@ -30,4 +30,4 @@ Press `⌘K` at any time to jump to an agent, a project or a setting.
 - [Keyboard shortcuts](#help:keyboard-shortcuts) lists the shortcuts for the panel and agents.
 - [Command palette](#help:command-palette) covers `⌘K`.
 
-If you used Clubhouse before 1.0, **Classic layout** in **Settings > Display & UI** brings back the old layout for now. It will go away in a future update.
+If you used Clubhouse before 1.0, [Coming from classic](#help:coming-from-classic) says where things went.

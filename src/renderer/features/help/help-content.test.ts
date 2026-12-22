@@ -1,19 +1,17 @@
-import { describe, it, expect, afterEach } from 'vitest';
-import { HELP_SECTIONS, CHROME_HELP_SECTIONS, DISPATCHER_TOPIC, GROUP_PROJECT_TOPICS, NEW_LAYOUT_TOPICS, getHelpSections } from './help-content';
-import { useChromeFlagStore } from '../../chrome/chromeFlag';
+import { describe, it, expect } from 'vitest';
+import { HELP_SECTIONS, CHROME_HELP_SECTIONS, DISPATCHER_TOPIC, GROUP_PROJECT_TOPICS, getHelpSections } from './help-content';
 import { PREPARE_HANDOFF_SKILL_MD } from '../../../shared/prepare-handoff-skill';
+import { HELP_LINKS } from '../welcome-tour/tour-actions';
 
 describe('help-content', () => {
-  it('explains write-only Dispatcher telemetry export and human approval in both layouts', () => {
-    for (const sections of [HELP_SECTIONS, CHROME_HELP_SECTIONS]) {
-      const article = sections.flatMap(section => section.topics).find(topic => topic.id === 'settings-logging')!.content;
-      expect(article).toContain('get_telemetry_export'); expect(article).toContain('update_telemetry_export');
-      expect(article).toContain('write-only'); expect(article).toContain('Needs you'); expect(article).toContain("don't start a history send");
-      expect(article).toContain('Recorded history is sent only for events recorded as exportable.');
-      expect(article).toContain('Each history send stays tied to its approved destination.');
-      expect(article).toContain('Changing or turning off a destination stops any history send to it.');
-      expect(article).toContain('Continuing requires a new **Send**.');
-    }
+  it('explains write-only Dispatcher telemetry export and human approval', () => {
+    const article = HELP_SECTIONS.flatMap(section => section.topics).find(topic => topic.id === 'settings-logging')!.content;
+    expect(article).toContain('get_telemetry_export'); expect(article).toContain('update_telemetry_export');
+    expect(article).toContain('write-only'); expect(article).toContain('Needs you'); expect(article).toContain("don't start a history send");
+    expect(article).toContain('Recorded history is sent only for events recorded as exportable.');
+    expect(article).toContain('Each history send stays tied to its approved destination.');
+    expect(article).toContain('Changing or turning off a destination stops any history send to it.');
+    expect(article).toContain('Continuing requires a new **Send**.');
   });
   it('has 6 sections', () => {
     expect(HELP_SECTIONS).toHaveLength(6);
@@ -24,9 +22,9 @@ describe('help-content', () => {
     expect(ids).toEqual(['general', 'projects', 'agents', 'plugins', 'settings', 'troubleshooting']);
   });
 
-  it('has 27 total topics', () => {
+  it('has 39 total topics', () => {
     const total = HELP_SECTIONS.reduce((sum, s) => sum + s.topics.length, 0);
-    expect(total).toBe(27);
+    expect(total).toBe(39);
   });
 
   it('each section has at least 1 topic', () => {
@@ -53,22 +51,22 @@ describe('help-content', () => {
     }
   });
 
-  it('General section has 5 topics', () => {
+  it('General section has 6 topics', () => {
     const general = HELP_SECTIONS.find((s) => s.id === 'general');
-    expect(general?.topics).toHaveLength(5);
+    expect(general?.topics).toHaveLength(6);
   });
 
-  it('Agents & Orchestrators section has 10 topics', () => {
+  it('Agents and orchestrators section has 19 topics', () => {
     const agents = HELP_SECTIONS.find((s) => s.id === 'agents');
-    expect(agents?.topics).toHaveLength(10);
+    expect(agents?.topics).toHaveLength(19);
   });
 
-  it('Settings section has 4 topics', () => {
+  it('Settings section has 6 topics', () => {
     const settings = HELP_SECTIONS.find((s) => s.id === 'settings');
-    expect(settings?.topics).toHaveLength(4);
+    expect(settings?.topics).toHaveLength(6);
   });
 
-  it('no classic article points at the removed Home or Dashboard', () => {
+  it('no article points at the removed Home or Dashboard', () => {
     for (const t of HELP_SECTIONS.flatMap((s) => s.topics)) {
       expect(t.content, t.id).not.toMatch(/Dashboard|Go (to )?home|Cmd\+Shift\+H/i);
     }
@@ -90,52 +88,10 @@ describe('help-content', () => {
   describe('orchestrated helpers (#2233)', () => {
     const find = (sections: typeof HELP_SECTIONS, id: string) => sections.flatMap((s) => s.topics).find((t) => t.id === id)!;
 
-    it('has the article after Terminal in both shells', () => {
-      for (const [sections, title] of [[HELP_SECTIONS, 'Orchestrated Helpers'], [CHROME_HELP_SECTIONS, 'Helpers and Smart routing']] as const) {
-        const agents = sections.find((s) => s.id === 'agents')!.topics.map((t) => t.id);
-        expect(agents.indexOf('agents-orchestrated-helpers')).toBe(agents.indexOf('agents-terminal') + 1);
-        expect(find(sections, 'agents-orchestrated-helpers').title).toBe(title);
-      }
-    });
-
-    it('covers the cards, access, control, limits, deleting and connections', () => {
-      const content = find(HELP_SECTIONS, 'agents-orchestrated-helpers').content;
-      expect(content).toContain('**Let this agent orchestrate**');
-      for (const name of ['**Orchestration**', '**Helpers**', '**Connections**', 'the **Helpers** page in Settings', '**Delete anyway**', '**Needs you**']) {
-        expect(content, name).toContain(name);
-      }
-      for (const heading of ['## Access', '## Control levels', '## Limits', '## Disposing', '## Connections']) {
-        expect(content).toContain(heading);
-      }
-      for (const tool of [
-        'start_helper', 'list_helpers', 'sleep_helper', 'wake_helper', 'message_parent', 'answer_helper_question', 'hand_off', 'dispose_helper',
-        'create_group_project', 'add_to_group_project', 'remove_from_group_project', 'connect_agents', 'disconnect_agents',
-        'list_projects', 'list_models',
-      ]) {
-        expect(content, tool).toContain(`\`${tool}\``);
-      }
-    });
-
-    it('covers helpers in other projects (#2515)', () => {
-      const content = find(HELP_SECTIONS, 'agents-orchestrated-helpers').content;
-      expect(content).toContain('## Helpers in other projects');
-      expect(content).toContain('**Cross-project helpers**');
-      expect(content).toContain('`project`');
-      expect(content).toContain('| `crossProjectHelpers` |');
-      expect(content).toMatch(/older version of Clubhouse/);
-    });
-
-    it('covers the Connect to Dispatcher switch (#2534)', () => {
-      const content = find(HELP_SECTIONS, 'agents-orchestrated-helpers').content;
-      expect(content).toContain('**Connect to Dispatcher**');
-      expect(content).toContain('| `connectToDispatcher` |');
-    });
-
-    it('covers the Dispatcher card in details (#3049)', () => {
-      const content = find(HELP_SECTIONS, 'agents-orchestrated-helpers').content;
-      expect(content).toContain('Asking what it does…');
-      expect(content).toContain('**When to reach it**');
-      expect(content).toContain('**Undo**');
+    it('has the article after Terminal', () => {
+      const agents = HELP_SECTIONS.find((s) => s.id === 'agents')!.topics.map((t) => t.id);
+      expect(agents.indexOf('agents-orchestrated-helpers')).toBe(agents.indexOf('agents-terminal') + 1);
+      expect(find(HELP_SECTIONS, 'agents-orchestrated-helpers').title).toBe('Helpers and Smart routing');
     });
 
     it('keeps the new copy free of em dashes', () => {
@@ -146,9 +102,9 @@ describe('help-content', () => {
   });
 
   it('calls the CLI field "Runs on" where help names it (#2233)', () => {
-    const find = (id: string) => CHROME_HELP_SECTIONS.flatMap((s) => s.topics).find((t) => t.id === id)!;
+    const find = (id: string) => HELP_SECTIONS.flatMap((s) => s.topics).find((t) => t.id === id)!;
     // "Orchestrator" names a persona, so articles use it in bold only for that.
-    const articles = HELP_SECTIONS.concat(CHROME_HELP_SECTIONS).filter((s) => s.id !== 'personas').flatMap((s) => s.topics);
+    const articles = HELP_SECTIONS.flatMap((s) => s.topics);
     for (const t of articles) expect(t.content, t.id).not.toMatch(/\*\*(Default )?Orchestrator\*\*(?! persona)/);
     expect(find('agents-durable').content).toContain('**Runs on**');
     expect(find('agents-quick').content).toContain('**Runs on**');
@@ -159,12 +115,10 @@ describe('help-content', () => {
 describe('Antigravity CLI help (#3801)', () => {
   const find = (sections: typeof HELP_SECTIONS) => sections.flatMap((s) => s.topics).find((t) => t.id === 'agents-antigravity')!;
 
-  it('follows Agents & CLIs in both shells', () => {
-    for (const sections of [HELP_SECTIONS, CHROME_HELP_SECTIONS]) {
-      const agents = sections.find((s) => s.id === 'agents')!.topics.map((t) => t.id);
-      expect(agents.indexOf('agents-antigravity')).toBe(agents.indexOf('orchestrators') + 1);
-      expect(find(sections).title).toBe('Antigravity CLI');
-    }
+  it('follows Agents and CLIs', () => {
+    const agents = HELP_SECTIONS.find((s) => s.id === 'agents')!.topics.map((t) => t.id);
+    expect(agents.indexOf('agents-antigravity')).toBe(agents.indexOf('orchestrators') + 1);
+    expect(find(HELP_SECTIONS).title).toBe('Antigravity CLI');
   });
 
   it('gives the install link, sign-in routes, trust prompt, headless limit and API key steps', () => {
@@ -221,42 +175,36 @@ describe('Antigravity CLI help (#3801)', () => {
   });
 });
 
-describe('help-content in the new shell', () => {
-  afterEach(() => useChromeFlagStore.setState({ enabled: true }));
-
-  const topics = () => CHROME_HELP_SECTIONS.flatMap((s) => s.topics);
-  // Personas are prompts, not descriptions of the app.
-  const articles = () => [...CHROME_HELP_SECTIONS.filter((s) => !['personas'].includes(s.id)).flatMap((s) => s.topics), DISPATCHER_TOPIC, ...NEW_LAYOUT_TOPICS.map((n) => n.topic)];
-  // Articles written for the classic layout that the new shell replaces.
+describe('the built-in article set', () => {
+  const topics = () => HELP_SECTIONS.flatMap((s) => s.topics);
+  // Articles written for the layout from before 1.0.
   const RETIRED = /Project Rail|Explorer Rail|Accessory Panel|Dashboard|Home icon|Cmd\+Shift\+H|ghost card/i;
 
-  it('getHelpSections follows the shell flag', () => {
-    useChromeFlagStore.setState({ enabled: false });
+  it('getHelpSections is the one list, under its older name too', () => {
     expect(getHelpSections()).toBe(HELP_SECTIONS);
-    useChromeFlagStore.setState({ enabled: true });
-    expect(getHelpSections().map((s) => s.id)).toEqual(CHROME_HELP_SECTIONS.map((s) => s.id));
+    expect(CHROME_HELP_SECTIONS).toBe(HELP_SECTIONS);
   });
 
-  it('keeps the classic section ids, with no Dashboard in either shell', () => {
-    expect(CHROME_HELP_SECTIONS.map((s) => s.id)).toEqual(HELP_SECTIONS.map((s) => s.id));
+  it('keeps every topic id the welcome tour links to', () => {
     const ids = topics().map((t) => t.id);
-    expect(ids).not.toContain('dashboard');
-    const classic = new Set(HELP_SECTIONS.flatMap((s) => s.topics.map((t) => t.id)));
-    for (const id of ids) expect(classic.has(id)).toBe(true);
-    expect(new Set(ids).size).toBe(ids.length);
+    for (const id of Object.values(HELP_LINKS).flat()) expect(ids, id).toContain(id);
+  });
+
+  it('offers no way back to the classic layout', () => {
+    for (const t of topics()) expect(t.content, t.id).not.toMatch(/\*\*Classic layout\*\*|classic layout (still|will|is)|In the classic layout|new layout/i);
   });
 
   it('uses sentence-case titles', () => {
-    for (const s of CHROME_HELP_SECTIONS) {
+    for (const s of HELP_SECTIONS) {
       expect(s.title).not.toMatch(/&/);
-      for (const t of [...s.topics, ...NEW_LAYOUT_TOPICS.map((n) => n.topic)]) {
-        expect(t.title, t.title).not.toMatch(/ & |\s(?!Git\b|CLI\b|PR\b|UI\b|QA\b|A\/B\b|Clubhouse\b|Smart routing\b)\(?[A-Z][a-z]/);
+      for (const t of s.topics) {
+        expect(t.title, t.title).not.toMatch(/ & |\s(?!Git\b|CLI\b|PR\b|UI\b|QA\b|A\/B\b|Clubhouse\b|Network\b|Smart routing\b)\(?[A-Z][a-z]/);
       }
     }
   });
 
-  it('has no articles that describe the classic layout', () => {
-    for (const t of articles()) expect(t.content, t.id).not.toMatch(RETIRED);
+  it('has no articles that describe the retired layout', () => {
+    for (const t of topics()) expect(t.content, t.id).not.toMatch(RETIRED);
   });
 
   it('documents the new shortcut set', () => {
@@ -273,7 +221,7 @@ describe('help-content in the new shell', () => {
   it('points only at settings pages that exist', () => {
     const pages = ['About', 'Agents & CLIs', 'Managed agents', 'Helpers', 'Smart routing', 'Actions', 'Dispatcher', 'Display & UI', 'External editor', 'Keyboard shortcuts',
       'Notifications & alerts', 'Experimental', 'Plugins', 'Annex', 'Annex Network', 'Annex control', 'Usage', 'Updates', 'Logging', 'Feedback', 'Group Projects', "What's new"];
-    for (const t of articles()) {
+    for (const t of topics()) {
       for (const m of t.content.matchAll(/\*\*Settings > ([^*]+)\*\*/g)) {
         const page = m[1].split(' > ')[0];
         expect(pages.map((p) => p.toLowerCase()), `${t.id}: ${m[1]}`).toContain(page.toLowerCase());
@@ -281,19 +229,14 @@ describe('help-content in the new shell', () => {
     }
   });
 
-  it('lists the Dispatcher after Orchestrated helpers in the new shell only (#3053)', () => {
-    useChromeFlagStore.setState({ enabled: true });
-    const agentIds = (sections: typeof HELP_SECTIONS) => sections.find((s) => s.id === 'agents')!.topics.map((t) => t.id);
-    const ids = agentIds(getHelpSections());
+  it('lists the Dispatcher after Orchestrated helpers (#3053)', () => {
+    const ids = HELP_SECTIONS.find((s) => s.id === 'agents')!.topics.map((t) => t.id);
     expect(ids.indexOf('agents-dispatcher')).toBe(ids.indexOf('agents-orchestrated-helpers') + 1);
-    expect(agentIds(HELP_SECTIONS)).not.toContain('agents-dispatcher');
     expect(DISPATCHER_TOPIC.title).toBe('Dispatcher');
   });
 
-  it('offers searchable group project help and glossary in the new shell', () => {
-    useChromeFlagStore.setState({ enabled: true });
-    const topics = getHelpSections().flatMap((s) => s.topics);
-    for (const topic of GROUP_PROJECT_TOPICS) expect(topics).toContain(topic);
+  it('offers searchable group project help and glossary', () => {
+    for (const topic of GROUP_PROJECT_TOPICS) expect(topics()).toContain(topic);
     expect(GROUP_PROJECT_TOPICS[0].content).toContain('Existing groups move to notices automatically');
     expect(GROUP_PROJECT_TOPICS[1].content).toContain('Group project admin');
     for (const topic of GROUP_PROJECT_TOPICS) expect(topic.content).not.toContain('—');
@@ -327,49 +270,32 @@ describe('help-content in the new shell', () => {
   });
 
   it('lists Annex under Settings on every build, since Annex is stable (#2811)', () => {
-    useChromeFlagStore.setState({ enabled: true });
-    const settingsIds = (sections: typeof HELP_SECTIONS) => sections.find((s) => s.id === 'settings')!.topics.map((t) => t.id);
-    expect(settingsIds(getHelpSections())).toEqual(['settings-themes', 'settings-sound', 'settings-notifications', 'settings-annex', 'settings-logging', 'settings-privacy']);
-    // Only the new shell's sections get it: the classic articles are left as they were.
-    expect(settingsIds(CHROME_HELP_SECTIONS)).not.toContain('settings-annex');
+    const settings = HELP_SECTIONS.find((s) => s.id === 'settings')!.topics.map((t) => t.id);
+    expect(settings).toEqual(['settings-themes', 'settings-sound', 'settings-notifications', 'settings-annex', 'settings-logging', 'settings-privacy']);
   });
 });
 
 describe('Handoffs help (#3344)', () => {
-  it('is in both layouts and names the prepare-handoff skill and who gets it', () => {
-    for (const sections of [HELP_SECTIONS, CHROME_HELP_SECTIONS]) {
-      const topic = sections.flatMap((s) => s.topics).find((t) => t.id === 'agents-handoffs');
-      expect(topic?.content).toContain('prepare-handoff');
-      expect(topic?.content).toContain('Offer handoffs');
-      // It links the skill's own topic, which shows the exact text agents get.
-      expect(topic?.content).toContain('](#help:agents-prepare-handoff)');
-      const skill = sections.flatMap((s) => s.topics).find((t) => t.id === 'agents-prepare-handoff');
-      expect(skill?.content).toContain(PREPARE_HANDOFF_SKILL_MD.trimEnd());
-    }
+  it('names the prepare-handoff skill and who gets it', () => {
+    const topics = HELP_SECTIONS.flatMap((s) => s.topics);
+    const topic = topics.find((t) => t.id === 'agents-handoffs');
+    expect(topic?.content).toContain('prepare-handoff');
+    expect(topic?.content).toContain('Offer handoffs');
+    // It links the skill's own topic, which shows the exact text agents get.
+    expect(topic?.content).toContain('](#help:agents-prepare-handoff)');
+    const skill = topics.find((t) => t.id === 'agents-prepare-handoff');
+    expect(skill?.content).toContain(PREPARE_HANDOFF_SKILL_MD.trimEnd());
   });
 });
 
-describe('1.0 pages in the new layout (#3902)', () => {
-  afterEach(() => useChromeFlagStore.setState({ enabled: false }));
-  const topic = (id: string) => NEW_LAYOUT_TOPICS.find((n) => n.topic.id === id)!.topic;
+describe('1.0 pages (#3902)', () => {
+  const topic = (id: string) => HELP_SECTIONS.flatMap((s) => s.topics).find((t) => t.id === id)!;
   const LINK = /\]\(#help:([a-z0-9-]+)\)/g;
-
-  it('places each page after the topic it names, in the new layout only', () => {
-    useChromeFlagStore.setState({ enabled: true });
-    const all = getHelpSections().flatMap((s) => s.topics.map((t) => t.id));
-    for (const { after, topic: t } of NEW_LAYOUT_TOPICS) {
-      expect(all, t.id).toContain(after);
-      expect(all.indexOf(t.id), t.id).toBeGreaterThan(all.indexOf(after));
-    }
-    expect(new Set(all).size).toBe(all.length);
-    const classic = HELP_SECTIONS.flatMap((s) => s.topics.map((t) => t.id));
-    for (const { topic: t } of NEW_LAYOUT_TOPICS) expect(classic, t.id).not.toContain(t.id);
-  });
+  const PAGES = ['agents-access', 'agents-managed', 'agents-clis-usage', 'coming-from-classic', 'settings-privacy', 'agents-chat', 'agents-connections', 'canvas'];
 
   it('follows the copy rules and links only to topics that exist', () => {
-    useChromeFlagStore.setState({ enabled: true });
-    const ids = new Set(getHelpSections().flatMap((s) => s.topics.map((t) => t.id)));
-    for (const { topic: t } of NEW_LAYOUT_TOPICS) {
+    const ids = new Set(HELP_SECTIONS.flatMap((s) => s.topics.map((t) => t.id)));
+    for (const t of PAGES.map(topic)) {
       expect(t.content, t.id).not.toContain('\u2014');
       expect(t.content, t.id).not.toMatch(/[A-Z]{4,} [A-Z]{4,}/);
       expect(t.content, t.id).not.toMatch(/\b(dispose|disposing|wires?)\b/i);
@@ -377,10 +303,43 @@ describe('1.0 pages in the new layout (#3902)', () => {
     }
   });
 
+  describe('Coming from classic (#3899)', () => {
+    it('follows Keyboard shortcuts in General', () => {
+      const general = HELP_SECTIONS.find((s) => s.id === 'general')!.topics.map((t) => t.id);
+      expect(general.indexOf('coming-from-classic')).toBe(general.indexOf('keyboard-shortcuts') + 1);
+    });
+
+    it('says what moved, what went and what happened to its data', () => {
+      const content = topic('coming-from-classic').content;
+      for (const part of [
+        '**Free Agent Mode**', 'Off became Ask first, and on became Auto or Full access', '**Settings > Agents & CLIs**', '**Settings > Annex Network**',
+        'Removed, with their data. Files git tracks in a project', 'Your old profiles file is kept as it was', 'API 0.7, 0.8 or 0.9',
+        "**Copy this project's legacy defaults**", 'The classic layout has been removed',
+      ]) expect(content, part).toContain(part);
+    });
+  });
+
+  describe('Privacy and diagnostics (#3900)', () => {
+    it('follows Logging and diagnostics in Settings', () => {
+      const settings = HELP_SECTIONS.find((s) => s.id === 'settings')!.topics.map((t) => t.id);
+      expect(settings.indexOf('settings-privacy')).toBe(settings.indexOf('settings-logging') + 1);
+    });
+
+    it('covers the local record, export, history, feedback reports and the developer switch', () => {
+      const content = topic('settings-privacy').content;
+      for (const part of [
+        '`~/.clubhouse/logs`', '**Record locally**', 'never the value', '**Telemetry export**', 'Every destination is off until you set it up',
+        '**Learn what\'s sent**', '**Preview data**', '**Not now**', '**Reset telemetry ID**', '**Delete local telemetry data**',
+        '**Include recent diagnostics**', '**Send without screenshot**', '**Held reports**', '**Telemetry for the developer**',
+      ]) expect(content, part).toContain(part);
+      // Internal service names stay out of user text.
+      expect(content).not.toMatch(/framebriar|workshop|backfill/i);
+    });
+  });
+
   describe('Managed agents (#3894)', () => {
     it('follows Agents in the agents section', () => {
-      useChromeFlagStore.setState({ enabled: true });
-      const agents = getHelpSections().find((s) => s.id === 'agents')!.topics.map((t) => t.id);
+      const agents = HELP_SECTIONS.find((s) => s.id === 'agents')!.topics.map((t) => t.id);
       expect(agents.indexOf('agents-managed')).toBe(agents.indexOf('agents-chat') + 1);
       expect(topic('agents-managed').title).toBe('Managed agents');
     });

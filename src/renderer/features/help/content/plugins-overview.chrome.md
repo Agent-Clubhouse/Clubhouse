@@ -65,7 +65,7 @@ A plugin that adds instructions or MCP servers for agents adds them as parts in 
 
 ## Badges
 
-Panel rail icons can show a dot for activity on a hidden surface. Classic plugin badge preferences remain in **Settings > Notifications & alerts**.
+Panel rail icons can show a dot for activity on a hidden surface. Plugin badge preferences are in **Settings > Notifications & alerts**.
 
 ## Plugin settings
 

@@ -78,7 +78,7 @@ A template can set Clubhouse permissions under **Clubhouse permissions** in its 
 
 ## Allow and deny rules
 
-Claude Code and Codex CLI also read lists of tools to allow or deny without asking, kept in the CLI's settings file in the agent's folder, such as `.claude/settings.local.json`. The new layout doesn't edit these lists, and the classic layout still does. Copilot CLI and Antigravity CLI don't support them, so use their own access controls.
+Claude Code and Codex CLI also read lists of tools to allow or deny without asking, kept in the CLI's settings file in the agent's folder, such as `.claude/settings.local.json`. Clubhouse has no editor for these lists, so edit `.claude/settings.local.json` (or Codex's file) directly. Copilot CLI and Antigravity CLI don't support them, so use their own access controls.
 
 ## Plugin permissions are different
 
