@@ -30,4 +30,17 @@ describe('the New agent page when its code cannot load', () => {
     fireEvent.keyDown(document.body, { key: 'Escape' });
     expect(close).toHaveBeenCalledTimes(2);
   });
+
+  it('has focus from the moment it is shown, so an early Esc is not lost', async () => {
+    const { container } = render(<NewAgentPage request={{ kind: 'durable' } as never} />);
+    const focused = await new Promise<Element | null>((resolve) => {
+      const observer = new MutationObserver(() => {
+        if (!container.querySelector('[role="alert"]')) return;
+        observer.disconnect();
+        resolve(document.activeElement);
+      });
+      observer.observe(container, { childList: true, subtree: true });
+    });
+    expect(focused).toBe(container.firstElementChild);
+  });
 });
