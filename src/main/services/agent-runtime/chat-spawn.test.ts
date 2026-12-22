@@ -8,7 +8,7 @@ import type { InstallationRef } from '../../../shared/mcp-installation';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import type { ChatDriver, ChatDriverSession, ChatDriverStartOptions, ChatEvent } from '../../../shared/chat';
+import type { ChatDriver, ChatDriverId, ChatDriverSession, ChatDriverStartOptions, ChatEvent } from '../../../shared/chat';
 import { CHAT_CONTRACT_VERSION } from '../../../shared/chat';
 import { HOST_SESSION_ENV_FIXTURE, USER_CLAUDE_CONFIG_FIXTURE } from '../../util/__fixtures__/host-session-env';
 
@@ -20,14 +20,14 @@ vi.mock('../mcp-installations/launch-plan', async importOriginal => {
 });
 const checkCopilotHooks = vi.hoisted(() => vi.fn(async (_cwd: string) => {}));
 vi.mock('../../orchestrators/copilot-hooks-config', () => ({ assertNoCopilotTerminalHooksForChat: checkCopilotHooks }));
-const mode = vi.hoisted(() => ({ value: { mode: 'chat' } as { mode: 'chat' | 'terminal'; driver?: string } }));
+const mode = vi.hoisted(() => ({ chatOn: true, value: { mode: 'chat' } as { mode: 'chat' | 'terminal'; driver?: string } }));
 vi.mock('../../util/shell', async (importActual) => ({
   ...await importActual<typeof import('../../util/shell')>(),
   getShellEnvironment: vi.fn(),
 }));
 vi.mock('../chat-runtime-settings', () => ({
-  isChatEnabled: () => true,
-  getSettings: () => ({ 'claude-code': mode.value, 'codex-cli': mode.value, 'copilot-cli': mode.value }),
+  isChatEnabled: () => mode.chatOn,
+  getSettings: vi.fn(() => ({ 'claude-code': mode.value, 'codex-cli': mode.value, 'copilot-cli': mode.value })),
   resolveRuntimeMode: vi.fn(() => mode.value),
 }));
 const transcript = vi.hoisted(() => ({ events: [] as ChatEvent[] }));
@@ -84,6 +84,7 @@ vi.mock('./chat-version-policy', async (importActual) => {
 import { levelForFreeAgent, findChatSessionFor, tryStartChatAgent, isLoginRequiredError, cancelChatStart, hasChatStartInFlight, stopAllChatAgents, untilCancelled, type ChatStartFacts } from './chat-spawn';
 import { whenSessionCapturesSettled, sessionCaptureFor } from '../session-capture-barrier';
 import { takeChatStartFailure } from './stale-session';
+import { getSettings } from '../chat-runtime-settings';
 import { untrackAgent } from '../agent-registry';
 import { appLog } from '../log-service';
 import { registerChatDriver, clearChatDrivers } from './chat-drivers';
@@ -139,6 +140,7 @@ beforeEach(() => {
   clearChatDrivers();
   clearChatRuntimes();
   clearDriverHealth();
+  mode.chatOn = true;
   mode.value = { mode: 'chat' };
   transcript.events = [];
   vi.mocked(getShellEnvironment).mockReturnValue({
@@ -786,6 +788,42 @@ require('readline').createInterface({ input: process.stdin }).on('line', line =>
     expect(getAgentRuntime('agent-1')).toBeUndefined();
     await flushMicrotasks();
     expect(exitBroadcast.broadcastAgentExit).not.toHaveBeenCalled();
+  });
+
+  it('stays in the terminal with Chat off without reading the per-CLI settings (#5462)', async () => {
+    registerChatDriver(new FakeChatDriver());
+    mode.chatOn = false;
+    vi.mocked(getSettings).mockClear();
+    const config = { id: 'agent-1', runtimeMode: 'chat' } as unknown as DurableAgentConfig;
+    expect(await tryStartChatAgent(params, provider, undefined, config)).toBe('terminal');
+    expect(getSettings).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { kind: 'durable' as const, override: 'chat' as const, saved: 'terminal' as const, expected: 'chat' },
+    { kind: 'durable' as const, override: 'terminal' as const, saved: 'chat' as const, expected: 'terminal' },
+    { kind: 'durable' as const, override: undefined, saved: 'terminal' as const, expected: 'terminal' },
+    { kind: 'quick' as const, override: 'chat' as const, saved: 'terminal' as const, expected: 'chat' },
+    { kind: 'quick' as const, override: 'terminal' as const, saved: 'chat' as const, expected: 'terminal' },
+    { kind: 'quick' as const, override: undefined, saved: 'terminal' as const, expected: 'terminal' },
+  ])('$kind: agent override $override over per-CLI $saved gives $expected (#5462)', async ({ kind, override, saved, expected }) => {
+    registerChatDriver(new FakeChatDriver());
+    mode.value = { mode: saved };
+    const config = { id: 'agent-1', runtimeMode: override } as unknown as DurableAgentConfig;
+    expect(await tryStartChatAgent({ ...params, kind, interactive: kind === 'quick' }, provider, undefined, config)).toBe(expected);
+  });
+
+  it('starts the fixed Copilot SDK driver over a different saved driver (#5462)', async () => {
+    const retired = 'copilot_acp' as ChatDriverId;
+    const acp = new FakeChatDriver(retired, 'copilot-cli');
+    const probe = vi.spyOn(acp, 'probe');
+    registerChatDriver(acp); registerChatDriver(new FakeChatDriver('copilot_sdk', 'copilot-cli'));
+    mode.value = { mode: 'chat', driver: retired };
+    const copilot = { ...provider, id: 'copilot-cli' } as unknown as OrchestratorProvider;
+    const facts: ChatStartFacts = { attempts: [] };
+    expect(await tryStartChatAgent(params, copilot, undefined, null, undefined, facts)).toBe('chat');
+    expect(facts.preferredDriver).toBe('copilot_sdk');
+    expect(probe).not.toHaveBeenCalled();
   });
 
   it('starts chat for a quick agent started to talk to (interactive)', async () => {
