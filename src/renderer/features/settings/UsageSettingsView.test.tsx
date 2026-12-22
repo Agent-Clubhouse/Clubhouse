@@ -473,3 +473,154 @@ it('renders 15-day burn history chart and provider-scoped role breakdown on prov
   expect(screen.getByTestId('usage-provider-roles-empty')).toHaveTextContent('No role-attributed turns logged for GitHub Copilot');
   expect(screen.getByText(/Terminal runs and plan limits are not reported/)).toBeVisible();
 });
+
+it('draws the provider tabs as a compact tab strip', async () => {
+  mount(async () => base);
+  const list = screen.getByRole('tablist', { name: 'Usage providers' });
+  const [summary, ...others] = within(list).getAllByRole('tab');
+  expect(summary).toHaveClass('text-xs', 'focus-ring', 'border-ctp-text');
+  expect(summary).toHaveAttribute('tabindex', '0');
+  for (const tab of others) {
+    expect(tab).toHaveClass('text-xs', 'border-transparent');
+    expect(tab).toHaveAttribute('tabindex', '-1');
+  }
+  fireEvent.keyDown(summary, { key: 'ArrowLeft' });
+  expect(others[others.length - 1]).toHaveFocus();
+  expect(others[others.length - 1]).toHaveAttribute('aria-selected', 'true');
+  await screen.findByTestId('usage-tokens-copilot-cli');
+});
+
+describe('Summary dashboard', () => {
+  const at = Date.parse('2026-12-10T12:00:00.000Z');
+  const withHistory: UsageSummary = {
+    ...base,
+    providers: [
+      { ...base.providers[0], quotaHistory: [{ windowKey: 'weekly', label: 'Weekly', samples: [
+        { at: at - 86_400_000, usedPercent: 12, resetsAt: at + 86_400_000 },
+        { at, usedPercent: 40, resetsAt: at + 86_400_000 },
+      ] }] },
+      base.providers[1],
+      { id: 'claude-code', name: 'Claude Code', quotaKind: 'reader' },
+    ],
+  };
+
+  it('shows a quota card per provider with its limiting window, and opens its tab', async () => {
+    mount(async () => withHistory);
+    const card = await screen.findByTestId('usage-card-codex-cli');
+    await within(card).findByText('40% used');
+    expect(within(card).getByText('40%')).toBeVisible();
+    expect(card).toHaveTextContent('weekly limit');
+    expect(within(screen.getByTestId('usage-card-copilot-cli')).queryByRole('meter')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Open Codex tab' }));
+    const tab = screen.getByRole('tab', { name: 'Codex' });
+    expect(tab).toHaveAttribute('aria-selected', 'true');
+    expect(tab).toHaveFocus();
+    expect(screen.queryByTestId('usage-card-codex-cli')).toBeNull();
+    expect(screen.getByTestId('usage-quota-codex-cli')).toHaveTextContent('40% used');
+  });
+
+  it('opens a provider’s tab from anywhere on its card', async () => {
+    mount(async () => withHistory);
+    fireEvent.click(await screen.findByTestId('usage-quota-copilot-cli'));
+    expect(screen.getByRole('tab', { name: 'GitHub Copilot' })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('draws a 15-day sparkline for each provider with history, and says why for the rest', async () => {
+    mount(async () => withHistory);
+    expect(await screen.findByRole('img', { name: 'Codex Weekly 15-day burn history: latest 40% used, peak 40% used.' })).toBeInTheDocument();
+    expect(screen.getByTestId('usage-spark-claude-code')).toHaveTextContent('Not enough history yet');
+    expect(screen.getByTestId('usage-spark-copilot-cli')).toHaveTextContent('Doesn’t report plan limits');
+  });
+
+  it('draws token mix and provider share bars, leaving unknown figures out', async () => {
+    mount(async () => withHistory);
+    const bar = await screen.findByTestId('usage-token-bar-codex-cli');
+    expect(bar).toHaveAccessibleName('Codex token mix: uncached input 10, cached input 90, output 5; unknown: cache writes');
+    expect([...bar.querySelectorAll('[data-kind]')].map((el) => el.getAttribute('data-kind'))).toEqual(['input', 'cachedInput', 'output']);
+    expect(screen.getByTestId('usage-role-bar-helper')).toBeInTheDocument();
+    expect(screen.getByTestId('usage-provider-share')).toHaveTextContent('Codex 100%');
+    expect(screen.queryByTestId('usage-token-bar-copilot-cli')).toBeNull();
+  });
+});
+
+describe('partial history', () => {
+  const summary = (over: Partial<UsageSummary>): UsageSummary => ({ ...base, since: '2026-12-16', ...over });
+  const lead = 'Some turns since 2026-12-16 (UTC) may be missing, so these totals are a lower bound.';
+  const gap = ' Usage history has no known gap from 2026-12-22 (UTC). Turns recorded before then are still counted.';
+
+  it.each<[string, Partial<UsageSummary>, string]>([
+    ['history has a hole after the period starts', { partialHistory: true, coverageStart: '2026-12-22' }, lead + gap],
+    ['coverage starts on the first day', { partialHistory: true, coverageStart: '2026-12-16' }, lead],
+    ['coverage starts before the period', { partialHistory: true, coverageStart: '2026-12-01' }, lead],
+    ['no coverage day can be named', { partialHistory: true }, lead],
+    ['recording is off', { partialHistory: true, coverageStart: '2026-12-22', linesRecorded: false }, lead],
+  ])('says so when %s, on every tab', async (_name, over, note) => {
+    mount(async () => summary(over));
+    expect(await screen.findByText('Since 2026-12-16 (UTC) · partial')).toBeVisible();
+    expect(screen.getByTestId('usage-partial-history').textContent).toBe(note);
+    fireEvent.click(screen.getByRole('tab', { name: 'Codex' }));
+    expect(screen.getByTestId('usage-partial-history')).toBeVisible();
+  });
+
+  it.each<[string, Partial<UsageSummary>]>([
+    ['history covers the period', { partialHistory: false, coverageStart: '2026-12-01' }],
+    ['an older host doesn’t say', {}],
+  ])('raises no notice when %s', async (_name, over) => {
+    mount(async () => summary(over));
+    expect(await screen.findByText('Since 2026-12-16 (UTC)')).toBeVisible();
+    expect(screen.queryByTestId('usage-partial-history')).toBeNull();
+  });
+});
+
+describe('provider share', () => {
+  const [codex] = base.providers;
+  const figures = (input: number | null, output: number | null) => ({ ...codex.usage!, input, output, cachedInput: null, cacheWrite: null });
+  const share = async (over: Partial<UsageSummary>) => {
+    mount(async () => ({ ...base, ...over }));
+    return screen.findByTestId('usage-provider-share');
+  };
+
+  it('keeps a reported 0 apart from unknown, and counts providers with no descriptor', async () => {
+    const bar = await share({
+      providers: [
+        { ...codex, usage: figures(30, 0) },
+        { id: 'claude-code', name: 'Claude Code', quotaKind: 'reader', usage: figures(0, 0) },
+        { id: 'copilot-cli', name: 'GitHub Copilot', quotaKind: 'unknown', usage: figures(null, null) },
+      ],
+      otherProviders: [{ ...figures(10, 0), provider: 'mystery-cli' }],
+    });
+    expect([...bar.querySelectorAll('li')].map((li) => li.textContent)).toEqual(
+      ['Codex 75%', 'Claude Code 0%', 'GitHub Copilot unknown', 'mystery-cli 25%']);
+  });
+
+  it('marks a share partial when a turn that reported usage left input or output out', async () => {
+    const bar = await share({ providers: [
+      { ...codex, usage: { ...figures(30, 10), missing: { input: 1, output: 1 } } },
+      // A turn that reported nothing at all doesn't make the share partial.
+      { id: 'claude-code', name: 'Claude Code', quotaKind: 'reader', usage: { ...figures(30, 10), turnsWithoutUsage: 1, missing: { input: 1, output: 1 } } },
+    ] });
+    expect(bar).toHaveTextContent('Share of reported input and output tokens');
+    expect([...bar.querySelectorAll('li')].map((li) => li.textContent)).toEqual(['Codex 50% (partial)', 'Claude Code 50%']);
+  });
+
+  it('keeps shares finite however many huge rows there are', async () => {
+    // Large enough that the 600 weights add up past Number.MAX_VALUE.
+    const huge = figures(1.7e308, 1.7e308);
+    const bar = await share({ providers: [], otherProviders: Array.from({ length: 600 }, (_, i) => ({ ...huge, provider: `cli-${i}` })) });
+    const widths = [...bar.querySelectorAll<HTMLElement>('[style]')].map((el) => parseFloat(el.style.width));
+    expect(widths).toHaveLength(600);
+    for (const width of widths) expect(width).toBeCloseTo(100 / 600);
+  });
+
+  it('shows 0% when every reported figure is 0', async () => {
+    expect(await share({ providers: [{ ...codex, usage: figures(0, 0) }] })).toHaveTextContent('Codex 0%');
+  });
+
+  it('keeps bar widths finite when totals are too large to add', async () => {
+    const huge = figures(1e308, 1e308);
+    const bar = await share({ providers: [{ ...codex, usage: huge }, { id: 'claude-code', name: 'Claude Code', quotaKind: 'reader', usage: huge }] });
+    expect(bar).toHaveTextContent('Codex 50%');
+    const widths = [...document.querySelectorAll<HTMLElement>('[data-testid="usage-provider-share"] [style], [data-testid="usage-token-bar-codex-cli"] [style]')].map((el) => el.style.width);
+    expect(widths).toEqual(['50%', '50%', '100%', '50%', '50%']);
+  });
+});

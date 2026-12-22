@@ -6,6 +6,7 @@
 import { orderProviderQuotaGroups } from '../../../shared/chat/usage-limits';
 import { formatTokenCount } from '../../../shared/dispatcher-settings-page';
 import type { QuotaBar, QuotaProjection } from '../../../shared/quota-pace';
+import type { UsageSummary } from '../../../shared/usage-summary';
 import type { UsageRollupFigure, UsageRollupTotals } from '../../../shared/usage-rollup.mjs';
 
 const MINUTE_MS = 60_000;
@@ -157,4 +158,75 @@ const ROLE_NAMES: Record<string, string> = {
 
 export function roleName(role: string): string {
   return ROLE_NAMES[role] ?? role;
+}
+
+/** "resets in 45m", "resets in 3h 20m" or "resets in 2d 4h"; nothing without a reset still to come. */
+export function countdownText(bar: Pick<QuotaBar, 'resetsAt'>, now: number): string | undefined {
+  const left = bar.resetsAt ? Date.parse(bar.resetsAt) - now : NaN;
+  if (!(left > 0)) return undefined;
+  const minutes = Math.ceil(left / MINUTE_MS);
+  if (minutes < 60) return `resets in ${minutes}m`;
+  if (minutes < 24 * 60) return `resets in ${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+  return `resets in ${Math.floor(minutes / (24 * 60))}d ${Math.floor((minutes % (24 * 60)) / 60)}h`;
+}
+
+type Coverage = Pick<UsageSummary, 'since' | 'coverageStart' | 'partialHistory'> & { linesRecorded?: boolean };
+
+/**
+ * The period the token totals were asked for. Only `partialHistory` says whether
+ * it is whole: `coverageStart` can be on or before `since` and it still isn't.
+ */
+export function periodText(summary: Coverage): string {
+  return `Since ${summary.since} (UTC)${summary.partialHistory ? ' · partial' : ''}`;
+}
+
+/**
+ * Why the totals are a lower bound, or nothing when history covers the period.
+ * Turns before `coverageStart` still count; it only says where known holes end.
+ */
+export function partialHistoryText({ since, coverageStart, partialHistory, linesRecorded }: Coverage): string | undefined {
+  if (!partialHistory) return undefined;
+  const lead = `Some turns since ${since} (UTC) may be missing, so these totals are a lower bound.`;
+  // With recording off there is no unbroken run up to now to point at.
+  if (!coverageStart || coverageStart <= since || linesRecorded === false) return lead;
+  return `${lead} Usage history has no known gap from ${coverageStart} (UTC). Turns recorded before then are still counted.`;
+}
+
+/** `allInput` is input whose cached share isn't known for the same turns, so it isn't split. */
+export type TokenKind = 'allInput' | 'input' | 'cachedInput' | 'cacheWrite' | 'output';
+
+/** Keeps a sum of finite figures finite. Weights are only ever compared with each other. */
+export const WEIGHT = 1 / 1024;
+
+export const figure = (n: number | null): n is number => typeof n === 'number' && Number.isFinite(n);
+
+/** Every turn that reported anything reported this figure, so its total lines up with the other such totals. */
+export const complete = (t: UsageRollupTotals, key: UsageRollupFigure): boolean => (t.missing[key] ?? 0) <= t.turnsWithoutUsage;
+
+/**
+ * The token mix to draw. Input includes cached input and cache writes, but each
+ * total adds up only the turns that reported it, so they are taken out of input
+ * only when the same turns reported both. A figure no turn reported is left out,
+ * never drawn as 0; `unknown` names those. `weight` is for proportions only.
+ */
+export function tokenMix(t: UsageRollupTotals | undefined): { parts: Array<{ kind: TokenKind; value: number }>; weight: number; unknown: string[] } {
+  const parts: Array<{ kind: TokenKind; value: number }> = [];
+  const unknown: string[] = [];
+  if (!t || t.turns === 0) return { parts, weight: 0, unknown };
+  const add = (kind: TokenKind, value: number) => { if (value > 0) parts.push({ kind, value }); };
+  const { input, cachedInput, cacheWrite, output } = t;
+  if (!figure(input)) unknown.push('input');
+  else if (figure(cachedInput) && complete(t, 'input') && complete(t, 'cachedInput') && cachedInput <= input) {
+    const written = figure(cacheWrite) && complete(t, 'cacheWrite') && cacheWrite <= input - cachedInput ? cacheWrite : undefined;
+    add('input', input - cachedInput - (written ?? 0));
+    add('cachedInput', cachedInput);
+    if (written === undefined) unknown.push('cache writes');
+    else add('cacheWrite', written);
+  } else {
+    add('allInput', input);
+    unknown.push('cache breakdown');
+  }
+  if (figure(output)) add('output', output);
+  else unknown.push('output');
+  return { parts, weight: parts.reduce((sum, part) => sum + part.value * WEIGHT, 0), unknown };
 }
