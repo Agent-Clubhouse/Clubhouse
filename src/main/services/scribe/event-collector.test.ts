@@ -102,7 +102,6 @@ function makeHarness(opts: { machineId?: string | null; ringCapacity?: number } 
     registeredAt: (id) => registrations.get(id)?.registeredAt ?? null,
     peekDurableConfig: (_projectPath, id) => configs.get(id) ?? null,
     getLedgerEntry: (id) => ledger.get(id),
-    getChatDriver: (id) => (registrations.get(id)?.runtime === 'chat' ? 'claude_agent_sdk' : undefined),
     getDisposeChecks: getDisposeChecksSpy,
     transcriptExists: (id) => transcripts.has(id),
     readChatTranscriptTail: readTranscriptSpy,

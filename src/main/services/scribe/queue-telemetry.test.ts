@@ -45,7 +45,6 @@ function makeCollector(): {
     registeredAt: () => 1_700_000_000_000,
     peekDurableConfig: () => null,
     getLedgerEntry: () => undefined,
-    getChatDriver: () => 'claude_agent_sdk',
     getDisposeChecks: async () => ({ dirty: 0, unpushed: 0, unmerged: 0 }),
     transcriptExists: () => false,
     readChatTranscriptTail: async () => [],

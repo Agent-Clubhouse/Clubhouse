@@ -405,6 +405,19 @@ describe('token figures from the shared meter (#5471)', () => {
     expect(counts('clubhouse.agent.cost').map((c) => c.value)).toEqual([0.5]);
   });
 
+  it("never takes a subagent's turn figures as the turn's own", () => {
+    const f = session('codex');
+    f.prompt('t1', 'go');
+    f.emit('usage', { scope: 'turn', tokens: { input: 100, output: 10 }, costUsd: 0.5 }, { turnId: 't1' });
+    f.emit('usage', { scope: 'turn', subagentId: 'sub', tokens: { input: 40, output: 4 }, costUsd: 9 }, { turnId: 't1' });
+    f.emit('session_ended', { reason: 'process_exit', exitCode: 1 });
+    publish(f.events);
+    expect(spanTokens()).toEqual([[100, 10]]);
+    expect(counted('input')).toEqual([100]);
+    expect(counted('output')).toEqual([10]);
+    expect(counts('clubhouse.agent.cost').map((c) => c.value)).toEqual([0.5]);
+  });
+
   it('gives a cut-off turn no tokens when only running totals were reported', () => {
     const f = resumed();
     f.prompt('t1', 'go');
@@ -423,14 +436,17 @@ describe('token figures from the shared meter (#5471)', () => {
     f.end('t1', { stopReason: 'end_turn', usage: { input: 100, output: 10 } });
     const seen: RunUsageEvent[] = [];
     const stop = subscribeRunUsage((usage) => seen.push(usage));
-    publish(f.events.slice(0, opened));
-    expect(_openTurnsForTests()).toBe(1);
-    setProducingRuntime(null);
-    publish(f.events.slice(opened, whileOff));
-    expect(_openTurnsForTests()).toBe(0);
-    setProducingRuntime(rt);
-    publish(f.events.slice(whileOff));
-    stop();
+    try {
+      publish(f.events.slice(0, opened));
+      expect(_openTurnsForTests()).toBe(1);
+      setProducingRuntime(null);
+      publish(f.events.slice(opened, whileOff));
+      expect(_openTurnsForTests()).toBe(0);
+      setProducingRuntime(rt);
+      publish(f.events.slice(whileOff));
+    } finally {
+      stop();
+    }
     expect(spans('clubhouse.agent.turn')).toHaveLength(0);
     expect(counts('clubhouse.agent.tokens')).toHaveLength(0);
     expect(seen.flatMap((u) => u.samples).map((s) => s.figures)).toEqual([{ input: 100, output: 10 }]);

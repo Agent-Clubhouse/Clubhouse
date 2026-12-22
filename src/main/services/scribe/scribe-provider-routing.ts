@@ -1,23 +1,8 @@
 /**
- * Which chat driver and which providers Scribe passes use, asked of the same
- * sources every other caller uses: the chat-driver registry and the built-in
- * provider ids. No table of CLI ids lives here (#5481).
+ * Which providers Scribe passes fall back to, taken from the built-in provider
+ * ids every other caller uses. No table of CLI ids lives here (#5481).
  */
-import type { ChatDriverId } from '../../../shared/chat/capabilities';
 import { BUILTIN_PROVIDER_IDS, isExperimentalProvider } from '../../../shared/providers/descriptors';
-import { resolveChatDriver } from '../agent-runtime/chat-drivers';
-
-/**
- * The driver label for usage accounting of a Scribe pass on `provider`: the
- * default chat driver registered for that CLI (what a chat start would try
- * first), so Codex, Copilot and Antigravity runs are counted with their own
- * driver's rules. A provider with no registered chat driver (unknown id, or
- * Antigravity before its registration gate opens) runs no chat events for the
- * tracker to count; it is labelled `claude_agent_sdk`, the pre-#5481 default.
- */
-export function scribeUsageDriverFor(provider: string): ChatDriverId {
-  return resolveChatDriver(provider)?.id ?? 'claude_agent_sdk';
-}
 
 /** Providers tried first, in order, when a minimum-level provider is needed. */
 const PREFERRED_MINIMUM_PROVIDERS: readonly string[] = ['codex-cli', 'claude-code'];

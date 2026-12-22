@@ -283,7 +283,8 @@ function handleRunUsage({ event, samples }: RunUsageEvent): void {
     }
 
     case 'usage': {
-      if (!turn || event.data.scope !== 'turn') return;
+      // One subagent's own figures are not the turn's.
+      if (!turn || event.data.scope !== 'turn' || event.data.subagentId !== undefined) return;
       if (event.data.tokens) turn.tokens = event.data.tokens;
       if (event.data.costUsd !== undefined) {
         turn.costUsd = event.data.costUsd;

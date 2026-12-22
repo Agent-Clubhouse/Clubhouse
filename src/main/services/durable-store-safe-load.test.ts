@@ -167,6 +167,11 @@ describe.each(stores)('$name', (store) => {
     for (const copy of copiesOf(store.file())) fs.rmSync(path.join(path.dirname(store.file()), copy));
     fs.rmSync(store.file(), { force: true });
   });
+  // The usage store listens for chat events once it starts; the others have nothing to stop.
+  afterAll(() => {
+    _resetDispatcherUsageForTesting();
+    _setDispatcherUsageDepsForTesting(null);
+  });
 
   it('leaves a file it can\'t read untouched, and keeps both once it can', async () => {
     const saved = store.saved();

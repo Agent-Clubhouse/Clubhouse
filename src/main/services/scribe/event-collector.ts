@@ -20,7 +20,6 @@ import * as path from 'path';
 import { parseAgentAddress } from '../../../shared/agent-address';
 import type { GrantCallTarget } from '../../../shared/agent-grants';
 import type { ChatEvent, SessionEndReason } from '../../../shared/chat';
-import type { ChatDriverId } from '../../../shared/chat/capabilities';
 import type { HelperRoutingMode, HelperRoutingReason } from '../../../shared/helper-routing';
 import type { UsageCompleteness, UsageDedup, UsageScope, UsageSource } from '../../../shared/telemetry/helper-usage-contract';
 import type { AgentSleepInfo, DurableAgentConfig, HelperDisposeChecks, HelperHandoffHow, QuickAgentOwner, TurnOutcome } from '../../../shared/types';
@@ -29,7 +28,6 @@ import * as helperDecisionLedger from '../../telemetry/helper-decision-ledger';
 import type { LedgerEntry } from '../../telemetry/helper-decision-ledger';
 import * as agentConfig from '../agent-config';
 import { agentRegistry, type AgentRuntime as RegistryRuntime } from '../agent-registry';
-import { getAgentRuntime } from '../agent-runtime';
 import { chatEventsToText } from '../agent-runtime/chat-text';
 import { readChatTranscript, transcriptExists } from '../agent-runtime/chat-transcript';
 import { readRunUsage, subscribeRunUsage, type RunUsageEvent } from '../agent-runtime/run-usage-meter';
@@ -302,7 +300,6 @@ export interface ScribeCollectorDeps {
   registeredAt(agentId: string): number | null;
   peekDurableConfig(projectPath: string, agentId: string): Readonly<DurableAgentConfig> | null;
   getLedgerEntry(agentId: string): LedgerEntry | undefined;
-  getChatDriver(agentId: string): ChatDriverId | undefined;
   getDisposeChecks(projectPath: string, agentId: string): Promise<HelperDisposeChecks>;
   transcriptExists(agentId: string): boolean;
   readChatTranscriptTail(agentId: string, tail: number): Promise<ChatEvent[]>;
@@ -313,7 +310,6 @@ export interface ScribeCollectorDeps {
 
 interface ChatSessionTracker {
   sessionId: string;
-  driver: ChatDriverId;
   provider: string | null;
   model: string | null;
   modelFromLive: boolean;
@@ -656,13 +652,6 @@ function createDefaultDeps(): ScribeCollectorDeps {
         // telemetry-exempt: partial mocks of helper-decision-ledger return undefined
         return undefined;
       }
-    },
-    getChatDriver: (id) => {
-      const runtime = getAgentRuntime(id);
-      if (runtime?.kind === 'chat' && 'getProviderReport' in runtime && typeof runtime.getProviderReport === 'function') {
-        return runtime.getProviderReport().driver;
-      }
-      return undefined;
     },
     getDisposeChecks: (projectPath, id) => agentConfig.getDisposeChecks(projectPath, id),
     transcriptExists,
@@ -1239,10 +1228,8 @@ export class ScribeEventCollector {
     if (s && s.sessionId === event.sessionId) return s;
 
     const reg = this.deps.getRegistration(event.agentId);
-    const driver = this.deps.getChatDriver(event.agentId) ?? 'claude_agent_sdk';
     s = {
       sessionId: event.sessionId,
-      driver,
       provider: nonEmptyOrNull(reg?.orchestrator),
       model: null,
       modelFromLive: false,
@@ -1273,7 +1260,6 @@ export class ScribeEventCollector {
       const d = event.data;
       const s: ChatSessionTracker = {
         sessionId: event.sessionId,
-        driver: d.driver,
         provider: nonEmptyOrNull(d.provider),
         model: nonEmptyOrNull(d.model),
         modelFromLive: !!d.model,

@@ -1003,7 +1003,6 @@ describe('ScribeInactivityEngine (#4753)', () => {
         registeredAt: () => null,
         peekDurableConfig: () => null,
         getLedgerEntry: () => undefined,
-        getChatDriver: () => undefined,
         getDisposeChecks: async () => ({ dirty: 0, unpushed: 0, unmerged: 0 }),
         transcriptExists: () => false,
         readChatTranscriptTail: async () => [],

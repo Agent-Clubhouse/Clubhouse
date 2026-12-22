@@ -61,7 +61,6 @@ beforeEach(async () => {
     registeredAt: () => NOW,
     peekDurableConfig: () => null,
     getLedgerEntry: () => undefined,
-    getChatDriver: () => 'codex_app_server',
     getDisposeChecks: async () => ({ dirty: 0, unpushed: 0, unmerged: 0 }),
     transcriptExists: () => false,
     readChatTranscriptTail: async () => [],
