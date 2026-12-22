@@ -27,7 +27,7 @@ import { ListBody } from './sidebar/ListBody';
 import { SettingsNav } from './sidebar/SettingsNav';
 import { AgentSettingsNav } from './sidebar/AgentSettingsNav';
 import { requestCloseAgentSettings, requestLeaveAgentSettings } from '../features/agents/agentSettingsPages';
-import { HelpNav } from './sidebar/HelpNav';
+import { HelpNav } from '../features/help/LazyHelp';
 import { SidebarBreadcrumb } from './sidebar/SidebarBreadcrumb';
 import { useSidebarMode } from './listTabs';
 import type { NeedsAttentionItem } from './sidebar/treeModel';

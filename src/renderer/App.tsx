@@ -16,7 +16,7 @@ import { rendererLog } from './plugins/renderer-logger';
 import { createProjectPluginSwitchCoordinator } from './plugins/project-switch-coordinator';
 import { stripRetiredPluginIds } from './plugins/retired-plugins';
 import { PluginContentView } from './panels/PluginContentView';
-import { HelpView } from './features/help/HelpView';
+import { HelpView } from './features/help/LazyHelp';
 import { PermissionViolationBanner } from './features/plugins/PermissionViolationBanner';
 import { UpdateBanner } from './features/app/UpdateBanner';
 import { ResumeBanner, useResumeBannerSessions } from './features/app/ResumeBanner';

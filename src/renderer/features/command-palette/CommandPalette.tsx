@@ -1,4 +1,4 @@
-import React, { useMemo, useCallback, useEffect, useRef } from 'react';
+import React, { useMemo, useCallback, useEffect, useRef, useState } from 'react';
 import { useCommandPaletteStore } from '../../stores/commandPaletteStore';
 import { useUIStore } from '../../stores/uiStore';
 import { CommandPaletteInput } from './CommandPaletteInput';
@@ -6,7 +6,8 @@ import { CommandPaletteList, optionId } from './CommandPaletteList';
 import { useCommandSource } from './use-command-source';
 import { fuzzyFilter, FuzzyFilterItem } from './fuzzy-match';
 import { CATEGORY, CommandItem } from './command-registry';
-import { HELP_SECTIONS, type HelpSection } from '../help/help-content';
+import type { HelpSection } from '../help/help-content';
+import { rendererLog } from '../../plugins/renderer-logger';
 import { searchHelpTopics } from '../help/help-search';
 import { pushModal, removeModal } from '../../components/layers';
 
@@ -81,6 +82,18 @@ export function CommandPalette() {
     };
   }, [isOpen]);
 
+  // Help's text loads when the palette first opens, not at launch (#4515).
+  const [helpSections, setHelpSections] = useState<HelpSection[]>([]);
+  useEffect(() => {
+    if (!isOpen || helpSections.length > 0) return;
+    let live = true;
+    import('../help/help-content').then(
+      ({ HELP_SECTIONS }) => { if (live) setHelpSections(HELP_SECTIONS); },
+      (err: unknown) => rendererLog('core:renderer', 'warn', 'Could not load Help for the command palette', { meta: { error: err instanceof Error ? err.message : String(err) } }),
+    );
+    return () => { live = false; };
+  }, [isOpen, helpSections]);
+
   // Filter by mode
   const modeFiltered = useMemo(() => {
     if (mode === 'commands') return allCommands.filter((c) => c.category === CATEGORY.commands || c.category === CATEGORY.settings);
@@ -122,8 +135,8 @@ export function CommandPalette() {
 
     // Re-sort with boosted scores
     const ranked = [...recents, ...rest].sort((a, b) => b.score - a.score);
-    return mode === 'all' ? [...ranked, ...helpItems(HELP_SECTIONS, searchQuery)] : ranked;
-  }, [modeFiltered, query, mode, isRecent]);
+    return mode === 'all' ? [...ranked, ...helpItems(helpSections, searchQuery)] : ranked;
+  }, [modeFiltered, query, mode, isRecent, helpSections]);
 
   const executeItem = useCallback((item: CommandItem) => {
     recordRecent(item.id);

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { emptyUsageTotals } from '../../../shared/dispatcher-usage';
 import type { AppUpdateRequest, AppUpdateStatus } from '../../../shared/app-update';
@@ -7,7 +7,7 @@ import type { MobileGrantRequest } from '../../../shared/mobile-control';
 import type { RemoteAppSetting, RemoteAppSettings } from '../../../shared/remote-app-settings';
 import { RemoteUsageSettingsView } from './RemoteSettingsPages';
 import type { UsageSummary } from '../../../shared/usage-summary';
-import { MainContentView } from '../../panels/MainContentView';
+import { MainContentView, SettingsPage } from '../../panels/MainContentView';
 import { SettingsNav } from '../../chrome/sidebar/SettingsNav';
 import { useUIStore } from '../../stores/uiStore';
 import { useProjectStore } from '../../stores/projectStore';
@@ -98,6 +98,9 @@ const withBudget = () => ({
 
 const miniProjectId = namespacedProjectId('mini', 'proj-mini');
 const studioProjectId = namespacedProjectId('studio', 'proj-studio');
+
+// These views load on first open; have them ready so tests see the page at once.
+beforeAll(async () => { await SettingsPage.preload(); });
 
 function seedSatellites() {
   useAnnexClientStore.setState({

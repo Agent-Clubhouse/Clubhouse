@@ -12,7 +12,7 @@ import { ResizeDivider } from '../components/ResizeDivider';
 import { MainContentView } from '../panels/MainContentView';
 import { PluginContentView } from '../panels/PluginContentView';
 import { AnnexDisabledView } from '../panels/AnnexDisabledView';
-import { HelpView } from '../features/help/HelpView';
+import { HelpView } from '../features/help/LazyHelp';
 import { ChromeSidebar } from './ChromeSidebar';
 import { AgentPanelShell } from './AgentPanelShell';
 import { useAgentPanelScope } from './agentPanelScope';
@@ -34,7 +34,7 @@ import { reportChromePage, reportChromeSurface, reportChromeView, type ChromeSur
 import { DispatcherView } from '../features/dispatcher/DispatcherView';
 import { useDispatcherAgentId } from '../features/dispatcher/dispatcherStore';
 import { useDispatcherSync } from '../features/dispatcher/useDispatcherSync';
-import { WelcomeTour } from '../features/welcome-tour/WelcomeTour';
+import { WelcomeTour } from '../features/welcome-tour/LazyWelcomeTour';
 import { VoiceCallShell } from '../features/dispatcher/VoiceCallShell';
 import { useWelcomeTourStore } from '../features/welcome-tour/welcomeTourStore';
 

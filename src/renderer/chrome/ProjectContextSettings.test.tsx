@@ -1,8 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App } from '../App';
 import { ChromeSidebar } from './ChromeSidebar';
-import { MainContentView } from '../panels/MainContentView';
+import { MainContentView, SettingsPage } from '../panels/MainContentView';
 import { useUIStore } from '../stores/uiStore';
 import { useProjectStore } from '../stores/projectStore';
 import { useAgentStore } from '../stores/agentStore';
@@ -23,6 +23,9 @@ vi.mock('../features/agents/chat/AgentRuntimePane', () => ({ AgentRuntimePane: (
 vi.mock('./sidebar/ChromeAgentDialogs', () => ({ ChromeAgentDialogs: () => null }));
 vi.mock('../panels/PluginContentView', () => ({ PluginContentView: ({ pluginId }: { pluginId: string }) => <div data-testid="routed-plugin-view">{pluginId}</div> }));
 const projects = [{ id: 'p1', name: 'Alpha', path: '/synthetic/alpha' }, { id: 'p2', name: 'Beta', path: '/synthetic/beta' }];
+// These views load on first open; have them ready so tests see the page at once.
+beforeAll(async () => { await SettingsPage.preload(); });
+
 beforeEach(() => {
   useChromeFlagStore.setState({ enabled: true });
   useProjectStore.setState({ projects, projectsLoaded: true, activeProjectId: 'p1', gitStatus: { p1: true, p2: true }, projectIcons: {} });

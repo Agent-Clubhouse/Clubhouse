@@ -15,6 +15,11 @@ const features = {
   Monaco: /node_modules\/monaco-editor\//,
   Mermaid: /node_modules\/mermaid\//,
   PDF: /(?:node_modules\/pdfjs-dist\/|\/pdf-document\.ts$)/,
+  // Pages that load on first open (#4515).
+  Settings: /\/features\/settings\/(?:SettingsRoutes|OrchestratorSettingsView|HelpersSettingsView)\.tsx$/,
+  Help: /\/features\/help\/(?:help-content\.ts|HelpView\.tsx|content\/.*\.md)$/,
+  'Welcome tour': /\/features\/welcome-tour\/(?:WelcomeTour\.tsx|scenes\/.+)$/,
+  Feedback: /\/features\/feedback\/FeedbackReviewDialog\.tsx$/,
 };
 const lazy = [];
 async function walk(dir) {
@@ -31,4 +36,4 @@ for (const [feature, pattern] of Object.entries(features)) {
   if (eager.sources.some(source => pattern.test(source))) throw new Error(`${feature} remains in the eager renderer`);
   if (!lazy.some(map => map.sources.some(source => pattern.test(source)))) throw new Error(`${feature} missing from lazy chunks`);
 }
-console.log(`Renderer eager JavaScript: ${(await stat(entry)).size} bytes; Monaco, Mermaid and PDF are in separate chunks`);
+console.log(`Renderer eager JavaScript: ${(await stat(entry)).size} bytes; ${Object.keys(features).join(', ')} are in separate chunks`);
