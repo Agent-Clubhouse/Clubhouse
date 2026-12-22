@@ -49,6 +49,9 @@ function getShortcut(shortcuts: Record<string, { currentBinding: string }>, id: 
 
 const CANVAS_TAB = 'plugin:canvas';
 
+/** Other projects' stored canvases as last read, so the palette opens with its rows in place while it reads them again. */
+let lastStoredCanvases: CrossProjectCanvas[] = [];
+
 export function useCommandSource(): CommandItem[] {
   const projects = useProjectStore((s) => s.projects);
   const setActiveProject = useProjectStore((s) => s.setActiveProject);
@@ -89,9 +92,6 @@ export function useCommandSource(): CommandItem[] {
   const appActiveCanvasId = useAppCanvasStore((s) => s.activeCanvasId);
   const canvasPluginEnabled = usePluginStore((s) => s.appEnabled.includes('canvas'));
 
-  // Load canvases from non-active projects (reactive via store subscriptions)
-  const [otherProjectCanvases, setOtherProjectCanvases] = useState<CrossProjectCanvas[]>([]);
-
   // Build cross-project canvas entries from live Zustand stores (reactive)
   const refreshOtherCanvases = useCallback(() => {
     const canvasEntries: CrossProjectCanvas[] = [];
@@ -115,6 +115,16 @@ export function useCommandSource(): CommandItem[] {
     }
     return canvasEntries;
   }, [projects, activeProjectId]);
+
+  // Load canvases from non-active projects (reactive via store subscriptions)
+  const [otherProjectCanvases, setOtherProjectCanvases] = useState<CrossProjectCanvas[]>(() => {
+    const live = new Set(getKnownProjectIds());
+    const listed = new Set(projects.map((project) => project.id));
+    return [
+      ...lastStoredCanvases.filter(({ projectId }) => projectId !== activeProjectId && listed.has(projectId) && !live.has(projectId)),
+      ...refreshOtherCanvases(),
+    ];
+  });
 
   useEffect(() => {
     let cancelled = false;
@@ -141,6 +151,7 @@ export function useCommandSource(): CommandItem[] {
         } catch { /* telemetry-exempt: best-effort palette list; partial results, no notice */ return []; }
       }))).flat();
       if (!cancelled) {
+        lastStoredCanvases = canvasEntries;
         // Merge: storage-loaded canvases + live store canvases
         const liveCanvases = refreshOtherCanvases();
         setOtherProjectCanvases([...canvasEntries, ...liveCanvases]);

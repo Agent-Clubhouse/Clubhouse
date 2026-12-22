@@ -453,6 +453,22 @@ describe('useCommandSource', () => {
     }
   });
 
+  it('opens with the canvases it read last time while it reads them again', async () => {
+    mockStorageRead.mockImplementation(async (req) => (req.projectPath === '/other' && req.key === 'canvas-instances'
+      ? [{ id: 'oc1', name: 'OtherCanvas1' }] : null));
+    const first = await renderInAct();
+    first.unmount();
+
+    mockStorageRead.mockImplementation(() => new Promise(() => {}));
+    const { result } = await renderInAct();
+    expect(result.current.map((item) => item.id)).toContain('canvas:project:p2:oc1');
+
+    // A canvas removed since then goes once the new read is in.
+    mockStorageRead.mockImplementation(async () => []);
+    const again = await renderInAct();
+    expect(again.result.current.map((item) => item.id)).not.toContain('canvas:project:p2:oc1');
+  });
+
   it('cross-project canvas execution pre-writes active canvas to storage then switches', async () => {
     mockStorageRead.mockImplementation(async (req) => {
       if (req.projectPath === '/other' && req.key === 'canvas-instances') {
