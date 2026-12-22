@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentRuntime, ChatRestartCustody, RuntimePendingSnapshot } from '../../../shared/chat';
 import type { SpawnAgentParams } from '../agent-system';
 import type { DurableAgentConfig } from '../../../shared/types';
-import { RUNTIME_PREFERENCE_CASES } from './__test-utils__/runtime-preference-cases';
+import { RUNTIME_PREFERENCE_CASES } from './__fixtures__/runtime-preference-cases';
 import { _resetDurableRestartForTesting, assertDurableRestartCanStart, RESTART_HOLD_LIMIT_MS, hasHeldDurableRestart, restartDurableAgent, type DurableRestartDeps } from './dispatcher-restart-agent';
 import { _resetDispatcherDeliveryHoldForTesting, dispatcherStopGeneration } from '../clubhouse-mcp/tools/dispatcher-delivery-hold';
 

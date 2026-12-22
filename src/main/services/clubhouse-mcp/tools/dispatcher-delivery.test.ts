@@ -71,7 +71,7 @@ import {
   wakeDispatcher, deliverToDispatcher, dispatcherInboxId, holdDispatcherDeliveries, isDispatcherTarget, sleepingDispatcherHint, _resetDispatcherDeliveryForTesting,
   type DispatcherDeliveryRequest,
 } from './dispatcher-delivery';
-import { RUNTIME_PREFERENCE_CASES } from '../../dispatcher/__test-utils__/runtime-preference-cases';
+import { RUNTIME_PREFERENCE_CASES } from '../../dispatcher/__fixtures__/runtime-preference-cases';
 import { clearAgentMessages, findInInbox } from '../../dispatcher/dispatcher-news-inbox';
 import { AgentStoppingError } from '../../agent-runtime/agent-stopping';
 import { ChatAgentRuntime, ChatInputOutcomeUnknownError } from '../../agent-runtime/chat-runtime';

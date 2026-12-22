@@ -12,7 +12,7 @@ import { _resetIdleConversationForTesting, noteIdleWorkActivity, prepareWorkAfte
 import { startDispatcherWorkFresh } from './dispatcher-clear-chat';
 import * as agentConfig from '../agent-config';
 import type { DurableAgentConfig } from '../../../shared/types';
-import { RUNTIME_PREFERENCE_CASES } from './__test-utils__/runtime-preference-cases';
+import { RUNTIME_PREFERENCE_CASES } from './__fixtures__/runtime-preference-cases';
 
 const h = vi.hoisted(() => ({ base: '', chatEnabled: true, providerRuntime: {} as Record<string, { mode: 'chat' | 'terminal'; driver?: string }> }));
 vi.mock('../base-dir', () => ({ getBaseDirPath: () => h.base }));
