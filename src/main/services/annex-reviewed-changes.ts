@@ -78,7 +78,8 @@ export function reviewedChanges<Change, Subject, Summary, Result>(host: Reviewed
 /** Seals what a revision stands for under a key that never leaves this process. */
 export function revisionSeal() {
   const key = randomBytes(32);
-  const seal = (...parts: unknown[]): string => createHmac('sha256', key).update(canonical(parts)).digest('hex');
+  // As JSON first: a field that is undefined must seal like one that is not there, which is how it arrives from another computer.
+  const seal = (...parts: unknown[]): string => createHmac('sha256', key).update(canonical(JSON.parse(JSON.stringify(parts)))).digest('hex');
   return {
     seal,
     matches: (revision: string, ...parts: unknown[]): boolean => isRevision(revision) && timingSafeEqual(Buffer.from(revision, 'hex'), Buffer.from(seal(...parts), 'hex')),

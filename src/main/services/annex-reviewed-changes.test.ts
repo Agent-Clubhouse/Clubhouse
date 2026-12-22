@@ -128,6 +128,8 @@ it('seals a revision for exactly its parts, under a key of its own', () => {
   expect(one.matches(sealed, 'person', 'v1')).toBe(true);
   for (const [revision, ...parts] of [[sealed, 'person', 'v2'], [sealed, 'other', 'v1'], [sealed, 'person'], ['', 'person', 'v1'], [sealed.slice(1), 'person', 'v1'], [sealed.toUpperCase(), 'person', 'v1']]) expect(one.matches(revision, ...parts)).toBe(false);
   expect(two.matches(sealed, 'person', 'v1')).toBe(false);
+  expect(one.matches(one.seal('person', { id: 'a', part: undefined }, 'v1'), 'person', { id: 'a' }, 'v1')).toBe(true);
+  expect(one.matches(one.seal('person', { id: 'a', part: null }, 'v1'), 'person', { id: 'a' }, 'v1')).toBe(false);
 });
 
 it('names the asker only from a well-formed owner', () => {
