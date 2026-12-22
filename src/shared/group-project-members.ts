@@ -18,8 +18,3 @@ export function canonicalMemberAddress(reference: string, hostMachine?: string |
   const address = parseAgentAddress(reference.trim());
   return memberAddress(address.agentId, address.machine, hostMachine);
 }
-
-/** Whether two references name the same member of a group project hosted on `hostMachine`. */
-export function sameMember(a: string, b: string, hostMachine?: string | null): boolean {
-  return canonicalMemberAddress(a, hostMachine) === canonicalMemberAddress(b, hostMachine);
-}

@@ -142,9 +142,3 @@ export async function removeAgentChatMedia(agentId: string): Promise<void> {
     appLog('core:chat', 'warn', 'Could not remove a deleted agent\'s chat media', { meta: { agentId, error: error instanceof Error ? error.message : String(error) } });
   }
 }
-
-export function resetChatMediaRetentionForTests(): void {
-  if (timer) clearTimeout(timer);
-  timer = undefined;
-  running = undefined;
-}

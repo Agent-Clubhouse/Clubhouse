@@ -1,5 +1,3 @@
-/** HTML Preview has its own surface; it is never a Browser grant. */
-export const HTML_PREVIEW_SCHEME = 'https';
 export const HTML_PREVIEW_LIMITS = {
   sourceBytes: 4 * 1024 * 1024,
   active: 4,

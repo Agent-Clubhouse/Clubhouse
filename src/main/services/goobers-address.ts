@@ -23,10 +23,6 @@ export interface ParsedAddress {
   port: number;
 }
 
-export type AddressFileResult =
-  | { ok: true; address: ParsedAddress }
-  | { ok: false; error: { code: string; message: string } };
-
 const RETRY_ATTEMPTS = 5;
 const RETRY_DELAY_MS = 200;
 

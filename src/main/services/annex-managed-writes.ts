@@ -1291,6 +1291,3 @@ export function createAnnexManagedWritesHost(overrides: Partial<AnnexManagedWrit
 export function createDefaultAnnexManagedWritesHost() {
   return createAnnexManagedWritesHost(getDefaultDeps());
 }
-
-/** Formatting contract for this route family. */
-export const ManagedWritesFormatContract = ANNEX_CONFIG_FORMAT_CONTRACTS.managedWrites;

@@ -870,11 +870,6 @@ export function meetsMinSystemVersion(current: string, min: string): boolean {
   return true;
 }
 
-/** Exported for manual download fallback — returns the artifact URL if available. */
-export function getArtifactUrl(): string | null {
-  return status.artifactUrl;
-}
-
 async function downloadUpdate(
   version: string,
   releaseNotes: string | null,

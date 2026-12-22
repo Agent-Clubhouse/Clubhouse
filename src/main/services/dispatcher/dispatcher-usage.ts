@@ -276,12 +276,6 @@ export function startDispatcherUsage(): void {
   stopListening = onChatEvent(countDispatcherChatEvent);
 }
 
-export async function stopDispatcherUsage(): Promise<void> {
-  stopListening?.();
-  stopListening = null;
-  await saving;
-}
-
 /** For tests: where to save, which agents are the Dispatcher's, and the clock. */
 export function _setDispatcherUsageDepsForTesting(next: Deps | null): void {
   deps = next;

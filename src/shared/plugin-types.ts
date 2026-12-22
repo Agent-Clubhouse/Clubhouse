@@ -1399,15 +1399,3 @@ export interface PluginStorageListRequest {
   scope: 'project' | 'project-local' | 'global';
   projectPath?: string;
 }
-
-export interface PluginFileRequest {
-  pluginId: string;
-  scope: 'project' | 'project-local' | 'global';
-  relativePath: string;
-  projectPath?: string;
-}
-
-export interface PluginStorageEntry {
-  key: string;
-  value: unknown;
-}

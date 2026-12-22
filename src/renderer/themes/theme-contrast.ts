@@ -22,9 +22,6 @@
  * meant to recede.
  */
 
-/** The gate every built-in theme meets, against `base`. */
-export const TEXT_GATE = 4.5;
-
 /** Secondary UI floors for pack themes, against `base` and the background gradient's stops. */
 export const UI_FLOORS = {
   text: 4.5,

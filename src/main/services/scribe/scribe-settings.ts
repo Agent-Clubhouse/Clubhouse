@@ -153,7 +153,6 @@ const store = createSettingsStore<ScribeSettings>(
 );
 
 export const getScribeSettings = store.get;
-export const saveScribeSettings = store.save;
 
 /**
  * Read-only check for the Scribe on/off toggle: absent means enabled; only an

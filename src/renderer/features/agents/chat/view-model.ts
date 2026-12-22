@@ -51,18 +51,6 @@ function isReadOnlyTool(tool: ToolCallItem): boolean {
   return READ_ONLY_KINDS.has(tool.toolKind) && !tool.content.some((c) => c.type === 'diff' || c.type === 'terminal');
 }
 
-/**
- * A tool call that only looks around: no diff or output, didn't fail. With
- * `mediaVisible` (rich chat content), a call that returned images isn't
- * folded away either: the images are worth seeing.
- */
-export function isExploreTool(item: ChatItem, mediaVisible = false): item is ToolCallItem {
-  if (item.kind !== 'tool_call') return false;
-  if (mediaVisible && item.media?.length) return false;
-  if (item.status === 'failed' || item.status === 'pending') return false;
-  return isReadOnlyTool(item);
-}
-
 /** A command that exited non-zero failed, whatever status its driver reported. */
 function exitedNonZero(tool: ToolCallItem): boolean {
   const exit = terminalContent(tool)?.exitCode;

@@ -269,9 +269,6 @@ export function installationPrompt(agentId: string, requestId: string, fingerpri
 /** Where a resolution came from — recorded for audit logging. */
 export type PermissionResolveSource = 'annex' | 'desktop';
 
-/** Why a resolve attempt was refused. */
-export type PermissionResolveFailure = PermissionQueueRejection;
-
 export type PermissionResolveResult = PermissionResolveOutcome<PermissionQueueRejection>;
 
 export interface ResolvePermissionOptions {

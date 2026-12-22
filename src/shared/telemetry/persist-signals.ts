@@ -71,5 +71,3 @@ export function createPersistSignals(tel: PersistTel) {
     },
   };
 }
-
-export type PersistSignals = ReturnType<typeof createPersistSignals>;

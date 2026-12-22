@@ -508,7 +508,3 @@ export function getScribeExampleBriefStore(): ScribeExampleBriefStore {
   if (!singleton) singleton = new ScribeExampleBriefStore();
   return singleton;
 }
-
-export function _resetScribeExampleBriefStoreForTesting(): void {
-  singleton = null;
-}

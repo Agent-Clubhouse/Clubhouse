@@ -391,6 +391,3 @@ export async function removePluginInjectionItemForRemote(
     removed,
   };
 }
-
-/** Formatting contract for this route family. */
-export const AgentConfigFormatContract = ANNEX_CONFIG_FORMAT_CONTRACTS.agentConfig;

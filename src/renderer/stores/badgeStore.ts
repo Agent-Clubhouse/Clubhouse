@@ -367,9 +367,3 @@ export function initBadgeSideEffects(): void {
     }
   }));
 }
-
-/** Tear down badge side effects (for testing or cleanup). */
-export function teardownBadgeSideEffects(): void {
-  for (const unsub of sideEffectUnsubs) unsub();
-  sideEffectUnsubs = [];
-}

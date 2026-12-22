@@ -57,8 +57,6 @@ export interface AutoPolicyOptions {
   budget?: AutoBudgetRules;
 }
 
-export type AutoSkipReason = 'cli_disabled' | 'cli_unavailable' | 'auto_disabled' | 'no_valid_mapping' | 'cooling_down' | 'quota_near_limit' | 'quota_exhausted';
-
 /**
  * In order of preference. `headroom`: under the low mark on every counted window,
  * with a weekly reading. `unmeasured`: no weekly reading, so its capacity is

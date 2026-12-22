@@ -210,7 +210,6 @@ export function createStatusSlice(set: SetAgentState, get: GetAgentState): Agent
 
     /** Periodic cleanup for stale detailed statuses and lingering completed quick agents */
     clearStaleStatuses: () => {
-      const prunedQuickIds = new Set<string>();
       set((state) => {
         const now = Date.now();
         let workingState = state;
@@ -264,9 +263,6 @@ export function createStatusSlice(set: SetAgentState, get: GetAgentState): Agent
         if (quickIdsToRemove.size === 0) {
           result = changed ? { agentDetailedStatus: updated } : {};
         } else {
-          for (const agentId of quickIdsToRemove) {
-            prunedQuickIds.add(agentId);
-          }
           result = removeAgentsFromState(workingState, quickIdsToRemove) as Partial<AgentState>;
         }
 
@@ -289,7 +285,6 @@ export function createStatusSlice(set: SetAgentState, get: GetAgentState): Agent
         if (orphanedIds.size > 0) {
           result.agentSpawnedAt = omitRecordKeys(currentSpawnedAt, orphanedIds);
           result.agentTerminalAt = omitRecordKeys(currentTerminalAt, orphanedIds);
-          for (const id of orphanedIds) prunedQuickIds.add(id);
         }
 
         return Object.keys(result).length > 0 ? result : state;

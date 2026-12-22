@@ -60,8 +60,3 @@ async function guarded(what: string, run: () => Promise<void>): Promise<void> {
     appLog('core:annex', 'warn', `Voice broker ${what} failed`, { meta: { errorType: error instanceof Error ? error.name : typeof error } });
   }
 }
-
-/** Tests only. */
-export function _resetAnnexVoiceHostForTesting(): void {
-  broker = null;
-}

@@ -570,22 +570,6 @@ export function registerToolTemplate(
 }
 
 /**
- * Unregister a specific tool template (reverse of registerToolTemplate).
- * Used when plugin tools are removed or re-registered.
- */
-export function unregisterToolTemplate(targetKind: BindingTargetKind, nameSuffix: string): void {
-  const templates = toolTemplates.get(targetKind);
-  if (!templates) return;
-  const idx = templates.findIndex(t => t.nameSuffix === nameSuffix);
-  if (idx !== -1) {
-    templates.splice(idx, 1);
-    if (templates.length === 0) {
-      toolTemplates.delete(targetKind);
-    }
-  }
-}
-
-/**
  * Register a global tool available to all agents (no binding required).
  * Used for core platform capabilities like canvas management.
  */

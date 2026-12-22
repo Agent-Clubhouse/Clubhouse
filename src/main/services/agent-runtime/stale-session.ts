@@ -123,9 +123,3 @@ export function takeNextStartNotices(agentId: string): ChatRuntimeNotice[] {
   nextStartNotices.delete(agentId);
   return list;
 }
-
-/** For tests. */
-export function _resetStaleSessionForTesting(): void {
-  chatStartFailures.clear();
-  nextStartNotices.clear();
-}

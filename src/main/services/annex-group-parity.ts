@@ -819,6 +819,3 @@ export function createAnnexGroupParityHost(deps: AnnexGroupParityDeps = getDefau
 export function createDefaultAnnexGroupParityHost() {
   return createAnnexGroupParityHost(getDefaultDeps());
 }
-
-/** Formatting contract for this route family. */
-export const GroupParityFormatContract = ANNEX_CONFIG_FORMAT_CONTRACTS.groupParity;

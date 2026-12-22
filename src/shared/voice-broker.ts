@@ -100,17 +100,6 @@ export interface VoiceBrokerStartAnswer {
   expiresAt: string;
 }
 
-/** DELETE …/session/{id}. */
-export interface VoiceBrokerHangUpRequest {
-  sessionId: string;
-}
-
-/** PUT …/session/{id}/offer: an ICE restart on the same session. */
-export interface VoiceBrokerRenegotiateRequest {
-  sessionId: string;
-  offerSdp: string;
-}
-
 export interface VoiceBrokerRenegotiateAnswer {
   answerSdp: string;
 }

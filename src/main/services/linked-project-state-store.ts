@@ -94,4 +94,3 @@ export function linkedProjectStateStore(): LinkedProjectStateStore {
   store = new LinkedProjectStateStore({ read: disk.read, save: disk.save });
   return store;
 }
-export function _resetLinkedProjectStateStoreForTesting(): void { store = undefined; }

@@ -598,6 +598,3 @@ export function createAnnexManagedReadsHost(deps: AnnexManagedReadsDeps = getDef
 export function createDefaultAnnexManagedReadsHost() {
   return createAnnexManagedReadsHost(getDefaultDeps());
 }
-
-/** Formatting contract for this route family. */
-export const ManagedReadsFormatContract = ANNEX_CONFIG_FORMAT_CONTRACTS.managedReads;

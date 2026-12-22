@@ -339,8 +339,6 @@ select:not([multiple]):not([size]):not(.select-native) {
   z-index: 10;
 }
 
-
-
 /* Help content markdown styles */
 /* Sticky note markdown preview styles */
 .sticky-note-prose h1,

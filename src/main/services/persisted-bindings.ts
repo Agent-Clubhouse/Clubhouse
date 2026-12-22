@@ -643,11 +643,6 @@ export function registerPersistedBindingSource(source: PersistedBindingSource): 
   };
 }
 
-/** Ids of the registered sources, in registration order. */
-export function getPersistedBindingSourceIds(): string[] {
-  return [...sources.keys()];
-}
-
 /**
  * Stable description of one binding for a source's change check: the pair and
  * its label fields, so a rename (a new label, same pair) counts as a change

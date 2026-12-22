@@ -6,11 +6,10 @@
  * Switching runtimes stays in the main pane.
  */
 
-import type { Agent } from '../../../../shared/types';
 import { isRemoteAgentId, useRemoteProjectStore } from '../../../stores/remoteProjectStore';
 import { useAgentStore } from '../../../stores/agentStore';
 import { AgentTerminal } from '../AgentTerminal';
-import { AgentRuntimePane, useAgentRuntimeInfo, useChatFlag } from './AgentRuntimePane';
+import { AgentRuntimePane } from './AgentRuntimePane';
 import type { ChatViewContext } from './ChatView';
 
 export interface AgentViewProps {
@@ -29,9 +28,4 @@ export function AgentView({ agentId, focused, zoneThemeId, context = 'plugin' }:
   if (!agent && isRemoteAgentId(agentId)) return <div role="status">Remote agent unavailable. Reconnect to its computer and try again.</div>;
   if (!agent) return terminal;
   return <AgentRuntimePane key={agentId} agent={agent} terminal={terminal} canSwitch={false} context={context} />;
-}
-
-/** True when the agent is running in chat, for hosts that lay out around the view. */
-export function useAgentInChat(agent: Agent): boolean {
-  return useAgentRuntimeInfo(agent, useChatFlag() !== null)?.chat === true;
 }

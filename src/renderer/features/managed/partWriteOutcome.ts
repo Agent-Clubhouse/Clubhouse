@@ -1,14 +1,6 @@
 import type { ManagedErrorCode } from '../../../shared/managed-agents-types';
 import { errorText, ManagedUiError } from './managedApi';
 
-/**
- * What a failed part save or copy is known to have done. Main refusing a write
- * with a specific code means nothing was written. Anything else (a generic
- * failure, or a reply that never arrived) can come after the write applied, so
- * it is reported as unknown, never as "not saved".
- */
-export type PartWriteOutcome = 'saved' | 'not-saved' | 'unknown' | 'partial';
-
 const REFUSED: ReadonlySet<ManagedErrorCode> = new Set<ManagedErrorCode>([
   'stale', 'invalid', 'builtin_read_only', 'in_use', 'not_found', 'not_managed', 'not_permitted', 'name_taken',
 ]);

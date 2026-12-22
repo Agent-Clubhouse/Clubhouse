@@ -78,7 +78,6 @@ export type AppEvent = Stamp & (
 );
 
 export type AppEventType = AppEvent['type'];
-export type AppEventOf<T extends AppEventType> = Extract<AppEvent, { type: T }>;
 
 /** An event without its stamp, as publishers pass it. */
 type Unstamped<E> = E extends unknown ? Omit<E, 'at'> & { at?: number } : never;

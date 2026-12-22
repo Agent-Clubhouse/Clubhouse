@@ -195,10 +195,6 @@ export function editingKey(view: EditorView, e: KeyboardEvent, mac: boolean): bo
   return false;
 }
 
-export function selectSource(view: EditorView, from: number, to = from): void {
-  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, from, to)).setMeta('addToHistory', false));
-}
-
 /** Each external draft gets a fresh history; echoes of local transactions never do. */
 export function replaceDraft(view: EditorView, text: string): void {
   view.updateState(createPromptState(text));

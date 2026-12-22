@@ -802,11 +802,6 @@ export function installHelperUsageTelemetry(options: { ledgerFile: string; onLed
   unsubscribe = [onChatEvent(handleHelperChatEvent), onAgentExit(handleAgentExit)];
 }
 
-/** Events dropped for the hourly budget since start, for diagnostics. */
-export function helperTelemetryDropped(): number {
-  return budgetDropped;
-}
-
 /** Test-only reset. */
 export function _resetHelperUsageForTests(options: { now?: () => number } = {}): void {
   for (const off of unsubscribe) off();

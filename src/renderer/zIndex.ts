@@ -16,5 +16,3 @@ export const Z_INDEX = {
   top: 100000,           // Absolute top layer (wire dialogs)
   tooltip: 100001,       // Tooltips: above every layer, including canvas and top-layer dialogs
 } as const;
-
-export type ZIndexKey = keyof typeof Z_INDEX;
