@@ -60,8 +60,8 @@ import {
   isTrackedDispatcher,
   isTrackedDispatcherChat,
 } from '../dispatcher-gate';
-import { capToHolder, holdsGrant } from '../grant-check';
-import { isMcpCallerScribe, mcpCallerKind, setMcpParent } from '../mcp-call-gate';
+import { capToHolder, checkHelperTransferCaller, holdsGrant } from '../grant-check';
+import { setMcpParent } from '../mcp-call-gate';
 import { isCrossProjectEnabled, isOrchestrationEnabled, notifyToolGateChange } from '../orchestration-gate';
 import { registerGlobalTool } from '../tool-registry';
 import type { McpToolResult } from '../types';
@@ -675,15 +675,8 @@ export async function transferHelper(params: TransferHelperParams): Promise<Tran
   if (!targetRef) throw new McpArgError('Missing required argument: to');
 
   // 1. Validate caller identity & role.
-  if (isTrackedDispatcherChat(callerId)) {
-    throw new HelperTransferError('Dispatcher chat cannot transfer helpers. Hand this to the Dispatcher controller.');
-  }
-  if (isMcpCallerScribe(callerId)) {
-    throw new HelperTransferError('Scribe agents are observe-only and cannot transfer helpers.');
-  }
-  if (mcpCallerKind(callerId) === 'quick') {
-    throw new HelperTransferError('Quick agents cannot transfer helpers.');
-  }
+  const callerRefusal = checkHelperTransferCaller(callerId);
+  if (callerRefusal) throw new HelperTransferError(callerRefusal);
   const callerReg = agentRegistry.get(callerId);
   if (!callerReg) {
     throw new HelperTransferError('Your agent is not running in Clubhouse.');

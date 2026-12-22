@@ -8,7 +8,7 @@ import { onFederationControllersChanged, remoteFederationController } from './di
 import { onDevicePresenceChanged } from './annex-device-signal';
 import * as annexPeers from './annex-peers';
 import { FEDERATION_DISPATCHER_RUN_TOOLS, FEDERATION_READ_TOOLS, federationDirection, federationMessageDirection, onFederationStatusChanged } from './dispatcher-federation-policy';
-import { callerGrants } from './clubhouse-mcp/grant-check';
+import { callerGrants, connectionToolOff, dispatcherControlOff } from './clubhouse-mcp/grant-check';
 import { getAgentGrantRevision } from './agent-grants-store';
 import { getDispatcherAgentId, isDispatcherEnabled, onDispatcherChanged, wakeDispatcherController } from './dispatcher/dispatcher-service';
 import { buildToolName, callTool, preflightDispatcherTool, refusalReasonOf, runAgentToolForRemoteCaller } from './clubhouse-mcp/tool-registry';
@@ -183,8 +183,8 @@ async function runManagement(targetId: string, tool: string, args: Record<string
         const exact = wires.filter(b => b.targetId === ref);
         const matches = exact.length ? exact : wires.filter(b => b.label === ref || b.targetName === ref);
         const { agent: _agent, ...toolArgs } = local;
-        // Mirrors runOwnControl's denied set: provider controls also require sleep_agent to be enabled.
-        if (ref && matches.length === 1 && !matches[0].disabledTools?.includes('sleep_agent')
+        // As in runOwnControl, provider controls also require sleep_agent to be on. The preflight checks the tool's own switch.
+        if (ref && matches.length === 1 && !connectionToolOff(matches[0], 'sleep_agent')
           && own.validArgs(toolArgs)) {
           allowed = await preflightDispatcherTool(targetId, own.tool, toolArgs, matches[0]);
         }
@@ -292,8 +292,6 @@ async function runOwnControl(dispatcherId: string, own: (typeof OWN_CONTROLS)[st
   const binding = named[0];
   if (!binding) return refused('not_connected', 'That agent is not connected to this computer\'s Dispatcher.');
   const targetId = binding.targetId;
-  // A denied sleep control cannot be bypassed by a provider control, as locally.
-  const denied = own.tool === 'sleep_agent' ? ['sleep_agent'] : [own.tool, 'sleep_agent'];
   const publication = captureControllerPublication(caller.machineId);
   const grantRevision = getAgentGrantRevision(dispatcherId);
   const target = agentRegistry.get(targetId);
@@ -304,7 +302,7 @@ async function runOwnControl(dispatcherId: string, own: (typeof OWN_CONTROLS)[st
     const live = wire();
     try { assertRemoteManagementAuthority(); } catch { return false; }
     return getDispatcherAgentId() === dispatcherId && isDispatcherEnabled()
-      && live.length === 1 && !live[0].disabledTools?.some((tool) => denied.includes(tool))
+      && live.length === 1 && !dispatcherControlOff(live[0], own.tool)
       && getAgentGrantRevision(dispatcherId) === grantRevision
       && agentRegistry.get(targetId) === target && agentRegistry.get(targetId)?.nonce === targetNonce
       && remoteFederationController(caller.machineId)?.agentId === caller.agentId

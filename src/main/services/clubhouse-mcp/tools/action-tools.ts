@@ -19,13 +19,13 @@
 
 import { canSeeAction, presentAction as present } from './action-reader';
 import { callGrantIsApproved, grantApprovalContext, registerGlobalTool, getScopedToolList } from '../tool-registry';
-import { checkToolGrant, decideGrant, isGroupMember, registerActionOwnerLookup } from '../grant-check';
+import { checkActionsCaller, checkToolGrant, decideGrant, isGroupMember, registerActionOwnerLookup } from '../grant-check';
 import { resolveArgTargets } from '../arg-targets';
 import type { GrantCallTarget } from '../../../../shared/agent-grants';
 import { groupProjectRegistry } from '../../group-project-registry';
 import { groupProjectHost } from '../../group-project-host';
 import type { McpToolDefinition, McpToolResult } from '../types';
-import { isDispatcherAgent, isTrackedDispatcher } from '../dispatcher-gate';
+import { isDispatcherAgent } from '../dispatcher-gate';
 import { mcpCallerKind, mcpCallAccess } from '../mcp-call-gate';
 import { knownAgent } from '../../app-event-sources';
 import { appLog } from '../../log-service';
@@ -109,14 +109,9 @@ export function actionScope(callerId: string, groupApproved = false): ActionScop
   if (isDispatcherAgent(callerId)) {
     return { callerId, owner: { kind: 'dispatcher' }, canSee: (a) => canSeeAction(a, { kind: 'dispatcher' }), canChange: (a) => a.owner.kind === 'group_project' ? groupAdmin(callerId, a.owner.groupProjectId, groupApproved) : a.owner.kind !== 'app' };
   }
-  if (isTrackedDispatcher(callerId)) {
-    throw new ActionError('not_allowed', 'The Dispatcher is turned off, so it can’t manage actions.');
-  }
-  const kind = mcpCallerKind(callerId);
-  if (kind === 'quick') {
-    throw new ActionError('not_allowed', 'Quick agents can’t own actions, because they end when their task does. Ask the person or the agent that started you to set one up.');
-  }
-  const helper = kind === 'helper' || !!knownAgent(callerId)?.parentAgentId;
+  const refusal = checkActionsCaller(callerId);
+  if (refusal) throw new ActionError('not_allowed', refusal);
+  const helper = mcpCallerKind(callerId) === 'helper' || !!knownAgent(callerId)?.parentAgentId;
   const owner: ActionOwner = { kind: 'agent', agentId: callerId, ...(helper && { helper: true }) };
   return {
     callerId,

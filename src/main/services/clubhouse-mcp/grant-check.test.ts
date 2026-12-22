@@ -32,17 +32,19 @@ import { mcpAdapter } from './mcp-adapter';
 import { registerClubhouseMcpTools } from './tools/register-all';
 import { bindingManager } from './binding-manager';
 import {
-  AGENT_CALL_TOOLS, capToHolder, checkIncomingConfigurationRead, checkIncomingRemoteTool, checkRemoteToolRoute,
-  checkToolGrant, checkToolGrantWithEvidence, decideGrant, isConfigurationReadTool, isListable, isRemoteDispatcherNewsTool,
+  AGENT_CALL_TOOLS, capToHolder, checkActionsCaller, checkDeleteAgentsTarget, checkGrantRequestCaller, checkHelperTransferCaller,
+  checkIncomingConfigurationRead, checkIncomingRemoteTool, checkLocalOnlyTool, checkPaneSurface, checkRemoteToolRoute,
+  checkScribeToolsCaller, checkSelfTarget, checkToolGrant, checkToolGrantWithEvidence, connectionToolOff, decideGrant,
+  dispatcherControlOff, groupMemberToolOff, isConfigurationReadTool, isListable, isRemoteDispatcherNewsTool,
   outgoingRemoteToolRefusal, registerActionOwnerLookup, remoteDirectionPermits, toolGroupAllows, toolGroupRefusal,
   wireToolEligible, type IncomingRemoteCall, type ToolGroup, type ToolGroups,
 } from './grant-check';
 import { updateAgentGrantChanges } from '../agent-grants-store';
 import { setConnectionTools } from '../connection-grants-store';
 import { resetAllSettingsStoresForTests } from '../settings-store';
-import { setMcpCaller, _resetMcpCallGateForTesting } from './mcp-call-gate';
+import { setMcpCaller, setMcpCallerQuick, _resetMcpCallGateForTesting } from './mcp-call-gate';
 import { setOrchestrationEnabled, isOrchestrationEnabled, isCrossProjectEnabled, _resetOrchestrationGateForTesting } from './orchestration-gate';
-import { setDispatcherIdLookup, setDispatcherAgent, isDispatcherAgent, isTrackedDispatcher, _resetDispatcherGateForTesting } from './dispatcher-gate';
+import { setDispatcherIdLookup, setDispatcherAgent, setDispatcherChatAgent, isDispatcherAgent, isTrackedDispatcher, _resetDispatcherGateForTesting } from './dispatcher-gate';
 import { GROUP_PROJECT_PRIVILEGED_TOOL_SUFFIXES } from '../../../shared/group-project-permissions';
 import type { GrantChange } from '../../../shared/agent-grant-changes';
 
@@ -1581,5 +1583,115 @@ describe('tools across computers (#5460)', () => {
     expect(remoteDirectionPermits(linked(), 'read_output', () => false)).toBe(true);
     expect(remoteDirectionPermits(linked(), 'read_output', () => true)).toBe(false);
     expect(remoteDirectionPermits(linked(), 'send_message', () => true)).toBe(true);
+  });
+});
+
+describe('connection switches (#5460)', () => {
+  it('is off only for a tool the connection switches off', () => {
+    expect(connectionToolOff({ disabledTools: ['evaluate'] }, 'evaluate')).toBe(true);
+    expect(connectionToolOff({ disabledTools: ['evaluate'] }, 'screenshot')).toBe(false);
+    expect(connectionToolOff({ disabledTools: [] }, 'evaluate')).toBe(false);
+    expect(connectionToolOff({}, 'evaluate')).toBe(false);
+    expect(connectionToolOff(undefined, 'evaluate')).toBe(false);
+  });
+
+  it('reads a group switch for the named member only', () => {
+    const membership = { disabledTools: { 'a@one': ['sleep_agent'], 'b@one': [] as string[] } };
+    expect(groupMemberToolOff(membership, 'a@one', 'sleep_agent')).toBe(true);
+    expect(groupMemberToolOff(membership, 'a@one', 'wake_agent')).toBe(false);
+    expect(groupMemberToolOff(membership, 'b@one', 'sleep_agent')).toBe(false);
+    expect(groupMemberToolOff(membership, 'c@one', 'sleep_agent')).toBe(false);
+    expect(groupMemberToolOff({}, 'a@one', 'sleep_agent')).toBe(false);
+  });
+
+  it('turns the provider controls off with sleep, and sleep only with itself', () => {
+    for (const tool of ['preview_provider', 'change_provider']) {
+      expect(dispatcherControlOff({ disabledTools: [tool] }, tool), tool).toBe(true);
+      expect(dispatcherControlOff({ disabledTools: ['sleep_agent'] }, tool), tool).toBe(true);
+      expect(dispatcherControlOff({ disabledTools: [tool] }, 'sleep_agent'), tool).toBe(false);
+      expect(dispatcherControlOff({ disabledTools: ['read_output'] }, tool), tool).toBe(false);
+    }
+    expect(dispatcherControlOff({ disabledTools: ['sleep_agent'] }, 'sleep_agent')).toBe(true);
+    expect(dispatcherControlOff({}, 'sleep_agent')).toBe(false);
+    expect(dispatcherControlOff(undefined, 'change_provider')).toBe(false);
+  });
+});
+
+describe('callers and targets a handler refuses (#5460)', () => {
+  const REMOTE = 'Permission changes cannot be requested from a remote caller or remote management context.';
+  const ACTIONS_OFF = 'The Dispatcher is turned off, so it can’t manage actions.';
+
+  beforeEach(() => {
+    setMcpCaller('durable', PROJECT, {});
+    setMcpCaller('helper', PROJECT, { parentAgentId: 'durable' });
+    setMcpCaller('scribe', PROJECT, { parentAgentId: 'durable', scribe: true });
+    setMcpCaller('judge', PROJECT, { parentAgentId: 'durable', scribe: true, scribeJudge: true });
+    setMcpCallerQuick('quick', PROJECT);
+    setDispatcherAgent('controller', true);
+    setDispatcherChatAgent('chat', true);
+    setDispatcherIdLookup((id) => id === 'sleeping-controller');
+  });
+  afterEach(() => {
+    _resetMcpCallGateForTesting();
+    _resetDispatcherGateForTesting();
+    setDispatcherIdLookup(null);
+  });
+
+  it('refuses request_grant from another computer first, then from Scribes and the Dispatcher chat', () => {
+    for (const id of ['durable', 'helper', 'quick', 'controller', 'scribe', 'judge', 'chat']) {
+      expect(checkGrantRequestCaller(id, true), id).toBe(REMOTE);
+    }
+    for (const id of ['durable', 'helper', 'quick', 'controller']) expect(checkGrantRequestCaller(id, false), id).toBeUndefined();
+    for (const id of ['scribe', 'judge']) {
+      expect(checkGrantRequestCaller(id, false), id).toBe('Scribes are observe-only and cannot request or change permissions.');
+    }
+    expect(checkGrantRequestCaller('chat', false)).toBe('Dispatcher chat cannot request or change permissions.');
+  });
+
+  it('keeps closeouts and move handoffs on the agent\'s own computer', () => {
+    expect(checkLocalOnlyTool('write_helper_closeout', true)).toBe('Helper closeouts can only be written locally by the helper or its direct parent.');
+    expect(checkLocalOnlyTool('write_move_handoff', true)).toBe('Move handoffs can only be written by the local agent itself.');
+    expect(checkLocalOnlyTool('write_helper_closeout', false)).toBeUndefined();
+    expect(checkLocalOnlyTool('write_move_handoff', false)).toBeUndefined();
+  });
+
+  it('refuses Actions to quick agents and to a Dispatcher agent that is not the running controller', () => {
+    for (const id of ['durable', 'helper', 'controller', 'unknown']) expect(checkActionsCaller(id), id).toBeUndefined();
+    expect(checkActionsCaller('chat')).toBe(ACTIONS_OFF);
+    expect(checkActionsCaller('quick')).toBe('Quick agents can’t own actions, because they end when their task does. Ask the person or the agent that started you to set one up.');
+  });
+
+  it('refuses helper transfers by role', () => {
+    for (const id of ['durable', 'helper', 'controller', 'unknown']) expect(checkHelperTransferCaller(id), id).toBeUndefined();
+    expect(checkHelperTransferCaller('chat')).toBe('Dispatcher chat cannot transfer helpers. Hand this to the Dispatcher controller.');
+    expect(checkHelperTransferCaller('scribe')).toBe('Scribe agents are observe-only and cannot transfer helpers.');
+    expect(checkHelperTransferCaller('quick')).toBe('Quick agents cannot transfer helpers.');
+  });
+
+  it('keeps the Scribe tools from judge helpers only', () => {
+    expect(checkScribeToolsCaller('judge')).toBe('Scribe judge helpers have no access to Scribe tools.');
+    for (const id of ['scribe', 'durable', 'controller']) expect(checkScribeToolsCaller(id), id).toBeUndefined();
+  });
+
+  it('limits the Dispatcher chat panel to Browser and Artifacts', () => {
+    for (const surface of ['files', 'changes', 'terminal', 'undefined']) {
+      expect(checkPaneSurface('chat', surface), surface).toBe('Dispatcher Chat supports only Browser and Artifacts');
+      expect(checkPaneSurface('durable', surface), surface).toBeUndefined();
+    }
+    for (const surface of ['browser', 'artifacts']) expect(checkPaneSurface('chat', surface), surface).toBeUndefined();
+  });
+
+  it('never deletes the caller or the Dispatcher in a batch, asleep or awake', () => {
+    for (const id of ['controller', 'chat', 'sleeping-controller', 'durable']) {
+      expect(checkDeleteAgentsTarget('durable', id), id).toBe('Never yourself or the Dispatcher.');
+    }
+    expect(checkDeleteAgentsTarget('durable', 'helper')).toBeUndefined();
+  });
+
+  it('never restarts or deletes the caller', () => {
+    expect(checkSelfTarget('restart', 'controller', 'controller')).toBe("You can't restart yourself.");
+    expect(checkSelfTarget('delete', 'controller', 'controller')).toBe("You can't delete yourself.");
+    expect(checkSelfTarget('restart', 'controller', 'durable')).toBeUndefined();
+    expect(checkSelfTarget('delete', 'controller', 'durable')).toBeUndefined();
   });
 });

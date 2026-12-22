@@ -12,7 +12,11 @@ vi.mock('./clubhouse-mcp/tool-registry', () => ({
 }));
 vi.mock('./clubhouse-mcp/binding-manager', () => ({ bindingManager: { getBindingsForAgent: () => state.bindings } }));
 vi.mock('./clubhouse-mcp/ask-outcome-observer', () => ({ observeAskOutcomes: async (run: () => Promise<unknown>) => ({ value: await run(), outcomes: state.outcomes }) }));
-vi.mock('./clubhouse-mcp/grant-check', () => ({ callerGrants: () => [] }));
+vi.mock('./clubhouse-mcp/grant-check', () => ({
+  callerGrants: () => [],
+  connectionToolOff: (connection: { disabledTools?: readonly string[] } | undefined, tool: string) => !!connection?.disabledTools?.includes(tool),
+  dispatcherControlOff: (connection: { disabledTools?: readonly string[] } | undefined, tool: string) => !!connection?.disabledTools?.some((off) => off === tool || off === 'sleep_agent'),
+}));
 vi.mock('./agent-grants-store', () => ({ getAgentGrantRevision: () => state.grantRevision }));
 vi.mock('./agent-registry', () => ({ agentRegistry: { onAuthChange: () => () => {}, get: (id: string) => state.agents.get(id) } }));
 vi.mock('./agent-runtime', () => ({ getAgentRuntime: vi.fn() }));

@@ -46,9 +46,7 @@ import { captureRemoteManagementAuthority } from '../../remote-management-author
 import { hasDirectRemoteWireInput } from '../../remote-turn-provenance';
 import { agentNameOf } from '../ask-first';
 import { remoteAskOrigin } from '../ask-origin';
-import { isTrackedDispatcherChat } from '../dispatcher-gate';
-import { callerGrants, connectionReadEvidence } from '../grant-check';
-import { isMcpCallerScribe } from '../mcp-call-gate';
+import { callerGrants, checkGrantRequestCaller, connectionReadEvidence } from '../grant-check';
 import { registerGlobalTool } from '../tool-registry';
 import type { McpToolResult } from '../types';
 import { cachedComputers } from './remote-snapshots';
@@ -344,15 +342,8 @@ export function registerGrantRequestTools(): void {
     },
     async (agentId, args) => {
       // Hard remote-caller / remote-management block: never accept request_grant from a remote origin.
-      if (currentRemoteCaller() || remoteAskOrigin() || captureRemoteManagementAuthority()) {
-        return text('Permission changes cannot be requested from a remote caller or remote management context.', true);
-      }
-      if (isMcpCallerScribe(agentId)) {
-        return text('Scribes are observe-only and cannot request or change permissions.', true);
-      }
-      if (isTrackedDispatcherChat(agentId)) {
-        return text('Dispatcher chat cannot request or change permissions.', true);
-      }
+      const refusal = checkGrantRequestCaller(agentId, !!(currentRemoteCaller() || remoteAskOrigin() || captureRemoteManagementAuthority()));
+      if (refusal) return text(refusal, true);
 
       const reason = typeof args.reason === 'string' ? args.reason.trim().slice(0, GRANT_REQUEST_REASON_MAX) : '';
       if (!reason) return text('reason is required: say why you need it.', true);

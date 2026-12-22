@@ -46,7 +46,10 @@ vi.mock('../../project-store', () => ({ list: mocks.listProjects }));
 vi.mock('../../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: mocks.broadcast }));
 vi.mock('../binding-manager', () => ({ bindingManager: { getBindingsForAgent: (id: string) => id === 'sender' ? mocks.bindings : [] } }));
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
-vi.mock('../grant-check', () => ({ decideGrant: mocks.decideGrant }));
+vi.mock('../grant-check', () => ({
+  decideGrant: mocks.decideGrant,
+  connectionToolOff: (connection: { disabledTools?: readonly string[] } | undefined, tool: string) => !!connection?.disabledTools?.includes(tool),
+}));
 vi.mock('../ask-first', () => ({ askFirst: mocks.askFirst }));
 vi.mock('../../dispatcher/dispatcher-service', () => ({
   getDispatcherAgentId: () => 'disp',

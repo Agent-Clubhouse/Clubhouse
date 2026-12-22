@@ -10,6 +10,7 @@
 
 import { registerGlobalTool } from '../tool-registry';
 import { remoteAskOrigin } from '../ask-origin';
+import { checkLocalOnlyTool } from '../grant-check';
 import type { McpToolResult } from '../types';
 import { currentRemoteCaller } from '../../annex-agent-calls';
 import { agentRegistry } from '../../agent-registry';
@@ -228,9 +229,8 @@ export async function writeHelperCloseoutTool(
   callerId: string,
   args: Record<string, unknown>,
 ): Promise<McpToolResult> {
-  if (currentRemoteCaller() || remoteAskOrigin()) {
-    return textError('Helper closeouts can only be written locally by the helper or its direct parent.');
-  }
+  const refusal = checkLocalOnlyTool('write_helper_closeout', !!(currentRemoteCaller() || remoteAskOrigin()));
+  if (refusal) return textError(refusal);
   const parsed = parseCloseoutArgs(args);
   if (parsed.ok === false) return textError(parsed.error);
 

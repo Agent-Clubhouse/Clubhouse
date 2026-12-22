@@ -12,7 +12,7 @@ vi.mock('./agent-grants-service', () => ({ setAgentGrant: mocks.setAgentGrant, a
 vi.mock('./clubhouse-mcp/tools/helper-delivery', () => ({ deliverHelperUpdate: mocks.deliver }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./agent-config', () => ({ getDurableConfig: vi.fn(async () => mocks.config) }));
-vi.mock('./clubhouse-mcp/grant-check', () => ({ callerGrants: () => mocks.grants, connectionReadEvidence: (agentId: string) => ({ caller: { kind: 'agent', agentId }, grants: mocks.grants, saved: mocks.saved, verified: true }) }));
+vi.mock('./clubhouse-mcp/grant-check', () => ({ checkGrantRequestCaller: (): undefined => undefined, callerGrants: () => mocks.grants, connectionReadEvidence: (agentId: string) => ({ caller: { kind: 'agent', agentId }, grants: mocks.grants, saved: mocks.saved, verified: true }) }));
 vi.mock('./clubhouse-mcp/tool-registry', () => ({ registerGlobalTool: vi.fn() }));
 
 import { agentRegistry } from './agent-registry';

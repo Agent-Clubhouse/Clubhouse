@@ -5,7 +5,7 @@ import type { DurableAgentCall } from './annex-delivery-store';
 import type { McpToolResult } from './clubhouse-mcp/types';
 import { groupProjectRegistry } from './group-project-registry';
 import { groupProjectHost } from './group-project-host';
-import { callerGrants } from './clubhouse-mcp/grant-check';
+import { callerGrants, groupMemberToolOff } from './clubhouse-mcp/grant-check';
 import { getAgentGrantRevision, grantChangesAllByPerson } from './agent-grants-store';
 import { agentRegistry } from './agent-registry';
 import { projectRegistryMutationState } from './project-store';
@@ -110,7 +110,7 @@ export const nativeGroupCallReceiver: GroupCallReceiver = {
           check();
           const caller = groupProjectHost.addressOf(original, address), member = groupProjectHost.addressOf(original, body.to);
           if (members.filter(row => row.address === caller).length !== 1 || members.filter(row => row.address === member).length !== 1) return { kind: 'refused', code: 'not_group_member' };
-          if (membershipRecord.disabledTools?.[caller]?.includes(body.tool)) return { kind: 'refused', code: 'group_tool_disabled' };
+          if (groupMemberToolOff(membershipRecord, caller, body.tool)) return { kind: 'refused', code: 'group_tool_disabled' };
           const durable = target?.projectPath ? undefined : await findDurableAgentConfig(body.to);
           check();
           const recipientPath = target?.projectPath ?? durable?.projectPath;
@@ -156,7 +156,7 @@ export const nativeGroupCallReceiver: GroupCallReceiver = {
         check();
         // The two reads above are not one snapshot. Disagreeing with the read under the queue may be a write in progress, so the call retires and can be retried.
         if (rechecked.filter(row => row.address === caller).length !== 1 || rechecked.filter(row => row.address === member).length !== 1
-          || recheckedRecord.disabledTools?.[caller]?.includes(body.tool)) throw new Error('group_call_membership_retired');
+          || groupMemberToolOff(recheckedRecord, caller, body.tool)) throw new Error('group_call_membership_retired');
         const groupWakeRegistration = body.tool === 'wake_agent' ? createGroupWakeRegistrationFence(next => {
           check();
           if (next.projectPath !== recipientPath || next.cwd !== recipientCwd) throw new Error('group_call_target_moved');

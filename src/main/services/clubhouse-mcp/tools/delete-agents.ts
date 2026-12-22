@@ -12,9 +12,9 @@ import * as projects from '../../project-store';
 import { callApprovalVersion, callKey, consumeCallApprovalScope, recordGrantRequest, listGrantRequests, grantRequestKey } from '../../grant-requests';
 import { agentNameOf } from '../ask-first';
 import { resolvedAgentGrantTarget } from '../arg-targets';
-import { checkToolGrant } from '../grant-check';
+import { checkDeleteAgentsTarget, checkToolGrant } from '../grant-check';
 import { grantApprovalContext, registerGlobalTool } from '../tool-registry';
-import { isDispatcherAgent, isTrackedDispatcher, isDispatcherCoordinatorId } from '../dispatcher-gate';
+import { isDispatcherAgent } from '../dispatcher-gate';
 import type { ToolGrantDeclaration } from '../tool-grants';
 import type { McpToolResult } from '../types';
 
@@ -34,7 +34,8 @@ function context(caller: string, args: Record<string, unknown>, items: PlanItem[
 }
 
 async function snapshot(caller: string, project: string, config: import('../../../../shared/types').DurableAgentConfig, excludedBranches: string[] = []): Promise<TargetSnapshot> {
-  if (config.id === caller || isDispatcherAgent(config.id) || isTrackedDispatcher(config.id) || isDispatcherCoordinatorId(config.id)) throw new Error('Never yourself or the Dispatcher.');
+  const refusal = checkDeleteAgentsTarget(caller, config.id);
+  if (refusal) throw new Error(refusal);
   if (isDisposedAgent(config)) throw new Error('This agent is disposed.');
   if (config.creation?.state === 'creating') throw new Error('This agent is still being created.');
   const registered = (await projects.peekProjects()).filter((p) => p.path === project);
