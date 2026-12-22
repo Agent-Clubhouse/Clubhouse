@@ -564,6 +564,8 @@ describe('one-shot controller helpers through all three production adapters', ()
     vi.spyOn(store, 'listFindings').mockResolvedValue({ items: [], nextCursor: null } as never);
     const entries = new Map<string, ActiveJudgeHelperEntry>();
     state.script = (id) => {
+      emit({ v: 2, seq: 0, ts: 1, sessionId: 'session', agentId: id, type: 'session_started',
+        data: { driver: 'codex_app_server', provider: 'codex-cli', cwd: '/judge-work', resumed: false, capabilities: {} } } as ChatEvent);
       emit({ v: 2, seq: 1, ts: 1, sessionId: 'session', agentId: id, type: 'usage',
         data: { scope: 'session', threadId: 'main', tokens: { input: 1_500, output: 1_000 } } });
     };
