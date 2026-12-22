@@ -2,10 +2,13 @@
 import { createHash } from 'crypto';
 import { readOnlyGit, ReadOnlyGitError } from './read-only-repository-changes';
 import { readOnlyWorktreeFile } from './read-only-worktree-file';
-import { CLUBHOUSE_WRITTEN_FILES, onlyClubhouseChangesFromTexts } from './clubhouse-owned-files';
+import {
+  CLUBHOUSE_WRITTEN_FILES, MAX_OWNED_FILE_BYTES, deliveredChange, isOwnedWithoutReceipt, isWrittenStatus, type PathEvidence,
+} from './clubhouse-owned-files';
+import { readDeliveredFiles } from './clubhouse-delivered-files';
 
 export class HelperTransformUnavailable extends Error {}
-const MAX_PATHS = 2000, MAX_FILE = 1024 * 1024, MAX_CONTENT = 32 * 1024 * 1024;
+const MAX_PATHS = 2000, MAX_FILE = MAX_OWNED_FILE_BYTES, MAX_CONTENT = 32 * 1024 * 1024;
 
 export async function readOnlyHelperDirty(root: string, head: string | null, authorized: () => boolean): Promise<number> {
   const checked = async <T>(work: Promise<T>) => { const value = await work; if (!authorized()) throw new Error('revoked'); return value; };
@@ -42,6 +45,7 @@ export async function readOnlyHelperDirty(root: string, head: string | null, aut
       extra.push(...(await git(['ls-files', '--others', '--exclude-standard', '-z', '--', file])).split('\0').filter(Boolean));
     } else extra.push(file);
   }
+  const delivered = await checked(readDeliveredFiles(root));
   if (index.size + dirty.size + extra.length > MAX_PATHS) throw new Error('Helper work read limit.');
   const attrs = new Map<string, Record<string, string>>();
   const paths = [...index.keys()];
@@ -55,19 +59,27 @@ export async function readOnlyHelperDirty(root: string, head: string | null, aut
   const fileMode = await setting('core.fileMode');
   if (fileMode !== null && !['true', 'false'].includes(fileMode)) throw new Error('File mode setting unavailable.');
   let budget = MAX_CONTENT;
-  const read = async (file: string) => {
+  const peek = async (file: string) => {
     const result = await checked(readOnlyWorktreeFile(root, file, Math.min(MAX_FILE, budget)));
     if (result.state === 'ok') budget -= result.bytes.length;
-    else if (result.state !== 'missing') throw new Error('Helper file unavailable.');
+    return result;
+  };
+  const read = async (file: string) => {
+    const result = await peek(file);
+    if (result.state !== 'ok' && result.state !== 'missing') throw new Error('Helper file unavailable.');
     return result;
   };
   for (const [file, entry] of index) {
-    if (dirty.has(file) || entry.ignored) continue;
+    // Delivered files are judged whole below, by the same evidence the dispose checks use.
+    if (dirty.has(file) || entry.ignored || delivered.has(file)) continue;
     if (entry.stage !== '0' || !['100644', '100755'].includes(entry.mode)) throw new Error('Helper index entry unavailable.');
     const attr = attrs.get(file);
     if (!attr || ['filter', 'ident', 'working-tree-encoding'].some((key) => attr[key] && !['unspecified', 'unset'].includes(attr[key]))) throw new HelperTransformUnavailable();
-    const current = await read(file);
+    // A config that became a link or folder, or can't be read, is work, not an unreadable helper.
+    const config = CLUBHOUSE_WRITTEN_FILES.includes(file);
+    const current = config ? await peek(file) : await read(file);
     if (current.state === 'missing') { dirty.set(file, 'D'); continue; }
+    if (config && current.state !== 'ok') { dirty.set(file, 'T'); continue; }
     if (current.state !== 'ok') throw new Error('Helper file unavailable.');
     const modeChanged = fileMode !== 'false' && entry.mode !== current.mode;
     if (!modeChanged && oid(current.bytes) === entry.oid) continue;
@@ -81,39 +93,50 @@ export async function readOnlyHelperDirty(root: string, head: string | null, aut
     }
     if (modeChanged || oid(bytes) !== entry.oid) dirty.set(file, 'M');
   }
-  const generated = async (file: string) => {
-    if (!CLUBHOUSE_WRITTEN_FILES.includes(file)) return false;
-    const current = await read(file);
-    if (current.state !== 'ok') return false;
-    let base: string | null = null;
-    let baseMode = '100644';
-    if (head) {
-      const items = (await git(['ls-tree', '-z', head, '--', file])).split('\0').filter(Boolean);
-      if (items.length) {
-        const blob = /^(100644|100755) blob ([a-f0-9]{40,64})\t/.exec(items[0]);
-        if (items.length !== 1 || !blob) throw new Error('Committed generated file unavailable.');
-        baseMode = blob[1];
-        const bytes = await checked(readOnlyGit(root, ['cat-file', 'blob', blob[2]], MAX_FILE));
-        budget -= bytes.length; base = bytes.toString();
-      }
+  const blob = async (oid: string) => {
+    let bytes: Buffer;
+    try {
+      bytes = await checked(readOnlyGit(root, ['cat-file', 'blob', oid], MAX_FILE));
+    } catch (error) {
+      // As the dispose checks: too large to compare is never clean, not an unreadable helper.
+      if (error instanceof ReadOnlyGitError && error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return null;
+      throw error;
     }
-    // A generated-only classification must cover all three sides. The current
-    // worktree may have been restored while a user's staged edit remains.
-    if (fileMode !== 'false' && current.mode !== baseMode) return false;
-    const staged = index.get(file);
-    if (staged) {
-      if (staged.stage !== '0' || staged.mode !== baseMode) return false;
-      const bytes = await checked(readOnlyGit(root, ['cat-file', 'blob', staged.oid], MAX_FILE));
-      budget -= bytes.length;
-      if (!onlyClubhouseChangesFromTexts(file, bytes.toString(), base)) return false;
-    }
+    budget -= bytes.length;
     if (budget < 0) throw new Error('Helper comparison read limit.');
-    return onlyClubhouseChangesFromTexts(file, current.bytes.toString(), base);
+    return bytes;
   };
+  const evidence = async (file: string): Promise<PathEvidence> => {
+    const current = await peek(file);
+    const items = head ? (await git(['ls-tree', '-z', head, '--', file])).split('\0').filter(Boolean) : [];
+    const tree = items.length ? /^(\d+) blob ([a-f0-9]{40,64})\t/.exec(items[0]) : null;
+    if (items.length && !tree) throw new Error('Committed generated file unavailable.');
+    const committed = tree ? { mode: tree[1], oid: tree[2], bytes: await blob(tree[2]) } : null;
+    const entry = index.get(file);
+    const conflicted = !!entry && entry.stage !== '0';
+    return {
+      file: current,
+      head: committed,
+      index: entry && !conflicted
+        ? { mode: entry.mode, oid: entry.oid, bytes: entry.oid === committed?.oid ? committed.bytes : await blob(entry.oid) }
+        : null,
+      conflicted,
+      flagged: !!entry?.ignored,
+      fileMode: fileMode !== 'false',
+    };
+  };
+  const generated = async (file: string) => CLUBHOUSE_WRITTEN_FILES.includes(file) && isOwnedWithoutReceipt(file, await evidence(file));
   let count = 0;
-  for (const [file, status] of dirty) if (!['A', 'M'].includes(status) || !await generated(file)) count++;
+  // Delivered files are judged below, listed by git or not.
+  for (const [file, status] of dirty) if (!delivered.has(file) && (!isWrittenStatus(status) || !await generated(file))) count++;
   // A staged deletion and an untracked replacement are two status rows locally.
-  for (const file of extra) if (!await generated(file)) count++;
+  for (const file of extra) if (!delivered.has(file) && !await generated(file)) count++;
+  for (const [file, receipt] of delivered) {
+    const status = dirty.get(file);
+    const rows = (status ? 1 : 0) + (extra.includes(file) ? 1 : 0);
+    if (status && !isWrittenStatus(status)) count += rows;
+    else if (deliveredChange(receipt, await evidence(file))) count += Math.max(rows, 1);
+  }
   if (await git(['ls-files', '--stage', '-v', '-z']) !== rawIndex) throw new Error('Index changed during read.');
   return count;
 }

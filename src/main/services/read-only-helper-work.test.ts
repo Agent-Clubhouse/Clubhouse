@@ -7,9 +7,11 @@ import * as os from 'os';
 import type { AgentConfigTarget } from './agent-config-reader';
 import { HELPER_TRANSFORM_UNAVAILABLE, readOnlyHelperWork } from './read-only-helper-work';
 import * as repository from './read-only-repository-changes';
+import { buildClubhouseMcpDef } from './clubhouse-mcp/injection';
 const m = vi.hoisted(() => ({ base: '', target: vi.fn() }));
 vi.mock('./base-dir', () => ({ getBaseDirPath: () => m.base }));
 vi.mock('./agent-config-reader', () => ({ resolveAgentConfigTarget: m.target }));
+const bridgeOnly = () => JSON.stringify({ mcpServers: { clubhouse: buildClubhouseMcpDef(41234, 'helper') } });
 let root: string, project: string, parent: AgentConfigTarget, entry: Parameters<typeof readOnlyHelperWork>[1], inventory: string;
 function git(...args: string[]): Promise<string> {
   return new Promise((resolve, reject) => execFile('git', args, { cwd: project, env: { ...process.env, GIT_CONFIG_GLOBAL: path.join(root, 'empty-gitconfig'), GIT_CONFIG_NOSYSTEM: '1' } }, (error, out) => error ? reject(error) : resolve(out.trim())));
@@ -56,7 +58,7 @@ describe('passive direct helper work', () => {
     expect(m.target).toHaveBeenCalledWith('helper', undefined, { strict: true });
   });
   it('shares the local classification of generated bridge configuration and real user changes', async () => {
-    await fs.writeFile(path.join(project, '.mcp.json'), JSON.stringify({ mcpServers: { clubhouse: { command: 'node', args: ['/app/clubhouse-mcp-bridge.js'] } } }));
+    await fs.writeFile(path.join(project, '.mcp.json'), bridgeOnly());
     expect(await readOnlyHelperWork(parent, entry, () => true)).toMatchObject({ dirty: 0 });
     await fs.writeFile(path.join(project, '.mcp.json'), JSON.stringify({ mcpServers: { user: { command: 'PRIVATE_COMMAND', env: { PRIVATE: 'VALUE' } } } }));
     expect(await readOnlyHelperWork(parent, entry, () => true)).toMatchObject({ dirty: 1 });
@@ -73,7 +75,7 @@ describe('passive direct helper work', () => {
   });
   it.runIf(process.platform !== 'win32').each([false, true])('retains config mode-only work (staged=%s) without changing index or worktree', async (staged) => {
     const file = path.join(project, '.mcp.json');
-    await fs.writeFile(file, JSON.stringify({ mcpServers: { clubhouse: { command: 'node', args: ['/app/clubhouse-mcp-bridge.js'] } } }), { mode: 0o644 });
+    await fs.writeFile(file, bridgeOnly(), { mode: 0o644 });
     await git('config', 'core.fileMode', 'true'); await git('add', '.mcp.json'); await git('commit', '-m', 'generated MCP base');
     await fs.chmod(file, 0o755); if (staged) await git('add', '.mcp.json');
     const before = await snapshot(root);
@@ -82,7 +84,7 @@ describe('passive direct helper work', () => {
     expect((await fs.stat(file)).mode & 0o777).toBe(0o755);
   });
   it('still excludes a staged generated-only MCP addition after classifying all stored sides', async () => {
-    await fs.writeFile(path.join(project, '.mcp.json'), JSON.stringify({ mcpServers: { clubhouse: { command: 'node', args: ['/app/clubhouse-mcp-bridge.js'] } } }));
+    await fs.writeFile(path.join(project, '.mcp.json'), bridgeOnly());
     await git('add', '.mcp.json');
     const before = await snapshot(root);
     expect(await readOnlyHelperWork(parent, entry, () => true)).toMatchObject({ dirty: 0 });

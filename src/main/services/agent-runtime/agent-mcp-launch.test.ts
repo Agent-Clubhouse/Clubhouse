@@ -60,6 +60,9 @@ vi.mock('../agent-system', () => ({
   }),
 }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
+// Delivery records what it writes in Clubhouse's data folder before writing, so that folder has to be writable.
+const clubhouseBase = vi.hoisted(() => ({ dir: '/unused-synthetic-app' }));
+vi.mock('../base-dir', () => ({ getBaseDirPath: () => clubhouseBase.dir }));
 vi.mock('../mcp-bridge-starter', () => ({ ensureMcpBridge: vi.fn(async () => {}) }));
 vi.mock('../hook-server', () => ({ waitReady: vi.fn(async () => 1234), portEnv: () => ({ CLUBHOUSE_HOOK_PORT: '1234' }) }));
 vi.mock('../config-pipeline', () => ({ snapshotFile: vi.fn(), restoreForAgent: vi.fn() }));
@@ -144,6 +147,7 @@ beforeEach(async () => {
 async function prepareMcpFixture(resources: McpFixtureResources): Promise<void> {
   root = await fs.mkdtemp(path.join(os.tmpdir(), 'clubhouse-2849-'));
   resources.directories.push(root);
+  clubhouseBase.dir = path.join(root, 'clubhouse-base');
   cwd = path.join(root, 'agent'); localPath = path.join(cwd, conventions.mcpConfigFile);
   settingsPath = path.join(root, '.clubhouse/settings.json');
   await fs.mkdir(path.dirname(settingsPath), { recursive: true }); await fs.mkdir(cwd);

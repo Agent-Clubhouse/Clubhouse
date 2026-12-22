@@ -12,29 +12,49 @@
  * `git status` everywhere. Excluding also does nothing for a project that
  * commits its own `.mcp.json`, where Clubhouse's entry shows as a modification.
  *
- * So a changed path counts as Clubhouse's only when all of these hold:
+ * There are two kinds of file.
+ *
+ * Delivered: Clubhouse wrote it whole into this worktree (instructions, a
+ * managed agent's MCP servers) and kept a receipt (clubhouse-delivered-files.ts).
+ * Each is inspected whether or not git lists it, since a managed agent's
+ * untracked ones are in info/exclude. It is clean only while the working copy
+ * still holds what was written (instructions byte for byte; an MCP config once
+ * Clubhouse's live entries are taken out), or what git tracks for it. The
+ * receipt is final: nothing below applies to a delivered file.
+ *
+ * No receipt: a changed path counts as Clubhouse's only when all of these hold:
  *   - it is one of the config files Clubhouse writes (CLUBHOUSE_WRITTEN_FILES);
  *   - git reports it as untracked, added or modified, never deleted, renamed
  *     or conflicted;
- *   - with Clubhouse's own entries taken out of both, the file on disk equals
- *     the committed file (HEAD), or is empty when HEAD has no such file.
- * Anything else in the file (a server the user added, a permission, a changed
- * key, text that does not parse) keeps it counted as work, so a real edit
- * still holds a dispose.
+ *   - with Clubhouse's own entries taken out, both the staged file and the one
+ *     on disk equal the committed file (HEAD), or are empty when HEAD has none.
+ *
+ * Either way a symlink, a mode change or a different staged file is work, and
+ * so is anything else in a config (a server the user added, a permission, a
+ * changed key, text that does not parse).
  *
  * "Clubhouse's own entries" is matched strictly here, apart from the looser
  * matchers the config pipeline uses to clean up: a hook counts only when its
  * command is exactly the curl command buildHookCurlCommand writes, and it is
  * removed hook by hook, so a user's hook sharing a group with Clubhouse's
- * stays. The MCP entry counts only under the `clubhouse` key, in the shape
- * bridgeServerDef writes. A wrong "ours" here would let a dispose delete work.
+ * stays. The MCP entry counts only under the `clubhouse` key, running this
+ * build's bridge with the settings bridgeServerDef and buildClubhouseMcpDef
+ * write. A wrong "ours" here would let a dispose delete work.
  */
 import { execFile } from 'child_process';
 import * as fsp from 'fs/promises';
-import * as path from 'path';
+import { appLog } from './log-service';
 import {
+  DELIVERED_FILES, assertSameWorktree, readDeliveredFiles, saveDeliveredFiles, sha256, witnessWorktree, type DeliveredFile,
+} from './clubhouse-delivered-files';
+import { assertRemoteManagementAuthority } from './remote-management-authority';
+import { mcpServerToToml } from './toml-utils';
+import { readOnlyWorktreeFile, type WorktreeFile } from './read-only-worktree-file';
+import {
+  CLUBHOUSE_BRIDGE_ENV_VARS,
   CLUBHOUSE_FALLBACK_AGENT_ID_ENV,
   CLUBHOUSE_FALLBACK_PORT_ENV,
+  getBridgeScriptPath,
 } from './clubhouse-mcp/injection';
 
 /**
@@ -58,6 +78,9 @@ export interface ChangedPath {
   status: string;
 }
 
+/** Larger than any config or instructions file Clubhouse writes; a bigger one stays counted. */
+export const MAX_OWNED_FILE_BYTES = 1024 * 1024;
+
 /** Room for a long file list from `git status`; execFile's default is 1 MB. */
 const STATUS_MAX_BUFFER = 64 * 1024 * 1024;
 
@@ -68,16 +91,6 @@ function git(args: string[], cwd: string): Promise<string> {
       else resolve(stdout);
     });
   });
-}
-
-/** The committed text of `rel` at HEAD, or null when HEAD has no such file. */
-async function committedText(cwd: string, rel: string): Promise<string | null> {
-  try {
-    return await git(['show', `HEAD:${rel}`], cwd);
-  } catch {
-    // telemetry-exempt: no HEAD, or no such file at HEAD; both mean "not committed"
-    return null;
-  }
 }
 
 /** JSON with sorted keys, so key order never reads as a change. */
@@ -170,20 +183,26 @@ export function stripClubhouseHooksStrict(settings: Record<string, unknown>): Re
   return result;
 }
 
-/** The bridge entry exactly as bridgeServerDef writes it. */
+const PORT = /^\d{1,5}$/;
+const AGENT_ID = /^[A-Za-z0-9_.-]+$/;
+
+function isBridgeEnvVars(value: unknown): boolean {
+  return Array.isArray(value) && canonical(value) === canonical(CLUBHOUSE_BRIDGE_ENV_VARS);
+}
+
+/** The bridge entry exactly as bridgeServerDef writes it, with buildClubhouseMcpDef's `type` or without. */
 export function isStrictClubhouseMcpEntry(entry: unknown): boolean {
   if (!isRecord(entry) || entry.command !== 'node') return false;
-  if (!hasOnlyKeys(entry, ['command', 'args', 'env', 'env_vars'])) return false;
+  if (!hasOnlyKeys(entry, ['type', 'command', 'args', 'env', 'env_vars'])) return false;
+  if (entry.type !== undefined && entry.type !== 'stdio') return false;
   const args = entry.args;
-  if (!Array.isArray(args) || args.length !== 1 || typeof args[0] !== 'string') return false;
-  if (!/(^|[\\/])clubhouse-mcp-bridge\.js$/.test(args[0])) return false;
-  if (entry.env !== undefined) {
-    if (!isRecord(entry.env) || !hasOnlyKeys(entry.env, [CLUBHOUSE_FALLBACK_PORT_ENV, CLUBHOUSE_FALLBACK_AGENT_ID_ENV])) return false;
-  }
-  if (entry.env_vars !== undefined) {
-    if (!Array.isArray(entry.env_vars) || !entry.env_vars.every((v) => typeof v === 'string' && v.startsWith('CLUBHOUSE_'))) return false;
-  }
-  return true;
+  if (!Array.isArray(args) || args.length !== 1 || args[0] !== getBridgeScriptPath()) return false;
+  const env = entry.env;
+  if (!isRecord(env) || !hasOnlyKeys(env, [CLUBHOUSE_FALLBACK_PORT_ENV, CLUBHOUSE_FALLBACK_AGENT_ID_ENV])) return false;
+  const port = env[CLUBHOUSE_FALLBACK_PORT_ENV];
+  const agentId = env[CLUBHOUSE_FALLBACK_AGENT_ID_ENV];
+  if (typeof port !== 'string' || !PORT.test(port) || typeof agentId !== 'string' || !AGENT_ID.test(agentId)) return false;
+  return isBridgeEnvVars(entry.env_vars);
 }
 
 /** `config` without the Clubhouse bridge entry, which Clubhouse writes only under `clubhouse`. */
@@ -214,78 +233,212 @@ function userJson(text: string, committed: boolean): string | null {
 /** A TOML config without Clubhouse's MCP section, blank lines and trailing spaces ignored. */
 // ── Strict TOML matching (Codex) ─────────────────────────────────────────
 
-const TOML_STRING = String.raw`"((?:[^"\\]|\\.)*)"`;
-const TOML_HEADER = /^\s*\[([^\]]+)\]\s*$/;
-const BRIDGE_SECTION = 'mcp_servers.clubhouse';
-const BRIDGE_ENV_SECTION = 'mcp_servers.clubhouse.env';
+const TOML_HEADER = /^\s*\[\[?[^\]]+\]\]?\s*$/;
+const BRIDGE_ENV_HEADER = '[mcp_servers.clubhouse.env]';
 
-function unescapeToml(value: string): string {
-  return value.replace(/\\(.)/g, (_m, ch: string) => ({ n: '\n', r: '\r', t: '\t' } as Record<string, string>)[ch] ?? ch);
-}
-
-/** The lines mcpServerToToml writes for the bridge's main section. */
-function isBridgeLine(line: string): boolean {
-  if (line === 'command = "node"') return true;
-  const args = line.match(new RegExp(String.raw`^args = \[${TOML_STRING}\]$`));
-  if (args) return /(^|[\\/])clubhouse-mcp-bridge\.js$/.test(unescapeToml(args[1]));
-  const vars = line.match(/^env_vars = \[(.*)\]$/);
-  if (vars) {
-    const items = vars[1].split(',').map((v) => v.trim());
-    return items.length > 0 && items.every((v) => /^"CLUBHOUSE_[A-Z_]+"$/.test(v));
+/** The multiline string open after `line`, given the one open before it; 'unknown' when a plain string never closes. */
+function tomlStringAfter(line: string, open: string | null): string | null {
+  let at = 0;
+  while (at < line.length) {
+    if (open) {
+      if (open === '"""' && line[at] === '\\') at += 2;
+      else if (line.startsWith(open, at)) {
+        // Up to two more quotes belong to the string's text.
+        while (line[at] === open[0]) at++;
+        open = null;
+      } else at++;
+    } else if (line[at] === '#') break;
+    else if (line.startsWith('"""', at) || line.startsWith("'''", at)) {
+      open = line.slice(at, at + 3);
+      at += 3;
+    } else if (line[at] === '"' || line[at] === "'") {
+      const quote = line[at++];
+      while (at < line.length && line[at] !== quote) at += quote === '"' && line[at] === '\\' ? 2 : 1;
+      if (at >= line.length) return 'unknown';
+      at++;
+    } else at++;
   }
-  return false;
-}
-
-/** The lines mcpServerToToml writes for the bridge's env subsection. */
-function isBridgeEnvLine(line: string): boolean {
-  return new RegExp(String.raw`^${CLUBHOUSE_FALLBACK_PORT_ENV} = "\d{1,5}"$`).test(line)
-    || new RegExp(String.raw`^${CLUBHOUSE_FALLBACK_AGENT_ID_ENV} = "[A-Za-z0-9_.\-]+"$`).test(line);
+  return open;
 }
 
 /**
- * A Codex TOML config without exactly the lines Clubhouse writes for its
- * bridge: the [mcp_servers.clubhouse] and [mcp_servers.clubhouse.env]
- * headers and their known keys. Any other line, including a user's key inside
- * those sections or text after them, is kept, so it counts as work. (The
- * config pipeline's stripMcpServerSection drops whole sections; too loose for
- * deciding what a dispose may delete.)
+ * The lines that decide whether a TOML config changed, each marked when it is
+ * inside a multiline string. Those keep every space and blank; the rest drop
+ * them. Null when the strings can't be followed.
+ */
+function tomlLines(text: string): Array<{ line: string; inString: boolean }> | null {
+  const lines: Array<{ line: string; inString: boolean }> = [];
+  let open: string | null = null;
+  for (const raw of text.split(/\r?\n/)) {
+    const inString = open !== null;
+    open = tomlStringAfter(raw, open);
+    if (open === 'unknown') return null;
+    const line = inString || open ? raw : raw.trimEnd();
+    if (inString || line.length > 0) lines.push({ line, inString });
+  }
+  return open ? null : lines;
+}
+
+/** Whether `lines` hold, from `at`, the whole block Clubhouse appends for its bridge; its length, else 0. */
+function bridgeBlockAt(lines: string[], at: number): number {
+  const main = mcpServerToToml('clubhouse', { command: 'node', args: [getBridgeScriptPath()], env_vars: [...CLUBHOUSE_BRIDGE_ENV_VARS] }).split('\n');
+  if (!main.every((line, i) => lines[at + i] === line)) return 0;
+  const env = at + main.length;
+  const port = new RegExp(String.raw`^${CLUBHOUSE_FALLBACK_PORT_ENV} = "\d{1,5}"$`);
+  const agentId = new RegExp(String.raw`^${CLUBHOUSE_FALLBACK_AGENT_ID_ENV} = "[A-Za-z0-9_.-]+"$`);
+  if (lines[env] !== BRIDGE_ENV_HEADER || !port.test(lines[env + 1] ?? '') || !agentId.test(lines[env + 2] ?? '')) return 0;
+  // Anything but a new table next would be a key of Clubhouse's env table, or move to another once the block is out.
+  const next = lines[env + 3];
+  return next === undefined || TOML_HEADER.test(next) ? main.length + 3 : 0;
+}
+
+/**
+ * A Codex TOML config without Clubhouse's bridge block, blank lines and
+ * trailing spaces outside multiline strings ignored. Only the complete block as
+ * emitted, as tables of the file rather than text in a string, comes out: a
+ * partial or edited one stays whole, so it counts as work, and so does all of a
+ * file whose strings can't be followed. (The config pipeline's
+ * stripMcpServerSection drops whole sections; too loose for deciding what a
+ * dispose may delete.)
  */
 export function stripClubhouseMcpTomlStrict(text: string): string[] {
-  const kept: string[] = [];
-  let section: 'bridge' | 'env' | null = null;
-  for (const raw of text.split(/\r?\n/)) {
-    const line = raw.trimEnd();
-    if (line.length === 0) continue;
-    const header = line.match(TOML_HEADER);
-    if (header) {
-      const key = header[1].trim();
-      section = key === BRIDGE_SECTION ? 'bridge' : key === BRIDGE_ENV_SECTION ? 'env' : null;
-      if (section) continue;
-      kept.push(line);
-      continue;
-    }
-    if (section === 'bridge' && isBridgeLine(line)) continue;
-    if (section === 'env' && isBridgeEnvLine(line)) continue;
-    kept.push(line);
+  const parsed = tomlLines(text);
+  if (!parsed) return text.split('\n');
+  const lines = parsed.map((entry) => entry.line);
+  for (let at = 0; at < lines.length; at++) {
+    const length = parsed[at].inString ? 0 : bridgeBlockAt(lines, at);
+    if (length) return [...lines.slice(0, at), ...lines.slice(at + length)];
   }
-  return kept;
+  return lines;
 }
 
 function userToml(text: string): string {
   return stripClubhouseMcpTomlStrict(text).join('\n');
 }
 
-/** Whether every difference between the committed `rel` and the one on disk is Clubhouse's own entries. */
-async function onlyClubhouseChanges(cwd: string, rel: string): Promise<boolean> {
-  let current: string;
+/** `bytes` as text, or null when they aren't UTF-8: a lossy decode could make two files read alike. */
+function utf8(bytes: Buffer): string | null {
   try {
-    current = await fsp.readFile(path.join(cwd, ...rel.split('/')), 'utf-8');
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
   } catch {
-    // telemetry-exempt: unreadable, so it can't be shown to be Clubhouse's; it stays counted
-    return false;
+    // telemetry-exempt: not text Clubhouse wrote, so it stays counted
+    return null;
   }
-  const base = await committedText(cwd, rel);
-  return onlyClubhouseChangesFromTexts(rel, current, base);
+}
+
+/** What a config file holds that isn't Clubhouse's live entries, hashed; null when it doesn't parse. */
+function configDigest(text: string): string | null {
+  const user = userJson(text, true);
+  return user === null ? null : sha256(user);
+}
+
+/** Whether `bytes` are still what Clubhouse wrote. */
+function matchesDelivered(delivered: DeliveredFile, bytes: Buffer): boolean {
+  if (delivered.sha256 === null) return false;
+  if (delivered.kind === 'exact') return sha256(bytes) === delivered.sha256;
+  const text = utf8(bytes);
+  return text !== null && configDigest(text) === delivered.sha256;
+}
+
+/** A delivery under way into one worktree. */
+export interface ClubhouseDelivery {
+  /** Call just before writing: throws when the folder has been replaced since the delivery began. */
+  verify(): Promise<void>;
+  /** Record `content`, just written by Clubhouse over `rel`, so an untouched copy doesn't read as uncommitted work. */
+  record(rel: string, content: string): Promise<void>;
+}
+
+/**
+ * Call before changing anything in `worktree`. Marks `rels` unverified and
+ * throws when that can't be recorded, so nothing is written without evidence of
+ * it; with none to mark, still throws over a receipt that can't be trusted. Name
+ * only files written whole: one merged into what was already there
+ * holds someone else's text too.
+ */
+export async function beginClubhouseDelivery(worktree: string, rels: string[]): Promise<ClubhouseDelivery> {
+  const delivered = rels.filter((rel) => DELIVERED_FILES.has(rel));
+  let witness = await witnessWorktree(worktree);
+  if (!witness?.identity) {
+    // The writes to come would make the folder; it has to exist to be told apart.
+    assertRemoteManagementAuthority();
+    await fsp.mkdir(worktree, { recursive: true });
+    witness = await witnessWorktree(worktree);
+  }
+  if (!witness) throw new Error('The agent folder could not be found.');
+  const bound = witness;
+  if (delivered.length) await saveDeliveredFiles(bound, delivered.map((rel): [string, null] => [rel, null]));
+  else await readDeliveredFiles(worktree);
+  return {
+    verify: () => assertSameWorktree(bound, worktree),
+    async record(rel: string, content: string): Promise<void> {
+      const kind = DELIVERED_FILES.get(rel);
+      if (!kind || !delivered.includes(rel)) return;
+      try {
+        await saveDeliveredFiles(bound, [[rel, kind === 'config' ? configDigest(content) : sha256(content)]]);
+      } catch (err) {
+        // telemetry-exempt: logged; the entry stays unverified, so the file counts as work
+        appLog('core:managed', 'warn', 'Could not record a delivered file; it will count as uncommitted work', {
+          meta: { code: (err as NodeJS.ErrnoException).code ?? 'unknown' },
+        });
+      }
+    },
+  };
+}
+
+/** A path as HEAD or the index has it. `bytes` is null for one too large to compare. */
+export interface GitEntry {
+  mode: string;
+  oid: string;
+  bytes: Buffer | null;
+}
+
+/** Everything a verdict rests on; the dispose checks and passive readers each gather it their own way. */
+export interface PathEvidence {
+  /** The working copy, never read through a link. */
+  file: WorktreeFile;
+  head: GitEntry | null;
+  index: GitEntry | null;
+  conflicted: boolean;
+  /** assume-unchanged or skip-worktree: git saying nothing about the path proves nothing. */
+  flagged: boolean;
+  /** core.fileMode: off, the mode on disk means nothing. */
+  fileMode: boolean;
+}
+
+/**
+ * How a delivered file differs from what may be lost with the worktree: null
+ * when nothing does, else a status code. Staged and mode differences are final.
+ */
+export function deliveredChange(delivered: DeliveredFile, ev: PathEvidence): 'M' | 'D' | '??' | null {
+  const { file, head, index } = ev;
+  const baseMode = head?.mode ?? '100644';
+  if (ev.conflicted) return 'M';
+  if (head && !index) return 'D';
+  if (index && index.mode !== baseMode) return 'M';
+  if (index && index.oid !== head?.oid && !(index.bytes && matchesDelivered(delivered, index.bytes))) return 'M';
+  // A write that never happened leaves nothing to lose.
+  if (file.state === 'missing') return delivered.sha256 === null && !index ? null : 'D';
+  const changed = index ? 'M' : '??';
+  if (file.state !== 'ok' || (ev.fileMode && file.mode !== baseMode)) return changed;
+  if (matchesDelivered(delivered, file.bytes)) return null;
+  // Raw bytes only: whether git would convert a line ending depends on the path's attributes.
+  return index?.bytes && !ev.flagged && file.bytes.equals(index.bytes) ? null : changed;
+}
+
+/** Whether a changed config file with no receipt differs from HEAD only by Clubhouse's own entries, staged and on disk. */
+export function isOwnedWithoutReceipt(rel: string, ev: PathEvidence): boolean {
+  const { file, head, index } = ev;
+  const baseMode = head?.mode ?? '100644';
+  if (!CLUBHOUSE_WRITTEN_FILES.includes(rel) || ev.conflicted || file.state !== 'ok') return false;
+  if ((head && !index) || (index && index.mode !== baseMode) || (ev.fileMode && file.mode !== baseMode)) return false;
+  const base = head ? head.bytes && utf8(head.bytes) : null;
+  if (head && base === null) return false;
+  const ours = (bytes: Buffer | null) => {
+    const text = bytes && utf8(bytes);
+    return text !== null && onlyClubhouseChangesFromTexts(rel, text, base);
+  };
+  if (index && index.oid !== head?.oid && !ours(index.bytes)) return false;
+  return ours(file.bytes);
 }
 
 /** Pure comparison shared with passive readers; callers establish bounded, safe file evidence. */
@@ -297,19 +450,84 @@ export function onlyClubhouseChangesFromTexts(rel: string, current: string, base
   return before !== null && now === before;
 }
 
-function mayBeClubhouseOwned(change: ChangedPath): boolean {
-  if (!CLUBHOUSE_WRITTEN_FILES.includes(change.path)) return false;
-  return change.status === '??' || /^[MA]{1,2}$/.test(change.status);
+/** Untracked, added or modified: never deleted, renamed or conflicted. */
+export function isWrittenStatus(status: string): boolean {
+  return status === '??' || /^[MA]{1,2}$/.test(status);
+}
+
+/** The blob's bytes, or null when it is too large to compare. */
+function blob(cwd: string, oid: string): Promise<Buffer | null> {
+  return new Promise((resolve, reject) => {
+    execFile('git', ['cat-file', 'blob', oid], { cwd, encoding: 'buffer', maxBuffer: MAX_OWNED_FILE_BYTES }, (error, stdout) => {
+      if (!error) resolve(stdout);
+      else if ((error as { code?: unknown }).code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') resolve(null);
+      else reject(error);
+    });
+  });
+}
+
+/** A git query whose exit code 1 means "no", as `config --get` and `rev-parse --verify --quiet` do. */
+async function optionalGit(args: string[], cwd: string): Promise<string | null> {
+  try {
+    return (await git(args, cwd)).trim();
+  } catch (err) {
+    // telemetry-exempt: exit 1 is the answer "no"; any other failure rethrows and blocks the dispose
+    if ((err as { code?: unknown }).code === 1) return null;
+    throw err;
+  }
+}
+
+async function repoSettings(cwd: string): Promise<{ hasHead: boolean; fileMode: boolean }> {
+  const [head, fileMode] = await Promise.all([
+    optionalGit(['rev-parse', '--verify', '--quiet', 'HEAD'], cwd),
+    optionalGit(['config', '--bool', '--get', 'core.filemode'], cwd),
+  ]);
+  return { hasHead: head !== null, fileMode: fileMode !== 'false' };
+}
+
+async function gatherEvidence(cwd: string, rel: string, repo: Awaited<ReturnType<typeof repoSettings>>): Promise<PathEvidence> {
+  const file = await readOnlyWorktreeFile(cwd, rel, MAX_OWNED_FILE_BYTES);
+  const staged = (await git(['ls-files', '--stage', '-v', '-z', '--', rel], cwd)).split('\0').filter(Boolean)
+    .map((line) => /^(\S) (\d+) ([a-f0-9]+) ([0-3])\t/.exec(line));
+  const [entry] = staged;
+  const conflicted = staged.some((e) => !e || e[4] !== '0');
+  const committed = repo.hasHead ? await git(['ls-tree', '-z', 'HEAD', '--', rel], cwd) : '';
+  const tree = /^(\d+) \S+ ([a-f0-9]+)\t/.exec(committed);
+  const head = tree ? { mode: tree[1], oid: tree[2], bytes: await blob(cwd, tree[2]) } : null;
+  const index = entry && !conflicted
+    ? { mode: entry[2], oid: entry[3], bytes: entry[3] === head?.oid ? head.bytes : await blob(cwd, entry[3]) }
+    : null;
+  return {
+    file, head, index, conflicted,
+    flagged: !!entry && (entry[1] === 'S' || entry[1] !== entry[1].toUpperCase()),
+    fileMode: repo.fileMode,
+  };
 }
 
 /**
- * `changes` without the paths whose only change is Clubhouse's own config (see
- * the top of this file). `cwd` is the worktree the paths are relative to.
+ * `changes` without the paths whose only change is Clubhouse's own config, and
+ * with any delivered file that was changed where git lists nothing (see the
+ * top of this file). `cwd` is the worktree the paths are relative to.
  */
 export async function withoutClubhouseOwnedChanges<T extends ChangedPath>(cwd: string, changes: T[]): Promise<T[]> {
-  if (!changes.some(mayBeClubhouseOwned)) return changes;
-  const owned = await Promise.all(changes.map((c) => (mayBeClubhouseOwned(c) ? onlyClubhouseChanges(cwd, c.path) : false)));
-  return changes.filter((_, i) => !owned[i]);
+  const delivered = await readDeliveredFiles(cwd);
+  const unrecorded = changes.filter((c) => isWrittenStatus(c.status) && CLUBHOUSE_WRITTEN_FILES.includes(c.path) && !delivered.has(c.path));
+  if (delivered.size === 0 && unrecorded.length === 0) return changes;
+  const repo = await repoSettings(cwd);
+  const owned = new Set<T>();
+  for (const change of unrecorded) {
+    if (isOwnedWithoutReceipt(change.path, await gatherEvidence(cwd, change.path, repo))) owned.add(change);
+  }
+  let result = changes.filter((c) => !owned.has(c));
+  for (const [rel, file] of delivered) {
+    const rows = result.filter((c) => c.path === rel || c.path.startsWith(`${rel} -> `));
+    // Deleted, renamed or conflicted: git's row stands.
+    if (rows.some((c) => !isWrittenStatus(c.status))) continue;
+    const status = deliveredChange(file, await gatherEvidence(cwd, rel, repo));
+    if (!status) result = result.filter((c) => c.path !== rel);
+    else if (rows.length === 0) result.push({ path: rel, status, staged: false } as ChangedPath as T);
+  }
+  return result;
 }
 
 function porcelainLines(status: string): string[] {
@@ -343,6 +561,8 @@ export async function uncommittedPorcelain(cwd: string): Promise<string[]> {
       expanded.push(line);
     }
   }
-  const changes = expanded.map((line) => ({ line, path: line.slice(3), status: line.slice(0, 2).trim() }));
-  return (await withoutClubhouseOwnedChanges(cwd, changes)).map((c) => c.line);
+  const changes: Array<ChangedPath & { line?: string }> = expanded.map((line) => ({ line, path: line.slice(3), status: line.slice(0, 2).trim() }));
+  return (await withoutClubhouseOwnedChanges(cwd, changes))
+    // A row added for a delivered file git doesn't list.
+    .map((c) => c.line ?? `${c.status.padStart(2)} ${c.path}`);
 }

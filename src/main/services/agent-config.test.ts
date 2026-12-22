@@ -35,6 +35,17 @@ vi.mock('fs', async () => ({
   })),
 }));
 
+// Delivery receipts are real files; nothing was delivered to these mocked worktrees.
+vi.mock('./clubhouse-delivered-files', () => ({
+  DELIVERED_FILES: new Map(),
+  sha256: () => '',
+  readDeliveredFiles: async () => new Map(),
+  witnessWorktree: async () => null,
+  assertSameWorktree: async () => {},
+  saveDeliveredFiles: async () => {},
+  forgetDeliveredFiles: async () => {},
+}));
+
 // Mock fs/promises
 vi.mock('fs/promises', async () => {
   const { withAtomicFsPromises } = await import('../../../test/atomic-fs-mock');

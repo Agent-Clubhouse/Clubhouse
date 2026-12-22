@@ -23,6 +23,7 @@ import {
   resolveHelpersForDelete,
 } from './agent-config';
 import { findGitCommonDir } from './git-service';
+import { buildClubhouseMcpDef } from './clubhouse-mcp/injection';
 import type { DurableAgentConfig } from '../../shared/types';
 
 let root: string;
@@ -132,7 +133,7 @@ describe('dispose checks against a real repository (no remote)', () => {
 });
 
 describe('dispose checks and Clubhouse\'s own config', () => {
-  const bridge = { mcpServers: { clubhouse: { command: 'node', args: ['/app/bridge/clubhouse-mcp-bridge.js'] } } };
+  const bridge = { mcpServers: { clubhouse: buildClubhouseMcpDef(41234, 'durable_3_b') } };
 
   it('disposes a fresh helper whose only change is the .mcp.json Clubhouse wrote', async () => {
     fs.writeFileSync(path.join(worktree('helper-b'), '.mcp.json'), JSON.stringify(bridge, null, 2));

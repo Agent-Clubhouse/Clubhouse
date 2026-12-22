@@ -37,6 +37,7 @@ import { setAgentIdleSleep } from './chat-idle-settings';
 import { assertAgentGitName, validateAgentGitName } from '../../shared/agent-name';
 import { helperAccessRequest, helperRequestedAccessFor, type HelperRequestedAccess, type OrchestrationPolicyConfig } from '../../shared/orchestration-policy';
 import { uncommittedPorcelain } from './clubhouse-owned-files';
+import { assertSameWorktree, forgetDeliveredFiles, witnessWorktree, type WorktreeWitness } from './clubhouse-delivered-files';
 import { agentScratchDir } from './agent-scratch';
 import {
   MAX_SESSION_CONFIG_BYTES,
@@ -3594,6 +3595,7 @@ async function cleanupPartialWorktree(
 ): Promise<void> {
   const hasGit = await isInsideGitRepo(projectPath).catch(() => false);
   if (part.wtPath && part.ownsFolder) {
+    const delivery = await witnessWorktree(part.wtPath).catch((): null => null);
     if (hasGit) {
       try {
         await execGitFileAsync(['worktree', 'remove', '--force', '--', part.wtPath], projectPath);
@@ -3605,6 +3607,7 @@ async function cleanupPartialWorktree(
       assertAgentMutationAuthority();
       assertRemoteManagementAuthority();
     await fsp.rm(part.wtPath, { recursive: true, force: true });
+    await forgetDeliveredFiles(delivery);
     } catch {
       // telemetry-exempt: best-effort cleanup; the creation's own failure is what gets reported.
     }
@@ -4457,8 +4460,26 @@ async function deleteDurableGuardedInner(projectPath: string, agentId: string, r
   if (branch) report?.(branch);
 }
 
-/** Remove an agent's worktree, its branch and any leftover directory. */
-async function removeAgentWorktree(projectPath: string, agent: DurableAgentConfig, progress?: PatchRemovalProgress): Promise<DeleteResult['branch']> {
+/** Remove an agent's worktree, its branch and any leftover directory, and then what was recorded about its files. */
+/**
+ * `admitted` is the folder as the caller's checks saw it; without it, as it is
+ * now. Nothing is removed once another folder has taken its place.
+ */
+async function removeAgentWorktree(
+  projectPath: string, agent: DurableAgentConfig, progress?: PatchRemovalProgress, admitted?: WorktreeWitness | null,
+): Promise<DeleteResult['branch']> {
+  const witness = admitted !== undefined ? admitted : agent.worktreePath ? await witnessWorktree(agent.worktreePath) : null;
+  try {
+    return await removeAgentWorktreeFiles(projectPath, agent, witness, progress);
+  } finally {
+    // Only drops it when that worktree is really gone.
+    await forgetDeliveredFiles(witness);
+  }
+}
+
+async function removeAgentWorktreeFiles(
+  projectPath: string, agent: DurableAgentConfig, witness: WorktreeWitness | null, progress?: PatchRemovalProgress,
+): Promise<DeleteResult['branch']> {
   const worktreePath = agent.worktreePath;
   if (!worktreePath) return;
   const agentId = agent.id;
@@ -4468,6 +4489,7 @@ async function removeAgentWorktree(projectPath: string, agent: DurableAgentConfi
       await assertDeleteReview(projectPath, agentId);
       noteDeleteReviewEffect();
       assertRemoteManagementAuthority();
+      await assertSameWorktree(witness, worktreePath, { goneIsFine: true });
       await fsp.rm(worktreePath, { recursive: true, force: true });
     }
     return;
@@ -4478,6 +4500,7 @@ async function removeAgentWorktree(projectPath: string, agent: DurableAgentConfi
   const branchAgent = progress ? Object.freeze({ ...agent }) : agent;
   const hasGit = await isInsideGitRepo(gitRoot);
   await assertDeleteReview(projectPath, progress ? progress.options.original.agentId : agent.id);
+  await assertSameWorktree(witness, worktreePath, { goneIsFine: true });
   if (progress) {
     const outcome = await removeOriginalPatchWorktree(progress.options, patchRemovalEffects(hasGit));
     progress.removed(outcome);
@@ -4512,6 +4535,7 @@ async function removeAgentWorktree(projectPath: string, agent: DurableAgentConfi
     legacy?.beforeEffect(projectPath, agentId);
     noteDeleteReviewEffect();
     assertRemoteManagementAuthority();
+    await assertSameWorktree(witness, worktreePath, { goneIsFine: true, folderOnly: true });
     await fsp.rm(worktreePath, { recursive: true, force: true });
     legacy?.observe();
   }
@@ -4521,7 +4545,8 @@ async function removeAgentWorktree(projectPath: string, agent: DurableAgentConfi
   if (agent.controllerHelper) {
     const enclosing = path.dirname(worktreePath);
     if (isInsideDispatcherHelpersDir(enclosing) && await pathExists(enclosing)) {
-      await fsp.rm(enclosing, { recursive: true, force: true }).catch(() => { /* telemetry-exempt: best-effort enclosing dir cleanup */ });
+      // Only an empty folder goes: anything in it now was not part of the worktree just removed.
+      await fsp.rmdir(enclosing).catch(() => { /* telemetry-exempt: it still holds something */ });
     }
   }
 
@@ -6771,7 +6796,7 @@ function hasWorkAtRisk(checks: HelperDisposeChecks): boolean {
  * not marked disposed: its `worktreePath` is cleared (the folder is gone), it
  * stays an ordinary agent, and the error carries `worktreeRemoved: true`.
  */
-async function disposeAgent(projectPath: string, agentId: string, options: { expectedParentId?: string } = {}): Promise<void> {
+async function disposeAgent(projectPath: string, agentId: string, options: { expectedParentId?: string; admitted?: WorktreeWitness | null } = {}): Promise<void> {
   await assertDeleteReview(projectPath, agentId);
   const checkParent = (row: DurableAgentConfig) => {
     if (options.expectedParentId !== undefined && row.parentAgentId !== options.expectedParentId) {
@@ -6798,7 +6823,7 @@ async function disposeAgent(projectPath: string, agentId: string, options: { exp
   // First, so a branch checked out only in one of them can still be cleaned up.
   // A reviewed patch removal covers exactly its one worktree.
   if (!admission) await removeScratchWorktrees(projectPath, agent);
-  if (agent.worktreePath) await removeAgentWorktree(projectPath, agent, progress);
+  if (agent.worktreePath) await removeAgentWorktree(projectPath, agent, progress, options.admitted);
   const membership = { projectPath, agentIds: [agentId] };
   const stillCurrent = progress?.stillCurrent(membership);
 
@@ -6833,6 +6858,17 @@ async function disposeAgent(projectPath: string, agentId: string, options: { exp
 }
 
 /**
+ * The helper's folder as it is before its checks run, so removal can tell that
+ * it is still that one. Throws when that can't be read: looking again later
+ * could take a replacement for the folder that was checked.
+ */
+async function witnessForDispose(agent: DurableAgentConfig): Promise<WorktreeWitness | null | undefined> {
+  // A creation still running is cancelled by the disposal itself; its folder isn't settled yet.
+  if (!agent.worktreePath || agent.creation?.state === 'creating') return undefined;
+  return witnessWorktree(agent.worktreePath);
+}
+
+/**
  * Dispose one helper after the delete status checks. With work at risk it
  * changes nothing and returns the checks, unless `force` is set. A check that
  * couldn't run (or a creation owned by another window) blocks even a forced
@@ -6850,6 +6886,14 @@ export async function disposeHelper(
     return { ok: false, message: `${agent.name} is no longer a helper of this agent` };
   }
   if (isDisposedAgent(agent)) return { ok: true, message: 'Already deleted' };
+  let admitted: WorktreeWitness | null | undefined;
+  try {
+    admitted = await witnessForDispose(agent);
+  } catch (err) {
+    // telemetry-exempt: returned to the caller as a failed check
+    const error = `couldn't check, ${errorText(err)}`;
+    return { ok: false, message: `${agent.name} wasn't deleted (${error})`, checks: { dirty: 0, unpushed: 0, unmerged: null, error } };
+  }
   const checks = await getDisposeChecks(projectPath, agentId);
   if (checks.error || (!options.force && hasWorkAtRisk(checks))) {
     return {
@@ -6866,7 +6910,7 @@ export async function disposeHelper(
     } catch {
       // telemetry-exempt: snapshot module load or capture failure must never block helper disposal
     }
-    await disposeAgent(projectPath, agentId, { expectedParentId: options.expectedParentId });
+    await disposeAgent(projectPath, agentId, { expectedParentId: options.expectedParentId, admitted });
   } catch (err) {
     // telemetry-exempt: returned to the caller as a failed result
     const worktreeRemoved = (err as { worktreeRemoved?: unknown } | null)?.worktreeRemoved === true;
@@ -6973,8 +7017,15 @@ export async function resolveHelpersForDelete(
       branchErrors.set(helper.id, `couldn't check, ${errorText(err)}`);
     }
   }
+  const admitted = new Map<string, WorktreeWitness | null | undefined>();
   const checked = await Promise.all(helpers.map(async ({ projectPath: helperPath, config: helper }) => {
-    const branchError = branchErrors.get(helper.id);
+    let branchError = branchErrors.get(helper.id);
+    try {
+      admitted.set(helper.id, await witnessForDispose(helper));
+    } catch (err) {
+      // telemetry-exempt: blocks this helper below and reaches the user in the result
+      branchError = `couldn't check, ${errorText(err)}`;
+    }
     return {
       helper,
       checks: branchError
@@ -7014,7 +7065,7 @@ export async function resolveHelpersForDelete(
   const failed: NonNullable<HelperCascadeResult['failed']> = [];
   for (const { projectPath: helperPath, config: helper } of helpers) {
     try {
-      await disposeAgent(helperPath, helper.id);
+      await disposeAgent(helperPath, helper.id, { admitted: admitted.get(helper.id) });
       disposed.push(helper.id);
     } catch (err) {
       // telemetry-exempt: logged and returned in `failed`; the delete flow reports it

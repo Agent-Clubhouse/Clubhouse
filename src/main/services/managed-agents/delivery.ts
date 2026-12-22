@@ -1,4 +1,5 @@
 import { compatibilityReceipt } from './compatibility';
+import { beginClubhouseDelivery, type ClubhouseDelivery } from '../clubhouse-owned-files';
 import { delivered, failedDeliveries } from './delivery-records';
 import { managedPluginSelections } from '../../../shared/managed-agents-types';
 import { installationDelivery, type InstallationLaunch } from '../mcp-installations/launch-plan';
@@ -1251,7 +1252,8 @@ async function writeClaudeExcludes(worktree: string, provider: OrchestratorProvi
 /** Where the CLI's instructions file is, relative to the worktree with forward slashes: Copilot's is in its config folder, the others' at the root. */
 export function instructionsFileRel(provider: OrchestratorProvider): string {
   const conv = provider.conventions;
-  return provider.id === COPILOT_ID ? forwardSlashes(path.join(conv.configDir, conv.legacyInstructionsFile)) : conv.legacyInstructionsFile;
+  const inConfigFolder = provider.id === COPILOT_ID && conv.configDir && conv.legacyInstructionsFile;
+  return inConfigFolder ? forwardSlashes(path.join(conv.configDir, conv.legacyInstructionsFile)) : conv.legacyInstructionsFile;
 }
 
 /**
@@ -1304,15 +1306,20 @@ function displayPath(projectPath: string, abs: string, folder: boolean): string 
 }
 
 /** JSON-format CLIs read MCP from a file in the worktree. TOML (Codex) gets its servers as launch flags instead. */
-async function writeMcpFile(worktree: string, provider: OrchestratorProvider, servers: Record<string, McpServerDef>): Promise<void> {
+async function writeMcpFile(worktree: string, provider: OrchestratorProvider, servers: Record<string, McpServerDef>, delivery: ClubhouseDelivery): Promise<void> {
   const conv = provider.conventions;
   if (conv.settingsFormat === 'toml') return;
   const file = path.join(worktree, conv.mcpConfigFile);
+  // Before the folder is made, so that a removed worktree isn't made again.
+  await delivery.verify();
   assertRemoteManagementAuthority();
   await fsp.mkdir(path.dirname(file), { recursive: true });
   // The live Clubhouse bridge is injected after this, into the same file.
   assertRemoteManagementAuthority();
-  await fsp.writeFile(file, JSON.stringify({ mcpServers: servers }, null, 2), 'utf-8');
+  const content = JSON.stringify({ mcpServers: servers }, null, 2);
+  await delivery.verify();
+  await fsp.writeFile(file, content, 'utf-8');
+  await delivery.record(forwardSlashes(conv.mcpConfigFile), content);
 }
 
 export interface DeliveryRecord {
@@ -1443,18 +1450,33 @@ export async function deliverManagedSetup(params: {
     throw new ManagedStartRefused('native_input_unisolated', preflightPreview.refusalMessage ?? 'Unreviewed ambient native executable inputs could not be isolated.');
   }
   if (antigravity) await planAntigravityMcpMerge(worktree, servers);
+  // Recorded before the first change to the folder: a start that can't record what it writes
+  // changes nothing, and one that fails part way leaves these unverified.
+  const writesMcpFile = !antigravity && !params.installation && provider.conventions.settingsFormat !== 'toml';
+  const { mcpConfigFile } = provider.conventions;
+  const delivery = await beginClubhouseDelivery(worktree, [
+    ...(agyInstructions ? [] : [instructionsFileRel(provider)]),
+    ...(writesMcpFile && mcpConfigFile ? [forwardSlashes(mcpConfigFile)] : []),
+  ]);
+  await delivery.verify();
   const nativeInputPreflight = preflightPreview.findings.length > 0
-    ? await enforceNativeInputPreflight(worktree, provider.id, params.backupRoot, preflightOpts)
+    ? await enforceNativeInputPreflight(worktree, provider.id, params.backupRoot, { ...preflightOpts, beforeRemove: () => delivery.verify() })
     : preflightPreview;
   // Antigravity's MCP file holds the person's servers too: the managed ones are merged in, never written over it.
   // The merge checks before it writes, so it runs before anything else is written.
-  if (antigravity) await mergeAntigravityMcp(worktree, servers);
+  if (antigravity) {
+    await delivery.verify();
+    await mergeAntigravityMcp(worktree, servers);
+  }
   let projectOwn: string[];
   try {
+    await delivery.verify();
     if (agyInstructions) await commitAntigravityInstructions(agyInstructions);
     else {
       assertRemoteManagementAuthority();
       await provider.writeInstructions(worktree, instructions);
+      // So the dispose checks don't count this as the agent's uncommitted work.
+      await delivery.record(instructionsFileRel(provider), instructions);
     }
     projectOwn = await writeSkills(worktree, provider, resolved.skills, params.backupRoot);
     for (const skipped of resolved.grantedSkipped ?? []) {
@@ -1465,7 +1487,7 @@ export async function deliverManagedSetup(params: {
       // A built-in skill folder name, never project content.
       appLog('core:managed', 'info', `${projectOwnSkillNote(folder)}; its built-in isn't delivered`, { meta: { agentId: agent.id, folder } });
     }
-    if (!antigravity && !params.installation) await writeMcpFile(worktree, provider, servers);
+    if (!antigravity && !params.installation) await writeMcpFile(worktree, provider, servers, delivery);
     if (providerDescriptor(provider.id)?.usesClaudeGitExcludes) await writeClaudeExcludes(worktree, provider);
     // Another CLI doesn't read them, so the entries Clubhouse added for Claude Code come out.
     else await removeManagedClaudeExcludes(worktree);

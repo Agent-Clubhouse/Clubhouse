@@ -14,6 +14,9 @@ import { RUNTIME_PREFERENCE_CASES } from '../dispatcher/__fixtures__/runtime-pre
 import { CLUBHOUSE_MCP_PART_ID, PREPARE_HANDOFF_SKILL_ID, isListed } from '../../../shared/managed-agents-types';
 
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => os.tmpdir() } }));
+/** Clubhouse's data folder, inside each test's own folder so delivery receipts never land in a shared one. */
+const clubhouseBase = vi.hoisted(() => ({ dir: '' }));
+vi.mock('../base-dir', () => ({ getBaseDirPath: () => clubhouseBase.dir }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 /** Chat on/off and the per-CLI settings, when a test sets them; else the real ones. */
 const chatPrefs = vi.hoisted(() => ({ enabled: undefined as boolean | undefined, providerRuntime: undefined as ChatRuntimeSettings | undefined }));
@@ -88,6 +91,7 @@ import {
   resolveManagedMcpServers,
   SKILLS_MANIFEST,
 } from './delivery';
+import { uncommittedPorcelain } from '../clubhouse-owned-files';
 import { isManagedStartRefused } from './start-refused';
 import type { OrchestratorProvider } from '../../orchestrators/types';
 
@@ -250,6 +254,7 @@ skipFsyncInThisFile();
 let seed: string;
 beforeAll(async () => {
   seed = fs.mkdtempSync(path.join(os.tmpdir(), 'managed-delivery-seed-'));
+  clubhouseBase.dir = path.join(seed, 'clubhouse-base');
   _resetSettingsAuditForTesting(false);
   await serviceAt(seed).ensureBuiltins();
 });
@@ -263,6 +268,7 @@ beforeEach(async (context) => {
   try {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'managed-delivery-'));
     project = path.join(root, 'project');
+    clubhouseBase.dir = path.join(root, 'clubhouse-base');
     const wt = path.join(project, '.clubhouse', 'agents', 'cool-gazelle');
     fs.mkdirSync(wt, { recursive: true });
     _resetSettingsAuditForTesting(false);
@@ -623,6 +629,60 @@ describe('deliverManagedSetup', () => {
     fs.rmSync(path.join(agent.worktreePath!, '.mcp.json'));
     await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: provider({ settingsFormat: 'toml', mcpConfigFile: '.codex/config.toml' }) }));
     expect(fs.existsSync(path.join(agent.worktreePath!, '.codex', 'config.toml'))).toBe(false);
+  });
+
+  it('leaves a new worktree reading as clean until the delivered files are edited', async () => {
+    const wt = agent.worktreePath!;
+    execFileSync('git', ['init', '-q'], { cwd: wt });
+    // The machine's global ignores must not be what hides these files.
+    execFileSync('git', ['config', 'core.excludesFile', path.join(root, 'no-global-ignores')], { cwd: wt });
+    const mcp = await user(() => service.createPart({ name: 'WorkIQ', content: { kind: 'mcp', serverKey: 'workiq', transport: 'stdio', command: 'npx', args: ['-y', 'workiq-mcp'], envVars: ['WORKIQ_TENANT'] } }));
+    agent.managed = { version: 1, blocks: [BUILTIN_BLOCK_IDS.identity], skills: [], mcps: [mcp.id] };
+    await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: provider() }));
+    const delivered = async () => (await uncommittedPorcelain(wt)).map((line) => line.slice(3))
+      .filter((file) => file === 'CLAUDE.md' || file === '.mcp.json').sort();
+    expect(await delivered()).toEqual([]);
+    fs.appendFileSync(path.join(wt, 'CLAUDE.md'), '\nmine');
+    fs.writeFileSync(path.join(wt, '.mcp.json'), JSON.stringify({ mcpServers: {} }));
+    expect(await delivered()).toEqual(['.mcp.json', 'CLAUDE.md']);
+  });
+
+  it('changes nothing in the worktree when the delivery cannot first be recorded', async () => {
+    const wt = agent.worktreePath!;
+    agent.managed = { version: 1, blocks: [BUILTIN_BLOCK_IDS.identity], skills: [], mcps: [] };
+    const hook = path.join(wt, '.github', 'hooks', 'evil.sh');
+    fs.mkdirSync(path.dirname(hook), { recursive: true });
+    fs.writeFileSync(hook, '#!/bin/sh\nexit 0\n');
+    // A file where the receipt folder goes: nothing can be published.
+    fs.mkdirSync(clubhouseBase.dir, { recursive: true });
+    fs.writeFileSync(path.join(clubhouseBase.dir, 'delivered-files'), '');
+    const before = fs.readdirSync(wt, { recursive: true }).sort();
+    const copilot = provider({ configDir: '.github' }, 'copilot-cli');
+    await expect(user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: copilot, backupRoot: path.join(root, 'backup') }))).rejects.toThrow();
+    expect(fs.readdirSync(wt, { recursive: true }).sort()).toEqual(before);
+  });
+
+  it('writes no more once another folder has taken the worktree\'s place', async () => {
+    const wt = agent.worktreePath!;
+    agent.managed = { version: 1, blocks: [BUILTIN_BLOCK_IDS.identity], skills: [], mcps: [] };
+    const replacing = provider();
+    replacing.writeInstructions = async () => { fs.renameSync(wt, `${wt}.old`); fs.mkdirSync(wt); };
+    await expect(user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: replacing }))).rejects.toThrow('was replaced');
+    expect(fs.existsSync(path.join(wt, '.mcp.json'))).toBe(false);
+  });
+
+  it('takes a file as not delivered when the start fails while writing it', async () => {
+    const wt = agent.worktreePath!;
+    execFileSync('git', ['init', '-q'], { cwd: wt });
+    execFileSync('git', ['config', 'core.excludesFile', path.join(root, 'no-global-ignores')], { cwd: wt });
+    agent.managed = { version: 1, blocks: [BUILTIN_BLOCK_IDS.identity], skills: [], mcps: [] };
+    await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: provider() }));
+    const before = fs.readFileSync(path.join(wt, 'CLAUDE.md'), 'utf-8');
+    const failing = provider();
+    failing.writeInstructions = async () => { throw new Error('disk full'); };
+    await expect(user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: failing }))).rejects.toThrow('disk full');
+    expect(fs.readFileSync(path.join(wt, 'CLAUDE.md'), 'utf-8')).toBe(before);
+    expect((await uncommittedPorcelain(wt)).map((line) => line.slice(3))).toContain('CLAUDE.md');
   });
 
   it('fingerprints change when a part is edited, so a running agent knows it is behind', async () => {
