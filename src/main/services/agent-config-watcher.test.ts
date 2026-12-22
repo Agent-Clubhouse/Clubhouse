@@ -518,6 +518,37 @@ describe.each([0, 25])('agents.json watcher (#2729), stat taking %i ms extra', (
     }
   });
 
+  it('does not parse agents.json again to save over its own last write', async () => {
+    await listDurable(projectPath);
+    await settle();
+    await renameDurable(projectPath, 'durable_watch_1', 'second');
+    await flushAgentConfig(projectPath);
+    await settle();
+    const onDisk = fs.readFileSync(agentsFile, 'utf-8');
+    const parse = vi.spyOn(JSON, 'parse');
+    await renameDurable(projectPath, 'durable_watch_1', 'third');
+    await flushAgentConfig(projectPath);
+    const parsed = parse.mock.calls.filter(([text]) => text === onDisk);
+    parse.mockRestore();
+    expect(parsed).toEqual([]);
+    expect(JSON.parse(fs.readFileSync(agentsFile, 'utf-8'))).toMatchObject([{ id: 'durable_watch_1', name: 'third' }]);
+  });
+
+  it('still merges a hand edit no watcher reported into the next save', async () => {
+    await listDurable(projectPath);
+    await settle();
+    await renameDurable(projectPath, 'durable_watch_1', 'second');
+    await flushAgentConfig(projectPath);
+    await settle();
+    const [saved] = JSON.parse(fs.readFileSync(agentsFile, 'utf-8'));
+    fs.writeFileSync(agentsFile, JSON.stringify([{ ...saved, color: 'emerald' }, { ...agent('by hand'), id: 'durable_watch_2' }], null, 2));
+    await renameDurable(projectPath, 'durable_watch_1', 'third');
+    await flushAgentConfig(projectPath);
+    const merged = [{ id: 'durable_watch_1', name: 'third', color: 'emerald' }, { id: 'durable_watch_2', name: 'by hand' }];
+    expect(JSON.parse(fs.readFileSync(agentsFile, 'utf-8'))).toMatchObject(merged);
+    expect(await listDurable(projectPath)).toMatchObject(merged);
+  });
+
   it('invalidates the cache on an external edit after a self-write, even with the same byte length (#4781)', async () => {
     expect(await shownName()).toBe('first');
     await settle();
