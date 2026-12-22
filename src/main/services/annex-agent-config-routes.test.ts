@@ -74,7 +74,7 @@ it('refuses a body with anything it did not ask for', async () => {
   for (const sent of [null, [], 'text', { itemId: 'i', force: true }] as unknown[]) expect(await routes.removeInjectedItem('/x', ['p1'], sent)).toEqual(error(400, 'invalid_body')); expect(host.calls).toEqual([]);
 });
 it('refreshes the windows here after a saved change, even when the caller has just lost access', async () => {
-  host.during = () => { live.authorized = false; }; await routes.updateDurable('/x', ['p1', 'a1'], {}); expect(deps.agentChanged).toHaveBeenCalledWith(P); expect(deps.findAgentProject).toHaveBeenCalledWith('p1', 'a1');
+  host.during = () => { live.authorized = false; }; await routes.updateDurable('/x', ['p1', 'a1'], {}); expect(deps.agentChanged).toHaveBeenCalledWith(P, 'a1'); expect(deps.findAgentProject).toHaveBeenCalledWith('p1', 'a1');
 });
 it('has every body required, and its own limit and codes', () => {
   expect(families.filter((family): family is ParityWrites => 'maxBytes' in family).map(({ name, body, tooLarge, malformed, guarded }) => [name, body, tooLarge, malformed, guarded])).toEqual([

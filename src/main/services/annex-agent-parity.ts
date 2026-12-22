@@ -504,7 +504,7 @@ export function createAnnexAgentParityHost(deps: AnnexAgentParityDeps = DEFAULT_
       return refuse(400, 'dispatcher_not_allowed', "The Dispatcher can't be given orchestration settings.");
     }
 
-    const result = await deps.turnOffOrchestration(project.path, agentId, choice, { force: forceOpt });
+    const { disposedAgents: _localPaths, ...result } = await deps.turnOffOrchestration(project.path, agentId, choice, { force: forceOpt });
     if (result.ok && !result.cancelled) deps.broadcastSnapshotRefresh();
     if (!authorized()) return revoked();
     const body: TurnOffOrchestrationResult = {

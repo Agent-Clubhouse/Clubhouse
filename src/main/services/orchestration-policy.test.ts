@@ -873,6 +873,22 @@ describe('turnOffOrchestration', () => {
     expect(find('late').parentAgentId).toBeUndefined();
   });
 
+  it.each([true, false])('says which helpers both passes disposed, with the late pass ok: %s', async (ok) => {
+    const first = { projectPath: PROJECT, agentId: 'h1' }, second = { projectPath: '/other', agentId: 'late' };
+    let passes = 0;
+    mocks.resolveHelpersForDelete.mockImplementation(async (projectPath: string, _id: string, _c: string, opts: { dryRun?: boolean } = {}) => {
+      if (opts.dryRun) return { ok: true, message: 'Would delete' };
+      if (++passes === 1) {
+        agentsOf(projectPath).push(agent('late', { parentAgentId: 'orch' }));
+        return { ok: true, message: 'Deleted', helperIds: ['h1'], disposedAgents: [first] };
+      }
+      return { ok, message: 'second pass', helperIds: ['late'], disposedAgents: [second] };
+    });
+    const result = await turnOffOrchestration(PROJECT, 'orch', 'dispose');
+    expect(passes).toBe(2);
+    expect(result).toMatchObject({ ok, helperIds: ok ? ['h1', 'late'] : ['late'], disposedAgents: [first, second] });
+  });
+
   it('does not write orchestrate: false for an agent already off', async () => {
     find('orch').orchestration = { maxHelpers: 3 };
     mocks.resolveHelpersForDelete.mockImplementation(async (projectPath: string, agentId: string) => {

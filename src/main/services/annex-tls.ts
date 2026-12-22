@@ -2,8 +2,10 @@
  * Annex V2 mTLS Transport (#861)
  *
  * Generates self-signed X.509 certificates for mutual TLS authentication
- * between Clubhouse instances. Uses RSA-2048 for TLS certificates via
- * node-forge, while identity/fingerprinting still uses Ed25519.
+ * between Clubhouse instances. Certificates on RSA-2048 and ECDSA P-256 keys are
+ * both read and served; see NEW_CERT_KEY_TYPE for what a new one uses. A saved
+ * one is always kept, because peers have pinned it.
+ * Identity/fingerprinting uses Ed25519.
  *
  * The TLS certificate's CN is set to the instance's Ed25519 fingerprint,
  * binding the TLS identity to the Annex identity.
@@ -12,15 +14,17 @@
  */
 import * as tls from 'tls';
 import { isIP } from 'net';
-import { X509Certificate, createHash, createPrivateKey, createPublicKey, sign, verify } from 'crypto';
+import { X509Certificate, createHash, createPrivateKey, createPublicKey, randomBytes, sign, verify } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
-import forge from 'node-forge';
 import { app } from 'electron';
 import { annexEphemeralSession } from './annex-network-profile';
 import { appLog } from './log-service';
 import { publishAnnexConfig, readAnnexConfig, type AnnexIdentity } from './annex-identity';
 import { readStartupFile } from './annex-startup-files';
+import { createSelfSignedCertificate, randomCertificateSerial, type CertificateKeyType } from './annex-self-signed-cert';
+
+export { randomCertificateSerial };
 
 // ---------------------------------------------------------------------------
 // Types
@@ -40,7 +44,16 @@ export interface TlsCertificateInfo {
 // ---------------------------------------------------------------------------
 
 const TLS_CERT_FILENAME = 'annex-tls-cert.json';
+/**
+ * RSA for one more release. Desktops up to 0.44.0-beta.2 read a peer's certificate
+ * with node-forge, which can't read an elliptic-curve key, so they would refuse a
+ * new computer that joined their Annex Network with one. This becomes 'ec-p256' in
+ * the next release, once the P-256 reader in this one is on people's computers.
+ */
+const NEW_CERT_KEY_TYPE: CertificateKeyType = 'rsa-2048';
 const CERT_VALIDITY_DAYS = 3650; // 10 years
+/** How long a TLS session can be resumed. */
+const TLS_SESSION_TIMEOUT_SECONDS = 300;
 
 // ---------------------------------------------------------------------------
 // Internal state
@@ -49,26 +62,15 @@ const CERT_VALIDITY_DAYS = 3650; // 10 years
 let cachedCert: TlsCertificateInfo | null = null;
 
 // ---------------------------------------------------------------------------
-// Self-signed certificate generation via node-forge
+// Certificates
 // ---------------------------------------------------------------------------
-
-/**
- * A random 16-byte certificate serial as hex. The first byte is 0x01 to 0x7f,
- * so the DER INTEGER is positive and minimally encoded. A leading 0x00 makes
- * OpenSSL refuse the certificate ("illegal padding"), and X.509 forbids
- * negative serials.
- */
-export function randomCertificateSerial(): string {
-  const bytes = forge.random.getBytesSync(16);
-  const first = (bytes.charCodeAt(0) & 0x7f) || 0x01;
-  return forge.util.bytesToHex(String.fromCharCode(first) + bytes.slice(1));
-}
 
 /** True when the TLS layer accepts this certificate and key together. */
 function usableCert(cert: TlsCertificateInfo): boolean {
   try {
     tls.createSecureContext({ cert: cert.certPem, key: cert.keyPem });
-    return true;
+    // A context takes a key of another type than its certificate's without a word.
+    return new X509Certificate(cert.certPem).checkPrivateKey(createPrivateKey(cert.keyPem));
   } catch {
     // telemetry-exempt: persistence logs invalid bundles; startup treats them as unavailable.
     return false;
@@ -76,34 +78,24 @@ function usableCert(cert: TlsCertificateInfo): boolean {
 }
 
 /**
- * Generate a self-signed X.509 certificate using RSA-2048.
+ * The subject CN as Node reads it off a socket (extractPeerFingerprint), for any key type:
+ * a string for one, an array for several, undefined for none.
+ */
+function certificateCommonName(cert: X509Certificate): unknown {
+  return (cert.toLegacyObject().subject as { CN?: unknown } | undefined)?.CN;
+}
+
+/**
+ * Generate a self-signed X.509 certificate.
  * The CN is set to the Ed25519 fingerprint for identity binding.
  */
-function generateSelfSignedCert(fingerprint: string): TlsCertificateInfo {
-  const keys = forge.pki.rsa.generateKeyPair(2048);
-
-  const cert = forge.pki.createCertificate();
-  cert.publicKey = keys.publicKey;
-  cert.serialNumber = randomCertificateSerial();
-
+function generateSelfSignedCert(fingerprint: string, keyType: CertificateKeyType): TlsCertificateInfo {
   const now = new Date();
   const expires = new Date(now);
   expires.setDate(expires.getDate() + CERT_VALIDITY_DAYS);
   // A day early, so a peer whose clock is a little behind still accepts it.
-  cert.validity.notBefore = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-  cert.validity.notAfter = expires;
-
-  const attrs = [{ name: 'commonName', value: fingerprint }];
-  cert.setSubject(attrs);
-  cert.setIssuer(attrs); // self-signed
-
-  cert.sign(keys.privateKey, forge.md.sha256.create());
-
-  return {
-    certPem: forge.pki.certificateToPem(cert),
-    keyPem: forge.pki.privateKeyToPem(keys.privateKey),
-    generatedAt: now.toISOString(),
-  };
+  const notBefore = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+  return { ...createSelfSignedCertificate(fingerprint, notBefore, expires, keyType), generatedAt: now.toISOString() };
 }
 
 // ---------------------------------------------------------------------------
@@ -144,14 +136,14 @@ function saveCert(cert: TlsCertificateInfo): void {
 // ---------------------------------------------------------------------------
 
 /**
- * Get or create the TLS certificate for this instance.
+ * Get or create the TLS certificate for this instance. `keyType` is for one that has to be made: a saved one is used as it is.
  */
-export function getOrCreateCert(identity: AnnexIdentity): TlsCertificateInfo {
+export function getOrCreateCert(identity: AnnexIdentity, { keyType = NEW_CERT_KEY_TYPE }: { keyType?: CertificateKeyType } = {}): TlsCertificateInfo {
   const ephemeral = annexEphemeralSession();
   if (cachedCert) return cachedCert;
 
   if (ephemeral) {
-    cachedCert = generateSelfSignedCert(identity.fingerprint);
+    cachedCert = generateSelfSignedCert(identity.fingerprint, keyType);
     return cachedCert;
   }
 
@@ -161,7 +153,7 @@ export function getOrCreateCert(identity: AnnexIdentity): TlsCertificateInfo {
     appLog('core:annex', 'info', 'Loaded existing TLS certificate');
     return cachedCert;
   }
-  const generated = generateSelfSignedCert(identity.fingerprint);
+  const generated = generateSelfSignedCert(identity.fingerprint, keyType);
   saveCert(generated);
   cachedCert = generated;
   appLog('core:annex', 'info', 'Generated new TLS certificate', {
@@ -184,8 +176,16 @@ export function createTlsServerOptions(identity: AnnexIdentity): tls.TlsOptions 
     key: cert.keyPem,
     requestCert: true,
     rejectUnauthorized: false, // mTLS is checked by fingerprint on the active socket
+    minVersion: 'TLSv1.2',
+    maxVersion: 'TLSv1.3',
+    // A returning peer resumes instead of repeating the handshake. The ticket carries its client
+    // certificate, and every request and upgrade still checks that against the pairing.
+    sessionTimeout: TLS_SESSION_TIMEOUT_SECONDS,
+    // In memory only, new at every start, and replaced while the server runs.
+    ticketKeys: randomBytes(48),
   };
 }
+
 
 /** Recovery status must never create, repair or rotate a saved credential. */
 export interface StartupTlsCredentials<T> { options: T; current(): boolean }
@@ -196,8 +196,9 @@ export async function existingTlsServerOptions(identity: AnnexIdentity): Promise
   if (!saved || !cert || typeof cert.certPem !== 'string' || typeof cert.keyPem !== 'string' || !usableCert(cert)) return null;
   try {
     const parsed = new X509Certificate(cert.certPem);
+    const cn = certificateCommonName(parsed);
     if (Date.parse(parsed.validFrom) > Date.now() || Date.parse(parsed.validTo) <= Date.now()
-      || forge.pki.certificateFromPem(cert.certPem).subject.getField('CN')?.value?.toLowerCase() !== identity.fingerprint.toLowerCase()) return null;
+      || typeof cn !== 'string' || cn.toLowerCase() !== identity.fingerprint.toLowerCase()) return null;
     return saved.current() ? { options: { cert: cert.certPem, key: cert.keyPem, requestCert: true, rejectUnauthorized: false }, current: saved.current } : null;
   } catch { return null; /* telemetry-exempt: unavailable saved TLS state never triggers recovery. */ }
 }
@@ -237,15 +238,13 @@ export function certificateFingerprint(cert: string | Buffer): string {
  * Whether a certificate names this identity: one subject CN, exactly the
  * canonical (lowercase) identity fingerprint, as generateSelfSignedCert writes
  * it and extractPeerFingerprint reads it back as the caller's identity. The
- * certificate's key is its own RSA key, never the Ed25519 identity key. This is
+ * certificate's key is its own (P-256, or RSA from an earlier version), never the Ed25519 identity key. This is
  * a consistency check only, not proof of possession: anyone can mint a
  * certificate with this CN. An unreadable certificate names no one.
  */
 export function certificateNamesIdentity(pem: string, fingerprint: string): boolean {
   try {
-    new X509Certificate(pem);
-    const cns = forge.pki.certificateFromPem(pem).subject.attributes.filter((a) => a.name === 'commonName' || a.shortName === 'CN');
-    return cns.length === 1 && typeof cns[0].value === 'string' && cns[0].value === fingerprint.toLowerCase();
+    return certificateCommonName(new X509Certificate(pem)) === fingerprint.toLowerCase();
   } catch { // telemetry-exempt: an unreadable certificate names no one
     return false;
   }

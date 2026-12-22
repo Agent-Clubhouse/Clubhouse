@@ -507,13 +507,20 @@ export async function turnOffOrchestration(
     const late = (await listHelpersEverywhere(projectPath, agentId)).map(({ config }) => config);
     if (late.length > 0) {
       const again = await settleHelpers(projectPath, agentId, choice, options.force);
+      // From both passes, also when the second fails: the first one's helpers are gone either way.
+      const disposed = (cascade.disposedAgents || again.disposedAgents)
+        && { disposedAgents: [...(cascade.disposedAgents ?? []), ...(again.disposedAgents ?? [])] };
       if (!again.ok) {
         appLog('core:orchestration', 'warn', 'Helpers started during turn-off could not be settled', {
           meta: { agentId, choice, helperIds: late.map((h) => h.id) },
         });
-        return { ...again, message: `Orchestration is off, but ${again.message}`, policy };
+        return { ...again, ...disposed, message: `Orchestration is off, but ${again.message}`, policy };
       }
-      cascade = { ...cascade, helperIds: [...(cascade.helperIds ?? []), ...(again.helperIds ?? [])] };
+      cascade = {
+        ...cascade,
+        helperIds: [...(cascade.helperIds ?? []), ...(again.helperIds ?? [])],
+        ...disposed,
+      };
     }
 
     appLog('core:orchestration', 'info', 'Orchestration turned off', {

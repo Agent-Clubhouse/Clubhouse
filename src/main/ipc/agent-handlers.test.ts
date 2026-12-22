@@ -1298,6 +1298,29 @@ describe('agent-handlers', () => {
         vi.useRealTimers();
       }
     });
+
+    it('names the agents changed when phones can take them one by one, and otherwise asks for a whole snapshot', async () => {
+      vi.useFakeTimers();
+      try {
+        const write = async (...agents: object[]) => {
+          vi.mocked(agentConfig.listDurable).mockResolvedValue(agents as never);
+          vi.mocked(broadcastSnapshotRefresh).mockClear();
+          configChange.listener!('/patches');
+          await vi.advanceTimersByTimeAsync(CONFIG_CHANGE_DEBOUNCE_MS);
+          return vi.mocked(broadcastSnapshotRefresh).mock.calls;
+        };
+        const changed = (...agentIds: string[]) => [[{ projectPath: '/patches', agentIds }]];
+        const one = { id: 'a1', name: 'One', color: 'rose' };
+        const two = { id: 'a2', name: 'Two', color: 'teal' };
+        // Nothing to compare with yet.
+        expect(await write(one)).toEqual([[undefined]]);
+        expect(await write({ ...one, name: 'Renamed' })).toEqual(changed('a1'));
+        expect(await write(one, two)).toEqual(changed('a1', 'a2'));
+        for (const agents of [[two, one], [{ ...two, icon: 'a2.png' }, one], [one]]) expect(await write(...agents)).toEqual([[undefined]]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   describe('GET_SESSION_SUMMARY (#2277)', () => {

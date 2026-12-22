@@ -163,6 +163,7 @@ vi.mock('bonjour-service', () => ({
 vi.mock('../project-store', async (original) => ({
   peekProjectsChecked: (await original<typeof import('../project-store')>()).peekProjectsChecked,
   peekListedProject: vi.fn(),
+  peekListedProjects: vi.fn(),
   projectRegistryMutationState: vi.fn(() => ({ generation: 0, pending: false })),
   list: vi.fn(() => []),
   reorder: vi.fn(async () => []),
@@ -186,6 +187,7 @@ vi.mock('../agent-config', () => {
   agentConfigGeneration: vi.fn(() => 0),
   getDurableConfig: vi.fn(),
   peekDurableConfigs: async (projectPath: string) => listDurable(projectPath),
+  peekCachedDurableConfigs: vi.fn(() => ({ state: 'unloaded', current: () => true })),
   peekCachedDurableConfig: (_projectPath: string, id: string) => listDurable(_projectPath).find((config: { id: string }) => config.id === id) ?? null,
   readDurableRegistrationLease: async (projectPath: string, id: string, createdAt: string) => ({
     isCurrent: () => listDurable(projectPath).some((config: { id: string; createdAt: string; disposedAt?: string }) =>

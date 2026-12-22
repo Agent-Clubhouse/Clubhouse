@@ -743,6 +743,8 @@ export interface HelperCascadeResult {
   blocked?: HelperDisposeBlock[];
   /** Helpers that were disposed or released. */
   helperIds?: string[];
+  /** Only the ones disposed, each with its project: another project can have a live agent with the same id. Not sent over Annex. */
+  disposedAgents?: Array<{ projectPath: string; agentId: string }>;
   /** Helpers whose disposal failed part way; the ones in `helperIds` were disposed. */
   failed?: Array<{ agentId: string; name: string; reason: string }>;
 }

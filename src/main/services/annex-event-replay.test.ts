@@ -57,6 +57,13 @@ describe('annex-event-replay', () => {
     expect(replay.size()).toBe(1);
   });
 
+  it('clearForAgent keeps how the agent was last told to phones', () => {
+    replay.pushEvent('agent:updated', { agentId: 'a1', agent: null, deleted: true });
+    replay.pushEvent('pty:data', { agentId: 'a1', data: '1' });
+    replay.clearForAgent('a1');
+    expect(replay.getEventsSince(0)?.map((event) => event.type)).toEqual(['agent:updated']);
+  });
+
   it('reset clears all events and resets sequence', () => {
     replay.pushEvent('pty:data', { agentId: 'a1', data: '1' });
     replay.pushEvent('pty:data', { agentId: 'a2', data: '2' });

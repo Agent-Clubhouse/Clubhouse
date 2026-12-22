@@ -79,7 +79,7 @@ export interface AgentConfigRouteDeps {
   findProject(projectId: string): Promise<ProjectRef | undefined>;
   /** The Dispatcher's own agents live in no saved project. */
   findAgentProject(projectId: string, agentId: string): Promise<ProjectRef | undefined>;
-  agentChanged(project: ProjectRef): void;
+  agentChanged(project: ProjectRef, agentId: string): void;
 }
 
 const invalid = (code: string) => new AgentConfigParityError(code, 400);
@@ -138,7 +138,7 @@ export function createAgentConfigRoutes<Ctx extends ParityContext>(routes: Retur
       const { projectId, agentId } = agentOf(match);
       return within(deps.findAgentProject(projectId, agentId), authorized, async project => {
         const saved = await updateDurableConfigForRemote(durableConfigHostDeps, project, agentId, sent);
-        deps.agentChanged(project); return saved;
+        deps.agentChanged(project, agentId); return saved;
       });
     }, 'durable_config_update_failed'),
     readMcpServers: reads(async (_ctx, match, authorized) => {

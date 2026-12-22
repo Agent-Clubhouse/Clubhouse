@@ -457,6 +457,33 @@ Every 200 and 304 has the current version as a strong, quoted `ETag`. Show an im
 
 `icon-refs-cases.json` lists what to do with each kind of snapshot and response.
 
+### Progressive snapshot
+
+A phone that opts in gets its first screen at once and the rest when it's been read, then small changes in place of most whole snapshots. A phone that doesn't is unaffected.
+
+**Opting in:** when capabilities have `progressiveSnapshot.version >= 1`, add `progressive=1` to the socket's URL, on every connection including reconnects. An older desktop ignores it. Only a phone gets it.
+
+**`snapshot:tier1`** has `projects`, `activeAgents`, `quickAgents`, `agentCounts`, everything waiting on the person, and `agentsMeta` for the agents it names. Apply it as you would a `snapshot`, and take `lastSeq` as your cursor. An agent it counts but doesn't list is asleep. `iconRefs` is absent when versions aren't known yet: keep what you have, and take it from Tier 2.
+
+**`snapshot:tier2`** has the same `snapshotId`. Ignore one that doesn't match your latest Tier 1. It has `sleepingAgents`, `plugins`, groups, boards, project links, `theme` and `ptyHost`. It has no cursor of its own: events after Tier 1 may already have come, so don't move yours back.
+
+- `sleepingAgents` is every agent Tier 1 left out. One may have woken since: use its row's `status`.
+- A `tier2Hashes` value is `""` when it isn't known. It never matches a saved one.
+- **Your cursor isn't good for resuming until Tier 2 is applied.** Until then, don't save it, and reconnect without `sinceSeq`. Once Tier 2 is applied, save the newest `seq` you've applied, and advance it as usual.
+- The desktop checks this too, by `sessionId`. It counts Tier 2 as received only when it was written out and `sinceSeq` is past an event sent after it. Otherwise a resume gets `replay:gap` and both tiers again. So a phone that reconnects when nothing has happened since Tier 2 gets them once more. Without a `sessionId` it can't check: the rule above is all there is.
+- `snapshotTruncated:{version:1,reason:"frame_limit",omitted,bytes}` on Tier 2 names fields that didn't fit in a frame. Each is absent, not empty: keep what you have. When Tier 1 itself doesn't fit, a standard `snapshot` comes in place of both.
+- An agent in Tier 1 may have an older `orchestration`. `agent:updated` corrects it right after Tier 2.
+
+**Patches** carry a `seq`, and are replayed like any event. Each has `patchVersion:1` and replaces the whole entity:
+
+| Event | Payload |
+|---|---|
+| `agent:updated` | `{patchVersion,projectId,agentId,agent,deleted}` |
+| `project:updated` | `{patchVersion,projectId,project,deleted}` |
+| `network:updated` | `{patchVersion,revision,summary}`, for a phone in the network |
+
+When `deleted` is true the entity is `null`: remove it. Only an agent some phone has been sent is ever named this way. Removing a project removes its agents. A standard `snapshot` still follows a change no patch covers, such as an image, a new order or a group: replace everything with it.
+
 ## Chat state and history
 
 Authenticated `GET /api/v1/mobile/agents/:agentId/chat` returns `{version:1,epoch,agentId,sessionId,state,capabilities,events,lastSeq,truncated,pendingPermissions,pendingQuestions}`. Events use the existing ChatEvent schema. LastSeq here is **session-local**, distinct from Annex's global WS seq. Returned history is a bounded tail; pending interactions are included separately even when their events predate the tail. GET `/api/v1/mobile/agents/:agentId/chat/sessions` returns `{version,epoch,agentId,sessions:ChatSessionSummary[]}`. The chat snapshot accepts `sessionId` (optional), `beforeSeq` (exclusive, positive integer) and `limit` (1–2000, default 2000). It also returns `currentSessionId`, `readOnly`, and `nextBeforeSeq` (null when no older page). `lastSeq` always describes the full session, not the current page. Never send actions for a readOnly historical session. Pending interactions are independent of the requested page.
