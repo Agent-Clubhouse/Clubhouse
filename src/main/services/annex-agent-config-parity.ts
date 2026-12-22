@@ -8,7 +8,7 @@
  * Reuses the exact same host functions as local IPC handlers while enforcing
  * strict name/path validation, symlink refusal, and secret redaction.
  */
-import { ANNEX_CONFIG_FORMAT_CONTRACTS, redactArgs, redactEnv } from './annex-config-format';
+import { redactArgs, redactEnv } from './annex-config-format';
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';

@@ -6,7 +6,7 @@
  * once a commit succeeds, in-memory/metadata follow-through always finishes and
  * post-commit revocation reports 409 committed.
  */
-import { ANNEX_CONFIG_FORMAT_CONTRACTS, sanitizeDisplayPath } from './annex-config-format';
+import { sanitizeDisplayPath } from './annex-config-format';
 import * as path from 'path';
 import { isFixedGrant, isHelperControlRow, normalizeTemplateGrants, type TemplateGrant } from '../../shared/agent-grant-changes';
 import type { GrantAction } from '../../shared/agent-grants';
