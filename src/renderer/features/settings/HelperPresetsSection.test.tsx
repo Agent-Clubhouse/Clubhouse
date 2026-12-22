@@ -691,3 +691,101 @@ describe('Local preset benchmark preview (#6101)', () => {
     expect(app().updateHelperRouting).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('Auto-optimize', () => {
+  const efforts = ['low', 'medium', 'high', 'xhigh', 'max'];
+  const PROPOSED = [
+    ['minimum', 'claude-sonnet-5-6', 'low'], ['easy', 'claude-sonnet-5-6', 'medium'], ['medium', 'claude-sonnet-5-6', 'high'],
+    ['hard', 'claude-opus-5-6', 'low'], ['maximum', 'claude-opus-5-6', 'xhigh'],
+  ] as const;
+
+  function benchmarked(revision = 'r1.0', optimized = false): HelperRoutingSettings {
+    const shown = settings({}, revision);
+    const claude = shown.providers['claude-code'];
+    if (!claude.autoEligible) throw new Error('Expected Claude presets');
+    claude.choices.models = ['claude-opus-5-5', 'claude-opus-5-6', 'claude-sonnet-5-6']
+      .map((id) => ({ id, label: id, efforts: id === 'claude-opus-5-5' ? ['high'] : efforts }));
+    for (const [tier, model, effort] of PROPOSED) {
+      const before = { model: 'claude-opus-5-5', effort: 'high' };
+      claude.cells[tier] = optimized
+        ? cell({ effective: { model, effort }, custom: { model, effort }, source: 'custom', builtin: before })
+        : cell({ ...claude.cells[tier], effective: before, builtin: before });
+    }
+    return shown;
+  }
+
+  const open = async () => {
+    render(<HelperPresetsSection />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Auto-optimize' }));
+    return within(screen.getByRole('region', { name: 'Review Auto-optimize changes' }));
+  };
+  const chart = () => within(screen.getByTestId('helper-pareto-chart'));
+
+  beforeEach(() => { app().getHelperRouting.mockResolvedValue(benchmarked()); });
+
+  it('shows every change before saving anything, and Cancel discards it', async () => {
+    const review = await open();
+    expect(app().updateHelperRouting).not.toHaveBeenCalled();
+    expect(review.getByRole('heading', { name: 'Review Auto-optimize changes' })).toHaveFocus();
+    for (const [tier, model, effort] of PROPOSED) {
+      expect(review.getByTestId(`helper-optimize-claude-code-${tier}`)).toHaveTextContent(`claude-opus-5-5 · high → changes to ${model} · ${effort}`);
+    }
+    expect(review.getByTestId('helper-optimize-claude-code-minimum')).toHaveTextContent('Rubric score: 36.3% → 42.1% (+5.8 pp) · Approx. cost/task: $2.42 → $0.48 (−$1.94)');
+    expect(review.getByText('Not benchmarked here, so left unchanged: Copilot.')).toBeVisible();
+    expect(chart().getByTestId('helper-pareto-current-path')).toHaveAttribute('data-provider', 'claude-code');
+    expect(chart().getByRole('status')).toHaveTextContent('Previewing Auto-optimize. Nothing is saved yet.');
+
+    fireEvent.click(review.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByTestId('helper-optimize-preview')).toBeNull();
+    expect(chart().queryByTestId('helper-pareto-current-path')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Auto-optimize' })).toHaveFocus();
+    expect(app().updateHelperRouting).not.toHaveBeenCalled();
+    expect(app().getHelperRouting).toHaveBeenCalledTimes(1);
+  });
+
+  it('applies every change in one save, closes, and then has nothing left to change', async () => {
+    app().updateHelperRouting.mockResolvedValue({ ok: true, settings: benchmarked('r2.0', true) });
+    const review = await open();
+    fireEvent.click(review.getByRole('button', { name: 'Apply' }));
+    await waitFor(() => expect(screen.queryByTestId('helper-optimize-preview')).toBeNull());
+    expect(app().updateHelperRouting).toHaveBeenCalledTimes(1);
+    expect(app().updateHelperRouting).toHaveBeenCalledWith({
+      revision: 'r1.0', cells: PROPOSED.map(([difficulty, model, effort]) => ({ provider: 'claude-code', difficulty, model, effort })),
+    });
+    expect((screen.getByTestId('helper-preset-claude-code-hard-model') as HTMLSelectElement).value).toBe('claude-opus-5-6');
+    fireEvent.click(screen.getByRole('button', { name: 'Auto-optimize' }));
+    expect(screen.getByTestId('helper-optimize-preview')).toHaveTextContent('there is nothing to change');
+    expect(screen.getByTestId('helper-optimize-notes')).toHaveTextContent('Already optimal: Claude Code.');
+    expect(screen.getByTestId('helper-optimize-apply')).toBeDisabled();
+  });
+
+  it.each(['refused', 'failed'])('keeps the review open and the presets unchanged when the save is %s', async (outcome) => {
+    if (outcome === 'refused') app().updateHelperRouting.mockResolvedValue({ ok: false, code: 'helper_routing_stale', message: 'These presets changed.', settings: benchmarked('r5.0') });
+    else app().updateHelperRouting.mockRejectedValue(new Error('main went away'));
+    const review = await open();
+    fireEvent.click(review.getByRole('button', { name: 'Apply' }));
+    expect(await review.findByRole('alert')).toHaveTextContent(outcome === 'refused' ? 'These presets changed.' : 'main went away');
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    expect((screen.getByTestId('helper-preset-claude-code-hard-model') as HTMLSelectElement).value).toBe('claude-opus-5-5');
+    expect(review.getByRole('button', { name: 'Apply' })).toBeEnabled();
+    expect(app().updateHelperRouting).toHaveBeenCalledTimes(1);
+  });
+
+  it('follows the selected benchmark while the review is open', async () => {
+    const review = await open();
+    fireEvent.change(chart().getByRole('combobox', { name: 'Benchmark' }), { target: { value: 'terminal-bench-4.1' } });
+    expect(review.queryByTestId('helper-optimize-claude-code-hard')).toBeNull();
+    expect(screen.getByTestId('helper-optimize-preview')).toHaveTextContent('Terminal-Bench 4.1. It has no results for the models your CLIs offer');
+    expect(review.getByRole('button', { name: 'Apply' })).toBeDisabled();
+    expect(chart().queryByTestId('helper-pareto-current-path')).toBeNull();
+    fireEvent.change(chart().getByRole('combobox', { name: 'Benchmark' }), { target: { value: 'frontiercode-2.0' } });
+    expect(review.getByTestId('helper-optimize-claude-code-hard')).toBeVisible();
+    expect(app().updateHelperRouting).not.toHaveBeenCalled();
+  });
+
+  it('is disabled when no CLI offers a benchmarked model', async () => {
+    app().getHelperRouting.mockResolvedValue(settings());
+    render(<HelperPresetsSection />);
+    expect(await screen.findByRole('button', { name: 'Auto-optimize' })).toBeDisabled();
+  });
+});

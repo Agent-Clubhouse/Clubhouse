@@ -392,3 +392,105 @@ describe('HelperParetoChart (#6101)', () => {
     expect(row(claude, 'easy')).toHaveTextContent('Stale fallback');
   });
 });
+
+describe('Benchmark landscape', () => {
+  const LANDSCAPE = catalog(
+    run(claude, sonnet, 1, 40), run(claude, opus, 4, 70), run(claude, opus, 9, 65, { effort: 'max' }),
+    run(codex, gpt, 2, 55), run(codex, gpt, 5, 60, { effort: 'max' }),
+  );
+  const models = [{ id: opus, label: 'Opus', efforts: ['high'] }];
+  const inputs: Providers = [
+    [claude, provider({ medium: preset(opus) }, { choices: { source: 'live', asOf: null, models } })],
+    [codex, provider({})],
+    ['copilot-cli', provider({})],
+  ];
+  const landscapePoint = (name: RegExp) => plottedPoint(name);
+  const detail = () => screen.getByTestId('helper-pareto-landscape-detail');
+
+  it('draws every benchmarked model and effort behind the active path, without reading anything', () => {
+    const read = vi.spyOn(window.clubhouse.app, 'getHelperRouting');
+    const fetched = vi.spyOn(globalThis, 'fetch');
+    render(<HelperParetoChart providers={inputs} catalog={LANDSCAPE} />);
+    const points = screen.getAllByTestId('helper-pareto-landscape-point');
+    expect(points.map((point) => [point.dataset.provider, point.dataset.standing])).toEqual([
+      [claude, 'frontier'], [claude, 'frontier'], [claude, 'backward-bending'], [codex, 'frontier'], [codex, 'frontier'],
+    ]);
+    expect(screen.getAllByTestId('helper-pareto-frontier').map((line) => line.dataset.provider)).toEqual([claude, codex]);
+    expect(plottedPoint(/^Claude Code Medium,/)).toBeInTheDocument();
+    expect(landscapePoint(/^Benchmark result: claude-opus-5.5, high effort/)).toHaveAccessibleName(/On the Pareto frontier\. Selected for Medium\./);
+    expect(screen.queryByTestId('helper-pareto-current-path')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /^Codex.*Coverage/ }));
+    expect(screen.getAllByTestId('helper-pareto-landscape-point')).toHaveLength(3);
+    expect(read).not.toHaveBeenCalled();
+    expect(fetched).not.toHaveBeenCalled();
+  });
+
+  it('inspects any point by hover, focus and keyboard', () => {
+    render(<HelperParetoChart providers={inputs} catalog={LANDSCAPE} />);
+    const max = landscapePoint(/^Benchmark result: claude-opus-5.5, max effort/);
+    fireEvent.mouseEnter(max);
+    expect(detail()).toHaveTextContent('claude-opus-5.5 · max · Claude Code');
+    expect(detail()).toHaveTextContent('Rubric score: 65% · Approx. cost/task: $9.00 · Costs more than claude-opus-5.5 · high for a lower rubric score');
+    expect(detail()).toHaveTextContent('Not selected for a tier · Not in the CLI’s model list');
+    fireEvent.mouseLeave(max);
+    expect(detail()).toHaveTextContent('Small marks are every benchmarked model');
+    fireEvent.mouseEnter(plottedPoint(/^Claude Code Medium,/));
+    expect(detail()).toHaveTextContent('Selected for Medium · In the CLI’s model list');
+    fireEvent.mouseLeave(plottedPoint(/^Claude Code Medium,/));
+
+    const first = landscapePoint(/^Benchmark result: claude-sonnet-5.5/);
+    expect(first).toHaveAttribute('tabindex', '0');
+    act(() => { first.focus(); });
+    fireEvent.keyDown(first, { key: 'ArrowRight' });
+    const second = landscapePoint(/^Benchmark result: claude-opus-5.5, high effort/);
+    expect(second).toHaveFocus();
+    expect(first).toHaveAttribute('tabindex', '-1');
+    fireEvent.keyDown(second, { key: 'ArrowDown' });
+    const other = landscapePoint(/^Benchmark result: gpt-6.2-sol, max effort/);
+    expect(other).toHaveFocus();
+    fireEvent.keyDown(other, { key: 'Enter' });
+    expect(other).toHaveAttribute('aria-pressed', 'true');
+    act(() => { other.blur(); });
+    expect(detail()).toHaveTextContent('gpt-6.2-sol · max · Codex');
+    fireEvent.keyDown(other, { key: 'Escape' });
+    expect(other).toHaveAttribute('aria-pressed', 'false');
+    expect(detail()).toHaveTextContent('Small marks are every benchmarked model');
+  });
+
+  it('lists every point in a filterable table', () => {
+    render(<HelperParetoChart providers={inputs} catalog={LANDSCAPE} />);
+    const toggle = screen.getByRole('button', { name: 'Show all benchmarked models' });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(toggle);
+    const table = screen.getByRole('table', { name: /^All benchmarked models/ });
+    expect(within(table).getByRole('columnheader', { name: 'Rubric score' })).toBeInTheDocument();
+    expect(screen.getAllByTestId('helper-pareto-landscape-row')).toHaveLength(5);
+    expect(screen.getByText('No results in this benchmark: Copilot.')).toBeVisible();
+    fireEvent.change(screen.getByRole('combobox', { name: 'Show results for' }), { target: { value: codex } });
+    const rows = screen.getAllByTestId('helper-pareto-landscape-row');
+    expect(rows).toHaveLength(2);
+    expect(rows[1]).toHaveTextContent('gpt-6.2-solmax60%$5.00On the Pareto frontierNot used');
+    fireEvent.change(screen.getByRole('combobox', { name: 'Show results for' }), { target: { value: 'copilot-cli' } });
+    expect(screen.queryByRole('table')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Hide all benchmarked models' }));
+    expect(screen.queryByText('No results in this benchmark: Copilot.')).toBeNull();
+  });
+
+  it('names the score after the selected dataset', () => {
+    render(<HelperParetoChart providers={inputs} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Show all benchmarked models' }));
+    for (const { id, metricLabel } of CATALOG.benchmarks) {
+      fireEvent.change(screen.getByRole('combobox', { name: 'Benchmark' }), { target: { value: id } });
+      expect(screen.getByRole('columnheader', { name: metricLabel })).toBeInTheDocument();
+      expect(screen.getAllByTestId('helper-pareto-landscape-point')[0]).toHaveAccessibleName(new RegExp(metricLabel.toLowerCase()));
+    }
+  });
+
+  it('draws the current path beside a preview and marks what each would use', () => {
+    render(<HelperParetoChart providers={inputs} catalog={LANDSCAPE} preview={{ [claude]: { medium: { model: sonnet, effort: 'high' } } }} />);
+    expect(screen.getByTestId('helper-pareto-current-path')).toHaveAttribute('data-provider', claude);
+    expect(screen.getByText(/The solid path is the preview/)).toBeVisible();
+    expect(landscapePoint(/^Benchmark result: claude-opus-5.5, high effort/)).toHaveAccessibleName(/Selected for Medium/);
+    expect(landscapePoint(/^Benchmark result: claude-sonnet-5.5/)).toHaveAccessibleName(/Previewed for Medium/);
+  });
+});
