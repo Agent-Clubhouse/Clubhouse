@@ -40,12 +40,13 @@ import * as path from 'path';
 import type { ChatEvent, TokenUsage } from '../../../shared/chat';
 import type { BlindedHelperEvalRollupBucket, HelperEvalRollupSummary } from '../../../shared/helper-evals';
 import { helperExecutionPolicy, type ExecutionPolicy } from '../../../shared/execution-policy';
-import { RunUsageTracker, type UsageSample } from '../../telemetry/helper-usage-accounting';
+import type { UsageSample } from '../../telemetry/helper-usage-accounting';
 import { blindHelperEvalRollup, getHelperEvalRollup } from '../helper-evals-rollup';
 import type { HelperEvalsStore } from '../helper-evals-store';
 import * as agentConfig from '../agent-config';
 import { agentRegistry } from '../agent-registry';
 import { onChatEvent } from '../agent-runtime/chat-event-bus';
+import { subscribeRunUsage, type RunUsageEvent } from '../agent-runtime/run-usage-meter';
 import { knownAgent, knownAgents } from '../app-event-sources';
 import { callerRunningAccess } from '../clubhouse-mcp/access-ceiling';
 import { isDispatcherAgent } from '../clubhouse-mcp/dispatcher-gate';
@@ -62,7 +63,6 @@ import { appLog } from '../log-service';
 import * as orchestratorSettings from '../orchestrator-settings';
 import { replaceFile } from '../settings-store';
 import { markScribePassHelper, unmarkScribePassHelper } from './scribe-helper-tracker';
-import { scribeUsageDriverFor } from './scribe-provider-routing';
 import {
   ensureContainedPrivateDir,
   getScribeActiveJudgeHelpersPath,
@@ -404,7 +404,8 @@ export interface ScribeJudgeDeps {
   store: ScribeStore;
   helperEvalsStore?: HelperEvalsStore;
   activeHelperStore: ActiveJudgeHelperStore;
-  onChatEvent: (listener: (event: ChatEvent) => void) => () => void;
+  /** The shared usage meter: it sees only sessions that published `session_started`. */
+  subscribeRunUsage: (listener: (usage: RunUsageEvent) => void) => () => void;
   isScribeEnabled: () => boolean;
   isSynthesisEnabled: () => boolean;
   isShadowRunsEnabled: () => boolean;
@@ -1263,8 +1264,6 @@ export class ScribeJudgeEngine {
     error?: string;
   }> {
     const startedAt = this.deps.clock.now();
-    const driver = scribeUsageDriverFor(params.provider);
-    const tracker = new RunUsageTracker(driver);
     const samples: UsageSample[] = [];
     const openTurnTokens = new Map<string, number>();
     const openTurnUsageByTurn = new Map<string, TokenUsage>();
@@ -1350,19 +1349,14 @@ export class ScribeJudgeEngine {
       }, usageWaitMs);
     };
 
-    const unsubChat = this.deps.onChatEvent((event) => {
+    const unsubUsage = this.deps.subscribeRunUsage(({ event, samples: measured }) => {
       if (!spawnedHelperId || event.agentId !== spawnedHelperId) return;
       if (event.type === 'turn_started') {
-        tracker.turnStarted(event.turnId, event.ts);
         if (!sawFirstTurnStart) {
           sawFirstTurnStart = true;
           armUsageTimer();
         }
       } else if (event.type === 'usage') {
-        if (event.data.scope === 'turn' && !tracker.hasOpenTurns) {
-          tracker.turnStarted(event.turnId, event.ts);
-        }
-        tracker.usage(event.data, event.turnId);
         if (event.data.tokens) {
           const total = tokenTotalFromUsage(event.data.tokens);
           if (total !== null) {
@@ -1386,7 +1380,8 @@ export class ScribeJudgeEngine {
           }
         }
       } else if (event.type === 'turn_ended') {
-        const sample = tracker.turnEnded(event.turnId, event.data, event.ts);
+        // Absent for a repeat of a turn the meter already counted.
+        const sample = measured[0];
         const turnKey = event.turnId ?? '';
         openTurnTokens.delete(turnKey);
         openTurnUsageByTurn.delete(turnKey);
@@ -1506,7 +1501,7 @@ export class ScribeJudgeEngine {
       finalized = true;
       this.deps.clock.clearTimeout(timer);
       clearUsageTimer();
-      unsubChat();
+      unsubUsage();
       this.activeRunCancels.delete(cancelOnStop);
       if (!abortController.signal.aborted) {
         abortController.abort('run_finished');
@@ -2187,7 +2182,7 @@ export function createDefaultScribeJudgeDeps(): ScribeJudgeDeps {
     clock,
     store: getScribeStore(),
     activeHelperStore: new ScribeActiveJudgeHelperStore(getScribeRootPath()),
-    onChatEvent,
+    subscribeRunUsage,
     isScribeEnabled,
     isSynthesisEnabled: isScribeSynthesisEnabled,
     isShadowRunsEnabled: isScribeShadowRunsEnabled,

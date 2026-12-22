@@ -35,6 +35,8 @@ import {
   type ScribeJudgeLaunchRequest,
   type ScribeJudgeLaunchResult,
 } from './scribe-judge';
+import { publishChatEvent } from '../agent-runtime/chat-event-bus';
+import { subscribeRunUsage } from '../agent-runtime/run-usage-meter';
 import { getScribeRootPath, isPathContainedIn } from './scribe-paths';
 import { ScribeStore } from './scribe-store';
 
@@ -312,14 +314,21 @@ describe('ScribeJudgeEngine (#4758 PR B — zero-token synthetic tests)', () => 
   let tmpBase: string;
   let store: ScribeStore;
   let activeHelperStore: MemoryActiveHelperStore;
-  let chatListeners: Set<(event: ChatEvent) => void>;
   let clockNow: number;
   let pendingTimers: Array<{ id: number; fn: () => void; ms: number; cleared: boolean }>;
   let nextTimerId: number;
 
-  const emitChat = (event: ChatEvent) => {
-    for (const fn of [...chatListeners]) fn(event);
-  };
+  const emitChat = (event: ChatEvent) => publishChatEvent(event);
+  /** The meter measures a session only from its start, as the chat runtime publishes it. */
+  const startChatSession = (agentId: string, sessionId: string) => emitChat({
+    v: 2,
+    seq: 0,
+    type: 'session_started',
+    agentId,
+    sessionId,
+    ts: clockNow,
+    data: { driver: 'codex_app_server', provider: 'codex-cli', cwd: '/judge', resumed: false, capabilities: {} },
+  } as ChatEvent);
 
   function makeDeps(overrides: Partial<ScribeJudgeDeps> = {}): ScribeJudgeDeps {
     return {
@@ -337,10 +346,7 @@ describe('ScribeJudgeEngine (#4758 PR B — zero-token synthetic tests)', () => 
       },
       store,
       activeHelperStore,
-      onChatEvent: (listener) => {
-        chatListeners.add(listener);
-        return () => chatListeners.delete(listener);
-      },
+      subscribeRunUsage,
       isScribeEnabled: () => true,
       isSynthesisEnabled: () => true,
       isShadowRunsEnabled: () => true,
@@ -396,7 +402,6 @@ describe('ScribeJudgeEngine (#4758 PR B — zero-token synthetic tests)', () => 
   beforeEach(async () => {
     tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-scribe-judge-test-'));
     clockNow = Date.parse('2026-12-06T09:00:00.000Z');
-    chatListeners = new Set();
     pendingTimers = [];
     nextTimerId = 1;
     activeHelperStore = new MemoryActiveHelperStore();
@@ -741,6 +746,7 @@ describe('ScribeJudgeEngine (#4758 PR B — zero-token synthetic tests)', () => 
         const helperId = `judge-live-${req.runId}`;
         req.onHelperSpawned?.(helperId);
         queueMicrotask(() => {
+          startChatSession(helperId, 's-live');
           emitChat({
             v: 2,
             seq: 1,
@@ -834,6 +840,7 @@ describe('ScribeJudgeEngine (#4758 PR B — zero-token synthetic tests)', () => 
     expect(spawnTimer).toBeDefined();
 
     // First turn_started arrives after boot -> clears spawn timer and arms a fresh 5s usage timer.
+    startChatSession('judge-boot-1', 's-boot');
     emitChat({
       v: 2,
       seq: 1,
@@ -854,6 +861,41 @@ describe('ScribeJudgeEngine (#4758 PR B — zero-token synthetic tests)', () => 
     const bootRes = await bootPromise;
     expect(bootRes.status).toBe('budget_exceeded');
     expect(bootRes.error).toBe('usage_unreported_timeout');
+  });
+
+  it('counts a repeated turn once and takes the larger of turn sum and session total through the shared meter (#5471)', async () => {
+    const engine = new ScribeJudgeEngine(makeDeps({
+      launchJudgeHelper: async (req) => {
+        const helperId = `judge-meter-${req.runId}`;
+        req.onHelperSpawned?.(helperId);
+        startChatSession(helperId, 's-meter');
+        const event = { v: 2 as const, agentId: helperId, sessionId: 's-meter', ts: clockNow };
+        const turn = (turnId: string, input: number, output: number) => {
+          emitChat({ ...event, seq: 1, turnId, type: 'turn_started', data: { trigger: 'system' } });
+          emitChat({ ...event, seq: 2, turnId, type: 'usage', data: { scope: 'turn', tokens: { input, output } } });
+          const ended: ChatEvent = { ...event, seq: 3, turnId, type: 'turn_ended', data: { stopReason: 'end_turn', usage: { input, output } } };
+          emitChat(ended);
+          emitChat(ended);
+        };
+        turn('t-1', 900, 150);
+        turn('t-2', 300, 50);
+        // Cumulative for the same two turns: never added to their sum.
+        emitChat({ ...event, seq: 4, type: 'usage', data: { scope: 'session', threadId: 'main', tokens: { input: 1_000, output: 200 } } });
+        return { helperAgentId: helperId, completed: true, output: { headline: 'Done', summary: 'Measured.', proposals: [] } };
+      },
+    }));
+
+    const res = await engine.runSynthesis({
+      initiator: 'mcp_agent',
+      callerAgentId: 'dispatcher',
+      budget: { maxTokens: 5_000, maxDurationMs: 60_000 },
+    });
+
+    expect(res.status).toBe('completed');
+    expect(res.tokenCapEnforced).toBe(true);
+    expect(res.spend.inputTokens).toBe(1_200);
+    expect(res.spend.outputTokens).toBe(200);
+    expect(res.spend.totalKnownTokens).toBe(1_400);
   });
 
   it('validates shadow inputs with ScribeSynthesisInvalidInputError and blinds shadow hypothesis text before reaching judge (#4897 review #12)', async () => {
