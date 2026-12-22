@@ -19,6 +19,8 @@ import type { ChatEvent } from '../../shared/chat';
 import type { PendingPermissionInfo } from '../../shared/permission-types';
 import { usePendingPermissionStore } from './pendingPermissionStore';
 import { isRecord } from '../../shared/records';
+import type { CanvasChange } from '../../shared/canvas-change';
+import { remoteCanvasAfterChange } from './remote-canvas';
 
 // Retained across reconnects and listener reinstallations, never hydrated from snapshots.
 const seenGrantAttention = new Set<string>();
@@ -1126,7 +1128,8 @@ export function initAnnexClientListener(): () => void {
     } else if (type === 'pty:data') {
       const p = payload as { agentId: string; data: string; seq?: number };
       enqueuePtyData(satelliteId, p.agentId, p.data, typeof p.seq === 'number' ? p.seq : undefined);
-    } else if (type === 'hook:event') {
+    } else if (type === 'hook:event' || type === 'structured:event') {
+      // Only satellites on versions before structured mode was removed send structured:event.
       if (!isConnectedSatellite(satelliteId)) return;
       // Agent detailed status update (pre_tool, post_tool, etc.)
       const p = payload as { agentId: string; event: unknown; detailedStatus?: import('../../shared/types').AgentDetailedStatus };
@@ -1159,23 +1162,6 @@ export function initAnnexClientListener(): () => void {
       // Its run state too, so a durable chat agent that slept there shows asleep here (a lead's Dispatcher, #3352).
       if (agentId && p.status && ['running', 'sleeping', 'waking', 'error', 'creating', 'spawning'].includes(p.status)) {
         useRemoteProjectStore.getState().updateRemoteAgentRunState(satelliteId, agentId, p.status as AgentStatus);
-      }
-    } else if (type === 'structured:event') {
-      if (!isConnectedSatellite(satelliteId)) return;
-      // Sent only by satellites on versions before structured mode was removed.
-      const p = payload as { agentId: string; event: unknown; detailedStatus?: import('../../shared/types').AgentDetailedStatus };
-      if (p.agentId && p.detailedStatus) {
-        throttledHookUpdate(satelliteId, p.agentId, p.detailedStatus);
-        const event = p.event as { kind?: string; toolName?: string };
-        if (event && ['stop', 'tool_error', 'permission_request'].includes(event.kind ?? '')) {
-          const satellite = useAnnexClientStore.getState().satellites.find((sat) => sat.id === satelliteId);
-          if (satellite?.state === 'connected') {
-            const agent = Object.values(satellite.snapshot?.agents ?? {}).flat().find((a) => a.id === p.agentId);
-            useNotificationStore.getState().checkAndNotify(`${agent?.name ?? p.agentId} @ ${satellite.alias}`,
-              event.kind!, event.toolName, namespacedAgentId(satelliteId, p.agentId),
-              agent?.projectId ? namespacedProjectId(satelliteId, agent.projectId) : undefined);
-          }
-        }
       }
     } else if (type === 'agent:woken') {
       if (!isConnectedSatellite(satelliteId)) return;
@@ -1222,163 +1208,20 @@ export function initAnnexClientListener(): () => void {
         satellitePtyExitBus.emit(satelliteId, agentId, p.exitCode ?? -1);
       }
     } else if (type === 'canvas:state') {
-      const p = payload as { projectId?: string | null; state?: unknown; scope?: string };
-      if (p.state && (p.projectId || p.scope === 'global')) {
-        const isAppLevel = !p.projectId || p.scope === 'global';
-        const nsProjId = isAppLevel ? '' : `remote||${satelliteId}||${p.projectId}`;
-        const cs = p.state as {
-          canvasId: string; views: unknown[]; viewport: unknown;
-          nextZIndex: number; zoomedViewId: string | null;
-          selectedViewId?: string | null; name: string;
-          allCanvasTabs?: Array<{ id: string; name: string }>;
-          activeCanvasId?: string;
-          wireDefinitions?: Array<{
-            agentId: string; targetId: string; targetKind: string; label: string;
-            agentName?: string; targetName?: string; projectName?: string;
-            instructions?: Record<string, string>; disabledTools?: string[];
-          }>;
-          zoneWireDefinitions?: Array<{
-            id: string; sourceZoneId: string; targetId: string;
-            targetType: 'zone' | 'agent' | 'group-project' | 'browser';
-          }>;
-        };
-
-        // Re-namespace agent/project IDs in views — the satellite stores
-        // original IDs but the controller needs namespaced IDs to resolve
-        // remote agents from its store.
-        const namespacedViews = (cs.views as any[]).map((v: any) => {
-          const patched = { ...v };
-          if (patched.agentId && typeof patched.agentId === 'string' && !patched.agentId.startsWith('remote||')) {
-            patched.agentId = `remote||${satelliteId}||${patched.agentId}`;
-          }
-          if (patched.projectId && typeof patched.projectId === 'string' && !patched.projectId.startsWith('remote||')) {
-            patched.projectId = `remote||${satelliteId}||${patched.projectId}`;
-          }
-          if (patched.metadata && typeof patched.metadata === 'object') {
-            const meta = { ...patched.metadata };
-            if (meta.agentId && typeof meta.agentId === 'string' && !meta.agentId.startsWith('remote||')) {
-              meta.agentId = `remote||${satelliteId}||${meta.agentId}`;
-            }
-            if (meta.projectId && typeof meta.projectId === 'string' && !meta.projectId.startsWith('remote||')) {
-              meta.projectId = `remote||${satelliteId}||${meta.projectId}`;
-            }
-            if (meta.groupProjectId && typeof meta.groupProjectId === 'string' && !meta.groupProjectId.startsWith('remote||')) {
-              meta.groupProjectId = `remote||${satelliteId}||${meta.groupProjectId}`;
-            }
-            patched.metadata = meta;
-          }
-          return patched;
-        });
-
-        // Re-namespace agent/target IDs in wire definitions so wires resolve
-        // correctly on the controller using namespaced agent IDs.
-        const namespacedWires = cs.wireDefinitions?.map((w) => {
-          const patched = { ...w };
-          if (patched.agentId && !patched.agentId.startsWith('remote||')) {
-            patched.agentId = `remote||${satelliteId}||${patched.agentId}`;
-          }
-          if (patched.targetId && !patched.targetId.startsWith('remote||')) {
-            patched.targetId = `remote||${satelliteId}||${patched.targetId}`;
-          }
-          return patched;
-        });
-
-        // Re-namespace zone wires. Source is always a zone view id (view ids are
-        // not namespaced). The target is namespaced only when it is an agent or
-        // group-project id — those are namespaced in remoteAgents/view metadata;
-        // zone/browser targets are view ids and stay verbatim.
-        const ns = (id: string) => id.startsWith('remote||') ? id : `remote||${satelliteId}||${id}`;
-        const namespacedZoneWires = cs.zoneWireDefinitions?.map((w) => {
-          const patched = { ...w };
-          if (patched.targetType === 'agent' || patched.targetType === 'group-project') {
-            patched.targetId = ns(patched.targetId);
-          }
-          return patched;
-        });
-
-        // Helper to route canvas data to the correct store based on scope.
-        // Deferred via requestIdleCallback to avoid blocking the event loop
-        // with deep object cloning during rapid canvas:state bursts.
-        const commitCanvasData = (data: { canvases: unknown[]; activeCanvasId: string; wireDefinitions?: unknown[]; zoneWireDefinitions?: unknown[] }) => {
-          const commit = () => {
-            if (isAppLevel) {
-              useRemoteProjectStore.getState().updateRemoteAppCanvasState(satelliteId, data);
-            } else {
-              useRemoteProjectStore.getState().updateRemoteCanvasState(nsProjId, data);
-            }
-          };
-          if (typeof requestIdleCallback === 'function') {
-            requestIdleCallback(commit);
+      const { projectId, scope, state: change } = payload as { projectId?: string | null; state?: CanvasChange; scope?: string };
+      if (change && (projectId || scope === 'global')) {
+        // Deferred, so a burst of changes doesn't block the page. It merges when it runs, on top of the changes before it.
+        const commit = () => {
+          const { remoteCanvasState, remoteAppCanvasState, updateRemoteCanvasState, updateRemoteAppCanvasState } = useRemoteProjectStore.getState();
+          if (!projectId || scope === 'global') {
+            updateRemoteAppCanvasState(satelliteId, remoteCanvasAfterChange(satelliteId, change, remoteAppCanvasState[satelliteId]));
           } else {
-            setTimeout(commit, 0);
+            const id = namespacedProjectId(satelliteId, projectId);
+            updateRemoteCanvasState(id, remoteCanvasAfterChange(satelliteId, change, remoteCanvasState[id]));
           }
         };
-
-        const existingStore = isAppLevel
-          ? useRemoteProjectStore.getState().remoteAppCanvasState[satelliteId]
-          : useRemoteProjectStore.getState().remoteCanvasState[nsProjId];
-        const existing = existingStore as { canvases: any[]; activeCanvasId: string; wireDefinitions?: unknown[]; zoneWireDefinitions?: unknown[] } | undefined;
-
-        if (cs.allCanvasTabs) {
-          // Full tab metadata available — build complete canvas list.
-          // Use full data for the canvas that changed, stub data for others.
-          const canvases = cs.allCanvasTabs.map((tab) => {
-            if (tab.id === cs.canvasId) {
-              return {
-                id: cs.canvasId,
-                name: cs.name,
-                views: namespacedViews,
-                viewport: cs.viewport,
-                nextZIndex: cs.nextZIndex,
-                zoomedViewId: cs.zoomedViewId,
-                selectedViewId: cs.selectedViewId ?? null,
-              };
-            }
-            // Preserve existing data for other tabs if we have it
-            const prev = existing?.canvases?.find((c: any) => c.id === tab.id);
-            return prev || { id: tab.id, name: tab.name, views: [], viewport: { panX: 0, panY: 0, zoom: 1 }, nextZIndex: 0, zoomedViewId: null, selectedViewId: null };
-          });
-          commitCanvasData({
-            canvases,
-            activeCanvasId: cs.activeCanvasId || cs.canvasId,
-            wireDefinitions: namespacedWires,
-            zoneWireDefinitions: namespacedZoneWires,
-          });
-        } else if (existing) {
-          // No tab metadata — merge single canvas into existing state
-          const canvases = [...(existing.canvases as any[])];
-          const idx = canvases.findIndex((c: any) => c.id === cs.canvasId);
-          const updated = {
-            id: cs.canvasId, name: cs.name, views: namespacedViews,
-            viewport: cs.viewport, nextZIndex: cs.nextZIndex,
-            zoomedViewId: cs.zoomedViewId,
-            selectedViewId: cs.selectedViewId ?? null,
-          };
-          if (idx >= 0) {
-            canvases[idx] = updated;
-          } else {
-            canvases.push(updated);
-          }
-          commitCanvasData({
-            canvases,
-            activeCanvasId: existing.activeCanvasId,
-            wireDefinitions: namespacedWires ?? existing.wireDefinitions,
-            zoneWireDefinitions: namespacedZoneWires ?? existing.zoneWireDefinitions,
-          });
-        } else {
-          // First canvas state for this project/app
-          commitCanvasData({
-            canvases: [{
-              id: cs.canvasId, name: cs.name, views: namespacedViews,
-              viewport: cs.viewport, nextZIndex: cs.nextZIndex,
-              zoomedViewId: cs.zoomedViewId,
-              selectedViewId: cs.selectedViewId ?? null,
-            }],
-            activeCanvasId: cs.canvasId,
-            wireDefinitions: namespacedWires,
-            zoneWireDefinitions: namespacedZoneWires,
-          });
-        }
+        if (typeof requestIdleCallback === 'function') requestIdleCallback(commit);
+        else setTimeout(commit, 0);
       }
     } else if (type === 'session:paused') {
       useAnnexClientStore.setState((state) => ({
