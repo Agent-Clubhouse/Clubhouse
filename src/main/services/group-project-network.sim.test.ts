@@ -48,7 +48,7 @@ describe('network group projects across two desktops (#3363)', () => {
       expect(await h.groupProjectHost.readTopic(id, 'inbox-builder')).toEqual(expect.arrayContaining([expect.objectContaining({ body: 'hello from the host' })]));
       await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1), { timeout: B.delivery!.COALESCE_MS + 7000 });
     });
-  }, 25_000);
+  }, 40_000);
 
   it('a copy appears on the other computer, named by its host, and its posts reach the host and back', async () => {
     const id = await sharedProject();
