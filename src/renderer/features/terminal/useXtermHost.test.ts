@@ -108,9 +108,11 @@ describe('useXtermHost', () => {
   });
 
   it('adds the view\'s own options', () => {
-    render(createElement(View, {
-      terminalOptions: () => ({ scrollback: 10_000, windowsPty: { backend: 'conpty', buildNumber: 22631 } }),
-    }));
+    const terminalOptions = (): ITerminalOptions => ({
+      scrollback: 10_000,
+      windowsPty: { backend: 'conpty', buildNumber: 22631 },
+    });
+    render(createElement(View, { terminalOptions }));
     expect(terminals()[0].initialOptions).toMatchObject({
       scrollback: 10_000,
       windowsPty: { backend: 'conpty', buildNumber: 22631 },
