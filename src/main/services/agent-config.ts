@@ -795,7 +795,11 @@ async function readConfigFileIfPresent(filePath: string, uncertain?: () => void)
 const chatTipUncertainProjects = new Set<string>();
 export function isChatTipAgentReadUncertain(): boolean { return chatTipUncertainProjects.size > 0; }
 
-async function readAgentsFromDisk(projectPath: string): Promise<{ agents: DurableAgentConfig[]; uncertain: boolean; unfiled?: boolean }> {
+/** Records initialization just parsed from agents.json and checked, with the file's signature from before that read. */
+interface VerifiedRecords { agents: DurableAgentConfig[]; signature: string }
+
+/** `verified` saves reading and parsing the file again, as long as it hasn't changed since. */
+async function readAgentsFromDisk(projectPath: string, verified?: VerifiedRecords): Promise<{ agents: DurableAgentConfig[]; uncertain: boolean; unfiled?: boolean }> {
   const configPath = agentsConfigPath(projectPath);
   const backupPath = agentsBackupPath(projectPath);
 
@@ -812,10 +816,11 @@ async function readAgentsFromDisk(projectPath: string): Promise<{ agents: Durabl
   // This status belongs to the snapshot, and is committed only if it wins the cache race.
   let storageUncertain = false;
   const markUncertain = () => { uncertain = true; storageUncertain = true; };
-  const mainRaw = await readConfigFileIfPresent(configPath, markUncertain);
+  const known = verified && await agentsFileSignature(projectPath) === verified.signature ? verified.agents : null;
+  const mainRaw = known ? '' : await readConfigFileIfPresent(configPath, markUncertain);
   if (mainRaw !== null) {
     try {
-      const parsed: unknown = JSON.parse(mainRaw);
+      const parsed: unknown = known ?? JSON.parse(mainRaw);
       if (Array.isArray(parsed)) {
         const valid = parsed.filter(isAgentRecord);
         if (valid.length > 0 || parsed.length === 0) {
@@ -829,10 +834,7 @@ async function readAgentsFromDisk(projectPath: string): Promise<{ agents: Durabl
             });
           }
           appLog('core:agent-config', 'info', `Loaded ${agents.length} agent(s) from disk`, {
-            meta: {
-              configPath,
-              agents: agents.map((a) => ({ id: a.id, name: a.name, hasWorktree: !!a.worktreePath })),
-            },
+            meta: { configPath },
           });
         } else {
           // Non-empty but every record is invalid (e.g. `[null]`) — this is
@@ -1126,7 +1128,7 @@ async function writeAgentsToDiskWithOptions(
   }
 
   appLog('core:agent-config', 'info', `Wrote ${agents.length} agent(s) to disk`, {
-    meta: { configPath, agentIds: agents.map((a) => a.id), skippedBackup: skipBackup },
+    meta: { configPath, skippedBackup: skipBackup },
   });
 }
 
@@ -1535,11 +1537,11 @@ function exposeAgents(entry: CacheEntry): DurableAgentConfig[] {
   }
   return entry.agents;
 }
-async function readAgents(projectPath: string): Promise<DurableAgentConfig[]> {
+async function readAgents(projectPath: string, verified?: VerifiedRecords): Promise<DurableAgentConfig[]> {
   let entry = configCache.get(projectPath);
   if (!entry) {
     const identity = await projectIdentity(projectPath);
-    const disk = await readAgentsFromDisk(projectPath);
+    const disk = await readAgentsFromDisk(projectPath, verified);
     const diskAgents = disk.agents;
     // A concurrent read may have populated the cache while we were awaiting.
     const existing = configCache.get(projectPath);
@@ -1569,7 +1571,7 @@ async function readAgents(projectPath: string): Promise<DurableAgentConfig[]> {
     syncAgentIdClaims(identity, agents);
     ensureConfigWatcher(projectPath);
     appLog('core:agent-config', 'info', `Cache initialized with ${agents.length} agent(s)`, {
-      meta: { projectPath, agentIds: agents.map((a) => a.id) },
+      meta: { projectPath },
     });
     // A creation left 'creating' by an earlier run was interrupted by a quit (#2226).
     scheduleCreationRecovery(projectPath, agents);
@@ -1861,7 +1863,9 @@ export function initializeDurableProject(projectPath: string, turn?: Promise<voi
     // An already active project's local edits are authoritative until flush.
     // Initialization must not turn a passive waiter into a persistence barrier.
     if (pending?.dirty || pending?.pendingFlush) return;
+    let verified: VerifiedRecords | undefined;
     if (!pending?.dirty && !pending?.pendingFlush) {
+      const signature = await agentsFileSignature(projectPath);
       let raw: string;
       try { raw = await fsp.readFile(agentsConfigPath(projectPath), 'utf-8'); }
       catch (err) {
@@ -1879,8 +1883,9 @@ export function initializeDurableProject(projectPath: string, turn?: Promise<voi
         if (policies.has(agent.id) && policies.get(agent.id) !== policy) throw new Error('Duplicate agent records disagree about access. Repair .clubhouse/agents.json before starting an agent.');
         policies.set(agent.id, policy);
       }
+      if (signature && signature !== 'missing') verified = { agents: parsed, signature };
     }
-    await readAgents(projectPath);
+    await readAgents(projectPath, verified);
     await creationRecoveries.get(projectPath);
     await flushAgentConfig(projectPath);
   })();

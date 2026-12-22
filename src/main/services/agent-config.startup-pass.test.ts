@@ -9,6 +9,8 @@ import * as path from 'path';
 
 /** Folders whose files don't answer until released. */
 const stalled = vi.hoisted(() => new Map<string, Promise<void>>());
+/** Paths read so far, and what to do right after a path's first read. */
+const reads = vi.hoisted(() => ({ paths: [] as string[], afterFirst: new Map<string, () => void>() }));
 
 vi.mock('fs', async (importOriginal) => ({
   ...await importOriginal<typeof import('fs')>(),
@@ -19,7 +21,12 @@ vi.mock('fs/promises', async (importOriginal) => {
   const real = await importOriginal<typeof import('fs/promises')>();
   const readFile = async (...args: Parameters<typeof real.readFile>) => {
     for (const [dir, released] of stalled) if (String(args[0]).startsWith(dir)) await released;
-    return real.readFile(...args);
+    const file = String(args[0]);
+    const content = await real.readFile(...args);
+    reads.paths.push(file);
+    reads.afterFirst.get(file)?.();
+    reads.afterFirst.delete(file);
+    return content;
   };
   return { ...real, readFile };
 });
@@ -66,11 +73,37 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   stalled.clear();
+  reads.paths.length = 0;
+  reads.afterFirst.clear();
   clearAgentConfigCache();
   for (const dir of made.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
 describe('start-up initialization behind the window (#4460)', () => {
+  it('reads and parses the agents file once', async () => {
+    const dir = project([record]);
+    const file = path.join(dir, '.clubhouse', 'agents.json');
+    const parse = vi.spyOn(JSON, 'parse');
+
+    await initializeDurableProjects([{ path: dir }]);
+
+    const text = fs.readFileSync(file, 'utf-8');
+    expect(parse.mock.calls.filter(([raw]) => raw === text)).toHaveLength(1);
+    parse.mockRestore();
+    expect(reads.paths.filter((read) => read === file)).toHaveLength(1);
+    expect(await listDurable(dir)).toMatchObject([{ id: record.id, name: 'saved' }]);
+  });
+
+  it('reads the agents file again when it changed after it was checked', async () => {
+    const dir = project([record]);
+    const file = path.join(dir, '.clubhouse', 'agents.json');
+    reads.afterFirst.set(file, () => fs.writeFileSync(file, JSON.stringify([{ ...record, name: 'renamed by hand' }])));
+
+    await initializeDurableProjects([{ path: dir }]);
+
+    expect(await listDurable(dir)).toMatchObject([{ id: record.id, name: 'renamed by hand' }]);
+  });
+
   it('holds reads and recovery checks of a project still waiting its turn', async () => {
     const first = project([]);
     // Duplicate records are normalized by initialization, not offered for recovery.
