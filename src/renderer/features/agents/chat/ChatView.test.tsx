@@ -1335,6 +1335,8 @@ describe('ChatView (store-bound)', () => {
     await renderSettled(<ChatView agent={{ ...agent, projectId: DISPATCHER_PROJECT_ID }} />);
     expect(screen.getByLabelText('Message')).toHaveAttribute('aria-placeholder', 'Loading the session…');
     expect(screen.queryByTestId(/^dispatcher-intro/)).not.toBeInTheDocument();
+    expect(screen.getByTestId('chat-stream')).toHaveTextContent('Loading the session…');
+    expect(screen.queryByText(/No messages yet/)).not.toBeInTheDocument();
     await act(async () => finish(events));
     await screen.findByTestId('chat-turn-footer');
     expect(screen.getByLabelText('Message')).toHaveAttribute('aria-placeholder', expect.stringMatching(/^Message /));

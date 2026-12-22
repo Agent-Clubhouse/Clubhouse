@@ -622,6 +622,7 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
             announce={context !== 'canvas'}
             onShowEarlier={onShowEarlier}
             debugMarks={debugMarks}
+            emptyMessage={loading ? 'Loading the session…' : undefined}
             emptyState={dispatcherIntro}
           />
           </InlineQuestionContext.Provider>
