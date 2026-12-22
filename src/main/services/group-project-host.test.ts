@@ -95,8 +95,11 @@ it('marks the board changed for every kind of board write, and for none that did
   const posted: string[] = [];
   const post = async () => { posted.push((await groupProjectHost.post(id, 'Lead', 'general', 'hello')).id); };
   expect(await marked(post)).toBe(true);
-  expect(await marked(() => groupProjectHost.setTopicProtected(id, 'general', true))).toBe(true);
+  // A new group project's general channel is already protected.
   expect(await marked(() => groupProjectHost.setTopicProtected(id, 'general', true))).toBe(false);
+  expect(await marked(() => groupProjectHost.setTopicProtected(id, 'general', false))).toBe(true);
+  expect(await marked(() => groupProjectHost.setTopicProtected(id, 'general', false))).toBe(false);
+  expect(await marked(() => groupProjectHost.setTopicProtected(id, 'general', true))).toBe(true);
   expect(await marked(() => groupProjectHost.setTopicProtected(id, 'general', false))).toBe(true);
   expect(await marked(() => groupProjectHost.deleteMessage(id, 'general', posted[0]))).toBe(true);
   expect(await marked(() => groupProjectHost.deleteMessage(id, 'general', 'msg_missing'))).toBe(false);

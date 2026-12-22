@@ -27,6 +27,8 @@ const setHost = (extra: Partial<SatelliteConnection>) => act(() => {
   }] });
 });
 const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+/** One act per interval: React renders once per act, so ticks sharing one would share a single read. */
+const intervals = async (count: number) => { for (let i = 0; i < count; i++) await wait(ROSTER_REREAD_MS); };
 const tell = (ids: ChangedGroupIds) => act(async () => { for (const listener of listeners) listener(ids); await vi.advanceTimersByTimeAsync(0); });
 const aged = (view: GroupProjectRosterView | null) => {
   if (view?.status !== 'available') throw new Error('No roster');
@@ -83,7 +85,7 @@ describe('useGroupRoster (#5470)', () => {
     getRoster.mockImplementation(async () => old);
     const { result } = renderHook(() => useGroupRoster('gp1', null));
     await wait(0);
-    await wait(4 * ROSTER_REREAD_MS);
+    await intervals(4);
     expect(getRoster).toHaveBeenCalledTimes(5);
     expect(aged(result.current)).toBe(true);
   });
@@ -97,7 +99,7 @@ describe('useGroupRoster (#5470)', () => {
     setHost({ state: 'disconnected' });
     await wait(0);
     expect(getRoster).toHaveBeenCalledTimes(1);
-    await wait(2 * ROSTER_REREAD_MS);
+    await intervals(2);
     expect(getRoster).toHaveBeenCalledTimes(3);
 
     getRoster.mockClear();

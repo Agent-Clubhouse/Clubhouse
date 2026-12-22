@@ -88,7 +88,6 @@ const renderLocalCard = () => render(
     metadata={{ groupProjectId: GP }}
     onUpdateMetadata={() => {}}
     size={{ width: 300, height: 200 }}
-    {...({} as never)}
   />,
 );
 

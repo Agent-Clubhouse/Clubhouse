@@ -462,7 +462,16 @@ describe('annex-server group project routes, snapshot richness, and broadcasts',
   // ── Real-time WebSocket broadcasts ──
 
   describe('group change events (#5470)', () => {
-    afterEach(() => resetGroupChangeSignalForTests());
+    afterEach(() => { resetGroupChangeSignalForTests(); vi.useRealTimers(); });
+
+    /** The signal's own clock, once the server is up on real timers. Leaves intervals and sockets real. */
+    const holdSignalClock = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const socket = (fingerprint?: string) => {
+      const ws = Object.assign(new EventEmitter(), { readyState: 1, send: vi.fn(), ping: vi.fn(), close: vi.fn() });
+      if (fingerprint) annexServer._testing.wsPeerFingerprints.set(ws as never, fingerprint);
+      annexServer._testing.wss!.clients.add(ws as never);
+      return ws;
+    };
 
     it('go only to a desktop that agreed to them; an older one and a phone get no new frame', async () => {
       const agreed = 'aa:aa', older = 'bb:bb';
@@ -470,26 +479,24 @@ describe('annex-server group project routes, snapshot richness, and broadcasts',
       const compare = vi.spyOn(groupProjectRoster, 'changedForReaders').mockResolvedValueOnce([]).mockResolvedValue(['gp_live']);
       resetGroupChangeSignalForTests();
       await startAndPair();
-      const socket = (fingerprint?: string) => {
-        const ws = Object.assign(new EventEmitter(), { readyState: 1, send: vi.fn(), ping: vi.fn(), close: vi.fn() });
-        if (fingerprint) annexServer._testing.wsPeerFingerprints.set(ws as never, fingerprint);
-        annexServer._testing.wss!.clients.add(ws as never);
-        return ws;
-      };
+      holdSignalClock();
       const newer = socket(agreed), old = socket(older), phone = socket();
       const frames = (ws: ReturnType<typeof socket>) => ws.send.mock.calls.map(([raw]) => JSON.parse(raw as string) as { type: string; payload: unknown });
       const changes = (ws: ReturnType<typeof socket>) => frames(ws).filter(({ type }) => type === 'bulletin:changed' || type === 'group-project:roster-changed');
       const board = { type: 'bulletin:changed', payload: { projectIds: ['gp_live'] } };
 
       markBoardChanged(['gp_live']);
-      await vi.waitFor(() => expect(changes(newer)).toEqual([board]));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(changes(newer)).toEqual([board]);
 
       // The first roster comparison finds nothing readers don't have, so nothing is sent.
       markRosterChanged(null);
+      await vi.advanceTimersByTimeAsync(100);
       await vi.waitFor(() => expect(compare).toHaveBeenCalledExactlyOnceWith(null));
       expect(changes(newer)).toEqual([board]);
       markRosterChanged(['gp_live']);
-      await vi.waitFor(() => expect(changes(newer)).toEqual([board, { type: 'group-project:roster-changed', payload: { projectIds: ['gp_live'] } }]), { timeout: 8_000 });
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.waitFor(() => expect(changes(newer)).toEqual([board, { type: 'group-project:roster-changed', payload: { projectIds: ['gp_live'] } }]));
       expect(changes(old)).toEqual([]);
       expect(changes(phone)).toEqual([]);
 
@@ -497,15 +504,23 @@ describe('annex-server group project routes, snapshot richness, and broadcasts',
       const message: BulletinMessage = { id: 'msg_1', sender: 'a', topic: 'general', body: 'hi', timestamp: '2026-01-02T00:00:00.000Z' };
       onBulletinMessageCb!('gp_live', message);
       for (const ws of [newer, old, phone]) expect(frames(ws)).toContainEqual({ type: 'bulletin:message', payload: { projectId: 'gp_live', message } });
-    }, 15_000);
+    });
 
     it('compares no roster while no agreed desktop is connected', async () => {
       const compare = vi.spyOn(groupProjectRoster, 'changedForReaders').mockResolvedValue([]);
       resetGroupChangeSignalForTests();
       await startAndPair();
-      markRosterChanged(null);
-      await new Promise((resolve) => setTimeout(resolve, 200));
-      expect(compare).not.toHaveBeenCalled();
+      holdSignalClock();
+      socket('bb:bb');
+      markRosterChanged(['before']);
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      // Once one connects, only the change after it is compared.
+      vi.spyOn(annexControl, 'peerAgreedFeature').mockImplementation((fp) => fp === 'aa:aa');
+      socket('aa:aa');
+      markRosterChanged(['after']);
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.waitFor(() => expect(compare).toHaveBeenCalledExactlyOnceWith(['after']));
     });
   });
 
