@@ -138,6 +138,7 @@ import {
 } from './auto-migrate';
 
 let root: string;
+const dir = (id: string) => path.join(h.stateDir, 'before-managed', id);
 let service: ManagedAgentsService;
 
 function agent(projectPath: string, id: string, over: Partial<DurableAgentConfig> = {}): DurableAgentConfig {
@@ -600,8 +601,6 @@ describe('the startup pass (D59)', () => {
 });
 
 describe('switched once, by hand or on its own (#2901)', () => {
-  const dir = (id: string) => path.join(h.stateDir, 'before-managed', id);
-
   it('an agent switched by hand and then Stop managing is never switched on its own, and its backup stays', async () => {
     h.clubhouseMode.add('alpha');
     agent('alpha', 'ada');
