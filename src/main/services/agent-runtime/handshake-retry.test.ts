@@ -4,8 +4,9 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { DurableAgentConfig } from '../../../shared/types';
+import type { ChatDriverId, ChatRuntimeSettings } from '../../../shared/chat';
 import type { OrchestratorProvider } from '../../orchestrators';
-const state = vi.hoisted(() => ({ agents: [] as DurableAgentConfig[], projects: [] as { path: string }[], binary: '', prefix: '', env: { SAFE: 'synthetic' }, mode: { mode: 'chat' } as { mode: 'chat' | 'terminal'; driver?: 'codex_app_server' | 'copilot_sdk' | 'copilot_acp' }, active: undefined as unknown, registry: { generation: 0, pending: false }, defaults: { generation: 0, pending: false }, configGeneration: 0 }));
+const state = vi.hoisted(() => ({ agents: [] as DurableAgentConfig[], projects: [] as { path: string }[], binary: '', prefix: '', env: { SAFE: 'synthetic' }, chatOn: true, chat: {} as ChatRuntimeSettings, active: undefined as unknown, registry: { generation: 0, pending: false }, defaults: { generation: 0, pending: false }, configGeneration: 0 }));
 vi.mock('node:fs', async (actual) => {
   const real = await actual<typeof import('node:fs')>();
   return { ...real, lstatSync: vi.fn(real.lstatSync), fstatSync: vi.fn(real.fstatSync), openSync: vi.fn(real.openSync) };
@@ -20,11 +21,7 @@ vi.mock('../agent-system', () => ({
   resolveOrchestrator: vi.fn(async (_p: string, provider?: string) => ({ id: provider || 'codex-cli', getBinaryPath: () => state.binary }) as OrchestratorProvider),
   resolveCommandPrefix: vi.fn(async () => state.prefix),
 }));
-vi.mock('../chat-runtime-settings', () => ({
-  isChatEnabled: () => true,
-  getSettings: () => ({ 'claude-code': state.mode, 'codex-cli': state.mode, 'copilot-cli': state.mode }),
-  resolveRuntimeMode: () => state.mode,
-}));
+vi.mock('../chat-runtime-settings', () => ({ isChatEnabled: () => state.chatOn, getSettings: vi.fn(() => state.chat) }));
 vi.mock('./chat-spawn', () => ({ chatLaunchEnvironment: vi.fn(() => state.env) }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 import { MAX_HANDSHAKE_INPUT_BYTES, retryAgentHandshake } from './handshake-retry';
@@ -33,6 +30,7 @@ import { clearChatDrivers, registerChatDriver } from './chat-drivers';
 import { clearDriverHealth, driverHealthKey, driverPausedReason, probeDriver, recordDriverFailure, DRIVER_FAILURE_THRESHOLD } from './chat-driver-health';
 import { resolveCommandPrefix, resolveOrchestrator } from '../agent-system';
 import { chatLaunchEnvironment } from './chat-spawn';
+import { getSettings } from '../chat-runtime-settings';
 import { withAgentActivity } from '../agent-transition';
 let dir: string, script: string, driver: FakeChatDriver;
 const key = () => driverHealthKey(driver, state.binary, state.env, state.prefix);
@@ -42,7 +40,7 @@ beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-2851-')); script = path.join(dir, 'init.sh');
   state.binary = path.join(dir, 'fake-cli'); fs.writeFileSync(state.binary, 'synthetic binary; never executed'); fs.writeFileSync(script, 'broken');
   state.registry = { generation: 0, pending: false }; state.defaults = { generation: 0, pending: false }; state.configGeneration = 0;
-  state.prefix = `. "${script}"`; state.mode = { mode: 'chat' }; state.env = { SAFE: 'synthetic' }; state.active = undefined;
+  state.prefix = `. "${script}"`; state.chatOn = true; state.chat = {}; state.env = { SAFE: 'synthetic' }; state.active = undefined;
   state.projects = [{ path: dir }]; state.agents = [{ id: 'a', name: 'test', color: 'blue', createdAt: '', worktreePath: dir, orchestrator: 'codex-cli' }];
   driver = new FakeChatDriver('codex_app_server', 'codex-cli');
   driver.probe = vi.fn(async () => ({ handshakeOk: fs.readFileSync(script, 'utf8') === 'repaired', capabilities: driver.capabilities, cliVersion: '0.166.0', error: 'synthetic prefix failed' }));
@@ -53,7 +51,6 @@ describe('explicit scoped handshake retry', () => {
   it('does not probe the Copilot SDK selection through another provider\'s driver', async () => {
     clearChatDrivers();
     state.agents[0].orchestrator = 'copilot-cli';
-    state.mode = { mode: 'chat', driver: 'copilot_sdk' };
     const other = new FakeChatDriver('codex_app_server', 'codex-cli');
     const probe = vi.spyOn(other, 'probe');
     registerChatDriver(other);
@@ -235,10 +232,45 @@ describe('explicit scoped handshake retry', () => {
   it('refuses unknown/mismatched targets or disabled chat without probing', async () => {
     expect((await retryAgentHandshake(dir, 'unknown')).status).toBe('cannot_probe');
     expect((await retryAgentHandshake('/unregistered', 'a')).status).toBe('cannot_probe');
-    state.mode = { mode: 'terminal' }; expect((await retryAgentHandshake(dir, 'a')).status).toBe('cannot_probe');
-    state.mode = { mode: 'chat' }; state.active = { projectPath: '/other', orchestrator: 'codex-cli' };
+    state.chat = { 'codex-cli': { mode: 'terminal' } }; expect((await retryAgentHandshake(dir, 'a')).status).toBe('cannot_probe');
+    state.chat = {}; state.active = { projectPath: '/other', orchestrator: 'codex-cli' };
     expect((await retryAgentHandshake(dir, 'a')).status).toBe('cannot_probe'); expect(driver.probe).not.toHaveBeenCalled();
     expect(resolveOrchestrator).toHaveBeenCalled();
+  });
+  it('does not read the per-CLI settings with Chat off, even over an agent Chat override', async () => {
+    state.chatOn = false; state.agents[0].runtimeMode = 'chat'; state.chat = { 'codex-cli': { mode: 'chat' } };
+    expect(await retryAgentHandshake(dir, 'a')).toMatchObject({ status: 'cannot_probe', message: 'Chat is off for this agent. No handshake was requested.' });
+    expect(getSettings).not.toHaveBeenCalled(); expect(driver.probe).not.toHaveBeenCalled();
+  });
+  it.each([
+    { override: 'chat' as const, saved: 'terminal' as const, status: 'failed' },
+    { override: 'terminal' as const, saved: 'chat' as const, status: 'cannot_probe' },
+    { override: undefined, saved: 'chat' as const, status: 'failed' },
+    { override: undefined, saved: 'terminal' as const, status: 'cannot_probe' },
+  ])('prefers the agent override ($override) to the per-CLI setting ($saved)', async ({ override, saved, status }) => {
+    state.agents[0].runtimeMode = override; state.chat = { 'codex-cli': { mode: saved } };
+    expect((await retryAgentHandshake(dir, 'a')).status).toBe(status);
+    expect(getSettings).toHaveBeenCalled();
+  });
+  it('probes the fixed Copilot SDK driver over a different saved driver', async () => {
+    const retired = 'copilot_acp' as ChatDriverId;
+    state.agents[0].orchestrator = 'copilot-cli'; state.chat = { 'copilot-cli': { mode: 'chat', driver: retired } };
+    const sdk = new FakeChatDriver('copilot_sdk', 'copilot-cli'), acp = new FakeChatDriver(retired, 'copilot-cli');
+    const sdkProbe = vi.spyOn(sdk, 'probe'), acpProbe = vi.spyOn(acp, 'probe');
+    registerChatDriver(acp); registerChatDriver(sdk);
+    expect(await retryAgentHandshake(dir, 'a')).toMatchObject({ driver: 'copilot_sdk' });
+    expect(sdkProbe).toHaveBeenCalledTimes(1); expect(acpProbe).not.toHaveBeenCalled();
+  });
+  it.each(['chat_off', 'agent_mode', 'saved_mode', 'saved_driver'])('discards the result when %s changes mid-handshake', async (change) => {
+    pause(); const original = key(); let finish!: () => void; const wait = new Promise<void>((r) => { finish = r; });
+    driver.probe = vi.fn(async () => { await wait; return { handshakeOk: true, capabilities: driver.capabilities }; });
+    const check = retryAgentHandshake(dir, 'a'); await vi.waitFor(() => expect(driver.probe).toHaveBeenCalledTimes(1));
+    // No generation or file witness moves here: only the preference itself differs.
+    if (change === 'chat_off') state.chatOn = false;
+    if (change === 'agent_mode') state.agents[0].runtimeMode = 'terminal';
+    if (change === 'saved_mode') state.chat = { 'codex-cli': { mode: 'terminal' } };
+    if (change === 'saved_driver') state.chat = { 'codex-cli': { mode: 'chat', driver: 'codex_app_server' } };
+    finish(); expect((await check).status).toBe('stale'); expect(driverPausedReason(original)).toBeTruthy();
   });
   it('enforces beforeDispatch, beforeCommit and onCommitted fences for remote parity (#4668)', async () => {
     pause();
