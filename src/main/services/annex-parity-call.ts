@@ -1,7 +1,7 @@
 /**
  * One request to another computer for something its own window can read or change, and the checks
- * its answer goes through. What that computer said never reaches an error message: a refusal is
- * reported by its status, or by a sentence of ours for a code we know.
+ * its answer goes through. A refusal is reported by its status. Nothing that computer said reaches
+ * the message unless the caller's `explain` chooses it.
  */
 export interface ParityRequest {
   method: 'GET' | 'POST' | 'PATCH' | 'DELETE';
@@ -28,13 +28,17 @@ export interface ParityCall<T> {
   /** What the answer is: "Invalid <this> from the other computer". */
   result: string;
   accepts(value: unknown): value is T;
-  /** Our own sentence for a refusal we know. */
+  /** What to say instead, for a refusal the caller knows. */
   explain?(refusal: ParityRefusal): string | undefined;
+}
+
+export function needMachine(machine: string): void {
+  if (!machine || machine.length > 256 || /[\0\r\n]/.test(machine)) throw new Error('Invalid remote host');
 }
 
 export async function parityCall<T>(request: ParityTransport, machine: string, call: ParityCall<T>): Promise<T> {
   const { method, path, body, timeoutMs = 15_000, maxResponseBytes, refused, result, accepts, explain } = call;
-  if (!machine || machine.length > 256 || /[\0\r\n]/.test(machine)) throw new Error('Invalid remote host');
+  needMachine(machine);
   const response = await request(machine, {
     method, path, ...(body !== undefined && { body, headers: { 'content-type': 'application/json' } }), timeoutMs, maxResponseBytes,
   });
@@ -49,9 +53,7 @@ export async function parityCall<T>(request: ParityTransport, machine: string, c
 }
 
 export function readParityRefusal({ status, body }: { status: number; body: Buffer }): ParityRefusal {
-  const value = parseParityJson(body);
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return { status };
-  const { error, committed, message } = value as Record<string, unknown>;
+  const { error, committed, message } = (parseParityJson(body) ?? {}) as Record<string, unknown>;
   return { status, error, committed, message };
 }
 
