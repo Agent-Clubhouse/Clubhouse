@@ -1,4 +1,5 @@
 import { useEffect, type ComponentProps } from 'react';
+import { Modal } from '../../components/Modal';
 import { lazyView } from '../../components/lazy-view';
 import { useFeedbackStore } from '../../stores/feedbackStore';
 import type { FeedbackReviewDialog as ReviewDialog } from './FeedbackReviewDialog';
@@ -8,6 +9,9 @@ export const FeedbackReviewDialog = lazyView<ComponentProps<typeof ReviewDialog>
   'the feedback dialog',
   async () => (await import('./FeedbackReviewDialog')).FeedbackReviewDialog,
   null,
+  (failure, { draft, onClose }) => (
+    <Modal open title="Send feedback" onClose={() => { void window.clubhouse.feedback.cancel(draft.draftId); onClose(); }}>{failure}</Modal>
+  ),
 );
 
 /**

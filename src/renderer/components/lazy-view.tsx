@@ -16,11 +16,13 @@ const Loading = () => (
  *
  * Only a failed load is handled here, with a way to retry. An error thrown by
  * the view itself goes to the nearest error boundary, as it would without this.
+ * A view that isn't a pane says where its failure goes with `placeFailure`.
  */
 export function lazyView<P extends object>(
   name: string,
   load: () => Promise<ComponentType<P>>,
   fallback: ReactNode = <Loading />,
+  placeFailure: (failure: ReactNode, props: P) => ReactNode = (failure) => failure,
 ): LazyView<P> {
   let View: ComponentType<P> | null = null;
   const preload = async () => { View ??= await load(); };
@@ -43,11 +45,12 @@ export function lazyView<P extends object>(
 
     if (View) return <View {...props} />;
     if (!failed) return <>{fallback}</>;
-    return (
+    return placeFailure(
       <div role="alert" className="flex flex-col items-center justify-center gap-2 h-full text-ctp-subtext0 text-xs">
         <span>Could not load {name}.</span>
         <button type="button" className="px-2 py-1 rounded bg-surface-1 text-ctp-text hover:bg-surface-2 cursor-pointer" onClick={() => setFailed(false)}>Try again</button>
-      </div>
+      </div>,
+      props,
     );
   }
   LazyViewHost.displayName = `LazyView(${name})`;

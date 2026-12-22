@@ -1,7 +1,8 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import React from 'react';
 import { act, render, screen, fireEvent, cleanup } from '@testing-library/react';
-import { WelcomeTour, USER_NAVIGATION_WINDOW_MS } from './WelcomeTour';
+import { WelcomeTour, WelcomeTourContent } from './LazyWelcomeTour';
+import { USER_NAVIGATION_WINDOW_MS } from './useCloseOnNavigation';
 import { openWelcomeTour, startWelcomeTourIfDue, useWelcomeTourStore } from './welcomeTourStore';
 import { findHelpTopic, HELP_LINKS, LINKS_WITHOUT_STAND_IN, openHelpLink } from './tour-actions';
 import { SCENES } from './scenes';
@@ -14,6 +15,9 @@ import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import { WELCOME_TOUR_VERSION, type WelcomeTourState } from '../../../shared/welcome-tour';
 
 const app = () => window.clubhouse.app as unknown as Record<string, unknown>;
+
+// The scenes load when the tour first opens; have them ready so tests see it at once.
+beforeAll(async () => { await WelcomeTourContent.preload(); });
 
 let saved: WelcomeTourState[];
 let stored: { state: WelcomeTourState; unreadable: boolean };
