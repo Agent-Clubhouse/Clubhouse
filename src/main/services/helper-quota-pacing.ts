@@ -37,10 +37,9 @@ export {
   PACING_URGENT_END_OF_WEEK_MS,
 };
 
-import { SAME_RESET_TOLERANCE_MS } from '../../shared/quota-pace';
+import { QuotaReadingSeries } from './quota-reading-series';
 
 const AUTO_WEEK_MS = 7 * 24 * 60 * 60_000;
-const RESET_TOLERANCE_MS = SAME_RESET_TOLERANCE_MS;
 const RATIO_HALF_LIFE_MS = 14 * 24 * 60 * 60_000;
 const RATIO_RETENTION_MS = PACING_COHORT_RETENTION_MS;
 const MAX_PAIRS_PER_COHORT = PACING_MAX_PAIRS;
@@ -68,7 +67,6 @@ interface CohortState {
   provider: string;
   plan: string;
   modelGroup: string;
-  last?: ReadingSnapshot;
   pairs: DeltaPair[];
   touchedAtMs: number;
 }
@@ -216,6 +214,8 @@ export function hasUnusableAntigravityFiveHourBucket(provider: string, quota: Qu
 
 export class QuotaPacingTracker {
   private readonly cohorts = new Map<string, CohortState>();
+  /** Each cohort's previous weekly and 5-hour readings. Per tracker, and never persisted. */
+  private readonly readings = new QuotaReadingSeries();
 
   constructor(cohorts: readonly PersistedPacingCohort[] = [], now = Date.now()) {
     for (const cohort of normalizePacingCohorts(cohorts, now)) {
@@ -223,7 +223,7 @@ export class QuotaPacingTracker {
     }
   }
 
-  /** Last snapshots are deliberately omitted: a restart must not invent an interval across downtime. */
+  /** Last readings are deliberately omitted: a restart must not invent an interval across downtime. */
   exportCohorts(now = Date.now()): PersistedPacingCohort[] {
     this.prune(now);
     return normalizePacingCohorts([...this.cohorts.values()], now);
@@ -232,8 +232,13 @@ export class QuotaPacingTracker {
   private prune(now: number): void {
     for (const [key, state] of this.cohorts) {
       state.pairs = state.pairs.filter((p) => p.atMs <= now && p.atMs >= now - RATIO_RETENTION_MS).slice(-MAX_PAIRS_PER_COHORT);
-      if (state.touchedAtMs < now - RATIO_RETENTION_MS) this.cohorts.delete(key);
+      if (state.touchedAtMs < now - RATIO_RETENTION_MS) this.forget(key);
     }
+  }
+
+  private forget(key: string): void {
+    this.cohorts.delete(key);
+    this.readings.forget(key);
   }
 
   observe(provider: string, quota: QuotaView, plan?: string, now = Date.now()): void {
@@ -249,28 +254,29 @@ export class QuotaPacingTracker {
           for (const [k, v] of this.cohorts.entries()) {
             if (v.touchedAtMs < oldestAt) { oldestAt = v.touchedAtMs; oldestKey = k; }
           }
-          if (oldestKey !== undefined) this.cohorts.delete(oldestKey);
+          if (oldestKey !== undefined) this.forget(oldestKey);
         }
         state = { provider, plan: normalizedPlan, modelGroup, pairs: [], touchedAtMs: now };
         this.cohorts.set(key, state);
       }
-      const prev = state.last;
-      // Deduplicate identical or older timestamps so calling from both provider-quota and recordQuotaSample is idempotent.
-      if (prev && snapshot.asOfMs <= prev.asOfMs) continue;
+      // Identical or older timestamps add nothing, so calling from both provider-quota and recordQuotaSample is idempotent.
+      const deltas = this.readings.recordTogether(key, snapshot.asOfMs, {
+        weekly: { usedBp: snapshot.weeklyUsedBp, resetsAtMs: snapshot.weeklyResetsAtMs },
+        fiveHour: { usedBp: snapshot.fiveHourUsedBp, resetsAtMs: snapshot.fiveHourResetsAtMs },
+      });
+      if (!deltas) continue;
       state.touchedAtMs = Math.max(state.touchedAtMs, now);
-      if (prev) {
-        const sameWeek = Math.abs(snapshot.weeklyResetsAtMs - prev.weeklyResetsAtMs) <= RESET_TOLERANCE_MS;
-        const sameFive = Math.abs(snapshot.fiveHourResetsAtMs - prev.fiveHourResetsAtMs) <= RESET_TOLERANCE_MS;
-        const delta5hBp = snapshot.fiveHourUsedBp - prev.fiveHourUsedBp;
-        const deltaWeeklyBp = snapshot.weeklyUsedBp - prev.weeklyUsedBp;
-        if (sameWeek && sameFive && delta5hBp >= 0 && deltaWeeklyBp >= 0 && (delta5hBp > 0 || deltaWeeklyBp > 0)) {
+      const { weekly, fiveHour } = deltas;
+      if (weekly?.sameWindow && fiveHour?.sameWindow) {
+        const delta5hBp = fiveHour.deltaBp ?? 0;
+        const deltaWeeklyBp = weekly.deltaBp ?? 0;
+        if (delta5hBp >= 0 && deltaWeeklyBp >= 0 && (delta5hBp > 0 || deltaWeeklyBp > 0)) {
           state.pairs.push({ atMs: snapshot.asOfMs, delta5hBp, deltaWeeklyBp });
           if (state.pairs.length > MAX_PAIRS_PER_COHORT) {
             state.pairs.splice(0, state.pairs.length - MAX_PAIRS_PER_COHORT);
           }
         }
       }
-      state.last = snapshot;
     }
   }
 
@@ -310,6 +316,7 @@ export class QuotaPacingTracker {
 
   clear(): void {
     this.cohorts.clear();
+    this.readings.clear();
   }
 }
 
