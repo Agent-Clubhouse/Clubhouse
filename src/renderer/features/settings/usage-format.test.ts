@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { QuotaBar } from '../../../shared/quota-pace';
-import type { UsageRollupTotals } from '../../../shared/usage-rollup.mjs';
-import { asOfText, groupPlanBars, projectionText, usedFill, usedText, resetText, roleName, usageText } from './usage-format';
+import { rollupUsage, type UsageRollupTotals } from '../../../shared/usage-rollup.mjs';
+import { asOfText, groupPlanBars, projectionText, usedFill, usedText, providerUsageText, resetText, roleName, usageText } from './usage-format';
 
 const totals = (over: Partial<UsageRollupTotals>): UsageRollupTotals => ({
   turns: 2, turnsWithoutUsage: 0, turnsWithoutId: 0, uncachedInput: 100, missing: {}, sources: {},
@@ -93,6 +93,35 @@ describe('usageText', () => {
   it('says no usage was logged rather than 0', () => {
     expect(usageText(undefined)).toBe('No usage logged');
     expect(usageText(totals({ turns: 0 }))).toBe('No usage logged');
+  });
+
+  it('says token usage was not reported when no turn reported any', () => {
+    const none = { input: null, cachedInput: null, output: null, missing: { input: 2, cachedInput: 2, cacheWrite: 2, output: 2, reasoning: 2 } };
+    expect(usageText(totals({ ...none, turnsWithoutUsage: 2 }))).toBe('2 turns, token usage not reported');
+    expect(usageText(totals({ ...none, turns: 1, turnsWithoutUsage: 1, turnsWithoutId: 1 }))).toBe('1 turn, token usage not reported. 1 turn had no id and may be counted twice');
+  });
+
+  it('adds cache writes when they were reported, a reported zero included', () => {
+    expect(usageText(totals({ cacheWrite: 20_000 }))).toBe('2 turns, 1.2M input (1.1M cached, 20K written to cache), 40K output, unknown reasoning');
+    expect(usageText(totals({ cachedInput: null, cacheWrite: 0 }))).toBe('2 turns, 1.2M input (0 written to cache), 40K output, unknown reasoning');
+  });
+
+  it('names each total that leaves some turns out, beyond the turns that reported nothing', () => {
+    expect(usageText(totals({ turns: 5, turnsWithoutUsage: 1, reasoning: 9_000, missing: { input: 1, cachedInput: 2, cacheWrite: 5, output: 1, reasoning: 3 } })))
+      .toBe('5 turns, 1.2M input (1.1M cached), 40K output, 9K reasoning. 1 reported no usage. Totals are partial: 1 turn didn’t report cached input, 2 turns didn’t report reasoning');
+    expect(usageText(totals({ turns: 5, turnsWithoutUsage: 2, missing: { input: 2, cachedInput: 2, cacheWrite: 5, output: 2, reasoning: 5 } }))).not.toContain('partial');
+  });
+
+  it('agrees with what the rollup counts as missing', () => {
+    const line = (turnId: string, figures: Record<string, number>) => ({ ts: '2026-12-05T10:00:00.000Z', ns: 'core:usage', msg: 'Usage turn', meta: { agentId: 'a', sessionId: 's', turnId, ...figures } });
+    const { totals: rolled } = rollupUsage([line('1', { input: 100, cacheWrite: 7, output: 5 }), line('2', { input: 200 }), line('3', {})]);
+    expect(usageText(rolled)).toBe('3 turns, 300 input (7 written to cache), 5 output, unknown reasoning. 1 reported no usage. Totals are partial: 1 turn didn’t report cache writes, 1 turn didn’t report output');
+  });
+
+  it('gives a provider with nothing logged its reason, by whether usage is being recorded', () => {
+    expect(providerUsageText(undefined, true)).toBe('No usage logged');
+    expect(providerUsageText(undefined, false)).toBe('No usage logged. Usage recording is off, so new turns aren’t counted');
+    expect(providerUsageText(totals({}), false)).toBe(usageText(totals({})));
   });
 
   it('names roles plainly', () => {
