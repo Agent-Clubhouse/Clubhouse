@@ -28,7 +28,7 @@
  *
  * No message text, tool input or output, prompt or credential is read.
  */
-import type { ChatEvent, TokenUsage } from '../../../shared/chat';
+import type { TokenUsage } from '../../../shared/chat';
 import type { ChatDriverId } from '../../../shared/chat/capabilities';
 import type { UsageSample } from '../../telemetry/helper-usage-accounting';
 import { USAGE_FIGURE_KEYS, usageCompleteness, type UsageDedup, type UsageFigures, type UsageSource } from '../../../shared/telemetry/helper-usage-contract';
