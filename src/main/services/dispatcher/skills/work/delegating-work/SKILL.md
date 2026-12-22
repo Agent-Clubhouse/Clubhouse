@@ -76,9 +76,10 @@ result rather than claiming cancellation completed immediately.
 
 After the real project is registered, choose the user's template and effective
 CLI/model/effort, access, orchestration and connection settings.
-Use `list_agent_templates` and `create_managed_agent`. To create or retry the
-import's initial agent, pass the owned `importId` (optional); its separate Needs
-you review shows the effective choices. To create additional distinct durable
+Use `list_agent_templates` and `create_managed_agent`. For the initial agent
+right after `import_repository`, prefer passing the owned `importId`: its separate
+Needs you review shows the effective choices, and the import's persistent receipt
+keeps retries from duplicating that agent. To create additional distinct durable
 agents, omit `importId`, as on any other registered project; confirm the
 template and settings as usual, and a connection still needs
 `connection.bootstrap` permission. No

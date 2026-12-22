@@ -54,15 +54,16 @@ never an approval source, and model text/tokens are not accepted as authority.
    reports phase/numeric progress; `cancel_repository_import` additionally
    requires its exact destination. User-only typed IPC exposes the same receipts
    and exact cancellation to Repository imports. Cancellation never deletes.
-4. A real registered project id enables a separate `create_managed_agent` with
-   the owned `importId`. Needs you shows the effective template/setup, CLI/model,
+4. A real registered project id enables a separate `create_managed_agent`. For
+   the initial agent, prefer passing the owned `importId`: Needs you shows the effective template/setup, CLI/model,
    effort, access/Free Agent Mode, orchestration and connection choices. Decline
    to choose differently with the Dispatcher. Import approval never creates an
    agent. The builder leaves it asleep, and only a separately requested wake
    under the existing wake/message grants starts it. Repository setup is not run.
    The panel exposes receipt/project ids for recovery after lost conversation
-   context; an omitted builder `importId` reports that caller's owned lifecycle
-   id, not authority. The exact creation still needs its own human review.
+   context; an id is not authority. A creation with `importId` still needs its own
+   exact human review. Without `importId` it is an ordinary creation (see
+   Recovery and bounds).
 
 Import downloads a shallow single-branch checkout into its exclusively created
 directory, then calls the same `registerProjectFolder` path as the app and
@@ -71,8 +72,8 @@ preserved when a later step fails, including `.gitignore` updates. Clone,
 registration, managed-agent creation and agent start are separate outcomes.
 Import never creates/connects an agent or changes its authority.
 
-After registration, a requested durable agent uses `list_agent_templates` and
-`create_managed_agent` with `importId` and the user's effective
+After registration, the initial durable agent uses `list_agent_templates` and
+`create_managed_agent`, preferably with `importId`, and the user's effective
 CLI/model/access/template choices, including orchestration.
 The gateway reuses the managed builder and bootstrap; it does not add a creation
 engine. Template/settings changes invalidate the exact creation review. Access
@@ -80,9 +81,10 @@ and template grants remain capped to the caller; a connection requires its
 existing separate `connection.bootstrap` authorization. A template cannot
 implicitly connect it. It remains asleep until a separately authorized
 `wake_agent`; without a connection there is no promise of Dispatcher reach.
-The existing builder's Git operations retain the importer's native Git pin and
-inert configuration for this composition, so creating a worktree does not admit
+With `importId`, the existing builder's Git operations retain the importer's
+native Git pin and inert configuration, so creating a worktree does not admit
 repository hooks/filters, injected PATH executables, setup or runtime delivery.
+Without it, the builder runs Git as it does for any registered project.
 
 ## Process and content safety
 
@@ -217,9 +219,7 @@ Before the existing builder runs it reserves an operation key/request id; a
 completed call returns the existing agent, including after app restart, without
 replaying creation or restoring a removed connection. Changed choices, a removed
 agent or an interrupted/failed reservation are explicit refusals with inspection
-and reuse choices, never blind retries. Omitting `importId` cannot bypass this
-workflow for an imported project. Additional agents remain explicit app
-operations. Imported-agent failure/interruption preserves its record, partial
+and reuse choices, never blind retries. Imported-agent failure/interruption preserves its record, partial
 worktree/branch and user-modified content; ordinary builder recovery is unchanged.
 Agent creation/connection failures do not erase project registration or undo
 user-owned connection changes. The import receipt's `agentCreated: false` and
@@ -227,14 +227,24 @@ user-owned connection changes. The import receipt's `agentCreated: false` and
 separate builder outcome, and `wake_agent`/`get_status` report actual runtime
 start outcomes. Lifecycle receipts do not grant authority.
 
-App-owned project registration retains import membership before checkout effects,
-including partial destinations later registered through Add project. Positively
-registered ordinary projects do not read import history during agent creation;
-an unreadable import ledger cannot disable their existing builder. Ambiguous
-legacy registration still requires readable history, and registered import
-membership never falls back to ordinary creation on a ledger error.
+Explicitly passing `importId` selects this import workflow: the pinned Git and
+inert-configuration guards, the exact-choice human review, the import owner and
+history checks, and the single-slot no-duplicate receipt for the initial agent.
+Omitting `importId` treats a registered imported project like any other
+registered project, so `create_managed_agent` can create multiple distinct
+durable agents there. The normal project safety gates apply: template and
+settings validation, access ceilings, sandbox and approval policy checks,
+`agent.create`/`agent.grant`, and `connection.bootstrap` approval for a requested
+connection. That path has no import-specific exact-choice review or import
+ledger checks, and does not read or consume the import receipt.
 
-The imported builder uses the protected native Git adapter for its actual
+App-owned project registration retains import membership before checkout effects,
+including partial destinations later registered through Add project. Agent
+creation without `importId` does not read import history, so an unreadable import
+ledger cannot disable the existing builder. A creation with `importId` requires
+readable history and never falls back to ordinary creation on a ledger error.
+
+With `importId`, the imported builder uses the protected native Git adapter for its actual
 repository probe; a false/error result cannot bootstrap a commit or succeed as
 a plain folder. Canonical parent checks and exclusive worktree-folder creation
 have no asynchronous gap. Current exact consent, template/settings and permissions

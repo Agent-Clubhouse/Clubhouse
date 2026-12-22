@@ -575,7 +575,7 @@ export class ProjectImportService {
         ? `Agent ${receipt.agentCreation.agentId} was created, but its separate receipt save failed. Its durable association is retained. Reuse it; retry only receipt reconciliation, never creation or connection restoration.`
         : receipt.agentCreation.phase === 'completed'
         ? 'Reuse the existing agent id. Connections remain user-owned; creation retry never restores one. Starting is a separate requested and authorized wake, whose actual result comes from wake_agent/get_status.'
-        : 'Agent creation was reserved or failed. Inspect the project agents and preserved worktree/branch. Do not repeat creation, reset or delete user-modified files as recovery; any additional agent is an explicit user operation.' }),
+        : 'Agent creation was reserved or failed. Inspect the project agents and preserved worktree/branch. Do not repeat creation, reset or delete user-modified files as recovery; an additional distinct agent is a separate create_managed_agent request without importId, not a retry.' }),
       ...(unfinished && { message: unfinished }),
       ...(receipt.reason === 'history_unavailable' && {
         message: 'The import receipt could not be saved at the reported stage. Completed files and project registration are preserved. Inspect and reuse them; no unfinished step was silently retried.',
@@ -738,24 +738,7 @@ export class ProjectImportService {
     } finally { this.starting = false; }
   }
 
-  /** The builder uses a real registered project, not a model-provided project id or path. */
-  async importForProject(agentId: string, project: Project): Promise<string | undefined> {
-    const membership = await projectStore.projectImportMembership(project);
-    if (membership === 'ordinary') return undefined;
-    if (membership) {
-      if (membership.agentId !== agentId) throw new ImportError('import_owner_changed', 'This registered project belongs to another caller’s import workflow. Ask the user to inspect its existing outcomes.');
-      const receipt = (await this.deps.store.get()).receipts.find((r) => r.id === membership.importId && r.plan.agentId === agentId
-        && projectStore.projectPathKey(r.plan.destination) === projectStore.projectPathKey(membership.destination));
-      if (!receipt) throw new ImportError('import_not_found', 'Registered import membership has no readable matching receipt. Inspect app storage; ordinary creation cannot bypass its import review.');
-      return receipt.id;
-    }
-    const receipt = (await this.deps.store.get()).receipts.find((r) => !r.retirement && (r.projectId === project.id
-      || projectStore.projectPathKey(r.plan.destination) === projectStore.projectPathKey(project.path)));
-    if (!receipt) return undefined;
-    if (receipt.plan.agentId !== agentId) throw new ImportError('import_owner_changed', 'This project belongs to another caller’s import workflow. Ask the user to inspect/reuse its existing project and agent outcomes.');
-    return receipt.id;
-  }
-
+  /** The receipt's real registered project, not a model-provided project id or path. */
   async projectForAgent(agentId: string, importId: string): Promise<Project> {
     const receipt = await this.status(agentId, importId);
     if (receipt.retirement) throw new ImportError('import_retired', 'This import claim was retired. Its original approval cannot authorize project or agent operations. Explicitly reuse the independent project without this import id.');
@@ -876,7 +859,7 @@ export class ProjectImportService {
       if (creation) {
         const existing = await this.agentCreationFor(agentId, importId, key, listAgents);
         if (existing) return existing;
-        throw new ImportError('agent_creation_interrupted', 'This creation was reserved, interrupted, failed or its agent was removed. Nothing was recreated. Inspect the project agents and preserved worktree; reuse any existing agent. Request a different additional agent only explicitly.');
+        throw new ImportError('agent_creation_interrupted', 'This creation was reserved, interrupted, failed or its agent was removed. Nothing was recreated. Inspect the project agents and preserved worktree; reuse any existing agent. Create a different additional agent only when requested, without importId.');
       }
       const requestId = randomUUID();
       let reserved: ImportReceipt | undefined;

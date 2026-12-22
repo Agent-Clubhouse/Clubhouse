@@ -675,6 +675,8 @@ describe('public Dispatcher repository import (#2808)', { timeout: REAL_GIT_FLOW
       const file = path.join(folder, name);
       return [name, fs.lstatSync(file).isDirectory() ? snapshot(file) : fs.readFileSync(file).toString('base64')];
     });
+    // An agent created above may still have a deferred agents.json write pending.
+    await agentConfig.flushAgentConfig(destination);
     const bytes = snapshot(destination);
     const reviewHandler = handlers.get(IPC.PROJECT.IMPORT_RETIRE_REVIEW)!;
     expect((await reviewHandler(event, 'other', id, destination)).ok).toBe(false);
@@ -706,7 +708,7 @@ describe('public Dispatcher repository import (#2808)', { timeout: REAL_GIT_FLOW
     expect(wakeWiredAgent).not.toHaveBeenCalled();
     expect(bindingManager.getBindingsForAgent('dispatcher').some(b => b.targetId === created.body.id)).toBe(false);
     current.service = new ProjectImportService({ store, git: runner });
-    expect(await current.service.importForProject('dispatcher', project)).toBeUndefined();
+    expect(await projectStore.projectImportMembership(project)).toBe('ordinary');
   });
 
   const seedStoppedClaim = async () => {
