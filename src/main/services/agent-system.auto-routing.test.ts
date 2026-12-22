@@ -95,7 +95,6 @@ vi.mock('./free-agent-settings', () => ({
 vi.mock('./chat-runtime-settings', () => ({
   isChatEnabled: vi.fn(() => true),
   getSettings: () => ({}),
-  resolveRuntimeMode: vi.fn(() => ({ mode: 'chat', driver: 'sdk' })),
 }));
 vi.mock('./agent-runtime/chat-spawn', () => ({
   tryStartChatAgent: vi.fn(async (params: { model?: string; effort?: string; contextWindow?: string; resume?: boolean; sessionId?: string; mission?: string }, provider: { id: string }) => {

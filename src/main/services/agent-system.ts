@@ -15,7 +15,7 @@ import { readCopilotHooksConfig } from '../orchestrators/copilot-hooks-config';
 import { AgentResumeError, assertProviderSelection, withAgentActivity } from './agent-transition';
 import { managedProviderStartGuard, usesReadOnlyManagedLane } from './managed-provider-transition';
 import { MobileControlError } from './mobile-control';
-import { resolveRuntimeMode } from './chat-runtime-settings';
+import { getSettings as getChatRuntimeSettings, isChatEnabled, type ResolvedRuntimeMode } from './chat-runtime-settings';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
 import { getProvider, getAllProviders, OrchestratorId, OrchestratorProvider, isHookCapable, isHeadlessCapable, isSessionCapable } from '../orchestrators';
@@ -37,7 +37,8 @@ import { cleanupStaleJsonInTomlConfigs, stripLegacyClubhouseBridgeToml } from '.
 import { readProjectAgentDefaults, readLaunchWrapper, readDefaultMcps, readMcpConfigs } from './agent-settings-service';
 import { applyLaunchWrapper, validateWrapperConfig } from '../orchestrators/shared';
 import type { DurableAgentConfig, LaunchWrapperConfig, FreeAgentPermissionMode, QuickTemplateChoice } from '../../shared/types';
-import type { AgentRuntime, RoutedMessagePart } from '../../shared/chat';
+import { resolveLaunchPlan } from '../../shared/agent-launch-plan';
+import type { AgentRuntime, AgentRuntimeMode, RoutedMessagePart } from '../../shared/chat';
 import { claudeMcpToolPrefix } from '../../shared/chat/provider-inventory';
 import { agentRegistry, resolveOrchestrator, untrackAgent, readProjectOrchestrator, DEFAULT_ORCHESTRATOR, type LaunchAccess } from './agent-registry';
 import { assertGroupWakeRegistrationFence, registerGroupWake } from './group-wake-registration';
@@ -570,6 +571,20 @@ function assertDispatcherCanStart({ kind, projectPath }: SpawnAgentParams): void
   throw tagError(new Error('The Dispatcher is turned off.'), 'preflight_failed');
 }
 
+/** The launch plan's Chat / CLI preference for a start on this CLI (#5462). `driver` is left out when there is none. */
+function runtimePreference(providerId: string, agentOverride: AgentRuntimeMode | undefined): ResolvedRuntimeMode {
+  const chatEnabled = isChatEnabled();
+  // With no CLI named yet, the plan would take the app default's saved mode and driver.
+  if (!providerId) return { mode: chatEnabled ? agentOverride ?? 'chat' : 'terminal' };
+  const { mode, driver } = resolveLaunchPlan({ orchestrator: providerId, runtimeMode: agentOverride }, {
+    request: { kind: 'durable', orchestrator: providerId },
+    chatEnabled,
+    providerRuntime: chatEnabled ? getChatRuntimeSettings() : {}, // Not read with Chat off.
+    legacyPermissionMode: 'auto', // Only decides access, which isn't read here.
+  }).runtime;
+  return driver ? { mode, driver } : { mode };
+}
+
 async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: QuickAgentRun): Promise<void> {
   const inParams = start.request;
   let recoveryAttempt: string | undefined;
@@ -629,7 +644,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
     }
   }
   const installation = installationDelivery.plan(params.agentId, () => ({
-    ...resolveRuntimeMode(params.orchestrator ?? firstConfig?.orchestrator ?? '', firstConfig?.runtimeMode),
+    ...runtimePreference(params.orchestrator ?? firstConfig?.orchestrator ?? '', firstConfig?.runtimeMode),
     provider: params.orchestrator ?? firstConfig?.orchestrator, kind: params.kind, projectPath: params.projectPath,
     managed: !!firstConfig?.managed, resume: !!(params.resume || params.sessionId), headless: params.headless,
     switching: !!(params.autoFailoverSwitch || firstConfig?.providerTransition || firstConfig?.providerMove?.bootstrapPending
@@ -901,7 +916,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
   try {
     if (installation) {
       const wrapper = await readLaunchWrapper(params.projectPath);
-      installation.route(provider.id, resolveRuntimeMode(provider.id, firstConfig?.runtimeMode),
+      installation.route(provider.id, runtimePreference(provider.id, firstConfig?.runtimeMode),
         !!(wrapper || commandPrefix || durableAutoSwitched || helperAutoSwitched));
     }
     if (strictManagedAtWake && await readLaunchWrapper(params.projectPath, { strict: true })) {
@@ -1256,7 +1271,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
     // silently lands it in the terminal.
     if (chatStart !== 'chat' && chatStart !== 'cancelled') {
       const chatFailure = takeChatStartFailure(params.agentId);
-      if (params.strictResume && params.resume && resolveRuntimeMode(provider.id, durableConfig?.runtimeMode).mode === 'chat') throw new AgentResumeError('resume_failed');
+      if (params.strictResume && params.resume && runtimePreference(provider.id, durableConfig?.runtimeMode).mode === 'chat') throw new AgentResumeError('resume_failed');
       if (params.kind === 'durable' && params.resume && params.sessionId && isSessionNotFound(chatFailure)) {
         await clearResume(params.projectPath, provider.id, params.agentId, params.sessionId, 'chat_not_found');
         params = { ...params, resume: false, sessionId: undefined };
@@ -1305,11 +1320,11 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
       reportOutcome('chat', { resumed: !!params.resume && chatFacts.resumeHonored !== false });
       return;
     }
-    if (strictManagedAtWake && resolveRuntimeMode(provider.id, durableConfig?.runtimeMode).mode === 'chat') {
+    if (strictManagedAtWake && runtimePreference(provider.id, durableConfig?.runtimeMode).mode === 'chat') {
       throw new MobileControlError('managed_delivery_unsupported');
     }
     // Its runtime is chat, but chat didn't take it: say why with the terminal start (#4619).
-    const terminalFallback = params.kind === 'durable' && resolveRuntimeMode(provider.id, durableConfig?.runtimeMode).mode === 'chat'
+    const terminalFallback = params.kind === 'durable' && runtimePreference(provider.id, durableConfig?.runtimeMode).mode === 'chat'
       ? chatFacts.terminalReason ?? chatFacts.reason ?? 'chat did not start'
       : undefined;
 
