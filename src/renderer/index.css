@@ -610,8 +610,10 @@ select:not([multiple]):not([size]):not(.select-native) {
 /* Chat message markdown (features/agents/chat) */
 /* Long paths, URLs and hashes break rather than widen the stream (#2292). */
 .chat-markdown { overflow-wrap: anywhere; }
-.chat-markdown > :first-child { margin-top: 0; }
-.chat-markdown > :last-child { margin-bottom: 0; }
+.chat-markdown > :first-child,
+.chat-markdown > .chat-markdown-block:first-child > :first-child { margin-top: 0; }
+.chat-markdown > :last-child,
+.chat-markdown > .chat-markdown-block:last-child > :last-child { margin-bottom: 0; }
 .chat-markdown p { margin: 0 0 0.5rem; }
 .chat-markdown h1,
 .chat-markdown h2,
