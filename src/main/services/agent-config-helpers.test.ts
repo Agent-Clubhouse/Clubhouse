@@ -515,6 +515,30 @@ describe('old configs', () => {
     expect(agents[1]).toMatchObject({ parentAgentId: 'durable_1_a', disposable: true });
   });
 
+  it('normalizeHelperFields keeps one index of the agents, however many helpers there are', () => {
+    let idReads = 0;
+    const count = 400;
+    const agents = Array.from({ length: count }, (_, i) => {
+      const id = `durable_${i}_a`;
+      const row = agent(id, i > 0 ? { parentAgentId: 'durable_0_a' } : {});
+      return Object.defineProperty(row, 'id', { enumerable: true, get: () => { idReads++; return id; } });
+    });
+    expect(normalizeHelperFields(agents)).toBe(0);
+    expect(idReads).toBeLessThan(count * 10);
+  });
+
+  it('normalizeHelperFields sees a link it already cleared when it checks the next one', () => {
+    const agents = [
+      agent('durable_1_x', { parentAgentId: 'durable_3_z' }),
+      agent('durable_2_y', { parentAgentId: 'durable_1_x' }),
+      agent('durable_3_z', { parentAgentId: 'durable_2_y' }),
+      agent('durable_4_w', { parentAgentId: 'durable_3_z' }),
+    ];
+    // Clearing the first link breaks the loop, so the rest stay.
+    expect(normalizeHelperFields(agents)).toBe(1);
+    expect(agents.map((a) => a.parentAgentId)).toEqual([undefined, 'durable_1_x', 'durable_2_y', 'durable_3_z']);
+  });
+
   it('moves a helper with its parent when the parent ID is reassigned', async () => {
     seed([agent('durable_1_shared')], OTHER_CONFIG_PATH);
     await initializeDurableProject(OTHER_PROJECT_PATH);

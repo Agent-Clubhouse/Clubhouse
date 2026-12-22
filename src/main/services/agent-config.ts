@@ -17,7 +17,7 @@ import { app } from 'electron';
 import { DurableAgentConfig, DurableConfigUpdates, OrchestratorId, SessionInfo, WorktreeStatus, DeleteResult, GitStatusFile, GitLogEntry, HelperCascadeResult, HelperDeleteChoice, HelperDisposeBlock, HelperDisposeChecks, HelperDisposeCommit, HelperDisposeLandedProof, ScratchWorktreeAtRisk, HelperHandoff, HelperHandoffHow, HELPER_HANDOFF_HOWS } from '../../shared/types';
 import type { DurableAgentCreation, DurableCreationEvent, DurableCreationStage, DurableWorktreeOptions, StartDurableCreationParams } from '../../shared/types';
 import { DURABLE_CONFIG_LOCK_CODES, type DurableConfigFailureStage, type DurableConfigPersistence, type DurableConfigUpdateFailure, type DurableConfigUpdateResult } from '../../shared/durable-config-result';
-import { isDisposedAgent, isEffortValue, parentLinkError } from '../../shared/agent-helpers';
+import { isDisposedAgent, isEffortValue, parentLinkError, parentLinkErrorIn } from '../../shared/agent-helpers';
 import { appLog } from './log-service';
 import { forgetAutoHelper } from './helper-auto-state';
 import { accessForNewAgent, agentAccess, getPermissionMode } from './free-agent-settings';
@@ -956,7 +956,8 @@ export function normalizeHelperFields(agents: DurableAgentConfig[]): number {
       changed.add(agent.id);
     }
   }
-  const ids = new Set(agents.map((a) => a.id));
+  // One index for every check: it holds the records themselves, so it sees each link as it's cleared.
+  const byId = new Map(agents.map((a) => [a.id, a]));
   for (const agent of agents) {
     const parentId = agent.parentAgentId;
     if (!parentId) continue;
@@ -967,9 +968,8 @@ export function normalizeHelperFields(agents: DurableAgentConfig[]): number {
       }
       continue;
     }
-    const others = agents.map((a) => (a === agent ? { id: a.id } : a));
-    const dangling = !ids.has(parentId);
-    if (parentId === agent.id || (!dangling && parentLinkError(others, agent.id, parentId))
+    const dangling = !byId.has(parentId);
+    if (parentId === agent.id || (!dangling && parentLinkErrorIn(byId, agent.id, parentId))
       || (dangling && !isDisposedAgent(agent))) {
       clearHelperLink(agent);
       changed.add(agent.id);
