@@ -1,6 +1,7 @@
 import { memo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import type { Agent } from '../../../shared/types';
+import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { ImageCropDialog } from '../../components/ImageCropDialog';
 import { useAgentStore } from '../../stores/agentStore';
 import { useChatStore } from '../../stores/chatStore';
@@ -138,7 +139,7 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
     />
   );
   const mcpSections = (
-    <AgentMcpPage agent={agent} projectPath={projectPath} worktreePath={worktreePath} codex={cli.id === 'codex-cli'}
+    <AgentMcpPage agent={agent} projectPath={projectPath} worktreePath={worktreePath} codex={providerDescriptor(cli.id)?.providerLocalMcpFile?.format === 'toml'}
       refreshKey={refreshKey} pathLabel={labels.mcpFile} hideTitle={pageMode} sections={bar.sections} wrapper={wrapper} />
   );
   const permissionsEditor = <PermissionsPage supported={labels.permissionRules} permissions={permissions} disabled={isRunning} />;

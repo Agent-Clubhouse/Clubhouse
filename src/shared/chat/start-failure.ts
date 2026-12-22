@@ -6,10 +6,10 @@
  * nothing is replayed.
  */
 
-import { ANTIGRAVITY_PROVIDER_ID } from '../providers/antigravity';
+import { providerDescriptor } from '../providers/descriptors';
 
 export function chatFailsExplicitly(providerId: string | undefined): boolean {
-  return providerId === ANTIGRAVITY_PROVIDER_ID;
+  return providerDescriptor(providerId)?.explicitChatFailure === true;
 }
 
 /** The runtime notice code for such a failure, when nothing reached the agent: its first message is still unsent. */

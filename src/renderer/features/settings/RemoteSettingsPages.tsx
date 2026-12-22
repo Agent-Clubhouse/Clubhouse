@@ -20,6 +20,7 @@ import {
   type RemoteThemeResponse,
 } from '../../../shared/remote-app-parity';
 import { ACCESS_LEVELS, accessLabel, type AccessLevel } from '../../../shared/agent-access';
+import { providerDescriptor } from '../../../shared/providers/descriptors';
 import type { FeedbackStatus } from '../../../shared/feedback-types';
 import {
   extractAzureConnectionStringHost,
@@ -312,7 +313,7 @@ export function RemoteOrchestratorSettingsView({ fingerprint, hostName, connecte
         <SettingsSection title="CLIs and hook servers">
           {knownProviders.map((provider) => {
             const isEnabled = orchestrators.settings.enabled.includes(provider.id);
-            const hookOn = orchestrators.settings.hookServerEnabled?.[provider.id] ?? (provider.id === 'claude-code');
+            const hookOn = orchestrators.settings.hookServerEnabled?.[provider.id] ?? Boolean(providerDescriptor(provider.id)?.hookServerDefaultEnabled);
             return (
               <SettingsField key={provider.id} label={provider.displayName}>
                 <div className="flex items-center gap-3">

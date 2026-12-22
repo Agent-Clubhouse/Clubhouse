@@ -118,6 +118,18 @@ describe('descriptors reproduce the former lists exactly', () => {
     ]);
   });
 
+  it('execution policy, hook server and chat failure behavior (#5489)', () => {
+    expect(BUILTIN_PROVIDER_IDS.map((id) => {
+      const d = providerDescriptor(id);
+      return [id, d?.independentExecutionPolicy, d?.hookServerDefaultEnabled, d?.hookEnableHint, d?.explicitChatFailure];
+    })).toEqual([
+      ['claude-code', undefined, true, undefined, undefined],
+      ['codex-cli', true, undefined, 'Approve once with /hooks in a Codex agent.', undefined],
+      ['copilot-cli', undefined, undefined, undefined, undefined],
+      ['antigravity-cli', undefined, undefined, undefined, true],
+    ]);
+  });
+
   it('telemetry codes stay closed (attributes.ts and the six knownCli checks)', () => {
     for (const id of ['claude-code', 'codex-cli', 'copilot-cli', 'antigravity-cli']) expect(providerTelemetryCode(id)).toBe(id);
     for (const id of ['gemini-cli', '', null, undefined, '__proto__', 'toString']) expect(providerTelemetryCode(id)).toBe('other');

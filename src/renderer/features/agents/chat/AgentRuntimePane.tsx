@@ -1,4 +1,4 @@
-import { ANTIGRAVITY_PROVIDER_ID } from '../../../../shared/providers/antigravity';
+import { providerSessionHistory } from '../../../../shared/providers/descriptors';
 import { ANTIGRAVITY_CLI_TRANSCRIPT_UNAVAILABLE } from '../antigravity-transcript';
 import { ProviderRecoveryNotice } from './ProviderRecoveryNotice';
 import { FOCUS_ACTIVE_TERMINAL_EVENT } from '../AgentTerminal';
@@ -312,7 +312,7 @@ export function AgentRuntimePane({ agent, terminal, canSwitch = true, context = 
     </>;
     const terminalView = canChange && info?.chatAvailable ? <MainTerminal agent={agent} terminal={terminal} runtime={{ value: 'terminal', onChange: () => requestSwitch('chat'), disabled: switching }} /> : canSwitch ? <MainTerminal agent={agent} terminal={terminal} /> : terminal;
     return <>
-      {agent.orchestrator === ANTIGRAVITY_PROVIDER_ID ? <div className="flex flex-col h-full">
+      {providerSessionHistory(agent.orchestrator) === 'unsupported' ? <div className="flex flex-col h-full">
         <p role="status" className="px-3 py-2 text-xs text-ctp-subtext0">{ANTIGRAVITY_CLI_TRANSCRIPT_UNAVAILABLE} This view shows the host’s CLI screen. Chat conversations recorded by Clubhouse are available in Chat.</p>
         <div className="flex-1 min-h-0">{terminalView}</div>
       </div> : terminalView}

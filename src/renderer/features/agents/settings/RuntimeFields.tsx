@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { accessLabel, type AccessLevel } from '../../../../shared/agent-access';
 import { hasExecutionPolicy } from '../../../../shared/execution-policy';
+import { providerDescriptor } from '../../../../shared/providers/descriptors';
 import { AccessSelect, accessHelp } from '../AccessSelect';
 import { Field, inputClass, SectionHeading, selectClass } from '../agentSettingsUi';
 import { ContextWindowSelect, contextWindowHelp, formatContextChoice } from '../ContextWindowField';
@@ -130,7 +131,7 @@ export function RuntimeFields({ runtime, cli, isRunning, managed, remote, sessio
       <Field
         label="Access"
         htmlFor="agent-settings-access"
-        help={cli.id === 'codex-cli' && hasExecutionPolicy(executionPolicy)
+        help={Boolean(providerDescriptor(cli.id)?.independentExecutionPolicy) && hasExecutionPolicy(executionPolicy)
           ? 'The independent policy choices below override this level’s defaults. Plan prevents changes through its read-only default; a broader sandbox can allow changes.'
           : cli.permissionsSupported ? `${accessHelp(access)} Where it starts. The chat composer offers a saved change or Just this session.` : `Set by ${cli.name}.`}
         testId="agent-settings-access"
