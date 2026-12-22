@@ -4,7 +4,8 @@
  * and runs one RunUsageTracker per agent session, so every listener gets the
  * same per-turn figures. What to keep, add up or ignore is each listener's own.
  *
- * A session is measured only from a `session_started` the meter saw, and is
+ * Every chat event is passed on, so a listener needs no bus subscription of its
+ * own. A session is measured only from a `session_started` the meter saw, and is
  * forgotten once its `session_ended` was published, or when the last listener
  * leaves. Until then `readRunUsage` reads it without changing it, for a run
  * that spans several sessions or ends before its session does. A context clear
@@ -16,12 +17,11 @@ import { RunUsageTracker, type UsageSample } from '../../telemetry/helper-usage-
 import { onChatEvent } from './chat-event-bus';
 
 export interface RunUsageEvent {
-  /** An event of a measured session, `session_started` and `session_ended` included. */
   event: ChatEvent;
   /**
    * What this event measured: the turn's sample on `turn_ended` (none for a
    * repeat), the closing running totals on `session_ended` whatever its reason,
-   * and nothing otherwise.
+   * and nothing otherwise, or for a session the meter did not see start.
    */
   samples: readonly UsageSample[];
 }
@@ -46,8 +46,7 @@ let stopListening: (() => void) | null = null;
 
 const keyOf = (agentId: string, sessionId: string): string => `${agentId}\u0000${sessionId}`;
 
-/** The event's samples, or undefined for an event no listener should see. */
-function measure(event: ChatEvent): UsageSample[] | undefined {
+function measure(event: ChatEvent): UsageSample[] {
   const key = keyOf(event.agentId, event.sessionId);
   if (event.type === 'session_started') {
     const d = event.data;
@@ -56,7 +55,7 @@ function measure(event: ChatEvent): UsageSample[] | undefined {
     return [];
   }
   const tracker = trackers.get(key);
-  if (!tracker) return undefined;
+  if (!tracker) return [];
   switch (event.type) {
     case 'turn_started':
       tracker.turnStarted(event.turnId, event.ts);
@@ -83,7 +82,6 @@ function measure(event: ChatEvent): UsageSample[] | undefined {
 
 function publish(event: ChatEvent): void {
   const samples = measure(event);
-  if (!samples) return;
   for (const listener of listeners) {
     try {
       listener({ event, samples });
@@ -116,7 +114,7 @@ export function readRunUsage(agentId: string, sessionIds: Iterable<string>, atMs
   };
 }
 
-/** Listen for measured sessions. Returns the unsubscribe. */
+/** Listen for chat events and what they measured. Returns the unsubscribe. */
 export function subscribeRunUsage(listener: RunUsageListener): () => void {
   // Each subscription has its own lifetime, even for the same callback.
   const entry: RunUsageListener = (usage) => listener(usage);

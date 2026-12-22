@@ -36,7 +36,7 @@ function makeCollector(): {
     now: () => now,
     machineId: () => 'aa:bb:cc:dd',
     onAppEvent: () => () => {},
-    onChatEvent: () => () => {},
+    subscribeRunUsage: () => () => {},
     onProjectsChanged: () => () => {},
     listProjects: async () => [{ id: 'proj-1', path: '/repo/one' }],
     projectPathKey: (p) => p,

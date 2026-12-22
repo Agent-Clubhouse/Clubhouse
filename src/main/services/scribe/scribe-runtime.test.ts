@@ -956,7 +956,7 @@ describe('ScribeRuntime (#4755)', () => {
           appListener = null;
         };
       },
-      onChatEvent: () => () => {},
+      subscribeRunUsage: () => () => {},
       onProjectsChanged: () => () => {},
       listProjects: async () => [{ id: 'proj-1', path: '/work/proj' }],
       projectPathKey: (p) => p,

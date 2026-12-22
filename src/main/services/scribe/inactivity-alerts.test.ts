@@ -994,7 +994,7 @@ describe('ScribeInactivityEngine (#4753)', () => {
         now: () => clock.now(),
         machineId: () => LOCAL_MACHINE_ID,
         onAppEvent,
-        onChatEvent: () => () => {},
+        subscribeRunUsage: () => () => {},
         onProjectsChanged: () => () => {},
         listProjects: async () => [{ id: 'proj-live', path: '/repo' }],
         projectPathKey: (p) => p,

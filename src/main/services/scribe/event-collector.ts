@@ -7,7 +7,7 @@
  *   performs zero polling, holds zero bus listeners, and writes zero events.
  * - Subscribes to app-event-bus events for covered targets and normalizes them with
  *   authoritative host-stamped metadata (provider, model, canonicalModelId, effort,
- *   contextWindow, routingMode, routingReason, usage via RunUsageTracker with absent
+ *   contextWindow, routingMode, routingReason, usage via the shared run usage meter with absent
  *   figures as null — never 0 — plus agentId, parentAgentId, projectId, machineId).
  * - Never trusts self-reported model metadata from agent text or tool output.
  * - Keeps collected events in a bounded in-memory FIFO ring buffer with monotonic
@@ -24,15 +24,15 @@ import type { ChatDriverId } from '../../../shared/chat/capabilities';
 import type { HelperRoutingMode, HelperRoutingReason } from '../../../shared/helper-routing';
 import type { UsageCompleteness, UsageDedup, UsageScope, UsageSource } from '../../../shared/telemetry/helper-usage-contract';
 import type { AgentSleepInfo, DurableAgentConfig, HelperDisposeChecks, HelperHandoffHow, QuickAgentOwner, TurnOutcome } from '../../../shared/types';
-import { RunUsageTracker, type UsageSample } from '../../telemetry/helper-usage-accounting';
+import type { UsageSample } from '../../telemetry/helper-usage-accounting';
 import * as helperDecisionLedger from '../../telemetry/helper-decision-ledger';
 import type { LedgerEntry } from '../../telemetry/helper-decision-ledger';
 import * as agentConfig from '../agent-config';
 import { agentRegistry, type AgentRuntime as RegistryRuntime } from '../agent-registry';
 import { getAgentRuntime } from '../agent-runtime';
-import { onChatEvent } from '../agent-runtime/chat-event-bus';
 import { chatEventsToText } from '../agent-runtime/chat-text';
 import { readChatTranscript, transcriptExists } from '../agent-runtime/chat-transcript';
+import { readRunUsage, subscribeRunUsage, type RunUsageEvent } from '../agent-runtime/run-usage-meter';
 import {
   scrubInteractionText,
   scrubStructuredDetail,
@@ -291,7 +291,7 @@ export interface ScribeCollectorDeps {
   now(): number;
   machineId(): string;
   onAppEvent(listener: (event: AppEvent) => void): () => void;
-  onChatEvent(listener: (event: ChatEvent) => void): () => void;
+  subscribeRunUsage(listener: (usage: RunUsageEvent) => void): () => void;
   onProjectsChanged(listener: () => void): () => void;
   listProjects(): Promise<Array<{ id: string; path: string }>>;
   projectPathKey(projectPath: string): string;
@@ -324,9 +324,9 @@ interface ChatSessionTracker {
   contextCompactAtTokens: number | null;
   contextUsageUsed: number | null;
   contextUsageSize: number | null;
-  tracker: RunUsageTracker;
   lastTurnUsage: ScribeUsageFigures | null;
   lastTurnUsageAt: number | null;
+  /** Its `turn.ended` has it, or the next turn began: nothing may take it as a fresh turn's. */
   lastTurnUsageConsumed: boolean;
 }
 
@@ -577,7 +577,7 @@ function createDefaultDeps(): ScribeCollectorDeps {
       }
     },
     onAppEvent,
-    onChatEvent,
+    subscribeRunUsage,
     onProjectsChanged: (listener) => {
       try {
         return typeof projectStore.onProjectsChanged === 'function' ? projectStore.onProjectsChanged(listener) : () => {};
@@ -978,7 +978,7 @@ export class ScribeEventCollector {
     const stopProjects = this.deps.onProjectsChanged(() => {
       void this.refreshProjects();
     });
-    const stopChat = this.deps.onChatEvent((event) => this.handleChatEvent(event));
+    const stopChat = this.deps.subscribeRunUsage((usage) => this.handleRunUsage(usage));
     const stopApp = this.deps.onAppEvent((event) => this.handleAppEvent(event));
     const stopLocalQueue = onLocalQueueTransition((transition) => this.handleLocalQueueTransition(transition));
     const stopAnnexDelivery = onAnnexDeliveryTransition((transition) => this.handleAnnexDeliveryTransition(transition));
@@ -1232,7 +1232,7 @@ export class ScribeEventCollector {
     setBoundedMap(this.rememberedAgents, agentId, next, MAX_REMEMBERED_AGENTS);
   }
 
-  // ── Chat Event Tracking (RunUsageTracker & Live Host Facts) ────────────────
+  // ── Chat Event Tracking (Metered Usage & Live Host Facts) ─────────────────
 
   private getOrCreateChatSession(event: ChatEvent): ChatSessionTracker {
     let s = this.chatSessions.get(event.agentId);
@@ -1253,7 +1253,6 @@ export class ScribeEventCollector {
       contextCompactAtTokens: null,
       contextUsageUsed: null,
       contextUsageSize: null,
-      tracker: new RunUsageTracker(driver, Number.MAX_SAFE_INTEGER, false),
       lastTurnUsage: null,
       lastTurnUsageAt: null,
       lastTurnUsageConsumed: false,
@@ -1262,7 +1261,11 @@ export class ScribeEventCollector {
     return s;
   }
 
-  private handleChatEvent(event: ChatEvent): void {
+  /**
+   * The meter listens to the chat bus from launch, so in the app a chat event arrives here before
+   * the `turn.ended` made from it. The other order works too: that usage is filled in afterwards.
+   */
+  private handleRunUsage({ event, samples }: RunUsageEvent): void {
     if (this.registrations.size === 0) return;
     if (this.isScribeHelper(event.agentId)) return;
 
@@ -1281,7 +1284,6 @@ export class ScribeEventCollector {
         contextCompactAtTokens: null,
         contextUsageUsed: null,
         contextUsageSize: null,
-        tracker: new RunUsageTracker(d.driver, Number.MAX_SAFE_INTEGER, d.resumed === true),
         lastTurnUsage: null,
         lastTurnUsageAt: null,
         lastTurnUsageConsumed: false,
@@ -1335,34 +1337,20 @@ export class ScribeEventCollector {
       case 'turn_started': {
         const s = this.getOrCreateChatSession(event);
         this.pendingChatTurnEnds.delete(event.agentId);
-        s.tracker.turnStarted(event.turnId, event.ts);
+        s.lastTurnUsageConsumed = true;
         return;
       }
       case 'usage': {
         const s = this.getOrCreateChatSession(event);
-        if (event.data.scope === 'turn' && !s.tracker.hasOpenTurns) {
-          s.tracker.turnStarted(event.turnId, event.ts);
-        }
-        s.tracker.usage(event.data, event.turnId);
         if (event.data.context) {
           s.contextUsageUsed = finiteNonNegativeOrNull(event.data.context.used);
           s.contextUsageSize = finiteNonNegativeOrNull(event.data.context.size);
         }
         return;
       }
-      case 'subagent': {
-        const s = this.chatSessions.get(event.agentId);
-        s?.tracker.subagentDeclared(event.data.subagentId);
-        return;
-      }
-      case 'error': {
-        const s = this.chatSessions.get(event.agentId);
-        s?.tracker.error(event.data.code);
-        return;
-      }
       case 'turn_ended': {
         const s = this.getOrCreateChatSession(event);
-        const sample = s.tracker.turnEnded(event.turnId, event.data, event.ts);
+        const [sample] = samples;
         const usage = sample ? usageFromSample(sample) : emptyUsage(finiteNonNegativeOrNull(event.data.durationMs));
         s.lastTurnUsage = usage;
         s.lastTurnUsageAt = event.ts;
@@ -1385,7 +1373,8 @@ export class ScribeEventCollector {
         const metadata = this.resolveHostMetadata(event.agentId, identity.durableConfig);
         let finalUsage: ScribeUsageFigures | null = null;
         if (s && event.data.reason !== 'fallback') {
-          const finals = s.tracker.finalSamples(event.ts);
+          // Read by the tracked session: a context clear that fails ends a new one that never started.
+          const finals = readRunUsage(event.agentId, [s.sessionId], event.ts).finals;
           const chosen = finals.find((sample) => sample.scope === 'inclusive') ?? finals[0];
           finalUsage = chosen ? usageFromSample(chosen) : (s.lastTurnUsage ? cloneUsage(s.lastTurnUsage) : null);
         }
@@ -1820,7 +1809,7 @@ export class ScribeEventCollector {
         return;
 
       case 'turn.ended': {
-        const { usage, needsBackfill } = this.consumeOrDeferTurnUsage(event.agentId, event.via, event.at);
+        const { usage, needsBackfill } = this.consumeOrDeferTurnUsage(event.agentId, event.via);
         const collected = this.pushEvent({
           ...base,
           type: 'turn.ended',
@@ -1877,7 +1866,8 @@ export class ScribeEventCollector {
 
       case 'helper.finished': {
         const session = this.chatSessions.get(event.agentId);
-        const hasFresh = session?.lastTurnUsage && session.lastTurnUsageAt === event.at;
+        // Only after its `turn.ended` took the usage. In the app this event comes first and stays without figures.
+        const hasFresh = session?.lastTurnUsage && session.lastTurnUsageConsumed && session.lastTurnUsageAt === event.at;
         const usage = hasFresh && session?.lastTurnUsage ? cloneUsage(session.lastTurnUsage) : emptyUsage();
         const collected = this.pushEvent({
           ...base,
@@ -1895,11 +1885,11 @@ export class ScribeEventCollector {
   private consumeOrDeferTurnUsage(
     agentId: string,
     via: TurnVia,
-    at: number,
   ): { usage: ScribeUsageFigures; needsBackfill: boolean } {
     if (via !== 'chat') return { usage: emptyUsage(), needsBackfill: false };
     const session = this.chatSessions.get(agentId);
-    if (session?.lastTurnUsage && !session.lastTurnUsageConsumed && session.lastTurnUsageAt === at) {
+    // Not matched by time: the app event is stamped when it is published, a moment after the chat event.
+    if (session?.lastTurnUsage && !session.lastTurnUsageConsumed) {
       session.lastTurnUsageConsumed = true;
       return { usage: cloneUsage(session.lastTurnUsage), needsBackfill: false };
     }
