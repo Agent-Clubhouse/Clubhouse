@@ -14,6 +14,7 @@ import { useDisplayedHost } from '../../chrome/useDisplayedHost';
 import { namespacedProjectId } from '../../stores/remoteProjectStore';
 import type { ProjectManagementResult } from '../../../shared/remote-project-management';
 import { rendererLog } from '../../plugins/renderer-logger';
+import { onRemoteImportsChanged, useAnnexClientStore } from '../../stores/annexClientStore';
 
 const ACTIVE = new Set(['reserved', 'initializing', 'fetching', 'checking_out', 'cloned', 'registering']);
 /** While an import is active: the first rate while receipts change, then slower for each read that finds them unchanged (#5436). */
@@ -22,6 +23,17 @@ const IDLE_OPEN_POLL_MS = 15_000;
 const IDLE_CLOSED_POLL_MS = 60_000;
 /** Just past the importer's longest Git time limit (10 minutes), so a quiet step that is still within it isn't reported. */
 const UNCHANGED_LOG_MS = 11 * 60_000;
+
+/**
+ * Whether this window is told when the imports on `machine` change (#5470): this
+ * computer's own are, and a connected computer's when it agreed to say so. Any
+ * other (older, or away) is polled.
+ */
+function useImportsTold(machine: string | null): boolean {
+  const hostTells = useAnnexClientStore((s) => machine !== null
+    && s.satellites.some((sat) => sat.id === machine && sat.state === 'connected' && sat.importChangeEvents === true));
+  return machine !== null ? hostTells : !!window.clubhouse.project?.onImportsChanged;
+}
 
 /** What two reads are compared by, per receipt. */
 function receiptsSignature(receipts: ImportStatus[]): string {
@@ -54,6 +66,12 @@ function useRepositoryImportsState(
   const openRef = useRef(isOpen);
   openRef.current = isOpen;
   const refreshRef = useRef<(() => void) | null>(null);
+  const readRef = useRef<(() => void) | null>(null);
+  const told = useImportsTold(machine);
+  const toldRef = useRef(told);
+  toldRef.current = told;
+  /** What `told` was when the imports were last read for it. */
+  const readAsTold = useRef(told);
   const [pendingCancels, setPendingCancels] = useState<Record<string, Record<string, unknown>>>({});
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [receipts, setReceipts] = useState<ImportStatus[]>([]);
@@ -83,6 +101,11 @@ function useRepositoryImportsState(
       refreshRef.current = null;
       return () => { disposed = true; };
     }
+    readAsTold.current = toldRef.current;
+    const warnUnchanged = () => {
+      unchangedLogged = true;
+      rendererLog('core:project', 'warn', 'An active repository import has not changed for a long time');
+    };
     let timer: ReturnType<typeof setTimeout> | undefined;
     const schedule = (delayMs: number) => {
       clearTimeout(timer);
@@ -115,8 +138,7 @@ function useRepositoryImportsState(
               unchangedSince = Date.now();
               unchangedLogged = false;
             } else if (hasActive && !unchangedLogged && Date.now() - unchangedSince >= UNCHANGED_LOG_MS) {
-              unchangedLogged = true;
-              rendererLog('core:project', 'warn', 'An active repository import has not changed for a long time');
+              warnUnchanged();
             }
             step = changed ? 0 : Math.min(step + 1, ACTIVE_POLL_MS.length - 1);
           } else {
@@ -135,6 +157,9 @@ function useRepositoryImportsState(
           if (queued) {
             queued = false;
             void load();
+          } else if (toldRef.current && !hadError) {
+            // The next change is told. Only an import that goes quiet needs a timer, and it reads nothing.
+            if (hasActive && !unchangedLogged) timer = setTimeout(warnUnchanged, Math.max(0, unchangedSince + UNCHANGED_LOG_MS - Date.now()));
           } else {
             const idle = openRef.current ? IDLE_OPEN_POLL_MS : IDLE_CLOSED_POLL_MS;
             schedule(hasActive ? Math.min(ACTIVE_POLL_MS[step], idle) : (hadError ? IDLE_CLOSED_POLL_MS : idle));
@@ -143,9 +168,24 @@ function useRepositoryImportsState(
       }
     };
     refreshRef.current = () => { restart = true; void load(); };
+    readRef.current = () => { void load(); };
     void load();
-    return () => { disposed = true; clearTimeout(timer); refreshRef.current = null; };
+    return () => { disposed = true; clearTimeout(timer); refreshRef.current = null; readRef.current = null; };
   }, [machine, computer, enabled]);
+
+  useEffect(() => {
+    if (!enabled) return;
+    // Started or stopped being told: read what the change between them may have hidden, and poll again if need be.
+    if (readAsTold.current !== told) {
+      readAsTold.current = told;
+      readRef.current?.();
+    }
+    if (!told) return;
+    const read = () => readRef.current?.();
+    return machine === null
+      ? window.clubhouse.project?.onImportsChanged?.(read)
+      : onRemoteImportsChanged((from) => { if (from === machine) read(); });
+  }, [machine, enabled, told]);
 
   const onOpen = () => {
     openRef.current = true;

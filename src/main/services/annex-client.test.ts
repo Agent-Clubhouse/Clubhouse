@@ -2314,6 +2314,45 @@ describe('annex-client', () => {
       }
     });
 
+    it('says which computer tells of import changes, passes them on, and catches up when they begin (#5470)', () => {
+      let agreed = false;
+      vi.spyOn(annexControl, 'peerAgreedFeature').mockImplementation((key, feature) => key === fingerprint && agreed && feature === 'import-change-events-v1');
+      const told = () => vi.mocked(broadcastToAllWindows).mock.calls
+        .filter(([channel, event]) => channel === IPC.ANNEX_CLIENT.SATELLITE_EVENT && (event as { type: string }).type === 'project-imports:changed').length;
+      const snapshot = { type: 'snapshot', payload: { protocolVersion: 2, lastSeq: 1, projects: [], agents: {}, quickAgents: {} } };
+      try {
+        subscriptionCapable = true;
+        devicesChanged();
+        subscriptions[0].handlers.onFrame(snapshot);
+        expect(annexClient.getSatellites()[0]).toMatchObject({ state: 'connected' });
+        expect(annexClient.getSatellites()[0]).not.toHaveProperty('importChangeEvents');
+        expect(told()).toBe(0);
+
+        agreed = true;
+        devicesChanged();
+        expect(annexClient.getSatellites()[0].importChangeEvents).toBe(true);
+        expect(annexClient.getSatellites()[0]).not.toHaveProperty('groupChangeEvents');
+        expect(told()).toBe(1);
+        devicesChanged();
+        expect(told()).toBe(1);
+        subscriptions[0].handlers.onFrame({ type: 'project-imports:changed', payload: {} });
+        expect(told()).toBe(2);
+
+        // A new stream: what the old one would have said is lost, so they are read again.
+        vi.mocked(broadcastToAllWindows).mockClear();
+        epoch++;
+        devicesChanged();
+        subscriptions[1].handlers.onFrame(snapshot);
+        expect(told()).toBeGreaterThanOrEqual(1);
+
+        agreed = false;
+        devicesChanged();
+        expect(annexClient.getSatellites()[0]).not.toHaveProperty('importChangeEvents');
+      } finally {
+        vi.mocked(annexControl.peerAgreedFeature).mockRestore();
+      }
+    });
+
     it('owns one reverse subscription and accepts its lower-sequence replacement snapshot', () => {
       subscriptionCapable = true;
       devicesChanged();

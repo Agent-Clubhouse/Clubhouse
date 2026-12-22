@@ -10,6 +10,7 @@
 import Bonjour from 'bonjour-service';
 import type { EventEmitter } from 'events';
 import { appLog } from './log-service';
+import { annexStatusChanged } from './annex-status-signal';
 
 export type MdnsRole = 'advertise' | 'discover';
 
@@ -42,13 +43,17 @@ export interface MdnsObservation {
 /** The advertiser's publish was reported up by the mDNS stack. Says nothing about who can see it. */
 export function markMdnsUp(role: MdnsRole, now = Date.now()): void {
   const entry = observed.get(role);
-  if (entry && entry.stoppedAt === undefined) entry.upAt = now;
+  if (!entry || entry.stoppedAt !== undefined) return;
+  entry.upAt = now;
+  annexStatusChanged();
 }
 
 /** The role's instance was shut down on purpose. Callers say so: wrapping `destroy` here would replace what they and their tests hold. */
 export function markMdnsStopped(role: MdnsRole, now = Date.now()): void {
   const entry = observed.get(role);
-  if (entry && entry.stoppedAt === undefined) entry.stoppedAt = now;
+  if (!entry || entry.stoppedAt !== undefined) return;
+  entry.stoppedAt = now;
+  annexStatusChanged();
 }
 
 /** What has been observed for `role`; `unknown` when nothing started in this run. */
@@ -92,8 +97,10 @@ function logOnce(role: MdnsRole, err: unknown, fatal: boolean): void {
 export function createBonjour(role: MdnsRole, onError?: (info: MdnsErrorInfo) => void): InstanceType<typeof Bonjour> {
   const entry: RoleObservation = { startedAt: Date.now() };
   observed.set(role, entry);
+  annexStatusChanged();
   const report = (err: unknown, fatal: boolean): void => {
     entry.lastError = { code: codeOf(err), at: Date.now(), fatal };
+    annexStatusChanged();
     logOnce(role, err, fatal);
     try { onError?.({ fatal, code: codeOf(err) }); } catch { /* telemetry-exempt: a failing handler must not throw out of a socket callback */ }
   };

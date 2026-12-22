@@ -7,6 +7,7 @@ import { randomUUID } from 'crypto';
 import { compactRetiredReceipts, decodeImportState, encodeImportState, ImportStore, IMPORT_HISTORY_MAX, IMPORT_STATE_MAX_BYTES } from './store';
 import { IMPORT_EFFECTS, type ImportPlan, type ImportReceipt, type ImportState } from './types';
 import { appLog } from '../log-service';
+import { onImportsChanged, resetImportsChangeSignalForTests } from './change-signal';
 
 vi.mock('fs', async (original) => ({ ...await original<typeof import('fs')>() }));
 vi.mock('fs/promises', async (original) => ({ ...await original<typeof import('fs/promises')>() }));
@@ -74,6 +75,24 @@ const empty = (): ImportState => ({ version: 1, plans: [], receipts: [] });
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
 
 describe('bounded fail-closed import lifecycle history', () => {
+  it('says imports changed after a committed write, and not after a refused one (#5470)', async () => {
+    const store = new ImportStore(temporary().file);
+    const heard = vi.fn();
+    onImportsChanged(heard);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    try {
+      await expect(store.update(() => { throw new Error('refused'); })).rejects.toThrow('refused');
+      vi.advanceTimersByTime(5_000);
+      expect(heard).not.toHaveBeenCalled();
+      await store.update((state) => { state.plans.push(plan()); });
+      vi.advanceTimersByTime(100);
+      expect(heard).toHaveBeenCalledTimes(1);
+    } finally {
+      resetImportsChangeSignalForTests();
+      vi.useRealTimers();
+    }
+  });
+
   it('saves atomically and serializes concurrent receipt/plan updates rather than losing one', async () => {
     const { file } = temporary();
     const store = new ImportStore(file);

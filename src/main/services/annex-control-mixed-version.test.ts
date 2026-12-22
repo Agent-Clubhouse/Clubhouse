@@ -92,8 +92,7 @@ describe('#5526 capability features follow the current connection', () => {
   }
 });
 
-describe('#5470 group change events follow the current connection', () => {
-  const feature = 'group-change-events-v1';
+describe.each(['group-change-events-v1', 'import-change-events-v1'] as const)('#5470 %s follows the current connection', (feature) => {
   const older = CONTROL_FEATURES.filter((name) => name !== feature);
   const fingerprint = 'aa:bb:cc:dd';
   for (const direction of ['in', 'out'] as const) {

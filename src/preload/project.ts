@@ -79,6 +79,12 @@ export const project = {
     ipcRenderer.on(IPC.PROJECT.CHANGED, listener);
     return () => { ipcRenderer.removeListener(IPC.PROJECT.CHANGED, listener); };
   },
+  /** A repository import here may read differently; list them again (#5470). */
+  onImportsChanged: (callback: () => void) => {
+    const listener = () => callback();
+    ipcRenderer.on(IPC.PROJECT.IMPORTS_CHANGED, listener);
+    return () => { ipcRenderer.removeListener(IPC.PROJECT.IMPORTS_CHANGED, listener); };
+  },
   listImports: () => typedInvoke((channel, ...args) => ipcRenderer.invoke(channel, ...args), IPC.PROJECT.IMPORT_LIST),
   reviewImportRetirement: (agentId: string, importId: string, destination: string) => typedInvoke(
     (channel, ...args) => ipcRenderer.invoke(channel, ...args), IPC.PROJECT.IMPORT_RETIRE_REVIEW, agentId, importId, destination),

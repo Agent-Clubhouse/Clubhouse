@@ -149,6 +149,8 @@ import { bindingManager } from './clubhouse-mcp/binding-manager';
 import * as annexControl from './annex-control';
 import { markBoardChanged, markRosterChanged, resetGroupChangeSignalForTests } from './group-change-signal';
 import { groupProjectRoster } from './group-project-roster';
+import { onAnnexStatusChanged, resetAnnexStatusSignalForTests } from './annex-status-signal';
+import { markImportsChanged, resetImportsChangeSignalForTests } from './project-import/change-signal';
 import type { BulletinMessage, GroupProject } from '../../shared/group-project-types';
 
 const { suiteCredentials, request, startAndPair, asUnpaired } = createAnnexServerTestHarness({
@@ -461,8 +463,13 @@ describe('annex-server group project routes, snapshot richness, and broadcasts',
 
   // ── Real-time WebSocket broadcasts ──
 
-  describe('group change events (#5470)', () => {
-    afterEach(() => { resetGroupChangeSignalForTests(); vi.useRealTimers(); });
+  describe('change events (#5470)', () => {
+    afterEach(() => {
+      resetGroupChangeSignalForTests();
+      resetImportsChangeSignalForTests();
+      resetAnnexStatusSignalForTests();
+      vi.useRealTimers();
+    });
 
     /** The signal's own clock, once the server is up on real timers. Leaves intervals and sockets real. */
     const holdSignalClock = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
@@ -504,6 +511,46 @@ describe('annex-server group project routes, snapshot richness, and broadcasts',
       const message: BulletinMessage = { id: 'msg_1', sender: 'a', topic: 'general', body: 'hi', timestamp: '2026-01-02T00:00:00.000Z' };
       onBulletinMessageCb!('gp_live', message);
       for (const ws of [newer, old, phone]) expect(frames(ws)).toContainEqual({ type: 'bulletin:message', payload: { projectId: 'gp_live', message } });
+    });
+
+    it('of imports go only to a desktop that agreed to them, once per burst', async () => {
+      const agreed = 'aa:aa', groupsOnly = 'bb:bb';
+      vi.spyOn(annexControl, 'peerAgreedFeature').mockImplementation((fp, feature) =>
+        (fp === agreed && feature === 'import-change-events-v1') || (fp === groupsOnly && feature === 'group-change-events-v1'));
+      resetImportsChangeSignalForTests();
+      await startAndPair();
+      holdSignalClock();
+      const newer = socket(agreed), older = socket(groupsOnly), phone = socket('cc:cc'), unknown = socket();
+      const changes = (ws: ReturnType<typeof socket>) => ws.send.mock.calls
+        .map(([raw]) => JSON.parse(raw as string) as { type: string; payload: unknown }).filter(({ type }) => type === 'project-imports:changed');
+      const event = { type: 'project-imports:changed', payload: {} };
+
+      markImportsChanged(); markImportsChanged();
+      await vi.advanceTimersByTimeAsync(99);
+      expect(changes(newer)).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(changes(newer)).toEqual([event]);
+      markImportsChanged();
+      await vi.advanceTimersByTimeAsync(999);
+      expect(changes(newer)).toEqual([event]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(changes(newer)).toEqual([event, event]);
+      for (const ws of [older, phone, unknown]) expect(changes(ws)).toEqual([]);
+
+      annexServer.stop();
+      markImportsChanged();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(changes(newer)).toHaveLength(2);
+    });
+
+    it('of Annex status are told when the server cannot advertise', async () => {
+      const heard = vi.fn();
+      resetAnnexStatusSignalForTests();
+      onAnnexStatusChanged(heard);
+      mockBonjour.publish.mockImplementationOnce(() => { throw new Error('no multicast'); });
+      await startAndPair();
+      await vi.waitFor(() => expect(heard).toHaveBeenCalled());
+      expect(annexServer.getStatus().advertising).toBe(false);
     });
 
     it('compares no roster while no agreed desktop is connected', async () => {

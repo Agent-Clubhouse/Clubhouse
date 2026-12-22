@@ -12,7 +12,7 @@ describe('Annex control protocol (#3613 P3)', () => {
   });
 
   it('offers request (P3), subscribe (P4), ws-control (P5) and bulk (P6)', () => {
-    expect([...CONTROL_FEATURES]).toEqual(['request', 'subscribe', 'ws-control', 'bulk', 'capacity-providers', 'snapshot-versions', 'delete-review-mode', 'stream-scope', 'quota-forecasts', 'replicated-sets-v1', 'group-remote-create-v1', 'group-change-events-v1']);
+    expect([...CONTROL_FEATURES]).toEqual(['request', 'subscribe', 'ws-control', 'bulk', 'capacity-providers', 'snapshot-versions', 'delete-review-mode', 'stream-scope', 'quota-forecasts', 'replicated-sets-v1', 'group-remote-create-v1', 'group-change-events-v1', 'import-change-events-v1']);
   });
 
   it('parses a client frame exactly', () => {

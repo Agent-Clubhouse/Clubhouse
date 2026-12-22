@@ -20,6 +20,7 @@ vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 
 import { createBonjour, markMdnsStopped, markMdnsUp, observeMdns, resetMdnsLogForTests } from './annex-mdns';
 import { appLog } from './log-service';
+import { onAnnexStatusChanged, resetAnnexStatusSignalForTests } from './annex-status-signal';
 
 function sendError(code: string): Error {
   return Object.assign(new Error(`send ${code} 224.0.0.251:5353`), { code });
@@ -30,6 +31,32 @@ describe('annex mDNS (#1921)', () => {
     made.length = 0;
     vi.clearAllMocks();
     resetMdnsLogForTests();
+  });
+
+  it('says Annex status changed at each step status shows (#5470)', () => {
+    vi.useFakeTimers();
+    try {
+      const heard = vi.fn();
+      onAnnexStatusChanged(heard);
+      const steps = [
+        () => { createBonjour('advertise'); },
+        () => { markMdnsUp('advertise'); },
+        () => { made[0].errorCallback!(sendError('EPERM')); },
+        () => { markMdnsStopped('advertise'); },
+      ];
+      steps.forEach((step, index) => {
+        step();
+        vi.advanceTimersByTime(1_000);
+        expect(heard).toHaveBeenCalledTimes(index + 1);
+      });
+      // Already stopped: nothing new to show.
+      markMdnsStopped('advertise');
+      vi.advanceTimersByTime(1_000);
+      expect(heard).toHaveBeenCalledTimes(steps.length);
+    } finally {
+      resetAnnexStatusSignalForTests();
+      vi.useRealTimers();
+    }
   });
 
   it('gives bonjour an error callback, so a failed send is logged at warn instead of thrown', () => {

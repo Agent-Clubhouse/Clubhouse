@@ -14,6 +14,7 @@ import { annexEphemeralSession } from './annex-network-profile';
 import { appLog } from './log-service';
 import { recordCertificates, resetKnownCertificatesForTests } from './annex-known-certificates';
 import { devicesChanged, type DeviceChange } from './annex-device-signal';
+import { annexStatusChanged } from './annex-status-signal';
 import { isAnnexLoopback } from '../../shared/annex-problems';
 import { formatAddress, hostPortsWithFallback, isPrivateHost, KNOWN_HOSTS_MAX, parseTypedHost, rememberHost, withPrivateHost } from './annex-reach';
 import type { DisplayInput, DisplayReceipt, DisplayValue } from './display-settings';
@@ -536,7 +537,9 @@ export function recordClientInfo(fingerprint: string, pin: string, raw: unknown)
   const peers = loadPeers().map((peer) => ({ ...peer }));
   const peer = peers.find((item) => item.fingerprint === fingerprint && item.tlsCertificateFingerprint === pin);
   if (!peer) return false;
-  return clientStore()?.observe(peer.fingerprint, clientAssociation(peer), raw) ?? false;
+  const changed = clientStore()?.observe(peer.fingerprint, clientAssociation(peer), raw) ?? false;
+  if (changed) annexStatusChanged();
+  return changed;
 }
 
 export function recordLastSeen(fingerprint: string, at: Date): void {

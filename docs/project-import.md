@@ -86,6 +86,22 @@ native Git pin and inert configuration, so creating a worktree does not admit
 repository hooks/filters, injected PATH executables, setup or runtime delivery.
 Without it, the builder runs Git as it does for any registered project.
 
+## Following progress (#5470)
+
+An open Repository imports view reads again when an import changed, not on a
+timer. The ledger marks each committed write and the service marks progress and
+outcomes it holds only in memory (`project-import/change-signal.ts`); a burst is
+told once, and streaming progress at most once a second.
+
+- **Here.** Windows hear `project:imports-changed`.
+- **Another computer.** `/ws` carries `project-imports:changed` (an empty payload)
+  only to a desktop whose control connection agreed to `import-change-events-v1`.
+  Phones and older desktops never get it. When a computer begins telling, or its
+  stream is new, the Annex client reports a change, so an open view catches up.
+- **Fallback.** A computer that is older, away or without a control connection is
+  polled as before: 1, 5, then 15 seconds while an import is active, 15 or 60 when
+  none is. A failed read is tried again after a minute.
+
 ## Process and content safety
 
 Git is spawned without shell interpolation, with bounded output and timeouts.

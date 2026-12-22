@@ -8,6 +8,7 @@ import { checkProjectFolder, registerProjectFolder } from '../project-add';
 import * as projectStore from '../project-store';
 import { getOriginUrl } from '../git-service';
 import { appLog } from '../log-service';
+import { markImportsChanged } from './change-signal';
 import { createImportGit, type ImportGit } from './git';
 import { checkoutFingerprint, protectedRuntimeName } from './checkout';
 import { ImportStore, IMPORT_HISTORY_MAX, compactRetiredReceipts, isLiveReceipt } from './store';
@@ -305,6 +306,7 @@ export class ProjectImportService {
       await this.deps.reserveMembership(destination, receipt.id, agentId, (importId) => outcomes.get(importId));
       const controller = new AbortController();
       this.running.set(receipt.id, { controller, receipt });
+      markImportsChanged();
       const assertCurrent = async () => { await this.assertPlanCurrent(plan); await decision.assertCurrent(); };
       void this.perform(receipt, controller, assertCurrent).catch(() => {
         // telemetry-exempt: raw diagnostics stay private; status retains an honest terminal outcome.
@@ -316,6 +318,7 @@ export class ProjectImportService {
       }).finally(() => {
         if (receipt.reason === 'history_unavailable') this.terminal.set(receipt.id, structuredClone(receipt));
         this.running.delete(receipt.id);
+        markImportsChanged();
       });
       return { status: 'started' as const, receipt, message: 'Import is running. Read status for bounded progress or cancel this import id. Agent creation and start remain separate approvals.' };
     } finally {
@@ -427,7 +430,11 @@ export class ProjectImportService {
       const result = await this.deps.git.run(args, {
         cwd: destination, signal, assertCurrent,
         beforeSpawn: () => { signal.throwIfAborted(); this.verifyOwned(receipt, initialized, seal); },
-        onProgress: (progress) => { receipt.progress = progress; },
+        onProgress: (progress) => {
+          if (receipt.progress === progress) return;
+          receipt.progress = progress;
+          markImportsChanged();
+        },
       });
       if (args[0] === 'checkout') receipt.cloneCompleted = true;
       signal.throwIfAborted();
@@ -879,6 +886,7 @@ export class ProjectImportService {
         if (config && reserved) {
           const completed = { key, requestId, phase: 'completed' as const, agentId: config.id, receiptSaved: false as const };
           this.terminal.set(importId, { ...reserved, agentCreation: completed });
+          markImportsChanged();
           try {
             await this.deps.store.update((state) => {
               const receipt = state.receipts.find((r) => r.id === importId && r.plan.agentId === agentId);

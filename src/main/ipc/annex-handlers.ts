@@ -19,6 +19,7 @@ import * as annexDevices from '../services/annex-devices';
 import * as networkChannel from '../services/annex-network-channel';
 import * as membership from '../services/annex-network-membership';
 import { devicesChanged, onDevicesChanged } from '../services/annex-device-signal';
+import { onAnnexStatusChanged } from '../services/annex-status-signal';
 import { appLog } from '../services/log-service';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { objectArg, stringArg, booleanArg, withHostSender, withHostValidatedArgs } from './validation';
@@ -172,6 +173,7 @@ export function registerAnnexHandlers(): void {
     broadcastToAllWindows(IPC.ANNEX.DEVICES_CHANGED, annexDevices.listDevices());
     broadcastStatusChanged();
   });
+  onAnnexStatusChanged(broadcastStatusChanged);
 
   ipcMain.handle(IPC.ANNEX.LIST_DEVICES, withHostSender(() => annexDevices.listDevices(), IPC.ANNEX.LIST_DEVICES));
 

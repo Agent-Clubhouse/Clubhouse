@@ -271,7 +271,7 @@ just-posted message even if older history has timestamps ahead of the clock.
 
 - `src/shared/group-project-types.ts`: registry and bulletin types.
 - `src/main/services/group-project-host.ts`: the one writer; serialization, sequence numbers, membership, tombstones.
-- `src/main/services/group-change-signal.ts`: says a board or roster may have changed (#5470).
+- `src/main/services/group-change-signal.ts`: says a board or roster may have changed (#5470); `gathered-signal.ts` gathers bursts.
 - `src/main/services/group-project-membership.ts`: membership policy and its binding source (#3357).
 - `src/main/services/group-project-delivery.ts`: post notices, coalescing and the rate limit (#3362).
 - `src/main/services/group-project-roles.ts`: lead and admin grants, the group project's own grants, migration (#3360).

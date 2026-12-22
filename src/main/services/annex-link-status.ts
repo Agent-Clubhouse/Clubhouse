@@ -2,6 +2,7 @@
 import type { WebSocket } from 'ws';
 import { isIP } from 'node:net';
 import { classifyConnectionError, isAnnexLoopback } from '../../shared/annex-problems';
+import { annexStatusChanged } from './annex-status-signal';
 
 export type AnnexTransport = 'lan' | 'tunnel' | 'tailscale' | 'unknown';
 export type AnnexLinkChannel = 'control' | 'events';
@@ -76,6 +77,7 @@ export class AnnexLinkHealthHistory {
       entry.limitedAt = at;
     }
     while (this.entries.size > HEALTH_MAX_LINKS) this.entries.delete(this.entries.keys().next().value!);
+    annexStatusChanged();
   }
 
   accepted(peerId: string, channel: AnnexLinkChannel): void {

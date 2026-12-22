@@ -124,6 +124,28 @@ describe('AnnexNetworkSettingsView (#3067)', () => {
     expect(saveSettings).not.toHaveBeenCalled();
   });
 
+  it('follows the server starting through status changes, and reads on a timer only without them (#5470)', async () => {
+    vi.useFakeTimers();
+    try {
+      const starting = { ...STATUS, advertising: false };
+      const loadStatus = vi.fn();
+      const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+      setup(ON, { status: starting, loadStatus });
+      const view = render(<AnnexNetworkSettingsView />);
+      await wait(60_000);
+      expect(loadStatus).not.toHaveBeenCalled();
+      view.unmount();
+
+      Reflect.deleteProperty(window.clubhouse.annex, 'onStatusChanged');
+      render(<AnnexNetworkSettingsView />);
+      await wait(4_000);
+      expect(loadStatus).toHaveBeenCalledTimes(2);
+      act(() => { useAnnexStore.setState({ status: STATUS } as never); });
+      await wait(60_000);
+      expect(loadStatus).toHaveBeenCalledTimes(2);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('turns everything on together, joining new pairings to the network, and off together', async () => {
     setup(OFF);
     const { unmount } = render(<AnnexNetworkSettingsView />);

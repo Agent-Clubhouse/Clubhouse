@@ -163,6 +163,8 @@ export const IPC = {
     IMPORT_CANCEL: 'project:import-cancel',
     IMPORT_RETIRE_REVIEW: 'project:import-retire-review',
     IMPORT_RETIRE: 'project:import-retire',
+    /** Main → renderer: a repository import here may read differently, a burst at a time (#5470). */
+    IMPORTS_CHANGED: 'project:imports-changed',
     LINKS_HYDRATE: 'project:links-hydrate',
     LINKS_APPLY: 'project:links-apply',
     LINKS_CHANGED: 'project:links-changed',
