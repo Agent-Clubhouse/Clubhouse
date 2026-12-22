@@ -9,8 +9,11 @@ vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./dispatcher-service', () => ({ isDispatcherIdentityAgentId: () => false }));
 
 import type { ChatEvent } from '../../../shared/chat';
+import { emptyUsageTotals } from '../../../shared/dispatcher-usage';
 import { captureEvents, type EventCapture } from '../../telemetry/__test-utils__/event-capture';
+import { TurnModel } from '../../telemetry/turn-model';
 import { publishChatEvent, removeAllChatEventListeners } from '../agent-runtime/chat-event-bus';
+import { subscribeRunUsage, type RunUsageEvent } from '../agent-runtime/run-usage-meter';
 import {
   BACKGROUND_MARK_MS,
   _flushDispatcherUsageForTesting,
@@ -43,6 +46,8 @@ beforeEach(() => {
   _resetDispatcherUsageForTesting();
   setDeps();
   startDispatcherUsage();
+  // The meter measures only sessions it saw start.
+  for (const id of [WORK, CHAT, 'someone-else']) startSession(id);
 });
 afterEach(async () => {
   await _flushDispatcherUsageForTesting();
@@ -52,8 +57,11 @@ afterEach(async () => {
 });
 
 function emit(agentId: string, type: string, data: unknown, turnId?: string): void {
-  publishChatEvent({ v: 1, agentId, sessionId: 's', seq: ++seq, ts: now, type, data, ...(turnId && { turnId }) } as unknown as ChatEvent);
+  publishChatEvent({ v: 1, agentId, sessionId: `s-${agentId}`, seq: ++seq, ts: now, type, data, ...(turnId && { turnId }) } as unknown as ChatEvent);
 }
+
+const SESSION = { driver: 'codex_app_server', provider: 'codex-cli', model: 'gpt-6.1-sol' };
+const startSession = (agentId: string, resumed = false): void => emit(agentId, 'session_started', { ...SESSION, resumed });
 
 /** One whole turn: started, its usage, ended. */
 function turn(agentId: string, turnId: string, tokens?: { input?: number; output?: number }, costUsd?: number): void {
@@ -149,12 +157,74 @@ describe('Dispatcher usage is split into conversations and background work', () 
   });
 });
 
+describe('figures from the shared meter (#5471)', () => {
+  it('counts a turn whose end is repeated once, cost included', () => {
+    const end = { stopReason: 'end_turn', usage: { input: 100, output: 10 }, costUsd: 0.25 };
+    noteDispatcherBackgroundWork(WORK);
+    emit(WORK, 'turn_started', { trigger: 'immediate' }, 't1');
+    emit(WORK, 'turn_ended', end, 't1');
+    emit(WORK, 'turn_ended', end, 't1');
+    // The same turn id started over is still the same turn.
+    emit(WORK, 'turn_started', { trigger: 'immediate' }, 't1');
+    emit(WORK, 'turn_ended', end, 't1');
+    const split = getDispatcherUsageSplit();
+    expect(split.background).toMatchObject({ turns: 1, turnsWithoutUsage: 0, input: 100, output: 10, costUsd: 0.25 });
+    expect(split.conversations.turns).toBe(0);
+  });
+
+  it('counts a turn it did not see start, and one that reported nothing, once each', () => {
+    emit(CHAT, 'turn_ended', { stopReason: 'end_turn', usage: { input: 6, output: 1 } }, 'joined-late');
+    turn(CHAT, 'silent');
+    emit(CHAT, 'turn_ended', { stopReason: 'end_turn' }, 'silent');
+    expect(getDispatcherUsageSplit().conversations).toMatchObject({ turns: 2, turnsWithoutUsage: 1, input: 6, output: 1 });
+  });
+
+  it('adds up what another listener is given, and saves it in the same shape', async () => {
+    const seen: RunUsageEvent[] = [];
+    const stop = subscribeRunUsage((usage) => seen.push(usage));
+    startSession(CHAT, true);
+    emit(CHAT, 'turn_started', { trigger: 'immediate' }, 't1');
+    emit(CHAT, 'usage', { scope: 'turn', tokens: { input: 1, output: 1 }, costUsd: 0.5, costIsEstimate: true }, 't1');
+    emit(CHAT, 'usage', { scope: 'turn', subagentId: 'sub', tokens: { input: 5_000, output: 500 }, costUsd: 7 }, 't1');
+    emit(CHAT, 'usage', { scope: 'session', threadId: 'main', coverage: 'main', tokens: { input: 9_100, output: 910 }, costUsd: 9 }, 't1');
+    emit(CHAT, 'subagent', { subagentId: 'sub', name: 'sub', status: 'running' }, 't1');
+    emit(CHAT, 'usage', { scope: 'session', threadId: 'sub', subagentId: 'sub', coverage: 'main', tokens: { input: 40, output: 4 } }, 't1');
+    const end = { stopReason: 'end_turn', usage: { input: 100, cachedInput: 80, cacheWrite: 5, output: 10, reasoning: 3 } };
+    emit(CHAT, 'turn_ended', end, 't1');
+    emit(CHAT, 'turn_ended', end, 't1');
+    emit(CHAT, 'turn_started', { trigger: 'immediate' }, 't2');
+    emit(CHAT, 'usage', { scope: 'turn', tokens: { input: 200, output: 20 } }, 't2');
+    emit(CHAT, 'usage', { scope: 'turn', subagentId: 'sub', tokens: { input: 5_000, output: 500 } }, 't2');
+    emit(CHAT, 'turn_ended', { stopReason: 'end_turn' }, 't2');
+    turn(CHAT, 't3');
+    emit(CHAT, 'session_ended', { reason: 'idle_timeout' });
+    stop();
+
+    const turns = seen.flatMap((u) => u.samples).filter((s) => s.kind === 'turn');
+    expect(turns.map((s) => s.figures)).toEqual([end.usage, { input: 200, output: 20 }, {}]);
+    const total = (key: 'input' | 'cachedInput' | 'cacheWrite' | 'output' | 'reasoning') => turns.reduce((sum, s) => sum + (s.figures[key] ?? 0), 0);
+    const conversations = {
+      turns: turns.length, turnsWithoutUsage: 1,
+      input: total('input'), cachedInput: total('cachedInput'), cacheWrite: total('cacheWrite'), output: total('output'), reasoning: total('reasoning'),
+      costUsd: 0.5, costIsEstimate: true,
+    };
+    expect(getDispatcherUsageSplit()).toEqual({ day: DAY, conversations, background: emptyUsageTotals() });
+
+    await _flushDispatcherUsageForTesting();
+    const saved = { days: { [DAY]: { day: DAY, conversations, background: emptyUsageTotals() } } };
+    expect(fs.readFileSync(file, 'utf-8')).toBe(`${JSON.stringify(saved, null, 2)}\n`);
+  });
+});
+
 describe('Dispatcher usage telemetry (#3052)', () => {
   let capture: EventCapture | null = null;
   afterEach(() => { capture?.stop(); capture = null; });
 
   it('records each turn with its side of the split while telemetry is on', () => {
     capture = captureEvents();
+    const started = new TurnModel();
+    started.fold({ type: 'session_started', data: SESSION } as unknown as ChatEvent);
+    const model = Object.fromEntries(started.attributes().map((a) => [a.key, a.value]));
     turn(CHAT, 't1', { input: 100, output: 10 }, 0.01);
     noteDispatcherBackgroundWork(WORK);
     turn(WORK, 't2', { input: 500, output: 50 });
@@ -168,14 +238,16 @@ describe('Dispatcher usage telemetry (#3052)', () => {
         'clubhouse.dispatcher.turn.output_tokens': 10,
         'clubhouse.dispatcher.turn.cost_micro_usd': 10_000,
         'clubhouse.cost.estimate': false,
+        ...model,
       },
       {
         'clubhouse.dispatcher.work': 'background',
         'clubhouse.dispatcher.turn.usage_reported': true,
         'clubhouse.dispatcher.turn.input_tokens': 500,
         'clubhouse.dispatcher.turn.output_tokens': 50,
+        ...model,
       },
-      { 'clubhouse.dispatcher.work': 'conversations', 'clubhouse.dispatcher.turn.usage_reported': false },
+      { 'clubhouse.dispatcher.work': 'conversations', 'clubhouse.dispatcher.turn.usage_reported': false, ...model },
     ]);
     // No agent ids: the split never says which of the Dispatcher's agents did the work.
     expect(JSON.stringify(capture.events)).not.toMatch(/disp-(work|chat)/);

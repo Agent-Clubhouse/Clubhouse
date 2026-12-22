@@ -169,6 +169,17 @@ describe('closing samples', () => {
     expect(t.finalSamples(1)[0]).toMatchObject({ reset: true, figures: { input: 30, output: 5 } });
   });
 
+  it('keeps a subagent\'s own turn figures out of the turn', () => {
+    const t = new RunUsageTracker('codex_app_server');
+    t.turnStarted('t1', 0);
+    t.usage({ scope: 'turn', tokens: { input: 40, output: 4 } }, 't1');
+    t.usage({ scope: 'turn', subagentId: 'sub', tokens: { input: 5_000, output: 500 } }, 't1');
+    expect(t.turnEnded('t1', { stopReason: 'end_turn' }, 1)?.figures).toEqual({ input: 40, output: 4 });
+    t.turnStarted('t2', 2);
+    t.usage({ scope: 'turn', subagentId: 'sub', tokens: { input: 5_000, output: 500 } }, 't2');
+    expect(t.turnEnded('t2', { stopReason: 'end_turn' }, 3)).toMatchObject({ completeness: 'none', figures: {} });
+  });
+
   it('Codex: a subagent thread never overwrites the main thread, and with no documented coverage no inclusive total is made', () => {
     const t = new RunUsageTracker('codex_app_server');
     t.usage({ scope: 'session', threadId: 'main', tokens: { input: 100, output: 10, reasoning: 4 } }, undefined);

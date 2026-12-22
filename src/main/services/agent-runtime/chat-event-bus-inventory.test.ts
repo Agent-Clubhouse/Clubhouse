@@ -14,7 +14,6 @@ const classified = {
   'main/services/dispatcher-federation-context.ts': [excluded],
   'main/services/dispatcher/dispatcher-call-summary-helper.ts': [excluded],
   'main/services/dispatcher/dispatcher-runtime-events.ts': ['OPT-IN captureDispatcherRuntime'],
-  'main/services/dispatcher/dispatcher-usage.ts': [excluded],
   'main/services/durable-agent-auto-failover.ts': [excluded],
   'main/services/git-watcher.ts': [excluded],
   'main/services/helper-ownership/helper-tap-watcher.ts': [excluded],

@@ -32,6 +32,7 @@ vi.mock('./dispatcher/dispatcher-service', () => ({ isDispatcherIdentityAgentId:
 vi.mock('./dispatcher/dispatcher-channel', () => ({ CHAT_UPDATE_TAG: '[FROM:Clubhouse]', setChatDelivery: () => {} }));
 
 import type { ChatEvent } from '../../shared/chat';
+import { publishChatEvent } from './agent-runtime/chat-event-bus';
 import { addCustomMarketplace, listCustomMarketplaces } from './custom-marketplace-service';
 import { AgentCards, type AgentCardDeps } from './dispatcher/dispatcher-agent-cards';
 import { _resetDispatcherNewsForTesting, _whenNewsSavedForTesting, createGroupChatDelivery, heldNews } from './dispatcher/dispatcher-news';
@@ -40,8 +41,8 @@ import {
   _flushDispatcherUsageForTesting,
   _resetDispatcherUsageForTesting,
   _setDispatcherUsageDepsForTesting,
-  countDispatcherChatEvent,
   getDispatcherUsageSplit,
+  startDispatcherUsage,
 } from './dispatcher/dispatcher-usage';
 import { _setOwnerInboxDepsForTesting, enqueueForOwner, flushOwnerInbox, listPending } from './helper-ownership/owner-inbox';
 
@@ -130,8 +131,10 @@ const stores: Store[] = [
       _setDispatcherUsageDepsForTesting({ isDispatcherAgent: () => true, file: () => inBase('dispatcher-usage.json'), now: () => NOW });
     },
     change: async () => {
-      for (const [type, data] of [['turn_started', {}], ['turn_ended', { stopReason: 'end_turn', usage: { input: 7 } }]] as const) {
-        countDispatcherChatEvent({ v: 1, agentId: 'a', sessionId: 's', seq: 1, ts: NOW, turnId: 't', type, data } as unknown as ChatEvent);
+      startDispatcherUsage();
+      // A new session each time, so the second turn isn't a repeat of the first.
+      for (const [type, data] of [['session_started', { driver: 'codex_app_server', provider: 'codex-cli' }], ['turn_started', {}], ['turn_ended', { stopReason: 'end_turn', usage: { input: 7 } }]] as const) {
+        publishChatEvent({ v: 1, agentId: 'a', sessionId: 's', seq: 1, ts: NOW, turnId: 't', type, data } as unknown as ChatEvent);
       }
       await _flushDispatcherUsageForTesting();
       expect(getDispatcherUsageSplit(DAY).conversations.input).toBeGreaterThanOrEqual(7);

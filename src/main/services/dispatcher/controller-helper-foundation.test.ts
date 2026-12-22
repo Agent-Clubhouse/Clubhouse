@@ -395,6 +395,7 @@ describe('app-event-sources, core:usage, and dispatcher-usage for controller hel
     expect(split.conversations.turns).toBe(0);
 
     // Unrelated project helper is NOT rolled into Dispatcher usage
+    publishChatEvent({ v: 1, agentId: 'unrelated_helper', sessionId: 's2', seq: 1, ts: now, type: 'session_started', data: { driver: 'claude-sdk', provider: 'claude-code', model: 'haiku' } } as unknown as ChatEvent);
     publishChatEvent({ v: 1, agentId: 'unrelated_helper', sessionId: 's2', seq: 2, ts: now, type: 'turn_started', data: { trigger: 'immediate' }, turnId: 'u1' } as unknown as ChatEvent);
     publishChatEvent({ v: 1, agentId: 'unrelated_helper', sessionId: 's2', seq: 3, ts: now, type: 'turn_ended', data: { stopReason: 'end_turn', usage: { input: 999 } }, turnId: 'u1' } as unknown as ChatEvent);
     expect(getDispatcherUsageSplit().background.turns).toBe(1);
