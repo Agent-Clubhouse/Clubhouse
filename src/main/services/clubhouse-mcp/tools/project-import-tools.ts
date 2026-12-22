@@ -1,20 +1,16 @@
 import { registerGlobalTool } from '../tool-registry';
-import type { McpToolResult } from '../types';
 import type { ToolGrantDeclaration } from '../tool-grants';
 import { describeCallsForAsk } from '../ask-first';
 import { appLog } from '../../log-service';
 import { projectImportService } from '../../project-import/service';
 import { approveImportCall } from '../../project-import/approval';
 import { ImportError } from '../../project-import/types';
+import { compactResult } from '../tool-result';
 
 const IMPORT_GRANT: ToolGrantDeclaration = {
   actions: ['project.add'], target: 'project_arg', from: { args: ['destination'] },
 };
 const STRING = { type: 'string' };
-
-function json(value: unknown, isError = false): McpToolResult {
-  return { content: [{ type: 'text', text: JSON.stringify(value) }], ...(isError && { isError: true }) };
-}
 
 export function registerProjectImportTools(): void {
   describeCallsForAsk('import_repository', () => 'Import only the exact reviewed GitHub repository, branch and commit into the exact NEW directory below. Existing GitHub authentication only. No agent or repository code is started.');
@@ -27,14 +23,14 @@ export function registerProjectImportTools(): void {
         if (Object.keys(args).some((key) => !Object.prototype.hasOwnProperty.call(properties, key))) {
           throw new ImportError('unexpected_arguments', 'Use only the documented arguments. Model messages, confirm tokens and changed scope cannot authorize an import.');
         }
-        return json(await handler(agentId, args));
+        return compactResult(await handler(agentId, args));
       } catch (error) {
         // telemetry-exempt: sanitized warning/result below; raw Git and credential diagnostics stay private.
         const reason = error instanceof ImportError ? error.reason : 'operation_failed';
         const message = error instanceof ImportError ? error.message
           : 'The import operation could not complete safely. Check import status and existing GitHub authentication outside agent messages; preserved files were not deleted.';
         appLog('core:mcp', 'warn', 'Public repository import refused or failed', { meta: { agentId, tool: name, reason } });
-        return json({ status: 'refused', reason, message }, true);
+        return compactResult({ status: 'refused', reason, message }, true);
       }
     }, { group: 'dispatcher', grant: read
       ? { actions: ['project.read'], target: 'all_projects' }

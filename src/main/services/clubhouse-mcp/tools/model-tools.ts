@@ -28,6 +28,7 @@ import { getAllProviders, getProvider } from '../../../orchestrators';
 import type { ModelInfo, OrchestratorId, OrchestratorProvider } from '../../../orchestrators';
 import { McpArgError, optionalString } from './validation';
 import { errorText } from '../../../../shared/error-text';
+import { errorResult, jsonResult } from '../tool-result';
 
 /** Told to the caller with every list: what a list does and doesn't reflect. */
 export const LIST_SCOPE_NOTE =
@@ -105,7 +106,7 @@ async function listModels(args: Record<string, unknown>): Promise<McpToolResult>
     providers = enabledProviders();
   }
   const listed = await Promise.all(providers.map((p) => describeProvider(p, refresh)));
-  return { content: [{ type: 'text', text: JSON.stringify({ note: LIST_SCOPE_NOTE, providers: listed }, null, 2) }] };
+  return jsonResult({ note: LIST_SCOPE_NOTE, providers: listed });
 }
 
 export function registerModelTools(): void {
@@ -143,7 +144,7 @@ export function registerModelTools(): void {
       } catch (err) {
         // telemetry-exempt: the error reaches the calling agent as the tool result
         if (!(err instanceof McpArgError)) appLog('core:mcp', 'warn', 'list_models failed', { meta: { agentId, error: errorText(err) } });
-        return { content: [{ type: 'text', text: errorText(err) }], isError: true };
+        return errorResult(errorText(err));
       }
     },
     { group: 'orchestration', grant: { actions: ['models.read'], target: 'app' } },

@@ -45,6 +45,7 @@ import { dispatcherAdmissionsHeld, dispatcherNeedsRestart, dispatcherStopGenerat
 import { dispatcherRecoveryBudget } from '../../dispatcher/dispatcher-recovery-budget';
 import { bindingManager } from '../binding-manager';
 import { errorText } from '../../../../shared/error-text';
+import { errorResult, textResult } from '../tool-result';
 
 /** The Dispatcher as a connected agent sees it, for the wake grant. */
 const DISPATCHER_TARGET: GrantCallTarget = { kind: 'agent', relations: ['connected'], isDispatcher: true };
@@ -258,13 +259,13 @@ export function wakeDispatcher(req: WakeAgentRequest, options: { refreshRuntime?
   const admission: NonNullable<WakeAgentRequest['admission']> = (location, context) => (!req.admission || req.admission(location, context)) && checkWake();
   return inOrder(inboxId, async (_held, admit, wasHeld): Promise<McpToolResult> => withCapturedOrigin(captured, async (): Promise<McpToolResult> => {
     admit();
-    if (wasHeld && !checkWake()) return { content: [{ type: 'text', text: 'The connection or permission changed. Input was not delivered.' }], isError: true };
-    if (!isDispatcherEnabled()) return { content: [{ type: 'text', text: `${req.targetName} is turned off.` }], isError: true };
+    if (wasHeld && !checkWake()) return errorResult('The connection or permission changed. Input was not delivered.');
+    if (!isDispatcherEnabled()) return errorResult(`${req.targetName} is turned off.`);
     if (options.refreshRuntime) {
       // A settings change only moves a controller that is already running to its new runtime.
       // It never starts one that is asleep: that waits for real demand (#4368), so saving a
       // setting such as Voice doesn't open a controller session.
-      if (!agentSystem.isAgentRunning(inboxId)) return { content: [{ type: 'text', text: `${req.targetName} is asleep; nothing to refresh.` }] };
+      if (!agentSystem.isAgentRunning(inboxId)) return textResult(`${req.targetName} is asleep; nothing to refresh.`);
       const registration = agentRegistry.get(inboxId);
       const idle = idleStarts.get(inboxId);
       if (registration && idle?.registration === registration && agentSystem.isAgentRunning(inboxId) && untouched(inboxId)) {
@@ -291,7 +292,7 @@ export function wakeDispatcher(req: WakeAgentRequest, options: { refreshRuntime?
       }
     }
     return wakeController(wasHeld ? { ...req, admission } : req);
-  })).catch(error => { if (error instanceof DispatcherNeedsRestartError) return { content: [{ type: 'text' as const, text: error.message }], isError: true }; throw error; });
+  })).catch(error => { if (error instanceof DispatcherNeedsRestartError) return errorResult(error.message); throw error; });
 }
 
 /**

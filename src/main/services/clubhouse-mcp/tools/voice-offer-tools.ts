@@ -1,5 +1,6 @@
 import { registerGlobalTool } from '../tool-registry';
 import { offerFloorByTool } from '../../voice/group/group-offer';
+import { errorResult, textResult } from '../tool-result';
 
 /** One answer for every refusal (voice-group-v1 §21): it says nothing about why. */
 export const VOICE_OFFER_REFUSED = 'There is no voice reply of yours to offer the floor after.';
@@ -18,8 +19,8 @@ export function registerVoiceOfferTools(): void {
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   }, async (agentId, args) => {
     if (Object.keys(args).length > 0 || !offerFloorByTool(agentId)) {
-      return { content: [{ type: 'text', text: VOICE_OFFER_REFUSED }], isError: true };
+      return errorResult(VOICE_OFFER_REFUSED);
     }
-    return { content: [{ type: 'text', text: 'The other agent will be offered the floor after your reply.' }] };
+    return textResult('The other agent will be offered the floor after your reply.');
   }, { group: 'dispatcherChat', grant: { actions: ['agent.message'], target: 'self' } });
 }

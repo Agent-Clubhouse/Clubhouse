@@ -5,6 +5,7 @@ import { registerGlobalTool } from '../tool-registry';
 import { agentRegistry } from '../../agent-registry';
 import { mcpCallAccess } from '../mcp-call-gate';
 import { isTrackedDispatcherChat } from '../dispatcher-gate';
+import { compactResult, errorResult } from '../tool-result';
 
 export function registerAnnexDeliveryTools(): void {
   registerGlobalTool('cancel_delivery', {
@@ -12,7 +13,7 @@ export function registerAnnexDeliveryTools(): void {
     inputSchema: { type: 'object', properties: { delivery_id: { type: 'string' } }, required: ['delivery_id'] },
   }, async (agentId, args) => {
     if (Object.keys(args).some(key => key !== 'delivery_id') || typeof args.delivery_id !== 'string' || !args.delivery_id || args.delivery_id.length > 200) {
-      return { content: [{ type: 'text', text: 'Give delivery_id only (1 to 200 characters).' }], isError: true };
+      return errorResult('Give delivery_id only (1 to 200 characters).');
     }
     const registration = agentRegistry.get(agentId), nonce = registration?.nonce;
     try {
@@ -20,7 +21,7 @@ export function registerAnnexDeliveryTools(): void {
         if (!registration || isTrackedDispatcherChat(agentId) || agentRegistry.get(agentId) !== registration || registration.nonce !== nonce || mcpCallAccess(agentId, registration.projectPath) === 'closed') throw new Error('held_cancellation_retired');
       });
     } catch {
-      return { content: [{ type: 'text', text: 'Cancellation is not confirmed. Read get_delivery before issuing new work.' }], isError: true };
+      return errorResult('Cancellation is not confirmed. Read get_delivery before issuing new work.');
     }
   }, { group: 'agentDelivery', grant: { actions: ['agent.read'], target: 'self' } });
   registerGlobalTool('get_delivery', {
@@ -28,7 +29,7 @@ export function registerAnnexDeliveryTools(): void {
     inputSchema: { type: 'object', properties: { delivery_id: { type: 'string' } }, required: ['delivery_id'] },
   }, async (agentId, args) => {
     if (Object.keys(args).some((k) => k !== 'delivery_id') || typeof args.delivery_id !== 'string' || !args.delivery_id || args.delivery_id.length > 200) {
-      return { content: [{ type: 'text', text: 'Give delivery_id only (1 to 200 characters).' }], isError: true };
+      return errorResult('Give delivery_id only (1 to 200 characters).');
     }
     try {
       const direct = await reconcileDirectCall(agentId, args.delivery_id, async (machine, query) => {
@@ -37,12 +38,12 @@ export function registerAnnexDeliveryTools(): void {
       });
       const status = direct ?? getDelivery(agentId, args.delivery_id);
       return status
-        ? { content: [{ type: 'text', text: JSON.stringify(status) }] }
-        : { content: [{ type: 'text', text: 'No retained delivery with that id belongs to you.' }], isError: true };
+        ? compactResult(status)
+        : errorResult('No retained delivery with that id belongs to you.');
     } catch (err) {
       tel.exception(Object.assign(new Error('annex_delivery_status_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
       appLog('core:annex', 'error', 'Could not read durable delivery', { meta: { agentId, error: err instanceof Error ? err.message : String(err) } });
-      return { content: [{ type: 'text', text: 'The durable delivery store is unavailable. No delivery state can be confirmed.' }], isError: true };
+      return errorResult('The durable delivery store is unavailable. No delivery state can be confirmed.');
     }
   }, { grant: { actions: ['agent.read'], target: 'self' } });
 }

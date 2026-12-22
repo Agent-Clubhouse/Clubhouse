@@ -55,6 +55,7 @@ import {
   type SchedulePreset,
 } from '../../../../shared/actions';
 import { isRecord } from '../../../../shared/records';
+import { compactResult, jsonResult } from '../tool-result';
 
 /** The permission each tool needs in the agent permission model (#2921). */
 export const ACTION_TOOL_PERMISSIONS = {
@@ -126,12 +127,8 @@ export function actionScope(callerId: string, groupApproved = false): ActionScop
 
 // ── Results ─────────────────────────────────────────────────────────────────
 
-function json(value: unknown): McpToolResult {
-  return { content: [{ type: 'text', text: JSON.stringify(value, null, 2) }] };
-}
-
 export function actionToolError(code: ActionToolErrorCode, message: string): McpToolResult {
-  return { content: [{ type: 'text', text: JSON.stringify({ error: { code, message } }) }], isError: true };
+  return compactResult({ error: { code, message } }, true);
 }
 
 const NOT_FOUND = 'No action with that id.';
@@ -517,7 +514,7 @@ async function guarded(tool: ActionToolName, callerId: string, args: Obj, handle
       ? await actions.withGroupActionLock(args.groupProjectId, run)
       : (tool === 'update_action' || tool === 'delete_action' || tool === 'run_action') && typeof args.id === 'string'
         ? await actions.changeActionOnHost(args.id, run) : await run();
-    const result = json(value);
+    const result = jsonResult(value);
     if (scope!.owner.kind === 'dispatcher' && (tool === 'create_action' || tool === 'update_action' || tool === 'subscribe')
       && isRecord(value) && isRecord(value.action) && typeof value.action.id === 'string') {
       const action = actions.getAction(value.action.id);

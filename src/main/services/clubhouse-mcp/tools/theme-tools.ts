@@ -9,8 +9,8 @@ import { callApprovalVersion } from '../../grant-requests';
 import { askFirst } from '../ask-first';
 import { checkToolGrant, type AskedAction } from '../grant-check';
 import { registerGlobalTool } from '../tool-registry';
-import type { McpToolResult } from '../types';
 import { appLog } from '../../log-service';
+import { textResult } from '../tool-result';
 
 /** The grant as it stands now: Ask first is reported, never left out. */
 const GRANT = { actions: ['settings.app.write'], target: 'app' } as const;
@@ -20,7 +20,6 @@ class ApprovalNeeded extends Error { constructor(readonly asks: AskedAction[]) {
 class Refused extends Error {}
 /** The save itself failed: it may or may not be on disk. */
 class SaveOutcomeUnknown extends Error {}
-const text = (message: string, isError = false): McpToolResult => ({ content: [{ type: 'text', text: message }], ...(isError && { isError: true }) });
 
 function installedIds(): string[] {
   return [...new Set([...Object.keys(BUILTIN_THEMES), ...getPluginThemes().map((theme) => theme.id)])].sort();
@@ -46,10 +45,10 @@ export function registerThemeTools(): void {
       const capture = () => ({ version: callApprovalVersion(agentId), revision: getAgentGrantRevision(agentId) });
       const check = checkToolGrant(agentId, GRANT, args);
       if (check.ok === false) {
-        if (check.reason !== 'ask_first') return text(check.message, true);
+        if (check.reason !== 'ask_first') return textResult(check.message, true);
         const under = capture();
         const asked = await askFirst(agentId, 'set_theme', args, check.asks);
-        if (asked.kind === 'asked') return text(asked.text);
+        if (asked.kind === 'asked') return textResult(asked.text);
         approval = under;
       }
       // Checked again just before the write, with Ask first counted: the grant
@@ -81,11 +80,11 @@ export function registerThemeTools(): void {
           await save();
           break;
         } catch (err) {
-          if (err instanceof Refused) return text(err.message, true);
+          if (err instanceof Refused) return textResult(err.message, true);
           if (!(err instanceof ApprovalNeeded)) throw err;
           const under = capture();
           const asked = await askFirst(agentId, 'set_theme', args, err.asks);
-          if (asked.kind === 'asked') return text(asked.text);
+          if (asked.kind === 'asked') return textResult(asked.text);
           approval = under;
         }
       }
@@ -98,14 +97,14 @@ export function registerThemeTools(): void {
       } catch (err) {
         // telemetry-exempt: logged; the caller is told the save happened.
         appLog('core:mcp', 'warn', 'set_theme saved but notifying windows failed', { meta: { agentId, error: err instanceof Error ? err.message : String(err) } });
-        return text(JSON.stringify({ theme_id: themeId, saved: true, note: 'The theme was saved, but open windows may not show it until they reload.' }));
+        return textResult(JSON.stringify({ theme_id: themeId, saved: true, note: 'The theme was saved, but open windows may not show it until they reload.' }));
       }
-      return text(JSON.stringify({ theme_id: themeId }));
+      return textResult(JSON.stringify({ theme_id: themeId }));
     } catch (err) {
       // telemetry-exempt: the refusal is logged and returned to the caller.
       const message = err instanceof Error ? err.message : String(err);
       appLog('core:mcp', 'warn', 'set_theme failed or was refused', { meta: { agentId, error: message } });
-      return text(message, true);
+      return textResult(message, true);
     }
   }, { grant: { ...GRANT, askHandledByTool: true } });
 }

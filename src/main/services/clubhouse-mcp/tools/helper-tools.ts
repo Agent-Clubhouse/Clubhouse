@@ -132,16 +132,9 @@ import { isDispatcherAgent, isDispatcherChatAgent } from '../dispatcher-gate';
 import { getDispatcherHelpersPath, isDispatcherCoordinatorPath, isDispatcherHelpersPath } from '../../dispatcher/dispatcher-paths';
 import { applyTemplateGrants } from '../../agent-grants-service';
 import { errorText } from '../../../../shared/error-text';
+import { jsonResult, textResult } from '../tool-result';
 
 // ── Results ──────────────────────────────────────────────────────────────
-
-function textResult(text: string, isError = false): McpToolResult {
-  return { content: [{ type: 'text', text }], ...(isError && { isError: true }) };
-}
-
-function jsonResult(value: unknown): McpToolResult {
-  return { content: [{ type: 'text', text: JSON.stringify(value, null, 2) }] };
-}
 
 /** A trimmed, non-empty string argument, or an McpArgError. */
 function requireText(args: Record<string, unknown>, key: string): string {

@@ -21,11 +21,9 @@ import { bindingManager } from './binding-manager';
 import { ImportAgentReceiptError } from '../project-import/types';
 import { getDispatcherState, isDispatcherAgentId } from '../dispatcher/dispatcher-service';
 import { errorText } from '../../../shared/error-text';
+import { jsonResult } from './tool-result';
 
 const TOOL = 'create_managed_agent';
-const json = (value: object, isError = false): McpToolResult => ({
-  content: [{ type: 'text', text: JSON.stringify(value, null, 2) }], ...(isError && { isError }),
-});
 
 interface CreatedCall {
   result: McpToolResult;
@@ -77,7 +75,7 @@ export async function createDispatcherManagedAgent(
     if (policy?.connectToDispatcher && !isBindingRemovedByUser(actorId, cached.config.id)
       && !isBindingRemovedByUser(cached.config.id, actorId)) return cached.result;
     recordDispatcherControl({ tool: TOOL, actorId, targets: [cached.config.id], requested: { receiptId: cached.receiptId }, outcome: 'refused', code: 'connection_removed' });
-    return json({
+    return jsonResult({
       ...cached.payload,
       connectedToDispatcher: false,
       note: 'This call already created the agent. Its connection was removed or the agent is no longer available. Nothing was recreated. Ask the user to reconnect it.',
@@ -106,7 +104,7 @@ export async function createDispatcherManagedAgent(
           const approval = await askFirst(actorId, TOOL, approvalArgs, check.asks);
           if (approval.kind === 'asked') {
             audit('refused', undefined, 'awaiting_approval');
-            return json({ status: 'needs_approval', connectedToDispatcher: false, receipt: { id: receiptId, outcome: 'needs_approval' }, note: approval.text }, true);
+            return jsonResult({ status: 'needs_approval', connectedToDispatcher: false, receipt: { id: receiptId, outcome: 'needs_approval' }, note: approval.text }, true);
           }
         }
       }
@@ -180,7 +178,7 @@ export async function createDispatcherManagedAgent(
           } : { nextStep: 'Not connected to the Dispatcher. Ask the user to enable Connect to Dispatcher before trying to wake or message it.' }),
           ...(!recorded && { audit_warning: 'Local telemetry recording is off, so this is not in the audit record.' }),
         };
-        const result = json(payload);
+        const result = jsonResult(payload);
         if (connect) completed.set(key, { result, config: created, payload, receiptId });
         return result;
       };
@@ -189,7 +187,7 @@ export async function createDispatcherManagedAgent(
       const receiptFailure = err instanceof ImportAgentReceiptError;
       if (receiptFailure) config = err.config;
       audit(err instanceof BootstrapRefused ? 'refused' : 'error', config?.id, 'bootstrap_failed');
-      if (scoped) return json({
+      if (scoped) return jsonResult({
         ...extra, status: 'partial', agentCreated: config ? true : 'not_confirmed', agentStarted: false,
         ...(config && { id: config.id, name: config.name }),
         reason: receiptFailure ? err.reason : config ? 'agent_connection_failed' : 'agent_creation_failed',
@@ -224,7 +222,7 @@ export async function createDispatcherManagedAgent(
       }
       const message = err instanceof Error ? err.message : String(err);
       const outcome = err instanceof BootstrapRefused ? 'refused' : 'failed';
-      return json({
+      return jsonResult({
         status: outcome, connectedToDispatcher: false, receipt: { id: receiptId, outcome, ...(config && { agentId: config.id }) },
         error: message,
         ...(cleanup.length && { rollbackErrors: cleanup.map(errorText) }),

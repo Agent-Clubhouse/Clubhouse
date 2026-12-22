@@ -29,6 +29,7 @@ import type { ArgTargets } from '../arg-targets';
 import type { GrantCallTarget } from '../../../../shared/agent-grants';
 import { GROUP_AGENT_CALL_ACTIVATED } from '../../annex-group-agent-calls';
 import { captureGroupCallRegistration } from '../../group-call-registration';
+import { compactResult, errorResult } from '../tool-result';
 
 const groupFollowUpSchema = {
   group_call_id: { type: 'string', description: 'Only after a known needs_approval reply and the human answer: the original opaque callId. Unknown outcomes must not be resubmitted.' },
@@ -38,7 +39,7 @@ const groupFollowUpSchema = {
 /** The follow-up fields belong to a member on another computer. A member here never takes them. */
 function localFollowUpRefusal(args: Record<string, unknown>): McpToolResult | undefined {
   if (args.group_call_id === undefined && args.approval_request_ids === undefined) return undefined;
-  return { content: [{ type: 'text', text: 'group_call_id and approval_request_ids apply only to a member on another computer, after its approval request. Leave them out for a member on this computer.' }], isError: true };
+  return errorResult('group_call_id and approval_request_ids apply only to a member on another computer, after its approval request. Leave them out for a member on this computer.');
 }
 
 /**
@@ -169,9 +170,7 @@ export function registerGroupProjectTools(): void {
     handler: async (targetId: string, _agentId: string, _args: Record<string, unknown>): Promise<McpToolResult> => {
       const members = await groupProjectToolMembers(targetId);
 
-      return {
-        content: [{ type: 'text', text: JSON.stringify(members) }],
-      };
+      return compactResult(members);
     },
   });
 
@@ -213,21 +212,15 @@ export function registerGroupProjectTools(): void {
       const urgent = optionalBoolean(args, 'urgent');
 
       if (!topic || !body) {
-        return {
-          content: [{ type: 'text', text: 'Both topic and body are required.' }],
-          isError: true,
-        };
+        return errorResult('Both topic and body are required.');
       }
 
       if (topic === 'system') {
-        return {
-          content: [{ type: 'text', text: 'The "system" topic is reserved for lifecycle events.' }],
-          isError: true,
-        };
+        return errorResult('The "system" topic is reserved for lifecycle events.');
       }
       // A new channel's name appears in other members' notices (#3362): only plain names. Existing channels and inboxes are fine.
       if (!(await usableTopic(targetId, topic))) {
-        return { content: [{ type: 'text', text: NEW_CHANNEL_NAME_MESSAGE }], isError: true };
+        return errorResult(NEW_CHANNEL_NAME_MESSAGE);
       }
 
       const sender = await resolveSenderLabel(agentId, targetId);
@@ -238,15 +231,10 @@ export function registerGroupProjectTools(): void {
         if (!msg.pending) noteSenderAddress(msg.id, agentId);
         if (msg.pending) {
           // A copy of a group project hosted on another computer that is away (#3363): queued for it.
-          return {
-            content: [{
-              type: 'text',
-              text: JSON.stringify({
-                posted: false, queued: true, waitingFor: msg.pending.waitingFor, topic: msg.topic,
-                note: `Waiting for ${msg.pending.waitingFor}. It is posted when that computer is back; if it is refused, you are told why.`,
-              }),
-            }],
-          };
+          return compactResult({
+            posted: false, queued: true, waitingFor: msg.pending.waitingFor, topic: msg.topic,
+            note: `Waiting for ${msg.pending.waitingFor}. It is posted when that computer is back; if it is refused, you are told why.`,
+          });
         }
         const { ambiguous, addresses } = resolveMentions(body, await groupProjectMentionMembers(targetId));
         const wakePreflight = await groupPostWakePreflight(targetId, agentId, msg.topic, addresses).catch((err: unknown) => {
@@ -256,17 +244,9 @@ export function registerGroupProjectTools(): void {
         });
         const warnings = ambiguous.map((name) => `@${name} matches more than one member; it notified all of them. Use @${name}@<computer> to reach one.`);
         annexEventBus.emitBulletinMessage(targetId, msg);
-        return {
-          content: [{
-            type: 'text',
-            text: JSON.stringify({ posted: true, messageId: msg.id, topic: msg.topic, timestamp: msg.timestamp, ...(warnings.length && { warnings }), ...(wakePreflight.length && { wakePreflight }) }),
-          }],
-        };
+        return compactResult({ posted: true, messageId: msg.id, topic: msg.topic, timestamp: msg.timestamp, ...(warnings.length && { warnings }), ...(wakePreflight.length && { wakePreflight }) });
       } catch (err) {
-        return {
-          content: [{ type: 'text', text: `Failed to post: ${err instanceof Error ? err.message : String(err)}` }],
-          isError: true,
-        };
+        return errorResult(`Failed to post: ${err instanceof Error ? err.message : String(err)}`);
       }
     },
   });
@@ -304,9 +284,7 @@ export function registerGroupProjectTools(): void {
         ? (args.channels as unknown[]).filter((c): c is string => typeof c === 'string')
         : undefined;
       const digest = await groupProjectHost.readDigest(targetId, since, channels);
-      return {
-        content: [{ type: 'text', text: JSON.stringify(digest) }],
-      };
+      return compactResult(digest);
     },
   });
 
@@ -346,10 +324,7 @@ export function registerGroupProjectTools(): void {
     handler: async (targetId: string, _agentId: string, args: Record<string, unknown>): Promise<McpToolResult> => {
       const topic = requireString(args, 'topic');
       if (!topic) {
-        return {
-          content: [{ type: 'text', text: 'topic is required.' }],
-          isError: true,
-        };
+        return errorResult('topic is required.');
       }
       const since = optionalString(args, 'since');
       const limit = optionalNumber(args, 'limit');
@@ -365,14 +340,10 @@ export function registerGroupProjectTools(): void {
           truncated: m.body.length > 200,
           timestamp: m.timestamp,
         }));
-        return {
-          content: [{ type: 'text', text: JSON.stringify(summarized) }],
-        };
+        return compactResult(summarized);
       }
 
-      return {
-        content: [{ type: 'text', text: JSON.stringify(messages) }],
-      };
+      return compactResult(messages);
     },
   });
 
@@ -400,10 +371,7 @@ export function registerGroupProjectTools(): void {
     handler: async (targetId: string, _agentId: string, args: Record<string, unknown>): Promise<McpToolResult> => {
       const project = await groupProjectRegistry.get(targetId);
       if (!project) {
-        return {
-          content: [{ type: 'text', text: `Group project ${targetId} not found.` }],
-          isError: true,
-        };
+        return errorResult(`Group project ${targetId} not found.`);
       }
 
       const includeMembersList = args.include_members !== false;
@@ -420,9 +388,7 @@ export function registerGroupProjectTools(): void {
         result.members = await groupProjectToolMembers(targetId);
       }
 
-      return {
-        content: [{ type: 'text', text: JSON.stringify(result) }],
-      };
+      return compactResult(result);
     },
   });
 
@@ -471,36 +437,25 @@ export function registerGroupProjectTools(): void {
       const resume = args.resume === true;
 
       if (!targetAgentId) {
-        return { content: [{ type: 'text', text: 'target_agent_id is required.' }], isError: true };
+        return errorResult('target_agent_id is required.');
       }
 
       // Verify target is a member of this group project
       const memberBinding = findProjectMember(targetId, targetAgentId);
       if (!memberBinding) {
-        return {
-          content: [{ type: 'text', text: `Agent ${targetAgentId} is not a member of this group project.` }],
-          isError: true,
-        };
+        return errorResult(`Agent ${targetAgentId} is not a member of this group project.`);
       }
 
       // Check if already running
       if (isAgentAlive(targetAgentId)) {
-        return {
-          content: [{
-            type: 'text',
-            text: JSON.stringify({ agentId: targetAgentId, status: 'already_running' }),
-          }],
-        };
+        return compactResult({ agentId: targetAgentId, status: 'already_running' });
       }
 
       // Find the agent's durable config across all projects
       try {
         const durable = await findDurableAgentConfig(targetAgentId);
         if (!durable) {
-          return {
-            content: [{ type: 'text', text: `Could not find durable config for agent ${targetAgentId}.` }],
-            isError: true,
-          };
+          return errorResult(`Could not find durable config for agent ${targetAgentId}.`);
         }
         const { agentConfig, projectPath } = durable;
 
@@ -529,25 +484,17 @@ export function registerGroupProjectTools(): void {
           meta: { agentId: targetAgentId, projectPath, resume },
         });
 
-        return {
-          content: [{
-            type: 'text',
-            text: JSON.stringify({
-              agentId: targetAgentId,
-              agentName: memberBinding.agentName || targetAgentId,
-              status: 'starting',
-              resume,
-              message: message || null,
-            }),
-          }],
-        };
+        return compactResult({
+          agentId: targetAgentId,
+          agentName: memberBinding.agentName || targetAgentId,
+          status: 'starting',
+          resume,
+          message: message || null,
+        });
       } catch (err) {
         const errorMessage = err instanceof Error ? err.message : String(err);
         broadcastToAllWindows(IPC.AGENT.AGENT_WAKE_FAILED, targetAgentId, errorMessage);
-        return {
-          content: [{ type: 'text', text: `Failed to wake agent: ${errorMessage}` }],
-          isError: true,
-        };
+        return errorResult(`Failed to wake agent: ${errorMessage}`);
       }
     },
   });
@@ -584,15 +531,12 @@ export function registerGroupProjectTools(): void {
       if (followUp) return followUp;
       const targetAgentId = requireString(args, 'target_agent_id');
       if (!targetAgentId) {
-        return { content: [{ type: 'text', text: 'target_agent_id is required.' }], isError: true };
+        return errorResult('target_agent_id is required.');
       }
 
       const memberBinding = findProjectMember(targetId, targetAgentId);
       if (!memberBinding) {
-        return {
-          content: [{ type: 'text', text: `Agent ${targetAgentId} is not a member of this group project.` }],
-          isError: true,
-        };
+        return errorResult(`Agent ${targetAgentId} is not a member of this group project.`);
       }
 
       return sleepAgent({
@@ -633,10 +577,10 @@ export function registerGroupProjectTools(): void {
         const topics = topic
           ? await setTopicSubscription(targetId, agentId, name, topic, subscribe)
           : await listTopicSubscriptions(targetId, agentId, name);
-        return { content: [{ type: 'text', text: JSON.stringify({ subscribed: topics }) }] };
+        return compactResult({ subscribed: topics });
       } catch (err) {
         // telemetry-exempt: a bad channel name or too many changes, returned to the agent
-        return { content: [{ type: 'text', text: err instanceof Error ? err.message : String(err) }], isError: true };
+        return errorResult(err instanceof Error ? err.message : String(err));
       }
     },
   });
@@ -668,17 +612,15 @@ export function registerGroupProjectTools(): void {
     handler: async (targetId: string, _agentId: string, args: Record<string, unknown>): Promise<McpToolResult> => {
       const messageId = requireString(args, 'message_id');
       if (!messageId) {
-        return { content: [{ type: 'text', text: 'message_id is required.' }], isError: true };
+        return errorResult('message_id is required.');
       }
 
       const message = await groupProjectHost.getMessage(targetId, messageId);
       if (!message) {
-        return { content: [{ type: 'text', text: `Message ${messageId} not found.` }], isError: true };
+        return errorResult(`Message ${messageId} not found.`);
       }
 
-      return {
-        content: [{ type: 'text', text: JSON.stringify(message) }],
-      };
+      return compactResult(message);
     },
   });
 
@@ -708,17 +650,15 @@ export function registerGroupProjectTools(): void {
     handler: async (targetId: string, agentId: string, args: Record<string, unknown>): Promise<McpToolResult> => {
       const topic = requireString(args, 'topic');
       if (!topic) {
-        return { content: [{ type: 'text', text: 'topic is required.' }], isError: true };
+        return errorResult('topic is required.');
       }
 
       if (topic === 'system') {
-        return { content: [{ type: 'text', text: 'Cannot delete the "system" topic.' }], isError: true };
+        return errorResult('Cannot delete the "system" topic.');
       }
 
       const deleted = await groupProjectHost.deleteTopic(targetId, topic, { author: { agentId, label: agentId } });
-      return {
-        content: [{ type: 'text', text: JSON.stringify({ deleted, topic }) }],
-      };
+      return compactResult({ deleted, topic });
     },
   });
 
@@ -750,7 +690,7 @@ export function registerGroupProjectTools(): void {
       if (followUp) return followUp;
       const targetAgentId = requireString(args, 'target_agent_id');
       if (!targetAgentId) {
-        return { content: [{ type: 'text', text: 'target_agent_id is required.' }], isError: true };
+        return errorResult('target_agent_id is required.');
       }
 
       const allBindings = bindingManager.getAllBindings();
@@ -758,36 +698,25 @@ export function registerGroupProjectTools(): void {
         b => b.targetKind === 'group-project' && b.targetId === targetId && b.agentId === targetAgentId,
       );
       if (!memberBinding) {
-        return {
-          content: [{ type: 'text', text: `Agent ${targetAgentId} is not a member of this group project.` }],
-          isError: true,
-        };
+        return errorResult(`Agent ${targetAgentId} is not a member of this group project.`);
       }
 
       if (!isAgentAlive(targetAgentId)) {
-        return {
-          content: [{ type: 'text', text: `Agent ${targetAgentId} is sleeping — wake it first.` }],
-          isError: true,
-        };
+        return errorResult(`Agent ${targetAgentId} is sleeping — wake it first.`);
       }
 
       const clearRuntime = getAgentRuntime(targetAgentId);
       if (!clearRuntime) {
-        return { content: [{ type: 'text', text: `Agent ${targetAgentId} does not accept input in its current runtime.` }], isError: true };
+        return errorResult(`Agent ${targetAgentId} does not accept input in its current runtime.`);
       }
       await clearRuntime.clearContext();
 
-      return {
-        content: [{
-          type: 'text',
-          text: JSON.stringify({
-            agentId: targetAgentId,
-            agentName: memberBinding.agentName || targetAgentId,
-            action: 'clear',
-            delivered: true,
-          }),
-        }],
-      };
+      return compactResult({
+        agentId: targetAgentId,
+        agentName: memberBinding.agentName || targetAgentId,
+        action: 'clear',
+        delivered: true,
+      });
     },
   });
 
@@ -819,7 +748,7 @@ export function registerGroupProjectTools(): void {
       if (followUp) return followUp;
       const targetAgentId = requireString(args, 'target_agent_id');
       if (!targetAgentId) {
-        return { content: [{ type: 'text', text: 'target_agent_id is required.' }], isError: true };
+        return errorResult('target_agent_id is required.');
       }
 
       const allBindings = bindingManager.getAllBindings();
@@ -827,36 +756,25 @@ export function registerGroupProjectTools(): void {
         b => b.targetKind === 'group-project' && b.targetId === targetId && b.agentId === targetAgentId,
       );
       if (!memberBinding) {
-        return {
-          content: [{ type: 'text', text: `Agent ${targetAgentId} is not a member of this group project.` }],
-          isError: true,
-        };
+        return errorResult(`Agent ${targetAgentId} is not a member of this group project.`);
       }
 
       if (!isAgentAlive(targetAgentId)) {
-        return {
-          content: [{ type: 'text', text: `Agent ${targetAgentId} is sleeping — wake it first.` }],
-          isError: true,
-        };
+        return errorResult(`Agent ${targetAgentId} is sleeping — wake it first.`);
       }
 
       const compactRuntime = getAgentRuntime(targetAgentId);
       if (!compactRuntime) {
-        return { content: [{ type: 'text', text: `Agent ${targetAgentId} does not accept input in its current runtime.` }], isError: true };
+        return errorResult(`Agent ${targetAgentId} does not accept input in its current runtime.`);
       }
       await compactRuntime.compact();
 
-      return {
-        content: [{
-          type: 'text',
-          text: JSON.stringify({
-            agentId: targetAgentId,
-            agentName: memberBinding.agentName || targetAgentId,
-            action: 'compact',
-            delivered: true,
-          }),
-        }],
-      };
+      return compactResult({
+        agentId: targetAgentId,
+        agentName: memberBinding.agentName || targetAgentId,
+        action: 'compact',
+        delivered: true,
+      });
     },
   });
 
@@ -891,7 +809,7 @@ export function registerGroupProjectTools(): void {
       const messageIds = args.message_ids as string[] | undefined;
 
       if (!topic || !messageIds || !Array.isArray(messageIds)) {
-        return { content: [{ type: 'text', text: 'Both topic and message_ids (array) are required.' }], isError: true };
+        return errorResult('Both topic and message_ids (array) are required.');
       }
 
       let deletedCount = 0;
@@ -900,9 +818,7 @@ export function registerGroupProjectTools(): void {
         if (ok) deletedCount++;
       }
 
-      return {
-        content: [{ type: 'text', text: JSON.stringify({ deleted: deletedCount, requested: messageIds.length }) }],
-      };
+      return compactResult({ deleted: deletedCount, requested: messageIds.length });
     },
   });
 
@@ -928,13 +844,13 @@ export function registerGroupProjectTools(): void {
     handler: async (targetId: string, agentId: string, args: Record<string, unknown>): Promise<McpToolResult> => {
       const project = await groupProjectRegistry.get(targetId);
       if (!project) {
-        return { content: [{ type: 'text', text: `Group project ${targetId} not found.` }], isError: true };
+        return errorResult(`Group project ${targetId} not found.`);
       }
       // Admin of this group project is an explicit grant, checked before the handler runs (#3360).
       const description = optionalString(args, 'description');
       const instructions = optionalString(args, 'instructions');
       if (description === undefined && instructions === undefined) {
-        return { content: [{ type: 'text', text: 'Provide at least one of description or instructions.' }], isError: true };
+        return errorResult('Provide at least one of description or instructions.');
       }
 
       const updated = await groupProjectHost.update(targetId, {
@@ -942,9 +858,7 @@ export function registerGroupProjectTools(): void {
         ...(instructions !== undefined ? { instructions } : {}),
       }, { author: { agentId, label: agentId } });
 
-      return {
-        content: [{ type: 'text', text: JSON.stringify({ description: updated?.description, instructions: updated?.instructions }) }],
-      };
+      return compactResult({ description: updated?.description, instructions: updated?.instructions });
     },
   });
 

@@ -2,6 +2,7 @@ import { ARTIFACT_SEND_GRANT, isArtifactSourcePath } from '../../handoff-artifac
 import { artifactFailure } from '../../handoff-artifact-errors';
 import { describeCallsForAsk } from '../ask-first';
 import { registerGlobalTool } from '../tool-registry';
+import { compactResult } from '../tool-result';
 
 export function registerHandoffArtifactTools(): void {
   describeCallsForAsk('send_file_to_computer', args => `Offer one file to the person on ${String(args.machine)}. They choose a folder and confirm any overwrite before saving.`);
@@ -12,13 +13,12 @@ export function registerHandoffArtifactTools(): void {
       machine: { type: 'string', description: 'Saved paired desktop computer fingerprint or unambiguous name.' },
     }, required: ['path', 'machine'] },
   }, async (agentId, args) => {
-    const text = (value: unknown, isError = false) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value) }], ...(isError && { isError }) });
     if (Object.keys(args).some(key => key !== 'path' && key !== 'machine') || !isArtifactSourcePath(args.path)
-      || typeof args.machine !== 'string' || !args.machine.trim() || args.machine.length > 256) return text({ code: 'invalid', message: 'Give one absolute local file path and a saved paired desktop computer only.' }, true);
-    try { return text(await (await import('../../handoff-artifact-agent')).sendCallerArtifact(agentId, args)); }
+      || typeof args.machine !== 'string' || !args.machine.trim() || args.machine.length > 256) return compactResult({ code: 'invalid', message: 'Give one absolute local file path and a saved paired desktop computer only.' }, true);
+    try { return compactResult(await (await import('../../handoff-artifact-agent')).sendCallerArtifact(agentId, args)); }
     catch (error) {
       const failure = artifactFailure(error);
-      return text({ code: failure.code, findingClasses: failure.findingClasses, indeterminate: failure.indeterminate, cleanupFailed: failure.cleanupFailed }, true);
+      return compactResult({ code: failure.code, findingClasses: failure.findingClasses, indeterminate: failure.indeterminate, cleanupFailed: failure.cleanupFailed }, true);
     }
   }, { grant: ARTIFACT_SEND_GRANT });
 }

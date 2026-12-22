@@ -13,6 +13,7 @@ import { isTrackedDispatcher } from '../dispatcher-gate';
 import { registerGlobalTool } from '../tool-registry';
 import type { McpToolResult } from '../types';
 import { McpArgError, requireBoolean, requireNumber, requireString } from './validation';
+import { compactResult } from '../tool-result';
 
 const string = { type: 'string' };
 const boolean = { type: 'boolean' };
@@ -28,7 +29,6 @@ const remoteCreateAuthor = (caller: string) => {
 };
 const author = (caller: string) => ({ agentId: caller, label: caller });
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const reply = (value: unknown, isError = false): McpToolResult => ({ content: [{ type: 'text', text: JSON.stringify(value) }], ...(isError && { isError: true }) });
 const record = (value: unknown): Record<string, unknown> => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new McpArgError('Expected an object.');
   return value as Record<string, unknown>;
@@ -154,10 +154,10 @@ export function registerGroupProjectManagementTools(legacyCreate?: (caller: stri
         // The registry resolved this id once, before checking the same id's grant.
         const id = creation ? '' : requireString(args, 'group_project');
         const value = await handler(caller, args, id);
-        return value && typeof value === 'object' && 'content' in value ? value as McpToolResult : reply(value);
+        return value && typeof value === 'object' && 'content' in value ? value as McpToolResult : compactResult(value);
       } catch (error) {
         // telemetry-exempt: the typed error is returned to the caller, with no invented success.
-        return reply({ error: { code: error instanceof McpArgError ? 'invalid_args' : (error as { code?: string }).code ?? 'failed', message: error instanceof Error ? error.message : String(error) } }, true);
+        return compactResult({ error: { code: error instanceof McpArgError ? 'invalid_args' : (error as { code?: string }).code ?? 'failed', message: error instanceof Error ? error.message : String(error) } }, true);
       }
     }, { group: 'groupProjects', grant: creation
       ? { actions: [spec.action], target: 'app' }

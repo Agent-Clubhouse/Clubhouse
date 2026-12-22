@@ -13,14 +13,7 @@ import { AppearanceError, renameAgent, updateAgentAppearance, updateProjectAppea
 import { appLog } from '../../log-service';
 import { McpArgError, optionalString } from './validation';
 import { AGENT_COLORS } from '../../../../shared/name-generator';
-
-function jsonResult(value: unknown): McpToolResult {
-  return { content: [{ type: 'text', text: JSON.stringify(value, null, 2) }] };
-}
-
-function errorResult(text: string): McpToolResult {
-  return { content: [{ type: 'text', text }], isError: true };
-}
+import { errorResult, jsonResult } from '../tool-result';
 
 function actorFor(agentId: string): AppearanceActor {
   const cwd = getAgentCwd(agentId) ?? agentRegistry.get(agentId)?.projectPath;

@@ -6,6 +6,7 @@ import { askFirst, describeCallsForAsk } from '../ask-first';
 import { checkToolGrant } from '../grant-check';
 import { registerGlobalTool } from '../tool-registry';
 import type { McpToolResult } from '../types';
+import { textResult } from '../tool-result';
 
 export interface AnnexNetworkToolHost {
   /** Applies a saved loopback change to the live server and discovery. */
@@ -18,7 +19,6 @@ export function setAnnexNetworkToolHost(next: AnnexNetworkToolHost | undefined):
 
 export { readAnnexNetworkSettings } from '../../annex-settings-status';
 
-const text = (message: string, isError = false): McpToolResult => ({ content: [{ type: 'text', text: message }], ...(isError && { isError: true }) });
 const WRITE_GRANT = { actions: ['settings.app.write'], target: 'app', askHandledByTool: true } as const;
 
 function assertGrant(agentId: string, args: Record<string, unknown>): void {
@@ -34,12 +34,12 @@ export function registerAnnexNetworkTools(): void {
     description: 'Read Annex Network switches, effective listener scope and discovery policy. No addresses, ports, devices, PINs or secrets. Use expected_state when requesting a change.',
     inputSchema: { type: 'object', properties: {} },
   }, async (_agentId, args) => {
-    if (Object.keys(args).length) return text('This tool takes no arguments.', true);
-    try { return text(JSON.stringify(readAnnexNetworkSettings())); }
+    if (Object.keys(args).length) return textResult('This tool takes no arguments.', true);
+    try { return textResult(JSON.stringify(readAnnexNetworkSettings())); }
     catch (err) {
       tel.exception(Object.assign(new Error('annex_network_settings_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
       appLog('core:annex', 'warn', 'Could not read Annex Network settings', { meta: { error: err instanceof Error ? err.message : String(err) } });
-      return text('The Annex Network profile is invalid or unavailable. No settings state can be confirmed.', true);
+      return textResult('The Annex Network profile is invalid or unavailable. No settings state can be confirmed.', true);
     }
   }, { grant: { actions: ['settings.app.read'], target: 'app' } });
 
@@ -53,31 +53,31 @@ export function registerAnnexNetworkTools(): void {
   }, async (agentId, args) => {
     if (Object.keys(args).some((k) => !['loopback_only', 'expected_state', 'reason'].includes(k))
       || typeof args.loopback_only !== 'boolean' || typeof args.expected_state !== 'string' || !/^[a-f0-9]{64}$/.test(args.expected_state)
-      || typeof args.reason !== 'string' || !args.reason.trim() || args.reason.length > 1000) return text('Give only loopback_only (boolean), expected_state from the read, and a reason of 1 to 1000 characters.', true);
+      || typeof args.reason !== 'string' || !args.reason.trim() || args.reason.length > 1000) return textResult('Give only loopback_only (boolean), expected_state from the read, and a reason of 1 to 1000 characters.', true);
     const loopbackOnly = args.loopback_only;
     const run = async (): Promise<McpToolResult> => {
       try {
         assertGrant(agentId, args);
         const current = readAnnexNetworkSettings();
-        if (current.expected_state !== args.expected_state) return text('Annex Network settings changed. Read them again and request approval for the new state.', true);
-        if (current.loopback_only === args.loopback_only) return text(JSON.stringify({ changed: false, settings: current }));
-        if (current.process_restricted && args.loopback_only === false) return text('This process has an isolated network profile. MCP cannot broaden it; restart with a user-approved profile instead.', true);
+        if (current.expected_state !== args.expected_state) return textResult('Annex Network settings changed. Read them again and request approval for the new state.', true);
+        if (current.loopback_only === args.loopback_only) return textResult(JSON.stringify({ changed: false, settings: current }));
+        if (current.process_restricted && args.loopback_only === false) return textResult('This process has an isolated network profile. MCP cannot broaden it; restart with a user-approved profile instead.', true);
         if (!host) throw new Error('Annex Network settings are not available.');
         const approval = await askFirst(agentId, 'update_annex_network_settings', args, [{ action: 'settings.app.write', where: 'Annex Network settings (sensitive network scope)' }]);
-        if (approval.kind === 'asked') return text(approval.text);
+        if (approval.kind === 'asked') return textResult(approval.text);
         assertGrant(agentId, args);
-        if (readAnnexNetworkSettings().expected_state !== args.expected_state) return text('Annex Network settings changed while approval was pending. Read and approve the new state.', true);
+        if (readAnnexNetworkSettings().expected_state !== args.expected_state) return textResult('Annex Network settings changed while approval was pending. Read and approve the new state.', true);
         await host.applyLoopbackOnly(loopbackOnly, () => {
           assertGrant(agentId, args);
           if (readAnnexNetworkSettings().expected_state !== args.expected_state) throw new Error('Annex Network settings changed before the write.');
         });
-        return text(JSON.stringify({ changed: true, settings: readAnnexNetworkSettings() }));
+        return textResult(JSON.stringify({ changed: true, settings: readAnnexNetworkSettings() }));
       } catch (err) {
         tel.exception(Object.assign(new Error('annex_network_settings_change_failed'), { stack: undefined }), { origin: 'main', handled: true });
         const message = err instanceof Error ? err.message : String(err);
         appLog('core:annex', 'warn', 'An Annex Network settings change failed or was refused', { meta: { agentId, error: message } });
         await appendSettingsAudit({ surface: 'mcp', actorId: agentId, scope: 'app', key: 'annex.loopbackOnly', outcome: 'refused', code: 'network_change_refused' });
-        return text(message, true);
+        return textResult(message, true);
       }
     };
     const pending = writes.then(run, run);

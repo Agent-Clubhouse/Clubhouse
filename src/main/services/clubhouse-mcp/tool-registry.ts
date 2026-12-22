@@ -49,6 +49,7 @@ import { heldMessageApprovalFactory } from '../held-message-approval';
 import { effectiveAgentGrants } from '../agent-grants-service';
 import { getIdentity as getAnnexIdentity } from '../annex-identity';
 import type { McpRefusalReason } from '../../telemetry/agent-signals';
+import { compactResult, errorResult } from './tool-result';
 
 export {
   DISPATCHER_ONLY_MESSAGE, keepsFirstToolList, prefersCallWireTool, setDispatcherConnectionCheck,
@@ -103,7 +104,7 @@ function matchesJsonSchemaType(value: unknown, schemaType: string): boolean {
 const refusals = new WeakMap<McpToolResult, McpRefusalReason>();
 
 function refuse(reason: McpRefusalReason, text: string): McpToolResult {
-  const result: McpToolResult = { content: [{ type: 'text', text }], isError: true };
+  const result: McpToolResult = errorResult(text);
   refusals.set(result, reason);
   return result;
 }
@@ -445,11 +446,11 @@ function isRemoteDispatcherNewsWire(binding: McpBinding): boolean {
 function remoteDispatcherWireStatus(targetId: string): McpToolResult {
   const address = parseAgentAddress(targetId);
   const presence = getDispatcherPresence().remotes.find((r) => r.machineId === address.machine && r.address === formatAgentAddress(address));
-  return { content: [{ type: 'text', text: JSON.stringify({
+  return compactResult({
     ...(presence ?? { state: 'unknown', link: { state: 'unavailable' } }),
     source: 'local_presence', stale: true,
     message: 'Last published presence; it may be stale. This is not a live remote status read.',
-  }) }] };
+  });
 }
 
 /**
@@ -969,7 +970,7 @@ export async function callTool(
     const targets = await resolveArgTargets(agentId, globalTool.grant, args, groups.targets);
     const finalCheck = globalTool.preGrantRefusal ? () => globalTool.preGrantRefusal!(args, agentId) : undefined;
     const earlyRefusal = finalCheck?.();
-    if (earlyRefusal?.refuse) return { content: [{ type: 'text', text: JSON.stringify({ code: earlyRefusal.code, message: earlyRefusal.message }) }], isError: true };
+    if (earlyRefusal?.refuse) return compactResult({ code: earlyRefusal.code, message: earlyRefusal.message }, true);
     let granted = checkToolGrant(agentId, globalTool.grant, args, undefined, targets, false, originalArgs);
     let closePreview: Awaited<ReturnType<typeof import('./tools/project-close-tools').previewCloseProject>> | undefined;
     if (toolName === 'close_project' && (granted.ok === true || granted.reason === 'ask_first')) {
@@ -981,7 +982,7 @@ export async function callTool(
       }
       const closeRefusal = closeTools.closeRefusesAwake(closePreview.agents) ? 'agents_awake'
         : closeTools.closeRefusesRisk(closePreview.worktrees.some(w => !!(w.uncommittedFiles || w.unpushedCommits || w.inspectionError)), args.force === true) ? 'work_at_risk' : undefined;
-      if (closeRefusal) return { content: [{ type: 'text', text: JSON.stringify(closeRefusal === 'agents_awake' ? closeTools.awakeCloseRefusal(closePreview) : { status: 'refused', reason: closeRefusal, preview: closePreview }) }], isError: true };
+      if (closeRefusal) return compactResult(closeRefusal === 'agents_awake' ? closeTools.awakeCloseRefusal(closePreview) : { status: 'refused', reason: closeRefusal, preview: closePreview }, true);
       if (args.force === true && granted.ok) granted = { ok: false, reason: 'ask_first', message: 'Force requires human approval of the warning.', asks: [{ action: 'project.remove', where: 'projects' }] };
     }
     let approval: ConsumedCallApproval | undefined;
@@ -1285,7 +1286,7 @@ async function grantRefusal(agentId: string, toolName: string, check: Extract<Gr
       ? await askFirst(agentId, toolName, args, check.asks, context, undefined, description, finalCheck)
       : closePreview ? await askFirst(agentId, toolName, args, check.asks, context, undefined, description)
         : await askFirst(agentId, toolName, args, check.asks, context);
-    if (outcome.kind === 'refused') return { refusal: { content: [{ type: 'text', text: JSON.stringify({ code: outcome.refusal.code, message: outcome.refusal.message }) }], isError: true } };
+    if (outcome.kind === 'refused') return { refusal: compactResult({ code: outcome.refusal.code, message: outcome.refusal.message }, true) };
     if (outcome.kind === 'approved') return { approval: outcome.approval };
     // Only a new request is recorded: a retry while it waits, or a request that couldn't be placed, isn't an ask.
     if (outcome.created) recordGrantDecision({ agentId, toolName, decision: 'asked', reason: 'ask_first', actions: [...new Set(check.asks.map((a) => a.action))] });

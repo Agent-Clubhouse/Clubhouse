@@ -32,16 +32,9 @@ import {
   type HelperCloseoutReviewFeedback,
 } from '../../../../shared/helper-evals';
 import type { DurableAgentConfig } from '../../../../shared/types';
+import { errorResult, jsonResult } from '../tool-result';
 
 const ALLOWED_ARG_KEYS = new Set(['helper', 'summary', 'artifacts', 'learnings', 'gotchas', 'reviewFeedback']);
-
-function textError(message: string): McpToolResult {
-  return { content: [{ type: 'text', text: message }], isError: true };
-}
-
-function jsonResult(value: unknown): McpToolResult {
-  return { content: [{ type: 'text', text: JSON.stringify(value, null, 2) }] };
-}
 
 function parseStringList(raw: unknown, field: string): { ok: true; value?: string[] } | { ok: false; error: string } {
   if (raw === undefined) return { ok: true };
@@ -230,17 +223,17 @@ export async function writeHelperCloseoutTool(
   args: Record<string, unknown>,
 ): Promise<McpToolResult> {
   const refusal = checkLocalOnlyTool('write_helper_closeout', !!(currentRemoteCaller() || remoteAskOrigin()));
-  if (refusal) return textError(refusal);
+  if (refusal) return errorResult(refusal);
   const parsed = parseCloseoutArgs(args);
-  if (parsed.ok === false) return textError(parsed.error);
+  if (parsed.ok === false) return errorResult(parsed.error);
 
   const registration = agentRegistry.get(callerId);
   if (!registration) {
-    return textError('Clubhouse could not find the project you are running in.');
+    return errorResult('Clubhouse could not find the project you are running in.');
   }
 
   const auth = await resolveAuthorizedCloseoutTarget(callerId, registration.projectPath, parsed.helperRef);
-  if (auth.ok === false) return textError(auth.error);
+  if (auth.ok === false) return errorResult(auth.error);
 
   try {
     const result = await getHelperEvalsStore().writeCloseout(auth.target.id, parsed.input);
@@ -270,7 +263,7 @@ export async function writeHelperCloseoutTool(
       meta: { callerId, helperId: auth.target.id, handled: true },
     });
     const message = err instanceof Error ? err.message : 'Unable to write helper closeout';
-    return textError(`write_helper_closeout failed: ${message}`);
+    return errorResult(`write_helper_closeout failed: ${message}`);
   }
 }
 

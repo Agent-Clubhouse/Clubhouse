@@ -1,5 +1,6 @@
 import { registerGlobalTool } from '../tool-registry';
 import { writeVoiceCallContext } from '../../voice/voice-call-context';
+import { errorResult, textResult } from '../tool-result';
 
 /** Only the running Dispatcher controller is offered this one-shot background writer. */
 export function registerVoiceContextTools(): void {
@@ -21,9 +22,9 @@ export function registerVoiceContextTools(): void {
     if (Object.keys(args).some((key) => key !== 'callId' && key !== 'text')
       || typeof args.callId !== 'string' || !args.callId || args.callId.length > 100
       || typeof args.text !== 'string' || !args.text.trim()) {
-      return { content: [{ type: 'text', text: 'Expected callId and nonempty text only.' }], isError: true };
+      return errorResult('Expected callId and nonempty text only.');
     }
     const accepted = writeVoiceCallContext(args.callId, args.text);
-    return { content: [{ type: 'text', text: accepted ? 'Call background accepted.' : 'That call is no longer waiting for background, or its id does not match.' }], ...(!accepted && { isError: true }) };
+    return textResult(accepted ? 'Call background accepted.' : 'That call is no longer waiting for background, or its id does not match.', !accepted);
   }, { group: 'dispatcher', grant: { actions: ['agent.message'], target: 'self' } });
 }

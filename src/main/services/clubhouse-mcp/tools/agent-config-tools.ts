@@ -5,8 +5,9 @@ import { resolvedAgentGrantTarget, type ArgTargets } from '../arg-targets';
 import { checkToolGrant } from '../grant-check';
 import type { ToolGrantDeclaration } from '../tool-grants';
 import { forwardAgentCall, remoteMachineOf } from '../../annex-agent-calls';
+import { compactResult, errorResult } from '../tool-result';
 
-const failure = (): McpToolResult => ({ content: [{ type: 'text', text: 'The agent configuration could not be read. Check the registered target and its instruction file, or use its id if the name is ambiguous.' }], isError: true });
+const failure = (): McpToolResult => errorResult('The agent configuration could not be read. Check the registered target and its instruction file, or use its id if the name is ambiguous.');
 
 const READ_GRANT: ToolGrantDeclaration = { actions: ['agent.read'], target: 'agent_arg', allowRemote: true, strictTargets: true, from: { args: ['agent'], project: 'project', names: 'registered' } };
 
@@ -38,7 +39,7 @@ export function registerAgentConfigTools(): void {
       };
       if (!await allowed()) return failure();
       const result = await readResolvedAgentConfig(target);
-      return await allowed() ? { content: [{ type: 'text', text: JSON.stringify(result) }] } : failure();
+      return await allowed() ? compactResult(result) : failure();
     }
     catch { return failure(); /* telemetry-exempt: read failure returned without file contents or paths */ }
   }, { grant: READ_GRANT });

@@ -33,6 +33,7 @@ import { readHeldAgentIdentity } from './held-agent-identity';
 import { heldMessageApprovalMatches } from './held-message-approval';
 import { canonical } from '../../shared/canonical';
 import { readScopedObservedEvents, type ReadScribeEventsOptions } from './scribe/event-collector';
+import { compactResult, errorResult } from './clubhouse-mcp/tool-result';
 
 /** Recovered work uses saved grants too: a sleeping sender is not revoked. */
 export async function authorizeQueuedAnnexCall(item: DeliveryOutboxItem): Promise<{ allowed: true } | { allowed: false; reason: string; notReady?: true }> {
@@ -218,14 +219,11 @@ export function readObservedEventsForRemoteCaller(
   target: GrantCallTarget,
   options: ReadScribeEventsOptions = {},
 ): McpToolResult {
-  const refused = (): McpToolResult => ({
-    content: [{ type: 'text', text: 'This host does not allow agent.observe on that target.' }],
-    isError: true,
-  });
+  const refused = (): McpToolResult => errorResult('This host does not allow agent.observe on that target.');
   if (decideRemoteObserveGrant(machine, agentId, target).outcome !== 'allow') return refused();
   const result = readScopedObservedEvents(target, options);
   return decideRemoteObserveGrant(machine, agentId, target).outcome === 'allow'
-    ? { content: [{ type: 'text', text: JSON.stringify(result) }] }
+    ? compactResult(result)
     : refused();
 }
 
@@ -234,9 +232,7 @@ export async function readConfigForRemoteCaller(machine: string, agentId: string
   tool: 'read_agent_config' | 'list_settings' | 'read_settings' = 'read_agent_config', args: Record<string, unknown> = {}): Promise<McpToolResult> {
   const address = formatAgentAddress({ agentId, machine });
   const settingsRead = tool !== 'read_agent_config';
-  if (settingsRead && !isConfigDispatcher(machine, agentId)) return {
-    content: [{ type: 'text', text: 'Only a Dispatcher can read another agent’s settings, the same as on this computer.' }], isError: true,
-  };
+  if (settingsRead && !isConfigDispatcher(machine, agentId)) return errorResult('Only a Dispatcher can read another agent’s settings, the same as on this computer.');
   const allowed = () => {
     if (!isNetworkComputer(machine)) return false;
     const direction = connectionAuthority({ agentId, machineId: machine }, { agentId: targetId });
@@ -245,15 +241,15 @@ export async function readConfigForRemoteCaller(machine: string, agentId: string
     if ((settingsRead && !dispatcher) || checkIncomingConfigurationRead(tool, direction, () => dispatcher)) return false;
     return decideGrant(address, 'agent.read', { kind: 'agent', agentId: targetId, relations: connected ? ['connected'] : [] }, dispatcher).outcome === 'allow';
   };
-  const refused = (): McpToolResult => ({ content: [{ type: 'text', text: 'The receiving host does not allow agent.read on that target.' }], isError: true });
+  const refused = (): McpToolResult => errorResult('The receiving host does not allow agent.read on that target.');
   if (!allowed()) return refused();
   try {
     const result = tool === 'read_agent_config' ? await readAgentConfig(targetId)
       : await (await import('./remote-settings-reader')).readRemoteSettings(targetId, tool, args);
-    return allowed() ? { content: [{ type: 'text', text: JSON.stringify(result) }] } : refused();
+    return allowed() ? compactResult(result) : refused();
   } catch {
     // telemetry-exempt: read failure returned without configuration content or source paths
-    return { content: [{ type: 'text', text: 'The target configuration could not be read on its computer.' }], isError: true };
+    return errorResult('The target configuration could not be read on its computer.');
   }
 }
 
@@ -274,8 +270,8 @@ function projectReadApprovalAuthority(machine: string, address: string, identity
 /** Project catalog for an authenticated foreign principal; never a human snapshot. */
 export async function readProjectsForRemoteCaller(machine: string, agentId: string, assertAuthorized: () => void, context?: ProjectCatalogReadContext): Promise<AuthorizedProjectCatalog> {
   const address = formatAgentAddress({ agentId, machine });
-  const refused = (): AuthorizedProjectCatalog => ({ result: { content: [{ type: 'text', text: 'The original authority or registered project catalog changed while reading.' }], isError: true }, assertCurrent: assertAuthorized });
-  const unavailable = (): AuthorizedProjectCatalog => ({ result: { content: [{ type: 'text', text: 'The current registered project catalog is unavailable. No project data was returned.' }], isError: true }, assertCurrent: assertAuthorized });
+  const refused = (): AuthorizedProjectCatalog => ({ result: errorResult('The original authority or registered project catalog changed while reading.'), assertCurrent: assertAuthorized });
+  const unavailable = (): AuthorizedProjectCatalog => ({ result: errorResult('The current registered project catalog is unavailable. No project data was returned.'), assertCurrent: assertAuthorized });
   try {
     assertAuthorized();
     const identity = getIdentity()?.fingerprint.toLowerCase();
@@ -337,12 +333,12 @@ export async function readProjectsForRemoteCaller(machine: string, agentId: stri
       || decisions().some((decision, i) => decision.outcome !== originalDecisions[i].outcome)) return refused();
     const denied = originalDecisions.some(decision => decision.outcome === 'refuse');
     const askFirst = originalDecisions.some((decision, i) => decision.outcome === 'ask' && registered[i].id !== approvedId);
-    return { result: { content: [{ type: 'text', text: JSON.stringify({
+    return { result: compactResult({
       machine: { fingerprint: identity, name: peekStatusSettings()?.alias || identity }, observedAt: new Date().toISOString(),
       projects, hiddenCount: registered.length - projects.length,
       access: { denied, askFirst, approvalRequested: approvals.length > 0, ...(context && { approvals }),
         ...(context?.followUp && { followUp: { ...context.followUp, status: approvals.length ? 'needs_approval' : 'consumed' } }) },
-    }) }] }, assertCurrent: () => { current(); approvalCurrent(); } };
+    }), assertCurrent: () => { current(); approvalCurrent(); } };
   } catch {
     // telemetry-exempt: authority/read errors return no project identities or native details.
     return refused();

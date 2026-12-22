@@ -4,9 +4,8 @@ import { IPC } from '../../../../shared/ipc-channels';
 import { findMainWindow } from '../../../ipc/window-handlers';
 import { groupProjectHost } from '../../group-project-host';
 import { registerGlobalTool } from '../tool-registry';
-import type { McpToolResult } from '../types';
+import { textResult } from '../tool-result';
 
-const result = (value: string, isError = false): McpToolResult => ({ content: [{ type: 'text', text: value }], ...(isError && { isError: true }) });
 const options = { group: ['groupProjects', 'dispatcherChat'] as const, grant: { actions: ['settings.app.read'], target: 'app' } } as const;
 
 export function registerGroupProjectDirectoryTools(): void {
@@ -20,10 +19,10 @@ export function registerGroupProjectDirectoryTools(): void {
         id: project.id, name: project.name, scope: project.scope ?? null, host: project.host ?? null,
         memberCount: await groupProjectHost.resolveMembers(project.id).then((members) => members.length).catch((): number | null => null),
       })));
-      return result(JSON.stringify(entries));
+      return textResult(JSON.stringify(entries));
     } catch (error) {
       // telemetry-exempt: the failure is returned without pretending the inventory is complete.
-      return result(`Could not list group projects: ${error instanceof Error ? error.message : String(error)}`, true);
+      return textResult(`Could not list group projects: ${error instanceof Error ? error.message : String(error)}`, true);
     }
   }, options);
 
@@ -32,10 +31,10 @@ export function registerGroupProjectDirectoryTools(): void {
     inputSchema: { type: 'object', properties: {} },
   }, async () => {
     const main = findMainWindow();
-    if (!main) return result('The main Clubhouse window is unavailable.', true);
+    if (!main) return textResult('The main Clubhouse window is unavailable.', true);
     main.webContents.send(IPC.APP.OPEN_SETTINGS, 'group-projects');
     main.show();
     main.focus();
-    return result(`Requested the Group Projects directory in the main window on host computer “${hostWindowLocation()}”. The Dispatcher pane closes there. Use list_group_projects and get_group_project_management to inspect it remotely.`);
+    return textResult(`Requested the Group Projects directory in the main window on host computer “${hostWindowLocation()}”. The Dispatcher pane closes there. Use list_group_projects and get_group_project_management to inspect it remotely.`);
   }, { ...options, group: 'dispatcher' });
 }

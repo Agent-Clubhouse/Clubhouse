@@ -1,10 +1,9 @@
 import { REMOTE_MANAGEMENT_PROPERTIES } from '../../dispatcher-federation-policy';
 import { getDispatcherPresence } from '../../dispatcher-presence';
 import { callTool, registerGlobalTool } from '../tool-registry';
-import type { McpToolResult } from '../types';
+import { errorResult } from '../tool-result';
 
 export const REMOTE_DISPATCHER_GRANT = { actions: ['agent.message'], target: 'remote_dispatcher' } as const;
-const text = (value: string, isError = true): McpToolResult => ({ content: [{ type: 'text', text: value }], ...(isError && { isError }) });
 
 /** Names are a convenience; ambiguity never picks an arbitrary member. */
 export function resolveRemoteDispatcher(machine: unknown) {
@@ -29,12 +28,12 @@ export function registerRemoteDispatcherTools(): void {
         ...(field === 'content' && { filename: { type: 'string' } }),
       }, required: ['machine', field] },
     }, async (agentId, args) => {
-      if (typeof args[field] !== 'string' || !args[field].trim()) return text(`Give ${field} to send.`);
+      if (typeof args[field] !== 'string' || !args[field].trim()) return errorResult(`Give ${field} to send.`);
       try {
         const peer = resolveRemoteDispatcher(args.machine);
         const { sendRemoteDispatcherNews } = await import('../../dispatcher-remote-messaging');
         return await sendRemoteDispatcherNews(agentId, name, args, peer, tool, field);
-      } catch (err) { return text(err instanceof Error ? err.message : 'Remote Dispatcher delivery failed.'); }
+      } catch (err) { return errorResult(err instanceof Error ? err.message : 'Remote Dispatcher delivery failed.'); }
     }, { grant: REMOTE_DISPATCHER_GRANT });
   }
   // #4011: forward only. The registry sends it before any local lookup; that computer's Dispatcher runs its own
@@ -47,7 +46,7 @@ export function registerRemoteDispatcherTools(): void {
       force: { type: 'boolean', description: 'Stop it even mid-turn; the turn in progress is lost. Default false.' },
       idempotency_key: REMOTE_MANAGEMENT_PROPERTIES.idempotency_key,
     }, required: ['machine', 'agent'] },
-  }, async () => text('This sleeps an agent on another computer. Locally, use that agent\'s own sleep_agent connection tool.'),
+  }, async () => errorResult('This sleeps an agent on another computer. Locally, use that agent\'s own sleep_agent connection tool.'),
   { group: 'dispatcher', grant: 'called_tool' });
   // #4011: forward only, like sleep_remote_agent. That computer's Dispatcher runs its own bound preview_provider or
   // change_provider for the agent, under its own permission, Ask and disabled-tool switch. No local path here.
@@ -73,7 +72,7 @@ export function registerRemoteDispatcherTools(): void {
         handoffId: { type: 'string', minLength: 1, maxLength: 128, description: 'Optional specific handoffId to require and bind into expectedState.' },
         idempotency_key: REMOTE_MANAGEMENT_PROPERTIES.idempotency_key,
       }, required: ['machine', 'agent', 'provider', ...(change ? ['expectedState'] : [])] },
-    }, async () => text(`This works on another computer. Locally, use that agent's own ${change ? 'change_provider' : 'preview_provider'} connection tool.`),
+    }, async () => errorResult(`This works on another computer. Locally, use that agent's own ${change ? 'change_provider' : 'preview_provider'} connection tool.`),
     { group: 'dispatcher', grant: 'called_tool' });
   }
   registerGlobalTool('offer_handoff_to_remote_dispatcher', {
@@ -84,6 +83,6 @@ export function registerRemoteDispatcherTools(): void {
       const peer = resolveRemoteDispatcher(args.machine);
       // The inner call owns and consumes its exact Ask approval scope. Do not call the host directly.
       return await callTool(agentId, 'offer_handoff', { to: `machine:${peer.machineId}`, task: args.task, brief: args.brief, mode: args.mode, ...(args.manifest !== undefined && { manifest: args.manifest }) });
-    } catch (err) { return text(err instanceof Error ? err.message : 'The Handoff target is unavailable.'); }
+    } catch (err) { return errorResult(err instanceof Error ? err.message : 'The Handoff target is unavailable.'); }
   }, { group: 'handoffs', grant: 'called_tool' });
 }

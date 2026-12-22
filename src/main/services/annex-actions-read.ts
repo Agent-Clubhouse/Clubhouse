@@ -1,7 +1,6 @@
 /** Foreign MCP Actions inventory. Human management catalogs are deliberately separate. */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { formatAgentAddress, isMachineFingerprint } from '../../shared/agent-address';
-import type { McpToolResult } from './clubhouse-mcp/types';
 import { currentRemoteCaller, type AuthorizedProjectCatalog, type ProjectCatalogReadContext } from './annex-agent-calls';
 import { callerGrants, decideGrant } from './clubhouse-mcp/grant-check';
 import { getAgentGrantRevision } from './agent-grants-store';
@@ -10,8 +9,8 @@ import { ActionsReadApprovalStore } from './annex-actions-read-approval';
 import { authorizeRemoteGrant } from './remote-grant-approval';
 import { getIdentity } from './annex-identity';
 import type { ProjectReadApprovalHandle } from './annex-project-read-approval';
+import { compactResult, errorResult } from './clubhouse-mcp/tool-result';
 
-const error = (text: string): McpToolResult => ({ content: [{ type: 'text', text }], isError: true });
 const approvals = new ActionsReadApprovalStore(authorizeRemoteGrant);
 /** Retains original admission/policy, not an individual response or any catalog data. */
 function approvalAuthority(address: string, identity: string, operationCurrent: () => void): () => void {
@@ -25,7 +24,7 @@ function approvalAuthority(address: string, identity: string, operationCurrent: 
 
 /** The caller is installed by authenticated read dispatch, never by an MCP argument. */
 export async function readActionsForRemoteCaller(assertAuthorized: () => void, context?: ProjectCatalogReadContext): Promise<AuthorizedProjectCatalog> {
-  const refused = (): AuthorizedProjectCatalog => ({ result: error('The original Actions reader is unavailable. No catalog was returned.'), assertCurrent: assertAuthorized });
+  const refused = (): AuthorizedProjectCatalog => ({ result: errorResult('The original Actions reader is unavailable. No catalog was returned.'), assertCurrent: assertAuthorized });
   try {
     assertAuthorized();
     const caller = currentRemoteCaller(), identity = getIdentity()?.fingerprint.toLowerCase();
@@ -52,7 +51,7 @@ export async function readActionsForRemoteCaller(assertAuthorized: () => void, c
       current(); if (handle) pending.push(handle);
     }
     if (!approved && decision.outcome !== 'allow') return {
-      result: error(JSON.stringify({ machine: { fingerprint: identity }, access: {
+      result: errorResult(JSON.stringify({ machine: { fingerprint: identity }, access: {
         outcome: decision.outcome === 'ask' ? 'ask' : 'denied', approvalRequested: pending.length > 0, approvals: pending,
         ...(context?.followUp && { followUp: { ...context.followUp, status: 'needs_approval' } }),
       } })), assertCurrent: () => { current(); approvalCurrent(); },
@@ -67,8 +66,8 @@ export async function readActionsForRemoteCaller(assertAuthorized: () => void, c
       current();
     };
     assertCurrent();
-    return { result: { content: [{ type: 'text', text: JSON.stringify({ ...catalog, machine: { fingerprint: identity },
-      access: { approvals: [], ...(context?.followUp && { followUp: { ...context.followUp, status: 'consumed' } }) } }) }] }, assertCurrent };
+    return { result: compactResult({ ...catalog, machine: { fingerprint: identity },
+      access: { approvals: [], ...(context?.followUp && { followUp: { ...context.followUp, status: 'consumed' } }) } }), assertCurrent };
   } catch {
     // telemetry-exempt: no action, source, history, or grant details on retirement/unavailable state.
     return refused();

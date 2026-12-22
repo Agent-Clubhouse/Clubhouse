@@ -6,20 +6,16 @@
  */
 
 import { registerGlobalTool } from '../tool-registry';
-import type { McpToolResult } from '../types';
 import { appLog } from '../../log-service';
 import { MAX_SEARCH_LIMIT, searchDispatcher, type SearchScope } from '../../dispatcher/dispatcher-search';
 import { McpArgError, optionalNumber, optionalString, requireString } from './validation';
 import { errorText } from '../../../../shared/error-text';
+import { jsonResult, textResult } from '../tool-result';
 
 /** The longest query taken. */
 export const MAX_QUERY_CHARS = 500;
 
 const SCOPES: readonly SearchScope[] = ['all', 'memory', 'transcripts', 'history'];
-
-function text(value: string, isError = false): McpToolResult {
-  return { content: [{ type: 'text', text: value }], ...(isError && { isError }) };
-}
 
 export function registerDispatcherSearchTools(): void {
   registerGlobalTool(
@@ -46,22 +42,22 @@ export function registerDispatcherSearchTools(): void {
       try {
         query = requireString(args, 'query').trim();
         const s = optionalString(args, 'scope') ?? 'all';
-        if (!SCOPES.includes(s as SearchScope)) return text(`scope must be one of ${SCOPES.join(', ')}.`, true);
+        if (!SCOPES.includes(s as SearchScope)) return textResult(`scope must be one of ${SCOPES.join(', ')}.`, true);
         scope = s as SearchScope;
         limit = optionalNumber(args, 'limit');
       } catch (err) {
-        if (err instanceof McpArgError) return text(err.message, true);
+        if (err instanceof McpArgError) return textResult(err.message, true);
         throw err;
       }
-      if (!query) return text('Missing required argument: query', true);
-      if (query.length > MAX_QUERY_CHARS) return text(`query is too long (${query.length} characters, at most ${MAX_QUERY_CHARS}).`, true);
+      if (!query) return textResult('Missing required argument: query', true);
+      if (query.length > MAX_QUERY_CHARS) return textResult(`query is too long (${query.length} characters, at most ${MAX_QUERY_CHARS}).`, true);
       try {
         const result = await searchDispatcher(query, { scope, limit });
-        return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
+        return jsonResult(result);
       } catch (err) {
         // telemetry-exempt: logged, and the error reaches the agent as the tool result
         appLog('core:mcp', 'warn', 'search_memory failed', { meta: { agentId, error: errorText(err) } });
-        return text(`The search failed: ${errorText(err)}`, true);
+        return textResult(`The search failed: ${errorText(err)}`, true);
       }
     },
     { group: ['dispatcher', 'dispatcherChat'], grant: { actions: ['agent.read'], target: 'self' } },

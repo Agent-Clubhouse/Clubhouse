@@ -90,6 +90,12 @@ describe('authorized agent to remote Dispatcher (#3348)', () => {
     expect(await callTool('sender', 'message_remote_dispatcher', { ...args, message: 'Different' })).toMatchObject({ isError: true });
     expect(fixture.forward).toHaveBeenCalledTimes(1);
   });
+  it('marks a message it could not send as an error', async () => {
+    connectSender();
+    expect(await callTool('sender', 'message_remote_dispatcher', { ...args, message: ' ' })).toEqual({ isError: true, content: [{ type: 'text', text: 'Give message to send.' }] });
+    expect(await callTool('sender', 'message_remote_dispatcher', { ...args, machine: 'Unknown' })).toEqual({ isError: true, content: [{ type: 'text', text: 'That computer is not a member of this Annex Network.' }] });
+    expect(fixture.forward).not.toHaveBeenCalled();
+  });
   it('requests the exact existing remote Dispatcher grant without granting it by default (#3656)', async () => {
     registerGrantRequestTools();
     const already = await callTool('sender', 'request_grant', { action: 'agent.message', target: 'connected', reason: 'Send news remotely.' });

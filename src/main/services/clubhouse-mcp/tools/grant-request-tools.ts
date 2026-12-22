@@ -48,10 +48,8 @@ import { agentNameOf } from '../ask-first';
 import { remoteAskOrigin } from '../ask-origin';
 import { callerGrants, checkGrantRequestCaller, connectionReadEvidence } from '../grant-check';
 import { registerGlobalTool } from '../tool-registry';
-import type { McpToolResult } from '../types';
 import { cachedComputers } from './remote-snapshots';
-
-const text = (t: string, isError = false): McpToolResult => ({ content: [{ type: 'text', text: t }], ...(isError && { isError: true }) });
+import { textResult } from '../tool-result';
 
 const MODE_RANK: Readonly<Record<GrantChangeMode, number>> = { off: 0, ask: 1, allow: 2 };
 const GROUP_PROJECT_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
@@ -343,45 +341,45 @@ export function registerGrantRequestTools(): void {
     async (agentId, args) => {
       // Hard remote-caller / remote-management block: never accept request_grant from a remote origin.
       const refusal = checkGrantRequestCaller(agentId, !!(currentRemoteCaller() || remoteAskOrigin() || captureRemoteManagementAuthority()));
-      if (refusal) return text(refusal, true);
+      if (refusal) return textResult(refusal, true);
 
       const reason = typeof args.reason === 'string' ? args.reason.trim().slice(0, GRANT_REQUEST_REASON_MAX) : '';
-      if (!reason) return text('reason is required: say why you need it.', true);
+      if (!reason) return textResult('reason is required: say why you need it.', true);
 
       const rawMode = args.mode === undefined ? 'allow' : args.mode;
       if (rawMode !== 'off' && rawMode !== 'ask' && rawMode !== 'allow') {
-        return text('mode must be "off" (never), "ask" (ask first), or "allow" (always).', true);
+        return textResult('mode must be "off" (never), "ask" (ask first), or "allow" (always).', true);
       }
       const afterMode: GrantChangeMode = rawMode;
 
       if (!REQUEST_GRANT_TARGETS.includes(args.target as RequestTarget)) {
-        return text(`target must be one of ${REQUEST_GRANT_TARGETS.join(', ')}.`, true);
+        return textResult(`target must be one of ${REQUEST_GRANT_TARGETS.join(', ')}.`, true);
       }
       const target = targetOf(args.target as RequestTarget, args.action_id, args.group_project_id);
-      if (typeof target === 'string') return text(target, true);
+      if (typeof target === 'string') return textResult(target, true);
 
       const checked = normalizeGrantChanges({ changes: [{ action: args.action, target, mode: afterMode }] })?.changes[0];
-      if (!checked) return text('Not a Clubhouse permission. action must be one of the listed actions.', true);
+      if (!checked) return textResult('Not a Clubhouse permission. action must be one of the listed actions.', true);
 
       const action = checked.action as GrantAction;
       if (target.kind === 'group_project' && !GROUP_PROJECT_ACTIONS.has(action)) {
-        return text(`target "group_project" is not valid for ${action}.`, true);
+        return textResult(`target "group_project" is not valid for ${action}.`, true);
       }
       if (target.kind === 'group_members' && !GROUP_MEMBERS_ACTIONS.has(action)) {
-        return text(`target "group_members" is not valid for ${action}.`, true);
+        return textResult(`target "group_members" is not valid for ${action}.`, true);
       }
       if (target.kind === 'created_by_me' && action !== 'connection.bootstrap') {
-        return text('target "created_by_me" is only valid for connection.bootstrap.', true);
+        return textResult('target "created_by_me" is only valid for connection.bootstrap.', true);
       }
       if (action === 'project.add' && target.kind === 'project' && target.project === 'own') {
-        return text('project.add cannot target own_project. Use target="any_project" instead.', true);
+        return textResult('project.add cannot target own_project. Use target="any_project" instead.', true);
       }
-      if (isFixedGrant(checked)) return text('That permission is fixed and can\'t be changed.', true);
+      if (isFixedGrant(checked)) return textResult('That permission is fixed and can\'t be changed.', true);
       if (action === 'agent.grant' && target.kind === 'self') {
-        return text('You can\'t change agent.grant on yourself (fixed rule 1).', true);
+        return textResult('You can\'t change agent.grant on yourself (fixed rule 1).', true);
       }
       if ((action === 'grant.self.write' || action === 'grant.request') && target.kind !== 'self') {
-        return text(`${action} can only target "self".`, true);
+        return textResult(`${action} can only target "self".`, true);
       }
 
       // Defense-in-depth check on both governing self permissions.
@@ -391,7 +389,7 @@ export function registerGrantRequestTools(): void {
       const reqDecision = evaluateGrant({ caller, action: 'grant.request', target: selfCallTarget }, grants);
       const selfWriteDecision = evaluateGrant({ caller, action: 'grant.self.write', target: selfCallTarget }, grants);
       if (reqDecision.outcome === 'refuse' || selfWriteDecision.outcome === 'refuse') {
-        return text(GRANT_REFUSAL_MESSAGES.no_grant, true);
+        return textResult(GRANT_REFUSAL_MESSAGES.no_grant, true);
       }
 
       const regProjectPath = agentRegistry.get(agentId)?.projectPath;
@@ -400,17 +398,17 @@ export function registerGrantRequestTools(): void {
       const canonicalAgentId = resolved?.agentId ?? agentId;
       const config = projectPath ? await getDurableConfig(projectPath, canonicalAgentId).catch((): null => null) : null;
       if (!projectPath || !config) {
-        return text('Only agents with saved settings have Clubhouse permissions to change. Ask the user directly.', true);
+        return textResult('Only agents with saved settings have Clubhouse permissions to change. Ask the user directly.', true);
       }
       if (config.scribe === true) {
-        return text('Scribes are observe-only and cannot request or change permissions.', true);
+        return textResult('Scribes are observe-only and cannot request or change permissions.', true);
       }
 
       const evidence = connectionReadEvidence(agentId);
       const isDispatcher = isDispatcherAgentId(canonicalAgentId) || evidence.dispatcher === true;
       if (!isDispatcher && (action === 'agent.create' || action === 'agent.dispose')) {
         // Starting and removing agents/helpers follow the orchestrator's approval setting, which only the user changes.
-        return text('Starting and removing agents follow your approval setting, which only the user changes. Ask them in your reply.', true);
+        return textResult('Starting and removing agents follow your approval setting, which only the user changes. Ask them in your reply.', true);
       }
 
       const key = grantKey(checked);
@@ -433,7 +431,7 @@ export function registerGrantRequestTools(): void {
 
       // No meta-escalation: never raise grant.self.write or grant.request via request_grant.
       if ((action === 'grant.self.write' || action === 'grant.request') && MODE_RANK[afterMode] > MODE_RANK[beforeMode]) {
-        return text('You can\'t raise grant.self.write or grant.request through request_grant. Only the user can raise self-permission controls on the Clubhouse permissions page.', true);
+        return textResult('You can\'t raise grant.self.write or grant.request through request_grant. Only the user can raise self-permission controls on the Clubhouse permissions page.', true);
       }
 
       // Check wider covering rows (Allow locks this row; Ask adds a disclosure when setting to Off).
@@ -460,7 +458,7 @@ export function registerGrantRequestTools(): void {
         widerAskLabel = widerAsk ? grantTargetLabel(widerAsk.target) : undefined;
       }
       if (coveredByLabel) {
-        return text(`A wider permission for ${action} (${coveredByLabel}) already allows this. Request a change on that wider scope instead.`, true);
+        return textResult(`A wider permission for ${action} (${coveredByLabel}) already allows this. Request a change on that wider scope instead.`, true);
       }
 
       // No-op check (preserving explicit connection.read pinning when mode is explicitly supplied, and explicit own-connection Ask pinning).
@@ -471,9 +469,9 @@ export function registerGrantRequestTools(): void {
         if (afterMode === 'allow') {
           const remoteHint = action === 'agent.message' && checked.target.kind === 'connected'
             ? ' message_remote_dispatcher and send_file_to_remote_dispatcher need action="agent.message", target="remote_dispatcher"; connected does not cover that target.' : '';
-          return text(`You already have ${action} on ${grantTargetLabel(checked.target)} (target="${args.target}").${remoteHint} If a call was still refused, request the exact action and target named in its refusal.`);
+          return textResult(`You already have ${action} on ${grantTargetLabel(checked.target)} (target="${args.target}").${remoteHint} If a call was still refused, request the exact action and target named in its refusal.`);
         }
-        return text(`${action} on ${grantTargetLabel(checked.target)} is already set to ${GRANT_MODE_LABELS[afterMode]} (${afterMode}).`);
+        return textResult(`${action} on ${grantTargetLabel(checked.target)} is already set to ${GRANT_MODE_LABELS[afterMode]} (${afterMode}).`);
       }
 
       const direction: GrantChangeDirection = MODE_RANK[afterMode] > MODE_RANK[beforeMode]
@@ -506,13 +504,13 @@ export function registerGrantRequestTools(): void {
           appLog('core:mcp', 'info', 'Self permission change auto-applied', {
             meta: { agentId: canonicalAgentId, action, beforeMode: applied.beforeMode, afterMode: applied.afterMode, historyEntryId: applied.historyEntryId },
           });
-          return text(
+          return textResult(
             `Changed ${GRANT_ACTION_LABELS[action]} (${action}) on ${targetLabel}: ${GRANT_MODE_LABELS[applied.beforeMode]} → ${GRANT_MODE_LABELS[applied.afterMode]}. `
             + 'The change is active now and was logged for the user with one-click undo.',
           );
         } catch (err) {
           // telemetry-exempt: refusal message is returned directly to the calling agent
-          return text(err instanceof Error ? err.message : String(err), true);
+          return textResult(err instanceof Error ? err.message : String(err), true);
         }
       }
 
@@ -554,12 +552,12 @@ export function registerGrantRequestTools(): void {
         grantChangeReview,
       }, Date.now(), scope);
       if (recorded.ok === false) {
-        return text(`You already have ${recorded.waiting} requests waiting for the user. Wait for an answer before asking again.`, true);
+        return textResult(`You already have ${recorded.waiting} requests waiting for the user. Wait for an answer before asking again.`, true);
       }
       appLog('core:mcp', 'info', 'Permission request sent to the user', {
         meta: { agentId: canonicalAgentId, action, beforeMode, afterMode, triggeredByRemote, requestId: recorded.request.requestId, reused: recorded.reused },
       });
-      return text(
+      return textResult(
         `Asked the user to change ${GRANT_ACTION_LABELS[action]} (${action}) on ${targetLabel} (${GRANT_MODE_LABELS[beforeMode]} → ${GRANT_MODE_LABELS[afterMode]})`
         + `${recorded.reused ? ' (you asked already)' : ''}. Nothing has changed yet. Clubhouse will message you when they answer.`,
       );
@@ -597,7 +595,7 @@ export function registerGrantRequestTools(): void {
         .map((entry) => entry.row);
       // Read for another computer's Dispatcher: only this computer's own requests (#4138).
       const others = currentRemoteCaller() ? [] : otherComputersApprovals(now);
-      return text(JSON.stringify({
+      return textResult(JSON.stringify({
         approvals,
         ...(others.length > 0 && {
           other_computers: others,

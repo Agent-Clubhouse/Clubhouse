@@ -2,6 +2,7 @@ import { checkPaneSurface } from '../grant-check';
 import { registerGlobalTool } from '../tool-registry';
 import { paneState, commandPane } from '../../agent-panel-mcp-bridge';
 import { validatePaneOpen } from '../../../../shared/agent-panel-mcp';
+import { compactResult } from '../tool-result';
 export function registerPaneTools(): void {
  for (const name of ['pane_state', 'pane_open', 'pane_close']) registerGlobalTool(name, {
  description: name + ': ' + (name === 'pane_state' ? 'Read state, tabs, Follow and selection of' : name === 'pane_open' ? 'Open a surface in' : 'Close') + " only the calling agent's own panel. No grant required. Other agents cannot be targeted.",
@@ -17,10 +18,10 @@ export function registerPaneTools(): void {
  const refusal = name === 'pane_open' ? checkPaneSurface(agentId, String(args.surface)) : undefined;
  if (refusal) throw new Error(refusal);
  const state = name === 'pane_state' ? paneState(agentId) : commandPane(agentId, name === 'pane_open' ? validatePaneOpen(args) : null);
- return { content: [{ type: 'text', text: JSON.stringify(state) }] };
+ return compactResult(state);
  } catch (error) {
  // telemetry-exempt: structured refusal returned directly to authenticated caller.
- return { isError: true, content: [{ type: 'text', text: JSON.stringify({ code: 'PANE_REQUEST_REFUSED', message: error instanceof Error ? error.message : String(error) }) }] };
+ return compactResult({ code: 'PANE_REQUEST_REFUSED', message: error instanceof Error ? error.message : String(error) }, true);
  }
  }, { grant: [], group: 'agentPanel' });
 }

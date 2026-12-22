@@ -36,6 +36,7 @@ import { deliverToDispatcher, isDispatcherTarget, sleepingDispatcherHint, wakeDi
 import { dispatcherDisplayName, isDispatcherAgentId, isDispatcherEnabled } from '../../dispatcher/dispatcher-service';
 import { noteAgentReached } from '../../dispatcher/dispatcher-requests';
 import type { RoutedMessagePart, RuntimeSendResult } from '../../../../shared/chat';
+import { compactResult, errorResult, jsonResult, textResult } from '../tool-result';
 
 // PTY input helpers moved to agent-runtime/pty-input; re-exported for existing importers.
 export { sleep, writeChunkedBracketedPaste, waitForBufferQuiescence, submitAfterPaste } from '../../agent-runtime/pty-input';
@@ -118,15 +119,15 @@ function sleepingError(agentId: string, targetId: string, action: string, input 
   }
   // Only a caller that has wake_agent on this wire is pointed at it (#3215).
   const hint = canCallWake(agentId, targetId) ? `Call its wake_agent tool before ${action}.` : `Start it from Clubhouse before ${action}.`;
-  return remoteDelivery({ content: [{ type: 'text', text: `Agent ${targetId} is sleeping. ${hint}` }], isError: true }, 'retry_later', 'sleeping');
+  return remoteDelivery(errorResult(`Agent ${targetId} is sleeping. ${hint}`), 'retry_later', 'sleeping');
 }
 
 function remoteSleepingRefusal(targetId: string): AgentToolRunResult {
-  return remoteDelivery({ content: [{ type: 'text', text: `Agent ${targetId} is sleeping. Wake it first using an available wake_agent tool or Clubhouse, then send new work with a new idempotency_key. Input was not accepted and this delivery will not retry.` }], isError: true }, 'refused', 'target_sleeping');
+  return remoteDelivery(errorResult(`Agent ${targetId} is sleeping. Wake it first using an available wake_agent tool or Clubhouse, then send new work with a new idempotency_key. Input was not accepted and this delivery will not retry.`), 'refused', 'target_sleeping');
 }
 
 function remoteNotReady(): AgentToolRunResult {
-  return remoteDelivery({ content: [{ type: 'text', text: 'The target is busy, starting, stopping or temporarily unavailable for input. Input was not accepted; this delivery will retry later.' }], isError: true }, 'retry_later', 'target_not_ready');
+  return remoteDelivery(errorResult('The target is busy, starting, stopping or temporarily unavailable for input. Input was not accepted; this delivery will retry later.'), 'retry_later', 'target_not_ready');
 }
 
 function remoteDelivery(result: McpToolResult, state: NonNullable<AgentToolRunResult['annexDelivery']>['state'], reason?: string): AgentToolRunResult {
@@ -143,7 +144,7 @@ function isUncertainDeliveryError(error: unknown): boolean {
 function restartDeliveryUnknown(error: unknown): AgentToolRunResult | undefined {
   if (!isRestartDeliveryUnknownError(error)) return;
   const message = RESTART_DELIVERY_UNKNOWN + ((error as { preservedQueueRemovalFailed?: boolean }).preservedQueueRemovalFailed ? ' The saved waiting messages could not be updated. Do not wake this agent again until the storage error is fixed.' : '');
-  return remoteDelivery({ content: [{ type: 'text', text: message }], isError: true }, 'indeterminate', 'runtime_restarted');
+  return remoteDelivery(errorResult(message), 'indeterminate', 'runtime_restarted');
 }
 
 /** Messages can queue in structured runtimes; files still need idle input and fresh private files. */
@@ -168,7 +169,7 @@ function remoteInputPreflight(targetId: string, receiverWake = false, queueNews 
 function remoteInputReceipt(result: McpToolResult, sent?: RuntimeSendResult, queueNews = false): AgentToolRunResult {
   if (!currentRemoteCaller()) return result;
   if (sent?.delivery === 'queued' && !queueNews) {
-    return remoteDelivery({ content: [{ type: 'text', text: 'Input was queued by the receiving runtime during a readiness race. Delivery is indeterminate; it will not be automatically resent. Inspect the target before sending new work.' }], isError: true }, 'indeterminate', 'runtime_queued');
+    return remoteDelivery(errorResult('Input was queued by the receiving runtime during a readiness race. Delivery is indeterminate; it will not be automatically resent. Inspect the target before sending new work.'), 'indeterminate', 'runtime_queued');
   }
   if (sent?.delivery === 'queued') {
     return remoteDelivery({ ...result, content: [...result.content, { type: 'text', text: 'Runtime accepted (queued). Processing is unconfirmed; a crash may lose this volatile queue. Retry only with the same call id.' }] }, 'delivered', 'runtime_queued');
@@ -215,16 +216,16 @@ export function registerAgentTools(): void {
           const recipient = captureRecipientDispatcherControl(callerId, targetId, change ? 'change_provider' : 'preview_provider', args);
           const result = recipient ? await dispatcherProviderControl(callerId, targetId, change, args, recipient)
             : await dispatcherProviderControl(callerId, targetId, change, args);
-          return { content: [{ type: 'text', text: JSON.stringify(result) }] };
+          return compactResult(result);
         }
         catch (err) {
           const extra = err instanceof MobileControlError ? err.extra : undefined;
-          return { content: [{ type: 'text', text: JSON.stringify({
+          return compactResult({
             status: 'blocked',
             code: (err as { code?: string }).code ?? 'provider_control_failed',
             ...(extra?.transition !== undefined && { transition: extra.transition }),
             ...(extra?.managedPlatform !== undefined && { managedPlatform: extra.managedPlatform }),
-          }) }], isError: true };
+          }, true);
         }
       },
     });
@@ -285,7 +286,7 @@ export function registerAgentTools(): void {
     handler: async (targetId, agentId, args): Promise<McpToolResult> => {
       const message = requireString(args, 'message');
       if (!message) {
-        return { content: [{ type: 'text', text: 'Missing required argument: message' }], isError: true };
+        return errorResult('Missing required argument: message');
       }
 
       const taskId = optionalString(args, 'task_id') || `t_${Date.now().toString(36)}`;
@@ -327,11 +328,11 @@ export function registerAgentTools(): void {
           });
           if (delivery.delivered === false) {
             remoteTurn?.notSubmitted();
-            const failure = { content: [{ type: 'text' as const, text: delivery.text }], isError: true };
+            const failure = errorResult(delivery.text);
             return receiverWake && !receiverAdmission() ? remoteDelivery(failure, 'refused', 'authorization_revoked') : failure;
           }
           remoteTurn?.accepted(delivery.delivery ?? 'prompt');
-          return remoteInputReceipt({ content: [{ type: 'text', text: sentText(tagged.targetName, tagged.isBidirectional, delivery.woke) }] }, delivery.delivery ? { delivery: delivery.delivery } : undefined, true);
+          return remoteInputReceipt(textResult(sentText(tagged.targetName, tagged.isBidirectional, delivery.woke)), delivery.delivery ? { delivery: delivery.delivery } : undefined, true);
         } catch (err) {
           if (isUncertainDeliveryError(err)) remoteTurn?.accepted('prompt');
           else remoteTurn?.notSubmitted();
@@ -339,12 +340,12 @@ export function registerAgentTools(): void {
           if (unknown) return unknown;
           // telemetry-exempt: logged, and the error reaches the sender as the tool result
           if (isAgentStoppingError(err)) {
-            return { content: [{ type: 'text', text: `${tagged.targetName} is shutting down, so the message was not delivered. Try again in a moment.` }], isError: true };
+            return errorResult(`${tagged.targetName} is shutting down, so the message was not delivered. Try again in a moment.`);
           }
           appLog('core:mcp', 'error', 'Failed to send message to the Dispatcher', {
             meta: { sourceAgent: agentId, targetAgent: targetId, error: new LogRedactor([], [message]).text(err instanceof Error ? err.message : String(err)) },
           });
-          return { content: [{ type: 'text', text: `Failed to send message: ${err instanceof Error ? err.message : String(err)}` }], isError: true };
+          return errorResult(`Failed to send message: ${err instanceof Error ? err.message : String(err)}`);
         }
       }
 
@@ -365,7 +366,7 @@ export function registerAgentTools(): void {
       try {
         const runtime = getAgentRuntime(targetId);
         if (!runtime) {
-          return { content: [{ type: 'text', text: `Agent runtime "${reg.runtime}" does not support input` }], isError: true };
+          return errorResult(`Agent runtime "${reg.runtime}" does not support input`);
         }
         appLog('core:mcp', 'info', 'send_message: delivering', {
           meta: { targetAgent: targetId, taskId, runtime: runtime.kind, forceSubmit, messageLength: taggedMessage.length },
@@ -383,7 +384,7 @@ export function registerAgentTools(): void {
             remoteTurn?.notSubmitted();
             if (outcome.outcome === 'stopping') {
               appLog('core:mcp', 'info', 'send_message: target is shutting down', { meta: { sourceAgent: agentId, targetAgent: targetId, taskId } });
-              return { content: [{ type: 'text', text: `${targetName} is shutting down, so the message was not delivered.` }], isError: true };
+              return errorResult(`${targetName} is shutting down, so the message was not delivered.`);
             }
             return sleepingError(agentId, targetId, 'sending messages', true);
           }
@@ -396,18 +397,18 @@ export function registerAgentTools(): void {
         }
         noteDispatcherReached(agentId, targetId);
 
-        return remoteInputReceipt({ content: [{ type: 'text', text: sentText(targetName, isBidirectional) }] }, sent, true);
+        return remoteInputReceipt(textResult(sentText(targetName, isBidirectional)), sent, true);
       } catch (err) {
         const unknown = restartDeliveryUnknown(err);
         if (unknown) return unknown;
         if (isAgentStoppingError(err)) {
           appLog('core:mcp', 'info', 'send_message: target is shutting down', { meta: { sourceAgent: agentId, targetAgent: targetId, taskId } });
-          return { content: [{ type: 'text', text: `${targetName} is shutting down, so the message was not delivered.` }], isError: true };
+          return errorResult(`${targetName} is shutting down, so the message was not delivered.`);
         }
         appLog('core:mcp', 'error', 'Failed to send message to agent', {
           meta: { sourceAgent: agentId, targetAgent: targetId, error: new LogRedactor([], [message]).text(err instanceof Error ? err.message : String(err)) },
         });
-        return { content: [{ type: 'text', text: `Failed to send message: ${err instanceof Error ? err.message : String(err)}` }], isError: true };
+        return errorResult(`Failed to send message: ${err instanceof Error ? err.message : String(err)}`);
       }
     },
   });
@@ -504,7 +505,7 @@ export function registerAgentTools(): void {
         },
       });
 
-      return { content: [{ type: 'text', text: JSON.stringify(status, null, 2) }] };
+      return jsonResult(status);
     },
   });
 
@@ -548,12 +549,12 @@ export function registerAgentTools(): void {
       try {
         const runtime = getAgentRuntime(targetId);
         if (!runtime) {
-          return { content: [{ type: 'text', text: `Output reading not supported for runtime "${reg.runtime}"` }], isError: true };
+          return errorResult(`Output reading not supported for runtime "${reg.runtime}"`);
         }
         const slice = await runtime.readTranscript({ tail: runtime.kind === 'chat' ? lines * 4 : lines });
         const text = slice.text ?? chatEventsToText(slice.events ?? [], lines);
         if (!text) {
-          return { content: [{ type: 'text', text: 'No output available' }] };
+          return textResult('No output available');
         }
         const inputs = localOutputInputs(agentId, targetId);
         if (inputs.length) {
@@ -564,9 +565,9 @@ export function registerAgentTools(): void {
             prepareFederationInputs(agentId, inputs, 'steer');
           } catch (error) { await rollback(); throw error; }
         }
-        return { content: [{ type: 'text', text }] };
+        return textResult(text);
       } catch (err) {
-        return { content: [{ type: 'text', text: `Failed to read output: ${err instanceof Error ? err.message : String(err)}` }], isError: true };
+        return errorResult(`Failed to read output: ${err instanceof Error ? err.message : String(err)}`);
       }
     },
   });
@@ -636,12 +637,7 @@ export function registerAgentTools(): void {
         result.replyTool = replyToolName;
       }
 
-      return {
-        content: [{
-          type: 'text',
-          text: JSON.stringify(result, null, 2),
-        }],
-      };
+      return jsonResult(result);
     },
   });
 
@@ -692,7 +688,7 @@ export function registerAgentTools(): void {
     handler: async (targetId, agentId, args): Promise<McpToolResult> => {
       const content = requireString(args, 'content');
       if (!content) {
-        return { content: [{ type: 'text', text: 'Missing required argument: content' }], isError: true };
+        return errorResult('Missing required argument: content');
       }
 
       const taskId = optionalString(args, 'task_id') || `t_${Date.now().toString(36)}`;
@@ -730,11 +726,11 @@ export function registerAgentTools(): void {
           }
           if (delivery.delivered === false) {
             remoteTurn?.notSubmitted();
-            return remoteDelivery({ content: [{ type: 'text', text: delivery.text }], isError: true },
+            return remoteDelivery(errorResult(delivery.text),
               receiverWake && !receiverAdmission() ? 'refused' : 'retry_later', receiverWake && !receiverAdmission() ? 'authorization_revoked' : 'target_not_ready');
           }
           remoteTurn?.accepted(delivery.delivery ?? 'prompt');
-          return remoteInputReceipt({ content: [{ type: 'text', text: `File delivered to ${targetName}. task_id=${taskId}, path=${filePath}` }] }, delivery.delivery ? { delivery: delivery.delivery } : undefined);
+          return remoteInputReceipt(textResult(`File delivered to ${targetName}. task_id=${taskId}, path=${filePath}`), delivery.delivery ? { delivery: delivery.delivery } : undefined);
         }
         if (!reg) return sleepingError(agentId, targetId, 'sending files', true);
 
@@ -744,7 +740,7 @@ export function registerAgentTools(): void {
 
         const runtime = getAgentRuntime(targetId);
         if (!runtime) {
-          return { content: [{ type: 'text', text: `Agent runtime "${reg.runtime}" does not support input` }], isError: true };
+          return errorResult(`Agent runtime "${reg.runtime}" does not support input`);
         }
         const notice = `[TASK:${taskId}] [FROM:${senderLabel}] File delivered: ${filePath}. Filename hint: ${JSON.stringify(filename)}. Read this file for content from ${senderLabel}.`;
         let sent: RuntimeSendResult | undefined;
@@ -766,7 +762,7 @@ export function registerAgentTools(): void {
               remoteTurn?.notSubmitted();
               if (outcome.outcome === 'stopping') {
                 appLog('core:mcp', 'info', 'send_file: target is shutting down', { meta: { sourceAgent: agentId, targetAgent: targetId, taskId } });
-                return { content: [{ type: 'text', text: `${targetName} is shutting down, so the file notice was not delivered.` }], isError: true };
+                return errorResult(`${targetName} is shutting down, so the file notice was not delivered.`);
               }
               return sleepingError(agentId, targetId, 'sending files', true);
             }
@@ -779,23 +775,18 @@ export function registerAgentTools(): void {
           throw err;
         }
 
-        return remoteInputReceipt({
-          content: [{
-            type: 'text',
-            text: `File delivered to ${targetName}. task_id=${taskId}, path=${filePath}`,
-          }],
-        }, sent);
+        return remoteInputReceipt(textResult(`File delivered to ${targetName}. task_id=${taskId}, path=${filePath}`), sent);
       } catch (err) {
         const unknown = restartDeliveryUnknown(err);
         if (unknown) return unknown;
         if (isAgentStoppingError(err)) {
           appLog('core:mcp', 'info', 'send_file: target is shutting down', { meta: { sourceAgent: agentId, targetAgent: targetId, taskId } });
-          return { content: [{ type: 'text', text: `${targetName} is shutting down, so the file notice was not delivered.` }], isError: true };
+          return errorResult(`${targetName} is shutting down, so the file notice was not delivered.`);
         }
         appLog('core:mcp', 'error', 'send_file failed', {
           meta: { sourceAgent: agentId, targetAgent: targetId, error: err instanceof Error ? err.message : String(err) },
         });
-        return { content: [{ type: 'text', text: `Failed to send file: ${err instanceof Error ? err.message : String(err)}` }], isError: true };
+        return errorResult(`Failed to send file: ${err instanceof Error ? err.message : String(err)}`);
       }
     },
   });
@@ -824,14 +815,14 @@ export function registerAgentTools(): void {
       try {
         const runtime = getAgentRuntime(targetId);
         if (!runtime) {
-          return { content: [{ type: 'text', text: `Agent runtime "${reg.runtime}" does not support /clear` }], isError: true };
+          return errorResult(`Agent runtime "${reg.runtime}" does not support /clear`);
         }
         await runtime.clearContext();
 
         appLog('core:mcp', 'info', 'clear_agent: /clear sent', { meta: { sourceAgent: agentId, targetAgent: targetId } });
-        return { content: [{ type: 'text', text: `Sent /clear to agent ${targetId}.` }] };
+        return textResult(`Sent /clear to agent ${targetId}.`);
       } catch (err) {
-        return { content: [{ type: 'text', text: `Failed to send /clear: ${err instanceof Error ? err.message : String(err)}` }], isError: true };
+        return errorResult(`Failed to send /clear: ${err instanceof Error ? err.message : String(err)}`);
       }
     },
   });
@@ -860,14 +851,14 @@ export function registerAgentTools(): void {
       try {
         const runtime = getAgentRuntime(targetId);
         if (!runtime) {
-          return { content: [{ type: 'text', text: `Agent runtime "${reg.runtime}" does not support /compact` }], isError: true };
+          return errorResult(`Agent runtime "${reg.runtime}" does not support /compact`);
         }
         await runtime.compact();
 
         appLog('core:mcp', 'info', 'compact_agent: /compact sent', { meta: { sourceAgent: agentId, targetAgent: targetId } });
-        return { content: [{ type: 'text', text: `Sent /compact to agent ${targetId}.` }] };
+        return textResult(`Sent /compact to agent ${targetId}.`);
       } catch (err) {
-        return { content: [{ type: 'text', text: `Failed to send /compact: ${err instanceof Error ? err.message : String(err)}` }], isError: true };
+        return errorResult(`Failed to send /compact: ${err instanceof Error ? err.message : String(err)}`);
       }
     },
   });
@@ -943,7 +934,7 @@ export function registerAgentTools(): void {
           ...(recipient && { assertAuthorized: recipient.assertAuthorized }) });
       } catch {
         // telemetry-exempt: return the admission refusal to the caller without private policy details.
-        return { content: [{ type: 'text', text: 'The receiving host does not allow this sleep control.' }], isError: true };
+        return errorResult('The receiving host does not allow this sleep control.');
       }
     },
   });
@@ -972,7 +963,7 @@ export function registerAgentTools(): void {
       const binding = bindings.find((b) => b.targetId === args.target);
       if (!binding) {
         const wires = bindings.map((b) => `${isDispatcherAgentId(b.targetId) ? dispatcherDisplayName() : b.targetName || b.label} (${b.targetId})`).join(', ') || 'none';
-        return { content: [{ type: 'text', text: `You have no connection to ${String(args.target)}. Your connections: ${wires}.` }], isError: true };
+        return errorResult(`You have no connection to ${String(args.target)}. Your connections: ${wires}.`);
       }
       return callTool(agentId, buildToolName(binding, String(args.tool)), (args.arguments as Record<string, unknown>) ?? {});
     },

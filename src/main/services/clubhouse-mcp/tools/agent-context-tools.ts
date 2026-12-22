@@ -15,6 +15,7 @@ import { isDisposedAgent } from '../../../../shared/agent-helpers';
 import { hasAsciiControl } from '../../../../shared/ascii-control';
 import type { DurableAgentConfig } from '../../../../shared/types';
 import { REMOTE_MANAGEMENT_PROPERTIES } from '../../dispatcher-federation-policy';
+import { compactResult, errorResult } from '../tool-result';
 
 const TOOL = 'set_agent_context_window';
 const GRANT: ToolGrantDeclaration = { actions: ['agent.configure'], target: 'agent_arg', strictTargets: true,
@@ -83,10 +84,10 @@ export function registerAgentContextTools(): void {
       const persisted = await resolveAgentConfigTarget(original.agent.id, original.project.path, { strict: true });
       check(persisted.agent); checkPersistedTarget(true);
       if ((persisted.agent.contextWindow ?? null) !== choice) throw refused();
-      return { content: [{ type: 'text', text: JSON.stringify({ status: 'saved', agentId: original.agent.id, savedDesired: choice, applies: ['launch', 'resume'], activation: 'not_confirmed' }) }] };
+      return compactResult({ status: 'saved', agentId: original.agent.id, savedDesired: choice, applies: ['launch', 'resume'], activation: 'not_confirmed' });
     } catch {
       // telemetry-exempt: the closed refusal never copies provider, configuration or filesystem errors.
-      return { content: [{ type: 'text', text: 'Context save not confirmed. Check the target, its offered Context choices and permissions, then read saved settings before retrying.' }], isError: true };
+      return errorResult('Context save not confirmed. Check the target, its offered Context choices and permissions, then read saved settings before retrying.');
     }
   }, { group: 'agentConfiguration', grant: GRANT });
 }

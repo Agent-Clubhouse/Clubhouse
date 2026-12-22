@@ -4,6 +4,7 @@ import { agentArtifactManager } from '../../agent-artifact/manager';
 import { commandPane } from '../../agent-panel-mcp-bridge';
 import { AGENT_ARTIFACT_CAPS } from '../../../../shared/agent-artifact-types';
 import { artifactJson } from '../../agent-artifact/validation';
+import { compactResult, errorResult } from '../tool-result';
 
 const artifactId = { type: 'string', minLength: 1, maxLength: 256 };
 const key = { type: 'string', minLength: 1, maxLength: 256 };
@@ -50,10 +51,10 @@ export function registerArtifactTools(): void {
             result = manager.agentData(agentId, nonce, args.artifactId, operation);
           }
         }
-        return { content: [{ type: 'text', text: JSON.stringify(result) }] };
+        return compactResult(result);
       } catch {
         // telemetry-exempt: bounded refusal prevents leaking host paths or artifact values.
-        return { isError: true, content: [{ type: 'text', text: 'ARTIFACT_REQUEST_REFUSED: only the authenticated calling agent’s own artifacts are available; check arguments and bounds.' }] };
+        return errorResult('ARTIFACT_REQUEST_REFUSED: only the authenticated calling agent’s own artifacts are available; check arguments and bounds.');
       }
     }, { grant: [], group: 'agentPanel' });
   }

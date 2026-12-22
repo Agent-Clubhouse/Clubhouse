@@ -42,10 +42,7 @@ import {
   type ProviderMoveHandoff,
 } from '../../provider-move-handoff';
 import { errorText } from '../../../../shared/error-text';
-
-function jsonResult(value: unknown, isError = false): McpToolResult {
-  return { content: [{ type: 'text', text: JSON.stringify(value) }], ...(isError && { isError }) };
-}
+import { compactResult, errorResult } from '../tool-result';
 
 /** Where an agent's durable config lives: the config and the folder it is in. */
 export interface DurableAgentLocation {
@@ -184,13 +181,13 @@ export async function sleepAgent({ callerId, targetId, targetName, force, assert
 
   try {
     assertAuthorized?.();
-    if (!isAlive(targetId)) return jsonResult({ ...target, status: 'already_sleeping' });
+    if (!isAlive(targetId)) return compactResult({ ...target, status: 'already_sleeping' });
     const tracked = agentRegistry.get(targetId);
     const durable = tracked ? null : await findDurableAgentConfig(targetId);
     assertAuthorized?.();
     const projectPath = tracked?.projectPath || durable?.projectPath;
     if (!projectPath) {
-      return { content: [{ type: 'text', text: `Could not determine project path for agent ${targetId}.` }], isError: true };
+      return errorResult(`Could not determine project path for agent ${targetId}.`);
     }
 
     const helpers = await runningHelpers(projectPath, targetId);
@@ -214,7 +211,7 @@ export async function sleepAgent({ callerId, targetId, targetName, force, assert
             ...(refusal.queuedMessageCount && { queuedMessageCount: refusal.queuedMessageCount }),
           },
         });
-        return jsonResult({ ...target, status: 'refused', ...refusal, ...helperFields }, true);
+        return compactResult({ ...target, status: 'refused', ...refusal, ...helperFields }, true);
       }
       // Freeze client-queue mutations across snapshot -> durable persist -> stop boundary
       // so queued work is neither lost nor double-replayed, and refuse to stop if persistence fails (#4765).
@@ -255,7 +252,7 @@ export async function sleepAgent({ callerId, targetId, targetName, force, assert
             appLog('core:mcp', 'error', 'sleep_agent: could not persist queued messages before stop', {
               meta: { callerId, targetId, queuedCount: pending.queuedMessages.length, error: errorText(err) },
             });
-            return jsonResult({
+            return compactResult({
               ...target,
               status: 'refused',
               reason: 'queue_preservation_failed',
@@ -274,7 +271,7 @@ export async function sleepAgent({ callerId, targetId, targetName, force, assert
               await clearPreservedQueue(targetId);
               wrotePreservedQueue = false;
             }
-            return jsonResult({
+            return compactResult({
               ...target,
               status: 'refused',
               reason: 'queue_changed_during_save',
@@ -336,7 +333,7 @@ export async function sleepAgent({ callerId, targetId, targetName, force, assert
 
     if (agentSystem.isAgentRunning(targetId)) {
       appLog('core:mcp', 'warn', 'sleep_agent: target has not exited', { meta: { callerId, targetId } });
-      return jsonResult({
+      return compactResult({
         ...target, status: 'stopping', ...helperFields, ...pendingOutcomeFields,
         note: 'It was told to stop but has not exited yet. Check again before waking it.',
       });
@@ -350,10 +347,10 @@ export async function sleepAgent({ callerId, targetId, targetName, force, assert
         ...(cancelledQuestions.length > 0 && { cancelledPendingQuestions: cancelledQuestions.length }),
       },
     });
-    return jsonResult({ ...target, status: 'sleeping', ...helperFields, ...pendingOutcomeFields });
+    return compactResult({ ...target, status: 'sleeping', ...helperFields, ...pendingOutcomeFields });
   } catch (err) {
     // telemetry-exempt: the error reaches the caller as the tool result
-    return { content: [{ type: 'text', text: `Failed to sleep agent: ${errorText(err)}` }], isError: true };
+    return errorResult(`Failed to sleep agent: ${errorText(err)}`);
   }
 }
 
@@ -423,16 +420,16 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
   const admits = (stage: WakeAdmissionContext['stage'], location?: DurableAgentLocation): boolean =>
     !admission || admission(location, { stage, ownsRuntime });
   const undelivered = mission ? { messageDelivered: false } : {};
-  const stillStopping = () => jsonResult({
+  const stillStopping = () => compactResult({
     ...target, status: 'stopping', ...undelivered,
     note: 'It is still shutting down. Call wake_agent again once get_status shows it sleeping.',
   });
-  const stillStarting = () => jsonResult({
+  const stillStarting = () => compactResult({
     ...target, status: 'starting', ...undelivered,
     note: 'It is changing state. Check get_status, then use send_message once it is running.',
   });
 
-  const revoked = () => ({ content: [{ type: 'text' as const, text: wakeRefusal }], isError: true });
+  const revoked = () => errorResult(wakeRefusal);
   await authorize?.();
   if (!admits('wake')) return revoked();
   if (agentSystem.isAgentStopping(targetId) && !(await agentSystem.waitForAgentStopped(targetId))) return stillStopping();
@@ -447,7 +444,7 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
       ? await deliverNow(targetId, mission, missionRouted, taskId, () => { if (!admits('input')) throw new Error(inputRefusal); })
       : await deliverNow(targetId, mission, missionRouted, taskId) : undefined;
     if (delivery === 'stopping') return stillStopping();
-    return jsonResult({ ...target, status: 'already_running', ...(mission && { messageDelivered: delivery === 'delivered' }) });
+    return compactResult({ ...target, status: 'already_running', ...(mission && { messageDelivered: delivery === 'delivered' }) });
   }
   if (isAlive(targetId)) return stillStarting();
 
@@ -461,7 +458,7 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
     // Read after any wait above: the exit just saved the session id this wake resumes.
     const durable = await locate(targetId);
     if (!durable) {
-      return { content: [{ type: 'text', text: `Could not find durable config for agent ${targetId}.` }], isError: true };
+      return errorResult(`Could not find durable config for agent ${targetId}.`);
     }
     await authorize?.();
     if (!admits('wake', durable)) return revoked();
@@ -547,7 +544,7 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
       remoteTurn?.notSubmitted();
       const failed = outcome?.notStarted === 'start_failed';
       appLog('core:mcp', 'warn', 'wake_agent: target did not start', { meta: { callerId, targetId, projectPath, notStarted: outcome?.notStarted ?? 'unknown' } });
-      return jsonResult({
+      return compactResult({
         ...target, status: failed ? 'start_failed' : 'not_started', ...undelivered,
         ...(failed && outcome?.failure && { reason: outcome.failure }),
         note: failed
@@ -643,7 +640,7 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
         }),
       },
     });
-    return jsonResult({
+    return compactResult({
       ...target, status: 'running', resumed,
       ...(outcome && { runtime: outcome.runtime }),
       ...(resume && !resumed && { notResumedReason: outcome?.freshReason ?? 'not_honored', note: 'The saved session could not be resumed here, so a new session started.' }),
@@ -683,7 +680,7 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
     const reason = errorText(err);
     if (announced) broadcastToAllWindows(IPC.AGENT.AGENT_WAKE_FAILED, targetId, reason);
     appLog('core:mcp', 'warn', 'wake_agent: could not wake target', { meta: { callerId, targetId, error: new LogRedactor([], [mission ?? '', effectiveMission ?? '']).text(reason) } });
-    return { content: [{ type: 'text', text: `Failed to wake agent: ${reason}` }], isError: true };
+    return errorResult(`Failed to wake agent: ${reason}`);
   } finally {
     waking.delete(targetId);
   }
