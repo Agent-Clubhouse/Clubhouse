@@ -82,6 +82,16 @@ function decisionOutcome(decision: CommandExecutionApprovalDecision | FileChange
   return decision === 'decline' ? 'deny' : decision === 'cancel' ? 'cancelled' : 'allow';
 }
 
+/** Each figure of a chat event's token usage, and Codex's name for it. */
+const TOKEN_FIELDS = [
+  ['input', 'inputTokens'],
+  ['cachedInput', 'cachedInputTokens'],
+  ['cacheWrite', 'cacheWriteInputTokens'],
+  ['output', 'outputTokens'],
+  ['reasoning', 'reasoningOutputTokens'],
+  ['total', 'totalTokens'],
+] as const;
+
 /** The text shown in place of an answer Codex says to hide or block (#3905). */
 const WITHHELD_MESSAGE = 'Codex withheld this message.';
 
@@ -223,17 +233,11 @@ export class CodexChatEventMapper {
       }
       case 'item/commandExecution/outputDelta': {
         const { itemId, delta } = notification.params;
-        return [{
-          type: 'tool_call_update',
-          data: { toolCallId: itemId, content: [{ type: 'terminal', output: delta }], contentMode: 'append' },
-        }];
+        return toolUpdate(itemId, { content: [{ type: 'terminal', output: delta }], contentMode: 'append' });
       }
       case 'item/fileChange/patchUpdated': {
         const { itemId, changes } = notification.params;
-        return [{
-          type: 'tool_call_update',
-          data: { toolCallId: itemId, content: diffContent(changes), contentMode: 'replace' },
-        }];
+        return toolUpdate(itemId, { content: diffContent(changes), contentMode: 'replace' });
       }
       case 'turn/plan/updated': {
         const { plan } = notification.params;
@@ -260,14 +264,7 @@ export class CodexChatEventMapper {
             // one thread's total excludes the threads it spawned, so none is claimed.
             threadId,
             ...(this.subagentThreads.has(threadId) && { subagentId: threadId }),
-            tokens: {
-              input: total.inputTokens,
-              cachedInput: total.cachedInputTokens,
-              cacheWrite: total.cacheWriteInputTokens,
-              output: total.outputTokens,
-              reasoning: total.reasoningOutputTokens,
-              total: total.totalTokens,
-            },
+            tokens: Object.fromEntries(TOKEN_FIELDS.map(([key, field]) => [key, total[field]])),
             ...(modelContextWindow != null && { context: { used: last.totalTokens, size: modelContextWindow } }),
           },
         }];
@@ -358,24 +355,16 @@ export class CodexChatEventMapper {
           });
           return option;
         });
-        const requestId = this.chatRequestId(request.id);
-        this.openPermissions.set(requestId, open);
-        return [{
-          type: 'permission_request',
-          data: {
-            requestId,
-            title: params.networkApprovalContext
-              ? `Allow ${params.networkApprovalContext.protocol} network access to ${params.networkApprovalContext.host}`
-              : params.command ? `Run ${params.command}` : 'Run a command',
-            ...(params.reason && { description: params.reason }),
-            toolCallId: params.itemId,
-            toolName: 'commandExecution',
-            // Keep the complete provider scope visible on desktop and Annex.
-            // This does not opt in to experimental permissions or invent an escalation.
-            rawInput: params,
-            options,
-          },
-        }];
+        return this.askPermission(request, open, {
+          title: params.networkApprovalContext
+            ? `Allow ${params.networkApprovalContext.protocol} network access to ${params.networkApprovalContext.host}`
+            : params.command ? `Run ${params.command}` : 'Run a command',
+          toolName: 'commandExecution',
+          // Keep the complete provider scope visible on desktop and Annex.
+          // This does not opt in to experimental permissions or invent an escalation.
+          rawInput: params,
+          options,
+        });
       }
       case 'item/fileChange/requestApproval': {
         const { params } = request;
@@ -387,24 +376,15 @@ export class CodexChatEventMapper {
           });
           return fileChangeOption(decision);
         });
-        const requestId = this.chatRequestId(request.id);
-        this.openPermissions.set(requestId, open);
-        return [{
-          type: 'permission_request',
-          data: {
-            requestId,
-            title: 'Apply file changes',
-            ...(params.reason && { description: params.reason }),
-            toolCallId: params.itemId,
-            toolName: 'fileChange',
-            ...(params.grantRoot && { rawInput: { grantRoot: params.grantRoot } }),
-            options,
-          },
-        }];
+        return this.askPermission(request, open, {
+          title: 'Apply file changes',
+          toolName: 'fileChange',
+          ...(params.grantRoot && { rawInput: { grantRoot: params.grantRoot } }),
+          options,
+        });
       }
       case 'item/permissions/requestApproval': {
         const { params } = request;
-        const requestId = this.chatRequestId(request.id);
         const { network, fileSystem } = params.permissions;
         const granted = {
           ...(network && { network }),
@@ -412,34 +392,28 @@ export class CodexChatEventMapper {
         };
         const reply = (result: CodexServerRequestResult<'item/permissions/requestApproval'>): CodexPermissionReply =>
           ({ id: request.id, method: request.method, result });
-        this.openPermissions.set(requestId, new Map([
+        const open: OpenPermission = new Map([
           ['grantForTurn', { reply: reply({ permissions: granted, scope: 'turn' }), outcome: 'allow' }],
           ['grantForSession', { reply: reply({ permissions: granted, scope: 'session' }), outcome: 'allow' }],
           // Granting nothing is how a client declines.
           ['decline', { reply: reply({ permissions: {}, scope: 'turn' }), outcome: 'deny' }],
-        ]));
+        ]);
         const asks = [
           ...(network?.enabled ? ['network access'] : []),
           ...(fileSystem?.write?.length ? [`write access to ${fileSystem.write.join(', ')}`] : []),
           ...(fileSystem?.read?.length ? [`read access to ${fileSystem.read.join(', ')}`] : []),
           ...(fileSystem?.entries?.length ? ['additional filesystem access'] : []),
         ];
-        return [{
-          type: 'permission_request',
-          data: {
-            requestId,
-            title: asks.length > 0 ? `Allow ${asks.join(' and ')}` : 'Grant additional permissions',
-            ...(params.reason && { description: params.reason }),
-            toolCallId: params.itemId,
-            toolName: 'permissions',
-            rawInput: { ...params.permissions, cwd: params.cwd, environmentId: params.environmentId },
-            options: [
-              { optionId: 'grantForTurn', kind: 'allow_once', label: 'Allow for this turn' },
-              { optionId: 'grantForSession', kind: 'allow_session', label: 'Allow for this session' },
-              { optionId: 'decline', kind: 'reject_once', label: 'Deny' },
-            ],
-          },
-        }];
+        return this.askPermission(request, open, {
+          title: asks.length > 0 ? `Allow ${asks.join(' and ')}` : 'Grant additional permissions',
+          toolName: 'permissions',
+          rawInput: { ...params.permissions, cwd: params.cwd, environmentId: params.environmentId },
+          options: [
+            { optionId: 'grantForTurn', kind: 'allow_once', label: 'Allow for this turn' },
+            { optionId: 'grantForSession', kind: 'allow_session', label: 'Allow for this session' },
+            { optionId: 'decline', kind: 'reject_once', label: 'Deny' },
+          ],
+        });
       }
       case 'item/tool/requestUserInput': {
         const { params } = request;
@@ -466,6 +440,20 @@ export class CodexChatEventMapper {
       default:
         return null;
     }
+  }
+
+  /** Remember what each option answers, and ask. */
+  private askPermission(
+    { id, params }: { id: RequestId; params: { reason?: string | null; itemId: string } },
+    open: OpenPermission,
+    { title, ...rest }: Omit<DataOf<'permission_request'>, 'requestId' | 'description' | 'toolCallId'>,
+  ): ChatEventDraft[] {
+    const requestId = this.chatRequestId(id);
+    this.openPermissions.set(requestId, open);
+    return [{
+      type: 'permission_request',
+      data: { requestId, title, ...(params.reason && { description: params.reason }), toolCallId: params.itemId, ...rest },
+    }];
   }
 
   /**
@@ -498,7 +486,7 @@ export class CodexChatEventMapper {
   resolvePermission(
     requestId: string,
     optionId: string,
-    by: Extract<ChatEventDraft, { type: 'permission_resolved' }>['data']['by'] = 'user',
+    by: DataOf<'permission_resolved'>['by'] = 'user',
   ): { reply: CodexPermissionReply; event: ChatEventDraft } | undefined {
     const option = this.openPermissions.get(requestId)?.get(optionId);
     if (!option) return undefined;
@@ -560,16 +548,8 @@ export class CodexChatEventMapper {
     if (!entry) return undefined;
     this.turnTokens.delete(turnId);
     const { latest: l, before: b } = entry;
-    const delta = (x: number, y: number): number | undefined => (x >= y ? x - y : undefined);
-    const usage: TokenUsage = {
-      input: delta(l.inputTokens, b.inputTokens),
-      cachedInput: delta(l.cachedInputTokens, b.cachedInputTokens),
-      cacheWrite: delta(l.cacheWriteInputTokens, b.cacheWriteInputTokens),
-      output: delta(l.outputTokens, b.outputTokens),
-      reasoning: delta(l.reasoningOutputTokens, b.reasoningOutputTokens),
-      total: delta(l.totalTokens, b.totalTokens),
-    };
-    for (const key of Object.keys(usage) as Array<keyof TokenUsage>) if (usage[key] === undefined) delete usage[key];
+    const usage: TokenUsage = {};
+    for (const [key, field] of TOKEN_FIELDS) if (l[field] >= b[field]) usage[key] = l[field] - b[field];
     return Object.keys(usage).length > 0 ? usage : undefined;
   }
 
@@ -613,64 +593,53 @@ export class CodexChatEventMapper {
     return [message, { type: 'notice', data: { level: 'info', code: 'codex_wellbeing_note', message: `Codex added a wellbeing helpline note ${about}.` } }];
   }
 
+  private mapSubagents(item: Item<'collabAgentToolCall'>, status: DataOf<'subagent'>['status']): ChatEventDraft[] {
+    for (const threadId of item.receiverThreadIds) this.subagentThreads.add(threadId);
+    return item.receiverThreadIds.map((threadId) => ({
+      type: 'subagent' as const,
+      data: { subagentId: threadId, name: item.tool, status, parentToolCallId: item.id, nativeSessionId: threadId },
+    }));
+  }
+
   private mapItemStarted(item: ThreadItem): ChatEventDraft[] {
     switch (item.type) {
       case 'agentMessage':
         if (item.phase === 'commentary' && !withholds(item.moderation?.display?.mode)) this.streamingItems.add(item.id);
         return [];
       case 'commandExecution':
-        return [{ type: 'tool_call', data: commandToolCall(item, 'in_progress') }];
+        return toolCall(commandToolCall(item, 'in_progress'));
       case 'fileChange':
-        return [{ type: 'tool_call', data: fileChangeToolCall(item, 'in_progress') }];
+        return toolCall(fileChangeToolCall(item, 'in_progress'));
       case 'mcpToolCall':
-        return [{
-          type: 'tool_call',
-          data: {
-            toolCallId: item.id,
-            kind: 'other',
-            title: `${item.server}: ${item.tool}`,
-            status: 'in_progress',
-            toolName: `mcp__${item.server}__${item.tool}`,
-            rawInput: item.arguments,
-          },
-        }];
+        return toolCall({
+          toolCallId: item.id,
+          kind: 'other',
+          title: `${item.server}: ${item.tool}`,
+          status: 'in_progress',
+          toolName: `mcp__${item.server}__${item.tool}`,
+          rawInput: item.arguments,
+        });
       case 'dynamicToolCall':
-        return [{
-          type: 'tool_call',
-          data: {
-            toolCallId: item.id,
-            kind: 'other',
-            title: item.tool,
-            status: 'in_progress',
-            toolName: item.namespace ? `${item.namespace}.${item.tool}` : item.tool,
-            rawInput: item.arguments,
-          },
-        }];
+        return toolCall({
+          toolCallId: item.id,
+          kind: 'other',
+          title: item.tool,
+          status: 'in_progress',
+          toolName: item.namespace ? `${item.namespace}.${item.tool}` : item.tool,
+          rawInput: item.arguments,
+        });
       case 'webSearch':
-        return [{
-          type: 'tool_call',
-          data: { toolCallId: item.id, kind: 'fetch', title: item.query ? `Search: ${item.query}` : 'Web search', status: 'in_progress', toolName: 'webSearch' },
-        }];
+        return toolCall({ toolCallId: item.id, kind: 'fetch', title: item.query ? `Search: ${item.query}` : 'Web search', status: 'in_progress', toolName: 'webSearch' });
       case 'imageView':
-        return [{
-          type: 'tool_call',
-          data: {
-            toolCallId: item.id, kind: 'read', title: `View ${item.path}`, status: 'completed', toolName: 'imageView', locations: [{ path: item.path }],
-            // Main reads it only if it's inside the agent's folders (ChatMediaPolicy).
-            media: [{ type: 'image', mimeType: 'image/*', sourcePath: item.path }],
-          },
-        }];
+        return toolCall({
+          toolCallId: item.id, kind: 'read', title: `View ${item.path}`, status: 'completed', toolName: 'imageView', locations: [{ path: item.path }],
+          // Main reads it only if it's inside the agent's folders (ChatMediaPolicy).
+          media: [{ type: 'image', mimeType: 'image/*', sourcePath: item.path }],
+        });
       case 'imageGeneration':
-        return [{
-          type: 'tool_call',
-          data: { toolCallId: item.id, kind: 'other', title: 'Generating image', status: 'in_progress', toolName: 'imageGeneration', mediaOnly: true },
-        }];
+        return toolCall({ toolCallId: item.id, kind: 'other', title: 'Generating image', status: 'in_progress', toolName: 'imageGeneration', mediaOnly: true });
       case 'collabAgentToolCall':
-        for (const threadId of item.receiverThreadIds) this.subagentThreads.add(threadId);
-        return item.receiverThreadIds.map((threadId) => ({
-          type: 'subagent' as const,
-          data: { subagentId: threadId, name: item.tool, status: 'running' as const, parentToolCallId: item.id, nativeSessionId: threadId },
-        }));
+        return this.mapSubagents(item, 'running');
       // Auto compaction, or /compact (thread/compact/start). It can run for a
       // minute or more, so say so now; item/completed settles it.
       case 'contextCompaction':
@@ -698,51 +667,36 @@ export class CodexChatEventMapper {
         return [{ type: 'plan_document', data: { planId: item.id, markdown: item.text, status: 'ready' } }];
       case 'commandExecution': {
         const call = commandToolCall(item, commandStatus(item.status));
-        return [{
-          type: 'tool_call_update',
-          data: {
-            toolCallId: item.id,
-            status: call.status,
-            content: call.content,
-            contentMode: 'replace',
-            ...(item.durationMs != null && { durationMs: item.durationMs }),
-          },
-        }];
+        return toolUpdate(item.id, {
+          status: call.status,
+          content: call.content,
+          contentMode: 'replace',
+          ...(item.durationMs != null && { durationMs: item.durationMs }),
+        });
       }
       case 'fileChange':
-        return [{
-          type: 'tool_call_update',
-          data: { toolCallId: item.id, status: commandStatus(item.status), content: diffContent(item.changes), contentMode: 'replace' },
-        }];
+        return toolUpdate(item.id, { status: commandStatus(item.status), content: diffContent(item.changes), contentMode: 'replace' });
       case 'mcpToolCall': {
         const media = mcpImages(item.result?.content);
-        return [{
-          type: 'tool_call_update',
-          data: {
-            toolCallId: item.id,
-            status: item.status === 'failed' ? 'failed' : 'completed',
-            ...(media.length && { media }),
-            ...(item.result && { rawOutput: item.result }),
-            ...(item.error && { error: item.error.message }),
-            ...(item.durationMs != null && { durationMs: item.durationMs }),
-          },
-        }];
+        return toolUpdate(item.id, {
+          status: item.status === 'failed' ? 'failed' : 'completed',
+          ...(media.length && { media }),
+          ...(item.result && { rawOutput: item.result }),
+          ...(item.error && { error: item.error.message }),
+          ...(item.durationMs != null && { durationMs: item.durationMs }),
+        });
       }
       case 'dynamicToolCall': {
         const media = (item.contentItems ?? []).flatMap((c): ChatImage[] => (c.type === 'inputImage' ? [imageFromUrl(c.imageUrl)] : []));
-        return [{
-          type: 'tool_call_update',
-          data: {
-            toolCallId: item.id,
-            status: item.status === 'failed' || item.success === false ? 'failed' : 'completed',
-            ...(media.length && { media }),
-            ...(item.contentItems && { rawOutput: item.contentItems }),
-            ...(item.durationMs != null && { durationMs: item.durationMs }),
-          },
-        }];
+        return toolUpdate(item.id, {
+          status: item.status === 'failed' || item.success === false ? 'failed' : 'completed',
+          ...(media.length && { media }),
+          ...(item.contentItems && { rawOutput: item.contentItems }),
+          ...(item.durationMs != null && { durationMs: item.durationMs }),
+        });
       }
       case 'webSearch':
-        return [{ type: 'tool_call_update', data: { toolCallId: item.id, status: 'completed' } }];
+        return toolUpdate(item.id, { status: 'completed' });
       case 'imageGeneration': {
         // `result` is the image as base64. Since 0.166 the item may carry `fileId`
         // instead, and then `savedPath` (Codex's own copy) is the only local source.
@@ -755,25 +709,15 @@ export class CodexChatEventMapper {
               ? { type: 'image', mimeType: 'image/png', unavailable: true }
               : undefined;
         const failed = !!item.failure || !media;
-        return [{
-          type: 'tool_call_update',
-          data: {
-            toolCallId: item.id,
-            status: failed ? 'failed' : 'completed',
-            title: item.revisedPrompt || 'Generated image',
-            ...(!failed && { media: [media] }),
-            ...(item.failure && { error: imageFailureText(item.failure) }),
-          },
-        }];
+        return toolUpdate(item.id, {
+          status: failed ? 'failed' : 'completed',
+          title: item.revisedPrompt || 'Generated image',
+          ...(!failed && { media: [media] }),
+          ...(item.failure && { error: imageFailureText(item.failure) }),
+        });
       }
-      case 'collabAgentToolCall': {
-        const status = item.status === 'failed' ? 'failed' : item.status === 'interrupted' ? 'cancelled' : item.status === 'completed' ? 'completed' : 'running';
-        for (const threadId of item.receiverThreadIds) this.subagentThreads.add(threadId);
-        return item.receiverThreadIds.map((threadId) => ({
-          type: 'subagent' as const,
-          data: { subagentId: threadId, name: item.tool, status, parentToolCallId: item.id, nativeSessionId: threadId },
-        }));
-      }
+      case 'collabAgentToolCall':
+        return this.mapSubagents(item, item.status === 'failed' ? 'failed' : item.status === 'interrupted' ? 'cancelled' : item.status === 'completed' ? 'completed' : 'running');
       case 'contextCompaction':
         return [{ type: 'notice', data: { level: 'info', code: 'context_compacted', message: 'Context compacted' } }];
       // Review mode (/review → review/start): the entered item names what is
@@ -790,6 +734,11 @@ export class CodexChatEventMapper {
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
+
+type DataOf<T extends ChatEventDraft['type']> = Extract<ChatEventDraft, { type: T }>['data'];
+const toolCall = (data: DataOf<'tool_call'>): ChatEventDraft[] => [{ type: 'tool_call', data }];
+const toolUpdate = (toolCallId: string, data: Omit<DataOf<'tool_call_update'>, 'toolCallId'>): ChatEventDraft[] =>
+  [{ type: 'tool_call_update', data: { toolCallId, ...data } }];
 
 /** Images in an MCP tool result: image content, and embedded resources holding an image. */
 function mcpImages(content: unknown): ChatImage[] {
@@ -819,15 +768,9 @@ function imageFailureText(failure: { type: string }): string {
 
 /** a - b per field, never below zero. */
 function subtractTokens(a: TokenUsageBreakdown, b: TokenUsageBreakdown): TokenUsageBreakdown {
-  const sub = (x: number, y: number) => Math.max(0, x - y);
-  return {
-    totalTokens: sub(a.totalTokens, b.totalTokens),
-    inputTokens: sub(a.inputTokens, b.inputTokens),
-    cachedInputTokens: sub(a.cachedInputTokens, b.cachedInputTokens),
-    cacheWriteInputTokens: sub(a.cacheWriteInputTokens, b.cacheWriteInputTokens),
-    outputTokens: sub(a.outputTokens, b.outputTokens),
-    reasoningOutputTokens: sub(a.reasoningOutputTokens, b.reasoningOutputTokens),
-  };
+  const rest = { ...a };
+  for (const [, field] of TOKEN_FIELDS) rest[field] = Math.max(0, a[field] - b[field]);
+  return rest;
 }
 
 function sessionState(status: ThreadStatus): ChatSessionState | undefined {
@@ -868,50 +811,28 @@ export function codexErrorName(info: CodexErrorInfo | null): string | undefined 
 
 /** Codex error kinds on the contract's closed ChatErrorCode set. */
 export function codexErrorCode(info: CodexErrorInfo | null): ChatErrorCode {
-  switch (codexErrorName(info)) {
-    case 'contextWindowExceeded':
-      return 'context_overflow';
-    case 'usageLimitExceeded':
-    case 'rateLimitExceeded':
-    case 'sessionBudgetExceeded':
-      return 'rate_limited';
-    case 'unauthorized':
-      return 'auth_required';
-    // A spend cap on the API key, project or organization (0.172): billing, not a login.
-    case 'apiKeySpendLimitExceeded':
-    case 'projectSpendLimitExceeded':
-    case 'organizationSpendLimitExceeded':
-      return 'account_issue';
-    case 'cyberPolicy':
-    case 'bioPolicy':
-    case 'misalignmentPolicyViolation':
-      return 'refusal';
-    // A configured inference hook (the user's or their organization's) declined the request (0.172).
-    case 'inferenceHookDenied':
-      return 'hook_denied';
-    case 'badRequest':
-    case 'activeTurnNotSteerable':
-      return 'protocol_error';
-    case 'sandboxError':
-      return 'tool_failed';
-    case 'modelNotFound':
-      return 'model_not_found';
-    // A connection failure says what the service answered, if anything.
-    case 'httpConnectionFailed':
-    case 'responseStreamConnectionFailed':
-    case 'responseStreamDisconnected':
-    case 'responseTooManyFailedAttempts':
-      return connectionErrorCode(info);
-    // The service, not the thread: an outage or overload.
-    case 'internalServerError':
-    case 'serverOverloaded':
-    case 'flexUnavailable':
-    case 'policyCapacityUnavailable':
-      return 'service_unavailable';
-    default:
-      return 'unknown';
-  }
+  const name = codexErrorName(info);
+  if (CONNECTION_ERRORS.has(name)) return connectionErrorCode(info);
+  return ERROR_CODES.find(([, names]) => names.includes(name))?.[0] ?? 'unknown';
 }
+
+const ERROR_CODES: Array<[ChatErrorCode, string[]]> = [
+  ['context_overflow', ['contextWindowExceeded']],
+  ['rate_limited', ['usageLimitExceeded', 'rateLimitExceeded', 'sessionBudgetExceeded']],
+  ['auth_required', ['unauthorized']],
+  // A spend cap on the API key, project or organization (0.172): billing, not a login.
+  ['account_issue', ['apiKeySpendLimitExceeded', 'projectSpendLimitExceeded', 'organizationSpendLimitExceeded']],
+  ['refusal', ['cyberPolicy', 'bioPolicy', 'misalignmentPolicyViolation']],
+  // A configured inference hook (the user's or their organization's) declined the request (0.172).
+  ['hook_denied', ['inferenceHookDenied']],
+  ['protocol_error', ['badRequest', 'activeTurnNotSteerable']],
+  ['tool_failed', ['sandboxError']],
+  ['model_not_found', ['modelNotFound']],
+  // The service, not the thread: an outage or overload.
+  ['service_unavailable', ['internalServerError', 'serverOverloaded', 'flexUnavailable', 'policyCapacityUnavailable']],
+];
+/** A connection failure says what the service answered, if anything. */
+const CONNECTION_ERRORS = new Set(['httpConnectionFailed', 'responseStreamConnectionFailed', 'responseStreamDisconnected', 'responseTooManyFailedAttempts']);
 
 /**
  * A connection failure by the status it got: none (no network, a dropped
@@ -1040,16 +961,8 @@ function commandOption(decision: CommandExecutionApprovalDecision, networkIndex:
 }
 
 function fileChangeOption(decision: FileChangeApprovalDecision): PermissionOption {
-  switch (decision) {
-    case 'accept':
-      return { optionId: 'accept', kind: 'allow_once', label: 'Allow' };
-    case 'acceptForSession':
-      return { optionId: 'acceptForSession', kind: 'allow_session', label: 'Allow edits for this session' };
-    case 'decline':
-      return { optionId: 'decline', kind: 'reject_once', label: 'Deny' };
-    case 'cancel':
-      return { optionId: 'cancel', kind: 'cancel_turn', label: 'Deny and stop the turn' };
-  }
+  const option = commandOption(decision, 0);
+  return decision === 'acceptForSession' ? { ...option, label: 'Allow edits for this session' } : option;
 }
 
 /** Contract content blocks as Codex `UserInput`, for turn/start and turn/steer. */
