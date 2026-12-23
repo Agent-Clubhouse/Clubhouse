@@ -51,12 +51,28 @@ describe('AnnexLeaveRequestNotice', () => {
     const again = await screen.findByRole('button', { name: 'Try again' });
     await waitFor(() => expect(again).toBeEnabled());
     expect(screen.getByTestId('annex-leave-request')).toHaveTextContent('Its pairings with the network have ended');
-    expect(screen.getByTestId('annex-leave-request')).not.toHaveTextContent('nothing changes here');
+    expect(screen.getByTestId('annex-leave-request')).not.toHaveTextContent('If you keep it');
     expect(screen.getAllByRole('button')).toHaveLength(1);
     getLeaveRequest.mockResolvedValue(null);
     fireEvent.click(again);
     await waitFor(() => expect(screen.queryByTestId('annex-leave-request')).not.toBeInTheDocument());
     expect(answerLeaveRequest).toHaveBeenLastCalledWith('request-1', true);
+  });
+
+  it('stays after Keep, quieter, and still offers Leave network', async () => {
+    render(<AnnexLeaveRequestNotice devices={devices} />);
+    const keep = await screen.findByRole('button', { name: 'Keep' });
+    expect(screen.getByTestId('annex-leave-request')).toHaveTextContent("can't add new ones until you leave the network");
+    getLeaveRequest.mockResolvedValue({ ...REQUEST, kept: true });
+    fireEvent.click(keep);
+    expect(await screen.findByText("Another device removed this computer from its network. It keeps the devices it has now, but can't add new ones until you leave the network or pair it again with a computer that removed it.")).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Keep' })).not.toBeInTheDocument();
+    const leave = screen.getByRole('button', { name: 'Leave network' });
+    await waitFor(() => expect(leave).toBeEnabled());
+    getLeaveRequest.mockResolvedValue(null);
+    fireEvent.click(leave);
+    await waitFor(() => expect(screen.queryByTestId('annex-leave-request')).not.toBeInTheDocument());
+    expect(answerLeaveRequest.mock.calls).toEqual([['request-1', false], ['request-1', true]]);
   });
 
   it('keeps asking and says so when the answer fails, without the raw error', async () => {
