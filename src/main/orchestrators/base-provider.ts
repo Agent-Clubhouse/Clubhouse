@@ -21,10 +21,11 @@ import type {
   ListModelsOptions,
   ModelInfo,
   ModelList,
+  NormalizedHookEvent,
   TranscriptReadOptions,
 } from './types';
 import type { StreamJsonEvent } from '../services/jsonl-parser';
-import { findBinaryInPath, findBinaryInPathAsync, parseJsonlFile, testBinaryOverride, testModelProbesDisabled } from './shared';
+import { findBinaryInPath, findBinaryInPathAsync, homePath, parseJsonlFile, testBinaryOverride, testModelProbesDisabled } from './shared';
 import { getShellEnvironment, loadShellEnvironment } from '../util/shell';
 import { resolveProcessLaunch } from '../util/process-launch';
 import { DEFAULT_PASTE_TIMING } from './paste-timing';
@@ -53,6 +54,34 @@ export async function runForStdout(
     env,
   });
   return String(stdout ?? '');
+}
+
+/** Where npm and Homebrew install a CLI called `name`. */
+export function packageManagerPaths(name: string): string[] {
+  // Windows apps inherit the full persistent user/system environment, so
+  // unlike packaged macOS apps they do not need version-manager paths here.
+  return process.platform === 'win32'
+    ? [homePath('AppData', 'Roaming', 'npm', `${name}.cmd`), homePath('AppData', 'Roaming', 'npm', name)]
+    : [`/usr/local/bin/${name}`, `/opt/homebrew/bin/${name}`];
+}
+
+/** Where Node version managers put a CLI installed via npm. None on Windows, which needs none. */
+export function nodeManagerPaths(name: string): string[] {
+  if (process.platform === 'win32') return [];
+  return [
+    homePath('.volta', 'bin', name),
+    homePath('.local', 'share', 'pnpm', name),
+    homePath('.local', 'share', 'fnm', 'aliases', 'default', 'bin', name),
+  ];
+}
+
+/** A hook's fields and event name, when `kinds` knows the event. */
+export function knownHookEvent(raw: unknown, kinds: Record<string, NormalizedHookEvent['kind']>) {
+  if (!raw || typeof raw !== 'object') return null;
+  const fields = raw as Record<string, unknown>;
+  const eventName = (fields.hook_event_name as string) || '';
+  const kind = kinds[eventName];
+  return kind ? { fields, eventName, kind } : null;
 }
 
 /**
@@ -347,7 +376,7 @@ export abstract class BaseProvider implements OrchestratorProvider {
     let liveError: string | undefined;
     if (this.probeLiveModels && !testModelProbesDisabled()) {
       try {
-        const models = await this.runLiveProbe(opts);
+        const models = await this.runProbe('models', opts, (ctx) => this.probeLiveModels!(ctx));
         if (models?.length) return { models, source: 'live', via: 'handshake', fetchedAt: Date.now() };
         liveError = 'the CLI listed no models';
       } catch (err) {
@@ -381,10 +410,6 @@ export abstract class BaseProvider implements OrchestratorProvider {
    * .codex or hooks that load as if it were a project. User-level settings
    * still apply.
    */
-  private runLiveProbe(opts: ListModelsOptions): Promise<ModelInfo[] | null> {
-    return this.runProbe('models', opts, (ctx) => this.probeLiveModels!(ctx));
-  }
-
   private async runProbe<T>(what: string, opts: ListModelsOptions, run: (ctx: ModelProbeContext) => Promise<T>): Promise<T> {
     const binary = this.findBinary();
     const cwd = await fsp.mkdtemp(path.join(os.tmpdir(), 'clubhouse-models-'));

@@ -26,7 +26,7 @@ import {
   PERMISSION_HOOK_TIMEOUT_SEC,
   TranscriptReadOptions,
 } from './types';
-import { BaseProvider } from './base-provider';
+import { BaseProvider, knownHookEvent, nodeManagerPaths, packageManagerPaths } from './base-provider';
 import { probeClaudeModels, type ModelProbeContext } from './model-probes';
 import { cliStateDir, homePath, validateHookUrl, buildHookCurlCommand, writeTerminalHooksConfig, resolveEncodedPathDir, firstSessionId } from './shared';
 import { isClubhouseHookEntry, preserveUnchangedSnapshot } from '../services/config-pipeline';
@@ -109,29 +109,13 @@ export class ClaudeCodeProvider extends BaseProvider implements HookCapable, Hea
   protected readonly binaryNames = ['claude'];
 
   protected getExtraBinaryPaths(): string[] {
-    const paths = [
+    return [
       homePath('.local', 'bin', 'claude'),
       homePath('.claude', 'local', 'claude'),
       homePath('.npm-global', 'bin', 'claude'),
+      ...packageManagerPaths('claude'),
+      ...(process.platform === 'win32' ? [homePath('.claude', 'local', 'claude.exe')] : nodeManagerPaths('claude')),
     ];
-    if (process.platform === 'win32') {
-      // Windows apps inherit the full persistent user/system environment, so
-      // unlike packaged macOS apps they do not need version-manager paths here.
-      paths.push(
-        homePath('AppData', 'Roaming', 'npm', 'claude.cmd'),
-        homePath('AppData', 'Roaming', 'npm', 'claude'),
-        homePath('.claude', 'local', 'claude.exe'),
-      );
-    } else {
-      paths.push(
-        '/usr/local/bin/claude',
-        '/opt/homebrew/bin/claude',
-        homePath('.volta', 'bin', 'claude'),
-        homePath('.local', 'share', 'pnpm', 'claude'),
-        homePath('.local', 'share', 'fnm', 'aliases', 'default', 'bin', 'claude'),
-      );
-    }
-    return paths;
   }
 
   protected getInstructionsPath(worktreePath: string): string {
@@ -249,11 +233,9 @@ export class ClaudeCodeProvider extends BaseProvider implements HookCapable, Hea
   }
 
   parseHookEvent(raw: unknown): NormalizedHookEvent | null {
-    if (!raw || typeof raw !== 'object') return null;
-    const obj = raw as Record<string, unknown>;
-    const eventName = (obj.hook_event_name as string) || '';
-    const kind = EVENT_NAME_MAP[eventName];
-    if (!kind) return null;
+    const event = knownHookEvent(raw, EVENT_NAME_MAP);
+    if (!event) return null;
+    const { fields: obj, eventName, kind } = event;
 
     return {
       kind,
@@ -434,33 +416,21 @@ export class ClaudeCodeProvider extends BaseProvider implements HookCapable, Hea
       path.join(projectDir, `${sessionId}.json`),
     ];
 
-    let jsonlPath: string | null = null;
-    for (const p of searchPaths) {
-      if (fs.existsSync(p)) {
-        jsonlPath = p;
-        break;
-      }
-    }
+    const found = searchPaths.find((p) => fs.existsSync(p));
+    if (found) return found;
 
     // Also check for directory-style sessions
-    if (!jsonlPath) {
-      const dirPath = path.join(projectDir, sessionId);
-      if (lookup) return lookup.find(dirPath, (name) => name.endsWith('.jsonl'));
-      if (fs.existsSync(dirPath) && fs.statSync(dirPath).isDirectory()) {
-        try {
-          const entries = await fsp.readdir(dirPath);
-          const jsonlFile = entries.find((e) => e.endsWith('.jsonl'));
-          if (jsonlFile) {
-            jsonlPath = path.join(dirPath, jsonlFile);
-          }
-        } catch (err) {
-          tel.exception(Object.assign(new Error('claude_session_entries_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
-          logFailure('core:orchestrator', 'Failed to read session directory entries', err, { dirPath });
-        }
-      }
+    const dirPath = path.join(projectDir, sessionId);
+    if (lookup) return lookup.find(dirPath, (name) => name.endsWith('.jsonl'));
+    if (!fs.existsSync(dirPath) || !fs.statSync(dirPath).isDirectory()) return null;
+    try {
+      const jsonlFile = (await fsp.readdir(dirPath)).find((e) => e.endsWith('.jsonl'));
+      return jsonlFile ? path.join(dirPath, jsonlFile) : null;
+    } catch (err) {
+      tel.exception(Object.assign(new Error('claude_session_entries_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
+      logFailure('core:orchestrator', 'Failed to read session directory entries', err, { dirPath });
+      return null;
     }
-
-    return jsonlPath;
   }
 
   /**
@@ -472,7 +442,7 @@ export class ClaudeCodeProvider extends BaseProvider implements HookCapable, Hea
     cwd: string,
     opts?: TranscriptReadOptions,
   ): Promise<import('../services/jsonl-parser').StreamJsonEvent[] | null> {
-    return this.readTranscriptFile(await (opts?.passiveLookup ? this.transcriptPath(sessionId, cwd, opts) : this.transcriptPath(sessionId, cwd)), opts);
+    return this.readTranscriptFile(await this.transcriptPath(sessionId, cwd, opts), opts);
   }
 
   /**

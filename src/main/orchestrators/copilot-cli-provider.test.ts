@@ -1208,7 +1208,7 @@ describe('CopilotCliProvider', () => {
       it('looks the session up by id in <COPILOT_HOME>/session-state (#2277)', async () => {
         vi.mocked(findCopilotTranscript).mockResolvedValue(null);
         expect(await provider.readSessionTranscript(sessionId, '/project')).toBeNull();
-        expect(findCopilotTranscript).toHaveBeenCalledWith(store, sessionId, '/project', expect.anything());
+        expect(findCopilotTranscript).toHaveBeenCalledWith(store, sessionId, '/project', expect.anything(), {});
         expect(fsp.readdir).not.toHaveBeenCalled();
         expect(fs.existsSync).not.toHaveBeenCalled();
       });

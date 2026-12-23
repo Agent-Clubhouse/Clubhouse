@@ -24,7 +24,7 @@ import {
 import type { McpServerDef } from '../../shared/types';
 import type { StreamJsonEvent } from '../services/jsonl-parser';
 import type { ListModelsOptions } from './types';
-import { BaseProvider, runForStdout } from './base-provider';
+import { BaseProvider, knownHookEvent, nodeManagerPaths, packageManagerPaths, runForStdout } from './base-provider';
 import { codexContextWindowOptions, parseCodexContextCatalog, type ContextWindowOptions } from '../../shared/context-window';
 import { probeCodexModels, type ModelProbeContext } from './model-probes';
 import { joinedPrompt, modelArgs, openAiEnv } from './cli-args';
@@ -35,7 +35,6 @@ import { cliStateDir, homePath, testModelProbesDisabled, validateHookUrl, buildH
 import { readAt, withOpenFile } from '../util/open-file';
 import { getShellEnvironment, refreshShellEnvironment } from '../util/shell';
 import { appLog } from '../services/log-service';
-import { logFailure } from '../services/log-failure';
 import { stripTerminalEscapes } from '../../shared/terminal-text';
 
 /** Format a string as a TOML value (double-quoted). */
@@ -272,32 +271,18 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
   protected readonly binaryNames = ['codex'];
 
   protected getExtraBinaryPaths(): string[] {
-    const paths = [
+    return [
       homePath('.local', 'bin', 'codex'),
       homePath('.npm-global', 'bin', 'codex'),
-    ];
-    if (process.platform === 'win32') {
-      // Windows apps inherit the full persistent user/system environment, so
-      // unlike packaged macOS apps they do not need version-manager paths here.
-      paths.push(
-        homePath('AppData', 'Roaming', 'npm', 'codex.cmd'),
-        homePath('AppData', 'Roaming', 'npm', 'codex'),
-      );
-    } else {
-      paths.push(
-        '/usr/local/bin/codex',
-        '/opt/homebrew/bin/codex',
-        // Node version manager locations — common when codex is installed via npm
-        homePath('.volta', 'bin', 'codex'),
-        homePath('.local', 'share', 'pnpm', 'codex'),
-        homePath('.local', 'share', 'fnm', 'aliases', 'default', 'bin', 'codex'),
+      ...packageManagerPaths('codex'),
+      ...nodeManagerPaths('codex'),
+      ...(process.platform === 'win32' ? [] : [
         // NVM installs — nvm creates a `current` symlink to the active version
         homePath('.nvm', 'current', 'bin', 'codex'),
         // Bun global installs
         homePath('.bun', 'bin', 'codex'),
-      );
-    }
-    return paths;
+      ]),
+    ];
   }
 
   protected getInstructionsPath(worktreePath: string): string {
@@ -614,11 +599,9 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
   }
 
   parseHookEvent(raw: unknown): NormalizedHookEvent | null {
-    if (!raw || typeof raw !== 'object') return null;
-    const obj = raw as Record<string, unknown>;
-    const eventName = (obj.hook_event_name as string) || '';
-    const kind = EVENT_NAME_MAP[eventName];
-    if (!kind) return null;
+    const event = knownHookEvent(raw, EVENT_NAME_MAP);
+    if (!event) return null;
+    const { fields: obj, eventName, kind } = event;
 
     return {
       kind,
@@ -643,42 +626,42 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
   }
 
   /**
-   * Collect rollout transcripts under `<CODEX_HOME>/sessions`.
+   * The rollout transcripts under a store's `sessions` folder, by path.
    *
    * Codex partitions them by date — `sessions/YYYY/MM/DD/rollout-<ts>-<uuid>.jsonl`
    * — so this walks rather than reading a flat directory.  The walk is depth-
-   * limited and count-capped so a long-lived store can't stall the main process,
-   * and it tolerates a flat or differently-partitioned layout rather than
-   * hardcoding the current three levels.
+   * limited, and it tolerates a flat or differently-partitioned layout rather
+   * than hardcoding the current three levels.  Newest date partitions sort last
+   * by name, so it descends in reverse and the most recent sessions come first.
    */
+  private async *rolloutFiles(dir: string, onUnreadable: (err: unknown, depth: number) => void, depth = 0): AsyncGenerator<string> {
+    if (depth > CODEX_SESSION_WALK_MAX_DEPTH) return;
+    let entries;
+    try {
+      entries = await fsp.readdir(dir, { withFileTypes: true });
+    } catch (err) {
+      // telemetry-exempt: The caller decides whether an unreadable folder is reported or makes its answer unknown.
+      onUnreadable(err, depth);
+      return;
+    }
+    for (const entry of [...entries].sort((a, b) => b.name.localeCompare(a.name))) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) yield* this.rolloutFiles(full, onUnreadable, depth + 1);
+      else if (ROLLOUT_FILE_PATTERN.test(entry.name)) yield full;
+    }
+  }
+
+  /** The newest rollout transcripts, count-capped so a long-lived store can't stall the main process. */
   private async collectRolloutFiles(sessionsDir: string): Promise<string[]> {
     const found: string[] = [];
-
-    const walk = async (dir: string, depth: number): Promise<void> => {
-      if (depth > CODEX_SESSION_WALK_MAX_DEPTH || found.length >= CODEX_SESSION_SCAN_LIMIT) return;
-      let entries;
-      try {
-        entries = await fsp.readdir(dir, { withFileTypes: true });
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException | null | undefined)?.code !== 'ENOENT') {
-          tel.exception(Object.assign(new Error('codex_session_directory_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
-        }
-        return;
-      }
-      // Newest date partitions sort last by name, so descend in reverse to hit
-      // recent sessions before the scan limit bites.
-      for (const entry of [...entries].sort((a, b) => b.name.localeCompare(a.name))) {
-        if (found.length >= CODEX_SESSION_SCAN_LIMIT) return;
-        const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) {
-          await walk(full, depth + 1);
-        } else if (ROLLOUT_FILE_PATTERN.test(entry.name)) {
-          found.push(full);
-        }
+    const reportUnreadable = (err: unknown) => {
+      if ((err as NodeJS.ErrnoException | null | undefined)?.code !== 'ENOENT') {
+        tel.exception(Object.assign(new Error('codex_session_directory_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
       }
     };
-
-    await walk(sessionsDir, 0);
+    for await (const file of this.rolloutFiles(sessionsDir, reportUnreadable)) {
+      if (found.push(file) >= CODEX_SESSION_SCAN_LIMIT) break;
+    }
     return found;
   }
 
@@ -757,29 +740,14 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
 
   /** hasSession, for the store under another CODEX_HOME (#2749). */
   async hasSessionInStore(sessionId: string, codexHome: string): Promise<boolean | undefined> {
-    const sessionsDir = path.join(codexHome, 'sessions');
     let unreadable = false;
-    const walk = async (dir: string, depth: number): Promise<boolean> => {
-      if (depth > CODEX_SESSION_WALK_MAX_DEPTH) return false;
-      let entries;
-      try {
-        entries = await fsp.readdir(dir, { withFileTypes: true });
-      } catch (err) {
-        // telemetry-exempt: Missing stores return false; unreadable partitions mark the caller result unknown.
-        // No store at all means no sessions; anything else means we can't tell.
-        if (depth > 0 || (err as NodeJS.ErrnoException).code !== 'ENOENT') unreadable = true;
-        return false;
-      }
-      for (const entry of entries) {
-        if (entry.isDirectory()) {
-          if (await walk(path.join(dir, entry.name), depth + 1)) return true;
-        } else if (ROLLOUT_FILE_PATTERN.exec(entry.name)?.[2]?.toLowerCase() === sessionId.toLowerCase()) {
-          return true;
-        }
-      }
-      return false;
+    // No store at all means no sessions; anything else means we can't tell.
+    const noteUnreadable = (err: unknown, depth: number) => {
+      if (depth > 0 || (err as NodeJS.ErrnoException).code !== 'ENOENT') unreadable = true;
     };
-    if (await walk(sessionsDir, 0)) return true;
+    for await (const file of this.rolloutFiles(path.join(codexHome, 'sessions'), noteUnreadable)) {
+      if (ROLLOUT_FILE_PATTERN.exec(path.basename(file))?.[2]?.toLowerCase() === sessionId.toLowerCase()) return true;
+    }
     return unreadable ? undefined : false;
   }
 
@@ -792,17 +760,8 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
    * never matched and the picker was always empty.
    */
   async listSessions(cwd: string): Promise<Array<{ sessionId: string; startedAt: string; lastActiveAt: string }>> {
-    const sessionsDir = path.join(this.resolveCodexHome(), 'sessions');
     const targetCwd = cwdKey(cwd);
-
-    let files: string[];
-    try {
-      files = await this.collectRolloutFiles(sessionsDir);
-    } catch (err) {
-      tel.exception(Object.assign(new Error('codex_session_scan_failed'), { stack: undefined }), { origin: 'main', handled: true });
-      logFailure('core:orchestrator', 'Failed to scan Codex session store', err, { sessionsDir });
-      return [];
-    }
+    const files = await this.collectRolloutFiles(path.join(this.resolveCodexHome(), 'sessions'));
 
     const sessions: Array<{ sessionId: string; startedAt: string; lastActiveAt: string }> = [];
     const seenIds = new Set<string>();
@@ -850,13 +809,7 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
   async transcriptPath(sessionId: string, _cwd: string, opts?: TranscriptReadOptions): Promise<string | null> {
     const sessionsDir = path.join(this.resolveCodexHome(), 'sessions');
     if (opts?.passiveLookup) return new PassiveSessionLookup(opts.stats).find(sessionsDir, (name) => ROLLOUT_FILE_PATTERN.exec(name)?.[2] === sessionId, true);
-    let files: string[];
-    try {
-      files = await this.collectRolloutFiles(sessionsDir);
-    } catch {
-      tel.exception(Object.assign(new Error('codex_transcript_lookup_failed'), { stack: undefined }), { origin: 'main', handled: true });
-      return null;
-    }
+    const files = await this.collectRolloutFiles(sessionsDir);
     return files.find((f) => ROLLOUT_FILE_PATTERN.exec(path.basename(f))?.[2] === sessionId) ?? null;
   }
 
@@ -870,7 +823,7 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
     cwd: string,
     opts?: TranscriptReadOptions,
   ): Promise<StreamJsonEvent[] | null> {
-    return this.readTranscriptFile(await (opts?.passiveLookup ? this.transcriptPath(sessionId, cwd, opts) : this.transcriptPath(sessionId, cwd)), opts);
+    return this.readTranscriptFile(await this.transcriptPath(sessionId, cwd, opts), opts);
   }
 
   /**

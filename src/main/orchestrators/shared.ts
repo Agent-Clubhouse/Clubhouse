@@ -12,6 +12,7 @@ import type { LaunchWrapperConfig } from '../../shared/types';
 import type { TranscriptReadOptions } from './types';
 import type { StreamJsonEvent } from '../services/jsonl-parser';
 import { recordBinaryLookup } from '../telemetry/agent-signals';
+import { readAt } from '../util/open-file';
 import { isWindowsLauncher, windowsLauncherCandidates } from '../util/windows-launcher';
 
 /** Cached binary lookup results keyed by the first binary name */
@@ -437,7 +438,8 @@ export async function readQuickSummary(agentId: string): Promise<{ summary: stri
   }
 }
 
-function parseJsonlText(content: string, events: StreamJsonEvent[]): void {
+function parseJsonlText(content: string): StreamJsonEvent[] {
+  const events: StreamJsonEvent[] = [];
   for (const line of content.split('\n')) {
     const trimmed = line.trim();
     if (!trimmed) continue;
@@ -448,6 +450,7 @@ function parseJsonlText(content: string, events: StreamJsonEvent[]): void {
       // Skip malformed JSONL lines — expected in truncated sessions
     }
   }
+  return events;
 }
 
 /** The id captured by the first of `patterns` that matches a terminal's output. */
@@ -474,52 +477,40 @@ export async function parseJsonlFile(
   filePath: string,
   opts: TranscriptReadOptions = {},
 ): Promise<StreamJsonEvent[] | null> {
-  const { maxBytes, stats } = opts;
+  const { maxBytes, stats, passiveLookup } = opts;
+  const unlessEmpty = (events: StreamJsonEvent[]) => (events.length > 0 ? events : null);
   try {
-    const events: StreamJsonEvent[] = [];
-    if (opts.passiveLookup && (!maxBytes || maxBytes < 1)) return null;
+    if (passiveLookup && (!maxBytes || maxBytes < 1)) return null;
     if (!maxBytes) {
       const content = await fsp.readFile(filePath, 'utf-8');
       if (stats) stats.bytesRead = Buffer.byteLength(content);
-      parseJsonlText(content, events);
-      return events.length > 0 ? events : null;
+      return unlessEmpty(parseJsonlText(content));
     }
-    const fh = await fsp.open(filePath, opts.passiveLookup ? fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK : 'r');
+    const fh = await fsp.open(filePath, passiveLookup ? fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK : 'r');
     try {
       const stat = await fh.stat();
-      if (opts.passiveLookup && !stat.isFile()) return null;
-      const size = stat.size;
+      if (passiveLookup && !stat.isFile()) return null;
+      const { size } = stat;
       if (stats) stats.fileBytes = size;
       if (size <= maxBytes) {
-        const buf = Buffer.alloc(size);
-        const { bytesRead } = await fh.read(buf, 0, size, 0);
-        if (stats) stats.bytesRead = bytesRead;
-        parseJsonlText(buf.toString('utf-8', 0, bytesRead), events);
-      } else {
-        const headLen = Math.floor(maxBytes * CAPPED_HEAD_SHARE);
-        const tailLen = maxBytes - headLen;
-        const head = Buffer.alloc(headLen);
-        const tail = Buffer.alloc(tailLen);
-        const h = await fh.read(head, 0, headLen, 0);
-        const t = await fh.read(tail, 0, tailLen, size - tailLen);
-        // Cut at newlines: '\n' never occurs inside a UTF-8 multibyte sequence
-        const headEnd = head.lastIndexOf(0x0a, h.bytesRead - 1);
-        const tailStart = tail.indexOf(0x0a);
-        if (headEnd >= 0) parseJsonlText(head.toString('utf-8', 0, headEnd), events);
-        const fromHead = events.length;
-        if (tailStart >= 0) parseJsonlText(tail.toString('utf-8', tailStart + 1, t.bytesRead), events);
-        if (stats) {
-          stats.bytesRead = h.bytesRead + t.bytesRead;
-          stats.truncated = true;
-        }
-        // No whole line in the tail (one huge last event): the head alone would
-        // pass the session's start off as where it left off
-        if (events.length === fromHead) return null;
+        const whole = await readAt(fh, 0, size);
+        if (stats) stats.bytesRead = whole.length;
+        return unlessEmpty(parseJsonlText(whole.toString('utf-8')));
       }
+      const headLen = Math.floor(maxBytes * CAPPED_HEAD_SHARE);
+      const head = await readAt(fh, 0, headLen);
+      const tail = await readAt(fh, size - (maxBytes - headLen), size);
+      if (stats) Object.assign(stats, { bytesRead: head.length + tail.length, truncated: true });
+      // Cut at newlines: '\n' never occurs inside a UTF-8 multibyte sequence
+      const tailStart = tail.indexOf(0x0a);
+      const fromTail = tailStart < 0 ? [] : parseJsonlText(tail.toString('utf-8', tailStart + 1));
+      // No whole line in the tail (one huge last event): the head alone would
+      // pass the session's start off as where it left off
+      if (!fromTail.length) return null;
+      return [...parseJsonlText(head.toString('utf-8', 0, Math.max(0, head.lastIndexOf(0x0a)))), ...fromTail];
     } finally {
       await fh.close();
     }
-    return events.length > 0 ? events : null;
   } catch (err) {
     if ((err as NodeJS.ErrnoException | null | undefined)?.code !== 'ENOENT') {
       tel.exception(Object.assign(new Error('orchestrator_transcript_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
