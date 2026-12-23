@@ -30,7 +30,7 @@ import type {
 import { COMPACTION_STARTED } from '../../../shared/chat/events';
 import { claudeMcpToolPrefix, type ChatProviderInventory } from '../../../shared/chat/provider-inventory';
 import {
-  ChatNonAdmissionError,
+  refusedBeforeWrite,
   toPreWriteError,
   type ChatDriver,
   type ChatDriverProbe,
@@ -804,11 +804,7 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
       throw toPreWriteError(err, 'before_input_refused', attemptId);
     }
     if (this.transportEnded) {
-      throw new ChatNonAdmissionError('Claude session is not running', {
-        stage: 'before_write',
-        code: 'session_not_open',
-        attemptId,
-      });
+      throw refusedBeforeWrite('Claude session is not running', 'session_not_open', attemptId);
     }
     // Idle: whatever was asked, the message starts a turn.
     const actual: MessageDelivery = this.turnRunning ? delivery : 'prompt';

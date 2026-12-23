@@ -617,6 +617,11 @@ export class ChatNonAdmissionError extends Error {
   }
 }
 
+/** A refusal before anything was written, bound to `attemptId`. */
+export function refusedBeforeWrite(message: string, code: ChatNonAdmissionCode, attemptId?: string): ChatNonAdmissionError {
+  return new ChatNonAdmissionError(message, { stage: 'before_write', code, attemptId });
+}
+
 /** `err` as a refusal before anything was written, bound to `attemptId`. A typed refusal keeps its own stage and code. */
 export function toPreWriteError(err: unknown, code: ChatNonAdmissionCode, attemptId?: string): ChatNonAdmissionError {
   if (err instanceof ChatNonAdmissionError) {
