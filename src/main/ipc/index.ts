@@ -43,6 +43,7 @@ import { registerBuiltinChatDrivers } from '../services/agent-runtime/builtin-ch
 import { autoDetectDefaults, setAntigravityPreviewOptOut } from '../services/orchestrator-settings';
 import { getSettings as getExperimentalSettings, savedSettingsUnreadable } from '../services/experimental-settings';
 import * as logService from '../services/log-service';
+import { logFailure } from '../services/log-failure';
 import { runStartupRetention } from '../telemetry/local-control';
 import { registerDefaultBroadcastPolicies } from '../util/ipc-broadcast-policies';
 import { registerAnnexStatusHandlers } from './annex-status-handlers';
@@ -70,9 +71,7 @@ export function registerAllHandlers(): void {
   // they actually have installed.  Fire-and-forget: store.save() updates
   // the in-memory cache synchronously; the disk write is async.
   autoDetectDefaults(getAllProviders()).catch((err) => {
-    logService.appLog('core:orchestrator', 'warn', 'Auto-detect orchestrator defaults failed', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:orchestrator', 'Auto-detect orchestrator defaults failed', err);
   });
 
   // Initialize logging service early so handlers can use it

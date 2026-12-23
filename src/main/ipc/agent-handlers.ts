@@ -22,6 +22,7 @@ import * as headlessManager from '../services/headless-manager';
 import { buildSummaryInstruction, readQuickSummary } from '../orchestrators/shared';
 import { normalizeSessionEvents, buildSessionSummary, paginateEvents, SUMMARY_TRANSCRIPT_MAX_BYTES } from '../services/session-reader';
 import { appLog } from '../services/log-service';
+import { logFailure } from '../services/log-failure';
 import { broadcastSnapshotRefresh } from '../services/annex-server';
 import { bindingManager } from '../services/clubhouse-mcp/binding-manager';
 import * as orchestrationPolicy from '../services/orchestration-policy';
@@ -29,8 +30,8 @@ import * as dispatcher from '../services/dispatcher/dispatcher-service';
 import * as projectStore from '../services/project-store';
 import { listHelpersEverywhere } from '../services/helper-index';
 import * as permissionQueue from '../services/annex-permission-queue';
-import { withHostSender, withHostValidatedArgs, stringArg, objectArg, arrayArg, numberArg, booleanArg, nullableArg, type ArgValidator } from './validation';
-import { handle } from './handle';
+import { withHostValidatedArgs, stringArg, objectArg, arrayArg, numberArg, booleanArg, nullableArg, type ArgValidator } from './validation';
+import { handle, handleNoArgs } from './handle';
 import { remoteDurableTarget, remoteRunTarget } from './remote-refs';
 import { pickImageDataUrl } from './pick-image';
 import { isAccessLevel, type AccessLevel } from '../../shared/agent-access';
@@ -287,7 +288,7 @@ export function registerAgentHandlers(): void {
   handle(IPC.AGENT.RENAME_DURABLE, [stringArg(), stringArg(), stringArg()], agentConfig.renameDurable);
   handle(IPC.AGENT.UPDATE_DURABLE, [stringArg(), stringArg(), objectArg()], agentConfig.updateDurable);
 
-  ipcMain.handle(IPC.AGENT.PICK_ICON, withHostSender(() => pickImageDataUrl('Choose Agent Icon'), IPC.AGENT.PICK_ICON));
+  handleNoArgs(IPC.AGENT.PICK_ICON, () => pickImageDataUrl('Choose Agent Icon'));
 
   handle(IPC.AGENT.SAVE_ICON, [stringArg(), stringArg(), stringArg({ maxLength: ICON_DATA_URL_MAX_LENGTH })], async (projectPath, agentId, dataUrl) => {
     const filename = await agentConfig.saveAgentIcon(projectPath, agentId, dataUrl);
@@ -300,13 +301,13 @@ export function registerAgentHandlers(): void {
   handle(IPC.AGENT.REMOVE_ICON, [stringArg(), stringArg()], agentConfig.removeAgentIcon);
 
   // Clubhouse permissions (#2971): the user's own surface, so no grant check applies.
-  ipcMain.handle(IPC.AGENT.GET_GRANT_TOOLS, withHostSender(() => grantToolMap(), IPC.AGENT.GET_GRANT_TOOLS));
+  handleNoArgs(IPC.AGENT.GET_GRANT_TOOLS, () => grantToolMap());
   handle(IPC.AGENT.GET_GRANTS, [stringArg(), stringArg()], readAgentGrants);
   handle(IPC.AGENT.SET_GRANT, [stringArg(), stringArg(), objectArg()], setAgentGrant);
   handle(IPC.AGENT.RESET_GRANTS, [stringArg(), stringArg()], resetAgentGrants);
   handle(IPC.AGENT.UNDO_GRANT_CHANGE, [stringArg(), stringArg(), stringArg({ maxLength: 128 })], undoAgentGrantChange);
   // Permission requests in Needs you (#2970).
-  ipcMain.handle(IPC.AGENT.LIST_GRANT_REQUESTS, withHostSender(() => listGrantRequests(), IPC.AGENT.LIST_GRANT_REQUESTS));
+  handleNoArgs(IPC.AGENT.LIST_GRANT_REQUESTS, () => listGrantRequests());
   handle(IPC.AGENT.ANSWER_GRANT_REQUEST,
     [stringArg({ maxLength: 200 }), booleanArg(), stringArg({ optional: true }), stringArg({ optional: true, maxLength: 64 })],
     async (requestId, allow, updateMode, reviewedDigest) => {
@@ -433,7 +434,7 @@ export function registerAgentHandlers(): void {
 
   // --- Helper starts waiting on the user (#2234) ---
 
-  ipcMain.handle(IPC.AGENT.LIST_HELPER_START_REQUESTS, withHostSender(() => listStartRequests(), IPC.AGENT.LIST_HELPER_START_REQUESTS));
+  handleNoArgs(IPC.AGENT.LIST_HELPER_START_REQUESTS, () => listStartRequests());
 
   // Main looks the request up by id within the project and uses it up once;
   // nothing but the two ids comes from the renderer.
@@ -590,9 +591,7 @@ export function registerAgentHandlers(): void {
   handle(IPC.AGENT.GET_CONTEXT_WINDOW_OPTIONS, [stringArg({ minLength: 0 }), stringArg({ optional: true }), stringArg({ optional: true })], contextWindowOptionsFor);
   handle(IPC.AGENT.CHECK_ORCHESTRATOR, [stringArg({ optional: true }), stringArg({ optional: true })], agentSystem.checkAvailability);
 
-  ipcMain.handle(IPC.AGENT.GET_ORCHESTRATORS, withHostSender(async () => {
-    return agentSystem.getAvailableOrchestrators();
-  }, IPC.AGENT.GET_ORCHESTRATORS));
+  handleNoArgs(IPC.AGENT.GET_ORCHESTRATORS, async () => agentSystem.getAvailableOrchestrators());
 
   handle(IPC.AGENT.GET_SUMMARY_INSTRUCTION, [stringArg()], async (agentId) => buildSummaryInstruction(agentId));
 
@@ -644,9 +643,7 @@ export function registerAgentHandlers(): void {
           const events = normalizeSessionEvents(rawEvents);
           return paginateEvents(events, offset, limit);
         } catch (err) {
-          appLog('core:ipc', 'warn', 'Failed to read session transcript', {
-            meta: { agentId, sessionId, error: err instanceof Error ? err.message : String(err) },
-          });
+          logFailure('core:ipc', 'Failed to read session transcript', err, { agentId, sessionId });
           return null;
         }
       });
@@ -676,9 +673,7 @@ export function registerAgentHandlers(): void {
       return summary;
     } catch (err) {
       timing.failed = true;
-      appLog('core:ipc', 'warn', 'Failed to get session summary', {
-        meta: { agentId, sessionId, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:ipc', 'Failed to get session summary', err, { agentId, sessionId });
       return null;
     } finally {
       timing.totalMs = Math.round(performance.now() - start);

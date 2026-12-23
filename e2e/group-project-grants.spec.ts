@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import { execSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -7,6 +7,23 @@ import { launchApp } from './launch';
 import { installFakeClis } from './chat-fake-cli';
 import { createDisposableProfile } from './app-profile';
 import { addProject } from './smoke-helpers';
+
+/**
+ * Chooses a mode the way a person does. A project added moments ago can still be
+ * settling, and a change based on roles read before that is refused as stale:
+ * the page then keeps the old roles until Refresh permissions reads them again.
+ */
+async function choose(window: Page, label: string, mode: string): Promise<void> {
+  const select = window.getByLabel(label);
+  const refresh = window.getByRole('button', { name: 'Refresh permissions', exact: true });
+  await expect(async () => {
+    if (await refresh.isVisible()) await refresh.click({ timeout: 1_000 });
+    await expect(refresh).toBeHidden({ timeout: 1_000 });
+    await expect(select).toBeEnabled({ timeout: 1_000 });
+    if (await select.inputValue() !== mode) await select.selectOption(mode);
+    await expect(select).toHaveValue(mode, { timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+}
 
 test('group project lead and admin grants persist independently', async () => {
   const fakes = await installFakeClis({});
@@ -40,11 +57,9 @@ test('group project lead and admin grants persist independently', async () => {
     const admin = app.window.getByLabel('Admin for dev');
     await expect(lead).toHaveValue('off');
     await expect(admin).toHaveValue('off');
-    await lead.selectOption('allow');
-    await expect(lead).toHaveValue('allow');
+    await choose(app.window, 'Lead for dev', 'allow');
     await expect(admin).toHaveValue('off');
-    await admin.selectOption('ask');
-    await expect(admin).toHaveValue('ask');
+    await choose(app.window, 'Admin for dev', 'ask');
     await app.electronApp.close();
     app = await launchApp({ profile, env: fakes.env });
     await app.window.getByTestId('nav-settings').click();

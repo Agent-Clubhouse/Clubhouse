@@ -21,7 +21,7 @@ import { watchPeerPages } from '../services/dispatcher/dispatcher-peer-pages';
 import { federationDirection } from '../services/dispatcher-federation-policy';
 import { auditChanged } from '../services/settings-audit';
 import { watchSessionQuota } from '../services/provider-quota';
-import { BrowserWindow, ipcMain } from 'electron';
+import { BrowserWindow } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { watchMcpCallers } from '../services/orchestration-policy';
 import { bindingManager, bridgeServer } from '../services/clubhouse-mcp';
@@ -34,6 +34,7 @@ import { onDisposeRequestsChanged } from '../services/helper-dispose-requests';
 import { onGrantRequestsChanged } from '../services/grant-requests';
 import { agentRegistry } from '../services/agent-registry';
 import { appLog } from '../services/log-service';
+import { logFailure } from '../services/log-failure';
 import {
   registerPersistedBindingSource,
   rebuildPersistedBindings,
@@ -58,7 +59,7 @@ import { dispatcherWireBindingSource, watchDispatcherWires } from '../services/d
 import { watchAgentCards } from '../services/dispatcher/dispatcher-agent-cards-watch';
 import { dispatcherConnectionSource, isRemovalUnsaved, listDispatcherLinksForUser, watchDispatcherConnections } from '../services/dispatcher-connections';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
-import { stringArg, objectArg, arrayArg, booleanArg, withHostSender } from './validation';
+import { stringArg, objectArg, arrayArg, booleanArg } from './validation';
 import { handle, handleNoArgs, handleWithEvent, type Handle } from './handle';
 import { listConnectionSources, removeConnectionSource } from '../services/connection-sources';
 import type { ConnectionSourceKind } from '../../shared/connection-sources';
@@ -298,15 +299,8 @@ export function registerMcpBindingHandlers(): void {
       await removeSourceAcrossMachines(agentId, address, kind);
     });
 
-  ipcMain.handle(IPC.MCP_BINDING.GET_TOOL_CONNECTIONS, withHostSender((event) => {
-    assertCallerIsAppWindow(event);
-    return listSoleOwnedPairs(ORCHESTRATOR_CONNECTION_SOURCE_ID);
-  }, IPC.MCP_BINDING.GET_TOOL_CONNECTIONS));
-
-  ipcMain.handle(IPC.MCP_BINDING.GET_DISPATCHER_LINKS, withHostSender((event) => {
-    assertCallerIsAppWindow(event);
-    return listDispatcherLinksForUser({ strict: true });
-  }, IPC.MCP_BINDING.GET_DISPATCHER_LINKS));
+  fromWindow(IPC.MCP_BINDING.GET_TOOL_CONNECTIONS, [], () => listSoleOwnedPairs(ORCHESTRATOR_CONNECTION_SOURCE_ID));
+  fromWindow(IPC.MCP_BINDING.GET_DISPATCHER_LINKS, [], () => listDispatcherLinksForUser({ strict: true }));
 
   // Agents across machines (#3064): the user connects an agent here with one on another machine.
   fromWindow(IPC.MCP_BINDING.CONNECT_ACROSS_MACHINES,
@@ -426,9 +420,7 @@ export function startMcpBridge(): void {
     // Close the dead server and drop its subscriptions, so the retry starts clean.
     bridgeServer.stop();
     bridgeState = 'idle'; // Allow retry on failure
-    appLog('core:mcp', 'error', 'Failed to start MCP bridge server', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:mcp', 'Failed to start MCP bridge server', err, {}, 'error');
   });
 }
 
@@ -610,16 +602,12 @@ export function restorePersistedBindings(): Promise<void> {
     // Once, after a rebuild has read every source: Dispatcher links from before #3215 get the new defaults.
     await migrateDispatcherLinkTools().catch((err) => {
       // telemetry-exempt: logged; it runs again after the next rebuild until it's done
-      appLog('core:mcp', 'warn', 'Could not give older Dispatcher links the new connection defaults', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:mcp', 'Could not give older Dispatcher links the new connection defaults', err);
     });
     // Bound members of project-scoped group projects become explicit, once, so scope only decides new joins (#3355).
     await groupProjectHost.recordScopedWireMembers().catch((err) => {
       // telemetry-exempt: logged; it runs again after the next rebuild until each group project is marked
-      appLog('core:group-project', 'warn', 'Could not record current group project members before scope checks', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:group-project', 'Could not record current group project members before scope checks', err);
     });
     // And connections from before the 2026-11-09 defaults keep the tools they now start with (#3214).
     await migrateAutomaticConnectionTools(
@@ -627,14 +615,10 @@ export function restorePersistedBindings(): Promise<void> {
       [canvasWireBindingSource.id],
     ).catch((err) => {
       // telemetry-exempt: logged; it runs again after the next rebuild until it's done
-      appLog('core:mcp', 'warn', 'Could not save the starting tools of older helper and Dispatcher links', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:mcp', 'Could not save the starting tools of older helper and Dispatcher links', err);
     });
   }, (err): void => {
-    appLog('core:mcp', 'error', 'Persisted binding rebuild failed', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:mcp', 'Persisted binding rebuild failed', err, {}, 'error');
   });
 }
 

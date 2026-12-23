@@ -1,4 +1,3 @@
-import { ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import type { DispatcherState } from '../../shared/dispatcher-types';
 import * as dispatcher from '../services/dispatcher/dispatcher-service';
@@ -13,8 +12,8 @@ import { getDispatcherUsageSplit } from '../services/dispatcher/dispatcher-usage
 import type { DispatcherUsageSplit } from '../../shared/dispatcher-usage';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { restorePersistedBindings } from './mcp-binding-handlers';
-import { booleanArg, objectArg, stringArg, withHostSender } from './validation';
-import { handle } from './handle';
+import { booleanArg, objectArg, stringArg } from './validation';
+import { handle, handleNoArgs } from './handle';
 import { cleanCardEdit, type AgentCardFields } from '../../shared/dispatcher-agent-card';
 import { onAgentCardChanged, readAgentCardView, saveAgentCardEdit } from '../services/dispatcher/dispatcher-agent-card-source';
 import { isDispatcherBehavior } from '../../shared/dispatcher-behavior';
@@ -39,8 +38,8 @@ export function registerDispatcherHandlers(): void {
   // The Dispatcher inspector (#3912): read-only, refused unless Dispatcher debug is on.
   registerDispatcherInspectorHandlers();
 
-  ipcMain.handle(IPC.DISPATCHER.WAKE, withHostSender(() => dispatcher.wakeDispatcherController(), IPC.DISPATCHER.WAKE));
-  ipcMain.handle(IPC.DISPATCHER.GET, withHostSender((): DispatcherState => dispatcher.getDispatcherState(), IPC.DISPATCHER.GET));
+  handleNoArgs(IPC.DISPATCHER.WAKE, () => dispatcher.wakeDispatcherController());
+  handleNoArgs(IPC.DISPATCHER.GET, (): DispatcherState => dispatcher.getDispatcherState());
   handle(IPC.DISPATCHER.SET_ENABLED, [booleanArg()], dispatcher.setDispatcherEnabled);
   // A voice call card's View transcript: one page under calls/ (or archive/calls/), read-only.
   handle(IPC.DISPATCHER.READ_CALL_LOG, [stringArg({ maxLength: 300 })], readCallLogForPerson);
@@ -50,7 +49,7 @@ export function registerDispatcherHandlers(): void {
   });
   // Choose models yourself (#3191): main checks the shape (cleanModelsUpdate), the provider and the model.
   handle(IPC.DISPATCHER.SET_MODELS, [objectArg()], dispatcher.setDispatcherModels);
-  ipcMain.handle(IPC.DISPATCHER.CLEAR_CHAT, withHostSender((): Promise<ClearChatResult> => clearDispatcherChat(), IPC.DISPATCHER.CLEAR_CHAT));
+  handleNoArgs(IPC.DISPATCHER.CLEAR_CHAT, (): Promise<ClearChatResult> => clearDispatcherChat());
   handle(IPC.DISPATCHER.START_FRESH, [stringArg()], async (scope) => {
     if (scope !== 'work' && scope !== 'both') throw new Error(`Unknown scope: ${scope}. Use work or both.`);
     return startDispatcherFresh(scope);
@@ -58,11 +57,11 @@ export function registerDispatcherHandlers(): void {
   // A controller conversation that fails every turn starts fresh on its own (#3240).
   installDispatcherWorkHealth();
   // What it used today, conversations apart from background work (#3040).
-  ipcMain.handle(IPC.DISPATCHER.GET_USAGE, withHostSender((): DispatcherUsageSplit => getDispatcherUsageSplit(), IPC.DISPATCHER.GET_USAGE));
+  handleNoArgs(IPC.DISPATCHER.GET_USAGE, (): DispatcherUsageSplit => getDispatcherUsageSplit());
 
   // Settings > Dispatcher (#3046).
-  ipcMain.handle(IPC.DISPATCHER.FORGET_EVERYTHING, withHostSender((): Promise<ForgetEverythingResult> => forgetEverything(), IPC.DISPATCHER.FORGET_EVERYTHING));
-  ipcMain.handle(IPC.DISPATCHER.LIST_CONNECTABLE_AGENTS, withHostSender((): Promise<ConnectableAgent[]> => listConnectableAgents(), IPC.DISPATCHER.LIST_CONNECTABLE_AGENTS));
+  handleNoArgs(IPC.DISPATCHER.FORGET_EVERYTHING, (): Promise<ForgetEverythingResult> => forgetEverything());
+  handleNoArgs(IPC.DISPATCHER.LIST_CONNECTABLE_AGENTS, (): Promise<ConnectableAgent[]> => listConnectableAgents());
   // Personality and first-run setup (#3047).
   handle(IPC.DISPATCHER.SET_PERSONALITY, [objectArg()], dispatcher.setDispatcherPersonality);
   handle(IPC.DISPATCHER.COMPLETE_SETUP, [objectArg()], async (input) => dispatcher.completeDispatcherSetup(cleanSetupInput(input)));
@@ -90,10 +89,10 @@ export function registerDispatcherHandlers(): void {
   onAgentCardChanged((agentId) => broadcastToAllWindows(IPC.DISPATCHER.AGENT_CARD_CHANGED, agentId));
 
   // What its chat shows before the first message: the intro and suggestions (#3048).
-  ipcMain.handle(IPC.DISPATCHER.GET_TEACHING, withHostSender((): Promise<DispatcherTeaching> => readDispatcherTeaching(), IPC.DISPATCHER.GET_TEACHING));
+  handleNoArgs(IPC.DISPATCHER.GET_TEACHING, (): Promise<DispatcherTeaching> => readDispatcherTeaching());
 
   // The Dispatchers on this person's other computers (#3349): read-only, pushed on a real change.
-  ipcMain.handle(IPC.DISPATCHER.GET_PRESENCE, withHostSender((): DispatcherPresenceSnapshot => getDispatcherPresence(), IPC.DISPATCHER.GET_PRESENCE));
+  handleNoArgs(IPC.DISPATCHER.GET_PRESENCE, (): DispatcherPresenceSnapshot => getDispatcherPresence());
   onDispatcherPresenceChanged(() => broadcastToAllWindows(IPC.DISPATCHER.PRESENCE_CHANGED, getDispatcherPresence()));
   // Another computer's request (#3354): only a person's click in a window here reaches this. No tool, controller or message does.
   handle(IPC.DISPATCHER.ANSWER_REMOTE_APPROVAL,

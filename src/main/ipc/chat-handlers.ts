@@ -18,8 +18,8 @@ import { handleChatEventForCheckpoints, listTurns, getChanges, revertTurn, undoR
 import * as chatRuntimeSettings from '../services/chat-runtime-settings';
 import * as annexEventBus from '../services/annex-event-bus';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
-import { withHostSender, withHostValidatedArgs, withValidatedArgs, stringArg, numberArg, objectArg, arrayArg, booleanArg, nullableArg, type ArgValidator } from './validation';
-import { assertHumanWindow, handle } from './handle';
+import { withHostSender, withValidatedArgs, stringArg, numberArg, objectArg, arrayArg, booleanArg, nullableArg, type ArgValidator } from './validation';
+import { assertHumanWindow, handle, handleNoArgs, handleWithEvent } from './handle';
 import { remoteRunTarget } from './remote-refs';
 import { resolveAttachments, sniffImage, stageAttachmentData, stageAttachmentPath } from '../services/agent-runtime/chat-attachments';
 import { fetchRemoteImage, mediaFilePath, readMedia } from '../services/agent-runtime/chat-media';
@@ -189,10 +189,7 @@ export function registerChatHandlers(): void {
   }, captureDesktopChat, captureDesktopTerminal);
   const handleRich = richHandlerRegistrar();
 
-  ipcMain.handle(IPC.CHAT.VIEW_MOUNT, withHostValidatedArgs(
-    [stringArg({ maxLength: 512 }), numberArg({ integer: true, min: 1 }), booleanArg()],
-    setChatView, IPC.CHAT.VIEW_MOUNT,
-  ));
+  handleWithEvent(IPC.CHAT.VIEW_MOUNT, [stringArg({ maxLength: 512 }), numberArg({ integer: true, min: 1 }), booleanArg()], setChatView);
 
   handle(IPC.CHAT.READ_TRANSCRIPT,
     [stringArg(), numberArg({ integer: true, min: 1, optional: true }), stringArg({ optional: true })],
@@ -236,7 +233,7 @@ export function registerChatHandlers(): void {
   // webUtils.getPathForFile, which resolves only files the user dropped or
   // picked; page code can't stage an arbitrary path. Exposing a raw invoke
   // would break this.
-  ipcMain.handle(IPC.CHAT.STAGE_ATTACHMENT, withHostValidatedArgs(
+  handleWithEvent(IPC.CHAT.STAGE_ATTACHMENT,
     [stringArg(), objectArg<StageInput>({ validate: validateStageInput })],
     async (event, agentId, input) => {
       assertTopFrameOfAppWindow(event);
@@ -276,8 +273,7 @@ export function registerChatHandlers(): void {
         return stageAttachmentData(agentId, input.data, name);
       }
       throw new Error('Attachment needs a file path or image data');
-    }, IPC.CHAT.STAGE_ATTACHMENT,
-  ));
+    });
 
   // Stored images are named by reference only; main maps it to the agent's media folder.
   handleRich(IPC.CHAT.READ_MEDIA, withValidatedArgs(
@@ -445,23 +441,20 @@ export function registerChatHandlers(): void {
     [stringArg(), stringArg({ optional: true }), objectArg<AgentRuntimeQuery>({ optional: true, validate: validateRuntimeQuery })],
     getAgentRuntimeInfo);
 
-  ipcMain.handle(IPC.CHAT.GET_RUNTIME_SETTINGS, withHostSender(() => chatRuntimeSettings.getSettings(), IPC.CHAT.GET_RUNTIME_SETTINGS));
+  handleNoArgs(IPC.CHAT.GET_RUNTIME_SETTINGS, () => chatRuntimeSettings.getSettings());
 
   handle(IPC.CHAT.SAVE_RUNTIME_SETTINGS, [objectArg<ChatRuntimeSettings>()], async (settings) => {
     await chatRuntimeSettings.saveSettings(chatRuntimeSettings.cleanRuntimeSettings(settings as Record<string, unknown>));
   });
 
-  ipcMain.handle(IPC.CHAT.RETRY_HANDSHAKE, withHostValidatedArgs(
-    [stringArg(), stringArg()],
-    async (event, projectPath, agentId) => {
-      assertTopFrameOfAppWindow(event, 'Handshake retry is only available from a local Clubhouse window.');
-      const remote = remoteImageTarget(agentId);
-      if (remote) {
-        return (await import('../services/annex-client')).retryRemoteAgentHandshake(remote.machine, remote.agentId);
-      }
-      return retryAgentHandshake(projectPath, agentId);
-    }, IPC.CHAT.RETRY_HANDSHAKE,
-  ));
+  handleWithEvent(IPC.CHAT.RETRY_HANDSHAKE, [stringArg(), stringArg()], async (event, projectPath, agentId) => {
+    assertTopFrameOfAppWindow(event, 'Handshake retry is only available from a local Clubhouse window.');
+    const remote = remoteImageTarget(agentId);
+    if (remote) {
+      return (await import('../services/annex-client')).retryRemoteAgentHandshake(remote.machine, remote.agentId);
+    }
+    return retryAgentHandshake(projectPath, agentId);
+  });
 
   // ── Checkpoints / Changes panel ──
   handle(IPC.CHAT.LIST_CHECKPOINTS, [stringArg()], listTurns);

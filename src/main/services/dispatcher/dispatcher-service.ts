@@ -1134,9 +1134,7 @@ export async function wakeDispatcherController(options: { refreshRuntime?: boole
  */
 export function initDispatcher(): Promise<void> {
   return enqueue(reconcile).catch((err) => {
-    appLog(NS, 'error', 'Dispatcher start-up failed', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure(NS, 'Dispatcher start-up failed', err, {}, 'error');
   });
 }
 
@@ -1164,9 +1162,7 @@ export function getDispatcherSwitchGeneration(): number {
 /** The experimental flags changed; a saved `dispatcher` may have flipped. */
 export function onExperimentalSettingsChanged(): Promise<void> {
   return enqueue(reconcile).then(() => wakeDispatcherController({ refreshRuntime: true })).catch((err) => {
-    appLog(NS, 'error', 'Dispatcher update after a flag change failed', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure(NS, 'Dispatcher update after a flag change failed', err, {}, 'error');
   });
 }
 

@@ -140,19 +140,15 @@ function normalizeEntry(raw: unknown): TelemetryDestinationEntry | null {
  */
 function fromPhase2(p: Phase2Fields): TelemetryDestinationEntry[] {
   const active: TelemetryDestinationKind = p.destination === 'otlp' ? 'otlp' : 'azure';
-  const level = normalizeLevel(p.level);
-  return TELEMETRY_DESTINATION_KINDS.map((kind) => {
-    const entry = { ...defaultEntry(kind), level, enabled: p.enabled === true && kind === active };
-    if (kind === 'otlp') {
-      entry.otlp = {
-        endpoint: typeof p.otlpEndpoint === 'string' ? p.otlpEndpoint : '',
-        headerNames: Array.isArray(p.otlpHeaderNames) ? p.otlpHeaderNames.filter((n): n is string => typeof n === 'string') : [],
-        temporality: normalizeTemporality(p.otlpTemporality),
-      };
-      if (typeof p.otlpConfirmedHost === 'string') entry.confirmedHost = p.otlpConfirmedHost;
-    }
-    return entry;
-  });
+  return TELEMETRY_DESTINATION_KINDS.map((kind) => normalizeEntry({
+    kind,
+    level: p.level,
+    enabled: p.enabled === true && kind === active,
+    ...(kind === 'otlp' && {
+      confirmedHost: p.otlpConfirmedHost,
+      otlp: { endpoint: p.otlpEndpoint, headerNames: p.otlpHeaderNames, temporality: p.otlpTemporality },
+    }),
+  }));
 }
 
 /**
@@ -685,17 +681,12 @@ export function validateDestination(dest: DestinationConfig | null | undefined):
     // Instrumentation-key-only ingestion was retired; the endpoint is required
     // so the exporter never falls back to its global default host.
     if (!parts.ingestionendpoint) return { ok: false, reason: 'missing_ingestion_endpoint' };
-    let url: URL;
-    try {
-      url = new URL(parts.ingestionendpoint);
-    } catch {
-      return { ok: false, reason: 'invalid_url' };
-    }
-    if (url.username || url.password) return { ok: false, reason: 'credentials_in_url' };
-    // The exporter upgrades any http: endpoint to https:, so only https: is meaningful.
-    if (url.protocol !== 'https:') return { ok: false, reason: 'https_required' };
-    if (!isAllowedAzureIngestionHost(url)) return { ok: false, reason: 'not_azure_ingestion_host' };
-    return { ok: true, host: url.host, url };
+    const endpoint = validateEndpointUrl(parts.ingestionendpoint);
+    if (!('url' in endpoint)) return endpoint;
+    // The exporter upgrades any http: endpoint to https:, so only https: is meaningful, on loopback too.
+    if (endpoint.url.protocol !== 'https:') return { ok: false, reason: 'https_required' };
+    if (!isAllowedAzureIngestionHost(endpoint.url)) return { ok: false, reason: 'not_azure_ingestion_host' };
+    return endpoint;
   }
   if (dest.kind === 'otlp') {
     if (typeof dest.endpoint !== 'string') return { ok: false, reason: 'missing_endpoint' };

@@ -23,6 +23,7 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { orIfMissing } from '../../util/missing-file';
 import { appLog } from '../log-service';
+import { logFailure } from '../log-failure';
 import { getDispatcherMemoryPath, getDispatcherNotesArchivePath, getDispatcherNotesPath } from './dispatcher-paths';
 import {
   ensureMemoryLayout,
@@ -236,9 +237,7 @@ export async function withMemoryIndex(instructions: string, options: NotesMigrat
     await migrateNotesToMemory(options);
   } catch (err) {
     // telemetry-exempt: logged; the Dispatcher still gets its instructions, just without memory
-    appLog(NS, 'warn', 'Dispatcher memory could not be loaded', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure(NS, 'Dispatcher memory could not be loaded', err);
   }
   // Never rewrite the caller's text (including CRLF and custom instructions).
   const gap = instructions.endsWith('\n') ? '\n' : '\n\n';

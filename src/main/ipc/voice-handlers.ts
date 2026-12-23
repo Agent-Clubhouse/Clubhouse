@@ -386,43 +386,37 @@ export function registerVoiceHandlers(): void {
   // The only way a window gets to ask for the microphone: voice on, its
   // disclosure accepted, then one audio-only request within 30 s (app-permissions.ts).
   // When Azure is selected, also allocates a per-call data port BEFORE createOffer.
-  // SECURITY: voice:prepare must never be broker-eligible. Only the app window itself (withHostSender) may call it.
-  ipcMain.handle(IPC.VOICE.PREPARE, withHostSender(
-    async (event): Promise<VoicePrepareResult> => {
-      if (!isVoiceEnabled()) return { ok: false, code: 'off', message: 'Voice is turned off in Dispatcher settings.' };
-      const { context, requiresDataChannel } = await resolveCurrentContext();
-      if (context && !context.intendedHost) {
-        return { ok: false, code: 'off', message: 'Set your Azure resource endpoint in Dispatcher settings > Voice before starting Azure Voice Live.' };
+  // SECURITY: voice:prepare must never be broker-eligible. Only the app window itself (handleWithEvent checks the sender) may call it.
+  handleWithEvent(IPC.VOICE.PREPARE, [], async (event): Promise<VoicePrepareResult> => {
+    if (!isVoiceEnabled()) return { ok: false, code: 'off', message: 'Voice is turned off in Dispatcher settings.' };
+    const { context, requiresDataChannel } = await resolveCurrentContext();
+    if (context && !context.intendedHost) {
+      return { ok: false, code: 'off', message: 'Set your Azure resource endpoint in Dispatcher settings > Voice before starting Azure Voice Live.' };
+    }
+    const { isVoiceDisclosureAccepted } = await voiceDisclosure();
+    if (!isVoiceDisclosureAccepted(context)) {
+      return { ok: false, code: 'disclosure', message: 'Read and accept how voice works before starting it.' };
+    }
+    const windowId = windowIdOf(event.sender);
+    if (context && windowId !== null) {
+      preparedConsent.set(event.sender.id, { context, windowId });
+    }
+    grantMicToken(event.sender.id);
+    revokeTokenOnLeave(event.sender);
+    if (requiresDataChannel) {
+      if (windowId === null) {
+        return { ok: false, code: 'off', message: 'Voice requires an active Clubhouse window.' };
       }
-      const { isVoiceDisclosureAccepted } = await voiceDisclosure();
-      if (!isVoiceDisclosureAccepted(context)) {
-        return { ok: false, code: 'disclosure', message: 'Read and accept how voice works before starting it.' };
-      }
-      const windowId = windowIdOf(event.sender);
-      if (context && windowId !== null) {
-        preparedConsent.set(event.sender.id, { context, windowId });
-      }
-      grantMicToken(event.sender.id);
-      revokeTokenOnLeave(event.sender);
-      if (requiresDataChannel) {
-        if (windowId === null) {
-          return { ok: false, code: 'off', message: 'Voice requires an active Clubhouse window.' };
-        }
-        const { portId } = createVoiceDataPort(makePortSender(event.sender, windowId));
-        return { ok: true, dataChannel: { portId, label: AZURE_VOICE_LIVE_DATA_CHANNEL_LABEL } };
-      }
-      return { ok: true };
-    },
-    IPC.VOICE.PREPARE,
-  ));
-  ipcMain.handle(IPC.VOICE.MIC_STATUS, withHostSender(
-    (event): VoiceMicStatus => ({
-      clubhouse: lastMicDecision(event.sender.id),
-      system: systemMicAccess(),
-      platform: platformName(),
-    }),
-    IPC.VOICE.MIC_STATUS,
-  ));
+      const { portId } = createVoiceDataPort(makePortSender(event.sender, windowId));
+      return { ok: true, dataChannel: { portId, label: AZURE_VOICE_LIVE_DATA_CHANNEL_LABEL } };
+    }
+    return { ok: true };
+  });
+  handleWithEvent(IPC.VOICE.MIC_STATUS, [], (event): VoiceMicStatus => ({
+    clubhouse: lastMicDecision(event.sender.id),
+    system: systemMicAccess(),
+    platform: platformName(),
+  }));
   handleNoArgs(IPC.VOICE.GET_USAGE, async (): Promise<VoiceUsageToday> => (await voiceService()).getVoiceUsageToday());
   ipcMain.handle(IPC.VOICE.GET_DISCLOSURE, withHostSender(
     async (_event, rawProvider?: unknown): Promise<boolean> => {

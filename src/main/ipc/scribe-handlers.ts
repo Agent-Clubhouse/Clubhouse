@@ -7,7 +7,6 @@
  * without altering runtime behavior or agent grants.
  */
 
-import { ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import type {
   CreateScribeBriefInput,
@@ -58,7 +57,8 @@ import {
 import { getScribeStore, MAX_PAGE_LIMIT } from '../services/scribe/scribe-store';
 import type { ScribeRecord } from '../services/scribe/scribe-types';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
-import { objectArg, stringArg, withHostSender, withHostValidatedArgs } from './validation';
+import { handle, handleNoArgs } from './handle';
+import { objectArg, stringArg } from './validation';
 
 const VALID_TARGET_KINDS = new Set(['all_readable', 'agent', 'project', 'machine']);
 const VALID_FINDING_STATUSES = new Set<ScribeFindingStatus>(['open', 'closed', 'dismissed']);
@@ -317,36 +317,10 @@ async function buildScribeCardItem(
 
   const latestRaw = episodesPage.items[0];
   const latestEpisode: ScribeEpisodeHeadline | null = latestRaw
-    ? {
-        id: latestRaw.id,
-        pass: latestRaw.pass,
-        ts: latestRaw.ts,
-        summary: latestRaw.summary,
-      }
+    ? { id: latestRaw.id, pass: latestRaw.pass, ts: latestRaw.ts, summary: latestRaw.summary }
     : null;
 
-  const findings: ScribeFindingView[] = findingsPage.items.map((f) => ({
-    id: f.id,
-    scribeId: f.scribeId,
-    ...(f.signatureKey !== undefined ? { signatureKey: f.signatureKey } : {}),
-    status: f.status,
-    severity: f.severity,
-    category: f.category,
-    confidence: f.confidence,
-    sampleSize: f.sampleSize,
-    recurrenceCount: f.recurrenceCount,
-    title: f.title,
-    summary: f.summary,
-    evidenceRefs: f.evidenceRefs,
-    ...(f.proposedChange !== undefined ? { proposedChange: f.proposedChange } : {}),
-    relatedFindingIds: f.relatedFindingIds,
-    corrections: f.corrections,
-    suppressedCount: f.suppressedCount,
-    createdAt: f.createdAt,
-    updatedAt: f.updatedAt,
-    ...(f.closedAt !== undefined ? { closedAt: f.closedAt } : {}),
-    ...(f.dismissedAt !== undefined ? { dismissedAt: f.dismissedAt } : {}),
-  }));
+  const findings: ScribeFindingView[] = findingsPage.items.map(({ schemaVersion: _schemaVersion, ...finding }) => finding);
 
   const scribeWaits = allWaits.filter((w) => w.scribeId === record.id);
   const lastActivityCandidates: number[] = [];
@@ -400,7 +374,7 @@ export async function getScribeOverview(): Promise<ScribeOverview> {
   const store = getScribeStore();
   const runtime = getScribeRuntime();
   const settings = toSettingsView(getScribeSettings());
-  const [storage, records, targetOptions] = await Promise.all([
+  const [{ rootPath: _rootPath, ...storage }, records, targetOptions] = await Promise.all([
     store.getStorageStats(),
     runtime.listScribes(),
     loadTargetOptions(),
@@ -428,18 +402,7 @@ export async function getScribeOverview(): Promise<ScribeOverview> {
 
   return {
     settings,
-    storage: {
-      rawBytes: storage.rawBytes,
-      rawMaxBytes: storage.rawMaxBytes,
-      rawSegmentCount: storage.rawSegmentCount,
-      episodesBytes: storage.episodesBytes,
-      episodesMaxBytes: storage.episodesMaxBytes,
-      episodesSegmentCount: storage.episodesSegmentCount,
-      findingsBytes: storage.findingsBytes,
-      findingsCount: storage.findingsCount,
-      openFindingsCount: storage.openFindingsCount,
-      activeScribesCount: storage.activeScribesCount,
-    },
+    storage,
     scribes,
     exampleBriefs,
     exampleBriefsError,
@@ -455,226 +418,190 @@ export function registerScribeHandlers(): void {
   if (registered) return;
   registered = true;
 
-  ipcMain.handle(IPC.SCRIBE.GET_OVERVIEW, withHostSender((): Promise<ScribeOverview> => getScribeOverview(), IPC.SCRIBE.GET_OVERVIEW));
+  handleNoArgs(IPC.SCRIBE.GET_OVERVIEW, getScribeOverview);
 
-  ipcMain.handle(IPC.SCRIBE.UPDATE_SETTINGS, withHostValidatedArgs(
-    [objectArg<ScribeSettingsPatch>()],
-    async (_event, patch): Promise<ScribeSettingsView> => {
-      const updated = await updateScribeSettings((current) => ({
-        ...current,
-        ...(typeof patch.enabled === 'boolean' ? { enabled: patch.enabled } : {}),
-        ...(typeof patch.rawMaxBytes === 'number' && Number.isFinite(patch.rawMaxBytes) ? { rawMaxBytes: patch.rawMaxBytes } : {}),
-        ...(typeof patch.episodesMaxBytes === 'number' && Number.isFinite(patch.episodesMaxBytes) ? { episodesMaxBytes: patch.episodesMaxBytes } : {}),
-        ...(patch.defaultInactivityAlert && typeof patch.defaultInactivityAlert === 'object'
-          ? {
-              defaultInactivityAlert: {
-                ...current.defaultInactivityAlert,
-                ...patch.defaultInactivityAlert,
-              },
-            }
-          : {}),
-      }));
-      notifyChanged();
-      return toSettingsView(updated);
-    }, IPC.SCRIBE.UPDATE_SETTINGS,
-  ));
+  handle(IPC.SCRIBE.UPDATE_SETTINGS, [objectArg<ScribeSettingsPatch>()], async (patch): Promise<ScribeSettingsView> => {
+    const updated = await updateScribeSettings((current) => ({
+      ...current,
+      ...(typeof patch.enabled === 'boolean' ? { enabled: patch.enabled } : {}),
+      ...(typeof patch.rawMaxBytes === 'number' && Number.isFinite(patch.rawMaxBytes) ? { rawMaxBytes: patch.rawMaxBytes } : {}),
+      ...(typeof patch.episodesMaxBytes === 'number' && Number.isFinite(patch.episodesMaxBytes) ? { episodesMaxBytes: patch.episodesMaxBytes } : {}),
+      ...(patch.defaultInactivityAlert && typeof patch.defaultInactivityAlert === 'object'
+        ? {
+            defaultInactivityAlert: {
+              ...current.defaultInactivityAlert,
+              ...patch.defaultInactivityAlert,
+            },
+          }
+        : {}),
+    }));
+    notifyChanged();
+    return toSettingsView(updated);
+  });
 
-  ipcMain.handle(IPC.SCRIBE.PRUNE_STORAGE, withHostValidatedArgs(
-    [objectArg<ScribePruneStorageInput>()],
-    async (_event, input): Promise<ScribePruneStorageResult> => {
-      const tier = input.tier;
-      if (tier !== 'raw' && tier !== 'episodes' && tier !== 'both') {
-        throw new Error('Storage prune tier must be raw, episodes, or both.');
-      }
-      const store = getScribeStore();
-      let deletedRawCount = 0;
-      let deletedEpisodesCount = 0;
-      if (tier === 'raw' || tier === 'both') {
-        const res = await store.pruneRaw();
-        deletedRawCount = res.deleted.length;
-      }
-      if (tier === 'episodes' || tier === 'both') {
-        const res = await store.pruneEpisodes();
-        deletedEpisodesCount = res.deleted.length;
-      }
-      const stats = await store.getStorageStats();
-      notifyChanged();
-      return {
-        deletedRawCount,
-        deletedEpisodesCount,
-        remainingRawBytes: stats.rawBytes,
-        remainingEpisodesBytes: stats.episodesBytes,
-      };
-    }, IPC.SCRIBE.PRUNE_STORAGE,
-  ));
+  handle(IPC.SCRIBE.PRUNE_STORAGE, [objectArg<ScribePruneStorageInput>()], async (input): Promise<ScribePruneStorageResult> => {
+    const tier = input.tier;
+    if (tier !== 'raw' && tier !== 'episodes' && tier !== 'both') {
+      throw new Error('Storage prune tier must be raw, episodes, or both.');
+    }
+    const store = getScribeStore();
+    let deletedRawCount = 0;
+    let deletedEpisodesCount = 0;
+    if (tier === 'raw' || tier === 'both') {
+      const res = await store.pruneRaw();
+      deletedRawCount = res.deleted.length;
+    }
+    if (tier === 'episodes' || tier === 'both') {
+      const res = await store.pruneEpisodes();
+      deletedEpisodesCount = res.deleted.length;
+    }
+    const stats = await store.getStorageStats();
+    notifyChanged();
+    return {
+      deletedRawCount,
+      deletedEpisodesCount,
+      remainingRawBytes: stats.rawBytes,
+      remainingEpisodesBytes: stats.episodesBytes,
+    };
+  });
 
-  ipcMain.handle(IPC.SCRIBE.CLEAR_STORAGE, withHostValidatedArgs(
-    [objectArg<ScribeClearStorageInput>()],
-    async (_event, input): Promise<ScribeClearStorageResult> => {
-      const raw = input.raw === true;
-      const episodes = input.episodes === true;
-      // Note: `confirmDeleteOpenFindings` deletes open findings across ALL scribes.
-      // Main refuses it unless `raw` or `episodes` is also being cleared.
-      const confirmDeleteOpenFindings = input.confirmDeleteOpenFindings === true;
-      if (confirmDeleteOpenFindings && !raw && !episodes) {
-        throw new Error('Cannot delete open findings without also clearing raw or episodes storage.');
-      }
-      if (!raw && !episodes) {
-        return { deletedRawSegments: 0, deletedEpisodeSegments: 0, deletedOpenFindings: 0 };
-      }
-      const result = await getScribeStore().clearStorage({
-        raw,
-        episodes,
-        confirmDeleteOpenFindings,
-      });
-      notifyChanged();
-      return result;
-    }, IPC.SCRIBE.CLEAR_STORAGE,
-  ));
+  handle(IPC.SCRIBE.CLEAR_STORAGE, [objectArg<ScribeClearStorageInput>()], async (input): Promise<ScribeClearStorageResult> => {
+    const raw = input.raw === true;
+    const episodes = input.episodes === true;
+    // Note: `confirmDeleteOpenFindings` deletes open findings across ALL scribes.
+    // Main refuses it unless `raw` or `episodes` is also being cleared.
+    const confirmDeleteOpenFindings = input.confirmDeleteOpenFindings === true;
+    if (confirmDeleteOpenFindings && !raw && !episodes) {
+      throw new Error('Cannot delete open findings without also clearing raw or episodes storage.');
+    }
+    if (!raw && !episodes) {
+      return { deletedRawSegments: 0, deletedEpisodeSegments: 0, deletedOpenFindings: 0 };
+    }
+    const result = await getScribeStore().clearStorage({
+      raw,
+      episodes,
+      confirmDeleteOpenFindings,
+    });
+    notifyChanged();
+    return result;
+  });
 
-  ipcMain.handle(IPC.SCRIBE.START, withHostValidatedArgs(
-    [objectArg<StartScribeUiInput>()],
-    async (_event, input): Promise<ScribeOverview> => {
-      if (!isScribeEnabled()) {
-        throw new ScribeDisabledError();
-      }
-      if (typeof input.brief !== 'string' || !input.brief.trim()) {
-        throw new Error('Enter a brief describing what to watch.');
-      }
-      if (typeof input.expiresAt !== 'string' || !input.expiresAt.trim()) {
-        throw new Error('Choose an expiry time for the scribe.');
-      }
-      const targets = sanitizeTargets(input.targets);
-      const goals = sanitizeOptionalGoals(input.goals);
-      const wakePolicy = sanitizeOptionalWakePolicy(input.wakePolicy);
-      const inactivityAlerts = sanitizeOptionalInactivityAlerts(input.inactivityAlerts);
+  handle(IPC.SCRIBE.START, [objectArg<StartScribeUiInput>()], async (input): Promise<ScribeOverview> => {
+    if (!isScribeEnabled()) {
+      throw new ScribeDisabledError();
+    }
+    if (typeof input.brief !== 'string' || !input.brief.trim()) {
+      throw new Error('Enter a brief describing what to watch.');
+    }
+    if (typeof input.expiresAt !== 'string' || !input.expiresAt.trim()) {
+      throw new Error('Choose an expiry time for the scribe.');
+    }
+    const targets = sanitizeTargets(input.targets);
+    const goals = sanitizeOptionalGoals(input.goals);
+    const wakePolicy = sanitizeOptionalWakePolicy(input.wakePolicy);
+    const inactivityAlerts = sanitizeOptionalInactivityAlerts(input.inactivityAlerts);
 
-      await getScribeRuntime().startScribe({
-        ...(typeof input.title === 'string' && input.title.trim() ? { title: input.title.trim() } : {}),
-        brief: input.brief.trim(),
-        ...(goals && goals.length > 0 ? { goals } : {}),
-        targets,
-        expiresAt: input.expiresAt,
-        ...(wakePolicy ? { wakePolicy } : {}),
-        ...(inactivityAlerts && inactivityAlerts.length > 0 ? { inactivityAlerts } : {}),
-        createdBy: 'user',
-      });
-      notifyChanged();
-      return getScribeOverview();
-    }, IPC.SCRIBE.START,
-  ));
+    await getScribeRuntime().startScribe({
+      ...(typeof input.title === 'string' && input.title.trim() ? { title: input.title.trim() } : {}),
+      brief: input.brief.trim(),
+      ...(goals && goals.length > 0 ? { goals } : {}),
+      targets,
+      expiresAt: input.expiresAt,
+      ...(wakePolicy ? { wakePolicy } : {}),
+      ...(inactivityAlerts && inactivityAlerts.length > 0 ? { inactivityAlerts } : {}),
+      createdBy: 'user',
+    });
+    notifyChanged();
+    return getScribeOverview();
+  });
 
-  ipcMain.handle(IPC.SCRIBE.UPDATE, withHostValidatedArgs(
-    [stringArg({ minLength: 1, maxLength: 200 }), objectArg<UpdateScribeUiPatch>()],
-    async (_event, scribeId, patch): Promise<ScribeOverview> => {
-      const goals = sanitizeOptionalGoals(patch.goals);
-      const wakePolicy = sanitizeOptionalWakePolicy(patch.wakePolicy);
-      const inactivityAlerts = sanitizeOptionalInactivityAlerts(patch.inactivityAlerts);
-      await getScribeRuntime().updateScribe(scribeId, {
-        ...(typeof patch.title === 'string' ? { title: patch.title } : {}),
-        ...(typeof patch.brief === 'string' ? { brief: patch.brief } : {}),
-        ...(goals !== undefined ? { goals } : {}),
-        ...(typeof patch.expiresAt === 'string' ? { expiresAt: patch.expiresAt } : {}),
-        ...(wakePolicy !== undefined ? { wakePolicy } : {}),
-        ...(inactivityAlerts !== undefined ? { inactivityAlerts } : {}),
-      });
-      notifyChanged();
-      return getScribeOverview();
-    }, IPC.SCRIBE.UPDATE,
-  ));
+  handle(IPC.SCRIBE.UPDATE, [stringArg({ minLength: 1, maxLength: 200 }), objectArg<UpdateScribeUiPatch>()], async (scribeId, patch): Promise<ScribeOverview> => {
+    const goals = sanitizeOptionalGoals(patch.goals);
+    const wakePolicy = sanitizeOptionalWakePolicy(patch.wakePolicy);
+    const inactivityAlerts = sanitizeOptionalInactivityAlerts(patch.inactivityAlerts);
+    await getScribeRuntime().updateScribe(scribeId, {
+      ...(typeof patch.title === 'string' ? { title: patch.title } : {}),
+      ...(typeof patch.brief === 'string' ? { brief: patch.brief } : {}),
+      ...(goals !== undefined ? { goals } : {}),
+      ...(typeof patch.expiresAt === 'string' ? { expiresAt: patch.expiresAt } : {}),
+      ...(wakePolicy !== undefined ? { wakePolicy } : {}),
+      ...(inactivityAlerts !== undefined ? { inactivityAlerts } : {}),
+    });
+    notifyChanged();
+    return getScribeOverview();
+  });
 
-  ipcMain.handle(IPC.SCRIBE.EXTEND, withHostValidatedArgs(
-    [stringArg({ minLength: 1, maxLength: 200 }), objectArg<ExtendScribeUiInput>()],
-    async (_event, scribeId, input): Promise<ScribeOverview> => {
-      await getScribeRuntime().extendScribe(scribeId, {
-        ...(typeof input.expiresAt === 'string' ? { expiresAt: input.expiresAt } : {}),
-        ...(typeof input.addMinutes === 'number' && Number.isFinite(input.addMinutes) ? { addMinutes: input.addMinutes } : {}),
-      });
-      notifyChanged();
-      return getScribeOverview();
-    }, IPC.SCRIBE.EXTEND,
-  ));
+  handle(IPC.SCRIBE.EXTEND, [stringArg({ minLength: 1, maxLength: 200 }), objectArg<ExtendScribeUiInput>()], async (scribeId, input): Promise<ScribeOverview> => {
+    await getScribeRuntime().extendScribe(scribeId, {
+      ...(typeof input.expiresAt === 'string' ? { expiresAt: input.expiresAt } : {}),
+      ...(typeof input.addMinutes === 'number' && Number.isFinite(input.addMinutes) ? { addMinutes: input.addMinutes } : {}),
+    });
+    notifyChanged();
+    return getScribeOverview();
+  });
 
-  ipcMain.handle(IPC.SCRIBE.STOP, withHostValidatedArgs(
-    [stringArg({ minLength: 1, maxLength: 200 })],
-    async (_event, scribeId): Promise<ScribeOverview> => {
-      await getScribeRuntime().stopScribe(scribeId, { reason: 'stopped', runWrapUp: false });
-      notifyChanged();
-      return getScribeOverview();
-    }, IPC.SCRIBE.STOP,
-  ));
+  handle(IPC.SCRIBE.STOP, [stringArg({ minLength: 1, maxLength: 200 })], async (scribeId): Promise<ScribeOverview> => {
+    await getScribeRuntime().stopScribe(scribeId, { reason: 'stopped', runWrapUp: false });
+    notifyChanged();
+    return getScribeOverview();
+  });
 
-  ipcMain.handle(IPC.SCRIBE.UPDATE_FINDING, withHostValidatedArgs(
-    [stringArg({ minLength: 1, maxLength: 200 }), objectArg<UpdateFindingUiInput>()],
-    async (_event, findingId, input): Promise<ScribeOverview> => {
-      if (input.status !== undefined && !VALID_FINDING_STATUSES.has(input.status)) {
-        throw new Error('Finding status must be open, closed, or dismissed.');
-      }
-      await getScribeStore().updateFinding({
-        findingId,
-        ...(input.status !== undefined ? { status: input.status } : {}),
-        ...(typeof input.correction === 'string' && input.correction.trim() ? { correction: input.correction.trim() } : {}),
-      });
-      notifyChanged();
-      return getScribeOverview();
-    }, IPC.SCRIBE.UPDATE_FINDING,
-  ));
+  handle(IPC.SCRIBE.UPDATE_FINDING, [stringArg({ minLength: 1, maxLength: 200 }), objectArg<UpdateFindingUiInput>()], async (findingId, input): Promise<ScribeOverview> => {
+    if (input.status !== undefined && !VALID_FINDING_STATUSES.has(input.status)) {
+      throw new Error('Finding status must be open, closed, or dismissed.');
+    }
+    await getScribeStore().updateFinding({
+      findingId,
+      ...(input.status !== undefined ? { status: input.status } : {}),
+      ...(typeof input.correction === 'string' && input.correction.trim() ? { correction: input.correction.trim() } : {}),
+    });
+    notifyChanged();
+    return getScribeOverview();
+  });
 
-  ipcMain.handle(IPC.SCRIBE.CREATE_BRIEF, withHostValidatedArgs(
-    [objectArg<CreateScribeBriefInput>()],
-    async (_event, input): Promise<ScribeExampleBriefView> => {
-      const created = await getScribeExampleBriefStore().create({
-        title: typeof input.title === 'string' ? input.title : '',
-        brief: typeof input.brief === 'string' ? input.brief : '',
-        goals: sanitizeOptionalGoals(input.goals),
-        defaultDurationMinutes: typeof input.defaultDurationMinutes === 'number' ? input.defaultDurationMinutes : undefined,
-        wakePolicy: sanitizeOptionalWakePolicy(input.wakePolicy),
-        inactivityAlerts: sanitizeOptionalInactivityAlerts(input.inactivityAlerts),
-      });
-      notifyChanged();
-      return created;
-    }, IPC.SCRIBE.CREATE_BRIEF,
-  ));
+  handle(IPC.SCRIBE.CREATE_BRIEF, [objectArg<CreateScribeBriefInput>()], async (input): Promise<ScribeExampleBriefView> => {
+    const created = await getScribeExampleBriefStore().create({
+      title: typeof input.title === 'string' ? input.title : '',
+      brief: typeof input.brief === 'string' ? input.brief : '',
+      goals: sanitizeOptionalGoals(input.goals),
+      defaultDurationMinutes: typeof input.defaultDurationMinutes === 'number' ? input.defaultDurationMinutes : undefined,
+      wakePolicy: sanitizeOptionalWakePolicy(input.wakePolicy),
+      inactivityAlerts: sanitizeOptionalInactivityAlerts(input.inactivityAlerts),
+    });
+    notifyChanged();
+    return created;
+  });
 
-  ipcMain.handle(IPC.SCRIBE.UPDATE_BRIEF, withHostValidatedArgs(
-    [stringArg({ minLength: 1, maxLength: 200 }), objectArg<UpdateScribeBriefPatch>()],
-    async (_event, id, patch): Promise<ScribeExampleBriefView> => {
-      const updated = await getScribeExampleBriefStore().update(id, {
-        ...(typeof patch.title === 'string' ? { title: patch.title } : {}),
-        ...(typeof patch.brief === 'string' ? { brief: patch.brief } : {}),
-        ...(patch.goals !== undefined ? { goals: sanitizeOptionalGoals(patch.goals) ?? [] } : {}),
-        ...(typeof patch.defaultDurationMinutes === 'number' ? { defaultDurationMinutes: patch.defaultDurationMinutes } : {}),
-        ...(patch.wakePolicy !== undefined ? { wakePolicy: sanitizeOptionalWakePolicy(patch.wakePolicy) } : {}),
-        ...(patch.inactivityAlerts !== undefined ? { inactivityAlerts: sanitizeOptionalInactivityAlerts(patch.inactivityAlerts) ?? [] } : {}),
-      });
-      notifyChanged();
-      return updated;
-    }, IPC.SCRIBE.UPDATE_BRIEF,
-  ));
+  handle(IPC.SCRIBE.UPDATE_BRIEF, [stringArg({ minLength: 1, maxLength: 200 }), objectArg<UpdateScribeBriefPatch>()], async (id, patch): Promise<ScribeExampleBriefView> => {
+    const updated = await getScribeExampleBriefStore().update(id, {
+      ...(typeof patch.title === 'string' ? { title: patch.title } : {}),
+      ...(typeof patch.brief === 'string' ? { brief: patch.brief } : {}),
+      ...(patch.goals !== undefined ? { goals: sanitizeOptionalGoals(patch.goals) ?? [] } : {}),
+      ...(typeof patch.defaultDurationMinutes === 'number' ? { defaultDurationMinutes: patch.defaultDurationMinutes } : {}),
+      ...(patch.wakePolicy !== undefined ? { wakePolicy: sanitizeOptionalWakePolicy(patch.wakePolicy) } : {}),
+      ...(patch.inactivityAlerts !== undefined ? { inactivityAlerts: sanitizeOptionalInactivityAlerts(patch.inactivityAlerts) ?? [] } : {}),
+    });
+    notifyChanged();
+    return updated;
+  });
 
-  ipcMain.handle(IPC.SCRIBE.DUPLICATE_BRIEF, withHostValidatedArgs(
-    [stringArg({ minLength: 1, maxLength: 200 }), stringArg({ minLength: 1, maxLength: 200, optional: true })],
-    async (_event, sourceId, newTitle): Promise<ScribeExampleBriefView> => {
-      const copy = await getScribeExampleBriefStore().duplicate(sourceId, newTitle);
-      notifyChanged();
-      return copy;
-    }, IPC.SCRIBE.DUPLICATE_BRIEF,
-  ));
+  handle(IPC.SCRIBE.DUPLICATE_BRIEF, [stringArg({ minLength: 1, maxLength: 200 }), stringArg({ minLength: 1, maxLength: 200, optional: true })], async (sourceId, newTitle): Promise<ScribeExampleBriefView> => {
+    const copy = await getScribeExampleBriefStore().duplicate(sourceId, newTitle);
+    notifyChanged();
+    return copy;
+  });
 
-  ipcMain.handle(IPC.SCRIBE.DELETE_BRIEF, withHostValidatedArgs(
-    [stringArg({ minLength: 1, maxLength: 200 })],
-    async (_event, id): Promise<boolean> => {
-      const removed = await getScribeExampleBriefStore().remove(id);
-      notifyChanged();
-      return removed;
-    }, IPC.SCRIBE.DELETE_BRIEF,
-  ));
+  handle(IPC.SCRIBE.DELETE_BRIEF, [stringArg({ minLength: 1, maxLength: 200 })], async (id): Promise<boolean> => {
+    const removed = await getScribeExampleBriefStore().remove(id);
+    notifyChanged();
+    return removed;
+  });
 
-  ipcMain.handle(IPC.SCRIBE.RESET_BRIEFS, withHostSender(async (): Promise<ScribeExampleBriefView[]> => {
+  handleNoArgs(IPC.SCRIBE.RESET_BRIEFS, async (): Promise<ScribeExampleBriefView[]> => {
     const briefs = await getScribeExampleBriefStore().resetBuiltIns();
     notifyChanged();
     return briefs;
-  }, IPC.SCRIBE.RESET_BRIEFS));
+  });
 }
 
 /** For tests. */

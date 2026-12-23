@@ -328,18 +328,16 @@ export function createGroupChatDelivery(deps: GroupChatDeps = {}): (report: Chat
       fromAgent: !!sender,
     };
 
+    // News to show is remembered as shown now, so a repeat sent meanwhile is caught, and undone if it never reaches the chat.
+    writeState(applyTriage(before, item, decision, at));
     if (decision.show === 'never') {
-      writeState(applyTriage(before, item, decision, at));
       recordNewsTriage(outcome);
       return { hold: 'never', reason: NEVER_REASONS[decision.reason] };
     }
     if (decision.show === 'later') {
-      writeState(applyTriage(before, item, decision, at));
       recordNewsTriage(outcome);
       return { hold: 'later', reason: LATER_REASONS[decision.reason] };
     }
-    // Remembered as shown now, so a repeat sent meanwhile is caught, and undone if it never reaches the chat.
-    writeState(applyTriage(before, item, decision, at));
     const settled = request && decision.show === 'now' ? settleRequest(request.id, decision.reason, at) : null;
     const notDelivered = () => {
       writeState(revertShown(readState(), item, decision));

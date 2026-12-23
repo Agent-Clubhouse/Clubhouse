@@ -418,9 +418,7 @@ async function settleMergedDuplicates(merged: readonly MergedDuplicate[], file: 
       moveFinishedQuickAgents(m.mergedId, m.keptId);
     } catch (err) {
       // telemetry-exempt: logged; the merge stands, and the quick agents stay listed under the old id
-      appLog('core:project-store', 'warn', 'Could not move finished quick agents to the kept project', {
-        meta: { keptId: m.keptId, mergedId: m.mergedId, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:project-store', 'Could not move finished quick agents to the kept project', err, { keptId: m.keptId, mergedId: m.mergedId });
     }
   }
 }
@@ -481,9 +479,7 @@ function acceptPrimary(storePath: string, { text, result }: Extract<Primary, { s
 
 /** Move a damaged primary aside, so no later write replaces it. Returns why it couldn't, if it couldn't. */
 async function quarantine(storePath: string, error: unknown): Promise<{ error: unknown } | null> {
-  appLog('core:project-store', 'error', 'Failed to parse or validate projects.json — quarantining and attempting recovery from backup', {
-    meta: { storePath, error: error instanceof Error ? error.message : String(error) },
-  });
+  logFailure('core:project-store', 'Failed to parse or validate projects.json — quarantining and attempting recovery from backup', error, { storePath }, 'error');
   persist.recovery('projects', 'primary_corrupt');
   try {
     const quarantinePath = await registryMutation(async () => {
@@ -498,9 +494,7 @@ async function quarantine(storePath: string, error: unknown): Promise<{ error: u
     });
     return null;
   } catch (quarantineErr) {
-    appLog('core:project-store', 'error', 'Failed to quarantine corrupt projects.json', {
-      meta: { storePath, error: quarantineErr instanceof Error ? quarantineErr.message : String(quarantineErr) },
-    });
+    logFailure('core:project-store', 'Failed to quarantine corrupt projects.json', quarantineErr, { storePath }, 'error');
     return { error: quarantineErr };
   }
 }
@@ -581,9 +575,7 @@ async function loadStore(forChange: boolean): Promise<ProjectStoreV1> {
       uncertain = true;
       if ((backupErr as NodeJS.ErrnoException).code !== 'ENOENT') {
         persist.recovery('projects', 'backup_corrupt');
-        appLog('core:project-store', 'error', 'Backup projects.json.bak is also corrupt', {
-          meta: { backupPath, error: backupErr instanceof Error ? backupErr.message : String(backupErr) },
-        });
+        logFailure('core:project-store', 'Backup projects.json.bak is also corrupt', backupErr, { backupPath }, 'error');
       }
     }
   }

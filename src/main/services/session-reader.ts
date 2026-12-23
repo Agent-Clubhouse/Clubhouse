@@ -39,6 +39,19 @@ function mergeRepeatedUsage(earlier: EventUsage | undefined, later: EventUsage):
   return merged;
 }
 
+/** One block of a message's content, the same in both transcript formats. */
+interface ContentBlock {
+  type: string;
+  name?: string;
+  text?: string;
+  input?: Record<string, unknown>;
+  content?: unknown;
+  tool_use_id?: string;
+}
+
+const blockText = (blocks: ContentBlock[]): string =>
+  blocks.filter((b) => b.type === 'text' && b.text).map((b) => b.text!).join('\n');
+
 /**
  * Normalize raw StreamJsonEvent[] from Claude Code's JSONL transcript
  * into richer SessionEvent[] with timestamps and usage data.
@@ -80,6 +93,34 @@ export function normalizeSessionEvents(rawEvents: StreamJsonEvent[]): SessionEve
     }
   };
 
+  const pushUserMessage = (text: string, timestamp: number): void => {
+    events.push({ id: randomUUID(), timestamp, type: 'user_message', text: text || '[user message]' });
+  };
+
+  const pushBlocks = (blocks: ContentBlock[], timestamp: number, model: string | undefined): void => {
+    for (const block of blocks) {
+      if (block.type === 'text' && block.text) {
+        events.push({ id: randomUUID(), timestamp, type: 'assistant_message', text: block.text, model });
+      }
+      if (block.type === 'tool_use' && block.name) {
+        const filePath = (block.name === 'Write' || block.name === 'Edit')
+          ? (block.input?.file_path as string | undefined)
+          : undefined;
+        events.push({ id: randomUUID(), timestamp, type: 'tool_use', toolName: block.name, toolInput: block.input, filePath });
+      }
+      if (block.type === 'tool_result') {
+        const resultText = typeof block.content === 'string' ? block.content : block.text;
+        events.push({
+          id: randomUUID(),
+          timestamp,
+          type: 'tool_result',
+          text: resultText ? String(resultText).slice(0, 500) : undefined,
+          toolName: block.tool_use_id,
+        });
+      }
+    }
+  };
+
   for (const raw of rawEvents) {
     // Derive timestamp — use explicit timestamp if present, else increment
     const ts = typeof raw.timestamp === 'number'
@@ -89,75 +130,18 @@ export function normalizeSessionEvents(rawEvents: StreamJsonEvent[]): SessionEve
 
     // --verbose format: 'user' type messages
     if (raw.type === 'user') {
-      const msg = raw.message as { content?: Array<{ type: string; text?: string }> } | undefined;
-      let text = '';
-      if (msg?.content) {
-        text = msg.content
-          .filter((b) => b.type === 'text' && b.text)
-          .map((b) => b.text!)
-          .join('\n');
-      } else if (typeof raw.message === 'string') {
-        text = raw.message;
-      }
-      events.push({
-        id: randomUUID(),
-        timestamp: ts,
-        type: 'user_message',
-        text: text || '[user message]',
-      });
+      const msg = raw.message as { content?: ContentBlock[] } | undefined;
+      pushUserMessage(msg?.content ? blockText(msg.content) : typeof raw.message === 'string' ? raw.message : '', ts);
       continue;
     }
 
     // --verbose format: 'assistant' type messages with content blocks
     if (raw.type === 'assistant') {
-      const msg = raw.message as {
-        id?: string;
-        role?: string;
-        content?: Array<{ type: string; name?: string; text?: string; input?: Record<string, unknown>; id?: string }>;
-        usage?: unknown;
-        model?: string;
-      } | undefined;
-
+      const msg = raw.message as { id?: string; content?: ContentBlock[]; usage?: unknown; model?: string } | undefined;
+      const model = msg?.model ?? (raw as any).model;
       const from = events.length;
-      if (msg?.content) {
-        for (const block of msg.content) {
-          if (block.type === 'text' && block.text) {
-            events.push({
-              id: randomUUID(),
-              timestamp: ts,
-              type: 'assistant_message',
-              text: block.text,
-              model: (msg as any).model ?? (raw as any).model,
-            });
-          }
-          if (block.type === 'tool_use' && block.name) {
-            const filePath = (block.name === 'Write' || block.name === 'Edit')
-              ? (block.input?.file_path as string | undefined)
-              : undefined;
-            events.push({
-              id: randomUUID(),
-              timestamp: ts,
-              type: 'tool_use',
-              toolName: block.name,
-              toolInput: block.input,
-              filePath,
-            });
-          }
-          if (block.type === 'tool_result') {
-            const resultText = typeof (block as any).content === 'string'
-              ? (block as any).content
-              : block.text;
-            events.push({
-              id: randomUUID(),
-              timestamp: ts,
-              type: 'tool_result',
-              text: resultText ? String(resultText).slice(0, 500) : undefined,
-              toolName: (block as any).tool_use_id,
-            });
-          }
-        }
-      }
-      noteAssistant(from, str(msg?.id) ?? str((raw as any).uuid), readEventUsage(msg?.usage), Array.isArray(msg?.content) && msg.content.length > 0, ts, (msg as any)?.model ?? (raw as any).model);
+      if (msg?.content) pushBlocks(msg.content, ts, model);
+      noteAssistant(from, str(msg?.id) ?? str((raw as any).uuid), readEventUsage(msg?.usage), Array.isArray(msg?.content) && msg.content.length > 0, ts, model);
       continue;
     }
 
@@ -201,21 +185,7 @@ export function normalizeSessionEvents(rawEvents: StreamJsonEvent[]): SessionEve
     const rawRole = (raw as any).role as string | undefined;
     if (rawRole === 'user' || rawRole === 'human') {
       const content = (raw as any).content;
-      let text = '';
-      if (Array.isArray(content)) {
-        text = content
-          .filter((b: any) => b.type === 'text' && b.text)
-          .map((b: any) => b.text)
-          .join('\n');
-      } else if (typeof content === 'string') {
-        text = content;
-      }
-      events.push({
-        id: randomUUID(),
-        timestamp: ts,
-        type: 'user_message',
-        text: text || '[user message]',
-      });
+      pushUserMessage(Array.isArray(content) ? blockText(content) : typeof content === 'string' ? content : '', ts);
       continue;
     }
 
@@ -225,42 +195,7 @@ export function normalizeSessionEvents(rawEvents: StreamJsonEvent[]): SessionEve
       const model = (raw as any).model as string | undefined;
       const from = events.length;
       if (Array.isArray(content)) {
-        for (const block of content) {
-          if (block.type === 'text' && block.text) {
-            events.push({
-              id: randomUUID(),
-              timestamp: ts,
-              type: 'assistant_message',
-              text: block.text,
-              model,
-            });
-          }
-          if (block.type === 'tool_use' && block.name) {
-            const filePath = (block.name === 'Write' || block.name === 'Edit')
-              ? (block.input?.file_path as string | undefined)
-              : undefined;
-            events.push({
-              id: randomUUID(),
-              timestamp: ts,
-              type: 'tool_use',
-              toolName: block.name,
-              toolInput: block.input,
-              filePath,
-            });
-          }
-          if (block.type === 'tool_result') {
-            const resultText = typeof block.content === 'string'
-              ? block.content
-              : block.text;
-            events.push({
-              id: randomUUID(),
-              timestamp: ts,
-              type: 'tool_result',
-              text: resultText ? String(resultText).slice(0, 500) : undefined,
-              toolName: block.tool_use_id,
-            });
-          }
-        }
+        pushBlocks(content, ts, model);
       } else if (typeof content === 'string') {
         events.push({
           id: randomUUID(),

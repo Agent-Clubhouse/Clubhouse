@@ -305,7 +305,7 @@ const UNVERIFIED_POLICY = 'Cannot verify the saved execution policy. Open this a
 
 /** Logs why the saved execution settings couldn't be trusted, and returns the refusal to throw. */
 function unverifiedPolicyError(agentId: string, what: string, err: unknown): Error {
-  appLog('core:agent', 'error', what, { meta: { agentId, error: err instanceof Error ? err.message : String(err) } });
+  logFailure('core:agent', what, err, { agentId }, 'error');
   return tagError(new Error(UNVERIFIED_POLICY), 'preflight_failed');
 }
 
@@ -633,8 +633,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
       || firstConfig?.quarantinedSessionIds?.includes(params.sessionId)
       || firstConfig?.sessionHistory?.find((session) => session.sessionId === params.sessionId)?.orchestrator !== selected.id) throw new AgentResumeError('resume_unverified');
     if (firstConfig.providerTransition) {
-      const exists = isSessionCapable(selected) && selected.hasSession ? await selected.hasSession(params.sessionId).catch((): undefined => undefined) : undefined;
-      if (exists !== true) throw new AgentResumeError('resume_unverified');
+      if (await inSessionStore(selected, params.sessionId) !== true) throw new AgentResumeError('resume_unverified');
     }
   }
   let assertReadOnlyManaged: (() => void) | undefined;
@@ -1104,9 +1103,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
       const madeBy = durableConfig?.sessionHistory?.find((s) => s.sessionId === params.sessionId)?.orchestrator;
       const differentCli = (!!madeBy && madeBy !== provider.id)
         || (!madeBy && !!durableConfig?.orchestrator && durableConfig.orchestrator !== provider.id);
-      const exists = differentCli ? false
-        : isSessionCapable(provider) && provider.hasSession ? await provider.hasSession(params.sessionId).catch((): undefined => undefined)
-          : undefined;
+      const exists = differentCli ? false : await inSessionStore(provider, params.sessionId);
       // A session a removed provider profile saved under its own config folder
       // (#2749): the CLI can't resume it from here, but it stays in history, and
       // resumes again if Clubhouse is started with that folder's variable set.
@@ -1819,9 +1816,7 @@ async function captureSession(
     // resumed id existed. undefined (can't tell) keeps the id.
     // `assigned`: the run's own id, which the CLI may simply not have created yet; not a bad id.
     const exists = async (id: string | null, assigned = false): Promise<string | null> => {
-      if (!id || !isSessionCapable(provider) || !provider.hasSession) return id;
-      const has = await provider.hasSession(id).catch((): undefined => undefined);
-      if (has === false) {
+      if (id && await inSessionStore(provider, id) === false) {
         appLog('core:agent', 'warn', 'Ignoring a session id the CLI store does not have', { meta: { agentId, sessionId: id } });
         if (!assigned) rejected = 'ignored_not_in_store';
         return null;
@@ -1912,10 +1907,12 @@ async function captureSession(
   }
 }
 
-/**
- * Clear a dead resume id (#2113). `reason` is where it was found dead; only a
- * resume that quit right away is `exited_early` to the user.
- */
+/** Whether the CLI's store has this session; undefined when the CLI can't say. */
+async function inSessionStore(provider: OrchestratorProvider, sessionId: string): Promise<boolean | undefined> {
+  if (!isSessionCapable(provider) || !provider.hasSession) return undefined;
+  return provider.hasSession(sessionId).catch((): undefined => undefined);
+}
+
 /**
  * Whether `sessionId` may be in a removed provider profile's store (#2749): the
  * CLAUDE_CONFIG_DIR, CODEX_HOME or COPILOT_HOME a saved profile gave this
@@ -1929,6 +1926,10 @@ async function inRemovedProfileStore(provider: OrchestratorProvider, sessionId: 
   return false;
 }
 
+/**
+ * Clear a dead resume id (#2113). `reason` is where it was found dead; only a
+ * resume that quit right away is `exited_early` to the user.
+ */
 async function clearResume(projectPath: string, orchestrator: string, agentId: string, sessionId: string, reason: SessionStaleReason): Promise<void> {
   const userReason: StaleResumeReason = reason === 'exit_early' ? 'exited_early' : 'not_found';
   try {
@@ -1970,8 +1971,12 @@ export async function killAgent(
   trigger: 'user' | 'agent_tool' = 'user',
   opts: KillAgentOptions = {},
 ): Promise<void> {
-  assertRemoteManagementAuthority();
-  opts.beforeStop?.();
+  // Asked again after every wait, right before the agent is touched.
+  const assertMayStop = () => {
+    assertRemoteManagementAuthority();
+    opts.beforeStop?.();
+  };
+  assertMayStop();
   appLog('core:agent', 'info', 'Killing agent', { meta: { agentId, trigger, waitForExit: opts.waitForExit === true } });
   agentKillRequested(agentId, trigger);
   noteKillRequest(agentId, { trigger, ...(opts.by ? { by: opts.by } : {}) });
@@ -1986,14 +1991,12 @@ export async function killAgent(
       if (opts.waitForExit) await sessionCaptureFor(agentId);
       return;
     }
-    assertRemoteManagementAuthority();
-    opts.beforeStop?.();
+    assertMayStop();
     const tracked = agentRegistry.get(agentId);
 
     if (tracked?.runtime === 'chat' || isChatAgent(agentId)) {
       const runtime = getAgentRuntime(agentId);
-      assertRemoteManagementAuthority();
-      opts.beforeStop?.();
+      assertMayStop();
       // Subscribe to this runtime before stop: an already-ending chat can
       // resolve stop before its onEnded cleanup registers sleep/history writes.
       const exit = opts.waitForExit && runtime ? originalChatExit(runtime) : undefined;
@@ -2012,8 +2015,7 @@ export async function killAgent(
     }
     if (opts.confirmRestartExit) throw new Error('This provider cannot confirm process exit for Restart. Its queued messages are still held.');
     if (tracked?.runtime === 'headless' || (!tracked && headlessManager.isHeadless(agentId))) {
-      assertRemoteManagementAuthority();
-      opts.beforeStop?.();
+      assertMayStop();
       const exited = opts.waitForExit && headlessManager.isHeadless(agentId) ? waitForAgentExit(agentId) : undefined;
       if (!exited) untrackAgent(agentId);
       headlessManager.kill(agentId);
@@ -2025,8 +2027,7 @@ export async function killAgent(
       return;
     }
     const exitCmd = opts.exitCommand ?? (await resolveOrchestrator(projectPath, tracked?.orchestrator || orchestrator)).getExitCommand();
-    assertRemoteManagementAuthority();
-    opts.beforeStop?.();
+    assertMayStop();
     const exited = opts.waitForExit && ptyManager.isRunning(agentId) ? waitForAgentExit(agentId) : undefined;
     ptyManager.gracefulKill(agentId, exitCmd);
     if (exited) {
@@ -2041,6 +2042,15 @@ export async function killAgent(
 
 /** Original-instance chat notification; global broadcasts do not identify a runtime. */
 function originalChatExit(runtime: AgentRuntime): { exited: Promise<boolean>; cancel(): void } {
+  return waitForExit((exited) => runtime.onExit(exited));
+}
+
+function waitForAgentExit(agentId: string): Promise<boolean> {
+  return waitForExit((exited) => onAgentExit((id) => { if (id === agentId) exited(); })).exited;
+}
+
+/** True once `subscribe` reports the exit, false after KILL_WAIT_TIMEOUT_MS or `cancel`. */
+function waitForExit(subscribe: (exited: () => void) => () => void): { exited: Promise<boolean>; cancel(): void } {
   let resolve!: (exited: boolean) => void;
   const exited = new Promise<boolean>(done => { resolve = done; });
   let settled = false, off = () => {};
@@ -2049,21 +2059,9 @@ function originalChatExit(runtime: AgentRuntime): { exited: Promise<boolean>; ca
     if (settled) return; settled = true;
     if (timer) clearTimeout(timer); off(); resolve(didExit);
   };
-  off = runtime.onExit(() => finish(true));
+  off = subscribe(() => finish(true));
   if (settled) off(); else timer = setTimeout(() => finish(false), KILL_WAIT_TIMEOUT_MS);
   return { exited, cancel: () => finish(false) };
-}
-
-function waitForAgentExit(agentId: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => { off(); resolve(false); }, KILL_WAIT_TIMEOUT_MS);
-    const off = onAgentExit((id) => {
-      if (id !== agentId) return;
-      clearTimeout(timer);
-      off();
-      resolve(true);
-    });
-  });
 }
 
 /** Await the PTY exit, then the session id it captured. */
@@ -2149,10 +2147,7 @@ export async function listSessions(
     if (merged.has(s.sessionId)) continue;
     // Another CLI's session: not this one's to offer (#2593).
     if (s.orchestrator && s.orchestrator !== provider.id) continue;
-    if (isSessionCapable(provider) && provider.hasSession) {
-      const has = await provider.hasSession(s.sessionId).catch((): undefined => undefined);
-      if (has === false) continue;
-    }
+    if (await inSessionStore(provider, s.sessionId) === false) continue;
     merged.set(s.sessionId, s);
   }
 
