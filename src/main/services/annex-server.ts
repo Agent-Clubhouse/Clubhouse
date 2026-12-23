@@ -272,7 +272,7 @@ import { THEMES } from '../../renderer/themes';
 import { generateQuickName } from '../../shared/name-generator';
 import { generateQuickAgentId } from '../../shared/agent-id';
 import { HostAvailabilityError } from './host-availability';
-import { observeQuickAgents, startQuickAgent } from './quick-agent-service';
+import { observeQuickAgents, startQuickAgent, type QuickAgentEntry } from './quick-agent-service';
 import { knownQuickAgents, observeQuickAgentRuntimes, quickAgentExitOutcome, quickRuntimeIsCurrent, type QuickAgentRun } from './quick-agent-events';
 import { captureReadOnlyProjectWitness, captureReadOnlyAgentTargetWitness } from './read-only-agent-target-witness';
 import { resolveAgentConfigTarget } from './agent-config-reader';
@@ -1109,21 +1109,7 @@ export function handleClipboardImage(agentId: string, base64: string, _mimeType:
 // Quick agent tracking (Issue 6)
 // ---------------------------------------------------------------------------
 
-interface TrackedQuickAgent {
-  id: string;
-  name: string;
-  kind: 'quick';
-  status: string;
-  prompt: string;
-  model: string | null;
-  orchestrator: string | null;
-  freeAgentMode: boolean;
-  parentAgentId: string | null;
-  projectId: string;
-  spawnedAt: number;
-}
-
-const trackedQuickAgents = new Map<string, TrackedQuickAgent>();
+const trackedQuickAgents = new Map<string, QuickAgentEntry>();
 /** Only entries discovered from the local runtime catalog; service starts keep their existing lifecycle. */
 const localQuickRuns = new Map<string, { run: QuickAgentRun; projectId: string; current(): boolean }>();
 const localQuickProjectIds = new WeakMap<QuickAgentRun, string>();
@@ -1150,7 +1136,7 @@ function reconcileLocalQuickAgents(projects: Awaited<ReturnType<typeof projectSt
     const project = projects.find((project) => project.path === run.projectPath)!;
     const originalProjectId = localQuickProjectIds.get(run);
     if (originalProjectId !== undefined && originalProjectId !== project.id) continue;
-    const entry: TrackedQuickAgent = {
+    const entry: QuickAgentEntry = {
       id: run.agentId, name: run.name, kind: 'quick', status: 'running', prompt: '',
       model: run.display?.model ?? null, orchestrator: agentRegistry.get(run.agentId)!.orchestrator,
       freeAgentMode: agentRegistry.get(run.agentId)!.launchAccess?.freeAgentMode ?? false,
@@ -1188,7 +1174,7 @@ function cancelQuickAgentCleanup(agentId: string): void {
   quickAgentCleanupTimers.delete(agentId);
 }
 
-function setTrackedQuickAgent(agentId: string, entry: TrackedQuickAgent): void {
+function setTrackedQuickAgent(agentId: string, entry: QuickAgentEntry): void {
   cancelQuickAgentCleanup(agentId);
   trackedQuickAgents.set(agentId, entry);
   noteAgentActivity(agentId, entry.spawnedAt);
@@ -1216,7 +1202,7 @@ observeQuickAgents({
 });
 
 /** What a tracked quick agent sends to controllers. Named, so a field added to the entry stays off the wire until it's listed here. */
-function quickAgentWireFields(qa: TrackedQuickAgent) {
+function quickAgentWireFields(qa: QuickAgentEntry) {
   return {
     id: qa.id,
     name: qa.name,
@@ -8181,7 +8167,7 @@ async function runMobileCommand(input: MobileCommand, assertAuthorized: () => vo
     const model = command.model && command.model !== 'default' ? command.model : defaults?.defaultModel || command.model;
     current();
     const id = generateQuickAgentId(), name = generateQuickName();
-    const tracked: TrackedQuickAgent = { id, name, kind: 'quick', status: 'starting', prompt: command.prompt,
+    const tracked: QuickAgentEntry = { id, name, kind: 'quick', status: 'starting', prompt: command.prompt,
       model: model ?? null, orchestrator, freeAgentMode: legacyFreeAgentMode(access), parentAgentId: parent?.agent.id ?? null, projectId: project.id, spawnedAt: Date.now() };
     setTrackedQuickAgent(id, tracked);
     broadcastAndBuffer('agent:spawned', quickAgentWireFields(tracked));
