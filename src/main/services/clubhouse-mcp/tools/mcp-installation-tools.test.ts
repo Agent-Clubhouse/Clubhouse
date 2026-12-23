@@ -1,8 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { InstallationStatus } from '../../../../shared/mcp-installation';
-import { installationActions, InstallationReviews, type InstallationTool } from '../../mcp-installations/review';
+import { installationActions, type InstallationTool } from '../../mcp-installations/selection';
 import type { McpToolResult } from '../types';
-import { registerMcpInstallationTools, type InstallationToolHost } from './mcp-installation-tools';
+import { registerMcpInstallationTools } from './mcp-installation-tools';
 
 type Handler = (caller: string, args: Record<string, unknown>) => Promise<McpToolResult>;
 const fake = vi.hoisted(() => ({
@@ -32,18 +31,11 @@ vi.mock('../mcp-call-gate', () => ({ mcpCallAccess: () => 'open' }));
 const agent = 'durable_1700000000000_0123456789abcdef';
 const project = 'proj_1700000000000_abcdef';
 const part = 'asset-12345678-1234-4000-8000-000000000001';
-const preview = {
-  host: 'Desktop', agent: 'Sample', part: 'Calendar', urlHost: 'service.example',
-  scopes: ['calendar.read'], changes: ['Select read access'],
-};
-const status: InstallationStatus = {
-  configuration: 'unsupported', transport: 'offline', authority: 'disabled', provider: 'not_confirmed',
-  identity: 'unknown', revocation: 'unconfirmed',
-};
 const names = Object.keys(installationActions) as InstallationTool[];
 const deny = { ok: false, reason: 'no_grant' };
 const ask = { ok: false, reason: 'ask_first' };
 const allow = { ok: true };
+const refused = 'Installation request unavailable. Check the selection and permissions.';
 function args(tool: InstallationTool) {
   return {
     agent, project, ...(tool !== 'list_mcp_installations' && { part }),
@@ -56,34 +48,12 @@ function args(tool: InstallationTool) {
   };
 }
 
-function fixture() {
-  const reviews = new InstallationReviews();
-  const effect = vi.fn();
-  const state = { epoch: 1, beforeEffect: () => {}, identity: 'unknown' as InstallationStatus['identity'] };
-  const prepare = vi.fn<InstallationToolHost['prepare']>((tool, selection) => ({
-    tool, selection, epoch: state.epoch, revision: 1, preview, current: () => true,
-    async perform(current) {
-      state.beforeEffect();
-      if (!current()) throw new Error('synthetic-host-detail');
-      effect();
-      const evidence = { ...status, identity: state.identity, hidden: 'synthetic-host-detail' };
-      return { status: evidence, rows: [{ part, status: evidence }], staged: true, deniedLocally: true };
-    },
-  }));
-  registerMcpInstallationTools({ prepare }, reviews);
-  return {
-    call: (tool: InstallationTool, input: Record<string, unknown> = args(tool)) =>
-      fake.handlers.get(tool)!('controller', input),
-    reviews, effect, prepare, state,
-    tap(approve = true) {
-      const [card] = reviews.list();
-      return reviews.answer(card.id, card.action, card.expiresAt, approve);
-    },
-  };
-}
+const call = (tool: InstallationTool, input: Record<string, unknown> = args(tool)) =>
+  fake.handlers.get(tool)!('controller', input);
 
 beforeEach(() => {
   vi.clearAllMocks();
+  registerMcpInstallationTools();
   fake.dispatcher = true;
   fake.remote = false;
   fake.grant.mockReturnValue(allow);
@@ -94,145 +64,42 @@ beforeEach(() => {
 });
 
 describe('local installation tools', () => {
-  it.each(names)('%s denies a missing grant before plan lookup or any effect', async tool => {
-    const { call, reviews, prepare, effect } = fixture();
+  it.each(names)('%s denies a missing grant', async tool => {
     fake.grant.mockReturnValue(deny);
-    expect((await call(tool)).isError).toBe(true);
+    expect(await call(tool)).toEqual({ content: [{ type: 'text', text: refused }], isError: true });
     expect(fake.grant).toHaveBeenCalledTimes(1);
     const [, declaration, , , targets] = fake.grant.mock.calls[0];
     expect(targets.get(declaration)).toEqual([{ kind: 'agent', agentId: agent, projectPath: '/project' }]);
-    expect(reviews.list()).toEqual([]);
-    expect(prepare).not.toHaveBeenCalled();
-    expect(effect).not.toHaveBeenCalled();
   });
 
   it.each(names)('%s refuses a non-Dispatcher and a remote context before lookup', async tool => {
-    const { call, prepare, effect } = fixture();
     fake.dispatcher = false;
-    expect((await call(tool)).isError).toBe(true);
+    expect(await call(tool)).toEqual({ content: [{ type: 'text', text: refused }], isError: true });
     fake.dispatcher = true;
     fake.remote = true;
-    expect((await call(tool)).isError).toBe(true);
+    expect(await call(tool)).toEqual({ content: [{ type: 'text', text: refused }], isError: true });
     expect(fake.target).not.toHaveBeenCalled();
-    expect(prepare).not.toHaveBeenCalled();
-    expect(effect).not.toHaveBeenCalled();
   });
 
-  it.each(names)('%s honors Ask once and rechecks permission on retry', async tool => {
-    const { call, reviews, effect, tap } = fixture();
-    fake.grant.mockReturnValue(ask);
-    expect((await call(tool)).content[0].text).toContain('Needs you');
-    expect(effect).not.toHaveBeenCalled();
-    expect(reviews.list()[0]).toMatchObject({ action: installationActions[tool], urlHost: preview.urlHost });
-    expect(tap()).toBe('accepted');
-    fake.grant.mockReturnValue(deny);
-    expect((await call(tool)).isError).toBe(true);
-    expect(effect).not.toHaveBeenCalled();
-  });
-
-  it.each(names)('%s rechecks grants at the effect boundary', async tool => {
-    const { call, effect, state, tap } = fixture();
-    fake.grant.mockReturnValue(ask);
-    await call(tool);
-    tap();
-    fake.grant.mockClear();
-    state.beforeEffect = () => { fake.grant.mockReturnValue(deny); };
-    expect((await call(tool)).isError).toBe(true);
-    expect(fake.grant.mock.calls.length).toBeGreaterThan(1);
-    expect(effect).not.toHaveBeenCalled();
-  });
-
-  it.each(['apply_mcp_install', 'reload_mcp_install'] as const)('%s requires a tap under Allow and stays disabled', async tool => {
-    const { call, tap, effect, state } = fixture();
-    expect((await call(tool)).content[0].text).toContain('Needs you');
-    expect(tap()).toBe('accepted');
-    state.epoch++;
-    expect((await call(tool)).content[0].text).toContain('Needs you');
-    expect(tap()).toBe('accepted');
-    expect((await call(tool)).content[0].text).toContain('not available for this CLI yet');
-    expect((await call(tool)).content[0].text).toContain('Needs you');
-    expect(effect).not.toHaveBeenCalled();
-  });
-
-  it('stages the reviewed references once after host entry and a separate approval', async () => {
-    const { call, reviews, effect, prepare, tap } = fixture();
-    const preparePlan = prepare.getMockImplementation()!;
-    const enter = vi.fn(async () => 'entered' as const);
-    prepare.mockImplementation((...input) => ({ ...preparePlan(...input)!, enter }));
-    const tool = 'propose_mcp_install';
-    await call(tool);
-    const [card] = reviews.list();
-    expect(JSON.stringify(card)).not.toContain('slot-');
-    expect(tap()).toBe('stale');
-    expect(await reviews.enter(card.id, card.action, card.expiresAt, () => true)).toBe('entered');
-    expect(effect).not.toHaveBeenCalled();
-    expect(tap()).toBe('accepted');
-    expect(JSON.parse((await call(tool)).content[0].text!)).toEqual({ configuration: 'staged' });
-    expect((await call(tool)).content[0].text).toContain('Needs you');
-    expect(effect).toHaveBeenCalledOnce();
-    expect(enter).toHaveBeenCalledOnce();
-  });
-
-  it.each(names)('%s reports the fixed disabled response without a host', async tool => {
-    const { call, reviews } = fixture();
-    registerMcpInstallationTools(undefined, reviews);
-    expect(await call(tool)).toEqual({
-      content: [{ type: 'text', text: 'Installation is not available for this CLI yet.' }],
-      isError: true,
+  it.each(names.flatMap(tool => [[tool, 'Allow', allow], [tool, 'Ask first', ask]] as const))(
+    '%s reports the fixed disabled response under %s', async (tool, _mode, grant) => {
+      fake.grant.mockReturnValue(grant);
+      expect(await call(tool)).toEqual({
+        content: [{ type: 'text', text: 'Installation is not available for this CLI yet.' }],
+        isError: true,
+      });
+      expect(fake.grant).toHaveBeenCalledOnce();
     });
-    expect(fake.grant).toHaveBeenCalledOnce();
-    expect(reviews.list()).toEqual([]);
-  });
-
-  it('requires personal approval for staging and separates local denial from remote confirmation', async () => {
-    const { call, tap, effect } = fixture();
-    for (const tool of ['propose_mcp_install', 'disconnect_mcp_install'] as const) {
-      expect((await call(tool)).content[0].text).toContain('Needs you');
-      expect(tap(false)).toBe('declined');
-      expect((await call(tool)).isError).toBe(true);
-      expect(effect).not.toHaveBeenCalled();
-    }
-    await call('disconnect_mcp_install');
-    tap();
-    expect(JSON.parse((await call('disconnect_mcp_install')).content[0].text!)).toEqual({
-      local: 'denied', revocation: 'unconfirmed',
-    });
-    expect(effect).toHaveBeenCalledOnce();
-  });
-
-  it('projects only cached health on Allow and only identity on an approved verification', async () => {
-    const { call, tap, state } = fixture();
-    expect(JSON.parse((await call('list_mcp_installations')).content[0].text!)).toEqual([{ part, ...status }]);
-    expect(JSON.parse((await call('get_mcp_install_status')).content[0].text!)).toEqual(status);
-    expect(JSON.parse((await call('check_mcp_install_loaded')).content[0].text!)).toEqual({ provider: 'not_confirmed' });
-    for (const identity of ['match', 'mismatch', 'unknown', 'stale'] as const) {
-      state.identity = identity;
-      await call('verify_mcp_install');
-      tap();
-      expect(JSON.parse((await call('verify_mcp_install')).content[0].text!)).toEqual({ identity });
-    }
-  });
-
-  it('consumes a matching Ask read exactly once', async () => {
-    const { call, tap, effect } = fixture();
-    fake.grant.mockReturnValue(ask);
-    await call('get_mcp_install_status');
-    tap();
-    expect(JSON.parse((await call('get_mcp_install_status')).content[0].text!)).toEqual(status);
-    expect((await call('get_mcp_install_status')).content[0].text).toContain('Needs you');
-    expect(effect).toHaveBeenCalledOnce();
-  });
 
   it('refuses project and assignment substitutions even when the resolver found an agent', async () => {
-    const { call, prepare } = fixture();
     for (const change of [{ project: 'proj_1700000000000_ghijkl' }, { part: part.slice(0, -1) + '2' }]) {
-      expect((await call('get_mcp_install_status', { agent, project, part, ...change })).isError).toBe(true);
+      expect(await call('get_mcp_install_status', { agent, project, part, ...change }))
+        .toEqual({ content: [{ type: 'text', text: refused }], isError: true });
     }
-    expect(prepare).not.toHaveBeenCalled();
+    expect(fake.grant).not.toHaveBeenCalled();
   });
 
-  it('rejects a credential before serialization, logging, plan lookup or error formatting', async () => {
-    const { call, prepare } = fixture();
+  it('rejects a credential before serialization, logging, lookup or error formatting', async () => {
     const secret = 'Bearer synthetic-sensitive-value';
     const serialize = vi.fn();
     const tool = 'propose_mcp_install';
@@ -245,6 +112,5 @@ describe('local installation tools', () => {
     expect(serialize).not.toHaveBeenCalled();
     expect(fake.log).not.toHaveBeenCalled();
     expect(fake.target).not.toHaveBeenCalled();
-    expect(prepare).not.toHaveBeenCalled();
   });
 });

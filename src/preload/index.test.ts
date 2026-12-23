@@ -176,7 +176,6 @@ describe('preload IPC bridge', () => {
       settings: api.settings,
       htmlPreview: api.htmlPreview,
       agentArtifact: api.agentArtifact,
-      mcpInstall: api.mcpInstall,
       ...Object.assign({}, ...domainSlices),
     };
     const exposed = exposedApi.value as Record<string, unknown>;

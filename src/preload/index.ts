@@ -9,7 +9,6 @@ import { agent } from './agent';
 import { git } from './git';
 import { agentSettings } from './agentSettings';
 import { managedAgents } from './managedAgents';
-import { mcpInstall } from './mcp-install-entry';
 import { file } from './file';
 import { plugin } from './plugin';
 import { marketplace } from './marketplace';
@@ -74,7 +73,6 @@ export const api = {
   ...git,
   ...agentSettings,
   ...managedAgents,
-  mcpInstall,
   ...file,
   ...plugin,
   ...marketplace,

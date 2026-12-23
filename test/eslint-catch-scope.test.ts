@@ -375,7 +375,7 @@ describe('catch reporting through the actual flat config', () => {
     'src/renderer/features/dispatcher/ClearChat.tsx',
     'src/main/services/framebriar/feedback-service.ts',
     'src/main/services/scribe/scribe-service.ts',
-    'src/main/services/mcp-installations/review.ts',
+    'src/main/services/mcp-installations/selection.ts',
     'src/renderer/features/welcome-tour/scene-engine.ts',
     'src/renderer/features/welcome-tour/welcomeTourStore.ts',
     'src/renderer/features/scribe/ScribeSettingsSection.tsx',

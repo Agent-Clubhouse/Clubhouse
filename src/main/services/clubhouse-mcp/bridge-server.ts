@@ -1,6 +1,6 @@
 import { errorText } from '../../../shared/error-text';
 import { LogRedactor } from '../../../shared/log-redaction';
-import { isInstallationTool, parseInstallationCall } from '../mcp-installations/review';
+import { isInstallationTool, parseInstallationCall } from '../mcp-installations/selection';
 /**
  * Bridge Server — HTTP server on localhost that handles MCP JSON-RPC
  * requests from bridge scripts. Shares its listener lifecycle with hook-server.ts.
