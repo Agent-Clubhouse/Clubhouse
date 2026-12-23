@@ -12,7 +12,7 @@
 import { isIP } from 'net';
 import { ATTR, type TelAttr } from '../../shared/telemetry/attributes';
 import { isTelemetryActive, replaySpan, tel, withRemoteParent } from './facade';
-import type { ErrorType } from './types';
+import type { ErrorType, ReplaySpan } from './types';
 import { rememberAnnexIncidentTrace } from './feedback-incident';
 
 type PairResult = Parameters<typeof ATTR.annexPairResult>[0];
@@ -115,14 +115,13 @@ export function restTraceparent(header: string | string[] | undefined, mtls: boo
   return mtls && typeof header === 'string' ? header : undefined;
 }
 
+/** A span that has already ended: failed when it has an `errorType`. */
+function endedSpan(name: ReplaySpan['name'], startMs: number, atMs: number, attrs: TelAttr[], errorType?: ErrorType): void {
+  replaySpan({ name, startMs, endMs: Math.max(atMs, startMs), attrs, outcome: errorType ? 'error' : 'ok', errorType });
+}
+
 export function recordServerStarted(startMs: number, tls: boolean, atMs = Date.now()): void {
-  replaySpan({
-    name: 'clubhouse.annex.server.start',
-    startMs,
-    endMs: Math.max(atMs, startMs),
-    attrs: [satellite, ATTR.annexTls(tls)],
-    outcome: 'ok',
-  });
+  endedSpan('clubhouse.annex.server.start', startMs, atMs, [satellite, ATTR.annexTls(tls)]);
 }
 
 export function recordTlsFallback(): void {
@@ -131,14 +130,7 @@ export function recordTlsFallback(): void {
 
 /** The satellite answered a POST /pair. */
 export function recordPairServed(startMs: number, result: PairResult, atMs = Date.now()): void {
-  replaySpan({
-    name: 'clubhouse.annex.pair',
-    startMs,
-    endMs: Math.max(atMs, startMs),
-    attrs: [satellite, ATTR.annexPairResult(result)],
-    outcome: result === 'ok' ? 'ok' : 'error',
-    errorType: result === 'ok' ? undefined : 'pair_rejected',
-  });
+  endedSpan('clubhouse.annex.pair', startMs, atMs, [satellite, ATTR.annexPairResult(result)], result === 'ok' ? undefined : 'pair_rejected');
 }
 
 export function recordSnapshotBuild(startMs: number, atMs = Date.now()): void {
@@ -230,14 +222,7 @@ export function recordIdentityRegenerated(reason: 'corrupt' | 'reset'): void {
 
 /** GET /identity for a discovered service; `errorType` unset on success. */
 export function recordDiscover(startMs: number, host: string | undefined, errorType?: ErrorType, atMs = Date.now()): void {
-  replaySpan({
-    name: 'clubhouse.annex.discover',
-    startMs,
-    endMs: Math.max(atMs, startMs),
-    attrs: [controller, ATTR.addrFamily(addrFamily(host))],
-    outcome: errorType ? 'error' : 'ok',
-    errorType,
-  });
+  endedSpan('clubhouse.annex.discover', startMs, atMs, [controller, ATTR.addrFamily(addrFamily(host))], errorType);
 }
 
 const PAIR_ERRORS: Record<string, PairResult> = {
@@ -292,14 +277,7 @@ function endConnect(key: string, attrs: TelAttr[], errorType: ErrorType | undefi
   const pending = connects.get(key);
   if (!pending) return;
   connects.delete(key);
-  replaySpan({
-    name: 'clubhouse.annex.connect',
-    startMs: pending.startMs,
-    endMs: Math.max(atMs, pending.startMs),
-    attrs: [controller, ATTR.addrFamily(pending.family), ...attrs],
-    outcome: errorType ? 'error' : 'ok',
-    errorType,
-  });
+  endedSpan('clubhouse.annex.connect', pending.startMs, atMs, [controller, ATTR.addrFamily(pending.family), ...attrs], errorType);
 }
 
 /** The WS opened and the peer certificate checked out, with this auth mode. */
@@ -336,14 +314,8 @@ export function connectFailed(key: string, errorType: ErrorType | undefined, atM
   connects.delete(key);
   loop.failures = Math.min(Number.MAX_SAFE_INTEGER, loop.failures + 1);
   if (atMs - loop.lastSummaryMs < RECONNECT_SUMMARY_MS) return;
-  replaySpan({
-    name: 'clubhouse.annex.reconnect.summary',
-    startMs: loop.lastSummaryMs,
-    endMs: atMs,
-    attrs: [controller, ATTR.addrFamily(pending.family), ATTR.annexReconnectFailures(loop.failures)],
-    outcome: 'error',
-    errorType,
-  });
+  endedSpan('clubhouse.annex.reconnect.summary', loop.lastSummaryMs, atMs,
+    [controller, ATTR.addrFamily(pending.family), ATTR.annexReconnectFailures(loop.failures)], errorType);
   loop.lastSummaryMs = atMs;
   loop.failures = 0;
 }
