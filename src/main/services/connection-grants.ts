@@ -656,7 +656,32 @@ export async function forgetDispatcherDirection(fromAgentId: string, toAgentId: 
  */
 export const AUTOMATIC_CONNECTION_DEFAULTS_MIGRATION = 'connection-defaults-3214-2026-11-09';
 
-let automaticDeferralLogged = false;
+const deferralsLogged = new Set<string>();
+
+/**
+ * A one-time pass, at a rebuild, that saves the directions `find` answers and marks itself done under `marker`.
+ * Waits for a later rebuild while a source can't be read, since it might list a pair, or while the file is a newer build's.
+ */
+export async function runConnectionPass(
+  marker: string, say: { waits: string; done: string; counted: string },
+  find: (bySource: Awaited<ReturnType<typeof collectSourcesByPair>>['bySource']) => ConnectionDirection[] | Promise<ConnectionDirection[]>,
+): Promise<'done' | 'already' | 'deferred'> {
+  if (connectionMigrationDone(marker)) return 'already';
+  // A newer build's file: said once (connectionFileIsNewer), not on every rebuild.
+  if (connectionFileIsNewer()) return 'deferred';
+  const { bySource, failed } = await collectSourcesByPair();
+  if (failed.length > 0) {
+    if (!deferralsLogged.has(marker)) appLog('core:mcp', 'info', `${say.waits}: a connection source could not be read`, { meta: { failed } });
+    deferralsLogged.add(marker);
+    return 'deferred';
+  }
+  const written = await runConnectionMigration(marker, await find(bySource));
+  if (written === null) return 'already';
+  appLog('core:mcp', 'info', say.done, {
+    meta: { [say.counted]: written.length, pairs: written.map((d) => `${d.from.agentId}>${d.to.agentId}`) },
+  });
+  return 'done';
+}
 
 /**
  * Once, after a rebuild, the maintainer's defaults (2026-11-09) for
@@ -675,17 +700,10 @@ let automaticDeferralLogged = false;
  * this has run, a new connection's lists are live only; from then on they're
  * kept (restoreTools).
  */
-export async function migrateAutomaticConnectionTools(sourceIds: readonly string[], drawnSourceIds: readonly string[] = []): Promise<'done' | 'already' | 'deferred'> {
-  if (connectionMigrationDone(AUTOMATIC_CONNECTION_DEFAULTS_MIGRATION)) return 'already';
-  if (connectionFileIsNewer()) return 'deferred';
-  const { failed } = await collectSourcesByPair();
-  if (failed.length > 0) {
-    if (!automaticDeferralLogged) {
-      automaticDeferralLogged = true;
-      appLog('core:mcp', 'info', 'Connection defaults for helper and Dispatcher links wait: a connection source could not be read', { meta: { failed } });
-    }
-    return 'deferred';
-  }
+export const migrateAutomaticConnectionTools = (sourceIds: readonly string[], drawnSourceIds: readonly string[] = []): Promise<'done' | 'already' | 'deferred'> => runConnectionPass(AUTOMATIC_CONNECTION_DEFAULTS_MIGRATION, {
+  waits: 'Connection defaults for helper and Dispatcher links wait', counted: 'directions',
+  done: 'Connections made before the 2026-11-09 defaults now keep the tools they start with',
+}, () => {
   const now = new Date().toISOString();
   const directions: ConnectionDirection[] = [];
   const seen = new Set<string>();
@@ -705,16 +723,8 @@ export async function migrateAutomaticConnectionTools(sourceIds: readonly string
   for (const id of drawnSourceIds) {
     for (const p of listPairsWithoutTools(id)) fill(p.agentId, p.targetId, NEW_CONNECTION_SWITCHES.disabledTools, NEW_CONNECTION_SWITCHES.enabledTools);
   }
-  const written = await runConnectionMigration(
-    AUTOMATIC_CONNECTION_DEFAULTS_MIGRATION,
-    directions,
-  );
-  if (written === null) return 'already';
-  appLog('core:mcp', 'info', 'Connections made before the 2026-11-09 defaults now keep the tools they start with', {
-    meta: { directions: written.length, pairs: written.map((d) => `${d.from.agentId}>${d.to.agentId}`) },
-  });
-  return 'done';
-}
+  return directions;
+});
 
 /** The wire of one direction, named by what each end is called now. */
 const directionBinding = (d: ConnectionDirection, targetId: string, targetName: string | undefined, agentName: string | undefined): PersistedBinding => ({
