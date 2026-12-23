@@ -6,7 +6,8 @@ vi.mock('./AgentCanvasView', () => ({
   AgentCanvasView: () => <div data-testid="agent-canvas-view-stub" />,
 }));
 
-import { CanvasViewComponent, type ResizeDirection } from './CanvasView';
+import { CanvasViewComponent } from './CanvasView';
+import type { ResizeDirection } from './ResizeHandles';
 import { CanvasWorkspace } from './CanvasWorkspace';
 import {
   MIN_VIEW_WIDTH,

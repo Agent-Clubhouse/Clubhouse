@@ -1,7 +1,7 @@
 import React, { useCallback, useMemo, useRef, useState, useEffect, useLayoutEffect } from 'react';
 import type { CanvasView, CanvasViewType, ZoneCanvasView, AgentCanvasView as AgentCanvasViewType, Viewport, Position, Size, CanvasViewAttention } from './canvas-types';
 import { GRID_SIZE } from './canvas-types';
-import type { ResizeDirection } from './CanvasView';
+import type { ResizeDirection } from './ResizeHandles';
 import { snapSize, snapPosition, screenToCanvas, viewportToCenterView, findAgentCard } from './canvas-operations';
 import { ZoneBackground } from './ZoneBackground';
 import { ZoneCard } from './ZoneCard';

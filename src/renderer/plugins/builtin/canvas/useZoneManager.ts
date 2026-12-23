@@ -8,7 +8,7 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import type { ZoneCanvasView, CanvasView, Viewport, Position, Size } from './canvas-types';
 import { MIN_VIEW_WIDTH, MIN_VIEW_HEIGHT } from './canvas-types';
-import type { ResizeDirection } from './CanvasView';
+import type { ResizeDirection } from './ResizeHandles';
 import { snapPosition, snapSize } from './canvas-operations';
 
 export interface ZoneDragState {

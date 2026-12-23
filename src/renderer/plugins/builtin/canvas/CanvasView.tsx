@@ -1,6 +1,7 @@
 import React, { memo, useCallback, useRef, useState, useEffect, useMemo } from 'react';
 import type { CanvasView, AgentCanvasView as AgentCanvasViewType, AnchorCanvasView as AnchorCanvasViewType, PluginCanvasView as PluginCanvasViewType, Position, Size } from './canvas-types';
 import { InlineRename } from './InlineRename';
+import { ResizeHandles, type ResizeDirection } from './ResizeHandles';
 import { MIN_VIEW_WIDTH, MIN_VIEW_HEIGHT, ANCHOR_HEIGHT } from './canvas-types';
 import type { ProjectInfo } from '../../../../shared/plugin-types';
 import { AgentCanvasView } from './AgentCanvasView';
@@ -29,26 +30,6 @@ export function buildProjectContext(view: CanvasView, projects: ProjectInfo[]): 
   if (!project) return null;
   return project.name;
 }
-
-// ── Resize direction types ──────────────────────────────────────────
-
-export type ResizeDirection = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
-
-const CURSOR_MAP: Record<ResizeDirection, string> = {
-  n: 'ns-resize',
-  s: 'ns-resize',
-  e: 'ew-resize',
-  w: 'ew-resize',
-  ne: 'nesw-resize',
-  sw: 'nesw-resize',
-  nw: 'nwse-resize',
-  se: 'nwse-resize',
-};
-
-/** Size of edge resize zones in pixels */
-const EDGE_SIZE = 6;
-/** Size of corner resize zones in pixels */
-const CORNER_SIZE = 12;
 
 interface ResizeState {
   size: Size;
@@ -655,20 +636,7 @@ export const CanvasViewComponent = memo(function CanvasViewComponent({
 
         {/* Horizontal resize handles only (hidden when collapsed) */}
         {!isCollapsedVisually && (
-          <>
-            <div
-              className="absolute left-0 top-[6px] bottom-[6px] pointer-events-auto"
-              style={{ width: EDGE_SIZE, cursor: 'ew-resize', zIndex: 10 }}
-              onMouseDown={(e) => handleResizeStart('w', e)}
-              data-testid="canvas-view-resize-w"
-            />
-            <div
-              className="absolute right-0 top-[6px] bottom-[6px] pointer-events-auto"
-              style={{ width: EDGE_SIZE, cursor: 'ew-resize', zIndex: 10 }}
-              onMouseDown={(e) => handleResizeStart('e', e)}
-              data-testid="canvas-view-resize-e"
-            />
-          </>
+          <ResizeHandles corner={6} directions={['w', 'e']} testId={(direction) => `canvas-view-resize-${direction}`} onResizeStart={handleResizeStart} />
         )}
       </div>
     );
@@ -932,63 +900,12 @@ export const CanvasViewComponent = memo(function CanvasViewComponent({
         {!isZoomed && renderContent()}
       </div>
 
-      {/* ── Resize handles (edges + corners) ─────────────────────── */}
-      {/* Edge handles */}
-      <div
-        className="absolute top-0 left-[12px] right-[12px] pointer-events-auto"
-        style={{ height: EDGE_SIZE, cursor: CURSOR_MAP.n, zIndex: 10 }}
-        onMouseDown={(e) => handleResizeStart('n', e)}
-        data-testid="canvas-view-resize-n"
+      <ResizeHandles
+        corner={12}
+        testId={(direction) => `canvas-view-resize-${direction}`}
+        onResizeStart={handleResizeStart}
+        grip={{ className: 'text-ctp-overlay0 absolute bottom-0 right-0' }}
       />
-      <div
-        className="absolute bottom-0 left-[12px] right-[12px] pointer-events-auto"
-        style={{ height: EDGE_SIZE, cursor: CURSOR_MAP.s, zIndex: 10 }}
-        onMouseDown={(e) => handleResizeStart('s', e)}
-        data-testid="canvas-view-resize-s"
-      />
-      <div
-        className="absolute left-0 top-[12px] bottom-[12px] pointer-events-auto"
-        style={{ width: EDGE_SIZE, cursor: CURSOR_MAP.w, zIndex: 10 }}
-        onMouseDown={(e) => handleResizeStart('w', e)}
-        data-testid="canvas-view-resize-w"
-      />
-      <div
-        className="absolute right-0 top-[12px] bottom-[12px] pointer-events-auto"
-        style={{ width: EDGE_SIZE, cursor: CURSOR_MAP.e, zIndex: 10 }}
-        onMouseDown={(e) => handleResizeStart('e', e)}
-        data-testid="canvas-view-resize-e"
-      />
-
-      {/* Corner handles */}
-      <div
-        className="absolute top-0 left-0 pointer-events-auto"
-        style={{ width: CORNER_SIZE, height: CORNER_SIZE, cursor: CURSOR_MAP.nw, zIndex: 11 }}
-        onMouseDown={(e) => handleResizeStart('nw', e)}
-        data-testid="canvas-view-resize-nw"
-      />
-      <div
-        className="absolute top-0 right-0 pointer-events-auto"
-        style={{ width: CORNER_SIZE, height: CORNER_SIZE, cursor: CURSOR_MAP.ne, zIndex: 11 }}
-        onMouseDown={(e) => handleResizeStart('ne', e)}
-        data-testid="canvas-view-resize-ne"
-      />
-      <div
-        className="absolute bottom-0 left-0 pointer-events-auto"
-        style={{ width: CORNER_SIZE, height: CORNER_SIZE, cursor: CURSOR_MAP.sw, zIndex: 11 }}
-        onMouseDown={(e) => handleResizeStart('sw', e)}
-        data-testid="canvas-view-resize-sw"
-      />
-      <div
-        className="absolute bottom-0 right-0 pointer-events-auto"
-        style={{ width: CORNER_SIZE, height: CORNER_SIZE, cursor: CURSOR_MAP.se, zIndex: 11 }}
-        onMouseDown={(e) => handleResizeStart('se', e)}
-        data-testid="canvas-view-resize-se"
-      >
-        <svg width="12" height="12" viewBox="0 0 12 12" className="text-ctp-overlay0 absolute bottom-0 right-0">
-          <line x1="10" y1="2" x2="2" y2="10" stroke="currentColor" strokeWidth="1" />
-          <line x1="10" y1="6" x2="6" y2="10" stroke="currentColor" strokeWidth="1" />
-        </svg>
-      </div>
     </div>
   );
 });
