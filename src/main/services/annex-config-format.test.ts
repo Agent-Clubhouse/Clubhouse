@@ -1,15 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
-  ANNEX_CONFIG_FORMAT_CONTRACTS,
   isSecretFlagName, redactArgs, redactEnv, sanitizeDisplayPath, sanitizeEmbeddedPaths,
 } from './annex-config-format';
 
-// Each row names the route consuming these exact value rules. Route-specific
-// selection, URL handling, name filtering and message bounds stay in route tests.
-describe.each(['agentConfig', 'managedReads'] as const)('%s config wire values', (route) => {
-  it('declares its argument and environment contract', () => {
-    expect(ANNEX_CONFIG_FORMAT_CONTRACTS[route].secrets).toContain('env');
-  });
+describe('config wire values', () => {
   it.each([
     { input: undefined, expected: undefined },
     { input: [], expected: [] },
@@ -29,10 +23,7 @@ describe.each(['agentConfig', 'managedReads'] as const)('%s config wire values',
   });
 });
 
-describe.each(['managedReads', 'managedWrites', 'groupParity'] as const)('%s display rules', (route) => {
-  it('names the path policy', () => {
-    expect(ANNEX_CONFIG_FORMAT_CONTRACTS[route].paths).toContain('shortened');
-  });
+describe('display rules', () => {
   it.each([
     ['', ''],
     ['/opt/project/file.md', '.../file.md'],
@@ -61,12 +52,4 @@ it.each([
   ['--token', true], ['API_KEY', true], ['--pwd', true], ['--safe', false],
 ] as const)('classifies flag %s', (name, expected) => {
   expect(isSecretFlagName(name)).toBe(expected);
-});
-
-it('keeps route contracts explicit and distinct', () => {
-  expect(Object.keys(ANNEX_CONFIG_FORMAT_CONTRACTS)).toEqual(['agentConfig', 'managedReads', 'managedWrites', 'groupParity']);
-  expect(ANNEX_CONFIG_FORMAT_CONTRACTS.agentConfig.paths).toContain('project-relative');
-  expect(ANNEX_CONFIG_FORMAT_CONTRACTS.managedReads.secrets).toContain('URL');
-  expect(ANNEX_CONFIG_FORMAT_CONTRACTS.managedWrites.paths).toContain('bounded');
-  expect(ANNEX_CONFIG_FORMAT_CONTRACTS.groupParity.secrets).toContain('device-name');
 });

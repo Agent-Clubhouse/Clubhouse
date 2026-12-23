@@ -48,7 +48,6 @@ import { isAgentHelperTemplateTarget, isAgentHelperTemplateAdmission } from '../
 import { isAgentIconTarget, AGENT_ICON_LIMITS, type AgentIconChange } from '../../shared/remote-agent-icon';
 import { isFolderSettingTarget, isFolderSettingValue, type FolderSettingChange } from '../../shared/remote-folder-setting';
 import { isRevision } from '../../shared/remote-host-operation';
-import type { RemoteAddProjectTemplateInput, RemoteForkManagedPartInput, RemoteReviewProjectTemplateInput, RemoteUpdateProjectTemplateInput } from '../../shared/remote-managed-writes';
 import type { ProjectManagementOperation } from '../../shared/remote-project-management';
 import type { RemoteTelemetryOtlpConfigInput, RemoteTelemetrySaveAcknowledgements } from '../../shared/remote-telemetry-parity';
 import type { SelectedDispatcherPageQuery } from '../../shared/selected-dispatcher-details';
@@ -78,14 +77,6 @@ const MOBILE_READ_RESOURCES: ReadonlySet<string> = new Set(['agent-settings', 'c
 /** The other computer: its pairing fingerprint. */
 const host = stringArg();
 const id = stringArg({ maxLength: 240 });
-const partId = stringArg({ maxLength: 128 });
-
-/** Never assumed: approving a template's permissions is said, one way or the other. */
-function choiceSaysApproval({ choice }: { choice?: unknown }): void {
-  if (!choice || typeof choice !== 'object' || typeof (choice as { approvePermissions?: unknown }).approvePermissions !== 'boolean') {
-    throw new Error('choice.approvePermissions must be a boolean');
-  }
-}
 
 /** What only the person at this computer may ask another one. */
 const person = {
@@ -93,7 +84,6 @@ const person = {
   grants: personOnly('agent_grants_human_window_required'),
   app: personOnly('app_parity_human_window_required'),
   annex: personOnly('annex_parity_human_window_required'),
-  managed: personOnly('managed_parity_human_window_required'),
   projects: personOnly('project_parity_human_window_required'),
   groups: personOnly('group_parity_human_window_required'),
 };
@@ -563,49 +553,6 @@ export function registerAnnexClientHandlers(): void {
   handle(IPC.ANNEX_CLIENT.ANNEX_GET_SETTINGS, [host], annexClient.requestAnnexSettings);
   handle(IPC.ANNEX_CLIENT.ANNEX_LIST_NETWORK_MEMBERS, [host], annexClient.requestAnnexNetworkMembers);
   person.annex(IPC.ANNEX_CLIENT.ANNEX_RENAME_DEVICE, [host, stringArg({ maxLength: 256 }), stringArg({ maxLength: 200 })], annexClient.requestRenameAnnexDevice);
-
-  // Remote managed library & template write parity (#4662) — require local main-frame human window
-  person.managed(IPC.ANNEX_CLIENT.MANAGED_CREATE_PART, [host, objectArg()], annexClient.requestCreateManagedPart);
-  person.managed(IPC.ANNEX_CLIENT.MANAGED_UPDATE_PART, [host, partId, objectArg()], annexClient.requestUpdateManagedPart);
-
-  person.managed(IPC.ANNEX_CLIENT.MANAGED_FORK_PART,
-    [host, partId, objectArg<RemoteForkManagedPartInput>({ optional: true })],
-    (satelliteId, partId, input) => input !== undefined
-        ? annexClient.requestForkManagedPart(satelliteId, partId, input)
-        : annexClient.requestForkManagedPart(satelliteId, partId));
-
-  person.managed(IPC.ANNEX_CLIENT.MANAGED_DELETE_PART, [host, partId, objectArg()], annexClient.requestDeleteManagedPart);
-  person.managed(IPC.ANNEX_CLIENT.MANAGED_RESTORE_PART_REVISION, [host, partId, objectArg()], annexClient.requestRestoreManagedPartRevision);
-  person.managed(IPC.ANNEX_CLIENT.MANAGED_DELETE_TEMPLATE, [host, stringArg({ maxLength: 128 })], annexClient.requestDeleteManagedTemplate);
-  person.managed(IPC.ANNEX_CLIENT.MANAGED_TEMPLATE_FROM_AGENT, [host, id, id, objectArg()], annexClient.requestCreateTemplateFromAgent);
-  person.managed(IPC.ANNEX_CLIENT.MANAGED_CREATE_AGENT, [host, id, objectArg()], annexClient.requestCreateManagedAgent);
-  person.managed(IPC.ANNEX_CLIENT.MANAGED_CONVERT_AGENT, [host, id, id, objectArg()], annexClient.requestConvertAgentToManaged);
-  person.managed(IPC.ANNEX_CLIENT.MANAGED_UNMANAGE_AGENT, [host, id, id, objectArg()], annexClient.requestUnmanageAgent);
-  person.managed(IPC.ANNEX_CLIENT.MANAGED_APPLY_SETTINGS, [host, id, id, objectArg()], annexClient.requestApplyManagedSettings);
-  person.managed(IPC.ANNEX_CLIENT.MANAGED_SET_CLUBHOUSE_FEATURES, [host, id, id, objectArg()], annexClient.requestSetClubhouseFeatures);
-  person.managed(IPC.ANNEX_CLIENT.MANAGED_REMOVE_PERSONA_COPIES, [host, id, id, objectArg()], annexClient.requestRemovePersonaCopies);
-  person.managed(IPC.ANNEX_CLIENT.MANAGED_REVIEW_PROJECT_PART, [host, id, objectArg()], annexClient.requestReviewProjectPart);
-  person.managed(IPC.ANNEX_CLIENT.MANAGED_ADD_PROJECT_PART, [host, id, objectArg()], annexClient.requestAddProjectPart);
-  person.managed(IPC.ANNEX_CLIENT.MANAGED_UPDATE_PROJECT_PART, [host, id, partId, objectArg()], annexClient.requestUpdateProjectPart);
-  person.managed(IPC.ANNEX_CLIENT.MANAGED_KEEP_PROJECT_PART, [host, id, partId, objectArg()], annexClient.requestKeepProjectPart);
-
-  person.managed(IPC.ANNEX_CLIENT.MANAGED_REVIEW_PROJECT_TEMPLATE,
-    [host, id, objectArg<RemoteReviewProjectTemplateInput>({
-      validate: (v) => {
-        if (typeof v.approvePermissions !== 'boolean') throw new Error('approvePermissions must be a boolean');
-      },
-    })],
-    annexClient.requestReviewProjectTemplate);
-
-  person.managed(IPC.ANNEX_CLIENT.MANAGED_ADD_PROJECT_TEMPLATE,
-    [host, id, objectArg<RemoteAddProjectTemplateInput>({ validate: choiceSaysApproval })],
-    annexClient.requestAddProjectTemplate);
-
-  person.managed(IPC.ANNEX_CLIENT.MANAGED_UPDATE_PROJECT_TEMPLATE,
-    [host, id, partId, objectArg<RemoteUpdateProjectTemplateInput>({ validate: choiceSaysApproval })],
-    annexClient.requestUpdateProjectTemplate);
-
-  person.managed(IPC.ANNEX_CLIENT.MANAGED_KEEP_PROJECT_TEMPLATE, [host, id, partId, objectArg()], annexClient.requestKeepProjectTemplate);
 
   // Remote project parity handlers (#4675)
   handle(IPC.ANNEX_CLIENT.PROJECT_CLUBHOUSE_FILES, [host, id], annexClient.requestProjectClubhouseFiles);

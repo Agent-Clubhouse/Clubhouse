@@ -57,31 +57,6 @@ export function sanitizeEmbeddedPaths(text: string): string {
   return noPosix.replace(EMBEDDED_WIN_PATH_RE, (_m, lead: string, abs: string) => `${lead}${sanitizeDisplayPath(abs)}`);
 }
 
-/** Route contracts describe field selection as well as the shared value rules.
- * Args preserve absent/empty values and redact inline or following secret flags;
- * env preserves absent/empty values and redacts secret keys and secret-shaped values.
- * Display paths retain relative/tilde paths and shorten absolute paths to basenames.
- * Embedded paths use the existing POSIX/Windows matching rules; control chars stay.
- */
-export const ANNEX_CONFIG_FORMAT_CONTRACTS = {
-  agentConfig: {
-    fields: 'MCP command/args/env and config breakdown values',
-    paths: 'project-relative skill paths; outside-project paths and source metadata omitted',
-    secrets: 'secret values plus MCP flag and env key redaction',
-  },
-  managedReads: {
-    fields: 'managed content, previews, consumers and inventories',
-    paths: 'relative/tilde display paths retained; absolute and embedded paths shortened; consumer paths mapped to project ids',
-    secrets: 'secret values plus MCP flag/env key and URL credential/query redaction; binary payloads omitted',
-  },
-  managedWrites: {
-    fields: 'write error messages and response metadata',
-    paths: 'embedded absolute paths shortened; error messages bounded by route wrapper',
-    secrets: 'secret values; no additional flag or env key pass',
-  },
-  groupParity: {
-    fields: 'group previews, names, network status and refusal text',
-    paths: 'embedded absolute paths shortened; host filesystem metadata omitted',
-    secrets: 'secret values; names additionally use device-name character rules; no flag/env key pass',
-  },
-} as const;
+/* args: absent and empty values stay; secret flags are redacted inline or in the next argument.
+ * env: absent and empty values stay; secret keys and secret-shaped values are redacted.
+ * Paths: relative and tilde paths stay; absolute ones become their base name. Control characters stay. */

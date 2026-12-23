@@ -5,7 +5,6 @@ import { agentParityCalls } from './annex-agent-parity-client';
 import { projectParityCalls } from './annex-project-parity-client';
 import { appParityCalls } from './annex-app-parity-client';
 import { telemetryParityCalls } from './annex-telemetry-parity-client';
-import { managedReadCalls } from './annex-managed-reads-client';
 import { groupParityCalls } from './annex-group-parity-client';
 import { boardCalls } from './annex-board-client';
 import { gitCalls } from './annex-git-client';
@@ -57,33 +56,6 @@ import { localAnnexClientInfo } from './annex-client-info';
 import { readRemoteChatMedia, uploadRemoteChatFile, uploadRemoteChatImage } from './annex-chat-images';
 import { importRemoteChatImage, previewRemoteChatFile, resolveRemoteChatLink, retryRemoteChatHandshake, statRemoteChatPaths } from './annex-chat-files';
 import { readRemoteRunTranscript, readRemoteRunTranscriptFrom, readRemoteRunTranscriptInfo, readRemoteRunTranscriptPage } from './annex-run-transcript-client';
-import {
-  MANAGED_WRITES_LIMITS,
-} from '../../shared/remote-managed-writes';
-import {
-  addRemoteProjectPart,
-  addRemoteProjectTemplate,
-  applyRemoteManagedSettings,
-  convertRemoteAgentToManaged,
-  createRemoteManagedAgent,
-  createRemoteManagedPart,
-  createRemoteTemplateFromAgent,
-  deleteRemoteManagedPart,
-  deleteRemoteManagedTemplate,
-  forkRemoteManagedPart,
-  keepRemoteProjectPart,
-  keepRemoteProjectTemplate,
-  removeRemotePersonaCopies,
-  restoreRemotePartRevision,
-  reviewRemoteProjectPart,
-  reviewRemoteProjectTemplate,
-  setRemoteClubhouseFeatures,
-  unmanageRemoteAgent,
-  updateRemoteManagedPart,
-  updateRemoteProjectPart,
-  updateRemoteProjectTemplate,
-  type ManagedWritesTransport,
-} from './annex-managed-writes-client';
 import { readRemoteDurableConfig, updateRemoteDurableConfig } from './annex-durable-config-client';
 import { readRemoteCliConfigScopes } from './annex-agent-reads-client';
 import {
@@ -3995,11 +3967,6 @@ export const {
   requestAppTelemetryStatus, requestAppTelemetrySaveAzure, requestAppTelemetryClearAzure, requestAppTelemetrySaveOtlp, requestAppTelemetryClearOtlp,
 } = telemetryParityCalls(satelliteHttpsRequest);
 export const {
-  requestManagedLibraryParts, requestManagedLibraryPart, requestManagedLibraryPartConsumers, requestManagedModelEfforts,
-  requestManagedProjectTemplates, requestManagedProjectGitExcludes, requestManagedProjectParts, requestManagedPreviewDraft, requestManagedPreview,
-  requestManagedPreviewUnmanage, requestManagedPreviewConvert, requestManagedPersonaCopies,
-} = managedReadCalls(satelliteHttpsRequest);
-export const {
   requestGroupParityList, requestGroupParityScopeOptions, requestGroupParityCoverage, requestGroupParityHostView, requestGroupParityOperations,
   requestGroupParityRetentionConfig, requestGroupParityMembers, requestGroupParityRoster, requestGroupParityEstimateTrim,
   requestGroupParityPreviewAutoJoin, requestGroupParityDismissRefusals, requestGroupParitySaveRetentionConfig, requestGroupParityInjectMessage,
@@ -4007,40 +3974,6 @@ export const {
   requestGroupParityConfirmUnlinkedMembers, requestGroupParitySetAutomaticMembership, requestGroupParityCreateHosts, requestGroupParityCreateOnHost,
 } = groupParityCalls(satelliteHttpsRequest);
 export type { RemoteLaunchWrapperWriteResult };
-
-// Managed-library and template write parity (#4662)
-
-const managedWritesTransport: ManagedWritesTransport = (fingerprint, method, urlPath, body, options) =>
-  requestSatelliteRaw(fingerprint, {
-    method,
-    path: urlPath,
-    timeoutMs: 30_000,
-    maxResponseBytes: options?.maxResponseBytes ?? MANAGED_WRITES_LIMITS.maxResponseBytes,
-    ...(body !== undefined && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }),
-  });
-const overManagedWrites = withTransport(managedWritesTransport);
-
-export const requestCreateManagedPart = overManagedWrites(createRemoteManagedPart);
-export const requestUpdateManagedPart = overManagedWrites(updateRemoteManagedPart);
-export const requestForkManagedPart = overManagedWrites(forkRemoteManagedPart);
-export const requestDeleteManagedPart = overManagedWrites(deleteRemoteManagedPart);
-export const requestRestoreManagedPartRevision = overManagedWrites(restoreRemotePartRevision);
-export const requestDeleteManagedTemplate = overManagedWrites(deleteRemoteManagedTemplate);
-export const requestCreateTemplateFromAgent = overManagedWrites(createRemoteTemplateFromAgent);
-export const requestCreateManagedAgent = overManagedWrites(createRemoteManagedAgent);
-export const requestConvertAgentToManaged = overManagedWrites(convertRemoteAgentToManaged);
-export const requestUnmanageAgent = overManagedWrites(unmanageRemoteAgent);
-export const requestApplyManagedSettings = overManagedWrites(applyRemoteManagedSettings);
-export const requestSetClubhouseFeatures = overManagedWrites(setRemoteClubhouseFeatures);
-export const requestRemovePersonaCopies = overManagedWrites(removeRemotePersonaCopies);
-export const requestReviewProjectPart = overManagedWrites(reviewRemoteProjectPart);
-export const requestAddProjectPart = overManagedWrites(addRemoteProjectPart);
-export const requestUpdateProjectPart = overManagedWrites(updateRemoteProjectPart);
-export const requestKeepProjectPart = overManagedWrites(keepRemoteProjectPart);
-export const requestReviewProjectTemplate = overManagedWrites(reviewRemoteProjectTemplate);
-export const requestAddProjectTemplate = overManagedWrites(addRemoteProjectTemplate);
-export const requestUpdateProjectTemplate = overManagedWrites(updateRemoteProjectTemplate);
-export const requestKeepProjectTemplate = overManagedWrites(keepRemoteProjectTemplate);
 
 export interface PairResultForUi { success: boolean; error?: string; alias?: string; fingerprint?: string }
 
