@@ -53,12 +53,12 @@ export function createManagedSetupTarget(overrides: Partial<ManagedSetupTargetDe
     if (!registration) return fail('target_unavailable');
     try {
       const library = await deps.library(), namespace = await deps.namespace(project.path); current();
-      const publicationCurrent = () => {
-        const now = deps.generation();
-        if (now.pending || now.generation !== generation.generation || !witness.current() || !library.receipt.current()) return fail('stale');
-        const latest = deps.cached(project.path, original.id);
-        if (latest && hash(latest) !== hash(original)) return fail('stale');
+      // Main-only target carrier for guarded library edits; library receipts advance after their own commits.
+      const targetPublicationCurrent = () => {
+        const now = deps.generation(), latest = deps.cached(project.path, original.id);
+        if (now.pending || now.generation !== generation.generation || !witness.current() || latest && hash(latest) !== hash(original)) return fail('stale');
       };
+      const publicationCurrent = () => { targetPublicationCurrent(); if (!library.receipt.current()) return fail('stale'); };
       publicationCurrent();
       const setup = setupSelection(withClubhouseSetup(original.managed!));
       const retired = new Set(builtinParts().filter(p => !isListed(p)).map(p => p.id));
@@ -69,11 +69,6 @@ export function createManagedSetupTarget(overrides: Partial<ManagedSetupTargetDe
         if (now.pending || now.generation !== generation.generation || !registration.isCurrent()) return fail('stale');
       };
       const beforeAcceptance = () => { projectCurrent(); publicationCurrent(); };
-      // Main-only target carrier for guarded library edits; library receipts advance after their own commits.
-      const targetPublicationCurrent = () => {
-        const now = deps.generation(), latest = deps.cached(project.path, original.id);
-        if (now.pending || now.generation !== generation.generation || !witness.current() || latest && hash(latest) !== hash(original)) return fail('stale');
-      };
       const targetCommitCurrent = () => { projectCurrent(); targetPublicationCurrent(); };
       return { revision, setup, parts, publicationCurrent, targetPublicationCurrent, targetCommitCurrent, projectCurrent, projectPath: project.path, agent: structuredClone(original), close: () => registration.close(),
         async validate(next: ManagedSetupSelection) {
