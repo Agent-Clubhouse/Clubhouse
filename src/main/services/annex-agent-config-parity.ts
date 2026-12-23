@@ -71,14 +71,13 @@ export function redactMcpServerEntryForRemote(entry: McpServerEntry): McpServerE
 
 function redactUnknownObjectSecrets(value: unknown): unknown {
   if (typeof value === 'string') return redactSecretValues(value);
-  if (Array.isArray(value)) return value.map((item) => redactUnknownObjectSecrets(item));
-  if (!value || typeof value !== 'object') return value;
-  const obj = value as Record<string, unknown>;
+  if (Array.isArray(value)) return value.map(redactUnknownObjectSecrets);
+  if (!isRecord(value)) return value;
   const out: Record<string, unknown> = {};
-  for (const [key, val] of Object.entries(obj)) {
+  for (const [key, val] of Object.entries(value)) {
     if (key === 'args' && Array.isArray(val) && val.every((x) => typeof x === 'string')) {
       out[key] = redactArgs(val as string[]);
-    } else if (key === 'env' && val && typeof val === 'object' && !Array.isArray(val)) {
+    } else if (key === 'env' && isRecord(val)) {
       out[key] = redactEnv(val as Record<string, string>);
     } else if (typeof val === 'string' && val && (isSecretKey(key) || isSecretEnvName(key))) {
       out[key] = REDACTED;
@@ -91,8 +90,7 @@ function redactUnknownObjectSecrets(value: unknown): unknown {
 
 export function redactMcpServerValueJson(rawJson: string): string {
   try {
-    const parsed: unknown = JSON.parse(rawJson);
-    return JSON.stringify(redactUnknownObjectSecrets(parsed), null, 2);
+    return JSON.stringify(redactUnknownObjectSecrets(JSON.parse(rawJson)), null, 2);
   } catch {
     return redactSecretValues(rawJson);
   }
@@ -141,29 +139,26 @@ export function redactProjectConfigBreakdownForRemote(
   };
 }
 
+/** The working folder and provider of an agent that is set up and not removed. */
+async function savedAgentSetup(deps: AgentConfigParityHostDeps, project: AgentConfigParityProjectRef, agentId: string) {
+  const agent = await deps.getDurableConfig(project.path, agentId);
+  if (!agent || agent.creation || isDisposedAgent(agent)) throw new AgentConfigParityError('agent_not_found', 404);
+  const { conventions } = await deps.resolveOrchestrator(project.path, agent.orchestrator);
+  return { worktreePath: agent.worktreePath || project.path, conventions };
+}
+
 export async function readMcpServersForRemote(
   deps: AgentConfigParityHostDeps,
   project: AgentConfigParityProjectRef,
   agentId: string,
 ): Promise<RemoteMcpServersResponse> {
-  const agent = await deps.getDurableConfig(project.path, agentId);
-  if (!agent || agent.creation || isDisposedAgent(agent)) {
-    throw new AgentConfigParityError('agent_not_found', 404);
-  }
-  const provider = await deps.resolveOrchestrator(project.path, agent.orchestrator);
-  const worktreePath = agent.worktreePath || project.path;
-  const rawServers = await deps.readMcpConfig(worktreePath, provider.conventions);
+  const { worktreePath, conventions } = await savedAgentSetup(deps, project, agentId);
+  const rawServers = await deps.readMcpConfig(worktreePath, conventions);
   // Match the existing remote mcp-config route policy: exclude global/managed servers.
   const servers = rawServers
     .filter((entry) => entry.scope === 'project')
     .map(redactMcpServerEntryForRemote);
-  const response: RemoteMcpServersResponse = {
-    version: 1,
-    projectId: project.id,
-    agentId,
-    servers,
-  };
-  return withinLimit(response, AGENT_CONFIG_PARITY_LIMITS.maxResponseBytes, 'mcp_servers_too_large');
+  return withinLimit({ version: 1, projectId: project.id, agentId, servers }, AGENT_CONFIG_PARITY_LIMITS.maxResponseBytes, 'mcp_servers_too_large');
 }
 
 const MANAGED_MANIFEST_MAX_BYTES = 64 * 1024;
@@ -216,36 +211,19 @@ export async function deleteSkillForRemote(
     throw new AgentConfigParityError('invalid_skill_name', 400);
   }
   return deps.withAgentTransition(agentId, async () => {
-    const agent = await deps.getDurableConfig(project.path, agentId);
-    if (!agent || agent.creation || isDisposedAgent(agent)) {
-      throw new AgentConfigParityError('agent_not_found', 404);
-    }
-    const provider = await deps.resolveOrchestrator(project.path, agent.orchestrator);
-    const worktreePath = agent.worktreePath || project.path;
+    const { worktreePath, conventions } = await savedAgentSetup(deps, project, agentId);
     let canonicalSkillsDir: string | null;
     try {
-      const rootSegments = splitSafeEntrySubdir(skillsFolderOf(provider.conventions), 'skill');
+      const rootSegments = splitSafeEntrySubdir(skillsFolderOf(conventions), 'skill');
       canonicalSkillsDir = await assertSafeExistingEntryTarget(worktreePath, rootSegments, skillName, 'skill');
     } catch (err) {
-      if (isEntryValidationError(err, 'skill')) {
-        throw new AgentConfigParityError('invalid_skill_name', 400);
-      }
-      throw err;
+      throw isEntryValidationError(err, 'skill') ? new AgentConfigParityError('invalid_skill_name', 400) : err;
     }
-    if (canonicalSkillsDir) {
-      const managedNames = await readManagedSkillNames(canonicalSkillsDir);
-      if (managedNames.has(skillName.toLowerCase())) {
-        throw new AgentConfigParityError('managed_skill_refused', 403);
-      }
+    if (canonicalSkillsDir && (await readManagedSkillNames(canonicalSkillsDir)).has(skillName.toLowerCase())) {
+      throw new AgentConfigParityError('managed_skill_refused', 403);
     }
-    await deps.deleteSkill(worktreePath, skillName, provider.conventions);
-    return {
-      version: 1,
-      projectId: project.id,
-      agentId,
-      skillName,
-      deleted: true,
-    };
+    await deps.deleteSkill(worktreePath, skillName, conventions);
+    return { version: 1, projectId: project.id, agentId, skillName, deleted: true };
   });
 }
 
@@ -260,12 +238,6 @@ export async function readProjectConfigBreakdownForRemote(
   ) {
     throw new AgentConfigParityError('invalid_query', 400);
   }
-  const raw = await deps.getProjectConfigBreakdown(project.path, [...knownPluginIds]);
-  const breakdown = redactProjectConfigBreakdownForRemote(raw, project.path);
-  const response: RemoteProjectConfigBreakdownResponse = {
-    version: 1,
-    projectId: project.id,
-    breakdown,
-  };
-  return withinLimit(response, AGENT_CONFIG_PARITY_LIMITS.maxResponseBytes, 'config_breakdown_too_large');
+  const breakdown = redactProjectConfigBreakdownForRemote(await deps.getProjectConfigBreakdown(project.path, [...knownPluginIds]), project.path);
+  return withinLimit({ version: 1, projectId: project.id, breakdown }, AGENT_CONFIG_PARITY_LIMITS.maxResponseBytes, 'config_breakdown_too_large');
 }
