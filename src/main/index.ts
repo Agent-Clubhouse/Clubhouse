@@ -43,23 +43,7 @@ import { runAppShutdown, setShutdownBegin } from './services/app-shutdown';
 import { suspendAnnexVoice } from './services/annex-voice-lifecycle';
 import { initProtocolHandler } from './services/protocol-service';
 import { resolvePluginModulePath, pluginModuleResponseHeaders } from './plugin-protocol';
-import {
-  PLUGIN_ISOLATED_RUNTIME_ARG,
-  PLUGIN_ISOLATION_PROBE_ARG,
-  PLUGIN_PROTOCOL_SCHEME,
-  PLUGIN_SANDBOX_PROTOCOL_SCHEME,
-} from '../shared/plugin-protocol-url';
-import {
-  beginPluginIsolationProbeIpcTap,
-  installPluginIsolationProbe,
-  isPluginIsolationProbeEnabled,
-} from './plugin-isolation-probe';
-import {
-  installPluginIsolatedRuntime,
-  isPluginIsolatedRuntimeEnabled,
-  shutdownPluginIsolatedRuntime,
-} from './services/plugin-isolation-runtime';
-import { pluginBroker } from './services/plugin-broker';
+import { PLUGIN_PROTOCOL_SCHEME } from '../shared/plugin-protocol-url';
 import { getCommunityPluginsDir } from './services/plugin-discovery';
 import { getGlobalPluginDataDir } from './services/plugin-storage';
 import { cleanupRetiredPluginData } from './services/retired-plugin-cleanup';
@@ -186,11 +170,7 @@ const privileges: Electron.Privileges = {
   corsEnabled: true,
   stream: true,
 };
-const privilegedSchemes: Electron.CustomScheme[] = [{ scheme: PLUGIN_PROTOCOL_SCHEME, privileges }];
-if (isPluginIsolationProbeEnabled() || isPluginIsolatedRuntimeEnabled()) {
-  privilegedSchemes.push({ scheme: PLUGIN_SANDBOX_PROTOCOL_SCHEME, privileges });
-}
-protocol.registerSchemesAsPrivileged(privilegedSchemes);
+protocol.registerSchemesAsPrivileged([{ scheme: PLUGIN_PROTOCOL_SCHEME, privileges }]);
 
 // Catch-all handlers for truly unexpected errors. Lines logged before the
 // recorder is ready are held and written once it is (#2301).
@@ -246,8 +226,6 @@ const createWindow = (): void => {
       additionalArguments: [
         ...(newChromeEnabled() ? [NEW_CHROME_ARG] : []),
         ...windowsPtyLaunchArgs(),
-        ...(isPluginIsolationProbeEnabled() ? [PLUGIN_ISOLATION_PROBE_ARG] : []),
-        ...(isPluginIsolatedRuntimeEnabled() ? [PLUGIN_ISOLATED_RUNTIME_ARG] : []),
       ],
     },
   });
@@ -337,17 +315,11 @@ app.on('ready', async () => {
 
   setChatFileExpiryCheck(isExpiredMessageFile);
   setHostEntryUrl(MAIN_WINDOW_WEBPACK_ENTRY);
-  const untapProbeIpc = beginPluginIsolationProbeIpcTap();
   markStartup('register_ipc_start');
   registerAllHandlers();
   markStartup('register_ipc_end');
-  untapProbeIpc();
   // E2E only: a no-op unless unpackaged and asked for (#2490).
   installHelperDeliverySeam();
-  // E2E only: dormant isolation container spike probe (#4939).
-  installPluginIsolationProbe();
-  // Dormant in production: isolated plugin runtime host (#4939 step 4).
-  installPluginIsolatedRuntime();
   buildMenu();
 
   // A paired device's voice call can't outlive this host going to sleep (voice broker contract).
@@ -456,14 +428,10 @@ app.on('ready', async () => {
   // This replaces the <meta> CSP tag that was removed from index.html.
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
     if (details.resourceType === 'mainFrame' && details.url.startsWith('file://')) {
-      const baseCsp = buildProductionCsp(getCspNonce());
-      const csp = (isPluginIsolationProbeEnabled() || isPluginIsolatedRuntimeEnabled())
-        ? `${baseCsp}; frame-src 'self' ${PLUGIN_SANDBOX_PROTOCOL_SCHEME}:`
-        : baseCsp;
       callback({
         responseHeaders: {
           ...details.responseHeaders,
-          'Content-Security-Policy': [csp],
+          'Content-Security-Policy': [buildProductionCsp(getCspNonce())],
         },
       });
     } else {
@@ -626,8 +594,6 @@ setShutdownBegin(() => {
 
   stopPtyStaleSweep();
   stopHeadlessStaleSweep();
-  shutdownPluginIsolatedRuntime('shutdown');
-  pluginBroker.revokeAll('shutdown');
   stopPeerNetworks();
   annexServer.stop();
   mcpBridgeServer.stop();
