@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { McpCatalogEntry, Project, QuickRunChanges } from '../../../shared/types';
+import type { Project, QuickRunChanges } from '../../../shared/types';
 import { CLUBHOUSE_MCP_PART_ID, isListed, type ManagedTemplate, type ManagedTemplateSettings } from '../../../shared/managed-agents-types';
 import { AGENT_COLORS, generateDurableName } from '../../../shared/name-generator';
 import { validateAgentGitName } from '../../../shared/agent-name';
@@ -15,6 +15,8 @@ import { useModelOptions } from '../../hooks/useModelOptions';
 import { AgentAvatar } from '../../features/agents/AgentAvatar';
 import { AccessSelect, accessHelp } from '../../features/agents/AccessSelect';
 import { useQuickAgentAccess } from '../../features/agents/useQuickAgentAccess';
+import { CliOptions, useProjectMcps } from '../../features/agents/newAgentFields';
+import { readThen } from '../../hooks/useRead';
 import { Toggle } from '../../components/Toggle';
 import { Button } from '../../components/Button';
 import { Tooltip } from '../../components/Tooltip';
@@ -174,8 +176,6 @@ function LocalNewAgentPage({ request }: { request: NewAgentRequest }) {
   // The level the current quick template filled in, so another template (or None) takes it back
   // unless the person changed it since (#2999).
   const templateAccess = useRef<AccessLevel | null>(null);
-  const [mcpCatalog, setMcpCatalog] = useState<McpCatalogEntry[]>([]);
-  const [selectedMcps, setSelectedMcps] = useState<string[]>([]);
   const [mission, setMission] = useState('');
   const [parentAgentId, setParentAgentId] = useState('');
   // A quick agent can start from a template (D25). It stays a quick agent: the
@@ -223,8 +223,8 @@ function LocalNewAgentPage({ request }: { request: NewAgentRequest }) {
     (durable ? nameRef.current : missionRef.current)?.focus();
   }, [durable]);
 
-  // Per project: git (the worktree row), the MCP catalog and its defaults.
   const projectPath = project?.path;
+  const mcps = useProjectMcps(projectPath);
 
   /**
    * A template fills in the CLI, model and Access it sets. Each can still be changed.
@@ -257,27 +257,13 @@ function LocalNewAgentPage({ request }: { request: NewAgentRequest }) {
     if (durable && quickTemplateId) pickQuickTemplate(null);
   }, [durable]);
   useEffect(() => {
-    if (!projectPath) return;
-    let cancelled = false;
+    if (!projectPath) return undefined;
     setIsGit(null);
     setParentAgentId('');
     setOrchestrator('');
     setModel('default');
-    window.clubhouse.project.checkGit(projectPath)
-      .then((git: boolean) => { if (!cancelled) setIsGit(!!git); })
-      .catch(() => { if (!cancelled) setIsGit(false); });
-    Promise.all([
-      window.clubhouse.project.readMcpCatalog(projectPath),
-      window.clubhouse.project.readDefaultMcps(projectPath),
-    ]).then(([catalog, defaults]) => {
-      if (cancelled) return;
-      setMcpCatalog(catalog || []);
-      setSelectedMcps(defaults || []);
-    }).catch(() => {
-      // telemetry-exempt: no catalog means the MCP row stays hidden, as in AddAgentDialog
-      if (!cancelled) { setMcpCatalog([]); setSelectedMcps([]); }
-    });
-    return () => { cancelled = true; };
+    // Git decides the worktree row.
+    return readThen(() => window.clubhouse.project.checkGit(projectPath), (git) => setIsGit(!!git), () => setIsGit(false));
   }, [projectPath]);
 
   const resolvedModel = model === 'custom' ? customModel.trim() : model;
@@ -422,7 +408,7 @@ function LocalNewAgentPage({ request }: { request: NewAgentRequest }) {
           useWorktree: !!isGit && useWorktree,
           orchestrator: resolvedOrchestrator,
           access,
-          mcpIds: selectedMcps.length > 0 ? selectedMcps : undefined,
+          mcpIds: mcps.selected.length > 0 ? mcps.selected : undefined,
           clubhouseFeatures: clubhouseFeatures ? undefined : false,
         },
         { onError: (message, createdAgentId) => failed(createdAgentId
@@ -726,10 +712,7 @@ function LocalNewAgentPage({ request }: { request: NewAgentRequest }) {
             onChange={(e) => { setOrchestrator(e.target.value); setModel('default'); }}
             className={`${selectClass} w-40 disabled:opacity-60 disabled:cursor-not-allowed`}
           >
-            {(parent && !effectiveOrchestrators.some((o) => o.id === runOrchestrator) ? [...effectiveOrchestrators, ...allOrchestrators.filter((o) => o.id === runOrchestrator)] : effectiveOrchestrators).map((o) => {
-              const a = availability[o.id];
-              return <option key={o.id} value={o.id}>{o.displayName}{a && !a.available ? ' (not found)' : ''}</option>;
-            })}
+            <CliOptions clis={parent && !effectiveOrchestrators.some((o) => o.id === runOrchestrator) ? [...effectiveOrchestrators, ...allOrchestrators.filter((o) => o.id === runOrchestrator)] : effectiveOrchestrators} />
           </select>
           <select
             aria-label="Model"
@@ -778,15 +761,15 @@ function LocalNewAgentPage({ request }: { request: NewAgentRequest }) {
           />
         </Row>}
 
-        {durable && !isManaged && mcpCatalog.length > 0 && (
-          <Row label="MCP servers" top help={`Project defaults from the MCP catalog, ${selectedMcps.length} of ${mcpCatalog.length}.`}>
+        {durable && !isManaged && mcps.catalog.length > 0 && (
+          <Row label="MCP servers" top help={`Project defaults from the MCP catalog, ${mcps.selected.length} of ${mcps.catalog.length}.`}>
             <div className="w-[288px] max-h-32 overflow-y-auto rounded-md border border-surface-1 bg-ctp-crust p-1.5 grid grid-cols-2 gap-x-2">
-              {mcpCatalog.map((entry) => (
+              {mcps.catalog.map((entry) => (
                 <label key={entry.id} className="h-6 flex items-center gap-1.5 text-xs text-ctp-text cursor-pointer" title={entry.description}>
                   <input
                     type="checkbox"
-                    checked={selectedMcps.includes(entry.id)}
-                    onChange={() => setSelectedMcps((prev) => (prev.includes(entry.id) ? prev.filter((m) => m !== entry.id) : [...prev, entry.id]))}
+                    checked={mcps.selected.includes(entry.id)}
+                    onChange={() => mcps.toggle(entry.id)}
                     className="w-3.5 h-3.5 accent-ctp-accent"
                   />
                   <span className="truncate">{entry.name}</span>

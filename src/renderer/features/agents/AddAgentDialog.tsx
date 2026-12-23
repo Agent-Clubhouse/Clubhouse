@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { generateDurableName, AGENT_COLORS } from '../../../shared/name-generator';
 import { validateAgentGitName } from '../../../shared/agent-name';
 import { useModelOptions } from '../../hooks/useModelOptions';
@@ -8,9 +8,9 @@ import { newAgentOrchestrator } from './effective-orchestrator';
 import { useEffectiveOrchestrators } from '../../hooks/useEffectiveOrchestrators';
 import { Modal } from '../../components/Modal';
 import { Spinner } from '../../components/Spinner';
-import type { McpCatalogEntry } from '../../../shared/types';
 import type { AccessLevel } from '../../../shared/agent-access';
 import { AccessSelect, accessHelp, useDefaultAccess } from './AccessSelect';
+import { CliOptions, DialogSelect, useProjectMcps } from './newAgentFields';
 
 interface Props {
   onClose: () => void;
@@ -28,8 +28,7 @@ export function AddAgentDialog({ onClose, onCreate, projectPath, error }: Props)
   // Access (#2761): the app's Default access until the person picks one.
   const defaultAccess = useDefaultAccess();
   const [pickedAccess, setPickedAccess] = useState<AccessLevel | null>(null);
-  const [mcpCatalog, setMcpCatalog] = useState<McpCatalogEntry[]>([]);
-  const [selectedMcps, setSelectedMcps] = useState<string[]>([]);
+  const mcps = useProjectMcps(projectPath);
   const allOrchestrators = useOrchestratorStore((s) => s.allOrchestrators);
   const availability = useOrchestratorStore((s) => s.availability);
   const { effectiveOrchestrators: enabledOrchestrators } = useEffectiveOrchestrators();
@@ -44,27 +43,13 @@ export function AddAgentDialog({ onClose, onCreate, projectPath, error }: Props)
   // A CLI without permission support starts at Ask first.
   const access: AccessLevel = supportsPermissions ? pickedAccess ?? defaultAccess : 'ask';
 
-  useEffect(() => {
-    if (!projectPath) return;
-    Promise.all([
-      window.clubhouse.project.readMcpCatalog(projectPath),
-      window.clubhouse.project.readDefaultMcps(projectPath),
-    ]).then(([catalog, defaults]) => {
-      setMcpCatalog(catalog || []);
-      setSelectedMcps(defaults || []);
-    }).catch(() => {
-      // MCP catalog load failed — leave defaults (empty catalog, no selected MCPs)
-    });
-  }, [projectPath]);
-
   // With a worktree the name becomes a folder and a git branch, so it must be strict.
   const nameProblem = useWorktree && name.trim() ? validateAgentGitName(name.trim(), 'folder') : null;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim() || nameProblem) return;
-    const mcps = selectedMcps.length > 0 ? selectedMcps : undefined;
-    onCreate(name.trim(), color, model, useWorktree, orchestrator, access, mcps);
+    onCreate(name.trim(), color, model, useWorktree, orchestrator, access, mcps.selected.length > 0 ? mcps.selected : undefined);
   };
 
   return (
@@ -125,48 +110,35 @@ export function AddAgentDialog({ onClose, onCreate, projectPath, error }: Props)
             </div>
           </label>
 
-          <label className="block mb-3">
-            <span className="text-xs text-ctp-subtext0 uppercase tracking-wider">Model</span>
-            {modelsLoading ? (
+          {modelsLoading ? (
+            <label className="block mb-3">
+              <span className="text-xs text-ctp-subtext0 uppercase tracking-wider">Model</span>
               <div className="mt-1 w-full bg-surface-0 border border-surface-2 rounded px-3 py-1.5 text-sm
                 text-ctp-subtext0 flex items-center gap-2">
                 <Spinner size="xs" />
                 Loading models…
               </div>
-            ) : (
-              <select
-                value={model}
-                onChange={(e) => setModel(e.target.value)}
-                className="mt-1 w-full bg-surface-0 border border-surface-2 rounded px-3 py-1.5 text-sm
-                  text-ctp-text focus-ring"
-              >
-                {MODEL_OPTIONS.map((opt) => (
-                  <option key={opt.id} value={opt.id}>{opt.label}</option>
-                ))}
-              </select>
-            )}
-          </label>
+            </label>
+          ) : (
+            <DialogSelect label="Model" value={model} onChange={setModel}>
+              {MODEL_OPTIONS.map((opt) => (
+                <option key={opt.id} value={opt.id}>{opt.label}</option>
+              ))}
+            </DialogSelect>
+          )}
 
-          <label className="block mb-3">
-            <span className="text-xs text-ctp-subtext0 uppercase tracking-wider">Runs on</span>
-            <select
-              value={orchestrator}
-              onChange={(e) => { setOrchestrator(e.target.value); setModel('default'); }}
-              className="mt-1 w-full bg-surface-0 border border-surface-2 rounded px-3 py-1.5 text-sm
-                text-ctp-text focus-ring"
-            >
-              {enabledOrchestrators.map((o) => {
-                const avail = availability[o.id];
-                const suffix = avail && !avail.available ? ' (not found)' : '';
-                return <option key={o.id} value={o.id}>{o.displayName}{suffix}</option>;
-              })}
-            </select>
-            {selectedAvail && !selectedAvail.available && (
+          <DialogSelect
+            label="Runs on"
+            value={orchestrator}
+            onChange={(id) => { setOrchestrator(id); setModel('default'); }}
+            after={selectedAvail && !selectedAvail.available && (
               <p className="mt-1 text-xs text-status-warning">
                 ⚠ {selectedAvail.error || 'CLI not found — agent may fail to start'}
               </p>
             )}
-          </label>
+          >
+            <CliOptions clis={enabledOrchestrators} />
+          </DialogSelect>
 
           <label className="flex items-center gap-2 mb-3 cursor-pointer">
             <input
@@ -197,20 +169,16 @@ export function AddAgentDialog({ onClose, onCreate, projectPath, error }: Props)
             </p>
           </div>
 
-          {mcpCatalog.length > 0 && (
+          {mcps.catalog.length > 0 && (
             <div className="mb-4">
               <span className="text-xs text-ctp-subtext0 uppercase tracking-wider block mb-1.5">MCPs</span>
               <div className="grid grid-cols-2 gap-1 max-h-32 overflow-y-auto rounded border border-surface-2 p-2 bg-surface-0">
-                {mcpCatalog.map((entry) => (
+                {mcps.catalog.map((entry) => (
                   <label key={entry.id} className="flex items-center gap-2 py-0.5 cursor-pointer">
                     <input
                       type="checkbox"
-                      checked={selectedMcps.includes(entry.id)}
-                      onChange={() => {
-                        setSelectedMcps((prev) =>
-                          prev.includes(entry.id) ? prev.filter((m) => m !== entry.id) : [...prev, entry.id]
-                        );
-                      }}
+                      checked={mcps.selected.includes(entry.id)}
+                      onChange={() => mcps.toggle(entry.id)}
                       className="w-3.5 h-3.5 rounded border-surface-2 bg-surface-0 text-ctp-accent focus:ring-ctp-accent"
                     />
                     <span className="text-xs text-ctp-text truncate" title={entry.description}>
