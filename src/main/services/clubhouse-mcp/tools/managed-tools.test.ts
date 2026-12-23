@@ -1895,6 +1895,7 @@ describe('the project and agent a call names are the ones its permission was che
   });
 
   it('keeps an approved creation on the project the person was shown, and creates once', async () => {
+    const createDurable = vi.spyOn(setupAgentConfig, 'createDurable');
     grantMock.granted = false;
     await updateAgentGrantChanges('dispatcher', () => ({ changes: [{ action: 'agent.create', target: { kind: 'any' }, mode: 'ask' }] }));
     try {
@@ -1918,6 +1919,7 @@ describe('the project and agent a call names are the ones its permission was che
       expect(state.agents.size).toBe(1);
       expect((await call('create_managed_agent', { ...args, project: 'Renamed' })).json.status).toBe('needs_approval');
       expect(state.agents.size).toBe(1);
+      expect(createDurable.mock.calls.map(([projectPath, name]) => [projectPath, name])).toEqual([['/first', 'fresh']]);
     } finally {
       await updateAgentGrantChanges('dispatcher', () => undefined);
     }
@@ -1932,6 +1934,7 @@ describe('the project and agent a call names are the ones its permission was che
     ['get_agent_activation', {}],
     ['preview_agent_setup', {}],
     ['discover_agent_assets', {}],
+    ['import_agent_asset', { candidateId: 'x', mode: 'copy' }],
   ];
 
   it.each([...everyAgentTool, ['set_agent_setup', { blocks: [], skills: [], mcps: [] }] as [string, Record<string, unknown>]])('%s refuses a name two agents in the project share', async (name, extra) => {
