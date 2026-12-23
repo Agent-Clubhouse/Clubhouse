@@ -44,17 +44,10 @@ export function createThemeAPI(ctx: PluginContext): ThemeAPI {
       return disposable;
     },
     getColor(token: string): string | null {
-      const info = buildThemeInfo();
       // Support dotted notation: 'hljs.keyword', 'terminal.red', or plain 'accent'
-      if (token.startsWith('hljs.')) {
-        const key = token.slice(5);
-        return (info.hljs as Record<string, string>)[key] ?? null;
-      }
-      if (token.startsWith('terminal.')) {
-        const key = token.slice(9);
-        return (info.terminal as Record<string, string>)[key] ?? null;
-      }
-      return (info.colors as Record<string, string>)[token] ?? null;
+      const part = (['hljs', 'terminal'] as const).find((name) => token.startsWith(`${name}.`));
+      const colors = buildThemeInfo()[part ?? 'colors'] as Record<string, string>;
+      return colors[part ? token.slice(part.length + 1) : token] ?? null;
     },
   };
 }
