@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { readThen } from '../../hooks/useRead';
+import { errorText } from '../../../shared/error-text';
 import { AGENT_COLORS } from '../../../shared/name-generator';
 import {
   REMOTE_APP_SETTING_DEFINITIONS,
@@ -15,23 +16,13 @@ import { Toggle } from '../../components/Toggle';
 import { SettingsField, SettingsSelect, settingsError, settingsHelp, settingsInput } from './SettingsLayout';
 import { TelemetryConfirmDialog } from './TelemetryConfirmDialog';
 
-export interface RemoteAppSettingsController {
-  settings: RemoteAppSettings | null;
-  error: string;
-  busy: boolean;
-  confirmation: { patch: RemoteAppSettingsPatch; result: NonNullable<RemoteAppSettings['result']> } | null;
-  reload: () => void;
-  write: (row: RemoteAppSetting, value: RemoteSettingValue) => void;
-  change: (patch: RemoteAppSettingsPatch) => Promise<void>;
-  confirmTelemetry: (acknowledgements: NonNullable<Extract<RemoteAppSettingsPatch, { key: RemoteAppSettingKey }>['acknowledgements']>) => void;
-  cancelConfirmation: () => void;
-}
+export type RemoteAppSettingsController = ReturnType<typeof useRemoteAppSettings>;
 
 /**
  * Shared state hook for reading and patching /api/v1/app/settings on a paired computer.
  * Preserves the exact non-retry readback invariant of the former paired-computer settings panel.
  */
-export function useRemoteAppSettings(fingerprint: string, hostName: string, connected: boolean, generation = 0): RemoteAppSettingsController {
+export function useRemoteAppSettings(fingerprint: string, hostName: string, connected: boolean, generation = 0) {
   const [settings, setSettings] = useState<RemoteAppSettings | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -70,25 +61,22 @@ export function useRemoteAppSettings(fingerprint: string, hostName: string, conn
         setError(value.result.message ?? `The host refused this change on ${hostName}.`);
       }
     } catch (failure) {
-      const committed = (failure instanceof Error ? failure.message : String(failure)).includes('app_settings_committed_connection_changed');
+      const committed = errorText(failure).includes('app_settings_committed_connection_changed');
+      const outcome = committed ? `The change was saved on ${hostName}, then its connection changed.` : `The change on ${hostName} was not confirmed.`;
       if (!active.current) return;
       setSettings(null);
-      setError(committed
-        ? `The change was saved on ${hostName}, then its connection changed. Reading its current settings; the change will not be retried.`
-        : `The change on ${hostName} was not confirmed. Reading its current settings; the change will not be retried.`);
+      setError(`${outcome} Reading its current settings; the change will not be retried.`);
       try {
         const current = await window.clubhouse.annexClient.getAppSettings(fingerprint);
         if (active.current) {
           setSettings(current);
-          setError(committed
-            ? `The change was saved on ${hostName}, then its connection changed. Current settings were read back. No change was retried.`
-            : `The change on ${hostName} was not confirmed. Current settings were read back. No change was retried.`);
+          setError(`${outcome} Current settings were read back. No change was retried.`);
         }
       } catch {
         // telemetry-exempt: read-back failure stays visible; another write requires a fresh GET.
         if (active.current) {
           setError(committed
-            ? `The change was saved on ${hostName}, then its connection changed. Current settings could not be read; reload to inspect them.`
+            ? `${outcome} Current settings could not be read; reload to inspect them.`
             : `The change on ${hostName} was not confirmed and its current settings could not be read. Reload before trying again.`);
         }
       }
