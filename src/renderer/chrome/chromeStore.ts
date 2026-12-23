@@ -370,9 +370,7 @@ export const useChromeStore = create<ChromeState>((set, get) => {
     resizeSidebar: (delta) => {
       const { sidebarWidth, sidebarCollapsed } = get();
       if (sidebarCollapsed) return;
-      const next = clampSidebarWidth(sidebarWidth + delta);
-      if (next === sidebarWidth) return;
-      save({ sidebarWidth: next });
+      saveChanged({ sidebarWidth: clampSidebarWidth(sidebarWidth + delta) });
     },
 
     markActivity: (projectId, at = Date.now()) => projectOp({ type: 'markActivity', projectId, at }),
@@ -414,19 +412,13 @@ export const useChromeStore = create<ChromeState>((set, get) => {
 
     setProjectCollapsed: (projectId, collapsed) => {
       const current = get().collapsedProjectIds;
-      const has = current.includes(projectId);
-      if (has === collapsed) return;
-      save({ collapsedProjectIds: collapsed ? [...current, projectId] : current.filter((id) => id !== projectId) });
+      if (current.includes(projectId) !== collapsed) save({ collapsedProjectIds: toggled(current, projectId) });
     },
 
     toggleCollapseAll: (projectIds) => {
       const current = new Set(get().collapsedProjectIds);
       const allCollapsed = projectIds.length > 0 && projectIds.every((id) => current.has(id));
-      if (allCollapsed) {
-        projectIds.forEach((id) => current.delete(id));
-      } else {
-        projectIds.forEach((id) => current.add(id));
-      }
+      projectIds.forEach((id) => (allCollapsed ? current.delete(id) : current.add(id)));
       save({ collapsedProjectIds: [...current] });
     },
 
