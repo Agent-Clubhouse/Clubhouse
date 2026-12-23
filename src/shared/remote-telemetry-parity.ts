@@ -17,24 +17,14 @@ import {
   type TelemetryDestinationHealth,
   type TelemetryDestinationKind,
   type TelemetryFilterPreset,
-  type TelemetryPreviewItem,
-  type TelemetryTestReport,
 } from './telemetry/settings-types';
 import type { TelemetryLevel } from './telemetry/attributes';
 
 export const TELEMETRY_STATUS_PATH = '/api/v1/app/telemetry/status';
-export const TELEMETRY_PREVIEW_PATH = '/api/v1/app/telemetry/preview';
 export const TELEMETRY_SAVE_AZURE_PATH = '/api/v1/app/telemetry/azure';
 export const TELEMETRY_CLEAR_AZURE_PATH = '/api/v1/app/telemetry/azure/clear';
 export const TELEMETRY_SAVE_OTLP_PATH = '/api/v1/app/telemetry/otlp';
 export const TELEMETRY_CLEAR_OTLP_PATH = '/api/v1/app/telemetry/otlp/clear';
-export const TELEMETRY_FILTER_PATH = '/api/v1/app/telemetry/filter';
-export const TELEMETRY_ADVANCED_PATH = '/api/v1/app/telemetry/advanced';
-export const TELEMETRY_TEST_PATH = '/api/v1/app/telemetry/test';
-export const TELEMETRY_RESET_ID_PATH = '/api/v1/app/telemetry/reset-id';
-export const TELEMETRY_CLEAR_OFFLINE_PATH = '/api/v1/app/telemetry/clear-offline';
-export const TELEMETRY_DELETE_LOCAL_DATA_PATH = '/api/v1/app/telemetry/delete-local-data';
-export const TELEMETRY_RESUME_PATH = '/api/v1/app/telemetry/resume';
 
 /** UTF-8 byte caps matching local IPC limits; HTTP body caps cover 6x JSON escaping. */
 export const MAX_AZURE_CONNECTION_STRING_BYTES = 4096;
@@ -141,26 +131,4 @@ export interface RemoteTelemetryOtlpHeaderInput {
 export interface RemoteTelemetryOtlpConfigInput {
   endpoint: string;
   headers: RemoteTelemetryOtlpHeaderInput[];
-}
-
-export interface RemoteTelemetryStatusResponse {
-  status: RemoteTelemetryStatus;
-}
-
-export interface RemoteTelemetryPreviewResponse {
-  items: TelemetryPreviewItem[];
-  truncated?: boolean;
-}
-
-export type RemoteTelemetryTestResponse = TelemetryTestReport;
-
-export interface RemoteTelemetryFilterInput {
-  destination: TelemetryDestinationKind;
-  level: TelemetryLevel;
-  preset: TelemetryFilterPreset;
-}
-
-export interface RemoteTelemetryAdvancedInput {
-  sampleRate?: number;
-  otlpTemporality?: OtlpTemporality;
 }
