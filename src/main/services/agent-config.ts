@@ -600,35 +600,19 @@ export function normalizeHelperFields(agents: DurableAgentConfig[]): number {
   const changed = new Set<string>();
   for (const agent of agents) {
     const record = agent as DurableAgentConfig & Record<string, unknown>;
-    if ('parentAgentId' in record && (typeof record.parentAgentId !== 'string' || !record.parentAgentId)) {
-      delete record.parentAgentId;
+    const text = (value: unknown) => typeof value === 'string' && value !== '';
+    const dropUnless = (valid: boolean, field: string) => {
+      if (valid || !(field in record)) return;
+      delete record[field];
       changed.add(agent.id);
-    }
-    if ('disposable' in record && record.disposable !== true) {
-      delete record.disposable;
-      changed.add(agent.id);
-    }
-    if ('disposedAt' in record && (typeof record.disposedAt !== 'string' || !record.disposedAt)) {
-      delete record.disposedAt;
-      changed.add(agent.id);
-    }
-    if ('handoff' in record && !isHelperHandoff(record.handoff)) {
-      delete record.handoff;
-      changed.add(agent.id);
-    }
-    if ('pendingTask' in record && (typeof record.pendingTask !== 'string' || !record.pendingTask)) {
-      delete record.pendingTask;
-      changed.add(agent.id);
-    }
-    if ('requestedAccess' in record && !helperAccessRequest(record.requestedAccess)) {
-      delete record.requestedAccess;
-      changed.add(agent.id);
-    }
-    if ('parentProjectPath' in record
-      && (typeof record.parentProjectPath !== 'string' || !record.parentProjectPath || !record.parentAgentId)) {
-      delete record.parentProjectPath;
-      changed.add(agent.id);
-    }
+    };
+    dropUnless(text(record.parentAgentId), 'parentAgentId');
+    dropUnless(record.disposable === true, 'disposable');
+    dropUnless(text(record.disposedAt), 'disposedAt');
+    dropUnless(isHelperHandoff(record.handoff), 'handoff');
+    dropUnless(text(record.pendingTask), 'pendingTask');
+    dropUnless(!!helperAccessRequest(record.requestedAccess), 'requestedAccess');
+    dropUnless(text(record.parentProjectPath) && !!record.parentAgentId, 'parentProjectPath');
   }
   // One index for every check: it holds the records themselves, so it sees each link as it's cleared.
   const byId = new Map(agents.map((a) => [a.id, a]));
@@ -841,14 +825,9 @@ function mergeExternalAgents(
 
   const baselineIds = baseline.map((agent) => agent.id).join('\0');
   const externalIds = external.map((agent) => agent.id).join('\0');
-  if (baselineIds !== externalIds) {
-    const order = new Map(external.map((agent, index) => [agent.id, index]));
-    merged.sort((a, b) => (order.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (order.get(b.id) ?? Number.MAX_SAFE_INTEGER));
-  } else {
-    const order = new Map(local.map((agent, index) => [agent.id, index]));
-    merged.sort((a, b) => (order.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (order.get(b.id) ?? Number.MAX_SAFE_INTEGER));
-  }
-  return merged;
+  const ordered = baselineIds !== externalIds ? external : local;
+  const order = new Map(ordered.map((agent, index) => [agent.id, index]));
+  return merged.sort((a, b) => (order.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (order.get(b.id) ?? Number.MAX_SAFE_INTEGER));
 }
 
 function ensureConfigWatcher(projectPath: string): void {
@@ -2257,6 +2236,35 @@ function pickAudited(agent: DurableAgentConfig, catalog: Readonly<Record<string,
 /** Main-only non-image identity patch for one guarded mixed settings acceptance. */
 export interface DurableSettingsIdentityPatch { name?: string; color?: string; emoji?: string | null }
 
+/** Set an optional field, or drop it when there is nothing to keep. */
+function setOrDrop<K extends keyof DurableAgentConfig>(agent: DurableAgentConfig, key: K, value: DurableAgentConfig[K] | null | false | ''): void {
+  if (value) Object.assign(agent, { [key]: value });
+  else Reflect.deleteProperty(agent, key);
+}
+
+/** An emoji and an image icon are mutually exclusive, so an emoji drops the image. */
+function applyIdentity(agent: DurableAgentConfig, identity: DurableSettingsIdentityPatch): void {
+  if (identity.name !== undefined) agent.name = identity.name;
+  if (identity.color !== undefined) agent.color = identity.color;
+  if (identity.emoji === undefined) return;
+  setOrDrop(agent, 'emoji', identity.emoji);
+  if (identity.emoji) delete agent.icon;
+}
+
+/** Another CLI can't resume this one's session or use its context choice (#2593). `previous` is where the saved sessions came from. */
+function forgetCliState(agent: DurableAgentConfig, previous: OrchestratorId | undefined, keepContextWindow = false): void {
+  delete agent.lastSessionId;
+  delete agent.providerTransition;
+  if (agent.contextWindow && !keepContextWindow) {
+    agent.contextWindowNotice = 'Cleared the saved context choice, because it was for another CLI.';
+    delete agent.contextWindow;
+  }
+  // Older entries don't say whose they are; after this, nothing else can tell.
+  if (previous) {
+    for (const session of agent.sessionHistory ?? []) session.orchestrator ??= previous;
+  }
+}
+
 async function updateDurableConfigInner(
   projectPath: string,
   agentId: string,
@@ -2333,12 +2341,8 @@ async function updateDurableConfigInner(
   const writtenFields = new Set([...Object.keys(updates).filter(key => updates[key as keyof DurableConfigUpdates] !== undefined),
     ...Object.keys(identity ?? {}).filter(key => identity![key as keyof DurableSettingsIdentityPatch] !== undefined), ...(orchestration ? ['orchestration'] : [])]);
   // Same synchronous acceptance as the config axes, after the original-record check.
-  if (identity?.name !== undefined) agent.name = identity.name;
-  if (identity?.color !== undefined) agent.color = identity.color;
-  if (identity?.emoji !== undefined) {
-    if (identity.emoji === null || identity.emoji === '') delete agent.emoji;
-    else { agent.emoji = identity.emoji; delete agent.icon; writtenFields.add('icon'); }
-  }
+  if (identity) applyIdentity(agent, identity);
+  if (identity?.emoji) writtenFields.add('icon');
   if (updates.quickAgentDefaults !== undefined) {
     agent.quickAgentDefaults = updates.quickAgentDefaults;
   }
@@ -2348,10 +2352,8 @@ async function updateDurableConfigInner(
     if (updates.orchestrator !== previous) {
       for (const key of ['lastSessionId', 'providerTransition', 'effort', 'routing']) writtenFields.add(key);
       if (updates.model === undefined) writtenFields.add('model');
-      // The new CLI can't resume the old one's session or run its model (#2593).
       // Every setting path comes through here: full settings, the card, the phone.
-      delete agent.lastSessionId;
-      delete agent.providerTransition;
+      forgetCliState(agent, previous, updates.contextWindow !== undefined);
       if (updates.providerMove === undefined) {
         writtenFields.add('providerMove');
         delete agent.providerMove;
@@ -2362,16 +2364,8 @@ async function updateDurableConfigInner(
         // A CLI change owns the cleared choice even if an older pending writer already cleared it.
         writtenFields.add('contextWindow'); writtenFields.add('contextWindowNotice');
       }
-      if (agent.contextWindow && updates.contextWindow === undefined) {
-        agent.contextWindowNotice = 'Cleared the saved context choice, because it was for another CLI.';
-        delete agent.contextWindow;
-      }
       delete agent.effort;
       delete agent.routing;
-      // Older entries don't say whose they are; after this, nothing else can tell.
-      if (previous) {
-        for (const session of agent.sessionHistory ?? []) session.orchestrator ??= previous;
-      }
     }
     agent.orchestrator = updates.orchestrator;
   }
@@ -2381,11 +2375,7 @@ async function updateDurableConfigInner(
   }
   if (updates.model !== undefined) {
     const modelBefore = agent.model;
-    if (updates.model && updates.model !== 'default') {
-      agent.model = updates.model;
-    } else {
-      delete agent.model;
-    }
+    setOrDrop(agent, 'model', updates.model !== 'default' && updates.model);
     // A level was checked against the old model (#2671).
     if (agent.model !== modelBefore) {
       writtenFields.add('effort'); writtenFields.add('routing');
@@ -2418,8 +2408,7 @@ async function updateDurableConfigInner(
     if (isAccessLevel(updates.access) || agent.access !== undefined || level !== current) {
       writtenFields.add('access'); writtenFields.add('freeAgentMode');
       agent.access = level;
-      if (legacyFreeAgentMode(level)) agent.freeAgentMode = true;
-      else delete agent.freeAgentMode;
+      setOrDrop(agent, 'freeAgentMode', legacyFreeAgentMode(level));
       // A person editing a helper's Access makes it the canonical ceiling for future
       // wakes and Auto reroutes, replacing any stale start_helper requestedAccess (#5260).
       if (agent.parentAgentId) {
@@ -2439,40 +2428,19 @@ async function updateDurableConfigInner(
   }
   // A quarantined session (#3240) is never the resume id again.
   if (updates.lastSessionId !== undefined && !(updates.lastSessionId && agent.quarantinedSessionIds?.includes(updates.lastSessionId))) {
-    if (updates.lastSessionId) {
-      agent.lastSessionId = updates.lastSessionId;
-    } else {
-      delete agent.lastSessionId;
-    }
+    setOrDrop(agent, 'lastSessionId', updates.lastSessionId);
   }
-  if (updates.mcpIds !== undefined) {
-    if (updates.mcpIds && updates.mcpIds.length > 0) {
-      agent.mcpIds = updates.mcpIds;
-    } else {
-      delete agent.mcpIds;
-    }
-  }
+  if (updates.mcpIds !== undefined) setOrDrop(agent, 'mcpIds', !!updates.mcpIds?.length && updates.mcpIds);
   if (updates.mcpConfigs !== undefined) {
-    if (updates.mcpConfigs && Object.keys(updates.mcpConfigs).length > 0) {
-      agent.mcpConfigs = updates.mcpConfigs;
-    } else {
-      delete agent.mcpConfigs;
-    }
+    setOrDrop(agent, 'mcpConfigs', Object.keys(updates.mcpConfigs ?? {}).length > 0 && updates.mcpConfigs);
   }
   if (updates.runtimeMode !== undefined) {
-    if (updates.runtimeMode === 'chat' || updates.runtimeMode === 'terminal') {
-      agent.runtimeMode = updates.runtimeMode;
-    } else {
-      delete agent.runtimeMode;
-    }
+    setOrDrop(agent, 'runtimeMode', (updates.runtimeMode === 'chat' || updates.runtimeMode === 'terminal') && updates.runtimeMode);
   }
   if (updates.idleSleep !== undefined) {
     const idleSleep = normalizeIdleSleep(updates.idleSleep);
-    if (idleSleep === 'inherit') {
-      delete agent.idleSleep;
-    } else {
-      agent.idleSleep = idleSleep;
-    }
+    if (idleSleep === 'inherit') delete agent.idleSleep;
+    else agent.idleSleep = idleSleep;
   }
   // The policy service has validated this patch. Commit it with the native
   // settings after the same fresh-record authorization check, in one mutation.
@@ -2624,11 +2592,8 @@ export async function updateSessionName(projectPath: string, agentId: string, se
   const session = agent.sessionHistory.find((s) => s.sessionId === sessionId);
   if (!session) return;
 
-  if (friendlyName) {
-    session.friendlyName = friendlyName;
-  } else {
-    delete session.friendlyName;
-  }
+  if (friendlyName) session.friendlyName = friendlyName;
+  else delete session.friendlyName;
 
   await writeAgents(projectPath, agents);
 }
@@ -3778,24 +3743,8 @@ async function updateDurableInner(
     { file: agentsBackupPath(projectPath), optional: true, rows: value => Array.isArray(value) && value.every(isAgentRecord) ? value : undefined },
   ], () => { const entry = configCache.get(projectPath); return !!entry && !entry.pendingFlush && !entry.dirty; }) : undefined;
   const auditBefore = pickAudited(agent, AGENT_IDENTITY_AUDIT_CATALOG);
-  if (updates.name !== undefined) agent.name = updates.name;
-  if (updates.color !== undefined) agent.color = updates.color;
-  if (updates.icon !== undefined) {
-    if (updates.icon === null || updates.icon === '') {
-      delete agent.icon;
-    } else {
-      agent.icon = updates.icon;
-    }
-  }
-  if (updates.emoji !== undefined) {
-    if (updates.emoji === null || updates.emoji === '') {
-      delete agent.emoji;
-    } else {
-      agent.emoji = updates.emoji;
-      // Emoji and image icon are mutually exclusive — clear image when emoji is set
-      delete agent.icon;
-    }
-  }
+  if (updates.icon !== undefined) setOrDrop(agent, 'icon', updates.icon);
+  applyIdentity(agent, updates);
   await writeAgents(projectPath, agents, false, undefined, undefined, { agentId, fields: [...Object.keys(updates), ...(updates.emoji ? ['icon'] : [])] }, writePrecondition);
   writePrecondition?.committed?.();
   if (cleanupIcon) { await flushAgentConfig(projectPath); await cleanupIcon(); }
@@ -3965,12 +3914,8 @@ function parseStatusLine(line: string): GitStatusFile {
 export async function getWorktreeStatus(projectPath: string, agentId: string, alsoDeletedBranches: string[] = []): Promise<WorktreeStatus> {
   const agentsById = new Map((await peekDurableConfigs(projectPath)).map((agent) => [agent.id, agent]));
   const agent = agentsById.get(agentId);
-  if (!agent) {
-    return { isValid: false, branch: '', uncommittedFiles: [], unpushedCommits: [], hasRemote: false };
-  }
-
   // Non-worktree agents have no worktree to inspect
-  if (!agent.worktreePath) {
+  if (!agent?.worktreePath) {
     return { isValid: false, branch: '', uncommittedFiles: [], unpushedCommits: [], hasRemote: false };
   }
 
@@ -4496,40 +4441,6 @@ export async function listHelpers(
   return agents.filter((a) => isLocalHelperOf(a, agentId) && (options.includeDisposed || !isDisposedAgent(a)));
 }
 
-/**
- * Make `agentId` a helper of `parentAgentId`, or a top-level agent when the
- * parent is null. Rejects self-parenting, unknown agents, cycles and disposed
- * agents on either side. `disposable` is set alongside when given; releasing
- * a helper always clears it.
- */
-async function setParentAgentGuardedInner(
-  projectPath: string,
-  agentId: string,
-  parentAgentId: string | null,
-  options: { disposable?: boolean } = {},
-): Promise<void> {
-  const { agents, agentsById } = await readAgentsEntry(projectPath);
-  const agent = agentsById.get(agentId);
-  if (!agent) throw new AgentNotFoundError();
-  if (isDisposedAgent(agent)) throw new Error('A disposed agent cannot change parent');
-  const releasing = parentAgentId === null && !!agent.parentAgentId;
-  if (parentAgentId === null) {
-    clearHelperLink(agent);
-  } else {
-    const error = parentLinkError(agents, agentId, parentAgentId);
-    if (error) throw new Error(error);
-    if (isDisposedAgent(agentsById.get(parentAgentId))) throw new Error('A disposed agent cannot be a parent');
-    agent.parentAgentId = parentAgentId;
-    delete agent.parentProjectPath;
-    if (options.disposable !== undefined) {
-      if (options.disposable) agent.disposable = true;
-      else delete agent.disposable;
-    }
-  }
-  await writeAgents(projectPath, agents);
-  if (releasing) helpersEnded([agentId]);
-}
-
 /** Parameters for atomically reassigning a helper's managing orchestrator (#5888). */
 export interface TransferHelperParentParams {
   expectedParentId: string;
@@ -4868,37 +4779,20 @@ async function setHelperStartFieldsInner(projectPath: string, agentId: string, f
   const agent = fields.reroute ? cloneAgent(existing) : existing;
   const nextAgents = fields.reroute ? agents.map((entry) => (entry === existing ? agent : entry)) : agents;
   const before = `${agent.pendingTask ?? ''}\0${agent.requestedAccess ?? ''}\0${agent.routing?.context.status ?? ''}`;
-  if (fields.pendingTask !== undefined) {
-    if (fields.pendingTask) agent.pendingTask = fields.pendingTask;
-    else delete agent.pendingTask;
-  }
-  if (fields.requestedAccess !== undefined) {
-    if (fields.requestedAccess) agent.requestedAccess = fields.requestedAccess;
-    else delete agent.requestedAccess;
-  }
+  if (fields.pendingTask !== undefined) setOrDrop(agent, 'pendingTask', fields.pendingTask);
+  if (fields.requestedAccess !== undefined) setOrDrop(agent, 'requestedAccess', fields.requestedAccess);
   let reroutedCli: OrchestratorId | undefined;
   if (fields.reroute) {
     const { orchestrator, model, effort, routing } = fields.reroute;
     const previous = agent.orchestrator;
     const cliChanged = orchestrator !== previous;
     if (cliChanged) {
-      // The new CLI can't resume the old one's session or use its context choice (#2593).
-      delete agent.lastSessionId;
-      delete agent.providerTransition;
-      if (agent.contextWindow) {
-        agent.contextWindowNotice = 'Cleared the saved context choice, because it was for another CLI.';
-        delete agent.contextWindow;
-      }
-      if (previous) {
-        for (const session of agent.sessionHistory ?? []) session.orchestrator ??= previous;
-      }
+      forgetCliState(agent, previous);
       agent.orchestrator = orchestrator;
       reroutedCli = orchestrator;
     }
-    if (model && model !== 'default') agent.model = model;
-    else delete agent.model;
-    if (effort) agent.effort = effort;
-    else delete agent.effort;
+    setOrDrop(agent, 'model', model !== 'default' && model);
+    setOrDrop(agent, 'effort', effort);
     agent.routing = structuredClone(routing);
   }
   if (fields.routingContext && agent.routing) agent.routing = { ...agent.routing, context: { status: fields.routingContext } };
@@ -5350,5 +5244,4 @@ export const deleteWithCleanupBranch = asAgentActivity(deleteWithCleanupBranchGu
 export const deleteSaveAsPatch = asAgentActivity(deleteSaveAsPatchGuardedInner);
 export const deleteForce = asAgentActivity(deleteForceGuardedInner);
 export const deleteUnregister = asAgentActivity(deleteUnregisterGuardedInner);
-export const setParentAgent = asAgentActivity(setParentAgentGuardedInner);
 export const transferHelperParent = asAgentActivity(transferHelperParentGuardedInner);
