@@ -17,7 +17,7 @@ import type { ChatHandshakeRetryResult, ChatLocalImageResult } from '../../share
 import { RICH_CHAT_CONTENT_FLAG } from '../../shared/chat';
 import { createDiagRedactor } from '../telemetry/diag-redaction';
 import { importChatImage } from './agent-runtime/chat-files';
-import type { StoreMediaCommitFence } from './agent-runtime/chat-media';
+import type { CommitFence } from '../util/open-file';
 import { retryAgentHandshake, type HandshakeRetryFence } from './agent-runtime/handshake-retry';
 import { answerWith, changing, refuse, whileAuthorized, type ParityAccess } from './annex-parity-access';
 import { bodyFields, emptyBody, invalidBody, invalidId, jsonBytes } from './annex-parity-input';
@@ -94,7 +94,7 @@ export interface AnnexChatParityLookupDeps {
 
 export interface AnnexChatParityDeps extends AnnexChatParityLookupDeps {
   isRichContentEnabled: () => boolean;
-  importChatImage: (agentId: string, src: string, commit: StoreMediaCommitFence) => Promise<ChatLocalImageResult>;
+  importChatImage: (agentId: string, src: string, commit: CommitFence) => Promise<ChatLocalImageResult>;
   retryAgentHandshake: (projectPath: string, agentId: string, fence: HandshakeRetryFence) => Promise<ChatHandshakeRetryResult>;
 }
 
