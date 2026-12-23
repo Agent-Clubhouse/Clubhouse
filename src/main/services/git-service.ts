@@ -49,19 +49,22 @@ function validateRemoteName(name: string): void {
   }
 }
 
-/** Validate an optional POSIX subfolder prefix (e.g. 'sub' or 'a/b') before passing as a git pathspec. */
-function validatePathPrefix(pathPrefix: string): void {
-  if (!pathPrefix || pathPrefix.includes('\0') || pathPrefix.includes('\\') || pathPrefix.startsWith('/') || pathPrefix.endsWith('/')) {
+/** The pathspec arguments for an optional POSIX subfolder prefix (e.g. 'sub' or 'a/b'), refusing an unsafe one. */
+function pathScopeArgs(pathPrefix: string | undefined): string[] {
+  if (!pathPrefix) return [];
+  if (pathPrefix.includes('\0') || pathPrefix.includes('\\') || pathPrefix.startsWith('/') || pathPrefix.endsWith('/')) {
     throw new Error('Invalid path prefix');
   }
   const segments = pathPrefix.split('/');
   if (segments.some((s) => !s || s === '.' || s === '..' || s.toLowerCase() === '.git')) {
     throw new Error('Invalid path prefix');
   }
+  return ['--', pathPrefix];
 }
 
-/** Whether a repo-relative git output path lies strictly inside `pathPrefix/`. */
-function matchesPathPrefix(filePath: string, pathPrefix: string): boolean {
+/** Whether a repo-relative git output path lies strictly inside `pathPrefix/`; every path does without one. */
+function matchesPathPrefix(filePath: string, pathPrefix: string | undefined): boolean {
+  if (!pathPrefix) return true;
   const unquoted = filePath.startsWith('"') ? filePath.slice(1) : filePath;
   return unquoted.startsWith(`${pathPrefix}/`);
 }
@@ -171,6 +174,9 @@ function readBlobBytes(cwd: string, oid: string): Promise<Buffer> {
     });
   });
 }
+
+const touchesSessionConfig = (filePath: string, origPath?: string): boolean =>
+  isSessionConfigPath(filePath) || (origPath !== undefined && isSessionConfigPath(origPath));
 
 const sessionGit = (cwd: string): SessionConfigGit => ({
   text: (args) => gitExec(args, cwd, undefined, 'diff', undefined, true),
@@ -515,7 +521,7 @@ function parseLogLines(raw: string): GitLogEntry[] {
 }
 
 async function readGitInfo(dirPath: string, pathPrefix?: string, coalesceReads = false): Promise<GitInfo> {
-  if (pathPrefix) validatePathPrefix(pathPrefix);
+  const scopeArgs = pathScopeArgs(pathPrefix);
   const probe = await probeGitRepo(dirPath, coalesceReads);
   if ('error' in probe) {
     return { ...emptyGitInfo(true), statusError: statusReadError(probe.error) };
@@ -525,7 +531,6 @@ async function readGitInfo(dirPath: string, pathPrefix?: string, coalesceReads =
     return emptyGitInfo(false);
   }
 
-  const scopeArgs = pathPrefix ? ['--', pathPrefix] : [];
   const literal = !!pathPrefix;
 
   // Run independent git commands in parallel
@@ -552,10 +557,10 @@ async function readGitInfo(dirPath: string, pathPrefix?: string, coalesceReads =
   const status: GitStatusFile[] = [];
   let topRoot: string | undefined;
   for (const { x, y, path: filePath, origPath: from } of parseStatusZ(statusRaw)) {
-    if (pathPrefix && !matchesPathPrefix(filePath, pathPrefix)) continue;
-    const origPath = pathPrefix && from && !matchesPathPrefix(from, pathPrefix) ? undefined : from;
+    if (!matchesPathPrefix(filePath, pathPrefix)) continue;
+    const origPath = from && !matchesPathPrefix(from, pathPrefix) ? undefined : from;
     const statusCode = `${x}${y}`.trim();
-    if (isSessionConfigPath(filePath) || (origPath !== undefined && isSessionConfigPath(origPath))) {
+    if (touchesSessionConfig(filePath, origPath)) {
       topRoot ??= await resolveRepoTopRoot(dirPath, 'status');
       const keep = await classifyStatusSessionConfigRow(topRoot, x, y, statusCode, filePath, origPath);
       if (!keep) continue;
@@ -699,17 +704,8 @@ export type GitDiffPathScope = 'repo' | 'cwd';
  * `staged`, else the working tree) contents. A run monitor passes the sha the
  * run started from, so commits the run made show in the diff.
  */
-export async function getFileDiff(
-  dirPath: string,
-  filePath: string,
-  staged: boolean,
-  base?: string,
-  /** Reads the working copy in place of a plain read, for callers that pin the path. Returns `null` when absent. Its errors propagate. */
-  readWorking?: () => Promise<string | null>,
-  /** Whether `filePath` is relative to the repository root (`'repo'`) or `dirPath` (`'cwd'`). */
-  pathScope?: GitDiffPathScope,
-): Promise<{ original: string; modified: string }> {
-  return gitOp('diff', async () => ({ value: await readFileDiff(dirPath, filePath, staged, base, readWorking, pathScope) }));
+export async function getFileDiff(...args: Parameters<typeof readFileDiff>): Promise<{ original: string; modified: string }> {
+  return gitOp('diff', async () => ({ value: await readFileDiff(...args) }));
 }
 
 async function resolveLocalDiffTarget(
@@ -743,7 +739,9 @@ async function readFileDiff(
   filePath: string,
   staged: boolean,
   base?: string,
+  /** Reads the working copy in place of a plain read, for callers that pin the path. Returns `null` when absent. Its errors propagate. */
   readWorking?: () => Promise<string | null>,
+  /** Whether `filePath` is relative to the repository root (`'repo'`) or `dirPath` (`'cwd'`). */
   pathScope?: GitDiffPathScope,
 ): Promise<{ original: string; modified: string }> {
   validateFilePath(filePath);
@@ -761,8 +759,8 @@ async function readFileDiff(
     const modifiedRaw = staged ? await readSessionConfigIndexBlob(target.gitCwd, target.repoRel)
       : readWorking ? await readWorking()
         : await readSessionConfigWorkingBlob(target.workRoot, target.repoRel);
-    const reconciled = reconcileSessionConfigDiffOrThrow(target.repoRel, originalRaw, modifiedRaw);
-    return { original: reconciled.original, modified: reconciled.modified };
+    const { original, modified } = reconcileSessionConfigDiffOrThrow(target.repoRel, originalRaw, modifiedRaw);
+    return { original, modified };
   }
 
   const original = await showText(`${ref}:${target.repoRel}`, target.gitCwd);
@@ -870,10 +868,9 @@ export async function getLog(
   offset: number = 0,
   pathPrefix?: string,
 ): Promise<GitLogEntry[]> {
-  if (pathPrefix) validatePathPrefix(pathPrefix);
+  const scopeArgs = pathScopeArgs(pathPrefix);
   const safeLimit = Math.max(1, Math.min(limit, 500));
   const safeOffset = Math.max(0, offset);
-  const scopeArgs = pathPrefix ? ['--', pathPrefix] : [];
   const raw = await run(
     ['log', '--format=%H|||%h|||%s|||%an|||%ar', `-${safeLimit}`, `--skip=${safeOffset}`, '-M', ...scopeArgs],
     dirPath,
@@ -905,8 +902,7 @@ function* nameStatusRecords(raw: string): Generator<{ status: string; path: stri
 
 async function readCommit(dirPath: string, hash: string, pathPrefix?: string): Promise<GitCommitDetail> {
   validateCommitHash(hash);
-  if (pathPrefix) validatePathPrefix(pathPrefix);
-  const scopeArgs = pathPrefix ? ['--', pathPrefix] : [];
+  const scopeArgs = pathScopeArgs(pathPrefix);
   const { value } = await runResultDetailed(
     ['diff-tree', '--root', '--no-commit-id', '--name-status', '-r', '-M', '-z', hash, ...scopeArgs],
     dirPath,
@@ -920,20 +916,17 @@ async function readCommit(dirPath: string, hash: string, pathPrefix?: string): P
   if (!value.ok) return { hash, files: [], unreadable: true };
   const rawFiles: GitCommitFileEntry[] = [];
   for (const { status, origPath, path: filePath } of nameStatusRecords(value.message)) {
-    if (pathPrefix && !matchesPathPrefix(filePath, pathPrefix)) continue;
+    if (!matchesPathPrefix(filePath, pathPrefix)) continue;
     if (origPath === undefined) {
       rawFiles.push({ status, path: filePath });
-    } else if (pathPrefix && origPath && !matchesPathPrefix(origPath, pathPrefix)) {
+    } else if (origPath && !matchesPathPrefix(origPath, pathPrefix)) {
       rawFiles.push({ status: 'A', path: filePath });
     } else {
       rawFiles.push({ status, origPath, path: filePath });
     }
   }
 
-  const hasSessionConfig = rawFiles.some(
-    (entry) => isSessionConfigPath(entry.path) || (entry.origPath !== undefined && isSessionConfigPath(entry.origPath)),
-  );
-  if (!hasSessionConfig) return { hash, files: rawFiles };
+  if (!rawFiles.some((entry) => touchesSessionConfig(entry.path, entry.origPath))) return { hash, files: rawFiles };
 
   const topRoot = await resolveRepoTopRoot(dirPath, 'show_commit');
   const files: GitCommitFileEntry[] = [];
@@ -964,19 +957,11 @@ async function readCommit(dirPath: string, hash: string, pathPrefix?: string): P
  * Get the diff of a single file within a specific commit.
  * Returns the before/after content for use in a diff editor.
  */
-export async function getCommitFileDiff(
-  dirPath: string,
-  hash: string,
-  filePath: string,
-): Promise<{ original: string; modified: string }> {
-  return gitOp('diff', async () => ({ value: await readCommitFileDiff(dirPath, hash, filePath) }));
+export async function getCommitFileDiff(...args: Parameters<typeof readCommitFileDiff>): Promise<{ original: string; modified: string }> {
+  return gitOp('diff', async () => ({ value: await readCommitFileDiff(...args) }));
 }
 
-async function readCommitFileDiff(
-  dirPath: string,
-  hash: string,
-  filePath: string,
-): Promise<{ original: string; modified: string }> {
+async function readCommitFileDiff(dirPath: string, hash: string, filePath: string): Promise<{ original: string; modified: string }> {
   validateCommitHash(hash);
   validateFilePath(filePath);
   const repoRel = normalizeGitRelPath(filePath);
@@ -985,8 +970,8 @@ async function readCommitFileDiff(
     const topRoot = await resolveRepoTopRoot(dirPath, 'diff');
     const originalRaw = await readSessionConfigTreeBlob(topRoot, `${hash}^`, repoRel);
     const modifiedRaw = await readSessionConfigTreeBlob(topRoot, hash, repoRel);
-    const reconciled = reconcileSessionConfigDiffOrThrow(repoRel, originalRaw, modifiedRaw);
-    return { original: reconciled.original, modified: reconciled.modified };
+    const { original, modified } = reconcileSessionConfigDiffOrThrow(repoRel, originalRaw, modifiedRaw);
+    return { original, modified };
   }
 
   const original = await showText(`${hash}^:${repoRel}`, dirPath);
@@ -1194,22 +1179,20 @@ async function untrackedEntry(root: string, rootReal: string, relPath: string, b
     if (stat.isSymbolicLink()) return none;
     const real = await fs.promises.realpath(full);
     if (real !== rootReal && !real.startsWith(rootReal + path.sep)) return none;
-    if (!stat.isFile() || stat.size > UNTRACKED_MAX_BYTES) {
-      return { path: relPath, added: 0, removed: 0, binary: stat.isFile() };
-    }
+    if (!stat.isFile() || stat.size > UNTRACKED_MAX_BYTES) return { ...none, binary: stat.isFile() };
     const cached = untrackedCache.get(full);
     if (cached && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) {
-      return { path: relPath, added: cached.added, removed: 0, binary: cached.binary };
+      return { ...none, added: cached.added, binary: cached.binary };
     }
-    if (budget.reads <= 0) return { path: relPath, added: 0, removed: 0, binary: false };
+    if (budget.reads <= 0) return none;
     budget.reads--;
     const { added, binary } = countUntrackedLines(await fs.promises.readFile(full));
     if (untrackedCache.size >= UNTRACKED_CACHE_MAX) untrackedCache.delete(untrackedCache.keys().next().value as string);
     untrackedCache.set(full, { size: stat.size, mtimeMs: stat.mtimeMs, added, binary });
-    return { path: relPath, added, removed: 0, binary };
+    return { ...none, added, binary };
   } catch {
     // telemetry-exempt: the file vanished or is unreadable; list it without counts.
-    return { path: relPath, added: 0, removed: 0, binary: false };
+    return none;
   }
 }
 
@@ -1223,20 +1206,19 @@ async function untrackedEntry(root: string, rootReal: string, relPath: string, b
 export async function getDiffNumstat(dirPath: string, base?: string, pathPrefix?: string, coalesceReads = false): Promise<GitNumstatEntry[]> {
   const ref = base || 'HEAD';
   if (ref.startsWith('-') || ref.includes('\0')) return [];
-  if (pathPrefix) validatePathPrefix(pathPrefix);
+  const scopeArgs = pathScopeArgs(pathPrefix);
   try {
     // Run from the top level so ls-files and diff both report root-relative paths.
     const root = (await gitExec(['rev-parse', '--show-toplevel'], dirPath, undefined, 'diff_numstat', undefined, false, coalesceReads)).trim();
     if (!root) return [];
     const diffArgs = ['diff', '--numstat', '-z', '--no-renames', ref, '--', ...(pathPrefix ? [pathPrefix] : [])];
-    const untrackedArgs = ['ls-files', '--others', '--exclude-standard', '-z', ...(pathPrefix ? ['--', pathPrefix] : [])];
+    const untrackedArgs = ['ls-files', '--others', '--exclude-standard', '-z', ...scopeArgs];
     const literal = !!pathPrefix;
     const [diffRaw, untrackedRaw] = await Promise.all([
       gitExec(diffArgs, root, undefined, 'diff_numstat', NUMSTAT_MAX_BUFFER, literal, coalesceReads),
       gitExec(untrackedArgs, root, undefined, 'diff_numstat', NUMSTAT_MAX_BUFFER, literal, coalesceReads),
     ]);
-    const parsed = parseNumstatZ(diffRaw);
-    const rawEntries = pathPrefix ? parsed.filter((e) => matchesPathPrefix(e.path, pathPrefix)) : parsed;
+    const rawEntries = parseNumstatZ(diffRaw).filter((e) => matchesPathPrefix(e.path, pathPrefix));
     const seen = new Set(rawEntries.map((e) => e.path));
     const entries: GitNumstatEntry[] = [];
     for (const entry of rawEntries) {
@@ -1254,7 +1236,7 @@ export async function getDiffNumstat(dirPath: string, base?: string, pathPrefix?
     }
     const untracked = untrackedRaw
       .split('\0')
-      .filter((p) => p && !seen.has(p) && (!pathPrefix || matchesPathPrefix(p, pathPrefix)))
+      .filter((p) => p && !seen.has(p) && matchesPathPrefix(p, pathPrefix))
       .slice(0, UNTRACKED_MAX_FILES);
     const budget = { reads: UNTRACKED_MAX_READS };
     const rootReal = untracked.length ? await fs.promises.realpath(root) : root;
@@ -1359,7 +1341,7 @@ export function getBranchChanges(dirPath: string, base?: string, counts = false,
 
 /** `counts` also reads how many commits the branch has and how many files are uncommitted (the review and project page). */
 async function readBranchChanges(dirPath: string, base: string | undefined, counts: boolean, pathPrefix: string | undefined, coalesceReads: boolean): Promise<BranchChanges> {
-  if (pathPrefix) validatePathPrefix(pathPrefix);
+  const scopeArgs = pathScopeArgs(pathPrefix);
   const op: GitOp = 'branch_changes';
   const root = await tryGitExec(['rev-parse', '--show-toplevel'], dirPath, op, false, coalesceReads);
   if (!root) return { available: false, files: [] };
@@ -1368,7 +1350,6 @@ async function readBranchChanges(dirPath: string, base: string | undefined, coun
   const branch = head && head !== 'HEAD' ? head : (await tryGitExec(['rev-parse', '--short', 'HEAD'], root, op, false, coalesceReads)) ?? undefined;
   const resolved = await resolveMergeBase(root, base, coalesceReads);
   if (!resolved) return { available: true, branch, files: [], noBase: true };
-  const scopeArgs = pathPrefix ? ['--', pathPrefix] : [];
   const literal = !!pathPrefix;
   const [numstat, nameStatus] = await Promise.all([
     getDiffNumstat(root, resolved.sha, pathPrefix, coalesceReads),
@@ -1376,7 +1357,7 @@ async function readBranchChanges(dirPath: string, base: string | undefined, coun
   ]);
   const statuses = parseNameStatusZ(nameStatus);
   const files: ChangedFile[] = numstat
-    .filter((e) => !pathPrefix || matchesPathPrefix(e.path, pathPrefix))
+    .filter((e) => matchesPathPrefix(e.path, pathPrefix))
     .map((e) => ({ path: e.path, status: statuses.get(e.path) ?? 'added', additions: e.added, deletions: e.removed, binary: e.binary }))
     .sort((a, b) => a.path.localeCompare(b.path));
   const out: BranchChanges = { available: true, branch, base: resolved.name, mergeBase: resolved.sha, files };
@@ -1388,8 +1369,8 @@ async function readBranchChanges(dirPath: string, base: string | undefined, coun
     out.ahead = Number(ahead) || 0;
     let uncommitted = 0;
     for (const { x, y, path: rel, origPath: origRel } of parseStatusZ(dirty)) {
-      if (pathPrefix && !matchesPathPrefix(rel, pathPrefix)) continue;
-      if (isSessionConfigPath(rel) || (origRel !== undefined && isSessionConfigPath(origRel))) {
+      if (!matchesPathPrefix(rel, pathPrefix)) continue;
+      if (touchesSessionConfig(rel, origRel)) {
         const keep = await classifyStatusSessionConfigRow(root, x, y, `${x}${y}`.trim(), rel, origRel);
         if (!keep) continue;
       }
@@ -1402,14 +1383,13 @@ async function readBranchChanges(dirPath: string, base: string | undefined, coun
 
 /** The branch's own commits since it left the main line, newest first (the Changes review). */
 export async function getBranchLog(dirPath: string, base?: string, limit = 100, pathPrefix?: string): Promise<GitLogEntry[]> {
-  if (pathPrefix) validatePathPrefix(pathPrefix);
+  const scopeArgs = pathScopeArgs(pathPrefix);
   const op: GitOp = 'branch_log';
   const root = await tryGitExec(['rev-parse', '--show-toplevel'], dirPath, op);
   if (!root) return [];
   const resolved = await resolveMergeBase(root, base);
   if (!resolved) return [];
   const n = Math.max(1, Math.min(500, Math.floor(limit)));
-  const scopeArgs = pathPrefix ? ['--', pathPrefix] : [];
   const raw = await gitExec(['log', `-${n}`, '--format=%H%x1f%h%x1f%s%x1f%an%x1f%ar%x1e', `${resolved.sha}..HEAD`, ...scopeArgs], root, undefined, op, undefined, !!pathPrefix);
   return raw.split('\x1e').map((r) => r.trim()).filter(Boolean).map((r) => {
     const [hash, shortHash, subject, author, date] = r.split('\x1f');

@@ -110,7 +110,7 @@ import * as annexSettings from './annex-settings';
 import * as headlessTerminal from './pty-headless-terminal';
 import { appLog } from './log-service';
 import { logFailure } from './log-failure';
-import { backoff, socketLiveness } from './timing';
+import { backoff, pendingCall, socketLiveness } from './timing';
 
 import { parseRemoteAgentState, REMOTE_AGENT_OBSERVATION_VERSION, publishRemoteAgentEvent } from './remote-agent-event-feed';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
@@ -2195,7 +2195,11 @@ function disconnectSatellite(sat: SatelliteConnectionInternal): void {
 // ---------------------------------------------------------------------------
 
 /** Replaces a discovery socket that couldn't start, after a pause. */
-let rediscoverTimer: ReturnType<typeof setTimeout> | null = null;
+const rediscovery = pendingCall(() => {
+  if (!bonjourBrowser) return; // stopped meanwhile
+  stopDiscovery();
+  startDiscovery();
+});
 let discoveryController: AbortController | null = null;
 const MDNS_RESTART_DELAY_MS = 30_000;
 
@@ -2211,14 +2215,7 @@ function startDiscovery(): void {
   try {
     // Socket errors are logged, never thrown (#1921).
     bonjourInstance = createBonjour('discover', ({ fatal }) => {
-      if (!fatal || rediscoverTimer) return;
-      rediscoverTimer = setTimeout(() => {
-        rediscoverTimer = null;
-        if (!bonjourBrowser) return; // stopped meanwhile
-        stopDiscovery();
-        startDiscovery();
-      }, MDNS_RESTART_DELAY_MS);
-      rediscoverTimer.unref?.();
+      if (fatal) rediscovery.start(MDNS_RESTART_DELAY_MS);
     });
     bonjourBrowser = bonjourInstance.find({ type: 'clubhouse-annex' }, async (service) => {
       if (controller.signal.aborted || !discoveryAllowed()) return;
@@ -2341,7 +2338,7 @@ function startDiscovery(): void {
 function stopDiscovery(): void {
   discoveryController?.abort();
   discoveryController = null;
-  if (rediscoverTimer) { clearTimeout(rediscoverTimer); rediscoverTimer = null; }
+  rediscovery.clear();
   if (bonjourBrowser) {
     stopMdnsPart('core:annex-client', 'Failed to stop Bonjour browser', () => bonjourBrowser.stop());
     bonjourBrowser = null;

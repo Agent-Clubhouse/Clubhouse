@@ -342,27 +342,19 @@ class BulletinBoard {
   private async appendMessage(sender: string, topic: string, body: string, housekeeping: boolean, seq?: number, id?: string, senderAddress?: string, urgent?: boolean): Promise<BulletinMessage> {
     await this.ensureLoaded();
 
-    if (Buffer.byteLength(body, 'utf-8') > MAX_BODY_BYTES) {
+    const refuse = (message: string): never => {
       recordBulletinPost('rejected');
-      throw new Error(`Message body exceeds ${MAX_BODY_BYTES} byte limit`);
-    }
+      throw new Error(message);
+    };
+    if (Buffer.byteLength(body, 'utf-8') > MAX_BODY_BYTES) refuse(`Message body exceeds ${MAX_BODY_BYTES} byte limit`);
 
     const canonicalTopic = normalizeChannelName(topic);
     if (id !== undefined) {
-      if (!isValidPostId(id)) {
-        recordBulletinPost('rejected');
-        throw new Error('Invalid bulletin message id');
-      }
-      for (const existing of this.topics.values()) {
-        if (existing.some((m) => m.id === id)) {
-          recordBulletinPost('rejected');
-          throw new Error(`Duplicate bulletin message id: ${id}`);
-        }
-      }
+      if (!isValidPostId(id)) refuse('Invalid bulletin message id');
+      if ([...this.topics.values()].some((existing) => existing.some((m) => m.id === id))) refuse(`Duplicate bulletin message id: ${id}`);
     }
-    const nextId = id ?? `msg_${Date.now()}_${randomBytes(6).toString('hex')}`;
     const message: BulletinMessage = {
-      id: nextId,
+      id: id ?? `msg_${Date.now()}_${randomBytes(6).toString('hex')}`,
       housekeeping,
       sender,
       ...(senderAddress && { senderAddress }),
@@ -719,23 +711,10 @@ class BulletinBoard {
     return countMessages(this.topics);
   }
 
-  /** For testing: reset state. */
+  /** Forget everything held in memory and any write still waiting. */
   _resetForTesting(): void {
     if (this.flushTimer) clearTimeout(this.flushTimer);
-    this.flushTimer = null;
-    this.pendingFlush = null;
-    this.creationPrecondition = undefined;
-    this.topics.clear();
-    this.preservedInvalidMessages.clear();
-    this.protectedTopics.clear();
-    this.inboxOwners.clear();
-    this.pendingProtectionChanges.clear();
-    this.loaded = false;
-    this.loadPromise = null;
-    this.dirty = false;
-    this.revision = 0;
-    this.maxPerTopic = DEFAULT_MAX_PER_TOPIC;
-    this.maxTotal = DEFAULT_MAX_TOTAL;
+    Object.assign(this, new BulletinBoard(this.projectId));
   }
 }
 

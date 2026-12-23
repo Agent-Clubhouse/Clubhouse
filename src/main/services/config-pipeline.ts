@@ -5,6 +5,7 @@ import * as path from 'path';
 import { ATTR } from '../../shared/telemetry/attributes';
 import { OrchestratorProvider } from '../orchestrators/types';
 import { errorText } from '../../shared/error-text';
+import { isRecord } from '../../shared/records';
 import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 import { replaceFile } from '../util/atomic-file';
@@ -237,32 +238,15 @@ export function getHooksConfigPath(provider: OrchestratorProvider, cwd: string):
  * Require a nonce marker or the generated loopback callback command shape.
  */
 export function isClubhouseHookEntry(entry: unknown): boolean {
-  if (!entry || typeof entry !== 'object') return false;
-  const obj = entry as Record<string, unknown>;
-
+  if (!isRecord(entry)) return false;
   // Claude Code format: { hooks: [{ type: 'command', command: '...' }] }
-  if (Array.isArray(obj.hooks)) {
-    return obj.hooks.some((h: unknown) => {
-      if (!h || typeof h !== 'object') return false;
-      const cmd = (h as Record<string, unknown>).command;
-      return typeof cmd === 'string' && isClubhouseCommand(cmd);
-    });
-  }
-
-  // Copilot format: { type: 'command', bash: '...' }
-  if (typeof obj.bash === 'string') {
-    return isClubhouseCommand(obj.bash);
-  }
-
-  // Also check direct command field (flat format)
-  if (typeof obj.command === 'string') {
-    return isClubhouseCommand(obj.command);
-  }
-
-  return false;
+  if (Array.isArray(entry.hooks)) return entry.hooks.some((hook) => isRecord(hook) && isClubhouseCommand(hook.command));
+  // Copilot format: { type: 'command', bash: '...' }, else a direct command field (flat format)
+  return isClubhouseCommand(typeof entry.bash === 'string' ? entry.bash : entry.command);
 }
 
-function isClubhouseCommand(cmd: string): boolean {
+function isClubhouseCommand(cmd: unknown): boolean {
+  if (typeof cmd !== 'string') return false;
   if (cmd.includes('X-Clubhouse-Nonce') || cmd.includes('CLUBHOUSE_HOOK_NONCE')) return true;
   return /^(?:cat \| )?curl -s -X POST http:\/\/(?:127\.0\.0\.1|localhost):(?:\d+|\$\{CLUBHOUSE_HOOK_PORT\}|%CLUBHOUSE_HOOK_PORT%)\/hook\/(?:\$\{CLUBHOUSE_AGENT_ID\}|%CLUBHOUSE_AGENT_ID%)(?: \|\| true| \|\| \(exit \/b 0\))?$/.test(cmd);
 }
@@ -335,28 +319,19 @@ export function stripClubhouseHooksFromFile(filePath: string, options?: ConfigCl
     } catch {
       return false; // unreadable / not valid JSON — leave it untouched
     }
-    if (!current || typeof current !== 'object' || Array.isArray(current)) return false;
+    if (!isRecord(current) || !current.hooks || typeof current.hooks !== 'object') return false;
+    if (!Object.values(current.hooks).some((entries) => Array.isArray(entries) && entries.some(isClubhouseHookEntry))) return false;
 
-    const settings = current as Record<string, unknown>;
-    const hooks = settings.hooks;
-    if (!hooks || typeof hooks !== 'object') return false;
-
-    const hadClubhouse = Object.values(hooks as Record<string, unknown>).some(
-      (entries) => Array.isArray(entries) && entries.some((e) => isClubhouseHookEntry(e)),
-    );
-    if (!hadClubhouse) return false;
-
-    const cleaned = stripClubhouseHooks(settings);
+    const cleaned = stripClubhouseHooks(current);
     try {
+      assertRemoteManagementAuthority();
       if (Object.keys(cleaned).length === 0) {
-        assertRemoteManagementAuthority();
         await fsp.unlink(absPath);
         await removeEmptyCodexHooksDirectory(absPath);
         appLog('core:config-pipeline', 'info', 'Stripped Clubhouse hooks from stopped agent (deleted, no remaining settings)', {
           meta: { filePath: absPath },
         });
       } else {
-        assertRemoteManagementAuthority();
         await fsp.writeFile(absPath, JSON.stringify(cleaned, null, 2), 'utf-8');
         appLog('core:config-pipeline', 'info', 'Stripped Clubhouse hooks from stopped agent', {
           meta: { filePath: absPath },
@@ -466,13 +441,13 @@ async function restoreJsonSnapshot(absPath: string, existed: boolean): Promise<v
     // telemetry-exempt: reported by the warning below; only the error name, as its message quotes the file.
     parseError = err instanceof Error ? err.name : 'unknown';
   }
-  if (!current || typeof current !== 'object' || Array.isArray(current)) {
+  if (!isRecord(current)) {
     appLog('core:config-pipeline', 'warn', 'Restore skipped: invalid JSON; left unchanged', {
       meta: { filePath: absPath, error: parseError ?? 'not a JSON object' },
     });
     return;
   }
-  const cleaned = scrubClubhouseNonce(stripClubhouseMcp(stripClubhouseHooks(current as Record<string, unknown>)));
+  const cleaned = scrubClubhouseNonce(stripClubhouseMcp(stripClubhouseHooks(current)));
   if (!existed) {
     if (cleaned.mcpServers && typeof cleaned.mcpServers === 'object' && Object.keys(cleaned.mcpServers).length === 0) {
       delete cleaned.mcpServers;

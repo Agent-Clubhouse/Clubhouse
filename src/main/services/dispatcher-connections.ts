@@ -786,7 +786,6 @@ export type DispatcherWatchWorkObserver = (kind: DispatcherWatchWorkKind, termin
  * the Dispatcher, the project list). Returns an unsubscribe function.
  */
 export function watchDispatcherConnections(onChanged: () => unknown, observeWork?: DispatcherWatchWorkObserver): () => void {
-  let timer: ReturnType<typeof setTimeout> | null = null;
   let stopped = false;
 
   const accepted = (kind: DispatcherWatchWorkKind, terminal: Promise<unknown>): void => {
@@ -812,17 +811,15 @@ export function watchDispatcherConnections(onChanged: () => unknown, observeWork
     if (pairsSignature(wanted) !== lastListed && !stopped) await onChanged();
   };
 
+  const checkSoon = pendingCall(() => accepted('change-check', check().catch((err) => {
+    // telemetry-exempt: logged; the next change retries, and rebuilds read the store anyway
+    logFailure('core:mcp', 'Could not update Dispatcher connections after a change', err);
+  })));
   const changed = (): void => {
     if (stopped) return;
-    if (timer) clearTimeout(timer);
     // Coalesce a burst of writes, and stay out of the writer's call stack.
-    timer = setTimeout(() => {
-      timer = null;
-      accepted('change-check', check().catch((err) => {
-        // telemetry-exempt: logged; the next change retries, and rebuilds read the store anyway
-        logFailure('core:mcp', 'Could not update Dispatcher connections after a change', err);
-      }));
-    }, 50);
+    checkSoon.clear();
+    checkSoon.start(50);
   };
 
   const retryTimer = pendingCall(changed);
@@ -862,8 +859,7 @@ export function watchDispatcherConnections(onChanged: () => unknown, observeWork
     stopped = true;
     if (scheduleRetry === retry) scheduleRetry = null;
     for (const unsubscribe of unsubscribers) unsubscribe();
-    if (timer) clearTimeout(timer);
-    timer = null;
+    checkSoon.clear();
     retryTimer.clear();
   };
 }

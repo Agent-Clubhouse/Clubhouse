@@ -240,50 +240,36 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
         recordSwitch('failed', recheck.safePoint);
       };
 
-      let stopped: boolean;
-      try {
-        stopped = await waitForAgentStopped(agentId);
-      } catch (err) {
-        recordPostKillFailure('wait_for_stop', err);
-        return;
-      }
-      if (!stopped) {
-        recordPostKillFailure('wait_for_stop');
-        return;
-      }
-
+      let stage = 'wait_for_stop';
       let bootstrap: Awaited<ReturnType<typeof buildProviderMoveBootstrap>>;
-      try {
-        bootstrap = await buildProviderMoveBootstrap(agentId, provenance, queued);
-      } catch (err) {
-        recordPostKillFailure('build_bootstrap', err);
-        return;
-      }
-
-      noteNextStartNotice(agentId, {
-        level: 'info',
-        code: 'auto_provider_switched',
-        message: formatAutoSwitchNotice({
-          ...providers,
-          reason: selection.reason,
-          safePoint: recheck.safePoint,
-          bootstrapped: true,
-        }),
-      });
-
-      const targetModel = selection.model && selection.model !== 'default' ? selection.model : undefined;
-      const targetEffort = selection.effort || undefined;
-
       let spawnOutcome: SpawnOutcome | undefined;
       try {
+        if (!await waitForAgentStopped(agentId)) {
+          recordPostKillFailure(stage);
+          return;
+        }
+        stage = 'build_bootstrap';
+        bootstrap = await buildProviderMoveBootstrap(agentId, provenance, queued);
+
+        noteNextStartNotice(agentId, {
+          level: 'info',
+          code: 'auto_provider_switched',
+          message: formatAutoSwitchNotice({
+            ...providers,
+            reason: selection.reason,
+            safePoint: recheck.safePoint,
+            bootstrapped: true,
+          }),
+        });
+        stage = 'spawn';
         await spawnAgent({
           agentId,
           projectPath: reg.projectPath,
           cwd: freshConfig.worktreePath || reg.projectPath,
           kind: 'durable',
           orchestrator: selection.provider,
-          model: targetModel,
-          effort: targetEffort,
+          model: selection.model && selection.model !== 'default' ? selection.model : undefined,
+          effort: selection.effort || undefined,
           freeAgentMode: freshConfig.freeAgentMode,
           resume: false,
           sessionId: undefined,
@@ -293,7 +279,7 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
           onOutcome: (outcome) => { spawnOutcome = outcome; },
         });
       } catch (err) {
-        recordPostKillFailure('spawn', err);
+        recordPostKillFailure(stage, err);
         return;
       }
 

@@ -104,9 +104,7 @@ function updateRecord<T>(name: string, op: string, scope: string, label: string)
 
 export function isTransientError(err: unknown): boolean {
   const msg = errorText(err);
-  if (TRANSIENT_ERROR_CODES.some((code) => msg.includes(code))) return true;
-  if (/timed?\s*out/i.test(msg)) return true;
-  return false;
+  return TRANSIENT_ERROR_CODES.some((code) => msg.includes(code)) || /timed?\s*out/i.test(msg);
 }
 
 export async function withRetry<T>(
@@ -174,36 +172,22 @@ let squirrelFeedIsPreview: boolean | null = null;
 // Helpers
 // ---------------------------------------------------------------------------
 
+/** What a package manager's query prints, or '' when it is missing or knows no such package. */
+function queryPackages(command: string, args: string[]): string {
+  try {
+    const printed = execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    return typeof printed === 'string' ? printed : '';
+  } catch {
+    return '';
+  }
+}
+
 function detectLinuxPackageFormat(): 'deb' | 'rpm' | 'unknown' {
   if (process.platform !== 'linux') return 'unknown';
-
-  const packageNames = ['Clubhouse', 'clubhouse'];
-  for (const packageName of packageNames) {
-    try {
-      const dpkgStatus = execFileSync('dpkg-query', ['-W', '-f=${Status}', packageName], {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-      if (typeof dpkgStatus === 'string' && dpkgStatus.includes('install ok installed')) {
-        return 'deb';
-      }
-    } catch {
-      // Not installed via Debian package manager.
-    }
-
-    try {
-      const rpmStatus = execFileSync('rpm', ['-q', packageName], {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-      if (typeof rpmStatus === 'string' && rpmStatus.trim().toLowerCase().startsWith(packageName.toLowerCase())) {
-        return 'rpm';
-      }
-    } catch {
-      // Not installed via RPM package manager.
-    }
+  for (const packageName of ['Clubhouse', 'clubhouse']) {
+    if (queryPackages('dpkg-query', ['-W', '-f=${Status}', packageName]).includes('install ok installed')) return 'deb';
+    if (queryPackages('rpm', ['-q', packageName]).trim().toLowerCase().startsWith('clubhouse')) return 'rpm';
   }
-
   return 'unknown';
 }
 
@@ -305,13 +289,9 @@ export function isNewerVersion(a: string, b: string): boolean {
     if (na < nb) return false;
   }
   // Base versions are equal — stable beats prerelease
-  if (!va.prerelease && vb.prerelease) return true;
-  if (va.prerelease && !vb.prerelease) return false;
-  // Both are prereleases — higher beta number wins
-  if (va.prerelease && vb.prerelease) {
-    return va.prereleaseNum > vb.prereleaseNum;
-  }
-  return false;
+  if (va.prerelease !== vb.prerelease) return vb.prerelease;
+  // Of two prereleases, the higher beta number wins
+  return va.prereleaseNum > vb.prereleaseNum;
 }
 
 /**
@@ -647,9 +627,6 @@ async function fetchBestManifest(previewChannel: boolean): Promise<ManifestResul
   if (!stable && !preview) {
     throw new Error('Both stable and preview manifests unavailable');
   }
-  if (!preview) return { manifest: stable!, sourceUrl: UPDATE_URL };
-  if (!stable) return { manifest: preview, sourceUrl: PREVIEW_UPDATE_URL };
-
   // Pick whichever is newer. isNewerVersion handles prerelease suffixes
   // (rc, -beta.N) and considers a stable release newer than its prerelease.
   // One this OS can't run loses to one it can (#2924).
@@ -657,13 +634,9 @@ async function fetchBestManifest(previewChannel: boolean): Promise<ManifestResul
     const artifact = m.artifacts?.[platformKey()];
     return !artifact || !needsNewerSystem(artifact, currentSystemVersion());
   };
-  if (runnable(preview) !== runnable(stable)) {
-    return runnable(preview) ? { manifest: preview, sourceUrl: PREVIEW_UPDATE_URL } : { manifest: stable, sourceUrl: UPDATE_URL };
-  }
-  if (isNewerVersion(preview.version, stable.version)) {
-    return { manifest: preview, sourceUrl: PREVIEW_UPDATE_URL };
-  }
-  return { manifest: stable, sourceUrl: UPDATE_URL };
+  const previewWins = !stable || !!preview
+    && (runnable(preview) !== runnable(stable) ? runnable(preview) : isNewerVersion(preview.version, stable.version));
+  return previewWins ? { manifest: preview!, sourceUrl: PREVIEW_UPDATE_URL } : { manifest: stable, sourceUrl: UPDATE_URL };
 }
 
 /** A failure message short enough for a Settings line: no URL, one line, capped. */
@@ -1277,12 +1250,8 @@ export async function applyPlatformUpdate(
   options: ApplyOptions,
   platform: NodeJS.Platform = process.platform,
 ): Promise<boolean> {
-  if (platform === 'darwin') {
-    return platformUpdateHandlers.applyMacUpdate(context, options);
-  }
-  if (platform === 'win32') {
-    return platformUpdateHandlers.applyWindowsUpdate(context, options);
-  }
+  if (platform === 'darwin') return platformUpdateHandlers.applyMacUpdate(context, options);
+  if (platform === 'win32') return platformUpdateHandlers.applyWindowsUpdate(context, options);
   if (platform === 'linux') return platformUpdateHandlers.applyLinuxUpdate(context, options);
   return false;
 }
@@ -1335,21 +1304,11 @@ async function applyReadyUpdate(updateStatus: UpdateStatus, options: ApplyUpdate
   // The relaunch handlers exit the process themselves, so the attempt marker
   // must be written from their beforeExit hook. The fallback covers a handler
   // that returns without exiting.
-  let recorded = false;
   let recording: Promise<boolean> | null = null;
   const recordOnce = async (): Promise<void> => {
-    if (recorded) return;
-    if (recording) {
-      await recording;
-      return;
-    }
-    const run = recordSuccessfulApply(context);
-    recording = run;
-    try {
-      if (await run) recorded = true;
-    } finally {
-      if (recording === run) recording = null;
-    }
+    recording ??= recordSuccessfulApply(context);
+    // One that could not be saved is tried again by the next call.
+    if (!await recording) recording = null;
   };
   // The handlers call onCommit right before their telemetry flush (they flush
   // before beforeExit on macOS and Windows), so the apply span is exported.
@@ -1533,14 +1492,7 @@ export function filterVersionHistory(
   cutoff.setMonth(cutoff.getMonth() - MAX_HISTORY_MONTHS);
 
   return entries
-    .filter((entry) => {
-      // Only include versions <= current version
-      if (isNewerVersion(entry.version, currentVersion)) return false;
-      // Only include entries within the time window
-      const entryDate = new Date(entry.releaseDate);
-      if (entryDate < cutoff) return false;
-      return true;
-    })
+    .filter((entry) => !isNewerVersion(entry.version, currentVersion) && !(new Date(entry.releaseDate) < cutoff))
     .sort((a, b) => {
       // Newest first: sort by version descending
       if (isNewerVersion(a.version, b.version)) return -1;
@@ -1557,12 +1509,7 @@ export function filterVersionHistory(
  */
 export function composeVersionHistoryMarkdown(entries: VersionHistoryEntry[]): string {
   return entries
-    .map((entry) => {
-      const title = entry.releaseMessage || `v${entry.version}`;
-      const header = `# ${title}`;
-      const notes = entry.releaseNotes || '';
-      return `${header}\n\n${notes}`;
-    })
+    .map((entry) => `# ${entry.releaseMessage || `v${entry.version}`}\n\n${entry.releaseNotes || ''}`)
     .join('\n\n----\n\n');
 }
 
@@ -1577,8 +1524,7 @@ export async function getVersionHistory(): Promise<{ markdown: string; entries: 
       return { markdown: '', entries: [] };
     }
     const filtered = filterVersionHistory(entries, currentVersion);
-    const markdown = composeVersionHistoryMarkdown(filtered);
-    return { markdown, entries: filtered };
+    return { markdown: composeVersionHistoryMarkdown(filtered), entries: filtered };
   } catch (err) {
     const msg = errorText(err);
     appLog('update:history', 'error', `Failed to fetch version history: ${msg}`);

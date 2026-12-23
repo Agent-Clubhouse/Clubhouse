@@ -245,18 +245,8 @@ function isAppManagedMcpEntry(entry: unknown): boolean {
     }
   }
 
-  if (isLoopbackMcpUrl(entry.url) || isLoopbackMcpUrl(entry.serverUrl)) {
-    if (
-      hasSessionHeaderKey(entry.headers)
-      || hasSessionHeaderKey(entry.headersFromEnv)
-      || hasSessionHeaderKey(entry.http_headers)
-      || hasSessionHeaderKey(entry.env_http_headers)
-    ) {
-      return true;
-    }
-  }
-
-  return false;
+  return (isLoopbackMcpUrl(entry.url) || isLoopbackMcpUrl(entry.serverUrl))
+    && [...HEADER_MAPS.keys()].some((field) => hasSessionHeaderKey(entry[field]));
 }
 
 function isLiteralEnvValue(value: unknown): boolean {
@@ -375,40 +365,21 @@ function stripHooksMapStrict(hooksMap: Record<string, unknown>): HookStripOutcom
     const kept: unknown[] = [];
 
     for (const entry of entries) {
-      if (isRecord(entry) && Array.isArray(entry.hooks)) {
-        const userHooks: unknown[] = [];
-        let groupRemoved = false;
-        for (const hook of entry.hooks) {
-          if (isStrictClubhouseHookEntry(hook)) {
-            groupRemoved = true;
-          } else {
-            if (hookHasUnrecognizedCallback(hook)) {
-              return { kind: 'refuse', reason: 'unrecognized_hook_callback' };
-            }
-            userHooks.push(hook);
-          }
-        }
-        if (!groupRemoved) {
-          kept.push(entry);
-          continue;
-        }
-        eventRemovedAny = true;
-        removedAny = true;
-        const onlyAppGroup = userHooks.length === 0
-          && onlyKeys(entry, ['hooks', 'matcher'])
-          && (entry.matcher === undefined || entry.matcher === '' || entry.matcher === '*');
-        if (!onlyAppGroup) {
-          kept.push({ ...entry, hooks: userHooks });
-        }
-      } else if (isStrictClubhouseHookEntry(entry)) {
-        eventRemovedAny = true;
-        removedAny = true;
-      } else {
-        if (hookHasUnrecognizedCallback(entry)) {
-          return { kind: 'refuse', reason: 'unrecognized_hook_callback' };
-        }
+      const group: { hooks: unknown[]; matcher?: unknown } | null = isRecord(entry) && Array.isArray(entry.hooks) ? { ...entry, hooks: entry.hooks as unknown[] } : null;
+      const hooks = group ? group.hooks : [entry];
+      const userHooks = hooks.filter((hook) => !isStrictClubhouseHookEntry(hook));
+      if (userHooks.some(hookHasUnrecognizedCallback)) return { kind: 'refuse', reason: 'unrecognized_hook_callback' };
+      if (userHooks.length === hooks.length) {
         kept.push(entry);
+        continue;
       }
+      eventRemovedAny = true;
+      removedAny = true;
+      if (!group) continue;
+      const onlyAppGroup = userHooks.length === 0
+        && onlyKeys(group, ['hooks', 'matcher'])
+        && (group.matcher === undefined || group.matcher === '' || group.matcher === '*');
+      if (!onlyAppGroup) kept.push({ ...group, hooks: userHooks });
     }
 
     if (kept.length > 0 || !eventRemovedAny) {
@@ -974,24 +945,12 @@ export function isEmptySessionConfigSkeleton(relPath: string, content: string): 
   const keys = Object.keys(parsed);
   if (keys.length === 0) return true;
 
+  const isEmptyRecord = (value: unknown) => isRecord(value) && Object.keys(value).length === 0;
   if (matchesSuffix(relPath, '.github/hooks/hooks.json')) {
-    if (keys.every((k) => k === 'version' || k === 'hooks')) {
-      if ('version' in parsed && parsed.version !== 1) return false;
-      if ('hooks' in parsed && (!isRecord(parsed.hooks) || Object.keys(parsed.hooks).length > 0)) return false;
-      return true;
-    }
-    return false;
+    return keys.every((key) => (key === 'version' ? parsed.version === 1 : key === 'hooks' && isEmptyRecord(parsed.hooks)));
   }
-
-  if (keys.length === 1) {
-    const [only] = keys;
-    const val = parsed[only];
-    if ((only === 'mcpServers' || only === 'mcp_servers' || only === 'hooks') && isRecord(val) && Object.keys(val).length === 0) {
-      return true;
-    }
-  }
-
-  return false;
+  const [only] = keys;
+  return keys.length === 1 && (only === 'mcpServers' || only === 'mcp_servers' || only === 'hooks') && isEmptyRecord(parsed[only]);
 }
 
 /** Canonical sorted-key JSON representation, or null if invalid, commented, or has duplicate keys. */
@@ -1006,14 +965,15 @@ export function canonicalJsonText(text: string): string | null {
   }
 }
 
-/** Strict size, NUL-byte, and UTF-8 check for raw session config bytes. */
-export function decodeSessionConfigBuffer(raw: Buffer): { ok: true; text: string } | { ok: false; reason: string } {
-  if (raw.byteLength > MAX_SESSION_CONFIG_BYTES) {
+/** Strict size, NUL-byte, and UTF-8 check for a session config's raw bytes or text. */
+export function decodeSessionConfigBuffer(raw: Buffer | string): { ok: true; text: string } | { ok: false; reason: string } {
+  if (Buffer.byteLength(raw, 'utf8') > MAX_SESSION_CONFIG_BYTES) {
     return { ok: false, reason: 'session_config_too_large' };
   }
-  if (raw.includes(0)) {
+  if (raw.includes('\0')) {
     return { ok: false, reason: 'session_config_binary' };
   }
+  if (typeof raw === 'string') return { ok: true, text: raw };
   try {
     return { ok: true, text: new TextDecoder('utf-8', { fatal: true }).decode(raw) };
   } catch {
@@ -1024,23 +984,10 @@ export function decodeSessionConfigBuffer(raw: Buffer): { ok: true; text: string
 /** Decode and filter one side (`null` = absent) of a session config file, failing closed on any ambiguity. */
 export function filterSessionConfigSide(relPath: string, raw: Buffer | string | null): SessionConfigSideResult {
   if (raw === null) return { kind: 'absent' };
-  let text: string;
-  if (Buffer.isBuffer(raw)) {
-    const decoded = decodeSessionConfigBuffer(raw);
-    if (decoded.ok === false) return { kind: 'refuse', reason: decoded.reason };
-    text = decoded.text;
-  } else {
-    if (Buffer.byteLength(raw, 'utf8') > MAX_SESSION_CONFIG_BYTES) {
-      return { kind: 'refuse', reason: 'session_config_too_large' };
-    }
-    if (raw.includes('\0')) {
-      return { kind: 'refuse', reason: 'session_config_binary' };
-    }
-    text = raw;
-  }
-  const filtered = sanitizeSessionConfig(relPath, text);
-  if (filtered.kind === 'unchanged') return { kind: 'unchanged', content: text };
-  return filtered;
+  const decoded = decodeSessionConfigBuffer(raw);
+  if (decoded.ok === false) return { kind: 'refuse', reason: decoded.reason };
+  const filtered = sanitizeSessionConfig(relPath, decoded.text);
+  return filtered.kind === 'unchanged' ? { kind: 'unchanged', content: decoded.text } : filtered;
 }
 
 /** `filterSessionConfigSide`, throwing instead of refusing. The error names `errorPath`. */

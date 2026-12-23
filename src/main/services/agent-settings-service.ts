@@ -81,25 +81,17 @@ interface ProjectSettings {
   mcpConfigs?: Record<string, Record<string, string>>;
 }
 
+function mcpServerEntries(servers: Record<string, Partial<Pick<McpServerEntry, 'command' | 'args' | 'env'>>>, scope: McpServerEntry['scope']): McpServerEntry[] {
+  return Object.entries(servers).map(([name, { command, args, env }]) => ({ name, command: command || '', args, env, scope }));
+}
+
 async function parseMcpServers(filePath: string, scope: 'project' | 'global', strict = false): Promise<McpServerEntry[]> {
   try {
     const raw = await fsp.readFile(filePath, 'utf-8');
-    if (strict) {
-      const global: unknown = JSON.parse(raw);
-      if (!global || typeof global !== 'object' || Array.isArray(global)) throw new Error('Invalid global MCP configuration.');
-      const servers = (global as { mcpServers?: unknown }).mcpServers;
-      if (servers === undefined) return [];
-      return Object.entries(parseMcpJson(JSON.stringify({ mcpServers: servers }))).map(([name, def]) => ({ name, command: def.command || '', args: def.args, env: def.env, scope }));
-    }
     const parsed = JSON.parse(raw);
-    const servers = parsed.mcpServers || {};
-    return Object.entries(servers).map(([name, config]: [string, Record<string, unknown>]) => ({
-      name,
-      command: (config.command as string) || '',
-      args: config.args as string[] | undefined,
-      env: config.env as Record<string, string> | undefined,
-      scope,
-    }));
+    if (strict && !isRecord(parsed)) throw new Error('Invalid global MCP configuration.');
+    const servers = parsed.mcpServers;
+    return mcpServerEntries(strict && servers !== undefined ? parseMcpJson(JSON.stringify({ mcpServers: servers })) : servers || {}, scope);
   } catch (err) {
     if (strict && !isEnoent(err)) throw new Error('MCP configuration is unreadable.');
     if (!isEnoent(err)) {
@@ -112,9 +104,7 @@ async function parseMcpServers(filePath: string, scope: 'project' | 'global', st
 export async function readMcpConfig(worktreePath: string, conv?: SettingsConventions, options: { strict?: boolean } = {}): Promise<McpServerEntry[]> {
   const c = conv || CLAUDE_CODE_CONVENTIONS;
   const raw = await readLocalMcpJson(worktreePath, c);
-  const projectServers: McpServerEntry[] = raw === null ? [] : Object.entries(parseMcpJson(raw)).map(([name, def]) => ({
-    name, command: def.command || '', args: def.args, env: def.env, scope: 'project',
-  }));
+  const projectServers = raw === null ? [] : mcpServerEntries(parseMcpJson(raw), 'project');
   const globalServers = c.configDir === '.claude' ? await parseMcpServers(path.join(os.homedir(), '.claude.json'), 'global', options.strict) : [];
 
   // Dedupe: project-scoped servers take priority over global ones with the same name
@@ -164,28 +154,14 @@ function assertSafeEntryName(name: unknown, kind: SafeEntryKind): asserts name i
 }
 
 export function splitSafeEntrySubdir(subdir: string, kind: SafeEntryKind): string[] {
-  if (typeof subdir !== 'string' || !subdir || hasAsciiControl(subdir)) {
-    throw invalidEntryPath(kind);
-  }
-  if (subdir.startsWith('/') || subdir.startsWith('\\') || WINDOWS_DRIVE_RE.test(subdir) || path.isAbsolute(subdir)) {
+  if (typeof subdir !== 'string' || !subdir || hasAsciiControl(subdir)
+    || subdir.startsWith('/') || subdir.startsWith('\\') || WINDOWS_DRIVE_RE.test(subdir) || path.isAbsolute(subdir)) {
     throw invalidEntryPath(kind);
   }
   const segments = subdir.split(/[\\/]/);
-  if (segments.length === 0 || segments.length > 16) {
-    throw invalidEntryPath(kind);
-  }
-  for (const segment of segments) {
-    if (
-      !segment
-      || segment === '.'
-      || segment === '..'
-      || segment.includes(':')
-      || /[. ]$/.test(segment)
-      || WINDOWS_RESERVED_NAME_RE.test(segment)
-    ) {
-      throw invalidEntryPath(kind);
-    }
-  }
+  // A segment that ends in a dot is `.`, `..` or a name Windows would change.
+  const unsafe = (segment: string) => !segment || segment.includes(':') || /[. ]$/.test(segment) || WINDOWS_RESERVED_NAME_RE.test(segment);
+  if (segments.length > 16 || segments.some(unsafe)) throw invalidEntryPath(kind);
   return segments;
 }
 
@@ -319,14 +295,17 @@ async function readSafeLeafFile(
   if (!isContainedPath(canonicalRoot, leafPath)) {
     throw invalidEntryPath(kind);
   }
+  // Only the sanitized errno code is logged. A missing file is simply empty.
+  const unread = (err: unknown): string => {
+    if (!isEnoent(err)) appLog(LOG_NS, 'warn', `Failed to read ${logLabel}`, { meta: { code: errCode(err) } });
+    return '';
+  };
   let before: BigIntStats;
   try {
     before = await fsp.lstat(leafPath, { bigint: true });
   } catch (err) {
-    // telemetry-exempt: missing file returns empty; non-ENOENT logs sanitized errno code only.
-    if (isEnoent(err)) return '';
-    appLog(LOG_NS, 'warn', `Failed to read ${logLabel}`, { meta: { code: errCode(err) } });
-    return '';
+    // telemetry-exempt: unread logs it.
+    return unread(err);
   }
   if (before.isSymbolicLink() || !before.isFile()) {
     throw invalidEntryPath(kind);
@@ -339,10 +318,9 @@ async function readSafeLeafFile(
       fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0),
     );
   } catch (err) {
-    if (isEnoent(err)) return '';
     if (errCode(err) === 'ELOOP') throw invalidEntryPath(kind);
-    appLog(LOG_NS, 'warn', `Failed to read ${logLabel}`, { meta: { code: errCode(err) } });
-    return '';
+    // telemetry-exempt: unread logs it.
+    return unread(err);
   }
 
   try {
@@ -669,8 +647,8 @@ async function writeSettings(projectPath: string, settings: ProjectSettings, pre
 }
 
 const SOURCE_FOLDERS = {
-  skill: { field: 'defaultSkillsPath', defaultSubdir: 'skills' },
-  'agent template': { field: 'defaultAgentsPath', defaultSubdir: 'agent-templates' },
+  skill: { field: 'defaultSkillsPath', defaultSubdir: 'skills', contentFile: 'SKILL.md' },
+  'agent template': { field: 'defaultAgentsPath', defaultSubdir: 'agent-templates', contentFile: 'README.md' },
 } as const;
 
 /**
@@ -761,22 +739,35 @@ export function listSourceAgentTemplates(projectPath: string): Promise<AgentTemp
   return listSourceEntries(projectPath, 'agent template');
 }
 
-/**
- * Write the content of a source skill's SKILL.md file.
- */
-export async function writeSourceSkillContent(projectPath: string, skillName: string, content: string): Promise<void> {
-  assertSafeEntryName(skillName, 'skill');
-  const rootSegments = await resolveSourceEntryRootSegments(projectPath, 'skill');
-  await writeSafeEntryContent(projectPath, rootSegments, skillName, 'SKILL.md', content, 'skill');
+async function writeSourceEntryContent(projectPath: string, kind: 'skill' | 'agent template', name: string, content: string): Promise<void> {
+  assertSafeEntryName(name, kind);
+  const rootSegments = await resolveSourceEntryRootSegments(projectPath, kind);
+  await writeSafeEntryContent(projectPath, rootSegments, name, SOURCE_FOLDERS[kind].contentFile, content, kind);
 }
 
-/**
- * Delete a source skill directory.
- */
-export async function deleteSourceSkill(projectPath: string, skillName: string): Promise<void> {
-  assertSafeEntryName(skillName, 'skill');
-  const rootSegments = await resolveSourceEntryRootSegments(projectPath, 'skill');
-  await deleteSafeEntryDir(projectPath, rootSegments, skillName, 'skill');
+async function deleteSourceEntry(projectPath: string, kind: 'skill' | 'agent template', name: string): Promise<void> {
+  assertSafeEntryName(name, kind);
+  await deleteSafeEntryDir(projectPath, await resolveSourceEntryRootSegments(projectPath, kind), name, kind);
+}
+
+/** Write the content of a source skill's SKILL.md file. */
+export function writeSourceSkillContent(projectPath: string, skillName: string, content: string): Promise<void> {
+  return writeSourceEntryContent(projectPath, 'skill', skillName, content);
+}
+
+/** Delete a source skill directory. */
+export function deleteSourceSkill(projectPath: string, skillName: string): Promise<void> {
+  return deleteSourceEntry(projectPath, 'skill', skillName);
+}
+
+/** Write the content of a source agent template's README.md file. */
+export function writeSourceAgentTemplateContent(projectPath: string, agentName: string, content: string): Promise<void> {
+  return writeSourceEntryContent(projectPath, 'agent template', agentName, content);
+}
+
+/** Delete a source agent template directory. */
+export function deleteSourceAgentTemplate(projectPath: string, agentName: string): Promise<void> {
+  return deleteSourceEntry(projectPath, 'agent template', agentName);
 }
 
 /**
@@ -804,24 +795,6 @@ export async function readSourceMissionContent(projectPath: string, missionId: s
     appLog(LOG_NS, 'warn', 'Skipped invalid mission path', { meta: { reason: 'invalid_path' } });
     return '';
   }
-}
-
-/**
- * Write the content of a source agent template's README.md file.
- */
-export async function writeSourceAgentTemplateContent(projectPath: string, agentName: string, content: string): Promise<void> {
-  assertSafeEntryName(agentName, 'agent template');
-  const rootSegments = await resolveSourceEntryRootSegments(projectPath, 'agent template');
-  await writeSafeEntryContent(projectPath, rootSegments, agentName, 'README.md', content, 'agent template');
-}
-
-/**
- * Delete a source agent template directory.
- */
-export async function deleteSourceAgentTemplate(projectPath: string, agentName: string): Promise<void> {
-  assertSafeEntryName(agentName, 'agent template');
-  const rootSegments = await resolveSourceEntryRootSegments(projectPath, 'agent template');
-  await deleteSafeEntryDir(projectPath, rootSegments, agentName, 'agent template');
 }
 
 /**
@@ -899,21 +872,12 @@ export async function writePermissions(worktreePath: string, permissions: Permis
   beforeEffect?.('directory');
   await fsp.mkdir(settingsDir, { recursive: true });
 
-  // Build the permissions object, omitting empty arrays
-  const permsObj: Record<string, string[]> = {};
-  if (permissions.allow && permissions.allow.length > 0) {
-    permsObj.allow = permissions.allow;
-  }
-  if (permissions.deny && permissions.deny.length > 0) {
-    permsObj.deny = permissions.deny;
-  }
-
-  const merged: Record<string, unknown> = { ...existing };
-  if (Object.keys(permsObj).length > 0) {
-    merged.permissions = permsObj;
-  } else {
-    delete merged.permissions;
-  }
+  // Without empty arrays
+  const rules: PermissionsConfig = {
+    ...(permissions.allow?.length && { allow: permissions.allow }), ...(permissions.deny?.length && { deny: permissions.deny }),
+  };
+  const merged: Record<string, unknown> = { ...existing, permissions: rules };
+  if (Object.keys(rules).length === 0) delete merged.permissions;
 
   beforeEffect?.('file');
   await fsp.writeFile(settingsPath, JSON.stringify(merged, null, 2), 'utf-8');
