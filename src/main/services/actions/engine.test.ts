@@ -854,7 +854,7 @@ describe('queued runs at shutdown (#4437)', () => {
     for (let i = 0; i < MAX_QUEUED_RUNS; i++) queuedIds.push(full.engine.runNow(busy.id));
     await flush();
     expect(queuedIds).toHaveLength(2 * MAX_QUEUED_RUNS);
-    expect(full.history(busy.id).filter((run) => run.reasonCode === 'hourly_limit' || run.outcome === 'skipped').map((run) => run.id).sort()).toEqual([...queuedIds].sort());
+    expect(full.history(busy.id).filter((run) => run.outcome === 'skipped').map((run) => run.id).sort()).toEqual([...queuedIds].sort());
 
     // Pathological unconditional re-entry terminates deterministically without hanging.
     const h2 = setup();

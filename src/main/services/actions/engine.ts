@@ -2049,12 +2049,15 @@ export class ActionsEngine {
     return run.id;
   }
 
-  /** Records the run as skipped when the action is at its hourly limit. Null: it may start. */
-  private skipAtHourlyLimit(action: Action, { trigger, chain, runId }: QueuedRun): string | null {
+  /** Records the run, and every run `queue` holds behind it, as skipped when the action is at its hourly limit. Null: it may start. */
+  private skipAtHourlyLimit(action: Action, run: QueuedRun, queue: QueuedRun[] = []): string | null {
     const now = this.now();
     if ((this.state.hourlyStarts?.[action.id] ?? []).filter((t) => now - t < HOUR_MS).length < MAX_RUNS_PER_HOUR) return null;
-    this.observe(action, { type: 'limit', what: 'hourly', chainDepth: chain.length });
-    return this.recordOnly(action, trigger, chain, 'skipped', 'hourly_limit', `Ran ${MAX_RUNS_PER_HOUR} times in the last hour`, runId);
+    for (const { trigger, chain, runId } of [run, ...queue.splice(0)]) {
+      this.observe(action, { type: 'limit', what: 'hourly', chainDepth: chain.length });
+      this.recordOnly(action, trigger, chain, 'skipped', 'hourly_limit', `Ran ${MAX_RUNS_PER_HOUR} times in the last hour`, runId);
+    }
+    return run.runId;
   }
 
   private recordHourlyStart(actionId: string): void {
@@ -2159,11 +2162,7 @@ export class ActionsEngine {
       this.cancelQueued(action.id, 'turned_off', off);
       return null;
     }
-    if (this.skipAtHourlyLimit(action, run)) {
-      // The limit holds for every run behind it too.
-      for (const behind of this.running.get(action.id)!.splice(0)) this.skipAtHourlyLimit(action, behind);
-      return null;
-    }
+    if (this.skipAtHourlyLimit(action, run, this.running.get(action.id))) return null;
     const readable = this.readableTurnTrigger(action, run.trigger);
     if (!readable) {
       this.recordOnly(action, this.redactedTrigger(run.trigger), [], 'cancelled', 'rights_refused', SOURCE_UNREADABLE);
