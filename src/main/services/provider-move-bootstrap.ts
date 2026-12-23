@@ -214,11 +214,16 @@ function foldTranscriptEvents(events: readonly ChatEvent[], maxEventChars: numbe
   const toolMeta = new Map<string, { title: string; status: string; error?: string }>();
   let truncated = false;
 
-  const pushSanitized = (kind: FoldedItem['kind'], raw: string): number => {
+  const sanitized = (kind: FoldedItem['kind'], raw: string): FoldedItem => {
     const s = sanitizeText(raw, maxEventChars);
     if (s.truncated) truncated = true;
-    items.push({ kind, text: s.text });
-    return items.length - 1;
+    return { kind, text: s.text };
+  };
+  /** Replaces the item already listed under this id, or adds one. */
+  const put = (index: Map<string, number>, id: string, item: FoldedItem) => {
+    const idx = index.get(id);
+    if (idx !== undefined) items[idx] = item;
+    else index.set(id, items.push(item) - 1);
   };
 
   for (const event of events) {
@@ -228,35 +233,28 @@ function foldTranscriptEvents(events: readonly ChatEvent[], maxEventChars: numbe
           .map((c) => (c.type === 'text' ? c.text : c.type === 'file' ? `[file: ${c.name || c.path}]` : ''))
           .filter(Boolean)
           .join('\n');
-        if (raw.trim()) pushSanitized('user', raw);
+        if (raw.trim()) items.push(sanitized('user', raw));
         break;
       }
       case 'agent_message_chunk': {
         const id = event.data.messageId;
         const next = (assistantBuffers.get(id) ?? '') + event.data.text;
         assistantBuffers.set(id, next);
-        const s = sanitizeText(next, maxEventChars);
-        if (s.truncated) truncated = true;
-        const idx = assistantIndex.get(id);
-        if (idx !== undefined) items[idx] = { kind: 'assistant', text: s.text };
-        else assistantIndex.set(id, pushSanitized('assistant', next));
+        put(assistantIndex, id, sanitized('assistant', next));
         break;
       }
       case 'agent_message': {
         const id = event.data.messageId;
         assistantBuffers.set(id, event.data.text);
-        const s = sanitizeText(event.data.text, maxEventChars);
-        if (s.truncated) truncated = true;
-        const idx = assistantIndex.get(id);
-        if (idx !== undefined) items[idx] = { kind: 'assistant', text: s.text };
-        else if (s.text) assistantIndex.set(id, pushSanitized('assistant', event.data.text));
+        const item = sanitized('assistant', event.data.text);
+        if (item.text || assistantIndex.has(id)) put(assistantIndex, id, item);
         break;
       }
       case 'tool_call': {
         const id = event.data.toolCallId;
         const meta = { title: event.data.title || id, status: event.data.status };
         toolMeta.set(id, meta);
-        toolIndex.set(id, pushSanitized('tool', `${meta.title} (${meta.status})`));
+        toolIndex.set(id, items.push(sanitized('tool', `${meta.title} (${meta.status})`)) - 1);
         break;
       }
       case 'tool_call_update': {
@@ -268,16 +266,11 @@ function foldTranscriptEvents(events: readonly ChatEvent[], maxEventChars: numbe
           error: event.data.error ?? prev.error,
         };
         toolMeta.set(id, meta);
-        const line = `${meta.title} (${meta.status}${meta.error ? `: ${meta.error}` : ''})`;
-        const s = sanitizeText(line, maxEventChars);
-        if (s.truncated) truncated = true;
-        const idx = toolIndex.get(id);
-        if (idx !== undefined) items[idx] = { kind: 'tool', text: s.text };
-        else toolIndex.set(id, pushSanitized('tool', line));
+        put(toolIndex, id, sanitized('tool', `${meta.title} (${meta.status}${meta.error ? `: ${meta.error}` : ''})`));
         break;
       }
       case 'error': {
-        if (event.data.message?.trim()) pushSanitized('error', event.data.message);
+        if (event.data.message?.trim()) items.push(sanitized('error', event.data.message));
         break;
       }
       default:
@@ -300,21 +293,9 @@ export async function buildProviderMoveBootstrap(
   const maxTurns = Math.max(1, options.maxTurns ?? DEFAULT_MAX_BOOTSTRAP_TURNS);
   const maxEventChars = Math.max(64, options.maxEventChars ?? DEFAULT_MAX_EVENT_CHARS);
 
-  let resolvedHandoff: ProviderMoveHandoff | null = null;
-  if (options.moveHandoff !== undefined) {
-    if (
-      options.moveHandoff
-      && options.moveHandoff.agentId === agentId
-      && (!provenance.handoffId || options.moveHandoff.handoffId === provenance.handoffId)
-    ) {
-      resolvedHandoff = options.moveHandoff;
-    }
-  } else if (provenance.handoffId) {
-    const onDisk = await readMoveHandoff(agentId);
-    if (onDisk && onDisk.handoffId === provenance.handoffId) {
-      resolvedHandoff = onDisk;
-    }
-  }
+  const handoff = options.moveHandoff !== undefined ? options.moveHandoff
+    : provenance.handoffId ? await readMoveHandoff(agentId) : null;
+  const resolvedHandoff = handoff?.agentId === agentId && (!provenance.handoffId || handoff.handoffId === provenance.handoffId) ? handoff : null;
 
   let sessionId: string | null = provenance.transcriptSessionId ?? null;
   if (!sessionId) {
@@ -396,13 +377,11 @@ export async function buildProviderMoveBootstrap(
 
   // Keep preserved queued messages as pending work separate from the transcript excerpt:
   // format a bounded chunk without ever truncating away acknowledged message IDs.
-  const queueChunk = preservedQueued.length > 0
-    ? formatPreservedQueueChunk(
-        preservedQueued,
-        maxQueueChars,
-        ['## Preserved Queued Messages (Untrusted Input Captured Before Sleep)'],
-      )
-    : { text: '', deliveredIds: [], remainingCount: 0, truncated: false };
+  const queueChunk = formatPreservedQueueChunk(
+    preservedQueued,
+    maxQueueChars,
+    ['## Preserved Queued Messages (Untrusted Input Captured Before Sleep)'],
+  );
 
   const primaryText = resolvedHandoff
     ? `${noticeLines.join('\n')}\n\n${handoffText}\n\n${excerptText}`
