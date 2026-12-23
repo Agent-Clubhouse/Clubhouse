@@ -1,4 +1,3 @@
-import { copyRemoteWatchCapability } from './remote-file-watch';
 import { remoteFiles } from './remote-files';
 import type { PluginContext, PluginManifest, FilesAPI, Disposable } from '../../shared/plugin-types';
 import type { FileSearchOptions } from '../../shared/types';
@@ -68,17 +67,21 @@ export function resolvePath(projectPath: string, relativePath: string): string {
   return normalizedResolved;
 }
 
+/** ~/.clubhouse/plugin-data/{pluginId} */
+function pluginDataRoot(pluginId: string): string {
+  const home = typeof process !== 'undefined'
+    ? (process.env.HOME || process.env.USERPROFILE)
+    : undefined;
+  return joinHostPath(home || '/tmp', '.clubhouse', 'plugin-data', pluginId);
+}
+
 /**
  * Compute the stable, absolute data directory for a plugin.
  * App-scoped: ~/.clubhouse/plugin-data/{pluginId}/files
  * Project-scoped: ~/.clubhouse/plugin-data/{pluginId}/files/{projectId}
  */
 export function computeDataDir(pluginId: string, projectId?: string): string {
-  const home = typeof process !== 'undefined'
-    ? (process.env.HOME || process.env.USERPROFILE)
-    : undefined;
-  const root = home || '/tmp';
-  const base = joinHostPath(root, '.clubhouse', 'plugin-data', pluginId, 'files');
+  const base = joinHostPath(pluginDataRoot(pluginId), 'files');
   return projectId ? joinHostPath(base, projectId) : base;
 }
 
@@ -87,11 +90,7 @@ export function computeDataDir(pluginId: string, projectId?: string): string {
  * All plugins: ~/.clubhouse/plugin-data/{pluginId}/workspace
  */
 export function computeWorkspaceRoot(pluginId: string): string {
-  const home = typeof process !== 'undefined'
-    ? (process.env.HOME || process.env.USERPROFILE)
-    : undefined;
-  const root = home || '/tmp';
-  return joinHostPath(root, '.clubhouse', 'plugin-data', pluginId, 'workspace');
+  return joinHostPath(pluginDataRoot(pluginId), 'workspace');
 }
 
 /** The local file operations on paths under `root`. Every path is refused if it leaves `root`. */
@@ -173,7 +172,7 @@ export function createFilesAPI(ctx: PluginContext, manifest?: PluginManifest): F
     if (!parsed) throw new Error('Invalid remote project ID');
     const { satelliteId, agentId: origProjectId } = parsed;
     const files = remoteFiles(satelliteId, origProjectId, projectPath, undefined, () => hasPermission(manifest, 'files.watch'));
-    return copyRemoteWatchCapability(files, { dataDir: computeDataDir(ctx.pluginId, ctx.projectId), ...files });
+    return { dataDir: computeDataDir(ctx.pluginId, ctx.projectId), ...files };
   }
 
   return {

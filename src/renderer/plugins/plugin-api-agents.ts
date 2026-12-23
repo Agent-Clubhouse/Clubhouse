@@ -55,12 +55,24 @@ export function createAgentsAPI(ctx: PluginContext, manifest?: PluginManifest): 
     }
   }
 
+  /** The project a new agent starts in: the one asked for, or the plugin's own. */
+  function startProject(method: string, requestedId: string | undefined): { projectId: string; projectPath: string } {
+    if (requestedId) {
+      const project = useProjectStore.getState().projects.find((p) => p.id === requestedId);
+      if (!project) throw new Error(`Project not found: ${requestedId}`);
+      if (project.id && project.path) return { projectId: project.id, projectPath: project.path };
+    } else if (ctx.projectId && ctx.projectPath) {
+      return { projectId: ctx.projectId, projectPath: ctx.projectPath };
+    }
+    throw new Error(`${method} requires a project context`);
+  }
+
+  /** Every agent, here and on paired computers. */
+  const allAgents = () => ({ ...useAgentStore.getState().agents, ...useRemoteProjectStore.getState().remoteAgents });
+
   return {
     list(): AgentInfo[] {
-      const localAgents = useAgentStore.getState().agents;
-      const remoteAgents = useRemoteProjectStore.getState().remoteAgents;
-      const allAgents = { ...localAgents, ...remoteAgents };
-      return Object.values(allAgents)
+      return Object.values(allAgents())
         .filter((a) => !ctx.projectId || a.projectId === ctx.projectId)
         .map((a) => ({
           id: a.id,
@@ -115,19 +127,7 @@ export function createAgentsAPI(ctx: PluginContext, manifest?: PluginManifest): 
         console.warn(`[plugin:${ctx.pluginId}] agents.createDurable: 'persona' is deprecated and ignored (personas were retired).`);
       }
 
-      let projectId = ctx.projectId;
-      let projectPath = ctx.projectPath;
-
-      if (options.projectId) {
-        const project = useProjectStore.getState().projects.find((p) => p.id === options.projectId);
-        if (!project) throw new Error(`Project not found: ${options.projectId}`);
-        projectId = project.id;
-        projectPath = project.path;
-      }
-
-      if (!projectId || !projectPath) {
-        throw new Error('createDurable requires a project context');
-      }
+      const { projectId, projectPath } = startProject('createDurable', options.projectId);
 
       // Without the permission a plugin's agent never starts above Ask first, whatever the Default access (#2761).
       const access: AccessLevel | boolean | undefined = options.access ?? (elevated ? options.freeAgentMode : 'ask');
@@ -150,19 +150,7 @@ export function createAgentsAPI(ctx: PluginContext, manifest?: PluginManifest): 
         throw new Error(`Plugin '${ctx.pluginId}' requires 'agents.free-agent-mode' permission to use freeAgentMode`);
       }
 
-      let projectId = ctx.projectId;
-      let projectPath = ctx.projectPath;
-
-      if (options?.projectId) {
-        const project = useProjectStore.getState().projects.find((p) => p.id === options.projectId);
-        if (!project) throw new Error(`Project not found: ${options.projectId}`);
-        projectId = project.id;
-        projectPath = project.path;
-      }
-
-      if (!projectId || !projectPath) {
-        throw new Error('runQuick requires a project context');
-      }
+      const { projectId, projectPath } = startProject('runQuick', options?.projectId);
       return useAgentStore.getState().spawnQuickAgent(
         projectId,
         projectPath,
@@ -290,27 +278,16 @@ export function createAgentsAPI(ctx: PluginContext, manifest?: PluginManifest): 
     },
 
     onStatusChange(callback: (agentId: string, status: string, prevStatus: string) => void): Disposable {
-      let prevStatuses: Record<string, string> = {};
-      // Snapshot current state from both local and remote stores
-      const localAgents = useAgentStore.getState().agents;
-      const remoteAgents = useRemoteProjectStore.getState().remoteAgents;
-      for (const [id, agent] of Object.entries({ ...localAgents, ...remoteAgents })) {
-        prevStatuses[id] = agent.status;
-      }
+      const statuses = () => Object.fromEntries(Object.entries(allAgents()).map(([id, agent]) => [id, agent.status]));
+      let previous: Record<string, string> = statuses();
 
       function checkChanges() {
-        const current = { ...useAgentStore.getState().agents, ...useRemoteProjectStore.getState().remoteAgents };
-        for (const [id, agent] of Object.entries(current)) {
-          const prev = prevStatuses[id];
-          if (prev && prev !== agent.status) {
-            callback(id, agent.status, prev);
-          }
+        const current = statuses();
+        for (const [id, status] of Object.entries(current)) {
+          const prev = previous[id];
+          if (prev && prev !== status) callback(id, status, prev);
         }
-        const next: Record<string, string> = {};
-        for (const [id, agent] of Object.entries(current)) {
-          next[id] = agent.status;
-        }
-        prevStatuses = next;
+        previous = current;
       }
 
       const unsub1 = useAgentStore.subscribe(checkChanges);

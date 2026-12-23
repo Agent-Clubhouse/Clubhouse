@@ -26,7 +26,7 @@ import { ManagedUiError, useManagedTemplates } from '../../features/managed/mana
 import { createManagedDurableAgent, settingsAccess, type ManagedAgentInput } from '../../features/managed/create-managed-agent';
 import type { SetupDraft } from '../../features/managed/ManagedBuilder';
 import { RemoteNewAgentPage } from './RemoteNewAgentPage';
-import { isRemoteProjectId, parseNamespacedId } from '../../stores/remoteProjectStore';
+import { parseNamespacedId } from '../../stores/remoteProjectStore';
 import { useChromeStore, settleNewAgent, retainNewAgentResult, type NewAgentRequest } from '../chromeStore';
 import { openCreatedAgent } from '../startPage';
 import { ProjectPicker } from './ProjectPicker';
@@ -178,17 +178,15 @@ function LocalNewAgentPage({ request }: { request: NewAgentRequest }) {
   const [selectedMcps, setSelectedMcps] = useState<string[]>([]);
   const [mission, setMission] = useState('');
   const [parentAgentId, setParentAgentId] = useState('');
+  // A quick agent can start from a template (D25). It stays a quick agent: the
+  // runtime rows stay, and the template only fills them in.
   const [quickTemplateId, setQuickTemplateId] = useState('');
   const [quickTemplate, setQuickTemplate] = useState<ManagedTemplate | null>(null);
   // This launch's part changes (#2928): start clean with each template, and never saved.
   const [quickChanges, setQuickChanges] = useState<QuickRunChanges>(NO_QUICK_CHANGES);
   // Clubhouse-managed agents (#2893).
-  const remote = isRemoteProjectId(projectId);
   const [managedPref, setManagedPref] = useState(readManagedPref);
-  const isManaged = durable && !remote && managedPref;
-  // A quick agent can start from a template (D25). It stays a quick agent: the
-  // runtime rows stay, and the template only fills them in.
-  const quickTemplates = !durable && !remote;
+  const isManaged = durable && managedPref;
   const [clubhouseFeatures, setClubhouseFeatures] = useState(true);
   const [image, setImage] = useState<string | null>(null);
   const [cropUrl, setCropUrl] = useState<string | null>(null);
@@ -254,10 +252,10 @@ function LocalNewAgentPage({ request }: { request: NewAgentRequest }) {
     if (m && ((cli && cli === willRun) || modelOptions.some((o) => o.id === m))) setModel(m);
     if (level) setPickedAccess(level);
   };
-  // Leaving Quick (Durable, or a project without quick templates) takes the template, and the level it filled in, with it.
+  // Leaving Quick takes the template, and the level it filled in, with it.
   useEffect(() => {
-    if (!quickTemplates && quickTemplateId) pickQuickTemplate(null);
-  }, [quickTemplates]);
+    if (durable && quickTemplateId) pickQuickTemplate(null);
+  }, [durable]);
   useEffect(() => {
     if (!projectPath) return;
     let cancelled = false;
@@ -425,7 +423,7 @@ function LocalNewAgentPage({ request }: { request: NewAgentRequest }) {
           orchestrator: resolvedOrchestrator,
           access,
           mcpIds: selectedMcps.length > 0 ? selectedMcps : undefined,
-          clubhouseFeatures: !remote && !clubhouseFeatures ? false : undefined,
+          clubhouseFeatures: clubhouseFeatures ? undefined : false,
         },
         { onError: (message, createdAgentId) => failed(createdAgentId
           ? `Created the agent${isGit && useWorktree ? ' and its worktree' : ''}, but couldn't start it: ${message}`
@@ -451,7 +449,7 @@ function LocalNewAgentPage({ request }: { request: NewAgentRequest }) {
       ] as const;
       spawnQuick(...args, undefined, undefined, {
         fallbackAccess: defaultAccess,
-        ...(quickTemplates && quickTemplateId && {
+        ...(quickTemplateId && {
           managedTemplateId: quickTemplateId,
           ...(quickChanges.added.length > 0 && { addParts: quickChanges.added }),
           ...(quickChanges.removed.length > 0 && { removeParts: quickChanges.removed }),
@@ -654,16 +652,14 @@ function LocalNewAgentPage({ request }: { request: NewAgentRequest }) {
             <Rule />
             <Row
               label="Clubhouse managed"
-              help={remote
-                ? 'Not available yet for a project on another computer.'
-                : isManaged
-                  ? 'Clubhouse builds its instructions, skills, MCP servers and settings from parts you choose, and keeps them up to date. It gets its own worktree.'
-                  : 'A plain agent. You manage its instructions, skills and MCP servers yourself.'}
+              help={isManaged
+                ? 'Clubhouse builds its instructions, skills, MCP servers and settings from parts you choose, and keeps them up to date. It gets its own worktree.'
+                : 'A plain agent. You manage its instructions, skills and MCP servers yourself.'}
             >
-              <Toggle checked={isManaged} onChange={setManaged} disabled={remote || busy} aria-label="Clubhouse managed" />
-              <span className={`text-[13px] ${remote ? 'text-ctp-overlay1' : 'text-ctp-text'}`}>Clubhouse managed</span>
+              <Toggle checked={isManaged} onChange={setManaged} disabled={busy} aria-label="Clubhouse managed" />
+              <span className="text-[13px] text-ctp-text">Clubhouse managed</span>
             </Row>
-            {!isManaged && !remote && (
+            {!isManaged && (
               <Row
                 label="Clubhouse features"
                 help={clubhouseFeatures
@@ -690,16 +686,14 @@ function LocalNewAgentPage({ request }: { request: NewAgentRequest }) {
                 className="flex-1 h-24 px-2.5 py-2 rounded-md border border-surface-1 bg-ctp-crust text-[13px] leading-normal text-ctp-text placeholder:text-ctp-overlay0 focus-ring resize-none"
               />
             </Row>
-            {quickTemplates && (
-              <QuickTemplateRow
-                value={quickTemplateId}
-                onChange={pickQuickTemplate}
-                disabled={busy}
-                mcpLaunchFlags={selectedOrch?.mcpLaunchFlags === true}
-                cliName={selectedOrch?.displayName ?? 'this CLI'}
-              />
-            )}
-            {quickTemplates && quickTemplate && quickTemplate.id === quickTemplateId && (
+            <QuickTemplateRow
+              value={quickTemplateId}
+              onChange={pickQuickTemplate}
+              disabled={busy}
+              mcpLaunchFlags={selectedOrch?.mcpLaunchFlags === true}
+              cliName={selectedOrch?.displayName ?? 'this CLI'}
+            />
+            {quickTemplate && quickTemplate.id === quickTemplateId && (
               <QuickRunParts
                 template={quickTemplate}
                 value={quickChanges}

@@ -1,5 +1,5 @@
 import { useControllerWaiting } from './useNeedsAttention';
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useId, useLayoutEffect, useRef } from 'react';
 import type { Agent, AgentDetailedStatus } from '../../../shared/types';
 import type { InspectorControllerHelper, InspectorScribeSummary } from '../../../shared/dispatcher-inspector';
 import { AgentRow } from './AgentRow';
@@ -14,6 +14,7 @@ import type { DispatcherDebugTarget } from '../../features/dispatcher/dispatcher
 import { DISPATCHER_CONTROLLER_NAME, DEFAULT_DISPATCHER_NAME } from '../../../shared/dispatcher-name';
 import type { RemoteDispatcherPresence, RemoteDispatcherState } from '../../../shared/dispatcher-presence';
 import { AgentAvatar } from '../../features/agents/AgentAvatar';
+import { useNow } from '../../features/agents/details/useNow';
 import { helperStatusLine, type DispatcherHelperSummary, type HelperOwnershipState } from '../../../shared/helper-ownership';
 
 /**
@@ -203,8 +204,60 @@ export function DispatcherWorkRow({ agentId, running, active, onSelect }: {
   );
 }
 
+/** A two-line row under the controller: who it is, then its details in `children`. */
+function ChildRow({ testId, kind, state, label, name, avatarLetter = name, tag, dot, dimmed = false, active, onSelect, children }: {
+  testId: string;
+  kind?: 'helper' | 'scribe';
+  state?: HelperOwnershipState;
+  label: string;
+  name: string;
+  avatarLetter?: string;
+  /** What the row is, at the end of its first line. */
+  tag?: string;
+  dot: AgentDot;
+  dimmed?: boolean;
+  active: boolean;
+  onSelect: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <div
+      data-testid={testId}
+      data-kind={kind}
+      data-state={state}
+      data-active={active}
+      aria-current={active ? 'true' : undefined}
+      onClick={onSelect}
+      className={`relative w-full min-h-[38px] py-1 flex-shrink-0 rounded-md flex items-center cursor-pointer transition-colors duration-100 ${
+        active ? 'bg-surface-0 text-ctp-text' : 'text-ctp-subtext1 hover:bg-surface-0/60 hover:text-ctp-text'
+      }${dimmed ? ' opacity-60' : ''}`}
+    >
+      <div
+        role="treeitem"
+        tabIndex={0}
+        aria-level={CONTROLLER_CHILD_LEVEL.level}
+        aria-selected={active}
+        aria-label={label}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(); }
+        }}
+        style={{ paddingLeft: CONTROLLER_CHILD_LEVEL.indent }}
+        className="relative min-w-0 flex-1 pr-1.5 rounded-md flex flex-col gap-0.5 text-left focus-ring"
+      >
+        <div className="flex items-center gap-1.5 min-w-0 text-[12.5px]">
+          <StatusDot dot={dot} />
+          <FallbackAvatar name={avatarLetter} />
+          <span className="truncate font-medium">{name}</span>
+          {tag && <span className="ml-auto flex-shrink-0 text-[11px] text-ctp-overlay1" data-testid="debug-row-kind">{tag}</span>}
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
 /** Nested row layout for scribes in Dispatcher debug mode (#4757). */
-function DebugChildRow({ testId, kind, kindLabel, avatarLetter, name, dot, statusText, modelBadge, expiryText, dimmed, active, onSelect }: {
+function DebugChildRow({ kindLabel, name, statusText, modelBadge, expiryText, ...row }: {
   testId: string;
   kind: 'helper' | 'scribe';
   kindLabel: 'Helper' | 'Scribe';
@@ -219,47 +272,19 @@ function DebugChildRow({ testId, kind, kindLabel, avatarLetter, name, dot, statu
   onSelect: () => void;
 }) {
   return (
-    <div
-      data-testid={testId}
-      data-kind={kind}
-      data-active={active}
-      aria-current={active ? 'true' : undefined}
-      onClick={onSelect}
-      className={`relative w-full min-h-[38px] py-1 flex-shrink-0 rounded-md flex items-center cursor-pointer transition-colors duration-100 ${
-        active ? 'bg-surface-0 text-ctp-text' : 'text-ctp-subtext1 hover:bg-surface-0/60 hover:text-ctp-text'
-      }${dimmed ? ' opacity-60' : ''}`}
-    >
-      <div
-        role="treeitem"
-        tabIndex={0}
-        aria-level={CONTROLLER_CHILD_LEVEL.level}
-        aria-selected={active}
-        aria-label={`${name}, ${kindLabel}`}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(); }
-        }}
-        style={{ paddingLeft: CONTROLLER_CHILD_LEVEL.indent }}
-        className="relative min-w-0 flex-1 pr-1.5 rounded-md flex flex-col gap-0.5 text-left focus-ring"
-      >
-        <div className="flex items-center gap-1.5 min-w-0 text-[12.5px]">
-          <StatusDot dot={dot} />
-          <FallbackAvatar name={avatarLetter} />
-          <span className="truncate font-medium">{name}</span>
-          <span className="ml-auto flex-shrink-0 text-[11px] text-ctp-overlay1" data-testid="debug-row-kind">{kindLabel}</span>
-        </div>
-        <div className="pl-[30px] flex items-center flex-wrap gap-x-1.5 gap-y-0.5 min-w-0 text-[11px] text-ctp-overlay1">
-          <span className="flex-shrink-0">{statusText}</span>
-          {modelBadge && (
-            <span className="truncate max-w-full bg-surface-0 px-1.5 rounded text-ctp-subtext0" data-testid="debug-row-model-badge">
-              {modelBadge}
-            </span>
-          )}
-          {expiryText && (
-            <span className="flex-shrink-0" data-testid="debug-row-expiry">{expiryText}</span>
-          )}
-        </div>
+    <ChildRow {...row} name={name} label={`${name}, ${kindLabel}`} tag={kindLabel}>
+      <div className="pl-[30px] flex items-center flex-wrap gap-x-1.5 gap-y-0.5 min-w-0 text-[11px] text-ctp-overlay1">
+        <span className="flex-shrink-0">{statusText}</span>
+        {modelBadge && (
+          <span className="truncate max-w-full bg-surface-0 px-1.5 rounded text-ctp-subtext0" data-testid="debug-row-model-badge">
+            {modelBadge}
+          </span>
+        )}
+        {expiryText && (
+          <span className="flex-shrink-0" data-testid="debug-row-expiry">{expiryText}</span>
+        )}
       </div>
-    </div>
+    </ChildRow>
   );
 }
 
@@ -345,14 +370,7 @@ export function DispatcherDebugChildRows({ scribes, activeTarget, onSelect }: {
     (id: string | null) => (id ? allOrchestrators.find((o) => o.id === id)?.displayName ?? id : ''),
     [allOrchestrators],
   );
-  const hasExpiry = scribes.some((s) => !!s.expiresAt);
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  useEffect(() => {
-    if (!hasExpiry) return;
-    setNowMs(Date.now());
-    const timer = setInterval(() => setNowMs(Date.now()), 30_000);
-    return () => clearInterval(timer);
-  }, [hasExpiry]);
+  const nowMs = useNow(scribes.some((s) => !!s.expiresAt));
 
   if (scribes.length === 0) return null;
 
@@ -395,40 +413,21 @@ function HelperOwnershipRow({ helper, now, active, modelBadge, onSelect }: {
 }) {
   const status = helperStatusLine(helper, now);
   return (
-    <div
-      data-testid={`dispatcher-helper-${helper.agentId}`}
-      data-state={helper.status.state}
-      data-active={active}
-      aria-current={active ? 'true' : undefined}
-      onClick={onSelect}
-      className={`relative w-full min-h-[38px] py-1 flex-shrink-0 rounded-md flex items-center cursor-pointer transition-colors duration-100 ${
-        active ? 'bg-surface-0 text-ctp-text' : 'text-ctp-subtext1 hover:bg-surface-0/60 hover:text-ctp-text'
-      }`}
+    <ChildRow
+      testId={`dispatcher-helper-${helper.agentId}`}
+      state={helper.status.state}
+      label={`${helper.name}, ${status}`}
+      name={helper.name}
+      dot={HELPER_DOT[helper.status.state]}
+      active={active}
+      onSelect={onSelect}
     >
-      <div
-        role="treeitem"
-        tabIndex={0}
-        aria-level={CONTROLLER_CHILD_LEVEL.level}
-        aria-selected={active}
-        aria-label={`${helper.name}, ${status}`}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(); }
-        }}
-        style={{ paddingLeft: CONTROLLER_CHILD_LEVEL.indent }}
-        className="relative min-w-0 flex-1 pr-1.5 rounded-md flex flex-col gap-0.5 text-left focus-ring"
-      >
-        <div className="flex items-center gap-1.5 min-w-0 text-[12.5px]">
-          <StatusDot dot={HELPER_DOT[helper.status.state]} />
-          <FallbackAvatar name={helper.name} />
-          <span className="truncate font-medium">{helper.name}</span>
-        </div>
-        <div className="pl-[30px] flex flex-col min-w-0 text-[11px] text-ctp-overlay1">
-          <span className="truncate" data-testid="dispatcher-helper-status">{status}</span>
-          {helper.task && <span className="truncate" title={helper.task} data-testid="dispatcher-helper-task">{helper.task}</span>}
-          {modelBadge && <span className="truncate" data-testid="debug-row-model-badge">{modelBadge}</span>}
-        </div>
+      <div className="pl-[30px] flex flex-col min-w-0 text-[11px] text-ctp-overlay1">
+        <span className="truncate" data-testid="dispatcher-helper-status">{status}</span>
+        {helper.task && <span className="truncate" title={helper.task} data-testid="dispatcher-helper-task">{helper.task}</span>}
+        {modelBadge && <span className="truncate" data-testid="debug-row-model-badge">{modelBadge}</span>}
       </div>
-    </div>
+    </ChildRow>
   );
 }
 
@@ -456,14 +455,8 @@ export function DispatcherHelpersRows({ helpers, debugHelpers = [], activeId, on
   for (const helper of liveDebugHelpers.values()) {
     if (!rows.has(helper.agentId)) rows.set(helper.agentId, { inspector: helper });
   }
-  const [now, setNow] = useState(() => Date.now());
   const shown = rows.size > 0;
-  useEffect(() => {
-    if (!shown) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 30_000);
-    return () => clearInterval(timer);
-  }, [shown]);
+  const now = useNow(shown);
   if (!shown) return null;
   return (
     <div role="tree" aria-label="Dispatcher controller helpers" data-testid="dispatcher-helpers" className="flex-shrink-0 px-1.5 pb-1 flex flex-col gap-0.5">

@@ -101,11 +101,5 @@ export function getAllThemes(): Record<ThemeId, ThemeDefinition> {
   return Object.fromEntries(themeRegistry) as Record<ThemeId, ThemeDefinition>;
 }
 
-// ── Backward compatibility ─────────────────────────────────────────────
-// Existing code imports THEMES and THEME_IDS — keep them as getters.
-
 /** @deprecated Use getAllThemes() or getTheme() for dynamic registry. */
 export const THEMES = BUILTIN_THEMES as Record<ThemeId, ThemeDefinition>;
-
-/** @deprecated Use getAllThemeIds() for dynamic registry. */
-export const THEME_IDS = Object.keys(BUILTIN_THEMES) as ThemeId[];

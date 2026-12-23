@@ -1,4 +1,4 @@
-import { attachRemoteWatch } from './remote-file-watch';
+import { watchRemoteFiles } from './remote-file-watch';
 import { useSyncExternalStore } from 'react';
 export { isRemoteProjectId, parseNamespacedId } from '../stores/remoteProjectStore';
 import type { FileNode } from '../../shared/types';
@@ -156,9 +156,8 @@ export function remoteFiles(satelliteId: string, projectId: string, root?: strin
     search: (query, options) => request({ op: 'search', query, options }),
     showInFolder: async () => { throw new Error('not_supported'); },
     forRoot: () => { throw new Error('not_supported'); },
-    watch: (glob, callback) => watch.watch(glob, callback),
+    watch: (glob, callback) => watchRemoteFiles(satelliteId, { projectId, ...(hostRoot !== undefined && { root: hostRoot }), ...(agentId && { agentId }) }, displayRoot, watchPermission, glob, callback),
   };
-  const watch = attachRemoteWatch(api, satelliteId, { projectId, ...(hostRoot !== undefined && { root: hostRoot }), ...(agentId && { agentId }) }, displayRoot, watchPermission);
   Object.defineProperty(api, SAVE_REVIEW, { value: capability, enumerable: true });
   return api;
 }

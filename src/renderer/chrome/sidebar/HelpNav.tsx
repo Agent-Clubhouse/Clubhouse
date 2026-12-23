@@ -4,19 +4,13 @@ import { useHelpSections, resolveHelpSelection } from '../../features/help/useHe
 import { searchHelpTopics, type HelpSearchResult } from '../../features/help/help-search';
 import type { HelpSection } from '../../features/help/help-content';
 import { openWelcomeTour } from '../../features/welcome-tour/welcomeTourStore';
+import { FoldChevron } from './FoldChevron';
 
 /**
  * Help in the sidebar (#2017, decided 2026-10-17): a search field, then the
  * topic groups as collapsible rows, built-in first and plugins below. Typing
  * replaces the groups with matching topics; the open article stays in the pane.
  */
-
-const Chevron = ({ open }: { open: boolean }) => (
-  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
-    style={{ transform: open ? 'rotate(90deg)' : undefined, transition: 'transform 120ms' }}>
-    <path d="M9 6l6 6-6 6" />
-  </svg>
-);
 
 const rowClass = (active: boolean, indent: string) =>
   `w-full h-7 ${indent} pr-2 rounded-md flex items-center gap-1.5 text-[13px] text-left cursor-pointer ${
@@ -92,7 +86,7 @@ export function HelpNav() {
           onClick={() => toggle(s.id)}
           className={rowClass(false, 'pl-2')}
         >
-          <span className="text-ctp-overlay1 flex-shrink-0"><Chevron open={isOpen} /></span>
+          <span className="text-ctp-overlay1 flex-shrink-0"><FoldChevron open={isOpen} /></span>
           <span className="truncate font-medium">{s.title}</span>
           {!isOpen && <span className="ml-auto flex-shrink-0 text-xs text-ctp-overlay1">{s.topics.length}</span>}
         </button>

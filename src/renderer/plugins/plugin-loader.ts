@@ -3,6 +3,7 @@ import type { PluginContext, PluginModule, PluginManifest, PluginRegistryEntry, 
 import { PERMISSION_RISK_LEVELS } from '../../shared/plugin-types';
 import type { ThemeDefinition, ThemeColors, HljsColors, TerminalColors, ThemeFonts, ThemeGradients } from '../../shared/types';
 import { pluginIdConflict, usePluginStore } from './plugin-store';
+import { readSystemValue, saveAppEnabled } from './system-storage';
 import { validateManifest } from './manifest-validator';
 import { createPluginAPI, computeWorkspaceRoot } from './plugin-api-factory';
 import { handlePermissionViolation } from './plugin-api-shared';
@@ -10,7 +11,6 @@ import { isPluginIsolationEnabled } from './isolation/gate';
 import { IsolatedPluginModuleError, pluginFrameHost } from './isolation/frame-host';
 import { installIsolatedHostBridge } from './isolation/host-forwarder';
 import { pluginHotkeyRegistry } from './plugin-hotkeys';
-import { removeStyles } from './plugin-styles';
 import { getBuiltinPlugins, getDefaultEnabledIds } from './builtin';
 import { preRegisterFromManifest } from './canvas-widget-registry';
 import { rendererLog } from './renderer-logger';
@@ -50,7 +50,29 @@ function skipForIdConflict(pluginId: string, source: PluginSource, pluginPath: s
   return true;
 }
 
+/** The registry entry an incompatible plugin gets, so it appears in Settings. */
+function incompatibleManifest(id: string, rawManifest: unknown): PluginManifest {
+  const raw = rawManifest as Record<string, unknown> | null;
+  return {
+    id,
+    name: raw?.name as string || 'Unknown Plugin',
+    version: raw?.version as string || '0.0.0',
+    engine: { api: declaredApiVersion(rawManifest) },
+    scope: 'project',
+  };
+}
+
+/** Registers a manifest's canvas widgets, so they appear in the context menu before activation. */
+function preRegisterCanvasWidgets(manifest: PluginManifest): void {
+  for (const widget of manifest.contributes?.canvasWidgets ?? []) preRegisterFromManifest(manifest.id, widget);
+}
+
 const activeContexts = new Map<string, PluginContext>();
+
+/** The context keys running for a plugin: app-level, and one per project. */
+function activeContextKeys(pluginId: string): string[] {
+  return [...activeContexts.keys()].filter((key) => key === pluginId || key.startsWith(`${pluginId}:`));
+}
 
 // Host-state forwarding for isolated plugins (#4939 step 6). Installs on the
 // first isolated activation only, so nothing runs while isolation is off.
@@ -61,10 +83,7 @@ function cleanupRetiredIsolatedContext(contextKey: string, pluginId: string): vo
   cleanupRetiredIsolatedSubscriptions(contextKey, pluginId);
   // As in deactivatePlugin: once no context remains, drop the plugin's hotkeys,
   // including manifest default bindings that point at the retired frame.
-  const hasRemainingContexts = [...activeContexts.keys()].some(
-    (key) => key === pluginId || key.startsWith(`${pluginId}:`),
-  );
-  if (!hasRemainingContexts) pluginHotkeyRegistry.clearPlugin(pluginId);
+  if (activeContextKeys(pluginId).length === 0) pluginHotkeyRegistry.clearPlugin(pluginId);
 }
 
 function cleanupRetiredIsolatedSubscriptions(contextKey: string, pluginId: string): void {
@@ -341,12 +360,7 @@ export async function initializePluginSystem(): Promise<void> {
     // Read persisted external-plugins-enabled flag
     let externalEnabled = false;
     try {
-      const persisted = await window.clubhouse.plugin.storageRead({
-        pluginId: '_system',
-        scope: 'global',
-        key: 'external-plugins-enabled',
-      });
-      externalEnabled = persisted === true;
+      externalEnabled = await readSystemValue('external-plugins-enabled') === true;
     } catch {
       // Default to disabled
     }
@@ -372,12 +386,7 @@ export async function initializePluginSystem(): Promise<void> {
           if (result.valid && result.manifest) {
             if (skipForIdConflict(result.manifest.id, source, pluginPath)) continue;
             store.registerPlugin(result.manifest, source, pluginPath, 'registered');
-            // Pre-register canvas widgets so they appear in the context menu before activation
-            if (result.manifest.contributes?.canvasWidgets) {
-              for (const widgetDecl of result.manifest.contributes.canvasWidgets) {
-                preRegisterFromManifest(result.manifest.id, widgetDecl);
-              }
-            }
+            preRegisterCanvasWidgets(result.manifest);
             // Notify main process to load trusted manifest from disk
             window.clubhouse.plugin.refreshManifestFromDisk(result.manifest.id);
             // Log deprecation warnings for plugins on old API versions
@@ -397,14 +406,7 @@ export async function initializePluginSystem(): Promise<void> {
               continue;
             }
             if (skipForIdConflict(derivedId, source, pluginPath)) continue;
-            const partialManifest: PluginManifest = {
-              id: derivedId,
-              name: (rawManifest as Record<string, unknown>)?.name as string || 'Unknown Plugin',
-              version: (rawManifest as Record<string, unknown>)?.version as string || '0.0.0',
-              engine: { api: declaredApiVersion(rawManifest) },
-              scope: 'project',
-            };
-            store.registerPlugin(partialManifest, source, pluginPath, 'incompatible', result.errors.join('; '));
+            store.registerPlugin(incompatibleManifest(derivedId, rawManifest), source, pluginPath, 'incompatible', result.errors.join('; '));
           }
         }
       } catch (err) {
@@ -417,11 +419,7 @@ export async function initializePluginSystem(): Promise<void> {
     // Load persisted enabled lists
     // App-level config — merge with auto-enabled builtins so new builtins are always included
     try {
-      const appConfig = await window.clubhouse.plugin.storageRead({
-        pluginId: '_system',
-        scope: 'global',
-        key: 'app-enabled',
-      }) as string[] | undefined;
+      const appConfig = await readSystemValue('app-enabled') as string[] | undefined;
       if (Array.isArray(appConfig)) {
         // Drop removed built-ins (e.g. the Hub) so they don't linger as dead IDs.
         const { ids: persisted, changed } = stripRetiredPluginIds(
@@ -433,12 +431,7 @@ export async function initializePluginSystem(): Promise<void> {
         const merged = [...new Set([...persisted, ...currentAppEnabled])];
         store.loadAppPluginConfig(merged);
         if (changed) {
-          await window.clubhouse.plugin.storageWrite({
-            pluginId: '_system',
-            scope: 'global',
-            key: 'app-enabled',
-            value: usePluginStore.getState().appEnabled,
-          });
+          await saveAppEnabled();
           rendererLog('core:plugins', 'info', 'Removed retired built-in plugins from app-enabled list');
         }
       }
@@ -459,12 +452,7 @@ export async function initializePluginSystem(): Promise<void> {
       }
       // Persist the migrated state
       try {
-        await window.clubhouse.plugin.storageWrite({
-          pluginId: '_system',
-          scope: 'global',
-          key: 'app-enabled',
-          value: usePluginStore.getState().appEnabled,
-        });
+        await saveAppEnabled();
       } catch { /* best effort */ }
     }
 
@@ -501,11 +489,7 @@ export async function initializePluginSystem(): Promise<void> {
     // Only pre-register for plugins that are actually in appEnabled.
     const appEnabledSet = new Set(appEnabled);
     for (const { manifest } of builtins) {
-      if (appEnabledSet.has(manifest.id) && manifest.contributes?.canvasWidgets) {
-        for (const widgetDecl of manifest.contributes.canvasWidgets) {
-          preRegisterFromManifest(manifest.id, widgetDecl);
-        }
-      }
+      if (appEnabledSet.has(manifest.id)) preRegisterCanvasWidgets(manifest);
     }
 
     // Activate plugins — write startup marker after manifest pre-registration
@@ -550,7 +534,7 @@ export async function activatePlugin(
   fence?: PluginEffectFence,
 ): Promise<void> {
   const entry = usePluginStore.getState().plugins[pluginId];
-  const contextKey = projectId ? `${pluginId}:${projectId}` : pluginId;
+  const contextKey = activationContextKey(pluginId, projectId);
   if (!entry || !isTelemetryEnabled() || !willAttemptActivation(entry, contextKey, projectId)) {
     return activatePluginNow(pluginId, projectId, projectPath, fence);
   }
@@ -650,7 +634,7 @@ async function activatePluginNow(
     return;
   }
 
-  const contextKey = projectId ? `${pluginId}:${projectId}` : pluginId;
+  const contextKey = activationContextKey(pluginId, projectId);
   if (activeContexts.has(contextKey)) {
     return; // Already activated
   }
@@ -679,11 +663,7 @@ async function activatePluginNow(
       const persisted = await withTimeout(
         `settings read for "${pluginId}"`,
         PLUGIN_IPC_TIMEOUT_MS,
-        () => window.clubhouse.plugin.storageRead({
-          pluginId: '_system',
-          scope: 'global',
-          key: `settings-${scope}-${pluginId}`,
-        }),
+        () => readSystemValue(`settings-${scope}-${pluginId}`),
       ) as Record<string, unknown> | undefined;
       if (persisted && typeof persisted === 'object') {
         await checkPluginEffect(fence);
@@ -704,6 +684,12 @@ async function activatePluginNow(
   if (savedSettings) {
     ctx.settings = { ...savedSettings };
   }
+
+  /** Mark the plugin errored, and retry later unless a reviewed request started it. */
+  const fail = (error: string) => {
+    store.setPluginStatus(pluginId, 'errored', error);
+    if (!fence) recordActivationFailure(pluginId, projectId, projectPath);
+  };
 
   try {
     await checkPluginEffect(fence);
@@ -824,12 +810,7 @@ async function activatePluginNow(
         rendererLog('core:plugins', 'error', `Failed to load module for plugin "${pluginId}"`, {
           meta: { pluginId, modulePath: fullModulePath, moduleUrl, error: errMsg, stack: errStack },
         });
-        store.setPluginStatus(
-          pluginId,
-          'errored',
-          `Failed to load module due to module-graph resolution: ${errMsg}`,
-        );
-        if (!fence) recordActivationFailure(pluginId, projectId, projectPath);
+        fail(`Failed to load module due to module-graph resolution: ${errMsg}`);
         return;
       }
 
@@ -837,8 +818,7 @@ async function activatePluginNow(
       if (!mod || (typeof mod !== 'object' && typeof mod !== 'function')) {
         const errMsg = `Plugin module at "${fullModulePath}" did not export a valid module object`;
         rendererLog('core:plugins', 'error', errMsg, { meta: { pluginId, modulePath: fullModulePath } });
-        store.setPluginStatus(pluginId, 'errored', errMsg);
-        if (!fence) recordActivationFailure(pluginId, projectId, projectPath);
+        fail(errMsg);
         return;
       }
 
@@ -933,16 +913,14 @@ async function activatePluginNow(
       meta: { pluginId, source: entry.source, error: errMsg, stack: errStack },
     });
     // Store a detailed error: message on first line, stack on subsequent lines
-    const errorDetail = errStack ? `Activation failed: ${errMsg}\n${errStack}` : `Activation failed: ${errMsg}`;
-    store.setPluginStatus(pluginId, 'errored', errorDetail);
-    if (!fence) recordActivationFailure(pluginId, projectId, projectPath);
+    fail(errStack ? `Activation failed: ${errMsg}\n${errStack}` : `Activation failed: ${errMsg}`);
   }
 }
 
 export async function deactivatePlugin(pluginId: string, projectId?: string, fence?: PluginEffectFence): Promise<void> {
   await checkPluginEffect(fence);
   const store = usePluginStore.getState();
-  const contextKey = projectId ? `${pluginId}:${projectId}` : pluginId;
+  const contextKey = activationContextKey(pluginId, projectId);
   const ctx = activeContexts.get(contextKey);
 
   // Cancel any pending activation retry for this context regardless of whether
@@ -975,11 +953,7 @@ export async function deactivatePlugin(pluginId: string, projectId?: string, fen
   usePluginStore.getState().bumpContextRevision();
 
   // Check if any other contexts remain for this plugin
-  const hasRemainingContexts = [...activeContexts.keys()].some(
-    (key) => key === pluginId || key.startsWith(`${pluginId}:`)
-  );
-
-  if (!hasRemainingContexts) {
+  if (activeContextKeys(pluginId).length === 0) {
     const entry = store.plugins[pluginId];
     const isPack = entry?.manifest.kind === 'pack';
 
@@ -1006,9 +980,7 @@ export async function deactivatePlugin(pluginId: string, projectId?: string, fen
     }
 
     await checkPluginEffect(fence);
-    // Clean up hotkeys and styles
     pluginHotkeyRegistry.clearPlugin(pluginId);
-    removeStyles(pluginId);
     if (entry?.source !== 'builtin') {
       store.removePluginModule(pluginId);
     }
@@ -1047,8 +1019,7 @@ export async function handleProjectSwitch(
 }
 
 export function getActiveContext(pluginId: string, projectId?: string): PluginContext | undefined {
-  const contextKey = projectId ? `${pluginId}:${projectId}` : pluginId;
-  return activeContexts.get(contextKey);
+  return activeContexts.get(activationContextKey(pluginId, projectId));
 }
 
 /**
@@ -1098,19 +1069,16 @@ export async function hotReloadPlugin(
   }
 
   // 2. Deactivate all active contexts for this plugin
-  const activeKeys = [...activeContexts.keys()].filter(
-    (key) => key === pluginId || key.startsWith(`${pluginId}:`)
-  );
-  const wasActive = activeKeys.map((key) => {
-    const ctx = activeContexts.get(key)!;
-    return { projectId: ctx.projectId, projectPath: ctx.projectPath };
+  const wasActive = activeContextKeys(pluginId).map((key) => {
+    const { projectId, projectPath } = activeContexts.get(key)!;
+    return { projectId, projectPath };
   });
   for (const { projectId } of wasActive) {
     await deactivatePlugin(pluginId, projectId, fence);
   }
 
   // If the plugin had no active contexts, ensure module cleanup
-  if (activeKeys.length === 0) {
+  if (wasActive.length === 0) {
     await checkPluginEffect(fence);
     store.removePluginModule(pluginId);
   }
@@ -1377,7 +1345,7 @@ export async function refreshCommunityPlugins(opts?: {
     // new one from disk itself and checks it against the one registered now.
     // Packs have no code to import.
     if (opts?.reloadActive && source === 'community' && existing?.source === 'community'
-      && existing.manifest.kind !== 'pack' && hasActiveContext(id)) {
+      && existing.manifest.kind !== 'pack' && activeContextKeys(id).length > 0) {
       try {
         await hotReloadPlugin(id, undefined, { restoreActiveOnly: true });
       } catch (err) {
@@ -1461,14 +1429,7 @@ export async function refreshCommunityPlugins(opts?: {
       }
     } else {
       // Plugin is incompatible — register with error details
-      const partialManifest: PluginManifest = {
-        id,
-        name: (rawManifest as Record<string, unknown>)?.name as string || 'Unknown Plugin',
-        version: (rawManifest as Record<string, unknown>)?.version as string || '0.0.0',
-        engine: { api: declaredApiVersion(rawManifest) },
-        scope: 'project',
-      };
-      store.registerPlugin(partialManifest, source, pluginPath, 'incompatible', validation.errors.join('; '));
+      store.registerPlugin(incompatibleManifest(id, rawManifest), source, pluginPath, 'incompatible', validation.errors.join('; '));
       result.incompatible.push(id);
 
       if (existing && existing.status !== 'incompatible') {
@@ -1492,13 +1453,9 @@ export async function refreshCommunityPlugins(opts?: {
 /** Stop a plugin whose folder is gone and free its id. Where it is enabled is kept. */
 async function releaseMissingPlugin(pluginId: string, pluginPath: string): Promise<void> {
   rendererLog('core:plugins', 'info', `Releasing plugin "${pluginId}": its folder is gone`, { meta: { pluginId, pluginPath } });
-  const contexts = [...activeContexts.entries()].filter(([key]) => key === pluginId || key.startsWith(`${pluginId}:`));
-  for (const [, { projectId }] of contexts) await deactivatePlugin(pluginId, projectId);
+  const projectIds = activeContextKeys(pluginId).map((key) => activeContexts.get(key)!.projectId);
+  for (const projectId of projectIds) await deactivatePlugin(pluginId, projectId);
   usePluginStore.getState().releasePlugin(pluginId);
-}
-
-function hasActiveContext(pluginId: string): boolean {
-  return [...activeContexts.keys()].some((key) => key === pluginId || key.startsWith(`${pluginId}:`));
 }
 
 /** @internal — only for tests */

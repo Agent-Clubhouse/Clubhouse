@@ -3,7 +3,7 @@ import type { AgentCanvasView as AgentCanvasViewType, CanvasView } from './canva
 import type { PluginAPI, AgentInfo } from '../../../../shared/plugin-types';
 import type { AccessLevel } from '../../../../shared/agent-access';
 import { AddAgentDialog } from '../../../features/agents/AddAgentDialog';
-import { WidgetPicker, projectRows, type PickerRow, type PickerSection } from './WidgetPicker';
+import { WidgetPicker, ProjectPicker, type PickerRow, type PickerSection } from './WidgetPicker';
 import { StatusDot, DOT_LABEL } from '../../../features/agents/agent-status';
 import { cardDot } from './canvas-card-status';
 import { AgentView } from '../../../features/agents/chat/AgentView';
@@ -228,19 +228,14 @@ export function AgentCanvasView({ view, api, onUpdate, zoneThemeId, onCreateAgen
     // App mode: two-step picker (project -> agents)
     if (isAppMode && !selectedProjectId) {
       return (
-        <WidgetPicker
-          searchPlaceholder="Find a project"
-          emptyText="No projects open"
+        <ProjectPicker
+          projects={projects}
+          onSelect={setSelectedProjectId}
           scrollTestId="canvas-agent-picker-scroll"
-          sections={[{
-            id: 'projects',
-            rows: projectRows(projects, setSelectedProjectId, {
-              meta: (pid) => {
-                const n = agents.filter((a) => a.projectId === pid && a.kind === 'durable').length;
-                return n > 0 ? String(n) : undefined;
-              },
-            }),
-          }]}
+          meta={(pid) => {
+            const n = agents.filter((a) => a.projectId === pid && a.kind === 'durable').length;
+            return n > 0 ? String(n) : undefined;
+          }}
         />
       );
     }

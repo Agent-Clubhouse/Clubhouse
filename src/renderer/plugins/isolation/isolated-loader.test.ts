@@ -46,7 +46,6 @@ vi.mock('../dynamic-import', () => ({
   dynamicImportModule: vi.fn(),
 }));
 vi.mock('../renderer-logger', () => ({ rendererLog: vi.fn() }));
-vi.mock('../plugin-styles', () => ({ injectStyles: vi.fn(), removeStyles: vi.fn() }));
 vi.mock('../builtin', () => ({
   getBuiltinPlugins: vi.fn(() => []),
   getDefaultEnabledIds: vi.fn(() => new Set<string>()),

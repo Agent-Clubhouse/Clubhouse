@@ -330,7 +330,6 @@
   "src/renderer/plugins/plugin-api-project.test.ts": 3,
   "src/renderer/plugins/plugin-api-storage.test.ts": 3,
   "src/renderer/plugins/plugin-api-theme.test.ts": 1,
-  "src/renderer/plugins/plugin-context.test.tsx": 1,
   "src/renderer/plugins/plugin-loader.test.ts": 9,
   "src/renderer/plugins/remote-file-watch.test.tsx": 2,
   "src/renderer/services/resume-queue.test.ts": 1,

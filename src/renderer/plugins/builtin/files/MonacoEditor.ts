@@ -1,6 +1,5 @@
-import React, { useEffect, useRef, useCallback, useState } from 'react';
-import { loadMonaco, ensureThemes, applyMonacoTheme, monacoThemeName } from './monaco-theme';
-import { useThemeStore } from '../../../stores/themeStore';
+import React, { useEffect, useRef, useCallback } from 'react';
+import { FILE_EDITOR_OPTIONS, MonacoLoadState, useMonacoSurface } from './monaco-surface';
 import { revealLocation, type EditorLocation } from './reveal-location';
 import { registerUnsavedDraftSource } from '../../../features/files/unsavedFilesGuard';
 
@@ -173,9 +172,6 @@ export function MonacoEditor({
   value, language, onSave, onDirtyChange, filePath,
   scrollTo, onCursorChange, onLineSelection, onUserEdit, changedLines, canFocusEditor,
 }: MonacoEditorProps) {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const editorRef = useRef<any>(null);
-  const monacoRef = useRef<any>(null);
   const onSaveRef = useRef(onSave);
   const onDirtyChangeRef = useRef(onDirtyChange);
   const onCursorChangeRef = useRef(onCursorChange);
@@ -186,15 +182,6 @@ export function MonacoEditor({
   const scrollToRef = useRef(scrollTo);
   scrollToRef.current = scrollTo;
   const wordWrapRef = useRef<'off' | 'on'>('off');
-  // The applied theme, not the selection: they differ while a plugin theme is unregistered.
-  const themeId = useThemeStore((s) => s.theme.id);
-  const themeIdRef = useRef(themeId);
-  themeIdRef.current = themeId;
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const contentChangeDisposableRef = useRef<any>(null);
-  const cursorChangeDisposableRef = useRef<any>(null);
-  const selectionDisposableRef = useRef<any>(null);
   const hostCallbacks = useRef({ onLineSelection, onUserEdit, canFocusEditor });
   hostCallbacks.current = { onLineSelection, onUserEdit, canFocusEditor };
 
@@ -207,46 +194,19 @@ export function MonacoEditor({
     onDirtyChangeRef.current(dirty);
   }, []);
 
-  // Create editor once, swap models on filePath change
-  useEffect(() => {
-    if (!containerRef.current) return;
-
-    let disposed = false;
-
-    loadMonaco().then(async (m) => {
-      if (disposed || !containerRef.current) return;
-      monacoRef.current = m;
-      await ensureThemes(m);
-
+  // One editor for the component's life; the effect below swaps models on filePath change.
+  const { containerRef, editorRef, monacoRef, loading, loadError } = useMonacoSurface({
+    name: 'MonacoEditor',
+    create: (m, container, theme) => {
       const latest = latestPropsRef.current;
       filePathRef.current = latest.filePath;
-      const cached = getOrCreateModel(m, latest.filePath, latest.value, latest.language);
-
-      const editor = m.editor.create(containerRef.current, {
-        model: cached.model,
-        theme: monacoThemeName(themeIdRef.current),
+      return m.editor.create(container, {
+        ...FILE_EDITOR_OPTIONS,
+        model: getOrCreateModel(m, latest.filePath, latest.value, latest.language).model,
+        theme,
         fontSize: 13,
-        fontFamily: 'SF Mono, Fira Code, JetBrains Mono, monospace',
-        bracketPairColorization: { enabled: true },
-        minimap: {
-          enabled: true,
-          renderCharacters: true,
-          maxColumn: 80,
-          showSlider: 'mouseover',
-        },
-        wordWrap: 'off',
-        automaticLayout: true,
-        scrollBeyondLastLine: false,
         padding: { top: 8 },
         fixedOverflowWidgets: true,
-        folding: true,
-        showFoldingControls: 'mouseover',
-        guides: {
-          indentation: true,
-          highlightActiveIndentation: true,
-          bracketPairs: 'active',
-        },
-        renderWhitespace: 'selection',
         stickyScroll: { enabled: true, maxLineCount: 5 },
         cursorSmoothCaretAnimation: 'on',
         cursorBlinking: 'smooth',
@@ -257,9 +217,8 @@ export function MonacoEditor({
           loop: true,
         },
       });
-
-      editorRef.current = editor;
-
+    },
+    onReady: (editor, m) => {
       // Cmd+S / Ctrl+S keybinding — the saved baseline only moves once the
       // write succeeds, so a failed save leaves the tab dirty.
       editor.addCommand(m.KeyMod.CtrlCmd | m.KeyCode.KeyS, () => {
@@ -280,40 +239,20 @@ export function MonacoEditor({
           });
       });
 
-      // Cmd+F — Open find widget
-      editor.addCommand(m.KeyMod.CtrlCmd | m.KeyCode.KeyF, () => {
-        editor.trigger('keyboard', 'actions.find', null);
-      });
-
-      // Cmd+H — Open find and replace widget
-      editor.addCommand(m.KeyMod.CtrlCmd | m.KeyCode.KeyH, () => {
-        editor.trigger('keyboard', 'editor.action.startFindReplaceAction', null);
-      });
-
-      // Cmd+Option+F — Open find and replace widget (alternative)
-      editor.addCommand(m.KeyMod.CtrlCmd | m.KeyMod.Alt | m.KeyCode.KeyF, () => {
-        editor.trigger('keyboard', 'editor.action.startFindReplaceAction', null);
-      });
-
-      // Cmd+G — Next match
-      editor.addCommand(m.KeyMod.CtrlCmd | m.KeyCode.KeyG, () => {
-        editor.trigger('keyboard', 'editor.action.nextMatchFindAction', null);
-      });
-
-      // Cmd+Shift+G — Previous match
-      editor.addCommand(m.KeyMod.CtrlCmd | m.KeyMod.Shift | m.KeyCode.KeyG, () => {
-        editor.trigger('keyboard', 'editor.action.previousMatchFindAction', null);
-      });
-
-      // Cmd+D — Add selection to next find match
-      editor.addCommand(m.KeyMod.CtrlCmd | m.KeyCode.KeyD, () => {
-        editor.trigger('keyboard', 'editor.action.addSelectionToNextFindMatch', null);
-      });
-
-      // Cmd+Shift+L — Select all occurrences of find match
-      editor.addCommand(m.KeyMod.CtrlCmd | m.KeyMod.Shift | m.KeyCode.KeyL, () => {
-        editor.trigger('keyboard', 'editor.action.selectHighlights', null);
-      });
+      const { CtrlCmd, Shift, Alt } = m.KeyMod;
+      const { KeyF, KeyH, KeyG, KeyD, KeyL } = m.KeyCode;
+      const bindings: [number, string][] = [
+        [CtrlCmd | KeyF, 'actions.find'],
+        [CtrlCmd | KeyH, 'editor.action.startFindReplaceAction'],
+        [CtrlCmd | Alt | KeyF, 'editor.action.startFindReplaceAction'],
+        [CtrlCmd | KeyG, 'editor.action.nextMatchFindAction'],
+        [CtrlCmd | Shift | KeyG, 'editor.action.previousMatchFindAction'],
+        [CtrlCmd | KeyD, 'editor.action.addSelectionToNextFindMatch'],
+        [CtrlCmd | Shift | KeyL, 'editor.action.selectHighlights'],
+      ];
+      for (const [keys, action] of bindings) {
+        editor.addCommand(keys, () => editor.trigger('keyboard', action, null));
+      }
 
       // Alt+Z — Toggle word wrap
       editor.addCommand(m.KeyMod.Alt | m.KeyCode.KeyZ, () => {
@@ -321,12 +260,12 @@ export function MonacoEditor({
         editor.updateOptions({ wordWrap: wordWrapRef.current });
       });
 
-      // Track dirty state
-      contentChangeDisposableRef.current = editor.onDidChangeModelContent((event: { isFlush?: boolean }) => {
+      // The editor's own events, so they follow it from model to model.
+      const contentListener = editor.onDidChangeModelContent((event: { isFlush?: boolean }) => {
         checkDirty();
         if (!event?.isFlush) hostCallbacks.current.onUserEdit?.();
       });
-      selectionDisposableRef.current = editor.onDidChangeCursorSelection?.((event: { source: string; selection: { startLineNumber: number; endLineNumber: number; isEmpty(): boolean } }) => {
+      const selectionListener = editor.onDidChangeCursorSelection?.((event: { source: string; selection: { startLineNumber: number; endLineNumber: number; isEmpty(): boolean } }) => {
         if (event.source !== 'mouse' && event.source !== 'keyboard') return;
         const selection = event.selection;
         hostCallbacks.current.onLineSelection?.(selection.isEmpty() ? null : {
@@ -335,7 +274,7 @@ export function MonacoEditor({
       });
 
       // Track the cursor for the status bar
-      cursorChangeDisposableRef.current = editor.onDidChangeCursorPosition(() => {
+      const cursorListener = editor.onDidChangeCursorPosition(() => {
         const pos = editor.getPosition();
         if (pos && onCursorChangeRef.current) {
           onCursorChangeRef.current(pos.lineNumber, pos.column);
@@ -347,26 +286,13 @@ export function MonacoEditor({
         if (hostCallbacks.current.canFocusEditor?.() !== false) editor.focus();
       }
       checkDirty();
-      setLoading(false);
-    }).catch((err) => {
-      if (disposed) return;
-      console.error('[MonacoEditor] Monaco failed to initialise:', err);
-      setLoadError(err instanceof Error ? err.message : String(err));
-      setLoading(false);
-    });
-
-    return () => {
-      disposed = true;
-      contentChangeDisposableRef.current?.dispose();
-      cursorChangeDisposableRef.current?.dispose();
-      selectionDisposableRef.current?.dispose();
-      if (editorRef.current) {
-        editorRef.current.dispose();
-        editorRef.current = null;
-      }
-    };
-  // Only recreate editor on mount/unmount — model swapping handles file changes
-  }, []);
+      return () => {
+        contentListener.dispose();
+        cursorListener.dispose();
+        selectionListener?.dispose();
+      };
+    },
+  });
 
   // Swap model when filePath changes (tab switch). Not on a new value: the sync
   // effect below applies that.
@@ -381,22 +307,9 @@ export function MonacoEditor({
     // Swap the model
     editorRef.current.setModel(cached.model);
 
-    // Re-attach content change listener for the new model
-    contentChangeDisposableRef.current?.dispose();
-    contentChangeDisposableRef.current = editorRef.current.onDidChangeModelContent((event: { isFlush?: boolean }) => {
-      checkDirty();
-      if (!event?.isFlush) hostCallbacks.current.onUserEdit?.();
-    });
-
     // Check initial dirty state
     checkDirty();
   }, [filePath, language, checkDirty]);
-
-  // React to theme changes
-  useEffect(() => {
-    if (!editorRef.current || !monacoRef.current) return;
-    applyMonacoTheme(monacoRef.current, themeId);
-  }, [themeId]);
 
   // When value prop changes externally (e.g., file reloaded from disk), update model.
   // A remount with the value the model was last synced to (e.g. switching back to
@@ -448,15 +361,6 @@ export function MonacoEditor({
     className: 'w-full h-full',
     style: { position: 'relative' },
   },
-    loading
-      ? React.createElement('div', {
-          className: 'absolute inset-0 flex items-center justify-center text-ctp-subtext0 text-xs',
-        }, 'Loading editor\u2026')
-      : null,
-    loadError
-      ? React.createElement('div', {
-          className: 'absolute inset-0 flex items-center justify-center p-4 text-center text-ctp-error text-xs',
-        }, `Could not load the editor: ${loadError}`)
-      : null,
+    React.createElement(MonacoLoadState, { loading, loadError, loadingText: 'Loading editor\u2026', what: 'editor' }),
   );
 }

@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { usePluginStore } from '../plugins/plugin-store';
-import { PluginAPIProvider } from '../plugins/plugin-context';
 import { createPluginAPI } from '../plugins/plugin-api-factory';
 import { getActiveContext, activatePlugin } from '../plugins/plugin-loader';
 import { useProjectStore } from '../stores/projectStore';
@@ -170,11 +169,9 @@ export function PluginContentView({ pluginId, mode }: { pluginId: string; mode?:
 
   return (
     <PluginErrorBoundary key={`${pluginId}-${contextRevision}`} pluginId={pluginId}>
-      <PluginAPIProvider api={api}>
-        <div className="h-full bg-ctp-base overflow-hidden">
-          <MainPanel api={api} />
-        </div>
-      </PluginAPIProvider>
+      <div className="h-full bg-ctp-base overflow-hidden">
+        <MainPanel api={api} />
+      </div>
     </PluginErrorBoundary>
   );
 }

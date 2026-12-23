@@ -56,12 +56,6 @@ vi.mock('./builtin', () => ({
   getDefaultEnabledIds: vi.fn(() => new Set<string>()),
 }));
 
-// Mock plugin-styles to avoid DOM operations
-vi.mock('./plugin-styles', () => ({
-  injectStyles: vi.fn(),
-  removeStyles: vi.fn(),
-}));
-
 // Mock dynamic-import module for community plugin loading tests
 vi.mock('./dynamic-import', () => ({
   dynamicImportModule: vi.fn(),

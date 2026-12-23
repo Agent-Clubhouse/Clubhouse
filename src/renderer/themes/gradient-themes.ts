@@ -2,7 +2,7 @@
  * Built-in themes designed around their background gradient (#2916): the
  * gradient comes first and the palette is chosen to read on every part of it,
  * rather than a gradient added to an existing palette. Each meets the same
- * token and contrast floors as the Workshop packs (`theme-contrast.ts`), with
+ * token and contrast floors as the Workshop packs (`themes.test.ts`), with
  * gradients on and off.
  *
  * - Aurora: deep night blue-green moving into green and violet.
@@ -260,6 +260,3 @@ export const mist = completeTheme({
     brightWhite: '#eaeeeb',
   },
 });
-
-/** In the order the picker shows them. */
-export const GRADIENT_THEMES = [aurora, canyon, daybreak, mist];

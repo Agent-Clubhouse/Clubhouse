@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { usePluginStore } from '../../plugins/plugin-store';
+import { writeSystemValue } from '../../plugins/system-storage';
 import { useUIStore } from '../../stores/uiStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { usePluginUpdateStore } from '../../stores/pluginUpdateStore';
@@ -32,7 +33,7 @@ export function pluginMetaText(entry: PluginRegistryEntry): string {
 /** Saves one of the app's own plugin settings, best effort: the change already applies in this window. */
 async function saveSystemValue(key: string, value: unknown): Promise<void> {
   try {
-    await window.clubhouse.plugin.storageWrite({ pluginId: '_system', scope: 'global', key, value });
+    await writeSystemValue(key, value);
   } catch { /* telemetry-exempt: the choice isn't remembered, and works until restart */ }
 }
 

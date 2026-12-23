@@ -1,7 +1,7 @@
 /**
  * The Fall collection, imported from the Clubhouse Workshop
  * `fall-themes` pack (MIT, Workshop fa23929) as built-in themes (#2753).
- * Generated: colors that missed the contrast floors in `theme-contrast.ts` moved
+ * Generated: colors that missed the contrast floors in `themes.test.ts` moved
  * in lightness only.
  */
 import { completeThemes } from '../../../shared/theme-colors';

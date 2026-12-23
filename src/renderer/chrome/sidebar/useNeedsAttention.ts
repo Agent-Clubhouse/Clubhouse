@@ -14,7 +14,6 @@ import { useMemo } from 'react';
 import type { Agent, AgentDetailedStatus } from '../../../shared/types';
 import type { GrantRequest } from '../../../shared/grant-requests';
 import { DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
-import { isQuestionStatus } from '../../../shared/chat-agent-status';
 import { useAgentStore } from '../../stores/agentStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { usePendingPermissionStore } from '../../stores/pendingPermissionStore';
@@ -30,9 +29,23 @@ import { dispatcherNeedsYouLine } from '../../features/dispatcher/RemoteApproval
 import { useFollowerApprovals } from '../../features/dispatcher/remoteApprovalRows';
 import { useAgentStatuses } from '../../features/agents/agent-status-store';
 import { useOrderedShallow } from '../../hooks/useOrderedShallow';
-import { mergeQueueAndChatPermissions, permissionRequestMessage, isWaitingReason, needsAttentionKey, mergeNeedsAttention, selectNeedsAttention, selectRemoteNeedsAttention, type NeedsAttentionItem, type PendingPermissionAttention } from './treeModel';
+import { mergeQueueAndChatPermissions, permissionItem, isWaitingReason, needsAttentionKey, mergeNeedsAttention, selectNeedsAttention, selectRemoteNeedsAttention, type NeedsAttentionItem, type PendingPermissionAttention } from './treeModel';
 
 type Pending = Record<string, { message: string; at: number }>;
+
+/** Every permission request waiting on this computer's agents, or on the connected computers' agents. */
+function usePendingPermissions(remote: boolean): PendingPermissionAttention[] {
+  const byRequestId = usePendingPermissionStore((s) => s.byRequestId);
+  const liveChat = useLiveChatPendingPermissions();
+  return useMemo(() => mergeQueueAndChatPermissions(
+    Object.values(byRequestId).filter((p) => isRemoteAgentId(p.agentId) === remote),
+    Object.fromEntries(Object.entries(liveChat).filter(([agentId]) => isRemoteAgentId(agentId) === remote)),
+    (agentId, chatId) => {
+      const host = parseNamespacedId(agentId);
+      return host ? namespacedAgentId(host.satelliteId, chatId) : chatId;
+    },
+  ), [byRequestId, liveChat, remote]);
+}
 
 /** Local Needs you items from the given agents and statuses, across these projects and the Dispatcher's. */
 export function useLocalNeedsAttention(
@@ -73,16 +86,7 @@ export function useLocalNeedsAttention(
     if (chatId && line) out[chatId] = line;
     return out;
   }, [pendingGrants, dispatcherState, followerApprovals]);
-  const pendingPermissionsById = usePendingPermissionStore((s) => s.byRequestId);
-  const liveChatPending = useLiveChatPendingPermissions();
-  const localPendingPermissions = useMemo<PendingPermissionAttention[]>(() => {
-    const localQueue = Object.values(pendingPermissionsById).filter((p) => !isRemoteAgentId(p.agentId));
-    const localChat: typeof liveChatPending = {};
-    for (const [agentId, list] of Object.entries(liveChatPending)) {
-      if (!isRemoteAgentId(agentId)) localChat[agentId] = list;
-    }
-    return mergeQueueAndChatPermissions(localQueue, localChat);
-  }, [pendingPermissionsById, liveChatPending]);
+  const localPendingPermissions = usePendingPermissions(false);
   const dispatcherHelpers = useDispatcherHelpers();
   const controllerAsks = useControllerAsks();
   const controllerSnapshot = useControllerSnapshot(dispatcherState?.agentId ?? '');
@@ -106,58 +110,26 @@ export function useLocalNeedsAttention(
     const controllerAgent = { id: controllerId, projectId: DISPATCHER_PROJECT_ID, name: dispatcherState?.config?.name || 'Dispatcher', kind: 'durable', status: 'running', color: 'indigo' } as Agent;
     for (const ask of controllerAsks) {
       if (ask.permission) {
-        const perm = ask.permission;
-        items.push({ agent: controllerAgent, at: perm.createdAt, reason: 'permission', requestId: perm.requestId,
-          chatRequestId: perm.chatRequestId, requestSource: perm.source ?? (perm.chatRequestId ? 'chat' : 'queue'),
-          unlinkedQueueSource: perm.unlinkedQueueSource, controllerHelper: true, runId: controllerSnapshot?.runId, message: permissionRequestMessage(perm) });
+        items.push({ ...permissionItem(controllerAgent, ask.permission), controllerHelper: true, runId: controllerSnapshot?.runId });
       } else if (ask.question) {
         const question = ask.question;
         items.push({ agent: controllerAgent, at: question.ts, reason: 'question', requestId: question.requestId, controllerHelper: true, runId: controllerSnapshot?.runId, message: 'Has a question for you' });
       }
     }
-    // Controller helpers are isolated from agentStore (#4749); surface their live CLI approvals once per request (#5261).
-    const helperItems: NeedsAttentionItem[] = [];
-    const seenHelperIds = new Set<string>();
-    for (const helper of dispatcherHelpers) {
-      if (agents[helper.agentId] || seenHelperIds.has(helper.agentId)) continue;
-      seenHelperIds.add(helper.agentId);
-      if (helper.status.state === 'asleep') continue;
-      const syntheticAgent = {
-        id: helper.agentId,
-        projectId: DISPATCHER_PROJECT_ID,
-        name: helper.name,
-        kind: 'durable',
-        status: 'running',
-        color: 'indigo',
-        parentAgentId: dispatcherState?.agentId ?? undefined,
-      } as Agent;
-      const seenReq = new Set<string>();
-      const seenChat = new Set<string>();
-      const helperPerms: PendingPermissionAttention[] = [];
-      for (const perm of localPendingPermissions) {
-        if (perm.agentId !== helper.agentId || !perm.requestId) continue;
-        if (seenReq.has(perm.requestId) || (perm.chatRequestId && seenChat.has(perm.chatRequestId))) continue;
-        if (isQuestionStatus({ state: 'needs_permission', toolName: perm.toolName, message: perm.message ?? '' })) continue;
-        seenReq.add(perm.requestId);
-        if (perm.chatRequestId) seenChat.add(perm.chatRequestId);
-        helperPerms.push(perm);
-      }
-      // Controller helpers only surface concrete live permission requests; never emit status-only ghosts from polled summaries (#5261).
-      for (const perm of helperPerms) {
-        helperItems.push({
-          agent: syntheticAgent,
-          at: perm.createdAt,
-          reason: 'permission',
-          requestId: perm.requestId,
-          ...(perm.chatRequestId && { chatRequestId: perm.chatRequestId }),
-          requestSource: perm.source ?? (perm.chatRequestId ? 'chat' : 'queue'),
-          ...(perm.unlinkedQueueSource && { unlinkedQueueSource: true }),
-          controllerHelper: true,
-          message: permissionRequestMessage(perm),
-        });
-      }
-    }
-    return [...items, ...helperItems].sort((a, b) => a.at - b.at);
+    // Controller helpers are isolated from agentStore (#4749). Listed as agents with an owner and no status, they
+    // only surface concrete live permission requests, once each; never ghosts from polled summaries (#5261).
+    const helpers = dispatcherHelpers.filter((helper) => !agents[helper.agentId] && helper.status.state !== 'asleep');
+    const helperAgents = Object.fromEntries(helpers.map((helper) => [helper.agentId, {
+      id: helper.agentId,
+      projectId: DISPATCHER_PROJECT_ID,
+      name: helper.name,
+      kind: 'durable',
+      status: 'running',
+      color: 'indigo',
+      parentAgentId: dispatcherState?.agentId ?? undefined,
+    } as Agent]));
+    const helperItems = selectNeedsAttention(helperAgents, {}, needsProjectIds, {}, {}, {}, localPendingPermissions);
+    return mergeNeedsAttention(items, helperItems.map((item) => ({ ...item, controllerHelper: true })));
   }, [agents, detailed, needsProjectIds, disposeRequests, startRequests, grantRequests, localPendingPermissions, dispatcherAgentId, dispatcherHelpers, dispatcherState, controllerAsks, controllerSnapshot?.runId]);
 }
 
@@ -167,19 +139,7 @@ export function useEveryHostNeedsAttention(localNeeds: NeedsAttentionItem[]): Ne
   const satelliteProjects = useRemoteProjectStore((s) => s.satelliteProjects);
   const remoteAgents = useRemoteProjectStore((s) => s.remoteAgents);
   const remoteDetailed = useRemoteProjectStore((s) => s.remoteAgentDetailedStatus);
-  const pendingPermissionsById = usePendingPermissionStore((s) => s.byRequestId);
-  const liveChatPending = useLiveChatPendingPermissions();
-  const remotePendingPermissions = useMemo(() => {
-    const remoteQueue = Object.values(pendingPermissionsById).filter((p) => isRemoteAgentId(p.agentId));
-    const remoteChat: typeof liveChatPending = {};
-    for (const [agentId, list] of Object.entries(liveChatPending)) {
-      if (isRemoteAgentId(agentId)) remoteChat[agentId] = list;
-    }
-    return mergeQueueAndChatPermissions(remoteQueue, remoteChat, (nsAgentId, chatId) => {
-      const parsed = parseNamespacedId(nsAgentId);
-      return parsed ? namespacedAgentId(parsed.satelliteId, chatId) : chatId;
-    });
-  }, [pendingPermissionsById, liveChatPending]);
+  const remotePendingPermissions = usePendingPermissions(true);
   return useMemo(() => mergeNeedsAttention(
     localNeeds,
     selectRemoteNeedsAttention(satellites, satelliteProjects, remoteAgents, remoteDetailed, remotePendingPermissions),

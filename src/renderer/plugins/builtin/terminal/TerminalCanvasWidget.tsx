@@ -5,19 +5,19 @@ import { useToastStore } from '../../../stores/toastStore';
 // the built-in canvas TerminalCanvasView, but delivered through the v0.8
 // widget API so 1p widgets go through the same registration/validation path as 3p.
 
-import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import React, { useEffect, useMemo, useCallback, useRef } from 'react';
 import type { CanvasWidgetComponentProps, AnnexAPI } from '../../../../shared/plugin-types';
-import type { GitWorktreeEntry } from '../../../../shared/types';
-import { isValidRemoteWorktreeId, type RemoteWorktreeEntry } from '../../../../shared/remote-worktree';
+import { isValidRemoteWorktreeId } from '../../../../shared/remote-worktree';
 import type { TerminalIO } from '../../../features/terminal/ShellTerminal';
 import { ShellTerminal } from '../../../features/terminal/ShellTerminal';
 import { useRemoteProject } from '../../../hooks/useRemoteProject';
 import { RemoteComputerBadge } from '../../../features/annex/RemoteComputerBadge';
 import { satellitePtyDataBus, satellitePtyExitBus, useAnnexClientStore } from '../../../stores/annexClientStore';
 import { windowsPtyForHost } from '../../../../shared/annex-pty';
-import { WidgetPicker, PickerBack, projectRows } from '../canvas/WidgetPicker';
+import { CardToolbarButton } from '../canvas/CardToolbarButton';
+import { useLocalWorktrees, useRemoteWorktrees } from '../canvas/useWorktrees';
+import { WidgetPicker, PickerBack, ProjectPicker } from '../canvas/WidgetPicker';
 import { findRemoteWorktree, findRemoteWorktreeByRef, listRemoteWorktrees, unownedWorktrees } from '../canvas/remote-worktrees';
-import { Button } from '../../../components/Button';
 import { Tooltip } from '../../../components/Tooltip';
 import { TerminalSessionPane, useShellSession, useShellExit, shellStatusLabel, shellStatusDotClass } from './TerminalSessionPane';
 
@@ -102,9 +102,9 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
     [projects, projectId],
   );
 
-  const [worktrees, setWorktrees] = useState<GitWorktreeEntry[]>([]);
-  const [remoteWorktrees, setRemoteWorktrees] = useState<RemoteWorktreeEntry[]>([]);
-  const [loadingWorktrees, setLoadingWorktrees] = useState(true);
+  // This computer's worktrees, or the host's confined ones, listed while choosing a directory.
+  const worktrees = useLocalWorktrees(remote.isRemote || cwd ? null : activeProject?.path);
+  const remoteWorktrees = useRemoteWorktrees(cwd ? null : remote.satelliteId, remote.originalProjectId);
   const { status, exitCode, generation, remember, forget, resume, markStarting, markExited, start, attach, restart } = useShellSession();
 
   const sessionId = `canvas-widget-terminal:${widgetId}`;
@@ -131,38 +131,6 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
     if (!remote.isRemote) return undefined;
     return createRemoteTerminalIO(satelliteIdRef, api.annex);
   }, [remote.isRemote, api.annex]);
-
-  // Fetch this computer's worktrees when a local project is selected, or the host's confined worktrees remotely
-  useEffect(() => {
-    if (remote.isRemote) {
-      setWorktrees([]);
-      setLoadingWorktrees(false);
-      if (!remote.satelliteId || !remote.originalProjectId || cwd) {
-        setRemoteWorktrees([]);
-        return;
-      }
-      let active = true;
-      listRemoteWorktrees(remote.satelliteId, remote.originalProjectId)
-        .then((entries) => { if (active) setRemoteWorktrees(entries); })
-        .catch(() => { if (active) setRemoteWorktrees([]); });
-      return () => { active = false; };
-    }
-    setRemoteWorktrees([]);
-    if (!activeProject?.path) {
-      setWorktrees([]);
-      return;
-    }
-    setLoadingWorktrees(true);
-    window.clubhouse.git.listWorktrees(activeProject.path)
-      .then((wts: GitWorktreeEntry[]) => {
-        setWorktrees(wts);
-        setLoadingWorktrees(false);
-      })
-      .catch(() => {
-        setWorktrees([]);
-        setLoadingWorktrees(false);
-      });
-  }, [activeProject?.path, remote.isRemote, remote.satelliteId, remote.originalProjectId, cwd]);
 
   // Spawn or reconnect when cwd is set
   const spawnTerminal = useCallback(async (dir: string) => {
@@ -217,9 +185,8 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
       return;
     }
     let active = true;
-    const io = remoteIO ?? window.clubhouse.pty;
     attach({
-      getBuffer: () => io.getBuffer(sessionId),
+      getBuffer: () => window.clubhouse.pty.getBuffer(sessionId),
       isCurrent: () => active,
       onAlive: () => remember(sessionId),
       onMissing: () => {
@@ -228,7 +195,7 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
       },
     });
     return () => { active = false; };
-  }, [sessionId, cwd, spawnTerminal, remoteIO, remote.isRemote, resume, remember, attach]);
+  }, [sessionId, cwd, spawnTerminal, remote.isRemote, resume, remember, attach]);
 
   useEffect(() => {
     const previous = previousConnectionState.current;
@@ -266,9 +233,6 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
   }, [sessionId, cwd, spawnTerminal, killShell, restart]);
 
   const handleSelectProject = useCallback((pid: string) => {
-    setWorktrees([]);
-    setRemoteWorktrees([]);
-    setLoadingWorktrees(true);
     onUpdateMetadata({ projectId: pid, cwd: null, shellAgentId: null, ...(worktreeId !== undefined && { worktreeId: null }) });
   }, [onUpdateMetadata, worktreeId]);
 
@@ -298,22 +262,14 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
 
   // Step 1: Project picker
   if (!projectId) {
-    return (
-      <WidgetPicker
-        searchPlaceholder="Find a project"
-        emptyText="No projects open"
-        sections={[{ id: 'projects', rows: projectRows(projects, handleSelectProject) }]}
-      />
-    );
+    return <ProjectPicker projects={projects} onSelect={handleSelectProject} />;
   }
 
   // Step 2: Worktree/root picker. Remote paths are resolved by the host.
   if (!cwd) {
-    const hasMultipleWorktrees = worktrees.length > 1;
-
     if (remote.isRemote) {
       const agents = Object.values(remoteAgents).filter((agent) => agent.projectId === projectId && agent.kind === 'durable');
-      const unowned = unownedWorktrees(remoteWorktrees);
+      const unowned = unownedWorktrees(remoteWorktrees ?? []);
       return <WidgetPicker searchPlaceholder="Find a directory" emptyText="No directories" sections={[{ id: 'remote-directories', rows: [
         { id: 'root', label: 'Project root', onSelect: () => onUpdateMetadata({ cwd: '__remote__', shellAgentId: null, ...(worktreeId !== undefined && { worktreeId: null }) }) },
         ...agents.map((agent) => ({ id: agent.id, label: agent.name, detail: agent.branch, onSelect: () => onUpdateMetadata({ cwd: '__remote__', shellAgentId: parseNamespacedId(agent.id)?.agentId, ...(worktreeId !== undefined && { worktreeId: null }) }) })),
@@ -321,13 +277,11 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
       ] }]} />;
     }
 
-    if ((!hasMultipleWorktrees && !loadingWorktrees && activeProject?.path)) {
-      const rootPath = remote.isRemote ? '__remote__' : activeProject?.path;
-      if (rootPath) {
-        Promise.resolve().then(() => {
-          handleSelectCwd(rootPath);
-        });
-      }
+    const rootPath = activeProject?.path;
+    if (worktrees && worktrees.length <= 1 && rootPath) {
+      Promise.resolve().then(() => {
+        handleSelectCwd(rootPath);
+      });
       return (
         <div className="flex items-center justify-center h-full text-ctp-subtext0 text-xs">
           Starting terminal...
@@ -335,7 +289,7 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
       );
     }
 
-    if (loadingWorktrees) {
+    if (!worktrees) {
       return (
         <div className="flex flex-col h-full p-2">
           {isAppMode && <PickerBack onBack={handleBackToProjects} label="Projects" />}
@@ -371,9 +325,7 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
     <div className="flex flex-col h-full">
       <div className="h-[30px] flex items-center gap-1 pl-1 pr-1 border-b border-surface-0 flex-shrink-0">
         {isAppMode && (
-          <Tooltip content="Back to projects">
-            <Button kind="quiet" aria-label="Back to projects" icon={<ChevronLeftIcon />} onClick={handleBackToProjects} />
-          </Tooltip>
+          <CardToolbarButton label="Back to projects" d="M15 6l-6 6 6 6" onClick={handleBackToProjects} />
         )}
         <Tooltip content="Change directory">
           <button
@@ -392,9 +344,7 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
           />
           {shellStatusLabel(status, exitCode)}
         </span>
-        <Tooltip content="Restart terminal">
-          <Button kind="quiet" aria-label="Restart terminal" icon={<RestartIcon />} onClick={handleRestart} />
-        </Tooltip>
+        <CardToolbarButton label="Restart terminal" d="M23 4v6h-6M20.49 15a9 9 0 1 1-2.12-9.36L23 10" onClick={handleRestart} />
       </div>
       <TerminalSessionPane
         status={status}
@@ -403,22 +353,5 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
         replayKey={generation}
       />
     </div>
-  );
-}
-
-function ChevronLeftIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M15 6l-6 6 6 6" />
-    </svg>
-  );
-}
-
-function RestartIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <polyline points="23 4 23 10 17 10" />
-      <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
-    </svg>
   );
 }
