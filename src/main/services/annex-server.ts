@@ -4954,21 +4954,20 @@ async function handleAppSettingsRoute(ctx: AnnexRouteContext): Promise<void> {
       if (existing) existing.count++;
       else appSettingsShutdownGraceSockets.set(trackedSocket, { count: 1, deferred: false });
     }
+    const answer = (status: number, reply: unknown): void => {
+      if (ctx.res.headersSent || ctx.res.destroyed) return;
+      if (trackedSocket && appSettingsShutdownGraceSockets.get(trackedSocket)?.deferred) ctx.res.setHeader('Connection', 'close');
+      if (!ctx.res.writableEnded) sendJson(ctx.res, status, reply);
+    };
     try {
       const peer = findPairedPeer(ctx.principal.fingerprint);
       const result = await withSettingsSurface(peer ? controllerSurface(peer) : 'annex_desktop', ctx.principal.fingerprint,
         () => patchRemoteAppSettings(body, check));
       const reply = remoteAppSettingsReply(result, check);
-      const grace = trackedSocket ? appSettingsShutdownGraceSockets.get(trackedSocket) : undefined;
-      if (grace?.deferred && !ctx.res.headersSent && !ctx.res.destroyed) ctx.res.setHeader('Connection', 'close');
-      if (!ctx.res.headersSent && !ctx.res.destroyed && !ctx.res.writableEnded) sendJson(ctx.res, reply.status, reply.body);
+      answer(reply.status, reply.body);
     } catch (error) {
       const code = error instanceof RemoteAppSettingsError ? error.code : 'settings_write_failed';
-      const grace = trackedSocket ? appSettingsShutdownGraceSockets.get(trackedSocket) : undefined;
-      if (grace?.deferred && !ctx.res.headersSent && !ctx.res.destroyed) ctx.res.setHeader('Connection', 'close');
-      if (!ctx.res.headersSent && !ctx.res.destroyed && !ctx.res.writableEnded) {
-        sendJson(ctx.res, code === 'authorization_changed' ? 403 : code === 'settings_changed' || code === 'settings_unreadable' || code === 'setting_unavailable' ? 409 : code === 'invalid_settings' ? 400 : 500, { error: code });
-      }
+      answer(code === 'authorization_changed' ? 403 : code === 'settings_changed' || code === 'settings_unreadable' || code === 'setting_unavailable' ? 409 : code === 'invalid_settings' ? 400 : 500, { error: code });
     } finally {
       if (trackedSocket) {
         const grace = appSettingsShutdownGraceSockets.get(trackedSocket);
