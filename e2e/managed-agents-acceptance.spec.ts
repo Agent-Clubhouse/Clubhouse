@@ -167,7 +167,7 @@ test('base template, a new skill, a skill from another agent, an MCP server, and
     userDataFiles: {
       // The provider is installed (the fake), so no first-run CLI probe.
       'orchestrator-settings.json': { enabled: ['claude-code'], autoDetected: true },
-      'chat-runtime-settings.json': { 'claude-code': { mode: 'chat', driver: 'claude_stream_json' } },
+      'chat-runtime-settings.json': { 'claude-code': { mode: 'chat' } },
     },
     env: fakes.env,
   });

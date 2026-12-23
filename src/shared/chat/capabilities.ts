@@ -24,6 +24,15 @@ export const CHAT_DRIVER_IDS = [
 
 export type ChatDriverId = (typeof CHAT_DRIVER_IDS)[number];
 
+/**
+ * A saved driver choice as a launch reads it. The stream-json driver is gone
+ * (#5498), but its id stays readable: old sessions name it, and so can the
+ * settings of a user who chose it. Such a choice counts as no choice.
+ */
+export function savedChatDriver(driver: ChatDriverId | undefined): ChatDriverId | undefined {
+  return driver === 'claude_stream_json' ? undefined : driver;
+}
+
 /** Retained legacy setting key; no longer selects a driver. */
 export const COPILOT_SDK_FLAG = 'copilotSdk';
 

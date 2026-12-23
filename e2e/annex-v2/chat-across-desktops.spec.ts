@@ -60,7 +60,7 @@ test('a controller reads and drives a chat agent on another desktop', async () =
     args: ['--disable-gpu'],
     userDataFiles: {
       'orchestrator-settings.json': { enabled: ['claude-code'], autoDetected: true },
-      'chat-runtime-settings.json': { 'claude-code': { mode: 'chat', driver: 'claude_stream_json' } },
+      'chat-runtime-settings.json': { 'claude-code': { mode: 'chat' } },
     },
     env: fakes.env,
   });

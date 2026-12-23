@@ -158,8 +158,8 @@ describe('Claude SDK initialization deadline', () => {
 
   it('fails the driver probe with a classified timeout, closing the transport', async () => {
     const q = fakeQuery(never);
-    const driver = new ClaudeChatDriver('claude_agent_sdk', {
-      createTransport: (_id, opts) => new ClaudeSdkTransport(opts, loaderFor([q])),
+    const driver = new ClaudeChatDriver({
+      createTransport: (opts) => new ClaudeSdkTransport(opts, loaderFor([q])),
     });
     const probe = driver.probe('/fake/claude');
     await vi.advanceTimersByTimeAsync(SDK_INIT_TIMEOUT_MS);
@@ -171,8 +171,8 @@ describe('Claude SDK initialization deadline', () => {
     const stalled = fakeQuery(never);
     const ok = fakeQuery(healthy);
     const queries = [stalled, ok];
-    const driver = new ClaudeChatDriver('claude_agent_sdk', {
-      createTransport: (_id, opts) => new ClaudeSdkTransport(opts, loaderFor(queries)),
+    const driver = new ClaudeChatDriver({
+      createTransport: (opts) => new ClaudeSdkTransport(opts, loaderFor(queries)),
     });
     // A real file, so a successful probe would be cached: the failure must not be.
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-sdk-deadline-'));
@@ -195,7 +195,7 @@ describe('Claude SDK initialization deadline', () => {
 
   it('bounds a driver probe that never settles at all, for every shared caller', async () => {
     let calls = 0;
-    const driver = new ClaudeChatDriver('claude_agent_sdk');
+    const driver = new ClaudeChatDriver();
     driver.probe = () => { calls++; return never(); };
     const burst = Array.from({ length: 3 }, () => probeDriver(driver, '/fake/claude'));
     await vi.advanceTimersByTimeAsync(PROBE_DEADLINE_MS);

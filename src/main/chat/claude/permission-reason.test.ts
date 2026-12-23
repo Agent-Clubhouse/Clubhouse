@@ -9,14 +9,13 @@ describe('claudePermissionReason (#4791)', () => {
 
   it('words a safety check, keeps the CLI text as detail and marks it kept in Full access', () => {
     const r = claudePermissionReason({
-      decisionReasonType: 'safetyCheck', classifierApprovable: false,
+      decisionReasonType: 'safetyCheck',
       decisionReason: "Claude Code can't be sure it read this command the way the shell will, so it can't rule out a dangerous removal.",
     });
     expect(r).toEqual({
       summary: "Claude Code's safety check asks about this in every permission mode, Full access included",
       detail: "Claude Code can't be sure it read this command the way the shell will, so it can't rule out a dangerous removal.",
       type: 'safetyCheck',
-      classifierApprovable: false,
       keptInFullAccess: true,
     });
     expect(permissionReasonText(r!)).toBe(`${r!.summary}. ${r!.detail}`);

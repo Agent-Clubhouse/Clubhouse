@@ -1,7 +1,7 @@
 /**
  * Chat event contract: the normalized event model every chat driver emits.
  *
- * Drivers (Claude Agent SDK / stream-json, Codex app-server, Copilot SDK)
+ * Drivers (Claude Agent SDK, Codex app-server, Copilot SDK)
  * translate their native protocol into these events in the main process. The
  * main process stamps the envelope, appends it to the agent's transcript and
  * publishes it on the chat event bus; the renderer, Annex and telemetry are
@@ -224,15 +224,14 @@ export interface PermissionOption {
 
 /**
  * Why a provider asked for permission (#4791). `summary` is a short line in
- * Clubhouse's words; `detail` is the provider's own text; `type`, `code` and
- * `classifierApprovable` are the provider's raw values, kept for logs.
+ * Clubhouse's words; `detail` is the provider's own text; `type` and `code`
+ * are the provider's raw values, kept for logs.
  */
 export interface PermissionReason {
   summary: string;
   detail?: string;
   type?: string;
   code?: string;
-  classifierApprovable?: boolean;
   /** The provider asks even when the agent runs with full access (a check its bypass mode keeps). */
   keptInFullAccess?: boolean;
 }

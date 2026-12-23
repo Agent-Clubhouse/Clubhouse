@@ -104,7 +104,6 @@ describe('plugin hook host runtime fence (#5462)', () => {
     const { current } = await hookHost(agentOn('claude-code')).resolveHookBinding(PROJECT.path, 'agent');
     const refused = 'Hook target evidence is unavailable.';
 
-    use(true, { 'claude-code': { mode: 'chat', driver: 'claude_stream_json' } }); expect(current).toThrow(refused);
     use(true, { 'claude-code': { mode: 'chat' } }); expect(current).toThrow(refused);
     use(true, { 'claude-code': { mode: 'terminal', driver: 'claude_agent_sdk' } }); expect(current).toThrow(refused);
     use(false, saved); expect(current).toThrow(refused);

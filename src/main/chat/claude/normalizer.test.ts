@@ -1,7 +1,5 @@
-import * as path from 'path';
 import { describe, expect, it } from 'vitest';
-import { ClaudeNormalizer, initializedFromWire, permissionRequestFromWire } from './normalizer';
-import { buildStreamJsonArgs } from './stream-transport';
+import { ClaudeNormalizer, initializedFromWire } from './normalizer';
 import { toWirePermissionResult, toWireUserMessage } from './transport';
 
 const kinds = (evs: Array<{ kind: string }>) => evs.map((e) => e.kind);
@@ -388,41 +386,6 @@ describe('ClaudeNormalizer', () => {
 });
 
 describe('control protocol mapping', () => {
-  it('maps can_use_tool wire fields', () => {
-    expect(permissionRequestFromWire('r1', {
-      tool_name: 'Write',
-      input: { file_path: 'x' },
-      tool_use_id: 't9',
-      permission_suggestions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }, 'junk'],
-      blocked_path: 'x',
-      decision_reason: 'outside cwd',
-      agent_id: 'a1',
-      description: 'desc',
-    })).toEqual({
-      kind: 'permission_request',
-      requestId: 'r1',
-      toolName: 'Write',
-      input: { file_path: 'x' },
-      toolCallId: 't9',
-      suggestions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }],
-      title: undefined,
-      description: 'desc',
-      displayName: undefined,
-      blockedPath: 'x',
-      decisionReason: 'outside cwd',
-      agentId: 'a1',
-    });
-  });
-
-  it('maps the reason fields Claude Code sends in bypass mode (#4791)', () => {
-    const body = permissionRequestFromWire('r2', {
-      tool_name: 'Bash', input: { command: 'x' },
-      decision_reason: 'why', decision_reason_type: 'safetyCheck', decision_reason_code: 'wide_removal', classifier_approvable: false,
-    });
-    expect(body).toMatchObject({ decisionReason: 'why', decisionReasonType: 'safetyCheck', decisionReasonCode: 'wide_removal', classifierApprovable: false });
-    expect(permissionRequestFromWire('r3', { tool_name: 'Bash', classifier_approvable: 'no' })).toMatchObject({ classifierApprovable: undefined });
-  });
-
   it('maps the initialize response', () => {
     const body = initializedFromWire({ commands: [{ name: 'compact' }, 'junk'], models: [{ value: 'opus', displayName: 'Opus' }] });
     expect(body).toMatchObject({ kind: 'initialized', commands: [{ name: 'compact' }], models: [{ value: 'opus', displayName: 'Opus' }] });
@@ -449,43 +412,7 @@ describe('control protocol mapping', () => {
   });
 });
 
-describe('buildStreamJsonArgs', () => {
-  it('builds the SDK-equivalent flag set', () => {
-    const dir = path.join('repo', 'extra');
-    const args = buildStreamJsonArgs({
-      binary: 'claude',
-      cwd: 'repo',
-      permissionMode: 'bypassPermissions',
-      includePartialMessages: false,
-      resume: 'abc',
-      forkSession: true,
-      resumeSessionAt: 'msg-uuid',
-      effort: 'high',
-      mcpServers: { clubhouse: { type: 'stdio', command: 'node', args: ['bridge.js'] } },
-      appendSystemPrompt: 'be brief',
-      allowedTools: ['Read', 'Bash(git:*)'],
-      disallowedTools: ['WebFetch'],
-      additionalDirectories: [dir],
-    });
-    expect(args).toEqual([
-      '-p', '--output-format', 'stream-json', '--verbose', '--input-format', 'stream-json',
-      '--permission-prompt-tool', 'stdio', '--permission-mode', 'bypassPermissions',
-      '--allow-dangerously-skip-permissions',
-      '--effort', 'high',
-      '--mcp-config', '{"mcpServers":{"clubhouse":{"type":"stdio","command":"node","args":["bridge.js"]}}}',
-      '--resume', 'abc', '--fork-session', '--resume-session-at', 'msg-uuid',
-      '--append-system-prompt', 'be brief',
-      '--allowedTools', 'Read,Bash(git:*)', '--disallowedTools', 'WebFetch',
-      '--add-dir', dir,
-    ]);
-  });
-
-  it('ignores fork options without resume', () => {
-    const args = buildStreamJsonArgs({ binary: 'claude', cwd: '.', permissionMode: 'default', forkSession: true });
-    expect(args).not.toContain('--fork-session');
-    expect(args).toContain('--include-partial-messages');
-  });
-
+describe('ClaudeNormalizer memory', () => {
   it('forgets a tool name once its result is in, and a message id once its message stops (#4486)', () => {
     const n = new ClaudeNormalizer();
     const kept = n as unknown as Record<'toolNames' | 'streamMessageIds', Map<string, string>>;

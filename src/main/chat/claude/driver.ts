@@ -8,7 +8,7 @@ import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
-import { MINIMAL_CHAT_CAPABILITIES, PERMISSION_LEVEL_LABELS, type ChatCapabilities, type ChatDriverId, type PermissionLevel } from '../../../shared/chat/capabilities';
+import { MINIMAL_CHAT_CAPABILITIES, PERMISSION_LEVEL_LABELS, type ChatCapabilities, type PermissionLevel } from '../../../shared/chat/capabilities';
 import { levelFromClaudeMode } from './permission-mode';
 import type {
   ChatErrorCode,
@@ -45,15 +45,13 @@ import type { ClaudeChatEvent, ClaudeCommand, ClaudePermissionMode, ClaudePermis
 import { lookupClaudeCliVersion, type ClaudeVersionLookup } from './cli-version';
 import { ClaudeSdkTransport } from './sdk-transport';
 import { claudePermissionReason, loggableReasonType, permissionReasonText } from './permission-reason';
-import { ClaudeStreamTransport } from './stream-transport';
 import { CLAUDE_EFFORTS, ClaudeStartupTimeoutError, type ClaudeEffort, type ClaudeImageInput, type ClaudeTransport, type ClaudeTransportLog, type ClaudeTransportOptions } from './transport';
 import { safeMcpErrorLine } from '../../services/mcp-error-text';
 import { isTelemetryExportTool } from '../../services/agent-runtime/telemetry-export-tool-display';
 import { isRecord } from '../../../shared/records';
 
-export type ClaudeChatDriverId = Extract<ChatDriverId, 'claude_agent_sdk' | 'claude_stream_json'>;
-
 const PROVIDER = 'claude-code';
+const DRIVER_ID = 'claude_agent_sdk';
 
 // ── Permission ladder ───────────────────────────────────────────────────────
 
@@ -546,10 +544,7 @@ export function claudeModelRow(rows: ClaudeModelRow[], model: string | undefined
 
 // ── Session ─────────────────────────────────────────────────────────────────
 
-export type ClaudeTransportFactory = (id: ClaudeChatDriverId, opts: ClaudeTransportOptions) => ClaudeTransport;
-
-const defaultTransportFactory: ClaudeTransportFactory = (id, opts) =>
-  id === 'claude_agent_sdk' ? new ClaudeSdkTransport(opts) : new ClaudeStreamTransport(opts);
+export type ClaudeTransportFactory = (opts: ClaudeTransportOptions) => ClaudeTransport;
 
 interface ToolInfo { name: string; input: Obj; parentToolCallId?: string }
 
@@ -651,7 +646,6 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
   private readonly log?: ClaudeTransportLog;
 
   constructor(
-    readonly driverId: ClaudeChatDriverId,
     private readonly transport: ClaudeTransport,
     private readonly opts: ChatDriverStartOptions,
     log?: ClaudeTransportLog,
@@ -664,20 +658,6 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
     this.effort = opts.effort;
     this.effortPinned = !!opts.effort;
     this.capabilities = claudeCapabilities(opts.level);
-  }
-
-  /**
-   * Whether the result's `usage` is documented as the main loop alone (per turn) and `modelUsage` as
-   * every query-pipeline call (main loop, Task subagents, sidechains, compaction), cumulative across
-   * turns, carried over by a resume and reset by /clear. That is the Agent SDK's declaration of
-   * SDKResultMessage in the version package.json pins (@anthropic-ai/claude-agent-sdk 0.3.336,
-   * sdk.d.ts around line 6608; unchanged from 0.3.332). Inclusive still leaves out helper calls
-   * outside the query pipeline (token-count probes), counts auto mode's permission classifier only
-   * where it is billed, and the totals are estimates. The stream-json CLI transport has no such
-   * statement of its own, so its figures stay unscoped.
-   */
-  private get measuredCoverage(): boolean {
-    return this.driverId === 'claude_agent_sdk';
   }
 
   get nativeSessionId(): string | undefined {
@@ -1179,7 +1159,7 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
         this.push({
           type: 'session_started',
           data: {
-            driver: this.driverId,
+            driver: DRIVER_ID,
             provider: PROVIDER,
             cwd: this.opts.cwd,
             resumed: this.continuesSession,
@@ -1207,7 +1187,7 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
         });
         const installation = installationOf(this.opts);
         const inventory: ChatProviderInventory | undefined = ev.sessionId && ev.sessionId.length <= 512 ? {
-          provider: 'claude-code', driver: this.driverId, source: 'system/init' as const,
+          provider: 'claude-code', driver: DRIVER_ID, source: 'system/init' as const,
           nativeSessionId: ev.sessionId, skills: ev.skills ?? null,
           mcpTools: installation ? installation.inventory(ev.sessionId, ev.mcpTools ?? null) : ev.mcpTools ?? null,
         } : undefined;
@@ -1222,7 +1202,7 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
             model: ev.model || undefined,
             ...(mcpServers && { mcpServers }),
             ...(ev.sessionId && ev.sessionId.length <= 512 && { providerSkills: {
-              provider: PROVIDER, driver: this.driverId, source: 'system/init' as const,
+              provider: PROVIDER, driver: DRIVER_ID, source: 'system/init' as const,
               nativeSessionId: ev.sessionId, names: ev.skills ?? null,
             } }),
             ...(inventoryChanged && { providerInventory: inventory }),
@@ -1363,12 +1343,19 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
         // modelUsage says the model's window; a working window (--autocompact) is smaller, and fill is against that.
         const size = window && this.contextLimits?.effectiveTokens ? Math.min(window, this.contextLimits.effectiveTokens) : window;
         const context = this.lastContext && size ? { used: this.lastContext.used, size } : undefined;
+        // `usage` is the main loop alone, per turn. `modelUsage` is every query-pipeline call (main
+        // loop, Task subagents, sidechains, compaction), cumulative across turns, carried over by a
+        // resume and reset by /clear: the Agent SDK's declaration of SDKResultMessage in the version
+        // package.json pins (@anthropic-ai/claude-agent-sdk 0.3.336, sdk.d.ts around line 6608;
+        // unchanged from 0.3.332). Inclusive still leaves out helper calls outside the query pipeline
+        // (token-count probes), counts auto mode's permission classifier only where it is billed, and
+        // the totals are estimates.
         this.push({
           type: 'usage',
-          data: { scope: 'turn', ...(this.measuredCoverage && { coverage: 'main' as const }), tokens: t, costUsd: turnCost, costIsEstimate: turnCost !== undefined ? costIsEstimate : undefined, ...(context && { context }) },
+          data: { scope: 'turn', coverage: 'main', tokens: t, costUsd: turnCost, costIsEstimate: turnCost !== undefined ? costIsEstimate : undefined, ...(context && { context }) },
         }, true);
         if (ev.totalCostUsd !== undefined || ev.modelUsage) {
-          this.push({ type: 'usage', data: { scope: 'session', ...(this.measuredCoverage && { coverage: 'inclusive' as const }), tokens: sessionTokens(ev.modelUsage), costUsd: ev.totalCostUsd, costIsEstimate } }, true);
+          this.push({ type: 'usage', data: { scope: 'session', coverage: 'inclusive', tokens: sessionTokens(ev.modelUsage), costUsd: ev.totalCostUsd, costIsEstimate } }, true);
         }
         this.push({ type: 'turn_ended', data: { stopReason, durationMs: ev.durationMs, usage: t, costUsd: turnCost } }, true);
         this.turnRunning = false;
@@ -1487,7 +1474,7 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
         this.push({ type: 'notice', data: { level: ev.level, code: ev.code, message: ev.message } }, true);
         return;
       case 'unmapped':
-        this.push({ type: 'protocol_unknown', data: { driver: this.driverId, kind: 'field', name: ev.subtype ? `${ev.type}/${ev.subtype}` : ev.type } });
+        this.push({ type: 'protocol_unknown', data: { driver: DRIVER_ID, kind: 'field', name: ev.subtype ? `${ev.type}/${ev.subtype}` : ev.type } });
         return;
       case 'session_ended':
         this.transportEnded = true;
@@ -1656,18 +1643,16 @@ export interface ClaudeChatDriverDeps {
   lookupVersion?: ClaudeVersionLookup;
 }
 
-/** `ChatDriver` for Claude Code: `claude_agent_sdk` (default) or `claude_stream_json`. */
+/** `ChatDriver` for Claude Code, over the Agent SDK. */
 export class ClaudeChatDriver implements ChatDriver {
+  readonly id = DRIVER_ID;
   readonly provider = PROVIDER;
-  /** Both transports pass the rules to the CLI. */
+  /** The SDK passes the rules to the CLI. */
   readonly supportsToolRules = true;
   readonly supportsNoSessionPersistence = true;
   readonly supportsContinueLatest = true;
 
-  constructor(
-    readonly id: ClaudeChatDriverId,
-    private readonly deps: ClaudeChatDriverDeps = {},
-  ) {}
+  constructor(private readonly deps: ClaudeChatDriverDeps = {}) {}
 
   /**
    * Zero-token check: spawn, complete `initialize`, close. Sends no prompt.
@@ -1722,7 +1707,7 @@ export class ClaudeChatDriver implements ChatDriver {
     }
     installation?.route(opts.provider, { mode: 'chat', driver: this.id }, !!(opts.resumeNativeSessionId || opts.continueLatest || opts.commandPrefix));
     const transport = this.createTransport(claudeTransportOptions(opts, this.deps.log));
-    const session = new ClaudeChatDriverSession(this.id, transport, opts, this.deps.log);
+    const session = new ClaudeChatDriverSession(transport, opts, this.deps.log);
     try {
       // The transport kills the CLI if cancelled during init; past init the
       // abort still settles the start here, and the close below ends the CLI.
@@ -1737,23 +1722,6 @@ export class ClaudeChatDriver implements ChatDriver {
   }
 
   private createTransport(opts: ClaudeTransportOptions): ClaudeTransport {
-    return (this.deps.createTransport ?? defaultTransportFactory)(this.id, opts);
+    return this.deps.createTransport?.(opts) ?? new ClaudeSdkTransport(opts);
   }
-}
-
-/**
- * Register both Claude drivers with the chat runtime's registry
- * (`registerChatDriver` in services/agent-runtime/chat-drivers.ts). The SDK
- * driver goes first: the registry falls back to the first one registered for
- * a provider, and the SDK is Claude's default mode. Returns one unregister.
- */
-export function registerClaudeChatDrivers(
-  register: (driver: ChatDriver) => () => void,
-  deps: ClaudeChatDriverDeps = {},
-): () => void {
-  const unregister = [
-    register(new ClaudeChatDriver('claude_agent_sdk', deps)),
-    register(new ClaudeChatDriver('claude_stream_json', deps)),
-  ];
-  return () => unregister.forEach((u) => u());
 }

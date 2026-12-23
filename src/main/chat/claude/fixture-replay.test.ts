@@ -1,19 +1,19 @@
 /**
- * The stream-json transport and its normalizer, driven against the fake CLI
+ * The Claude transport and its normalizer, driven against the fake CLI
  * replaying committed Claude fixtures (test/chat-fixtures/claude): a real
  * child process and real stdio, zero tokens.
  */
-import { spawn } from 'child_process';
 import * as os from 'os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   EventLog,
   chatFixturePath,
   createFakeCli,
+  fakeCliShim,
   type FakeCli,
 } from '../../orchestrators/adapters/testing/fake-cli';
 import type { ClaudeChatEvent } from './events';
-import { ClaudeStreamTransport } from './stream-transport';
+import { ClaudeSdkTransport } from './sdk-transport';
 
 vi.mock('../../util/shell', async (importActual) => {
   const actual = await importActual<typeof import('../../util/shell')>();
@@ -28,13 +28,10 @@ afterEach(async () => {
 });
 
 async function startClaude(name: string) {
-  const fake: FakeCli = await createFakeCli(chatFixturePath('claude', name));
+  const fixture = chatFixturePath('claude', name);
+  const fake: FakeCli = await createFakeCli(fixture);
   cleanups.push(() => fake.dispose());
-  const transport = new ClaudeStreamTransport(
-    { binary: 'claude', cwd: os.tmpdir(), permissionMode: 'default' },
-    // The transport's own args go after the fake's, as they would after a real binary.
-    (o) => spawn(fake.binary, [...fake.args, ...o.args], { cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'] }),
-  );
+  const transport = new ClaudeSdkTransport({ binary: await fakeCliShim(fake, 'claude', fixture), cwd: os.tmpdir(), permissionMode: 'default' });
   cleanups.push(() => transport.close());
   const events = EventLog.fromAsyncIterable(transport.events);
   await transport.start();
@@ -51,7 +48,7 @@ async function expectFixtureComplete(fake: FakeCli): Promise<void> {
   expect(report.complete).toBe(true);
 }
 
-describe('ClaudeStreamTransport against fake Claude Code', () => {
+describe('ClaudeSdkTransport against fake Claude Code', () => {
   it('AskUserQuestion: questions arrive as a permission request and answers go back in updatedInput', async () => {
     const { fake, transport, waitFor } = await startClaude('ask-user-question');
     transport.send({ text: 'Help me set up linting.' });

@@ -1360,8 +1360,8 @@ require('readline').createInterface({ input: process.stdin }).on('line', line =>
           initializationResult: () => new Promise<never>(() => {}),
           close: (...a: unknown[]) => close(...a),
         };
-        registerChatDriver(new ClaudeChatDriver('claude_agent_sdk', {
-          createTransport: (_id, opts) => new ClaudeSdkTransport(opts, async () => ({ query: (() => stalled) as never })),
+        registerChatDriver(new ClaudeChatDriver({
+          createTransport: (opts) => new ClaudeSdkTransport(opts, async () => ({ query: (() => stalled) as never })),
         }));
         const stream = new FakeChatDriver('claude_stream_json');
         registerChatDriver(stream);

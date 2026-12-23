@@ -258,7 +258,7 @@ describe('shared host runtime transition', () => {
 
 describe('runtime preference through resolveLaunchPlan (#5462)', () => {
   const PROVIDERS = ['claude-code', 'codex-cli', 'copilot-cli', 'antigravity-cli'] as const;
-  const SETTINGS: readonly (ProviderRuntimeSetting | undefined)[] = [undefined, { mode: 'terminal' }, { mode: 'chat', driver: 'claude_stream_json' }];
+  const SETTINGS: readonly (ProviderRuntimeSetting | undefined)[] = [undefined, { mode: 'terminal' }, { mode: 'chat', driver: 'claude_agent_sdk' }];
   const save = (provider: string, overrides: Record<string, unknown> = {}) => {
     s.provider = provider;
     s.config = { ...s.config, orchestrator: provider, ...overrides };
@@ -315,9 +315,9 @@ describe('runtime preference through resolveLaunchPlan (#5462)', () => {
   });
 
   it.each(PROVIDERS)('looks up the preferred driver before switching to Chat on %s', async (provider) => {
-    s.providerRuntime = { [provider]: { mode: 'terminal', driver: 'claude_stream_json' } };
+    s.providerRuntime = { [provider]: { mode: 'terminal', driver: 'claude_agent_sdk' } };
     save(provider, { runtimeMode: 'terminal' });
     await expect(switchDurableAgentRuntime(project, 'a', 'chat', authorized)).resolves.toMatchObject({ runtime: 'chat', resumed: true });
-    expect(lookups.driver.mock.calls).toEqual([[provider, provider === 'copilot-cli' ? 'copilot_sdk' : 'claude_stream_json']]);
+    expect(lookups.driver.mock.calls).toEqual([[provider, provider === 'copilot-cli' ? 'copilot_sdk' : 'claude_agent_sdk']]);
   });
 });

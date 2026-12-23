@@ -10,7 +10,7 @@ import { assertRemoteManagementAuthority } from '../remote-management-authority'
  * travel only in the spawned CLI's environment (CLUBHOUSE_BRIDGE_ENV_VARS),
  * and the bridge script reads them from the environment it inherits from the
  * CLI:
- *   - Claude Code (PTY, Agent SDK, stream-json) and Copilot CLI pass their
+ *   - Claude Code (PTY, Agent SDK) and Copilot CLI pass their
  *     whole environment to stdio MCP servers.
  *   - Codex starts stdio servers with a minimal environment, so the entry
  *     names the variables in `env_vars` and Codex forwards them.

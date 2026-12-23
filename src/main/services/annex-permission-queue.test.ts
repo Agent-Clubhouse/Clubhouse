@@ -212,11 +212,11 @@ describe('annex-permission-queue', () => {
 
     it('logs why the provider asked and keeps it on the pending entry (#4791)', async () => {
       const { appLog } = await import('./log-service');
-      const reason = { summary: 'Safety check', detail: 'cannot rule out a removal', type: 'safetyCheck', classifierApprovable: false, keptInFullAccess: true };
+      const reason = { summary: 'Safety check', detail: 'cannot rule out a removal', type: 'safetyCheck', keptInFullAccess: true };
       const { requestId } = queue.createPermission('agent1', 'Bash', { command: 'x' }, 'Bash', 1_000, reason);
       expect(appLog).toHaveBeenCalledWith('core:permission-queue', 'info', 'Permission requested', expect.objectContaining({
         meta: expect.objectContaining({
-          reasonType: 'safetyCheck', classifierApprovable: false, keptInFullAccess: true, reason: 'cannot rule out a removal',
+          reasonType: 'safetyCheck', keptInFullAccess: true, reason: 'cannot rule out a removal',
         }),
       }));
       expect(queue.getPermission(requestId)?.reason).toEqual(reason);

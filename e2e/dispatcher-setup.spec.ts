@@ -23,7 +23,7 @@ import { launchApp, type LaunchedApp } from './launch';
 const USER_DATA_FILES = {
   // The provider is installed (the fake), so no first-run CLI probe.
   'orchestrator-settings.json': { enabled: ['claude-code'], autoDetected: true },
-  'chat-runtime-settings.json': { 'claude-code': { mode: 'chat', driver: 'claude_stream_json' } },
+  'chat-runtime-settings.json': { 'claude-code': { mode: 'chat' } },
 };
 /** What test/chat-fixtures/claude/headless-answer.jsonl answers. */
 const REPLY = 'Hi there! I keep an eye on your agents, get work going across your projects, and remember what we decide.';

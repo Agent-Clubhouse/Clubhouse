@@ -19,7 +19,6 @@ export interface ClaudeReasonFields {
   decisionReason?: string;
   decisionReasonType?: string;
   decisionReasonCode?: string;
-  classifierApprovable?: boolean;
 }
 
 /** Codes with their own wording; anything else falls back to the type's. */
@@ -66,7 +65,6 @@ export function claudePermissionReason(fields: ClaudeReasonFields): PermissionRe
     ...(detail && detail !== summary && { detail }),
     ...(type !== undefined && { type }),
     ...(code !== undefined && { code }),
-    ...(fields.classifierApprovable !== undefined && { classifierApprovable: fields.classifierApprovable }),
     ...(kept && { keptInFullAccess: true }),
   };
 }

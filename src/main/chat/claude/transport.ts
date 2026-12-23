@@ -4,8 +4,6 @@ import { AsyncQueue } from '../../orchestrators/adapters/async-queue';
 import type { ClaudeChatEvent, ClaudeChatEventBody, ClaudePermissionMode, ClaudePermissionUpdate } from './events';
 import { ClaudeNormalizer, type ClaudeWireMessage } from './normalizer';
 
-export type ClaudeTransportKind = 'sdk' | 'stream-json';
-
 export const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type ClaudeEffort = typeof CLAUDE_EFFORTS[number];
 
@@ -89,7 +87,6 @@ export type ClaudePermissionDecision =
   | { behavior: 'deny'; message: string; interrupt?: boolean };
 
 export interface ClaudeTransport {
-  readonly kind: ClaudeTransportKind;
   /** Normalized events; finishes after `session_ended`. */
   readonly events: AsyncIterable<ClaudeChatEvent>;
   readonly sessionId: string;
@@ -127,7 +124,7 @@ export interface ClaudeTransport {
   hasExited?(): boolean;
 }
 
-/** Build the stream-json user message both transports send. */
+/** Build the user message as the CLI's stream-json input takes it. */
 export function toWireUserMessage(input: ClaudeUserInput, sessionId: string): Record<string, unknown> {
   const content: unknown[] = [];
   for (const img of input.images ?? []) {
@@ -189,7 +186,6 @@ export class ClaudeStartupTimeoutError extends Error {
  * table. Subclasses own the process and the control protocol.
  */
 export abstract class ClaudeTransportBase implements ClaudeTransport {
-  abstract readonly kind: ClaudeTransportKind;
   protected readonly normalizer = new ClaudeNormalizer();
   private readonly queue = new AsyncQueue<ClaudeChatEvent>();
   private readonly pendingPermissions = new Map<string, PendingPermission>();
@@ -233,7 +229,7 @@ export abstract class ClaudeTransportBase implements ClaudeTransport {
   }
 
   protected log(level: 'debug' | 'info' | 'warn' | 'error', message: string, meta?: Record<string, unknown>): void {
-    this.opts.log?.(level, `[claude-${this.kind}] ${message}`, this.logRedactor.meta(meta));
+    this.opts.log?.(level, `[claude-sdk] ${message}`, this.logRedactor.meta(meta));
   }
 
   protected pushWire(msg: ClaudeWireMessage): void {
@@ -268,11 +264,6 @@ export abstract class ClaudeTransportBase implements ClaudeTransport {
     const requestId = `claude-${this.requestTag}-${++this.requestCounter}`;
     this.nativeRequests.set(id, requestId);
     return requestId;
-  }
-  protected hasNativePermission(id: string): boolean { return this.nativeRequests.has(id); }
-  protected cancelNativePermission(id: string): void {
-    const requestId = this.nativeRequests.get(id);
-    if (requestId) this.cancelPermission(requestId);
   }
   private forgetRequest(requestId: string): void {
     for (const [native, chat] of this.nativeRequests) if (chat === requestId) this.nativeRequests.delete(native);

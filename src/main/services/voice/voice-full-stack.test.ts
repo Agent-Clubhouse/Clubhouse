@@ -230,7 +230,7 @@ beforeEach(async () => {
   registry.runtimes.clear();
   registry.chatRuntimes.length = 0;
   chatSendMessage = vi.fn(async () => ({ messageId: 'chat-msg', delivery: 'prompt' as const }));
-  const driver = new ClaudeChatDriver('claude_agent_sdk', { createTransport: () => (transport = new ScriptedClaudeTransport()) });
+  const driver = new ClaudeChatDriver({ createTransport: () => (transport = new ScriptedClaudeTransport()) });
   runtime = new ChatAgentRuntime({
     agentId: 'dispatcher', provider: driver.provider, driverId: driver.id, cwd: 'workspace', level: 'ask', idleTimeoutMs: 0,
     permissionLaunch: { kind: 'ordinary', agentId: 'dispatcher' },

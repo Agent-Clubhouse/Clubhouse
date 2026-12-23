@@ -1,8 +1,7 @@
 /**
- * Drives both Claude transports against the same fake `claude`
- * (__fixtures__/fake-claude.mjs), so they are checked to agree on one set of
- * normalized events. The SDK transport runs the real Agent SDK, pointed at
- * the fake via pathToClaudeCodeExecutable. No model is ever contacted.
+ * Drives the Claude transport against a fake `claude` (__fixtures__/fake-claude.mjs):
+ * the real Agent SDK, pointed at the fake via pathToClaudeCodeExecutable. No model
+ * is ever contacted.
  */
 import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import * as fs from 'fs';
@@ -11,8 +10,6 @@ import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ClaudeChatEvent } from './events';
 import { ClaudeSdkTransport } from './sdk-transport';
-import { spawnClaude } from './spawn';
-import { ClaudeStreamTransport } from './stream-transport';
 import type { ClaudeTransport, ClaudeTransportOptions } from './transport';
 
 vi.mock('../../util/shell', async (importActual) => {
@@ -21,7 +18,7 @@ vi.mock('../../util/shell', async (importActual) => {
   return { ...actual, getShellEnvironment: () => ({ ...process.env }) as Record<string, string> };
 });
 
-// Pass-through spy on child_process.spawn (spawn.ts is the only path both transports use to start a CLI).
+// Pass-through spy on child_process.spawn (spawn.ts is the only path the transport uses to start a CLI).
 const spawnSpy = vi.hoisted(() => ({ calls: [] as unknown[][] }));
 vi.mock('child_process', async (importActual) => {
   const actual = await importActual<typeof import('child_process')>();
@@ -35,17 +32,6 @@ vi.mock('child_process', async (importActual) => {
 });
 
 const FAKE_CLAUDE = path.join(__dirname, '__fixtures__', 'fake-claude.mjs');
-
-type Kind = 'sdk' | 'stream-json';
-
-function makeTransport(kind: Kind, opts: ClaudeTransportOptions): ClaudeTransport {
-  if (kind === 'sdk') return new ClaudeSdkTransport(opts);
-  // The SDK runs a .mjs path with node itself; the stream transport spawns the
-  // binary directly, so route the fake through node here (Windows can't exec .mjs).
-  return new ClaudeStreamTransport(opts, (o) =>
-    spawnClaude({ ...o, binary: process.execPath, args: [FAKE_CLAUDE, ...o.args] }),
-  );
-}
 
 /** Collects events in the background and lets a test wait for one. */
 class Collector {
@@ -86,7 +72,7 @@ class Collector {
   }
 }
 
-describe.each<Kind>(['sdk', 'stream-json'])('Claude %s transport (fake claude)', (kind) => {
+describe('Claude transport (fake claude)', () => {
   let tmp: string;
   let argvFile: string;
   let transport: ClaudeTransport | null = null;
@@ -104,7 +90,7 @@ describe.each<Kind>(['sdk', 'stream-json'])('Claude %s transport (fake claude)',
   });
 
   async function start(extra: Partial<ClaudeTransportOptions> = {}): Promise<ClaudeTransport> {
-    transport = makeTransport(kind, {
+    transport = new ClaudeSdkTransport({
       binary: FAKE_CLAUDE,
       cwd: tmp,
       permissionMode: 'default',
@@ -308,6 +294,16 @@ describe.each<Kind>(['sdk', 'stream-json'])('Claude %s transport (fake claude)',
     }
   });
 
+  it('passes the working window, no persistence and continue as flags, and none of them unasked', async () => {
+    await start();
+    for (const flag of ['--autocompact', '--no-session-persistence', '--continue']) expect(hasFlag(flag)).toBe(false);
+    await transport?.close();
+    await start({ autocompact: '300000', persistSession: false, continueLatest: true });
+    expect(hasFlag('--autocompact', '300000')).toBe(true);
+    expect(hasFlag('--no-session-persistence')).toBe(true);
+    expect(hasFlag('--continue')).toBe(true);
+  });
+
   it('close() ends the session and finishes the event stream', async () => {
     const t = await start();
     t.send({ text: 'hello' });
@@ -341,9 +337,9 @@ describe.each<Kind>(['sdk', 'stream-json'])('Claude %s transport (fake claude)',
       const ac = new AbortController();
       ac.abort();
       spawnSpy.calls.length = 0;
-      transport = makeTransport(kind, { binary: FAKE_CLAUDE, cwd: tmp, permissionMode: 'default', env: { FAKE_CLAUDE_PID_FILE: pidFile() }, signal: ac.signal });
+      transport = new ClaudeSdkTransport({ binary: FAKE_CLAUDE, cwd: tmp, permissionMode: 'default', env: { FAKE_CLAUDE_PID_FILE: pidFile() }, signal: ac.signal });
       await expect(transport.start()).rejects.toThrow('Chat start cancelled');
-      // spawn() is the only way either transport launches the CLI, and it is synchronous
+      // spawn() is the only way the transport launches the CLI, and it is synchronous
       // with the call, so a zero count at rejection proves nothing was (or will be) started.
       expect(spawnSpy.calls).toHaveLength(0);
       expect(fs.existsSync(pidFile())).toBe(false);
@@ -351,7 +347,7 @@ describe.each<Kind>(['sdk', 'stream-json'])('Claude %s transport (fake claude)',
 
     it('kills a CLI that is still initializing and rejects at once', async () => {
       const ac = new AbortController();
-      transport = makeTransport(kind, {
+      transport = new ClaudeSdkTransport({
         binary: FAKE_CLAUDE, cwd: tmp, permissionMode: 'default', signal: ac.signal,
         env: { FAKE_CLAUDE_PID_FILE: pidFile(), FAKE_CLAUDE_HANG_INIT: '1' },
       });
@@ -377,6 +373,17 @@ describe.each<Kind>(['sdk', 'stream-json'])('Claude %s transport (fake claude)',
     });
   });
 
+  it('kill() ends the CLI at once, without an error event', async () => {
+    const pidFile = path.join(tmp, 'pid');
+    const t = await start({ env: { FAKE_CLAUDE_PID_FILE: pidFile } }) as ClaudeSdkTransport;
+    const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+    await t.kill();
+    await collector.done;
+    expect(collector.of('session_ended')).toHaveLength(1);
+    expect(collector.of('error')).toEqual([]);
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 3_000 });
+  });
+
   it('reports a CLI crash as session_ended', async () => {
     const t = await start();
     t.send({ text: 'crash' });
@@ -384,6 +391,6 @@ describe.each<Kind>(['sdk', 'stream-json'])('Claude %s transport (fake claude)',
     const ended = collector.of('session_ended');
     expect(ended).toHaveLength(1);
     expect(ended[0].exitCode).toBe(3);
-    if (kind === 'sdk') expect(collector.of('error').some((e) => e.fatal)).toBe(true);
+    expect(collector.of('error').some((e) => e.fatal)).toBe(true);
   });
 });

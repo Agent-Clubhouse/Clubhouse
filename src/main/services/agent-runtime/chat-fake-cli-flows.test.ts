@@ -46,8 +46,7 @@ interface Provider {
 }
 
 const PROVIDERS: Provider[] = [
-  // The fixtures are stream-json; the E2E pins Claude to this transport too.
-  { cli: 'claude', provider: 'claude-code', driver: () => new ClaudeChatDriver('claude_stream_json') },
+  { cli: 'claude', provider: 'claude-code', driver: () => new ClaudeChatDriver() },
   { cli: 'codex', provider: 'codex-cli', driver: () => new CodexChatDriver() },
   // The SDK fixtures were recorded logged out, with a provider standing in for the login.
   { cli: 'copilot', provider: 'copilot-cli', driver: () => new CopilotSdkChatDriver(), env: { COPILOT_PROVIDER_BASE_URL: 'http://127.0.0.1:0/v1', COPILOT_MODEL: 'fake-model' }, completesOnStop: true },

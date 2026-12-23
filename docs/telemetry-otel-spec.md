@@ -306,7 +306,7 @@ Quick agents have no main-process create step. The renderer `spawnQuickAgent` (`
   - `c.agent.kind` (`durable`/`quick`/`companion`)
   - `c.orchestrator` (`claude-code`/`codex-cli`/`copilot-cli`/`antigravity-cli`/`other`; `antigravity-cli` added for #3800, reviewed with the Antigravity provider, existing values unchanged)
   - `c.agent.runtime` (`pty`/`headless`/`chat`)
-  - `c.chat.driver` (`claude_agent_sdk`/`claude_stream_json`/`codex_app_server`/`copilot_sdk`/`antigravity_acp`; `antigravity_acp` added for #3800), from chat's capability record. Data from before #2868 can also carry `copilot_acp`, and the allowlist sends anything else as `other`. It is added by the chat telemetry work (§9.1). Claude chat is designed to default to the Agent SDK, with raw `-p` stream-json as a second mode.
+  - `c.chat.driver` (`claude_agent_sdk`/`claude_stream_json`/`codex_app_server`/`copilot_sdk`/`antigravity_acp`; `antigravity_acp` added for #3800), from chat's capability record. Data from before #2868 can also carry `copilot_acp`, and the allowlist sends anything else as `other`. It is added by the chat telemetry work (§9.1). Claude chat runs on the Agent SDK. Raw `-p` stream-json was a second mode until #5498, so older versions can still send `claude_stream_json`.
   - Antigravity (#3800) adds only those two enum values and no attribute. Its auth type, plan, quota, raw model ids, prompts, log paths and CLI version are not exported.
   - `c.agent.resume` (bool)
   - `c.model.family` (bucketed from the model string: `opus`/`sonnet`/`haiku`/`gpt-5`/`default`/`other`; the raw model is never sent)

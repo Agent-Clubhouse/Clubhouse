@@ -11,7 +11,7 @@ import type { ExecutionPolicy } from '../execution-policy';
  * `if (runtime === ...)` branches.
  *
  * `ChatDriver` / `ChatDriverSession` are what a protocol transport implements
- * (Claude Agent SDK or stream-json, Codex app-server, Copilot SDK). The
+ * (Claude Agent SDK, Codex app-server, Copilot SDK). The
  * chat runtime owns the session lifecycle, stamps envelopes, writes the
  * transcript and publishes events; drivers only translate protocol traffic.
  *
@@ -832,7 +832,7 @@ export type AgentRuntimeMode = 'chat' | 'terminal';
 
 export interface ProviderRuntimeSetting {
   mode: AgentRuntimeMode;
-  /** Chat transport when a provider has more than one (Claude: agent SDK or stream-json). */
+  /** The chat driver chosen for a CLI that offers several. None does now, but older settings name one. */
   driver?: ChatDriverId;
 }
 

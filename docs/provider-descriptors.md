@@ -2,8 +2,7 @@
 
 Issues: #3787 (descriptor), #3803 (Auto policy). Epic #3785.
 
-Clubhouse keeps each provider's own integration: the Claude Agent SDK and
-stream-json drivers, the Codex app-server, the Copilot SDK, and each CLI in a
+Clubhouse keeps each provider's own integration: the Claude Agent SDK, the Codex app-server, the Copilot SDK, and each CLI in a
 terminal. They are not moved onto one protocol. What is shared is the
 app-facing contract. A surface asks what a provider offers and gets an answer
 that says where it came from.
@@ -29,7 +28,7 @@ Only `supported` offers the feature.
 
 Chat features, as each driver publishes them. `provider-feature-mapping.test.ts` checks this table against the drivers' exported capability records. Descriptor features are declarations, not proof from a live session. Behaviour still lives in each driver, and this table claims no parity beyond what it lists.
 
-| Feature | Claude Code (Agent SDK, stream-json) | Codex (app-server) | Copilot (SDK) |
+| Feature | Claude Code (Agent SDK) | Codex (app-server) | Copilot (SDK) |
 |---|---|---|---|
 | Steering | supported | supported | supported |
 | Cancellation | supported | supported | supported |

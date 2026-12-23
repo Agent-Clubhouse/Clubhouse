@@ -20,7 +20,7 @@ vi.mock('../pty-manager', () => ({ validateSpawnCwd: vi.fn(async () => undefined
 
 import { removeTestTempDir } from '../../../../test/temp-dir';
 import { summarizeHeadlessTranscript } from '../../../shared/headless-transcript';
-import { ClaudeChatDriver, ClaudeStreamTransport, type ClaudeTransportOptions } from '../../chat/claude';
+import { ClaudeChatDriver, ClaudeSdkTransport, type ClaudeTransportOptions } from '../../chat/claude';
 import { ClaudeCodeProvider } from '../../orchestrators/claude-code-provider';
 import * as permissionQueue from '../annex-permission-queue';
 import { onAppEvent, resetAppEventBus } from '../app-event-bus';
@@ -160,7 +160,7 @@ async function runChat(mission: Mission, extra: Partial<ChatOneShotOptions> = {}
   onChatEvent((event) => { spoke ||= event.agentId === CHAT_AGENT && event.type === 'agent_message'; });
   const run = startChatOneShot({
     ...mission, ...SHARED, cwd, agentId: CHAT_AGENT, provider: 'claude-code', binaryPath: binary,
-    driver: new ClaudeChatDriver('claude_stream_json'),
+    driver: new ClaudeChatDriver(),
     ...extra,
   });
   chatRun = run;
@@ -248,12 +248,12 @@ describe('one-shot chat runs match headless runs (Claude)', () => {
   });
 });
 
-/** The real Claude driver over its real stream-json transport, noting what each transport is given. */
+/** The real Claude driver over its real transport, noting what each one is given. */
 function recordingDriver(seen: ClaudeTransportOptions[]): ClaudeChatDriver {
-  return new ClaudeChatDriver('claude_stream_json', {
-    createTransport: (_id, options) => {
+  return new ClaudeChatDriver({
+    createTransport: (options) => {
       seen.push(options);
-      return new ClaudeStreamTransport(options);
+      return new ClaudeSdkTransport(options);
     },
   });
 }
@@ -290,7 +290,7 @@ describe('a one-shot Claude run that is asked a question (#5456)', () => {
     const cwd = await projectDir('asking');
     const run = startChatOneShot({
       mission: 'ask', level: 'auto', cwd, agentId: CHAT_AGENT, provider: 'claude-code',
-      binaryPath: await writeShim(cwd, ASKING_CLAUDE), driver: new ClaudeChatDriver('claude_stream_json'),
+      binaryPath: await writeShim(cwd, ASKING_CLAUDE), driver: new ClaudeChatDriver(),
     });
     chatRun = run;
     const result = await run.result;
