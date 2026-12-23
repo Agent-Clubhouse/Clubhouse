@@ -21,7 +21,7 @@ import { totals } from '../details/ChangesCard';
 import { createReviewGit } from './review-git';
 import { GitStatusReadError } from '../../../plugins/builtin/git/GitStatusReadError';
 import { createGitTarget, refreshGitStatus, subscribeGitStatus } from '../../../plugins/builtin/git/git-status-poll';
-import { useRead } from '../../../hooks/useRead';
+import { readThen, useRead } from '../../../hooks/useRead';
 import { holdChromeView } from '../../../chrome/telemetry';
 
 type Diff = Parameters<typeof DiffCard>[0]['diff'];
@@ -88,13 +88,8 @@ function FileBlock({ file, loadDiff, staged, onDiscard, version }: {
   const wanted = open || diff !== null;
   useEffect(() => {
     if (!wanted) return;
-    let cancelled = false;
     setDiff('loading');
-    loadDiff(file.path).then(
-      (d) => { if (!cancelled) setDiff(d ?? 'failed'); },
-      () => { if (!cancelled) setDiff('failed'); },
-    );
-    return () => { cancelled = true; };
+    return readThen(() => loadDiff(file.path), (d) => setDiff(d ?? 'failed'), () => setDiff('failed'));
   }, [wanted, loadDiff, file.path, version]);
 
   return (

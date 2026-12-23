@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react';
+import { readThen } from '../../hooks/useRead';
+import { useBusy } from '../../hooks/useSaving';
 import type { AgentArtifactStorageRow } from '../../../shared/agent-artifact-types';
 import { SettingsSection } from './SettingsLayout';
 
@@ -7,24 +9,16 @@ export function ArtifactStorageSection() {
   const api = window.clubhouse.agentArtifact;
   const [rows, setRows] = useState<AgentArtifactStorageRow[]>([]);
   const [pending, setPending] = useState<{ id: string; snapshots: boolean } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState('');
-  useEffect(() => {
-    let active = true;
-    void api.storage().then(value => { if (active) setRows(value); }, () => { if (active) setFailure('Artifact storage is unavailable.'); });
-    return () => { active = false; };
-  }, [api]);
+  const { busy, error: failure, setError: setFailure, run } = useBusy();
+  useEffect(() => readThen(() => api.storage(), setRows, () => setFailure('Artifact storage is unavailable.')), [api]);
   const confirm = async () => {
     if (!pending || busy) return;
-    setBusy(true); setFailure('');
-    try {
+    await run(async () => {
       if (pending.snapshots) await api.deleteSnapshots(pending.id);
       else await api.clear(pending.id);
       setRows(await api.storage()); setPending(null);
-    } catch {
-      // telemetry-exempt: bounded UI failure; no private artifact identity or data is logged.
-      setFailure('Unable to update artifact storage. Refresh and try again.');
-    } finally { setBusy(false); }
+      // Bounded: no private artifact identity or data is shown or logged.
+    }, () => 'Unable to update artifact storage. Refresh and try again.');
   };
   return <SettingsSection title="Artifact storage">
     <p className="text-xs text-ctp-subtext0">Saved data is shared across artifact versions. Clear removes data and comments, and closes open views. Delete snapshots also removes all published versions.</p>

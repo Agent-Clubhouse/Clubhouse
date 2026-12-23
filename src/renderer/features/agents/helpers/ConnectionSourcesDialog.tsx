@@ -7,6 +7,7 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
+import { useBusy } from '../../../hooks/useSaving';
 import { CONNECTION_TOOLS, WAKE_SWITCH, localWakeOn, type ConnectionDirection } from '../../../../shared/connection-grants';
 import { formatAgentAddress } from '../../../../shared/agent-address';
 import { Toggle } from '../../../components/Toggle';
@@ -80,8 +81,7 @@ function DirectionColumn({ readOnly = false, from, to, fromName, toName, connect
   onChanged: () => void;
   remote?: { agentId: string; address: string };
 }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, run: attempt } = useBusy();
   // Changed here first, so a second quick switch builds on the first (#2972).
   const [tools, setTools] = useState<readonly string[]>(disabledTools);
   const writes = useRef(0);
@@ -89,18 +89,14 @@ function DirectionColumn({ readOnly = false, from, to, fromName, toName, connect
   const [wake, setWake] = useState(wakeOn);
   const wakeWrites = useRef(0);
   useEffect(() => { if (wakeWrites.current === 0) setWake(wakeOn); }, [wakeOn]);
-  const run = async (fn: () => Promise<unknown>) => {
-    setBusy(true);
-    setError(null);
-    try {
-      await fn();
-      onChanged();
-    } catch (err) {
-      reportChromeActionFailed('agent_settings_save', err);
-      setError('Couldn\u2019t save that, so it wasn\u2019t changed. Try again.');
-    }
-    setBusy(false);
+  const notSaved = (err: unknown) => {
+    reportChromeActionFailed('agent_settings_save', err);
+    return 'Couldn\u2019t save that, so it wasn\u2019t changed. Try again.';
   };
+  const run = (fn: () => Promise<unknown>) => attempt(async () => {
+    await fn();
+    onChanged();
+  }, notSaved);
   const saveTools = (next: string[]) => remote
     ? window.clubhouse.mcpBinding.setToolsAcrossMachines(remote.agentId, remote.address, from === remote.agentId, next)
     : window.clubhouse.mcpBinding.setDisabledTools(from, to, next);
@@ -113,9 +109,8 @@ function DirectionColumn({ readOnly = false, from, to, fromName, toName, connect
       () => { pending.current -= 1; saved?.(); onChanged(); },
       (err) => {
         pending.current -= 1;
-        reportChromeActionFailed('agent_settings_save', err);
         undo();
-        setError('Couldn\u2019t save that, so it wasn\u2019t changed. Try again.');
+        setError(notSaved(err));
       },
     );
   };

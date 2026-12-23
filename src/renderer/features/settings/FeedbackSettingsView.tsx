@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import { useBusy } from '../../hooks/useSaving';
+import { errorText } from '../../../shared/error-text';
 import type { FeedbackStatus } from '../../../shared/feedback-types';
 import { FEEDBACK_NOTICE_TEXT, savedReportsNeedSend, useFeedbackStore } from '../../stores/feedbackStore';
 import { FeedbackHeldReports } from './FeedbackHeldReports';
@@ -63,8 +65,7 @@ export function FeedbackSettingsView() {
   const loaded = useFeedbackStore((s) => s.loaded);
   const init = useFeedbackStore((s) => s.init);
   const setStatus = useFeedbackStore((s) => s.setStatus);
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
+  const { busy, error: message, setError: setMessage, run } = useBusy(); // One line says how it went, well or not.
   const [shareAsk, setShareAsk] = useState<TelemetryShareAsk | null>(null);
   const [telemetryRevision, setTelemetryRevision] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -90,9 +91,7 @@ export function FeedbackSettingsView() {
     // Clear the field at once: the invitation is single-use and never kept in the UI.
     if (input) input.value = '';
     if (!invitation) return;
-    setBusy(true);
-    setMessage(null);
-    try {
+    await run(async () => {
       const result = await window.clubhouse.feedback.connect(invitation);
       setStatus(result.status);
       setMessage(result.connected ? 'Connected.' : connectFailedMessage(result.status.notice));
@@ -100,30 +99,16 @@ export function FeedbackSettingsView() {
         // telemetry-exempt: optional offer; without it Feedback still works and the panel stays off.
         setShareAsk(await developerTelemetryAsk().catch((): null => null));
       }
-    } catch (err) {
-      // telemetry-exempt: shown to the user
-      setMessage(`Couldn't connect. ${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setBusy(false);
-    }
+    }, (err) => `Couldn't connect. ${errorText(err)}`);
   };
 
-  const disconnect = async () => {
-    setBusy(true);
-    setMessage(null);
-    try {
-      const result = await window.clubhouse.feedback.disconnect();
-      setStatus(result.status);
-      if (!result.forgotten) setMessage('Couldn\'t disconnect. The saved access couldn\'t be removed from secure storage.');
-      else if (result.revoked === false) setMessage('Disconnected here. The server couldn\'t be told; the access will lapse on its own.');
-      else setMessage('Disconnected.');
-    } catch (err) {
-      // telemetry-exempt: shown to the user
-      setMessage(`Couldn't disconnect. ${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setBusy(false);
-    }
-  };
+  const disconnect = () => run(async () => {
+    const result = await window.clubhouse.feedback.disconnect();
+    setStatus(result.status);
+    if (!result.forgotten) setMessage('Couldn\'t disconnect. The saved access couldn\'t be removed from secure storage.');
+    else if (result.revoked === false) setMessage('Disconnected here. The server couldn\'t be told; the access will lapse on its own.');
+    else setMessage('Disconnected.');
+  }, (err) => `Couldn't disconnect. ${errorText(err)}`);
 
   const share = async () => {
     const ask = shareAsk;

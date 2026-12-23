@@ -14,6 +14,7 @@ import type { HtmlPreviewTarget } from '../../../../../shared/html-preview';
  */
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { readThen } from '../../../../hooks/useRead';
 import { createPortal } from 'react-dom';
 import type { ChatFileInfo, ChatFilePreview, ChatFileUnavailable } from '../../../../../shared/chat';
 import { LAYER_PORTAL_ATTR } from '../../../../components/layers';
@@ -320,15 +321,8 @@ function FilePreviewPopover({ agentId, target, onClose }: { agentId: string; tar
   }, []);
   const [preview, setPreview] = useState<ChatFilePreview | null | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    window.clubhouse.chat.readFilePreview(agentId, target.path).then(
-      (p) => { if (!cancelled) setPreview(p); },
-      // telemetry-exempt: shown in the popover.
-      () => { if (!cancelled) setPreview(null); },
-    );
-    return () => { cancelled = true; };
-  }, [agentId, target.path]);
+  // A failed read is shown in the popover.
+  useEffect(() => readThen(() => window.clubhouse.chat.readFilePreview(agentId, target.path), setPreview, () => setPreview(null)), [agentId, target.path]);
   useEffect(() => {
     const openedAt = performance.now();
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } };

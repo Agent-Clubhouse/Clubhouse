@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { readThen } from '../../../hooks/useRead';
 import { isGraduatedFlagOn } from '../../../../shared/graduated-flags';
 
 /** One experimental setting, read once per app session: on unless it is saved off, and off when it can't be read. */
@@ -25,11 +26,7 @@ export function sessionFlag(key: string) {
   /** The flag, or null until it has loaded once this app session. */
   const useFlag = (): boolean | null => {
     const [on, setOn] = useState(() => value);
-    useEffect(() => {
-      let cancelled = false;
-      void load().then((v) => { if (!cancelled) setOn(v); });
-      return () => { cancelled = true; };
-    }, []);
+    useEffect(() => readThen(load, setOn), []);
     return on;
   };
 

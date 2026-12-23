@@ -5,7 +5,8 @@
  * setting a running agent can change here.
  */
 
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId } from 'react';
+import { useBusy } from '../../../hooks/useSaving';
 import {
   AGENT_IDLE_SLEEP_MINUTES, formatIdleMinutes, normalizeIdleSleep, resolveIdleSleep, type AgentIdleSleep,
 } from '../../../../shared/idle-sleep';
@@ -49,22 +50,11 @@ export function AutoSleepRow({ idle, onChange }: {
   onChange: (next: AgentIdleSleep) => Promise<void>;
 }) {
   const appMinutes = useAppIdleMinutes();
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState(false);
+  const { busy: saving, error, run } = useBusy();
   const id = useId();
 
-  const change = async (next: AgentIdleSleep) => {
-    setSaving(true);
-    setError(false);
-    try {
-      await onChange(next);
-    } catch {
-      // telemetry-exempt: local durable saves report in useAutoSleep; the row preserves rollback and shows the inline error.
-      setError(true);
-    } finally {
-      setSaving(false);
-    }
-  };
+  // Local durable saves report in useAutoSleep, which also puts the value back.
+  const change = (next: AgentIdleSleep) => run(() => onChange(next), () => 'Couldn’t save. Try again.');
 
   const shown = idle ?? 'inherit';
   const app = formatIdleMinutes(resolveIdleSleep('inherit', appMinutes).minutes);
@@ -90,7 +80,7 @@ export function AutoSleepRow({ idle, onChange }: {
           <option value="never">Never</option>
         </select>
         <span className="text-ctp-overlay1" data-testid="details-auto-sleep-source">
-          {error ? 'Couldn’t save. Try again.' : autoSleepSource(shown, appMinutes)}
+          {error ?? autoSleepSource(shown, appMinutes)}
         </span>
       </span>
     </CardRow>

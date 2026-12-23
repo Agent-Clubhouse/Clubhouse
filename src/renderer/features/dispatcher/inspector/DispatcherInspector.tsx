@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { readThen } from '../../../hooks/useRead';
 import type { DispatcherRole } from '../../../../shared/dispatcher-behavior';
 import type {
   InspectorControllerHelper, InspectorFile, InspectorHelpersAndScribes, InspectorInstructionFile, InspectorInstructions,
@@ -41,13 +42,9 @@ function useLoad<T>(load: () => Promise<T>, generation: number): Loaded<T> {
   const loader = useRef(load);
   loader.current = load;
   useEffect(() => {
-    let live = true;
     setResult((prev) => (prev.state === 'ok' ? prev : { state: 'loading' }));
-    loader.current().then(
-      (value) => { if (live) setResult({ state: 'ok', value }); },
-      (err: unknown) => { if (live) setResult({ state: 'error', message: requestErrorText(err) }); },
-    );
-    return () => { live = false; };
+    return readThen(() => loader.current(), (value) => setResult({ state: 'ok', value }),
+      (err) => setResult({ state: 'error', message: requestErrorText(err) }));
   }, [generation]);
   return result;
 }

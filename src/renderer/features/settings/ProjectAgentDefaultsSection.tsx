@@ -1,9 +1,11 @@
 import { useEffect, useId, useRef, useState, useCallback, useMemo, type ReactNode } from 'react';
+import { useBusy } from '../../hooks/useSaving';
 
 import type { SourceControlProvider, ProjectAgentDefaults, ProjectAgentDefaultsPatch, ProjectConfigBreakdown } from '../../../shared/types';
 import { ipcErrorMessage } from '../../utils/ipc-error';
 import { usePluginStore } from '../../plugins/plugin-store';
 import { SettingsSection, SettingsField, SettingsSelectField, SettingsToggleField, settingsInput, settingsHelp } from './SettingsLayout';
+import { useLeftoverCleanup } from './useLeftoverCleanup';
 import { Button } from '../../components/Button';
 
 const CODE_CLASS = 'font-mono text-ctp-subtext1';
@@ -28,30 +30,9 @@ function OrphanBanner({
   projectPath: string;
   onCleaned: () => void;
 }) {
-  const [cleaning, setCleaning] = useState<string | null>(null);
+  const { cleaning, clean, cleanAll } = useLeftoverCleanup(projectPath, onCleaned);
 
   if (orphanedPluginIds.length === 0) return null;
-
-  const handleClean = async (pluginId: string) => {
-    setCleaning(pluginId);
-    try {
-      await window.clubhouse.plugin.cleanupProjectInjections(pluginId, projectPath);
-      onCleaned();
-    } catch { /* ignore */ } finally {
-      setCleaning(null);
-    }
-  };
-
-  const handleCleanAll = async () => {
-    for (const id of orphanedPluginIds) {
-      setCleaning(id);
-      try {
-        await window.clubhouse.plugin.cleanupProjectInjections(id, projectPath);
-      } catch { /* ignore */ }
-    }
-    setCleaning(null);
-    onCleaned();
-  };
 
   return (
     <div data-testid="orphan-plugin-injections">
@@ -60,7 +41,7 @@ function OrphanBanner({
         help="Plugins you uninstalled left these settings in your project defaults."
       >
         {orphanedPluginIds.length > 1 && (
-          <Button onClick={handleCleanAll} disabled={cleaning !== null} kind="danger">
+          <Button onClick={() => cleanAll(orphanedPluginIds)} disabled={cleaning !== null} kind="danger">
             {cleaning ? 'Cleaning…' : 'Clean all'}
           </Button>
         )}
@@ -68,7 +49,7 @@ function OrphanBanner({
       {orphanedPluginIds.map((id) => (
         <div key={id} className="flex items-center gap-4 h-[34px] pl-5 border-t border-surface-0">
           <span className="flex-1 min-w-0 truncate text-xs font-mono text-ctp-text">{id}</span>
-          <Button onClick={() => handleClean(id)} disabled={cleaning !== null} kind="ghost">
+          <Button onClick={() => clean(id)} disabled={cleaning !== null} kind="ghost">
             {cleaning === id ? 'Cleaning…' : 'Clean up'}
           </Button>
         </div>
@@ -126,8 +107,7 @@ function ProjectAgentDefaultsEditor({ projectPath }: Props) {
   const [values, setValues] = useState<EditorValues>(EMPTY_VALUES);
   const [baseline, setBaseline] = useState<EditorValues>(EMPTY_VALUES);
   const [hadFreeAgentMode, setHadFreeAgentMode] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
+  const { busy: saving, error: saveError, run } = useBusy();
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const loadSeq = useRef(0);
@@ -194,19 +174,12 @@ function ProjectAgentDefaultsEditor({ projectPath }: Props) {
 
   const handleSave = async () => {
     const saved = values;
-    setSaving(true);
-    setSaveError(null);
-    try {
+    const written = await run(async () => {
       await window.clubhouse.agentSettings.saveProjectUserDefaults(projectPath, patchFrom(saved, baseline, hadFreeAgentMode));
-    } catch (err) {
-      setSaveError(ipcErrorMessage(err));
-      setSaving(false);
-      return;
-    }
-    setBaseline(saved);
-    setHadFreeAgentMode(false);
-    setSaving(false);
-    await load();
+      setBaseline(saved);
+      setHadFreeAgentMode(false);
+    }, ipcErrorMessage);
+    if (written) await load();
   };
 
   if (loadError && !loaded) {

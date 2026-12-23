@@ -11,7 +11,7 @@
  */
 
 import { isRemoteAgentId } from '../../../stores/remoteProjectStore';
-import { useRead } from '../../../hooks/useRead';
+import { readThen, useRead } from '../../../hooks/useRead';
 import { useContext, useEffect, useState } from 'react';
 import type { ChatFileInfo, ContentBlock } from '../../../../shared/chat';
 import { attachmentName } from './attachments';
@@ -89,10 +89,8 @@ function AttachedImage({ agentId, block, name, onOpen }: { agentId: string; bloc
   const [ref, near] = useNearViewport();
   useEffect(() => {
     if (!near) return;
-    let cancelled = false;
-    // telemetry-exempt: an image that won't load shows as its name chip.
-    loadAttachedImage(agentId, block).then((v) => { if (!cancelled) setShown(v); }, () => { if (!cancelled) setShown(null); });
-    return () => { cancelled = true; };
+    // An image that won't load shows as its name chip.
+    return readThen(() => loadAttachedImage(agentId, block), setShown, () => setShown(null));
   }, [near, agentId, block]);
   if (shown === null) return <NameChip block={block} name={name} />;
   const open = shown ? () => onOpen({ kind: 'stored', mediaRef: shown.mediaRef, mimeType: shown.mimeType }) : undefined;

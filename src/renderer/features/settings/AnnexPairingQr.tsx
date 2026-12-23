@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useRead } from '../../hooks/useRead';
 import QRCode from 'qrcode';
 import { SettingsField } from './SettingsLayout';
 
@@ -25,16 +25,7 @@ async function qrDataUrl(url: string): Promise<string> {
  * Camera. Black on white whatever the theme, since cameras need the contrast.
  */
 export function AnnexPairingQr({ url, hosts, port }: Props) {
-  const [src, setSrc] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    qrDataUrl(url).then(
-      (dataUrl) => { if (!cancelled) setSrc(dataUrl); },
-      () => { if (!cancelled) setSrc(null); },
-    );
-    return () => { cancelled = true; };
-  }, [url]);
+  const [src] = useRead<string | null>(true, () => qrDataUrl(url), null, [url]);
 
   return (
     <SettingsField

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useBusy } from '../../../hooks/useSaving';
 import {
   DURABLE_AUTO_DEFAULT_LEVEL,
   formatAutoSwitchSummary,
@@ -60,8 +60,7 @@ export function AutoRoutingSection({
   currentProvider: string;
   providerOptions: readonly AutoRoutingProviderOption[];
 }) {
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy: saving, error, run } = useBusy();
 
   const config = normalizeDurableAgentAutoRouting(savedConfig);
   const candidateOptions = providerOptions.filter((o) => isAutoCandidateProvider(o.id));
@@ -73,19 +72,11 @@ export function AutoRoutingSection({
   const commit = async (next: DurableAgentAutoRouting) => {
     // Every change writes the whole object, so nothing is written over what hasn't been read.
     if (readState !== 'ok') return;
-    setSaving(true);
-    setError(null);
-    try {
-      await onUpdate(next);
-    } catch (err) {
-      // telemetry-exempt: the error is shown inline and the control shows its previous value again.
-      // The call returns no typed outcome (#5335), so expected refusals (validation, sender) and operational
-      // failures arrive here as the same plain error, and a rejection makes no claim about what main kept.
-      // Debounced disk failures happen later and never reach this catch.
-      setError(err instanceof Error ? err.message : 'Could not save Auto routing settings.');
-    } finally {
-      setSaving(false);
-    }
+    // Not reported: the error is shown inline and the control shows its previous value again.
+    // The call returns no typed outcome (#5335), so expected refusals (validation, sender) and operational
+    // failures arrive here as the same plain error, and a rejection makes no claim about what main kept.
+    // Debounced disk failures happen later and never get here.
+    await run(() => onUpdate(next), (err) => (err instanceof Error ? err.message : 'Could not save Auto routing settings.'));
   };
 
   const enabled = config?.enabled === true;

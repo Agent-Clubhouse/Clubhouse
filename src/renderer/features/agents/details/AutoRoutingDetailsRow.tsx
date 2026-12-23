@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useBusy } from '../../../hooks/useSaving';
 import {
   formatAutoSwitchSummary,
   normalizeDurableAgentAutoRouting,
@@ -23,8 +23,7 @@ export function AutoRoutingDetailsRow({
   config: DurableAgentConfig | null | undefined;
   onUpdate?: (updates: DurableConfigUpdates) => Promise<void>;
 }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(false);
+  const { busy, error, run } = useBusy();
   const auto = normalizeDurableAgentAutoRouting(config?.autoRouting);
   const lastSwitch = config?.lastAutoSwitch;
 
@@ -40,23 +39,14 @@ export function AutoRoutingDetailsRow({
 
   const apply = async (patch: DurableConfigUpdates) => {
     if (!onUpdate) return;
-    setBusy(true);
-    setError(false);
-    try {
-      await onUpdate(patch);
-    } catch {
-      // telemetry-exempt: shown inline in the row.
-      setError(true);
-    } finally {
-      setBusy(false);
-    }
+    await run(() => onUpdate(patch), () => 'Couldn’t save that change. Try again.');
   };
 
   return (
     <CardRow label="Auto routing" labelWidth="wide" testId="details-auto-routing">
       <span className="flex flex-col gap-1">
         <span>{statusLine}</span>
-        {error && <span className="text-xs text-ctp-error" role="alert">Couldn’t save that change. Try again.</span>}
+        {error && <span className="text-xs text-ctp-error" role="alert">{error}</span>}
         {lastSwitch && (
           <span className="text-xs text-ctp-subtext0" data-testid="details-auto-routing-reason">
             {formatAutoSwitchSummary(lastSwitch)}

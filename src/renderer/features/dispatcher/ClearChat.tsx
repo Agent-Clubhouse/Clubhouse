@@ -10,13 +10,23 @@ import { remoteCommand } from '../../services/remote-commands';
  * StartFreshHost. The legacy wire scopes stay 'work' and
  * 'both' (#3616).
  */
-import { useId, useState } from 'react';
+import { useId } from 'react';
 import { create } from 'zustand';
 import { Button } from '../../components/Button';
 import { Modal } from '../../components/Modal';
 import { useToastStore } from '../../stores/toastStore';
-import { reportChromeActionFailed } from '../../chrome/telemetry';
+import { reportChromeActionFailed, type ChromeAction } from '../../chrome/telemetry';
+import { useBusy } from '../../hooks/useSaving';
+import { errorText } from '../../../shared/error-text';
 import type { StartFreshScope } from '../../../shared/dispatcher-types';
+
+/** Reports a failure and says it in a toast: the dialog has no line for it. */
+const toastFailure = (action: ChromeAction, failed: string) => (err: unknown) => {
+  reportChromeActionFailed(action, err);
+  const text = `${failed} ${errorText(err)}`;
+  useToastStore.getState().addToast(text, 'error');
+  return text;
+};
 
 const useClearChatRequest = create<{ name: string | null }>(() => ({ name: null }));
 
@@ -53,21 +63,13 @@ export function ClearChatDialog({ name, busy, onConfirm, onCancel }: {
 
 export function ClearChatHost() {
   const name = useClearChatRequest((s) => s.name);
-  const [busy, setBusy] = useState(false);
+  const { busy, run } = useBusy();
   if (!name) return null;
   const close = () => useClearChatRequest.setState({ name: null });
-  const confirm = async () => {
-    setBusy(true);
-    try {
-      await window.clubhouse.dispatcher.clearChat();
-      close();
-    } catch (err) {
-      reportChromeActionFailed('dispatcher_clear_chat', err);
-      useToastStore.getState().addToast(`Couldn't start a new chat. ${err instanceof Error ? err.message : String(err)}`, 'error');
-    } finally {
-      setBusy(false);
-    }
-  };
+  const confirm = () => run(async () => {
+    await window.clubhouse.dispatcher.clearChat();
+    close();
+  }, toastFailure('dispatcher_clear_chat', "Couldn't start a new chat."));
   return <ClearChatDialog name={name} busy={busy} onConfirm={() => void confirm()} onCancel={close} />;
 }
 
@@ -113,21 +115,13 @@ export function StartFreshDialog({ name, busy, onConfirm, onCancel }: {
 export function StartFreshHost() {
   const name = useStartFreshRequest((s) => s.name);
   const satelliteId = useStartFreshRequest((s) => s.satelliteId);
-  const [busy, setBusy] = useState(false);
+  const { busy, run } = useBusy();
   if (!name) return null;
   const close = () => useStartFreshRequest.setState({ name: null });
-  const confirm = async (scope: StartFreshScope) => {
-    setBusy(true);
-    try {
-      if (satelliteId) await remoteCommand(satelliteId, { type: 'dispatcher.restart', scope });
-      else await window.clubhouse.dispatcher.startFresh(scope);
-      close();
-    } catch (err) {
-      reportChromeActionFailed('dispatcher_restart', err);
-      useToastStore.getState().addToast(`Couldn't restart the Dispatcher. ${err instanceof Error ? err.message : String(err)}`, 'error');
-    } finally {
-      setBusy(false);
-    }
-  };
+  const confirm = (scope: StartFreshScope) => run(async () => {
+    if (satelliteId) await remoteCommand(satelliteId, { type: 'dispatcher.restart', scope });
+    else await window.clubhouse.dispatcher.startFresh(scope);
+    close();
+  }, toastFailure('dispatcher_restart', "Couldn't restart the Dispatcher."));
   return <StartFreshDialog name={name} busy={busy} onConfirm={(scope) => void confirm(scope)} onCancel={close} />;
 }

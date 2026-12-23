@@ -1,6 +1,6 @@
 import { act, renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { useRead, useReadFor } from './useRead';
+import { readThen, useRead, useReadFor } from './useRead';
 
 /** Answers given by hand, in any order. */
 function answers() {
@@ -12,6 +12,30 @@ function answers() {
     fail: (n: number) => act(async () => { waiting[n].reject(new Error('no')); }),
   };
 }
+
+describe('readThen', () => {
+  it('hands over the answer, or why it failed, also when the read throws at once', async () => {
+    const show = vi.fn();
+    const fail = vi.fn();
+    const thrown = new Error('missing');
+    readThen(async () => 'a', show, fail);
+    readThen(() => { throw thrown; }, show, fail);
+    await act(async () => {});
+    expect(show.mock.calls).toEqual([['a']]);
+    expect(fail.mock.calls).toEqual([[thrown]]);
+  });
+
+  it('says nothing once stopped', async () => {
+    const { ask, give, fail } = answers();
+    const said = vi.fn();
+    const stops = [readThen(ask, said, said), readThen(ask, said, said)];
+    stops.forEach((stop) => stop());
+    await give(0, 'a');
+    await fail(1);
+    expect(ask).toHaveBeenCalledTimes(2);
+    expect(said).not.toHaveBeenCalled();
+  });
+});
 
 describe('useRead', () => {
   it('keeps the last answer while it asks again, and drops an answer to the older read', async () => {

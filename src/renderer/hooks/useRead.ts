@@ -4,6 +4,20 @@ import { useEffect, useRef, useState } from 'react';
 const start = <T>(read: () => Promise<T>) => new Promise<T>((resolve) => resolve(read()));
 
 /**
+ * Asks `read`, then hands its answer to `show` or why it failed to `fail`. What it
+ * returns drops an answer still to come, so an effect can return it as its clean-up.
+ */
+export function readThen<T>(read: () => Promise<T>, show: (value: T) => void, fail: (err: unknown) => void = () => {}): () => void {
+  let wanted = true;
+  start(read).then(
+    (value) => { if (wanted) show(value); },
+    // telemetry-exempt: each caller explains what a failed read shows.
+    (err: unknown) => { if (wanted) fail(err); },
+  );
+  return () => { wanted = false; };
+}
+
+/**
  * What `read` answers, asked while `active` and again whenever `deps` change.
  * `empty` shows until the first answer, while inactive and, unless `failed` says
  * otherwise, after a failure; a re-read keeps the last answer up until the new
@@ -16,11 +30,8 @@ export function useRead<T>(
   const [value, setValue] = useState(empty);
   useEffect(() => {
     if (!active) { setValue(empty); return undefined; }
-    let alive = true;
-    const show = (next: T | null | undefined) => { if (alive) setValue(next ?? empty); };
-    // telemetry-exempt: a failed read shows `failed`, which each caller explains.
-    start(read).then(show, () => show(failed));
-    return () => { alive = false; };
+    const show = (next: T | null | undefined) => setValue(next ?? empty);
+    return readThen(read, show, () => show(failed));
   }, [active, ...deps]);
   return [value, setValue];
 }
@@ -42,17 +53,10 @@ export function useReadFor<T>(
   answered.current = onAnswer;
   useEffect(() => {
     if (!active) return undefined;
-    let alive = true;
-    start(read).then(
-      (value) => {
-        if (!alive) return;
-        setHeld({ about, value });
-        answered.current?.(value);
-      },
-      // telemetry-exempt: a failed read shows `failed`, which each caller explains.
-      () => { if (alive) setHeld({ about, value: failed }); },
-    );
-    return () => { alive = false; };
+    return readThen(read, (value) => {
+      setHeld({ about, value });
+      answered.current?.(value);
+    }, () => setHeld({ about, value: failed }));
   }, [active, ...about, ...again]);
   return held?.about.every((part, i) => Object.is(part, about[i])) ? held.value : null;
 }

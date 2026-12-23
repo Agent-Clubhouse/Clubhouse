@@ -5,16 +5,13 @@
  * with helpers opens the keep / dispose / cancel dialog.
  */
 
-import { useId, useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import type { Agent } from '../../../../shared/types';
 import { Toggle } from '../../../components/Toggle';
 import { CardNote, CardRow, DetailsCard } from '../details/DetailsCard';
 import { CONTROL_LABELS, controlHelp } from './helper-model';
-import { maxHelpersCeiling, openHelpersSettings, type OrchestrationState } from './orchestration-hooks';
-import {
-  AccessSelect, CROSS_PROJECT_HELP, ControlSelect, AutoHelpersToggle, AutoHelpersHelp, CrossProjectToggle, HelperCountInput, accessNote,
-} from './OrchestrationFields';
-import { TurnOffOrchestrationDialog } from './TurnOffOrchestrationDialog';
+import { openHelpersSettings, type OrchestrationState } from './orchestration-hooks';
+import { AutoHelpersHelp, CROSS_PROJECT_HELP, usePolicyControls } from './OrchestrationFields';
 
 const SELECT_CLASS = 'h-6 max-w-full px-1.5 rounded-md border border-surface-1 bg-ctp-crust text-xs text-ctp-text focus-ring disabled:opacity-50';
 const NUMBER_CLASS = 'h-6 w-14 px-1.5 rounded-md border border-surface-1 bg-ctp-crust text-xs text-ctp-text focus-ring disabled:opacity-50';
@@ -36,12 +33,11 @@ export function OrchestrateCard({ agent, projectPath, orch, open, onToggle, chil
   onToggle: () => void;
   children?: ReactNode;
 }) {
-  const ids = { auto: useId(), access: useId(), control: useId(), count: useId(), crossProject: useId() };
   // Connecting to the Dispatcher is its own Details card now (#3049).
-  const [countError, setCountError] = useState<string | null>(null);
-  const { policy, access, saving, globalCap } = orch;
-  const running = agent.status === 'running';
-  const ceiling = maxHelpersCeiling(globalCap);
+  const { policy, saving } = orch;
+  const { ids, countError, ceiling, running, accessHelp, fields, turnOffDialog } = usePolicyControls({
+    agent, projectPath, orch, testId: 'orchestrate', selectClass: SELECT_CLASS, countClass: NUMBER_CLASS,
+  });
 
   return (
     <>
@@ -70,47 +66,21 @@ export function OrchestrateCard({ agent, projectPath, orch, open, onToggle, chil
             <CardRow label="Helper access">
               <span className="flex flex-col items-start gap-1">
                 <label htmlFor={ids.access} className="sr-only">Helper access</label>
-                <AccessSelect
-                  id={ids.access}
-                  value={policy.access}
-                  access={access}
-                  running={running}
-                  name={agent.name}
-                  disabled={saving}
-                  className={SELECT_CLASS}
-                  onChange={(value) => void orch.setPolicy({ access: value })}
-                  testId="orchestrate-access"
-                />
-                <span className="text-ctp-overlay1" data-testid="orchestrate-access-note">{accessNote(access, running, agent.name)}</span>
+                {fields?.access}
+                <span className="text-ctp-overlay1" data-testid="orchestrate-access-note">{accessHelp}</span>
               </span>
             </CardRow>
             <CardRow label="Approvals">
               <span className="flex flex-col items-start gap-1">
                 <label htmlFor={ids.control} className="sr-only">Approvals</label>
-                <ControlSelect
-                  id={ids.control}
-                  value={policy.control}
-                  disabled={saving}
-                  className={SELECT_CLASS}
-                  onChange={(value) => void orch.setPolicy({ control: value })}
-                  testId="orchestrate-control"
-                />
+                {fields?.control}
                 <span className="text-ctp-overlay1">{controlHelp(policy.control, agent.name)}</span>
               </span>
             </CardRow>
             <CardRow label="Helpers at once">
               <span className="flex flex-col items-start gap-1">
                 <label htmlFor={ids.count} className="sr-only">Helpers at once</label>
-                <HelperCountInput
-                  id={ids.count}
-                  value={policy.maxHelpers}
-                  ceiling={ceiling}
-                  disabled={saving}
-                  className={NUMBER_CLASS}
-                  onCommit={(value) => orch.setPolicy({ maxHelpers: value })}
-                  onError={setCountError}
-                  testId="orchestrate-max-helpers"
-                />
+                {fields?.count}
                 <span className={countError ? 'text-ctp-error' : 'text-ctp-overlay1'} data-testid="orchestrate-max-helpers-note">
                   {countError ?? (
                     <>
@@ -125,27 +95,13 @@ export function OrchestrateCard({ agent, projectPath, orch, open, onToggle, chil
             </CardRow>
             <CardRow label="Cross-project helpers">
               <span className="flex flex-col items-start gap-1">
-                <CrossProjectToggle
-                  id={ids.crossProject}
-                  checked={policy.crossProjectHelpers}
-                  name={agent.name}
-                  disabled={saving}
-                  onChange={(on) => void orch.setCrossProjectHelpers(on)}
-                  testId="orchestrate-cross-project"
-                />
+                {fields?.crossProject}
                 <span className="text-ctp-overlay1">{CROSS_PROJECT_HELP}</span>
               </span>
             </CardRow>
             <CardRow label="Smart routing">
               <span className="flex flex-col items-start gap-1">
-                <AutoHelpersToggle
-                  id={ids.auto}
-                  policy={policy}
-                  name={agent.name}
-                  disabled={saving}
-                  onChange={(on) => void orch.setAutoHelpers(on)}
-                  testId="orchestrate-auto-helpers"
-                />
+                {fields?.auto}
                 <span className="text-ctp-overlay1"><AutoHelpersHelp /></span>
               </span>
             </CardRow>
@@ -159,15 +115,7 @@ export function OrchestrateCard({ agent, projectPath, orch, open, onToggle, chil
         {orch.error && <p className="pr-3.5 pl-[33px] pb-1.5 text-xs text-ctp-error" role="alert" data-testid="orchestrate-error">{orch.error}</p>}
         {children}
       </DetailsCard>
-      {orch.turnOff && (
-        <TurnOffOrchestrationDialog
-          agent={agent}
-          projectPath={projectPath}
-          helperIds={orch.turnOff.helperIds}
-          helperProjects={orch.turnOff.projects}
-          onDone={orch.finishTurnOff}
-        />
-      )}
+      {turnOffDialog}
     </>
   );
 }

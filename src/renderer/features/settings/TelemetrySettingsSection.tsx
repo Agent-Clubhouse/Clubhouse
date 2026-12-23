@@ -11,6 +11,7 @@ import { NEVER_SENT, SENT } from '../../../shared/telemetry/consent-copy';
  * masked forms only.
  */
 import { useCallback, useEffect, useState } from 'react';
+import { readThen } from '../../hooks/useRead';
 import { Modal } from '../../components/Modal';
 import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAction';
 import { SettingsSection, SettingsToggleField, settingsInput } from './SettingsLayout';
@@ -161,18 +162,12 @@ export function TelemetrySettingsSection() {
     setHeaders((s.otlp?.headers ?? []).map((h) => ({ name: h.name, stored: h.last4 })));
   }, []);
 
-  useEffect(() => {
-    let cancelled = false;
-    api()?.getStatus?.().then((s) => {
-      if (cancelled || !s) return;
-      setStatus(s);
-      syncOtlpForm(s);
-      setSampleRate(String(s.sampleRate ?? 1));
-    }).catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [syncOtlpForm]);
+  useEffect(() => readThen(async () => api()?.getStatus?.(), (s) => {
+    if (!s) return;
+    setStatus(s);
+    syncOtlpForm(s);
+    setSampleRate(String(s.sampleRate ?? 1));
+  }), [syncOtlpForm]);
 
   const handleResult = useCallback(async (
     target: string,
