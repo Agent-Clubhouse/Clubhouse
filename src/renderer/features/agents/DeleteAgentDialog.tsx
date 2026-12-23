@@ -272,6 +272,26 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
   const isBusy = executing || receipt.blocked;
   // Leaving is blocked only while a request is in flight. A pending or unknown outcome still locks the delete choices, but the user can close and check later.
   const dismissBusy = executing || receipt.busy;
+  const dialogTitle = `Delete ${agent.name}${computerName ? ` on ${computerName}` : ''}?`;
+  /** What the last request did, with why it failed. */
+  const outcome = (margin: 'mt-3' | 'mb-3') => (
+    <>
+      {((receipt.message && !error && receipt.message !== 'cancelled') || receipt.pending) && <div role="status" className={`${margin} text-xs text-ctp-warning`} data-testid="delete-operation-outcome">
+        {receipt.message}
+        {receipt.pending && <button type="button" className="ml-2 underline" disabled={receipt.busy} onClick={() => { void receipt.check(); }}>Check outcome</button>}
+      </div>}
+      {error && (
+        <div role="alert" className={`${margin} px-3 py-2 rounded bg-ctp-error/10 border border-ctp-error/30 text-ctp-error text-xs`}>
+          {error}
+        </div>
+      )}
+    </>
+  );
+  const cancelButton = (dismiss: () => void) => (
+    <Button kind="ghost" onClick={dismiss} disabled={dismissBusy}>
+      Cancel
+    </Button>
+  );
   const shownHelperCount = isRemote ? (remoteHelperCount || helperCount || allHelperCount) : (helperCount || allHelperCount);
   if (!loading && shownHelperCount > 0 && !helperChoice) {
     return (
@@ -279,27 +299,15 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
         open
         onClose={closeDeleteDialog}
         busy={dismissBusy}
-        title={`Delete ${agent.name}${computerName ? ` on ${computerName}` : ''}?`}
+        title={dialogTitle}
         width="w-[440px]"
         testId="delete-agent-helpers-step"
-        footer={(dismiss) => (
-          <Button kind="ghost" onClick={dismiss} disabled={dismissBusy}>
-            Cancel
-          </Button>
-        )}
+        footer={cancelButton}
       >
         <p className="text-sm text-ctp-subtext0 mb-3">
           {agent.name} has {shownHelperCount === 1 ? '1 helper' : `${shownHelperCount} helpers`}. Choose what happens to {shownHelperCount === 1 ? 'it' : 'them'} first.
         </p>
-        {((receipt.message && !error && receipt.message !== 'cancelled') || receipt.pending) && <div role="status" className="mb-3 text-xs text-ctp-warning" data-testid="delete-operation-outcome">
-          {receipt.message}
-          {receipt.pending && <button type="button" className="ml-2 underline" disabled={receipt.busy} onClick={() => { void receipt.check(); }}>Check outcome</button>}
-        </div>}
-        {error && (
-          <div role="alert" className="mb-3 px-3 py-2 rounded bg-ctp-error/10 border border-ctp-error/30 text-ctp-error text-xs">
-            {error}
-          </div>
-        )}
+        {outcome('mb-3')}
         <div className="space-y-1.5">
           {HELPER_OPTIONS.map((opt) => (
             <button
@@ -330,9 +338,7 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
         width="w-[400px]"
         footer={(dismiss) => (
           <>
-            <Button kind="ghost" onClick={dismiss} disabled={dismissBusy}>
-              Cancel
-            </Button>
+            {cancelButton(dismiss)}
             <Button kind="danger-solid" onClick={() => handleExecute('unregister')} disabled={isBusy}>
               {executing && <Spinner size="xs" />}
               Remove
@@ -343,15 +349,7 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
         <p className="text-sm text-ctp-subtext0">
           This agent has no worktree. It will be removed from the sidebar.
         </p>
-        {((receipt.message && !error && receipt.message !== 'cancelled') || receipt.pending) && <div role="status" className="mt-3 text-xs text-ctp-warning" data-testid="delete-operation-outcome">
-          {receipt.message}
-          {receipt.pending && <button type="button" className="ml-2 underline" disabled={receipt.busy} onClick={() => { void receipt.check(); }}>Check outcome</button>}
-        </div>}
-        {error && (
-          <div role="alert" className="mt-3 px-3 py-2 rounded bg-ctp-error/10 border border-ctp-error/30 text-ctp-error text-xs">
-            {error}
-          </div>
-        )}
+        {outcome('mt-3')}
       </Modal>
     );
   }
@@ -368,9 +366,6 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
     worktreeMissing ? opt.mode === 'unregister' : !isRemote || opt.mode !== 'save-patch',
   );
 
-  const handleSimpleDelete = () => handleExecute('force');
-  const handleLeaveFiles = () => handleExecute('unregister');
-  const dialogTitle = `Delete ${agent.name}${computerName ? ` on ${computerName}` : ''}?`;
 
   return (
     <Modal
@@ -382,24 +377,18 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
       width="w-[480px]"
       footer={loading ? undefined : !isDirty ? (dismiss) => (
         <>
-          <Button kind="ghost" onClick={dismiss} disabled={dismissBusy}>
-            Cancel
-          </Button>
-          <Button kind="ghost" onClick={handleLeaveFiles} disabled={isBusy}>
+          {cancelButton(dismiss)}
+          <Button kind="ghost" onClick={() => handleExecute('unregister')} disabled={isBusy}>
             Leave files
           </Button>
           {!checkFailed && (
-            <Button kind="danger-solid" onClick={handleSimpleDelete} disabled={isBusy}>
+            <Button kind="danger-solid" onClick={() => handleExecute('force')} disabled={isBusy}>
               {executing && <Spinner size="xs" />}
               Delete
             </Button>
           )}
         </>
-      ) : (dismiss) => (
-        <Button kind="ghost" onClick={dismiss} disabled={dismissBusy}>
-          Cancel
-        </Button>
-      )}
+      ) : cancelButton}
     >
       {loading ? (
         <div className="flex items-center justify-center py-8">
@@ -419,15 +408,7 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
               : 'This agent\'s worktree could not be inspected. It may have already been removed.'}
           </p>
 
-          {((receipt.message && !error && receipt.message !== 'cancelled') || receipt.pending) && <div role="status" className="mt-3 text-xs text-ctp-warning" data-testid="delete-operation-outcome">
-            {receipt.message}
-            {receipt.pending && <button type="button" className="ml-2 underline" disabled={receipt.busy} onClick={() => { void receipt.check(); }}>Check outcome</button>}
-          </div>}
-          {error && (
-            <div role="alert" className="mt-3 px-3 py-2 rounded bg-ctp-error/10 border border-ctp-error/30 text-ctp-error text-xs">
-              {error}
-            </div>
-          )}
+          {outcome('mt-3')}
         </>
       ) : (
         /* Dirty state — show changes and options */
@@ -438,15 +419,7 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
               : `This agent has unsaved work. Choose how to handle it${!status.hasRemote ? ' (local only — no remote)' : ''}.`}
           </p>
 
-          {((receipt.message && !error && receipt.message !== 'cancelled') || receipt.pending) && <div role="status" className="mb-3 text-xs text-ctp-warning" data-testid="delete-operation-outcome">
-            {receipt.message}
-            {receipt.pending && <button type="button" className="ml-2 underline" disabled={receipt.busy} onClick={() => { void receipt.check(); }}>Check outcome</button>}
-          </div>}
-          {error && (
-            <div role="alert" className="mb-3 px-3 py-2 rounded bg-ctp-error/10 border border-ctp-error/30 text-ctp-error text-xs">
-              {error}
-            </div>
-          )}
+          {outcome('mb-3')}
 
           <div className="space-y-3">
             {/* Uncommitted files */}
