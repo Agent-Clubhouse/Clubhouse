@@ -6,13 +6,13 @@ Part of #4140. This is static repository evidence, not a discovery API or an aut
 
 ## Coverage and limits
 
-The foundation records all 44 generic settings keys, their reader expressions, the five retained aliases, both registered generic tool schemas, the seven SettingsDefinition domains, and bounded plugin/managed-asset generator contracts. The full pinned catalog source covers resolver helpers and retirement decisions as well as individual expressions. Definition types, defaults and ranges remain owned by their source definitions; this inventory does not duplicate default values or infer support from a default.
+The foundation records all 44 generic settings keys, the five retained aliases, both registered generic tool schemas, the seven SettingsDefinition domains, and bounded plugin/managed-asset generator contracts. Definition types, defaults and ranges remain owned by their source definitions; this inventory does not duplicate default values or infer support from a default.
 
-The 41 app/project/agent page families reuse the current locations in `AccessoryPanel.tsx` and `agentSettingsPages.ts`. This is the current UI map underlying #2750/#3925, not an implementation of proposed regrouping. The 164 Settings UI, managed UI, navigation and built-in manifest source files are pinned for review. The review roots include `src/renderer/features/agents/settings`, the pages and save hooks of local agent settings (#4352). New files within the declared review roots and new built-in manifests fail the test; changes to pinned files also require review. These deliberately conservative pins catch changes to controls and generators, but are not a semantic proof of per-control completeness.
+The 41 app/project/agent page families reuse the current locations in `AccessoryPanel.tsx` and `agentSettingsPages.ts`. This is the current UI map underlying #2750/#3925, not an implementation of proposed regrouping. `surfaceSources` lists the Settings UI, managed UI and built-in manifest source files. The review roots include `src/renderer/features/agents/settings`, the pages and save hooks of local agent settings (#4352). A new file within a review root and a new built-in manifest fail the test until they are listed, and so does a listed file that is gone. The list shows that somebody saw the file; it is not a semantic proof of per-control completeness.
 
 **This does not complete #4140.** Page families are explicitly `pending-field-review` until a `fieldReviews` entry classifies their controls (see below). Definition families and dynamic generators have pending capability joins. The inventory's `deferred` list records remaining work: per-control persisted ownership; types/defaults/inheritance; specialized read/preview/write/create/template/local/remote support; grant/action, scope and human confirmation; canonical service, audit, readback, broadcasts and concurrency. Stores outside SettingsDefinition and renderer-local preference storage still need field-level classification. A pending entry is neither an exclusion nor a statement that a capability is unsupported. Audit participation alone is not capability completeness.
 
-Only the existing generic read contract is classified as supported. The source pins detect unexpected schema/authority/service drift, including alias removal. They require human review; passing hashes are not proof of live routing or approval behavior. Live desktop, phone, paired-host, provider and platform acceptance remains separate and deferred.
+Only the existing generic read contract is classified as supported. The test detects added, renamed and removed keys, aliases and tools; it is not proof of live routing or approval behavior. Live desktop, phone, paired-host, provider and platform acceptance remains separate and deferred.
 
 ## Adding or changing Settings
 
@@ -20,7 +20,7 @@ Only the existing generic read contract is classified as supported. The source p
 2. Record type/range/default/inheritance and stored/effective provenance, applicability and lifecycle timing. Cite exact repository source symbols and evidence tests.
 3. Classify each support dimension separately. A generic read key does not establish specialized write support. Name the existing schema, grant/action/target, human confirmation class, canonical service, audit/readback/broadcast path and revision semantics for supported mutations. Explain intentional exclusions, human-only ownership and non-setting controls explicitly. Do not create a capability to make the inventory look complete.
 4. For renames/removals, record the alias, migration, retirement or version disposition. Preserve #2775 aliases and #3958 retirement decisions. Change the inventory version when its format/meaning changes; do not remove old evidence silently.
-5. Update only reviewed source pins after inspecting the actual diff. SHA-256 pins use UTF-8 source text with CRLF normalized to LF (`text.replace(/\r\n/g, '\n')`) before hashing. Generic reader pins use the TypeScript AST field expression text (`getText`) with the same normalization. This keeps source and per-key pins identical across Windows and Unix checkouts while retaining all other content changes. There is intentionally no blanket Settings snapshot updater: accepting changed evidence is a review decision. Pending field reviews must remain visible until their joins are supplied.
+5. Editing a listed file needs no change here. Until December 2026 the inventory also held a SHA-256 of every listed file and reader; that failed on any edit, related to settings or not, and is gone. Pending field reviews must remain visible until their joins are supplied.
 6. Run the focused inventory tests, typecheck and lint under the wave's resource rules. Include device/runtime acceptance separately where required.
 
 ## Remote parity debt ratchet
@@ -45,13 +45,11 @@ When rebasing, regenerate the baseline from the rebased inventory. Do not restor
 ## Context and Effort generic reads (#4142)
 
 The generic catalog now includes `agent.cli.context_window` and `agent.cli.effort`.
-Their entries pin the selected-field projections and document next-start saved
+Their entries document next-start saved
 choice versus unresolved CLI default separately from passive current-session
 facts. Context reuses `contextRequestState`; no cache accessor or tier resolver is
 added, so numeric provider facts cannot confirm activation. Effort choices remain
-owned by `list_models` per-model `efforts`. The catalog service, MCP schema, mobile
-builder's passive Context branch and versioned read validator have reviewed source
-pins, along with the reused Context and bounded display-evidence contracts.
+owned by `list_models` per-model `efforts`.
 
 This classifies read support only. It establishes no new write, preview, creation,
 template, grant or approval capability. Runtime/device acceptance remains separate.
@@ -64,8 +62,7 @@ app grant to the bounded `ProviderUsageReport` projection and the Usage summary'
 normal quota cache/backoff reader. Weekly all-model and reported model limits
 remain separate from numeric local logged usage. Unknown states and timestamps
 retain their provenance, including a closed, four-category incomplete-window
-indication that does not infer why a previously reported window is unusable. The contract pins the DTO, tool, registry and reused
-services. It creates no generic settings key, write, remote-host access, polling,
+indication that does not infer why a previously reported window is unusable. It creates no generic settings key, write, remote-host access, polling,
 credential reader or routing behavior. Live provider acceptance and independent
 credentials-adjacent review remain separate.
 
@@ -76,8 +73,7 @@ a `field-reviewed` disposition. The test keeps an explicit list of reviewed
 surfaces, so a review cannot be added or dropped silently. For each review it
 collects the static `label` and `aria-label` values in the named component and
 requires them to match the classified rows exactly. A new, renamed or removed
-control fails the test. Labels that are JSX elements are covered by the pinned
-source hash instead. Every row states each support dimension (read, write,
+control fails the test. Labels that are JSX elements are not checked. Every row states each support dimension (read, write,
 preview, create, template, local, remote and agent). Generic keys must exist in
 the catalog, and the cited evidence tests must exist.
 
@@ -106,7 +102,6 @@ fields. Agents can read only the five fields that have generic keys. The other
 fields are recorded as not agent-readable. Whether to add more is an open
 maintainer question.
 
-The owner services and remote read sources are pinned under `contractSources`.
 The project scope (`project.orchestrators`) remains pending.
 
 This is classification and read evidence only. It adds no write, MCP tool,
@@ -130,8 +125,7 @@ only the preferences that changed. Main merges them over the saved file in one
 serialized update and ignores updater-owned fields, so a window's stale copy
 can't overwrite them. A failed save puts the switch back.
 
-`update-settings.ts` and `update-settings-control.ts` are pinned under
-`contractSources`. This review adds no new capability.
+This review adds no new capability.
 
 ### Display & UI (`app.display`)
 
@@ -155,13 +149,13 @@ add controls that nobody reviewed.
   applied theme for display through the theme broadcast.
 - The theme search and filter are component state and are not saved.
 
-`theme-service.ts` and `theme-tools.ts` are pinned. This review adds no new
+This review adds no new
 capability.
 
 ### External editor (`app.editor`)
 
 The review covers `EditorSettingsView` and the HTML previews section it
-renders (`HtmlPreviewPermissions`, pinned under `surfaceSources`).
+renders (`HtmlPreviewPermissions`).
 
 - The editor presets and the custom Command field both save
   `editor-settings.json` (`editorCommand` and `editorName`) through the
@@ -176,10 +170,7 @@ renders (`HtmlPreviewPermissions`, pinned under `surfaceSources`).
   New choices are made in a preview. Only the app window's main frame can
   list or revoke them. No remote route or agent can read them.
 
-`remote-editor-preferences-source.ts`, `html-preview-permissions.ts` and
-`html-preview-handlers.ts` are pinned. So is `passive-json-file.ts`, the
-bounded file read that every passive settings source shares. This review adds
-no new capability.
+This review adds no new capability.
 
 ### Keyboard shortcuts (`app.keyboard-shortcuts`)
 
@@ -200,8 +191,7 @@ This review lists every component in `KeyboardShortcutsSettingsView.tsx`.
   the active layout's app overrides. Plugin overrides and the other layout's
   set are kept.
 
-`keyboardShortcutsStore.ts`, `plugin-hotkeys.ts` and
-`remote-clipboard-security-preferences-source.ts` are pinned. This review adds
+This review adds
 no new capability.
 
 ### What's new (`app.whats-new`)
@@ -210,7 +200,7 @@ The review covers `WhatsNewSettingsView`. The page has no settings. Show the
 welcome tour opens the tour in the new layout and changes nothing else. The
 release notes are fetched each time the page opens and are not saved.
 
-`annex-folder-setting-host.ts` is pinned. This review adds no new capability.
+This review adds no new capability.
 
 ### Logging (`app.logging`)
 
@@ -230,7 +220,7 @@ it and stays unclassified.
 - None of these fields has a paired-host route or a generic key, and no MCP
   tool reads or writes them.
 
-`log-settings.ts` and `local-control.ts` are pinned. This review adds no new
+This review adds no new
 capability.
 
 The specialized `app.telemetry-export.dispatcher` entry separately classifies
@@ -241,8 +231,7 @@ Writes require the existing app settings ability and exact-call human approval
 in Needs you, including when the ability is Allow; the preview names recipients
 and consent/storage warnings. No new remote, helper-content or history-export
 authority is added. Both privacy display integrations must be installed before
-the write tool admits a call. Source pins cover the service, schema and display
-projection. Independent review and live desktop/provider acceptance are deferred.
+the write tool admits a call. Independent review and live desktop/provider acceptance are deferred.
 
 The Dispatcher operation now derives its preview and execution target from one
 immutable primary-settings/secret snapshot. Revisions use process-private keyed
@@ -291,7 +280,7 @@ patches section) are not part of it and stay unclassified.
   `<base dir>/bin` and puts it on PATH. It is not a setting, and no remote
   route or agent can run it.
 
-`cli-install.ts` is pinned. This review adds no new capability.
+This review adds no new capability.
 
 ### Helpers (`app.helpers`)
 
@@ -343,9 +332,7 @@ editor it renders (`HelperAutoRules`) keeps its existing specialized row.
   `set_helper_presets`.
 - Check again asks each CLI for its models and limits again and saves nothing.
 
-`annex-helper-settings-host.ts`, `annex-helper-settings.ts`,
-`mobile-helper-routing.ts`, `helper-preset-tools.ts` and
-`disposed-helper-cleanup.ts` are pinned. These reviews add no new capability.
+These reviews add no new capability.
 
 ### Dispatcher (`app.dispatcher`)
 
@@ -395,8 +382,7 @@ presence list, is not part of it.
   answers approvals". It is host-only and has no paired-computer row. A paired computer sees
   Voice (writable), Allow calls from paired devices (read-only, a permission
   changed only on the host) and Group voice calls (preview-only) through
-  `/api/v1/app/settings` (#5643). `voice-control-settings.ts`
-  and `voice-settings-tools.ts` are pinned.
+  `/api/v1/app/settings` (#5643).
 - MCP can read `dispatcher_enabled` through `read_settings`. The Dispatcher
   can change its own color, emoji or image with `update_agent`, but can't
   rename itself. No MCP tool writes the other fields.
@@ -414,10 +400,7 @@ presence list, is not part of it.
   chat. As in Settings, a phone can also use it while the Dispatcher is off,
   once its agent exists.
 
-`dispatcher-settings.ts`, `mobile-dispatcher-settings.ts`,
-`dispatcher-forget.ts`, `dispatcher-handlers.ts`,
-`agent-provider-control.ts` and
-`orchestration-policy.ts` are pinned. This review
+This review
 adds no new capability.
 
 ### Move to managed (`app.managed-switch`)
@@ -436,7 +419,7 @@ This review lists every component in `SwitchAgentsSettingsView.tsx`.
   `switch_agent_to_managed` tool, which needs `agent.grant` on the agent and
   `library.write`, and asks for a confirm token before it converts.
 
-`agents.ts` and `managed-tools.ts` are pinned. These reviews add no new
+These reviews add no new
 capability.
 
 ### Instruction blocks, Skills and MCP servers (`app.managed-blocks`, `app.managed-skills`, `app.managed-mcp`)
@@ -468,7 +451,7 @@ review classifies them all.
   `delete_agent_part` (`library.write`) tools. Update and delete ask for a
   confirm token when other agents or templates are reached.
 
-`managed-agents-handlers.ts` is pinned. These reviews add no new capability.
+These reviews add no new capability.
 
 ### Managed plugin import, Phase 1A (#6004)
 
@@ -490,8 +473,7 @@ independent disabled copy in this phase.
 
 Renderer selection, delivery, execution admission and composite lifecycle pushes
 remain later-phase capabilities. Remote plugin mutation/content inspection is
-unavailable; legacy writers cannot discard existing selections. Static source
-pins and deterministic test definitions are review evidence only. The
+unavailable; legacy writers cannot discard existing selections. Deterministic test definitions are review evidence only. The
 orchestrator owns gated test/typecheck/lint execution; independent security and
 runtime/device acceptance remain separate.
 
