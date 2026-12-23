@@ -249,6 +249,21 @@ describe('annex plugin agentConfig host service (#4667 PR 3)', () => {
     }
   });
 
+  it.each([['a', 'a-b'], ['a-b', 'a']])('allows a source skill name that fits two plugins when only %s may change it', async (allowed, other) => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'annex-source-two-plugins-'));
+    const write = vi.fn(async () => undefined);
+    const deps = {
+      listPluginManifests: async () => [{ id: other, permissions: ['storage'] }, { id: allowed, permissions: ['agent-config'] }],
+      writeSourceSkillContent: write,
+    } as unknown as PluginAgentConfigHostDeps;
+    try {
+      await writeSourceSkillForRemote(deps, { id: 'p1', path: root }, 'plugin-a-b-lint', '# text');
+      expect(write).toHaveBeenCalledTimes(1);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('follows settings.json.bak fallback when resolving project skill subdir for symlink checks (#4862 finding 4)', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'annex-bak-subdir-'));
     const clubhouseDir = path.join(root, '.clubhouse');

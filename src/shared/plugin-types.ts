@@ -465,6 +465,10 @@ export interface StorageAPI {
   global: ScopedStorage;
 }
 
+/**
+ * Files of the plugin's project. Every path is relative to the project folder. A path outside it, or one with a
+ * leading slash, is refused: the call rejects, and so does `fileExists` rather than answering false.
+ */
 export interface ProjectAPI {
   readFile(relativePath: string): Promise<string>;
   writeFile(relativePath: string, content: string): Promise<void>;

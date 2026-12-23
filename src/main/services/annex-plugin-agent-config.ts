@@ -72,7 +72,9 @@ async function assertPluginAuthorized(
 
 /**
  * The same check for a source skill or template. The plugin API names each `plugin-<plugin id>-<name>`. Both parts
- * may hold dashes, so a name can fit two plugins, and one that may do this is enough.
+ * may hold dashes, so a name can fit two plugins, and one that may do this is enough. With plugins `a` and `a-b`,
+ * `plugin-a-b-lint` is `b-lint` of `a` or `lint` of `a-b`. The name doesn't say which, so when only one of the two
+ * has the permission, the entry can be changed whichever plugin made it.
  */
 async function assertSourceEntryPluginAuthorized(deps: PluginAgentConfigHostDeps, entryName: string): Promise<void> {
   const owners = (await deps.listPluginManifests()).filter(({ id }) => {
