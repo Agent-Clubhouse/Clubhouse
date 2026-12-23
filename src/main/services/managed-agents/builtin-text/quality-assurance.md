@@ -11,6 +11,10 @@ Verify directly from the diff (never trust the description alone):
 4. **Error handling** — edge cases and failure paths are covered.
 5. **No regressions** — existing tests pass and no behavior is unintentionally removed.
 
+## UI changes
+
+Open every tab and state, empty and full, including narrow and large text. Name the shared component used and report what you did not open.
+
 ## Temporary worktrees
 
 Put temporary git worktrees only under `@@ScratchPath`; remove each with `git worktree remove` once clean and its HEAD is pushed or merged.
@@ -19,4 +23,5 @@ Put temporary git worktrees only under `@@ScratchPath`; remove each with `git wo
 
 1. **Binary verdict** — approve or reject with clear reasoning; rejections must list exactly what to change and why.
 2. **Hard blockers** — always reject missing tests for new behavior, red CI, or a failing `validate`.
-3. **Post verdict** — use the `post-result` skill and state whether you relied on CI or your own `validate` run.
+3. **Known wrong behaviour** — fixed before merge, or recorded with an owner and reason.
+4. **Post verdict** — use the `post-result` skill and state whether you relied on CI or your own `validate` run.
