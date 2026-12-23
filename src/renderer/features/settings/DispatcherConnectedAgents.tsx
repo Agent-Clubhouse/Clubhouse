@@ -11,6 +11,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { readThen } from '../../hooks/useRead';
+import { useBusy } from '../../hooks/useSaving';
 import type { ConnectableAgent } from '../../../shared/dispatcher-settings-page';
 import { Button } from '../../components/Button';
 import { Toggle } from '../../components/Toggle';
@@ -47,31 +48,25 @@ function useConnectableAgents(): { rows: ConnectableAgent[] | null; error: strin
 }
 
 function AgentRow({ row, dispatcherName, onChanged }: { row: ConnectableAgent; dispatcherName: string; onChanged: () => void }) {
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy: saving, error, setError, run } = useBusy();
   // Shown at once while main saves; the re-read then settles it.
   const [pending, setPending] = useState<boolean | null>(null);
   useEffect(() => { setPending(null); }, [row.connected]);
   const on = pending ?? row.connected;
 
   const setConnected = async (next: boolean) => {
-    setSaving(true);
-    setError(null);
     setPending(next);
-    try {
+    await run(async () => {
       const result = await window.clubhouse.agent.setOrchestrationPolicy(row.projectPath, row.agentId, { connectToDispatcher: next });
       if (!result.ok) {
         setPending(null);
         setError(result.message || 'Couldn’t save. Try again.');
       }
-    } catch (err) {
-      // telemetry-exempt: shown on the row, which keeps the saved value.
+    }, (err) => {
       setPending(null);
-      setError(`Couldn’t save. ${ipcErrorMessage(err)}`);
-    } finally {
-      setSaving(false);
-      onChanged();
-    }
+      return `Couldn’t save. ${ipcErrorMessage(err)}`;
+    });
+    onChanged();
   };
 
   const label = `${row.name} in ${row.projectName}`;
