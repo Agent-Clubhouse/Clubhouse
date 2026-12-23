@@ -14,19 +14,15 @@
 
 import type { LegacyModelFacts } from './legacy-models';
 import { MINIMAL_CHAT_CAPABILITIES, type ChatCapabilities, type PermissionLevel } from '../../../shared/chat/capabilities';
-import type { AuthMethod, Implementation, InitializeResponse, SessionConfigOption, SessionConfigSelectOption, SessionModeState } from './protocol';
+import type { Implementation, InitializeResponse, SessionConfigOption, SessionConfigSelectOption, SessionModeState } from './protocol';
 
 export interface AcpNegotiated {
-  protocolVersion: number;
   agentInfo?: Implementation;
   loadSession: boolean;
   resume: boolean;
   close: boolean;
   systemPrompt: boolean;
-  prompt: { image: boolean; audio: boolean; embeddedContext: boolean };
-  authMethods: AuthMethod[];
-  /** Clubhouse advertised form elicitation in its own clientCapabilities. */
-  clientElicitationForm: boolean;
+  prompt: { image: boolean; embeddedContext: boolean };
 }
 
 /**
@@ -36,8 +32,8 @@ export interface AcpNegotiated {
 export interface AcpStaticClaims {
   /**
    * The agent asks structured questions with `elicitation/create`. ACP has no
-   * agent-side bit for this. Only honoured when Clubhouse advertised form
-   * elicitation, since otherwise the agent may not send any.
+   * agent-side bit for this. It may, since Clubhouse advertises form
+   * elicitation in its own clientCapabilities.
    */
   questions?: boolean;
   /** The agent sends `usage_update` (context fill). ACP has no bit for it. */
@@ -127,22 +123,19 @@ export interface AcpSessionFacts {
   modes?: SessionModeState;
 }
 
-export function negotiate(init: InitializeResponse, clientElicitationForm: boolean): AcpNegotiated {
+export function negotiate(init: InitializeResponse): AcpNegotiated {
   const caps = init.agentCapabilities ?? {};
   const session = caps.sessionCapabilities ?? {};
   const prompt = caps.promptCapabilities ?? {};
   // The schema says omitted and null both mean "not advertised"; {} means supported.
   const has = (v: unknown) => v !== undefined && v !== null;
   return {
-    protocolVersion: init.protocolVersion,
     ...(init.agentInfo && { agentInfo: init.agentInfo }),
     loadSession: caps.loadSession === true,
     resume: has(session.resume),
     close: has(session.close),
     systemPrompt: has(session.systemPrompt),
-    prompt: { image: prompt.image === true, audio: prompt.audio === true, embeddedContext: prompt.embeddedContext === true },
-    authMethods: Array.isArray(init.authMethods) ? init.authMethods : [],
-    clientElicitationForm,
+    prompt: { image: prompt.image === true, embeddedContext: prompt.embeddedContext === true },
   };
 }
 
@@ -176,7 +169,7 @@ export function acpChatCapabilities(
     resume: n.resume ? 'native' : n.loadSession ? 'replay' : 'none',
     // No structured plan approval in v1; plans arrive as `plan` updates only.
     planApproval: false,
-    questions: n.clientElicitationForm && claims.questions === true,
+    questions: claims.questions === true,
     // subagent_update exists in the stable schema, but the client must
     // advertise `subagents` for it, and Clubhouse doesn't yet.
     subagents: 'none',

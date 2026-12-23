@@ -10,7 +10,7 @@ const EFFORT: SessionConfigOption = { id: 'effort', name: 'Effort', category: 't
 
 function features(facts: Partial<AcpSessionFacts>, init = {}, questionsClaim = false) {
   const session: ChatCapabilities = acpChatCapabilities(
-    negotiate({ protocolVersion: 1, ...init }, true),
+    negotiate({ protocolVersion: 1, ...init }),
     { configOptions: [], commands: false, usage: false, ...facts },
     { questions: questionsClaim },
   );

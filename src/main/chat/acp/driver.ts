@@ -179,7 +179,7 @@ class AcpChatDriver implements ChatDriver {
       });
       const init = await conn.request<InitializeResponse>(ACP_AGENT_METHODS.initialize, this.initializeParams(), { timeoutMs: this.timeouts.initializeMs });
       checkProtocolVersion(init);
-      const n = negotiate(init, true);
+      const n = negotiate(init);
       return {
         handshakeOk: true,
         ...(n.agentInfo?.version && { cliVersion: n.agentInfo.version }),
@@ -189,7 +189,7 @@ class AcpChatDriver implements ChatDriver {
       // telemetry-exempt: the probe returns handshakeOk false and the error to its caller.
       return {
         handshakeOk: false,
-        capabilities: acpChatCapabilities(negotiate({ protocolVersion: 0 }, false), { configOptions: [], commands: false, usage: false }),
+        capabilities: acpChatCapabilities(negotiate({ protocolVersion: 0 }), { configOptions: [], commands: false, usage: false }),
         error: err instanceof Error ? err.message : String(err),
         errorCode: probeErrorCode(err),
       };
@@ -301,7 +301,7 @@ export class AcpAuthRequiredError extends Error {
 class AcpDriverSession implements ChatDriverSession {
   private readonly queue = new AsyncQueue<ChatEventDraft>();
   readonly events: AsyncIterable<ChatEventDraft> = this.queue;
-  capabilities: ChatCapabilities = acpChatCapabilities(negotiate({ protocolVersion: 0 }, false), { configOptions: [], commands: false, usage: false });
+  capabilities: ChatCapabilities = acpChatCapabilities(negotiate({ protocolVersion: 0 }), { configOptions: [], commands: false, usage: false });
   resumeTiming: ChatResumeTiming | undefined;
   resumeFallback: 'not_found' | undefined;
 
@@ -378,7 +378,7 @@ class AcpDriverSession implements ChatDriverSession {
     this.cwd = opts.cwd;
     const response = await this.conn.request<InitializeResponse>(ACP_AGENT_METHODS.initialize, init, { timeoutMs: this.timeouts.initializeMs });
     checkProtocolVersion(response);
-    const n = negotiate(response, true);
+    const n = negotiate(response);
     this.negotiated = n;
 
     const setup: SessionSetup = {
