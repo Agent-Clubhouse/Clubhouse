@@ -373,7 +373,7 @@ describe.each(MODES)('$mode keeps Clubhouse-generated session config out of stag
 
     expect(result.ok).toBe(false);
     expect(result.message).toContain('".mcp.json"');
-    expect(result.message).toContain(`git update-index --no-${mark}`);
+    expect(result.message).toContain(`git update-index --no-${mark} -- .mcp.json`);
     expect(result.message).toContain('Nothing was deleted');
     expect(git(['rev-parse', '--abbrev-ref', 'HEAD'], wt)).toBe(`${NAME}/standby`);
     expect(fs.readFileSync(path.join(wt, '.mcp.json'), 'utf-8')).toBe(edited);

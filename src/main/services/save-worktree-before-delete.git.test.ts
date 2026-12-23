@@ -199,7 +199,7 @@ describe('session config git left out of the worktree', () => {
       committed(); setMark('.mcp.json'); write('.mcp.json', edit); write('in/a.txt', 'changed\n');
       expect(git('status', '--porcelain')).toBe('M in/a.txt');
       await refuses(reason, '.mcp.json');
-      await expect(save()).rejects.toThrow(new RegExp(`"\\.mcp\\.json".*git update-index --no-${mark}`));
+      await expect(save()).rejects.toThrow(new RegExp(`"\\.mcp\\.json".*git update-index --no-${mark} -- \\.mcp\\.json\``));
       git('update-index', `--no-${mark}`, '.mcp.json');
       expect(await save()).toEqual({ committed: true, pushed: false });
       expect(git('show', 'HEAD:.mcp.json')).toBe(edit);
