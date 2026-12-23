@@ -304,69 +304,42 @@ function Plot({
     return { x: LEFT + (RIGHT - LEFT) * index / 4, cost: logarithmic ? 10 ** scaled : scaled };
   });
 
-  const handleKey = (event: KeyboardEvent<SVGGElement>, point: ParetoPoint, providerIndex: number) => {
-    let next: ParetoPoint | undefined;
+  /** Left and Right move along a series, Up and Down go to the nearest mark of the next series that has one. */
+  const handleKey = <T,>(event: KeyboardEvent<SVGGElement>, point: T, marks: {
+    series: readonly T[][];
+    index: number;
+    distance: (a: T, b: T) => number;
+    focus: (point: T) => void;
+    onSelect: (point: T) => void;
+    onEscape: () => void;
+  }) => {
+    const { series, index, distance } = marks;
+    let next: T | undefined;
     switch (event.key) {
       case 'ArrowLeft':
-      case 'ArrowRight': {
-        const series = seriesPoints[providerIndex];
-        next = series[series.indexOf(point) + (event.key === 'ArrowLeft' ? -1 : 1)];
+      case 'ArrowRight':
+        next = series[index][series[index].indexOf(point) + (event.key === 'ArrowLeft' ? -1 : 1)];
         break;
-      }
       case 'ArrowUp':
       case 'ArrowDown': {
         const direction = event.key === 'ArrowUp' ? -1 : 1;
-        const tierIndex = AUTO_LEVELS.indexOf(point.tier);
-        for (let index = providerIndex + direction; index >= 0 && index < seriesPoints.length; index += direction) {
-          const distance = (other: ParetoPoint) => Math.abs(AUTO_LEVELS.indexOf(other.tier) - tierIndex);
-          next = [...seriesPoints[index]].sort((a, b) => distance(a) - distance(b))[0];
+        for (let other = index + direction; other >= 0 && other < series.length; other += direction) {
+          next = [...series[other]].sort((a, b) => distance(a, point) - distance(b, point))[0];
           if (next) break;
         }
         break;
       }
       case 'Enter':
       case ' ':
-        onInspect(point);
+        marks.onSelect(point);
         break;
       case 'Escape':
-        onDismiss();
+        marks.onEscape();
         break;
       default: return;
     }
     event.preventDefault();
-    if (next) controls.current.get(pointKey(next))?.focus();
-  };
-
-  const handleLandscapeKey = (event: KeyboardEvent<SVGGElement>, point: LandscapePoint, seriesIndex: number) => {
-    let next: LandscapePoint | undefined;
-    switch (event.key) {
-      case 'ArrowLeft':
-      case 'ArrowRight': {
-        const series = landscapeSeries[seriesIndex];
-        next = series[series.indexOf(point) + (event.key === 'ArrowLeft' ? -1 : 1)];
-        break;
-      }
-      case 'ArrowUp':
-      case 'ArrowDown': {
-        const direction = event.key === 'ArrowUp' ? -1 : 1;
-        const distance = (other: LandscapePoint) => Math.abs(x(other.entry.costUsdPerTask ?? 0) - x(point.entry.costUsdPerTask ?? 0));
-        for (let index = seriesIndex + direction; index >= 0 && index < landscapeSeries.length; index += direction) {
-          next = [...landscapeSeries[index]].sort((a, b) => distance(a) - distance(b))[0];
-          if (next) break;
-        }
-        break;
-      }
-      case 'Enter':
-      case ' ':
-        onLandscapeActivate(point);
-        break;
-      case 'Escape':
-        onLandscapeDismiss();
-        break;
-      default: return;
-    }
-    event.preventDefault();
-    if (next) landscapeControls.current.get(next.key)?.focus();
+    if (next) marks.focus(next);
   };
   const previewed = new Set<string>(currentView ? view.providers.filter((series) => series.points.some(({ pending }) => pending)).map(({ provider }) => provider) : []);
 
@@ -425,7 +398,11 @@ function Plot({
               onMouseEnter={() => onLandscapeHover(key)} onMouseLeave={() => onLandscapeHover(undefined)}
               onFocus={() => { setLandscapeRovingKey(key); onLandscapeFocus(key); }} onBlur={() => onLandscapeFocus(undefined)}
               onClick={() => { landscapeControls.current.get(key)?.focus(); onLandscapeActivate(point); }}
-              onKeyDown={(event) => handleLandscapeKey(event, point, seriesIndex)}
+              onKeyDown={(event) => handleKey(event, point, {
+                series: landscapeSeries, index: seriesIndex, onSelect: onLandscapeActivate, onEscape: onLandscapeDismiss,
+                distance: (a, b) => Math.abs(x(a.entry.costUsdPerTask ?? 0) - x(b.entry.costUsdPerTask ?? 0)),
+                focus: (next) => landscapeControls.current.get(next.key)?.focus(),
+              })}
               data-testid="helper-pareto-landscape-point" data-provider={provider} data-standing={standing}
             >
               <circle r="8" fill="transparent" aria-hidden="true" />
@@ -516,7 +493,11 @@ function Plot({
                 onMouseEnter={() => onLandscapeHover(benchmarkEntryKey(point.match.entry!))} onMouseLeave={() => onLandscapeHover(undefined)}
                 onFocus={() => { setRovingKey(key); onPointFocus(point.tier); }}
                 onClick={() => { controls.current.get(key)?.focus(); onInspect(point); }}
-                onKeyDown={(event) => handleKey(event, point, providerIndex)}
+                onKeyDown={(event) => handleKey(event, point, {
+                  series: seriesPoints, index: providerIndex, onSelect: onInspect, onEscape: onDismiss,
+                  distance: (a, b) => Math.abs(AUTO_LEVELS.indexOf(a.tier) - AUTO_LEVELS.indexOf(b.tier)),
+                  focus: (next) => controls.current.get(pointKey(next))?.focus(),
+                })}
                 data-shape={style.shape}
               >
                 <circle r="12" fill="transparent" aria-hidden="true" />
