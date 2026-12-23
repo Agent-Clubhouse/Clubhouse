@@ -1594,15 +1594,14 @@ export async function quickManagedLaunch(params: {
     id: params.agentId, name: params.agentName, color: 'gray', createdAt: new Date().toISOString(),
     worktreePath: params.cwd, ...(params.branch && { branch: params.branch }),
   };
-  const composed = composeInstructions(resolved.blocks.map((b) => ({ content: b.content })));
-  if (composed.ok === false) throw new Error(composed.code);
+  const text = composeManagedText(resolved);
   const ctx = wildcardContextFor(params.projectPath, agent);
   const rel = path.relative(params.projectPath, params.cwd).replace(/\\/g, '/');
   ctx.agentPath = rel ? `${rel}/` : './';
   if (!params.branch) ctx.standbyBranch = 'the checked-out branch';
   return {
     templateId: params.templateId,
-    instructions: replaceManagedWildcards(composed.text, ctx),
+    instructions: replaceManagedWildcards(text, ctx),
     servers: mcpServersOf(resolved),
     skippedSkills: resolved.skills.length,
     missing: dropped + resolved.missing.length,
