@@ -32,10 +32,17 @@ import {
 } from './agent-settings-service';
 import { isSecretEnvName } from './asset-catalog/validation';
 
+/** A refusal of the saved-setup routes, with its answer. */
 export class AgentConfigParityError extends Error {
   constructor(readonly code: string, readonly statusCode: number) {
     super(code);
   }
+}
+
+/** `response`, unless it is too large to send. */
+export function withinLimit<T>(response: T, maxBytes: number, tooLarge: string): T {
+  if (Buffer.byteLength(JSON.stringify(response)) > maxBytes) throw new AgentConfigParityError(tooLarge, 413);
+  return response;
 }
 
 export interface AgentConfigParityProjectRef {
@@ -155,10 +162,7 @@ export async function readMcpServersForRemote(
     agentId,
     servers,
   };
-  if (Buffer.byteLength(JSON.stringify(response)) > AGENT_CONFIG_PARITY_LIMITS.maxResponseBytes) {
-    throw new AgentConfigParityError('mcp_servers_too_large', 413);
-  }
-  return response;
+  return withinLimit(response, AGENT_CONFIG_PARITY_LIMITS.maxResponseBytes, 'mcp_servers_too_large');
 }
 
 const MANAGED_MANIFEST_MAX_BYTES = 64 * 1024;
@@ -210,7 +214,7 @@ async function readManagedSkillNames(skillsDir: string): Promise<Set<string>> {
   }
 }
 
-function isEntryValidationError(err: unknown, kind: 'skill' | 'agent template'): boolean {
+export function isEntryValidationError(err: unknown, kind: 'skill' | 'agent template'): boolean {
   return (err instanceof InvalidEntryNameError || err instanceof InvalidEntryPathError)
     && err.kind === kind;
 }
@@ -276,8 +280,5 @@ export async function readProjectConfigBreakdownForRemote(
     projectId: project.id,
     breakdown,
   };
-  if (Buffer.byteLength(JSON.stringify(response)) > AGENT_CONFIG_PARITY_LIMITS.maxResponseBytes) {
-    throw new AgentConfigParityError('config_breakdown_too_large', 413);
-  }
-  return response;
+  return withinLimit(response, AGENT_CONFIG_PARITY_LIMITS.maxResponseBytes, 'config_breakdown_too_large');
 }

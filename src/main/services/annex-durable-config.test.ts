@@ -5,7 +5,6 @@ import { describe, expect, it, vi } from 'vitest';
 import type { DurableAgentConfig } from '../../shared/types';
 import { REDACTED } from '../telemetry/diag-redaction';
 import {
-  DurableConfigRouteError,
   mergeDurableConfigPatch,
   readDurableConfigForRemote,
   redactDurableConfigForRemote,
@@ -14,6 +13,7 @@ import {
   validateRemoteDurableConfigPatch,
   type DurableConfigHostDeps,
 } from './annex-durable-config';
+import { AgentConfigParityError } from './annex-agent-config-parity';
 import {
   redactDurableConfigForRemote as sharedRedactDurableConfigForRemote,
   redactMcpConfigsForRemote as sharedRedactMcpConfigsForRemote,
@@ -142,7 +142,7 @@ describe('annex durable config host service (#4667)', () => {
       { mcpIds: [123] },
       { mcpConfigs: { __proto__: { a: 'b' } } },
     ]) {
-      expect(() => validateRemoteDurableConfigPatch(bad)).toThrow(DurableConfigRouteError);
+      expect(() => validateRemoteDurableConfigPatch(bad)).toThrow(AgentConfigParityError);
     }
   });
 

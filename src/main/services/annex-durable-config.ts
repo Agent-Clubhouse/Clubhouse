@@ -21,6 +21,7 @@ import {
 import type { DurableAgentConfig, DurableConfigUpdates, QuickAgentDefaults, SourceControlProvider } from '../../shared/types';
 import { REDACTED } from '../telemetry/diag-redaction';
 import type { ManagedSetupCommitPrecondition } from './agent-config';
+import { AgentConfigParityError, withinLimit } from './annex-agent-config-parity';
 import {
   redactDurableConfigForRemote,
   redactMcpConfigsForRemote,
@@ -35,12 +36,6 @@ const ALLOWED_QUICK_KEYS = new Set(['systemPrompt', 'allowedTools', 'defaultMode
 const COMMAND_KEYS = ['mission', 'buildCommand', 'testCommand', 'lintCommand'] as const;
 const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const SOURCE_CONTROL_PROVIDERS = new Set<SourceControlProvider>(['github', 'azure-devops']);
-
-export class DurableConfigRouteError extends Error {
-  constructor(readonly code: string, readonly statusCode: number) {
-    super(code);
-  }
-}
 
 export interface DurableConfigHostDeps {
   getDurableConfig: (projectPath: string, agentId: string, options?: { forLaunch: boolean }) => Promise<DurableAgentConfig | null>;
@@ -60,16 +55,16 @@ export interface DurableConfigProjectRef {
 
 function validateSafeString(value: unknown, maxLength: number): string {
   if (typeof value !== 'string' || value.length > maxLength || value.includes('\0')) {
-    throw new DurableConfigRouteError('invalid_update', 400);
+    throw new AgentConfigParityError('invalid_update', 400);
   }
   return value;
 }
 
 function validateQuickDefaultsPatch(raw: unknown): RemoteQuickAgentDefaultsPatch {
-  if (!isPlainRecord(raw)) throw new DurableConfigRouteError('invalid_update', 400);
+  if (!isPlainRecord(raw)) throw new AgentConfigParityError('invalid_update', 400);
   const keys = Object.keys(raw);
   if (keys.length === 0 || keys.some((k) => !ALLOWED_QUICK_KEYS.has(k) || FORBIDDEN_OBJECT_KEYS.has(k))) {
-    throw new DurableConfigRouteError('invalid_update', 400);
+    throw new AgentConfigParityError('invalid_update', 400);
   }
   const patch: RemoteQuickAgentDefaultsPatch = {};
   if ('systemPrompt' in raw) {
@@ -88,7 +83,7 @@ function validateQuickDefaultsPatch(raw: unknown): RemoteQuickAgentDefaultsPatch
     ) {
       patch.allowedTools = [...raw.allowedTools];
     } else {
-      throw new DurableConfigRouteError('invalid_update', 400);
+      throw new AgentConfigParityError('invalid_update', 400);
     }
   }
   if ('access' in raw) {
@@ -97,11 +92,11 @@ function validateQuickDefaultsPatch(raw: unknown): RemoteQuickAgentDefaultsPatch
     } else if (isAccessLevel(raw.access)) {
       patch.access = raw.access;
     } else {
-      throw new DurableConfigRouteError('invalid_update', 400);
+      throw new AgentConfigParityError('invalid_update', 400);
     }
   }
   if ('freeAgentMode' in raw) {
-    if (typeof raw.freeAgentMode !== 'boolean') throw new DurableConfigRouteError('invalid_update', 400);
+    if (typeof raw.freeAgentMode !== 'boolean') throw new AgentConfigParityError('invalid_update', 400);
     patch.freeAgentMode = raw.freeAgentMode;
   }
   return patch;
@@ -109,10 +104,10 @@ function validateQuickDefaultsPatch(raw: unknown): RemoteQuickAgentDefaultsPatch
 
 function validateMcpConfigsPatch(raw: unknown): RemoteMcpConfigsPatch {
   if (raw === null) return null;
-  if (!isPlainRecord(raw)) throw new DurableConfigRouteError('invalid_update', 400);
+  if (!isPlainRecord(raw)) throw new AgentConfigParityError('invalid_update', 400);
   const serverEntries = Object.entries(raw);
   if (serverEntries.length > DURABLE_CONFIG_LIMITS.maxMcpServers) {
-    throw new DurableConfigRouteError('invalid_update', 400);
+    throw new AgentConfigParityError('invalid_update', 400);
   }
   const out: Record<string, Record<string, string | null> | null> = {};
   for (const [serverId, flags] of serverEntries) {
@@ -122,16 +117,16 @@ function validateMcpConfigsPatch(raw: unknown): RemoteMcpConfigsPatch {
       || serverId.includes('\0')
       || FORBIDDEN_OBJECT_KEYS.has(serverId)
     ) {
-      throw new DurableConfigRouteError('invalid_update', 400);
+      throw new AgentConfigParityError('invalid_update', 400);
     }
     if (flags === null) {
       out[serverId] = null;
       continue;
     }
-    if (!isPlainRecord(flags)) throw new DurableConfigRouteError('invalid_update', 400);
+    if (!isPlainRecord(flags)) throw new AgentConfigParityError('invalid_update', 400);
     const flagEntries = Object.entries(flags);
     if (flagEntries.length > DURABLE_CONFIG_LIMITS.maxMcpFlagsPerServer) {
-      throw new DurableConfigRouteError('invalid_update', 400);
+      throw new AgentConfigParityError('invalid_update', 400);
     }
     const cleanFlags: Record<string, string | null> = {};
     for (const [flag, val] of flagEntries) {
@@ -141,7 +136,7 @@ function validateMcpConfigsPatch(raw: unknown): RemoteMcpConfigsPatch {
         || flag.includes('\0')
         || FORBIDDEN_OBJECT_KEYS.has(flag)
       ) {
-        throw new DurableConfigRouteError('invalid_update', 400);
+        throw new AgentConfigParityError('invalid_update', 400);
       }
       if (val === null) {
         cleanFlags[flag] = null;
@@ -155,10 +150,10 @@ function validateMcpConfigsPatch(raw: unknown): RemoteMcpConfigsPatch {
 }
 
 export function validateRemoteDurableConfigPatch(raw: unknown): RemoteDurableConfigPatch {
-  if (!isPlainRecord(raw)) throw new DurableConfigRouteError('invalid_update', 400);
+  if (!isPlainRecord(raw)) throw new AgentConfigParityError('invalid_update', 400);
   const keys = Object.keys(raw);
   if (keys.length === 0 || keys.some((k) => !ALLOWED_PATCH_KEYS.has(k) || FORBIDDEN_OBJECT_KEYS.has(k))) {
-    throw new DurableConfigRouteError('invalid_update', 400);
+    throw new AgentConfigParityError('invalid_update', 400);
   }
   const patch: RemoteDurableConfigPatch = {};
   if ('quickAgentDefaults' in raw) {
@@ -174,7 +169,7 @@ export function validateRemoteDurableConfigPatch(raw: unknown): RemoteDurableCon
     ) {
       patch.mcpIds = [...raw.mcpIds];
     } else {
-      throw new DurableConfigRouteError('invalid_update', 400);
+      throw new AgentConfigParityError('invalid_update', 400);
     }
   }
   if ('mcpConfigs' in raw) {
@@ -186,7 +181,7 @@ export function validateRemoteDurableConfigPatch(raw: unknown): RemoteDurableCon
     } else if (isEffortValue(raw.effort)) {
       patch.effort = raw.effort;
     } else {
-      throw new DurableConfigRouteError('invalid_update', 400);
+      throw new AgentConfigParityError('invalid_update', 400);
     }
   }
   for (const key of COMMAND_KEYS) {
@@ -198,7 +193,7 @@ export function validateRemoteDurableConfigPatch(raw: unknown): RemoteDurableCon
     } else if (typeof raw.sourceControlProvider === 'string' && SOURCE_CONTROL_PROVIDERS.has(raw.sourceControlProvider as SourceControlProvider)) {
       patch.sourceControlProvider = raw.sourceControlProvider as SourceControlProvider;
     } else {
-      throw new DurableConfigRouteError('invalid_update', 400);
+      throw new AgentConfigParityError('invalid_update', 400);
     }
   }
   return patch;
@@ -292,17 +287,14 @@ function durableConfigResponse(
   agentId: string,
   config: DurableAgentConfig | null,
 ): RemoteDurableConfigResponse {
-  if (!config || isDisposedAgent(config)) throw new DurableConfigRouteError('agent_not_found', 404);
+  if (!config || isDisposedAgent(config)) throw new AgentConfigParityError('agent_not_found', 404);
   const response: RemoteDurableConfigResponse = {
     version: 1,
     projectId: project.id,
     agentId,
     config: redactDurableConfigForRemote(deps.withSavedAccess(config, project.path)),
   };
-  if (Buffer.byteLength(JSON.stringify(response)) > DURABLE_CONFIG_LIMITS.maxResponseBytes) {
-    throw new DurableConfigRouteError('durable_config_too_large', 413);
-  }
-  return response;
+  return withinLimit(response, DURABLE_CONFIG_LIMITS.maxResponseBytes, 'durable_config_too_large');
 }
 
 export async function readDurableConfigForRemote(
@@ -323,7 +315,7 @@ export async function updateDurableConfigForRemote(
 ): Promise<RemoteDurableConfigResponse> {
   const patch = validateRemoteDurableConfigPatch(rawPatch);
   const existing = await deps.getDurableConfig(project.path, agentId);
-  if (!existing || isDisposedAgent(existing)) throw new DurableConfigRouteError('agent_not_found', 404);
+  if (!existing || isDisposedAgent(existing)) throw new AgentConfigParityError('agent_not_found', 404);
   const updates = mergeDurableConfigPatch(existing, patch);
   const needsMergePrecondition = patch.quickAgentDefaults !== undefined || patch.mcpConfigs !== undefined;
   const precondition: ManagedSetupCommitPrecondition | undefined = needsMergePrecondition
@@ -335,7 +327,7 @@ export async function updateDurableConfigForRemote(
           || (patch.quickAgentDefaults !== undefined && !isDeepStrictEqual(latest.quickAgentDefaults, existing.quickAgentDefaults))
           || (patch.mcpConfigs !== undefined && !isDeepStrictEqual(latest.mcpConfigs, existing.mcpConfigs))
         ) {
-          throw new DurableConfigRouteError('durable_config_stale', 409);
+          throw new AgentConfigParityError('durable_config_stale', 409);
         }
       },
     }
