@@ -568,16 +568,23 @@ async function startRuntime(token: TelemetryMutationToken, bound?: BoundTelemetr
   return ok;
 }
 
-/** Runtime enable (no restart needed). Resolves true once exporting. */
-export async function enableTelemetry(): Promise<boolean> {
+/** Take the runtime lock for a start, which whenStarted() waits for from now on. */
+async function scheduleStart(
+  run: (token: TelemetryMutationToken, bound?: BoundTelemetryOperation) => Promise<boolean>,
+): Promise<boolean> {
   const bound = currentBoundTelemetryOperation();
-  const pending = withTelemetryMutation('runtime', async token => {
+  const pending = withTelemetryMutation('runtime', token => run(token, bound), bound?.token);
+  scheduledStart = pending;
+  try { return await pending; } finally { if (scheduledStart === pending) scheduledStart = null; }
+}
+
+/** Runtime enable (no restart needed). Resolves true once exporting. */
+export function enableTelemetry(): Promise<boolean> {
+  return scheduleStart(async (token, bound) => {
     if (getRuntime()) return true;
     if (starting) return starting;
     return startRuntime(token, bound);
-  }, bound?.token);
-  scheduledStart = pending;
-  try { return await pending; } finally { if (scheduledStart === pending) scheduledStart = null; }
+  });
 }
 
 /** `clubhouse.telemetry.enabled`, once per active destination kind (spec §6.11). */
@@ -613,15 +620,12 @@ async function stopRuntime({ emitDisabled, clearOffline }: { emitDisabled: boole
  * destination changed, so nothing queued for one destination is ever sent to
  * another (spec §6.8).
  */
-export async function restartTelemetry({ clearOffline = false } = {}): Promise<boolean> {
-  const bound = currentBoundTelemetryOperation();
-  const pending = withTelemetryMutation('runtime', async token => {
+export function restartTelemetry({ clearOffline = false } = {}): Promise<boolean> {
+  return scheduleStart(async (token, bound) => {
     await stopRuntime({ emitDisabled: false, clearOffline });
     if (!isTelemetryConfigured(bound?.settings)) return false;
     return startRuntime(token, bound);
-  }, bound?.token);
-  scheduledStart = pending;
-  try { return await pending; } finally { if (scheduledStart === pending) scheduledStart = null; }
+  });
 }
 
 export async function disableTelemetry({ deleteLocalData = false } = {}): Promise<void> {
