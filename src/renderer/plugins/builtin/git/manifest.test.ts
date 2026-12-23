@@ -43,8 +43,8 @@ describe('git plugin manifest', () => {
     expect(widget.metadataKeys).toEqual(['projectId', 'worktreePath', 'agentId', 'worktreeId']);
   });
 
-  it('contributes no view or commands of its own', () => {
-    expect(manifest.contributes?.tab).toBeUndefined();
+  it('contributes no commands, and the tab that a paired computer on v0.43 shows', () => {
+    expect(manifest.contributes?.tab).toMatchObject({ label: 'Git', title: 'Git', layout: 'sidebar-content', icon: expect.stringContaining('<svg') });
     expect(manifest.contributes?.commands).toBeUndefined();
   });
 

@@ -12,6 +12,8 @@ export const manifest: PluginManifest = {
   scope: 'project',
   permissions: ['files', 'files.watch', 'git', 'commands', 'notifications', 'storage', 'canvas', 'annex', 'projects'],
   contributes: {
+    // Not shown here: a paired computer on v0.43 builds its Files tab for this computer's projects from it.
+    tab: { label: 'Files', title: 'Files', icon: FOLDER_ICON, layout: 'sidebar-content' },
     canvasWidgets: [
       {
         id: 'file-viewer',

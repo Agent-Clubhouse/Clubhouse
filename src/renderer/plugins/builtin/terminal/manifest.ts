@@ -12,6 +12,8 @@ export const manifest: PluginManifest = {
   scope: 'project',
   permissions: ['terminal', 'commands', 'agents', 'canvas', 'annex', 'projects'],
   contributes: {
+    // Not shown here: a paired computer on v0.43 builds its Terminal tab for this computer's projects from it.
+    tab: { label: 'Terminal', title: 'Terminal', icon: TERMINAL_ICON, layout: 'sidebar-content' },
     canvasWidgets: [
       {
         id: 'shell',

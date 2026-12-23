@@ -12,6 +12,8 @@ export const manifest: PluginManifest = {
   scope: 'dual',
   permissions: ['commands', 'storage', 'canvas', 'widgets', 'projects'],
   contributes: {
+    // Not shown here: a paired computer on v0.43 builds its Browser tab for this computer's projects from it.
+    tab: { label: 'Browser', title: 'Browser', icon: BROWSER_ICON, layout: 'sidebar-content' },
     canvasWidgets: [
       {
         id: 'webview',

@@ -71,8 +71,8 @@ describe('browser plugin manifest', () => {
     expect(manifest.settingsPanel).toBe('declarative');
   });
 
-  it('contributes no view or commands of its own', () => {
-    expect(manifest.contributes?.tab).toBeUndefined();
+  it('contributes no commands, and the tab that a paired computer on v0.43 shows', () => {
+    expect(manifest.contributes?.tab).toMatchObject({ label: 'Browser', title: 'Browser', layout: 'sidebar-content', icon: expect.stringContaining('<svg') });
     expect(manifest.contributes?.commands).toBeUndefined();
   });
 

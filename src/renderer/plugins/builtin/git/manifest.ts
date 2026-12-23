@@ -12,6 +12,8 @@ export const manifest: PluginManifest = {
   scope: 'project',
   permissions: ['git', 'files', 'commands', 'notifications', 'storage', 'canvas', 'projects', 'annex'],
   contributes: {
+    // Not shown here: a paired computer on v0.43 builds its Git tab for this computer's projects from it.
+    tab: { label: 'Git', title: 'Git', icon: GIT_ICON, layout: 'sidebar-content' },
     canvasWidgets: [
       {
         id: 'git-status',

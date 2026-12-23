@@ -45,8 +45,8 @@ describe('terminal plugin manifest', () => {
     expect(shell.metadataKeys).toEqual(['projectId', 'cwd']);
   });
 
-  it('contributes no view or commands of its own', () => {
-    expect(manifest.contributes?.tab).toBeUndefined();
+  it('contributes no commands, and the tab that a paired computer on v0.43 shows', () => {
+    expect(manifest.contributes?.tab).toMatchObject({ label: 'Terminal', title: 'Terminal', layout: 'sidebar-content', icon: expect.stringContaining('<svg') });
     expect(manifest.contributes?.commands).toBeUndefined();
   });
 
