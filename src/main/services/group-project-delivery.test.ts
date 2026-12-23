@@ -148,12 +148,13 @@ vi.mock('./clubhouse-mcp/connection-events', () => ({
 }));
 
 import { _resetAllBoardsForTesting, ensureProjectChannels, ensureInboxChannel, getBulletinBoard } from './group-project-bulletin';
+import { resolveMentions } from '../../shared/group-project-mentions';
 import { readWriteRequest } from '../../shared/group-project-network';
 import { groupProjectHost } from './group-project-host';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
 import { _clearDeliveryLedgerForTesting } from './group-project-delivery-ledger';
 import {
-  COALESCE_MS, RATE_LIMIT_MAX, WAKE_SUMMARY_DELAY_MS, _resetDeliveryForTesting, listTopicSubscriptions, mentions,
+  COALESCE_MS, RATE_LIMIT_MAX, WAKE_SUMMARY_DELAY_MS, _resetDeliveryForTesting, listTopicSubscriptions,
   noteSenderAddress, setTopicSubscription, watchGroupProjectDelivery,
 } from './group-project-delivery';
 
@@ -271,6 +272,7 @@ describe('who hears about a post', () => {
   });
 
   it('matches @mentions on word boundaries', () => {
+    const mentions = (body: string, name: string) => resolveMentions(body, [{ name, address: name }]).addresses.has(name);
     expect(mentions('thanks @dev!', 'dev')).toBe(true);
     expect(mentions('@DEV look', 'dev')).toBe(true);
     expect(mentions('@devops look', 'dev')).toBe(false);
