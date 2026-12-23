@@ -2,21 +2,23 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest';
 import { StrictMode } from 'react';
 import type { RelationshipAdmission, RelationshipOutcome, RelationshipView } from '../../../../shared/remote-relationships';
-import { RemoteRelationshipControls, clearRelationshipControlSessionsForTesting, type RelationshipControlPort } from './RemoteRelationshipControls';
+import { RemoteRelationshipControls, clearRelationshipControlSessionsForTesting } from './RemoteRelationshipControls';
 
 const selection = { projectId: 'p1', agentId: 'a1' };
 const view: RelationshipView = { version: 1, epoch: 'e', revision: 'rev1', readToken: 'original-host-read-token', selection, agentName: 'One', complete: true, unreadable: [],
   candidates: [{ id: 'a3', name: 'Three', projectId: 'p2' }],
   directions: [{ fromId: 'a1', toId: 'a2', fromName: 'One', toName: 'Two', sources: ['card_link', 'helper'],
     allow: ['get_status'], bound: true, editableTools: true, editableWake: false, removable: ['card_link'] }] };
-let port: RelationshipControlPort;
+type Annex = typeof window.clubhouse.annexClient;
+let port: { read: Annex['relationshipView']; admit: Annex['relationshipAdmit']; submit: Annex['relationshipSubmit']; status: Annex['relationshipStatus'] };
 let next: number;
 const admission = (): RelationshipAdmission => ({ version: 1, epoch: 'e', id: `intent-${++next}`, expiresAt: 10000, token: 'opaque-host-admission' });
-const props = () => ({ host: 'sat', hostName: 'Studio', selection, generation: 'g1', connected: true, port });
+const props = () => ({ host: 'sat', hostName: 'Studio', selection, generation: 'g1', connected: true });
 beforeEach(() => {
   clearRelationshipControlSessionsForTesting(); next = 0;
   port = { read: vi.fn(async () => structuredClone(view)), admit: vi.fn(async () => admission()),
     submit: vi.fn(async () => ({ state: 'completed', changed: true })), status: vi.fn(async () => ({ state: 'unknown' })) };
+  Object.assign(window.clubhouse.annexClient, { relationshipView: port.read, relationshipAdmit: port.admit, relationshipSubmit: port.submit, relationshipStatus: port.status });
 });
 const loaded = async () => { await screen.findByText('Held by: Made in Connections, Helper.'); };
 
