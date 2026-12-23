@@ -58,7 +58,6 @@ export interface ReceivedArtifactFilePreview {
   kind: 'text' | 'image' | 'pdf' | 'other'; name: string; size: number;
   mimeType?: string; text?: string; base64?: string; truncated?: boolean; tooLarge?: boolean;
 }
-export type ReceivedArtifactPreview = (ReceivedArtifactFilePreview | ZipListingPreview) & ReceivedArtifactPreviewMetadata;
 export type NativeReceivedArtifactPreview = ChatFilePreview & ReceivedArtifactPreviewMetadata;
 export type ArtifactPreviewValue = { kind: 'preview'; offer: HandoffArtifactOffer; preview: NativeReceivedArtifactPreview }
   | { kind: 'unavailable'; offer: HandoffArtifactOffer; error: 'zip_preview_unavailable'; reason: ZipPreviewRefusalReason };

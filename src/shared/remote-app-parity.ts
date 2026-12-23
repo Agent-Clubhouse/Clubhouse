@@ -12,13 +12,6 @@ import type {
 } from './types';
 import type { AccessLevel } from './agent-access';
 import type { AppUpdateFailureCategory } from './app-update';
-import type {
-  FeedbackConnectResult,
-  FeedbackDisconnectResult,
-  FeedbackHeldClearResult,
-  FeedbackHeldReleaseResult,
-  FeedbackStatus,
-} from './feedback-types';
 import type { UsageSummaryDays } from './usage-summary';
 
 export const APP_LOGGING_SETTINGS_PATH = '/api/v1/app/logging/settings';
@@ -239,21 +232,3 @@ export interface RemoteDefaultAccessRequest {
   expectedRevision: string;
   level: AccessLevel;
 }
-
-export interface RemoteFeedbackConnectRequest {
-  invitation: string;
-}
-
-export interface RemoteFeedbackReleaseHeldRequest {
-  releaseToken: string;
-}
-
-export interface RemoteFeedbackClearHeldRequest {
-  clearToken: string;
-}
-
-export type RemoteFeedbackStatusResponse = FeedbackStatus;
-export type RemoteFeedbackConnectResponse = FeedbackConnectResult;
-export type RemoteFeedbackDisconnectResponse = FeedbackDisconnectResult;
-export type RemoteFeedbackReleaseHeldResponse = FeedbackHeldReleaseResult;
-export type RemoteFeedbackClearHeldResponse = FeedbackHeldClearResult;

@@ -4,7 +4,7 @@ import { isRemoteCanvasBoardQuery, REMOTE_CANVAS_BOARD_SOURCE, type RemoteCanvas
 export const REMOTE_CONNECTION_PAGE_SOURCES = ['outgoing', 'incoming', 'directions', 'sources', 'manual-dispatcher', 'helpers', 'dispatcher-auto', 'tool-records', 'canvas-records', 'zone-records', 'helper-parent', 'group-records'] as const;
 export type RemoteConnectionPageSource = typeof REMOTE_CONNECTION_PAGE_SOURCES[number];
 export interface RemoteConnectionDetailsQuery { card: 'connections' | 'orchestrate'; source: RemoteConnectionPageSource; offset?: number; projectOffset?: number }
-/** Transport union only. Row pagers take RemoteRowPagedInventoryQuery, which never includes the board. */
+/** Transport union only. Row pagers take RemoteInventoryQuery, which never includes the board. */
 export type RemoteDetailsQuery = RemoteConnectionDetailsQuery | RemoteInventoryQuery | RemoteCanvasBoardQuery;
 export interface RemoteConnectionPage {
   source: RemoteConnectionPageSource;

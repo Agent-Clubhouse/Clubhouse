@@ -7,13 +7,11 @@ export const REMOTE_INVENTORY_PAGE_SIZE = 25;
 export const REMOTE_INVENTORY_MAX_ITEMS = 4096;
 export const REMOTE_MANAGED_INVENTORY_SOURCES = ['selected-managed-blocks', 'selected-managed-skills', 'selected-managed-mcps'] as const;
 export type RemoteManagedInventorySource = typeof REMOTE_MANAGED_INVENTORY_SOURCES[number];
+/** The advertisable, offset/rows-paged sources. The selected board is not one of them and is never advertised. */
 export const REMOTE_INVENTORY_SOURCES = [...REMOTE_MANAGED_INVENTORY_SOURCES, REMOTE_ACTION_PAGE_SOURCE, REMOTE_CANVAS_MEMBERSHIP_SOURCE] as const;
 export type RemoteInventorySource = typeof REMOTE_INVENTORY_SOURCES[number];
-/** The advertisable, offset/rows-paged sources. The selected board is not one of them and is never advertised. */
-export type RemoteRowPagedInventorySource = RemoteInventorySource;
 export interface RemoteManagedInventoryQuery { card: 'skills-mcp'; source: RemoteManagedInventorySource; offset?: number; selection?: string }
 export type RemoteInventoryQuery = RemoteCanvasMembershipQuery | RemoteManagedInventoryQuery | { card: 'actions'; source: typeof REMOTE_ACTION_PAGE_SOURCE; offset?: number; selection?: string };
-export type RemoteRowPagedInventoryQuery = RemoteInventoryQuery;
 export const isInventorySelection = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v);
 export const isInventoryOffset = (v: unknown): v is number => Number.isSafeInteger(v) && Number(v) >= 0 && Number(v) < REMOTE_INVENTORY_MAX_ITEMS && Number(v) % REMOTE_INVENTORY_PAGE_SIZE === 0;
 export type RemoteManagedPartRecord = { key: string; kind: 'block' | 'skill' | 'mcp' } & (
@@ -27,7 +25,6 @@ export type RemoteRowPagedInventoryPage = RemoteManagedInventoryPage | RemoteAct
 export type RemoteInventoryPage = RemoteRowPagedInventoryPage | RemoteCanvasBoardPage;
 const keys = (v: object, allowed: string[]) => Object.keys(v).every((key) => allowed.includes(key));
 const text = (v: unknown): v is string => typeof v === 'string' && !!v && v.length <= 240 && Array.from(v).every((c) => c.charCodeAt(0) >= 32 && c.charCodeAt(0) !== 127);
-export const isRemoteRowPagedInventoryQuery = (value: unknown): value is RemoteRowPagedInventoryQuery => isRemoteInventoryQuery(value);
 export function isRemoteInventoryQuery(value: unknown): value is RemoteInventoryQuery {
   if (!isRecord(value)) return false;
   if (value.card === 'canvases') return isRemoteCanvasMembershipQuery(value);

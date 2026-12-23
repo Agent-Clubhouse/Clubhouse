@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { isRemoteCanvasBoardPage, isRemoteCanvasBoardQuery, type RemoteCanvasBoardContext, type RemoteCanvasBoardPage } from './remote-canvas-board-page';
-import { isRemoteInventoryPage, isRemoteInventoryQuery, isRemoteRowPagedInventoryPage, isRemoteRowPagedInventoryQuery, REMOTE_INVENTORY_SOURCES } from './remote-inventory-page';
+import { isRemoteInventoryPage, isRemoteInventoryQuery, isRemoteRowPagedInventoryPage, REMOTE_INVENTORY_SOURCES } from './remote-inventory-page';
 import { isRemoteDetailsQuery } from './remote-details-query';
 import { isRemoteAgentDetails, REMOTE_DETAILS_CARD_IDS, type RemoteAgentDetails } from './remote-agent-details';
 import { isRemoteCanvasMembershipQuery } from './remote-canvas-membership-page';
@@ -26,7 +26,7 @@ describe('selected board query', () => {
   });
   it('is excluded from the row-paged guards, and membership queries refuse the member key', () => {
     const board = { card: 'canvases', source: 'selected-canvas-board', member, selection };
-    expect(isRemoteInventoryQuery(board)).toBe(false); expect(isRemoteRowPagedInventoryQuery(board)).toBe(false);
+    expect(isRemoteInventoryQuery(board)).toBe(false);
     expect(isRemoteCanvasMembershipQuery({ card: 'canvases', source: 'selected-canvas-memberships', member, selection })).toBe(false);
     expect((REMOTE_INVENTORY_SOURCES as readonly string[]).includes('selected-canvas-board')).toBe(false);
   });
