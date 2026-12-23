@@ -320,14 +320,7 @@ export class AgentArtifactSnapshotStore {
       try { lease?.close(); }
       finally {
         this.busy = false;
-        if (!published && fs.existsSync(directory)) {
-          for (const name of fs.readdirSync(directory)) {
-            const file = path.join(directory, name), stat = fs.lstatSync(file);
-            if (!stat.isFile() || stat.nlink !== 1 || stat.isSymbolicLink()) fail('private-storage');
-            fs.unlinkSync(file); this.retained -= stat.size;
-          }
-          fs.rmdirSync(directory);
-        }
+        if (!published && fs.existsSync(directory)) this.removeDirectory(directory);
       }
     }
   }
@@ -379,24 +372,21 @@ export class AgentArtifactSnapshotStore {
     }
     return total;
   }
+  /** Deletes one snapshot folder, which may hold only regular, unshared files. */
+  private removeDirectory(directory: string): void {
+    for (const name of fs.readdirSync(directory)) {
+      const file = path.join(directory, name), stat = fs.lstatSync(file);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) fail('private-storage');
+      fs.unlinkSync(file); this.retained -= stat.size;
+    }
+    fs.rmdirSync(directory);
+  }
   /** Human-only retention control. The manager first closes every affected view. */
   delete(identity: AgentArtifactIdentity): void {
     if (this.busy) fail('busy');
-    for (const row of this.sealed.get(artifactIdentityKey(identity)) ?? []) {
-      for (const name of fs.readdirSync(row.directory)) {
-        const file = path.join(row.directory, name), stat = fs.lstatSync(file);
-        if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) fail('private-storage');
-        fs.unlinkSync(file); this.retained -= stat.size;
-      }
-      fs.rmdirSync(row.directory);
-    }
+    for (const row of this.sealed.get(artifactIdentityKey(identity)) ?? []) this.removeDirectory(row.directory);
     for (const [directory, owner] of this.unpublished) if (artifactIdentityKey(owner) === artifactIdentityKey(identity)) {
-      for (const name of fs.readdirSync(directory)) {
-        const file = path.join(directory, name), stat = fs.lstatSync(file);
-        if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) fail('private-storage');
-        fs.unlinkSync(file); this.retained -= stat.size;
-      }
-      fs.rmdirSync(directory); this.unpublished.delete(directory);
+      this.removeDirectory(directory); this.unpublished.delete(directory);
     }
     this.sealed.delete(artifactIdentityKey(identity));
     for (const [directory, key] of this.identityByDirectory) if (key === artifactIdentityKey(identity)) this.identityByDirectory.delete(directory);
