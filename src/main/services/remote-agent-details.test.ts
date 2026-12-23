@@ -1229,11 +1229,11 @@ it('integrates selected Actions through the actual Details assembler and real st
   const { ActionsEngine } = await import('./actions/engine');
   const all = Array.from({ length: 61 }, (_, i) => ({ id: `private-action-${i}`, name: `Related ${i}`, createdAt: i + 1, updatedAt: i + 1, enabled: false, overlap: 'skip' as const,
     owner: { kind: 'agent' as const, agentId: 'a1' }, trigger: { kind: 'event' as const, event: 'agent.slept' as const, source: { kind: 'agent' as const, agentId: 'a1' } }, steps: [{ kind: 'message' as const, agentId: 'a1', text: 'PRIVATE_WORKFLOW_TEXT' }] }));
-  const storage = { load: vi.fn(() => ({ actions: all, state: { nextAt: {}, waits: [] } })), saveActions: vi.fn(), saveState: vi.fn() };
+  const storage = { load: vi.fn(() => ({ actions: all, state: { nextAt: {}, waits: [] } })), save: vi.fn(), saveState: vi.fn() };
   const history = { list: vi.fn(() => []), put: vi.fn(), prune: vi.fn(), remove: vi.fn() }, steps = { run: vi.fn() }, remoteDelivery = vi.fn();
   const engine = new ActionsEngine({ clock: { now: () => 100, setTimeout: vi.fn(() => 1), clearTimeout: vi.fn() }, storage, history, steps,
     facts: { remoteDelivery, agentExists: () => true, isRunning: () => false, agentName: () => 'Selected', agentProjectId: () => 'p1', projectName: () => 'Project', projectIdForPath: () => 'p1', repoOwner: () => ({}) }, rights: { checkStep: () => null, checkSource: () => null, maxActions: () => null } });
-  engine.start(); storage.load.mockClear(); storage.saveActions.mockClear(); storage.saveState.mockClear(); m.actionEngine = engine;
+  engine.start(); storage.load.mockClear(); storage.save.mockClear(); storage.saveState.mockClear(); m.actionEngine = engine;
   try {
     let offset = 0, selection: string | undefined; const seen: Array<{ name: string; group: string }> = [];
     for (;;) {
@@ -1247,7 +1247,7 @@ it('integrates selected Actions through the actual Details assembler and real st
       if (page.next === null) break; offset = page.next;
     }
     expect(seen).toHaveLength(183); expect(seen[182]).toEqual({ name: 'Related 60', group: 'triggered-by' });
-    expect(storage.load).not.toHaveBeenCalled(); expect(storage.saveActions).not.toHaveBeenCalled(); expect(storage.saveState).not.toHaveBeenCalled(); expect(steps.run).not.toHaveBeenCalled(); expect(history.put).not.toHaveBeenCalled(); expect(remoteDelivery).not.toHaveBeenCalled();
+    expect(storage.load).not.toHaveBeenCalled(); expect(storage.save).not.toHaveBeenCalled(); expect(storage.saveState).not.toHaveBeenCalled(); expect(steps.run).not.toHaveBeenCalled(); expect(history.put).not.toHaveBeenCalled(); expect(remoteDelivery).not.toHaveBeenCalled();
     expect(m.settings).not.toHaveBeenCalled(); expect(m.canvases).not.toHaveBeenCalled(); expect(m.entries).not.toHaveBeenCalled();
   } finally { engine.stop(); m.actionEngine = undefined; }
 });

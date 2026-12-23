@@ -235,11 +235,6 @@ interface Delegation {
   offered: boolean;
 }
 
-interface TurnReplyBuffer {
-  order: string[];
-  messages: Map<string, string>;
-}
-
 interface NewsEntry {
   text: string;
   deliveryId?: string;
@@ -330,8 +325,8 @@ export class VoiceDispatcherBridge {
   private outputChars = 0;
   /** Full approval-bearing replies stay in chat; a fixed spoken summary says where they wait. */
   private leftInChat = 0;
-  /** Per-turn accumulated reply chunks keyed by turnId -> messageId (supports chunk-only ACP drivers). */
-  private readonly turnChunks = new Map<string, TurnReplyBuffer>();
+  /** Per-turn accumulated reply chunks keyed by turnId -> messageId, in the order messages began (supports chunk-only ACP drivers). */
+  private readonly turnChunks = new Map<string, Map<string, string>>();
   /** Controller turns that already delivered a tell_user update to Voice (avoid speaking raw wrap-up text twice). */
   private readonly tellUserTurns = new Set<string>();
   /** Controller request IDs started during this call, and those already settled during the call. */
@@ -349,40 +344,22 @@ export class VoiceDispatcherBridge {
   private readonly askedTurns = new Set<string>();
   /** The other Dispatcher agent asked the person something, and it may still wait: checked again on each new reply. */
   private coordinatorAsking = false;
-  private readonly timeoutMs: number;
   private readonly setTimer: (fn: () => void, ms: number) => unknown;
   private readonly clearTimer: (handle: unknown) => void;
   private readonly now: () => number;
   /** The person is speaking: from speech_started until the voice speaks or delegates. */
   private personSpeaking = false;
   private readonly log: typeof appLog;
-  private readonly endCall?: (delegationId: string, request: string) => boolean | string;
-  private readonly screen?: (delegationId: string, words: string) => boolean | Promise<boolean>;
   private readonly consent: VoiceBridgeOptions['consent'];
-  private readonly consentDelivery: VoiceBridgeOptions['consentDelivery'];
-  private readonly onPendingUpdates: VoiceBridgeOptions['onPendingUpdates'];
-  private readonly waitingItems?: () => PersonWaitingSnapshot;
-  private readonly wallNow: () => number;
-  private readonly maxSnapshotAgeMs: number;
-  private readonly neutralHostLabel: string;
   /** Authoritative `(host, id)` keys already spoken while still pending; pruned whenever an item clears. */
   private readonly announcedWaitingKeys = new Set<string>();
 
-  constructor(private readonly session: VoiceBridgeSession, private readonly port: VoiceDispatcherPort, options: VoiceBridgeOptions = {}) {
-    this.timeoutMs = options.timeoutMs ?? DELEGATION_TIMEOUT_MS;
+  constructor(private readonly session: VoiceBridgeSession, private readonly port: VoiceDispatcherPort, private readonly options: VoiceBridgeOptions = {}) {
     this.setTimer = options.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
     this.clearTimer = options.clearTimer ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>));
     this.now = options.now ?? (() => performance.now());
     this.log = options.log ?? appLog;
-    this.endCall = options.endCall;
-    this.screen = options.screen;
     this.consent = options.consent;
-    this.consentDelivery = options.consentDelivery;
-    this.onPendingUpdates = options.onPendingUpdates;
-    this.waitingItems = options.waitingItems;
-    this.wallNow = options.wallNow ?? (() => Date.now());
-    this.maxSnapshotAgeMs = options.maxSnapshotAgeMs ?? MAX_WAITING_SNAPSHOT_AGE_MS;
-    this.neutralHostLabel = options.neutralHostLabel ?? DEFAULT_NEUTRAL_HOST_LABEL;
     if (this.consent) this.offs.push(this.consent.onLine(() => { this.sayConsentLine(); this.recordPending(); }));
     this.offs.push(session.onEvent((event) => this.onVoiceEvent(event)));
     this.offs.push(session.onClosed(() => { void this.stop(); }));
@@ -421,7 +398,7 @@ export class VoiceDispatcherBridge {
 
   get pendingUpdates(): number {
     if (this.stoppedPendingUpdates !== null) return this.stoppedPendingUpdates;
-    return this.news.length + this.questions.length + this.unconfirmed.length + this.leftInChat + (this.newsNeedsYou ? 1 : 0) + (this.consentDelivery?.pendingCount() ?? 0);
+    return this.news.length + this.questions.length + this.unconfirmed.length + this.leftInChat + (this.newsNeedsYou ? 1 : 0) + (this.options.consentDelivery?.pendingCount() ?? 0);
   }
 
   /** Open Controller request IDs and unspoken tell_user updates for the end-of-call handoff. */
@@ -448,49 +425,34 @@ export class VoiceDispatcherBridge {
   /** Unregister the active voice call sink and flush any unspoken updates cleanly to Chat. Idempotent. */
   detachVoiceSink(): void {
     if (!this.unregisterVoiceSink) return;
-    if (this.stoppedHandoffContext === null) this.stoppedHandoffContext = this.snapshotHandoffContext();
-    const unspokenIds = [...this.unspokenDeliveries.keys()];
+    this.stoppedHandoffContext ??= this.snapshotHandoffContext();
     const unregister = this.unregisterVoiceSink;
     this.unregisterVoiceSink = null;
     try {
-      unregister(unspokenIds);
+      unregister([...this.unspokenDeliveries.keys()]);
     } catch (err) {
       // telemetry-exempt: logged by kind; call cleanup continues unconditionally.
       this.log(NS, 'warn', 'Voice sink unregister failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
     }
   }
 
-  private recordPending(): void { this.onPendingUpdates?.(this.pendingUpdates); }
+  private recordPending(): void { this.options.onPendingUpdates?.(this.pendingUpdates); }
 
   private trackDelivery(...lines: string[]): void {
     this.unconfirmed.push(...lines.map((line) => ({ line, from: this.outputChars })));
   }
 
-  /** Detach. Unspoken Controller updates are flushed to Chat and per-turn state is cleared. */
+  /** Detach. Unspoken Controller updates are flushed to Chat, and nothing is taken in or said afterwards. */
   async stop(): Promise<void> {
     if (this.stopped) return;
     this.stoppedPendingUpdates = this.pendingUpdates;
-    if (this.stoppedHandoffContext === null) this.stoppedHandoffContext = this.snapshotHandoffContext();
+    this.stoppedHandoffContext ??= this.snapshotHandoffContext();
     this.stopped = true;
     this.detachVoiceSink();
     for (const off of this.offs.splice(0)) off();
     for (const d of this.queue.splice(0)) { this.clearTimer(d.timer); this.clearTimer(d.tick); }
     this.recordPending();
     if (this.pendingUpdates) this.log(NS, 'info', 'Call ended with updates not spoken; they remain in Clubhouse', { meta: { count: this.pendingUpdates } });
-    this.news = [];
-    this.newsNeedsYou = false;
-    this.questions = [];
-    this.turnChunks.clear();
-    this.tellUserTurns.clear();
-    this.callRequestIds.clear();
-    this.settledRequestIds.clear();
-    this.unspokenDeliveries.clear();
-    this.otherTurnReplies.clear();
-    this.systemTurns.clear();
-    this.openTurns.clear();
-    this.askedTurns.clear();
-    this.coordinatorAsking = false;
-    this.announcedWaitingKeys.clear();
   }
 
   private onVoiceEvent(event: VoiceEvent): void {
@@ -536,14 +498,14 @@ export class VoiceDispatcherBridge {
     }
     const heard = this.takeHeard();
     // Hanging up by voice: a consumed delegation is dropped here; nothing is sent, queued or answered for it.
-    const handled = this.endCall?.(delegationId, heard);
+    const handled = this.options.endCall?.(delegationId, heard);
     if (handled === true) return;
     // A declined unclear hang-up: its earlier words go on as the request, instead of the "no".
     const request = typeof handled === 'string' ? handled : heard;
     // A group call: only the participant chosen to answer passes the request on, judged on these words
     // (taken now, so what the person says while the choice settles never replaces them).
-    if (this.screen) {
-      const verdict = this.screen(delegationId, request);
+    if (this.options.screen) {
+      const verdict = this.options.screen(delegationId, request);
       if (verdict === true) this.start(delegationId, request);
       else if (verdict !== false) void verdict.then((ok) => { if (ok && !this.stopped) this.start(delegationId, request); });
       return;
@@ -564,7 +526,7 @@ export class VoiceDispatcherBridge {
     if (this.speak(d, checking.text, 'interim')) {
       for (const id of checking.deliveryIds) this.unspokenDeliveries.delete(id);
     }
-    d.timer = this.setTimer(() => this.finish(d, NO_ANSWER_LINE), this.timeoutMs);
+    d.timer = this.setTimer(() => this.finish(d, NO_ANSWER_LINE), this.options.timeoutMs ?? DELEGATION_TIMEOUT_MS);
     // Each send waits for the one before it.
     this.sendChain = this.sendChain.then(() => this.send(d));
   }
@@ -658,7 +620,7 @@ export class VoiceDispatcherBridge {
       || item.endsWith('The rest is in Clubhouse.');
     if (hasUnspokenDetail) this.leftInChat++;
     this.news.push(hasUnspokenDetail ? { text: item } : { text: item, deliveryId: update.deliveryId });
-    if (this.consentDelivery?.pendingCount()) this.sayConsentLine();
+    if (this.options.consentDelivery?.pendingCount()) this.sayConsentLine();
   }
 
   private matchDelegationForUpdate(update: VoiceChannelUpdate): Delegation | undefined {
@@ -689,12 +651,8 @@ export class VoiceDispatcherBridge {
     turnId: string,
     event: Extract<ChatEvent, { type: 'agent_message' | 'agent_message_chunk' }>,
   ): string {
-    if (event.data.subagentId) return this.latestTurnReply(turnId);
-    if (event.type === 'agent_message') {
-      if (!event.data.text.trim()) return this.latestTurnReply(turnId);
-    } else if (typeof event.data.text !== 'string' || !event.data.text) {
-      return this.latestTurnReply(turnId);
-    }
+    const { text } = event.data;
+    if (event.type === 'agent_message' ? !text.trim() : !text) return this.latestTurnReply(turnId);
     let buf = this.turnChunks.get(turnId);
     if (!buf) {
       if (this.turnChunks.size >= NEWS_TURNS_KEPT * 2) {
@@ -705,34 +663,19 @@ export class VoiceDispatcherBridge {
           }
         }
       }
-      buf = { order: [], messages: new Map() };
+      buf = new Map();
       this.turnChunks.set(turnId, buf);
     }
     const msgId = event.data.messageId || '__default__';
-    if (!buf.messages.has(msgId)) {
-      buf.order.push(msgId);
-      buf.messages.set(msgId, '');
-    }
-    if (event.type === 'agent_message') {
-      buf.messages.set(msgId, event.data.text.slice(0, SPEAKABLE_INPUT_MAX));
-    } else {
-      const current = buf.messages.get(msgId) ?? '';
-      if (current.length < SPEAKABLE_INPUT_MAX) {
-        buf.messages.set(msgId, (current + event.data.text).slice(0, SPEAKABLE_INPUT_MAX));
-      }
-    }
+    const before = event.type === 'agent_message' ? '' : buf.get(msgId) ?? '';
+    buf.set(msgId, (before + text).slice(0, SPEAKABLE_INPUT_MAX));
     return this.latestTurnReply(turnId);
   }
 
   /** Latest non-empty accumulated reply for `turnId` (models may think aloud first, then answer). */
   private latestTurnReply(turnId: string): string {
-    const buf = this.turnChunks.get(turnId);
-    if (!buf) return '';
-    for (const id of [...buf.order].reverse()) {
-      const text = buf.messages.get(id)?.trim();
-      if (text) return text;
-    }
-    return '';
+    const texts = [...this.turnChunks.get(turnId)?.values() ?? []].map((text) => text.trim());
+    return texts.filter(Boolean).pop() ?? '';
   }
 
   private onDispatcherEvent(event: ChatEvent, role: DispatcherRole): void {
@@ -822,23 +765,19 @@ export class VoiceDispatcherBridge {
         return;
       }
       case 'turn_ended': {
-        const asked = event.turnId ? this.askedTurns.delete(event.turnId) : false;
-        const deliveredViaTellUser = event.turnId ? this.tellUserTurns.delete(event.turnId) : false;
-        const chunkAnswer = event.turnId ? this.latestTurnReply(event.turnId) : '';
-        if (event.turnId) {
-          this.openTurns.delete(event.turnId);
-          this.turnChunks.delete(event.turnId);
-        }
-        const d = this.forTurn(event.turnId);
+        const { turnId } = event;
+        if (!turnId) return;
+        const asked = this.askedTurns.delete(turnId);
+        const deliveredViaTellUser = this.tellUserTurns.delete(turnId);
+        const chunkAnswer = this.latestTurnReply(turnId);
+        this.openTurns.delete(turnId);
+        this.turnChunks.delete(turnId);
+        const d = this.forTurn(turnId);
         if (!d) {
           if (deliveredViaTellUser) {
-            if (event.turnId) {
-              this.otherTurnReplies.delete(event.turnId);
-              this.systemTurns.delete(event.turnId);
-            }
-            return;
-          }
-          this.otherTurnEnded(event.turnId, asked);
+            this.otherTurnReplies.delete(turnId);
+            this.systemTurns.delete(turnId);
+          } else this.otherTurnEnded(turnId, asked);
           return;
         }
         // The final answer of its turn (fallback when Controller did not call tell_user).
@@ -966,14 +905,14 @@ export class VoiceDispatcherBridge {
    * - Dedupe and clearing use `(host, id)` together.
    */
   private takeFreshWaitingNotice(): string | null {
-    const snapshot = this.waitingItems?.() ?? this.port.waitingItems?.();
+    const snapshot = this.options.waitingItems?.() ?? this.port.waitingItems?.();
     if (!snapshot || snapshot.status !== 'fresh') return null;
-    if (!Number.isFinite(snapshot.capturedAt) || this.now() - snapshot.capturedAt > this.maxSnapshotAgeMs) return null;
+    if (!Number.isFinite(snapshot.capturedAt) || this.now() - snapshot.capturedAt > (this.options.maxSnapshotAgeMs ?? MAX_WAITING_SNAPSHOT_AGE_MS)) return null;
     if (snapshot.items.length === 0) {
       this.announcedWaitingKeys.clear();
       return null;
     }
-    const wallNowMs = this.wallNow();
+    const wallNowMs = (this.options.wallNow ?? Date.now)();
     const fresh: PersonWaitingItem[] = [];
     const currentKeys = new Set<string>();
     for (const item of snapshot.items) {
@@ -994,11 +933,10 @@ export class VoiceDispatcherBridge {
     const unannounced = fresh.filter((item) => !this.announcedWaitingKeys.has(waitingItemKey(item)));
     if (unannounced.length === 0) return null;
     for (const item of unannounced) this.announcedWaitingKeys.add(waitingItemKey(item));
-    return formatWaitingNotice(unannounced, this.neutralHostLabel);
+    return formatWaitingNotice(unannounced, this.options.neutralHostLabel);
   }
 
-  private otherTurnEnded(turnId: string | undefined, asked: boolean): void {
-    if (!turnId) return;
+  private otherTurnEnded(turnId: string, asked: boolean): void {
     const reply = this.otherTurnReplies.get(turnId);
     this.otherTurnReplies.delete(turnId);
     const ownTurn = this.systemTurns.delete(turnId);
@@ -1019,7 +957,7 @@ export class VoiceDispatcherBridge {
     // Even a turn that asked a question can also contain a report meant for the person.
     // Speaking it never answers the request: only the independent consent gate can do that.
     if (asked && this.questions.length) return;
-    if (this.consentDelivery?.pendingCount()) this.sayConsentLine();
+    if (this.options.consentDelivery?.pendingCount()) this.sayConsentLine();
   }
 
   /** The line with any waiting news said first. The news is then gone. */

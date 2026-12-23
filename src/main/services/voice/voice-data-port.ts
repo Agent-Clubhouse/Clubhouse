@@ -33,6 +33,7 @@ import {
   type VoiceDataPortClosePayload,
   type VoiceDataPortSendPayload,
 } from '../../../shared/voice';
+import { listenerSet } from '../../util/listener-set';
 import { appLog } from '../log-service';
 import type { AzureVoiceLiveDataChannel } from './azure-voice-live-backend';
 
@@ -64,11 +65,6 @@ export interface VoiceDataPortCaller {
   readonly sessionId?: string;
 }
 
-interface OutboundInFlight {
-  readonly seq: number;
-  readonly bytes: number;
-}
-
 function digestOffer(offerSdp: string): string {
   return createHash('sha256').update(offerSdp, 'utf8').digest('hex');
 }
@@ -77,9 +73,7 @@ class ManagedDataPort {
   readonly id: string;
   readonly senderId: number;
   readonly windowId: number;
-  private readonly sender: VoiceDataPortSender;
-  private readonly onDispose: () => void;
-  private unclaimedTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly unclaimedTimer: ReturnType<typeof setTimeout>;
   private claimed = false;
   private attached = false;
   private mediaDigest: string | null = null;
@@ -92,22 +86,20 @@ class ManagedDataPort {
   private inboundQueuedBytes = 0;
 
   private nextOutboundSeq = 0;
-  private readonly outboundInFlight = new Map<number, OutboundInFlight>();
+  /** The size of each frame not acknowledged yet, by its number. */
+  private readonly outboundInFlight = new Map<number, number>();
   private outboundInFlightBytes = 0;
 
-  private readonly openListeners = new Set<() => void>();
-  private readonly frameListeners = new Set<(frame: string) => void>();
-  private readonly closedListeners = new Set<() => void>();
+  // What a listener throws is dropped: the backend logs its own errors, and none changes the port's state.
+  private readonly openListeners = listenerSet();
+  private readonly frameListeners = listenerSet<[frame: string]>();
+  private readonly closedListeners = listenerSet();
 
-  constructor(sender: VoiceDataPortSender, onDispose: () => void, ttlMs: number) {
+  constructor(private readonly sender: VoiceDataPortSender, private readonly onDispose: () => void, ttlMs: number) {
     this.id = `vdp_${randomUUID().replace(/-/g, '')}`;
     this.senderId = sender.senderId;
     this.windowId = sender.windowId;
-    this.sender = sender;
-    this.onDispose = onDispose;
-    this.unclaimedTimer = setTimeout(() => {
-      if (!this.claimed && !this.closed) this.close('unclaimed_timeout');
-    }, ttlMs);
+    this.unclaimedTimer = setTimeout(() => this.close('unclaimed_timeout'), ttlMs);
   }
 
   matchesCaller(caller: VoiceDataPortCaller): boolean {
@@ -120,10 +112,7 @@ class ManagedDataPort {
 
   claim(caller: VoiceDataPortCaller, offerSdp: string): boolean {
     if (this.closed || this.claimed || !this.matchesCaller(caller)) return false;
-    if (this.unclaimedTimer) {
-      clearTimeout(this.unclaimedTimer);
-      this.unclaimedTimer = null;
-    }
+    clearTimeout(this.unclaimedTimer);
     this.claimed = true;
     this.mediaDigest = digestOffer(offerSdp);
     return true;
@@ -142,32 +131,27 @@ class ManagedDataPort {
     return {
       onOpen: (listener) => {
         if (this.closed) return () => undefined;
-        this.openListeners.add(listener);
+        const off = this.openListeners.on(listener);
         if (this.opened) {
           try { listener(); } catch { /* telemetry-exempt: listener errors do not corrupt port state. */ }
         }
-        return () => { this.openListeners.delete(listener); };
+        return off;
       },
       onFrame: (listener) => {
         if (this.closed) return () => undefined;
-        this.frameListeners.add(listener);
+        const off = this.frameListeners.on(listener);
         this.drainInbound();
-        return () => { this.frameListeners.delete(listener); };
+        return off;
       },
-      send: (frame) => {
-        this.sendOutbound(frame);
-      },
+      send: (frame) => this.sendOutbound(frame),
       onClosed: (listener) => {
         if (this.closed) {
           try { listener(); } catch { /* telemetry-exempt: port is already closed. */ }
           return () => undefined;
         }
-        this.closedListeners.add(listener);
-        return () => { this.closedListeners.delete(listener); };
+        return this.closedListeners.on(listener);
       },
-      close: () => {
-        this.close('backend_close');
-      },
+      close: () => this.close('backend_close'),
     };
   }
 
@@ -175,10 +159,8 @@ class ManagedDataPort {
     if (!this.matchesCaller(caller)) return false;
     if (this.opened) return true;
     this.opened = true;
-    for (const listener of [...this.openListeners]) {
-      if (this.closed) break;
-      try { listener(); } catch { /* telemetry-exempt: listener error logged by backend if needed. */ }
-    }
+    // Closing empties the set, so nobody after the listener that closed the port is told.
+    this.openListeners.emit();
     return true;
   }
 
@@ -195,7 +177,7 @@ class ManagedDataPort {
       return this.refuseInbound('Voice data port closed: inbound frame exceeded size limit', 'frame_too_large');
     }
     this.expectedInboundSeq++;
-    if (this.frameListeners.size === 0) {
+    if (this.frameListeners.size() === 0) {
       if (this.inboundQueue.length >= DATA_PORT_MAX_INBOUND_QUEUE || this.inboundQueuedBytes + bytes > DATA_PORT_MAX_INBOUND_BYTES) {
         return this.refuseInbound('Voice data port closed: inbound backpressure bound exceeded', 'inbound_backpressure');
       }
@@ -203,7 +185,7 @@ class ManagedDataPort {
       this.inboundQueuedBytes += bytes;
       return true;
     }
-    this.deliverFrame(frame);
+    this.frameListeners.emit(frame);
     return !this.closed;
   }
 
@@ -216,10 +198,10 @@ class ManagedDataPort {
 
   handleOutboundAck(caller: VoiceDataPortCaller, seq: number): boolean {
     if (!this.matchesCaller(caller)) return false;
-    const entry = this.outboundInFlight.get(seq);
-    if (!entry) return false;
+    const bytes = this.outboundInFlight.get(seq);
+    if (bytes === undefined) return false;
     this.outboundInFlight.delete(seq);
-    this.outboundInFlightBytes = Math.max(0, this.outboundInFlightBytes - entry.bytes);
+    this.outboundInFlightBytes = Math.max(0, this.outboundInFlightBytes - bytes);
     return true;
   }
 
@@ -247,7 +229,7 @@ class ManagedDataPort {
       throw new Error('Voice data port outbound backpressure limit reached.');
     }
     const seq = this.nextOutboundSeq++;
-    this.outboundInFlight.set(seq, { seq, bytes });
+    this.outboundInFlight.set(seq, bytes);
     this.outboundInFlightBytes += bytes;
     try {
       this.sender.sendFrame({ portId: this.id, seq, frame });
@@ -260,18 +242,11 @@ class ManagedDataPort {
   }
 
   private drainInbound(): void {
-    while (this.inboundQueue.length > 0 && !this.closed && this.frameListeners.size > 0) {
+    while (this.inboundQueue.length > 0 && !this.closed && this.frameListeners.size() > 0) {
       const next = this.inboundQueue.shift();
       if (next === undefined) break;
       this.inboundQueuedBytes = Math.max(0, this.inboundQueuedBytes - Buffer.byteLength(next, 'utf8'));
-      this.deliverFrame(next);
-    }
-  }
-
-  private deliverFrame(frame: string): void {
-    for (const listener of [...this.frameListeners]) {
-      if (this.closed) return;
-      try { listener(frame); } catch { /* telemetry-exempt: backend handles its own frame errors. */ }
+      this.frameListeners.emit(next);
     }
   }
 
@@ -279,10 +254,7 @@ class ManagedDataPort {
     if (this.closed) return;
     this.closed = true;
     const boundSession = this.sessionId !== null;
-    if (this.unclaimedTimer) {
-      clearTimeout(this.unclaimedTimer);
-      this.unclaimedTimer = null;
-    }
+    clearTimeout(this.unclaimedTimer);
     this.inboundQueue = [];
     this.inboundQueuedBytes = 0;
     this.outboundInFlight.clear();
@@ -308,11 +280,8 @@ class ManagedDataPort {
         notify();
       }
     }
-    const listeners = [...this.closedListeners];
+    this.closedListeners.emitToCurrent();
     this.closedListeners.clear();
-    for (const listener of listeners) {
-      try { listener(); } catch { /* telemetry-exempt: closed listener failure does not stop cleanup. */ }
-    }
   }
 }
 

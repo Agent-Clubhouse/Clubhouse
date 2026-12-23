@@ -26,7 +26,7 @@ vi.mock('./voice-backends', async () => {
   return {
     selectedVoiceBackend: () => ({ info: GPT_LIVE_DESCRIPTOR, create: gptLive.create }),
     selectedVoice: (info: { id: string; voices: Array<{ id: string }>; defaultVoice: string }) => resolveVoice(info, savedVoices[info.id]),
-    disclosureContextForBackend: undefined,
+    disclosureContextForBackend: (info: { id: string }) => ({ provider: info.id }),
   };
 });
 const flags = vi.hoisted(() => ({ voice: true, disclosure: true, spokenApprovals: false }));

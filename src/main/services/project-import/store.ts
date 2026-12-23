@@ -5,6 +5,7 @@ import { randomUUID } from 'crypto';
 import { getBaseDirPath } from '../base-dir';
 import { appLog } from '../log-service';
 import { markImportsChanged } from './change-signal';
+import { SAFE_OPEN, fileSignature } from './checkout';
 import { retirementFileWitness } from './retirement-witness';
 import { ACTIVE_PHASES, IMPORT_EFFECTS, ImportError, containsControlCharacters, validateGithubUrl, validateImportBranch, type ImportPlan, type ImportReceipt, type ImportState } from './types';
 import { isRecord, onlyKeys } from '../../../shared/records';
@@ -16,10 +17,6 @@ export const IMPORT_HISTORY_MAX = 32;
 const PHASES = new Set([...ACTIVE_PHASES, 'completed', 'partial', 'cancelled', 'interrupted', 'failed']);
 const ID = /^[a-f0-9-]{36}$/;
 const HASH = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
-
-function fileSignature(stat: fs.BigIntStats): string {
-  return `${stat.dev}:${stat.ino}:${stat.mode}:${stat.nlink}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
-}
 
 async function verifyMissingParent(file: string): Promise<void> {
   let directory = path.dirname(file);
@@ -160,7 +157,6 @@ export function decodeImportState(raw: string): ImportState {
 type HistoryCategory = 'read_version' | 'temp_seal' | 'commit' | 'close';
 interface FileSeal { stat: fs.BigIntStats; bytes: Buffer }
 const VERSION_FIELDS = ['dev', 'ino', 'mode', 'nlink', 'size', 'mtimeNs', 'ctimeNs'] as const;
-const SAFE_OPEN = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
 
 function historyUnavailable(category: HistoryCategory, stage: string, fields: readonly string[] = []): ImportError {
   appLog('core:project', 'warn', 'Import history verification failed', { meta: { category, stage, fields } });

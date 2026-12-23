@@ -136,7 +136,7 @@ describe('messages to the Dispatcher (#3037)', () => {
       const captured = new Promise<StepContext>((resolve) => { capture = resolve; });
       const engine = new ActionsEngine({
         clock: { now: () => now, setTimeout: (fn) => { tick = fn; return 0; }, clearTimeout: () => {} },
-        storage: { load: () => ({ actions: [], state: { nextAt: {}, waits: [] } }), saveActions: () => {}, saveState: () => {} },
+        storage: { load: () => ({ actions: [], state: { nextAt: {}, waits: [] } }), save: () => {}, saveState: () => {} },
         history: { put: () => {}, list: () => [] },
         facts: {
           agentExists: () => true, isRunning: () => true, isWaiting: () => waiting,

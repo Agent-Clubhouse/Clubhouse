@@ -10,7 +10,7 @@ import { getOriginUrl } from '../git-service';
 import { appLog } from '../log-service';
 import { markImportsChanged } from './change-signal';
 import { createImportGit, type ImportGit } from './git';
-import { checkoutFingerprint, protectedRuntimeName } from './checkout';
+import { SAFE_OPEN, checkoutFingerprint, fileSignature, protectedRuntimeName } from './checkout';
 import { ImportStore, IMPORT_HISTORY_MAX, compactRetiredReceipts, isLiveReceipt } from './store';
 import {
   ACTIVE_PHASES, IMPORT_EFFECTS, ImportAgentReceiptError, ImportError, compareDirectoryIdentity, containsControlCharacters, directoryIdentity, matchesDirectoryIdentity, validateGithubUrl, validateImportBranch,
@@ -37,7 +37,7 @@ function controlFiles(destination: string, branch: string): Map<string, string> 
     if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1n) {
       throw new ImportError('owned_directory_changed', 'A Git control file is not a singly linked regular file. No further Git command was attempted; inspect the preserved state.');
     }
-    files.set(relative, `${stat.dev}:${stat.ino}:${stat.mode}:${stat.nlink}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`);
+    files.set(relative, fileSignature(stat));
   }
   return files;
 }
@@ -47,7 +47,7 @@ function readControlFile(file: string, limit: number): Buffer {
   if (!stat.isFile() || stat.isSymbolicLink() || stat.size > BigInt(limit)) {
     throw new ImportError('checkout_changed', 'Import Git control files changed. No further writes were attempted; inspect the preserved state.');
   }
-  const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
+  const fd = fs.openSync(file, SAFE_OPEN);
   try {
     const opened = fs.fstatSync(fd, { bigint: true });
     if (!opened.isFile() || directoryIdentity(opened) !== directoryIdentity(stat)) {
@@ -704,33 +704,25 @@ export class ProjectImportService {
           : current !== undefined && matchesDirectoryIdentity(current, review.directoryIdentity);
         if (!same) throw new ImportError('retirement_changed', 'The reviewed destination identity changed. No project was adopted.');
       };
-      const storeHooks = hooks
-        ? {
-            precondition: () => { if (!committed) hooks.precondition?.(); },
-            onCommitted: () => { committed = true; hooks.onCommitted?.(); },
-          }
-        : undefined;
+      const storeHooks = {
+        precondition: () => { if (!committed) hooks?.precondition?.(); },
+        onCommitted: () => { committed = true; hooks?.onCommitted?.(); },
+      };
       const retirement: ImportRetirement = receipt.retirement ?? { ...review, reviewedAt: this.deps.now(), phase: 'pending' };
       await projectStore.retireRepositoryImport(review, async () => {
-        const update = (state: import('./types').ImportState) => {
+        const committedState = await this.deps.store.update((state) => {
           const current = state.receipts.find((r) => r.id === receipt.id);
           if (!current || JSON.stringify(current) !== approved.receipt) throw new ImportError('retirement_changed', 'History changed before the retirement journal committed.');
           current.retirement = retirement;
-        };
-        const committedState = storeHooks
-          ? await this.deps.store.update(update, storeHooks)
-          : await this.deps.store.update(update);
+        }, storeHooks);
         this.terminal.delete(receipt.id);
         return this.deps.store.retirementCommitWitness(committedState);
       }, assertCurrent);
-      const finalize = (state: import('./types').ImportState) => {
+      const finalState = await this.deps.store.update((state) => {
         const current = state.receipts.find((r) => r.id === receipt.id);
         if (!current?.retirement || current.retirement.id !== review.id) throw new ImportError('retirement_changed', 'The durable retirement journal is unavailable.');
         current.retirement.phase = 'completed';
-      };
-      const finalState = storeHooks && !committed
-        ? await this.deps.store.update(finalize, storeHooks)
-        : await this.deps.store.update(finalize);
+      }, committed ? undefined : storeHooks);
       this.terminal.delete(receipt.id);
       this.retirementReviews.delete(reviewId);
       // The retirement is durably complete. Present the committed receipt itself: a fresh history

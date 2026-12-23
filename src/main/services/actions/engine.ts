@@ -131,10 +131,9 @@ export interface EngineState {
 
 export interface EngineStorage {
   load(): { actions: Action[]; state: EngineState };
-  saveActions(actions: Action[]): void;
   saveState(state: EngineState): void;
   /** Both in one write, so a crash can't keep one without the other (#6133). */
-  save?(actions: Action[], state: EngineState): void;
+  save(actions: Action[], state: EngineState): void;
   flush?(): Promise<void>;
 }
 
@@ -1129,12 +1128,7 @@ export class ActionsEngine {
   }
 
   private writeAll(): void {
-    const { storage } = this.deps;
-    if (storage.save) storage.save(this.list(), this.snapshotState());
-    else {
-      storage.saveActions(this.list());
-      this.saveState();
-    }
+    this.deps.storage.save(this.list(), this.snapshotState());
     this.fullWrites++;
   }
 

@@ -422,6 +422,15 @@ export interface VoiceDisclosureNoticeInput {
   pairedDevicesUnavailable?: boolean;
 }
 
+/** A provider's notice inputs, from what its backend says of itself. */
+export function voiceNoticeInput(info: VoiceBackendInfo, intendedHost: string): VoiceDisclosureNoticeInput {
+  const { label, audioRecipient, keySource, pricingMode, activePerMin, standbyPerMin, standbyAfterS, supportsVoiceApprovals } = info;
+  return {
+    provider: info.id, label, providerOwner: info.provider, audioRecipient, intendedHost, keySource,
+    pricingMode, activePerMin, standbyPerMin, standbyAfterS, supportsVoiceApprovals,
+  };
+}
+
 /** Deterministic provider-aware disclosure bullets, shared by main (hashing) and renderer (display). */
 export function buildVoiceDisclosureBullets(input: VoiceDisclosureNoticeInput): readonly string[] {
   const dollars = (n: number) => `$${n.toFixed(2)}`;

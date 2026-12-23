@@ -282,8 +282,14 @@ export class VoiceEndCall {
     this.ended = true;
     for (const off of this.offs.splice(0)) off();
     this.lapse();
-    if (this.floorTimer !== null) { this.clearTimer(this.floorTimer); this.floorTimer = null; }
-    if (this.endTimer !== null) { this.clearTimer(this.endTimer); this.endTimer = null; }
+    this.clearEndTimers();
+  }
+
+  private clearEndTimers(): void {
+    if (this.floorTimer !== null) this.clearTimer(this.floorTimer);
+    if (this.endTimer !== null) this.clearTimer(this.endTimer);
+    this.floorTimer = null;
+    this.endTimer = null;
   }
 
   private onEvent(event: VoiceEvent): void {
@@ -318,24 +324,20 @@ export class VoiceEndCall {
     this.confirm = null;
   }
 
-  private goodbye(delegationId: string): void {
-    if (this.ending || this.ended) return;
-    this.say(delegationId, GOODBYE_LINE);
-    this.endAfterGoodbye();
-  }
-
   /**
    * The one end: once, after playback drains (floored at GOODBYE_GRACE_MS and
    * capped at GOODBYE_CAP_MS), or after GOODBYE_GRACE_MS without a drain hook.
    */
-  private endAfterGoodbye(): void {
+  private goodbye(delegationId: string): void {
+    if (this.ending || this.ended) return;
+    this.say(delegationId, GOODBYE_LINE);
+    // Saying it can end the session, or start the end, on its own.
     if (this.ending || this.ended) return;
     this.ending = true;
-    if (this.deps.onGoodbyeStarted) {
-      this.floorElapsed = false;
-      this.drainPending = false;
+    const waitsForDrain = !!this.deps.onGoodbyeStarted;
+    if (waitsForDrain) {
       try {
-        this.deps.onGoodbyeStarted();
+        this.deps.onGoodbyeStarted?.();
       } catch {
         // telemetry-exempt: the safety cap still ends the call.
       }
@@ -344,16 +346,11 @@ export class VoiceEndCall {
         this.floorElapsed = true;
         if (this.drainPending) this.finishEnd('drain');
       }, GOODBYE_GRACE_MS);
-      this.endTimer = this.setTimer(() => {
-        this.endTimer = null;
-        this.finishEnd('cap');
-      }, GOODBYE_CAP_MS);
-      return;
     }
     this.endTimer = this.setTimer(() => {
       this.endTimer = null;
-      this.finishEnd('grace');
-    }, GOODBYE_GRACE_MS);
+      this.finishEnd(waitsForDrain ? 'cap' : 'grace');
+    }, waitsForDrain ? GOODBYE_CAP_MS : GOODBYE_GRACE_MS);
   }
 
   /**
@@ -366,8 +363,7 @@ export class VoiceEndCall {
     if (this.ended) return;
     this.ended = true;
     appLog('voice:end-call', 'info', 'Voice hang-up ending the call', { meta: { after } });
-    if (this.floorTimer !== null) { this.clearTimer(this.floorTimer); this.floorTimer = null; }
-    if (this.endTimer !== null) { this.clearTimer(this.endTimer); this.endTimer = null; }
+    this.clearEndTimers();
     this.deps.end();
   }
 

@@ -156,7 +156,6 @@ export function redactCallLog(log: VoiceCallLog): VoiceCallLog {
     prev = { ...turn };
     merged.push(prev);
   }
-  const turns: VoiceCallTurn[] = merged.map((t) => ({ ...t, text: red(t.text) }));
   const openRequestIds = sanitizeRequestIds(log.openRequestIds);
   const unspokenTellUserUpdates = redactUnspokenItems(log.unspokenTellUserUpdates, red);
   return {
@@ -164,7 +163,7 @@ export function redactCallLog(log: VoiceCallLog): VoiceCallLog {
     startedAt: String(log.startedAt),
     endedAt: String(log.endedAt),
     endReason: String(log.endReason),
-    turns,
+    turns: merged.map((t) => ({ ...t, text: red(t.text) })),
     ...(log.unspokenUpdates && Number.isSafeInteger(log.unspokenUpdates) && log.unspokenUpdates > 0 ? { unspokenUpdates: log.unspokenUpdates } : {}),
     ...(openRequestIds.length > 0 ? { openRequestIds } : {}),
     ...(unspokenTellUserUpdates.length > 0 ? { unspokenTellUserUpdates } : {}),
@@ -235,6 +234,11 @@ export function liveTranscriptTurns(callId: string): VoiceTranscriptTurn[] {
   return live.get(callId)?.currentTurns() ?? [];
 }
 
+interface Utterance {
+  began: number;
+  turn: VoiceCallTurn | null;
+}
+
 /**
  * Follows one call's transcript. Feed it the session's events; end() returns
  * the call as text, or null when it was already ended.
@@ -252,7 +256,7 @@ export class CallTranscriptRecorder {
    * can land after the reply they prompted; the id places them by when the
    * person started, and keeps one utterance's deltas in one turn.
    */
-  private readonly utterances = new Map<string, { began: number; turn: VoiceCallTurn | null }>();
+  private readonly utterances = new Map<string, Utterance>();
   private readonly startedAt: string;
   private chars = 0;
   private cut = false;
@@ -288,16 +292,24 @@ export class CallTranscriptRecorder {
     if (this.done) return;
     if (event.type === 'speech_started') {
       this.breakNext = true;
-      if (event.utterance !== undefined && !this.utterances.has(event.utterance)) {
-        if (this.utterances.size >= UTTERANCES_MAX) this.utterances.delete(this.utterances.keys().next().value as string);
-        this.utterances.set(event.utterance, { began: deps.now().getTime(), turn: null });
-      }
+      if (event.utterance !== undefined) this.utterance(event.utterance);
       return;
     }
     if (event.type !== 'transcript' || typeof event.delta !== 'string' || !event.delta) return;
     this.add(event.speaker === 'voice' ? 'voice' : 'person', event.delta, event.utterance);
     this.journalIfDue();
     this.tellSoon();
+  }
+
+  /** What is known of an utterance. One not seen before begins now. */
+  private utterance(id: string): Utterance {
+    let known = this.utterances.get(id);
+    if (!known) {
+      if (this.utterances.size >= UTTERANCES_MAX) this.utterances.delete(this.utterances.keys().next().value as string);
+      known = { began: deps.now().getTime(), turn: null };
+      this.utterances.set(id, known);
+    }
+    return known;
   }
 
   watch(watcher: LiveTranscriptWatcher): () => void {
@@ -384,13 +396,7 @@ export class CallTranscriptRecorder {
       return;
     }
     if (utterance !== undefined) {
-      let known = this.utterances.get(utterance);
-      if (!known) {
-        // No start was seen: it began when its words came.
-        if (this.utterances.size >= UTTERANCES_MAX) this.utterances.delete(this.utterances.keys().next().value as string);
-        known = { began: deps.now().getTime(), turn: null };
-        this.utterances.set(utterance, known);
-      }
+      const known = this.utterance(utterance);
       if (known.turn) known.turn.text += delta;
       else known.turn = this.open('person', delta, known.began);
       this.breakNext = false;
@@ -463,9 +469,7 @@ export function followCall(callId: string): {
       // Every end (hang-up, the other end, an error, the window leaving, a quit) comes through here.
       // The sink stores it and then drops the journal; a crash before then leaves the journal for the next start.
       journalSafely((j) => j.save(log));
-      setImmediate(() => {
-        sinks.emit(log);
-      });
+      setImmediate(() => sinks.emit(log));
     },
   };
 }

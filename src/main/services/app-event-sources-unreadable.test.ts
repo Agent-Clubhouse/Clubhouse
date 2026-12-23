@@ -79,7 +79,7 @@ function actions() {
   let n = 0;
   const engine = new ActionsEngine({
     clock: { now: () => Date.now(), setTimeout: () => 0, clearTimeout: () => undefined },
-    storage: { load: () => ({ actions: saved, state }), saveActions: (a) => { saved = a; }, saveState: (s) => { state = s; } },
+    storage: { load: () => ({ actions: saved, state }), save: (a, s) => { saved = a; state = s; }, saveState: (s) => { state = s; } },
     history: { put: () => undefined, list: () => [] },
     facts: {
       agentExists: (id) => !!knownAgent(id), isRunning: () => false, agentName: (id) => knownAgent(id)?.name,

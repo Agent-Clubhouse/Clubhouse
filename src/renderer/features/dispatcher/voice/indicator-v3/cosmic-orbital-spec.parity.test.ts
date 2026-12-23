@@ -9,13 +9,8 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import {
-  COSMIC_FIXTURES,
-  COSMIC_ORBITAL_SPEC,
-  COSMIC_ORBITAL_SPEC_VERSION,
-  fixtureStateAt,
-  type CosmicFixture,
-} from '../../../../../shared/voice/cosmic-orbital-spec';
+import { COSMIC_ORBITAL_SPEC, COSMIC_ORBITAL_SPEC_VERSION } from '../../../../../shared/voice/cosmic-orbital-spec';
+import { COSMIC_FIXTURES, fixtureStateAt, type CosmicFixture } from '../../../../../../test/fixtures/cosmic-orbital-fixtures';
 import golden from '../../../../../shared/voice/cosmic-orbital-fixtures.golden.json';
 import {
   ENV_FAST,
