@@ -159,49 +159,27 @@ export const voiceCall = {
     const o = owner;
     if (!o || localCallOn(useVoiceCallStore.getState()) || otherCallActive()) return;
     useVoiceCallStore.setState({ disclosureError: null });
-    if (typeof o.disclosure.getPrompt === 'function') {
-      Promise.resolve()
-        .then(() => o.disclosure.getPrompt!())
-        .then((prompt) => {
-          if (!current(o)) return;
-          if (prompt.needsConfig || !prompt.intendedHost) {
-            useVoiceCallStore.setState({
-              asking: false,
-              disclosurePrompt: null,
-              disclosureError: 'Set your Azure resource endpoint in Dispatcher settings > Voice before starting voice.',
-            });
-            return;
-          }
-          if (prompt.accepted) void o.call.start();
-          else useVoiceCallStore.setState({ asking: true, disclosurePrompt: prompt });
-        })
-        .catch(() => {
-          if (!current(o)) return;
-          // Never fall back to showing a default provider's notice when the prompt could not load.
-          useVoiceCallStore.setState({
-            asking: false,
-            disclosurePrompt: null,
-            disclosureError: "Voice couldn't load the disclosure for this provider. Try again.",
-          });
-        });
-      return;
-    }
+    const refuse = (disclosureError: string) => useVoiceCallStore.setState({ asking: false, disclosurePrompt: null, disclosureError });
     Promise.resolve()
-      .then(() => o.disclosure.isAccepted())
-      .catch(() => false)
-      .then((accepted) => {
+      .then(() => o.disclosure.getPrompt())
+      .then((prompt) => {
         if (!current(o)) return;
-        if (accepted) void o.call.start();
-        else useVoiceCallStore.setState({ asking: true, disclosurePrompt: null });
+        if (prompt.needsConfig || !prompt.intendedHost) refuse('Set your Azure resource endpoint in Dispatcher settings > Voice before starting voice.');
+        else if (prompt.accepted) void o.call.start();
+        else useVoiceCallStore.setState({ asking: true, disclosurePrompt: prompt });
+      })
+      .catch(() => {
+        // Never fall back to showing a default provider's notice when the prompt could not load.
+        if (current(o)) refuse("Voice couldn't load the disclosure for this provider. Try again.");
       });
   },
   accept(): void {
     const o = owner;
     const shown = useVoiceCallStore.getState().disclosurePrompt;
     useVoiceCallStore.setState({ asking: false, disclosurePrompt: null });
-    if (!o) return;
+    if (!o || !shown) return;
     Promise.resolve()
-      .then(() => (shown ? o.disclosure.accept(shown) : o.disclosure.accept()))
+      .then(() => o.disclosure.accept(shown))
       .then(
         () => { if (current(o)) void o.call.start(); },
         () => { if (current(o)) useVoiceCallStore.setState({ disclosureError: "Voice couldn't save your answer. Try again." }); },

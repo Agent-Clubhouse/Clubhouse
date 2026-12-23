@@ -58,7 +58,6 @@ beforeEach(() => {
     prepare: vi.fn(async () => ({ ok: true })),
     micStatus: vi.fn(async () => 'granted'),
     isDisclosureAccepted: vi.fn(async () => true),
-    getDisclosurePrompt: undefined,
     onFlagChanged: () => () => undefined,
   };
   w.clubhouse.voiceRemote = {

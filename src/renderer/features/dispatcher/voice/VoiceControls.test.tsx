@@ -24,7 +24,7 @@ import { CosmicIndicatorV3 } from './indicator/CallIndicator';
 import { VoiceCallPill } from './VoiceCallPill';
 import type { LevelContext, LevelMeterDeps } from './useAudioLevel';
 import { resetVoiceCallStoreForTests, useVoiceCallStore, voiceCall } from './voiceCallStore';
-import { FAKE_ANSWER, FAKE_OFFER, FakePeer, FakeStream } from './__tests__/voice-fakes';
+import { FAKE_ANSWER, FAKE_OFFER, FakePeer, FakeStream, fakeDisclosurePrompt } from './__tests__/voice-fakes';
 
 const CHAT = 'disp_chat';
 const streams: FakeStream[] = [];
@@ -37,7 +37,7 @@ const flagListeners = new Set<(enabled: boolean) => void>();
 const wordsListeners = new Set<(changed: VoiceTranscriptChanged) => void>();
 let flag = true;
 let disclosureAccepted = true;
-const isDisclosureAccepted = vi.fn(async () => disclosureAccepted);
+const getDisclosurePrompt = vi.fn(async () => fakeDisclosurePrompt(disclosureAccepted));
 const acceptDisclosure = vi.fn(async () => { disclosureAccepted = true; });
 const prepare = vi.fn(async (): Promise<VoicePrepareResult> => ({ ok: true }));
 let usageToday: unknown = { minutes: 12.4, dollars: 0.5 };
@@ -58,7 +58,7 @@ function install() {
     ...w.clubhouse,
     app: { ...(w.clubhouse?.app as object), getExperimentalSettings: vi.fn(async () => ({ [VOICE_DISPATCHER_FLAG]: flag })) },
     voice: {
-      checkKeyAgain: vi.fn(), startSession, stopSession, isDisclosureAccepted, acceptDisclosure, prepare, getUsage,
+      checkKeyAgain: vi.fn(), startSession, stopSession, getDisclosurePrompt, acceptDisclosure, prepare, getUsage,
       onSessionEnded: (l: (e: VoiceSessionEnded) => void) => { ended.add(l); return () => { ended.delete(l); }; },
       onFlagChanged: (l: (enabled: boolean) => void) => { flagListeners.add(l); return () => { flagListeners.delete(l); }; },
       onTranscriptChanged: (l: (changed: VoiceTranscriptChanged) => void) => { wordsListeners.add(l); return () => { wordsListeners.delete(l); }; },
@@ -148,7 +148,7 @@ beforeEach(() => {
   getUserMedia.mockClear();
   startSession.mockClear();
   stopSession.mockClear();
-  isDisclosureAccepted.mockClear();
+  getDisclosurePrompt.mockClear();
   acceptDisclosure.mockReset();
   acceptDisclosure.mockImplementation(async () => { disclosureAccepted = true; });
   prepare.mockReset();
@@ -418,6 +418,8 @@ describe('the disclosure', () => {
     fireEvent.click(screen.getByTestId('voice-disclosure-accept'));
     await waitFor(() => expect(overlay()).toHaveAttribute('data-status', 'active'));
     expect(acceptDisclosure).toHaveBeenCalledTimes(1);
+    // Main checks that this is the text the person was shown.
+    expect(acceptDisclosure).toHaveBeenCalledWith(expect.objectContaining({ noticeHash: '0'.repeat(64), session: 'vdc_test_session' }));
     expect(disclosure()).toBeNull();
   });
 
@@ -432,11 +434,12 @@ describe('the disclosure', () => {
     expect(acceptDisclosure).not.toHaveBeenCalled();
   });
 
-  it('a failed read of the answer shows the disclosure instead of starting', async () => {
-    isDisclosureAccepted.mockRejectedValueOnce(new Error('no preload'));
+  it('a failed read of the answer says so instead of starting', async () => {
+    getDisclosurePrompt.mockRejectedValueOnce(new Error('no preload'));
     render(<App />);
     fireEvent.click(await screen.findByTestId('voice-call-button'));
-    expect(await screen.findByTestId('voice-disclosure')).toBeInTheDocument();
+    await waitFor(() => expect(useVoiceCallStore.getState().disclosureError).toBe("Voice couldn't load the disclosure for this provider. Try again."));
+    expect(disclosure()).toBeNull();
     expect(getUserMedia).not.toHaveBeenCalled();
   });
 

@@ -744,7 +744,6 @@ describe('voiceCallStore disclosure error and unconfigured Azure state', () => {
     const main = fakeMain();
     const accept = vi.fn(async () => undefined);
     const detach = attachVoiceCall(main.deps, {
-      isAccepted: async () => false,
       getPrompt: async () => { throw new Error('ipc down'); },
       accept,
     });
@@ -761,7 +760,6 @@ describe('voiceCallStore disclosure error and unconfigured Azure state', () => {
     resetVoiceCallStoreForTests();
     const main = fakeMain();
     const detach = attachVoiceCall(main.deps, {
-      isAccepted: async () => false,
       getPrompt: async () => ({
         accepted: false,
         provider: 'azure-voice-live',

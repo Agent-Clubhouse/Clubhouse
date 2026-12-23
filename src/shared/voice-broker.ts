@@ -16,6 +16,7 @@
  * Every refusal is a fixed code with fixed text, and every event carries text
  * only: never SDP, a key, a provider token or a provider's error text.
  */
+import { closedRecord, matching, oneOf, optional, whole, type Checked } from './shapes';
 import { VOICE_OFFER_MAX_CHARS } from './voice';
 
 /** Longest offer SDP the phone may send. The same limit as the desktop window's. */
@@ -76,87 +77,60 @@ export interface VoiceBrokerRenegotiateAnswer {
 }
 
 /**
- * Why a request was refused. The first six are the agreed contract, then
- * session_gone and renegotiate_unsupported from its second round; the rest
- * are added with fixed text where a refusal needed its own code.
+ * Why a request was refused, and the fixed text for it: nothing else is ever
+ * sent with one. The first six are the agreed contract, then session_gone and
+ * renegotiate_unsupported from its second round; the rest are added with fixed
+ * text where a refusal needed its own code.
  */
-export const VOICE_BROKER_REFUSAL_CODES = [
-  'voice_off',
-  'key_missing',
-  'disclosure_required',
-  'busy',
-  'rate_limited',
-  'not_paired',
-  /** No live session with that id for this device and pairing (or a resume of one that can't be resumed). */
-  'session_gone',
-  /** The backend can't renegotiate media on an existing session; start a new one with resumeOf. */
-  'renegotiate_unsupported',
-  /** That session was already resumed, or its chain has had as many resumes as it may. Start a new call. */
-  'resume_refused',
-  /** Paired, but the device has no grant to use voice. */
-  'not_allowed',
-  /** The body was not the expected shape, or a field was out of bounds. */
-  'bad_request',
-  /** This clientSessionId already started a session. */
-  'replayed',
-  /** The Mac's Dispatcher is off, or its chat isn't running. */
-  'dispatcher_off',
-  /** The backend refused or failed. Its own text is never passed on. */
-  'failed',
-  /**
-   * This computer's voice provider can't take calls from other devices (a desktop-only provider such as Azure
-   * Voice Live). Sent only to a caller that opted in with the `provider_reason` capability; any other caller
-   * gets `failed`, as before.
-   */
-  'provider_unsupported_for_paired_calls',
-  /** A transcript cursor that expired (or wasn't this caller's). Start the transcript again without one. */
-  'cursor_expired',
-  /** A leg of a group call (a start with `group`, from an older computer): this version has no group calls. */
-  'group_calls_off',
-] as const;
-export type VoiceBrokerRefusalCode = (typeof VOICE_BROKER_REFUSAL_CODES)[number];
-
-/** The fixed text for each refusal. Nothing else is ever sent with one. */
-export const VOICE_BROKER_REFUSAL_TEXT: Readonly<Record<VoiceBrokerRefusalCode, string>> = Object.freeze({
+export const VOICE_BROKER_REFUSAL_TEXT = Object.freeze({
   voice_off: 'Voice is turned off on this computer.',
   key_missing: 'This computer has no voice key set.',
   disclosure_required: 'Read and accept how voice works before starting it.',
   busy: 'Voice is already on.',
   rate_limited: 'Too many voice starts. Wait a minute and try again.',
   not_paired: 'This device is not paired with this computer.',
+  /** No live session with that id for this device and pairing (or a resume of one that can't be resumed). */
   session_gone: 'That voice session is no longer on.',
+  /** The backend can't renegotiate media on an existing session; start a new one with resumeOf. */
   renegotiate_unsupported: 'This voice service cannot switch networks mid-call. Start the call again.',
+  /** That session was already resumed, or its chain has had as many resumes as it may. Start a new call. */
   resume_refused: 'That voice call cannot be picked up again. Start a new call.',
+  /** Paired, but the device has no grant to use voice. */
   not_allowed: 'This device is not allowed to use voice on this computer.',
+  /** The body was not the expected shape, or a field was out of bounds. */
   bad_request: 'The voice request was not valid.',
+  /** This clientSessionId already started a session. */
   replayed: 'That voice start was already used.',
+  /** The Mac's Dispatcher is off, or its chat isn't running. */
   dispatcher_off: 'Turn on the Dispatcher on this computer to talk with it.',
+  /** The backend refused or failed. Its own text is never passed on. */
   failed: "Voice couldn't start.",
+  /**
+   * This computer's voice provider can't take calls from other devices (a desktop-only provider such as Azure
+   * Voice Live). Sent only to a caller that opted in with the `provider_reason` capability; any other caller
+   * gets `failed`, as before.
+   */
   provider_unsupported_for_paired_calls: "This computer's voice provider can't take calls from other devices.",
+  /** A transcript cursor that expired (or wasn't this caller's). Start the transcript again without one. */
   cursor_expired: 'That transcript page expired. Read the transcript again from the start.',
+  /** A leg of a group call (a start with `group`, from an older computer): this version has no group calls. */
   group_calls_off: 'Group calls are turned off on this computer.',
 });
+export type VoiceBrokerRefusalCode = keyof typeof VOICE_BROKER_REFUSAL_TEXT;
+export const VOICE_BROKER_REFUSAL_CODES = Object.keys(VOICE_BROKER_REFUSAL_TEXT) as readonly VoiceBrokerRefusalCode[];
 
-/** The HTTP status for each refusal. */
-export const VOICE_BROKER_REFUSAL_STATUS: Readonly<Record<VoiceBrokerRefusalCode, number>> = Object.freeze({
-  voice_off: 409,
-  key_missing: 409,
+/** The HTTP status for each refusal that isn't a 409. */
+const REFUSAL_STATUS: Partial<Record<VoiceBrokerRefusalCode, number>> = {
   disclosure_required: 412,
-  busy: 409,
   rate_limited: 429,
   not_paired: 401,
   session_gone: 410,
   renegotiate_unsupported: 501,
-  resume_refused: 409,
   not_allowed: 403,
   bad_request: 400,
-  replayed: 409,
-  dispatcher_off: 409,
   failed: 502,
-  provider_unsupported_for_paired_calls: 409,
   cursor_expired: 410,
-  group_calls_off: 409,
-});
+};
 
 /**
  * Why a resume was refused, for the phone's logs only, from this fixed set.
@@ -208,7 +182,7 @@ export function voiceBrokerRefusal(
   extra: { retryAfter?: number; reason?: VoiceBrokerResumeReason } = {},
 ): { status: number; body: VoiceBrokerRefusal } {
   return {
-    status: VOICE_BROKER_REFUSAL_STATUS[code],
+    status: REFUSAL_STATUS[code] ?? 409,
     body: {
       code,
       message: VOICE_BROKER_REFUSAL_TEXT[code],
@@ -420,28 +394,16 @@ export const VOICE_BROKER_HEARTBEAT_SEQ_MAX = 2_147_483_647;
  * resume has a new sessionId, so its seq starts again at 1. The host counts
  * a frame only if its seq is greater than the last one it counted for that
  * session (gaps are fine); a repeated or older seq is ignored.
+ *
+ * Shape only: the host also checks the binding.
  */
-export interface VoiceBrokerHeartbeat {
-  type: 'voice.heartbeat';
-  sessionId: string;
-  seq: number;
+export const isVoiceBrokerHeartbeat = closedRecord({
+  type: oneOf('voice.heartbeat'), sessionId: matching(VOICE_BROKER_SESSION_ID), seq: whole(1, VOICE_BROKER_HEARTBEAT_SEQ_MAX),
   /**
    * The answer to voice.ending: the caller's playback of the goodbye
    * finished. Sent at once, as an extra beat with the next seq, at most once
    * per session. Left out otherwise: only `true` is well-formed.
    */
-  playbackDrained?: true;
-}
-
-/** Whether a value is a well-formed heartbeat frame (shape only; the host also checks the binding). */
-export function isVoiceBrokerHeartbeat(value: unknown): value is VoiceBrokerHeartbeat {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const v = value as Record<string, unknown>;
-  const keys = Object.keys(v);
-  const drained = keys.includes('playbackDrained');
-  if (keys.length !== (drained ? 4 : 3) || !keys.includes('type') || !keys.includes('sessionId') || !keys.includes('seq')) return false;
-  if (drained && v.playbackDrained !== true) return false;
-  return v.type === 'voice.heartbeat'
-    && typeof v.sessionId === 'string' && VOICE_BROKER_SESSION_ID.test(v.sessionId)
-    && typeof v.seq === 'number' && Number.isInteger(v.seq) && v.seq >= 1 && v.seq <= VOICE_BROKER_HEARTBEAT_SEQ_MAX;
-}
+  playbackDrained: optional(oneOf(true)),
+});
+export type VoiceBrokerHeartbeat = Checked<typeof isVoiceBrokerHeartbeat>;
