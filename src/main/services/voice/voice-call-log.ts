@@ -89,7 +89,8 @@ const MAX_HANDOFF_OPEN_REQUESTS = 20;
 const MAX_HANDOFF_UNSPOKEN_ITEMS = 10;
 const MAX_HANDOFF_UNSPOKEN_ITEM_CHARS = 400;
 
-function sanitizeRequestIds(ids: readonly string[] | undefined): string[] {
+/** The request ids that are safe to show an agent, each once and bounded. */
+export function sanitizeRequestIds(ids: readonly string[] | undefined): string[] {
   if (!Array.isArray(ids) || !ids.length) return [];
   const seen = new Set<string>();
   const out: string[] = [];
@@ -103,7 +104,8 @@ function sanitizeRequestIds(ids: readonly string[] | undefined): string[] {
   return out;
 }
 
-function redactUnspokenItems(items: readonly string[] | undefined, red: (text: string) => string): string[] {
+/** Unspoken updates redacted, each on one line, and bounded. */
+export function redactUnspokenItems(items: readonly string[] | undefined, red: (text: string) => string = redactTranscriptText): string[] {
   if (!Array.isArray(items) || !items.length) return [];
   const out: string[] = [];
   for (const raw of items) {

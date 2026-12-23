@@ -68,7 +68,7 @@ function v3Harness(stream: (ms: number) => CallFrame, opts: { arc?: () => void; 
     requestFrame: (cb) => { const n = id++; pending.set(n, cb); return n; },
     cancelFrame: (n) => { pending.delete(n); },
     measure: () => scene,
-    draw: (s, clock, _bars, p) => {
+    draw: (s, clock, p) => {
       draws++;
       morph = stepMorphState(morph, clock);
       drawFrameV3(ctx, s, clock, p, null, null, morph.weights, morph.ringPhase);

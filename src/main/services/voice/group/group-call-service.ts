@@ -212,12 +212,9 @@ let adoptingLocalBridge = false;
 setGroupVoiceBusy(() => localBridgeCount > 0 || adoptingLocalBridge);
 
 function localBridge(session: VoiceBackendSession, screen?: GroupDelegationScreen): GroupLegBridge {
-  const backend = selectedVoiceBackend();
   // No consent, endCall or call options: a group leg never answers an approval and keeps no call log.
   // The screen (ruling 6) judges each delegation on the words the bridge took when it arrived.
   const bridge = new VoiceDispatcherBridge(session, createDispatcherPort(), {
-    supportsAnnounce: backend.info.supportsAnnounce,
-    supportsCancelSpeech: backend.info.supportsCancelSpeech,
     ...(screen ? { screen } : {}),
   });
   localBridgeCount++;

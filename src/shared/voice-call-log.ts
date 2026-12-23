@@ -48,26 +48,6 @@ export interface VoiceCallFinished {
   cardMessageId: string | null;
 }
 
-/**
- * The summary card's body: a host-owned Dispatcher chat message of kind
- * 'voice_call_summary'. It reaches a phone or a remote desktop through
- * normal chat sync; "View transcript" uses the broker's summary and
- * transcript reads.
- */
-export interface VoiceCallSummaryCard {
-  kind: 'voice_call_summary';
-  sessionId: string;
-  startedAt: string;
-  endedAt: string;
-  durationMs: number;
-  /** Short text; absent while pending. */
-  summary?: string;
-  status: VoiceCallSummaryStatus;
-  transcriptRef: { sessionId: string };
-  /** The memory page, `calls/<page>`, once written. */
-  memoryPage?: string;
-}
-
 export interface VoiceCallLog {
   /**
    * A call started. `chainId` is the first session of a resume chain (the

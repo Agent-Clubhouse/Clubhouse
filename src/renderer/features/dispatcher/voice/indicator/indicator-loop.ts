@@ -13,17 +13,14 @@
  * (which would also make resize / visibility changes unable to restart it).
  * The first failure per loop goes to `onFrameError`; later ones are dropped.
  */
-import { createClock, isIndicatorState, stepClock, suspendClock, waveAmplitude, type IndicatorClock, type IndicatorProps } from './indicator-state';
-import { barTargets, emptyBars, stepBars, type Bars } from './indicator-field';
+import { createClock, isIndicatorState, stepClock, suspendClock, type IndicatorClock, type IndicatorProps } from './indicator-state';
 
-export interface LoopScene { layout: { bars: number }; profile: number[] }
-
-export interface LoopHost<S extends LoopScene> {
+export interface LoopHost<S extends object> {
   requestFrame(cb: (now: number) => void): number;
   cancelFrame(id: number): void;
   /** Measure the box, size the backing store, and return the scene, or null when it is too small to draw. */
   measure(): S | null;
-  draw(scene: S, clock: IndicatorClock, bars: Bars, p: IndicatorProps): void;
+  draw(scene: S, clock: IndicatorClock, p: IndicatorProps): void;
   /** The current props, with the level already resolved for this frame. */
   props(): IndicatorProps;
   /** A frame threw. Called once per loop (the first failure); the loop keeps running either way. */
@@ -40,11 +37,10 @@ export interface IndicatorLoop {
   readonly clock: IndicatorClock;
 }
 
-export function createIndicatorLoop<S extends LoopScene>(host: LoopHost<S>): IndicatorLoop {
+export function createIndicatorLoop<S extends object>(host: LoopHost<S>): IndicatorLoop {
   const first = safeProps(host.props());
   let clock: IndicatorClock = createClock(first.state, first.reducedMotion);
   let scene: S | null = null;
-  let bars: Bars = emptyBars(9);
   let frame = 0;
   let running = false;
   let hidden = false;
@@ -57,10 +53,8 @@ export function createIndicatorLoop<S extends LoopScene>(host: LoopHost<S>): Ind
     const next = stepClock(clock, now, p);
     // A frame Reduce Motion skips: nothing moves and nothing is drawn.
     if (next !== clock && scene) {
-      const realDt = next.realClock - clock.realClock;
       clock = next;
-      bars = stepBars(bars, barTargets(p.state, waveAmplitude(clock, p), scene.profile, clock), realDt, p.state === 'listen' && p.muted);
-      host.draw(scene, clock, bars, p);
+      host.draw(scene, clock, p);
     }
   };
   /** The one frame that may run: a callback from an older request (cancelled or not) is ignored. Never more than one is pending. */
@@ -102,7 +96,6 @@ export function createIndicatorLoop<S extends LoopScene>(host: LoopHost<S>): Ind
     resize() {
       if (disposed) return;
       scene = host.measure();
-      if (scene && bars.heights.length !== scene.layout.bars) bars = emptyBars(scene.layout.bars);
       sync();
     },
     setHidden(h) { hidden = h; sync(); },

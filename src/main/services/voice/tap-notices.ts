@@ -76,9 +76,6 @@ export class TapNotices {
     return first && this.told.has(first.key) && first.line.length <= room ? first.line : fallback;
   }
 
-  /** A refused line needs no keeping: what wasn't sent is still not told. */
-  deferLine(_line: string): void {}
-
   pendingCount(): number {
     return this.fresh().length;
   }

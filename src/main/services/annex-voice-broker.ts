@@ -227,7 +227,7 @@ export interface AnnexVoiceBrokerDeps {
    */
   reservation?: { reserveCall(): (() => void) | null; callReserved(): boolean; sampleReserved(): boolean };
   createBridge?: (
-    session: VoiceBackendSession, port: VoiceDispatcherPort, backend: VoiceBackend,
+    session: VoiceBackendSession, port: VoiceDispatcherPort,
     /**
      * The bridge offers every delegation here first; true means it was a hang-up and goes no further,
      * and a string is the request to send on instead (voice-end-call.ts).
@@ -599,23 +599,6 @@ function cut(text: string, max: number): string {
   return text.slice(0, high >= 0xd800 && high <= 0xdbff ? max - 1 : max);
 }
 
-/**
- * A paired device's call bridge options: what the backend can do, and nothing else. There is no
- * consent arbiter, so a call from a paired device never takes voice approvals or answers a
- * Needs-you item; what is waiting is only described (TapNotices).
- */
-export function brokerBridgeOptions(backend: Pick<VoiceBackend, 'info'>): {
-  supportsAnnounce: boolean;
-  supportsCancelSpeech: boolean;
-  neutralHostLabel: string;
-} {
-  return {
-    supportsAnnounce: backend.info.supportsAnnounce,
-    supportsCancelSpeech: backend.info.supportsCancelSpeech,
-    neutralHostLabel: 'your other computer',
-  };
-}
-
 export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBroker {
   const limits: VoiceBrokerLimits = { ...VOICE_BROKER_LIMITS, ...deps.limits };
   const logTo = deps.log ?? appLog;
@@ -655,10 +638,12 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
   const redact = deps.redact ?? redactSecretValues;
   /** Signs transcript cursors. New each launch, so a cursor never outlives the process. */
   const cursorKey = randomBytes(32);
-  const createBridge = deps.createBridge ?? ((session, port, backend, endCall, screen): BrokerBridge => {
+  const createBridge = deps.createBridge ?? ((session, port, endCall, screen): BrokerBridge => {
+    // No consent arbiter: a call from a paired device never takes voice approvals or answers a
+    // Needs-you item; what is waiting is only described.
     const notices = new TapNotices(port);
     const bridge = new VoiceDispatcherBridge(session, port, {
-      ...brokerBridgeOptions(backend), consent: notices, consentDelivery: notices, endCall, ...(screen ? { screen } : {}),
+      neutralHostLabel: 'your other computer', consent: notices, consentDelivery: notices, endCall, ...(screen ? { screen } : {}),
     });
     return {
       get pending() { return bridge.pending; },
@@ -1210,9 +1195,9 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       // Every ending stops it, so a late or stray playbackDrained does nothing.
       call.offs.push(() => endCall.stop());
       // A group leg can't hang the call up by voice: the person ends it on the hosting computer.
-      // §21: with the offer on, the bridge's answers and announcements reach the session through the offer watch.
+      // §21: with the offer on, the bridge's answers reach the session through the offer watch.
       call.bridge = createBridge(
-        call.offerWatch ? watchedSession(live, call.offerWatch) : live, port, liveBackend, call.group ? () => false : (id, request) => endCall.delegated(id, request),
+        call.offerWatch ? watchedSession(live, call.offerWatch) : live, port, call.group ? () => false : (id, request) => endCall.delegated(id, request),
         call.group ? (id, words) => askHost(call, live, id, words.length) : undefined,
       );
       // An ended leg's waiting delegations are declined (nothing is said: the session is gone).
@@ -1433,12 +1418,10 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
 
   /**
    * §21: the session as a group leg's bridge sees it when the offer is on:
-   * the same session, but each answer or announcement it takes is told to
-   * the offer watch as it is handed over, with the offered delegation's
-   * final answer named.
+   * the same session, but each answer it takes is told to the offer watch as
+   * it is handed over, with the offered delegation's final answer named.
    */
   function watchedSession(session: VoiceBackendSession, watch: GroupOfferWatch): VoiceBackendSession {
-    const announce = session.announce;
     return {
       get id() { return session.id; },
       get answerSdp() { return session.answerSdp; },
@@ -1450,14 +1433,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
         session.answer(delegationId, text, kind);
         watch.handedOver('spoken', options?.offer && kind === 'final' ? delegationId : undefined);
       },
-      ...(announce && {
-        announce: (text: string) => {
-          announce.call(session, text);
-          watch.handedOver('spoken');
-        },
-      }),
       ...(session.promptStart && { promptStart: (instruction: string, spoken?: string) => session.promptStart?.(instruction, spoken) }),
-      ...(session.cancelSpeech && { cancelSpeech: () => session.cancelSpeech?.() }),
       ...(session.updateInstructions && { updateInstructions: (text: string) => session.updateInstructions?.(text) === true }),
       ...(session.relayContext && { relayContext: (text: string) => session.relayContext?.(text) === true }),
       ...(session.cueContext && { cueContext: (text: string) => session.cueContext?.(text) === true }),

@@ -17,12 +17,12 @@ vi.mock('../voice/voice-backends', () => ({ selectedVoiceBackend: () => { throw 
 
 import { GPT_LIVE_DESCRIPTOR } from '../../../shared/voice';
 import type { VoiceBrokerCaller } from '../../../shared/voice-broker';
-import type { VoiceCallSummaryCard, VoiceCallTurn } from '../../../shared/voice-call-log';
+import type { VoiceCallTurn } from '../../../shared/voice-call-log';
 import { createAnnexVoiceBroker } from '../annex-voice-broker';
 import type { VoiceCallLog as StoredCallLog } from '../voice/voice-call-log';
 import { _setCallLogDepsForTesting, storeCallLog, type CallSummarizer } from './dispatcher-voice-call-log';
 import { renderTranscriptLines } from './dispatcher-memory-calls';
-import { createBrokerCallLog, type BrokerCallLogDeps, type VoiceCallCardPort } from './voice-broker-call-log';
+import { createBrokerCallLog, type BrokerCallLogDeps } from './voice-broker-call-log';
 
 const PHONE: VoiceBrokerCaller = { deviceId: 'phone-a', pairingIncarnation: 'pair-1' };
 const OTHER: VoiceBrokerCaller = { deviceId: 'phone-b', pairingIncarnation: 'pair-9' };
@@ -54,16 +54,6 @@ function fakeStore(opts: { status?: 'written' | 'pending' | 'unavailable'; summa
   });
   const read = vi.fn<BrokerCallLogDeps['read']>(async (page) => pages.get(page) ?? null);
   return { store, read, writes, pages, settle: () => release() };
-}
-
-function fakeCard() {
-  const posted: VoiceCallSummaryCard[] = [];
-  const updated: Array<{ id: string; card: VoiceCallSummaryCard }> = [];
-  const port: VoiceCallCardPort = {
-    post: vi.fn(async (card) => { posted.push(card); return 'msg-1'; }),
-    update: vi.fn(async (id, card) => { updated.push({ id, card }); }),
-  };
-  return { port, posted, updated };
 }
 
 async function begun(log = createBrokerCallLog({})) {
@@ -124,6 +114,18 @@ describe('the broker call log over the Dispatcher call log', () => {
     expect(s.read).toHaveBeenCalled();
   });
 
+  it('reads a summary written later from the page', async () => {
+    // The summary helper couldn't run: the page stays pending for memory upkeep.
+    const s = fakeStore({ status: 'pending', summary: 'Summary pending.' });
+    const log = await begun(createBrokerCallLog({ store: s.store, read: s.read }));
+    await log.append(ID, turn('person', 'hello'));
+    s.settle();
+    expect(await log.finish(ID, { endedAt: ENDED, endReason: 'hangup' })).toEqual({ status: 'pending', cardMessageId: null });
+    expect((await log.record(ID))?.status).toBe('pending');
+    s.pages.set(`calls/${ID}.md`, { ...s.pages.get(`calls/${ID}.md`)!, status: 'written', summaryText: 'Written at upkeep.' });
+    expect(await log.record(ID)).toMatchObject({ status: 'written', summary: 'Written at upkeep.' });
+  });
+
   it('reads a call whose page was retired into the archive as unknown', async () => {
     const s = fakeStore();
     const log = await begun(createBrokerCallLog({ store: s.store, read: s.read }));
@@ -173,67 +175,6 @@ describe('the broker call log over the Dispatcher call log', () => {
     expect(await log.record(id(1))).toBeNull();
     expect(await log.record(id(2))).not.toBeNull();
     expect(await log.record(id(3))).not.toBeNull();
-  });
-});
-
-describe('the summary card through a card port', () => {
-  it('posts exactly one card, pending, then updates that same message in place', async () => {
-    const s = fakeStore();
-    const c = fakeCard();
-    const log = await begun(createBrokerCallLog({ store: s.store, read: s.read, card: c.port }));
-    await log.append(ID, turn('person', 'hello'));
-    const a = log.finish(ID, { endedAt: ENDED, endReason: 'hangup' });
-    const b = log.finish(ID, { endedAt: ENDED, endReason: 'hangup' });
-    await vi.waitFor(() => expect(c.posted).toHaveLength(1));
-    expect(c.posted[0]).toEqual({
-      kind: 'voice_call_summary', sessionId: ID, startedAt: STARTED, endedAt: ENDED, durationMs: 180_000,
-      status: 'pending', transcriptRef: { sessionId: ID }, memoryPage: `calls/${ID}.md`,
-    });
-    s.settle();
-    expect(await a).toEqual({ status: 'written', cardMessageId: 'msg-1' });
-    expect(await b).toEqual({ status: 'written', cardMessageId: 'msg-1' });
-    await log.record(ID);
-    expect(c.port.post).toHaveBeenCalledTimes(1);
-    expect(c.updated).toEqual([{ id: 'msg-1', card: { ...c.posted[0], status: 'written', summary: 'Asked about checkout.' } }]);
-  });
-
-  it('brings the card up to date when the summary is written later, still in place', async () => {
-    // The summary helper couldn't run: the page stays pending for memory upkeep.
-    const s = fakeStore({ status: 'pending', summary: 'Summary pending.' });
-    const c = fakeCard();
-    const log = await begun(createBrokerCallLog({ store: s.store, read: s.read, card: c.port }));
-    await log.append(ID, turn('person', 'hello'));
-    s.settle();
-    expect(await log.finish(ID, { endedAt: ENDED, endReason: 'hangup' })).toEqual({ status: 'pending', cardMessageId: 'msg-1' });
-    expect(c.updated).toEqual([]);
-    expect((await log.record(ID))?.status).toBe('pending');
-    // Upkeep later writes it; the next read brings the same card up to date, once.
-    s.pages.set(`calls/${ID}.md`, { ...s.pages.get(`calls/${ID}.md`)!, status: 'written', summaryText: 'Written at upkeep.' });
-    expect(await log.record(ID)).toMatchObject({ status: 'written', summary: 'Written at upkeep.' });
-    await log.record(ID);
-    await vi.waitFor(() => expect(c.updated).toHaveLength(1));
-    expect(c.port.post).toHaveBeenCalledTimes(1);
-    expect(c.updated[0]).toMatchObject({ id: 'msg-1', card: { status: 'written', summary: 'Written at upkeep.' } });
-  });
-
-  it('never posts a second card when the first post fails', async () => {
-    const s = fakeStore();
-    const port: VoiceCallCardPort = { post: vi.fn(async () => { throw new Error('chat closed'); }), update: vi.fn(async () => undefined) };
-    const log = await begun(createBrokerCallLog({ store: s.store, read: s.read, card: port }));
-    await log.append(ID, turn('person', 'hello'));
-    s.settle();
-    expect(await log.finish(ID, { endedAt: ENDED, endReason: 'hangup' })).toEqual({ status: 'written', cardMessageId: null });
-    await log.record(ID);
-    expect(port.post).toHaveBeenCalledTimes(1);
-    expect(port.update).not.toHaveBeenCalled();
-  });
-
-  it('posts no card by default (the Dispatcher\'s call log posts its own)', async () => {
-    const s = fakeStore();
-    const log = await begun(createBrokerCallLog({ store: s.store, read: s.read }));
-    await log.append(ID, turn('person', 'hello'));
-    s.settle();
-    expect((await log.finish(ID, { endedAt: ENDED, endReason: 'hangup' })).cardMessageId).toBeNull();
   });
 });
 

@@ -79,7 +79,7 @@ import { _resetGrantRequestsForTesting, listGrantRequests, recordGrantRequest, w
 import { _resetDisposeRequestsForTesting, listDisposeRequests, recordDisposeRequest } from './helper-dispose-requests';
 import { _resetStartRequestsForTesting, listStartRequests, recordStartRequest } from './helper-start-requests';
 import { VOICE_ANSWER_MAX_CHARS } from './voice/backend';
-import { FAKE_ANNOUNCING_VOICE_INFO, FAKE_VOICE_INFO, FakeVoiceSession, fakeVoiceBackend } from './voice/__tests__/fake-voice-backend';
+import { FakeVoiceSession, fakeVoiceBackend } from './voice/__tests__/fake-voice-backend';
 
 type Runtime = (typeof state.runtimes)[number] & { respond: ReturnType<typeof vi.fn>; answer: ReturnType<typeof vi.fn> };
 const PHONE = { deviceId: 'phone-a', pairingIncarnation: 'pair-1' };
@@ -93,7 +93,7 @@ function runtime(agentId: string): Runtime {
   return made;
 }
 
-async function call(announce = true) {
+async function call() {
   const session = new FakeVoiceSession();
   // Ensure the Controller runtime is registered for direct voice delegations (#5929).
   if (!state.runtimes.some((r) => r.agentId === 'controller')) runtime('controller');
@@ -106,7 +106,7 @@ async function call(announce = true) {
       begin: async () => undefined, append: async () => undefined, record: async () => null, turns: async () => null,
       finish: async () => ({ status: 'written', cardMessageId: null }),
     },
-    backend: { ...fakeVoiceBackend(async () => session), info: announce ? FAKE_ANNOUNCING_VOICE_INFO : FAKE_VOICE_INFO },
+    backend: fakeVoiceBackend(async () => session),
     hasKey: () => true,
     desktopVoiceBusy: () => false,
     registerBusy: () => undefined,
@@ -118,8 +118,10 @@ async function call(announce = true) {
   await flush();
   const sessionId = (started.body as { sessionId: string }).sessionId;
   const attention = () => events.filter((e) => e.type === 'voice.attention');
-  const speech = () => [...session.announced, ...session.answers.map((a) => a.text)].join(' ');
-  return { session, sessionId, attention, speech };
+  const speech = () => session.answers.map((a) => a.text).join(' ');
+  /** The person asks something, which gives the voice its next line. */
+  const ask = async (id = 'd1') => { session.hear('what needs me'); session.delegate(id); await flush(); };
+  return { session, sessionId, attention, speech, ask };
 }
 
 function chatEvent(agentId: string, type: string): void {
@@ -177,7 +179,7 @@ describe('paired-device call: what waits on the person', () => {
   it("raises a notice for another agent's approval, a Dispatcher prompt and a question", async () => {
     const other = runtime('piper');
     const chat = runtime('chat');
-    const { sessionId, attention, speech } = await call();
+    const { sessionId, attention, speech, ask } = await call();
     other.requests = [permission('p-other', 'Bash', { command: 'npm test' })];
     chatEvent('piper', 'permission_request');
     await flush();
@@ -192,6 +194,7 @@ describe('paired-device call: what waits on the person', () => {
       { type: 'voice.attention', sessionId, kind: 'approval', agentId: 'chat', requestId: 'p-chat', cardKind: 'chat_permission' },
       { type: 'voice.attention', sessionId, kind: 'approval', agentId: 'piper', requestId: 'q-1', cardKind: 'chat_question' },
     ]);
+    await ask();
     // A command a desktop call could ask a spoken yes for is only described here.
     expect(speech()).toContain(`Piper in Workshop is waiting for approval to run a command.`);
     expect(speech()).toContain(TAP);
@@ -212,10 +215,11 @@ describe('paired-device call: what waits on the person', () => {
       });
     }, 'Piper in Workshop is waiting for approval to remove'],
   ])('names the card and says what %s is, never the computer', async (_name, cardKind, add, line) => {
-    const { attention, speech } = await call();
+    const { attention, speech, ask } = await call();
     add();
     await flush();
     expect(attention()).toEqual([expect.objectContaining({ kind: 'approval', agentId: 'piper', cardKind, requestId: expect.any(String) })]);
+    await ask();
     expect(speech()).toContain(line);
     expect(speech()).toContain('A spoken yes cannot approve it.');
     expect(speech()).not.toContain('Studio');
@@ -223,29 +227,28 @@ describe('paired-device call: what waits on the person', () => {
     expect(speech()).not.toMatch(/SECRET|secret-command/);
   });
 
-  it('says it with its next line on a backend that cannot speak unprompted', async () => {
-    const { session, speech } = await call(false);
+  it('says it with its next line, never unprompted', async () => {
+    const { session, speech, ask } = await call();
     grant('piper');
     await flush();
     expect(speech()).toBe('');
-    session.hear('what needs me');
-    session.delegate('d1');
-    await flush();
+    await ask();
     expect(session.linesFor('d1').join(' ')).toContain('delete the agents in the review');
     expect(session.linesFor('d1').join(' ')).toContain(TAP);
   });
 
   it('never takes a spoken yes: nothing is answered and every request still waits', async () => {
     const chat = runtime('chat');
-    const { session } = await call();
+    const { session, ask } = await call();
     chat.requests = [permission('p-chat', 'Bash', { command: 'npm test' })];
     chat.questions = ['q-1'];
     chatEvent('chat', 'permission_request');
     grant('chat');
     void createPermission('piper', 'Bash');
     await flush();
+    await ask('d-asked');
     for (const [i, words] of ['yes', 'yes, allow it', 'go ahead and approve it'].entries()) {
-      session.say(session.announced.join(' '));
+      session.say(session.answers.map((a) => a.text).join(' '));
       session.hear(words);
       session.delegate(`d${i}`);
       await flush();
@@ -259,25 +262,23 @@ describe('paired-device call: what waits on the person', () => {
     expect(listDisposeRequests()).toEqual([]);
   });
 
-  it.each([false, true])('tells every request when together they are longer than one answer holds (announce=%s)', async (announce) => {
+  it('tells every request when together they are longer than one answer holds', async () => {
     for (let i = 0; i < 12; i++) void createPermission('piper', 'Bash');
     for (let i = 0; i < 8; i++) {
       const other = runtime(`other-${i}`);
       other.requests = [permission(`p-${i}`, 'Bash', { command: 'npm test' })];
     }
-    const { session } = await call(announce);
+    const { session, ask } = await call();
     await flush();
     // What reaches the provider: GPT-Live cuts each answer here.
-    const heard = () => [...session.announced, ...session.answers.map((a) => a.text)].map((t) => t.slice(0, VOICE_ANSWER_MAX_CHARS));
+    const heard = () => session.answers.map((a) => a.text.slice(0, VOICE_ANSWER_MAX_CHARS));
     const count = (needle: string) => heard().join('\n').split(needle).length - 1;
     const told = () => count('for permission in its terminal') + count('for approval to run a command');
     expect(told()).toBeLessThan(20);
     for (let i = 0; i < 10 && told() < 20; i++) {
-      session.hear('what needs me');
-      session.delegate(`d${i}`);
-      await flush();
+      await ask(`d${i}`);
     }
     expect(told()).toBe(20);
-    expect([...session.announced, ...session.answers.map((a) => a.text)].filter((t) => t.length > VOICE_ANSWER_MAX_CHARS)).toEqual([]);
+    expect(session.answers.filter((a) => a.text.length > VOICE_ANSWER_MAX_CHARS)).toEqual([]);
   });
 });

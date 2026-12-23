@@ -1796,8 +1796,8 @@ describe('a broker call and a voice sample never run at once (the shared voice r
     beforeEach(() => {
       saved = { day: '2026-12-07', activeSeconds: 0, standbySeconds: 0 };
       preview._setVoiceSampleDepsForTesting({
-        // A sample needs a backend that can speak unprompted (voice-preview.ts).
-        backend: () => ({ ...fakeVoiceBackend(async () => new FakeVoiceSession('sample_1', 'v=0\r\nsample')), info: { ...FAKE_VOICE_INFO, supportsAnnounce: true } }),
+        // A sample needs a backend that can speak first (voice-preview.ts).
+        backend: () => fakeVoiceBackend(async () => new FakeVoiceSession('sample_1', 'v=0\r\nsample'), FAKE_OPENING_PROMPT_VOICE_INFO),
         callActive: () => false,
         enabled: () => true,
         disclosureAccepted: () => true,
@@ -2420,7 +2420,7 @@ describe('a group call leg for another computer (#5189, voice-group-v1 §4)', ()
     const endCalls: Array<(id: string, request: string) => boolean | string> = [];
     const env = setup({
       groupCallsAllowed: () => true,
-      createBridge: (_s, _p, _b, endCall) => { endCalls.push(endCall); return { stop: async () => undefined }; },
+      createBridge: (_s, _p, endCall) => { endCalls.push(endCall); return { stop: async () => undefined }; },
     });
     await env.broker.start(PHONE, startBody(group()));
     expect(endCalls[0]('d1', 'hang up')).toBe(false);
@@ -2493,7 +2493,7 @@ describe('a group leg asks the hosting computer before its Dispatcher acts (#518
     const screens: Array<Screen | undefined> = [];
     const env = setup({
       groupCallsAllowed: () => true,
-      createBridge: (_session, _port, _backend, _endCall, screen) => { screens.push(screen); return { stop: async () => undefined }; },
+      createBridge: (_session, _port, _endCall, screen) => { screens.push(screen); return { stop: async () => undefined }; },
       ...over,
     });
     const res = await env.broker.start(PHONE, startBody(group));
@@ -2505,7 +2505,7 @@ describe('a group leg asks the hosting computer before its Dispatcher acts (#518
 
   it('a 1:1 call has no screen; a group leg\'s does', async () => {
     const screens: Array<Screen | undefined> = [];
-    const env = setup({ groupCallsAllowed: () => true, createBridge: (_a, _b, _c, _d, screen) => { screens.push(screen); return { stop: async () => undefined }; } });
+    const env = setup({ groupCallsAllowed: () => true, createBridge: (_a, _b, _c, screen) => { screens.push(screen); return { stop: async () => undefined }; } });
     await env.broker.start(PHONE, startBody());
     expect(screens).toEqual([undefined]);
     expect(typeof (await leg()).screen).toBe('function');

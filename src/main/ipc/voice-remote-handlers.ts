@@ -18,6 +18,7 @@ import type { RemoteVoiceCaller, RemoteVoiceDeps } from '../services/annex-voice
 import { loadRemoteVoice, loadVoiceDisclosure } from '../services/voice-loaders';
 import { appLog } from '../services/log-service';
 import { objectArg, stringArg, withHostValidatedArgs } from './validation';
+import { watchPageLeave } from './voice-page-leave';
 
 let caller: RemoteVoiceCaller | null = null;
 /** A page claim stays invalid after navigation, even if its window starts again. */
@@ -74,25 +75,11 @@ function watchOwner(sender: WebContents): OwnerPage {
   if (current) return current;
   const page: OwnerPage = { sender, left: false };
   owners.set(id, page);
-  const leave = (): void => {
-    if (page.left) return;
+  watchPageLeave(sender, () => {
     page.left = true;
-    sender.removeListener('destroyed', leave);
-    sender.removeListener('render-process-gone', leave);
-    sender.removeListener('did-start-navigation', onNavigate);
     owners.delete(id);
     void caller?.ownerGone(id);
-  };
-  const onNavigate = (details: unknown, _url?: unknown, legacyInPlace?: unknown, legacyMainFrame?: unknown): void => {
-    const d = (details ?? {}) as { isMainFrame?: unknown; isSameDocument?: unknown };
-    const mainFrame = typeof d.isMainFrame === 'boolean' ? d.isMainFrame : legacyMainFrame === true;
-    const sameDocument = typeof d.isSameDocument === 'boolean' ? d.isSameDocument : legacyInPlace === true;
-    if (mainFrame && !sameDocument) leave();
-  };
-  if (sender.isDestroyed()) { leave(); return page; }
-  sender.once('destroyed', leave);
-  sender.once('render-process-gone', leave);
-  sender.on('did-start-navigation', onNavigate);
+  });
   return page;
 }
 

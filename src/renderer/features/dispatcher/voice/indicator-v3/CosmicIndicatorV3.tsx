@@ -88,8 +88,6 @@ export interface SceneV3 {
   dust: OrbitalMoteV3[];
   /** Pre-allocated pose buffer evaluated once per frame (zero per-frame allocations). */
   poses: MotePose[];
-  /** Empty profile so v1's unmodified createIndicatorLoop skips bar computation. */
-  profile: number[];
 }
 
 /** Build the V3 scene for a `width` × `height` CSS px box, or null if below MIN_INDICATOR_SIZE. */
@@ -102,7 +100,6 @@ export function sceneForV3(width: number, height: number, dpr: number, seed: num
     scale: backingSizeV3(width, height, dpr).scale,
     dust,
     poses: allocatePoses(dust.length),
-    profile: [],
   };
 }
 
@@ -229,7 +226,7 @@ export function CosmicIndicatorV3(props: CosmicIndicatorV3Props) {
     };
   }, [pictureUrl, pictureKey, fallbackColor, highContrast, backdropKey]);
 
-  // Main animation loop: reuses v1's unmodified createIndicatorLoop & watchDevicePixelRatio.
+  // Main animation loop: reuses v1's createIndicatorLoop & watchDevicePixelRatio.
   useEffect(() => {
     const el = canvas.current;
     const host = box.current;
@@ -259,7 +256,7 @@ export function CosmicIndicatorV3(props: CosmicIndicatorV3Props) {
         });
         return scene;
       },
-      draw: (scene, clock, _bars, p) => {
+      draw: (scene, clock, p) => {
         morphRef.current = stepMorphState(morphRef.current, clock);
         drawFrameV3(ctx, scene, clock, p, entry.current, image.current, morphRef.current.weights, morphRef.current.ringPhase);
       },

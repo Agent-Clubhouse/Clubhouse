@@ -274,17 +274,13 @@ export const remoteVoiceCall = {
   turnedOff(): void {
     pendingBegin = null;
     useRemoteVoiceCallStore.setState({ asking: null });
-    if (!active) return;
-    hungUp = true;
-    active.call.hangUp();
+    remoteVoiceCall.hangUp();
   },
 
   /** Host was unpaired while a remote call is active: hang up and stop the mic. */
   unpaired(machine?: string): void {
-    if (!active) return;
-    if (machine && active.machine !== machine.toLowerCase()) return;
-    hungUp = true;
-    active.call.hangUp();
+    if (machine && active?.machine !== machine.toLowerCase()) return;
+    remoteVoiceCall.hangUp();
   },
 
   hide(): void {

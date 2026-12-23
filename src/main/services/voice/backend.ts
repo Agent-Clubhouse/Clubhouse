@@ -82,9 +82,9 @@ export interface VoiceBackendSession {
   /** Speak for a delegation. Throws when the session can't take it (not attached, or ended). */
   answer(delegationId: string, text: string, kind: VoiceAnswerKind, options?: VoiceAnswerOptions): void;
   /**
-   * Speak with no delegation open, for news. Present only on a backend whose
-   * info has supportsAnnounce; the bridge reads that flag, never this
-   * method's presence. Throws when the session can't take it.
+   * Speak with no delegation open. Present only on a backend whose info has
+   * supportsAnnounce; only a group leg uses it. Throws when the session can't
+   * take it.
    */
   announce?(text: string): void;
   /**
@@ -98,8 +98,8 @@ export interface VoiceBackendSession {
   /**
    * Stop what the voice is saying now, and drop what it was about to say.
    * Audio only: a delegation stays open and the Dispatcher's work goes on.
-   * Present only on a backend whose info has supportsCancelSpeech; the bridge
-   * reads that flag, never this method's presence.
+   * Present only on a backend whose info has supportsCancelSpeech; only a
+   * group leg uses it.
    */
   cancelSpeech?(): void;
   /**
