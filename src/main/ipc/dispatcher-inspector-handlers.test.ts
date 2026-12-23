@@ -38,6 +38,10 @@ vi.mock('../services/agent-registry', () => ({
     },
   },
 }));
+// What a helper is doing is covered in helper-tap-watcher.test.ts.
+vi.mock('../services/helper-ownership/helper-tap-watcher', () => ({
+  helperTask: (): null => null, helperOwnershipStatus: () => ({ state: 'idle', since: null, taps: 0, pendingTaps: 0 }),
+}));
 vi.mock('../services/helper-index', () => ({
   listHelpersEverywhere: vi.fn(async () => h.helperEntries),
 }));
@@ -145,7 +149,7 @@ describe('Dispatcher inspector IPC', () => {
   it('lists the Helpers row\'s controller helpers with debug off: the normal sidebar\'s, not the inspector\'s (helper ownership)', async () => {
     h.debug = false;
     // A Scribe isn't one of them: it has its own list in Settings.
-    await expect(call(IPC.DISPATCHER.HELPER_SUMMARIES)).resolves.toEqual([expect.objectContaining({ agentId: 'ctrl-helper-live' })]);
+    await expect(call(IPC.DISPATCHER.HELPER_SUMMARIES)).resolves.toEqual([expect.objectContaining({ agentId: 'ctrl-helper-live', name: 'triage-ci' })]);
   });
 
   it.each(CHANNELS)('%s refuses with debug off, before looking at its arguments', async (channel, args) => {

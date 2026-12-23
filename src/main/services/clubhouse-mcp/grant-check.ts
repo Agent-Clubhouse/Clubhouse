@@ -209,7 +209,7 @@ const toolGroupGates: Record<ToolGroup, ToolGroupGate> = {
     isEnabled: (agentId) => !isTrackedDispatcher(agentId) && !isMcpCallerScribe(agentId) && (connectedToDispatcher(agentId) || keepsFirstToolList(agentId)),
     refusal: 'Only agents connected to the Dispatcher can use this tool.',
   },
-  scribe: { isEnabled: isMcpCallerScribe, refusal: 'Only a Scribe can use this tool.' },
+  scribe: { isEnabled: (agentId) => isMcpCallerScribe(agentId), refusal: 'Only a Scribe can use this tool.' },
   fixedToolList: {
     isEnabled: hasFixedToolListAccess,
     passiveDispatcher: hasFixedToolListAccess,

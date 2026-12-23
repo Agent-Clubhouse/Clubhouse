@@ -6,7 +6,9 @@ it, what it used and how its work turned out (#5937). Records are written by
 for 90 days, and never exported. The roll-up
 (`src/main/services/helper-evals-rollup.ts`) groups them by task, difficulty,
 provider, model and effort. No tool or screen returns it now: only Scribe's judge
-did, and that is gone.
+did, and that is gone. The roll-up, its blinding and the search for later fixes are
+kept without a caller on purpose until #5937 decides what uses them: don't remove
+them as dead code.
 
 Capture runs after `hand_off`, `dispose_helper` or the user's own disposal has
 moved on. It never delays or fails them. A failure is logged as

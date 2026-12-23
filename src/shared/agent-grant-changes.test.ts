@@ -264,7 +264,7 @@ describe('agent.observe UI rows and facts.scribe exemption (#4750)', () => {
     expect(rows.find((r) => r.target.kind === 'connected')?.coveredBy).toBe('agent.observe@any');
   });
 
-  it('never activates a saved grant to act for a Scribe, whose message to its parent is fixed like any helper's', () => {
+  it('never activates a saved grant to act for a Scribe, whose message to its parent is fixed as for any helper', () => {
     expect(isFixedGrant({ action: 'agent.message', target: { kind: 'parent' } })).toBe(true);
     const scribeDefaults = defaultGrants({ dispatcher: false, helper: true, orchestrates: false, crossProject: false, scribe: true });
     const saved = {

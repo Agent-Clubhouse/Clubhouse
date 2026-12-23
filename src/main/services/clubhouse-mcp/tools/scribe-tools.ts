@@ -122,7 +122,7 @@ const WATCH_FIELDS = {
   agents: stringListField('Agents on this computer to watch, by id or unique name.'),
   projects: stringListField('Projects to watch, by id, name or path: every agent in them, new ones too.'),
   remoteAgents: stringListField('Agents on paired computers to watch, as agentId@machine. This connects the Scribe to them for reading; the other computer checks each read.'),
-  wakeMinutes: { type: 'number', enum: SCRIBE_WAKE_MINUTES, description: `Minutes between its checks. Default ${DEFAULT_SCRIBE_WAKE_MINUTES}.` },
+  wakeMinutes: { type: 'number', enum: SCRIBE_WAKE_MINUTES, description: `Minutes between its checks: ${SCRIBE_WAKE_MINUTES.join(', ')}. Default ${DEFAULT_SCRIBE_WAKE_MINUTES}.` },
   stallMinutes: numberField('Tell you when a watched agent makes no progress for this many minutes, even if the Scribe itself hangs. On a paired computer: when it waits that long for an answer or a permission. 0 or left out: no alerts.', { minimum: 0, maximum: MAX_STALL_MINUTES }),
 };
 const SCRIBE_ID = stringField('The Scribe’s id, from start_scribe or list_scribes.');
