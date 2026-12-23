@@ -491,7 +491,7 @@ describe.skipIf(process.platform === 'win32')('a link or a file at a config path
     ['own', 'generated', 'emptied', ['MM'], 'mine', ['M']],
     ['own', 'link', 'emptied', ['TT'], 'shared.json', ['TT']],
     ['own', 'emptied', 'emptied', ['M'], '', ['M']],
-    ['own', 'emptied', 'generated', ['MM'], '', ['M']],
+    ['own', 'emptied', 'generated', ['MM'], '', ['MM']],
     ['own', 'none', 'emptied', ['D', '??'], '', ['M']],
     ['emptied', 'emptied', 'own', ['M'], 'mine', ['M']],
     ['emptied', 'emptied', 'generated', [], '', []],
