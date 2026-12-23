@@ -65,6 +65,8 @@ export function grantKey(g: { action: GrantAction; target: GrantTarget }): strin
   return `${g.action}@${targetKey(g.target)}`;
 }
 
+const byKey = (list: readonly GrantChange[] | undefined) => new Map((list ?? []).map((c) => [grantKey(c), c]));
+
 export function targetKey(t: GrantTarget): string {
   switch (t.kind) {
     case 'project': return `project:${typeof t.project === 'string' ? t.project : `path:${t.project.path}`}`;
@@ -113,15 +115,9 @@ export function templateBase(defaults: readonly Grant[], saved: AgentGrantChange
   return overlay(defaults, saved?.template, () => 'template', facts);
 }
 
-function ownChangeSource(by: GrantChange['by']): 'user' | 'dispatcher' | 'self' {
-  if (by === 'dispatcher') return 'dispatcher';
-  if (by === 'self') return 'self';
-  return 'user';
-}
-
 /** The grants an agent has: its defaults, its template's layer, then its own changes. */
 export function applyGrantChanges(defaults: readonly Grant[], saved: AgentGrantChanges | undefined, facts?: { scribe?: boolean }): Grant[] {
-  return overlay(templateBase(defaults, saved, facts), saved?.changes, (c) => ownChangeSource(c.by), facts);
+  return overlay(templateBase(defaults, saved, facts), saved?.changes, (c) => c.by ?? 'user', facts);
 }
 
 /** What an agent carries over its defaults, the template's and its own together (its own win): for Copy and Save as template. */
@@ -144,7 +140,7 @@ export function carriedGrants(saved: AgentGrantChanges | undefined): GrantChange
  * changed; creation sends them all). A mode of null takes one away.
  */
 export function withTemplateGrants(saved: AgentGrantChanges | undefined, grants: readonly TemplateGrant[]): AgentGrantChanges | undefined {
-  const layer = new Map((saved?.template ?? []).map((c) => [grantKey(c), c]));
+  const layer = byKey(saved?.template);
   for (const g of grants) {
     if (isFixedGrant(g) || isHelperControlRow(g)) continue;
     if (g.mode === null) layer.delete(grantKey(g));
@@ -376,16 +372,22 @@ function connectionReadWitnesses(caller: GrantCaller, rows: readonly { target: G
 /** The narrower connected groups named when a typical connected agent is refused but some are not. */
 const CONNECTED_PARTS: readonly GrantTarget[] = [{ kind: 'connected', onlyDispatcher: true }, { kind: 'connected', wakeOn: true }];
 
+/** The targets rows change or view connections on, by key. */
+function connectionTargets(rows: ReadonlyArray<{ action: GrantAction; target: GrantTarget }>): Map<string, GrantTarget> {
+  return new Map(rows.filter(g => (g.action === 'connection.manage' || g.action === 'connection.read') && g.target.kind !== 'group_project' && g.target.kind !== 'app')
+    .map(g => [targetKey(g.target), g.target]));
+}
+
+/** What only the Dispatcher's built-in grants hold. */
+const managesAnyConnection = (grants: readonly Grant[]) => grants.some(g => g.action === 'connection.manage' && g.source === 'structural' && g.target.kind === 'any');
+
 /** A passive description, never input to an authorization check. */
 export function connectionReadSummary(grants: readonly Grant[], saved?: AgentGrantChanges, projectPath = '/own'): Array<Grant & { varies?: true }> {
   const caller: GrantCaller = { kind: 'agent', agentId: 'self', projectPath };
   const rows = [...grants, ...(saved?.template ?? []), ...(saved?.changes ?? [])];
-  const targets = new Map<string, GrantTarget>();
-  for (const g of rows) {
-    if ((g.action === 'connection.manage' || g.action === 'connection.read') && g.target.kind !== 'group_project' && g.target.kind !== 'app') targets.set(targetKey(g.target), g.target);
-  }
+  const targets = connectionTargets(rows);
   if (targets.size) targets.set('self', { kind: 'self' });
-  const dispatcher = grants.some(g => g.action === 'connection.manage' && g.source === 'structural' && g.target.kind === 'any');
+  const dispatcher = managesAnyConnection(grants);
   const out: Array<Grant & { varies?: true }> = grants.filter(g => g.action !== 'connection.read');
   const evidence = { caller, grants, saved, verified: true, dispatcher };
   const outcomeOf = (call: GrantCallTarget) => connectionReadDecision(evidence, call, {}).decision.outcome;
@@ -477,8 +479,8 @@ export interface GrantRow {
 
 /** Every row to show: each default, plus each saved change that isn't one. */
 export function grantRows(defaults: readonly Grant[], saved: AgentGrantChanges | undefined, facts?: { scribe?: boolean; dispatcher?: boolean }, verified = true, projectPath = '/own'): GrantRow[] {
-  const changes = new Map((saved?.changes ?? []).map((c) => [grantKey(c), c]));
-  const template = new Map((saved?.template ?? []).map((c) => [grantKey(c), c]));
+  const changes = byKey(saved?.changes);
+  const template = byKey(saved?.template);
   const rows: GrantRow[] = [];
   const seen = new Set<string>();
   // Defaults first, then what the template adds, then the person's own additions.
@@ -515,7 +517,7 @@ export function grantRows(defaults: readonly Grant[], saved: AgentGrantChanges |
     const defaultMode: GrantChangeMode = t?.mode ?? base?.mode ?? 'off';
     rows.push({
       action: e.action, target: e.target, mode: change?.mode ?? defaultMode, defaultMode,
-      source: change ? ownChangeSource(change.by)
+      source: change ? change.by ?? 'user'
         : t ? 'template'
           : base ? (base.source === 'every_agent' ? 'every_agent' : 'structural') : 'none',
       fixed,
@@ -523,14 +525,11 @@ export function grantRows(defaults: readonly Grant[], saved: AgentGrantChanges |
   }
   if (!facts?.scribe) {
     const caller: GrantCaller = { kind: 'agent', agentId: 'self', projectPath };
-    const dispatcher = facts?.dispatcher ?? defaults.some(g => g.action === 'connection.manage' && g.source === 'structural' && g.target.kind === 'any');
+    const dispatcher = facts?.dispatcher ?? managesAnyConnection(defaults);
     const grants = applyGrantChanges(defaults, saved, facts);
     const baseSaved = { changes: (saved?.changes ?? []).filter(g => g.action !== 'connection.read'), template: saved?.template };
     const baseGrants = applyGrantChanges(defaults, baseSaved, facts);
-    const targets = new Map<string, GrantTarget>([['self', { kind: 'self' }]]);
-    for (const g of [...defaults, ...(saved?.template ?? []), ...(saved?.changes ?? [])]) {
-      if ((g.action === 'connection.manage' || g.action === 'connection.read') && g.target.kind !== 'group_project' && g.target.kind !== 'app') targets.set(targetKey(g.target), g.target);
-    }
+    const targets = new Map<string, GrantTarget>([['self', { kind: 'self' }], ...connectionTargets([...defaults, ...(saved?.template ?? []), ...(saved?.changes ?? [])])]);
     const modeOf = (result: ReturnType<typeof connectionReadDecision>): GrantChangeMode => result.decision.outcome === 'refuse' ? 'off' : result.decision.outcome;
     for (const target of targets.values()) {
       const key = grantKey({ action: 'connection.read', target });
@@ -540,7 +539,7 @@ export function grantRows(defaults: readonly Grant[], saved: AgentGrantChanges |
       const own = changes.get(key), inherited = template.get(key);
       const existing = rows.find(r => grantKey(r) === key);
       const row: GrantRow = { action: 'connection.read', target, mode: own?.mode ?? inherited?.mode ?? modeOf(result), defaultMode: modeOf(before),
-        source: own ? ownChangeSource(own.by) : inherited ? 'template' : 'none', fixed: false, followsConnections: result.follows };
+        source: own ? own.by ?? 'user' : inherited ? 'template' : 'none', fixed: false, followsConnections: result.follows };
       if (existing) Object.assign(existing, row); else rows.push(row);
     }
   }
