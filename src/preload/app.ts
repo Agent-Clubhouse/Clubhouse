@@ -119,8 +119,6 @@ export const app = {
   cancelAppUpdateRequest: (requestId: string): Promise<AppUpdateRequest> =>
     ipcRenderer.invoke(IPC.APP.CANCEL_APP_UPDATE_REQUEST, requestId),
   onAppUpdateRequestChanged: subscription<[request: AppUpdateRequest | null]>(IPC.APP.APP_UPDATE_REQUEST_CHANGED),
-  applyUpdate: () =>
-    ipcRenderer.invoke(IPC.APP.APPLY_UPDATE),
   getLiveAgentsForUpdate: (): Promise<LiveAgentInfo[]> =>
     ipcRenderer.invoke(IPC.APP.GET_LIVE_AGENTS_FOR_UPDATE),
   getPendingResumes: () =>

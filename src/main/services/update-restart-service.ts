@@ -22,7 +22,7 @@ export async function captureAndShutDown(data: RestartData, validate?: () => voi
 let updateRestart: Promise<void> | null = null;
 
 /** Desktop and remote approvals join the same capture, shutdown and apply. */
-export function applyUpdateRestart(data?: RestartData, validate?: () => void, beforeShutdown?: () => Promise<void>): Promise<void> {
+export function applyUpdateRestart(data: RestartData, validate?: () => void, beforeShutdown?: () => Promise<void>): Promise<void> {
   if (updateRestart) return updateRestart;
   if (autoUpdateService.getStatus().state !== 'ready') return Promise.reject(new Error('No update ready to apply'));
   const run = (async () => {
@@ -33,8 +33,7 @@ export function applyUpdateRestart(data?: RestartData, validate?: () => void, be
         // Closed before the capture, so a Restart that arrives now leaves its record alone (#5641).
         else closeLaunches('restarting');
         await beforeShutdown?.();
-        if (data) await captureAndShutDown(data, validate);
-        else await runAppShutdown('update', undefined, validate);
+        await captureAndShutDown(data, validate);
         validate?.();
       };
       // Unpacking or installing the update happens while agents are still running;

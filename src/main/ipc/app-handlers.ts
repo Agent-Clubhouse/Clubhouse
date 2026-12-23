@@ -366,8 +366,6 @@ export function registerAppHandlers(): void {
   handle(IPC.APP.CANCEL_APP_UPDATE_REQUEST, [stringArg()], (requestId) => cancelAppUpdate(requestId));
   onAppUpdateChanged(() => broadcastToAllWindows(IPC.APP.APP_UPDATE_REQUEST_CHANGED, getAppUpdateStatus().request));
 
-  handleNoArgs(IPC.APP.APPLY_UPDATE, () => applyUpdateRestart());
-
   handleNoArgs(IPC.APP.GET_PENDING_RELEASE_NOTES, async () => autoUpdateService.getPendingReleaseNotes());
 
   handleNoArgs(IPC.APP.CLEAR_PENDING_RELEASE_NOTES, async () => autoUpdateService.clearPendingReleaseNotes());

@@ -358,7 +358,6 @@ export function createBridgeMock() {
       saveUpdateSettings: asyncNoop,
       checkForUpdates: asyncNoop,
       getUpdateStatus: async () => ({ state: 'idle' }),
-      applyUpdate: asyncNoop,
       getPendingReleaseNotes: async () => null,
       clearPendingReleaseNotes: asyncNoop,
       getVersionHistory: async () => [],

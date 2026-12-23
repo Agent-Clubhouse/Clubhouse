@@ -12,7 +12,6 @@ Object.defineProperty(globalThis, 'window', {
         saveUpdateSettings: vi.fn().mockResolvedValue(undefined),
         checkForUpdates: vi.fn().mockResolvedValue({}),
         getUpdateStatus: vi.fn().mockResolvedValue({}),
-        applyUpdate: vi.fn().mockResolvedValue(undefined),
         onUpdateStatusChanged: vi.fn().mockReturnValue(vi.fn()),
         getVersion: vi.fn().mockResolvedValue('0.29.0'),
         getPendingReleaseNotes: vi.fn().mockResolvedValue(null),

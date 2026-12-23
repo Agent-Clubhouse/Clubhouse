@@ -419,7 +419,6 @@ export const IPC = {
     SAVE_UPDATE_SETTINGS: 'app:save-update-settings',
     CHECK_FOR_UPDATES: 'app:check-for-updates',
     GET_UPDATE_STATUS: 'app:get-update-status',
-    APPLY_UPDATE: 'app:apply-update',
     UPDATE_STATUS_CHANGED: 'app:update-status-changed',
     GET_APP_UPDATE_REQUEST: 'app:get-update-request',
     CANCEL_APP_UPDATE_REQUEST: 'app:cancel-update-request',
