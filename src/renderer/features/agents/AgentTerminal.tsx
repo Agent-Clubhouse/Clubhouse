@@ -1,22 +1,14 @@
 import { useCallback, useEffect, useRef, useMemo, useState } from 'react';
-import type { IWindowsPty, Terminal } from '@xterm/xterm';
-import type { FitAddon } from '@xterm/addon-fit';
+import type { Terminal } from '@xterm/xterm';
 import { localWindowsPtyOptions } from '../terminal/windows-pty';
-import { useXtermHost, useXtermAppearance } from '../terminal/useXtermHost';
-import { useClipboardSettingsStore } from '../../stores/clipboardSettingsStore';
 import { useAgentStore } from '../../stores/agentStore';
 import { useAnnexClientStore, satellitePtyDataBus } from '../../stores/annexClientStore';
-import { isRemoteAgentId, parseNamespacedId } from '../../stores/remoteProjectStore';
-import { attachClipboardHandlers, type ClipboardImageData } from '../terminal/clipboard';
-import { useFileDrop } from '../terminal/useFileDrop';
+import { parseNamespacedId } from '../../stores/remoteProjectStore';
 import { useRemoteTerminalDrop } from '../terminal/useRemoteTerminalDrop';
-import { useTerminalFit, isTerminalAtBottom, hasMeasurableSize, type PtySize, type TerminalFitControls } from '../terminal/useTerminalFit';
-import { createTerminalRenderDiagnostics, type TerminalRenderDiagnostics } from '../terminal/render-diagnostics';
-import { unseenPtySuffix, writeAsync } from '../terminal/pty-stream';
-import { writePtySnapshot, type PtyBufferSnapshot } from '../../../shared/pty-snapshot';
-import { attachInlineFrameGuard, beginErase, detachInlineFrameGuard, endErase, inlineFrameReplayHooks } from '../terminal/inline-frame';
+import { isTerminalAtBottom } from '../terminal/useTerminalFit';
+import { DropHint, PtyTerminalFrame, RemoteDropStatus, usePtyTerminal, type TerminalIO } from '../terminal/usePtyTerminal';
+import { attachInlineFrameGuard, detachInlineFrameGuard } from '../terminal/inline-frame';
 import { windowsPtyForHost } from '../../../shared/annex-pty';
-import { REMOTE_PTY_MAX_SIZE } from '../../../shared/terminal-geometry';
 import { ptyResize } from '../../services/project-proxy';
 import { rendererLog } from '../../plugins/renderer-logger';
 import { Spinner } from '../../components/Spinner';
@@ -49,31 +41,31 @@ interface Props {
   zoneThemeId?: string;
 }
 
-export function AgentTerminal({ agentId, focused, zoneThemeId }: Props) {
-  const diagRef = useRef<TerminalRenderDiagnostics | null>(null);
-  // False while a mount replays the buffer snapshot: fit triggers must not
-  // resize the terminal mid-replay or send a size before the replay is drawn.
-  const readyRef = useRef(false);
-  // The PTY size the written output was produced at (local PTYs only); a
-  // terminal that doesn't own the PTY size renders at it (#2322).
-  const ptySizeRef = useRef<PtySize | null>(null);
-  // Set from useTerminalFit below; read by long-lived callbacks.
-  const fitControlsRef = useRef<TerminalFitControls | null>(null);
-  const clipboardCompat = useClipboardSettingsStore((s) => s.clipboardCompat);
-  const loadClipboard = useClipboardSettingsStore((s) => s.loadSettings);
+/** The PTY of an agent on another computer, through the Annex client. */
+function satellitePtyIO(agentId: string, satelliteId: string, remoteAgentId: string): TerminalIO {
+  const annex = () => useAnnexClientStore.getState();
+  return {
+    write: (_id, data) => { void annex().sendPtyInput(satelliteId, remoteAgentId, data); },
+    writeBinary: (_id, data) => { void annex().sendPtyBinary(satelliteId, remoteAgentId, data); },
+    resize: ptyResize,
+    getBuffer: () => annex().requestPtyBufferSnapshot(satelliteId, remoteAgentId).then((snapshot) => snapshot.data),
+    // The controller's cache of the satellite's screen; queued live chunks are
+    // trimmed against its seq like the local path (#2324).
+    getBufferSnapshot: () => annex().requestPtyBufferSnapshot(satelliteId, remoteAgentId),
+    onData: (callback) => satellitePtyDataBus.on((incomingSatId, incomingAgentId, data, seq) => {
+      if (incomingSatId === satelliteId && incomingAgentId === remoteAgentId) callback(agentId, data, seq);
+    }),
+    // A remote agent's exit and resizes have no event here.
+    onExit: () => () => {},
+  };
+}
 
-  const isRemote = isRemoteAgentId(agentId);
-  const remoteParts = useMemo(() => isRemote ? parseNamespacedId(agentId) : null, [agentId, isRemote]);
+export function AgentTerminal({ agentId, focused, zoneThemeId }: Props) {
+  const remoteParts = useMemo(() => parseNamespacedId(agentId), [agentId]);
+  const isRemote = remoteParts !== null;
+  const io = useMemo(() => (remoteParts ? satellitePtyIO(agentId, remoteParts.satelliteId, remoteParts.agentId) : window.clubhouse.pty), [agentId, remoteParts]);
   const dropHost = useAnnexClientStore(s => remoteParts ? s.satellites.find(sat => sat.id === remoteParts.satelliteId)?.fingerprint : undefined);
   const remoteDrop = useRemoteTerminalDrop(dropHost, remoteParts?.agentId ?? agentId, agentId);
-  /** Sends typed or pasted text to the PTY, on this computer or the agent's own. */
-  const writeInput = useCallback((data: string) => {
-    if (!isRemote) {
-      window.clubhouse.pty.write(agentId, data);
-    } else if (remoteParts) {
-      useAnnexClientStore.getState().sendPtyInput(remoteParts.satelliteId, remoteParts.agentId, data);
-    }
-  }, [agentId, isRemote, remoteParts]);
   // A remote PTY may be ConPTY on a Windows satellite (#2352).
   const remotePtyHost = useAnnexClientStore((s) => remoteParts
     ? s.satellites.find((sat) => sat.id === remoteParts.satelliteId)?.snapshot?.ptyHost
@@ -84,7 +76,6 @@ export function AgentTerminal({ agentId, focused, zoneThemeId }: Props) {
     ? s.satellites.find((sat) => sat.id === remoteParts.satelliteId)?.state === 'connected'
     : false);
 
-
   const resuming = useAgentStore((s) => s.agents[agentId]?.resuming);
   const clearResuming = useAgentStore((s) => s.clearResuming);
 
@@ -94,20 +85,16 @@ export function AgentTerminal({ agentId, focused, zoneThemeId }: Props) {
   // listeners and lose input mid-session.
   const focusedRef = useRef(!!focused);
   useEffect(() => { focusedRef.current = !!focused; }, [focused]);
+  /** Several things below can drop focus from the helper textarea; the active pane takes it back. */
+  const refocus = (term: Terminal) => { if (focusedRef.current) term.focus(); };
 
   // Debounce timer that detects when PTY output settles after a resume replay
   const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const hasReceivedDataRef = useRef(false);
 
-  useEffect(() => { loadClipboard(); }, [loadClipboard]);
-
-  const attachTerminal = (term: Terminal, fitAddon: FitAddon) => {
+  const attachTerminal = (term: Terminal) => {
     // Inline TUIs (Copilot, Claude Code) must not leave a stale frame copy
     // when the terminal narrows (#2359).
     attachInlineFrameGuard(term);
-    const diag = createTerminalRenderDiagnostics({ sessionId: agentId, surface: 'agent', remote: isRemote });
-    diag.attach(term, fitAddon);
-    diagRef.current = diag;
 
     // Blur watchdog — the "can scroll but can't type" recovery path.
     //
@@ -140,282 +127,49 @@ export function AgentTerminal({ agentId, focused, zoneThemeId }: Props) {
       });
     };
     helperTextarea?.addEventListener('blur', onHelperBlur);
-
-    // Replay buffered output, then fit and size the PTY.  The replay goes
-    // first so the child's repaint for the new size lands on top of the
-    // restored screen instead of being drawn before it (#2321).
-    readyRef.current = false;
-    const drainPending = async () => {
-      while (pendingData.length > 0) {
-        const chunks = pendingData.splice(0);
-        let batch = '';
-        for (const chunk of chunks) {
-          diag.replayChunk(chunk.data.length, chunk.seq, appliedSeq);
-          batch += takeUnseen(chunk.data, chunk.seq);
-        }
-        if (batch) await writeAsync(term, batch).catch((): void => undefined); // telemetry-exempt: xterm drops writes past its buffer cap; the replay must still finish
-      }
-    };
-    const finishReplay = () => {
-      if (terminalRef.current !== term) return;
-      bufferReplayed = true;
-      readyRef.current = true;
-      // The size owner fits and sizes the PTY; other views of this agent stay
-      // at the PTY size the replay left them at.  A hidden or zero-size
-      // container is skipped (it would send 80x24 or 2x1) and is sized by the
-      // ResizeObserver once it is laid out.
-      fitControlsRef.current?.refit('mount');
-      // Large writes (buf can approach the 2MB MAX_BUFFER_SIZE cap in
-      // pty-manager) can stall the renderer long enough that focus is
-      // dropped before the user sees a ready terminal.  Re-focus if
-      // this pane is still the focused one.
-      if (focusedRef.current) term.focus();
-    };
-    const restore = async (snapshot: PtyBufferSnapshot) => {
-      if (terminalRef.current !== term) return;
-      // Resizes from here on happened after main built the snapshot.
-      snapshotApplied = true;
-      // Each part of the history is written at the PTY size it was drawn at,
-      // leaving the terminal at the PTY's current size for queued live data.
-      // Without recorded sizes (a satellite's serialized screen) the best
-      // guess is this pane's own size, so fit first (the PTY is sized later).
-      if (!snapshot.sizes?.length && hasMeasurableSize(containerRef.current)) fitAddon.fit();
-      diag.beginReplay(isRemote ? 'remote' : 'local', snapshot.data.length, snapshot.seq >= 0 ? snapshot.seq : undefined);
-      await writePtySnapshot(term, snapshot, inlineFrameReplayHooks(term));
-      if (terminalRef.current !== term) return;
-      diag.snapshotParsed();
-      appliedSeq = snapshot.seq;
-      const last = snapshot.sizes?.[snapshot.sizes.length - 1];
-      if (last && !isRemote) ptySizeRef.current = { cols: last.cols, rows: last.rows };
-      await drainPending();
-      diag.endReplay();
-      if (resizedDuringReplay) ptySizeRef.current = resizedDuringReplay;
-      finishReplay();
-    };
-    const replayFailed = async (err: unknown, source: 'local' | 'remote/annex') => {
-      rendererLog(SCROLL_LOG_NS, 'error', `Buffer replay failed (${source})`, {
-        meta: { agentId, error: err instanceof Error ? err.message : String(err) },
-      });
-      if (terminalRef.current !== term) return;
-      diag.beginReplay(source === 'local' ? 'local' : 'remote', 0);
-      await drainPending();
-      diag.endReplay(true);
-      finishReplay();
-    };
-
-    const replayFrame = requestAnimationFrame(() => {
-      term.focus();
-
-      if (!isRemote) {
-        // Replay buffered output so switching agents restores the terminal.
-        // The snapshot reports the output seq it includes; live chunks queued
-        // (or still in flight) for that range are trimmed so data that landed
-        // in both the snapshot and the live stream is written only once.
-        window.clubhouse.pty.getBufferSnapshot(agentId)
-          .then(restore)
-          .catch((err: unknown) => replayFailed(err, 'local'));
-      } else if (remoteParts) {
-        // Remote agents: replay the controller's cache of the satellite's
-        // screen, trimming queued live chunks against its seq like the local
-        // path (#2324).
-        useAnnexClientStore.getState().requestPtyBufferSnapshot(remoteParts.satelliteId, remoteParts.agentId)
-          .then((snapshot) => restore(snapshot))
-          .catch((err: unknown) => replayFailed(err, 'remote/annex'));
-      }
-    });
-
-    const inputDisposable = term.onData(writeInput);
-
-    // Legacy (X10/normal) mouse reports arrive via onBinary, not onData.  The
-    // string is binary (one char per byte), so both paths send it over a
-    // byte-preserving channel.
-    const binaryDisposable = term.onBinary((data) => {
-      if (!isRemote) {
-        window.clubhouse.pty.writeBinary(agentId, data);
-      } else if (remoteParts) {
-        useAnnexClientStore.getState().sendPtyBinary(remoteParts.satelliteId, remoteParts.agentId, data);
-      }
-    });
-
-    // Gate live PTY data until after the buffer snapshot has been replayed;
-    // queue data arriving during fetch to avoid silent data loss.
-    let bufferReplayed = false;
-    // PTY.RESIZED events that arrive before the snapshot response are already
-    // reflected in it; later ones (while queued data drains) are kept here.
-    let snapshotApplied = false;
-    let resizedDuringReplay: PtySize | null = null;
-    const pendingData: Array<{ data: string; seq?: number }> = [];
-    // Highest output seq written to the terminal.  -1 until
-    // the snapshot arrives, so a failed snapshot fetch drops nothing.
-    let appliedSeq = -1;
-    const takeUnseen = (data: string, seq: number | undefined): string => {
-      const fresh = unseenPtySuffix(data, seq, appliedSeq);
-      if (seq !== undefined && seq > appliedSeq) appliedSeq = seq;
-      return fresh;
-    };
-    /**
-     * Adopt `ptySizeRef` once the output written so far is parsed.  When
-     * narrowing over an inline TUI frame, erase it first (#2359).  Output
-     * that arrives meanwhile waits in the batch.
-     */
-    const applyPtyResize = () => {
-      resizing = true;
-      term.write('', () => {
-        const target = pendingPtySize;
-        const finish = () => {
-          if (terminalRef.current !== term) return;
-          if (target) ptySizeRef.current = target;
-          fitControlsRef.current?.syncToPty();
-          if (resizeAgain) {
-            resizeAgain = false;
-            applyPtyResize();
-            return;
-          }
-          resizing = false;
-          if (batchedData && !flushScheduled) {
-            flushScheduled = true;
-            flushId = requestAnimationFrame(flushBatch);
-          }
-        };
-        const erase = target ? beginErase(term, target.cols) : null;
-        if (!erase) {
-          finish();
-          return;
-        }
-        term.write(erase, () => {
-          endErase(term);
-          finish();
-        });
-      });
-    };
-
-    let removeDataListener: () => void;
-    // A remote agent's exit and resizes have no event here.
-    let removeExitListener: () => void = () => {};
-    let removeResizedListener: () => void = () => {};
-
-    // Batch PTY data writes using rAF to avoid line-wrap glitches during
-    // rapid streaming.  Matches the batching strategy in ShellTerminal.
-    let batchedData = '';
-    let flushScheduled = false;
-    let flushId = 0;
-
-    // While a PTY resize is being applied, live output is held back so the
-    // inline-frame erase and the resize land exactly where the size changed.
-    let resizing = false;
-    let resizeAgain = false;
-    let pendingPtySize: PtySize | null = null;
-
-    const flushBatch = () => {
-      flushScheduled = false;
-      if (resizing) return;
-      const batch = batchedData;
-      batchedData = '';
-      term.write(batch);
-    };
-
-    const enqueueWrite = (data: string) => {
-      batchedData += data;
-      if (!flushScheduled && !resizing) {
-        flushScheduled = true;
-        flushId = requestAnimationFrame(flushBatch);
-      }
-    };
-
-    const onLiveData = (data: string, seq: number | undefined) => {
-      if (!bufferReplayed) {
-        pendingData.push({ data, seq });
-        return;
-      }
-      diag.liveChunk(data.length, seq, appliedSeq);
-      // Chunks merged in main before the snapshot was taken can still
-      // arrive after it — trim anything the snapshot already contained.
-      const fresh = takeUnseen(data, seq);
-      if (fresh) enqueueWrite(fresh);
-    };
-
-    if (!isRemote) {
-      // Local PTY: receive from local pty manager
-      removeDataListener = window.clubhouse.pty.onData(
-        (id: string, data: string, seq?: number) => {
-          if (id === agentId) onLiveData(data, seq);
-        }
-      );
-
-      // The PTY was resized (by this or another view): output from here on is
-      // at the new size.  Write what is batched first, then let a terminal
-      // that doesn't drive the size adopt it.
-      removeResizedListener = window.clubhouse.pty.onResized?.((id: string, cols: number, rows: number) => {
-        if (id !== agentId) return;
-        if (!bufferReplayed) {
-          if (snapshotApplied) resizedDuringReplay = { cols, rows };
-          return;
-        }
-        // ptySizeRef only changes inside applyPtyResize, so other fit triggers
-        // can't resize ahead of the output (and erase) before this point.
-        pendingPtySize = { cols, rows };
-        if (resizing) {
-          // Applied after the current one, at the same point in the output.
-          resizeAgain = true;
-          return;
-        }
-        if (flushScheduled) {
-          cancelAnimationFrame(flushId);
-          flushBatch();
-        }
-        applyPtyResize();
-      }) ?? (() => {});
-
-      removeExitListener = window.clubhouse.pty.onExit(
-        (id: string, _exitCode: number) => {
-          if (id === agentId && terminalRef.current) {
-            diag.ptyExited();
-            rendererLog(SCROLL_LOG_NS, 'info', 'PTY exited, resetting terminal state', {
-              meta: { agentId, isRemote: false },
-            });
-            terminalRef.current.write(
-              '\x1b[?1049l' + // exit alternate screen buffer
-              '\x1b[?25h' +   // show cursor
-              '\x1b[0m'       // reset text attributes
-            );
-          }
-        }
-      );
-    } else {
-      // Remote PTY: receive from satellite via WS
-      const satId = remoteParts?.satelliteId;
-      const origAgentId = remoteParts?.agentId;
-      removeDataListener = satellitePtyDataBus.on(
-        (incomingSatId: string, incomingAgentId: string, data: string, seq?: number) => {
-          if (incomingSatId === satId && incomingAgentId === origAgentId) onLiveData(data, seq);
-        }
-      );
-    }
-
     return () => {
-      cancelAnimationFrame(replayFrame);
-      if (flushScheduled) cancelAnimationFrame(flushId);
-      inputDisposable.dispose();
-      binaryDisposable.dispose();
-      removeDataListener();
-      removeExitListener();
-      removeResizedListener();
-      ptySizeRef.current = null;
       helperTextarea?.removeEventListener('blur', onHelperBlur);
       detachInlineFrameGuard(term);
-      diag.dispose();
-      if (diagRef.current === diag) diagRef.current = null;
     };
   };
-  const host = useXtermHost({
+
+  const terminal = usePtyTerminal({
+    sessionId: agentId,
+    surface: 'agent',
+    io,
+    remote: isRemote,
+    identity: [agentId, remoteParts, remoteConnected],
+    focused,
     zoneThemeId,
     terminalOptions: () => ({
       scrollback: 10_000,
       ...(isRemote ? {} : localWindowsPtyOptions()),
     }),
+    windowsPty: isRemote ? windowsPtyForHost(remotePtyHost) : localWindowsPtyOptions().windowsPty,
+    // Routes a remote agent's resize through the Annex client, not local IPC
+    onResize: ptyResize,
     onAttach: attachTerminal,
-  }, [agentId, isRemote, remoteParts, remoteConnected]);
-  const { containerRef, xtermHostRef, terminalRef, fitAddonRef } = host;
+    // Large writes (the buffer can approach the 2MB MAX_BUFFER_SIZE cap in
+    // pty-manager) can stall the renderer long enough that focus is
+    // dropped before the user sees a ready terminal.
+    onReplayed: refocus,
+    onReplayFailed: (err) => rendererLog(SCROLL_LOG_NS, 'error', `Buffer replay failed (${isRemote ? 'remote/annex' : 'local'})`, {
+      meta: { agentId, error: err instanceof Error ? err.message : String(err) },
+    }),
+    onExit: () => rendererLog(SCROLL_LOG_NS, 'info', 'PTY exited, resetting terminal state', {
+      meta: { agentId, isRemote: false },
+    }),
+    // Mutating xterm options re-renders internals, so typing doesn't silently
+    // stop after a theme swap.
+    onAppearanceApplied: refocus,
+    reapplyFontKey: remoteConnected,
+    onPasteImage: remoteParts
+      ? (image) => { void useAnnexClientStore.getState().sendClipboardImage(remoteParts.satelliteId, remoteParts.agentId, image.base64, image.mimeType); }
+      : undefined,
+    // This computer's paths don't exist on a remote agent's, so it gets the files themselves.
+    dropFiles: isRemote ? (files) => { void remoteDrop.drop(files); } : undefined,
+  });
+  const { containerRef, terminalRef, fitControlsRef } = terminal;
 
   const finishResume = useCallback(() => {
     clearResuming(agentId);
@@ -430,27 +184,6 @@ export function AgentTerminal({ agentId, focused, zoneThemeId }: Props) {
       if (focusedRef.current) terminalRef.current?.focus();
     });
   }, [agentId, clearResuming]);
-
-  // The satellite's pty backend can arrive or change (reconnect to an updated
-  // satellite) while the terminal stays mounted, so it is applied here rather
-  // than at creation.
-  useEffect(() => {
-    const term = terminalRef.current;
-    if (!term || !isRemote) return;
-    const windowsPty: IWindowsPty = windowsPtyForHost(remotePtyHost) ?? {};
-    if (windowsPty.backend !== term.options.windowsPty?.backend
-      || windowsPty.buildNumber !== term.options.windowsPty?.buildNumber) {
-      term.options.windowsPty = windowsPty;
-    }
-  }, [isRemote, remotePtyHost, agentId, remoteParts, remoteConnected]);
-
-  // Focus-aware resize: ResizeObserver, visibilitychange, window focus, pane focus
-  // Pass ptyResize so remote agents route resize through the Annex client, not local IPC
-  const onFitted = useCallback((trigger: string, cols: number, rows: number, sent: boolean) => {
-    diagRef.current?.resize(trigger, cols, rows, sent);
-  }, []);
-  // A remote agent's terminal requests no more than the remote size limits (#4409); local ones fit as before.
-  fitControlsRef.current = useTerminalFit(agentId, terminalRef, fitAddonRef, containerRef, focused, ptyResize, { readyRef, ptySizeRef, onFitted, maxSize: isRemote ? REMOTE_PTY_MAX_SIZE : undefined });
 
   // ── Scroll-to-bottom tracking ───────────────────────────────────
   // xterm 6 scrolls virtually: `.xterm-viewport` never scrolls (scrollTop
@@ -505,13 +238,9 @@ export function AgentTerminal({ agentId, focused, zoneThemeId }: Props) {
   useEffect(() => {
     if (!resuming) return;
 
-    hasReceivedDataRef.current = false;
-
     const removeListener = window.clubhouse.pty.onData(
       (id: string, _data: string) => {
         if (id !== agentId) return;
-        hasReceivedDataRef.current = true;
-
         // Reset the settle timer on each data chunk
         if (settleTimerRef.current) clearTimeout(settleTimerRef.current);
         settleTimerRef.current = setTimeout(() => {
@@ -533,26 +262,6 @@ export function AgentTerminal({ agentId, focused, zoneThemeId }: Props) {
     };
   }, [resuming, agentId, finishResume]);
 
-  // Attach clipboard handlers only when clipboard compatibility is enabled
-  useEffect(() => {
-    if (!clipboardCompat || !terminalRef.current || !containerRef.current) return;
-    const handleImagePaste = (isRemote && remoteParts)
-      ? (image: ClipboardImageData) => {
-          useAnnexClientStore.getState().sendClipboardImage(remoteParts.satelliteId, remoteParts.agentId, image.base64, image.mimeType);
-        }
-      : undefined;
-    const cleanup = attachClipboardHandlers(terminalRef.current, containerRef.current, writeInput, handleImagePaste);
-    return cleanup;
-  }, [clipboardCompat, isRemote, remoteParts, writeInput, remoteConnected]);
-
-  // Live theme and font updates.  Mutating xterm options re-renders internals
-  // and can drop focus from the helper textarea; re-focus when this pane is the
-  // active one so typing doesn't silently stop after a theme swap.
-  useXtermAppearance(host, {
-    onApplied: (term) => { if (focusedRef.current) term.focus(); },
-    reapplyFontKey: remoteConnected,
-  });
-
   // Keyboard shortcut escape hatch: when the user fires
   // `focus-active-terminal` (default Ctrl/Cmd+Shift+T), the dispatcher in
   // app-event-bridge.ts emits FOCUS_ACTIVE_TERMINAL_EVENT on window.  The
@@ -568,36 +277,8 @@ export function AgentTerminal({ agentId, focused, zoneThemeId }: Props) {
     return () => window.removeEventListener(FOCUS_ACTIVE_TERMINAL_EVENT, onFocusRequest);
   }, [focused]);
 
-
-  const handleMouseDown = useCallback(() => {
-    terminalRef.current?.focus();
-  }, []);
-
-  const { isDragOver, handleDragOver, handleDragLeave, handleDrop } = useFileDrop(
-    useCallback((data: string) => {
-      window.clubhouse.pty.write(agentId, data);
-      terminalRef.current?.focus();
-    }, [agentId]),
-    // This computer's paths don't exist on a remote agent's, so it gets the files themselves.
-    isRemote ? (files => { void remoteDrop.drop(files); }) : undefined
-  );
-
   return (
-    <div
-      className="relative w-full h-full"
-      onDragOver={handleDragOver}
-      onDragLeave={handleDragLeave}
-      onDrop={handleDrop}
-    >
-      <div
-        ref={containerRef}
-        data-testid="agent-terminal"
-        className="w-full h-full overflow-hidden"
-        style={{ padding: '8px' }}
-        onMouseDown={handleMouseDown}
-      >
-        <div ref={xtermHostRef} className="w-full h-full" />
-      </div>
+    <PtyTerminalFrame terminal={terminal} testId="agent-terminal">
       {/* Approve/deny for hook-driven permission requests. Remote agents are
           owned by their satellite host, which runs its own queue. */}
       <DurablePermissionPrompt agentId={agentId} />
@@ -628,19 +309,8 @@ export function AgentTerminal({ agentId, focused, zoneThemeId }: Props) {
           <span className="text-sm text-ctp-subtext0">Resuming session...</span>
         </div>
       )}
-      {isDragOver && (
-        <div className="absolute inset-0 bg-ctp-crust/75 flex items-center justify-center pointer-events-none z-raised">
-          <span className="text-ctp-text text-sm font-medium">
-            {isRemote ? 'Drop to upload on supported hosts' : 'Drop to insert path'}
-          </span>
-        </div>
-      )}
-      {isRemote && remoteDrop.feedback && (
-        <div role="status" className="absolute bottom-2 left-2 z-raised bg-surface-0/90 text-xs p-2">
-          {remoteDrop.feedback}
-          {remoteDrop.canCheck && <button type="button" disabled={remoteDrop.busy} onClick={() => void remoteDrop.checkStatus()} className="ml-2 underline">Check status</button>}
-        </div>
-      )}
-    </div>
+      {terminal.drop.isDragOver && <DropHint text={isRemote ? 'Drop to upload on supported hosts' : 'Drop to insert path'} />}
+      {isRemote && <RemoteDropStatus drop={remoteDrop} />}
+    </PtyTerminalFrame>
   );
 }
