@@ -31,7 +31,7 @@ import { HelpNav } from '../features/help/LazyHelp';
 import { SidebarBreadcrumb } from './sidebar/SidebarBreadcrumb';
 import { useSidebarMode } from './listTabs';
 import type { NeedsAttentionItem } from './sidebar/treeModel';
-import { useEveryHostNeedsAttention, useLocalNeedsAttention } from './sidebar/useNeedsAttention';
+import { useEveryHostNeedsAttention, useLocalNeedsAttention, useProjectNames } from './sidebar/useNeedsAttention';
 import { useHelperDisposeRequestStore } from '../stores/helperDisposeRequestStore';
 import { useHelperStartRequestStore } from '../stores/helperStartRequestStore';
 import { grantRequestsByAgent, useGrantRequestStore } from '../stores/grantRequestStore';
@@ -379,6 +379,19 @@ function shortMachineLabel(alias: string | undefined, idTail = ''): string {
   return name.length > room ? `${name.slice(0, room - 1)}…` : name;
 }
 
+const NO_NAMES: Record<string, string> = {};
+
+/** Tells `onRemoved` which ids left the list. An empty list at startup removes nothing. */
+function useRemovedIds(list: ReadonlyArray<{ id: string }>, onRemoved: (removed: string[]) => void) {
+  const previous = useRef<string[] | null>(null);
+  useEffect(() => {
+    const ids = list.map((item) => item.id);
+    const removed = (previous.current ?? []).filter((id) => !ids.includes(id));
+    if (removed.length > 0) onRemoved(removed);
+    if (ids.length > 0 || previous.current) previous.current = ids;
+  }, [list]);
+}
+
 export function ChromeSidebar() {
   const projects = useProjectStore((s) => s.projects);
   const projectIcons = useProjectStore((s) => s.projectIcons);
@@ -461,40 +474,16 @@ export function ChromeSidebar() {
 
   // An unpaired satellite's pins, collapsed state and folds go with it. Only on
   // unpairing: a satellite that goes offline keeps them for when it is back.
-  const prevSatelliteIdsRef = useRef<string[] | null>(null);
-  useEffect(() => {
-    const ids = satellites.map((s) => s.id);
-    const prev = prevSatelliteIdsRef.current;
-    if (prev) {
-      const current = new Set(ids);
-      for (const id of prev) {
-        if (current.has(id)) continue;
-        useChromeStore.getState().forgetProjectsWithPrefix(satellitePrefix(id));
-        // Unpairing is local. Shared links survive and reappear after pairing again.
-      }
-    }
-    if (ids.length > 0 || prev) prevSatelliteIdsRef.current = ids;
-  }, [satellites]);
+  // Unpairing is local. Shared links survive and reappear after pairing again.
+  useRemovedIds(satellites, (removed) => {
+    for (const id of removed) useChromeStore.getState().forgetProjectsWithPrefix(satellitePrefix(id));
+  });
 
-  // When a project is removed, drop its pin, collapsed state and folds. Compared
-  // against the previous non-empty list so the empty list at startup prunes nothing.
-  const prevProjectIdsRef = useRef<string[] | null>(null);
-  useEffect(() => {
-    const ids = projects.map((p) => p.id);
-    const prev = prevProjectIdsRef.current;
-    if (ids.length > 0 || prev) {
-      if (prev) {
-        const current = new Set(ids);
-        const removed = prev.filter((id) => !current.has(id));
-        if (removed.length > 0) {
-          forgetProjects(removed);
-          const gone = new Set(removed);
-          useNetworkSidebarStore.getState().prune((projectId) => !gone.has(projectId));
-        }
-      }
-      prevProjectIdsRef.current = ids;
-    }
-  }, [projects, forgetProjects]);
+  // When a project is removed, drop its pin, collapsed state and folds.
+  useRemovedIds(projects, (removed) => {
+    forgetProjects(removed);
+    useNetworkSidebarStore.getState().prune((projectId) => !removed.includes(projectId));
+  });
 
   // App-level plugin items, same visibility rule as the legacy rail.
   const { overflowItems, bottomItems } = useMemo(() => {
@@ -593,12 +582,7 @@ export function ChromeSidebar() {
     for (const item of needs) counts[item.hostId ?? LOCAL_HOST] = (counts[item.hostId ?? LOCAL_HOST] ?? 0) + 1;
     return counts;
   }, [needs]);
-  const projectNames = useMemo(() => {
-    const names: Record<string, string> = {};
-    for (const p of projects) names[p.id] = p.displayName || p.name;
-    for (const list of Object.values(satelliteProjects)) for (const p of list) names[p.id] = p.displayName || p.name;
-    return names;
-  }, [projects, satelliteProjects]);
+  const projectNames = useProjectNames(NO_NAMES);
 
   // Group Projects opens its hub (all groups); any open group closes. Every other entry is a plain app view.
   const openAppItem = useCallback((id: string) => {

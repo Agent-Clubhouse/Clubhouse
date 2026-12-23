@@ -186,20 +186,27 @@ export function computerWaitingEntries(
       .some((m) => m?.toLowerCase() === machine));
 }
 
+/** Each project's name on this computer and every connected one, by id, added to `known`. */
+export function useProjectNames(known: Record<string, string>): Record<string, string> {
+  const projects = useProjectStore((s) => s.projects);
+  const satelliteProjects = useRemoteProjectStore((s) => s.satelliteProjects);
+  return useMemo(() => {
+    const names = { ...known };
+    for (const list of [projects, ...Object.values(satelliteProjects)]) for (const p of list) names[p.id] = p.displayName || p.name;
+    return names;
+  }, [known, projects, satelliteProjects]);
+}
+
+const DISPATCHER_NAME = { [DISPATCHER_PROJECT_ID]: 'Dispatcher' };
+
 /** waitingEntries, reading the stores itself; with each project's name. */
 export function useWaitingQueue(): { queue: WaitingEntry[]; projectNames: Record<string, string> } {
   const agents = useAgentStore(useOrderedShallow((s) => s.agents));
   const detailed = useAgentStatuses();
   const projects = useProjectStore((s) => s.projects);
-  const satelliteProjects = useRemoteProjectStore((s) => s.satelliteProjects);
   const dispatcherAgentId = useDispatcherAgentId();
   const localProjectIds = useMemo(() => new Set(projects.map((p) => p.id)), [projects]);
-  const projectNames = useMemo(() => {
-    const names: Record<string, string> = { [DISPATCHER_PROJECT_ID]: 'Dispatcher' };
-    for (const p of projects) names[p.id] = p.displayName || p.name;
-    for (const list of Object.values(satelliteProjects)) for (const p of list) names[p.id] = p.displayName || p.name;
-    return names;
-  }, [projects, satelliteProjects]);
+  const projectNames = useProjectNames(DISPATCHER_NAME);
   const items = useEveryHostNeedsAttention(useLocalNeedsAttention(agents, detailed, localProjectIds, dispatcherAgentId));
   const appRequests = useAppGrantRequests();
   const queue = useMemo(() => waitingEntries(items, appRequests), [items, appRequests]);
