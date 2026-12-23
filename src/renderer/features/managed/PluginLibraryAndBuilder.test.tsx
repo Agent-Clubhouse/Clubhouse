@@ -279,6 +279,12 @@ describe('Managed Plugins library, inspection, import guard, builder & Antigravi
     await waitFor(() => {
       expect(importSpy).toHaveBeenCalledWith('/repo/demo', 'cand-alpha', 'alpha-bundle (2)');
     });
+
+    // The next import starts with working buttons.
+    await waitFor(() => expect(screen.queryByTestId('managed-plugin-import-dialog')).toBeNull());
+    fireEvent.click(screen.getByTestId('managed-plugin-import-btn'));
+    const again = await screen.findByTestId('plugin-discovery-candidate');
+    expect((within(again).getByRole('button', { name: 'Review' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it('holds an editable plugin draft on existing agents so inert constituents can be excluded before atomic save', async () => {
