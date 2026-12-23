@@ -2044,22 +2044,6 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
         estimatedBudget: opts.estimatedBudget,
       });
     },
-
-    /** Compute the canonical projection plan across all 4 providers (for templates with no fixed CLI). */
-    async projectSetupMatrix(
-      setup: Pick<ManagedAgentSetup, 'blocks' | 'skills' | 'mcps' | 'plugins'>,
-      opts: { projectId?: string; estimatedBudget?: boolean } = {},
-    ) {
-      const live = await liveEntries();
-      const plugins = managedPluginSelections(setup.plugins);
-      const inputs = await loadProjectionInputs({ ...setup, plugins }, live);
-      return planManagedPluginProjectionMatrix({
-        ...inputs,
-        selections: plugins,
-        projectId: opts.projectId,
-        estimatedBudget: opts.estimatedBudget ?? true,
-      });
-    },
   };
   return api;
 }
