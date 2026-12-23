@@ -53,6 +53,13 @@ async function uninstallPlugin(pluginId: string): Promise<void> {
   usePluginStore.getState().removePlugin(pluginId);
 }
 
+/** Asks `question`, then uninstalls the plugins. */
+async function uninstallAfter(question: string, entries: PluginRegistryEntry[]): Promise<void> {
+  if (!await showConfirmDialog(question).promise) return;
+  for (const entry of entries) await uninstallPlugin(entry.manifest.id);
+  await saveSystemValue('app-enabled', usePluginStore.getState().appEnabled);
+}
+
 /**
  * Enable/disable logic shared by the plugin list and the plugin detail page.
  * Scope follows the settings context: app-wide in app settings, per project
@@ -381,8 +388,7 @@ function CustomMarketplaceManager() {
   const [loading, setLoading] = useState(true);
   const [addName, setAddName] = useState('');
   const [addUrl, setAddUrl] = useState('');
-  const [adding, setAdding] = useState(false);
-  const [addError, setAddError] = useState<string | null>(null);
+  const { busy: adding, error: addError, run } = useBusy();
 
   const loadMarketplaces = async () => {
     try {
@@ -401,9 +407,7 @@ function CustomMarketplaceManager() {
 
   const handleAdd = async () => {
     if (!addName.trim() || !addUrl.trim()) return;
-    setAdding(true);
-    setAddError(null);
-    try {
+    await run(async () => {
       await window.clubhouse.marketplace.addCustomMarketplace({
         name: addName.trim(),
         url: addUrl.trim(),
@@ -411,19 +415,13 @@ function CustomMarketplaceManager() {
       setAddName('');
       setAddUrl('');
       await loadMarketplaces();
-    } catch (err: unknown) {
-      setAddError(err instanceof Error ? err.message : 'Failed to add marketplace');
-    } finally {
-      setAdding(false);
-    }
+    }, (err) => (err instanceof Error ? err.message : 'Failed to add marketplace'));
   };
 
   const handleRemove = async (id: string) => {
     const m = marketplaces.find((x) => x.id === id);
     if (!m) return;
-    const { promise } = showConfirmDialog(`Remove custom marketplace "${m.name}"?`);
-    const confirmed = await promise;
-    if (!confirmed) return;
+    if (!await showConfirmDialog(`Remove custom marketplace "${m.name}"?`).promise) return;
     try {
       await window.clubhouse.marketplace.removeCustomMarketplace({ id });
       await loadMarketplaces();
@@ -612,20 +610,12 @@ export function PluginListSettings() {
   const handleUninstall = async (pluginId: string) => {
     const entry = usePluginStore.getState().plugins[pluginId];
     if (!entry || entry.source === 'builtin') return;
-    const { promise } = showConfirmDialog(`Uninstall "${entry.manifest.name}"? This will delete the plugin and clean up all its project injections.`);
-    const confirmed = await promise;
-    if (!confirmed) return;
-    await uninstallPlugin(pluginId);
-    await saveSystemValue('app-enabled', usePluginStore.getState().appEnabled);
+    await uninstallAfter(`Uninstall "${entry.manifest.name}"? This will delete the plugin and clean up all its project injections.`, [entry]);
   };
 
   const handleUninstallAll = async () => {
     if (externalPlugins.length === 0) return;
-    const { promise } = showConfirmDialog(`Uninstall all ${externalPlugins.length} external plugin(s)? This will delete them from disk and clean up their project injections.`);
-    const confirmed = await promise;
-    if (!confirmed) return;
-    for (const entry of externalPlugins) await uninstallPlugin(entry.manifest.id);
-    await saveSystemValue('app-enabled', usePluginStore.getState().appEnabled);
+    await uninstallAfter(`Uninstall all ${externalPlugins.length} external plugin(s)? This will delete them from disk and clean up their project injections.`, externalPlugins);
   };
 
   const handleScanNewPlugins = async () => {
@@ -668,19 +658,17 @@ export function PluginListSettings() {
 
   const renderPluginList = (entries: PluginRegistryEntry[], showUninstall: boolean) => (
     <div>
-      {entries.map((entry) => {
-        return (
-          <PluginRow
-            key={entry.manifest.id}
-            entry={entry}
-            enabled={isEnabled(entry.manifest.id)}
-            onToggle={() => handleToggle(entry.manifest.id)}
-            onOpenSettings={() => openPluginSettings(entry.manifest.id)}
-            onUninstall={showUninstall ? () => handleUninstall(entry.manifest.id) : undefined}
-            projectPath={!isAppContext && project?.path ? project.path : undefined}
-          />
-        );
-      })}
+      {entries.map((entry) => (
+        <PluginRow
+          key={entry.manifest.id}
+          entry={entry}
+          enabled={isEnabled(entry.manifest.id)}
+          onToggle={() => handleToggle(entry.manifest.id)}
+          onOpenSettings={() => openPluginSettings(entry.manifest.id)}
+          onUninstall={showUninstall ? () => handleUninstall(entry.manifest.id) : undefined}
+          projectPath={!isAppContext && project?.path ? project.path : undefined}
+        />
+      ))}
     </div>
   );
 
