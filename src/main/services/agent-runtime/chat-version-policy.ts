@@ -84,28 +84,14 @@ export function cliLabel(provider: string): string {
 }
 
 const VERSION_RE = /(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z.-]+)?/;
-const EXACT_VERSION_RE = new RegExp(`^${VERSION_RE.source}$`);
-const MAX_VERSION_LENGTH = 64;
-
-/** Drop leading zeros so "02.1.0" and "2.1.0" match; keep the prerelease; drop build metadata. */
-function normalize(m: RegExpExecArray): string {
-  return `${Number(m[1])}.${Number(m[2])}.${Number(m[3])}${m[4] ? `-${m[4]}` : ''}`;
-}
 
 /**
  * First `x.y.z[-prerelease]` in a CLI's version text, e.g. "2.1.300 (Claude
- * Code)" → "2.1.300". Build metadata (`+…`) is dropped.
+ * Code)" → "2.1.300". Leading zeros and build metadata (`+…`) are dropped.
  */
 export function parseCliVersion(raw: string | undefined): string | undefined {
   const m = raw ? VERSION_RE.exec(raw) : null;
-  return m ? normalize(m) : undefined;
-}
-
-/** A value that is exactly one version (for denylist entries), normalized; undefined otherwise. */
-export function parseExactVersion(raw: unknown): string | undefined {
-  if (typeof raw !== 'string' || raw.length > MAX_VERSION_LENGTH) return undefined;
-  const m = EXACT_VERSION_RE.exec(raw.trim());
-  return m ? normalize(m) : undefined;
+  return m ? `${Number(m[1])}.${Number(m[2])}.${Number(m[3])}${m[4] ? `-${m[4]}` : ''}` : undefined;
 }
 
 /** SemVer precedence: numeric core, a prerelease before its release, identifiers numeric where numeric. */
@@ -138,10 +124,6 @@ export function compareCliVersions(a: string, b: string): number {
   return 0;
 }
 
-export function getCliDenylist(): CliDenylistEntry[] {
-  return [...BUILTIN_CLI_DENYLIST];
-}
-
 // ── Verdict ─────────────────────────────────────────────────────────────────
 
 export type CliVersionStatus = 'ok' | 'untested' | 'below_min' | 'known_bad' | 'unknown';
@@ -161,7 +143,7 @@ export interface CliVersionPolicy {
 function denylistMatch(entry: CliDenylistEntry, driver: ChatDriverId, provider: string, version: string): boolean {
   if (entry.driver !== undefined && entry.driver !== driver) return false;
   if (entry.driver === undefined && entry.provider !== provider) return false;
-  if (entry.versions?.some((v) => parseExactVersion(v) === version)) return true;
+  if (entry.versions?.some((v) => parseCliVersion(v) === version)) return true;
   if (entry.range) {
     const { from, to } = entry.range;
     return (!from || compareCliVersions(version, from) >= 0) && (!to || compareCliVersions(version, to) <= 0);
@@ -173,7 +155,7 @@ export function evaluateCliVersion(
   driver: ChatDriverId,
   provider: string,
   rawVersion: string | undefined,
-  policy: CliVersionPolicy = { tested: TESTED_CLI_VERSIONS, denylist: getCliDenylist() },
+  policy: CliVersionPolicy = { tested: TESTED_CLI_VERSIONS, denylist: BUILTIN_CLI_DENYLIST },
 ): CliVersionVerdict {
   const version = parseCliVersion(rawVersion);
   if (!version) return { status: 'unknown' };
