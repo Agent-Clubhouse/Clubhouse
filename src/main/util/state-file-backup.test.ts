@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { readStateFile, readStateFileSync, readStateFileWithBackup, readStateFileWithBackupSync,
-  writeStateFileWithBackup, writeStateFileWithBackupSync, setAsideStateFile, setAsideStateFileSync } from './state-file-backup';
+  writeStateFileWithBackup, writeStateFileWithBackupSync, setAsideStateFile, setAsideStateFileSync, openStateFileSync } from './state-file-backup';
 import type { StateFileBackupPreparation, StateFileSetAsideOptions, StateFileWriteAsyncOptions } from './state-file-backup';
 import { _setRenameSleepForTesting, _setRenameSyncSleepForTesting } from './atomic-file';
 
@@ -251,6 +251,38 @@ for (const synchronous of [true, false]) {
     });
   });
 }
+
+describe('opening a store that starts empty', () => {
+  const problems = { unreadable: 'unreadable', damaged: 'damaged', notSetAside: 'not set aside' };
+  const open = () => {
+    const warn = vi.fn();
+    return { opened: openStateFileSync(file, parse, problems, warn), warned: warn.mock.calls.map(([message]) => message) };
+  };
+
+  it('returns what is saved, and nothing for a missing file', () => {
+    expect(open()).toEqual({ opened: {}, warned: [] });
+    fs.writeFileSync(file, good);
+    expect(open()).toEqual({ opened: { saved: { version: 1 } }, warned: [] });
+  });
+
+  it('sets a damaged file aside and starts empty', () => {
+    fs.writeFileSync(file, 'not json');
+    expect(open()).toEqual({ opened: {}, warned: ['damaged'] });
+    const [copy] = fs.readdirSync(directory);
+    expect(copy).toMatch(/^state\.json\.corrupt-\d+-0$/);
+    expect(fs.readFileSync(path.join(directory, copy), 'utf8')).toBe('not json');
+  });
+
+  it('is null while the file cannot be read or set aside, and leaves it alone', () => {
+    fs.mkdirSync(file);
+    expect(open()).toEqual({ opened: null, warned: ['unreadable'] });
+    fs.rmdirSync(file);
+    fs.writeFileSync(file, 'not json');
+    vi.mocked(fs.openSync).mockImplementationOnce(() => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); });
+    expect(open()).toEqual({ opened: null, warned: ['damaged', 'not set aside'] });
+    expect(fs.readFileSync(file, 'utf8')).toBe('not json');
+  });
+});
 
 describe('async commit fences', () => {
   it('applies the primary fence to backup publication by default', async () => {
