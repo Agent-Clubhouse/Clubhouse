@@ -1,14 +1,11 @@
 /** Another computer's projects: what this computer's window asks of them (#4675). */
 import type { ImportRetirementReview, ImportStatus, ImportUserResult } from '../../shared/project-import';
-import { parseProjectLinksOp, type ProjectLinksOp, type ProjectLinksView } from '../../shared/project-links';
-import type { ProjectState, ProjectStateOp } from '../../shared/project-state';
 import { isValidParityId } from '../../shared/remote-agent-parity';
 import { isLaunchCatalog, isLaunchCatalogIds } from '../../shared/remote-agent-launch-catalog';
 import type { RemoteLaunchWrapperWriteResult } from '../../shared/remote-project-management';
-import type { LaunchWrapperConfig, McpCatalogEntry, Project } from '../../shared/types';
+import type { LaunchWrapperConfig, McpCatalogEntry } from '../../shared/types';
 import {
-  absent, answer, anyList, anyRecord, bool, checked, count, dictionaryOf, hostCalls, listOf, need, num, oneOf, onlyTrue, optional, record, text,
-  type HostSend, type Read,
+  absent, answer, anyRecord, bool, checked, count, hostCalls, listOf, need, oneOf, record, text, type HostSend, type Read,
 } from './annex-host-call';
 
 function projectPath(projectId: string, rest: string): string {
@@ -32,34 +29,11 @@ const importResult = <T>(read: Read<T>): Read<ImportUserResult<T>> => value => (
     : { ok: false, ...record({ reason: text, message: text })(value) }
 );
 
-const linkGroups = listOf(listOf(text));
-const linksView = checked<ProjectLinksView>({ revision: num, links: linkGroups, keptSeparate: listOf(text), inactive: optional(linkGroups) });
-const projectState = checked<ProjectState>({ pinnedProjectIds: anyList, inactiveProjectIds: anyList, projectActivity: anyRecord, idleDays: num });
-
 export function projectParityCalls(send: HostSend) {
   const host = hostCalls(send);
   return {
-    async requestProjectRepoKeys(machine: string): Promise<{ repoKeys: Record<string, string>; truncated?: boolean }> {
-      return host.get(machine, '/api/v1/projects/repo-keys', answer('project repo-keys', record({ repoKeys: dictionaryOf(text), truncated: onlyTrue })));
-    },
-    async requestProjectCheckGit(machine: string, projectId: string): Promise<boolean> {
-      return (await host.get(machine, projectPath(projectId, 'check-git'), answer('project check-git', record({ isGitRepo: bool })))).isGitRepo;
-    },
-    async requestProjectGitInit(machine: string, projectId: string): Promise<boolean> {
-      return (await host.post(machine, projectPath(projectId, 'git-init'), {}, answer('project git-init', record({ ok: bool })))).ok;
-    },
-    async requestProjectReorder(machine: string, orderedIds: string[]): Promise<{ projects: Project[]; truncated?: boolean }> {
-      need(orderedIds.every(isValidParityId), 'projectId');
-      const projects = listOf(checked<Project>({ id: text, name: text, path: text }));
-      return host.post(machine, '/api/v1/projects/reorder', { orderedIds }, answer('project reorder', record({ projects, truncated: onlyTrue })));
-    },
     async requestProjectClubhouseFiles(machine: string, projectId: string): Promise<string[]> {
       return (await host.get(machine, projectPath(projectId, 'clubhouse-files'), answer('project clubhouse-files', record({ files: listOf(text) })))).files;
-    },
-    async requestProjectStateApply(machine: string, op: ProjectStateOp): Promise<ProjectState> {
-      if ('projectId' in op) need(isValidParityId(op.projectId), 'projectId');
-      if ('projectIds' in op) need(op.projectIds.every(isValidParityId), 'projectId');
-      return (await host.post(machine, '/api/v1/projects/state', { op }, answer('project state', record({ state: projectState })))).state;
     },
     async requestProjectWriteLaunchWrapper(machine: string, projectId: string, wrapper: LaunchWrapperConfig | null): Promise<RemoteLaunchWrapperWriteResult> {
       return host.post(machine, projectPath(projectId, 'launch-wrapper'), { wrapper }, answer('project write-launch-wrapper', launchWrapper));
@@ -74,9 +48,6 @@ export function projectParityCalls(send: HostSend) {
       const path = projectPath(projectId, 'default-mcps');
       need(isLaunchCatalogIds(mcpIds), 'default MCP IDs');
       return (await host.post(machine, path, { mcpIds }, answer('project write-default-mcps', record({ ok: oneOf(true), mcpIds: listOf(text) })))).mcpIds;
-    },
-    async requestProjectLinksApply(machine: string, op: ProjectLinksOp): Promise<ProjectLinksView> {
-      return (await host.post(machine, '/api/v1/projects/links', { op: parseProjectLinksOp(op) }, answer('project links', record({ view: linksView })))).view;
     },
     async requestProjectReset(machine: string, projectId: string, confirmName: string): Promise<boolean> {
       const path = projectPath(projectId, 'reset');

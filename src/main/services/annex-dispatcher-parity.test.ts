@@ -1,17 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { DISPATCHER_OFF } from '../../shared/dispatcher-types';
 import { createAnnexDispatcherParityHost, type AnnexDispatcherParityHostDeps } from './annex-dispatcher-parity';
-import {
-  checkRemoteDispatcherBehavior,
-  completeRemoteDispatcherSetup,
-  listRemoteConnectableAgents,
-  readRemoteAgentCard,
-  readRemoteDispatcherTeaching,
-  saveRemoteAgentCard,
-  setRemoteDispatcherSetupStatus,
-  tryRemoteDispatcherPersonality,
-  type DispatcherParityTransport,
-} from './annex-dispatcher-parity-client';
 import { AGENT_CARDS_UNAVAILABLE } from './dispatcher/dispatcher-agent-card-source';
 import { isRemoteDispatcherLeadResponse } from '../../shared/remote-dispatcher-parity';
 
@@ -214,75 +203,7 @@ describe('annex-dispatcher-parity host (Slice 1: cards, connectable agents, teac
   });
 });
 
-describe('annex-dispatcher-parity client (Slice 1)', () => {
-  const okTransport = (payload: unknown): DispatcherParityTransport => vi.fn(async () => ({
-    status: 200,
-    body: Buffer.from(JSON.stringify(payload), 'utf8'),
-  }));
-
-  it('calls the expected paths and validates responses', async () => {
-    const calls: string[] = [];
-    const transport: DispatcherParityTransport = async (_machine, req) => {
-      calls.push(`${req.method} ${req.path}`);
-      if (req.path === '/api/v1/dispatcher/connectable-agents') {
-        return { status: 200, body: Buffer.from(JSON.stringify({ agents: [{ projectId: 'p1', projectName: 'P', agentId: 'a1', name: 'A', connected: true }] })) };
-      }
-      if (req.method === 'GET' && req.path === '/api/v1/dispatcher/agent-cards/a1') {
-        return { status: 200, body: Buffer.from(JSON.stringify({ agentId: 'a1', view: { state: 'ready', card: { owns: 'api/' } } })) };
-      }
-      if (req.method === 'PATCH' && req.path === '/api/v1/dispatcher/agent-cards/a1') {
-        return { status: 200, body: Buffer.from(JSON.stringify({ agentId: 'a1', view: { state: 'ready', card: { owns: 'web/' } } })) };
-      }
-      if (req.path === '/api/v1/dispatcher/teaching') {
-        return { status: 200, body: Buffer.from(JSON.stringify({ teaching: { agents: [{ id: 'a1', name: 'A', running: false }] } })) };
-      }
-      return { status: 404, body: Buffer.from('{}') };
-    };
-
-    expect(await listRemoteConnectableAgents(transport, 'fp-1')).toHaveLength(1);
-    expect(await readRemoteAgentCard(transport, 'fp-1', 'a1')).toEqual({ state: 'ready', card: { owns: 'api/' } });
-    expect(await saveRemoteAgentCard(transport, 'fp-1', 'a1', { owns: 'web/' })).toEqual({ state: 'ready', card: { owns: 'web/' } });
-    expect(await readRemoteDispatcherTeaching(transport, 'fp-1')).toEqual({ agents: [{ id: 'a1', name: 'A', running: false }] });
-    expect(calls).toEqual([
-      'GET /api/v1/dispatcher/connectable-agents',
-      'GET /api/v1/dispatcher/agent-cards/a1',
-      'PATCH /api/v1/dispatcher/agent-cards/a1',
-      'GET /api/v1/dispatcher/teaching',
-    ]);
-  });
-
-  it('rejects bad IDs, bad host responses, and propagates 409 committed without echoing raw refusals', async () => {
-    const spy = vi.fn();
-    await expect(readRemoteAgentCard(spy, 'fp-1', '../bad')).rejects.toThrow('Invalid remote agent');
-    await expect(saveRemoteAgentCard(spy, 'fp-1', '__proto__', { owns: 'x' })).rejects.toThrow('Invalid remote agent');
-    expect(spy).not.toHaveBeenCalled();
-
-    // Rejects response containing raw projectPath
-    await expect(listRemoteConnectableAgents(okTransport({
-      agents: [{ projectId: 'p1', projectPath: '/leak', projectName: 'P', agentId: 'a1', name: 'A', connected: true }],
-    }), 'fp-1')).rejects.toThrow('Invalid connectable agents');
-
-    // Rejects mismatched agentId
-    await expect(readRemoteAgentCard(okTransport({ agentId: 'other', view: null }), 'fp-1', 'a1')).rejects.toThrow('Invalid agent card');
-
-    // Surfaces committed revocation code and maps card_contains_redacted_placeholder to a readable message
-    const committedTransport: DispatcherParityTransport = async () => ({
-      status: 409,
-      body: Buffer.from(JSON.stringify({ error: 'dispatcher_parity_committed_connection_changed', committed: true })),
-    });
-    await expect(saveRemoteAgentCard(committedTransport, 'fp-1', 'a1', { owns: 'x' }))
-      .rejects.toThrow('dispatcher_parity_committed_connection_changed');
-
-    const redactedTransport: DispatcherParityTransport = async () => ({
-      status: 400,
-      body: Buffer.from(JSON.stringify({ error: 'card_contains_redacted_placeholder' })),
-    });
-    await expect(saveRemoteAgentCard(redactedTransport, 'fp-1', 'a1', { owns: 'x' }))
-      .rejects.toThrow('Cannot save an agent card containing a redacted secret placeholder.');
-  });
-});
-
-describe('annex-dispatcher-parity host & client (Slice 2: first-run setup)', () => {
+describe('annex-dispatcher-parity host (Slice 2: first-run setup)', () => {
   const validComplete = {
     name: 'Helper',
     color: 'indigo',
@@ -386,45 +307,6 @@ describe('annex-dispatcher-parity host & client (Slice 2: first-run setup)', () 
     expect((await inFlight).status).toBe(200);
     // Slot released after completion
     expect((await host.tryPersonalityForRemote(validTry, 'peer-a', () => true)).status).toBe(200);
-  });
-
-  it('client validates arguments, uses 70s timeout for try-personality, and rejects leaked host paths', async () => {
-    const host = createAnnexDispatcherParityHost(makeDeps());
-    const requests: Array<{ method: string; path: string; timeoutMs: number }> = [];
-    const transport: DispatcherParityTransport = async (_machine, req) => {
-      requests.push({ method: req.method, path: req.path, timeoutMs: req.timeoutMs });
-      if (req.path.startsWith('/api/v1/dispatcher/setup/check-behavior')) {
-        const res = await host.checkBehaviorForRemote('claude-code', 'standard', () => true);
-        return { status: res.status, body: Buffer.from(JSON.stringify(res.body)) };
-      }
-      if (req.path === '/api/v1/dispatcher/setup/status') {
-        const res = await host.setSetupStatusForRemote(JSON.parse(req.body ?? '{}'), () => true);
-        return { status: res.status, body: Buffer.from(JSON.stringify(res.body)) };
-      }
-      if (req.path === '/api/v1/dispatcher/setup/complete') {
-        const res = await host.completeSetupForRemote(JSON.parse(req.body ?? '{}'), () => true);
-        return { status: res.status, body: Buffer.from(JSON.stringify(res.body)) };
-      }
-      if (req.path === '/api/v1/dispatcher/setup/try-personality') {
-        const res = await host.tryPersonalityForRemote(JSON.parse(req.body ?? '{}'), 'peer-a', () => true);
-        return { status: res.status, body: Buffer.from(JSON.stringify(res.body)) };
-      }
-      return { status: 404, body: Buffer.from('{}') };
-    };
-
-    expect(await checkRemoteDispatcherBehavior(transport, 'fp-1', 'claude-code', 'standard')).toEqual({ ready: true });
-    expect((await setRemoteDispatcherSetupStatus(transport, 'fp-1', 'later')).setup.status).toBe('later');
-    expect((await completeRemoteDispatcherSetup(transport, 'fp-1', validComplete)).setup.status).toBe('done');
-    expect((await tryRemoteDispatcherPersonality(transport, 'fp-1', validTry)).ok).toBe(true);
-    expect(requests.at(-1)?.timeoutMs).toBeGreaterThanOrEqual(70_000);
-
-    // Rejects a host response that leaks raw path fields
-    const leakyTransport: DispatcherParityTransport = async () => ({
-      status: 200,
-      body: Buffer.from(JSON.stringify({ state: SAMPLE_DISPATCHER_STATE })),
-    });
-    await expect(setRemoteDispatcherSetupStatus(leakyTransport, 'fp-1', 'done'))
-      .rejects.toThrow('Invalid Dispatcher setup state');
   });
 });
 

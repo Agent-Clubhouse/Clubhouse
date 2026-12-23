@@ -121,7 +121,6 @@ describe('remote parity inventory ratchet', () => {
       [IPC.ANNEX_CLIENT.PROJECT_WRITE_LAUNCH_WRAPPER, 'POST', '/api/v1/projects/project/launch-wrapper'],
       [IPC.ANNEX_CLIENT.PROJECT_WRITE_MCP_CATALOG, 'POST', '/api/v1/projects/project/mcp-catalog'],
       [IPC.ANNEX_CLIENT.PROJECT_WRITE_DEFAULT_MCPS, 'POST', '/api/v1/projects/project/default-mcps'],
-      [IPC.ANNEX_CLIENT.PROJECT_LINKS_APPLY, 'POST', '/api/v1/projects/links'],
       [IPC.ANNEX_CLIENT.PROJECT_RESET, 'POST', '/api/v1/projects/project/reset'],
       [IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE_REVIEW, 'POST', '/api/v1/projects/imports/retire-review'],
       [IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE, 'POST', '/api/v1/projects/imports/retire'],
@@ -328,9 +327,6 @@ it('classifies all 13 #4676 annex:* channels (3 remote, 10 host-only) with regis
     [IPC.ANNEX.GET_SETTINGS, 'GET', '/api/v1/annex/settings'],
     [IPC.ANNEX.LIST_NETWORK_MEMBERS, 'GET', '/api/v1/annex/network-members'],
     [IPC.ANNEX.RENAME_DEVICE, 'POST', '/api/v1/annex/devices/rename'],
-    [IPC.ANNEX_CLIENT.ANNEX_GET_SETTINGS, 'GET', '/api/v1/annex/settings'],
-    [IPC.ANNEX_CLIENT.ANNEX_LIST_NETWORK_MEMBERS, 'GET', '/api/v1/annex/network-members'],
-    [IPC.ANNEX_CLIENT.ANNEX_RENAME_DEVICE, 'POST', '/api/v1/annex/devices/rename'],
   ];
   for (const [channel, method, routePath] of remoteExpected) {
     expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });

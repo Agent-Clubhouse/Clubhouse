@@ -3,20 +3,13 @@
  * remote parity (#4677).
  */
 import type {
-  AutoJoinPreview,
-  GroupProject,
-  GroupProjectCoverage,
   GroupProjectCreateHost,
   GroupProjectCreateOptions,
   GroupProjectMembershipOptions,
   GroupProjectMembershipView,
-  GroupProjectOperations,
-  GroupProjectRolesView,
   GroupProjectScope,
-  GroupProjectScopeOptions,
   RemoteCreateOutcome,
 } from './group-project-types';
-import type { GroupProjectRosterView } from './group-project-roster';
 import { isMachineFingerprint } from './agent-address';
 import { hasForbiddenAnnexDeviceNameChars } from './annex-device-name';
 import { GROUP_PROJECT_NAME_MAX } from './group-project-network';
@@ -123,31 +116,7 @@ export function isValidGroupCreateOptionsInput(value: unknown): value is GroupPr
   return true;
 }
 
-export interface RemoteGroupListResponse {
-  projects: GroupProject[];
-  total: number;
-  offset: number;
-  next: number | null;
-}
-export interface RemoteGroupHostViewResponse { project: GroupProject }
-export interface RemoteGroupScopeOptionsResponse { options: GroupProjectScopeOptions }
-export interface RemoteGroupOperationsResponse { operations: GroupProjectOperations }
-export interface RemoteGroupRetentionConfigResponse { maxPerTopic: number; maxTotal: number }
-export interface RemoteGroupEstimateTrimResponse { wouldRemove: number }
 export interface RemoteGroupMembersResponse { membership: GroupProjectMembershipView }
-export interface RemoteGroupPreviewAutoJoinResponse { preview: AutoJoinPreview }
-export interface RemoteGroupCoverageResponse {
-  coverage: GroupProjectCoverage[];
-  total: number;
-  offset: number;
-  next: number | null;
-}
-export interface RemoteGroupRosterResponse { roster: GroupProjectRosterView }
-export interface RemoteGroupDismissRefusalsResponse { dismissed: true }
-export interface RemoteGroupSaveRetentionResponse { saved: true; trimmed: number }
-export interface RemoteGroupInjectMessageResponse { injected: true }
-export interface RemoteGroupAnswerAutoJoinOfferResponse { membership: GroupProjectMembershipView }
-export interface RemoteGroupSetOwnGrantResponse { roles: GroupProjectRolesView }
 export interface RemoteGroupCreateHostsResponse { hosts: GroupProjectCreateHost[] }
 export interface RemoteGroupCreateOnHostResponse { outcome: RemoteCreateOutcome }
 
@@ -228,54 +197,9 @@ export function isRemoteGroupCreateOnHostResponse(value: unknown): value is Remo
   return false;
 }
 
-export const GROUP_PARITY_SCOPE_OPTIONS_PATH = '/api/v1/group-projects/scope-options';
-export const GROUP_PARITY_PREVIEW_AUTO_JOIN_PATH = '/api/v1/group-projects/preview-auto-join';
-export const GROUP_PARITY_INJECT_MESSAGE_PATH = '/api/v1/group-projects/inject-message';
 export const GROUP_PARITY_CREATE_HOSTS_PATH = '/api/v1/group-projects/create-hosts';
 export const GROUP_PARITY_CREATE_ON_HOST_PATH = '/api/v1/group-projects/create-on-host';
 
-export function groupParityListPath(options?: { offset?: number; limit?: number }): string {
-  const qs = new URLSearchParams();
-  if (options?.offset !== undefined) qs.set('offset', String(options.offset));
-  if (options?.limit !== undefined) qs.set('limit', String(options.limit));
-  const query = qs.toString();
-  return `/api/v1/group-projects/host-views${query ? `?${query}` : ''}`;
-}
-export function groupParityHostViewPath(id: string): string {
-  return `/api/v1/group-projects/${encodeURIComponent(id)}/host-view`;
-}
-export function groupParityOperationsPath(id: string): string {
-  return `/api/v1/group-projects/${encodeURIComponent(id)}/operations`;
-}
-export function groupParityRetentionPath(id: string): string {
-  return `/api/v1/group-projects/${encodeURIComponent(id)}/retention`;
-}
-export function groupParityEstimateTrimPath(id: string, maxPerTopic: number, maxTotal: number): string {
-  return `/api/v1/group-projects/${encodeURIComponent(id)}/estimate-trim?maxPerTopic=${encodeURIComponent(String(maxPerTopic))}&maxTotal=${encodeURIComponent(String(maxTotal))}`;
-}
-export function groupParityMembersPath(id: string): string {
-  return `/api/v1/group-projects/${encodeURIComponent(id)}/membership`;
-}
-export function groupParityCoveragePath(options?: { groupProjectId?: string; offset?: number; limit?: number }): string {
-  const qs = new URLSearchParams();
-  if (options?.groupProjectId !== undefined) qs.set('groupProjectId', options.groupProjectId);
-  if (options?.offset !== undefined) qs.set('offset', String(options.offset));
-  if (options?.limit !== undefined) qs.set('limit', String(options.limit));
-  const query = qs.toString();
-  return `/api/v1/group-projects/coverage${query ? `?${query}` : ''}`;
-}
-export function groupParityRosterPath(id: string): string {
-  return `/api/v1/group-projects/${encodeURIComponent(id)}/roster`;
-}
-export function groupParityDismissRefusalsPath(id: string): string {
-  return `/api/v1/group-projects/${encodeURIComponent(id)}/dismiss-refusals`;
-}
-export function groupParityAutoJoinOfferPath(id: string): string {
-  return `/api/v1/group-projects/${encodeURIComponent(id)}/auto-join-offer`;
-}
-export function groupParityOwnGrantsPath(id: string): string {
-  return `/api/v1/group-projects/${encodeURIComponent(id)}/own-grants`;
-}
 export function groupParityAddMemberPath(id: string): string {
   return `/api/v1/group-projects/${encodeURIComponent(id)}/members/add`;
 }

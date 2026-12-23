@@ -1,11 +1,9 @@
-/** Another computer's app settings, feedback, usage, update status and Annex settings (#4140, #4674, #4676). */
-import { hasForbiddenAnnexDeviceNameChars, MAX_ANNEX_DEVICE_NAME_LENGTH } from '../../shared/annex-device-name';
+/** Another computer's app settings, feedback and usage (#4140, #4674). */
 import type { FeedbackConnectResult, FeedbackDisconnectResult, FeedbackHeldClearResult, FeedbackHeldReleaseResult, FeedbackStatus } from '../../shared/feedback-types';
 import * as app from '../../shared/remote-app-parity';
-import type { AnnexNetworkMemberListing, AnnexSettings, RemoteAnnexNetworkMembersResult } from '../../shared/types';
 import { USAGE_SUMMARY_DAYS, type UsageSummary, type UsageSummaryDays, type UsageSummaryOptions } from '../../shared/usage-summary';
 import {
-  answer, anyList, anyRecord, bool, checked, count, either, hostCalls, listOf, need, nullable, num, oneOf, onlyTrue, optional, record, text,
+  answer, anyList, anyRecord, bool, checked, either, hostCalls, listOf, need, nullable, num, oneOf, onlyTrue, optional, record, text,
   type Answer, type HostSend, type Read,
 } from './annex-host-call';
 
@@ -16,10 +14,7 @@ const theme = answer('theme', record({
 }));
 const orchestrators = answer('orchestrator settings', checked<app.RemoteOrchestratorSettingsResponse>({ revision: text, settings: checked({ enabled: anyList }), registeredProviders: anyList }));
 const headless = answer('headless settings', checked<app.RemoteHeadlessSettingsResponse>({ revision: text, defaultMode: oneOf('headless', 'interactive'), projectOverridesById: anyRecord }));
-const orchestration = answer('orchestration settings', checked<app.RemoteOrchestrationSettingsResponse>({ revision: text, settings: checked({ globalHelperCap: num }) }));
-const sessions = answer('session settings', checked<app.RemoteSessionSettingsResponse>({ revision: text, promptForName: bool, projectOverridesById: anyRecord }));
 const defaultAccess = answer('default access', checked<app.RemoteDefaultAccessResponse>({ revision: text, level: text }));
-const experimental = answer('experimental settings', checked<app.RemoteExperimentalSettingsResponse>({ revision: text, settings: anyRecord, unreadable: bool, previewEligible: bool }));
 
 const feedback = checked<FeedbackStatus>({
   started: bool,
@@ -38,12 +33,6 @@ const feedback = checked<FeedbackStatus>({
   received: listOf(text),
 });
 const heldFeedback = { remaining: num, failed: num, code: optional(oneOf('stale-release', 'not-enrolled', 'storage-unavailable')), status: feedback };
-
-const annexSettings = checked<AnnexSettings>({
-  enableServer: bool, enableClient: bool, deviceName: text, alias: text, icon: text, color: text, autoReconnect: bool,
-  loopbackOnly: optional(bool), reachableAs: optional(text), networkEnabled: optional(bool), acceptHandoffs: optional(bool), statusDebug: optional(bool),
-});
-const networkMember = checked<AnnexNetworkMemberListing>({ fingerprint: text, name: text, kind: oneOf('desktop', 'phone'), connected: bool, memberCount: count, lastHeard: text });
 
 export function appParityCalls(send: HostSend) {
   const host = hostCalls(send);
@@ -64,14 +53,8 @@ export function appParityCalls(send: HostSend) {
     requestSetAppOrchestratorHookServer: save<app.RemoteOrchestratorHookServerRequest, app.RemoteOrchestratorSettingsResponse>('post', app.APP_ORCHESTRATORS_HOOK_SERVER_PATH, orchestrators),
     requestAppHeadlessSettings: read(app.APP_HEADLESS_SETTINGS_PATH, headless),
     requestSaveAppHeadlessSettings: save<app.RemoteHeadlessSettingsPatch, app.RemoteHeadlessSettingsResponse>('patch', app.APP_HEADLESS_SETTINGS_PATH, headless),
-    requestAppOrchestrationSettings: read(app.APP_ORCHESTRATION_SETTINGS_PATH, orchestration),
-    requestSaveAppOrchestrationSettings: save<app.RemoteOrchestrationSettingsPatch, app.RemoteOrchestrationSettingsResponse>('patch', app.APP_ORCHESTRATION_SETTINGS_PATH, orchestration),
-    requestAppSessionSettings: read(app.APP_SESSION_SETTINGS_PATH, sessions),
-    requestSaveAppSessionSettings: save<app.RemoteSessionSettingsPatch, app.RemoteSessionSettingsResponse>('patch', app.APP_SESSION_SETTINGS_PATH, sessions),
     requestAppDefaultAccess: read(app.APP_DEFAULT_ACCESS_PATH, defaultAccess),
     requestSetAppDefaultAccess: save<app.RemoteDefaultAccessRequest, app.RemoteDefaultAccessResponse>('post', app.APP_DEFAULT_ACCESS_PATH, defaultAccess),
-    requestAppExperimentalSettings: read(app.APP_EXPERIMENTAL_SETTINGS_PATH, experimental),
-    requestAppUpdateStatus: read(app.APP_UPDATE_STATUS_PATH, answer('update status', checked<app.RemoteUpdateStatusResponse>({ state: text, currentVersion: text }))),
     async requestAppUsageSummary(machine: string, days: UsageSummaryDays, options?: UsageSummaryOptions): Promise<UsageSummary> {
       if (!USAGE_SUMMARY_DAYS.includes(days)) throw new Error('days must be 1 or 7');
       return host.get(machine, app.appUsageSummaryPath(days, options), answer('usage summary', checked<UsageSummary>({ providers: anyList })));
@@ -92,20 +75,6 @@ export function appParityCalls(send: HostSend) {
     async requestClearHeldAppFeedback(machine: string, clearToken: string): Promise<FeedbackHeldClearResult> {
       need(app.isValidFeedbackHeldToken(clearToken), 'clearToken');
       return host.post(machine, app.APP_FEEDBACK_HELD_CLEAR_PATH, { clearToken }, answer('feedback clear-held', record({ cleared: num, ...heldFeedback })));
-    },
-
-    async requestAnnexSettings(machine: string): Promise<AnnexSettings> {
-      return (await host.get(machine, '/api/v1/annex/settings', answer('Annex settings', record({ settings: annexSettings })))).settings;
-    },
-    async requestAnnexNetworkMembers(machine: string): Promise<RemoteAnnexNetworkMembersResult> {
-      const { members, truncated } = await host.get(machine, '/api/v1/annex/network-members', answer('Annex network members', record({ members: listOf(networkMember), truncated: onlyTrue })));
-      return { members, truncated: truncated === true };
-    },
-    async requestRenameAnnexDevice(machine: string, deviceFingerprint: string, name: string): Promise<boolean> {
-      const fits = (value: string, max: number) => !!value && value.length <= max && !hasForbiddenAnnexDeviceNameChars(value);
-      need(fits(deviceFingerprint, 256), 'device fingerprint');
-      need(fits(name, MAX_ANNEX_DEVICE_NAME_LENGTH), 'device name');
-      return (await host.post(machine, '/api/v1/annex/devices/rename', { fingerprint: deviceFingerprint, name }, answer('Annex rename', record({ renamed: bool })))).renamed;
     },
   };
 }

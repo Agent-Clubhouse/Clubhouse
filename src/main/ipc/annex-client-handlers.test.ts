@@ -27,14 +27,10 @@ vi.mock('../services/annex-client', () => ({
   requestAgentProviderMcp: vi.fn(async () => ({})), reviewAgentProviderMcp: vi.fn(async () => ({})), submitAgentProviderMcp: vi.fn(async () => ({})), requestAgentProviderMcpOutcome: vi.fn(async () => ({})),
   requestAgentPermissions: vi.fn(async () => ({})), reviewAgentPermissions: vi.fn(async () => ({})), submitAgentPermissions: vi.fn(async () => ({})), requestAgentPermissionsOutcome: vi.fn(async () => ({})),
   requestAgentHelpers: vi.fn(async () => []),
-  requestAgentDisposeChecks: vi.fn(async () => ({ dirty: 0, unpushed: 0, unmerged: 0 })),
   requestAgentDeleteHelpersPreview: vi.fn(async () => ({ ok: true, message: 'No helpers', helperIds: [] })),
-  requestAgentHelperAccess: vi.fn(async () => ({ freeAgentMode: false, permissionMode: 'auto', access: 'ask', level: 'standard', ceiling: 'standard', ceilingAccess: 'ask', clamped: false })),
   requestAgentGrants: vi.fn(async () => ({ rows: [], carried: [], helper: false, dispatcher: false, orchestrates: false })),
   requestAgentGrantTools: vi.fn(async () => ({})),
   requestAgentBackupInfo: vi.fn(async () => null),
-  requestRemoveDisposed: vi.fn(async () => ({ ok: true, message: 'Removed' })),
-  requestRemoveDisposedMany: vi.fn(async () => ({ removed: 1, failed: [] })),
   requestTurnOffOrchestration: vi.fn(async () => ({ ok: true, message: 'Off' })),
   requestUpdateSessionName: vi.fn(async () => undefined),
   requestSetAgentGrant: vi.fn(async () => ({ rows: [], carried: [], helper: false, dispatcher: false, orchestrates: false })),
@@ -47,19 +43,13 @@ vi.mock('../services/annex-client', () => ({
   requestAppTheme: vi.fn(async () => ({ settings: { themeId: 'catppuccin-mocha' }, availableThemes: [], revision: 'a'.repeat(64) })),
   requestAppOrchestratorSettings: vi.fn(async () => ({ settings: { enabled: ['claude-code'] }, revision: 'a'.repeat(64) })),
   requestAppHeadlessSettings: vi.fn(async () => ({ defaultMode: 'headless', projectOverridesById: {}, revision: 'a'.repeat(64) })),
-  requestAppOrchestrationSettings: vi.fn(async () => ({ settings: { globalHelperCap: 4 }, revision: 'a'.repeat(64) })),
-  requestAppSessionSettings: vi.fn(async () => ({ promptForName: false, projectOverridesById: {}, revision: 'a'.repeat(64) })),
-  requestAppExperimentalSettings: vi.fn(async () => ({ settings: {}, unreadable: false, previewEligible: false, revision: 'a'.repeat(64) })),
   requestAppUsageSummary: vi.fn(async () => ({ days: 1, since: '2026-12-05', providers: [], roles: [], otherProviders: [], noLines: true, linesRecorded: true })),
-  requestAppUpdateStatus: vi.fn(async () => ({ state: 'idle', currentVersion: '1.0.0', availableVersion: null, releaseNotes: null, releaseMessage: null, downloadProgress: 0, error: null, artifactUrl: null, applyAttempted: false, lastCheck: null, unsupportedReason: null })),
   requestSaveAppTheme: vi.fn(async () => ({ settings: { themeId: 'dracula' }, availableThemes: [], revision: 'b'.repeat(64) })),
   requestSaveAppOrchestratorSettings: vi.fn(async () => ({ settings: { enabled: ['claude-code'] }, revision: 'b'.repeat(64) })),
   requestSetAppOrchestratorHookServer: vi.fn(async () => ({ settings: { enabled: ['claude-code'] }, revision: 'b'.repeat(64) })),
   requestSaveAppHeadlessSettings: vi.fn(async () => ({ defaultMode: 'interactive', projectOverridesById: {}, revision: 'b'.repeat(64) })),
   requestAppDefaultAccess: vi.fn(async () => ({ level: 'ask', revision: 'a'.repeat(64) })),
   requestSetAppDefaultAccess: vi.fn(async () => ({ level: 'auto', revision: 'b'.repeat(64) })),
-  requestSaveAppOrchestrationSettings: vi.fn(async () => ({ settings: { globalHelperCap: 6 }, revision: 'b'.repeat(64) })),
-  requestSaveAppSessionSettings: vi.fn(async () => ({ promptForName: true, projectOverridesById: {}, revision: 'b'.repeat(64) })),
   requestAppFeedbackStatus: vi.fn(async () => ({ started: true, state: 'disconnected', connected: false, enrolled: false, canCapture: false, notice: null, expiresAt: null, storage: { available: true }, outbox: { state: 'idle', pending: 0, blocked: 0, heldForEnrollment: 0, heldBytes: 0, heldUnreadable: 0, heldUnreadableBytes: 0, releaseToken: null, clearToken: null, bytes: 0, maxItems: 10, maxBytes: 32 * 1024 * 1024 }, received: [] })),
   requestConnectAppFeedback: vi.fn(async () => ({ connected: true, status: { started: true } })),
   requestDisconnectAppFeedback: vi.fn(async () => ({ forgotten: true, revoked: true, status: { started: true } })),
@@ -82,9 +72,6 @@ vi.mock('../services/annex-client', () => ({
   requestAppTelemetryClearAzure: vi.fn(async () => ({ ok: true, status: { azure: { configured: false } } })),
   requestAppTelemetrySaveOtlp: vi.fn(async () => ({ ok: true, status: { otlp: { configured: true, temporality: 'cumulative' } } })),
   requestAppTelemetryClearOtlp: vi.fn(async () => ({ ok: true, status: { otlp: { configured: false, temporality: 'cumulative' } } })),
-  requestAnnexSettings: vi.fn(async () => ({ enableServer: true, enableClient: true, deviceName: 'Mac', alias: 'Mac', icon: 'computer', color: 'indigo', autoReconnect: true })),
-  requestAnnexNetworkMembers: vi.fn(async () => ({ members: [], truncated: false })),
-  requestRenameAnnexDevice: vi.fn(async () => true),
   requestCreateManagedPart: vi.fn(async () => ({ id: 'part-1', kind: 'block', name: 'Block', revision: 1 })),
   requestUpdateManagedPart: vi.fn(async () => ({ id: 'part-1', kind: 'block', name: 'Block', revision: 2 })),
   requestForkManagedPart: vi.fn(async () => ({ id: 'part-2', kind: 'block', name: 'Fork', revision: 1 })),
@@ -110,7 +97,6 @@ vi.mock('../services/annex-client', () => ({
   requestProjectWriteLaunchWrapper: vi.fn(async () => ({ configured: false })),
   requestProjectWriteMcpCatalog: vi.fn(async () => ({ count: 0 })),
   requestProjectWriteDefaultMcps: vi.fn(async () => []),
-  requestProjectLinksApply: vi.fn(async () => ({ revision: 1, links: [], keptSeparate: [] })),
   requestProjectReset: vi.fn(async () => true),
   requestProjectImportRetireReview: vi.fn(async () => ({ ok: true, value: { id: 'rev-1' } })),
   requestProjectImportRetire: vi.fn(async () => ({ ok: true, value: { id: 'imp-1' } })),
@@ -1544,14 +1530,8 @@ describe('annex-client-handlers', () => {
     await handlers.get(IPC.ANNEX_CLIENT.AGENT_LIST_HELPERS)!(event, 'host', 'p1', 'a1', true, true);
     expect(annexClient.requestAgentHelpers).toHaveBeenCalledWith('host', 'p1', 'a1', { recursive: true, includeDisposed: true });
 
-    await handlers.get(IPC.ANNEX_CLIENT.AGENT_DISPOSE_CHECKS)!(event, 'host', 'p1', 'h1');
-    expect(annexClient.requestAgentDisposeChecks).toHaveBeenCalledWith('host', 'p1', 'h1');
-
     await handlers.get(IPC.ANNEX_CLIENT.AGENT_DELETE_HELPERS_PREVIEW)!(event, 'host', 'p1', 'a1', 'dispose');
     expect(annexClient.requestAgentDeleteHelpersPreview).toHaveBeenCalledWith('host', 'p1', 'a1', 'dispose');
-
-    await handlers.get(IPC.ANNEX_CLIENT.AGENT_HELPER_ACCESS)!(event, 'host', 'p1', 'a1', 'claude-code');
-    expect(annexClient.requestAgentHelperAccess).toHaveBeenCalledWith('host', 'p1', 'a1', 'claude-code');
 
     await handlers.get(IPC.ANNEX_CLIENT.AGENT_GET_GRANTS)!(event, 'host', 'p1', 'a1');
     expect(annexClient.requestAgentGrants).toHaveBeenCalledWith('host', 'p1', 'a1');
@@ -1568,14 +1548,6 @@ describe('annex-client-handlers', () => {
     const frame = {};
     const event = { sender: { mainFrame: frame }, senderFrame: frame };
     const badEvent = { sender: { mainFrame: frame }, senderFrame: {} };
-
-    await handlers.get(IPC.ANNEX_CLIENT.AGENT_REMOVE_DISPOSED)!(event, 'host', 'p1', 'h1');
-    expect(annexClient.requestRemoveDisposed).toHaveBeenCalledWith('host', 'p1', 'h1');
-    await expect(async () => handlers.get(IPC.ANNEX_CLIENT.AGENT_REMOVE_DISPOSED)!(badEvent, 'host', 'p1', 'h1')).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
-
-    await handlers.get(IPC.ANNEX_CLIENT.AGENT_REMOVE_DISPOSED_MANY)!(event, 'host', [{ projectId: 'p1', agentId: 'h1' }]);
-    expect(annexClient.requestRemoveDisposedMany).toHaveBeenCalledWith('host', [{ projectId: 'p1', agentId: 'h1' }]);
-    await expect(async () => handlers.get(IPC.ANNEX_CLIENT.AGENT_REMOVE_DISPOSED_MANY)!(badEvent, 'host', [])).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
 
     await handlers.get(IPC.ANNEX_CLIENT.AGENT_TURN_OFF_ORCHESTRATION)!(event, 'host', 'p1', 'a1', 'dispose', true);
     expect(annexClient.requestTurnOffOrchestration).toHaveBeenCalledWith('host', 'p1', 'a1', 'dispose', true);
@@ -1628,23 +1600,11 @@ describe('annex-client-handlers', () => {
     await handlers.get(IPC.ANNEX_CLIENT.APP_GET_HEADLESS_SETTINGS)!(event, 'host');
     expect(annexClient.requestAppHeadlessSettings).toHaveBeenCalledWith('host');
 
-    await handlers.get(IPC.ANNEX_CLIENT.APP_GET_ORCHESTRATION_SETTINGS)!(event, 'host');
-    expect(annexClient.requestAppOrchestrationSettings).toHaveBeenCalledWith('host');
-
-    await handlers.get(IPC.ANNEX_CLIENT.APP_GET_SESSION_SETTINGS)!(event, 'host');
-    expect(annexClient.requestAppSessionSettings).toHaveBeenCalledWith('host');
-
-    await handlers.get(IPC.ANNEX_CLIENT.APP_GET_EXPERIMENTAL_SETTINGS)!(event, 'host');
-    expect(annexClient.requestAppExperimentalSettings).toHaveBeenCalledWith('host');
-
     await handlers.get(IPC.ANNEX_CLIENT.APP_GET_USAGE_SUMMARY)!(event, 'host', 1);
     expect(annexClient.requestAppUsageSummary).toHaveBeenCalledWith('host', 1);
     await handlers.get(IPC.ANNEX_CLIENT.APP_GET_USAGE_SUMMARY)!(event, 'host', 7, { refreshQuota: true });
     expect(annexClient.requestAppUsageSummary).toHaveBeenCalledWith('host', 7, { refreshQuota: true });
     expect(() => handlers.get(IPC.ANNEX_CLIENT.APP_GET_USAGE_SUMMARY)!(event, 'host', 3)).toThrow('days must be 1 or 7');
-
-    await handlers.get(IPC.ANNEX_CLIENT.APP_GET_UPDATE_STATUS)!(event, 'host');
-    expect(annexClient.requestAppUpdateStatus).toHaveBeenCalledWith('host');
 
     await handlers.get(IPC.ANNEX_CLIENT.MOBILE_READ)!(event, 'host', 'helper-routing', undefined, { refresh: true });
     expect(annexClient.requestMobileRead).toHaveBeenCalledWith('host', 'helper-routing', undefined, { refresh: true });
@@ -1672,14 +1632,6 @@ describe('annex-client-handlers', () => {
     await handlers.get(IPC.ANNEX_CLIENT.APP_SET_DEFAULT_ACCESS)!(event, 'host', { expectedRevision: rev, level: 'auto' });
     expect(annexClient.requestSetAppDefaultAccess).toHaveBeenCalledWith('host', { expectedRevision: rev, level: 'auto' });
     await expect(async () => handlers.get(IPC.ANNEX_CLIENT.APP_SET_DEFAULT_ACCESS)!(badEvent, 'host', { expectedRevision: rev, level: 'auto' })).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
-
-    await handlers.get(IPC.ANNEX_CLIENT.APP_SAVE_ORCHESTRATION_SETTINGS)!(event, 'host', { expectedRevision: rev, globalHelperCap: 6 });
-    expect(annexClient.requestSaveAppOrchestrationSettings).toHaveBeenCalledWith('host', { expectedRevision: rev, globalHelperCap: 6 });
-    await expect(async () => handlers.get(IPC.ANNEX_CLIENT.APP_SAVE_ORCHESTRATION_SETTINGS)!(badEvent, 'host', { expectedRevision: rev, globalHelperCap: 6 })).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
-
-    await handlers.get(IPC.ANNEX_CLIENT.APP_SAVE_SESSION_SETTINGS)!(event, 'host', { expectedRevision: rev, promptForName: true });
-    expect(annexClient.requestSaveAppSessionSettings).toHaveBeenCalledWith('host', { expectedRevision: rev, promptForName: true });
-    await expect(async () => handlers.get(IPC.ANNEX_CLIENT.APP_SAVE_SESSION_SETTINGS)!(badEvent, 'host', { expectedRevision: rev, promptForName: true })).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
 
     await handlers.get(IPC.ANNEX_CLIENT.APP_GET_FEEDBACK_STATUS)!(event, 'host');
     expect(annexClient.requestAppFeedbackStatus).toHaveBeenCalledWith('host');
@@ -1735,24 +1687,6 @@ describe('annex-client-handlers', () => {
     await expect(async () => handlers.get(IPC.ANNEX_CLIENT.APP_CLEAR_TELEMETRY_OTLP)!(badEvent, 'host')).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
   });
 
-  it('registers and forwards the #4676 Annex settings and network-member parity IPC handlers with human-window gate on rename', async () => {
-    const frame = {};
-    const event = { sender: { mainFrame: frame }, senderFrame: frame };
-    const badEvent = { sender: { mainFrame: frame }, senderFrame: {} };
-
-    await handlers.get(IPC.ANNEX_CLIENT.ANNEX_GET_SETTINGS)!(event, 'host');
-    expect(annexClient.requestAnnexSettings).toHaveBeenCalledWith('host');
-
-    await handlers.get(IPC.ANNEX_CLIENT.ANNEX_LIST_NETWORK_MEMBERS)!(event, 'host');
-    expect(annexClient.requestAnnexNetworkMembers).toHaveBeenCalledWith('host');
-
-    await handlers.get(IPC.ANNEX_CLIENT.ANNEX_RENAME_DEVICE)!(event, 'host', 'aa:bb:cc', 'Studio Pro');
-    expect(annexClient.requestRenameAnnexDevice).toHaveBeenCalledWith('host', 'aa:bb:cc', 'Studio Pro');
-    await expect(
-      async () => handlers.get(IPC.ANNEX_CLIENT.ANNEX_RENAME_DEVICE)!(badEvent, 'host', 'aa:bb:cc', 'Studio Pro'),
-    ).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
-  });
-
   it('registers #4675 project parity handlers behind assertParityHumanWindow with no default confirm', async () => {
     const mainFrame = { id: 1 };
     const event = { sender: { mainFrame }, senderFrame: mainFrame };
@@ -1779,12 +1713,6 @@ describe('annex-client-handlers', () => {
     await handlers.get(IPC.ANNEX_CLIENT.PROJECT_WRITE_DEFAULT_MCPS)!(event, 'host', 'p1', ['ado']);
     expect(annexClient.requestProjectWriteDefaultMcps).toHaveBeenCalledExactlyOnceWith('host', 'p1', ['ado']);
     await expect(async () => handlers.get(IPC.ANNEX_CLIENT.PROJECT_WRITE_DEFAULT_MCPS)!(subFrameEvent, 'host', 'p1', ['ado']))
-      .rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
-
-    const linkOp = { type: 'link', a: 'p1', b: 'p2' };
-    await handlers.get(IPC.ANNEX_CLIENT.PROJECT_LINKS_APPLY)!(event, 'host', linkOp);
-    expect(annexClient.requestProjectLinksApply).toHaveBeenCalledExactlyOnceWith('host', linkOp);
-    await expect(async () => handlers.get(IPC.ANNEX_CLIENT.PROJECT_LINKS_APPLY)!(subFrameEvent, 'host', linkOp))
       .rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
 
     await handlers.get(IPC.ANNEX_CLIENT.PROJECT_RESET)!(event, 'host', 'p1', 'Alpha');

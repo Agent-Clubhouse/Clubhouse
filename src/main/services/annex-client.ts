@@ -9,7 +9,6 @@ import { groupParityCalls } from './annex-group-parity-client';
 import { boardCalls } from './annex-board-client';
 import { gitCalls } from './annex-git-client';
 import { answerIf, answerOfStatus, detailsAnswer, detailsParams } from './annex-details-answer';
-import { connectionCalls } from './annex-connections-client';
 import { RECONNECT_BASE_MS, RECONNECT_MAX_MS, RECONNECT_JITTER } from './backoff-constants';
 import { isRemoteHookRequest, isRemoteHookReply, HOOK_REMOTE_LIMITS, type RemoteHookRequest, type RemoteHookReply } from '../../shared/remote-managed-hooks';
 import { canvasesAfterChange, type CanvasChange } from '../../shared/canvas-change';
@@ -71,16 +70,6 @@ import {
   writeRemoteSourceAgentTemplate,
   writeRemoteSourceSkill,
 } from './annex-plugin-agent-config-client';
-import {
-  checkRemoteDispatcherBehavior,
-  completeRemoteDispatcherSetup,
-  listRemoteConnectableAgents,
-  readRemoteAgentCard,
-  readRemoteDispatcherTeaching,
-  saveRemoteAgentCard,
-  setRemoteDispatcherSetupStatus,
-  tryRemoteDispatcherPersonality,
-} from './annex-dispatcher-parity-client';
 import { isSelectedDispatcherDetails, isSelectedDispatcherPage, isSelectedDispatcherPageQuery, type SelectedDispatcherDetails, type SelectedDispatcherPageQuery } from '../../shared/selected-dispatcher-details';
 import { isRemoteDetailsQuery, type RemoteDetailsQuery } from '../../shared/remote-details-query';
 import { isRemoteAgentSettings, REMOTE_SETTINGS_MAX_BYTES, type RemoteAgentSettings } from '../../shared/remote-agent-settings';
@@ -3488,9 +3477,6 @@ export const remotePluginAgentConfig = {
   deleteSourceAgentTemplate: overAnnex(deleteRemoteSourceAgentTemplate),
 };
 
-/** Connection inventory and canvas navigation remote operations over Annex (#4664). */
-export const remoteConnections = connectionCalls(requestSatelliteRaw);
-
 /** Where voice.* frames from a paired computer go (annex-voice-remote). Nothing else sees them. */
 let remoteVoiceFrameHandler: ((machine: string, type: string, payload: unknown) => void) | null = null;
 export function setRemoteVoiceFrameHandler(handler: ((machine: string, type: string, payload: unknown) => void) | null): void {
@@ -3532,18 +3518,6 @@ export function remoteVoicePeerState(machine: string): 'connected' | 'offline' |
   if (!peer || annexPeers.peerNeedsPairing(peer) || sat?.needsPairing) return 'unpaired';
   return sat?.state === 'connected' || reverseControllerReadReady(key) ? 'connected' : 'offline';
 }
-
-/** Dispatcher remote parity operations over Annex (#4663). */
-export const remoteDispatcherParity = {
-  listConnectableAgents: overAnnex(listRemoteConnectableAgents),
-  getAgentCard: overAnnex(readRemoteAgentCard),
-  saveAgentCard: overAnnex(saveRemoteAgentCard),
-  getTeaching: overAnnex(readRemoteDispatcherTeaching),
-  checkBehavior: overAnnex(checkRemoteDispatcherBehavior),
-  setSetupStatus: overAnnex(setRemoteDispatcherSetupStatus),
-  completeSetup: overAnnex(completeRemoteDispatcherSetup),
-  tryPersonality: overAnnex(tryRemoteDispatcherPersonality),
-};
 
 async function currentEpoch(fingerprint: string, fresh = false): Promise<string> {
   const known = satelliteEpochs.get(fingerprint);
@@ -3925,32 +3899,25 @@ export async function requestDeleteDurable(
 // What this computer's windows can read and change on another one, over the same plain request.
 export const {
   requestSessionTranscript, requestSessionSummary, requestUpdateSessionName, requestCreateDurable, requestWorktreeStatus, requestAgentBackupInfo,
-  requestRestoreFromBackup, requestAgentHelpers, requestAgentDisposeChecks, requestAgentDeleteHelpersPreview, requestAgentHelperAccess,
-  requestRemoveDisposed, requestRemoveDisposedMany, requestTurnOffOrchestration, requestAgentGrants, requestAgentGrantTools, requestSetAgentGrant,
-  requestResetAgentGrants, requestUndoAgentGrantChange,
+  requestRestoreFromBackup, requestAgentHelpers, requestAgentDeleteHelpersPreview, requestTurnOffOrchestration, requestAgentGrants,
+  requestAgentGrantTools, requestSetAgentGrant, requestResetAgentGrants, requestUndoAgentGrantChange,
 } = agentParityCalls(satelliteHttpsRequest);
 export const {
-  requestProjectRepoKeys, requestProjectCheckGit, requestProjectGitInit, requestProjectReorder, requestProjectClubhouseFiles,
-  requestProjectStateApply, requestProjectWriteLaunchWrapper, requestProjectWriteMcpCatalog, requestProjectWriteDefaultMcps, requestProjectLinksApply,
-  requestProjectReset, requestProjectImportRetireReview, requestProjectImportRetire,
+  requestProjectClubhouseFiles, requestProjectWriteLaunchWrapper, requestProjectWriteMcpCatalog, requestProjectWriteDefaultMcps, requestProjectReset,
+  requestProjectImportRetireReview, requestProjectImportRetire,
 } = projectParityCalls(satelliteHttpsRequest);
 export const {
   requestAppLoggingSettings, requestSaveAppLoggingSettings, requestAppLoggingNamespaces, requestAppTheme, requestSaveAppTheme,
   requestAppOrchestratorSettings, requestSaveAppOrchestratorSettings, requestSetAppOrchestratorHookServer, requestAppHeadlessSettings,
-  requestSaveAppHeadlessSettings, requestAppOrchestrationSettings, requestSaveAppOrchestrationSettings, requestAppSessionSettings,
-  requestSaveAppSessionSettings, requestAppDefaultAccess, requestSetAppDefaultAccess, requestAppExperimentalSettings, requestAppUpdateStatus,
-  requestAppUsageSummary, requestAppFeedbackStatus, requestConnectAppFeedback, requestDisconnectAppFeedback, requestReleaseHeldAppFeedback,
-  requestClearHeldAppFeedback, requestAnnexSettings, requestAnnexNetworkMembers, requestRenameAnnexDevice,
+  requestSaveAppHeadlessSettings, requestAppDefaultAccess, requestSetAppDefaultAccess, requestAppUsageSummary, requestAppFeedbackStatus,
+  requestConnectAppFeedback, requestDisconnectAppFeedback, requestReleaseHeldAppFeedback, requestClearHeldAppFeedback,
 } = appParityCalls(satelliteHttpsRequest);
 export const {
   requestAppTelemetryStatus, requestAppTelemetrySaveAzure, requestAppTelemetryClearAzure, requestAppTelemetrySaveOtlp, requestAppTelemetryClearOtlp,
 } = telemetryParityCalls(satelliteHttpsRequest);
 export const {
-  requestGroupParityList, requestGroupParityScopeOptions, requestGroupParityCoverage, requestGroupParityHostView, requestGroupParityOperations,
-  requestGroupParityRetentionConfig, requestGroupParityMembers, requestGroupParityRoster, requestGroupParityEstimateTrim,
-  requestGroupParityPreviewAutoJoin, requestGroupParityDismissRefusals, requestGroupParitySaveRetentionConfig, requestGroupParityInjectMessage,
-  requestGroupParityAnswerAutoJoinOffer, requestGroupParitySetOwnGrant, requestGroupParityAddMember, requestGroupParityExcludeMember,
-  requestGroupParityConfirmUnlinkedMembers, requestGroupParitySetAutomaticMembership, requestGroupParityCreateHosts, requestGroupParityCreateOnHost,
+  requestGroupParityAddMember, requestGroupParityExcludeMember, requestGroupParityConfirmUnlinkedMembers, requestGroupParitySetAutomaticMembership,
+  requestGroupParityCreateHosts, requestGroupParityCreateOnHost,
 } = groupParityCalls(satelliteHttpsRequest);
 export type { RemoteLaunchWrapperWriteResult };
 

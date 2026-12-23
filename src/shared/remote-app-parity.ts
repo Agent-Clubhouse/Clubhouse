@@ -28,11 +28,7 @@ export const APP_ORCHESTRATORS_PATH = '/api/v1/app/orchestrators';
 export const APP_ORCHESTRATORS_HOOK_SERVER_PATH = '/api/v1/app/orchestrators/hook-server';
 export const APP_HEADLESS_SETTINGS_PATH = '/api/v1/app/headless-settings';
 export const APP_DEFAULT_ACCESS_PATH = '/api/v1/app/default-access';
-export const APP_ORCHESTRATION_SETTINGS_PATH = '/api/v1/app/orchestration-settings';
-export const APP_SESSION_SETTINGS_PATH = '/api/v1/app/session-settings';
-export const APP_EXPERIMENTAL_SETTINGS_PATH = '/api/v1/app/experimental-settings';
 export const APP_USAGE_SUMMARY_PATH = '/api/v1/app/usage-summary';
-export const APP_UPDATE_STATUS_PATH = '/api/v1/app/update-status';
 export const APP_FEEDBACK_STATUS_PATH = '/api/v1/app/feedback/status';
 export const APP_FEEDBACK_CONNECT_PATH = '/api/v1/app/feedback/connect';
 export const APP_FEEDBACK_DISCONNECT_PATH = '/api/v1/app/feedback/disconnect';
@@ -242,18 +238,6 @@ export interface RemoteDefaultAccessResponse {
 export interface RemoteDefaultAccessRequest {
   expectedRevision: string;
   level: AccessLevel;
-}
-
-export interface RemoteOrchestrationSettingsPatch {
-  expectedRevision: string;
-  globalHelperCap: number;
-  controllerHelperCap?: number;
-}
-
-export interface RemoteSessionSettingsPatch {
-  expectedRevision: string;
-  promptForName?: boolean;
-  projectOverridesById?: Record<string, boolean | null>;
 }
 
 export interface RemoteFeedbackConnectRequest {
