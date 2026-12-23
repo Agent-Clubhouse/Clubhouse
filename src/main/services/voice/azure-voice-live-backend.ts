@@ -71,7 +71,7 @@ import { randomUUID } from 'crypto';
 import { inspect } from 'util';
 import { WebSocket } from 'ws';
 import {
-  VOICE_OFFER_MAX_CHARS, isVoiceMediaOffer, resolveVoice,
+  VOICE_OFFER_MAX_CHARS, azureVoiceEndpointHost, isVoiceMediaOffer, resolveVoice,
   type VoiceBackendEnd, type VoiceBackendInfo, type VoiceMediaOffer, type VoiceOption,
 } from '../../../shared/voice';
 import {
@@ -261,7 +261,6 @@ export interface AzureVoiceLiveConfig {
   model: string;
 }
 
-const RESOURCE_HOST = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?\.(?:services\.ai\.azure\.com|cognitiveservices\.azure\.com)$/;
 const MODEL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 /**
@@ -270,18 +269,8 @@ const MODEL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
  * credential is never sent anywhere else.
  */
 export function azureVoiceLiveCallsUrl(config: AzureVoiceLiveConfig): string | null {
-  if (!config || typeof config.endpoint !== 'string' || typeof config.model !== 'string' || !MODEL.test(config.model)) return null;
-  let url: URL;
-  try {
-    url = new URL(config.endpoint.trim());
-  } catch {
-    // telemetry-exempt: a malformed endpoint is a settings value, reported to the caller as not set up.
-    return null;
-  }
-  const host = url.hostname.toLowerCase();
-  if (url.protocol !== 'https:' || url.username || url.password || url.port || url.search || url.hash) return null;
-  if (url.pathname !== '/' && url.pathname !== '') return null;
-  if (!RESOURCE_HOST.test(host)) return null;
+  const host = azureVoiceEndpointHost(config.endpoint);
+  if (!host || !MODEL.test(config.model)) return null;
   return `wss://${host}${CALLS_PATH}?api-version=${AZURE_VOICE_LIVE_API_VERSION}&model=${encodeURIComponent(config.model)}`;
 }
 
@@ -309,6 +298,14 @@ export function azureVoiceLiveSession(settings: VoiceSessionSettings): Record<st
 /** The `rtc.call.sdp.create` event that starts the call. Exported for tests. */
 export function azureVoiceLiveCallCreate(offerSdp: string, settings: VoiceSessionSettings): Record<string, unknown> {
   return { type: 'rtc.call.sdp.create', sdp_offer: offerSdp, session: azureVoiceLiveSession(settings) };
+}
+
+/** Asks Azure to speak `text` as it is, with no model inference. */
+function speakText(text: string): Record<string, unknown> {
+  return {
+    type: 'response.create',
+    response: { pre_generated_assistant_message: { type: 'message', role: 'assistant', content: [{ type: 'text', text }] } },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -582,8 +579,8 @@ type State = 'connecting' | 'created' | 'attached' | 'closed';
 interface CallRecord {
   readonly id: string;
   stage: 'correlating' | 'gated' | 'open' | 'done';
-  args?: { itemId: string; responseId: string; name?: string };
-  listed?: { responseId: string; status: ResponseStatus; name: string; itemId?: string };
+  args?: { itemId: string; responseId: string };
+  listed?: { responseId: string; status: ResponseStatus; itemId?: string };
   /** Person transcripts that must finish first. */
   waitFor?: Set<string>;
   timer?: ReturnType<typeof setTimeout>;
@@ -611,7 +608,7 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
   /** Calls not yet done (correlating, gated or open). */
   private outstanding = 0;
   /** Matched calls waiting for words, in the order they matched. */
-  private readonly gated: string[] = [];
+  private readonly gated: CallRecord[] = [];
   /** Every response done in this call, with the calls it listed: kept until the end, never dropped. */
   private readonly responses = new Map<string, { status: ResponseStatus; listed: ReadonlySet<string> }>();
   private readonly items = new Map<string, ItemState>();
@@ -653,7 +650,7 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
       }));
       this.follow(channel.onOpen(() => {
         this.opened = true;
-        if (this.openTimer) clearTimeout(this.openTimer);
+        clearTimeout(this.openTimer);
         this.sayOpening();
       }));
       // Without the data channel there are no transcripts and no answers: the call ends.
@@ -700,7 +697,7 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
         if (settled) return;
         settled = true;
         this.abortStart = null;
-        if (timer) clearTimeout(timer);
+        clearTimeout(timer);
         this.log('warn', `Azure Voice Live call not started: ${why}`, { durationMs: this.now() - started, ...(providerCode !== undefined ? { code: providerCode } : {}) });
         this.end('connection_lost');
         reject(new AzureVoiceLiveError(code, message));
@@ -750,7 +747,7 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
             if (event.type === 'answer') {
               settled = true;
               this.abortStart = null;
-              if (timer) clearTimeout(timer);
+              clearTimeout(timer);
               this.sdp = event.sdp;
               this.state = 'created';
               this.log('info', 'Azure Voice Live call created', { durationMs: this.now() - started });
@@ -775,10 +772,8 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
     // A channel that never opens would leave the call deaf and mute: it ends instead.
     if (!this.opened) {
       this.openTimer = setTimeout(() => {
-        if (!this.opened) {
-          this.log('warn', 'Azure Voice Live data channel did not open');
-          this.end('connection_lost');
-        }
+        this.log('warn', 'Azure Voice Live data channel did not open');
+        this.end('connection_lost');
       }, OPEN_TIMEOUT_MS);
     }
     // Held events go out once the caller has subscribed, which it does right after attach.
@@ -810,10 +805,7 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
     if (!record || record.stage !== 'open') throw new AzureVoiceLiveError('bad_delegation', 'That request is not open.');
     const said = cutText(content, ANSWER_TEXT_MAX_CHARS);
     if (kind === 'interim') {
-      const frame = {
-        type: 'response.create',
-        response: { pre_generated_assistant_message: { type: 'message', role: 'assistant', content: [{ type: 'text', text: said }] } },
-      };
+      const frame = speakText(said);
       if (this.responding) { this.interimDue = frame; return; }
       this.sendOrEnd(frame);
       this.asked(frame);
@@ -845,14 +837,13 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
 
   private busy(): void {
     this.responding = true;
-    if (this.respondTimer) clearTimeout(this.respondTimer);
+    clearTimeout(this.respondTimer);
     this.respondTimer = setTimeout(() => this.idle(), AZURE_RESPONSE_WAIT_MS);
   }
 
   /** No response is being made now: what waited is asked for, the answer first. */
   private idle(): void {
-    if (this.respondTimer) clearTimeout(this.respondTimer);
-    this.respondTimer = undefined;
+    clearTimeout(this.respondTimer);
     this.responding = false;
     if (this.state !== 'attached') return;
     if (this.finalDue) {
@@ -892,10 +883,7 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
     if (text === null || !this.opened || this.state !== 'attached') return;
     this.openingLine = null;
     if (this.responding) return;
-    const frame = {
-      type: 'response.create',
-      response: { pre_generated_assistant_message: { type: 'message', role: 'assistant', content: [{ type: 'text', text }] } },
-    };
+    const frame = speakText(text);
     if (this.put(frame)) {
       this.asked(frame);
       this.log('info', 'Azure Voice Live opening greeting sent', { chars: text.length });
@@ -972,7 +960,7 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
         this.wordsLost(event.key);
         return;
       case 'call_args':
-        this.callArgs(event.callId, { itemId: event.itemId, responseId: event.responseId, ...(event.name !== undefined && { name: event.name }) });
+        this.callArgs(event);
         return;
       case 'response_done':
         // Idle first: what this response delegates may answer at once, and starts the next one.
@@ -1128,20 +1116,24 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
     this.calls.set(callId, record);
     if (stage !== 'done') {
       this.outstanding++;
-      record.timer = setTimeout(() => {
-        if (record.stage !== 'correlating') return;
-        this.settle(record);
-        this.log('warn', 'Azure Voice Live request never matched its response; ending the call');
-        this.end('other');
-      }, CORRELATE_MS);
+      this.endUnlessMoved(record, CORRELATE_MS, 'Azure Voice Live request never matched its response; ending the call');
     }
     return record;
   }
 
+  /** End the call if this request is still at the same stage after `ms`. Each stage has its own wait. */
+  private endUnlessMoved(record: CallRecord, ms: number, why: string): void {
+    clearTimeout(record.timer);
+    record.timer = setTimeout(() => {
+      this.settle(record);
+      this.log('warn', why);
+      this.end('other');
+    }, ms);
+  }
+
   /** Done, for good: answered, withheld or refused. */
   private settle(record: CallRecord): void {
-    if (record.timer) clearTimeout(record.timer);
-    record.timer = undefined;
+    clearTimeout(record.timer);
     record.waitFor = undefined;
     // After the end the tables are already cleared and the count is zero.
     if (record.stage !== 'done' && this.state !== 'closed') this.outstanding--;
@@ -1154,14 +1146,14 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
     this.end('other');
   }
 
-  private callArgs(callId: string, args: NonNullable<CallRecord['args']>): void {
+  private callArgs({ callId, itemId, responseId, name }: Extract<Parsed, { type: 'call_args' }>): void {
     const known = this.calls.get(callId);
     // A repeat of a call's arguments is dropped, whatever stage the call is at.
     if (known?.args || (known && known.stage !== 'correlating')) return;
-    if (args.name !== undefined && args.name !== AZURE_DELEGATION_TOOL) { this.refuse(known ?? null, 'unknown name'); return; }
+    if (name !== undefined && name !== AZURE_DELEGATION_TOOL) { this.refuse(known ?? null, 'unknown name'); return; }
     const record = known ?? this.admit(callId, 'correlating');
     if (!record) return;
-    record.args = args;
+    record.args = { itemId, responseId };
     this.correlate(record);
   }
 
@@ -1193,7 +1185,7 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
       if (record.stage === 'done') continue;
       // A call the response lists as not itself completed is withheld like an unfinished response.
       const callStatus: ResponseStatus = status === 'completed' && !call.finished ? 'incomplete' : status;
-      record.listed = { responseId, status: callStatus, name: call.name, ...(call.itemId !== undefined && { itemId: call.itemId }) };
+      record.listed = { responseId, status: callStatus, ...(call.itemId !== undefined && { itemId: call.itemId }) };
       this.correlate(record);
       if (this.state === 'closed') return;
     }
@@ -1221,10 +1213,6 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
       this.refuse(record, 'mismatch');
       return;
     }
-    if (listed.name !== AZURE_DELEGATION_TOOL || (args.name !== undefined && args.name !== AZURE_DELEGATION_TOOL)) {
-      this.refuse(record, 'unknown name');
-      return;
-    }
     if (listed.status !== 'completed') { this.withhold(record, listed.status); return; }
     this.matched(record);
   }
@@ -1237,39 +1225,31 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
 
   /** Matched. It waits for the person's words still coming, so the request carries them. */
   private matched(record: CallRecord): void {
-    if (record.timer) clearTimeout(record.timer);
-    record.timer = undefined;
     if (this.unfinished.size === 0 && this.gated.length === 0) { this.openCall(record); return; }
     record.stage = 'gated';
     record.waitFor = new Set(this.unfinished);
-    record.timer = setTimeout(() => {
-      if (record.stage !== 'gated') return;
-      this.settle(record);
-      this.log('warn', "Azure Voice Live request waited too long for the person's words; ending the call");
-      this.end('other');
-    }, WORDS_WAIT_MS);
-    this.gated.push(record.id);
+    this.endUnlessMoved(record, WORDS_WAIT_MS, "Azure Voice Live request waited too long for the person's words; ending the call");
+    this.gated.push(record);
     this.release();
   }
 
   private wordsIn(key: string): void {
-    for (const callId of this.gated) this.calls.get(callId)?.waitFor?.delete(key);
+    for (const record of this.gated) record.waitFor?.delete(key);
     this.release();
   }
 
   /** Open matched calls whose words are in, in the order they matched. */
   private release(): void {
     while (this.gated.length > 0 && this.state !== 'closed') {
-      const record = this.calls.get(this.gated[0]);
-      if (record && record.stage === 'gated' && record.waitFor && record.waitFor.size > 0) return;
+      const record = this.gated[0];
+      if (record.waitFor?.size) return;
       this.gated.shift();
-      if (record && record.stage === 'gated') this.openCall(record);
+      this.openCall(record);
     }
   }
 
   private openCall(record: CallRecord): void {
-    if (record.timer) clearTimeout(record.timer);
-    record.timer = undefined;
+    clearTimeout(record.timer);
     record.waitFor = undefined;
     record.stage = 'open';
     this.deliver({ type: 'delegation', id: record.id });
@@ -1317,15 +1297,15 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
     // Set first, so anything the closes below set off reads the real reason.
     const closed: VoiceBackendClosed = { reason };
     this.closedWith = closed;
-    if (this.openTimer) clearTimeout(this.openTimer);
-    if (this.respondTimer) clearTimeout(this.respondTimer);
+    clearTimeout(this.openTimer);
+    clearTimeout(this.respondTimer);
     this.deltaFrom.clear();
     const socket = this.socket;
     const channel = this.channel;
     this.socket = null;
     this.channel = null;
     this.pending = null;
-    for (const record of this.calls.values()) if (record.timer) clearTimeout(record.timer);
+    for (const record of this.calls.values()) clearTimeout(record.timer);
     this.calls.clear();
     this.gated.length = 0;
     this.outstanding = 0;
@@ -1398,7 +1378,7 @@ export function createAzureVoiceLiveBackend(deps: AzureVoiceLiveDeps): VoiceBack
         // telemetry-exempt: reported as no_key with fixed text; the thrown text could quote a token.
         credential = null;
       } finally {
-        if (timer) clearTimeout(timer);
+        clearTimeout(timer);
       }
       if (session.isClosed) throw new AzureVoiceLiveError('create_failed', ENDED_EARLY);
       const headers = credential instanceof AzureVoiceCredential ? authHeaders(credential) : null;
