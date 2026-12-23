@@ -6,6 +6,8 @@ import {
   legacyLaunchFor, legacyLaunchForHelperLevel, parseHelperAccessInput, type AccessLevel, type AgentAccessLevel, type HelperRequestedAccess,
 } from './agent-access';
 import { providerDescriptor } from './providers/descriptors';
+import { isRecord } from './records';
+import { isBoolean, oneOf, whole, type Check } from './shapes';
 
 /**
  * Orchestration policy (#2228): whether an agent may start and manage helper
@@ -153,34 +155,25 @@ export function decideControllerHelperAuto(input: {
   return decideHelperAuto({ app: input.app, projectOff: input.projectOff });
 }
 
-function isAccess(value: unknown): value is OrchestrationAccess {
-  return value === 'same' || (ACCESS_LEVELS as readonly unknown[]).includes(value);
-}
-
-function isControl(value: unknown): value is OrchestrationControl {
-  return (ORCHESTRATION_CONTROLS as readonly unknown[]).includes(value);
-}
-
-function isLimit(value: unknown): value is number {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= MAX_HELPER_LIMIT;
-}
+/** What each field may be, with its check. The order is the one a normalized policy is written in. */
+const POLICY_FIELDS: { [K in keyof OrchestrationPolicy]: { fits: Check<OrchestrationPolicy[K]>; expected: string } } = {
+  orchestrate: { fits: isBoolean, expected: 'a boolean' },
+  access: { fits: oneOf('same', ...ACCESS_LEVELS), expected: `one of same, ${ACCESS_LEVELS.join(', ')}` },
+  control: { fits: oneOf(...ORCHESTRATION_CONTROLS), expected: `one of ${ORCHESTRATION_CONTROLS.join(', ')}` },
+  maxHelpers: { fits: whole(1, MAX_HELPER_LIMIT), expected: `a whole number from 1 to ${MAX_HELPER_LIMIT}` },
+  crossProjectHelpers: { fits: isBoolean, expected: 'a boolean' },
+  connectToDispatcher: { fits: isBoolean, expected: 'a boolean' },
+  autoHelpers: { fits: isBoolean, expected: 'a boolean' },
+};
 
 /**
  * Keep only the valid fields of a stored or front-matter policy. Returns
  * undefined when nothing valid is left. Never throws.
  */
 export function normalizeOrchestrationConfig(raw: unknown): OrchestrationPolicyConfig | undefined {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
-  const r = raw as Record<string, unknown>;
-  const out: OrchestrationPolicyConfig = {};
-  if (typeof r.orchestrate === 'boolean') out.orchestrate = r.orchestrate;
-  if (isAccess(r.access)) out.access = r.access;
-  if (isControl(r.control)) out.control = r.control;
-  if (isLimit(r.maxHelpers)) out.maxHelpers = r.maxHelpers;
-  if (typeof r.crossProjectHelpers === 'boolean') out.crossProjectHelpers = r.crossProjectHelpers;
-  if (typeof r.connectToDispatcher === 'boolean') out.connectToDispatcher = r.connectToDispatcher;
-  if (typeof r.autoHelpers === 'boolean') out.autoHelpers = r.autoHelpers;
-  return Object.keys(out).length > 0 ? out : undefined;
+  if (!isRecord(raw)) return undefined;
+  const valid = Object.entries(POLICY_FIELDS).filter(([key, { fits }]) => fits(raw[key]));
+  return valid.length > 0 ? Object.fromEntries(valid.map(([key]) => [key, raw[key]])) as OrchestrationPolicyConfig : undefined;
 }
 
 /**
@@ -188,52 +181,21 @@ export function normalizeOrchestrationConfig(raw: unknown): OrchestrationPolicyC
  * field is an error, so a bad request never half-applies. `null` for a field
  * clears it back to the default value.
  */
-export function validateOrchestrationPatch(raw: unknown): { [K in keyof OrchestrationPolicy]?: OrchestrationPolicy[K] | null } {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Orchestration policy must be an object');
-  const r = raw as Record<string, unknown>;
-  const out: { [K in keyof OrchestrationPolicy]?: OrchestrationPolicy[K] | null } = {};
-  for (const [key, value] of Object.entries(r)) {
-    if (value === undefined) continue;
-    switch (key) {
-      case 'orchestrate':
-        if (value !== null && typeof value !== 'boolean') throw new Error('orchestrate must be a boolean');
-        out.orchestrate = value as boolean | null;
-        break;
-      case 'access':
-        if (value !== null && !isAccess(value)) throw new Error(`access must be one of same, ${ACCESS_LEVELS.join(', ')}`);
-        out.access = value as OrchestrationAccess | null;
-        break;
-      case 'control':
-        if (value !== null && !isControl(value)) throw new Error(`control must be one of ${ORCHESTRATION_CONTROLS.join(', ')}`);
-        out.control = value as OrchestrationControl | null;
-        break;
-      case 'maxHelpers':
-        if (value !== null && !isLimit(value)) throw new Error(`maxHelpers must be a whole number from 1 to ${MAX_HELPER_LIMIT}`);
-        out.maxHelpers = value as number | null;
-        break;
-      case 'crossProjectHelpers':
-        if (value !== null && typeof value !== 'boolean') throw new Error('crossProjectHelpers must be a boolean');
-        out.crossProjectHelpers = value as boolean | null;
-        break;
-      case 'connectToDispatcher':
-        if (value !== null && typeof value !== 'boolean') throw new Error('connectToDispatcher must be a boolean');
-        out.connectToDispatcher = value as boolean | null;
-        break;
-      case 'autoHelpers':
-        if (value !== null && typeof value !== 'boolean') throw new Error('autoHelpers must be a boolean');
-        out.autoHelpers = value as boolean | null;
-        break;
-      default:
-        throw new Error(`Unknown orchestration policy field: ${key}`);
-    }
+export function validateOrchestrationPatch(raw: unknown): OrchestrationPolicyPatch {
+  if (!isRecord(raw)) throw new Error('Orchestration policy must be an object');
+  const given = Object.entries(raw).filter(([, value]) => value !== undefined);
+  for (const [key, value] of given) {
+    if (!Object.prototype.hasOwnProperty.call(POLICY_FIELDS, key)) throw new Error(`Unknown orchestration policy field: ${key}`);
+    const { fits, expected } = POLICY_FIELDS[key as keyof OrchestrationPolicy];
+    if (value !== null && !fits(value)) throw new Error(`${key} must be ${expected}`);
   }
-  return out;
+  return Object.fromEntries(given) as OrchestrationPolicyPatch;
 }
 
 /** Apply a validated patch to a stored config. Returns undefined when nothing is left set. */
 export function applyOrchestrationPatch(
   stored: OrchestrationPolicyConfig | undefined,
-  patch: ReturnType<typeof validateOrchestrationPatch>,
+  patch: OrchestrationPolicyPatch,
 ): OrchestrationPolicyConfig | undefined {
   const next: Record<string, unknown> = { ...(stored ?? {}) };
   for (const [key, value] of Object.entries(patch)) {
@@ -661,4 +623,4 @@ export interface TurnOffOrchestrationResult extends HelperCascadeResult {
 }
 
 /** A policy patch as IPC takes it: a field set to null goes back to the default value. */
-export type OrchestrationPolicyPatch = ReturnType<typeof validateOrchestrationPatch>;
+export type OrchestrationPolicyPatch = { [K in keyof OrchestrationPolicy]?: OrchestrationPolicy[K] | null };
