@@ -3,11 +3,10 @@ import { useEffect, useId, useRef, useState, useCallback, useMemo, type ReactNod
 import type { SourceControlProvider, ProjectAgentDefaults, ProjectAgentDefaultsPatch, ProjectConfigBreakdown } from '../../../shared/types';
 import { ipcErrorMessage } from '../../utils/ipc-error';
 import { usePluginStore } from '../../plugins/plugin-store';
-import { SettingsSection, SettingsField, SettingsToggleField, settingsInput, settingsHelp } from './SettingsLayout';
+import { SettingsSection, SettingsField, SettingsSelectField, SettingsToggleField, settingsInput, settingsHelp } from './SettingsLayout';
 import { Button } from '../../components/Button';
 
 const CODE_CLASS = 'font-mono text-ctp-subtext1';
-const SELECT_CLASS = `${settingsInput} w-[220px]`;
 const TEXT_INPUT_CLASS = `${settingsInput} w-[220px] font-mono`;
 
 function Code({ children }: { children: ReactNode }) {
@@ -251,22 +250,19 @@ function ProjectAgentDefaultsEditor({ projectPath }: Props) {
           <p role="alert" className="text-xs text-ctp-error mb-2">Couldn&apos;t reload this project&apos;s settings. {loadError}</p>
         )}
 
-        <SettingsField
+        <SettingsSelectField
           label="Source control provider"
           help={<>Fills <Code>@@SourceControlProvider</Code> for agents that aren&apos;t Clubhouse-managed. Managed agents work out the host from the repository.</>}
-          htmlFor={`${idBase}-scp`}
-        >
-          <select
-            id={`${idBase}-scp`}
-            value={values.sourceControlProvider}
-            onChange={(e) => setValue('sourceControlProvider', e.target.value as SourceControlProvider | '')}
-            className={SELECT_CLASS}
-          >
-            <option value="">Use app setting</option>
-            <option value="github">GitHub (gh CLI)</option>
-            <option value="azure-devops">Azure DevOps (az CLI)</option>
-          </select>
-        </SettingsField>
+          id={`${idBase}-scp`}
+          value={values.sourceControlProvider}
+          onChange={(value) => setValue('sourceControlProvider', value as SourceControlProvider | '')}
+          className="w-[220px]"
+          options={[
+            { value: '', label: 'Use app setting' },
+            { value: 'github', label: 'GitHub (gh CLI)' },
+            { value: 'azure-devops', label: 'Azure DevOps (az CLI)' },
+          ]}
+        />
 
         <SettingsField
           label="Command prefix"

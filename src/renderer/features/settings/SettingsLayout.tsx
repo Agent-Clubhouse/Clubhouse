@@ -124,6 +124,29 @@ export function SettingsToggleField({ label, help, testId, ...toggle }: RowProps
   );
 }
 
+/** A dropdown. `onChange` gets the chosen value, and `emptyLabel` adds a first choice whose value is empty. */
+export function SettingsSelect({ options, emptyLabel, onChange, className = '', ...select }: Omit<ComponentProps<'select'>, 'onChange' | 'children'> & {
+  options: ReadonlyArray<{ value: string | number; label: string }>;
+  emptyLabel?: string;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <select {...select} className={`${settingsInput} ${className}`} onChange={(e) => onChange(e.target.value)}>
+      {emptyLabel && <option value="">{emptyLabel}</option>}
+      {options.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+    </select>
+  );
+}
+
+/** A row whose one control is a dropdown. The label names it, through `id` when there is one, unless `aria-label` does. */
+export function SettingsSelectField({ label, help, testId, ...select }: RowProps & ComponentProps<typeof SettingsSelect>) {
+  return (
+    <SettingsField label={label} help={help} testId={testId} htmlFor={select.id}>
+      <SettingsSelect aria-label={!select.id && typeof label === 'string' ? label : undefined} {...select} />
+    </SettingsField>
+  );
+}
+
 /** A full-width block under a section heading (lists, editors), with the same top rule as a field row. */
 export function SettingsBlock({ children, className = '' }: { children: ReactNode; className?: string }) {
   return <div className={`py-2.5 border-t border-surface-0 ${className}`}>{children}</div>;

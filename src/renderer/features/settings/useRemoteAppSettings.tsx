@@ -11,7 +11,7 @@ import {
 } from '../../../shared/remote-app-settings';
 import { Button } from '../../components/Button';
 import { Toggle } from '../../components/Toggle';
-import { SettingsField, settingsError, settingsHelp, settingsInput } from './SettingsLayout';
+import { SettingsField, SettingsSelect, settingsError, settingsHelp, settingsInput } from './SettingsLayout';
 import { TelemetryConfirmDialog } from './TelemetryConfirmDialog';
 
 export interface RemoteAppSettingsController {
@@ -211,30 +211,16 @@ export function RemoteCatalogField({
           disabled={disabled}
           onChange={(value) => controller.write(row, value)}
         />
-      ) : definition.key === 'annex.color' ? (
-        <select
+      ) : definition.key === 'annex.color' || definition.kind === 'choice' ? (
+        <SettingsSelect
           aria-label={label}
-          className={settingsInput}
           value={String(row.effective)}
           disabled={disabled}
-          onChange={(e) => controller.write(row, e.target.value)}
-        >
-          {AGENT_COLORS.map((color) => (
-            <option key={color.id} value={color.id}>{color.label}</option>
-          ))}
-        </select>
-      ) : definition.kind === 'choice' ? (
-        <select
-          aria-label={label}
-          className={settingsInput}
-          value={String(row.effective)}
-          disabled={disabled}
-          onChange={(e) => controller.write(row, e.target.value)}
-        >
-          {definition.choices.map((choice) => (
-            <option key={choice} value={choice}>{choice === 'chat' ? 'Chat' : 'Terminal'}</option>
-          ))}
-        </select>
+          onChange={(value) => controller.write(row, value)}
+          options={definition.kind === 'choice'
+            ? definition.choices.map((choice) => ({ value: choice, label: choice === 'chat' ? 'Chat' : 'Terminal' }))
+            : AGENT_COLORS.map((color) => ({ value: color.id, label: color.label }))}
+        />
       ) : definition.kind === 'text' ? (
         <RemoteTextField row={row} label={label} disabled={disabled} save={(value) => controller.write(row, value)} />
       ) : row.key === 'annex.reset' ? (

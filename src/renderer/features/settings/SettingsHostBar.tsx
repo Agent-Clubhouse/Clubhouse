@@ -1,5 +1,5 @@
 import { useAnnexClientStore } from '../../stores/annexClientStore';
-import { settingsInput } from './SettingsLayout';
+import { SettingsSelect } from './SettingsLayout';
 import { settingsComputerOptionLabel, useSettingsHost, useSettingsHostStore } from './settingsHostStore';
 
 /**
@@ -22,21 +22,16 @@ export function SettingsHostBar() {
       <label htmlFor="settings-computer-select" className="text-xs text-ctp-subtext0">
         Computer
       </label>
-      <select
+      <SettingsSelect
         id="settings-computer-select"
         aria-label="Settings computer"
         data-testid="settings-computer-select"
         value={hostId ?? ''}
-        onChange={(e) => setHostId(e.target.value || null)}
-        className={`${settingsInput} min-w-[180px] max-w-[260px]`}
-      >
-        <option value="">This computer</option>
-        {satellites.map((sat) => (
-          <option key={sat.id} value={sat.id}>
-            {settingsComputerOptionLabel(sat, satellites)}
-          </option>
-        ))}
-      </select>
+        onChange={(value) => setHostId(value || null)}
+        className="min-w-[180px] max-w-[260px]"
+        emptyLabel="This computer"
+        options={satellites.map((sat) => ({ value: sat.id, label: settingsComputerOptionLabel(sat, satellites) }))}
+      />
       <span
         data-testid="settings-editing-label"
         className={satellite ? 'text-[13px] font-medium text-ctp-text' : 'text-xs text-ctp-overlay1'}

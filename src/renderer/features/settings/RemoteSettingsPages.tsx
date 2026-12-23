@@ -59,6 +59,7 @@ import {
   SettingsField,
   SettingsPage,
   SettingsSection,
+  SettingsSelectField,
   SettingsToggleField,
   settingsError,
   settingsHelp,
@@ -249,44 +250,36 @@ export function RemoteOrchestratorSettingsView(page: RemotePageProps) {
 
       <SettingsSection title="New agent defaults">
         {access && (
-          <SettingsField label="Default access" help={`Starting access level for new agents created on ${hostName}.`}>
-            <select
-              aria-label="Default access"
-              value={access.level}
-              disabled={locked}
-              onChange={(e) => {
-                const level = e.target.value as AccessLevel;
-                save('default access', async (now) => ({
-                  access: await window.clubhouse.annexClient.appSetDefaultAccess(fingerprint, { expectedRevision: now.access.revision, level }),
-                }));
-              }}
-              className={`${settingsInput} cursor-pointer`}
-            >
-              {ACCESS_LEVELS.map((level) => (
-                <option key={level} value={level}>{accessLabel(level)}</option>
-              ))}
-            </select>
-          </SettingsField>
+          <SettingsSelectField label="Default access" help={`Starting access level for new agents created on ${hostName}.`}
+            value={access.level}
+            disabled={locked}
+            onChange={(value) => {
+              const level = value as AccessLevel;
+              save('default access', async (now) => ({
+                access: await window.clubhouse.annexClient.appSetDefaultAccess(fingerprint, { expectedRevision: now.access.revision, level }),
+              }));
+            }}
+            className="cursor-pointer"
+            options={ACCESS_LEVELS.map((level) => ({ value: level, label: accessLabel(level) }))}
+          />
         )}
 
         {headless && (
-          <SettingsField label="Quick agent mode" help={`Default spawn mode for quick agents on ${hostName}.`}>
-            <select
-              aria-label="Quick agent mode"
-              value={headless.defaultMode}
-              disabled={locked}
-              onChange={(e) => {
-                const defaultMode = e.target.value as SpawnMode;
-                save('quick agent mode', async (now) => ({
-                  headless: await window.clubhouse.annexClient.appSaveHeadlessSettings(fingerprint, { expectedRevision: now.headless.revision, defaultMode }),
-                }));
-              }}
-              className={`${settingsInput} cursor-pointer`}
-            >
-              <option value="headless">Headless</option>
-              <option value="interactive">Interactive</option>
-            </select>
-          </SettingsField>
+          <SettingsSelectField label="Quick agent mode" help={`Default spawn mode for quick agents on ${hostName}.`}
+            value={headless.defaultMode}
+            disabled={locked}
+            onChange={(value) => {
+              const defaultMode = value as SpawnMode;
+              save('quick agent mode', async (now) => ({
+                headless: await window.clubhouse.annexClient.appSaveHeadlessSettings(fingerprint, { expectedRevision: now.headless.revision, defaultMode }),
+              }));
+            }}
+            className="cursor-pointer"
+            options={[
+              { value: 'headless', label: 'Headless' },
+              { value: 'interactive', label: 'Interactive' },
+            ]}
+          />
         )}
       </SettingsSection>
 
@@ -363,21 +356,13 @@ export function RemoteDisplaySettingsView(page: RemotePageProps) {
       <div className="mt-[22px]">
         {theme.error && <p role="alert" className={`${settingsError} mb-3`}>{theme.error}</p>}
         {theme.value && (
-          <SettingsField label="Theme" help={`Color theme on ${hostName}.`}>
-            <select
-              aria-label="Theme"
-              value={theme.value.settings.themeId}
-              disabled={!connected || theme.saving}
-              onChange={(e) => void saveTheme(e.target.value)}
-              className={`${settingsInput} cursor-pointer`}
-            >
-              {theme.value.availableThemes.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name}{t.source === 'plugin' ? ' (plugin)' : ''}
-                </option>
-              ))}
-            </select>
-          </SettingsField>
+          <SettingsSelectField label="Theme" help={`Color theme on ${hostName}.`}
+            value={theme.value.settings.themeId}
+            disabled={!connected || theme.saving}
+            onChange={(value) => void saveTheme(value)}
+            className="cursor-pointer"
+            options={theme.value.availableThemes.map((t) => ({ value: t.id, label: `${t.name}${t.source === 'plugin' ? ' (plugin)' : ''}` }))}
+          />
         )}
         <CatalogFields page={page} controller={controller} keys={['experimental.newChrome', ['experimental.themeGradients', 'Theme gradients & fonts'], 'app.restart']} />
       </div>
@@ -1036,33 +1021,21 @@ export function RemoteLoggingSettingsView(page: RemotePageProps) {
               onChange={(enabled) => apply({ enabled })}
             />
 
-            <SettingsField label="Retention" help={describeLogRetention(settings.retention)}>
-              <select
-                aria-label="Retention"
-                value={settings.retention}
-                disabled={locked || !settings.enabled}
-                onChange={(e) => apply({ retention: e.target.value as LogRetention })}
-                className={`${settingsInput} cursor-pointer`}
-              >
-                {VALID_LOG_RETENTIONS.map((tier) => (
-                  <option key={tier} value={tier}>{LOG_RETENTION_LABELS[tier]}</option>
-                ))}
-              </select>
-            </SettingsField>
+            <SettingsSelectField label="Retention" help={describeLogRetention(settings.retention)}
+              value={settings.retention}
+              disabled={locked || !settings.enabled}
+              onChange={(value) => apply({ retention: value as LogRetention })}
+              className="cursor-pointer"
+              options={VALID_LOG_RETENTIONS.map((tier) => ({ value: tier, label: LOG_RETENTION_LABELS[tier] }))}
+            />
 
-            <SettingsField label="Minimum level" help="Diagnostic lines below this level are not written.">
-              <select
-                aria-label="Minimum level"
-                value={settings.minLogLevel}
-                disabled={locked || !settings.enabled}
-                onChange={(e) => apply({ minLogLevel: e.target.value as LogLevel })}
-                className={`${settingsInput} font-mono cursor-pointer`}
-              >
-                {VALID_LOG_LEVELS.map((level) => (
-                  <option key={level} value={level}>{level}</option>
-                ))}
-              </select>
-            </SettingsField>
+            <SettingsSelectField label="Minimum level" help="Diagnostic lines below this level are not written."
+              value={settings.minLogLevel}
+              disabled={locked || !settings.enabled}
+              onChange={(value) => apply({ minLogLevel: value as LogLevel })}
+              className="font-mono cursor-pointer"
+              options={VALID_LOG_LEVELS.map((level) => ({ value: level, label: level }))}
+            />
 
             {logging.value!.known.length > 0 && (
               <SettingsSection title="Namespaces" meta="Turn one off to stop writing its diagnostic lines.">

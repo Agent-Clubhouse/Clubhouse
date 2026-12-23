@@ -10,6 +10,7 @@ import {
   SettingsField,
   SettingsPage,
   SettingsSection,
+  SettingsSelectField,
   SettingsToggleField,
   settingsError,
   settingsHelp,
@@ -303,20 +304,15 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
           </SettingsSection>
 
           <SettingsSection title="Behavior">
-            <SettingsField label="Behavior" htmlFor="remote-dispatcher-behavior">
-              <select
-                id="remote-dispatcher-behavior"
-                aria-label="Dispatcher behavior"
-                className={`${settingsInput} w-[200px]`}
-                value={draft.behavior}
-                disabled={locked}
-                onChange={(e) => edit('behavior', e.target.value)}
-              >
-                {settings.behavior.choices.map((choice) => (
-                  <option key={choice.id} value={choice.id}>{choice.label}</option>
-                ))}
-              </select>
-            </SettingsField>
+            <SettingsSelectField label="Behavior"
+              id="remote-dispatcher-behavior"
+              aria-label="Dispatcher behavior"
+              className="w-[200px]"
+              value={draft.behavior}
+              disabled={locked}
+              onChange={(value) => edit('behavior', value)}
+              options={settings.behavior.choices.map((choice) => ({ value: choice.id, label: choice.label }))}
+            />
             <SettingsToggleField label="Choose models yourself" help={settings.models.note}
               checked={byHand}
               disabled={locked}
@@ -324,20 +320,15 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
             />
             {byHand && settings.models.byHand && (
               <>
-                <SettingsField label="Job" htmlFor="remote-dispatcher-job">
-                  <select
-                    id="remote-dispatcher-job"
-                    aria-label="Dispatcher job"
-                    disabled={locked || modelDirty}
-                    className={`${settingsInput} w-[220px]`}
-                    value={role}
-                    onChange={(e) => pickRole(settings, e.target.value)}
-                  >
-                    {settings.models.roles.map((item) => (
-                      <option key={item.id} value={item.id}>{item.label}</option>
-                    ))}
-                  </select>
-                </SettingsField>
+                <SettingsSelectField label="Job"
+                  id="remote-dispatcher-job"
+                  aria-label="Dispatcher job"
+                  disabled={locked || modelDirty}
+                  className="w-[220px]"
+                  value={role}
+                  onChange={(value) => pickRole(settings, value)}
+                  options={settings.models.roles.map((item) => ({ value: item.id, label: item.label }))}
+                />
                 {(['provider', 'model', 'effort', 'contextWindow'] as const).map((field) => (
                   <SettingsField
                     key={field}

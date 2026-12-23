@@ -10,7 +10,7 @@ import { RICH_CHAT_CONTENT_FLAG, resetRichChatContentFlag } from '../agents/chat
 import { ProjectAgentDefaultsSection } from './ProjectAgentDefaultsSection';
 import { effectiveOrchestratorOf } from '../agents/effective-orchestrator';
 import { ManagedGitExcludesSection } from '../managed/ManagedGitExcludesSection';
-import { SettingsPage, SettingsSection, SettingsField, SettingsBlock, SettingsToggleField, settingsInput, settingsHelp, settingsError, SETTING_NOT_SAVED_TEXT } from './SettingsLayout';
+import { SettingsPage, SettingsSection, SettingsField, SettingsBlock, SettingsSelectField, SettingsToggleField, settingsHelp, settingsError, SETTING_NOT_SAVED_TEXT } from './SettingsLayout';
 import { ACCESS_DESCRIPTIONS, ACCESS_LEVELS, accessLabel, type AccessLevel } from '../../../shared/agent-access';
 import { type AgentRuntimeMode, type ChatRuntimeSettings } from '../../../shared/chat';
 import { isGraduatedFlagOn } from '../../../shared/graduated-flags';
@@ -22,7 +22,6 @@ interface Props {
   projectId?: string;
 }
 
-const SELECT_CLASS = `${settingsInput} w-[200px]`;
 
 // ── Chat view, rich content and the per-provider Chat / CLI runtime ──────
 
@@ -254,60 +253,39 @@ function AppAgentSettings() {
   return (
     <>
       <SettingsSection title="Access">
-        <SettingsField
-          label="Default access"
-          help={`Where new agents start. ${ACCESS_DESCRIPTIONS[defaultAccess]}`}
-          htmlFor={`${idBase}-default-access`}
-        >
-          <select
-            id={`${idBase}-default-access`}
-            value={defaultAccess}
-            onChange={(e) => { void setDefaultAccess(e.target.value as AccessLevel); }}
-            className={SELECT_CLASS}
-            data-testid="app-default-access"
-          >
-            {ACCESS_LEVELS.map((level) => <option key={level} value={level}>{accessLabel(level)}</option>)}
-          </select>
-        </SettingsField>
+        <SettingsSelectField label="Default access" help={`Where new agents start. ${ACCESS_DESCRIPTIONS[defaultAccess]}`}
+          id={`${idBase}-default-access`}
+          value={defaultAccess}
+          onChange={(value) => { void setDefaultAccess(value as AccessLevel); }}
+          className="w-[200px]"
+          data-testid="app-default-access"
+          options={ACCESS_LEVELS.map((level) => ({ value: level, label: accessLabel(level) }))}
+        />
       </SettingsSection>
 
       <SettingsSection title="Quick agents">
-        <SettingsField
-          label="Default quick agent mode"
-          help="How quick agents run. Headless is faster and gives richer summaries."
-          htmlFor={`${idBase}-quick-mode`}
-        >
-          <select
-            id={`${idBase}-quick-mode`}
-            value={defaultMode}
-            onChange={(e) => setDefaultMode(e.target.value as SpawnMode)}
-            className={SELECT_CLASS}
-          >
-            <option value="interactive">Interactive</option>
-            <option value="headless">Headless</option>
-          </select>
-        </SettingsField>
+        <SettingsSelectField label="Default quick agent mode" help="How quick agents run. Headless is faster and gives richer summaries."
+          id={`${idBase}-quick-mode`}
+          value={defaultMode}
+          onChange={(value) => setDefaultMode(value as SpawnMode)}
+          className="w-[200px]"
+          options={[
+            { value: 'interactive', label: 'Interactive' },
+            { value: 'headless', label: 'Headless' },
+          ]}
+        />
       </SettingsSection>
 
       {chatEnabled && (
         <SettingsSection title="Durable agents">
-          <SettingsField
-            label="Sleep idle chat agents after"
-            help="A chat agent with no turn for this long goes to sleep."
-            htmlFor={`${idBase}-chat-idle`}
-          >
-            <select
-              id={`${idBase}-chat-idle`}
-              value={String(idleMinutes)}
-              onChange={(e) => { void saveIdle({ idleTimeoutMinutes: Number(e.target.value) }); }}
-              className={SELECT_CLASS}
-              data-testid="chat-idle-timeout"
-            >
-              {idleChoices(idleMinutes).map((m) => (
-                <option key={m} value={m}>{idleChoiceLabel(m)}</option>
-              ))}
-            </select>
-          </SettingsField>
+          <SettingsSelectField label="Sleep idle chat agents after" help="A chat agent with no turn for this long goes to sleep."
+            id={`${idBase}-chat-idle`}
+            value={String(idleMinutes)}
+            onChange={(value) => { void saveIdle({ idleTimeoutMinutes: Number(value) }); }}
+            className="w-[200px]"
+            data-testid="chat-idle-timeout"
+            options={idleChoices(idleMinutes).map((m) => ({ value: m, label: idleChoiceLabel(m) }))}
+          />
         </SettingsSection>
       )}
 
@@ -474,32 +452,26 @@ function ProjectAgentSettings({ projectId }: { projectId: string }) {
     <>
       <SettingsSection title="Project environment">
         {enabledOrchestrators.length > 1 && (
-          <SettingsField label="Runs on" help="The CLI new agents in this project run on." htmlFor={`${idBase}-orch`}>
-            <select
-              id={`${idBase}-orch`}
-              value={currentOrchestrator}
-              onChange={(e) => updateProject(project.id, { orchestrator: e.target.value })}
-              className={SELECT_CLASS}
-            >
-              {enabledOrchestrators.map((o) => (
-                <option key={o.id} value={o.id}>{o.displayName}</option>
-              ))}
-            </select>
-          </SettingsField>
+          <SettingsSelectField label="Runs on" help="The CLI new agents in this project run on."
+            id={`${idBase}-orch`}
+            value={currentOrchestrator}
+            onChange={(value) => updateProject(project.id, { orchestrator: value })}
+            className="w-[200px]"
+            options={enabledOrchestrators.map((o) => ({ value: o.id, label: o.displayName }))}
+          />
         )}
 
-        <SettingsField label="Quick agent mode" help="How quick agents start in this project." htmlFor={`${idBase}-quick`}>
-          <select
-            id={`${idBase}-quick`}
-            value={currentHeadlessMode}
-            onChange={(e) => handleHeadlessModeChange(e.target.value)}
-            className={SELECT_CLASS}
-          >
-            <option value="global">Global default ({headlessDefaultMode.charAt(0).toUpperCase() + headlessDefaultMode.slice(1)})</option>
-            <option value="interactive">Interactive</option>
-            <option value="headless">Headless</option>
-          </select>
-        </SettingsField>
+        <SettingsSelectField label="Quick agent mode" help="How quick agents start in this project."
+          id={`${idBase}-quick`}
+          value={currentHeadlessMode}
+          onChange={(value) => handleHeadlessModeChange(value)}
+          className="w-[200px]"
+          options={[
+            { value: 'global', label: `Global default (${headlessDefaultMode.charAt(0).toUpperCase() + headlessDefaultMode.slice(1)})` },
+            { value: 'interactive', label: 'Interactive' },
+            { value: 'headless', label: 'Headless' },
+          ]}
+        />
       </SettingsSection>
 
       <ProjectAgentDefaultsSection projectPath={project.path} />

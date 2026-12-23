@@ -11,7 +11,7 @@ import { RemoteHelperRules } from '../annex/RemoteHelperRules';
 import { RemoteAutoBudget } from '../annex/RemoteAutoBudget';
 import { AUTO_OPTIMIZE_PENDING, AutoOptimizeControls, focusHelperPreset, HelperParetoChart, useAutoOptimize } from './HelperParetoChart';
 import { orderedProviders } from './helper-auto-pick';
-import { SettingsBlock, SettingsField, SettingsPage, SettingsSection, SettingsToggleField, settingsError, settingsHelp, settingsInput } from './SettingsLayout';
+import { SettingsBlock, SettingsPage, SettingsSection, SettingsSelectField, SettingsToggleField, settingsError, settingsHelp } from './SettingsLayout';
 import { remoteControlReason } from './remoteCapabilityReasons';
 import { errorText } from '../../../shared/error-text';
 
@@ -254,69 +254,53 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
                   }} />
               </SettingsBlock>
             )}
-            <SettingsField label="CLI" htmlFor="remote-helper-cli">
-              <select
-                id="remote-helper-cli"
-                aria-label="Helper CLI"
-                disabled={locked || cellDirty}
-                className={`${settingsInput} w-[220px]`}
-                value={provider}
-                onChange={(e) => {
-                  const item = routing.providers[e.target.value];
-                  chooseCell(e.target.value, item?.autoEligible ? Object.keys(item.cells)[0] : '');
-                }}
-              >
-                <option value="">Choose CLI</option>
-                {Object.entries(routing.providers)
-                  .filter(([, item]) => item.autoEligible)
-                  .map(([id]) => <option key={id} value={id}>{id}</option>)}
-              </select>
-            </SettingsField>
+            <SettingsSelectField label="CLI"
+              id="remote-helper-cli"
+              aria-label="Helper CLI"
+              disabled={locked || cellDirty}
+              className="w-[220px]"
+              value={provider}
+              onChange={(value) => {
+                const item = routing.providers[value];
+                chooseCell(value, item?.autoEligible ? Object.keys(item.cells)[0] : '');
+              }}
+              emptyLabel="Choose CLI"
+              options={Object.entries(routing.providers)
+                .filter(([, item]) => item.autoEligible)
+                .map(([id]) => ({ value: id, label: id }))}
+            />
             {eligible && (
               <>
-                <SettingsField label="Level" htmlFor="remote-helper-level">
-                  <select
-                    id="remote-helper-level"
-                    aria-label="Helper level"
-                    disabled={locked || cellDirty}
-                    className={`${settingsInput} w-[220px]`}
-                    value={level}
-                    onChange={(e) => chooseCell(provider, e.target.value)}
-                  >
-                    {levels.map((id) => <option key={id} value={id}>{id}</option>)}
-                  </select>
-                </SettingsField>
-                <SettingsField label="Model" htmlFor="remote-helper-model">
-                  <select
-                    id="remote-helper-model"
-                    ref={modelControl}
-                    aria-label="Helper model"
-                    disabled={locked || !selectedCell?.editable}
-                    className={`${settingsInput} w-[220px]`}
-                    value={model}
-                    onChange={(e) => { setModel(e.target.value); setEffort(''); previewEdits(); }}
-                  >
-                    <option value="">Choose model</option>
-                    {eligible.choices.models.map((choice) => (
-                      <option key={choice.id} value={choice.id}>{choice.label}</option>
-                    ))}
-                  </select>
-                </SettingsField>
-                <SettingsField label="Effort" htmlFor="remote-helper-effort">
-                  <select
-                    id="remote-helper-effort"
-                    aria-label="Helper effort"
-                    disabled={locked || !selectedCell?.editable}
-                    className={`${settingsInput} w-[220px]`}
-                    value={effort}
-                    onChange={(e) => { setEffort(e.target.value); previewEdits(); }}
-                  >
-                    <option value="">CLI default</option>
-                    {eligible.choices.models.find((item) => item.id === model)?.efforts.map((id) => (
-                      <option key={id} value={id}>{id}</option>
-                    ))}
-                  </select>
-                </SettingsField>
+                <SettingsSelectField label="Level"
+                  id="remote-helper-level"
+                  aria-label="Helper level"
+                  disabled={locked || cellDirty}
+                  className="w-[220px]"
+                  value={level}
+                  onChange={(value) => chooseCell(provider, value)}
+                  options={levels.map((id) => ({ value: id, label: id }))}
+                />
+                <SettingsSelectField label="Model"
+                  id="remote-helper-model"
+                  ref={modelControl}
+                  aria-label="Helper model"
+                  disabled={locked || !selectedCell?.editable}
+                  className="w-[220px]"
+                  value={model}
+                  onChange={(value) => { setModel(value); setEffort(''); previewEdits(); }}
+                  emptyLabel="Choose model"
+                  options={eligible.choices.models.map((choice) => ({ value: choice.id, label: choice.label }))}
+                />
+                <SettingsSelectField label="Effort"
+                  id="remote-helper-effort"
+                  aria-label="Helper effort"
+                  disabled={locked || !selectedCell?.editable}
+                  className="w-[220px]"
+                  value={effort}
+                  onChange={(value) => { setEffort(value); previewEdits(); }}
+                  emptyLabel="CLI default"
+                  options={eligible.choices.models.find((item) => item.id === model)?.efforts.map((id) => ({ value: id, label: id })) ?? []}
+                />
                 <SettingsBlock className="flex items-center gap-2">
                   <Button disabled={locked || !cellDirty || !model || !selectedCell?.editable} onClick={() => void saveRouting('cell')}>
                     Save helper preset

@@ -18,6 +18,7 @@ import {
   SettingsField,
   SettingsPage,
   SettingsSection,
+  SettingsSelectField,
   settingsError,
   settingsHelp,
   settingsInput,
@@ -311,19 +312,16 @@ function RemoteProjectGeneralView({
                   })}
                 </div>
               </SettingsField>
-              <SettingsField label="Default CLI" htmlFor="remote-project-cli">
-                <select
-                  id="remote-project-cli"
-                  aria-label="Project CLI"
-                  className={`${settingsInput} w-[200px]`}
-                  value={orchestrator}
-                  disabled={locked}
-                  onChange={(e) => setOrchestrator(e.target.value)}
-                >
-                  <option value="">Default</option>
-                  {orchestrators.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
-                </select>
-              </SettingsField>
+              <SettingsSelectField label="Default CLI"
+                id="remote-project-cli"
+                aria-label="Project CLI"
+                className="w-[200px]"
+                value={orchestrator}
+                disabled={locked}
+                onChange={(value) => setOrchestrator(value)}
+                emptyLabel="Default"
+                options={orchestrators.map((o) => ({ value: o.id, label: o.name }))}
+              />
               <SettingsField label="Icon" help="PNG, JPEG or WebP up to 700 KiB.">
                 <div className="flex items-center gap-2">
                   <input
