@@ -10,9 +10,10 @@
  *   used only by the renderer's annex-client IPC handlers, not by agent paths.
  * - The host's replica forwards carry no implicit person default.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
+import { boardCalls } from './annex-board-client';
 
 const MAIN = path.join(__dirname, '..');
 // Normalize line endings: Windows checkouts use CRLF.
@@ -96,12 +97,16 @@ describe('person authors only at person entry points (#3664)', () => {
   });
 
   it('calls those routes only from the renderer annex-client IPC handlers, never from agent paths', () => {
-    const client = read('services/annex-client.ts');
-    const writers = [...client.matchAll(/export function (request(?:GroupProject|Bulletin)\w+)\(/g)].map((m) => m[1])
-      .filter((name) => !/Get$|Digest$|TopicMessages$|AllMessages$|Roles$/.test(name));
-    expect(writers.length).toBeGreaterThan(0);
+    const writers = [
+      ...Object.keys(boardCalls(vi.fn(), vi.fn())),
+      ...[...read('services/annex-client.ts').matchAll(/export (?:async )?function (request(?:GroupProject|Bulletin)\w+)\(/g)].map((m) => m[1]),
+    ].filter((name) => !/Get$|Digest$|TopicMessages$|AllMessages$|Roles$/.test(name));
+    expect(writers.sort()).toEqual([
+      'requestBulletinPostMessage', 'requestDeleteMessage', 'requestDeleteTopic', 'requestGroupProjectSetPolling', 'requestGroupProjectSetRole',
+      'requestGroupProjectUpdate', 'requestInjectMessage', 'requestSetTopicProtection', 'requestShoulderTap',
+    ]);
     const users = productionFiles(MAIN)
-      .filter((file) => !file.endsWith(path.join('services', 'annex-client.ts')))
+      .filter((file) => !['annex-client.ts', 'annex-board-client.ts'].includes(path.basename(file)))
       .filter((file) => {
         const source = text(file);
         return writers.some((name) => new RegExp(`\\b${name}\\b`).test(source));

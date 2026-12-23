@@ -36,21 +36,38 @@ export interface WorktreeConfinementDeps {
   maxEntries?: number;
 }
 
-export type ConfinedWorktreesResult =
-  | {
-    ok: true;
-    commonDirReal: string;
-    projectTopReal: string;
-    prefix: string;
-    entries: ConfinedWorktree[];
-  }
-  | {
-    ok: false;
-    status: number;
-    error: string;
-  };
+export interface GitScope {
+  /** Canonical path of the selected project folder (or `<worktree>/<prefix>` for a subfolder project's worktree). */
+  cwdReal: string;
+  /** Canonical path of `git rev-parse --show-toplevel`. */
+  topReal: string;
+  /** POSIX path relative to `topReal`: `''` at repository root or `'sub'` without a trailing slash. */
+  prefix: string;
+}
 
-const within = (root: string, target: string) =>
+interface GitTargetRefusal {
+  ok: false;
+  status: number;
+  error: string;
+}
+
+const refused = (status: number, error: string): GitTargetRefusal => ({ ok: false, status, error });
+
+export type ConfinedWorktreesResult = GitTargetRefusal | {
+  ok: true;
+  commonDirReal: string;
+  projectTopReal: string;
+  prefix: string;
+  entries: ConfinedWorktree[];
+};
+
+const orNull = (): null => null;
+export const realPathOf = (target: string): Promise<string | null> => realpath(target).catch(orNull);
+export const statOf = (target: string) => lstat(target).catch(orNull);
+/** Whether a path isn't there, as for a deleted file. Any other failure refuses the target. */
+export const isMissing = (err: unknown): boolean => ['ENOENT', 'ENOTDIR'].includes((err as NodeJS.ErrnoException).code ?? '');
+
+export const within = (root: string, target: string) =>
   target === root || target.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
 
 const hasInvalidPrefixSegment = (prefix: string): boolean =>
@@ -61,7 +78,7 @@ const hasInvalidPrefixSegment = (prefix: string): boolean =>
   || prefix.split('/').some((s) => !s || s === '.' || s === '..' || s.toLowerCase() === '.git');
 
 /** Verify no existing segment of `prefix` under `topReal` is a symlink or non-directory. */
-async function verifyPrefixChain(topReal: string, prefixSegments: string[]): Promise<boolean> {
+export async function verifyPrefixChain(topReal: string, prefixSegments: string[]): Promise<boolean> {
   let probe = topReal;
   for (const seg of prefixSegments) {
     probe = path.join(probe, seg);
@@ -69,12 +86,26 @@ async function verifyPrefixChain(topReal: string, prefixSegments: string[]): Pro
       const st = await lstat(probe);
       if (st.isSymbolicLink() || !st.isDirectory()) return false;
     } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code === 'ENOENT' || code === 'ENOTDIR') return true;
-      return false;
+      // telemetry-exempt: a missing folder is fine, anything else refuses the target.
+      return isMissing(err);
     }
   }
   return true;
+}
+
+/** The repository a folder is in: its real path, the repository's top folder, and the way from one to the other. */
+export async function findGitScope(folder: string, probeTopLevel = gitService.probeRepoTopLevel): Promise<GitScope | GitTargetRefusal> {
+  const cwdReal = await realPathOf(path.resolve(folder));
+  if (!cwdReal || !(await statOf(cwdReal))?.isDirectory()) return refused(403, 'path_traversal');
+
+  const topProbe = await probeTopLevel(cwdReal);
+  if ('notRepo' in topProbe) return refused(409, 'not_git_repo');
+  if ('error' in topProbe) return refused(500, 'git_scope_failed');
+
+  const topReal = await realPathOf(topProbe.top);
+  if (!topReal || !within(topReal, cwdReal)) return refused(403, 'path_traversal');
+  const prefix = path.relative(topReal, cwdReal).split(path.sep).join('/').replace(/\/+$/, '');
+  return prefix && hasInvalidPrefixSegment(prefix) ? refused(403, 'path_traversal') : { cwdReal, topReal, prefix };
 }
 
 /**
@@ -130,28 +161,12 @@ export async function listConfinedWorktrees(
   const listTrees = deps.listWorktrees ?? gitService.listWorktrees;
   const homeDir = (deps.homeDir ?? os.homedir)();
 
-  const projectReal = await realpath(path.resolve(projectPath)).catch((): null => null);
-  if (!projectReal) return { ok: false, status: 403, error: 'path_traversal' };
-  const projectStat = await lstat(projectReal).catch((): null => null);
-  if (!projectStat?.isDirectory()) return { ok: false, status: 403, error: 'path_traversal' };
-
-  const topProbe = await probeTopLevel(projectReal);
-  if ('notRepo' in topProbe) return { ok: false, status: 409, error: 'not_git_repo' };
-  if ('error' in topProbe) return { ok: false, status: 500, error: 'git_scope_failed' };
-
-  const projectTopReal = await realpath(topProbe.top).catch((): null => null);
-  if (!projectTopReal || !within(projectTopReal, projectReal)) {
-    return { ok: false, status: 403, error: 'path_traversal' };
-  }
-  const prefix = projectTopReal === projectReal
-    ? ''
-    : path.relative(projectTopReal, projectReal).split(path.sep).join('/').replace(/\/+$/, '');
-  if (prefix && hasInvalidPrefixSegment(prefix)) {
-    return { ok: false, status: 403, error: 'path_traversal' };
-  }
+  const scope = await findGitScope(projectPath, probeTopLevel);
+  if ('error' in scope) return scope;
+  const { cwdReal: projectReal, topReal: projectTopReal, prefix } = scope;
 
   const projectCommonDir = await findCommonDir(projectReal);
-  if (!projectCommonDir) return { ok: false, status: 409, error: 'not_git_repo' };
+  if (!projectCommonDir) return refused(409, 'not_git_repo');
 
   const rawEntries = await listTrees(projectReal);
   const seen = new Set<string>();
@@ -160,9 +175,9 @@ export async function listConfinedWorktrees(
   for (const entry of rawEntries) {
     if (deps.maxEntries !== undefined && entries.length >= deps.maxEntries) break;
     if (entry.isBare) continue;
-    const entryReal = await realpath(entry.path).catch((): null => null);
+    const entryReal = await realPathOf(entry.path);
     if (!entryReal || seen.has(entryReal)) continue;
-    const entryStat = await lstat(entryReal).catch((): null => null);
+    const entryStat = await statOf(entryReal);
     if (!entryStat?.isDirectory()) continue;
 
     // Every listed worktree must belong to the registered project's repository
@@ -172,7 +187,7 @@ export async function listConfinedWorktrees(
 
     const entryTop = await probeTopLevel(entryReal);
     if (!('top' in entryTop)) continue;
-    const entryTopReal = await realpath(entryTop.top).catch((): null => null);
+    const entryTopReal = await realPathOf(entryTop.top);
     if (!entryTopReal || entryTopReal !== entryReal) continue;
 
     seen.add(entryReal);
@@ -219,7 +234,7 @@ export async function resolveConfinedWorktreeById(
 
   // Re-verify confinement after listing so a path swap during discovery is rejected.
   const findCommonDir = deps.findGitCommonDir ?? gitService.findGitCommonDir;
-  const finalReal = await realpath(match.realPath).catch((): null => null);
+  const finalReal = await realPathOf(match.realPath);
   const finalCommon = finalReal ? await findCommonDir(finalReal) : null;
   if (!finalReal || finalReal !== match.realPath || finalCommon !== listed.commonDirReal) {
     throw new GitTargetError(409, 'git_worktree_unavailable');
@@ -236,7 +251,7 @@ export async function resolveConfinedWorktreeById(
         throw new GitTargetError(403, 'path_traversal');
       }
       if (deps.requireExistingPrefix) {
-        const carriedStat = await lstat(carried).catch((): null => null);
+        const carriedStat = await statOf(carried);
         if (!carriedStat || carriedStat.isSymbolicLink() || !carriedStat.isDirectory()) {
           throw new GitTargetError(409, 'git_worktree_unavailable');
         }
@@ -275,7 +290,7 @@ export async function resolveGitTarget(
     const canonical = await realpath(cwd);
     const registered = await worktrees();
     for (const entry of registered) {
-      if (await realpath(entry.path).catch((): null => null) === canonical) {
+      if (await realPathOf(entry.path) === canonical) {
         const current = (await agents()).find((a) => a.id === selection.agentId);
         if (!current || (current.worktreePath || projectPath) !== cwd) throw new GitTargetError(409, 'git_target_changed');
         return cwd;

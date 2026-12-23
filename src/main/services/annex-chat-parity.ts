@@ -118,6 +118,7 @@ function changeWith(access: ParityAccess, failure: string, work: (commit: Commit
   };
   return changing(access, { made: () => made, ended: endedWith(true, 403, 'authorization_revoked'), refusal }, async (check) => {
     const result = await work({ check: () => { check(); allowed(made); }, onCommitted: () => { made = true; } });
+    check();
     allowed(made);
     const body = { version: 1, ...result };
     return jsonBytes(body) > ANNEX_CHAT_PARITY_LIMITS.maxResponseBytes ? refuse(500, 'response_too_large') : { status: 200, body };

@@ -27,6 +27,7 @@ import { isValidRemoteWorktreeId } from '../../shared/remote-worktree';
 import { ipcMain, BrowserWindow } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import * as annexClient from '../services/annex-client';
+import type { GitOperationParams } from '../services/annex-git-client';
 import * as annexServer from '../services/annex-server';
 import * as annexPeers from '../services/annex-peers';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
@@ -371,7 +372,7 @@ export function registerAnnexClientHandlers(): void {
   ipcMain.handle(IPC.ANNEX_CLIENT.GIT_OPERATION, withHostValidatedArgs(
     [host, stringArg(), objectArg()],
     async (event, satelliteId, projectId, params) => {
-      const gitParams = params as annexClient.GitOperationParams;
+      const gitParams = params as GitOperationParams;
       if (gitParams.worktreeId !== undefined || gitParams.operation === 'list-worktrees') {
         assertHumanWindow(event, 'git_parity_human_window_required');
       }

@@ -41,8 +41,19 @@ export function answerWith(reply: ParityReply): never {
   throw new RouteAnswered(reply);
 }
 
+/** What a route answers, also when `answerWith` ended it. */
+export async function answered(route: () => Promise<ParityReply>): Promise<ParityReply> {
+  try {
+    return await route();
+  } catch (error) {
+    // telemetry-exempt: the route's own answer; anything else is thrown on.
+    if (error instanceof RouteAnswered) return error.reply;
+    throw error;
+  }
+}
+
 /** Runs a route while its caller may ask, and answers `authorization_revoked` once they may not. */
-export async function whileAuthorized(authorized: () => boolean, route: (access: ParityAccess) => Promise<ParityReply>): Promise<ParityReply> {
+export function whileAuthorized(authorized: () => boolean, route: (access: ParityAccess) => Promise<ParityReply>): Promise<ParityReply> {
   const check: ParityAccess['check'] = (ended) => { if (!authorized()) answerWith(ended?.() ?? revoked()); };
   const access: ParityAccess = {
     check,
@@ -62,14 +73,10 @@ export async function whileAuthorized(authorized: () => boolean, route: (access:
       }
     },
   };
-  try {
+  return answered(async () => {
     check();
-    return await route(access);
-  } catch (error) {
-    // telemetry-exempt: the route's own answer; anything else is thrown on.
-    if (error instanceof RouteAnswered) return error.reply;
-    throw error;
-  }
+    return route(access);
+  });
 }
 
 /** Whether this is a route ending with its answer. A service that catches errors has to let it through. */

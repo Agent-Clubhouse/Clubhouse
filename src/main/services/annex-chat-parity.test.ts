@@ -403,6 +403,17 @@ describe('annex-chat-parity answers', () => {
         expect(went).toHaveBeenCalledTimes(last === 'finish' ? 1 : 0);
       }
     }
+    for (const saves of [false, true]) {
+      for (const fails of [false, true]) {
+        let on = true;
+        const both = await run(({ made }) => {
+          if (saves) made();
+          on = false;
+          if (fails) throw new Error('EIO');
+        }, () => on, { isRichContentEnabled: () => on });
+        expect(both).toEqual(saves ? REVOKED_MADE : REVOKED);
+      }
+    }
     const { host, findAgent } = fakeHost({ isRichContentEnabled: () => false });
     expect(await host.importLocalImage('a1', image, () => true)).toEqual(CONTENT_OFF);
     expect(findAgent).not.toHaveBeenCalled();

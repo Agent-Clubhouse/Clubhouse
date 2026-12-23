@@ -8107,11 +8107,11 @@ describe('annex-server', () => {
         const target = { agentId: 'selected', expectedWorktreePath: folder };
         const qs = new URLSearchParams(target);
         expect(await ask('GET', `/api/v1/projects/${PROJECT.id}/git/info?${qs}`)).toMatchObject({ status: 200, body: { branch: 'selected' } });
-        expect(info).toHaveBeenCalledWith(folder);
+        expect(info).toHaveBeenCalledWith(folder, undefined);
         info.mockResolvedValueOnce({ branch: '', status: [], hasGit: true, statusError: 'timeout' } as any);
         expect(await ask('GET', `/api/v1/projects/${PROJECT.id}/git/info?${qs}`)).toMatchObject({ status: 200, body: { branch: '', status: [], hasGit: true, statusError: 'timeout' } });
         expect(await ask('GET', `/api/v1/projects/${PROJECT.id}/git/branch-changes?${qs}&counts=true`)).toMatchObject({ status: 200 });
-        expect(branch).toHaveBeenCalledWith(folder, undefined, true);
+        expect(branch).toHaveBeenCalledWith(folder, undefined, true, undefined);
         expect(await ask('POST', `/api/v1/projects/${PROJECT.id}/git/stage`, { ...target, path: 'agent.txt' })).toMatchObject({ status: 200, body: { ok: true } });
         expect(stage).toHaveBeenCalledExactlyOnceWith(folder, 'agent.txt');
         expect(await ask('POST', `/api/v1/projects/${PROJECT.id}/git/stage`, { ...target, expectedWorktreePath: '/stale', path: 'root.txt' })).toMatchObject({ status: 409, body: { error: 'git_target_changed' } });

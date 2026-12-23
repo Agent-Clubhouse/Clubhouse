@@ -5068,6 +5068,23 @@ function helpersEnded(ids: readonly string[]): void {
   for (const id of ids) forgetAutoHelper(id);
 }
 
+let disposalCleanup: ((agentId: string) => Promise<void>) | undefined;
+
+/** What else ends with a disposed helper, before its disposal is reported as done. Returns the undo. */
+export function setDisposalCleanup(cleanup: (agentId: string) => Promise<void>): () => void {
+  disposalCleanup = cleanup;
+  return () => { if (disposalCleanup === cleanup) disposalCleanup = undefined; };
+}
+
+async function afterDisposal(agentId: string): Promise<void> {
+  try {
+    await disposalCleanup?.(agentId);
+  } catch (err) {
+    // telemetry-exempt: logged; the helper is disposed either way, and disposed-helper-cleanup tries again after the next start.
+    appLog('core:agent-config', 'warn', 'Could not finish cleaning up after a deleted helper', { meta: { agentId, error: errorText(err) } });
+  }
+}
+
 /** A released helper is an ordinary agent: drop its link and every start_helper field. */
 function clearHelperLink(agent: DurableAgentConfig): void {
   delete agent.parentAgentId;
@@ -5839,6 +5856,7 @@ async function disposeAgent(projectPath: string, agentId: string, options: { exp
   // A disposed helper never starts again, and the next one gets a new id: free what its sessions kept.
   forgetDelivery(agentId);
   progress?.finished();
+  await afterDisposal(agentId);
 }
 
 /**

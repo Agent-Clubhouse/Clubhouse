@@ -56,6 +56,16 @@
         },
         {
           "first": "# Orchestrator",
+          "length": 4577,
+          "sha256": "0c9dd1e46522a0fc7f7ec8b3aab346783407e98b78e92ed1d616f5fd173caab6"
+        },
+        {
+          "first": "# Orchestrator",
+          "length": 4643,
+          "sha256": "0b084b69ccbcc55fb764799b55198209e3739d955da8e6d8146b87c5f4a511fb"
+        },
+        {
+          "first": "# Orchestrator",
           "length": 5026,
           "sha256": "9be417f0d1090c6487bdfe05c0edc04b3a0da54874a39ae0b64ad85adfc3823a"
         },
@@ -368,6 +378,16 @@
           "first": "# Role: Quality Assurance",
           "length": 1338,
           "sha256": "c1dd35e9ff51cd732cb5804e8c0a927fb255f012abd370856ba0585d9c4182fb"
+        },
+        {
+          "first": "# Role: Quality Assurance",
+          "length": 1429,
+          "sha256": "a190d2e15cf5be254b631f59bdcd045b3263c5f90121c042d0a60d473aacee74"
+        },
+        {
+          "first": "# Role: Quality Assurance",
+          "length": 1456,
+          "sha256": "cbca5dc0ca356ee49f1591182171140c6d3d1200c890d7c8bbce0aefe332e72a"
         },
         {
           "first": "# QA / Quality Control",
