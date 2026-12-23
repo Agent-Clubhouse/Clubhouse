@@ -292,10 +292,9 @@ describe('projectStore', () => {
 
       await getState().removeProject('proj_1');
 
-      // proj_1 badges should be gone
-      expect(useBadgeStore.getState().getProjectBadge('proj_1')).toBeNull();
-      // proj_2 badge should remain
-      expect(useBadgeStore.getState().getProjectBadge('proj_2')).not.toBeNull();
+      // proj_1 badges should be gone; proj_2's should remain
+      expect(Object.values(useBadgeStore.getState().badges).map((badge) => badge.target))
+        .toEqual([{ kind: 'explorer-tab', projectId: 'proj_2', tabId: 'agents' }]);
     });
   });
 

@@ -165,71 +165,6 @@ describe('Zustand selector safety — getter method stability', () => {
       );
     });
   });
-
-  describe('badgeStore.getTabBadge', () => {
-    it('returns same ref on repeated calls without mutations (with badges)', () => {
-      useBadgeStore.getState().setBadge('core:test', 'count', 3, {
-        kind: 'explorer-tab',
-        projectId: 'proj1',
-        tabId: 'tab1',
-      });
-
-      expectStableRef(
-        () => useBadgeStore.getState().getTabBadge('proj1', 'tab1'),
-        'getTabBadge(proj1, tab1)',
-      );
-    });
-
-    it('returns same ref on repeated calls without mutations (no badges)', () => {
-      expectStableRef(
-        () => useBadgeStore.getState().getTabBadge('proj1', 'tab1'),
-        'getTabBadge(proj1, tab1) — empty',
-      );
-    });
-  });
-
-  describe('badgeStore.getProjectBadge', () => {
-    it('returns same ref on repeated calls without mutations', () => {
-      useBadgeSettingsStore.setState({
-        enabled: true,
-        pluginBadges: true,
-        projectRailBadges: true,
-        projectOverrides: {},
-      });
-
-      useBadgeStore.getState().setBadge('core:test', 'dot', 1, {
-        kind: 'explorer-tab',
-        projectId: 'proj1',
-        tabId: 'tab1',
-      });
-
-      expectStableRef(
-        () => useBadgeStore.getState().getProjectBadge('proj1'),
-        'getProjectBadge(proj1)',
-      );
-    });
-  });
-
-  describe('badgeStore.getAppPluginBadge', () => {
-    it('returns same ref on repeated calls without mutations', () => {
-      useBadgeSettingsStore.setState({
-        enabled: true,
-        pluginBadges: true,
-        projectRailBadges: true,
-        projectOverrides: {},
-      });
-
-      useBadgeStore.getState().setBadge('plugin:test', 'count', 5, {
-        kind: 'app-plugin',
-        pluginId: 'my-plugin',
-      });
-
-      expectStableRef(
-        () => useBadgeStore.getState().getAppPluginBadge('my-plugin'),
-        'getAppPluginBadge(my-plugin)',
-      );
-    });
-  });
 });
 
 // ── 3. quickAgentStore: || [] fallback safety ───────────────────────────
@@ -264,9 +199,9 @@ describe('Zustand selector safety — static analysis guard', () => {
    * directly inside a Zustand selector callback. This creates new
    * object/array references on every render, causing infinite loops.
    *
-   * Dangerous: useXxxStore(s => s.getTabBadge(...))
+   * Dangerous: useXxxStore(s => s.getProjectSettings(...))
    * Safe:      useXxxStore(s => s.badges)
-   * Safe:      useXxxStore.getState().getTabBadge(...)
+   * Safe:      useXxxStore.getState().getProjectSettings(...)
    */
   it('no component selectors call getter methods that return new objects', () => {
     // Match useXxxStore(s => s.method(...)) but NOT useSyncExternalStore or

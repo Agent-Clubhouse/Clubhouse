@@ -209,7 +209,7 @@ v1 needs no plugin changes. The mapping:
 | `tab.title` / `railItem.title` | Window title | Breadcrumb text |
 | `railItem` (`position: 'top'`) | Rail button | Canvas and Review get the two inline app-row buttons. Every other top item goes in the app-row overflow menu. Today that is any external plugin with a top rail item. |
 | `railItem` (`position: 'bottom'`) | Rail bottom | Footer icon with a tooltip |
-| Badges (`badgeStore`) | Rail and tab badges | Tab label count, project header roll-up, app row count |
+| Badges (`badgeStore`) | Rail and tab badges | The Dock count only |
 | Annex gating (`annexEnabled`) | Dimmed rail and tab items | Same rule, applied to the title-bar tab and the app row |
 
 Canvas and Review declare both a `railItem` and a `tab`, so they appear twice, at two scopes. That is intended. The `railItem` is the app-level view, which the app row opens: the cross-project canvas, and Review across all projects. The `tab` is the project-level view, a title-bar tab for the current project. The Review tab follows today's per-project plugin enablement, so it only shows in projects where Review is enabled.
