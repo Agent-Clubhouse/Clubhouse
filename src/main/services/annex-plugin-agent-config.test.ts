@@ -18,7 +18,6 @@ vi.mock('fs/promises', async (importOriginal) => {
 });
 import { REDACTED } from '../telemetry/diag-redaction';
 import {
-  PluginAgentConfigError,
   deleteSourceAgentTemplateForRemote,
   deleteSourceSkillForRemote,
   readPluginManagedPartsForRemote,
@@ -28,6 +27,7 @@ import {
   writeSourceSkillForRemote,
   type PluginAgentConfigHostDeps,
 } from './annex-plugin-agent-config';
+import { AgentConfigParityError } from './annex-agent-config-parity';
 import {
   deleteSourceAgentTemplate,
   deleteSourceSkill,
@@ -57,10 +57,10 @@ describe('annex plugin agentConfig host service (#4667 PR 3)', () => {
 
       for (const badPlugin of ['../evil', 'a/b', '', 'BAD_UPPER']) {
         await expect(updatePluginAgentDefaultsForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, badPlugin, { instructions: 'x' }))
-          .rejects.toThrow(PluginAgentConfigError);
+          .rejects.toThrow(AgentConfigParityError);
       }
       await expect(updatePluginAgentDefaultsForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, 'my-plugin', { unknownField: 1 }))
-        .rejects.toThrow(PluginAgentConfigError);
+        .rejects.toThrow(AgentConfigParityError);
     } finally {
       await fs.rm(root, { recursive: true, force: true });
     }
@@ -85,7 +85,7 @@ describe('annex plugin agentConfig host service (#4667 PR 3)', () => {
     expect(setRes).toEqual({ version: 1, projectId: 'p1', pluginId: 'my-plugin', result: { notes: ['ok'] } });
 
     await expect(setPluginManagedPartsForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: '/proj' }, 'my-plugin', { allow: ['Read'] }))
-      .rejects.toThrow(PluginAgentConfigError);
+      .rejects.toThrow(AgentConfigParityError);
 
     const readRes = await readPluginManagedPartsForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: '/proj' }, 'my-plugin');
     expect(readRes.parts.instructions).toBe(`Use token ${REDACTED} here.`);
@@ -110,16 +110,16 @@ describe('annex plugin agentConfig host service (#4667 PR 3)', () => {
     try {
       for (const bad of ['../outside', '..\\outside', 'a/b', '.', '..', 'bad.', '']) {
         await expect(writeSourceSkillForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, bad, '# nope'))
-          .rejects.toThrow(PluginAgentConfigError);
+          .rejects.toThrow(AgentConfigParityError);
         await expect(deleteSourceSkillForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, bad))
-          .rejects.toThrow(PluginAgentConfigError);
+          .rejects.toThrow(AgentConfigParityError);
       }
 
       // Symlink refused on both write and delete; outside dir untouched.
       await expect(writeSourceSkillForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, 'plugin-demo-link', '# overwrite'))
-        .rejects.toThrow(PluginAgentConfigError);
+        .rejects.toThrow(AgentConfigParityError);
       await expect(deleteSourceSkillForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, 'plugin-demo-link'))
-        .rejects.toThrow(PluginAgentConfigError);
+        .rejects.toThrow(AgentConfigParityError);
       expect(await fs.readFile(path.join(outsideDir, 'keep.txt'), 'utf8')).toBe('keep');
 
       // Valid source skill write + delete works.
@@ -149,16 +149,16 @@ describe('annex plugin agentConfig host service (#4667 PR 3)', () => {
     try {
       for (const bad of ['../outside', '..\\outside', 'a/b', '.', '..', 'bad.', '']) {
         await expect(writeSourceAgentTemplateForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, bad, '# nope'))
-          .rejects.toThrow(PluginAgentConfigError);
+          .rejects.toThrow(AgentConfigParityError);
         await expect(deleteSourceAgentTemplateForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, bad))
-          .rejects.toThrow(PluginAgentConfigError);
+          .rejects.toThrow(AgentConfigParityError);
       }
 
       // Symlink refused on both write and delete.
       await expect(writeSourceAgentTemplateForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, 'plugin-demo-link', '# overwrite'))
-        .rejects.toThrow(PluginAgentConfigError);
+        .rejects.toThrow(AgentConfigParityError);
       await expect(deleteSourceAgentTemplateForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, 'plugin-demo-link'))
-        .rejects.toThrow(PluginAgentConfigError);
+        .rejects.toThrow(AgentConfigParityError);
       expect(await fs.readFile(path.join(outsideDir, 'keep.txt'), 'utf8')).toBe('keep');
 
       // Valid source template write + delete works.
@@ -276,7 +276,7 @@ describe('annex plugin agentConfig host service (#4667 PR 3)', () => {
         () => deleteSourceAgentTemplateForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, 'plugin-demo-bot'),
       ]) {
         const err = await op().catch((e: unknown) => e);
-        expect(err).not.toBeInstanceOf(PluginAgentConfigError);
+        expect(err).not.toBeInstanceOf(AgentConfigParityError);
         expect((err as NodeJS.ErrnoException).code).toBe('EACCES');
       }
       expect(writeSkillMock).not.toHaveBeenCalled();
@@ -343,7 +343,7 @@ describe('annex plugin agentConfig host service (#4667 PR 3)', () => {
         [() => deleteSourceAgentTemplateForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, 'plugin-demo-bot'), 'Invalid agent template name.'],
       ] as const) {
         const err = await op().catch((e: unknown) => e);
-        expect(err).not.toBeInstanceOf(PluginAgentConfigError);
+        expect(err).not.toBeInstanceOf(AgentConfigParityError);
         expect(err).toBeInstanceOf(Error);
         expect((err as Error).message).toBe(expectedMessage);
       }

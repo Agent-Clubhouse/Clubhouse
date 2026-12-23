@@ -12,10 +12,10 @@ import { withAgentTransition } from './agent-transition';
 import {
   AgentConfigParityError, deleteSkillForRemote, readMcpServersForRemote, readProjectConfigBreakdownForRemote,
 } from './annex-agent-config-parity';
-import { DurableConfigRouteError, readDurableConfigForRemote, updateDurableConfigForRemote } from './annex-durable-config';
+import { readDurableConfigForRemote, updateDurableConfigForRemote } from './annex-durable-config';
 import type { createParityRoutes, ParityContext, ParityReply } from './annex-parity-routes';
 import {
-  PluginAgentConfigError, deleteSourceAgentTemplateForRemote, deleteSourceSkillForRemote, readPluginManagedPartsForRemote, setPluginManagedPartsForRemote,
+  deleteSourceAgentTemplateForRemote, deleteSourceSkillForRemote, readPluginManagedPartsForRemote, setPluginManagedPartsForRemote,
   updatePluginAgentDefaultsForRemote, writeSourceAgentTemplateForRemote, writeSourceSkillForRemote,
 } from './annex-plugin-agent-config';
 import { getProjectConfigBreakdown } from './config-provenance-service';
@@ -100,8 +100,7 @@ function forLaunch(url: string): boolean {
   if (values.length > 1 || [...query.keys()].some(key => key !== 'forLaunch') || values.length && !['1', 'true', '0', 'false'].includes(values[0])) throw invalid('invalid_query');
   return values[0] === '1' || values[0] === 'true';
 }
-const refusal = (error: unknown) => error instanceof AgentConfigParityError || error instanceof DurableConfigRouteError || error instanceof PluginAgentConfigError
-  ? { status: error.statusCode, code: error.code } : undefined;
+const refusal = (error: unknown) => error instanceof AgentConfigParityError ? { status: error.statusCode, code: error.code } : undefined;
 
 export function createAgentConfigRoutes<Ctx extends ParityContext>(routes: ReturnType<typeof createParityRoutes<Ctx>>, deps: AgentConfigRouteDeps) {
   const family = { asCaller: false, refusal }, body = { ...family, guarded: false, body: 'required' } as const;
@@ -123,7 +122,7 @@ export function createAgentConfigRoutes<Ctx extends ParityContext>(routes: Retur
   const removal = (code: string, run: (project: ProjectRef, name: string) => Promise<unknown>) => {
     const route = named(code, run); return removals(async (ctx, match, authorized) => route(ctx, match, undefined, authorized), 'plugin_agent_config_failed');
   };
-  const content = (sent: unknown) => only(sent, ['content'], new PluginAgentConfigError('invalid_content', 400)).content;
+  const content = (sent: unknown) => only(sent, ['content'], invalid('invalid_content')).content;
 
   return {
     readDurable: reads(async (ctx, match, authorized) => {

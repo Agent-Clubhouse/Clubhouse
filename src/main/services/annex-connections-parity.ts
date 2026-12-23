@@ -81,7 +81,7 @@ import { federationDirection } from './dispatcher-federation-policy';
 import { bindToGroupProject } from './group-project-bind';
 import { GroupProjectHostError } from './group-project-host';
 import { excludeMember, isMembershipManaged } from './group-project-membership';
-import { appLog } from './log-service';
+import { logFailure } from './log-failure';
 import { ORCHESTRATOR_CONNECTION_SOURCE_ID } from './orchestrator-connections';
 import {
   clearBindingRemovedByUser,
@@ -316,7 +316,7 @@ export function createAnnexConnectionsParityHost(deps: AnnexConnectionsParityDep
           return await deps.copyMemberToolState(agentId, targetId);
         } catch (err) {
           // telemetry-exempt: logged; the reply then claims nothing it couldn't read
-          appLog('core:annex', 'warn', 'Could not read a member’s tool switches for a reply', { meta: { agentId, error: err instanceof Error ? err.message : String(err) } });
+          logFailure('core:annex', 'Could not read a member’s tool switches for a reply', err, { agentId });
           return 'unreadable';
         } finally {
           precondition.check();

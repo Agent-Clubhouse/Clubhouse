@@ -1,21 +1,33 @@
 import type { AgentHookEvent } from '../../shared/types';
 import type { GroupProject, BulletinMessage } from '../../shared/group-project-types';
 
-/** `seq` is the PTY's output seq at the end of `data` (see pty-manager). */
-type PtyDataListener = (agentId: string, data: string, seq?: number) => void;
-type HookEventListener = (agentId: string, event: AgentHookEvent) => void;
-type PtyExitListener = (agentId: string, exitCode: number) => void;
-type GroupProjectChangedListener = (action: 'created' | 'updated' | 'deleted', project: GroupProject) => void;
-type BulletinMessageListener = (projectId: string, message: BulletinMessage) => void;
-type ActiveChangeListener = (active: boolean) => void;
-
 let active = false;
+const clears: Array<() => void> = [];
 
-const ptyDataListeners = new Set<PtyDataListener>();
-const hookEventListeners = new Set<HookEventListener>();
-const ptyExitListeners = new Set<PtyExitListener>();
-const groupProjectChangedListeners = new Set<GroupProjectChangedListener>();
-const bulletinMessageListeners = new Set<BulletinMessageListener>();
+/** One kind of event. It reaches its listeners only while the bus is active. */
+function channel<Args extends unknown[]>() {
+  const listeners = new Set<(...args: Args) => void>();
+  clears.push(() => listeners.clear());
+  return {
+    emit(...args: Args): void {
+      if (!active) return;
+      for (const fn of listeners) fn(...args);
+    },
+    on(fn: (...args: Args) => void): () => void {
+      listeners.add(fn);
+      return () => { listeners.delete(fn); };
+    },
+  };
+}
+
+/** `seq` is the PTY's output seq at the end of `data` (see pty-manager). */
+export const { emit: emitPtyData, on: onPtyData } = channel<[agentId: string, data: string, seq?: number]>();
+export const { emit: emitHookEvent, on: onHookEvent } = channel<[agentId: string, event: AgentHookEvent]>();
+export const { emit: emitPtyExit, on: onPtyExit } = channel<[agentId: string, exitCode: number]>();
+export const { emit: emitGroupProjectChanged, on: onGroupProjectChanged } = channel<[action: 'created' | 'updated' | 'deleted', project: GroupProject]>();
+export const { emit: emitBulletinMessage, on: onBulletinMessage } = channel<[projectId: string, message: BulletinMessage]>();
+
+type ActiveChangeListener = (active: boolean) => void;
 const activeChangeListeners = new Set<ActiveChangeListener>();
 
 export function setActive(flag: boolean): void {
@@ -28,44 +40,6 @@ export function isActive(): boolean {
   return active;
 }
 
-export function emitPtyData(agentId: string, data: string, seq?: number): void {
-  if (!active) return;
-  for (const fn of ptyDataListeners) fn(agentId, data, seq);
-}
-
-export function emitHookEvent(agentId: string, event: AgentHookEvent): void {
-  if (!active) return;
-  for (const fn of hookEventListeners) fn(agentId, event);
-}
-
-export function emitPtyExit(agentId: string, exitCode: number): void {
-  if (!active) return;
-  for (const fn of ptyExitListeners) fn(agentId, exitCode);
-}
-
-export function emitGroupProjectChanged(action: 'created' | 'updated' | 'deleted', project: GroupProject): void {
-  if (!active) return;
-  for (const fn of groupProjectChangedListeners) fn(action, project);
-}
-
-export function emitBulletinMessage(projectId: string, message: BulletinMessage): void {
-  if (!active) return;
-  for (const fn of bulletinMessageListeners) fn(projectId, message);
-}
-
-function listenTo<Listener>(listeners: Set<Listener>) {
-  return (fn: Listener): (() => void) => {
-    listeners.add(fn);
-    return () => { listeners.delete(fn); };
-  };
-}
-
-export const onPtyData = listenTo(ptyDataListeners);
-export const onHookEvent = listenTo(hookEventListeners);
-export const onPtyExit = listenTo(ptyExitListeners);
-export const onGroupProjectChanged = listenTo(groupProjectChangedListeners);
-export const onBulletinMessage = listenTo(bulletinMessageListeners);
-
 export function onActiveChange(fn: ActiveChangeListener): () => void {
   activeChangeListeners.add(fn);
   fn(active);
@@ -74,10 +48,6 @@ export function onActiveChange(fn: ActiveChangeListener): () => void {
 
 /** Remove all listeners. Used during shutdown. */
 export function removeAllListeners(): void {
-  ptyDataListeners.clear();
-  hookEventListeners.clear();
-  ptyExitListeners.clear();
-  groupProjectChangedListeners.clear();
-  bulletinMessageListeners.clear();
+  for (const clear of clears) clear();
   activeChangeListeners.clear();
 }

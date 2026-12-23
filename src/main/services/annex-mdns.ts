@@ -56,6 +56,13 @@ export function markMdnsStopped(role: MdnsRole, now = Date.now()): void {
   annexStatusChanged();
 }
 
+/** Stops a browser, service or instance. One that is already gone may throw, which is only logged. */
+export function stopMdnsPart(namespace: string, failed: string, stop: () => void): void {
+  try { stop(); } catch (err) {
+    appLog(namespace, 'debug', failed, { meta: { error: err instanceof Error ? err.message : String(err) } });
+  }
+}
+
 /** What has been observed for `role`; `unknown` when nothing started in this run. */
 export function observeMdns(role: MdnsRole, windowMs: number, now = Date.now()): MdnsObservation {
   const entry = observed.get(role);

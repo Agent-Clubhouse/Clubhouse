@@ -7,9 +7,7 @@ vi.mock('./annex-plugin-agent-config', async original => ({ ...await original<ob
   writeSourceSkillForRemote: answer('writeSkill'), deleteSourceSkillForRemote: answer('dropSkill'), writeSourceAgentTemplateForRemote: answer('writeTemplate'), deleteSourceAgentTemplateForRemote: answer('dropTemplate') }));
 import { createAgentConfigRoutes, type AgentConfigRouteDeps } from './annex-agent-config-routes';
 import { AgentConfigParityError } from './annex-agent-config-parity';
-import { DurableConfigRouteError } from './annex-durable-config';
 import type { createParityRoutes, ParityContext, ParityReads, ParityReply, ParityWrites } from './annex-parity-routes';
-import { PluginAgentConfigError } from './annex-plugin-agent-config';
 
 type Route = (url: string, params: string[], body?: unknown) => Promise<ParityReply>;
 const families: (ParityReads | ParityWrites)[] = [], live = { authorized: true };
@@ -50,7 +48,7 @@ describe.each(EVERY)('%s', (name, params, body, call) => {
     live.authorized = false; expect(await send()).toEqual(error(403, 'authorization_revoked')); expect(host.calls).toEqual([]); expect(deps.agentChanged).not.toHaveBeenCalled();
   });
   it('passes on the refusals of the modules it calls, and nothing else', async () => {
-    for (const Known of [AgentConfigParityError, DurableConfigRouteError, PluginAgentConfigError]) { host.fail = new Known('not_allowed_here', 409); expect(await send()).toEqual(error(409, 'not_allowed_here')); }
+    host.fail = new AgentConfigParityError('not_allowed_here', 409); expect(await send()).toEqual(error(409, 'not_allowed_here'));
     host.fail = new Error('/private/path'); await expect(send()).rejects.toBe(host.fail); expect(deps.agentChanged).not.toHaveBeenCalled();
   });
 });

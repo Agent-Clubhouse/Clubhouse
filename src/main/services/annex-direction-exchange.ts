@@ -18,7 +18,7 @@ import { networkEnabled } from './annex-settings';
 import { exchangeConnectionDirections, receiveConnectionDirections, type ConnectionDirectionsReplicaPeer, type WireDirection } from './connection-directions-network';
 import { connectionDirectionActive, getConnectionDirection, putConnectionDirection, type ConnectionCommitPrecondition } from './connection-grants-store';
 import { federationDirection, type FederationPublicationGuard } from './dispatcher-federation-policy';
-import { appLog } from './log-service';
+import { logFailure } from './log-failure';
 import { trackOperation } from './main-stall-monitor';
 import { capturePairing } from './pairing-bindings';
 
@@ -267,7 +267,7 @@ export function createDirectionExchange(host: DirectionExchangeHost) {
       return publication.current() && publication.membershipCurrent() ? 'synced' : 'failed';
     } catch (err) {
       // telemetry-exempt: logged; the next connect or change sends them again.
-      appLog('core:annex', 'warn', 'Could not exchange connections with another machine', { meta: { error: err instanceof Error ? err.message : String(err) } });
+      logFailure('core:annex', 'Could not exchange connections with another machine', err);
       return 'failed';
     }
   }

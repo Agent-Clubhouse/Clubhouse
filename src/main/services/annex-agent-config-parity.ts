@@ -19,6 +19,7 @@ import {
   type RemoteMcpServersResponse,
   type RemoteProjectConfigBreakdownResponse,
 } from '../../shared/remote-agent-config-parity';
+import { isRecord } from '../../shared/records';
 import { isProviderSkillName } from '../../shared/remote-agent-provider-skills';
 import { MANAGED_SKILLS_MANIFEST, skillsFolderOf } from '../../shared/skills-folder';
 import type { DurableAgentConfig, McpServerEntry, ProjectConfigBreakdown } from '../../shared/types';
@@ -32,10 +33,17 @@ import {
 } from './agent-settings-service';
 import { isSecretEnvName } from './asset-catalog/validation';
 
+/** A refusal of the saved-setup routes, with its answer. */
 export class AgentConfigParityError extends Error {
   constructor(readonly code: string, readonly statusCode: number) {
     super(code);
   }
+}
+
+/** `response`, unless it is too large to send. */
+export function withinLimit<T>(response: T, maxBytes: number, tooLarge: string): T {
+  if (Buffer.byteLength(JSON.stringify(response)) > maxBytes) throw new AgentConfigParityError(tooLarge, 413);
+  return response;
 }
 
 export interface AgentConfigParityProjectRef {
@@ -155,10 +163,7 @@ export async function readMcpServersForRemote(
     agentId,
     servers,
   };
-  if (Buffer.byteLength(JSON.stringify(response)) > AGENT_CONFIG_PARITY_LIMITS.maxResponseBytes) {
-    throw new AgentConfigParityError('mcp_servers_too_large', 413);
-  }
-  return response;
+  return withinLimit(response, AGENT_CONFIG_PARITY_LIMITS.maxResponseBytes, 'mcp_servers_too_large');
 }
 
 const MANAGED_MANIFEST_MAX_BYTES = 64 * 1024;
@@ -169,6 +174,7 @@ const MANAGED_MANIFEST_MAX_BYTES = 64 * 1024;
  * manifest fails closed so managed skills are never silently deleted.
  */
 async function readManagedSkillNames(skillsDir: string): Promise<Set<string>> {
+  const invalid = () => new AgentConfigParityError('managed_skills_manifest_invalid', 409);
   const manifestPath = path.join(skillsDir, MANAGED_SKILLS_MANIFEST);
   let stat: fs.Stats;
   try {
@@ -176,41 +182,26 @@ async function readManagedSkillNames(skillsDir: string): Promise<Set<string>> {
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code === 'ENOENT' || code === 'ENOTDIR') return new Set();
-    throw new AgentConfigParityError('managed_skills_manifest_invalid', 409);
+    throw invalid();
   }
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MANAGED_MANIFEST_MAX_BYTES) {
-    throw new AgentConfigParityError('managed_skills_manifest_invalid', 409);
-  }
-  let handle: fsp.FileHandle;
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MANAGED_MANIFEST_MAX_BYTES) throw invalid();
+  let handle: fsp.FileHandle | undefined;
   try {
     handle = await fsp.open(manifestPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
-  } catch {
-    throw new AgentConfigParityError('managed_skills_manifest_invalid', 409);
-  }
-  try {
     const opened = await handle.stat();
-    if (!opened.isFile() || opened.size > MANAGED_MANIFEST_MAX_BYTES) {
-      throw new AgentConfigParityError('managed_skills_manifest_invalid', 409);
-    }
-    const raw = (await handle.readFile({ encoding: 'utf8' }));
-    const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new AgentConfigParityError('managed_skills_manifest_invalid', 409);
-    }
-    const skills = (parsed as { skills?: unknown }).skills;
-    if (!Array.isArray(skills) || skills.length > 4096 || !skills.every(isProviderSkillName)) {
-      throw new AgentConfigParityError('managed_skills_manifest_invalid', 409);
-    }
+    if (!opened.isFile() || opened.size > MANAGED_MANIFEST_MAX_BYTES) throw invalid();
+    const parsed: unknown = JSON.parse(await handle.readFile({ encoding: 'utf8' }));
+    const skills = isRecord(parsed) ? parsed.skills : undefined;
+    if (!Array.isArray(skills) || skills.length > 4096 || !skills.every(isProviderSkillName)) throw invalid();
     return new Set(skills.map((name) => name.toLowerCase()));
-  } catch (err) {
-    if (err instanceof AgentConfigParityError) throw err;
-    throw new AgentConfigParityError('managed_skills_manifest_invalid', 409);
+  } catch {
+    throw invalid();
   } finally {
-    await handle.close();
+    await handle?.close();
   }
 }
 
-function isEntryValidationError(err: unknown, kind: 'skill' | 'agent template'): boolean {
+export function isEntryValidationError(err: unknown, kind: 'skill' | 'agent template'): boolean {
   return (err instanceof InvalidEntryNameError || err instanceof InvalidEntryPathError)
     && err.kind === kind;
 }
@@ -276,8 +267,5 @@ export async function readProjectConfigBreakdownForRemote(
     projectId: project.id,
     breakdown,
   };
-  if (Buffer.byteLength(JSON.stringify(response)) > AGENT_CONFIG_PARITY_LIMITS.maxResponseBytes) {
-    throw new AgentConfigParityError('config_breakdown_too_large', 413);
-  }
-  return response;
+  return withinLimit(response, AGENT_CONFIG_PARITY_LIMITS.maxResponseBytes, 'config_breakdown_too_large');
 }

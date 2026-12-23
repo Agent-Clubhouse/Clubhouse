@@ -173,7 +173,7 @@ import { sniffImage } from './agent-runtime/chat-attachments';
 
 import type Bonjour from 'bonjour-service';
 import type { Service } from 'bonjour-service';
-import { createBonjour, markMdnsStopped, markMdnsUp } from './annex-mdns';
+import { createBonjour, markMdnsStopped, markMdnsUp, stopMdnsPart } from './annex-mdns';
 import { withReachableAs } from './annex-reach';
 import * as networkChannel from './annex-network-channel';
 import * as annexControl from './annex-control';
@@ -247,6 +247,7 @@ import { injectPtyText } from './agent-runtime/pty-input';
 import { AgentStoppingError } from './agent-runtime/agent-stopping';
 import { spawnAgent, killAgent, getAvailableOrchestrators, isHeadlessAgent, resolveOrchestrator } from './agent-system';
 import { appLog } from './log-service';
+import { logFailure } from './log-failure';
 import { every, socketLiveness } from './timing';
 import { trackOperation } from './main-stall-monitor';
 import { buildChatPage } from './annex-chat-pages';
@@ -366,7 +367,7 @@ import {
   agentPatch, buildTier1, buildTier2, diffProjects, isEntityPatch, networkPatch, projectBaseline, projectPatch, projectWire,
   type ProjectBaseline,
 } from './annex-progressive-snapshot';
-import { COMPRESSION_CAPABILITY, CONDITIONAL_GET_CAPABILITY, WS_DEFLATE_OPTIONS, etagMatches, weakEtag, withVary } from './annex-wire';
+import { COMPRESSION_CAPABILITY, CONDITIONAL_GET_CAPABILITY, WS_DEFLATE_OPTIONS, etagMatches, refuseUpgrade, weakEtag, withVary } from './annex-wire';
 import { createAnnexAgentProviderMcp } from './annex-agent-provider-mcp-host';
 import { createAnnexAgentPermissions } from './annex-agent-permissions-host';
 import { createAnnexFolderSettings } from './annex-folder-setting-host';
@@ -745,22 +746,8 @@ const shellReservations = new Map<string, object>();
 const MAX_SHELLS_PER_CONNECTION = 8;
 const MAX_SHELL_SESSION_ID_LENGTH = 128;
 
-let unsubHelperRouting: (() => void) | null = null;
-let unsubPtyData: (() => void) | null = null;
-let unsubHookEvent: (() => void) | null = null;
-let unsubChatEvent: (() => void) | null = null;
-let unsubPtyExit: (() => void) | null = null;
-let unsubPermissionRequest: (() => void) | null = null;
-let unsubGroupProjectChanged: (() => void) | null = null;
-let unsubBulletinMessage: (() => void) | null = null;
-let unsubGroupChanges: (() => void) | null = null;
-let unsubImportChanges: (() => void) | null = null;
-let unsubGroupProjectRegistry: (() => void) | null = null;
-let unsubActionSnapshots: (() => void) | null = null;
-let unsubHelperRequests: (() => void) | null = null;
-let unsubDispatcher: (() => void) | null = null;
-let unsubDispatcherPresence: (() => void) | null = null;
-let unsubAppUpdate: (() => void) | null = null;
+/** Ends each subscription this run made, so none pile up when Annex is switched off and on. */
+const eventSubscriptions: Array<(() => void) | undefined> = [];
 let staleEvictionInterval: ReturnType<typeof setInterval> | null = null;
 
 // Server-side WebSocket heartbeat: detect dead controller connections (e.g. mobile app killed)
@@ -920,47 +907,10 @@ function reattachBackgroundLease(ws: WebSocket): BackgroundLease | undefined {
   return lease;
 }
 
-/** Unsubscribe all event bus listeners to prevent accumulation on restart cycles. */
-let unsubNotices: (() => void) | undefined;
-
 function unsubscribeEventBus(): void {
-  offObservationSources?.(); offObservationSources = undefined;
+  for (const off of eventSubscriptions.splice(0)) off?.();
   for (const off of ptyObservationListeners.values()) off();
   ptyObservationListeners.clear(); observationRevisions.clear(); observationProjectPaths.clear();
-  unsubNotices?.();
-  unsubNotices = undefined;
-  unsubAppUpdate?.();
-  unsubAppUpdate = null;
-  unsubPtyData?.();
-  unsubHookEvent?.();
-  unsubChatEvent?.();
-  unsubPtyExit?.();
-  unsubPermissionRequest?.();
-  unsubGroupProjectChanged?.();
-  unsubBulletinMessage?.();
-  unsubGroupChanges?.();
-  unsubImportChanges?.();
-  unsubGroupProjectRegistry?.();
-  unsubActionSnapshots?.();
-  unsubHelperRequests?.();
-  unsubDispatcher?.();
-  unsubDispatcherPresence?.();
-  unsubHelperRouting?.();
-  unsubHelperRouting = null;
-  unsubPtyData = null;
-  unsubHookEvent = null;
-  unsubChatEvent = null;
-  unsubPtyExit = null;
-  unsubPermissionRequest = null;
-  unsubGroupProjectChanged = null;
-  unsubBulletinMessage = null;
-  unsubGroupChanges = null;
-  unsubImportChanges = null;
-  unsubGroupProjectRegistry = null;
-  unsubActionSnapshots = null;
-  unsubHelperRequests = null;
-  unsubDispatcher = null;
-  unsubDispatcherPresence = null;
 }
 
 // ---------------------------------------------------------------------------
@@ -1504,7 +1454,7 @@ function dropUnconnectedPeers(now = Date.now()): void {
       membership.noteLocalRemoval(fingerprint);
     } catch (err) { // telemetry-exempt: logged; the pairing is kept for the person to remove
       // Its certificate couldn't be recorded: the pairing stays, for the person to remove.
-      appLog('core:annex', 'warn', 'Kept a pairing that never connected', { meta: { fingerprint, error: err instanceof Error ? err.message : String(err) } });
+      logFailure('core:annex', 'Kept a pairing that never connected', err, { fingerprint });
       continue;
     }
     if (annexPeers.removePeer(fingerprint)) {
@@ -1558,12 +1508,7 @@ function readJsonBody(
       return;
     }
     // The body can arrive long after the headers were checked: act only if the peer is still paired now.
-    const recheck = ctx.reauthorize();
-    if (isRefusal(recheck)) {
-      logRefusedPeer('rest', recheck, req.socket.remoteAddress);
-      sendJson(res, recheck.status, { error: recheck.error, message: recheck.message });
-      return;
-    }
+    if (refuseIfAccessEnded(ctx)) return;
     const body = parseJsonBody(raw);
     if (!body) {
       sendJson(res, 400, { error: 'invalid_json' });
@@ -1682,9 +1627,7 @@ async function catalogOrchestration(projectPath: string, durables: DurableConfig
   try {
     return await resolveOrchestrationPolicies(projectPath, durables);
   } catch (err) {
-    appLog('core:annex', 'warn', 'Could not resolve orchestration policies for the mobile catalog', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:annex', 'Could not resolve orchestration policies for the mobile catalog', err);
     return new Map<string, never>();
   }
 }
@@ -1904,7 +1847,7 @@ async function readSnapshotSourcesData() {
   const projects = await projectStore.list();
   try { await hydrateProjectLinks(); }
   catch (error) { // telemetry-exempt: optional link state must not prevent the phone catalog from loading
-    appLog('core:annex', 'warn', 'Project links could not be hydrated for a snapshot', { meta: { error: error instanceof Error ? error.message : String(error) } });
+    logFailure('core:annex', 'Project links could not be hydrated for a snapshot', error);
   }
   const durablesByProject: Record<string, DurableConfigs> = {};
   const policiesByProject: Record<string, Awaited<ReturnType<typeof catalogOrchestration>>> = {};
@@ -1965,7 +1908,7 @@ async function readSnapshotSourcesData() {
 function snapshotProjectLinks(): ReturnType<typeof mobileProjectLinks> {
   try { return mobileProjectLinks(); }
   catch (error) { // telemetry-exempt: the snapshot remains usable without unreadable display links
-    appLog('core:annex', 'warn', 'Project links could not be published', { meta: { error: error instanceof Error ? error.message : String(error) } });
+    logFailure('core:annex', 'Project links could not be published', error);
     return { projectLinks: [] };
   }
 }
@@ -2539,7 +2482,7 @@ function sendRendered(ws: WebSocket, render: () => RenderedPatch, seq?: number):
     else if (agent) phoneVisibleAgents.add(agent.key);
     return true;
   } catch (err) { // telemetry-exempt: logged, and a live one is counted as a failed send
-    appLog('core:annex', 'warn', 'Could not send a patch to a client', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    logFailure('core:annex', 'Could not send a patch to a client', err);
     return false;
   }
 }
@@ -2760,7 +2703,7 @@ function sendTier1FromMemory(ws: WebSocket): void {
     const sources = peekSnapshotSources();
     if (sources) deliverTier1(ws, held, assembleSnapshot(sources), 'connect', snapshotDirtyRevision);
   } catch (err) { // telemetry-exempt: logged, and the build sends both tiers
-    appLog('core:annex', 'warn', 'Could not send a first snapshot from memory; the build sends it', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    logFailure('core:annex', 'Could not send a first snapshot from memory; the build sends it', err);
   }
 }
 
@@ -2900,7 +2843,7 @@ async function sendRosterChange(ids: ChangedGroupIds): Promise<void> {
     if (changed.length > 0) sendGroupChange(ROSTER_CHANGED_EVENT, changed);
   } catch (err) {
     // telemetry-exempt: readers are told to look rather than left with an old roster; logged
-    appLog('core:annex', 'warn', 'Could not compare group project rosters', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    logFailure('core:annex', 'Could not compare group project rosters', err);
     sendGroupChange(ROSTER_CHANGED_EVENT, ids);
   }
 }
@@ -2930,9 +2873,7 @@ function broadcastFrame(type: string, frame: string, form?: SnapshotForm, only?:
       } catch (err) {
         sendFailures++;
         if (audience) continue;
-        appLog('core:annex', 'warn', 'broadcastWs: failed to send to client', {
-          meta: { error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:annex', 'broadcastWs: failed to send to client', err);
       }
     }
   }
@@ -2945,7 +2886,6 @@ const observationProjectPaths = new Map<string, string>();
 const observationRevisions = new Map<string, number>();
 let observationEpoch = 0;
 const ptyObservationListeners = new Map<string, () => void>();
-let offObservationSources: (() => void) | undefined;
 
 // One outstanding transcript read per runtime, including a timed-out disk read.
 // A stuck summary cannot block snapshots or accumulate additional reads.
@@ -3703,6 +3643,10 @@ async function resolveShellCwd(project: { path: string }, agentId?: string): Pro
   return null;
 }
 
+function sendWsError(ws: WebSocket, message: string): void {
+  safeSend(ws, JSON.stringify({ type: 'error', payload: { message } }));
+}
+
 function sendPtyError(ws: WebSocket, op: string, message: string, target: { sessionId?: string; agentId?: string }, code?: string): void {
   safeSend(ws, JSON.stringify({ type: 'error', payload: { message, op, ...(code !== undefined && { code }), ...target } }));
 }
@@ -4161,31 +4105,25 @@ async function handleSpawnShellWs(ws: WebSocket, payload: Record<string, unknown
     sendPtyError(ws, op, 'invalid_session_id', {});
     return;
   }
+  const refuse = (message: string) => sendPtyError(ws, op, message, { sessionId });
+  const refuseIfRevoked = (): boolean => {
+    if (shellAuthorized()) return false;
+    refuse('authorization_revoked');
+    return true;
+  };
   // A shell can't take an id that is or could be an agent's, a Dispatcher's or a helper's, in any project:
   // it would answer for that id's terminal and receive what is sent to the agent (#5685). Checked
   // here, again before the claim, and inside the spawn.
   const namesAgentNow = () => trackedQuickAgents.has(sessionId) || !!activeDispatcher(sessionId)
     || controllerShellIdentity.shellIdNamesKnownAgent(sessionId);
-  if (namesAgentNow() || await controllerShellIdentity.shellIdMayNameAgent(sessionId)) {
-    sendPtyError(ws, op, 'session_in_use', { sessionId });
-    return;
-  }
+  if (namesAgentNow() || await controllerShellIdentity.shellIdMayNameAgent(sessionId)) { refuse('session_in_use'); return; }
   const projectId = payload.projectId;
   const agentId = typeof payload.agentId === 'string' && payload.agentId ? payload.agentId : undefined;
   const rawWorktreeId = payload.worktreeId;
   if (rawWorktreeId !== undefined) {
-    if (agentId !== undefined) {
-      sendPtyError(ws, op, 'git_target_conflict', { sessionId });
-      return;
-    }
-    if (!isValidRemoteWorktreeId(rawWorktreeId)) {
-      sendPtyError(ws, op, 'invalid_worktree_id', { sessionId });
-      return;
-    }
-    if (typeof projectId === 'string' && isDispatcherProjectId(projectId)) {
-      sendPtyError(ws, op, 'not_git_repo', { sessionId });
-      return;
-    }
+    if (agentId !== undefined) { refuse('git_target_conflict'); return; }
+    if (!isValidRemoteWorktreeId(rawWorktreeId)) { refuse('invalid_worktree_id'); return; }
+    if (typeof projectId === 'string' && isDispatcherProjectId(projectId)) { refuse('not_git_repo'); return; }
   }
   const worktreeId = typeof rawWorktreeId === 'string' ? rawWorktreeId : undefined;
   // A spawn is never a reattach (#3843): over its own device's detached shell it replaces it, as over its own
@@ -4196,91 +4134,49 @@ async function handleSpawnShellWs(ws: WebSocket, payload: Record<string, unknown
   if (device) shellTombstones.delete(tombstoneKey(device.fingerprint, sessionId));
   const owner = shellOwners.get(sessionId);
   // Spawning over a live session kills it, so only a controller's own shell may be replaced.
-  if (owner ? owner !== ws : ptyManager.isRunning(sessionId)) {
-    sendPtyError(ws, op, 'session_in_use', { sessionId });
-    return;
-  }
-  if (!owner && shellCountFor(ws) >= MAX_SHELLS_PER_CONNECTION) {
-    sendPtyError(ws, op, 'too_many_shells', { sessionId });
-    return;
-  }
+  if (owner ? owner !== ws : ptyManager.isRunning(sessionId)) { refuse('session_in_use'); return; }
+  if (!owner && shellCountFor(ws) >= MAX_SHELLS_PER_CONNECTION) { refuse('too_many_shells'); return; }
   // The Dispatcher's folder too while it is on (#2533): a shell there, as for any agent's folder.
   const project = dispatcherShellProject(projectId) ?? (typeof projectId === 'string' ? await findProjectById(projectId) : undefined);
-  if (!shellAuthorized()) {
-    sendPtyError(ws, op, 'authorization_revoked', { sessionId });
-    return;
-  }
-  if (!project) {
-    sendPtyError(ws, op, 'project_not_found', { sessionId });
-    return;
-  }
+  if (refuseIfRevoked()) return;
+  if (!project) { refuse('project_not_found'); return; }
   let cwd: string | null;
   if (worktreeId) {
     try {
       cwd = await resolveConfinedWorktreeById(project.path, worktreeId, { carryPrefix: true, requireExistingPrefix: true });
     } catch (err) {
-      if (!shellAuthorized()) {
-        sendPtyError(ws, op, 'authorization_revoked', { sessionId });
-        return;
-      }
-      if (err instanceof GitTargetError) {
-        sendPtyError(ws, op, err.message, { sessionId });
-        return;
-      }
+      if (refuseIfRevoked()) return;
+      if (err instanceof GitTargetError) { refuse(err.message); return; }
       appLog('core:annex', 'warn', 'Remote worktree shell resolution failed', { meta: boundedErrorMeta(err) });
-      sendPtyError(ws, op, 'git_worktree_unavailable', { sessionId });
+      refuse('git_worktree_unavailable');
       return;
     }
-    if (!shellAuthorized()) {
-      sendPtyError(ws, op, 'authorization_revoked', { sessionId });
-      return;
-    }
+    if (refuseIfRevoked()) return;
     if (typeof projectId === 'string') {
       const currentProject = await findProjectById(projectId);
-      if (!shellAuthorized()) {
-        sendPtyError(ws, op, 'authorization_revoked', { sessionId });
-        return;
-      }
-      if (!currentProject || currentProject.path !== project.path) {
-        sendPtyError(ws, op, 'git_target_changed', { sessionId });
-        return;
-      }
+      if (refuseIfRevoked()) return;
+      if (!currentProject || currentProject.path !== project.path) { refuse('git_target_changed'); return; }
     }
   } else {
     cwd = await resolveShellCwd(project, agentId);
     if (!cwd) {
-      if (!shellAuthorized()) {
-        sendPtyError(ws, op, 'authorization_revoked', { sessionId });
-        return;
-      }
-      sendPtyError(ws, op, 'agent_not_found', { sessionId });
+      if (refuseIfRevoked()) return;
+      refuse('agent_not_found');
       return;
     }
   }
   // An agent may have taken the id meanwhile, or its inventory stopped being readable.
   const agentIdTaken = namesAgentNow() || await controllerShellIdentity.shellIdMayNameAgent(sessionId);
   // The checks above awaited: the controller may have lost its access meanwhile (#3613).
-  if (!shellAuthorized()) {
-    sendPtyError(ws, op, 'authorization_revoked', { sessionId });
-    return;
-  }
-  if (agentIdTaken) {
-    sendPtyError(ws, op, 'session_in_use', { sessionId });
-    return;
-  }
+  if (refuseIfRevoked()) return;
+  if (agentIdTaken) { refuse('session_in_use'); return; }
   // ...and a second spawn for the same id may have taken it,
   const current = shellOwners.get(sessionId);
   // Only this controller's own shell may be running under the id now; anything that starts later isn't its to replace.
   const wasRunning = ptyManager.isRunning(sessionId);
-  if (current ? current !== ws : wasRunning) {
-    sendPtyError(ws, op, 'session_in_use', { sessionId });
-    return;
-  }
+  if (current ? current !== ws : wasRunning) { refuse('session_in_use'); return; }
   // ...or others for other ids may have used up its shells: counted again now, just before it's owned.
-  if (!current && shellCountFor(ws) >= MAX_SHELLS_PER_CONNECTION) {
-    sendPtyError(ws, op, 'too_many_shells', { sessionId });
-    return;
-  }
+  if (!current && shellCountFor(ws) >= MAX_SHELLS_PER_CONNECTION) { refuse('too_many_shells'); return; }
   // Owned before it starts, so its first output already goes to this controller only.
   shellOwners.set(sessionId, ws);
   const reservation = {};
@@ -4309,7 +4205,7 @@ async function handleSpawnShellWs(ws: WebSocket, payload: Record<string, unknown
     if (shellOwners.get(sessionId) === ws && shellReservations.get(sessionId) === reservation && !ptyManager.isRunning(sessionId)) {
       releaseShell(sessionId);
     }
-    sendPtyError(ws, op, err instanceof Error ? err.message : 'spawn_failed', { sessionId });
+    refuse(err instanceof Error ? err.message : 'spawn_failed');
     return;
   }
   if (ws.readyState !== WebSocket.OPEN) {
@@ -4394,7 +4290,7 @@ async function handlePermissionResponse(
   agentId: string,
   body: Record<string, unknown>,
 ): Promise<void> {
-  const { req, res, mobilePrincipal: principal } = ctx;
+  const { res, mobilePrincipal: principal } = ctx;
   const decision = body.decision as string | undefined;
   const requestId = body.requestId as string | undefined;
 
@@ -4436,12 +4332,7 @@ async function handlePermissionResponse(
   if (decision === 'allow' && queued && truncated) {
     const helper = await isDispatcherHelperRequest(queued.agentId);
     // Ownership reads can outlast this request's authorization, whichever identity they return.
-    const recheck = ctx.reauthorize();
-    if (isRefusal(recheck)) {
-      logRefusedPeer('rest', recheck, req.socket.remoteAddress);
-      sendJson(res, recheck.status, { error: recheck.error, message: recheck.message });
-      return;
-    }
+    if (refuseIfAccessEnded(ctx)) return;
     if (helper) {
       sendJson(res, 409, { error: 'incomplete_representation' });
       return;
@@ -4930,7 +4821,7 @@ async function refusedAsDispatcherHelper(
     // A terminal route still answers for an id that is provably not a helper.
     helper = !(target === null && await knownNonHelperTerminal(agentId).catch(() => false));
   }
-  if (helper && refuseIfTerminalReadRevoked(ctx)) return true;
+  if (helper && refuseIfAccessEnded(ctx)) return true;
   if (helper) sendJson(res, 404, { error: 'agent_not_found' });
   return helper;
 }
@@ -4964,7 +4855,7 @@ function terminalReadableBy(id: string, principal: AnnexPrincipal | undefined): 
   return !!owner && sameDevice(deviceOf(owner), asker);
 }
 
-function refuseIfTerminalReadRevoked(ctx: AnnexRouteContext): boolean {
+function refuseIfAccessEnded(ctx: AnnexRouteContext): boolean {
   const recheck = ctx.reauthorize();
   if (!isRefusal(recheck)) return false;
   logRefusedPeer('rest', recheck, ctx.req.socket.remoteAddress);
@@ -4976,7 +4867,7 @@ function refuseIfTerminalReadRevoked(ctx: AnnexRouteContext): boolean {
 async function handleShellBusyRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   const id = decodeURIComponent(match[1]);
   if (await refusedAsDispatcherHelper(ctx.res, id, null, ctx)) return;
-  if (refuseIfTerminalReadRevoked(ctx)) return;
+  if (refuseIfAccessEnded(ctx)) return;
   // Someone else's shell is answered exactly as an id with no terminal.
   sendJson(ctx.res, 200, { busy: terminalReadableBy(id, ctx.principal) && ptyManager.isShellBusy(id) });
 }
@@ -4984,7 +4875,7 @@ async function handleShellBusyRoute(ctx: AnnexRouteContext, match: RegExpMatchAr
 async function handleAgentBufferRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   const agentId = decodeURIComponent(match[1]);
   if (await refusedAsDispatcherHelper(ctx.res, agentId, null, ctx)) return;
-  if (refuseIfTerminalReadRevoked(ctx)) return;
+  if (refuseIfAccessEnded(ctx)) return;
   const isControllerShell = shellOwners.has(agentId) || detachedShells.has(agentId);
   const startIncarnation = ctx.principal ? pairingIncarnationNow(ctx.principal.fingerprint) : '';
   const readable = terminalReadableBy(agentId, ctx.principal);
@@ -4992,7 +4883,7 @@ async function handleAgentBufferRoute(ctx: AnnexRouteContext, match: RegExpMatch
   let snapshot: Awaited<ReturnType<typeof readBoundedPtyBuffer>> = readable
     ? await readBoundedPtyBuffer(agentId, 'pty:buffer')
     : await Promise.resolve(ptyManager.unknownBufferSnapshot());
-  if (refuseIfTerminalReadRevoked(ctx)) return;
+  if (refuseIfAccessEnded(ctx)) return;
   // A retired pairing's screen stays private even if its shell claim ended during the read.
   if (readable && (isControllerShell || shellOwners.has(agentId) || detachedShells.has(agentId))
     && (!ctx.principal || pairingIncarnationNow(ctx.principal.fingerprint) !== startIncarnation || !terminalReadableBy(agentId, ctx.principal))) {
@@ -5194,11 +5085,9 @@ const agentPermissions = createAnnexAgentPermissions();
 const agentLaunchCatalog = createAnnexAgentLaunchCatalog();
 // The board's own windows poll; phones catch up from a refreshed snapshot.
 const groupBoard = createAnnexGroupBoard({}, { onSettled: receipt => { if (receipt.applied !== false) broadcastSnapshotRefresh(); } });
-// Read-only: a scope preview has no admission, submit or status; those refuse if anything reaches them.
 const groupScope = createAnnexGroupScope();
 const groupDelete = createAnnexGroupDelete({}, { onSettled: receipt => { if (receipt.applied !== false) broadcastSnapshotRefresh(); } });
 const groupScopeApply = createAnnexGroupScopeApply({}, { onSettled: receipt => { if (receipt.applied !== false) broadcastSnapshotRefresh(); } });
-const groupScopeReadOnly = async (): Promise<never> => { throw new HostOperationError('not_supported'); };
 const bodyRecord = (raw: unknown, keys: string[]): Record<string, unknown> => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(k => !keys.includes(k))) throw new HostOperationError('invalid');
   return raw as Record<string, unknown>;
@@ -5214,26 +5103,26 @@ const ownedFeature = <Target>(limits: { prefix: string; bytes: number; responseB
   read: (match, current, owner) => host.read(target(match), owner ?? '', current),
   review: (match, raw) => ({ ...bodyRecord(raw, reviewKeys), target: target(match) }),
 });
+/** A feature about one agent, whose view is the same for everyone who may ask. */
+const agentFeature = (limits: { prefix: string; bytes: number; responseBytes: number }, reviewKeys: string[],
+  host: { operations: HostOperationFeature['operations']; read(target: ReturnType<typeof agentTarget>, current: () => void): Promise<unknown> }): HostOperationFeature =>
+  ownedFeature(limits, agentTarget, reviewKeys, { operations: host.operations, read: (target, _owner, current) => host.read(target, current) });
+/** A feature that can only be viewed: a review, submit or status refuses if anything reaches it. */
+const viewOnlyFeature = (prefix: string, responseBytes: number, read: HostOperationFeature['read']): HostOperationFeature => {
+  const refuse = (): never => { throw new HostOperationError('not_supported'); };
+  return { prefix, reviewBytes: 0, responseBytes, operations: { admit: async () => refuse(), submit: async () => refuse(), status: refuse }, read, review: refuse };
+};
+const scopeOf = (match: RegExpMatchArray) => {
+  const scope = match[2]?.startsWith('?') ? decodeGroupScopeQuery(match[2].slice(1)) : null;
+  if (!scope) throw new HostOperationError('invalid');
+  return scope;
+};
 const HOST_OPERATION_FEATURES: Record<'managed-mcps' | 'managed-skills' | 'agent-launch-catalog' | 'managed-templates' | 'managed-parts' | 'managed-setup' | 'agent-helper-template' | 'agent-icon' | 'folder-settings' | 'checkpoint' | 'agent-instructions' | 'agent-provider-skills' | 'agent-provider-mcp' | 'agent-permissions' | 'group-board' | 'group-scope' | 'group-scope-apply' | 'group-delete', HostOperationFeature> = {
-  checkpoint: {
-    prefix: CHECKPOINT_ERROR_PREFIX, reviewBytes: CHECKPOINT_LIMITS.bodyBytes, responseBytes: CHECKPOINT_LIMITS.responseBytes,
-    operations: checkpoints.operations,
-    read: (match, current) => checkpoints.read(agentTarget(match), current),
-    review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'action', 'force']), target: agentTarget(match) }),
-  },
+  checkpoint: agentFeature({ prefix: CHECKPOINT_ERROR_PREFIX, bytes: CHECKPOINT_LIMITS.bodyBytes, responseBytes: CHECKPOINT_LIMITS.responseBytes }, ['revision', 'action', 'force'], checkpoints),
   // One ordinary managed agent's future-helper choice: no other setting, and no template is applied to it.
-  'agent-helper-template': {
-    prefix: 'agent_helper_template', reviewBytes: AGENT_HELPER_TEMPLATE_LIMITS.bodyBytes, responseBytes: AGENT_HELPER_TEMPLATE_LIMITS.responseBytes,
-    operations: annexAgentHelperTemplates,
-    read: (match, current) => annexAgentHelperTemplates.read(agentTarget(match), current),
-    review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'expected', 'value']), target: agentTarget(match) }),
-  },
-  'agent-icon': {
-    prefix: AGENT_ICON_ERROR_PREFIX, reviewBytes: AGENT_ICON_LIMITS.bodyBytes, responseBytes: HOST_OPERATION_LIMITS.responseBytes,
-    operations: agentIcons.operations,
-    read: (match, current) => agentIcons.read(agentTarget(match), current),
-    review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'action', 'image']), target: agentTarget(match) }),
-  },
+  'agent-helper-template': agentFeature({ prefix: 'agent_helper_template', bytes: AGENT_HELPER_TEMPLATE_LIMITS.bodyBytes, responseBytes: AGENT_HELPER_TEMPLATE_LIMITS.responseBytes }, ['revision', 'expected', 'value'],
+    { operations: annexAgentHelperTemplates, read: (target, current) => annexAgentHelperTemplates.read(target, current) }),
+  'agent-icon': agentFeature({ prefix: AGENT_ICON_ERROR_PREFIX, bytes: AGENT_ICON_LIMITS.bodyBytes, responseBytes: HOST_OPERATION_LIMITS.responseBytes }, ['revision', 'action', 'image'], agentIcons),
   'folder-settings': {
     prefix: FOLDER_SETTING_ERROR_PREFIX, reviewBytes: FOLDER_SETTING_LIMITS.bodyBytes, responseBytes: FOLDER_SETTING_LIMITS.responseBytes,
     operations: folderSettings.operations,
@@ -5256,12 +5145,7 @@ const HOST_OPERATION_FEATURES: Record<'managed-mcps' | 'managed-skills' | 'agent
     },
     review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'content']), target: { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]), name: decodeURIComponent(match[3]) } }),
   },
-  'agent-launch-catalog': {
-    prefix: LAUNCH_CATALOG_PREFIX, reviewBytes: 0, responseBytes: LAUNCH_CATALOG_LIMITS.encodedBytes,
-    operations: { admit: groupScopeReadOnly, submit: groupScopeReadOnly, status: () => { throw new HostOperationError('not_supported'); } },
-    read: (match, current) => agentLaunchCatalog.read(agentTarget(match), current),
-    review: () => { throw new HostOperationError('not_supported'); },
-  },
+  'agent-launch-catalog': viewOnlyFeature(LAUNCH_CATALOG_PREFIX, LAUNCH_CATALOG_LIMITS.encodedBytes, (match, current) => agentLaunchCatalog.read(agentTarget(match), current)),
   'agent-provider-mcp': ownedFeature(AGENT_PROVIDER_MCP, agentTarget, ['revision', 'content'], agentProviderMcp),
   'agent-permissions': ownedFeature(AGENT_PERMISSIONS, agentTarget, ['revision', 'content'], agentPermissions),
   'group-board': ownedFeature({ prefix: GROUP_BOARD_ERROR_PREFIX, bytes: GROUP_BOARD_LIMITS.bodyBytes, responseBytes: GROUP_BOARD_LIMITS.responseBytes }, groupTarget, ['revision', 'action', 'maxPerTopic', 'maxTotal'], groupBoard),
@@ -5275,24 +5159,17 @@ const HOST_OPERATION_FEATURES: Record<'managed-mcps' | 'managed-skills' | 'agent
     prefix: GROUP_SCOPE_APPLY_PREFIX, reviewBytes: GROUP_SCOPE_APPLY_LIMITS.bodyBytes, responseBytes: GROUP_SCOPE_APPLY_LIMITS.responseBytes,
     operations: groupScopeApply.operations,
     read: (match, current, owner, asker) => {
-      const scope = match[2]?.startsWith('?') ? decodeGroupScopeQuery(match[2].slice(1)) : null;
-      if (!scope) throw new HostOperationError('invalid');
+      const scope = scopeOf(match);
       return groupScopeApply.read(groupTarget(match), scope, owner ?? '', asker ?? '', current);
     },
     review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'scope']), target: groupTarget(match) }),
   },
-  'group-scope': {
-    prefix: GROUP_SCOPE_ERROR_PREFIX, reviewBytes: 0 /* no review row */, responseBytes: GROUP_SCOPE_LIMITS.responseBytes,
-    operations: { admit: groupScopeReadOnly, submit: groupScopeReadOnly, status: () => { throw new HostOperationError('not_supported'); } },
-    read: (match, current, owner, asker) => {
-      const scope = match[2]?.startsWith('?') ? decodeGroupScopeQuery(match[2].slice(1)) : null;
-      if (!scope) throw new HostOperationError('invalid');
-      let groupProjectId: string;
-      try { groupProjectId = decodeURIComponent(match[1]); } catch { throw new HostOperationError('invalid'); }
-      return groupScope.read({ groupProjectId }, scope, owner ?? '', asker ?? '', current);
-    },
-    review: () => { throw new HostOperationError('not_supported'); },
-  },
+  'group-scope': viewOnlyFeature(GROUP_SCOPE_ERROR_PREFIX, GROUP_SCOPE_LIMITS.responseBytes, (match, current, owner, asker) => {
+    const scope = scopeOf(match);
+    let groupProjectId: string;
+    try { groupProjectId = decodeURIComponent(match[1]); } catch { throw new HostOperationError('invalid'); }
+    return groupScope.read({ groupProjectId }, scope, owner ?? '', asker ?? '', current);
+  }),
 };
 const hostOperationStatus = (code: string): number => /_authorization_revoked$/.test(code) ? 403
   : /_(outcome_unknown|target_unavailable)$/.test(code) ? 404 : /_busy$/.test(code) ? 429 : /_too_large$/.test(code) ? 413
@@ -6019,26 +5896,26 @@ function sessionReadRoute(
     const agentId = decodeURIComponent(match[1]);
     const sessionId = decodeURIComponent(match[2]);
     if (await refusedAsDispatcherHelper(ctx.res, agentId, { sessionId }, ctx)) return;
-    if (refuseIfTerminalReadRevoked(ctx)) return;
+    if (refuseIfAccessEnded(ctx)) return;
     const query = queryOf(ctx);
     const projectId = query.get('projectId');
     if (!projectId) { sendJson(ctx.res, 400, { error: 'projectId_required' }); return; }
     let project: Project | undefined;
     try {
       project = dispatcherFolderProject(projectId) ?? await findProjectById(projectId);
-      if (refuseIfTerminalReadRevoked(ctx)) return;
+      if (refuseIfAccessEnded(ctx)) return;
       if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
       const config = await agentConfig.getDurableConfig(project.path, agentId);
-      if (refuseIfTerminalReadRevoked(ctx)) return;
+      if (refuseIfAccessEnded(ctx)) return;
       const provider = await resolveOrchestrator(project.path, query.get('orchestrator') || config?.orchestrator);
-      if (refuseIfTerminalReadRevoked(ctx)) return;
+      if (refuseIfAccessEnded(ctx)) return;
       if (!isSessionCapable(provider)) { sendJson(ctx.res, 200, null); return; }
       const rawEvents = await provider.readSessionTranscript(sessionId, config?.worktreePath || project.path, ...limits);
-      if (refuseIfTerminalReadRevoked(ctx)) return;
+      if (refuseIfAccessEnded(ctx)) return;
       if (!rawEvents) { sendJson(ctx.res, 200, null); return; }
       answer(ctx, normalizeSessionEvents(rawEvents), query, provider.id);
     } catch (err) {
-      if (refuseIfTerminalReadRevoked(ctx)) return;
+      if (refuseIfAccessEnded(ctx)) return;
       if (!project) throw err;
       sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : fallback });
     }
@@ -6119,7 +5996,7 @@ async function handleFullQueuedPermissionRoute(ctx: AnnexRouteContext, match: Re
   const scoped = permissionQueue.installationPrompt(agentId, requestId, principal);
   const pairing = scoped && captureRoutePairing(ctx);
   if (await refusedAsDispatcherHelper(ctx.res, agentId, {}, ctx)) return;
-  if (refuseIfTerminalReadRevoked(ctx)) return;
+  if (refuseIfAccessEnded(ctx)) return;
   if (scoped !== undefined) {
     const current = () => ctx.principal?.via === 'direct' && principal === ctx.principal.fingerprint
       && !!pairing?.current() && !isRefusal(ctx.reauthorize()) && stillAuthorized(ctx.principal, authorizerDeps)
@@ -6411,9 +6288,7 @@ async function handleGroupProjectDigestRoute(ctx: AnnexRouteContext, match: RegE
   try {
     since = decodeDigestSince(query.get('since'), query.get(SINCE_CHANNELS_PARAM));
   } catch (err) {
-    appLog('core:annex-server', 'warn', 'Rejected bulletin digest request with invalid since', {
-      meta: { gpId, error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:annex-server', 'Rejected bulletin digest request with invalid since', err, { gpId });
     sendJson(ctx.res, 400, { error: 'invalid_since' });
     return;
   }
@@ -6919,7 +6794,7 @@ async function handleReplicaNetworkRoute(ctx: AnnexRouteContext, replica: Networ
     }
   }
   catch (error) { // telemetry-exempt: do not return project identifiers or storage diagnostics
-    appLog('core:annex', 'warn', replica.logRefused, { meta: { error: error instanceof Error ? error.message : String(error) } });
+    logFailure('core:annex', replica.logRefused, error);
     const pausedError = paused();
     sendJson(ctx.res, pausedError ? 403 : current() ? 400 : 403, { error: pausedError ?? replica.refused });
   }
@@ -6933,7 +6808,7 @@ async function handleNetworkAgentDeliveryCapabilitiesRoute(ctx: AnnexRouteContex
   try { sendJson(ctx.res, 200, agentCalls.agentDeliveryCapabilities()); }
   catch (err) {
     tel.exception(Object.assign(new Error('annex_delivery_capabilities_unavailable'), { stack: undefined }), { origin: 'main', handled: true });
-    appLog('core:annex', 'warn', 'Durable delivery capabilities are unavailable', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    logFailure('core:annex', 'Durable delivery capabilities are unavailable', err);
     sendJson(ctx.res, 503, { error: 'delivery_store_unavailable' });
   }
 }
@@ -7057,7 +6932,7 @@ async function handleGroupProjectNetworkRoute(ctx: AnnexRouteContext, kind: 'syn
       sendJson(ctx.res, 500, { error: 'failed', message: 'The group write outcome is unknown. Reconcile through group sync or changed reads; do not submit it again.' }); return;
     }
     if (!invalid) {
-      appLog('core:annex', 'warn', 'Network group project request failed', { meta: { kind, error: err instanceof Error ? err.message : String(err) } });
+      logFailure('core:annex', 'Network group project request failed', err, { kind });
     }
     // #3548: a roster failure says only that it failed: no message, no paths.
     if (kind === 'roster') { sendJson(ctx.res, invalid ? 400 : 500, { error: invalid ? 'invalid_request' : 'failed' }); return; }
@@ -8150,7 +8025,7 @@ async function handleMobileDispatcherSettingsRoute(ctx: AnnexRouteContext): Prom
     sendConditionalJson(ctx, authorized, { version: 1, epoch: mobileCommands.epoch, ...settings });
   } catch (err) {
     // telemetry-exempt: read errors are bounded in the API response, and logged here.
-    appLog('core:annex', 'warn', 'Dispatcher settings read failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    logFailure('core:annex', 'Dispatcher settings read failed', err);
     sendJson(ctx.res, 500, { error: 'dispatcher_settings_failed' });
   }
 }
@@ -8214,7 +8089,7 @@ async function handleMobileHelperRoutingRoute(ctx: AnnexRouteContext): Promise<v
     sendConditionalJson(ctx, authorized, body, helperRoutingVersion(body));
   } catch (err) {
     // telemetry-exempt: read errors are bounded in the API response, and logged here.
-    appLog('core:annex', 'warn', 'Helper presets read failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    logFailure('core:annex', 'Helper presets read failed', err);
     sendJson(ctx.res, 500, { error: 'helper_routing_failed' });
   }
 }
@@ -10251,7 +10126,7 @@ function handleWsMessage(ws: WebSocket, data: string, frame: WsFrameContext = {}
 
   if (!isMtls && (type === 'pty:input' || type === 'pty:resize' || type === 'pty:spawn-shell' || type === 'pty:reattach-shell' || type === 'pty:close' || type === 'pty:attach' || type === 'agent:spawn' || type === 'agent:wake' || type === 'agent:kill' || type === 'agent:reorder' || type === 'clipboard:image' || type === 'canvas:mutation')) {
     recordControlDenied('ws');
-    safeSend(ws, JSON.stringify({ type: 'error', payload: { message: 'Control messages require mTLS authentication' } }));
+    sendWsError(ws, 'Control messages require mTLS authentication');
     return;
   }
 
@@ -10312,7 +10187,7 @@ function handleWsMessage(ws: WebSocket, data: string, frame: WsFrameContext = {}
       if (typeof agentId !== 'string' || !agentId || typeof base64 !== 'string' || !base64 || typeof mimeType !== 'string' || !mimeType) break;
       // Limit to 10MB of base64 data (~7.5MB raw image)
       if (base64.length > CLIPBOARD_IMAGE_MAX_BASE64) {
-        safeSend(ws, JSON.stringify({ type: 'error', payload: { message: 'clipboard:image data exceeds 10MB limit' } }));
+        sendWsError(ws, 'clipboard:image data exceeds 10MB limit');
         break;
       }
       // Pasting writes into the PTY: another controller's shell is private, as for pty:input (#3613).
@@ -10366,21 +10241,15 @@ function handleWsMessage(ws: WebSocket, data: string, frame: WsFrameContext = {}
       if (!projectId || !prompt) break;
       // Reuse the quick agent spawn logic
       withLifecycleSlot(ws, 'agent:spawn', () => findProjectById(projectId).then((project) => {
-        if (!project) {
-          safeSend(ws, JSON.stringify({ type: 'error', payload: { message: 'project_not_found' } }));
-          return;
-        }
+        if (!project) return sendWsError(ws, 'project_not_found');
         // The lookup awaited: nothing starts for a controller that lost its access meanwhile (#3613).
-        if (!controlStillAllowed(ws)) {
-          safeSend(ws, JSON.stringify({ type: 'error', payload: { message: 'authorization_revoked' } }));
-          return;
-        }
+        if (!controlStillAllowed(ws)) return sendWsError(ws, 'authorization_revoked');
         return annexCommandFlow(traceparent, () => handleSpawnQuickAgentWs(ws, project, payload));
       }).catch((err) => {
         appLog('core:annex', 'error', 'agent:spawn lookup failed', {
           meta: { projectId, error: err instanceof Error ? err.message : String(err) },
         });
-        safeSend(ws, JSON.stringify({ type: 'error', payload: { message: 'internal_error' } }));
+        sendWsError(ws, 'internal_error');
       }));
       break;
     }
@@ -10440,10 +10309,7 @@ function handleWsMessage(ws: WebSocket, data: string, frame: WsFrameContext = {}
       const orderedIds = payload.orderedIds as string[];
       if (!projectId || !Array.isArray(orderedIds)) break;
       findProjectById(projectId).then((project) => {
-        if (!project) {
-          safeSend(ws, JSON.stringify({ type: 'error', payload: { message: 'project_not_found' } }));
-          return;
-        }
+        if (!project) return sendWsError(ws, 'project_not_found');
         // Access is checked again inside the reorder, after its read and right before the new
         // order is accepted: nothing is reordered for a controller that lost its access meanwhile.
         agentConfig.reorderDurable(project.path, orderedIds, controlFence(ws)).then(() => {
@@ -10451,13 +10317,13 @@ function handleWsMessage(ws: WebSocket, data: string, frame: WsFrameContext = {}
           safeSend(ws, JSON.stringify({ type: 'agent:reorder:ack', payload: { projectId } }));
         }).catch((err) => {
           const revoked = err instanceof Error && err.message === 'authorization_revoked';
-          safeSend(ws, JSON.stringify({ type: 'error', payload: { message: revoked ? 'authorization_revoked' : 'reorder_failed' } }));
+          sendWsError(ws, revoked ? 'authorization_revoked' : 'reorder_failed');
         });
       }).catch((err) => {
         appLog('core:annex', 'error', 'agent:reorder lookup failed', {
           meta: { projectId, error: err instanceof Error ? err.message : String(err) },
         });
-        safeSend(ws, JSON.stringify({ type: 'error', payload: { message: 'internal_error' } }));
+        sendWsError(ws, 'internal_error');
       });
       break;
     }
@@ -10487,7 +10353,7 @@ async function handleSpawnQuickAgentWs(
   } catch (err) {
     // telemetry-exempt: the controller is told the start failed
     appLog('core:annex', 'warn', 'Annex quick agent spawn failed', { meta: boundedErrorMeta(err) });
-    safeSend(ws, JSON.stringify({ type: 'error', payload: { message: 'spawn_failed' } }));
+    sendWsError(ws, 'spawn_failed');
   }
 }
 
@@ -10509,23 +10375,15 @@ async function handleKillAgentWs(ws: WebSocket, agentId: string): Promise<void> 
     const registration = agentRegistry.get(agentId);
     const shellCwd = ptyManager.getShellCwd(agentId);
     const projectPath = foreign ? undefined : info?.project.path || registration?.projectPath || shellCwd;
-    if (!projectPath) {
-      safeSend(ws, JSON.stringify({ type: 'error', payload: { message: 'agent_not_found' } }));
-      return;
-    }
+    if (!projectPath) return sendWsError(ws, 'agent_not_found');
     // The lookup awaited: the controller may have lost its access, or the shell another controller's, meanwhile.
-    if (!controlStillAllowed(ws) || isOtherControllersShell(ws, agentId)) {
-      safeSend(ws, JSON.stringify({ type: 'error', payload: { message: 'authorization_revoked' } }));
-      return;
-    }
+    if (!controlStillAllowed(ws) || isOtherControllersShell(ws, agentId)) return sendWsError(ws, 'authorization_revoked');
     // Checked again inside the stop, after its own awaits and just before it acts (#3613).
     await stopAgentForAnnex(agentId, projectPath, registration?.orchestrator || info?.config.orchestrator, shellCwd !== undefined, controlFence(ws));
     safeSend(ws, JSON.stringify({ type: 'agent:kill:ack', payload: { agentId } }));
   } catch (err) {
-    appLog('core:annex', 'warn', 'Failed to stop remote agent', {
-      meta: { agentId, error: err instanceof Error ? err.message : String(err) },
-    });
-    safeSend(ws, JSON.stringify({ type: 'error', payload: { message: err instanceof Error ? err.message : 'stop_failed' } }));
+    logFailure('core:annex', 'Failed to stop remote agent', err, { agentId });
+    sendWsError(ws, err instanceof Error ? err.message : 'stop_failed');
   }
 }
 
@@ -10536,19 +10394,10 @@ async function handleWakeAgentWs(
   options: { resume?: boolean; mission?: string; model?: string },
 ): Promise<void> {
   const agentInfo = await findAgentAcrossProjects(agentId);
-  if (!agentInfo) {
-    safeSend(ws, JSON.stringify({ type: 'error', payload: { message: 'agent_not_found' } }));
-    return;
-  }
+  if (!agentInfo) return sendWsError(ws, 'agent_not_found');
   // The lookup awaited: nothing wakes for a controller that lost its access meanwhile (#3613).
-  if (!controlStillAllowed(ws)) {
-    safeSend(ws, JSON.stringify({ type: 'error', payload: { message: 'authorization_revoked' } }));
-    return;
-  }
-  if (isAgentRunning(agentId)) {
-    safeSend(ws, JSON.stringify({ type: 'error', payload: { message: 'agent_already_running' } }));
-    return;
-  }
+  if (!controlStillAllowed(ws)) return sendWsError(ws, 'authorization_revoked');
+  if (isAgentRunning(agentId)) return sendWsError(ws, 'agent_already_running');
 
   // Guard: clean up stale registry entry from crashed spawn
   const existingRegistration = agentRegistry.get(agentId);
@@ -10604,7 +10453,7 @@ async function handleWakeAgentWs(
     appLog('core:annex', 'error', 'Failed to wake agent (WS)', {
       meta: { agentId, agentName: config.name, error: err instanceof Error ? err.message : String(err) },
     });
-    safeSend(ws, JSON.stringify({ type: 'error', payload: { message: 'wake_failed' } }));
+    sendWsError(ws, 'wake_failed');
   }
 }
 
@@ -10626,15 +10475,6 @@ const ANNEX_TCP_KEEP_ALIVE_MS = 15_000;
 
 /** How long one set of TLS session ticket keys is used. Tickets from the set before do a full handshake. */
 const TLS_TICKET_KEY_ROTATION_MS = 60 * 60 * 1000;
-
-const HTTP_STATUS_TEXT: Record<number, string> = { 401: 'Unauthorized', 403: 'Forbidden', 503: 'Service Unavailable' };
-
-/** Answers a WebSocket upgrade with a JSON error, the same body REST gives, then closes. */
-function refuseUpgrade(socket: import('stream').Duplex, status: 401 | 403 | 503, body: Record<string, unknown>): void {
-  const json = JSON.stringify(body);
-  socket.once('finish', () => socket.destroy());
-  socket.end(`HTTP/1.1 ${status} ${HTTP_STATUS_TEXT[status]}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: close\r\n\r\n${json}`);
-}
 
 const TLS_UNAVAILABLE = {
   error: 'tls_unavailable',
@@ -10953,7 +10793,7 @@ function startServer(strict = false): Promise<void> {
   annexEventBus.setActive(true);
   // The same notices reach every connected peer, including phones. No approval
   // is answered here; this is presentation only.
-  unsubNotices = onWindowBroadcast((channel, args) => {
+  eventSubscriptions.push(onWindowBroadcast((channel, args) => {
     if (channel === IPC.APP.NOTICE) {
       const notice = args[0] as import('../../shared/one-time-notices').AppNotice;
       if (notice.action?.type === 'action') {
@@ -10964,9 +10804,9 @@ function startServer(strict = false): Promise<void> {
     if (![IPC.APP.AGENT_ATTENTION, IPC.AGENT.AGENT_WAKE_FAILED,
       IPC.AGENT.AGENT_SLEEP_REASON, IPC.CHAT.RUNTIME_NOTICE].some((allowed) => allowed === channel)) return;
     broadcastAndBuffer('host:notice', { channel, args, ...thisMachine(), nextAction: 'Open the agent to review and respond.' });
-  });
+  }));
 
-  unsubPtyData = annexEventBus.onPtyData((agentId, data, outputSeq) => {
+  eventSubscriptions.push(annexEventBus.onPtyData((agentId, data, outputSeq) => {
     // A controller's shell is private: only it reads the output, and replay keeps none (#2476).
     // A detached shell's output stays in its PTY buffer for the reattach snapshot (#3843).
     if (detachedShells.has(agentId)) return;
@@ -10977,22 +10817,21 @@ function startServer(strict = false): Promise<void> {
     }
     // `outputSeq` lets a controller stitch this onto a /buffer snapshot (#2324).
     broadcastAndBuffer('pty:data', { agentId, data, ...(outputSeq !== undefined && { outputSeq }) });
-  });
+  }));
 
-  unsubChatEvent = onChatEvent(publishAnnexChat, captureInstallationChat);
-  const offObservationEvents = onAppEvent(event => {
+  eventSubscriptions.push(onChatEvent(publishAnnexChat, captureInstallationChat));
+  eventSubscriptions.push(onAppEvent(event => {
     if ('agentId' in event && typeof event.agentId === 'string') {
       observePtyAgent(event.agentId);
       // Chat output must retain its captured installation audience above.
       if (getAgentRuntime(event.agentId)?.kind !== 'chat') pushAgentObservation(event.agentId);
     }
-  });
-  const offObservationAuth = agentRegistry.onAuthChange(agentId => {
+  }));
+  eventSubscriptions.push(agentRegistry.onAuthChange(agentId => {
     if (hasObservationAudience() && observationDurablePath(agentId)) { observePtyAgent(agentId); pushAgentObservation(agentId); broadcastSnapshotRefresh(); }
-  });
-  offObservationSources = () => { offObservationEvents(); offObservationAuth(); };
+  }));
 
-  unsubHookEvent = annexEventBus.onHookEvent((agentId, event) => {
+  eventSubscriptions.push(annexEventBus.onHookEvent((agentId, event) => {
     const prompt = terminalPromptState.get(agentId);
     const detailedStatus = prompt ? { ...prompt, state: 'needs_permission' as const } : hookEventToDetailedStatus(event);
     detailedStatusCache.set(agentId, detailedStatus);
@@ -11003,9 +10842,9 @@ function startServer(strict = false): Promise<void> {
     if (detailedStatus.terminalPrompt || event.terminalState) {
       broadcastAndBuffer('agent:status', { agentId, id: agentId, status: 'running', detailedStatus });
     }
-  });
+  }));
 
-  unsubPtyExit = annexEventBus.onPtyExit((agentId, exitCode) => {
+  eventSubscriptions.push(annexEventBus.onPtyExit((agentId, exitCode) => {
     if (endShellClaim(agentId, exitCode)) return;
     detailedStatusCache.delete(agentId);
     permissionQueue.clearForAgent(agentId);
@@ -11047,10 +10886,10 @@ function startServer(strict = false): Promise<void> {
         lastActivityAt,
       });
     }
-  });
+  }));
 
-  const offInstallationPermission = permissionQueue.onInstallationPermission(captureInstallationPermission);
-  const offPermissionRequest = permissionQueue.onPermissionRequest((permission) => {
+  eventSubscriptions.push(permissionQueue.onInstallationPermission(captureInstallationPermission));
+  eventSubscriptions.push(permissionQueue.onPermissionRequest((permission) => {
     broadcastAndBuffer('permission:request', {
       requestId: permission.requestId,
       ...(permission.chatRequestId && { chatRequestId: permission.chatRequestId }),
@@ -11062,34 +10901,32 @@ function startServer(strict = false): Promise<void> {
       deadline: permission.createdAt + permission.timeoutMs,
       remainingMs: Math.max(0, permission.createdAt + permission.timeoutMs - Date.now()),
     });
-  });
-  const offPermissionChange = permissionQueue.onChange(() => broadcastSnapshotRefresh());
-  unsubPermissionRequest = () => { offInstallationPermission(); offPermissionRequest(); offPermissionChange(); };
+  }));
+  eventSubscriptions.push(permissionQueue.onChange(() => broadcastSnapshotRefresh()));
 
-  unsubGroupProjectChanged = annexEventBus.onGroupProjectChanged((action, project) => {
+  eventSubscriptions.push(annexEventBus.onGroupProjectChanged((action, project) => {
     broadcastWs({ type: 'group-project:changed', payload: { action, project } });
-  });
+  }));
 
-  unsubBulletinMessage = annexEventBus.onBulletinMessage((projectId, message) => {
+  eventSubscriptions.push(annexEventBus.onBulletinMessage((projectId, message) => {
     broadcastWs({ type: 'bulletin:message', payload: { projectId, message } });
-  });
+  }));
 
   // Beside `bulletin:message`, which phones and older desktops still get: every kind of board change, and rosters (#5470).
-  const offBoards = onBoardChanged((ids) => sendGroupChange(BULLETIN_CHANGED_EVENT, ids));
-  const offRosters = onRosterChanged((ids) => { void sendRosterChange(ids); });
-  unsubGroupChanges = () => { offBoards(); offRosters(); };
-  unsubImportChanges = onImportsChanged(sendImportsChanged);
+  eventSubscriptions.push(onBoardChanged((ids) => sendGroupChange(BULLETIN_CHANGED_EVENT, ids)));
+  eventSubscriptions.push(onRosterChanged((ids) => { void sendRosterChange(ids); }));
+  eventSubscriptions.push(onImportsChanged(sendImportsChanged));
 
   // Helper starts and disposes waiting on the user (#159) are in the snapshot.
-  const offProjectLinks = projectLinksStore().onChange((change) => {
+  eventSubscriptions.push(projectLinksStore().onChange((change) => {
     if (!change.recordsChanged) return;
     broadcastAndBuffer(MOBILE_PROJECT_LINKS_EVENT, snapshotProjectLinks());
     broadcastSnapshotRefresh();
-  });
-  const offStarts = onStartRequestsChanged(() => broadcastSnapshotRefresh());
+  }));
+  eventSubscriptions.push(onStartRequestsChanged(() => broadcastSnapshotRefresh()));
   // Clubhouse permission requests (#3205) too, each opened or resolved also as an event, in the order they happened.
   let grantEvents: Promise<void> = Promise.resolve();
-  const offGrants = onGrantRequestsChanged((change) => {
+  eventSubscriptions.push(onGrantRequestsChanged((change) => {
     grantEvents = grantEvents.then(async () => {
       if (change.kind === 'added') {
         const request = toMobileGrantRequest(change.request, grantRequestPlaces(await projectStore.list()));
@@ -11099,14 +10936,14 @@ function startServer(strict = false): Promise<void> {
       }
     }).catch((err: unknown) => {
       // telemetry-exempt: logged; the snapshot below still carries the change
-      appLog('core:annex', 'warn', 'Grant request event failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
+      logFailure('core:annex', 'Grant request event failed', err);
     });
     broadcastSnapshotRefresh();
-  });
-  const offDisposes = onDisposeRequestsChanged(() => broadcastSnapshotRefresh());
+  }));
+  eventSubscriptions.push(onDisposeRequestsChanged(() => broadcastSnapshotRefresh()));
   // A project's name, color or image, wherever it changed, or one added or removed. A burst is one snapshot.
   let projectsChangedTimer: ReturnType<typeof setTimeout> | null = null;
-  const offProjects = projectStore.onProjectsChanged(() => {
+  eventSubscriptions.push(projectStore.onProjectsChanged(() => {
     noteProjectChange(true);
     if (projectsChangedTimer) return;
     projectsChangedTimer = setTimeout(() => {
@@ -11114,19 +10951,14 @@ function startServer(strict = false): Promise<void> {
       if (refreshHasReader()) scheduleSnapshotRefresh();
     }, PROJECTS_CHANGED_DEBOUNCE_MS);
     projectsChangedTimer.unref?.();
-  });
-  unsubHelperRequests = () => {
-    offProjectLinks();
-    offStarts();
-    offGrants();
-    offDisposes();
-    offProjects();
+  }));
+  eventSubscriptions.push(() => {
     if (projectsChangedTimer) clearTimeout(projectsChangedTimer);
     projectsChangedTimer = null;
-  };
+  });
 
   // Presets or a cell's state changed (#2671): a phone refetches. Never for a quota sample, and no snapshot is built.
-  unsubHelperRouting = onHelperRoutingChanged((revision) => broadcastAndBuffer(HELPER_ROUTING_CHANGED_EVENT, { revision }));
+  eventSubscriptions.push(onHelperRoutingChanged((revision) => broadcastAndBuffer(HELPER_ROUTING_CHANGED_EVENT, { revision })));
 
   // The Dispatcher turned on or off, or its config changed (#2533): phones add, drop or update it live.
   const dispatcherChangedPayload = (state: ReturnType<typeof getDispatcherState>) => ({ ...dispatcherChange(state), ...dispatcherOffFields(state, dispatcherAgentView) });
@@ -11136,7 +10968,7 @@ function startServer(strict = false): Promise<void> {
   const initialUpdate = getAppUpdateStatus();
   let lastUpdateState = appUpdateStateKey(initialUpdate);
   let lastUpdateProgress = Math.floor(initialUpdate.downloadProgress);
-  unsubAppUpdate = onAppUpdateChanged(() => {
+  eventSubscriptions.push(onAppUpdateChanged(() => {
     const next = getAppUpdateStatus();
     const state = appUpdateStateKey(next);
     const progress = Math.floor(next.downloadProgress);
@@ -11146,8 +10978,8 @@ function startServer(strict = false): Promise<void> {
     lastUpdateProgress = progress;
     broadcastAndBuffer(APP_UPDATE_CHANGED_EVENT, next);
     if (stateChanged) broadcastSnapshotRefresh();
-  });
-  unsubDispatcher = onDispatcherChanged((state) => {
+  }));
+  eventSubscriptions.push(onDispatcherChanged((state) => {
     const change = dispatcherChangedPayload(state);
     const key = JSON.stringify(change);
     if (key !== lastDispatcherChange) {
@@ -11155,21 +10987,21 @@ function startServer(strict = false): Promise<void> {
       broadcastAndBuffer(DISPATCHER_CHANGED_EVENT, change);
     }
     broadcastSnapshotRefresh();
-  });
+  }));
 
   // Other computers' Dispatchers (#3349): phones show them read-only.
-  unsubDispatcherPresence = onDispatcherPresenceChanged(() => broadcastAndBuffer(DISPATCHER_PRESENCE_EVENT, getDispatcherPresence()));
+  eventSubscriptions.push(onDispatcherPresenceChanged(() => broadcastAndBuffer(DISPATCHER_PRESENCE_EVENT, getDispatcherPresence())));
 
   // Listen for group project registry changes and broadcast them
-  unsubGroupProjectRegistry = groupProjectRegistry.onChange(() => {
+  eventSubscriptions.push(groupProjectRegistry.onChange(() => {
     // Registry changed — broadcast updated list to all clients
     void groupProjectRegistry.list().then((projects) => {
       broadcastWs({ type: 'group-project:list', payload: { projects } });
     });
-  });
-  unsubActionSnapshots = onAppEvent((event) => {
+  }));
+  eventSubscriptions.push(onAppEvent((event) => {
     if (event.type === 'actions.changed') noteSnapshotChange();
-  });
+  }));
 
   let ticketKeysSetAt = Date.now();
   staleEvictionInterval = setInterval(() => {
@@ -11187,11 +11019,10 @@ function startServer(strict = false): Promise<void> {
   heartbeatSweep.start();
 
   // Start both servers
-  let mainReady = false;
-  let pairingReady = false;
+  const listening = new Set<'main' | 'pairing'>();
 
   function publishBonjour() {
-    if (!mainReady || !pairingReady) return;
+    if (listening.size < 2) return;
     rememberBoundPorts();
     if (!networkProfile.advertise) {
       broadcastToAllWindows(IPC.ANNEX.STATUS_CHANGED, getStatus());
@@ -11264,51 +11095,32 @@ function startServer(strict = false): Promise<void> {
   const pairing = pairingServer;
 
   listenerPortsMoved = {};
-  const noteMoved = (which: 'main' | 'pairing') => (moved: { preferred: number; bound: number; code: string }) => {
-    // Diagnosed only (#3608): whatever holds the port is left alone.
-    listenerPortsMoved = { ...listenerPortsMoved, [which]: { preferred: moved.preferred, bound: moved.bound } };
-    appLog('core:annex', 'warn', `Annex ${which} port ${moved.preferred} was unavailable; listening on ${moved.bound} instead`, { meta: { code: moved.code } });
-  };
-
-  const mainListening = listenPreferringPort(listenServer(mainServer, networkProfile.host), lastPorts.mainPort, noteMoved('main')).then((port) => {
-    if (mainServer !== (tlsServer || httpServer)) {
-      if (strict) throw new Error('Annex stopped or changed while its main listener was binding.');
-      return;
-    }
-    serverPort = port;
-    appLog('core:annex', 'info', `Annex main server listening on ${networkProfile.host}:${serverPort} (${tlsServer ? 'TLS' : 'HTTP'})`);
-    mainReady = true;
-    if (pairingReady) recordServerStarted(serverStartMs, !!tlsServer);
-    publishBonjour();
-  }).catch((err) => {
-    if (isCurrentServer(mainServer)) {
-      appLog('core:annex', 'error', 'Annex main server failed to listen', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
-      annexStatusChanged();
-    }
-    if (strict) throw err;
-  });
-
-  const pairingListening = listenPreferringPort(listenServer(pairing, networkProfile.host), lastPorts.pairingPort, noteMoved('pairing')).then((port) => {
-    if (pairing !== pairingServer) {
-      if (strict) throw new Error('Annex stopped or changed while its pairing listener was binding.');
-      return;
-    }
-    pairingPort = port;
-    appLog('core:annex', 'info', `Annex pairing server listening on ${networkProfile.host}:${pairingPort} (HTTP)`);
-    pairingReady = true;
-    if (mainReady) recordServerStarted(serverStartMs, !!tlsServer);
-    publishBonjour();
-  }).catch((err) => {
-    if (isCurrentServer(pairing)) {
-      appLog('core:annex', 'error', 'Annex pairing server failed to listen', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
-      annexStatusChanged();
-    }
-    if (strict) throw err;
-  });
+  const listen = (which: 'main' | 'pairing', server: http.Server | https.Server, preferredPort: number, failed: string, bound: (port: number) => void) =>
+    listenPreferringPort(listenServer(server, networkProfile.host), preferredPort, (moved) => {
+      // Diagnosed only (#3608): whatever holds the port is left alone.
+      listenerPortsMoved = { ...listenerPortsMoved, [which]: { preferred: moved.preferred, bound: moved.bound } };
+      appLog('core:annex', 'warn', `Annex ${which} port ${moved.preferred} was unavailable; listening on ${moved.bound} instead`, { meta: { code: moved.code } });
+    }).then((port) => {
+      if (!isCurrentServer(server)) {
+        if (strict) throw new Error(`Annex stopped or changed while its ${which} listener was binding.`);
+        return;
+      }
+      bound(port);
+      appLog('core:annex', 'info', `Annex ${which} server listening on ${networkProfile.host}:${port} (${which === 'main' && tlsServer ? 'TLS' : 'HTTP'})`);
+      listening.add(which);
+      if (listening.size === 2) recordServerStarted(serverStartMs, !!tlsServer);
+      publishBonjour();
+    }).catch((err) => {
+      if (isCurrentServer(server)) {
+        appLog('core:annex', 'error', failed, {
+          meta: { error: err instanceof Error ? err.message : String(err) },
+        });
+        annexStatusChanged();
+      }
+      if (strict) throw err;
+    });
+  const mainListening = listen('main', mainServer, lastPorts.mainPort, 'Annex main server failed to listen', (port) => { serverPort = port; });
+  const pairingListening = listen('pairing', pairing, lastPorts.pairingPort, 'Annex pairing server failed to listen', (port) => { pairingPort = port; });
   return Promise.all([mainListening, pairingListening]).then(() => {
     if (!strict) return;
     const currentProfile = annexNetworkProfile(process.env, annexSettings.getSettings().loopbackOnly);
@@ -11322,19 +11134,11 @@ function startServer(strict = false): Promise<void> {
 function unpublishBonjour(): void {
   markMdnsStopped('advertise');
   if (bonjourService) {
-    try { bonjourService.stop?.(); } catch (err) {
-      appLog('core:annex', 'debug', 'Failed to stop Bonjour service', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
-    }
+    stopMdnsPart('core:annex', 'Failed to stop Bonjour service', () => bonjourService.stop?.());
     bonjourService = null;
   }
   if (bonjour) {
-    try { bonjour.destroy(); } catch (err) {
-      appLog('core:annex', 'debug', 'Failed to destroy Bonjour instance', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
-    }
+    stopMdnsPart('core:annex', 'Failed to destroy Bonjour instance', () => bonjour.destroy());
     bonjour = null;
   }
 }
@@ -11411,9 +11215,7 @@ function rememberBoundPorts(): void {
   const last = annexSettings.getLastPorts();
   if (last.mainPort === ports.mainPort && last.pairingPort === ports.pairingPort) return;
   Promise.resolve().then(() => annexSettings.saveLastPorts(ports)).catch((err) => {
-    appLog('core:annex', 'warn', 'Failed to remember Annex ports', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:annex', 'Failed to remember Annex ports', err);
   });
 }
 
@@ -11748,7 +11550,7 @@ function queuePatches(run: (current: () => boolean) => Promise<void>): void {
   const generation = serverGeneration;
   const current = () => !!wss && generation === serverGeneration;
   patchQueue = patchQueue.then(async () => { if (current()) await run(current); }).catch((err: unknown) => {
-    appLog('core:annex', 'warn', 'Could not send a change as a patch; sending a snapshot', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    logFailure('core:annex', 'Could not send a change as a patch; sending a snapshot', err);
     if (current()) broadcastSnapshotRefresh();
   });
 }

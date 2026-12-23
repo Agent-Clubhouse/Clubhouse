@@ -13,6 +13,7 @@ import { isPlainRecord } from '../../shared/records';
 import type { DurableAgentConfig, Project } from '../../shared/types';
 import { isValidParityId } from '../../shared/remote-agent-parity';
 import { redactSecretValues } from '../telemetry/diag-redaction';
+import { isWindowsAbsolute, replacePathPrefix } from './annex-git-target';
 import { answerWith, refuse, whileAuthorized } from './annex-parity-access';
 import { idFrom, jsonBytes } from './annex-parity-input';
 import type { ParityReply } from './annex-parity-routes';
@@ -51,34 +52,6 @@ const unavailable = (): never => answerWith(UNAVAILABLE);
 
 function escapeRegExp(literal: string): string {
   return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function normalizeSlash(input: string): string {
-  return input.replace(/\\/g, '/').replace(/\/+$/, '');
-}
-
-function isWindowsAbsolute(input: string): boolean {
-  return /^[A-Za-z]:[\\/]/.test(input);
-}
-
-/**
- * Replaces a directory root prefix at a path boundary (supporting both `/` and `\`
- * spellings and Windows case-insensitivity). Returns null when the path does not
- * start with the given root.
- */
-function replacePathPrefix(filePath: string, root: string | undefined, replacement: string): string | null {
-  if (!root) return null;
-  const normRoot = normalizeSlash(root);
-  if (!normRoot || normRoot === '/') return null;
-  const normFile = filePath.replace(/\\/g, '/');
-  const caseInsensitive = isWindowsAbsolute(normRoot) || isWindowsAbsolute(normFile);
-  const cmpFile = caseInsensitive ? normFile.toLowerCase() : normFile;
-  const cmpRoot = caseInsensitive ? normRoot.toLowerCase() : normRoot;
-  if (cmpFile === cmpRoot) return replacement;
-  if (cmpFile.startsWith(`${cmpRoot}/`)) {
-    return `${replacement}${normFile.slice(normRoot.length)}`;
-  }
-  return null;
 }
 
 /**

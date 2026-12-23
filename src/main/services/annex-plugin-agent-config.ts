@@ -29,18 +29,11 @@ import type { PluginManifest, PluginPermission } from '../../shared/plugin-types
 import type { ProjectAgentDefaults } from '../../shared/types';
 import { redactSecretValues } from '../telemetry/diag-redaction';
 import {
-  InvalidEntryNameError,
-  InvalidEntryPathError,
   assertSafeExistingEntryTarget,
   resolveSourceEntryRootSegments,
 } from './agent-settings-service';
+import { AgentConfigParityError, isEntryValidationError, withinLimit } from './annex-agent-config-parity';
 import type { PluginManagedParts, PluginManagedPartsResult, PluginManagedPartsUpdate } from './plugin-parts';
-
-export class PluginAgentConfigError extends Error {
-  constructor(readonly code: string, readonly statusCode: number) {
-    super(code);
-  }
-}
 
 export interface PluginAgentConfigProjectRef {
   id: string;
@@ -63,7 +56,7 @@ export interface PluginAgentConfigHostDeps {
 
 function assertPluginId(pluginId: string): void {
   if (!isValidPluginId(pluginId)) {
-    throw new PluginAgentConfigError('invalid_plugin_id', 400);
+    throw new AgentConfigParityError('invalid_plugin_id', 400);
   }
 }
 
@@ -75,20 +68,15 @@ async function assertPluginAuthorized(
   const manifest = await deps.getPluginManifest(pluginId);
   const perms = manifest?.permissions;
   if (!manifest || !Array.isArray(perms) || !requiredPermissions.every((perm) => perms.includes(perm))) {
-    throw new PluginAgentConfigError('plugin_not_authorized', 403);
+    throw new AgentConfigParityError('plugin_not_authorized', 403);
   }
 }
 
 function assertSafeContent(content: unknown): string {
   if (typeof content !== 'string' || content.includes('\0') || Buffer.byteLength(content, 'utf8') > PLUGIN_AGENT_CONFIG_LIMITS.maxContentBytes) {
-    throw new PluginAgentConfigError('invalid_content', 400);
+    throw new AgentConfigParityError('invalid_content', 400);
   }
   return content;
-}
-
-function isEntryValidationError(err: unknown, kind: 'skill' | 'agent template'): boolean {
-  return (err instanceof InvalidEntryNameError || err instanceof InvalidEntryPathError)
-    && err.kind === kind;
 }
 
 async function assertSafeSourceEntry(
@@ -102,7 +90,7 @@ async function assertSafeSourceEntry(
     await assertSafeExistingEntryTarget(projectPath, rootSegments, entryName, kind);
   } catch (err) {
     if (isEntryValidationError(err, kind)) {
-      throw new PluginAgentConfigError(code, 400);
+      throw new AgentConfigParityError(code, 400);
     }
     throw err;
   }
@@ -118,7 +106,7 @@ export async function updatePluginAgentDefaultsForRemote(
   try {
     assertPluginAgentDefaultsParts(rawParts);
   } catch {
-    throw new PluginAgentConfigError('invalid_plugin_defaults', 400);
+    throw new AgentConfigParityError('invalid_plugin_defaults', 400);
   }
   const parts = rawParts as PluginAgentDefaultsParts;
   const required: PluginPermission[] = ['agent-config'];
@@ -139,11 +127,11 @@ export async function setPluginManagedPartsForRemote(
   try {
     assertPluginAgentDefaultsParts(rawUpdate);
   } catch {
-    throw new PluginAgentConfigError('invalid_managed_parts', 400);
+    throw new AgentConfigParityError('invalid_managed_parts', 400);
   }
   const update = rawUpdate as Record<string, unknown>;
   if ('allow' in update || 'deny' in update) {
-    throw new PluginAgentConfigError('invalid_managed_parts', 400);
+    throw new AgentConfigParityError('invalid_managed_parts', 400);
   }
   const required: PluginPermission[] = ['agent-config'];
   if ('mcpServers' in update) required.push('agent-config.mcp');
@@ -170,10 +158,7 @@ export async function readPluginManagedPartsForRemote(
     pluginId,
     parts,
   };
-  if (Buffer.byteLength(JSON.stringify(response)) > PLUGIN_AGENT_CONFIG_LIMITS.maxResponseBytes) {
-    throw new PluginAgentConfigError('managed_parts_too_large', 413);
-  }
-  return response;
+  return withinLimit(response, PLUGIN_AGENT_CONFIG_LIMITS.maxResponseBytes, 'managed_parts_too_large');
 }
 
 export async function writeSourceSkillForRemote(
@@ -183,7 +168,7 @@ export async function writeSourceSkillForRemote(
   rawContent: unknown,
 ): Promise<RemoteSourceSkillWriteResponse> {
   if (!isProviderSkillName(skillName)) {
-    throw new PluginAgentConfigError('invalid_skill_name', 400);
+    throw new AgentConfigParityError('invalid_skill_name', 400);
   }
   const content = assertSafeContent(rawContent);
   await assertSafeSourceEntry(project.path, skillName, 'skill', 'invalid_skill_name');
@@ -197,7 +182,7 @@ export async function deleteSourceSkillForRemote(
   skillName: string,
 ): Promise<RemoteSourceSkillDeleteResponse> {
   if (!isProviderSkillName(skillName)) {
-    throw new PluginAgentConfigError('invalid_skill_name', 400);
+    throw new AgentConfigParityError('invalid_skill_name', 400);
   }
   await assertSafeSourceEntry(project.path, skillName, 'skill', 'invalid_skill_name');
   await deps.deleteSourceSkill(project.path, skillName);
@@ -211,7 +196,7 @@ export async function writeSourceAgentTemplateForRemote(
   rawContent: unknown,
 ): Promise<RemoteSourceAgentTemplateWriteResponse> {
   if (!isProviderSkillName(agentName)) {
-    throw new PluginAgentConfigError('invalid_template_name', 400);
+    throw new AgentConfigParityError('invalid_template_name', 400);
   }
   const content = assertSafeContent(rawContent);
   await assertSafeSourceEntry(project.path, agentName, 'agent template', 'invalid_template_name');
@@ -225,7 +210,7 @@ export async function deleteSourceAgentTemplateForRemote(
   agentName: string,
 ): Promise<RemoteSourceAgentTemplateDeleteResponse> {
   if (!isProviderSkillName(agentName)) {
-    throw new PluginAgentConfigError('invalid_template_name', 400);
+    throw new AgentConfigParityError('invalid_template_name', 400);
   }
   await assertSafeSourceEntry(project.path, agentName, 'agent template', 'invalid_template_name');
   await deps.deleteSourceAgentTemplate(project.path, agentName);
