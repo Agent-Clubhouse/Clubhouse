@@ -8,7 +8,7 @@
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { getDispatcherMemoryPath } from './dispatcher-paths';
-import { capIndex, readIndex, recordMemoryRead, MEMORY_HISTORY_DIR } from './dispatcher-memory';
+import { capIndex, readIndex, recordMemoryRead, relativeMemoryPage, MEMORY_HISTORY_DIR } from './dispatcher-memory';
 
 /** One page's text at most; memory pages are meant to be short. */
 export const MAX_MEMORY_PAGE_CHARS = 64_000;
@@ -51,7 +51,7 @@ export async function listMemoryPages(root: string): Promise<{ pages: string[]; 
         if (!(await walk(full))) return false;
       } else if (entry.isFile() && entry.name.endsWith('.md')) {
         if (pages.length >= MAX_MEMORY_PAGES_LISTED) return false;
-        pages.push(path.relative(root, full).split(path.sep).join('/'));
+        pages.push(relativeMemoryPage(full, root));
       }
     }
     return true;
@@ -116,7 +116,7 @@ export async function readDispatcherMemory(page?: string, root: string = getDisp
   }
 
   const target = await resolveMemoryPage(page, realRoot);
-  const wanted = path.relative(realRoot, target).split(path.sep).join('/');
+  const wanted = relativeMemoryPage(target, realRoot);
   const text = await fsp.readFile(target, 'utf-8');
   await recordMemoryRead(wanted, realRoot);
   return { page: wanted, ...boundedMemoryText(text) };

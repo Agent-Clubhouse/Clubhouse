@@ -9,7 +9,7 @@
  *      a page linked by its title instead of its file name, a page that went to
  *      the archive. A link it can't fix is reported, never removed.
  *   3. Prune stale pages: a topic still unconfirmed, untouched for
- *      `staleDays`, that no kept page links to or names moves to
+ *      STALE_DAYS, that no kept page links to or names moves to
  *      `memory/archive/topics/`. Nothing is deleted. Confirmed topics, agent
  *      pages, the timeline and the index are never pruned.
  *   4. Check cited sources: a topic's Source and the timeline's transcript
@@ -35,6 +35,7 @@ import {
   observeMemoryPage,
   readMemoryAccess,
   pruneMemoryHistory,
+  relativeMemoryPage,
   MEMORY_HISTORY_DIR,
   type TopicStatus,
 } from './dispatcher-memory';
@@ -50,15 +51,12 @@ const WEEK_FILE = /^(\d{4})-W(\d{2})\.md$/;
 /** Where pruned pages go, inside memory so Forget everything clears them too. */
 export const MEMORY_ARCHIVE_DIR = 'archive';
 
-/** An unconfirmed topic nobody touched or linked to for this long is pruned. */
-export const DEFAULT_STALE_DAYS = 30;
+/** An unconfirmed topic nobody touched or linked to for this long is pruned; a page nobody read or wrote for as long is neglected. */
+const STALE_DAYS = 30;
+const STALE_MS = STALE_DAYS * DAY_MS;
 
 export interface UpkeepOptions {
   root?: string;
-  keepDays?: number;
-  keepWeeks?: number;
-  staleDays?: number;
-  neglectDays?: number;
   /** Whether a cited file exists. Defaults to the file system. */
   fileExists?: (file: string) => Promise<boolean>;
 }
@@ -92,8 +90,6 @@ export interface UpkeepReport {
   pendingCallSummaries?: string[];
 }
 
-const toPosix = (p: string): string => p.split(path.sep).join('/');
-
 async function defaultFileExists(file: string): Promise<boolean> {
   try {
     await fsp.stat(file);
@@ -121,7 +117,7 @@ export async function listMemoryPages(root?: string, nowMs: number = Date.now())
         continue;
       }
       if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
-      const page = toPosix(path.relative(base, full));
+      const page = relativeMemoryPage(full, base);
       const stat = await fsp.stat(full);
       const item: MemoryPage = { page, mtimeMs: stat.mtimeMs };
       if (page.startsWith('topics/')) {
@@ -206,7 +202,7 @@ function relocate(root: string, page: string, file: string, files: Resolver): { 
   // A page linked by its title, or one that went to the archive.
   for (const candidate of candidates(root, page, file)) {
     if (!insideMemory(root, candidate)) continue;
-    const rel = toPosix(path.relative(root, candidate));
+    const rel = relativeMemoryPage(candidate, root);
     const folder = rel.split('/')[0];
     if (folder !== 'topics' && folder !== 'agents' && folder !== CALLS_DIR) continue;
     const slugged = path.join(root, folder, `${memorySlug(path.basename(candidate).replace(/\.md$/i, ''))}.md`);
@@ -219,7 +215,7 @@ function relocate(root: string, page: string, file: string, files: Resolver): { 
 
 /** The link as the page should write it: relative to the page, forward slashes. */
 function linkFrom(root: string, page: string, file: string, anchor?: string): string {
-  const rel = toPosix(path.relative(path.dirname(path.join(root, page)), file));
+  const rel = relativeMemoryPage(file, path.dirname(path.join(root, page)));
   return `${rel}${anchor ? `#${anchor}` : ''}`;
 }
 
@@ -297,7 +293,7 @@ async function archivePage(
     if (current === null) return false;
     const stat = await fsp.stat(file);
     if (!stillDue(current, stat.mtimeMs)) return false;
-    const target = toPosix(path.relative(root, to));
+    const target = relativeMemoryPage(to, root);
     await memoryWrite(target, current, 'archive', root, { preserveFreshness: true, timestamps: stat });
     await moveMemoryHistory(page, target, root);
     await fsp.rm(file);
@@ -330,7 +326,6 @@ function citedFiles(root: string, page: string, text: string): string[] {
 export async function runMemoryUpkeep(now: Date, options: UpkeepOptions = {}): Promise<UpkeepReport> {
   const root = memoryPaths(options.root).root;
   const fileExists = options.fileExists ?? defaultFileExists;
-  const staleMs = (options.staleDays ?? DEFAULT_STALE_DAYS) * DAY_MS;
   const report: UpkeepReport = { rolledUp: { days: [], weeks: [] }, linksFixed: [], archived: [], brokenLinks: [], missingSources: [], conflictingPages: [], directEdits: [], neglectedPages: [], changed: false };
   if ((await readIfExists(path.join(root, 'index.md'))) === null && (await snapshot(root)).size === 0) return report;
 
@@ -342,7 +337,7 @@ export async function runMemoryUpkeep(now: Date, options: UpkeepOptions = {}): P
   await pruneMemoryHistory(root, now.getTime());
 
   // 1. Timeline.
-  report.rolledUp = await rollUpTimeline(now, { keepDays: options.keepDays, keepWeeks: options.keepWeeks }, root);
+  report.rolledUp = await rollUpTimeline(now, root);
   if (report.rolledUp.days.length || report.rolledUp.weeks.length) report.changed = true;
 
   // 1b. Voice call logs: the controller decides how long each is kept. A page it set to
@@ -409,7 +404,7 @@ export async function runMemoryUpkeep(now: Date, options: UpkeepOptions = {}): P
     const stale = pages.filter((p) => {
       if (!kept.has(p.page) || !p.page.startsWith('topics/') || p.status !== 'unconfirmed') return false;
       if (hasConflictNotes(texts.get(p.page) ?? '')) return false;
-      if (now.getTime() - (p.updatedAt ?? p.mtimeMs) < staleMs) return false;
+      if (now.getTime() - (p.updatedAt ?? p.mtimeMs) < STALE_MS) return false;
       const file = path.normalize(path.join(root, p.page));
       for (const other of kept) {
         if (other === p.page) continue;
@@ -425,7 +420,7 @@ export async function runMemoryUpkeep(now: Date, options: UpkeepOptions = {}): P
     const archived = await archivePage(root, 'topics', p.page, (current, mtimeMs) => {
       const topic = parseTopicPage(current);
       return topic?.status === 'unconfirmed' && !hasConflictNotes(current)
-        && now.getTime() - topicUpdatedAt(topic, mtimeMs, now.getTime()) >= staleMs;
+        && now.getTime() - topicUpdatedAt(topic, mtimeMs, now.getTime()) >= STALE_MS;
     });
     if (!archived) continue;
     report.archived.push(p.page);
@@ -441,14 +436,12 @@ export async function runMemoryUpkeep(now: Date, options: UpkeepOptions = {}): P
     }
   }
   const access = await readMemoryAccess(root);
-  report.neglectedPages = neglectedMemoryPages(now, pages.filter((p) => kept.has(p.page)), access, options.neglectDays);
+  report.neglectedPages = neglectedMemoryPages(now, pages.filter((p) => kept.has(p.page)), access);
   return report;
 }
 
-export function neglectedMemoryPages(
-  now: Date, pages: MemoryPage[], access: Awaited<ReturnType<typeof readMemoryAccess>>, days: number = DEFAULT_STALE_DAYS,
-): string[] {
-  const cutoff = now.getTime() - days * DAY_MS;
+function neglectedMemoryPages(now: Date, pages: MemoryPage[], access: Awaited<ReturnType<typeof readMemoryAccess>>): string[] {
+  const cutoff = now.getTime() - STALE_MS;
   return pages.filter((p) => {
     const entry = access[p.page];
     const lastContent = entry?.lastAgentWrite ?? p.updatedAt ?? p.mtimeMs;
@@ -460,15 +453,14 @@ export function neglectedMemoryPages(
  * Memory health for telemetry (#3052), as upkeep left it: counts and sizes
  * only. Broken links and missing sources are the ones `report` couldn't fix.
  * A topic is unlinked when no other page, the index included, links to or
- * names it, and stale when nobody touched it for `staleDays`.
+ * names it, and stale when nobody touched it for STALE_DAYS.
  */
 export async function measureMemoryHealth(
   now: Date,
   report: Pick<UpkeepReport, 'brokenLinks' | 'missingSources'>,
-  options: Pick<UpkeepOptions, 'root' | 'staleDays' | 'neglectDays'> = {},
+  options: Pick<UpkeepOptions, 'root'> = {},
 ): Promise<DispatcherMemoryHealth> {
   const root = memoryPaths(options.root).root;
-  const staleMs = (options.staleDays ?? DEFAULT_STALE_DAYS) * DAY_MS;
   const pages = await listMemoryPages(root, now.getTime());
   const texts = new Map<string, string>();
   let bytes = 0;
@@ -493,10 +485,10 @@ export async function measureMemoryHealth(
     indexBytes: Buffer.byteLength(texts.get('index.md') ?? '', 'utf8'),
     indexCapBytes: MEMORY_INDEX_CAP_BYTES,
     unlinkedTopics,
-    staleTopics: topics.filter((p) => now.getTime() - (p.updatedAt ?? p.mtimeMs) >= staleMs).length,
+    staleTopics: topics.filter((p) => now.getTime() - (p.updatedAt ?? p.mtimeMs) >= STALE_MS).length,
     unconfirmedTopics: topics.filter((p) => p.status === 'unconfirmed').length,
     conflictingPages: pages.filter((p) => hasConflictNotes(texts.get(p.page) ?? '')).length,
-    neglectedPages: neglectedMemoryPages(now, pages, await readMemoryAccess(root), options.neglectDays).length,
+    neglectedPages: neglectedMemoryPages(now, pages, await readMemoryAccess(root)).length,
     brokenLinks: report.brokenLinks.length,
     missingSources: report.missingSources.length,
   };
