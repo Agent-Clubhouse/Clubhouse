@@ -15,7 +15,7 @@ import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { tel } from '../../telemetry/facade';
-import { ANTIGRAVITY_GLOBAL_PATHS } from '../../../shared/providers/antigravity';
+import { ANTIGRAVITY_GLOBAL_MCP_PATH } from '../../../shared/providers/antigravity';
 
 // ── JSONC parser with member spans ─────────────────────────────────────────
 
@@ -153,7 +153,7 @@ export function toPlain(node: JsoncNode): unknown {
 const fromHome = (rel: string, home: string = os.homedir()): string => path.join(home, ...rel.split('/'));
 
 export function globalMcpConfigPath(home?: string): string {
-  return fromHome(ANTIGRAVITY_GLOBAL_PATHS.globalMcp, home);
+  return fromHome(ANTIGRAVITY_GLOBAL_MCP_PATH, home);
 }
 
 /** Bounded read; larger files count as unreadable. */
