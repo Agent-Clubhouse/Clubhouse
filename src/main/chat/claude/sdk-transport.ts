@@ -1,7 +1,7 @@
 import { withTimeout, settleWithin } from '../../services/timing';
 import { installationOf } from '../../services/mcp-installations/launch-plan';
 import { StringDecoder } from 'string_decoder';
-import { ChatNonAdmissionError } from '../../../shared/chat/runtime';
+import { refusedBeforeWrite } from '../../../shared/chat/runtime';
 import { LogRedactor } from '../../../shared/log-redaction';
 import type { ChildProcess } from 'child_process';
 import type {
@@ -233,10 +233,7 @@ export class ClaudeSdkTransport extends ClaudeTransportBase implements ClaudeTra
   send(input: ClaudeUserInput, onBeforeWrite?: () => void): void {
     this.logRedactor.remember(input);
     if (!this.query || this.isEnded) {
-      throw new ChatNonAdmissionError('Claude SDK session is not running', {
-        stage: 'before_write',
-        code: 'session_not_open',
-      });
+      throw refusedBeforeWrite('Claude SDK session is not running', 'session_not_open');
     }
     const wire = toWireUserMessage(input, this.sessionId) as unknown as SDKUserMessage;
     onBeforeWrite?.();

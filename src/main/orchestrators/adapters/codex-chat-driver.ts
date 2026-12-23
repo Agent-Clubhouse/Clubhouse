@@ -13,6 +13,7 @@ import { MINIMAL_CHAT_CAPABILITIES, type ChatCapabilities, type PermissionLevel 
 import type { AvailableCommand, ChatEventDraft, ChatQuestionAnswers, ContentBlock, MessageDelivery } from '../../../shared/chat/events';
 import {
   ChatNonAdmissionError,
+  refusedBeforeWrite,
   toPreWriteError,
   type ChatDriver,
   type ChatDriverProbe,
@@ -541,17 +542,13 @@ class CodexChatSession implements ChatDriverSession {
     const command = parseCodexSlashCommand(content);
     if (command) {
       if (command.name === 'invalid') {
-        throw new ChatNonAdmissionError(command.error, { stage: 'before_write', code: 'invalid_command', attemptId });
+        throw refusedBeforeWrite(command.error, 'invalid_command', attemptId);
       }
       // Each command starts its own turn, so it can't join a running one. A
       // command already sent counts as running until its turn ends, which
       // closes the gap before turn/started arrives.
       if (this.client.getActiveTurnId(threadId) || this.commandRunning) {
-        throw new ChatNonAdmissionError(`Finish or stop the current turn before running /${command.name}`, {
-          stage: 'before_write',
-          code: 'command_busy',
-          attemptId,
-        });
+        throw refusedBeforeWrite(`Finish or stop the current turn before running /${command.name}`, 'command_busy', attemptId);
       }
       this.commandRunning = true;
       const ctrl = makeRpcControls();
@@ -603,11 +600,7 @@ class CodexChatSession implements ChatDriverSession {
       }
     }
     if (this.commandRunning) {
-      throw new ChatNonAdmissionError('Wait for the current command to finish before starting a new turn', {
-        stage: 'before_write',
-        code: 'command_busy',
-        attemptId,
-      });
+      throw refusedBeforeWrite('Wait for the current command to finish before starting a new turn', 'command_busy', attemptId);
     }
     // Queueing is the runtime's job (capabilities.queue === 'client'), so
     // anything that isn't a live steer starts a turn.

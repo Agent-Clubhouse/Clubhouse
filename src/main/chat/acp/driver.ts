@@ -23,7 +23,7 @@ import { randomUUID } from 'node:crypto';
 import { PERMISSION_LEVEL_LABELS, type ChatCapabilities, type ChatDriverId, type PermissionLevel } from '../../../shared/chat/capabilities';
 import type { ChatErrorCode, ChatEventDraft, ChatQuestionAnswers, ContentBlock as ChatContentBlock, MessageDelivery, UsageLimit } from '../../../shared/chat/events';
 import {
-  ChatNonAdmissionError,
+  refusedBeforeWrite,
   toPreWriteError,
   type ChatDriver,
   type ChatDriverProbe,
@@ -592,24 +592,16 @@ class AcpDriverSession implements ChatDriverSession {
   async send(content: ChatContentBlock[], delivery: MessageDelivery, beforeInput?: () => void, options?: ChatDriverSendOptions): Promise<MessageDelivery> {
     const attemptId = options?.attemptId;
     if (this.conn.ended || this.closing || !this.sessionId || !this.negotiated) {
-      throw new ChatNonAdmissionError('The ACP session is not open', { stage: 'before_write', code: 'session_not_open', attemptId });
+      throw refusedBeforeWrite('The ACP session is not open', 'session_not_open', attemptId);
     }
     this.assertModelReady(attemptId);
     if (this.legacyModelUnconfirmed) {
-      throw new ChatNonAdmissionError('The current model is unconfirmed. Select an advertised model before sending.', {
-        stage: 'before_write',
-        code: 'model_not_ready',
-        attemptId,
-      });
+      throw refusedBeforeWrite('The current model is unconfirmed. Select an advertised model before sending.', 'model_not_ready', attemptId);
     }
     const running = this.turn;
     if (running && !(this.claims.steer && delivery === 'steer')) {
       // Without the steer claim the stable schema has no way in; queue: 'client' means the runtime holds it.
-      throw new ChatNonAdmissionError(`Cannot ${delivery} into a running ACP turn; queue it until the turn ends`, {
-        stage: 'before_write',
-        code: 'turn_not_steerable',
-        attemptId,
-      });
+      throw refusedBeforeWrite(`Cannot ${delivery} into a running ACP turn; queue it until the turn ends`, 'turn_not_steerable', attemptId);
     }
     // A steer that finds the turn already over starts a new one, and says so.
     // Anything that can fail before the prompt is written fails the send itself.
@@ -634,7 +626,7 @@ class AcpDriverSession implements ChatDriverSession {
         throw err;
       }
       if (this.conn.ended || this.closing) {
-        throw new ChatNonAdmissionError('The ACP session is not open', { stage: 'before_write', code: 'session_not_open', attemptId });
+        throw refusedBeforeWrite('The ACP session is not open', 'session_not_open', attemptId);
       }
     };
     let answer: Promise<PromptResponse>;
@@ -820,18 +812,10 @@ class AcpDriverSession implements ChatDriverSession {
 
   private assertModelReady(attemptId?: string): void {
     if (this.legacyReadbackAbandoned) {
-      throw new ChatNonAdmissionError('Model confirmation did not finish. Stop and reopen the chat before continuing.', {
-        stage: 'before_write',
-        code: 'model_not_ready',
-        attemptId,
-      });
+      throw refusedBeforeWrite('Model confirmation did not finish. Stop and reopen the chat before continuing.', 'model_not_ready', attemptId);
     }
     if (this.legacyModelChanging) {
-      throw new ChatNonAdmissionError('Wait for legacy model confirmation before continuing.', {
-        stage: 'before_write',
-        code: 'model_not_ready',
-        attemptId,
-      });
+      throw refusedBeforeWrite('Wait for legacy model confirmation before continuing.', 'model_not_ready', attemptId);
     }
   }
 

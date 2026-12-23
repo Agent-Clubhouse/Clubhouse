@@ -10,7 +10,7 @@ import type { CopilotClient, CopilotSession, CurrentToolMetadata, ElicitationCon
 import { MINIMAL_CHAT_CAPABILITIES, type ChatCapabilities, type PermissionLevel } from '../../../shared/chat/capabilities';
 import { COMPACTION_STARTED, type ChatEventDraft, type ChatMcpServerStatus, type ChatQuestionAnswers, type ContentBlock, type MessageDelivery, type TokenUsage } from '../../../shared/chat/events';
 import {
-  ChatNonAdmissionError,
+  refusedBeforeWrite,
   toPreWriteError,
   type ChatDriver,
   type ChatDriverProbe,
@@ -680,7 +680,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
         return delivery;
       }
       if (this.isClosed()) {
-        throw new ChatNonAdmissionError('The Copilot session is closed', { stage: 'before_write', code: 'session_not_open', attemptId });
+        throw refusedBeforeWrite('The Copilot session is closed', 'session_not_open', attemptId);
       }
       try { this.requireSession(); } catch (err) { throw toPreWriteError(err, 'session_not_open', attemptId); }
       if (command.preamble) this.heldPreamble = command.preamble;
@@ -708,7 +708,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
     if (!this.turnRunning) await this.fitSettled();
     try { beforeInput?.(); } catch (err) { throw toPreWriteError(err, 'before_input_refused', attemptId); }
     if (this.isClosed()) {
-      throw new ChatNonAdmissionError('The Copilot session is closed', { stage: 'before_write', code: 'session_not_open', attemptId });
+      throw refusedBeforeWrite('The Copilot session is closed', 'session_not_open', attemptId);
     }
     let session: CopilotSession;
     try { session = this.requireSession(); } catch (err) { throw toPreWriteError(err, 'session_not_open', attemptId); }
