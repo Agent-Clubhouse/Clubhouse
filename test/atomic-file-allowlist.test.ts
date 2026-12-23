@@ -39,7 +39,6 @@ const ALLOWLIST: Record<string, { calls: number; reason: string }> = {
   'src/main/services/handoff-artifact-save.ts': { calls: 1, reason: 'Witnessed binary artifact publication uses replacement only when the target existed.' },
   'src/main/services/handoff-git-bundle.ts': { calls: 1, reason: 'Git bundle transaction publishes its manifest after bundle verification.' },
   'src/main/services/helper-evals-store.ts': { calls: 2, reason: 'Ledger/closeout writes verify directory and file witnesses before publication and cleanup.' },
-  'src/main/services/local-codex-mcp.ts': { calls: 1, reason: 'Provider-file transaction records attempted/committed publication with rollback proof.' },
   'src/main/services/managed-agents/antigravity-instructions.ts': { calls: 1, reason: 'External instruction bytes (Buffer) compare-and-replace under a file lock; preserves exact prior bytes/mode.' },
   'src/main/services/managed-agents/delivery.ts': { calls: 1, reason: 'Skills-manifest publication validates descriptor, staging inode, ancestor chain and unchanged target.' },
   'src/main/services/marketplace-service.ts': { calls: 7, reason: 'Moves extracted plugin directories and retains/restores prior plugin directories during installation.' },

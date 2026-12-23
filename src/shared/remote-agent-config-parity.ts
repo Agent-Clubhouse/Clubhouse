@@ -100,10 +100,6 @@ export function remoteMcpServersPath(projectId: string, agentId: string): string
   return `/api/v1/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(agentId)}/mcp-servers`;
 }
 
-export function remoteDeleteSkillPath(projectId: string, agentId: string, skillName: string): string {
-  return `/api/v1/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(agentId)}/skills/${encodeURIComponent(skillName)}`;
-}
-
 export function remoteProjectConfigBreakdownPath(projectId: string, knownPluginIds: readonly string[]): string {
   const base = `/api/v1/projects/${encodeURIComponent(projectId)}/config-breakdown`;
   if (knownPluginIds.length === 0) return base;
@@ -136,20 +132,6 @@ export function isRemoteMcpServersResponse(
     && value.agentId === agentId
     && Array.isArray(value.servers)
     && value.servers.every(isMcpServerEntry);
-}
-
-export function isRemoteDeleteSkillResponse(
-  value: unknown,
-  projectId: string,
-  agentId: string,
-  skillName: string,
-): value is RemoteDeleteSkillResponse {
-  if (!isRecord(value)) return false;
-  return value.version === 1
-    && value.projectId === projectId
-    && value.agentId === agentId
-    && value.skillName === skillName
-    && value.deleted === true;
 }
 
 function isProvenancedItem(v: unknown): boolean {

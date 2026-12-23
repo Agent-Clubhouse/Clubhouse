@@ -10,7 +10,6 @@ vi.mock('./agent-system', () => ({ isAgentRunning: vi.fn(() => false) }));
 vi.mock('./agent-transition', () => ({ withAgentTransition: vi.fn((_id: string, run: () => unknown) => run()) }));
 vi.mock('fs/promises', async original => { const real = await original<typeof import('fs/promises')>(); return { ...real, writeFile: vi.fn(real.writeFile), rename: vi.fn(real.rename) }; });
 import { CodexCliProvider } from '../orchestrators/codex-cli-provider';
-import { ClaudeCodeProvider } from '../orchestrators/claude-code-provider';
 import { captureAgentProviderSkills, captureAgentProviderSkillFile, type ProviderSkillsFileDeps, PROVIDER_SKILL_TEXT_BYTES } from './agent-provider-skills-files';
 import { createAnnexAgentProviderSkills } from './annex-agent-provider-skills-host';
 
@@ -42,15 +41,6 @@ it('uses the captured Codex conventions and returns disk names without loaded/us
     expect(JSON.stringify(source)).not.toContain(root); expect(JSON.stringify(source)).not.toContain('foreign');
     expect(JSON.stringify(source)).not.toMatch(/loaded|reported|executed/);
   } finally { await source.close(); }
-});
-it('the ordinary local list/read/write API remains convention-aware and unchanged', async () => {
-  const local = await import('./agent-settings-service');
-  const codex = new CodexCliProvider(), claude = new ClaudeCodeProvider();
-  expect((await local.listSkills(root, codex.conventions)).map(value => value.name)).toEqual(['review']);
-  expect((await local.listSkills(root, claude.conventions)).map(value => value.name)).toEqual(['foreign']);
-  await local.writeSkillContent(root, 'review', 'Local edit', codex.conventions);
-  expect(await local.readSkillContent(root, 'review', codex.conventions)).toBe('Local edit');
-  expect(await real.readFile(path.join(root, '.claude', 'skills', 'foreign', 'SKILL.md'), 'utf8')).toBe('Other provider');
 });
 it('reads complete literal text and replaces only that existing file once through the selected transition', async () => {
   const source = await capture(), effect = vi.fn();

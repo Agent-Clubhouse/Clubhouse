@@ -11,8 +11,6 @@ import { ownedRegistration, preservingFailure } from '../../../../test/dispatche
 interface McpFixtureResources {
   directories: string[];
   agentId?: string;
-  releases: Array<() => void>;
-  closing: boolean;
 }
 const lifetime = vi.hoisted(() => ({
   current: undefined as CheckpointFixtureLifetime | undefined,
@@ -42,7 +40,7 @@ const it = ownedRegistration(rawIt, 1, (promise) => { owner().observeRaw(promise
 const beforeEach = ownedRegistration(rawBeforeEach, 0, (promise) => { owner().observeRaw(promise); });
 
 const fixture = vi.hoisted(() => ({ agents: [] as DurableAgentConfig[], running: false, starts: [] as ChatDriverStartOptions[], sessions: [] as FakeChatDriverSession[], cacheAvailable: true, configGeneration: 0 }));
-vi.mock('electron', () => ({ BrowserWindow: { fromWebContents: () => ({ isDestroyed: () => false }) }, ipcMain: { handle: vi.fn() }, app: { getPath: () => '/unused-synthetic-app' } }));
+vi.mock('electron', () => ({ app: { getPath: () => '/unused-synthetic-app' } }));
 vi.mock('../agent-config', () => ({
   initializeDurableProject: vi.fn(async () => {}),
   agentConfigGeneration: () => fixture.configGeneration,
@@ -89,12 +87,7 @@ vi.mock('../agent-exit-broadcast', () => ({ broadcastAgentExit: vi.fn() }));
 vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 vi.mock('../pty-manager', () => ({ isRunning: () => false, hasPendingCommand: () => false, processIdentity: () => undefined }));
 
-import { peekDurableConfigs } from '../agent-config';
-import { withAgentActivity, withAgentTransition } from '../agent-transition';
-import { ipcMain } from 'electron';
 import { IPC } from '../../../shared/ipc-channels';
-import { registerAgentSettingsHandlers } from '../../ipc/agent-settings-handlers';
-import { installTestHostEntryUrl, wrapTestHostHandler } from '../../ipc/__test-utils__/mock-host-event';
 import { tryStartChatAgent, stopAllChatAgents } from './chat-spawn';
 import { FakeChatDriver, type FakeChatDriverSession } from './fake-chat-driver';
 import { registerChatDriver, clearChatDrivers } from './chat-drivers';
@@ -122,7 +115,6 @@ const conventions = { configDir: '.github', skillsDir: 'skills', agentTemplatesD
 const copilot = { id: 'copilot-cli', conventions, getBinaryPath: () => '/synthetic/copilot', writeInstructions: vi.fn() } as unknown as OrchestratorProvider;
 const claude = { ...copilot, id: 'claude-code', conventions: { ...conventions, configDir: '.claude', mcpConfigFile: '.mcp.json' } } as OrchestratorProvider;
 let root: string, cwd: string, settingsPath: string, localPath: string, agent: DurableAgentConfig;
-let handlers: Map<string, (...args: unknown[]) => Promise<unknown>>;
 const projectMap = { inherited: { command: 'never-run-project' } };
 const raw = (servers: object) => JSON.stringify({ mcpServers: servers });
 
@@ -135,7 +127,7 @@ afterAll(() => { removeBuiltinsSeed(seed); });
 beforeEach(async () => {
   lifetime.current?.assertRetired();
   lifetime.current = new CheckpointFixtureLifetime();
-  const resources: McpFixtureResources = { directories: [], releases: [], closing: false };
+  const resources: McpFixtureResources = { directories: [] };
   lifetime.resources = resources;
   vi.clearAllMocks(); clearChatDrivers(); clearChatRuntimes(); clearDriverHealth();
   fixture.running = false;
@@ -157,15 +149,10 @@ async function prepareMcpFixture(resources: McpFixtureResources): Promise<void> 
   agent = { id: 'synthetic-agent', name: 'synthetic', color: 'blue', createdAt: '', worktreePath: cwd, orchestrator: 'copilot-cli' };
   resources.agentId = agent.id;
   agentRegistry.register(agent.id, { projectPath: root, orchestrator: 'copilot-cli', runtime: 'chat' });
-  fixture.agents = [agent]; handlers = new Map();
-  installTestHostEntryUrl();
-  vi.mocked(ipcMain.handle).mockImplementation((channel: string, handler: never) => { handlers.set(channel, wrapTestHostHandler(handler)); });
-  registerAgentSettingsHandlers();
+  fixture.agents = [agent];
 }
 
 function closeMcpFixture(current: CheckpointFixtureLifetime, resources: McpFixtureResources): Promise<void> {
-  resources.closing = true;
-  for (const release of resources.releases) release();
   return current.close(stopAllChatAgents, () => {
     clearChatDrivers(); clearChatRuntimes();
     if (resources.agentId) {
@@ -184,16 +171,10 @@ afterEach(async () => {
 });
 afterAll(() => { lifetime.current?.assertRetired(); });
 
-async function save(content: string) { return handlers.get(IPC.AGENT.WRITE_MCP_RAW_JSON)!({}, cwd, content, root, agent.id); }
-function gatedSave() {
-  const resources = lifetime.resources;
-  if (!resources) throw new Error('MCP launch fixture resources are missing');
-  let release!: () => void;
-  const wait = new Promise<void>((resolve) => { release = resolve; });
-  resources.releases.push(release);
-  if (resources.closing) release();
-  vi.mocked(peekDurableConfigs).mockImplementationOnce(async () => { await wait; return fixture.agents; });
-  return { release, saving: owner().observeDirect(save(raw({ local: { command: 'never' } }))) };
+/** What a person's edit of the agent's own MCP file leaves on disk. */
+async function save(content: string) {
+  await fs.mkdir(path.dirname(localPath), { recursive: true });
+  await fs.writeFile(localPath, content);
 }
 async function start(options: { resume?: boolean; sessionId?: string; orchestrator?: OrchestratorProvider['id']; beforeCreate?: (runtime?: AgentRuntime) => void } = {}) {
   // No explicit legacy selection: exercise the standard Copilot SDK adapter.
@@ -206,14 +187,13 @@ async function start(options: { resume?: boolean; sessionId?: string; orchestrat
   return driver.last.startOptions!.mcpServers;
 }
 
-describe('#2849 effective-provider save → chat prepare (no provider/server)', () => {
+describe('#2849 effective-provider file → chat prepare (no provider/server)', () => {
   it('delivers an agent-only Copilot map, preserving project scope, unrelated entries and Claude file', async () => {
     const projectBefore = await fs.readFile(settingsPath, 'utf8');
     const claudeFile = path.join(cwd, '.mcp.json'); const claudeBefore = raw({ otherProvider: { command: 'never-run-claude' } });
     await fs.writeFile(claudeFile, claudeBefore);
     const servers = { 'example-mcp': { type: 'http', url: 'https://example.invalid/mcp' }, unrelated: { command: 'never-run-local' } };
-    expect(await save(raw(servers))).toEqual({ ok: true });
-    expect(await handlers.get(IPC.AGENT.READ_MCP_RAW_JSON)!({}, cwd, root, agent.id)).toBe(raw(servers));
+    await save(raw(servers));
     expect(await start()).toEqual({ ...servers, clubhouse: { command: 'synthetic-live-bridge' } });
     expect(await fs.readFile(settingsPath, 'utf8')).toBe(projectBefore);
     expect(await fs.readFile(claudeFile, 'utf8')).toBe(claudeBefore);
@@ -575,16 +555,16 @@ describe('#2849 effective-provider save → chat prepare (no provider/server)', 
       expect(fixture.starts[fixture.starts.length - 1].resumeNativeSessionId).toBeUndefined();
     });
   });
-  it('saves an agent\'s own MCP file whatever the old Clubhouse Mode setting says (#2901)', async () => {
+  it('uses an agent\'s own MCP file whatever the old Clubhouse Mode setting says (#2901)', async () => {
     agent.clubhouseModeOverride = undefined;
-    expect(await save(raw({ local: { command: 'never' } }))).toEqual({ ok: true });
+    await save(raw({ local: { command: 'never' } }));
     expect(await start()).toEqual({ local: { command: 'never' }, clubhouse: { command: 'synthetic-live-bridge' } });
   });
   it('inherits project defaults only for a missing local file, before injection creates it', async () => {
     expect(await start()).toEqual({ ...projectMap, clubhouse: { command: 'synthetic-live-bridge' } });
   });
   it('keeps a deliberately empty local map empty through prepare', async () => {
-    expect(await save(raw({}))).toEqual({ ok: true });
+    await save(raw({}));
     expect(await start()).toEqual({ clubhouse: { command: 'synthetic-live-bridge' } });
   });
   it.each(['{broken-sensitive-content', raw({ broken: { type: 'socket', url: 'sensitive-url' } }), '{"mcpServers":[]}'])('blocks invalid local bytes without injection/overwrite, and permits deliberate valid repair (%s)', async (content) => {
@@ -592,46 +572,19 @@ describe('#2849 effective-provider save → chat prepare (no provider/server)', 
     await expect(start()).rejects.toThrow(/MCP/);
     expect(await fs.readFile(localPath, 'utf8')).toBe(content);
     expect(injectClubhouseMcp).not.toHaveBeenCalled();
-    expect(await handlers.get(IPC.AGENT.READ_MCP_RAW_JSON)!({}, cwd, root, agent.id)).toBe(content);
-    expect(await save(raw({ repaired: { command: 'never-run-repaired' } }))).toEqual({ ok: true });
+    await save(raw({ repaired: { command: 'never-run-repaired' } }));
     expect(await start()).toHaveProperty('repaired');
   });
   it('cannot shadow the live bridge with a configured one of the same name', async () => {
     await save(raw({ clubhouse: { command: 'stale-do-not-run' }, custom: { command: 'never' } }));
     expect(await start()).toEqual({ custom: { command: 'never' }, clubhouse: { command: 'synthetic-live-bridge' } });
   });
-  it('reserves Save before its first await against provider changes, starts and remaps', async () => {
-    const { release, saving } = gatedSave();
-    await preservingFailure(async () => {
-      await expect(withAgentActivity(agent.id, async () => {})).rejects.toMatchObject({ code: 'agent_transition_busy' });
-      await expect(withAgentTransition(agent.id, async () => {})).rejects.toMatchObject({ code: 'agent_transition_busy' });
-      release(); expect(await saving).toEqual({ ok: true });
-      await expect(withAgentActivity(agent.id, async () => 'available')).resolves.toBe('available');
-    }, async () => { release(); await saving; });
-  });
-  it('releases and awaits owned Save after either reservation assertion fails', async () => {
-    for (const failedCheck of ['activity', 'transition']) {
-      const { release, saving } = gatedSave();
-      const failure = new Error(`Injected ${failedCheck} assertion failure`);
-      await expect(preservingFailure(async () => {
-        expect(owner().evidence().teardown.directPending).toBeGreaterThan(0);
-        await expect(withAgentActivity(agent.id, async () => {})).rejects.toMatchObject({ code: 'agent_transition_busy' });
-        if (failedCheck === 'activity') throw failure;
-        await expect(withAgentTransition(agent.id, async () => {})).rejects.toMatchObject({ code: 'agent_transition_busy' });
-        throw failure;
-      }, async () => { release(); await saving; })).rejects.toBe(failure);
-      expect(await saving).toEqual({ ok: true });
-      expect(await fs.readFile(localPath, 'utf8')).toBe(raw({ local: { command: 'never' } }));
-      await expect(withAgentActivity(agent.id, async () => 'available')).resolves.toBe('available');
-      await expect(withAgentTransition(agent.id, async () => 'available')).resolves.toBe('available');
-    }
-  });
   it('retires failed or late raw MCP setup without using the previous root or agent identity', async () => {
     const previousRoot = root;
     const previousAgentId = agent.id;
     const previous = path.join(previousRoot, 'previous-owner.txt');
     await fs.writeFile(previous, 'preserve previous fixture\n');
-    const failedResources: McpFixtureResources = { directories: [], releases: [], closing: false };
+    const failedResources: McpFixtureResources = { directories: [] };
     const failedOwner = new CheckpointFixtureLifetime();
     const failure = new Error('Injected settings write failure before agent assignment');
     const failingWrite = vi.spyOn(fs, 'writeFile').mockRejectedValueOnce(failure);
@@ -651,7 +604,7 @@ describe('#2849 effective-provider save → chat prepare (no provider/server)', 
     });
 
     const current = new CheckpointFixtureLifetime();
-    const resources: McpFixtureResources = { directories: [], releases: [], closing: false };
+    const resources: McpFixtureResources = { directories: [] };
     let release!: () => void;
     let entered!: () => void;
     let directory: string | undefined;
@@ -687,27 +640,6 @@ describe('#2849 effective-provider save → chat prepare (no provider/server)', 
       try { await (closing ?? closeMcpFixture(current, resources)); }
       finally { spy.mockRestore(); }
     });
-  });
-  it.each(['provider', 'folder'])('revalidates an external %s change immediately before file write', async (change) => {
-    let reads = 0;
-    vi.mocked(peekDurableConfigs).mockImplementation(async () => {
-      if (++reads === 2) {
-        if (change === 'provider') agent.orchestrator = 'claude-code';
-        else agent.worktreePath = root;
-      }
-      return fixture.agents;
-    });
-    await expect(save(raw({ local: { command: 'never' } }))).rejects.toThrow(/changed|do not match/);
-    await expect(fs.readFile(localPath)).rejects.toMatchObject({ code: 'ENOENT' });
-    await expect(fs.readFile(path.join(cwd, '.mcp.json'))).rejects.toMatchObject({ code: 'ENOENT' });
-  });
-  it('checks agent/project/worktree identity and requires identity for shared folders', async () => {
-    const write = handlers.get(IPC.AGENT.WRITE_MCP_RAW_JSON)!;
-    await expect(write({}, root, raw({}), root, agent.id)).rejects.toThrow('do not match');
-    await expect(write({}, cwd, raw({}), root, 'other-agent')).rejects.toThrow('do not match');
-    fixture.agents.push({ ...agent, id: 'shared-agent', orchestrator: 'claude-code' });
-    await expect(write({}, cwd, raw({}), root)).rejects.toThrow('shared');
-    expect(await save(raw({}))).toEqual({ ok: true });
   });
   it('starts without project servers when inherited canonical JSON is not JSON, with a notice, leaving project settings as they are (D10)', async () => {
     const bytes = JSON.stringify({ agentDefaults: { mcpJson: '{invalid-canonical-secret' } });

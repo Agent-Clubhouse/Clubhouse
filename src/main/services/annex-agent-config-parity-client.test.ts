@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  deleteRemoteSkill,
   readRemoteMcpServers,
   readRemoteProjectConfigBreakdown,
   removeRemotePluginInjectionItem,
@@ -20,20 +19,6 @@ describe('remote agent config parity controller client (#4667 PR 2)', () => {
       method: 'GET',
       path: '/api/v1/projects/p1/agents/a1/mcp-servers',
     }));
-  });
-
-  it('deletes a skill on the host and refuses path traversal names before transport', async () => {
-    const transport = reply(200, { version: 1, projectId: 'p1', agentId: 'a1', skillName: 'review', deleted: true });
-    await deleteRemoteSkill(transport, 'sat-fp', 'p1', 'a1', 'review');
-    expect(transport).toHaveBeenCalledWith('sat-fp', expect.objectContaining({
-      method: 'DELETE',
-      path: '/api/v1/projects/p1/agents/a1/skills/review',
-    }));
-
-    const blocked = reply(200, {});
-    await expect(deleteRemoteSkill(blocked, 'sat-fp', 'p1', 'a1', '../escape')).rejects.toThrow('Invalid skill name');
-    await expect(deleteRemoteSkill(blocked, 'sat-fp', 'p1', 'a1', 'a/b')).rejects.toThrow('Invalid skill name');
-    expect(blocked).not.toHaveBeenCalled();
   });
 
   it('reads project config breakdown with knownPluginId query params', async () => {

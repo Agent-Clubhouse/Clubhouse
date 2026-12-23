@@ -4,10 +4,8 @@ import * as fsp from 'fs/promises';
 import * as syncFs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-const fixture = vi.hoisted(() => ({ home: '', running: false, beforeAudit: undefined as undefined | (() => Promise<void>), handlers: new Map<string, (...args: unknown[]) => unknown>(), deny: vi.fn(() => { throw new Error('External operation outside native-setting fixture'); }) }));
+const fixture = vi.hoisted(() => ({ home: '', running: false, beforeAudit: undefined as undefined | (() => Promise<void>), deny: vi.fn(() => { throw new Error('External operation outside native-setting fixture'); }) }));
 vi.mock('electron', () => ({
-  BrowserWindow: { fromWebContents: vi.fn(() => ({ isDestroyed: () => false })) },
-  ipcMain: { handle: (name: string, handler: (...args: unknown[]) => unknown) => fixture.handlers.set(name, handler) },
   app: { getPath: () => fixture.home, isPackaged: false, on: vi.fn(), once: vi.fn() },
 }));
 vi.mock('child_process', () => ({ exec: fixture.deny, execSync: fixture.deny, execFile: fixture.deny, execFileSync: fixture.deny, spawn: fixture.deny }));
@@ -23,22 +21,17 @@ vi.mock('../services/managed-agents/changed-notice', () => ({ noteManagedSetting
 vi.mock('../services/managed-agents', () => ({ managedAgents: fixture.deny }));
 vi.mock('../services/agent-grants-service', () => ({ applyTemplateGrants: fixture.deny }));
 
-vi.mock('../services/agent-settings-service', () => ({ readClaudeMd: fixture.deny, writeClaudeMd: fixture.deny, readProjectAgentDefaults: vi.fn() }));
+vi.mock('../services/agent-settings-service', () => ({ readProjectAgentDefaults: vi.fn() }));
 vi.mock('../services/config-provenance-service', () => ({ getProjectConfigBreakdown: fixture.deny, removePluginInjectionItem: fixture.deny, saveProjectUserDefaults: fixture.deny }));
 vi.mock('../services/plugin-parts', () => ({ setPluginManagedParts: fixture.deny, readPluginManagedParts: fixture.deny }));
-import { registerAgentSettingsHandlers } from './agent-settings-handlers';
-import { installTestHostEntryUrl, TEST_HOST_ENTRY_URL } from './__test-utils__/mock-host-event';
-import { IPC } from '../../shared/ipc-channels';
 import { registerBuiltinProviders } from '../orchestrators';
-import { clearAgentConfigCache, getDurableConfig } from '../services/agent-config';
-import { resolveOrchestrator } from '../services/agent-system';
+import { clearAgentConfigCache } from '../services/agent-config';
 import { captureAgentInstructionsTarget } from '../services/agent-instructions-target';
 import { captureAgentInstructionsFile, createAnnexAgentInstructions } from '../services/annex-agent-instructions-host';
 import { getProvider } from '../orchestrators';
 import { sendPrivateJson } from '../services/annex-private-read';
 import { HumanPairingLifetimes } from '../services/annex-human-pairing';
 import type { AnnexPeer } from '../../shared/types';
-import { auditChanged } from '../services/settings-audit';
 let root: string, worktree: string, primary: string, row: Record<string, unknown>;
 const hosts: ReturnType<typeof createAnnexAgentInstructions>[] = [];
 beforeEach(async () => {
@@ -49,47 +42,9 @@ beforeEach(async () => {
   await fsp.writeFile(primary, JSON.stringify([row]));
   await fsp.writeFile(path.join(fixture.home, '.clubhouse-dev', 'projects.json'), JSON.stringify({ version: 1, projects: [{ id: 'project', name: 'Project', path: root, orchestrator: 'claude-code', addedAt: '2026-01-01T00:00:00.000Z' }] }));
   await fsp.writeFile(path.join(worktree, 'AGENTS.md'), 'Codex custom text'); await fsp.writeFile(path.join(worktree, 'CLAUDE.md'), 'Claude custom text');
-  fixture.running = false; fixture.beforeAudit = undefined; fixture.handlers.clear(); clearAgentConfigCache(); installTestHostEntryUrl(); registerBuiltinProviders(); registerAgentSettingsHandlers();
+  fixture.running = false; fixture.beforeAudit = undefined; clearAgentConfigCache(); registerBuiltinProviders();
 });
 afterEach(async () => { for (const host of hosts.splice(0)) host.operations.close(); clearAgentConfigCache(); await fsp.rm(fixture.home, { recursive: true, force: true }); expect(fixture.deny).not.toHaveBeenCalled(); });
-const mainFrame = { processId: 1, routingId: 1, url: TEST_HOST_ENTRY_URL };
-const sender = { isDestroyed: () => false, getType: () => 'window', mainFrame, on: vi.fn(), once: vi.fn() };
-const event = { sender, senderFrame: mainFrame };
-const tokens = new Map<string, string>();
-const read = async (folder = worktree) => {
-  const view = await fixture.handlers.get(IPC.AGENT.READ_INSTRUCTIONS)!(event, folder, root, 'selected') as { text: string; token: string };
-  tokens.set(folder, view.token); return view.text;
-};
-const save = async (text = 'Human edit', folder = worktree) => {
-  const result = await fixture.handlers.get(IPC.AGENT.SAVE_INSTRUCTIONS)!(event, tokens.get(folder), text);
-  expect(result).toMatchObject({ status: 'saved' }); return result;
-};
-it('protects folder and Dispatcher saves without an agentId, and rejects another document', async () => {
-  const view = await fixture.handlers.get(IPC.AGENT.READ_INSTRUCTIONS)!(event, worktree, root) as { token: string; text: string };
-  expect(view.text).toBe('Claude custom text');
-  const otherFrame = { processId: 1, routingId: 2, url: TEST_HOST_ENTRY_URL };
-  const other = { sender: { ...sender, mainFrame: otherFrame }, senderFrame: otherFrame };
-  expect(await fixture.handlers.get(IPC.AGENT.SAVE_INSTRUCTIONS)!(other, view.token, 'NEVER')).toEqual({ status: 'read_retired' });
-  expect(await fixture.handlers.get(IPC.AGENT.SAVE_INSTRUCTIONS)!(event, view.token, 'Dispatcher edit')).toMatchObject({ status: 'saved' });
-  expect(await fsp.readFile(path.join(worktree, 'CLAUDE.md'), 'utf8')).toBe('Dispatcher edit');
-});
-it('retires the local read when its document navigates', async () => {
-  await read();
-  const callback = sender.on.mock.calls.filter(([name]) => name === 'did-start-navigation').slice(-1)[0][1];
-  callback();
-  expect(await fixture.handlers.get(IPC.AGENT.SAVE_INSTRUCTIONS)!(event, tokens.get(worktree), 'NEVER')).toEqual({ status: 'read_retired' });
-  expect(await fsp.readFile(path.join(worktree, 'AGENTS.md'), 'utf8')).toBe('Codex custom text');
-});
-it('the actual local IPC uses selected Codex instead of the project default and leaves Claude bytes alone', async () => {
-  const write = vi.spyOn(getProvider('codex-cli')!, 'writeInstructions');
-  await getDurableConfig(root, 'selected');
-  expect(await read()).toBe('Codex custom text'); await save();
-  expect(resolveOrchestrator).toHaveBeenCalledWith(root, 'codex-cli');
-  expect(write).not.toHaveBeenCalled(); // The editor now uses the shared strict writer.
-  expect(auditChanged).toHaveBeenCalledWith('agent', 'agent.instructions', 'private-project-target');
-  expect(await fsp.readFile(path.join(worktree, 'AGENTS.md'), 'utf8')).toBe('Human edit');
-  expect(await fsp.readFile(path.join(worktree, 'CLAUDE.md'), 'utf8')).toBe('Claude custom text');
-});
 it.each(['provider', 'incarnation', 'root', 'managed', 'running'])('remote replacement refuses %s drift after actual audit await before any instruction mutation', async kind => {
   const source = await captureAgentInstructionsFile(root, 'selected', () => {});
   fixture.beforeAudit = async () => {
@@ -106,23 +61,10 @@ it.each(['provider', 'incarnation', 'root', 'managed', 'running'])('remote repla
   expect(await fsp.readFile(path.join(worktree, 'CLAUDE.md'), 'utf8')).toBe('Claude custom text');
   expect((await fsp.readdir(worktree)).sort()).toEqual(['AGENTS.md', 'CLAUDE.md']);
 });
-it('local selection chooses only the provider filename and preserves the legacy supplied folder', async () => {
-  await fsp.writeFile(path.join(root, 'AGENTS.md'), 'Local project-folder text');
-  expect(await read(root)).toBe('Local project-folder text'); await save('Explicit local folder edit', root);
-  expect(await fsp.readFile(path.join(root, 'AGENTS.md'), 'utf8')).toBe('Explicit local folder edit');
-  expect(await fsp.readFile(path.join(worktree, 'AGENTS.md'), 'utf8')).toBe('Codex custom text');
-});
 it.each([false, true])('uses and declares a shared project root with an explicit saved root=%s', async explicit => {
   if (explicit) row.worktreePath = root; else delete row.worktreePath; await fsp.writeFile(primary, JSON.stringify([row])); await fsp.writeFile(path.join(root, 'AGENTS.md'), 'Shared text');
   const target = await captureAgentInstructionsTarget(root, 'selected', root);
   try { expect(target.scope).toBe('shared-project-root'); } finally { await target.close(); }
-  expect(await read(root)).toBe('Shared text'); await save('Shared human edit', root);
-  expect(await fsp.readFile(path.join(root, 'AGENTS.md'), 'utf8')).toBe('Shared human edit');
-});
-it('preserves local explicit creation on the selected provider without touching another provider file', async () => {
-  await fsp.unlink(path.join(worktree, 'AGENTS.md')); expect(await read()).toBe(''); await save('New Codex file');
-  expect(await fsp.readFile(path.join(worktree, 'AGENTS.md'), 'utf8')).toBe('New Codex file');
-  expect(await fsp.readFile(path.join(worktree, 'CLAUDE.md'), 'utf8')).toBe('Claude custom text');
 });
 
 it('remote capture refuses an ambiguous saved managed marker instead of treating it as ordinary ownership', async () => {
@@ -234,33 +176,17 @@ it.each(['', null, 'relative-folder', 42])('remote capture refuses malformed sav
   expect(await fsp.readFile(path.join(root, 'AGENTS.md'), 'utf8')).toBe('Shared root must remain untouched');
 });
 
-it.skipIf(process.platform === 'win32')('local Claude override follows CLAUDE.md -> AGENTS.md for read/save and preserves the link', async () => {
+it.skipIf(process.platform === 'win32')('refuses CLAUDE.md that is a link, and leaves the link and its target alone', async () => {
   row.orchestrator = 'claude-code'; await fsp.writeFile(primary, JSON.stringify([row]));
   const file = path.join(worktree, 'CLAUDE.md'); await fsp.unlink(file); await fsp.symlink('AGENTS.md', file, 'file');
-  const before = await fsp.lstat(file);
-  const readProvider = vi.spyOn(getProvider('claude-code')!, 'readInstructions'), writeProvider = vi.spyOn(getProvider('claude-code')!, 'writeInstructions');
   await expect(captureAgentInstructionsFile(root, 'selected', () => {})).rejects.toThrow();
-  expect(await read()).toBe('Codex custom text'); await save('Human linked file edit');
-  expect(resolveOrchestrator).toHaveBeenCalledWith(root, 'claude-code');
-  expect(readProvider).not.toHaveBeenCalled(); expect(writeProvider).not.toHaveBeenCalled(); // Paired capture and strict target writer.
-  expect(await fsp.readFile(path.join(worktree, 'AGENTS.md'), 'utf8')).toBe('Human linked file edit');
-  expect((await fsp.lstat(file)).isSymbolicLink()).toBe(true); expect((await fsp.lstat(file)).ino).toBe(before.ino); expect(await fsp.readlink(file)).toBe('AGENTS.md');
+  expect(await fsp.readlink(file)).toBe('AGENTS.md');
+  expect(await fsp.readFile(path.join(worktree, 'AGENTS.md'), 'utf8')).toBe('Codex custom text');
 });
-it.each(['non-utf8', 'large'] as const)('local provider retains legacy %s read/write while remote strict capture refuses it', async kind => {
+it.each(['non-utf8', 'large'] as const)('refuses a %s file', async kind => {
   const bytes = kind === 'non-utf8' ? Buffer.from([0xff, 0x61]) : Buffer.alloc(2 * 1024 * 1024 + 1, 0x61);
   await fsp.writeFile(path.join(worktree, 'AGENTS.md'), bytes);
   await expect(captureAgentInstructionsFile(root, 'selected', () => {})).rejects.toThrow();
-  expect(await read()).toBe(bytes.toString('utf8')); await save('Literal local replacement');
-  expect(await fsp.readFile(path.join(worktree, 'AGENTS.md'), 'utf8')).toBe('Literal local replacement');
-});
-it('local native provider resolution has no display-provider or strict registration prerequisite', async () => {
-  delete row.orchestrator; delete row.createdAt; row.creation = { state: 'creating' }; await fsp.writeFile(primary, JSON.stringify([row]));
-  await fsp.writeFile(path.join(fixture.home, '.clubhouse-dev', 'projects.json'), 'unreadable display registry');
-  vi.mocked(resolveOrchestrator).mockImplementation(async () => getProvider('codex-cli')!);
-  expect(await read()).toBe('Codex custom text'); await save('Local pending-registration edit');
-  expect(resolveOrchestrator).toHaveBeenCalledWith(root);
-  expect(await fsp.readFile(path.join(worktree, 'AGENTS.md'), 'utf8')).toBe('Local pending-registration edit');
-  expect(await fsp.readFile(path.join(worktree, 'CLAUDE.md'), 'utf8')).toBe('Claude custom text');
 });
 
 const target = { projectId: 'project', agentId: 'selected' };
