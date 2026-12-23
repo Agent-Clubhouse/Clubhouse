@@ -314,7 +314,8 @@ This review lists every component in `HelpersSettingsView.tsx` and
   orchestrator is gone. Remove and Clear all ask first, then remove those
   records. They are local only. A helper deleted a week ago, or whose
   orchestrator is deleted, is archived without asking: its record moves from
-  `agents.json` to `.clubhouse/.local/deleted-helpers.jsonl`.
+  `agents.json` to `.clubhouse/.local/deleted-helpers.jsonl`. Its chat is
+  compressed 30 days after the deletion and removed after 90.
 - The Orchestration section (`OrchestrationIntro.tsx`, rendered at the top of
   both `HelpersSettingsView` and `RemoteHelpersSettingsView`) explains that
   orchestration is turned on in each agent's own Helpers page (with its

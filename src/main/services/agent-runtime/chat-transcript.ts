@@ -164,7 +164,7 @@ async function writeDurable(file: string, content: string): Promise<void> {
   } finally { await handle.close(); }
 }
 /** Flushes a directory's entries to disk. POSIX only: Windows can't open a directory to sync it. */
-async function syncDirectory(dir: string): Promise<void> {
+export async function syncDirectory(dir: string): Promise<void> {
   if (process.platform === 'win32') return;
   try {
     const handle = await fsp.open(dir, 'r');
@@ -571,6 +571,34 @@ export async function removeAgentTranscripts(agentId: string): Promise<void> {
 export function removeOrphanTranscripts(agentId: string): Promise<boolean> {
   const dir = sessionDir(agentId);
   return serialized(dir, async () => !states.has(dir) && removeFromRoot(dir, 'folder'));
+}
+
+/**
+ * Removes the transcripts of an agent that is gone once `keep` has kept them
+ * elsewhere: it gets the agent's folder and its legacy log, those that are
+ * there. Left alone, and false, when this run has used them, when they aren't
+ * ordinary files, or when `keep` says no; also when it throws, which this does too.
+ */
+export function moveAgentTranscripts(agentId: string, keep: (folder: string | undefined, legacyLog: string | undefined) => Promise<boolean>): Promise<boolean> {
+  const dir = sessionDir(agentId);
+  const legacy = transcriptPath(agentId);
+  return serialized(dir, async () => {
+    if (states.has(dir) || !await isRemovableAgentFolder(agentId) || path.basename(legacy) !== `${agentId}.jsonl`) return false;
+    const there = async (target: string) => {
+      try {
+        return await fsp.lstat(target);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; // telemetry-exempt: it has none.
+        throw error;
+      }
+    };
+    const folder = await there(dir), log = await there(legacy);
+    if (log && !log.isFile()) return false;
+    if (!await keep(folder && dir, log && legacy)) return false;
+    // A later read must not make an empty chat in its place.
+    removedDirs.add(dir);
+    return await removeFromRoot(dir, 'folder') && await removeFromRoot(legacy, 'file');
+  });
 }
 
 export interface ReadTranscriptOptions {

@@ -551,7 +551,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/main/services/annex-helper-settings.ts","sha256":"b155f41a406dad82f18416a715cce681f61a03b367e8cc2f7789efe936b7600a"},
     {"file":"src/main/services/mobile-helper-routing.ts","sha256":"8797a686932dd450316c83b48385d7c8ab35a90fc3df8b5e164c93021a9f13e8"},
     {"file":"src/main/services/clubhouse-mcp/tools/helper-preset-tools.ts","sha256":"47e4d9c8808ef5183fe36fb57371d51dcd44916676f6c513a5899b420f8b3adb"},
-    {"file":"src/main/services/disposed-helper-cleanup.ts","sha256":"f1f91936ba20280f54b01b954508a6c4436885ee13b94e6502e67143b54356ef"},
+    {"file":"src/main/services/disposed-helper-cleanup.ts","sha256":"98add38b016750811fc3feaeb581d313810267b90cfc95e0fa835653c530bf3d"},
     {"file":"src/main/services/agent-provider-control.ts","sha256":"cf312c50bb5e11b270668d6de65a5ce05634cc2da68cec30ea0d28e8bdab6a14"},
     {"file":"src/main/services/orchestration-policy.ts","sha256":"2f4c93ed5d9e1a05e3bff22ff0ef3330e3bd4989fd715f8412cd8ddd7aa9b236"},
     {"file":"src/main/services/dispatcher/dispatcher-settings.ts","sha256":"7bbf02456d0524df3f4be06cc5900c10d2339f37c2d9e19ed0fcbd3da8bee67b"},

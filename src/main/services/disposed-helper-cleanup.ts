@@ -27,11 +27,12 @@ import { activeAgentLinks } from '../../shared/connection-grants';
 import { errorText } from '../../shared/error-text';
 import type { DurableAgentConfig } from '../../shared/types';
 import * as agentConfig from './agent-config';
+import { retainArchivedChats } from './agent-runtime/chat-transcript-retention';
 import { onAppEvent } from './app-event-bus';
 import { forgetConnectionAgent, forgetConnectionAgents } from './connection-grants';
 import { listAllConnectionDirections } from './connection-grants-store';
 import { getDispatcherHelpersPath } from './dispatcher/dispatcher-paths';
-import { archivableHelpers, archiveHelpers, neededByLiveAgents } from './disposed-helper-archive';
+import { archivableHelpers, archiveHelpers, neededByLiveAgents, readHelperArchive } from './disposed-helper-archive';
 import { pathExists } from './fs-utils';
 import { appLog } from './log-service';
 import * as projectStore from './project-store';
@@ -142,8 +143,8 @@ async function removeDisposedHelpersOfInner(projectPath: string, orchestratorId:
 
 /**
  * Archive every disposed helper whose orchestrator is gone, as far as can be
- * told: no parent at all, or a parent missing from its registered, readable
- * project. Repeats until none is left, for helpers of a removed helper.
+ * told: no parent at all, or a parent missing from its registered project,
+ * read completely. Repeats until none is left, for helpers of a removed helper.
  * `complete` is false when the project list or a project couldn't be read.
  */
 export async function removeOrphanedDisposedHelpers(): Promise<{ removed: number; complete: boolean }> {
@@ -243,6 +244,39 @@ export async function archiveOldDisposedHelpers(now = Date.now()): Promise<numbe
   return archived;
 }
 
+/** Every agent id any project or the Dispatcher lists, or what can't be read completely. */
+async function everyListedId(): Promise<{ ids: Set<string>; projectPaths: string[] } | { unreadable: string[] }> {
+  const { rows, listFailed } = await readStores();
+  if (listFailed) return { unreadable: ['the project list'] };
+  const unreadable = rows.filter((row) => !row.complete).map((row) => row.projectPath);
+  if (unreadable.length) return { unreadable };
+  return { ids: new Set(rows.flatMap((row) => row.agents.map((agent) => agent.id))), projectPaths: rows.map((row) => row.projectPath) };
+}
+
+/**
+ * Compress the chats of archived helpers after a month and delete them after
+ * three (chat-transcript-retention.ts). An id that is in an agents.json again,
+ * as after a restored backup, is left out. Chats are saved by agent id alone,
+ * and a copy of a project's folder can hold the same agent, not deleted there.
+ * So nothing happens unless every project and archive can be read completely.
+ */
+export async function retainDisposedHelperChats(): Promise<void> {
+  const skip = (reason: string, meta: Record<string, unknown> = {}) => appLog('core:agent-config', 'info', 'Left the chats of deleted helpers as they are for now', { meta: { reason, ...meta } });
+  const listed = await everyListedId();
+  if ('unreadable' in listed) return skip('a project can’t be read', { unreadable: listed.unreadable });
+  const helpers = new Map<string, number>();
+  for (const projectPath of listed.projectPaths) {
+    const { entries, whole } = await readHelperArchive(projectPath);
+    if (!whole) return skip('an archive of deleted helpers is damaged', { projectPath });
+    // Archived twice (again after a restored backup): the later deletion counts, and an unreadable one is never due.
+    for (const { agent } of entries) if (!listed.ids.has(agent.id)) helpers.set(agent.id, Math.max(helpers.get(agent.id) ?? 0, Date.parse(agent.disposedAt ?? '')));
+  }
+  await retainArchivedChats(helpers, async (agentId) => {
+    const now = await everyListedId();
+    return 'ids' in now && !now.ids.has(agentId);
+  });
+}
+
 /** Long enough for startup to settle and the connection store to be loaded. */
 const FIRST_PASS_DELAY_MS = 2 * 60_000;
 const PASS_INTERVAL_MS = 24 * 60 * 60_000;
@@ -262,13 +296,16 @@ export function startDisposedHelperCleanup(): () => void {
   const passIn = (delay: number) => {
     timer = setTimeout(() => {
       passIn(PASS_INTERVAL_MS);
+      const stopped = (err: unknown) => {
+        // telemetry-exempt: logged; the next pass tries again.
+        appLog('core:agent-config', 'warn', 'The daily pass over deleted helpers stopped', { meta: { error: errorText(err) } });
+      };
       chain = chain.then(async () => {
         await endDisposedHelperConnections();
         await archiveOldDisposedHelpers();
-      }).catch((err) => {
-        // telemetry-exempt: logged; the next pass tries again.
-        appLog('core:agent-config', 'warn', 'The daily pass over deleted helpers stopped', { meta: { error: errorText(err) } });
-      });
+      }).catch(stopped);
+      // Beside the chain: a first run takes minutes, and a deletion shouldn't wait for it.
+      void chain.then(retainDisposedHelperChats).catch(stopped);
     }, delay);
     timer.unref();
   };
