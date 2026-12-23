@@ -2232,6 +2232,10 @@ export function receiveAgentCall(senderMachine: string, raw: unknown, now = Date
             result = await remoteCallers.run(caller, () => dispatcher
               ? dispatcher.receive({ origin: { machineId: machine, machineName: caller.machineName, agentId: body.from.agentId, agentName: body.from.name }, targetId: to.agentId, deliveryId: body.callId, cause: caller.context, tool: body.tool, args: body.args })
               : run!(body.tool, to.agentId, callerId, body.args));
+            // A read changes nothing, so what it found can still be kept back when the connection ended meanwhile (#4598).
+            if (!dispatcher && isReadTool(body.tool) && !remoteDirectionPermits(connectionAuthority(from, { agentId: to.agentId }), body.tool)) {
+              result = { ...textResult('The connection was revoked while this call ran.', true), annexDelivery: { state: 'refused', reason: 'authorization_revoked' } };
+            }
           }
           catch (err) {
             tel.exception(Object.assign(new Error('annex_delivery_receiver_tool_failed'), { stack: undefined }), { origin: 'main', handled: true });

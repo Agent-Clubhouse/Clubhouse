@@ -9,15 +9,23 @@
  * Both only act on what they can see. A project that can't be read, or a
  * parent project that isn't registered, counts as still holding the
  * orchestrator, and those rows stay for Settings' Remove and Clear all.
+ *
+ * A disposed helper keeps no connection either (#4598): its links end with the
+ * disposal, and a pass after each start ends the ones an earlier version, a
+ * crash or a failed write left on.
  */
 
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { app } from 'electron';
 import { isDisposedAgent } from '../../shared/agent-helpers';
+import { activeAgentLinks } from '../../shared/connection-grants';
+import { errorText } from '../../shared/error-text';
 import type { DeleteResult, DurableAgentConfig } from '../../shared/types';
 import * as agentConfig from './agent-config';
 import { onAppEvent } from './app-event-bus';
+import { forgetConnectionAgent, forgetConnectionAgents } from './connection-grants';
+import { listAllConnectionDirections } from './connection-grants-store';
 import { appLog } from './log-service';
 import * as projectStore from './project-store';
 
@@ -168,9 +176,32 @@ export async function removeOrphanedDisposedHelpersOnce(): Promise<void> {
   if (complete) await fsp.writeFile(done, JSON.stringify({ cleanedAt: new Date().toISOString() }), 'utf-8');
 }
 
+/**
+ * End the connections disposed helpers still have, so no other computer keeps a
+ * way to them, and drop what is saved for them here. Returns how many helpers had any.
+ */
+export async function endDisposedHelperConnections(): Promise<number> {
+  const connected = new Set<string>();
+  for (const d of listAllConnectionDirections()) {
+    // One with another computer stays saved once it is off, so that computer hears of it.
+    if ((d.from.machineId || d.to.machineId) && !d.link && !d.cardLink && !activeAgentLinks(d).length) continue;
+    for (const end of [d.from, d.to]) if (!end.machineId) connected.add(end.agentId);
+  }
+  if (!connected.size) return 0;
+  const agents = (await readProjects()).rows.flatMap((row) => row.agents);
+  const ended = agents.filter((config) => isDisposedAgent(config) && connected.has(config.id)).map((config) => config.id);
+  if (!ended.length) return 0;
+  await forgetConnectionAgents(ended);
+  appLog('core:agent-config', 'info', 'Ended the connections of deleted helpers', { meta: { helpers: ended.length } });
+  return ended.length;
+}
+
+/** Long enough for startup to settle and the connection store to be loaded. */
+const CONNECTION_PASS_DELAY_MS = 2 * 60_000;
+
 let stop: (() => void) | null = null;
 
-/** Remove a deleted orchestrator's disposed helpers from here on. `agent.deleted` also fires for a helper being disposed; its row is still there, so nothing happens. */
+/** End a helper's connections when it is disposed, and remove a deleted orchestrator's disposed helpers, from here on. `agent.deleted` also fires for a helper being disposed; its row is still there, so nothing happens. */
 export function startDisposedHelperCleanup(): () => void {
   if (stop) return stop;
   // One at a time, so two deletions can't remove the same row twice.
@@ -179,6 +210,14 @@ export function startDisposedHelperCleanup(): () => void {
     if (event.type !== 'agent.deleted') return;
     chain = chain.then(() => removeDisposedHelpersOf(event.projectPath, event.agentId));
   });
-  stop = () => { unsubscribe(); stop = null; };
+  const removeCleanup = agentConfig.setDisposalCleanup(forgetConnectionAgent);
+  const timer = setTimeout(() => {
+    void endDisposedHelperConnections().catch((err) => {
+      // telemetry-exempt: logged; the next start tries again.
+      appLog('core:agent-config', 'warn', 'Could not end the connections of deleted helpers', { meta: { error: errorText(err) } });
+    });
+  }, CONNECTION_PASS_DELAY_MS);
+  timer.unref();
+  stop = () => { unsubscribe(); removeCleanup(); clearTimeout(timer); stop = null; };
   return stop;
 }

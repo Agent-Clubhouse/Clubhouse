@@ -28,7 +28,7 @@ import { GROUP_PROJECT_TOOL_SUFFIXES } from '../../shared/group-project-permissi
 import type { WriteAuthor } from '../../shared/group-project-network';
 import {
   connectionGrantsWritable, connectionMigrationDone, deniedConnectionTools, fillConnectionTools, getConnectionDirection, listLinkedDirections, onConnectionGrantsChanged,
-  linkConnectionDirections, listConnectionDirections, listAllConnectionDirections, runConnectionMigration, setConnectionLink, setConnectionTools,
+  linkConnectionDirections, listAllConnectionDirections, runConnectionMigration, setConnectionLink, setConnectionTools,
 } from './connection-grants-store';
 import { appLog } from './log-service';
 import { recordConnectionChange } from './grant-telemetry';
@@ -928,10 +928,15 @@ export async function removeUserLink(fromAgentId: string, toAgentId: string, pre
 let notifyRenderer: ((from: string, to: string, disabledTools: string[]) => void) | null = null;
 
 /** An agent was deleted: its directions go, and nothing binds them again. */
-export async function forgetConnectionAgent(agentId: string): Promise<void> {
+export const forgetConnectionAgent = (agentId: string): Promise<void> => forgetConnectionAgents([agentId]);
+
+/** The same for many, whose directions between agents here all go in one write. */
+export async function forgetConnectionAgents(agentIds: readonly string[]): Promise<void> {
+  const gone = new Set(agentIds);
   // A link with an agent on another machine is turned off, not dropped, so that machine hears of it (#3064).
-  for (const d of listConnectionDirections(agentId)) {
-    if (!((!d.from.machineId && d.from.agentId === agentId) || (!d.to.machineId && d.to.agentId === agentId))) continue;
+  for (const d of listAllConnectionDirections()) {
+    const agentId = [d.from, d.to].find((end) => !end.machineId && gone.has(end.agentId))?.agentId;
+    if (agentId === undefined) continue;
     if (d.cardLink && (d.from.machineId || d.to.machineId)) await removeCardDirection(d.from, d.to);
     if (activeAgentLinks(d).length) await removeAgentNetworkSources(d.from, d.to, { byUser: false });
     if ((d.from.machineId || d.to.machineId) && d.link) {
@@ -941,8 +946,8 @@ export async function forgetConnectionAgent(agentId: string): Promise<void> {
       });
     }
   }
-  await removeConnectionDirections(agentId, { keepOtherMachines: true }).catch((err) => {
-    appLog('core:mcp', 'warn', 'Could not drop a deleted agent\u2019s connection permissions', { meta: { agentId, error: errorText(err) } });
+  await removeConnectionDirections(agentIds, { keepOtherMachines: true }).catch((err) => {
+    appLog('core:mcp', 'warn', 'Could not drop a deleted agent\u2019s connection permissions', { meta: { agentId: agentIds[0], agents: agentIds.length, error: errorText(err) } });
   });
 }
 
