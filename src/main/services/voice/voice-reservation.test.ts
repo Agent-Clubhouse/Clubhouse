@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
-vi.mock('./voice-backends', () => ({ selectedVoice: () => 'bright', selectedVoiceBackend: () => { throw new Error('test backend required'); }, disclosureContextForBackend: undefined }));
+vi.mock('./voice-backends', () => ({ selectedVoice: () => 'bright', selectedVoiceBackend: () => { throw new Error('test backend required'); }, disclosureContextForBackend: (info: { id: string }) => ({ provider: info.id }) }));
 vi.mock('./voice-credentials', () => ({ isVoiceEnabled: () => true, isVoiceAzureEnabled: () => false }));
 vi.mock('./disclosure', () => ({ isVoiceDisclosureAccepted: () => true, sameVoiceDisclosureContext: () => true }));
 vi.mock('./dispatcher-port', () => ({ createDispatcherPort: () => ({ available: () => true, displayName: () => 'Test', sendCallContextRequest: () => ({ sent: Promise.resolve({ kind: 'unavailable' }), cancel() {} }) }) }));

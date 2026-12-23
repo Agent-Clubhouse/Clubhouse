@@ -174,42 +174,26 @@ export interface VoiceStarted {
   answerSdp: string;
 }
 
-function contextFor(backend: VoiceBackend): VoiceDisclosureContext | undefined {
-  return typeof disclosureContextForBackend === 'function' ? disclosureContextForBackend(backend.info) : undefined;
-}
-
 function providerFlagEnabled(providerId: string): boolean {
-  if (!isVoiceEnabled()) return false;
-  if (providerId === AZURE_VOICE_LIVE_PROVIDER_ID) {
-    return typeof isVoiceAzureEnabled === 'function' ? isVoiceAzureEnabled() : false;
-  }
-  return true;
+  return isVoiceEnabled() && (providerId !== AZURE_VOICE_LIVE_PROVIDER_ID || isVoiceAzureEnabled());
 }
 
 /**
- * Revalidate frozen consent and provider selection across async boundaries.
+ * Refuse a start that was stopped meanwhile, and revalidate frozen consent and provider selection across async boundaries.
  * Changing the provider, endpoint, or notice while a start is in flight must
  * never start a new provider on old consent or complete on invalidated consent.
  */
-function assertConsentStillValid(frozenBackend: VoiceBackend, frozenContext: VoiceDisclosureContext | undefined): void {
+function assertStartStillValid(frozenBackend: VoiceBackend, frozenContext: VoiceDisclosureContext): void {
+  if (cancelStart) throw new VoiceServiceError('cancelled', 'Voice was stopped while it started.');
   if (!backendOverride && !providerFlagEnabled(frozenBackend.info.id)) {
     throw new VoiceServiceError('off', 'Voice is turned off in Dispatcher settings.');
   }
   if (!isVoiceDisclosureAccepted(frozenContext)) {
     throw new VoiceServiceError('disclosure', 'Read and accept how voice works before starting it.');
   }
-  if (!backendOverride && frozenContext) {
-    const currentBackend = selectedVoiceBackend();
-    const currentContext = contextFor(currentBackend);
-    if (
-      currentBackend.info.id !== frozenBackend.info.id
-      || !currentContext
-      || (typeof sameVoiceDisclosureContext === 'function'
-        ? !sameVoiceDisclosureContext(currentContext, frozenContext)
-        : currentContext.noticeHash !== frozenContext.noticeHash || currentContext.intendedHost !== frozenContext.intendedHost)
-    ) {
-      throw new VoiceServiceError('disclosure', 'Voice provider or disclosure changed while starting. Please start again.');
-    }
+  // The context names its provider, so another provider picked meanwhile differs too.
+  if (!backendOverride && !sameVoiceDisclosureContext(disclosureContextForBackend(selectedVoiceBackend().info), frozenContext)) {
+    throw new VoiceServiceError('disclosure', 'Voice provider or disclosure changed while starting. Please start again.');
   }
 }
 
@@ -223,7 +207,7 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
   if (!port.available()) throw new VoiceServiceError('dispatcher_off', 'Turn on the Dispatcher to talk with it.');
   // Freeze backend and disclosure context synchronously before any await.
   const backend = backendOverride ?? selectedVoiceBackend();
-  const frozenContext = contextFor(backend);
+  const frozenContext = disclosureContextForBackend(backend.info);
   if (!isVoiceDisclosureAccepted(frozenContext)) throw new VoiceServiceError('disclosure', 'Read and accept how voice works before starting it.');
   const release = reserveVoiceCall();
   if (!release) throw new VoiceServiceError('busy', 'Voice is already on.');
@@ -234,8 +218,7 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
   try {
     // A call ends any voice test first: never two billed sessions at once.
     await stopVoiceSample();
-    if (cancelStart) throw new VoiceServiceError('cancelled', 'Voice was stopped while it started.');
-    assertConsentStillValid(backend, frozenContext);
+    assertStartStillValid(backend, frozenContext);
     // D2(a): send Dispatcher call context on Azure calls when enabled (covered by Azure's disclosure).
     const includeCallContext = backend.info.id !== AZURE_VOICE_LIVE_PROVIDER_ID || SEND_DISPATCHER_CALL_CONTEXT_TO_AZURE;
     let background = '';
@@ -244,8 +227,7 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
       cancelContext = context.cancel;
       background = await context.background;
       cancelContext = undefined;
-      if (cancelStart) throw new VoiceServiceError('cancelled', 'Voice was stopped while it started.');
-      assertConsentStillValid(backend, frozenContext);
+      assertStartStillValid(backend, frozenContext);
     }
     // Spoken approvals: off unless turned on separately, and only on a backend that supports them.
     // Read once, so the call's instructions and its consent arbiter agree; the gate checks again on every answer.
@@ -275,11 +257,9 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
     const meter = new VoiceUsageMeter(() => { void stopVoiceSession('idle', session.id); }, meterDeps);
     meter.start();
     try {
-      if (cancelStart) throw new VoiceServiceError('cancelled', 'Voice was stopped while it started.');
-      assertConsentStillValid(backend, frozenContext);
+      assertStartStillValid(backend, frozenContext);
       await session.attach();
-      if (cancelStart) throw new VoiceServiceError('cancelled', 'Voice was stopped while it started.');
-      assertConsentStillValid(backend, frozenContext);
+      assertStartStillValid(backend, frozenContext);
     } catch (err) {
       // telemetry-exempt: attach already logged its scrubbed detail; the session is ended and the error passed on.
       await session.close();
