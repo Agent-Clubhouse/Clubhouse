@@ -8,6 +8,7 @@
 import { useState, useCallback, useEffect } from 'react';
 import type { CanvasView, Viewport, Position } from './canvas-types';
 import { screenToCanvas, isViewFullyInRect, snapPosition } from './canvas-operations';
+import { trackWindowDrag } from '../../../utils/window-drag';
 
 export interface SelectionRect {
   startX: number;
@@ -90,12 +91,7 @@ export function useSelectionManager({
       setSelectionRect(null);
     };
 
-    window.addEventListener('mousemove', handleMouseMove);
-    window.addEventListener('mouseup', handleMouseUp);
-    return () => {
-      window.removeEventListener('mousemove', handleMouseMove);
-      window.removeEventListener('mouseup', handleMouseUp);
-    };
+    return trackWindowDrag(handleMouseMove, handleMouseUp);
   }, [selectionRect, viewport, views, onSetSelectedViewIds, containerRef]);
 
   // Multi-drag tracking
@@ -132,12 +128,7 @@ export function useSelectionManager({
       onClearSelection();
     };
 
-    window.addEventListener('mousemove', handleMouseMove);
-    window.addEventListener('mouseup', handleMouseUp);
-    return () => {
-      window.removeEventListener('mousemove', handleMouseMove);
-      window.removeEventListener('mouseup', handleMouseUp);
-    };
+    return trackWindowDrag(handleMouseMove, handleMouseUp);
   }, [multiDrag, viewport.zoom, views, selectedViewIds, onMoveViews, onClearSelection]);
 
   const handleViewDragMove = useCallback((viewId: string, position: Position) => {

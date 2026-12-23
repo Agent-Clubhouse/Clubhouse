@@ -2,7 +2,8 @@ import React, { memo, useCallback, useRef, useState, useEffect, useMemo } from '
 import type { CanvasView, AgentCanvasView as AgentCanvasViewType, AnchorCanvasView as AnchorCanvasViewType, PluginCanvasView as PluginCanvasViewType, Position, Size } from './canvas-types';
 import { InlineRename } from './InlineRename';
 import { ResizeHandles, type ResizeDirection } from './ResizeHandles';
-import { MIN_VIEW_WIDTH, MIN_VIEW_HEIGHT, ANCHOR_HEIGHT } from './canvas-types';
+import { ANCHOR_HEIGHT } from './canvas-types';
+import { resizeByDrag } from './canvas-operations';
 import type { ProjectInfo } from '../../../../shared/plugin-types';
 import { AgentCanvasView } from './AgentCanvasView';
 import type { PluginAPI, CanvasWidgetMetadata } from '../../../../shared/plugin-types';
@@ -19,6 +20,7 @@ import { AGENT_ICON } from './canvas-icons';
 import { cardDot } from './canvas-card-status';
 import { AnchorIcon, CanvasIconButton, CenterIcon, CloseIcon, WireIcon } from './canvas-buttons';
 import { containScrollableWheel, stopPlainWheelPropagation } from '../../../hooks/useWheelContainment';
+import { trackWindowDrag } from '../../../utils/window-drag';
 
 // ── Helpers ─────────────────────────────────────────────────────────
 
@@ -34,7 +36,6 @@ export function buildProjectContext(view: CanvasView, projects: ProjectInfo[]): 
 interface ResizeState {
   size: Size;
   position: Position;
-  direction: ResizeDirection;
 }
 
 export interface CanvasViewComponentProps {
@@ -125,7 +126,7 @@ export const CanvasViewComponent = memo(function CanvasViewComponent({
 
 
   const dragStartRef = useRef({ mouseX: 0, mouseY: 0, startX: 0, startY: 0 });
-  const resizeStartRef = useRef({ mouseX: 0, mouseY: 0, startW: 0, startH: 0, startX: 0, startY: 0, direction: 'se' as ResizeDirection });
+  const resizeStartRef = useRef({ mouseX: 0, mouseY: 0, size: view.size, position: view.position, direction: 'se' as ResizeDirection });
 
   // Refs for stable drag handler closures — avoids effect re-registration on
   // every render which could create a window where the mouseup handler is missing.
@@ -251,12 +252,7 @@ export const CanvasViewComponent = memo(function CanvasViewComponent({
       setDragPos(null);
     };
 
-    window.addEventListener('mousemove', handleMouseMove);
-    window.addEventListener('mouseup', handleMouseUp);
-    return () => {
-      window.removeEventListener('mousemove', handleMouseMove);
-      window.removeEventListener('mouseup', handleMouseUp);
-    };
+    return trackWindowDrag(handleMouseMove, handleMouseUp);
   }, [getZoom, isDragging]);
 
   // ── Resize (multi-directional) ─────────────────────────────────
@@ -269,13 +265,11 @@ export const CanvasViewComponent = memo(function CanvasViewComponent({
     resizeStartRef.current = {
       mouseX: e.clientX,
       mouseY: e.clientY,
-      startW: view.size.width,
-      startH: view.size.height,
-      startX: view.position.x,
-      startY: view.position.y,
+      size: view.size,
+      position: view.position,
       direction,
     };
-    setResizeState({ size: view.size, position: view.position, direction });
+    setResizeState({ size: view.size, position: view.position });
   }, [view.size, view.position, onFocus]);
 
   useEffect(() => {
@@ -286,57 +280,11 @@ export const CanvasViewComponent = memo(function CanvasViewComponent({
       const zoom = getZoom();
       const dx = (e.clientX - ref.mouseX) / zoom;
       const dy = (e.clientY - ref.mouseY) / zoom;
-      const dir = ref.direction;
-
-      let newW = ref.startW;
-      let newH = ref.startH;
-      let newX = ref.startX;
-      let newY = ref.startY;
-
-      // East component: width increases with dx
-      if (dir === 'e' || dir === 'se' || dir === 'ne') {
-        newW = ref.startW + dx;
-      }
-      // West component: width decreases with dx, position moves
-      if (dir === 'w' || dir === 'sw' || dir === 'nw') {
-        newW = ref.startW - dx;
-        newX = ref.startX + dx;
-      }
-      // South component: height increases with dy
-      if (dir === 's' || dir === 'se' || dir === 'sw') {
-        newH = ref.startH + dy;
-      }
-      // North component: height decreases with dy, position moves
-      if (dir === 'n' || dir === 'ne' || dir === 'nw') {
-        newH = ref.startH - dy;
-        newY = ref.startY + dy;
-      }
-
+      const { size, position } = resizeByDrag(ref.size, ref.position, ref.direction, dx, dy);
       // Anchors have a fixed height — only horizontal resize allowed
-      if (view.type === 'anchor') {
-        newH = ANCHOR_HEIGHT;
-        newY = ref.startY;
-      }
-
-      // Enforce minimum size — clamp position if needed
-      if (newW < MIN_VIEW_WIDTH) {
-        if (dir === 'w' || dir === 'sw' || dir === 'nw') {
-          newX = ref.startX + ref.startW - MIN_VIEW_WIDTH;
-        }
-        newW = MIN_VIEW_WIDTH;
-      }
-      if (view.type !== 'anchor' && newH < MIN_VIEW_HEIGHT) {
-        if (dir === 'n' || dir === 'ne' || dir === 'nw') {
-          newY = ref.startY + ref.startH - MIN_VIEW_HEIGHT;
-        }
-        newH = MIN_VIEW_HEIGHT;
-      }
-
-      setResizeState({
-        size: { width: newW, height: newH },
-        position: { x: newX, y: newY },
-        direction: dir,
-      });
+      setResizeState(view.type === 'anchor'
+        ? { size: { width: size.width, height: ANCHOR_HEIGHT }, position: { x: position.x, y: ref.position.y } }
+        : { size, position });
     };
 
     const handleMouseUp = () => {
@@ -346,12 +294,7 @@ export const CanvasViewComponent = memo(function CanvasViewComponent({
       setResizeState(null);
     };
 
-    window.addEventListener('mousemove', handleMouseMove);
-    window.addEventListener('mouseup', handleMouseUp);
-    return () => {
-      window.removeEventListener('mousemove', handleMouseMove);
-      window.removeEventListener('mouseup', handleMouseUp);
-    };
+    return trackWindowDrag(handleMouseMove, handleMouseUp);
   }, [getZoom, resizeState, onResizeEnd]);
 
   // ── Mouse coordinate compensation for CSS scale(zoom) ─────────

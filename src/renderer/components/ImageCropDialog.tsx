@@ -1,6 +1,7 @@
 import { useRef, useState, useEffect, useCallback } from 'react';
 import { Modal } from './Modal';
 import { Button } from './Button';
+import { trackWindowDrag } from '../utils/window-drag';
 
 interface ImageCropDialogProps {
   imageDataUrl: string;
@@ -180,14 +181,7 @@ export function ImageCropDialog({
   }, [onCancel]);
 
   useEffect(() => {
-    if (dragging) {
-      window.addEventListener('mousemove', handleMouseMove);
-      window.addEventListener('mouseup', handleMouseUp);
-      return () => {
-        window.removeEventListener('mousemove', handleMouseMove);
-        window.removeEventListener('mouseup', handleMouseUp);
-      };
-    }
+    if (dragging) return trackWindowDrag(handleMouseMove, handleMouseUp);
   }, [dragging, handleMouseMove, handleMouseUp]);
 
   // Handle scroll wheel zoom

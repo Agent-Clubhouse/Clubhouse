@@ -34,6 +34,7 @@ import {
   CANVAS_SIZE,
   deduplicateDisplayName,
 } from './canvas-types';
+import type { ResizeDirection } from './ResizeHandles';
 import { generateZoneName } from '../../../../shared/name-generator';
 import type { CanvasWidgetMetadata, CanvasWidgetFilter, CanvasWidgetHandle } from '../../../../shared/plugin-types';
 
@@ -276,6 +277,24 @@ export function updateViewSize(views: CanvasView[], viewId: string, size: Size):
     const height = Math.max(MIN_VIEW_HEIGHT, size.height);
     return { ...v, size: { width: Math.max(MIN_VIEW_WIDTH, size.width), height } };
   });
+}
+
+/**
+ * A card or zone while one of its edges or corners is dragged by `dx`, `dy`:
+ * the opposite edge stays where it is, also at the minimum size.
+ */
+export function resizeByDrag(size: Size, position: Position, direction: ResizeDirection, dx: number, dy: number): { size: Size; position: Position } {
+  const west = direction.includes('w');
+  const north = direction.includes('n');
+  const width = Math.max(MIN_VIEW_WIDTH, west ? size.width - dx : direction.includes('e') ? size.width + dx : size.width);
+  const height = Math.max(MIN_VIEW_HEIGHT, north ? size.height - dy : direction.includes('s') ? size.height + dy : size.height);
+  return {
+    size: { width, height },
+    position: {
+      x: west ? position.x + size.width - width : position.x,
+      y: north ? position.y + size.height - height : position.y,
+    },
+  };
 }
 
 // ── Z-index / focus ──────────────────────────────────────────────────

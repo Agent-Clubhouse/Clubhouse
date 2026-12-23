@@ -41,6 +41,7 @@ import { PopupMenu } from '../../../components/PopupMenu';
 import { viewStructure } from './canvas-navigation-handoff';
 import { DeleteGroupProjectDialog } from '../../../features/settings/DeleteGroupProjectDialog';
 import { useGroupProjectStore } from '../../../stores/groupProjectStore';
+import { trackWindowDrag } from '../../../utils/window-drag';
 
 function CanvasGroupProjectDeleteDialog({ id, name, onClose }: { id: string; name: string; onClose: () => void }) {
   const remove = useGroupProjectStore((state) => state.remove);
@@ -515,12 +516,7 @@ export function CanvasWorkspace({
       flushViewportChange();
       setIsPanning(false);
     };
-    window.addEventListener('mousemove', handleMouseMove);
-    window.addEventListener('mouseup', handleMouseUp);
-    return () => {
-      window.removeEventListener('mousemove', handleMouseMove);
-      window.removeEventListener('mouseup', handleMouseUp);
-    };
+    return trackWindowDrag(handleMouseMove, handleMouseUp);
   }, [isPanning, viewport.zoom, scheduleViewportChange, flushViewportChange, panStartRef]);
 
   // ── Mouse down: initiate pan or lasso selection ───────────────

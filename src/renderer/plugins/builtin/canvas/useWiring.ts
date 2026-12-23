@@ -7,6 +7,7 @@ import type { CanvasView, AgentCanvasView as AgentCanvasViewType, PluginCanvasVi
 import { screenToCanvas } from './canvas-operations';
 import { useMcpBindingStore } from '../../../stores/mcpBindingStore';
 import { newWireDisabledTools } from '../../../../shared/wire-defaults';
+import { trackWindowDrag } from '../../../utils/window-drag';
 
 export interface WireDragState {
   /** The view initiating the drag (agent or zone). */
@@ -217,12 +218,10 @@ export function useWiring(
       }
     };
 
-    window.addEventListener('mousemove', handleMouseMove);
-    window.addEventListener('mouseup', handleMouseUp);
+    const stopDrag = trackWindowDrag(handleMouseMove, handleMouseUp);
     window.addEventListener('keydown', handleKeyDown);
     return () => {
-      window.removeEventListener('mousemove', handleMouseMove);
-      window.removeEventListener('mouseup', handleMouseUp);
+      stopDrag();
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [wireDrag, containerRef, bind, createBidirectional]);
