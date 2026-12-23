@@ -139,6 +139,12 @@ export function createLoopbackHttpServer(options: LoopbackOptions) {
   };
 }
 
+/** A status with no body. */
+export function answer(res: http.ServerResponse, status: number): void {
+  res.writeHead(status);
+  res.end();
+}
+
 // Retain no body/resolve closure if destroy emits an error after settlement.
 const ignoreLateBodyError = (): void => { /* transport already settled */ };
 

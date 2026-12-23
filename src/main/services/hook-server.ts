@@ -1,7 +1,7 @@
 import { HookCallbackChannelGeneration } from './managed-agents/plugin-hook-channel';
 import { terminalPromptState } from './terminal-prompt-state';
 import type * as http from 'http';
-import { createLoopbackHttpServer, readLoopbackBody } from './loopback-http-server';
+import { answer, createLoopbackHttpServer, readLoopbackBody } from './loopback-http-server';
 import { IPC } from '../../shared/ipc-channels';
 import { ATTR } from '../../shared/telemetry/attributes';
 import { getAgentProjectPath, getAgentOrchestrator, resolveOrchestrator, agentRegistry } from './agent-registry';
@@ -196,11 +196,6 @@ function buildHookEvent(
     toolVerb,
     timestamp: Date.now(),
   };
-}
-
-function answer(res: http.ServerResponse, status: number): void {
-  res.writeHead(status);
-  res.end();
 }
 
 function refusePermission(res: http.ServerResponse): void {
