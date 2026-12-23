@@ -30,6 +30,7 @@ import {
   memorySlug,
   parseTopicPage,
   readIfExists,
+  relativeMemoryPage,
   renderTopicPage,
   setIndexSection,
   memoryWrite,
@@ -61,10 +62,6 @@ export interface NotesMigrationOptions {
   memoryRoot?: string;
   /** The first archive folder's path; later ones get `-2`, `-3`, ... Defaults to `notes-archive` next to `notesDir`. */
   archiveDir?: string;
-}
-
-function toPosix(p: string): string {
-  return p.split(path.sep).join('/');
 }
 
 async function exists(p: string): Promise<boolean> {
@@ -173,7 +170,7 @@ export async function migrateNotesToMemory(options: NotesMigrationOptions = {}):
 
   const archiveDir = await freeArchiveDir(options.archiveDir ?? path.join(path.dirname(notesDir), 'notes-archive'));
   // Links from memory to the archive, which sits next to it.
-  const archiveRel = toPosix(path.relative(root, archiveDir));
+  const archiveRel = relativeMemoryPage(archiveDir, root);
   const archiveName = path.basename(archiveDir);
   const pages: MigratedPage[] = [];
   for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
@@ -198,7 +195,7 @@ export async function migrateNotesToMemory(options: NotesMigrationOptions = {}):
         folderPageBody(entry.name, files, archiveRel, archiveName),
       );
     }
-    if (page) pages.push({ source: entry.name, page: toPosix(path.relative(root, page)) });
+    if (page) pages.push({ source: entry.name, page: relativeMemoryPage(page, root) });
   }
 
   // Point the index at what moved before the folder goes, so a stop here leaves nothing unlisted.

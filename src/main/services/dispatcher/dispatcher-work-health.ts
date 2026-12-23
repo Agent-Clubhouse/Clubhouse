@@ -7,6 +7,7 @@ import { getAgentRuntime } from '../agent-runtime';
 import { countsTowardQuarantine, REPEATED_TURN_FAILURES, noteNextStartNotice } from '../agent-runtime/stale-session';
 import { hasActiveHelpers } from '../helper-activity';
 import { agentWorkOpen, launchesOpen } from '../launch-gate';
+import { logFailure } from '../log-failure';
 import { appLog } from '../log-service';
 import { startDispatcherFresh, type StartFreshReason } from './dispatcher-clear-chat';
 import { hasHeldDurableRestart, isRestartDeclined } from './dispatcher-restart-agent';
@@ -174,7 +175,7 @@ function recover(reason: StartFreshReason, deps: WorkHealthDeps): void {
     }
     const noticeRecorded = (err as { dispatcherRestartNoticeRecorded?: boolean })?.dispatcherRestartNoticeRecorded === true;
     needsRestart(deps, true, false, noticeRecorded);
-    appLog('core:dispatcher', 'error', 'Dispatcher recovery failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    logFailure('core:dispatcher', 'Dispatcher recovery failed', err, {}, 'error');
   }).finally(() => { queueFreeze?.release(); releaseAdmissions(); recoveringSessionId = undefined; recovering = null; });
 }
 

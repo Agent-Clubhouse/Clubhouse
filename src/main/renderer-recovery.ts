@@ -13,6 +13,7 @@
  * the unified pending-notice service so it can say what happened.
  */
 import { app, BrowserWindow, dialog, type WebContents } from 'electron';
+import { logFailure } from './services/log-failure';
 import { appLog } from './services/log-service';
 import { recordBreadcrumb } from './services/breadcrumbs';
 import { windowKindFor } from './telemetry/renderer-bridge';
@@ -87,9 +88,7 @@ function reloadSafely(wc: WebContents, id: number): void {
   try {
     wc.reload();
   } catch (error) {
-    appLog('core:process', 'error', 'Could not reload the window after its renderer process was gone', {
-      meta: { error: error instanceof Error ? error.message : String(error) },
-    });
+    logFailure('core:process', 'Could not reload the window after its renderer process was gone', error, {}, 'error');
     pendingNotice.delete(id);
   }
 }
@@ -119,9 +118,7 @@ async function offerReloadOrQuit(wc: WebContents, id: number): Promise<void> {
       app.quit();
     }
   } catch (error) {
-    appLog('core:process', 'warn', 'Could not show the renderer recovery dialog', {
-      meta: { error: error instanceof Error ? error.message : String(error) },
-    });
+    logFailure('core:process', 'Could not show the renderer recovery dialog', error);
   } finally {
     dialogOpen.delete(id);
   }
@@ -173,7 +170,7 @@ export function installRendererRecovery(): void {
     try {
       handleRendererGone(wc, details);
     } catch (error) {
-      appLog('core:process', 'error', 'Renderer recovery failed', { meta: { error: error instanceof Error ? error.message : String(error) } });
+      logFailure('core:process', 'Renderer recovery failed', error, {}, 'error');
     }
   });
 }

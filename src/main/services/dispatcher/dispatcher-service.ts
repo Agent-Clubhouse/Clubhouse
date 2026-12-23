@@ -64,6 +64,7 @@ import { withMemoryIndex } from './dispatcher-memory-migration';
 import { appendSection, instructionsWithSkills, writeDispatcherSkills, type SkillsConventions } from './dispatcher-skills';
 
 export { appendSection } from './dispatcher-skills';
+import { pathExists } from '../fs-utils';
 import { logFailure } from '../log-failure';
 import { appLog } from '../log-service';
 import { broadcastToAllWindows } from '../../util/ipc-broadcast';
@@ -197,6 +198,8 @@ let generation = 0;
 let lastBroadcast = '';
 let stopWatching: (() => void) | null = null;
 
+const roleOf = (dir: string): DispatcherRole => (isDispatcherChatPath(dir) ? 'chat' : 'work');
+
 const listeners = listenerSet<[state: DispatcherState]>((err) => { logFailure(NS, 'Dispatcher change listener failed', err); });
 
 /**
@@ -269,7 +272,7 @@ export async function prepareDispatcherSessionStart(projectPath: string, agentId
   const workNeedsRestart = !!config && (dispatcherNeedsRestart(config.id) || dispatcherRecoveryBudget.blocked());
   if (isDispatcherChatPath(projectPath) && !workNeedsRestart) await wakeDispatcherController();
   const dir = isDispatcherChatPath(projectPath) ? getDispatcherChatPath() : getDispatcherPath();
-  const role: DispatcherRole = isDispatcherChatPath(projectPath) ? 'chat' : 'work';
+  const role = roleOf(projectPath);
   return enqueue(async () => {
     // The models first, so the instructions are written for the CLI it will start on.
     const applied = await applyBehavior([{ agent: verified, dir, role, forLaunch: true }], { live: false });
@@ -634,9 +637,7 @@ async function leaveModelsByHand(): Promise<boolean> {
   await saveModelsBefore(null);
   const provider = before?.provider ?? config?.orchestrator ?? defaultDispatcherOrchestrator();
   const contextWindow = before?.contextWindow ?? null;
-  for (const [agent, dir] of [[config, getDispatcherPath()], [chatConfig, getDispatcherChatPath()]] as const) {
-    if (agent) await restoreRecord(dir, agent.id, provider, contextWindow);
-  }
+  for (const { agent, dir } of behaviorTargets()) await restoreRecord(dir, agent.id, provider, contextWindow);
   config = await readConfig() ?? config;
   chatConfig = await readConfig(getDispatcherChatPath()) ?? chatConfig;
   // The CLI and context are shared again, even when nothing had to be written.
@@ -677,11 +678,8 @@ export async function setDispatcherModels(input: unknown): Promise<DispatcherSta
     if (written === null) return getDispatcherState();
     appLog(NS, 'info', 'Choose models yourself changed', { meta: { byHand: update.byHand } });
     emitChanged();
-    if (update.byHand) {
-      switchToPicksLater(written);
-    } else {
-      applyBehaviorLater();
-    }
+    if (update.byHand) switchToPicksLater(written);
+    else applyBehaviorLater();
     return getDispatcherState();
   }
   const { role, ...fields } = update;
@@ -815,12 +813,8 @@ export function defaultDispatcherOrchestrator(): OrchestratorId | undefined {
 }
 
 async function readConfig(dir: string = getDispatcherPath()): Promise<DurableAgentConfig | null> {
-  try {
-    await fsp.access(dir);
-  } catch {
-    // telemetry-exempt: no folder means it was never turned on
-    return null;
-  }
+  // No folder means it was never turned on.
+  if (!(await pathExists(dir))) return null;
   // The config read here can feed a later controller launch. Discovery must not
   // repair a corrupt primary from an older backup before launch verification.
   const agents = await agentConfig.peekDurableConfigs(dir);
@@ -847,16 +841,6 @@ async function markCreatedWithSetup(): Promise<void> {
   } catch (err) {
     // telemetry-exempt: logged; setup then reads as an upgrade, which only adds one line to it
     logFailure(NS, 'Could not mark the Dispatcher as new', err);
-  }
-}
-
-async function createdWithSetup(): Promise<boolean> {
-  try {
-    await fsp.access(createdMarkerPath());
-    return true;
-  } catch {
-    // telemetry-exempt: no marker means its agent was there before this version
-    return false;
   }
 }
 
@@ -938,10 +922,10 @@ async function writeInstructions(agent: DurableAgentConfig, dir: string = getDis
     appLog(NS, 'warn', 'No provider to write Dispatcher instructions for', { meta: { orchestrator: providerId } });
     return;
   }
-  const role: DispatcherRole = isDispatcherChatPath(dir) ? 'chat' : 'work';
+  const role = roleOf(dir);
   const skills = await writeSkills(dir, role, provider);
   await provider.writeInstructions(dir, await withDispatcherMemory(role === 'chat' ? chatInstructions(agent, skills) : appendSection(instructionsWithSkills(DISPATCHER_INSTRUCTIONS, 'work', skills), `Your name is ${cleanDispatcherName(agent.name) || DEFAULT_DISPATCHER_NAME}. The user chose it; use it when you introduce yourself.`)));
-  instructionsWrittenFor.set(dir, instructionsKey(agent, dir));
+  instructionsWrittenFor.set(dir, instructionsKey(agent));
 }
 
 /**
@@ -953,7 +937,7 @@ async function refreshRoleInstructions(agent: DurableAgentConfig, dir: string = 
   try {
     await writeInstructions(agent, dir);
   } catch (err) {
-    const role: DispatcherRole = isDispatcherChatPath(dir) ? 'chat' : 'work';
+    const role = roleOf(dir);
     logFailure(NS, 'Dispatcher instructions were not refreshed', err, { role, agentId: agent.id });
     // Existing best-effort renderer notice: no chat wake, delivery receipt,
     // persistent status, raw error/custom text, or launch-failure code.
@@ -979,9 +963,8 @@ export function chatInstructions(agent: Pick<DurableAgentConfig, 'name'>, skills
 }
 
 /** What an instructions file depends on besides memory: the CLI and shared name. */
-function instructionsKey(agent: DurableAgentConfig, _dir: string): string {
-  const provider = agent.orchestrator ?? defaultDispatcherOrchestrator() ?? '';
-  return `${provider}\n${agent.name}`;
+function instructionsKey(agent: DurableAgentConfig): string {
+  return `${agent.orchestrator ?? defaultDispatcherOrchestrator() ?? ''}\n${agent.name}`;
 }
 
 /**
@@ -1020,7 +1003,7 @@ async function reconcile(): Promise<void> {
   if (enabled) {
     config = await ensureCreated();
     // First-run setup (#3047): an upgrade unless Clubhouse created its agent with setup.
-    noteDispatcherOrigin(!(await createdWithSetup()));
+    noteDispatcherOrigin(!(await pathExists(createdMarkerPath())));
     chatConfig = await ensureChat(config);
     noteAgreement(config, chatConfig);
     await refreshRoleInstructions(config);
@@ -1028,7 +1011,7 @@ async function reconcile(): Promise<void> {
   } else {
     config = await readConfig();
     chatConfig = await readConfig(getDispatcherChatPath());
-    noteDispatcherOrigin(config ? !(await createdWithSetup()) : null);
+    noteDispatcherOrigin(config ? !(await pathExists(createdMarkerPath())) : null);
     if (!savedOn) {
       if (chatConfig) await stopAgent(chatConfig, getDispatcherChatPath());
       if (config) await stopAgent(config);
@@ -1076,8 +1059,8 @@ async function refreshAfterChange(changedDir: string, expectedRevision?: number)
   chatConfig = chat;
   noteAgreement(coordinator, chat);
   if (isDispatcherEnabled()) {
-    for (const [agent, dir] of [[coordinator, getDispatcherPath()], [chat, chatDir]] as const) {
-      if (agent && instructionsKey(agent, dir) !== instructionsWrittenFor.get(dir)) await refreshRoleInstructions(agent, dir);
+    for (const { agent, dir } of behaviorTargets()) {
+      if (instructionsKey(agent) !== instructionsWrittenFor.get(dir)) await refreshRoleInstructions(agent, dir);
     }
   }
   emitChanged();
@@ -1091,7 +1074,7 @@ function watchChanges(): void {
     // Native mirror acceptance must not supersede the real change that queued it.
     const revision = copy ? refreshRevision : ++refreshRevision;
     // Compared now, while an in-app write is still the latest: the queued refresh may read much later.
-    const role: DispatcherRole = isDispatcherChatPath(projectPath) ? 'chat' : 'work';
+    const role = roleOf(projectPath);
     const id = (role === 'chat' ? chatConfig : config)?.id;
     const loaded = id ? agentConfig.peekCachedDurableConfig(projectPath, id) : null;
     if (loaded) noteSeen(role, loaded, copy ? null : revision);
@@ -1108,9 +1091,7 @@ function watchChanges(): void {
   // Its status shows the user's requests still under way (#3220).
   onRequestsChanged(() => emitChanged()),
   // A change to the Auto mapping can fix or break Behavior's models: check again, and apply at once.
-  onHelperRoutingChanged(() => {
-    applyBehaviorLater(isDispatcherEnabled);
-  })];
+  onHelperRoutingChanged(() => applyBehaviorLater(isDispatcherEnabled))];
   stopWatching = () => { for (const unsubscribe of unsubscribers) unsubscribe(); };
 }
 
@@ -1172,8 +1153,7 @@ export function onExperimentalSettingsChanged(): Promise<void> {
 export function refreshDispatcherInstructions(): Promise<void> {
   return enqueue(async () => {
     if (!isDispatcherEnabled()) return;
-    if (config) await refreshRoleInstructions(config);
-    if (chatConfig) await refreshRoleInstructions(chatConfig, getDispatcherChatPath());
+    for (const { agent, dir } of behaviorTargets()) await refreshRoleInstructions(agent, dir);
   });
 }
 

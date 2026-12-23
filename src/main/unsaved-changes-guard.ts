@@ -1,7 +1,7 @@
 import { dialog, type BrowserWindow, type MessageBoxOptions } from 'electron';
 import { UNSAVED_CHANGES_QUERY_EVENT } from '../shared/unsaved-changes';
 import { clearWindowClosing } from './renderer-recovery';
-import { appLog } from './services/log-service';
+import { logFailure } from './services/log-failure';
 import { withTimeout } from './services/timing';
 
 /** A window that can't answer in this long doesn't hold up quitting. */
@@ -59,9 +59,7 @@ export async function confirmQuitWithUnsavedChanges(win: BrowserWindow | null): 
     proceed = await mayDiscard(win);
   } catch (error) {
     // telemetry-exempt: logged; a window that cannot be asked must not block quitting.
-    appLog('core:shutdown', 'warn', 'Could not check for unsaved changes before quitting', {
-      meta: { error: error instanceof Error ? error.message : String(error) },
-    });
+    logFailure('core:shutdown', 'Could not check for unsaved changes before quitting', error);
   }
   if (proceed) quitAgreed.add(win);
   return proceed;

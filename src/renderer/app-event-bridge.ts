@@ -60,23 +60,32 @@ import { useChatDraftStore } from './features/agents/chat/useChatSession';
 
 // ─── IPC Listener Setup ─────────────────────────────────────────────────────
 
+function showAgent(projectId: string, agentId: string): void {
+  closeDispatcher();
+  useProjectStore.getState().setActiveProject(projectId);
+  useUIStore.getState().setExplorerTab('agents', projectId);
+  useAgentStore.getState().setActiveAgent(agentId, projectId);
+}
+
+/** The agent state a pop-out window shows. */
+function popoutAgentState() {
+  const { agents, agentDetailedStatus, agentIcons } = useAgentStore.getState();
+  return { agents, agentDetailedStatus, agentIcons };
+}
+
 function initWindowListeners(): (() => void)[] {
-  const removers: (() => void)[] = [];
-
-  removers.push(window.clubhouse.groupProject.onDeleted((id) => {
-    try { useBulletinReadStore.getState().clearLastRead(id); }
-    catch (error) { console.error('Could not clear deleted group project read state', error); }
-    try { useAppCanvasStore.getState().removeDeletedGroupProject(id); }
-    catch (error) { console.error('Could not clear deleted group project from Home canvas', error); }
-    for (const projectId of getKnownProjectIds()) {
-      try { getProjectCanvasStore(projectId).getState().removeDeletedGroupProject(id); }
-      catch (error) { console.error('Could not clear deleted group project from a project canvas', error); }
-    }
-  }));
-
-
-  // Open Settings from menu
-  removers.push(
+  return [
+    window.clubhouse.groupProject.onDeleted((id) => {
+      try { useBulletinReadStore.getState().clearLastRead(id); }
+      catch (error) { console.error('Could not clear deleted group project read state', error); }
+      try { useAppCanvasStore.getState().removeDeletedGroupProject(id); }
+      catch (error) { console.error('Could not clear deleted group project from Home canvas', error); }
+      for (const projectId of getKnownProjectIds()) {
+        try { getProjectCanvasStore(projectId).getState().removeDeletedGroupProject(id); }
+        catch (error) { console.error('Could not clear deleted group project from a project canvas', error); }
+      }
+    }),
+    // Open Settings from menu
     window.clubhouse.app.onOpenSettings((page) => {
       const ui = useUIStore.getState();
       if (page === 'annex' || page === 'group-projects') {
@@ -87,10 +96,7 @@ function initWindowListeners(): (() => void)[] {
       }
       ui.toggleSettings();
     }),
-  );
-
-  // Open About from menu
-  removers.push(
+    // Open About from menu
     window.clubhouse.app.onOpenAbout(() => {
       const state = useUIStore.getState();
       if (state.explorerTab !== 'settings') {
@@ -99,10 +105,7 @@ function initWindowListeners(): (() => void)[] {
         state.setSettingsSubPage('about');
       }
     }),
-  );
-
-  // Navigate to agent when notification is clicked
-  removers.push(
+    // Navigate to agent when notification is clicked
     window.clubhouse.app.onNotificationClicked((agentId: string, projectId: string, requestKey?: string) => {
       // The Dispatcher is in no project; it opens its own view (#2538).
       if (agentId === useDispatcherStore.getState().state?.agentId) {
@@ -118,68 +121,39 @@ function initWindowListeners(): (() => void)[] {
         return;
       }
       if (isDispatcherProjectId(projectId) || isDispatcherAgent({ id: agentId, projectId })) { openDispatcher(); return; }
-      closeDispatcher();
-      useProjectStore.getState().setActiveProject(projectId);
-      useUIStore.getState().setExplorerTab('agents', projectId);
-      useAgentStore.getState().setActiveAgent(agentId, projectId);
+      showAgent(projectId, agentId);
     }),
-  );
-
-  // Respond to agent state requests from pop-out windows
-  removers.push(
+    // Respond to agent state requests from pop-out windows
     window.clubhouse.window.onRequestAgentState((requestId: string) => {
-      const state = useAgentStore.getState();
-      window.clubhouse.window.respondAgentState(requestId, {
-        agents: state.agents,
-        agentDetailedStatus: state.agentDetailedStatus,
-        agentIcons: state.agentIcons,
-      });
+      window.clubhouse.window.respondAgentState(requestId, popoutAgentState());
     }),
-  );
-
-  // Respond to canvas state requests from pop-out windows
-  removers.push(
+    // Respond to canvas state requests from pop-out windows
     window.clubhouse.window.onRequestCanvasState(
       (requestId: string, canvasId: string, scope: string, projectId?: string) => {
         const store = scope === 'global' ? useAppCanvasStore :
           (projectId && hasProjectCanvasStore(projectId)) ? getProjectCanvasStore(projectId) : null;
-        if (!store) {
-          window.clubhouse.window.respondCanvasState(requestId, null);
-          return;
-        }
-        const state = store.getState();
-        const canvas = state.canvases.find((c) => c.id === canvasId);
-        if (canvas) {
-          window.clubhouse.window.respondCanvasState(requestId, {
-            canvasId: canvas.id,
-            name: canvas.name,
-            views: canvas.views,
-            viewport: canvas.viewport,
-            nextZIndex: canvas.nextZIndex,
-            zoomedViewId: canvas.zoomedViewId,
-          });
-        } else {
-          window.clubhouse.window.respondCanvasState(requestId, null);
-        }
+        const canvas = store?.getState().canvases.find((c) => c.id === canvasId);
+        window.clubhouse.window.respondCanvasState(requestId, canvas ? {
+          canvasId: canvas.id,
+          name: canvas.name,
+          views: canvas.views,
+          viewport: canvas.viewport,
+          nextZIndex: canvas.nextZIndex,
+          zoomedViewId: canvas.zoomedViewId,
+        } : null);
       },
     ),
-  );
-
-  // Apply canvas mutations forwarded from pop-out windows and annex controllers.
-  // projectId and scope are passed through so that broadcastCanvasState includes
-  // them in the IPC payload — the main process needs projectId to forward the
-  // resulting state to annex controller clients.
-  removers.push(
+    // Apply canvas mutations forwarded from pop-out windows and annex controllers.
+    // projectId and scope are passed through so that broadcastCanvasState includes
+    // them in the IPC payload — the main process needs projectId to forward the
+    // resulting state to annex controller clients.
     window.clubhouse.window.onCanvasMutation(
       (canvasId: string, scope: string, mutation: unknown, projectId?: string) => {
         const store = scope === 'global' ? useAppCanvasStore : getProjectCanvasStore(projectId ?? null);
         applyCanvasMutation(store, canvasId, mutation as CanvasMutation, projectId, scope);
       },
     ),
-  );
-
-  // Navigate to agent when requested from a pop-out window
-  removers.push(
+    // Navigate to agent when requested from a pop-out window
     window.clubhouse.window.onNavigateToAgent((agentId: string, target?: string) => {
       const agent = useAgentStore.getState().agents[agentId];
       if (agent && target === 'connections') {
@@ -193,27 +167,19 @@ function initWindowListeners(): (() => void)[] {
         if (target) openDispatcherNavTarget(target);
         else openDispatcher();
       } else if (agent) {
-        closeDispatcher();
-        useProjectStore.getState().setActiveProject(agent.projectId);
-        useUIStore.getState().setExplorerTab('agents', agent.projectId);
-        useAgentStore.getState().setActiveAgent(agentId, agent.projectId);
+        showAgent(agent.projectId, agentId);
       }
     }),
-  );
-
-  // Popout asks the main window to reload durable agents for a project
-  // (e.g. after a popout-initiated createDurable, so the main window's
-  // store catches up before its next broadcast overwrites the popout).
-  removers.push(
+    // Popout asks the main window to reload durable agents for a project
+    // (e.g. after a popout-initiated createDurable, so the main window's
+    // store catches up before its next broadcast overwrites the popout).
     window.clubhouse.window.onRequestDurableReload((projectId: string) => {
       const project = useProjectStore.getState().projects.find((p) => p.id === projectId);
       if (project) {
         useAgentStore.getState().loadDurableAgents(projectId, project.path).catch(() => { /* best-effort */ });
       }
     }),
-  );
-
-  return removers;
+  ];
 }
 
 // ─── Agent Lifecycle Listeners ──────────────────────────────────────────────
@@ -248,7 +214,7 @@ function initDisplaySyncListeners(): (() => void)[] {
 }
 
 function initPtyExitListener(): () => void {
-  const removeExitListener = window.clubhouse.pty.onExit(
+  return window.clubhouse.pty.onExit(
     async (agentId: string, exitCode: number, lastOutput?: string) => {
       const agent = useAgentStore.getState().agents[agentId];
       // Read before removeAgent() drops it.
@@ -344,11 +310,10 @@ function initPtyExitListener(): () => void {
       }
     },
   );
-  return removeExitListener;
 }
 
-function initAgentWakingListener(): () => void {
-  const removers = [
+function initAgentStatusListeners(): (() => void)[] {
+  return [
     window.clubhouse.agent.onAgentWaking((agentId: string) => {
       useAgentStore.getState().updateAgentStatus(agentId, 'waking');
     }),
@@ -373,12 +338,6 @@ function initAgentWakingListener(): () => void {
       useAgentStore.getState().noteAgentSleep(agentId, info);
     }),
   ];
-  return () => { for (const off of removers) off(); };
-}
-
-/** Stages of an asynchronous agent creation (#2226); see applyDurableCreationEvent. */
-function initCreationEventListener(): () => void {
-  return window.clubhouse.agent.onDurableCreationEvent(applyDurableCreationEvent);
 }
 
 /**
@@ -529,7 +488,7 @@ function initPermissionQueueListener(): () => void {
 }
 
 function initHookEventListener(): () => void {
-  const removeHookListener = window.clubhouse.agent.onHookEvent(
+  return window.clubhouse.agent.onHookEvent(
     (agentId: string, event: { kind: string; toolName?: string; toolInput?: Record<string, unknown>; message?: string; toolVerb?: string; timestamp: number }) => {
       useAgentStore.getState().handleHookEvent(agentId, event as AgentHookEvent);
       // A status read from the screen, not something the agent's CLI reported.
@@ -572,11 +531,10 @@ function initHookEventListener(): () => void {
       }
     },
   );
-  return removeHookListener;
 }
 
 function initAnnexSpawnListener(): () => void {
-  const removeAnnexSpawnListener = window.clubhouse.annex.onAgentSpawned((agent) => {
+  return window.clubhouse.annex.onAgentSpawned((agent) => {
     const existing = useAgentStore.getState().agents[agent.id];
     if (existing) return; // Already known
 
@@ -601,7 +559,6 @@ function initAnnexSpawnListener(): () => void {
       agentSpawnedAt: { ...s.agentSpawnedAt, [agent.id]: Date.now() },
     }));
   });
-  return removeAnnexSpawnListener;
 }
 
 /** A phone changed a durable agent's settings (#2452): show its name, colour, icon and runtime here too. */
@@ -640,34 +597,16 @@ function initAgentStateBroadcast(): () => void {
 
   // Throttle broadcasts to ~10/sec and only trigger on actual data changes.
   let throttleTimer: ReturnType<typeof setTimeout> | null = null;
-  let pendingState: { agents: Record<string, unknown>; agentDetailedStatus: Record<string, unknown>; agentIcons: Record<string, string> } | null = null;
-  let prevAgents: Record<string, unknown> | undefined = undefined;
-  let prevDetailedStatus: Record<string, unknown> | undefined = undefined;
-  let prevIcons: Record<string, string> | undefined = undefined;
+  let latest: ReturnType<typeof popoutAgentState> | undefined;
 
-  const unsub = useAgentStore.subscribe((state) => {
+  const unsub = useAgentStore.subscribe(({ agents, agentDetailedStatus, agentIcons }) => {
     // Skip if the fields we broadcast haven't changed (reference equality)
-    if (state.agents === prevAgents && state.agentDetailedStatus === prevDetailedStatus && state.agentIcons === prevIcons) {
-      return;
-    }
-    prevAgents = state.agents;
-    prevDetailedStatus = state.agentDetailedStatus;
-    prevIcons = state.agentIcons;
-
-    pendingState = {
-      agents: state.agents,
-      agentDetailedStatus: state.agentDetailedStatus,
-      agentIcons: state.agentIcons,
-    };
-    if (!throttleTimer) {
-      throttleTimer = setTimeout(() => {
-        throttleTimer = null;
-        if (pendingState) {
-          window.clubhouse.window.broadcastAgentState(pendingState);
-          pendingState = null;
-        }
-      }, 100);
-    }
+    if (agents === latest?.agents && agentDetailedStatus === latest?.agentDetailedStatus && agentIcons === latest?.agentIcons) return;
+    latest = { agents, agentDetailedStatus, agentIcons };
+    throttleTimer ??= setTimeout(() => {
+      throttleTimer = null;
+      if (latest) window.clubhouse.window.broadcastAgentState(latest);
+    }, 100);
   });
   return () => {
     unsub();
@@ -682,7 +621,7 @@ function initAgentStatusEmitter(): () => void {
   let prevStatuses: Record<string, string> = Object.fromEntries(
     Object.entries(useAgentStore.getState().agents ?? {}).map(([id, agent]) => [id, agent.status]),
   );
-  const unsub = useAgentStore.subscribe((state) => {
+  return useAgentStore.subscribe((state) => {
     const next: Record<string, string> = {};
     for (const [id, agent] of Object.entries(state.agents)) {
       next[id] = agent.status;
@@ -702,7 +641,6 @@ function initAgentStatusEmitter(): () => void {
     }
     prevStatuses = next;
   });
-  return unsub;
 }
 
 // ─── Agent Attention (notify_user tool) ─────────────────────────────────────
@@ -732,7 +670,6 @@ function initNotificationClearing(): () => void {
   // Clear any active OS notification when the user navigates to the agent's view.
   // Subscribes to the relevant stores outside the render cycle.
   let prevKey = '';
-  const unsubs: (() => void)[] = [];
 
   const check = () => {
     const activeAgentId = useAgentStore.getState().activeAgentId;
@@ -751,11 +688,7 @@ function initNotificationClearing(): () => void {
     }
   };
 
-  unsubs.push(useAgentStore.subscribe(check));
-  unsubs.push(useProjectStore.subscribe(check));
-  unsubs.push(useUIStore.subscribe(check));
-  unsubs.push(useDispatcherStore.subscribe(check));
-
+  const unsubs = [useAgentStore, useProjectStore, useUIStore, useDispatcherStore].map((store) => store.subscribe(check));
   return () => unsubs.forEach((u) => u());
 }
 
@@ -795,11 +728,6 @@ function initAnnexLockStateListener(): () => void {
 // Track previous cleanup for idempotent re-initialization (HMR safety)
 let previousCleanup: (() => void) | null = null;
 
-/**
- * Initialize all IPC listeners and event handlers.
- * Returns a single cleanup function that tears everything down.
- * Safe to call multiple times — previous subscriptions are torn down first.
- */
 // ─── Custom Protocol (clubhouse://) ─────────────────────────────────────────
 
 /**
@@ -835,10 +763,9 @@ export function handleProtocolAction(action: ResolvedProtocolAction): void {
         });
       break;
     }
-    case 'open-file-not-found': {
+    case 'open-file-not-found':
       useFilePreviewStore.getState().open(action.filePath, action.line, action.column);
       break;
-    }
   }
 }
 
@@ -857,7 +784,11 @@ function initProtocolActionListener(): () => void {
   return removeListener;
 }
 
-
+/**
+ * Initialize all IPC listeners and event handlers.
+ * Returns a single cleanup function that tears everything down.
+ * Safe to call multiple times — previous subscriptions are torn down first.
+ */
 export function initAppEventBridge(): () => void {
   // Tear down previous subscriptions to prevent accumulation on re-init
   previousCleanup?.();
@@ -868,8 +799,9 @@ export function initAppEventBridge(): () => void {
   cleanups.push(...initWindowListeners());
   cleanups.push(...initDisplaySyncListeners());
   cleanups.push(initPtyExitListener());
-  cleanups.push(initAgentWakingListener());
-  cleanups.push(initCreationEventListener());
+  cleanups.push(...initAgentStatusListeners());
+  // Stages of an asynchronous agent creation (#2226).
+  cleanups.push(window.clubhouse.agent.onDurableCreationEvent(applyDurableCreationEvent));
   cleanups.push(initHelperDisposeRequestListener());
   cleanups.push(initHelperStartRequestListener());
   cleanups.push(initGrantRequestListener());
@@ -913,9 +845,7 @@ export function initAppEventBridge(): () => void {
   cleanups.push(initChatRelease());
 
   const teardown = () => {
-    for (const cleanup of cleanups) {
-      cleanup();
-    }
+    for (const cleanup of cleanups) cleanup();
     previousCleanup = null;
   };
   previousCleanup = teardown;

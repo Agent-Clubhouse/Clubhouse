@@ -47,10 +47,10 @@ import {
   agentPageExists,
   agentPagePath,
   ensureAgentPage,
-  memoryPaths,
   memorySlug,
   moveAgentPage,
   readAgentCard,
+  relativeMemoryPage,
   writeAgentCard,
 } from './dispatcher-memory';
 import { errorText } from '../../../shared/error-text';
@@ -214,6 +214,13 @@ export function cardRequestText(reason: CardRequestReason, dispatcherName: strin
     : `Your setup changed. Call ${UPDATE_CARD_TOOL} with your card as it is now: ${fields}. Send it even if nothing changed.`;
 }
 
+/** Where an agent's card stands: whether it has one, was asked in time to still answer, or is yet to be asked. */
+export function cardRequestState(rec: Pick<CardRecord, 'connected' | 'request'>, hasCard: boolean, now: number): Pick<AgentCardStatus, 'state' | 'asking'> {
+  const deliveredAt = rec.request?.deliveredAt;
+  const waiting = rec.connected && !!deliveredAt && now - Date.parse(deliveredAt) < NO_ANSWER_MS;
+  return { state: hasCard ? 'ready' : waiting ? 'asking' : 'none', asking: waiting || (rec.connected && !!rec.request && !deliveredAt) };
+}
+
 const UNREADABLE_MESSAGE = 'Clubhouse couldn\'t read the saved agent cards, so nothing was changed. Try again.';
 
 function parseStore(text: string): CardStore {
@@ -279,8 +286,7 @@ export class AgentCards {
   }
 
   private pageRelative(page: string): string {
-    const paths = memoryPaths(this.deps.memoryRoot);
-    return path.relative(paths.root, agentPagePath(page, this.deps.memoryRoot)).split(path.sep).join('/');
+    return relativeMemoryPage(agentPagePath(page, this.deps.memoryRoot), this.deps.memoryRoot);
   }
 
   /**
@@ -520,12 +526,8 @@ export class AgentCards {
     const rec = (await this.load())?.agents[agentId];
     if (!rec) return null;
     const text = await readAgentCard(rec.page, this.deps.memoryRoot);
-    const delivered = rec.request?.deliveredAt ? Date.parse(rec.request.deliveredAt) : NaN;
-    const asking = rec.connected && !!rec.request && (!rec.request.deliveredAt || this.now() - delivered < NO_ANSWER_MS);
-    const waiting = !!rec.request?.deliveredAt && this.now() - delivered < NO_ANSWER_MS;
     return {
-      state: text ? 'ready' : waiting && rec.connected ? 'asking' : 'none',
-      asking,
+      ...cardRequestState(rec, !!text, this.now()),
       page: this.pageRelative(rec.page),
       card: text ? parseCard(text) : null,
       text: text ?? NO_DESCRIPTION,

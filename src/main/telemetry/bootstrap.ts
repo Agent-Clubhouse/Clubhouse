@@ -15,6 +15,7 @@ import { telemetryInstanceId as instanceId } from './instance';
 import { app } from 'electron';
 import { logFailure } from '../services/log-failure';
 import { appLog } from '../services/log-service';
+import { errorText } from '../../shared/error-text';
 import { ATTR } from '../../shared/telemetry/attributes';
 import {
   abortPending,
@@ -224,7 +225,7 @@ async function start(token: TelemetryMutationToken, bound?: BoundTelemetryOperat
     await app.whenReady();
     await migrateLegacySecrets(token).catch((err) => {
       appLog(LOG_NS, 'warn', 'Could not move the Phase 1 telemetry secret to secure storage', {
-        meta: { error: bound ? 'bound_migration_failed' : err instanceof Error ? err.message : String(err) },
+        meta: { error: bound ? 'bound_migration_failed' : errorText(err) },
       });
     });
     const settings = bound?.settings ?? structuredClone(getTelemetrySettings());
@@ -266,7 +267,7 @@ async function start(token: TelemetryMutationToken, bound?: BoundTelemetryOperat
       } catch (err) {
         errors.set(entry.id, 'This destination failed to start. See the local log for details.');
         appLog(LOG_NS, 'warn', 'Telemetry destination failed to start', {
-          meta: { destination: entry.id, error: bound ? 'bound_destination_start_failed' : err instanceof Error ? err.message : String(err) },
+          meta: { destination: entry.id, error: bound ? 'bound_destination_start_failed' : errorText(err) },
         });
         return null;
       }
@@ -331,7 +332,7 @@ async function start(token: TelemetryMutationToken, bound?: BoundTelemetryOperat
     lastStartError = 'Telemetry failed to start. See the local log for details.';
     abortPending();
     appLog(LOG_NS, 'warn', 'Telemetry unavailable: SDK failed to start', {
-      meta: { error: bound ? 'bound_start_failed' : err instanceof Error ? err.message : String(err) },
+      meta: { error: bound ? 'bound_start_failed' : errorText(err) },
     });
     return false;
   }
@@ -373,10 +374,6 @@ function guardBoundExporters(exporters: DestinationExporters, bound?: BoundTelem
   return { spanExporter: protect(exporters.spanExporter), metricExporter: protect(exporters.metricExporter), logExporter: protect(exporters.logExporter) };
 }
 
-/**
- * Called once, synchronously, at the top of main/index.ts after the userData
- * override. Returns immediately; the SDK loads in the background.
- */
 /**
  * The settings writes startup starts and doesn't wait for: the export
  * graduation's save, the developer rule's save, and the Phase 1 secret move
@@ -425,6 +422,10 @@ function finishExportGraduation(graduation: NonNullable<ReturnType<typeof applyE
   });
 }
 
+/**
+ * Called once, synchronously, at the top of main/index.ts after the userData
+ * override. Returns immediately; the SDK loads in the background.
+ */
 export function initTelemetry(): void {
   // Before anything reads the settings to decide: local recording's level
   // migration below included, and a Feedback sync can't come sooner.

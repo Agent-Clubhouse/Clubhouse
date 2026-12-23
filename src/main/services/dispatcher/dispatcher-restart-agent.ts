@@ -11,6 +11,7 @@ import { agentRegistry } from '../agent-registry';
 import { noteDispatcherProcessStopped, releaseDispatcherAfterRestart } from '../clubhouse-mcp/tools/dispatcher-delivery-hold';
 import type { AgentRuntime, ChatRestartCustody } from '../../../shared/chat';
 import type { DurableAgentConfig } from '../../../shared/types';
+import { errorText } from '../../../shared/error-text';
 import type { OrchestratorId } from '../../orchestrators';
 import { resolveLaunchRuntimePreference } from '../agent-runtime/launch-runtime-preference';
 
@@ -382,7 +383,7 @@ async function restart(options: DurableRestartOptions, deps: DurableRestartDeps)
         await options.afterQueueHeld?.(retained);
       } catch { /* telemetry-exempt: the original failure is reported below; no input is submitted. */ }
       if (entry.custody) throw error;
-      if (options.automatic) throw new RestartDeclined(error instanceof Error ? error.message : String(error));
+      if (options.automatic) throw new RestartDeclined(errorText(error));
       const diagnostic = source.getPendingWorkDiagnostic?.();
       if (facts && (facts.exitProven || facts.stopHandleAvailable || facts.noHandleLeft) && !source.isRunning()
         && diagnostic?.queuedCount === 0 && !diagnostic.pendingDispatch) {

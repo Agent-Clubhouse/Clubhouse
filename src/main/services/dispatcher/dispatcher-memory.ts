@@ -23,6 +23,7 @@ import { createHash, randomBytes } from 'crypto';
 import { orIfMissing } from '../../util/missing-file';
 import { getDispatcherMemoryPath } from './dispatcher-paths';
 import { isRecord } from '../../../shared/records';
+import { copyFields, matching, openRecord, optional, text as textUpTo, type Checked } from '../../../shared/shapes';
 
 /**
  * The most index.md may hold, in UTF-8 bytes (about 2,000 tokens). It is
@@ -484,21 +485,22 @@ export const MEMORY_HISTORY_DAYS = 30;
 export const MEMORY_HISTORY_DIR = 'history';
 const DAY_MS = 86_400_000;
 
-interface MemoryFileStamp {
-  mtimeMs: number;
-  hash: string;
-}
+const isTimestamp = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+const isFileStamp = openRecord({ mtimeMs: isTimestamp, hash: matching(/^[a-f0-9]{64}$/) });
+type MemoryFileStamp = Checked<typeof isFileStamp>;
 
-export interface MemoryAccess {
-  lastRead?: number;
-  lastWrite?: number;
-  lastWriter?: string;
-  lastAgentWrite?: number;
-  lastClubhouseWrite?: MemoryFileStamp;
-  observed?: MemoryFileStamp;
-  reads: number;
-  writes: number;
-}
+const MEMORY_ACCESS_FIELDS = {
+  reads: isTimestamp,
+  writes: isTimestamp,
+  lastRead: optional(isTimestamp),
+  lastWrite: optional(isTimestamp),
+  lastAgentWrite: optional(isTimestamp),
+  lastWriter: optional(textUpTo(100)),
+  lastClubhouseWrite: optional(isFileStamp),
+  observed: optional(isFileStamp),
+};
+const isMemoryAccess = openRecord(MEMORY_ACCESS_FIELDS);
+export type MemoryAccess = Checked<typeof isMemoryAccess>;
 
 export function memoryAccessPath(root: string = getDispatcherMemoryPath()): string {
   return path.join(path.dirname(root), 'memory-access.json');
@@ -510,14 +512,6 @@ export function relativeMemoryPage(file: string, root: string = getDispatcherMem
 
 function hashMemory(text: string): string {
   return createHash('sha256').update(text).digest('hex');
-}
-
-function timestamp(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
-}
-
-function fileStamp(value: unknown): value is MemoryFileStamp {
-  return isRecord(value) && timestamp(value.mtimeMs) && typeof value.hash === 'string' && /^[a-f0-9]{64}$/.test(value.hash);
 }
 
 export async function readMemoryAccess(root?: string): Promise<Record<string, MemoryAccess>> {
@@ -532,22 +526,8 @@ export function parseMemoryAccess(text: string): Record<string, MemoryAccess> {
   if (!isRecord(raw) || raw.version !== 1 || !isRecord(raw.pages)) throw new Error('Invalid memory access record.');
   const pages: Record<string, MemoryAccess> = {};
   for (const [page, value] of Object.entries(raw.pages)) {
-    if (!isRecord(value) || !timestamp(value.reads) || !timestamp(value.writes)
-      || (value.lastRead !== undefined && !timestamp(value.lastRead))
-      || (value.lastWrite !== undefined && !timestamp(value.lastWrite))
-      || (value.lastAgentWrite !== undefined && !timestamp(value.lastAgentWrite))
-      || (value.lastWriter !== undefined && (typeof value.lastWriter !== 'string' || value.lastWriter.length > 100))
-      || (value.lastClubhouseWrite !== undefined && !fileStamp(value.lastClubhouseWrite))
-      || (value.observed !== undefined && !fileStamp(value.observed))) throw new Error('Invalid memory access record.');
-    pages[page] = {
-      reads: value.reads, writes: value.writes,
-      ...(timestamp(value.lastRead) && { lastRead: value.lastRead }),
-      ...(timestamp(value.lastWrite) && { lastWrite: value.lastWrite }),
-      ...(timestamp(value.lastAgentWrite) && { lastAgentWrite: value.lastAgentWrite }),
-      ...(typeof value.lastWriter === 'string' && { lastWriter: value.lastWriter }),
-      ...(fileStamp(value.lastClubhouseWrite) && { lastClubhouseWrite: value.lastClubhouseWrite }),
-      ...(fileStamp(value.observed) && { observed: value.observed }),
-    };
+    if (!isMemoryAccess(value)) throw new Error('Invalid memory access record.');
+    pages[page] = copyFields(MEMORY_ACCESS_FIELDS, value);
   }
   return pages;
 }

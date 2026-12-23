@@ -8,7 +8,7 @@ import { readOnlyWorktreeFile } from '../read-only-worktree-file';
 import { captureInstructionDisplayWitness } from '../instruction-display-witness';
 import { redactChangeText } from '../read-only-display-text';
 import { display } from '../remote-details-presentation';
-import { MAX_CARD_FIELD, NO_ANSWER_MS, parseCard, type AgentCardDeps, type AgentCardFields, type CardRecord, type CardRequestReason } from './dispatcher-agent-cards';
+import { cardRequestState, MAX_CARD_FIELD, parseCard, type AgentCardDeps, type AgentCardFields, type CardRecord, type CardRequestReason } from './dispatcher-agent-cards';
 import { agentPagePath, memoryPaths, memorySlug, parseAgentPage, AGENT_CARD_PLACEHOLDER, AGENT_CARD_HEADING, AGENT_NOTES_HEADING } from './dispatcher-memory';
 import { isRecord } from '../../../shared/records';
 type CardRequest = NonNullable<CardRecord['request']>;
@@ -45,10 +45,7 @@ function displayRecord(raw: unknown, agentId: string, projectPath: string): Pick
 }
 function displayCardState(row: Pick<CardRecord, 'connected' | 'request'>, hasCard: boolean, now: number): Pick<AgentCardView, 'state' | 'waitingToAsk'> {
   if (!Number.isFinite(now)) throw new Error('card_clock_unavailable');
-  const delivered = row.request?.deliveredAt ? Date.parse(row.request.deliveredAt) : NaN;
-  const asking = row.connected && !!row.request && (!row.request.deliveredAt || now - delivered < NO_ANSWER_MS);
-  const waiting = !!row.request?.deliveredAt && now - delivered < NO_ANSWER_MS;
-  const state = hasCard ? 'ready' : waiting && row.connected ? 'asking' : 'none';
+  const { state, asking } = cardRequestState(row, hasCard, now);
   return { state, ...(state === 'none' && asking && { waitingToAsk: true }) };
 }
 
