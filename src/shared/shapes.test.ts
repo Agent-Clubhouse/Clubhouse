@@ -35,7 +35,7 @@ describe('single values', () => {
   });
 
   it('takes only the listed choices', () => {
-    const choice = oneOf('a', 1, true);
+    const choice = oneOf<'a' | 1 | true>('a', 1, true);
     expect(['a', 1, true].every(choice)).toBe(true);
     expect(['b', '1', 'true', ['a'], undefined, null].some(choice)).toBe(false);
   });
