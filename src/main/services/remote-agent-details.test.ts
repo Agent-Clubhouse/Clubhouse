@@ -48,7 +48,7 @@ vi.mock('./read-only-helper-work', () => ({ readOnlyHelperWork: m.work, HELPER_T
 vi.mock('./helper-start-requests', () => ({ readStartRequestsForDisplay: () => ({ state: 'ok', value: m.requests(), inputs: [] }) }));
 vi.mock('./clubhouse-mcp/bridge-server', () => ({ getAgentConnection: m.connection, getCurrentAgentConnection: () => m.connection()?.current ? m.connection() : null }));
 vi.mock('./annex-client', () => ({ getSatellite: m.satellite }));
-vi.mock('./annex-peers', () => ({ getPeer: () => { throw new Error('legacy credential reader must not be read'); }, peekPeerAlias: () => m.peer()?.alias }));
+vi.mock('./annex-peers', () => ({ getPeer: () => { throw new Error('legacy credential reader must not be read'); }, peekPeerAlias: () => m.peer()?.alias, peekStatusPeers: () => (m.peer() ? [{ fingerprint: PEER_MACHINE.toUpperCase(), ...m.peer() }] : []) }));
 vi.mock('./connection-sources', () => ({ inspectConnectionSources: async (id: string) => ({ wires: new Map(), ...await m.connectionFixture(id) }) }));
 vi.mock('./connection-grants-store', () => ({ listConnectionDirectionsForInspection: m.directions }));
 vi.mock('./dispatcher/dispatcher-service', () => ({ dispatcherDisplayName: () => m.dispatcher()?.config?.name ?? 'Dispatcher', getDispatcherState: () => { throw new Error('ordinary Dispatcher state must not be read'); }, getDispatcherAgentId: () => m.dispatcher()?.agentId ?? null, getDispatcherChatAgentId: () => m.dispatcher()?.chatAgentId ?? null, isDispatcherAgentId: (id: string) => id === m.dispatcher()?.agentId, isDispatcherIdentityAgentId: (id: string) => [m.dispatcher()?.agentId, m.dispatcher()?.chatAgentId].includes(id) }));
@@ -175,7 +175,7 @@ describe('host selected-agent Details projections', () => {
         const card = (response.body as RemoteAgentDetails).cards.find((c) => c.id === 'dispatcher')!;
         const unknown = ['missing-source', 'legacy-source', 'broken-index'].includes(mode), noController = ['missing-controller', 'wrong-role', 'name-collision'].includes(mode);
         expect(card.state).toBe(mode === 'switch-off' ? 'not-applicable' : unknown || noController || mode === 'switch-unknown' ? 'error' : 'ok');
-        if (mode === 'switch-off') { expect(card.rows).toEqual([]); expect(m.target.mock.calls.map(([id]) => id)).toEqual(['a1', 'controller1']); expect(m.target.mock.calls.every(([, , options]) => options?.strict === true)).toBe(true); }
+        if (mode === 'switch-off') { expect(card.rows).toEqual([]); expect(m.target.mock.calls.map(([id]) => id)).toEqual(['a1']); expect(m.target.mock.calls.every(([, , options]) => options?.strict === true)).toBe(true); }
         else if (mode === 'connected-off') { expect(card.summary).toBe('not connected'); expect(card.rows).toEqual([{ label: 'Connected', value: 'Off' }]); }
         else {
           expect(card.title).toBe(noController ? 'Dispatcher' : 'Operations');
@@ -329,7 +329,7 @@ describe('host selected-agent Details projections', () => {
     m.directions.mockReturnValue([{ from: { agentId: 'a1' }, to: { agentId: 'b', machineId: PEER_MACHINE }, disabledTools: [], link: { createdAt: '2026-11-19' }, updatedAt: '2026-11-19' }]);
     m.satellite.mockReturnValue({ alias: 'Studio', state: 'connected' });
     const connections = (await read()).cards.find((c) => c.id === 'connections')!;
-    expect(connections.rows).toEqual([{ label: 'b on Studio', value: expect.stringMatching(/^sends to it · From: Made by you · To it, on: /) }]);
+    expect(connections.rows).toEqual([{ label: 'b on Studio', value: expect.stringMatching(/^sends to it · its computer is connected · From: Made by you · To it, on: /) }]);
   });
   it('folds only the selected local agent’s network directions and projects cached peer fields without raw trust records or unrelated agents', async () => {
     const base = { disabledTools: ['send_message'], link: { createdAt: '2026-11-19' }, updatedAt: '2026-11-19' };
@@ -346,7 +346,7 @@ describe('host selected-agent Details projections', () => {
     expect.soft(connections.summary).toBe('1');
     expect.soft(connections.rows).toHaveLength(1);
     expect.soft(connections.rows[0].label).toBe('Peer B on Studio');
-    expect.soft(connections.rows[0].value).toMatch(/^two-way · From: Made by you · To it, .*; off: Send messages · To this agent, .*; off: Send messages$/);
+    expect.soft(connections.rows[0].value).toMatch(/^two-way · its computer was last seen 2026-11-19T00:00:00Z · From: Made by you · To it, .*; off: Send messages · To this agent, .*; off: Send messages$/);
     expect.soft(connections.notes.join(' ')).not.toContain('No Clubhouse MCP connections');
     expect.soft(JSON.stringify(value)).not.toMatch(/PRIVATE_OTHER|PRIVATE_UNRELATED|PRIVATE_CERTIFICATE|PRIVATE_UNUSED/i);
     expect.soft(m.satellite.mock.calls.every(([id]) => id === PEER_MACHINE)).toBe(true);

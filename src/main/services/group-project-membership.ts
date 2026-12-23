@@ -56,7 +56,6 @@ import { pendingCall } from './timing';
 import { type LinkedAgents, linkedAgents, previewLinkedAgents, linkedProjectCopies, watchLinkedAgents } from './group-project-linked-agents';
 import { groupProjectLabel } from '../../shared/group-project-labels';
 import { groupProjectRegistry } from './group-project-registry';
-import { readMembershipFile } from './group-project-membership-file';
 import { previewCoverage } from './group-project-coverage';
 import { groupCopyActive, groupMemberActive, groupMemberBound, groupMemberInactive, personInLocalWindow, rebindGroupMember } from './group-project-bindings';
 import { listenerSet } from '../util/listener-set';
@@ -541,7 +540,7 @@ export async function isMembershipManaged(groupProjectId: string, read = (id: st
 export async function managedGroupProjectIds(options: { inspect?: boolean } = {}): Promise<Set<string>> {
   const out = new Set<string>();
   const projects = options.inspect ? await groupProjectRegistry.peek({ strict: true }) : await groupProjectHost.list();
-  const read = options.inspect ? (id: string) => readMembershipFile(id, null) : undefined;
+  const read = options.inspect ? (id: string) => groupProjectHost.peekMembership(id) : undefined;
   for (const gp of projects) if (await isMembershipManaged(gp.id, read)) out.add(gp.id);
   return out;
 }
