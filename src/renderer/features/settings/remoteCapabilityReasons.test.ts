@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { REMOTE_PARITY_INVENTORY } from '../../../shared/remote-parity-inventory';
-import { SETTINGS_CAPABILITY_INVENTORY } from '../../../shared/settings-capability-inventory';
+import { REMOTE_PARITY_INVENTORY } from '../../../../test/inventories/remote-parity-inventory';
+import { SETTINGS_CAPABILITY_INVENTORY } from '../../../../test/inventories/settings-capability-inventory';
 import { remoteChannelReason, remoteControlReason, remoteSurfaceReason } from './remoteCapabilityReasons';
 
 type ControlId = Parameters<typeof remoteControlReason>[0];

@@ -9,7 +9,7 @@ import baseline from './remote-parity-unclassified-baseline.json';
 import { IPC } from './ipc-channels';
 import { REMOTE_APP_SETTING_DEFINITIONS } from './remote-app-settings';
 import { MOBILE_COMMAND_TYPES } from './mobile-control';
-import { REMOTE_APPROVAL_CLASSES, REMOTE_PARITY_INVENTORY, type ParityEntry } from './remote-parity-inventory';
+import { REMOTE_APPROVAL_CLASSES, REMOTE_PARITY_INVENTORY, type ParityEntry } from '../../test/inventories/remote-parity-inventory';
 
 const flatten = (value: unknown): string[] => typeof value === 'string' ? [value] : Object.values(value as Record<string, unknown>).flatMap(flatten);
 const channels = new Set(flatten(IPC));
@@ -91,7 +91,7 @@ function unclassifiedProblems(inventory: Readonly<Record<string, ParityEntry>>, 
 
 describe('remote parity inventory ratchet', () => {
   it('updates the baseline mechanically downward and refuses additions or malformed evidence', () => {
-    const source = readFileSync(path.resolve(__dirname, 'remote-parity-inventory.ts'), 'utf8');
+    const source = readFileSync(path.resolve(__dirname, '../../test/inventories/remote-parity-inventory.ts'), 'utf8');
     const current = readUnclassified(source);
     expect(readUnclassified(source.replace(/\r\n/g, '\n').replace(/\n/g, '\r\n'))).toEqual(current);
     expect(current).toEqual(Object.entries(REMOTE_PARITY_INVENTORY).filter(([, row]) => row.kind === 'legacy-unclassified').map(([id]) => id).sort());

@@ -38,8 +38,8 @@ preload method names from `ANNEX_OPERATIONS`. Optional `binding` metadata is
 additive catalog data;
 it does not change contract v1 or any request/response bytes. The preload keeps
 `hostAvailability(target)` and `changeHostAvailability(target, change)` and their
-existing parameter/return types. `remote-parity-inventory.ts` and telemetry route
-names retain their existing values. `ipc-channels.ts` stays a self-contained,
+existing parameter/return types. `test/inventories/remote-parity-inventory.ts` and
+telemetry route names retain their existing values. `ipc-channels.ts` stays a self-contained,
 zero-import constant module so sandboxed Electron preloads can inline it safely.
 Registration and preload binding derive the channel from the operation definition
 and verify it against `IPC.ANNEX_CLIENT.HOST_AVAILABILITY`; generated tests also

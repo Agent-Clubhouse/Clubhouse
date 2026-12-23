@@ -2,7 +2,7 @@
 
 Part of #4140. This is static repository evidence, not a discovery API or an authority grant. It does not read saved settings, import services, start Electron/providers, inspect private plugins, or probe the network.
 
-`src/shared/settings-capability-inventory.ts` is the versioned inventory. Its evidence is verified by `src/main/services/settings-capability-inventory.test.ts`.
+`test/inventories/settings-capability-inventory.ts` is the versioned inventory. Its evidence is verified by `src/main/services/settings-capability-inventory.test.ts`.
 
 ## Coverage and limits
 
@@ -25,7 +25,7 @@ Only the existing generic read contract is classified as supported. The test det
 
 ## Remote parity debt ratchet
 
-The independent remote parity ratchet remains in `src/shared/remote-parity-inventory.test.ts`. `remote-parity-unclassified-baseline.json` contains the remaining permitted legacy-unclassified IDs. Its length is the count ceiling. Tests accept reductions immediately and reject new unclassified IDs, including swaps that keep the total flat and regressions of IDs removed from the baseline.
+The independent remote parity ratchet remains in `src/shared/remote-parity-inventory.test.ts`, over the inventory in `test/inventories/remote-parity-inventory.ts`. `remote-parity-unclassified-baseline.json` contains the remaining permitted legacy-unclassified IDs. Its length is the count ceiling. Tests accept reductions immediately and reject new unclassified IDs, including swaps that keep the total flat and regressions of IDs removed from the baseline.
 
 After a reviewed backfill, run:
 

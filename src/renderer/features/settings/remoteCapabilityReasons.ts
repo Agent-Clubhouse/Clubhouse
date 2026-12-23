@@ -1,7 +1,7 @@
 /**
  * What a paired computer's settings pages say about a control they can't offer.
- * remote-parity-inventory.ts and settings-capability-inventory.ts record why each one is
- * unavailable; remoteCapabilityReasons.test.ts checks these keys and texts against them.
+ * The reviewed inventories in test/inventories/ record why each one is unavailable;
+ * remoteCapabilityReasons.test.ts checks these keys and texts against them.
  */
 type Reason = (hostName: string) => string;
 

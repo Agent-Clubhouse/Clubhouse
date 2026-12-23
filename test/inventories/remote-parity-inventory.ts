@@ -1,5 +1,5 @@
-import type { GrantRequest } from './grant-requests';
-import type { MobileCommand, MobileHelperRequest } from './mobile-control';
+import type { GrantRequest } from '../../src/shared/grant-requests';
+import type { MobileCommand, MobileHelperRequest } from '../../src/shared/mobile-control';
 
 /** A mobile command, an HTTP route, a message a paired controller sends on the /ws socket, or a field of the /ws snapshot. */
 export type RemoteEquivalent = { command: MobileCommand['type'] } | { route: { method: string; path: string } } | { socket: string } | { snapshot: string };
