@@ -16,7 +16,7 @@ import {
   defaultDispatcherOrchestrator, getDispatcherAgentId, getDispatcherChatAgentId, prepareDispatcherSessionStart,
 } from './dispatcher-service';
 import { beginWorkRequestRecovery, holdQueuedRequestsForRecovery, endHeldRequestsNotSent, whenRequestsSaved, waitingRequests, endWaitingRequests } from './dispatcher-requests';
-import { hasHeldDurableRestart, heldDurableRestartResult, restartDurableAgent, assertDurableRestartCanStart, isRestartDeclined } from './dispatcher-restart-agent';
+import { hasHeldDurableRestart, heldDurableRestartResult, restartDurableAgent, assertDurableRestartCanStart, isRestartDeclined, joinedRuns } from './dispatcher-restart-agent';
 import { clearDispatcherProcessLoss, getDispatcherProcessLoss } from './dispatcher-process-exits';
 import { dispatcherRecoveryBudget } from './dispatcher-recovery-budget';
 import { holdDispatcherUntilRestart, releaseDispatcherAfterRestart } from '../clubhouse-mcp/tools/dispatcher-delivery-hold';
@@ -48,27 +48,8 @@ export interface ClearChatDeps {
 }
 
 /** Restarts under way, one per agent, so a second click joins the first rather than stopping or starting twice. */
-const restarting = new Map<string, Promise<unknown>>();
-const automaticRestarts = new Set<string>();
-const manualAfterAutomatic = new Map<string, Promise<unknown>>();
+const once = joinedRuns();
 const reportedUnknownMessages = new Set<string>();
-
-function once<T>(agentId: string, run: () => Promise<T>, automatic = false): Promise<T> {
-  const queued = manualAfterAutomatic.get(agentId);
-  if (queued) return queued as Promise<T>;
-  const under = restarting.get(agentId);
-  if (under) {
-    if (!automatic && automaticRestarts.has(agentId)) {
-      const queued = under.catch(() => {}).then(run).finally(() => { if (manualAfterAutomatic.get(agentId) === queued) manualAfterAutomatic.delete(agentId); });
-      manualAfterAutomatic.set(agentId, queued); return queued;
-    }
-    return under as Promise<T>;
-  }
-  if (automatic) automaticRestarts.add(agentId);
-  const next = run().finally(() => { if (restarting.get(agentId) === next) { restarting.delete(agentId); automaticRestarts.delete(agentId); } });
-  restarting.set(agentId, next);
-  return next;
-}
 
 async function savedProviderOf(dir: string, agentId: string): Promise<string | undefined> {
   return (await agentConfig.getDurableConfig(dir, agentId, { forLaunch: true }))?.orchestrator ?? defaultDispatcherOrchestrator();
