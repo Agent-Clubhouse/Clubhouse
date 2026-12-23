@@ -32,7 +32,7 @@ import { isMcpCallerScribe, isMcpCallerScribeJudge, mcpCallerKind, mcpCallerPare
 import { getAgentGrantChanges, readAgentGrantChangesForDisplay } from '../agent-grants-store';
 import { FEDERATION_MANAGEMENT_TOOLS, FEDERATION_READ_TOOLS, federationCallable } from '../dispatcher-federation-policy';
 import { connectionAuthority, localConnectionWakeOn } from '../connection-grants-store';
-import { applyGrantChanges, connectionReadDecision as decideConnectionRead, connectionReadScope, hasConnectionRead as canViewConnections, type TemplateGrant } from '../../../shared/agent-grant-changes';
+import { applyGrantChanges, connectionReadDecision as decideConnectionRead, connectionReadScope, hasConnectionRead as canViewConnections, type ConnectionReadEvidence, type TemplateGrant } from '../../../shared/agent-grant-changes';
 import { isCrossProjectEnabled, isOrchestrationEnabled, orchestrationControl } from './orchestration-gate';
 import { toolGrantDeclarations, type ToolGrant, type ToolGrantDeclaration, type ToolGrantTarget } from './tool-grants';
 import type { ArgTargets } from './arg-targets';
@@ -794,11 +794,21 @@ export function capToHolder(
   options: { elsewhere?: boolean } = {},
 ): TemplateGrant[] {
   const held = callerGrants(holderId);
+  return capToHeld(held, () => connectionReadEvidence(holderId, { caller: callerOf(holderId), grants: held }), grants, options);
+}
+
+/** capToHolder for a holder whose grants were read already, such as an agent that isn't running. `evidenceOf`: what its viewing is decided from. */
+export function capToHeld(
+  held: readonly Grant[],
+  evidenceOf: () => ConnectionReadEvidence,
+  grants: readonly TemplateGrant[],
+  options: { elsewhere?: boolean } = {},
+): TemplateGrant[] {
   const rank = { off: 0, ask: 1, allow: 2 } as const;
   const targetOf = (g: { target: Grant['target'] }) => options.elsewhere && g.target.kind === 'project' && g.target.project === 'own' ? { kind: 'project' as const, project: 'any' as const } : g.target;
-  let evidence: ReturnType<typeof connectionReadEvidence> | undefined;
+  let evidence: ConnectionReadEvidence | undefined;
   const viewOn = (target: Grant['target']) => {
-    evidence ??= connectionReadEvidence(holderId, { caller: callerOf(holderId), grants: held });
+    evidence ??= evidenceOf();
     return connectionReadScope(evidence, target);
   };
   const capped = grants.map((g) => {
