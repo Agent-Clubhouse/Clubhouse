@@ -3,7 +3,8 @@ import { createRequire } from 'node:module';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, statSync, rmSync, createReadStream, existsSync, readlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pipeline } from 'node:stream/promises';
+import type { Readable } from 'node:stream';
+import { finished, pipeline } from 'node:stream/promises';
 import AdmZip from 'adm-zip';
 
 const require = createRequire(import.meta.url);
@@ -21,6 +22,15 @@ describe('patched Forge tar extraction', () => {
   it('resolves the patched tar for rebuild and node-gyp', () => {
     expect(rebuildRequire('tar/package.json').version).toBe('8.0.2');
     expect(gypRequire('tar/package.json').version).toBe('8.0.2');
+  });
+
+  it('gives rebuild a node-gyp that supports the patched tar', () => {
+    expect(rebuildRequire('@electron/node-gyp/package.json')).toMatchObject({ name: 'node-gyp', version: '13.2.0' });
+    const nodeGyp = rebuildRequire('@electron/node-gyp') as () => { parseArgv(argv: string[]): void; todo: { name: string }[]; commands: Record<string, unknown> };
+    const gyp = nodeGyp();
+    gyp.parseArgv(['node', 'node-gyp', 'rebuild', '--runtime=electron', '--target=45.6.1', '--force-process-config']);
+    expect(gyp.todo.map(command => command.name)).toEqual(['rebuild']);
+    expect(gyp.commands).toHaveProperty('rebuild');
   });
 
   it('preserves fresh compiler executable modes through the clang file API', async () => {
@@ -42,7 +52,12 @@ describe('patched Forge tar extraction', () => {
     for (const streaming of [false, true]) {
       const dest = temp(), warnings: string[] = [];
       const options = { cwd: dest, strip: 1, filter: (path: string) => path.endsWith('.h'), onwarn: (code: string) => { warnings.push(code); } };
-      if (streaming) await pipeline(createReadStream(file), gypTar.extract(options));
+      if (streaming) {
+        await pipeline(createReadStream(file), async (source: Readable) => {
+          await gypTar.extract({ ...options, input: source.iterator({ destroyOnReturn: false }) });
+          await finished(source.resume());
+        });
+      }
       else await gypTar.extract({ ...options, file });
       expect(readFileSync(join(dest, 'include/node.h'), 'utf8')).toBe('#define TEST 1\n');
       expect(() => statSync(join(dest, 'include/ignored.txt'))).toThrow();

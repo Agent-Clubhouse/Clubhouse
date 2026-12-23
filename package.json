@@ -55,6 +55,7 @@
     "@electron-forge/plugin-fuses": "^7.11.2",
     "@electron-forge/plugin-webpack": "^7.11.2",
     "@electron/fuses": "^1.8.0",
+    "@electron/node-gyp": "npm:node-gyp@13.2.0",
     "@eslint/js": "^9.39.5",
     "@playwright/test": "^1.65.2",
     "@tailwindcss/postcss": "^4.3.5",
@@ -153,6 +154,7 @@
       "picomatch": "^4.0.4"
     },
     "@electron/rebuild": {
+      "@electron/node-gyp": "$@electron/node-gyp",
       "tar": "8.0.2"
     },
     "@electron/packager": {
