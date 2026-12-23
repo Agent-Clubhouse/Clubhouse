@@ -722,7 +722,7 @@ describe('killStructuredChild', () => {
   });
 });
 
-describe('NdjsonRpcBase.kill (via CodexAppServerClient)', () => {
+describe('CodexAppServerClient.kill', () => {
   it('kills the tree on Windows instead of only the cmd.exe wrapper', () => {
     setPlatform('win32');
     const child = fakeChild(5150);

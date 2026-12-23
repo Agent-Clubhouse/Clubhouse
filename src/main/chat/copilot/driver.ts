@@ -11,12 +11,12 @@ import { MINIMAL_CHAT_CAPABILITIES, type ChatCapabilities, type PermissionLevel 
 import { COMPACTION_STARTED, type ChatEventDraft, type ChatMcpServerStatus, type ChatQuestionAnswers, type ContentBlock, type MessageDelivery, type TokenUsage } from '../../../shared/chat/events';
 import {
   ChatNonAdmissionError,
+  toPreWriteError,
   type ChatDriver,
   type ChatDriverProbe,
   type ChatDriverSendOptions,
   type ChatDriverSession,
   type ChatDriverStartOptions,
-  type ChatNonAdmissionCode,
   type McpHttpEndpoint,
   type PermissionResponseExtras,
 } from '../../../shared/chat/runtime';
@@ -290,20 +290,6 @@ function mcpStatus(status: string | undefined): ChatMcpServerStatus {
     case 'disabled': case 'stopped': case 'not_configured': return 'disabled';
     default: return 'unknown';
   }
-}
-
-function toCopilotPreWriteError(err: unknown, code: ChatNonAdmissionCode, attemptId?: string): ChatNonAdmissionError {
-  if (err instanceof ChatNonAdmissionError) {
-    return attemptId !== undefined && err.attemptId !== attemptId
-      ? new ChatNonAdmissionError(err.message, { stage: err.stage, code: err.code, attemptId, rpcCode: err.rpcCode, cause: err.cause ?? err })
-      : err;
-  }
-  return new ChatNonAdmissionError(err instanceof Error ? err.message : String(err), {
-    stage: 'before_write',
-    code,
-    attemptId,
-    cause: err,
-  });
 }
 
 async function imageAttachment(block: Extract<ContentBlock, { type: 'image' }>): Promise<NonNullable<MessageOptions['attachments']>[number]> {
@@ -682,7 +668,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
     this.logRedactor.remember(content);
     const command = await this.commandIn(content);
     if (command) {
-      try { beforeInput?.(); } catch (err) { throw toCopilotPreWriteError(err, 'before_input_refused', attemptId); }
+      try { beforeInput?.(); } catch (err) { throw toPreWriteError(err, 'before_input_refused', attemptId); }
       if ('hidden' in command) {
         this.push({ type: 'notice', data: { level: 'info', code: 'command_hidden', message: `/${command.hidden} changes access from inside the CLI. Use the level menu here, or the Terminal view.` } });
         options?.onLocalOnly?.('command_hidden');
@@ -696,7 +682,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
       if (this.isClosed()) {
         throw new ChatNonAdmissionError('The Copilot session is closed', { stage: 'before_write', code: 'session_not_open', attemptId });
       }
-      try { this.requireSession(); } catch (err) { throw toCopilotPreWriteError(err, 'session_not_open', attemptId); }
+      try { this.requireSession(); } catch (err) { throw toPreWriteError(err, 'session_not_open', attemptId); }
       if (command.preamble) this.heldPreamble = command.preamble;
       const ownsTurn = !this.turnRunning;
       if (ownsTurn) this.beginTurn('prompt');
@@ -715,17 +701,17 @@ export class CopilotSdkChatSession implements ChatDriverSession {
     try {
       images = await Promise.all(content.filter((b): b is Extract<ContentBlock, { type: 'image' }> => b.type === 'image').map(imageAttachment));
     } catch (err) {
-      throw toCopilotPreWriteError(err, 'invalid_image', attemptId);
+      throw toPreWriteError(err, 'invalid_image', attemptId);
     }
     const attachments = images.length ? { attachments: images } : {};
     // A turn about to start waits for a fit under way, ahead of the input fence below.
     if (!this.turnRunning) await this.fitSettled();
-    try { beforeInput?.(); } catch (err) { throw toCopilotPreWriteError(err, 'before_input_refused', attemptId); }
+    try { beforeInput?.(); } catch (err) { throw toPreWriteError(err, 'before_input_refused', attemptId); }
     if (this.isClosed()) {
       throw new ChatNonAdmissionError('The Copilot session is closed', { stage: 'before_write', code: 'session_not_open', attemptId });
     }
     let session: CopilotSession;
-    try { session = this.requireSession(); } catch (err) { throw toCopilotPreWriteError(err, 'session_not_open', attemptId); }
+    try { session = this.requireSession(); } catch (err) { throw toPreWriteError(err, 'session_not_open', attemptId); }
     this.heldPreamble = undefined;
     if (this.turnRunning) {
       // 'immediate' reaches the next model request of this run; 'enqueue' waits for it to finish.
@@ -1436,7 +1422,6 @@ export interface CopilotSdkDriverOptions {
 export class CopilotSdkChatDriver implements ChatDriver {
   readonly id = 'copilot_sdk' as const;
   readonly provider = PROVIDER;
-  readonly optIn = false;
   private readonly log: Log;
 
   constructor(private readonly options: CopilotSdkDriverOptions = {}) {

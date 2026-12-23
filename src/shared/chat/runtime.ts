@@ -533,9 +533,6 @@ export interface ChatResumeTiming {
   firstReplyMs?: number;
 }
 
-/** Bytes for an image asset a driver referenced, or why there are none. */
-export type ChatMediaAssetResult = { ok: true; bytes: Uint8Array; reason?: undefined } | { ok: false; bytes?: undefined; reason: string };
-
 /**
  * Stage at which a provider or driver proved a send attempt was NOT admitted:
  * - `'before_write'`: adapter-local validation, media prep, closed/unwritable
@@ -618,6 +615,21 @@ export class ChatNonAdmissionError extends Error {
     if (opts.rpcCode !== undefined) this.rpcCode = opts.rpcCode;
     if (opts.cause !== undefined) this.cause = opts.cause;
   }
+}
+
+/** `err` as a refusal before anything was written, bound to `attemptId`. A typed refusal keeps its own stage and code. */
+export function toPreWriteError(err: unknown, code: ChatNonAdmissionCode, attemptId?: string): ChatNonAdmissionError {
+  if (err instanceof ChatNonAdmissionError) {
+    return attemptId !== undefined && err.attemptId !== attemptId
+      ? new ChatNonAdmissionError(err.message, { stage: err.stage, code: err.code, attemptId, rpcCode: err.rpcCode, cause: err.cause ?? err })
+      : err;
+  }
+  return new ChatNonAdmissionError(err instanceof Error ? err.message : String(err), {
+    stage: 'before_write',
+    code,
+    attemptId,
+    cause: err,
+  });
 }
 
 /**
@@ -722,11 +734,6 @@ export interface ChatDriverSession {
    */
   setEffort?(effort: string | null): Promise<void>;
   compact(): Promise<void>;
-  /**
-   * Bytes for a ChatImage `assetId` from this session's own native store
-   * (Copilot binary tool results, #2421). Absent when the driver has none.
-   */
-  resolveMediaAsset?(assetId: string): Promise<ChatMediaAssetResult>;
   /** Stop the CLI process. Resolves when it has exited. */
   close(): Promise<void>;
   /** Positive child-exit observation; stream closure alone is insufficient. */
@@ -763,11 +770,6 @@ export interface ChatDriverProbe {
 export interface ChatDriver {
   readonly id: ChatDriverId;
   readonly provider: string;
-  /**
-   * Only used when chosen for its provider (ProviderRuntimeSetting.driver):
-   * never the provider's default, and never a fallback from another driver.
-   */
-  readonly optIn?: boolean;
   /**
    * Its sessions apply `allowedTools` and `disallowedTools`. Unset: they are
    * ignored, so a caller that depends on them must not use this driver.

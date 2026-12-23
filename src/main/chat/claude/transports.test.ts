@@ -128,7 +128,7 @@ describe('Claude transport (fake claude)', () => {
     t.send({ text: 'hello' });
     const ended = await collector.waitFor('turn_ended');
     const started = await collector.waitFor('session_started');
-    expect(started).toMatchObject({ sessionId: 'fake-session-1', cliVersion: '2.1.300-fake', permissionMode: 'default', turnId: 1 });
+    expect(started).toMatchObject({ sessionId: 'fake-session-1', cliVersion: '2.1.300-fake', permissionMode: 'default' });
     expect(collector.of('message_chunk').map((c) => [c.messageId, c.text])).toEqual([['msg_hello', 'Hel'], ['msg_hello', 'lo']]);
     expect(collector.of('message')).toMatchObject([{ messageId: 'msg_hello', text: 'Hello' }]);
     expect(ended).toMatchObject({
@@ -140,9 +140,6 @@ describe('Claude transport (fake claude)', () => {
       sessionId: 'fake-session-1',
     });
     expect(t.sessionId).toBe('fake-session-1');
-    const seqs = collector.events.map((e) => e.seq);
-    expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
-    expect(new Set(seqs).size).toBe(seqs.length);
   });
 
   it('carries a supplied input UUID through the wire and normalizes its consumption receipt', async () => {
@@ -153,22 +150,11 @@ describe('Claude transport (fake claude)', () => {
     await collector.waitFor('turn_ended');
   });
 
-  it('numbers turns and keeps turn_ended on its own turn', async () => {
-    const t = await start();
-    t.send({ text: 'first' });
-    await collector.waitFor('turn_ended', (e) => e.result?.startsWith('echo:first') ?? false);
-    t.send({ text: 'second' });
-    const second = await collector.waitFor('turn_ended', (e) => e.result?.startsWith('echo:second') ?? false);
-    const first = collector.of('turn_ended')[0];
-    expect(first.turnId).toBe(1);
-    expect(second.turnId).toBe(2);
-  });
-
   it('sends images as content blocks the CLI receives', async () => {
     const t = await start();
     t.send({ text: 'look', images: [{ mediaType: 'image/png', data: 'iVBORw0KGgo=' }, { mediaType: 'image/jpeg', data: '/9j/4AAQ' }] });
     const ended = await collector.waitFor('turn_ended');
-    expect(ended.result).toBe('echo:look|priority:none|shouldQuery:unset|images:2:image/png,image/jpeg');
+    expect(ended.result).toBe('echo:look|priority:none|images:2:image/png,image/jpeg');
   });
 
   it('surfaces can_use_tool with suggestions and applies "always allow"', async () => {
@@ -228,12 +214,12 @@ describe('Claude transport (fake claude)', () => {
     expect(await collector.waitFor('session_started')).toMatchObject({ model: 'claude-fake-1', permissionMode: 'plan' });
   });
 
-  it('passes steer/queue priority and shouldQuery through to the CLI', async () => {
+  it('passes steer/queue priority through to the CLI', async () => {
     const t = await start();
     t.send({ text: 'steer', priority: 'now' });
-    await collector.waitFor('turn_ended', (e) => e.result === 'echo:steer|priority:now|shouldQuery:unset');
-    t.send({ text: 'queued', priority: 'later', shouldQuery: false });
-    await collector.waitFor('turn_ended', (e) => e.result === 'echo:queued|priority:later|shouldQuery:false');
+    await collector.waitFor('turn_ended', (e) => e.result === 'echo:steer|priority:now');
+    t.send({ text: 'queued', priority: 'later' });
+    await collector.waitFor('turn_ended', (e) => e.result === 'echo:queued|priority:later');
   });
 
   it('maps rate_limit_event', async () => {

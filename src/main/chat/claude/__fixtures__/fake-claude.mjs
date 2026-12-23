@@ -29,7 +29,7 @@
 //   crash  exit 3 mid-turn
 //   /model <m>, /effort <e>  change the applied model or effort, as the local commands do (no model call)
 //   quit   a large final assistant message and result, then exit 0 at once
-//   other  result.result = "echo:<text>|priority:<p>|shouldQuery:<b>". With images, that plus
+//   other  result.result = "echo:<text>|priority:<p>". With images, that plus
 //          "|images:<n>:<media types>", as assistant text and the result (Clubhouse Go's live E2E checks a phone
 //          upload reaches the CLI this way)
 //
@@ -267,7 +267,7 @@ async function runTurn(msg) {
     process.exit(3);
   }
 
-  const echo = `echo:${text}|priority:${msg.priority ?? 'none'}|shouldQuery:${msg.shouldQuery ?? 'unset'}`;
+  const echo = `echo:${text}|priority:${msg.priority ?? 'none'}`;
   const images = typeof content === 'string' ? [] : (content ?? []).filter((b) => b.type === 'image');
   // With images, reply as assistant text too, so a chat UI shows what arrived.
   if (images.length) say(`${echo}|images:${images.length}:${images.map((b) => b.source?.media_type).join(',')}`);

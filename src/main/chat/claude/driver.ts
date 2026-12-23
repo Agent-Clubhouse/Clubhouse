@@ -31,12 +31,12 @@ import { COMPACTION_STARTED } from '../../../shared/chat/events';
 import { claudeMcpToolPrefix, type ChatProviderInventory } from '../../../shared/chat/provider-inventory';
 import {
   ChatNonAdmissionError,
+  toPreWriteError,
   type ChatDriver,
   type ChatDriverProbe,
   type ChatDriverSendOptions,
   type ChatDriverSession,
   type ChatDriverStartOptions,
-  type ChatNonAdmissionCode,
   type PermissionResponseExtras,
 } from '../../../shared/chat/runtime';
 import { AsyncQueue } from '../../orchestrators/adapters/async-queue';
@@ -319,20 +319,6 @@ const TURN_OPENING_KINDS: ReadonlySet<ClaudeChatEvent['kind']> = new Set([
 // ── Images ──────────────────────────────────────────────────────────────────
 
 const IMAGE_TYPES: ReadonlySet<string> = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
-
-function toClaudePreWriteError(err: unknown, code: ChatNonAdmissionCode, attemptId?: string): ChatNonAdmissionError {
-  if (err instanceof ChatNonAdmissionError) {
-    return attemptId !== undefined && err.attemptId !== attemptId
-      ? new ChatNonAdmissionError(err.message, { stage: err.stage, code: err.code, attemptId, rpcCode: err.rpcCode, cause: err.cause ?? err })
-      : err;
-  }
-  return new ChatNonAdmissionError(err instanceof Error ? err.message : String(err), {
-    stage: 'before_write',
-    code,
-    attemptId,
-    cause: err,
-  });
-}
 
 /** An image block as Claude input: inline data, or a local file read from `path` or a file: `uri`. */
 export async function claudeImageInput(block: Extract<ContentBlock, { type: 'image' }>): Promise<ClaudeImageInput> {
@@ -639,8 +625,6 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
   private inventoryKey: string | undefined;
   /** The init list the last mcp_status read was for: the same list again isn't re-read. */
   private mcpStatusReadFor: string | undefined;
-  /** False once the SDK showed it has no mcpServerStatus(). */
-  private mcpStatusAvailable = true;
 
   private readonly logRedactor = new LogRedactor();
   private readonly log?: ClaudeTransportLog;
@@ -709,18 +693,17 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
    * failed server's redacted error, as the shared MCP list (D95). One read per
    * new init list, under a timeout; a list is read again at the next init
    * when a server was still starting or the read failed or timed out. Quiet
-   * when the SDK has no such call or the read fails.
+   * when the read fails.
    */
   private async readMcpStatus(init: ChatMcpServer[]): Promise<void> {
     const key = JSON.stringify(init);
     this.mcpInitKey = key;
-    if (!this.mcpStatusAvailable || !this.transport.mcpServerStatus || this.closing) return;
+    if (!this.transport.mcpServerStatus || this.closing) return;
     if (!init.some(mcpServerNeedsStatus)) { this.mcpStatusReadFor = undefined; return; }
     if (key === this.mcpStatusReadFor) return;
     this.mcpStatusReadFor = key;
     try {
       const reply = await withTimeout(this.transport.mcpServerStatus(), MCP_STATUS_TIMEOUT_MS, () => new Error(`mcp_status timed out after ${MCP_STATUS_TIMEOUT_MS}ms`));
-      if (reply === undefined) { this.mcpStatusAvailable = false; return; }
       const status = claudeMcpServersFromStatus(reply);
       // A newer init with another list has its own read, if it needs one. One
       // with the same list sent no read of its own, so this reply answers it too.
@@ -813,12 +796,12 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
         content.filter((b): b is Extract<ContentBlock, { type: 'image' }> => b.type === 'image').map(claudeImageInput),
       );
     } catch (err) {
-      throw toClaudePreWriteError(err, 'invalid_image', attemptId);
+      throw toPreWriteError(err, 'invalid_image', attemptId);
     }
     try {
       beforeInput?.();
     } catch (err) {
-      throw toClaudePreWriteError(err, 'before_input_refused', attemptId);
+      throw toPreWriteError(err, 'before_input_refused', attemptId);
     }
     if (this.transportEnded) {
       throw new ChatNonAdmissionError('Claude session is not running', {
@@ -855,18 +838,7 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
       );
     } catch (err) {
       if (!handoffEntered) {
-        if (err instanceof ChatNonAdmissionError) {
-          throw attemptId !== undefined && err.attemptId !== attemptId
-            ? new ChatNonAdmissionError(err.message, {
-              stage: err.stage,
-              code: err.code,
-              attemptId,
-              rpcCode: err.rpcCode,
-              cause: err.cause ?? err,
-            })
-            : err;
-        }
-        throw toClaudePreWriteError(err, 'session_not_open', attemptId);
+        throw toPreWriteError(err, 'session_not_open', attemptId);
       }
       throw err;
     }
@@ -1215,9 +1187,6 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
         if (mcpServers) void this.readMcpStatus(mcpServers);
         return;
       }
-      case 'user_message':
-        // The chat runtime records what it sent; CLI echoes add nothing.
-        return;
       case 'message_chunk':
       case 'thought_chunk':
       case 'message':
@@ -1447,12 +1416,6 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
         return;
       case 'tool_progress':
         this.mapToolProgress(ev);
-        return;
-      case 'background_tasks':
-        // Known and expected, so it doesn't count as drift. Subagent status
-        // still comes from task_started / task_notification: whether this set
-        // lists foreground subagents isn't settled, and reading a missing one
-        // as finished would end it early.
         return;
       case 'vcs_changed':
         this.push({ type: 'workspace_changed', data: { reason: 'vcs', vcsKind: ev.vcsKind, ...(ev.branch ? { branch: ev.branch } : {}) } });

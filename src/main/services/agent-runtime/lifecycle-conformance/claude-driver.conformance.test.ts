@@ -27,7 +27,6 @@ class ScriptedClaudeTransport implements ClaudeTransport {
   readonly answers: Array<[string, ClaudePermissionDecision]> = [];
   readonly sessionId: string;
   private readonly queue = new AsyncQueue<ClaudeChatEvent>();
-  private seq = 0;
   private ended = false;
 
   constructor(index: number) {
@@ -36,7 +35,7 @@ class ScriptedClaudeTransport implements ClaudeTransport {
 
   get events(): AsyncIterable<ClaudeChatEvent> { return this.queue; }
   emit(body: ClaudeChatEventBody): void {
-    this.queue.push({ ...body, sessionId: this.sessionId, turnId: 0, seq: ++this.seq } as ClaudeChatEvent);
+    this.queue.push({ ...body, sessionId: this.sessionId });
   }
   async start(): Promise<void> { this.emit({ kind: 'initialized', commands: [], models: [], raw: { claude_code_version: '2.1.300' } }); }
   /** The real transport refuses a send once the session has ended (sdk-transport). */

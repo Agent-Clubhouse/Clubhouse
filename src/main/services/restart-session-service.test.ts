@@ -47,7 +47,6 @@ vi.mock('../orchestrators', () => ({
   }),
   isSessionCapable: vi.fn().mockReturnValue(true),
   supportsAutoResumeAfterUpdate: vi.fn((provider: any) => provider.capabilities?.supportsAutoResumeAfterUpdate ?? provider.capabilities?.sessionResume ?? false),
-  supportsPositionalMission: vi.fn((provider: any) => provider.capabilities?.supportsPositionalMission ?? false),
 }));
 
 vi.mock('./agent-config', () => ({

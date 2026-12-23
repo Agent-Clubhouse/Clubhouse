@@ -13,6 +13,7 @@ import { MINIMAL_CHAT_CAPABILITIES, type ChatCapabilities, type PermissionLevel 
 import type { AvailableCommand, ChatEventDraft, ChatQuestionAnswers, ContentBlock, MessageDelivery } from '../../../shared/chat/events';
 import {
   ChatNonAdmissionError,
+  toPreWriteError,
   type ChatDriver,
   type ChatDriverProbe,
   type ChatDriverSendOptions,
@@ -22,7 +23,7 @@ import {
   type ChatSendReceipt,
 } from '../../../shared/chat/runtime';
 import { AsyncQueue } from './async-queue';
-import { CodexAppServerClient, NoActiveCodexTurnError } from './codex-app-server-client';
+import { CodexAppServerClient, NoActiveCodexTurnError, ProcessExitedError, type RpcRequestOptions } from './codex-app-server-client';
 import { CodexChatEventMapper, toCodexInput, toCodexMcpServers } from './codex-chat-events';
 import {
   type JsonValue,
@@ -37,7 +38,6 @@ import {
 } from './codex-protocol';
 import { resolveStructuredSpawn } from './structured-spawn';
 import { throwIfStartAborted, untilStartAborted } from './start-abort';
-import { ProcessExitedError, type RpcRequestOptions } from './ndjson-rpc-base';
 import { RpcError } from './rpc-error';
 
 type LogFn = (level: 'debug' | 'info' | 'warn' | 'error', message: string, meta?: Record<string, unknown>) => void;
@@ -496,7 +496,7 @@ class CodexChatSession implements ChatDriverSession {
     try {
       threadId = this.requireThread();
     } catch (err) {
-      throw toCodexPreWriteError(err, 'session_not_open', attemptId);
+      throw toPreWriteError(err, 'session_not_open', attemptId);
     }
 
     const makeRpcControls = () => {
@@ -512,25 +512,22 @@ class CodexChatSession implements ChatDriverSession {
           }
         }
         : undefined;
-      const onHandoffEntered = () => {
-        handoffEntered = true;
-        options?.onHandoffEntered?.();
-      };
       const rpcOptions: RpcRequestOptions = {
         ...(beforeWrite && { beforeWrite }),
-        onHandoffEntered,
+        onHandoffEntered: () => {
+          handoffEntered = true;
+          options?.onHandoffEntered?.();
+        },
       };
       return {
-        beforeWrite,
-        onHandoffEntered,
         rpcOptions,
         classify(err: unknown, steer = false): unknown {
           if (!handoffEntered) {
-            if (beforeWriteThrew) return toCodexPreWriteError(err, 'before_input_refused', attemptId);
+            if (beforeWriteThrew) return toPreWriteError(err, 'before_input_refused', attemptId);
             if (steer && err instanceof NoActiveCodexTurnError) {
-              return toCodexPreWriteError(err, 'no_active_turn', attemptId);
+              return toPreWriteError(err, 'no_active_turn', attemptId);
             }
-            return toCodexPreWriteError(err, 'transport_not_writable', attemptId);
+            return toPreWriteError(err, 'transport_not_writable', attemptId);
           }
           if (err instanceof RpcError) {
             const nonAdmission = classifyCodexRpcNonAdmission(err, attemptId, steer);
@@ -585,12 +582,12 @@ class CodexChatSession implements ChatDriverSession {
     try {
       input = toCodexInput(content);
     } catch (err) {
-      throw toCodexPreWriteError(err, 'invalid_prompt', attemptId);
+      throw toPreWriteError(err, 'invalid_prompt', attemptId);
     }
     if (delivery === 'steer' && this.client.getActiveTurnId(threadId)) {
       const steerCtrl = makeRpcControls();
       try {
-        await this.client.turnSteer(threadId, input, undefined, steerCtrl.beforeWrite, steerCtrl.onHandoffEntered);
+        await this.client.turnSteer(threadId, input, steerCtrl.rpcOptions);
         return toChatSendReceipt({ boundary: 'chat', delivery: 'steer' });
       } catch (err) {
         const classified = steerCtrl.classify(err, true);
@@ -619,7 +616,7 @@ class CodexChatSession implements ChatDriverSession {
     const startCtrl = makeRpcControls();
     try {
       const turnParams = { threadId, input, ...overrides };
-      const { turn } = await this.client.turnStart(turnParams, startCtrl.beforeWrite, startCtrl.onHandoffEntered);
+      const { turn } = await this.client.turnStart(turnParams, startCtrl.rpcOptions);
       return toChatSendReceipt({ boundary: 'chat', delivery: 'prompt', nativeTurn: { id: turn.id, completed: turn.status !== 'inProgress' || turn.id === this.lastEndedTurnId } });
     } catch (err) {
       this.nextTurn = { ...overrides, ...this.nextTurn };
@@ -804,20 +801,6 @@ class CodexChatSession implements ChatDriverSession {
     if (!this.threadId) throw new Error('Codex chat session has no thread yet');
     return this.threadId;
   }
-}
-
-function toCodexPreWriteError(err: unknown, code: ChatNonAdmissionCode, attemptId?: string): ChatNonAdmissionError {
-  if (err instanceof ChatNonAdmissionError) {
-    return attemptId !== undefined && err.attemptId !== attemptId
-      ? new ChatNonAdmissionError(err.message, { stage: err.stage, code: err.code, attemptId, rpcCode: err.rpcCode, cause: err.cause ?? err })
-      : err;
-  }
-  return new ChatNonAdmissionError(err instanceof Error ? err.message : String(err), {
-    stage: 'before_write',
-    code,
-    attemptId,
-    cause: err,
-  });
 }
 
 function isCodexStaleExpectedTurnError(err: RpcError): boolean {

@@ -154,8 +154,7 @@ function copilotRecoveryHint(provider: string, driver?: ChatDriver['id'], failur
 /**
  * Drivers to try for a provider, in fallback order: the preferred one (or the
  * provider default), then the provider's other drivers in registration order.
- * The terminal comes last. An opt-in driver only appears when it is the
- * preferred one.
+ * The terminal comes last.
  */
 export function chatDriverCandidates(provider: string, preferred?: ChatDriver['id']): ChatDriver[] {
   // Copilot has one chat driver; when it fails the agent opens in the CLI view.
@@ -166,7 +165,7 @@ export function chatDriverCandidates(provider: string, preferred?: ChatDriver['i
   }
   const first = resolveChatDriver(provider, preferred);
   if (!first) return [];
-  return [first, ...listChatDrivers().filter((d) => d.provider === provider && d !== first && !d.optIn)];
+  return [first, ...listChatDrivers().filter((d) => d.provider === provider && d !== first)];
 }
 
 export { isLoginRequiredError };

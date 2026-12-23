@@ -32,17 +32,12 @@ export interface ClaudeTransportOptions {
   resume?: string;
   /** Continue the most recent session in `cwd`. Ignored with `resume`. */
   continueLatest?: boolean;
-  /** With `resume`: branch into a new session id instead of appending. */
-  forkSession?: boolean;
-  /** With `resume`: resume from this message uuid. */
-  resumeSessionAt?: string;
   /** Appended to Claude Code's own system prompt (the TUI's default prompt is kept). */
   appendSystemPrompt?: string;
   allowedTools?: string[];
   disallowedTools?: string[];
   /** False: the CLI saves no session to disk, so it can't be resumed. Default true. */
   persistSession?: boolean;
-  additionalDirectories?: string[];
   /** Extra env layered over the shell environment. */
   env?: Record<string, string>;
   /** Validated command prefix, as for PTY agents (e.g. `source ~/.nvm/nvm.sh`). */
@@ -73,8 +68,6 @@ export interface ClaudeUserInput {
    * next tool boundary, `later` queues for the next turn.
    */
   priority?: 'now' | 'next' | 'later';
-  /** false appends context without starting a turn. */
-  shouldQuery?: boolean;
 }
 
 export type ClaudePermissionDecision =
@@ -84,7 +77,7 @@ export type ClaudePermissionDecision =
       /** Pass the request's `suggestions` here for "Always allow". */
       updatedPermissions?: ClaudePermissionUpdate[];
     }
-  | { behavior: 'deny'; message: string; interrupt?: boolean };
+  | { behavior: 'deny'; message: string };
 
 export interface ClaudeTransport {
   /** Normalized events; finishes after `session_ended`. */
@@ -114,7 +107,6 @@ export interface ClaudeTransport {
   /**
    * The CLI's MCP server list (`mcp_status`) as it sends it: each entry's name,
    * status and, for a failed server, its error. Local: nothing goes to the model.
-   * Resolves undefined when this SDK has no such call.
    */
   mcpServerStatus?(): Promise<unknown>;
   /** End the session: closes stdin and lets the CLI exit, killing it if it doesn't. */
@@ -139,7 +131,6 @@ export function toWireUserMessage(input: ClaudeUserInput, sessionId: string): Re
   };
   if (input.uuid) msg.uuid = input.uuid;
   if (input.priority) msg.priority = input.priority;
-  if (input.shouldQuery === false) msg.shouldQuery = false;
   return msg;
 }
 
@@ -159,7 +150,7 @@ export function toWirePermissionResult(
       ...base,
     };
   }
-  return { behavior: 'deny', message: decision.message, ...(decision.interrupt ? { interrupt: true } : {}), ...base };
+  return { behavior: 'deny', message: decision.message, ...base };
 }
 
 interface PendingPermission {
@@ -185,7 +176,7 @@ export class ClaudeStartupTimeoutError extends Error {
  * Shared plumbing: one normalizer, one event queue and the pending-permission
  * table. Subclasses own the process and the control protocol.
  */
-export abstract class ClaudeTransportBase implements ClaudeTransport {
+export abstract class ClaudeTransportBase {
   protected readonly normalizer = new ClaudeNormalizer();
   private readonly queue = new AsyncQueue<ClaudeChatEvent>();
   private readonly pendingPermissions = new Map<string, PendingPermission>();
@@ -205,15 +196,6 @@ export abstract class ClaudeTransportBase implements ClaudeTransport {
   get sessionId(): string {
     return this.normalizer.currentSessionId;
   }
-
-  abstract start(): Promise<void>;
-  abstract send(input: ClaudeUserInput): void;
-  abstract interrupt(): Promise<void>;
-  abstract setPermissionMode(mode: ClaudePermissionMode): Promise<string | void>;
-  abstract setModel(model?: string): Promise<void>;
-  abstract setEffort(effort: ClaudeEffort | null): Promise<void>;
-  abstract appliedSettings(): Promise<ClaudeAppliedSettings>;
-  abstract close(): Promise<void>;
 
   respondToPermission(requestId: string, decision: ClaudePermissionDecision): boolean {
     const pending = this.pendingPermissions.get(requestId);

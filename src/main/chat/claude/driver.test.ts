@@ -583,10 +583,9 @@ class ScriptedTransport implements ClaudeTransport {
   readonly answers: Array<[string, ClaudePermissionDecision]> = [];
   sessionId = '';
   private readonly queue = new AsyncQueue<ClaudeChatEvent>();
-  private seq = 0;
   get events(): AsyncIterable<ClaudeChatEvent> { return this.queue; }
   emit(body: ClaudeChatEventBody): void {
-    this.queue.push({ ...body, sessionId: this.sessionId, turnId: 0, seq: ++this.seq } as ClaudeChatEvent);
+    this.queue.push({ ...body, sessionId: this.sessionId });
   }
   async start(): Promise<void> { this.emit({ kind: 'initialized', commands: [], models: this.models, raw: { claude_code_version: '2.1.300' } }); }
   send(input: ClaudeUserInput, onBeforeWrite?: () => void): void { onBeforeWrite?.(); this.sent.push(input); }
@@ -850,29 +849,13 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
       expect(mcpLists(drafts)).toEqual([[{ name: 'ok', status: 'connected' }, { name: 'gh', status: 'needs_auth' }]]);
     });
 
-    it('stays quiet when the SDK has no mcpServerStatus(), and stops asking', async () => {
-      // No method on the transport at all.
+    it('stays quiet when the transport has no mcpServerStatus()', async () => {
       const bare = await scripted();
       bare.transport.emit(init([{ name: 'workiq', status: 'failed' }]));
       await bare.drafts.waitFor('session_info', (d) => !!d.data.mcpServers);
       await settle();
       expect(mcpLists(bare.drafts)).toEqual([[{ name: 'workiq', status: 'failed' }]]);
       await bare.session.close();
-
-      // The SDK transport over a Query without the method resolves undefined.
-      const sdk = new ClaudeSdkTransport({ binary: 'claude', cwd: os.tmpdir() } as ConstructorParameters<typeof ClaudeSdkTransport>[0]);
-      (sdk as unknown as { query: object }).query = {};
-      await expect(sdk.mcpServerStatus()).resolves.toBeUndefined();
-
-      const read = vi.fn(async () => undefined);
-      const { transport, drafts } = await scripted({}, (t) => { (t as WithStatus).mcpServerStatus = read; });
-      transport.emit(init([{ name: 'workiq', status: 'failed' }]));
-      await drafts.waitFor('session_info', (d) => !!d.data.mcpServers);
-      await settle(); await settle();
-      transport.emit(init([{ name: 'workiq', status: 'pending' }]));
-      await settle(); await settle();
-      expect(read).toHaveBeenCalledTimes(1);
-      expect(mcpLists(drafts).every((l) => l?.every((m) => !m.error))).toBe(true);
     });
 
     it('a failed read is logged at debug and changes nothing', async () => {
@@ -1187,7 +1170,7 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
     expect(menu).toHaveLength(3);
     // The per-turn init reports the same id: no flip back to the raw model.
     await session.send([{ type: 'text', text: 'go' }], 'prompt');
-    transport.emit({ kind: 'session_started', model: 'claude-opus-5-5[1m]', cwd: '/', permissionMode: 'default', cliVersion: '2.1.300', tools: [], slashCommands: [] });
+    transport.emit({ kind: 'session_started', model: 'claude-opus-5-5[1m]', permissionMode: 'default', cliVersion: '2.1.300' });
     await settle();
     expect(drafts.of('model_changed')).toHaveLength(1);
     expect(drafts.of('session_info').filter((d) => d.data.models)).toHaveLength(2);
@@ -1300,7 +1283,7 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
       for (let call = 0; call < 200; call++) {
         const toolCallId = `t${turn}-${call}`;
         transport.emit({ kind: 'tool_call', toolCallId, name: 'Write', input: { file_path: '/work/a.txt', content: 'x'.repeat(100) } });
-        transport.emit({ kind: 'tool_progress', toolCallId, toolName: 'Write', elapsedSeconds: 1, heartbeat: false });
+        transport.emit({ kind: 'tool_progress', toolCallId });
         transport.emit({ kind: 'tool_call_update', toolCallId, name: 'Write', status: 'completed', content: 'ok' });
       }
       transport.emit(result({}));
@@ -1326,13 +1309,13 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
     const { session, transport, drafts } = await scripted();
     await session.send([{ type: 'text', text: 'run' }], 'prompt');
     transport.emit({ kind: 'tool_call', toolCallId: 'b1', name: 'Bash', input: { command: 'npm test' } });
-    transport.emit({ kind: 'tool_progress', toolCallId: 'b1', toolName: 'Bash', elapsedSeconds: 3, heartbeat: false });
-    transport.emit({ kind: 'tool_progress', toolCallId: 'b1', toolName: 'Bash', elapsedSeconds: 6, heartbeat: false });
-    transport.emit({ kind: 'tool_progress', toolCallId: 'b1', toolName: 'Bash', elapsedSeconds: 9, heartbeat: true });
+    transport.emit({ kind: 'tool_progress', toolCallId: 'b1' });
+    transport.emit({ kind: 'tool_progress', toolCallId: 'b1' });
+    transport.emit({ kind: 'tool_progress', toolCallId: 'b1' });
     transport.emit({ kind: 'tool_call_update', toolCallId: 'b1', name: 'Bash', status: 'completed', content: 'ok' });
-    transport.emit({ kind: 'tool_progress', toolCallId: 'b1', toolName: 'Bash', elapsedSeconds: 12, heartbeat: true });
+    transport.emit({ kind: 'tool_progress', toolCallId: 'b1' });
     // Progress for a tool this session never saw adds nothing.
-    transport.emit({ kind: 'tool_progress', toolCallId: 'ghost', toolName: 'Bash', elapsedSeconds: 1, heartbeat: false });
+    transport.emit({ kind: 'tool_progress', toolCallId: 'ghost' });
     await settle();
     expect(drafts.of('tool_call_update').map((d) => [d.data.toolCallId, d.data.status])).toEqual([['b1', 'in_progress'], ['b1', 'completed']]);
     expect(drafts.of('tool_call_update')[0].turnId).toBe('turn-1');
@@ -1341,8 +1324,8 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
   it('turns a subagent retry into a notice (#2109)', async () => {
     const { transport, drafts } = await scripted();
     transport.emit({
-      kind: 'tool_progress', toolCallId: 'task', toolName: 'Task', elapsedSeconds: 0, heartbeat: false, subagentType: 'Explore',
-      retry: { attempt: 2, maxRetries: 10, retryDelayMs: 4000, errorStatus: 529, errorCategory: 'overloaded' },
+      kind: 'tool_progress', toolCallId: 'task', subagentType: 'Explore',
+      retry: { attempt: 2, maxRetries: 10, errorStatus: 529, errorCategory: 'overloaded' },
     });
     await settle();
     expect(drafts.of('notice').map((d) => d.data)).toContainEqual({
@@ -1353,8 +1336,8 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
   it('turns a main-loop API retry into a notice, inside the turn', async () => {
     const { session, transport, drafts } = await scripted();
     await session.send([{ type: 'text', text: 'go' }], 'prompt');
-    transport.emit({ kind: 'api_retry', attempt: 2, maxRetries: 10, retryDelayMs: 4000, errorStatus: 529, error: 'overloaded', noResponse: false });
-    transport.emit({ kind: 'api_retry', attempt: 3, maxRetries: 10, error: 'server_error', noResponse: false });
+    transport.emit({ kind: 'api_retry', attempt: 2, maxRetries: 10, errorStatus: 529, noResponse: false });
+    transport.emit({ kind: 'api_retry', attempt: 3, maxRetries: 10, noResponse: false });
     transport.emit({ kind: 'api_retry', attempt: 1, maxRetries: 1, noResponse: true });
     transport.emit(result());
     await drafts.waitFor('turn_ended');
@@ -1427,10 +1410,9 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
     expect(drafts.of('protocol_unknown')).toEqual([]);
   });
 
-  it('maps VCS changes to workspace_changed and treats background tasks as known (#2109)', async () => {
+  it('maps VCS changes to workspace_changed (#2109)', async () => {
     const { transport, drafts } = await scripted();
-    transport.emit({ kind: 'vcs_changed', vcsKind: 'commit', branch: 'fix/x', cwd: '/repo' });
-    transport.emit({ kind: 'background_tasks', tasks: [{ taskId: 't1', taskType: 'local_bash', description: 'dev server', ambient: false }] });
+    transport.emit({ kind: 'vcs_changed', vcsKind: 'commit', branch: 'fix/x' });
     await settle();
     expect(drafts.of('workspace_changed').map((d) => d.data)).toEqual([{ reason: 'vcs', vcsKind: 'commit', branch: 'fix/x' }]);
     expect(drafts.of('protocol_unknown')).toHaveLength(0);
@@ -1505,7 +1487,7 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
     transport.emit({ kind: 'compaction', phase: 'started' });
     // The CLI can repeat the status; one start notice goes out.
     transport.emit({ kind: 'compaction', phase: 'started' });
-    transport.emit({ kind: 'compacted', trigger: 'manual', preTokens: 180_000 });
+    transport.emit({ kind: 'compacted' });
     transport.emit(result());
     await drafts.waitFor('turn_ended');
     expect(drafts.of('notice').map((d) => [d.turnId, d.data.code, d.data.message])).toEqual([
@@ -1520,7 +1502,7 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
     transport.emit({ kind: 'compaction', phase: 'started' });
     transport.emit({ kind: 'compaction', phase: 'failed', error: 'summary too long' });
     transport.emit({ kind: 'compaction', phase: 'started' });
-    transport.emit({ kind: 'conversation_reset', trigger: 'clear' });
+    transport.emit({ kind: 'conversation_reset' });
     await drafts.waitFor('notice', (d) => d.data.code === 'conversation_reset');
     expect(drafts.of('notice').map((d) => [d.data.level, d.data.code, d.data.message])).toEqual([
       ['info', COMPACTION_STARTED, 'Compacting context…'],
@@ -1535,7 +1517,7 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
     const { transport, drafts } = await scripted();
     transport.emit({ kind: 'rate_limit', status: 'allowed' });
     transport.emit({ kind: 'subagent', phase: 'notification', taskId: 'x', raw: { status: 'completed' } });
-    transport.emit({ kind: 'compacted', trigger: 'auto' });
+    transport.emit({ kind: 'compacted' });
     transport.emit({ kind: 'error', message: 'stream broke', fatal: true });
     transport.end(1);
     await drafts.done;

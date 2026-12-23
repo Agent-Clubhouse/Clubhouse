@@ -33,6 +33,23 @@ import { captureInstructionDisplayWitness } from '../services/instruction-displa
 
 const execFileAsync = promisify(execFile);
 
+/** Run the CLI once and return what it printed to stdout. Rejects when it fails or takes too long. */
+export async function runForStdout(
+  binary: string,
+  args: string[],
+  env: Record<string, string>,
+  limits: { timeout: number; maxBuffer?: number },
+): Promise<string> {
+  const launch = resolveProcessLaunch(binary, args, env);
+  const { stdout } = await execFileAsync(launch.binary, launch.args, {
+    ...limits,
+    shell: false,
+    windowsVerbatimArguments: launch.windowsVerbatimArguments,
+    env,
+  });
+  return String(stdout ?? '');
+}
+
 /**
  * Optional configuration for dynamic model option fetching.
  * When provided, `getModelOptions()` will attempt to run the CLI binary
@@ -44,8 +61,6 @@ export interface ModelFetchConfig {
   args: string[];
   /** Parse stdout into model options. Return null to fall back to static list. */
   parser: (stdout: string) => Array<{ id: string; label: string }> | null;
-  /** Timeout in ms (default: 5000) */
-  timeout?: number;
 }
 
 /** How long a live model list is reused before the CLI is asked again. */
@@ -346,15 +361,8 @@ export abstract class BaseProvider implements OrchestratorProvider {
     });
     if (this.modelFetchConfig && !testModelProbesDisabled()) {
       try {
-        const binary = this.findBinary();
         const env = { ...getShellEnvironment(), ...opts.env };
-        const launch = resolveProcessLaunch(binary, this.modelFetchConfig.args, env);
-        const { stdout } = await execFileAsync(launch.binary, launch.args, {
-          timeout: this.modelFetchConfig.timeout ?? 5000,
-          shell: false,
-          windowsVerbatimArguments: launch.windowsVerbatimArguments,
-          env,
-        });
+        const stdout = await runForStdout(this.findBinary(), this.modelFetchConfig.args, env, { timeout: 5000 });
         const parsed = this.modelFetchConfig.parser(stdout);
         if (parsed) return fallback('command', parsed);
       } catch {

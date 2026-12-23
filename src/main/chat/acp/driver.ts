@@ -24,12 +24,12 @@ import { PERMISSION_LEVEL_LABELS, type ChatCapabilities, type ChatDriverId, type
 import type { ChatErrorCode, ChatEventDraft, ChatQuestionAnswers, ContentBlock as ChatContentBlock, MessageDelivery, UsageLimit } from '../../../shared/chat/events';
 import {
   ChatNonAdmissionError,
+  toPreWriteError,
   type ChatDriver,
   type ChatDriverProbe,
   type ChatDriverSendOptions,
   type ChatDriverSession,
   type ChatDriverStartOptions,
-  type ChatNonAdmissionCode,
   type ChatResumeTiming,
 } from '../../../shared/chat/runtime';
 import { AsyncQueue } from '../../orchestrators/adapters/async-queue';
@@ -87,7 +87,6 @@ import { ACP_LEGACY_SET_MODEL, legacyModelChoices, readLegacyModels } from './le
 export interface AcpLaunchSpec {
   id: ChatDriverId;
   provider: string;
-  optIn?: boolean;
   /**
    * Arguments for the agent binary (`ChatDriverStartOptions.binaryPath`).
    * `extraArgs` are the caller's, already validated. `level` is the start's
@@ -157,13 +156,11 @@ export function createAcpChatDriver(spec: AcpLaunchSpec, deps: AcpDriverDeps = {
 class AcpChatDriver implements ChatDriver {
   readonly id: ChatDriverId;
   readonly provider: string;
-  readonly optIn?: boolean;
   private readonly timeouts: AcpTimeouts;
 
   constructor(private readonly spec: AcpLaunchSpec, private readonly deps: AcpDriverDeps) {
     this.id = spec.id;
     this.provider = spec.provider;
-    if (spec.optIn) this.optIn = true;
     this.timeouts = { ...DEFAULT_TIMEOUTS, ...deps.timeouts };
   }
 
@@ -620,7 +617,7 @@ class AcpDriverSession implements ChatDriverSession {
     try {
       prompt = toAcpPrompt(content, this.negotiated.prompt);
     } catch (err) {
-      throw toAcpPreWriteError(err, 'invalid_prompt', attemptId);
+      throw toPreWriteError(err, 'invalid_prompt', attemptId);
     }
     let beforeWriteThrew = false;
     let handoffEntered = false;
@@ -649,7 +646,7 @@ class AcpDriverSession implements ChatDriverSession {
       );
     } catch (err) {
       if (!handoffEntered) {
-        throw toAcpPreWriteError(err, beforeWriteThrew ? 'before_input_refused' : 'transport_not_writable', attemptId);
+        throw toPreWriteError(err, beforeWriteThrew ? 'before_input_refused' : 'transport_not_writable', attemptId);
       }
       throw err;
     }
@@ -1221,20 +1218,6 @@ function isAcpRateLimitData(data: unknown): boolean {
   const obj = data as { code?: unknown; status?: unknown; statusCode?: unknown; reason?: unknown };
   return ACP_RATE_LIMIT_CODES.has(obj.code) || ACP_RATE_LIMIT_CODES.has(obj.status)
     || ACP_RATE_LIMIT_CODES.has(obj.statusCode) || ACP_RATE_LIMIT_CODES.has(obj.reason);
-}
-
-function toAcpPreWriteError(err: unknown, code: ChatNonAdmissionCode, attemptId?: string): ChatNonAdmissionError {
-  if (err instanceof ChatNonAdmissionError) {
-    return attemptId !== undefined && err.attemptId !== attemptId
-      ? new ChatNonAdmissionError(err.message, { stage: err.stage, code: err.code, attemptId, rpcCode: err.rpcCode, cause: err.cause ?? err })
-      : err;
-  }
-  return new ChatNonAdmissionError(err instanceof Error ? err.message : String(err), {
-    stage: 'before_write',
-    code,
-    attemptId,
-    cause: err,
-  });
 }
 
 function rpcErrorCode(err: RpcError): ChatErrorCode {

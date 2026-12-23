@@ -15,12 +15,10 @@ import { QUOTA_CALIBRATION_PLANS } from '../../shared/helper-burn-pressure';
  */
 
 import { withTimeout } from '../services/timing';
-import { resolveStructuredSpawn } from './adapters/structured-spawn';
-import { CodexAppServerClient } from './adapters/codex-app-server-client';
 import type { RateLimitSnapshot } from './adapters/codex-protocol';
 import type { PlanQuotaReading, QuotaWindow } from '../../shared/helper-routing';
 import { buildCliSpawnEnv } from '../util/shell';
-import { claudeProbeTransport, type ModelProbeContext } from './model-probes';
+import { claudeProbeTransport, withCodexProbeClient, type ModelProbeContext } from './model-probes';
 import { isRecord } from '../../shared/records';
 
 /** A reply that isn't the shape we know. The service treats it as a failed read. */
@@ -136,25 +134,11 @@ export function isCodexNoPlanError(err: unknown): boolean {
 }
 
 export async function probeCodexQuota(ctx: ModelProbeContext): Promise<PlanQuotaReading> {
-  ctx.signal.throwIfAborted();
-  const client = new CodexAppServerClient({
-    ...resolveStructuredSpawn(ctx.binary, ['app-server']),
-    cwd: ctx.cwd,
-    env: buildCliSpawnEnv(ctx.env),
-    rpcTimeoutMs: ctx.timeoutMs,
-    onLog: ctx.log,
-  });
-  const onAbort = () => client.kill();
-  ctx.signal.addEventListener('abort', onAbort, { once: true });
   try {
-    await client.start();
-    return parseCodexRateLimits(await client.readRateLimits(), Date.now());
+    return await withCodexProbeClient(ctx, async (client) => parseCodexRateLimits(await client.readRateLimits(), Date.now()));
   } catch (err) {
     if (isCodexNoPlanError(err)) return { kind: 'not_applicable' };
     throw err;
-  } finally {
-    ctx.signal.removeEventListener('abort', onAbort);
-    client.kill();
   }
 }
 

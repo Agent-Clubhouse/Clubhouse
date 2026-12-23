@@ -26,8 +26,9 @@ import { ANTIGRAVITY_BRIDGE_SERVER_NAME, ANTIGRAVITY_PATHS } from '../../../shar
 import type { McpServerDef } from '../../../shared/types';
 import { readGlobalMcpServerNames } from './profile-reads';
 import {
-  AntigravityWorkspaceError, fail, finalText, insertLines, keysOf, memberLine, sha256, slotOf, stripOwned, transact,
-  type AntigravityWorkspaceErrorCode, type CommittedOwnership, type FileOptions as WorkspaceFileOptions,
+  AntigravityWorkspaceError, containersAfter, fail, finalText, insertLines, insertOwnedMember, keysOf, memberLine,
+  removeOwnedMember, sha256, slotOf, stripOwned, transact,
+  type AntigravityWorkspaceErrorCode, type CommittedOwnership, type FileOptions as WorkspaceFileOptions, type RemoveResult,
 } from './workspace-json';
 
 export { fileReceiptStore, memoryReceiptStore, setAntigravityReceiptStore, type ReceiptStore } from './workspace-json';
@@ -47,14 +48,18 @@ export type AntigravityMcpConfigError = AntigravityWorkspaceError;
 
 const MCP = ANTIGRAVITY_PATHS.mcpConfig;
 const SERVERS = 'mcpServers';
-const BRIDGE_SLOT = slotOf(SERVERS, ANTIGRAVITY_BRIDGE_SERVER_NAME);
+const BRIDGE = { container: SERVERS, key: ANTIGRAVITY_BRIDGE_SERVER_NAME };
+const BRIDGE_SLOT = slotOf(BRIDGE.container, BRIDGE.key);
 const isManagedSlot = (slot: string): boolean => slot !== BRIDGE_SLOT && (JSON.parse(slot) as [string | null, string])[0] === SERVERS;
 
 // ── Entry lines ────────────────────────────────────────────────────────────
 
-/** The bridge line. No env: no nonce, no identity (see top). */
-export function bridgeMemberText(bridgeScriptPath: string = getBridgeScriptPath()): string {
-  return `"${CLUBHOUSE_MCP_SERVER_NAME}": {"command": "node", "args": [${JSON.stringify(bridgeScriptPath)}]}`;
+/** The bridge's definition. No env: no nonce, no identity (see top). */
+const bridgeValueText = (bridgeScriptPath: string = getBridgeScriptPath()): string =>
+  `{"command": "node", "args": [${JSON.stringify(bridgeScriptPath)}]}`;
+
+export function bridgeMemberText(bridgeScriptPath?: string): string {
+  return memberLine(CLUBHOUSE_MCP_SERVER_NAME, bridgeValueText(bridgeScriptPath));
 }
 
 /** A managed server line, in the one form Clubhouse writes. */
@@ -106,12 +111,12 @@ export interface FileOptions extends WorkspaceFileOptions {
 
 export interface MergeOutcome { file: string; created: boolean }
 
-const containersAfter = (owned: CommittedOwnership, removed: string[], added: boolean): string[] => {
-  const kept = owned.containers.filter((c) => !removed.includes(c));
-  return added && !kept.includes(SERVERS) ? [...kept, SERVERS] : kept;
+/** The file and refusal wording for the bridge entry. */
+const BRIDGE_ENTRY = {
+  skeleton: CREATED_SKELETON,
+  noun: 'server',
+  collisionHint: '. If an interrupted Clubhouse start left it, remove that entry',
 };
-
-const namesOf = (text: string): string[] => keysOf(text, SERVERS);
 
 /**
  * Merge the bridge line into `<worktree>/.agents/mcp_config.json`, replacing
@@ -122,24 +127,7 @@ const namesOf = (text: string): string[] => keysOf(text, SERVERS);
  * it was, on any refusal: the agent must not start.
  */
 export async function mergeAntigravityWorkspaceMcp(worktree: string, options: FileOptions = {}): Promise<MergeOutcome> {
-  const line = bridgeMemberText(options.bridgeScriptPath);
-  const { file, created } = await transact(worktree, MCP, options, (current, owned) => {
-    const stripped = stripOwned(current ?? CREATED_SKELETON, owned, (slot) => slot === BRIDGE_SLOT);
-    if (stripped.ok === false) return fail(MCP, stripped.code, stripped.reason);
-    if (namesOf(stripped.text).includes(CLUBHOUSE_MCP_SERVER_NAME)) {
-      // No adoption from matching bytes (a start interrupted before its receipt was committed lands here too).
-      return fail(MCP, 'collision', 'a "clubhouse" server that Clubhouse has no record of writing is configured. If an interrupted Clubhouse start left it, remove that entry');
-    }
-    const next = insertLines(stripped.text, SERVERS, [line]);
-    if (next.ok === false) return fail(MCP, next.code, next.reason);
-    return { next: next.text, owned: {
-      ...owned,
-      created: owned.created || current === null,
-      members: { ...owned.members, [BRIDGE_SLOT]: [sha256(line)] },
-      containers: containersAfter(owned, stripped.removedContainers, next.addedContainer),
-    } };
-  });
-  return { file, created };
+  return insertOwnedMember(worktree, MCP, { ...BRIDGE, valueJsonText: bridgeValueText(options.bridgeScriptPath) }, { ...options, ...BRIDGE_ENTRY });
 }
 
 /**
@@ -160,7 +148,7 @@ export async function mergeAntigravityMcpServers(
     if (current === null && lines.length === 0) return 'unchanged';
     const stripped = stripOwned(current ?? CREATED_SKELETON, owned, isManagedSlot);
     if (stripped.ok === false) return fail(MCP, stripped.code, stripped.reason);
-    const names = namesOf(stripped.text);
+    const names = keysOf(stripped.text, SERVERS);
     const taken = lines.map(([n]) => n).filter((n) => names.includes(n));
     if (taken.length) fail(MCP, 'ambiguous_ownership', `MCP server ${taken.map((n) => JSON.stringify(n)).join(', ')} is already configured and Clubhouse has no record of writing it`);
     const next = insertLines(stripped.text, SERVERS, lines.map(([, l]) => l));
@@ -171,15 +159,13 @@ export async function mergeAntigravityMcpServers(
       ...owned,
       created: owned.created || current === null,
       members,
-      containers: containersAfter(owned, stripped.removedContainers, next.addedContainer),
+      containers: containersAfter(owned, stripped.removedContainers, next.addedContainer ? SERVERS : null),
     };
     const text = finalText(next.text, nextOwned, CREATED_SKELETON);
     return text === current ? 'unchanged' : { next: text, owned: nextOwned };
   });
   return { file, created };
 }
-
-export type RestoreResult = 'clean' | 'restored' | 'deleted' | { repair: string };
 
 /**
  * Take the bridge line out of the workspace file, from its current bytes and
@@ -188,27 +174,9 @@ export type RestoreResult = 'clean' | 'restored' | 'deleted' | { repair: string 
  * without a committed receipt, a link, or bytes that don't parse are left as
  * they are and reported for repair. Managed servers are delivery's and stay.
  */
-export async function restoreAntigravityWorkspaceMcp(file: string, options: FileOptions = {}): Promise<RestoreResult> {
+export async function restoreAntigravityWorkspaceMcp(file: string, options: FileOptions = {}): Promise<RemoveResult> {
   const worktree = path.dirname(path.dirname(path.resolve(file)));
-  try {
-    let leftover = false;
-    const result = await transact(worktree, MCP, options, (current, owned) => {
-      if (current === null) return 'unchanged';
-      const stripped = stripOwned(current, owned, (slot) => slot === BRIDGE_SLOT);
-      if (stripped.ok === false) return fail(MCP, stripped.code, stripped.reason);
-      leftover = namesOf(stripped.text).includes(CLUBHOUSE_MCP_SERVER_NAME);
-      if (stripped.removed.length === 0) return 'unchanged';
-      const members = { ...owned.members };
-      delete members[BRIDGE_SLOT];
-      const nextOwned: CommittedOwnership = { ...owned, members, containers: containersAfter(owned, stripped.removedContainers, false) };
-      return { next: finalText(stripped.text, nextOwned, CREATED_SKELETON), owned: nextOwned };
-    });
-    if (leftover) return { repair: 'a "clubhouse" server that Clubhouse has no record of writing is still configured' };
-    return result.deleted ? 'deleted' : result.changed ? 'restored' : 'clean';
-  } catch (err) {
-    if (err instanceof AntigravityWorkspaceError) return { repair: err.message };
-    throw err;
-  }
+  return removeOwnedMember(worktree, MCP, BRIDGE, { ...options, ...BRIDGE_ENTRY });
 }
 
 // ── ACP mcpServers (chat) ──────────────────────────────────────────────────

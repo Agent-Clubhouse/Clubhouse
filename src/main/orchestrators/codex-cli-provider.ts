@@ -6,8 +6,6 @@ import { assertExecutionPolicy, hasExecutionPolicy } from '../../shared/executio
 import type { PlanQuotaReading } from '../../shared/helper-routing';
 import { probeCodexQuota } from './quota-probes';
 import * as path from 'path';
-import { execFile } from 'child_process';
-import { promisify } from 'util';
 import * as fsp from 'fs/promises';
 import {
   OrchestratorConventions,
@@ -26,7 +24,7 @@ import {
 import type { McpServerDef } from '../../shared/types';
 import type { StreamJsonEvent } from '../services/jsonl-parser';
 import type { ListModelsOptions } from './types';
-import { BaseProvider } from './base-provider';
+import { BaseProvider, runForStdout } from './base-provider';
 import { codexContextWindowOptions, parseCodexContextCatalog, type ContextWindowOptions } from '../../shared/context-window';
 import { probeCodexModels, type ModelProbeContext } from './model-probes';
 import { cwdKey } from './copilot-session-store';
@@ -34,11 +32,8 @@ import { createCodexHeadlessNormalizer } from './codex-headless-events';
 import { isInjectedClubhouseBridge } from '../services/clubhouse-mcp/injection';
 import { cliStateDir, homePath, testModelProbesDisabled, validateHookUrl, buildHookCurlCommand, parseJsonlFile } from './shared';
 import { getShellEnvironment, refreshShellEnvironment } from '../util/shell';
-import { resolveProcessLaunch } from '../util/process-launch';
 import { appLog } from '../services/log-service';
 import { stripTerminalEscapes } from '../../shared/terminal-text';
-
-const execFileAsync = promisify(execFile);
 
 /** Format a string as a TOML value (double-quoted). */
 function tomlValue(s: string): string {
@@ -331,15 +326,10 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
   async getContextWindowOptions(model: string | undefined, opts?: ListModelsOptions): Promise<ContextWindowOptions> {
     const catalog = testModelProbesDisabled() ? null : await this.cachedContextCatalog(opts, async () => {
       const env = { ...getShellEnvironment(), ...opts?.env };
-      const launch = resolveProcessLaunch(this.findBinary(), ['debug', 'models'], env);
-      const { stdout } = await execFileAsync(launch.binary, launch.args, {
+      return parseCodexContextCatalog(await runForStdout(this.findBinary(), ['debug', 'models'], env, {
         timeout: 5000,
         maxBuffer: 32 * 1024 * 1024,
-        shell: false,
-        windowsVerbatimArguments: launch.windowsVerbatimArguments,
-        env,
-      });
-      return parseCodexContextCatalog(stdout);
+      }));
     });
     if (!catalog) {
       return { configurable: false, state: 'unavailable', label: 'Context window', reason: 'Couldn\'t read Codex\'s model catalog.' };
@@ -390,14 +380,7 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
     // Binary found — verify it actually runs (catches broken installs / wrong arch)
     try {
       const env = { ...shellEnv, ...envOverride };
-      const launch = resolveProcessLaunch(binary, ['--version'], env);
-      const { stdout } = await execFileAsync(launch.binary, launch.args, {
-        timeout: 10000,
-        shell: false,
-        windowsVerbatimArguments: launch.windowsVerbatimArguments,
-        env,
-      });
-      const version = String(stdout ?? '').trim();
+      const version = (await runForStdout(binary, ['--version'], env, { timeout: 10000 })).trim();
       // Written only once this check knows the version, so a check still running never hides another's
       // answer. Before the read: a newly installed Codex gets no flags until its own list is in.
       this.lastVersion = version || undefined;
@@ -460,14 +443,7 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
   private async readFeatures(binary: string, env: Record<string, string>, version: string): Promise<ReadonlySet<string> | null> {
     let features: ReadonlySet<string>;
     try {
-      const launch = resolveProcessLaunch(binary, ['features', 'list'], env);
-      const { stdout } = await execFileAsync(launch.binary, launch.args, {
-        timeout: CODEX_FEATURES_LIST_TIMEOUT_MS,
-        shell: false,
-        windowsVerbatimArguments: launch.windowsVerbatimArguments,
-        env,
-      });
-      features = parseCodexFeatureList(String(stdout ?? ''));
+      features = parseCodexFeatureList(await runForStdout(binary, ['features', 'list'], env, { timeout: CODEX_FEATURES_LIST_TIMEOUT_MS }));
     } catch {
       // telemetry-exempt: without the list no feature flag is passed, and the start goes on as before.
       // Not kept, so the next start tries again.
@@ -525,10 +501,7 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
     // See trailingArgs on SpawnCommandResult.
     const trailingArgs: string[] = [];
     if (opts.mission || opts.systemPrompt) {
-      const parts: string[] = [];
-      if (opts.systemPrompt) parts.push(opts.systemPrompt);
-      if (opts.mission) parts.push(opts.mission);
-      trailingArgs.push(parts.join('\n\n'));
+      trailingArgs.push([opts.systemPrompt, opts.mission].filter(Boolean).join('\n\n'));
     }
 
     // Explicitly pass through API keys so they reach the spawned process even

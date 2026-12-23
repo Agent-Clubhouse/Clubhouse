@@ -90,7 +90,6 @@ export function createAntigravityAcpDriver(deps: AntigravityAcpDriverDeps): Chat
   return {
     id: inner.id,
     provider: inner.provider,
-    ...(inner.optIn && { optIn: true }),
     probe: (binaryPath: string, env?: Record<string, string>, opts?: { commandPrefix?: string }): Promise<ChatDriverProbe> => inner.probe(binaryPath, env, opts),
     start: async (opts: ChatDriverStartOptions): Promise<ChatDriverSession> => {
       // No HTTP endpoints: the bridge goes as its stdio entry. Before agy 1.5.26,

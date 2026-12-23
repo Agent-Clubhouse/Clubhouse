@@ -87,10 +87,6 @@ Scripts are built per test with `buildChatScript(cli, script)` and written to th
 | 7 | Reuse area 1 and 2 scripts with `flags: { richChatContent: false }`. "No rich IPC" means counting calls to the rich `chat:*` handlers in main through `electronApp.evaluate`. | Phase 1 |
 | 8 | Area 1 and 2 scripts on the satellite, with the controller from the Annex dual-instance helpers (`e2e/annex-v2`). | Phase 1 scripts. The Annex wiring is area work. |
 
-### Copilot binary results
-
-For `variant: 'asset'`, the tool result carries `rawOutput.binaryResultsForLlm: [{ type: 'image', assetId: 'sha256:…', mimeType, byteLength }]`, and the builder adds a `session.binary_asset` line with the base64 bytes to the session journal. `writeChatScript` writes it to `<temp>/copilot-home/session-state/<sessionId>/events.jsonl` and returns `copilotHome`, which `openRichChat` passes to the app as `COPILOT_HOME`. The asset id is the sha256 of the bytes, so main's hash check passes. The builder's unit test reads the asset back with the real `CopilotAssetReader`.
-
 ### Building turns by hand instead of recording
 
 Recording costs tokens, and a recording names your machine's paths, so area fixtures are built, not recorded:

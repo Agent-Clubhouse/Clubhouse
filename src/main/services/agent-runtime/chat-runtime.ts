@@ -538,7 +538,6 @@ export class ChatAgentRuntime implements AgentRuntime {
       agentId: opts.agentId,
       enabled: () => opts.richMedia?.() === true,
       cwd: () => opts.cwd,
-      resolveAsset: async (assetId) => this.session?.resolveMediaAsset?.(assetId),
     });
   }
 

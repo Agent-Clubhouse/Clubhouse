@@ -28,7 +28,7 @@ export function resolveChatDriver(provider: string, preferred?: ChatDriverId): C
     if (d && d.provider === provider) return d;
   }
   for (const d of drivers.values()) {
-    if (d.provider === provider && !d.optIn) return d;
+    if (d.provider === provider) return d;
   }
   return undefined;
 }

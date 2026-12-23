@@ -123,7 +123,8 @@ export function parseCodexModelList(data: ReadonlyArray<Partial<Model>>): ModelI
 /** model/list pages followed at most, so a server that keeps returning a cursor can't hold the probe. */
 const CODEX_MAX_PAGES = 5;
 
-export async function probeCodexModels(ctx: ModelProbeContext): Promise<ModelInfo[] | null> {
+/** Runs `read` on a started app-server client for this probe, and always kills it. */
+export async function withCodexProbeClient<T>(ctx: ModelProbeContext, read: (client: CodexAppServerClient) => Promise<T>): Promise<T> {
   ctx.signal.throwIfAborted();
   const client = new CodexAppServerClient({
     ...resolveStructuredSpawn(ctx.binary, ['app-server']),
@@ -136,6 +137,15 @@ export async function probeCodexModels(ctx: ModelProbeContext): Promise<ModelInf
   const detach = onAbort(ctx.signal, () => client.kill());
   try {
     await client.start();
+    return await read(client);
+  } finally {
+    detach();
+    client.kill();
+  }
+}
+
+export function probeCodexModels(ctx: ModelProbeContext): Promise<ModelInfo[] | null> {
+  return withCodexProbeClient(ctx, async (client) => {
     const data: Model[] = [];
     let cursor: string | null = null;
     for (let page = 0; page < CODEX_MAX_PAGES; page++) {
@@ -147,10 +157,7 @@ export async function probeCodexModels(ctx: ModelProbeContext): Promise<ModelInf
     }
     if (cursor) throw new Error('Codex model catalog exceeded the page limit');
     return parseCodexModelList(data);
-  } finally {
-    detach();
-    client.kill();
-  }
+  });
 }
 
 // ── Copilot CLI (SDK) ────────────────────────────────────────────────────

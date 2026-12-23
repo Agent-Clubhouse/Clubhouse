@@ -5,8 +5,7 @@ import { readCopilotHooksConfig } from './copilot-hooks-config';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
-import { execFile } from 'child_process';
-import { isDeepStrictEqual, promisify } from 'util';
+import { isDeepStrictEqual } from 'util';
 import {
   OrchestratorConventions,
   ProviderCapabilities,
@@ -19,37 +18,20 @@ import {
   HookCapable,
   HeadlessCapable,
   SessionCapable,
-  AgentFileCapable,
   PERMISSION_HOOK_TIMEOUT_SEC,
   TranscriptReadOptions,
 } from './types';
 import type { McpServerDef } from '../../shared/types';
-import { BaseProvider } from './base-provider';
+import { BaseProvider, runForStdout } from './base-provider';
 import { probeCopilotModels, type ModelProbeContext } from './model-probes';
-import { homePath, launchEnvValue, parseModelChoicesFromHelp, validateHookUrl, buildHookCurlCommand, mergeHookEntries, parseJsonlFile } from './shared';
+import { cliStateDir, homePath, parseModelChoicesFromHelp, validateHookUrl, buildHookCurlCommand, mergeHookEntries, parseJsonlFile } from './shared';
 import { isCopilotClubhouseHookEntry } from './copilot-hooks-document';
 import { appLog } from '../services/log-service';
 import { buildCliSpawnEnv, getShellEnvironment } from '../util/shell';
-import { resolveProcessLaunch } from '../util/process-launch';
 import { copilotContextWindowOptions, type ContextWindowOptions } from '../../shared/context-window';
 import type { ListModelsOptions } from './types';
 import { testModelProbesDisabled } from './shared';
 import { copilotSessionInCwd, findCopilotRunSession, findCopilotTranscript, hasCopilotSession, listCopilotSessions } from './copilot-session-store';
-
-const execFileAsync = promisify(execFile);
-
-/**
- * Copilot's state directory: `COPILOT_HOME` (per `copilot help environment`)
- * from the environment the PTY inherits (the login shell's, then Clubhouse's
- * own), else `~/.copilot`.
- */
-export function resolveCopilotHome(): string {
-  const home = launchEnvValue('COPILOT_HOME');
-  if (!home) return homePath('.copilot');
-  if (home === '~') return homePath();
-  if (home.startsWith('~/') || home.startsWith('~\\')) return homePath(home.slice(2));
-  return home;
-}
 
 const TOOL_VERBS: Record<string, string> = {
   shell: 'Running command',
@@ -84,7 +66,7 @@ const EVENT_NAME_MAP: Record<string, NormalizedHookEvent['kind']> = {
   userPromptSubmitted: 'notification',
 };
 
-export class CopilotCliProvider extends BaseProvider implements HookCapable, HeadlessCapable, SessionCapable, AgentFileCapable {
+export class CopilotCliProvider extends BaseProvider implements HookCapable, HeadlessCapable, SessionCapable {
   readonly id = 'copilot-cli' as const;
   readonly displayName = 'GitHub Copilot CLI';
   readonly shortName = 'GHCP';
@@ -238,10 +220,7 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
     }
 
     if (hasPrompt) {
-      const parts: string[] = [];
-      if (opts.systemPrompt) parts.push(opts.systemPrompt);
-      if (opts.mission) parts.push(opts.mission);
-      args.push(opts.interactive ? '-i' : '-p', parts.join('\n\n'));
+      args.push(opts.interactive ? '-i' : '-p', [opts.systemPrompt, opts.mission].filter(Boolean).join('\n\n'));
     }
 
     args.push(...this.buildAgentFileArgs({ agentFile: opts.agentFile, agentSource: opts.agentSource }));
@@ -259,28 +238,16 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
   async supportsSessionIdFlag(binary: string): Promise<boolean> {
     let help = this.helpCache.get(binary);
     if (!help) {
-      help = Promise.resolve().then(() => {
-        const env = getShellEnvironment();
-        const launch = resolveProcessLaunch(binary, ['--help'], env);
-        return execFileAsync(launch.binary, launch.args, {
-          timeout: 5000,
-          shell: false,
-          windowsVerbatimArguments: launch.windowsVerbatimArguments,
-          env,
-        });
-      }).then((r) => (r ? String(r.stdout) : null)).catch((): null => null);
+      help = Promise.resolve()
+        .then(() => runForStdout(binary, ['--help'], getShellEnvironment(), { timeout: 5000 }))
+        .catch((): null => null);
       this.helpCache.set(binary, help);
     }
     const text = await help;
     return !!text && /--session-id\b/.test(text);
   }
 
-  // ── AgentFileCapable ───────────────────────────────────────────────────
-
-  /**
-   * Build the `--agent` / `--source` flag pair for Copilot CLI.  Used by both
-   * `buildSpawnCommand` (PTY), so the flag-construction logic lives here only.
-   */
+  /** The `--agent` / `--source` flag pair that loads a named agent definition from a source directory. */
   buildAgentFileArgs(opts: { agentFile?: string; agentSource?: string }): string[] {
     const args: string[] = [];
     if (opts.agentFile) args.push('--agent', opts.agentFile);
@@ -388,9 +355,12 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
 
   // ── SessionCapable ──────────────────────────────────────────────────────
 
-  /** `<COPILOT_HOME>/session-state`, where Copilot keeps one directory per session. */
+  /**
+   * `<COPILOT_HOME>/session-state`, where Copilot keeps one directory per session.
+   * `COPILOT_HOME` is per `copilot help environment`, else `~/.copilot`.
+   */
   private sessionStateDir(): string {
-    return path.join(resolveCopilotHome(), 'session-state');
+    return path.join(cliStateDir('COPILOT_HOME', '.copilot'), 'session-state');
   }
 
   /**
