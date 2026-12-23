@@ -1,17 +1,18 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { DispatcherRole } from '../../../../shared/dispatcher-behavior';
 import type {
   InspectorControllerHelper, InspectorFile, InspectorHelpersAndScribes, InspectorInstructionFile, InspectorInstructions,
-  InspectorMemoryAccess, InspectorMemoryAccessEntry, InspectorMemoryIndex, InspectorMemoryPage, InspectorRoleSession,
-  InspectorScribeDetail, InspectorScribeSummary, InspectorSkill, InspectorSkills,
+  InspectorMemoryAccess, InspectorMemoryAccessEntry, InspectorMemoryIndex, InspectorRoleSession,
+  InspectorScribeSummary, InspectorSkill, InspectorSkills,
 } from '../../../../shared/dispatcher-inspector';
 import { dispatcherRoleDisplayName } from '../../../../shared/dispatcher-name';
 import { Button } from '../../../components/Button';
-import { useOrchestratorStore } from '../../../stores/orchestratorStore';
 import { CopyButton, formatWhen } from '../../agents/chat/MessageBlocks';
+import { useProviderName } from '../dispatcherDebug';
 import { openDispatcher } from '../dispatcherNav';
 import {
-  formatExpiryCountdown, formatHelperStatus, formatModelBadge, formatScribeSpend, formatScribeStatus,
+  formatExpiryCountdown, formatHelperStatus, formatModelBadge, formatScribeCounts, formatScribeRecordCounts,
+  formatScribeSpend, formatScribeStatus,
 } from '../debug-format';
 import {
   fileErrorText, formatBytes, requestErrorText, sessionMarks, sessionMarkText, sessionSince,
@@ -51,9 +52,32 @@ function useLoad<T>(load: () => Promise<T>, generation: number): Loaded<T> {
   return result;
 }
 
-function useProviderName(): (id: string | null) => string {
-  const all = useOrchestratorStore((s) => s.allOrchestrators);
-  return useCallback((id) => (id ? all.find((o) => o.id === id)?.displayName ?? id : ''), [all]);
+/** Whether a row is open, and its content, fetched the first time it opens. */
+function useOpenRow<T>(load?: () => Promise<T>) {
+  const [open, setOpen] = useState(false);
+  const [loaded, setLoaded] = useState<Loaded<T> | null>(null);
+  const toggle = () => {
+    const next = !open;
+    setOpen(next);
+    if (next && load && !loaded) {
+      setLoaded({ state: 'loading' });
+      load().then(
+        (value) => setLoaded({ state: 'ok', value }),
+        (err: unknown) => setLoaded({ state: 'error', message: requestErrorText(err) }),
+      );
+    }
+  };
+  return { open, loaded, toggle };
+}
+
+const ROW_BUTTON = 'flex-shrink-0 h-6 px-1.5 text-[11.5px] text-ctp-overlay1 hover:text-ctp-text rounded';
+
+function OpenRowButton({ open, toggle, testId }: { open: boolean; toggle: () => void; testId: string }) {
+  return (
+    <button type="button" className={ROW_BUTTON} aria-expanded={open} onClick={toggle} data-testid={`${testId}-toggle`}>
+      {open ? 'Hide' : 'Show'}
+    </button>
+  );
 }
 
 export function DispatcherInspector() {
@@ -180,20 +204,8 @@ function FileRow({ testId, title, emphasis, lines, file, missingText, copyLabel,
   /** Fetches the content when the row is opened, for listings without it. */
   load?: () => Promise<InspectorFile>;
 }) {
-  const [open, setOpen] = useState(false);
-  const [loaded, setLoaded] = useState<Loaded<InspectorFile> | null>(null);
+  const { open, loaded, toggle } = useOpenRow(load);
   const canOpen = file.exists && !file.error;
-  const toggle = () => {
-    const next = !open;
-    setOpen(next);
-    if (next && load && !loaded) {
-      setLoaded({ state: 'loading' });
-      load().then(
-        (value) => setLoaded({ state: 'ok', value }),
-        (err: unknown) => setLoaded({ state: 'error', message: requestErrorText(err) }),
-      );
-    }
-  };
   const shown: Loaded<InspectorFile> = load ? loaded ?? { state: 'loading' } : { state: 'ok', value: file as InspectorFile };
   return (
     <li className={`border-b border-surface-0 py-2 ${emphasis ? 'text-ctp-text' : 'text-ctp-subtext0'}`} data-testid={testId}>
@@ -206,11 +218,7 @@ function FileRow({ testId, title, emphasis, lines, file, missingText, copyLabel,
           {!file.exists && !file.error && <p className="text-ctp-overlay1">{missingText}</p>}
           {file.error && <p className="text-ctp-error" data-testid={`${testId}-error`}>{fileErrorText(file.error)}</p>}
         </div>
-        {canOpen && (
-          <button type="button" className="flex-shrink-0 h-6 px-1.5 text-[11.5px] text-ctp-overlay1 hover:text-ctp-text rounded" aria-expanded={open} onClick={toggle} data-testid={`${testId}-toggle`}>
-            {open ? 'Hide' : 'Show'}
-          </button>
-        )}
+        {canOpen && <OpenRowButton open={open} toggle={toggle} testId={testId} />}
       </div>
       {open && (
         <LoadedBody loaded={shown}>
@@ -367,19 +375,7 @@ function PageRow({ page, size, mtimeMs, entry, since, listId }: {
   listId: string;
 }) {
   const mark = sessionMarkText(sessionMarks(entry, since));
-  const [open, setOpen] = useState(false);
-  const [loaded, setLoaded] = useState<Loaded<InspectorMemoryPage> | null>(null);
-  const toggle = () => {
-    const next = !open;
-    setOpen(next);
-    if (next && !loaded) {
-      setLoaded({ state: 'loading' });
-      window.clubhouse.dispatcher.inspector.memoryPage(page).then(
-        (value) => setLoaded({ state: 'ok', value }),
-        (err: unknown) => setLoaded({ state: 'error', message: requestErrorText(err) }),
-      );
-    }
-  };
+  const { open, loaded, toggle } = useOpenRow(() => window.clubhouse.dispatcher.inspector.memoryPage(page));
   const testId = `inspector-page-${listId}-${page}`;
   return (
     <li className={`border-b border-surface-0 py-2 ${mark ? 'bg-surface-0 -mx-2 px-2 rounded' : ''}`} data-testid={testId} data-session={mark ? 'true' : 'false'}>
@@ -390,9 +386,7 @@ function PageRow({ page, size, mtimeMs, entry, since, listId }: {
           {size !== undefined && mtimeMs !== undefined && <p className="text-ctp-overlay1">{formatBytes(size)}, changed {formatWhen(mtimeMs)}</p>}
           {accessLine(entry) && <p className="text-ctp-overlay1">{accessLine(entry)}</p>}
         </div>
-        <button type="button" className="flex-shrink-0 h-6 px-1.5 text-[11.5px] text-ctp-overlay1 hover:text-ctp-text rounded" aria-expanded={open} onClick={toggle} data-testid={`${testId}-toggle`}>
-          {open ? 'Hide' : 'Show'}
-        </button>
+        <OpenRowButton open={open} toggle={toggle} testId={testId} />
       </div>
       {open && loaded && (
         <LoadedBody loaded={loaded}>
@@ -479,7 +473,7 @@ function InspectorHelperRow({ helper, providerName }: { helper: InspectorControl
         </div>
         <button
           type="button"
-          className="flex-shrink-0 h-6 px-1.5 text-[11.5px] text-ctp-overlay1 hover:text-ctp-text rounded"
+          className={ROW_BUTTON}
           onClick={() => openDispatcher({ debugTarget: { kind: 'helper', agentId: helper.agentId } })}
           data-testid={`${testId}-open`}
         >
@@ -492,8 +486,7 @@ function InspectorHelperRow({ helper, providerName }: { helper: InspectorControl
 
 function InspectorScribeRow({ scribe, providerName }: { scribe: InspectorScribeSummary; providerName: (id: string | null) => string }) {
   const testId = `inspector-scribe-${scribe.scribeId}`;
-  const [open, setOpen] = useState(false);
-  const [loaded, setLoaded] = useState<Loaded<InspectorScribeDetail> | null>(null);
+  const { open, loaded, toggle } = useOpenRow(() => window.clubhouse.dispatcher.inspector.scribeDetail(scribe.scribeId));
   const modelBadge = formatModelBadge(scribe.provider, scribe.model, scribe.effort, providerName);
   const expiry = formatExpiryCountdown(scribe.expiresAt);
   const statusParts = [
@@ -503,18 +496,6 @@ function InspectorScribeRow({ scribe, providerName }: { scribe: InspectorScribeS
     expiry,
   ].filter((p): p is string => !!p);
 
-  const toggle = () => {
-    const next = !open;
-    setOpen(next);
-    if (next && !loaded) {
-      setLoaded({ state: 'loading' });
-      window.clubhouse.dispatcher.inspector.scribeDetail(scribe.scribeId).then(
-        (value) => setLoaded({ state: 'ok', value }),
-        (err: unknown) => setLoaded({ state: 'error', message: requestErrorText(err) }),
-      );
-    }
-  };
-
   const emphasis = scribe.running || scribe.status === 'active';
   return (
     <li className={`border-b border-surface-0 py-2 ${emphasis ? 'text-ctp-text' : 'text-ctp-subtext0'}`} data-testid={testId}>
@@ -522,49 +503,26 @@ function InspectorScribeRow({ scribe, providerName }: { scribe: InspectorScribeS
         <div className="flex-1 min-w-0 text-xs">
           <p className={`text-sm ${emphasis ? 'font-medium' : ''}`}>{scribe.title}</p>
           <p className="text-ctp-overlay1">{statusParts.join(', ')}</p>
-          <p className="text-ctp-overlay1">
-            {[
-              `Cursor ${scribe.cursor}`,
-              scribe.rawEventCount !== undefined ? `${scribe.rawEventCount} raw ${scribe.rawEventCount === 1 ? 'event' : 'events'}` : null,
-              scribe.episodeCount !== undefined ? `${scribe.episodeCount} ${scribe.episodeCount === 1 ? 'episode' : 'episodes'}` : null,
-              scribe.episodeCount === undefined && scribe.lastPass > 0 ? `${scribe.lastPass} ${scribe.lastPass === 1 ? 'pass' : 'passes'}` : null,
-              `${scribe.openFindingsCount} open ${scribe.openFindingsCount === 1 ? 'finding' : 'findings'}`,
-            ].filter((p): p is string => !!p).join(', ')}
-          </p>
+          <p className="text-ctp-overlay1">{formatScribeCounts(scribe, true)}</p>
           <p className="text-ctp-overlay1">Spend {formatScribeSpend(scribe.spend)}</p>
         </div>
         <div className="flex items-center gap-1 flex-shrink-0">
           <button
             type="button"
-            className="h-6 px-1.5 text-[11.5px] text-ctp-overlay1 hover:text-ctp-text rounded"
+            className={ROW_BUTTON}
             onClick={() => openDispatcher({ debugTarget: { kind: 'scribe', scribeId: scribe.scribeId, agentId: scribe.latestHelperAgentId } })}
             data-testid={`${testId}-open`}
           >
             Open stream
           </button>
-          <button
-            type="button"
-            className="h-6 px-1.5 text-[11.5px] text-ctp-overlay1 hover:text-ctp-text rounded"
-            aria-expanded={open}
-            onClick={toggle}
-            data-testid={`${testId}-toggle`}
-          >
-            {open ? 'Hide' : 'Show'}
-          </button>
+          <OpenRowButton open={open} toggle={toggle} testId={testId} />
         </div>
       </div>
       {open && loaded && (
         <LoadedBody loaded={loaded}>
           {(detail) => (
             <div className="mt-2 flex flex-col gap-2 text-xs text-ctp-overlay1" data-testid={`${testId}-detail`}>
-              {(detail.scribe.rawEventCount !== undefined || detail.scribe.episodeCount !== undefined) && (
-                <p>
-                  {[
-                    detail.scribe.rawEventCount !== undefined ? `${detail.scribe.rawEventCount} raw ${detail.scribe.rawEventCount === 1 ? 'event' : 'events'}` : null,
-                    detail.scribe.episodeCount !== undefined ? `${detail.scribe.episodeCount} ${detail.scribe.episodeCount === 1 ? 'episode' : 'episodes'}` : null,
-                  ].filter((p): p is string => !!p).join(', ')}
-                </p>
-              )}
+              {formatScribeRecordCounts(detail.scribe) && <p>{formatScribeRecordCounts(detail.scribe)}</p>}
               <div>
                 <p className="text-ctp-subtext0 font-medium">Active brief</p>
                 <p className="whitespace-pre-wrap break-words text-ctp-text select-text">
