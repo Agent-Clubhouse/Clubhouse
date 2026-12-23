@@ -1,18 +1,11 @@
 import ELK, { ElkNode, ElkExtendedEdge } from 'elkjs/lib/elk.bundled.js';
 import type {
+  ElkAlgorithm,
   ElkLayoutInput,
   ElkLayoutOptions,
   ElkLayoutResult,
 } from '../../../shared/canvas-layout-types';
 import { snapToGrid } from './canvas-layout';
-
-export type {
-  ElkAlgorithm,
-  ElkLayoutInput,
-  ElkLayoutOptions,
-  ElkLayoutResult,
-  LayeredDirection,
-} from '../../../shared/canvas-layout-types';
 
 // ---------------------------------------------------------------------------
 // Algorithm-specific ELK option sets
@@ -26,6 +19,7 @@ const SHARED_OPTIONS: Record<string, string> = {
 const LAYERED_OPTIONS: Record<string, string> = {
   ...SHARED_OPTIONS,
   'elk.algorithm': 'elk.layered',
+  'elk.direction': 'RIGHT',
   'elk.edgeRouting': 'SPLINES',
   'elk.portConstraints': 'FIXED_SIDE',
   // Spacing
@@ -71,29 +65,23 @@ const FORCE_OPTIONS: Record<string, string> = {
 const MRTREE_OPTIONS: Record<string, string> = {
   ...SHARED_OPTIONS,
   'elk.algorithm': 'elk.mrtree',
+  'elk.direction': 'DOWN',
   'elk.spacing.nodeNode': '60',
   'elk.mrtree.weighting': 'CONSTRAINT',
   'elk.mrtree.searchOrder': 'DFS',
 };
 
-function getElkOptions(opts?: ElkLayoutOptions): Record<string, string> {
-  const algorithm = opts?.algorithm ?? 'layered';
-  switch (algorithm) {
-    case 'layered': {
-      const direction = opts?.direction ?? 'RIGHT';
-      return { ...LAYERED_OPTIONS, 'elk.direction': direction };
-    }
-    case 'radial':
-      return { ...RADIAL_OPTIONS };
-    case 'force':
-      return { ...FORCE_OPTIONS };
-    case 'mrtree': {
-      const direction = opts?.direction ?? 'DOWN';
-      return { ...MRTREE_OPTIONS, 'elk.direction': direction };
-    }
-    default:
-      return { ...LAYERED_OPTIONS, 'elk.direction': 'RIGHT' };
-  }
+const ALGORITHM_OPTIONS: Record<ElkAlgorithm, Record<string, string>> = {
+  layered: LAYERED_OPTIONS,
+  radial: RADIAL_OPTIONS,
+  force: FORCE_OPTIONS,
+  mrtree: MRTREE_OPTIONS,
+};
+
+function getElkOptions({ algorithm, direction }: Partial<ElkLayoutOptions> = {}): Record<string, string> {
+  const options = { ...(ALGORITHM_OPTIONS[algorithm ?? 'layered'] ?? LAYERED_OPTIONS) };
+  if (direction && 'elk.direction' in options) options['elk.direction'] = direction;
+  return options;
 }
 
 // ---------------------------------------------------------------------------
@@ -153,22 +141,15 @@ export function resolveOverlaps(
         const sizeB = cardSizes.get(b.id) ?? { width: 300, height: 200 };
 
         // Check AABB overlap with padding
-        const overlapX = (sizeA.width / 2 + sizeB.width / 2 + padding) -
-          Math.abs((a.x + sizeA.width / 2) - (b.x + sizeB.width / 2));
-        const overlapY = (sizeA.height / 2 + sizeB.height / 2 + padding) -
-          Math.abs((a.y + sizeA.height / 2) - (b.y + sizeB.height / 2));
+        let dx = (b.x + sizeB.width / 2) - (a.x + sizeA.width / 2);
+        let dy = (b.y + sizeB.height / 2) - (a.y + sizeA.height / 2);
+        const overlapX = (sizeA.width / 2 + sizeB.width / 2 + padding) - Math.abs(dx);
+        const overlapY = (sizeA.height / 2 + sizeB.height / 2 + padding) - Math.abs(dy);
 
         if (overlapX > 0 && overlapY > 0) {
           hadOverlap = true;
 
           // Push apart along the axis of least overlap
-          const centerAx = a.x + sizeA.width / 2;
-          const centerAy = a.y + sizeA.height / 2;
-          const centerBx = b.x + sizeB.width / 2;
-          const centerBy = b.y + sizeB.height / 2;
-
-          let dx = centerBx - centerAx;
-          let dy = centerBy - centerAy;
           const dist = Math.sqrt(dx * dx + dy * dy);
 
           if (dist < 1) {
@@ -225,6 +206,8 @@ function sectionsToSvgPath(sections: { startPoint: { x: number; y: number }; end
   }
   return parts.join(' ');
 }
+
+const snapNodes = (nodes: ElkLayoutResult['nodes']) => nodes.map((n) => ({ id: n.id, x: snapToGrid(n.x), y: snapToGrid(n.y) }));
 
 /** Collect positioned nodes from a (possibly nested) ELK result. */
 function flattenNodes(
@@ -291,20 +274,13 @@ export async function layoutElk(input: ElkLayoutInput): Promise<ElkLayoutResult>
 
   const elkOptions = getElkOptions(options);
 
-  // For radial layout, dynamically adjust spacing based on card dimensions
-  if (options?.algorithm === 'radial' && cards.length > 0) {
-    const maxWidth = Math.max(...cards.map(c => c.width));
-    const maxHeight = Math.max(...cards.map(c => c.height));
-    const maxDimension = Math.max(maxWidth, maxHeight);
-    // Ensure nodeNode spacing is at least as large as the biggest card + padding
-    const dynamicSpacing = Math.max(120, maxDimension + 40);
-    elkOptions['elk.spacing.nodeNode'] = String(dynamicSpacing);
-  }
-
-  // For radial layout, determine root node:
-  // the selected or stored center card, or the one with the most connections.
   let rootId: string | undefined;
-  if (options?.algorithm === 'radial') rootId = options.rootId ?? pickRootNode(cards, edges);
+  if (options?.algorithm === 'radial') {
+    // Ensure nodeNode spacing is at least as large as the biggest card + padding
+    elkOptions['elk.spacing.nodeNode'] = String(Math.max(120, ...cards.flatMap((c) => [c.width + 40, c.height + 40])));
+    // The selected or stored center card, or the one with the most connections.
+    rootId = options.rootId ?? pickRootNode(cards, edges);
+  }
 
   // Build a set of card ids that belong to a zone for quick lookup.
   const zoneChildIds = new Set(zones.flatMap((z) => z.childIds));
@@ -357,24 +333,14 @@ export async function layoutElk(input: ElkLayoutInput): Promise<ElkLayoutResult>
   const elk = new ELK();
   const result = await elk.layout(graph);
 
-  let nodes = flattenNodes(result).map((n) => ({
-    id: n.id,
-    x: snapToGrid(n.x),
-    y: snapToGrid(n.y),
-  }));
+  let nodes = snapNodes(flattenNodes(result));
 
   // For radial layout, resolve any remaining overlaps caused by
   // ELK not fully accounting for variable card dimensions
   if (options?.algorithm === 'radial') {
     const cardSizes = new Map(cards.map(c => [c.id, { width: c.width, height: c.height }]));
-    nodes = resolveOverlaps(nodes, cardSizes).map(n => ({
-      id: n.id,
-      x: snapToGrid(n.x),
-      y: snapToGrid(n.y),
-    }));
+    nodes = snapNodes(resolveOverlaps(nodes, cardSizes));
   }
 
-  const edgePaths = flattenEdges(result);
-
-  return { nodes, edges: edgePaths };
+  return { nodes, edges: flattenEdges(result) };
 }

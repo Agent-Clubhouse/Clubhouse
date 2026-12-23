@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { layoutElk, ElkLayoutInput, resolveOverlaps, pickRootNode } from './elk-layout';
+import type { ElkLayoutInput } from '../../../shared/canvas-layout-types';
+import { layoutElk, resolveOverlaps, pickRootNode } from './elk-layout';
 
 function emptyInput(): ElkLayoutInput {
   return { cards: [], edges: [], zones: [] };
