@@ -989,14 +989,16 @@ function flushFailureKind(error: unknown, creation: boolean): AgentConfigFlushFa
   return FLUSH_RETRY_CODES.has((error as NodeJS.ErrnoException | undefined)?.code ?? '') ? 'io' : 'policy';
 }
 
+function cancelFlushTimer(entry: CacheEntry): void {
+  if (entry.flushTimer) clearTimeout(entry.flushTimer);
+  entry.flushTimer = null;
+}
+
 async function flushEntry(
   projectPath: string, entry: CacheEntry,
   onFailure?: (kind: AgentConfigFlushFailureKind) => void,
 ): Promise<void> {
-  if (entry.flushTimer) {
-    clearTimeout(entry.flushTimer);
-    entry.flushTimer = null;
-  }
+  cancelFlushTimer(entry);
   while (entry.pendingFlush || entry.dirty) {
     const pending = entry.pendingFlush;
     const attempt = pending ?? startFlush(projectPath, entry);
@@ -1142,9 +1144,7 @@ function startFlush(projectPath: string, entry: CacheEntry): NonNullable<CacheEn
 
 function scheduleFlush(projectPath: string, entry: CacheEntry, delay = FLUSH_DELAY_MS): void {
   if (entry.flushBarriers > 0) return;
-  if (entry.flushTimer) {
-    clearTimeout(entry.flushTimer);
-  }
+  cancelFlushTimer(entry);
   entry.flushTimer = setTimeout(() => {
     entry.flushTimer = null;
     void flushEntry(projectPath, entry).catch((err) => {
@@ -1405,10 +1405,7 @@ function dropCacheEntry(projectPath: string, entry: CacheEntry): void {
     }
   }
   configGeneration++;
-  if (entry.flushTimer) {
-    clearTimeout(entry.flushTimer);
-    entry.flushTimer = null;
-  }
+  cancelFlushTimer(entry);
   configCache.delete(projectPath);
 }
 
@@ -1421,12 +1418,7 @@ export function clearAgentConfigCache(projectPath?: string): void {
   invalidateColdWrites(projectPath);
   configGeneration++;
   const entries = projectPath ? [configCache.get(projectPath)].filter((entry): entry is CacheEntry => !!entry) : configCache.values();
-  for (const entry of entries) {
-    if (entry.flushTimer) {
-      clearTimeout(entry.flushTimer);
-      entry.flushTimer = null;
-    }
-  }
+  for (const entry of entries) cancelFlushTimer(entry);
   if (projectPath) {
     droppedBaselines.delete(projectPath);
     loggedWatchFailures.delete(projectPath);
@@ -1620,8 +1612,7 @@ export async function restoreFromBackup(projectPath: string): Promise<{ restored
   const merged = [...currentAgents, ...(reassignment?.agents ?? missing)];
   await writeAgents(projectPath, merged);
   // Flush immediately — don't risk losing the restore
-  const entry = configCache.get(projectPath);
-  if (entry) await flushEntry(projectPath, entry);
+  await flushAgentConfig(projectPath);
 
   appLog('core:agent-config', 'info', `Restored ${missing.length} agent(s) from backup`, {
     meta: { projectPath, restoredIds: merged.slice(currentAgents.length).map((a) => a.id) },
