@@ -431,8 +431,7 @@ export function recordUserRemoval(pair: Pair, precondition?: SettingsCommitPreco
           removedAt,
         }],
       };
-      if (precondition) await saveStore(nextState, false, precondition);
-      else await saveStore(nextState);
+      await saveStore(nextState, false, precondition);
       return true;
     } catch (err) {
       if (isConnectionsAuthRevokedError(err)) throw err;
