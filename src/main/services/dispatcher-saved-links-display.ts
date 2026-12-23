@@ -1,9 +1,9 @@
 /** Committed selected manual Dispatcher links, not effective bindings or permissions. */
-import { createHash } from 'crypto';
 import * as path from 'path';
 import { getBaseDirPath } from './base-dir';
 import { peekMetadataFileForDisplaySync } from './settings-store';
 import { isDate, isFolder, isId } from './display-evidence';
+import { readWithReceipt, withoutInputs } from './display-receipt';
 import type { DisplayReceipt, DisplayValue } from './display-settings';
 import { isRecord } from '../../shared/records';
 
@@ -84,13 +84,9 @@ function project(selected: string, projectPath: string, offset: number, baseDir:
   return known({ scope: 'committed-dispatcher-links', rows: page, total: rows.length, offset, omitted: rows.length - page.length,
     nextOffset: offset + page.length < rows.length ? offset + page.length : null, excludedProjectRecords });
 }
-const signature = (value: DisplayValue<SavedDispatcherLinksPage>) => createHash('sha256').update(JSON.stringify(value, (k, v) => k === 'inputs' ? undefined : v)).digest('hex');
-function receipt(selected: string, projectPath: string, offset: number, baseDir: string, admitted: string): DisplayReceipt {
-  return { current: () => { try { return getBaseDirPath() === baseDir && signature(project(selected, projectPath, offset, baseDir)) === admitted; } catch { return false; } } };
-}
 /** Caller must supply a strictly admitted selected ID/project and retain its own final target/role/auth receipt. */
 export function readSavedDispatcherLinksForDisplay(selected: string, projectPath: string, options: { offset?: number; receipts?: DisplayReceipt[] } = {}): DisplayValue<SavedDispatcherLinksPage> {
-  const offset = options.offset ?? 0, baseDir = getBaseDirPath(), value = project(selected, projectPath, offset, baseDir);
-  if (isId(selected) && isFolder(projectPath) && isFolder(baseDir) && offsetValid(offset)) options.receipts?.push(receipt(selected, projectPath, offset, baseDir, signature(value)));
-  return value;
+  const offset = options.offset ?? 0, baseDir = getBaseDirPath();
+  const valid = isId(selected) && isFolder(projectPath) && isFolder(baseDir) && offsetValid(offset);
+  return readWithReceipt(() => project(selected, projectPath, offset, baseDir), (value) => [getBaseDirPath(), withoutInputs(value)], valid ? options.receipts : undefined);
 }
