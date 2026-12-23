@@ -288,18 +288,7 @@ function updateActiveCanvas(state: CanvasState, updater: (canvas: CanvasInstance
     if (c.id !== state.activeCanvasId) return c;
     return { ...c, ...updater(c) };
   });
-  const active = canvases.find((c) => c.id === state.activeCanvasId)!;
-  return {
-    canvases,
-    views: active.views,
-    viewport: active.viewport,
-    zoomedViewId: active.zoomedViewId,
-    selectedViewId: active.selectedViewId,
-    minimapAutoHide: active.minimapAutoHide,
-    elkAlgorithm: active.elkAlgorithm,
-    elkDirection: active.elkDirection,
-    layoutCenterId: active.layoutCenterId,
-  };
+  return { canvases, ...syncDerivedState(canvases, state.activeCanvasId) };
 }
 
 function syncDerivedState(canvases: CanvasInstance[], activeCanvasId: string): Pick<CanvasState, 'views' | 'viewport' | 'zoomedViewId' | 'selectedViewId' | 'minimapAutoHide' | 'elkAlgorithm' | 'elkDirection' | 'layoutCenterId'> {
