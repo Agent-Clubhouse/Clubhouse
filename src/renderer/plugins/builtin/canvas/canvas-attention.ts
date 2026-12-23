@@ -80,8 +80,8 @@ export function getOffScreenDirection(
 }
 
 /** Clamp a value to the visible container area with padding. */
-function clampToContainer(value: number, min: number, max: number, pad: number): number {
-  return Math.max(min + pad, Math.min(max - pad, value));
+function clampToContainer(value: number, max: number, pad: number): number {
+  return Math.max(pad, Math.min(max - pad, value));
 }
 
 /**
@@ -100,10 +100,10 @@ export function computeIndicatorPosition(
   return {
     screenX: direction.endsWith('left') ? 8
       : direction.endsWith('right') ? containerSize.width - 8
-        : clampToContainer(cx, 0, containerSize.width, pad),
+        : clampToContainer(cx, containerSize.width, pad),
     screenY: direction.startsWith('top') ? 8
       : direction.startsWith('bottom') ? containerSize.height - 8
-        : clampToContainer(cy, 0, containerSize.height, pad),
+        : clampToContainer(cy, containerSize.height, pad),
   };
 }
 

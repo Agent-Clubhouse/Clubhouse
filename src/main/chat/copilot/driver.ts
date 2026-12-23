@@ -792,7 +792,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
 
   async interrupt(): Promise<void> {
     if (this.turnRunning) this.interrupting = true;
-    this.settlePending('agent');
+    this.settlePending();
     await this.requireSession().abort();
   }
 
@@ -872,7 +872,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
   async close(): Promise<void> {
     try {
       this.closing = true;
-      this.settlePending('agent');
+      this.settlePending();
       this.quietFailedWrites();
       const grace = (work: Promise<unknown>) => within(work, CLOSE_GRACE_MS, 'Copilot close').catch(() => this.log('warn', 'Copilot did not close cleanly'));
       if (this.sdk) await grace(this.sdk.disconnect());
@@ -1077,10 +1077,10 @@ export class CopilotSdkChatSession implements ChatDriverSession {
   }
 
   /** Answer everything open "no" and tell the UI, so nothing waits on a turn that has gone. */
-  private settlePending(by: 'agent'): void {
+  private settlePending(): void {
     for (const [requestId, pending] of this.pending) {
       pending.cancel();
-      this.push({ type: 'permission_resolved', data: { requestId, decision: 'cancelled', by } }, true);
+      this.push({ type: 'permission_resolved', data: { requestId, decision: 'cancelled', by: 'agent' } }, true);
     }
     this.pending.clear();
     for (const [requestId, pending] of this.pendingQuestions) {
@@ -1137,7 +1137,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
       const how = code !== null ? ` with code ${code}` : '';
       this.push({ type: 'error', data: { code: 'process_exited', message: `Copilot CLI exited${how}${line ? `: ${line}` : ''}`, fatal: true } }, this.turnRunning);
     }
-    this.settlePending('agent');
+    this.settlePending();
     this.endTurn(this.closing || this.interrupting ? 'cancelled' : 'error');
     this.push({
       type: 'session_ended',

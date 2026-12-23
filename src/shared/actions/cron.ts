@@ -285,9 +285,9 @@ function ordinal(n: number): string {
   return `${n}${['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`;
 }
 
-/** Evenly spaced values from the field's start: the step, or null. */
-function everyN(values: number[], min: number, max: number): number | null {
-  if (values.length < 2 || values[0] !== min) return null;
+/** Evenly spaced values from 0: the step, or null. */
+function everyN(values: number[], max: number): number | null {
+  if (values.length < 2 || values[0] !== 0) return null;
   const step = values[1] - values[0];
   for (let i = 1; i < values.length; i++) if (values[i] - values[i - 1] !== step) return null;
   return values[values.length - 1] + step > max ? step : null;
@@ -331,7 +331,7 @@ export function describeCron(expression: string): string {
 
   // Every N minutes, every hour.
   if (hours.length === 24) {
-    const step = everyN(minutes, 0, 59);
+    const step = everyN(minutes, 59);
     if (minutes.length === 60) return `Every minute${onDays}`;
     if (step) return `Every ${step} minutes${onDays}`;
     if (minutes.length === 1) {
@@ -340,7 +340,7 @@ export function describeCron(expression: string): string {
     return `Every hour at ${joinNames(minutes.map(String))} minutes past${onDays}`;
   }
   // Every N hours.
-  const hourStep = everyN(hours, 0, 23);
+  const hourStep = everyN(hours, 23);
   if (hourStep && minutes.length === 1) {
     const past = minutes[0] === 0 ? '' : ` at ${minutes[0]} minutes past`;
     return `Every ${hourStep} hours${past}${onDays}`;

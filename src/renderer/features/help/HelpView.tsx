@@ -10,6 +10,6 @@ export function HelpView() {
   const helpSectionId = useUIStore((s) => s.helpSectionId);
   const helpTopicId = useUIStore((s) => s.helpTopicId);
   const { all } = useHelpSections();
-  const { topic } = resolveHelpSelection(all, helpSectionId, helpTopicId, true);
+  const { topic } = resolveHelpSelection(all, helpSectionId, helpTopicId);
   return <HelpContentPane markdown={topic?.content ?? null} />;
 }

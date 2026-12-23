@@ -37,17 +37,15 @@ export function useHelpSections(): HelpSections {
 }
 
 /**
- * The section and topic Help shows. With no topic picked yet,
- * `fallbackToFirst` opens the section's first topic, so the pane is never empty.
+ * The section and topic Help shows. With no topic picked yet, that is the
+ * section's first topic, so the pane is never empty.
  */
 export function resolveHelpSelection(
   sections: HelpSection[],
   sectionId: string,
   topicId: string | null,
-  fallbackToFirst: boolean,
 ): { section: HelpSection | undefined; topic: HelpTopic | null } {
   const section = sections.find((s) => s.id === sectionId) || sections[0];
-  const topic = section?.topics.find((t) => t.id === topicId)
-    ?? (fallbackToFirst ? section?.topics[0] ?? null : null);
+  const topic = section?.topics.find((t) => t.id === topicId) ?? section?.topics[0] ?? null;
   return { section, topic };
 }

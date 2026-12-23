@@ -44,7 +44,7 @@ export function HelpNav() {
   const setHelpTopic = useUIStore((s) => s.setHelpTopic);
   const setQuery = useUIStore((s) => s.setHelpSearchQuery);
   const { builtIn, plugins, all } = useHelpSections();
-  const { section: activeSection, topic: activeTopic } = resolveHelpSelection(all, helpSectionId, helpTopicId, true);
+  const { section: activeSection, topic: activeTopic } = resolveHelpSelection(all, helpSectionId, helpTopicId);
 
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(activeSection ? [activeSection.id] : []));
   // Opening a topic from search expands its group, so it's there when the search is cleared.
