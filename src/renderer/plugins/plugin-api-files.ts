@@ -152,12 +152,9 @@ export function filesUnder(root: string): Omit<FilesAPI, 'dataDir' | 'forRoot' |
   };
 }
 
-/** On a files API from forRoot: the folder it is rooted at, so the plugin API guard can check its writes (#3174). */
-export const FILES_BASE = Symbol('plugin-files-base');
-
 /** Creates a FilesAPI scoped to an arbitrary base path (for external roots). forRoot() throws (no nesting). */
 export function createFilesAPIForRoot(basePath: string): FilesAPI {
-  const api: FilesAPI = {
+  return {
     get dataDir(): string {
       throw new Error('dataDir is not available on external root FilesAPI');
     },
@@ -169,8 +166,6 @@ export function createFilesAPIForRoot(basePath: string): FilesAPI {
       throw new Error('watch() is not available on external root FilesAPI');
     },
   };
-  Object.defineProperty(api, FILES_BASE, { value: basePath });
-  return api;
 }
 
 export function createFilesAPI(ctx: PluginContext, manifest?: PluginManifest): FilesAPI {
