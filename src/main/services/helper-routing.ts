@@ -277,16 +277,6 @@ export async function resolveAutoLevel(provider: string, level: AutoLevel): Prom
   };
 }
 
-/** The provider's minimum level: its cheapest mapped model, for small background steps. */
-export function resolveProviderMinimum(provider: string): Promise<AutoLevelResolution> {
-  return resolveAutoLevel(provider, 'minimum');
-}
-
-/** The provider's maximum level: its strongest mapped model. */
-export function resolveProviderMaximum(provider: string): Promise<AutoLevelResolution> {
-  return resolveAutoLevel(provider, 'maximum');
-}
-
 // ── What a start decides ─────────────────────────────────────────────────
 
 export const AUTO_CLI = 'auto';
