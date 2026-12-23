@@ -1,4 +1,5 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'crypto';
+import { canonical } from '../../shared/canonical';
 import { isRecord } from '../../shared/records';
 
 /** A refusal the controller may read: a stable code and, for some, a detail. */
@@ -17,8 +18,6 @@ interface LedgerKind<I extends Intent, Receipt> {
   change(change: I['change'], current: () => void): Promise<Omit<Receipt, 'operation' | 'state'> | void>;
 }
 
-const canonical = (value: unknown): string => Array.isArray(value) ? `[${value.map(canonical).join(',')}]` : isRecord(value)
-  ? `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${canonical(value[key])}`).join(',')}}` : JSON.stringify(value) ?? 'null';
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
 
 /** Human management only. A duplicate operation observes its original outcome, never runs again. */

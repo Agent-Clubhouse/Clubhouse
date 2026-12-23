@@ -108,24 +108,41 @@ export async function findGitScope(folder: string, probeTopLevel = gitService.pr
   return prefix && hasInvalidPrefixSegment(prefix) ? refused(403, 'path_traversal') : { cwdReal, topReal, prefix };
 }
 
+function normalizeSlash(input: string): string {
+  return input.replace(/\\/g, '/').replace(/\/+$/, '');
+}
+
+export function isWindowsAbsolute(input: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(input);
+}
+
+/**
+ * Replaces a directory root prefix at a path boundary (supporting both `/` and `\`
+ * spellings and Windows case-insensitivity). Returns null when the path does not
+ * start with the given root.
+ */
+export function replacePathPrefix(filePath: string, root: string | undefined, replacement: string): string | null {
+  if (!root) return null;
+  const normRoot = normalizeSlash(root);
+  if (!normRoot || normRoot === '/') return null;
+  const normFile = filePath.replace(/\\/g, '/');
+  const caseInsensitive = isWindowsAbsolute(normRoot) || isWindowsAbsolute(normFile);
+  const cmpFile = caseInsensitive ? normFile.toLowerCase() : normFile;
+  const cmpRoot = caseInsensitive ? normRoot.toLowerCase() : normRoot;
+  if (cmpFile === cmpRoot) return replacement;
+  if (cmpFile.startsWith(`${cmpRoot}/`)) {
+    return `${replacement}${normFile.slice(normRoot.length)}`;
+  }
+  return null;
+}
+
 /**
  * Redact the host's home directory prefix to `~` for display over Annex (#4669).
  * Boundary-safe across POSIX and Windows path spellings so sibling directories
  * like `/Users/alice2` are never falsely shortened.
  */
 export function redactHomePath(rawPath: string, homeDir: string = os.homedir()): string {
-  const trimmedHome = homeDir.replace(/[\\/]+$/, '');
-  if (!trimmedHome || trimmedHome === '/') return rawPath;
-  const normHome = trimmedHome.replace(/\\/g, '/');
-  const normPath = rawPath.replace(/\\/g, '/');
-  const caseInsensitive = /^[A-Za-z]:\//.test(normHome) || /^[A-Za-z]:\//.test(normPath);
-  const cmpHome = caseInsensitive ? normHome.toLowerCase() : normHome;
-  const cmpPath = caseInsensitive ? normPath.toLowerCase() : normPath;
-  if (cmpPath === cmpHome) return '~';
-  if (cmpPath.startsWith(`${cmpHome}/`)) {
-    return `~${normPath.slice(normHome.length)}`;
-  }
-  return rawPath;
+  return replacePathPrefix(rawPath, homeDir, '~') ?? rawPath;
 }
 
 /**
@@ -134,7 +151,7 @@ export function redactHomePath(rawPath: string, homeDir: string = os.homedir()):
  */
 export function computeWorktreeId(commonDirReal: string, worktreeReal: string): string {
   const norm = (p: string) => {
-    const slash = p.replace(/\\/g, '/').replace(/\/+$/, '');
+    const slash = normalizeSlash(p);
     return process.platform === 'win32' ? slash.toLowerCase() : slash;
   };
   const digest = createHash('sha256')
