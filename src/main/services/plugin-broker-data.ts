@@ -90,25 +90,7 @@ export interface PluginBrokerDataDeps {
   readonly maxWatchesPerActivation?: number;
 }
 
-interface ResolvedDataDeps {
-  readonly getGlobalPluginDataDir: () => string;
-  readonly getHomeDir: () => string;
-  readonly listProjects: () => Promise<Project[]>;
-  readonly getManifest: (pluginId: string) => PluginManifest | undefined;
-  readonly isPluginEnabledInProject: (pluginId: string, projectId: string) => Promise<boolean>;
-  readonly showItemInFolder: (fullPath: string) => void;
-  readonly broadcastSettingSynced: (payload: {
-    pluginId: string;
-    scope: string;
-    key: string;
-    value: unknown;
-  }) => void;
-  readonly resolveRealPath: (p: string) => Promise<string>;
-  readonly resolveLocation: (p: string) => Promise<string>;
-  readonly watchFs: typeof fs.watch;
-  readonly watchDebounceMs: number;
-  readonly maxWatchesPerActivation: number;
-}
+type ResolvedDataDeps = Required<PluginBrokerDataDeps>;
 
 function resolveDeps(deps: PluginBrokerDataDeps = {}): ResolvedDataDeps {
   const resolveRealPathFn = deps.resolveRealPath ?? resolveRealPath;
@@ -250,65 +232,53 @@ function requireRelativeGlob(value: unknown): string {
   return value;
 }
 
-function optionalReadTreeOptions(raw: unknown): { includeHidden?: boolean; depth?: number } | undefined {
+/** Check one option's value. Throws an error that names the option. */
+type OptionCheck = (name: string, value: unknown) => void;
+
+const booleanOption: OptionCheck = (name, value) => {
+  if (typeof value !== 'boolean') throw new Error(`${name} must be boolean`);
+};
+
+const integerOption = (min: number, max: number, what: string): OptionCheck => (name, value) => {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) {
+    throw new Error(`${name} must be ${what}`);
+  }
+};
+
+const globsOption: OptionCheck = (name, value) => {
+  if (!Array.isArray(value) || value.length > 64 || !value.every((g) => typeof g === 'string' && g.length <= MAX_GLOB_LENGTH && !g.includes('\0'))) {
+    throw new Error(`${name} must be string[]`);
+  }
+};
+
+/** The named options that are set, checked in the order they are listed. Any other field is left out. */
+function optionalOptions<T>(raw: unknown, checks: Record<keyof T, OptionCheck>): T | undefined {
   if (raw === undefined) return undefined;
   const obj = asPlainObject(raw);
-  const out: { includeHidden?: boolean; depth?: number } = {};
-  if (obj.includeHidden !== undefined) {
-    if (typeof obj.includeHidden !== 'boolean') throw new Error('includeHidden must be boolean');
-    out.includeHidden = obj.includeHidden;
+  const out: Record<string, unknown> = {};
+  for (const [name, check] of Object.entries<OptionCheck>(checks)) {
+    const value = obj[name];
+    if (value === undefined) continue;
+    check(name, value);
+    out[name] = Array.isArray(value) ? [...value] : value;
   }
-  if (obj.depth !== undefined) {
-    if (typeof obj.depth !== 'number' || !Number.isInteger(obj.depth) || obj.depth < 0 || obj.depth > 64) {
-      throw new Error('depth must be a bounded non-negative integer');
-    }
-    out.depth = obj.depth;
-  }
-  return out;
+  return out as T;
 }
 
-function optionalSearchOptions(raw: unknown): FileSearchOptions | undefined {
-  if (raw === undefined) return undefined;
-  const obj = asPlainObject(raw);
-  const out: FileSearchOptions = {};
-  if (obj.caseSensitive !== undefined) {
-    if (typeof obj.caseSensitive !== 'boolean') throw new Error('caseSensitive must be boolean');
-    out.caseSensitive = obj.caseSensitive;
-  }
-  if (obj.wholeWord !== undefined) {
-    if (typeof obj.wholeWord !== 'boolean') throw new Error('wholeWord must be boolean');
-    out.wholeWord = obj.wholeWord;
-  }
-  if (obj.regex !== undefined) {
-    if (typeof obj.regex !== 'boolean') throw new Error('regex must be boolean');
-    out.regex = obj.regex;
-  }
-  if (obj.includeGlobs !== undefined) {
-    if (!Array.isArray(obj.includeGlobs) || obj.includeGlobs.length > 64 || !obj.includeGlobs.every((g) => typeof g === 'string' && g.length <= MAX_GLOB_LENGTH && !g.includes('\0'))) {
-      throw new Error('includeGlobs must be string[]');
-    }
-    out.includeGlobs = [...obj.includeGlobs];
-  }
-  if (obj.excludeGlobs !== undefined) {
-    if (!Array.isArray(obj.excludeGlobs) || obj.excludeGlobs.length > 64 || !obj.excludeGlobs.every((g) => typeof g === 'string' && g.length <= MAX_GLOB_LENGTH && !g.includes('\0'))) {
-      throw new Error('excludeGlobs must be string[]');
-    }
-    out.excludeGlobs = [...obj.excludeGlobs];
-  }
-  if (obj.maxResults !== undefined) {
-    if (typeof obj.maxResults !== 'number' || !Number.isInteger(obj.maxResults) || obj.maxResults < 1 || obj.maxResults > 10_000) {
-      throw new Error('maxResults must be a positive integer');
-    }
-    out.maxResults = obj.maxResults;
-  }
-  if (obj.contextLines !== undefined) {
-    if (typeof obj.contextLines !== 'number' || !Number.isInteger(obj.contextLines) || obj.contextLines < 0 || obj.contextLines > 20) {
-      throw new Error('contextLines must be a small non-negative integer');
-    }
-    out.contextLines = obj.contextLines;
-  }
-  return out;
-}
+const optionalReadTreeOptions = (raw: unknown) => optionalOptions<{ includeHidden?: boolean; depth?: number }>(raw, {
+  includeHidden: booleanOption,
+  depth: integerOption(0, 64, 'a bounded non-negative integer'),
+});
+
+const optionalSearchOptions = (raw: unknown) => optionalOptions<FileSearchOptions>(raw, {
+  caseSensitive: booleanOption,
+  wholeWord: booleanOption,
+  regex: booleanOption,
+  includeGlobs: globsOption,
+  excludeGlobs: globsOption,
+  maxResults: integerOption(1, 10_000, 'a positive integer'),
+  contextLines: integerOption(0, 20, 'a small non-negative integer'),
+});
 
 // ── Path confinement helpers ─────────────────────────────────────────────
 
