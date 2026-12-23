@@ -1715,12 +1715,12 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
             const framed = opts.chunked ? Buffer.concat([Buffer.from(`${size.toString(16)}\r\n`), part, Buffer.from('\r\n')]) : part;
             if (!socket.write(framed)) { socket.once('drain', pump); return; }
           }
-          if (opts.chunked && sent >= stopAt && !socket.destroyed) socket.write('0\r\n\r\n');
+          if (opts.chunked && sent >= total && !socket.destroyed) socket.write('0\r\n\r\n');
         };
         socket.on('data', (data) => {
           sentAtAnswer ??= sent;
           raw += data.toString();
-          if (opts.closeOnAnswer) socket.destroy();
+          if (opts.closeOnAnswer && raw.endsWith('}')) socket.destroy();
         });
         socket.on('error', (err) => { socketError = err.message; });
         socket.on('close', () => resolve({ raw, sent, sentAtAnswer, socketError, closedBeforeAllSent: sent < stopAt }));
@@ -1789,9 +1789,9 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
       });
     });
     it('answers a chunked upload once it passes the limit, before it ends', async () => {
-      const result = await upload(LIMIT * 4, { chunked: true });
+      // The end is never sent, so an answer can only have come before it.
+      const result = await upload(LIMIT * 4, { chunked: true, stopAt: LIMIT * 2, closeOnAnswer: true });
       expect(parsed(result.raw)).toEqual(onTheWire());
-      expect(result.sentAtAnswer).toBeLessThan(LIMIT * 4);
     });
     it('answers an upload over the drain bound, then closes before taking all of it', async () => {
       const total = 64 * LIMIT;
