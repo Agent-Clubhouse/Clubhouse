@@ -10,7 +10,7 @@ import { localDirectionTools, localWakeOn, WAKE_TOOL } from '../../shared/connec
 import { deliverNow } from './clubhouse-mcp/tools/helper-delivery';
 import { handoffProjectsLinked, inspectHandoffProjectsLinked } from './handoff-project-links';
 import { recoverPendingHandoffApply } from './handoff-apply';
-import { app } from 'electron';
+import { handoffDataFolder } from './handoff-private-folder';
 import * as fs from 'fs';
 import * as path from 'path';
 import { normalizeGitRemote } from '../../shared/git-remote';
@@ -1006,18 +1006,7 @@ export async function stopHandoffs(): Promise<void> {
   incomingRates.clear();
 }
 
-async function handoffReceivedRoot(): Promise<string> {
-  let root = await fs.promises.realpath(app.getPath('userData'));
-  for (const part of ['handoff-data', 'received']) {
-    const next = path.join(root, part);
-    try { await fs.promises.mkdir(next, { mode: 0o700 }); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
-    const stat = await fs.promises.lstat(next);
-    if (!stat.isDirectory() || stat.isSymbolicLink() || !path.isAbsolute(next) || path.relative(next, await fs.promises.realpath(next)) !== '') throw new Error('Invalid receiving directory.');
-    root = next;
-  }
-  return root;
-}
+const handoffReceivedRoot = () => handoffDataFolder('received', 'Invalid receiving directory.');
 
 /** The project the sender works in on its own computer, as that computer last listed it. */
 function remoteSourceProject(record: Handoff): string | undefined {
