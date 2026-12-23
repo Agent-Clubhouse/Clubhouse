@@ -559,15 +559,10 @@ export function canReachMachine(machine: string): boolean {
 export const onMachineReachable = reachableListeners.on;
 
 /** Discovered but unpaired services visible on the LAN. */
-export interface DiscoveredService {
-  fingerprint: string;
-  alias: string;
-  icon: string;
-  color: string;
+export interface DiscoveredService extends RemoteIdentity {
   host: string;
   mainPort: number;
   pairingPort: number;
-  publicKey: string;
 }
 
 let nextStatusConnection = 0;
@@ -1751,10 +1746,7 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
     case 'agent:status':
     case 'agent:woken':
     case 'agent:completed':
-    case 'canvas:mutation:error':
     case 'permission:request':
-    case 'permission:response':
-    case 'theme:changed':
       broadcastSatelliteEvent(sat.id, type, msg.payload);
       publishRemoteAgentEvent(sat.fingerprint, type, msg.payload);
       break;
@@ -2187,10 +2179,7 @@ function startDiscovery(): void {
       const peerRecord = annexPeers.getPeer(fingerprint);
       if (peerRecord && (annexPeers.controlledFromHere(peerRecord) || !peerRecord.role)) {
         // Remove from discovered if it was there
-        if (discoveredServices.has(fingerprint)) {
-          discoveredServices.delete(fingerprint);
-          broadcastDiscoveredChanged();
-        }
+        if (discoveredServices.delete(fingerprint)) broadcastDiscoveredChanged();
 
         // Skip if we already have this satellite
         if (satellites.has(fingerprint)) {
@@ -2223,10 +2212,7 @@ function startDiscovery(): void {
           return;
         }
 
-        const peer = annexPeers.getPeer(fingerprint);
-        if (!peer) return;
-
-        const sat = newSatellite(peer, 'discovering');
+        const sat = newSatellite(peerRecord, 'discovering');
         sat.host = host;
         sat.mainPort = mainPort;
         sat.pairingPort = pairingPort;
@@ -2241,7 +2227,7 @@ function startDiscovery(): void {
         broadcastSatellitesChanged();
 
         appLog('core:annex-client', 'info', 'Discovered paired satellite', {
-          meta: { fingerprint, alias: peer.alias, host, port: mainPort },
+          meta: { fingerprint, alias: peerRecord.alias, host, port: mainPort },
         });
 
         // Auto-connect over pinned mTLS
@@ -2252,31 +2238,17 @@ function startDiscovery(): void {
       }
 
       // Unpaired peer — track as discovered service
-      if (!discoveredServices.has(fingerprint)) {
-        discoveredServices.set(fingerprint, {
-          fingerprint,
-          alias: identity.alias,
-          icon: identity.icon,
-          color: identity.color,
-          host,
-          mainPort,
-          pairingPort,
-          publicKey: identity.publicKey,
-        });
+      const existing = discoveredServices.get(fingerprint);
+      if (!existing) {
+        discoveredServices.set(fingerprint, { ...identity, host, mainPort, pairingPort });
         broadcastDiscoveredChanged();
 
         appLog('core:annex-client', 'info', 'Discovered unpaired service', {
           meta: { fingerprint, alias: identity.alias, host, port: mainPort },
         });
-      } else {
-        // Update host/port if changed
-        const existing = discoveredServices.get(fingerprint)!;
-        if (host !== existing.host || mainPort !== existing.mainPort) {
-          existing.host = host;
-          existing.mainPort = mainPort;
-          existing.pairingPort = pairingPort;
-          broadcastDiscoveredChanged();
-        }
+      } else if (host !== existing.host || mainPort !== existing.mainPort) {
+        Object.assign(existing, { host, mainPort, pairingPort });
+        broadcastDiscoveredChanged();
       }
     });
 
