@@ -134,6 +134,7 @@ import { applyTemplateGrants } from '../../agent-grants-service';
 import { errorText } from '../../../../shared/error-text';
 import { jsonResult, textResult } from '../tool-result';
 import { samePath } from '../../../util/same-path';
+import { serialQueue } from '../../../util/serial-queue';
 
 // ── Results ──────────────────────────────────────────────────────────────
 
@@ -228,6 +229,18 @@ interface TargetProject {
   targetProjectPath?: string;
 }
 
+/** The registered project at a path, else with a (case-insensitive) name. Throws when several share the name. */
+function namedProject(projects: readonly Project[], ref: string): Project | undefined {
+  const lower = ref.toLowerCase();
+  const byPath = projects.filter((p) => samePath(p.path, ref));
+  const matches = byPath.length > 0 ? byPath
+    : projects.filter((p) => p.name.toLowerCase() === lower || p.displayName?.toLowerCase() === lower);
+  if (matches.length > 1) throw new HelperToolError(`More than one project is named "${ref}". Use its path from list_projects.`);
+  return matches[0];
+}
+
+const notAProject = (ref: string) => `"${ref}" is not a project in Clubhouse. Call list_projects to see them.`;
+
 /**
  * The project start_helper's `project` names (a registered local project, by
  * name or path), checked for a helper of `orchestratorId` (an agent in
@@ -244,15 +257,8 @@ async function resolveTargetProject(homePath: string, orchestratorId: string, re
   if (isDispatcherCoordinatorPath(homePath)) {
     const storePath = getDispatcherHelpersPath();
     if (!ref) return { path: storePath, projectId: null, name: 'Dispatcher', cross: false, controllerHelper: true };
-    const lower = ref.toLowerCase();
-    const byPath = projects.filter((p) => samePath(p.path, ref));
-    const byName = projects.filter((p) => p.name.toLowerCase() === lower || p.displayName?.toLowerCase() === lower);
-    const matches = byPath.length > 0 ? byPath : byName;
-    if (matches.length > 1) throw new HelperToolError(`More than one project is named "${ref}". Use its path from list_projects.`);
-    if (matches.length === 0) {
-      throw new HelperToolError(`"${ref}" is not a project in Clubhouse. Call list_projects to see them.`);
-    }
-    const target = matches[0];
+    const target = namedProject(projects, ref);
+    if (!target) throw new HelperToolError(notAProject(ref));
     const name = projectName(target);
     if (!(await isCrossProjectAllowed(homePath, orchestratorId))) throw new HelperToolError(CROSS_PROJECT_OFF_MESSAGE);
     const targetGit = await findGitCommonDir(target.path);
@@ -262,16 +268,11 @@ async function resolveTargetProject(homePath: string, orchestratorId: string, re
   const home: TargetProject = { path: homePath, projectId: projects.find((p) => samePath(p.path, homePath))?.id ?? null, name: await nameOfProject(projects, homePath), cross: false };
   if (!ref) return home;
 
-  const lower = ref.toLowerCase();
-  const byPath = projects.filter((p) => samePath(p.path, ref));
-  const byName = projects.filter((p) => p.name.toLowerCase() === lower || p.displayName?.toLowerCase() === lower);
-  const matches = byPath.length > 0 ? byPath : byName;
-  if (matches.length > 1) throw new HelperToolError(`More than one project is named "${ref}". Use its path from list_projects.`);
-  if (matches.length === 0) {
+  const target = namedProject(projects, ref);
+  if (!target) {
     if (samePath(ref, homePath)) return home;
-    throw new HelperToolError(`"${ref}" is not a project in Clubhouse. Call list_projects to see them.`);
+    throw new HelperToolError(notAProject(ref));
   }
-  const target = matches[0];
   if (await agentConfig.isSameProject(target.path, homePath)) return home;
 
   const name = projectName(target);
@@ -330,12 +331,10 @@ const inflight = new Set<Promise<void>>();
  * the helper's record being written, so two starts can't both pass the
  * per-orchestrator limit or the global cap.
  */
-let startChain: Promise<unknown> = Promise.resolve();
+let startQueue = serialQueue();
 
-export async function withStartLock<T>(fn: () => Promise<T>): Promise<T> {
-  const run = startChain.catch((): undefined => undefined).then(fn);
-  startChain = run.catch((): undefined => undefined);
-  return run;
+export function withStartLock<T>(fn: () => Promise<T>): Promise<T> {
+  return startQueue(fn);
 }
 
 /** Whether this orchestrator may use Auto for a helper in that project. A project's `off` applies at either end. */
@@ -463,6 +462,44 @@ function helperLaunchFingerprint(config: Readonly<DurableAgentConfig>): string {
   ]);
 }
 
+interface SettledLaunch { config: DurableAgentConfig; provider: OrchestratorId | undefined; launch: HelperLaunch; fingerprint: string }
+
+/**
+ * The helper's row and the access it launches with, read again after the access
+ * is resolved so no edit or reparenting in between is missed (#5260). `refusal`
+ * says why a row must not be spawned; `changed` answers for one that keeps changing.
+ */
+async function settleLaunch(
+  owner: { projectPath: string; config: DurableAgentConfig },
+  helper: { path: string; id: string; requestedAccess?: string },
+  refusal: (row: DurableAgentConfig | null) => string | null,
+  changed: string,
+): Promise<SettledLaunch | { refused: string }> {
+  for (let pass = 0; pass < 2; pass++) {
+    const current = await agentConfig.getDurableConfig(helper.path, helper.id, { forLaunch: true });
+    const before = refusal(current);
+    if (before) return { refused: before };
+    const provider = current.orchestrator ?? owner.config.orchestrator;
+    const launch = await resolveLaunchFor(owner.projectPath, owner.config.id, provider, effectiveHelperRequestedAccess(current) ?? helper.requestedAccess);
+    const config = await agentConfig.getDurableConfig(helper.path, helper.id, { forLaunch: true });
+    const after = refusal(config);
+    if (after) return { refused: after };
+    const fingerprint = helperLaunchFingerprint(config);
+    if (fingerprint === helperLaunchFingerprint(current)) return { config, provider, launch, fingerprint };
+  }
+  return { refused: changed };
+}
+
+/**
+ * The access a spawn got. Only that attempt's own onLaunchAccess counts as actual;
+ * agentRegistry may belong to a newer run (#5260).
+ */
+function launchedAccess(provider: string | undefined, actual: LaunchAccess | undefined, estimated: HelperLaunch['level']) {
+  return actual
+    ? { access: providerAccessLevel(provider, actual), accessLevel: fiveLevelOf(actual), accessProvenance: 'launched' }
+    : { access: 'unknown', accessProvenance: 'unverified', estimatedAccess: estimated };
+}
+
 /**
  * The background half of start_helper: wait for the worktree, then spawn
  * the helper with its task and tell the orchestrator. The task is saved on
@@ -517,44 +554,13 @@ async function finishHelperStart(
       return;
     }
 
-    let finalConfig: DurableAgentConfig | null = null;
-    let finalProvider: string | undefined;
-    let finalLaunch: HelperLaunch | undefined;
-    let finalFp = '';
-    for (let pass = 0; pass < 2; pass++) {
-      const current = await agentConfig.getDurableConfig(helperPath, helperId, { forLaunch: true });
-      const preBlocker = spawnBlocker(homePath, orchestrator.id, current);
-      if (preBlocker || !current) {
-        await leaveAsleep(preBlocker ?? 'it no longer exists', false);
-        return;
-      }
-      const beforeFp = helperLaunchFingerprint(current);
-      const resolvedProvider = current.orchestrator ?? orchestrator.orchestrator;
-      const resolvedLaunch = await resolveLaunchFor(
-        homePath,
-        orchestrator.id,
-        resolvedProvider,
-        effectiveHelperRequestedAccess(current) ?? requestedAccess,
-      );
-      // Re-read after resolveLaunchFor to ensure no concurrent edit or reparenting.
-      const confirmed = await agentConfig.getDurableConfig(helperPath, helperId, { forLaunch: true });
-      const postBlocker = spawnBlocker(homePath, orchestrator.id, confirmed);
-      if (postBlocker || !confirmed) {
-        await leaveAsleep(postBlocker ?? 'it no longer exists', false);
-        return;
-      }
-      if (helperLaunchFingerprint(confirmed) === beforeFp) {
-        finalConfig = confirmed;
-        finalProvider = resolvedProvider;
-        finalLaunch = resolvedLaunch;
-        finalFp = beforeFp;
-        break;
-      }
-    }
-    if (!finalConfig || !finalLaunch) {
-      await leaveAsleep('its settings changed while it was starting', false);
+    const settled = await settleLaunch({ projectPath: homePath, config: orchestrator }, { path: helperPath, id: helperId, requestedAccess },
+      (row) => spawnBlocker(homePath, orchestrator.id, row), 'its settings changed while it was starting');
+    if ('refused' in settled) {
+      await leaveAsleep(settled.refused, false);
       return;
     }
+    const { config: finalConfig, provider: finalProvider, launch: finalLaunch, fingerprint: finalFp } = settled;
 
     // Atomically clear pendingTask under withAgentActivity only if ownership,
     // task, and launch-deciding fields still match (#5260). Never overwrite
@@ -585,7 +591,7 @@ async function finishHelperStart(
       model: finalConfig.model,
       mission: helperMission(orchestrator.name, task),
       missionRouted: [{ sender: { agentId: orchestrator.id, name: orchestrator.name }, text: task }],
-      orchestrator: finalProvider as OrchestratorId | undefined,
+      orchestrator: finalProvider,
       // Both explicitly: an unset mode would be filled from project settings
       // at spawn, and the config may hold another freeAgentMode.
       freeAgentMode: finalLaunch.freeAgentMode,
@@ -602,18 +608,12 @@ async function finishHelperStart(
     taskTaken = false;
     result = 'started';
     clearHelperSpawning(helperId);
-    // Use ONLY this attempt's captured onLaunchAccess as actual; never
-    // fall back to agentRegistry, which may belong to a newer run (#5260).
-    const effectiveLevel = actualLaunch ? providerAccessLevel(finalProvider, actualLaunch) : 'unknown';
-    const effectiveAccess = actualLaunch ? fiveLevelOf(actualLaunch) : undefined;
+    const access = launchedAccess(finalProvider, actualLaunch, finalLaunch.level);
     appLog('core:mcp', 'info', 'start_helper: helper started', {
       meta: {
         orchestratorId: orchestrator.id,
         helperId,
-        access: effectiveLevel,
-        ...(effectiveAccess && { accessLevel: effectiveAccess }),
-        accessProvenance: actualLaunch ? 'launched' : 'unverified',
-        ...(!actualLaunch && { estimatedAccess: finalLaunch.level }),
+        ...access,
       },
     });
     const branch = finalConfig.branch ? ` on branch ${finalConfig.branch}` : '';
@@ -622,7 +622,7 @@ async function finishHelperStart(
     const effortNote = requestedEffort && !finalConfig.effort
       ? ` Its model or CLI changed, so the effort you asked for (${requestedEffort}) was not used.`
       : '';
-    const accessPhrase = actualLaunch ? `${effectiveLevel} access` : `unverified access (estimated ${finalLaunch.level})`;
+    const accessPhrase = actualLaunch ? `${access.access} access` : `unverified access (estimated ${finalLaunch.level})`;
     notifyOrchestrator(orchestrator.id,
       `Helper "${helperName}" (${helperId}) is ready${branch} with ${accessPhrase} and has started its task.${effortNote}`);
   } catch (err) {
@@ -1665,18 +1665,16 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
   let effort = helper.effort;
   let resume = !!helper.lastSessionId;
   let sessionId = resume ? helper.lastSessionId : undefined;
-  let launch: HelperLaunch | undefined;
-  let preSpawnEstimate: HelperLaunch['level'] | undefined;
+  let launch: HelperLaunch;
   let spawnOutcome: agentSystem.SpawnOutcome | undefined;
   let actualLaunch: LaunchAccess | undefined;
   let taskTaken = false;
   let wakeResult: HelperSpawnResult = 'spawn_failed';
   let wakeError: unknown;
-  const assertWakeable = (current: DurableAgentConfig | null): DurableAgentConfig => {
-    if (!current) throw new HelperToolError('The helper is no longer available.');
-    if (isDisposedAgent(current)) throw new HelperToolError(`${current.name} was disposed and cannot be woken.`);
-    if (current.parentAgentId !== agentId) throw new HelperToolError(`${current.name} is no longer your helper.`);
-    return current;
+  const refusal = (row: DurableAgentConfig | null): string | null => {
+    if (!row) return 'The helper is no longer available.';
+    if (isDisposedAgent(row)) return `${row.name} was disposed and cannot be woken.`;
+    return row.parentAgentId === agentId ? null : `${row.name} is no longer your helper.`;
   };
   try {
     reroute = await rerouteAutoHelperOnWake({
@@ -1698,32 +1696,17 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
     // falling back to stale snapshots on deletion, disposal, reparenting, or
     // concurrent human edits to parent, sandbox, approvalPolicy, model, effort,
     // CLI, or access (#5260).
-    let finalHelper: DurableAgentConfig | null = null;
-    let finalFp = '';
-    for (let pass = 0; pass < 2; pass++) {
-      const current = assertWakeable(await agentConfig.getDurableConfig(helperPath, helper.id, { forLaunch: true }));
-      const nextProvider = current.orchestrator ?? caller.config.orchestrator;
-      if (nextProvider !== provider) {
-        resume = false;
-        sessionId = undefined;
-      }
-      provider = nextProvider;
-      model = current.model;
-      effort = current.effort;
-      const beforeFp = helperLaunchFingerprint(current);
-      const resolvedLaunch = await resolveLaunchFor(caller.projectPath, agentId, provider, effectiveHelperRequestedAccess(current));
-      const confirmed = assertWakeable(await agentConfig.getDurableConfig(helperPath, helper.id, { forLaunch: true }));
-      if (helperLaunchFingerprint(confirmed) === beforeFp) {
-        launch = resolvedLaunch;
-        preSpawnEstimate = resolvedLaunch.level;
-        finalHelper = confirmed;
-        finalFp = beforeFp;
-        break;
-      }
+    const settled = await settleLaunch(caller, { path: helperPath, id: helper.id }, refusal, `${helper.name}'s settings changed while waking; try again.`);
+    if ('refused' in settled) throw new HelperToolError(settled.refused);
+    const { config: helperToRun, fingerprint: finalFp } = settled;
+    launch = settled.launch;
+    if (settled.provider !== provider) {
+      resume = false;
+      sessionId = undefined;
     }
-    if (!launch || !finalHelper) {
-      throw new HelperToolError(`${helper.name}'s settings changed while waking; try again.`);
-    }
+    provider = settled.provider;
+    model = helperToRun.model;
+    effort = helperToRun.effort;
     if (helper.pendingTask) {
       // Atomically clear pendingTask under withAgentActivity only if ownership,
       // task, and launch-deciding fields still match (#5260).
@@ -1740,8 +1723,6 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
       }
       taskTaken = true;
     }
-    const launchToRun = launch;
-    const helperToRun = finalHelper;
     broadcastToAllWindows(IPC.AGENT.AGENT_WAKING, helper.id);
     const pendingInputs = helper.pendingTask ? savedLocalWorkInputs(agentId, helper.id, helper.id, helperMission(caller.config.name, helper.pendingTask)) : [];
     const currentInputs = hasFederationInputScope() ? captureFederationInputs() : localCallInputs();
@@ -1754,9 +1735,9 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
       ...(effort && { effort }),
       ...(mission && { mission, missionRouted: [{ sender: callerSender, text: missionText }] }),
       orchestrator: provider,
-      freeAgentMode: launchToRun.freeAgentMode,
-      permissionMode: launchToRun.permissionMode,
-      access: launchToRun.access,
+      freeAgentMode: launch.freeAgentMode,
+      permissionMode: launch.permissionMode,
+      access: launch.access,
       resume,
       ...(resume && sessionId && { sessionId }),
       helperRoutingResolved: true,
@@ -1797,20 +1778,13 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
     // A wake that keeps the helper's existing choice reuses its earlier decision.
     recordHelperReuse({ helperId: helper.id, kind: resume ? 'resume' : 'wake' });
   }
-  // Use ONLY this attempt's captured onLaunchAccess as actual; never
-  // fall back to agentRegistry, which may belong to a newer run (#5260).
-  const effectiveLevel = actualLaunch ? providerAccessLevel(provider, actualLaunch) : 'unknown';
-  const effectiveAccess = actualLaunch ? fiveLevelOf(actualLaunch) : undefined;
-  const accessProvenance = actualLaunch ? 'launched' : 'unverified';
+  const access = launchedAccess(provider, actualLaunch, launch.level);
   appLog('core:mcp', 'info', 'wake_helper: helper woken', {
     meta: {
       agentId,
       helperId: helper.id,
       resume,
-      access: effectiveLevel,
-      ...(effectiveAccess && { accessLevel: effectiveAccess }),
-      accessProvenance,
-      ...(!actualLaunch && preSpawnEstimate && { estimatedAccess: preSpawnEstimate }),
+      ...access,
       rerouted: reroute.rerouted,
     },
   });
@@ -1819,10 +1793,7 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
     name: helper.name,
     status: 'running',
     resumed: resume,
-    access: effectiveLevel,
-    ...(effectiveAccess && { accessLevel: effectiveAccess }),
-    accessProvenance,
-    ...(!actualLaunch && preSpawnEstimate && { estimatedAccess: preSpawnEstimate }),
+    ...access,
     ...(helper.pendingTask && { taskDelivered: true }),
     ...(reroute.rerouted && {
       rerouted: true,
@@ -2101,7 +2072,7 @@ export function _resetHelperToolsForTesting(): void {
   spawnFailures.clear();
   highWaterActivity.clear();
   inflight.clear();
-  startChain = Promise.resolve();
+  startQueue = serialQueue();
   lastApprovalNotice.clear();
   heldCausalInputs.clear();
   heldBindings.clear();

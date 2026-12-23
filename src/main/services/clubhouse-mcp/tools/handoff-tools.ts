@@ -1,17 +1,39 @@
 import { HANDOFF_STATES, type HandoffManifestSummary } from '../../../../shared/handoffs';
 import { HANDOFF_OFFER_REFUSED_MESSAGE, type HandoffOfferStage } from '../../../../shared/handoff-stage-diagnostics';
+import { isRecord } from '../../../../shared/records';
+import type { PrepareHandoffSnapshot } from '../../handoff-snapshot';
 import { appLog } from '../../log-service';
 import { setHandoffGrantTargetResolver } from '../arg-targets';
 import { HANDOFF_ACCEPT_GRANT, HANDOFF_OFFER_GRANT, withHandoffAgreementCall } from '../handoff-permissions';
 import { describeCallsForAsk } from '../ask-first';
 import { registerGlobalTool } from '../tool-registry';
+import { plainResult as text } from '../tool-result';
 import type { McpToolResult } from '../types';
 
-const text = (value: unknown, isError = false): McpToolResult => ({ content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }], ...(isError && { isError: true }) });
 const id = (args: Record<string, unknown>) => typeof args.id === 'string' && /^[0-9a-f-]{36}$/.test(args.id);
 const known = (args: Record<string, unknown>, keys: string[]) => Object.keys(args).every((key) => keys.includes(key));
 const reason = (args: Record<string, unknown>) => args.reason === undefined || typeof args.reason === 'string' && !!args.reason.trim() && args.reason.length <= 512 && !args.reason.includes('\0');
 const READ = { actions: ['agent.read'], target: 'self' } as const;
+
+type Selection = Pick<PrepareHandoffSnapshot, 'include' | 'exclude'>;
+const SELECTION_FIELDS = {
+  include: { type: 'object', properties: { tracked_changes: { type: 'boolean' }, untracked: { type: 'boolean' }, ignored: { type: 'array', items: { type: 'string' }, maxItems: 100 } }, additionalProperties: false },
+  exclude: { type: 'array', items: { type: 'string' }, maxItems: 100 },
+};
+const patterns = (value: unknown) => Array.isArray(value) && value.length <= 100 && value.every((entry) => typeof entry === 'string' && entry.length <= 1024);
+function validSelection({ include, exclude }: Record<string, unknown>): boolean {
+  if (exclude !== undefined && !patterns(exclude)) return false;
+  return include === undefined || (isRecord(include) && known(include, ['tracked_changes', 'untracked', 'ignored'])
+    && Object.entries(include).every(([key, value]) => key === 'ignored' ? patterns(value) : typeof value === 'boolean'));
+}
+
+/** What a stopped snapshot found, or undefined for any other failure. */
+async function snapshotFindings(error: unknown): Promise<McpToolResult | undefined> {
+  const { HandoffSnapshotError } = await import('../../handoff-snapshot');
+  if (!(error instanceof HandoffSnapshotError)) return undefined;
+  return text({ ready: false, reason: error.code, findings: error.findings ?? [], ...error.boundsReport,
+    ...(error.instruction && { instruction: error.instruction }) });
+}
 
 export function registerHandoffTools(): void {
   setHandoffGrantTargetResolver(async (agentId, args) => (await import('../../handoff-host')).resolveHandoffGrantTarget(agentId, args));
@@ -21,19 +43,12 @@ export function registerHandoffTools(): void {
   registerGlobalTool('check_handoff', {
     description: 'Check your selected worktree files locally before offering a handoff. Returns safe file names, sizes, totals/ceilings and secret findings (path, rule, line only); sends no file bytes. Defaults to tracked changes plus untracked files, excluding node_modules. include.ignored explicitly selects ignored paths. A blocked file must be excluded, corrected, or confirmed non-secret by the person in project settings; agents cannot override secret rules.',
     inputSchema: { type: 'object', properties: {
-      include: { type: 'object', properties: { tracked_changes: { type: 'boolean' }, untracked: { type: 'boolean' }, ignored: { type: 'array', items: { type: 'string' }, maxItems: 100 } }, additionalProperties: false },
-      exclude: { type: 'array', items: { type: 'string' }, maxItems: 100 },
+      ...SELECTION_FIELDS,
     } },
   }, async (agentId, args) => {
-    const include = args.include;
-    const patterns = (value: unknown) => Array.isArray(value) && value.length <= 100 && value.every((entry) => typeof entry === 'string' && entry.length <= 1024);
-    if (!known(args, ['include', 'exclude']) || args.exclude !== undefined && !patterns(args.exclude)
-      || include !== undefined && (!include || typeof include !== 'object' || Array.isArray(include)
-        || !known(include as Record<string, unknown>, ['tracked_changes', 'untracked', 'ignored'])
-        || Object.entries(include).some(([key, value]) => key === 'ignored' ? !patterns(value) : typeof value !== 'boolean'))) return text('Give optional include (tracked_changes, untracked, ignored) and exclude only. No source path, project, rule overrides or allowlist can be supplied.', true);
+    if (!known(args, ['include', 'exclude']) || !validSelection(args)) return text('Give optional include (tracked_changes, untracked, ignored) and exclude only. No source path, project, rule overrides or allowlist can be supplied.', true);
     try {
-      return text(await (await import('../../handoff-preflight-host')).checkCallerHandoff(agentId,
-        include as Partial<import('../../../../shared/handoff-manifest').HandoffWorktreeManifest['include']> | undefined, args.exclude as string[] | undefined));
+      return text(await (await import('../../handoff-preflight-host')).checkCallerHandoff(agentId, args.include as Selection['include'], args.exclude as Selection['exclude']));
     } catch {
       // telemetry-exempt: no filesystem paths, Git stderr, or file contents in errors.
       return text('Handoff check failed. Check the registered worktree, safe relative selections and transfer bounds.', true);
@@ -44,25 +59,18 @@ export function registerHandoffTools(): void {
     description: 'Freeze your selected branch or worktree files into a hash-verified handoff manifest. Requires a Git worktree with at least one commit. Runs secret/path/size checks before any transfer, including the fallback Git bundle. Returns manifest, summary and bounds. Pass summary to offer_handoff.manifest within 15 minutes. check_handoff remains a cheaper read-only preview. Branch mode requires committed work; ignored selections apply to worktree mode. Agents cannot raise limits or override secret blocks.',
     inputSchema: { type: 'object', properties: {
       mode: { type: 'string', enum: ['branch', 'worktree'] },
-      include: { type: 'object', properties: { tracked_changes: { type: 'boolean' }, untracked: { type: 'boolean' }, ignored: { type: 'array', items: { type: 'string' }, maxItems: 100 } }, additionalProperties: false },
-      exclude: { type: 'array', items: { type: 'string' }, maxItems: 100 },
+      ...SELECTION_FIELDS,
     }, required: ['mode'] },
   }, async (agentId, args) => {
-    const include = args.include;
-    const patterns = (value: unknown) => Array.isArray(value) && value.length <= 100 && value.every((entry) => typeof entry === 'string' && entry.length <= 1024);
-    if (!known(args, ['mode', 'include', 'exclude']) || !['branch', 'worktree'].includes(String(args.mode)) || args.exclude !== undefined && !patterns(args.exclude)
-      || include !== undefined && (!include || typeof include !== 'object' || Array.isArray(include)
-        || !known(include as Record<string, unknown>, ['tracked_changes', 'untracked', 'ignored'])
-        || Object.entries(include).some(([key, value]) => key === 'ignored' ? !patterns(value) : typeof value !== 'boolean'))) return text('Give mode (branch/worktree), optional include and exclude only. No source/project path, limits, allowlist or rule overrides can be supplied.', true);
+    if (!known(args, ['mode', 'include', 'exclude']) || !['branch', 'worktree'].includes(String(args.mode)) || !validSelection(args)) return text('Give mode (branch/worktree), optional include and exclude only. No source/project path, limits, allowlist or rule overrides can be supplied.', true);
     try {
       return text(await (await import('../../handoff-preparations')).prepareCallerHandoff(agentId, args.mode as 'branch' | 'worktree', {
-        include: include as Partial<import('../../../../shared/handoff-manifest').HandoffWorktreeManifest['include']> | undefined, exclude: args.exclude as string[] | undefined,
+        include: args.include as Selection['include'], exclude: args.exclude as Selection['exclude'],
       }));
     } catch (error) {
       // telemetry-exempt: bounded, sanitized preparation findings are returned to the caller
-      const { HandoffSnapshotError } = await import('../../handoff-snapshot');
-      if (error instanceof HandoffSnapshotError) return text({ ready: false, reason: error.code, findings: error.findings ?? [], ...error.boundsReport,
-        ...(error.instruction && { instruction: error.instruction }) });
+      const findings = await snapshotFindings(error);
+      if (findings) return findings;
       return text('Handoff preparation is unavailable. Check the registered project, safe selections and storage capacity.', true);
     }
   }, { group: 'handoffs', grant: READ });
@@ -91,9 +99,8 @@ export function registerHandoffTools(): void {
       return text(record);
     } catch (error) {
       // telemetry-exempt: bounded, sanitized preparation findings are returned to the caller
-      const { HandoffSnapshotError } = await import('../../handoff-snapshot');
-      if (error instanceof HandoffSnapshotError) return text({ ready: false, reason: error.code, findings: error.findings ?? [], ...error.boundsReport,
-        ...(error.instruction && { instruction: error.instruction }) });
+      const findings = await snapshotFindings(error);
+      if (findings) return findings;
       // telemetry-exempt: never reflect task text, secret values or store paths
       appLog('core:handoff', 'warn', HANDOFF_OFFER_REFUSED_MESSAGE, { meta: { offerStage: diagnostic.offerStage } });
       return text('Handoff offer was refused or could not be persisted. Check the target, connection, permissions and secret-free metadata.', true);

@@ -28,6 +28,7 @@ import { registerGlobalTool } from '../tool-registry';
 import type { McpToolResult } from '../types';
 import { agentRegistry } from '../../agent-registry';
 import * as agentConfig from '../../agent-config';
+import { LANDING_COMMIT_PATTERN } from '../../agent-loss-checks';
 import { getOrchestrationPolicy, withAgentLock } from '../../orchestration-policy';
 import { isAgentRunning, killAgent } from '../../agent-system';
 import { recordDisposeRequest } from '../../helper-dispose-requests';
@@ -53,9 +54,6 @@ import { errorText } from '../../../../shared/error-text';
 import { HELPER_CLOSEOUT_MAX_REVIEW_ROUNDS, HELPER_VERDICTS, type HelperVerdict } from '../../../../shared/helper-evals';
 
 export { formatLandedProofNote };
-
-/** Safe abbreviated or full hex commit SHA for `hand_off`'s optional `landingCommit` (#5883). */
-const LANDING_COMMIT_PATTERN = /^[0-9a-f]{7,64}$/i;
 
 /** Longest handoff note kept. */
 export const HANDOFF_NOTE_MAX_LENGTH = 2000;

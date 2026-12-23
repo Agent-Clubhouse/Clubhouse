@@ -5,6 +5,7 @@
 
 import { session, webContents } from 'electron';
 import { canonical } from '../../../../shared/canonical';
+import { errorText } from '../../../../shared/error-text';
 import { agentRegistry } from '../../agent-registry';
 import { callApprovalVersion } from '../../grant-requests';
 import { requestBrowserEvaluateApproval } from '../../browser-evaluate-approval';
@@ -316,6 +317,25 @@ export function _resetForTesting(): void {
   consoleBuffers.clear();
 }
 
+/** Run a command on the widget's page; a failure goes back to the caller as `<failure>: <reason>`. */
+async function onPage(targetId: string, failure: string, run: (wc: Electron.WebContents) => Promise<McpToolResult>): Promise<McpToolResult> {
+  const wc = getWebContents(targetId);
+  if (!wc) return errorResult(notReadyMessage(targetId));
+  try {
+    return await run(wc);
+  } catch (err) {
+    // telemetry-exempt: Return the failure to the MCP caller; page details may be private.
+    return errorResult(`${failure}: ${errorText(err)}`);
+  }
+}
+
+/** The first element `selector` matches, or 0 for none. */
+async function findNode(wc: Electron.WebContents, selector: string): Promise<number> {
+  const doc = await wc.debugger.sendCommand('DOM.getDocument') as { root: { nodeId: number } };
+  const result = await wc.debugger.sendCommand('DOM.querySelector', { nodeId: doc.root.nodeId, selector }) as { nodeId: number };
+  return result.nodeId;
+}
+
 /** Register all browser widget tool templates. */
 export function registerBrowserTools(): void {
   // browser__<id>__navigate
@@ -328,34 +348,23 @@ export function registerBrowserTools(): void {
       },
       required: ['url'],
     },
-  }, async (targetId, agentId, args) => {
-    assertAgentBoundToWidget(agentId, targetId);
+  }, async (targetId, _agentId, args) => {
     const url = requireString(args, 'url');
     if (!url || (!url.startsWith('http://') && !url.startsWith('https://'))) {
       return errorResult('URL must start with http:// or https://');
     }
-    const wc = getWebContents(targetId);
-    if (!wc) return errorResult(notReadyMessage(targetId));
-
-    try {
+    return onPage(targetId, 'Navigation failed', async (wc) => {
       await wc.loadURL(url);
       return textResult(`Navigated to ${url}`);
-    } catch (err) {
-      // telemetry-exempt: Return the failure to the MCP caller; page details may be private.
-      return errorResult(`Navigation failed: ${err instanceof Error ? err.message : String(err)}`);
-    }
+    });
   }, { grant: { actions: ['browser.act'], target: 'bound' } });
 
   // browser__<id>__screenshot
   registerBrowserCommand('screenshot', {
     description: 'Take a screenshot of the browser widget.',
     inputSchema: { type: 'object', properties: {} },
-  }, async (targetId, agentId) => {
-    assertAgentBoundToWidget(agentId, targetId);
-    const wc = getWebContents(targetId);
-    if (!wc) return errorResult(notReadyMessage(targetId));
-
-    try {
+  }, async (targetId) => {
+    return onPage(targetId, 'Screenshot failed', async (wc) => {
       const image = await wc.capturePage();
       const png = image.toPNG();
       const MAX_SCREENSHOT_SIZE = 5 * 1024 * 1024; // 5MB
@@ -369,10 +378,7 @@ export function registerBrowserTools(): void {
           mimeType: 'image/png',
         }],
       };
-    } catch (err) {
-      // telemetry-exempt: Return the failure to the MCP caller; page details may be private.
-      return errorResult(`Screenshot failed: ${err instanceof Error ? err.message : String(err)}`);
-    }
+    });
   }, { grant: { actions: ['browser.read'], target: 'bound' } });
 
   // browser__<id>__get_console
@@ -384,8 +390,7 @@ export function registerBrowserTools(): void {
         limit: { type: 'number', description: 'Number of entries to return (default 50).' },
       },
     },
-  }, async (targetId, agentId, args) => {
-    assertAgentBoundToWidget(agentId, targetId);
+  }, async (targetId, _agentId, args) => {
     const wc = getWebContents(targetId);
     if (!wc) return errorResult(notReadyMessage(targetId));
 
@@ -406,23 +411,14 @@ export function registerBrowserTools(): void {
       },
       required: ['selector'],
     },
-  }, async (targetId, agentId, args) => {
-    assertAgentBoundToWidget(agentId, targetId);
+  }, async (targetId, _agentId, args) => {
     const selector = requireString(args, 'selector');
-    const wc = getWebContents(targetId);
-    if (!wc) return errorResult(notReadyMessage(targetId));
-
-    try {
+    return onPage(targetId, 'Click failed', async (wc) => {
       await ensureDebuggerAttached(wc);
-      const doc = await wc.debugger.sendCommand('DOM.getDocument') as { root: { nodeId: number } };
-      const result = await wc.debugger.sendCommand('DOM.querySelector', {
-        nodeId: doc.root.nodeId,
-        selector,
-      }) as { nodeId: number };
+      const nodeId = await findNode(wc, selector);
+      if (!nodeId) return errorResult(`Element not found: ${selector}`);
 
-      if (!result.nodeId) return errorResult(`Element not found: ${selector}`);
-
-      const boxModel = await wc.debugger.sendCommand('DOM.getBoxModel', { nodeId: result.nodeId }) as {
+      const boxModel = await wc.debugger.sendCommand('DOM.getBoxModel', { nodeId }) as {
         model: { content: number[] };
       };
       const content = boxModel.model.content;
@@ -433,10 +429,7 @@ export function registerBrowserTools(): void {
       await wc.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
 
       return textResult(`Clicked element: ${selector}`);
-    } catch (err) {
-      // telemetry-exempt: Return the failure to the MCP caller; page details may be private.
-      return errorResult(`Click failed: ${err instanceof Error ? err.message : String(err)}`);
-    }
+    });
   }, { grant: { actions: ['browser.act'], target: 'bound' } });
 
   // browser__<id>__type
@@ -450,25 +443,16 @@ export function registerBrowserTools(): void {
       },
       required: ['selector', 'text'],
     },
-  }, async (targetId, agentId, args) => {
-    assertAgentBoundToWidget(agentId, targetId);
+  }, async (targetId, _agentId, args) => {
     const selector = requireString(args, 'selector');
     const text = requireString(args, 'text');
-    const wc = getWebContents(targetId);
-    if (!wc) return errorResult(notReadyMessage(targetId));
-
-    try {
+    return onPage(targetId, 'Type failed', async (wc) => {
       await ensureDebuggerAttached(wc);
 
       // Focus the element
-      const doc = await wc.debugger.sendCommand('DOM.getDocument') as { root: { nodeId: number } };
-      const result = await wc.debugger.sendCommand('DOM.querySelector', {
-        nodeId: doc.root.nodeId,
-        selector,
-      }) as { nodeId: number };
-
-      if (!result.nodeId) return errorResult(`Element not found: ${selector}`);
-      await wc.debugger.sendCommand('DOM.focus', { nodeId: result.nodeId });
+      const nodeId = await findNode(wc, selector);
+      if (!nodeId) return errorResult(`Element not found: ${selector}`);
+      await wc.debugger.sendCommand('DOM.focus', { nodeId });
 
       // Type each character
       for (const char of text) {
@@ -477,10 +461,7 @@ export function registerBrowserTools(): void {
       }
 
       return textResult(`Typed "${text}" into ${selector}`);
-    } catch (err) {
-      // telemetry-exempt: Return the failure to the MCP caller; page details may be private.
-      return errorResult(`Type failed: ${err instanceof Error ? err.message : String(err)}`);
-    }
+    });
   }, { grant: { actions: ['browser.act'], target: 'bound' } });
 
   // browser__<id>__evaluate
@@ -494,12 +475,8 @@ export function registerBrowserTools(): void {
       required: ['expression'],
     },
   }, async (targetId, agentId, args) => {
-    assertAgentBoundToWidget(agentId, targetId);
     const expression = requireString(args, 'expression');
-    const wc = getWebContents(targetId);
-    if (!wc) return errorResult(notReadyMessage(targetId));
-
-    try {
+    return onPage(targetId, 'Evaluate failed', async (wc) => {
       // Preserve the existing safe-read bypass and the caller's original grants.
       await ensureDebuggerAttached(wc);
       let uniqueContextId: string | undefined;
@@ -577,10 +554,7 @@ export function registerBrowserTools(): void {
         return errorResult('Result too large (>1MB)');
       }
       return textResult(value);
-    } catch (err) {
-      // telemetry-exempt: Return the failure to the MCP caller; page details may be private.
-      return errorResult(`Evaluate failed: ${err instanceof Error ? err.message : String(err)}`);
-    }
+    });
   }, { grant: { actions: ['browser.act'], target: 'bound' } });
 
   // browser__<id>__get_page_content
@@ -592,33 +566,21 @@ export function registerBrowserTools(): void {
         selector: { type: 'string', description: 'CSS selector (optional, defaults to document body).' },
       },
     },
-  }, async (targetId, agentId, args) => {
-    assertAgentBoundToWidget(agentId, targetId);
+  }, async (targetId, _agentId, args) => {
     const selector = stringWithDefault(args, 'selector', 'body');
-    const wc = getWebContents(targetId);
-    if (!wc) return errorResult(notReadyMessage(targetId));
-
-    try {
+    return onPage(targetId, 'Failed to get content', async (wc) => {
       await ensureDebuggerAttached(wc);
-      const doc = await wc.debugger.sendCommand('DOM.getDocument') as { root: { nodeId: number } };
-      const result = await wc.debugger.sendCommand('DOM.querySelector', {
-        nodeId: doc.root.nodeId,
-        selector,
-      }) as { nodeId: number };
+      const nodeId = await findNode(wc, selector);
+      if (!nodeId) return errorResult(`Element not found: ${selector}`);
 
-      if (!result.nodeId) return errorResult(`Element not found: ${selector}`);
-
-      const html = await wc.debugger.sendCommand('DOM.getOuterHTML', { nodeId: result.nodeId }) as { outerHTML: string };
+      const html = await wc.debugger.sendCommand('DOM.getOuterHTML', { nodeId }) as { outerHTML: string };
       const content = html.outerHTML;
 
       if (content.length > 1024 * 1024) {
         return errorResult('Content too large (>1MB)');
       }
       return textResult(content);
-    } catch (err) {
-      // telemetry-exempt: Return the failure to the MCP caller; page details may be private.
-      return errorResult(`Failed to get content: ${err instanceof Error ? err.message : String(err)}`);
-    }
+    });
   }, { grant: { actions: ['browser.read'], target: 'bound' } });
 
   // browser__<id>__get_accessibility_tree
@@ -630,13 +592,9 @@ export function registerBrowserTools(): void {
         depth: { type: 'number', description: 'Maximum depth to traverse (default 5).' },
       },
     },
-  }, async (targetId, agentId, args) => {
-    assertAgentBoundToWidget(agentId, targetId);
+  }, async (targetId, _agentId, args) => {
     const depth = Math.min(Math.max(Math.floor(numberWithDefault(args, 'depth', 5)), 1), 10);
-    const wc = getWebContents(targetId);
-    if (!wc) return errorResult(notReadyMessage(targetId));
-
-    try {
+    return onPage(targetId, 'Failed to get accessibility tree', async (wc) => {
       await ensureDebuggerAttached(wc);
       const tree = await wc.debugger.sendCommand('Accessibility.getFullAXTree', {
         depth,
@@ -646,9 +604,6 @@ export function registerBrowserTools(): void {
         return errorResult('Accessibility tree too large (>1MB)');
       }
       return textResult(content);
-    } catch (err) {
-      // telemetry-exempt: Return the failure to the MCP caller; page details may be private.
-      return errorResult(`Failed to get accessibility tree: ${err instanceof Error ? err.message : String(err)}`);
-    }
+    });
   }, { grant: { actions: ['browser.read'], target: 'bound' } });
 }

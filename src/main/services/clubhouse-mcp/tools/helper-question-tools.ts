@@ -78,6 +78,17 @@ export function formatHelperQuestion(helper: { id: string; name: string }, id: s
   ].join('\n');
 }
 
+/** A routed question as an owner's delivery. */
+function questionDelivery(record: RoutedQuestionRecord) {
+  const { id: questionId, helperId, helperName, questions } = record;
+  return {
+    kind: 'question' as const,
+    text: formatHelperQuestion({ id: helperId, name: helperName }, questionId, questions),
+    routed: [{ sender: { agentId: helperId, name: helperName }, text: formatQuestionLines(questions).join('\n') }],
+    helperId, helperName, questionId,
+  };
+}
+
 type SendOutcome = 'sent' | 'queued' | 'stopping';
 
 /**
@@ -86,24 +97,20 @@ type SendOutcome = 'sent' | 'queued' | 'stopping';
  * kept for its next wake.
  */
 async function sendQuestion(record: RoutedQuestionRecord, owner: HelperOwner): Promise<SendOutcome> {
-  const helper = { id: record.helperId, name: record.helperName };
-  const text = formatHelperQuestion(helper, record.id, record.questions);
-  const routed = [{ sender: { agentId: helper.id, name: helper.name }, text: formatQuestionLines(record.questions).join('\n') }];
+  const delivery = questionDelivery(record);
   const runtime = getAgentRuntime(owner.ownerId);
   if (!isDispatcherAgentId(owner.ownerId) && runtime?.isRunning()) {
     // Updates still in the delivery window go first, so the question arrives after them, at once.
-    const outcome = await deliverToAgent(runtime, text, {
+    const outcome = await deliverToAgent(runtime, delivery.text, {
       asleep: 'refuse', busy: 'send',
       beforeSend: () => flushHelperUpdates(owner.ownerId),
-      options: { source: 'mcp', taskId: `helper_question_${record.id}`, routed },
+      options: { source: 'mcp', taskId: `helper_question_${record.id}`, routed: delivery.routed },
     });
     if (outcome.outcome === 'stopping' || outcome.outcome === 'refused') return 'stopping';
     watchParent(owner.ownerId, runtime);
     return 'sent';
   }
-  const outcome = await deliverToOwner(owner.ownerId, {
-    kind: 'question', text, routed, helperId: helper.id, helperName: helper.name, questionId: record.id,
-  });
+  const outcome = await deliverToOwner(owner.ownerId, delivery);
   return outcome === 'delivered' ? 'sent' : 'queued';
 }
 
@@ -225,21 +232,7 @@ export async function rerouteHelperQuestionsOnTransfer(
 ): Promise<number> {
   pruneRouted();
   let rerouted = 0;
-  const queueForNewOwner = (moved: RoutedQuestionRecord): void => {
-    const text = formatHelperQuestion({ id: moved.helperId, name: moved.helperName }, moved.id, moved.questions);
-    const routed = [{
-      sender: { agentId: moved.helperId, name: moved.helperName },
-      text: formatQuestionLines(moved.questions).join('\n'),
-    }];
-    keepForOwner(newOwner.ownerId, {
-      kind: 'question',
-      text,
-      routed,
-      helperId: moved.helperId,
-      helperName: moved.helperName,
-      questionId: moved.id,
-    });
-  };
+  const queueForNewOwner = (moved: RoutedQuestionRecord): void => { keepForOwner(newOwner.ownerId, questionDelivery(moved)); };
   const canDeliverDirectlyToNewOwner = (): boolean => {
     if (isDispatcherAgentId(newOwner.ownerId)) return true;
     const ownerRuntime = getAgentRuntime(newOwner.ownerId);

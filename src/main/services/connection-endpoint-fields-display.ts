@@ -35,13 +35,6 @@ export function projectConnectionEndpointFieldsForDisplay(expectedId: string, ra
     ...(connectToDispatcher.state === 'ok' ? { connectSource: policy.sources.connectToDispatcher } : {}) }, 'saved fields');
 }
 
-/** Configured eligibility only: never a runtime, MCP connection, grant or effective permission. */
-export function configuredConnectionEndpointEligibility(fields: ConnectionEndpointFields): DisplayValue<'eligible' | 'gone' | 'connect-off'> {
-  if (fields.disposed.state === 'ok' && fields.disposed.value || fields.helper.state === 'ok' && fields.helper.value) return known('gone', 'configured eligibility');
-  if (fields.disposed.state !== 'ok' || fields.helper.state !== 'ok' || fields.connectToDispatcher.state !== 'ok') return unavailable('configured eligibility');
-  return known(fields.connectToDispatcher.value ? 'eligible' : 'connect-off', 'configured eligibility');
-}
-
 /** Same bounded fields, observed in host-session cache; not actual runtime or disk freshness. */
 export function projectLoadedConnectionEndpointFieldsForDisplay(expectedId: string, raw: unknown): DisplayValue<ConnectionEndpointFields> {
   const projected = projectConnectionEndpointFieldsForDisplay(expectedId, raw), observedAt = Date.now();

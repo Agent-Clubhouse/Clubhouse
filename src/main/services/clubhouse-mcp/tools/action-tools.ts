@@ -267,6 +267,12 @@ function contextFor(scope: ActionScope): InputContext {
   return scope.owner.kind === 'dispatcher' ? { dispatcherId: scope.callerId } : {};
 }
 
+/** The named arguments the call gave a value. */
+function given(args: Obj, fields: readonly string[]): Obj {
+  return Object.fromEntries(fields.filter((key) => args[key] !== undefined).map((key) => [key, args[key]]));
+}
+
+const TRIGGER_OPTIONS = ['branch', 'delayMinutes', 'delaySeconds', 'absenceMinutes', 'afterLocalTime', 'oncePerDay', 'coalesceSeconds', 'throttle'] as const;
 const INPUT_FIELDS = ['name', 'trigger', 'steps', 'overlap', 'enabled', 'endsAt', 'maxRuns'] as const;
 
 function prepareEndsAt(value: unknown): unknown {
@@ -282,8 +288,7 @@ function createAction(scope: ActionScope, args: Obj): unknown {
     owner = { kind: 'group_project', groupProjectId: args.groupProjectId };
   }
   const ctx = owner.kind === 'group_project' ? {} : contextFor(scope);
-  const input: Obj = {};
-  for (const key of INPUT_FIELDS) if (args[key] !== undefined) input[key] = args[key];
+  const input = given(args, INPUT_FIELDS);
   input.trigger = prepareTrigger(args.trigger, ctx);
   input.steps = prepareSteps(args.steps, ctx);
   input.endsAt = prepareEndsAt(args.endsAt);
@@ -305,28 +310,12 @@ function subscriptionTrigger(args: Obj, ctx: InputContext): unknown {
     else if (ctx.agentId) source = { kind: 'project' };
     else throw new ActionError('invalid_input', 'source is required: the agent to watch, as {"kind":"agent","agentId":...}.');
   }
-  return prepareTrigger({
-    kind: 'event',
-    event,
-    source,
-    ...(args.branch !== undefined && { branch: args.branch }),
-    ...(args.delayMinutes !== undefined && { delayMinutes: args.delayMinutes }),
-    ...(args.delaySeconds !== undefined && { delaySeconds: args.delaySeconds }),
-    ...(args.absenceMinutes !== undefined && { absenceMinutes: args.absenceMinutes }),
-    ...(args.afterLocalTime !== undefined && { afterLocalTime: args.afterLocalTime }),
-    ...(args.oncePerDay !== undefined && { oncePerDay: args.oncePerDay }),
-    ...(args.coalesceSeconds !== undefined && { coalesceSeconds: args.coalesceSeconds }),
-    ...(args.throttle !== undefined && { throttle: args.throttle }),
-  }, ctx);
+  return prepareTrigger({ kind: 'event', event, source, ...given(args, TRIGGER_OPTIONS) }, ctx);
 }
 
 function subscribe(scope: ActionScope, args: Obj): unknown {
   const ctx = contextFor(scope);
-  const input = {
-    trigger: subscriptionTrigger(args, ctx),
-    ...(args.note !== undefined && { note: args.note }),
-    ...(args.name !== undefined && { name: args.name }),
-  };
+  const input = { trigger: subscriptionTrigger(args, ctx), ...given(args, ['note', 'name']) };
   return { action: present(actions.subscribe(input, scope.owner), scope.owner) };
 }
 

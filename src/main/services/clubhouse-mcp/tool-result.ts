@@ -18,3 +18,8 @@ export function jsonResult(value: unknown, isError = false): McpToolResult {
 export function compactResult(value: unknown, isError = false): McpToolResult {
   return textResult(JSON.stringify(value), isError);
 }
+
+/** Text as it is, anything else as JSON on one line. */
+export function plainResult(value: unknown, isError = false): McpToolResult {
+  return typeof value === 'string' ? textResult(value, isError) : compactResult(value, isError);
+}

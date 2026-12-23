@@ -34,12 +34,7 @@ export function optionalString(args: Record<string, unknown>, key: string): stri
 
 /** Extract a string argument with a default value. */
 export function stringWithDefault(args: Record<string, unknown>, key: string, defaultValue: string): string {
-  const val = args[key];
-  if (val === undefined || val === null) return defaultValue;
-  if (typeof val !== 'string') {
-    throw new McpArgError(`${key} must be a string, got ${typeof val}`);
-  }
-  return val;
+  return optionalString(args, key) ?? defaultValue;
 }
 
 /** Extract a required number argument. Throws McpArgError if missing or wrong type. */
@@ -63,12 +58,7 @@ export function optionalNumber(args: Record<string, unknown>, key: string): numb
 
 /** Extract a number argument with a default value. */
 export function numberWithDefault(args: Record<string, unknown>, key: string, defaultValue: number): number {
-  const val = args[key];
-  if (val === undefined || val === null) return defaultValue;
-  if (typeof val !== 'number' || !Number.isFinite(val)) {
-    throw new McpArgError(`${key} must be a number, got ${typeof val}`);
-  }
-  return val;
+  return optionalNumber(args, key) ?? defaultValue;
 }
 
 /** Extract a required boolean argument. Throws McpArgError if missing or wrong type. */

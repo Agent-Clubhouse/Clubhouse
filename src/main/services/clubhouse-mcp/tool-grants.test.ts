@@ -10,7 +10,19 @@ import { buildToolName, dispatcherToolActions, grantToolMap, listToolGrants, reg
 import { bindingManager } from './binding-manager';
 import { defaultGrants } from '../../../shared/default-grants';
 import { registerClubhouseMcpTools } from './tools/register-all';
-import { describeToolGrant, isToolGrantPassThrough, toolGrantDeclarations, TOOL_GRANT_TARGETS } from './tool-grants';
+import { isToolGrantPassThrough, toolGrantDeclarations, TOOL_GRANT_TARGETS, type ToolGrant } from './tool-grants';
+
+/**
+ * One line per grant, for the declaration table:
+ * `agent.create on project_arg; agent.grant on project_arg if settings`.
+ */
+function describeToolGrant(grant: ToolGrant | undefined): string {
+  if (grant === undefined) return '(none)';
+  if (isToolGrantPassThrough(grant)) return `(${grant})`;
+  return toolGrantDeclarations(grant)
+    .map((d) => `${d.actions.join(', ')} on ${d.target}${d.ifArgs ? ` if ${d.ifArgs.join(' or ')}` : ''}${d.ifTrue ? ` if ${d.ifTrue.join(' or ')} is true` : ''}${d.ifAnyAgentSource ? ' if any-agent source' : ''}`)
+    .join('; ');
+}
 
 /** Registers every tool the way the app does at startup (mcp-binding-handlers). */
 function registerAll() {

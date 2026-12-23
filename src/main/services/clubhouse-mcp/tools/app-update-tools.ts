@@ -3,12 +3,10 @@ import { registerGlobalTool } from '../tool-registry';
 import { checkAppUpdate, getAppUpdateStatus, requestAppUpdate } from '../../app-update-request';
 import { appLog } from '../../log-service';
 import { MobileControlError } from '../../mobile-control';
+import { plainResult as text } from '../tool-result';
 import type { McpToolResult } from '../types';
 
 const COMPUTER_ARG = { type: 'string', description: 'Optional exact computer fingerprint from list_devices. Omit for the computer running this tool.' } as const;
-const text = (value: unknown, isError = false): McpToolResult => ({
-  content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }], ...(isError && { isError: true }),
-});
 
 /** Only an optional computer. Anything else, such as an answer or a mode, is refused before any work. */
 function computerArg(args: Record<string, unknown>): { ok: true; computer: string | null } | { ok: false } {

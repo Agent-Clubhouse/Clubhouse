@@ -92,7 +92,8 @@ vi.mock('../../remote-turn-provenance', async (importOriginal) => {
 
 import { appLog } from '../../log-service';
 import { stopMessageFileCleanup } from './message-file-store';
-import { registerAgentTools, writeChunkedBracketedPaste, waitForBufferQuiescence } from './agent-tools';
+import { registerAgentTools } from './agent-tools';
+import { writeChunkedBracketedPaste, waitForBufferQuiescence } from '../../agent-runtime/pty-input';
 import { getScopedToolList, callTool, refusalReasonOf, buildToolName, invalidateToolListCache, runAgentToolForRemoteCaller, _resetForTesting as resetTools } from '../tool-registry';
 import { bindingManager } from '../binding-manager';
 import { setDispatcherAgent, setDispatcherChatAgent, setDispatcherIdLookup, _resetDispatcherGateForTesting } from '../dispatcher-gate';

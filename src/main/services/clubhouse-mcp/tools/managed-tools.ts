@@ -253,21 +253,19 @@ function tool(name: string, grant: ToolGrant, description: string, properties: R
     } catch (err) {
       // telemetry-exempt: the error reaches the Dispatcher as the tool result
       if (err instanceof ArgError) return errorResult(err.message);
-      if (err instanceof ImportAgentReceiptError) return {
-        ...jsonResult({
-          status: 'partial', reason: err.reason, message: err.message, importId: err.importId, projectId: err.projectId,
-          id: err.config.id, name: err.config.name, agentCreated: true, agentStarted: false, connectedToDispatcher: 'not_confirmed',
-        }), isError: true,
-      };
-      if (err instanceof ImportError) return { ...jsonResult({ status: 'refused', reason: err.reason, message: err.message }), isError: true };
-      if (err instanceof ManagedPartCreationError) return { ...jsonResult({ status: 'partial', receipt: err.receipt, message: err.message, assigned: false, providerLoaded: 'not_confirmed' }), isError: true };
+      if (err instanceof ImportAgentReceiptError) return jsonResult({
+        status: 'partial', reason: err.reason, message: err.message, importId: err.importId, projectId: err.projectId,
+        id: err.config.id, name: err.config.name, agentCreated: true, agentStarted: false, connectedToDispatcher: 'not_confirmed',
+      }, true);
+      if (err instanceof ImportError) return jsonResult({ status: 'refused', reason: err.reason, message: err.message }, true);
+      if (err instanceof ManagedPartCreationError) return jsonResult({ status: 'partial', receipt: err.receipt, message: err.message, assigned: false, providerLoaded: 'not_confirmed' }, true);
       if (name === 'create_managed_agent' && args.importId !== undefined) {
         const reason = err instanceof ManagedError ? err.code : 'operation_failed';
         appLog('core:mcp', 'warn', 'Imported-agent choices could not be validated', { meta: { callerId, reason } });
-        return { ...jsonResult({
+        return jsonResult({
           status: 'refused', operation: 'agent_choices', reason,
           message: 'The separate imported-agent choices could not be validated. Check import status and template, CLI/model availability and access outside agent messages. Existing project/agent files are preserved; no creation or start is silently retried.',
-        }), isError: true };
+        }, true);
       }
       if (err instanceof ManagedError) return errorResult(`${err.code}: ${err.message}`);
       appLog('core:mcp', 'warn', `${name} failed`, { meta: { callerId, error: err instanceof Error ? err.message : String(err) } });
@@ -1237,7 +1235,7 @@ export function registerManagedTools(): void {
       appLog('core:mcp', 'info', result.ok ? 'delete_agent deleted an agent' : 'delete_agent refused', {
         meta: { callerId, agentId: t.agentId, worktree, helpers, force, ok: result.ok },
       });
-      return result.ok ? jsonResult(deletedFacts(t.agentName, worktree, result)) : { ...jsonResult(refusalFacts(t.agentName, result)), isError: true };
+      return result.ok ? jsonResult(deletedFacts(t.agentName, worktree, result)) : jsonResult(refusalFacts(t.agentName, result), true);
     });
 }
 
