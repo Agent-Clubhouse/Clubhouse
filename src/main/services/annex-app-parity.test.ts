@@ -1735,6 +1735,12 @@ describe('annex-app-parity access, saves and changes', () => {
     expect(changed).not.toHaveBeenCalled();
   });
 
+  it('still says it is changed when access has ended and the answer cannot be built', async () => {
+    let still = true;
+    const host = createAnnexAppParityHost(makeDeps({ releaseHeldFeedback: async () => { still = false; return { released: 1, remaining: 0, failed: 0, status: {} } as never; } }));
+    expect(await host.releaseHeldFeedback({ releaseToken: TOKEN }, () => still)).toEqual(made('feedback_committed_connection_changed'));
+  });
+
   it('hides an invitation however it comes back', async () => {
     const sent = ` ${INVITATION}\u0020`;
     const host = createAnnexAppParityHost(makeDeps({ connectFeedback: vi.fn(async () => { throw new Error(`[${sent}] and [${INVITATION}]`); }) }));

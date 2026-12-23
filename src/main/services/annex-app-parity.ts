@@ -753,7 +753,7 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = getDefaultDe
           made = done(result, input, checked);
           return ok({ ...answer(result), status: sanitizeFeedbackStatus(result.status) });
         } catch (error) {
-          made = (error as { committed?: unknown } | null)?.committed === true;
+          made ||= (error as { committed?: unknown } | null)?.committed === true;
           throw error;
         }
       });
