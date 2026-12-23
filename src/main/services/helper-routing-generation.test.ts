@@ -328,7 +328,7 @@ describe('Auto with real settings persistence', () => {
     await savePresets(original);
     const result = decideAutoPlan(prepared.plan, {});
     expect(result).toMatchObject({ ok: true, plan: { provider: 'copilot-cli', model: 'gpt-6.1-sol', effort: 'xhigh' } });
-    if (!result.ok) throw new Error(result.message);
+    if (!result.ok) throw new Error('Expected a chosen Auto start');
     settleAutoDecision(result.plan!.decision!.decisionId);
   });
 
