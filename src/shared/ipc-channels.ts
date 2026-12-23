@@ -451,8 +451,6 @@ export const IPC = {
     READ_CLIPBOARD_IMAGE: 'app:read-clipboard-image',
     GET_SOUND_SETTINGS: 'app:get-sound-settings',
     SAVE_SOUND_SETTINGS: 'app:save-sound-settings',
-    GET_SESSION_SETTINGS: 'app:get-session-settings',
-    SAVE_SESSION_SETTINGS: 'app:save-session-settings',
     RESTART: 'app:restart',
     GET_EXPERIMENTAL_SETTINGS: 'app:get-experimental-settings',
     IS_EXPERIMENTAL_SETTINGS_UNREADABLE: 'app:is-experimental-settings-unreadable',

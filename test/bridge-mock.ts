@@ -374,8 +374,6 @@ export function createBridgeMock() {
       getVersionHistory: async () => [],
       readClipboardText: async () => '',
       readClipboardImage: async () => null,
-      getSessionSettings: async () => ({ promptForName: false, projectOverrides: {} }),
-      saveSessionSettings: asyncNoop,
       getSoundSettings: async () => ({ activePack: null, slotAssignments: {}, eventSettings: {}, projectOverrides: {} }),
       saveSoundSettings: asyncNoop,
       onUpdateStatusChanged: () => noop,

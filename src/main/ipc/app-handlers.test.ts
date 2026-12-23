@@ -7,7 +7,6 @@ vi.mock('../services/orchestration-settings', () => ({
   getAutoHelpers: vi.fn(() => false), getSettings: vi.fn(() => ({ globalHelperCap: 7 })), saveSettings: vi.fn(async () => {}) }));
 const orchestrationBroadcast = vi.hoisted(() => vi.fn());
 vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: orchestrationBroadcast }));
-vi.mock('../services/session-settings', () => ({ getSettings: vi.fn(() => ({})), saveSettings: vi.fn(async () => {}) }));
 vi.mock('../telemetry/feature-events', () => ({ settingsChanged: vi.fn(), themeChanged: vi.fn(), popoutOpened: vi.fn(), recordToolsList: vi.fn() }));
 
 vi.mock('electron', () => ({
@@ -448,7 +447,6 @@ describe('app-handlers', () => {
     [IPC.APP.SAVE_BADGE_SETTINGS, 'badge'],
     [IPC.LOG.SAVE_LOG_SETTINGS, 'logging'],
     [IPC.APP.SAVE_SOUND_SETTINGS, 'sound'],
-    [IPC.APP.SAVE_SESSION_SETTINGS, 'session'],
     [IPC.APP.SAVE_EXPERIMENTAL_SETTINGS, 'experimental'],
   ])('%s reports clubhouse.settings.changed with key %s', async (channel, key) => {
     await handleHandlers.get(channel)!({}, {});

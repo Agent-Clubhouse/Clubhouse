@@ -4018,7 +4018,7 @@ describe('annex-server', () => {
       expect(res.status).toBe(404);
     });
 
-    it('DELETE bulletin message route dispatches to handleGroupProjectDeleteMessageRoute (destructive)', async () => {
+    it('DELETE bulletin message route dispatches to handleGroupProjectDeleteRoute (destructive)', async () => {
       const { getBulletinBoard } = await import('./group-project-bulletin');
       const deleteMessage = vi.fn().mockResolvedValue(true);
       vi.mocked(getBulletinBoard).mockReturnValue({ deleteMessage } as any);
