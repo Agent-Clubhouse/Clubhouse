@@ -392,6 +392,7 @@ import { RemoteFileWatches, RemoteFileWatchError } from './remote-file-watches';
 import { fileWatchTarget } from './annex-file-watch-target';
 import { REMOTE_FILE_WATCH_LIMITS, REMOTE_FILE_WATCH_HEADER, isRemoteWatchUuid, parseRemoteWatchCredential, parseRemoteWatchIntent } from '../../shared/remote-file-watch';
 import { HANDOFF_ARTIFACT_LIMITS, isArtifactId } from '../../shared/handoff-artifacts';
+import { pickFields } from '../../shared/records';
 import { artifactHost, artifactPeerOwner } from './handoff-artifact-host';
 import { artifactFailure } from './handoff-artifact-errors';
 
@@ -1203,19 +1204,8 @@ observeQuickAgents({
 
 /** What a tracked quick agent sends to controllers. Named, so a field added to the entry stays off the wire until it's listed here. */
 function quickAgentWireFields(qa: QuickAgentEntry) {
-  return {
-    id: qa.id,
-    name: qa.name,
-    kind: qa.kind,
-    status: qa.status,
-    prompt: qa.prompt,
-    model: qa.model,
-    orchestrator: qa.orchestrator,
-    freeAgentMode: qa.freeAgentMode,
-    parentAgentId: qa.parentAgentId,
-    projectId: qa.projectId,
-    spawnedAt: qa.spawnedAt,
-  };
+  return pickFields(qa, ['id', 'name', 'kind', 'status', 'prompt', 'model', 'orchestrator', 'freeAgentMode', 'parentAgentId',
+    'projectId', 'spawnedAt']);
 }
 
 // ---------------------------------------------------------------------------
@@ -2006,11 +1996,7 @@ function assembleSnapshot(sources: AssembledSources): BuiltSnapshot {
 
   // Collect installed plugin summaries for remote plugin matching
   const plugins = pluginManifestRegistry.listAllManifests().map((m) => ({
-    id: m.id,
-    name: m.name,
-    version: m.version,
-    scope: m.scope,
-    contributes: m.contributes,
+    ...pickFields(m, ['id', 'name', 'version', 'scope', 'contributes']),
     annexEnabled: (m.permissions ?? []).includes('annex'),
   }));
 
@@ -11807,10 +11793,7 @@ async function applyCanvasMutationServerSide(
   if (targetCanvas) {
     broadcastCanvasStateToClients(projectId, {
       canvasId: targetCanvas.id,
-      name: targetCanvas.name,
-      views: targetCanvas.views,
-      viewport: targetCanvas.viewport,
-      nextZIndex: targetCanvas.nextZIndex,
+      ...pickFields(targetCanvas, ['name', 'views', 'viewport', 'nextZIndex']),
       zoomedViewId: targetCanvas.zoomedViewId ?? null,
       selectedViewId: targetCanvas.selectedViewId ?? null,
       allCanvasTabs: canvases.map((c) => ({ id: c.id, name: c.name })),

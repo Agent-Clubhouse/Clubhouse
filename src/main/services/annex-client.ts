@@ -178,6 +178,7 @@ import { AGENT_PROVIDER_MCP, type AgentProviderMcpTarget } from '../../shared/re
 import { AGENT_PERMISSIONS, type AgentPermissionsTarget } from '../../shared/remote-agent-permissions';
 import { AGENT_PROVIDER_SKILLS, isAgentProviderSkillsInventory, type AgentProviderSkillsAgent, type AgentProviderSkillsTarget } from '../../shared/remote-agent-provider-skills';
 import type { RemoteFileWatchUpdate } from '../../shared/remote-file-watch';
+import { pickFields } from '../../shared/records';
 import { RemoteDeletePatchClient } from './remote-delete-patch-client';
 import { DELETE_PATCH_RESPONSE_BYTES } from '../../shared/delete-patch-wire';
 import { savedPairingIncarnation } from './annex-pairing-incarnation';
@@ -1063,20 +1064,12 @@ function toPublicConnection(s: SatelliteConnectionInternal): SatelliteConnection
   const liveStream = s.stream && s.stream.snapshotAccepted && satelliteStreamCurrent(s, s.stream);
   const state = liveStream ? 'connected' : s.state;
   return {
-    id: s.id,
+    ...pickFields(s, ['id', 'icon', 'color', 'fingerprint', 'host', 'mainPort', 'pairingPort', 'snapshot', 'lastError']),
     alias,
-    icon: s.icon,
-    color: s.color,
-    fingerprint: s.fingerprint,
     state,
-    host: s.host,
-    mainPort: s.mainPort,
-    pairingPort: s.pairingPort,
-    snapshot: s.snapshot,
     connectionGeneration: connectionEpochs.get(s.id) ?? 0,
     ...(s.snapshotReceipt && snapshotAdmissionCurrent(s) && { snapshotReceipt: s.snapshotReceipt }),
     ...(s.snapshot && s.snapshotAt !== undefined && { snapshotAt: s.snapshotAt }),
-    lastError: s.lastError,
     ...(s.snapshotUnavailable && { snapshotUnavailable: true }),
     ...(s.needsPairing && { needsPairing: true }),
     ...(state === 'connected' && annexControl.peerAgreedFeature(s.fingerprint, GROUP_CHANGE_EVENTS_FEATURE) && { groupChangeEvents: true }),
@@ -2074,11 +2067,8 @@ function useCandidate(sat: SatelliteConnectionInternal, candidates: ReachAddress
 /** A satellite connection record for a paired peer, not yet connected. */
 function newSatellite(peer: { fingerprint: string; alias: string; icon: string; color: string }, state: SatelliteState): SatelliteConnectionInternal {
   return {
+    ...pickFields(peer, ['alias', 'icon', 'color', 'fingerprint']),
     id: peer.fingerprint,
-    alias: peer.alias,
-    icon: peer.icon,
-    color: peer.color,
-    fingerprint: peer.fingerprint,
     state,
     host: '',
     mainPort: 0,
