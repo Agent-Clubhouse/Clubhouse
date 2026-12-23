@@ -607,6 +607,34 @@ describe('helper links', () => {
     stop();
   });
 
+  describe('moving a helper to another manager', () => {
+    const move = (helperId: string, from: string, to: string) => transferHelperParent(PROJECT_PATH, helperId, {
+      expectedParentId: from, newParentId: to, newParentProjectPath: PROJECT_PATH,
+    });
+    beforeEach(() => {
+      seed([
+        agent('durable_1_a'), agent('durable_2_b', { parentAgentId: 'durable_1_a' }), agent('durable_3_c', { parentAgentId: 'durable_2_b' }),
+        agent('durable_4_d', { parentAgentId: 'durable_3_c' }), agent('durable_5_gone', { disposedAt: DISPOSED_AT }),
+      ]);
+    });
+
+    it('refuses the helper itself', async () => {
+      await expect(move('durable_2_b', 'durable_1_a', 'durable_2_b')).rejects.toThrow(/own parent/);
+    });
+
+    it('refuses its own helpers, direct and further down', async () => {
+      await expect(move('durable_2_b', 'durable_1_a', 'durable_3_c')).rejects.toThrow(/cycle/);
+      await expect(move('durable_2_b', 'durable_1_a', 'durable_4_d')).rejects.toThrow(/cycle/);
+      expect((await getDurableConfig(PROJECT_PATH, 'durable_2_b'))?.parentAgentId).toBe('durable_1_a');
+    });
+
+    it('refuses unknown and deleted agents', async () => {
+      await expect(move('durable_2_b', 'durable_1_a', 'durable_9_missing')).rejects.toThrow(/not found/);
+      await expect(move('durable_9_missing', 'durable_1_a', 'durable_1_a')).rejects.toThrow(/not found/);
+      await expect(move('durable_2_b', 'durable_1_a', 'durable_5_gone')).rejects.toThrow(/disposed/);
+    });
+  });
+
   it('lists every helper below an agent with recursive', async () => {
     seed([agent('durable_1_a'), agent('durable_2_b', { parentAgentId: 'durable_1_a' }), agent('durable_3_c', { parentAgentId: 'durable_2_b' })]);
     expect((await listHelpers(PROJECT_PATH, 'durable_1_a', { recursive: true })).map((a) => a.id))
