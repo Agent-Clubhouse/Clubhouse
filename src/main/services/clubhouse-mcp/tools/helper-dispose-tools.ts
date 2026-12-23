@@ -34,7 +34,8 @@ import { recordDisposeRequest } from '../../helper-dispose-requests';
 import { listHelpersEverywhere, type HelperEntry } from '../../helper-index';
 import * as projectStore from '../../project-store';
 import { appLog } from '../../log-service';
-import { captureHelperEval } from '../../helper-evals-store';
+import { captureHelperEval, type HelperHandoffReview } from '../../helper-evals-store';
+import { captureHelperPullRequests, captureHelperTurnCutOff, captureHelperUsage, isHelperMidTurn } from '../../helper-evals-capture';
 import { recordHelperDisposed } from '../../../telemetry/helper-usage';
 import { broadcastToAllWindows } from '../../../util/ipc-broadcast';
 import { findMainWindow } from '../../../ipc/window-handlers';
@@ -49,6 +50,7 @@ import {
 } from '../../../../shared/types';
 import { formatLandedProofNote } from '../../../../shared/helper-work-summary';
 import { errorText } from '../../../../shared/error-text';
+import { HELPER_CLOSEOUT_MAX_REVIEW_ROUNDS, HELPER_VERDICTS, type HelperVerdict } from '../../../../shared/helper-evals';
 
 export { formatLandedProofNote };
 
@@ -189,10 +191,24 @@ export async function handOff(callerId: string, args: Record<string, unknown>): 
       landingCommit = trimmed.toLowerCase();
     }
   }
+  const review: HelperHandoffReview = {};
+  if (args.reviewRounds !== undefined) {
+    const rounds = args.reviewRounds;
+    if (typeof rounds !== 'number' || !Number.isSafeInteger(rounds) || rounds < 0 || rounds > HELPER_CLOSEOUT_MAX_REVIEW_ROUNDS) {
+      return textResult(`reviewRounds must be a whole number from 0 to ${HELPER_CLOSEOUT_MAX_REVIEW_ROUNDS}. Leave it out if you don't know.`, true);
+    }
+    review.reviewRounds = rounds;
+  }
+  if (args.verdict !== undefined) {
+    if (!(HELPER_VERDICTS as readonly unknown[]).includes(args.verdict)) {
+      return textResult(`verdict must be one of: ${HELPER_VERDICTS.join(', ')}. Leave it out if you have none.`, true);
+    }
+    review.verdict = args.verdict as HelperVerdict;
+  }
 
   const projectPath = callerProject(callerId);
   if (!projectPath) return textResult('Clubhouse could not find the project you are running in.', true);
-  return withAgentLock(projectPath, callerId, () => handOffLocked(projectPath, callerId, ref, how as HelperHandoffHow, note, landingCommit));
+  return withAgentLock(projectPath, callerId, () => handOffLocked(projectPath, callerId, ref, how as HelperHandoffHow, note, landingCommit, review));
 }
 
 async function handOffLocked(
@@ -201,7 +217,8 @@ async function handOffLocked(
   ref: string,
   how: HelperHandoffHow,
   note: string,
-  landingCommit?: string,
+  landingCommit: string | undefined,
+  review: HelperHandoffReview,
 ): Promise<McpToolResult> {
   try {
     const found = await findOwnHelper(homePath, callerId, ref);
@@ -220,7 +237,10 @@ async function handOffLocked(
       note,
       ...(landingCommit !== undefined ? { landingCommit } : {}),
     });
-    captureHelperEval((store) => store.handoff(helper.id, handoff, helper.branch));
+    captureHelperEval((store) => store.handoff(helper.id, handoff, helper.branch, ...(Object.keys(review).length > 0 ? [review] : [])));
+    // After the hand-off itself, which waits for neither git nor the usage store.
+    captureHelperPullRequests(helper.id, handoff.note, helper.targetProjectPath ?? helperPath);
+    captureHelperUsage(helper.id);
     appLog('core:orchestration', 'info', 'Helper handed off', {
       meta: { orchestratorId: callerId, helperId: helper.id, how, ...(landingCommit ? { landingCommit } : {}) },
     });
@@ -332,7 +352,9 @@ async function disposeLocked(homePath: string, callerId: string, ref: string, fo
     // Stop it so it no longer holds its worktree open (EBUSY on Windows).
     const wasRunning = isAgentRunning(helper.id);
     if (wasRunning) {
+      const midTurn = isHelperMidTurn(helper.id);
       await killAgent(helper.id, helperPath, undefined, 'agent_tool', { waitForExit: true });
+      if (midTurn) captureHelperTurnCutOff(helper.id);
     }
 
     // disposeHelper checks again now the helper is stopped; force never
@@ -368,6 +390,7 @@ async function disposeLocked(homePath: string, callerId: string, ref: string, fo
     const final = result.checks ?? checks;
     const forced = force && workAtRisk(final);
     captureHelperEval((store) => store.dispose(helper.id, forced, final));
+    captureHelperUsage(helper.id, { final: true });
     await refreshRenderer(helperPath);
     appLog('core:orchestration', 'info', 'Helper disposed by its orchestrator', {
       meta: { orchestratorId: callerId, helperId: helper.id, forced },
@@ -406,6 +429,17 @@ export function registerHelperDisposeTools(): void {
           landingCommit: {
             type: 'string',
             description: 'Optional commit SHA where the work landed on the default branch (e.g. squash-merge or cherry-pick SHA). Recorded as a hint for dispose_helper; never proof on its own.',
+          },
+          reviewRounds: {
+            type: 'number',
+            minimum: 0,
+            maximum: HELPER_CLOSEOUT_MAX_REVIEW_ROUNDS,
+            description: 'Optional: how many review rounds the work took (0 if it passed without changes). Leave it out if you don\'t know.',
+          },
+          verdict: {
+            type: 'string',
+            enum: [...HELPER_VERDICTS],
+            description: 'Optional: your final verdict on the work. "accepted" as delivered, "accepted_with_changes" when you or another agent had to change it, or "rejected".',
           },
         },
         required: ['helper', 'how'],

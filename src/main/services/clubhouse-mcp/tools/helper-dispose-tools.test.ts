@@ -9,6 +9,10 @@ const evalStore = {
   transfer: vi.fn(async (..._args: unknown[]) => {}),
   handoff: vi.fn(async (..._args: unknown[]) => {}),
   dispose: vi.fn(async (..._args: unknown[]) => {}),
+  read: vi.fn(async (..._args: unknown[]): Promise<unknown> => undefined),
+  recordUsage: vi.fn(async (..._args: unknown[]) => {}),
+  addArtifacts: vi.fn(async (..._args: unknown[]) => {}),
+  turnCutOff: vi.fn(async (..._args: unknown[]) => {}),
 };
 
 // What the gate decides is covered in mcp-call-gate.test.ts and test/mcp-off.
@@ -30,6 +34,7 @@ const mocks = vi.hoisted(() => ({
   checksAfterStop: new Map<string, HelperDisposeChecks>(),
   control: 'hands-off' as string,
   running: new Set<string>(),
+  midTurn: new Set<string>(),
   broadcast: vi.fn(),
   mainWindowSend: vi.fn(),
   hasMainWindow: true,
@@ -94,6 +99,8 @@ vi.mock('../../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {
   broadcastToAllWindows: (...args: unknown[]) => mocks.broadcast(...args),
 }));
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
+vi.mock('../../agent-runtime', () => ({ getAgentRuntime: (id: string) => ({ kind: 'chat', getState: () => (mocks.midTurn.has(id) ? 'running' : 'idle') }) }));
+vi.mock('../../git-service', () => ({ getGithubRepo: async () => 'acme/app' }));
 vi.mock('../../../telemetry/helper-usage', () => ({ recordHelperDisposed: (id: string) => mocks.recordDisposed(id) }));
 
 import { registerHelperDisposeTools } from './helper-dispose-tools';
@@ -141,6 +148,7 @@ beforeEach(() => {
   mocks.checksAfterStop.clear();
   mocks.control = 'hands-off';
   mocks.running.clear();
+  mocks.midTurn.clear();
   mocks.hasMainWindow = true;
   mocks.disposeHelper.mockImplementation(async (_p: string, id: string, opts: { force?: boolean } = {}) => {
     const checks = mocks.checksAfterStop.get(id) ?? mocks.checks.get(id) ?? clean();
@@ -574,12 +582,59 @@ describe('device-local lifecycle eval hooks (#5937)', () => {
     expect(evalStore.dispose).toHaveBeenCalledWith('helper', true, { dirty: 2, unpushed: 3, unmerged: 4 });
   });
 
+  it.each([[true, 1], [false, 0]])('notes a turn the stop cut off (mid-turn: %s)', async (midTurn, times) => {
+    mocks.running.add('helper');
+    if (midTurn) mocks.midTurn.add('helper');
+    expect((await call('dispose_helper', { helper: 'helper' })).json?.status).toBe('disposed');
+    expect(evalStore.turnCutOff).toHaveBeenCalledTimes(times);
+  });
+
+  it('describes the optional review facts in the hand_off schema, and requires neither', () => {
+    const schema = getScopedToolList('orch').find((tool) => tool.name === 'hand_off')?.inputSchema;
+    expect(schema?.properties).toMatchObject({
+      reviewRounds: { type: 'number', minimum: 0, maximum: 1_000 },
+      verdict: { type: 'string', enum: ['accepted', 'accepted_with_changes', 'rejected'] },
+    });
+    expect(schema?.required).toEqual(['helper', 'how']);
+  });
+
   it('keeps handoff and disposal successful when eval writes fail', async () => {
     evalStore.handoff.mockRejectedValue(new Error('disk full'));
     evalStore.dispose.mockRejectedValue(new Error('disk full'));
     expect((await call('hand_off', { helper: 'helper', how: 'pushed', note: 'saved' })).json?.status).toBe('handed-off');
     expect((await call('dispose_helper', { helper: 'helper' })).json?.status).toBe('disposed');
     expect(mocks.disposeHelper).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes on review rounds and a verdict only when given', async () => {
+    await call('hand_off', { helper: 'helper', how: 'pushed', reviewRounds: 2, verdict: 'accepted_with_changes' });
+    expect(evalStore.handoff).toHaveBeenLastCalledWith('helper', expect.anything(), undefined, { reviewRounds: 2, verdict: 'accepted_with_changes' });
+    // They are eval facts, not part of the helper's own row.
+    expect(mocks.setHelperHandoff).toHaveBeenLastCalledWith(PROJECT, 'helper', 'orch', { how: 'pushed', note: '' });
+    await call('hand_off', { helper: 'helper', how: 'pushed' });
+    expect(evalStore.handoff).toHaveBeenLastCalledWith('helper', expect.anything(), undefined);
+  });
+
+  it.each([{ reviewRounds: -1 }, { reviewRounds: 1.5 }, { reviewRounds: 1_001 }, { verdict: 'great' }])('refuses %j before recording anything', async (extra) => {
+    const { result } = await call('hand_off', { helper: 'helper', how: 'pushed', ...extra });
+    expect(result.isError).toBe(true);
+    expect(mocks.setHelperHandoff).not.toHaveBeenCalled();
+  });
+
+  it('records the pull request a note names, in the helper\'s repository', async () => {
+    await call('hand_off', { helper: 'helper', how: 'pushed', note: 'PR #42, for issue #7' });
+    await vi.waitFor(() => expect(evalStore.addArtifacts).toHaveBeenCalledWith('helper', [{ kind: 'pr', ref: 'https://github.com/acme/app/pull/42' }]));
+    expect(evalStore.addArtifacts).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads usage at hand-off and again at disposal, and neither waits for it nor fails with it', async () => {
+    evalStore.read.mockReturnValue(new Promise(() => {}));
+    expect((await call('hand_off', { helper: 'helper', how: 'pushed' })).json?.status).toBe('handed-off');
+    expect(evalStore.read).toHaveBeenCalledTimes(1);
+    evalStore.read.mockRejectedValue(new Error('unreadable'));
+    expect((await call('dispose_helper', { helper: 'helper' })).json?.status).toBe('disposed');
+    expect(evalStore.read).toHaveBeenCalledTimes(2);
+    expect(evalStore.dispose.mock.invocationCallOrder[0]).toBeLessThan(evalStore.read.mock.invocationCallOrder[1]);
   });
 
   it('does not seal an eval when disposal is held', async () => {

@@ -8,6 +8,8 @@ import * as agentConfig from './agent-config';
 import * as agentSystem from './agent-system';
 import * as orchestrationPolicy from './orchestration-policy';
 import { appLog } from './log-service';
+import { captureHelperEval } from './helper-evals-store';
+import { captureHelperTurnCutOff, captureHelperUsage, isHelperMidTurn } from './helper-evals-capture';
 import { deliverToAgent } from './deliver-to-agent';
 import { takeDisposeRequest, findDisposeRequest } from './helper-dispose-requests';
 import type { HelperDisposeChecks, HelperDisposeDecision, HelperDisposeResult } from '../../shared/types';
@@ -55,7 +57,9 @@ export async function disposeHelperForUser(
     let stopped = false;
     if (agentSystem.isAgentRunning(helperId)) {
       // It holds its worktree open while it runs (EBUSY on Windows).
+      const midTurn = isHelperMidTurn(helperId);
       await agentSystem.killAgent(helperId, projectPath, undefined, 'user', { waitForExit: true });
+      if (midTurn) captureHelperTurnCutOff(helperId);
       stopped = true;
       const after = await agentConfig.getDisposeChecks(projectPath, helperId);
       if (after.error || worseThan(after, seen)) {
@@ -72,6 +76,11 @@ export async function disposeHelperForUser(
     }
 
     const result = await agentConfig.disposeHelper(projectPath, helperId, { force: options.force, expectedParentId: parentId });
+    if (result.ok) {
+      const final = result.checks ?? checks;
+      captureHelperEval((store) => store.dispose(helperId, options.force && workAtRisk(final), final));
+      captureHelperUsage(helperId, { final: true });
+    }
     return { ok: result.ok, message: result.message, ...(result.checks ? { checks: result.checks } : {}), ...(stopped ? { stopped } : {}) };
   });
 }
@@ -109,7 +118,9 @@ export async function sleepDisposeRequest(projectPath: string, helperId: string,
   let stopped = false;
   try {
     if (agentSystem.isAgentRunning(helperId)) {
+      const midTurn = isHelperMidTurn(helperId);
       await agentSystem.killAgent(helperId, projectPath, undefined, 'user', { waitForExit: true });
+      if (midTurn) captureHelperTurnCutOff(helperId);
       stopped = true;
     }
   } catch (err) {
