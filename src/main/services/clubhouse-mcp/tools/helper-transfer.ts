@@ -24,7 +24,6 @@
  * answer authority and the new manager receives and can answer them.
  */
 
-import * as path from 'path';
 import { ACCESS_LEVELS as FIVE_LEVELS, accessLabel, type AccessLevel } from '../../../../shared/agent-access';
 import { isDisposedAgent } from '../../../../shared/agent-helpers';
 import { widerOrSame, type Grant } from '../../../../shared/agent-grants';
@@ -102,6 +101,7 @@ import * as projectStore from '../../project-store';
 import { broadcastToAllWindows } from '../../../util/ipc-broadcast';
 import { errorText } from '../../../../shared/error-text';
 import { jsonResult, textResult } from '../tool-result';
+import { samePath } from '../../../util/same-path';
 
 /** Maximum transfer note length kept for notifications and result payload. */
 export const TRANSFER_NOTE_MAX_LENGTH = 1000;
@@ -154,14 +154,6 @@ export interface TransferHelperResult {
 interface LocatedAgent {
   projectPath: string;
   config: DurableAgentConfig;
-}
-
-function samePath(a: string, b: string): boolean {
-  const norm = (p: string) => {
-    const resolved = path.resolve(p);
-    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-  };
-  return norm(a) === norm(b);
 }
 
 function higherFiveLevel(a: AccessLevel, b: AccessLevel | undefined): AccessLevel {

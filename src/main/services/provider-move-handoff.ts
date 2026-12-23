@@ -27,6 +27,7 @@ import { withoutClubhouseOwnedChanges } from './clubhouse-owned-files';
 import { listHelpersEverywhere } from './helper-index';
 import { isHelperSpawning } from './helper-activity';
 import * as projectStore from './project-store';
+import { samePath } from '../util/same-path';
 
 export const MOVE_HANDOFF_FILENAME = 'move-handoff.json';
 export const MAX_MOVE_HANDOFF_FILE_BYTES = 32 * 1024;
@@ -103,14 +104,6 @@ function sanitizeInline(raw: string, maxChars = MAX_FIELD_CHARS): string {
 
 function computeHandoffDigest(body: ProviderMoveHandoffBody): string {
   return crypto.createHash('sha256').update(canonical(body)).digest('hex');
-}
-
-function samePath(a: string, b: string): boolean {
-  const norm = (p: string) => {
-    const resolved = path.resolve(p);
-    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-  };
-  return norm(a) === norm(b);
 }
 
 async function resolveProjectLabel(projects: readonly Project[], projectPath: string): Promise<string> {

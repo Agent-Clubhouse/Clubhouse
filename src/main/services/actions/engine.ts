@@ -826,7 +826,8 @@ export class ActionsEngine {
     if (count >= max) throw new ActionError('not_allowed', `That’s ${max} actions already, the most this owner can have. Delete one first.`);
   }
 
-  create(input: unknown, owner: ActionOwner, opts: { subscription?: boolean; author?: ActionOwner } = {}): Action {
+  /** The checked input, with every agent reference in its canonical form. */
+  private validInput(input: unknown) {
     const valid = assertActionInput(input, this.now());
     const canonical = this.deps.facts.canonicalAgentReference;
     if (canonical) {
@@ -836,6 +837,11 @@ export class ActionsEngine {
         if (step.kind === 'quick' && step.worktreeAgentId) step.worktreeAgentId = canonical(step.worktreeAgentId);
       }
     }
+    return valid;
+  }
+
+  create(input: unknown, owner: ActionOwner, opts: { subscription?: boolean; author?: ActionOwner } = {}): Action {
+    const valid = this.validInput(input);
     this.checkRights(owner, valid.trigger, valid.steps);
     const quickAccess = owner.kind === 'group_project' ? this.checkGroupAuthor(opts.author ?? { kind: 'user' }, valid.steps) : undefined;
     this.checkTargets(valid.trigger, valid.steps);
@@ -922,15 +928,7 @@ export class ActionsEngine {
   /** Replace an action's definition. The owner stays; rights are checked against it. */
   update(id: string, input: unknown, author: ActionOwner = { kind: 'user' }): Action {
     const current = this.require(id);
-    const valid = assertActionInput(input, this.now());
-    const canonical = this.deps.facts.canonicalAgentReference;
-    if (canonical) {
-      if (valid.trigger.kind === 'event' && valid.trigger.source.kind === 'agent') valid.trigger.source.agentId = canonical(valid.trigger.source.agentId);
-      for (const step of valid.steps) {
-        if ('agentId' in step) step.agentId = canonical(step.agentId);
-        if (step.kind === 'quick' && step.worktreeAgentId) step.worktreeAgentId = canonical(step.worktreeAgentId);
-      }
-    }
+    const valid = this.validInput(input);
     this.checkRights(current.owner, valid.trigger, valid.steps);
     this.checkPersonBoardAuthor(current.owner, [current.trigger, valid.trigger], author);
     const authorCeiling = current.owner.kind === 'group_project' ? this.checkGroupAuthor(author, valid.steps) : undefined;

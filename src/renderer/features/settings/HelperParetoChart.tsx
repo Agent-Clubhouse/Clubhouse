@@ -5,7 +5,7 @@ import {
   type AutoLevel, type PresetCell, type PresetCellView, type PresetChoice, type ProviderRoutingView,
 } from '../../../shared/helper-routing';
 import {
-  autoOptimizePreview, benchmarkEntryKey, buildBenchmarkLandscape, buildParetoView, BUNDLED_BENCHMARK_CATALOG,
+  assignableCells, autoOptimizePreview, benchmarkEntryKey, buildBenchmarkLandscape, buildParetoView, BUNDLED_BENCHMARK_CATALOG,
   computeAutoOptimizeProposal, isPlottableEntry, tierComparisons,
   type AutoOptimizeChange, type AutoOptimizeIneligibleReason, type AutoOptimizeProposal,
   type BenchmarkCatalog, type BenchmarkDataset, type BenchmarkEntry, type BenchmarkMatchResult,
@@ -15,7 +15,7 @@ import { BUILTIN_PROVIDER_IDS, providerDescriptor } from '../../../shared/provid
 import { Button } from '../../components/Button';
 import { TabList, tabPanelProps } from '../../components/TabList';
 import { orderedProviders, providerName, type Eligible } from './helper-auto-pick';
-import { assignableCells, suboptimalChoices, type SuboptimalChoice } from './helper-chart-tuning';
+import { suboptimalChoices, type SuboptimalChoice } from './helper-chart-tuning';
 import { settingsHelp, settingsInput } from './SettingsLayout';
 
 interface HelperParetoChartProps {

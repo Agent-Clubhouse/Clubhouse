@@ -1,6 +1,6 @@
 import { isManagedPartTarget, sameManagedPartTarget, type ManagedPartTarget, type ManagedPartAction, type ManagedPartResult } from './remote-managed-parts';
-import { isRevision, isOperationId, isHostOperationAdmission, isHostOperationReceipt, type HostOperationAdmission, type HostOperationReceipt } from './remote-host-operation';
-import { MANAGED_SKILL_CONTROL_BYTES, isManagedPayloadDescriptor, type ManagedPayloadDescriptor } from './remote-managed-payloads';
+import { isRevision, isHostOperationAdmission, isHostOperationReceipt, type HostOperationAdmission, type HostOperationReceipt } from './remote-host-operation';
+import { MANAGED_SKILL_CONTROL_BYTES, isLocalPartChange, isManagedPartView, isManagedSkillChange, isManagedSkillHeader, type ManagedPayloadDescriptor } from './remote-managed-payloads';
 import { isRecord } from './records';
 /** MCP content has native validation only; byte/session/expiry limits belong to staging admission. */
 export const MANAGED_MCPS_PREFIX = 'managed_mcps';
@@ -18,7 +18,6 @@ export type ManagedMcpAdmission = HostOperationAdmission<ManagedMcpSummary>;
 export type ManagedMcpReceipt = HostOperationReceipt<ManagedPartTarget, ManagedPartResult>;
 const keys = (v: Record<string, unknown>, allowed: string[]) => Object.keys(v).every(k => allowed.includes(k));
 const text = (v: unknown, max: number): v is string => typeof v === 'string' && v.length <= max;
-const integer = (v: unknown, max: number) => Number.isSafeInteger(v) && Number(v) >= 0 && Number(v) <= max;
 /** Structural shape only, with no remote-only command/URL/argument/env count or byte cap. */
 export function isManagedMcpDraft(v: unknown): v is ManagedMcpDraft {
   if (!isRecord(v) || !keys(v, ['name', 'description', 'content']) || !text(v.name, 200) || typeof v.description !== 'string' || !isRecord(v.content)
@@ -28,36 +27,10 @@ export function isManagedMcpDraft(v: unknown): v is ManagedMcpDraft {
     && (c.command === undefined || typeof c.command === 'string') && (c.url === undefined || typeof c.url === 'string')
     && ['args', 'envVars'].every(key => c[key] === undefined || Array.isArray(c[key]) && c[key].every(item => typeof item === 'string'));
 }
-export const isLocalManagedMcpChange = (v: unknown): v is LocalManagedMcpChange => isRecord(v) && keys(v, ['target', 'revision', 'action', 'draft', 'readProof'])
-  && isManagedPartTarget(v.target) && isRevision(v.revision) && isRevision(v.readProof)
-  && (v.action === 'create' && !v.target.partId && isManagedMcpDraft(v.draft) || v.action === 'update' && !!v.target.partId && isManagedMcpDraft(v.draft)
-    || (v.action === 'fork' || v.action === 'back_to_shared') && !!v.target.partId && v.draft === undefined);
-export const isManagedMcpChange = (v: unknown): v is ManagedMcpChange => isRecord(v) && keys(v, ['target', 'revision', 'action', 'stage'])
-  && isManagedPartTarget(v.target) && isRevision(v.revision)
-  && ((v.action === 'create' && !v.target.partId || v.action === 'update' && !!v.target.partId)
-    ? isRecord(v.stage) && keys(v.stage, ['session', 'digest']) && isOperationId(v.stage.session) && isRevision(v.stage.digest)
-    : (v.action === 'fork' || v.action === 'back_to_shared') && !!v.target.partId && v.stage === undefined);
-function viewMetadata(v: Record<string, unknown>, target: ManagedPartTarget) {
-  return v.version === 1 && isManagedPartTarget(v.target) && sameManagedPartTarget(v.target, target) && isRevision(v.revision) && typeof v.selected === 'boolean'
-    && Array.isArray(v.consumers) && v.consumers.every(c => isRecord(c) && keys(c, ['name', 'project', 'running']) && text(c.name, 200) && text(c.project, 200) && typeof c.running === 'boolean')
-    && Array.isArray(v.templates) && v.templates.every(t => text(t, 200));
-}
-function partMetadata(p: Record<string, unknown>, target: ManagedPartTarget) {
-  return !!target.partId && p.id === target.partId && text(p.name, 200) && typeof p.description === 'string'
-    && integer(p.revision, Number.MAX_SAFE_INTEGER) && Number(p.revision) > 0 && typeof p.builtin === 'boolean'
-    && (p.forkedFrom === undefined || isManagedPartTarget({ ...target, partId: p.forkedFrom }));
-}
-export function isManagedMcpHeader(v: unknown, target: ManagedPartTarget): v is ManagedMcpHeader {
-  if (!isRecord(v) || !keys(v, ['version', 'target', 'revision', 'part', 'payload', 'selected', 'consumers', 'templates']) || !viewMetadata(v, target)) return false;
-  if (!target.partId) return v.part === null && v.payload === null;
-  return isRecord(v.part) && keys(v.part, ['id', 'name', 'description', 'revision', 'builtin', 'forkedFrom']) && partMetadata(v.part, target)
-    && isManagedPayloadDescriptor(v.payload) && v.payload.mode === 'read' && v.payload.state === 'sealed';
-}
-export function isManagedMcpView(v: unknown, target: ManagedPartTarget): v is ManagedMcpView {
-  return isRecord(v) && keys(v, ['version', 'target', 'revision', 'part', 'selected', 'consumers', 'templates']) && viewMetadata(v, target)
-    && (target.partId ? isRecord(v.part) && keys(v.part, ['id', 'name', 'description', 'revision', 'builtin', 'forkedFrom', 'content']) && partMetadata(v.part, target)
-      && isManagedMcpDraft({ name: v.part.name, description: v.part.description, content: v.part.content }) : v.part === null);
-}
+export const isLocalManagedMcpChange = (v: unknown): v is LocalManagedMcpChange => isLocalPartChange(v, isManagedMcpDraft);
+export const isManagedMcpChange: (v: unknown) => v is ManagedMcpChange = isManagedSkillChange;
+export const isManagedMcpHeader: (v: unknown, target: ManagedPartTarget) => v is ManagedMcpHeader = isManagedSkillHeader;
+export const isManagedMcpView = (v: unknown, target: ManagedPartTarget): v is ManagedMcpView => isManagedPartView(v, target, isManagedMcpDraft);
 /** Matches native MCP normalization: empty argument/env lists are omitted, literal strings stay literal. */
 export const cleanedManagedMcpDraft = (v: ManagedMcpDraft): ManagedMcpDraft => ({ name: v.name.trim(), description: v.description.trim(), content: {
   serverKey: v.content.serverKey, transport: v.content.transport,

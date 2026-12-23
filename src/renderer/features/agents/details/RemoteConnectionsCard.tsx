@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Agent } from '../../../../shared/types';
 import type { RemoteAgentDetails } from '../../../../shared/remote-agent-details';
 import type { ControllerReadResult } from '../../../../shared/controller-chat';
-import type { RemoteConnectionDetailsQuery as RemoteDetailsQuery, RemoteConnectionPageSource } from '../../../../shared/remote-details-query';
+import type { RemoteConnectionDetailsQuery as RemoteDetailsQuery, RemoteConnectionPage, RemoteConnectionPageSource } from '../../../../shared/remote-details-query';
 import { useAnnexClientStore } from '../../../stores/annexClientStore';
 import { remoteDetailsAddress } from './remote-details-address';
 import { DetailsCard, CardNote } from './DetailsCard';
@@ -21,6 +21,21 @@ export const connectionSourceLabel: Record<RemoteConnectionPageSource, string> =
 export const connectionPageMessage = (status: Result['status']) => status === 'offline' ? 'Host offline. Reconnect to read connection pages.'
   : status === 'forbidden' ? 'The host does not allow this Details read.' : status === 'unavailable' ? 'This host does not share this connection page. It may need an update.'
     : status === 'error' ? 'Couldn’t read this connection page from the host. Refresh to try again.' : status === 'rate_limited' ? 'The host is busy. Try again shortly.' : 'Loading connections from the host…';
+
+/** What an inventory page holds, and the way to its neighbours. */
+export function ConnectionPageNav<Query extends object>({ page, selected, note, onFirst, onNavigate }: {
+  page: RemoteConnectionPage; selected: { query: Query; previous: Query[] }; note: string; onFirst(): void; onNavigate(next: { query: Query; previous: Query[] }): void;
+}) {
+  const { query, previous } = selected;
+  return <>
+    <CardNote>{page.known} known {page.source === 'sources' ? 'retained source keys' : 'records'} in this inventory page{page.complete ? '' : ' · additional records may be unavailable'}. {note}</CardNote>
+    <div className="flex gap-3 pl-[33px] text-xs">
+      <button type="button" onClick={onFirst}>First page</button>
+      <button type="button" disabled={!previous.length} onClick={() => onNavigate({ query: previous[previous.length - 1], previous: previous.slice(0, -1) })}>Previous</button>
+      <button type="button" disabled={!page.next} onClick={() => page.next && onNavigate({ query: { ...query, ...page.next }, previous: [...previous.slice(-31), query] })}>Next</button>
+    </div>
+  </>;
+}
 
 export function RemoteConnectionsCard({ agent, details, status, freshnessKey, dispatcher, open, onToggle }: {
   agent: Agent; details: RemoteAgentDetails | null; status: Result['status']; freshnessKey: string; dispatcher: boolean; open: boolean; onToggle(): void;
@@ -68,14 +83,8 @@ export function RemoteConnectionsCard({ agent, details, status, freshnessKey, di
     {card ? <Evidence card={card} /> : <CardNote>{query && result.status === 'ok' ? 'The host did not return the selected source page.' : query ? connectionPageMessage(result.status) : overviewMessage}</CardNote>}
     {eligible && details?.connectionPages !== 1 && <CardNote>This host shares the summary only. Selected source continuation needs a host update.</CardNote>}
     {query && current && result.status === 'ok' && result.value.connectionPageEnvelope !== 1 && <CardNote>This host uses an older shared Details envelope; other card limits may omit source fields. Update the host for independent source pages.</CardNote>}
-    {query && current && page && <>
-      <CardNote>{page.known} known {page.source === 'sources' ? 'retained source keys' : 'records'} in this inventory page{page.complete ? '' : ' · additional records may be unavailable'}. Pages are separate host observations.</CardNote>
-      <div className="flex gap-3 pl-[33px] text-xs">
-        <button type="button" onClick={() => select(query.source)}>First page</button>
-        <button type="button" disabled={!selected?.previous.length} onClick={() => selected && setNavigation({ identity, query: selected.previous[selected.previous.length - 1], previous: selected.previous.slice(0, -1) })}>Previous</button>
-        <button type="button" disabled={!page.next} onClick={() => selected && page.next && setNavigation({ identity, query: { ...selected.query, ...page.next }, previous: [...selected.previous.slice(-31), selected.query] })}>Next</button>
-      </div>
-    </>}
+    {selected && query && current && page && <ConnectionPageNav page={page} selected={selected} note="Pages are separate host observations."
+      onFirst={() => select(query.source)} onNavigate={(next) => setNavigation({ identity, ...next })} />}
     {query && <button type="button" className="pl-[33px] text-xs" onClick={() => setRetry((n) => n + 1)}>Refresh connection page</button>}
     {agent.kind === 'durable' && !dispatcher && satelliteId && agentId && remoteDetailsAddress(agent.projectId)?.satelliteId === satelliteId && <>
       <button type="button" className="pl-[33px] text-xs" onClick={() => setManageOpen(value => !value)}>{manageOpen ? 'Close connection controls' : 'Manage host connections'}</button>

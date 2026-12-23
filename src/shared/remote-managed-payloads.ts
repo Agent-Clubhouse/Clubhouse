@@ -49,10 +49,12 @@ export function isManagedSkillDraft(v: unknown): v is ManagedSkillDraft {
   }
   return true;
 }
-export const isLocalManagedSkillChange = (v: unknown): v is LocalManagedSkillChange => isRecord(v) && keys(v, ['target', 'revision', 'action', 'draft', 'readProof'])
+/** The checks every staged part kind shares; `isDraft` knows the kind's own content. */
+export const isLocalPartChange = (v: unknown, isDraft: (draft: unknown) => boolean): boolean => isRecord(v) && keys(v, ['target', 'revision', 'action', 'draft', 'readProof'])
   && isManagedPartTarget(v.target) && isRevision(v.revision) && isRevision(v.readProof)
-  && (v.action === 'create' && !v.target.partId && isManagedSkillDraft(v.draft) || v.action === 'update' && !!v.target.partId && isManagedSkillDraft(v.draft)
+  && (v.action === 'create' && !v.target.partId && isDraft(v.draft) || v.action === 'update' && !!v.target.partId && isDraft(v.draft)
     || (v.action === 'fork' || v.action === 'back_to_shared') && !!v.target.partId && v.draft === undefined);
+export const isLocalManagedSkillChange = (v: unknown): v is LocalManagedSkillChange => isLocalPartChange(v, isManagedSkillDraft);
 export function isManagedPayloadChunk(v: unknown): v is ManagedPayloadChunk {
   return isRecord(v) && keys(v, ['offset', 'next', 'total', 'data', 'digest']) && integer(v.total, MANAGED_PAYLOAD_LIMITS.payloadBytes)
     && integer(v.offset, Number(v.total)) && integer(v.next, Number(v.total)) && Number(v.next) >= Number(v.offset) && Number(v.next) - Number(v.offset) <= MANAGED_PAYLOAD_LIMITS.chunkBytes
@@ -86,11 +88,12 @@ export function isManagedSkillHeader(v: unknown, target: ManagedPartTarget): v i
   return isRecord(v.part) && keys(v.part, ['id', 'name', 'description', 'revision', 'builtin', 'forkedFrom']) && partMetadata(v.part, target)
     && isManagedPayloadDescriptor(v.payload) && v.payload.mode === 'read' && v.payload.state === 'sealed';
 }
-export function isManagedSkillView(v: unknown, target: ManagedPartTarget): v is ManagedSkillView {
+export function isManagedPartView(v: unknown, target: ManagedPartTarget, isDraft: (draft: unknown) => boolean): boolean {
   return isRecord(v) && keys(v, ['version', 'target', 'revision', 'part', 'selected', 'consumers', 'templates']) && viewMetadata(v, target)
     && (target.partId ? isRecord(v.part) && keys(v.part, ['id', 'name', 'description', 'revision', 'builtin', 'forkedFrom', 'content']) && partMetadata(v.part, target)
-      && isManagedSkillDraft({ name: v.part.name, description: v.part.description, content: v.part.content }) : v.part === null);
+      && isDraft({ name: v.part.name, description: v.part.description, content: v.part.content }) : v.part === null);
 }
+export const isManagedSkillView = (v: unknown, target: ManagedPartTarget): v is ManagedSkillView => isManagedPartView(v, target, isManagedSkillDraft);
 /** Native normalization of file flags and path order; all contents and path spellings remain literal. */
 export const cleanedManagedSkillDraft = (v: ManagedSkillDraft): ManagedSkillDraft => ({ name: v.name.trim(), description: v.description.trim(), content: {
   skillName: v.content.skillName, files: v.content.files.map(f => ({ path: f.path, content: f.content, ...(f.encoding === 'base64' && { encoding: 'base64' as const }), ...(f.executable === true && { executable: true }) }))

@@ -23,7 +23,6 @@ import { DELETE_REVIEW_MODE, FILE_OFFER_REVIEW_MODE, GRANT_CHANGE_REVIEW_MODE } 
  * from helper starts and disposes (`helperRequests`).
  */
 
-import * as path from 'path';
 import { createHash } from 'node:crypto';
 import { CONNECTION_APPROVAL_ARGUMENTS_MAX, connectionApprovalView, reviewApprovalView } from '../../shared/approval-routing';
 import { currentSettingsOrigin } from './settings-audit';
@@ -38,6 +37,7 @@ import { listGrantRequests, peekGrantRequest } from './grant-requests';
 import { listFileOfferOutcomes } from './file-offer-requests';
 import { FILE_OFFER_TOOL, type FileOfferOutcome } from '../../shared/grant-requests';
 import { MobileControlError } from './mobile-control';
+import { samePath } from '../util/same-path';
 
 export const GRANT_REQUEST_OPENED_EVENT = 'grant_request:opened';
 export const GRANT_REQUEST_RESOLVED_EVENT = 'grant_request:resolved';
@@ -56,12 +56,6 @@ export interface GrantRequestPlaces {
   projects: readonly GrantRequestProject[];
   app?: { projectId: string; agentId: string };
   dispatcher: { projectId: string; paths: readonly string[]; agentId: string; askingIds: readonly string[] } | null;
-}
-
-function samePath(a: string, b: string): boolean {
-  const ra = path.resolve(a);
-  const rb = path.resolve(b);
-  return process.platform === 'win32' ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
 }
 
 /** The project a request is shown under, and the agent it's shown on; null when Needs you wouldn't show it. */

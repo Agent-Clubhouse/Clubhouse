@@ -602,17 +602,11 @@ function choiceRank(provider: string, id: string, effort: string | null, benchma
   return matchPresetBenchmark({ provider, model: id, effort }, benchmark).entry ? 0 : 1;
 }
 
-/**
- * The preset cell that runs each benchmarked observation, by observation key,
- * from the CLI's live list. Null when there is no live list, so nothing in it
- * can be called available.
- */
-function liveChoices(provider: string, view: ProviderRoutingView, benchmark: BenchmarkDataset): Map<string, PresetCell> | null {
-  const choices = view.autoEligible ? view.choices : undefined;
-  if (choices?.source !== 'live' || !choices.models.length) return null;
+/** The preset that runs each benchmarked result, by result key, from whatever list the CLI has, live or fallback. */
+export function assignableCells(provider: string, view: ProviderRoutingView, benchmark: BenchmarkDataset): Map<string, PresetCell> {
   const routing = providerDescriptor(provider)?.helperRouting;
   const ranked = new Map<string, { cell: PresetCell; rank: number }>();
-  for (const { id, resolvedId, efforts } of choices.models) {
+  for (const { id, resolvedId, efforts } of view.autoEligible ? view.choices.models : []) {
     if (!isPresetModel(id) || id === routing?.cliAutoModelAlias || (id === CLI_DEFAULT_MODEL && !routing?.allowsDefaultModelPreset)) continue;
     const embedded = parseStructuredModelIdentity(id)?.embeddedEffort ?? null;
     // An id that names its effort runs at that one. A model with no listed levels takes none.
@@ -628,6 +622,12 @@ function liveChoices(provider: string, view: ProviderRoutingView, benchmark: Ben
     }
   }
   return new Map([...ranked].map(([key, { cell }]): [string, PresetCell] => [key, cell]));
+}
+
+/** {@link assignableCells} from the CLI's live list only. Null when there is none, so nothing in it can be called available. */
+function liveChoices(provider: string, view: ProviderRoutingView, benchmark: BenchmarkDataset): Map<string, PresetCell> | null {
+  const live = view.autoEligible && view.choices.source === 'live' && view.choices.models.length > 0;
+  return live ? assignableCells(provider, view, benchmark) : null;
 }
 
 /** Every benchmarked model and effort for each provider. A provider the dataset doesn't cover has no points. */
