@@ -761,7 +761,7 @@ async function planSessionConfigStaging(topRoot: string, rows: StatusZEntry[], s
       continue;
     }
 
-    let own = await readOwnSessionConfig(topRoot, rel, rel, fromIndex);
+    const own = await readOwnSessionConfig(topRoot, rel, rel, fromIndex);
     if (!own) continue;
     if (own.kind === 'absent') {
       // Missing during a merge conflict resolves it as a deletion. Any other status means the file went after git looked.
@@ -773,15 +773,22 @@ async function planSessionConfigStaging(topRoot: string, rows: StatusZEntry[], s
       continue;
     }
     const head = await readSessionConfigTreeSide(topRoot, 'HEAD', rel);
-    if (!fromIndex && own.kind === 'omit' && head && head.link !== null) {
-      // Clubhouse writes its file over a link, so the file doesn't say the user removed the link. What they staged does.
+    let diff = reconcileSessionConfigSides(rel, head, { link: null, raw: own.raw });
+    // Naming a file whose entries in HEAD are gone from it asks for that deletion.
+    const asked = named && head?.link === null && diff.changed && !diff.afterPresent;
+    if (!fromIndex && own.kind === 'omit') {
+      // Clubhouse can write its file over the user's, so one with only generated entries doesn't say theirs were removed. What they staged does.
       if (CONFLICT_CODES.has(`${x}${y}`)) throw new SessionConfigRefusalError('session_config_conflicted', rel);
-      own = await readOwnSessionConfig(topRoot, rel, rel, true);
-      if (!own || own.kind === 'absent' || own.kind === 'unchanged') continue;
+      // `git add --intent-to-add` stages a name without content.
+      const nameOnly = y === 'A' && head === null;
+      if (!asked && !nameOnly) {
+        const kept = await readOwnSessionConfig(topRoot, rel, rel, true);
+        if (!kept || kept.kind === 'absent' || kept.kind === 'unchanged') continue;
+        diff = reconcileSessionConfigSides(rel, head, { link: null, raw: kept.raw });
+      }
     }
-    const diff = reconcileSessionConfigSides(rel, head, { link: null, raw: own.raw });
     if (diff.changed && diff.afterPresent) steps.push({ kind: 'content', path: rel, mode: head?.mode === '100755' ? head.mode : '100644', content: diff.modified });
-    else if (head && (!diff.changed || head.link !== null)) {
+    else if (head && !asked) {
       if (x !== ' ') steps.push({ kind: 'head', path: rel, mode: head.mode, oid: head.oid });
     } else if (x !== '?') steps.push({ kind: 'remove', path: rel });
   }

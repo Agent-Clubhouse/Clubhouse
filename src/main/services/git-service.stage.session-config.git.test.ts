@@ -144,6 +144,60 @@ describe('Stage all', () => {
   });
 });
 
+describe('a file of the user’s own that Clubhouse wrote over', () => {
+  const shown = async () => (await getGitInfo(repo)).status.map((file) => `${file.status} ${file.path}`);
+
+  it.each([
+    ['after an unfinished edit', ONLY_MINE],
+    ['because it starts with a byte order mark', `\ufeff${ONLY_MINE}`],
+    ['because their only server is named clubhouse', json({ clubhouse: { command: 'node', args: ['./mine.js'] } })],
+  ])('%s stays as it is in Stage all, and is staged as deleted when named', async (_why, own) => {
+    write('.mcp.json', own); commit('Mine');
+    const index = git('ls-files', '--stage', '.mcp.json');
+    write('.mcp.json', ONLY_GENERATED); write('work.txt', 'work\n');
+    expect(await shown()).toEqual(['M .mcp.json', '?? work.txt']);
+    expect(await stageAll(repo)).toMatchObject({ ok: true });
+    expect(git('ls-files', '--stage', '.mcp.json')).toBe(index);
+    expect(await shown()).toEqual(['M .mcp.json', 'A work.txt']);
+
+    expect(await stage(repo, '.mcp.json')).toMatchObject({ ok: true });
+    expect(await shown()).toEqual(['D .mcp.json', 'A work.txt']);
+    expect(await stageAll(repo)).toMatchObject({ ok: true });
+    expect(await shown()).toEqual(['D .mcp.json', 'A work.txt']);
+    expect(read('.mcp.json')).toBe(ONLY_GENERATED);
+  });
+
+  it('keeps entries staged before, over HEAD’s and as new ones', async () => {
+    write('.mcp.json', ONLY_MINE); commit('Mine');
+    const next = json({ mine: MINE, second: MINE });
+    for (const rel of ['.mcp.json', '.github/mcp.json']) { write(rel, next); git('add', rel); write(rel, ONLY_GENERATED); }
+    const index = git('ls-files', '--stage');
+    expect(await stageAll(repo)).toMatchObject({ ok: true });
+    expect(git('ls-files', '--stage')).toBe(index);
+    expect(await stage(repo, '.github/mcp.json')).toMatchObject({ ok: false, message: expect.stringContaining('session config that Clubhouse generated') });
+    expect(git('ls-files', '--stage')).toBe(index);
+  });
+
+  it('keeps an unresolved merge conflict, names the file and stages nothing', async () => {
+    write('.mcp.json', ONLY_MINE); commit('Mine');
+    git('checkout', '-q', '-b', 'other'); write('.mcp.json', json({ mine: { ...MINE, args: ['theirs'] } })); commit('Theirs');
+    git('checkout', '-q', 'work'); write('.mcp.json', json({ mine: { ...MINE, args: ['ours'] } })); commit('Ours');
+    expect(() => git('merge', '-q', 'other')).toThrow();
+    write('.mcp.json', ONLY_GENERATED); write('README.md', 'changed\n'); write('work.txt', 'work\n');
+    const index = git('ls-files', '--stage');
+    for (const run of [() => stageAll(repo), () => stage(repo, '.mcp.json')]) {
+      expect(await run()).toMatchObject({ ok: false, message: expect.stringMatching(/"\.mcp\.json".*merge conflict.*Nothing was staged\./) });
+      expect(git('ls-files', '--stage')).toBe(index);
+    }
+  });
+
+  it('takes out a generated file added by name only', async () => {
+    write('.mcp.json', ONLY_GENERATED); git('add', '--intent-to-add', '.mcp.json');
+    expect(await stageAll(repo)).toMatchObject({ ok: true });
+    expect(git('ls-files')).toBe('README.md');
+  });
+});
+
 describe('Stage all in less usual repositories', () => {
   it.skipIf(process.platform === 'win32').each(['inside', 'outside'])('shows and stages a config folder replaced by a link to a folder %s the repository', async (where) => {
     write('.codex/config.toml', 'model = "o3"\n'); commit('Config');
@@ -369,7 +423,10 @@ describe.skipIf(process.platform === 'win32')('a link or a file at a config path
     ['own', 'link', 'link', ['T'], 'shared.json', ['T']],
     ['own', 'link', 'none', ['TD'], 'none', ['D']],
     ['own', 'link', 'own', ['TT'], 'mine', []],
-    ['own', 'link', 'generated', ['TT'], 'none', ['D']],
+    ['own', 'link', 'generated', ['TT'], 'shared.json', ['TT']],
+    ['own', 'own', 'generated', ['M'], 'mine', ['M']],
+    ['own', 'mixed', 'generated', ['MM'], 'mine', ['M']],
+    ['own', 'generated', 'generated', ['M'], 'mine', ['M']],
     ['own', 'none', 'link', ['D', '??'], 'shared.json', ['T']],
     ['own', 'none', 'generated', ['D'], 'none', ['D']],
     ['own', 'none', 'own', ['D', '??'], 'mine', []],
@@ -379,7 +436,10 @@ describe.skipIf(process.platform === 'win32')('a link or a file at a config path
     ['none', 'link', 'none', ['AD'], 'none', []],
     ['none', 'link', 'other', ['AM'], 'other.json', ['A']],
     ['none', 'link', 'own', ['AT'], 'mine', ['A']],
-    ['none', 'link', 'generated', ['AT'], 'none', []],
+    ['none', 'link', 'generated', ['AT'], 'shared.json', ['AT']],
+    ['none', 'own', 'generated', ['AM'], 'mine', ['AM']],
+    ['none', 'mixed', 'generated', ['AM'], 'mine', ['AM']],
+    ['none', 'generated', 'generated', [], 'none', []],
     ['none', 'own', 'link', ['AT'], 'shared.json', ['A']],
   ])('HEAD %s, index %s, worktree %s', async (head, index, work, before, staysStaged, after) => {
     const rows = (codes: string[]) => codes.map((code) => `${code} .mcp.json`);
