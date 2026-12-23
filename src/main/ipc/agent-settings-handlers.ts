@@ -29,6 +29,18 @@ async function mcpConventions(worktreePath: string, projectPath?: string, agentI
   return (await resolveOrchestrator(projectPath, agent?.orchestrator)).conventions;
 }
 
+/** Changes a project's source skill or agent template where the project is. A remote project's name is checked before it's sent. */
+async function changeSource(
+  projectPath: string, name: string, invalidName: string,
+  remotely: (host: typeof import('../services/annex-client').remotePluginAgentConfig, project: { machine: string; projectId: string }) => Promise<void>,
+  locally: () => Promise<void>,
+): Promise<void> {
+  const remote = remoteProjectRef(projectPath);
+  if (!remote) return locally();
+  if (!isProviderSkillName(name)) throw new Error(invalidName);
+  return remotely((await import('../services/annex-client')).remotePluginAgentConfig, remote);
+}
+
 /** The text of the instructions file the project's CLI reads in this folder; empty when there is none. */
 async function readInstructions(folder: string, projectPath?: string): Promise<string> {
   const file = projectPath ? (await resolveOrchestrator(projectPath)).instructionsPathOf?.(folder) : path.join(folder, 'CLAUDE.md');
@@ -105,41 +117,21 @@ export function registerAgentSettingsHandlers(): void {
 
   // --- Project source skills and agent templates: the plugin agentConfig API's inject and remove (#2901) ---
 
-  handle(IPC.AGENT.WRITE_SOURCE_SKILL_CONTENT, [stringArg(), stringArg(), stringArg({ minLength: 0 })], async (projectPath, skillName, content) => {
-    const remote = remoteProjectRef(projectPath);
-    if (remote) {
-      if (!isProviderSkillName(skillName)) throw new Error('Invalid skill name');
-      return (await import('../services/annex-client')).remotePluginAgentConfig.writeSourceSkillContent(remote.machine, remote.projectId, skillName, content);
-    }
-    await agentSettings.writeSourceSkillContent(projectPath, skillName, content);
-  });
+  handle(IPC.AGENT.WRITE_SOURCE_SKILL_CONTENT, [stringArg(), stringArg(), stringArg({ minLength: 0 })], (projectPath, skillName, content) => changeSource(projectPath, skillName, 'Invalid skill name',
+    (host, { machine, projectId }) => host.writeSourceSkillContent(machine, projectId, skillName, content),
+    () => agentSettings.writeSourceSkillContent(projectPath, skillName, content)));
 
-  handle(IPC.AGENT.DELETE_SOURCE_SKILL, [stringArg(), stringArg()], async (projectPath, skillName) => {
-    const remote = remoteProjectRef(projectPath);
-    if (remote) {
-      if (!isProviderSkillName(skillName)) throw new Error('Invalid skill name');
-      return (await import('../services/annex-client')).remotePluginAgentConfig.deleteSourceSkill(remote.machine, remote.projectId, skillName);
-    }
-    await agentSettings.deleteSourceSkill(projectPath, skillName);
-  });
+  handle(IPC.AGENT.DELETE_SOURCE_SKILL, [stringArg(), stringArg()], (projectPath, skillName) => changeSource(projectPath, skillName, 'Invalid skill name',
+    (host, { machine, projectId }) => host.deleteSourceSkill(machine, projectId, skillName),
+    () => agentSettings.deleteSourceSkill(projectPath, skillName)));
 
-  handle(IPC.AGENT.WRITE_SOURCE_AGENT_TEMPLATE_CONTENT, [stringArg(), stringArg(), stringArg({ minLength: 0 })], async (projectPath, agentName, content) => {
-    const remote = remoteProjectRef(projectPath);
-    if (remote) {
-      if (!isProviderSkillName(agentName)) throw new Error('Invalid template name');
-      return (await import('../services/annex-client')).remotePluginAgentConfig.writeSourceAgentTemplateContent(remote.machine, remote.projectId, agentName, content);
-    }
-    await agentSettings.writeSourceAgentTemplateContent(projectPath, agentName, content);
-  });
+  handle(IPC.AGENT.WRITE_SOURCE_AGENT_TEMPLATE_CONTENT, [stringArg(), stringArg(), stringArg({ minLength: 0 })], (projectPath, agentName, content) => changeSource(projectPath, agentName, 'Invalid template name',
+    (host, { machine, projectId }) => host.writeSourceAgentTemplateContent(machine, projectId, agentName, content),
+    () => agentSettings.writeSourceAgentTemplateContent(projectPath, agentName, content)));
 
-  handle(IPC.AGENT.DELETE_SOURCE_AGENT_TEMPLATE, [stringArg(), stringArg()], async (projectPath, agentName) => {
-    const remote = remoteProjectRef(projectPath);
-    if (remote) {
-      if (!isProviderSkillName(agentName)) throw new Error('Invalid template name');
-      return (await import('../services/annex-client')).remotePluginAgentConfig.deleteSourceAgentTemplate(remote.machine, remote.projectId, agentName);
-    }
-    await agentSettings.deleteSourceAgentTemplate(projectPath, agentName);
-  });
+  handle(IPC.AGENT.DELETE_SOURCE_AGENT_TEMPLATE, [stringArg(), stringArg()], (projectPath, agentName) => changeSource(projectPath, agentName, 'Invalid template name',
+    (host, { machine, projectId }) => host.deleteSourceAgentTemplate(machine, projectId, agentName),
+    () => agentSettings.deleteSourceAgentTemplate(projectPath, agentName)));
 
   // --- Project config breakdown with provenance ---
 
