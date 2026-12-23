@@ -6,12 +6,11 @@
  */
 import { completeThemes } from '../../../shared/theme-colors';
 
-export const SUMMER_THEMES = completeThemes([
+export const SUMMER_THEMES = completeThemes('Summer', [
   {
     id: 'sunset-beach',
     name: 'Sunset Beach',
     type: 'light',
-    collection: 'Summer',
     gradients: {
       background: 'linear-gradient(180deg, #fdf6f0, #faeee4 40%, #f5dcd0)',
       accent: 'linear-gradient(135deg, #d07040, #b06090)',
@@ -41,7 +40,6 @@ export const SUMMER_THEMES = completeThemes([
       string: '#5a8a58',
       number: '#b56e2d',
       comment: '#a09081',
-      function: '#5483ab',
       type: '#aa7504',
       regexp: '#c36534',
       attribute: '#3a8880',
@@ -49,7 +47,6 @@ export const SUMMER_THEMES = completeThemes([
       deletion: '#c84848',
     },
     terminal: {
-      yellow: '#aa7504',
       brightRed: '#d45555',
       brightGreen: '#5b8a59',
       brightYellow: '#a97504',
@@ -62,7 +59,6 @@ export const SUMMER_THEMES = completeThemes([
     id: 'ocean-breeze',
     name: 'Ocean Breeze',
     type: 'light',
-    collection: 'Summer',
     colors: {
       base: '#f0f8fa',
       mantle: '#e4f0f4',
@@ -110,7 +106,6 @@ export const SUMMER_THEMES = completeThemes([
     id: 'tropical',
     name: 'Tropical',
     type: 'light',
-    collection: 'Summer',
     fonts: {
       ui: "'Trebuchet MS', 'Lucida Grande', 'Lucida Sans', sans-serif",
     },
@@ -138,7 +133,6 @@ export const SUMMER_THEMES = completeThemes([
       string: '#349d45',
       number: '#bb7d08',
       comment: '#88a880',
-      function: '#3090b8',
       type: '#b08207',
       regexp: '#c060a0',
       attribute: '#2898a0',
@@ -161,7 +155,6 @@ export const SUMMER_THEMES = completeThemes([
     id: 'golden-hour',
     name: 'Golden Hour',
     type: 'light',
-    collection: 'Summer',
     colors: {
       base: '#fdf8ee',
       mantle: '#faf2e0',
@@ -186,7 +179,6 @@ export const SUMMER_THEMES = completeThemes([
       string: '#508a40',
       number: '#c87028',
       comment: '#a8a081',
-      function: '#4888b0',
       type: '#bd7e0c',
       regexp: '#c06868',
       attribute: '#308878',
@@ -205,7 +197,6 @@ export const SUMMER_THEMES = completeThemes([
     id: 'midnight-swim',
     name: 'Midnight Swim',
     type: 'dark',
-    collection: 'Summer',
     gradients: {
       background: 'linear-gradient(180deg, #0c1828, #040e18 60%, #081422)',
       accent: 'linear-gradient(135deg, #40b8c8, #d080b0)',
@@ -232,7 +223,6 @@ export const SUMMER_THEMES = completeThemes([
       keyword: '#d080b0',
       number: '#d8a050',
       comment: '#486070',
-      type: '#d8b050',
       regexp: '#e090b0',
       attribute: '#40c0a8',
     },

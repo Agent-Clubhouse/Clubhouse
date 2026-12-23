@@ -25,6 +25,7 @@ export const dracula = completeTheme({
     overlay1: '#6272a4',
   },
   hljs: {
+    keyword: '#ff79c6',
     string: '#f1fa8c',
     number: '#bd93f9',
     comment: '#6272a4',

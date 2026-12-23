@@ -6,12 +6,11 @@
  */
 import { completeThemes } from '../../../shared/theme-colors';
 
-export const WINTER_THEMES = completeThemes([
+export const WINTER_THEMES = completeThemes('Winter', [
   {
     id: 'frost',
     name: 'Frost',
     type: 'light',
-    collection: 'Winter',
     colors: {
       base: '#f0f5fa',
       mantle: '#e5edf5',
@@ -59,7 +58,6 @@ export const WINTER_THEMES = completeThemes([
     id: 'evergreen',
     name: 'Evergreen',
     type: 'light',
-    collection: 'Winter',
     colors: {
       base: '#f2f6f0',
       mantle: '#e6ede2',
@@ -83,7 +81,6 @@ export const WINTER_THEMES = completeThemes([
       keyword: '#6a5898',
       number: '#b87830',
       comment: '#90a088',
-      function: '#4a80a8',
       type: '#a08227',
       regexp: '#b0607a',
       attribute: '#2a8878',
@@ -102,7 +99,6 @@ export const WINTER_THEMES = completeThemes([
     id: 'northern-lights',
     name: 'Northern Lights',
     type: 'dark',
-    collection: 'Winter',
     gradients: {
       background: 'linear-gradient(160deg, #0e1520, #0a1018 40%, #101828)',
       accent: 'linear-gradient(135deg, #50d890, #c880e0)',
@@ -130,7 +126,6 @@ export const WINTER_THEMES = completeThemes([
       keyword: '#c880e0',
       number: '#e0a860',
       comment: '#485868',
-      type: '#e0c860',
       regexp: '#e878b0',
       attribute: '#50c8b0',
     },
@@ -147,7 +142,6 @@ export const WINTER_THEMES = completeThemes([
     id: 'snowfall',
     name: 'Snowfall',
     type: 'light',
-    collection: 'Winter',
     fonts: {
       ui: "'Helvetica Neue', Helvetica, Arial, sans-serif",
     },
@@ -196,7 +190,6 @@ export const WINTER_THEMES = completeThemes([
     id: 'polar-night',
     name: 'Polar Night',
     type: 'dark',
-    collection: 'Winter',
     gradients: {
       background: 'linear-gradient(180deg, #1a2030, #101520 50%, #151a28)',
     },
@@ -222,7 +215,6 @@ export const WINTER_THEMES = completeThemes([
       keyword: '#a080c0',
       number: '#d0a050',
       comment: '#515a72',
-      type: '#d0b050',
       regexp: '#d080a0',
       attribute: '#50b8a8',
       deletion: '#d06070',

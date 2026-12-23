@@ -21,41 +21,37 @@ export function createProjectAPI(ctx: PluginContext): ProjectAPI {
     throw new Error('ProjectAPI requires projectPath and projectId');
   }
 
+  const inProject = (relativePath: string) => `${projectPath}/${relativePath}`;
+
   return {
     projectPath,
     projectId,
     async readFile(relativePath: string): Promise<string> {
-      const fullPath = `${projectPath}/${relativePath}`;
-      return window.clubhouse.file.read(fullPath);
+      return window.clubhouse.file.read(inProject(relativePath));
     },
     async writeFile(relativePath: string, content: string): Promise<void> {
-      const fullPath = `${projectPath}/${relativePath}`;
-      await window.clubhouse.file.write(fullPath, content);
+      await window.clubhouse.file.write(inProject(relativePath), content);
     },
     async deleteFile(relativePath: string): Promise<void> {
-      const fullPath = `${projectPath}/${relativePath}`;
-      await window.clubhouse.file.delete(fullPath);
+      await window.clubhouse.file.delete(inProject(relativePath));
     },
     async fileExists(relativePath: string): Promise<boolean> {
       try {
-        const fullPath = `${projectPath}/${relativePath}`;
-        await window.clubhouse.file.read(fullPath);
+        await window.clubhouse.file.read(inProject(relativePath));
         return true;
       } catch {
         return false;
       }
     },
     async listDirectory(relativePath = '.'): Promise<DirectoryEntry[]> {
-      const fullPath = `${projectPath}/${relativePath}`;
-      const tree = await window.clubhouse.file.readTree(fullPath);
-      return tree.map((node: { name: string; path: string; isDirectory: boolean }) => ({
-        name: node.name,
-        path: node.path,
-        isDirectory: node.isDirectory,
-      }));
+      const tree = await window.clubhouse.file.readTree(inProject(relativePath));
+      return tree.map(({ name, path, isDirectory }: DirectoryEntry) => ({ name, path, isDirectory }));
     },
   };
 }
+
+const projectInfo = (p: { id: string; name: string; displayName?: string; path: string }): ProjectInfo =>
+  ({ id: p.id, name: p.displayName || p.name, path: p.path });
 
 export function createProjectsAPI(): ProjectsAPI {
   return {
@@ -76,23 +72,12 @@ export function createProjectsAPI(): ProjectsAPI {
         agentsByProject,
         agentActivity: useChromeStore.getState().agentActivity,
       });
-      const local = ordered.map((p) => ({
-        id: p.id,
-        name: p.displayName || p.name,
-        path: p.path,
-      }));
-      const remote = useRemoteProjectStore.getState().getAllRemoteProjects().map((p) => ({
-        id: p.id,
-        name: p.displayName || p.name,
-        path: p.path,
-      }));
-      return [...local, ...remote];
+      return [...ordered, ...useRemoteProjectStore.getState().getAllRemoteProjects()].map(projectInfo);
     },
     getActive(): ProjectInfo | null {
       const store = useProjectStore.getState();
       const project = store.projects.find((p) => p.id === store.activeProjectId);
-      if (!project) return null;
-      return { id: project.id, name: project.displayName || project.name, path: project.path };
+      return project ? projectInfo(project) : null;
     },
   };
 }
@@ -124,13 +109,7 @@ export function createGitAPI(ctx: PluginContext): GitAPI {
     },
     async log(limit = 20): Promise<GitCommit[]> {
       const { log } = await readInfo();
-      return (log || []).slice(0, limit).map((e) => ({
-        hash: e.hash,
-        shortHash: e.shortHash,
-        subject: e.subject,
-        author: e.author,
-        date: e.date,
-      }));
+      return (log || []).slice(0, limit).map(({ hash, shortHash, subject, author, date }) => ({ hash, shortHash, subject, author, date }));
     },
     async currentBranch(subPath?: string): Promise<string> {
       return (await readInfo(subPath)).branch;

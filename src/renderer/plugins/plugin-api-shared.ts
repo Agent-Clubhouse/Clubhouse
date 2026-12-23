@@ -106,6 +106,25 @@ export function hasPermission(manifest: PluginManifest | undefined, perm: Plugin
   return Array.isArray(manifest.permissions) && manifest.permissions.includes(perm);
 }
 
+/** Throws unless the manifest has the permission, `purpose` ending the sentence. With `violation`, also turns the plugin off for trying. */
+export function requirePermission(
+  pluginId: string, manifest: PluginManifest | undefined, permission: PluginPermission, purpose: string, violation?: string,
+): void {
+  if (hasPermission(manifest, permission)) return;
+  if (violation) handlePermissionViolation(pluginId, permission, violation);
+  throw new Error(`Plugin '${pluginId}' requires '${permission}' permission${purpose}`);
+}
+
+/** Throws unless the plugin is on in the target project too: both projects must agree. An app-scoped plugin is on in all of them. */
+export function requireEnabledInProject(pluginId: string, project: { id: string; name: string }, access: string): void {
+  const { projectEnabled, appEnabled } = usePluginStore.getState();
+  if (appEnabled.includes(pluginId) || projectEnabled[project.id]?.includes(pluginId)) return;
+  throw new Error(
+    `Plugin '${pluginId}' is not enabled in target project '${project.name}'. ` +
+    `Cross-project ${access} requires the plugin to be enabled in both projects.`,
+  );
+}
+
 /**
  * Wraps API construction with scope check (existing) then permission check (new).
  * - scope denied → unavailableAPIProxy

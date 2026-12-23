@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useNow } from '../../hooks/useNow';
 import { usePendingPermissionStore, selectPendingForAgent } from '../../stores/pendingPermissionStore';
 import type { PendingPermissionInfo } from '../../../shared/permission-types';
 import { useRemoteComputerName } from './useRemoteComputerName';
@@ -41,7 +42,6 @@ export function DurablePermissionPrompt({ agentId }: Props) {
   const appliedTargetNonce = useRef<number | null>(null);
   const selectionAgent = useRef(agentId);
   const [selectedRequestId, setSelectedRequestId] = useState<string | null>(null);
-  const [now, setNow] = useState(() => Date.now());
 
   const pending = useMemo(
     () => selectPendingForAgent({ byRequestId }, agentId),
@@ -73,11 +73,7 @@ export function DurablePermissionPrompt({ agentId }: Props) {
   const { busy, displayedError, needsFullReview, reviewed, expanded, setExpanded, decide } = usePermissionDecision(agentId, permission);
 
   // Tick the countdown only while a prompt is on screen.
-  useEffect(() => {
-    if (!permission) return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [permission?.requestId]);
+  const now = useNow(!!permission, 1000, permission?.requestId);
 
   if (!permission) {
     // Surface the tail of a refused decision even after the prompt clears.

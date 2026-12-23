@@ -59,19 +59,10 @@ class PluginHotkeyRegistry {
     // Determine effective binding: user override > default
     let effectiveBinding = this.overrides[fullCommandId] ?? defaultBinding;
 
-    // Check for collision with system shortcuts
-    if (effectiveBinding && this.isSystemBinding(effectiveBinding)) {
-      console.warn(
-        `[PluginHotkeys] Binding "${effectiveBinding}" for ${fullCommandId} collides with a system shortcut — unbound`,
-      );
-      effectiveBinding = '';
-    }
-
-    // Check for collision with other plugin shortcuts
-    if (effectiveBinding && this.isPluginBinding(effectiveBinding, fullCommandId)) {
-      console.warn(
-        `[PluginHotkeys] Binding "${effectiveBinding}" for ${fullCommandId} collides with another plugin shortcut — unbound`,
-      );
+    const taken = effectiveBinding && (this.isSystemBinding(effectiveBinding) ? 'a system shortcut'
+      : this.isPluginBinding(effectiveBinding, fullCommandId) && 'another plugin shortcut');
+    if (taken) {
+      console.warn(`[PluginHotkeys] Binding "${effectiveBinding}" for ${fullCommandId} collides with ${taken} — unbound`);
       effectiveBinding = '';
     }
 
@@ -99,9 +90,7 @@ class PluginHotkeyRegistry {
 
   /** Get binding for a plugin command. */
   getBinding(pluginId: string, commandId: string): string | null {
-    const fullId = `${pluginId}:${commandId}`;
-    const shortcut = this.shortcuts.get(fullId);
-    return shortcut?.currentBinding || null;
+    return this.shortcuts.get(`${pluginId}:${commandId}`)?.currentBinding || null;
   }
 
   /** Clear binding for a plugin command. */
@@ -122,10 +111,7 @@ class PluginHotkeyRegistry {
 
   /** Find a shortcut matching the given binding string. */
   findByBinding(binding: string): PluginShortcut | undefined {
-    for (const shortcut of this.shortcuts.values()) {
-      if (shortcut.currentBinding === binding) return shortcut;
-    }
-    return undefined;
+    return [...this.shortcuts.values()].find((shortcut) => shortcut.currentBinding === binding);
   }
 
   /** Get all registered plugin shortcuts (returns cached snapshot for useSyncExternalStore). */
@@ -187,10 +173,7 @@ class PluginHotkeyRegistry {
   }
 
   private isPluginBinding(binding: string, excludeFullId: string): boolean {
-    for (const [key, shortcut] of this.shortcuts) {
-      if (key !== excludeFullId && shortcut.currentBinding === binding) return true;
-    }
-    return false;
+    return [...this.shortcuts].some(([key, shortcut]) => key !== excludeFullId && shortcut.currentBinding === binding);
   }
 
   private notifyListeners(): void {

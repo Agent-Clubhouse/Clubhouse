@@ -10,7 +10,7 @@ import { useChromeStore } from './chromeStore';
 import { panelScopeKey, toggleActiveAgentPanel, useAgentPanelStore } from './agentPanelStore';
 import { reportChromeFeature } from './telemetry';
 import { titleBarPadding } from './titlebar/platform';
-import { Tooltip } from '../components/Tooltip';
+import { IconButton, Tooltip } from '../components/Tooltip';
 import { chromeCoreAppItemFor, GROUP_PROJECTS_VIEW_ID } from './coreAppItems';
 import { useGroupProjectsNavStore } from '../features/group-projects/groupProjectsNavStore';
 import { useGroupProjectStore } from '../stores/groupProjectStore';
@@ -108,18 +108,16 @@ export function ChromeTitleBar() {
       data-testid="chrome-title-bar"
       className={`h-[38px] flex-shrink-0 drag-region bg-ctp-mantle border-b border-surface-0 flex items-center gap-1 pr-3 ${titleBarPadding(window.clubhouse.platform)}`}
     >
-      <Tooltip content={sidebarCollapsed ? 'Show sidebar' : 'Hide sidebar'} shortcutAction="toggle-sidebar">
-      <button
-        type="button"
+      <IconButton
+        tip={sidebarCollapsed ? 'Show sidebar' : 'Hide sidebar'}
+        shortcutAction="toggle-sidebar"
         onClick={onToggleSidebar}
-        aria-label={sidebarCollapsed ? 'Show sidebar' : 'Hide sidebar'}
         aria-pressed={!sidebarCollapsed}
         data-testid="chrome-sidebar-toggle"
         className="no-drag flex-shrink-0 w-7 h-7 rounded-md flex items-center justify-center text-ctp-subtext0 hover:bg-surface-0 hover:text-ctp-text cursor-pointer"
       >
         {SidebarIcon}
-      </button>
-      </Tooltip>
+      </IconButton>
 
       <div className="flex-1 min-w-[80px] self-stretch" />
 

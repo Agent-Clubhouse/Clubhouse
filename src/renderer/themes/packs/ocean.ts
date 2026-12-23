@@ -6,12 +6,11 @@
  */
 import { completeThemes } from '../../../shared/theme-colors';
 
-export const OCEAN_THEMES = completeThemes([
+export const OCEAN_THEMES = completeThemes('Ocean', [
   {
     id: 'coral-reef',
     name: 'Coral Reef',
     type: 'light',
-    collection: 'Ocean',
     colors: {
       base: '#faf5f2',
       mantle: '#f4ece8',
@@ -59,7 +58,6 @@ export const OCEAN_THEMES = completeThemes([
     id: 'tide-pool',
     name: 'Tide Pool',
     type: 'light',
-    collection: 'Ocean',
     colors: {
       base: '#f0f6f4',
       mantle: '#e2efe8',
@@ -84,7 +82,6 @@ export const OCEAN_THEMES = completeThemes([
       string: '#3a8878',
       number: '#b37b29',
       comment: '#83a292',
-      function: '#4080a8',
       type: '#9d8522',
       regexp: '#c06080',
       attribute: '#2a9090',
@@ -104,7 +101,6 @@ export const OCEAN_THEMES = completeThemes([
     id: 'pacific',
     name: 'Pacific',
     type: 'light',
-    collection: 'Ocean',
     fonts: {
       ui: "'Avenir Next', Avenir, 'Segoe UI', sans-serif",
     },
@@ -154,7 +150,6 @@ export const OCEAN_THEMES = completeThemes([
     id: 'deep-sea',
     name: 'Deep Sea',
     type: 'dark',
-    collection: 'Ocean',
     gradients: {
       background: 'linear-gradient(180deg, #0a1520, #061018 50%, #081825)',
       accent: 'linear-gradient(135deg, #30b8d0, #40c890)',
@@ -179,11 +174,9 @@ export const OCEAN_THEMES = completeThemes([
       overlay: '#456078',
     },
     hljs: {
-      keyword: '#30b8d0',
       number: '#d0a050',
       comment: '#3c5868',
       function: '#4090c0',
-      type: '#d0b050',
       regexp: '#e090b0',
       attribute: '#40c8b0',
       symbol: '#b080d0',
@@ -202,7 +195,6 @@ export const OCEAN_THEMES = completeThemes([
     id: 'abyssal',
     name: 'Abyssal',
     type: 'dark',
-    collection: 'Ocean',
     gradients: {
       background: 'linear-gradient(180deg, #080c14, #030508 60%, #0a1020)',
     },
@@ -227,11 +219,9 @@ export const OCEAN_THEMES = completeThemes([
       overlay1: '#435868',
     },
     hljs: {
-      keyword: '#4890b8',
       number: '#c89848',
       comment: '#415262',
       function: '#6880b0',
-      type: '#c8a848',
       regexp: '#c880a0',
       attribute: '#48b0a0',
       symbol: '#8870b0',

@@ -14,7 +14,7 @@ import type { DispatcherDebugTarget } from '../../features/dispatcher/dispatcher
 import { DISPATCHER_CONTROLLER_NAME, DEFAULT_DISPATCHER_NAME } from '../../../shared/dispatcher-name';
 import type { RemoteDispatcherPresence, RemoteDispatcherState } from '../../../shared/dispatcher-presence';
 import { AgentAvatar } from '../../features/agents/AgentAvatar';
-import { useNow } from '../../features/agents/details/useNow';
+import { useNow } from '../../hooks/useNow';
 import { helperStatusLine, type DispatcherHelperSummary, type HelperOwnershipState } from '../../../shared/helper-ownership';
 
 /**
@@ -488,7 +488,7 @@ const REMOTE_NOTE: Partial<Record<RemoteDispatcherState, string>> = { offline: '
  * target while this computer has no chat for it, and opens its status then.
  * Its controller sits one level under it and opens a desktop-only read-only conversation (#3474).
  */
-export function RemoteDispatcherRow({ remote, chat, iconUrl, active, onSelect, showController, controllerActive, onSelectController }: {
+export function RemoteDispatcherRow({ remote, chat, iconUrl, active, onSelect, controllerActive, onSelectController }: {
   remote: RemoteDispatcherPresence;
   /** Its chat agent under this computer's namespaced id, once its snapshot is here. */
   chat?: Agent;
@@ -496,7 +496,6 @@ export function RemoteDispatcherRow({ remote, chat, iconUrl, active, onSelect, s
   iconUrl?: string;
   active: boolean;
   onSelect: () => void;
-  showController: boolean;
   controllerActive?: boolean;
   onSelectController?: () => void;
 }) {
@@ -518,20 +517,18 @@ export function RemoteDispatcherRow({ remote, chat, iconUrl, active, onSelect, s
         active={active}
         onSelect={onSelect}
       />
-      {showController && (
-        <GroupRow
-          testId="remote-dispatcher-controller"
-          label={`${DISPATCHER_CONTROLLER_NAME} (${remote.state})`}
-          name={DISPATCHER_CONTROLLER_NAME}
-          level={CONTROLLER_LEVEL}
-          dot={dot}
-          avatar={<FallbackAvatar name={DISPATCHER_CONTROLLER_NAME} />}
-          note={remote.state}
-          dimmed={remote.state === 'offline'}
-          active={controllerActive}
-          onSelect={onSelectController}
-        />
-      )}
+      <GroupRow
+        testId="remote-dispatcher-controller"
+        label={`${DISPATCHER_CONTROLLER_NAME} (${remote.state})`}
+        name={DISPATCHER_CONTROLLER_NAME}
+        level={CONTROLLER_LEVEL}
+        dot={dot}
+        avatar={<FallbackAvatar name={DISPATCHER_CONTROLLER_NAME} />}
+        note={remote.state}
+        dimmed={remote.state === 'offline'}
+        active={controllerActive}
+        onSelect={onSelectController}
+      />
     </div>
   );
 }

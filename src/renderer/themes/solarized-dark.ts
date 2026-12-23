@@ -27,8 +27,6 @@ export const solarizedDark = completeTheme({
     keyword: '#859900',
     string: '#2aa198',
     number: '#d33682',
-    comment: '#586e75',
-    type: '#b58900',
     variable: '#cb4b16',
     regexp: '#dc322f',
     attribute: '#b58900',

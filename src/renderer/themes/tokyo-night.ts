@@ -23,6 +23,7 @@ export const tokyoNight = completeTheme({
     overlay1: '#565f89',
   },
   hljs: {
+    keyword: '#bb9af7',
     number: '#ff9e64',
     comment: '#565f89',
     type: '#e0af68',

@@ -16,6 +16,17 @@ export interface RemoteFilePort<T, V, A extends ReviewedAdmission, R extends Rev
   submit(host: string, target: T, admission: ReviewedAdmission): Promise<R>;
   status(host: string, target: T, operation: string): Promise<R>;
 }
+type AnnexClient = Window['clubhouse']['annexClient'];
+type ReviewedPart = 'agentIcon' | 'agentInstructions' | 'agentPermissions' | 'agentProviderMcp' | 'agentProviderSkills'
+  | 'managedMcps' | 'managedParts' | 'managedSetup' | 'managedSkills';
+/** The four calls that read and change one part on another computer. Each is looked up when it is made. */
+export function annexPort<N extends ReviewedPart>(part: N) {
+  const call = (step: string) => (...args: unknown[]) =>
+    (window.clubhouse.annexClient as unknown as Record<string, (...args: unknown[]) => unknown>)[`${part}${step}`](...args);
+  return { read: call('Read'), review: call('Review'), submit: call('Submit'), status: call('Outcome') } as unknown as {
+    read: AnnexClient[`${N}Read`]; review: AnnexClient[`${N}Review`]; submit: AnnexClient[`${N}Submit`]; status: AnnexClient[`${N}Outcome`];
+  };
+}
 
 /** What a draft editor shows. Transport and outcomes stay with the field around it. */
 export interface RemoteDraftSource { revision: string; content: string; provider: string; relative: string; scope: 'agent-worktree' | 'shared-project-root'; editable: boolean }

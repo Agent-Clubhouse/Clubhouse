@@ -44,6 +44,7 @@ export const aurora = completeTheme({
     overlay1: '#5f818a',
   },
   hljs: {
+    keyword: '#b48cf2',
     string: '#7ce38b',
     comment: '#668991',
     function: '#6fd3e8',
@@ -98,7 +99,6 @@ export const canyon = completeTheme({
     overlay1: '#85706a',
   },
   hljs: {
-    keyword: '#e8875a',
     comment: '#8a756f',
     type: '#c79bd9',
     regexp: '#f2789c',

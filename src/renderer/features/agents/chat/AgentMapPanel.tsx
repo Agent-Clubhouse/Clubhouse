@@ -16,7 +16,7 @@ import type { Agent } from '../../../../shared/types';
 import type { ChatViewState } from '../../../stores/chatStore';
 import { AgentAvatar } from '../AgentAvatar';
 import { chatDot, DOT_CLASS, DOT_LABEL, FINISHED_LABEL, StatusDot, type AgentDot } from '../agent-status';
-import { useNow } from '../details/useNow';
+import { useNow } from '../../../hooks/useNow';
 import { AgentMessage, ThoughtRow } from './MessageBlocks';
 import { ToolRow } from './ToolBlocks';
 import { scrollWithin } from './scroll';

@@ -1,7 +1,7 @@
 import { remoteFiles } from './remote-files';
-import type { PluginContext, PluginManifest, FilesAPI, Disposable } from '../../shared/plugin-types';
+import type { PluginContext, PluginManifest, FileEvent, FilesAPI, Disposable } from '../../shared/plugin-types';
 import type { FileSearchOptions } from '../../shared/types';
-import { hasPermission } from './plugin-api-shared';
+import { hasPermission, requirePermission } from './plugin-api-shared';
 import { rendererLog } from './renderer-logger';
 import { pluginDiagNamespace } from '../../shared/telemetry/diag';
 import { usePluginStore } from './plugin-store';
@@ -12,9 +12,8 @@ let _watchIdCounter = 0;
 let _watchSubscriptionIdCounter = 0;
 
 interface SharedWatchRegistration {
-  watchId: string;
-  subscribers: Map<number, (events: import('../../shared/plugin-types').FileEvent[]) => void>;
-  listener: ((event: unknown, data: { watchId: string; events: import('../../shared/plugin-types').FileEvent[] }) => void) | null;
+  subscribers: Map<number, (events: FileEvent[]) => void>;
+  stop(): void;
 }
 
 const projectWatchRegistry = new Map<string, SharedWatchRegistration>();
@@ -38,8 +37,19 @@ function joinHostPath(basePath: string, ...segments: string[]): string {
   return [normalizedBase, ...normalizedSegments].filter(Boolean).join(separator);
 }
 
-function getProjectWatchKey(projectPath: string, glob: string): string {
-  return `${projectPath}:${glob}`;
+/** Watches files on this computer until the returned function is called. `kind` names the watch in a failure. */
+export function startFileWatch(pluginId: string, watchId: string, fullGlob: string, kind: string, callback: (events: FileEvent[]) => void): () => void {
+  window.clubhouse.file.watchStart(watchId, fullGlob).catch((err: Error) => {
+    rendererLog(pluginDiagNamespace(pluginId), 'error', `Failed to start ${kind} watch: ${err.message}`);
+  });
+  const handler = (_event: unknown, data: { watchId: string; events: FileEvent[] }) => {
+    if (data.watchId === watchId) callback(data.events);
+  };
+  window.clubhouse.file.onWatchEvent(handler);
+  return () => {
+    window.clubhouse.file.offWatchEvent(handler);
+    window.clubhouse.file.watchStop(watchId).catch(() => {});
+  };
 }
 
 export function resolvePath(projectPath: string, relativePath: string): string {
@@ -97,46 +107,34 @@ export function computeWorkspaceRoot(pluginId: string): string {
 export function filesUnder(root: string): Omit<FilesAPI, 'dataDir' | 'forRoot' | 'watch'> {
   return {
     async readTree(relativePath = '.', options?: { includeHidden?: boolean; depth?: number }) {
-      const fullPath = resolvePath(root, relativePath);
-      return window.clubhouse.file.readTree(fullPath, options);
+      return window.clubhouse.file.readTree(resolvePath(root, relativePath), options);
     },
     async readFile(relativePath: string) {
-      const fullPath = resolvePath(root, relativePath);
-      return window.clubhouse.file.read(fullPath);
+      return window.clubhouse.file.read(resolvePath(root, relativePath));
     },
     async readBinary(relativePath: string) {
-      const fullPath = resolvePath(root, relativePath);
-      return window.clubhouse.file.readBinary(fullPath);
+      return window.clubhouse.file.readBinary(resolvePath(root, relativePath));
     },
     async writeFile(relativePath: string, content: string) {
-      const fullPath = resolvePath(root, relativePath);
-      await window.clubhouse.file.write(fullPath, content);
+      await window.clubhouse.file.write(resolvePath(root, relativePath), content);
     },
     async stat(relativePath: string) {
-      const fullPath = resolvePath(root, relativePath);
-      return window.clubhouse.file.stat(fullPath);
+      return window.clubhouse.file.stat(resolvePath(root, relativePath));
     },
     async rename(oldRelativePath: string, newRelativePath: string) {
-      const oldFull = resolvePath(root, oldRelativePath);
-      const newFull = resolvePath(root, newRelativePath);
-      await window.clubhouse.file.rename(oldFull, newFull);
+      await window.clubhouse.file.rename(resolvePath(root, oldRelativePath), resolvePath(root, newRelativePath));
     },
     async copy(srcRelativePath: string, destRelativePath: string) {
-      const srcFull = resolvePath(root, srcRelativePath);
-      const destFull = resolvePath(root, destRelativePath);
-      await window.clubhouse.file.copy(srcFull, destFull);
+      await window.clubhouse.file.copy(resolvePath(root, srcRelativePath), resolvePath(root, destRelativePath));
     },
     async mkdir(relativePath: string) {
-      const fullPath = resolvePath(root, relativePath);
-      await window.clubhouse.file.mkdir(fullPath);
+      await window.clubhouse.file.mkdir(resolvePath(root, relativePath));
     },
     async delete(relativePath: string) {
-      const fullPath = resolvePath(root, relativePath);
-      await window.clubhouse.file.delete(fullPath);
+      await window.clubhouse.file.delete(resolvePath(root, relativePath));
     },
     async showInFolder(relativePath: string) {
-      const fullPath = resolvePath(root, relativePath);
-      await window.clubhouse.file.showInFolder(fullPath);
+      await window.clubhouse.file.showInFolder(resolvePath(root, relativePath));
     },
     async search(query: string, options?: FileSearchOptions) {
       return window.clubhouse.file.search(root, query, options);
@@ -179,9 +177,7 @@ export function createFilesAPI(ctx: PluginContext, manifest?: PluginManifest): F
     dataDir: computeDataDir(ctx.pluginId, ctx.projectId),
     ...filesUnder(projectPath),
     forRoot(rootName: string): FilesAPI {
-      if (!hasPermission(manifest, 'files.external')) {
-        throw new Error(`Plugin '${ctx.pluginId}' requires 'files.external' permission to use api.files.forRoot()`);
-      }
+      requirePermission(ctx.pluginId, manifest, 'files.external', ' to use api.files.forRoot()');
       if (!manifest?.externalRoots) {
         throw new Error(`Plugin '${ctx.pluginId}' has no externalRoots declared`);
       }
@@ -211,50 +207,31 @@ export function createFilesAPI(ctx: PluginContext, manifest?: PluginManifest): F
       }
       return createFilesAPIForRoot(basePath);
     },
-    watch(glob: string, callback: (events: import('../../shared/plugin-types').FileEvent[]) => void): Disposable {
-      if (!hasPermission(manifest, 'files.watch')) {
-        throw new Error(`Plugin '${ctx.pluginId}' requires 'files.watch' permission to use api.files.watch()`);
-      }
-      const key = getProjectWatchKey(projectPath, glob);
+    watch(glob: string, callback: (events: FileEvent[]) => void): Disposable {
+      requirePermission(ctx.pluginId, manifest, 'files.watch', ' to use api.files.watch()');
+      const key = `${projectPath}:${glob}`;
       let registration = projectWatchRegistry.get(key);
-
       if (!registration) {
+        const subscribers: SharedWatchRegistration['subscribers'] = new Map();
         const watchId = `plugin:${ctx.pluginId}:${++_watchIdCounter}`;
-        const fullGlob = `${projectPath}/${glob}`;
-        const handler = (_event: unknown, data: { watchId: string; events: import('../../shared/plugin-types').FileEvent[] }) => {
-          if (data.watchId !== watchId) return;
-          for (const entry of registration!.subscribers.values()) {
-            entry(data.events);
-          }
-        };
-
         registration = {
-          watchId,
-          subscribers: new Map(),
-          listener: handler,
+          subscribers,
+          stop: startFileWatch(ctx.pluginId, watchId, `${projectPath}/${glob}`, 'file', (events) => {
+            for (const subscriber of subscribers.values()) subscriber(events);
+          }),
         };
-
         projectWatchRegistry.set(key, registration);
-        window.clubhouse.file.watchStart(watchId, fullGlob).catch((err: Error) => {
-          rendererLog(pluginDiagNamespace(ctx.pluginId), 'error', `Failed to start file watch: ${err.message}`);
-        });
-        window.clubhouse.file.onWatchEvent(handler);
       }
 
       const subscriptionId = ++_watchSubscriptionIdCounter;
-      registration.subscribers.set(subscriptionId, callback);
+      const { subscribers, stop } = registration;
+      subscribers.set(subscriptionId, callback);
 
       return {
         dispose() {
-          if (!registration || !registration.subscribers.has(subscriptionId)) return;
-          registration.subscribers.delete(subscriptionId);
-          if (registration.subscribers.size === 0) {
-            if (registration.listener) {
-              window.clubhouse.file.offWatchEvent(registration.listener);
-            }
-            projectWatchRegistry.delete(key);
-            window.clubhouse.file.watchStop(registration.watchId).catch(() => {});
-          }
+          if (!subscribers.delete(subscriptionId) || subscribers.size > 0) return;
+          projectWatchRegistry.delete(key);
+          stop();
         },
       };
     },

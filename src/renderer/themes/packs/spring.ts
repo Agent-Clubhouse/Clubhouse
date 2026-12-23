@@ -6,12 +6,11 @@
  */
 import { completeThemes } from '../../../shared/theme-colors';
 
-export const SPRING_THEMES = completeThemes([
+export const SPRING_THEMES = completeThemes('Spring', [
   {
     id: 'cherry-blossom',
     name: 'Cherry Blossom',
     type: 'light',
-    collection: 'Spring',
     fonts: {
       ui: "Georgia, 'Noto Serif', serif",
     },
@@ -44,7 +43,6 @@ export const SPRING_THEMES = completeThemes([
       string: '#558760',
       number: '#b26b2a',
       comment: '#9b8c94',
-      function: '#5c7fa8',
       type: '#a3740e',
       regexp: '#be5e77',
       attribute: '#3d8788',
@@ -52,7 +50,6 @@ export const SPRING_THEMES = completeThemes([
       deletion: '#c44d5e',
     },
     terminal: {
-      yellow: '#a3740e',
       brightRed: '#cb5668',
       brightGreen: '#568761',
       brightYellow: '#a1750b',
@@ -65,7 +62,6 @@ export const SPRING_THEMES = completeThemes([
     id: 'spring-meadow',
     name: 'Spring Meadow',
     type: 'light',
-    collection: 'Spring',
     colors: {
       base: '#f5faf2',
       mantle: '#ecf5e8',
@@ -90,14 +86,12 @@ export const SPRING_THEMES = completeThemes([
       string: '#4a8f52',
       number: '#c07838',
       comment: '#94a492',
-      function: '#5080b0',
       type: '#a88530',
       regexp: '#c06880',
       attribute: '#3a8f88',
       deletion: '#c05040',
     },
     terminal: {
-      yellow: '#a88530',
       brightRed: '#d06050',
       brightGreen: '#599e61',
       brightYellow: '#ad8a34',
@@ -110,7 +104,6 @@ export const SPRING_THEMES = completeThemes([
     id: 'wisteria',
     name: 'Wisteria',
     type: 'light',
-    collection: 'Spring',
     gradients: {
       background: 'linear-gradient(160deg, #f9f5fc, #f0e8f6 50%, #e9e0f2)',
       accent: 'linear-gradient(135deg, #8a5cb5, #c06888)',
@@ -139,7 +132,6 @@ export const SPRING_THEMES = completeThemes([
       string: '#5a8c65',
       number: '#ae7437',
       comment: '#9991a6',
-      function: '#5c83b6',
       type: '#9c7c2b',
       regexp: '#bd6585',
       attribute: '#488a92',
@@ -147,7 +139,6 @@ export const SPRING_THEMES = completeThemes([
       deletion: '#c04e68',
     },
     terminal: {
-      yellow: '#9c7c2b',
       magenta: '#8a5cb5',
       brightRed: '#cd5b76',
       brightGreen: '#5a8c65',
@@ -161,7 +152,6 @@ export const SPRING_THEMES = completeThemes([
     id: 'daffodil',
     name: 'Daffodil',
     type: 'light',
-    collection: 'Spring',
     colors: {
       base: '#fdfaf0',
       mantle: '#faf5e5',
@@ -186,7 +176,6 @@ export const SPRING_THEMES = completeThemes([
       string: '#588a48',
       number: '#c07028',
       comment: '#a9a282',
-      function: '#5080b0',
       type: '#b18615',
       regexp: '#b86870',
       attribute: '#3a8878',
@@ -205,7 +194,6 @@ export const SPRING_THEMES = completeThemes([
     id: 'moonlit-garden',
     name: 'Moonlit Garden',
     type: 'dark',
-    collection: 'Spring',
     gradients: {
       background: 'linear-gradient(135deg, #161b28, #121722 50%, #1a1530)',
       accent: 'linear-gradient(135deg, #a88ed0, #88c0d8)',
@@ -234,7 +222,6 @@ export const SPRING_THEMES = completeThemes([
       number: '#d8a060',
       comment: '#586880',
       function: '#78b0d0',
-      type: '#d8c070',
       regexp: '#e0a0c0',
       attribute: '#68c8c0',
     },

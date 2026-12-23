@@ -6,12 +6,11 @@
  */
 import { completeThemes } from '../../../shared/theme-colors';
 
-export const FALL_THEMES = completeThemes([
+export const FALL_THEMES = completeThemes('Fall', [
   {
     id: 'maple',
     name: 'Maple',
     type: 'light',
-    collection: 'Fall',
     gradients: {
       accent: 'linear-gradient(135deg, #c84830, #d87838)',
     },
@@ -39,7 +38,6 @@ export const FALL_THEMES = completeThemes([
       string: '#508848',
       number: '#c87028',
       comment: '#b09888',
-      function: '#5080a8',
       type: '#b47e01',
       regexp: '#b06878',
       attribute: '#388880',
@@ -60,7 +58,6 @@ export const FALL_THEMES = completeThemes([
     id: 'harvest',
     name: 'Harvest',
     type: 'light',
-    collection: 'Fall',
     fonts: {
       ui: "'Palatino Linotype', Palatino, 'Book Antiqua', Georgia, serif",
     },
@@ -88,13 +85,11 @@ export const FALL_THEMES = completeThemes([
       string: '#588838',
       number: '#b87028',
       comment: '#a89880',
-      function: '#5080a0',
       type: '#987030',
       regexp: '#b06070',
       attribute: '#388078',
     },
     terminal: {
-      yellow: '#987030',
       brightRed: '#c85848',
       brightGreen: '#689848',
       brightYellow: '#a88040',
@@ -107,7 +102,6 @@ export const FALL_THEMES = completeThemes([
     id: 'pumpkin-spice',
     name: 'Pumpkin Spice',
     type: 'light',
-    collection: 'Fall',
     colors: {
       base: '#fdf4ec',
       mantle: '#f8eadc',
@@ -132,7 +126,6 @@ export const FALL_THEMES = completeThemes([
       string: '#508840',
       number: '#b86828',
       comment: '#ae9687',
-      function: '#4888a8',
       type: '#b9790f',
       regexp: '#b86078',
       attribute: '#388878',
@@ -152,7 +145,6 @@ export const FALL_THEMES = completeThemes([
     id: 'amber-forest',
     name: 'Amber Forest',
     type: 'light',
-    collection: 'Fall',
     colors: {
       base: '#f8f5ec',
       mantle: '#f0ecde',
@@ -177,14 +169,12 @@ export const FALL_THEMES = completeThemes([
       string: '#488838',
       number: '#b87828',
       comment: '#a09878',
-      function: '#4880a8',
       type: '#a88020',
       regexp: '#a86070',
       attribute: '#308878',
       symbol: '#805898',
     },
     terminal: {
-      yellow: '#a88020',
       brightRed: '#c85848',
       brightGreen: '#589848',
       brightYellow: '#af8725',
@@ -197,7 +187,6 @@ export const FALL_THEMES = completeThemes([
     id: 'twilight-ember',
     name: 'Twilight Ember',
     type: 'dark',
-    collection: 'Fall',
     gradients: {
       background: 'linear-gradient(180deg, #1c1418, #100c0e 60%, #1a1018)',
       accent: 'linear-gradient(135deg, #e87048, #c878b0)',
@@ -222,11 +211,9 @@ export const FALL_THEMES = completeThemes([
       overlay: '#6e5858',
     },
     hljs: {
-      keyword: '#e87048',
       number: '#d8a040',
       comment: '#60504f',
       function: '#6898c0',
-      type: '#d8a840',
       regexp: '#e080a0',
       attribute: '#58b8a8',
       symbol: '#c878b0',

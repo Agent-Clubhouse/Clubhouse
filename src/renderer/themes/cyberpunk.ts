@@ -26,8 +26,6 @@ export const cyberpunk = completeTheme({
     overlay1: '#6b5b95',
   },
   hljs: {
-    keyword: '#ff2d95',
-    comment: '#6b5b95',
     type: '#ff6e27',
     regexp: '#ff2d95',
     attribute: '#ff6e27',

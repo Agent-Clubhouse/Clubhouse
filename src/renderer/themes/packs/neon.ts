@@ -6,12 +6,11 @@
  */
 import { completeThemes } from '../../../shared/theme-colors';
 
-export const NEON_THEMES = completeThemes([
+export const NEON_THEMES = completeThemes('Neon', [
   {
     id: 'neon-cyberpunk',
     name: 'Neon Cyberpunk',
     type: 'dark',
-    collection: 'Neon',
     fonts: {
       mono: "'Fira Code', 'Cascadia Code', 'JetBrains Mono', monospace",
     },
@@ -39,7 +38,6 @@ export const NEON_THEMES = completeThemes([
       overlay: '#505074',
     },
     hljs: {
-      keyword: '#ff2090',
       comment: '#4b4c6c',
       type: '#ff8800',
       regexp: '#ff3050',
@@ -62,7 +60,6 @@ export const NEON_THEMES = completeThemes([
     id: 'synthwave',
     name: 'Synthwave',
     type: 'dark',
-    collection: 'Neon',
     gradients: {
       background: 'linear-gradient(180deg, #1a0e28, #180828 50%, #200e30)',
       accent: 'linear-gradient(135deg, #ff7edb, #36f9f6)',
@@ -87,7 +84,6 @@ export const NEON_THEMES = completeThemes([
       overlay: '#654f83',
     },
     hljs: {
-      keyword: '#ff7edb',
       comment: '#5b4b7c',
       function: '#36f9f6',
       type: '#ff9e64',
@@ -113,7 +109,6 @@ export const NEON_THEMES = completeThemes([
     id: 'neon-tokyo',
     name: 'Neon Tokyo',
     type: 'dark',
-    collection: 'Neon',
     gradients: {
       accent: 'linear-gradient(135deg, #e83838, #c060e0)',
     },
@@ -137,7 +132,6 @@ export const NEON_THEMES = completeThemes([
       overlay: '#595171',
     },
     hljs: {
-      keyword: '#e83838',
       comment: '#534c6d',
       function: '#38a8e0',
       type: '#e8a040',
@@ -159,7 +153,6 @@ export const NEON_THEMES = completeThemes([
     id: 'electric',
     name: 'Electric',
     type: 'dark',
-    collection: 'Neon',
     gradients: {
       background: 'linear-gradient(135deg, #0a1018, #061020 50%, #0c1420)',
       accent: 'linear-gradient(135deg, #00b0ff, #00e068)',
@@ -182,7 +175,6 @@ export const NEON_THEMES = completeThemes([
       overlay: '#415a74',
     },
     hljs: {
-      keyword: '#00b0ff',
       comment: '#435464',
       function: '#40a0e0',
       type: '#ff8830',
@@ -205,7 +197,6 @@ export const NEON_THEMES = completeThemes([
     id: 'vaporwave',
     name: 'Vaporwave',
     type: 'light',
-    collection: 'Neon',
     gradients: {
       background: 'linear-gradient(135deg, #f8f0fa, #f0e4f4 50%, #ece0f4)',
       accent: 'linear-gradient(135deg, #e060a0, #5080d0)',
@@ -234,7 +225,6 @@ export const NEON_THEMES = completeThemes([
       string: '#309263',
       number: '#a47b08',
       comment: '#9f8faf',
-      function: '#5080d0',
       type: '#b8711b',
       regexp: '#d04858',
       attribute: '#148f90',

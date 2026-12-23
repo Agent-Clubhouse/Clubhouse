@@ -6,7 +6,7 @@ import { diffTexts } from './chat/view-model';
 import { parseMcpJson } from '../../../shared/mcp-config';
 import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { describeReceipt } from '../remote/reviewed-operation';
-import { DraftButtons, remoteAgentEditor, RemoteFileField, useOwnedDraft, type RemoteDraftProps, type RemoteDraftSource, type RemoteFileFieldProps, type RemoteFileKind, type RemoteFilePort } from './RemoteFileEditor';
+import { annexPort, DraftButtons, remoteAgentEditor, RemoteFileField, useOwnedDraft, type RemoteDraftProps, type RemoteDraftSource, type RemoteFileFieldProps, type RemoteFileKind, type RemoteFilePort } from './RemoteFileEditor';
 
 export interface RemoteProviderMcpSource extends RemoteDraftSource { missing: boolean; warning?: string }
 
@@ -54,12 +54,7 @@ function mcpReceipt(receipt: AgentProviderMcpReceipt): string {
 }
 export type AgentProviderMcpPort = RemoteFilePort<AgentProviderMcpTarget, LocalAgentProviderMcpView, AgentProviderMcpAdmission, AgentProviderMcpReceipt>;
 const definition: RemoteFileKind<AgentProviderMcpTarget, LocalAgentProviderMcpView, AgentProviderMcpAdmission, AgentProviderMcpReceipt> = {
-  port: {
-    read: (host, target) => window.clubhouse.annexClient.agentProviderMcpRead(host, target),
-    review: (host, change) => window.clubhouse.annexClient.agentProviderMcpReview(host, change),
-    submit: (host, target, admission) => window.clubhouse.annexClient.agentProviderMcpSubmit(host, target, admission),
-    status: (host, target, operation) => window.clubhouse.annexClient.agentProviderMcpOutcome(host, target, operation),
-  },
+  port: annexPort('agentProviderMcp'),
   noun: 'MCP definition', title: 'MCP definition on the host', differ: 'differs',
   reading: 'Reading the complete MCP definition from the host…',
   unavailable: 'The complete MCP definition is unavailable for this host or agent. Only provider-local JSON and existing Codex MCP TOML definitions for ordinary agents are supported here. Linked files must be edited on that computer.',

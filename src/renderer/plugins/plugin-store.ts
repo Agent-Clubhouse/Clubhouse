@@ -82,6 +82,22 @@ interface PluginState {
   clearPluginTitle: (pluginId: string) => void;
 }
 
+/** The map without one key. */
+function without<T>(map: Record<string, T>, key: string): Record<string, T> {
+  const { [key]: _, ...rest } = map;
+  return rest;
+}
+
+/** Change some fields of a registered plugin's entry; nothing changes when it isn't registered. */
+function changeEntry(s: PluginState, pluginId: string, change: Partial<PluginRegistryEntry>): Partial<PluginState> {
+  const entry = s.plugins[pluginId];
+  return entry ? { plugins: { ...s.plugins, [pluginId]: { ...entry, ...change } } } : s;
+}
+
+function withProjectEnabled(s: PluginState, projectId: string, pluginIds: string[]): Partial<PluginState> {
+  return { projectEnabled: { ...s.projectEnabled, [projectId]: pluginIds } };
+}
+
 export const usePluginStore = create<PluginState>((set, get) => ({
   plugins: {},
   projectEnabled: {},
@@ -116,16 +132,7 @@ export const usePluginStore = create<PluginState>((set, get) => ({
   },
 
   setPluginStatus: (pluginId, status, error) =>
-    set((s) => {
-      const entry = s.plugins[pluginId];
-      if (!entry) return s;
-      return {
-        plugins: {
-          ...s.plugins,
-          [pluginId]: { ...entry, status, error: error !== undefined ? error : undefined },
-        },
-      };
-    }),
+    set((s) => changeEntry(s, pluginId, { status, error })),
 
   setPluginModule: (pluginId, mod) =>
     set((s) => ({
@@ -133,41 +140,20 @@ export const usePluginStore = create<PluginState>((set, get) => ({
     })),
 
   removePluginModule: (pluginId) =>
-    set((s) => {
-      const { [pluginId]: _, ...rest } = s.modules;
-      return { modules: rest };
-    }),
+    set((s) => ({ modules: without(s.modules, pluginId) })),
 
   enableForProject: (projectId, pluginId) =>
     set((s) => {
       const current = s.projectEnabled[projectId] || [];
       if (current.includes(pluginId)) return s;
-      return {
-        projectEnabled: {
-          ...s.projectEnabled,
-          [projectId]: [...current, pluginId],
-        },
-      };
+      return withProjectEnabled(s, projectId, [...current, pluginId]);
     }),
 
   disableForProject: (projectId, pluginId) =>
-    set((s) => {
-      const current = s.projectEnabled[projectId] || [];
-      return {
-        projectEnabled: {
-          ...s.projectEnabled,
-          [projectId]: current.filter((id) => id !== pluginId),
-        },
-      };
-    }),
+    set((s) => withProjectEnabled(s, projectId, (s.projectEnabled[projectId] || []).filter((id) => id !== pluginId))),
 
   loadProjectPluginConfig: (projectId, enabledIds) =>
-    set((s) => ({
-      projectEnabled: {
-        ...s.projectEnabled,
-        [projectId]: enabledIds,
-      },
-    })),
+    set((s) => withProjectEnabled(s, projectId, enabledIds)),
 
   enableApp: (pluginId) =>
     set((s) => {
@@ -207,25 +193,17 @@ export const usePluginStore = create<PluginState>((set, get) => ({
     set({ safeModeActive: active }),
 
   removePlugin: (pluginId) =>
-    set((s) => {
-      const { [pluginId]: _, ...restPlugins } = s.plugins;
-      const { [pluginId]: _mod, ...restModules } = s.modules;
-      return {
-        plugins: restPlugins,
-        modules: restModules,
-        appEnabled: s.appEnabled.filter((id) => id !== pluginId),
-        projectEnabled: Object.fromEntries(
-          Object.entries(s.projectEnabled).map(([pid, ids]) => [pid, ids.filter((id) => id !== pluginId)]),
-        ),
-      };
-    }),
+    set((s) => ({
+      plugins: without(s.plugins, pluginId),
+      modules: without(s.modules, pluginId),
+      appEnabled: s.appEnabled.filter((id) => id !== pluginId),
+      projectEnabled: Object.fromEntries(
+        Object.entries(s.projectEnabled).map(([pid, ids]) => [pid, ids.filter((id) => id !== pluginId)]),
+      ),
+    })),
 
   releasePlugin: (pluginId) =>
-    set((s) => {
-      const { [pluginId]: _, ...plugins } = s.plugins;
-      const { [pluginId]: _mod, ...modules } = s.modules;
-      return { plugins, modules };
-    }),
+    set((s) => ({ plugins: without(s.plugins, pluginId), modules: without(s.modules, pluginId) })),
 
   recordPermissionViolation: (violation) =>
     set((s) => {
@@ -244,16 +222,7 @@ export const usePluginStore = create<PluginState>((set, get) => ({
     })),
 
   setPendingPermissions: (pluginId, permissions) =>
-    set((s) => {
-      const entry = s.plugins[pluginId];
-      if (!entry) return s;
-      return {
-        plugins: {
-          ...s.plugins,
-          [pluginId]: { ...entry, pendingPermissions: permissions },
-        },
-      };
-    }),
+    set((s) => changeEntry(s, pluginId, { pendingPermissions: permissions })),
 
   setPluginTitle: (pluginId, title) =>
     set((s) => ({
@@ -261,8 +230,5 @@ export const usePluginStore = create<PluginState>((set, get) => ({
     })),
 
   clearPluginTitle: (pluginId) =>
-    set((s) => {
-      const { [pluginId]: _, ...rest } = s.pluginTitles;
-      return { pluginTitles: rest };
-    }),
+    set((s) => ({ pluginTitles: without(s.pluginTitles, pluginId) })),
 }));

@@ -5,7 +5,7 @@ import { relevantUsageLimits, resolveActiveChatModel } from '../../../../shared/
 import type { ChatItem, ChatSessionView } from '../../../stores/chatStore';
 import { chatDot, dispatcherDot, dispatcherWorkingText } from '../agent-status';
 import { useDispatcherStore } from '../../dispatcher/dispatcherStore';
-import { useNow } from '../details/useNow';
+import { useNow } from '../../../hooks/useNow';
 import { AgentPaneToolbar, type PaneUsage, type ReviewView } from '../pane/AgentPaneToolbar';
 import { formatElapsed, formatTokens, modelLabel } from './view-model';
 

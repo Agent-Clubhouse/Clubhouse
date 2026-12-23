@@ -1,6 +1,6 @@
 import {
   cloneElement, isValidElement, useCallback, useEffect, useId, useLayoutEffect, useRef, useState,
-  type ReactElement, type ReactNode, type Ref,
+  type ComponentProps, type ReactElement, type ReactNode, type Ref,
 } from 'react';
 import { createPortal } from 'react-dom';
 import { useKeyboardShortcutsStore } from '../stores/keyboardShortcutsStore';
@@ -219,5 +219,19 @@ export function Tooltip({ content, shortcutAction, side = 'bottom', disabled, on
         document.body,
       )}
     </>
+  );
+}
+
+/** An icon button that its tooltip names. `label` is its accessible name where that says more than `tip`. */
+export function IconButton({ tip, label = tip, shortcutAction, side, ...button }: ComponentProps<'button'> & {
+  tip: string;
+  label?: string;
+  shortcutAction?: string;
+  side?: TooltipSide;
+}) {
+  return (
+    <Tooltip content={tip} shortcutAction={shortcutAction} side={side}>
+      <button type="button" aria-label={label} {...button} />
+    </Tooltip>
   );
 }

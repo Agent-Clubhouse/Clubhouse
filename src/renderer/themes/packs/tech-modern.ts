@@ -6,12 +6,11 @@
  */
 import { completeThemes } from '../../../shared/theme-colors';
 
-export const TECH_MODERN_THEMES = completeThemes([
+export const TECH_MODERN_THEMES = completeThemes('Tech Modern', [
   {
     id: 'redmond',
     name: 'Redmond',
     type: 'dark',
-    collection: 'Tech Modern',
     fonts: {
       ui: "'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif",
       mono: "'Cascadia Code', 'Cascadia Mono', Consolas, monospace",
@@ -33,7 +32,6 @@ export const TECH_MODERN_THEMES = completeThemes([
       overlay: '#5e5e5e',
     },
     hljs: {
-      keyword: '#60cdff',
       comment: '#5a5a59',
       function: '#b4a0ff',
       type: '#ff99a4',
@@ -57,7 +55,6 @@ export const TECH_MODERN_THEMES = completeThemes([
     id: 'mountain-view',
     name: 'Mountain View',
     type: 'light',
-    collection: 'Tech Modern',
     gradients: {
       accent: 'linear-gradient(135deg, #1a73e8, #4285f4)',
     },
@@ -111,7 +108,6 @@ export const TECH_MODERN_THEMES = completeThemes([
     id: 'cupertino',
     name: 'Cupertino',
     type: 'light',
-    collection: 'Tech Modern',
     fonts: {
       ui: "-apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif",
       mono: "'SF Mono', SFMono-Regular, Menlo, Monaco, monospace",
@@ -142,7 +138,6 @@ export const TECH_MODERN_THEMES = completeThemes([
       string: '#03a13d',
       number: '#cc7604',
       comment: '#a09fa3',
-      function: '#5856d6',
       type: '#af52de',
       regexp: '#ff2d55',
       tag: '#007aff',
@@ -172,7 +167,6 @@ export const TECH_MODERN_THEMES = completeThemes([
     id: 'ai-lab',
     name: 'AI Lab',
     type: 'light',
-    collection: 'Tech Modern',
     colors: {
       base: '#fafaf5',
       mantle: '#f3ede7',
@@ -221,7 +215,6 @@ export const TECH_MODERN_THEMES = completeThemes([
     id: 'seattle',
     name: 'Seattle',
     type: 'dark',
-    collection: 'Tech Modern',
     gradients: {
       background: 'linear-gradient(180deg, #232f3e, #141e28 60%, #1b2530)',
       accent: 'linear-gradient(135deg, #ff9900, #f0a050)',
@@ -246,7 +239,6 @@ export const TECH_MODERN_THEMES = completeThemes([
       overlay: '#65768c',
     },
     hljs: {
-      keyword: '#ff9900',
       number: '#f0a050',
       comment: '#586878',
       type: '#f0c848',

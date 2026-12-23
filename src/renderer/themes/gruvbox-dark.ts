@@ -25,7 +25,6 @@ export const gruvboxDark = completeTheme({
   hljs: {
     keyword: '#fb4934',
     number: '#d3869b',
-    comment: '#928374',
     function: '#fabd2f',
     type: '#83a598',
     variable: '#fe8019',

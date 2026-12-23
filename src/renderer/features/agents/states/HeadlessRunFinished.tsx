@@ -5,7 +5,8 @@ import { useProjectStore } from '../../../stores/projectStore';
 import { ConfirmDestructiveAction } from '../../../components/ConfirmDestructiveAction';
 import { RunMonitor, type RunInfo } from './RunMonitor';
 import { changedPaths, type RunTotals } from './timeline';
-import { useNow, useRunTranscript } from './useRunTranscript';
+import { useNow } from '../../../hooks/useNow';
+import { useRunTranscript } from './useRunTranscript';
 import { useRunFiles } from './useDiffStats';
 import { runTargetAgentId } from './run-git';
 import { DiffIcon, useRunInset } from './RunInsets';
@@ -37,7 +38,7 @@ export function HeadlessRunFinished({ completed, onDismiss, onDelete, onRetried,
   const projects = useProjectStore((s) => s.projects);
   const { steps, totals: parsed } = useRunTranscript(completed.id, false);
   // Only "finished 2m ago" moves, so a slow tick is enough
-  const now = useNow(true, 30_000);
+  const now = useNow(true);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [retrying, setRetrying] = useState(false);
 
