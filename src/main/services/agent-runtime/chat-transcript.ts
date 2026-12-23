@@ -13,18 +13,15 @@ import { isChatEvent, messageDisplay, type ChatEvent, type ChatSessionSummary } 
 import type { RuntimeTranscriptPage, RuntimeTranscriptPageOptions } from '../../../shared/chat/runtime';
 import { SESSION_FOLD_TYPES, chatSessionFold, cloneChatSessionFold, foldChatSession, type ChatSessionFold } from '../../../shared/chat/session-folds';
 
-function transcriptDir(): string {
-  return path.join(app.getPath('userData'), 'agent-logs', 'chat');
-}
 /** The folder holding every agent's transcript folder. */
 export function chatTranscriptRoot(): string {
-  return transcriptDir();
+  return path.join(app.getPath('userData'), 'agent-logs', 'chat');
 }
 function segment(id: string): string {
   return encodeURIComponent(id).replace(/\./g, '%2E');
 }
 function sessionDir(agentId: string): string {
-  return path.join(transcriptDir(), segment(agentId));
+  return path.join(chatTranscriptRoot(), segment(agentId));
 }
 /**
  * The agent's rich-content media folder, inside its transcript folder. Only
@@ -37,7 +34,7 @@ export function agentMediaDir(agentId: string): string {
 /** Without a session id, returns the legacy path (read-only after migration). */
 export function transcriptPath(agentId: string, sessionId?: string): string {
   return sessionId === undefined
-    ? path.join(transcriptDir(), `${agentId.replace(/[^A-Za-z0-9._-]/g, '_')}.jsonl`)
+    ? path.join(chatTranscriptRoot(), `${agentId.replace(/[^A-Za-z0-9._-]/g, '_')}.jsonl`)
     : path.join(sessionDir(agentId), `${segment(sessionId)}.jsonl`);
 }
 interface SessionEntry extends ChatSessionSummary { bytes: number; lastStartedAt?: number }
@@ -77,10 +74,10 @@ let stagingCleanup: Promise<void> | undefined;
 export function cleanupTranscriptStaging(): Promise<void> {
   return stagingCleanup ??= (async () => {
     try {
-      const entries = await fsp.readdir(transcriptDir(), { withFileTypes: true });
+      const entries = await fsp.readdir(chatTranscriptRoot(), { withFileTypes: true });
       for (const entry of entries) {
         if (entry.isDirectory() && /\.migrating-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(entry.name)) {
-          await fsp.rm(path.join(transcriptDir(), entry.name), { recursive: true, force: true });
+          await fsp.rm(path.join(chatTranscriptRoot(), entry.name), { recursive: true, force: true });
         }
       }
     } catch (error) {
@@ -259,7 +256,7 @@ async function migrateLegacy(agentId: string, index: SessionIndex): Promise<bool
     // before the rename: after a power loss it must not hold empty files.
     await syncDirectory(staging);
     await fsp.rename(staging, dir);
-    await syncDirectory(transcriptDir());
+    await syncDirectory(chatTranscriptRoot());
   } finally { await fsp.rm(staging, { recursive: true, force: true }); }
   return true;
 }
@@ -471,7 +468,7 @@ export async function flushAllTranscripts(): Promise<void> {
  * expected kind. False when it was refused; a missing entry is already removed.
  */
 async function removeFromRoot(target: string, kind: 'folder' | 'file'): Promise<boolean> {
-  if (path.dirname(path.resolve(target)) !== path.resolve(transcriptDir())) return false;
+  if (path.dirname(path.resolve(target)) !== path.resolve(chatTranscriptRoot())) return false;
   const stat = await orIfMissing(fsp.lstat(target), undefined);
   if (!stat) return true;
   if (kind === 'folder' ? !stat.isDirectory() : !stat.isFile()) return false;
