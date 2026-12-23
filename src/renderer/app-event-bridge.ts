@@ -32,8 +32,8 @@ import { pluginEventBus } from './plugins/plugin-events';
 import { wasFoundRunning } from './stores/agent/agentUtils';
 import { useAppCanvasStore, getProjectCanvasStore, hasProjectCanvasStore, getKnownProjectIds } from './plugins/builtin/canvas/main';
 import { applyCanvasMutation } from './plugins/builtin/canvas/canvas-sync';
-import type { AgentHookEvent, AgentStatus, CanvasMutation, HelperDisposeRequest, ResolvedProtocolAction } from '../shared/types';
-import { summarizeHeadlessTranscript } from '../shared/headless-transcript';
+import type { AgentHookEvent, AgentStatus, CanvasMutation, CompletedQuickAgent, HelperDisposeRequest, ResolvedProtocolAction } from '../shared/types';
+import { summarizeHeadlessTranscript, type HeadlessTranscriptSummary } from '../shared/headless-transcript';
 import { initAnnexListener } from './stores/annexStore';
 import { initAnnexClientListener } from './stores/annexClientStore';
 import { initPluginSettingSyncListener } from './plugins/plugin-setting-sync';
@@ -264,14 +264,7 @@ function initPtyExitListener(): () => void {
       if (agent?.kind === 'quick' && (agent.mission || agent.headless)) {
         beginQuickExit(agentId);
         try {
-          let summary: string | null = null;
-          let filesModified: string[] = [];
-          let costUsd: number | undefined;
-          let durationMs: number | undefined;
-          let toolsUsed: string[] | undefined;
-          let toolCalls: number | undefined;
-          let inputTokens: number | undefined;
-          let outputTokens: number | undefined;
+          let outcome: Pick<CompletedQuickAgent, 'summary' | 'filesModified'> & Partial<HeadlessTranscriptSummary> = { summary: null, filesModified: [] };
           // Headless exits carry the stderr tail (or spawn error) as lastOutput.
           const stderrTail = agent.headless && lastOutput ? lastOutput : undefined;
 
@@ -288,14 +281,7 @@ function initPtyExitListener(): () => void {
                   .filter(Boolean);
 
                 const parsed = summarizeHeadlessTranscript(events);
-                summary = parsed.summary;
-                filesModified = parsed.filesModified;
-                costUsd = parsed.costUsd;
-                durationMs = parsed.durationMs;
-                if (parsed.toolsUsed.length > 0) toolsUsed = parsed.toolsUsed;
-                toolCalls = parsed.toolCalls;
-                inputTokens = parsed.inputTokens;
-                outputTokens = parsed.outputTokens;
+                outcome = { ...parsed, toolsUsed: parsed.toolsUsed.length > 0 ? parsed.toolsUsed : undefined };
               }
             } catch {
               // Transcript not available
@@ -304,10 +290,7 @@ function initPtyExitListener(): () => void {
             // PTY agents: read /tmp summary file
             try {
               const result = await window.clubhouse.agent.readQuickSummary(agentId);
-              if (result) {
-                summary = result.summary;
-                filesModified = result.filesModified;
-              }
+              if (result) outcome = { summary: result.summary, filesModified: result.filesModified };
             } catch {
               // Summary not available
             }
@@ -316,22 +299,18 @@ function initPtyExitListener(): () => void {
           // If the summary was found, treat as success regardless of exit code
           // (we often force-kill quick agents after they finish, giving >128 codes)
           const cancelled = consumeCancelled(agentId);
-          const effectiveExitCode = summary ? 0 : exitCode;
+          const effectiveExitCode = outcome.summary ? 0 : exitCode;
 
           useQuickAgentStore.getState().addCompleted({
             id: agentId,
             projectId: agent.projectId,
             name: agent.name,
             mission: agent.mission ?? '',
-            summary,
-            filesModified,
+            ...outcome,
             exitCode: effectiveExitCode,
             completedAt: Date.now(),
             parentAgentId: agent.parentAgentId,
             headless: agent.headless,
-            costUsd,
-            durationMs,
-            toolsUsed,
             orchestrator: effectiveOrchestratorOf(agent, useProjectStore.getState().projects.find((p) => p.id === agent.projectId), useOrchestratorStore.getState().allOrchestrators),
             model: agent.model,
             cancelled,
@@ -342,9 +321,6 @@ function initPtyExitListener(): () => void {
             startedAt,
             freeAgentMode: agent.freeAgentMode,
             ...(agent.access && { access: agent.access }),
-            toolCalls,
-            inputTokens,
-            outputTokens,
             ...(agent.managedTemplateId && { managedTemplateId: agent.managedTemplateId }),
             ...(agent.managedQuickChanges && { managedQuickChanges: agent.managedQuickChanges }),
           });
@@ -373,37 +349,32 @@ function initPtyExitListener(): () => void {
 }
 
 function initAgentWakingListener(): () => void {
-  const removeWakingListener = window.clubhouse.agent.onAgentWaking((agentId: string) => {
-    useAgentStore.getState().updateAgentStatus(agentId, 'waking');
-  });
-  const removeAwokeListener = window.clubhouse.agent.onAgentAwoke((agentId: string) => {
-    useAgentStore.getState().updateAgentStatus(agentId, 'running');
-  });
-  const removeWakeFailedListener = window.clubhouse.agent.onAgentWakeFailed((agentId: string, errorMessage: string) => {
-    usePendingPermissionStore.getState().clearForAgent(agentId);
-    useAgentStore.getState().updateAgentStatus(agentId, 'error', undefined, errorMessage);
-  });
-  const removeMaterializationFailedListener = window.clubhouse.agent.onAgentMaterializationFailed((agentId: string, errorMessage: string) => {
-    useToastStore.getState().addToast(
-      `Agent ${agentId} started without its latest setup: ${errorMessage}`,
-      'error',
-    );
-  });
-  const removeSleepingListener = window.clubhouse.agent.onAgentSleeping((agentId: string) => {
-    usePendingPermissionStore.getState().clearForAgent(agentId);
-    useAgentStore.getState().updateAgentStatus(agentId, 'sleeping');
-  });
-  const removeSleepReasonListener = window.clubhouse.agent.onAgentSleepReason((agentId, info) => {
-    useAgentStore.getState().noteAgentSleep(agentId, info);
-  });
-  return () => {
-    removeWakingListener();
-    removeAwokeListener();
-    removeWakeFailedListener();
-    removeMaterializationFailedListener();
-    removeSleepingListener();
-    removeSleepReasonListener();
-  };
+  const removers = [
+    window.clubhouse.agent.onAgentWaking((agentId: string) => {
+      useAgentStore.getState().updateAgentStatus(agentId, 'waking');
+    }),
+    window.clubhouse.agent.onAgentAwoke((agentId: string) => {
+      useAgentStore.getState().updateAgentStatus(agentId, 'running');
+    }),
+    window.clubhouse.agent.onAgentWakeFailed((agentId: string, errorMessage: string) => {
+      usePendingPermissionStore.getState().clearForAgent(agentId);
+      useAgentStore.getState().updateAgentStatus(agentId, 'error', undefined, errorMessage);
+    }),
+    window.clubhouse.agent.onAgentMaterializationFailed((agentId: string, errorMessage: string) => {
+      useToastStore.getState().addToast(
+        `Agent ${agentId} started without its latest setup: ${errorMessage}`,
+        'error',
+      );
+    }),
+    window.clubhouse.agent.onAgentSleeping((agentId: string) => {
+      usePendingPermissionStore.getState().clearForAgent(agentId);
+      useAgentStore.getState().updateAgentStatus(agentId, 'sleeping');
+    }),
+    window.clubhouse.agent.onAgentSleepReason((agentId, info) => {
+      useAgentStore.getState().noteAgentSleep(agentId, info);
+    }),
+  ];
+  return () => { for (const off of removers) off(); };
 }
 
 /** Stages of an asynchronous agent creation (#2226); see applyDurableCreationEvent. */
@@ -444,20 +415,19 @@ function initHelperDisposeRequestListener(): () => void {
   return () => { offRequest(); offClosed(); };
 }
 
-/**
- * Helper starts waiting on the user (#2234). Main sends each new request and
- * the ids of closed ones to the main window; the list is loaded once so a
- * reloaded window still shows what is waiting. Main already raised the
- * desktop notice for the request.
- */
-export function initHelperStartRequestListener(): () => void {
+/** Keeps `store` at the requests main has waiting for the user. A pop-out never subscribes. */
+function keepWaitingRequests<T>(
+  store: { add: (request: T) => void; remove: (ids: string[]) => void },
+  onAdded: (listener: (request: T) => void) => () => void,
+  onClosed: (listener: (ids: string[]) => void) => () => void,
+  list: () => Promise<T[]>,
+): () => void {
   if (window.clubhouse.window.isPopout()) return () => {};
-  const store = useHelperStartRequestStore.getState();
   // Subscribed before the load, so nothing sent meanwhile is missed; the load only adds.
-  const offAdded = window.clubhouse.agent.onHelperStartRequest((request) => store.add(request));
-  const offClosed = window.clubhouse.agent.onHelperStartRequestsClosed((ids) => store.remove(ids));
-  Promise.resolve().then(() => window.clubhouse.agent.listHelperStartRequests()).then(
-    (list) => { for (const request of list ?? []) useHelperStartRequestStore.getState().add(request); },
+  const offAdded = onAdded((request) => store.add(request));
+  const offClosed = onClosed((ids) => store.remove(ids));
+  Promise.resolve().then(list).then(
+    (requests) => { for (const request of requests ?? []) store.add(request); },
     // telemetry-exempt: requests sent from now on still arrive.
     () => {},
   );
@@ -465,20 +435,23 @@ export function initHelperStartRequestListener(): () => void {
 }
 
 /**
+ * Helper starts waiting on the user (#2234). Main sends each new request and
+ * the ids of closed ones to the main window; the list is loaded once so a
+ * reloaded window still shows what is waiting. Main already raised the
+ * desktop notice for the request.
+ */
+export function initHelperStartRequestListener(): () => void {
+  const { agent } = window.clubhouse;
+  return keepWaitingRequests(useHelperStartRequestStore.getState(), agent.onHelperStartRequest, agent.onHelperStartRequestsClosed, () => agent.listHelperStartRequests());
+}
+
+/**
  * Clubhouse permission requests waiting on the user (#2970), loaded once and
  * then kept current the same way as helper starts.
  */
 export function initGrantRequestListener(): () => void {
-  if (window.clubhouse.window.isPopout()) return () => {};
-  const store = useGrantRequestStore.getState();
-  const offAdded = window.clubhouse.agent.onGrantRequest((request) => store.add(request));
-  const offClosed = window.clubhouse.agent.onGrantRequestsClosed((ids) => store.remove(ids));
-  Promise.resolve().then(() => window.clubhouse.agent.listGrantRequests()).then(
-    (list) => { for (const request of list ?? []) useGrantRequestStore.getState().add(request); },
-    // telemetry-exempt: requests sent from now on still arrive.
-    () => {},
-  );
-  return () => { offAdded(); offClosed(); };
+  const { agent } = window.clubhouse;
+  return keepWaitingRequests(useGrantRequestStore.getState(), agent.onGrantRequest, agent.onGrantRequestsClosed, () => agent.listGrantRequests());
 }
 
 /** Notices that explain a start that didn't go as asked; a launch error card shows them. */
