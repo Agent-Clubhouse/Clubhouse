@@ -531,7 +531,6 @@ describe('controller-helper Auto routing policy (#4749 PR 1)', () => {
     const easyPlan = await planControllerHelperStart({
       cli: 'auto',
       difficulty: 'medium',
-      orchestratorId: CONTROLLER_ID,
       orchestratorCli: 'claude-code',
     });
     expect(easyPlan.ok).toBe(true);
@@ -547,7 +546,6 @@ describe('controller-helper Auto routing policy (#4749 PR 1)', () => {
     const minNamed = await planControllerHelperStart({
       cli: 'claude-code',
       autoLevel: 'minimum',
-      orchestratorId: CONTROLLER_ID,
     });
     expect(minNamed.ok).toBe(true);
     if (minNamed.ok && minNamed.plan) {
@@ -559,7 +557,6 @@ describe('controller-helper Auto routing policy (#4749 PR 1)', () => {
     const maxNamed = await planControllerHelperStart({
       cli: 'claude-code',
       autoLevel: 'maximum',
-      orchestratorId: CONTROLLER_ID,
     });
     expect(maxNamed.ok).toBe(true);
     if (maxNamed.ok && maxNamed.plan) {
@@ -572,7 +569,6 @@ describe('controller-helper Auto routing policy (#4749 PR 1)', () => {
     const minAuto = await planControllerHelperStart({
       cli: 'auto',
       autoLevel: 'minimum',
-      orchestratorId: CONTROLLER_ID,
     });
     expect(minAuto.ok).toBe(true);
     if (!minAuto.ok || !minAuto.plan) throw new Error('expected minimum Auto plan');

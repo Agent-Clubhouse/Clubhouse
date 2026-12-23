@@ -167,7 +167,7 @@ export async function runCallSummaryHelper(request: { callId: string; prompt: st
   if (defaultCheckJudgeExecutionPolicy(dispatcherId).ok === false) return refused('execution_policy');
 
   // Smart routing at the smallest level the controller-helper path has. Planning reads quotas, so it runs outside the lock.
-  const planned = await planControllerHelperStart({ cli: AUTO_CLI, autoLevel: 'minimum', orchestratorId: dispatcherId });
+  const planned = await planControllerHelperStart({ cli: AUTO_CLI, autoLevel: 'minimum' });
   if (planned.ok === false) {
     if (planned.decision) recordHelperDecision(planned.decision);
     return refused(planned.code);

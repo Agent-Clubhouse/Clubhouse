@@ -983,7 +983,7 @@ describe('Auto (#2671)', () => {
   const on = { effective: true, source: 'app' as const, scopes: { app: { value: true, editable: true } } };
   const off = { effective: false, source: 'project' as const, reason: 'project_off' as const, scopes: { app: { value: true, editable: true } } };
   const auto = (extra: Record<string, unknown> = {}) => planHelperStart({
-    ...base, cli: 'auto', difficulty: 'hard', auto: on, orchestratorId: 'orch', orchestratorCli: 'claude-code', ...extra,
+    ...base, cli: 'auto', difficulty: 'hard', auto: on, orchestratorCli: 'claude-code', ...extra,
   });
   const known = {
     state: 'known', source: 'cli_query', asOf: '2027-01-15T08:00:00.000Z', limitingWindow: 'weekly',
@@ -1817,17 +1817,17 @@ describe('Auto (#2671)', () => {
   });
 
   describe('no anchor', () => {
-    it('who asks, and from which CLI, changes nothing', async () => {
-      const a = await decided({}, { orchestratorId: 'one', orchestratorCli: 'codex-cli' });
+    it('which CLI asks changes nothing', async () => {
+      const a = await decided({}, { orchestratorCli: 'codex-cli' });
       _resetHelperRoutingForTesting();
-      const b = await decided({}, { orchestratorId: 'two', orchestratorCli: 'claude-code' });
+      const b = await decided({}, { orchestratorCli: 'claude-code' });
       expect(a.provider).toBe(b.provider);
     });
 
-    it('equal readings take turns across starts, whoever asks, once each decision commits', async () => {
+    it('equal readings take turns across starts, once each decision commits', async () => {
       const picks: string[] = [];
-      for (const orchestratorId of ['one', 'two', 'one', 'two']) {
-        const plan = await decided({}, { orchestratorId });
+      while (picks.length < 4) {
+        const plan = await decided();
         commitAutoDecision(plan.routing.decisionId!, `h-${picks.length}`);
         settleAutoDecision(plan.routing.decisionId!, 'spawn_failed');
         picks.push(plan.provider!);
@@ -2370,7 +2370,6 @@ describe('evaluateAutoHelperWake', () => {
       readAuto: async () => autoOn,
       getLoad: async () => ({}),
       withLock: (fn) => fn(),
-      orchestratorId: 'orch',
       orchestratorCli: 'claude-code',
       beforeCommit: async (next) => {
         committed.push(next);
@@ -2418,7 +2417,6 @@ describe('evaluateAutoHelperWake', () => {
       readAuto: async () => autoOn,
       getLoad: async () => ({}),
       withLock: (fn) => fn(),
-      orchestratorId: 'orch',
     });
     expect(result).toMatchObject({
       action: 'rerouted',
