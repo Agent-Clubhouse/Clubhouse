@@ -262,16 +262,11 @@ async function readSessionConfigTreeBlob(gitCwd: string, ref: string, repoRel: s
  * Refuses conflicted, symlink, non-regular, or oversized entries before reading.
  */
 async function readSessionConfigIndexBlob(gitCwd: string, repoRel: string): Promise<Buffer | null> {
-  let raw: string;
+  let entries: Awaited<ReturnType<typeof readIndexEntries>>;
   try {
-    raw = await gitExec(['ls-files', '--stage', '-z', '--', repoRel], gitCwd, undefined, 'diff', undefined, true);
+    entries = await readIndexEntries(gitCwd, repoRel);
   } catch {
     throw new SessionConfigRefusalError('session_config_git_read_failed', repoRel);
-  }
-  const entries: Array<{ mode: string; oid: string; stage: string }> = [];
-  for (const item of raw.split('\0').filter(Boolean)) {
-    const match = /^(\d+) ([0-9a-f]{40,64}) (\d+)\t([\s\S]+)$/.exec(item);
-    if (match && match[4] === repoRel) entries.push({ mode: match[1], oid: match[2], stage: match[3] });
   }
   if (entries.length === 0) return null;
   if (entries.length > 1 || entries[0].stage !== '0') {
@@ -639,6 +634,17 @@ function statusReadError(failure?: GitFailure): NonNullable<GitInfo['statusError
 
 const emptyGitInfo = (hasGit: boolean): GitInfo => ({ branch: '', branches: [], status: [], log: [], hasGit, ahead: 0, behind: 0, remote: '', stashCount: 0, hasConflicts: false });
 
+/** Entries of a `git log` printed as `%H|||%h|||%s|||%an|||%ar`. */
+function parseLogLines(raw: string): GitLogEntry[] {
+  return raw
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => {
+      const [hash, shortHash, subject, author, date] = line.split('|||');
+      return { hash, shortHash, subject, author, date };
+    });
+}
+
 async function readGitInfo(dirPath: string, pathPrefix?: string, coalesceReads = false): Promise<GitInfo> {
   if (pathPrefix) validatePathPrefix(pathPrefix);
   const probe = await probeGitRepo(dirPath, coalesceReads);
@@ -674,55 +680,22 @@ async function readGitInfo(dirPath: string, pathPrefix?: string, coalesceReads =
     .filter(Boolean);
 
   let hasConflicts = false;
-  const rawStatus: Array<{ entry: GitStatusFile; x: string; y: string; rel: string; origRel?: string }> = [];
-  for (const row of parseStatusZ(statusRaw)) {
-    const { x, y, path: filePath } = row;
-    let origPath = row.origPath;
-    const staged = x !== ' ' && x !== '?';
-    const statusCode = `${x}${y}`.trim();
-
-    if (pathPrefix) {
-      if (!matchesPathPrefix(filePath, pathPrefix)) continue;
-      if (origPath && !matchesPathPrefix(origPath, pathPrefix)) origPath = undefined;
-    }
-
-    rawStatus.push({
-      entry: { path: filePath, status: statusCode, staged, ...(origPath ? { origPath } : {}) },
-      x,
-      y,
-      rel: filePath,
-      origRel: origPath,
-    });
-  }
-
-  const hasSessionConfigStatus = rawStatus.some(
-    (row) => isSessionConfigPath(row.rel) || (row.origRel !== undefined && isSessionConfigPath(row.origRel)),
-  );
   const status: GitStatusFile[] = [];
-  if (hasSessionConfigStatus) {
-    const topRoot = await resolveRepoTopRoot(dirPath, 'status');
-    for (const row of rawStatus) {
-      if (isSessionConfigPath(row.rel) || (row.origRel !== undefined && isSessionConfigPath(row.origRel))) {
-        const keep = await classifyStatusSessionConfigRow(topRoot, row.x, row.y, row.entry.status, row.rel, row.origRel);
-        if (!keep) continue;
-      }
-      if (CONFLICT_CODES.has(row.entry.status)) hasConflicts = true;
-      status.push(row.entry);
+  let topRoot: string | undefined;
+  for (const { x, y, path: filePath, origPath: from } of parseStatusZ(statusRaw)) {
+    if (pathPrefix && !matchesPathPrefix(filePath, pathPrefix)) continue;
+    const origPath = pathPrefix && from && !matchesPathPrefix(from, pathPrefix) ? undefined : from;
+    const statusCode = `${x}${y}`.trim();
+    if (isSessionConfigPath(filePath) || (origPath !== undefined && isSessionConfigPath(origPath))) {
+      topRoot ??= await resolveRepoTopRoot(dirPath, 'status');
+      const keep = await classifyStatusSessionConfigRow(topRoot, x, y, statusCode, filePath, origPath);
+      if (!keep) continue;
     }
-  } else {
-    for (const row of rawStatus) {
-      if (CONFLICT_CODES.has(row.entry.status)) hasConflicts = true;
-      status.push(row.entry);
-    }
+    if (CONFLICT_CODES.has(statusCode)) hasConflicts = true;
+    status.push({ path: filePath, status: statusCode, staged: x !== ' ' && x !== '?', ...(origPath ? { origPath } : {}) });
   }
 
-  const log: GitLogEntry[] = logRaw
-    .split('\n')
-    .filter(Boolean)
-    .map((line) => {
-      const [hash, shortHash, subject, author, date] = line.split('|||');
-      return { hash, shortHash, subject, author, date };
-    });
+  const log = parseLogLines(logRaw);
 
   // Remote tracking info: the remote Push and Pull use (#4459).
   const remote = branch ? await chooseRemote(dirPath, remoteRaw, branch, 'status', coalesceReads).catch((): null => null) ?? '' : '';
@@ -1061,14 +1034,7 @@ export async function getLog(
     'other',
     !!pathPrefix,
   );
-  if (!raw) return [];
-  return raw
-    .split('\n')
-    .filter(Boolean)
-    .map((line) => {
-      const [hash, shortHash, subject, author, date] = line.split('|||');
-      return { hash, shortHash, subject, author, date };
-    });
+  return parseLogLines(raw);
 }
 
 /**
@@ -1245,10 +1211,6 @@ async function readWorktrees(dirPath: string): Promise<GitWorktreeEntry[]> {
 
 // ── Run diff stats (headless run monitor, #2033) ───────────────────────────
 
-/**
- * HEAD commit sha of the repository containing `dirPath`, or null when it is
- * not a repository or has no commits yet.
- */
 /** The checked-out branch, or null when there is none (not a repository, or a detached HEAD). */
 export async function getCurrentBranch(dirPath: string): Promise<string | null> {
   const head = await tryGitExec(['rev-parse', '--abbrev-ref', 'HEAD'], dirPath, 'status');
@@ -1284,6 +1246,10 @@ export async function readWorkTreeBranch(dirPath: string): Promise<string | null
   }
 }
 
+/**
+ * HEAD commit sha of the repository containing `dirPath`, or null when it is
+ * not a repository or has no commits yet.
+ */
 export async function getHeadSha(dirPath: string): Promise<string | null> {
   try {
     const sha = (await gitExec(['rev-parse', '--verify', 'HEAD'], dirPath, undefined, 'head_sha')).trim();
@@ -1584,10 +1550,10 @@ export function getBranchChanges(dirPath: string, base?: string, counts = false,
   // Each local graph must reach the raw-query follow-up queue; sharing an old
   // graph here would bypass the per-query freshness guarantee.
   if (coalesceReads) return readBranchChanges(dirPath, base, counts, pathPrefix, true);
-  const key = `${dirPath}\0${base ?? ''}\0${counts ? 1 : 0}\0${pathPrefix ?? ''}\0${coalesceReads ? 1 : 0}`;
+  const key = `${dirPath}\0${base ?? ''}\0${counts ? 1 : 0}\0${pathPrefix ?? ''}`;
   const running = branchInFlight.get(key);
   if (running) return running;
-  const run = readBranchChanges(dirPath, base, counts, pathPrefix, coalesceReads).finally(() => {
+  const run = readBranchChanges(dirPath, base, counts, pathPrefix, false).finally(() => {
     if (branchInFlight.get(key) === run) branchInFlight.delete(key);
   });
   branchInFlight.set(key, run);
@@ -1623,19 +1589,11 @@ async function readBranchChanges(dirPath: string, base: string | undefined, coun
       gitExec(['status', '--porcelain', '-z', '--untracked-files=all', ...scopeArgs], root, undefined, op, NUMSTAT_MAX_BUFFER, literal, coalesceReads).catch(() => ''),
     ]);
     out.ahead = Number(ahead) || 0;
-    const parts = dirty.split('\0');
     let uncommitted = 0;
-    for (let i = 0; i < parts.length; ) {
-      const entry = parts[i++];
-      if (!entry || !/^[ MTADRCU?!]{2} /.test(entry)) continue;
-      const x = entry[0];
-      const y = entry[1];
-      const statusCode = entry.slice(0, 2).trim();
-      const rel = entry.slice(3);
-      const origRel = (x === 'R' || x === 'C' || y === 'R' || y === 'C') ? parts[i++] : undefined;
+    for (const { x, y, path: rel, origPath: origRel } of parseStatusZ(dirty)) {
       if (pathPrefix && !matchesPathPrefix(rel, pathPrefix)) continue;
       if (isSessionConfigPath(rel) || (origRel !== undefined && isSessionConfigPath(origRel))) {
-        const keep = await classifyStatusSessionConfigRow(root, x, y, statusCode, rel, origRel);
+        const keep = await classifyStatusSessionConfigRow(root, x, y, `${x}${y}`.trim(), rel, origRel);
         if (!keep) continue;
       }
       uncommitted++;
