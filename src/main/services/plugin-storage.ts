@@ -8,6 +8,7 @@ import type {
   PluginStorageDeleteRequest,
   PluginStorageListRequest,
 } from '../../shared/plugin-types';
+import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 import { persist } from '../telemetry/persist';
 import { withCanvasWriteBarrier } from './canvas-write-barrier';
@@ -246,9 +247,7 @@ export async function readKey(req: PluginStorageReadRequest, options: PluginStor
   const error = primary.error ?? backup.error;
   if (error) {
     persist.recovery('plugin_kv', 'unreadable');
-    appLog('core:plugin-storage', 'warn', 'Plugin storage key is unreadable', {
-      meta: { pluginId: req.pluginId, key: req.key, error: error instanceof Error ? error.message : String(error) },
-    });
+    logFailure('core:plugin-storage', 'Plugin storage key is unreadable', error, { pluginId: req.pluginId, key: req.key });
     throw error;
   }
   return undefined;

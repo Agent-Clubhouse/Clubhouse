@@ -8,7 +8,6 @@
 import { every } from '../services/timing';
 import { randomBytes } from 'crypto';
 import { localSalt } from './local-salt';
-import * as os from 'os';
 import * as path from 'path';
 import { app } from 'electron';
 import * as logSettings from '../services/log-settings';
@@ -21,7 +20,7 @@ import { createLocalRecorder, type LocalRecorder } from './local-recorder';
 import { pruneLogDir, RETENTION_INTERVAL_MS } from './local-retention';
 import { readRecordedEvents, type RecordedEvent } from './local-record-reader';
 import type { EventName } from '../../shared/telemetry/attributes';
-import { createScrubber } from './scrubber';
+import { createScrubber, thisComputer } from './scrubber';
 import { newChromeEnabled } from '../window-chrome';
 import { enabledDestinations, getTelemetrySettings } from './settings';
 
@@ -139,12 +138,6 @@ function hashSalt(): Buffer {
 }
 
 function start(level: LocalTelemetryLevel, signals: boolean): void {
-  let username: string | undefined;
-  try {
-    username = os.userInfo().username;
-  } catch {
-    username = undefined;
-  }
   const now = new Date();
   recorder = createLocalRecorder({
     dir: getLogDir(),
@@ -154,7 +147,7 @@ function start(level: LocalTelemetryLevel, signals: boolean): void {
     signals,
     // A diag-only recorder hashes nothing, so it needs no saved salt (#2920).
     hashSalt: signals ? hashSalt() : randomBytes(32),
-    scrub: createScrubber({ homeDir: os.homedir(), username, hostname: os.hostname() }),
+    scrub: createScrubber(thisComputer()),
     session: { appVersion: app.getVersion(), platform: process.platform, arch: process.arch, uiChrome: newChromeEnabled() ? 'v2' : 'legacy' },
     onRotate: () => void runRetention(),
   });

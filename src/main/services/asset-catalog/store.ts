@@ -47,7 +47,7 @@ import {
 } from '../../../shared/asset-catalog-types';
 import { persist } from '../../telemetry/persist';
 import { getBaseDirPath } from '../base-dir';
-import { appLog } from '../log-service';
+import { logFailure } from '../log-failure';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { appendSettingsAudit, auditChanged, currentSettingsOrigin, withSettingsSurface } from '../settings-audit';
 import { canonicalHash } from './canonical-hash';
@@ -312,9 +312,7 @@ export function createAssetCatalogStore(options: AssetCatalogStoreOptions) {
       await auditChanged(scope, key, targetId);
     } catch (err) {
       // telemetry-exempt: the change it describes has happened, and the log says the record is missing
-      appLog('core:asset-catalog', 'warn', 'Could not record a committed catalog write', {
-        meta: { key, targetId, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:asset-catalog', 'Could not record a committed catalog write', err, { key, targetId });
     }
   }
 
@@ -414,9 +412,7 @@ export function createAssetCatalogStore(options: AssetCatalogStoreOptions) {
       await sweepUnlocked(index);
     } catch (err) {
       // telemetry-exempt: the write has committed; leftovers are unread and the next sweep gets them
-      appLog('core:asset-catalog', 'warn', 'Could not remove unreferenced catalog files', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:asset-catalog', 'Could not remove unreferenced catalog files', err);
     }
   }
 
