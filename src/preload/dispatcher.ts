@@ -83,6 +83,6 @@ export const dispatcher = {
       memoryPage: (page: string): Promise<InspectorMemoryPage> => ipcRenderer.invoke(IPC.DISPATCHER.INSPECT_MEMORY_PAGE, page),
       memoryAccess: (): Promise<InspectorMemoryAccess> => ipcRenderer.invoke(IPC.DISPATCHER.INSPECT_MEMORY_ACCESS),
       helpers: (): Promise<InspectorHelpers> => ipcRenderer.invoke(IPC.DISPATCHER.INSPECT_HELPERS),
-      },
+    },
   },
 };

@@ -53,10 +53,12 @@ Scribes run at once.
   come when it hangs. A paired computer doesn't report "no progress", so there the
   alert is for an agent that waits for an answer or a permission, and only when
   the Dispatcher is connected to it. The start result names each alert that
-  couldn't be set.
+  couldn't be set. The wake and the alerts count toward the Dispatcher's limit of
+  50 Actions: a Scribe with 20 targets and stall alerts uses 21.
 - **Its end.** At the end time, on `stop_scribe`, or when Scribe is turned off, its
   Actions and connections go first and then the helper. The service checks every
-  minute and when Clubhouse starts, and tries again whatever failed.
+  minute and when Clubhouse starts, and tries again whatever failed. One that
+  couldn't start is removed the same way.
 
 ## Notes
 

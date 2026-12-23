@@ -12,7 +12,7 @@
  * Scribe: it ends the ones whose time is up and tries again whatever failed.
  */
 import type { ActionInput } from '../../../shared/actions';
-import { CONNECTION_SWITCHES } from '../../../shared/connection-grants';
+import { activeAgentLinks, CONNECTION_SWITCHES } from '../../../shared/connection-grants';
 import { errorText } from '../../../shared/error-text';
 import {
   MAX_SCRIBE_DURATION_MINUTES, MAX_SCRIBES,
@@ -28,7 +28,8 @@ import * as agentSystem from '../agent-system';
 import * as annexIdentity from '../annex-identity';
 import { settleAgentDiffs } from '../app-event-sources';
 import { connectionEnd, forgetConnectionAgent } from '../connection-grants';
-import { updateAgentNetworkLinks } from '../connection-grants-store';
+import { agentInputReadiness } from '../clubhouse-mcp/tools/agent-lifecycle';
+import { getConnectionDirection, updateAgentNetworkLinks } from '../connection-grants-store';
 import { getDispatcherHelpersPath } from '../dispatcher/dispatcher-paths';
 import { dispatcherDisplayName, getDispatcherAgentId } from '../dispatcher/dispatcher-service';
 import { isHelperSpawning } from '../helper-activity';
@@ -111,6 +112,10 @@ function stallActions({ id, scribeRun: run }: ScribeRow): Array<ActionInput & { 
 
 // ── Making the app match a Scribe's row ─────────────────────────────────────
 
+/** Scribes that are to end but couldn't yet, with why: also one whose end couldn't be saved on its row. */
+const ending = new Map<string, string>();
+const isRunning = (row: DurableAgentConfig): row is ScribeRow => isLiveScribe(row) && !ending.has(row.id);
+
 /** The connections as last bound here; null when that may be out of date. */
 let bound: string | null = '';
 
@@ -126,9 +131,14 @@ async function linkRemote(row: ScribeRow, agents: readonly string[], action: 'ad
   if (!agents.length) return;
   const machineId = annexIdentity.getIdentity()?.fingerprint?.toLowerCase();
   if (!machineId) throw new ScribeError('This computer has no Annex identity, so it can’t reach agents on other computers.');
-  const pairs = agents.map((agentId) => ({ from: { agentId: row.id }, to: connectionEnd(agentId) }));
-  const off = CONNECTION_SWITCHES.map((s) => s.tool).filter((tool) => !SCRIBE_READ_TOOLS.includes(tool));
   const owner = { agentId: row.parentAgentId!, machineId, name: dispatcherDisplayName() };
+  // Only what isn't so yet: a person may have disconnected one, and a change that failed halfway is tried again.
+  const pairs = agents.map((agentId) => ({ from: { agentId: row.id }, to: connectionEnd(agentId) })).filter(({ from, to }) => {
+    const linked = activeAgentLinks(getConnectionDirection(from, to)).some((link) => link.agentId === owner.agentId && link.machineId === machineId);
+    return linked !== (action === 'add');
+  });
+  if (!pairs.length) return;
+  const off = CONNECTION_SWITCHES.map((s) => s.tool).filter((tool) => !SCRIBE_READ_TOOLS.includes(tool));
   if (action === 'add') await updateAgentNetworkLinks(pairs, owner, action, pairs.map(() => off));
   else await updateAgentNetworkLinks(pairs, owner, action);
   await rebuildPersistedBindings();
@@ -155,30 +165,43 @@ async function saveRun(row: DurableAgentConfig, scribeRun: ScribeRun): Promise<S
 
 /**
  * End a Scribe: first everything it can do, then the agent itself. Its notes
- * stay. False when its agent couldn't be removed yet; the next check does it.
+ * stay. One step that fails doesn't stop the others, but the agent is removed
+ * only once all of them worked. False until then; the next check tries again.
  */
 async function end(row: DurableAgentConfig, why: string): Promise<boolean> {
   const store = getDispatcherHelpersPath();
-  try {
-    if (actionsReady()) setDispatcherActions(actionsOf(row.id), []);
-    if (isLiveScribe(row)) await saveRun(row, { ...row.scribeRun, endsAt: Date.now() });
-    await forgetConnectionAgent(row.id);
-    bound = null;
-    await syncBindings();
-    if (isHelperSpawning(row.id)) return false;
-    if (agentSystem.isAgentRunning(row.id)) await agentSystem.killAgent(row.id, store);
-    const disposed = await agentConfig.disposeHelper(store, row.id, { force: true });
-    if (!disposed.ok) throw new Error(disposed.message);
-    appLog('core:scribe', 'info', 'A Scribe ended', { meta: { scribeId: row.id, why } });
-    return true;
-  } catch (err) {
-    // telemetry-exempt: logged; the next check tries again
-    warn('A Scribe could not be ended yet', row.id, err);
-    return false;
-  } finally {
-    checkSoon();
-    broadcastToAllWindows(IPC.SCRIBE.CHANGED);
+  let failed = false;
+  const step = async (run: () => unknown): Promise<void> => {
+    try { await run(); } catch (err) {
+      // telemetry-exempt: logged; the next check tries again
+      failed = true;
+      warn('A Scribe could not be ended yet', row.id, err);
+    }
+  };
+  ending.set(row.id, why);
+  await step(() => actionsReady() && setDispatcherActions(actionsOf(row.id), []));
+  await step(() => isLiveScribe(row) && saveRun(row, { ...row.scribeRun, endsAt: Date.now() }));
+  await step(() => forgetConnectionAgent(row.id));
+  bound = null;
+  await step(syncBindings);
+  // A start or wake in progress is cancelled, but may still finish: the next check sees whether it did.
+  const state = agentInputReadiness(row.id);
+  let busy = isHelperSpawning(row.id);
+  if (!busy && state !== 'sleeping') {
+    busy = state === 'starting';
+    await step(() => agentSystem.killAgent(row.id, store, undefined, 'user', { waitForExit: true, throwOnFailure: true }));
   }
+  if (!busy && !failed) {
+    await step(async () => {
+      const disposed = await agentConfig.disposeHelper(store, row.id, { force: true });
+      if (!disposed.ok) throw new Error(disposed.message);
+      ending.delete(row.id);
+      appLog('core:scribe', 'info', 'A Scribe ended', { meta: { scribeId: row.id, why } });
+    });
+  }
+  checkSoon();
+  broadcastToAllWindows(IPC.SCRIBE.CHANGED);
+  return !ending.has(row.id);
 }
 
 function checkSoon(at = Date.now() + CHECK_MS): void {
@@ -192,8 +215,8 @@ function check(options: { restoreActions?: boolean } = {}): Promise<void> {
       const live: ScribeRow[] = [];
       for (const row of await storedScribes()) {
         if (row.creation?.state === 'creating') { checkSoon(); continue; }
-        if (isScribeEnabled() && isLiveScribe(row)) live.push(row);
-        else await end(row, !row.scribeRun ? 'left from an earlier version' : isScribeEnabled() ? 'time is up' : 'Scribes are off');
+        if (isScribeEnabled() && isRunning(row)) live.push(row);
+        else await end(row, ending.get(row.id) ?? (!row.scribeRun ? 'left from an earlier version' : isScribeEnabled() ? 'time is up' : 'Scribes are off'));
       }
       if (actionsReady()) {
         for (const name of dispatcherActionNames(ACTIONS)) {
@@ -254,7 +277,7 @@ export function armScribe(scribeId: string): Promise<string[]> {
   return inOrder(async () => {
     const refusal = scribeStartRefusal();
     if (refusal) throw new ScribeError(refusal);
-    const live = (await storedScribes()).filter((row): row is ScribeRow => isLiveScribe(row));
+    const live = (await storedScribes()).filter(isRunning);
     const row = live.find(({ id }) => id === scribeId);
     if (!row) throw new ScribeError('it was removed while it was starting.');
     if (live.length > MAX_SCRIBES) throw new ScribeError(`at most ${MAX_SCRIBES} Scribes can run at once. Stop one first.`);
@@ -281,7 +304,7 @@ export function abandonScribe(scribeId: string): Promise<void> {
 /** A running Scribe of this caller's; without a caller (Settings), any. */
 async function runningScribe(scribeId: string, callerId?: string): Promise<ScribeRow> {
   const row = (await storedScribes()).find(({ id }) => id === scribeId);
-  if (!row || !isLiveScribe(row) || (callerId && row.parentAgentId !== callerId)) {
+  if (!row || !isRunning(row) || (callerId && row.parentAgentId !== callerId)) {
     throw new ScribeError(`No running Scribe has the id "${scribeId}". Call list_scribes to see them.`);
   }
   return row;
@@ -299,8 +322,13 @@ function changeScribe(callerId: string, scribeId: string, change: (run: ScribeRu
     await linkRemote(row, before.filter((id) => !next.remoteAgents.includes(id)), 'remove');
     await linkRemote(row, next.remoteAgents.filter((id) => !before.includes(id)), 'add');
     const saved = await saveRun(row, next);
-    const notes = setActions(saved);
     await syncBindings();
+    let notes: string[];
+    try { notes = setActions(saved); } catch (err) {
+      // telemetry-exempt: the caller gets it as the tool result
+      if (!(err instanceof ScribeError)) throw err;
+      throw new ScribeError(`The change was saved, but ${err.message}`);
+    }
     checkSoon(next.endsAt);
     broadcastToAllWindows(IPC.SCRIBE.CHANGED);
     return { scribe: describeScribe(saved), notes };
@@ -331,14 +359,14 @@ function describeScribe({ id, name, scribeRun: { startedAt, endsAt, ...watch } }
 }
 
 export async function listScribes() {
-  const live = (await storedScribes()).filter((row): row is ScribeRow => isLiveScribe(row));
+  const live = (await storedScribes()).filter(isRunning);
   return Promise.all(live.map(async (row) => ({
     ...describeScribe(row), notesFile: await existingScribeNotes(row.id).catch((): null => null),
   })));
 }
 
 export async function scribeOverview(): Promise<ScribeOverview> {
-  const live = (await storedScribes()).filter((row): row is ScribeRow => isLiveScribe(row));
+  const live = (await storedScribes()).filter(isRunning);
   return {
     enabled: isScribeEnabled(),
     scribes: await Promise.all(live.map(async ({ id, scribeRun }) => ({
@@ -362,5 +390,6 @@ export function startScribes(): () => void {
     checkTimer.clear();
     unregister();
     bound = '';
+    ending.clear();
   };
 }

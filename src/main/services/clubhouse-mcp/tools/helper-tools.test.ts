@@ -4556,6 +4556,47 @@ describe('starting a Scribe', () => {
     expect(mockSpawnAgent).not.toHaveBeenCalled();
   });
 
+  it('is removed when its task could not be saved, once its creation is over', async () => {
+    vi.mocked(agentConfigSetStartFields).mockRejectedValueOnce(new Error('disk full'));
+    const creation = controllableCreation();
+    const starting = startHelperWith('orch', args());
+    await created();
+    expect(mockAbandonScribe).not.toHaveBeenCalled();
+    creation.ready(ID);
+    const result = await starting;
+    expect(result.content[0].text).toBe("Could not save scribe-night's task: disk full");
+    expect(mockAbandonScribe).toHaveBeenCalledWith(ID);
+    expect(mockArmScribe).not.toHaveBeenCalled();
+    expect(mockSpawnAgent).not.toHaveBeenCalled();
+  });
+
+  it('is removed when its creation or its agent\'s start fails, and nobody is told to wake it', async () => {
+    mockAbandonScribe.mockImplementation(async (id) => { expect(hasActiveHelpers('orch')).toBe(false); expect(id).toBe(ID); });
+    const creation = controllableCreation();
+    const starting = startHelperWith('orch', args());
+    await created();
+    creation.fail(ID, 'no space');
+    await starting;
+    await _settleHelperStartsForTesting();
+    expect(mockArmScribe).not.toHaveBeenCalled();
+    expect(mockAbandonScribe).toHaveBeenCalledTimes(1);
+
+    agents.delete(ID);
+    mockStartDurableCreation.mockClear();
+    mockSpawnAgent.mockRejectedValueOnce(new Error('no login.'));
+    const second = controllableCreation();
+    const again = startHelperWith('orch', args());
+    await created();
+    second.ready(ID);
+    await again;
+    await _settleHelperStartsForTesting();
+    expect(mockArmScribe).toHaveBeenCalledTimes(1);
+    expect(mockAbandonScribe).toHaveBeenCalledTimes(2);
+    const told = sent.get('orch')?.join('\n') ?? '';
+    expect(told).toContain('failed to start: no login. It was removed. Start another with start_scribe.');
+    expect(told).not.toContain('wake_helper');
+  });
+
   it('stays on its CLI when it is woken: another one may have no read-only sandbox', async () => {
     const helper = addAgent({
       id: ID, parentAgentId: 'orch', scribe: true, orchestrator: 'codex-cli',

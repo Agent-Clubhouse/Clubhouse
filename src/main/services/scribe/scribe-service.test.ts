@@ -1,5 +1,10 @@
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import type { ActionInput } from '../../../shared/actions';
+import { activeAgentLinks } from '../../../shared/connection-grants';
 import type { ScribeRun, ScribeStart } from '../../../shared/scribe';
 import type { DurableAgentConfig } from '../../../shared/types';
 
@@ -15,7 +20,11 @@ const h = vi.hoisted(() => ({
   enabled: true,
   running: new Set<string>(),
   spawning: new Set<string>(),
+  waking: new Set<string>(),
   disposeFails: false,
+  saveFails: false,
+  killFails: false,
+  userData: '/nowhere',
   identity: { fingerprint: 'AA:BB' } as { fingerprint: string } | null,
   /** What happened, in order. */
   did: [] as string[],
@@ -29,6 +38,7 @@ const h = vi.hoisted(() => ({
 }));
 
 const rows = () => h.rows as DurableAgentConfig[];
+vi.mock('electron', () => ({ app: { getPath: () => h.userData } }));
 vi.mock('../actions', () => ({
   actionsReady: () => h.actionsReady,
   dispatcherActionNames: (prefix: string) => [...h.actions.keys()].filter((name) => name.startsWith(prefix)),
@@ -46,6 +56,7 @@ vi.mock('../actions', () => ({
 }));
 vi.mock('../agent-config', () => ({
   setHelperStartFields: async (_store: string, id: string, { scribeRun, guard }: { scribeRun: ScribeRun; guard: { parentAgentId?: string } }) => {
+    if (h.saveFails) throw new Error('disk full');
     const row = rows().find((r) => r.id === id);
     if (!row || row.parentAgentId !== guard.parentAgentId) return false;
     row.scribeRun = scribeRun;
@@ -59,8 +70,15 @@ vi.mock('../agent-config', () => ({
   },
 }));
 vi.mock('../agent-system', () => ({
-  isAgentRunning: (id: string) => h.running.has(id),
-  killAgent: async (id: string) => { h.did.push('kill'); h.running.delete(id); },
+  killAgent: async (id: string, _path: string, _cli: undefined, _trigger: string, options: object) => {
+    expect(options).toEqual({ waitForExit: true, throwOnFailure: true });
+    h.did.push('kill');
+    if (h.killFails) throw new Error('did not exit');
+    h.running.delete(id);
+  },
+}));
+vi.mock('../clubhouse-mcp/tools/agent-lifecycle', () => ({
+  agentInputReadiness: (id: string) => (h.waking.has(id) ? 'starting' : h.running.has(id) ? 'running' : 'sleeping'),
 }));
 vi.mock('../agent-grants-service', () => ({}));
 vi.mock('../project-store', () => ({}));
@@ -76,7 +94,8 @@ vi.mock('../connection-grants', async () => {
     forgetConnectionAgent: async () => { h.did.push('forget connections'); },
   };
 });
-vi.mock('../connection-grants-store', () => ({ updateAgentNetworkLinks: h.links }));
+vi.mock('../clubhouse-mcp/binding-manager', () => ({ bindingManager: { getBindingsForAgent: () => [] } }));
+vi.mock('../connection-grants-store', async (original) => ({ ...await original<typeof store>(), updateAgentNetworkLinks: h.links }));
 vi.mock('../dispatcher/dispatcher-paths', () => ({ getDispatcherHelpersPath: () => '/helpers' }));
 vi.mock('../dispatcher/dispatcher-service', () => ({ dispatcherDisplayName: () => 'Rosie', getDispatcherAgentId: () => 'disp' }));
 vi.mock('../helper-activity', () => ({ isHelperSpawning: (id: string) => h.spawning.has(id) }));
@@ -102,13 +121,16 @@ vi.mock('./scribe-watch', async (original) => {
 vi.mock('../helper-routing', () => ({ readHelperAuto: async () => ({ effective: true }) }));
 vi.mock('../clubhouse-mcp/tools/helper-tools', () => ({ startHelperWith: h.start }));
 
+import * as store from '../connection-grants-store';
+import { resetAllSettingsStoresForTests } from '../settings-store';
 import {
   abandonScribe, armScribe, extendScribe, listScribes, scribeInstructions, scribeOverview, startScribe, startScribes, stopScribe, switchScribes, updateScribe,
 } from './scribe-service';
 
 const MINUTE = 60_000;
 const NOW = Date.parse('2026-12-23T10:00:00Z');
-const REMOTE = `far@${'cc'.repeat(32)}`;
+const machine = (byte: string) => Array(16).fill(byte).join(':');
+const REMOTE = `far@${machine('cc')}`;
 const run = (over: Partial<ScribeRun> = {}): ScribeRun => ({
   title: 'Night', brief: 'Look for stalls', agentIds: ['lead'], projectIds: [], remoteAgents: [], wakeMinutes: 30, startedAt: NOW, endsAt: NOW + 60 * MINUTE, ...over,
 });
@@ -124,8 +146,8 @@ let stopService: (() => void) | undefined;
 beforeEach(async () => {
   vi.useFakeTimers();
   vi.setSystemTime(NOW);
-  Object.assign(h, { rows: [], actionsReady: true, enabled: true, disposeFails: false, identity: { fingerprint: 'AA:BB' }, did: [] });
-  for (const set of [h.actions, h.refuse, h.running, h.spawning]) set.clear();
+  Object.assign(h, { rows: [], actionsReady: true, enabled: true, disposeFails: false, saveFails: false, killFails: false, identity: { fingerprint: 'AA:BB' }, did: [] });
+  for (const set of [h.actions, h.refuse, h.running, h.spawning, h.waking]) set.clear();
   h.links.mockResolvedValue(undefined);
   h.register.mockReturnValue(vi.fn());
   h.start.mockResolvedValue({ content: [] });
@@ -134,7 +156,30 @@ beforeEach(async () => {
   await settle();
   for (const fn of [h.links, h.rebuild, h.register, h.start, h.log, h.broadcast, h.oldEnded]) fn.mockClear();
 });
-afterEach(() => { stopService?.(); stopService = undefined; vi.useRealTimers(); });
+afterEach(() => {
+  stopService?.();
+  stopService = undefined;
+  vi.useRealTimers();
+  if (h.userData !== '/nowhere') removeTestTempDirSync(h.userData);
+  h.userData = '/nowhere';
+  resetAllSettingsStoresForTests();
+});
+
+/** Use the real store of connections to other computers. Returns whether the Dispatcher's link from s1 is on. */
+async function realLinks(): Promise<(agent: string) => boolean> {
+  // The clock stays where it is, but the file needs real timers.
+  vi.useRealTimers();
+  vi.useFakeTimers({ toFake: ['Date'], now: NOW });
+  h.identity = { fingerprint: machine('AB') };
+  h.userData = fs.mkdtempSync(path.join(os.tmpdir(), 'scribe-links-'));
+  resetAllSettingsStoresForTests();
+  const real = await vi.importActual<typeof store>('../connection-grants-store');
+  h.links.mockImplementation(real.updateAgentNetworkLinks);
+  return (agent) => {
+    const [agentId, machineId] = agent.split('@');
+    return activeAgentLinks(real.getConnectionDirection({ agentId: 's1' }, { agentId, machineId })).length === 1;
+  };
+}
 
 /** Clubhouse starts, with these Scribes on disk. */
 async function boot(): Promise<void> {
@@ -188,12 +233,12 @@ describe('starting a Scribe', () => {
     addScribe('s1', { agentIds: [], remoteAgents: [REMOTE], stallMinutes: 20 });
     await armScribe('s1');
     const [pairs, owner, kind, off] = h.links.mock.calls[0];
-    expect(pairs).toEqual([{ from: { agentId: 's1' }, to: { agentId: 'far', machineId: 'cc'.repeat(32) } }]);
+    expect(pairs).toEqual([{ from: { agentId: 's1' }, to: { agentId: 'far', machineId: machine('cc') } }]);
     expect(owner).toEqual({ agentId: 'disp', machineId: 'aa:bb', name: 'Rosie' });
     expect(kind).toBe('add');
     expect([...off[0]].sort()).toEqual(['clear_agent', 'compact_agent', 'send_file', 'send_message', 'wake_agent']);
     // A paired computer reports waiting, not missing progress.
-    expect(action('Scribe s1 stall far@cccccccc')).toMatchObject({ trigger: { event: 'agent.waiting', source: { agentId: REMOTE } } });
+    expect(action('Scribe s1 stall far@cc:cc:cc')).toMatchObject({ trigger: { event: 'agent.waiting', source: { agentId: REMOTE } } });
   });
 
   it('says which alert could not be set, but doesn\'t run without a wake', async () => {
@@ -277,6 +322,48 @@ describe('the end of a Scribe', () => {
     expect(ids()).toEqual([]);
   });
 
+  it('cancels a wake in progress, but keeps the agent until that is over', async () => {
+    addScribe('s1');
+    h.waking.add('s1');
+    expect(await stopScribe('s1', 'disp')).toEqual({ removed: false });
+    expect(h.did).toEqual(['remove actions', 'forget connections', 'kill']);
+    expect(ids()).toEqual(['s1']);
+    // The wake got through after all.
+    h.waking.clear();
+    h.running.add('s1');
+    h.did = [];
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(h.did).toContain('kill');
+    expect(h.running.size).toBe(0);
+    expect(ids()).toEqual([]);
+  });
+
+  it('keeps an agent that didn\'t stop, and tries again', async () => {
+    addScribe('s1');
+    h.killFails = true;
+    expect(await stopScribe('s1', 'disp')).toEqual({ removed: false });
+    expect(ids()).toEqual(['s1']);
+    h.killFails = false;
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(ids()).toEqual([]);
+  });
+
+  it('stops the agent even when its end can\'t be saved, and never takes it for a running Scribe again', async () => {
+    addScribe('s1');
+    await boot();
+    h.saveFails = true;
+    expect(await stopScribe('s1', 'disp')).toEqual({ removed: false });
+    expect(h.did).toContain('kill');
+    expect(await listScribes()).toEqual([]);
+    await expect(updateScribe('disp', 's1', { title: 'x' })).rejects.toThrow('No running Scribe');
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(ids()).toEqual(['s1']);
+    expect(h.actions.size).toBe(0);
+    h.saveFails = false;
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(ids()).toEqual([]);
+  });
+
   it('comes for all of them when Scribes are turned off, and none starts until they are on again', async () => {
     addScribe('s1');
     addScribe('s2');
@@ -308,10 +395,44 @@ describe('changing a Scribe', () => {
   });
 
   it('disconnects a paired computer\'s agent it stops watching before it connects a new one', async () => {
-    const other = `new@${'dd'.repeat(32)}`;
+    const other = `new@${machine('dd')}`;
+    const linked = await realLinks();
     addScribe('s1', { remoteAgents: [REMOTE] });
+    await armScribe('s1');
+    h.links.mockClear();
     await updateScribe('disp', 's1', { remoteAgents: [other] });
     expect(h.links.mock.calls.map(([pairs, , kind]) => [kind, pairs[0].to.agentId])).toEqual([['remove', 'far'], ['add', 'new']]);
+    expect([linked(REMOTE), linked(other)]).toEqual([false, true]);
+  });
+
+  it('can stop watching an agent on a paired computer that a person disconnected', async () => {
+    const linked = await realLinks();
+    addScribe('s1', { remoteAgents: [REMOTE] });
+    await armScribe('s1');
+    await store.removeAgentNetworkSources({ agentId: 's1' }, { agentId: 'far', machineId: machine('cc') });
+    expect(linked(REMOTE)).toBe(false);
+    await updateScribe('disp', 's1', { remoteAgents: [] });
+    expect(rows()[0].scribeRun!.remoteAgents).toEqual([]);
+  });
+
+  it('works when it is tried again after the connections changed but the save failed', async () => {
+    const other = `new@${machine('dd')}`;
+    const linked = await realLinks();
+    addScribe('s1', { remoteAgents: [REMOTE] });
+    await armScribe('s1');
+    h.saveFails = true;
+    await expect(updateScribe('disp', 's1', { remoteAgents: [other] })).rejects.toThrow('disk full');
+    h.saveFails = false;
+    await updateScribe('disp', 's1', { remoteAgents: [other] });
+    expect(rows()[0].scribeRun!.remoteAgents).toEqual([other]);
+    expect([linked(REMOTE), linked(other)]).toEqual([false, true]);
+  });
+
+  it('says that the change was saved when only the wake was refused', async () => {
+    addScribe('s1');
+    h.refuse.set('Scribe s1 wake', 'No permission.');
+    await expect(updateScribe('disp', 's1', { title: 'Day' })).rejects.toThrow('The change was saved, but it could not be woken on a schedule. No permission.');
+    expect(rows()[0].scribeRun!.title).toBe('Day');
   });
 
   it('is not saved when a new agent on a paired computer can\'t be connected', async () => {

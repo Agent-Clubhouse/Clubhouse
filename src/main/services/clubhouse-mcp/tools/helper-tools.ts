@@ -516,7 +516,10 @@ async function finishHelperStart(
   requestedEffort: string | undefined,
   done: Promise<'ready' | 'failed' | 'cancelled'>,
   decisionId?: string,
+  scribe = false,
 ): Promise<void> {
+  // A Scribe that didn't start is removed below: left there, its schedule would start it after all.
+  const next = scribe ? 'It was removed. Start another with start_scribe.' : 'Its task is saved: wake_helper delivers it.';
   let taskTaken = false;
   // What became of an Auto decision. Anything that ends this without a spawn is a failure to start.
   let result: HelperSpawnResult = 'spawn_failed';
@@ -528,8 +531,7 @@ async function finishHelperStart(
     taskTaken = false;
     result = 'left_asleep';
     notifyOrchestrator(orchestrator.id,
-      `Helper "${helperName}" (${helperId}) is ready but was not started because ${reason}. ` +
-      'Its task is saved: wake_helper delivers it.');
+      `Helper "${helperName}" (${helperId}) is ready but was not started because ${reason}. ${next}`);
   };
   try {
     const outcome = await done;
@@ -632,7 +634,7 @@ async function finishHelperStart(
       meta: { orchestratorId: orchestrator.id, helperId, error: new LogRedactor([], [task]).text(reason) },
     });
     notifyOrchestrator(orchestrator.id,
-      `Helper "${helperName}" (${helperId}) was created but failed to start: ${reason} Its task is saved: wake_helper delivers it.`);
+      `Helper "${helperName}" (${helperId}) was created but failed to start: ${reason} ${next}`);
   } finally {
     clearHelperSpawning(helperId);
     captureHelperEval((store) => store.spawn(helperId, result));
@@ -641,6 +643,7 @@ async function finishHelperStart(
       settleAutoDecision(decisionId, result);
       recordHelperSpawnResult({ decisionId, helperId, result, ...(cooldownKind && { cooldownKind }) });
     }
+    if (scribe && result !== 'started') await (await import('../../scribe/scribe-service')).abandonScribe(helperId);
   }
 }
 
@@ -1046,6 +1049,15 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
       accessLevel: launch.access, decision,
     }));
     markHelperSpawning(helperId, orchestratorId);
+    /** Refuse a helper that was created but can't run. A Scribe is removed too: it would count as a running one. */
+    const giveUp = async (message: string): Promise<StartOutcome> => {
+      clearHelperSpawning(helperId); abandonDecision();
+      if (args.scribe) {
+        await done;
+        await (await import('../../scribe/scribe-service')).abandonScribe(helperId);
+      }
+      return refused(message);
+    };
     // Keep the pending task and requested access beside its main-only lineage before
     // worktree creation starts so concurrent human Access edits are never overwritten
     // later and a crash in between preserves both (#2227, #3000, #5260).
@@ -1062,27 +1074,23 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
       helperInputs = await bindLocalCausalInputs(orchestratorId, helperId, helperId, helperMission(orchestrator.name, task), causalInputs, true);
     } catch (err) {
       // telemetry-exempt: leave the helper asleep when its task provenance cannot be saved
-      clearHelperSpawning(helperId); abandonDecision();
       captureHelperEval((store) => store.spawn(helperId, 'creation_refused'));
-      return refused(`Could not save ${name}'s task: ${errorText(err)}`);
+      return giveUp(`Could not save ${name}'s task: ${errorText(err)}`);
     }
     // A Scribe starts only with its wake and its end in place, so none is ever left running without them.
     let scribeNotes: string[] = [];
     if (args.scribe) {
-      const scribes = await import('../../scribe/scribe-service');
       try {
-        if (await done === 'ready') scribeNotes = await scribes.armScribe(helperId);
+        if (await done === 'ready') scribeNotes = await (await import('../../scribe/scribe-service')).armScribe(helperId);
       } catch (err) {
         // telemetry-exempt: the refusal reaches the calling agent as the tool result
-        clearHelperSpawning(helperId); abandonDecision();
-        await scribes.abandonScribe(helperId);
-        return refused(`Could not start ${name}: ${errorText(err)}`);
+        return giveUp(`Could not start ${name}: ${errorText(err)}`);
       }
     }
     // The helper's row now counts it, and an Auto reservation names it, so it is counted once.
     commitAutoDecision(decision.decisionId, helperId);
     recordHelperDecision({ ...decision, helperId });
-    const background = withFederationInputs(helperInputs, () => finishHelperStart(homePath, target.path, orchestrator, helperId, name, task, access, plan?.effort, done, decision.decisionId))
+    const background = withFederationInputs(helperInputs, () => finishHelperStart(homePath, target.path, orchestrator, helperId, name, task, access, plan?.effort, done, decision.decisionId, !!args.scribe))
       .catch((err) => {
         appLog('core:mcp', 'error', 'start_helper: background start failed', { meta: { helperId, error: new LogRedactor([], [task]).text(errorText(err)) } });
       });
