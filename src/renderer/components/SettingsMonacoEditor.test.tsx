@@ -56,18 +56,17 @@ describe('SettingsMonacoEditor lazy loading', () => {
     expect(() => unmount()).not.toThrow();
   });
 
-  it('respects custom height prop', async () => {
+  it('has a fixed height', async () => {
     const { container } = render(
       <SettingsMonacoEditor
         value=""
         language="json"
         onChange={() => {}}
-        height="400px"
       />,
     );
 
     const wrapper = container.firstChild as HTMLElement;
-    expect(wrapper.style.height).toBe('400px');
+    expect(wrapper.style.height).toBe('240px');
 
     // Wait for async effects to settle to avoid act() warnings
     await waitFor(() => {

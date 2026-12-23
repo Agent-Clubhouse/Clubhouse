@@ -109,12 +109,12 @@ function TemplateGrants({ template, projectPath }: { template: Pick<ManagedTempl
 }
 
 /** The step's heading takes focus, so a screen reader hears the new page. */
-function StepHeader({ id, title, subtitle }: { id: string; title: string; subtitle: string }) {
+function StepHeader({ title, subtitle }: { title: string; subtitle: string }) {
   const ref = useRef<HTMLHeadingElement>(null);
   useEffect(() => { ref.current?.focus(); }, []);
   return (
     <div className="mb-[18px]">
-      <h1 id={id} ref={ref} tabIndex={-1} className="text-lg font-semibold text-ctp-text outline-none">{title}</h1>
+      <h1 id="new-agent-step-title" ref={ref} tabIndex={-1} className="text-lg font-semibold text-ctp-text outline-none">{title}</h1>
       <p className="mt-1 text-[13px] text-ctp-overlay1">{subtitle}</p>
     </div>
   );
@@ -149,7 +149,7 @@ export function TemplateStep({ name, projectName, projectPath, busy, error, onCr
   ];
   return (
     <div className="w-[680px] max-w-full mx-auto px-6 pt-12 pb-10 flex flex-col" data-testid="new-agent-templates">
-      <StepHeader id="new-agent-step-title" title="Start with template" subtitle={`${name} in ${projectName}. Create makes it now, or Customize to change its parts first.`} />
+      <StepHeader title="Start with template" subtitle={`${name} in ${projectName}. Create makes it now, or Customize to change its parts first.`} />
       {templates.error && <p role="alert" className="text-xs text-ctp-error">{templates.error}</p>}
       {!templates.value && !templates.error && <p className="text-[13px] text-ctp-overlay1">Loading…</p>}
       {templates.value && sections.map((s) => (
@@ -288,7 +288,7 @@ export function CopyStep({ name, onPick, onBack, onCancel }: {
   const { list } = useManagedAgents();
   return (
     <div className="w-[600px] max-w-full mx-auto px-6 pt-12 pb-10 flex flex-col" data-testid="new-agent-copy">
-      <StepHeader id="new-agent-step-title" title="Copy another agent" subtitle={`Opens the builder for ${name} with that agent's parts and settings. The agent you copy doesn't change.`} />
+      <StepHeader title="Copy another agent" subtitle={`Opens the builder for ${name} with that agent's parts and settings. The agent you copy doesn't change.`} />
       {!list && <p className="text-[13px] text-ctp-overlay1">Loading…</p>}
       {list && list.length === 0 && <p className="text-[13px] text-ctp-overlay1">No Clubhouse managed agents yet.</p>}
       {list && list.length > 0 && (
@@ -476,7 +476,7 @@ export function BuilderStep({ name, projectName, projectPath, seed, draft, onDra
   };
   return (
     <div className="w-[960px] max-w-full mx-auto px-6 pt-12 pb-10 flex flex-col" data-testid="new-agent-builder" onKeyDown={onKeyDown}>
-      <StepHeader id="new-agent-step-title" title={`Build ${name}`} subtitle={`${projectName} · ${seed.origin} · nothing runs until you create it`} />
+      <StepHeader title={`Build ${name}`} subtitle={`${projectName} · ${seed.origin} · nothing runs until you create it`} />
       <div className="mb-3">
         <Segmented<NewBuilderTab> label="Builder section" idPrefix={tabsId} value={tab} options={TABS} onChange={setTab} testIdPrefix="new-agent-builder-tab" />
       </div>

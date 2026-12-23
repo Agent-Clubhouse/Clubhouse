@@ -117,11 +117,9 @@ type TriggerProps = {
   onPointerDown?: (e: React.PointerEvent<HTMLElement>) => void;
 };
 
-export function Tooltip({ content, shortcut, shortcutAction, side = 'bottom', disabled, onlyWhenTruncated, children }: {
+export function Tooltip({ content, shortcutAction, side = 'bottom', disabled, onlyWhenTruncated, children }: {
   content: ReactNode;
-  /** A binding string like "Meta+Shift+P", shown formatted for the platform. */
-  shortcut?: string;
-  /** A keyboard shortcuts store action id; shows its current binding. Wins over `shortcut`. */
+  /** A keyboard shortcuts store action id; shows its current binding. */
   shortcutAction?: string;
   side?: TooltipSide;
   /** Render the child alone, with no tooltip. */
@@ -139,8 +137,7 @@ export function Tooltip({ content, shortcut, shortcutAction, side = 'bottom', di
   // After a click, stay closed until the pointer leaves.
   const suppressed = useRef(false);
 
-  const actionBinding = useKeyboardShortcutsStore((s) => (shortcutAction ? s.shortcuts[shortcutAction]?.currentBinding : undefined));
-  const binding = shortcutAction ? actionBinding : shortcut;
+  const binding = useKeyboardShortcutsStore((s) => (shortcutAction ? s.shortcuts[shortcutAction]?.currentBinding : undefined));
   const keys = binding ? formatShortcut(binding) : '';
 
   const clearTimer = () => { if (timer.current) { clearTimeout(timer.current); timer.current = null; } };
