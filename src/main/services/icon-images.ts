@@ -17,6 +17,7 @@ import { CHAT_MEDIA_MAX_PIXELS, mediaDimensions, sniffMediaType } from '../../sh
 import { ICON_SERVED_MAX_BYTES, ICON_SOURCE_MAX_BYTES, ICON_THUMBNAIL_PASSTHROUGH_BYTES, ICON_THUMBNAIL_PASSTHROUGH_SIZE, ICON_THUMBNAIL_SIZE } from '../../shared/icon-limits';
 import { logFailure } from './log-failure';
 import { appLog } from './log-service';
+import { isMissingFileError } from '../util/missing-file';
 
 /** The system thumbnailer gets this long: a stuck one must not hold up a snapshot. */
 const SYSTEM_THUMBNAIL_TIMEOUT_MS = 5000;
@@ -188,13 +189,8 @@ async function makeThumbnail(filePath: string, fileBytes: number): Promise<IconI
 export const ICON_TEMPORARILY_UNAVAILABLE = 'temporarily_unavailable';
 export type IconRead = IconImage | null | typeof ICON_TEMPORARILY_UNAVAILABLE;
 
-const isGone = (err: unknown): boolean => {
-  const code = (err as NodeJS.ErrnoException | undefined)?.code;
-  return code === 'ENOENT' || code === 'ENOTDIR';
-};
-
 function temporaryFailure(filePath: string, err: unknown): IconRead {
-  if (isGone(err)) return null;
+  if (isMissingFileError(err)) return null;
   // telemetry-exempt: logged; the caller keeps what's known, and the next read tries again
   logFailure('core:annex', 'Could not read an icon right now', err, { file: path.basename(filePath) });
   return ICON_TEMPORARILY_UNAVAILABLE;

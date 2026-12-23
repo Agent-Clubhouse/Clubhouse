@@ -28,6 +28,7 @@ import {
 } from '../../shared/canvas-persistence';
 import type { CanvasMembership, CanvasNavigationSnapshot, CanvasTargetIndex, PersistedCanvasWire } from '../../shared/canvas-index-types';
 import { errorText } from '../../shared/error-text';
+import { isMissingFileError } from '../util/missing-file';
 
 const CANVAS_PLUGIN_ID = 'canvas';
 const KEY_INSTANCES = 'canvas-instances';
@@ -67,11 +68,6 @@ export function globalCanvasKvDir(): string {
 
 export function projectCanvasKvDir(projectPath: string): string {
   return path.join(projectPath, '.clubhouse', 'plugin-data-local', CANVAS_PLUGIN_ID, 'kv');
-}
-
-function isMissingFileError(err: unknown): boolean {
-  const code = (err as NodeJS.ErrnoException | null)?.code;
-  return code === 'ENOENT' || code === 'ENOTDIR';
 }
 
 async function missingFileParentProblem(file: string): Promise<string | undefined> {

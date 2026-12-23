@@ -76,6 +76,7 @@ import { writeAgentIconFile } from './agent-icon-files';
 import { projectIdentity, reassignForeignAgentIds, syncAgentIdClaims, copyIconsForReassignedAgents, agentIdOwners, isSameProject, generateDurableId, projectKey } from './agent-ids';
 import { clubhouseDir, isInsideDispatcherHelpersDir, resolveAgentWorktreePath, agentsDir, type WorktreePlan, assertControllerHelperStore, planControllerHelperWorktree, planDurableWorktree } from './agent-worktree-plan';
 import { listenerSet } from '../util/listener-set';
+import { isMissingFileError } from '../util/missing-file';
 import { inNamedOrder } from '../../shared/named-order';
 export { resolveAgentWorktreePath, branchFromProblem } from './agent-worktree-plan';
 export { projectKey, isSameProject } from './agent-ids';
@@ -427,11 +428,6 @@ function deduplicateAgents(agents: DurableAgentConfig[]): { agents: DurableAgent
 function isAgentRecord(value: unknown): value is DurableAgentConfig {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     && typeof (value as { id?: unknown }).id === 'string' && (value as { id: string }).id.length > 0;
-}
-
-function isMissingFileError(err: unknown): boolean {
-  const code = (err as NodeJS.ErrnoException | null)?.code;
-  return code === 'ENOENT' || code === 'ENOTDIR';
 }
 
 const readTextFile = (file: string): Promise<string> => fsp.readFile(file, 'utf-8');

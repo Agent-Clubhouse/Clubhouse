@@ -65,15 +65,11 @@ export async function discoverCommunityPlugins(): Promise<DiscoveredPlugin[]> {
       try {
         const raw = await fsp.readFile(manifestPath, 'utf-8');
         const manifest = JSON.parse(raw) as PluginManifest;
-        const pluginDir = path.join(pluginsDir, dir.name);
-        const fromMarketplace = await pathExists(path.join(pluginDir, '.marketplace'));
+        const pluginPath = path.join(pluginsDir, dir.name);
+        const fromMarketplace = await pathExists(path.join(pluginPath, '.marketplace'));
         // Discovery is read-only. Only the registry may validate and admit a
         // manifest under its safe-mode/external-plugin policy (#1682).
-        results.push({
-          manifest,
-          pluginPath: pluginDir,
-          fromMarketplace,
-        });
+        results.push({ manifest, pluginPath, fromMarketplace });
       } catch {
         // Invalid manifest, skip
       }
@@ -233,8 +229,7 @@ export async function cleanupProjectPluginInjections(pluginId: string, projectPa
  * - Permission rule comments tagged with the plugin's comment tag
  */
 export async function listOrphanedPluginIds(projectPath: string, knownPluginIds: string[]): Promise<string[]> {
-  const orphans = new Set<string>();
-  const known = new Set(knownPluginIds);
+  const found = new Set<string>();
 
   // Check _agentconfig:xxx storage directories — these track injection metadata
   const pluginDataDir = path.join(projectPath, '.clubhouse', 'plugin-data');
@@ -242,10 +237,7 @@ export async function listOrphanedPluginIds(projectPath: string, knownPluginIds:
     const entries = await fsp.readdir(pluginDataDir, { withFileTypes: true });
     for (const entry of entries) {
       if (entry.isDirectory() && entry.name.startsWith('_agentconfig:')) {
-        const pluginId = entry.name.slice('_agentconfig:'.length);
-        if (!known.has(pluginId)) {
-          orphans.add(pluginId);
-        }
+        found.add(entry.name.slice('_agentconfig:'.length));
       }
     }
   } catch { /* directory may not exist */ }
@@ -255,10 +247,7 @@ export async function listOrphanedPluginIds(projectPath: string, knownPluginIds:
     const defaults = await agentSettings.readProjectAgentDefaults(projectPath);
     if (defaults.instructions) {
       const matches = defaults.instructions.matchAll(/<!-- plugin:([^:]+):start -->/g);
-      for (const match of matches) {
-        const pluginId = match[1];
-        if (!known.has(pluginId)) orphans.add(pluginId);
-      }
+      for (const match of matches) found.add(match[1]);
     }
 
     // Check permission rule comments
@@ -268,12 +257,10 @@ export async function listOrphanedPluginIds(projectPath: string, knownPluginIds:
     ];
     for (const rule of allRules) {
       const permMatch = rule.match(/\/\* plugin:([^ ]+) \*\//);
-      if (permMatch) {
-        const pluginId = permMatch[1];
-        if (!known.has(pluginId)) orphans.add(pluginId);
-      }
+      if (permMatch) found.add(permMatch[1]);
     }
   } catch { /* Best-effort */ }
 
-  return Array.from(orphans);
+  const known = new Set(knownPluginIds);
+  return [...found].filter((pluginId) => !known.has(pluginId));
 }

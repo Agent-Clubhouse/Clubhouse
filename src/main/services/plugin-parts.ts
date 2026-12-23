@@ -19,6 +19,8 @@ import type { ManagedMcpContent, ManagedPartContent } from '../../shared/managed
 import type { CatalogEntry } from '../../shared/asset-catalog-types';
 import { updateProjectAgentDefaults } from './agent-settings-service';
 import { appLog } from './log-service';
+import { logFailure } from './log-failure';
+import { keyedSerialQueue } from '../util/serial-queue';
 import { list as listProjects } from './project-store';
 import { isSameProject } from './agent-config';
 import { managedAgents } from './managed-agents';
@@ -99,13 +101,7 @@ export function withoutLegacyServers(current: ProjectAgentDefaults, pluginId: st
 }
 
 /** Plugin writes are queued per plugin and project, so two at once can't make two parts. */
-const queues = new Map<string, Promise<unknown>>();
-function queued<T>(pluginId: string, projectPath: string, fn: () => Promise<T>): Promise<T> {
-  const key = `${pluginId}\0${path.resolve(projectPath)}`;
-  const run = (queues.get(key) ?? Promise.resolve()).then(fn, fn);
-  queues.set(key, run.catch((): undefined => undefined));
-  return run;
-}
+const queued = keyedSerialQueue();
 
 async function mcpContent(serverKey: string, raw: unknown, notes: string[]): Promise<ManagedMcpContent | null> {
   const { def, dropped } = envAsNames(raw);
@@ -174,7 +170,7 @@ async function putPart(
  * in the project's legacy defaults for the same thing.
  */
 export function setPluginManagedParts(projectPath: string, pluginId: string, update: PluginManagedPartsUpdate): Promise<PluginManagedPartsResult> {
-  return queued(pluginId, projectPath, async () => {
+  return queued(`${pluginId}\0${path.resolve(projectPath)}`, async () => {
     const proj = await project(projectPath);
     const existing = await partsOf(pluginId, proj.id);
     const notes: string[] = [];
@@ -255,6 +251,6 @@ export async function removeAllPluginManagedParts(projectPath: string, pluginId:
     await setPluginManagedParts(projectPath, pluginId, { instructions: null, mcpServers: null });
   } catch (err) {
     // telemetry-exempt: uninstall cleanup is best effort, as the rest of it is
-    appLog(LOG_NS, 'warn', 'Could not remove a plugin\'s parts', { meta: { pluginId, error: err instanceof Error ? err.message : String(err) } });
+    logFailure(LOG_NS, 'Could not remove a plugin\'s parts', err, { pluginId });
   }
 }
