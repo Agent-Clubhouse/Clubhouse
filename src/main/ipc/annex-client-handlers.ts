@@ -95,7 +95,7 @@ async function whileWindowIsOpen<T>(event: Electron.IpcMainInvokeEvent, refusal:
   const current = () => {
     if (controller.signal.aborted || !BrowserWindow.fromWebContents(event.sender) || !frame || frame !== event.sender.mainFrame) throw new Error(refusal);
   };
-  current();
+  assertHumanWindow(event, refusal);
   const retire = () => controller.abort();
   event.sender.once('destroyed', retire);
   try { return await run(controller.signal, current); }
