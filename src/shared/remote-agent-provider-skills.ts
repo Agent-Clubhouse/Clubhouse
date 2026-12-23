@@ -1,6 +1,6 @@
 import type { HostOperationAdmission, HostOperationReceipt } from './remote-host-operation';
-import { isRecord } from './records';
-import { agentFileContract, isAgentFileSource, isAgentFileTarget, isBoundedText, isNamedAgentFileTarget, onlyKeys, sameAgentFileTarget,
+import { isRecord, onlyKeys } from './records';
+import { agentFileContract, isAgentFileSource, isAgentFileTarget, isBoundedText, isNamedAgentFileTarget, sameAgentFileTarget,
   type AgentFileChange, type AgentFileSource, type AgentFileSummary, type AgentFileTarget, type AgentFileView } from './remote-agent-file';
 
 /** Full ordinary existing SKILL.md only. */

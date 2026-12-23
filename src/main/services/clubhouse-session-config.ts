@@ -25,7 +25,7 @@ import {
 import { isCopilotClubhouseHookEntry } from '../orchestrators/copilot-hooks-document';
 import { isClubhouseHookCommand } from './clubhouse-owned-files';
 import { ANTIGRAVITY_STATUS_HOOK_NAME } from '../../shared/providers/antigravity';
-import { isRecord } from '../../shared/records';
+import { isRecord, onlyKeys } from '../../shared/records';
 
 /**
  * Worktree-relative paths (POSIX separators) where providers let Clubhouse
@@ -196,10 +196,6 @@ function isPlainTable(value: unknown): value is TomlTable {
   return proto === Object.prototype || proto === null;
 }
 
-function hasOnlyKeys(obj: Record<string, unknown>, allowed: readonly string[]): boolean {
-  return Object.keys(obj).every((key) => allowed.includes(key));
-}
-
 function stripSurroundingQuotes(raw: string): string {
   const trimmed = raw.trim();
   if (trimmed.length >= 2) {
@@ -305,21 +301,21 @@ function isStrictClubhouseHookEntry(entry: unknown): boolean {
   if (kind !== 'command') return false;
 
   if ('bash' in entry) {
-    return hasOnlyKeys(entry, ['type', 'bash', 'timeoutSec'])
+    return onlyKeys(entry, ['type', 'bash', 'timeoutSec'])
       && typeof entry.bash === 'string'
       && isStrictHookCommand(entry.bash);
   }
   if ('powershell' in entry) {
-    return hasOnlyKeys(entry, ['type', 'powershell', 'timeoutSec'])
+    return onlyKeys(entry, ['type', 'powershell', 'timeoutSec'])
       && typeof entry.powershell === 'string'
       && isStrictPowerShellHookCommand(entry.powershell);
   }
   if ('exec' in entry) {
-    return hasOnlyKeys(entry, ['type', 'exec', 'args', 'timeoutSec'])
+    return onlyKeys(entry, ['type', 'exec', 'args', 'timeoutSec'])
       && typeof entry.exec === 'string'
       && isStrictExecHook(entry.exec, entry.args);
   }
-  return hasOnlyKeys(entry, ['type', 'command', 'async', 'timeout'])
+  return onlyKeys(entry, ['type', 'command', 'async', 'timeout'])
     && typeof entry.command === 'string'
     && isStrictHookCommand(entry.command);
 }
@@ -403,7 +399,7 @@ function stripHooksMapStrict(hooksMap: Record<string, unknown>): HookStripOutcom
         eventRemovedAny = true;
         removedAny = true;
         const onlyAppGroup = userHooks.length === 0
-          && hasOnlyKeys(entry, ['hooks', 'matcher'])
+          && onlyKeys(entry, ['hooks', 'matcher'])
           && (entry.matcher === undefined || entry.matcher === '' || entry.matcher === '*');
         if (!onlyAppGroup) {
           kept.push({ ...entry, hooks: userHooks });

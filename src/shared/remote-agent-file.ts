@@ -4,7 +4,7 @@
  * servers each add their own text rule.
  */
 import { isHostOperationAdmission, isHostOperationReceipt, isRevision, type HostOperationAdmission, type HostOperationReceipt } from './remote-host-operation';
-import { isRecord } from './records';
+import { isRecord, onlyKeys } from './records';
 
 export interface AgentFileTarget { projectId: string; agentId: string }
 export interface AgentFileSource {
@@ -23,7 +23,6 @@ export interface AgentFileChange<Target> { target: Target; revision: string; con
 /** Repeats the complete proposed text for review. A receipt never does. */
 export type AgentFileSummary<Source> = Source & { content: string };
 
-export const onlyKeys = (value: Record<string, unknown>, allowed: readonly string[]): boolean => Object.keys(value).every(key => allowed.includes(key));
 const isId = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,200}$/.test(value);
 const isAgentWith = (value: unknown, extra: readonly string[]): value is AgentFileTarget => isRecord(value)
   && onlyKeys(value, ['projectId', 'agentId', ...extra]) && isId(value.projectId) && isId(value.agentId) && value.projectId !== 'dispatcher';

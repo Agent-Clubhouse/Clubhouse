@@ -56,7 +56,7 @@ import {
   CLUBHOUSE_FALLBACK_PORT_ENV,
   getBridgeScriptPath,
 } from './clubhouse-mcp/injection';
-import { isRecord } from '../../shared/records';
+import { isRecord, onlyKeys } from '../../shared/records';
 
 /**
  * Worktree-relative paths (git's `/` separators) of every config file a
@@ -130,10 +130,6 @@ export function isClubhouseHookCommand(command: unknown): boolean {
   return typeof command === 'string' && CLUBHOUSE_HOOK_COMMANDS.some((re) => re.test(command));
 }
 
-function hasOnlyKeys(obj: Record<string, unknown>, allowed: readonly string[]): boolean {
-  return Object.keys(obj).every((k) => allowed.includes(k));
-}
-
 /**
  * One hook exactly as a provider's writeHooksConfig writes it: Claude Code and
  * Codex `{ type, command, async?, timeout }`, Copilot `{ type, bash, timeoutSec }`.
@@ -141,9 +137,9 @@ function hasOnlyKeys(obj: Record<string, unknown>, allowed: readonly string[]): 
 export function isStrictClubhouseHook(hook: unknown): boolean {
   if (!isRecord(hook) || hook.type !== 'command') return false;
   if ('bash' in hook) {
-    return hasOnlyKeys(hook, ['type', 'bash', 'timeoutSec']) && isClubhouseHookCommand(hook.bash);
+    return onlyKeys(hook, ['type', 'bash', 'timeoutSec']) && isClubhouseHookCommand(hook.bash);
   }
-  return hasOnlyKeys(hook, ['type', 'command', 'async', 'timeout']) && isClubhouseHookCommand(hook.command);
+  return onlyKeys(hook, ['type', 'command', 'async', 'timeout']) && isClubhouseHookCommand(hook.command);
 }
 
 /**
@@ -164,7 +160,7 @@ export function stripClubhouseHooksStrict(settings: Record<string, unknown>): Re
       if (isRecord(entry) && Array.isArray(entry.hooks)) {
         const userHooks = entry.hooks.filter((h) => !isStrictClubhouseHook(h));
         const onlyOurs = userHooks.length === 0
-          && hasOnlyKeys(entry, ['hooks', 'matcher'])
+          && onlyKeys(entry, ['hooks', 'matcher'])
           && (entry.matcher === undefined || entry.matcher === '');
         if (onlyOurs) continue;
         kept.push(userHooks.length === entry.hooks.length ? entry : { ...entry, hooks: userHooks });
@@ -190,12 +186,12 @@ function isBridgeEnvVars(value: unknown): boolean {
 /** The bridge entry exactly as bridgeServerDef writes it, with buildClubhouseMcpDef's `type` or without. */
 export function isStrictClubhouseMcpEntry(entry: unknown): boolean {
   if (!isRecord(entry) || entry.command !== 'node') return false;
-  if (!hasOnlyKeys(entry, ['type', 'command', 'args', 'env', 'env_vars'])) return false;
+  if (!onlyKeys(entry, ['type', 'command', 'args', 'env', 'env_vars'])) return false;
   if (entry.type !== undefined && entry.type !== 'stdio') return false;
   const args = entry.args;
   if (!Array.isArray(args) || args.length !== 1 || args[0] !== getBridgeScriptPath()) return false;
   const env = entry.env;
-  if (!isRecord(env) || !hasOnlyKeys(env, [CLUBHOUSE_FALLBACK_PORT_ENV, CLUBHOUSE_FALLBACK_AGENT_ID_ENV])) return false;
+  if (!isRecord(env) || !onlyKeys(env, [CLUBHOUSE_FALLBACK_PORT_ENV, CLUBHOUSE_FALLBACK_AGENT_ID_ENV])) return false;
   const port = env[CLUBHOUSE_FALLBACK_PORT_ENV];
   const agentId = env[CLUBHOUSE_FALLBACK_AGENT_ID_ENV];
   if (typeof port !== 'string' || !PORT.test(port) || typeof agentId !== 'string' || !AGENT_ID.test(agentId)) return false;

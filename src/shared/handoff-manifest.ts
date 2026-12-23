@@ -1,4 +1,4 @@
-import { isRecord } from './records';
+import { isRecord, onlyKeys } from './records';
 export const HANDOFF_TRANSFER_DEFAULTS = {
   totalBytes: 1024 ** 3,
   perFileBytes: 256 * 1024 ** 2,
@@ -10,7 +10,6 @@ export const HANDOFF_PATH_MAX_CHARS = 1024;
 const MAX_PATTERNS = 100;
 const SHA256 = /^[0-9a-f]{64}$/;
 const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
-const keys = (value: Record<string, unknown>, allowed: string[]) => Object.keys(value).every((key) => allowed.includes(key));
 const integer = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 const hasControl = (value: string) => [...value].some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127);
@@ -89,7 +88,7 @@ export function isSafeHandoffPattern(value: unknown): value is string {
 }
 
 export function validateHandoffBounds(value: HandoffTransferBounds): HandoffTransferBounds {
-  requireValid(isRecord(value) && keys(value, ['totalBytes', 'perFileBytes', 'maxFiles'])
+  requireValid(isRecord(value) && onlyKeys(value, ['totalBytes', 'perFileBytes', 'maxFiles'])
     && integer(value.totalBytes) && value.totalBytes > 0 && value.totalBytes <= HANDOFF_TRANSFER_MAX_BYTES
     && integer(value.perFileBytes) && value.perFileBytes > 0 && value.perFileBytes <= value.totalBytes
     && integer(value.maxFiles) && value.maxFiles > 0 && value.maxFiles <= HANDOFF_TRANSFER_DEFAULTS.maxFiles);
@@ -120,17 +119,17 @@ const portableKey = (path: string) => path.normalize('NFC').toLowerCase();
 
 export function parseHandoffManifest(raw: unknown, limits: HandoffTransferBounds = HANDOFF_TRANSFER_DEFAULTS): HandoffWorktreeManifest {
   const bounds = validateHandoffBounds(limits);
-  requireValid(isRecord(raw) && keys(raw, ['v', 'repo', 'include', 'exclude', 'files', 'deletions', 'bundle', 'total_bytes', 'manifest_sha256'])
-    && raw.v === 1 && isRecord(raw.repo) && keys(raw.repo, ['remote', 'base', 'branch']) && validRemote(raw.repo.remote)
+  requireValid(isRecord(raw) && onlyKeys(raw, ['v', 'repo', 'include', 'exclude', 'files', 'deletions', 'bundle', 'total_bytes', 'manifest_sha256'])
+    && raw.v === 1 && isRecord(raw.repo) && onlyKeys(raw.repo, ['remote', 'base', 'branch']) && validRemote(raw.repo.remote)
     && typeof raw.repo.base === 'string' && COMMIT.test(raw.repo.base) && isSafeHandoffBranch(raw.repo.branch)
-    && isRecord(raw.include) && keys(raw.include, ['tracked_changes', 'untracked', 'ignored'])
+    && isRecord(raw.include) && onlyKeys(raw.include, ['tracked_changes', 'untracked', 'ignored'])
     && typeof raw.include.tracked_changes === 'boolean' && typeof raw.include.untracked === 'boolean'
     && Array.isArray(raw.files) && Array.isArray(raw.deletions) && raw.files.length + raw.deletions.length <= bounds.maxFiles
     && integer(raw.total_bytes) && raw.total_bytes <= bounds.totalBytes
     && typeof raw.manifest_sha256 === 'string' && SHA256.test(raw.manifest_sha256));
   let bundle: HandoffWorktreeManifest['bundle'];
   if (raw.bundle !== undefined) {
-    requireValid(isRecord(raw.bundle) && keys(raw.bundle, ['size', 'sha256']) && integer(raw.bundle.size) && raw.bundle.size > 0
+    requireValid(isRecord(raw.bundle) && onlyKeys(raw.bundle, ['size', 'sha256']) && integer(raw.bundle.size) && raw.bundle.size > 0
       && raw.bundle.size <= bounds.perFileBytes && typeof raw.bundle.sha256 === 'string' && SHA256.test(raw.bundle.sha256)
       && raw.files.length + raw.deletions.length + 1 <= bounds.maxFiles);
     bundle = { size: raw.bundle.size, sha256: raw.bundle.sha256 };
@@ -139,7 +138,7 @@ export function parseHandoffManifest(raw: unknown, limits: HandoffTransferBounds
   let total = bundle?.size ?? 0;
   const paths = new Set<string>();
   for (const file of raw.files) {
-    requireValid(isRecord(file) && keys(file, ['path', 'size', 'sha256', 'mode']) && isSafeHandoffPath(file.path)
+    requireValid(isRecord(file) && onlyKeys(file, ['path', 'size', 'sha256', 'mode']) && isSafeHandoffPath(file.path)
       && integer(file.size) && file.size <= bounds.perFileBytes && typeof file.sha256 === 'string' && SHA256.test(file.sha256)
       && (file.mode === '100644' || file.mode === '100755' || file.mode === '120000' && file.size > 0 && file.size <= 4096));
     const key = portableKey(file.path);
@@ -186,7 +185,6 @@ export function canonicalHandoffManifest(manifest: HandoffWorktreeManifest, boun
   }
   return canonical;
 }
-
 
 export function summarizeHandoffManifest(manifest: HandoffWorktreeManifest) {
   return { fileCount: manifest.files.length + manifest.deletions.length + (manifest.bundle ? 1 : 0), totalBytes: manifest.total_bytes, sha256: manifest.manifest_sha256 };

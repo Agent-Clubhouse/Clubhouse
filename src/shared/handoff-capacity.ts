@@ -1,6 +1,6 @@
 import { isMachineFingerprint } from './agent-address';
 import { CAPACITY_WIRE_ORDER, providerIdsWhere, type CapacityProviderId } from './providers/descriptors';
-import { isRecord } from './records';
+import { isRecord, onlyKeys } from './records';
 
 /** Descriptors with `capacityTracked`: what this machine samples and reports to peers that agreed to them. */
 export const CAPACITY_PROVIDERS: readonly CapacityProviderId[] = CAPACITY_WIRE_ORDER.filter((id) => providerIdsWhere((d) => d.capacityTracked).includes(id));
@@ -45,7 +45,6 @@ export interface OfflineHandoffCapacity {
 
 export type HandoffCapacity = OnlineHandoffCapacity | OfflineHandoffCapacity;
 
-const keys = (value: Record<string, unknown>, allowed: readonly string[]) => Object.keys(value).every((key) => allowed.includes(key));
 const integer = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 const availability = (value: unknown): value is ProviderCapacity => typeof value === 'string' && ['available', 'limited', 'unavailable', 'unknown'].includes(value);
 /**
@@ -88,11 +87,11 @@ export function parseHandoffCapacity(raw: unknown): HandoffCapacity {
     || (raw.lastSeen !== null && !integer(raw.lastSeen))) throw new Error('Invalid capacity response.');
   const lastSeen = integer(raw.lastSeen) ? raw.lastSeen : null;
   if (raw.online === false) {
-    if (!keys(raw, ['machine', 'online', 'lastSeen', 'accepting_handoffs']) || raw.accepting_handoffs !== false) throw new Error('Invalid capacity response.');
+    if (!onlyKeys(raw, ['machine', 'online', 'lastSeen', 'accepting_handoffs']) || raw.accepting_handoffs !== false) throw new Error('Invalid capacity response.');
     return { machine: raw.machine, online: false, lastSeen, accepting_handoffs: false };
   }
-  if (raw.online !== true || !keys(raw, ['machine', 'online', 'sampledAt', 'lastSeen', 'agents', 'load', 'disk', 'providers', 'accepting_handoffs'])
-    || !integer(raw.sampledAt) || !isRecord(raw.agents) || !keys(raw.agents, ['running', 'sleeping', 'idleDurable'])
+  if (raw.online !== true || !onlyKeys(raw, ['machine', 'online', 'sampledAt', 'lastSeen', 'agents', 'load', 'disk', 'providers', 'accepting_handoffs'])
+    || !integer(raw.sampledAt) || !isRecord(raw.agents) || !onlyKeys(raw.agents, ['running', 'sleeping', 'idleDurable'])
     || !integer(raw.agents.running) || !integer(raw.agents.sleeping) || !integer(raw.agents.idleDurable)
     || (raw.load !== 'low' && raw.load !== 'medium' && raw.load !== 'high')
     || (raw.disk !== 'ample' && raw.disk !== 'limited' && raw.disk !== 'low')
