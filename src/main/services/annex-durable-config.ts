@@ -65,7 +65,8 @@ function patchObject(raw: unknown, allowed: ReadonlySet<string>): Record<string,
 
 /** The sent value, where null clears what is saved. */
 function clearable<T>(value: unknown, valid: (value: unknown) => value is T): T | null {
-  if (value === null || valid(value)) return value;
+  if (value === null) return null;
+  if (valid(value)) return value;
   throw invalidUpdate();
 }
 
