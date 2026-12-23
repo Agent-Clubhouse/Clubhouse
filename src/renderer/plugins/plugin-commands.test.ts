@@ -49,6 +49,18 @@ describe('PluginCommandRegistry', () => {
     vi.restoreAllMocks();
   });
 
+  it('keeps a later registration of the same handler when an earlier one is disposed twice', () => {
+    const handler = vi.fn();
+    const first = pluginCommandRegistry.register('test.same', handler);
+    first.dispose();
+    const second = pluginCommandRegistry.register('test.same', handler);
+
+    first.dispose();
+    expect(pluginCommandRegistry.has('test.same')).toBe(true);
+    second.dispose();
+    expect(pluginCommandRegistry.has('test.same')).toBe(false);
+  });
+
   it('has() returns true for registered commands', () => {
     pluginCommandRegistry.register('test.exists', vi.fn());
     expect(pluginCommandRegistry.has('test.exists')).toBe(true);

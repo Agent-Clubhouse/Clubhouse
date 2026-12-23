@@ -128,11 +128,10 @@ export function activate(ctx: PluginContext, api: PluginAPI): void {
     api.context.mode === 'app' ? useAppCanvasStore : getProjectCanvasStore(api.context.projectId ?? null);
 
   // Wire up the canvas query provider so other plugins can query widgets via api.canvas.queryWidgets()
-  setCanvasQueryProvider((filter?: CanvasWidgetFilter) => {
+  ctx.subscriptions.push(setCanvasQueryProvider((filter?: CanvasWidgetFilter) => {
     const store = getStore();
     return store.getState().queryViews(filter);
-  });
-  ctx.subscriptions.push({ dispose: () => setCanvasQueryProvider(null) });
+  }));
   // A wire's saved tools changed in the connection store: update this window's canvas copies (D129).
   const offGrants = window.clubhouse.mcpBinding.onConnectionGrantsChanged?.((from, to, disabledTools) => {
     syncWireTools([useAppCanvasStore, ...getKnownProjectIds().map((id) => getProjectCanvasStore(id))], from, to, disabledTools);
@@ -154,7 +153,7 @@ export function activate(ctx: PluginContext, api: PluginAPI): void {
     'reset-viewport': (canvas) => canvas.setViewport({ panX: 0, panY: 0, zoom: 1 }),
   };
   for (const [id, run] of Object.entries(commands)) {
-    ctx.subscriptions.push(api.commands.register(id, () => run(getStore().getState())));
+    api.commands.register(id, () => run(getStore().getState()));
   }
 }
 

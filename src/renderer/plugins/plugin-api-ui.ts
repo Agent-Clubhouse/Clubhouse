@@ -72,7 +72,9 @@ export function createCommandsAPI(ctx: PluginContext): CommandsAPI {
   return {
     register(commandId: string, handler: (...args: unknown[]) => void | Promise<void>): Disposable {
       const fullId = `${ctx.pluginId}:${commandId}`;
-      return pluginCommandRegistry.register(fullId, handler);
+      const disposable = pluginCommandRegistry.register(fullId, handler);
+      ctx.subscriptions.push(disposable);
+      return disposable;
     },
     async execute(commandId: string, ...args: unknown[]): Promise<void> {
       // Try with plugin prefix first, then raw
@@ -100,12 +102,14 @@ export function createCommandsAPI(ctx: PluginContext): CommandsAPI {
         defaultBinding,
         options,
       );
-      return {
+      const disposable = {
         dispose: () => {
           cmdDisposable.dispose();
           hotkeyDisposable.dispose();
         },
       };
+      ctx.subscriptions.push(disposable);
+      return disposable;
     },
     getBinding(commandId: string): string | null {
       return pluginHotkeyRegistry.getBinding(ctx.pluginId, commandId);

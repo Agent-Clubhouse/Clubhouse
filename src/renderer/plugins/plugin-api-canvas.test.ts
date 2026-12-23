@@ -67,4 +67,15 @@ describe('createCanvasAPI', () => {
     expect(provider).toHaveBeenCalledWith(filter);
     expect(result).toEqual([{ id: 'widget-1', type: 'chart' }]);
   });
+
+  it('keeps a later provider when an earlier one is disposed', () => {
+    const first = setCanvasQueryProvider(() => []);
+    const second = setCanvasQueryProvider(() => [{ id: 'later' }] as never);
+    const api = createCanvasAPI(ctx, manifest);
+
+    first.dispose();
+    expect(api.queryWidgets()).toEqual([{ id: 'later' }]);
+    second.dispose();
+    expect(api.queryWidgets()).toEqual([]);
+  });
 });

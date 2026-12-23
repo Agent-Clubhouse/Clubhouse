@@ -55,9 +55,10 @@ type WidgetQueryProvider = (filter?: CanvasWidgetFilter) => CanvasWidgetHandle[]
 
 let queryProvider: WidgetQueryProvider | null = null;
 
-/** Called by the canvas plugin to set the active query provider. */
-export function setCanvasQueryProvider(provider: WidgetQueryProvider | null): void {
+/** Called by the canvas plugin to set the active query provider. Disposing clears it, unless another one was set since. */
+export function setCanvasQueryProvider(provider: WidgetQueryProvider | null): Disposable {
   queryProvider = provider;
+  return { dispose: () => { if (queryProvider === provider) queryProvider = null; } };
 }
 
 function queryCanvasWidgets(filter?: CanvasWidgetFilter): CanvasWidgetHandle[] {
