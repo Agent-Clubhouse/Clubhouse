@@ -47,6 +47,7 @@ import type { StartingSwitches } from '../../shared/connection-grants';
 import { appLog } from './log-service';
 import { trackOperation } from './main-stall-monitor';
 import type { ConnectionGuidanceSource } from '../../shared/connection-guidance';
+import { errorText } from '../../shared/error-text';
 
 /** 'plugin' is left out (#2082): no source persists plugin wires, and one that does is skipped. */
 const VALID_TARGET_KINDS: ReadonlySet<string> = new Set<BindingTargetKind>([
@@ -353,14 +354,23 @@ const startingThisRun = new Set<string>();
  */
 const claimedDuringRun = new Map<string, Set<string>>();
 
+/** `map`'s value for a source, made on first use. */
+function forSource<V>(map: Map<string, V>, sourceId: string, make: () => V): V {
+  let value = map.get(sourceId);
+  if (value === undefined) map.set(sourceId, value = make());
+  return value;
+}
+
 /** The pairs a pruning source owns, created on first use. */
-function ownedFor(sourceId: string): Map<string, { agentId: string; targetId: string }> {
-  let owned = ownedBySource.get(sourceId);
-  if (!owned) {
-    owned = new Map();
-    ownedBySource.set(sourceId, owned);
-  }
-  return owned;
+const ownedFor = (sourceId: string) => forSource(ownedBySource, sourceId, () => new Map());
+
+const isBound = (agentId: string, targetId: string): boolean =>
+  bindingManager.getBindingsForAgent(agentId).some((b) => b.targetId === targetId);
+
+/** What a collect or inspect returned, with the keys of the pairs it could not check. */
+function readCollected(collected: PersistedBinding[] | CollectedBindings): { bindings: PersistedBinding[]; unverified: Set<string> } {
+  if (Array.isArray(collected)) return { bindings: collected, unverified: new Set() };
+  return { bindings: collected.bindings, unverified: new Set(collected.unverified?.map((p) => pairKey(p.agentId, p.targetId))) };
 }
 
 /** The user drew or removed this pair: no pruning source may remove it now. */
@@ -377,21 +387,23 @@ export function consumeRestoredBinding(agentId: string, targetId: string): boole
   return restoredPairs.delete(pairKey(agentId, targetId));
 }
 
+function notifyUserChange(listeners: Set<BindingRemovedByUserListener>, failed: string, agentId: string, targetId: string): void {
+  for (const listener of [...listeners]) {
+    try {
+      listener(agentId, targetId);
+    } catch (err) {
+      // telemetry-exempt: logged; one listener failing must not stop the change or the others
+      appLog('core:mcp', 'warn', failed, { meta: { agentId, targetId, error: errorText(err) } });
+    }
+  }
+}
+
 /** The user removed this wire (renderer unbind): later rebuilds skip it. */
 export function markBindingRemovedByUser(agentId: string, targetId: string): void {
   removedByUser.add(pairKey(agentId, targetId));
   restoredPairs.delete(pairKey(agentId, targetId));
   releaseOwnership(pairKey(agentId, targetId));
-  for (const listener of [...removedByUserListeners]) {
-    try {
-      listener(agentId, targetId);
-    } catch (err) {
-      // telemetry-exempt: logged; one listener failing must not stop the removal or the others
-      appLog('core:mcp', 'warn', 'User-removal listener failed', {
-        meta: { agentId, targetId, error: err instanceof Error ? err.message : String(err) },
-      });
-    }
-  }
+  notifyUserChange(removedByUserListeners, 'User-removal listener failed', agentId, targetId);
 }
 
 export type BindingRemovedByUserListener = (agentId: string, targetId: string) => void;
@@ -433,16 +445,7 @@ export function clearBindingRemovedByUser(agentId: string, targetId: string): vo
   removedByUser.delete(pairKey(agentId, targetId));
   for (const entry of [...removedFromSource]) if (entry.endsWith(`\u0001${pairKey(agentId, targetId)}`)) removedFromSource.delete(entry);
   releaseOwnership(pairKey(agentId, targetId));
-  for (const listener of [...drawnByUserListeners]) {
-    try {
-      listener(agentId, targetId);
-    } catch (err) {
-      // telemetry-exempt: logged; one listener failing must not stop the bind or the others
-      appLog('core:mcp', 'warn', 'User-draw listener failed', {
-        meta: { agentId, targetId, error: err instanceof Error ? err.message : String(err) },
-      });
-    }
-  }
+  notifyUserChange(drawnByUserListeners, 'User-draw listener failed', agentId, targetId);
 }
 
 const drawnByUserListeners = new Set<BindingRemovedByUserListener>();
@@ -469,17 +472,12 @@ export function keepHeldBinding(agentId: string, targetId: string): boolean {
   const key = pairKey(agentId, targetId);
   // Only a binding main actually holds can be kept, and never one the user removed.
   if (removedByUser.has(key)) return false;
-  if (!bindingManager.getBindingsForAgent(agentId).some((b) => b.targetId === targetId)) return false;
+  if (!isBound(agentId, targetId)) return false;
   let held = false;
   for (const [sourceId, pairs] of heldBySource) {
     if (!pairs.has(key) || !sources.get(sourceId)?.prune) continue;
     held = true;
-    let owned = ownedBySource.get(sourceId);
-    if (!owned) {
-      owned = new Map();
-      ownedBySource.set(sourceId, owned);
-    }
-    owned.set(key, { agentId, targetId });
+    ownedFor(sourceId).set(key, { agentId, targetId });
   }
   return held;
 }
@@ -500,11 +498,8 @@ export async function collectSourcesByPair(options: { cachedOnly?: boolean } = {
   for (const source of [...sources.values()]) {
     if (source.readOnlyCollect && !options.cachedOnly) {
       try {
-        const collected = await source.collect();
-        const bindings = Array.isArray(collected) ? collected : collected.bindings;
-        const keys = new Set(bindings.map((b) => pairKey(b.agentId, b.targetId)));
-        if (!Array.isArray(collected)) for (const u of collected.unverified ?? []) keys.add(pairKey(u.agentId, u.targetId));
-        bySource.set(source.id, keys);
+        const { bindings, unverified } = readCollected(await source.collect());
+        bySource.set(source.id, new Set([...bindings.map((b) => pairKey(b.agentId, b.targetId)), ...unverified]));
       } catch {
         // telemetry-exempt: reported to the caller as a source that couldn't be read
         failed.push(source.id);
@@ -539,15 +534,10 @@ export async function inspectConnectionGuidance(agentId: string, targetId: strin
     let bindings: PersistedBinding[];
     if (source.inspect || source.readOnlyCollect) {
       try {
-        const collected = await (source.inspect ? source.inspect() : source.collect());
-        bindings = Array.isArray(collected) ? collected : collected.bindings;
-        inspectedGuidance.set(source, {
-          bindings: guidanceCopies(bindings),
-          unverified: new Set(Array.isArray(collected) ? [] : collected.unverified?.map((p) => pairKey(p.agentId, p.targetId))),
-        });
-        if (!Array.isArray(collected) && collected.unverified?.some((p) => pairKey(p.agentId, p.targetId) === key)) {
-          unreadable.push(source.id);
-        }
+        const collected = readCollected(await (source.inspect ? source.inspect() : source.collect()));
+        bindings = collected.bindings;
+        inspectedGuidance.set(source, { bindings: guidanceCopies(bindings), unverified: collected.unverified });
+        if (collected.unverified.has(key)) unreadable.push(source.id);
       } catch {
         // telemetry-exempt: returned as unreadable; guidance cannot be saved while ownership is uncertain
         unreadable.push(source.id);
@@ -618,10 +608,7 @@ export function listSoleOwnedPairs(sourceId: string): Array<{ agentId: string; t
   const out: Array<{ agentId: string; targetId: string }> = [];
   for (const [key, pair] of owned) {
     if (removedByUser.has(key)) continue;
-    let heldElsewhere = false;
-    for (const [otherId, pairs] of heldBySource) {
-      if (otherId !== sourceId && pairs.has(key)) { heldElsewhere = true; break; }
-    }
+    const heldElsewhere = [...heldBySource].some(([otherId, pairs]) => otherId !== sourceId && pairs.has(key));
     if (!heldElsewhere) out.push({ ...pair });
   }
   return out;
@@ -653,6 +640,18 @@ export function bindingSignature(binding: PersistedBinding): string {
   return [agentId, targetId, label, agentName ?? '', targetName ?? '', projectName ?? ''].join('\u0000');
 }
 
+/** Whether a source's binding names a pair, a label and a kind that can be bound. */
+function isBindable(binding: PersistedBinding): boolean {
+  return !!binding && !!binding.agentId && !!binding.targetId && !!binding.label && VALID_TARGET_KINDS.has(binding.targetKind);
+}
+
+const labelFields = ({ label, agentName, targetName, projectName }: PersistedBinding) => ({ label, agentName, targetName, projectName });
+
+/** Bind the pair; false when it was bound already. */
+function bindPair(binding: PersistedBinding): boolean {
+  return bindingManager.bind(binding.agentId, { targetId: binding.targetId, targetKind: binding.targetKind, ...labelFields(binding) });
+}
+
 /**
  * Bring an existing binding's label fields up to date with `binding` (a
  * renamed project or agent, #2561). Updated in place, never unbound and bound
@@ -660,12 +659,7 @@ export function bindingSignature(binding: PersistedBinding): string {
  * list through the binding manager's change listeners.
  */
 function relabelBinding(binding: PersistedBinding): void {
-  bindingManager.updateBinding(binding.agentId, binding.targetId, {
-    label: binding.label,
-    agentName: binding.agentName,
-    targetName: binding.targetName,
-    projectName: binding.projectName,
-  });
+  bindingManager.updateBinding(binding.agentId, binding.targetId, labelFields(binding));
 }
 
 /** A binding's fields for a starting list (#3214): what a source gives a connection it makes. */
@@ -683,23 +677,13 @@ function restoreStarting(binding: PersistedBinding): void {
  * and disabled tools; with `relabel` its label fields are brought up to date.
  */
 export function applyPersistedBinding(binding: PersistedBinding, options: { relabel?: boolean } = {}): ApplyOutcome {
-  if (!binding || !binding.agentId || !binding.targetId || !binding.label || !VALID_TARGET_KINDS.has(binding.targetKind)) {
-    return 'invalid';
-  }
+  if (!isBindable(binding)) return 'invalid';
   const key = pairKey(binding.agentId, binding.targetId);
   if (removedByUser.has(key)) return 'removed';
   // Recorded before bind: bind notifies listeners synchronously.
   const alreadyRestored = restoredPairs.has(key);
   restoredPairs.add(key);
-  const created = bindingManager.bind(binding.agentId, {
-    targetId: binding.targetId,
-    targetKind: binding.targetKind,
-    label: binding.label,
-    agentName: binding.agentName,
-    targetName: binding.targetName,
-    projectName: binding.projectName,
-  });
-  if (!created) {
+  if (!bindPair(binding)) {
     if (!alreadyRestored) restoredPairs.delete(key);
     if (options.relabel) relabelBinding(binding);
     // Another source bound it first (a canvas wire with no list): the starting list still applies where nothing is saved.
@@ -732,54 +716,29 @@ export function applyPersistedBinding(binding: PersistedBinding, options: { rela
  * already bound keeps its binding, with its label fields updated ('existing').
  */
 export function claimSourceBinding(sourceId: string, binding: PersistedBinding): 'created' | 'existing' | 'removed' | 'invalid' {
-  if (!binding || !binding.agentId || !binding.targetId || !binding.label || !VALID_TARGET_KINDS.has(binding.targetKind)) {
-    return 'invalid';
-  }
+  if (!isBindable(binding)) return 'invalid';
   const key = pairKey(binding.agentId, binding.targetId);
   if (removedByUser.has(key)) return 'removed';
   const source = sources.get(sourceId);
-  let guidance = guidanceBySource.get(sourceId);
-  if (!guidance) {
-    guidance = new Map();
-    guidanceBySource.set(sourceId, guidance);
-  }
-  guidance.set(key, [copyGuidance(binding)]);
+  forSource(guidanceBySource, sourceId, () => new Map()).set(key, [copyGuidance(binding)]);
   if (source) {
     guidanceSourceInstances.set(sourceId, source);
     inspectedGuidance.get(source)?.bindings.set(key, [copyGuidance(binding)]);
     inspectedGuidance.get(source)?.unverified.delete(key);
   }
   if (source?.prune) {
-    let held = heldBySource.get(sourceId);
-    if (!held) {
-      held = new Set();
-      heldBySource.set(sourceId, held);
-    }
-    held.add(key);
+    forSource(heldBySource, sourceId, () => new Set()).add(key);
     lastListedBySource.get(sourceId)?.add(key);
-    let claimed = claimedDuringRun.get(sourceId);
-    if (!claimed) {
-      claimed = new Set();
-      claimedDuringRun.set(sourceId, claimed);
-    }
-    claimed.add(key);
+    forSource(claimedDuringRun, sourceId, () => new Set()).add(key);
   }
-  const alreadyBound = bindingManager.getBindingsForAgent(binding.agentId).some((b) => b.targetId === binding.targetId);
-  if (alreadyBound) {
+  if (isBound(binding.agentId, binding.targetId)) {
     relabelBinding(binding);
     return 'existing';
   }
   // Not a restore: the lifecycle must announce this join. Only cleared for a
   // pair that is not bound, so a restore whose join is still pending stays silent.
   restoredPairs.delete(key);
-  bindingManager.bind(binding.agentId, {
-    targetId: binding.targetId,
-    targetKind: binding.targetKind,
-    label: binding.label,
-    agentName: binding.agentName,
-    targetName: binding.targetName,
-    projectName: binding.projectName,
-  });
+  bindPair(binding);
   if (source?.prune) ownedFor(sourceId).set(key, { agentId: binding.agentId, targetId: binding.targetId });
   return 'created';
 }
@@ -804,7 +763,7 @@ export function releaseSourceBinding(sourceId: string, agentId: string, targetId
   startingBySource.get(sourceId)?.delete(key);
   listlessBySource.get(sourceId)?.delete(key);
   claimedDuringRun.get(sourceId)?.delete(key);
-  const bound = bindingManager.getBindingsForAgent(agentId).some((b) => b.targetId === targetId);
+  const bound = isBound(agentId, targetId);
   const owned = ownedBySource.get(sourceId);
   if (!owned?.delete(key)) return bound ? 'kept' : 'absent';
   if (!bound) return 'absent';
@@ -833,18 +792,12 @@ async function rebuildSource(source: PersistedBindingSource): Promise<SourceRun>
   const result: SourceRebuildResult = { id: source.id, collected: 0, created: 0, existing: 0, removed: 0, invalid: 0 };
   if (source.prune) result.pruned = 0;
   let bindings: PersistedBinding[];
-  const unverified = new Set<string>();
+  let unverified = new Set<string>();
   try {
-    const collected = await source.collect();
-    if (Array.isArray(collected)) {
-      bindings = collected;
-    } else {
-      bindings = collected.bindings;
-      for (const pair of collected.unverified ?? []) unverified.add(pairKey(pair.agentId, pair.targetId));
-    }
+    ({ bindings, unverified } = readCollected(await source.collect()));
   } catch (err) {
     // telemetry-exempt: logged and returned in the rebuild result
-    result.error = err instanceof Error ? err.message : String(err);
+    result.error = errorText(err);
     appLog('core:mcp', 'warn', 'Persisted binding source failed; its bindings wait for the renderer', {
       meta: { source: source.id, error: result.error },
     });
@@ -856,11 +809,7 @@ async function rebuildSource(source: PersistedBindingSource): Promise<SourceRun>
   result.collected = bindings.length;
   inspectedGuidance.set(source, { bindings: guidanceCopies(bindings), unverified });
   const listed = new Set<string>();
-  let owned = ownedBySource.get(source.id);
-  if (source.prune && !owned) {
-    owned = new Map();
-    ownedBySource.set(source.id, owned);
-  }
+  const owned = source.prune ? ownedFor(source.id) : ownedBySource.get(source.id);
   const starting = new Map<string, StartingTools>();
   const listless = new Map<string, { agentId: string; targetId: string }>();
   for (const listedBinding of bindings) {
@@ -932,7 +881,7 @@ function pruneRuns(runs: SourceRun[]): void {
         continue;
       }
       restoredPairs.delete(key);
-      if (bindingManager.getBindingsForAgent(pair.agentId).some((b) => b.targetId === pair.targetId)) {
+      if (isBound(pair.agentId, pair.targetId)) {
         bindingManager.unbind(pair.agentId, pair.targetId);
         run.result.pruned = (run.result.pruned ?? 0) + 1;
       }
@@ -957,7 +906,7 @@ async function runRebuild(): Promise<RebuildResult> {
     } catch (err) {
       // telemetry-exempt: logged; one source's hook must not fail the rebuild
       appLog('core:mcp', 'warn', 'Persisted binding source afterRebuild failed', {
-        meta: { source: run.source.id, error: err instanceof Error ? err.message : String(err) },
+        meta: { source: run.source.id, error: errorText(err) },
       });
     }
   }
@@ -966,7 +915,7 @@ async function runRebuild(): Promise<RebuildResult> {
   } catch (error) {
     // telemetry-exempt: a failed instruction restore is logged without hiding rebuild results
     appLog('core:mcp', 'warn', 'Committed connection guidance could not be restored', {
-      meta: { error: error instanceof Error ? error.message : String(error) },
+      meta: { error: errorText(error) },
     });
   }
   const results = runs.map((run) => run.result);
