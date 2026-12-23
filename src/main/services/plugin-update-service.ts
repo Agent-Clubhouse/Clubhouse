@@ -35,7 +35,7 @@ const STARTUP_DELAY_MS = 60_000; // 1 minute after startup
 // State
 // ---------------------------------------------------------------------------
 
-let status: PluginUpdatesStatus = {
+const INITIAL_STATUS: PluginUpdatesStatus = {
   updates: [],
   incompatibleUpdates: [],
   checking: false,
@@ -43,6 +43,8 @@ let status: PluginUpdatesStatus = {
   updating: {},
   error: null,
 };
+
+let status = INITIAL_STATUS;
 
 let checkTimer: ReturnType<typeof every> | null = null;
 
@@ -90,6 +92,11 @@ async function getInstalledPlugins(): Promise<Map<string, { version: string; nam
 
 function broadcastStatus(): void {
   broadcastToAllWindows(IPC.MARKETPLACE.PLUGIN_UPDATES_CHANGED, { ...status });
+}
+
+function clearUpdating(pluginId: string): void {
+  const { [pluginId]: _, ...restUpdating } = status.updating;
+  status = { ...status, updating: restUpdating };
 }
 
 // ---------------------------------------------------------------------------
@@ -264,9 +271,7 @@ async function updatePluginNow(pluginId: string): Promise<PluginUpdateResult> {
     });
 
     if (!result.success) {
-      // Clean up updating state
-      const { [pluginId]: _, ...restUpdating } = status.updating;
-      status = { ...status, updating: restUpdating };
+      clearUpdating(pluginId);
       broadcastStatus();
       return { success: false, pluginId, error: result.error };
     }
@@ -275,18 +280,14 @@ async function updatePluginNow(pluginId: string): Promise<PluginUpdateResult> {
     pluginBroker.onPluginUpdated(pluginId);
     deactivateIsolatedPluginByPluginId(pluginId, 'updated');
 
-    // Mark as reloading (renderer will handle the hot-reload)
-    status = { ...status, updating: { ...status.updating, [pluginId]: 'reloading' } };
-
     // Remove from the updates list since it's now installed
     status = {
       ...status,
       updates: status.updates.filter((u) => u.pluginId !== pluginId),
     };
 
-    // Clear updating state
-    const { [pluginId]: __, ...finalUpdating } = status.updating;
-    status = { ...status, updating: finalUpdating };
+    // The renderer handles the hot-reload
+    clearUpdating(pluginId);
     broadcastStatus();
 
     appLog('marketplace:updates', 'info', `Plugin ${pluginId} updated to ${updateInfo.latestVersion}`);
@@ -296,8 +297,7 @@ async function updatePluginNow(pluginId: string): Promise<PluginUpdateResult> {
     const msg = err instanceof Error ? err.message : String(err);
     appLog('marketplace:updates', 'error', `Failed to update plugin ${pluginId}: ${msg}`);
 
-    const { [pluginId]: ___, ...errUpdating } = status.updating;
-    status = { ...status, updating: errUpdating };
+    clearUpdating(pluginId);
     broadcastStatus();
 
     return { success: false, pluginId, error: msg };
@@ -336,13 +336,6 @@ export function stopPeriodicPluginUpdateChecks(): void {
 
 /** @internal Reset state — exported for tests only. */
 export function _resetState(): void {
-  status = {
-    updates: [],
-    incompatibleUpdates: [],
-    checking: false,
-    lastCheck: null,
-    updating: {},
-    error: null,
-  };
+  status = INITIAL_STATUS;
   stopPeriodicPluginUpdateChecks();
 }
