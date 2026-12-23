@@ -4,10 +4,6 @@ import { useUIStore } from '../../stores/uiStore';
 import { usePluginStore } from '../../plugins/plugin-store';
 import { useProjectStore } from '../../stores/projectStore';
 
-vi.mock('../../plugins/plugin-context', () => ({
-  PluginAPIProvider: ({ children }: any) => <div>{children}</div>,
-}));
-
 vi.mock('../../plugins/plugin-api-factory', () => ({
   createPluginAPI: () => ({}),
 }));

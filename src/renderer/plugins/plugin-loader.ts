@@ -10,7 +10,6 @@ import { isPluginIsolationEnabled } from './isolation/gate';
 import { IsolatedPluginModuleError, pluginFrameHost } from './isolation/frame-host';
 import { installIsolatedHostBridge } from './isolation/host-forwarder';
 import { pluginHotkeyRegistry } from './plugin-hotkeys';
-import { removeStyles } from './plugin-styles';
 import { getBuiltinPlugins, getDefaultEnabledIds } from './builtin';
 import { preRegisterFromManifest } from './canvas-widget-registry';
 import { rendererLog } from './renderer-logger';
@@ -1006,9 +1005,7 @@ export async function deactivatePlugin(pluginId: string, projectId?: string, fen
     }
 
     await checkPluginEffect(fence);
-    // Clean up hotkeys and styles
     pluginHotkeyRegistry.clearPlugin(pluginId);
-    removeStyles(pluginId);
     if (entry?.source !== 'builtin') {
       store.removePluginModule(pluginId);
     }
