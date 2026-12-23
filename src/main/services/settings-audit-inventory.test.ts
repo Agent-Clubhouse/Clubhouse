@@ -108,7 +108,11 @@ describe('settings audit inventory', () => {
     expect(read('services/agent-settings-service.ts')).toContain("auditChanges('project', 'project.defaults'");
     expect(read('services/orchestration-policy.ts')).toContain('auditPolicyChange(audit, storedBefore, stored)');
     expect(read('services/helper-routing.ts')).toContain('auditPresetChanges(before, result, surface)');
-    expect(read('services/asset-catalog/store.ts')).toContain("auditCommitted('app', `assetCatalog.${entry.kind}.revision`, entry.id)");
+    // A saved revision is committed with its audit key, and every commit is audited as an app setting.
+    const catalog = read('services/asset-catalog/store.ts');
+    expect(catalog).toContain('commitEntry(index, updated, `assetCatalog.${entry.kind}.revision`, beforeCommit, precondition)');
+    expect(catalog).toMatch(/async function commitEntry\((?:(?!\n {2}}\n)[\s\S])*\n {4}await auditCommitted\(auditKey, entry\.id\);\n/);
+    expect(catalog).toMatch(/async function auditCommitted\(key: string, targetId: string\)(?:(?!\n {2}}\n)[\s\S])*await auditChanged\('app', key, targetId\);/);
     expect(read('ipc/index.ts')).toContain('enableSettingsAudit()');
   });
 
