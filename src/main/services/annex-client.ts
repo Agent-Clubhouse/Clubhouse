@@ -91,7 +91,7 @@ import { bracketHost, pinnedPost, plainGet, requestOnce, requestOverRoute } from
 import * as tls from 'tls';
 import type Bonjour from 'bonjour-service';
 import type { Browser, Service as RemoteService } from 'bonjour-service';
-import { createBonjour } from './annex-mdns';
+import { createBonjour, stopMdnsPart } from './annex-mdns';
 import { annexNetworkProfile } from './annex-network-profile';
 import * as networkChannel from './annex-network-channel';
 import * as annexControl from './annex-control';
@@ -2349,19 +2349,11 @@ function stopDiscovery(): void {
   discoveryController = null;
   if (rediscoverTimer) { clearTimeout(rediscoverTimer); rediscoverTimer = null; }
   if (bonjourBrowser) {
-    try { bonjourBrowser.stop(); } catch (err) {
-      appLog('core:annex-client', 'debug', 'Failed to stop Bonjour browser', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
-    }
+    stopMdnsPart('core:annex-client', 'Failed to stop Bonjour browser', () => bonjourBrowser.stop());
     bonjourBrowser = null;
   }
   if (bonjourInstance) {
-    try { bonjourInstance.destroy(); } catch (err) {
-      appLog('core:annex-client', 'debug', 'Failed to destroy Bonjour instance', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
-    }
+    stopMdnsPart('core:annex-client', 'Failed to destroy Bonjour instance', () => bonjourInstance.destroy());
     bonjourInstance = null;
   }
 }

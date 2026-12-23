@@ -173,7 +173,7 @@ import { sniffImage } from './agent-runtime/chat-attachments';
 
 import type Bonjour from 'bonjour-service';
 import type { Service } from 'bonjour-service';
-import { createBonjour, markMdnsStopped, markMdnsUp } from './annex-mdns';
+import { createBonjour, markMdnsStopped, markMdnsUp, stopMdnsPart } from './annex-mdns';
 import { withReachableAs } from './annex-reach';
 import * as networkChannel from './annex-network-channel';
 import * as annexControl from './annex-control';
@@ -11130,19 +11130,11 @@ function startServer(strict = false): Promise<void> {
 function unpublishBonjour(): void {
   markMdnsStopped('advertise');
   if (bonjourService) {
-    try { bonjourService.stop?.(); } catch (err) {
-      appLog('core:annex', 'debug', 'Failed to stop Bonjour service', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
-    }
+    stopMdnsPart('core:annex', 'Failed to stop Bonjour service', () => bonjourService.stop?.());
     bonjourService = null;
   }
   if (bonjour) {
-    try { bonjour.destroy(); } catch (err) {
-      appLog('core:annex', 'debug', 'Failed to destroy Bonjour instance', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
-    }
+    stopMdnsPart('core:annex', 'Failed to destroy Bonjour instance', () => bonjour.destroy());
     bonjour = null;
   }
 }
