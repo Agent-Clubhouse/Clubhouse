@@ -14,6 +14,7 @@ export const REMOTE_APP_SETTING_DEFINITIONS = [
   { key: 'experimental.antigravityProvider', label: 'Antigravity CLI', group: 'Experimental', kind: 'boolean' },
   { key: 'experimental.voiceDispatcher', label: 'Voice', group: 'Voice', kind: 'boolean' },
   { key: 'experimental.voiceRemoteCalls', label: 'Allow calls from paired devices', group: 'Voice', kind: 'boolean' },
+  // Group voice calls were removed. The row stays because phone clients expect the key; nothing reads it.
   { key: 'experimental.voiceGroupCalls', label: 'Group voice calls', group: 'Experimental', kind: 'boolean' },
   { key: 'annex.on', label: 'Annex Network on this computer', group: 'Annex', kind: 'boolean' },
   { key: 'annex.loopbackOnly', label: 'Only accept connections from this computer', group: 'Annex', kind: 'boolean' },

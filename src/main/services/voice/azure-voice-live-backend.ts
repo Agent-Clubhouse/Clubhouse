@@ -54,10 +54,9 @@
  * `output`), then `response.create`; an interim answer is `response.create`
  * with `pre_generated_assistant_message` (one text part, role assistant).
  *
- * Not offered: announce and cancelSpeech. No page says how an unprompted
- * spoken line or `response.cancel` behaves on a WebRTC call, so
- * supportsAnnounce and supportsCancelSpeech are false and the session has
- * neither method.
+ * Not offered: an unprompted spoken line after the greeting, and stopping
+ * speech with `response.cancel`. No page says how either behaves on a WebRTC
+ * call.
  *
  * Not stated here at all: a price per minute, standby, or where the key or
  * sign-in comes from. Voice Live bills per token by model tier and documents
@@ -220,10 +219,8 @@ export const AZURE_VOICE_LIVE_FACTS = Object.freeze({
   audioRecipient: 'Microsoft Azure',
   // From the shared delegation rules (voice-delegation.ts): gpt-realtime has no built-in delegation, so "delegate" is mapped to the tool here.
   delegationInstruction: delegationToolInstruction(AZURE_DELEGATION_TOOL),
-  supportsAnnounce: false,
   // The opening greeting: one pre-generated line once the call's data channel is open (promptStart).
   supportsOpeningPrompt: true,
-  supportsCancelSpeech: false,
 } satisfies Partial<VoiceBackendInfo>);
 
 /**
@@ -888,14 +885,6 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
       this.asked(frame);
       this.log('info', 'Azure Voice Live opening greeting sent', { chars: text.length });
     }
-  }
-
-  /** New instructions for the rest of the call (a 1:1 call that became a group call). Never ends the call. */
-  updateInstructions(instructions: string): boolean {
-    if (this.state !== 'attached') return false;
-    const sent = this.put({ type: 'session.update', session: { instructions } });
-    this.log(sent ? 'info' : 'warn', sent ? 'Azure Voice Live instructions updated' : 'Azure Voice Live instructions update not sent', { chars: instructions.length });
-    return sent;
   }
 
   close(): Promise<VoiceBackendClosed> {

@@ -229,11 +229,6 @@ export function watchLiveTranscript(callId: string, watcher: LiveTranscriptWatch
   return live.get(callId)?.watch(watcher) ?? (() => undefined);
 }
 
-/** A live call's latest turns now, redacted. Empty for a call that isn't live (or a log that is off). */
-export function liveTranscriptTurns(callId: string): VoiceTranscriptTurn[] {
-  return live.get(callId)?.currentTurns() ?? [];
-}
-
 interface Utterance {
   began: number;
   turn: VoiceCallTurn | null;
@@ -337,11 +332,6 @@ export class CallTranscriptRecorder {
       // telemetry-exempt: display only; the call and its log go on. Only the error's kind is logged.
       appLog(NS, 'warn', 'Voice live transcript failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
     }
-  }
-
-  /** The latest turns, redacted, as a watcher would get them. */
-  currentTurns(): VoiceTranscriptTurn[] {
-    return this.done ? [] : this.latestTurns();
   }
 
   private latestTurns(): VoiceTranscriptTurn[] {

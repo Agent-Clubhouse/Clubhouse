@@ -592,7 +592,7 @@ export const ATTR = {
     'subscribe_topic', 'switch_agent_to_managed', 'tell_user', 'transfer_helper', 'triage_remote_request',
     'type', 'unlink_project', 'update_action', 'update_agent', 'update_agent_part',
     'update_annex_network_settings', 'update_group_project', 'update_my_card', 'update_project', 'update_scribe',
-    'update_telemetry_export', 'update_voice_settings', 'verify_mcp_install', 'voice_call_context', 'voice_offer_floor',
+    'update_telemetry_export', 'update_voice_settings', 'verify_mcp_install', 'voice_call_context',
     'wake_agent', 'wake_helper', 'write_helper_closeout', 'write_memory', 'write_move_handoff',
   ]),
   mcpResult: enumAttr('clubhouse.mcp.result', ['ok', 'tool_error', 'threw']),

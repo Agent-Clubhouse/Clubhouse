@@ -27,7 +27,6 @@ export function VoiceCallHost({ deps, disclosure, children }: Props) {
   const on = useVoiceFlag();
   const chatId = useDispatcherAgentId();
   const dispatcherRunning = useAgentStore((s) => !!chatId && s.agents[chatId]?.status === 'running');
-  // A group call is on even when this computer's own leg has no media.
   const callOn = useVoiceCallStore(localCallOn);
   const audio = useRef<HTMLAudioElement | null>(null);
   const depsRef = useRef(deps);

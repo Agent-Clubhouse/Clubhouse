@@ -1048,65 +1048,6 @@ export const IPC = {
     /** Main → the window that owns a call: a RemoteVoiceEventNotice. */
     EVENT: 'voice-remote:event',
   },
-  /**
-   * Experimental group voice calls (#5189), behind voiceGroupCalls. Only the
-   * window that started a call controls it and hears its snapshots. No channel
-   * takes or returns a key; only media offers come from the renderer.
-   */
-  VOICE_GROUP: {
-    /** Renderer → main: the Dispatchers that can join. Answers GroupCallCandidate[] (empty while off). */
-    CANDIDATES: 'voice-group:candidates',
-    /** Renderer → main: (hostIds). Lists every destination to confirm. Answers GroupCallResult<GroupCallConsentRequest>. */
-    PREPARE: 'voice-group:prepare',
-    /** Renderer → main: the person backed out of the confirmation. */
-    CANCEL_PREPARED: 'voice-group:cancel-prepared',
-    /**
-     * Renderer → main: (hostId), before making that host's offer (to start or rejoin). Grants this window's
-     * microphone token and, for a backend that needs one (Azure Voice Live), allocates its per-call data port.
-     * Answers GroupCallResult<GroupCallMediaPrep>.
-     */
-    PREPARE_MEDIA: 'voice-group:prepare-media',
-    /** Renderer → main: (consentId, { [hostId]: media offer }). Answers GroupCallResult<GroupCallStartedView>. */
-    START: 'voice-group:start',
-    /** Renderer → main: (legId, media offer). A fresh session for a paused leg. Answers GroupCallResult<string> (the media answer). */
-    REJOIN: 'voice-group:rejoin',
-    /** Renderer → main: (legId). That participant's playback finished. */
-    PLAYBACK_DRAINED: 'voice-group:playback-drained',
-    /** Renderer → main: stop whoever is speaking. */
-    INTERRUPT: 'voice-group:interrupt',
-    /**
-     * Renderer → main: (legId, keep?). Talk to that participant; it speaks
-     * next. With keep ("Keep asking", #5640 Q7) it answers every exchange
-     * until the person picks again or goes back to auto.
-     */
-    PICK: 'voice-group:pick',
-    /** Renderer → main: back to auto: who answers follows names and topics again (#5640 Q7). */
-    AUTO: 'voice-group:auto',
-    /** Renderer → main: (legId, muted). */
-    MUTE: 'voice-group:mute',
-    /** Renderer → main: (legId). End that participant only. */
-    END_LEG: 'voice-group:end-leg',
-    /** Renderer → main: end the call for everyone. */
-    END_ALL: 'voice-group:end-all',
-    /** Renderer → main: the current GroupCallSnapshot, or null. */
-    GET_SNAPSHOT: 'voice-group:get-snapshot',
-    /** Main → the window that started the call: a GroupCallSnapshot. */
-    SNAPSHOT: 'voice-group:snapshot',
-    /** Renderer → main: who can be added now, and who can't and why. Answers GroupCallHosts. */
-    HOSTS: 'voice-group:hosts',
-    /**
-     * Renderer → main: (hostId). Add one Dispatcher to the live 1:1 call with this computer's Dispatcher, or to the
-     * group call. Lists every destination to confirm. Answers GroupCallResult<GroupCallConsentRequest>.
-     */
-    PREPARE_ADD: 'voice-group:prepare-add',
-    /**
-     * Renderer → main: (consentId, media offer for the new leg). Answers GroupCallResult<GroupCallStartedView>.
-     * A 1:1 call is adopted in place as the `adopted` leg; on a refusal it goes on unchanged.
-     */
-    ADD: 'voice-group:add',
-    /** Renderer → main: (legId). That leg's peer connection failed: it pauses, then leaves after the grace. */
-    LEG_MEDIA_LOST: 'voice-group:leg-media-lost',
-  },
   TELEMETRY: {
     /** Renderer → main, fire-and-forget: a batch of renderer telemetry items. */
     EMIT: 'telemetry:emit',

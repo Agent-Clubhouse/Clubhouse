@@ -1057,7 +1057,7 @@ export function RemoteExperimentalSettingsView(page: RemotePageProps) {
       testId="remote-experimental-settings"
     >
       <div className="mt-[22px]">
-        <CatalogFields page={page} controller={controller} keys={['experimental.dispatcherDebug', 'experimental.voiceGroupCalls', 'app.restart']} />
+        <CatalogFields page={page} controller={controller} keys={['experimental.dispatcherDebug', 'app.restart']} />
       </div>
     </CatalogPage>
   );
