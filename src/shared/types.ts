@@ -1058,8 +1058,6 @@ export interface FileSearchMatch {
   column: number;
   length: number;
   lineContent: string;
-  contextBefore?: string[];
-  contextAfter?: string[];
 }
 
 export interface FileSearchFileResult {

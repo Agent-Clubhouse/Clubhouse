@@ -115,7 +115,6 @@ export const SET_TOOLS_KEPT_OFF_MESSAGE = 'Tools you turned off stay off for thi
 export const SET_TOOLS_UNKNOWN_MESSAGE = 'It isn’t known whether the switches changed. Check them on the other computer before making a new change.';
 
 export const isValidRemoteSourceKind = oneOf('user_link', 'card_link', 'tool_link');
-export type RemoteSourceRemovalKind = Checked<typeof isValidRemoteSourceKind>;
 
 export function isValidBindCause(value: unknown): value is McpBindCause {
   return value === MCP_BIND_RESTORE;
