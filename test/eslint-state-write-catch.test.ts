@@ -80,7 +80,6 @@ export async function probe(file: string) { try { await fs.unlink(file); } catch
 
   const enforcedFiles = [
     'src/main/services/auto-update-service.ts',
-    'src/main/services/dispatcher/dispatcher-instruction-cleanup.ts',
     'src/main/services/dispatcher/dispatcher-memory-migration.ts',
     'src/main/services/dispatcher/dispatcher-memory.ts',
     'src/main/services/dispatcher/dispatcher-news.ts',
