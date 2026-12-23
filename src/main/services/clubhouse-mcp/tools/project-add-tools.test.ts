@@ -29,7 +29,6 @@ const describers = vi.hoisted(() => new Map<string, (args: Record<string, unknow
 vi.mock('../ask-first', () => ({ describeCallsForAsk: (name: string, fn: never) => { describers.set(name, fn); } }));
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../../base-dir', () => ({ getBaseDirPath: () => tmp.base }));
-vi.mock('../../badge-settings', () => ({ getSettings: () => ({}), saveSettings: vi.fn() }));
 vi.mock('../../sound-service', () => ({ getSettings: () => ({}), saveSettings: vi.fn() }));
 vi.mock('../../agent-config', () => ({ initializeDurableProjects: vi.fn(async () => {}),
   ensureGitignore: vi.fn(async () => true) }));

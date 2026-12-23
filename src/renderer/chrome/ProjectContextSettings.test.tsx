@@ -36,7 +36,7 @@ beforeEach(() => {
 
 describe('project menu reaches the actual Settings destination', () => {
   it.each([
-    ['app', 'display', 'p1'], ['app', 'display', 'p2'], ['p1', 'notifications', 'p2'], ['p2', 'project', 'p1'],
+    ['app', 'display', 'p1'], ['app', 'display', 'p2'], ['p1', 'plugins', 'p2'], ['p2', 'project', 'p1'],
   ] as Array<[string, SettingsSubPage, string]>)('from %s/%s opens clicked %s General and expands that scope', async (context, page, target) => {
     useUIStore.setState({ settingsContext: context, settingsSubPage: page });
     // Include an inactive target without changing which project is active.

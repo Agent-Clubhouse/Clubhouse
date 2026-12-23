@@ -12,7 +12,6 @@ import type { ImportRetirementReview } from '../../shared/project-import';
 import { Project } from '../../shared/types';
 import { logFailure } from './log-failure';
 import { appLog } from './log-service';
-import { getSettings as getBadgeSettings, saveSettings as saveBadgeSettings } from './badge-settings';
 import { getSettings as getSoundSettings, saveSettings as saveSoundSettings } from './sound-service';
 import { pathExists } from './fs-utils';
 import { persist } from '../telemetry/persist';
@@ -100,7 +99,7 @@ const KEPT_FIELDS = ['displayName', 'color', 'orchestrator'] as const;
  * Stash user-configured project settings (displayName, color, orchestrator)
  * plus the old project ID to a JSON sidecar so they survive a remove → re-add
  * cycle at the same path. The old ID is needed to migrate ID-keyed overrides
- * in external settings files (badge-settings, sound-settings).
+ * in sound-settings.
  */
 async function preserveSettings(project: Project, icon?: string): Promise<void> {
   // Always save the project ID so we can migrate ID-keyed overrides on restore
@@ -131,25 +130,21 @@ async function restorePreservedSettings(projectPath: string): Promise<PreservedS
 }
 
 /**
- * Re-key project overrides in external settings files (badge-settings,
- * sound-settings) from the old project ID to the new one.
+ * Re-key project overrides in sound-settings from the old project ID to the
+ * new one.
  */
 async function migrateProjectOverrides(oldId: string, newId: string, opts: { keepExisting?: boolean } = {}): Promise<void> {
-  const migrate = async <T extends { projectOverrides?: Record<string, unknown> }>(read: () => T, save: (settings: T) => Promise<unknown>): Promise<void> => {
-    try {
-      const settings = read();
-      const overrides: Record<string, unknown> | undefined = settings.projectOverrides;
-      if (!overrides?.[oldId]) return;
-      if (!opts.keepExisting || !overrides[newId]) overrides[newId] = overrides[oldId];
-      delete overrides[oldId];
-      // Await the write so the next read sees the migrated state
-      await save(settings);
-    } catch {
-      // Non-critical — don't block add()
-    }
-  };
-  await migrate(getBadgeSettings, saveBadgeSettings);
-  await migrate(getSoundSettings, saveSoundSettings);
+  try {
+    const settings = getSoundSettings();
+    const overrides = settings.projectOverrides;
+    if (!overrides?.[oldId]) return;
+    if (!opts.keepExisting || !overrides[newId]) overrides[newId] = overrides[oldId];
+    delete overrides[oldId];
+    // Await the write so the next read sees the migrated state
+    await saveSoundSettings(settings);
+  } catch {
+    // Non-critical — don't block add()
+  }
 }
 
 /**
@@ -385,7 +380,7 @@ export function isChatTipProjectReadUncertain(): boolean { return chatTipProject
 
 /**
  * What else follows a merged duplicate to the record that's kept (#3236): its
- * badge and sound overrides and its finished quick agents. Logged, so a merge
+ * sound overrides and its finished quick agents. Logged, so a merge
  * is never silent. Writing the merged list is the caller's.
  */
 async function settleMergedDuplicates(merged: readonly MergedDuplicate[], file: string): Promise<void> {
@@ -1033,7 +1028,7 @@ async function newProject(dirPath: string): Promise<Project> {
   const restoredSettings = await restorePreservedSettings(dirPath);
   Object.assign(project, pickTruthy(restoredSettings, KEPT_FIELDS));
 
-  // Migrate ID-keyed overrides in external settings files (badge, sound)
+  // Migrate ID-keyed overrides in sound-settings
   if (restoredSettings._previousId) {
     await migrateProjectOverrides(restoredSettings._previousId, id);
   }

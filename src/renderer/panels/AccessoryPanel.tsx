@@ -66,7 +66,6 @@ export function useSettingsCategories(): { app: SettingsCategory[]; project: Set
   const project: SettingsCategory[] = [
     { label: 'General', page: 'project' },
     { label: 'Agents & CLIs', page: 'orchestrators' },
-    { label: 'Notifications & alerts', page: 'notifications' },
     { label: 'Plugins', page: 'plugins' },
   ];
   return { app, project };

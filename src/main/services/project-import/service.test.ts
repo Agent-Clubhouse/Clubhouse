@@ -52,7 +52,6 @@ vi.mock('child_process', async (original) => {
 vi.mock('../base-dir', () => ({ getBaseDirPath: () => temp.base }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./change-signal', () => ({ markImportsChanged: vi.fn() }));
-vi.mock('../badge-settings', () => ({ getSettings: () => ({}), saveSettings: vi.fn() }));
 vi.mock('../sound-service', () => ({ getSettings: () => ({}), saveSettings: vi.fn() }));
 vi.mock('../agent-config', () => ({
   ensureGitignore: vi.fn((folder: string, guard?: () => void) => {

@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { useNotificationStore } from '../../stores/notificationStore';
 import { useBadgeStore } from '../../stores/badgeStore';
-import { useBadgeSettingsStore, ResolvedBadgeSettings } from '../../stores/badgeSettingsStore';
+import { useBadgeSettingsStore } from '../../stores/badgeSettingsStore';
 import { useSoundStore, NOTIFICATION_SOUND_EVENTS } from '../../stores/soundStore';
 import { SOUND_EVENT_LABELS } from '../../../shared/types';
 import { Spinner } from '../../components/Spinner';
@@ -18,105 +18,20 @@ const TOGGLES: { key: NotificationToggleKey; also?: NotificationToggleKey; label
   { key: 'agentRequestedAttention', label: 'An agent asks for me', description: 'When it calls the notify_user tool.' },
 ];
 
-// Three-state toggle for project overrides: global default / on / off
-function TriStateToggle({ value, onChange, disabled, 'aria-label': ariaLabel }: {
-  value: boolean | undefined; // undefined = use global
-  onChange: (v: boolean | undefined) => void;
-  disabled?: boolean;
-  'aria-label'?: string;
-}) {
-  const states: Array<{ label: string; val: boolean | undefined }> = [
-    { label: 'Global', val: undefined },
-    { label: 'On', val: true },
-    { label: 'Off', val: false },
-  ];
-
-  return (
-    <div role="radiogroup" aria-label={ariaLabel} className={`flex h-7 p-0.5 gap-0.5 rounded-md border border-surface-1 ${disabled ? 'opacity-40 pointer-events-none' : ''}`}>
-      {states.map(({ label, val }) => (
-        <button
-          key={label}
-          type="button"
-          role="radio"
-          aria-checked={value === val}
-          onClick={() => !disabled && onChange(val)}
-          className={`px-2 rounded text-xs cursor-pointer transition-colors ${
-            value === val ? 'bg-surface-1 text-ctp-text' : 'text-ctp-overlay1 hover:text-ctp-text'
-          }`}
-        >
-          {label}
-        </button>
-      ))}
-    </div>
-  );
-}
-
-const BADGE_TOGGLES = [
-  { key: 'pluginBadges', label: 'Plugin badges', description: 'Counts that plugins add to the Dock icon.' },
-] satisfies { key: keyof ResolvedBadgeSettings; label: string; description: string }[];
-const BADGES_HELP = 'Counts on the Dock icon.';
-
-function BadgeSettingsSection({ projectId }: { projectId?: string }) {
-  const { enabled, pluginBadges, projectRailBadges, projectOverrides,
-    saveAppSettings, setProjectOverride, clearProjectOverride, getProjectSettings } = useBadgeSettingsStore();
-  const resolved = projectId
-    ? getProjectSettings(projectId)
-    : { enabled, pluginBadges, projectRailBadges };
-  const overrides = projectId ? projectOverrides[projectId] : undefined;
-
-  const handleAppToggle = (key: keyof ResolvedBadgeSettings, value: boolean) => {
-    saveAppSettings({ [key]: value });
-  };
-
-  const handleProjectToggle = async (key: keyof ResolvedBadgeSettings, value: boolean | undefined) => {
-    if (!projectId) return;
-    if (value === undefined) {
-      // Remove this key from overrides
-      const current = projectOverrides[projectId] ?? {};
-      const { [key]: _, ...rest } = current;
-      await clearProjectOverride(projectId);
-      if (Object.keys(rest).length > 0) {
-        setProjectOverride(projectId, rest);
-      }
-    } else {
-      setProjectOverride(projectId, { [key]: value });
-    }
-  };
-
-  if (projectId) {
-    return (
-      <SettingsSection title="Badges">
-        <SettingsField label="Show badges" help={BADGES_HELP}>
-          <TriStateToggle
-            aria-label="Show badges"
-            value={overrides?.enabled}
-            onChange={(v) => handleProjectToggle('enabled', v)}
-          />
-        </SettingsField>
-        {BADGE_TOGGLES.map(({ key, label, description }) => (
-          <SettingsField key={key} label={label} help={description}>
-            <TriStateToggle
-              aria-label={label}
-              value={overrides?.[key]}
-              onChange={(v) => handleProjectToggle(key, v)}
-              disabled={!resolved.enabled}
-            />
-          </SettingsField>
-        ))}
-      </SettingsSection>
-    );
-  }
+function BadgeSettingsSection() {
+  const { enabled, pluginBadges, saveAppSettings } = useBadgeSettingsStore();
 
   return (
     <SettingsSection title="Badges">
-      <SettingsToggleField label="Show badges" help={BADGES_HELP} checked={resolved.enabled} onChange={(v) => handleAppToggle('enabled', v)} />
-      {BADGE_TOGGLES.map(({ key, label, description }) => (
-        <SettingsToggleField key={key} label={label} help={description}
-          checked={resolved[key]}
-          onChange={(v) => handleAppToggle(key, v)}
-          disabled={!resolved.enabled}
-        />
-      ))}
+      <SettingsToggleField label="Show badges" help="Counts on the Dock icon."
+        checked={enabled}
+        onChange={(v) => saveAppSettings({ enabled: v })}
+      />
+      <SettingsToggleField label="Plugin badges" help="Counts that plugins add to the Dock icon."
+        checked={pluginBadges}
+        onChange={(v) => saveAppSettings({ pluginBadges: v })}
+        disabled={!enabled}
+      />
       <SettingsField label="Clear all badges" help="Remove every count from the Dock.">
         <Button onClick={() => useBadgeStore.getState().clearAll()} kind="ghost">
           Clear
@@ -153,7 +68,7 @@ function SoundSection() {
 
 // ── Main View ──────────────────────────────────────────────────────────
 
-export function NotificationSettingsView({ projectId }: { projectId?: string }) {
+export function NotificationSettingsView() {
   const { settings, loadSettings, saveSettings } = useNotificationStore();
   const loadBadgeSettings = useBadgeSettingsStore((s) => s.loadSettings);
   const loadSoundSettings = useSoundStore((s) => s.loadSettings);
@@ -166,15 +81,6 @@ export function NotificationSettingsView({ projectId }: { projectId?: string }) 
 
   if (!settings) {
     return <div className="p-6 flex items-center gap-2 text-ctp-subtext0 text-sm"><Spinner size="sm" /> Loading…</div>;
-  }
-
-  // Project context: badge overrides
-  if (projectId) {
-    return (
-      <SettingsPage title="Notifications & alerts" description="Badges for this project. Global uses the app setting.">
-        <BadgeSettingsSection projectId={projectId} />
-      </SettingsPage>
-    );
   }
 
   return (
