@@ -323,6 +323,21 @@ export function endOwnQuestions(agentId: string): boolean {
   return true;
 }
 
+const requests = (agentId: string) => hookWaits.get(agentId)?.filter((wait) => !isQuestion(wait)) ?? [];
+
+/** The one permission request that is open. With several, which of them a prompt belongs to isn't known. */
+export function onlyHookRequest(agentId: string): HookTool | undefined {
+  const open = requests(agentId);
+  return open.length === 1 ? open[0] : undefined;
+}
+
+/** That request's prompt was closed, which no hook reports. */
+export function endHookRequest(agentId: string, request: HookTool): void {
+  if (!requests(agentId).includes(request)) return;
+  endHookWaits(agentId, (wait) => wait === request);
+  hookStateListeners.emit(agentId);
+}
+
 /** Whether a subagent waits on you: its prompt can outlast the agent's turn. */
 export function hookWaitsOnSubagent(agentId: string): boolean {
   return hookWaits.get(agentId)?.some((wait) => !!wait.subagentId) ?? false;

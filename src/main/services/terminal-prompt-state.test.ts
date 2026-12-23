@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import fixtures from './__fixtures__/terminal-prompts/screens.json';
-import { publishFromHookEvent, resetAppEventBus, onAppEvent } from './app-event-bus';
+import { isHookWaiting, publishFromHookEvent, resetAppEventBus, onAppEvent } from './app-event-bus';
 import { IDLE_SETTLE_MS, recognizeInputLine, recognizeTerminalPrompt, TerminalPromptState } from './terminal-prompt-state';
 
 afterEach(() => { vi.useRealTimers(); resetAppEventBus(); });
@@ -158,6 +158,27 @@ describe('menus known by their form', () => {
     expect(recognizeTerminalPrompt(provider, screen)).toBeUndefined();
   });
 
+  it.each([
+    ['another footer', '\n\n  gpt-5 high · ~/project'],
+    ['no footer', ''],
+  ])('codex-cli with %s: a key hint in the draft or the output is no menu (UNVERIFIED footer)', (_name, footer) => {
+    for (const text of ['press Enter to confirm', 'why does it say\n  Esc to cancel', '']) {
+      expect(recognizeTerminalPrompt('codex-cli', `• Done.\n\n› ${text}${footer}`)).toBeUndefined();
+      expect(recognizeTerminalPrompt('codex-cli', `• Press Enter to confirm or Esc to cancel.\n\n› ${text}${footer}`)).toBeUndefined();
+    }
+    expect(recognizeTerminalPrompt('codex-cli', `• Done.\n\n› Read only\n  Write${footer}\n\n  Press enter to confirm`)).toBeDefined();
+  });
+
+  it.each(['claude-code', 'codex-cli', 'copilot-cli'])('%s waits at a line that asks to continue (UNVERIFIED wording)', (provider) => {
+    for (const line of ['Press Enter to continue', 'Press any key to continue...', 'Login successful. Press Enter to continue…']) {
+      expect(recognizeTerminalPrompt(provider, `Some output\n\n${line}\n`)).toMatchObject({ kind: 'confirmation' });
+      expect(recognizeTerminalPrompt(provider, `${line}\n\nSome output`)).toBeUndefined();
+      expect(recognizeTerminalPrompt(provider, `${line}\n\n${box()}`)).toBeUndefined();
+      for (const typed of ECHOES[provider](line)) expect(recognizeTerminalPrompt(provider, typed)).toBeUndefined();
+    }
+    expect(recognizeTerminalPrompt(provider, 'The page says press Enter to continue')).toBeUndefined();
+  });
+
   it('tells an empty input line from a typed one, and from one beside a possible prompt', () => {
     expect(recognizeInputLine('claude-code', `Done.\n\n${box()}`)).toBe('free');
     expect(recognizeInputLine('claude-code', box('half a mess'))).toBe('typed');
@@ -249,6 +270,86 @@ describe('when a wait is over', () => {
     expect(state.isWaiting('a')).toBe(true);
   });
 
+  const OLD_LIST = '❯ 1. fix a\n  2. fix b\n\n⏺ Done.';
+  const OLD_HINT = '⏺ Press Esc to cancel it.';
+
+  it.each([
+    ['a numbered message', OLD_LIST],
+    ['a key hint in the output', OLD_HINT],
+    ['both', `${OLD_LIST}\n${OLD_HINT}`],
+  ])('ends a permission prompt that was closed or approved under %s', (_name, old) => {
+    for (const after of [box(), '✻ Working… (3s · esc to interrupt)\n\n' + box()]) {
+      const { state, see } = start();
+      see(`${old}\n\n${PROMPT}\n\nEsc to cancel`);
+      vi.advanceTimersByTime(60_000);
+      expect(state.isWaiting('a')).toBe(true);
+      see(`${old}\n\n${after}`);
+      vi.advanceTimersByTime(IDLE_SETTLE_MS - 1);
+      expect(state.isWaiting('a')).toBe(true);
+      vi.advanceTimersByTime(1);
+      expect(state.isWaiting('a')).toBe(false);
+    }
+  });
+
+  it('keeps a prompt it saw at another width, with the input line under it', () => {
+    const { state, see } = start();
+    see('Do you want to proceed?\n❯ 1. Yes\n  2. No, and tell Claude what to do differently');
+    see(`Do you want\nto proceed?\n❯ 1. Yes\n  2. No, and tell\n     Claude what to\n     do differently\n${box()}`);
+    vi.advanceTimersByTime(60_000);
+    expect(state.isWaiting('a')).toBe(true);
+  });
+
+  it('keeps waiting when the same prompt opens again right after the first', () => {
+    const { state, see } = start();
+    see(PROMPT);
+    see(box());
+    vi.advanceTimersByTime(IDLE_SETTLE_MS - 1);
+    see(PROMPT);
+    vi.advanceTimersByTime(60_000);
+    expect(state.isWaiting('a')).toBe(true);
+    see(box());
+    vi.advanceTimersByTime(IDLE_SETTLE_MS);
+    expect(state.isWaiting('a')).toBe(false);
+  });
+
+  const subagentAsks = (id: string) => publishFromHookEvent('a', { kind: 'permission_request', toolName: 'Bash', toolUseId: `use-${id}`, subagentId: id });
+
+  it('ends a subagent\'s permission wait when its prompt was closed and no hook follows', () => {
+    const { state, see } = start();
+    subagentAsks('sub-1');
+    see(PROMPT);
+    vi.advanceTimersByTime(60_000);
+    expect(isHookWaiting('a')).toBe(true);
+    see(box());
+    vi.advanceTimersByTime(IDLE_SETTLE_MS - 1);
+    expect(isHookWaiting('a')).toBe(true);
+    vi.advanceTimersByTime(1);
+    expect(isHookWaiting('a')).toBe(false);
+    expect(state.isWaiting('a')).toBe(false);
+  });
+
+  it('keeps a subagent\'s permission wait whose prompt was never seen, or is up', () => {
+    const { see } = start();
+    subagentAsks('sub-1');
+    see(box());
+    vi.advanceTimersByTime(60_000);
+    expect(isHookWaiting('a')).toBe(true);
+    see(PROMPT);
+    subagentAsks('sub-2');
+    vi.advanceTimersByTime(60_000);
+    expect(isHookWaiting('a')).toBe(true);
+    // The first prompt goes; the second was not drawn yet.
+    see(box());
+    vi.advanceTimersByTime(60_000);
+    expect(isHookWaiting('a')).toBe(true);
+    see(PROMPT);
+    vi.advanceTimersByTime(60_000);
+    expect(isHookWaiting('a')).toBe(true);
+    see(box());
+    vi.advanceTimersByTime(IDLE_SETTLE_MS);
+    expect(isHookWaiting('a')).toBe(false);
+  });
+
   const PICKER = 'Which?\n❯ 1. Red\n  2. Blue\n\nEnter to select · Esc to cancel';
   const ask = (subagentId?: string) => publishFromHookEvent('a', { kind: 'pre_tool', toolName: 'AskUserQuestion', subagentId });
 
@@ -272,6 +373,17 @@ describe('when a wait is over', () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(state.isWaiting('a')).toBe(false);
     expect(over).toEqual(['a']);
+  });
+
+  it.each([['a numbered message', OLD_LIST], ['a key hint in the output', OLD_HINT]])('ends the agent\'s question when its picker was closed under %s', (_name, old) => {
+    const { state, see } = start();
+    ask();
+    see(`${old}\n\n${PICKER}`);
+    vi.advanceTimersByTime(60_000);
+    expect(state.isWaiting('a')).toBe(true);
+    see(`${old}\n\n${box()}`);
+    vi.advanceTimersByTime(IDLE_SETTLE_MS);
+    expect(state.isWaiting('a')).toBe(false);
   });
 
   it('does not end a subagent\'s question, or a later one not drawn yet, that way', () => {

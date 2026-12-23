@@ -4,7 +4,7 @@ import { ANTIGRAVITY_PROVIDER_ID, antigravityHooksSupported } from '../../shared
 import { providerDescriptor } from '../../shared/providers/descriptors';
 import type { AgentDetailedStatus, TerminalPrompt, TerminalPromptKind } from '../../shared/types';
 import { listenerSet } from '../util/listener-set';
-import { endOwnQuestions, hookWaitsOnSubagent, isHookAsking, onAppEvent, type AppEvent } from './app-event-bus';
+import { endHookRequest, endOwnQuestions, hookWaitsOnSubagent, isHookAsking, onAppEvent, onlyHookRequest, type AppEvent, type HookTool } from './app-event-bus';
 
 // Recognition is bounded to the current screen, never scrollback. Patterns are
 // deliberately provider-specific; labels never interpolate any terminal text.
@@ -25,6 +25,8 @@ interface PromptWords {
 }
 
 const YES_NO_LINE = ['confirmation', /^\s?\S.{0,200}(?:\[y\/n\]|\(y\/n\)|\(yes\/no\))\s*[:?>]?$/i] as const;
+/** Alone on its line, or after one short sentence. */
+const CONTINUE_LINE = ['confirmation', /^\s?(?:\S[^.!?]{0,60}[.!?]\s+)?press (?:enter|return|any key) to continue\W*$/i] as const;
 
 const PROMPTS: Readonly<Record<string, PromptWords>> = {
   'claude-code': {
@@ -35,7 +37,7 @@ const PROMPTS: Readonly<Record<string, PromptWords>> = {
     ],
     // The question picker's key hint is from memory.
     choice: [['login', /select login method/i], ['confirmation', /enter to select\b.*\besc to cancel/i]],
-    line: [['login', /^\s?paste (?:code here|(?:the )?(?:authentication|authorization) code)/i], YES_NO_LINE],
+    line: [['login', /^\s?paste (?:code here|(?:the )?(?:authentication|authorization) code)/i], YES_NO_LINE, CONTINUE_LINE],
   },
   // Codex starts its input line with the same mark as a chosen option, so its words are the narrowest.
   'codex-cli': {
@@ -44,7 +46,7 @@ const PROMPTS: Readonly<Record<string, PromptWords>> = {
       ['permission', /(?:would you like to (?:run|apply|make|grant) (?:the following|these|this)|approve (?:this|the) (?:command|change)\?|press enter to (?:confirm|approve))/i],
     ],
     choice: [['login', /(?:^|\n)sign in with (?:chatgpt|a device code)(?:\n|$)/i]],
-    line: [['login', /^\s?(?:paste|enter) (?:your |an )?(?:api key|authorization code)/i], YES_NO_LINE],
+    line: [['login', /^\s?(?:paste|enter) (?:your |an )?(?:api key|authorization code)/i], YES_NO_LINE, CONTINUE_LINE],
   },
   'copilot-cli': {
     answer: [
@@ -53,7 +55,7 @@ const PROMPTS: Readonly<Record<string, PromptWords>> = {
     ],
     line: [
       ['login', /^\s?(?:sign in (?:to|with) github|login with github|enter (?:the |your )?(?:one-time|device) code|press enter to (?:open|continue).*browser)/i],
-      YES_NO_LINE,
+      YES_NO_LINE, CONTINUE_LINE,
     ],
   },
 };
@@ -91,7 +93,7 @@ const INPUT_HINT = /\? for shortcuts|\bcontext left\b|(?:\bto|[⏎↵]) send\b|\
 const MENU_REACH = 24;
 /** Lines below the options that still leave a menu at the end of the screen, on a narrow one too. */
 const MENU_FOOTER = 12;
-/** The last lines, where a menu's key hint is. */
+/** How many of the last lines a wrapped key hint can take. */
 const HINT_LINES = 8;
 
 const lastIndex = (lines: string[], test: (line: string, at: number) => boolean): number => {
@@ -100,7 +102,18 @@ const lastIndex = (lines: string[], test: (line: string, at: number) => boolean)
   return at;
 };
 const written = (lines: string[]) => lines.filter((line) => line.trim());
-const hinted = (lines: string[]) => KEY_HINT.test(written(lines).slice(-HINT_LINES).join(' ').replace(/\s+/g, ' '));
+/** Whether the paragraph that ends these lines is a key hint. */
+function hinted(lines: string[]): boolean {
+  const end = lastIndex(lines, (line) => !!line.trim());
+  const start = lastIndex(lines.slice(0, end + 1), (line) => !line.trim()) + 1;
+  return KEY_HINT.test(lines.slice(Math.max(start, end + 1 - HINT_LINES), end + 1).join(' ').replace(/\s+/g, ' '));
+}
+/** The lines below the paragraph that `at` is in. */
+function belowParagraph(lines: string[], at: number): string[] {
+  let end = at;
+  while (lines[end + 1]?.trim()) end += 1;
+  return lines.slice(end + 1);
+}
 const optionNumber = (line: string) => Number(OPTION.exec(line)?.[1]);
 
 /** The screen's lines, and the last input box on it: an input line between two rules. */
@@ -118,16 +131,50 @@ function readScreen(screen: string): { lines: string[]; box?: { from: number; to
   return { lines, box };
 }
 
+interface Menu { words: string; options: string[]; shown: string[] }
+
+/** A line without what a redraw changes: spaces, the mark, a checkbox. */
+const squash = (line: string) => line.replace(/\[[ x✓✔]?\]|\([ ox•*]?\)|[\s❯›>○◯●◉◌☐☑☒✔✓□■◻◼…]/g, '');
+
+/** The options as shown, each with the lines it wraps to; without numbers, the lines around the marked one. */
+function shownOptions(lines: string[], first: number, last: number, at: number): string[] {
+  const shown: string[] = [];
+  if (OPTION.test(lines[last])) {
+    for (let i = first; i < lines.length && (i <= last || lines[i].trim()); i += 1) {
+      if (OPTION.test(lines[i])) shown.push(squash(lines[i]));
+      else if (shown.length && lines[i].trim() && !RULE.test(lines[i])) shown.push(shown.pop() + squash(lines[i]));
+    }
+    return shown;
+  }
+  let from = at;
+  while (from > 0 && lines[from - 1].trim()) from -= 1;
+  for (let i = from; lines[i]?.trim(); i += 1) shown.push(squash(lines[i]));
+  return shown;
+}
+
+/**
+ * Whether these options are still on the screen, at any width: a line shows an
+ * option when it is all of it or its start. The last two stand for the menu, as
+ * the top can scroll away. Text typed in the input box doesn't count.
+ */
+function showsOptions(shown: string[] | undefined, screen: string): boolean {
+  if (!shown?.length) return false;
+  const { lines, box } = readScreen(screen);
+  const drawn = lines.filter((_line, i) => !box || i < box.from || i > box.to).map(squash).filter((line) => line.length > 1);
+  return shown.slice(-2).every((option) => drawn.some((line) => option.startsWith(line)));
+}
+
 /**
  * The menu that ends the screen, whatever it says: a list with one option
- * marked, or a marked line with a key hint. A menu missed lets Enter accept its
- * default; one too many only delays a message.
+ * marked, or a marked line with a key hint below it. A hint in the marked text
+ * or above it is only text. A menu missed lets Enter accept its default; one
+ * too many only delays a message.
  */
-function menuOf(lines: string[]): { words: string; options: string[] } | undefined {
+function menuOf(lines: string[]): Menu | undefined {
   if (INPUT_HINT.test(lines[lastIndex(lines, (line) => !!line.trim())] ?? '')) return undefined;
-  const hint = hinted(lines);
   const near = (at: number, reach: number, test: (line: string) => boolean) => lines.some((line, i) => i !== at && Math.abs(i - at) <= reach && test(line));
   let at = lastIndex(lines, (line) => MARKED.test(line));
+  const hint = hinted(belowParagraph(lines, Math.max(at, lastIndex(lines, (line) => OPTION.test(line) || /^\s*[❯›>]\s+\S/.test(line)))));
   if (at < 0 && hint) at = lastIndex(lines, (line) => /^\s*[❯›>]\s+\S/.test(line));
   const number = optionNumber(lines[at] ?? '');
   // Without a mark (shown by color alone), numbered options need the key hint.
@@ -141,7 +188,7 @@ function menuOf(lines: string[]): { words: string; options: string[] } | undefin
   const one = lastIndex(lines, (line, i) => (at < 0 || i <= at) && optionNumber(line) === 1);
   const first = one < 0 ? Math.max(at, 0) : one;
   const options = lines.slice(first, last + 1).flatMap((line) => OPTION.exec(line)?.[2].trim() ?? []);
-  return { words: [...lines.slice(Math.max(0, first - MENU_REACH), first), ...footer].join(' ').replace(/\s+/g, ' '), options };
+  return { words: [...lines.slice(Math.max(0, first - MENU_REACH), first), ...footer].join(' ').replace(/\s+/g, ' '), options, shown: shownOptions(lines, first, last, at) };
 }
 
 const offersYesNo = (options: string[]) => options.some((option) => /^yes(?:$|[,(]|\s+\()/i.test(option))
@@ -149,31 +196,33 @@ const offersYesNo = (options: string[]) => options.some((option) => /^yes(?:$|[,
 
 const find = (patterns: Patterns | undefined, text: string) => patterns?.find(([, pattern]) => pattern.test(text))?.[0];
 
-function promptKind(provider: string, screen: string): TerminalPromptKind | undefined {
+/** The prompt that ends the screen, and its options when it is a menu. */
+function readPrompt(provider: string, screen: string): { kind: TerminalPromptKind; shown?: string[] } | undefined {
   const agy = provider === ANTIGRAVITY_PROVIDER_ID;
   const known = PROMPTS[provider];
   if (!known && !agy) return undefined;
   const worded = agy ? find(AGY_PATTERNS, screen.slice(-16_384)) : undefined;
-  if (worded) return worded;
+  if (worded) return { kind: worded };
   const { lines, box } = readScreen(screen);
   const below = lines.slice(box ? box.to + 1 : 0);
   const rest = below.slice(lastIndex(below, (line) => MARKED.test(line)) + 1);
   const line = find(known?.line, rest[lastIndex(rest, (text) => !!text.trim())] ?? '');
-  if (line) return line;
+  if (line) return { kind: line };
   const menu = menuOf(below);
   // The words only choose the label.
-  return menu && ((offersYesNo(menu.options) ? find(known?.answer, menu.words) : undefined)
+  const kind = menu && ((offersYesNo(menu.options) ? find(known?.answer, menu.words) : undefined)
     ?? find(known?.choice, [menu.words, ...menu.options].join('\n')) ?? 'confirmation');
+  return kind && { kind, shown: menu.shown };
 }
 
 /**
  * The CLI's input line, when it shows one: `free` when empty, or `typed`, both
  * of which mean that no prompt has the keys. `beside`: something above it could
- * be a prompt drawn together with it, so it proves nothing.
+ * be a prompt drawn together with it, so it proves nothing about one never seen.
  */
 type InputLine = 'free' | 'typed' | 'beside';
 export function recognizeInputLine(provider: string, screen: string): InputLine | undefined {
-  if (!PROMPTS[provider] || promptKind(provider, screen)) return undefined;
+  if (!PROMPTS[provider] || readPrompt(provider, screen)) return undefined;
   const { lines, box } = readScreen(screen);
   // Codex draws no box, and a suggestion in an empty line reads like typed text.
   const from = box ? box.from : INPUT_HINT.test(written(lines).pop() ?? '') ? lastIndex(lines, (line) => MARKED.test(line)) : -1;
@@ -188,9 +237,10 @@ export function recognizeInputLine(provider: string, screen: string): InputLine 
 
 /** The prompt a CLI shows at the end of its screen. One quoted or typed above an input line is none. */
 export function recognizeTerminalPrompt(provider: string, screen: string): TerminalPrompt | undefined {
-  const kind = promptKind(provider, screen);
-  return kind && { state: 'waiting_input', kind, label: LABELS[kind] };
+  const kind = readPrompt(provider, screen)?.kind;
+  return kind && promptOf(kind);
 }
+const promptOf = (kind: TerminalPromptKind): TerminalPrompt => ({ state: 'waiting_input', kind, label: LABELS[kind] });
 
 export type TerminalActivity = 'idle' | 'working';
 
@@ -247,6 +297,14 @@ export class TerminalPromptState {
   private readonly settling = new Map<string, { hash: string; timer: ReturnType<typeof setTimeout> }>();
   /** Agents whose recorded prompt was on their screen, so its leaving the screen means something. */
   private readonly seen = new Set<string>();
+  /** The options of the last prompt seen, to tell when it is gone whatever else is on the screen. */
+  private readonly shown = new Map<string, string[]>();
+  /** Agents whose last screen showed that prompt, or still its options. */
+  private readonly up = new Set<string>();
+  /** Agents handed a request while a prompt was up, which may be another one: its going isn't enough. */
+  private readonly handed = new Set<string>();
+  /** The hook request a prompt on the screen belongs to, where that is certain. */
+  private readonly asker = new Map<string, HookTool>();
   /** The wait for a prompt that left the screen to stay gone. */
   private readonly leaving = new Map<string, ReturnType<typeof setTimeout>>();
   /** Agents whose question picker was on their screen. */
@@ -263,9 +321,16 @@ export class TerminalPromptState {
 
   /** Tells onAnswered when a wait is over. */
   noteAnswered(agentId: string): void {
+    this.noteAsker(agentId);
     if (this.isWaiting(agentId)) { this.waited.add(agentId); return; }
     // After this step, as an exiting process clears its prompt just before it is gone.
     if (this.waited.delete(agentId)) void Promise.resolve().then(() => { if (!this.isWaiting(agentId)) this.answered.emit(agentId); });
+  }
+
+  private noteAsker(agentId: string): void {
+    if (!this.up.has(agentId) || this.asker.has(agentId) || this.get(agentId)?.terminalPrompt?.kind !== 'permission') return;
+    const request = onlyHookRequest(agentId);
+    if (request) this.asker.set(agentId, request);
   }
 
   /**
@@ -274,17 +339,29 @@ export class TerminalPromptState {
    */
   observe(agentId: string, provider: string, screen: string, onSettled?: (status: AgentDetailedStatus) => void): AgentDetailedStatus | undefined {
     if (!readsScreen(provider)) return undefined;
-    const prompt = recognizeTerminalPrompt(provider, screen);
+    const read = readPrompt(provider, screen);
+    const prompt = read && promptOf(read.kind);
     const input = prompt ? undefined : recognizeInputLine(provider, screen);
     if (input) this.input.set(agentId, input);
     else this.input.delete(agentId);
     if (this.isPast(agentId, prompt)) return undefined;
-    if (prompt) {
+    if (read) {
       this.stay(agentId);
+      if (!this.up.has(agentId)) {
+        // Newly drawn, so it is what was handed over, and nobody's until told.
+        this.handed.delete(agentId);
+        this.asker.delete(agentId);
+      }
+      this.up.add(agentId);
       this.seen.add(agentId);
+      this.shown.set(agentId, read.shown ?? []);
       if (isHookAsking(agentId)) this.picker.add(agentId);
-    } else if (this.isLeaving(agentId)) this.leave(agentId, provider);
-    else this.stay(agentId);
+    } else {
+      if (showsOptions(this.shown.get(agentId), screen)) this.up.add(agentId);
+      else this.up.delete(agentId);
+      if (this.isLeaving(agentId)) this.leave(agentId, provider);
+      else this.stay(agentId);
+    }
     const activity = prompt ? undefined : recognizeTerminalActivity(provider, screen);
     if (activity === 'idle') {
       this.settle(agentId, screen, onSettled);
@@ -292,8 +369,10 @@ export class TerminalPromptState {
     }
     this.unsettle(agentId);
     if (activity === 'working') return this.reportWorking(agentId);
-    if (!prompt || this.get(agentId)?.terminalPrompt?.kind === prompt.kind) return undefined;
-    return this.set(agentId, prompt);
+    if (!prompt) return undefined;
+    if (this.get(agentId)?.terminalPrompt?.kind !== prompt.kind) return this.set(agentId, prompt);
+    this.noteAsker(agentId);
+    return undefined;
   }
 
   private reportWorking(agentId: string): AgentDetailedStatus | undefined {
@@ -334,13 +413,14 @@ export class TerminalPromptState {
   }
 
   /**
-   * Whether the screen says a wait is over: a prompt that was on it is gone. One
-   * never recognized there, or a question picker, also needs the input line back.
+   * Whether the screen says a wait is over: a prompt that was on it is gone,
+   * options and all. A question picker, or a request handed over meanwhile, also
+   * needs the input line back, and a prompt never recognized there an empty one.
    */
   private isLeaving(agentId: string): boolean {
     const input = this.input.get(agentId);
-    if (input === 'beside') return false;
-    return this.seen.has(agentId) || (this.prompts.has(agentId) && input === 'free') || (this.picker.has(agentId) && !!input);
+    if (this.seen.has(agentId)) return !this.up.has(agentId) && (!this.handed.has(agentId) || !!input);
+    return (this.prompts.has(agentId) && input === 'free') || (this.picker.has(agentId) && !this.up.has(agentId) && !!input);
   }
 
   /**
@@ -357,6 +437,9 @@ export class TerminalPromptState {
     this.leaving.set(agentId, setTimeout(() => {
       // Esc closes the agent's own question without a hook. A subagent's question isn't ended here.
       const closed = this.input.has(agentId) && this.picker.delete(agentId) && endOwnQuestions(agentId);
+      // Nor does a hook report a permission prompt closed that way.
+      const request = this.asker.get(agentId);
+      if (request) endHookRequest(agentId, request);
       this.forgetPrompt(agentId);
       if (closed) this.changed(agentId);
     }, IDLE_SETTLE_MS));
@@ -368,9 +451,16 @@ export class TerminalPromptState {
   }
 
   private forgetPrompt(agentId: string): void {
+    this.offScreen(agentId);
+    if (this.prompts.delete(agentId)) this.changed(agentId);
+  }
+
+  private offScreen(agentId: string): void {
     this.stay(agentId);
     this.seen.delete(agentId);
-    if (this.prompts.delete(agentId)) this.changed(agentId);
+    this.up.delete(agentId);
+    this.handed.delete(agentId);
+    this.asker.delete(agentId);
   }
 
   /** What an agent's hooks say of its turn: a finished turn or a new prompt means the last wait is over. */
@@ -405,17 +495,20 @@ export class TerminalPromptState {
 
   // The prompt box is back, so a prompt that was waiting is over.
   private fromScreen(agentId: string, state: TerminalActivity, timestamp: number): AgentDetailedStatus {
-    this.stay(agentId);
-    this.seen.delete(agentId);
+    this.offScreen(agentId);
     this.prompts.delete(agentId);
     this.changed(agentId);
     return { state, message: state === 'working' ? 'Working' : 'Idle', timestamp };
   }
 
-  hookTimedOut(agentId: string): AgentDetailedStatus {
-    // The CLI draws its own prompt next; until it does, a screen without one says nothing.
-    this.stay(agentId);
-    this.seen.delete(agentId);
+  /** A request is left to the CLI's own prompt: at its deadline, or as the CLI `closed` the hook, which is over what it showed. */
+  hookTimedOut(agentId: string, closed = false): AgentDetailedStatus {
+    if (this.up.has(agentId) || (closed && this.seen.has(agentId))) {
+      if (!closed) this.handed.add(agentId);
+    } else {
+      // The CLI draws its own prompt next; until it does, a screen without one says nothing.
+      this.offScreen(agentId);
+    }
     this.past.delete(agentId);
     const status = this.set(agentId, { state: 'waiting_input', kind: 'permission', label: LABELS.permission });
     // Unless the prompt is drawn now, it was closed before: an idle screen may never change again.
@@ -451,8 +544,8 @@ export class TerminalPromptState {
   // (isLeaving), the turn ending or a new prompt (follow), and for a CLI
   // without hooks its prompt box coming back (fromScreen).
   clear(agentId: string): void {
-    this.stay(agentId);
-    this.seen.delete(agentId);
+    this.offScreen(agentId);
+    this.shown.delete(agentId);
     this.past.delete(agentId);
     this.picker.delete(agentId);
     this.input.delete(agentId);

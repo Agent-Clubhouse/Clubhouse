@@ -321,7 +321,7 @@ function handlePermissionRequest(
 
     // Remove the hook card for every settlement.
     const terminalPrompt = handedToCli
-      ? terminalPromptState.hookTimedOut(agentId).terminalPrompt : terminalPromptState.get(agentId)?.terminalPrompt;
+      ? terminalPromptState.hookTimedOut(agentId, hookClosed).terminalPrompt : terminalPromptState.get(agentId)?.terminalPrompt;
     const resolvedEvent = {
       ...(terminalPrompt && { terminalPrompt }),
       kind: 'permission_resolved' as const,
