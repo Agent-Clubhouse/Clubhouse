@@ -205,11 +205,27 @@ export interface PluginBrokerOptions {
   readonly liveness?: Partial<PluginLivenessProvider>;
 }
 
+/** The logged reason for a code, when the refusal has none more exact. */
+function usualReason(code: PluginBrokerErrorCode): PluginBrokerRefusalReason {
+  if (code === 'invalid_request') return 'invalid_params';
+  if (code === 'plugin_inactive') return 'plugin_disabled';
+  return code;
+}
+
+/** What a port is told when its plugin turned out not to be live. Safe mode and the external switch end every port. */
+const REVOKE_WHEN_NOT_LIVE: Partial<Record<PluginBrokerRefusalReason, PluginBrokerRevokeReason>> = {
+  safe_mode: 'safe_mode',
+  external_plugins_disabled: 'external_disabled',
+  pending_approval: 'pending_approval',
+  plugin_disabled: 'disabled',
+  unregistered: 'uninstalled',
+};
+
 export class PluginBrokerError extends Error {
   readonly code: PluginBrokerErrorCode;
   readonly reason: PluginBrokerRefusalReason;
 
-  constructor(code: PluginBrokerErrorCode, reason: PluginBrokerRefusalReason, message?: string) {
+  constructor(code: PluginBrokerErrorCode, reason: PluginBrokerRefusalReason = usualReason(code), message?: string) {
     super(message ?? PLUGIN_BROKER_ERROR_MESSAGES[code]);
     this.name = 'PluginBrokerError';
     this.code = code;
@@ -219,7 +235,7 @@ export class PluginBrokerError extends Error {
 
 export class PluginBrokerNamespaceError extends PluginBrokerError {
   constructor() {
-    super('namespace_violation', 'namespace_violation');
+    super('namespace_violation');
     this.name = 'PluginBrokerNamespaceError';
   }
 }
@@ -301,7 +317,7 @@ function createElectronMessageChannel(): BrokerMessageChannel {
     MessageChannelMain?: new () => BrokerMessageChannel;
   }).MessageChannelMain;
   if (typeof Ctor !== 'function') {
-    throw new PluginBrokerError('internal_error', 'internal_error');
+    throw new PluginBrokerError('internal_error');
   }
   return new Ctor();
 }
@@ -447,14 +463,14 @@ export class PluginBroker {
 
   mintPort(options: MintPluginPortOptions): MintedPluginPort {
     if (!this.enabled) {
-      this.logRefusal({ code: 'broker_disabled', reason: 'broker_disabled' });
-      throw new PluginBrokerError('broker_disabled', 'broker_disabled');
+      this.logRefusal({ code: 'broker_disabled' });
+      throw new PluginBrokerError('broker_disabled');
     }
 
     const { pluginId, projectId } = options;
     if (!isValidPluginId(pluginId) || isReservedPluginNamespace(pluginId)) {
-      this.logRefusal({ code: 'namespace_violation', reason: 'namespace_violation' });
-      throw new PluginBrokerError('namespace_violation', 'namespace_violation');
+      this.logRefusal({ code: 'namespace_violation' });
+      throw new PluginBrokerError('namespace_violation');
     }
 
     const liveness = this.checkLiveness(pluginId, projectId);
@@ -566,21 +582,16 @@ export class PluginBroker {
   }
 
   revokePlugin(pluginId: string, reason: PluginBrokerRevokeReason): number {
-    const ports = this.portsByPlugin.get(pluginId);
-    if (!ports || ports.size === 0) return 0;
-    let revoked = 0;
-    for (const port of Array.from(ports)) {
-      if (this.revokePort(port, reason)) revoked++;
-    }
-    return revoked;
+    return this.revokePorts(this.portsByPlugin.get(pluginId) ?? [], reason);
   }
 
   revokeAll(reason: PluginBrokerRevokeReason): number {
-    let revoked = 0;
-    for (const port of Array.from(this.portBindings.keys())) {
-      if (this.revokePort(port, reason)) revoked++;
-    }
-    return revoked;
+    return this.revokePorts(this.portBindings.keys(), reason);
+  }
+
+  /** Revoke each port, and say how many still were live. */
+  private revokePorts(ports: Iterable<BrokerMessagePort>, reason: PluginBrokerRevokeReason): number {
+    return Array.from(ports).filter((port) => this.revokePort(port, reason)).length;
   }
 
   // ── Lifecycle hooks (for disable / uninstall / update / safe mode) ───
@@ -589,16 +600,8 @@ export class PluginBroker {
     if (projectId === undefined) {
       return this.revokePlugin(pluginId, 'disabled');
     }
-    const ports = this.portsByPlugin.get(pluginId);
-    if (!ports || ports.size === 0) return 0;
-    let revoked = 0;
-    for (const port of Array.from(ports)) {
-      const binding = this.portBindings.get(port);
-      if (binding && binding.projectId === projectId && this.revokePort(port, 'disabled')) {
-        revoked++;
-      }
-    }
-    return revoked;
+    const ports = Array.from(this.portsByPlugin.get(pluginId) ?? []);
+    return this.revokePorts(ports.filter((port) => this.portBindings.get(port)?.projectId === projectId), 'disabled');
   }
 
   onPluginUninstalled(pluginId: string): number {
@@ -653,13 +656,13 @@ export class PluginBroker {
 
     if (!reply.ok) {
       const code = reply.error?.code ?? 'internal_error';
-      pending.reject(new PluginBrokerError(code, this.mapErrorCodeToReason(code)));
+      pending.reject(new PluginBrokerError(code));
       return true;
     }
 
     const bytes = estimateBrokerPayloadBytes(reply.result, this.maxResponseBytes, this.maxPayloadDepth);
     if (bytes === null) {
-      pending.reject(new PluginBrokerError('payload_too_large', 'payload_too_large'));
+      pending.reject(new PluginBrokerError('payload_too_large'));
       return true;
     }
 
@@ -679,23 +682,23 @@ export class PluginBroker {
 
     // 1. Port identity & revocation check
     if (!binding || binding.revoked || this.revokedPorts.has(port)) {
-      return this.respondError(port, fallbackId, 'port_revoked', 'port_revoked');
+      return this.respondError(port, fallbackId, 'port_revoked');
     }
 
     // 2. Dormancy gate
     if (!this.enabled) {
-      return this.respondError(port, fallbackId, 'broker_disabled', 'broker_disabled');
+      return this.respondError(port, fallbackId, 'broker_disabled');
     }
 
     // 3. Per-plugin rate limit (checked before expensive work)
     if (!this.consumeRateLimit(binding.pluginId)) {
-      return this.respondError(port, fallbackId, 'rate_limited', 'rate_limited');
+      return this.respondError(port, fallbackId, 'rate_limited');
     }
 
     // 4. Request payload size limit (checked before schema/handlers)
     const requestBytes = estimateBrokerPayloadBytes(rawData, this.maxRequestBytes, this.maxPayloadDepth);
     if (requestBytes === null) {
-      return this.respondError(port, fallbackId, 'payload_too_large', 'payload_too_large');
+      return this.respondError(port, fallbackId, 'payload_too_large');
     }
 
     // 5. Envelope validation — strips any top-level extra fields (including `pluginId`)
@@ -709,35 +712,25 @@ export class PluginBroker {
     if (!liveness.ok) {
       const reason = liveness.reason;
       const response = this.respondError(port, request.id, 'plugin_inactive', reason);
-      if (reason === 'safe_mode') {
-        this.revokeAll('safe_mode');
-      } else if (reason === 'external_plugins_disabled') {
-        this.revokeAll('external_disabled');
-      } else if (reason === 'pending_approval') {
-        this.revokePlugin(binding.pluginId, 'pending_approval');
-      } else if (reason === 'plugin_disabled') {
-        this.revokePlugin(binding.pluginId, 'disabled');
-      } else if (reason === 'unregistered') {
-        this.revokePlugin(binding.pluginId, 'uninstalled');
-      }
+      const revokeReason = REVOKE_WHEN_NOT_LIVE[reason];
+      if (reason === 'safe_mode' || reason === 'external_plugins_disabled') this.revokeAll(revokeReason);
+      else if (revokeReason) this.revokePlugin(binding.pluginId, revokeReason);
       return response;
     }
 
     // 7. Default-deny method lookup
     const definition = this.methods.get(request.method);
     if (!definition) {
-      return this.respondError(port, request.id, 'unknown_method', 'unknown_method');
+      return this.respondError(port, request.id, 'unknown_method');
     }
+    const refuse = (code: PluginBrokerErrorCode, reason?: PluginBrokerRefusalReason, permission?: PluginPermission) =>
+      this.respondError(port, request.id, code, reason, { method: definition.method, permission });
+    const missingFrom = (permissions: readonly PluginPermission[]): PluginPermission | undefined =>
+      permissions.find((perm) => !hasBrokerPermission(liveness.manifest, perm));
 
     // 8. Static permission check (honouring PERMISSION_HIERARCHY parent prerequisites)
-    for (const perm of definition.permissions) {
-      if (!hasBrokerPermission(liveness.manifest, perm)) {
-        return this.respondError(port, request.id, 'permission_denied', 'permission_denied', {
-          method: definition.method,
-          permission: perm,
-        });
-      }
-    }
+    const missing = missingFrom(definition.permissions);
+    if (missing) return refuse('permission_denied', undefined, missing);
 
     // 9. Schema validation of params
     let validatedParams: unknown;
@@ -745,9 +738,7 @@ export class PluginBroker {
       validatedParams = definition.validateParams(request.params);
     } catch {
       // telemetry-exempt: untrusted plugin params validation failure is recorded via structured refusal log
-      return this.respondError(port, request.id, 'invalid_request', 'invalid_params', {
-        method: definition.method,
-      });
+      return refuse('invalid_request');
     }
 
     // 10. Conditional permission check (if declared)
@@ -757,18 +748,10 @@ export class PluginBroker {
         conditional = definition.conditionalPermissions(validatedParams);
       } catch {
         // telemetry-exempt: conditional permission resolver failure is recorded via structured refusal log
-        return this.respondError(port, request.id, 'internal_error', 'internal_error', {
-          method: definition.method,
-        });
+        return refuse('internal_error');
       }
-      for (const perm of conditional) {
-        if (!hasBrokerPermission(liveness.manifest, perm)) {
-          return this.respondError(port, request.id, 'permission_denied', 'permission_denied', {
-            method: definition.method,
-            permission: perm,
-          });
-        }
-      }
+      const missingHere = missingFrom(conditional);
+      if (missingHere) return refuse('permission_denied', undefined, missingHere);
     }
 
     // 11. Build authenticated call context (identity comes strictly from `binding.pluginId`)
@@ -795,7 +778,7 @@ export class PluginBroker {
         };
         const bytes = estimateBrokerPayloadBytes(message, this.maxResponseBytes, this.maxPayloadDepth);
         if (bytes === null) {
-          this.logRefusal({ code: 'payload_too_large', reason: 'payload_too_large', method: definition.method });
+          this.logRefusal({ code: 'payload_too_large', method: definition.method });
           return false;
         }
         try {
@@ -829,31 +812,22 @@ export class PluginBroker {
     } catch (err) {
       // telemetry-exempt: broker refusals and handler failures are reported via structured refusal log
       if (binding.revoked || !this.portBindings.has(port)) {
-        this.logRefusal({ code: 'port_revoked', reason: 'port_revoked', method: definition.method });
+        this.logRefusal({ code: 'port_revoked', method: definition.method });
         return null;
       }
-      if (err instanceof PluginBrokerError) {
-        return this.respondError(port, request.id, err.code, err.reason, {
-          method: definition.method,
-        });
-      }
-      return this.respondError(port, request.id, 'internal_error', 'internal_error', {
-        method: definition.method,
-      });
+      return err instanceof PluginBrokerError ? refuse(err.code, err.reason) : refuse('internal_error');
     }
 
     // 13. Re-verify port was not revoked while the async handler ran
     if (binding.revoked || !this.portBindings.has(port)) {
-      this.logRefusal({ code: 'port_revoked', reason: 'port_revoked', method: definition.method });
+      this.logRefusal({ code: 'port_revoked', method: definition.method });
       return null;
     }
 
     // 14. Response size budget check
     const responseBytes = estimateBrokerPayloadBytes(result, this.maxResponseBytes, this.maxPayloadDepth);
     if (responseBytes === null) {
-      return this.respondError(port, request.id, 'payload_too_large', 'payload_too_large', {
-        method: definition.method,
-      });
+      return refuse('payload_too_large');
     }
 
     const response: PluginBrokerSuccessResponse = {
@@ -922,15 +896,11 @@ export class PluginBroker {
     timeoutMs: number = this.hostForwardTimeoutMs,
   ): Promise<unknown> {
     if (this.pendingHostForwards.size >= this.maxPendingHostForwards) {
-      return Promise.reject(new PluginBrokerError('host_unavailable', 'host_unavailable'));
+      return Promise.reject(new PluginBrokerError('host_unavailable'));
     }
     // Per-plugin cap (all of the plugin's ports), so one plugin cannot hold every global slot.
-    let pendingForPlugin = 0;
-    for (const pending of this.pendingHostForwards.values()) {
-      if (pending.pluginId === binding.pluginId) pendingForPlugin++;
-    }
-    if (pendingForPlugin >= this.maxPendingHostForwardsPerPlugin) {
-      return Promise.reject(new PluginBrokerError('host_unavailable', 'host_unavailable'));
+    if (this.getPendingHostForwardCount(binding.pluginId) >= this.maxPendingHostForwardsPerPlugin) {
+      return Promise.reject(new PluginBrokerError('host_unavailable'));
     }
 
     const hostWebContents = this.getHostWebContents();
@@ -939,7 +909,7 @@ export class PluginBroker {
       || hostWebContents.isDestroyed()
       || hostWebContents.getType() !== 'window'
     ) {
-      return Promise.reject(new PluginBrokerError('host_unavailable', 'host_unavailable'));
+      return Promise.reject(new PluginBrokerError('host_unavailable'));
     }
 
     const requestId = randomUUID();
@@ -955,7 +925,7 @@ export class PluginBroker {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pendingHostForwards.delete(requestId);
-        reject(new PluginBrokerError('host_unavailable', 'host_unavailable'));
+        reject(new PluginBrokerError('host_unavailable'));
       }, timeoutMs);
       (timer as unknown as { unref?: () => void }).unref?.();
 
@@ -975,7 +945,7 @@ export class PluginBroker {
         // telemetry-exempt: send failure on destroyed host window rejects through structured host_unavailable refusal
         clearTimeout(timer);
         this.pendingHostForwards.delete(requestId);
-        reject(new PluginBrokerError('host_unavailable', 'host_unavailable'));
+        reject(new PluginBrokerError('host_unavailable'));
       }
     });
   }
@@ -1011,7 +981,7 @@ export class PluginBroker {
       if (pending.port !== port) continue;
       clearTimeout(pending.timer);
       this.pendingHostForwards.delete(requestId);
-      pending.reject(new PluginBrokerError('port_revoked', 'port_revoked'));
+      pending.reject(new PluginBrokerError('port_revoked'));
     }
   }
 
@@ -1026,22 +996,6 @@ export class PluginBroker {
     }
   }
 
-  private mapErrorCodeToReason(code: PluginBrokerErrorCode): PluginBrokerRefusalReason {
-    switch (code) {
-      case 'invalid_request': return 'invalid_params';
-      case 'unknown_method': return 'unknown_method';
-      case 'permission_denied': return 'permission_denied';
-      case 'plugin_inactive': return 'plugin_disabled';
-      case 'port_revoked': return 'port_revoked';
-      case 'namespace_violation': return 'namespace_violation';
-      case 'rate_limited': return 'rate_limited';
-      case 'payload_too_large': return 'payload_too_large';
-      case 'host_unavailable': return 'host_unavailable';
-      case 'broker_disabled': return 'broker_disabled';
-      default: return 'internal_error';
-    }
-  }
-
   /**
    * Structured refusal log following the `assertPluginDataAccess` rule:
    * NEVER log request IDs, keys, paths, values, spoofed plugin IDs, or
@@ -1049,13 +1003,13 @@ export class PluginBroker {
    */
   private logRefusal(meta: {
     code: PluginBrokerErrorCode;
-    reason: PluginBrokerRefusalReason;
+    reason?: PluginBrokerRefusalReason;
     method?: string;
     permission?: PluginPermission;
   }): void {
     const safeMeta: Record<string, string> = {
       code: meta.code,
-      reason: meta.reason,
+      reason: meta.reason ?? usualReason(meta.code),
     };
     if (meta.method && this.methods.has(meta.method)) {
       safeMeta.method = meta.method;
@@ -1072,15 +1026,10 @@ export class PluginBroker {
     port: BrokerMessagePort,
     id: string | null,
     code: PluginBrokerErrorCode,
-    reason: PluginBrokerRefusalReason,
+    reason?: PluginBrokerRefusalReason,
     extra?: { method?: string; permission?: PluginPermission },
   ): PluginBrokerErrorResponse | null {
-    this.logRefusal({
-      code,
-      reason,
-      method: extra?.method,
-      permission: extra?.permission,
-    });
+    this.logRefusal({ code, reason, ...extra });
 
     if (id === null) return null;
 

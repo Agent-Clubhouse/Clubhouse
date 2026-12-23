@@ -436,7 +436,7 @@ async function registeredProjectPath(projectId: string, deps: ResolvedDataDeps):
   const projects = await deps.listProjects();
   const project = projects.find((p) => p.id === projectId);
   if (!project || typeof project.path !== 'string' || project.path.length === 0) {
-    throw new PluginBrokerError('invalid_request', 'invalid_params');
+    throw new PluginBrokerError('invalid_request');
   }
   return path.resolve(project.path);
 }
@@ -501,12 +501,12 @@ async function resolveFilesRoot(
   if (rootName !== undefined) {
     const entry = ctx.manifest.externalRoots?.find((r) => r.root === rootName);
     if (!entry) {
-      throw new PluginBrokerError('permission_denied', 'permission_denied');
+      throw new PluginBrokerError('permission_denied');
     }
     const settings = await readSettings(settingsStore(computeSettingsScope(ctx), ctx.pluginId));
     const rawBase = settings[entry.settingKey];
     if (typeof rawBase !== 'string' || rawBase.length === 0 || rawBase.includes('\0')) {
-      throw new PluginBrokerError('invalid_request', 'invalid_params');
+      throw new PluginBrokerError('invalid_request');
     }
     let expanded = rawBase;
     if (expanded === '~' || expanded.startsWith('~/') || expanded.startsWith('~\\')) {
@@ -514,12 +514,12 @@ async function resolveFilesRoot(
       expanded = expanded === '~' ? home : path.join(home, expanded.slice(2));
     }
     if (isWindowsDriveRelative(expanded)) {
-      throw new PluginBrokerError('invalid_request', 'invalid_params');
+      throw new PluginBrokerError('invalid_request');
     }
     if (!isAbsoluteInput(expanded)) {
       const projectPath = await resolveBoundProjectPath(ctx, deps);
       if (!projectPath) {
-        throw new PluginBrokerError('invalid_request', 'invalid_params');
+        throw new PluginBrokerError('invalid_request');
       }
       expanded = path.resolve(projectPath, expanded);
     }
@@ -537,7 +537,7 @@ async function resolveFilesRoot(
   if (ctx.projectId !== undefined) {
     const projectPath = await resolveBoundProjectPath(ctx, deps);
     if (!projectPath) {
-      throw new PluginBrokerError('invalid_request', 'invalid_params');
+      throw new PluginBrokerError('invalid_request');
     }
     if (
       candidatePath !== undefined
@@ -570,7 +570,7 @@ function resolveCrossPluginWorkspaceRoot(
   }
   const targetManifest = deps.getManifest(targetPluginId);
   if (!targetManifest || !hasBrokerPermission(targetManifest, 'workspace.shared')) {
-    throw new PluginBrokerError('permission_denied', 'permission_denied');
+    throw new PluginBrokerError('permission_denied');
   }
   return pinnedRoot(deps.getGlobalPluginDataDir(), [targetPluginId, 'workspace']);
 }
@@ -585,7 +585,7 @@ async function resolveCrossProjectWorkspaceRoot(
   if (ctx.manifest.scope !== 'app') {
     const enabledInTarget = await deps.isPluginEnabledInProject(ctx.pluginId, targetProjectId);
     if (!enabledInTarget) {
-      throw new PluginBrokerError('permission_denied', 'permission_denied');
+      throw new PluginBrokerError('permission_denied');
     }
   }
   return pinnedRoot(projectPath, ['.clubhouse', 'plugin-data', ctx.pluginId]);
@@ -767,7 +767,7 @@ class BrokerWatchRegistry {
 
     const currentCount = this.countsByActivation.get(ctx.activationId) ?? 0;
     if (currentCount >= deps.maxWatchesPerActivation) {
-      throw new PluginBrokerError('rate_limited', 'rate_limited');
+      throw new PluginBrokerError('rate_limited');
     }
 
     // Reserve the slot SYNCHRONOUSLY before any `await` so concurrent starts
@@ -805,11 +805,11 @@ class BrokerWatchRegistry {
       try {
         stat = await fsp.stat(watchDir);
       } catch {
-        throw new PluginBrokerError('invalid_request', 'invalid_params');
+        throw new PluginBrokerError('invalid_request');
       }
       if (isCancelled()) return;
       if (!stat.isDirectory()) {
-        throw new PluginBrokerError('invalid_request', 'invalid_params');
+        throw new PluginBrokerError('invalid_request');
       }
 
       const fullGlob = path.join(realRoot, glob);
@@ -1042,7 +1042,7 @@ export function registerPluginBrokerDataMethods(
       // External root settings are user-controlled in Settings; a plugin must
       // never rewrite its own externalRoots settingKey to redirect `files.forRoot`.
       if (ctx.manifest.externalRoots?.some((r) => r.settingKey === key)) {
-        throw new PluginBrokerError('permission_denied', 'permission_denied');
+        throw new PluginBrokerError('permission_denied');
       }
 
       const scope = computeSettingsScope(ctx);
