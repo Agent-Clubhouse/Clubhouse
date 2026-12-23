@@ -3,6 +3,8 @@ import type { DeliveryRuntime } from './deliver-to-agent';
 import type { ContentBlock, RuntimeSendOptions } from '../../shared/chat';
 import { ChatNonAdmissionError } from '../../shared/chat/runtime';
 import type { GroupProjectRosterView } from '../../shared/group-project-roster';
+import { GROUP_PARITY_MAX_MESSAGE_BYTES } from '../../shared/remote-group-parity';
+import { GROUP_CREATE_REQUEST_MISSING_MESSAGE } from '../../shared/group-project-types';
 import type {
   AutoJoinPreview,
   GroupProject,
@@ -755,5 +757,271 @@ describe('annex-group-parity (PR 3: membership writes and cross-host creation #4
       name: 'PlainNetErr',
       options: { scope: { level: 'app', reach: 'network' } },
     }, () => true)).rejects.toThrow('This computer has no Annex Network identity.');
+  });
+});
+
+describe('annex-group-parity: every route', () => {
+  type Host = ReturnType<typeof makeDeps>['host'];
+  type Ask = (host: Host, authorized: () => boolean, id?: string) => Promise<{ status: number; body: unknown }>;
+  type Service = Exclude<keyof AnnexGroupParityDeps, 'maxResponseBytes'>;
+  const REVOKED = { status: 403, body: { error: 'authorization_revoked' } };
+  const UNKNOWN = { status: 409, body: { error: 'group_write_outcome_unknown', committed: true }, committed: true };
+  const refused = (status: number, error: string) => ({ status, body: { error } });
+  const yes = () => true;
+  const query = (text = '') => new URLSearchParams(text);
+  const HOST = 'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99';
+  const NETWORK = { reach: 'network', level: 'app' };
+
+  const GROUP_READS: Array<[string, Service[], Ask]> = [
+    ['getGroup', ['getGroup'], (h, ok, id = 'gp_1') => h.getGroup(id, ok)],
+    ['operations', ['operations'], (h, ok, id = 'gp_1') => h.operations(id, ok)],
+    ['getRetention', ['getRegistryGroup'], (h, ok, id = 'gp_1') => h.getRetention(id, ok)],
+    ['estimateTrim', ['getRegistryGroup', 'estimateTrim'], (h, ok, id = 'gp_1') => h.estimateTrim(id, query('maxPerTopic=1&maxTotal=2'), ok)],
+    ['listMembers', ['describeMembership'], (h, ok, id = 'gp_1') => h.listMembers(id, ok)],
+    ['getRoster', ['describeRoster'], (h, ok, id = 'gp_1') => h.getRoster(id, ok)],
+  ];
+  const READS: typeof GROUP_READS = [
+    ...GROUP_READS,
+    ['listGroups', ['listGroups'], (h, ok) => h.listGroups(query(), ok)],
+    ['scopeOptions', ['scopeOptions'], (h, ok) => h.scopeOptions(ok)],
+    ['previewAutoJoin', ['previewAutoJoin'], (h, ok) => h.previewAutoJoin({ scope: NETWORK }, ok)],
+    ['getCoverage', ['listCoverage'], (h, ok) => h.getCoverage(query(), ok)],
+    ['listCreateHosts', ['listCreateHosts'], (h, ok) => h.listCreateHosts(ok)],
+  ];
+  /** What each change asks: the change itself, then what follows it. */
+  const CHANGES: typeof GROUP_READS = [
+    ['dismissRefusals', ['dismissRefusals'], (h, ok, id = 'gp_1') => h.dismissRefusals(id, undefined, ok)],
+    ['saveRetention', ['setRetention', 'touchRegistry'], (h, ok, id = 'gp_1') => h.saveRetention(id, { maxPerTopic: 1, maxTotal: 2 }, ok)],
+    ['setOwnGrant', ['setOwnGrant', 'describeRoles'], (h, ok, id = 'gp_1') => h.setOwnGrant(id, { grant: 'wake', mode: 'off' }, { label: 'user' }, ok)],
+    ...([
+      ['answerAutoJoinOffer', { accept: true }],
+      ['addMember', { agentId: 'a1' }],
+      ['excludeMember', { agentId: 'a1' }],
+      ['confirmUnlinkedMembers', { confirmLeaving: ['a1'] }],
+      ['setAutomaticMembership', { autoJoin: true, includeLinkedComputers: false }],
+    ] as const).map(([name, body]): typeof GROUP_READS[number] => (
+      [name, [name, 'reconcileMembership', 'describeMembership'], (h, ok, id = 'gp_1') => h[name](id, body, ok)]
+    )),
+  ];
+
+  /** A host that notes what it asks, and calls `during` while that answers. */
+  function traced(during: (count: number, args: unknown[]) => void = () => {}) {
+    const asked: string[] = [];
+    const { deps } = makeDeps();
+    const noted = Object.fromEntries(Object.entries(deps).map(([name, service]) => [name, name === 'withGroupWriteScope' ? service
+      : name === 'exclusive' ? async (_id: string, run: () => Promise<unknown>) => { asked.push('lock'); const result = await run(); asked.push('unlock'); return result; }
+        : async (...args: unknown[]) => {
+          asked.push(name);
+          const result = await (service as (...a: unknown[]) => Promise<unknown>)(...args);
+          during(asked.filter((step) => !step.endsWith('lock')).length, args);
+          return result;
+        }])) as unknown as AnnexGroupParityDeps;
+    return { asked, host: createAnnexGroupParityHost(noted) };
+  }
+
+  it.each(READS)('%s asks its services in order, and stops at whichever access ends in', async (_name, services, ask) => {
+    const paired = traced();
+    expect((await ask(paired.host, yes)).status).toBe(200);
+    expect(paired.asked).toEqual(services);
+    for (let last = 0; last <= services.length; last++) {
+      let still = last > 0;
+      const { host, asked } = traced((count) => { if (count === last) still = false; });
+      expect(await ask(host, () => still)).toEqual(REVOKED);
+      expect(asked).toEqual(services.slice(0, last));
+    }
+  });
+
+  it.each(READS)('%s names a failure it knows, and throws on any other', async (_name, services, ask) => {
+    for (const service of services) {
+      const failing = (error: Error) => makeDeps({ [service]: vi.fn(async () => { throw error; }) }).host;
+      expect(await ask(failing(new GroupProjectError('not_host', FAKE_TOKEN)), yes)).toEqual(refused(409, 'not_host'));
+      await expect(ask(failing(new Error('EACCES')), yes)).rejects.toThrow('EACCES');
+      let paired = true;
+      const { host } = makeDeps({ [service]: vi.fn(async () => { paired = false; throw new Error('EACCES'); }) });
+      expect(await ask(host, () => paired)).toEqual(REVOKED);
+    }
+  });
+
+  it.each([...GROUP_READS, ...CHANGES])('%s refuses a group id it cannot read before asking anything', async (_name, _services, ask) => {
+    const { host, asked } = traced();
+    for (const id of ['..%2Fetc', '%E0%A4%A', '', 'a..b', 'constructor']) expect(await ask(host, yes, id)).toEqual(refused(400, 'invalid_id'));
+    expect(asked).toEqual([]);
+  });
+
+  it.each(CHANGES)('%s is made under the group\'s lock, and marked as committed', async (name, [change, ...after], ask) => {
+    const { host, asked } = traced((count) => { if (count === 1) beforeGroupWriteEffect('gp_1', 'change'); });
+    expect(await ask(host, yes)).toMatchObject({ status: 200, committed: true });
+    expect(asked).toEqual(name === 'dismissRefusals' ? [change] : ['lock', change, 'unlock', ...after]);
+  });
+
+  it.each(CHANGES)('%s changes nothing once access has ended', async (_name, [change], ask) => {
+    let still = true;
+    const changed = vi.fn();
+    const { host } = makeDeps({ [change]: vi.fn(async () => { still = false; beforeGroupWriteEffect('gp_1', 'change'); changed(); }) });
+    expect(await ask(host, () => still)).toEqual(REVOKED);
+    expect(changed).not.toHaveBeenCalled();
+    const { host: never, asked } = traced();
+    expect(await ask(never, () => false)).toEqual(REVOKED);
+    expect(asked).toEqual([]);
+  });
+
+  it.each(CHANGES)('%s names a refusal from before its change, and cannot say how it went after', async (_name, services, ask) => {
+    const [change] = services;
+    const failing = (at: Service, error: Error, begin: boolean) => makeDeps({
+      [change]: vi.fn(async () => { if (begin) beforeGroupWriteEffect('gp_1', 'change'); if (at === change) throw error; }),
+      ...(at !== change && { [at]: vi.fn(async () => { throw error; }) }),
+    }).host;
+    expect(await ask(failing(change, new GroupProjectError('not_host', FAKE_TOKEN), false), yes)).toEqual(refused(409, 'not_host'));
+    await expect(ask(failing(change, new Error('EACCES'), false), yes)).rejects.toThrow('EACCES');
+    for (const at of services) expect(await ask(failing(at, new GroupProjectError('not_host', FAKE_TOKEN), true), yes)).toEqual(UNKNOWN);
+    for (let last = 1; last <= services.length; last++) {
+      let still = true;
+      const { host } = traced((count) => { if (count === 1) beforeGroupWriteEffect('gp_1', 'change'); if (count === last) still = false; });
+      expect(await ask(host, () => still)).toEqual(UNKNOWN);
+    }
+  });
+
+  it('cannot say how a remote creation went once it was sent', async () => {
+    let paired = true;
+    const create = (run: (guard: { assertAuthorized: () => void; onCommitted: () => void }) => void) => {
+      paired = true;
+      return makeDeps({ createOnHost: vi.fn(async (_host, _name, _options, _retryOf, guard): Promise<RemoteCreateOutcome> => {
+        run(guard);
+        return { requestId: 'rc_1', host: HOST, hostName: 'Studio', status: 'waiting' } as RemoteCreateOutcome;
+      }) }).host.createOnHost({ host: HOST, name: 'Squad', options: { scope: NETWORK } }, () => paired);
+    };
+    expect(await create(() => {})).not.toHaveProperty('committed');
+    expect(await create((guard) => { guard.onCommitted(); })).toMatchObject({ status: 200, committed: true });
+    expect(await create((guard) => { guard.onCommitted(); throw new Error('lost'); })).toEqual(UNKNOWN);
+    expect(await create((guard) => { guard.onCommitted(); paired = false; })).toEqual(UNKNOWN);
+    expect(await create((guard) => { paired = false; guard.assertAuthorized(); guard.onCommitted(); })).toEqual(REVOKED);
+    expect(await create(() => { throw new GroupProjectError('network_unavailable', FAKE_TOKEN); })).toEqual(refused(409, 'network_unavailable'));
+  });
+
+  it.each([
+    ['listGroups', (h: Host, q: URLSearchParams) => h.listGroups(q, yes), 'projects'],
+    ['getCoverage', (h: Host, q: URLSearchParams) => h.getCoverage(q, yes), 'coverage'],
+  ] as const)('%s answers one page at a time', async (_name, ask, list) => {
+    const { host } = makeDeps();
+    const page = async (text: string) => {
+      const { body } = await ask(host, query(text));
+      const { [list]: items, ...rest } = body as Record<string, unknown[]>;
+      return { count: items.length, ...rest };
+    };
+    expect(await page('')).toEqual({ count: 2, total: 2, offset: 0, next: null });
+    expect(await page('limit=1')).toEqual({ count: 1, total: 2, offset: 0, next: 1 });
+    expect(await page('offset=1&limit=1')).toEqual({ count: 1, total: 2, offset: 1, next: null });
+    expect(await page('offset=5')).toEqual({ count: 0, total: 2, offset: 5, next: null });
+    for (const text of ['limit=0', 'limit=1000000', 'offset=-1', 'offset=01', 'offset=', 'limit=1.5', 'offset=1&offset=1', 'other=1']) {
+      expect(await ask(host, query(text))).toEqual(refused(400, 'invalid_query'));
+    }
+  });
+
+  it('refuses a query or a body it cannot read before asking anything', async () => {
+    const { host, asked } = traced();
+    for (const text of ['', 'maxPerTopic=1', 'maxPerTopic=0&maxTotal=1', 'maxPerTopic=1&maxTotal=0', 'maxPerTopic=1&maxTotal=1&maxTotal=1', 'maxPerTopic=1&maxTotal=9007199254740993']) {
+      expect(await host.estimateTrim('gp_1', query(text), yes)).toEqual(refused(400, 'invalid_query'));
+    }
+    expect(await host.getCoverage(query('groupProjectId=..'), yes)).toEqual(refused(400, 'invalid_query'));
+    for (const body of [null, {}, { scope: NETWORK, options: null }, { scope: NETWORK, extra: 1 }, { scope: { level: 'app' } }]) {
+      expect(await host.previewAutoJoin(body, yes)).toEqual(refused(400, 'invalid_body'));
+    }
+    const target = { host: HOST, name: 'Squad', options: { scope: NETWORK } };
+    for (const body of [null, { ...target, name: ' ' }, { ...target, host: 'studio' }, { ...target, options: null }, { ...target, options: undefined }, { ...target, options: { scope: { ...NETWORK, reach: 'local' } } }, { ...target, retryOf: 'a b' }, { ...target, path: '/tmp' }]) {
+      expect(await host.createOnHost(body, yes)).toEqual(refused(400, 'invalid_body'));
+    }
+    const unreadable: unknown[] = [null, [], 'a1', { agentId: 'a1', message: 'hi', source: 'user' }, { accept: true, agentId: 'a1' }, { maxPerTopic: 1, maxTotal: 2, x: 1 }];
+    for (const body of unreadable) {
+      for (const route of ['dismissRefusals', 'saveRetention', 'answerAutoJoinOffer', 'addMember', 'excludeMember', 'confirmUnlinkedMembers', 'setAutomaticMembership'] as const) {
+        expect(await host[route]('gp_1', body, yes)).toEqual(refused(400, 'invalid_body'));
+      }
+      expect(await host.setOwnGrant('gp_1', body, { label: 'user' }, yes)).toEqual(refused(400, 'invalid_body'));
+      expect(await host.injectMessage(body, yes)).toEqual(refused(400, 'invalid_body'));
+    }
+    expect(asked).toEqual([]);
+  });
+
+  it('says a message went out with an unknown outcome only when it was sent', async () => {
+    const send = async (kind: 'pty' | 'chat', fails: boolean) => {
+      let paired = true;
+      const leave = (): void => { paired = false; if (fails) throw new Error('lost'); };
+      const { host } = makeDeps({
+        injectPtyText: vi.fn(async () => leave()),
+        getAgentRuntime: vi.fn(async (agentId: string): Promise<DeliveryRuntime> => ({
+          agentId, kind, isRunning: () => true, getState: () => 'idle', sendMessage: vi.fn(async () => { leave(); return { delivery: 'prompt' as const }; }),
+        })),
+      });
+      return host.injectMessage({ agentId: 'a1', message: 'hi' }, () => paired);
+    };
+    for (const kind of ['pty', 'chat'] as const) {
+      expect(await send(kind, false)).toEqual(UNKNOWN);
+      expect(await send(kind, true)).toEqual(REVOKED);
+    }
+  });
+
+  it('sends nothing to an agent it cannot find or reach, or once access has ended', async () => {
+    const { host, deps } = makeDeps();
+    const send = (agentId: string, message = 'hi', authorized = yes) => host.injectMessage({ agentId, message }, authorized);
+    for (const id of ['..', 'a/b', '']) expect(await send(id)).toEqual(refused(400, 'invalid_body'));
+    expect(await send('a1', 'é'.repeat(GROUP_PARITY_MAX_MESSAGE_BYTES / 2 + 1))).toEqual(refused(413, 'payload_too_large'));
+    expect(deps.getAgentRegistration).not.toHaveBeenCalled();
+    expect(await send('gone')).toEqual(refused(404, 'agent_not_found'));
+    expect(deps.getAgentRuntime).not.toHaveBeenCalled();
+    vi.mocked(deps.getAgentRuntime).mockResolvedValueOnce(null);
+    expect(await send('a1')).toEqual(refused(409, 'runtime_unsupported'));
+
+    for (const service of ['getAgentRegistration', 'getAgentRuntime', 'getPasteSubmitTiming'] as const) {
+      let paired = true;
+      const { host: leaving, asked } = traced(() => { if (asked.at(-1) === service) paired = false; });
+      expect(await leaving.injectMessage({ agentId: 'a1', message: 'hi' }, () => paired)).toEqual(REVOKED);
+      expect(asked.at(-1)).toBe(service);
+    }
+    expect(deps.injectPtyText).not.toHaveBeenCalled();
+  });
+
+  it('pastes at the usual speed for a CLI without its own', async () => {
+    const { host, deps } = makeDeps({ getPasteSubmitTiming: vi.fn(async () => undefined) });
+    expect((await host.injectMessage({ agentId: 'a1', message: 'hi' }, yes)).status).toBe(200);
+    expect(vi.mocked(deps.injectPtyText).mock.calls[0][2]).toEqual({ initialDelayMs: 350, retryDelayMs: 300, finalCheckDelayMs: 250, chunkSize: 512, chunkDelayMs: 30 });
+  });
+
+  it('asks about the group and with the options it was given', async () => {
+    const { host, deps } = makeDeps();
+    const options = { autoJoin: true, includeLinkedComputers: false };
+    await host.previewAutoJoin({ scope: NETWORK, options }, yes);
+    await host.previewAutoJoin({ scope: NETWORK }, yes);
+    expect(vi.mocked(deps.previewAutoJoin).mock.calls).toEqual([[NETWORK, options], [NETWORK]]);
+    await host.getCoverage(query('groupProjectId=gp_1'), yes);
+    await host.getCoverage(query(), yes);
+    expect(vi.mocked(deps.listCoverage).mock.calls).toEqual([['gp_1'], []]);
+  });
+
+  it('takes the host\'s words out of a single group as well, and says when there is none', async () => {
+    const { host, deps } = makeDeps();
+    expect(JSON.stringify(((await host.getGroup('gp_1', yes)).body as { project: GroupProject }).project.network)).not.toContain(FAKE_TOKEN);
+    expect(await host.estimateTrim('gp_none', query('maxPerTopic=1&maxTotal=2'), yes)).toEqual(refused(404, 'group_project_not_found'));
+    expect(deps.estimateTrim).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { maxPerTopic: 1, maxTotal: 0 }, { maxPerTopic: 0, maxTotal: 1 }, { maxPerTopic: 1, maxTotal: 1.5 }, { maxPerTopic: 1, maxTotal: '2' }, { maxPerTopic: 1 }, { maxPerTopic: 1, maxTotal: 2 ** 53 },
+  ])('refuses the limits %j', async (limits) => {
+    const { host, deps } = makeDeps();
+    expect(await host.saveRetention('gp_1', limits, yes)).toEqual(refused(400, 'invalid_body'));
+    expect(deps.setRetention).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [Object.assign(new Error('x'), { name: 'GroupProjectNetworkError' }), 400, 'invalid_body'],
+    [new Error(GROUP_CREATE_REQUEST_MISSING_MESSAGE), 404, 'request_not_found'],
+    [new Error('That group does not exist.'), 404, 'group_project_not_found'],
+    [new Error('It could not be verified.'), 409, 'inventory_unavailable'],
+  ])('answers "%s" with %i %s', async (error, status, code) => {
+    const { host } = makeDeps({ createOnHost: vi.fn(async () => { throw error; }) });
+    expect(await host.createOnHost({ host: HOST, name: 'Squad', retryOf: 'rc_1' }, yes)).toEqual(refused(status, code));
+  });
+
+  it('answers 413 for a reply larger than the caller will read', async () => {
+    for (const [, , ask] of [...READS, ...CHANGES]) expect(await ask(makeDeps({ maxResponseBytes: 5 }).host, yes)).toMatchObject(refused(413, 'response_too_large'));
   });
 });

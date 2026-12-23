@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { answerWith, refuse, revoked, whileAuthorized, type ParityAccess } from './annex-parity-access';
+import { answerWith, changing, refuse, revoked, whileAuthorized, type ParityAccess } from './annex-parity-access';
 import type { ParityReply } from './annex-parity-routes';
 
 const REVOKED: ParityReply = { status: 403, body: { error: 'authorization_revoked' } };
@@ -126,5 +126,42 @@ describe('refuse', () => {
     expect(Object.keys(refuse(400, 'invalid_id').body as object)).toEqual(['error']);
     expect(refuse(409, 'busy', 'Later')).toEqual({ status: 409, body: { error: 'busy', message: 'Later' } });
     expect(revoked()).toEqual(REVOKED);
+  });
+});
+
+describe('changing', () => {
+  const UNKNOWN: ParityReply = { status: 409, body: { error: 'unknown' }, committed: true };
+  /** A change that begins when `begin()` is called. */
+  const change = (work: (at: { begin: () => void; end: () => void; check: () => void }) => void, refusal?: () => ParityReply) => {
+    const { authorized, end } = pairing();
+    let begun = false;
+    return whileAuthorized(authorized, (access) => changing(access, { made: () => begun, unknown: UNKNOWN, refusal }, async (check) => {
+      work({ begin: () => { begun = true; }, end, check });
+      return OK;
+    }));
+  };
+  const fail = (): never => { throw new Error('disk full'); };
+
+  it('marks an answer as committed only once the change was made', async () => {
+    expect(await change(({ begin }) => begin())).toEqual({ ...OK, committed: true });
+    expect(await change(() => {})).toEqual(OK);
+  });
+
+  it('answers a failure from before the change with its refusal, or throws it on', async () => {
+    expect(await change(fail, () => refuse(409, 'refused'))).toEqual(refuse(409, 'refused'));
+    await expect(change(fail)).rejects.toThrow('disk full');
+  });
+
+  it('says access ended when nothing was changed by then', async () => {
+    expect(await change(({ end }) => end())).toEqual(REVOKED);
+    expect(await change(({ end }) => { end(); fail(); }, () => refuse(409, 'refused'))).toEqual(REVOKED);
+    expect(await change(({ end, check, begin }) => { end(); check(); begin(); })).toEqual(REVOKED);
+  });
+
+  it('cannot say how a change went that failed, or lost its access, after it began', async () => {
+    expect(await change(({ begin }) => { begin(); fail(); }, () => refuse(409, 'refused'))).toEqual(UNKNOWN);
+    expect(await change(({ begin, end }) => { begin(); end(); })).toEqual(UNKNOWN);
+    expect(await change(({ begin, end }) => { begin(); end(); fail(); })).toEqual(UNKNOWN);
+    expect(await change(({ begin, end, check }) => { begin(); end(); check(); })).toEqual(UNKNOWN);
   });
 });

@@ -496,7 +496,7 @@ describe('annex-managed-reads: every route', () => {
     expect(await next(`offset=0&limit=${total}`)).toBeNull();
     expect(await next(`offset=${total}`)).toBeNull();
     expect(await next('offset=99999999')).toBeNull();
-    for (const query of ['offset=01', 'offset=100000000', 'offset=-1', 'offset=', 'limit=1.5']) {
+    for (const query of ['offset=01', 'offset=9007199254740993', 'offset=-1', 'offset=', 'limit=1.5']) {
       expect(await host.listParts(new URLSearchParams(`kind=block&${query}`), () => true)).toEqual({ status: 400, body: { error: 'invalid_query' } });
     }
   });
