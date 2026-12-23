@@ -2885,14 +2885,11 @@ export async function deleteAgentBranch(
           return keep('it has moved since the agent was created', error);
         }
       }
-      check();
-      if (stillCurrent) await runPatchBranchDeletion(projectPath, ['branch', '-D', '--', branch], check);
-      else await execGitFileAsync(['branch', '-D', '--', branch], projectPath);
-    } else {
-      check();
-      if (stillCurrent) await runPatchBranchDeletion(projectPath, ['branch', '-d', '--', branch], check);
-      else await execGitFileAsync(['branch', '-d', '--', branch], projectPath);
     }
+    check();
+    const args = ['branch', agent.branchStartSha ? '-D' : '-d', '--', branch];
+    if (stillCurrent) await runPatchBranchDeletion(projectPath, args, check);
+    else await execGitFileAsync(args, projectPath);
     report?.({ status: 'removed' });
     return true;
   } catch (err) {
