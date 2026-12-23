@@ -1,4 +1,4 @@
-import { autoCandidateProviders, collectAutoCandidates, collectAutoRoutingCandidate, autoQuotaRefusal, probeAutoAvailability } from './auto-routing-candidates';
+import { autoCandidateProviders, collectAutoRoutingCandidate, autoQuotaRefusal, probeAutoAvailability } from './auto-routing-candidates';
 import { providerAvailabilityForDisplay } from './provider-availability-display';
 import { antigravityAutoQuota, antigravityBucketWindowName, antigravityGroupForModel, parseFiniteMs, poolLabel, poolQuota, quotaPools } from '../../shared/helper-routing';
 export { antigravityAutoQuota };
@@ -572,7 +572,7 @@ async function prepareAuto(request: StartPlanRequest): Promise<StartPlanResult> 
   // kick off a single-flight background refresh via the host bridge (no static
   // annex-settings import) while Auto consumes the synchronous in-memory cache.
   triggerSharedPeerForecastRefresh();
-  await collectAutoCandidates(autoCandidateProviders(getProvider), async (provider) => {
+  await Promise.all(autoCandidateProviders(getProvider).map(async (provider) => {
     const isEnabled = enabled.length === 0 || enabled.includes(provider);
     const policySkip = isEnabled ? autoPolicySkip(provider, autoAllowed(provider)) : undefined;
     const candidate = await collectAutoRoutingCandidate({
@@ -614,7 +614,7 @@ async function prepareAuto(request: StartPlanRequest): Promise<StartPlanResult> 
       const reason = candidate.refusalReason;
       if (reason !== 'incompatible_access' && reason !== 'incompatible_runtime') skipped[provider] = reason;
     }
-  });
+  }));
   // A stable order for what's shown. The choice doesn't depend on it.
   options.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   const usable = options.filter((o) => o.quota.state !== 'exhausted' && o.quota.state !== 'near_limit');

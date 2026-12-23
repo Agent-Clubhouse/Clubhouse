@@ -9,11 +9,6 @@ export function autoCandidateProviders(registered: (provider: AutoCandidateProvi
   return AUTO_CANDIDATE_PROVIDERS.filter((provider) => !providerDescriptor(provider)?.experimental || !!registered(provider));
 }
 
-/** Preserve input order and concurrency, without caching or speculative probes. */
-export function collectAutoCandidates<P, C>(providers: readonly P[], collect: (provider: P) => Promise<C>): Promise<C[]> {
-  return Promise.all(providers.map((provider) => collect(provider)));
-}
-
 export async function probeAutoAvailability(
   lookup: () => { checkAvailability(): Promise<{ available: boolean }> } | undefined,
   onError?: (error: unknown) => void,

@@ -1,4 +1,4 @@
-import { autoCandidateProviders, collectAutoCandidates, collectAutoRoutingCandidate, autoQuotaRefusal, probeAutoAvailability } from './auto-routing-candidates';
+import { autoCandidateProviders, collectAutoRoutingCandidate, autoQuotaRefusal, probeAutoAvailability } from './auto-routing-candidates';
 /**
  * Main-process bridge for durable-agent opt-in Auto provider routing (#4766, Part of #4763).
  *
@@ -166,8 +166,8 @@ export async function resolveDurableAgentWakeProvider(
 
     const access = agentAccess(config, projectPath);
 
-    const candidates: DurableAutoCandidateInput[] = await collectAutoCandidates(
-      providerIds, async (provider): Promise<DurableAutoCandidateInput> => {
+    const candidates: DurableAutoCandidateInput[] = await Promise.all(
+      providerIds.map(async (provider): Promise<DurableAutoCandidateInput> => {
         const enabled = enabledList.length === 0 || enabledList.includes(provider);
         const policySkip = autoPolicySkip(provider, autoAllowed(provider));
         const instance = getProvider(provider as OrchestratorId);
@@ -249,7 +249,7 @@ export async function resolveDurableAgentWakeProvider(
           compatibleRuntime,
           lastResort: isLastResortProvider(provider),
         };
-      },
+      }),
     );
 
     return selectDurableAgentProvider({

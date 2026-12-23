@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AUTO_CANDIDATE_PROVIDERS, type QuotaView } from '../../shared/helper-routing';
 import { providerDescriptor } from '../../shared/providers/descriptors';
-import { autoCandidateProviders, collectAutoCandidates, probeAutoAvailability, autoCandidateRefusal, autoQuotaRefusal, collectAutoRoutingCandidate, type AutoCandidateEligibility, type AutoRoutingRefusal } from './auto-routing-candidates';
+import { autoCandidateProviders, probeAutoAvailability, autoCandidateRefusal, autoQuotaRefusal, collectAutoRoutingCandidate, type AutoCandidateEligibility, type AutoRoutingRefusal } from './auto-routing-candidates';
 import { planHelperStart, decideAutoPlan } from './helper-routing';
 import { resolveDurableAgentWakeProvider } from './durable-agent-auto-routing';
 import type { DurableAgentConfig } from '../../shared/types';
@@ -15,16 +15,6 @@ describe('shared Auto candidate collection', () => {
       expect(autoCandidateProviders(lookup)).toEqual(expected);
       expect(lookup.mock.calls).toEqual(oldLookup.mock.calls);
     }
-  });
-
-  it('retains input order, candidate metadata and quota identity without extra collection calls', async () => {
-    const quota = { state: 'unknown', unknownReason: 'not_read' };
-    const providers = ['codex-cli', 'claude-code'];
-    const collect = vi.fn(async (provider: string) => ({ provider, available: true, runtime: 'chat', model: 'mapped', quota }));
-    const candidates = await collectAutoCandidates(providers, collect);
-    expect(candidates.map((candidate) => candidate.provider)).toEqual(providers);
-    expect(candidates.every((candidate) => candidate.quota === quota)).toBe(true);
-    expect(collect.mock.calls).toEqual(providers.map((provider) => [provider]));
   });
 
   it.each([true, false])('makes exactly one availability probe for available=%s', async (available) => {
