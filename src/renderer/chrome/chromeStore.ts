@@ -58,33 +58,6 @@ export type ProjectFold = 'sleeping' | 'finished';
 export type SidebarSort = 'manual' | 'recent';
 export const SIDEBAR_SORTS: readonly SidebarSort[] = ['manual', 'recent'];
 
-interface PersistedChromeState {
-  version: number;
-  sidebarWidth: number;
-  sidebarCollapsed: boolean;
-  /** The project selected most recently, restored when nothing is selected (spec §5.2). */
-  lastProjectId?: string | null;
-  localDispatcherOpen?: boolean;
-  pinnedProjectIds?: string[];
-  collapsedProjectIds?: string[];
-  /** Keys of the form `${projectId}:${fold}` that the user expanded. Folds start closed. */
-  expandedFolds?: string[];
-  /** Projects whose sleeping fold is pinned: it doesn't close itself (#2580). */
-  pinnedSleepingFolds?: string[];
-  /** Last activity per project, for the idle rule (§5.4). */
-  projectActivity?: Record<string, number>;
-  idleDays?: number;
-  idleOpen?: boolean;
-  projectSort?: SidebarSort;
-  agentSort?: SidebarSort;
-  /** Projects the user marked inactive: they stay in the idle section until marked active (#2116). */
-  inactiveProjectIds?: string[];
-  /** Last activity per agent (wake, or a turn starting), for the Recent agent order. */
-  agentActivity?: Record<string, number>;
-  /** Agents whose helpers the user folded away in the sidebar (#2231). Helpers start shown. */
-  collapsedAgentIds?: string[];
-}
-
 /** What the New agent page opens with (#2031). */
 export interface NewAgentRequest extends NewAgentOptions {
   kind: 'durable' | 'quick';
@@ -166,12 +139,15 @@ export interface ChromeState {
   setNewAgentBusy: (busy: boolean, known?: { projectIds: string[]; agentIds: string[] }) => void;
   sidebarWidth: number;
   sidebarCollapsed: boolean;
+  /** The project selected most recently, restored when nothing is selected (spec §5.2). */
   lastProjectId: string | null;
   localDispatcherOpen: boolean;
   setLocalDispatcherOpen: (open: boolean) => void;
   pinnedProjectIds: string[];
   collapsedProjectIds: string[];
+  /** Keys of the form `${projectId}:${fold}` that the user expanded. Folds start closed. */
   expandedFolds: string[];
+  /** Projects whose sleeping fold is pinned: it doesn't close itself (#2580). */
   pinnedSleepingFolds: string[];
   /**
    * Projects whose sleeping fold closed itself while another project was
@@ -179,6 +155,7 @@ export interface ChromeState {
    * hand never lands here, so it stays closed. Not persisted.
    */
   sleepingFoldsClosedAway: string[];
+  /** Last activity per project, for the idle rule (§5.4). */
   projectActivity: Record<string, number>;
   /** Days without activity before an unpinned project folds into "N idle projects"; 0 is never. */
   idleDays: number;
@@ -186,8 +163,11 @@ export interface ChromeState {
   idleOpen: boolean;
   projectSort: SidebarSort;
   agentSort: SidebarSort;
+  /** Projects the user marked inactive: they stay in the idle section until marked active (#2116). */
   inactiveProjectIds: string[];
+  /** Last activity per agent (wake, or a turn starting), for the Recent agent order. */
   agentActivity: Record<string, number>;
+  /** Agents whose helpers the user folded away in the sidebar (#2231). Helpers start shown. */
   collapsedAgentIds: string[];
   /** Fold or unfold the helpers nested under an agent (#2231). Shared by both sidebar layouts. */
   toggleAgentCollapsed: (agentId: string) => void;
@@ -261,6 +241,10 @@ const numberRecord = (value: unknown): Record<string, number> => {
 
 export const foldKey = (projectId: string, fold: ProjectFold) => `${projectId}:${fold}`;
 
+/** `list` without `item`, or with it at the end when it wasn't there. */
+const toggled = (list: readonly string[], item: string): string[] =>
+  list.includes(item) ? list.filter((other) => other !== item) : [...list, item];
+
 const stringArray = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
 
@@ -273,7 +257,7 @@ export function loadChromeState(): PersistedFields {
   try {
     const raw = localStorage.getItem(CHROME_STORAGE_KEY);
     if (!raw) return { ...DEFAULTS };
-    const parsed = JSON.parse(raw) as Partial<PersistedChromeState> | null;
+    const parsed = JSON.parse(raw) as Partial<PersistedFields> | null;
     if (!parsed || typeof parsed !== 'object') return { ...DEFAULTS };
     return {
       sidebarWidth: typeof parsed.sidebarWidth === 'number' ? clampSidebarWidth(parsed.sidebarWidth) : SIDEBAR_DEFAULT,
@@ -310,25 +294,8 @@ function readStoredShortcuts(): unknown {
 }
 
 function persistChromeState(state: PersistedFields): void {
-  const payload: PersistedChromeState = {
-    version: STORAGE_VERSION,
-    sidebarWidth: state.sidebarWidth,
-    sidebarCollapsed: state.sidebarCollapsed,
-    lastProjectId: state.lastProjectId,
-    localDispatcherOpen: state.localDispatcherOpen,
-    pinnedProjectIds: state.pinnedProjectIds,
-    collapsedProjectIds: state.collapsedProjectIds,
-    expandedFolds: state.expandedFolds,
-    pinnedSleepingFolds: state.pinnedSleepingFolds,
-    projectActivity: state.projectActivity,
-    idleDays: state.idleDays,
-    idleOpen: state.idleOpen,
-    projectSort: state.projectSort,
-    agentSort: state.agentSort,
-    inactiveProjectIds: state.inactiveProjectIds,
-    agentActivity: state.agentActivity,
-    collapsedAgentIds: state.collapsedAgentIds,
-  };
+  const fields = Object.keys(DEFAULTS) as (keyof PersistedFields)[];
+  const payload = { version: STORAGE_VERSION, ...Object.fromEntries(fields.map((key) => [key, state[key]])) };
   try {
     // Keyboard shortcut overrides share the key but are written by their own store; keep them.
     const shortcuts = readStoredShortcuts();
@@ -483,8 +450,7 @@ export const useChromeStore = create<ChromeState>((set, get) => {
     },
 
     toggleAgentCollapsed: (agentId) => {
-      const current = get().collapsedAgentIds;
-      set({ collapsedAgentIds: current.includes(agentId) ? current.filter((id) => id !== agentId) : [...current, agentId] });
+      set({ collapsedAgentIds: toggled(get().collapsedAgentIds, agentId) });
       schedulePersist();
     },
 
@@ -502,10 +468,8 @@ export const useChromeStore = create<ChromeState>((set, get) => {
     },
 
     toggleFold: (projectId, fold) => {
-      const key = foldKey(projectId, fold);
-      const current = get().expandedFolds;
       set({
-        expandedFolds: current.includes(key) ? current.filter((k) => k !== key) : [...current, key],
+        expandedFolds: toggled(get().expandedFolds, foldKey(projectId, fold)),
         // A toggle is the user's say on this fold, whatever closed it before.
         ...(fold === 'sleeping' ? { sleepingFoldsClosedAway: get().sleepingFoldsClosedAway.filter((id) => id !== projectId) } : {}),
       });
@@ -531,8 +495,7 @@ export const useChromeStore = create<ChromeState>((set, get) => {
     },
 
     toggleSleepingFoldPinned: (projectId) => {
-      const current = get().pinnedSleepingFolds;
-      set({ pinnedSleepingFolds: current.includes(projectId) ? current.filter((id) => id !== projectId) : [...current, projectId] });
+      set({ pinnedSleepingFolds: toggled(get().pinnedSleepingFolds, projectId) });
       schedulePersist();
     },
 
