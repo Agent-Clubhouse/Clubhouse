@@ -204,12 +204,12 @@ vi.mock('./log-service', () => ({
 
 // Mock orchestrators/shared so we can control wrapper validation outcomes
 const mockApplyLaunchWrapper = vi.fn(
-  (_cfg: unknown, _id: string, binary: string, args: string[], _mcpIds?: string[], _mcpConfigs?: unknown) => ({ binary: '/wrapped/bin', args: ['--wrap', ...args] }),
+  (_cfg: unknown, _id: string, args: string[], _mcpIds?: string[], _mcpConfigs?: unknown) => ({ binary: '/wrapped/bin', args: ['--wrap', ...args] }),
 );
-const mockValidateWrapperConfig = vi.fn(() => ({ ok: true as const }));
+const mockWrapperProblem = vi.fn((..._args: unknown[]): string | undefined => undefined);
 vi.mock('../orchestrators/shared', () => ({
   applyLaunchWrapper: (...args: unknown[]) => mockApplyLaunchWrapper(...args),
-  validateWrapperConfig: (...args: unknown[]) => mockValidateWrapperConfig(...(args as [unknown, string, { isPluginEnabled: (id: string) => boolean }])),
+  wrapperProblem: (...args: unknown[]) => mockWrapperProblem(...args),
 }));
 
 // Mock ipc-broadcast — track AGENT_AWOKE/AGENT_WAKING/etc. broadcasts so tests
@@ -4816,9 +4816,9 @@ describe('agent-system', () => {
 
     beforeEach(() => {
       mockReadLaunchWrapper.mockReturnValue(wrapperCfg);
-      mockValidateWrapperConfig.mockReturnValue({ ok: true });
+      mockWrapperProblem.mockReturnValue(undefined);
       mockApplyLaunchWrapper.mockImplementation(
-        (_cfg: unknown, _id: string, binary: string, args: string[]) => ({ binary: '/wrapped/bin', args: ['--wrap', ...args] }),
+        (_cfg: unknown, _id: string, args: string[]) => ({ binary: '/wrapped/bin', args: ['--wrap', ...args] }),
       );
     });
 
@@ -4834,7 +4834,7 @@ describe('agent-system', () => {
         kind: 'durable',
       });
 
-      expect(mockValidateWrapperConfig).toHaveBeenCalled();
+      expect(mockWrapperProblem).toHaveBeenCalled();
       expect(mockApplyLaunchWrapper).toHaveBeenCalled();
       expect(mockPtySpawn).toHaveBeenCalledWith(
         'agent-wrap-ok',
@@ -4848,7 +4848,7 @@ describe('agent-system', () => {
     });
 
     it('skips wrapping and omits wrapper env when validation fails (PTY)', async () => {
-      mockValidateWrapperConfig.mockReturnValue({ ok: false, reason: 'wrapper binary is not available on PATH' });
+      mockWrapperProblem.mockReturnValue('wrapper binary is not available on PATH');
 
       await spawnAgent({
         agentId: 'agent-wrap-skip',
@@ -4886,7 +4886,7 @@ describe('agent-system', () => {
           outputKind: 'stream-json' as const,
         }),
       );
-      mockValidateWrapperConfig.mockReturnValue({ ok: false, reason: 'wrapper plugin foo is not enabled' });
+      mockWrapperProblem.mockReturnValue('wrapper binary is not available on PATH');
 
       await spawnAgent({
         agentId: 'headless-wrap-skip',
@@ -4907,7 +4907,7 @@ describe('agent-system', () => {
         (c) => c[1] === 'warn' && typeof c[2] === 'string' && c[2].includes('Skipping wrapper'),
       );
       expect(warnCall).toBeDefined();
-      expect(warnCall![2]).toContain('not enabled');
+      expect(warnCall![2]).toContain('not available on PATH');
 
       delete (mockProvider as any).buildHeadlessCommand;
     });
@@ -4927,7 +4927,6 @@ describe('agent-system', () => {
       expect(mockApplyLaunchWrapper).toHaveBeenCalledWith(
         wrapperCfg,
         'claude-code',
-        expect.any(String),
         expect.any(Array),
         ['my-mcp'],
         testConfigs,

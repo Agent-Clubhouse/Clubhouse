@@ -247,26 +247,17 @@ export function humanizeModelId(raw: string): string {
  * Replaces binary → inserts subcommand → inserts --mcp per ID → inserts separator → appends original args.
  *
  * Example:
- *   applyLaunchWrapper(config, "claude-code", "claude", ["--model", "opus"], ["ado", "kusto"])
+ *   applyLaunchWrapper(config, "claude-code", ["--model", "opus"], ["ado", "kusto"])
  *   → { binary: "mywrapper", args: ["claude", "--mcp", "ado", "--mcp", "kusto", "--", "--model", "opus"] }
  */
 export function applyLaunchWrapper(
   config: LaunchWrapperConfig,
   orchestratorId: string,
-  _originalBinary: string,
   originalArgs: string[],
   mcpIds: string[],
   mcpConfigs?: Record<string, Record<string, string>>,
 ): { binary: string; args: string[] } {
-  const mapping = config.orchestratorMap[orchestratorId];
-  if (!mapping) {
-    throw new Error(
-      `Launch wrapper has no mapping for orchestrator "${orchestratorId}". ` +
-      `Available: [${Object.keys(config.orchestratorMap).join(', ')}]`
-    );
-  }
-
-  const args: string[] = [mapping.subcommand];
+  const args: string[] = [config.orchestratorMap[orchestratorId].subcommand];
 
   for (const id of mcpIds) {
     const conf = mcpConfigs?.[id];
@@ -294,40 +285,26 @@ export function applyLaunchWrapper(
   return { binary: config.binary, args };
 }
 
-export type WrapperValidationResult =
-  | { ok: true }
-  | { ok: false; reason: string };
-
-export interface WrapperValidationContext {
-  /** Returns true if the named plugin is currently enabled. */
-  isPluginEnabled: (pluginId: string) => boolean;
-}
-
 /**
- * Pre-flight validation before applying a launch wrapper transform at spawn time.
- * Caller should skip wrapping (and surface the reason) when this returns ok: false.
+ * Why a launch wrapper can't be applied at spawn time, or undefined when it can.
+ * Caller should skip wrapping and surface the reason. Whether the plugin behind
+ * it is enabled isn't checked: plugins live renderer-side, and main has no
+ * real-time view. The binary-on-PATH check still catches the common case.
  */
-export function validateWrapperConfig(
-  config: LaunchWrapperConfig,
-  orchestratorId: string,
-  ctx: WrapperValidationContext,
-): WrapperValidationResult {
+export function wrapperProblem(config: LaunchWrapperConfig, orchestratorId: string): string | undefined {
   if (!config.orchestratorMap[orchestratorId]) {
-    return { ok: false, reason: `wrapper '${config.binary}' has no mapping for orchestrator '${orchestratorId}'` };
-  }
-  if (config.contributingPluginId && !ctx.isPluginEnabled(config.contributingPluginId)) {
-    return { ok: false, reason: `wrapper plugin '${config.contributingPluginId}' is not enabled` };
+    return `wrapper '${config.binary}' has no mapping for orchestrator '${orchestratorId}'`;
   }
   if (/[;&|`$(){}]/.test(config.binary)) {
-    return { ok: false, reason: `wrapper binary '${config.binary}' contains invalid characters` };
+    return `wrapper binary '${config.binary}' contains invalid characters`;
   }
   try {
     findBinaryInPath([config.binary], []);
   } catch {
     // telemetry-exempt: Wrapper availability failure is returned to the caller as a failed validation.
-    return { ok: false, reason: `wrapper binary '${config.binary}' is not available on PATH` };
+    return `wrapper binary '${config.binary}' is not available on PATH`;
   }
-  return { ok: true };
+  return undefined;
 }
 
 /**
