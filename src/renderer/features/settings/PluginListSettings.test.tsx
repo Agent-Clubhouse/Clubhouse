@@ -6,6 +6,7 @@ import { DEPRECATED_PLUGIN_API_VERSIONS } from '../../../shared/marketplace-type
 import { useUIStore } from '../../stores/uiStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { usePluginUpdateStore } from '../../stores/pluginUpdateStore';
+import { deactivatePlugin } from '../../plugins/plugin-loader';
 
 // Mock plugin-loader to avoid side effects
 const mockAnswerByTurningOn = vi.fn(async (..._args: unknown[]) => {});
@@ -90,6 +91,25 @@ describe('PluginListSettings', () => {
     fireEvent.click(screen.getByRole('switch', { name: 'Files' }));
     await waitFor(() => expect(saved('app-disabled-builtins')).toEqual([]));
     expect(saved('app-enabled')).toEqual(['my-plugin', 'files']);
+  });
+
+  it.each(['app', 'proj-1'])('marks a plugin off before stopping it (%s)', async (settingsContext) => {
+    vi.spyOn(window.clubhouse.plugin, 'storageWrite').mockResolvedValue(undefined);
+    useUIStore.setState({ settingsContext });
+    useProjectStore.setState({ projects: [{ id: 'proj-1', name: 'One', path: '/p1' }] } as any);
+    usePluginStore.setState({ projectEnabled: { 'proj-1': ['test-builtin'] } });
+    const isOn = () => {
+      const { appEnabled, projectEnabled } = usePluginStore.getState();
+      return (settingsContext === 'app' ? appEnabled : projectEnabled['proj-1']).includes('test-builtin');
+    };
+    let onWhenStopped: boolean | undefined;
+    vi.mocked(deactivatePlugin).mockImplementation(async () => { onWhenStopped = isOn(); });
+    render(<PluginListSettings />);
+    expect(isOn()).toBe(true);
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Test Builtin' }));
+
+    await waitFor(() => expect(onWhenStopped).toBe(false));
   });
 
   it('renders the marketplace button in app context', () => {

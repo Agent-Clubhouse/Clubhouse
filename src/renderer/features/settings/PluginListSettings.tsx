@@ -106,12 +106,13 @@ export function usePluginEnableToggle() {
         ? [pluginId, ...Array.from(CANVAS_SUB_PLUGIN_IDS).filter((id) => isEnabled(id))]
         : [pluginId];
       for (const id of idsToDisable) {
+        // Off first, so a start that is still under way sees it.
         if (isAppContext) {
-          await deactivatePlugin(id);
           disableApp(id);
+          await deactivatePlugin(id);
         } else if (projectId) {
-          await deactivatePlugin(id, projectId);
           disableForProject(projectId, id);
+          await deactivatePlugin(id, projectId);
         }
       }
       if (isAppContext) await rememberAppEnabled();

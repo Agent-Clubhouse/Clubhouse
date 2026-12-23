@@ -488,6 +488,19 @@ describe('PluginMarketplaceDialog', () => {
     });
   });
 
+  it('says a plugin was installed when only the list could not be refreshed', async () => {
+    usePluginStore.setState({ externalPluginsEnabled: true });
+    window.clubhouse.marketplace.fetchRegistry = vi.fn(async () => sampleResult);
+    window.clubhouse.marketplace.installPlugin = vi.fn(async () => ({ success: true }));
+    window.clubhouse.plugin.discoverCommunity = vi.fn(async () => { throw new Error('EACCES'); });
+    render(<PluginMarketplaceDialog onClose={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText('Hello World')).toBeInTheDocument());
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Install' })[0]);
+
+    expect(await screen.findByText('Installed, but the list of plugins could not be refreshed: EACCES. Restart Clubhouse to see the plugin.')).toBeInTheDocument();
+  });
+
   it('shows error when install fails', async () => {
     window.clubhouse.marketplace.fetchRegistry = vi.fn(async () => sampleResult);
     window.clubhouse.marketplace.installPlugin = vi.fn(async () => ({

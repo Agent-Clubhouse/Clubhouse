@@ -82,6 +82,8 @@ class PluginHotkeyRegistry {
 
     return {
       dispose: () => {
+        // A later registration under the same id belongs to someone else.
+        if (this.shortcuts.get(fullCommandId) !== shortcut) return;
         this.shortcuts.delete(fullCommandId);
         this.notifyListeners();
       },

@@ -48,6 +48,17 @@ describe('pluginHotkeyRegistry', () => {
       expect(pluginHotkeyRegistry.getAll()).toHaveLength(0);
     });
 
+    it('keeps a later registration of the same command when an earlier one is disposed', () => {
+      const earlier = pluginHotkeyRegistry.register('my-plugin', 'run-test', 'Run Test', vi.fn(), 'Meta+Shift+T');
+      const later = pluginHotkeyRegistry.register('my-plugin', 'run-test', 'Run Test 2', vi.fn(), 'Meta+Shift+T');
+
+      earlier.dispose();
+      expect(pluginHotkeyRegistry.getAll().map((s) => s.title)).toEqual(['Run Test 2']);
+
+      later.dispose();
+      expect(pluginHotkeyRegistry.getAll()).toHaveLength(0);
+    });
+
     it('supports global option', () => {
       pluginHotkeyRegistry.register(
         'my-plugin', 'global-cmd', 'Global Command', vi.fn(), 'Meta+G',

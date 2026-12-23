@@ -220,7 +220,14 @@ function useInstalls(accept: typeof acceptPermissions, onInstalled: () => unknow
       if (result.success) {
         // The card or preview row listed these, so installing it accepts them.
         await accept(plugin.id, release.permissions);
-        await onInstalled();
+        try {
+          await onInstalled();
+        } catch (err: unknown) {
+          // telemetry-exempt: shown on the plugin's card
+          const reason = err instanceof Error ? err.message : String(err);
+          show({ error: `Installed, but the list of plugins could not be refreshed: ${reason}. Restart Clubhouse to see the plugin.` });
+          return;
+        }
       }
       show(result.success ? {} : { error: result.error || 'Install failed' });
     } catch (err: unknown) {

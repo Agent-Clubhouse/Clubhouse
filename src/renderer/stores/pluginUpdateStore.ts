@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import type { PluginUpdateInfo, IncompatiblePluginUpdate, PluginUpdatesStatus } from '../../shared/marketplace-types';
 import { hotReloadPlugin } from '../plugins/plugin-loader';
 import { omitRecordKey } from './agent/agentUtils';
+import { useProjectStore } from './projectStore';
 
 export const DISMISS_DURATION_MS = 4 * 60 * 60 * 1000; // 4 hours
 
@@ -78,7 +79,12 @@ export const usePluginUpdateStore = create<PluginUpdateStoreState>((set, get) =>
         }));
 
         try {
-          await hotReloadPlugin(pluginId);
+          // It also starts in the open project, if it is on there
+          const { activeProjectId, projects } = useProjectStore.getState();
+          await hotReloadPlugin(pluginId, undefined, {
+            activeProjectId: activeProjectId ?? undefined,
+            activeProjectPath: projects.find((p) => p.id === activeProjectId)?.path,
+          });
         } catch (reloadErr) {
           // Hot-reload failed — files are updated on disk but the plugin
           // didn't re-activate. Track the error so the user knows.
