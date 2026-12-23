@@ -19,11 +19,11 @@ function sourceFiles(dir: string): string[] {
  */
 const LOG_NAMESPACE_SHAPE = /^[a-zA-Z]+(:[a-zA-Z0-9-]+)*$/;
 
-/** Namespaces passed as a literal to appLog/rendererLog, or held in a `*NS` constant. */
+/** Namespaces passed as a literal to appLog/logFailure/rendererLog, or held in a `*NS` constant. */
 function namespacesInSource(): Map<string, string> {
   const found = new Map<string, string>();
   const patterns = [
-    /\b(?:appLog|rendererLog)\(\s*['"`]([^'"`$]+)['"`]/g,
+    /\b(?:appLog|logFailure|rendererLog)\(\s*['"`]([^'"`$]+)['"`]/g,
     /\bconst\s+(?:[A-Z_]+_)?NS\s*=\s*['"`]([^'"`$]+)['"`]/g,
   ];
   for (const file of sourceFiles(SRC)) {

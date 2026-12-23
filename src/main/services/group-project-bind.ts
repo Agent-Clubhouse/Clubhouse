@@ -7,6 +7,7 @@ import { MCP_BIND_RESTORE, type McpBindCause, type McpBindResult } from '../../s
 import { bindingManager } from './clubhouse-mcp';
 import { addMember, isMembershipManaged } from './group-project-membership';
 import { groupProjectHost } from './group-project-host';
+import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 import { isConnectionsAuthRevokedError } from './connection-auth-fence';
 import type { SettingsCommitPrecondition } from './settings-store';
@@ -41,9 +42,7 @@ export async function bindToGroupProject(groupProjectId: string, agentId: string
       await exclude.catch((err) => {
         if (isConnectionsAuthRevokedError(err)) throw err;
         // telemetry-exempt: logged; the bind is refused either way
-        appLog('core:mcp', 'warn', 'Could not record an out-of-scope group project wire', {
-          meta: { agentId, targetId: groupProjectId, error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:mcp', 'Could not record an out-of-scope group project wire', err, { agentId, targetId: groupProjectId });
       });
     }
     return { notMember: true, reason: 'out_of_scope' };

@@ -27,6 +27,7 @@ import type { DispatcherBehaviorPlan } from '../../../shared/dispatcher-behavior
 import { actionsReady, ensureAppAction, ensureAppSubscription, removeAppAction, setAppActionGate, type AppActionGate } from '../actions';
 import { getBaseDirPath } from '../base-dir';
 import { bindingManager } from '../clubhouse-mcp/binding-manager';
+import { logFailure } from '../log-failure';
 import { appLog } from '../log-service';
 import {
   BACKGROUND_ACTION_NAMES,
@@ -125,7 +126,7 @@ export function syncDispatcherBackground(): BackgroundActionSpec[] {
       else deps.ensureSubscription(spec.name, { ...spec.input, enabled: true });
     } catch (err) {
       // telemetry-exempt: logged; the next Behavior or Dispatcher change syncs again
-      appLog(NS, 'warn', 'Could not set up a background action for the Dispatcher', { meta: { action: spec.name, error: err instanceof Error ? err.message : String(err) } });
+      logFailure(NS, 'Could not set up a background action for the Dispatcher', err, { action: spec.name });
     }
   }
   for (const name of BACKGROUND_ACTION_NAMES) {
@@ -134,7 +135,7 @@ export function syncDispatcherBackground(): BackgroundActionSpec[] {
       deps.remove(name);
     } catch (err) {
       // telemetry-exempt: logged; it is removed at the next sync
-      appLog(NS, 'warn', 'Could not remove a background action for the Dispatcher', { meta: { action: name, error: err instanceof Error ? err.message : String(err) } });
+      logFailure(NS, 'Could not remove a background action for the Dispatcher', err, { action: name });
     }
   }
   return specs;
@@ -215,7 +216,7 @@ async function recordUpkeepTelemetry(root: string, now: number, report: UpkeepRe
     recordMemoryHealth(await measureMemoryHealth(new Date(now), report, { root }));
   } catch (err) {
     // telemetry-exempt: memory health is telemetry; an unreadable page only costs this one reading
-    appLog(NS, 'warn', 'Could not measure Dispatcher memory health', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    logFailure(NS, 'Could not measure Dispatcher memory health', err);
   }
 }
 

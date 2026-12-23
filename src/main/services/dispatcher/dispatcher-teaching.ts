@@ -12,14 +12,13 @@ import { resolveOrchestrationPolicies } from '../orchestration-policy';
 import * as agentSystem from '../agent-system';
 import { effectiveAgentGrants, readAgentGrants } from '../agent-grants-service';
 import { dispatcherToolActions } from '../clubhouse-mcp/tool-registry';
-import { appLog } from '../log-service';
+import { logFailure } from '../log-failure';
 import { isDisposedAgent } from '../../../shared/agent-helpers';
 import { dispatcherCapabilities, turnedOffCapabilities, type CapabilityGroup, type DispatcherTeaching, type TeachingAgent } from '../../../shared/dispatcher-teaching';
 import { getDispatcherPath } from './dispatcher-paths';
 import { getDispatcherAgentId } from './dispatcher-service';
 import { isDispatcherEnabled } from './dispatcher-settings';
 import { getAgentCards } from './dispatcher-agent-cards-watch';
-import { errorText } from '../../../shared/error-text';
 
 const NS = 'core:dispatcher';
 
@@ -29,7 +28,7 @@ async function purposeOf(agentId: string): Promise<string | undefined> {
     return view?.state === 'ready' ? view.card?.purpose?.trim() || undefined : undefined;
   } catch (err) {
     // telemetry-exempt: logged; the agent is suggested without its card
-    appLog(NS, 'warn', 'Teaching: could not read a card', { meta: { agentId, error: errorText(err) } });
+    logFailure(NS, 'Teaching: could not read a card', err, { agentId });
     return undefined;
   }
 }
@@ -54,7 +53,7 @@ export async function readTeachingAgents(): Promise<TeachingAgent[]> {
       }
     } catch (err) {
       // telemetry-exempt: logged; one unreadable project must not hide the others
-      appLog(NS, 'warn', 'Teaching: could not read a project', { meta: { projectPath: project.path, error: errorText(err) } });
+      logFailure(NS, 'Teaching: could not read a project', err, { projectPath: project.path });
     }
   }
   return out;

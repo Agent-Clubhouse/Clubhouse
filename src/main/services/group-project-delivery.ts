@@ -74,6 +74,7 @@ import { groupProjectMay, roleModeOf } from './group-project-roles';
 import { isChatNonAdmissionError, type ActionQueueSettlement, type ActionQueueSettlementMeta } from '../../shared/chat';
 import { ATTR } from '../../shared/telemetry/attributes';
 import { tel } from '../telemetry/facade';
+import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 
 export const COALESCE_MS = 15_000;
@@ -214,9 +215,7 @@ async function resolveGroupIdentity(gp: GroupProject): Promise<GroupIdentityReso
     await ensureDeliveryLedgerReady();
   } catch (err) {
     // telemetry-exempt: corrupt or unreadable ledger fails closed with a visible hold
-    appLog('core:group-project', 'warn', 'Delivery ledger unavailable; holding automatic delivery', {
-      meta: { groupProjectId: gp.id, error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:group-project', 'Delivery ledger unavailable; holding automatic delivery', err, { groupProjectId: gp.id });
     return { ok: false, hold: unreadableLedgerHold() };
   }
   return { ok: true, hold: null, boardIncarnation: identity.boardIncarnation, machineId: machine.machineId };
@@ -448,9 +447,7 @@ async function onPost(gp: GroupProject, message: BulletinMessage): Promise<void>
     } catch (err) {
       // telemetry-exempt: unreadable ledger fails closed and holds the post
       holdPost(gp.id, unreadableLedgerHold(), message);
-      appLog('core:group-project', 'warn', 'Held group project post because delivery ledger could not be checked', {
-        meta: { groupProjectId: gp.id, agentId, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:group-project', 'Held group project post because delivery ledger could not be checked', err, { groupProjectId: gp.id, agentId });
       return;
     }
     if (fenced) continue;
@@ -525,7 +522,7 @@ function forget(state: MemberState): void {
       return undefined;
     }).catch((err: unknown) => {
       // telemetry-exempt: the notice stays queued and is harmless; logged
-      appLog('core:group-project', 'warn', 'Could not take back a queued notice', { meta: { agentId: state.agentId, error: err instanceof Error ? err.message : String(err) } });
+      logFailure('core:group-project', 'Could not take back a queued notice', err, { agentId: state.agentId });
     }).finally(() => {
       if (queuedAttemptId && state.reclaimingAttemptId === queuedAttemptId) state.reclaimingAttemptId = undefined;
     });
@@ -628,9 +625,7 @@ async function flushNow(state: MemberState): Promise<void> {
       } catch (err) {
         // telemetry-exempt: ledger reservation failure aborts wake and holds the batch
         recordDeliveryHold(gp.id, unreadableLedgerHold());
-        appLog('core:group-project', 'warn', 'Aborted group project wake because delivery reservation failed', {
-          meta: { groupProjectId: gp.id, agentId: state.agentId, error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:group-project', 'Aborted group project wake because delivery reservation failed', err, { groupProjectId: gp.id, agentId: state.agentId });
         return;
       }
       if (!reserved) {
@@ -757,9 +752,7 @@ async function deliver(state: MemberState, batch: Batch, options?: { retryOfAtte
       removed = await runtime.removeQueued([priorMessageId]);
     } catch (err) {
       // telemetry-exempt: could not prove queue removal; keep prior fence and send new posts only
-      appLog('core:group-project', 'warn', 'Could not reclaim queued group project notice before replacement', {
-        meta: { groupProjectId: gp.id, agentId: state.agentId, attemptId: priorAttemptId, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:group-project', 'Could not reclaim queued group project notice before replacement', err, { groupProjectId: gp.id, agentId: state.agentId, attemptId: priorAttemptId });
     } finally {
       if (state.reclaimingAttemptId === priorAttemptId) state.reclaimingAttemptId = undefined;
     }
@@ -794,9 +787,7 @@ async function deliver(state: MemberState, batch: Batch, options?: { retryOfAtte
       // telemetry-exempt: ledger write failure fails closed and aborts send before any provider write
       if (err instanceof DeliveryLedgerUnavailableError) recordDeliveryHold(gp.id, unreadableLedgerHold());
       state.asleep = merge(state.asleep, unsent);
-      appLog('core:group-project', 'warn', 'Aborted group project notice because delivery reservation failed', {
-        meta: { groupProjectId: gp.id, agentId: state.agentId, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:group-project', 'Aborted group project notice because delivery reservation failed', err, { groupProjectId: gp.id, agentId: state.agentId });
       return null;
     }
   };
@@ -945,9 +936,7 @@ async function deliver(state: MemberState, batch: Batch, options?: { retryOfAtte
     } else {
       await settle(attemptId, 'uncertain', 'send_error_ambiguous').catch(logReceiptFailure);
     }
-    appLog('core:group-project', 'warn', 'Group project notice not delivered', {
-      meta: { groupProjectId: gp.id, agentId: state.agentId, attemptId, error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:group-project', 'Group project notice not delivered', err, { groupProjectId: gp.id, agentId: state.agentId, attemptId });
     return reserved;
   }
 }
@@ -1154,7 +1143,7 @@ export function watchGroupProjectDelivery(): () => void {
         else forgetGroupMembers(change.groupProjectId);
       }).catch((err) => {
         // telemetry-exempt: held notices are re-checked when they go anyway; logged
-        appLog('core:group-project', 'warn', 'Could not re-check group project notice recipients', { meta: { groupProjectId: change.groupProjectId, error: err instanceof Error ? err.message : String(err) } });
+        logFailure('core:group-project', 'Could not re-check group project notice recipients', err, { groupProjectId: change.groupProjectId });
       });
       return;
     }
@@ -1168,9 +1157,7 @@ export function watchGroupProjectDelivery(): () => void {
       if (message && gp) await onPost(gp, message);
     }).catch((err) => {
       // telemetry-exempt: a missed notice leaves the post on the board; logged
-      appLog('core:group-project', 'warn', 'Group project notice failed', {
-        meta: { groupProjectId: change.groupProjectId, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:group-project', 'Group project notice failed', err, { groupProjectId: change.groupProjectId });
     });
   });
   const offConnected = onAgentMcpConnected(onConnected);

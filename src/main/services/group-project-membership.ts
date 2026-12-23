@@ -50,6 +50,7 @@ import { canvasWireBindingSource } from './canvas-wire-source';
 import { setRecordDecidesMembers } from './group-project-lifecycle';
 import { readAllCanvasStores } from './canvas-store-reader';
 import { markRosterChanged } from './group-change-signal';
+import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 import { linkedAgents, previewLinkedAgents, linkedProjectCopies, watchLinkedAgents } from './group-project-linked-agents';
 import { groupProjectLabel } from '../../shared/group-project-labels';
@@ -108,9 +109,7 @@ async function readInventory(): Promise<Inventory> {
     } catch (err) {
       // telemetry-exempt: an unreadable project leaves its members as they are; logged for diagnosis
       unreadable.add(project.id);
-      appLog('core:group-project', 'warn', 'Group project membership could not read a project\'s agents', {
-        meta: { projectId: project.id, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:group-project', 'Group project membership could not read a project\'s agents', err, { projectId: project.id });
     }
   }
   return { agents, unreadable, unfiled };
@@ -492,7 +491,7 @@ function notify(groupProjectId: string): void {
   for (const fn of [...listeners]) {
     try { fn(groupProjectId); } catch (err) {
       // telemetry-exempt: one listener failing must not stop the others; logged
-      appLog('core:group-project', 'warn', 'Membership listener failed', { meta: { groupProjectId, error: err instanceof Error ? err.message : String(err) } });
+      logFailure('core:group-project', 'Membership listener failed', err, { groupProjectId });
     }
   }
 }
@@ -503,7 +502,7 @@ export async function isMembershipManaged(groupProjectId: string): Promise<boole
     return isManagedMembership(await groupProjectHost.getMembership(groupProjectId));
   } catch (err) {
     // telemetry-exempt: an unreadable record is treated as unmanaged, so its wires keep working; logged
-    appLog('core:group-project', 'warn', 'Group project membership could not be read', { meta: { groupProjectId, error: err instanceof Error ? err.message : String(err) } });
+    logFailure('core:group-project', 'Group project membership could not be read', err, { groupProjectId });
     return false;
   }
 }
@@ -540,7 +539,7 @@ export const membershipBindingSource: PersistedBindingSource = {
       // telemetry-exempt: legacy group projects stay on their wires and the next rebuild retries; logged
       migrated = false;
       migrationDeferred = await canvasProblemSummary();
-      appLog('core:group-project', 'warn', 'Group project membership migration deferred: a Canvas store could not be read completely', { meta: { error: err instanceof Error ? err.message : String(err) } });
+      logFailure('core:group-project', 'Group project membership migration deferred: a Canvas store could not be read completely', err);
     });
     // A failed run allows a retry while its handler is still finishing, so keep both.
     // This also marks a throw from that handler as handled. Ends in nothing, so no run's result is retained.

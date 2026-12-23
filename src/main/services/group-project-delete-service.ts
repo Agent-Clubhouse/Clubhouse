@@ -6,7 +6,7 @@ import { withCanvasWriteBarrier } from './canvas-write-barrier';
 import { writeKeyWithinCanvasBarrier } from './plugin-storage';
 import { purgeGroupProjectGuidance } from './connection-guidance';
 import { purgeGroupProjectRoles } from './group-project-roles';
-import { appLog } from './log-service';
+import { logFailure } from './log-failure';
 import { tel } from '../telemetry/facade';
 import type { GroupProjectDeletionInventory } from './group-project-deletion';
 
@@ -87,9 +87,7 @@ export function createLocalGroupProjectDeleteService(releaseBindings: (id: strin
       catch (error) {
         // The journal may already be pending. Retry outside both locks, without
         // hiding the original failure from the person who confirmed.
-        void recoverPending().catch((retryError) => appLog('core:group-project', 'warn', 'Group project deletion recovery failed', {
-          meta: { error: retryError instanceof Error ? retryError.message : String(retryError) },
-        }));
+        void recoverPending().catch((retryError) => logFailure('core:group-project', 'Group project deletion recovery failed', retryError));
         throw error;
       }
     },

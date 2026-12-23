@@ -60,6 +60,7 @@ import {
   type PersistedBindingSource,
 } from './persisted-bindings';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
+import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import { resolveOrchestrationPolicy, type ResolvedOrchestrationPolicy } from '../../shared/orchestration-policy';
@@ -282,9 +283,7 @@ async function savePendingRemovals(): Promise<void> {
   } catch (err) {
     // telemetry-exempt: logged; the caller reports pendingSaved to the user
     pendingSaved = false;
-    appLog('core:mcp', 'warn', 'Could not save a pending Dispatcher connection removal', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:mcp', 'Could not save a pending Dispatcher connection removal', err);
   }
 }
 
@@ -303,9 +302,7 @@ async function clearPendingRemovals(requireCleanup = false): Promise<void> {
   pendingSaved = true;
   await fsp.rm(dispatcherPendingRemovalsPath(), { force: true }).catch((err) => {
     // telemetry-exempt: logged; the next save tries again
-    appLog('core:mcp', 'warn', 'Could not delete the Dispatcher pending removals file', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:mcp', 'Could not delete the Dispatcher pending removals file', err);
   });
 }
 
@@ -444,9 +441,7 @@ export function recordUserRemoval(pair: Pair, precondition?: SettingsCommitPreco
       failure = err;
     }
     // telemetry-exempt: logged; the removal stays pending, and isRemovalUnsaved tells the user if that isn't on disk
-    appLog('core:mcp', 'warn', 'Could not save a user-removed Dispatcher connection to the store; keeping it pending', {
-      meta: { agentId, targetId, error: failure instanceof Error ? failure.message : String(failure) },
-    });
+    logFailure('core:mcp', 'Could not save a user-removed Dispatcher connection to the store; keeping it pending', failure, { agentId, targetId });
     pendingRemovals.set(pairKey(pair), {
       agentId,
       targetId,
@@ -499,9 +494,7 @@ export function settlePendingRemovals(): Promise<boolean> {
       newerStore = true;
     } catch (err) {
       // telemetry-exempt: logged; pending removals keep applying, and the caller retries
-      appLog('core:mcp', 'warn', 'Could not save pending Dispatcher connection removals', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:mcp', 'Could not save pending Dispatcher connection removals', err);
     }
     if (pendingRemovals.size === 0) return false;
     if (!pendingSaved) await savePendingRemovals();
@@ -527,9 +520,7 @@ function probeStoreWrites(): Promise<boolean> {
     } catch (err) {
       // telemetry-exempt: logged; readback and the Connections card show the links as suspended
       writesBlocked = true;
-      appLog('core:mcp', 'warn', 'Dispatcher connections folder takes no writes; leaving saved connections down', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:mcp', 'Dispatcher connections folder takes no writes; leaving saved connections down', err);
     }
     return writesProven;
   });
@@ -623,9 +614,7 @@ export async function readAgentCensus(options: { strict?: boolean } = {}): Promi
     } catch (err) {
       // telemetry-exempt: logged; that project's entries are kept as they are
       unreadable.add(project.path);
-      appLog('core:mcp', 'warn', 'Could not read a project for Dispatcher connections', {
-        meta: { projectPath: project.path, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:mcp', 'Could not read a project for Dispatcher connections', err, { projectPath: project.path });
     }
   }
   return { registered, unreadable, agents };
@@ -761,9 +750,7 @@ export const dispatcherConnectionSource: PersistedBindingSource = {
       return { bindings, unverified };
     } catch (err) {
       // telemetry-exempt: logged; the pairs are kept unverified until a read succeeds
-      appLog('core:mcp', 'warn', 'Could not read Dispatcher connections; keeping them as they are', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:mcp', 'Could not read Dispatcher connections; keeping them as they are', err);
       return { bindings: [], unverified: lastPairs };
     }
   },
@@ -854,9 +841,7 @@ export function watchDispatcherConnections(onChanged: () => unknown, observeWork
       timer = null;
       accepted('change-check', check().catch((err) => {
         // telemetry-exempt: logged; the next change retries, and rebuilds read the store anyway
-        appLog('core:mcp', 'warn', 'Could not update Dispatcher connections after a change', {
-          meta: { error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:mcp', 'Could not update Dispatcher connections after a change', err);
       }));
     }, 50);
   };
@@ -888,17 +873,13 @@ export function watchDispatcherConnections(onChanged: () => unknown, observeWork
         if (pendingRemovals.has(pairKey({ agentId, targetId }))) retry();
       }, (err) => {
         // telemetry-exempt: logged; the pair stays skipped this session
-        appLog('core:mcp', 'warn', 'Could not record a user-removed Dispatcher connection', {
-          meta: { agentId, targetId, error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:mcp', 'Could not record a user-removed Dispatcher connection', err, { agentId, targetId });
       }));
     }),
     onBindingDrawnByUser((agentId, targetId) => {
       accepted('user-draw', clearUserRemoval({ agentId, targetId }).catch((err) => {
         // telemetry-exempt: logged; the Dispatcher stays refused for this pair, which is the safe side
-        appLog('core:mcp', 'warn', 'Could not clear a Dispatcher connection removal', {
-          meta: { agentId, targetId, error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:mcp', 'Could not clear a Dispatcher connection removal', err, { agentId, targetId });
       }));
     }),
   ];

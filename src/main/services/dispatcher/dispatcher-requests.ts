@@ -28,11 +28,11 @@ import type { FederatedRequest } from '../../../shared/dispatcher-federation-req
  */
 import * as path from 'path';
 import { getBaseDirPath } from '../base-dir';
+import { logFailure } from '../log-failure';
 import { appLog } from '../log-service';
 import { deadlineTimer } from '../timing';
 import type { ChatEvent, MessageDelivery, TurnStopReason } from '../../../shared/chat';
 import type { NewsKind } from './dispatcher-triage';
-import { errorText } from '../../../shared/error-text';
 
 const NS = 'core:dispatcher';
 
@@ -242,7 +242,7 @@ function save(): void {
       await replaceFile(file, body, undefined);
     } catch (err) {
       // telemetry-exempt: the requests stay in memory for this run; logged
-      appLog(NS, 'warn', 'Dispatcher requests not saved', { meta: { error: errorText(err) } });
+      logFailure(NS, 'Dispatcher requests not saved', err);
     }
   });
 }
@@ -257,7 +257,7 @@ function changed(now = Date.now()): void {
       listener();
     } catch (err) {
       // telemetry-exempt: logged; one listener must not stop the others
-      appLog(NS, 'warn', 'Dispatcher request listener failed', { meta: { error: errorText(err) } });
+      logFailure(NS, 'Dispatcher request listener failed', err);
     }
   }
 }
@@ -310,7 +310,7 @@ function end(r: DispatcherRequest, ending: RequestEnding, now: number, detail?: 
     endedHandler?.(copy(r), ending, clean);
   } catch (err) {
     // telemetry-exempt: logged; the request is ended either way
-    appLog(NS, 'warn', 'Dispatcher request outcome not passed on', { meta: { request: r.id, error: errorText(err) } });
+    logFailure(NS, 'Dispatcher request outcome not passed on', err, { request: r.id });
   }
 }
 

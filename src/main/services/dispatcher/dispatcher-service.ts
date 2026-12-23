@@ -64,6 +64,7 @@ import { withMemoryIndex } from './dispatcher-memory-migration';
 import { appendSection, instructionsWithSkills, writeDispatcherSkills, type SkillsConventions } from './dispatcher-skills';
 
 export { appendSection } from './dispatcher-skills';
+import { logFailure } from '../log-failure';
 import { appLog } from '../log-service';
 import { broadcastToAllWindows } from '../../util/ipc-broadcast';
 import { IPC } from '../../../shared/ipc-channels';
@@ -409,9 +410,7 @@ async function applyBehavior(targets: BehaviorTarget[], { live }: { live: boolea
       if (live && sameProvider && (modelChanged || effortChanged)) await switchRunningModel(agent.id, model, effort);
     } catch (err) {
       // telemetry-exempt: logged; the agent keeps the model it had, and the next start tries again
-      appLog(NS, 'warn', 'Could not apply the Dispatcher\'s Behavior', {
-        meta: { agentId: agent.id, provider, level, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure(NS, 'Could not apply the Dispatcher\'s Behavior', err, { agentId: agent.id, provider, level });
     }
   }
   if (JSON.stringify(behaviorState()) !== before) emitChanged();
@@ -473,9 +472,7 @@ async function writeChosenModels(targets: BehaviorTarget[], { throwOnError = fal
           if (throwOnError || !updates.contextWindow) throw err;
           await agentConfig.updateDurableConfig(dir, agent.id, { ...updates, contextWindow: null });
           // telemetry-exempt: logged; it starts with the CLI's default context, and Settings shows the pick without one
-          appLog(NS, 'warn', 'The context chosen for the Dispatcher is no longer offered, so it was dropped', {
-            meta: { agentId: agent.id, role, provider: pick.provider, contextWindow: updates.contextWindow, error: err instanceof Error ? err.message : String(err) },
-          });
+          logFailure(NS, 'The context chosen for the Dispatcher is no longer offered, so it was dropped', err, { agentId: agent.id, role, provider: pick.provider, contextWindow: updates.contextWindow });
           pick = { ...pick, contextWindow: null };
           await saveDispatcherModels({ ...getDispatcherModels(), [role]: pick });
         }
@@ -484,9 +481,7 @@ async function writeChosenModels(targets: BehaviorTarget[], { throwOnError = fal
     } catch (err) {
       if (throwOnError || target.forLaunch) throw err;
       // telemetry-exempt: logged; the agent keeps the model it had, and the next start tries again
-      appLog(NS, 'warn', 'Could not give the Dispatcher the model chosen for it', {
-        meta: { agentId: agent.id, role, provider: pick.provider, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure(NS, 'Could not give the Dispatcher the model chosen for it', err, { agentId: agent.id, role, provider: pick.provider });
     }
   }
   return written;
@@ -566,9 +561,7 @@ async function switchToPick(agentId: string, pick: DispatcherRoleModel): Promise
     await switchRunningModel(agentId, pick.model, pick.effort);
   } catch (err) {
     // telemetry-exempt: logged; the record has the pick, so its next start uses it
-    appLog(NS, 'warn', 'Could not switch the Dispatcher\'s running session to the model chosen for it', {
-      meta: { agentId, provider: pick.provider, error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure(NS, 'Could not switch the Dispatcher\'s running session to the model chosen for it', err, { agentId, provider: pick.provider });
   }
 }
 
@@ -616,9 +609,7 @@ async function restoreRecord(dir: string, agentId: string, provider: string | un
     if (!updates.contextWindow) throw err;
     await agentConfig.updateDurableConfig(dir, agentId, { ...updates, contextWindow: null });
     // telemetry-exempt: logged; it runs with the CLI's default context
-    appLog(NS, 'warn', 'The Dispatcher\'s earlier context is no longer offered, so it was cleared', {
-      meta: { agentId, provider, contextWindow, error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure(NS, 'The Dispatcher\'s earlier context is no longer offered, so it was cleared', err, { agentId, provider, contextWindow });
   }
 }
 
@@ -819,9 +810,7 @@ function emitChanged(): void {
       listener(state);
     } catch (err) {
       // telemetry-exempt: logged; one listener must not stop the others
-      appLog(NS, 'warn', 'Dispatcher change listener failed', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure(NS, 'Dispatcher change listener failed', err);
     }
   }
 }
@@ -875,7 +864,7 @@ async function markCreatedWithSetup(): Promise<void> {
     await fsp.writeFile(createdMarkerPath(), `${JSON.stringify({ createdAt: new Date().toISOString() })}\n`);
   } catch (err) {
     // telemetry-exempt: logged; setup then reads as an upgrade, which only adds one line to it
-    appLog(NS, 'warn', 'Could not mark the Dispatcher as new', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    logFailure(NS, 'Could not mark the Dispatcher as new', err);
   }
 }
 
@@ -933,9 +922,7 @@ async function mirror(from: DurableAgentConfig, to: DurableAgentConfig, toDir: s
   } catch (err) {
     if (err instanceof SupersededDispatcherRefresh) throw err;
     // telemetry-exempt: logged; the two records differ until the next change, and the Dispatcher keeps working
-    appLog(NS, 'warn', 'Could not copy a Dispatcher setting between its records', {
-      meta: { agentId: to.id, fields: [...Object.keys(updates.identity), ...Object.keys(updates.config)], error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure(NS, 'Could not copy a Dispatcher setting between its records', err, { agentId: to.id, fields: [...Object.keys(updates.identity), ...Object.keys(updates.config)] });
   }
   return (await agentConfig.getDurableConfig(toDir, to.id)) ?? to;
 }
@@ -993,9 +980,7 @@ async function refreshRoleInstructions(agent: DurableAgentConfig, dir: string = 
     await writeInstructions(agent, dir);
   } catch (err) {
     const role: DispatcherRole = isDispatcherChatPath(dir) ? 'chat' : 'work';
-    appLog(NS, 'warn', 'Dispatcher instructions were not refreshed', {
-      meta: { role, agentId: agent.id, error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure(NS, 'Dispatcher instructions were not refreshed', err, { role, agentId: agent.id });
     // Existing best-effort renderer notice: no chat wake, delivery receipt,
     // persistent status, raw error/custom text, or launch-failure code.
     try {
@@ -1039,9 +1024,7 @@ async function writeSkills(dir: string, role: DispatcherRole, provider: Orchestr
     return conventions;
   } catch (err) {
     // telemetry-exempt: logged and rethrown; keep prior instruction bytes, not a new incomplete root
-    appLog(NS, 'warn', 'Could not write the Dispatcher\'s skills', {
-      meta: { role, provider: provider.id, error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure(NS, 'Could not write the Dispatcher\'s skills', err, { role, provider: provider.id });
     throw err;
   }
 }
@@ -1143,9 +1126,7 @@ function watchChanges(): void {
     // A CLI change gets the new provider's instructions file.
     const queuedIn = generation;
     void enqueue(() => (queuedIn === generation ? refreshAfterChange(projectPath, revision) : Promise.resolve())).catch((err) => {
-      appLog(NS, 'warn', 'Dispatcher config refresh failed', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure(NS, 'Dispatcher config refresh failed', err);
     });
   }),
   // Its row and view stay while it runs.

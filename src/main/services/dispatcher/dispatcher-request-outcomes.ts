@@ -6,6 +6,7 @@
  * agent-tools.
  */
 import { onDispatcherRuntimeEvent } from './dispatcher-runtime-events';
+import { logFailure } from '../log-failure';
 import { appLog } from '../log-service';
 import { CHAT_UPDATE_TAG, deliverUpdateToChat, type ChannelMessage } from './dispatcher-channel';
 import {
@@ -57,7 +58,7 @@ function tellChat(request: DispatcherRequest, ending: RequestEnding, detail?: st
     }
   }, (err: unknown) => {
     // telemetry-exempt: logged; the request is ended and stays so
-    appLog(NS, 'warn', 'A request\'s outcome did not reach the chat', { meta: { request: request.id, ending, error: err instanceof Error ? err.message : String(err) } });
+    logFailure(NS, 'A request\'s outcome did not reach the chat', err, { request: request.id, ending });
   });
 }
 

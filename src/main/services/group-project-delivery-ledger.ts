@@ -21,6 +21,7 @@ import {
 import type { GroupProjectMemberKind } from '../../shared/group-project-types';
 import { NoticeDirectoryFlusher } from './group-project-notice-ledger/durability';
 import { renameWithRetry } from './atomic-rename-retry';
+import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 import { errorText } from '../../shared/error-text';
 import { isRecord } from '../../shared/records';
@@ -706,9 +707,7 @@ async function loadSidecar(sidecarPath: string): Promise<Map<string, MutableComp
         // telemetry-exempt: torn unterminated tail is quarantined and truncated to the last newline boundary
         const truncateLength = lastNewline >= 0 ? lastNewline + 1 : 0;
         const quarantinePath = await quarantineAndTruncateTornTail(sidecarPath, tailBuf, truncateLength);
-        appLog('core:group-project', 'warn', 'Quarantined and truncated torn tail in compacted delivery sidecar', {
-          meta: { quarantinePath, tornBytes: tailBuf.length, error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:group-project', 'Quarantined and truncated torn tail in compacted delivery sidecar', err, { quarantinePath, tornBytes: tailBuf.length });
       }
       if (parsedTail) {
         applySidecarRecord(compacted, parsedTail);

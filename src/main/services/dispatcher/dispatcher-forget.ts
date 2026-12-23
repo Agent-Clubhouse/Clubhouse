@@ -21,6 +21,7 @@
 import { createHash } from 'crypto';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
+import { logFailure } from '../log-failure';
 import { appLog } from '../log-service';
 import { getDispatcherMemoryPath, getDispatcherNotesPath } from './dispatcher-paths';
 import { ensureMemoryLayout, memoryAccessPath } from './dispatcher-memory';
@@ -126,9 +127,7 @@ export async function forgetEverything(deps: ForgetDeps = {}): Promise<ForgetEve
     await (deps.refreshInstructions ?? refreshDispatcherInstructions)();
   } catch (err) {
     // telemetry-exempt: memory is already cleared; each start writes the instructions again anyway.
-    appLog('core:dispatcher', 'warn', 'Instructions not rewritten after Forget everything', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:dispatcher', 'Instructions not rewritten after Forget everything', err);
   }
   // Layout/instruction refresh may read the new index; none of that is retained access.
   await fsp.rm(memoryAccessPath(memory), { force: true });

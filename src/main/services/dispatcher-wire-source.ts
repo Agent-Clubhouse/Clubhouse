@@ -37,6 +37,7 @@ import type { SettingsCommitPrecondition } from './settings-store';
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import type { DurableAgentConfig } from '../../shared/types';
 import { AUTOMATIC_CONNECTION_SWITCHES } from '../../shared/connection-grants';
+import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 import { readAgentCensus } from './dispatcher-connections';
 
@@ -275,9 +276,7 @@ export function watchDispatcherWires(onWiresChanged: () => unknown): () => void 
       listed = await registeredProjects();
     } catch (err) {
       // telemetry-exempt: logged; the next change checks again
-      appLog('core:mcp', 'warn', 'Could not list projects for Dispatcher wires', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:mcp', 'Could not list projects for Dispatcher wires', err);
       return wanted;
     }
     const listedPaths = new Set(listed.map((p) => p.path));
@@ -309,9 +308,7 @@ export function watchDispatcherWires(onWiresChanged: () => unknown): () => void 
       await onWiresChanged();
     } catch (err) {
       // telemetry-exempt: logged; retried below
-      appLog('core:mcp', 'warn', 'Dispatcher wire rebuild failed', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:mcp', 'Dispatcher wire rebuild failed', err);
     }
     const missed = [...wanted].filter(([key, signature]) => committed.get(key) !== signature);
     if (missed.length === 0 || stopped) {
@@ -362,9 +359,7 @@ export function watchDispatcherWires(onWiresChanged: () => unknown): () => void 
       if (!other) return;
       saveWireRemoval(other).catch((err) => {
         // telemetry-exempt: logged; the pair stays skipped this session
-        appLog('core:mcp', 'warn', 'Could not save a removed Dispatcher wire', {
-          meta: { agentId: other, error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:mcp', 'Could not save a removed Dispatcher wire', err, { agentId: other });
       });
     }),
   ];

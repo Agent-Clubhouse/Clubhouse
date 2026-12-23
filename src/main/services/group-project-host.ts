@@ -57,6 +57,7 @@ import * as agentConfig from './agent-config';
 import { agentRegistry } from './agent-registry';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
 import { annexEphemeralSession } from './annex-network-profile';
+import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 import { publishAppEvent } from './app-event-bus';
 import { linkedAgents, projectsExplicitlyLinked } from './group-project-linked-agents';
@@ -527,7 +528,7 @@ class GroupProjectHostService {
     rows: (saved) => saved.map(validSettled).filter((op): op is GroupProjectOperation => op !== null),
     unreadable: (err) => {
       // telemetry-exempt: a status file that can't be read leaves statuses unknown; nothing is shown as applied
-      appLog('core:group-project', 'warn', 'Could not read change statuses', { meta: { error: err instanceof Error ? err.message : String(err) } });
+      logFailure('core:group-project', 'Could not read change statuses', err);
       return [];
     },
   });
@@ -888,9 +889,7 @@ class GroupProjectHostService {
         await ensureProjectChannels(created.id, seq);
       } catch (err) {
         // telemetry-exempt: logged; the group project exists and channels are seeded again on first join
-        appLog('core:group-project', 'warn', 'Failed to seed project channels', {
-          meta: { projectId: created.id, error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:group-project', 'Failed to seed project channels', err, { projectId: created.id });
       }
     });
     return this.view(created);
@@ -1233,9 +1232,7 @@ class GroupProjectHostService {
         else appLog('core:group-project', 'warn', 'Could not read agents for group project scope', { meta: { projectId: project.id } });
       } catch (err) {
         // telemetry-exempt: logged; the project's agents stay unknown
-        appLog('core:group-project', 'warn', 'Could not read agents for group project scope', {
-          meta: { projectId: project.id, error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:group-project', 'Could not read agents for group project scope', err, { projectId: project.id });
       }
       for (const agent of agents as ReadonlyArray<{ id: string; name?: string }>) byAgent.set(agent.id, { projectId: project.id, ...(agent.name && { name: agent.name }) });
     }
@@ -2088,7 +2085,7 @@ class GroupProjectHostService {
       await this.settled.save(items);
     }).catch((err: unknown) => {
       // telemetry-exempt: the statuses age out on their own
-      appLog('core:group-project', 'warn', 'Could not clear change statuses', { meta: { id, error: err instanceof Error ? err.message : String(err) } });
+      logFailure('core:group-project', 'Could not clear change statuses', err, { id });
     });
     groupProjectRegistry.touch();
     this.emitOperations(id);
@@ -2227,12 +2224,12 @@ class GroupProjectHostService {
       } catch (err) {
         // telemetry-exempt: logged, and thrown below as saved on the host
         if (err instanceof GroupProjectHostError && err.code === 'outcome_unknown') throw err;
-        appLog('core:group-project', 'warn', 'The host applied a change this copy could not record', { meta: { id: project.id, error: err instanceof Error ? err.message : String(err) } });
+        logFailure('core:group-project', 'The host applied a change this copy could not record', err, { id: project.id });
         unrecorded = true;
       }
       await this.syncFrom(host).catch((err: unknown) => {
         // telemetry-exempt: the copy catches up on the host's next notice
-        appLog('core:group-project', 'warn', 'Could not catch up after a write', { meta: { id: project.id, error: err instanceof Error ? err.message : String(err) } });
+        logFailure('core:group-project', 'Could not catch up after a write', err, { id: project.id });
       });
       // The host has it, so this is never "not saved" (#5096).
       if (unrecorded) throw outcomeUnknown(GROUP_SAVED_ON_HOST_MESSAGE);
@@ -2281,7 +2278,7 @@ class GroupProjectHostService {
       });
     } catch (err) {
       // telemetry-exempt: the status is a convenience; the change itself is already decided
-      appLog('core:group-project', 'warn', 'Could not record a change status', { meta: { id: item.groupProjectId, error: err instanceof Error ? err.message : String(err) } });
+      logFailure('core:group-project', 'Could not record a change status', err, { id: item.groupProjectId });
       return false;
     }
     this.emitOperations(item.groupProjectId);
@@ -2848,7 +2845,7 @@ class GroupProjectHostService {
       return { item: { ...item, write: { op: 'membership', patch } }, unattributed };
     } catch (err) {
       // telemetry-exempt: leave the intent unsent until qualification can be preserved
-      appLog('core:group-project', 'warn', 'Could not rekey a waiting membership write', { meta: { id: item.groupProjectId, error: err instanceof Error ? err.message : String(err) } });
+      logFailure('core:group-project', 'Could not rekey a waiting membership write', err, { id: item.groupProjectId });
       throw err;
     }
   }

@@ -41,6 +41,7 @@ import * as projectStore from './project-store';
 import {
   callKey, recordGrantRequest, consumeCallApprovalScope, onGrantRequestsChanged, peekGrantRequest, type ConsumedCallApproval,
 } from './grant-requests';
+import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 import { errorText } from '../../shared/error-text';
 
@@ -151,7 +152,7 @@ class GroupProjectRemoteCreate {
       }
       void this.closed(change.requestIds, change.reason, change.allowed === true, approvals).catch((err) => {
         // telemetry-exempt: the answer is kept for a retry once the store can be written
-        appLog('core:group-project', 'warn', 'Could not record an answer to a remote create', { meta: { error: errorText(err) } });
+        logFailure('core:group-project', 'Could not record an answer to a remote create', err);
       });
     }) : null;
   }
@@ -214,14 +215,14 @@ class GroupProjectRemoteCreate {
     try { project = await groupProjectHost.get(entry.answer.groupProjectId); }
     catch (err) {
       // A failed lookup is not an absent group: stay pending so the next request, startPending or a restart starts it (#3592 L1).
-      appLog('core:group-project', 'warn', 'Could not look up a remote create to start it', { meta: { error: errorText(err) } });
+      logFailure('core:group-project', 'Could not look up a remote create to start it', err);
       return;
     }
     // A group that is gone has nothing to start; its answer stays created and the start is settled, as before.
     if (project) {
       await this.deps?.afterCreate?.(project).catch((err: unknown) => {
         // telemetry-exempt: the group exists; membership catches up on its next reconcile
-        appLog('core:group-project', 'warn', 'Could not start membership of a remote create', { meta: { id: project.id, error: errorText(err) } });
+        logFailure('core:group-project', 'Could not start membership of a remote create', err, { id: project.id });
       });
     }
     const { started: _pending, ...done } = entry;
@@ -232,7 +233,7 @@ class GroupProjectRemoteCreate {
     for (const entry of (this.answers ?? []).filter((e) => e.started === false)) {
       await this.serial(`machine:${entry.machine}`, () => this.start(entry.machine, entry.requestId)).catch((err: unknown) => {
         // telemetry-exempt: tried again on the next request for it
-        appLog('core:group-project', 'warn', 'Could not start a recovered remote create', { meta: { error: errorText(err) } });
+        logFailure('core:group-project', 'Could not start a recovered remote create', err);
       });
     }
   }
@@ -456,7 +457,7 @@ class GroupProjectRemoteCreate {
       // Setup runs after the group is registered (#5094): don't answer that nothing was made if one carries this request's mark.
       const made = await this.madeFor(entry.machine, entry.requestId, entry.hash);
       if (made) {
-        appLog('core:group-project', 'warn', 'A remote create was made but not fully set up', { meta: { id: made, error: errorText(err) } });
+        logFailure('core:group-project', 'A remote create was made but not fully set up', err, { id: made });
         return;
       }
       await refuse(`Creating it failed: ${errorText(err)} Nothing was created.`);
@@ -467,7 +468,7 @@ class GroupProjectRemoteCreate {
       await groupProjectHost.flushRegistry();
     } catch (err) {
       // telemetry-exempt: the group exists; no answer is recorded, so a retry finds it by its mark
-      appLog('core:group-project', 'warn', 'A remote create was made but not yet saved', { meta: { id: project.id, error: errorText(err) } });
+      logFailure('core:group-project', 'A remote create was made but not yet saved', err, { id: project.id });
       return;
     }
     await this.saveAnswer(this.finalEntry(entry, { status: 'created', groupProjectId: project.id }));
@@ -593,7 +594,7 @@ class GroupProjectRemoteCreate {
     const sent = saved;
     const noteFinal = (final: RemoteCreateOutcome['status']) => this.saveSent({ ...sent, final }).catch((err: unknown) => {
       // telemetry-exempt: logged; the host's answer is returned, and a retry of the saved id gets it again
-      appLog('core:group-project', 'warn', 'Could not record the answer to a remote create', { meta: { host: machine, requestId: request.requestId, error: errorText(err) } });
+      logFailure('core:group-project', 'Could not record the answer to a remote create', err, { host: machine, requestId: request.requestId });
     });
     if (answer.status !== 'created') {
       if (answer.status !== 'busy') await noteFinal(answer.status);
@@ -602,7 +603,7 @@ class GroupProjectRemoteCreate {
     await noteFinal('created');
     await groupProjectHost.syncFrom(machine).catch((err: unknown) => {
       // telemetry-exempt: the copy arrives with the host's next notice
-      appLog('core:group-project', 'warn', 'Could not fetch a group project created on another computer', { meta: { host: machine, error: errorText(err) } });
+      logFailure('core:group-project', 'Could not fetch a group project created on another computer', err, { host: machine });
     });
     const project = await groupProjectHost.get(answer.groupProjectId).catch((): null => null);
     return { ...base, status: 'created', groupProjectId: answer.groupProjectId, project };

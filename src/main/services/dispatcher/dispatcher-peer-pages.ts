@@ -6,7 +6,7 @@
  * Only stable facts go in the card, so presence changes don't rewrite memory.
  */
 import type { RemoteDispatcherPresence } from '../../../shared/dispatcher-presence';
-import { appLog } from '../log-service';
+import { logFailure } from '../log-failure';
 import { readAgentPage, remoteDispatcherPageName, writeRemoteDispatcherCard } from './dispatcher-memory';
 
 export function peerCardText(remote: RemoteDispatcherPresence & { address: string }): string {
@@ -48,9 +48,7 @@ export function watchPeerPages(deps: {
     if (!deps.enabled()) return;
     running = syncPeerPages(deps.remotes(), deps.root).then((): void => undefined, (err: unknown): void => {
       // telemetry-exempt: logged; the next presence change writes again.
-      appLog('core:dispatcher', 'warn', 'Could not update the memory pages for other computers\' Dispatchers', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:dispatcher', 'Could not update the memory pages for other computers\' Dispatchers', err);
     }).finally(() => {
       running = null;
       if (again) { again = false; run(); }
