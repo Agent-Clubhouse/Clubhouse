@@ -570,19 +570,23 @@ export function recordAppSession(): void {
   }
 }
 
+async function startRuntime(token: TelemetryMutationToken, bound?: BoundTelemetryOperation): Promise<boolean> {
+  beginPending();
+  starting = start(token, bound).finally(() => {
+    starting = null;
+  });
+  const ok = await starting;
+  if (ok) emitEnabled();
+  return ok;
+}
+
 /** Runtime enable (no restart needed). Resolves true once exporting. */
 export async function enableTelemetry(): Promise<boolean> {
   const bound = currentBoundTelemetryOperation();
   const pending = withTelemetryMutation('runtime', async token => {
     if (getRuntime()) return true;
     if (starting) return starting;
-    beginPending();
-    starting = start(token, bound).finally(() => {
-      starting = null;
-    });
-    const ok = await starting;
-    if (ok) emitEnabled();
-    return ok;
+    return startRuntime(token, bound);
   }, bound?.token);
   scheduledStart = pending;
   try { return await pending; } finally { if (scheduledStart === pending) scheduledStart = null; }
@@ -626,13 +630,7 @@ export async function restartTelemetry({ clearOffline = false } = {}): Promise<b
   const pending = withTelemetryMutation('runtime', async token => {
     await stopRuntime({ emitDisabled: false, clearOffline });
     if (!isTelemetryConfigured(bound?.settings)) return false;
-    beginPending();
-    starting = start(token, bound).finally(() => {
-      starting = null;
-    });
-    const ok = await starting;
-    if (ok) emitEnabled();
-    return ok;
+    return startRuntime(token, bound);
   }, bound?.token);
   scheduledStart = pending;
   try { return await pending; } finally { if (scheduledStart === pending) scheduledStart = null; }
