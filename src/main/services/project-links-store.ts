@@ -1,4 +1,4 @@
-import { createReplicaDisk, ReplicatedRecords } from './replica-store';
+import { createReplicaDisk, createReplicaStore } from './replica-store';
 import * as fs from 'fs';
 import * as path from 'path';
 import { app } from 'electron';
@@ -15,6 +15,7 @@ import { auditChanged, currentSettingsOrigin } from './settings-audit';
 import { bindCreatedRecords, capturePairing, onPairingRetired, PairingNotCurrentError, rebindRecord, recordActive, remotePeers } from './pairing-bindings';
 
 interface Saved { version: 1; records: ProjectLinkRecord[]; migrated: string[]; forgotten?: ForgottenComputers }
+export interface ProjectLinksChange { source?: string; recordsChanged: boolean }
 interface StoreOptions {
   read(): Saved;
   save(value: Saved, current?: () => boolean): Promise<void>;
@@ -37,14 +38,15 @@ interface StoreOptions {
 }
 
 /** A durable replica, serialized so disk writes and incoming merges cannot overtake each other. */
-export class ProjectLinksStore extends ReplicatedRecords<ProjectLinkRecord, Saved> {
+export class ProjectLinksStore {
   private revision = 0;
   private pendingLegacy: unknown;
   private reportedFull = false;
+  private readonly replica;
   constructor(private options: StoreOptions) {
-    super({
+    this.replica = createReplicaStore<ProjectLinkRecord, Saved>({
       read: () => options.read(), save: (value, current) => options.save(value, current),
-      keyOf: (r) => projectLinkPairKey(...r.projects), pageSize: PROJECT_LINKS_PAGE_SIZE, maxRecords: options.maxRecords ?? PROJECT_LINKS_MAX_RECORDS,
+      keyOf: (r) => projectLinkPairKey(...r.projects), pageSize: PROJECT_LINKS_PAGE_SIZE, maxRecords: this.max,
       pairingChanged: 'Project link pairing changed.',
       parseIncoming: (raw) => parseIncomingProjectLinkRecords(raw, PROJECT_LINKS_MAX_RECORDS, (options.now ?? Date.now)()),
       merge: (state, incoming) => { const { records } = this.take(state.records, incoming, state.forgotten); return records === state.records ? state : { ...state, records }; },
@@ -53,6 +55,8 @@ export class ProjectLinksStore extends ReplicatedRecords<ProjectLinkRecord, Save
     });
   }
   private get max(): number { return this.options.maxRecords ?? PROJECT_LINKS_MAX_RECORDS; }
+  /** At the record cap: another computer's records may be missing here. */
+  full(): boolean { return this.replica.full(); }
   /** Merge records from another computer or a legacy source, saying so once when some don't fit. */
   private take(records: ProjectLinkRecord[], incoming: readonly ProjectLinkRecord[], forgotten?: ForgottenComputers) {
     const result = mergeIncomingProjectLinkRecords(records, incoming, forgotten, this.max);
@@ -64,9 +68,12 @@ export class ProjectLinksStore extends ReplicatedRecords<ProjectLinkRecord, Save
     } else if (result.records.length < this.max) this.reportedFull = false;
     return result;
   }
+  private get(): Saved { return this.replica.get(); }
+  /** Every saved record, inactive ones included. */
+  records(): ProjectLinkRecord[] { return this.replica.records(); }
   /** Which links act changed without any record changing, as when a pairing ends: views read again; records stay. */
   activityChanged(): void {
-    this.notify({ recordsChanged: false });
+    this.replica.notify({ recordsChanged: false });
   }
   /** A link that acts: Keep separate always does; a link only while its pairings are current. */
   private acts = (record: ProjectLinkRecord) => !record.linked || (this.options.active?.(record) ?? true);
@@ -74,6 +81,9 @@ export class ProjectLinksStore extends ReplicatedRecords<ProjectLinkRecord, Save
   /** What this computer shares with others: nothing made under an ended pairing. */
   publishable(): ProjectLinkRecord[] { return structuredClone(this.acting()); }
   groups() { return projectLinkGroups(this.acting()); }
+  page(after?: string): { records: ProjectLinkRecord[]; next?: string } {
+    return this.replica.page(after);
+  }
 
   view(): ProjectLinksView {
     const self = this.options.self();
@@ -86,9 +96,12 @@ export class ProjectLinksStore extends ReplicatedRecords<ProjectLinkRecord, Save
     const self = this.options.self();
     return !!self && this.get().migrated.includes(`${self}/mirror`);
   }
-  protected update(change: (state: Saved) => Saved, source?: string, current: () => boolean = () => true,
+  onChange(listener: (change: ProjectLinksChange) => void): () => void {
+    return this.replica.onChange(listener);
+  }
+  private update(change: (state: Saved) => Saved, source?: string, current: () => boolean = () => true,
     binding: { bind: boolean; relinked?: (previous: Saved, next: Saved) => ProjectLinkRecord[]; onCommitted?: () => void } = { bind: true }): Promise<ProjectLinksView> {
-    return this.commit(change, source, current, (previous, next) => {
+    return this.replica.update(change, source, current, (previous, next) => {
       if (binding.bind && this.options.bind) {
         const before = new Set(previous.records.map((r) => projectLinkPairKey(...r.projects)));
         this.options.bind(next.records.filter((r) => !before.has(projectLinkPairKey(...r.projects))), binding.relinked?.(previous, next) ?? []);
@@ -134,6 +147,13 @@ export class ProjectLinksStore extends ReplicatedRecords<ProjectLinkRecord, Save
       const was = new Map(previous.records.map((r) => [projectLinkPairKey(...r.projects), r]));
       return next.records.filter((r) => { const old = was.get(projectLinkPairKey(...r.projects)); return r.linked && !!old && old !== r; });
     } });
+  }
+  merge(raw: unknown, source: string, current?: () => boolean): Promise<ProjectLinksView> {
+    const incoming = parseIncomingProjectLinkRecords(raw, PROJECT_LINKS_MAX_RECORDS, (this.options.now ?? Date.now)());
+    return this.update((state) => {
+      const { records } = this.take(state.records, incoming, state.forgotten);
+      return records === state.records ? state : { ...state, records };
+    }, source, current);
   }
   /**
    * Collect the tombstones of computers removed from the network (`removed`:

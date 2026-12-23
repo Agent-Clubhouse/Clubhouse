@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createGuardedDisk, createReplicaDisk, ReplicatedRecords } from './replica-store';
+import { createGuardedDisk, createReplicaDisk, createReplicaStore } from './replica-store';
 
 const settings = vi.hoisted(() => ({ create: vi.fn() }));
 vi.mock('./settings-store', () => ({ createSettingsStore: settings.create }));
@@ -16,7 +16,7 @@ function fixture(initial: Saved = { version: 1, records: [], migrated: [] }, max
     disk = structuredClone(next);
   });
   const observerFailed = vi.fn();
-  const store = new ReplicatedRecords<Row, Saved>({
+  const store = createReplicaStore<Row, Saved>({
     read, save, keyOf: (r) => r.key, pageSize: 2, maxRecords,
     pairingChanged: 'Pairing changed.', observerFailed,
     parseIncoming: (raw) => {
