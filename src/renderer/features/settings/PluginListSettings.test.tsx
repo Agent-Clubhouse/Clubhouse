@@ -2,11 +2,12 @@ import React from 'react';
 import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { PluginListSettings } from './PluginListSettings';
 import { usePluginStore } from '../../plugins/plugin-store';
+import { showConfirmDialog } from '../../plugins/PluginDialog';
 import { DEPRECATED_PLUGIN_API_VERSIONS } from '../../../shared/marketplace-types';
 import { useUIStore } from '../../stores/uiStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { usePluginUpdateStore } from '../../stores/pluginUpdateStore';
-import { deactivatePlugin } from '../../plugins/plugin-loader';
+import { deactivatePlugin, stopPlugin } from '../../plugins/plugin-loader';
 
 // Mock plugin-loader to avoid side effects
 const mockAnswerByTurningOn = vi.fn(async (..._args: unknown[]) => {});
@@ -18,7 +19,13 @@ vi.mock('../../plugins/plugin-loader', () => ({
   approvePluginPermissions: (...args: unknown[]) => mockApprove(...args),
   rejectPluginPermissions: vi.fn(),
   deactivatePlugin: vi.fn(async () => {}),
+  stopPlugin: vi.fn(async () => {}),
   refreshCommunityPlugins: (...args: unknown[]) => mockRefreshCommunityPlugins(...args),
+}));
+
+vi.mock('../../plugins/PluginDialog', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../plugins/PluginDialog')>()),
+  showConfirmDialog: vi.fn(),
 }));
 
 // Mock the marketplace dialog to avoid nested async fetching
@@ -103,13 +110,34 @@ describe('PluginListSettings', () => {
       return (settingsContext === 'app' ? appEnabled : projectEnabled['proj-1']).includes('test-builtin');
     };
     let onWhenStopped: boolean | undefined;
-    vi.mocked(deactivatePlugin).mockImplementation(async () => { onWhenStopped = isOn(); });
+    // The app's switch stops it everywhere, a project's switch only there.
+    const [stop, other] = settingsContext === 'app' ? [stopPlugin, deactivatePlugin] : [deactivatePlugin, stopPlugin];
+    vi.mocked(stop).mockImplementation(async () => { onWhenStopped = isOn(); });
     render(<PluginListSettings />);
     expect(isOn()).toBe(true);
 
     fireEvent.click(screen.getByRole('switch', { name: 'Test Builtin' }));
 
     await waitFor(() => expect(onWhenStopped).toBe(false));
+    expect(stop).toHaveBeenCalledWith(...(settingsContext === 'app' ? ['test-builtin'] : ['test-builtin', 'proj-1']));
+    expect(other).not.toHaveBeenCalled();
+  });
+
+  it('turns a plugin off and stops it everywhere before deleting it', async () => {
+    const steps: string[] = [];
+    const isOn = () => usePluginStore.getState().appEnabled.includes('mine');
+    vi.mocked(showConfirmDialog).mockReturnValue({ promise: Promise.resolve(true) } as ReturnType<typeof showConfirmDialog>);
+    vi.mocked(stopPlugin).mockImplementation(async (id) => { steps.push(`stop ${id}, ${isOn() ? 'on' : 'off'}`); });
+    window.clubhouse.plugin.uninstall = vi.fn(async () => { steps.push('delete'); });
+    vi.spyOn(window.clubhouse.plugin, 'storageWrite').mockResolvedValue(undefined);
+    const mine = { manifest: { id: 'mine', name: 'Mine', version: '1.0.0', engine: { api: 0.9 }, scope: 'project' as const }, status: 'activated' as const, source: 'community' as const, pluginPath: '/plugins/mine' };
+    usePluginStore.setState({ plugins: { mine }, appEnabled: ['mine'], projectEnabled: { 'proj-1': ['mine'] }, externalPluginsEnabled: true });
+    render(<PluginListSettings />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Uninstall Mine' }));
+
+    await waitFor(() => expect(usePluginStore.getState().plugins.mine).toBeUndefined());
+    expect(steps).toEqual(['stop mine, off', 'delete']);
   });
 
   it('renders the marketplace button in app context', () => {

@@ -73,6 +73,7 @@ import {
   initializePluginSystem,
   activatePlugin,
   deactivatePlugin,
+  stopPlugin,
   handleProjectSwitch,
   getActiveContext,
   getBuiltinProjectPluginIds,
@@ -90,12 +91,14 @@ import {
   PluginActivationTimeoutError,
   PLUGIN_IPC_TIMEOUT_MS,
   PLUGIN_ACTIVATE_TIMEOUT_MS,
+  PLUGIN_DEACTIVATE_TIMEOUT_MS,
   MAX_ACTIVATION_ATTEMPTS,
   ACTIVATION_RETRY_BASE_MS,
   ACTIVATION_RETRY_MAX_MS,
 } from './plugin-loader';
 import { acceptPermissions, forgetPlugin } from './accepted-permissions';
 import { getContextManifest } from './context-manifests';
+import { _resetEnforcedViolations, handlePermissionViolation } from './plugin-api-shared';
 import { _setPluginIsolationEnabledForTests } from './isolation/gate';
 import { pluginFrameHost } from './isolation/frame-host';
 import { pluginHotkeyRegistry } from './plugin-hotkeys';
@@ -1134,6 +1137,218 @@ describe('plugin-loader', () => {
         // Subscriptions array cleared — no stale references retained
         expect(capturedCtx.subscriptions).toHaveLength(0);
       });
+    });
+  });
+
+  // ── stopPlugin ───────────────────────────────────────────────────────
+
+  describe('stopPlugin()', () => {
+    const mockDynamicImport = vi.mocked(dynamicImportModule);
+    const entryStatus = () => usePluginStore.getState().plugins.many.status;
+
+    /** Registers a local plugin that is on in the app and in two projects. */
+    function register(scope: PluginManifest['scope'] = 'dual', source: 'community' | 'builtin' = 'community'): void {
+      const store = usePluginStore.getState();
+      store.registerPlugin(makeManifest({ id: 'many', scope }), source, '/plugins/many', 'registered');
+      store.enableApp('many');
+      for (const project of ['proj-1', 'proj-2']) store.enableForProject(project, 'many');
+    }
+
+    /** Runs the plugin in one more context, from a module of its own. */
+    async function run(projectId?: string) {
+      const mod = { activate: vi.fn(), deactivate: vi.fn() };
+      mockDynamicImport.mockResolvedValueOnce(mod);
+      await activatePlugin('many', projectId, projectId && `/${projectId}`);
+      expect(getActiveContext('many', projectId)).toBeDefined();
+      return mod;
+    }
+
+    /** Begins a start whose activate() runs until `finish`. */
+    async function begin(projectId?: string) {
+      let finish!: () => void;
+      const dispose = vi.fn();
+      const mod = {
+        activate: vi.fn((ctx: { subscriptions: Array<{ dispose(): void }> }) => {
+          ctx.subscriptions.push({ dispose });
+          return new Promise<void>((resolve) => { finish = resolve; });
+        }),
+        deactivate: vi.fn(),
+      };
+      mockDynamicImport.mockResolvedValueOnce(mod as unknown as PluginModule);
+      const starting = activatePlugin('many', projectId, projectId && `/${projectId}`);
+      await vi.waitFor(() => expect(mod.activate).toHaveBeenCalled());
+      return { mod, dispose, end: async () => { finish(); await starting; } };
+    }
+
+    afterEach(() => { pluginHotkeyRegistry.clear(); });
+
+    it('stops the plugin app-wide and in every project', async () => {
+      register();
+      const mods = [await run(), await run('proj-1'), await run('proj-2')];
+      usePluginStore.getState().disableApp('many');
+
+      await stopPlugin('many');
+
+      for (const project of [undefined, 'proj-1', 'proj-2']) expect(getActiveContext('many', project)).toBeUndefined();
+      for (const mod of mods) expect(mod.deactivate).toHaveBeenCalledOnce();
+      expect(entryStatus()).toBe('deactivated');
+      expect(usePluginStore.getState().modules.many).toBeUndefined();
+    });
+
+    it('starts again in the open project only once that is opened, after it is turned on again', async () => {
+      register('project');
+      await run('proj-1');
+      usePluginStore.getState().disableApp('many');
+      await stopPlugin('many');
+
+      usePluginStore.getState().enableApp('many');
+      expect(getActiveContext('many', 'proj-1')).toBeUndefined();
+      mockDynamicImport.mockResolvedValueOnce({ activate: vi.fn() });
+      await handleProjectSwitch('proj-2', 'proj-1', '/proj-1');
+
+      expect(getActiveContext('many', 'proj-1')).toBeDefined();
+    });
+
+    it('stops the other contexts when one deactivate() throws and another hangs', async () => {
+      vi.useFakeTimers();
+      try {
+        register();
+        const [appWide, first, second] = [await run(), await run('proj-1'), await run('proj-2')];
+        appWide.deactivate.mockImplementation(() => { throw new Error('stuck'); });
+        first.deactivate.mockReturnValue(new Promise(() => { /* never settles */ }));
+
+        const stopping = stopPlugin('many');
+        await vi.advanceTimersByTimeAsync(0);
+        for (const project of [undefined, 'proj-1', 'proj-2']) expect(getActiveContext('many', project)).toBeUndefined();
+        expect(second.deactivate).toHaveBeenCalledOnce();
+
+        await vi.advanceTimersByTimeAsync(PLUGIN_DEACTIVATE_TIMEOUT_MS + 1);
+        await expect(stopping).resolves.toBeUndefined();
+        expect(entryStatus()).toBe('deactivated');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('cancels a retry that waits in a project', async () => {
+      vi.useFakeTimers();
+      try {
+        register('project');
+        mockDynamicImport.mockRejectedValue(new Error('no module'));
+        await activatePlugin('many', 'proj-1', '/proj-1');
+        expect(mockDynamicImport).toHaveBeenCalledTimes(1);
+
+        await stopPlugin('many');
+        await vi.advanceTimersByTimeAsync(60_000);
+
+        expect(mockDynamicImport).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('cancels a start under way, also when the plugin is turned on again before it ends', async () => {
+      register('project');
+      const start = await begin('proj-1');
+      usePluginStore.getState().disableApp('many');
+      await stopPlugin('many');
+      usePluginStore.getState().enableApp('many');
+
+      await start.end();
+
+      expect(getActiveContext('many', 'proj-1')).toBeUndefined();
+      expect(start.dispose).toHaveBeenCalledOnce();
+      expect(start.mod.deactivate).toHaveBeenCalledOnce();
+    });
+
+    it('stops a project plugin that makes a call it did not declare, and keeps the reason', async () => {
+      _resetEnforcedViolations();
+      register('project');
+      const mods = [await run('proj-1'), await run('proj-2')];
+
+      handlePermissionViolation('many', 'git', 'git.status');
+
+      await vi.waitFor(() => { for (const mod of mods) expect(mod.deactivate).toHaveBeenCalledOnce(); });
+      for (const project of ['proj-1', 'proj-2']) expect(getActiveContext('many', project)).toBeUndefined();
+      expect(usePluginStore.getState().appEnabled).not.toContain('many');
+      expect(usePluginStore.getState().plugins.many).toMatchObject({ status: 'disabled', error: expect.stringContaining('api.git.status') });
+      _resetEnforcedViolations();
+    });
+
+    it('stops only one project when it is turned off there, and goes back to a running module', async () => {
+      register();
+      const appWide = await run();
+      const inProject = await run('proj-1');
+
+      await deactivatePlugin('many', 'proj-1');
+
+      expect(getActiveContext('many', 'proj-1')).toBeUndefined();
+      expect(inProject.deactivate).toHaveBeenCalledOnce();
+      expect(getActiveContext('many')).toBeDefined();
+      expect(appWide.deactivate).not.toHaveBeenCalled();
+      expect(entryStatus()).toBe('activated');
+      expect(usePluginStore.getState().modules.many).toBe(appWide);
+    });
+
+    it.each([
+      ['app-wide', 'first', undefined, 'proj-1'],
+      ['app-wide', 'last', undefined, 'proj-1'],
+      ['project', 'first', 'proj-1', undefined],
+      ['project', 'last', 'proj-1', undefined],
+    ] as const)('leaves the other start alone when the %s one, which began %s, is stopped', async (_which, order, stopped, kept) => {
+      register();
+      const older = await begin(order === 'first' ? stopped : kept);
+      const newer = await begin(order === 'first' ? kept : stopped);
+      const [stop, keep] = order === 'first' ? [older, newer] : [newer, older];
+      pluginHotkeyRegistry.register('many', 'run', 'Run', vi.fn(), 'Meta+Shift+9');
+
+      await deactivatePlugin('many', stopped);
+      await stop.end();
+
+      expect(stop.mod.deactivate).toHaveBeenCalledOnce();
+      expect(pluginHotkeyRegistry.getByPlugin('many')).toHaveLength(1);
+      expect(usePluginStore.getState().modules.many).toBe(keep.mod);
+
+      await keep.end();
+      expect(getActiveContext('many', kept)).toBeDefined();
+      expect(getActiveContext('many', stopped)).toBeUndefined();
+      expect(keep.mod.deactivate).not.toHaveBeenCalled();
+    });
+
+    it('does not deactivate a built-in while another of its starts is under way', async () => {
+      register('dual', 'builtin');
+      const finish: Array<() => void> = [];
+      const mod: PluginModule = { activate: vi.fn(() => new Promise<void>((resolve) => { finish.push(resolve); })), deactivate: vi.fn() };
+      usePluginStore.getState().setPluginModule('many', mod);
+      const starts = [activatePlugin('many'), activatePlugin('many', 'proj-1', '/proj-1')];
+      await vi.waitFor(() => expect(finish).toHaveLength(2));
+
+      await deactivatePlugin('many', 'proj-1');
+      finish[1]();
+      await starts[1];
+      expect(mod.deactivate).not.toHaveBeenCalled();
+      finish[0]();
+      await starts[0];
+
+      expect(getActiveContext('many')).toBeDefined();
+      expect(getActiveContext('many', 'proj-1')).toBeUndefined();
+      expect(usePluginStore.getState().modules.many).toBe(mod);
+    });
+
+    it.each(['older', 'newer'] as const)('keeps only the newer of two starts of one context when the %s ends first', async (first) => {
+      register('app');
+      const older = await begin();
+      const newer = await begin();
+
+      for (const start of first === 'older' ? [older, newer] : [newer, older]) await start.end();
+
+      expect(older.dispose).toHaveBeenCalledOnce();
+      expect(older.mod.deactivate).toHaveBeenCalledOnce();
+      expect(newer.dispose).not.toHaveBeenCalled();
+      expect(newer.mod.deactivate).not.toHaveBeenCalled();
+      expect(getActiveContext('many')).toBeDefined();
+      expect(usePluginStore.getState().modules.many).toBe(newer.mod);
+      expect(entryStatus()).toBe('activated');
     });
   });
 

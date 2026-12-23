@@ -71,10 +71,11 @@ export function handlePermissionViolation(pluginId: string, permission: PluginPe
   setTimeout(async () => {
     try {
       const loader = await import('./plugin-loader');
-      await loader.deactivatePlugin(pluginId);
       const s = usePluginStore.getState();
+      // Off first, so nothing starts it again while it stops.
       s.disableApp(pluginId);
       s.setPluginStatus(pluginId, 'disabled', `Disabled: used api.${apiName} without '${permission}' permission`);
+      await loader.stopPlugin(pluginId);
       await saveAppEnabled();
     } catch (err) {
       rendererLog('core:plugins', 'error', `Failed to disable plugin '${pluginId}' after permission violation`, {

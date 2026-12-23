@@ -9,12 +9,13 @@ vi.mock('../../plugins/plugin-api-factory', () => ({
 }));
 
 const mockActivatePlugin = vi.fn(async () => {});
-const mockDeactivatePlugin = vi.fn(async () => {});
+const mockStopPlugin = vi.fn(async () => {});
 vi.mock('../../plugins/plugin-loader', () => ({
   getActiveContext: () => null,
   activatePlugin: (...args: unknown[]) => mockActivatePlugin(...args),
   answerByTurningOn: vi.fn(async () => {}),
-  deactivatePlugin: (...args: unknown[]) => mockDeactivatePlugin(...args),
+  deactivatePlugin: vi.fn(async () => {}),
+  stopPlugin: (...args: unknown[]) => mockStopPlugin(...args),
   refreshCommunityPlugins: vi.fn(async () => ({ discovered: [], refreshed: [], activated: [], incompatible: [] })),
   approvePluginPermissions: vi.fn(),
   rejectPluginPermissions: vi.fn(),
@@ -159,7 +160,7 @@ describe('PluginDetailSettings', () => {
     expect(screen.getByText('On')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('switch', { name: 'Turn on Test Plugin' }));
     await vi.waitFor(() => {
-      expect(mockDeactivatePlugin).toHaveBeenCalledWith('test-plugin');
+      expect(mockStopPlugin).toHaveBeenCalledWith('test-plugin');
     });
     await vi.waitFor(() => {
       expect(screen.getByText('Off')).toBeInTheDocument();

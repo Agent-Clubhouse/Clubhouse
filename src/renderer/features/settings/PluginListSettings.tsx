@@ -4,7 +4,7 @@ import { saveAppEnabled, writeSystemValue } from '../../plugins/system-storage';
 import { useUIStore } from '../../stores/uiStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { usePluginUpdateStore } from '../../stores/pluginUpdateStore';
-import { activatePlugin, answerByTurningOn, deactivatePlugin, refreshCommunityPlugins } from '../../plugins/plugin-loader';
+import { activatePlugin, answerByTurningOn, deactivatePlugin, refreshCommunityPlugins, stopPlugin } from '../../plugins/plugin-loader';
 import { forgetPlugin } from '../../plugins/accepted-permissions';
 import { CANVAS_SUB_PLUGIN_IDS } from '../../plugins/builtin';
 import type { ProjectPluginInjections } from '../../../shared/types';
@@ -49,8 +49,8 @@ async function rememberAppEnabled(): Promise<void> {
 
 /** Turns a plugin off, cleans up what it added to every known project, and deletes it from disk. */
 async function uninstallPlugin(pluginId: string): Promise<void> {
-  await deactivatePlugin(pluginId);
   usePluginStore.getState().disableApp(pluginId);
+  await stopPlugin(pluginId);
   for (const project of useProjectStore.getState().projects) {
     if (!project.path) continue;
     try {
@@ -109,7 +109,7 @@ export function usePluginEnableToggle() {
         // Off first, so a start that is still under way sees it.
         if (isAppContext) {
           disableApp(id);
-          await deactivatePlugin(id);
+          await stopPlugin(id);
         } else if (projectId) {
           disableForProject(projectId, id);
           await deactivatePlugin(id, projectId);
