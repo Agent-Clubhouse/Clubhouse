@@ -45,9 +45,10 @@ export const DURABLE_AUTO_TARGET_HEADROOM_MIN_PERCENT = 100 - QUOTA_LOW_PERCENT;
  * - Proactive switch from a `low` current provider requires the target to have at
  *   least this many more percentage points of remaining headroom than current.
  * - Recovery back to a higher-preference provider (or off a last-resort provider)
- *   requires headroom >= targetHeadroomMinPercent + hysteresisMarginPercent.
+ *   requires headroom of at least the target minimum plus this margin.
  */
 export const DURABLE_AUTO_HYSTERESIS_MARGIN_PERCENT = 10;
+const RECOVERY_HEADROOM_MIN_PERCENT = DURABLE_AUTO_TARGET_HEADROOM_MIN_PERCENT + DURABLE_AUTO_HYSTERESIS_MARGIN_PERCENT;
 
 /** Anti-flap cooldown between non-emergency switches for the same durable agent. */
 export const DURABLE_AUTO_SWITCH_COOLDOWN_MS = 10 * 60_000;
@@ -246,13 +247,6 @@ export interface DurableAutoCandidateInput {
   lastResort?: boolean;
 }
 
-export interface DurableAgentAutoThresholds {
-  stayHeadroomMinPercent?: number;
-  targetHeadroomMinPercent?: number;
-  hysteresisMarginPercent?: number;
-  switchCooldownMs?: number;
-}
-
 export interface DurableAgentAutoSelectionInput {
   now: number;
   config: DurableAgentAutoRouting | null | undefined;
@@ -260,7 +254,6 @@ export interface DurableAgentAutoSelectionInput {
   currentProvider: OrchestratorId | null;
   candidates: readonly DurableAutoCandidateInput[];
   lastSwitchAtMs?: number | null;
-  thresholds?: DurableAgentAutoThresholds;
 }
 
 export interface DurableAutoCandidateEvaluation {
@@ -310,8 +303,7 @@ function finitePercent(value: number | null | undefined): number | null {
 function headroomOf(quota: DurableAutoCandidateInput['quota']): number | null {
   if (quota.state === 'unknown') return null;
   const direct = finitePercent(quota.usedPercent);
-  if (direct !== null) return Math.max(0, Math.min(100, 100 - direct));
-  const readings = [finitePercent(quota.weeklyUsedPercent), finitePercent(quota.fiveHourUsedPercent)]
+  const readings = (direct !== null ? [direct] : [finitePercent(quota.weeklyUsedPercent), finitePercent(quota.fiveHourUsedPercent)])
     .filter((v): v is number => v !== null);
   if (readings.length === 0) return null;
   return Math.max(0, Math.min(100, 100 - Math.max(...readings)));
@@ -336,7 +328,6 @@ function exclusionOf(c: DurableAutoCandidateInput): DurableAutoSkipReason | unde
 function healthOf(
   c: DurableAutoCandidateInput,
   headroomPercent: number | null,
-  stayHeadroomMinPercent: number,
 ): Exclude<DurableAutoHealthTier, 'blocked'> {
   if (c.lastResort && c.quota.state === 'unknown' && c.quota.unknownReason === 'not_supported') {
     return 'last_resort';
@@ -344,7 +335,7 @@ function healthOf(
   if (c.quota.state === 'unknown' || headroomPercent === null) {
     return 'unmeasured';
   }
-  if (c.quota.state === 'low' || headroomPercent < stayHeadroomMinPercent) {
+  if (c.quota.state === 'low' || headroomPercent < DURABLE_AUTO_STAY_HEADROOM_MIN_PERCENT) {
     return 'low';
   }
   return 'healthy';
@@ -357,17 +348,8 @@ function rankCandidates(
   return [...candidates].sort((a, b) => {
     const tierDiff = HEALTH_TIER_RANK[a.health] - HEALTH_TIER_RANK[b.health];
     if (tierDiff !== 0) return tierDiff;
-    if (a.health === 'low') {
-      const headroomDiff = (b.headroomPercent ?? -1) - (a.headroomPercent ?? -1);
-      if (headroomDiff !== 0) return headroomDiff;
-      return a.orderIndex - b.orderIndex;
-    }
-    if (hasExplicitOrder) return a.orderIndex - b.orderIndex;
-    if (a.health === 'healthy') {
-      const headroomDiff = (b.headroomPercent ?? -1) - (a.headroomPercent ?? -1);
-      if (headroomDiff !== 0) return headroomDiff;
-    }
-    return a.orderIndex - b.orderIndex;
+    const byHeadroom = a.health === 'low' || (a.health === 'healthy' && !hasExplicitOrder);
+    return (byHeadroom && (b.headroomPercent ?? -1) - (a.headroomPercent ?? -1)) || a.orderIndex - b.orderIndex;
   });
 }
 
@@ -433,151 +415,65 @@ export function selectDurableAgentProvider(
     return stayResult(currentProvider, 'project_off', []);
   }
 
-  const stayMin = Math.max(0, Math.min(100, input.thresholds?.stayHeadroomMinPercent ?? DURABLE_AUTO_STAY_HEADROOM_MIN_PERCENT));
-  const targetMin = Math.max(0, Math.min(100, input.thresholds?.targetHeadroomMinPercent ?? DURABLE_AUTO_TARGET_HEADROOM_MIN_PERCENT));
-  const margin = Math.max(0, Math.min(100, input.thresholds?.hysteresisMarginPercent ?? DURABLE_AUTO_HYSTERESIS_MARGIN_PERCENT));
-  const cooldownMs = Math.max(0, input.thresholds?.switchCooldownMs ?? DURABLE_AUTO_SWITCH_COOLDOWN_MS);
-  const recoveryMin = Math.min(100, targetMin + margin);
-
   const hasExplicitOrder = Array.isArray(config.providerOrder) && config.providerOrder.length > 0;
   const rawOrder = hasExplicitOrder ? config.providerOrder! : candidates.map((c) => c.provider);
-  const orderedIds: OrchestratorId[] = [];
-  const seen = new Set<string>();
-  for (const id of rawOrder) {
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
-    orderedIds.push(id);
-  }
-
-  const candidateByProvider = new Map<string, DurableAutoCandidateInput>();
-  for (const c of candidates) {
-    if (!candidateByProvider.has(c.provider)) candidateByProvider.set(c.provider, c);
-  }
-
-  const evaluations: DurableAutoCandidateEvaluation[] = orderedIds.map((provider, orderIndex) => {
-    const c = candidateByProvider.get(provider);
-    if (!c) {
-      return {
-        provider,
-        orderIndex,
-        eligible: false,
-        excluded: 'auto_not_supported',
-        health: 'blocked',
-        headroomPercent: null,
-        preset: null,
-      };
-    }
-    const headroomPercent = headroomOf(c.quota);
-    const excluded = exclusionOf(c);
-    if (excluded) {
-      return {
-        provider,
-        orderIndex,
-        eligible: false,
-        excluded,
-        health: 'blocked',
-        headroomPercent,
-        preset: c.preset,
-      };
-    }
+  const evaluations = [...new Set(rawOrder.filter(Boolean))].map((provider, orderIndex): DurableAutoCandidateEvaluation => {
+    const c = candidates.find((candidate) => candidate.provider === provider);
+    const headroomPercent = c ? headroomOf(c.quota) : null;
+    const excluded = c ? exclusionOf(c) : 'auto_not_supported';
     return {
       provider,
       orderIndex,
-      eligible: true,
-      health: healthOf(c, headroomPercent, stayMin),
+      eligible: !excluded,
+      ...(excluded && { excluded }),
+      health: c && !excluded ? healthOf(c, headroomPercent) : 'blocked',
       headroomPercent,
-      preset: c.preset,
+      preset: c?.preset ?? null,
     };
   });
+  const stay = (reason: DurableAutoStayReason) => stayResult(currentProvider, reason, evaluations);
+  const switchToBest = (from: DurableAutoCandidateEvaluation[], reason: DurableAutoSwitchReason) =>
+    switchResult(rankCandidates(from, hasExplicitOrder)[0], reason, evaluations);
 
   const eligible = evaluations.filter((e) => e.eligible);
-  if (eligible.length === 0) {
-    return stayResult(currentProvider, 'no_eligible_candidate', evaluations);
-  }
+  if (eligible.length === 0) return stay('no_eligible_candidate');
 
   const currentEval = currentProvider ? evaluations.find((e) => e.provider === currentProvider) : undefined;
   const inSwitchCooldown = typeof lastSwitchAtMs === 'number'
     && Number.isFinite(lastSwitchAtMs)
     && now >= lastSwitchAtMs
-    && (now - lastSwitchAtMs) < cooldownMs;
+    && (now - lastSwitchAtMs) < DURABLE_AUTO_SWITCH_COOLDOWN_MS;
 
   // 1. No current provider, or current provider is outside the user's explicit providerOrder.
-  if (!currentEval) {
-    const chosen = rankCandidates(eligible, hasExplicitOrder)[0];
-    return switchResult(chosen, 'initial_selection', evaluations);
-  }
+  if (!currentEval) return switchToBest(eligible, 'initial_selection');
 
   // 2. Current provider is hard-blocked (exhausted, near_limit, cooling down, unavailable, incompatible).
   // Emergency failover is never blocked by switch cooldown or hysteresis margin.
-  if (!currentEval.eligible) {
-    const chosen = rankCandidates(eligible, hasExplicitOrder)[0];
-    return switchResult(chosen, blockedSwitchReason(currentEval.excluded), evaluations);
-  }
+  if (!currentEval.eligible) return switchToBest(eligible, blockedSwitchReason(currentEval.excluded));
 
   // 3. Current provider is degraded (`low` headroom): switch only if a measured candidate
-  // meets targetMin AND beats current's headroom by at least the hysteresis margin.
+  // has the target headroom AND beats current's headroom by at least the hysteresis margin.
   if (currentEval.health === 'low') {
-    const others = eligible.filter((e) => e.provider !== currentEval.provider);
-    if (others.length === 0) {
-      return stayResult(currentProvider, 'no_better_candidate', evaluations);
-    }
     const curHeadroom = currentEval.headroomPercent ?? 0;
-    const measuredOthers = others.filter((e) => e.headroomPercent !== null);
-    const qualifying = measuredOthers.filter(
-      (e) => e.headroomPercent! >= targetMin && (e.headroomPercent! - curHeadroom) >= margin,
-    );
+    const measuredOthers = eligible.filter((e) => e.provider !== currentEval.provider && e.headroomPercent !== null);
+    const qualifying = measuredOthers.filter((e) => e.headroomPercent! >= DURABLE_AUTO_TARGET_HEADROOM_MIN_PERCENT
+      && (e.headroomPercent! - curHeadroom) >= DURABLE_AUTO_HYSTERESIS_MARGIN_PERCENT);
     if (qualifying.length > 0) {
-      if (inSwitchCooldown) {
-        return stayResult(currentProvider, 'switch_cooldown', evaluations);
-      }
-      const chosen = rankCandidates(qualifying, hasExplicitOrder)[0];
-      return switchResult(chosen, 'current_quota_low', evaluations);
+      return inSwitchCooldown ? stay('switch_cooldown') : switchToBest(qualifying, 'current_quota_low');
     }
-    if (measuredOthers.some((e) => e.headroomPercent! > curHeadroom)) {
-      return stayResult(currentProvider, 'hysteresis_hold', evaluations);
-    }
-    return stayResult(currentProvider, 'no_better_candidate', evaluations);
+    return stay(measuredOthers.some((e) => e.headroomPercent! > curHeadroom) ? 'hysteresis_hold' : 'no_better_candidate');
   }
 
-  // 4. Current provider is last-resort (unmeasured/no quota reader): recover once a
-  // measured provider reaches the recovery headroom threshold (targetMin + margin).
-  if (currentEval.health === 'last_resort') {
-    const healthyMeasured = eligible.filter((e) => e.provider !== currentEval.provider && e.health === 'healthy');
-    if (healthyMeasured.length > 0) {
-      const recovered = healthyMeasured.filter((e) => (e.headroomPercent ?? 0) >= recoveryMin);
-      if (recovered.length > 0) {
-        if (inSwitchCooldown) {
-          return stayResult(currentProvider, 'switch_cooldown', evaluations);
-        }
-        const chosen = rankCandidates(recovered, hasExplicitOrder)[0];
-        return switchResult(chosen, 'higher_preference_recovered', evaluations);
-      }
-      return stayResult(currentProvider, 'hysteresis_hold', evaluations);
-    }
-    return stayResult(currentProvider, 'current_healthy', evaluations);
-  }
-
-  // 5. Current provider is healthy or temporarily unmeasured.
-  // If the user configured an explicit preference order and a strictly higher-preference
-  // provider has comfortably recovered (>= recoveryMin) past cooldown, move back to it.
-  if (hasExplicitOrder) {
-    const higherHealthy = eligible.filter(
-      (e) => e.orderIndex < currentEval.orderIndex && e.health === 'healthy',
-    );
-    if (higherHealthy.length > 0) {
-      const recovered = higherHealthy.filter((e) => (e.headroomPercent ?? 0) >= recoveryMin);
-      if (recovered.length > 0) {
-        if (inSwitchCooldown) {
-          return stayResult(currentProvider, 'switch_cooldown', evaluations);
-        }
-        const chosen = rankCandidates(recovered, true)[0];
-        return switchResult(chosen, 'higher_preference_recovered', evaluations);
-      }
-      return stayResult(currentProvider, 'hysteresis_hold', evaluations);
-    }
-  }
-
-  return stayResult(currentProvider, 'current_healthy', evaluations);
+  // 4. Current provider is healthy, temporarily unmeasured or last-resort (no quota reader):
+  // move to a preferred healthy provider once it has comfortably recovered, past cooldown.
+  // Any healthy provider is preferred to a last resort; otherwise only one placed
+  // strictly higher in an explicit preference order.
+  const preferred = eligible.filter((e) => e.health === 'healthy'
+    && (currentEval.health === 'last_resort' || (hasExplicitOrder && e.orderIndex < currentEval.orderIndex)));
+  if (preferred.length === 0) return stay('current_healthy');
+  const recovered = preferred.filter((e) => (e.headroomPercent ?? 0) >= RECOVERY_HEADROOM_MIN_PERCENT);
+  if (recovered.length === 0) return stay('hysteresis_hold');
+  return inSwitchCooldown ? stay('switch_cooldown') : switchToBest(recovered, 'higher_preference_recovered');
 }
 
 // ── Safe-point classification & human-readable labels (#4766 PR 2) ─────────
@@ -691,19 +587,17 @@ export function formatAutoSafePointLabel(safePoint: DurableAutoSwitchPoint): str
   return AUTO_SAFE_POINT_LABELS[safePoint] ?? safePoint;
 }
 
+function switchWords({ fromProvider, toProvider, reason }: Pick<DurableAgentAutoSwitchRecord, 'fromProvider' | 'toProvider' | 'reason'>) {
+  const from = providerName(fromProvider);
+  const aboutFrom = reason !== 'higher_preference_recovered' && reason !== 'initial_selection';
+  return { from, to: providerName(toProvider), why: `${aboutFrom ? `${from} ` : ''}${formatAutoSwitchReason(reason)}` };
+}
+
 /** Plain, secret-free chat notice posted on the new session after an Auto switch. */
-export function formatAutoSwitchNotice(args: {
-  fromProvider: string;
-  toProvider: string;
-  reason: DurableAutoSwitchReason;
-  safePoint: DurableAutoSwitchPoint;
-  bootstrapped: boolean;
-}): string {
-  const from = providerName(args.fromProvider);
-  const to = providerName(args.toProvider);
-  const why = args.reason === 'higher_preference_recovered' || args.reason === 'initial_selection'
-    ? formatAutoSwitchReason(args.reason)
-    : `${from} ${formatAutoSwitchReason(args.reason)}`;
+export function formatAutoSwitchNotice(
+  args: Pick<DurableAgentAutoSwitchRecord, 'fromProvider' | 'toProvider' | 'reason' | 'safePoint' | 'bootstrapped'>,
+): string {
+  const { from, to, why } = switchWords(args);
   const prefix = args.safePoint === 'fresh_wake'
     ? `Auto routing started this session on ${to} instead of ${from}: ${why}.`
     : `Auto routing switched from ${from} to ${to} at a safe point (${formatAutoSafePointLabel(args.safePoint)}): ${why}.`;
@@ -714,10 +608,6 @@ export function formatAutoSwitchNotice(args: {
 
 /** One-line plain summary for Agent Details and Settings. */
 export function formatAutoSwitchSummary(record: DurableAgentAutoSwitchRecord): string {
-  const from = providerName(record.fromProvider);
-  const to = providerName(record.toProvider);
-  const why = record.reason === 'higher_preference_recovered' || record.reason === 'initial_selection'
-    ? formatAutoSwitchReason(record.reason)
-    : `${from} ${formatAutoSwitchReason(record.reason)}`;
+  const { from, to, why } = switchWords(record);
   return `Switched from ${from} to ${to} (${formatAutoSafePointLabel(record.safePoint)}): ${why}.`;
 }
