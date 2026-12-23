@@ -3,7 +3,7 @@ import { ManagedPartField } from './RemoteManagedParts';
 import { ManagedSkillField } from './RemoteManagedSkillParts';
 import type { ManagedPartAction } from '../../../shared/remote-managed-parts';
 import { useLayoutEffect, useState } from 'react';
-import { ReviewedEditSection, useOwnedDraft, useRemoteAgentScope, useReviewedEdit, type RemoteAgentEditorProps, type RemoteFileFieldProps, type ReviewedEditKind } from './RemoteFileEditor';
+import { remoteAgentEditor, ReviewedEditSection, useOwnedDraft, useReviewedEdit, type RemoteFileFieldProps, type ReviewedEditKind } from './RemoteFileEditor';
 import { Button } from '../../components/Button';
 import { CLUBHOUSE_MCP_PART_ID } from '../../../shared/managed-agents-types';
 import { isManagedSetupView, type ManagedSetupSelection, type ManagedSetupView, type ManagedSetupTarget, type LocalManagedSetupView, type LocalManagedSetupChange, type ManagedSetupAdmission, type ManagedSetupReceipt } from '../../../shared/remote-managed-setup';
@@ -105,7 +105,4 @@ export function ManagedSetupField({ onDirty = ignore, onBusy = ignore, api = por
   </ReviewedEditSection>;
 }
 
-export function RemoteManagedSetup({ agent, ...page }: RemoteAgentEditorProps) {
-  const scope = useRemoteAgentScope(agent);
-  return scope ? <ManagedSetupField {...scope} {...page} /> : null;
-}
+export const RemoteManagedSetup = remoteAgentEditor(ManagedSetupField);

@@ -23,6 +23,7 @@ import { useUIStore } from '../../../stores/uiStore';
 import { openSettingsPage } from '../../../stores/openSettingsPage';
 import { startRequestsFor, useHelperStartRequestStore } from '../../../stores/helperStartRequestStore';
 import { useRead } from '../../../hooks/useRead';
+import { useConfigList } from './useConfigList';
 import { sameProjectPath } from '../../../utils/project-path';
 import { isDispatcherProjectId } from '../../dispatcher/dispatcherStore';
 import { closeDispatcher, openDispatcher } from '../../dispatcher/dispatcherNav';
@@ -82,19 +83,7 @@ export function useProjectAgentConfigs(projectPath: string | undefined, projectI
     .filter((a) => a.projectId === projectId && a.kind === 'durable')
     .map((a) => `${a.id}:${a.status}:${a.parentAgentId ?? ''}:${a.creationFailed ? 'f' : ''}`)
     .join(','));
-  const [nonce, setNonce] = useState(0);
-  useEffect(() => {
-    if (!projectPath) return;
-    return window.clubhouse.agent.onConfigsChanged?.((changed) => {
-      if (sameProjectPath(changed, projectPath)) setNonce((n) => n + 1);
-    });
-  }, [projectPath]);
-  // A failed read says there are no helpers rather than break details.
-  const [configs] = useRead<DurableAgentConfig[] | null>(!!projectPath, async () => {
-    const list = await window.clubhouse.agent.listDurable(projectPath!);
-    return Array.isArray(list) ? list as DurableAgentConfig[] : [];
-  }, null, [projectPath, railKey, nonce], []);
-  const reload = useCallback(() => setNonce((n) => n + 1), []);
+  const [configs, reload] = useConfigList<DurableAgentConfig>(projectPath, (path) => window.clubhouse.agent.listDurable(path), [railKey], sameProjectPath);
   return { configs, reload };
 }
 

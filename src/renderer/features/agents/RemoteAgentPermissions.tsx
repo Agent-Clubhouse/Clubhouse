@@ -1,7 +1,7 @@
 import { textareaClass } from './agentSettingsUi';
 import { AGENT_PERMISSIONS, type AgentPermissionsAdmission, type AgentPermissionsReceipt, type AgentPermissionsTarget, type LocalAgentPermissionsView } from '../../../shared/remote-agent-permissions';
 import { isPermissionRules, permissionRulesFromLines } from '../../../shared/permission-rules';
-import { DraftButtons, RemoteFileField, useOwnedDraft, useRemoteAgentScope, type RemoteAgentEditorProps, type RemoteDraftProps, type RemoteDraftSource, type RemoteFileFieldProps, type RemoteFileKind, type RemoteFilePort } from './RemoteFileEditor';
+import { DraftButtons, remoteAgentEditor, RemoteFileField, useOwnedDraft, type RemoteDraftProps, type RemoteDraftSource, type RemoteFileFieldProps, type RemoteFileKind, type RemoteFilePort } from './RemoteFileEditor';
 
 export interface RemotePermissionsSource extends RemoteDraftSource { missing: boolean }
 /** Lines use the same trim/filter conversion as the local permissions editor. */
@@ -52,7 +52,4 @@ const permissions: RemoteFileKind<AgentPermissionsTarget, LocalAgentPermissionsV
 };
 export const AgentPermissionsField = (props: RemoteFileFieldProps<AgentPermissionsTarget, AgentPermissionsPort>) => <RemoteFileField {...props} kind={permissions} />;
 
-export function RemoteAgentPermissions({ agent, ...page }: RemoteAgentEditorProps) {
-  const scope = useRemoteAgentScope(agent);
-  return scope ? <AgentPermissionsField {...scope} {...page} /> : null;
-}
+export const RemoteAgentPermissions = remoteAgentEditor(AgentPermissionsField);

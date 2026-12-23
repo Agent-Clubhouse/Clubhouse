@@ -222,12 +222,19 @@ export function RemoteFileField<T extends RemoteFileTarget, V extends RemoteDraf
   </ReviewedEditSection>;
 }
 
-export interface RemoteAgentEditorProps { agent: Agent; disabled: boolean; onDirty(dirty: boolean): void; onBusy(busy: boolean): void }
+interface RemoteAgentEditorProps { agent: Agent; disabled: boolean; onDirty(dirty: boolean): void; onBusy(busy: boolean): void }
 /** Whose file a settings page edits, and whether the same person is still connected to it. Undefined for anything but a durable agent of that host. */
-export function useRemoteAgentScope(agent: Agent) {
+function useRemoteAgentScope(agent: Agent) {
   const address = parseNamespacedId(agent.id), project = parseNamespacedId(agent.projectId), host = address?.satelliteId ?? '';
   const human = useRemoteHumanLifetime(host), selected = useAnnexClientStore(state => state.satellites.find(value => value.fingerprint === host));
   if (!address || !project || project.satelliteId !== host || agent.kind !== 'durable') return undefined;
   return { host, target: { projectId: project.agentId, agentId: address.agentId }, generation: JSON.stringify([human, agent.orchestrator, agent.worktreePath]),
     connected: selected?.state === 'connected' && !selected.needsPairing, current: () => remoteHumanLifetime(host) === human };
+}
+/** The part of a settings page that edits the agent with `Field`, on the computer it runs on. */
+export function remoteAgentEditor(Field: ComponentType<NonNullable<ReturnType<typeof useRemoteAgentScope>> & Omit<RemoteAgentEditorProps, 'agent'>>) {
+  return function RemoteAgentEditor({ agent, ...page }: RemoteAgentEditorProps) {
+    const scope = useRemoteAgentScope(agent);
+    return scope ? <Field {...scope} {...page} /> : null;
+  };
 }
