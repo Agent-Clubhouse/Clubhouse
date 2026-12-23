@@ -21,6 +21,7 @@ vi.mock('fs', async () => {
 
 import * as fs from 'fs';
 import { execFile } from 'child_process';
+import { SESSION_CONFIG_EXCLUDE_SPECS } from './clubhouse-session-config';
 import { getGitInfo, isInsideGitRepo, checkout, commit, push, pull, getFileDiff, stage, unstage, stageAll, unstageAll, discardFile, stash, stashPop, listWorktrees, getLog, showCommit, getCommitFileDiff, getHeadSha, getDiffNumstat, parseNumstatZ, countUntrackedLines } from './git-service';
 
 // No longer need to mock pathExists — git repo detection uses git rev-parse via execFile
@@ -485,13 +486,13 @@ describe('stageAll/unstageAll', () => {
     vi.clearAllMocks();
   });
 
-  it('stageAll runs git add -A', async () => {
+  it('stageAll runs git add -A without the session config files', async () => {
     mockGitExec(() => '');
     const result = await stageAll(DIR);
     expect(result.ok).toBe(true);
     expect(vi.mocked(execFile)).toHaveBeenCalledWith(
       'git',
-      ['add', '-A'],
+      ['add', '-A', '--', '.', ...SESSION_CONFIG_EXCLUDE_SPECS],
       expect.objectContaining({ cwd: DIR }),
       expect.any(Function)
     );

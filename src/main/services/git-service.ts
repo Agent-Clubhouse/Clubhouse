@@ -14,6 +14,7 @@ import { ATTR, countBucket, type GitOp, type SpanName } from '../../shared/telem
 import { readOnlyTextDiff } from '../../shared/read-only-diff';
 import {
   MAX_SESSION_CONFIG_BYTES,
+  SESSION_CONFIG_EXCLUDE_SPECS,
   SessionConfigRefusalError,
   filterSessionConfigSideOrThrow,
   isSessionConfigPath,
@@ -30,6 +31,7 @@ import {
   withinPath,
   type IndexEntry,
   type SessionConfigGit,
+  type StatusZEntry,
 } from './session-config-git';
 
 /** Reject branch names that could be misinterpreted as git flags or contain dangerous chars. */
@@ -603,11 +605,138 @@ export async function checkout(dirPath: string, branchName: string): Promise<Git
   });
 }
 
+/** One index change that stages a session config file's own content without what Clubhouse generated in it. */
+type SessionConfigStageStep =
+  | { kind: 'add' | 'remove'; path: string }
+  | { kind: 'head'; path: string }
+  | { kind: 'content'; path: string; content: string };
+
+/**
+ * What to stage for the session config files among `rows`, read before anything
+ * changes. Throws `SessionConfigRefusalError` for one that can't be classified.
+ */
+async function planSessionConfigStaging(topRoot: string, rows: StatusZEntry[]): Promise<SessionConfigStageStep[]> {
+  const steps: SessionConfigStageStep[] = [];
+  for (const { x, y, path: rel, origPath } of rows) {
+    if (origPath && isSessionConfigPath(origPath)) {
+      if (!isSessionConfigPath(rel)) {
+        // Under another name the status shows the file as it is, so its generated entries must go first.
+        const moved = filterSessionConfigSideOrThrow(origPath, await readSessionConfigWorkingBlob(topRoot, rel), rel);
+        if (moved.kind === 'omit' || moved.kind === 'replace') throw new SessionConfigRefusalError('session_config_renamed', rel);
+      }
+      if (await readSessionConfigWorkingBlob(topRoot, origPath) === null) steps.push({ kind: 'remove', path: origPath });
+    }
+    if (!isSessionConfigPath(rel)) continue;
+    // Already out of the index. A file still there is either ignored, or has an untracked row of its own.
+    if (x === 'D' && y === ' ') continue;
+
+    const disk = await readSessionConfigWorkingBlob(topRoot, rel);
+    if (disk === null) {
+      steps.push({ kind: 'remove', path: rel });
+      continue;
+    }
+    const own = filterSessionConfigSideOrThrow(rel, disk);
+    if (own.kind === 'unchanged') {
+      steps.push({ kind: 'add', path: rel });
+      continue;
+    }
+    const head = await readSessionConfigTreeBlob(topRoot, 'HEAD', rel);
+    const diff = reconcileSessionConfigDiffOrThrow(rel, head, disk);
+    if (diff.changed && diff.afterPresent) steps.push({ kind: 'content', path: rel, content: diff.modified });
+    else if (diff.changed || head === null) {
+      if (x !== '?') steps.push({ kind: 'remove', path: rel });
+    } else if (x !== ' ') steps.push({ kind: 'head', path: rel });
+  }
+  return steps;
+}
+
+/** Writes `content` as the blob `git add` would make for `rel`, with its line-ending and other filters applied. */
+function writeBlobFor(topRoot: string, rel: string, content: string, op: GitOp): Promise<string> {
+  const startMs = Date.now();
+  return new Promise((resolve, reject) => {
+    const child = nodeExecFile('git', ['hash-object', '-w', '--stdin', '--path', rel], { cwd: topRoot, encoding: 'utf-8', timeout: 30000 }, (error, stdout, stderr) => {
+      if (isTelemetryActive()) tel.count('clubhouse.git.subprocess.duration', (Date.now() - startMs) / 1000, [ATTR.gitOp(op)]);
+      if (error) reject(Object.assign(error, { stderr }));
+      else resolve(stdout.trim());
+    });
+    child.stdin?.on('error', () => {
+      // telemetry-exempt: git's exit status is reported by the callback above.
+    });
+    child.stdin?.end(content);
+  });
+}
+
+/**
+ * Stages everything, or only `filePath`, without the session config Clubhouse
+ * generated, which the status leaves out too. A file that also has the user's
+ * own entries is staged with just those. All of them are read, and any blob
+ * written, before the index changes, so a refusal leaves it as it was.
+ */
+async function stageOwnChanges(op: GitOp, dirPath: string, filePath?: string): Promise<Attempt<GitOpResult>> {
+  const top = await runResultDetailed(['rev-parse', '--show-toplevel'], dirPath, undefined, op);
+  if (!top.value.ok) return top;
+  const topRoot = path.isAbsolute(top.value.message) ? top.value.message : dirPath;
+  const oneConfig = filePath !== undefined && isSessionConfigPath(filePath);
+  const cwd = filePath === undefined ? topRoot : dirPath;
+  const scope = filePath === undefined ? '.' : `:(literal)${filePath}`;
+
+  const status = await runResultDetailed(['status', '--porcelain=v1', '-z', '-uall', '--', scope], cwd, undefined, op, true, NUMSTAT_MAX_BUFFER);
+  if (!status.value.ok) return status;
+  const rows = parseStatusZ(status.value.message)
+    .filter((row) => touchesSessionConfig(row.path, row.origPath));
+  // Unchanged, ignored or missing: git's own answer is the right one.
+  if (oneConfig && rows.length === 0) return runResultDetailed(['add', '--', filePath], dirPath, undefined, op, false, undefined, true);
+
+  const commands: string[][] = [];
+  try {
+    const steps = await planSessionConfigStaging(topRoot, rows);
+    if (oneConfig && steps.length === 0) {
+      return {
+        value: { ok: false, message: `Nothing to stage in "${filePath}": its only changes are session config that Clubhouse generated.` },
+        failure: { errorType: 'validation', timedOut: false },
+      };
+    }
+    for (const step of steps) {
+      if (step.kind === 'add') commands.push(['add', '--', step.path]);
+      else if (step.kind === 'remove') commands.push(['update-index', '--force-remove', '--', step.path]);
+      else {
+        const head = await readTreeBlob(sessionGit(topRoot), 'HEAD', step.path);
+        const oid = step.kind === 'content' ? await writeBlobFor(topRoot, step.path, step.content, op) : head.oid;
+        commands.push(['update-index', '--add', '--cacheinfo', `${head?.mode ?? '100644'},${oid},${step.path}`]);
+      }
+    }
+  } catch (err) {
+    const refused = err instanceof SessionConfigRefusalError;
+    return {
+      value: { ok: false, message: `${extractGitError(err)} Nothing was staged.` },
+      failure: refused ? { errorType: 'validation', timedOut: false } : classifyGitFailure(err),
+    };
+  }
+
+  let result: Attempt<GitOpResult> = { value: { ok: true, message: '' } };
+  if (!oneConfig) result = await runResultDetailed(['add', '-A', '--', scope, ...SESSION_CONFIG_EXCLUDE_SPECS], cwd, undefined, op);
+  for (const args of commands) {
+    if (!result.value.ok) return result;
+    result = await runResultDetailed(args, topRoot, undefined, op, false, undefined, true);
+  }
+  return result;
+}
+
+async function isDirectory(dirPath: string, filePath: string): Promise<boolean> {
+  try {
+    return (await fs.promises.lstat(path.join(dirPath, filePath)))?.isDirectory() ?? false;
+  } catch {
+    // telemetry-exempt: a missing file can still be staged, as a deletion.
+    return false;
+  }
+}
+
 // Stage, unstage and discard take a file's name as a literal pathspec: a name
 // with `*`, `?`, `[` or a leading `:` means that one file, never a pattern or magic.
 export async function stage(dirPath: string, filePath: string): Promise<GitOpResult> {
-  return gitOp('stage', () => {
+  return gitOp('stage', async () => {
     validateFilePath(filePath);
+    if (isSessionConfigPath(filePath) || await isDirectory(dirPath, filePath)) return stageOwnChanges('stage', dirPath, filePath);
     return runResultDetailed(['add', '--', filePath], dirPath, undefined, 'stage', false, undefined, true);
   });
 }
@@ -816,7 +945,7 @@ async function readFileDiff(
 }
 
 export async function stageAll(dirPath: string): Promise<GitOpResult> {
-  return opRun('stage_all', ['add', '-A'], dirPath);
+  return gitOp('stage_all', () => stageOwnChanges('stage_all', dirPath));
 }
 
 export async function unstageAll(dirPath: string): Promise<GitOpResult> {
