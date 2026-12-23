@@ -287,7 +287,7 @@ describe('agent-settings-handlers', () => {
 
   it('SAVE_PROJECT_USER_DEFAULTS updates the saved defaults in place (#3244)', async () => {
     const handler = handlers.get(IPC.AGENT.SAVE_PROJECT_USER_DEFAULTS)!;
-    await handler({}, '/project', { buildCommand: 'make' });
+    await handler({}, '/project', { commandPrefix: '. ./init.sh' });
     expect(agentSettings.updateProjectAgentDefaults).toHaveBeenCalledWith('/project', expect.any(Function));
     expect(agentSettings.writeProjectAgentDefaults).not.toHaveBeenCalled();
   });

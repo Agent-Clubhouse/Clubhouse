@@ -33,7 +33,7 @@ The Clubhouse MCP server now always runs, for every agent.
 
 ## Legacy project defaults
 
-Instructions, permission rules, MCP servers and commands a project saved for new agents before managed agents stay in its `.clubhouse/settings.json`, as they were. Clubhouse doesn't copy them into new agents. To reuse the text, make a part from it under **Settings > Library**.
+Instructions, permission rules, MCP servers and commands a project saved for new agents before managed agents stay in its `.clubhouse/settings.json`, as they were. Clubhouse doesn't copy them into new agents. To reuse the text, make a part from it under **Settings > Managed agents**.
 
 ## The classic layout
 
