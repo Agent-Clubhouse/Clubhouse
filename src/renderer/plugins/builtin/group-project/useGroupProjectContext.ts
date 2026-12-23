@@ -68,9 +68,6 @@ export interface GroupProjectContextValue {
   /** Post a bulletin message. */
   postBulletinMessage: (groupProjectId: string, topic: string, body: string) => Promise<void>;
 
-  /** Inject a message into an agent's PTY (works both local and remote, with chunked paste). */
-  injectMessage: (agentId: string, message: string) => Promise<void>;
-
   /** Delete a single message by ID. */
   deleteMessage: (groupProjectId: string, topic: string, messageId: string) => Promise<boolean>;
 
@@ -240,15 +237,6 @@ export function useGroupProjectContext(
     }
   }, [isRemote, satelliteId, annex]);
 
-  // --- PTY injection: route through main process for proper chunked paste ---
-  const injectMessage = useCallback(async (agentId: string, message: string): Promise<void> => {
-    if (isRemote && satelliteId && annex) {
-      await annex.gpInjectMessage(satelliteId, agentId, message);
-    } else {
-      await window.clubhouse.groupProject.injectMessage(agentId, message);
-    }
-  }, [isRemote, satelliteId, annex]);
-
   // --- Delete operations ---
   const deleteMessage = useCallback(async (gpId: string, topic: string, messageId: string): Promise<boolean> => {
     if (isRemote && satelliteId && annex) {
@@ -310,7 +298,6 @@ export function useGroupProjectContext(
     fetchTopicMessages,
     fetchAllMessages,
     postBulletinMessage,
-    injectMessage,
     deleteMessage,
     deleteTopic,
     setTopicProtection,
