@@ -42,6 +42,16 @@ interface AnnexStoreState {
   renameDevice: (fingerprint: string, name: string) => Promise<boolean>;
 }
 
+/** Shows the status `read` returns. A failed read keeps what is shown: main handles the error. */
+async function showStatus(read: () => Promise<AnnexStatus>): Promise<void> {
+  try {
+    const status = await read();
+    useAnnexStore.setState({ status: status || DEFAULT_STATUS });
+  } catch {
+    // Keep what is shown
+  }
+}
+
 export const useAnnexStore = create<AnnexStoreState>((set) => ({
   settings: DEFAULT_SETTINGS,
   status: DEFAULT_STATUS,
@@ -72,33 +82,12 @@ export const useAnnexStore = create<AnnexStoreState>((set) => ({
     }
   },
 
-  loadStatus: async () => {
-    try {
-      const status = await window.clubhouse.annex.getStatus();
-      set({ status: status || DEFAULT_STATUS });
-    } catch {
-      // Keep defaults
-    }
-  },
-
-  regeneratePin: async () => {
-    try {
-      const status = await window.clubhouse.annex.regeneratePin();
-      set({ status: status || DEFAULT_STATUS });
-    } catch {
-      // Error handled in main
-    }
-  },
-
-  allowPairingAgain: async () => {
-    try {
-      await window.clubhouse.annex.unlockPairing();
-      const status = await window.clubhouse.annex.getStatus();
-      set({ status: status || DEFAULT_STATUS });
-    } catch {
-      // Error handled in main
-    }
-  },
+  loadStatus: () => showStatus(() => window.clubhouse.annex.getStatus()),
+  regeneratePin: () => showStatus(() => window.clubhouse.annex.regeneratePin()),
+  allowPairingAgain: () => showStatus(async () => {
+    await window.clubhouse.annex.unlockPairing();
+    return window.clubhouse.annex.getStatus();
+  }),
 
   purgeServerConfig: async () => {
     // A reset that didn't finish rejects, so the caller can't take it for done.
