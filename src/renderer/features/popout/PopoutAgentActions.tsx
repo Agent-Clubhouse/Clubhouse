@@ -19,13 +19,13 @@ import { useLocalProject } from '../dispatcher/dispatcherStore';
  * Below 640px wide they are icons with tooltips.
  */
 
-function useWindowNarrow(px = NARROW_PANE_PX): boolean {
-  const [narrow, setNarrow] = useState(() => window.innerWidth > 0 && window.innerWidth < px);
+function useWindowNarrow(): boolean {
+  const [narrow, setNarrow] = useState(() => window.innerWidth > 0 && window.innerWidth < NARROW_PANE_PX);
   useEffect(() => {
-    const onResize = () => setNarrow(window.innerWidth > 0 && window.innerWidth < px);
+    const onResize = () => setNarrow(window.innerWidth > 0 && window.innerWidth < NARROW_PANE_PX);
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
-  }, [px]);
+  }, []);
   return narrow;
 }
 

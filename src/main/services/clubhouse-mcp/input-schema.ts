@@ -32,6 +32,6 @@ export function listField(items: Record<string, unknown>, description: string, l
   return { type: 'array', ...limits, items, description };
 }
 
-export function stringListField(description: string, limits?: Limits): Record<string, unknown> {
-  return listField({ type: 'string' }, description, limits);
+export function stringListField(description: string): Record<string, unknown> {
+  return listField({ type: 'string' }, description);
 }

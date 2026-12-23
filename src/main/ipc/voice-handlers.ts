@@ -230,7 +230,8 @@ async function follow(sender: WebContents, sessionId: string, dataPortId: string
   });
 }
 
-function platformName(platform: string = process.platform): VoiceMicStatus['platform'] {
+function platformName(): VoiceMicStatus['platform'] {
+  const { platform } = process;
   return platform === 'darwin' || platform === 'win32' || platform === 'linux' ? platform : 'other';
 }
 
