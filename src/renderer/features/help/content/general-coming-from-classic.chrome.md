@@ -17,7 +17,7 @@ New pages in Settings include **Managed agents**, **Smart routing**, **Usage**, 
 
 ## Agents that used personas or Clubhouse Mode
 
-Versions up to 0.43 switched them to managed at their next start, keeping what they had. The instructions file each had before is in `managed-agents/before-managed` in the `.clubhouse` folder of your home folder. If you come straight from an older version, they open as plain agents that use the files in their own folders, and what they had saved stays on disk. Switch a plain agent with **Switch to managed** in its **General > Setup**, or several at once in **Settings > Managed agents > Move to managed**.
+Versions up to 0.43 switched them to managed at their next start, keeping what they had. The instructions file each had before is in `managed-agents/before-managed` in the `.clubhouse` folder of your home folder. If you come straight from an older version, they open as plain agents that use the files in their own folders, and what they had saved stays on disk. Helper settings that came from a persona (whether an agent may start helpers, how many, and whether it asks first) no longer apply, so check each agent's **Helpers** settings. Switch a plain agent with **Switch to managed** in its **General > Setup**, or several at once in **Settings > Managed agents > Move to managed**.
 
 The Clubhouse MCP server now always runs, for every agent.
 
