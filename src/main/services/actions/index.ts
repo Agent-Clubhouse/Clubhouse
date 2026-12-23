@@ -875,11 +875,6 @@ export function removeAppAction(key: string): boolean {
   return !!existing;
 }
 
-/** Clubhouse's own actions, by name. Never shown to people or agents. */
-export function listAppActions(): Action[] {
-  return requireEngine().list().filter((a) => a.owner.kind === 'app');
-}
-
 /** Whether Actions have started, so Clubhouse's own can be set up. */
 export function actionsReady(): boolean {
   return engine !== null;
