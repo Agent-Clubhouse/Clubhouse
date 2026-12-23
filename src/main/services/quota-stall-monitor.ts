@@ -490,9 +490,7 @@ function pruneUserAlertsForProvider(providerId: string, now: number): void {
 }
 
 function rearmRolledOverUserAlerts(providerId: string, quota: QuotaView, now: number, thresholdPercent: number): void {
-  const readable = extractReadableWindows(providerId, quota, now);
-  if (readable.length === 0) return;
-  for (const w of readable) {
+  for (const w of extractReadableWindows(providerId, quota, now)) {
     const key = providerUserAlertKey(providerId, w.windowName);
     const prev = userAlertedWindows.get(key);
     if (!prev) continue;
@@ -501,11 +499,8 @@ function rearmRolledOverUserAlerts(providerId: string, quota: QuotaView, now: nu
       continue;
     }
     if (prev.resetsAtMs === null) continue;
-    const sanitized = sanitizeResetsAt(providerId, w.resetsAt, w.windowName);
-    const nextResetMs = sanitized ? Date.parse(sanitized) : null;
-    if (nextResetMs !== null && Number.isFinite(nextResetMs) && !sameReset(prev.resetsAtMs, nextResetMs)) {
-      userAlertedWindows.delete(key);
-    }
+    const nextReset = sanitizeResetsAt(providerId, w.resetsAt, w.windowName);
+    if (nextReset && !sameReset(prev.resetsAtMs, Date.parse(nextReset))) userAlertedWindows.delete(key);
   }
 }
 
@@ -715,7 +710,6 @@ export function observeRemoteProviderQuotas(
 }
 
 async function deliverBatchToLocalDispatcher(alerts: readonly QuotaStallAlert[]): Promise<boolean> {
-  if (alerts.length === 0) return false;
   if (!deps.dispatcherEnabled()) return false;
   const dispatcherId = deps.dispatcherAgentId();
   if (!dispatcherId) return false;
@@ -782,13 +776,6 @@ function filterLiveEntries(entries: readonly PendingAlertEntry[], batchMonitorGe
   return out;
 }
 
-function markDelivered(alerts: readonly QuotaStallAlert[]): void {
-  const deliveredAt = deps.now();
-  for (const alert of alerts) {
-    tracker.recordAlert(alert, deliveredAt);
-  }
-}
-
 async function deliverPendingBatch(entries: PendingAlertEntry[], batchMonitorGen: number): Promise<void> {
   const live = filterLiveEntries(entries, batchMonitorGen);
   if (live.length === 0) return;
@@ -797,13 +784,10 @@ async function deliverPendingBatch(entries: PendingAlertEntry[], batchMonitorGen
     ...live.filter((a) => a.scope === 'local'),
     ...live.filter((a) => a.scope === 'remote'),
   ];
-  if (forLocalDispatcher.length > 0) {
-    if (batchMonitorGen !== monitorGeneration) return;
-    const delivered = await deliverBatchToLocalDispatcher(forLocalDispatcher);
-    if (delivered && batchMonitorGen === monitorGeneration) {
-      markDelivered(forLocalDispatcher);
-    }
-  }
+  const delivered = await deliverBatchToLocalDispatcher(forLocalDispatcher);
+  if (!delivered || batchMonitorGen !== monitorGeneration) return;
+  const deliveredAt = deps.now();
+  for (const alert of forLocalDispatcher) tracker.recordAlert(alert, deliveredAt);
 }
 
 /**

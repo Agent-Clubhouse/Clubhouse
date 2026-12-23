@@ -50,7 +50,7 @@ import { agentRegistry } from './agent-registry';
 import { appLog } from './log-service';
 import { recordQuotaHistory } from './quota-history';
 import { exhaustedPoolText, mixedPoolSummary } from './provider-quota-summary';
-import { QuotaSampler, type QuotaSamplerSession } from './quota-sampler';
+import { QuotaSampler, sessionModel, type QuotaSamplerSession } from './quota-sampler';
 import { quotaWindowKey, sameReset } from '../../shared/quota-pace';
 
 /** These are tunable starting proposals, not measured values. */
@@ -292,16 +292,10 @@ function startRead(providerId: string, entry: QuotaEntry): Promise<SettledRead> 
       // Prune an already-expired quota cooldown without logging a clear; otherwise
       // a fresh authoritative read started strictly after an active quota cooldown
       // clears it once the limiting window has room again.
+      if (entry.cooldowns.quota && entry.cooldowns.quota.until <= now) delete entry.cooldowns.quota;
       const quotaCooldown = entry.cooldowns.quota;
-      if (quotaCooldown && quotaCooldown.until <= now) {
-        delete entry.cooldowns.quota;
-      }
-      const activeQuotaCooldown = entry.cooldowns.quota;
-      const clearedQuotaCooldownReason = reading.kind === 'windows'
-        && activeQuotaCooldown
-        && activeQuotaCooldown.until > now
-        && activeQuotaCooldown.at < startedAt
-        ? quotaCooldownClearReason(activeQuotaCooldown, projected)
+      const clearedQuotaCooldownReason = reading.kind === 'windows' && quotaCooldown && quotaCooldown.at < startedAt
+        ? quotaCooldownClearReason(quotaCooldown, projected)
         : undefined;
       if (clearedQuotaCooldownReason) {
         delete entry.cooldowns.quota;
@@ -555,36 +549,22 @@ export async function noteProviderFailure(providerId: string, kind: StartFailure
         || (b.usedPercent ?? -1) - (a.usedPercent ?? -1)
         || (b.resetsAt ?? 0) - (a.resetsAt ?? 0))[0];
       const prev = entry.cooldowns.quota && entry.cooldowns.quota.until > now ? entry.cooldowns.quota : undefined;
-      const nextUntil = Math.max(prev?.until ?? 0, until);
-      const targetIsFresh = target !== undefined
-        && !target.syntheticReset
-        && Number.isFinite(target.asOf)
-        && now - target.asOf <= QUOTA_STALE_MS;
-      const resetsMatch = target !== undefined
-        && (resetsAt === undefined || target.resetsAt === undefined || sameReset(target.resetsAt, resetsAt, REPORTED_RESET_TOLERANCE_MS));
-      const targetReset = targetIsFresh && resetsMatch
-        && target.resetsAt !== undefined
-        && target.resetsAt > now
-        ? target.resetsAt
-        : undefined;
-      const targetUsed = targetIsFresh && resetsMatch
-        && typeof target.usedPercent === 'number'
-        && Number.isFinite(target.usedPercent)
-        ? target.usedPercent
-        : undefined;
       // Take (limitingWindow, anchoredReset, usedPercent) solely from the current
       // matching fresh window; never inherit prev's anchor or attach on a mismatched reset.
-      const anchor = targetIsFresh && resetsMatch && (targetReset !== undefined || targetUsed !== undefined)
-        ? {
-          limitingWindow: windowWireName(target),
-          ...(targetReset !== undefined && { anchoredReset: targetReset }),
-          ...(targetUsed !== undefined && { usedPercent: targetUsed }),
-        }
-        : undefined;
+      const anchors = target !== undefined
+        && !target.syntheticReset
+        && Number.isFinite(target.asOf)
+        && now - target.asOf <= QUOTA_STALE_MS
+        && (resetsAt === undefined || target.resetsAt === undefined || sameReset(target.resetsAt, resetsAt, REPORTED_RESET_TOLERANCE_MS));
+      const usedPercent = Number.isFinite(target?.usedPercent) ? target?.usedPercent : undefined;
       entry.cooldowns.quota = {
-        until: nextUntil,
+        until: Math.max(prev?.until ?? 0, until),
         at: now,
-        ...(anchor ?? {}),
+        ...(anchors && (target.resetsAt !== undefined || usedPercent !== undefined) && {
+          limitingWindow: windowWireName(target),
+          ...(target.resetsAt !== undefined && { anchoredReset: target.resetsAt }),
+          ...(usedPercent !== undefined && { usedPercent }),
+        }),
       };
     } else {
       entry.cooldowns[kind] = { until: Math.max(entry.cooldowns[kind]?.until ?? 0, until), at: now };
@@ -628,11 +608,9 @@ export async function recheckProviderQuotaCooldown(
   try {
     const entry = entryFor(providerId);
     const now = Date.now();
-    const authCooling = Boolean(entry.cooldowns.auth && entry.cooldowns.auth.until > now);
-    const availCooling = Boolean(entry.cooldowns.availability && entry.cooldowns.availability.until > now);
-    const quotaCooldown = entry.cooldowns.quota && entry.cooldowns.quota.until > now ? entry.cooldowns.quota : undefined;
-    if (!quotaCooldown) return { coolingDown: authCooling || availCooling };
-    if (authCooling || availCooling) return { coolingDown: true };
+    const active = activeCooldowns(entry, now);
+    const quotaCooldown = active.find((cooldown) => cooldown === entry.cooldowns.quota);
+    if (!quotaCooldown || active.length > 1) return { coolingDown: active.length > 0 };
 
     const provider = getProvider(providerId as OrchestratorId);
     if (!provider?.readPlanQuota) return { coolingDown: true };
@@ -844,15 +822,9 @@ function startBackgroundQuotaSampler(setActivityListener: (listener: ChatEventLi
         } else if (!isChatAgentBusy(state)) continue;
         const known = sources.knownAgent(id);
         const config = configs.peekCachedDurableConfig(reg.projectPath, id);
-        let liveModel: string | null | undefined;
-        for (const event of runtime?.getSessionControlEvents?.() ?? []) {
-          if ((event.type === 'session_started' || event.type === 'session_info') && event.data.model !== undefined) liveModel = event.data.model;
-          else if (event.type === 'model_changed') liveModel = event.data.modelId;
-        }
-        // null/default/unrecognized live reports deliberately suppress a stale saved pool.
-        const model = liveModel !== undefined ? liveModel : config?.model;
+        const model = sessionModel(runtime?.getSessionControlEvents?.(), config?.model);
         sessions.push({ provider: reg.orchestrator, helper: !!(known?.parentAgentId || known?.controllerHelper || config?.parentAgentId),
-          ...(model && model !== 'default' && { model }) });
+          ...(model && { model }) });
       }
       return sessions;
     };

@@ -42,6 +42,7 @@ import { peekCachedDurableConfig } from './agent-config';
 import { knownAgent } from './app-event-sources';
 import { peekProviderQuota, peekQuotaCalibrationPlan } from './provider-quota';
 import { quotaHistoryV2 } from './quota-history';
+import { sessionModel } from './quota-sampler';
 import { toBp } from './helper-quota-pacing';
 import { appLog } from './log-service';
 import { CallWindow } from '../util/call-window';
@@ -57,20 +58,6 @@ const MAX_CACHED_PEERS = 200;
 interface LocalActivityCounts {
   fixedActive: number;
   helperActive: number;
-}
-
-function liveSessionModel(agentId: string, savedModel?: string): string | undefined {
-  const runtime = getAgentRuntime(agentId);
-  let liveModel: string | null | undefined;
-  for (const event of runtime?.getSessionControlEvents?.() ?? []) {
-    if ((event.type === 'session_started' || event.type === 'session_info') && event.data.model !== undefined) {
-      liveModel = event.data.model;
-    } else if (event.type === 'model_changed') {
-      liveModel = event.data.modelId;
-    }
-  }
-  const chosen = liveModel !== undefined ? liveModel : savedModel;
-  return chosen && chosen !== 'default' ? chosen : undefined;
 }
 
 /**
@@ -90,7 +77,7 @@ export function localActivePoolCounts(provider: string, pool = 'default', quota?
     const known = knownAgent(id);
     const config = peekCachedDurableConfig(reg.projectPath, id);
     if (providerDescriptor(provider)?.helperRouting.quotaPools && pool !== 'default' && buckets.length > 0) {
-      const model = liveSessionModel(id, config?.model);
+      const model = sessionModel(runtime?.getSessionControlEvents?.(), config?.model);
       const group = model ? antigravityGroupForModel(model, buckets) : undefined;
       if (!group || group !== pool) continue;
     }
