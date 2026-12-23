@@ -81,7 +81,7 @@ import { peekStoredSettingsSync, type PeekedSettings, type SettingsCommitPrecond
 import * as themeService from './theme-service';
 import { providerQuotaProjections, readUsageSummary } from './usage-summary';
 import { pathKey } from '../util/same-path';
-import { isPlainRecord } from '../../shared/records';
+import { isPlainRecord, pickFields } from '../../shared/records';
 import { answerWith, changing, ok, refuse as refuseSaying, whileAuthorized, type ParityAccess } from './annex-parity-access';
 import { bodyFields, invalidBody, invalidId, invalidQuery, isSafeName, okUnlessCut, queryValues, roomIn } from './annex-parity-input';
 import type { ParityReply } from './annex-parity-routes';
@@ -331,16 +331,8 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = getDefaultDe
     view: (): Omit<RemoteOrchestrationSettingsResponse, 'revision'> => {
       const saved = deps.getOrchestrationSettings();
       return {
-        settings: {
-          globalHelperCap: saved.globalHelperCap,
-          ...(saved.controllerHelperCap !== undefined && { controllerHelperCap: saved.controllerHelperCap }),
-          ...(saved.helperPresets !== undefined && { helperPresets: saved.helperPresets }),
-          ...(saved.helperPresetsRevision !== undefined && { helperPresetsRevision: saved.helperPresetsRevision }),
-          ...(saved.autoHelpers !== undefined && { autoHelpers: saved.autoHelpers }),
-          ...(saved.copilotAuto !== undefined && { copilotAuto: saved.copilotAuto }),
-          ...(saved.helperAutoBudget !== undefined && { helperAutoBudget: saved.helperAutoBudget }),
-          ...(saved.helperAutoRules !== undefined && { helperAutoRules: saved.helperAutoRules }),
-        },
+        settings: pickFields(saved, ['globalHelperCap', 'controllerHelperCap', 'helperPresets', 'helperPresetsRevision',
+          'autoHelpers', 'copilotAuto', 'helperAutoBudget', 'helperAutoRules']),
       };
     },
   };

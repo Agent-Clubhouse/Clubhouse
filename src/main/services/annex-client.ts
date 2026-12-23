@@ -91,6 +91,7 @@ import * as tls from 'tls';
 import type Bonjour from 'bonjour-service';
 import type { Browser, Service as RemoteService } from 'bonjour-service';
 import { createBonjour, stopMdnsPart } from './annex-mdns';
+import { refusedUpgradeCode } from './annex-wire';
 import { annexNetworkProfile } from './annex-network-profile';
 import * as networkChannel from './annex-network-channel';
 import * as annexControl from './annex-control';
@@ -110,6 +111,7 @@ import * as headlessTerminal from './pty-headless-terminal';
 import { appLog } from './log-service';
 import { logFailure } from './log-failure';
 import { backoff, pendingCall, socketLiveness } from './timing';
+import { listenerSet } from '../util/listener-set';
 
 import { parseRemoteAgentState, REMOTE_AGENT_OBSERVATION_VERSION, publishRemoteAgentEvent } from './remote-agent-event-feed';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
@@ -176,6 +178,7 @@ import { AGENT_PROVIDER_MCP, type AgentProviderMcpTarget } from '../../shared/re
 import { AGENT_PERMISSIONS, type AgentPermissionsTarget } from '../../shared/remote-agent-permissions';
 import { AGENT_PROVIDER_SKILLS, isAgentProviderSkillsInventory, type AgentProviderSkillsAgent, type AgentProviderSkillsTarget } from '../../shared/remote-agent-provider-skills';
 import type { RemoteFileWatchUpdate } from '../../shared/remote-file-watch';
+import { pickFields } from '../../shared/records';
 import { RemoteDeletePatchClient } from './remote-delete-patch-client';
 import { DELETE_PATCH_RESPONSE_BYTES } from '../../shared/delete-patch-wire';
 import { savedPairingIncarnation } from './annex-pairing-incarnation';
@@ -503,7 +506,7 @@ function reconcileSatelliteStreams(): void {
   noteReachability();
 }
 
-const reachableListeners = new Set<(machine: string) => void>();
+const reachableListeners = listenerSet<[machine: string]>();
 interface ReachablePeriod {
   /** Routes up now. */
   direct: boolean;
@@ -541,15 +544,7 @@ function noteReachability(): void {
   }
   reachableMachines.clear();
   for (const [machine, period] of now) reachableMachines.set(machine, period);
-  for (const machine of changed) {
-    for (const listener of [...reachableListeners]) {
-      try {
-        listener(machine);
-      } catch {
-        // telemetry-exempt: one listener failing must not stop the others
-      }
-    }
-  }
+  for (const machine of changed) reachableListeners.emitToCurrent(machine);
 }
 
 /**
@@ -562,21 +557,13 @@ export function canReachMachine(machine: string): boolean {
 }
 
 /** Told each time requests to a machine become possible, or a route that dropped while it stayed reachable opens again, with its lowercased fingerprint (#3613). */
-export function onMachineReachable(listener: (machine: string) => void): () => void {
-  reachableListeners.add(listener);
-  return () => { reachableListeners.delete(listener); };
-}
+export const onMachineReachable = reachableListeners.on;
 
 /** Discovered but unpaired services visible on the LAN. */
-export interface DiscoveredService {
-  fingerprint: string;
-  alias: string;
-  icon: string;
-  color: string;
+export interface DiscoveredService extends RemoteIdentity {
   host: string;
   mainPort: number;
   pairingPort: number;
-  publicKey: string;
 }
 
 let nextStatusConnection = 0;
@@ -1077,20 +1064,12 @@ function toPublicConnection(s: SatelliteConnectionInternal): SatelliteConnection
   const liveStream = s.stream && s.stream.snapshotAccepted && satelliteStreamCurrent(s, s.stream);
   const state = liveStream ? 'connected' : s.state;
   return {
-    id: s.id,
+    ...pickFields(s, ['id', 'icon', 'color', 'fingerprint', 'host', 'mainPort', 'pairingPort', 'snapshot', 'lastError']),
     alias,
-    icon: s.icon,
-    color: s.color,
-    fingerprint: s.fingerprint,
     state,
-    host: s.host,
-    mainPort: s.mainPort,
-    pairingPort: s.pairingPort,
-    snapshot: s.snapshot,
     connectionGeneration: connectionEpochs.get(s.id) ?? 0,
     ...(s.snapshotReceipt && snapshotAdmissionCurrent(s) && { snapshotReceipt: s.snapshotReceipt }),
     ...(s.snapshot && s.snapshotAt !== undefined && { snapshotAt: s.snapshotAt }),
-    lastError: s.lastError,
     ...(s.snapshotUnavailable && { snapshotUnavailable: true }),
     ...(s.needsPairing && { needsPairing: true }),
     ...(state === 'connected' && annexControl.peerAgreedFeature(s.fingerprint, GROUP_CHANGE_EVENTS_FEATURE) && { groupChangeEvents: true }),
@@ -1140,44 +1119,27 @@ function setState(
   });
   publishRemoteAgentEvent(sat.fingerprint, 'connection');
   broadcastSatellitesChanged();
-  if (prev !== 'connected' && state === 'connected') {
-    for (const listener of [...connectedListeners]) {
-      try {
-        listener(sat.fingerprint.toLowerCase());
-      } catch {
-        // telemetry-exempt: one listener failing must not stop the others
-      }
-    }
-  }
+  if (prev !== 'connected' && state === 'connected') connectedListeners.emitToCurrent(sat.fingerprint.toLowerCase());
   noteReachability();
 }
 
-const connectedListeners = new Set<(machine: string) => void>();
+const connectedListeners = listenerSet<[machine: string]>();
 
 /** Told each time a connection to a machine opens, with its lowercased fingerprint (#3064). */
-export function onSatelliteConnected(listener: (machine: string) => void): () => void {
-  connectedListeners.add(listener);
-  return () => { connectedListeners.delete(listener); };
-}
+export const onSatelliteConnected = connectedListeners.on;
 
-const snapshotListeners = new Set<(machine: string) => void>();
+const snapshotListeners = listenerSet<[machine: string]>();
 
 /** Told each time a machine's snapshot arrives (each connect, and after changes), with its lowercased fingerprint. */
-export function onSatelliteSnapshot(listener: (machine: string) => void): () => void {
-  snapshotListeners.add(listener);
-  return () => { snapshotListeners.delete(listener); };
-}
+export const onSatelliteSnapshot = snapshotListeners.on;
 
-const remoteHelperRoutingListeners = new Set<(machine: string, providers: Record<string, unknown>) => void>();
+const remoteHelperRoutingListeners = listenerSet<[machine: string, providers: Record<string, unknown>]>();
 
 /**
  * Told opportunistically when an existing remote helper-routing read returns
  * provider quota views (#4764). Never starts a probe or extra network call.
  */
-export function onRemoteHelperRoutingRead(listener: (machine: string, providers: Record<string, unknown>) => void): () => void {
-  remoteHelperRoutingListeners.add(listener);
-  return () => { remoteHelperRoutingListeners.delete(listener); };
-}
+export const onRemoteHelperRoutingRead = remoteHelperRoutingListeners.on;
 
 function satelliteFor(machine: string): SatelliteConnectionInternal | undefined {
   const fp = machine.toLowerCase();
@@ -1331,20 +1293,6 @@ function noteRestRefusal(sat: SatelliteConnectionInternal, status: number | unde
   if (refusal) markNeedsPairing(sat, refusal);
 }
 
-function readSmallBody(res: http.IncomingMessage): Promise<string> {
-  return new Promise((resolve) => {
-    const chunks: Buffer[] = [];
-    let size = 0;
-    res.on('data', (chunk: Buffer) => {
-      size += chunk.length;
-      if (size <= 16 * 1024) chunks.push(chunk);
-    });
-    res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-    res.on('error', () => resolve(''));
-    res.on('close', () => resolve(Buffer.concat(chunks).toString('utf8')));
-  });
-}
-
 // ---------------------------------------------------------------------------
 // Connection management
 // ---------------------------------------------------------------------------
@@ -1458,14 +1406,12 @@ async function connectToSatellite(sat: SatelliteConnectionInternal): Promise<voi
     ws.on('unexpected-response', (req, res) => {
       if (sat.ws !== ws) return;
       sat.ws = null;
-      void readSmallBody(res).then((text) => {
+      void refusedUpgradeCode(res).then((code) => {
         try { req.destroy(); } catch { /* telemetry-exempt: closing a refused upgrade */ }
         try { ws.terminate(); } catch { /* telemetry-exempt: closing a refused upgrade */ }
         // Cleanup above belongs only to the refused socket. A later attempt (or
         // disconnect/stop) owns the record now, even when the record is reused.
         if (satellites.get(sat.fingerprint) !== sat || sat.connectionAttempt !== attempt) return;
-        let code: unknown;
-        try { code = (JSON.parse(text) as { error?: unknown }).error; } catch { /* telemetry-exempt: a refusal without a JSON body is handled as a plain one */ }
         const refusal = needsPairingRefusalFor(code);
         if (refusal) { markNeedsPairing(sat, refusal); return; }
         const status = res.statusCode ?? 0;
@@ -1651,9 +1597,7 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
         broadcastSatellitesChanged();
         broadcastSatelliteEvent(sat.id, 'snapshot', incoming);
         publishRemoteAgentEvent(sat.fingerprint, 'snapshot');
-        for (const listener of [...snapshotListeners]) {
-          try { listener(sat.fingerprint.toLowerCase()); } catch { /* telemetry-exempt: one listener failing must not stop the others */ }
-        }
+        snapshotListeners.emitToCurrent(sat.fingerprint.toLowerCase());
         if (omitted) void fetchOmittedCanvases(sat);
         fetchSatelliteLeftOutIcons(sat);
       }
@@ -1793,18 +1737,11 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
 
     case 'hook:event':
     case 'agent:status':
-    case 'structured:event': // satellites on versions before structured mode was removed
-    case 'agent:spawned':
     case 'agent:woken':
     case 'agent:completed':
-    case 'canvas:mutation:error':
     case 'permission:request':
-    case 'permission:response':
-    case 'theme:changed':
       broadcastSatelliteEvent(sat.id, type, msg.payload);
-      if (type === 'hook:event' || type === 'agent:status' || type === 'agent:woken' || type === 'agent:completed' || type === 'permission:request') {
-        publishRemoteAgentEvent(sat.fingerprint, type, msg.payload);
-      }
+      publishRemoteAgentEvent(sat.fingerprint, type, msg.payload);
       break;
 
     case 'canvas:state':
@@ -1820,7 +1757,7 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
       break;
 
     default:
-      // Forward any unknown message types
+      // Everything else, known or not, only goes on to the windows.
       broadcastSatelliteEvent(sat.id, type, msg.payload);
       break;
   }
@@ -2130,11 +2067,8 @@ function useCandidate(sat: SatelliteConnectionInternal, candidates: ReachAddress
 /** A satellite connection record for a paired peer, not yet connected. */
 function newSatellite(peer: { fingerprint: string; alias: string; icon: string; color: string }, state: SatelliteState): SatelliteConnectionInternal {
   return {
+    ...pickFields(peer, ['alias', 'icon', 'color', 'fingerprint']),
     id: peer.fingerprint,
-    alias: peer.alias,
-    icon: peer.icon,
-    color: peer.color,
-    fingerprint: peer.fingerprint,
     state,
     host: '',
     mainPort: 0,
@@ -2235,10 +2169,7 @@ function startDiscovery(): void {
       const peerRecord = annexPeers.getPeer(fingerprint);
       if (peerRecord && (annexPeers.controlledFromHere(peerRecord) || !peerRecord.role)) {
         // Remove from discovered if it was there
-        if (discoveredServices.has(fingerprint)) {
-          discoveredServices.delete(fingerprint);
-          broadcastDiscoveredChanged();
-        }
+        if (discoveredServices.delete(fingerprint)) broadcastDiscoveredChanged();
 
         // Skip if we already have this satellite
         if (satellites.has(fingerprint)) {
@@ -2271,10 +2202,7 @@ function startDiscovery(): void {
           return;
         }
 
-        const peer = annexPeers.getPeer(fingerprint);
-        if (!peer) return;
-
-        const sat = newSatellite(peer, 'discovering');
+        const sat = newSatellite(peerRecord, 'discovering');
         sat.host = host;
         sat.mainPort = mainPort;
         sat.pairingPort = pairingPort;
@@ -2289,7 +2217,7 @@ function startDiscovery(): void {
         broadcastSatellitesChanged();
 
         appLog('core:annex-client', 'info', 'Discovered paired satellite', {
-          meta: { fingerprint, alias: peer.alias, host, port: mainPort },
+          meta: { fingerprint, alias: peerRecord.alias, host, port: mainPort },
         });
 
         // Auto-connect over pinned mTLS
@@ -2300,31 +2228,17 @@ function startDiscovery(): void {
       }
 
       // Unpaired peer — track as discovered service
-      if (!discoveredServices.has(fingerprint)) {
-        discoveredServices.set(fingerprint, {
-          fingerprint,
-          alias: identity.alias,
-          icon: identity.icon,
-          color: identity.color,
-          host,
-          mainPort,
-          pairingPort,
-          publicKey: identity.publicKey,
-        });
+      const existing = discoveredServices.get(fingerprint);
+      if (!existing) {
+        discoveredServices.set(fingerprint, { ...identity, host, mainPort, pairingPort });
         broadcastDiscoveredChanged();
 
         appLog('core:annex-client', 'info', 'Discovered unpaired service', {
           meta: { fingerprint, alias: identity.alias, host, port: mainPort },
         });
-      } else {
-        // Update host/port if changed
-        const existing = discoveredServices.get(fingerprint)!;
-        if (host !== existing.host || mainPort !== existing.mainPort) {
-          existing.host = host;
-          existing.mainPort = mainPort;
-          existing.pairingPort = pairingPort;
-          broadcastDiscoveredChanged();
-        }
+      } else if (host !== existing.host || mainPort !== existing.mainPort) {
+        Object.assign(existing, { host, mainPort, pairingPort });
+        broadcastDiscoveredChanged();
       }
     });
 
@@ -3645,14 +3559,8 @@ export async function requestMobileRead(fingerprint: string, resource: string, i
   if (resource === 'helper-routing' && response.body && typeof response.body === 'object' && !Array.isArray(response.body)) {
     const providers = (response.body as { providers?: unknown }).providers;
     if (providers && typeof providers === 'object' && !Array.isArray(providers)) {
-      const fp = (satelliteFor(fingerprint)?.fingerprint ?? fingerprint).toLowerCase();
-      for (const listener of [...remoteHelperRoutingListeners]) {
-        try {
-          listener(fp, providers as Record<string, unknown>);
-        } catch {
-          // telemetry-exempt: an observer failure must never break the helper-routing read
-        }
-      }
+      // An observer that fails never breaks the read.
+      remoteHelperRoutingListeners.emitToCurrent((satelliteFor(fingerprint)?.fingerprint ?? fingerprint).toLowerCase(), providers as Record<string, unknown>);
     }
   }
   return response.body;

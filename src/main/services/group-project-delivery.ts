@@ -42,6 +42,7 @@ import type {
 import { deliveryHold, isValidBoardIncarnation, isValidPostId } from '../../shared/group-project-identity';
 import { parseAgentAddress, formatAgentAddress } from '../../shared/agent-address';
 import { resolveMentions } from '../../shared/group-project-mentions';
+import { pickFields } from '../../shared/records';
 import { groupProjectMentionMembers } from './group-project-tool-members';
 import { isLocalGroupPost } from './group-project-local-origin';
 import { lastNotified, markNotified, initializeNotified, pruneNotificationReceipts, reserveUrgent, resetGroupNotificationReceipts } from './group-project-notification-store';
@@ -1232,12 +1233,8 @@ export async function retryUncertainDeliveryAttempt(
   const noticeMessages: NoticeMessage[] = matched.map((m) => {
     const mentioned = resolveMentions(m.body, mentionMembers).addresses.has(member.address);
     return {
-      id: m.id,
-      topic: m.topic,
-      sender: m.sender,
-      senderAddress: m.senderAddress,
+      ...pickFields(m, ['id', 'topic', 'sender', 'senderAddress', 'seq']),
       mentioned,
-      seq: m.seq,
       urgent: false,
       direct: mentioned || m.topic === inbox,
     };
