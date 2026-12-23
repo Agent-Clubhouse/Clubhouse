@@ -36,7 +36,7 @@ import { publishChatEvent } from './agent-runtime/chat-event-bus';
 import { addCustomMarketplace, listCustomMarketplaces } from './custom-marketplace-service';
 import { AgentCards, type AgentCardDeps } from './dispatcher/dispatcher-agent-cards';
 import { _resetDispatcherNewsForTesting, _whenNewsSavedForTesting, createGroupChatDelivery, heldNews } from './dispatcher/dispatcher-news';
-import { _resetDispatcherRequestsForTesting, _whenRequestsSavedForTesting, beginRequest, getRequests } from './dispatcher/dispatcher-requests';
+import { _resetDispatcherRequestsForTesting, whenRequestsSaved, beginRequest, getRequests } from './dispatcher/dispatcher-requests';
 import {
   _flushDispatcherUsageForTesting,
   _resetDispatcherUsageForTesting,
@@ -104,7 +104,7 @@ const stores: Store[] = [
     restart: _resetDispatcherRequestsForTesting,
     change: async () => {
       beginRequest('new');
-      await _whenRequestsSavedForTesting();
+      await whenRequestsSaved();
       expect(getRequests().map((r) => r.text)).toContain('new');
     },
   },

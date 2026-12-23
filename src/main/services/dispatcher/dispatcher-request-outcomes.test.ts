@@ -74,7 +74,7 @@ import { deliverToDispatcher } from '../clubhouse-mcp/tools/dispatcher-delivery'
 import { registerDispatcherChatTools } from '../clubhouse-mcp/tools/dispatcher-chat-tools';
 import { _resetDispatcherChannelForTesting, setChatDelivery, type ChannelResult } from './dispatcher-channel';
 import { installRequestTracking, requestEndedMessage } from './dispatcher-request-outcomes';
-import { _resetDispatcherRequestsForTesting, _whenRequestsSavedForTesting, getRequest, getRequests, getRequestsPath, noteRequestDone, requestsUnderWay } from './dispatcher-requests';
+import { _resetDispatcherRequestsForTesting, whenRequestsSaved, getRequest, getRequests, getRequestsPath, noteRequestDone, requestsUnderWay } from './dispatcher-requests';
 
 h.base = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatcher-outcomes-test-'));
 
@@ -236,10 +236,10 @@ afterEach(async () => {
 afterAll(async () => {
   if (current) assertRetired(current);
   // Producers have stopped. A save the last case queued is outside FixtureWork: join it, and any newer one.
-  let saved = _whenRequestsSavedForTesting();
+  let saved = whenRequestsSaved();
   await saved;
-  while (_whenRequestsSavedForTesting() !== saved) {
-    saved = _whenRequestsSavedForTesting();
+  while (whenRequestsSaved() !== saved) {
+    saved = whenRequestsSaved();
     await saved;
   }
   // Re-checked in the same turn as the removal, so a continuation that outlived a timed-out hook cannot delete against unfinished ownership.

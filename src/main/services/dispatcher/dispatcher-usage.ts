@@ -1,6 +1,4 @@
-import * as fsp from 'fs/promises';
-import { replaceFile } from '../../util/atomic-file';
-import { openStateFileSync } from '../../util/state-file-backup';
+import { coalescedSaves, openStateFileSync, saveStateFile } from '../../util/state-file-backup';
 /**
  * The Dispatcher's usage, split into conversations and background work
  * (#3040). Counted from the chat events of its two agents: each finished turn
@@ -27,12 +25,12 @@ import { subscribeRunUsage, type RunUsageEvent } from '../agent-runtime/run-usag
 import { agentRegistry } from '../agent-registry';
 import { isKnownControllerHelper } from '../app-event-sources';
 import { getBaseDirPath } from '../base-dir';
+import { logFailure } from '../log-failure';
 import { appLog } from '../log-service';
 import { isDispatcherHelpersPath } from './dispatcher-paths';
 import { isDispatcherIdentityAgentId } from './dispatcher-service';
 import { dayKey } from './dispatcher-memory-timeline';
 import { recordDispatcherTurn } from '../../telemetry/dispatcher-telemetry';
-import { errorText } from '../../../shared/error-text';
 import { isRecord } from '../../../shared/records';
 
 /** Days of totals kept on disk. */
@@ -63,10 +61,7 @@ const pendingBackground = new Map<string, number>();
 const models = new Map<string, TurnModel>();
 const openTurns = new Map<string, OpenTurn>();
 /** Saves run one after another; a turn that ends while one is going is in the next. */
-let saving: Promise<void> = Promise.resolve();
-let saveQueued = false;
-/** Bumped by the test reset, so a save queued before it does nothing. */
-let generation = 0;
+const saves = coalescedSaves(save);
 let stopListening: (() => void) | null = null;
 
 function usageFile(): string {
@@ -101,7 +96,7 @@ function load(): void {
   if (!opened) return;
   loaded = true;
   // Turns counted while the file couldn't be read still have to be saved.
-  if (days.size > 0) scheduleSave();
+  if (days.size > 0) saves.schedule();
   for (const [day, split] of Object.entries(opened.saved?.days ?? {})) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !split) continue;
     const base = emptyUsageSplit(day);
@@ -130,26 +125,8 @@ async function save(): Promise<void> {
   if (!loaded) return;
   trim();
   const body = { days: Object.fromEntries([...days.entries()].sort(([a], [b]) => a.localeCompare(b))) };
-  const target = usageFile();
-  try {
-    await fsp.mkdir(path.dirname(target), { recursive: true });
-    await replaceFile(target, `${JSON.stringify(body, null, 2)}\n`, undefined);
-  } catch (err) {
-    // telemetry-exempt: logged; the totals stay in memory and are written with the next turn
-    appLog('core:dispatcher', 'warn', 'Could not save the Dispatcher usage totals', { meta: { error: errorText(err) } });
-  }
-}
-
-function scheduleSave(): void {
-  if (saveQueued) return;
-  saveQueued = true;
-  const queuedFor = generation;
-  saving = saving.then(() => {
-    // Reset since this was queued: the state it was to write is gone.
-    if (queuedFor !== generation) return;
-    saveQueued = false;
-    return save();
-  });
+  await saveStateFile(usageFile(), `${JSON.stringify(body, null, 2)}\n`,
+    (err) => logFailure('core:dispatcher', 'Could not save the Dispatcher usage totals', err));
 }
 
 const valid = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0;
@@ -239,7 +216,7 @@ function countRunUsage({ event, samples }: RunUsageEvent): void {
   const split = days.get(day) ?? emptyUsageSplit(day);
   add(split[turn.kind], turn);
   days.set(day, split);
-  scheduleSave();
+  saves.schedule();
   recordDispatcherTurn(turn.kind, turn, model?.attributes());
 }
 
@@ -266,15 +243,13 @@ export function _setDispatcherUsageDepsForTesting(next: Deps | null): void {
 }
 
 export async function _flushDispatcherUsageForTesting(): Promise<void> {
-  await saving;
+  await saves.settled();
 }
 
 export function _resetDispatcherUsageForTesting(): void {
   stopListening?.();
   stopListening = null;
-  generation++;
-  saving = Promise.resolve();
-  saveQueued = false;
+  saves.reset();
   days = new Map();
   loaded = false;
   pendingBackground.clear();

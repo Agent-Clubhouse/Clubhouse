@@ -32,11 +32,11 @@
  * survives a restart. Clear chat leaves it alone; Forget everything drops the
  * held news (clearHeldNews).
  */
-import * as fsp from 'fs/promises';
 import * as path from 'path';
-import { replaceFile } from '../../util/atomic-file';
-import { openStateFileSync } from '../../util/state-file-backup';
+import { serialQueue } from '../../util/serial-queue';
+import { openStateFileSync, saveStateFile } from '../../util/state-file-backup';
 import { getBaseDirPath } from '../base-dir';
+import { logFailure } from '../log-failure';
 import { appLog } from '../log-service';
 import { recordNewsTriage } from '../../telemetry/dispatcher-telemetry';
 import { bindingManager } from '../clubhouse-mcp/binding-manager';
@@ -57,7 +57,6 @@ import { clearAgentMessages, findInInbox, lastAgentMessage } from './dispatcher-
 import { CHAT_UPDATE_TAG, setChatDelivery, type ChannelMessage } from './dispatcher-channel';
 import { findRequestFor, reachedThisAttempt, restoreRequest, settleRequest, type DispatcherRequest } from './dispatcher-requests';
 import { isDispatcherIdentityAgentId } from './dispatcher-service';
-import { errorText } from '../../../shared/error-text';
 
 const NS = 'core:dispatcher';
 
@@ -110,7 +109,7 @@ let state: TriageState | null = null;
 let loaded = false;
 /** Held news was forgotten before the file could be read, so its held news is dropped too. */
 let heldForgotten = false;
-let saving: Promise<void> = Promise.resolve();
+const saves = serialQueue();
 
 export function getNewsStatePath(): string {
   return path.join(getBaseDirPath(), 'dispatcher-news.json');
@@ -163,15 +162,7 @@ function writeState(next: TriageState): void {
 function persist(next: TriageState): void {
   const file = getNewsStatePath();
   const body = JSON.stringify(next, null, 2);
-  saving = saving.then(async () => {
-    try {
-      await fsp.mkdir(path.dirname(file), { recursive: true });
-      await replaceFile(file, body, undefined);
-    } catch (err) {
-      // telemetry-exempt: the state stays in memory for this run; logged
-      appLog(NS, 'warn', 'Dispatcher news state not saved', { meta: { error: errorText(err) } });
-    }
-  });
+  void saves(() => saveStateFile(file, body, (err) => logFailure(NS, 'Dispatcher news state not saved', err)));
 }
 
 /** News waiting for the next check-in, for the check-in itself and for tests. */
@@ -300,7 +291,7 @@ export function createGroupChatDelivery(deps: GroupChatDeps = {}): (report: Chat
   const now = deps.now ?? Date.now;
   const findAgent = deps.findAgent ?? defaultFindAgent;
   const isOwnAgent = deps.isOwnAgent ?? isDispatcherIdentityAgentId;
-  let chain: Promise<unknown> = Promise.resolve();
+  const decisions = serialQueue();
 
   const decide = async (report: ChatReport): Promise<ChatDecision> => {
     const at = now();
@@ -366,11 +357,7 @@ export function createGroupChatDelivery(deps: GroupChatDeps = {}): (report: Chat
     };
   };
 
-  return (report) => {
-    const run = chain.then(() => decide(report), () => decide(report));
-    chain = run.catch((): void => undefined);
-    return run;
-  };
+  return (report) => decisions(() => decide(report));
 }
 
 let uninstall: (() => void) | null = null;
@@ -384,17 +371,16 @@ export function installGroupChat(deps: GroupChatDeps = {}): void {
 
 /** For tests. */
 export async function _resetDispatcherNewsForTesting(): Promise<void> {
-  await saving;
+  await saves.settled();
   uninstall?.();
   uninstall = null;
   clearAgentMessages();
   state = null;
   loaded = false;
   heldForgotten = false;
-  saving = Promise.resolve();
 }
 
 /** For tests: wait for the state file to be written. */
 export function _whenNewsSavedForTesting(): Promise<void> {
-  return saving;
+  return saves.settled();
 }
