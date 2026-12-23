@@ -1555,6 +1555,8 @@ describe('annex-client-handlers', () => {
 
     await handlers.get(IPC.ANNEX_CLIENT.AGENT_UPDATE_SESSION_NAME)!(event, 'host', 'p1', 'a1', 'sess-1', 'Name');
     expect(annexClient.requestUpdateSessionName).toHaveBeenCalledWith('host', 'p1', 'a1', 'sess-1', 'Name');
+    await handlers.get(IPC.ANNEX_CLIENT.AGENT_UPDATE_SESSION_NAME)!(event, 'host', 'p1', 'a1', 'sess-1', null);
+    expect(annexClient.requestUpdateSessionName).toHaveBeenLastCalledWith('host', 'p1', 'a1', 'sess-1', null);
     await expect(async () => handlers.get(IPC.ANNEX_CLIENT.AGENT_UPDATE_SESSION_NAME)!(badEvent, 'host', 'p1', 'a1', 'sess-1', 'Name')).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
 
     const grantChange = { action: 'agent.read', target: { kind: 'any' }, mode: 'allow' };
