@@ -123,7 +123,7 @@ export interface NormalizedHookEvent {
    * capture; never parsed from a transcript.
    */
   sessionId?: string;
-  /** Another run of the CLI can report through the same hooks, so only the first id counts. */
+  /** Another run of the CLI can report through the same hooks, so a new id counts only from a prompt between turns. */
   keepsFirstSessionId?: true;
 }
 

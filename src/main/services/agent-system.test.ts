@@ -3258,7 +3258,7 @@ describe('agent-system', () => {
           (mockCodexProvider as Record<string, unknown>).hasSession = vi.fn(async () => true);
           (mockCodexProvider.extractSessionId as ReturnType<typeof vi.fn>).mockReturnValueOnce(printed);
           const { onExit } = await wake('codex-cli');
-          noteHookSessionId('agent-1', 'codex-cli', HOOKED, undefined, 'run-1');
+          noteHookSessionId('agent-1', 'codex-cli', HOOKED, undefined, { id: 'run-1' });
           onExit('agent-1', 143, 'Do you want to proceed?');
           await vi.waitFor(() => expect(mockAddSessionEntry).toHaveBeenCalledWith('/project', 'agent-1', expect.objectContaining({ sessionId: printed ?? HOOKED })));
         }

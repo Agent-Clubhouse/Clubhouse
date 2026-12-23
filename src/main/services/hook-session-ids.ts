@@ -10,17 +10,30 @@ interface Reported {
   sessionId: string;
   at: number;
   run?: string;
+  /** The conversation with this id finished its turn, by its own hooks. */
+  idle?: boolean;
 }
+
+/** The run a hook belongs to, and what it says of the turn. */
+interface HookRun { id: string; turn?: 'started' | 'running' | 'ended' }
 
 const reported = new Map<string, Reported>();
 
 /**
  * The latest id the agent's hooks reported. Hooks reach the hook server only with that launch's nonce.
- * With `run`, the first id of that run stays: a CLI started from the agent's shell reports through the same hooks.
+ * With `run`, the first id of that run stays, as a CLI started from the agent's shell reports through the same
+ * hooks. That one runs inside a turn, so a prompt with a new id between turns is a new conversation (/clear).
  */
-export function noteHookSessionId(agentId: string, provider: string, sessionId: string, at = Date.now(), run?: string): void {
-  if (run && reported.get(agentId)?.run === run) return;
-  reported.set(agentId, { provider, sessionId, at, ...(run && { run }) });
+export function noteHookSessionId(agentId: string, provider: string, sessionId: string, at = Date.now(), run?: HookRun): void {
+  const known = reported.get(agentId);
+  if (run && known?.run === run.id) {
+    if (known.sessionId === sessionId) {
+      if (run.turn) known.idle = run.turn === 'ended';
+      return;
+    }
+    if (!known.idle || run.turn !== 'started') return;
+  }
+  reported.set(agentId, { provider, sessionId, at, ...(run && { run: run.id, idle: run.turn === 'ended' }) });
 }
 
 /**

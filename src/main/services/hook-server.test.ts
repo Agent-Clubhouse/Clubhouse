@@ -426,6 +426,16 @@ describe('hook-server', () => {
       });
       for (const session_id of ['own', 'other']) await postToServer(port, '/hook/agent-1', { session_id }, { 'X-Clubhouse-Nonce': VALID_NONCE });
       expect(takeHookSessionId('agent-1', 'claude-code', 0)).toBe('own');
+
+      const KINDS: Record<string, string> = { UserPromptSubmit: 'notification', Notification: 'notification', PreToolUse: 'pre_tool', Stop: 'stop' };
+      mockResolveOrchestrator.mockResolvedValue({
+        id: 'claude-code',
+        parseHookEvent: (raw: { session_id: string; hook_event_name: string }) => ({ kind: KINDS[raw.hook_event_name], sessionId: raw.session_id, keepsFirstSessionId: true }),
+      });
+      const post = (hook_event_name: string, session_id: string) => postToServer(port, '/hook/agent-1', { hook_event_name, session_id }, { 'X-Clubhouse-Nonce': VALID_NONCE });
+      for (const [event, id] of [['UserPromptSubmit', 'own'], ['PreToolUse', 'own'], ['UserPromptSubmit', 'nested'], ['Stop', 'nested'], ['UserPromptSubmit', 'nested-2'],
+        ['Stop', 'own'], ['Notification', 'own'], ['UserPromptSubmit', 'after-clear'], ['PreToolUse', 'after-clear']]) await post(event, id);
+      expect(takeHookSessionId('agent-1', 'claude-code', 0)).toBe('after-clear');
     });
 
     it('does not override existing hook_event_name with URL hint', async () => {

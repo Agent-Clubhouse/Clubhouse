@@ -914,6 +914,18 @@ describe('ClaudeCodeProvider', () => {
       expect(result).toBe('fedcba98-7654-3210-fedc-ba9876543210');
     });
 
+    const PRINTED = 'fedcba98-7654-3210-fedc-ba9876543210';
+    const OTHER = 'a1b2c3d4-e5f6-7890-abcd-ef1234567890';
+    const BOX = `${'─'.repeat(40)}\n❯ \n${'─'.repeat(40)}\n  ? for shortcuts`;
+
+    it('takes the id printed at the end, not one the conversation names (UNVERIFIED wording)', () => {
+      const talk = `⏺ Run claude --resume ${OTHER}\n\n${BOX}`;
+      expect(provider.extractSessionId!(talk)).toBeNull();
+      expect(provider.extractSessionId!(talk.replace(/\n/g, '\x1b[1;1H'))).toBeNull();
+      expect(provider.extractSessionId!(`${talk}\n\x1b[2mResume this session with:\r\nclaude --resume ${PRINTED}\x1b[22m\r\n\x1b[?25h`)).toBe(PRINTED);
+      expect(provider.extractSessionId!(`session: ${OTHER}\nresume: ${PRINTED}`)).toBe(PRINTED);
+    });
+
     it('returns null when no session ID found', () => {
       const buffer = 'some output without any session info';
       const result = provider.extractSessionId!(buffer);

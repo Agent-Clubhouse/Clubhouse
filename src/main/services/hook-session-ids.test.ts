@@ -12,12 +12,29 @@ describe('hook-reported session ids', () => {
   });
 
   it('keeps the first id of a run that says so, and takes the next run\'s', () => {
-    noteHookSessionId('a1', 'claude-code', 'own', 1000, 'run-1');
-    noteHookSessionId('a1', 'claude-code', 'other', 2000, 'run-1');
+    noteHookSessionId('a1', 'claude-code', 'own', 1000, { id: 'run-1' });
+    noteHookSessionId('a1', 'claude-code', 'other', 2000, { id: 'run-1' });
     expect(takeHookSessionId('a1', 'claude-code', 500)).toBe('own');
-    noteHookSessionId('a1', 'claude-code', 'own', 1000, 'run-1');
-    noteHookSessionId('a1', 'claude-code', 'next', 3000, 'run-2');
+    noteHookSessionId('a1', 'claude-code', 'own', 1000, { id: 'run-1' });
+    noteHookSessionId('a1', 'claude-code', 'next', 3000, { id: 'run-2' });
     expect(takeHookSessionId('a1', 'claude-code', 2500)).toBe('next');
+  });
+
+  it('takes a new id from a prompt between turns, and none from inside one', () => {
+    const hook = (id: string, turn?: 'started' | 'running' | 'ended') => noteHookSessionId('a1', 'claude-code', id, 1000, { id: 'run-1', turn });
+    const taken = () => takeHookSessionId('a1', 'claude-code', 0);
+    // Started from the agent's shell, twice in one turn, each a whole turn of its own.
+    const nested = () => { for (const id of ['n1', 'n2']) { hook(id, 'started'); hook(id, 'running'); hook(id, 'ended'); } };
+    const first = () => { hook('own', 'started'); hook('own', 'running'); nested(); };
+    first();
+    expect(taken()).toBe('own');
+    first();
+    hook('own', 'ended');
+    hook('own');
+    hook('new', 'running');
+    hook('new', 'started');
+    nested();
+    expect(taken()).toBe('new');
   });
 
   it('never gives an earlier run\'s id or another provider\'s', () => {
