@@ -19,6 +19,9 @@ import { ConnectionOpenAction } from './ConnectionOpenAction';
 import { ConnectionsCard } from './ConnectionsCard';
 import { beginConnectionNavigationRequest, jumpToConnectionCanvas, mergeTargetCanvasHits, openConnectionAgent, openConnectionPlugin } from './connection-target-navigation';
 import { manifest as browserManifest } from '../../../plugins/builtin/browser/manifest';
+import { manifest as filesManifest } from '../../../plugins/builtin/files/manifest';
+import { manifest as gitManifest } from '../../../plugins/builtin/git/manifest';
+import { manifest as terminalManifest } from '../../../plugins/builtin/terminal/manifest';
 import { PopoutCanvasView } from '../../popout/PopoutCanvasView';
 import { ChromeBody } from '../../../chrome/ChromeBody';
 import { useChromeStore } from '../../../chrome/chromeStore';
@@ -512,10 +515,11 @@ describe('connection Open navigation', () => {
     expect(usePluginStore.getState().appEnabled).toBe(before);
   });
 
-  it('offers no view for the built-in Browser, which has only its canvas widget', () => {
-    usePluginStore.getState().registerPlugin(browserManifest, 'builtin', '/builtin/browser', 'activated');
-    usePluginStore.getState().enableApp('browser');
-    render(<ConnectionOpenAction targetId="browser" targetKind="plugin" name="Browser plugin" projectId="nav-one" />);
+  it.each([filesManifest, gitManifest, terminalManifest, browserManifest])('offers no view for the built-in $name, which has only its canvas widget', (manifest) => {
+    usePluginStore.getState().registerPlugin(manifest, 'builtin', `/builtin/${manifest.id}`, 'activated');
+    usePluginStore.getState().enableApp(manifest.id);
+    usePluginStore.getState().enableForProject('nav-one', manifest.id);
+    render(<ConnectionOpenAction targetId={manifest.id} targetKind="plugin" name={manifest.name} projectId="nav-one" />);
     const open = screen.getByRole('button', { name: 'Open' });
     expect(open).toBeDisabled();
     expect(open).toHaveAccessibleDescription('This plugin has no standalone navigation view.');

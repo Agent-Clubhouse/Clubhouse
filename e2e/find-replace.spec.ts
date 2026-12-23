@@ -45,10 +45,8 @@ async function focusEditor() {
 
 /**
  * Focus the editor on the first `export` keyword token (line 2, cols 1–7) and
- * verify the cursor stays on it across animation frames. MonacoEditor's
- * `initialScrollState` effect (#3638) re-applies `rAF(() => editor.setPosition(...))`
- * after cursor updates, so a single click can otherwise be reverted by an
- * already-queued frame from the previous test.
+ * verify the cursor stays on it across animation frames, so that nothing still
+ * queued from the previous test moves it again.
  */
 async function focusEditorOnExportToken() {
   const exportToken = window.locator('.monaco-editor .view-lines .view-line > span > span', {
@@ -346,11 +344,9 @@ test.describe('Multi-cursor Find Keybindings', () => {
     const ariaStatus = window.locator('.monaco-aria-container');
     const cursors = window.locator('.monaco-editor .cursors-layer > .cursor');
 
-    // Note: MonacoEditor's initialScrollState effect (#3638) schedules
-    // rAF(setPosition) after cursor moves, which collapses active selections on
-    // the next frame. Assert the synchronous find-seed and ARIA cursor
-    // announcement proving Cmd+D executed on `export`, then exercise the second
-    // Cmd+D press and Escape cleanup without crashing.
+    // Assert the synchronous find-seed and ARIA cursor announcement proving
+    // Cmd+D executed on `export`, then exercise the second Cmd+D press and
+    // Escape cleanup without crashing.
     await window.keyboard.press('ControlOrMeta+d');
     await expect(findInput).toHaveValue('export', { timeout: 3_000 });
     await expect(ariaStatus).toContainText('Cursor added: line 2 column 7', { timeout: 3_000 });

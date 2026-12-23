@@ -12,6 +12,7 @@ import { useMcpBindingStore } from '../../../stores/mcpBindingStore';
 import { useProjectStore } from '../../../stores/projectStore';
 import { useUIStore } from '../../../stores/uiStore';
 import { usePluginStore } from '../../../plugins/plugin-store';
+import { isRetiredPanel } from '../../../chrome/retiredTitleTabs';
 import { isDispatcherAgent } from '../../dispatcher/dispatcherStore';
 import { openAgent } from './orchestration-hooks';
 
@@ -235,7 +236,7 @@ export async function jumpToConnectionCanvas(
 /** Plugin IDs have a genuine tab only when that enabled plugin contributes one. */
 export function pluginNavigationReason(pluginId: string, projectId: string, plugins = usePluginStore.getState()): string | null {
   const entry = plugins.plugins[pluginId];
-  if (!entry?.manifest.contributes?.tab) return 'This plugin has no standalone navigation view.';
+  if (!entry?.manifest.contributes?.tab || isRetiredPanel(pluginId)) return 'This plugin has no standalone navigation view.';
   if (entry.status !== 'activated') return 'This plugin is unavailable. Enable it in Settings before opening its view.';
   const projectEnabled = entry.manifest.scope !== 'app' && (plugins.projectEnabled[projectId] ?? []).includes(pluginId);
   const appEnabled = entry.manifest.scope !== 'project' && plugins.appEnabled.includes(pluginId);
