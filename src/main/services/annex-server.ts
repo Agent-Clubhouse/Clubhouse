@@ -1112,9 +1112,7 @@ export function handleClipboardImage(agentId: string, base64: string, _mimeType:
     // as the file exists, so a paste that fails after this doesn't leave it behind.
     setTimeout(() => {
       try { fs.unlinkSync(filePath); } catch (err) {
-        appLog('core:annex', 'debug', 'Clipboard image cleanup failed (file may already be removed)', {
-          meta: { filePath, error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:annex', 'Clipboard image cleanup failed (file may already be removed)', err, { filePath }, 'debug');
       }
     }, CLIPBOARD_IMAGE_CLEANUP_MS);
 
@@ -1126,9 +1124,7 @@ export function handleClipboardImage(agentId: string, base64: string, _mimeType:
     // so the terminal treats it as pasted content (same as Cmd+V text paste).
     ptyManager.write(agentId, `\x1b[200~${filePath}\x1b[201~`);
   } catch (err) {
-    appLog('core:annex-server', 'error', 'clipboard:image — failed to write temp file', {
-      meta: { agentId, error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:annex-server', 'clipboard:image — failed to write temp file', err, { agentId }, 'error');
     // The sender gets a fixed code (#5602), never the error text or anything of the image.
     const code = err instanceof AgentWorkClosedError ? err.code : 'internal_error';
     return { code, message: code, op: 'clipboard:image', agentId };
@@ -2570,9 +2566,7 @@ function firstSnapshotFailed(ws: WebSocket): void {
   try {
     if (!held.retrying) ws.send(JSON.stringify({ type: 'error', payload: { message: 'snapshot_failed' } }));
   } catch (sendErr) {
-    appLog('core:annex', 'debug', 'Failed to send error to client (client likely disconnected)', {
-      meta: { error: sendErr instanceof Error ? sendErr.message : String(sendErr) },
-    });
+    logFailure('core:annex', 'Failed to send error to client (client likely disconnected)', sendErr, {}, 'debug');
   }
   held.retrying = true;
 }
@@ -4724,9 +4718,7 @@ type AnnexHttpRoute = {
 
 /** Unexpected host failures must settle both transports without rewriting a committed answer. */
 function failRouteRequest(ctx: AnnexRouteContext, error: unknown): void {
-  appLog('core:annex', 'error', 'Annex route handler failed', {
-    meta: { method: ctx.method, error: error instanceof Error ? error.message : String(error) },
-  });
+  logFailure('core:annex', 'Annex route handler failed', error, { method: ctx.method }, 'error');
   const { res } = ctx;
   if (res.writableEnded || res.destroyed) return;
   // A partial response cannot become JSON or change status. Close it as incomplete.
@@ -10137,9 +10129,7 @@ function handleWsMessage(ws: WebSocket, data: string, frame: WsFrameContext = {}
 
     case 'pty:spawn-shell': {
       withLifecycleSlot(ws, 'pty:spawn-shell', () => handleSpawnShellWs(ws, payload).catch((err) => {
-        appLog('core:annex', 'error', 'pty:spawn-shell failed', {
-          meta: { projectId: payload.projectId, error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:annex', 'pty:spawn-shell failed', err, { projectId: payload.projectId }, 'error');
         sendPtyError(ws, 'pty:spawn-shell', 'internal_error', typeof payload.sessionId === 'string' ? { sessionId: payload.sessionId } : {});
       }));
       break;
@@ -10152,9 +10142,7 @@ function handleWsMessage(ws: WebSocket, data: string, frame: WsFrameContext = {}
 
     case 'pty:reattach-shell': {
       withLifecycleSlot(ws, 'pty:reattach-shell', () => handleReattachShellWs(ws, payload).catch((err) => {
-        appLog('core:annex', 'error', 'pty:reattach-shell failed', {
-          meta: { error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:annex', 'pty:reattach-shell failed', err, {}, 'error');
         sendReattachError(ws, 'internal_error', typeof payload.sessionId === 'string' ? payload.sessionId : undefined);
       }), { code: 'busy', ...(typeof payload.sessionId === 'string' && { sessionId: payload.sessionId }) });
       break;
@@ -10162,9 +10150,7 @@ function handleWsMessage(ws: WebSocket, data: string, frame: WsFrameContext = {}
 
     case 'pty:attach': {
       handleAttachWs(ws, payload).catch((err) => {
-        appLog('core:annex', 'error', 'pty:attach failed', {
-          meta: { agentId: payload.agentId, error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:annex', 'pty:attach failed', err, { agentId: payload.agentId }, 'error');
         sendPtyError(ws, 'pty:attach', 'internal_error', typeof payload.agentId === 'string' ? { agentId: payload.agentId } : {});
       });
       break;
@@ -10181,9 +10167,7 @@ function handleWsMessage(ws: WebSocket, data: string, frame: WsFrameContext = {}
         if (!controlStillAllowed(ws)) return sendWsError(ws, 'authorization_revoked');
         return annexCommandFlow(traceparent, () => handleSpawnQuickAgentWs(ws, project, payload));
       }).catch((err) => {
-        appLog('core:annex', 'error', 'agent:spawn lookup failed', {
-          meta: { projectId, error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:annex', 'agent:spawn lookup failed', err, { projectId }, 'error');
         sendWsError(ws, 'internal_error');
       }));
       break;
@@ -10255,9 +10239,7 @@ function handleWsMessage(ws: WebSocket, data: string, frame: WsFrameContext = {}
           sendWsError(ws, revoked ? 'authorization_revoked' : 'reorder_failed');
         });
       }).catch((err) => {
-        appLog('core:annex', 'error', 'agent:reorder lookup failed', {
-          meta: { projectId, error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:annex', 'agent:reorder lookup failed', err, { projectId }, 'error');
         sendWsError(ws, 'internal_error');
       });
       break;
@@ -10385,9 +10367,7 @@ async function handleWakeAgentWs(
     broadcastSnapshotRefresh();
     safeSend(ws, JSON.stringify({ type: 'agent:wake:ack', payload: { agentId: config.id, status: 'starting' } }));
   } catch (err) {
-    appLog('core:annex', 'error', 'Failed to wake agent (WS)', {
-      meta: { agentId, agentName: config.name, error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:annex', 'Failed to wake agent (WS)', err, { agentId, agentName: config.name }, 'error');
     sendWsError(ws, 'wake_failed');
   }
 }
@@ -10518,9 +10498,7 @@ function startServer(strict = false): Promise<void> {
     tlsServer.headersTimeout = ANNEX_HEADERS_TIMEOUT_MS;
     tlsServer.requestTimeout = ANNEX_REQUEST_TIMEOUT_MS;
   } catch (err) {
-    appLog('core:annex', 'error', 'TLS server creation failed; Annex will not serve anything until it can start securely', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:annex', 'TLS server creation failed; Annex will not serve anything until it can start securely', err, {}, 'error');
     tlsServer = null;
     if (strict) throw err;
     recordTlsFallback();
@@ -11037,9 +11015,7 @@ function startServer(strict = false): Promise<void> {
       publishBonjour();
     }).catch((err) => {
       if (isCurrentServer(server)) {
-        appLog('core:annex', 'error', failed, {
-          meta: { error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:annex', failed, err, {}, 'error');
         annexStatusChanged();
       }
       if (strict) throw err;
@@ -11212,9 +11188,7 @@ export function stop(): void {
   if (wss) {
     for (const client of wss.clients) {
       try { client.close(); } catch (err) {
-        appLog('core:annex', 'debug', 'Failed to close WebSocket client during shutdown', {
-          meta: { error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:annex', 'Failed to close WebSocket client during shutdown', err, {}, 'debug');
       }
     }
     wss.close();
@@ -11678,9 +11652,7 @@ function startSnapshotBuild(): void {
       } catch (err) {
         sendFailed = true;
         recordSnapshotFailure('send_failed');
-        appLog('core:annex', 'error', 'Failed to send snapshot on connect', {
-          meta: { error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:annex', 'Failed to send snapshot on connect', err, {}, 'error');
       }
     }
     if (oversize) {
@@ -11995,9 +11967,7 @@ function closePeerSockets(fingerprint: string, code: number, reason: string, har
     if (wsPeerFingerprints.get(client) !== fingerprint) continue;
     if (incarnation !== undefined && (wsPeerIncarnations.get(client) ?? '') !== incarnation) continue;
     try { client.close(code, reason); } catch (err) {
-      appLog('core:annex', 'debug', 'Failed to close peer WebSocket connection', {
-        meta: { fingerprint, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:annex', 'Failed to close peer WebSocket connection', err, { fingerprint }, 'debug');
     }
     // Revoked: cut the socket rather than wait for the other end to finish the close.
     if (hard) {

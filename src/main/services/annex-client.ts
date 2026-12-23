@@ -2028,9 +2028,7 @@ function startHeartbeat(sat: SatelliteConnectionInternal): void {
       });
       sat.ws = null;
       try { ws.terminate(); } catch (err) { // telemetry-exempt: shutdown failure is logged below; reconnect still proceeds
-        appLog('core:annex-client', 'debug', 'Failed to terminate WebSocket on heartbeat timeout', {
-          meta: { fingerprint: sat.fingerprint, error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:annex-client', 'Failed to terminate WebSocket on heartbeat timeout', err, { fingerprint: sat.fingerprint }, 'debug');
       }
       setState(sat, 'disconnected', 'Heartbeat timeout', { code: 'stopped-answering' });
       stopHeartbeat(sat);
@@ -2186,9 +2184,7 @@ function disconnectSatellite(sat: SatelliteConnectionInternal): void {
     const ws = sat.ws;
     sat.ws = null;
     try { ws.close(); } catch (err) {
-      appLog('core:annex-client', 'debug', 'Failed to close WebSocket during disconnect', {
-        meta: { fingerprint: sat.fingerprint, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:annex-client', 'Failed to close WebSocket during disconnect', err, { fingerprint: sat.fingerprint }, 'debug');
     }
   }
   setState(sat, 'disconnected');
@@ -2338,9 +2334,7 @@ function startDiscovery(): void {
 
     appLog('core:annex-client', 'info', 'Bonjour discovery started');
   } catch (err) {
-    appLog('core:annex-client', 'error', 'Failed to start Bonjour discovery', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:annex-client', 'Failed to start Bonjour discovery', err, {}, 'error');
   }
 }
 
