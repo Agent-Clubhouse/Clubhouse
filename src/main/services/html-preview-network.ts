@@ -81,6 +81,12 @@ interface ProxyOptions {
   dial?: typeof net.connect;
   send?: typeof https.request;
 }
+/** What stays the same for one resource across its redirects. */
+interface ResourceFetch {
+  headers: Record<string, string>;
+  signal: AbortSignal;
+  finish(): void;
+}
 /** A per-view owned broker, never an open proxy: private loopback listener + session-only token. */
 export class HtmlPreviewProxy {
   private server: http.Server;
@@ -92,12 +98,7 @@ export class HtmlPreviewProxy {
   private pending = 0;
   private resources = 0;
   private active = new Set<net.Socket>();
-  readonly token: string;
-  constructor(
-    private options: ProxyOptions,
-    token: string,
-  ) {
-    this.token = token;
+  constructor(private options: ProxyOptions, readonly token: string) {
     this.server = http.createServer((req, res) => {
       void this.request(req, res);
     });
@@ -172,15 +173,8 @@ export class HtmlPreviewProxy {
         if (!DROPPED_REQUEST_HEADERS.has(key.toLowerCase())) headers[key] = value;
       });
       headers['accept-encoding'] = 'identity';
-      return await this.resourceHop(
-        incoming.url,
-        incoming.method,
-        headers,
-        Buffer.concat(chunks),
-        controller.signal,
-        finish,
-        0,
-      );
+      const fetching = { headers, signal: controller.signal, finish };
+      return await this.resourceHop(fetching, incoming.url, incoming.method, Buffer.concat(chunks), 0);
     } catch {
       // telemetry-exempt: private URL/body/TLS errors are reduced to a bounded unavailable response.
       abort();
@@ -188,15 +182,8 @@ export class HtmlPreviewProxy {
       throw new Error('Remote HTML resource unavailable');
     }
   }
-  private async resourceHop(
-    value: string,
-    method: string,
-    headers: Record<string, string>,
-    body: Buffer,
-    signal: AbortSignal,
-    finish: () => void,
-    hops: number,
-  ): Promise<Response> {
+  private async resourceHop(fetching: ResourceFetch, value: string, method: string, body: Buffer, hops: number): Promise<Response> {
+    const { headers, signal, finish } = fetching;
     if (signal.aborted || this.closed || !this.options.allowed() || !htmlPreviewNetworkUrl(value) || hops > 5)
       throw new Error('Resource denied');
     if (!this.countRequest()) {
@@ -244,15 +231,8 @@ export class HtmlPreviewProxy {
             response.statusCode === 303 || ([301, 302].includes(response.statusCode!) && method === 'POST')
               ? 'GET'
               : method;
-          void this.resourceHop(
-            new URL(redirect, value).href,
-            nextMethod,
-            headers,
-            nextMethod === 'GET' ? Buffer.alloc(0) : body,
-            signal,
-            finish,
-            hops + 1,
-          ).then(resolve, reject);
+          const nextBody = nextMethod === 'GET' ? Buffer.alloc(0) : body;
+          void this.resourceHop(fetching, new URL(redirect, value).href, nextMethod, nextBody, hops + 1).then(resolve, reject);
           return;
         }
         const safe = new Headers();
