@@ -1177,7 +1177,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     } else {
       await this.setState('idle');
       // Refuses a session replaced meanwhile.
-      await this.resumeIdleQueueOnce(session);
+      if (session) await this.resumeIdleQueueOnce(session);
     }
   }
 
