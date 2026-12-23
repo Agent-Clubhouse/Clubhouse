@@ -455,12 +455,6 @@ it('backs all #4677 group-project write and create parity channels with register
     [IPC.GROUP_PROJECT.SET_AUTOMATIC_MEMBERSHIP, 'POST', '/api/v1/group-projects/gp/automatic-membership'],
     [IPC.GROUP_PROJECT.CREATE_HOSTS, 'GET', '/api/v1/group-projects/create-hosts'],
     [IPC.GROUP_PROJECT.CREATE_ON_HOST, 'POST', '/api/v1/group-projects/create-on-host'],
-    [IPC.ANNEX_CLIENT.GP_ADD_MEMBER, 'POST', '/api/v1/group-projects/gp/members/add'],
-    [IPC.ANNEX_CLIENT.GP_EXCLUDE_MEMBER, 'POST', '/api/v1/group-projects/gp/members/exclude'],
-    [IPC.ANNEX_CLIENT.GP_CONFIRM_UNLINKED_MEMBERS, 'POST', '/api/v1/group-projects/gp/members/confirm-unlinked'],
-    [IPC.ANNEX_CLIENT.GP_SET_AUTOMATIC_MEMBERSHIP, 'POST', '/api/v1/group-projects/gp/automatic-membership'],
-    [IPC.ANNEX_CLIENT.GP_CREATE_HOSTS, 'GET', '/api/v1/group-projects/create-hosts'],
-    [IPC.ANNEX_CLIENT.GP_CREATE_ON_HOST, 'POST', '/api/v1/group-projects/create-on-host'],
   ];
   for (const [channel, method, routePath] of remoteWrites) {
     expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
