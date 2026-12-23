@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useCallback, useState } from 'react';
 import { loadMonaco, ensureThemes, applyMonacoTheme, monacoThemeName } from './monaco-theme';
 import { useThemeStore } from '../../../stores/themeStore';
 import { revealLocation, type EditorLocation } from './reveal-location';
+import { registerUnsavedDraftSource } from '../../../features/files/unsavedFilesGuard';
 
 // ── Model Cache ──────────────────────────────────────────────────────
 // Maintain one ITextModel per file path for efficient tab switching.
@@ -66,10 +67,18 @@ function differs(cached: CachedModel, text: string): boolean {
   return cached.model.getValue() !== asModelText(cached.model, text);
 }
 
-export function disposeAllModels(): void {
-  for (const [, cached] of modelCache) {
+/** Free the cached models, except one an editor shows and one with unsaved edits. */
+export function disposeIdleModels(): void {
+  for (const [filePath, cached] of modelCache) {
+    if (cached.model.isAttachedToEditor() || isModelDirty(filePath)) continue;
     cached.model.dispose();
+    modelCache.delete(filePath);
   }
+}
+
+/** For tests. */
+export function disposeAllModels(): void {
+  for (const cached of modelCache.values()) cached.model.dispose();
   modelCache.clear();
 }
 
@@ -122,6 +131,19 @@ export function isModelDirty(filePath: string): boolean {
   const cached = modelCache.get(filePath);
   return !!cached && differs(cached, cached.savedContent);
 }
+
+const dirtyPaths = () => [...modelCache.keys()].filter(isModelDirty);
+
+// Guarded whether or not the file is on screen: its model keeps the edits.
+registerUnsavedDraftSource({
+  names: () => dirtyPaths().map((filePath) => filePath.slice(filePath.lastIndexOf('/') + 1)),
+  discard: () => {
+    for (const filePath of dirtyPaths()) {
+      const { model, savedContent } = modelCache.get(filePath)!;
+      model.setValue(savedContent);
+    }
+  },
+});
 
 // ── Editor Component ─────────────────────────────────────────────────
 

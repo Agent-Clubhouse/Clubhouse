@@ -20,13 +20,14 @@ vi.mock('../plugins/builtin/files/MonacoEditor', async importOriginal => ({
   ...await importOriginal<typeof import('../plugins/builtin/files/MonacoEditor')>(),
   MonacoEditor: (props: { filePath: string; value: string; changedLines?: unknown; scrollTo?: { line: number; column?: number }; onUserEdit(): void;
     onDirtyChange(dirty: boolean): void; onCursorChange(line: number, column: number): void;
-    onSave(text: string): Promise<boolean>; onLineSelection(lines: { startLine: number; endLine: number } | null): void }) => <div data-testid="shared-editor"
+    onSave(text: string, normalizeTo?: 'LF' | 'CRLF'): Promise<boolean>; onLineSelection(lines: { startLine: number; endLine: number } | null): void }) => <div data-testid="shared-editor"
       data-file={props.filePath} data-lines={JSON.stringify(props.changedLines)} data-reveal={props.scrollTo?.line} data-column={props.scrollTo?.column}>
       {props.value}
       <button type="button" onClick={() => { props.onUserEdit(); props.onDirtyChange(true); }}>Type in file</button>
       <button type="button" onClick={() => props.onDirtyChange(false)}>Undo file edit</button>
       <button type="button" onClick={() => props.onCursorChange(props.scrollTo?.line ?? 1, props.scrollTo?.column ?? 1)}>Reveal cursor</button>
       <button type="button" onClick={() => { void props.onSave('unsaved draft'); }}>Save file</button>
+      <button type="button" onClick={() => { void props.onSave('one\ntwo', 'LF'); }}>Save mixed file</button>
       <button type="button" onClick={() => props.onLineSelection({ startLine: 2, endLine: 4 })}>Select lines</button>
     </div>,
 }));
@@ -169,6 +170,23 @@ describe('agent panel Files host', () => {
     expect(report).toHaveBeenCalledWith(failure, { handled: true });
     expect(window.clubhouse.file.write).toHaveBeenCalledWith('/work/agent/first.ts', 'unsaved draft', { withinRoot: '/work/agent' });
     expect(screen.getByTestId('shared-editor')).toBeInTheDocument();
+  });
+
+  it('asks before a save that converts mixed line endings', async () => {
+    const write = vi.spyOn(window.clubhouse.file, 'write').mockResolvedValue(undefined as never);
+    useAgentPanelStore.getState().toggle(scope, 'files');
+    render(<AgentPanelShell scope={scope}><div>Chat</div></AgentPanelShell>);
+    edited('/work/agent/src/first.ts');
+    await screen.findByTestId('shared-editor');
+    const saveMixed = () => fireEvent.click(screen.getByRole('button', { name: /^Save mixed file$/ }));
+    saveMixed();
+    expect(await screen.findByTestId('plugin-dialog-message'))
+      .toHaveTextContent('"first.ts" has mixed line endings. Saving will convert them to LF. Continue?');
+    await act(async () => { fireEvent.click(screen.getByTestId('plugin-dialog-cancel')); });
+    expect(write).not.toHaveBeenCalled();
+    saveMixed();
+    await act(async () => { fireEvent.click(await screen.findByTestId('plugin-dialog-confirm')); });
+    await waitFor(() => expect(write).toHaveBeenCalledWith('/work/agent/src/first.ts', 'one\ntwo', { withinRoot: '/work/agent' }));
   });
 
   it.each(['Type in file', 'Select lines'])('%s disables Follow for this file; the header switch enables it again', async action => {

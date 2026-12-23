@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { FileTreeView } from '../features/files/FileTreeView';
 import { MonacoEditor } from '../plugins/builtin/files/MonacoEditor';
 import { EXT_TO_LANG } from '../plugins/builtin/files/file-icons';
+import { showConfirmDialog } from '../plugins/PluginDialog';
 import { RemoteSaveReconciliation } from '../plugins/RemoteSaveReconciliation';
 import { tel } from '../telemetry';
 import { EmptyState } from '../components/EmptyState';
@@ -61,8 +62,13 @@ export function AgentPanelFilesSurface({ scope }: { scope: AgentPanelScope }) {
     return tab?.location ?? (tab?.follow !== false && tab?.changedLines?.length ? { line: tab.changedLines[0].startLine } : null);
   }, [panel.open, panel.surface, tab?.location, tab?.follow, tab?.changedLines]);
   const position = cursor && cursor.identity === identity ? cursor : { line: 1, column: 1 };
-  const save = async (text: string): Promise<boolean> => {
-    if (!files || !path || !target || !panelTargetCurrent(target)) return false;
+  const save = async (text: string, normalizeTo?: 'LF' | 'CRLF'): Promise<boolean> => {
+    if (!files || !path || !target) return false;
+    if (normalizeTo && !await showConfirmDialog(
+      `"${path.slice(path.lastIndexOf('/') + 1)}" has mixed line endings. Saving will convert them to ${normalizeTo}. Continue?`,
+      { confirmLabel: 'Convert and save' },
+    ).promise) return false;
+    if (!panelTargetCurrent(target)) return false;
     try {
       await files.writeFile(path, text);
       if (panelTargetCurrent(target)) { setLoaded({ identity: identity!, text }); setSaveError(null); }

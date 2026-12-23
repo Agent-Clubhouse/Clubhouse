@@ -1,5 +1,6 @@
 import React from 'react';
-import { render, act, waitFor } from '@testing-library/react';
+import { render, act, waitFor, fireEvent, screen } from '@testing-library/react';
+import { useProjectStore } from '../../../stores/projectStore';
 
 // A small stateful Monaco fake: models hold real values, editors fire content
 // listeners, and loadMonaco can be held open to exercise the async init window.
@@ -33,12 +34,14 @@ function createFakeMonaco() {
   const createModel = (value: string, language: string) => {
     let held = asHeld(value);
     fake.createdModels.push({ value, language });
-    return {
+    const model = {
+      isAttachedToEditor: () => fake.editors.some((editor) => !editor.disposed && editor.getModel() === model),
       getValue: () => held.text,
       getEOL: () => held.eol,
       setValue: (next: string) => { held = asHeld(next); },
       dispose: vi.fn(),
     };
+    return model;
   };
   return {
     KeyMod,
@@ -55,6 +58,7 @@ function createFakeMonaco() {
         const ed = {
           commands,
           options,
+          disposed: false,
           getValue: () => model.getValue(),
           getModel: () => model,
           setModel: (m: any) => { model = m; },
@@ -73,7 +77,7 @@ function createFakeMonaco() {
           revealLineInCenter: () => {},
           setSelection: () => {},
           focus: () => {},
-          dispose: () => {},
+          dispose: () => { ed.disposed = true; },
         };
         fake.editors.push(ed);
         return ed;
@@ -97,7 +101,7 @@ vi.mock('../../../stores/themeStore', () => ({
   useThemeStore: (sel: (s: { themeId: string; theme: { id: string } }) => string) => sel({ themeId: fake.themeId, theme: { id: fake.themeId } }),
 }));
 
-import { MonacoEditor, disposeAllModels, isModelDirty, getModelContent } from './MonacoEditor';
+import { MonacoEditor, disposeAllModels, disposeIdleModels, isModelDirty, getModelContent } from './MonacoEditor';
 
 const SAVE = KeyMod.CtrlCmd | KeyCode.KeyS;
 
@@ -320,5 +324,53 @@ describe('MonacoEditor async initialization', () => {
     expect(fake.createdModels).toEqual([{ value: 'new', language: 'typescript' }]);
     const ed = fake.editors[0];
     expect(ed.options.theme).toBe('clubhouse-theme-b');
+  });
+});
+
+describe('MonacoEditor unsaved edits', () => {
+  const unload = () => {
+    const event = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  const type = (text: string) => act(async () => lastEditor().type(text));
+
+  it('holds the window for an edit, also after another file is shown, until it is undone', async () => {
+    const { rerender, onSave, onDirtyChange } = await renderEditor({ filePath: 'agent/root/src/a.ts' });
+    expect(unload()).toBe(false);
+    await type('draft');
+    expect(unload()).toBe(true);
+    rerender(<MonacoEditor value="other" language="typescript" filePath="agent/root/src/b.ts" onSave={onSave} onDirtyChange={onDirtyChange} />);
+    expect(unload()).toBe(true);
+    rerender(<MonacoEditor value="original" language="typescript" filePath="agent/root/src/a.ts" onSave={onSave} onDirtyChange={onDirtyChange} />);
+    await type('original');
+    expect(unload()).toBe(false);
+  });
+
+  it('names the file before another project opens, and puts its saved text back on Discard', async () => {
+    useProjectStore.setState({ activeProjectId: 'proj-a', projects: [], gitStatus: {} });
+    await renderEditor({ filePath: 'agent/root/src/a.ts' });
+    await type('draft');
+    act(() => { useProjectStore.getState().setActiveProject('proj-b'); });
+    expect(screen.getByTestId('plugin-dialog-message')).toHaveTextContent('Your unsaved changes to a.ts will be lost.');
+    expect(useProjectStore.getState().activeProjectId).toBe('proj-a');
+    await act(async () => { fireEvent.click(screen.getByTestId('plugin-dialog-confirm')); });
+    expect(useProjectStore.getState().activeProjectId).toBe('proj-b');
+    expect(getModelContent('agent/root/src/a.ts')).toBe('original');
+    expect(unload()).toBe(false);
+  });
+
+  it('keeps edited and shown files when the Files plugin stops, and frees the rest', async () => {
+    const { rerender, onSave, onDirtyChange } = await renderEditor({ filePath: 'edited.ts' });
+    await type('draft');
+    const show = (filePath: string) => rerender(
+      <MonacoEditor value="original" language="typescript" filePath={filePath} onSave={onSave} onDirtyChange={onDirtyChange} />,
+    );
+    show('closed.ts');
+    show('shown.ts');
+    disposeIdleModels();
+    expect(getModelContent('edited.ts')).toBe('draft');
+    expect(getModelContent('shown.ts')).toBe('original');
+    expect(getModelContent('closed.ts')).toBeNull();
   });
 });
