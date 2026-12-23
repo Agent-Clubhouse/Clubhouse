@@ -65,7 +65,46 @@ export function pageOf<T>(all: readonly T[], { offset, limit }: Page): { items: 
   return { items, total: all.length, offset, next: end < all.length ? end : null };
 }
 
+export const jsonBytes = (value: unknown): number => Buffer.byteLength(JSON.stringify(value), 'utf8');
+
+/** What isn't larger than this, or `invalid_body`. */
+export const noLarger = <T>(value: T, maxBytes: number): T => (jsonBytes(value) <= maxBytes ? value : invalidBody());
+
+/** The names a plain object can't be asked for without surprises. */
+const TRAPS: readonly string[] = ['__proto__', 'constructor', 'prototype'];
+export const isSafeName = (name: string): boolean => !TRAPS.includes(name);
+
+/**
+ * Room for lists in an answer of at most `maxBytes`, starting from that answer with its lists empty.
+ * A list is taken from the start for as long as it fits.
+ */
+export function roomIn(empty: unknown, maxBytes: number) {
+  let left = maxBytes - jsonBytes(empty);
+  let cut = false;
+  function take<T>(entries: readonly T[], maxCount = Infinity, bytesOf = (entry: T) => jsonBytes(entry) + 1): T[] {
+    const taken: T[] = [];
+    for (const entry of entries) {
+      const bytes = bytesOf(entry);
+      if (taken.length >= maxCount || bytes > left) { cut = true; break; }
+      left -= bytes;
+      taken.push(entry);
+    }
+    return taken;
+  }
+  return {
+    take,
+    takeNamed: <T>(record: Record<string, T>, maxCount?: number): Record<string, T> => Object.fromEntries(
+      take(Object.entries(record).filter(([name]) => isSafeName(name)), maxCount, ([name, value]) => jsonBytes(name) + jsonBytes(value) + 2),
+    ),
+    /** Whether something was left out. */
+    wasCut: () => cut,
+  };
+}
+
+/** Says in the answer that something was left out of it. */
+export const okUnlessCut = (body: object, cut: boolean): ParityReply => ({ status: 200, body: cut ? { ...body, truncated: true } : body });
+
 /** An answer no larger than the caller will read. */
 export function cappedOk(body: unknown, maxBytes: number): ParityReply {
-  return Buffer.byteLength(JSON.stringify(body), 'utf8') > maxBytes ? refuse(413, 'response_too_large') : { status: 200, body };
+  return jsonBytes(body) > maxBytes ? refuse(413, 'response_too_large') : { status: 200, body };
 }

@@ -362,7 +362,7 @@ export function createAnnexGoobersParityHost(deps: AnnexGoobersParityDeps = getD
       if (!isEmptyControlBody(body)) return refuse(400, 'invalid_body');
       await requirePlatform(access);
       let begun = false;
-      return changing(access, { made: () => begun, unknown: OUTCOME_UNKNOWN }, async (check) => (
+      return changing(access, { made: () => begun, ended: OUTCOME_UNKNOWN, failed: OUTCOME_UNKNOWN }, async (check) => (
         ok(await run(() => { check(); begun = true; }, () => { begun = false; }))
       ));
     });

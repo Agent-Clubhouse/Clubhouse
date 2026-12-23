@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { whileAuthorized } from './annex-parity-access';
-import { bodyFields, cappedOk, countFrom, decodeParityId, emptyBody, idFrom, pageFrom, pageOf, queryValues } from './annex-parity-input';
+import { bodyFields, cappedOk, countFrom, decodeParityId, emptyBody, idFrom, noLarger, okUnlessCut, pageFrom, pageOf, queryValues, roomIn } from './annex-parity-input';
 
 /** What a route answers that reads its input with `read`. */
 const answer = (read: () => unknown) => whileAuthorized(() => true, async () => ({ status: 200, body: read() }));
@@ -56,6 +56,34 @@ describe('annex-parity-input', () => {
     expect(pageOf(all, { offset: 0, limit: 2 })).toEqual({ items: ['a', 'b'], total: 3, offset: 0, next: 2 });
     expect(pageOf(all, { offset: 1, limit: 2 })).toEqual({ items: ['b', 'c'], total: 3, offset: 1, next: null });
     expect(pageOf(all, { offset: 9, limit: 2 })).toEqual({ items: [], total: 3, offset: 9, next: null });
+  });
+
+  it('takes from lists, in order, what fits in the room left', () => {
+    const empty = { a: [], b: {} };
+    const exact = roomIn(empty, Buffer.byteLength('{"a":["é","é",],"b":{"x":"é",}}'));
+    expect([exact.take(['é', 'é']), exact.takeNamed({ x: 'é' }), exact.wasCut()]).toEqual([['é', 'é'], { x: 'é' }, false]);
+    expect(roomIn({}, Buffer.byteLength('{"x":"é",}') - 1).takeNamed({ x: 'é' })).toEqual({});
+    expect([exact.take(['é']), exact.wasCut()]).toEqual([[], true]);
+    const short = roomIn(empty, Buffer.byteLength('{"a":["é","é"],"b":{}}'));
+    expect([short.take(['é', 'é', '']), short.wasCut()]).toEqual([['é'], true]);
+    const counted = roomIn([], 1000);
+    expect([counted.take([1, 2], 2), counted.wasCut(), counted.takeNamed({ x: 1, y: 2 }, 1), counted.wasCut()]).toEqual([[1, 2], false, { x: 1 }, true]);
+  });
+
+  it('leaves out names that are traps without calling that a cut', () => {
+    const { takeNamed, wasCut } = roomIn({}, 1000);
+    expect(takeNamed(JSON.parse('{"__proto__":1,"constructor":1,"prototype":1,"x":1}'))).toEqual({ x: 1 });
+    expect(wasCut()).toBe(false);
+  });
+
+  it('says that something was left out only when it was', () => {
+    expect(okUnlessCut({ a: 1 }, false)).toEqual({ status: 200, body: { a: 1 } });
+    expect(okUnlessCut({ a: 1 }, true)).toEqual({ status: 200, body: { a: 1, truncated: true } });
+  });
+
+  it('refuses a body that is too large', async () => {
+    expect((await answer(() => noLarger('é', 4))).body).toBe('é');
+    expect(await answer(() => noLarger('é', 3))).toEqual(refused('invalid_body'));
   });
 
   it('measures an answer in bytes, not characters', () => {

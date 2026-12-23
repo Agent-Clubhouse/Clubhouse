@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { answerWith, changing, refuse, revoked, whileAuthorized, type ParityAccess } from './annex-parity-access';
+import { answerWith, changing, isRouteAnswer, refuse, revoked, saving, whileAuthorized, type ParityAccess } from './annex-parity-access';
 import type { ParityReply } from './annex-parity-routes';
 
 const REVOKED: ParityReply = { status: 403, body: { error: 'authorization_revoked' } };
@@ -135,7 +135,7 @@ describe('changing', () => {
   const change = (work: (at: { begin: () => void; end: () => void; check: () => void }) => void, refusal?: () => ParityReply) => {
     const { authorized, end } = pairing();
     let begun = false;
-    return whileAuthorized(authorized, (access) => changing(access, { made: () => begun, unknown: UNKNOWN, refusal }, async (check) => {
+    return whileAuthorized(authorized, (access) => changing(access, { made: () => begun, ended: UNKNOWN, failed: UNKNOWN, refusal }, async (check) => {
       work({ begin: () => { begun = true; }, end, check });
       return OK;
     }));
@@ -164,4 +164,46 @@ describe('changing', () => {
     expect(await change(({ begin, end }) => { begin(); end(); fail(); })).toEqual(UNKNOWN);
     expect(await change(({ begin, end, check }) => { begin(); end(); check(); })).toEqual(UNKNOWN);
   });
+});
+
+describe('saving', () => {
+  const MADE: ParityReply = { status: 409, body: { error: 'authorization_revoked_after_commit', committed: true }, committed: true };
+  const fail = (): never => { throw new Error('disk full'); };
+  const save = async (work: (at: { check: () => void; made: () => void; end: () => void }) => void, refusal?: () => ParityReply) => {
+    const { authorized, end } = pairing();
+    const shown = vi.fn();
+    const reply = await whileAuthorized(authorized, (access) => saving(access, async (at) => { await null; work({ ...at, end }); return OK; }, { shown, refusal })).catch((error: Error) => error.message);
+    return [reply, shown.mock.calls.length];
+  };
+
+  it('shows and marks only what was saved', async () => {
+    expect(await save(({ check, made }) => { check(); made(); })).toEqual([{ ...OK, committed: true }, 1]);
+    expect(await save(({ check }) => check())).toEqual([OK, 0]);
+  });
+
+  it('stops before saving once access has ended, and says it was saved after', async () => {
+    expect(await save(({ end, check, made }) => { end(); check(); made(); })).toEqual([REVOKED, 0]);
+    expect(await save(({ end, made }) => { made(); end(); })).toEqual([MADE, 1]);
+    expect(await save(({ end, made, check }) => { made(); end(); check(); })).toEqual([MADE, 1]);
+    expect(await save(({ end, made }) => { made(); end(); fail(); })).toEqual([MADE, 1]);
+  });
+
+  it('shows what was saved before a failure, which is answered as usual', async () => {
+    expect(await save(({ made }) => { made(); fail(); })).toEqual(['disk full', 1]);
+    expect(await save(({ made }) => { made(); fail(); }, () => refuse(409, 'refused'))).toEqual([refuse(409, 'refused'), 1]);
+    expect(await save(fail, () => refuse(409, 'refused'))).toEqual([refuse(409, 'refused'), 0]);
+  });
+
+  it('does not begin once access has ended', async () => {
+    const { authorized, end } = pairing();
+    const work = vi.fn(async () => OK);
+    expect(await whileAuthorized(authorized, async (access) => { end(); return saving(access, work); })).toEqual(REVOKED);
+    expect(work).not.toHaveBeenCalled();
+  });
+});
+
+it('knows the error that ends a route from any other', () => {
+  const thrown = (run: () => void): unknown => { try { run(); } catch (error) { return error; } return undefined; };
+  expect(isRouteAnswer(thrown(() => answerWith(revoked())))).toBe(true);
+  expect(isRouteAnswer(new Error('authorization_revoked'))).toBe(false);
 });

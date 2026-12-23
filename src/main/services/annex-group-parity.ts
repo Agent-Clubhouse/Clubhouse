@@ -428,7 +428,7 @@ export function createAnnexGroupParityHost(deps: AnnexGroupParityDeps = getDefau
       const groupProjectId = groupIdFrom(idRaw);
       const input = parse(body);
       const effects: GroupWriteScope['effects'] = new Set();
-      return changing(access, { made: () => effects.size > 0, unknown: OUTCOME_UNKNOWN, refusal: groupRefusal }, async (check) => {
+      return changing(access, { made: () => effects.size > 0, ended: OUTCOME_UNKNOWN, failed: OUTCOME_UNKNOWN, refusal: groupRefusal }, async (check) => {
         const scope: GroupWriteScope = { groupProjectId, active: true, effects, check };
         return cappedOk(await run(groupProjectId, input, (mutate) => deps.withGroupWriteScope(scope, mutate)), maxBytes);
       });
@@ -516,7 +516,7 @@ export function createAnnexGroupParityHost(deps: AnnexGroupParityDeps = getDefau
     const retryOf = optional(given.retryOf, isValidGroupCreateRequestId);
     if (retryOf === undefined && options?.scope?.reach !== 'network') return invalidBody();
     let committed = false;
-    return changing(access, { made: () => committed, unknown: OUTCOME_UNKNOWN, refusal: groupRefusal }, async (check) => {
+    return changing(access, { made: () => committed, ended: OUTCOME_UNKNOWN, failed: OUTCOME_UNKNOWN, refusal: groupRefusal }, async (check) => {
       const guard: RemoteCreateCommitGuard = { assertAuthorized: check, onCommitted: () => { committed = true; } };
       return cappedOk({ outcome: sanitizeCreateOutcome(await deps.createOnHost(host, name, options, retryOf, guard)) }, maxBytes);
     });
