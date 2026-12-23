@@ -33,7 +33,7 @@ import { WAKE_TOOL, type AgentAddress as ConnectionEnd, type ConnectionDirection
 import type { McpToolResult } from './clubhouse-mcp/types';
 import * as annexPeers from './annex-peers';
 import {
-  AGENT_CALL_MAX_BYTES, AGENT_CALL_VERSION, CLOCK_SKEW_MS, directEpoch, directMember, isNetworkComputer, offlineAnswer, outgoingEpoch, pairedPeerLifetimes, remoteMachineOf, selfFingerprint,
+  AGENT_CALL_MAX_BYTES, AGENT_CALL_VERSION, CLOCK_SKEW_MS, directEpoch, directMember, isNetworkComputer, offlineAnswer, outgoingEpoch, pairedPeerLifetimes, peerOf, remoteMachineOf, selfFingerprint,
 } from './annex-agent-call-peers';
 import {
   createRemoteReads, type AuthorizedProjectCatalog, type DispatcherReadQuery, type DispatcherReadRequest, type ProjectCatalogQuery, type ProjectCatalogReadContext,
@@ -165,15 +165,24 @@ export function captureRemoteCallAdmission(targetId: string, tool: string, args:
   return check;
 }
 
+/** Whether `machine` is still paired under the keys, role, pairing and kind it has now. */
+function captureTrust(machine: string): () => boolean {
+  const trust = () => {
+    const peer = peerOf(machine);
+    return peer && deliveryHash([annexPeers.trustOf(peer), peer.kind]);
+  };
+  const original = trust();
+  return () => !!original && trust() === original;
+}
+
 function receiveWakeAdmission(machine: string, agentId: string, targetId: string, args: Record<string, unknown>): RemoteCallAdmission {
   const publication = captureControllerPublication(machine);
-  const trust = () => { const peer = annexPeers.listPeers().find(p => p.fingerprint.toLowerCase() === machine); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); };
-  const originalTrust = trust();
+  const sameTrust = captureTrust(machine);
   const needsMessage = args.message !== undefined && args.message !== null;
   const from: ConnectionEnd = { agentId, machineId: machine };
   const to: ConnectionEnd = { agentId: targetId };
   const direction = deliveryHash(connectionAuthority(from, to));
-  return { targetId, tool: WAKE_TOOL, argsHash: deliveryHash(args), current: () => !!originalTrust && trust() === originalTrust && publication.current()
+  return { targetId, tool: WAKE_TOOL, argsHash: deliveryHash(args), current: () => sameTrust() && publication.current()
     && direction === deliveryHash(connectionAuthority(from, to))
     && directPermission(machine, agentId, targetId, WAKE_TOOL, true)
     && (!needsMessage || directPermission(machine, agentId, targetId, 'send_message', true)) };
@@ -522,7 +531,7 @@ function createHeldQueue(recipient: HeldMessageRecipient): HeldAgentDeliveryQueu
       const target = scopes.get(record)?.target; check();
       let active = true;
       try {
-        return await remoteCallers.run({ name: body.from.name, machineName: annexPeers.listPeers().find(peer => peer.fingerprint.toLowerCase() === held.machine)?.alias ?? 'another computer',
+        return await remoteCallers.run({ name: body.from.name, machineName: peerOf(held.machine)?.alias ?? 'another computer',
           machineId: held.machine, agentId: body.from.agentId, deliveryId: body.callId, context: body.context ?? { rootId: body.callId, depth: 0 },
           ...(body.from.projectName && { projectName: body.from.projectName }), ...(target?.name && { targetName: target.name }),
           admission: { heldMessage: true, targetId: body.to, tool: body.tool, argsHash: deliveryHash(body.args), current: () => { try { if (!active) return false; check(); return true; } catch { /* telemetry-exempt: retired authority refuses native input. */ return false; } } },
@@ -751,9 +760,8 @@ export async function forwardPreparedAgentCall(callerId: string, targetId: strin
   const machineName = transport.machineName(machine) ?? 'the other computer';
   if (authorize) {
     const check = authorize;
-    const trust = () => { const peer = annexPeers.listPeers().find(p => p.fingerprint.toLowerCase() === machine); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); };
-    const originalTrust = trust();
-    authorize = () => !!originalTrust && trust() === originalTrust && check();
+    const sameTrust = captureTrust(machine);
+    authorize = () => sameTrust() && check();
   }
   if (!isNetworkComputer(machine)) return textResult(`${machineName} is not in this computer's Annex Network, so its agents can't be reached from here.`, true);
   // A connection made under an earlier pairing with that computer sends nothing until the person turns it back on here.
@@ -912,11 +920,10 @@ export async function forwardWakeAgentCall(callerId: string, targetId: string, t
         if (options.callId || options.requestIds || !options.authorize || !options.current) return { result: failure('wake_follow_up_unavailable') };
         if (sourceWakeCalls.size >= WAKE_CALL_LIMIT) return { result: failure('wake_call_capacity') };
         const publication = captureControllerPublication(machine), pairing = wakePairings.capture(machine);
-        const trust = () => { const peer = annexPeers.listPeers().find(peer => peer.fingerprint.toLowerCase() === machine); return peer && deliveryHash([annexPeers.trustOf(peer), peer.kind]); };
-        const originalTrust = trust(), connectionGeneration = owner.connectionGeneration?.(machine), direction = deliveryHash(connectionAuthority({ agentId: callerId }, { agentId: parseAgentAddress(targetId).agentId, machineId: machine }));
+        const sameTrust = captureTrust(machine), connectionGeneration = owner.connectionGeneration?.(machine), direction = deliveryHash(connectionAuthority({ agentId: callerId }, { agentId: parseAgentAddress(targetId).agentId, machineId: machine }));
         const originalCurrent = options.current;
         const current = () => self === selfFingerprint() && owner === transport && store === deliveries && generation === lifecycle
-          && publication.current() && pairing.current() && !!originalTrust && trust() === originalTrust && directMember(machine)
+          && publication.current() && pairing.current() && sameTrust() && directMember(machine)
           && owner.connectionGeneration?.(machine) === connectionGeneration
           && direction === deliveryHash(connectionAuthority({ agentId: callerId }, { agentId: parseAgentAddress(targetId).agentId, machineId: machine }))
           && originalCurrent();
@@ -1593,7 +1600,7 @@ export function forwardGroupAgentCall(callerId: string, targetId: string, group:
       const publication = captureControllerPublication(machine), generation = lifecycle;
       if (!directEpoch(publication.epoch)) return { result: failure('not_sent', 'pairing_unverified') };
       const pairing = savedMemberPairings.capture(machine);
-      const trust = () => { const peer = annexPeers.listPeers().find(peer => peer.fingerprint.toLowerCase() === machine); return peer && deliveryHash(annexPeers.trustOf(peer)); };
+      const trust = () => { const peer = peerOf(machine); return peer && deliveryHash(annexPeers.trustOf(peer)); };
       const originalTrust = trust();
       const previous = store.get().deliveries.find(record => record.callId === callId);
       const freshCurrent = () => self === selfFingerprint() && owner === transport && store === deliveries && generation === lifecycle && publication.current()
@@ -1803,7 +1810,7 @@ function receiveGroupAgentCall(machine: string, body: AgentCallBody, authority?:
           }, Date.now(), { prepare: async () => { current(); }, check: current });
           claimed = true;
           current();
-          const caller: RemoteCaller = { name: body.from.name, machineName: annexPeers.listPeers().find(peer => peer.fingerprint.toLowerCase() === machine)?.alias ?? 'another computer',
+          const caller: RemoteCaller = { name: body.from.name, machineName: peerOf(machine)?.alias ?? 'another computer',
             machineId: machine, agentId: body.from.agentId, deliveryId: body.callId, context: body.context ?? { rootId: body.callId, depth: 0 } };
           const result = await remoteCallers.run(caller, () => withSettingsSurface('mcp', formatAgentAddress({ agentId: body.from.agentId, machine }),
             () => original.admission.run(current, body.groupApproval)));
@@ -1924,7 +1931,7 @@ function receiveWakeAgentCall(machine: string, body: AgentCallBody, authority?: 
             const target = await describe(body.to);
             current();
             execution = true; started = true;
-            const caller: RemoteCaller & { admission: RemoteCallAdmission } = { name: body.from.name, machineName: annexPeers.listPeers().find(peer => peer.fingerprint.toLowerCase() === machine)?.alias ?? 'another computer',
+            const caller: RemoteCaller & { admission: RemoteCallAdmission } = { name: body.from.name, machineName: peerOf(machine)?.alias ?? 'another computer',
               ...(body.from.projectName && { projectName: body.from.projectName }), ...(target?.name && { targetName: target.name }),
               machineId: machine, agentId: body.from.agentId, deliveryId: body.callId, context: body.context ?? { rootId: body.callId, depth: 0 },
               admission: { ...original.network,
@@ -2118,7 +2125,7 @@ export function receiveAgentCall(senderMachine: string, raw: unknown, now = Date
     // Config reads use the same pinned member transport, but never the input/delivery ledger.
     // Only an authenticated federated controller may read without a stored connection.
     if (isConfigurationReadTool(body.tool)) return (async (): Promise<AgentCallOutcome> => {
-      const memberReady = () => isNetworkComputer(machine) && !annexPeers.listPeers().find((p) => p.fingerprint.toLowerCase() === machine)?.networkPending;
+      const memberReady = () => isNetworkComputer(machine) && !peerOf(machine)?.networkPending;
       if (!memberReady()) {
         return { status: 403, error: 'peer_revoked', message: 'That computer has not completed its Annex Network membership.' };
       }
@@ -2183,7 +2190,7 @@ export function receiveAgentCall(senderMachine: string, raw: unknown, now = Date
         const caller: RemoteCaller & { admission?: RemoteCallAdmission } = {
           ...(admission && { admission }),
           name: body.from.name,
-          machineName: annexPeers.listPeers().find((p) => p.fingerprint.toLowerCase() === machine)?.alias || 'another computer',
+          machineName: peerOf(machine)?.alias || 'another computer',
           ...(body.from.projectName && { projectName: body.from.projectName }),
           ...(target?.name && { targetName: target.name }),
           machineId: machine, agentId: body.from.agentId, deliveryId: body.callId, context: body.context ?? { rootId: body.callId, depth: 0 },
