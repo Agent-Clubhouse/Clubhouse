@@ -4187,18 +4187,12 @@ async function handleAttachWs(ws: WebSocket, payload: Record<string, unknown>): 
     sendPtyError(ws, op, 'agent_not_found', {});
     return;
   }
-  if (getAgentExecutionMode(agentId) !== 'pty') {
-    sendPtyError(ws, op, 'agent_not_terminal', { agentId });
-    return;
-  }
   // Shells are not agents: a desktop terminal or another controller's shell stays private.
-  if (!ptyManager.isRunning(agentId) || ptyManager.getShellCwd(agentId) !== undefined) {
-    sendPtyError(ws, op, 'agent_not_running', { agentId });
-    return;
-  }
-  const snapshot = await readBoundedPtyBuffer(agentId, 'pty:attach:ack');
+  const refusal = getAgentExecutionMode(agentId) !== 'pty' ? 'agent_not_terminal'
+    : !ptyManager.isRunning(agentId) || ptyManager.getShellCwd(agentId) !== undefined ? 'agent_not_running' : undefined;
+  const snapshot = refusal ? null : await readBoundedPtyBuffer(agentId, 'pty:attach:ack');
   if (!snapshot) {
-    sendPtyError(ws, op, TERMINAL_UNAVAILABLE, { agentId });
+    sendPtyError(ws, op, refusal ?? TERMINAL_UNAVAILABLE, { agentId });
     return;
   }
   const { data, seq, cols, rows, scrollbackLines } = snapshot;
@@ -7175,6 +7169,12 @@ async function handleMobileAgentStateRoute(ctx: AnnexRouteContext): Promise<void
         pendingQuestion: sessionState === 'waiting_input',
       };
     };
+    const durableRow = (projectId: string, d: AgentLookupEntry['config'], more: object = {}) => ({
+      agentId: d.id, projectId, kind: 'durable', ...more,
+      status: isAgentRunning(d.id) ? 'running' : 'sleeping',
+      hasSession: !!d.lastSessionId, lastActivityAt: lastActivityAt(d.id, d.createdAt),
+      ...state(d.id),
+    });
     const agents: object[] = [];
     const localRead = readLocalQuickProjects();
     const localProjects = localRead ? await localRead : [];
@@ -7182,24 +7182,11 @@ async function handleMobileAgentStateRoute(ctx: AnnexRouteContext): Promise<void
     reconcileLocalQuickAgents(localProjects.filter((local) => projects.some((project) => project.id === local.id && project.path === local.path)));
     for (const project of projects) {
       for (const d of (await agentConfig.listDurable(project.path)).filter((a) => !isDisposedAgent(a) && !a.controllerHelper)) {
-        agents.push({
-          agentId: d.id, projectId: project.id, kind: 'durable',
-          status: isAgentRunning(d.id) ? 'running' : 'sleeping',
-          hasSession: !!d.lastSessionId, lastActivityAt: lastActivityAt(d.id, d.createdAt),
-          ...state(d.id),
-        });
+        agents.push(durableRow(project.id, d));
       }
     }
     const dispatcher = activeDispatcher();
-    if (dispatcher) {
-      const d = dispatcher.config;
-      agents.push({
-        agentId: d.id, projectId: DISPATCHER_PROJECT_ID, kind: 'durable', isDispatcher: true,
-        status: isAgentRunning(d.id) ? 'running' : 'sleeping',
-        hasSession: !!d.lastSessionId, lastActivityAt: lastActivityAt(d.id, d.createdAt),
-        ...state(d.id),
-      });
-    }
+    if (dispatcher) agents.push(durableRow(DISPATCHER_PROJECT_ID, dispatcher.config, { isDispatcher: true }));
     // A running Dispatcher helper's approvals, shown as the Dispatcher asking; its chat routes stay closed (#5685).
     // The Dispatcher's name as the snapshot shows it, on or off.
     const dispatcherName = dispatcherRecord()?.name;
