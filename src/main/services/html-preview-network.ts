@@ -60,12 +60,32 @@ export function htmlPreviewNetworkUrl(value: string): boolean {
     return false;
   }
 }
+/** What a page's request may not carry out, and what an answer may not bring back. */
+const DROPPED_REQUEST_HEADERS: ReadonlySet<string> = new Set([
+  'cookie', 'authorization', 'proxy-authorization', 'proxy-connection', 'referer',
+  'host', 'connection', 'content-length', 'accept-encoding',
+]);
+const DROPPED_RESPONSE_HEADERS: ReadonlySet<string> = new Set([
+  'set-cookie', 'set-cookie2', 'www-authenticate', 'proxy-authenticate',
+  'connection', 'transfer-encoding', 'content-length', 'content-encoding',
+]);
+const DECODERS: ReadonlyMap<string, () => Transform> = new Map<string, () => Transform>([
+  ['gzip', () => createGunzip()],
+  ['deflate', () => createInflate()],
+  ['br', () => createBrotliDecompress()],
+]);
 interface ProxyOptions {
   allowed(): boolean;
   exceeded(): void;
   resolve?: typeof lookup;
   dial?: typeof net.connect;
   send?: typeof https.request;
+}
+/** What stays the same for one resource across its redirects. */
+interface ResourceFetch {
+  headers: Record<string, string>;
+  signal: AbortSignal;
+  finish(): void;
 }
 /** A per-view owned broker, never an open proxy: private loopback listener + session-only token. */
 export class HtmlPreviewProxy {
@@ -78,12 +98,7 @@ export class HtmlPreviewProxy {
   private pending = 0;
   private resources = 0;
   private active = new Set<net.Socket>();
-  readonly token: string;
-  constructor(
-    private options: ProxyOptions,
-    token: string,
-  ) {
-    this.token = token;
+  constructor(private options: ProxyOptions, readonly token: string) {
     this.server = http.createServer((req, res) => {
       void this.request(req, res);
     });
@@ -155,31 +170,11 @@ export class HtmlPreviewProxy {
         }
       const headers: Record<string, string> = {};
       incoming.headers.forEach((value, key) => {
-        if (
-          ![
-            'cookie',
-            'authorization',
-            'proxy-authorization',
-            'proxy-connection',
-            'referer',
-            'host',
-            'connection',
-            'content-length',
-            'accept-encoding',
-          ].includes(key.toLowerCase())
-        )
-          headers[key] = value;
+        if (!DROPPED_REQUEST_HEADERS.has(key.toLowerCase())) headers[key] = value;
       });
       headers['accept-encoding'] = 'identity';
-      return await this.resourceHop(
-        incoming.url,
-        incoming.method,
-        headers,
-        Buffer.concat(chunks),
-        controller.signal,
-        finish,
-        0,
-      );
+      const fetching = { headers, signal: controller.signal, finish };
+      return await this.resourceHop(fetching, incoming.url, incoming.method, Buffer.concat(chunks), 0);
     } catch {
       // telemetry-exempt: private URL/body/TLS errors are reduced to a bounded unavailable response.
       abort();
@@ -187,15 +182,8 @@ export class HtmlPreviewProxy {
       throw new Error('Remote HTML resource unavailable');
     }
   }
-  private async resourceHop(
-    value: string,
-    method: string,
-    headers: Record<string, string>,
-    body: Buffer,
-    signal: AbortSignal,
-    finish: () => void,
-    hops: number,
-  ): Promise<Response> {
+  private async resourceHop(fetching: ResourceFetch, value: string, method: string, body: Buffer, hops: number): Promise<Response> {
+    const { headers, signal, finish } = fetching;
     if (signal.aborted || this.closed || !this.options.allowed() || !htmlPreviewNetworkUrl(value) || hops > 5)
       throw new Error('Resource denied');
     if (!this.countRequest()) {
@@ -243,34 +231,15 @@ export class HtmlPreviewProxy {
             response.statusCode === 303 || ([301, 302].includes(response.statusCode!) && method === 'POST')
               ? 'GET'
               : method;
-          void this.resourceHop(
-            new URL(redirect, value).href,
-            nextMethod,
-            headers,
-            nextMethod === 'GET' ? Buffer.alloc(0) : body,
-            signal,
-            finish,
-            hops + 1,
-          ).then(resolve, reject);
+          const nextBody = nextMethod === 'GET' ? Buffer.alloc(0) : body;
+          void this.resourceHop(fetching, new URL(redirect, value).href, nextMethod, nextBody, hops + 1).then(resolve, reject);
           return;
         }
         const safe = new Headers();
-        for (const [key, value] of Object.entries(response.headers))
-          if (
-            ![
-              'set-cookie',
-              'set-cookie2',
-              'www-authenticate',
-              'proxy-authenticate',
-              'connection',
-              'transfer-encoding',
-              'content-length',
-              'content-encoding',
-            ].includes(key) &&
-            value !== undefined
-          ) {
-            for (const part of Array.isArray(value) ? value : [value]) safe.append(key, String(part));
-          }
+        for (const [key, value] of Object.entries(response.headers)) {
+          if (value === undefined || DROPPED_RESPONSE_HEADERS.has(key)) continue;
+          for (const part of Array.isArray(value) ? value : [value]) safe.append(key, String(part));
+        }
         let bytes = 0;
         const limited = new Transform({
           transform(chunk, _encoding, done) {
@@ -289,14 +258,7 @@ export class HtmlPreviewProxy {
         const encoding = String(response.headers['content-encoding'] || 'identity')
           .trim()
           .toLowerCase();
-        const decoder =
-          encoding === 'gzip'
-            ? createGunzip()
-            : encoding === 'deflate'
-              ? createInflate()
-              : encoding === 'br'
-                ? createBrotliDecompress()
-                : undefined;
+        const decoder = DECODERS.get(encoding)?.();
         if (encoding !== 'identity' && !decoder) {
           response.destroy();
           agent.destroy();

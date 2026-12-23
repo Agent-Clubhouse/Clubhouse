@@ -53,20 +53,24 @@ export interface SavedBeforeDelete {
   pushed: boolean;
 }
 
-function execGitLiteralAsync(args: string[], cwd: string, maxBuffer?: number): Promise<string> {
+/** Runs git, with `input` on its stdin if there is any. */
+function runGit(args: string[], cwd: string, { env, input }: { env?: NodeJS.ProcessEnv; input?: string }): Promise<string> {
   assertAgentMutationAuthority();
   return new Promise((resolve, reject) => {
-    execFile(
-      'git',
-      args,
-      { cwd, encoding: 'utf-8', maxBuffer, env: { ...process.env, GIT_LITERAL_PATHSPECS: '1' } },
-      (error, stdout) => {
-        if (error) reject(error);
-        else resolve(stdout);
-      },
-    );
+    const child = execFile('git', args, { cwd, encoding: 'utf-8', maxBuffer: SAVE_MAX_BUFFER, env }, (error, stdout) => {
+      if (error) reject(error);
+      else resolve(stdout);
+    });
+    if (input === undefined) return;
+    child.stdin?.on('error', () => {
+      // telemetry-exempt: git exit status is reported by execFile callback.
+    });
+    child.stdin?.end(input);
   });
 }
+
+const execGitLiteralAsync = (args: string[], cwd: string): Promise<string> =>
+  runGit(args, cwd, { env: { ...process.env, GIT_LITERAL_PATHSPECS: '1' } });
 
 function readBlobAsync(oid: string, cwd: string): Promise<Buffer> {
   assertAgentMutationAuthority();
@@ -83,20 +87,6 @@ function readBlobAsync(oid: string, cwd: string): Promise<Buffer> {
   });
 }
 
-function execGitStdinAsync(args: string[], cwd: string, input: string, maxBuffer = SAVE_MAX_BUFFER): Promise<string> {
-  assertAgentMutationAuthority();
-  return new Promise((resolve, reject) => {
-    const child = execFile('git', args, { cwd, encoding: 'utf-8', maxBuffer }, (error, stdout) => {
-      if (error) reject(error);
-      else resolve(stdout);
-    });
-    child.stdin?.on('error', () => {
-      // telemetry-exempt: git exit status is reported by execFile callback.
-    });
-    child.stdin?.end(input);
-  });
-}
-
 /** Whether `ref` names a commit; an unborn HEAD doesn't. */
 async function hasCommit(wt: string, ref: string): Promise<boolean> {
   try {
@@ -110,7 +100,7 @@ async function hasCommit(wt: string, ref: string): Promise<boolean> {
 const isConflicted = (entry: StatusZEntry): boolean => CONFLICT_CODES.has(`${entry.x}${entry.y}`);
 
 const sessionGit = (wt: string): SessionConfigGit => ({
-  text: (args) => execGitLiteralAsync(args, wt, SAVE_MAX_BUFFER),
+  text: (args) => execGitLiteralAsync(args, wt),
   blob: (oid) => readBlobAsync(oid, wt),
   hasCommit: (ref) => hasCommit(wt, ref),
 });
@@ -187,20 +177,14 @@ export async function planWorktreeSessionConfigSave(wt: string): Promise<{ ops: 
     const disk = await readSessionConfigDiskFile(wt, rel);
     const reconciled = reconcileSessionConfigDiffOrThrow(rel, headEntry?.raw ?? null, disk?.raw ?? null);
 
-    if (disk === null) {
-      if (headEntry !== null || stagedEntries.length > 0) {
-        ops.push({ kind: 'remove', path: rel });
-      }
+    if (disk === null || (!reconciled.changed && headEntry === null)) {
+      if (headEntry !== null || stagedEntries.length > 0) ops.push({ kind: 'remove', path: rel });
       continue;
     }
 
-    if (!reconciled.changed) {
-      if (headEntry !== null) {
-        if (stagedEntries.length !== 1 || stagedEntries[0].oid !== headEntry.oid || stagedEntries[0].mode !== headEntry.mode) {
-          ops.push({ kind: 'restore-head', path: rel, mode: headEntry.mode, oid: headEntry.oid });
-        }
-      } else if (stagedEntries.length > 0) {
-        ops.push({ kind: 'remove', path: rel });
+    if (!reconciled.changed && headEntry !== null) {
+      if (stagedEntries.length !== 1 || stagedEntries[0].oid !== headEntry.oid || stagedEntries[0].mode !== headEntry.mode) {
+        ops.push({ kind: 'restore-head', path: rel, mode: headEntry.mode, oid: headEntry.oid });
       }
       continue;
     }
@@ -324,11 +308,11 @@ export async function saveWorktreeBeforeDelete(
   await stage(['add', '-A', '--', '.', ...SESSION_CONFIG_EXCLUDE_SPECS], stageFailure);
   for (const op of plan.ops) {
     if (op.kind === 'remove') {
-      await explained(stageFailure, () => execGitLiteralAsync(['update-index', '--force-remove', '--', op.path], wt, SAVE_MAX_BUFFER));
+      await explained(stageFailure, () => execGitLiteralAsync(['update-index', '--force-remove', '--', op.path], wt));
     } else {
       const oid = op.kind === 'restore-head'
         ? op.oid
-        : (await explained(stageFailure, () => execGitStdinAsync(['hash-object', '-w', '--stdin'], wt, op.content))).trim();
+        : (await explained(stageFailure, () => runGit(['hash-object', '-w', '--stdin'], wt, { input: op.content }))).trim();
       await stage(['update-index', '--add', '--cacheinfo', `${op.mode},${oid},${op.path}`], stageFailure);
     }
   }

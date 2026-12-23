@@ -68,6 +68,10 @@ export function normalizeSessionEvents(rawEvents: StreamJsonEvent[]): SessionEve
   const heads = new Map<string, SessionEvent>();
   let lastTimestamp = 0;
 
+  const push = (timestamp: number, event: Omit<SessionEvent, 'id' | 'timestamp'>): void => {
+    events.push({ id: randomUUID(), timestamp, ...event });
+  };
+
   const noteAssistant = (from: number, messageId: string | undefined, usage: EventUsage | undefined, hadContent: boolean, ts: number, model: string | undefined): void => {
     const known = messageId ? heads.get(messageId) : undefined;
     if (known) {
@@ -93,26 +97,23 @@ export function normalizeSessionEvents(rawEvents: StreamJsonEvent[]): SessionEve
     }
   };
 
-  const pushUserMessage = (text: string, timestamp: number): void => {
-    events.push({ id: randomUUID(), timestamp, type: 'user_message', text: text || '[user message]' });
-  };
+  const pushUserMessage = (text: string, timestamp: number): void =>
+    push(timestamp, { type: 'user_message', text: text || '[user message]' });
 
   const pushBlocks = (blocks: ContentBlock[], timestamp: number, model: string | undefined): void => {
     for (const block of blocks) {
       if (block.type === 'text' && block.text) {
-        events.push({ id: randomUUID(), timestamp, type: 'assistant_message', text: block.text, model });
+        push(timestamp, { type: 'assistant_message', text: block.text, model });
       }
       if (block.type === 'tool_use' && block.name) {
         const filePath = (block.name === 'Write' || block.name === 'Edit')
           ? (block.input?.file_path as string | undefined)
           : undefined;
-        events.push({ id: randomUUID(), timestamp, type: 'tool_use', toolName: block.name, toolInput: block.input, filePath });
+        push(timestamp, { type: 'tool_use', toolName: block.name, toolInput: block.input, filePath });
       }
       if (block.type === 'tool_result') {
         const resultText = typeof block.content === 'string' ? block.content : block.text;
-        events.push({
-          id: randomUUID(),
-          timestamp,
+        push(timestamp, {
           type: 'tool_result',
           text: resultText ? String(resultText).slice(0, 500) : undefined,
           toolName: block.tool_use_id,
@@ -147,9 +148,7 @@ export function normalizeSessionEvents(rawEvents: StreamJsonEvent[]): SessionEve
 
     // 'result' type — final summary event
     if (raw.type === 'result') {
-      events.push({
-        id: randomUUID(),
-        timestamp: ts,
+      push(ts, {
         type: 'result',
         text: typeof raw.result === 'string' ? raw.result : undefined,
         costUsd: (raw.total_cost_usd as number | undefined) ?? raw.cost_usd,
@@ -160,23 +159,13 @@ export function normalizeSessionEvents(rawEvents: StreamJsonEvent[]): SessionEve
 
     // 'system' type
     if (raw.type === 'system') {
-      events.push({
-        id: randomUUID(),
-        timestamp: ts,
-        type: 'system',
-        text: typeof raw.message === 'string' ? raw.message : JSON.stringify(raw),
-      });
+      push(ts, { type: 'system', text: typeof raw.message === 'string' ? raw.message : JSON.stringify(raw) });
       continue;
     }
 
     // Legacy streaming format: content_block_start with tool_use
     if (raw.type === 'content_block_start' && raw.content_block?.type === 'tool_use') {
-      events.push({
-        id: randomUUID(),
-        timestamp: ts,
-        type: 'tool_use',
-        toolName: raw.content_block.name,
-      });
+      push(ts, { type: 'tool_use', toolName: raw.content_block.name });
       continue;
     }
 
@@ -197,13 +186,7 @@ export function normalizeSessionEvents(rawEvents: StreamJsonEvent[]): SessionEve
       if (Array.isArray(content)) {
         pushBlocks(content, ts, model);
       } else if (typeof content === 'string') {
-        events.push({
-          id: randomUUID(),
-          timestamp: ts,
-          type: 'assistant_message',
-          text: content,
-          model,
-        });
+        push(ts, { type: 'assistant_message', text: content, model });
       }
       noteAssistant(from, str((raw as any).id), usage, (Array.isArray(content) && content.length > 0) || typeof content === 'string', ts, model);
       continue;

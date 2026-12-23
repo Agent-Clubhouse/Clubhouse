@@ -336,16 +336,11 @@ export function extractReadableWindows(
 
 // ── Deduplication & Hysteresis ──────────────────────────────────────────────
 
-export interface QuotaAlertTrackerOptions {
-  nearLimitPercent?: number;
-  hysteresisDropPercent?: number;
-  unknownResetCooldownMs?: number;
-}
+/** A window used less than this has room again. */
+const CLEAR_PERCENT = DEFAULT_QUOTA_ALERT_NEAR_LIMIT_PERCENT - DEFAULT_QUOTA_ALERT_HYSTERESIS_DROP_PERCENT;
 
 interface TrackedAlertEntry {
-  key: string;
   alert: QuotaStallAlert;
-  state: QuotaAlertState;
   resetsAtMs: number | null;
   alertedAt: number;
 }
@@ -365,25 +360,11 @@ export function quotaAlertKey(
  * - Suppresses duplicate alerts for the same state within the same reset window.
  * - Escalates immediately from `near_limit` to `exhausted`.
  * - Re-arms when the reset window rolls over (past reset tolerance) or when usage
- *   drops below `nearLimitPercent - hysteresisDropPercent`.
- * - Suppresses repeats when `resetsAt` is unknown for `unknownResetCooldownMs`.
+ *   drops below `CLEAR_PERCENT`.
+ * - Suppresses repeats when `resetsAt` is unknown for `DEFAULT_QUOTA_ALERT_UNKNOWN_RESET_COOLDOWN_MS`.
  */
 export class QuotaAlertTracker {
   private readonly entries = new Map<string, TrackedAlertEntry>();
-  private readonly nearLimitPercent: number;
-  private readonly clearPercent: number;
-  private readonly unknownResetCooldownMs: number;
-
-  constructor(options: QuotaAlertTrackerOptions = {}) {
-    this.nearLimitPercent = clampThreshold(options.nearLimitPercent, DEFAULT_QUOTA_ALERT_NEAR_LIMIT_PERCENT);
-    const drop = typeof options.hysteresisDropPercent === 'number' && Number.isFinite(options.hysteresisDropPercent) && options.hysteresisDropPercent >= 0
-      ? options.hysteresisDropPercent
-      : DEFAULT_QUOTA_ALERT_HYSTERESIS_DROP_PERCENT;
-    this.clearPercent = Math.max(0, this.nearLimitPercent - drop);
-    this.unknownResetCooldownMs = typeof options.unknownResetCooldownMs === 'number' && Number.isFinite(options.unknownResetCooldownMs) && options.unknownResetCooldownMs >= 0
-      ? options.unknownResetCooldownMs
-      : DEFAULT_QUOTA_ALERT_UNKNOWN_RESET_COOLDOWN_MS;
-  }
 
   /** Read-only check: true when `alert` is not currently deduplicated. */
   wouldEmit(alert: QuotaStallAlert, now: number): boolean {
@@ -396,23 +377,10 @@ export class QuotaAlertTracker {
 
   /** Record a delivered alert. Returns true when it was newly emitted, false when deduplicated. */
   recordAlert(alert: QuotaStallAlert, now: number): boolean {
-    this.prune(now);
+    if (!this.wouldEmit(alert, now)) return false;
     const key = quotaAlertKey(alert.machine.id, alert.agent.id, alert.provider, alert.limitingWindow);
-    const nextResetMs = parseMs(alert.resetsAt);
-    const prev = this.entries.get(key);
-
-    if (prev && !this.shouldEmit(prev, alert.state, nextResetMs, now)) {
-      return false;
-    }
-
     this.entries.delete(key);
-    this.entries.set(key, {
-      key,
-      alert,
-      state: alert.state,
-      resetsAtMs: nextResetMs,
-      alertedAt: now,
-    });
+    this.entries.set(key, { alert, resetsAtMs: parseMs(alert.resetsAt), alertedAt: now });
     while (this.entries.size > QUOTA_ALERT_MAX_TRACKED) {
       const oldest = this.entries.keys().next().value;
       if (oldest === undefined) break;
@@ -431,14 +399,14 @@ export class QuotaAlertTracker {
 
   private shouldEmit(prev: TrackedAlertEntry, nextState: QuotaAlertState, nextResetMs: number | null, now: number): boolean {
     // Escalation from approaching stall to actually stalled always fires.
-    if (prev.state === 'near_limit' && nextState === 'exhausted') return true;
+    if (prev.alert.state === 'near_limit' && nextState === 'exhausted') return true;
     // Prior window already reset.
     if (prev.resetsAtMs !== null && now >= prev.resetsAtMs) return true;
     // Provider reported a new reset window (beyond provider jitter tolerance).
     if (prev.resetsAtMs !== null && nextResetMs !== null && !sameReset(prev.resetsAtMs, nextResetMs)) return true;
     // Same severity with unknown reset time: respect cooldown.
     if (nextResetMs === null && prev.resetsAtMs === null) {
-      return now - prev.alertedAt >= this.unknownResetCooldownMs;
+      return now - prev.alertedAt >= DEFAULT_QUOTA_ALERT_UNKNOWN_RESET_COOLDOWN_MS;
     }
     // Same window and equal or lower severity: suppress.
     return false;
@@ -469,7 +437,7 @@ export class QuotaAlertTracker {
       }
       if (entry.alert.limitingWindow === null) {
         // Re-arm an unknown-window runtime stall only if every readable window is clearly healthy.
-        if (windows.every((w) => !w.limitReached && w.usedPercent < this.clearPercent)) {
+        if (windows.every((w) => !w.limitReached && w.usedPercent < CLEAR_PERCENT)) {
           this.entries.delete(key);
         }
         continue;
@@ -482,7 +450,7 @@ export class QuotaAlertTracker {
         this.entries.delete(key);
         continue;
       }
-      if (reading.usedPercent < this.clearPercent) {
+      if (reading.usedPercent < CLEAR_PERCENT) {
         this.entries.delete(key);
       }
     }
@@ -491,7 +459,7 @@ export class QuotaAlertTracker {
   prune(now: number): void {
     for (const [key, entry] of [...this.entries]) {
       const expiredReset = entry.resetsAtMs !== null && now >= entry.resetsAtMs;
-      const expiredUnknown = entry.resetsAtMs === null && now - entry.alertedAt >= this.unknownResetCooldownMs;
+      const expiredUnknown = entry.resetsAtMs === null && now - entry.alertedAt >= DEFAULT_QUOTA_ALERT_UNKNOWN_RESET_COOLDOWN_MS;
       const tooOld = now - entry.alertedAt >= QUOTA_ALERT_RETENTION_MS;
       if (expiredReset || expiredUnknown || tooOld) this.entries.delete(key);
     }

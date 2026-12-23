@@ -52,17 +52,13 @@ let checkTimer: ReturnType<typeof every> | null = null;
 // Helpers
 // ---------------------------------------------------------------------------
 
-function getCommunityPluginsDir(): string {
-  return path.join(app.getPath('home'), '.clubhouse', 'plugins');
-}
-
 /**
  * Read installed community plugin manifests from disk.
- * Returns a map of pluginId -> { version, pluginPath }.
+ * Returns a map of pluginId -> version.
  */
-async function getInstalledPlugins(): Promise<Map<string, { version: string; name: string; pluginPath: string }>> {
-  const pluginsDir = getCommunityPluginsDir();
-  const installed = new Map<string, { version: string; name: string; pluginPath: string }>();
+async function getInstalledPlugins(): Promise<Map<string, string>> {
+  const pluginsDir = path.join(app.getPath('home'), '.clubhouse', 'plugins');
+  const installed = new Map<string, string>();
 
   if (!await pathExists(pluginsDir)) return installed;
 
@@ -75,13 +71,7 @@ async function getInstalledPlugins(): Promise<Map<string, { version: string; nam
 
     try {
       const raw = JSON.parse(await fsp.readFile(manifestPath, 'utf-8'));
-      if (raw.id && raw.version) {
-        installed.set(raw.id, {
-          version: raw.version,
-          name: raw.name || raw.id,
-          pluginPath: path.join(pluginsDir, entry.name),
-        });
-      }
+      if (raw.id && raw.version) installed.set(raw.id, raw.version);
     } catch {
       // Skip malformed manifests
     }
@@ -155,38 +145,24 @@ async function checkForPluginUpdatesNow(): Promise<CheckAttempt> {
     const incompatibleUpdates: IncompatiblePluginUpdate[] = [];
 
     for (const regPlugin of allPlugins) {
-      const local = installed.get(regPlugin.id);
-      if (!local) continue; // Not installed — skip
+      const currentVersion = installed.get(regPlugin.id);
+      if (currentVersion === undefined) continue; // Not installed — skip
 
       const latestVersion = regPlugin.latest;
-      if (!isNewerVersion(latestVersion, local.version)) continue; // Already up to date
+      if (!isNewerVersion(latestVersion, currentVersion)) continue; // Already up to date
 
       const release = regPlugin.releases[latestVersion];
       if (!release) continue; // No release artifact for latest version
 
+      const update = { pluginId: regPlugin.id, pluginName: regPlugin.name, currentVersion, latestVersion };
       // Guard: skip updates that require an API version the host app doesn't support
       if (!SUPPORTED_PLUGIN_API_VERSIONS.includes(release.api)) {
-        incompatibleUpdates.push({
-          pluginId: regPlugin.id,
-          pluginName: regPlugin.name,
-          currentVersion: local.version,
-          latestVersion,
-          requiredApi: release.api,
-        });
+        incompatibleUpdates.push({ ...update, requiredApi: release.api });
         appLog('marketplace:updates', 'info', `Skipping update for ${regPlugin.id}: requires API ${release.api}, supported: ${SUPPORTED_PLUGIN_API_VERSIONS.join(', ')}`);
         continue;
       }
 
-      updates.push({
-        pluginId: regPlugin.id,
-        pluginName: regPlugin.name,
-        currentVersion: local.version,
-        latestVersion,
-        assetUrl: release.asset,
-        sha256: release.sha256,
-        size: release.size,
-        api: release.api,
-      });
+      updates.push({ ...update, assetUrl: release.asset, sha256: release.sha256, size: release.size, api: release.api });
     }
 
     const checkedAt = new Date().toISOString();

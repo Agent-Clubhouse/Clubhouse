@@ -197,7 +197,7 @@ describe('QuotaAlertTracker deduplication & hysteresis', () => {
   });
 
   it('enforces hysteresis so oscillations near the threshold do not spam, while a clear drop re-arms', () => {
-    const tracker = new QuotaAlertTracker({ nearLimitPercent: 95, hysteresisDropPercent: 5 });
+    const tracker = new QuotaAlertTracker();
     expect(tracker.recordAlert(makeAlert({ usedPercent: 95 }), NOW)).toBe(true);
 
     // Dips to 93% (>= 90% clear threshold): stays armed/suppressed.
@@ -218,7 +218,7 @@ describe('QuotaAlertTracker deduplication & hysteresis', () => {
   });
 
   it('applies unknown-reset cooldown to runtime stalls', () => {
-    const tracker = new QuotaAlertTracker({ unknownResetCooldownMs: DEFAULT_QUOTA_ALERT_UNKNOWN_RESET_COOLDOWN_MS });
+    const tracker = new QuotaAlertTracker();
     const runtimeStall = makeAlert({
       provider: 'copilot-cli',
       state: 'exhausted',

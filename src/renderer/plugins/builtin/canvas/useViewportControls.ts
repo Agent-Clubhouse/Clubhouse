@@ -182,7 +182,7 @@ export function useViewportControls({
         cards: elkCards,
         edges: elkEdges,
         zones: elkZones,
-        options: { algorithm: opts.algorithm, direction: opts.direction, rootId, layoutCenterId: layoutCenterId ?? undefined },
+        options: { algorithm: opts.algorithm, direction: opts.direction, rootId },
       });
 
       const targetMap = new Map(result.nodes.map(n => [n.id, { x: n.x, y: n.y }]));

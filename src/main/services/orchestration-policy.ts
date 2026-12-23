@@ -611,9 +611,7 @@ export async function checkHelperLimitFor(
   orchestratorId: string,
   options: { projectPaths?: string[] } = {},
 ): Promise<HelperLimitCheck> {
-  if (isDispatcherCoordinatorPath(projectPath)) {
-    return checkControllerHelperLimitFor(orchestratorId, projectPath);
-  }
+  if (isDispatcherCoordinatorPath(projectPath)) return checkControllerHelperLimitFor(orchestratorId, projectPath);
   const policy = await getOrchestrationPolicy(projectPath, orchestratorId);
   if (!policy) throw new OrchestratorNotFoundError();
   const globalCap = orchestrationSettings.getGlobalHelperCap();
@@ -650,25 +648,23 @@ export async function checkHelperLimitFor(
 // ── The call gate ───────────────────────────────────────────────────────
 
 /**
- * Refresh the call gate's copy of running agents' configs, and through it their
+ * Keep the call gate's copy of running agents' configs current, and through it their
  * tool lists: an agent whose config couldn't be read at start opens once a read
  * succeeds, and a CLI is told to re-list when that moves its access.
+ * Returns an unsubscribe function.
  */
-function refreshMcpCallers(onlyProject?: string): void {
-  for (const [agentId, { projectPath }] of agentRegistry.getAllRegistrations()) {
-    if (onlyProject !== undefined && !samePath(projectPath, onlyProject)) continue;
-    // Quick callers have no durable record. Their spawn-time kind and scope
-    // survive project storage failures and subsequent recovery unchanged.
-    if (mcpCallerKind(agentId) === 'quick') continue;
-    agentConfig.getDurableConfig(projectPath, agentId, { forLaunch: true }).then((config) => setMcpCaller(agentId, projectPath, config)).catch((err) => {
-      setMcpCallerUnreadable(agentId, projectPath);
-      // telemetry-exempt: logged; unknown saved authority stays closed until a strict refresh succeeds
-      logFailure('core:orchestration', 'Could not update the MCP call gate after a change', err, { agentId });
-    });
-  }
-}
-
-/** Keep the call gate's copy of running agents' configs current. Returns an unsubscribe function. */
 export function watchMcpCallers(): () => void {
-  return agentConfig.onAgentConfigChanged((projectPath) => refreshMcpCallers(projectPath));
+  return agentConfig.onAgentConfigChanged((changedPath) => {
+    for (const [agentId, { projectPath }] of agentRegistry.getAllRegistrations()) {
+      if (!samePath(projectPath, changedPath)) continue;
+      // Quick callers have no durable record. Their spawn-time kind and scope
+      // survive project storage failures and subsequent recovery unchanged.
+      if (mcpCallerKind(agentId) === 'quick') continue;
+      agentConfig.getDurableConfig(projectPath, agentId, { forLaunch: true }).then((config) => setMcpCaller(agentId, projectPath, config)).catch((err) => {
+        setMcpCallerUnreadable(agentId, projectPath);
+        // telemetry-exempt: logged; unknown saved authority stays closed until a strict refresh succeeds
+        logFailure('core:orchestration', 'Could not update the MCP call gate after a change', err, { agentId });
+      });
+    }
+  });
 }

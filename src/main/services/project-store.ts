@@ -24,6 +24,7 @@ import { moveFinishedQuickAgents } from './finished-quick-agents-store';
 import { serialQueue } from '../util/serial-queue';
 import { listenerSet } from '../util/listener-set';
 import { inNamedOrder } from '../../shared/named-order';
+import { isRecord, pickTruthy } from '../../shared/records';
 
 const CURRENT_VERSION = 1;
 
@@ -92,6 +93,9 @@ async function preserveIcon(project: Project): Promise<string | undefined> {
   }
 }
 
+/** What a project keeps when its folder is added again, and what a merged duplicate can fill in. */
+const KEPT_FIELDS = ['displayName', 'color', 'orchestrator'] as const;
+
 /**
  * Stash user-configured project settings (displayName, color, orchestrator)
  * plus the old project ID to a JSON sidecar so they survive a remove → re-add
@@ -99,21 +103,14 @@ async function preserveIcon(project: Project): Promise<string | undefined> {
  * in external settings files (badge-settings, sound-settings).
  */
 async function preserveSettings(project: Project, icon?: string): Promise<void> {
-  const settings: Record<string, string> = {};
   // Always save the project ID so we can migrate ID-keyed overrides on restore
-  settings._previousId = project.id;
-  settings._icon = icon ?? '';
-  if (project.displayName) settings.displayName = project.displayName;
-  if (project.color) settings.color = project.color;
-  if (project.orchestrator) settings.orchestrator = project.orchestrator;
-
-  const hash = pathHash(project.path);
-  const filePath = path.join(await getBaseDir(), `_preserved_${hash}.json`);
+  const settings: PreservedSettings = { _previousId: project.id, _icon: icon ?? '', ...pickTruthy(project, KEPT_FIELDS) };
+  const filePath = path.join(await getBaseDir(), `_preserved_${pathHash(project.path)}.json`);
   assertRemoteManagementAuthority();
   await fsp.writeFile(filePath, JSON.stringify(settings), 'utf-8');
 }
 
-interface PreservedSettings extends Partial<Pick<Project, 'displayName' | 'color' | 'orchestrator'>> {
+interface PreservedSettings extends Partial<Pick<Project, typeof KEPT_FIELDS[number]>> {
   _previousId?: string;
   _icon?: string;
 }
@@ -123,13 +120,11 @@ interface PreservedSettings extends Partial<Pick<Project, 'displayName' | 'color
  * fields plus their exact preserved-image association. Keep the stash until
  * later removal replaces it; a refused add must not consume earlier settings.
  */
-async function restorePreservedSettings(project: Project): Promise<PreservedSettings> {
-  const hash = pathHash(project.path);
-  const filePath = path.join(await getBaseDir(), `_preserved_${hash}.json`);
+async function restorePreservedSettings(projectPath: string): Promise<PreservedSettings> {
+  const filePath = path.join(await getBaseDir(), `_preserved_${pathHash(projectPath)}.json`);
   try {
     if (!await pathExists(filePath)) return {};
-    const data = JSON.parse(await fsp.readFile(filePath, 'utf-8'));
-    return data;
+    return JSON.parse(await fsp.readFile(filePath, 'utf-8'));
   } catch {
     return {};
   }
@@ -194,20 +189,16 @@ const IMPORT_PROVENANCE_FILE = 'project-import-provenance.json';
 const IMPORT_PROVENANCE_MAX = 4096;
 
 function validImportMembership(entry: unknown): entry is RepositoryImportMembership {
-  if (!entry || typeof entry !== 'object') return false;
-  const value = entry as Record<string, unknown>;
-  return typeof value.destination === 'string' && path.isAbsolute(value.destination) && value.destination.length <= 4096
-    && typeof value.importId === 'string' && /^[a-f0-9-]{36}$/.test(value.importId)
-    && typeof value.agentId === 'string' && value.agentId.length > 0 && value.agentId.length <= 200
-    && (value.retiredBy === undefined || (typeof value.retiredBy === 'string' && /^[a-f0-9-]{36}$/.test(value.retiredBy)));
+  return isRecord(entry) && typeof entry.destination === 'string' && path.isAbsolute(entry.destination) && entry.destination.length <= 4096
+    && typeof entry.importId === 'string' && /^[a-f0-9-]{36}$/.test(entry.importId)
+    && typeof entry.agentId === 'string' && entry.agentId.length > 0 && entry.agentId.length <= 200
+    && (entry.retiredBy === undefined || (typeof entry.retiredBy === 'string' && /^[a-f0-9-]{36}$/.test(entry.retiredBy)));
 }
 
 function isValidProject(entry: unknown): entry is Project {
-  if (entry == null || typeof entry !== 'object' || Array.isArray(entry)) return false;
-  const p = entry as Record<string, unknown>;
-  return typeof p.id === 'string' && p.id !== ''
-    && typeof p.name === 'string'
-    && typeof p.path === 'string' && p.path !== '';
+  return isRecord(entry) && typeof entry.id === 'string' && entry.id !== ''
+    && typeof entry.name === 'string'
+    && typeof entry.path === 'string' && entry.path !== '';
 }
 
 interface MigrateResult {
@@ -284,9 +275,6 @@ async function findByCanonicalPath(projects: readonly Project[], dirPath: string
   return undefined;
 }
 
-/** Fields a merged duplicate can fill in on the record that's kept, when the kept one has none. */
-const MERGED_FIELDS = ['displayName', 'color', 'orchestrator'] as const;
-
 /**
  * Fold records for the same folder into the first one (#3236). Agents live in
  * the folder, so both records already share them; the kept record takes any
@@ -305,7 +293,7 @@ function mergeDuplicates(projects: Project[]): { projects: Project[]; merged: Me
       continue;
     }
     const kept = { ...out[at] };
-    for (const field of MERGED_FIELDS) {
+    for (const field of KEPT_FIELDS) {
       if (!kept[field] && p[field]) (kept as Record<string, unknown>)[field] = p[field];
     }
     if (!kept.icon && !kept.emoji) {
@@ -326,18 +314,11 @@ function mergeDuplicates(projects: Project[]): { projects: Project[]; merged: Me
  * registry. Malformed individual entries are dropped; valid ones are kept.
  */
 function migrate(raw: unknown): MigrateResult {
-  let entries: unknown[];
+  // v0 was a bare array. A future version we don't fully understand keeps its projects array too.
+  const source: Record<string, unknown> = Array.isArray(raw) ? { projects: raw } : isRecord(raw) ? raw : {};
+  if (!Array.isArray(source.projects)) throw new InvalidStoreError('Unrecognised project store shape');
 
-  if (Array.isArray(raw)) {
-    // v0: bare array (pre-versioning)
-    entries = raw;
-  } else if (raw != null && typeof raw === 'object' && Array.isArray((raw as Record<string, unknown>).projects)) {
-    // v1, or a future version we don't fully understand — preserve its projects array
-    entries = (raw as Record<string, unknown>).projects as unknown[];
-  } else {
-    throw new InvalidStoreError('Unrecognised project store shape');
-  }
-
+  const entries: unknown[] = source.projects;
   const valid = entries.filter(isValidProject);
   const dropped = entries.length - valid.length;
   if (dropped > 0 && valid.length === 0) {
@@ -345,7 +326,6 @@ function migrate(raw: unknown): MigrateResult {
     throw new InvalidStoreError(`All ${dropped} project entries are malformed`);
   }
   const { projects, merged } = mergeDuplicates(valid);
-  const source = !Array.isArray(raw) ? raw as Record<string, unknown> : {};
   if (source.repositoryImports !== undefined && (!Array.isArray(source.repositoryImports) || source.repositoryImports.length > REPOSITORY_IMPORT_MAX
     || !source.repositoryImports.every(validImportMembership))) throw new InvalidStoreError('Invalid repository import membership');
   return {
@@ -599,20 +579,15 @@ async function loadStore(forChange: boolean): Promise<ProjectStoreV1> {
   return store;
 }
 
-async function writeStore(
-  store: ProjectStoreV1,
-  beforeCommit?: () => void,
-  options?: { retirement?: boolean },
-): Promise<void> {
-  return registryMutation(() => writeStoreInner(store, beforeCommit, options));
+function writeStore(...args: Parameters<typeof writeStoreInner>): Promise<void> {
+  return registryMutation(() => writeStoreInner(...args));
 }
 async function writeStoreInner(
   store: ProjectStoreV1,
   beforeCommit?: () => void,
-  options?: { retirement?: boolean },
+  { retirement = false }: { retirement?: boolean } = {},
 ): Promise<void> {
   const remote = captureRemoteManagementAuthority();
-  const retirement = options?.retirement === true;
   const original = beforeCommit;
   if (remote) beforeCommit = () => { original?.(); remote(); };
   beforeCommit?.();
@@ -1054,11 +1029,9 @@ async function newProject(dirPath: string): Promise<Project> {
   const id = `proj_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const project: Project = { id, name, path: dirPath };
 
-  // Restore preserved settings (displayName, color, orchestrator) from a previous session
-  const restoredSettings = await restorePreservedSettings(project);
-  if (restoredSettings.displayName) project.displayName = restoredSettings.displayName;
-  if (restoredSettings.color) project.color = restoredSettings.color;
-  if (restoredSettings.orchestrator) project.orchestrator = restoredSettings.orchestrator;
+  // Restore preserved settings from a previous session
+  const restoredSettings = await restorePreservedSettings(dirPath);
+  Object.assign(project, pickTruthy(restoredSettings, KEPT_FIELDS));
 
   // Migrate ID-keyed overrides in external settings files (badge, sound)
   if (restoredSettings._previousId) {

@@ -373,7 +373,7 @@ describe('quota-stall-monitor (local detection, deduplication, coalescing, unkno
       });
     };
 
-    startQuotaStallMonitor({ coalesceMs: 100, nearLimitPercent: 95, hysteresisDropPercent: 5 });
+    startQuotaStallMonitor({ coalesceMs: 100 });
 
     // Initial crossing -> alerts.
     setPct(96);

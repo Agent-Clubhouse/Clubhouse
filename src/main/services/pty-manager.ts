@@ -34,13 +34,7 @@ const API_KEY_ENV_PATTERN = /^(ANTHROPIC_API_KEY|OPENAI_API_KEY|GOOGLE_API_KEY|A
 
 /** Strip API key environment variables from an env object. */
 function stripApiKeyEnvVars(env: Record<string, string>): Record<string, string> {
-  const filtered: Record<string, string> = {};
-  for (const [key, value] of Object.entries(env)) {
-    if (!API_KEY_ENV_PATTERN.test(key)) {
-      filtered[key] = value;
-    }
-  }
-  return filtered;
+  return Object.fromEntries(Object.entries(env).filter(([key]) => !API_KEY_ENV_PATTERN.test(key)));
 }
 
 /** Monotonically increasing counter to detect stale session handlers. */
@@ -94,7 +88,7 @@ interface ManagedSession {
   outputSeq: number;
   /**
    * PTY size changes keyed by the output seq they took effect at, oldest
-   * first.  Entries before the buffer head are pruned except the last one,
+   * first; the last one is the current size.  Entries before the buffer head are pruned except the last one,
    * which gives the size the kept history starts at.
    */
   sizeLog: Array<{ seq: number; cols: number; rows: number }>;
@@ -104,17 +98,13 @@ interface ManagedSession {
   headInputModes: PtyInputModeTracker;
   /** Last few evicted chars, so a toggle split across chunks is still seen. */
   evictedTail: string;
-  /** Current PTY size, to skip resizes that change nothing. */
-  cols: number;
-  rows: number;
   /** UTF-16 code units evicted from the head of the buffer so far. */
   evictedChars: number;
   pendingCommand?: string;
   /** Present only for a plain shell terminal owned by this PTY manager. */
   shellCwd?: string;
-  eofTimer?: ReturnType<typeof setTimeout>;
-  termTimer?: ReturnType<typeof setTimeout>;
-  killTimer?: ReturnType<typeof setTimeout>;
+  /** The later steps of a graceful kill: end of input, SIGTERM, then a kill. */
+  killTimers: Array<ReturnType<typeof setTimeout>>;
   requireObservedExit?: boolean;
   /** Invoked by endSession, on whichever path ends the run. */
   onExitCallback?: AgentExitCallback;
@@ -131,7 +121,7 @@ const SPAWN_ROWS = 30;
 
 /**
  * Sensitive directory prefixes that should never be used as a PTY cwd.
- * Checked against the resolved real path (symlinks and ".." already resolved).
+ * Checked without case against the resolved real path (symlinks and ".." already resolved).
  */
 const SENSITIVE_PREFIXES_UNIX = [
   '/etc',
@@ -143,10 +133,7 @@ const SENSITIVE_PREFIXES_UNIX = [
   '/System',
   '/Library',
 ];
-const SENSITIVE_PREFIXES_WIN = [
-  'C:\\Windows',
-  'C:\\WINDOWS',
-];
+const SENSITIVE_PREFIXES_WIN = ['C:\\Windows'];
 
 /**
  * Validate that a directory path is safe to use as a PTY working directory.
@@ -159,14 +146,9 @@ export async function validateSpawnCwd(cwd: string): Promise<string> {
   }
 
   let realCwd: string;
-  try {
-    realCwd = await fsp.realpath(cwd);
-  } catch {
-    throw tagError(new Error(`PTY cwd does not exist or is not accessible: ${cwd}`), 'cwd_invalid');
-  }
-
   let stat: fs.Stats;
   try {
+    realCwd = await fsp.realpath(cwd);
     stat = await fsp.stat(realCwd);
   } catch {
     throw tagError(new Error(`PTY cwd does not exist or is not accessible: ${cwd}`), 'cwd_invalid');
@@ -318,9 +300,8 @@ function createSession(process: pty.IPty, agentId: string, pendingCommand?: stri
     headAltScreen: false,
     headInputModes: new PtyInputModeTracker(),
     evictedTail: '',
-    cols: SPAWN_COLS,
-    rows: SPAWN_ROWS,
     evictedChars: 0,
+    killTimers: [],
     pendingCommand,
   };
 }
@@ -539,19 +520,13 @@ export function hasPendingCommand(agentId: string): boolean {
   return !!session && !session.killing && !!session.pendingCommand;
 }
 
-function clearKillTimers(session: ManagedSession): void {
-  clearTimeout(session.eofTimer);
-  clearTimeout(session.termTimer);
-  clearTimeout(session.killTimer);
-}
-
 function cleanupSession(agentId: string): void {
   terminalPromptState.clear(agentId);
   headlessTerminal.dispose(agentId);
   const session = sessions.get(agentId);
   if (session) {
     session.logRedactor.endRun();
-    clearKillTimers(session);
+    session.killTimers.forEach(clearTimeout);
   }
   sessions.delete(agentId);
   renderDiag.forget(agentId);
@@ -623,37 +598,27 @@ export async function spawn(agentId: string, cwd: string, binary: string, args: 
 
   const isWin = process.platform === 'win32';
 
-  const baseEnv = unresolvedEnv ?? getShellEnvironment();
-  const spawnEnv = cleanSpawnEnv(
-    extraEnv
-      ? { ...baseEnv, ...extraEnv }
-      : { ...baseEnv },
-  );
+  const spawnEnv = cleanSpawnEnv({ ...(unresolvedEnv ?? getShellEnvironment()), ...extraEnv });
 
   let proc: pty.IPty;
-  let pendingCommand: string | undefined;
+  let pendingCommand: string;
 
   try {
-    if (isWin) {
-      // On Windows, spawn cmd.exe interactively and use the pendingCommand
-      // mechanism (like macOS/Linux) to write the command on first resize.
-      // This avoids cmd.exe /c argument-quoting issues that cause the mission
-      // text to be mangled or lost when passed directly in the args array.
-      const shellCmd = buildWindowsCmdLine(binary, args);
-      pendingCommand = commandPrefix ? `${validateCommandPrefix(commandPrefix)} & ${shellCmd}` : shellCmd;
+    // On Windows, spawn cmd.exe interactively and use the pendingCommand
+    // mechanism (like macOS/Linux) to write the command on first resize.
+    // This avoids cmd.exe /c argument-quoting issues that cause the mission
+    // text to be mangled or lost when passed directly in the args array.
+    const shellCmd = isWin
+      ? buildWindowsCmdLine(binary, args)
+      : `exec ${[binary, ...args].map(a => `'${a.replace(/'/g, "'\\''")}'`).join(' ')}`;
+    pendingCommand = commandPrefix
+      ? `${validateCommandPrefix(commandPrefix)} ${isWin ? '&' : '&&'} ${shellCmd}`
+      : shellCmd;
 
-      managed?.beforeCreate();
-      proc = createPty('cmd.exe', ['/v:off'], cwd, spawnEnv);
-    } else {
-      const shellCmd = [binary, ...args].map(a => `'${a.replace(/'/g, "'\\''")}'`).join(' ');
-      const shell = process.env.SHELL || '/bin/zsh';
-      pendingCommand = commandPrefix
-        ? `${validateCommandPrefix(commandPrefix)} && exec ${shellCmd}`
-        : `exec ${shellCmd}`;
-
-      managed?.beforeCreate();
-      proc = createPty(shell, ['-il'], cwd, spawnEnv);
-    }
+    managed?.beforeCreate();
+    proc = isWin
+      ? createPty('cmd.exe', ['/v:off'], cwd, spawnEnv)
+      : createPty(process.env.SHELL || '/bin/zsh', ['-il'], cwd, spawnEnv);
   } catch (err) {
     reportSpawnFailure(err, 'Failed to spawn PTY process', { agentId, binary: binaryName(binary), cwd }, logRedactor);
     throw err;
@@ -845,11 +810,10 @@ export function writeBinary(agentId: string, data: string): void {
   session.process.write(Buffer.from(data, 'latin1'));
 }
 
-/** Record a PTY size change at the current output position. */
+/** Record a real PTY size change at the current output position. */
 function logSize(session: ManagedSession, cols: number, rows: number): void {
   const log = session.sizeLog;
   const last = log[log.length - 1]!;
-  if (last.cols === cols && last.rows === rows) return;
   if (last.seq === session.outputSeq) {
     // No output since the last change, so nothing was drawn at that size.
     if (log.length === 1) {
@@ -865,13 +829,13 @@ function logSize(session: ManagedSession, cols: number, rows: number): void {
 
 export function resize(agentId: string, cols: number, rows: number): void {
   const session = sessions.get(agentId);
+  if (!session) return;
   // Before the same-size check, so repeated requests are counted.
-  if (session) renderDiag.recordResize(agentId, cols, rows);
-  if (session && (session.cols !== cols || session.rows !== rows)) {
+  renderDiag.recordResize(agentId, cols, rows);
+  const current = currentSize(session);
+  if (current.cols !== cols || current.rows !== rows) {
     // Every real change makes the child repaint (SIGWINCH, or a ConPTY
     // reflow), so same-size requests from extra fits stop here (#2322).
-    session.cols = cols;
-    session.rows = rows;
     logSize(session, cols, rows);
     session.process.resize(cols, rows);
     if (annexEventBus.isActive() || agentRegistry.get(agentId)?.runtime === 'pty') {
@@ -883,9 +847,7 @@ export function resize(agentId: string, cols: number, rows: number): void {
     broadcastToAllWindows(IPC.PTY.RESIZED, agentId, cols, rows);
   }
   // If there's a pending command, the terminal just sent its real size — fire it now.
-  if (session) {
-    flushPendingCommand(session);
-  }
+  flushPendingCommand(session);
 }
 
 export function gracefulKill(agentId: string, exitCommand: string = '/exit\r'): void {
@@ -908,27 +870,20 @@ export function gracefulKill(agentId: string, exitCommand: string = '/exit\r'): 
   }
 
   const proc = session.process;
-  // Each timer checks this is still the session, in case a new spawn replaced it.
-  const isCurrent = () => sessions.get(agentId) === session;
+  const later = (delayMs: number, stage: 'eof' | 'sigterm' | 'sigkill', act: () => void) => setTimeout(() => {
+    // A new spawn may have replaced the session.
+    if (sessions.get(agentId) !== session) return;
+    agentKillStage(agentId, stage);
+    act();
+  }, delayMs);
 
   // Clear any existing kill timers from a prior rapid kill call
-  clearKillTimers(session);
-
-  session.eofTimer = setTimeout(() => {
-    if (!isCurrent()) return;
-    agentKillStage(agentId, 'eof');
+  session.killTimers.forEach(clearTimeout);
+  session.killTimers = [later(3000, 'eof', () => {
     try { proc.write('\x04'); } catch { /* dead */ }
-  }, 3000);
-
-  session.termTimer = setTimeout(() => {
-    if (!isCurrent()) return;
-    agentKillStage(agentId, 'sigterm');
+  }), later(6000, 'sigterm', () => {
     try { proc.kill('SIGTERM'); } catch { /* dead */ }
-  }, 6000);
-
-  session.killTimer = setTimeout(() => {
-    if (!isCurrent()) return;
-    agentKillStage(agentId, 'sigkill');
+  }), later(9000, 'sigkill', () => {
     try { proc.kill(); } catch (error) {
       // A failed signal is not an exit. Keep the process tracked so strict
       // callers time out instead of acknowledging/deleting a live runtime.
@@ -938,7 +893,7 @@ export function gracefulKill(agentId: string, exitCommand: string = '/exit\r'): 
     }
     if (session.requireObservedExit) return;
     endSession(agentId, session, { code: 1, buffer: '', killed: true, tail: '' });
-  }, 9000);
+  })];
 }
 
 export function kill(agentId: string): void {
