@@ -11,6 +11,7 @@ import type { PluginRegistryEntry } from '../../../../shared/plugin-types';
 
 vi.mock('../../plugin-loader', () => ({
   activatePlugin: vi.fn(async () => {}),
+  answerByTurningOn: vi.fn(async () => {}),
   deactivatePlugin: vi.fn(async () => {}),
   refreshCommunityPlugins: vi.fn(async () => ({ discovered: [], refreshed: [], activated: [], incompatible: [] })),
 }));
