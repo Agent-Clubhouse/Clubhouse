@@ -43,6 +43,7 @@ import * as path from 'path';
 import { createHash, randomUUID } from 'crypto';
 import { app } from 'electron';
 import { ANTIGRAVITY_GLOBAL_PATHS } from '../../../shared/providers/antigravity';
+import { keyedSerialQueue } from '../../util/serial-queue';
 import { memberOf, parseJsonc, type JsoncNode } from './profile-reads';
 
 /** Why an edit refused; every code means "do not launch with this config". */
@@ -135,21 +136,8 @@ function isFileReceipt(v: unknown): v is FileReceipt {
     && (p.verified === undefined || typeof p.verified === 'boolean');
 }
 
-/** Runs work one at a time per key, in this process. */
-function keyedLock(): <T>(key: string, fn: () => Promise<T>) => Promise<T> {
-  const locks = new Map<string, Promise<unknown>>();
-  return (key, fn) => {
-    const prev = locks.get(key) ?? Promise.resolve();
-    const next = prev.then(fn, fn);
-    const tail = next.then(() => {}, () => {});
-    locks.set(key, tail);
-    void tail.then(() => { if (locks.get(key) === tail) locks.delete(key); });
-    return next;
-  };
-}
-
 /** One chain per store file, so concurrent edits of different workspace files never lose each other's entries. */
-const withStoreLock = keyedLock();
+const withStoreLock = keyedSerialQueue();
 
 /**
  * A JSON map in one owner-only file, replaced atomically (written, synced,
@@ -492,7 +480,7 @@ async function swapFile(
 }
 
 /** Serialize Clubhouse's own edits of the same file inside this process. */
-const withFileLock = keyedLock();
+const withFileLock = keyedSerialQueue();
 
 /**
  * The committed receipt, after settling a pending record a crash left. A

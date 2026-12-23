@@ -37,6 +37,7 @@ import { app } from 'electron';
 import { orIfMissing } from '../../util/missing-file';
 import type { DurableCommit, QueueStateData } from '../../../shared/chat';
 import { errorText } from '../../../shared/error-text';
+import { keyedSerialQueue } from '../../util/serial-queue';
 
 export interface DeliveryUnknownRecord {
   messageId: string;
@@ -130,14 +131,7 @@ async function readLedger(file: string, io: LedgerIo): Promise<Ledger> {
 }
 
 /** One write at a time per ledger file, so two marks can't drop each other. */
-const chains = new Map<string, Promise<unknown>>();
-function serialized<T>(file: string, task: () => Promise<T>): Promise<T> {
-  const next = (chains.get(file) ?? Promise.resolve()).then(task, task);
-  const settled = next.catch((): undefined => undefined);
-  chains.set(file, settled);
-  void settled.then(() => { if (chains.get(file) === settled) chains.delete(file); });
-  return next;
-}
+const serialized = keyedSerialQueue();
 
 /**
  * Marks `messageIds` delivery-unknown, durably. Resolves with the commit once

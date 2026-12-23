@@ -37,6 +37,7 @@ import * as path from 'path';
 import { randomUUID } from 'crypto';
 import type { ChangeStatus, ChangedFile, RevertResult } from '../../../shared/chat-checkpoints';
 import { errorText } from '../../../shared/error-text';
+import { keyedSerialQueue } from '../../util/serial-queue';
 import { cleanInheritedEnv, cleanSpawnEnv } from '../../util/shell';
 import {
   MAX_SESSION_CONFIG_BYTES,
@@ -286,13 +287,7 @@ function tempIndexPath(): string {
 }
 
 /** Serialize git work per repository so checkpoints and reverts never interleave. */
-const repoChains = new Map<string, Promise<unknown>>();
-function inRepo<T>(root: string, fn: () => Promise<T>): Promise<T> {
-  const prev = repoChains.get(root) ?? Promise.resolve();
-  const next = prev.catch((): void => undefined).then(fn);
-  repoChains.set(root, next);
-  return next;
-}
+const inRepo = keyedSerialQueue();
 
 /** Top of the work tree containing `cwd`, or undefined outside one. */
 export async function repoRoot(cwd: string): Promise<string | undefined> {

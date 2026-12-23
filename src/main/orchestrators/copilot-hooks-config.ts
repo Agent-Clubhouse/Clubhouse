@@ -5,6 +5,7 @@ import { isCopilotHooksDocument, isCopilotClubhouseHookEntry, hasUnrecognizedCop
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { appLog } from '../services/log-service';
+import { keyedSerialQueue } from '../util/serial-queue';
 import { errorText } from '../../shared/error-text';
 
 /** Where a moved legacy permissions file goes. Not `.json`, so Copilot doesn't read it. */
@@ -33,16 +34,13 @@ function isLegacyVersionOnlyDocument(value: unknown): boolean {
     && Object.keys(value).length === 1 && (value as Record<string, unknown>).version === 1;
 }
 
-const reading = new Map<string, Promise<Record<string, unknown> | null>>();
+const reading = keyedSerialQueue();
 
 /** Serialize reads as well as recovery so no start observes a partial repair. */
 export function readCopilotHooksConfig(cwd: string): Promise<Record<string, unknown> | null> {
   const file = path.join(cwd, '.github', 'hooks', 'hooks.json');
   const key = process.platform === 'win32' ? path.win32.resolve(file).toLowerCase() : path.resolve(file);
-  const previous = reading.get(key) ?? Promise.resolve();
-  const work = previous.then(() => readCopilotHooksConfigUnlocked(file), () => readCopilotHooksConfigUnlocked(file));
-  reading.set(key, work);
-  return work.finally(() => { if (reading.get(key) === work) reading.delete(key); });
+  return reading(key, () => readCopilotHooksConfigUnlocked(file));
 }
 
 /** Read the one hook document Clubhouse manages, without modifying ambiguous files. */
