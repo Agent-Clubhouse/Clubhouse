@@ -27,10 +27,7 @@ export function panelGeometry(available: number, preferred: number) {
 const focusable = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"]), [contenteditable="true"]';
 
 /** Stable chat position: opening, resizing or expanding never unmounts the composer. */
-export function AgentPanelShell({ scope, children, pluginSlot, renderSurface }: {
-  scope: AgentPanelScope | null; children: ReactNode; pluginSlot?: ReactNode;
-  renderSurface?: (surface: PanelSurface, scope: AgentPanelScope) => ReactNode;
-}) {
+export function AgentPanelShell({ scope, children }: { scope: AgentPanelScope | null; children: ReactNode }) {
   useAgentPanelEditBridge(scope);
   useAgentPanelMcpSync(scope);
   const projectId = useProjectStore(s => s.activeProjectId);
@@ -39,7 +36,6 @@ export function AgentPanelShell({ scope, children, pluginSlot, renderSurface }: 
   const panel = useRef<HTMLElement>(null);
   const sheetToken = useRef<symbol | null>(null);
   const [available, setAvailable] = useState(0);
-  const [mountedSurfaces, setMountedSurfaces] = useState<{ key: string; scope: AgentPanelScope; surface: PanelSurface }[]>([]);
   const key = scope ? panelScopeKey(scope) : null;
   const savedState = useAgentPanelStore(s => key ? s.panels[key] ?? DEFAULT_PANEL : DEFAULT_PANEL);
   // Clamp during render as well as in the store: persisted/queued state must never mount a forbidden surface.
@@ -70,11 +66,6 @@ export function AgentPanelShell({ scope, children, pluginSlot, renderSurface }: 
   const closeRef = useRef(close);
   closeRef.current = close;
 
-  useLayoutEffect(() => {
-    if (!scope || !key || !visible || !renderSurface || state.surface.startsWith('plugin:')) return;
-    setMountedSurfaces(current => current.some(entry => entry.key === key && entry.surface === state.surface)
-      ? current : [...current, { key, scope, surface: state.surface }]);
-  }, [scope, key, visible, state.surface, renderSurface]);
   // Mounting a Terminal spawns its shells and mounting the Browser loads its pages, so wait until
   // the surface is shown for this scope. It then stays mounted until the scope changes.
   const [visited, setVisited] = useState<{ key: string | null; surfaces: readonly PanelSurface[] }>({ key: null, surfaces: [] });
@@ -227,18 +218,15 @@ export function AgentPanelShell({ scope, children, pluginSlot, renderSurface }: 
       </div>}
       <div id="agent-panel-inner-content" role={tabs?.activeTab ? 'tabpanel' : undefined} aria-labelledby={tabs?.activeTab ? `agent-panel-tab-${tabs.activeTab}` : undefined} className="flex-1 min-h-0 overflow-auto" data-testid={`agent-panel-surface-${state.surface}`}>
         {pluginTab && <LegacyPluginSurface key={`${key}:${pluginTab.id}`} tab={pluginTab} />}
-        {renderSurface ? mountedSurfaces.filter(entry => panelSurfaceAllowed(scope, entry.surface)).map(entry => <div key={`${entry.key}:${entry.surface}`}
-          hidden={entry.key !== key || entry.surface !== state.surface} inert={entry.key !== key || entry.surface !== state.surface ? true : undefined} className="h-full">
-          {renderSurface(entry.surface, entry.scope)}
-        </div>) : scope ? <>
+        {scope && <>
           {panelSurfaceAllowed(scope, 'files') && <div hidden={state.surface !== 'files'} inert={state.surface !== 'files' ? true : undefined} className="h-full"><AgentPanelFilesSurface key={`files:${key}`} scope={scope} /></div>}
           {panelSurfaceAllowed(scope, 'changes') && <div hidden={state.surface !== 'changes'} inert={state.surface !== 'changes' ? true : undefined} className="h-full"><AgentPanelChangesSurface key={`changes:${key}`} scope={scope} /></div>}
           <div hidden={state.surface !== 'artifacts'} inert={state.surface !== 'artifacts' ? true : undefined} className="h-full"><AgentPanelArtifactsSurface key={`artifacts:${key}`} scope={scope} active={visible && state.surface === 'artifacts'} /></div>
           {panelSurfaceAllowed(scope, 'terminal') && hasShown('terminal') && <div hidden={state.surface !== 'terminal'} className="h-full"><AgentPanelTerminalSurface key={`terminal:${key}`} scope={scope} /></div>}
           {(hasShown('browser') || !!liveBrowserTabs?.length) && <div hidden={state.surface !== 'browser'} className="h-full"><AgentPanelBrowserSurface key={`browser:${key}`} scope={scope} allowedTabIds={hasShown('browser') ? undefined : liveBrowserTabs} /></div>}
-        </> : null}
+        </>}
       </div>
     </section>
-    {scope && <AgentPanelRail state={state} allowedSurfaces={scope.allowedSurfaces} pluginTabs={pluginTabs} pluginSlot={pluginSlot} onToggle={surface => useAgentPanelStore.getState().toggle(scope, surface)} />}
+    {scope && <AgentPanelRail state={state} allowedSurfaces={scope.allowedSurfaces} pluginTabs={pluginTabs} onToggle={surface => useAgentPanelStore.getState().toggle(scope, surface)} />}
   </div>;
 }
