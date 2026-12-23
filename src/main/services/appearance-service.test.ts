@@ -24,7 +24,6 @@ vi.mock('./agent-config', () => ({
   listDurable: vi.fn(async (projectPath: string) => agents[projectPath] ?? []),
   updateDurable: vi.fn(async () => undefined),
   writeAgentIconFile: vi.fn(async (id: string, _bytes: Uint8Array, extension: string) => `${id}.hash.${extension}`),
-  removeAgentIconFile: vi.fn(async () => undefined),
 }));
 
 let dispatcherState = { enabled: true, path: '/dispatcher' as string | null };
@@ -144,8 +143,6 @@ describe('updateAgentAppearance', () => {
   it('changes an agent\'s color and emoji, itself by default', async () => {
     const result = await updateAgentAppearance(SELF, undefined, { color: 'teal', emoji: '🦊' });
     expect(agentConfig.updateDurable).toHaveBeenCalledWith('/one', 'a1', { color: 'teal', emoji: '🦊' });
-    // Native metadata publication owns cleanup after the durable commit.
-    expect(agentConfig.removeAgentIconFile).not.toHaveBeenCalled();
     expect(result.id).toBe('a1');
   });
 
@@ -153,13 +150,11 @@ describe('updateAgentAppearance', () => {
     await updateAgentAppearance(SELF, undefined, { imagePath: await fileWith('i.png', PNG) });
     expect(agentConfig.writeAgentIconFile).toHaveBeenCalledWith('a1', expect.anything(), 'png');
     expect(agentConfig.updateDurable).toHaveBeenCalledWith('/one', 'a1', { icon: 'a1.hash.png', emoji: null });
-    expect(agentConfig.removeAgentIconFile).not.toHaveBeenCalled();
   });
 
   it('removes the image and the emoji with empty strings', async () => {
     await updateAgentAppearance(SELF, undefined, { emoji: '', imagePath: '' });
     expect(agentConfig.updateDurable).toHaveBeenCalledWith('/one', 'a1', { emoji: null, icon: null });
-    expect(agentConfig.removeAgentIconFile).not.toHaveBeenCalled();
   });
 
   it('never renames: a name in the updates isn\'t written', async () => {

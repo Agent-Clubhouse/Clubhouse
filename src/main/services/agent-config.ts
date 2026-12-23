@@ -76,7 +76,7 @@ import { projectIdentity, reassignForeignAgentIds, syncAgentIdClaims, copyIconsF
 import { clubhouseDir, isInsideDispatcherHelpersDir, resolveAgentWorktreePath, agentsDir, type WorktreePlan, assertControllerHelperStore, planControllerHelperWorktree, planDurableWorktree } from './agent-worktree-plan';
 export { resolveAgentWorktreePath, branchFromProblem } from './agent-worktree-plan';
 export { projectKey, isSameProject } from './agent-ids';
-export { readAgentIconData, agentIconFilePath, writeAgentIconFile, removeAgentIconFile } from './agent-icon-files';
+export { readAgentIconData, agentIconFilePath, writeAgentIconFile } from './agent-icon-files';
 export { ensureGitignore } from './project-gitignore';
 export { withDurableCreationGit, durableCreationPrecondition } from './agent-git';
 export { AgentNotFoundError, ManagedAgentClubhouseFeaturesError };
