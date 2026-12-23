@@ -51,8 +51,6 @@ import { answerWith, refuse, whileAuthorized } from './annex-parity-access';
 import { bodyFields, invalidBody, invalidId } from './annex-parity-input';
 import type { ParityReply } from './annex-parity-routes';
 
-export type DispatcherParityReply = ParityReply;
-
 export interface AnnexDispatcherParityHostDeps {
   listConnectableAgents: () => Promise<ConnectableAgent[]>;
   readAgentCardView: (agentId: string) => Promise<AgentCardView | null>;

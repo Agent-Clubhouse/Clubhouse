@@ -56,6 +56,12 @@ export interface ParityWrites extends ParityReads {
   afterCommit?: string;
 }
 
+/** The query parameters a read takes, each at most once. Any other is refused. */
+export interface StrictQuery {
+  required: readonly string[];
+  optional?: readonly string[];
+}
+
 type Handler<Ctx> = ((ctx: Ctx, match: RegExpMatchArray) => Promise<void>) & { privateRead?: true };
 
 export function createParityRoutes<Ctx extends ParityContext>(deps: ParityRouteDeps) {
@@ -105,14 +111,32 @@ export function createParityRoutes<Ctx extends ParityContext>(deps: ParityRouteD
   }
   const handler = (family: ParityReads, run: (ctx: Ctx, match: RegExpMatchArray) => Promise<void>): Handler<Ctx> => family.guarded === false ? run : Object.assign(run, { privateRead: true as const });
 
+  /** Routes that only read, from the path and query. */
+  const reads = <Reply extends ParityReply>(family: ParityReads) => (run: (ctx: Ctx, match: RegExpMatchArray, authorized: () => boolean) => Promise<Reply>, errorCode: string) =>
+    handler(family, (ctx, match) => answer(ctx, family, errorCode, null, authorized => run(ctx, match, authorized)));
+  /** Routes with a body. */
+  const writes = <Reply extends ParityReply>(family: ParityWrites) => (run: (ctx: Ctx, match: RegExpMatchArray, body: unknown, authorized: () => boolean) => Promise<Reply>, errorCode: string, maxBytes = family.maxBytes) =>
+    handler(family, (ctx, match) => answer(ctx, { asCaller: true, ...family }, errorCode, maxBytes, (authorized, body) => run(ctx, match, body, authorized)));
+
   return {
-    /** Routes that only read, from the path and query. */
-    reads: <Reply extends ParityReply>(family: ParityReads) => (run: (ctx: Ctx, match: RegExpMatchArray, authorized: () => boolean) => Promise<Reply>, errorCode: string) =>
-      handler(family, (ctx, match) => answer(ctx, family, errorCode, null, authorized => run(ctx, match, authorized))),
-    /** Routes with a body. */
-    writes: <Reply extends ParityReply>(family: ParityWrites) => (run: (ctx: Ctx, match: RegExpMatchArray, body: unknown, authorized: () => boolean) => Promise<Reply>, errorCode: string, maxBytes = family.maxBytes) =>
-      handler(family, (ctx, match) => answer(ctx, { asCaller: true, ...family }, errorCode, maxBytes, (authorized, body) => run(ctx, match, body, authorized))),
+    reads, writes,
+    /** `reads` for a family that asks one host, so a row of the route table can say what it asks. */
+    hostReads: <Host>(host: () => Host, family: ParityReads) => (
+      run: (host: Host, authorized: () => boolean, match: RegExpMatchArray, query: URLSearchParams) => Promise<ParityReply>, errorCode: string, strict?: StrictQuery,
+    ) => reads(family)(async (ctx, match, authorized) => {
+      const query = new URL(ctx.url, 'http://localhost').searchParams;
+      return strict && !takes(strict, query) ? { status: 400, body: { error: 'invalid_query' } } : run(host(), authorized, match, query);
+    }, errorCode),
+    /** `writes` for a family that asks one host. */
+    hostWrites: <Host>(host: () => Host, family: ParityWrites) => (
+      run: (host: Host, body: unknown, authorized: () => boolean, match: RegExpMatchArray, ctx: Ctx) => Promise<ParityReply>, errorCode: string, maxBytes?: number,
+    ) => writes(family)((ctx, match, body, authorized) => run(host(), body, authorized, match, ctx), errorCode, maxBytes),
   };
+}
+
+function takes({ required, optional = [] }: StrictQuery, query: URLSearchParams): boolean {
+  return [...query.keys()].every(key => required.includes(key) || optional.includes(key))
+    && required.every(key => query.getAll(key).length === 1) && optional.every(key => query.getAll(key).length <= 1);
 }
 
 function parse(bytes: Buffer, mode: ParityWrites['body']): unknown {

@@ -68,8 +68,6 @@ import type { ParityReply } from './annex-parity-routes';
 
 export { TELEMETRY_PARITY_SAVE_AZURE_MAX_BYTES, TELEMETRY_PARITY_SAVE_OTLP_MAX_BYTES };
 
-export type TelemetryParityReply = ParityReply;
-
 export const TELEMETRY_PARITY_WRITE_MAX_BYTES = 16 * 1024;
 /** Mirrors PREVIEW_CAPACITY in telemetry/preview-tee.ts without statically importing telemetry runtime modules. */
 export const MAX_TELEMETRY_PREVIEW_ITEMS = 200;

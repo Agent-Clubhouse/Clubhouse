@@ -53,8 +53,6 @@ import { answerWith, changing, refuse, whileAuthorized, type ParityAccess } from
 import { bodyFields, cappedOk, countFrom, emptyBody, idFrom, invalidBody, invalidQuery, pageFrom, pageOf, queryValues } from './annex-parity-input';
 import type { ParityReply } from './annex-parity-routes';
 
-export type GroupParityReply = ParityReply;
-
 export type GroupParityRuntimeHandle = import('./deliver-to-agent').DeliveryRuntime;
 
 const DEFAULT_PASTE_SUBMIT_TIMING: PasteSubmitTiming = {
