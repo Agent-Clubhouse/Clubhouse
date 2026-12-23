@@ -4,7 +4,7 @@
  * counts toward.
  */
 
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { reportChromeActionFailed } from '../../chrome/telemetry';
 import {
   AGENT_EVENT_KINDS,
@@ -79,6 +79,24 @@ function Field({ label, htmlFor, help, children }: { label: string; htmlFor?: st
   );
 }
 
+type LabelledProps = { id: string; label: string; help?: ReactNode; onValue: (value: string) => void };
+
+function SelectField({ label, help, onValue, ...select }: LabelledProps & Omit<ComponentProps<'select'>, 'id' | 'className' | 'onChange'>) {
+  return (
+    <Field label={label} htmlFor={select.id} help={help}>
+      <select {...select} className={`${selectClass} w-full`} onChange={(e) => onValue(e.target.value)} />
+    </Field>
+  );
+}
+
+function InputField({ label, help, onValue, className = 'w-full', ...input }: LabelledProps & Omit<ComponentProps<'input'>, 'id' | 'onChange'>) {
+  return (
+    <Field label={label} htmlFor={input.id} help={help}>
+      <input {...input} className={`${settingsInput} ${className}`} onChange={(e) => onValue(e.target.value)} />
+    </Field>
+  );
+}
+
 function formatRun(d: Date): string {
   return d.toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 }
@@ -148,36 +166,29 @@ function StepEditor({ index, step, onChange, onRemove, agents, projects, canRemo
           <AgentSelect id={`${uid}-agent`} value={step.agentId} onChange={(agentId) => set({ agentId, ...(agents.some((a) => a.id === agentId && a.remote) && { delivery: 'queue', latestOnly: false, maxWaitMinutes: '' }) })} agents={agents.filter((a) => !a.remote || step.kind === 'message')} projects={projects} placeholder="Pick an agent" />
         </Field>
       )}
-      {step.kind === 'group_post' && <Field label="Topic" htmlFor={`${uid}-topic`}><input id={`${uid}-topic`} className={`${settingsInput} w-full`} value={step.topic} onChange={(e) => set({ topic: e.target.value })} /></Field>}
+      {step.kind === 'group_post' && <InputField id={`${uid}-topic`} label="Topic" value={step.topic} onValue={(v) => set({ topic: v })} />}
       {(step.kind === 'group_post' || step.kind === 'group_tap') && <Field label="Message" htmlFor={`${uid}-group-text`}><textarea id={`${uid}-group-text`} className={`${settingsTextArea} w-full`} value={step.text} onChange={(e) => set({ text: e.target.value })} /></Field>}
       {step.kind === 'quick' && (
         <>
-          <Field label="Project" htmlFor={`${uid}-project`}>
-            <select id={`${uid}-project`} className={`${selectClass} w-full`} value={step.projectId} onChange={(e) => set({ projectId: e.target.value, worktreeAgentId: '' })}>
-              <option value="">Pick a project</option>
-              {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-            </select>
-          </Field>
-          <Field label="Where it runs" htmlFor={`${uid}-where`}>
-            <select id={`${uid}-where`} className={`${selectClass} w-full`} value={step.worktreeAgentId} onChange={(e) => set({ worktreeAgentId: e.target.value })}>
-              <option value="">The project folder</option>
-              {worktreeAgents.map((a) => <option key={a.id} value={a.id}>{a.name}’s worktree</option>)}
-            </select>
-          </Field>
-          <Field label="Provider" htmlFor={`${uid}-provider`}>
-            <select id={`${uid}-provider`} className={`${selectClass} w-full`} value={step.orchestrator} onChange={(e) => set({ orchestrator: e.target.value, model: '' })}>
-              <option value="">The project’s provider</option>
-              <option value="auto">Auto</option>
-              {orchestrators.map((o) => <option key={o.id} value={o.id}>{o.displayName}</option>)}
-            </select>
-          </Field>
+          <SelectField id={`${uid}-project`} label="Project" value={step.projectId} onValue={(v) => set({ projectId: v, worktreeAgentId: '' })}>
+            <option value="">Pick a project</option>
+            {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </SelectField>
+          <SelectField id={`${uid}-where`} label="Where it runs" value={step.worktreeAgentId} onValue={(v) => set({ worktreeAgentId: v })}>
+            <option value="">The project folder</option>
+            {worktreeAgents.map((a) => <option key={a.id} value={a.id}>{a.name}’s worktree</option>)}
+          </SelectField>
+          <SelectField id={`${uid}-provider`} label="Provider" value={step.orchestrator} onValue={(v) => set({ orchestrator: v, model: '' })}>
+            <option value="">The project’s provider</option>
+            <option value="auto">Auto</option>
+            {orchestrators.map((o) => <option key={o.id} value={o.id}>{o.displayName}</option>)}
+          </SelectField>
           {step.orchestrator === 'auto' && (
-            <Field label="Difficulty" htmlFor={`${uid}-difficulty`} help="Auto uses your helper routing settings to choose a provider and model.">
-              <select id={`${uid}-difficulty`} className={`${selectClass} w-full`} value={step.difficulty}
-                onChange={(e) => { if (isHelperDifficulty(e.target.value)) set({ difficulty: e.target.value }); }}>
-                {HELPER_DIFFICULTIES.map((difficulty) => <option key={difficulty} value={difficulty}>{difficulty}</option>)}
-              </select>
-            </Field>
+            <SelectField id={`${uid}-difficulty`} label="Difficulty"
+              help="Auto uses your helper routing settings to choose a provider and model."
+              value={step.difficulty} onValue={(v) => { if (isHelperDifficulty(v)) set({ difficulty: v }); }}>
+              {HELPER_DIFFICULTIES.map((difficulty) => <option key={difficulty} value={difficulty}>{difficulty}</option>)}
+            </SelectField>
           )}
           <div className={`${settingsHelp} mt-1`} data-testid="action-form-quick-access">
             Agent steps run with {accessLabel(QUICK_STEP_ACCESS)}, so they never stop to ask.
@@ -198,23 +209,19 @@ function StepEditor({ index, step, onChange, onRemove, agents, projects, canRemo
       )}
       {step.kind === 'message' && !remoteTarget && (
         <>
-          <Field label="When the agent is busy" htmlFor={`${uid}-delivery`}
-            help="Queue waits for its next turn. Steer uses the same mid-turn path as your messages, falling back to queue when unsupported.">
-            <select id={`${uid}-delivery`} className={`${selectClass} w-full`} value={step.delivery || 'queue'}
-              onChange={(e) => set({ delivery: e.target.value as 'queue' | 'steer' })}>
-              <option value="queue">Queue for the next turn</option>
-              <option value="steer">Steer the current turn</option>
-            </select>
-          </Field>
+          <SelectField id={`${uid}-delivery`} label="When the agent is busy"
+            help="Queue waits for its next turn. Steer uses the same mid-turn path as your messages, falling back to queue when unsupported."
+            value={step.delivery || 'queue'} onValue={(v) => set({ delivery: v as 'queue' | 'steer' })}>
+            <option value="queue">Queue for the next turn</option>
+            <option value="steer">Steer the current turn</option>
+          </SelectField>
           <Field label="Keep only the latest queued message" htmlFor={`${uid}-latest`}
             help="A newer queued message from this action replaces its older messages. Other actions and your messages are unchanged.">
             <Toggle id={`${uid}-latest`} checked={step.latestOnly ?? false} onChange={(v) => set({ latestOnly: v })} aria-label="Keep only the latest queued message" />
           </Field>
-          <Field label="Maximum queue wait (minutes, optional)" htmlFor={`${uid}-max-wait`}
-            help="An undelivered message is removed when this time passes and recorded as expired in history. Applies if steering falls back to queue too.">
-            <input id={`${uid}-max-wait`} type="number" min={1} max={MAX_DELAY_MINUTES} step={1} className={`${settingsInput} w-32`}
-              value={step.maxWaitMinutes} onChange={(e) => set({ maxWaitMinutes: e.target.value })} />
-          </Field>
+          <InputField id={`${uid}-max-wait`} label="Maximum queue wait (minutes, optional)" className="w-32"
+            help="An undelivered message is removed when this time passes and recorded as expired in history. Applies if steering falls back to queue too."
+            type="number" min={1} max={MAX_DELAY_MINUTES} step={1} value={step.maxWaitMinutes} onValue={(v) => set({ maxWaitMinutes: v })} />
         </>
       )}
     </div>
@@ -385,82 +392,66 @@ export function ActionForm({ open, action, initial, initialGroupProjectId, onClo
             setReviewedAction(hostReview.action); setOpenedLifetime(hostReview.lifetime); setHostReview(undefined); setError(null);
           }}>Use this host review for the kept draft</Button><Button onClick={() => setHostReview(undefined)}>Keep draft retired</Button>
         </div>}
-        {!action && <Field label="Owner" htmlFor={`${uid}-owner`}><select id={`${uid}-owner`} className={`${selectClass} w-full`} value={groupOwner} onChange={(e) => setGroupOwner(e.target.value)}>
+        {!action && <SelectField id={`${uid}-owner`} label="Owner" value={groupOwner} onValue={setGroupOwner}>
           <option value="">You</option>
           {groupProjects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-        </select></Field>}
-        <Field label="Name" htmlFor={`${uid}-name`}>
-          <input id={`${uid}-name`} className={`${settingsInput} w-full`} value={draft.name} placeholder={suggested || 'Suggested from the trigger and steps'}
-            onChange={(e) => set({ name: e.target.value })} />
-        </Field>
+        </SelectField>}
+        <InputField id={`${uid}-name`} label="Name" value={draft.name} placeholder={suggested || 'Suggested from the trigger and steps'} onValue={(v) => set({ name: v })} />
 
         <h3 className="text-[13px] font-semibold text-ctp-text mt-5">When</h3>
-        <Field label="Runs" htmlFor={`${uid}-when`}>
-          <select id={`${uid}-when`} className={`${selectClass} w-full`} value={draft.when} onChange={(e) => set({ when: e.target.value as ActionDraft['when'] })} data-testid="action-form-when">
-            <option value="schedule">On a schedule</option>
-            <option value="event">After something happens</option>
-            <option value="once">Once, at a time</option>
-          </select>
-        </Field>
+        <SelectField id={`${uid}-when`} label="Runs" value={draft.when} data-testid="action-form-when" onValue={(v) => set({ when: v as ActionDraft['when'] })}>
+          <option value="schedule">On a schedule</option>
+          <option value="event">After something happens</option>
+          <option value="once">Once, at a time</option>
+        </SelectField>
 
         {draft.when === 'schedule' && (
           <>
             <div className="flex gap-3">
               <div className="flex-1">
-                <Field label="Repeats" htmlFor={`${uid}-preset`}>
-                  <select id={`${uid}-preset`} className={`${selectClass} w-full`} value={draft.preset}
-                    onChange={(e) => set({ preset: e.target.value as SchedulePreset, ...(e.target.value === 'cron' && { cron: draftCron(draft) }) })}>
-                    {SCHEDULE_PRESETS.map((p) => <option key={p} value={p}>{PRESET_LABELS[p]}</option>)}
-                  </select>
-                </Field>
+                <SelectField id={`${uid}-preset`} label="Repeats" value={draft.preset} onValue={(v) => set({ preset: v as SchedulePreset, ...(v === 'cron' && { cron: draftCron(draft) }) })}>
+                  {SCHEDULE_PRESETS.map((p) => <option key={p} value={p}>{PRESET_LABELS[p]}</option>)}
+                </SelectField>
               </div>
               {draft.preset === 'weekly' && (
                 <div className="flex-1">
-                  <Field label="Day" htmlFor={`${uid}-day`}>
-                    <select id={`${uid}-day`} className={`${selectClass} w-full`} value={draft.weekday} onChange={(e) => set({ weekday: Number(e.target.value) })}>
-                      {WEEKDAYS.map((d, i) => <option key={d} value={i}>{d}</option>)}
-                    </select>
-                  </Field>
+                  <SelectField id={`${uid}-day`} label="Day" value={draft.weekday} onValue={(v) => set({ weekday: Number(v) })}>
+                    {WEEKDAYS.map((d, i) => <option key={d} value={i}>{d}</option>)}
+                  </SelectField>
                 </div>
               )}
               {(draft.preset === 'daily' || draft.preset === 'weekdays' || draft.preset === 'weekly') && (
                 <div className="flex-1">
-                  <Field label="Time" htmlFor={`${uid}-time`}>
-                    <input id={`${uid}-time`} type="time" className={`${settingsInput} w-full`} value={draft.time} onChange={(e) => set({ time: e.target.value })} />
-                  </Field>
+                  <InputField id={`${uid}-time`} label="Time" type="time" value={draft.time} onValue={(v) => set({ time: v })} />
                 </div>
               )}
               {draft.preset === 'hourly' && (
                 <div className="flex-1">
-                  <Field label="Minutes past the hour" htmlFor={`${uid}-minute`}>
-                    <input id={`${uid}-minute`} type="number" min={0} max={59} className={`${settingsInput} w-full`} value={draft.minute}
-                      onChange={(e) => set({ minute: Math.max(0, Math.min(59, Number(e.target.value) || 0)) })} />
-                  </Field>
+                  <InputField id={`${uid}-minute`} label="Minutes past the hour"
+                    type="number" min={0} max={59} value={draft.minute} onValue={(v) => set({ minute: Math.max(0, Math.min(59, Number(v) || 0)) })} />
                 </div>
               )}
             </div>
             {draft.preset === 'cron' && (
-              <Field label="Schedule line" htmlFor={`${uid}-cron`} help="Five parts: minute, hour, day of the month, month, day of the week. Local time.">
-                <input id={`${uid}-cron`} className={`${settingsInput} w-full font-mono`} value={draft.cron} onChange={(e) => set({ cron: e.target.value })} />
-              </Field>
+              <InputField id={`${uid}-cron`} label="Schedule line" className="w-full font-mono"
+                help="Five parts: minute, hour, day of the month, month, day of the week. Local time."
+                value={draft.cron} onValue={(v) => set({ cron: v })} />
             )}
             <div className={`${settingsHelp} mt-2`} data-testid="action-form-schedule-words">
               {parsedCron?.ok ? describeCron(cron) : parsedCron?.error}
               {nextRuns.length > 0 && <div>Next runs: {nextRuns.map(formatRun).join('; ')}</div>}
             </div>
-            <Field label="If Clubhouse was closed or asleep at a run time" htmlFor={`${uid}-missed`}>
-              <select id={`${uid}-missed`} className={`${selectClass} w-full`} value={draft.missed} onChange={(e) => set({ missed: e.target.value as MissedRunRule })}>
-                {(Object.keys(MISSED_RUN_LABELS) as MissedRunRule[]).map((m) => <option key={m} value={m}>{MISSED_RUN_LABELS[m]}</option>)}
-              </select>
-            </Field>
+            <SelectField id={`${uid}-missed`} label="If Clubhouse was closed or asleep at a run time" value={draft.missed} onValue={(v) => set({ missed: v as MissedRunRule })}>
+              {(Object.keys(MISSED_RUN_LABELS) as MissedRunRule[]).map((m) => <option key={m} value={m}>{MISSED_RUN_LABELS[m]}</option>)}
+            </SelectField>
           </>
         )}
 
         {draft.when === 'event' && (
           <>
-            <Field label="What happens" htmlFor={`${uid}-event`}>
-              <select id={`${uid}-event`} className={`${selectClass} w-full`} value={draft.event} onChange={(e) => {
-                const event = e.target.value as ActionEventKind;
+            <SelectField id={`${uid}-event`} label="What happens"
+              value={draft.event} onValue={(v) => {
+                const event = v as ActionEventKind;
                 if (GROUP_PROJECT_EVENT_KINDS.includes(event)) {
                   set({ event, source: draft.source.startsWith('group_project:') ? draft.source : '', ...(event === 'group_project.board_idle' && { timing: 'delay' }) });
                   return;
@@ -473,66 +464,57 @@ export function ActionForm({ open, action, initial, initialGroupProjectId, onClo
                 const keep = APP_EVENT_KINDS.includes(event) ? (event.startsWith('project.') && draft.source.startsWith('project:') ? draft.source : '') : draft.source.startsWith('project:') || draft.source.startsWith('agent:') || (draft.source === 'any' && ANY_AGENT_EVENT_KINDS.includes(event)) ? draft.source : '';
                 set({ event, source: keep, ...((event === 'agent.idle' || event === 'agent.no_progress' || event === 'agent.message_queued') && { timing: 'delay' }) });
               }}>
-                <optgroup label="Agent">{AGENT_EVENT_KINDS.map((k) => <option key={k} value={k}>{EVENT_LABELS[k]}</option>)}</optgroup>
-                <optgroup label="Group project">{GROUP_PROJECT_EVENT_KINDS.map((k) => <option key={k} value={k}>{EVENT_LABELS[k]}</option>)}</optgroup>
-                <optgroup label="Git">{GIT_EVENT_KINDS.map((k) => <option key={k} value={k}>{EVENT_LABELS[k]}</option>)}</optgroup>
-                <optgroup label="App">{APP_EVENT_KINDS.map((k) => <option key={k} value={k}>{EVENT_LABELS[k]}</option>)}</optgroup>
-                <optgroup label="Device">{DEVICE_EVENT_KINDS.map((k) => <option key={k} value={k}>{EVENT_LABELS[k]}</option>)}</optgroup>
-              </select>
-            </Field>
+              <optgroup label="Agent">{AGENT_EVENT_KINDS.map((k) => <option key={k} value={k}>{EVENT_LABELS[k]}</option>)}</optgroup>
+              <optgroup label="Group project">{GROUP_PROJECT_EVENT_KINDS.map((k) => <option key={k} value={k}>{EVENT_LABELS[k]}</option>)}</optgroup>
+              <optgroup label="Git">{GIT_EVENT_KINDS.map((k) => <option key={k} value={k}>{EVENT_LABELS[k]}</option>)}</optgroup>
+              <optgroup label="App">{APP_EVENT_KINDS.map((k) => <option key={k} value={k}>{EVENT_LABELS[k]}</option>)}</optgroup>
+              <optgroup label="Device">{DEVICE_EVENT_KINDS.map((k) => <option key={k} value={k}>{EVENT_LABELS[k]}</option>)}</optgroup>
+            </SelectField>
             {sourceOptions && (
               <Field label={eventIsGroup ? 'Group project' : eventIsDevice ? 'Device' : eventIsGit ? 'Repository' : projectEvent ? 'Project' : 'Agent'} htmlFor={`${uid}-source`}
                 help={eventIsGit ? 'An agent means its worktree. A project means its folder and every agent worktree in it.' : undefined}>
                 {sourceOptions}
               </Field>
             )}
-            {draft.event === 'group_project.message_posted' && <Field label="Topic (optional)" htmlFor={`${uid}-topic`}><input id={`${uid}-topic`} className={`${settingsInput} w-full`} value={draft.topic} onChange={(e) => set({ topic: e.target.value })} /></Field>}
+            {draft.event === 'group_project.message_posted' && <InputField id={`${uid}-topic`} label="Topic (optional)" value={draft.topic} onValue={(v) => set({ topic: v })} />}
             {eventIsDevice && (
-              <Field label="Device kind" htmlFor={`${uid}-device-kind`}
-                help="This computer's view only. Devices already connected fire once at launch. Local sleep, network loss and quitting do not report other devices as offline. Detection follows Annex reconnect and heartbeat timing.">
-                <select id={`${uid}-device-kind`} className={`${selectClass} w-full`} value={draft.deviceKind}
-                  onChange={(e) => set({ deviceKind: e.target.value as ActionDraft['deviceKind'] })}>
-                  <option value="">Computers and phones</option>
-                  <option value="computer">Computers</option>
-                  <option value="phone">Phones</option>
-                </select>
-              </Field>
+              <SelectField id={`${uid}-device-kind`} label="Device kind"
+                help="This computer's view only. Devices already connected fire once at launch. Local sleep, network loss and quitting do not report other devices as offline. Detection follows Annex reconnect and heartbeat timing."
+                value={draft.deviceKind} onValue={(v) => set({ deviceKind: v as ActionDraft['deviceKind'] })}>
+                <option value="">Computers and phones</option>
+                <option value="computer">Computers</option>
+                <option value="phone">Phones</option>
+              </SelectField>
             )}
             {eventIsGit && (
-              <Field label="Branch (optional)" htmlFor={`${uid}-branch`} help="Only for this branch, e.g. main. Changes are seen locally; nothing is fetched.">
-                <input id={`${uid}-branch`} className={`${settingsInput} w-full`} value={draft.branch} onChange={(e) => set({ branch: e.target.value })} />
-              </Field>
+              <InputField id={`${uid}-branch`} label="Branch (optional)"
+                help="Only for this branch, e.g. main. Changes are seen locally; nothing is fetched."
+                value={draft.branch} onValue={(v) => set({ branch: v })} />
             )}
             {draft.event === 'app.returned' && (
-              <Field label="Away for (minutes)" htmlFor={`${uid}-absence`}
-                help="Uses app focus, screen lock, sleep and system idle time. Relaunching Clubhouse does not count as returning.">
-                <input id={`${uid}-absence`} type="number" min={MIN_ABSENCE_MINUTES} step={1} placeholder={String(DEFAULT_ABSENCE_MINUTES)}
-                  className={`${settingsInput} w-32`} value={draft.absenceMinutes} onChange={(e) => set({ absenceMinutes: e.target.value })} />
-              </Field>
+              <InputField id={`${uid}-absence`} label="Away for (minutes)" className="w-32"
+                help="Uses app focus, screen lock, sleep and system idle time. Relaunching Clubhouse does not count as returning."
+                type="number" min={MIN_ABSENCE_MINUTES} step={1} placeholder={String(DEFAULT_ABSENCE_MINUTES)} value={draft.absenceMinutes} onValue={(v) => set({ absenceMinutes: v })} />
             )}
-            <Field label="Timing" htmlFor={`${uid}-timing`} help={eventIsQueued
+            <SelectField id={`${uid}-timing`} label="Timing"
+              help={eventIsQueued
               ? 'Each message has its own wait. Picking it up or removing it cancels that wait. Computer sleep does not count.'
               : draft.event === 'agent.no_progress'
               ? 'Counts while the agent is awake. A finished turn or commit restarts the wait; starting a turn keeps the deadline. Computer sleep does not count.'
               : eventIsDevice
               ? 'Device waits and grouping windows are independent. Delay re-checks the current state; grouping records events. Throttle limits the whole action.'
-              : 'Choose no wait, a trailing delay with a re-check, or a fixed grouping window. Throttle is checked when a run starts.'}>
-              <select id={`${uid}-timing`} className={`${selectClass} w-full`} value={draft.source === 'any' ? 'coalesce' : (eventIsIdle || eventIsQueued) ? 'delay' : draft.timing}
-                disabled={draft.source === 'any' || eventIsIdle || eventIsQueued} onChange={(e) => set({ timing: e.target.value as ActionDraft['timing'] })}>
-                <option value="none">Run without waiting</option>
-                <option value="delay">{eventIsQueued ? 'Wait while each message is queued' : 'Wait after the latest event'}</option>
-                <option value="coalesce">Group events from the first event</option>
-              </select>
-            </Field>
+              : 'Choose no wait, a trailing delay with a re-check, or a fixed grouping window. Throttle is checked when a run starts.'}
+              value={draft.source === 'any' ? 'coalesce' : (eventIsIdle || eventIsQueued) ? 'delay' : draft.timing} disabled={draft.source === 'any' || eventIsIdle || eventIsQueued} onValue={(v) => set({ timing: v as ActionDraft['timing'] })}>
+              <option value="none">Run without waiting</option>
+              <option value="delay">{eventIsQueued ? 'Wait while each message is queued' : 'Wait after the latest event'}</option>
+              <option value="coalesce">Group events from the first event</option>
+            </SelectField>
             {(draft.source === 'any' || draft.timing === 'coalesce') && !eventIsIdle && !eventIsQueued && (
-              <Field label={draft.source === 'any' ? draft.event === 'agent.quick_finished' ? 'Group finishes for (seconds)' : 'Group turns for (seconds)' : 'Group events for (seconds)'} htmlFor={`${uid}-coalesce`}
+              <InputField id={`${uid}-coalesce`} label={draft.source === 'any' ? draft.event === 'agent.quick_finished' ? 'Group finishes for (seconds)' : 'Group turns for (seconds)' : 'Group events for (seconds)'} className="w-32"
                 help={draft.source === 'any'
                   ? 'Includes durable and quick agents that become readable later. A fixed window from the first event. Later events join without extending it. Excludes the subscriber and Dispatcher-owned agents. Watching activity is allowed by default for the Dispatcher and can be turned off in its Clubhouse permissions. Other agents need agent.watch. Each agent must also be readable. Ask first does not allow unattended runs. Nothing replays after relaunch.'
-                  : 'A fixed window from the first event. Later events join without extending it. The run lists every readable event, with a shortened text summary. Nothing replays after relaunch.'}>
-                <input id={`${uid}-coalesce`} type="number" min={MIN_COALESCE_SECONDS} max={MAX_COALESCE_SECONDS} step={1}
-                  placeholder={String(DEFAULT_COALESCE_SECONDS)} className={`${settingsInput} w-32`} value={draft.coalesceSeconds}
-                  onChange={(e) => set({ coalesceSeconds: e.target.value })} />
-              </Field>
+                  : 'A fixed window from the first event. Later events join without extending it. The run lists every readable event, with a shortened text summary. Nothing replays after relaunch.'}
+                type="number" min={MIN_COALESCE_SECONDS} max={MAX_COALESCE_SECONDS} step={1} placeholder={String(DEFAULT_COALESCE_SECONDS)} value={draft.coalesceSeconds} onValue={(v) => set({ coalesceSeconds: v })} />
             )}
             {draft.source !== 'any' && (draft.timing === 'delay' || eventIsIdle || eventIsQueued) && <Field
               label={eventIsIdle ? 'Idle for' : 'Wait first'}
@@ -553,19 +535,14 @@ export function ActionForm({ open, action, initial, initialGroupProjectId, onClo
                 </select>
               </div>
             </Field>}
-            <Field label="Throttle maximum runs (optional)" htmlFor={`${uid}-throttle-runs`}
-              help="A sliding window over started runs, including Run now and failures. Throttled skips are recorded in history and do not consume the daily or lifetime run limit.">
-              <input id={`${uid}-throttle-runs`} type="number" min={1} step={1} className={`${settingsInput} w-32`}
-                value={draft.throttleMaxRuns} onChange={(e) => set({ throttleMaxRuns: e.target.value })} />
-            </Field>
-            <Field label="Throttle window (minutes)" htmlFor={`${uid}-throttle-window`}>
-              <input id={`${uid}-throttle-window`} type="number" min={1} max={MAX_DELAY_MINUTES} step={1} className={`${settingsInput} w-32`}
-                value={draft.throttlePerMinutes} onChange={(e) => set({ throttlePerMinutes: e.target.value })} />
-            </Field>
-            <Field label="After local time (optional)" htmlFor={`${uid}-after-time`}
-              help="Only events at or after this time on this computer can run. Queued and delayed runs check again when they start. This also applies to Run now.">
-              <input id={`${uid}-after-time`} type="time" className={`${settingsInput} w-40`} value={draft.afterLocalTime} onChange={(e) => set({ afterLocalTime: e.target.value })} />
-            </Field>
+            <InputField id={`${uid}-throttle-runs`} label="Throttle maximum runs (optional)" className="w-32"
+              help="A sliding window over started runs, including Run now and failures. Throttled skips are recorded in history and do not consume the daily or lifetime run limit."
+              type="number" min={1} step={1} value={draft.throttleMaxRuns} onValue={(v) => set({ throttleMaxRuns: v })} />
+            <InputField id={`${uid}-throttle-window`} label="Throttle window (minutes)" className="w-32"
+              type="number" min={1} max={MAX_DELAY_MINUTES} step={1} value={draft.throttlePerMinutes} onValue={(v) => set({ throttlePerMinutes: v })} />
+            <InputField id={`${uid}-after-time`} label="After local time (optional)" className="w-40"
+              help="Only events at or after this time on this computer can run. Queued and delayed runs check again when they start. This also applies to Run now."
+              type="time" value={draft.afterLocalTime} onValue={(v) => set({ afterLocalTime: v })} />
             <Field label="Once per calendar day" htmlFor={`${uid}-once-per-day`}
               help="Moving the clock back doesn't give an extra run. Only started runs use the day, including Run now and failed runs.">
               <Toggle id={`${uid}-once-per-day`} checked={draft.oncePerDay} onChange={(v) => set({ oncePerDay: v })} aria-label="Once per calendar day" />
@@ -574,21 +551,19 @@ export function ActionForm({ open, action, initial, initialGroupProjectId, onClo
         )}
 
         {draft.when === 'once' && (
-          <Field label="Date and time" htmlFor={`${uid}-once`} help="If Clubhouse is closed then, it runs when Clubhouse next opens. It deletes itself after it runs.">
-            <input id={`${uid}-once`} type="datetime-local" className={`${settingsInput} w-full`} value={draft.onceAt} onChange={(e) => set({ onceAt: e.target.value })} />
-          </Field>
+          <InputField id={`${uid}-once`} label="Date and time"
+            help="If Clubhouse is closed then, it runs when Clubhouse next opens. It deletes itself after it runs."
+            type="datetime-local" value={draft.onceAt} onValue={(v) => set({ onceAt: v })} />
         )}
 
         {draft.when !== 'once' && (
           <>
-            <Field label="Ends at (optional)" htmlFor={`${uid}-ends`}
-              help="The action turns off at this time. A run already in progress finishes normally.">
-              <input id={`${uid}-ends`} type="datetime-local" className={`${settingsInput} w-full`} value={draft.endsAt} onChange={(e) => set({ endsAt: e.target.value })} />
-            </Field>
-            <Field label="Maximum runs (optional)" htmlFor={`${uid}-max-runs`}
-              help="Every started run counts, including Run now and failed runs. Skipped runs do not count. The count survives restarts and edits.">
-              <input id={`${uid}-max-runs`} type="number" min={1} step={1} className={`${settingsInput} w-32`} value={draft.maxRuns} onChange={(e) => set({ maxRuns: e.target.value })} />
-            </Field>
+            <InputField id={`${uid}-ends`} label="Ends at (optional)"
+              help="The action turns off at this time. A run already in progress finishes normally."
+              type="datetime-local" value={draft.endsAt} onValue={(v) => set({ endsAt: v })} />
+            <InputField id={`${uid}-max-runs`} label="Maximum runs (optional)" className="w-32"
+              help="Every started run counts, including Run now and failed runs. Skipped runs do not count. The count survives restarts and edits."
+              type="number" min={1} step={1} value={draft.maxRuns} onValue={(v) => set({ maxRuns: v })} />
           </>
         )}
 
@@ -603,11 +578,9 @@ export function ActionForm({ open, action, initial, initialGroupProjectId, onClo
           <Button kind="ghost" className="mt-1" onClick={() => set({ steps: [...draft.steps, emptyStep('notify')] })}>Add a step</Button>
         )}
 
-        <Field label="If it’s still running when it’s set off again" htmlFor={`${uid}-overlap`}>
-          <select id={`${uid}-overlap`} className={`${selectClass} w-full`} value={draft.overlap} onChange={(e) => set({ overlap: e.target.value as OverlapRule })}>
-            {(Object.keys(OVERLAP_LABELS) as OverlapRule[]).map((o) => <option key={o} value={o}>{OVERLAP_LABELS[o]}</option>)}
-          </select>
-        </Field>
+        <SelectField id={`${uid}-overlap`} label="If it’s still running when it’s set off again" value={draft.overlap} onValue={(v) => set({ overlap: v as OverlapRule })}>
+          {(Object.keys(OVERLAP_LABELS) as OverlapRule[]).map((o) => <option key={o} value={o}>{OVERLAP_LABELS[o]}</option>)}
+        </SelectField>
 
         {error && <div role="alert" className={`${settingsError} mt-3`}>{error}</div>}
         {runNote && <div className={`${settingsHelp} mt-3`}>{runNote}</div>}
