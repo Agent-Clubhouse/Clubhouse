@@ -25,7 +25,6 @@ export const terminalTheme = completeTheme({
     overlay1: '#444444',
   },
   hljs: {
-    keyword: '#00ff00',
     string: '#00cc00',
     number: '#00ffaa',
     comment: '#006600',

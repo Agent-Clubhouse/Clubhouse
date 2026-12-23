@@ -177,9 +177,19 @@ export function completeThemePalette(theme: {
 }
 
 /**
- * Syntax roles the built-in themes usually give a color they already use for
- * another. Not for plugin themes: what those leave out still comes from the base.
+ * The UI color the built-in themes usually give a syntax role. Not for plugin
+ * themes, here or below: what those leave out still comes from the base.
  */
+function builtinSyntax(dark: boolean, colors: ThemeColors) {
+  return {
+    keyword: dark ? colors.accent : colors.accent2,
+    comment: dark ? colors.overlay1 : colors.overlay0,
+    function: dark ? colors.link : colors.accent2,
+    type: colors.warning,
+  };
+}
+
+/** Syntax roles that usually share the color of another, read after the ones above. */
 function sharedSyntax({ colors, hljs }: ThemePalette) {
   return {
     symbol: hljs.keyword,
@@ -201,6 +211,7 @@ function sharedTerminal(dark: boolean, { colors, hljs, terminal }: ThemePalette)
     brightWhite: dark ? colors.text : colors.base,
     red: hljs.deletion,
     green: hljs.addition,
+    yellow: dark ? terminal.yellow : hljs.type,
     blue: dark ? terminal.blue : hljs.function,
     magenta: hljs.symbol,
     cyan: hljs.property,
@@ -213,7 +224,7 @@ type Derivable<T, Rules> = Omit<T, keyof Rules> & Partial<T>;
 /** A built-in theme as it is written down. It must name each color that nothing derives, so nothing is taken from Latte or Mocha. */
 export interface ThemeSource extends Omit<ThemeDefinition, 'colors' | 'hljs' | 'terminal'> {
   colors: Derivable<ThemeColors, typeof COLOR_RULES & ReturnType<typeof shadeRules>>;
-  hljs: Derivable<HljsColors, typeof HLJS_RULES & ReturnType<typeof sharedSyntax>>;
+  hljs: Derivable<HljsColors, typeof HLJS_RULES & ReturnType<typeof builtinSyntax> & ReturnType<typeof sharedSyntax>>;
   terminal: Derivable<TerminalColors, typeof TERMINAL_RULES & ReturnType<typeof sharedTerminal>>;
 }
 
@@ -225,8 +236,10 @@ export function completeTheme(theme: ThemeSource): ThemeDefinition {
       if ((palette[part] as unknown as Record<string, unknown>)[key] !== value) throw new Error(`Theme ${theme.id}: ${part}.${key} is not a full hex color: ${String(value)}`);
     }
   }
-  const hljs = { ...palette.hljs, ...sharedSyntax(palette), ...theme.hljs };
-  const terminal = { ...palette.terminal, ...sharedTerminal(theme.type === 'dark', { ...palette, hljs }), ...theme.terminal };
+  const dark = theme.type === 'dark';
+  const syntax = { ...palette.hljs, ...builtinSyntax(dark, palette.colors), ...theme.hljs };
+  const hljs = { ...syntax, ...sharedSyntax({ ...palette, hljs: syntax }), ...theme.hljs };
+  const terminal = { ...palette.terminal, ...sharedTerminal(dark, { ...palette, hljs }), ...theme.terminal };
   return { ...theme, colors: palette.colors, hljs, terminal };
 }
 

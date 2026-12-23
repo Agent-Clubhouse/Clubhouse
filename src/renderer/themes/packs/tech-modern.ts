@@ -32,7 +32,6 @@ export const TECH_MODERN_THEMES = completeThemes('Tech Modern', [
       overlay: '#5e5e5e',
     },
     hljs: {
-      keyword: '#60cdff',
       comment: '#5a5a59',
       function: '#b4a0ff',
       type: '#ff99a4',
@@ -139,7 +138,6 @@ export const TECH_MODERN_THEMES = completeThemes('Tech Modern', [
       string: '#03a13d',
       number: '#cc7604',
       comment: '#a09fa3',
-      function: '#5856d6',
       type: '#af52de',
       regexp: '#ff2d55',
       tag: '#007aff',
@@ -241,7 +239,6 @@ export const TECH_MODERN_THEMES = completeThemes('Tech Modern', [
       overlay: '#65768c',
     },
     hljs: {
-      keyword: '#ff9900',
       number: '#f0a050',
       comment: '#586878',
       type: '#f0c848',

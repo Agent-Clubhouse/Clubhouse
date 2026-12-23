@@ -26,8 +26,6 @@ export const nord = completeTheme({
   hljs: {
     keyword: '#81a1c1',
     number: '#b48ead',
-    comment: '#616e88',
-    type: '#ebcb8b',
     variable: '#d08770',
     regexp: '#bf616a',
     tag: '#81a1c1',
