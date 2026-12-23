@@ -1,6 +1,7 @@
 import React, { useState, useCallback, useEffect, useRef, useId } from 'react';
 import type { CanvasWidgetComponentProps, AnnexAPI } from '../../../../shared/plugin-types';
 import type { TopicDigest } from '../../../../shared/group-project-types';
+import type { HumanGroupRolesView } from '../../../../shared/human-group-roles';
 import { useGroupProjectStore } from '../../../stores/groupProjectStore';
 import { useBulletinReadStore } from '../../../stores/bulletinReadStore';
 import { useRemoteProject } from '../../../hooks/useRemoteProject';
@@ -243,14 +244,10 @@ function ProjectCard({
   groupProjectId: string;
   ctx: GroupProjectContextValue;
 }) {
-  const { project, members, loaded, loadProjects, fetchDigest, getRoles, setRole } = ctx;
+  const { project, members, fetchDigest, getRoles, setRole } = ctx;
 
   const [topics, setTopics] = useState<TopicDigest[]>([]);
   const getLastRead = useBulletinReadStore((s) => s.getLastRead);
-
-  useEffect(() => {
-    if (!loaded) loadProjects();
-  }, [loaded, loadProjects]);
 
   // Bulletin digest for the activity summary. The compact card has no channel
   // list to open, so it only reports unread — it never marks anything read.
@@ -275,26 +272,28 @@ function ProjectCard({
   const [leads, setLeads] = useState<string[]>([]);
   const [roleRevision, setRoleRevision] = useState<string | null>(null);
   const [roleError, setRoleError] = useState(false);
+  const showRoles = useCallback((view: HumanGroupRolesView) => {
+    setLeads(view.holders.filter((h) => h.lead !== 'off').map((h) => h.agentId));
+    setRoleRevision(view.revision);
+  }, []);
   useEffect(() => {
     let cancelled = false;
     getRoles(groupProjectId)
-      .then((view) => { if (!cancelled) { setLeads(view.holders.filter((h) => h.lead !== 'off').map((h) => h.agentId)); setRoleRevision(view.revision); } })
+      .then((view) => { if (!cancelled) showRoles(view); })
       .catch(() => { /* telemetry-exempt: no leads shown; the permissions page has them */ });
     return () => { cancelled = true; };
-  }, [groupProjectId, getRoles]);
+  }, [groupProjectId, getRoles, showRoles]);
   // On a satellite's card the lead grant is set on the machine that holds the group project.
   const handleToggleLead = useCallback(async (agentId: string) => {
     if (!roleRevision) { setRoleError(true); return; }
     try {
-      const view = await setRole(groupProjectId, agentId, 'lead', leads.includes(agentId) ? 'off' : 'allow', roleRevision);
-      setRoleRevision(view.revision);
-      setLeads(view.holders.filter((h) => h.lead !== 'off').map((h) => h.agentId));
+      showRoles(await setRole(groupProjectId, agentId, 'lead', leads.includes(agentId) ? 'off' : 'allow', roleRevision));
       setRoleError(false);
     } catch {
       // telemetry-exempt: uncertainty is shown inline; refreshing only reads the host.
       setRoleError(true);
     }
-  }, [groupProjectId, leads, setRole, roleRevision]);
+  }, [groupProjectId, leads, setRole, roleRevision, showRoles]);
 
   const activity = [
     `${topics.length} ${topics.length === 1 ? 'topic' : 'topics'}`,
@@ -329,7 +328,7 @@ function ProjectCard({
       {roleError && <div className="px-3 text-xs text-ctp-error">
         <p role="alert">Role change not confirmed.</p>
         <Button onClick={() => { void getRoles(groupProjectId).then(view => {
-          setRoleRevision(view.revision); setLeads(view.holders.filter(h => h.lead !== 'off').map(h => h.agentId)); setRoleError(false);
+          showRoles(view); setRoleError(false);
         }).catch(() => { /* telemetry-exempt: the existing inline uncertainty remains */ }); }}>Refresh permissions</Button>
       </div>}
 
