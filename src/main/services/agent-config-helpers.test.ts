@@ -231,7 +231,6 @@ import {
   flushAllAgentConfigs,
   getDisposeChecks,
   getDurableConfig,
-  getParentAgent,
   getWorktreeStatus,
   helperCreationBlock,
   listDurable,
@@ -491,7 +490,6 @@ describe('old configs', () => {
     }
     expect(files.get(CONFIG_PATH)).toBe(before);
     expect(await listHelpers(PROJECT_PATH, 'durable_1_a')).toEqual([]);
-    expect(await getParentAgent(PROJECT_PATH, 'durable_1_a')).toBeNull();
   });
 
   it('repairs self-parenting, cycles, malformed values and live orphans during verified initialization', async () => {
@@ -569,10 +567,10 @@ describe('setParentAgent', () => {
     seed([agent('durable_1_a'), agent('durable_2_b'), agent('durable_3_c'), agent('durable_4_d', { disposedAt: DISPOSED_AT })]);
   });
 
-  it('links a helper, lists it and finds its parent', async () => {
+  it('links a helper and lists it', async () => {
     await setParentAgent(PROJECT_PATH, 'durable_2_b', 'durable_1_a', { disposable: true });
     expect((await listHelpers(PROJECT_PATH, 'durable_1_a')).map((a) => a.id)).toEqual(['durable_2_b']);
-    expect((await getParentAgent(PROJECT_PATH, 'durable_2_b'))?.id).toBe('durable_1_a');
+    expect((await getDurableConfig(PROJECT_PATH, 'durable_2_b'))?.parentAgentId).toBe('durable_1_a');
     expect((await listDurable(PROJECT_PATH)).find((a) => a.id === 'durable_2_b')?.disposable).toBe(true);
 
     await setParentAgent(PROJECT_PATH, 'durable_2_b', null);
@@ -607,7 +605,7 @@ describe('setParentAgent', () => {
     watcherCallback('change', 'agents.json');
     expect(listener).toHaveBeenCalledWith(PROJECT_PATH);
     // The listener reads the edit, not the stale cache.
-    expect((await getParentAgent(PROJECT_PATH, 'durable_2_b'))?.id).toBe('durable_1_a');
+    expect((await getDurableConfig(PROJECT_PATH, 'durable_2_b'))?.parentAgentId).toBe('durable_1_a');
     stop();
   });
 
@@ -1666,7 +1664,6 @@ describe('helpers in another project (#2511)', () => {
     await listDurable(OTHER_PROJECT_PATH);
     await flushAllAgentConfigs();
     expect(files.get(OTHER_CONFIG_PATH)).toBe(before);
-    expect(await getParentAgent(OTHER_PROJECT_PATH, 'durable_3_far')).toMatchObject({ id: 'durable_1_orch' });
   });
 
   it('never unparents a helper whose parent project was removed', async () => {
@@ -1679,7 +1676,6 @@ describe('helpers in another project (#2511)', () => {
     await flushAllAgentConfigs();
     expect(loaded.find((a) => a.id === 'durable_3_far')?.parentAgentId).toBe('durable_1_orch');
     expect(otherOnDisk('durable_3_far')).toMatchObject({ parentAgentId: 'durable_1_orch', parentProjectPath: PROJECT_PATH });
-    expect(await getParentAgent(OTHER_PROJECT_PATH, 'durable_3_far')).toBeNull();
   });
 
   it('normalizeHelperFields drops a malformed parent project and one without a parent', () => {

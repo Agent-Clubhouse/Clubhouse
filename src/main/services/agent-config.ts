@@ -2548,12 +2548,6 @@ export async function quarantineSession(projectPath: string, agentId: string, se
   return cleared;
 }
 
-/** True when the agent's native session was quarantined (#3240). */
-export async function isSessionQuarantined(projectPath: string, agentId: string, sessionId: string): Promise<boolean> {
-  const config = await getDurableConfig(projectPath, agentId);
-  return config?.quarantinedSessionIds?.includes(sessionId) ?? false;
-}
-
 /** Maximum number of sessions to keep in history per agent */
 const MAX_SESSION_HISTORY = 50;
 
@@ -4500,22 +4494,6 @@ export async function listHelpers(
   const agents = [...await peekDurableConfigs(projectPath)];
   if (options.recursive) return liveDescendants(agents, agentId);
   return agents.filter((a) => isLocalHelperOf(a, agentId) && (options.includeDisposed || !isDisposedAgent(a)));
-}
-
-/**
- * The agent's parent, or null for a top-level agent or a parent that no
- * longer exists. A parent in another project (#2511) is read from there.
- */
-export async function getParentAgent(projectPath: string, agentId: string): Promise<DurableAgentConfig | null> {
-  const agentsById = new Map((await peekDurableConfigs(projectPath)).map((agent) => [agent.id, agent]));
-  const agent = agentsById.get(agentId);
-  const parentId = agent?.parentAgentId;
-  if (!parentId) return null;
-  if (agent.parentProjectPath) {
-    // A removed or moved project has no parent to read; don't load it.
-    return await pathExists(agent.parentProjectPath) ? getDurableConfig(agent.parentProjectPath, parentId) : null;
-  }
-  return agentsById.get(parentId) ?? null;
 }
 
 /**
