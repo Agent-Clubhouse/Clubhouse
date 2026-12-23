@@ -11,7 +11,7 @@ import {
 } from './reverse-inventory-peer';
 import { assertAcceptAudit, assertDialAudit, closeServer, rpcPeer, sentinel, sizedPng, transparentForward, type RpcPeer } from './reverse-parity-fixture';
 import { CHAT_IMAGE_MAX_BYTES, type ChatEventDraft } from '../../src/shared/chat';
-import type { GitOperationParams } from '../../src/main/services/annex-client';
+import type { GitOperationParams } from '../../src/main/services/annex-git-client';
 import type { BulletinMessage } from '../../src/shared/group-project-types';
 import type { HumanGroupRolesView } from '../../src/shared/human-group-roles';
 import { CLIPBOARD_IMAGE_MAX_BASE64, MOBILE_CONTENT_MAX_BYTES } from '../../src/shared/annex-binary-limits';

@@ -8,6 +8,9 @@ import { telemetryParityCalls } from './annex-telemetry-parity-client';
 import { managedReadCalls } from './annex-managed-reads-client';
 import { groupParityCalls } from './annex-group-parity-client';
 import { goobersParityCalls } from './annex-goobers-parity-client';
+import { boardCalls } from './annex-board-client';
+import { gitCalls } from './annex-git-client';
+import { answerIf, answerOfStatus, detailsAnswer, detailsParams } from './annex-details-answer';
 import { connectionCalls } from './annex-connections-client';
 import { RECONNECT_BASE_MS, RECONNECT_MAX_MS, RECONNECT_JITTER } from './backoff-constants';
 import { isRemoteHookRequest, isRemoteHookReply, HOOK_REMOTE_LIMITS, type RemoteHookRequest, type RemoteHookReply } from '../../shared/remote-managed-hooks';
@@ -36,7 +39,6 @@ import { freshSavedPairing } from './annex-pairing-incarnation';
 import { AnnexOperationClient } from './annex-operation-client';
 import { DESKTOP_CLIENT_APPROVAL_FEATURES, APPROVAL_FEATURES_HEADER } from '../../shared/approval-features';
 import { isAgentRuntimeInfo, isRuntimeSwitchResult, type AgentRuntimeInfo, type AgentRuntimeSwitchResult, type RuntimeMode } from '../../shared/agent-runtime-switch';
-import { isValidRemoteWorktreeId } from '../../shared/remote-worktree';
 import { flushPeerObservations } from './annex-peer-store';
 import { DESKTOP_REMOTE_COMMANDS } from '../../shared/desktop-mobile-commands';
 import type { RemoteMarketplaceCatalog, RemoteMarketplaceIntent, RemoteMarketplaceOperation } from '../../shared/annex-marketplace';
@@ -119,10 +121,9 @@ import {
   previewRemoteLegacyDefaultsImport,
 } from './annex-legacy-defaults-client';
 import { isSelectedDispatcherDetails, isSelectedDispatcherPage, isSelectedDispatcherPageQuery, type SelectedDispatcherDetails, type SelectedDispatcherPageQuery } from '../../shared/selected-dispatcher-details';
-import { isRemoteCanvasBoardPage, REMOTE_CANVAS_BOARD_SOURCE } from '../../shared/remote-canvas-board-page';
 import { isRemoteDetailsQuery, type RemoteDetailsQuery } from '../../shared/remote-details-query';
 import { isRemoteAgentSettings, REMOTE_SETTINGS_MAX_BYTES, type RemoteAgentSettings } from '../../shared/remote-agent-settings';
-import { isRemoteAgentDetails, REMOTE_DETAILS_MAX_BYTES, type RemoteAgentDetails } from '../../shared/remote-agent-details';
+import { REMOTE_DETAILS_MAX_BYTES, type RemoteAgentDetails } from '../../shared/remote-agent-details';
 import { isRemoteAgentChanges, isRemoteChangesQuery, REMOTE_CHANGES_MAX_BYTES, type RemoteAgentChanges } from '../../shared/remote-agent-changes';
 /**
  * Annex V2 Client — Service Discovery & Connection (#862)
@@ -164,8 +165,6 @@ import { parseRemoteAgentState, REMOTE_AGENT_OBSERVATION_VERSION, publishRemoteA
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { IPC } from '../../shared/ipc-channels';
 import { CONTROLLER_CHAT_PATH, CONTROLLER_CHAT_MAX_BYTES, type ControllerChatQuery, type ControllerChatPage, type ControllerChatSessions, type ControllerReadResult } from '../../shared/controller-chat';
-import type { DigestSince } from '../../shared/group-project-types';
-import { encodeDigestSince } from '../../shared/digest-since';
 import { normalizeCertFingerprint, parsePairingUrl } from './annex-pairing-url';
 import { devicesChanged, onDevicesChanged, onDevicePresenceChanged } from './annex-device-signal';
 import { annexStatusChanged } from './annex-status-signal';
@@ -2834,70 +2833,6 @@ export function requestFileRead(fingerprint: string, projectId: string, path: st
 }
 
 /**
- * Fetch group project bulletin digest from a satellite via HTTPS REST.
- */
-export function requestBulletinDigest(fingerprint: string, groupProjectId: string, since?: DigestSince): Promise<unknown[]> {
-  const params = new URLSearchParams();
-  // A satellite predating per-channel read state ignores `sinceChannels` and
-  // answers with no cutoff — everything unread, the pre-#1555 behaviour —
-  // rather than erroring. That is the compatibility story for this endpoint.
-  const encoded = encodeDigestSince(since);
-  if (encoded.oversized) {
-    appLog('core:annex-client', 'warn', 'Per-channel read map too large for digest request; requesting without a cutoff', {
-      meta: { fingerprint, groupProjectId, channels: Object.keys(since as Record<string, string>).length },
-    });
-  }
-  for (const [key, value] of Object.entries(encoded.params)) params.set(key, value);
-  const qs = params.toString() ? `?${params.toString()}` : '';
-  return requestSatelliteArray(fingerprint, `/api/v1/group-projects/${encodeURIComponent(groupProjectId)}/bulletin/digest${qs}`, 'Bulletin digest');
-}
-
-/**
- * Fetch group project bulletin topic messages from a satellite via HTTPS REST.
- */
-export function requestBulletinTopicMessages(fingerprint: string, groupProjectId: string, topic: string, since?: string, limit?: number): Promise<unknown[]> {
-  const params = new URLSearchParams();
-  if (since) params.set('since', since);
-  if (limit !== undefined) params.set('limit', String(limit));
-  const qs = params.toString() ? `?${params.toString()}` : '';
-  return requestSatelliteArray(fingerprint, `/api/v1/group-projects/${encodeURIComponent(groupProjectId)}/bulletin/topics/${encodeURIComponent(topic)}${qs}`, 'Bulletin topic messages');
-}
-
-/**
- * Fetch a single group project from a satellite via HTTPS REST.
- */
-export function requestGroupProjectGet(fingerprint: string, groupProjectId: string): Promise<unknown> {
-  return satelliteHttpsRequest(fingerprint, 'GET', `/api/v1/group-projects/${encodeURIComponent(groupProjectId)}`);
-}
-
-/**
- * Update a group project on a satellite via HTTPS REST (PATCH).
- */
-export function requestGroupProjectUpdate(
-  fingerprint: string,
-  groupProjectId: string,
-  fields: { name?: string; description?: string; instructions?: string; metadata?: Record<string, unknown> },
-): Promise<unknown> {
-  return satelliteHttpsRequest(fingerprint, 'PATCH', `/api/v1/group-projects/${encodeURIComponent(groupProjectId)}`, fields);
-}
-
-/**
- * Fetch all bulletin messages from a satellite group project via HTTPS REST.
- */
-export function requestBulletinAllMessages(
-  fingerprint: string,
-  groupProjectId: string,
-  since?: string,
-  limit?: number,
-): Promise<unknown[]> {
-  const params = new URLSearchParams();
-  if (since) params.set('since', since);
-  if (limit !== undefined) params.set('limit', String(limit));
-  const qs = params.toString() ? `?${params.toString()}` : '';
-  return requestSatelliteArray(fingerprint, `/api/v1/group-projects/${encodeURIComponent(groupProjectId)}/bulletin/messages${qs}`, 'Bulletin messages');
-}
-
-/**
  * A JSON array read from a satellite, on whichever route it has (#4406): through
  * requestSatelliteRaw, so it settles, has a deadline and ends with the connection.
  * Anything but a 200 with JSON is an empty list, as these reads always gave.
@@ -2915,89 +2850,11 @@ async function requestSatelliteArray(fingerprint: string, path: string, label: s
   }
 }
 
-/**
- * Post a bulletin message to a satellite group project via HTTPS REST.
- */
-export function requestBulletinPostMessage(
-  fingerprint: string,
-  groupProjectId: string,
-  sender: string,
-  topic: string,
-  body: string,
-): Promise<unknown> {
-  return satelliteHttpsRequest(
-    fingerprint,
-    'POST',
-    `/api/v1/group-projects/${encodeURIComponent(groupProjectId)}/bulletin/messages`,
-    { sender, topic, body },
-  );
-}
-
-/**
- * @deprecated Compatibility shim: posts to an inbox or general through HTTPS REST.
- */
-export function requestShoulderTap(
-  fingerprint: string,
-  groupProjectId: string,
-  targetAgentId: string | null,
-  message: string,
-  sender?: string,
-): Promise<unknown> {
-  return satelliteHttpsRequest(
-    fingerprint,
-    'POST',
-    `/api/v1/group-projects/${encodeURIComponent(groupProjectId)}/shoulder-tap`,
-    { targetAgentId, message, sender: sender || 'remote' },
-  );
-}
-
-/**
- * Delete a specific message from a satellite's group project bulletin board.
- */
-export function requestDeleteMessage(
-  fingerprint: string,
-  groupProjectId: string,
-  topic: string,
-  messageId: string,
-): Promise<unknown> {
-  return satelliteHttpsRequest(
-    fingerprint,
-    'DELETE',
-    `/api/v1/group-projects/${encodeURIComponent(groupProjectId)}/bulletin/topics/${encodeURIComponent(topic)}/messages/${encodeURIComponent(messageId)}`,
-  );
-}
-
-/**
- * Delete an entire topic from a satellite's group project bulletin board.
- */
-export function requestDeleteTopic(
-  fingerprint: string,
-  groupProjectId: string,
-  topic: string,
-): Promise<unknown> {
-  return satelliteHttpsRequest(
-    fingerprint,
-    'DELETE',
-    `/api/v1/group-projects/${encodeURIComponent(groupProjectId)}/bulletin/topics/${encodeURIComponent(topic)}`,
-  );
-}
-
-/**
- * Set topic protection on a satellite's group project bulletin board.
- */
-export function requestSetTopicProtection(
-  fingerprint: string,
-  groupProjectId: string,
-  topic: string,
-  isProtected: boolean,
-): Promise<unknown> {
-  return satelliteHttpsRequest(
-    fingerprint,
-    'PATCH',
-    `/api/v1/group-projects/${encodeURIComponent(groupProjectId)}/bulletin/topics/${encodeURIComponent(topic)}/protection`,
-    { isProtected },
-  );
-}
+// Its group projects and their boards.
+export const {
+  requestBulletinDigest, requestBulletinTopicMessages, requestBulletinAllMessages, requestBulletinPostMessage, requestDeleteMessage, requestDeleteTopic,
+  requestSetTopicProtection, requestGroupProjectGet, requestGroupProjectUpdate, requestGroupProjectSetPolling, requestShoulderTap, requestInjectMessage,
+} = boardCalls(satelliteHttpsRequest, requestSatelliteArray);
 
 /** Only a human main window's original selected-host role view can authorize its click. */
 const groupRoleViews = new Map<string, { transport: SatelliteRequestLease; expires: number }>();
@@ -3127,35 +2984,6 @@ export const { read: requestGroupDelete, review: reviewGroupDelete, submit: subm
   bytes: DELETE_LIMITS.responseBytes, receiptBytes: DELETE_LIMITS.responseBytes, proofSubject: groupSubject,
   isTarget: isGroupScopeTarget, sameTarget: sameGroupBoardTarget, isView: isGroupDeleteView, isChange: isGroupDeleteChange, isAdmission: isGroupDeleteAdmission, isReceipt: isGroupDeleteReceipt,
 });
-
-export function requestGroupProjectSetPolling(
-  fingerprint: string,
-  groupProjectId: string,
-  enabled: boolean,
-): Promise<unknown> {
-  return satelliteHttpsRequest(
-    fingerprint,
-    'POST',
-    `/api/v1/group-projects/${encodeURIComponent(groupProjectId)}/polling`,
-    { enabled },
-  );
-}
-
-/**
- * Inject a message into an agent's PTY on a satellite (with proper chunked paste).
- */
-export function requestInjectMessage(
-  fingerprint: string,
-  agentId: string,
-  message: string,
-): Promise<unknown> {
-  return satelliteHttpsRequest(
-    fingerprint,
-    'POST',
-    '/api/v1/inject-message',
-    { agentId, message },
-  );
-}
 
 export function getDiscoveredServices(): DiscoveredService[] {
   return Array.from(discoveredServices.values());
@@ -3302,9 +3130,7 @@ export async function requestAnnexPeerStatus(machine: string, debug = false): Pr
 }
 
 export async function requestDirectCallReceipt(machine: string, query: import('./annex-agent-calls').DirectCallReceiptQuery): Promise<unknown> {
-  const params = new URLSearchParams({ callId: query.callId, callerId: query.callerId, targetId: query.targetId,
-    sender: query.epoch.sender, receiver: query.epoch.receiver, payloadHash: query.payloadHash });
-  const response = await satelliteJson(machine, 'GET', `/api/v1/network/agent-call-receipt?${params}`, undefined, { maxResponseBytes: 4096 });
+  const response = await satelliteJson(machine, 'GET', `/api/v1/network/agent-call-receipt?${new URLSearchParams(receiptParams(query))}`, undefined, { maxResponseBytes: 4096 });
   if (response.status === 503 && (response.body as { error?: string } | null)?.error === 'delivery_store_unavailable') {
     const { DirectCallReceiptStoreError } = await import('./annex-agent-calls');
     throw new DirectCallReceiptStoreError('delivery_store_unavailable');
@@ -3312,15 +3138,32 @@ export async function requestDirectCallReceipt(machine: string, query: import('.
   return response.status === 200 ? response.body : undefined;
 }
 
-/** A pinned catalog GET: cancellation ends it, and reverse control never retains its body by ID. */
-export async function requestAgentProjectCatalog(machine: string, query: import('./annex-agent-calls').ProjectCatalogQuery,
-  options: { signal: AbortSignal; maxResponseBytes: number }): Promise<{ status: number; body: unknown }> {
-  const params = new URLSearchParams({ callerId: query.callerId, sender: query.epoch.sender, receiver: query.epoch.receiver });
-  if (query.followUp) { params.set('operationId', query.followUp.operationId); params.set('requestId', query.followUp.requestId); }
-  const response = await requestSatelliteRaw(machine, { method: 'GET', path: `/api/v1/network/agent-project-catalog?${params}`,
-    timeoutMs: 10_000, signal: options.signal, maxResponseBytes: Math.min(options.maxResponseBytes, 512 * 1024) });
+/** A pinned, cancellable GET between agents: reverse control never retains its body by ID, and it never uses the human catalog. */
+async function networkRead(machine: string, name: string, params: Record<string, string>, options: { signal?: AbortSignal; maxResponseBytes: number }): Promise<{ status: number; body: unknown }> {
+  const response = await requestSatelliteRaw(machine, { method: 'GET', path: `/api/v1/network/${name}?${new URLSearchParams(params)}`, timeoutMs: 10_000,
+    signal: options.signal, maxResponseBytes: Math.min(options.maxResponseBytes, 512 * 1024) });
   return { status: response.status, body: JSON.parse(response.body.toString('utf8')) };
 }
+
+const catalogRead = (name: string) => (machine: string, { callerId, epoch, followUp }: import('./annex-agent-calls').ProjectCatalogQuery, options: { signal: AbortSignal; maxResponseBytes: number }) => (
+  networkRead(machine, name, { callerId, sender: epoch.sender, receiver: epoch.receiver, ...(followUp && { operationId: followUp.operationId, requestId: followUp.requestId }) }, options)
+);
+export const requestAgentProjectCatalog = catalogRead('agent-project-catalog');
+export const requestAgentActionsCatalog = catalogRead('agent-actions-catalog');
+
+/** A controller's read on the other computer's Dispatcher (#4011). */
+export const requestDispatcherRead = (machine: string, { callerId, targetId, tool, args, epoch }: import('./annex-agent-calls').DispatcherReadQuery, options: { signal: AbortSignal; maxResponseBytes: number }) => (
+  networkRead(machine, 'dispatcher-read', { callerId, targetId, tool, args: JSON.stringify(args), sender: epoch.sender, receiver: epoch.receiver }, options)
+);
+
+const receiptParams = ({ callId, callerId, targetId, epoch, payloadHash }: import('./annex-agent-calls').DirectCallReceiptQuery) => (
+  { callId, callerId, targetId, sender: epoch.sender, receiver: epoch.receiver, payloadHash }
+);
+
+/** Rechecks only a retained source admission; no approval or execution is requested. */
+export const requestHeldMessageCheck = (machine: string, query: import('./annex-agent-calls').DirectCallReceiptQuery) => (
+  networkRead(machine, 'held-message-check', receiptParams(query), { maxResponseBytes: 4096 })
+);
 
 /** What one computer's delivery capability answer says it takes. */
 interface AgentDeliverySupport { durable: boolean; groupCalls: boolean; wakeGrants: boolean; heldMessages: boolean }
@@ -3388,34 +3231,6 @@ export async function supportsHeldAgentMessages(machine: string): Promise<boolea
   return (await negotiateAgentDelivery(machine)).heldMessages;
 }
 
-/** Rechecks only a retained source admission; no approval or execution is requested. */
-export async function requestHeldMessageCheck(machine: string, query: import('./annex-agent-calls').DirectCallReceiptQuery): Promise<{ status: number; body: unknown }> {
-  const params = new URLSearchParams({ callId: query.callId, callerId: query.callerId, targetId: query.targetId,
-    sender: query.epoch.sender, receiver: query.epoch.receiver, payloadHash: query.payloadHash });
-  const response = await requestSatelliteRaw(machine, { method: 'GET', path: `/api/v1/network/held-message-check?${params}`, timeoutMs: 10_000, maxResponseBytes: 4096 });
-  return { status: response.status, body: JSON.parse(response.body.toString('utf8')) };
-}
-
-/** Pinned, cancellable, non-retained MCP Actions read. Never uses the human catalog. */
-export async function requestAgentActionsCatalog(machine: string, query: import('./annex-agent-calls').ProjectCatalogQuery,
-  options: { signal: AbortSignal; maxResponseBytes: number }): Promise<{ status: number; body: unknown }> {
-  const params = new URLSearchParams({ callerId: query.callerId, sender: query.epoch.sender, receiver: query.epoch.receiver });
-  if (query.followUp) { params.set('operationId', query.followUp.operationId); params.set('requestId', query.followUp.requestId); }
-  const response = await requestSatelliteRaw(machine, { method: 'GET', path: `/api/v1/network/agent-actions-catalog?${params}`,
-    timeoutMs: 10_000, signal: options.signal, maxResponseBytes: Math.min(options.maxResponseBytes, 512 * 1024) });
-  return { status: response.status, body: JSON.parse(response.body.toString('utf8')) };
-}
-
-/** Pinned, cancellable, non-retained controller read on the other computer's Dispatcher (#4011). */
-export async function requestDispatcherRead(machine: string, query: import('./annex-agent-calls').DispatcherReadQuery,
-  options: { signal: AbortSignal; maxResponseBytes: number }): Promise<{ status: number; body: unknown }> {
-  const params = new URLSearchParams({ callerId: query.callerId, targetId: query.targetId, tool: query.tool, args: JSON.stringify(query.args),
-    sender: query.epoch.sender, receiver: query.epoch.receiver });
-  const response = await requestSatelliteRaw(machine, { method: 'GET', path: `/api/v1/network/dispatcher-read?${params}`,
-    timeoutMs: 10_000, signal: options.signal, maxResponseBytes: Math.min(options.maxResponseBytes, 512 * 1024) });
-  return { status: response.status, body: JSON.parse(response.body.toString('utf8')) };
-}
-
 export function postToMachine(machine: string, urlPath: string, body: Record<string, unknown>, options?: { signal?: AbortSignal; maxResponseBytes?: number }): Promise<{ status: number; body: unknown }> {
   return satelliteJson(machine, 'POST', urlPath, body, options);
 }
@@ -3447,23 +3262,27 @@ export async function respondPermission(satelliteId: string, agentId: string, re
     : `That computer refused the decision${typeof error === 'string' ? ` (${error})` : ''}.`);
 }
 
+interface JsonAnswer { status: number; body: unknown; retryAfterMs?: number }
+
+/** An answer's status, its body (as text when it isn't JSON), and how long a busy host asks to be left alone. */
+function readAnswer(sat: SatelliteConnectionInternal | undefined, response: SatelliteResponse): JsonAnswer {
+  const text = response.body.toString('utf8');
+  if (sat) noteRestRefusal(sat, response.status, text);
+  let body: unknown = text;
+  try { body = JSON.parse(text); } catch { /* telemetry-exempt: the status still says what happened. */ }
+  const retryAfter = response.status === 429 ? response.headers['retry-after'] : undefined;
+  const header = Array.isArray(retryAfter) ? retryAfter[0] : retryAfter;
+  const delay = header === undefined ? NaN : /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header) - Date.now();
+  return { status: response.status, body, ...(Number.isFinite(delay) && { retryAfterMs: Math.min(2 ** 31 - 1, Math.max(250, delay)) }) };
+}
+
 /** A JSON request over the pinned connection, answering its status and body whatever the status. */
-async function satelliteJson(fingerprint: string, method: 'GET' | 'POST', urlPath: string, body?: Record<string, unknown>, options?: { signal?: AbortSignal; maxResponseBytes?: number }): Promise<{ status: number; body: unknown; retryAfterMs?: number }> {
+async function satelliteJson(fingerprint: string, method: 'GET' | 'POST', urlPath: string, body?: Record<string, unknown>, options?: { signal?: AbortSignal; maxResponseBytes?: number }): Promise<JsonAnswer> {
   const response = await requestSatelliteRaw(fingerprint, {
     method, path: urlPath, timeoutMs: 30_000, ...options,
     ...(body && { body: JSON.stringify(body), headers: { 'content-type': 'application/json', ...(body.type === 'grant.answer' && { [APPROVAL_FEATURES_HEADER]: DESKTOP_CLIENT_APPROVAL_FEATURES.join(',') }) } }),
   });
-  const text = response.body.toString('utf8');
-  const sat = satelliteFor(fingerprint);
-  if (sat) noteRestRefusal(sat, response.status, text);
-  let parsed: unknown = text;
-  try { parsed = JSON.parse(text); } catch { /* telemetry-exempt: the status still says what happened. */ }
-  const retryAfter = response.status === 429 ? response.headers['retry-after'] : undefined;
-  const header = Array.isArray(retryAfter) ? retryAfter[0] : retryAfter;
-  const delay = header === undefined ? NaN : /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header) - Date.now();
-  return { status: response.status, body: parsed,
-    ...(Number.isFinite(delay) && { retryAfterMs: Math.min(2 ** 31 - 1, Math.max(250, delay)) }),
-  };
+  return readAnswer(satelliteFor(fingerprint), response);
 }
 
 function rememberEpoch(fingerprint: string, body: unknown): void {
@@ -3495,15 +3314,14 @@ export async function requestChatPage(fingerprint: string, agentId: string, opts
   return res.body;
 }
 
+const chatAnswer = <T>(res: JsonAnswer): ControllerReadResult<T> => (
+  answerOfStatus(res) ?? answerIf((body): body is T => !!body && typeof body === 'object')(res.body)
+);
+
 /** Desktop controller reads use pinned TLS, but never the mobile command endpoint. */
 async function directControllerChatRead<T>(sat: SatelliteConnectionInternal, path: string): Promise<ControllerReadResult<T>> {
   try {
-    const res = await satelliteJson(sat.fingerprint, 'GET', path, undefined, { maxResponseBytes: CONTROLLER_CHAT_MAX_BYTES });
-    if (res.status === 404 || res.status === 405) return { status: 'unavailable' };
-    if (res.status === 401 || res.status === 403) return { status: 'forbidden' };
-    if (res.status === 429) return { status: 'rate_limited', retryAfterMs: res.retryAfterMs ?? 1000 };
-    if (res.status !== 200 || !res.body || typeof res.body !== 'object') return { status: 'error' };
-    return { status: 'ok', value: res.body as T };
+    return chatAnswer(await satelliteJson(sat.fingerprint, 'GET', path, undefined, { maxResponseBytes: CONTROLLER_CHAT_MAX_BYTES }));
   } catch {
     // telemetry-exempt: a bounded state, never a remote error containing conversation text.
     return { status: sat.state === 'connected' ? 'error' : 'offline' };
@@ -3529,19 +3347,7 @@ async function controllerChatRead<T>(machine: string, path: string): Promise<Con
       signal: lease.controller.signal, timeoutMs: 30_000, maxResponseBytes: CONTROLLER_CHAT_MAX_BYTES,
     });
     if (!controllerReadCurrent(lease)) return { status: 'offline' };
-    const text = res.body.toString('utf8');
-    if (sat) noteRestRefusal(sat, res.status, text);
-    if (res.status === 404 || res.status === 405) return { status: 'unavailable' };
-    if (res.status === 401 || res.status === 403) return { status: 'forbidden' };
-    if (res.status === 429) {
-      const header = res.headers['retry-after'];
-      const delay = header === undefined ? NaN : /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header) - Date.now();
-      return { status: 'rate_limited', retryAfterMs: Number.isFinite(delay) ? Math.min(2 ** 31 - 1, Math.max(250, delay)) : 1000 };
-    }
-    if (res.status !== 200) return { status: 'error' };
-    const body: unknown = JSON.parse(text);
-    if (!body || typeof body !== 'object') return { status: 'error' };
-    return { status: 'ok', value: body as T };
+    return chatAnswer(readAnswer(sat, res));
   } catch {
     // telemetry-exempt: a bounded state, never remote error text.
     return { status: controllerReadCurrent(lease) ? 'error' : 'offline' };
@@ -3569,24 +3375,42 @@ function captureDetailsRead(sat: SatelliteConnectionInternal): (() => boolean) |
   };
 }
 
-/** A read-only host summary. Older hosts have no route; never fall back to local files or a write. */
-export async function requestAgentSettings(machine: string, agentId: string): Promise<ControllerReadResult<RemoteAgentSettings>> {
-  const sat = satelliteFor(machine);
-  if (!sat) return { status: 'offline' };
-  const current = captureDetailsRead(sat);
-  if (!current || !current()) return { status: 'offline' };
+interface HostConnection { sat: SatelliteConnectionInternal; current: () => boolean }
+
+/** A computer's connection now, and whether it is still that one. */
+function captureConnection(machine: string): HostConnection | null {
+  const sat = satelliteFor(machine), current = sat && captureDetailsRead(sat);
+  return sat && current?.() ? { sat, current } : null;
+}
+
+/** A read whose answer counts only on the connection it was asked on. Older hosts have no route; never fall back to local files or a write. */
+async function checkedRead<T>({ sat, current }: HostConnection, path: () => string, maxResponseBytes: number, accept: (body: unknown) => ControllerReadResult<T>,
+  options: { missing?: readonly number[]; denied?: () => void } = {}): Promise<ControllerReadResult<T>> {
   try {
-    const res = await satelliteJson(sat.fingerprint, 'GET', `/api/v1/agents/${encodeURIComponent(agentId)}/settings-details`, undefined, { maxResponseBytes: REMOTE_SETTINGS_MAX_BYTES });
+    const res = await satelliteJson(sat.fingerprint, 'GET', path(), undefined, { maxResponseBytes });
     if (!current()) return { status: 'offline' };
-    if (res.status === 404 || res.status === 405) return { status: 'unavailable' };
-    if (res.status === 401 || res.status === 403) return { status: 'forbidden' };
-    if (res.status === 429) return { status: 'rate_limited', retryAfterMs: res.retryAfterMs ?? 1000 };
-    if (res.status !== 200 || !isRemoteAgentSettings(res.body, agentId)) return { status: 'error' };
-    return { status: 'ok', value: res.body };
+    const settled = answerOfStatus(res, options.missing);
+    if (settled?.status === 'forbidden') options.denied?.();
+    return settled ?? accept(res.body);
   } catch {
-    // telemetry-exempt: the Settings card shows a safe state without host error content.
+    // telemetry-exempt: a bounded display status; remote errors are never shown verbatim.
     return { status: current() ? 'error' : 'offline' };
   }
+}
+
+const agentRead = async <T>(machine: string, agentId: string, resource: string, maxResponseBytes: number, accept: (body: unknown) => body is T): Promise<ControllerReadResult<T>> => {
+  const connection = captureConnection(machine);
+  return connection ? checkedRead(connection, () => `/api/v1/agents/${encodeURIComponent(agentId)}/${resource}`, maxResponseBytes, answerIf(accept)) : { status: 'offline' };
+};
+
+export const requestAgentSettings = (machine: string, agentId: string): Promise<ControllerReadResult<RemoteAgentSettings>> => (
+  agentRead(machine, agentId, 'settings-details', REMOTE_SETTINGS_MAX_BYTES, (body) => isRemoteAgentSettings(body, agentId))
+);
+
+export async function requestAgentChanges(machine: string, agentId: string, query: unknown): Promise<ControllerReadResult<RemoteAgentChanges>> {
+  if (!isRemoteChangesQuery(query)) return { status: 'error' };
+  const params = new URLSearchParams({ scope: query.scope, ...(query.offset !== undefined && { offset: String(query.offset) }), ...(query.fileKey && { fileKey: query.fileKey }) });
+  return agentRead(machine, agentId, `changes?${params}`, REMOTE_CHANGES_MAX_BYTES, (body) => isRemoteAgentChanges(body, agentId, query));
 }
 
 /** Metadata denial revokes only the positive admission it was read under; legacy retained snapshot data stays untouched. */
@@ -3609,32 +3433,17 @@ export async function requestDispatcherDetails(machine: string, query?: Selected
   const page: Readonly<SelectedDispatcherPageQuery> | undefined = !valid ? undefined : valid.card === 'actions'
     ? Object.freeze({ card: valid.card, source: valid.source, offset: valid.offset ?? 0, ...(valid.selection !== undefined && { selection: valid.selection }) })
     : Object.freeze({ card: valid.card, source: valid.source, offset: valid.offset ?? 0, projectOffset: valid.projectOffset ?? 0 });
-  const sat = satelliteFor(machine);
-  if (!sat) return { status: 'offline' };
-  const transportCurrent = captureDetailsRead(sat);
-  if (!transportCurrent || !transportCurrent()) return { status: 'offline' };
-  const peer = annexPeers.getPeer(sat.fingerprint), pin = peer?.tlsCertificateFingerprint;
-  if (!peer || !pin || peer.networkPending || !annexPeers.controlledFromHere(peer)) return { status: 'forbidden' };
+  const connection = captureConnection(machine);
+  if (!connection) return { status: 'offline' };
+  const { sat } = connection;
+  const peer = annexPeers.getPeer(sat.fingerprint);
+  if (!peer?.tlsCertificateFingerprint || peer.networkPending || !annexPeers.controlledFromHere(peer)) return { status: 'forbidden' };
   const receipt = sat.snapshotReceipt;
-  const current = () => transportCurrent() && sat.snapshotReceipt === receipt;
-  try {
-    const params = page && new URLSearchParams(page.card === 'actions'
-      ? { card: page.card, source: page.source, offset: String(page.offset ?? 0), ...(page.selection !== undefined && { selection: page.selection }) }
-      : { card: page.card, source: page.source, offset: String(page.offset ?? 0), projectOffset: String(page.projectOffset ?? 0) });
-    const res = await satelliteJson(sat.fingerprint, 'GET', `/api/v1/dispatcher/details${params ? `?${params}` : ''}`, undefined, { maxResponseBytes: REMOTE_DETAILS_MAX_BYTES });
-    if (!current()) return { status: 'offline' };
+  const params = page && new URLSearchParams(Object.entries(page).map(([key, value]) => [key, String(value)]));
+  return checkedRead({ sat, current: () => connection.current() && sat.snapshotReceipt === receipt }, () => `/api/v1/dispatcher/details${params ? `?${params}` : ''}`, REMOTE_DETAILS_MAX_BYTES,
+    answerIf((body): body is SelectedDispatcherDetails => (page ? isSelectedDispatcherPage(body, page) && body.agentId === expected : isSelectedDispatcherDetails(body))),
     // An older host rejects any role query; its role pages are unavailable, not an error.
-    if (res.status === 404 || res.status === 405 || res.status === 409 || page && res.status === 400) return { status: 'unavailable' };
-    if (res.status === 401 || res.status === 403) { invalidateSnapshotAdmission(sat, receipt); return { status: 'forbidden' }; }
-    if (res.status === 429) return { status: 'rate_limited', retryAfterMs: res.retryAfterMs ?? 1000 };
-    if (res.status !== 200) return { status: 'error' };
-    const body: unknown = res.body;
-    if (page) return isSelectedDispatcherPage(body, page) && body.agentId === expected ? { status: 'ok', value: body } : { status: 'error' };
-    return isSelectedDispatcherDetails(body) ? { status: 'ok', value: body } : { status: 'error' };
-  } catch {
-    // telemetry-exempt: bounded status only; never a local/controller/mobile fallback.
-    return { status: current() ? 'error' : 'offline' };
-  }
+    { missing: page ? [409, 400] : [409], denied: () => invalidateSnapshotAdmission(sat, receipt) });
 }
 
 /** Same pinned paired-desktop read, with a bounded allowlisted Details response. */
@@ -3644,72 +3453,13 @@ export async function requestAgentDetails(machine: string, agentId: string, quer
   try { page = query === undefined ? undefined : Object.freeze({ ...query }); }
   catch { return { status: 'error' }; /* telemetry-exempt: an unreadable caller query is invalid, never partially used. */ }
   if (page !== undefined && !isRemoteDetailsQuery(page)) return { status: 'error' };
-  const board = page?.card === 'canvases' && page.source === REMOTE_CANVAS_BOARD_SOURCE ? page : undefined;
-  const params = board ? new URLSearchParams({ card: board.card, source: board.source, member: board.member, selection: board.selection })
-    : page && !(page.card === 'canvases' && page.source === REMOTE_CANVAS_BOARD_SOURCE) ? new URLSearchParams({ card: page.card, source: page.source, offset: String(page.offset ?? 0), ...((page.card === 'skills-mcp' || page.card === 'actions' || page.card === 'canvases') ? page.selection ? { selection: page.selection } : {} : { projectOffset: String(page.projectOffset ?? 0) }) }) : undefined;
-  const sat = satelliteFor(machine);
-  if (!sat) return { status: 'offline' };
-  const current = captureDetailsRead(sat);
-  if (!current || !current()) return { status: 'offline' };
+  const connection = captureConnection(machine);
+  if (!connection) return { status: 'offline' };
+  const { sat } = connection;
   // A late denial may revoke only the receipt it was read under, never one minted by a newer snapshot.
   const receipt = sat.snapshotReceipt;
-  try {
-    const res = await satelliteJson(sat.fingerprint, 'GET', `/api/v1/agents/${encodeURIComponent(agentId)}/details${params ? `?${params}` : ''}`, undefined, { maxResponseBytes: REMOTE_DETAILS_MAX_BYTES });
-    if (!current()) return { status: 'offline' };
-    if (res.status === 404 || res.status === 405 || page && res.status === 400) return { status: 'unavailable' };
-    if (res.status === 401 || res.status === 403) { invalidateSnapshotAdmission(sat, receipt); return { status: 'forbidden' }; }
-    if (res.status === 429) return { status: 'rate_limited', retryAfterMs: res.retryAfterMs ?? 1000 };
-    if (res.status !== 200 || !isRemoteAgentDetails(res.body, agentId)) return { status: 'error' };
-    if (!page && (res.body.connectionPageOnly === true || res.body.helperPageOnly === true || res.body.inventoryPageOnly === true)) return { status: 'error' };
-    if (page?.card === 'skills-mcp' || page?.card === 'actions' || page?.card === 'canvases') {
-      if (res.body.inventoryPages !== 1) return { status: 'unavailable' };
-      if (!res.body.inventoryPage) return { status: 'error' };
-      const response = res.body.inventoryPage;
-      if (board) {
-        // Main binds only what it asked for (agent, member, selection); the renderer binds the captured row and board context.
-        return res.body.inventoryPageOnly === true && isRemoteCanvasBoardPage(response) && response.agentId === agentId && response.member === board.member
-          && response.selection === board.selection ? { status: 'ok', value: res.body } : { status: 'error' };
-      }
-      if (response.source === REMOTE_CANVAS_BOARD_SOURCE || page.source === REMOTE_CANVAS_BOARD_SOURCE) return { status: 'error' };
-      if (res.body.inventoryPageOnly !== true || response.source !== page.source || response.offset !== (page.offset ?? 0)
-        || response.state === 'recorded' && page.selection !== undefined && response.selection !== page.selection) return { status: 'error' };
-    } else if (page?.card === 'orchestrate') {
-      if (res.body.helperPages !== 1 || !res.body.helperPage) return { status: 'unavailable' };
-      if (res.body.helperPageOnly !== true || res.body.helperPage.offset !== (page.offset ?? 0)) return { status: 'error' };
-    } else if (page) {
-      if (res.body.connectionPageEnvelope === 1 && res.body.cards.find((card) => card.id === 'connections')?.connectionPage && res.body.connectionPageOnly !== true) return { status: 'error' };
-      const response = res.body.cards.find((card) => card.id === 'connections')?.connectionPage;
-      if (!response) return { status: res.body.connectionPages === 1 ? 'error' : 'unavailable' }; // Older host ignored the additive page query.
-      if (response.source !== page.source || response.offset !== (page.offset ?? 0) || response.projectOffset !== (page.projectOffset ?? 0)) return { status: 'error' };
-    }
-    return { status: 'ok', value: res.body };
-  } catch {
-    // telemetry-exempt: a bounded display status; remote errors are never shown verbatim.
-    return { status: current() ? 'error' : 'offline' };
-  }
-}
-
-export async function requestAgentChanges(machine: string, agentId: string, query: unknown): Promise<ControllerReadResult<RemoteAgentChanges>> {
-  if (!isRemoteChangesQuery(query)) return { status: 'error' };
-  const sat = satelliteFor(machine);
-  if (!sat) return { status: 'offline' };
-  const current = captureDetailsRead(sat);
-  if (!current || !current()) return { status: 'offline' };
-  const params = new URLSearchParams({ scope: query.scope });
-  if (query.offset !== undefined) params.set('offset', String(query.offset));
-  if (query.fileKey) params.set('fileKey', query.fileKey);
-  try {
-    const res = await satelliteJson(sat.fingerprint, 'GET', `/api/v1/agents/${encodeURIComponent(agentId)}/changes?${params}`, undefined, { maxResponseBytes: REMOTE_CHANGES_MAX_BYTES });
-    if (!current()) return { status: 'offline' };
-    if (res.status === 404 || res.status === 405) return { status: 'unavailable' };
-    if (res.status === 401 || res.status === 403) return { status: 'forbidden' };
-    if (res.status === 429) return { status: 'rate_limited', retryAfterMs: res.retryAfterMs ?? 1000 };
-    if (res.status !== 200 || !isRemoteAgentChanges(res.body, agentId, query)) return { status: 'error' };
-    return { status: 'ok', value: res.body };
-  } catch {
-    // telemetry-exempt: a bounded read status, never raw host errors or a local git fallback.
-    return { status: current() ? 'error' : 'offline' };
-  }
+  return checkedRead(connection, () => `/api/v1/agents/${encodeURIComponent(agentId)}/details${page ? `?${detailsParams(page)}` : ''}`, REMOTE_DETAILS_MAX_BYTES,
+    detailsAnswer(agentId, page), { missing: page ? [400] : [], denied: () => invalidateSnapshotAdmission(sat, receipt) });
 }
 
 export function requestControllerChatPage(machine: string, opts: ControllerChatQuery = {}): Promise<ControllerReadResult<ControllerChatPage>> {
@@ -3978,26 +3728,33 @@ export async function sendLifecycleCommand(fingerprint: string, command: Record<
   return receipt.result;
 }
 
+/** An answer that counts only on the connection it was asked on; `changed` is the error when that has gone. */
+async function onOneConnection(machine: string, method: 'GET' | 'POST', path: string, texts: { offline?: string; changed: string }, body?: Record<string, unknown>, options?: { maxResponseBytes: number }): Promise<JsonAnswer> {
+  const connection = captureConnection(machine);
+  if (!connection) throw new Error(texts.offline ?? 'The host is offline.');
+  const response = await satelliteJson(connection.sat.fingerprint, method, path, body, options);
+  if (!connection.current()) throw new Error(texts.changed);
+  return response;
+}
+
+/** The message a host gave with a refusal. */
+const refusalText = (body: unknown, otherwise: string): string => {
+  const message = (body as { error?: { message?: unknown } } | null)?.error?.message;
+  return typeof message === 'string' ? message : otherwise;
+};
+
 /** Per-agent host capability/readback. A 404 from an older host is not a local default. */
 export async function requestRuntimeInfo(fingerprint: string, agentId: string): Promise<AgentRuntimeInfo> {
-  const sat = satelliteFor(fingerprint);
-  const current = sat && captureDetailsRead(sat);
-  if (!sat || !current || !current()) throw new Error('The host is offline.');
-  const response = await satelliteJson(fingerprint, 'GET', `/api/v1/agents/${encodeURIComponent(agentId)}/runtime`);
-  if (!current()) throw new Error('The host connection changed.');
+  const response = await onOneConnection(fingerprint, 'GET', `/api/v1/agents/${encodeURIComponent(agentId)}/runtime`, { changed: 'The host connection changed.' });
   if (response.status !== 200 || !isAgentRuntimeInfo(response.body, agentId)) throw new Error('The host does not provide runtime controls.');
   return response.body;
 }
 
 export async function requestRuntimeSwitch(fingerprint: string, agentId: string, mode: RuntimeMode, expectedRuntime?: RuntimeMode): Promise<AgentRuntimeSwitchResult> {
-  const sat = satelliteFor(fingerprint);
-  const current = sat && captureDetailsRead(sat);
-  if (!sat || !current || !current()) throw new Error('The host is offline.');
-  const response = await satelliteJson(fingerprint, 'POST', `/api/v1/agents/${encodeURIComponent(agentId)}/runtime`, { mode, ...(expectedRuntime && { expectedRuntime }) });
-  if (!current()) throw new Error('The connection changed before the switch was confirmed. Check the host before retrying.');
+  const response = await onOneConnection(fingerprint, 'POST', `/api/v1/agents/${encodeURIComponent(agentId)}/runtime`,
+    { changed: 'The connection changed before the switch was confirmed. Check the host before retrying.' }, { mode, ...(expectedRuntime && { expectedRuntime }) });
   if (response.status !== 200 || !isRuntimeSwitchResult(response.body, agentId) || response.body.runtime !== mode) {
-    const error = (response.body as { error?: { message?: unknown } } | null)?.error;
-    throw new Error(typeof error?.message === 'string' ? error.message : 'The host did not confirm the runtime switch. Check its state before retrying.');
+    throw new Error(refusalText(response.body, 'The host did not confirm the runtime switch. Check its state before retrying.'));
   }
   return response.body;
 }
@@ -4020,24 +3777,19 @@ export async function requestMobileRead(fingerprint: string, resource: string, i
     case 'helper-routing': url = options?.refresh === true ? '/api/v1/mobile/helper-routing?refresh=true' : '/api/v1/mobile/helper-routing'; break;
     default: throw new Error('Unsupported remote read');
   }
-  const sat = satelliteFor(fingerprint);
-  if (!sat) throw new Error('The computer is offline. Reconnect and try again.');
-  const current = captureDetailsRead(sat);
-  if (!current || !current()) throw new Error('The computer is offline. Reconnect and try again.');
-  const response = await satelliteJson(sat.fingerprint, 'GET', url, undefined, { maxResponseBytes: 1024 * 1024 });
-  if (!current()) throw new Error('The connection changed. Reload before editing.');
+  const response = await onOneConnection(fingerprint, 'GET', url,
+    { offline: 'The computer is offline. Reconnect and try again.', changed: 'The connection changed. Reload before editing.' }, undefined, { maxResponseBytes: 1024 * 1024 });
   // While its Dispatcher is off the host still shares Forget everything's confirmation, as its Settings offers it then (#4663).
   if (resource === 'dispatcher-settings' && response.status === 404 && isDispatcherOffRead(response.body)) return response.body;
   if (response.status !== 200) {
     const error = response.body as { message?: unknown; error?: unknown } | null;
     throw new Error(typeof error?.message === 'string' ? error.message : typeof error?.error === 'string' ? error.error : `The host refused this read (${response.status}).`);
   }
-  const epoch = (response.body as { epoch?: unknown } | null)?.epoch;
-  if (typeof epoch === 'string' && epoch) satelliteEpochs.set(fingerprint, epoch);
+  rememberEpoch(fingerprint, response.body);
   if (resource === 'helper-routing' && response.body && typeof response.body === 'object' && !Array.isArray(response.body)) {
     const providers = (response.body as { providers?: unknown }).providers;
     if (providers && typeof providers === 'object' && !Array.isArray(providers)) {
-      const fp = sat.fingerprint.toLowerCase();
+      const fp = (satelliteFor(fingerprint)?.fingerprint ?? fingerprint).toLowerCase();
       for (const listener of [...remoteHelperRoutingListeners]) {
         try {
           listener(fp, providers as Record<string, unknown>);
@@ -4170,25 +3922,7 @@ export function requestOperationReceipt(fingerprint: string, id: string): Promis
   return operationClient.lookup(fingerprint, id);
 }
 
-export interface GitOperationParams {
-  operation: string;
-  agentId?: string;
-  expectedWorktreePath?: string;
-  worktreeId?: string;
-  path?: string;
-  message?: string;
-  branch?: string;
-  hash?: string;
-  file?: string;
-  staged?: boolean;
-  limit?: number;
-  offset?: number;
-  base?: string;
-  pathScope?: 'repo' | 'cwd';
-  counts?: boolean;
-  isUntracked?: boolean;
-  url?: string;
-}
+export const { requestGitOperation } = gitCalls(satelliteHttpsRequest, (machine, path, body) => operationClient.send(machine, path, body));
 
 /** A dedicated human settings path; no command epoch retry or mutation resubmission. */
 export async function requestAppSettings(fingerprint: string, patch?: RemoteAppSettingsPatch, signal?: AbortSignal): Promise<RemoteAppSettings> {
@@ -4210,130 +3944,16 @@ export async function requestAppSettings(fingerprint: string, patch?: RemoteAppS
   return body;
 }
 
-function isValidGitNumstatEntry(value: unknown): value is import('../../shared/types').GitNumstatEntry {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const e = value as Record<string, unknown>;
-  return (
-    typeof e.path === 'string'
-    && typeof e.added === 'number'
-    && Number.isSafeInteger(e.added)
-    && e.added >= 0
-    && typeof e.removed === 'number'
-    && Number.isSafeInteger(e.removed)
-    && e.removed >= 0
-    && typeof e.binary === 'boolean'
-  );
-}
-
-function isValidRemoteWorktreeEntry(value: unknown): value is import('../../shared/remote-worktree').RemoteWorktreeEntry {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const e = value as Record<string, unknown>;
-  return (
-    typeof e.path === 'string'
-    && typeof e.label === 'string'
-    && typeof e.branch === 'string'
-    && typeof e.isBare === 'boolean'
-    && (e.worktreeId === undefined || isValidRemoteWorktreeId(e.worktreeId))
-    && (e.displayPath === undefined || typeof e.displayPath === 'string')
-    && (e.isMain === undefined || typeof e.isMain === 'boolean')
-    && (e.agentId === undefined || typeof e.agentId === 'string')
-    && (e.agentRoot === undefined || typeof e.agentRoot === 'string')
-  );
-}
-
-function parseRemoteGitList<T>(
-  result: unknown,
-  isValidItem: (value: unknown) => value is T,
-  errorMessage: string,
-): import('../../shared/remote-worktree').RemoteGitListResult<T> {
-  // Backward-compatible with older hosts that returned a bare array.
-  if (Array.isArray(result)) {
-    if (!result.every(isValidItem)) throw new Error(errorMessage);
-    return { entries: result, truncated: false };
-  }
-  if (!result || typeof result !== 'object') throw new Error(errorMessage);
-  const { entries, truncated } = result as { entries?: unknown; truncated?: unknown };
-  if (
-    !Array.isArray(entries)
-    || !entries.every(isValidItem)
-    || (truncated !== undefined && typeof truncated !== 'boolean')
-  ) {
-    throw new Error(errorMessage);
-  }
-  return { entries, truncated: truncated === true };
-}
-
-export async function requestGitOperation(
-  fingerprint: string,
-  projectId: string,
-  params: GitOperationParams,
-): Promise<unknown> {
-  if (params.worktreeId !== undefined) {
-    if (params.agentId !== undefined || params.expectedWorktreePath !== undefined) {
-      throw new Error('git_target_conflict');
-    }
-    if (!isValidRemoteWorktreeId(params.worktreeId)) {
-      throw new Error('invalid_worktree_id');
-    }
-  }
-  const encodedProjectId = encodeURIComponent(projectId);
-  const { operation } = params;
-  const reads = ['info', 'log', 'diff', 'show-commit', 'commit-diff', 'branch-changes', 'branch-log', 'branch-file-patch', 'pull-request-info', 'diff-numstat', 'head-sha', 'list-worktrees', 'github-repo'];
-  if (reads.includes(operation)) {
-    const qs = new URLSearchParams();
-    for (const key of ['agentId', 'expectedWorktreePath', 'worktreeId', 'limit', 'offset', 'file', 'staged', 'hash', 'base', 'pathScope', 'counts'] as const) {
-      if (params[key] !== undefined) qs.set(key, String(params[key]));
-    }
-    const q = qs.toString();
-    const result = await satelliteHttpsRequest(fingerprint, 'GET', `/api/v1/projects/${encodedProjectId}/git/${operation}${q ? `?${q}` : ''}`);
-    if (operation === 'head-sha') {
-      const sha = (result as { sha?: unknown } | null)?.sha;
-      return typeof sha === 'string' && /^[0-9a-f]{7,64}$/i.test(sha) ? sha : null;
-    }
-    if (operation === 'github-repo') {
-      // Used to build links, so only the "owner/repo" shape is accepted from the host.
-      const repo = (result as { repo?: unknown } | null)?.repo;
-      return typeof repo === 'string' && /^[\w.-]+\/[\w.-]+$/.test(repo) ? repo : null;
-    }
-    if (operation === 'diff-numstat') {
-      return parseRemoteGitList(result, isValidGitNumstatEntry, 'Invalid git diff-numstat response');
-    }
-    if (operation === 'list-worktrees') {
-      return parseRemoteGitList(result, isValidRemoteWorktreeEntry, 'Invalid git worktrees response');
-    }
-    // An older host ignores `base` and answers against HEAD: never pass that off as the run's changes.
-    if (operation === 'diff' && params.base !== undefined) {
-      const used = (result as { base?: unknown } | null)?.base;
-      if (typeof used !== 'string' || !used.toLowerCase().startsWith(params.base.toLowerCase())) throw new Error('This computer’s Clubhouse can’t show changes since a run started.');
-    }
-    return result;
-  }
-  return operationClient.send(fingerprint, `/api/v1/projects/${encodedProjectId}/git/${operation}`, {
-    path: params.path,
-    message: params.message,
-    branch: params.branch,
-    agentId: params.agentId,
-    expectedWorktreePath: params.expectedWorktreePath,
-    ...(params.worktreeId !== undefined && { worktreeId: params.worktreeId }),
-    isUntracked: params.isUntracked,
-    url: params.url,
-  });
-}
-
 // ---------------------------------------------------------------------------
 // Session remote proxy (REST)
 // ---------------------------------------------------------------------------
 
 /** Resume one host-owned session; a connection change is an unconfirmed action, never a retry. */
 export async function requestSessionResume(fingerprint: string, agentId: string, sessionId: string, message?: string): Promise<AgentSessionResumeResult> {
-  const sat = satelliteFor(fingerprint);
-  const current = sat && captureDetailsRead(sat);
-  if (!sat || !current || !current()) throw new Error('The host is offline.');
-  const response = await satelliteJson(fingerprint, 'POST', `/api/v1/agents/${encodeURIComponent(agentId)}/sessions/${encodeURIComponent(sessionId)}/resume`, { ...(message !== undefined && { message }) });
-  if (!current()) throw new Error('The connection changed before the session resume was confirmed. Check the host before retrying.');
+  const response = await onOneConnection(fingerprint, 'POST', `/api/v1/agents/${encodeURIComponent(agentId)}/sessions/${encodeURIComponent(sessionId)}/resume`,
+    { changed: 'The connection changed before the session resume was confirmed. Check the host before retrying.' }, { ...(message !== undefined && { message }) });
   if (response.status !== 200 || !isAgentSessionResumeResult(response.body, agentId, sessionId)) {
-    const error = (response.body as { error?: { message?: unknown } } | null)?.error;
-    throw new Error(typeof error?.message === 'string' ? error.message : 'The host did not confirm the selected session. Check its state before retrying.');
+    throw new Error(refusalText(response.body, 'The host did not confirm the selected session. Check its state before retrying.'));
   }
   return response.body;
 }
@@ -4344,14 +3964,8 @@ export async function requestSessionList(
   projectId: string,
   orchestrator?: string,
 ): Promise<unknown> {
-  const qs = new URLSearchParams();
-  qs.set('projectId', projectId);
-  if (orchestrator) qs.set('orchestrator', orchestrator);
-  const sat = satelliteFor(fingerprint);
-  const current = sat && captureDetailsRead(sat);
-  if (!sat || !current || !current()) throw new Error('The host is offline.');
-  const response = await satelliteJson(fingerprint, 'GET', `/api/v1/agents/${encodeURIComponent(agentId)}/sessions?${qs.toString()}`);
-  if (!current()) throw new Error('The host connection changed.');
+  const query = new URLSearchParams({ projectId, ...(orchestrator && { orchestrator }) });
+  const response = await onOneConnection(fingerprint, 'GET', `/api/v1/agents/${encodeURIComponent(agentId)}/sessions?${query}`, { changed: 'The host connection changed.' });
   if (response.status !== 200 || !Array.isArray(response.body)) throw new Error('The host could not list this agent’s sessions.');
   return response.body;
 }
