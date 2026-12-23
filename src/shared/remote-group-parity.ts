@@ -3,9 +3,6 @@
  * remote parity (#4677).
  */
 import type {
-  GroupProjectCreateHost,
-  GroupProjectCreateOptions,
-  GroupProjectMembershipOptions,
   GroupProjectMembershipView,
   GroupProjectScope,
   RemoteCreateOutcome,
@@ -14,6 +11,9 @@ import { isMachineFingerprint } from './agent-address';
 import { hasForbiddenAnnexDeviceNameChars } from './annex-device-name';
 import { GROUP_PROJECT_NAME_MAX } from './group-project-network';
 import { isRecord } from './records';
+import {
+  closedRecord, isBoolean, isString, listOf, nullable, oneOf, openRecord, optional, text, type Check, type Checked,
+} from './shapes';
 
 export const GROUP_PARITY_MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 export const GROUP_PARITY_MAX_LIST_LIMIT = 200;
@@ -25,16 +25,10 @@ export const GROUP_PARITY_INJECT_BODY_MAX_BYTES = 1024 * 1024;
 /** Body cap for multi-address membership/create payloads (500 x 300-byte addresses x 6x JSON escaping + envelope). */
 export const GROUP_PARITY_MEMBERSHIP_BODY_MAX_BYTES = 1024 * 1024;
 
-export type GroupParityOwnGrant = 'deliver' | 'wake' | 'actions';
-export type GroupParityOwnGrantMode = 'allow' | 'off';
-
-export function isGroupParityOwnGrant(value: unknown): value is GroupParityOwnGrant {
-  return value === 'deliver' || value === 'wake' || value === 'actions';
-}
-
-export function isGroupParityOwnGrantMode(value: unknown): value is GroupParityOwnGrantMode {
-  return value === 'allow' || value === 'off';
-}
+export const isGroupParityOwnGrant = oneOf('deliver', 'wake', 'actions');
+export type GroupParityOwnGrant = Checked<typeof isGroupParityOwnGrant>;
+export const isGroupParityOwnGrantMode = oneOf('allow', 'off');
+export type GroupParityOwnGrantMode = Checked<typeof isGroupParityOwnGrantMode>;
 
 const GROUP_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
 const MEMBER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
@@ -56,17 +50,9 @@ export function isValidGroupMemberAddress(value: unknown): value is string {
   return MEMBER_ID_RE.test(agentId) && !PROTOTYPE_KEYS.has(agentId) && isMachineFingerprint(machine);
 }
 
-export function isValidGroupConfirmLeavingInput(value: unknown): value is string[] {
-  return Array.isArray(value)
-    && value.length <= GROUP_PARITY_MAX_EXCLUDED
-    && value.every((address) => isValidGroupMemberAddress(address));
-}
+export const isValidGroupConfirmLeavingInput = listOf(isValidGroupMemberAddress, GROUP_PARITY_MAX_EXCLUDED);
 
-export function isValidGroupAutomaticMembershipInput(value: unknown): value is { autoJoin: boolean; includeLinkedComputers: boolean } {
-  if (!isRecord(value)) return false;
-  if (Object.keys(value).some((k) => k !== 'autoJoin' && k !== 'includeLinkedComputers')) return false;
-  return typeof value.autoJoin === 'boolean' && typeof value.includeLinkedComputers === 'boolean';
-}
+export const isValidGroupAutomaticMembershipInput = closedRecord({ autoJoin: isBoolean, includeLinkedComputers: isBoolean });
 
 export function isValidGroupCreateHostTarget(value: unknown): value is string {
   return typeof value === 'string' && isMachineFingerprint(value);
@@ -93,93 +79,57 @@ export function isValidGroupScopeInput(value: unknown): value is GroupProjectSco
   return false;
 }
 
-export function isValidGroupMembershipOptionsInput(value: unknown): value is GroupProjectMembershipOptions {
-  if (!isRecord(value)) return false;
-  if (Object.keys(value).some((k) => !['autoJoin', 'includeLinkedComputers', 'excluded'].includes(k))) return false;
-  if (typeof value.autoJoin !== 'boolean' || typeof value.includeLinkedComputers !== 'boolean') return false;
-  if (value.excluded !== undefined) {
-    if (!Array.isArray(value.excluded) || value.excluded.length > GROUP_PARITY_MAX_EXCLUDED) return false;
-    if (value.excluded.some((a) => typeof a !== 'string' || !a.trim() || a.length > GROUP_PARITY_MAX_MEMBER_ADDRESS_LENGTH)) return false;
-  }
-  return true;
-}
+const membershipOptions = (isAddress: Check<string>) => closedRecord({
+  autoJoin: isBoolean,
+  includeLinkedComputers: isBoolean,
+  excluded: optional(listOf(isAddress, GROUP_PARITY_MAX_EXCLUDED)),
+});
+const isShortText = text(GROUP_PARITY_MAX_MEMBER_ADDRESS_LENGTH);
+export const isValidGroupMembershipOptionsInput = membershipOptions((value: unknown): value is string => isShortText(value) && !!value.trim());
 
-export function isValidGroupCreateOptionsInput(value: unknown): value is GroupProjectCreateOptions {
-  if (!isRecord(value)) return false;
-  if (Object.keys(value).some((k) => k !== 'projectId' && k !== 'scope' && k !== 'membership')) return false;
-  if (value.projectId !== undefined && !isValidGroupParityId(value.projectId)) return false;
-  if (value.scope !== undefined && !isValidGroupScopeInput(value.scope)) return false;
-  if (value.membership !== undefined) {
-    if (!isValidGroupMembershipOptionsInput(value.membership)) return false;
-    if (value.membership.excluded !== undefined && value.membership.excluded.some((a) => !isValidGroupMemberAddress(a))) return false;
-  }
-  return true;
-}
+export const isValidGroupCreateOptionsInput = closedRecord({
+  projectId: optional(isValidGroupParityId),
+  scope: optional(isValidGroupScopeInput),
+  membership: optional(membershipOptions(isValidGroupMemberAddress)),
+});
 
 export interface RemoteGroupMembersResponse { membership: GroupProjectMembershipView }
-export interface RemoteGroupCreateHostsResponse { hosts: GroupProjectCreateHost[] }
 export interface RemoteGroupCreateOnHostResponse { outcome: RemoteCreateOutcome }
 
-const CREATE_HOST_STATES = new Set(['online', 'offline', 'needs_update', 'unavailable']);
 const REMOTE_CREATE_REFUSAL_STATUSES = new Set(['refused', 'declined', 'expired', 'busy', 'unreachable', 'unsupported']);
-const MEMBER_KINDS = new Set(['durable', 'helper', 'quick']);
 
-function isResolvedMember(v: unknown): boolean {
-  return isRecord(v)
-    && typeof v.agentId === 'string'
-    && typeof v.name === 'string'
-    && MEMBER_KINDS.has(v.kind as string)
-    && (v.via === 'auto' || v.via === 'explicit')
-    && (v.projectId === undefined || typeof v.projectId === 'string')
-    && (v.projectName === undefined || typeof v.projectName === 'string');
-}
+const isMembers = listOf(openRecord({
+  agentId: isString,
+  name: isString,
+  kind: oneOf('durable', 'helper', 'quick'),
+  via: oneOf('auto', 'explicit'),
+  projectId: optional(isString),
+  projectName: optional(isString),
+}));
 
-function isGroupProjectShape(v: unknown): boolean {
-  return isRecord(v)
-    && typeof v.id === 'string'
-    && typeof v.name === 'string'
-    && typeof v.description === 'string'
-    && typeof v.instructions === 'string'
-    && typeof v.createdAt === 'string'
-    && isRecord(v.metadata);
-}
+const isGroupProjectShape = openRecord({ id: isString, name: isString, description: isString, instructions: isString, createdAt: isString, metadata: isRecord });
 
-export function isRemoteGroupMembersResponse(value: unknown): value is RemoteGroupMembersResponse {
-  if (!isRecord(value) || !isRecord(value.membership)) return false;
-  const m = value.membership;
-  if (typeof m.groupProjectId !== 'string' || typeof m.managed !== 'boolean' || typeof m.autoJoin !== 'boolean') return false;
-  if (m.deferred !== undefined && typeof m.deferred !== 'string') return false;
-  if (m.includeLinkedComputers !== undefined && typeof m.includeLinkedComputers !== 'boolean') return false;
-  if (m.automaticMembership !== undefined) {
-    if (!isRecord(m.automaticMembership)
-      || !isValidGroupScopeInput(m.automaticMembership.scope)
-      || typeof m.automaticMembership.projectName !== 'string'
-      || typeof m.automaticMembership.editable !== 'boolean') return false;
-  }
-  if (m.coverageLeaving !== undefined && (!Array.isArray(m.coverageLeaving) || !m.coverageLeaving.every(isResolvedMember))) return false;
-  if (!Array.isArray(m.members) || !m.members.every(isResolvedMember)) return false;
-  if (!Array.isArray(m.excluded) || !m.excluded.every((e) =>
-    isRecord(e) && typeof e.agentId === 'string' && typeof e.name === 'string' && typeof e.excludedAt === 'string',
-  )) return false;
-  if (m.autoJoinOffer !== undefined) {
-    if (!isRecord(m.autoJoinOffer)
-      || !['pending', 'accepted', 'dismissed'].includes(m.autoJoinOffer.state as string)
-      || !Array.isArray(m.autoJoinOffer.wouldJoin)
-      || !m.autoJoinOffer.wouldJoin.every(isResolvedMember)) return false;
-  }
-  return true;
-}
+const isMembershipAnswer = openRecord({ membership: openRecord({
+  groupProjectId: isString,
+  managed: isBoolean,
+  autoJoin: isBoolean,
+  deferred: optional(isString),
+  includeLinkedComputers: optional(isBoolean),
+  automaticMembership: optional(openRecord({ scope: isValidGroupScopeInput, projectName: isString, editable: isBoolean })),
+  coverageLeaving: optional(isMembers),
+  members: isMembers,
+  excluded: listOf(openRecord({ agentId: isString, name: isString, excludedAt: isString })),
+  autoJoinOffer: optional(openRecord({ state: oneOf('pending', 'accepted', 'dismissed'), wouldJoin: isMembers })),
+}) });
+export const isRemoteGroupMembersResponse = (value: unknown): value is RemoteGroupMembersResponse => isMembershipAnswer(value);
 
-export function isRemoteGroupCreateHostsResponse(value: unknown): value is RemoteGroupCreateHostsResponse {
-  if (!isRecord(value) || !Array.isArray(value.hosts)) return false;
-  return value.hosts.every((h) =>
-    isRecord(h)
-    && (h.machine === null || typeof h.machine === 'string')
-    && typeof h.name === 'string'
-    && CREATE_HOST_STATES.has(h.state as string)
-    && (h.reason === undefined || typeof h.reason === 'string'),
-  );
-}
+export const isRemoteGroupCreateHostsResponse = openRecord({ hosts: listOf(openRecord({
+  machine: nullable(isString),
+  name: isString,
+  state: oneOf('online', 'offline', 'needs_update', 'unavailable'),
+  reason: optional(isString),
+})) });
+export type RemoteGroupCreateHostsResponse = Checked<typeof isRemoteGroupCreateHostsResponse>;
 
 export function isRemoteGroupCreateOnHostResponse(value: unknown): value is RemoteGroupCreateOnHostResponse {
   if (!isRecord(value) || !isRecord(value.outcome)) return false;

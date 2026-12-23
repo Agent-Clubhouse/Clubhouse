@@ -8,7 +8,7 @@ import type { NavigableCanvasTargetKind } from './canvas-persistence';
 import type { ConnectionSourceKind } from './connection-sources';
 import { MCP_BIND_RESTORE, MCP_UNBIND_CANVAS_CLEANUP, type McpBindCause, type McpUnbindCause } from './mcp-unbind';
 import { isRecord } from './records';
-import { closedRecord, isBoolean, isString, listOf, oneOf, optional, text, type Checked } from './shapes';
+import { closedRecord, isBoolean, isString, line, listOf, oneOf, optional, text, type Checked } from './shapes';
 
 export const CONNECTIONS_PARITY_LIMITS = {
   maxIdLength: 200,
@@ -49,9 +49,6 @@ export interface RemoteAgentNavigationConfig {
 export type RemoteAgentNavigationTarget =
   | { project: RemoteAgentNavigationProject; config?: RemoteAgentNavigationConfig }
   | { error: string };
-
-const line = (max: number, min = 1) => (value: unknown): value is string =>
-  isString(value) && value.length >= min && value.length <= max && !hasAsciiControl(value);
 
 export const isValidConnectionId = line(CONNECTIONS_PARITY_LIMITS.maxIdLength);
 export const isValidConnectionAddress = line(CONNECTIONS_PARITY_LIMITS.maxAddressLength);

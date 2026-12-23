@@ -1,21 +1,15 @@
-import { isBuiltinProviderId, providerDescriptor, type BuiltinProviderId } from './providers/descriptors';
+import { isBuiltinProviderId, providerDescriptor } from './providers/descriptors';
+import { closedRecord, matching, oneOf, whole, type Checked } from './shapes';
 
 /** Status only: no CLI output, login hints, account identifiers or credentials. */
-export interface ProviderRecovery {
-  version: 1;
-  attemptId: string;
-  providerId: BuiltinProviderId;
-  state: 'login_required' | 'terminal_ready' | 'terminal_failed' | 'terminal_closed' | 'chat_ready';
-  observedAt: number;
-}
-export function isProviderRecovery(value: unknown): value is ProviderRecovery {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const v = value as ProviderRecovery;
-  return Object.keys(v).every((k) => ['version', 'attemptId', 'providerId', 'state', 'observedAt'].includes(k))
-    && v.version === 1 && typeof v.attemptId === 'string' && /^[a-f0-9-]{36}$/.test(v.attemptId)
-    && isBuiltinProviderId(v.providerId) && ['login_required', 'terminal_ready', 'terminal_failed', 'terminal_closed', 'chat_ready'].includes(v.state)
-    && Number.isSafeInteger(v.observedAt) && v.observedAt > 0;
-}
+export const isProviderRecovery = closedRecord({
+  version: oneOf(1),
+  attemptId: matching(/^[a-f0-9-]{36}$/),
+  providerId: isBuiltinProviderId,
+  state: oneOf('login_required', 'terminal_ready', 'terminal_failed', 'terminal_closed', 'chat_ready'),
+  observedAt: whole(1),
+});
+export type ProviderRecovery = Checked<typeof isProviderRecovery>;
 export function providerRecoveryMessage(value: ProviderRecovery, host: string): string {
   const provider = providerDescriptor(value.providerId)!.cliLabel;
   const prefix = `${provider} on ${host}`;

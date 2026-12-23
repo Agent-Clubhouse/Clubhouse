@@ -8,6 +8,7 @@
  * Fields are read once each, in the order written, and the first that doesn't
  * fit refuses the record. Rules between fields stay with the caller.
  */
+import { hasAsciiControl } from './ascii-control';
 import { isRecord, onlyKeys } from './records';
 
 export type Check<T> = (value: unknown) => value is T;
@@ -27,6 +28,10 @@ export const isBoolean = (value: unknown): value is boolean => typeof value === 
 /** Text of `min` to `max` characters. */
 export const text = (max: number, min = 0): Check<string> =>
   (value: unknown): value is string => isString(value) && value.length >= min && value.length <= max;
+
+/** The same with no line breaks or other ASCII control characters, and never empty unless `min` is 0. */
+export const line = (max: number, min = 1): Check<string> =>
+  (value: unknown): value is string => text(max, min)(value) && !hasAsciiControl(value);
 
 export const matching = (pattern: RegExp): Check<string> =>
   (value: unknown): value is string => isString(value) && pattern.test(value);
