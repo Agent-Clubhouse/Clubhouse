@@ -19,7 +19,6 @@ import {
   isVoiceUsageToday,
   normalizeAzureTenantId,
   normalizeAzureVoiceEndpoint,
-  type VoiceDisclosureBinding,
   type VoiceDisclosurePrompt,
   type VoiceMicStatus,
   type VoiceProviderStatus,
@@ -510,17 +509,8 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
           const shown = reviewPrompt;
           setReviewing(false);
           setReviewPrompt(null);
-          const binding: VoiceDisclosureBinding | undefined = shown
-            ? {
-              provider: shown.provider,
-              version: shown.version,
-              noticeHash: shown.noticeHash,
-              intendedHost: shown.intendedHost,
-              session: shown.session,
-            }
-            : undefined;
-          const acceptCall = binding
-            ? window.clubhouse.voice.acceptDisclosure(binding)
+          const acceptCall = shown
+            ? window.clubhouse.voice.acceptDisclosure(shown)
             : window.clubhouse.voice.acceptDisclosure();
           void acceptCall.then(reload, reload);
         }}
