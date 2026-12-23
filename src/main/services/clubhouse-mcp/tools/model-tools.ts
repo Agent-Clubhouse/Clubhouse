@@ -23,12 +23,12 @@ import { registerGlobalTool } from '../tool-registry';
 import type { McpToolResult } from '../types';
 import { modelListFor } from '../../model-check';
 import { getSettings as getOrchestratorSettings } from '../../orchestrator-settings';
-import { appLog } from '../../log-service';
 import { getAllProviders, getProvider } from '../../../orchestrators';
 import type { ModelInfo, OrchestratorId, OrchestratorProvider } from '../../../orchestrators';
 import { McpArgError, optionalString } from './validation';
 import { errorText } from '../../../../shared/error-text';
-import { errorResult, jsonResult } from '../tool-result';
+import { guardedAnswer } from '../guarded-answer';
+import { jsonResult } from '../tool-result';
 
 /** Told to the caller with every list: what a list does and doesn't reflect. */
 export const LIST_SCOPE_NOTE =
@@ -138,15 +138,7 @@ export function registerModelTools(): void {
         },
       },
     },
-    async (agentId, args) => {
-      try {
-        return await listModels(args);
-      } catch (err) {
-        // telemetry-exempt: the error reaches the calling agent as the tool result
-        if (!(err instanceof McpArgError)) appLog('core:mcp', 'warn', 'list_models failed', { meta: { agentId, error: errorText(err) } });
-        return errorResult(errorText(err));
-      }
-    },
+    (agentId, args) => guardedAnswer('list_models', agentId, () => listModels(args), { refusals: [McpArgError] }),
     { group: 'orchestration', grant: { actions: ['models.read'], target: 'app' } },
   );
 }

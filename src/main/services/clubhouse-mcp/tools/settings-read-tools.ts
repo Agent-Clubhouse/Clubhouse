@@ -13,11 +13,11 @@ import { registerGlobalTool } from '../tool-registry';
 import type { McpToolResult } from '../types';
 import { isDispatcherAgent } from '../dispatcher-gate';
 import { agentRegistry } from '../../agent-registry';
-import { appLog } from '../../log-service';
 import { listSettings, readSettings, SettingsReadError, type SettingsActor } from '../../settings-read-service';
 import { McpArgError, optionalBoolean, optionalNumber, optionalString } from './validation';
 import { forwardAgentCall, remoteMachineOf } from '../../annex-agent-calls';
-import { compactResult, errorResult } from '../tool-result';
+import { guardedAnswer } from '../guarded-answer';
+import { compactResult } from '../tool-result';
 
 function actorFor(agentId: string): SettingsActor {
   if (isDispatcherAgent(agentId)) return { scope: 'all', agentId };
@@ -33,19 +33,12 @@ function stringList(args: Record<string, unknown>, key: string): string[] | unde
   return value as string[];
 }
 
-async function guarded(tool: string, agentId: string, run: () => unknown, forwarded = false): Promise<McpToolResult> {
-  try {
+function guarded(tool: string, agentId: string, run: () => unknown, forwarded = false): Promise<McpToolResult> {
+  return guardedAnswer(tool, agentId, async () => {
     // Compact: every agent pays for this output in tokens.
     const result = await run();
     return forwarded ? result as McpToolResult : compactResult(result);
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    if (!(err instanceof SettingsReadError || err instanceof McpArgError)) {
-      // telemetry-exempt: logged; the error reaches the agent as the tool result
-      appLog('core:mcp', 'warn', `${tool} failed`, { meta: { agentId, error: message } });
-    }
-    return errorResult(message);
-  }
+  }, { refusals: [SettingsReadError, McpArgError] });
 }
 
 function requireVersionedText(result: McpToolResult, valid: (value: unknown) => boolean, message: string): void {

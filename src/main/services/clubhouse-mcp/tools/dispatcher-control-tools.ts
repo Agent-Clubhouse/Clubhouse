@@ -8,7 +8,6 @@
 
 import { registerGlobalTool } from '../tool-registry';
 import type { McpToolResult } from '../types';
-import { appLog } from '../../log-service';
 import {
   DEFAULT_CONTROLS_PAGE,
   DispatcherControlError,
@@ -19,24 +18,14 @@ import {
   listOrchestratorControls,
   setOrchestratorHelpers,
 } from '../../dispatcher-controls';
-import { compactResult, errorResult } from '../tool-result';
+import { guardedAnswer } from '../guarded-answer';
+import { compactResult } from '../tool-result';
 
 type Handler = (agentId: string, args: Record<string, unknown>) => Promise<unknown>;
 
 function guarded(tool: string, run: Handler): (agentId: string, args: Record<string, unknown>) => Promise<McpToolResult> {
-  return async (agentId, args) => {
-    try {
-      // Compact: readback stays small.
-      return compactResult(await run(agentId, args));
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      if (!(err instanceof DispatcherControlError)) {
-        // telemetry-exempt: logged; the error reaches the Dispatcher as the tool result
-        appLog('core:mcp', 'warn', `${tool} failed`, { meta: { agentId, error: message } });
-      }
-      return errorResult(message);
-    }
-  };
+  // Compact: readback stays small.
+  return (agentId, args) => guardedAnswer(tool, agentId, async () => compactResult(await run(agentId, args)), { refusals: [DispatcherControlError] });
 }
 
 const LINK_PROPERTIES = {

@@ -265,18 +265,19 @@ export function hasConnectionRead(evidence: ConnectionReadEvidence): boolean {
   return evidence.grants.some(g => g.action === 'connection.manage');
 }
 
-const CONNECTION_MODE_RANK = { off: 0, ask: 1, allow: 2 } as const;
+/** How much each choice lets an agent do, to compare two of them. */
+export const GRANT_MODE_RANK: Readonly<Record<GrantChangeMode, number>> = { off: 0, ask: 1, allow: 2 };
 
 /** A conservative ceiling for a whole scope, without enumerating possible calls. */
 export function connectionReadScope(evidence: ConnectionReadEvidence, target: GrantTarget): GrantChangeMode {
   if (evidence.scribe) return 'off';
   const rows = explicitConnectionReads(evidence);
   const covering = rows.filter(g => widerOrSame(g.target, target));
-  const highest = (grants: readonly { mode: GrantChangeMode }[]) => grants.reduce<GrantChangeMode>((best, g) => CONNECTION_MODE_RANK[g.mode] > CONNECTION_MODE_RANK[best] ? g.mode : best, 'off');
+  const highest = (grants: readonly { mode: GrantChangeMode }[]) => grants.reduce<GrantChangeMode>((best, g) => GRANT_MODE_RANK[g.mode] > GRANT_MODE_RANK[best] ? g.mode : best, 'off');
   if (covering.length) return highest(covering);
   let mode = highest(evidence.grants.filter(g => g.action === 'connection.manage' && widerOrSame(g.target, target)));
   for (const g of rows) {
-    if (connectionTargetsOverlap(g.target, target) && CONNECTION_MODE_RANK[g.mode] < CONNECTION_MODE_RANK[mode]) mode = g.mode;
+    if (connectionTargetsOverlap(g.target, target) && GRANT_MODE_RANK[g.mode] < GRANT_MODE_RANK[mode]) mode = g.mode;
   }
   return mode;
 }

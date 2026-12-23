@@ -32,7 +32,7 @@ import { isMcpCallerScribe, isMcpCallerScribeJudge, mcpCallerKind, mcpCallerPare
 import { getAgentGrantChanges, readAgentGrantChangesForDisplay } from '../agent-grants-store';
 import { FEDERATION_MANAGEMENT_TOOLS, FEDERATION_READ_TOOLS, federationCallable } from '../dispatcher-federation-policy';
 import { connectionAuthority, localConnectionWakeOn } from '../connection-grants-store';
-import { applyGrantChanges, connectionReadDecision as decideConnectionRead, connectionReadScope, hasConnectionRead as canViewConnections, type TemplateGrant } from '../../../shared/agent-grant-changes';
+import { applyGrantChanges, GRANT_MODE_RANK, connectionReadDecision as decideConnectionRead, connectionReadScope, hasConnectionRead as canViewConnections, type ConnectionReadEvidence, type TemplateGrant } from '../../../shared/agent-grant-changes';
 import { isCrossProjectEnabled, isOrchestrationEnabled, orchestrationControl } from './orchestration-gate';
 import { toolGrantDeclarations, type ToolGrant, type ToolGrantDeclaration, type ToolGrantTarget } from './tool-grants';
 import type { ArgTargets } from './arg-targets';
@@ -794,11 +794,20 @@ export function capToHolder(
   options: { elsewhere?: boolean } = {},
 ): TemplateGrant[] {
   const held = callerGrants(holderId);
-  const rank = { off: 0, ask: 1, allow: 2 } as const;
+  return capToHeld(held, () => connectionReadEvidence(holderId, { caller: callerOf(holderId), grants: held }), grants, options);
+}
+
+/** capToHolder for a holder whose grants were read already, such as an agent that isn't running. `evidenceOf`: what its viewing is decided from. */
+export function capToHeld(
+  held: readonly Grant[],
+  evidenceOf: () => ConnectionReadEvidence,
+  grants: readonly TemplateGrant[],
+  options: { elsewhere?: boolean } = {},
+): TemplateGrant[] {
   const targetOf = (g: { target: Grant['target'] }) => options.elsewhere && g.target.kind === 'project' && g.target.project === 'own' ? { kind: 'project' as const, project: 'any' as const } : g.target;
-  let evidence: ReturnType<typeof connectionReadEvidence> | undefined;
+  let evidence: ConnectionReadEvidence | undefined;
   const viewOn = (target: Grant['target']) => {
-    evidence ??= connectionReadEvidence(holderId, { caller: callerOf(holderId), grants: held });
+    evidence ??= evidenceOf();
     return connectionReadScope(evidence, target);
   };
   const capped = grants.map((g) => {
@@ -806,16 +815,16 @@ export function capToHolder(
     const target = targetOf(g);
     let best = g.action === 'connection.read' ? viewOn(target) : held
       .filter((h) => h.action === g.action && widerOrSame(h.target, target))
-      .reduce<'off' | 'ask' | 'allow'>((m, h) => (rank[h.mode] > rank[m] ? h.mode : m), 'off');
+      .reduce<'off' | 'ask' | 'allow'>((m, h) => (GRANT_MODE_RANK[h.mode] > GRANT_MODE_RANK[m] ? h.mode : m), 'off');
     // Never propagate self-permission auto-apply (`grant.self.write = allow`) to created or templated agents (#5889).
     if (g.action === 'grant.self.write' && best === 'allow') best = 'ask';
-    return rank[best] >= rank[g.mode] ? g : { ...g, mode: best };
+    return GRANT_MODE_RANK[best] >= GRANT_MODE_RANK[g.mode] ? g : { ...g, mode: best };
   });
   const views = capped.filter(g => g.action === 'connection.read' && g.mode !== null);
   return capped.map(g => {
     if (g.action !== 'connection.manage' || g.mode === 'off' || g.mode === null
       || views.some(v => widerOrSame(v.target, g.target))) return g;
     const view = viewOn(targetOf(g));
-    return rank[view] < rank[g.mode] ? { ...g, mode: view } : g;
+    return GRANT_MODE_RANK[view] < GRANT_MODE_RANK[g.mode] ? { ...g, mode: view } : g;
   });
 }

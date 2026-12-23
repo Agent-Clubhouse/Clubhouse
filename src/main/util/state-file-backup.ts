@@ -1,4 +1,5 @@
 import * as fs from 'fs';
+import * as path from 'path';
 import { replaceFile, replaceFileSync, renameWithRetry, renameSyncWithRetry } from './atomic-file';
 import type { AtomicReplacementOptions, CommitPrecondition, ReplaceFileOptions } from './atomic-file';
 import { errorText } from '../../shared/error-text';
@@ -230,4 +231,46 @@ export function openStateFileSync<T>(
     warn(problems.notSetAside, errorText(error));
     return null;
   }
+}
+
+/** Save a store that also stays in memory, making its folder first. A failed save is reported, not thrown: the next one writes it. */
+export async function saveStateFile(file: string, body: string, failed: (error: unknown) => void): Promise<void> {
+  try {
+    await fs.promises.mkdir(path.dirname(file), { recursive: true });
+    await replaceFile(file, body, undefined);
+  } catch (error) {
+    // telemetry-exempt: reported by the caller
+    failed(error);
+  }
+}
+
+/** Saves that run one after another. Changes made while one waits are in it, so they ask for no other. */
+export function coalescedSaves(save: () => Promise<void>) {
+  let saving: Promise<void> = Promise.resolve();
+  let queued = false;
+  /** Bumped by a reset, so a save queued before it does nothing. */
+  let generation = 0;
+  return {
+    schedule(): void {
+      if (queued) return;
+      queued = true;
+      const queuedFor = generation;
+      saving = saving.then(() => {
+        // Reset since this was queued: the state it was to write is gone.
+        if (queuedFor !== generation) return;
+        queued = false;
+        return save();
+      });
+    },
+    /** Resolves once every queued save is written. */
+    async settled(): Promise<void> {
+      while (queued) await saving;
+      await saving;
+    },
+    /** `saving` is kept, so `settled` still waits for a write already under way. */
+    reset(): void {
+      generation++;
+      queued = false;
+    },
+  };
 }

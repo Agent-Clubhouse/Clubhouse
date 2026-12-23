@@ -119,9 +119,34 @@ function resultOf(state: HeldRestart): DurableRestartResult {
 }
 
 const held = new Map<string, HeldRestart>();
-const running = new Map<string, Promise<DurableRestartResult>>();
-const runningAutomatic = new Set<string>();
-const manualAfterAutomatic = new Map<string, Promise<DurableRestartResult>>();
+
+/**
+ * One run per agent at a time: a call made meanwhile joins it. Only a call the
+ * user made waits for an automatic run to end and then runs itself; calls made
+ * while it waits or runs join that one.
+ */
+export function joinedRuns() {
+  const running = new Map<string, Promise<unknown>>();
+  const automaticRuns = new Set<string>();
+  const manualAfterAutomatic = new Map<string, Promise<unknown>>();
+  function once<T>(agentId: string, run: () => Promise<T>, automatic = false): Promise<T> {
+    const waiting = manualAfterAutomatic.get(agentId);
+    if (waiting) return waiting as Promise<T>;
+    const under = running.get(agentId);
+    if (under) {
+      if (automatic || !automaticRuns.has(agentId)) return under as Promise<T>;
+      const queued = under.catch(() => {}).then(run).finally(() => { if (manualAfterAutomatic.get(agentId) === queued) manualAfterAutomatic.delete(agentId); });
+      manualAfterAutomatic.set(agentId, queued);
+      return queued;
+    }
+    if (automatic) automaticRuns.add(agentId);
+    const next = run().finally(() => { if (running.get(agentId) === next) { running.delete(agentId); automaticRuns.delete(agentId); } });
+    running.set(agentId, next);
+    return next;
+  }
+  return Object.assign(once, { forget: () => { running.clear(); automaticRuns.clear(); manualAfterAutomatic.clear(); } });
+}
+const restartOnce = joinedRuns();
 
 function clearHoldTimer(state: HeldRestart): void {
   if (state.holdTimer) clearTimeout(state.holdTimer);
@@ -200,21 +225,7 @@ export function heldDurableRestartResult(agentId: string): (DurableRestartResult
 }
 
 export function restartDurableAgent(options: DurableRestartOptions, deps: DurableRestartDeps = {}): Promise<DurableRestartResult> {
-  const queued = manualAfterAutomatic.get(options.agentId);
-  if (queued) return queued;
-  const prior = running.get(options.agentId);
-  if (prior) {
-    if (!options.automatic && runningAutomatic.has(options.agentId)) {
-      const next = prior.catch(() => {}).then(() => {
-        manualAfterAutomatic.delete(options.agentId);
-        return restartDurableAgent(options, deps);
-      });
-      manualAfterAutomatic.set(options.agentId, next); return next;
-    }
-    return prior;
-  }
-  if (options.automatic) runningAutomatic.add(options.agentId);
-  const task = restart(options, deps).catch(error => {
+  return restartOnce(options.agentId, () => restart(options, deps).catch(error => {
     if (isRestartDeclined(error)) {
       const state = held.get(options.agentId);
       if (state?.sources.some(source => source.stopped)) throw new Error('The session changed after stopping. Queued messages are held; press Restart to continue.');
@@ -233,9 +244,7 @@ export function restartDurableAgent(options: DurableRestartOptions, deps: Durabl
       clearHoldTimer(state); held.delete(options.agentId);
     }
     throw error;
-  }).finally(() => { if (running.get(options.agentId) === task) { running.delete(options.agentId); runningAutomatic.delete(options.agentId); } });
-  running.set(options.agentId, task);
-  return task;
+  }), options.automatic);
 }
 
 function assertChatRestartMode(config: DurableAgentConfig, deps: DurableRestartDeps): void {
@@ -496,4 +505,4 @@ async function restart(options: DurableRestartOptions, deps: DurableRestartDeps)
 }
 
 /** For tests: does not dispose held input or change an agent. */
-export function _resetDurableRestartForTesting(): void { for (const state of held.values()) clearHoldTimer(state); held.clear(); running.clear(); runningAutomatic.clear(); manualAfterAutomatic.clear(); }
+export function _resetDurableRestartForTesting(): void { for (const state of held.values()) clearHoldTimer(state); held.clear(); restartOnce.forget(); }

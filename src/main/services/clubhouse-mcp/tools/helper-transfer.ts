@@ -26,9 +26,9 @@
 
 import { ACCESS_LEVELS as FIVE_LEVELS, accessLabel, type AccessLevel } from '../../../../shared/agent-access';
 import { isDisposedAgent } from '../../../../shared/agent-helpers';
-import { widerOrSame, type Grant } from '../../../../shared/agent-grants';
+import type { Grant } from '../../../../shared/agent-grants';
 import {
-  connectionReadScope,
+  GRANT_MODE_RANK,
   isFixedGrant,
   type ConnectionReadEvidence,
   type TemplateGrant,
@@ -59,7 +59,7 @@ import {
   isTrackedDispatcher,
   isTrackedDispatcherChat,
 } from '../dispatcher-gate';
-import { capToHolder, checkHelperTransferCaller, holdsGrant } from '../grant-check';
+import { capToHeld, capToHolder, checkHelperTransferCaller, holdsGrant } from '../grant-check';
 import { setMcpParent } from '../mcp-call-gate';
 import { isCrossProjectEnabled, isOrchestrationEnabled, notifyToolGateChange } from '../orchestration-gate';
 import { registerGlobalTool } from '../tool-registry';
@@ -100,7 +100,8 @@ import {
 import * as projectStore from '../../project-store';
 import { broadcastToAllWindows } from '../../../util/ipc-broadcast';
 import { errorText } from '../../../../shared/error-text';
-import { jsonResult, textResult } from '../tool-result';
+import { guardedAnswer } from '../guarded-answer';
+import { jsonResult } from '../tool-result';
 import { samePath } from '../../../util/same-path';
 
 /** Maximum transfer note length kept for notifications and result payload. */
@@ -160,8 +161,6 @@ function higherFiveLevel(a: AccessLevel, b: AccessLevel | undefined): AccessLeve
   if (!b) return a;
   return FIVE_LEVELS.indexOf(a) >= FIVE_LEVELS.indexOf(b) ? a : b;
 }
-
-const GRANT_RANK = { off: 0, ask: 1, allow: 2 } as const;
 
 /** Collect every readable project path to search (caller's project, registered projects, and optionally controller store). */
 async function searchableProjectPaths(callerProjectPath: string, projects: readonly Project[], includeControllerStore: boolean): Promise<string[]> {
@@ -390,8 +389,8 @@ async function assertAccessAndExecutionCeiling(
  * Verify that none of the helper's full effective Clubhouse grants (defaults,
  * template, and saved overrides; excluding only fixed `agent.message` on
  * `parent`) exceed what the receiving manager holds. Uses `capToHolder` when
- * the target manager is running, and `effectiveAgentGrants` +
- * `connectionReadScope` (matching `capToHolder`'s viewing cap) when asleep.
+ * the target manager is running, and the same cap over `effectiveAgentGrants`
+ * when asleep.
  * Fails closed if saved grants are unreadable or any grant exceeds the target.
  */
 async function assertGrantCeiling(
@@ -426,31 +425,20 @@ async function assertGrantCeiling(
     !sameProject && g.source === 'every_agent' && g.action === 'project.display'
     && g.target.kind === 'project' && g.target.project === 'own';
 
-  const exceeding = new Set<string>();
+  const crossScoped: TemplateGrant[] = [];
+  const localScoped: TemplateGrant[] = [];
+  for (const g of helperEffective) {
+    const entry: TemplateGrant = { action: g.action, target: g.target, mode: g.mode };
+    if (isBaselineOwnProjectDisplay(g)) localScoped.push(entry);
+    else crossScoped.push(entry);
+  }
+
+  let cap: (batch: readonly TemplateGrant[], elsewhere: boolean) => TemplateGrant[];
   if (agentRegistry.get(target.id)) {
-    const crossScoped: TemplateGrant[] = [];
-    const localScoped: TemplateGrant[] = [];
-    for (const g of helperEffective) {
-      const entry: TemplateGrant = { action: g.action, target: g.target, mode: g.mode };
-      if (isBaselineOwnProjectDisplay(g)) localScoped.push(entry);
-      else crossScoped.push(entry);
-    }
-    const checkBatch = (batch: readonly TemplateGrant[], elsewhere: boolean) => {
-      if (batch.length === 0) return;
-      const capped = capToHolder(target.id, batch, { elsewhere });
-      for (let i = 0; i < batch.length; i++) {
-        const wantedMode = batch[i].mode as 'allow' | 'ask';
-        const allowedMode = capped[i]?.mode ?? 'off';
-        if (allowedMode === null || GRANT_RANK[allowedMode] < GRANT_RANK[wantedMode]) {
-          exceeding.add(batch[i].action);
-        }
-      }
-    };
-    checkBatch(crossScoped, !sameProject);
-    checkBatch(localScoped, false);
+    cap = (batch, elsewhere) => capToHolder(target.id, batch, { elsewhere });
   } else {
     const held: Grant[] = await effectiveAgentGrants(targetPath, target.id);
-    const targetEvidence: ConnectionReadEvidence = {
+    const evidence: ConnectionReadEvidence = {
       caller: { kind: 'agent', agentId: target.id, projectPath: targetPath },
       grants: held,
       saved: targetSaved.value,
@@ -458,33 +446,23 @@ async function assertGrantCeiling(
       dispatcher: false,
       scribe: false,
     };
-    const scopeOf = (g: Grant): Grant['target'] =>
-      !sameProject && g.target.kind === 'project' && g.target.project === 'own' && !isBaselineOwnProjectDisplay(g)
-        ? { kind: 'project', project: 'any' }
-        : g.target;
-    const viewOn = (t: Grant['target']) => connectionReadScope(targetEvidence, t);
-    const explicitViews = helperEffective.filter((g) => g.action === 'connection.read');
+    cap = (batch, elsewhere) => capToHeld(held, () => evidence, batch, { elsewhere });
+  }
 
-    for (const g of helperEffective) {
-      const scope = scopeOf(g);
-      let best = g.action === 'connection.read'
-        ? viewOn(scope)
-        : held
-          .filter((h) => h.action === g.action && widerOrSame(h.target, scope))
-          .reduce<'off' | 'ask' | 'allow'>((m, h) => (GRANT_RANK[h.mode] > GRANT_RANK[m] ? h.mode : m), 'off');
-      // Match capToHolder (#5889): never propagate self-permission auto-apply (`grant.self.write = allow`).
-      if (g.action === 'grant.self.write' && best === 'allow') best = 'ask';
-      if (GRANT_RANK[best] < GRANT_RANK[g.mode]) {
-        exceeding.add(g.action);
-        continue;
-      }
-      // Passing on connection.manage also passes on viewing, matching capToHolder.
-      if (g.action === 'connection.manage' && !explicitViews.some((v) => widerOrSame(v.target, g.target))) {
-        const view = viewOn(scope);
-        if (GRANT_RANK[view] < GRANT_RANK[g.mode]) exceeding.add(g.action);
+  const exceeding = new Set<string>();
+  const checkBatch = (batch: readonly TemplateGrant[], elsewhere: boolean) => {
+    if (batch.length === 0) return;
+    const capped = cap(batch, elsewhere);
+    for (let i = 0; i < batch.length; i++) {
+      const wantedMode = batch[i].mode as 'allow' | 'ask';
+      const allowedMode = capped[i]?.mode ?? 'off';
+      if (allowedMode === null || GRANT_MODE_RANK[allowedMode] < GRANT_MODE_RANK[wantedMode]) {
+        exceeding.add(batch[i].action);
       }
     }
-  }
+  };
+  checkBatch(crossScoped, !sameProject);
+  checkBatch(localScoped, false);
   if (exceeding.size > 0) {
     throw new HelperTransferError(
       `"${helper.name}" holds Clubhouse permission(s) (${[...exceeding].sort().join(', ')}) that exceed what "${target.name}" is permitted to hold.`,
@@ -948,23 +926,16 @@ export async function transferHelper(params: TransferHelperParams): Promise<Tran
   ));
 }
 
-async function transferHelperTool(agentId: string, args: Record<string, unknown>): Promise<McpToolResult> {
-  try {
+function transferHelperTool(agentId: string, args: Record<string, unknown>): Promise<McpToolResult> {
+  return guardedAnswer('transfer_helper', agentId, async () => {
     const helper = optionalString(args, 'helper')?.trim();
     if (!helper) throw new McpArgError('Missing required argument: helper');
     const to = optionalString(args, 'to')?.trim();
     if (!to) throw new McpArgError('Missing required argument: to');
     const project = optionalString(args, 'project')?.trim() || undefined;
     const note = optionalString(args, 'note')?.trim() || undefined;
-    const result = await transferHelper({ callerId: agentId, helper, to, project, note });
-    return jsonResult(result);
-  } catch (err) {
-    // telemetry-exempt: the error reaches the calling agent as the tool result
-    if (!(err instanceof McpArgError || err instanceof HelperTransferError)) {
-      appLog('core:mcp', 'warn', 'transfer_helper failed', { meta: { agentId, error: errorText(err) } });
-    }
-    return textResult(errorText(err), true);
-  }
+    return jsonResult(await transferHelper({ callerId: agentId, helper, to, project, note }));
+  }, { refusals: [McpArgError, HelperTransferError] });
 }
 
 /** Register `transfer_helper` in the orchestration tool group (#5888). */

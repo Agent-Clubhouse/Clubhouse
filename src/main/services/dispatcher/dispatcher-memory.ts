@@ -1,4 +1,5 @@
 import { replaceFile } from '../../util/atomic-file';
+import { keyedSerialQueue } from '../../util/serial-queue';
 /**
  * The Dispatcher's memory (#3038): plain markdown under
  * `~/.clubhouse/dispatcher/memory/`, so any provider can read and write it and
@@ -253,15 +254,7 @@ export async function readAgentPage(agent: string, root?: string): Promise<Agent
 }
 
 /** Pending writes per page file, so two writers in this process never interleave a read and a write. */
-const pageLocks = new Map<string, Promise<unknown>>();
-
-function withPageLock<T>(file: string, fn: () => Promise<T>): Promise<T> {
-  const run = (pageLocks.get(file) ?? Promise.resolve()).then(fn, fn);
-  const tail = run.catch((): void => undefined);
-  pageLocks.set(file, tail);
-  void tail.then(() => { if (pageLocks.get(file) === tail) pageLocks.delete(file); });
-  return run;
-}
+const withPageLock = keyedSerialQueue();
 
 /** Hold the same lock as tool writes while retiring a source page. */
 export async function withMemoryPageLock<T>(page: string, root: string, fn: (file: string) => Promise<T>): Promise<T> {

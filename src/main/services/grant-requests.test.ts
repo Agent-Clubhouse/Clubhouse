@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GRANT_REQUEST_TTL_MS, MAX_PENDING_GRANT_REQUESTS_PER_AGENT, MAX_PENDING_REMOTE_CREATES } from '../../shared/grant-requests';
 import {
-  callKey, consumeCallApproval, consumeCallApprovalScope, dropGrantRequestsFor, listGrantRequests, onGrantRequestsChanged,
+  approvalCovers, callKey, consumeCallApproval, consumeCallApprovalScope, dropGrantRequestsFor, listGrantRequests, onGrantRequestsChanged,
   peekGrantRequest, recordGrantRequest, restoreGrantRequest, takeGrantRequest, _resetGrantRequestsForTesting,
 } from './grant-requests';
 
@@ -150,5 +150,13 @@ describe('permission requests (#2970)', () => {
     expect(dropGrantRequestsFor('a1')).toHaveLength(1);
     expect(consumeCallApproval(key, 20)).toBe(false);
     expect(listGrantRequests(20).map((x) => x.agentId)).toEqual(['a2']);
+  });
+
+  it('covers only what was approved, in the context it was approved in', () => {
+    const approval = { requestId: 'r1', scope: { context: 'c1', asks: [{ action: 'agent.wake' as const, where: 'Ada' }, { action: 'agent.message' as const, where: 'Ada' }] } };
+    expect(approvalCovers(approval, 'c1', [{ action: 'agent.wake', where: 'Ada' }])).toBe(true);
+    expect(approvalCovers(approval, 'c2', [{ action: 'agent.wake', where: 'Ada' }])).toBe(false);
+    expect(approvalCovers(approval, 'c1', [{ action: 'agent.wake', where: 'Ada' }, { action: 'agent.wake', where: 'Bo' }])).toBe(false);
+    expect(approvalCovers(approval, 'c1', [{ action: 'agent.dispose', where: 'Ada' }])).toBe(false);
   });
 });

@@ -9,7 +9,7 @@
  */
 
 import type { GrantAction, GrantTarget } from './agent-grants';
-import type { AgentGrantsView, GrantChangeMode, GrantRow } from './agent-grant-changes';
+import { GRANT_MODE_RANK, type AgentGrantsView, type GrantChangeMode, type GrantRow } from './agent-grant-changes';
 import { joinNames } from './join-names';
 
 /** The actions that act on an agent, most telling first, with how the card says each. */
@@ -41,8 +41,6 @@ export interface ReachRow {
   followsConnections?: boolean;
 }
 
-const RANK: Record<GrantChangeMode, number> = { off: 0, ask: 1, allow: 2 };
-
 function isPlainConnected(t: GrantTarget): boolean {
   return t.kind === 'connected' && !t.onlyDispatcher && !t.excludeDispatcher && !t.wakeOn;
 }
@@ -59,7 +57,7 @@ export function reachRows(view: Pick<AgentGrantsView, 'rows'>): ReachRow[] {
     const connectedMode = connected?.mode ?? 'off';
     const anyMode = any?.mode ?? 'off';
     const explicitAny = action !== 'connection.read' || any?.source === 'user' || any?.source === 'dispatcher' || any?.source === 'self' || any?.source === 'template';
-    const widerApplies = explicitAny && anyMode !== 'off' && RANK[anyMode] >= RANK[connectedMode];
+    const widerApplies = explicitAny && anyMode !== 'off' && GRANT_MODE_RANK[anyMode] >= GRANT_MODE_RANK[connectedMode];
     const everyAgent = widerApplies && (action !== 'connection.read' || anyMode === 'allow');
     return { action, label, verb, mode: widerApplies ? anyMode : connectedMode, everyAgent,
       ...(action === 'connection.read' && { followsConnections: connected?.followsConnections === true && !widerApplies }) };

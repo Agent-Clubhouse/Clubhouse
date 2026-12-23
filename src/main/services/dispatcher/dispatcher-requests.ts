@@ -1,6 +1,5 @@
-import * as fsp from 'fs/promises';
-import { replaceFile } from '../../util/atomic-file';
-import { openStateFileSync } from '../../util/state-file-backup';
+import { serialQueue } from '../../util/serial-queue';
+import { openStateFileSync, saveStateFile } from '../../util/state-file-backup';
 import { localCallInputs } from '../dispatcher-federation-local-work';
 import type { FederatedRequest } from '../../../shared/dispatcher-federation-requests';
 /**
@@ -159,7 +158,7 @@ export function matchRequest(requests: readonly DispatcherRequest[], q: RequestQ
 let requests: DispatcherRequest[] | null = null;
 /** False while the saved file can't be read or set aside: nothing is saved over it. */
 let loaded = false;
-let saving: Promise<void> = Promise.resolve();
+const saves = serialQueue();
 const timer = deadlineTimer(() => checkRequestTimeouts(), { unref: true, wakeEachStep: true });
 const listeners = new Set<() => void>();
 
@@ -236,15 +235,7 @@ function save(): void {
   if (!loaded) return;
   const body = JSON.stringify({ requests }, null, 2);
   const file = getRequestsPath();
-  saving = saving.then(async () => {
-    try {
-      await fsp.mkdir(path.dirname(file), { recursive: true });
-      await replaceFile(file, body, undefined);
-    } catch (err) {
-      // telemetry-exempt: the requests stay in memory for this run; logged
-      logFailure(NS, 'Dispatcher requests not saved', err);
-    }
-  });
+  void saves(() => saveStateFile(file, body, (err) => logFailure(NS, 'Dispatcher requests not saved', err)));
 }
 
 function changed(now = Date.now()): void {
@@ -786,11 +777,10 @@ function schedule(): void {
 
 /** For tests. */
 export async function _resetDispatcherRequestsForTesting(): Promise<void> {
-  await saving;
+  await saves.settled();
   timer.clear();
   requests = null;
   loaded = false;
-  saving = Promise.resolve();
   listeners.clear();
   endedHandler = null;
   recoveringWork = false;
@@ -798,12 +788,7 @@ export async function _resetDispatcherRequestsForTesting(): Promise<void> {
 }
 
 /** Wait for request outcomes and held-input classifications to reach their saved record. */
-export function whenRequestsSaved(): Promise<void> { return saving; }
-
-/** For tests: wait for the file to be written. */
-export function _whenRequestsSavedForTesting(): Promise<void> {
-  return saving;
-}
+export function whenRequestsSaved(): Promise<void> { return saves.settled(); }
 
 /** Network requests use a stable receiver-local id and never dedupe by text. */
 export async function beginRemoteRequest(id: string, text: string, remote: NonNullable<DispatcherRequest['remote']>, now = Date.now()): Promise<DispatcherRequest> {
@@ -813,7 +798,7 @@ export async function beginRemoteRequest(id: string, text: string, remote: NonNu
   const request: DispatcherRequest = { id, text: text.slice(0, TEXT_MAX), remote: structuredClone(remote), at: now, handedOffAt: now, status: 'under_way', turn: 'sending', agents: [] };
   all.push(request);
   changed(now);
-  await saving;
+  await saves.settled();
   return copy(request);
 }
 

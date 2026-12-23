@@ -67,6 +67,7 @@ export { appendSection } from './dispatcher-skills';
 import { logFailure } from '../log-failure';
 import { appLog } from '../log-service';
 import { broadcastToAllWindows } from '../../util/ipc-broadcast';
+import { serialQueue } from '../../util/serial-queue';
 import { IPC } from '../../../shared/ipc-channels';
 import { AGENT_COLORS } from '../../../shared/name-generator';
 import type { DispatcherState } from '../../../shared/dispatcher-types';
@@ -189,7 +190,7 @@ export function dispatcherDisplayName(role: DispatcherRole = 'chat'): string {
  */
 const instructionsWrittenFor = new Map<string, string>();
 /** Every change runs after the previous one, so two toggles can't race a create. */
-let queue: Promise<unknown> = Promise.resolve();
+const enqueue = serialQueue();
 /** Bumped by _resetDispatcherForTesting, so a refresh queued before it does nothing after. */
 let generation = 0;
 let lastBroadcast = '';
@@ -815,12 +816,6 @@ function emitChanged(): void {
 // Broadcast Dispatcher state whenever a desktop or Annex voice call starts or ends (#5929).
 onVoiceBusyChanged(() => emitChanged());
 
-function enqueue<T>(fn: () => Promise<T>): Promise<T> {
-  const run = queue.then(fn, fn);
-  queue = run.catch((): void => undefined);
-  return run;
-}
-
 /**
  * The CLI a new Dispatcher starts on: the app's default, picked the way the
  * New agent page picks it (the first enabled provider in registration order).
@@ -1198,10 +1193,10 @@ export function refreshDispatcherInstructions(): Promise<void> {
 
 /** For tests: resolves once every queued change has run. */
 export async function _whenIdleForTesting(): Promise<void> {
-  let seen: Promise<unknown> | null = null;
-  while (seen !== queue) {
-    seen = queue;
-    await queue;
+  let seen: Promise<void> | null = null;
+  while (seen !== enqueue.settled()) {
+    seen = enqueue.settled();
+    await seen;
   }
 }
 

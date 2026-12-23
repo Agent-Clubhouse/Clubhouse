@@ -16,7 +16,7 @@ import {
   STEPS_MAX,
   STEP_MAX,
   _resetDispatcherRequestsForTesting,
-  _whenRequestsSavedForTesting,
+  whenRequestsSaved,
   beginRequest,
   holdQueuedRequestsForRecovery,
   endHeldRequestsNotSent,
@@ -408,7 +408,7 @@ describe('saved state', () => {
     started();
     noteAgentReached('a1', now);
     const stale = handOff('two', 'queued');
-    await _whenRequestsSavedForTesting();
+    await whenRequestsSaved();
     // The last run's turns are gone, so what waited on one gets a fresh quiet clock. One that ran out
     // while the app was closed is too stale to tell the chat about.
     const saved = JSON.parse(fs.readFileSync(getRequestsPath(), 'utf8')) as { requests: DispatcherRequest[] };
@@ -429,7 +429,7 @@ describe('saved state', () => {
     const pending = beginRequest('still at the host admission gate', now);
     if (pending.kind !== 'new') throw new Error(pending.kind);
     holdQueuedRequestsForRecovery([queued, pending.request.id], [accepted]);
-    await _whenRequestsSavedForTesting();
+    await whenRequestsSaved();
     await _resetDispatcherRequestsForTesting();
     const notices = pendingRestartRequestNotice();
     expect(notices.map(request => request.id)).toEqual([queued, accepted, pending.request.id]);
@@ -439,7 +439,7 @@ describe('saved state', () => {
     expect(getRequest(accepted)?.outcomeUnknown).toBe(true);
     expect(ended$).not.toHaveBeenCalled();
     acknowledgeRestartRequestNotice(notices.map(request => request.id));
-    await _whenRequestsSavedForTesting(); await _resetDispatcherRequestsForTesting();
+    await whenRequestsSaved(); await _resetDispatcherRequestsForTesting();
     expect(pendingRestartRequestNotice()).toEqual([]);
     expect(getRequests().every(request => request.status === 'failed')).toBe(true);
   });
@@ -457,7 +457,7 @@ describe('saved state', () => {
     expect(recovery.finish([], [attempted.request.id], [unsent.request.id])).toEqual([]);
     expect(getRequest(unsent.request.id)).toMatchObject({ status: 'failed', recoveryUnsent: true });
     expect(getRequest(unsent.request.id)?.outcomeUnknown).toBeUndefined();
-    await _whenRequestsSavedForTesting(); await _resetDispatcherRequestsForTesting();
+    await whenRequestsSaved(); await _resetDispatcherRequestsForTesting();
     expect(getRequest(attempted.request.id)).toMatchObject({ status: 'failed', outcomeUnknown: true });
     expect(getRequest(unsent.request.id)?.outcomeUnknown).toBeUndefined();
     expect(pendingRestartRequestNotice()).toEqual([]);
@@ -469,7 +469,7 @@ describe('saved state', () => {
   it('writes through a temporary file, leaving none behind', async () => {
     now = Date.now();
     handOff('one');
-    await _whenRequestsSavedForTesting();
+    await whenRequestsSaved();
     expect(fs.readdirSync(h.base).filter((f) => f.startsWith('dispatcher-requests'))).toEqual(['dispatcher-requests.json']);
   });
 
@@ -534,7 +534,7 @@ it('records expired held requests as not sent without changing an unknown reques
     expect(getRequest(unsent)?.recoveryHeld).toBeUndefined();
     expect(getRequest(unknown)).toMatchObject({ outcomeUnknown: true });
     expect(getRequest(unknown)?.recoveryUnsent).toBeUndefined();
-    await _whenRequestsSavedForTesting();
+    await whenRequestsSaved();
     await _resetDispatcherRequestsForTesting();
     expect(getRequest(unsent)).toMatchObject({ status: 'failed', recoveryUnsent: true });
     expect(getRequest(unknown)).toMatchObject({ outcomeUnknown: true });

@@ -47,6 +47,7 @@ import { numberWithDefault, requireString } from './validation';
 import { isDisposedAgent } from '../../../../shared/agent-helpers';
 import type { DurableAgentConfig, Project } from '../../../../shared/types';
 import { errorText } from '../../../../shared/error-text';
+import { guardedAnswer } from '../guarded-answer';
 import { errorResult, jsonResult } from '../tool-result';
 
 interface ConnectedAgent {
@@ -352,15 +353,7 @@ export function registerDispatcherTools(): void {
         'With machine, that computer returns its own list.',
       inputSchema: { type: 'object', properties: { machine: { type: 'string', description: 'Optional paired computer name or fingerprint from list_other_dispatchers. That computer\'s Dispatcher runs this read under its own permissions and approval; its own list is returned.' } } },
     },
-    async (agentId) => {
-      try {
-        return await listAgents(agentId);
-      } catch (err) {
-        // telemetry-exempt: the error reaches the Dispatcher as the tool result
-        appLog('core:mcp', 'warn', 'list_agents failed', { meta: { agentId, error: errorText(err) } });
-        return errorResult(errorText(err));
-      }
-    },
+    (agentId) => guardedAnswer('list_agents', agentId, () => listAgents(agentId)),
     { group: ['dispatcher', 'dispatcherChat'], grant: { actions: ['agent.read'], target: 'all_agents' } },
   );
   registerGlobalTool(
@@ -384,15 +377,7 @@ export function registerDispatcherTools(): void {
         required: ['helper'],
       },
     },
-    async (agentId, args) => {
-      try {
-        return await inspectHelper(args);
-      } catch (err) {
-        // telemetry-exempt: the error reaches the Dispatcher as the tool result
-        appLog('core:mcp', 'warn', 'inspect_helper failed', { meta: { agentId, error: errorText(err) } });
-        return errorResult(errorText(err));
-      }
-    },
+    (agentId, args) => guardedAnswer('inspect_helper', agentId, () => inspectHelper(args)),
     { group: ['dispatcher', 'dispatcherChat'], grant: { actions: ['agent.read'], target: 'agent_arg', from: { args: ['helper'] } } },
   );
   // Turning the Dispatcher on or off adds or removes these tools.
