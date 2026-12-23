@@ -62,6 +62,7 @@ import { appLog } from './log-service';
 import { publishAppEvent } from './app-event-bus';
 import { linkedAgents, projectsExplicitlyLinked } from './group-project-linked-agents';
 import { canonical } from '../../shared/canonical';
+import { errorText } from '../../shared/error-text';
 import { formatAgentAddress } from '../../shared/agent-address';
 import { callerGrants } from './clubhouse-mcp/grant-check';
 import { getAgentGrantRevision } from './agent-grants-store';
@@ -266,6 +267,7 @@ function patchForMachine(patch: MembershipPatch, machine: string, current: Group
 /** Tools kept off on this copy for one member, because its host didn't take the change. */
 interface KeptTools { groupProjectId: string; address: string; tools: string[] }
 const HOST_SUPPORT_TTL_MS = 60_000;
+interface HostSupport { at: number; supported: boolean }
 
 /** What a write does to members' switches: nothing, per-member changes, or an older whole map. */
 function switchChanges(write: WriteOp): Array<[string, MemberSwitchChange | { list: string[] }]> {
@@ -509,8 +511,8 @@ class GroupProjectHostService {
     rows: (saved) => saved.map((refusal) => (typeof refusal.reason === 'string' ? { ...refusal, reason: shownReason(refusal.reason) } : refusal)),
   });
   private kept = storedList<KeptTools>(networkKeptToolsPath, NETWORK_STATE, { rows: (saved) => memberToolRows(saved) });
-  private memberSupport = new Map<string, { at: number; supported: boolean }>();
-  private defaultSupport = new Map<string, { at: number; supported: boolean }>();
+  /** What this computer last learned each host takes, by machine. Asked again after a reconnect. */
+  private hostSupport = { memberTools: new Map<string, HostSupport>(), defaultTools: new Map<string, HostSupport>() };
   /** Forwarding and flushing to one host, in order (#3363). */
   private hostQueue = keyedSerialQueue();
   /** Catch-up from one host, one at a time, whoever asks. */
@@ -572,7 +574,9 @@ class GroupProjectHostService {
 
   // ── Serialization and sequence numbers ──────────────────────────────────
 
-  private run<T>(id: string, fn: () => Promise<T>): Promise<T> {
+  /** `inQueue`: the caller already holds this group project's queue. */
+  private run<T>(id: string, fn: () => Promise<T>, inQueue?: boolean): Promise<T> {
+    if (inQueue) return fn();
     if (exclusiveScope.getStore()?.has(id)) {
       // Queuing behind the exclusive() that is running this call would wait forever.
       const error = new GroupProjectHostError('invalid', `A host write to ${id} inside exclusive() must pass { withinExclusive: true }.`);
@@ -655,33 +659,19 @@ class GroupProjectHostService {
     await this.reconcile();
     const project = await groupProjectRegistry.get(id);
     if (!project) return { boardIncarnation: null, hold: null };
-    if (!this.isReplica(project)) {
-      try {
-        const state = exclusiveScope.getStore()?.has(id) || currentGroupWriteScope(id)
-          ? await this.ensureHostIncarnationLocked(id)
-          : await this.run(id, () => this.ensureHostIncarnationLocked(id));
-        return state.boardIncarnation
-          ? { boardIncarnation: state.boardIncarnation, hold: null }
-          : { boardIncarnation: null, hold: deliveryHold('missing_incarnation', 'Automatic delivery is held because this group project has no persisted board identity.') };
-      } catch (err) {
-        // telemetry-exempt: fail closed for automatic delivery; logged for diagnosis
-        appLog('core:group-project', 'error', 'Could not read or migrate group project host state; holding automatic delivery', {
-          meta: { groupProjectId: id, error: err instanceof Error ? err.message : String(err) },
-        });
-        return { boardIncarnation: null, hold: deliveryHold('unreadable_host_state', 'Automatic delivery is held because this group project’s host state could not be read or saved.') };
-      }
-    }
+    const replica = this.isReplica(project);
     try {
-      const state = await this.readHostState(id);
-      const hold = this.replicaStateHold(id, state);
-      if (hold) return { boardIncarnation: null, hold };
-      return { boardIncarnation: state.boardIncarnation!, hold: null };
+      const inQueue = !!exclusiveScope.getStore()?.has(id) || !!currentGroupWriteScope(id);
+      const state = replica ? await this.readHostState(id) : await this.run(id, () => this.ensureHostIncarnationLocked(id), inQueue);
+      const hold = replica ? this.replicaStateHold(id, state) : null;
+      return hold ? { boardIncarnation: null, hold } : { boardIncarnation: state.boardIncarnation!, hold: null };
     } catch (err) {
       // telemetry-exempt: fail closed for automatic delivery; logged for diagnosis
-      appLog('core:group-project', 'error', 'Could not read replica host state; holding automatic delivery', {
-        meta: { groupProjectId: id, error: err instanceof Error ? err.message : String(err) },
-      });
-      return { boardIncarnation: null, hold: deliveryHold('unreadable_host_state', 'Automatic delivery is held because this copy’s host state could not be read.') };
+      logFailure('core:group-project', replica ? 'Could not read replica host state; holding automatic delivery'
+        : 'Could not read or migrate group project host state; holding automatic delivery', err, { groupProjectId: id }, 'error');
+      return { boardIncarnation: null, hold: deliveryHold('unreadable_host_state', replica
+        ? 'Automatic delivery is held because this copy’s host state could not be read.'
+        : 'Automatic delivery is held because this group project’s host state could not be read or saved.') };
     }
   }
 
@@ -705,16 +695,11 @@ class GroupProjectHostService {
   }
 
   private async deliveryHoldForView(project: GroupProject): Promise<GroupProjectDeliveryHold | null> {
-    const runtimeHold = this.deliveryHoldProvider?.(project.id);
-    if (runtimeHold) return runtimeHold;
-    const integrity = this.replicaIntegrityHolds.get(project.id);
-    if (integrity) return integrity;
-    const rollback = this.rollbackHolds.get(project.id);
-    if (rollback) return rollback;
+    const held = this.deliveryHoldProvider?.(project.id) ?? this.replicaIntegrityHolds.get(project.id) ?? this.rollbackHolds.get(project.id);
+    if (held) return held;
     try {
       const state = await this.readHostState(project.id);
-      if (state.incarnationMismatch) return this.replicaStateHold(project.id, state);
-      return this.isReplica(project) ? this.replicaStateHold(project.id, state) : null;
+      return state.incarnationMismatch || this.isReplica(project) ? this.replicaStateHold(project.id, state) : null;
     } catch {
       // telemetry-exempt: corrupt host.json surfaces a visible hold on the view
       return deliveryHold('unreadable_host_state', 'Automatic delivery is held because this group project’s host state could not be read.');
@@ -749,7 +734,7 @@ class GroupProjectHostService {
    * that turns out to change nothing doesn't reserve, and nothing is announced.
    */
   private async commit<T>(id: string, part: GroupProjectChangePart, apply: (ctx: CommitContext) => Promise<T>, inQueue = false, departed: string[] = []): Promise<T> {
-    const body = async () => {
+    return this.run(id, async () => {
       const project = await this.requireProject(id);
       let seq: number | undefined;
       const reserve = async (options?: { rotateIncarnation?: boolean }) => {
@@ -759,8 +744,7 @@ class GroupProjectHostService {
       const result = await apply({ project, reserve });
       if (seq !== undefined) this.emit({ groupProjectId: id, seq, part, ...(departed.length && { departed }) });
       return result;
-    };
-    return inQueue || currentGroupWriteScope(id) ? body() : this.run(id, body);
+    }, inQueue || !!currentGroupWriteScope(id));
   }
 
   // ── Tombstones and crash recovery ────────────────────────────────────────
@@ -935,22 +919,17 @@ class GroupProjectHostService {
       const current = await this.get(id);
       return current && { ...current, writeOutcome };
     }
-    try {
-      return await this.commit(id, 'record', async ({ project, reserve }) => {
-        // Worked out here, against the defaults as they are now.
-        const saving = mergedDefaults(project.metadata, defaultToolsOn ? perToolDefaults(project.metadata, fields, defaultToolsOn) : fields);
-        const unchanged = (['name', 'description', 'instructions'] as const).every((key) => saving[key] === undefined || saving[key] === project[key])
-          && (saving.metadata === undefined || sameJson({ ...project.metadata, ...saving.metadata }, project.metadata));
-        if (unchanged) return { ...await this.view(project), writeOutcome: { status: 'applied' as const } };
-        await reserve();
-        const updated = await groupProjectRegistry.update(id, saving);
-        return updated && { ...await this.view(updated), writeOutcome: { status: 'applied' as const } };
-      }, options.withinExclusive);
-    } catch (err) {
-      // telemetry-exempt: update of an absent group project answers null, as before; anything else rethrows
-      if (err instanceof GroupProjectHostError && err.code === 'not_found') return null;
-      throw err;
-    }
+    // An absent group project answers null.
+    return this.unlessMissing<GroupProjectUpdateResult | null>(null, () => this.commit(id, 'record', async ({ project, reserve }) => {
+      // Worked out here, against the defaults as they are now.
+      const saving = mergedDefaults(project.metadata, defaultToolsOn ? perToolDefaults(project.metadata, fields, defaultToolsOn) : fields);
+      const unchanged = (['name', 'description', 'instructions'] as const).every((key) => saving[key] === undefined || saving[key] === project[key])
+        && (saving.metadata === undefined || sameJson({ ...project.metadata, ...saving.metadata }, project.metadata));
+      if (unchanged) return { ...await this.view(project), writeOutcome: { status: 'applied' as const } };
+      await reserve();
+      const updated = await groupProjectRegistry.update(id, saving);
+      return updated && { ...await this.view(updated), writeOutcome: { status: 'applied' as const } };
+    }, options.withinExclusive));
   }
 
   /**
@@ -973,7 +952,7 @@ class GroupProjectHostService {
    */
   beginDelete(id: string, options: { expectedSeq?: number; withinExclusive?: boolean } = {}): Promise<GroupProjectTombstone> {
     assertGroupProjectId(id);
-    const body = async () => {
+    return this.run(id, async () => {
       const project = await this.requireProject(id);
       if (this.isReplica(project)) throw this.notHost(project, 'delete');
       const current = await this.seqOf(id);
@@ -990,8 +969,7 @@ class GroupProjectHostService {
       await groupProjectRegistry.hide(id);
       this.emit({ groupProjectId: id, seq: tombstone.seq, part: 'deleted', project: last });
       return { ...tombstone, host: { ...tombstone.host } };
-    };
-    return options.withinExclusive ? body() : this.run(id, body);
+    }, options.withinExclusive);
   }
 
   /**
@@ -1002,7 +980,7 @@ class GroupProjectHostService {
    */
   finishDelete(id: string, options: { withinExclusive?: boolean } = {}): Promise<GroupProjectTombstone> {
     assertGroupProjectId(id);
-    const body = async () => {
+    return this.run(id, async () => {
       const tombstone = await this.tombstoneOf(id);
       if (!tombstone) throw new GroupProjectHostError('not_found', `Group project ${id} has no delete in progress.`);
       const done: GroupProjectTombstone = { ...tombstone, state: 'deleted' };
@@ -1014,8 +992,7 @@ class GroupProjectHostService {
       this.forgetHeldState(id);
       await destroyBulletinBoard(id, { strict: true });
       return { ...done, host: { ...done.host } };
-    };
-    return options.withinExclusive ? body() : this.run(id, body);
+    }, options.withinExclusive);
   }
 
   /** What is only in memory for a group project that is going away. */
@@ -1050,15 +1027,14 @@ class GroupProjectHostService {
    */
   async delete(id: string, options: { expectedSeq?: number; withinExclusive?: boolean } = {}): Promise<{ deleted: boolean; tombstone?: GroupProjectTombstone }> {
     assertGroupProjectId(id);
-    const body = async () => {
+    return this.run(id, async () => {
       await this.reconcile();
       const existing = await groupProjectRegistry.get(id);
       if (!existing) return { deleted: false };
       if (this.isReplica(existing)) throw this.notHost(existing, 'delete');
       await this.beginDelete(id, { expectedSeq: options.expectedSeq, withinExclusive: true });
       return { deleted: true, tombstone: await this.finishDelete(id, { withinExclusive: true }) };
-    };
-    return options.withinExclusive ? body() : this.run(id, body);
+    }, options.withinExclusive);
   }
 
   // ── Membership ───────────────────────────────────────────────────────────
@@ -2490,33 +2466,23 @@ class GroupProjectHostService {
     });
   }
 
-  /** What this computer last learned each host takes. Asked again after a reconnect. */
   forgetHostSupport(machine: string): void {
-    this.memberSupport.delete(machine.toLowerCase());
-    this.defaultSupport.delete(machine.toLowerCase());
+    for (const answers of Object.values(this.hostSupport)) answers.delete(machine.toLowerCase());
   }
 
   /** For a copy: whether its host applies per-member tool changes; null when this isn't a copy or it can't be asked now. */
   async hostTakesMemberTools(id: string): Promise<boolean | null> {
     const host = (await this.replicaFor(id))?.host?.machine;
-    return host && this.link?.connected(host) ? this.takesMemberTools(host) : null;
+    return host && this.link?.connected(host) ? this.hostTakes('memberTools', host) : null;
   }
 
-  /** Whether the host at `machine` merges per-tool default changes; null when it couldn't be asked. */
-  private async takesDefaultTools(machine: string): Promise<boolean | null> {
-    return this.askSupport(this.defaultSupport, machine, async () => (this.link?.defaultToolsSupport ? this.link.defaultToolsSupport(machine) : false));
-  }
-
-  /** Whether the host at `machine` applies per-member tool changes; null when it couldn't be asked. */
-  private async takesMemberTools(machine: string): Promise<boolean | null> {
-    return this.askSupport(this.memberSupport, machine, async () => await this.link?.memberToolsSupport(machine) ?? null);
-  }
-
-  private async askSupport(answers: Map<string, { at: number; supported: boolean }>, machine: string, ask: () => Promise<boolean | null>): Promise<boolean | null> {
-    const known = answers.get(machine);
+  /** Whether the host at `machine` applies per-member tool changes, or merges per-tool default changes; null when it couldn't be asked. */
+  private async hostTakes(what: 'memberTools' | 'defaultTools', machine: string): Promise<boolean | null> {
+    const known = this.hostSupport[what].get(machine);
     if (known && Date.now() - known.at < HOST_SUPPORT_TTL_MS) return known.supported;
-    const supported = await ask();
-    if (supported !== null) answers.set(machine, { at: Date.now(), supported });
+    const supported = what === 'memberTools' ? await this.link?.memberToolsSupport(machine) ?? null
+      : this.link?.defaultToolsSupport ? await this.link.defaultToolsSupport(machine) : false;
+    if (supported !== null) this.hostSupport[what].set(machine, { at: Date.now(), supported });
     return supported;
   }
 
@@ -2623,11 +2589,11 @@ class GroupProjectHostService {
     // A change to a member's switches, or per tool to the defaults, goes only to a host that applies it as one.
     const refused: WriteResult[] = [];
     for (const [needs, takes] of [
-      [changesSwitches, () => this.takesMemberTools(host)],
-      [(write: WriteOp) => write.op === 'update' && changesDefaultTools(write.fields), () => this.takesDefaultTools(host)],
+      [changesSwitches, 'memberTools'],
+      [(write: WriteOp) => write.op === 'update' && changesDefaultTools(write.fields), 'defaultTools'],
     ] as const) {
       if (!batch.some((item) => needs(item.write))) continue;
-      const supported = await takes();
+      const supported = await this.hostTakes(takes, host);
       // Not known yet: everything waits, in order.
       if (supported === null) return { notSent: true };
       if (supported) continue;
@@ -2689,6 +2655,20 @@ class GroupProjectHostService {
   }
 
   /**
+   * Run `fn` under the pairing with `host` as it is now. Each step checks it after its waits, right
+   * before it records a status or changes the outbox; work that outlives the pairing stops there.
+   */
+  private async underPairing<T>(host: string, fn: (pairing: () => boolean, fence: () => void) => Promise<T>): Promise<T | undefined> {
+    const pairing = capturePairing(host);
+    try {
+      return await fn(pairing, staleUnless(pairing));
+    } catch (err) {
+      if (err instanceof StaleAnswerError) return undefined;
+      throw err;
+    }
+  }
+
+  /**
    * Flush definitely unsent operations only. Interrupted claims remain unknown across reconnect and restart.
    * `onlyIfChanged`: the registry is announced only when the queue changed, for the periodic pass (#4435).
    */
@@ -2696,13 +2676,7 @@ class GroupProjectHostService {
     const queued = async () => (await this.loadOutbox()).filter((i) => i.host === host).map((i) => `${i.id}:${i.attempt !== undefined}`).join();
     return this.hostQueue(host, async () => {
       const before = options.onlyIfChanged ? await queued() : undefined;
-      // The flush acts only under the pairing it started under: each step checks it after its waits,
-      // right before it records a status or changes the outbox. A flush that outlives it stops there.
-      const pairing = capturePairing(host);
-      const fence = staleUnless(pairing);
-      try { await this.flushOutboxUnder(host, pairing, fence); } catch (err) {
-        if (!(err instanceof StaleAnswerError)) throw err;
-      }
+      await this.underPairing(host, (pairing, fence) => this.flushOutboxUnder(host, pairing, fence));
       if (before === undefined || before !== await queued()) groupProjectRegistry.touch();
     }).then(() => this.syncFrom(host));
   }
@@ -2710,13 +2684,7 @@ class GroupProjectHostService {
   /** Refuse what has waited more than a day for a host that is still away; a flush does this itself (#4435). */
   expireOutbox(host: string): Promise<void> {
     return this.hostQueue(host, async () => {
-      const pairing = capturePairing(host);
-      const fence = staleUnless(pairing);
-      try {
-        if (await this.expireOutboxUnder(host, fence)) groupProjectRegistry.touch();
-      } catch (err) {
-        if (!(err instanceof StaleAnswerError)) throw err;
-      }
+      if (await this.underPairing(host, (_pairing, fence) => this.expireOutboxUnder(host, fence))) groupProjectRegistry.touch();
     });
   }
 
@@ -2901,12 +2869,8 @@ class GroupProjectHostService {
     }
     // The answer acts only under the pairing it was asked under: each change re-checks it as it commits,
     // and an answer that outlives that pairing is dropped, leaving what is saved as it is.
-    const pairing = capturePairing(host);
-    const response = await this.link.sync(host, { v: 1, known });
-    try { await this.applySyncAnswer(host, response, held, known, pairing); } catch (err) {
-      // Dropped whole from the first step that found its pairing gone: what is saved stays as it is.
-      if (!(err instanceof StaleAnswerError)) throw err;
-    }
+    const link = this.link;
+    await this.underPairing(host, async (pairing) => this.applySyncAnswer(host, await link.sync(host, { v: 1, known }), held, known, pairing));
   }
 
   private async applySyncAnswer(host: string, response: Awaited<ReturnType<GroupProjectNetworkLink['sync']>>, held: GroupProject[], known: Record<string, number>, pairing: () => boolean): Promise<void> {
@@ -2985,7 +2949,7 @@ class GroupProjectHostService {
       } catch (err) {
         // telemetry-exempt: corrupt replica host.json must fail closed without being overwritten
         appLog('core:group-project', 'error', 'Refused snapshot because replica host state could not be read', {
-          meta: { groupProjectId: id, host, error: err instanceof Error ? err.message : String(err) },
+          meta: { groupProjectId: id, host, error: errorText(err) },
         });
         groupProjectRegistry.touch();
         return;
@@ -3505,7 +3469,7 @@ class GroupProjectHostService {
     const scope = currentGroupWriteScope(id);
     if (scope) scope.targetPrepared = true;
     check?.();
-    const denied = await this.authorizeRemote(project, machine, item, approvalRequestId).catch((err: unknown) => `Not allowed: ${err instanceof Error ? err.message : String(err)}`);
+    const denied = await this.authorizeRemote(project, machine, item, approvalRequestId).catch((err: unknown) => `Not allowed: ${errorText(err)}`);
     if (typeof denied === 'object') return { id: item.id, ...denied };
     if (typeof denied === 'string' && denied) return refuse(denied);
     const write = item.write;
@@ -3592,7 +3556,7 @@ class GroupProjectHostService {
       return { id: item.id, status: 'applied', seq: await this.seqOf(id), ...(result !== undefined && { result }) };
     } catch (err) {
       // telemetry-exempt: answered to the sending computer, which shows it to the author
-      return refuse(err instanceof Error ? err.message : String(err));
+      return refuse(errorText(err));
     }
   }
 
@@ -3612,37 +3576,7 @@ class GroupProjectHostService {
 
   /** For testing: forget cached state (files are untouched). */
   _resetForTesting(): void {
-    this.groupQueue = keyedSerialQueue();
-    this.hostStates.clear();
-    this.rollbackHolds.clear();
-    this.replicaIntegrityHolds.clear();
-    this.hostNotices.clear();
-    this.admissionBatches.clear();
-    this.tombstones = null;
-    this.reconciled = null;
-    this.listeners.clear();
-    this.memberResolver = null;
-    this.deliveryMemberResolver = null;
-    this.deliveryHoldProvider = null;
-    this.membershipInventoryListeners.clear();
-    this.link = null;
-    this.remoteWriteGate = null;
-    this.outbox = null;
-    this.outboxReadRequired = false;
-    this.refusals.forget();
-    this.kept.forget();
-    this.memberSupport.clear();
-    this.defaultSupport.clear();
-    this.hostQueue = keyedSerialQueue();
-    this.syncQueue = keyedSerialQueue();
-    this.fileQueue = keyedSerialQueue();
-    this.senderQueue = keyedSerialQueue();
-    this.replicaTombstones.forget();
-    this.appliedWrites = null;
-    this.appliedWatermarks = {};
-    this.settled.forget();
-    this.accepted.forget();
-    this.operationListeners.clear();
+    Object.assign(this, new GroupProjectHostService());
   }
 }
 
