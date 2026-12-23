@@ -207,7 +207,7 @@ export class CodexChatDriver implements ChatDriver {
   readonly id = 'codex_app_server' as const;
   readonly provider = 'codex-cli';
 
-  constructor(private readonly deps: { onLog?: LogFn; ephemeralThread?: boolean } = {}) {}
+  constructor(private readonly deps: { onLog?: LogFn } = {}) {}
 
   async probe(binaryPath: string, env?: Record<string, string>, opts?: { commandPrefix?: string }): Promise<ChatDriverProbe> {
     const spawnCmd = resolveStructuredSpawn(binaryPath, ['app-server'], opts?.commandPrefix);
@@ -245,10 +245,7 @@ export class CodexChatDriver implements ChatDriver {
 
   async start(opts: CodexChatStartOptions): Promise<ChatDriverSession> {
     throwIfStartAborted(opts.signal);
-    if (this.deps.ephemeralThread && opts.resumeNativeSessionId) {
-      throw new Error('Ephemeral Codex sessions cannot resume an existing thread');
-    }
-    const session = new CodexChatSession(opts, this.deps.onLog, this.deps.ephemeralThread ?? false);
+    const session = new CodexChatSession(opts, this.deps.onLog);
     // A cancelled start kills app-server; open() then fails and is ignored.
     await untilStartAborted(session.open(), opts.signal, () => session.abortStart());
     return session;
@@ -295,7 +292,7 @@ class CodexChatSession implements ChatDriverSession {
   private readonly logRedactor: LogRedactor;
   private readonly log?: LogFn;
 
-  constructor(private readonly opts: CodexChatStartOptions, log?: LogFn, private readonly ephemeralThread = false) {
+  constructor(private readonly opts: CodexChatStartOptions, log?: LogFn) {
     this.logRedactor = new LogRedactor(opts.extraArgs);
     this.logRedactor.remember(opts);
     this.log = log && ((level, message, meta) => log(level, message, this.logRedactor.meta(meta)));
@@ -419,10 +416,7 @@ class CodexChatSession implements ChatDriverSession {
       opts.assertAuthorized?.();
       result = opts.resumeNativeSessionId
         ? await this.client.threadResume({ threadId: opts.resumeNativeSessionId, excludeTurns: true, ...shared })
-        : await this.client.threadStart({ ...shared, ...(this.ephemeralThread && { ephemeral: true }) });
-      if (this.ephemeralThread && result.thread.ephemeral !== true) {
-        throw new Error('Codex did not confirm an ephemeral thread');
-      }
+        : await this.client.threadStart(shared);
     } catch (err) {
       this.abortStart();
       throw err;
