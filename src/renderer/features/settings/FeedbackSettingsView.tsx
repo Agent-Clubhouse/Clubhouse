@@ -149,6 +149,8 @@ export function FeedbackSettingsView() {
   const needsSend = savedReportsNeedSend(status.notice);
   const noticeText = status.notice ? FEEDBACK_NOTICE_TEXT[status.notice] : null;
 
+  const disconnectButton = <Button onClick={() => void disconnect()} disabled={busy} kind="ghost">Disconnect</Button>;
+
   return (
     <SettingsPage
       title="Feedback"
@@ -175,13 +177,7 @@ export function FeedbackSettingsView() {
             testId="feedback-connected"
             label={<>Connected{expires ? <span className="text-ctp-overlay1"> · access expires {expires}</span> : null}</>}
           >
-            <Button
-              onClick={() => void disconnect()}
-              disabled={busy}
-              kind="ghost"
-            >
-              Disconnect
-            </Button>
+            {disconnectButton}
           </SettingsField>
         ) : (
           <form onSubmit={(e) => void connect(e)} data-testid="feedback-connect-form">
@@ -218,13 +214,7 @@ export function FeedbackSettingsView() {
             label={rejected ? 'Failed connection' : 'Saved access'}
             help={rejected ? 'Feedback isn\'t connected. Disconnect clears this message, and saved reports stay on this computer.' : 'Feedback access is saved on this computer.'}
           >
-            <Button
-              onClick={() => void disconnect()}
-              disabled={busy}
-              kind="ghost"
-            >
-              Disconnect
-            </Button>
+            {disconnectButton}
           </SettingsField>
         )}
       </SettingsSection>
