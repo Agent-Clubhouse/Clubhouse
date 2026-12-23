@@ -3,7 +3,29 @@ import { Modal } from '../../components/Modal';
 import { Button } from '../../components/Button';
 import type { ManagedPart } from '../../../shared/managed-agents-types';
 import { changedLine } from './attribution';
+import type { DiffLine } from '../../../shared/line-diff';
 import { lineDiff, partAsText, type PartVersion } from './stale-edit';
+
+/** Two versions of a part, line by line: a minus sign on the lines only in theirs, a plus sign on the lines only in yours. */
+export function VersionDiff({ diff, label, testId }: { diff: DiffLine[]; label: string; testId: string }) {
+  return (
+    <pre
+      data-testid={testId}
+      aria-label={label}
+      className="mt-2 max-h-80 overflow-auto px-2.5 py-2 rounded-md border border-surface-0 bg-ctp-mantle font-mono text-[11.5px] leading-[1.6] whitespace-pre-wrap break-words"
+    >
+      {diff.map((l, i) => (
+        <div
+          key={i}
+          data-kind={l.kind}
+          className={l.kind === 'theirs' ? 'text-ctp-error' : l.kind === 'yours' ? 'text-ctp-success' : 'text-ctp-subtext0'}
+        >
+          {l.kind === 'theirs' ? '- ' : l.kind === 'yours' ? '+ ' : '  '}{l.text || ' '}
+        </div>
+      ))}
+    </pre>
+  );
+}
 
 /**
  * A part changed after it was opened, in another window or by the Dispatcher
@@ -45,21 +67,7 @@ export function StaleEditDialog({ theirs, mine, busy, error, onClose, onKeepMine
           ? 'Their version and yours are the same.'
           : 'Lines only in their version start with a minus sign. Lines only in yours start with a plus sign.'}
       </p>
-      <pre
-        data-testid="managed-stale-diff"
-        aria-label="Their version against yours"
-        className="mt-2 max-h-80 overflow-auto px-2.5 py-2 rounded-md border border-surface-0 bg-ctp-mantle font-mono text-[11.5px] leading-[1.6] whitespace-pre-wrap break-words"
-      >
-        {diff.map((l, i) => (
-          <div
-            key={i}
-            data-kind={l.kind}
-            className={l.kind === 'theirs' ? 'text-ctp-error' : l.kind === 'yours' ? 'text-ctp-success' : 'text-ctp-subtext0'}
-          >
-            {l.kind === 'theirs' ? '- ' : l.kind === 'yours' ? '+ ' : '  '}{l.text || ' '}
-          </div>
-        ))}
-      </pre>
+      <VersionDiff diff={diff} label="Their version against yours" testId="managed-stale-diff" />
       <p className="mt-2 text-xs text-ctp-overlay1">Keep mine saves your version over theirs. Take theirs drops your edit. Cancel returns to your edit. Nothing changes until you pick.</p>
       {error && <p role="alert" className="mt-2 text-xs text-ctp-error">{error}</p>}
     </Modal>

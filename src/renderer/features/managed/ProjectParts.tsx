@@ -13,6 +13,7 @@ import {
 import { errorText, isRefusal, managed, ManagedUiError, partKindLabel, unwrap, useManagedAction, useProjectParts } from './managedApi';
 import { DroppedEnvNote } from './parts-ui';
 import { lineDiff, partAsText } from './stale-edit';
+import { VersionDiff } from './StaleEditDialog';
 
 function stateText(item: ProjectPartItem): string {
   switch (item.state) {
@@ -235,13 +236,7 @@ export function ProjectPartDialog({ projectPath, item, agentName, canUse, onClos
               : `No agent uses ${change.name} yet.`}
           </p>
           <p className="mt-1 text-xs text-ctp-overlay1">Lines only in the library's version start with a minus sign. Lines only in the repository's copy start with a plus sign.</p>
-          <pre data-testid="managed-project-part-diff" aria-label="The library's version against the repository's copy" className="mt-2 max-h-80 overflow-auto px-2.5 py-2 rounded-md border border-surface-0 bg-ctp-mantle font-mono text-[11.5px] leading-[1.6] whitespace-pre-wrap break-words">
-            {diff.map((l, i) => (
-              <div key={i} data-kind={l.kind} className={l.kind === 'theirs' ? 'text-ctp-error' : l.kind === 'yours' ? 'text-ctp-success' : 'text-ctp-subtext0'}>
-                {l.kind === 'theirs' ? '- ' : l.kind === 'yours' ? '+ ' : '  '}{l.text || ' '}
-              </div>
-            ))}
-          </pre>
+          <VersionDiff diff={diff} label="The library's version against the repository's copy" testId="managed-project-part-diff" />
           {!unread && <p className="mt-2 text-xs text-ctp-overlay1">Keep mine leaves the part as it is until the repository changes again. Nothing changes until you pick.</p>}
         </>
       )}

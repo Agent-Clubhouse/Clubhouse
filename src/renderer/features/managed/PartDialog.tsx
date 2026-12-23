@@ -1,5 +1,4 @@
 import { ManagedMcpEditor, parseArgs, parseEnvVars } from './ManagedMcpEditor';
-export { parseArgs, parseEnvVars } from './ManagedMcpEditor';
 import { InstructionEditor } from './InstructionEditor';
 import { useEffect, useRef, useState } from 'react';
 import { Modal } from '../../components/Modal';
