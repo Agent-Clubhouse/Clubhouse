@@ -10,13 +10,12 @@ import { consumeRestoredBinding } from './persisted-bindings';
 import { groupProjectRegistry } from './group-project-registry';
 import { groupProjectHost } from './group-project-host';
 import * as ptyManager from './pty-manager';
-import { agentRegistry } from './agent-registry';
+import { agentRegistry, getAgentOrchestrator } from './agent-registry';
 import type { BindingTargetKind } from './clubhouse-mcp/types';
 import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 import { getAgentRuntime } from './agent-runtime';
 import { isShellSession } from './pty-shell-sessions';
-import { getAgentOrchestrator } from './agent-registry';
 import { getProvider } from '../orchestrators/registry';
 
 /** Debounce window (ms) — suppress rejoins within this period after a leave unless agent is verified running. */
@@ -83,13 +82,11 @@ const agentNames = new Map<string, string>();
 /** Tracks recent leave timestamps: `${agentId}:${projectId}` → timestamp */
 const recentLeaves = new Map<string, number>();
 
-let initialized = false;
 let unsubscribe: (() => void) | null = null;
 
 /** Initialize lifecycle tracking. Call once at startup. */
 export function initGroupProjectLifecycle(): void {
-  if (initialized) return;
-  initialized = true;
+  if (unsubscribe) return;
 
   unsubscribe = bindingManager.onChange((agentId: string) => {
     void syncMemberships(agentId);
@@ -194,28 +191,17 @@ async function syncMemberships(agentId: string): Promise<void> {
       const projectName = project?.name || projectId;
 
       if (!recordDecidesMembers(projectId)) {
-        try {
-          // Retrofit: projects created before the channel-model redesign won't
-          // have general/control seeded. Safe to call on every join — idempotent.
-          await groupProjectHost.ensureChannels(projectId);
-        } catch (err) {
-          logFailure('core:group-project', 'Failed to ensure project channels on join', err, { agentId, projectId });
-        }
-
-        try {
-          // Keyed by the member's address, so a second agent with the same name gets its own inbox (#1646).
-          await groupProjectHost.ensureInbox(projectId, agentName, agentId);
-        } catch (err) {
-          logFailure('core:group-project', 'Failed to create inbox channel', err, { agentId, projectId });
-        }
-
-        try {
-          await groupProjectHost.post(projectId, 'system', 'system', `${agentName} joined project "${projectName}"`);
-        } catch (err) {
-          logFailure('core:group-project', 'Failed to post join event', err, { agentId, projectId });
-        }
+        // Each step is tried whatever became of the one before.
+        const attempt = async (step: () => Promise<unknown>, failed: string): Promise<void> => {
+          try { await step(); } catch (err) { logFailure('core:group-project', failed, err, { agentId, projectId }); }
+        };
+        // Retrofit: projects created before the channel-model redesign won't
+        // have general/control seeded. Safe to call on every join — idempotent.
+        await attempt(() => groupProjectHost.ensureChannels(projectId), 'Failed to ensure project channels on join');
+        // Keyed by the member's address, so a second agent with the same name gets its own inbox (#1646).
+        await attempt(() => groupProjectHost.ensureInbox(projectId, agentName, agentId), 'Failed to create inbox channel');
+        await attempt(() => groupProjectHost.post(projectId, 'system', 'system', `${agentName} joined project "${projectName}"`), 'Failed to post join event');
       }
-
     }
   }
 }
@@ -229,14 +215,11 @@ function resolveAgentName(agentId: string): string {
 
 /** For testing: reset state. */
 export function _resetLifecycleForTesting(): void {
-  if (unsubscribe) {
-    unsubscribe();
-    unsubscribe = null;
-  }
+  unsubscribe?.();
+  unsubscribe = null;
   memberships.clear();
   agentNames.clear();
   recentLeaves.clear();
-  initialized = false;
 }
 
 /** Exported for testing. */
