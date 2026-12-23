@@ -3643,6 +3643,10 @@ async function resolveShellCwd(project: { path: string }, agentId?: string): Pro
   return null;
 }
 
+function sendWsError(ws: WebSocket, message: string): void {
+  safeSend(ws, JSON.stringify({ type: 'error', payload: { message } }));
+}
+
 function sendPtyError(ws: WebSocket, op: string, message: string, target: { sessionId?: string; agentId?: string }, code?: string): void {
   safeSend(ws, JSON.stringify({ type: 'error', payload: { message, op, ...(code !== undefined && { code }), ...target } }));
 }
@@ -10118,7 +10122,7 @@ function handleWsMessage(ws: WebSocket, data: string, frame: WsFrameContext = {}
 
   if (!isMtls && (type === 'pty:input' || type === 'pty:resize' || type === 'pty:spawn-shell' || type === 'pty:reattach-shell' || type === 'pty:close' || type === 'pty:attach' || type === 'agent:spawn' || type === 'agent:wake' || type === 'agent:kill' || type === 'agent:reorder' || type === 'clipboard:image' || type === 'canvas:mutation')) {
     recordControlDenied('ws');
-    safeSend(ws, JSON.stringify({ type: 'error', payload: { message: 'Control messages require mTLS authentication' } }));
+    sendWsError(ws, 'Control messages require mTLS authentication');
     return;
   }
 
@@ -10179,7 +10183,7 @@ function handleWsMessage(ws: WebSocket, data: string, frame: WsFrameContext = {}
       if (typeof agentId !== 'string' || !agentId || typeof base64 !== 'string' || !base64 || typeof mimeType !== 'string' || !mimeType) break;
       // Limit to 10MB of base64 data (~7.5MB raw image)
       if (base64.length > CLIPBOARD_IMAGE_MAX_BASE64) {
-        safeSend(ws, JSON.stringify({ type: 'error', payload: { message: 'clipboard:image data exceeds 10MB limit' } }));
+        sendWsError(ws, 'clipboard:image data exceeds 10MB limit');
         break;
       }
       // Pasting writes into the PTY: another controller's shell is private, as for pty:input (#3613).
@@ -10233,21 +10237,15 @@ function handleWsMessage(ws: WebSocket, data: string, frame: WsFrameContext = {}
       if (!projectId || !prompt) break;
       // Reuse the quick agent spawn logic
       withLifecycleSlot(ws, 'agent:spawn', () => findProjectById(projectId).then((project) => {
-        if (!project) {
-          safeSend(ws, JSON.stringify({ type: 'error', payload: { message: 'project_not_found' } }));
-          return;
-        }
+        if (!project) return sendWsError(ws, 'project_not_found');
         // The lookup awaited: nothing starts for a controller that lost its access meanwhile (#3613).
-        if (!controlStillAllowed(ws)) {
-          safeSend(ws, JSON.stringify({ type: 'error', payload: { message: 'authorization_revoked' } }));
-          return;
-        }
+        if (!controlStillAllowed(ws)) return sendWsError(ws, 'authorization_revoked');
         return annexCommandFlow(traceparent, () => handleSpawnQuickAgentWs(ws, project, payload));
       }).catch((err) => {
         appLog('core:annex', 'error', 'agent:spawn lookup failed', {
           meta: { projectId, error: err instanceof Error ? err.message : String(err) },
         });
-        safeSend(ws, JSON.stringify({ type: 'error', payload: { message: 'internal_error' } }));
+        sendWsError(ws, 'internal_error');
       }));
       break;
     }
@@ -10307,10 +10305,7 @@ function handleWsMessage(ws: WebSocket, data: string, frame: WsFrameContext = {}
       const orderedIds = payload.orderedIds as string[];
       if (!projectId || !Array.isArray(orderedIds)) break;
       findProjectById(projectId).then((project) => {
-        if (!project) {
-          safeSend(ws, JSON.stringify({ type: 'error', payload: { message: 'project_not_found' } }));
-          return;
-        }
+        if (!project) return sendWsError(ws, 'project_not_found');
         // Access is checked again inside the reorder, after its read and right before the new
         // order is accepted: nothing is reordered for a controller that lost its access meanwhile.
         agentConfig.reorderDurable(project.path, orderedIds, controlFence(ws)).then(() => {
@@ -10318,13 +10313,13 @@ function handleWsMessage(ws: WebSocket, data: string, frame: WsFrameContext = {}
           safeSend(ws, JSON.stringify({ type: 'agent:reorder:ack', payload: { projectId } }));
         }).catch((err) => {
           const revoked = err instanceof Error && err.message === 'authorization_revoked';
-          safeSend(ws, JSON.stringify({ type: 'error', payload: { message: revoked ? 'authorization_revoked' : 'reorder_failed' } }));
+          sendWsError(ws, revoked ? 'authorization_revoked' : 'reorder_failed');
         });
       }).catch((err) => {
         appLog('core:annex', 'error', 'agent:reorder lookup failed', {
           meta: { projectId, error: err instanceof Error ? err.message : String(err) },
         });
-        safeSend(ws, JSON.stringify({ type: 'error', payload: { message: 'internal_error' } }));
+        sendWsError(ws, 'internal_error');
       });
       break;
     }
@@ -10354,7 +10349,7 @@ async function handleSpawnQuickAgentWs(
   } catch (err) {
     // telemetry-exempt: the controller is told the start failed
     appLog('core:annex', 'warn', 'Annex quick agent spawn failed', { meta: boundedErrorMeta(err) });
-    safeSend(ws, JSON.stringify({ type: 'error', payload: { message: 'spawn_failed' } }));
+    sendWsError(ws, 'spawn_failed');
   }
 }
 
@@ -10376,21 +10371,15 @@ async function handleKillAgentWs(ws: WebSocket, agentId: string): Promise<void> 
     const registration = agentRegistry.get(agentId);
     const shellCwd = ptyManager.getShellCwd(agentId);
     const projectPath = foreign ? undefined : info?.project.path || registration?.projectPath || shellCwd;
-    if (!projectPath) {
-      safeSend(ws, JSON.stringify({ type: 'error', payload: { message: 'agent_not_found' } }));
-      return;
-    }
+    if (!projectPath) return sendWsError(ws, 'agent_not_found');
     // The lookup awaited: the controller may have lost its access, or the shell another controller's, meanwhile.
-    if (!controlStillAllowed(ws) || isOtherControllersShell(ws, agentId)) {
-      safeSend(ws, JSON.stringify({ type: 'error', payload: { message: 'authorization_revoked' } }));
-      return;
-    }
+    if (!controlStillAllowed(ws) || isOtherControllersShell(ws, agentId)) return sendWsError(ws, 'authorization_revoked');
     // Checked again inside the stop, after its own awaits and just before it acts (#3613).
     await stopAgentForAnnex(agentId, projectPath, registration?.orchestrator || info?.config.orchestrator, shellCwd !== undefined, controlFence(ws));
     safeSend(ws, JSON.stringify({ type: 'agent:kill:ack', payload: { agentId } }));
   } catch (err) {
     logFailure('core:annex', 'Failed to stop remote agent', err, { agentId });
-    safeSend(ws, JSON.stringify({ type: 'error', payload: { message: err instanceof Error ? err.message : 'stop_failed' } }));
+    sendWsError(ws, err instanceof Error ? err.message : 'stop_failed');
   }
 }
 
@@ -10401,19 +10390,10 @@ async function handleWakeAgentWs(
   options: { resume?: boolean; mission?: string; model?: string },
 ): Promise<void> {
   const agentInfo = await findAgentAcrossProjects(agentId);
-  if (!agentInfo) {
-    safeSend(ws, JSON.stringify({ type: 'error', payload: { message: 'agent_not_found' } }));
-    return;
-  }
+  if (!agentInfo) return sendWsError(ws, 'agent_not_found');
   // The lookup awaited: nothing wakes for a controller that lost its access meanwhile (#3613).
-  if (!controlStillAllowed(ws)) {
-    safeSend(ws, JSON.stringify({ type: 'error', payload: { message: 'authorization_revoked' } }));
-    return;
-  }
-  if (isAgentRunning(agentId)) {
-    safeSend(ws, JSON.stringify({ type: 'error', payload: { message: 'agent_already_running' } }));
-    return;
-  }
+  if (!controlStillAllowed(ws)) return sendWsError(ws, 'authorization_revoked');
+  if (isAgentRunning(agentId)) return sendWsError(ws, 'agent_already_running');
 
   // Guard: clean up stale registry entry from crashed spawn
   const existingRegistration = agentRegistry.get(agentId);
@@ -10469,7 +10449,7 @@ async function handleWakeAgentWs(
     appLog('core:annex', 'error', 'Failed to wake agent (WS)', {
       meta: { agentId, agentName: config.name, error: err instanceof Error ? err.message : String(err) },
     });
-    safeSend(ws, JSON.stringify({ type: 'error', payload: { message: 'wake_failed' } }));
+    sendWsError(ws, 'wake_failed');
   }
 }
 
