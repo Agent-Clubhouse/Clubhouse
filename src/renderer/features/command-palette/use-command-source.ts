@@ -59,6 +59,11 @@ function getShortcut(shortcuts: Record<string, { currentBinding: string }>, id: 
 const CANVAS_TAB = 'plugin:canvas';
 
 type Command = Omit<CommandItem, 'category'>;
+/** `place` is the project the canvas is in, or `app`: searching for it finds the canvas. */
+const canvasItem = (id: string, label: string, place: string, detail: string | undefined, execute: CommandItem['execute']): CommandItem => ({
+  id: `canvas:${id}`, label, detail, execute, category: CATEGORY.canvases, icon: 'canvas', keywords: ['canvas', 'workspace', 'space', place],
+});
+
 const asCommands = (items: Command[]) => items.map((item): CommandItem => ({ ...item, category: CATEGORY.commands }));
 
 /** Other projects' stored canvases as last read, so the palette opens with its rows in place while it reads them again. */
@@ -151,19 +156,15 @@ export function useCommandSource(): CommandItem[] {
   useEffect(() => {
     const unsubs: (() => void)[] = [];
     for (const project of projects) {
-      if (project.id === activeProjectId) continue;
-      const knownIds = getKnownProjectIds();
-      if (knownIds.includes(project.id)) {
-        const store = getProjectCanvasStore(project.id);
-        const unsub = store.subscribe(() => {
-          setOtherProjectCanvases((prev) => {
-            // Remove old entries for this project, add fresh ones from store
-            const withoutProject = prev.filter((e) => e.projectId !== project.id);
-            return [...withoutProject, ...canvasEntries(project, store.getState().canvases)];
-          });
-        });
-        unsubs.push(unsub);
-      }
+      if (project.id === activeProjectId || !getKnownProjectIds().includes(project.id)) continue;
+      const store = getProjectCanvasStore(project.id);
+      unsubs.push(store.subscribe(() => {
+        // Remove old entries for this project, add fresh ones from store
+        setOtherProjectCanvases((prev) => [
+          ...prev.filter((e) => e.projectId !== project.id),
+          ...canvasEntries(project, store.getState().canvases),
+        ]);
+      }));
     }
     return () => { unsubs.forEach((u) => u()); };
   }, [projects, activeProjectId]);
@@ -184,6 +185,12 @@ export function useCommandSource(): CommandItem[] {
       execute: () => setActiveProject(p.id),
     }));
   }, [projects, projectIcons, activeProjectId, setActiveProject]);
+
+  const openAgent = useCallback(({ id, projectId }: { id: string; projectId: string }) => {
+    setActiveProject(projectId);
+    setExplorerTab('agents', projectId);
+    setActiveAgent(id, projectId);
+  }, [setActiveProject, setExplorerTab, setActiveAgent]);
 
   const agentItems = useMemo((): CommandItem[] => {
     const items: CommandItem[] = [];
@@ -210,14 +217,12 @@ export function useCommandSource(): CommandItem[] {
           // The Dispatcher is in no project; it opens its own view (#2538).
           if (isDispatcherAgent(agent)) { openDispatcher(); return; }
           closeDispatcher();
-          setActiveProject(agent.projectId);
-          setExplorerTab('agents', agent.projectId);
-          setActiveAgent(agentId, agent.projectId);
+          openAgent(agent);
         },
       });
     }
     return items;
-  }, [agents, detailed, projects, activeProjectId, shortcuts, setActiveProject, setExplorerTab, setActiveAgent]);
+  }, [agents, detailed, projects, activeProjectId, shortcuts, openAgent]);
 
   const spaceItems = useMemo((): CommandItem[] => {
     const items: CommandItem[] = [];
@@ -227,56 +232,34 @@ export function useCommandSource(): CommandItem[] {
     if (canvasPluginEnabled) {
       if (activeProjectId) {
         for (const canvas of projectCanvases) {
-          items.push({
-            id: `canvas:project:${canvas.id}`,
-            label: canvas.name,
-            category: CATEGORY.canvases,
-            icon: 'canvas',
-            keywords: ['canvas', 'workspace', 'space', activeProjectLabel || ''],
-            detail: canvas.id === projectActiveCanvasId ? `${activeProjectLabel ?? 'Project'}, open` : activeProjectLabel,
-            execute: () => {
-              setActiveProject(activeProjectId);
-              setExplorerTab(CANVAS_TAB, activeProjectId, { canvasNavigation: true });
-              getProjectCanvasStore(activeProjectId).getState().setActiveCanvas(canvas.id);
-            },
-          });
+          const detail = canvas.id === projectActiveCanvasId ? `${activeProjectLabel ?? 'Project'}, open` : activeProjectLabel;
+          items.push(canvasItem(`project:${canvas.id}`, canvas.name, activeProjectLabel || '', detail, () => {
+            setActiveProject(activeProjectId);
+            setExplorerTab(CANVAS_TAB, activeProjectId, { canvasNavigation: true });
+            getProjectCanvasStore(activeProjectId).getState().setActiveCanvas(canvas.id);
+          }));
         }
       }
       for (const entry of otherProjectCanvases) {
-        items.push({
-          id: `canvas:project:${entry.projectId}:${entry.canvasId}`,
-          label: entry.canvasName,
-          category: CATEGORY.canvases,
-          icon: 'canvas',
-          keywords: ['canvas', 'workspace', 'space', entry.projectName],
-          detail: entry.projectName,
-          execute: async () => {
-            await window.clubhouse.plugin.storageWrite({
-              pluginId: 'canvas',
-              scope: 'project-local',
-              key: 'canvas-active-id',
-              value: entry.canvasId,
-              projectPath: entry.projectPath,
-            });
-            setActiveProject(entry.projectId);
-            setExplorerTab(CANVAS_TAB, entry.projectId, { canvasNavigation: true });
-          },
-        });
+        items.push(canvasItem(`project:${entry.projectId}:${entry.canvasId}`, entry.canvasName, entry.projectName, entry.projectName, async () => {
+          await window.clubhouse.plugin.storageWrite({
+            pluginId: 'canvas',
+            scope: 'project-local',
+            key: 'canvas-active-id',
+            value: entry.canvasId,
+            projectPath: entry.projectPath,
+          });
+          setActiveProject(entry.projectId);
+          setExplorerTab(CANVAS_TAB, entry.projectId, { canvasNavigation: true });
+        }));
       }
       for (const canvas of appCanvases) {
-        items.push({
-          id: `canvas:app:${canvas.id}`,
-          label: canvas.name,
-          category: CATEGORY.canvases,
-          icon: 'canvas',
-          keywords: ['canvas', 'workspace', 'space', 'app'],
-          detail: canvas.id === appActiveCanvasId && !activeProjectId ? 'App canvas, open' : 'App canvas',
-          execute: () => {
-            setActiveProject(null);
-            setExplorerTab('plugin:app:canvas', undefined, { canvasNavigation: true });
-            useAppCanvasStore.getState().setActiveCanvas(canvas.id);
-          },
-        });
+        const detail = canvas.id === appActiveCanvasId && !activeProjectId ? 'App canvas, open' : 'App canvas';
+        items.push(canvasItem(`app:${canvas.id}`, canvas.name, 'app', detail, () => {
+          setActiveProject(null);
+          setExplorerTab('plugin:app:canvas', undefined, { canvasNavigation: true });
+          useAppCanvasStore.getState().setActiveCanvas(canvas.id);
+        }));
       }
     }
 
@@ -535,17 +518,12 @@ export function useCommandSource(): CommandItem[] {
           agent,
           dot,
           keywords: [project, sat.alias],
-          execute: () => {
-            switchHost(sat.id);
-            setActiveProject(agent.projectId);
-            setExplorerTab('agents', agent.projectId);
-            setActiveAgent(agent.id, agent.projectId);
-          },
+          execute: () => { switchHost(sat.id); openAgent(agent); },
         });
       }
     }
     return items;
-  }, [satellites, satelliteProjects, remoteAgents, remoteDetailed, setActiveProject, setExplorerTab, setActiveAgent]);
+  }, [satellites, satelliteProjects, remoteAgents, remoteDetailed, setActiveProject, openAgent]);
 
   // Combine all category memos — only rebuilds when a sub-memo changes
   return useMemo(
