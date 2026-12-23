@@ -1508,12 +1508,7 @@ function readJsonBody(
       return;
     }
     // The body can arrive long after the headers were checked: act only if the peer is still paired now.
-    const recheck = ctx.reauthorize();
-    if (isRefusal(recheck)) {
-      logRefusedPeer('rest', recheck, req.socket.remoteAddress);
-      sendJson(res, recheck.status, { error: recheck.error, message: recheck.message });
-      return;
-    }
+    if (refuseIfAccessEnded(ctx)) return;
     const body = parseJsonBody(raw);
     if (!body) {
       sendJson(res, 400, { error: 'invalid_json' });
@@ -4291,7 +4286,7 @@ async function handlePermissionResponse(
   agentId: string,
   body: Record<string, unknown>,
 ): Promise<void> {
-  const { req, res, mobilePrincipal: principal } = ctx;
+  const { res, mobilePrincipal: principal } = ctx;
   const decision = body.decision as string | undefined;
   const requestId = body.requestId as string | undefined;
 
@@ -4333,12 +4328,7 @@ async function handlePermissionResponse(
   if (decision === 'allow' && queued && truncated) {
     const helper = await isDispatcherHelperRequest(queued.agentId);
     // Ownership reads can outlast this request's authorization, whichever identity they return.
-    const recheck = ctx.reauthorize();
-    if (isRefusal(recheck)) {
-      logRefusedPeer('rest', recheck, req.socket.remoteAddress);
-      sendJson(res, recheck.status, { error: recheck.error, message: recheck.message });
-      return;
-    }
+    if (refuseIfAccessEnded(ctx)) return;
     if (helper) {
       sendJson(res, 409, { error: 'incomplete_representation' });
       return;
@@ -4827,7 +4817,7 @@ async function refusedAsDispatcherHelper(
     // A terminal route still answers for an id that is provably not a helper.
     helper = !(target === null && await knownNonHelperTerminal(agentId).catch(() => false));
   }
-  if (helper && refuseIfTerminalReadRevoked(ctx)) return true;
+  if (helper && refuseIfAccessEnded(ctx)) return true;
   if (helper) sendJson(res, 404, { error: 'agent_not_found' });
   return helper;
 }
@@ -4861,7 +4851,7 @@ function terminalReadableBy(id: string, principal: AnnexPrincipal | undefined): 
   return !!owner && sameDevice(deviceOf(owner), asker);
 }
 
-function refuseIfTerminalReadRevoked(ctx: AnnexRouteContext): boolean {
+function refuseIfAccessEnded(ctx: AnnexRouteContext): boolean {
   const recheck = ctx.reauthorize();
   if (!isRefusal(recheck)) return false;
   logRefusedPeer('rest', recheck, ctx.req.socket.remoteAddress);
@@ -4873,7 +4863,7 @@ function refuseIfTerminalReadRevoked(ctx: AnnexRouteContext): boolean {
 async function handleShellBusyRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   const id = decodeURIComponent(match[1]);
   if (await refusedAsDispatcherHelper(ctx.res, id, null, ctx)) return;
-  if (refuseIfTerminalReadRevoked(ctx)) return;
+  if (refuseIfAccessEnded(ctx)) return;
   // Someone else's shell is answered exactly as an id with no terminal.
   sendJson(ctx.res, 200, { busy: terminalReadableBy(id, ctx.principal) && ptyManager.isShellBusy(id) });
 }
@@ -4881,7 +4871,7 @@ async function handleShellBusyRoute(ctx: AnnexRouteContext, match: RegExpMatchAr
 async function handleAgentBufferRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   const agentId = decodeURIComponent(match[1]);
   if (await refusedAsDispatcherHelper(ctx.res, agentId, null, ctx)) return;
-  if (refuseIfTerminalReadRevoked(ctx)) return;
+  if (refuseIfAccessEnded(ctx)) return;
   const isControllerShell = shellOwners.has(agentId) || detachedShells.has(agentId);
   const startIncarnation = ctx.principal ? pairingIncarnationNow(ctx.principal.fingerprint) : '';
   const readable = terminalReadableBy(agentId, ctx.principal);
@@ -4889,7 +4879,7 @@ async function handleAgentBufferRoute(ctx: AnnexRouteContext, match: RegExpMatch
   let snapshot: Awaited<ReturnType<typeof readBoundedPtyBuffer>> = readable
     ? await readBoundedPtyBuffer(agentId, 'pty:buffer')
     : await Promise.resolve(ptyManager.unknownBufferSnapshot());
-  if (refuseIfTerminalReadRevoked(ctx)) return;
+  if (refuseIfAccessEnded(ctx)) return;
   // A retired pairing's screen stays private even if its shell claim ended during the read.
   if (readable && (isControllerShell || shellOwners.has(agentId) || detachedShells.has(agentId))
     && (!ctx.principal || pairingIncarnationNow(ctx.principal.fingerprint) !== startIncarnation || !terminalReadableBy(agentId, ctx.principal))) {
@@ -5898,26 +5888,26 @@ function sessionReadRoute(
     const agentId = decodeURIComponent(match[1]);
     const sessionId = decodeURIComponent(match[2]);
     if (await refusedAsDispatcherHelper(ctx.res, agentId, { sessionId }, ctx)) return;
-    if (refuseIfTerminalReadRevoked(ctx)) return;
+    if (refuseIfAccessEnded(ctx)) return;
     const query = queryOf(ctx);
     const projectId = query.get('projectId');
     if (!projectId) { sendJson(ctx.res, 400, { error: 'projectId_required' }); return; }
     let project: Project | undefined;
     try {
       project = dispatcherFolderProject(projectId) ?? await findProjectById(projectId);
-      if (refuseIfTerminalReadRevoked(ctx)) return;
+      if (refuseIfAccessEnded(ctx)) return;
       if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
       const config = await agentConfig.getDurableConfig(project.path, agentId);
-      if (refuseIfTerminalReadRevoked(ctx)) return;
+      if (refuseIfAccessEnded(ctx)) return;
       const provider = await resolveOrchestrator(project.path, query.get('orchestrator') || config?.orchestrator);
-      if (refuseIfTerminalReadRevoked(ctx)) return;
+      if (refuseIfAccessEnded(ctx)) return;
       if (!isSessionCapable(provider)) { sendJson(ctx.res, 200, null); return; }
       const rawEvents = await provider.readSessionTranscript(sessionId, config?.worktreePath || project.path, ...limits);
-      if (refuseIfTerminalReadRevoked(ctx)) return;
+      if (refuseIfAccessEnded(ctx)) return;
       if (!rawEvents) { sendJson(ctx.res, 200, null); return; }
       answer(ctx, normalizeSessionEvents(rawEvents), query, provider.id);
     } catch (err) {
-      if (refuseIfTerminalReadRevoked(ctx)) return;
+      if (refuseIfAccessEnded(ctx)) return;
       if (!project) throw err;
       sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : fallback });
     }
@@ -5998,7 +5988,7 @@ async function handleFullQueuedPermissionRoute(ctx: AnnexRouteContext, match: Re
   const scoped = permissionQueue.installationPrompt(agentId, requestId, principal);
   const pairing = scoped && captureRoutePairing(ctx);
   if (await refusedAsDispatcherHelper(ctx.res, agentId, {}, ctx)) return;
-  if (refuseIfTerminalReadRevoked(ctx)) return;
+  if (refuseIfAccessEnded(ctx)) return;
   if (scoped !== undefined) {
     const current = () => ctx.principal?.via === 'direct' && principal === ctx.principal.fingerprint
       && !!pairing?.current() && !isRefusal(ctx.reauthorize()) && stillAuthorized(ctx.principal, authorizerDeps)
