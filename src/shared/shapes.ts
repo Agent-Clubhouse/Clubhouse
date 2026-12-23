@@ -24,6 +24,7 @@ export type Checked<C> = C extends (value: unknown) => value is infer T ? T : ne
 
 export const isString = (value: unknown): value is string => typeof value === 'string';
 export const isBoolean = (value: unknown): value is boolean => typeof value === 'boolean';
+export const isFiniteNumber = (value: unknown): value is number => Number.isFinite(value);
 
 /** Text of `min` to `max` characters. */
 export const text = (max: number, min = 0): Check<string> =>

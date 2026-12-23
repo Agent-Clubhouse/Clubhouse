@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  closedRecord, copyFields, exactRecord, isBoolean, isString, listOf, mapOf, matching, nullable, oneOf, openRecord, optional, text, whole, type Checked,
+  closedRecord, copyFields, exactRecord, isBoolean, isFiniteNumber, isString, listOf, mapOf, matching, nullable, oneOf, openRecord, optional, text, whole, type Checked,
 } from './shapes';
 
 describe('single values', () => {
@@ -9,6 +9,11 @@ describe('single values', () => {
     expect([undefined, null, 1, ['a'], Object('a')].some(isString)).toBe(false);
     expect([true, false].every(isBoolean)).toBe(true);
     expect([undefined, null, 0, 'true'].some(isBoolean)).toBe(false);
+  });
+
+  it('takes any number but NaN and the infinite ones', () => {
+    expect([0, -1.5, 2 ** 60].every(isFiniteNumber)).toBe(true);
+    expect([NaN, Infinity, '1', null, undefined, [1]].some(isFiniteNumber)).toBe(false);
   });
 
   it('bounds text at both ends', () => {
