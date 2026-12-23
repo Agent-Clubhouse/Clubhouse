@@ -7,7 +7,7 @@ import { DEPRECATED_PLUGIN_API_VERSIONS } from '../../../shared/marketplace-type
 import { useUIStore } from '../../stores/uiStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { usePluginUpdateStore } from '../../stores/pluginUpdateStore';
-import { deactivatePlugin, startPlugin, stopPlugin } from '../../plugins/plugin-loader';
+import { activatePlugin, deactivatePlugin, startPlugin, stopPlugin } from '../../plugins/plugin-loader';
 
 // Mock plugin-loader to avoid side effects
 const mockAnswerByTurningOn = vi.fn(async (..._args: unknown[]) => {});
@@ -135,6 +135,47 @@ describe('PluginListSettings', () => {
     await waitFor(() => expect(storageWrite).toHaveBeenCalledWith(expect.objectContaining({ key: 'app-enabled', value: [] })));
     expect(stopPlugin).toHaveBeenCalledWith('test-builtin');
     release();
+  });
+
+  describe('in a project, while a plugin starts slowly', () => {
+    const saves = () => vi.mocked(window.clubhouse.plugin.storageWrite).mock.calls
+      .map(([req]) => req).filter((req) => req.key === 'project-enabled-proj-1').map((req) => req.value);
+    let finish: Array<() => void>;
+
+    beforeEach(() => {
+      finish = [];
+      vi.spyOn(window.clubhouse.plugin, 'storageWrite').mockResolvedValue(undefined);
+      vi.mocked(activatePlugin).mockImplementation(() => new Promise<void>((resolve) => { finish.push(resolve); }));
+      const builtin = usePluginStore.getState().plugins['test-builtin'];
+      const other = { ...builtin, manifest: { ...builtin.manifest, id: 'other', name: 'Other' } };
+      useUIStore.setState({ settingsContext: 'proj-1' });
+      useProjectStore.setState({ projects: [{ id: 'proj-1', name: 'One', path: '/p1' }] } as any);
+      usePluginStore.setState({ plugins: { 'test-builtin': builtin, other }, appEnabled: ['test-builtin', 'other'] });
+      render(<PluginListSettings />);
+    });
+
+    it('saves that it is off when it was turned off meanwhile', async () => {
+      fireEvent.click(screen.getByRole('switch', { name: 'Test Builtin' }));
+      await waitFor(() => expect(finish).toHaveLength(1));
+      await waitFor(() => expect(screen.getByRole('switch', { name: 'Test Builtin' })).toBeChecked());
+      fireEvent.click(screen.getByRole('switch', { name: 'Test Builtin' }));
+      await waitFor(() => expect(saves()).toEqual([[]]));
+
+      await act(async () => { finish[0](); });
+
+      await waitFor(() => expect(saves()).toEqual([[], []]));
+    });
+
+    it('saves both of two plugins turned on together', async () => {
+      fireEvent.click(screen.getByRole('switch', { name: 'Test Builtin' }));
+      fireEvent.click(screen.getByRole('switch', { name: 'Other' }));
+      await waitFor(() => expect(finish).toHaveLength(2));
+
+      await act(async () => { for (const each of finish) each(); });
+
+      await waitFor(() => expect(saves()).toHaveLength(2));
+      expect([...saves()[1] as string[]].sort()).toEqual(['other', 'test-builtin']);
+    });
   });
 
   it('reloads local plugins for the open project on a paired computer', async () => {

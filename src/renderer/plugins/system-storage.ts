@@ -6,8 +6,20 @@ const slot = (key: string) => ({ pluginId: '_system', scope: 'global' as const, 
 
 export const readSystemValue = (key: string): Promise<unknown> => window.clubhouse.plugin.storageRead(slot(key));
 
-export const writeSystemValue = (key: string, value: unknown): Promise<void> =>
-  window.clubhouse.plugin.storageWrite({ ...slot(key), value });
+/** The last write of each key that hasn't ended yet. */
+const writes = new Map<string, Promise<void>>();
+
+/** Saves one of the host's values. Writes of the same key go one after the other, so the last one stays on disk. */
+export async function writeSystemValue(key: string, value: unknown): Promise<void> {
+  const write = async () => { await window.clubhouse.plugin.storageWrite({ ...slot(key), value }); };
+  const writing = writes.get(key)?.then(write, write) ?? write();
+  writes.set(key, writing);
+  try {
+    await writing;
+  } finally {
+    if (writes.get(key) === writing) writes.delete(key);
+  }
+}
 
 /** The built-in plugins turned off for the whole app. None when nothing was saved yet. */
 export async function readDisabledBuiltins(): Promise<ReadonlySet<unknown>> {

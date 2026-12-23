@@ -97,7 +97,9 @@ export function usePluginEnableToggle() {
     return projectId ? (projectEnabled[projectId] || []).includes(pluginId) : false;
   };
 
-  const enabledKey = `project-enabled-${projectId}`;
+  /** Saves the project's list as it is now: it may have changed while a plugin started. */
+  const saveProjectEnabled = () =>
+    saveSystemValue(`project-enabled-${projectId}`, usePluginStore.getState().projectEnabled[projectId!] ?? []);
 
   const toggle = async (pluginId: string) => {
     const enabled = isEnabled(pluginId);
@@ -113,7 +115,7 @@ export function usePluginEnableToggle() {
       } else if (projectId) {
         for (const id of idsToDisable) disableForProject(projectId, id);
         await Promise.all([
-          saveSystemValue(enabledKey, (projectEnabled[projectId] || []).filter((id) => !idsToDisable.includes(id))),
+          saveProjectEnabled(),
           ...idsToDisable.map((id) => deactivatePlugin(id, projectId)),
         ]);
       }
@@ -145,7 +147,7 @@ export function usePluginEnableToggle() {
       }
       // Saves the current state, with any cascade-enabled sub-plugins
       if (isAppContext) await rememberAppEnabled();
-      else await saveSystemValue(enabledKey, [...(projectEnabled[projectId!] || []), pluginId]);
+      else await saveProjectEnabled();
     }
   };
 
