@@ -110,8 +110,6 @@ class ManagedDataPort {
     }, ttlMs);
   }
 
-  get isClosed(): boolean { return this.closed; }
-
   matchesCaller(caller: VoiceDataPortCaller): boolean {
     if (this.closed) return false;
     if (caller.senderId !== this.senderId) return false;
