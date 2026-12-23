@@ -51,9 +51,10 @@ import {
 } from '../../orchestrator-connections';
 import { appLog } from '../../log-service';
 import { getConnectionDirection, setConnectionDirections, listAllConnectionDirections, updateAgentNetworkLinks, type DirectionToolsChange } from '../../connection-grants-store';
-import { activeAgentLinks, CONNECTION_SWITCHES, NEW_CONNECTION_DISABLED_TOOLS, NEW_CONNECTION_ENABLED_TOOLS, localToolsFromAllow, networkDirectionTools } from '../../../../shared/connection-grants';
+import { activeAgentLinks, type ConnectionDirection, CONNECTION_SWITCHES, NEW_CONNECTION_DISABLED_TOOLS, NEW_CONNECTION_ENABLED_TOOLS, localToolsFromAllow, networkDirectionTools } from '../../../../shared/connection-grants';
 import { isDisposedAgent } from '../../../../shared/agent-helpers';
 import { isDispatcherAgent, isDispatcherCoordinatorId, isTrackedDispatcher } from '../dispatcher-gate';
+import { resolvedAgentGrantTarget } from '../arg-targets';
 import { holdsGrant } from '../grant-check';
 import { mcpCallerKind } from '../mcp-call-gate';
 import { bindingTargetOf, connectionEnd, readLocalDirectionTools } from '../../connection-grants';
@@ -431,6 +432,34 @@ function isRemotePair(args: Record<string, unknown>): boolean {
   return [args.from, args.to].some((ref) => typeof ref === 'string' && !!connectionEnd(ref).machineId);
 }
 
+type RemotePair = Pick<ConnectionDirection, 'from' | 'to'>;
+type SourcesByPair = Awaited<ReturnType<typeof collectSourcesByPair>>;
+
+/** Whether something besides saved agent connections also joins the pair. Then its switches are the user's to edit. */
+function hasOtherSource(bySource: SourcesByPair['bySource'], pair: RemotePair): boolean {
+  const key = `${bindingTargetOf(pair.from)}\u0000${bindingTargetOf(pair.to)}`;
+  return [...bySource].some(([id, keys]) => id !== 'network-agent-connections' && keys.has(key));
+}
+
+/**
+ * Whether set_connection_tools would change a direction with another computer
+ * for the caller, without asking: the grant check on both ends, what
+ * manageRemote refuses, and what updateAgentNetworkLinks refuses as it saves.
+ * Whether a sending computer is online is only known when the change is made.
+ */
+async function mayChangeRemote(callerId: string, scope: CallerScope, d: ConnectionDirection, { bySource, failed }: SourcesByPair): Promise<boolean> {
+  const [remote, local] = d.from.machineId ? [d.from, d.to] : [d.to, d.from];
+  if (!remote.machineId || local.machineId || !isNetworkComputer(remote.machineId)) return false;
+  const makers = activeAgentLinks(d);
+  if (d.link || d.cardLink || makers.length !== 1 || makers[0].agentId !== callerId || d.setByAgent !== callerId
+    || makers[0].machineId !== annexIdentity.getIdentity()?.fingerprint?.toLowerCase()) return false;
+  // The sender's computer says whether another source holds its direction; this one checks its own.
+  if (failed.length > 0 || (d.from.machineId ? d.agentToolsProtected !== false : hasOtherSource(bySource, d))) return false;
+  const config = scope.agents.find((a) => a.id === local.agentId);
+  return !!config && holdsGrant(callerId, 'connection.manage', remoteGrantTarget(callerId, remote))
+    && holdsGrant(callerId, 'connection.manage', await resolvedAgentGrantTarget(callerId, config, scope.otherProjects.get(config.id) ?? scope.projectPath));
+}
+
 async function manageRemote(callerId: string, scope: CallerScope, args: Record<string, unknown>, action: 'add' | 'remove' | 'tools'): Promise<McpToolResult> {
   const refs = [requireString(args, 'from'), requireString(args, 'to')];
   const ends = refs.map((ref) => {
@@ -472,8 +501,7 @@ async function manageRemote(callerId: string, scope: CallerScope, args: Record<s
     const { bySource, failed } = await collectSourcesByPair();
     if (failed.length) throw new ConnectionScopeError('Connection sources could not be checked. Try again.');
     for (const pair of pairs.filter((p) => !p.from.machineId)) {
-      const key = `${bindingTargetOf(pair.from)}\u0000${bindingTargetOf(pair.to)}`;
-      if ([...bySource].some(([id, keys]) => id !== 'network-agent-connections' && keys.has(key))) {
+      if (hasOtherSource(bySource, pair)) {
         throw new ConnectionScopeError('Another source also owns that direction. Ask the user to edit its tools in Connections.');
       }
     }
@@ -640,25 +668,20 @@ async function handleListConnections(callerId: string, args: Record<string, unkn
     const target = connectionEnd(args.agent);
     if (!isNetworkComputer(target.machineId!)) throw new ConnectionScopeError('That computer is not in this Annex Network.');
     const same = (end: typeof target) => end.agentId === target.agentId && end.machineId === target.machineId;
-    const connections = listAllConnectionDirections((d) => (same(d.from) || same(d.to)) && (!!d.link || !!d.cardLink || !!activeAgentLinks(d).length)).map((d) => {
-      const makers = activeAgentLinks(d);
-      const owner = makers.find((l) => l.agentId === callerId && l.machineId === annexIdentity.getIdentity()?.fingerprint?.toLowerCase());
-      const covered = [d.from, d.to].every((end) => {
-        if (end.machineId) return holdsGrant(callerId, 'connection.manage', { kind: 'agent', relations: bindingManager.getBindingsForAgent(callerId).some((b) => b.targetId === bindingTargetOf(end)) ? ['connected'] : [] });
-        const local = scope.agents.find((a) => a.id === end.agentId);
-        return !!local && holdsGrant(callerId, 'connection.manage', agentGrantTarget(callerId, scope, local));
-      });
-      return { ...networkDirection(d),
-        may_change: !!owner && makers.length === 1 && !d.link && !d.cardLink && d.setByAgent === callerId && (!d.from.machineId || d.agentToolsProtected === false) && covered };
-    });
-    return text(JSON.stringify({ connections, unreadable: [] }));
+    const directions = listAllConnectionDirections((d) => (same(d.from) || same(d.to)) && (!!d.link || !!d.cardLink || !!activeAgentLinks(d).length));
+    const sourcesByPair = await collectSourcesByPair();
+    const connections = await Promise.all(directions.map(async (d) => ({
+      ...networkDirection(d), may_change: await mayChangeRemote(callerId, scope, d, sourcesByPair),
+    })));
+    return text(JSON.stringify({ connections, unreadable: sourcesByPair.failed }));
   }
   const agent = args.agent === undefined ? scope.caller : resolveAgent(scope, requireString(args, 'agent'), 'agent');
   const stored = await readConnections(scope.projectPath);
   const owned = stored.filter((c) => c.ownerId === callerId);
-  const { bySource, failed } = await collectSourcesByPair();
+  const sourcesByPair = await collectSourcesByPair();
+  const { bySource, failed } = sourcesByPair;
   const bindings = bindingManager.getAllBindings().filter((b) => b.agentId === agent.id || (b.targetKind === 'agent' && b.targetId === agent.id));
-  const connections = bindings.map((b) => {
+  const connections = await Promise.all(bindings.map(async (b) => {
     const key = `${b.agentId}\u0000${b.targetId}`;
     const sources = [...bySource].filter(([, keys]) => keys.has(key)).map(([id]) => id);
     const managedEnds = [b.agentId, b.targetId].map((id) => scope.agents.find((a) => a.id === id));
@@ -676,22 +699,15 @@ async function handleListConnections(callerId: string, args: Record<string, unkn
       ...((creator || makers[0]) && { made_by_agent: creator ?? makers[0].agentId }),
       ...(makers[0] && { made_by_machine: makers[0].machineId }),
       ...(b.targetKind === 'agent' && { tools }),
-      may_change: !!(to.machineId && makers.length === 1 && makers[0].agentId === callerId && makers[0].machineId === annexIdentity.getIdentity()?.fingerprint?.toLowerCase() && !direction.link && !direction.cardLink && direction.setByAgent === callerId && holdsGrant(callerId, 'connection.manage', remoteGrantTarget(callerId, to)) && managedEnds[0] && holdsGrant(callerId, 'connection.manage', agentGrantTarget(callerId, scope, managedEnds[0]))) || b.targetKind === 'agent' && failed.length === 0 && direction?.setByAgent === callerId && !direction.link && !direction.cardLink
+      may_change: to.machineId ? !!direction && await mayChangeRemote(callerId, scope, direction, sourcesByPair) : b.targetKind === 'agent' && failed.length === 0 && direction?.setByAgent === callerId && !direction.link && !direction.cardLink
         && managedEnds.every((end) => end && holdsGrant(callerId, 'connection.manage', agentGrantTarget(callerId, scope, end)))
         && sources.length === 1 && sources[0] === ORCHESTRATOR_CONNECTION_SOURCE_ID
         && owned.some((c) => c.agentId === b.agentId && c.targetId === b.targetId),
     };
-  });
+  }));
   // The incoming network direction is held by the remote sender, so it has no local binding.
   for (const d of listAllConnectionDirections((x) => !!x.from.machineId && !x.to.machineId && x.to.agentId === agent.id && (!!x.link || !!x.cardLink || !!activeAgentLinks(x).length))) {
-    const makers = activeAgentLinks(d);
-    const ownedLink = makers.find((l) => l.agentId === callerId && l.machineId === annexIdentity.getIdentity()?.fingerprint?.toLowerCase());
-    connections.push({
-      ...networkDirection(d),
-      may_change: !!ownedLink && !d.link && !d.cardLink && makers.length === 1 && d.setByAgent === callerId && d.agentToolsProtected === false
-        && holdsGrant(callerId, 'connection.manage', remoteGrantTarget(callerId, d.from))
-        && holdsGrant(callerId, 'connection.manage', agentGrantTarget(callerId, scope, agent)),
-    });
+    connections.push({ ...networkDirection(d), may_change: await mayChangeRemote(callerId, scope, d, sourcesByPair) });
   }
   return text(JSON.stringify({ connections, unreadable: failed }));
 }
