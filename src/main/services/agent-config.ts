@@ -2386,25 +2386,9 @@ async function updateDurableConfigInner(
     }
     agent.orchestrator = updates.orchestrator;
   }
-  if (updates.providerTransition === null) {
-    delete agent.providerTransition;
-  } else if (updates.providerTransition !== undefined) {
-    agent.providerTransition = structuredClone(updates.providerTransition);
-  }
-  if (updates.providerMove === null) {
-    delete agent.providerMove;
-  } else if (updates.providerMove !== undefined) {
-    agent.providerMove = structuredClone(updates.providerMove);
-  }
-  if (updates.autoRouting === null) {
-    delete agent.autoRouting;
-  } else if (updates.autoRouting !== undefined) {
-    agent.autoRouting = structuredClone(updates.autoRouting);
-  }
-  if (updates.lastAutoSwitch === null) {
-    delete agent.lastAutoSwitch;
-  } else if (updates.lastAutoSwitch !== undefined) {
-    agent.lastAutoSwitch = structuredClone(updates.lastAutoSwitch);
+  for (const key of ['providerTransition', 'providerMove', 'autoRouting', 'lastAutoSwitch'] as const) {
+    if (updates[key] === null) delete agent[key];
+    else if (updates[key] !== undefined) Object.assign(agent, { [key]: structuredClone(updates[key]) });
   }
   if (updates.model !== undefined) {
     const modelBefore = agent.model;
@@ -2419,17 +2403,6 @@ async function updateDurableConfigInner(
       delete agent.effort;
       delete agent.routing;
     }
-  }
-  // After the CLI and model, which clear it: a level set with a new model is for that model.
-  if (updates.effort === null) {
-    delete agent.effort;
-  } else if (updates.effort !== undefined) {
-    agent.effort = updates.effort;
-  }
-  if (updates.helperTemplateId === null || updates.helperTemplateId === '') {
-    delete agent.helperTemplateId;
-  } else if (updates.helperTemplateId !== undefined) {
-    agent.helperTemplateId = updates.helperTemplateId;
   }
   if (updates.contextWindow === null) {
     writtenFields.add('contextWindowNotice');
@@ -2466,16 +2439,14 @@ async function updateDurableConfigInner(
       }
     }
   }
-  for (const key of ['sandbox', 'approvalPolicy'] as const) {
+  // The effort comes after the CLI and model, which clear it: a level set with a new model is for that model.
+  for (const key of ['effort', 'sandbox', 'approvalPolicy'] as const) {
     if (updates[key] === null) delete agent[key];
     else if (updates[key] !== undefined) Object.assign(agent, { [key]: updates[key] });
   }
-  if (updates.lastSleep !== undefined) {
-    if (updates.lastSleep) {
-      agent.lastSleep = updates.lastSleep;
-    } else {
-      delete agent.lastSleep;
-    }
+  for (const key of ['helperTemplateId', 'lastSleep', 'mission', 'buildCommand', 'testCommand', 'lintCommand', 'sourceControlProvider'] as const) {
+    if (updates[key]) Object.assign(agent, { [key]: updates[key] });
+    else if (updates[key] !== undefined) delete agent[key];
   }
   // A quarantined session (#3240) is never the resume id again.
   if (updates.lastSessionId !== undefined && !(updates.lastSessionId && agent.quarantinedSessionIds?.includes(updates.lastSessionId))) {
@@ -2512,41 +2483,6 @@ async function updateDurableConfigInner(
       delete agent.idleSleep;
     } else {
       agent.idleSleep = idleSleep;
-    }
-  }
-  if (updates.mission !== undefined) {
-    if (updates.mission) {
-      agent.mission = updates.mission;
-    } else {
-      delete agent.mission;
-    }
-  }
-  if (updates.buildCommand !== undefined) {
-    if (updates.buildCommand) {
-      agent.buildCommand = updates.buildCommand;
-    } else {
-      delete agent.buildCommand;
-    }
-  }
-  if (updates.testCommand !== undefined) {
-    if (updates.testCommand) {
-      agent.testCommand = updates.testCommand;
-    } else {
-      delete agent.testCommand;
-    }
-  }
-  if (updates.lintCommand !== undefined) {
-    if (updates.lintCommand) {
-      agent.lintCommand = updates.lintCommand;
-    } else {
-      delete agent.lintCommand;
-    }
-  }
-  if (updates.sourceControlProvider !== undefined) {
-    if (updates.sourceControlProvider) {
-      agent.sourceControlProvider = updates.sourceControlProvider;
-    } else {
-      delete agent.sourceControlProvider;
     }
   }
   // The policy service has validated this patch. Commit it with the native
