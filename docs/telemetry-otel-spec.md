@@ -464,7 +464,7 @@ Failures here often come back as return values (`false`, `[]`) rather than excep
 
 ### 4.8 Git and worktrees (`git-service.ts`, `agent-config.ts`)
 
-- **User-initiated operations** get spans (`c.git.op`, S). The operations are checkout, stage/unstage (all), discard, commit, push, pull, create branch, stash/pop, diff, show commit, worktree list.
+- **User-initiated operations** get spans (`c.git.op`, S). The operations are checkout, stage/unstage (all), discard, commit, push, pull, stash/pop, diff, show commit, worktree list.
   - Span name: `c.git.<op>`.
   - Attributes: `c.git.op`, `c.outcome`, `process.exit.code`, `c.git.timed_out`.
   - `error.type ∈ {timeout, not_a_repo, validation, nonzero_exit, no_remote, conflict, auth}`, classified from exit codes and stderr **patterns matched locally**. Stderr is never sent.
