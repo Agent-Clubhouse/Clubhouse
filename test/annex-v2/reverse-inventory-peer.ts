@@ -111,6 +111,7 @@ vi.mock('../../src/main/services/agent-system', async (original) => {
 
 import * as server from '../../src/main/services/annex-server';
 import * as client from '../../src/main/services/annex-client';
+import type { GitOperationParams } from '../../src/main/services/annex-git-client';
 import * as control from '../../src/main/services/annex-control';
 import * as identity from '../../src/main/services/annex-identity';
 import * as annexTls from '../../src/main/services/annex-tls';
@@ -853,7 +854,7 @@ export async function createInventoryPeer(alias: string) {
       fs.writeFileSync(path.join(gitRoot, 'extra.txt'), 'extra\n');
       return { projectId: (await projectStore.add(gitRoot)).id, baseline: git(['rev-parse', 'HEAD']) };
     },
-    async gitOperation(input: { projectId: string; params: client.GitOperationParams }) {
+    async gitOperation(input: { projectId: string; params: GitOperationParams }) {
       if (!remote) throw new Error('Inventory peer is not configured');
       const host = remote.fingerprint;
       const original = await client.requestGitOperation(host, input.projectId, input.params);

@@ -96,12 +96,17 @@ describe('person authors only at person entry points (#3664)', () => {
   });
 
   it('calls those routes only from the renderer annex-client IPC handlers, never from agent paths', () => {
-    const client = read('services/annex-client.ts');
-    const writers = [...client.matchAll(/export function (request(?:GroupProject|Bulletin)\w+)\(/g)].map((m) => m[1])
-      .filter((name) => !/Get$|Digest$|TopicMessages$|AllMessages$|Roles$/.test(name));
-    expect(writers.length).toBeGreaterThan(0);
+    const named = (rel: string, form: RegExp) => [...read(rel).matchAll(form)].map((m) => m[1]);
+    const writers = [
+      ...named('services/annex-board-client.ts', /^ {4}(request\w+)[:(]/gm),
+      ...named('services/annex-client.ts', /export function (request(?:GroupProject|Bulletin)\w+)\(/g),
+    ].filter((name) => !/Get$|Digest$|Messages$|Roles$/.test(name));
+    expect(writers.sort()).toEqual([
+      'requestBulletinPostMessage', 'requestDeleteMessage', 'requestDeleteTopic', 'requestGroupProjectSetPolling', 'requestGroupProjectUpdate',
+      'requestInjectMessage', 'requestSetTopicProtection', 'requestShoulderTap',
+    ]);
     const users = productionFiles(MAIN)
-      .filter((file) => !file.endsWith(path.join('services', 'annex-client.ts')))
+      .filter((file) => !['annex-client.ts', 'annex-board-client.ts'].includes(path.basename(file)))
       .filter((file) => {
         const source = text(file);
         return writers.some((name) => new RegExp(`\\b${name}\\b`).test(source));
