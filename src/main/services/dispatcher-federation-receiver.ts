@@ -1,5 +1,5 @@
 /** The production controller receiver, shared with the transport integration test. */
-import { FederationRefusal } from '../../shared/dispatcher-federation-requests';
+import { FederationRefusal, federationRefusalText } from '../../shared/dispatcher-federation-requests';
 import { getAgentRuntime } from './agent-runtime';
 import { federationTurnOpen, withFederationInput } from './dispatcher-federation-context';
 import { countFederatedDuplicate, federatedRequests, receiveFederatedNewsCause, receiveFederatedRequest } from './dispatcher-federation-runtime';
@@ -96,7 +96,7 @@ export const federationReceiver: DispatcherAgentCallReceiver = {
     let input: Awaited<ReturnType<typeof receiveFederatedNewsCause>>;
     if (request.tool === 'send_message' || request.tool === 'send_file') {
       try { input = await receiveFederatedNewsCause(request); }
-      catch (err) { return { content: [{ type: 'text', text: err instanceof FederationRefusal ? JSON.stringify({ error: err.details() }) : err instanceof Error ? err.message : String(err) }], isError: true, annexDelivery: { state: 'refused', reason: err instanceof FederationRefusal ? err.code : 'controller_limit' } }; }
+      catch (err) { return { content: [{ type: 'text', text: federationRefusalText(err) }], isError: true, annexDelivery: { state: 'refused', reason: err instanceof FederationRefusal ? err.code : 'controller_limit' } }; }
     }
     if (FEDERATION_DISPATCHER_RUN_TOOLS.has(request.tool)) return runManagement(request.targetId, request.tool, request.args, caller as { agentId: string; machineId: string });
     const run = (args: Record<string, unknown>) => {

@@ -1,4 +1,4 @@
-import { deriveOperationRouteRows, deriveOperationCurrent, operationControllerRefused, operationRequestMaxBytes, operationRefusalStatus } from '../../shared/annex-operation-binding';
+import { deriveOperationRouteRows, hostOperationRoutes, type HostOperationAction, deriveOperationCurrent, operationControllerRefused, operationRequestMaxBytes, operationRefusalStatus } from '../../shared/annex-operation-binding';
 import type { AnnexOperationDefinition } from '../../shared/annex-operations-contract';
 import { PluginHookRemote } from './managed-agents/plugin-hook-remote';
 import { isRemoteHookRequest, HOOK_REMOTE_LIMITS } from '../../shared/remote-managed-hooks';
@@ -922,49 +922,23 @@ function unsubscribeEventBus(): void {
 const detailedStatusCache = new Map<string, AgentDetailedStatus>();
 const STALE_THRESHOLD_MS = 30_000;
 
-function hookEventToDetailedStatus(event: AgentHookEvent): AgentDetailedStatus {
-  const KIND_STATE_MAP: Record<HookEventKind, AgentDetailedState> = {
-    pre_tool: 'working',
-    post_tool: 'idle',
-    tool_error: 'tool_error',
-    stop: 'idle',
-    notification: 'idle',
-    permission_request: 'needs_permission',
-    permission_resolved: 'idle',
-  };
+/** What each hook event says an agent is doing. */
+const HOOK_STATUS: Record<HookEventKind, { state: AgentDetailedState; message(event: AgentHookEvent): string }> = {
+  pre_tool: { state: 'working', message: (event) => event.toolVerb || 'Working' },
+  post_tool: { state: 'idle', message: () => 'Thinking' },
+  tool_error: { state: 'tool_error', message: (event) => event.toolName ? `${event.toolName} failed` : 'Tool failed' },
+  stop: { state: 'idle', message: () => 'Idle' },
+  notification: { state: 'idle', message: (event) => event.message || 'Notification' },
+  permission_request: { state: 'needs_permission', message: (event) => event.permissionReason || 'Needs permission' },
+  permission_resolved: { state: 'idle', message: () => 'Thinking' },
+};
 
+function hookEventToDetailedStatus(event: AgentHookEvent): AgentDetailedStatus {
   if (event.terminalState) {
     return { state: event.terminalState, message: event.terminalState === 'working' ? 'Working' : 'Idle', timestamp: event.timestamp };
   }
-
-  const state = KIND_STATE_MAP[event.kind] || 'idle';
-  let message = 'Idle';
-
-  switch (event.kind) {
-    case 'pre_tool':
-      message = event.toolVerb || 'Working';
-      break;
-    case 'post_tool':
-      message = 'Thinking';
-      break;
-    case 'tool_error':
-      message = event.toolName ? `${event.toolName} failed` : 'Tool failed';
-      break;
-    case 'stop':
-      message = 'Idle';
-      break;
-    case 'notification':
-      message = event.message || 'Notification';
-      break;
-    case 'permission_request':
-      message = event.permissionReason || 'Needs permission';
-      break;
-    case 'permission_resolved':
-      message = 'Thinking';
-      break;
-  }
-
-  return { state, message, toolName: event.toolName, timestamp: event.timestamp };
+  const { state, message } = HOOK_STATUS[event.kind] ?? HOOK_STATUS.stop;
+  return { state, message: message(event), toolName: event.toolName, timestamp: event.timestamp };
 }
 
 /**
@@ -1112,9 +1086,7 @@ export function handleClipboardImage(agentId: string, base64: string, _mimeType:
     // as the file exists, so a paste that fails after this doesn't leave it behind.
     setTimeout(() => {
       try { fs.unlinkSync(filePath); } catch (err) {
-        appLog('core:annex', 'debug', 'Clipboard image cleanup failed (file may already be removed)', {
-          meta: { filePath, error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:annex', 'Clipboard image cleanup failed (file may already be removed)', err, { filePath }, 'debug');
       }
     }, CLIPBOARD_IMAGE_CLEANUP_MS);
 
@@ -1126,9 +1098,7 @@ export function handleClipboardImage(agentId: string, base64: string, _mimeType:
     // so the terminal treats it as pasted content (same as Cmd+V text paste).
     ptyManager.write(agentId, `\x1b[200~${filePath}\x1b[201~`);
   } catch (err) {
-    appLog('core:annex-server', 'error', 'clipboard:image — failed to write temp file', {
-      meta: { agentId, error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:annex-server', 'clipboard:image — failed to write temp file', err, { agentId }, 'error');
     // The sender gets a fixed code (#5602), never the error text or anything of the image.
     const code = err instanceof AgentWorkClosedError ? err.code : 'internal_error';
     return { code, message: code, op: 'clipboard:image', agentId };
@@ -2570,9 +2540,7 @@ function firstSnapshotFailed(ws: WebSocket): void {
   try {
     if (!held.retrying) ws.send(JSON.stringify({ type: 'error', payload: { message: 'snapshot_failed' } }));
   } catch (sendErr) {
-    appLog('core:annex', 'debug', 'Failed to send error to client (client likely disconnected)', {
-      meta: { error: sendErr instanceof Error ? sendErr.message : String(sendErr) },
-    });
+    logFailure('core:annex', 'Failed to send error to client (client likely disconnected)', sendErr, {}, 'debug');
   }
   held.retrying = true;
 }
@@ -3028,28 +2996,18 @@ function observePtyAgent(agentId: string): void {
   ptyObservationListeners.set(agentId, runtime.onStateChange(() => pushAgentObservation(agentId)));
 }
 
-// Chat read authority = current pairing + controller auth + exact agent/session.
-// Bind the registered durable by id and project, never a name or event-provided recipient.
-function captureInstallationChat(origin: InstallationOutput): ChatEventListener | undefined {
-  const { agentId, sessionId } = origin;
-  const server = wss, generation = serverGeneration, epoch = mobileCommands.epoch;
-  if (!server) return;
-  // Account for missed live output at publication even if every socket was
-  // excluded at capture. Never carry an old cursor into a restarted server.
-  const gap = () => {
-    if (wss === server && generation === serverGeneration) pushWithheldEvent('controllers');
-  };
-  if (!server.clients.size) return gap;
+/** The chat an event came from, held to this server run, its project, its saved agent, its registration and its session. Undefined unless all are live. */
+function captureLiveChat(server: WebSocketServer, origin: Pick<InstallationOutput, 'agentId' | 'sessionId' | 'isRuntime'>) {
+  const { agentId, sessionId } = origin, generation = serverGeneration, epoch = mobileCommands.epoch;
   const runtime = getAgentRuntime(agentId), registration = agentRegistry.get(agentId);
   if (!tlsServer || runtime?.kind !== 'chat' || !origin.isRuntime(runtime)
-    || registration?.runtime !== 'chat' || !registration.nonce) return gap;
+    || registration?.runtime !== 'chat' || !registration.nonce) return undefined;
   const { nonce, projectPath } = registration;
   const projects = projectStore.projectRegistryMutationState();
-  const native = runtime.getNativeSessionId?.(), display = runtime.getDisplayRunId?.();
   const durable = agentConfig.peekCachedDurableConfig(projectPath, agentId);
-  if (projects.pending || !durable || durable.id !== agentId || isDisposedAgent(durable) || durable.controllerHelper) return gap;
+  if (projects.pending || !durable || durable.id !== agentId || isDisposedAgent(durable) || durable.controllerHelper) return undefined;
   const identity = heldAgentIdentityKey(durable);
-  const readable = () => {
+  const current = () => {
     const now = projectStore.projectRegistryMutationState();
     const agent = agentConfig.peekCachedDurableConfig(projectPath, agentId);
     return !!tlsServer && wss === server && generation === serverGeneration && epoch === mobileCommands.epoch
@@ -3057,9 +3015,27 @@ function captureInstallationChat(origin: InstallationOutput): ChatEventListener 
       && !agent.controllerHelper && heldAgentIdentityKey(agent) === identity && agentRegistry.get(agentId) === registration
       && registration.nonce === nonce && registration.projectPath === projectPath && registration.runtime === 'chat'
       && getAgentRuntime(agentId) === runtime && runtime.agentId === agentId && runtime.isRunning()
-      && !['sleeping', 'error'].includes(runtime.getState()) && runtime.getSessionId?.() === sessionId
-      && runtime.getNativeSessionId?.() === native && runtime.getDisplayRunId?.() === display && !origin.stale();
+      && !['sleeping', 'error'].includes(runtime.getState()) && runtime.getSessionId?.() === sessionId;
   };
+  return { runtime, current };
+}
+
+// Chat read authority = current pairing + controller auth + exact agent/session.
+// Bind the registered durable by id and project, never a name or event-provided recipient.
+function captureInstallationChat(origin: InstallationOutput): ChatEventListener | undefined {
+  const { agentId, sessionId } = origin;
+  const server = wss, generation = serverGeneration;
+  if (!server) return;
+  // Account for missed live output at publication even if every socket was
+  // excluded at capture. Never carry an old cursor into a restarted server.
+  const gap = () => {
+    if (wss === server && generation === serverGeneration) pushWithheldEvent('controllers');
+  };
+  if (!server.clients.size) return gap;
+  const chat = captureLiveChat(server, origin);
+  if (!chat) return gap;
+  const { runtime } = chat, native = runtime.getNativeSessionId?.(), display = runtime.getDisplayRunId?.();
+  const readable = () => chat.current() && runtime.getNativeSessionId?.() === native && runtime.getDisplayRunId?.() === display && !origin.stale();
   const audience = new Map<WebSocket, () => boolean>();
   for (const ws of server.clients) {
     const socket = captureSocket(server, ws);
@@ -4716,9 +4692,7 @@ type AnnexHttpRoute = {
 
 /** Unexpected host failures must settle both transports without rewriting a committed answer. */
 function failRouteRequest(ctx: AnnexRouteContext, error: unknown): void {
-  appLog('core:annex', 'error', 'Annex route handler failed', {
-    meta: { method: ctx.method, error: error instanceof Error ? error.message : String(error) },
-  });
+  logFailure('core:annex', 'Annex route handler failed', error, { method: ctx.method }, 'error');
   const { res } = ctx;
   if (res.writableEnded || res.destroyed) return;
   // A partial response cannot become JSON or change status. Close it as incomplete.
@@ -5028,7 +5002,6 @@ async function handleAppSettingsRoute(ctx: AnnexRouteContext): Promise<void> {
  * the same authority, pairing and lifetime fences. A feature supplies how a
  * request addresses its operations; the shared engine owns admission, single use and GET-only recovery.
  */
-type HostOperationAction = 'view' | 'review' | 'submit' | 'status';
 interface HostOperationFeature {
   prefix: string;
   reviewBytes: number;
@@ -5228,6 +5201,11 @@ const HOST_OPERATION_ACTIONS: readonly HostOperationAction[] = ['view', 'review'
 const hostOperationRoute = (kind: HostOperationKind, action: HostOperationAction, options: { privateRead?: true } = {}) =>
   Object.assign((ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => handleHostOperationRoute(ctx, match, { kind, action, ...options }),
     options.privateRead ? { privateRead: true as const } : {});
+
+/** The rows of a kind that has all four routes in their usual places. Only its views and reviews carry private data. */
+const hostOperationRows = (kind: HostOperationKind, views: string[], options: { privateRead?: true } = {}): AnnexHttpRoute[] =>
+  hostOperationRoutes(kind, views).map(({ method, pattern, action }) =>
+    ({ method, pattern, handler: hostOperationRoute(kind, action, action === 'view' || action === 'review' ? options : {}) }));
 
 /** Private ephemeral chunks share the original paired human owner, never a native submit route. */
 const managedPayloadStageRoute = ({ prefix, oversize }: ManagedPayloadStage, host: AnnexManagedPayloads) => (action: ManagedPayloadStageAction) => Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
@@ -5920,27 +5898,12 @@ function incompleteInstallationPrompt(request: permissionQueue.PendingPermission
 
 /** Bind a live prompt to this server run, registered durable, runtime and original paired viewers. */
 function captureInstallationPermission(origin: permissionQueue.InstallationPermissionOrigin) {
-  const { agentId, sessionId } = origin;
-  const server = wss, generation = serverGeneration, epoch = mobileCommands.epoch;
-  const runtime = getAgentRuntime(agentId), registration = agentRegistry.get(agentId);
-  if (!server || !tlsServer || runtime?.kind !== 'chat' || !origin.isRuntime(runtime)
-    || registration?.runtime !== 'chat' || !registration.nonce) return;
-  const { projectPath, nonce } = registration;
-  const projects = projectStore.projectRegistryMutationState();
-  const durable = agentConfig.peekCachedDurableConfig(projectPath, agentId);
-  if (projects.pending || !durable || durable.id !== agentId || durable.controllerHelper || isDisposedAgent(durable)) return;
-  const identity = heldAgentIdentityKey(durable);
-  const currentAgent = () => {
-    const now = projectStore.projectRegistryMutationState();
-    const agent = agentConfig.peekCachedDurableConfig(projectPath, agentId);
-    return !!tlsServer && wss === server && generation === serverGeneration && epoch === mobileCommands.epoch
-      && !now.pending && now.generation === projects.generation && agent?.id === agentId && !isDisposedAgent(agent)
-      && !agent.controllerHelper && !isDisabledDispatcherId(agentId) && !activeDispatcher(agentId) && !mobileDispatcherHelpers.isKnownHelperId(agentId)
-      && heldAgentIdentityKey(agent) === identity && agentRegistry.get(agentId) === registration
-      && registration.nonce === nonce && registration.projectPath === projectPath && registration.runtime === 'chat'
-      && getAgentRuntime(agentId) === runtime && runtime.agentId === agentId && runtime.isRunning()
-      && !['sleeping', 'error'].includes(runtime.getState()) && runtime.getSessionId?.() === sessionId && origin.current();
-  };
+  const { agentId } = origin, server = wss;
+  if (!server) return;
+  const chat = captureLiveChat(server, origin);
+  if (!chat) return;
+  const currentAgent = () => chat.current() && !isDisabledDispatcherId(agentId) && !activeDispatcher(agentId)
+    && !mobileDispatcherHelpers.isKnownHelperId(agentId) && origin.current();
   if (!currentAgent()) return;
   const viewers = new Map<WebSocket, { fingerprint: string; current: () => boolean }>();
   for (const ws of server.clients) {
@@ -9148,32 +9111,12 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/helper-routing(\?.*)?$/, handler: handleMobileHelperRoutingRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/dispatcher\/settings$/, handler: handleMobileDispatcherSettingsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/actions\/catalog$/, handler: handleHumanActionsRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/helper-template$/, handler: hostOperationRoute('agent-helper-template', 'view') },
-  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/helper-template\/reviews$/, handler: hostOperationRoute('agent-helper-template', 'review') },
-  { method: 'POST', pattern: /^\/api\/v1\/agent-helper-template\/operations$/, handler: hostOperationRoute('agent-helper-template', 'submit') },
-  { method: 'GET', pattern: /^\/api\/v1\/agent-helper-template\/operations\/([^/?]+)$/, handler: hostOperationRoute('agent-helper-template', 'status') },
-  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/icon$/, handler: hostOperationRoute('agent-icon', 'view') },
-  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/icon\/reviews$/, handler: hostOperationRoute('agent-icon', 'review') },
-  { method: 'POST', pattern: /^\/api\/v1\/agent-icon\/operations$/, handler: hostOperationRoute('agent-icon', 'submit') },
-  { method: 'GET', pattern: /^\/api\/v1\/agent-icon\/operations\/([^/?]+)$/, handler: hostOperationRoute('agent-icon', 'status') },
-  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/checkpoints$/, handler: hostOperationRoute('checkpoint', 'view') },
-  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/checkpoints\/reviews$/, handler: hostOperationRoute('checkpoint', 'review') },
-  { method: 'POST', pattern: /^\/api\/v1\/checkpoint\/operations$/, handler: hostOperationRoute('checkpoint', 'submit') },
-  { method: 'GET', pattern: /^\/api\/v1\/checkpoint\/operations\/([^/?]+)$/, handler: hostOperationRoute('checkpoint', 'status') },
-  { method: 'GET', pattern: /^\/api\/v1\/folder-settings$/, handler: hostOperationRoute('folder-settings', 'view') },
-  { method: 'POST', pattern: /^\/api\/v1\/folder-settings\/reviews$/, handler: hostOperationRoute('folder-settings', 'review') },
-  { method: 'POST', pattern: /^\/api\/v1\/folder-settings\/operations$/, handler: hostOperationRoute('folder-settings', 'submit') },
-  { method: 'GET', pattern: /^\/api\/v1\/folder-settings\/operations\/([^/?]+)$/, handler: hostOperationRoute('folder-settings', 'status') },
-  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/instructions$/, handler: hostOperationRoute('agent-instructions', 'view', { privateRead: true }) },
-  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/instructions\/reviews$/, handler: hostOperationRoute('agent-instructions', 'review', { privateRead: true }) },
-  { method: 'POST', pattern: /^\/api\/v1\/agent-instructions\/operations$/, handler: hostOperationRoute('agent-instructions', 'submit') },
-  { method: 'GET', pattern: /^\/api\/v1\/agent-instructions\/operations\/([^/?]+)$/, handler: hostOperationRoute('agent-instructions', 'status') },
-  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-blocks\/new$/, handler: hostOperationRoute('managed-parts', 'view', { privateRead: true }) },
-  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-blocks\/new\/reviews$/, handler: hostOperationRoute('managed-parts', 'review', { privateRead: true }) },
-  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-blocks\/parts\/([^/?]+)$/, handler: hostOperationRoute('managed-parts', 'view', { privateRead: true }) },
-  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-blocks\/parts\/([^/?]+)\/reviews$/, handler: hostOperationRoute('managed-parts', 'review', { privateRead: true }) },
-  { method: 'POST', pattern: /^\/api\/v1\/managed-parts\/operations$/, handler: hostOperationRoute('managed-parts', 'submit') },
-  { method: 'GET', pattern: /^\/api\/v1\/managed-parts\/operations\/([^/?]+)$/, handler: hostOperationRoute('managed-parts', 'status') },
+  ...hostOperationRows('agent-helper-template', ['/api/v1/projects/{project}/agents/{agent}/helper-template']),
+  ...hostOperationRows('agent-icon', ['/api/v1/projects/{project}/agents/{agent}/icon']),
+  ...hostOperationRows('checkpoint', ['/api/v1/projects/{project}/agents/{agent}/checkpoints']),
+  ...hostOperationRows('folder-settings', ['/api/v1/folder-settings']),
+  ...hostOperationRows('agent-instructions', ['/api/v1/projects/{project}/agents/{agent}/instructions'], { privateRead: true }),
+  ...hostOperationRows('managed-parts', ['/api/v1/projects/{project}/agents/{agent}/managed-blocks/new', '/api/v1/projects/{project}/agents/{agent}/managed-blocks/parts/{part}'], { privateRead: true }),
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-skills\/(?:new|parts\/([^/?]+))$/, handler: hostOperationRoute('managed-skills', 'view', { privateRead: true }) },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-skills\/(?:new|parts\/([^/?]+))\/reviews$/, handler: hostOperationRoute('managed-skills', 'review', { privateRead: true }) },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-skills\/(?:new|parts\/([^/?]+))\/stages$/, handler: managedSkillStageRoute('begin') },
@@ -9194,32 +9137,14 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-mcps\/(?:new|parts\/([^/?]+))\/stages\/([^/?]+)\/discard$/, handler: managedMcpStageRoute('discard') },
   { method: 'POST', pattern: /^\/api\/v1\/managed-mcps\/operations$/, handler: hostOperationRoute('managed-mcps', 'submit') },
   { method: 'GET', pattern: /^\/api\/v1\/managed-mcps\/operations\/([^/?]+)$/, handler: hostOperationRoute('managed-mcps', 'status') },
-  { method: 'GET', pattern: /^\/api\/v1\/app\/managed-templates\/new$/, handler: hostOperationRoute('managed-templates', 'view', { privateRead: true }) },
-  { method: 'POST', pattern: /^\/api\/v1\/app\/managed-templates\/new\/reviews$/, handler: hostOperationRoute('managed-templates', 'review', { privateRead: true }) },
-  { method: 'GET', pattern: /^\/api\/v1\/app\/managed-templates\/templates\/([^/?]+)$/, handler: hostOperationRoute('managed-templates', 'view', { privateRead: true }) },
-  { method: 'POST', pattern: /^\/api\/v1\/app\/managed-templates\/templates\/([^/?]+)\/reviews$/, handler: hostOperationRoute('managed-templates', 'review', { privateRead: true }) },
-  { method: 'POST', pattern: /^\/api\/v1\/managed-templates\/operations$/, handler: hostOperationRoute('managed-templates', 'submit') },
-  { method: 'GET', pattern: /^\/api\/v1\/managed-templates\/operations\/([^/?]+)$/, handler: hostOperationRoute('managed-templates', 'status') },
-  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-setup$/, handler: hostOperationRoute('managed-setup', 'view', { privateRead: true }) },
-  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-setup\/reviews$/, handler: hostOperationRoute('managed-setup', 'review', { privateRead: true }) },
-  { method: 'POST', pattern: /^\/api\/v1\/managed-setup\/operations$/, handler: hostOperationRoute('managed-setup', 'submit') },
-  { method: 'GET', pattern: /^\/api\/v1\/managed-setup\/operations\/([^/?]+)$/, handler: hostOperationRoute('managed-setup', 'status') },
+  ...hostOperationRows('managed-templates', ['/api/v1/app/managed-templates/new', '/api/v1/app/managed-templates/templates/{template}'], { privateRead: true }),
+  ...hostOperationRows('managed-setup', ['/api/v1/projects/{project}/agents/{agent}/managed-setup'], { privateRead: true }),
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/skills$/, handler: hostOperationRoute('agent-provider-skills', 'view', { privateRead: true }) },
-  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/skills\/([^/?]+)$/, handler: hostOperationRoute('agent-provider-skills', 'view', { privateRead: true }) },
-  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/skills\/([^/?]+)\/reviews$/, handler: hostOperationRoute('agent-provider-skills', 'review', { privateRead: true }) },
-  { method: 'POST', pattern: /^\/api\/v1\/agent-provider-skills\/operations$/, handler: hostOperationRoute('agent-provider-skills', 'submit') },
-  { method: 'GET', pattern: /^\/api\/v1\/agent-provider-skills\/operations\/([^/?]+)$/, handler: hostOperationRoute('agent-provider-skills', 'status') },
+  ...hostOperationRows('agent-provider-skills', ['/api/v1/projects/{project}/agents/{agent}/skills/{skill}'], { privateRead: true }),
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/launch-catalog$/, handler: hostOperationRoute('agent-launch-catalog', 'view', { privateRead: true }) },
-  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/mcp-config$/, handler: hostOperationRoute('agent-provider-mcp', 'view', { privateRead: true }) },
-  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/permission-rules$/, handler: hostOperationRoute('agent-permissions', 'view', { privateRead: true }) },
-  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/mcp-config\/reviews$/, handler: hostOperationRoute('agent-provider-mcp', 'review', { privateRead: true }) },
-  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/permission-rules\/reviews$/, handler: hostOperationRoute('agent-permissions', 'review', { privateRead: true }) },
-  { method: 'POST', pattern: /^\/api\/v1\/agent-provider-mcp\/operations$/, handler: hostOperationRoute('agent-provider-mcp', 'submit') },
-  { method: 'POST', pattern: /^\/api\/v1\/agent-permissions\/operations$/, handler: hostOperationRoute('agent-permissions', 'submit') },
-  { method: 'GET', pattern: /^\/api\/v1\/agent-provider-mcp\/operations\/([^/?]+)$/, handler: hostOperationRoute('agent-provider-mcp', 'status') },
-  { method: 'GET', pattern: /^\/api\/v1\/agent-permissions\/operations\/([^/?]+)$/, handler: hostOperationRoute('agent-permissions', 'status') },
-  { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/board-retention$/, handler: hostOperationRoute('group-board', 'view', { privateRead: true }) },
-  { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/board-retention\/reviews$/, handler: hostOperationRoute('group-board', 'review', { privateRead: true }) },
+  ...hostOperationRows('agent-provider-mcp', ['/api/v1/projects/{project}/agents/{agent}/mcp-config'], { privateRead: true }),
+  ...hostOperationRows('agent-permissions', ['/api/v1/projects/{project}/agents/{agent}/permission-rules'], { privateRead: true }),
+  ...hostOperationRows('group-board', ['/api/v1/group-projects/{group}/board-retention'], { privateRead: true }),
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/delete-impact$/, handler: hostOperationRoute('group-delete', 'view', { privateRead: true }) },
   { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/delete-impact\/reviews$/, handler: hostOperationRoute('group-delete', 'review', { privateRead: true }), responseClass: 'guarded-group-write' },
   { method: 'POST', pattern: /^\/api\/v1\/group-delete\/operations$/, handler: hostOperationRoute('group-delete', 'submit'), responseClass: 'guarded-group-write' },
@@ -9230,8 +9155,6 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/group-scope\/operations\/([^/?]+)$/, handler: hostOperationRoute('group-scope-apply', 'status') },
   // Read-only scope preview: no review, submit or status rows exist for it.
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/scope-preview(\?[^#]*)?$/, handler: hostOperationRoute('group-scope', 'view', { privateRead: true }) },
-  { method: 'POST', pattern: /^\/api\/v1\/group-board\/operations$/, handler: hostOperationRoute('group-board', 'submit') },
-  { method: 'GET', pattern: /^\/api\/v1\/group-board\/operations\/([^/?]+)$/, handler: hostOperationRoute('group-board', 'status') },
   { method: 'GET', pattern: /^\/api\/v1\/helper-settings$/, handler: handleHumanHelperSettingsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/helper-settings\/admission$/, handler: handleHumanHelperSettingsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/helper-settings\/operations\/([^/?]+)$/, handler: handleHumanHelperSettingsRoute },
@@ -10180,9 +10103,7 @@ function handleWsMessage(ws: WebSocket, data: string, frame: WsFrameContext = {}
 
     case 'pty:spawn-shell': {
       withLifecycleSlot(ws, 'pty:spawn-shell', () => handleSpawnShellWs(ws, payload).catch((err) => {
-        appLog('core:annex', 'error', 'pty:spawn-shell failed', {
-          meta: { projectId: payload.projectId, error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:annex', 'pty:spawn-shell failed', err, { projectId: payload.projectId }, 'error');
         sendPtyError(ws, 'pty:spawn-shell', 'internal_error', typeof payload.sessionId === 'string' ? { sessionId: payload.sessionId } : {});
       }));
       break;
@@ -10195,9 +10116,7 @@ function handleWsMessage(ws: WebSocket, data: string, frame: WsFrameContext = {}
 
     case 'pty:reattach-shell': {
       withLifecycleSlot(ws, 'pty:reattach-shell', () => handleReattachShellWs(ws, payload).catch((err) => {
-        appLog('core:annex', 'error', 'pty:reattach-shell failed', {
-          meta: { error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:annex', 'pty:reattach-shell failed', err, {}, 'error');
         sendReattachError(ws, 'internal_error', typeof payload.sessionId === 'string' ? payload.sessionId : undefined);
       }), { code: 'busy', ...(typeof payload.sessionId === 'string' && { sessionId: payload.sessionId }) });
       break;
@@ -10205,9 +10124,7 @@ function handleWsMessage(ws: WebSocket, data: string, frame: WsFrameContext = {}
 
     case 'pty:attach': {
       handleAttachWs(ws, payload).catch((err) => {
-        appLog('core:annex', 'error', 'pty:attach failed', {
-          meta: { agentId: payload.agentId, error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:annex', 'pty:attach failed', err, { agentId: payload.agentId }, 'error');
         sendPtyError(ws, 'pty:attach', 'internal_error', typeof payload.agentId === 'string' ? { agentId: payload.agentId } : {});
       });
       break;
@@ -10224,9 +10141,7 @@ function handleWsMessage(ws: WebSocket, data: string, frame: WsFrameContext = {}
         if (!controlStillAllowed(ws)) return sendWsError(ws, 'authorization_revoked');
         return annexCommandFlow(traceparent, () => handleSpawnQuickAgentWs(ws, project, payload));
       }).catch((err) => {
-        appLog('core:annex', 'error', 'agent:spawn lookup failed', {
-          meta: { projectId, error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:annex', 'agent:spawn lookup failed', err, { projectId }, 'error');
         sendWsError(ws, 'internal_error');
       }));
       break;
@@ -10298,9 +10213,7 @@ function handleWsMessage(ws: WebSocket, data: string, frame: WsFrameContext = {}
           sendWsError(ws, revoked ? 'authorization_revoked' : 'reorder_failed');
         });
       }).catch((err) => {
-        appLog('core:annex', 'error', 'agent:reorder lookup failed', {
-          meta: { projectId, error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:annex', 'agent:reorder lookup failed', err, { projectId }, 'error');
         sendWsError(ws, 'internal_error');
       });
       break;
@@ -10428,9 +10341,7 @@ async function handleWakeAgentWs(
     broadcastSnapshotRefresh();
     safeSend(ws, JSON.stringify({ type: 'agent:wake:ack', payload: { agentId: config.id, status: 'starting' } }));
   } catch (err) {
-    appLog('core:annex', 'error', 'Failed to wake agent (WS)', {
-      meta: { agentId, agentName: config.name, error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:annex', 'Failed to wake agent (WS)', err, { agentId, agentName: config.name }, 'error');
     sendWsError(ws, 'wake_failed');
   }
 }
@@ -10561,9 +10472,7 @@ function startServer(strict = false): Promise<void> {
     tlsServer.headersTimeout = ANNEX_HEADERS_TIMEOUT_MS;
     tlsServer.requestTimeout = ANNEX_REQUEST_TIMEOUT_MS;
   } catch (err) {
-    appLog('core:annex', 'error', 'TLS server creation failed; Annex will not serve anything until it can start securely', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:annex', 'TLS server creation failed; Annex will not serve anything until it can start securely', err, {}, 'error');
     tlsServer = null;
     if (strict) throw err;
     recordTlsFallback();
@@ -11080,9 +10989,7 @@ function startServer(strict = false): Promise<void> {
       publishBonjour();
     }).catch((err) => {
       if (isCurrentServer(server)) {
-        appLog('core:annex', 'error', failed, {
-          meta: { error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:annex', failed, err, {}, 'error');
         annexStatusChanged();
       }
       if (strict) throw err;
@@ -11255,9 +11162,7 @@ export function stop(): void {
   if (wss) {
     for (const client of wss.clients) {
       try { client.close(); } catch (err) {
-        appLog('core:annex', 'debug', 'Failed to close WebSocket client during shutdown', {
-          meta: { error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:annex', 'Failed to close WebSocket client during shutdown', err, {}, 'debug');
       }
     }
     wss.close();
@@ -11721,9 +11626,7 @@ function startSnapshotBuild(): void {
       } catch (err) {
         sendFailed = true;
         recordSnapshotFailure('send_failed');
-        appLog('core:annex', 'error', 'Failed to send snapshot on connect', {
-          meta: { error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:annex', 'Failed to send snapshot on connect', err, {}, 'error');
       }
     }
     if (oversize) {
@@ -11825,24 +11728,17 @@ async function applyCanvasMutationServerSide(
   const project = await findProjectById(projectId);
   if (!project) return 'not_written';
 
-  // Read current canvas state
-  const raw = await readPluginStorageKey({
-    pluginId: 'canvas',
-    scope: 'project-local',
-    key: 'canvas-instances',
-    projectPath: project.path,
-  });
+  const saved = (key: string) => readPluginStorageKey({ pluginId: 'canvas', scope: 'project-local', key, projectPath: project.path });
+  const emptyCanvas = (id: string): CanvasInstanceJSON =>
+    ({ id, name: 'Canvas', views: [], viewport: { panX: 0, panY: 0, zoom: 1 }, nextZIndex: 0, zoomedViewId: null });
 
+  // Read current canvas state
+  const raw = await saved('canvas-instances');
   let canvases: CanvasInstanceJSON[] = Array.isArray(raw) && raw.length > 0
     ? (raw as CanvasInstanceJSON[])
-    : [{ id: canvasId, name: 'Canvas', views: [], viewport: { panX: 0, panY: 0, zoom: 1 }, nextZIndex: 0, zoomedViewId: null }];
+    : [emptyCanvas(canvasId)];
 
-  const activeIdRaw = await readPluginStorageKey({
-    pluginId: 'canvas',
-    scope: 'project-local',
-    key: 'canvas-active-id',
-    projectPath: project.path,
-  });
+  const activeIdRaw = await saved('canvas-active-id');
   let activeCanvasId = (typeof activeIdRaw === 'string' && activeIdRaw) || canvases[0]?.id || canvasId;
 
   // Apply the mutation to the JSON data
@@ -11851,7 +11747,7 @@ async function applyCanvasMutationServerSide(
   switch (type) {
     case 'addCanvas': {
       const newId = `hub_${randomUUID().slice(0, 8)}`;
-      canvases.push({ id: newId, name: 'Canvas', views: [], viewport: { panX: 0, panY: 0, zoom: 1 }, nextZIndex: 0, zoomedViewId: null });
+      canvases.push(emptyCanvas(newId));
       activeCanvasId = newId;
       break;
     }
@@ -11878,86 +11774,67 @@ async function applyCanvasMutationServerSide(
       // View-level mutations — find the target canvas
       const canvas = canvases.find((c) => c.id === canvasId);
       if (!canvas) return 'not_written';
+      const find = (id: unknown) => canvas.views.find((v: any) => v.id === id);
+      const add = (title: string, fields: Record<string, unknown>) => {
+        canvas.views.push({ id: `cv_${randomUUID().slice(0, 8)}`, ...fields, title, displayName: title, zIndex: canvas.nextZIndex, metadata: {} });
+        canvas.nextZIndex++;
+      };
 
       switch (type) {
         case 'addView': {
-          const viewId = `cv_${randomUUID().slice(0, 8)}`;
-          canvas.views.push({
-            id: viewId,
+          add(mutation.viewType === 'anchor' ? 'Anchor' : 'Agent', {
             type: mutation.viewType as string || 'agent',
             position: mutation.position || { x: 200, y: 200 },
             size: { width: 480, height: 480 },
-            title: mutation.viewType === 'anchor' ? 'Anchor' : 'Agent',
-            displayName: mutation.viewType === 'anchor' ? 'Anchor' : 'Agent',
-            zIndex: canvas.nextZIndex,
-            metadata: {},
           });
-          canvas.nextZIndex++;
           break;
         }
         case 'addPluginView': {
-          const viewId = `cv_${randomUUID().slice(0, 8)}`;
-          const defaultSize = mutation.defaultSize as { width: number; height: number } | undefined;
-          canvas.views.push({
-            id: viewId,
+          add(mutation.label as string || 'Plugin', {
             type: 'plugin',
             pluginId: mutation.pluginId,
             pluginWidgetType: mutation.qualifiedType,
             position: mutation.position || { x: 300, y: 300 },
-            size: defaultSize || { width: 480, height: 480 },
-            title: mutation.label as string || 'Plugin',
-            displayName: mutation.label as string || 'Plugin',
-            zIndex: canvas.nextZIndex,
-            metadata: {},
+            size: mutation.defaultSize || { width: 480, height: 480 },
           });
-          canvas.nextZIndex++;
           break;
         }
         case 'removeView': {
-          const viewId = mutation.viewId as string;
-          canvas.views = canvas.views.filter((v: any) => v.id !== viewId);
+          canvas.views = canvas.views.filter((v: any) => v.id !== mutation.viewId);
           break;
         }
         case 'moveView': {
-          const viewId = mutation.viewId as string;
-          const pos = mutation.position as { x: number; y: number };
-          const view = canvas.views.find((v: any) => v.id === viewId);
-          if (view) view.position = pos;
+          const view = find(mutation.viewId);
+          if (view) view.position = mutation.position;
           break;
         }
         case 'moveViews': {
           const positions = mutation.positions as Record<string, { x: number; y: number }>;
           if (positions) {
             for (const [vid, pos] of Object.entries(positions)) {
-              const view = canvas.views.find((v: any) => v.id === vid);
+              const view = find(vid);
               if (view) view.position = pos;
             }
           }
           break;
         }
         case 'resizeView': {
-          const viewId = mutation.viewId as string;
-          const size = mutation.size as { width: number; height: number };
-          const view = canvas.views.find((v: any) => v.id === viewId);
-          if (view) view.size = size;
+          const view = find(mutation.viewId);
+          if (view) view.size = mutation.size;
           break;
         }
         case 'updateView': {
-          const viewId = mutation.viewId as string;
-          const updates = mutation.updates as Record<string, unknown>;
-          const idx = canvas.views.findIndex((v: any) => v.id === viewId);
-          if (idx >= 0 && updates) {
+          const updates = mutation.updates as Record<string, unknown>, view = find(mutation.viewId);
+          if (view && updates) {
             // Strip namespace prefixes from agent/project IDs — controllers
             // send namespaced IDs (remote||satId||origId) but the satellite
             // stores original IDs so its own renderer can resolve them.
-            const cleaned = stripNamespacedIds(updates);
-            canvas.views[idx] = { ...canvas.views[idx], ...cleaned };
+            canvas.views[canvas.views.indexOf(view)] = { ...view, ...stripNamespacedIds(updates) };
           }
           break;
         }
         case 'focusView': {
-          const viewId = mutation.viewId as string;
-          const view = canvas.views.find((v: any) => v.id === viewId);
+          const view = find(mutation.viewId);
           if (view) {
             view.zIndex = canvas.nextZIndex;
             canvas.nextZIndex++;
@@ -12064,9 +11941,7 @@ function closePeerSockets(fingerprint: string, code: number, reason: string, har
     if (wsPeerFingerprints.get(client) !== fingerprint) continue;
     if (incarnation !== undefined && (wsPeerIncarnations.get(client) ?? '') !== incarnation) continue;
     try { client.close(code, reason); } catch (err) {
-      appLog('core:annex', 'debug', 'Failed to close peer WebSocket connection', {
-        meta: { fingerprint, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:annex', 'Failed to close peer WebSocket connection', err, { fingerprint }, 'debug');
     }
     // Revoked: cut the socket rather than wait for the other end to finish the close.
     if (hard) {

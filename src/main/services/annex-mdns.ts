@@ -10,6 +10,7 @@
 import Bonjour from 'bonjour-service';
 import type { EventEmitter } from 'events';
 import { appLog } from './log-service';
+import { logFailure } from './log-failure';
 import { annexStatusChanged } from './annex-status-signal';
 
 export type MdnsRole = 'advertise' | 'discover';
@@ -92,9 +93,7 @@ function logOnce(role: MdnsRole, err: unknown, fatal: boolean): void {
   const now = Date.now();
   if ((lastLogged.get(key) ?? -Infinity) + LOG_EVERY_MS > now) return;
   lastLogged.set(key, now);
-  appLog('core:annex', 'warn', fatal ? 'mDNS socket could not start' : 'mDNS send failed', {
-    meta: { role, code, error: err instanceof Error ? err.message : String(err) },
-  });
+  logFailure('core:annex', fatal ? 'mDNS socket could not start' : 'mDNS send failed', err, { role, code });
 }
 
 /**

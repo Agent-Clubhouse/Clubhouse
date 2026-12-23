@@ -148,7 +148,7 @@ interface AgentRequest extends ParityAccess {
   agentId: string;
 }
 
-export function createAnnexAgentParityHost(deps: AnnexAgentParityDeps = DEFAULT_DEPS) {
+export function createAnnexAgentParityHost(deps: AnnexAgentParityDeps) {
   async function findProject(projectId: string, allowDispatcher = true): Promise<Project | undefined> {
     const dispatcher = allowDispatcher ? deps.dispatcherFolderProject(projectId) : undefined;
     return dispatcher ?? (await deps.listProjects()).find((p) => p.id === projectId);
@@ -369,5 +369,3 @@ export function createAnnexAgentParityHost(deps: AnnexAgentParityDeps = DEFAULT_
 export function createDefaultAnnexAgentParityHost(broadcastSnapshotRefresh: () => void) {
   return createAnnexAgentParityHost({ ...DEFAULT_DEPS, broadcastSnapshotRefresh });
 }
-
-export const annexAgentParity = createAnnexAgentParityHost();

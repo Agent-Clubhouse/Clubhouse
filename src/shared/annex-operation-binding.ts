@@ -24,6 +24,20 @@ export function deriveOperationRouteRows<Context>(
   }));
 }
 
+export type HostOperationAction = 'view' | 'review' | 'submit' | 'status';
+
+/** The routes of a reviewed host operation: each view, the review of a change to it, then the one submit and its receipt. */
+export function hostOperationRoutes(kind: string, views: string[]): Array<{ method: string; pattern: RegExp; action: HostOperationAction }> {
+  return [
+    ...views.flatMap(view => [
+      { method: 'GET', pattern: annexOperationPathPattern(view), action: 'view' as const },
+      { method: 'POST', pattern: annexOperationPathPattern(`${view}/reviews`), action: 'review' as const },
+    ]),
+    { method: 'POST', pattern: annexOperationPathPattern(`/api/v1/${kind}/operations`), action: 'submit' },
+    { method: 'GET', pattern: annexOperationPathPattern(`/api/v1/${kind}/operations/{operation}`), action: 'status' },
+  ];
+}
+
 /** requireController retains the direct pinned-controller/reverse active-desktop decision,
  * including its exact refusal bytes. phoneUses is consumption metadata, never authority. */
 export function operationControllerRefused(
