@@ -35,6 +35,7 @@ import {
   repoRoot,
   revertChanges,
   type CheckpointRefInfo,
+  type RevertOptions,
 } from './checkpoints';
 
 /** Turns of history kept per agent. */
@@ -222,19 +223,10 @@ export async function getChanges(agentId: string, scope: ChangesScope, filePath?
   const root = await rootFor(agentId);
   if (!root) return { available: false, files: [] };
   const turns = await turnRefs(root, agentId);
-  let from: string | undefined;
-  let to: string | undefined;
-  if ('turnId' in scope) {
-    const turn = turns.find((t) => t.turnId === scope.turnId);
-    if (!turn) return { available: true, files: [] };
-    from = turn.start;
-    to = turn.end;
-  } else {
-    const first = turns.find((t) => t.sessionId === scope.sessionId);
-    if (!first) return { available: true, files: [] };
-    from = first.start;
-    to = undefined;
-  }
+  const turn = turns.find((t) => ('turnId' in scope ? t.turnId === scope.turnId : t.sessionId === scope.sessionId));
+  if (!turn) return { available: true, files: [] };
+  const from = turn.start;
+  const to = 'turnId' in scope ? turn.end : undefined;
   const files = await diffFiles(root, from, to);
   const patch = filePath ? await diffPatch(root, from, to, filePath) : undefined;
   const notes = [await readSkipped(root, from), ...(to ? [await readSkipped(root, to)] : [])];
@@ -298,6 +290,20 @@ async function findTurn(agentId: string, turnId: string): Promise<{ root: string
 }
 
 /**
+ * Revert a turn, or undo that: the same operation, restoring the revert's
+ * backup and refusing files changed since the post-revert tree.
+ */
+async function runTurnAction(root: string, agentId: string, turn: TurnRefs, action: 'revert' | 'undo', options: RevertOptions) {
+  const before = checkpointRef(agentId, turn.sessionId, turn.turnId, 'pre-revert');
+  const after = checkpointRef(agentId, turn.sessionId, turn.turnId, 'post-revert');
+  const { reverted, conflicts, skipped, ...backup } = await whileReverting(root, () => (action === 'revert'
+    ? revertChanges(root, turn.start, turn.end!, { ...options, backupRefs: { before, after } })
+    : revertChanges(root, turn.preRevert!, turn.postRevert!, { ...options, deleteRefsOnSuccess: [before, after] })));
+  const undoable = action === 'revert' ? reverted.length > 0 || !!turn.preRevert : conflicts.length > 0 || skipped.length > 0;
+  return { ...backup, result: { reverted, conflicts, skipped, undoable } };
+}
+
+/**
  * Revert a finished turn's changes. Files edited after the turn are skipped
  * unless forced; either way the current tree is backed up first so the
  * revert can be undone.
@@ -306,18 +312,11 @@ export async function revertTurn(agentId: string, turnId: string, force = false)
   const { root, turn } = await findTurn(agentId, turnId);
   if (!turn.end) throw new Error('That turn has no end checkpoint yet; wait for it to finish');
   await assertQuiet(agentId, root);
-  const { before, after, ...result } = await whileReverting(root, () => revertChanges(root, turn.start, turn.end, {
-    force,
-    beforeApply: async () => { await assertQuiet(agentId, root); },
-    backupRefs: {
-      before: checkpointRef(agentId, turn.sessionId, turnId, 'pre-revert'),
-      after: checkpointRef(agentId, turn.sessionId, turnId, 'post-revert'),
-    },
-  }));
+  const { before, after, result } = await runTurnAction(root, agentId, turn, 'revert', { force, beforeApply: () => assertQuiet(agentId, root) });
   appLog('core:chat', 'info', 'Reverted turn', {
     meta: { agentId, turnId, reverted: result.reverted.length, conflicts: result.conflicts.length, skipped: result.skipped.length, force, backup: before, after },
   });
-  return { ...result, undoable: result.reverted.length > 0 || !!turn.preRevert };
+  return result;
 }
 
 /** Put back what the last revert of a turn changed. Files edited since the revert are left alone. */
@@ -325,16 +324,11 @@ export async function undoRevert(agentId: string, turnId: string): Promise<Rever
   const { root, turn } = await findTurn(agentId, turnId);
   if (!turn.preRevert || !turn.postRevert) throw new Error('Nothing to undo for that turn');
   await assertQuiet(agentId, root);
-  // Same operation as a revert: restore the backup, refusing files changed since the post-revert tree.
-  const { preRevert, postRevert } = turn;
-  const result = await whileReverting(root, () => revertChanges(root, preRevert, postRevert, {
-    beforeApply: async () => { await assertQuiet(agentId, root); },
-    deleteRefsOnSuccess: ['pre-revert', 'post-revert'].map((phase) => checkpointRef(agentId, turn.sessionId, turnId, phase as 'pre-revert' | 'post-revert')),
-  }));
+  const { result } = await runTurnAction(root, agentId, turn, 'undo', { beforeApply: () => assertQuiet(agentId, root) });
   appLog('core:chat', 'info', 'Undid revert', {
     meta: { agentId, turnId, restored: result.reverted.length, conflicts: result.conflicts.length, skipped: result.skipped.length },
   });
-  return { reverted: result.reverted, conflicts: result.conflicts, skipped: result.skipped, undoable: !!(result.conflicts.length || result.skipped.length) };
+  return result;
 }
 
 export class CheckpointOperationError extends Error {
@@ -411,24 +405,20 @@ export async function applyCheckpointOperation(agentId: string, expectedRevision
     if (JSON.stringify(latest) !== JSON.stringify(turn)) throw new CheckpointOperationError('stale', 'The latest checkpoint changed. Review it again.');
     fence();
   };
-  const refs = { before: checkpointRef(agentId, turn.sessionId, turn.turnId, 'pre-revert'), after: checkpointRef(agentId, turn.sessionId, turn.turnId, 'post-revert') };
-  const outcome = await whileReverting(root, () => revertChanges(root,
-    action === 'revert' ? turn.start : turn.preRevert!, action === 'revert' ? turn.end! : turn.postRevert!, {
-      force: action === 'revert' && force,
-      beforeApply,
-      beforeWrite: async () => { await operationQuiet(agentId, root, target); },
-      fence: () => {
-        // No await separates these final live checks and the host authority fence from the write.
-        if (registeredTarget(agentId) !== target) throw new CheckpointOperationError('stale', 'The checkpoint target changed. Review it again.');
-        const runtime = getAgentRuntime(agentId);
-        if (openTurns.has(agentId) || runtime?.kind === 'chat' && isChatAgentBusy(runtime.getState())) throw new CheckpointOperationError('busy', 'Wait for the agent to finish its turn before changing files.');
-        fence();
-      },
-      onEffect,
-      ...(action === 'revert' ? { backupRefs: refs } : { deleteRefsOnSuccess: [refs.before, refs.after] }),
-    }));
-  return { reverted: outcome.reverted, conflicts: outcome.conflicts, skipped: outcome.skipped,
-    undoable: action === 'revert' ? outcome.reverted.length > 0 || !!turn.preRevert : !!(outcome.conflicts.length || outcome.skipped.length) };
+  const { result } = await runTurnAction(root, agentId, turn, action, {
+    force: action === 'revert' && force,
+    beforeApply,
+    beforeWrite: () => operationQuiet(agentId, root, target),
+    fence: () => {
+      // No await separates these final live checks and the host authority fence from the write.
+      if (registeredTarget(agentId) !== target) throw new CheckpointOperationError('stale', 'The checkpoint target changed. Review it again.');
+      const runtime = getAgentRuntime(agentId);
+      if (openTurns.has(agentId) || runtime?.kind === 'chat' && isChatAgentBusy(runtime.getState())) throw new CheckpointOperationError('busy', 'Wait for the agent to finish its turn before changing files.');
+      fence();
+    },
+    onEffect,
+  });
+  return result;
 }
 
 /** Background checkpoint work started by chat events. */
