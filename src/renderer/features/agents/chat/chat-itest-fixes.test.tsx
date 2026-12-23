@@ -25,7 +25,7 @@ function makeActions(): ChatActions {
 }
 
 const fold = (events: ChatEvent[]): ChatViewState => foldChatEvents(undefined, FIXTURE_AGENT_ID, events);
-const renderState = (state: ChatViewState) => render(<ChatViewBody agent={agent} state={state} actions={makeActions()} providerName="Claude Code" />);
+const renderState = (state: ChatViewState) => render(<ChatViewBody agent={agent} state={state} actions={makeActions()} />);
 
 function claude(): ChatFixture {
   const prof = PROFILES.claude;
@@ -131,7 +131,7 @@ describe('AskUserQuestion shows once (#2166)', () => {
 
   it('still sends the answer from the dock', () => {
     const actions = makeActions();
-    render(<ChatViewBody agent={agent} state={fold(askUserQuestion(claude()).events)} actions={actions} providerName="P" />);
+    render(<ChatViewBody agent={agent} state={fold(askUserQuestion(claude()).events)} actions={actions} />);
     const card = screen.getByTestId('chat-question');
     fireEvent.click(within(card).getByText('2026-10-19'));
     fireEvent.click(within(card).getByText('Send answer'));

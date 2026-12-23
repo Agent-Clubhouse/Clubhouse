@@ -14,7 +14,7 @@ import { PendingApprovals } from '../../dispatcher/PendingApprovals';
 import { DISPATCHER_PROJECT_ID } from '../../../../shared/dispatcher-types';
 import type { Agent } from '../../../../shared/types';
 import type { PermissionLevel } from '../../../../shared/chat';
-import { createChatViewState, resumeReloadTail, useAnswering, useChatStore, type ChatSessionView, type ChatViewState, type QuestionItem } from '../../../stores/chatStore';
+import { createChatViewState, resumeReloadTail, useAnswering, useChatStore, type ChatSessionView, type ChatViewState, type PendingPermission, type QuestionItem } from '../../../stores/chatStore';
 import { ChatHeader, runningToolTitle } from './ChatHeader';
 import { ChatContextControl } from './ChatContextControl';
 import { ChatAccessControl } from './ChatAccessControl';
@@ -69,8 +69,6 @@ export interface ChatViewBodyProps {
   agent: Agent;
   state: ChatViewState;
   actions: ChatActions;
-  /** @deprecated The toolbar names the provider from the session itself. */
-  providerName?: string;
   loading?: boolean;
   onSwitchToTerminal?: () => void;
   switching?: boolean;
@@ -235,7 +233,6 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
   const answerQuestion: ChatActions['answerQuestion'] = (id, answers) => answer('question', id, () => actions.answerQuestion(id, answers));
   const permissionBusy = useAnswering(agent.id, permission?.requestId ?? '') || answered.has(permission?.requestId ?? '');
   const questionBusy = useAnswering(agent.id, question?.requestId ?? '') || answered.has(question?.requestId ?? '');
-  const plan = permission ? planForRequest(state.items, permission) : undefined;
   const ended = isSessionEnded(state);
   const composerContext = useComposerContext(agent, session, context);
   // The Dispatcher's composer has one Behavior chip in place of its pickers (#3045).
@@ -379,7 +376,6 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
   // Stable callbacks and elements for the memoized composer.
   const sendStable = useStableCallback(onSend);
   const onStop = useCallback(() => { void actions.interrupt(); }, [actions]);
-  const onLevelChange = useCallback((l: PermissionLevel) => { void actions.setLevel(l); }, [actions]);
   const onModelChange = useMemo(() => (actions.setModel ? (m: string, e?: string | null) => { void actions.setModel?.(m, e); } : undefined), [actions]);
   const onEffortChange = useMemo(() => (actions.setEffort ? (e: string | null) => { void actions.setEffort?.(e); } : undefined), [actions]);
   const controlsDisabled = ended || !!loading;
@@ -399,24 +395,25 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
   </>, [remote, onBrowseHistory, detailsAvailable]);
   const onReviewAll = review.cwd ? review.open : undefined;
 
+  const permissionCard = (request: PendingPermission, busy: boolean, compact = false) => (
+    <PermissionCard
+      autoFocus={false}
+      key={request.requestId}
+      agentName={agent.name}
+      extras={state.capabilities?.permissionExtras}
+      request={request}
+      busy={busy}
+      plan={planForRequest(state.items, request)}
+      diffs={diffsForRequest(state.items, request)}
+      command={commandForRequest(state.items, request)}
+      compact={compact}
+      queueSize={1}
+      onRespond={respondPermission}
+    />
+  );
   let approval: ReactNode;
   if (permission) {
-    approval = (
-      <PermissionCard
-        autoFocus={false}
-        key={permission.requestId}
-        agentName={agent.name}
-        extras={state.capabilities?.permissionExtras}
-        request={permission}
-        busy={permissionBusy}
-        plan={plan}
-        diffs={diffsForRequest(state.items, permission)}
-        command={commandForRequest(state.items, permission)}
-        compact
-        queueSize={1}
-        onRespond={respondPermission}
-      />
-    );
+    approval = permissionCard(permission, permissionBusy, true);
   } else if (question) {
     const key = questionKey(question.requestId);
     approval = <QuestionCard autoFocus={false} key={key} request={question} busy={questionBusy} onAnswer={answerQuestion}
@@ -427,10 +424,7 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
   const inlineApproval = (requestId: string, busy: boolean, itemSessionId?: string) => {
     if (itemSessionId && itemSessionId !== state.sessionId) return null;
     const p = state.pendingPermissions.find((r) => r.requestId === requestId);
-    if (p) return <PermissionCard autoFocus={false} busy={busy || answered.has(requestId)} key={p.requestId} request={p} agentName={agent.name} queueSize={1}
-      extras={state.capabilities?.permissionExtras} plan={planForRequest(state.items, p)}
-      diffs={diffsForRequest(state.items, p)} command={commandForRequest(state.items, p)} onRespond={respondPermission} />;
-    return null;
+    return p ? permissionCard(p, busy || answered.has(requestId)) : null;
   };
   const inlineQuestion = (item: QuestionItem) => item.sessionId === state.sessionId && state.pendingQuestions.some(request => request.requestId === item.requestId)
     ? <button type="button" aria-controls={pinnedId} className="self-start text-[12px] text-ctp-subtext0 hover:text-ctp-text" onClick={() => {
@@ -462,7 +456,6 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
                 ? 'This session has ended. Wake the agent to continue.'
                 : 'Voice call in progress — end the call to send messages here.'
           }
-          level={state.level}
           model={state.model}
           modelUnknown={state.modelUnknown}
           effort={state.effort}
@@ -470,7 +463,6 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
           effortReported={state.effortReported}
           models={state.models}
           efforts={state.efforts}
-          levelNames={state.levelNames}
           commands={state.commands}
           text={draft}
           onTextChange={setDraft}
@@ -480,7 +472,6 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
           onAttachmentsChange={setAttachments}
           onSend={sendStable}
           onStop={onStop}
-          onLevelChange={onLevelChange}
           contextControl={contextControl}
           accessControl={accessControl}
           onModelChange={onModelChange}

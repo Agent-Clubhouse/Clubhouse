@@ -21,7 +21,6 @@ function Harness({ initial = '', ...props }: Partial<ComposerProps> & { initial?
       agentName="gallant-swift"
       capabilities={STEER}
       running={false}
-      level="ask"
       model={null}
       effort={null}
       commands={COMMANDS}
@@ -29,7 +28,6 @@ function Harness({ initial = '', ...props }: Partial<ComposerProps> & { initial?
       onTextChange={setText}
       onSend={vi.fn()}
       onStop={vi.fn()}
-      onLevelChange={vi.fn()}
       {...props}
     />
   );

@@ -14,7 +14,6 @@ function renderComposer(overrides: Partial<ComposerProps> = {}, caps: Partial<Ch
     agentName: 'gallant-swift',
     capabilities: { ...MINIMAL_CHAT_CAPABILITIES, modelSwitch: 'live', effortSwitch: 'live', ...caps },
     running: false,
-    level: 'ask',
     model: 'opus',
     effort: 'high',
     models: MODELS,
@@ -24,7 +23,6 @@ function renderComposer(overrides: Partial<ComposerProps> = {}, caps: Partial<Ch
     onTextChange: vi.fn(),
     onSend: vi.fn(),
     onStop: vi.fn(),
-    onLevelChange: vi.fn(),
     onModelChange,
     ...overrides,
   };
@@ -37,7 +35,6 @@ function renderComposerWithRerender(initial: Partial<ComposerProps>) {
     agentName: 'gallant-swift',
     capabilities: { ...MINIMAL_CHAT_CAPABILITIES, modelSwitch: 'live', effortSwitch: 'live' },
     running: false,
-    level: 'ask',
     model: null,
     effort: null,
     models: MODELS,
@@ -47,7 +44,6 @@ function renderComposerWithRerender(initial: Partial<ComposerProps>) {
     onTextChange: vi.fn(),
     onSend: vi.fn(),
     onStop: vi.fn(),
-    onLevelChange: vi.fn(),
     onModelChange: vi.fn(),
   };
   const view = render(<Composer {...base} {...initial} />);
@@ -284,13 +280,6 @@ describe('Composer model and effort chips (#2091)', () => {
     renderComposer({}, { modelSwitch: 'none', effortSwitch: 'none' });
     expect(screen.getByTestId('chat-model-pill')).toBeDisabled();
     expect(screen.getByTestId('chat-effort-pill')).toBeDisabled();
-  });
-
-  it('shows native level names under each permission level', () => {
-    renderComposer({ levelNames: { auto_edit: 'acceptEdits', ask: 'default' } }, { liveLevels: ['plan', 'ask', 'auto_edit'] });
-    fireEvent.click(screen.getByTestId('chat-level-pill'));
-    expect(screen.getByTestId('chat-level-native-auto_edit')).toHaveTextContent('acceptEdits');
-    expect(screen.getByTestId('chat-level-native-ask')).toHaveTextContent('default');
   });
 });
 

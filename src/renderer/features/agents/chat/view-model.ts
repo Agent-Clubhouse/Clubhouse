@@ -501,13 +501,6 @@ export function composerModes(caps: ChatCapabilities | null, running: boolean): 
 
 export const LEVEL_LABELS: Readonly<Record<PermissionLevel, string>> = PERMISSION_LEVEL_LABELS;
 
-export const LEVEL_DESCRIPTIONS: Record<PermissionLevel, string> = {
-  plan: 'Reads and plans, changes nothing',
-  ask: 'Asks before edits and commands',
-  auto_edit: 'Edits files, asks before commands',
-  auto: 'Decides what needs approval',
-  full_access: 'No prompts',
-};
 
 export function isRunningState(state: ChatViewState['state']): boolean {
   return state === 'running' || state === 'waiting_permission' || state === 'waiting_input';

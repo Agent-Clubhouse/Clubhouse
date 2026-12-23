@@ -249,8 +249,8 @@ describe('agent panel Files host', () => {
     function Draft() {
       const [text, setText] = useState('Keep this draft');
       return <Composer agentName="Agent" attachmentAgentId="agent" capabilities={MINIMAL_CHAT_CAPABILITIES} running={false}
-        level="ask" model={null} effort={null} commands={[]} text={text} onTextChange={setText}
-        onSend={onSend} onStop={vi.fn()} onLevelChange={vi.fn()} />;
+        model={null} effort={null} commands={[]} text={text} onTextChange={setText}
+        onSend={onSend} onStop={vi.fn()} />;
     }
     useAgentPanelStore.getState().toggle(scope, 'files');
     render(<AgentPanelShell scope={scope}><Draft /></AgentPanelShell>);
