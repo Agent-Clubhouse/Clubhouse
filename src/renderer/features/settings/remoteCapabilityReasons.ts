@@ -1,7 +1,8 @@
 /**
  * What a paired computer's settings pages say about a control they can't offer.
- * The reviewed inventories in test/inventories/ record why each one is unavailable;
- * remoteCapabilityReasons.test.ts checks these keys and texts against them.
+ * The reviewed inventories in test/inventories/ record why each one is unavailable.
+ * remoteCapabilityReasons.test.ts checks that every key is in them, but not that a
+ * control's sentence still fits its note there: change both together.
  */
 type Reason = (hostName: string) => string;
 
