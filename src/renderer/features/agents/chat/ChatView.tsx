@@ -42,7 +42,7 @@ import { isRemoteProjectId, parseNamespacedId } from '../../../stores/remoteProj
 import { useAnnexClientStore } from '../../../stores/annexClientStore';
 import { useNarrow, useShortWindow } from '../pane/useNarrow';
 import { CHAT_TRANSCRIPT_TAIL, useChatActions, useChatAttachments, useChatDraft, useChatDraftStore, useChatLoading, useChatSessionView, useChatState, useChatTranscript, useEarlierHistory, useStableCallback, type ChatActions, type PendingChatSend } from './useChatSession';
-import { buildAgentMap, sameAgentMap, commandForRequest, diffsForRequest, implementLevel, isRunningState, isSessionEnded, LEVEL_LABELS, needsManualPlanHandoff, planForRequest, type SendAction } from './view-model';
+import { buildAgentMap, sameAgentMap, implementLevel, isRunningState, isSessionEnded, LEVEL_LABELS, needsManualPlanHandoff, requestPreview, type SendAction } from './view-model';
 import { HelperHeader } from '../helpers/HelperHeader';
 import { SetupChangedBar } from '../../managed/SetupChangedBar';
 import { groupChatDebugMarks, groupChatState, useGroupChatContext, type GroupChatDebugMark } from '../../dispatcher/group-chat';
@@ -397,15 +397,12 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
 
   const permissionCard = (request: PendingPermission, busy: boolean, compact = false) => (
     <PermissionCard
-      autoFocus={false}
       key={request.requestId}
       agentName={agent.name}
       extras={state.capabilities?.permissionExtras}
       request={request}
       busy={busy}
-      plan={planForRequest(state.items, request)}
-      diffs={diffsForRequest(state.items, request)}
-      command={commandForRequest(state.items, request)}
+      {...requestPreview(state.items, request)}
       compact={compact}
       queueSize={1}
       onRespond={respondPermission}
@@ -416,7 +413,7 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
     approval = permissionCard(permission, permissionBusy, true);
   } else if (question) {
     const key = questionKey(question.requestId);
-    approval = <QuestionCard autoFocus={false} key={key} request={question} busy={questionBusy} onAnswer={answerQuestion}
+    approval = <QuestionCard key={key} request={question} busy={questionBusy} onAnswer={answerQuestion}
       draft={questionDrafts[key]} onDraftChange={update => setQuestionDrafts(previous => ({
         ...previous, [key]: typeof update === 'function' ? update(previous[key] ?? createQuestionDraft()) : update,
       }))} />;

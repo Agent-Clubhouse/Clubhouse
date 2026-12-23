@@ -12,7 +12,7 @@ import { CHAT_TRANSCRIPT_TAIL, useChatActions, useChatLoading, useChatState, use
 import { PendingSteps, usePendingAnswers } from '../agents/chat/usePendingAnswers';
 import { PermissionCard } from '../agents/chat/ApprovalDock';
 import { ApprovalAgentContext, InlineApprovalContext } from '../agents/chat/InlineApproval';
-import { commandForRequest, diffsForRequest, planForRequest } from '../agents/chat/view-model';
+import { requestPreview } from '../agents/chat/view-model';
 import { useDispatcherHelpers } from './dispatcherHelpers';
 import { helperStatusLine } from '../../../shared/helper-ownership';
 import { activeRunSince, startedFreshNotice } from './work-conversation';
@@ -305,15 +305,12 @@ function DispatcherHelperAgentView({ agentId }: { agentId: string }) {
   const permissionCard = (request: (typeof pending)[number], busy: boolean) => (
     <PermissionCard
       key={request.requestId}
-      autoFocus={false}
       busy={busy}
       request={request}
       queueSize={1}
       agentName={name}
       extras={state.capabilities?.permissionExtras}
-      plan={planForRequest(state.items, request)}
-      diffs={diffsForRequest(state.items, request)}
-      command={commandForRequest(state.items, request)}
+      {...requestPreview(state.items, request)}
       onRespond={respondPermission}
     />
   );

@@ -41,7 +41,7 @@ import { QueuePermissionCard } from '../agents/QueuePermissionCard';
 import { GrantRequestActions, GrantRequestBody, GrantRequestError, useGrantAnswering } from '../agents/GrantRequestList';
 import { PermissionCard, QuestionCard, createQuestionDraft, type QuestionDraft } from '../agents/chat/ApprovalDock';
 import { CHAT_TRANSCRIPT_TAIL, useChatActions, useChatState, useChatTranscript, type ChatActions } from '../agents/chat/useChatSession';
-import { commandForRequest, diffsForRequest, planForRequest } from '../agents/chat/view-model';
+import { requestPreview } from '../agents/chat/view-model';
 import type { NeedsAttentionItem } from '../../chrome/sidebar/treeModel';
 import { computerWaitingEntries, useWaitingQueue, type WaitingEntry } from '../../chrome/sidebar/useNeedsAttention';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
@@ -331,15 +331,12 @@ function ChatPermission({
   return (
     <PermissionCard
       key={permission.requestId}
-      autoFocus={false}
       compact
       request={permission}
       queueSize={chatRequestId ? 1 : state.pendingPermissions.length}
       agentName={agent.name}
       extras={state.capabilities?.permissionExtras}
-      plan={planForRequest(state.items, permission)}
-      diffs={diffsForRequest(state.items, permission)}
-      command={commandForRequest(state.items, permission)}
+      {...requestPreview(state.items, permission)}
       busy={busy}
       onRespond={guarded.respondPermission}
     />
@@ -360,7 +357,6 @@ function ChatQuestion({ agent, requestId, fallback }: { agent: Agent; requestId?
   return (
     <QuestionCard
       key={id}
-      autoFocus={false}
       request={question}
       busy={busy}
       onAnswer={guarded.answerQuestion}
