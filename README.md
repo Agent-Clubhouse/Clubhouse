@@ -16,7 +16,7 @@ Three ideas shape how Clubhouse is built and how contributions are evaluated.
 
 ### Prerequisites
 
-- **Node.js 22.12+ (22.x) or 24.x** and **npm** (use a current security-patched release)
+- **Node.js 22.22.2+ (22.x) or 24.15+ (24.x)** and **npm** (use a current security-patched release)
 - **Git**
 - **macOS:** macOS 13 or later and Xcode Command Line Tools (`xcode-select --install`)
 - **Windows:** Visual Studio Build Tools with the "Desktop development with C++" workload for native module compilation (`postinstall` handles `node-pty` setup)
