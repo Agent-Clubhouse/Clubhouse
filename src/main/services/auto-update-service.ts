@@ -46,50 +46,10 @@ const TRANSIENT_ERROR_CODES = [
   'ECONNABORTED',
 ];
 
-type UpdaterFsOp =
-  | 'cached-installer-access'
-  | 'stale-installer-unlink'
-  | 'retry-installer-unlink'
-  | 'pending-update-info-write'
-  | 'pending-update-info-unlink'
-  | 'pending-update-rejection-write'
-  | 'pending-update-rejection-unlink'
-  | 'apply-attempt-write'
-  | 'apply-attempt-unlink'
-  | 'pending-release-notes-write'
-  | 'pending-release-notes-unlink';
-
 const KNOWN_FS_ERRNO_CODES: ReadonlySet<string> = new Set([
-  'EACCES',
-  'EAGAIN',
-  'EBADF',
-  'EBUSY',
-  'EDQUOT',
-  'EEXIST',
-  'EFAULT',
-  'EFBIG',
-  'EINVAL',
-  'EIO',
-  'EISDIR',
-  'ELOOP',
-  'EMFILE',
-  'ENAMETOOLONG',
-  'ENFILE',
-  'ENODEV',
-  'ENOENT',
-  'ENOMEM',
-  'ENOSPC',
-  'ENOSYS',
-  'ENOTDIR',
-  'ENOTEMPTY',
-  'ENOTSUP',
-  'ENXIO',
-  'EPERM',
-  'EPIPE',
-  'EROFS',
-  'ESTALE',
-  'ETIMEDOUT',
-  'EXDEV',
+  'EACCES', 'EAGAIN', 'EBADF', 'EBUSY', 'EDQUOT', 'EEXIST', 'EFAULT', 'EFBIG', 'EINVAL', 'EIO',
+  'EISDIR', 'ELOOP', 'EMFILE', 'ENAMETOOLONG', 'ENFILE', 'ENODEV', 'ENOENT', 'ENOMEM', 'ENOSPC', 'ENOSYS',
+  'ENOTDIR', 'ENOTEMPTY', 'ENOTSUP', 'ENXIO', 'EPERM', 'EPIPE', 'EROFS', 'ESTALE', 'ETIMEDOUT', 'EXDEV',
 ]);
 
 function rawFsErrorCode(err: unknown): string | null {
@@ -106,6 +66,42 @@ function safeFsErrorCode(err: unknown): string {
 function isMissingFileError(err: unknown, includeNotDir = false): boolean {
   const code = rawFsErrorCode(err);
   return code === 'ENOENT' || (includeNotDir && code === 'ENOTDIR');
+}
+
+/** What the log says of a failure on the updater's own files: the operation and errno, never the path. */
+const fsFailure = (op: string, err: unknown) => ({ meta: { op, code: safeFsErrorCode(err) } });
+
+/** One small JSON file in the profile. Losing it never blocks an update, so nothing here throws. */
+function updateRecord<T>(name: string, op: string, scope: string, label: string) {
+  const file = () => path.join(app.getPath('userData'), name);
+  return {
+    async read(): Promise<T | null> {
+      try { return JSON.parse(await fsp.readFile(file(), 'utf-8')) as T; } catch { return null; }
+    },
+    /** False when it could not be saved. */
+    async write(value: T): Promise<boolean> {
+      try {
+        await fsp.writeFile(file(), JSON.stringify(value), 'utf-8');
+        return true;
+      } catch (err) {
+        // telemetry-exempt: a record is optional; the failure is logged locally.
+        appLog(scope, 'warn', `Could not persist ${label}`, fsFailure(`${op}-write`, err));
+        return false;
+      }
+    },
+    /** False when the file may still be on disk. */
+    async clear(): Promise<boolean> {
+      try {
+        await fsp.unlink(file());
+      } catch (err) {
+        if (isMissingFileError(err, true)) return true;
+        // telemetry-exempt: best-effort cleanup; the failure is logged locally.
+        appLog(scope, 'warn', `Could not remove ${label}`, fsFailure(`${op}-unlink`, err));
+        return false;
+      }
+      return true;
+    },
+  };
 }
 
 export function isTransientError(err: unknown): boolean {
@@ -153,17 +149,18 @@ export { getSettings, saveSettings, updateSettings };
 // State
 // ---------------------------------------------------------------------------
 
-let status: UpdateStatus = {
-  state: 'idle',
+/** The fields of an update that is no longer there to install. */
+const NO_UPDATE: Omit<UpdateStatus, 'state' | 'applyAttempted'> = {
   availableVersion: null,
   releaseNotes: null,
   releaseMessage: null,
   downloadProgress: 0,
-  error: null,
   downloadPath: null,
+  error: null,
   artifactUrl: null,
-  applyAttempted: false,
 };
+
+let status: UpdateStatus = { state: 'idle', ...NO_UPDATE, applyAttempted: false };
 
 let checkTimer: ReturnType<typeof every> | null = null;
 const statusListeners = new Set<() => void>();
@@ -627,20 +624,11 @@ async function fetchBestManifest(previewChannel: boolean): Promise<ManifestResul
 
   // Fetch both in parallel; either may be missing (e.g. v2/latest.json
   // didn't exist until the first stable release after the v2 migration).
-  const [stable, preview] = await Promise.all([
-    fetchJSON(appendTelemetryParams(UPDATE_URL)).catch((err) => {
-      appLog('update:check', 'warn', 'Stable manifest fetch failed', {
-        meta: { url: UPDATE_URL, error: err instanceof Error ? err.message : String(err) },
-      });
-      return null as UpdateManifest | null;
-    }),
-    fetchJSON(appendTelemetryParams(PREVIEW_UPDATE_URL)).catch((err) => {
-      appLog('update:check', 'warn', 'Preview manifest fetch failed', {
-        meta: { url: PREVIEW_UPDATE_URL, error: err instanceof Error ? err.message : String(err) },
-      });
-      return null as UpdateManifest | null;
-    }),
-  ]);
+  const orNull = (channel: string, url: string): Promise<UpdateManifest | null> => fetchJSON(appendTelemetryParams(url)).catch((err): null => {
+    appLog('update:check', 'warn', `${channel} manifest fetch failed`, { meta: { url, error: err instanceof Error ? err.message : String(err) } });
+    return null;
+  });
+  const [stable, preview] = await Promise.all([orNull('Stable', UPDATE_URL), orNull('Preview', PREVIEW_UPDATE_URL)]);
 
   if (!stable && !preview) {
     throw new Error('Both stable and preview manifests unavailable');
@@ -883,26 +871,30 @@ async function downloadUpdate(
   const ext = path.extname(new URL(artifact.url).pathname) || '.zip';
   const destPath = path.join(tmpDir, `Clubhouse-${version}${ext}`);
 
+  const verified = async (result: 'already_downloaded' | 'downloaded'): Promise<void> => {
+    recordUpdateDownload({ startMs: downloadStartMs, result });
+    verifiedInstallers.set(installerKey(version, artifact.url, destPath), artifact.sha256);
+    await writePendingUpdateInfo({ version, sha256: artifact.sha256, downloadPath: destPath, releaseNotes, releaseMessage, artifactUrl: artifact.url, ...(artifact.minSystemVersion && { minSystemVersion: artifact.minSystemVersion }) });
+    setState('ready', {
+      availableVersion: version,
+      releaseNotes,
+      releaseMessage,
+      downloadProgress: 100,
+      downloadPath: destPath,
+      error: null,
+      artifactUrl: artifact.url,
+    });
+  };
+
   // Skip download if file already exists and hash matches
-  let precheckOp: Extract<UpdaterFsOp, 'cached-installer-access' | 'stale-installer-unlink'> = 'cached-installer-access';
+  let precheckOp = 'cached-installer-access';
   try {
     await fsp.access(destPath);
     try {
       const valid = await verifySHA256(destPath, artifact.sha256);
       if (valid) {
         appLog('update:download', 'info', 'Update already downloaded and verified');
-        recordUpdateDownload({ startMs: downloadStartMs, result: 'already_downloaded' });
-        verifiedInstallers.set(installerKey(version, artifact.url, destPath), artifact.sha256);
-        await writePendingUpdateInfo({ version, sha256: artifact.sha256, downloadPath: destPath, releaseNotes, releaseMessage, artifactUrl: artifact.url, ...(artifact.minSystemVersion && { minSystemVersion: artifact.minSystemVersion }) });
-        setState('ready', {
-          availableVersion: version,
-          releaseNotes,
-          releaseMessage,
-          downloadProgress: 100,
-          downloadPath: destPath,
-          error: null,
-          artifactUrl: artifact.url,
-        });
+        await verified('already_downloaded');
         return;
       }
     } catch {
@@ -911,12 +903,8 @@ async function downloadUpdate(
     precheckOp = 'stale-installer-unlink';
     await fsp.unlink(destPath);
   } catch (err) {
-    // Best-effort pre-download cache check; non-ENOENT failures are logged locally and download continues
-    if (!isMissingFileError(err)) {
-      appLog('update:download', 'warn', 'Could not prepare update installer path', {
-        meta: { op: precheckOp, code: safeFsErrorCode(err) },
-      });
-    }
+    // telemetry-exempt: best-effort cache check; logged locally and the download continues.
+    if (!isMissingFileError(err)) appLog('update:download', 'warn', 'Could not prepare update installer path', fsFailure(precheckOp, err));
   }
 
   setState('downloading', {
@@ -935,12 +923,8 @@ async function downloadUpdate(
         try {
           await fsp.unlink(destPath);
         } catch (err) {
-          // Best-effort retry cleanup; non-ENOENT failures are logged locally and retry continues
-          if (!isMissingFileError(err)) {
-            appLog('update:download', 'warn', 'Could not prepare update installer path', {
-              meta: { op: 'retry-installer-unlink' satisfies UpdaterFsOp, code: safeFsErrorCode(err) },
-            });
-          }
+          // telemetry-exempt: best-effort retry cleanup; logged locally and the retry continues.
+          if (!isMissingFileError(err)) appLog('update:download', 'warn', 'Could not prepare update installer path', fsFailure('retry-installer-unlink', err));
         }
         if (status.downloadProgress !== 0) {
           status = { ...status, downloadProgress: 0 };
@@ -965,15 +949,7 @@ async function downloadUpdate(
     }
 
     appLog('update:download', 'info', 'Update verified and ready to install');
-    recordUpdateDownload({ startMs: downloadStartMs, result: 'downloaded' });
-    verifiedInstallers.set(installerKey(version, artifact.url, destPath), artifact.sha256);
-    await writePendingUpdateInfo({ version, sha256: artifact.sha256, downloadPath: destPath, releaseNotes, releaseMessage, artifactUrl: artifact.url, ...(artifact.minSystemVersion && { minSystemVersion: artifact.minSystemVersion }) });
-    setState('ready', {
-      downloadProgress: 100,
-      downloadPath: destPath,
-      error: null,
-      artifactUrl: artifact.url,
-    });
+    await verified('downloaded');
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     appLog('update:download', 'error', `Download failed: ${msg}`);
@@ -1042,7 +1018,7 @@ interface ApplyOptions {
 
 async function prepareApply(updateStatus: UpdateStatus, logScope: string): Promise<ApplyContext> {
   if (updateStatus.availableVersion && updateStatus.releaseNotes) {
-    await writePendingReleaseNotes({
+    await pendingReleaseNotes.write({
       version: updateStatus.availableVersion,
       releaseNotes: updateStatus.releaseNotes,
     });
@@ -1060,7 +1036,7 @@ async function prepareApply(updateStatus: UpdateStatus, logScope: string): Promi
 
 async function recordSuccessfulApply(context: ApplyContext): Promise<boolean> {
   await clearPendingUpdateInfo();
-  return persistApplyAttempt({
+  return applyAttempt.write({
     version: context.version,
     artifactUrl: context.artifactUrl,
     attemptedAt: new Date().toISOString(),
@@ -1360,15 +1336,7 @@ async function applyReadyUpdate(updateStatus: UpdateStatus, options: ApplyUpdate
 
   // macOS and Windows stay `ready` until the restart commits: a remote approval's
   // checks, which run during beforeRestart, require the approved update to be ready.
-  const consumed: Partial<UpdateStatus> = process.platform === 'linux' ? {} : {
-    availableVersion: null,
-    releaseNotes: null,
-    releaseMessage: null,
-    downloadProgress: 0,
-    downloadPath: null,
-    error: null,
-    artifactUrl: null,
-  };
+  const consumed: Partial<UpdateStatus> = process.platform === 'linux' ? {} : NO_UPDATE;
   let consumedStatus = false;
   const consumeStatus = (): void => {
     if (consumedStatus || process.platform === 'linux') return;
@@ -1511,48 +1479,15 @@ interface PendingUpdateInfo {
   minSystemVersion?: string;
 }
 
-function pendingUpdateInfoPath(): string {
-  return path.join(app.getPath('userData'), 'pending-update-info.json');
-}
+const pendingUpdateInfo = updateRecord<PendingUpdateInfo>('pending-update-info.json', 'pending-update-info', 'update:restore', 'pending update info');
 
 export async function writePendingUpdateInfo(info: PendingUpdateInfo): Promise<void> {
-  try {
-    await fsp.writeFile(pendingUpdateInfoPath(), JSON.stringify(info), 'utf-8');
-  } catch (err) {
-    // Non-critical restore cache; failure is logged locally without blocking update readiness
-    appLog('update:restore', 'warn', 'Could not persist pending update info', {
-      meta: { op: 'pending-update-info-write' satisfies UpdaterFsOp, code: safeFsErrorCode(err) },
-    });
-    return;
-  }
   // A freshly written update supersedes an earlier rejection (republished, or the OS was upgraded).
-  await clearPendingUpdateRejection();
+  if (await pendingUpdateInfo.write(info)) await pendingUpdateRejection.clear();
 }
 
-export async function readPendingUpdateInfo(): Promise<PendingUpdateInfo | null> {
-  try {
-    const data = await fsp.readFile(pendingUpdateInfoPath(), 'utf-8');
-    return JSON.parse(data) as PendingUpdateInfo;
-  } catch {
-    return null;
-  }
-}
-
-/** False when the file may still be on disk. Never throws. */
-export async function clearPendingUpdateInfo(): Promise<boolean> {
-  try {
-    await fsp.unlink(pendingUpdateInfoPath());
-  } catch (err) {
-    // Best-effort restore cache cleanup; non-absence failures are logged locally
-    if (!isMissingFileError(err, true)) {
-      appLog('update:restore', 'warn', 'Could not remove pending update info', {
-        meta: { op: 'pending-update-info-unlink' satisfies UpdaterFsOp, code: safeFsErrorCode(err) },
-      });
-      return false;
-    }
-  }
-  return true;
-}
+export const readPendingUpdateInfo = pendingUpdateInfo.read;
+export const clearPendingUpdateInfo = pendingUpdateInfo.clear;
 
 // A tombstone for a pulled or unsupported update whose pending info could not be
 // removed (#5240). It is a separate file because the pending one may be locked.
@@ -1562,43 +1497,11 @@ interface PendingUpdateRejection {
   reason: 'pulled' | 'os_too_old';
 }
 
-function pendingUpdateRejectionPath(): string {
-  return path.join(app.getPath('userData'), 'pending-update-rejected.json');
-}
+const pendingUpdateRejection = updateRecord<PendingUpdateRejection>('pending-update-rejected.json', 'pending-update-rejection', 'update:restore', 'rejected update record');
 
 async function discardPendingUpdate(version: string | null, reason: PendingUpdateRejection['reason']): Promise<void> {
   if (await clearPendingUpdateInfo() || !version) return;
-  const rejection: PendingUpdateRejection = { version, reason };
-  try {
-    await fsp.writeFile(pendingUpdateRejectionPath(), JSON.stringify(rejection), 'utf-8');
-  } catch (err) {
-    // Nothing else can be persisted; failure is logged locally and the check continues
-    appLog('update:restore', 'warn', 'Could not record rejected pending update', {
-      meta: { op: 'pending-update-rejection-write' satisfies UpdaterFsOp, code: safeFsErrorCode(err) },
-    });
-  }
-}
-
-async function readPendingUpdateRejection(): Promise<PendingUpdateRejection | null> {
-  try {
-    const data = JSON.parse(await fsp.readFile(pendingUpdateRejectionPath(), 'utf-8')) as PendingUpdateRejection;
-    return data?.reason === 'pulled' || data?.reason === 'os_too_old' ? data : null;
-  } catch {
-    return null;
-  }
-}
-
-async function clearPendingUpdateRejection(): Promise<void> {
-  try {
-    await fsp.unlink(pendingUpdateRejectionPath());
-  } catch (err) {
-    // Best-effort tombstone cleanup; a leftover only delays a restore until the next check
-    if (!isMissingFileError(err, true)) {
-      appLog('update:restore', 'warn', 'Could not remove rejected update record', {
-        meta: { op: 'pending-update-rejection-unlink' satisfies UpdaterFsOp, code: safeFsErrorCode(err) },
-      });
-    }
-  }
+  await pendingUpdateRejection.write({ version, reason });
 }
 
 // ---------------------------------------------------------------------------
@@ -1611,89 +1514,20 @@ interface ApplyAttempt {
   attemptedAt: string;
 }
 
-function applyAttemptPath(): string {
-  return path.join(app.getPath('userData'), 'update-apply-attempt.json');
-}
+const applyAttempt = updateRecord<ApplyAttempt>('update-apply-attempt.json', 'apply-attempt', 'update:apply-detect', 'update apply attempt');
 
-async function persistApplyAttempt(attempt: ApplyAttempt): Promise<boolean> {
-  try {
-    await fsp.writeFile(applyAttemptPath(), JSON.stringify(attempt), 'utf-8');
-    return true;
-  } catch (err) {
-    // Non-critical apply-attempt marker; failure is logged locally and apply continues
-    appLog('update:apply-detect', 'warn', 'Could not persist update apply attempt', {
-      meta: { op: 'apply-attempt-write' satisfies UpdaterFsOp, code: safeFsErrorCode(err) },
-    });
-    return false;
-  }
-}
-
-export async function writeApplyAttempt(attempt: ApplyAttempt): Promise<void> {
-  await persistApplyAttempt(attempt);
-}
-
-export async function readApplyAttempt(): Promise<ApplyAttempt | null> {
-  try {
-    const data = await fsp.readFile(applyAttemptPath(), 'utf-8');
-    return JSON.parse(data) as ApplyAttempt;
-  } catch {
-    return null;
-  }
-}
-
-export async function clearApplyAttempt(): Promise<void> {
-  try {
-    await fsp.unlink(applyAttemptPath());
-  } catch (err) {
-    // Best-effort apply-attempt cleanup; non-absence failures are logged locally
-    if (!isMissingFileError(err, true)) {
-      appLog('update:apply-detect', 'warn', 'Could not remove update apply attempt', {
-        meta: { op: 'apply-attempt-unlink' satisfies UpdaterFsOp, code: safeFsErrorCode(err) },
-      });
-    }
-  }
-}
+export const readApplyAttempt = applyAttempt.read;
+export const writeApplyAttempt = async (attempt: ApplyAttempt): Promise<void> => { await applyAttempt.write(attempt); };
+export const clearApplyAttempt = async (): Promise<void> => { await applyAttempt.clear(); };
 
 // ---------------------------------------------------------------------------
 // Pending release notes (persisted across restarts for What's New dialog)
 // ---------------------------------------------------------------------------
 
-function pendingNotesPath(): string {
-  return path.join(app.getPath('userData'), 'pending-release-notes.json');
-}
+const pendingReleaseNotes = updateRecord<PendingReleaseNotes>('pending-release-notes.json', 'pending-release-notes', 'update:apply', 'pending release notes');
 
-async function writePendingReleaseNotes(notes: PendingReleaseNotes): Promise<void> {
-  try {
-    await fsp.writeFile(pendingNotesPath(), JSON.stringify(notes), 'utf-8');
-  } catch (err) {
-    // Non-critical What's New cache; failure is logged locally and never blocks apply
-    appLog('update:apply', 'warn', 'Could not persist pending release notes', {
-      meta: { op: 'pending-release-notes-write' satisfies UpdaterFsOp, code: safeFsErrorCode(err) },
-    });
-  }
-}
-
-export async function getPendingReleaseNotes(): Promise<PendingReleaseNotes | null> {
-  try {
-    const data = await fsp.readFile(pendingNotesPath(), 'utf-8');
-    return JSON.parse(data) as PendingReleaseNotes;
-  } catch {
-    return null;
-  }
-}
-
-export async function clearPendingReleaseNotes(): Promise<void> {
-  try {
-    await fsp.unlink(pendingNotesPath());
-  } catch (err) {
-    // Best-effort What's New cleanup; non-absence failures are logged locally so caller state updates continue
-    if (!isMissingFileError(err, true)) {
-      appLog('update:apply', 'warn', 'Could not remove pending release notes', {
-        meta: { op: 'pending-release-notes-unlink' satisfies UpdaterFsOp, code: safeFsErrorCode(err) },
-      });
-    }
-  }
-}
+export const getPendingReleaseNotes = pendingReleaseNotes.read;
+export const clearPendingReleaseNotes = async (): Promise<void> => { await pendingReleaseNotes.clear(); };
 
 // ---------------------------------------------------------------------------
 // Version history (for What's New settings page)
@@ -1899,12 +1733,12 @@ export async function startPeriodicChecks(): Promise<void> {
   // Restore ready state immediately if a pending update was downloaded in a
   // previous session and the file is still on disk.
   let pending = await readPendingUpdateInfo();
-  const rejection = pending && await readPendingUpdateRejection();
-  if (pending && rejection && rejection.version === pending.version) {
+  const rejection = pending && await pendingUpdateRejection.read();
+  if (pending && rejection && ['pulled', 'os_too_old'].includes(rejection.reason) && rejection.version === pending.version) {
     appLog('update:restore', 'warn', 'Not restoring a rejected pending update', {
       meta: { version: pending.version, reason: rejection.reason },
     });
-    if (await clearPendingUpdateInfo()) await clearPendingUpdateRejection();
+    if (await clearPendingUpdateInfo()) await pendingUpdateRejection.clear();
     pending = null;
   }
   // On Windows, Update.exe handles downloads so downloadPath is empty.
