@@ -23,7 +23,7 @@ import {
   _resetRegistryForTesting,
 } from './canvas-widget-registry';
 import { getBuiltinPlugins, CANVAS_SUB_PLUGIN_IDS } from './builtin';
-import { getBuiltinProjectPluginIds, activatePlugin } from './plugin-loader';
+import { getBuiltinProjectPluginIds, startPlugin } from './plugin-loader';
 import { CanvasViewComponent } from './builtin/canvas/CanvasView';
 import { CanvasContextMenu } from './builtin/canvas/CanvasContextMenu';
 import type { PluginCanvasView } from './builtin/canvas/canvas-types';
@@ -40,11 +40,11 @@ import type {
 } from '../../shared/plugin-types';
 import React from 'react';
 
-// Keep the real loader (getBuiltinProjectPluginIds below) but stub activation,
-// so the cascade-enable test observes which plugins the settings UI activates.
+// Keep the real loader (getBuiltinProjectPluginIds below) but stub starting,
+// so the cascade-enable test observes which plugins the settings UI starts.
 vi.mock('./plugin-loader', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./plugin-loader')>()),
-  activatePlugin: vi.fn(async () => {}),
+  startPlugin: vi.fn(async () => {}),
 }));
 
 // ── Helpers ─────────────────────────────────────────────────────────────
@@ -448,7 +448,7 @@ describe('PluginListSettings cascade-enable of canvas sub-plugins', () => {
   });
 
   beforeEach(() => {
-    vi.mocked(activatePlugin).mockClear();
+    vi.mocked(startPlugin).mockClear();
     usePluginStore.setState({
       plugins: {
         canvas: disabledBuiltin('canvas', 'Canvas'),
@@ -486,7 +486,7 @@ describe('PluginListSettings cascade-enable of canvas sub-plugins', () => {
       expect(CANVAS_SUB_PLUGIN_IDS.size).toBeGreaterThan(0);
       for (const subId of CANVAS_SUB_PLUGIN_IDS) {
         expect(appEnabled).toContain(subId);
-        expect(activatePlugin).toHaveBeenCalledWith(subId);
+        expect(startPlugin).toHaveBeenCalledWith(subId, {});
         expect(usePluginStore.getState().plugins[subId].status).toBe('registered');
       }
 
