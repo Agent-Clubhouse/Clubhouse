@@ -3571,6 +3571,27 @@ async function findProjectById(projectId: string) {
   return projects.find((p) => p.id === projectId);
 }
 
+/** The project a route names. When it isn't here the caller is told so, and there is none. */
+async function routeProject(ctx: AnnexRouteContext, projectId: string) {
+  const project = await findProjectById(projectId);
+  if (!project) sendJson(ctx.res, 404, { error: 'project_not_found' });
+  return project;
+}
+
+/** The group project a route names, as `routeProject`. */
+async function routeGroupProject(ctx: AnnexRouteContext, id: string) {
+  const project = await groupProjectRegistry.get(id);
+  if (!project) sendJson(ctx.res, 404, { error: 'group_project_not_found' });
+  return project;
+}
+
+/** Runs a route's work. What it throws is answered with the error's own message, or `fallback` without one. */
+async function answerFailure(ctx: AnnexRouteContext, fallback: string, work: () => Promise<void>, status = 500): Promise<void> {
+  try { await work(); } catch (err) { sendJson(ctx.res, status, { error: err instanceof Error ? err.message : fallback }); }
+}
+
+const queryOf = (ctx: AnnexRouteContext): URLSearchParams => new URL(ctx.req.url || '/', 'http://localhost').searchParams;
+
 const SAFE_ERROR_TOKEN = /^[A-Za-z0-9_.-]{1,64}$/;
 
 /** Bounded error metadata for telemetry-exempt catch logs: never message, stack, paths or content. */
@@ -4885,11 +4906,8 @@ async function handleProjectsRoute(ctx: AnnexRouteContext): Promise<void> {
 async function handleProjectAgentsRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   const authorized = readCallerOf(ctx).waiting;
   const projectId = decodeURIComponent(match[1]);
-  const project = await findProjectById(projectId);
-  if (!project) {
-    sendJson(ctx.res, 404, { error: 'project_not_found' });
-    return;
-  }
+  const project = await routeProject(ctx, projectId);
+  if (!project) return;
   const durables = (await agentConfig.listDurable(project.path)).filter((d) => !isDisposedAgent(d) && !d.controllerHelper);
   const policies = await catalogOrchestration(project.path, durables);
   sendConditionalJson(ctx, authorized, durables.map((d) => mapDurableAgent(d, projectId, policies, project.path)));
@@ -5009,36 +5027,18 @@ async function handleAgentBufferRoute(ctx: AnnexRouteContext, match: RegExpMatch
 }
 
 async function handleGroupProjectPatchRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  if (ctx.url.includes('/bulletin/')) return;
-  if (ctx.method !== 'PATCH') return;
   if (ctx.requireMtls()) return;
   const gpId = decodeURIComponent(match[1]);
-  const project = await groupProjectRegistry.get(gpId);
-  if (!project) {
-    sendJson(ctx.res, 404, { error: 'group_project_not_found' });
-    return;
-  }
-  readJsonBody(ctx, async (body) => {
-    const fields: Record<string, unknown> = {};
-    if (body.name !== undefined) fields.name = body.name;
-    if (body.description !== undefined) fields.description = body.description;
-    if (body.instructions !== undefined) fields.instructions = body.instructions;
-    if (body.metadata !== undefined) fields.metadata = body.metadata;
-    if (Object.keys(fields).length === 0) {
-      sendJson(ctx.res, 400, { error: 'no_fields_to_update' });
-      return;
-    }
-    try {
-      const updated = await groupProjectHost.update(gpId, fields as any, { author: { label: 'user' } });
-      if (!updated) {
-        sendJson(ctx.res, 404, { error: 'group_project_not_found' });
-        return;
-      }
+  if (!await routeGroupProject(ctx, gpId)) return;
+  readJsonBody(ctx, async ({ name, description, instructions, metadata }) => {
+    const fields = Object.fromEntries(Object.entries({ name, description, instructions, metadata }).filter(([, value]) => value !== undefined));
+    if (Object.keys(fields).length === 0) { sendJson(ctx.res, 400, { error: 'no_fields_to_update' }); return; }
+    await answerFailure(ctx, 'update_failed', async () => {
+      const updated = await groupProjectHost.update(gpId, fields, { author: { label: 'user' } });
+      if (!updated) { sendJson(ctx.res, 404, { error: 'group_project_not_found' }); return; }
       annexEventBus.emitGroupProjectChanged('updated', updated);
       sendJson(ctx.res, 200, updated);
-    } catch (err) {
-      sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'update_failed' });
-    }
+    });
   });
 }
 
@@ -5046,19 +5046,12 @@ async function handleGroupProjectBulletinProtectionRoute(ctx: AnnexRouteContext,
   if (ctx.requireMtls()) return;
   const gpId = decodeURIComponent(match[1]);
   const topic = decodeURIComponent(match[2]);
-  readJsonBody(ctx, async (body) => {
-    const isProtected = body.isProtected as boolean;
-    if (typeof isProtected !== 'boolean') {
-      sendJson(ctx.res, 400, { error: 'isProtected (boolean) is required' });
-      return;
-    }
-    try {
+  readJsonBody(ctx, async ({ isProtected }) => {
+    if (typeof isProtected !== 'boolean') { sendJson(ctx.res, 400, { error: 'isProtected (boolean) is required' }); return; }
+    await answerFailure(ctx, 'protection_failed', async () => {
       await groupProjectHost.setTopicProtected(gpId, topic, isProtected, { author: { label: 'user' } });
-    } catch (err) {
-      sendJson(ctx.res, 400, { error: err instanceof Error ? err.message : 'protection_failed' });
-      return;
-    }
-    sendJson(ctx.res, 200, { ok: true });
+      sendJson(ctx.res, 200, { ok: true });
+    }, 400);
   });
 }
 
@@ -5701,53 +5694,37 @@ async function handleProjectFileOperationRoute(ctx: AnnexRouteContext, match: Re
   }
 }
 
+/** A path inside the project's folder. One that leads out of it is refused, and there is none. */
+function pathInProject(ctx: AnnexRouteContext, project: { path: string }, relPath: string): string | undefined {
+  const root = path.resolve(project.path), fullPath = path.resolve(root, relPath);
+  if (fullPath === root || fullPath.startsWith(root + path.sep)) return fullPath;
+  sendJson(ctx.res, 403, { error: 'path_traversal' });
+  return undefined;
+}
+
 async function handleProjectFilesTreeRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  const projectId = decodeURIComponent(match[1]);
-  const project = await findProjectById(projectId);
-  if (!project) {
-    sendJson(ctx.res, 404, { error: 'project_not_found' });
-    return;
-  }
-  const url = new URL(ctx.req.url || '/', 'http://localhost');
-  const relPath = url.searchParams.get('path') || '.';
-  const depth = parseInt(url.searchParams.get('depth') || '2', 10);
-  const includeHidden = url.searchParams.get('includeHidden') === 'true';
-  const resolvedProject = path.resolve(project.path);
-  const fullPath = relPath === '.' ? resolvedProject : path.resolve(resolvedProject, relPath);
-  if (fullPath !== resolvedProject && !fullPath.startsWith(resolvedProject + path.sep)) {
-    sendJson(ctx.res, 403, { error: 'path_traversal' });
-    return;
-  }
-  try {
+  const project = await routeProject(ctx, decodeURIComponent(match[1]));
+  if (!project) return;
+  const query = queryOf(ctx);
+  const depth = parseInt(query.get('depth') || '2', 10);
+  const fullPath = pathInProject(ctx, project, query.get('path') || '.');
+  if (!fullPath) return;
+  await answerFailure(ctx, 'read_tree_failed', async () => {
     if (ctx.requireMtls()) return;
     await assertAllowedPath(fullPath);
-    const tree = await fileService.readTree(fullPath, { depth: Math.min(20, Math.max(0, depth || 2)), includeHidden });
+    const tree = await fileService.readTree(fullPath, { depth: Math.min(20, Math.max(0, depth || 2)), includeHidden: query.get('includeHidden') === 'true' });
     if (ctx.requireMtls()) return;
     sendJson(ctx.res, 200, tree, ctx.req);
-  } catch (err) {
-    sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'read_tree_failed' });
-  }
+  });
 }
 
 async function handleProjectFilesReadRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  const projectId = decodeURIComponent(match[1]);
-  const project = await findProjectById(projectId);
-  if (!project) {
-    sendJson(ctx.res, 404, { error: 'project_not_found' });
-    return;
-  }
-  const url = new URL(ctx.req.url || '/', 'http://localhost');
-  const relPath = url.searchParams.get('path');
-  if (!relPath) {
-    sendJson(ctx.res, 400, { error: 'path_required' });
-    return;
-  }
-  const resolvedProject = path.resolve(project.path);
-  const fullPath = path.resolve(resolvedProject, relPath);
-  if (fullPath !== resolvedProject && !fullPath.startsWith(resolvedProject + path.sep)) {
-    sendJson(ctx.res, 403, { error: 'path_traversal' });
-    return;
-  }
+  const project = await routeProject(ctx, decodeURIComponent(match[1]));
+  if (!project) return;
+  const relPath = queryOf(ctx).get('path');
+  if (!relPath) { sendJson(ctx.res, 400, { error: 'path_required' }); return; }
+  const fullPath = pathInProject(ctx, project, relPath);
+  if (!fullPath) return;
   try {
     if (ctx.principal?.via === 'reverse' && (!reverseRequestLive(ctx.req) || ctx.requireMtls())) return;
     if (ctx.requireMtls()) return;
@@ -5761,12 +5738,8 @@ async function handleProjectFilesReadRoute(ctx: AnnexRouteContext, match: RegExp
     });
     ctx.res.end(content);
   } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT') {
-      sendJson(ctx.res, 404, { error: 'file_not_found' });
-    } else {
-      sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'read_failed' });
-    }
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') sendJson(ctx.res, 404, { error: 'file_not_found' });
+    else sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'read_failed' });
   }
 }
 
@@ -5808,7 +5781,7 @@ async function selectedGitCwd(
   refuse?: (status: number, body: unknown) => void,
   worktreeDeps?: WorktreeConfinementDeps,
 ): Promise<string | null> {
-  const qs = new URL(ctx.req.url || '/', 'http://localhost').searchParams;
+  const qs = queryOf(ctx);
   const selection: GitTargetSelection = body ?? {
     agentId: qs.get('agentId') ?? undefined,
     expectedWorktreePath: qs.get('expectedWorktreePath') ?? undefined,
@@ -5857,7 +5830,7 @@ async function handleGitReadRoute(ctx: AnnexRouteContext, match: RegExpMatchArra
   const pairing = captureRoutePairing(ctx);
   const target = await gitReadTarget(ctx, match[1], pairing);
   if (!target) return;
-  const query = new URL(ctx.req.url || '/', 'http://localhost').searchParams;
+  const query = queryOf(ctx);
   sendGitRead(ctx, await readGitByName(match[2] as GitReadName, { cwd: target.cwd, projectPath: target.project.path, query }, logGitReadFailure), pairing);
 }
 
@@ -5877,7 +5850,7 @@ async function handleGitListWorktreesRoute(ctx: AnnexRouteContext, match: RegExp
     sendJson(ctx.res, 403, { error: 'peer_role_not_allowed' });
     return;
   }
-  const query = new URL(ctx.req.url || '/', 'http://localhost').searchParams;
+  const query = queryOf(ctx);
   if ([...query.keys()].some((key) => !GIT_LIST_WORKTREES_QUERY_KEYS.has(key))) {
     sendJson(ctx.res, 400, { error: 'invalid_query' });
     return;
@@ -6085,7 +6058,7 @@ async function handleSessionListRoute(ctx: AnnexRouteContext, match: RegExpMatch
   ctx.res.setHeader('Cache-Control', 'no-store');
   try {
     const agentId = decodeURIComponent(match[1]);
-    const query = new URL(ctx.req.url || '/', 'http://localhost').searchParams;
+    const query = queryOf(ctx);
     const projectId = query.get('projectId');
     if (!projectId) throw new AgentSessionResumeError('projectId_required', 'A project is required.', 400);
     const current = sessionRequestAuthority(ctx);
@@ -6120,71 +6093,47 @@ async function handleSessionResumeRoute(ctx: AnnexRouteContext, match: RegExpMat
   } catch (error) { sessionRequestFailure(ctx, error); }
 }
 
-async function handleSessionTranscriptRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  const agentId = decodeURIComponent(match[1]);
-  const sessionId = decodeURIComponent(match[2]);
-  if (await refusedAsDispatcherHelper(ctx.res, agentId, { sessionId }, ctx)) return;
-  if (refuseIfTerminalReadRevoked(ctx)) return;
-  const url = new URL(ctx.req.url || '/', 'http://localhost');
-  const projectId = url.searchParams.get('projectId');
-  const orchestrator = url.searchParams.get('orchestrator') || undefined;
-  const offset = parseInt(url.searchParams.get('offset') || '0', 10);
-  const limit = parseInt(url.searchParams.get('limit') || '100', 10);
-  if (!projectId) { sendJson(ctx.res, 400, { error: 'projectId_required' }); return; }
-  let project: Project | undefined;
-  try {
-    project = dispatcherFolderProject(projectId) ?? await findProjectById(projectId);
+/** A route that reads one of an agent's sessions: null when its CLI keeps none, or there is nothing to read. */
+function sessionReadRoute(
+  fallback: string, limits: [] | [{ maxBytes: number }],
+  answer: (ctx: AnnexRouteContext, events: ReturnType<typeof normalizeSessionEvents>, query: URLSearchParams, providerId: string) => void,
+) {
+  return async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    const agentId = decodeURIComponent(match[1]);
+    const sessionId = decodeURIComponent(match[2]);
+    if (await refusedAsDispatcherHelper(ctx.res, agentId, { sessionId }, ctx)) return;
     if (refuseIfTerminalReadRevoked(ctx)) return;
-    if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
-    const config = await agentConfig.getDurableConfig(project.path, agentId);
-    if (refuseIfTerminalReadRevoked(ctx)) return;
-    const provider = await resolveOrchestrator(project.path, orchestrator || config?.orchestrator);
-    if (refuseIfTerminalReadRevoked(ctx)) return;
-    if (!isSessionCapable(provider)) { sendJson(ctx.res, 200, null); return; }
-    const cwd = config?.worktreePath || project.path;
-    const rawEvents = await provider.readSessionTranscript(sessionId, cwd);
-    if (refuseIfTerminalReadRevoked(ctx)) return;
-    if (!rawEvents) { sendJson(ctx.res, 200, null); return; }
-    const events = normalizeSessionEvents(rawEvents);
-    sendJson(ctx.res, 200, paginateEvents(events, offset, limit), ctx.req);
-  } catch (err) {
-    if (refuseIfTerminalReadRevoked(ctx)) return;
-    if (!project) throw err;
-    sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'read_transcript_failed' });
-  }
+    const query = queryOf(ctx);
+    const projectId = query.get('projectId');
+    if (!projectId) { sendJson(ctx.res, 400, { error: 'projectId_required' }); return; }
+    let project: Project | undefined;
+    try {
+      project = dispatcherFolderProject(projectId) ?? await findProjectById(projectId);
+      if (refuseIfTerminalReadRevoked(ctx)) return;
+      if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
+      const config = await agentConfig.getDurableConfig(project.path, agentId);
+      if (refuseIfTerminalReadRevoked(ctx)) return;
+      const provider = await resolveOrchestrator(project.path, query.get('orchestrator') || config?.orchestrator);
+      if (refuseIfTerminalReadRevoked(ctx)) return;
+      if (!isSessionCapable(provider)) { sendJson(ctx.res, 200, null); return; }
+      const rawEvents = await provider.readSessionTranscript(sessionId, config?.worktreePath || project.path, ...limits);
+      if (refuseIfTerminalReadRevoked(ctx)) return;
+      if (!rawEvents) { sendJson(ctx.res, 200, null); return; }
+      answer(ctx, normalizeSessionEvents(rawEvents), query, provider.id);
+    } catch (err) {
+      if (refuseIfTerminalReadRevoked(ctx)) return;
+      if (!project) throw err;
+      sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : fallback });
+    }
+  };
 }
-
-async function handleSessionSummaryRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  const agentId = decodeURIComponent(match[1]);
-  const sessionId = decodeURIComponent(match[2]);
-  if (await refusedAsDispatcherHelper(ctx.res, agentId, { sessionId }, ctx)) return;
-  if (refuseIfTerminalReadRevoked(ctx)) return;
-  const url = new URL(ctx.req.url || '/', 'http://localhost');
-  const projectId = url.searchParams.get('projectId');
-  const orchestrator = url.searchParams.get('orchestrator') || undefined;
-  if (!projectId) { sendJson(ctx.res, 400, { error: 'projectId_required' }); return; }
-  let project: Project | undefined;
-  try {
-    project = dispatcherFolderProject(projectId) ?? await findProjectById(projectId);
-    if (refuseIfTerminalReadRevoked(ctx)) return;
-    if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
-    const config = await agentConfig.getDurableConfig(project.path, agentId);
-    if (refuseIfTerminalReadRevoked(ctx)) return;
-    const provider = await resolveOrchestrator(project.path, orchestrator || config?.orchestrator);
-    if (refuseIfTerminalReadRevoked(ctx)) return;
-    if (!isSessionCapable(provider)) { sendJson(ctx.res, 200, null); return; }
-    const cwd = config?.worktreePath || project.path;
-    const rawEvents = await provider.readSessionTranscript(sessionId, cwd, { maxBytes: SUMMARY_TRANSCRIPT_MAX_BYTES });
-    if (refuseIfTerminalReadRevoked(ctx)) return;
-    if (!rawEvents) { sendJson(ctx.res, 200, null); return; }
-    const events = normalizeSessionEvents(rawEvents);
-    sendJson(ctx.res, 200, buildSessionSummary(events, provider.id));
-  } catch (err) {
-    if (refuseIfTerminalReadRevoked(ctx)) return;
-    if (!project) throw err;
-    sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'get_summary_failed' });
-  }
-}
+const handleSessionTranscriptRoute = sessionReadRoute('read_transcript_failed', [], (ctx, events, query) => {
+  const [offset, limit] = [query.get('offset') || '0', query.get('limit') || '100'].map((value) => parseInt(value, 10));
+  sendJson(ctx.res, 200, paginateEvents(events, offset, limit), ctx.req);
+});
+const handleSessionSummaryRoute = sessionReadRoute('get_summary_failed', [{ maxBytes: SUMMARY_TRANSCRIPT_MAX_BYTES }], (ctx, events, _query, providerId) => {
+  sendJson(ctx.res, 200, buildSessionSummary(events, providerId));
+});
 
 function incompleteInstallationPrompt(request: permissionQueue.PendingPermission): boolean {
   return !!boundToolInput(request.toolInput).toolInputTruncated
@@ -6296,23 +6245,16 @@ async function handlePermissionResponseRoute(ctx: AnnexRouteContext, match: RegE
 
 async function handleDurableCreationRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.requireMtls()) return;
-  const projectId = decodeURIComponent(match[1]);
-  const project = await findProjectById(projectId);
-  if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
+  const project = await routeProject(ctx, decodeURIComponent(match[1]));
+  if (!project) return;
   readJsonBody(ctx, async (body) => {
     const name = body.name as string;
     const color = body.color as string;
-    if (!name || !color) {
-      sendJson(ctx.res, 400, { error: 'name and color are required' });
-      return;
-    }
+    if (!name || !color) { sendJson(ctx.res, 400, { error: 'name and color are required' }); return; }
     // The name becomes a folder and a git branch on this machine (#2221).
     const nameProblem = body.useWorktree !== false ? validateAgentGitName(name, 'folder') : null;
-    if (nameProblem) {
-      sendJson(ctx.res, 400, { error: 'invalid_name', message: nameProblem });
-      return;
-    }
-    try {
+    if (nameProblem) { sendJson(ctx.res, 400, { error: 'invalid_name', message: nameProblem }); return; }
+    await answerFailure(ctx, 'create_failed', async () => {
       const config = await agentConfig.createDurable(
         project.path,
         name,
@@ -6327,9 +6269,7 @@ async function handleDurableCreationRoute(ctx: AnnexRouteContext, match: RegExpM
       // Another computer's create never copies this project's legacy agent defaults (#3245); say when it has some.
       const legacy = await legacyDefaultsNotCopied(project.path);
       sendJson(ctx.res, 201, legacy ? { ...config, legacyDefaults: legacy } : config);
-    } catch (err) {
-      sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'create_failed' });
-    }
+    });
   });
 }
 
@@ -6390,16 +6330,10 @@ async function handleDurableDeleteRoute(ctx: AnnexRouteContext, match: RegExpMat
 }
 
 async function handleWorktreeStatusRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  const projectId = decodeURIComponent(match[1]);
   const agentId = decodeURIComponent(match[2]);
-  const project = await findProjectById(projectId);
-  if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
-  try {
-    const status = await agentConfig.getWorktreeStatus(project.path, agentId);
-    sendJson(ctx.res, 200, status);
-  } catch (err) {
-    sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'status_failed' });
-  }
+  const project = await routeProject(ctx, decodeURIComponent(match[1]));
+  if (!project) return;
+  await answerFailure(ctx, 'status_failed', async () => sendJson(ctx.res, 200, await agentConfig.getWorktreeStatus(project.path, agentId)));
 }
 
 const parityRoutes = createParityRoutes<AnnexRouteContext>({
@@ -7390,13 +7324,9 @@ const handleGroupProjectOwnGrantRoute = groupParityWriteRoute(
 );
 
 async function handleGroupProjectGetRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  if (ctx.url.includes('/bulletin/')) return;
   const gpId = decodeURIComponent(match[1]);
-  const project = await groupProjectRegistry.get(gpId);
-  if (!project) {
-    sendJson(ctx.res, 404, { error: 'group_project_not_found' });
-    return;
-  }
+  const project = await routeGroupProject(ctx, gpId);
+  if (!project) return;
   let members: Array<{ agentId: string; agentName: string; status: string }> = [];
   try {
     const allBindings = bindingManager.getAllBindings();
@@ -7413,15 +7343,11 @@ async function handleGroupProjectGetRoute(ctx: AnnexRouteContext, match: RegExpM
 
 async function handleGroupProjectDigestRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   const gpId = decodeURIComponent(match[1]);
-  const project = await groupProjectRegistry.get(gpId);
-  if (!project) {
-    sendJson(ctx.res, 404, { error: 'group_project_not_found' });
-    return;
-  }
-  const url = new URL(ctx.req.url || '/', 'http://localhost');
+  if (!await routeGroupProject(ctx, gpId)) return;
+  const query = queryOf(ctx);
   let since: DigestSince | undefined;
   try {
-    since = decodeDigestSince(url.searchParams.get('since'), url.searchParams.get(SINCE_CHANNELS_PARAM));
+    since = decodeDigestSince(query.get('since'), query.get(SINCE_CHANNELS_PARAM));
   } catch (err) {
     appLog('core:annex-server', 'warn', 'Rejected bulletin digest request with invalid since', {
       meta: { gpId, error: err instanceof Error ? err.message : String(err) },
@@ -7429,67 +7355,37 @@ async function handleGroupProjectDigestRoute(ctx: AnnexRouteContext, match: RegE
     sendJson(ctx.res, 400, { error: 'invalid_since' });
     return;
   }
-  const digest = await groupProjectHost.readDigest(gpId, since);
-  sendJson(ctx.res, 200, digest, ctx.req);
+  sendJson(ctx.res, 200, await groupProjectHost.readDigest(gpId, since), ctx.req);
 }
 
-async function handleGroupProjectTopicRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+/** Messages of one topic, or of all of them when the route names none. */
+async function handleGroupProjectMessagesRoute(ctx: AnnexRouteContext, match: RegExpMatchArray, allTopics: boolean): Promise<void> {
   const gpId = decodeURIComponent(match[1]);
-  const topic = decodeURIComponent(match[2]);
-  const project = await groupProjectRegistry.get(gpId);
-  if (!project) {
-    sendJson(ctx.res, 404, { error: 'group_project_not_found' });
-    return;
-  }
-  const url = new URL(ctx.req.url || '/', 'http://localhost');
-  const since = url.searchParams.get('since') || undefined;
-  const limit = url.searchParams.get('limit') ? parseInt(url.searchParams.get('limit')!, 10) : undefined;
-  const messages = await groupProjectHost.readTopic(gpId, topic, since, limit);
-  sendJson(ctx.res, 200, messages, ctx.req);
-}
-
-async function handleGroupProjectAllMessagesRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  const gpId = decodeURIComponent(match[1]);
-  const project = await groupProjectRegistry.get(gpId);
-  if (!project) {
-    sendJson(ctx.res, 404, { error: 'group_project_not_found' });
-    return;
-  }
-  const url = new URL(ctx.req.url || '/', 'http://localhost');
-  const since = url.searchParams.get('since') || undefined;
-  const limit = url.searchParams.get('limit') ? parseInt(url.searchParams.get('limit')!, 10) : undefined;
-  const messages = await groupProjectHost.readAll(gpId, since, limit);
-  sendJson(ctx.res, 200, messages, ctx.req);
+  const topic = allTopics ? undefined : decodeURIComponent(match[2]);
+  if (!await routeGroupProject(ctx, gpId)) return;
+  const query = queryOf(ctx);
+  const since = query.get('since') || undefined;
+  const limit = query.get('limit') ? parseInt(query.get('limit')!, 10) : undefined;
+  sendJson(ctx.res, 200, topic === undefined
+    ? await groupProjectHost.readAll(gpId, since, limit) : await groupProjectHost.readTopic(gpId, topic, since, limit), ctx.req);
 }
 
 async function handleGroupProjectPostMessageRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.requireMtls()) return;
   const gpId = decodeURIComponent(match[1]);
-  const project = await groupProjectRegistry.get(gpId);
-  if (!project) {
-    sendJson(ctx.res, 404, { error: 'group_project_not_found' });
-    return;
-  }
+  if (!await routeGroupProject(ctx, gpId)) return;
   readJsonBody(ctx, async (body) => {
     const sender = body.sender as string;
     const topic = body.topic as string;
     const msgBody = body.body as string;
-    if (!sender || !topic || !msgBody) {
-      sendJson(ctx.res, 400, { error: 'sender, topic, and body are required' });
-      return;
-    }
-    if (topic === 'system') {
-      sendJson(ctx.res, 400, { error: 'system topic is reserved' });
-      return;
-    }
-    try {
+    if (!sender || !topic || !msgBody) { sendJson(ctx.res, 400, { error: 'sender, topic, and body are required' }); return; }
+    if (topic === 'system') { sendJson(ctx.res, 400, { error: 'system topic is reserved' }); return; }
+    await answerFailure(ctx, 'post_failed', async () => {
       // A phone or controller posts for the person (#3363's author).
       const message = await groupProjectHost.post(gpId, sender, topic, msgBody, { author: { label: 'user' } });
       if (!message.pending) annexEventBus.emitBulletinMessage(gpId, message);
       sendJson(ctx.res, 201, message);
-    } catch (err) {
-      sendJson(ctx.res, 400, { error: err instanceof Error ? err.message : 'post_failed' });
-    }
+    }, 400);
   });
 }
 
@@ -7628,16 +7524,10 @@ async function handleGroupProjectInjectRoute(ctx: AnnexRouteContext): Promise<vo
   readJsonBody(ctx, async (body) => {
     const agentId = body.agentId as string;
     const message = body.message as string;
-    if (!agentId || !message) {
-      sendJson(ctx.res, 400, { error: 'agentId and message are required' });
-      return;
-    }
+    if (!agentId || !message) { sendJson(ctx.res, 400, { error: 'agentId and message are required' }); return; }
     const reg = agentRegistry.get(agentId);
-    if (!reg) {
-      sendJson(ctx.res, 404, { error: 'agent_not_found' });
-      return;
-    }
-    try {
+    if (!reg) { sendJson(ctx.res, 404, { error: 'agent_not_found' }); return; }
+    await answerFailure(ctx, 'inject_failed', async () => {
       const runtime = getAgentRuntime(agentId);
       if (runtime?.kind === 'pty') {
         const timing = getProvider(reg.orchestrator)?.getPasteSubmitTiming() ?? { initialDelayMs: 350, retryDelayMs: 300, finalCheckDelayMs: 250, chunkSize: 512, chunkDelayMs: 30 };
@@ -7648,62 +7538,30 @@ async function handleGroupProjectInjectRoute(ctx: AnnexRouteContext): Promise<vo
         }, () => new Error(`Chat session for ${agentId} is not running`));
       }
       sendJson(ctx.res, 200, { ok: true });
-    } catch (err) {
-      sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'inject_failed' });
-    }
+    });
   });
 }
 
-async function handleGroupProjectDeleteMessageRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+/** Deletes one message, or the whole topic when the route names no message. */
+async function handleGroupProjectDeleteRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.requireMtls()) return;
-  const gpId = decodeURIComponent(match[1]);
-  const topic = decodeURIComponent(match[2]);
-  const msgId = decodeURIComponent(match[3]);
-  try {
-    const deleted = await groupProjectHost.deleteMessage(gpId, topic, msgId, { author: { label: 'user' } });
-    sendJson(ctx.res, 200, { deleted });
-  } catch (err) {
-    sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'delete_failed' });
-  }
+  const [gpId, topic, msgId] = match.slice(1).map((part) => decodeURIComponent(part));
+  const by = { author: { label: 'user' } } as const;
+  await answerFailure(ctx, 'delete_failed', async () => sendJson(ctx.res, 200, {
+    deleted: msgId === undefined ? await groupProjectHost.deleteTopic(gpId, topic, by) : await groupProjectHost.deleteMessage(gpId, topic, msgId, by),
+  }));
 }
 
-async function handleGroupProjectDeleteTopicRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  if (ctx.requireMtls()) return;
-  const gpId = decodeURIComponent(match[1]);
-  const topic = decodeURIComponent(match[2]);
-  try {
-    const deleted = await groupProjectHost.deleteTopic(gpId, topic, { author: { label: 'user' } });
-    sendJson(ctx.res, 200, { deleted });
-  } catch (err) {
-    sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'delete_failed' });
-  }
-}
-
-async function handleAgentIconRoute(ctx: AnnexRouteContext): Promise<void> {
-  const handled = await handleIconRequest(ctx.req, ctx.res, ctx.req.url || '/');
-  if (handled) return;
-  sendJson(ctx.res, 404, { error: 'icon_not_found' });
-}
-
-async function handleProjectIconRoute(ctx: AnnexRouteContext): Promise<void> {
-  const handled = await handleIconRequest(ctx.req, ctx.res, ctx.req.url || '/');
-  if (handled) return;
-  sendJson(ctx.res, 404, { error: 'icon_not_found' });
+async function handleIconRoute(ctx: AnnexRouteContext): Promise<void> {
+  if (!await handleIconRequest(ctx.req, ctx.res, ctx.req.url || '/')) sendJson(ctx.res, 404, { error: 'icon_not_found' });
 }
 
 /** What a snapshot left out for size: one project's canvases, or the app's. Sent one at a time, so each stays small. */
 async function handleMobileCanvasRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  if (!match[1]) {
-    sendJson(ctx.res, 200, { state: await readCanvasState() }, ctx.req);
-    return;
-  }
+  if (!match[1]) { sendJson(ctx.res, 200, { state: await readCanvasState() }, ctx.req); return; }
   const projectId = decodeURIComponent(match[1]);
-  const project = (await projectStore.list()).find((p) => p.id === projectId);
-  if (!project) {
-    sendJson(ctx.res, 404, { error: 'project_not_found' });
-    return;
-  }
-  sendJson(ctx.res, 200, { projectId, state: await readCanvasState(project.path) }, ctx.req);
+  const project = await routeProject(ctx, projectId);
+  if (project) sendJson(ctx.res, 200, { projectId, state: await readCanvasState(project.path) }, ctx.req);
 }
 
 // ---------------------------------------------------------------------------
@@ -10709,21 +10567,21 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/own-grants$/, handler: handleGroupProjectOwnGrantRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+?)(\?.*)?$/, handler: handleGroupProjectGetRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/digest(\?.*)?$/, handler: handleGroupProjectDigestRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/topics\/([^/?]+)(\?.*)?$/, handler: handleGroupProjectTopicRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/messages(\?.*)?$/, handler: handleGroupProjectAllMessagesRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/topics\/([^/?]+)(\?.*)?$/, handler: (ctx, match) => handleGroupProjectMessagesRoute(ctx, match, false) },
+  { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/messages(\?.*)?$/, handler: (ctx, match) => handleGroupProjectMessagesRoute(ctx, match, true) },
   { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/messages$/, handler: handleGroupProjectPostMessageRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/roles\/operations\/([^/?]+)$/, handler: Object.assign(handleGroupProjectRolesRoute, { privateRead: true as const }) },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/roles$/, handler: Object.assign(handleGroupProjectRolesRoute, { privateRead: true as const }) },
   { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/polling$/, handler: handleGroupProjectPollingRoute },
   { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/shoulder-tap$/, handler: handleGroupProjectShoulderTapRoute },
   { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/roles$/, handler: Object.assign(handleGroupProjectRolesRoute, { privateRead: true as const }) },
-  { method: 'DELETE', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/topics\/([^/]+)\/messages\/([^/]+)$/, handler: handleGroupProjectDeleteMessageRoute },
-  { method: 'DELETE', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/topics\/([^/?]+)$/, handler: handleGroupProjectDeleteTopicRoute },
+  { method: 'DELETE', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/topics\/([^/]+)\/messages\/([^/]+)$/, handler: handleGroupProjectDeleteRoute },
+  { method: 'DELETE', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/topics\/([^/?]+)$/, handler: handleGroupProjectDeleteRoute },
   { method: 'PATCH', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/topics\/([^/]+)\/protection$/, handler: handleGroupProjectBulletinProtectionRoute },
   { method: 'POST', pattern: /^\/api\/v1\/inject-message$/, handler: handleGroupProjectInjectRoute },
   { method: 'PATCH', pattern: /^\/api\/v1\/group-projects\/([^/]+?)$/, handler: handleGroupProjectPatchRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/icons\/agent\/([^/?]+)(\?.*)?$/, handler: handleAgentIconRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/icons\/project\/([^/?]+)(\?.*)?$/, handler: handleProjectIconRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/icons\/agent\/([^/?]+)(\?.*)?$/, handler: handleIconRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/icons\/project\/([^/?]+)(\?.*)?$/, handler: handleIconRoute },
   { method: 'POST', pattern: /^\/api\/v1\/terminals\/([^/?]+)\/file-drops$/, handler: handleTerminalFileDropRoute },
   { method: 'POST', pattern: /^\/api\/v1\/terminal-file-drops\/([^/?]+)\/chunks$/, handler: handleTerminalFileDropRoute },
   { method: 'POST', pattern: /^\/api\/v1\/terminal-file-drops\/([^/?]+)\/commit$/, handler: handleTerminalFileDropRoute },
@@ -13777,34 +13635,22 @@ export const _testing = {
 async function handleGroupProjectShoulderTapRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.requireMtls()) return;
   const gpId = decodeURIComponent(match[1]);
-  const project = await groupProjectRegistry.get(gpId);
-  if (!project) {
-    sendJson(ctx.res, 404, { error: 'group_project_not_found' });
-    return;
-  }
+  const project = await routeGroupProject(ctx, gpId);
+  if (!project) return;
   readJsonBody(ctx, async (body) => {
     const sender = (body.sender as string) || 'remote';
     const targetAgentId = (body.targetAgentId as string) || null;
     const message = body.message as string;
-    if (!message) {
-      sendJson(ctx.res, 400, { error: 'message is required' });
-      return;
-    }
-    try {
+    if (!message) { sendJson(ctx.res, 400, { error: 'message is required' }); return; }
+    await answerFailure(ctx, 'shoulder_tap_failed', async () => {
       // Deprecated route retained for older phones and supported plugin APIs.
       // Direct messages are durable inbox posts; announcements live in general.
       // Same person author as bulletin posts; OTHER_DESKTOP also rejects agent-driven plugin calls.
       const posted = await postLegacyGroupMessage(groupProjectHost, project, sender, targetAgentId, message, { label: 'user' });
-      if (!posted) {
-        sendJson(ctx.res, 404, { error: 'group_project_member_not_found' });
-        return;
-      }
+      if (!posted) { sendJson(ctx.res, 404, { error: 'group_project_member_not_found' }); return; }
       if (!posted.pending) annexEventBus.emitBulletinMessage(gpId, posted);
-      const result = { taskId: posted.id, delivered: [] as string[], failed: [] as string[], message: posted, deprecated: true };
-      sendJson(ctx.res, 200, result);
-    } catch (err) {
-      sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'shoulder_tap_failed' });
-    }
+      sendJson(ctx.res, 200, { taskId: posted.id, delivered: [], failed: [], message: posted, deprecated: true });
+    });
   });
 }
 
@@ -13812,22 +13658,11 @@ async function handleGroupProjectPollingRoute(ctx: AnnexRouteContext, match: Reg
   if (ctx.requireMtls()) return;
   const gpId = decodeURIComponent(match[1]);
   readJsonBody(ctx, async (body) => {
-    const enabled = body.enabled;
-    if (typeof enabled !== 'boolean') {
-      sendJson(ctx.res, 400, { error: 'enabled (boolean) is required' });
-      return;
-    }
-    try {
+    if (typeof body.enabled !== 'boolean') { sendJson(ctx.res, 400, { error: 'enabled (boolean) is required' }); return; }
+    await answerFailure(ctx, 'set_polling_failed', async () => {
       // Deprecated compatibility route: no caller can restart a polling loop.
-      const project = await groupProjectHost.get(gpId);
-      const result = project ? { pollingEnabled: false, mode: 'notices', members: await groupProjectHost.resolveMembers(gpId), deprecated: true } : null;
-      if (!result) {
-        sendJson(ctx.res, 404, { error: 'group_project_not_found' });
-        return;
-      }
-      sendJson(ctx.res, 200, result);
-    } catch (err) {
-      sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'set_polling_failed' });
-    }
+      if (!await groupProjectHost.get(gpId)) { sendJson(ctx.res, 404, { error: 'group_project_not_found' }); return; }
+      sendJson(ctx.res, 200, { pollingEnabled: false, mode: 'notices', members: await groupProjectHost.resolveMembers(gpId), deprecated: true });
+    });
   });
 }
