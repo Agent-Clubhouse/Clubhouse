@@ -37,6 +37,18 @@ function localPathOnly(agentId: string): void {
 async function remoteChatFiles() {
   return (await import('../services/annex-client')).remoteChatFiles;
 }
+/** Asks about a chat's files on the computer the chat runs on. The window is checked again before a host's answer is given to it. */
+async function readWhereChatRuns(
+  event: IpcMainInvokeEvent, agentId: string,
+  remotely: (files: Awaited<ReturnType<typeof remoteChatFiles>>, host: string, id: string) => Promise<unknown>, locally: () => unknown,
+): Promise<unknown> {
+  assertRichMedia(event);
+  const remote = remoteImageTarget(agentId);
+  if (!remote) return locally();
+  const answer = await remotely(await remoteChatFiles(), remote.machine, remote.agentId);
+  assertRichMedia(event);
+  return answer;
+}
 async function imageBytes(agentId: string, mediaRef: string) {
   const target = remoteImageTarget(agentId);
   return target ? (await import('../services/annex-client')).requestChatMedia(target.machine, target.agentId, mediaRef) : readMedia(agentId, mediaRef);
@@ -314,30 +326,14 @@ export function registerChatHandlers(): void {
   // answers for any regular file the user can read (#2478), or says why not.
   handleRich(IPC.CHAT.STAT_PATHS, withValidatedArgs(
     [stringArg(), arrayArg(stringArg({ maxLength: 1024 }), { maxLength: MAX_STAT_PATHS })],
-    async (event, agentId, paths) => {
-      assertRichMedia(event);
-      const remote = remoteImageTarget(agentId);
-      if (remote) {
-        const infos = await (await remoteChatFiles()).stat(remote.machine, remote.agentId, paths);
-        assertRichMedia(event);
-        return infos;
-      }
-      return statChatPaths(agentId, paths);
-    },
+    (event, agentId, paths) => readWhereChatRuns(event, agentId,
+      (files, host, id) => files.stat(host, id, paths), () => statChatPaths(agentId, paths)),
   ));
 
   handleRich(IPC.CHAT.READ_FILE_PREVIEW, withValidatedArgs(
     [stringArg(), stringArg({ maxLength: 1024 })],
-    async (event, agentId, filePath) => {
-      assertRichMedia(event);
-      const remote = remoteImageTarget(agentId);
-      if (remote) {
-        const preview = await (await remoteChatFiles()).preview(remote.machine, remote.agentId, filePath);
-        assertRichMedia(event);
-        return preview;
-      }
-      return readChatFilePreview(agentId, filePath);
-    },
+    (event, agentId, filePath) => readWhereChatRuns(event, agentId,
+      (files, host, id) => files.preview(host, id, filePath), () => readChatFilePreview(agentId, filePath)),
   ));
 
   // Local images in agent markdown (#2422): stored as media when they're images, so
@@ -345,16 +341,8 @@ export function registerChatHandlers(): void {
   // Remote chats import on their host (#4668), never from this computer.
   handleRich(IPC.CHAT.IMPORT_LOCAL_IMAGE, withValidatedArgs(
     [stringArg(), stringArg({ maxLength: 1024 })],
-    async (event, agentId, src) => {
-      assertRichMedia(event);
-      const remote = remoteImageTarget(agentId);
-      if (remote) {
-        const imported = await (await remoteChatFiles()).importLocalImage(remote.machine, remote.agentId, src);
-        assertRichMedia(event);
-        return imported;
-      }
-      return importChatImage(agentId, src);
-    },
+    (event, agentId, src) => readWhereChatRuns(event, agentId,
+      (files, host, id) => files.importLocalImage(host, id, src), () => importChatImage(agentId, src)),
   ));
 
   handleRich(IPC.CHAT.FILE_ACTION, withValidatedArgs(
