@@ -462,6 +462,19 @@ describe('canvas wire binding source', () => {
     }
   });
 
+  it('asks an inspection which group projects those are without loading or changing them', async () => {
+    fs.rmSync(projectCanvasKvDir(other), { recursive: true, force: true });
+    const managed = vi.fn(async () => new Set(['gp_wardfall']));
+    setManagedGroupProjects(managed);
+    try {
+      const inspected = await canvasWireBindingSource.inspect!();
+      expect((Array.isArray(inspected) ? inspected : inspected.bindings).map(key).filter((k) => k.endsWith('gp_wardfall'))).toEqual([]);
+      expect(managed.mock.calls).toEqual([[{ inspect: true }]]);
+    } finally {
+      setManagedGroupProjects(null);
+    }
+  });
+
   it('does not restore a group project wire whose agent scope refused or moved out (#3355)', async () => {
     const admits = vi.mocked(groupProjectHost.admits);
     admits.mockImplementation(async (gpId: string, agentId: string) => !(gpId === 'gp_wardfall' && agentId === 'durable_w2'));
