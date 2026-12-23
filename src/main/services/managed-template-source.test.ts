@@ -14,9 +14,8 @@ vi.mock('fs/promises', async original => { const actual = await original<typeof 
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./agent-system', () => ({ resolveOrchestrator: () => f.contextCatalog ? Promise.resolve({ id: 'copilot-cli', getContextWindowOptions: async () => ({ configurable: true, kind: 'tier', label: 'Context', description: 'Tier', defaultLabel: 'CLI default', choices: [{ id: 'long_context', label: 'Long context' }], defaultTokens: null, maxTokens: null, costNote: '', applies: ['launch', 'resume'] }) }) : f.deny() }));
 vi.mock('./free-agent-settings', () => ({ accessForNewAgent: f.deny, agentAccess: (a: { access?: string }) => a.access ?? 'ask', getPermissionMode: () => 'skip-all', getDefaultAccess: () => 'ask', readAgentAccessForDisplay: (a: { access?: string }) => ({ state: 'ok', value: a.access ?? 'ask', inputs: [] }) }));
-vi.mock('./orchestration-policy', () => ({ carryPersonaOrchestration: f.deny, setOrchestrationPolicy: f.deny }));
+vi.mock('./orchestration-policy', () => ({ setOrchestrationPolicy: f.deny }));
 vi.mock('./settings-audit', () => ({ auditChanged: vi.fn(), auditChanges: vi.fn(), appendSettingsAudit: vi.fn(), currentSettingsOrigin: () => ({ surface: f.surface }) }));
-vi.mock('./managed-agents/legacy-migration', () => ({ legacyClubhouseModeEnabled: () => false, materializedDefaults: f.deny, materializedInstructions: f.deny }));
 vi.mock('./managed-agents/changed-notice', () => ({ noteManagedSettingsChanged: vi.fn() }));
 vi.mock('./managed-agents', () => ({ managedAgents: f.deny }));
 vi.mock('./agent-grants-service', () => ({ applyTemplateGrants: (...args: unknown[]) => f.grants(...args), carriedAgentGrants: () => [], templateLayerGrants: () => [] }));

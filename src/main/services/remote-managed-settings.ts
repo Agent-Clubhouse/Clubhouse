@@ -52,8 +52,6 @@ export async function readRemoteManagedSettings(agent: DurableAgentConfig, shown
   if (status.state === 'ok') {
     const value = status.value;
     if (value.running && value.waiting) for (const change of value.changes.length ? value.changes : ['Setup changed']) row(shown, 'Waiting', safeMcpErrorLine(change));
-    if (value.migrated) row(shown, 'Switched to managed', `${value.migrated.from} · backup: ${value.migrated.backup}`);
-    if (value.migrationFailed) row(shown, 'Migration failed', safeMcpErrorLine(value.migrationFailed));
     if (value.deliveryFailed) row(shown, 'Setup delivery', safeMcpErrorLine(value.deliveryFailed));
   } else shown.notes.push('The host’s recorded managed delivery status is unavailable. No current delivery or provider loading is inferred.');
   return { status, names, setup: { state: 'ok', managed: true, template: templateName,

@@ -63,7 +63,6 @@ import { pluginBroker } from './services/plugin-broker';
 import { getCommunityPluginsDir } from './services/plugin-discovery';
 import { getGlobalPluginDataDir } from './services/plugin-storage';
 import { cleanupRetiredPluginData } from './services/retired-plugin-cleanup';
-import { cleanupRemovedBlueprintData } from './services/removed-blueprints-cleanup';
 import { removeSavedChatCliDenylist } from './services/retired-chat-cli-denylist';
 import { archiveSavedDispatcherLead } from './services/retired-dispatcher-lead';
 import * as projectStore from './services/project-store';
@@ -494,11 +493,13 @@ app.on('ready', async () => {
 
   // Everything below starts after the window does, so the window isn't created late (#4460).
 
-  // In the background, never blocking startup: the settings migration (D61), and the built-in
-  // agent parts (#2902) install or update, then sleeping legacy-configured agents switch to managed once (D59).
-  void import('./services/managed-agents/auto-migrate').then(({ startManagedAtAppStart }) => startManagedAtAppStart(
-    () => import('./services/managed-agents').then(({ ensureBuiltinsOnce }) => ensureBuiltinsOnce()),
-  )).catch(logCode('core:managed', 'The managed agents startup work stopped'));
+  // In the background, never blocking startup: the built-in agent parts (#2902) install or update,
+  // and a CLI's root files leave the git excludes once no managed agent in the project runs it (D97).
+  void import('./services/managed-agents').then(({ ensureBuiltinsOnce }) => ensureBuiltinsOnce()).catch((err) => {
+    appLog('core:managed', 'warn', 'Could not install built-in agent parts', { meta: { error: errorText(err) } });
+  });
+  void import('./services/managed-agents/git-excludes').then(({ watchManagedExcludes }) => { watchManagedExcludes(); })
+    .catch(logCode('core:managed', 'Could not watch agents for git excludes'));
   // The app event bus (#2950): fed from here on, then "Clubhouse started" once subscribers listen.
   void import('./services/app-event-sources').then(async ({ startAppEventSources, publishAppStarted }) => {
     await startAppEventSources();
@@ -575,17 +576,6 @@ app.on('ready', async () => {
     }))
     .catch((err) => {
       appLog('core:plugins', 'warn', `Retired plugin cleanup failed: ${errorText(err)}`);
-    });
-
-  // Blueprints were removed: delete each project's saved `.clubhouse/blueprints/`
-  // once. Never throws; logs what it removed.
-  projectStore.list()
-    .then((projects) => cleanupRemovedBlueprintData({
-      projects,
-      markerFile: path.join(app.getPath('home'), '.clubhouse', 'removed-feature-cleanup', 'blueprints.json'),
-    }))
-    .catch((err) => {
-      appLog('core:startup', 'warn', `Blueprint data cleanup failed: ${errorText(err)}`);
     });
 
   // The remote chat CLI kill switch is gone (#3515): drop the list older builds saved.

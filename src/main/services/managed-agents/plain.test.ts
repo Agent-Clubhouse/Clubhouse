@@ -32,7 +32,7 @@ import { BUILTIN_BLOCK_IDS, BUILTIN_SKILL_IDS } from './builtins';
 import { deliverManagedSetup } from './delivery';
 import { CODEX_HELPER_TOOLS_NOTE } from './codex-helper-note';
 import { ANTIGRAVITY_BLOCK_BEGIN, ANTIGRAVITY_BLOCK_END } from './antigravity-instructions';
-import { backupInstructions } from './before-managed';
+import { backupInstructions, readPendingSwitch, writePendingSwitch } from './before-managed';
 import { backupMcpFile } from './mcp-backup';
 import { linesAddedSince, previewSwitchToPlain, switchToPlain, withAddedLines, type PlainDeps } from './plain';
 import type { OrchestratorProvider } from '../../orchestrators/types';
@@ -144,6 +144,13 @@ describe('Switch to plain, not edited since the switch (#2927)', () => {
     expect(read('CLAUDE.md')).toBe(managedText);
     expect(read('.mcp.json')).toBe(managedMcp);
     expect(agent.managed).toBeUndefined();
+  });
+
+  it('forgets a switch that was saved but cut short, so the next switch keeps the parts it made', async () => {
+    await switchedToManaged();
+    await writePendingSwitch(agent.id, { startedAt: '2026-12-01T00:00:00.000Z', parts: agent.managed!.mcps });
+    await user(async () => switchToPlain(deps, project, agent.id, { token: (await previewSwitchToPlain(deps, project, agent.id)).token }));
+    expect(await readPendingSwitch(agent.id)).toBeNull();
   });
 });
 

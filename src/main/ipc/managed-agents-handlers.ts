@@ -30,9 +30,9 @@ import { BUILTIN_PROVIDER_IDS, providerDescriptor } from '../../shared/providers
 import { onlyKeys } from '../../shared/records';
 import { replaceManagedWildcards } from '../../shared/wildcard-replacer';
 import { buildWildcardContext } from '../services/agent-wildcards';
-import { dismissMigrationNotice, managedAgents, previewPlain, switchPlain, restartManagedAgent, runningSnapshotFor, statusFor, statusBatchHeads, isAgentWorking } from '../services/managed-agents';
+import { managedAgents, previewPlain, switchPlain, restartManagedAgent, runningSnapshotFor, statusFor, statusBatchHeads, isAgentWorking } from '../services/managed-agents';
 import { applyManagedSettings, convertToManaged, createManagedAgent, previewConvert } from '../services/managed-agents/agents';
-import { withSwitchLock } from '../services/managed-agents/auto-migrate';
+import { withSwitchLock } from '../services/managed-agents/switch-lock';
 import { previewManagedSetup } from '../services/managed-agents/delivery';
 import { discoverManagedAssets, type NativeAssetSource } from '../services/managed-agents/discovery';
 import { prepareManagedAssetImport } from '../services/managed-agents/imports';
@@ -277,7 +277,7 @@ export function registerManagedAgentsHandlers(): void {
       if (v.creationRequestId !== undefined) stringArg({ maxLength: 128 })(v.creationRequestId, 'creationRequestId');
     } })],
     (projectPath, input) => createManagedAgent(projectPath, input));
-  // One switch of an agent at a time, with the automatic one (D59): the second finds it managed.
+  // One switch of an agent at a time: the second finds it managed.
   call(IPC.MANAGED.CONVERT_AGENT,
     [stringArg(), idArg(), booleanArg(), stringArg({ optional: true, maxLength: 128 })],
     (projectPath, agentId, keep, templateId) => withSwitchLock(agentId, () => convertToManaged(projectPath, agentId, { keep, ...(templateId && { templateId }) })));
@@ -318,7 +318,6 @@ export function registerManagedAgentsHandlers(): void {
       remoteIdArg()(v.agentId, 'agentId');
     } }), { maxLength: 2000 })],
     (agents) => statusBatch(agents));
-  call(IPC.MANAGED.DISMISS_MIGRATION_NOTICE, [stringArg(), idArg()], (projectPath, agentId) => dismissMigrationNotice(projectPath, agentId));
   call(IPC.MANAGED.PROJECT_GIT_EXCLUDES,
     [stringArg()],
     async (projectPath) => (await import('../services/managed-agents/git-excludes')).managedRootExcludesInEffect(projectPath));

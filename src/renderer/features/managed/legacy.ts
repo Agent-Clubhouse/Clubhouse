@@ -53,13 +53,3 @@ export function legacyLine(name: string, use: LegacyUse): string {
 export function legacyLabel(use: LegacyUse | null): string {
   return use ? `${use.persona} persona` : 'Plain';
 }
-
-/** The notice on an agent Clubhouse switched to managed on its own (D59). */
-export function migratedLine(backup: string): string {
-  return `Switched to managed when Clubhouse updated. Its earlier files are kept in ${backup}.`;
-}
-
-/** Why an automatic switch didn't happen, beside the switch offer (D59). */
-export function migrationFailedLine(reason: string): string {
-  return `Clubhouse couldn't switch it when it updated. ${reason}`;
-}

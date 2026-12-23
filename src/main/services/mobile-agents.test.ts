@@ -319,7 +319,7 @@ describe('Free Agent Mode from a phone (#2462)', () => {
   });
   it('refuses persona and Clubhouse mode, with words, and writes nothing (#2901)', async () => {
     const managed = agent({ managed: { version: 1, blocks: [], skills: [], mcps: [] } });
-    for (const cfg of [managed, agent(), agent({ clubhouseModeOverride: true })]) {
+    for (const cfg of [managed, agent()]) {
       for (const change of [{ clubhouseMode: true }, { clubhouseMode: false }]) {
         expect(await refusal(updateMobileAgent(project, cfg, { agentId: 'durable_1', freeAgentMode: true, ...change }, live))).toMatchObject({
           code: 'managed_agent', statusCode: 409, detail: expect.stringContaining('Clubhouse Mode was retired'),
@@ -480,14 +480,14 @@ describe('agent settings', () => {
     });
   });
   it('has no Clubhouse Mode switch for any agent: Clubhouse Mode was retired (#2901)', async () => {
-    for (const cfg of [agent({ managed: { version: 1, blocks: [], skills: [], mcps: [] } }), agent(), agent({ clubhouseModeOverride: true })]) {
+    for (const cfg of [agent({ managed: { version: 1, blocks: [], skills: [], mcps: [] } }), agent()]) {
       const result = await buildAgentSettings(project, cfg, 'sleeping');
       expect(result.settings.clubhouseMode).toEqual({ value: null, editable: 'never', projectEnabled: false });
       expect(result.settings.persona).toEqual({ value: null, editable: 'never' });
     }
   });
   it('resolves inherited auto-sleep from the app setting, and runtime from the live agent', async () => {
-    const result = await buildAgentSettings(project, agent({ orchestrator: 'codex-cli', clubhouseModeOverride: true }), 'running');
+    const result = await buildAgentSettings(project, agent({ orchestrator: 'codex-cli' }), 'running');
     expect(result).toMatchObject({ state: 'running', sleeping: false });
     expect(result.settings).toMatchObject({
       runtime: { value: 'default', editable: 'never', resolved: 'terminal' },

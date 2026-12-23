@@ -1081,7 +1081,6 @@ export function createBridgeMock() {
         value: await Promise.all(agents.map((a) => (globalThis as unknown as { clubhouse: { managed: { status(p: string, id: string): Promise<unknown> } } }).clubhouse.managed.status(a.projectPath, a.agentId))),
       }),
       isWorking: async () => ({ ok: true, value: false }),
-      dismissMigrationNotice: async () => ({ ok: true, value: undefined }),
       projectGitExcludes: async () => ({ ok: true, value: [] }),
       previewUnmanage: async () => ({ ok: true, value: { instructions: { file: 'CLAUDE.md', exists: true, changedSince: false, addedLines: 0, before: null }, mcp: null, skills: [], excludesAdded: 0, token: 't' } }),
       restart: async () => ({ ok: true, value: { resumed: true } }),

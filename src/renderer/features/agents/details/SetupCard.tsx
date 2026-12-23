@@ -3,19 +3,15 @@
  * instruction blocks, skills, MCP servers, CLI and model) and, for a running
  * agent whose setup changed after its session started, what is waiting.
  * Open builder goes to the agent's Instructions page; Restart applies what
- * is waiting. An agent Clubhouse switched on its own says so until the
- * notice is dismissed (D59). A helper says what start_helper changed from its
+ * is waiting. A helper says what start_helper changed from its
  * template (D91), and a setup or template the Dispatcher changed says so (D90).
  * A block that repeats a built-in persona is offered for cleanup (#3579).
  */
-import { useEffect, useRef, useState } from 'react';
 import type { Agent } from '../../../../shared/types';
-import type { ManagedAgentSetup, ManagedAgentStatus, ManagedPartSummary } from '../../../../shared/managed-agents-types';
+import type { ManagedAgentSetup, ManagedPartSummary } from '../../../../shared/managed-agents-types';
 import { Button } from '../../../components/Button';
-import { errorText, managed, unwrap, useManagedParts, useManagedStatus, useManagedTemplates } from '../../managed/managedApi';
-import { readManagedStatus } from '../../managed/managedStatusBatch';
+import { useManagedParts, useManagedStatus, useManagedTemplates } from '../../managed/managedApi';
 import { builtFromLine, changedLine } from '../../managed/attribution';
-import { migratedLine } from '../../managed/legacy';
 import { PENDING_RESTART_NOTE, useManagedRestart } from '../../managed/restart';
 import { PersonaCopiesOffer } from '../../managed/PersonaCopiesOffer';
 import { openAgentSettingsOn } from '../agentSettingsPages';
@@ -24,12 +20,6 @@ import { useAgentDetailsStore } from './detailsStore';
 import { AutoSleepRow } from './AutoSleepRow';
 import { AutoRoutingDetailsRow } from './AutoRoutingDetailsRow';
 import type { useAutoSleep } from './useAutoSleep';
-
-/** An error message as a sentence, so what follows it doesn't run on. */
-function sentence(text: string): string {
-  const t = text.trim();
-  return /[.!?…]$/.test(t) ? t : `${t}.`;
-}
 
 export const SETUP_WAITING_NOTE = 'Applies when it restarts or next wakes.';
 
@@ -121,59 +111,8 @@ export function SetupCard({ agent, projectPath, setup, runsOn, context = null, a
   const open = useAgentDetailsStore((s) => s.settingsOpen);
   const setOpen = useAgentDetailsStore((s) => s.setSettingsOpen);
   const templates = useManagedTemplates();
-  const { value: liveStatus } = useManagedStatus(projectPath, agent.id);
+  const { value: status } = useManagedStatus(projectPath, agent.id);
   const { restart, busy, pending, error, dialog } = useManagedRestart({ projectPath, agentId: agent.id, agentName: agent.name });
-  // Everything a dismiss paints is tagged with the agent it was for, so another agent never shows it.
-  const scopeKey = JSON.stringify([projectPath, agent.id]);
-  const [dismissingKey, setDismissingKey] = useState<string | null>(null);
-  const [dismissError, setDismissError] = useState<{ key: string; text: string } | null>(null);
-  const [fresh, setFresh] = useState<{ key: string; status: ManagedAgentStatus } | null>(null);
-  const scopeRef = useRef(scopeKey);
-  const scopeGen = useRef(0);
-  scopeRef.current = scopeKey;
-  // A new agent, or the card going away, supersedes any dismiss or re-read still in flight.
-  useEffect(() => {
-    scopeGen.current++;
-    setDismissingKey(null);
-    setDismissError(null);
-    return () => { scopeGen.current++; };
-  }, [scopeKey]);
-  // Any newer read from the live hook is the answer to show.
-  useEffect(() => { setFresh(null); }, [liveStatus]);
-  const status = fresh && fresh.key === scopeKey ? fresh.status : liveStatus;
-  const dismissing = dismissingKey === scopeKey;
-  const dismissText = dismissError && dismissError.key === scopeKey ? dismissError.text : null;
-  /**
-   * A Dismiss that failed may still have applied: the write can land before the
-   * answer is lost. So after a failure the card reads the status once more
-   * (read only, never a retry or rollback), for the agent on screen now only.
-   */
-  const dismiss = async () => {
-    const targetKey = scopeKey;
-    const gen = scopeGen.current;
-    const current = () => scopeRef.current === targetKey && scopeGen.current === gen;
-    setDismissingKey(targetKey);
-    setDismissError(null);
-    try {
-      await unwrap(managed().dismissMigrationNotice(projectPath, agent.id));
-    } catch (err) {
-      // telemetry-exempt: shown in the card.
-      const reason = errorText(err);
-      if (!current()) return;
-      try {
-        const latest = await unwrap(readManagedStatus(projectPath, agent.id));
-        if (current()) {
-          setFresh({ key: targetKey, status: latest });
-          setDismissError(latest.migrated ? { key: targetKey, text: reason } : null);
-        }
-      } catch {
-        // telemetry-exempt: said in the card; the notice may be out of date.
-        if (current()) setDismissError({ key: targetKey, text: `${sentence(reason)} Couldn't refresh, so this notice may be out of date.` });
-      }
-    } finally {
-      if (current()) setDismissingKey(null);
-    }
-  };
 
   const template = setup.templateId ? templates.value?.find((t) => t.id === setup.templateId) ?? null : null;
   const templateName = template?.name ?? null;
@@ -191,13 +130,6 @@ export function SetupCard({ agent, projectPath, setup, runsOn, context = null, a
       <span role="status" className="sr-only" data-testid="details-setup-live">{pending ? PENDING_RESTART_NOTE : waiting ? SETUP_WAITING_NOTE : ''}</span>
       {(waiting || pending) && <CardNote><span data-testid="details-setup-note">{pending ? PENDING_RESTART_NOTE : SETUP_WAITING_NOTE}</span></CardNote>}
       {error && <CardNote><span className="text-ctp-error" role="alert" data-testid="details-setup-error">{error}</span></CardNote>}
-      {status?.migrated && (
-        <div className="pr-3.5 pl-[33px] pt-1 pb-1.5 flex items-center gap-2" data-testid="details-setup-migrated">
-          <span className="flex-1 min-w-0 text-xs leading-normal text-ctp-subtext1">{migratedLine(status.migrated.backup)}</span>
-          <Button kind="ghost" onClick={() => void dismiss()} disabled={dismissing} data-testid="details-setup-migrated-dismiss">Dismiss</Button>
-        </div>
-      )}
-      {dismissText && <CardNote><span className="text-ctp-error" role="alert" data-testid="details-setup-migrated-error">{dismissText}</span></CardNote>}
       <PersonaCopiesOffer projectPath={projectPath} agentId={agent.id} />
       <div className="pr-3.5 pl-[33px] pt-1 flex items-center gap-1.5">
         <Button kind="ghost" onClick={() => openAgentSettingsOn(agent.id, 'instructions')} data-testid="details-setup-open-builder">Open builder</Button>

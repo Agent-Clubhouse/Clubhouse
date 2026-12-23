@@ -909,14 +909,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
     }
 
     // Clubhouse-managed agents (#2896): write the agent's setup into its folder
-    // before every start. An agent that used Clubhouse Mode or a
-    // persona switches to managed first, keeping what it has, and this start is
-    // its first managed one (D59). A failed switch starts it as it is.
-    if (params.kind === 'durable' && firstConfig && !firstConfig.managed) {
-      const { migrateAtSpawn } = await import('./managed-agents/auto-migrate');
-      const migrated = await migrateAtSpawn(params.projectPath, firstConfig);
-      if (migrated) firstConfig = migrated;
-    }
+    // before every start.
     if (params.kind === 'durable') {
       const config = firstConfig;
       if (config?.managed && !assertReadOnlyManaged) {

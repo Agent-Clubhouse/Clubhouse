@@ -2,7 +2,7 @@
  * What an agent's `@@` wildcards resolve to (`shared/wildcard-replacer`):
  * its name, standby branch, folder, source control provider and build, test
  * and lint commands. Managed delivery, quick-agent templates and Preview use
- * these, and so does the switch to managed (managed-agents/legacy-migration).
+ * these.
  */
 import * as path from 'path';
 import type { DurableAgentConfig, ProjectAgentDefaults, SourceControlProvider } from '../../shared/types';

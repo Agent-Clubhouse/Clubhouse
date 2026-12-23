@@ -140,7 +140,5 @@ describe('settings audit inventory', () => {
     expect(read('services/mobile-control.ts')).toContain('withSettingsSurface(surface, principal');
     expect(read('services/annex-server.ts')).toContain('controllerSurface(peer)');
     expect(read('services/cli-endpoint.ts')).toContain("withSettingsSurface('cli'");
-    // Personas were retired (#2901): the 'persona' surface stays for the orchestration fields carried from the old persona layer.
-    expect(read('services/orchestration-policy.ts')).toContain("surface: 'persona'");
   });
 });

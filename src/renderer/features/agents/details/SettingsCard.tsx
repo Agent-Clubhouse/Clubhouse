@@ -41,9 +41,9 @@ import { useAgentDetailsStore } from './detailsStore';
 import { useAutoSleep } from './useAutoSleep';
 import { isDispatcherAgent } from '../../dispatcher/dispatcherStore';
 import { openDispatcherSettings } from '../../dispatcher/dispatcherNav';
-import { useManagedParts, useManagedSetup, useManagedStatus, useManagedTemplates } from '../../managed/managedApi';
+import { useManagedParts, useManagedSetup, useManagedTemplates } from '../../managed/managedApi';
 import { builtFromLine } from '../../managed/attribution';
-import { legacyLine, legacyUse, migrationFailedLine } from '../../managed/legacy';
+import { legacyLine, legacyUse } from '../../managed/legacy';
 import { SetupCard } from './SetupCard';
 import { useEffectiveOrchestrator } from '../effective-orchestrator';
 
@@ -217,9 +217,6 @@ function AgentSettingsCard({ agent, chat, projectPath, provider, autoSleep }: Se
   // An unmanaged agent that still names a persona is offered the switch (#2901).
   const unmanaged = local && loaded && !!config && !config.managed && !isDispatcherAgent(agent);
   const legacy = unmanaged ? legacyUse(config) : null;
-  // Why the automatic switch didn't happen, if it was tried (D59).
-  const { value: managedStatus } = useManagedStatus(unmanaged ? projectPath : undefined, agent.id);
-  const migrationFailed = unmanaged ? managedStatus?.migrationFailed : undefined;
 
   // A sleeping (or failed) agent can change its spawn settings; anything awake or waking can't.
   const asleep = agent.status === 'sleeping' || agent.status === 'error';
@@ -434,11 +431,10 @@ function AgentSettingsCard({ agent, chat, projectPath, provider, autoSleep }: Se
       {anyLocked && <CardNote><span id={hintId} data-testid="details-settings-locked-hint">{LOCKED_HINT}</span></CardNote>}
       {unreadable && <CardNote><span data-testid="details-settings-unreadable">Couldn’t read this agent’s settings. Try All settings.</span></CardNote>}
       {anyControl && <CardNote><span data-testid="details-settings-next-wake">{NEXT_WAKE_NOTE}</span></CardNote>}
-      {(legacy || migrationFailed) && (
+      {legacy && (
         <div className="pr-3.5 pl-[33px] pt-1 pb-1.5 flex items-center gap-2" data-testid="details-settings-legacy">
           <span className="flex-1 min-w-0 text-xs leading-normal text-ctp-subtext1">
-            {legacy && legacyLine(agent.name, legacy)}
-            {migrationFailed && <span className="block" data-testid="details-settings-migration-failed">{migrationFailedLine(migrationFailed)}</span>}
+            {legacyLine(agent.name, legacy)}
           </span>
           <Button kind="ghost" onClick={() => openAllSettings(agent.id)} data-testid="details-settings-switch">Switch to managed…</Button>
         </div>
