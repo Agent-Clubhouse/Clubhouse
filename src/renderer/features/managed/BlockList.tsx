@@ -4,7 +4,7 @@ import { InstructionEditor } from './InstructionEditor';
 import type { ManagedPart, ManagedPartConsumer, ManagedPartSummary } from '../../../shared/managed-agents-types';
 import { ImpactDialog, needsImpactDialog } from './ImpactDialog';
 import { errorText, isStale, managed, sourceLabel, unwrap } from './managedApi';
-import { noteRunningLeftAlone, restartAfterSave } from './restart';
+import { restartAfterSave } from './restart';
 import { StaleEditDialog } from './StaleEditDialog';
 import { GripIcon, PartCatalogStatus, WildcardBar } from './parts-ui';
 
@@ -172,8 +172,7 @@ function BlockCard({ index, id, part, agent, handleRef, onDragStart, onDragEnd, 
       setEditing(null);
       setImpact(null);
       setStale(null);
-      restartAfterSave(restart.map(({ projectPath, agentId, agentName }) => ({ projectPath, agentId, agentName })));
-      noteRunningLeftAlone(saved.usedBy, restart);
+      restartAfterSave(saved.usedBy, restart);
     }, async (err) => {
       // A newer version is shown beside this one; anything else beside the control.
       if (!isStale(err)) { setError(errorText(err)); return; }
