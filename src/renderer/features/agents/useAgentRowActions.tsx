@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import type { Agent } from '../../../shared/types';
 import { DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
@@ -14,6 +14,7 @@ import { useManagedStatus } from '../managed/managedApi';
 import { openRestartStatus, requestManagedRestart } from '../managed/restart';
 import { openAgentSettingsOn } from './agentSettingsPages';
 import { MoonIcon } from './chat/icons';
+import { useClickOutside } from '../../chrome/sidebar/useClickOutside';
 
 /**
  * The agent row's actions, shared by the legacy list row and the new chrome's
@@ -27,19 +28,27 @@ export interface ActionDef {
   id: string;
   label: string;
   icon: React.ReactNode;
-  visible: boolean;
   handler: (e?: React.MouseEvent) => void;
+}
+
+/** The 12px outline the row's icons are drawn in. */
+function RowIcon({ children }: { children: React.ReactNode }) {
+  return (
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      {children}
+    </svg>
+  );
 }
 
 // ── Pop-out icon (external-link style) ─────────────────────────────
 
 export function PopOutIcon() {
   return (
-    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <RowIcon>
       <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
       <polyline points="15 3 21 3 21 9" />
       <line x1="10" y1="14" x2="21" y2="3" />
-    </svg>
+    </RowIcon>
   );
 }
 
@@ -64,22 +73,7 @@ export function AgentContextMenu({ actions, position, onClose }: {
 }) {
   const menuRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        onClose();
-      }
-    };
-    const handleEscape = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    document.addEventListener('keydown', handleEscape);
-    return () => {
-      document.removeEventListener('mousedown', handleClickOutside);
-      document.removeEventListener('keydown', handleEscape);
-    };
-  }, [onClose]);
+  useClickOutside(menuRef, true, onClose);
 
   // Adjust position to stay within viewport
   const style = useMemo(() => {
@@ -178,12 +172,6 @@ export function useAgentRowActions(agent: Agent): ActionDef[] {
     if (!activeProject) return;
     await wakeDurableAgent(activeProject.id, activeProject.path, agent.id, mode);
   }, [activeProject, agent.status, agent.id, agent.hasSession, isRemote, remoteParts, sendAgentWake]);
-  const handleWake = useCallback(() => { void wake('resume').catch(() => { /* Store shows the host failure. */ }); }, [wake]);
-  const handleWakeNewSession = useCallback(() => { void wake('new').catch(() => { /* Store shows the host failure. */ }); }, [wake]);
-
-  const handleDelete = useCallback(() => {
-    openDeleteDialog(agent.id);
-  }, [agent.id, openDeleteDialog]);
 
   const handlePopOut = useCallback(async () => {
     // The Dispatcher pops out its chat (#3235), the same conversation, under its
@@ -210,18 +198,11 @@ export function useAgentRowActions(agent: Agent): ActionDef[] {
     if (isDispatcher) openDispatcherSettings();
     else openAgentSettings(agent.id);
   }, [agent.id, openAgentSettings, isDispatcher]);
-  const handleChangeCli = useCallback(() => openAgentSettingsOn(agent.id, 'runtime'), [agent.id]);
-
-  const handleClearChat = useCallback(() => requestClearChat(agent.name), [agent.name]);
-  const handleStartFresh = useCallback(() => requestStartFresh(agent.name, remoteParts?.satelliteId), [agent.name, remoteParts]);
-  const handleSetUp = useCallback(() => openDispatcherSetup(), []);
 
   const restartManaged = useCallback((fresh: boolean) => {
     if (!activeProject && !isRemote) return;
     void requestManagedRestart({ projectPath: isRemote ? '__remote__' : activeProject!.path, agentId: agent.id, agentName: agent.name }, { fresh });
   }, [activeProject, agent.id, agent.name, isRemote]);
-  const handleRestart = useCallback(() => restartManaged(false), [restartManaged]);
-  const handleRestartFresh = useCallback(() => restartManaged(true), [restartManaged]);
 
   // ── Build ordered action list (highest priority first) ─────────
 
@@ -230,14 +211,14 @@ export function useAgentRowActions(agent: Agent): ActionDef[] {
 
     // No actions while agent is being created
     if (isCreating) return list;
+    const start = (mode: WakeMode) => { void wake(mode).catch(() => { /* Store shows the host failure. */ }); };
 
     if (isDurable && agent.status === 'error' && !agent.creationFailed && !isRemote && !isDispatcher) {
       list.push({
         id: 'change-cli',
         label: 'Change CLI',
         icon: <span aria-hidden="true">{'\u21C4'}</span>,
-        visible: true,
-        handler: handleChangeCli,
+        handler: () => openAgentSettingsOn(agent.id, 'runtime'),
       });
     }
 
@@ -249,7 +230,6 @@ export function useAgentRowActions(agent: Agent): ActionDef[] {
         label: isDurable ? 'Sleep' : 'Stop',
         // Sleep shows the moon Review uses; a quick agent's Stop keeps the square.
         icon: isDurable ? <MoonIcon size={12} /> : <span>{'\u25A0'}</span>,
-        visible: true,
         handler: handleStopOrRemove,
       });
     } else if (isDurable && agent.status === 'sleeping') {
@@ -257,20 +237,18 @@ export function useAgentRowActions(agent: Agent): ActionDef[] {
         id: 'wake',
         label: 'Wake & Resume',
         icon: <span>{'\u25B6'}</span>,
-        visible: true,
-        handler: handleWake,
+        handler: () => start('resume'),
       });
       list.push({
         id: 'wake-new',
         label: 'Wake with a fresh session',
         icon: (
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <RowIcon>
             <path d="M12 5v14" />
             <path d="M5 12h14" />
-          </svg>
+          </RowIcon>
         ),
-        visible: true,
-        handler: handleWakeNewSession,
+        handler: () => start('new'),
       });
     }
 
@@ -279,7 +257,6 @@ export function useAgentRowActions(agent: Agent): ActionDef[] {
       id: 'popout',
       label: 'Pop Out',
       icon: <PopOutIcon />,
-      visible: true,
       handler: handlePopOut,
     });
 
@@ -289,12 +266,11 @@ export function useAgentRowActions(agent: Agent): ActionDef[] {
         id: 'settings',
         label: 'Settings',
         icon: (
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <RowIcon>
             <circle cx="12" cy="12" r="3" />
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-          </svg>
+          </RowIcon>
         ),
-        visible: true,
         handler: handleSettings,
       });
     }
@@ -302,7 +278,6 @@ export function useAgentRowActions(agent: Agent): ActionDef[] {
     // Available after an app reopen, including when a failed restart left a durable agent stopped.
     if (isDurable && !isRestartDispatcher && (isRemote || activeProject)) list.push({
       id: 'restart-status', label: 'Restart status', icon: <span aria-hidden="true">i</span>,
-      visible: true,
       handler: () => openRestartStatus({ projectPath: isRemote ? '__remote__' : activeProject!.path, agentId: agent.id, agentName: agent.name }),
     });
 
@@ -312,13 +287,12 @@ export function useAgentRowActions(agent: Agent): ActionDef[] {
         id: 'dispatcher-setup',
         label: 'Set up…',
         icon: (
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <RowIcon>
             <path d="M12 20h9" />
             <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" />
-          </svg>
+          </RowIcon>
         ),
-        visible: true,
-        handler: handleSetUp,
+        handler: () => openDispatcherSetup(),
       });
     }
 
@@ -328,14 +302,13 @@ export function useAgentRowActions(agent: Agent): ActionDef[] {
         id: 'clear-chat',
         label: 'Start new chat',
         icon: (
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <RowIcon>
             <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
             <path d="M9 9l6 6" />
             <path d="M15 9l-6 6" />
-          </svg>
+          </RowIcon>
         ),
-        visible: true,
-        handler: handleClearChat,
+        handler: () => requestClearChat(agent.name),
       });
     }
     if (isRestartDispatcher) {
@@ -344,37 +317,34 @@ export function useAgentRowActions(agent: Agent): ActionDef[] {
         id: 'start-fresh',
         label: 'Restart Dispatcher',
         icon: (
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <RowIcon>
             <path d="M3 12a9 9 0 1 0 2.64-6.36" />
             <polyline points="3 3 3 9 9 9" />
-          </svg>
+          </RowIcon>
         ),
-        visible: true,
-        handler: handleStartFresh,
+        handler: () => requestStartFresh(agent.name, remoteParts?.satelliteId),
       });
     }
 
     // Priority 4a: Restart a running managed agent, resuming its session or starting a new one.
     if (canRestartManaged) {
       const restartIcon = (
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <RowIcon>
           <path d="M21 12a9 9 0 1 1-2.64-6.36" />
           <polyline points="21 3 21 9 15 9" />
-        </svg>
+        </RowIcon>
       );
       list.push({
         id: 'restart',
         label: 'Restart',
         icon: restartIcon,
-        visible: true,
-        handler: handleRestart,
+        handler: () => restartManaged(false),
       });
       list.push({
         id: 'restart-fresh',
         label: 'Restart with a new session',
         icon: restartIcon,
-        visible: true,
-        handler: handleRestartFresh,
+        handler: () => restartManaged(true),
       });
     }
 
@@ -385,21 +355,19 @@ export function useAgentRowActions(agent: Agent): ActionDef[] {
         id: 'delete',
         label: 'Delete',
         icon: <span>{'\u2715'}</span>,
-        visible: true,
-        handler: handleDelete,
+        handler: () => openDeleteDialog(agent.id),
       });
     } else if (!isDurable && agent.status !== 'running') {
       list.push({
         id: 'remove',
         label: 'Remove',
         icon: <span>{'\u2715'}</span>,
-        visible: true,
         handler: handleStopOrRemove,
       });
     }
 
     return list;
-  }, [agent.id, agent.name, activeProject, agent.status, agent.kind, agent.creationFailed, isDurable, isRemote, isDispatcher, isRestartDispatcher, isCreating, handleStopOrRemove, handleWake, handleWakeNewSession, handlePopOut, handleSettings, handleChangeCli, handleClearChat, handleStartFresh, handleSetUp, canRestartManaged, handleRestart, handleRestartFresh, handleDelete]);
+  }, [agent.id, agent.name, activeProject, agent.status, agent.kind, agent.creationFailed, isDurable, isRemote, isDispatcher, isRestartDispatcher, isCreating, handleStopOrRemove, wake, handlePopOut, handleSettings, remoteParts, canRestartManaged, restartManaged, openDeleteDialog]);
 
   return actions;
 }

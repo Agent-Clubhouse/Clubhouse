@@ -23,11 +23,10 @@ import type { BranchChanges } from '../../../../shared/git-branch';
 import type { ChatItem, ChatSessionView } from '../../../stores/chatStore';
 import { useAgentStore } from '../../../stores/agentStore';
 import { useOrchestratorStore } from '../../../stores/orchestratorStore';
-import { isRemoteProjectId, parseNamespacedId } from '../../../stores/remoteProjectStore';
-import { useAnnexClientStore } from '../../../stores/annexClientStore';
-import { DISPATCHER_PROJECT_ID } from '../../../../shared/dispatcher-types';
+import { isRemoteProjectId } from '../../../stores/remoteProjectStore';
 import { dispatcherWiresAgentId, isDispatcherAgent, useLocalProject } from '../../dispatcher/dispatcherStore';
 import { Tooltip } from '../../../components/Tooltip';
+import { useReadFor } from '../../../hooks/useRead';
 import { jumpToCanvas, useAgentCanvases } from './agent-canvases';
 import { CanvasMembershipList } from './CanvasMembershipList';
 import { getOrchestratorLabel } from '../orchestrator-colors';
@@ -80,18 +79,12 @@ export function agentCwd(agent: Agent, projectPath: string | undefined): string 
 export function useProjectPath(projectId: string | undefined): string | undefined {
   // The Dispatcher's folder too (#2538): it's in no project.
   const known = useLocalProject(projectId)?.path;
-  const [fetched, setFetched] = useState<{ id: string; path: string | undefined } | null>(null);
-  useEffect(() => {
-    if (known || !projectId || isRemoteProjectId(projectId) || !window.clubhouse.window?.isPopout?.()) return;
-    let alive = true;
-    Promise.resolve().then(() => window.clubhouse.project.list()).then(
-      (projects) => { if (alive) setFetched({ id: projectId, path: (projects as Project[]).find((p) => p.id === projectId)?.path }); },
-      // telemetry-exempt: the cards that need the folder say so; the rest work without it.
-      () => { /* no folder */ },
-    );
-    return () => { alive = false; };
-  }, [known, projectId]);
-  return known ?? (fetched?.id === projectId ? fetched.path : undefined);
+  // When it can't be read, the cards that need the folder say so; the rest work without it.
+  const fetched = useReadFor(
+    !known && !!projectId && !isRemoteProjectId(projectId) && !!window.clubhouse.window?.isPopout?.(), [projectId],
+    async () => (await window.clubhouse.project.list() as Project[]).find((p) => p.id === projectId)?.path, undefined,
+  );
+  return known ?? fetched ?? undefined;
 }
 
 /** Minimum gap between branch reads while an agent is busy (each tool event bumps the refresh key). */
@@ -199,14 +192,7 @@ function LocalAgentDetails({ agent, chat, agentMap, onShowInStream, missedSubage
   const spawnedAt = useAgentStore((s) => s.agentSpawnedAt[agent.id]);
   const orchestrators = useOrchestratorStore((s) => s.allOrchestrators);
   const agentCli = useEffectiveOrchestrator(agent);
-  const remoteAgent = parseNamespacedId(agent.id);
-  const remoteProject = parseNamespacedId(agent.projectId);
-  const satellite = useAnnexClientStore((s) => s.satellites.find((sat) => sat.id === remoteAgent?.satelliteId));
-  // Presentation only: recognizing a remote Dispatcher must not map its cards to this computer's controls.
-  const remoteDispatcher = !!remoteAgent && (satellite?.snapshot?.dispatcher?.agent?.id === remoteAgent.agentId
-    || remoteProject?.satelliteId === remoteAgent.satelliteId && remoteProject.agentId === DISPATCHER_PROJECT_ID);
-  const dispatcher = remoteDispatcher || isDispatcherAgent(agent);
-  const remoteHost = satellite?.alias || satellite?.snapshot?.machine?.name || 'the other machine';
+  const dispatcher = isDispatcherAgent(agent);
 
   // Chat refreshes when a turn starts or ends, or the agent commits, pushes
   // or rebases mid-turn; the terminal when its hook status moves on.
@@ -240,7 +226,7 @@ function LocalAgentDetails({ agent, chat, agentMap, onShowInStream, missedSubage
   const hasWires = useMcpBindingStore((s) => s.bindings.some((b) => b.agentId === wiresId || (b.targetKind === 'agent' && b.targetId === wiresId)));
   // A person can start a connection even before this agent has any wires.
   const connectionsRequested = focus?.agentId === agent.id && focus.card === 'connections';
-  const showConnections = remoteDispatcher || !isRemoteProjectId(agent.projectId) && (agent.kind === 'durable' || dispatcher || hasWires || connectionsRequested);
+  const showConnections = agent.kind === 'durable' || dispatcher || hasWires || connectionsRequested;
   // A tool-made wire removed here is a user removal: the usual unbind, with no cause (#2230).
   const disconnectToolWire = useCallback(async (c: Connection) => {
     const unbind = useMcpBindingStore.getState().unbind;
@@ -288,8 +274,8 @@ function LocalAgentDetails({ agent, chat, agentMap, onShowInStream, missedSubage
   if (dispatcher) available.add('scribe');
   // Its peers on other computers (#3349), compact. Settings › Dispatcher has the full list.
   const presence = useDispatcherPresence();
-  const otherMachines = remoteDispatcher ? satellite?.snapshot?.dispatcherPresence?.remotes ?? [] : dispatcher ? presence?.remotes ?? [] : [];
-  const showOtherMachines = remoteDispatcher || otherMachines.length > 0;
+  const otherMachines = dispatcher ? presence?.remotes ?? [] : [];
+  const showOtherMachines = otherMachines.length > 0;
   if (showOtherMachines) available.add('other-machines');
   const requested = focus?.agentId === agent.id ? containingDetailsCard(focus.card) : null;
   const focusCard = requested && available.has(requested) ? requested : dispatcher ? 'actions' : 'session';
@@ -348,7 +334,7 @@ function LocalAgentDetails({ agent, chat, agentMap, onShowInStream, missedSubage
         </Tooltip>
       </div>
 
-      {agent.kind === 'durable' && agent.status === 'error' && !agent.creationFailed && !dispatcher && !isRemoteProjectId(agent.projectId) && (
+      {agent.kind === 'durable' && agent.status === 'error' && !agent.creationFailed && !dispatcher && (
         <div className="px-1 text-xs text-ctp-subtext0">
           <p>Its CLI could not start.</p>
           <Button kind="ghost" onClick={() => openAgentSettingsOn(agent.id, 'runtime')}>Change CLI</Button>
@@ -361,10 +347,9 @@ function LocalAgentDetails({ agent, chat, agentMap, onShowInStream, missedSubage
         onToggle={() => toggleCard('changes')}
         cwd={cwd}
         branch={branch}
-        // Checkpoints are this machine's: none for an agent on another desktop (#2390).
-        chat={chat && !isRemoteProjectId(agent.projectId) ? { sessionId: chat.sessionId, refreshKey } : undefined}
+        chat={chat ? { sessionId: chat.sessionId, refreshKey } : undefined}
         agentId={agent.id}
-        scope={chat && !isRemoteProjectId(agent.projectId) ? scope : 'branch'}
+        scope={chat ? scope : 'branch'}
         onScope={setScope}
         onReviewAll={onReviewAll}
       />}
@@ -389,11 +374,7 @@ function LocalAgentDetails({ agent, chat, agentMap, onShowInStream, missedSubage
         </DetailsCard>
       )}
 
-      {remoteDispatcher ? (
-        <DetailsCard id="connections" title="Connections" summary={`Change on ${remoteHost}`} open={open('connections')} onToggle={() => toggleCard('connections')}>
-          <CardNote>This Dispatcher’s connections are managed on {remoteHost}. They aren’t shared in this computer’s view.</CardNote>
-        </DetailsCard>
-      ) : showConnections && (
+      {showConnections && (
         <ConnectionsCard
           agent={wiresAgent}
           helperIds={helperIds}
@@ -405,27 +386,16 @@ function LocalAgentDetails({ agent, chat, agentMap, onShowInStream, missedSubage
       )}
 
       {showOtherMachines && (
-        <DetailsCard id="other-machines" title="Other computers" summary={remoteDispatcher && !satellite?.snapshot?.dispatcherPresence ? 'not shared here' : otherMachinesSummary(otherMachines)} open={open('other-machines')} onToggle={() => toggleCard('other-machines')}>
-          {remoteDispatcher && !satellite?.snapshot?.dispatcherPresence
-            ? <CardNote>{remoteHost} hasn’t shared its other computers here.</CardNote>
-            : <OtherMachinesList compact remotes={otherMachines} />}
-          {remoteDispatcher && <CardNote>Change on {remoteHost}.</CardNote>}
+        <DetailsCard id="other-machines" title="Other computers" summary={otherMachinesSummary(otherMachines)} open={open('other-machines')} onToggle={() => toggleCard('other-machines')}>
+          <OtherMachinesList compact remotes={otherMachines} />
         </DetailsCard>
       )}
 
-      {remoteDispatcher
-        ? <DetailsCard id="actions" title="Actions" summary={`Change on ${remoteHost}`} open={open('actions')} onToggle={() => toggleCard('actions')}>
-            <CardNote>Actions made by this Dispatcher are managed on {remoteHost}.</CardNote>
-          </DetailsCard>
-        : dispatcher
+      {dispatcher
         ? <DispatcherActionsCard open={open('actions')} onToggle={() => toggleCard('actions')} />
         : <AgentActionsCard key={agent.id} agentId={agent.id} agentName={agent.name} projectId={agent.projectId} open={open('actions')} onToggle={() => toggleCard('actions')} />}
 
-      {remoteDispatcher ? (
-        <DetailsCard id="scribe" title="Scribe" summary={`Change on ${remoteHost}`} open={open('scribe')} onToggle={() => toggleCard('scribe')}>
-          <CardNote>Scribes for this Dispatcher are managed on {remoteHost}.</CardNote>
-        </DetailsCard>
-      ) : dispatcher && (
+      {dispatcher && (
         <DispatcherScribeCard open={open('scribe')} onToggle={() => toggleCard('scribe')} />
       )}
 

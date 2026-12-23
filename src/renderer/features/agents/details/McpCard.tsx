@@ -6,6 +6,7 @@ import { missingEnvReason } from '../../../../shared/mcp-start-problems';
 import { useManagedStatus } from '../../managed/managedApi';
 import { useMcpBindingStore, type McpBindingEntry } from '../../../stores/mcpBindingStore';
 import { isRemoteProjectId } from '../../../stores/remoteProjectStore';
+import { KIND_WORD } from '../helpers/ConnectionsCard';
 import { CardNote, EmbeddedCard } from './DetailsCard';
 import { dispatcherAgentDisplayName, useDispatcherStore } from '../../dispatcher/dispatcherStore';
 
@@ -130,14 +131,6 @@ function useAgentBindings(agentId: string): McpBindingEntry[] {
   const mine = all.filter((b) => b.agentId === agentId);
   return mine.length ? mine : EMPTY_BINDINGS;
 }
-
-const KIND_WORD: Record<McpBindingEntry['targetKind'], string> = {
-  agent: 'agent',
-  browser: 'browser',
-  terminal: 'terminal',
-  'group-project': 'group project',
-  plugin: 'plugin',
-};
 
 function StatusMark({ status }: { status: McpRowStatus }) {
   const fill = status === 'connected' ? 'bg-ctp-success'

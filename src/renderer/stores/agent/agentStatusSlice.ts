@@ -1,15 +1,37 @@
-import { AgentDetailedStatus } from '../../../shared/types';
+import { AgentDetailedStatus, AgentHookEvent } from '../../../shared/types';
 import { terminalTailSummary } from '../../../shared/terminal-text';
 import { AgentState, AgentStatusSlice, GetAgentState, SetAgentState } from './types';
 import {
   omitRecordKey,
   omitRecordKeys,
+  patchAgent,
   STALE_THRESHOLD_MS,
   COMPLETED_QUICK_AGENT_RETENTION_MS,
   MAX_COMPLETED_QUICK_AGENTS,
   protectedAgentIds,
   removeAgentsFromState,
 } from './agentUtils';
+
+/** What an agent is doing after a hook event. Null for a kind that says nothing about it. */
+function detailedStatusFor(event: AgentHookEvent): Omit<AgentDetailedStatus, 'timestamp'> | null {
+  switch (event.kind) {
+    case 'pre_tool':
+      return { state: 'working', message: event.toolVerb || 'Working', toolName: event.toolName };
+    case 'tool_error':
+      return { state: 'tool_error', message: `${event.toolName || 'Tool'} failed`, toolName: event.toolName };
+    case 'permission_request':
+      return { state: 'needs_permission', message: event.permissionReason || 'Needs permission', toolName: event.toolName };
+    case 'post_tool':
+    case 'permission_resolved':
+      return { state: 'idle', message: 'Thinking' };
+    case 'stop':
+      return { state: 'idle', message: 'Idle' };
+    case 'notification':
+      return { state: 'idle', message: event.message || 'Notification' };
+    default:
+      return null;
+  }
+}
 
 export function createStatusSlice(set: SetAgentState, get: GetAgentState): AgentStatusSlice {
   return {
@@ -19,11 +41,7 @@ export function createStatusSlice(set: SetAgentState, get: GetAgentState): Agent
     agentLaunchFailure: {},
 
     noteAgentSleep: (id, info) => {
-      set((s) => {
-        const agent = s.agents[id];
-        if (!agent) return s;
-        return { agents: { ...s.agents, [id]: { ...agent, lastSleep: info } } };
-      });
+      set(patchAgent(id, { lastSleep: info }));
     },
 
     noteLaunchFailure: (id, reason) => {
@@ -59,16 +77,11 @@ export function createStatusSlice(set: SetAgentState, get: GetAgentState): Agent
           }
         }
 
-        // Clear detailed status when agent stops
-        const { [id]: _, ...restStatus } = s.agentDetailedStatus;
         let agentTerminalAt = s.agentTerminalAt;
-
-        if (finalStatus === 'running' || agent.kind !== 'quick') {
+        if (finalStatus !== 'sleeping' || agent.kind !== 'quick') {
           agentTerminalAt = omitRecordKey(agentTerminalAt, id);
-        } else if (finalStatus === 'sleeping' && !(id in agentTerminalAt)) {
+        } else if (!(id in agentTerminalAt)) {
           agentTerminalAt = { ...agentTerminalAt, [id]: Date.now() };
-        } else if (finalStatus !== 'sleeping') {
-          agentTerminalAt = omitRecordKey(agentTerminalAt, id);
         }
 
         return {
@@ -84,7 +97,8 @@ export function createStatusSlice(set: SetAgentState, get: GetAgentState): Agent
             },
           },
           agentTerminalAt,
-          agentDetailedStatus: finalStatus !== 'running' ? restStatus : s.agentDetailedStatus,
+          // Clear detailed status when agent stops
+          agentDetailedStatus: finalStatus !== 'running' ? omitRecordKey(s.agentDetailedStatus, id) : s.agentDetailedStatus,
           // A new wake starts without the last one's failure reason.
           ...(status === 'waking' && id in s.agentLaunchFailure
             ? { agentLaunchFailure: omitRecordKey(s.agentLaunchFailure, id) }
@@ -144,67 +158,10 @@ export function createStatusSlice(set: SetAgentState, get: GetAgentState): Agent
         } } }));
         return;
       }
-      let detailed: AgentDetailedStatus;
-
-      switch (event.kind) {
-        case 'pre_tool':
-          detailed = {
-            state: 'working',
-            message: event.toolVerb || 'Working',
-            toolName: event.toolName,
-            timestamp: event.timestamp,
-          };
-          break;
-        case 'post_tool':
-          detailed = {
-            state: 'idle',
-            message: 'Thinking',
-            timestamp: event.timestamp,
-          };
-          break;
-        case 'tool_error':
-          detailed = {
-            state: 'tool_error',
-            message: `${event.toolName || 'Tool'} failed`,
-            toolName: event.toolName,
-            timestamp: event.timestamp,
-          };
-          break;
-        case 'stop':
-          detailed = {
-            state: 'idle',
-            message: 'Idle',
-            timestamp: event.timestamp,
-          };
-          break;
-        case 'notification':
-          detailed = {
-            state: 'idle',
-            message: event.message || 'Notification',
-            timestamp: event.timestamp,
-          };
-          break;
-        case 'permission_request':
-          detailed = {
-            state: 'needs_permission',
-            message: event.permissionReason || 'Needs permission',
-            toolName: event.toolName,
-            timestamp: event.timestamp,
-          };
-          break;
-        case 'permission_resolved':
-          detailed = {
-            state: 'idle',
-            message: 'Thinking',
-            timestamp: event.timestamp,
-          };
-          break;
-        default:
-          return;
-      }
-
+      const detailed = detailedStatusFor(event);
+      if (!detailed) return;
       set((s) => ({
-        agentDetailedStatus: { ...s.agentDetailedStatus, [agentId]: detailed },
+        agentDetailedStatus: { ...s.agentDetailedStatus, [agentId]: { ...detailed, timestamp: event.timestamp } },
       }));
     },
 
@@ -212,30 +169,14 @@ export function createStatusSlice(set: SetAgentState, get: GetAgentState): Agent
     clearStaleStatuses: () => {
       set((state) => {
         const now = Date.now();
-        let workingState = state;
-        const statuses = state.agentDetailedStatus;
-        let changed = false;
-        let updated = statuses;
-
-        for (const [agentId, status] of Object.entries(statuses)) {
-          const agent = state.agents[agentId];
-          if (!agent || agent.status !== 'running') continue;
-
-          const age = now - status.timestamp;
-          // Permission states shouldn't auto-clear — agent is waiting for user
-          if (status.state === 'needs_permission' || status.state === 'waiting_input') continue;
-          if (age > STALE_THRESHOLD_MS) {
-            if (updated === statuses) {
-              updated = { ...statuses };
-            }
-            delete updated[agentId];
-            changed = true;
-          }
-        }
-
-        if (changed) {
-          workingState = { ...state, agentDetailedStatus: updated };
-        }
+        const stale = Object.entries(state.agentDetailedStatus)
+          .filter(([agentId, status]) => state.agents[agentId]?.status === 'running'
+            // Permission states shouldn't auto-clear — agent is waiting for user
+            && status.state !== 'needs_permission' && status.state !== 'waiting_input'
+            && now - status.timestamp > STALE_THRESHOLD_MS)
+          .map(([agentId]) => agentId);
+        const updated = omitRecordKeys(state.agentDetailedStatus, new Set(stale));
+        const workingState = { ...state, agentDetailedStatus: updated };
 
         const protectedIdsSet = protectedAgentIds(workingState);
         const completedQuickAgents = Object.values(workingState.agents)
@@ -248,39 +189,26 @@ export function createStatusSlice(set: SetAgentState, get: GetAgentState): Agent
           }))
           .sort((left, right) => right.terminalAt - left.terminalAt);
 
-        const quickIdsToRemove = new Set<string>();
-        for (const agent of completedQuickAgents) {
-          if (agent.terminalAt > 0 && now - agent.terminalAt > COMPLETED_QUICK_AGENT_RETENTION_MS) {
-            quickIdsToRemove.add(agent.id);
-          }
-        }
-
-        for (const agent of completedQuickAgents.slice(MAX_COMPLETED_QUICK_AGENTS)) {
-          quickIdsToRemove.add(agent.id);
-        }
+        const quickIdsToRemove = new Set(completedQuickAgents
+          .filter((agent, i) => i >= MAX_COMPLETED_QUICK_AGENTS
+            || (agent.terminalAt > 0 && now - agent.terminalAt > COMPLETED_QUICK_AGENT_RETENTION_MS))
+          .map((agent) => agent.id));
 
         let result: Partial<AgentState>;
         if (quickIdsToRemove.size === 0) {
-          result = changed ? { agentDetailedStatus: updated } : {};
+          result = stale.length > 0 ? { agentDetailedStatus: updated } : {};
         } else {
           result = removeAgentsFromState(workingState, quickIdsToRemove) as Partial<AgentState>;
         }
 
         // Phase 3: Evict orphaned spawn/terminal entries for agents that no longer exist.
         const currentAgents = result.agents ?? state.agents;
-        const currentAgentIds = new Set(Object.keys(currentAgents));
-
         const currentSpawnedAt = result.agentSpawnedAt ?? state.agentSpawnedAt;
         const currentTerminalAt = result.agentTerminalAt ?? state.agentTerminalAt;
 
         // Find orphaned IDs across both maps
-        const orphanedIds = new Set<string>();
-        for (const id of Object.keys(currentSpawnedAt)) {
-          if (!currentAgentIds.has(id)) orphanedIds.add(id);
-        }
-        for (const id of Object.keys(currentTerminalAt)) {
-          if (!currentAgentIds.has(id)) orphanedIds.add(id);
-        }
+        const orphanedIds = new Set([...Object.keys(currentSpawnedAt), ...Object.keys(currentTerminalAt)]
+          .filter((id) => !(id in currentAgents)));
 
         if (orphanedIds.size > 0) {
           result.agentSpawnedAt = omitRecordKeys(currentSpawnedAt, orphanedIds);

@@ -9,11 +9,11 @@ import { describeReceipt, describeRefusal, refusalCode, ReviewedOperationError, 
 /** The agent, and for a skill its name, whose file is edited. */
 export interface RemoteFileTarget { projectId: string; agentId: string; name?: string }
 export interface RemoteFileChange<T> { target: T; revision: string; content: string; readProof: string }
-/** Reads one file of an agent on another computer, and changes it in two steps: review, then submit. */
-export interface RemoteFilePort<T, V, A extends ReviewedAdmission, R extends ReviewedReceipt> {
+/** Reads something of an agent on another computer, a file unless `C` says otherwise, and changes it in two steps: review, then submit. */
+export interface RemoteFilePort<T, V, A extends ReviewedAdmission, R extends ReviewedReceipt, C = RemoteFileChange<T>> {
   read(host: string, target: T): Promise<V>;
-  review(host: string, change: RemoteFileChange<T>): Promise<A>;
-  submit(host: string, target: T, admission: { operation: string; admission: string }): Promise<R>;
+  review(host: string, change: C): Promise<A>;
+  submit(host: string, target: T, admission: ReviewedAdmission): Promise<R>;
   status(host: string, target: T, operation: string): Promise<R>;
 }
 
@@ -52,19 +52,17 @@ export function DraftButtons({ noun, canSave, canDiscard, onSave, onDiscard }: {
   </div>;
 }
 
-/** How one kind of file differs from the others. */
-export interface RemoteFileKind<T extends RemoteFileTarget, V extends RemoteDraftSource & { readProof: string }, A extends ReviewedAdmission, R extends ReviewedReceipt> {
-  port: RemoteFilePort<T, V, A, R>;
+/** The words and rules of one kind of reviewed edit. */
+export interface ReviewedEditKind<T, R extends ReviewedReceipt> {
   noun: string;
   title: string;
   reading: ReactNode;
   unavailable: ReactNode;
   /** "The current <noun> …" */
   differ: 'differ' | 'differs';
+  /** "read the current <thing> …" A file, unless this says otherwise. */
+  thing?: string;
   isView(view: unknown, target: T): boolean;
-  Draft: ComponentType<RemoteDraftProps<V>>;
-  /** Whether the file on the host is what was saved. The same text, unless this says otherwise. */
-  same?(onHost: string, saved: string): boolean;
   /** What to say when a read fails. `again` is true when an earlier read is still shown. */
   readFailure(code: string | undefined, again: boolean): string | undefined;
   /** No change may be saved after a second read that failed. */
@@ -75,6 +73,13 @@ export interface RemoteFileKind<T extends RemoteFileTarget, V extends RemoteDraf
   isFinal?(receipt: R): boolean;
   describe?(receipt: R): string;
 }
+/** How one kind of file differs from the others. */
+export interface RemoteFileKind<T extends RemoteFileTarget, V extends RemoteDraftSource & { readProof: string }, A extends ReviewedAdmission, R extends ReviewedReceipt> extends ReviewedEditKind<T, R> {
+  port: RemoteFilePort<T, V, A, R>;
+  Draft: ComponentType<RemoteDraftProps<V>>;
+  /** Whether the file on the host is what was saved. The same text, unless this says otherwise. */
+  same?(onHost: string, saved: string): boolean;
+}
 
 type Owned<T> = { token: symbol; value: T };
 const ignore = (_value: boolean) => {};
@@ -84,11 +89,18 @@ export interface RemoteFileFieldProps<T, P> {
   host: string; target: T; generation: string; connected: boolean; disabled?: boolean;
   current?(): boolean; onDirty?(dirty: boolean): void; onBusy?(busy: boolean): void; api?: P;
 }
-/** All text and outcome state stays inside this selected view; no cross-host/draft or private row cache. */
-export function RemoteFileField<T extends RemoteFileTarget, V extends RemoteDraftSource & { readProof: string }, A extends ReviewedAdmission, R extends ReviewedReceipt>({
-  kind, host, target, generation, connected, disabled = false, current = stillHere, onDirty = ignore, onBusy = ignore, api = kind.port,
-}: RemoteFileFieldProps<T, RemoteFilePort<T, V, A, R>> & { kind: RemoteFileKind<T, V, A, R> }) {
-  const { noun, Draft, describe = (receipt: R) => describeReceipt(receipt, noun) } = kind;
+/** Reads `V` from another computer and saves a change `C` to it. All text and outcome state stays inside this selected view; no cross-host/draft or private row cache. */
+export function useReviewedEdit<T extends RemoteFileTarget, V extends { revision: string; readProof: string }, C, A extends ReviewedAdmission, R extends ReviewedReceipt>({
+  kind, host, target, generation, connected, disabled = false, current = stillHere, onDirty = ignore, onBusy = ignore, api, review, expected, same,
+}: RemoteFileFieldProps<T, unknown> & {
+  kind: ReviewedEditKind<T, R>;
+  api: Omit<RemoteFilePort<T, V, A, R>, 'review'>;
+  review(read: { target: T; revision: string; readProof: string }, change: C): Promise<A>;
+  /** What the host should hold once it applied the change. */
+  expected(admission: A, change: C): C;
+  same(onHost: V, saved: C): boolean;
+}) {
+  const { noun, thing = 'file', describe = (receipt: R) => describeReceipt(receipt, noun) } = kind;
   const identity = JSON.stringify([host, target.projectId, target.agentId, target.name, generation, connected]);
   const owner = useRef({ identity, token: Symbol() }), mounted = useRef(true), serial = useRef(0);
   if (owner.current.identity !== identity) owner.current = { identity, token: Symbol() };
@@ -99,18 +111,19 @@ export function RemoteFileField<T extends RemoteFileTarget, V extends RemoteDraf
   const [failedToken, setFailedToken] = useState<symbol>();
   const [dirty, setDirty] = useState(false);
   const [error, setError] = useState<Owned<string>>(), [notice, setNotice] = useState<Owned<string>>();
-  const [intent, setIntent] = useState<Owned<{ operation: string; expected: string; receipt?: R }>>();
+  const [intent, setIntent] = useState<Owned<{ operation: string; expected: C; receipt?: R }>>();
   const selected = source?.token === token ? source.value : undefined, original = intent?.token === token ? intent.value : undefined;
   const receipt = original?.receipt;
-  const busy = busyToken === token, pending = !!original && (!receipt || receipt.state === 'pending' || receipt.applied === null && !kind.isFinal?.(receipt));
+  const busy = busyToken === token, blocked = blockedToken === token;
+  const pending = !!original && (!receipt || receipt.state === 'pending' || receipt.applied === null && !kind.isFinal?.(receipt));
   useLayoutEffect(() => { if (kind.reportsUnknown) onBusy(busy || pending); }, [busy, pending]);
-  const load = async (t: symbol, confirm?: string, unlock = true) => {
+  const load = async (t: symbol, confirm?: C, unlock = true) => {
     try {
       const next = await api.read(host, target), { readProof, ...view } = next;
       if (!live(t)) return;
       if (!kind.isView(view, target) || !/^[a-f0-9]{64}$/.test(readProof)) throw new Error('unsupported');
-      if (confirm !== undefined && !(kind.same ? kind.same(next.content, confirm) : next.content === confirm)) {
-        setError({ token: t, value: `The host applied the original change, but the current ${noun} ${kind.differ}. Your draft is still here; read the current file before choosing again.` }); return;
+      if (confirm !== undefined && !same(next, confirm)) {
+        setError({ token: t, value: `The host applied the original change, but the current ${noun} ${kind.differ}. Your draft is still here; read the current ${thing} before choosing again.` }); return;
       }
       setSource({ token: t, value: { data: next, serial: ++serial.current } }); setFailedToken(undefined);
       if (unlock) setBlockedToken(undefined);
@@ -123,27 +136,31 @@ export function RemoteFileField<T extends RemoteFileTarget, V extends RemoteDraf
       if (value) setError({ token: t, value });
     }
   };
+  const refresh = (unlock = true) => {
+    const t = token; setBusyToken(t);
+    void load(t, undefined, unlock).finally(() => { if (live(t)) setBusyToken(undefined); });
+  };
   useLayoutEffect(() => {
     mounted.current = true; setSource(undefined); setIntent(undefined); setDirty(false); onDirty(false); setError(undefined); setNotice(undefined); setBlockedToken(undefined); setFailedToken(undefined);
-    if (connected) { setBusyToken(token); void load(token).finally(() => { if (live(token)) setBusyToken(undefined); }); }
+    if (connected) refresh();
     return () => { mounted.current = false; onDirty(false); onBusy(false); };
   }, [identity]);
-  /** Keeps the receipt, says what it means, and reads the file again when the host applied the change. */
-  const settle = async (t: symbol, operation: string, expected: string, result: R) => {
-    setIntent({ token: t, value: { operation, expected, receipt: result } }); setNotice({ token: t, value: describe(result) });
-    if (result.state === 'settled' && result.applied === true) await load(t, expected);
+  /** Keeps the receipt, says what it means, and reads again when the host applied the change. */
+  const settle = async (t: symbol, operation: string, change: C, result: R) => {
+    setIntent({ token: t, value: { operation, expected: change, receipt: result } }); setNotice({ token: t, value: describe(result) });
+    if (result.state === 'settled' && result.applied === true) await load(t, change);
   };
-  const apply = async (content: string, revision: string) => {
-    if (!selected || revision !== selected.data.revision || disabled || busy || pending || blockedToken === token || !live(token)) return;
+  const apply = async (change: C, revision: string) => {
+    if (!selected || revision !== selected.data.revision || disabled || busy || pending || blocked || !live(token)) return;
     const t = token;
     setBusyToken(t); onBusy(true); setBlockedToken(t); setError(undefined); setNotice(undefined);
     try {
       const done = await runReviewedOperation({
-        review: () => api.review(host, { target, revision, content, readProof: selected.data.readProof }),
+        review: () => review({ target, revision, readProof: selected.data.readProof }, change),
         submit: value => api.submit(host, target, value), status: operation => api.status(host, target, operation), current: () => live(t),
-        admitted: value => { if (live(t)) setIntent({ token: t, value: { operation: value.operation, expected: content } }); },
+        admitted: value => { if (live(t)) setIntent({ token: t, value: { operation: value.operation, expected: expected(value, change) } }); },
       });
-      if (live(t)) await settle(t, done.admission.operation, content, done.receipt);
+      if (live(t)) await settle(t, done.admission.operation, expected(done.admission, change), done.receipt);
     } catch (reason) {
       // telemetry-exempt: converted to a bounded refusal/outcome message; never log private native or response details.
       if (live(t)) setError({ token: t, value: reason instanceof ReviewedOperationError && reason.posted
@@ -162,32 +179,68 @@ export function RemoteFileField<T extends RemoteFileTarget, V extends RemoteDraf
       if (live(t)) setError({ token: t, value: `The original ${noun} outcome is unavailable. Nothing was sent again.` });
     } finally { if (live(t)) { setBusyToken(undefined); onBusy(false); } }
   };
-  const blocked = blockedToken === token;
+  return {
+    kind, connected, selected, identity, token, live, busy, pending, blocked, dirty, refresh, apply, checkOriginal,
+    failed: failedToken === token,
+    error: error?.token === token ? error : undefined, notice: notice?.token === token ? notice : undefined,
+    draftDirty(value: boolean) { setDirty(value); onDirty(value); },
+    readAgain() { if (live(token)) { setError(undefined); refresh(!pending); } },
+  };
+}
+
+/** What every reviewed edit shows around its draft. */
+export function ReviewedEditSection({ edit, readDisabled = false, extra, children }: {
+  edit: Omit<ReturnType<typeof useReviewedEdit>, 'kind' | 'apply'> & { kind: Pick<ReviewedEditKind<never, never>, 'noun' | 'title' | 'unavailable' | 'reading'> };
+  readDisabled?: boolean; extra?: ReactNode; children: ReactNode;
+}) {
+  const { kind, connected, selected, busy, pending, error, notice } = edit, { noun } = kind;
   return <section aria-label={`Host ${noun}`} className="space-y-3 mt-5">
     <h3 className="text-sm font-medium">{kind.title}</h3>
     {!connected ? <p className="text-xs text-ctp-subtext0">Reconnect and read {noun} from the selected host.</p>
-      : !selected ? <p className="text-xs text-ctp-subtext0">{failedToken === token ? kind.unavailable : kind.reading}</p> : null}
-    {selected && connected && <Draft key={selected.serial} source={selected.data} scopeId={identity} active={live(token)} busy={busy || disabled || pending || blocked}
-      onDirty={value => { setDirty(value); onDirty(value); }} onSave={(content, revision) => { void apply(content, revision); }} />}
-    {selected && blocked && !pending && !busy && <p className="text-xs text-ctp-subtext0">Read current {noun} before choosing another change.</p>}
+      : !selected ? <p className="text-xs text-ctp-subtext0">{edit.failed ? kind.unavailable : kind.reading}</p> : null}
+    {children}
+    {selected && edit.blocked && !pending && !busy && <p className="text-xs text-ctp-subtext0">Read current {noun} before choosing another change.</p>}
     <div className="flex gap-2">
-      <Button kind="quiet" disabled={!connected || busy} onClick={() => {
-        if (!live(token)) return; const t = token; setBusyToken(t); setError(undefined);
-        void load(t, undefined, !pending).finally(() => { if (live(t)) setBusyToken(undefined); });
-      }}>{dirty ? 'Discard draft and read' : 'Read'} current {noun}</Button>
-      {pending && <Button kind="quiet" disabled={!connected || busy} onClick={() => { void checkOriginal(); }}>Check original {noun} outcome</Button>}
+      <Button kind="quiet" disabled={!connected || busy || readDisabled} onClick={edit.readAgain}>{edit.dirty ? 'Discard draft and read' : 'Read'} current {noun}</Button>
+      {pending && <Button kind="quiet" disabled={!connected || busy} onClick={() => { void edit.checkOriginal(); }}>Check original {noun} outcome</Button>}
     </div>
-    {error?.token === token && <p role="alert" className="text-xs text-ctp-error">{error.value}</p>}
-    {notice?.token === token && <p role="status" className="text-xs text-ctp-subtext0">{notice.value}</p>}
+    {extra}
+    {error && <p role="alert" className="text-xs text-ctp-error">{error.value}</p>}
+    {notice && <p role="status" className="text-xs text-ctp-subtext0">{notice.value}</p>}
   </section>;
 }
 
-export interface RemoteAgentEditorProps { agent: Agent; disabled: boolean; onDirty(dirty: boolean): void; onBusy(busy: boolean): void }
-/** Whose file a settings page edits, and whether the same person is still connected to it. Undefined for anything but a durable agent of that host. */
-export function useRemoteAgentScope(agent: Agent) {
+export function RemoteFileField<T extends RemoteFileTarget, V extends RemoteDraftSource & { readProof: string }, A extends ReviewedAdmission, R extends ReviewedReceipt>({
+  kind, api = kind.port, ...field
+}: RemoteFileFieldProps<T, RemoteFilePort<T, V, A, R>> & { kind: RemoteFileKind<T, V, A, R> }) {
+  const edit = useReviewedEdit<T, V, string, A, R>({ ...field, kind, api, review: (read, content) => api.review(field.host, { ...read, content }), expected: (_admission, content) => content,
+    same: (onHost, saved) => kind.same ? kind.same(onHost.content, saved) : onHost.content === saved });
+  const { selected } = edit, { Draft } = kind;
+  return <ReviewedEditSection edit={edit}>
+    {selected && <Draft key={selected.serial} source={selected.data} scopeId={edit.identity} active={edit.live(edit.token)} busy={edit.busy || field.disabled || edit.pending || edit.blocked}
+      onDirty={edit.draftDirty} onSave={(content, revision) => { void edit.apply(content, revision); }} />}
+  </ReviewedEditSection>;
+}
+
+interface RemoteAgentEditorProps { agent: Agent; disabled: boolean; onDirty(dirty: boolean): void; onBusy(busy: boolean): void }
+/** The agent a settings page is about on the computer it runs on, and the person connected to it. Undefined unless its project is there too. */
+export function useRemoteAgentHost(agent: Agent) {
   const address = parseNamespacedId(agent.id), project = parseNamespacedId(agent.projectId), host = address?.satelliteId ?? '';
   const human = useRemoteHumanLifetime(host), selected = useAnnexClientStore(state => state.satellites.find(value => value.fingerprint === host));
-  if (!address || !project || project.satelliteId !== host || agent.kind !== 'durable') return undefined;
-  return { host, target: { projectId: project.agentId, agentId: address.agentId }, generation: JSON.stringify([human, agent.orchestrator, agent.worktreePath]),
-    connected: selected?.state === 'connected' && !selected.needsPairing, current: () => remoteHumanLifetime(host) === human };
+  if (!address || !project || project.satelliteId !== host) return undefined;
+  return { host, target: { projectId: project.agentId, agentId: address.agentId }, human, connected: selected?.state === 'connected' && !selected.needsPairing };
+}
+/** Whose file a settings page edits, and whether the same person is still connected to it. Undefined for anything but a durable agent of that host. */
+function useRemoteAgentScope(agent: Agent) {
+  const found = useRemoteAgentHost(agent);
+  if (!found || agent.kind !== 'durable') return undefined;
+  const { host, target, human, connected } = found;
+  return { host, target, generation: JSON.stringify([human, agent.orchestrator, agent.worktreePath]), connected, current: () => remoteHumanLifetime(host) === human };
+}
+/** The part of a settings page that edits the agent with `Field`, on the computer it runs on. */
+export function remoteAgentEditor(Field: ComponentType<NonNullable<ReturnType<typeof useRemoteAgentScope>> & Omit<RemoteAgentEditorProps, 'agent'>>) {
+  return function RemoteAgentEditor({ agent, ...page }: RemoteAgentEditorProps) {
+    const scope = useRemoteAgentScope(agent);
+    return scope ? <Field {...scope} {...page} /> : null;
+  };
 }

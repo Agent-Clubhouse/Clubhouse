@@ -1,5 +1,5 @@
 import { Button } from '../../../components/Button';
-import { CompactControlTrigger, ControlPopover, ControlDetails, ControlSelection, controlOptionClass, controlFieldClass } from './CompactControl';
+import { CompactControlTrigger, ControlPopover, ControlDetails, ControlOption, controlFieldClass } from './CompactControl';
 import { ShieldIcon } from './icons';
 import { useEffect, useRef, useState } from 'react';
 import type { Agent, DurableAgentConfig } from '../../../../shared/types';
@@ -7,7 +7,7 @@ import { ACCESS_DESCRIPTIONS, accessLabel, accessLevelsFor, isAccessLevel, isLeg
 import { PERMISSION_LEVELS } from '../../../../shared/chat';
 import type { ChatSessionView } from '../../../stores/chatStore';
 import { useProjectStore } from '../../../stores/projectStore';
-import { useAgentStore } from '../../../stores/agentStore';
+import { patchShownAgent } from '../settings/agentWrites';
 import { isRemoteProjectId, parseNamespacedId } from '../../../stores/remoteProjectStore';
 import { remoteCommand, remoteRead } from '../../../services/remote-commands';
 import { useRemoteHumanLifetime } from '../../actions/remoteHumanLifetime';
@@ -98,10 +98,7 @@ function AccessControl({ agent, state, actions, disabled, path }: Props & { path
           if ((original && result.config?.createdAt !== original.createdAt) || result.access !== level) throw new Error('Readback differs');
           if (!alive.current) return;
           setSaved(result); setSaveNote('Default saved.');
-          useAgentStore.setState(s => {
-            const existing = s.agents[agent.id];
-            return existing ? { agents: { ...s.agents, [agent.id]: { ...existing, access: level, freeAgentMode: isLegacyFreeAgent(level) || undefined } } } : s;
-          });
+          patchShownAgent(agent.id, { access: level, freeAgentMode: isLegacyFreeAgent(level) || undefined });
         } catch {
           // telemetry-exempt: preserve the last confirmed default; do not expose native errors.
           if (alive.current) setSaveNote('Default save failed or was not confirmed. Read the saved default or choose the level again to retry.');
@@ -149,14 +146,14 @@ function AccessControl({ agent, state, actions, disabled, path }: Props & { path
       {!loaded && <p>Reading saved default…</p>}
       {loaded && !saved && agent.kind === 'durable' && <p>Saved default unavailable. Persistence is not confirmed.</p>}
       <ControlDetails label="Saved and current Access"><p>Current session {label(state.level)}</p><p>Saved default {label(saved?.access ?? null)}</p>{requested && <p>Requested {label(requested)}</p>}</ControlDetails>
-      <div role="menu" aria-label="Access levels">{levels.map(level => <button key={level} type="button" role="menuitemradio" aria-checked={scope === 'persist' ? saved?.access === level : state.level === level}
+      <div role="menu" aria-label="Access levels">{levels.map(level => <ControlOption key={level} selected={scope === 'persist' ? saved?.access === level : state.level === level}
         disabled={busy || !choices.includes(level) || scope === 'persist' && !saved}
-        className={controlOptionClass(scope === 'persist' ? saved?.access === level : state.level === level)} aria-label={accessLabel(level)} aria-description={ACCESS_DESCRIPTIONS[level]} onClick={() => { void change(level); }}>
-          <ControlSelection selected={scope === 'persist' ? saved?.access === level : state.level === level} /><span className="flex flex-col min-w-0"><span>{accessLabel(level)}</span>
+        aria-label={accessLabel(level)} aria-description={ACCESS_DESCRIPTIONS[level]} onClick={() => { void change(level); }}>
+          <span className="flex flex-col min-w-0"><span>{accessLabel(level)}</span>
           <span className="block text-xs text-ctp-overlay1">{ACCESS_DESCRIPTIONS[level]}</span>
           {state.levelNames?.[level] && <span className="block font-mono text-xs text-ctp-overlay0" data-testid={`chat-level-native-${level}`}>{state.levelNames[level]}</span>}
           </span>
-        </button>)}</div>
+        </ControlOption>)}</div>
       <div className="border-t border-surface-0 pt-1.5 flex flex-wrap gap-1">
       {requested && state.level !== requested && state.capabilities?.liveLevels.includes(requested) && <Button kind="quiet" disabled={busy} onClick={() => { void change(requested, false); }}>Apply to this session</Button>}
       <Button kind="quiet" disabled={busy} onClick={() => { void refresh(); }}>Read saved default</Button>

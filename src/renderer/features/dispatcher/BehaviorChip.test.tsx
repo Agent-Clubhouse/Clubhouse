@@ -164,7 +164,6 @@ describe('Composer with a Behavior chip', () => {
     agentName: 'Dispatcher',
     capabilities: { ...MINIMAL_CHAT_CAPABILITIES, modelSwitch: 'live', effortSwitch: 'live', liveLevels: ['ask', 'auto'] },
     running: false,
-    level: 'ask',
     model: 'opus',
     effort: 'high',
     models: [{ id: 'opus', label: 'Opus' }],
@@ -174,21 +173,20 @@ describe('Composer with a Behavior chip', () => {
     onTextChange: vi.fn(),
     onSend: vi.fn(),
     onStop: vi.fn(),
-    onLevelChange: vi.fn(),
     onModelChange: vi.fn(),
   };
 
   it('takes the place of the permission, model and effort pickers', () => {
-    render(<Composer {...props} behaviorChip={<BehaviorChip behavior={STANDARD} providerName="Claude Code" onChange={vi.fn()} onSetUpAuto={vi.fn()} />} />);
+    render(<Composer {...props} accessControl={<span data-testid="access-control" />} behaviorChip={<BehaviorChip behavior={STANDARD} providerName="Claude Code" onChange={vi.fn()} onSetUpAuto={vi.fn()} />} />);
     expect(screen.getByTestId('dispatcher-behavior-chip')).toBeInTheDocument();
-    expect(screen.queryByTestId('chat-level-pill')).toBeNull();
+    expect(screen.queryByTestId('access-control')).toBeNull();
     expect(screen.queryByTestId('chat-model-pill')).toBeNull();
     expect(screen.queryByTestId('chat-effort-pill')).toBeNull();
   });
 
   it('keeps the pickers for every other agent', () => {
-    render(<Composer {...props} />);
-    expect(screen.getByTestId('chat-level-pill')).toBeInTheDocument();
+    render(<Composer {...props} accessControl={<span data-testid="access-control" />} />);
+    expect(screen.getByTestId('access-control')).toBeInTheDocument();
     expect(screen.getByTestId('chat-model-pill')).toBeInTheDocument();
     expect(screen.queryByTestId('dispatcher-behavior-chip')).toBeNull();
   });

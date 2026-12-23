@@ -161,7 +161,7 @@ const QUIET = 'h-7 rounded-md flex items-center gap-1.5 text-xs text-ctp-overlay
 
 /** The ⋯ menu: the sidebar row's actions for this agent. Mounted only where the menu is offered. */
 function PaneMenu({ agent }: { agent: Agent }) {
-  const actions = useAgentRowActions(agent).filter((a) => a.visible);
+  const actions = useAgentRowActions(agent);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   useEffect(() => (menu ? holdChromeSurface('row_menu') : undefined), [menu]);
   if (actions.length === 0) return null;

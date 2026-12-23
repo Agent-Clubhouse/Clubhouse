@@ -75,7 +75,7 @@ describe('GeneralPage', () => {
 
 describe('RuntimeFields', () => {
   const fields = (model: RuntimeSettings, over: Partial<Parameters<typeof RuntimeFields>[0]> = {}) => render(
-    <RuntimeFields runtime={model} cli={cli()} isRunning={false} managed={false} remote={false} {...over} />,
+    <RuntimeFields runtime={model} cli={cli()} isRunning={false} managed={false} {...over} />,
   );
 
   it('names a single CLI, and asks to change between several', () => {

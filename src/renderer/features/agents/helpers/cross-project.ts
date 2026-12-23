@@ -3,11 +3,11 @@
  * stays in its own project; these name the project its orchestrator is in.
  */
 
-import { useCallback, useEffect, useState } from 'react';
 import type { Agent, HelperInProject, Project } from '../../../../shared/types';
 import { useAgentStore } from '../../../stores/agentStore';
 import { useProjectStore } from '../../../stores/projectStore';
 import { findProjectByPath } from '../../../utils/project-path';
+import { useConfigList } from './useConfigList';
 
 /** A project's name as the sidebar shows it, or the folder name for one that isn't open. */
 export function projectLabel(project: Pick<Project, 'name' | 'displayName'> | undefined, projectPath: string): string {
@@ -52,22 +52,6 @@ export function useHelpersEverywhere(projectPath: string | undefined, agentId: s
     .filter((a) => a.kind === 'durable' && a.parentAgentId === agentId)
     .map((a) => `${a.id}:${a.projectId}:${a.status}:${a.creationFailed ? 'f' : ''}`)
     .join(','));
-  const [helpers, setHelpers] = useState<HelperInProject[] | null>(null);
-  const [nonce, setNonce] = useState(0);
-  useEffect(() => {
-    if (!projectPath) return;
-    return window.clubhouse.agent.onConfigsChanged?.(() => setNonce((n) => n + 1));
-  }, [projectPath]);
-  useEffect(() => {
-    if (!projectPath) { setHelpers(null); return; }
-    let alive = true;
-    Promise.resolve().then(() => window.clubhouse.agent.listHelpers(projectPath, agentId, false, true)).then(
-      (list) => { if (alive) setHelpers(Array.isArray(list) ? list : []); },
-      // The card says there are no helpers rather than break details.
-      () => { if (alive) setHelpers([]); },
-    );
-    return () => { alive = false; };
-  }, [projectPath, agentId, railKey, nonce]);
-  const reload = useCallback(() => setNonce((n) => n + 1), []);
+  const [helpers, reload] = useConfigList<HelperInProject>(projectPath, (path) => window.clubhouse.agent.listHelpers(path, agentId, false, true), [agentId, railKey]);
   return { helpers, reload };
 }

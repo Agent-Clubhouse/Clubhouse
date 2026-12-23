@@ -1,4 +1,4 @@
-import { CompactControlTrigger, ControlPopover, ControlDetails, ControlSelection, controlOptionClass } from './CompactControl';
+import { CompactControlTrigger, ControlPopover, ControlDetails, ControlOption } from './CompactControl';
 /**
  * The composer stays live while a turn runs. Enter steers when the driver can
  * steer, otherwise "Stop and send" (interrupt, then prompt); Cmd+Enter (Ctrl+Enter
@@ -11,15 +11,15 @@ import { CompactControlTrigger, ControlPopover, ControlDetails, ControlSelection
  */
 
 import { useEffect, useId, useMemo, useRef, useState, type DragEvent, type MouseEvent, type ReactNode } from 'react';
-import { CHAT_ATTACHMENTS_MAX, PERMISSION_LEVELS, messageSummary, switchNote, type AvailableCommand, type ChatCapabilities, type ChatModelOption, type PermissionLevel } from '../../../../shared/chat';
+import { CHAT_ATTACHMENTS_MAX, messageSummary, switchNote, type AvailableCommand, type ChatCapabilities, type ChatModelOption } from '../../../../shared/chat';
 import type { PlanEntry } from '../../../../shared/chat';
 import type { QueuedMessage } from '../../../stores/chatStore';
-import { BrainIcon, AgentsIcon, CheckIcon, ChevronDown, FileIcon, PaperclipIcon, PlanIcon, PlusIcon, ShieldIcon, StopIcon, UpIcon, XIcon } from './icons';
+import { BrainIcon, AgentsIcon, CheckIcon, ChevronDown, FileIcon, PaperclipIcon, PlanIcon, PlusIcon, StopIcon, UpIcon, XIcon } from './icons';
 import { attachmentFromFile, attachmentName, type ComposerAttachment } from './attachments';
 import type { EditorView } from 'prosemirror-view';
 import { PromptEditor, type PromptEditorHandle, type PromptToken } from './PromptEditor';
 import { editingKey, indentItems, softReturn } from './prompt-editor';
-import { composerModes, LEVEL_DESCRIPTIONS, LEVEL_LABELS, modelLabel, type SendAction } from './view-model';
+import { composerModes, modelLabel, type SendAction } from './view-model';
 import { referenceLabel, usePanelChatReferences } from '../../../chrome/agentPanelChatBridge';
 
 const ACTION_LABELS: Record<SendAction, string> = {
@@ -163,64 +163,6 @@ export function QueueList({ queued, onRemove }: {
   );
 }
 
-// ── Level menu ──────────────────────────────────────────────────────────────
-
-/** The permission level and its menu. The composer shows it; so does the approval dock, which replaces the composer while a request waits. */
-export function LevelPill({ level, capabilities, levelNames, onChange, compact }: { level: PermissionLevel | null; capabilities: ChatCapabilities | null; levelNames?: Partial<Record<PermissionLevel, string>>; onChange: (l: PermissionLevel) => void; compact?: boolean }) {
-  const trigger = useRef<HTMLButtonElement>(null);
-  const [open, setOpen] = useState(false);
-  const live = capabilities?.liveLevels ?? [];
-  const current = level ?? 'ask';
-  // The driver's own levels, in ladder order; the current level stays listed even if it can't be re-entered live.
-  const levels = PERMISSION_LEVELS.filter((l) => l === current || live.includes(l));
-  const canChange = levels.some((l) => l !== current);
-
-  return (
-    <div className="relative">
-      <CompactControlTrigger ref={trigger} icon={<ShieldIcon size={13} />}
-        type="button"
-        disabled={!canChange}
-        onClick={() => setOpen((o) => !o)}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        title={compact ? `Access ${LEVEL_LABELS[current]}` : canChange ? 'Access' : "This agent can't change its access mid-session"}
-        aria-label={compact ? `Access ${LEVEL_LABELS[current]}` : undefined}
-        className={compact ? 'max-w-[110px]' : ''}
-        data-testid="chat-level-pill"
-      >
-        {LEVEL_LABELS[current]}
-      </CompactControlTrigger>
-      {open && (
-        <ControlPopover role="menu" label="Access" summary="Change Access for this session." trigger={trigger} onClose={() => setOpen(false)}>
-          <div className="px-2 py-1.5 text-[11.5px] font-semibold text-ctp-overlay1">Access</div>
-          {levels.map((l) => {
-            return (
-              <button
-                key={l}
-                type="button"
-                role="menuitemradio"
-                aria-checked={l === current}
-                onClick={() => { setOpen(false); if (l !== current) onChange(l); }}
-                className={controlOptionClass(l === current)}
-              >
-                <ControlSelection selected={l === current} />
-                <span className="flex flex-col">
-                  <span>{LEVEL_LABELS[l]}</span>
-                  <span className="text-[11px] text-ctp-overlay1">{LEVEL_DESCRIPTIONS[l]}</span>
-                  {levelNames?.[l] && (
-                    <span className="font-mono text-[10.5px] text-ctp-overlay0" data-testid={`chat-level-native-${l}`}>{levelNames[l]}</span>
-                  )}
-                </span>
-                {l === 'full_access' && <span className="ml-auto text-[11px] text-ctp-error">no prompts</span>}
-              </button>
-            );
-          })}
-        </ControlPopover>
-      )}
-    </div>
-  );
-}
-
 // ── Model menu ──────────────────────────────────────────────────────────────
 
 // Shared with the Annex chat snapshot, which sends the same note to phones.
@@ -299,21 +241,13 @@ function ModelPill({ models, efforts, model, modelUnknown, effort, effortIsDefau
           {canChange && models.map((m) => {
             const selected = m.id === current?.id;
             return (
-              <button
-                key={m.id}
-                type="button"
-                role="menuitemradio"
-                aria-checked={selected}
-                onClick={() => { setOpen(false); if (!selected) onChange(m.id, keptEffort); }}
-                className={controlOptionClass(selected)}
-              >
-                <ControlSelection selected={selected} />
+              <ControlOption key={m.id} selected={selected} onClick={() => { setOpen(false); if (!selected) onChange(m.id, keptEffort); }}>
                 <span className="flex flex-col min-w-0">
                   <span className="truncate">{m.label}</span>
                   {m.description && <span className="text-[11px] text-ctp-overlay1 truncate">{m.description}</span>}
                 </span>
                 {m.costHint && <span className="ml-auto text-[11px] text-ctp-overlay1 whitespace-nowrap">{m.costHint}</span>}
-              </button>
+              </ControlOption>
             );
           })}
           <ControlDetails label="Current model details"><p>{fullName}</p></ControlDetails>
@@ -397,36 +331,24 @@ function EffortPill({ efforts, model, effort, effortIsDefault, effortReported = 
         <ControlPopover label="Effort" role="menu" summary={note || 'Choose reasoning effort for this session.'} trigger={trigger} onClose={() => setOpen(false)} testId="chat-effort-menu">
           <div className="px-2 py-1.5 text-[11.5px] font-semibold text-ctp-overlay1">Effort</div>
           {capabilities?.effortDefault && (
-            <button
-              type="button"
-              role="menuitemradio"
-              aria-checked={onDefault}
-              onClick={() => { setOpen(false); if (!onDefault) apply(null); }}
-              className={controlOptionClass(onDefault)}
-              data-testid="chat-effort-default"
-            >
-              <ControlSelection selected={onDefault} />
+            <ControlOption selected={onDefault} onClick={() => { setOpen(false); if (!onDefault) apply(null); }} data-testid="chat-effort-default">
               <span className="flex flex-col">
                 <span>Default</span>
                 <span className="text-[11px] text-ctp-overlay1">The model&apos;s own default</span>
               </span>
-            </button>
+            </ControlOption>
           )}
           {efforts.map((e) => (
-            <button
+            <ControlOption
               key={e}
-              type="button"
-              role="menuitemradio"
-              aria-checked={e === chosen}
+              selected={e === chosen}
               // Choosing the level the default resolved to pins it, so it isn't a no-op.
               onClick={() => { setOpen(false); if (e !== chosen) apply(e); }}
-              className={controlOptionClass(e === chosen)}
             >
-              <ControlSelection selected={e === chosen} />
               <span>{effortWord(e)}</span>
               {/* The level the default resolved to, marked the same for every provider (#2181). */}
               {effortIsDefault && e === effort && <span className="ml-auto text-[11px] text-ctp-overlay1">default</span>}
-            </button>
+            </ControlOption>
           ))}
           <ControlDetails label="Reported effort details"><p>{label}</p></ControlDetails>
         </ControlPopover>
@@ -445,7 +367,6 @@ export interface ComposerProps {
   disabledReason?: string;
   /** Waiting for send acknowledgement; editing the next draft remains available. */
   sending?: boolean;
-  level: PermissionLevel | null;
   model: string | null;
   /** The session runs the provider's default model and hasn't said which yet (#2293). */
   modelUnknown?: boolean;
@@ -461,8 +382,6 @@ export interface ComposerProps {
   models?: ChatModelOption[];
   /** Effort choices for the current model. */
   efforts?: string[];
-  /** The provider's own name for each live level. */
-  levelNames?: Partial<Record<PermissionLevel, string>>;
   commands: AvailableCommand[];
   /** The draft is owned by the caller so it outlives this component. */
   text: string;
@@ -477,8 +396,7 @@ export interface ComposerProps {
   /** Staged attachment ids, only passed when there are some. */
   onSend: (text: string, action: SendAction, attachmentIds?: string[]) => void | boolean;
   onStop: () => void;
-  onLevelChange: (level: PermissionLevel) => void;
-  /** Explicit saved-agent/session Access control, when supplied by the owning view. */
+  /** The saved-agent and session Context and Access controls. */
   contextControl?: ReactNode;
   accessControl?: ReactNode;
   /** Omitted effort keeps the current one; null returns it to the provider's default (capabilities.effortDefault). */
@@ -486,9 +404,8 @@ export interface ComposerProps {
   /** Effort alone, for an agent that offers no model choice (no model to pass to onModelChange). */
   onEffortChange?: (effort: string | null) => void;
   /**
-   * How much room there is (#2018): 'narrow' folds the permission pill to its
-   * shield, 'line' (a popout near its minimum height) is one row with attach,
-   * permissions and model under +.
+   * How much room there is (#2018): 'line' (a popout near its minimum height)
+   * is one row with attach, permissions and model under +.
    */
   layout?: ComposerLayout;
   /** Context beside Model and Effort, read only (#2790). */
@@ -559,8 +476,7 @@ export function Composer(props: ComposerProps) {
   if (uploadTarget.current.key !== targetKey) uploadTarget.current = { key: targetKey, adding: 0 };
   useEffect(() => () => { uploadTarget.current = { key: '', adding: 0 }; }, []);
   const modes = composerModes(capabilities, running);
-  const layout = props.layout ?? 'wide';
-  const line = layout === 'line';
+  const line = props.layout === 'line';
   const [moreOpen, setMoreOpen] = useState(false);
 
   const slash = useMemo(
@@ -735,7 +651,7 @@ export function Composer(props: ComposerProps) {
       )}
       {props.behaviorChip ?? (<>
       {props.contextControl}
-      {props.accessControl ?? <LevelPill level={props.level} capabilities={capabilities} levelNames={props.levelNames} onChange={props.onLevelChange} compact={layout === 'narrow'} />}
+      {props.accessControl}
       <ModelPill
         models={props.onModelChange ? props.models ?? [] : []}
         efforts={props.efforts ?? []}

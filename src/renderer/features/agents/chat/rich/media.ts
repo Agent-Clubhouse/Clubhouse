@@ -26,6 +26,20 @@ export function dataUrlOf({ mimeType, data }: MediaBytes): Promise<string> {
   });
 }
 
+/** The site an image or link is on. */
+export function hostOf(uri: string): string {
+  try {
+    return new URL(uri).host;
+  } catch {
+    // telemetry-exempt: label only; an unparsable link shows as itself.
+    return uri;
+  }
+}
+
+export function revealLabel(): string {
+  return window.clubhouse?.platform === 'darwin' ? 'Show in Finder' : window.clubhouse?.platform === 'win32' ? 'Show in Explorer' : 'Show in folder';
+}
+
 async function scaled(bytes: MediaBytes): Promise<string | null> {
   if (typeof createImageBitmap !== 'function') return bytes.data.byteLength <= INLINE_BYTES ? dataUrlOf(bytes) : null;
   const bitmap = await createImageBitmap(new Blob([bytes.data as BlobPart], { type: bytes.mimeType }));

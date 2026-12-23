@@ -1,11 +1,12 @@
 import { RemoteCheckpointControls } from './RemoteCheckpointControls';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import type { Agent } from '../../../../shared/types';
 import type { RemoteAgentDetails } from '../../../../shared/remote-agent-details';
 import type { ControllerReadResult } from '../../../../shared/controller-chat';
 import type { RemoteAgentChanges, RemoteChangesScope } from '../../../../shared/remote-agent-changes';
 import { remoteChangesDiffstat } from '../../../../shared/remote-agent-changes';
 import { remoteDetailsAddress } from './remote-details-address';
+import { useReadFor } from '../../../hooks/useRead';
 import { useAnnexClientStore } from '../../../stores/annexClientStore';
 import { CardNote, CardRow, DetailsCard, PlusMinus } from './DetailsCard';
 import { FileList, type DiffResult } from './ChangesCard';
@@ -34,20 +35,14 @@ export function RemoteChangesCard({ agent, details, status, freshnessKey, open, 
   const [offset, setOffset] = useState(0);
   const [retry, setRetry] = useState(0);
   const key = `${agent.id}:${freshnessKey}:${details?.readAt ?? ''}:${scope}:${offset}:${retry}`;
-  const [read, setRead] = useState<{ key: string; snapshot: typeof snapshot; result: Result } | null>(null);
   const eligible = connected && !!details && details.agentId === agentId && status === 'ok';
-  useEffect(() => {
-    if (!eligible || !satelliteId || !agentId) return;
-    let active = true;
-    Promise.resolve().then(() => window.clubhouse.annexClient.agentChanges(satelliteId, agentId, { scope, offset })).then(
-      (result) => { if (active) setRead({ key, snapshot, result }); },
-      // telemetry-exempt: read status only; host error text never enters the view.
-      () => { if (active) setRead({ key, snapshot, result: { status: 'error' } }); },
-    );
-    return () => { active = false; };
-  }, [eligible, key, snapshot, satelliteId, agentId, scope, offset]);
+  // Read status only; host error text never enters the view.
+  const read = useReadFor<Result>(
+    eligible && !!satelliteId && !!agentId, [key, snapshot],
+    () => window.clubhouse.annexClient.agentChanges(satelliteId!, agentId!, { scope, offset }), { status: 'error' },
+  );
   const result: Result = !address ? { status: 'unavailable' } : !connected ? { status: 'offline' } : details && details.agentId !== agentId ? { status: 'error' } : !eligible ? { status: status === 'ok' ? 'loading' : status } as Result
-    : read?.key === key && read.snapshot === snapshot ? read.result : { status: 'loading' };
+    : read ?? { status: 'loading' };
   const value = result.status === 'ok' && result.value.agentId === agentId && result.value.scope === scope ? result.value : null;
   const loadDiff = useCallback(async (fileKey: string): Promise<DiffResult> => {
     if (!eligible || !satelliteId || !agentId) return { unavailable: message(connected ? status : 'offline') };

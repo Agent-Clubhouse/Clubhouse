@@ -6,7 +6,7 @@ import { diffTexts } from './chat/view-model';
 import { parseMcpJson } from '../../../shared/mcp-config';
 import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { describeReceipt } from '../remote/reviewed-operation';
-import { DraftButtons, RemoteFileField, useOwnedDraft, useRemoteAgentScope, type RemoteAgentEditorProps, type RemoteDraftProps, type RemoteDraftSource, type RemoteFileFieldProps, type RemoteFileKind, type RemoteFilePort } from './RemoteFileEditor';
+import { DraftButtons, remoteAgentEditor, RemoteFileField, useOwnedDraft, type RemoteDraftProps, type RemoteDraftSource, type RemoteFileFieldProps, type RemoteFileKind, type RemoteFilePort } from './RemoteFileEditor';
 
 export interface RemoteProviderMcpSource extends RemoteDraftSource { missing: boolean; warning?: string }
 
@@ -71,7 +71,4 @@ const definition: RemoteFileKind<AgentProviderMcpTarget, LocalAgentProviderMcpVi
 };
 export const AgentProviderMcpField = (props: RemoteFileFieldProps<AgentProviderMcpTarget, AgentProviderMcpPort>) => <RemoteFileField {...props} kind={definition} />;
 
-export function RemoteAgentProviderMcp({ agent, ...page }: RemoteAgentEditorProps) {
-  const scope = useRemoteAgentScope(agent);
-  return scope ? <AgentProviderMcpField {...scope} {...page} /> : null;
-}
+export const RemoteAgentProviderMcp = remoteAgentEditor(AgentProviderMcpField);

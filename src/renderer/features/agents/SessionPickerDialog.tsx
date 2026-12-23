@@ -7,6 +7,7 @@ import { Modal } from '../../components/Modal';
 import { Button } from '../../components/Button';
 import { Spinner } from '../../components/Spinner';
 import { inputClass } from './agentSettingsUi';
+import { formatAgo } from './states/format';
 import type { SessionListEntry } from '../../../shared/types';
 
 const RECENT_COUNT = 5;
@@ -24,21 +25,6 @@ interface SessionPickerDialogProps {
   remoteTarget?: SessionPickerRemoteTarget;
   onResume: (sessionId: string) => void | Promise<void>;
   onClose: () => void;
-}
-
-function formatRelativeTime(dateStr: string): string {
-  const date = new Date(dateStr);
-  const now = Date.now();
-  const diffMs = now - date.getTime();
-  const diffMin = Math.floor(diffMs / 60_000);
-  const diffHr = Math.floor(diffMs / 3_600_000);
-  const diffDay = Math.floor(diffMs / 86_400_000);
-
-  if (diffMin < 1) return 'just now';
-  if (diffMin < 60) return `${diffMin}m ago`;
-  if (diffHr < 24) return `${diffHr}h ago`;
-  if (diffDay < 7) return `${diffDay}d ago`;
-  return date.toLocaleDateString();
 }
 
 function SessionRow({
@@ -97,7 +83,7 @@ function SessionRow({
               )}
             </div>
             <div className="text-xs text-ctp-subtext0 mt-0.5">
-              {formatRelativeTime(session.lastActiveAt)}
+              {formatAgo(Date.parse(session.lastActiveAt))}
               <span className="mx-1 opacity-50">·</span>
               <span className="font-mono opacity-60">{session.sessionId.slice(0, 12)}...</span>
               {session.blocked && (

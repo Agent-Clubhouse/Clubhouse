@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { Button } from '../../components/Button';
 import { AGENT_PROVIDER_SKILLS, isAgentProviderSkillsInventory, type AgentProviderSkillsAdmission, type AgentProviderSkillsAgent, type AgentProviderSkillsInventory, type AgentProviderSkillsReceipt, type AgentProviderSkillsTarget, type LocalAgentProviderSkillsView } from '../../../shared/remote-agent-provider-skills';
-import { RemoteFileField, useRemoteAgentScope, type RemoteAgentEditorProps, type RemoteDraftProps, type RemoteDraftSource, type RemoteFileFieldProps, type RemoteFileKind, type RemoteFilePort } from './RemoteFileEditor';
+import { remoteAgentEditor, RemoteFileField, type RemoteDraftProps, type RemoteDraftSource, type RemoteFileFieldProps, type RemoteFileKind, type RemoteFilePort } from './RemoteFileEditor';
 import { RemoteTextDraft } from './RemoteTextDraft';
 
 export type RemoteProviderSkillsSource = RemoteDraftSource;
@@ -67,7 +67,4 @@ export function ProviderSkillsInventoryField({ host, target, generation, connect
     <Button kind="quiet" disabled={!connected || disabled || dirty || busy} onClick={() => { if (live()) setRefresh(value => value + 1); }}>Read host skills again</Button>
   </section>;
 }
-export function RemoteAgentProviderSkills({ agent, ...page }: RemoteAgentEditorProps) {
-  const scope = useRemoteAgentScope(agent);
-  return scope ? <ProviderSkillsInventoryField {...scope} {...page} /> : null;
-}
+export const RemoteAgentProviderSkills = remoteAgentEditor(ProviderSkillsInventoryField);

@@ -1,5 +1,5 @@
 import { AGENT_INSTRUCTIONS, type AgentInstructionsAdmission, type AgentInstructionsReceipt, type AgentInstructionsTarget, type LocalAgentInstructionsView } from '../../../shared/remote-agent-instructions';
-import { RemoteFileField, useRemoteAgentScope, type RemoteAgentEditorProps, type RemoteDraftProps, type RemoteDraftSource, type RemoteFileFieldProps, type RemoteFileKind, type RemoteFilePort } from './RemoteFileEditor';
+import { remoteAgentEditor, RemoteFileField, type RemoteDraftProps, type RemoteDraftSource, type RemoteFileFieldProps, type RemoteFileKind, type RemoteFilePort } from './RemoteFileEditor';
 import { RemoteTextDraft } from './RemoteTextDraft';
 
 export type RemoteInstructionsSource = RemoteDraftSource;
@@ -23,7 +23,4 @@ const instructions: RemoteFileKind<AgentInstructionsTarget, LocalAgentInstructio
 };
 export const AgentInstructionsField = (props: RemoteFileFieldProps<AgentInstructionsTarget, AgentInstructionsPort>) => <RemoteFileField {...props} kind={instructions} />;
 
-export function RemoteAgentInstructions({ agent, ...page }: RemoteAgentEditorProps) {
-  const scope = useRemoteAgentScope(agent);
-  return scope ? <AgentInstructionsField {...scope} {...page} /> : null;
-}
+export const RemoteAgentInstructions = remoteAgentEditor(AgentInstructionsField);

@@ -929,12 +929,6 @@ describe('AgentTerminal', () => {
       } finally { vi.stubGlobal('crypto', originalCrypto); }
     });
 
-    it('does not show banner for local agent file drop', async () => {
-      render(<AgentTerminal agentId="agent-1" />);
-      // Flush the getBuffer() microtask so the terminal is ready
-      await act(async () => {});
-      expect(screen.queryByTestId('remote-banner')).toBeNull();
-    });
   });
 
   describe('scroll-to-bottom button', () => {

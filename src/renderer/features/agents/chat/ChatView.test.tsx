@@ -44,7 +44,7 @@ function fold(events: ChatEvent[]): ChatViewState {
 }
 
 async function renderState(state: ChatViewState, actions = makeActions()) {
-  const utils = await renderSettled(<ChatViewBody agent={agent} state={state} actions={actions} providerName="Provider" onSwitchToTerminal={vi.fn()} />);
+  const utils = await renderSettled(<ChatViewBody agent={agent} state={state} actions={actions} onSwitchToTerminal={vi.fn()} />);
   return { ...utils, actions };
 }
 
@@ -332,7 +332,7 @@ describe('Dispatcher Clubhouse approvals (#3282)', () => {
   });
   const view = (shown = dispatcher) => (
     <>
-      <ChatViewBody agent={shown} state={fold(chatFixture('claude', 'conversation'))} actions={makeActions()} providerName="Provider" onSwitchToTerminal={vi.fn()} />
+      <ChatViewBody agent={shown} state={fold(chatFixture('claude', 'conversation'))} actions={makeActions()} onSwitchToTerminal={vi.fn()} />
       <GrantRequestDialog />
     </>
   );
@@ -949,9 +949,9 @@ describe('ChatView composer', () => {
         expect(screen.getByTestId('chat-queue')).toHaveTextContent('2 messages waiting for this turn to finish (oldest 12 min).');
         act(() => vi.advanceTimersByTime(60_000));
         expect(screen.getByTestId('chat-queue')).toHaveTextContent('2 messages waiting for this turn to finish (oldest 13 min).');
-        await act(async () => { rerender(<ChatViewBody agent={agent} state={{ ...state, queued: queued.slice(1) }} actions={actions} providerName="Provider" />); });
+        await act(async () => { rerender(<ChatViewBody agent={agent} state={{ ...state, queued: queued.slice(1) }} actions={actions} />); });
         expect(screen.getByTestId('chat-queue')).toHaveTextContent('1 message waiting for this turn to finish (oldest 12 min).');
-        await act(async () => { rerender(<ChatViewBody agent={agent} state={{ ...state, queued: [] }} actions={actions} providerName="Provider" />); });
+        await act(async () => { rerender(<ChatViewBody agent={agent} state={{ ...state, queued: [] }} actions={actions} />); });
         expect(screen.queryByTestId('chat-queue')).not.toBeInTheDocument();
         unmount();
         expect(vi.getTimerCount()).toBe(0);
@@ -1245,15 +1245,15 @@ describe('ChatView untested CLI version', () => {
     // More of the same kinds stay dismissed; a new kind brings it back.
     const kinds = Object.keys(drift.protocolUnknown);
     const more = { ...drift, protocolUnknown: { ...drift.protocolUnknown, [kinds[0]]: drift.protocolUnknown[kinds[0]] + 5 } };
-    await act(async () => { rerender(<ChatViewBody agent={agent} state={more} actions={makeActions()} providerName="Provider" onSwitchToTerminal={vi.fn()} />); });
+    await act(async () => { rerender(<ChatViewBody agent={agent} state={more} actions={makeActions()} onSwitchToTerminal={vi.fn()} />); });
     expect(screen.queryByTestId('chat-protocol-unknown')).not.toBeInTheDocument();
     const newKind = { ...more, protocolUnknown: { ...more.protocolUnknown, 'field:system/next_thing': 1 } };
-    await act(async () => { rerender(<ChatViewBody agent={agent} state={newKind} actions={makeActions()} providerName="Provider" onSwitchToTerminal={vi.fn()} />); });
+    await act(async () => { rerender(<ChatViewBody agent={agent} state={newKind} actions={makeActions()} onSwitchToTerminal={vi.fn()} />); });
     expect(screen.getByTestId('chat-protocol-unknown')).toBeInTheDocument();
   });
 
   it('uses a short drift note on canvas cards (#2109)', async () => {
-    await renderSettled(<ChatViewBody agent={agent} state={fold(chatFixture('claude', 'protocol_drift'))} actions={makeActions()} providerName="Provider" context="canvas" />);
+    await renderSettled(<ChatViewBody agent={agent} state={fold(chatFixture('claude', 'protocol_drift'))} actions={makeActions()} context="canvas" />);
     const note = screen.getByTestId('chat-protocol-unknown');
     expect(note).toHaveTextContent('2 unrecognized CLI messages.');
     expect(note).not.toHaveTextContent('recognize yet');
@@ -1502,12 +1502,12 @@ describe('ChatView review fixes', () => {
   it('keeps the draft while an approval is pinned above the composer', async () => {
     const actions = makeActions();
     const before = chatFixture('claude', 'approval').filter((e) => e.type !== 'permission_request' && !(e.type === 'session_state' && e.data.state === 'waiting_permission'));
-    const { rerender } = await renderSettled(<ChatViewBody agent={agent} state={fold(before)} actions={actions} providerName="P" />);
+    const { rerender } = await renderSettled(<ChatViewBody agent={agent} state={fold(before)} actions={actions} />);
     typePrompt(screen.getByLabelText('Message'), 'half-written thought');
     const pending = chatFixture('claude', 'approval');
-    await act(async () => { rerender(<ChatViewBody agent={agent} state={fold(pending)} actions={actions} providerName="P" />); });
+    await act(async () => { rerender(<ChatViewBody agent={agent} state={fold(pending)} actions={actions} />); });
     expect(promptSource(screen.getByLabelText('Message'))).toBe('half-written thought');
-    await act(async () => { rerender(<ChatViewBody agent={agent} state={fold(extend(pending, { type: 'permission_resolved', data: { requestId: 'perm-1', decision: 'allow', by: 'user' } }))} actions={actions} providerName="P" />); });
+    await act(async () => { rerender(<ChatViewBody agent={agent} state={fold(extend(pending, { type: 'permission_resolved', data: { requestId: 'perm-1', decision: 'allow', by: 'user' } }))} actions={actions} />); });
     expect(promptSource(screen.getByLabelText('Message'))).toBe('half-written thought');
   });
 
@@ -1525,10 +1525,10 @@ describe('ChatView review fixes', () => {
     const q = (id: string) => ({ type: 'question' as const, data: { requestId: id, questions: [{ id: 'x', prompt: `Question ${id}`, options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }], allowFreeText: false }] } });
     const base = chatFixture('codex', 'conversation');
     const two = extend(base, q('q-a'), q('q-b'));
-    const { rerender } = await renderSettled(<ChatViewBody agent={agent} state={fold(two)} actions={actions} providerName="P" />);
+    const { rerender } = await renderSettled(<ChatViewBody agent={agent} state={fold(two)} actions={actions} />);
     await act(async () => { fireEvent.click(screen.getByText('A')); });
     expect(actions.answerQuestion).toHaveBeenCalledWith('q-a', { x: 'a' });
-    await act(async () => { rerender(<ChatViewBody agent={agent} state={fold(extend(two, { type: 'question_resolved', data: { requestId: 'q-a', answers: { x: 'a' } } }))} actions={actions} providerName="P" />); });
+    await act(async () => { rerender(<ChatViewBody agent={agent} state={fold(extend(two, { type: 'question_resolved', data: { requestId: 'q-a', answers: { x: 'a' } } }))} actions={actions} />); });
     expect(screen.getByTestId('chat-question')).toHaveTextContent('Question q-b');
     expect(screen.getByText('B').closest('button')).not.toBeDisabled();
     await act(async () => { fireEvent.click(screen.getByText('B')); });
@@ -1545,7 +1545,7 @@ describe('ChatView review fixes', () => {
       options: ['a', 'b', 'c'].map((id) => ({ id, label: `${i}${id}`, description: long })),
     }));
     const state = fold(extend(chatFixture('codex', 'conversation'), { type: 'question', data: { requestId: 'q-tall', questions } }));
-    await renderSettled(<ChatViewBody agent={agent} state={state} actions={actions} providerName="P" />);
+    await renderSettled(<ChatViewBody agent={agent} state={state} actions={actions} />);
     const dock = screen.getByTestId('chat-dock');
     expect(screen.getByTestId('chat-pinned-approval')).toHaveClass('max-h-[min(40vh,320px)]');
     // A question's card scrolls the region, so the region stays a plain block: a flex column would shrink the card instead.
@@ -1869,7 +1869,7 @@ describe('ChatView login banner', () => {
   it('offers the terminal when the CLI reports it needs a login', async () => {
     const events = extend(chatFixture('codex', 'conversation'), { type: 'error', data: { code: 'auth_required', message: 'Not logged in', fatal: true } });
     const onSwitchToTerminal = vi.fn();
-    await renderSettled(<ChatViewBody agent={agent} state={fold(events)} actions={makeActions()} providerName="Codex" onSwitchToTerminal={onSwitchToTerminal} />);
+    await renderSettled(<ChatViewBody agent={agent} state={fold(events)} actions={makeActions()} onSwitchToTerminal={onSwitchToTerminal} />);
     expect(screen.getByTestId('chat-login-banner')).toHaveTextContent('This CLI needs you to log in.');
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Switch to CLI to log in' })); });
     expect(onSwitchToTerminal).toHaveBeenCalled();
@@ -1962,7 +1962,7 @@ describe('context beside model and effort (#2790)', () => {
     await act(async () => { fireEvent.click(screen.getByTestId('chat-model-pill')); });
     await waitFor(() => expect(screen.getByTestId('chat-model-menu-context-open')).toBeInTheDocument());
     unmount();
-    await renderSettled(<ChatViewBody agent={agent} state={state} actions={makeActions()} providerName="Provider" context="canvas" />);
+    await renderSettled(<ChatViewBody agent={agent} state={state} actions={makeActions()} context="canvas" />);
     await waitFor(() => expect(screen.getByTestId('chat-model-pill').getAttribute('title')).toContain('Next start 500K'));
     await act(async () => { fireEvent.click(screen.getByTestId('chat-model-pill')); });
     expect(screen.queryByTestId('chat-model-menu-context-open')).toBeNull();

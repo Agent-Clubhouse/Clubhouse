@@ -1,7 +1,7 @@
 import { Agent, DurableAgentConfig } from '../../../shared/types';
 import { isDisposedAgent } from '../../../shared/agent-helpers';
 import { AgentCrudSlice, AgentState, GetAgentState, SetAgentState } from './types';
-import { isCreatingPlaceholderId, markFoundRunning, removeAgentsFromState } from './agentUtils';
+import { isCreatingPlaceholderId, markFoundRunning, omitRecordKeys, patchAgent, removeAgentsFromState } from './agentUtils';
 import { clearPendingQuickDeleteFallback } from './agentLifecycleSlice';
 import { parentLinkFields } from './parentLink';
 
@@ -83,11 +83,9 @@ export function createCrudSlice(set: SetAgentState, get: GetAgentState): AgentCr
   const reconciledProjects = new Set<string>();
   /** Projects whose rows this window has had: a reload of one isn't "loading". */
   const listedProjects = new Set<string>();
-  const doneLoading = (s: Pick<AgentCrudSlice, 'loadingAgentLists'>, projectIds: string[]) => {
-    const loadingAgentLists = { ...s.loadingAgentLists };
-    for (const projectId of projectIds) delete loadingAgentLists[projectId];
-    return { loadingAgentLists };
-  };
+  const doneLoading = (s: Pick<AgentCrudSlice, 'loadingAgentLists'>, projectIds: string[]) => (
+    { loadingAgentLists: omitRecordKeys(s.loadingAgentLists, new Set(projectIds)) }
+  );
   /** Each project's first load, for `whenDurableAgentsLoaded`. */
   const firstLoads = new Map<string, { loaded: Promise<void>; settle: () => void }>();
   const firstLoadOf = (projectId: string) => {
@@ -208,11 +206,7 @@ export function createCrudSlice(set: SetAgentState, get: GetAgentState): AgentCr
 
     renameAgent: async (id, newName, projectPath) => {
       await window.clubhouse.agent.renameDurable(projectPath, id, newName);
-      set((s) => {
-        const agent = s.agents[id];
-        if (!agent) return s;
-        return { agents: { ...s.agents, [id]: { ...agent, name: newName } } };
-      });
+      set(patchAgent(id, { name: newName }));
     },
 
     updateAgent: async (id, updates, projectPath) => {

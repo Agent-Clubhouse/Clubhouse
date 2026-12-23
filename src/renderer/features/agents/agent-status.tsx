@@ -110,10 +110,10 @@ export function statusRingColor(agent: Pick<Agent, 'status'>, detailed: Detailed
   return DOT_COLOR[agentDot(agent, detailed)];
 }
 
-export function StatusDot({ dot, className = '' }: { dot: AgentDot; className?: string }) {
+export function StatusDot({ dot }: { dot: AgentDot }) {
   return (
     <span
-      className={`w-2 h-2 rounded-full flex-shrink-0 ${DOT_CLASS[dot]} ${className}`}
+      className={`w-2 h-2 rounded-full flex-shrink-0 ${DOT_CLASS[dot]}`}
       role="img"
       aria-label={DOT_LABEL[dot]}
       title={DOT_LABEL[dot]}

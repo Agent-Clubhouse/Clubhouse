@@ -28,7 +28,6 @@ function Harness(props: Partial<ComposerProps>) {
       agentName="gallant-swift"
       capabilities={{ ...MINIMAL_CHAT_CAPABILITIES, slashCommands: true }}
       running={false}
-      level="ask"
       model={null}
       effort={null}
       commands={COMMANDS}
@@ -36,7 +35,6 @@ function Harness(props: Partial<ComposerProps>) {
       onTextChange={setText}
       onSend={vi.fn()}
       onStop={vi.fn()}
-      onLevelChange={vi.fn()}
       {...props}
     />
   );

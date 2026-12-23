@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import type { Agent } from '../../../../shared/types';
 import type { BranchChanges } from '../../../../shared/git-branch';
+import { useReadFor } from '../../../hooks/useRead';
 import { isRemoteProjectId } from '../../../stores/remoteProjectStore';
 import { createReviewGit } from './review-git';
 import { useProjectStore } from '../../../stores/projectStore';
@@ -27,18 +28,11 @@ export function useAgentReview(agent: Agent, refreshKey: unknown, enabled = true
   const cwd = enabled ? remote ? agent.worktreePath : agentCwd(agent, projectPath) : undefined;
   const [tick, setTick] = useState(0);
   const localBranch = useBranchChanges(remote ? undefined : cwd, `${String(refreshKey)}:${tick}`);
-  const [remoteBranch, setRemoteBranch] = useState<{ key: string; branch: BranchChanges } | null>(null);
-  const targetKey = `${agent.id}:${cwd}`;
-  useEffect(() => {
-    if (!remote || !cwd) return;
-    let active = true;
-    createReviewGit(cwd, agent.projectId, agent.id).branchChanges().then(
-      (branch) => { if (active) setRemoteBranch({ key: targetKey, branch }); },
-      () => { if (active) setRemoteBranch(null); },
-    );
-    return () => { active = false; };
-  }, [remote, cwd, agent.projectId, agent.id, targetKey, refreshKey, tick]);
-  const branch = remote ? remoteBranch?.key === targetKey ? remoteBranch.branch : null : localBranch;
+  const remoteBranch = useReadFor<BranchChanges | null>(
+    remote && !!cwd, [agent.id, cwd],
+    () => createReviewGit(cwd!, agent.projectId, agent.id).branchChanges(), null, { again: [agent.projectId, refreshKey, tick] },
+  );
+  const branch = remote ? remoteBranch : localBranch;
   const reload = useCallback(() => setTick((t) => t + 1), []);
   const active = useAgentDetailsStore((s) => !!s.review[agent.id]) && !!cwd;
   const setReview = useAgentDetailsStore((s) => s.setReview);

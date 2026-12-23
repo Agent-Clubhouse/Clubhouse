@@ -66,10 +66,14 @@ export function AgentTerminal({ agentId, focused, zoneThemeId }: Props) {
   const remoteParts = useMemo(() => isRemote ? parseNamespacedId(agentId) : null, [agentId, isRemote]);
   const dropHost = useAnnexClientStore(s => remoteParts ? s.satellites.find(sat => sat.id === remoteParts.satelliteId)?.fingerprint : undefined);
   const remoteDrop = useRemoteTerminalDrop(dropHost, remoteParts?.agentId ?? agentId, agentId);
-  const sendPtyInput = useAnnexClientStore((s) => s.sendPtyInput);
-  const sendPtyBinary = useAnnexClientStore((s) => s.sendPtyBinary);
-  const sendClipboardImage = useAnnexClientStore((s) => s.sendClipboardImage);
-  const requestPtyBufferSnapshot = useAnnexClientStore((s) => s.requestPtyBufferSnapshot);
+  /** Sends typed or pasted text to the PTY, on this computer or the agent's own. */
+  const writeInput = useCallback((data: string) => {
+    if (!isRemote) {
+      window.clubhouse.pty.write(agentId, data);
+    } else if (remoteParts) {
+      useAnnexClientStore.getState().sendPtyInput(remoteParts.satelliteId, remoteParts.agentId, data);
+    }
+  }, [agentId, isRemote, remoteParts]);
   // A remote PTY may be ConPTY on a Windows satellite (#2352).
   const remotePtyHost = useAnnexClientStore((s) => remoteParts
     ? s.satellites.find((sat) => sat.id === remoteParts.satelliteId)?.snapshot?.ptyHost
@@ -80,14 +84,6 @@ export function AgentTerminal({ agentId, focused, zoneThemeId }: Props) {
     ? s.satellites.find((sat) => sat.id === remoteParts.satelliteId)?.state === 'connected'
     : false);
 
-  // Refs for Zustand store methods — prevents terminal destruction/recreation
-  // if the store ever returns a new function reference during state updates.
-  const sendPtyInputRef = useRef(sendPtyInput);
-  sendPtyInputRef.current = sendPtyInput;
-  const sendPtyBinaryRef = useRef(sendPtyBinary);
-  sendPtyBinaryRef.current = sendPtyBinary;
-  const requestPtyBufferSnapshotRef = useRef(requestPtyBufferSnapshot);
-  requestPtyBufferSnapshotRef.current = requestPtyBufferSnapshot;
 
   const resuming = useAgentStore((s) => s.agents[agentId]?.resuming);
   const clearResuming = useAgentStore((s) => s.clearResuming);
@@ -222,20 +218,13 @@ export function AgentTerminal({ agentId, focused, zoneThemeId }: Props) {
         // Remote agents: replay the controller's cache of the satellite's
         // screen, trimming queued live chunks against its seq like the local
         // path (#2324).
-        requestPtyBufferSnapshotRef.current(remoteParts.satelliteId, remoteParts.agentId)
+        useAnnexClientStore.getState().requestPtyBufferSnapshot(remoteParts.satelliteId, remoteParts.agentId)
           .then((snapshot) => restore(snapshot))
           .catch((err: unknown) => replayFailed(err, 'remote/annex'));
       }
     });
 
-    // Forward user input to PTY (local or remote)
-    const inputDisposable = term.onData((data) => {
-      if (!isRemote) {
-        window.clubhouse.pty.write(agentId, data);
-      } else if (remoteParts) {
-        sendPtyInputRef.current(remoteParts.satelliteId, remoteParts.agentId, data);
-      }
-    });
+    const inputDisposable = term.onData(writeInput);
 
     // Legacy (X10/normal) mouse reports arrive via onBinary, not onData.  The
     // string is binary (one char per byte), so both paths send it over a
@@ -244,7 +233,7 @@ export function AgentTerminal({ agentId, focused, zoneThemeId }: Props) {
       if (!isRemote) {
         window.clubhouse.pty.writeBinary(agentId, data);
       } else if (remoteParts) {
-        sendPtyBinaryRef.current(remoteParts.satelliteId, remoteParts.agentId, data);
+        useAnnexClientStore.getState().sendPtyBinary(remoteParts.satelliteId, remoteParts.agentId, data);
       }
     });
 
@@ -301,7 +290,8 @@ export function AgentTerminal({ agentId, focused, zoneThemeId }: Props) {
     };
 
     let removeDataListener: () => void;
-    let removeExitListener: () => void;
+    // A remote agent's exit and resizes have no event here.
+    let removeExitListener: () => void = () => {};
     let removeResizedListener: () => void = () => {};
 
     // Batch PTY data writes using rAF to avoid line-wrap glitches during
@@ -332,20 +322,23 @@ export function AgentTerminal({ agentId, focused, zoneThemeId }: Props) {
       }
     };
 
+    const onLiveData = (data: string, seq: number | undefined) => {
+      if (!bufferReplayed) {
+        pendingData.push({ data, seq });
+        return;
+      }
+      diag.liveChunk(data.length, seq, appliedSeq);
+      // Chunks merged in main before the snapshot was taken can still
+      // arrive after it — trim anything the snapshot already contained.
+      const fresh = takeUnseen(data, seq);
+      if (fresh) enqueueWrite(fresh);
+    };
+
     if (!isRemote) {
       // Local PTY: receive from local pty manager
       removeDataListener = window.clubhouse.pty.onData(
         (id: string, data: string, seq?: number) => {
-          if (id !== agentId) return;
-          if (bufferReplayed) {
-            diag.liveChunk(data.length, seq, appliedSeq);
-            // Chunks merged in main before the snapshot was taken can still
-            // arrive after it — trim anything the snapshot already contained.
-            const fresh = takeUnseen(data, seq);
-            if (fresh) enqueueWrite(fresh);
-          } else {
-            pendingData.push({ data, seq });
-          }
+          if (id === agentId) onLiveData(data, seq);
         }
       );
 
@@ -394,17 +387,9 @@ export function AgentTerminal({ agentId, focused, zoneThemeId }: Props) {
       const origAgentId = remoteParts?.agentId;
       removeDataListener = satellitePtyDataBus.on(
         (incomingSatId: string, incomingAgentId: string, data: string, seq?: number) => {
-          if (incomingSatId !== satId || incomingAgentId !== origAgentId) return;
-          if (bufferReplayed) {
-            diag.liveChunk(data.length, seq, appliedSeq);
-            const fresh = takeUnseen(data, seq);
-            if (fresh) enqueueWrite(fresh);
-          } else {
-            pendingData.push({ data, seq });
-          }
+          if (incomingSatId === satId && incomingAgentId === origAgentId) onLiveData(data, seq);
         }
       );
-      removeExitListener = () => {}; // No local exit event for remote agents
     }
 
     return () => {
@@ -551,21 +536,14 @@ export function AgentTerminal({ agentId, focused, zoneThemeId }: Props) {
   // Attach clipboard handlers only when clipboard compatibility is enabled
   useEffect(() => {
     if (!clipboardCompat || !terminalRef.current || !containerRef.current) return;
-    const writeData = (data: string) => {
-      if (!isRemote) {
-        window.clubhouse.pty.write(agentId, data);
-      } else if (remoteParts) {
-        sendPtyInputRef.current(remoteParts.satelliteId, remoteParts.agentId, data);
-      }
-    };
     const handleImagePaste = (isRemote && remoteParts)
       ? (image: ClipboardImageData) => {
-          sendClipboardImage(remoteParts.satelliteId, remoteParts.agentId, image.base64, image.mimeType);
+          useAnnexClientStore.getState().sendClipboardImage(remoteParts.satelliteId, remoteParts.agentId, image.base64, image.mimeType);
         }
       : undefined;
-    const cleanup = attachClipboardHandlers(terminalRef.current, containerRef.current, writeData, handleImagePaste);
+    const cleanup = attachClipboardHandlers(terminalRef.current, containerRef.current, writeInput, handleImagePaste);
     return cleanup;
-  }, [clipboardCompat, agentId, isRemote, remoteParts, sendClipboardImage, remoteConnected]);
+  }, [clipboardCompat, isRemote, remoteParts, writeInput, remoteConnected]);
 
   // Live theme and font updates.  Mutating xterm options re-renders internals
   // and can drop focus from the helper textarea; re-focus when this pane is the
@@ -590,14 +568,6 @@ export function AgentTerminal({ agentId, focused, zoneThemeId }: Props) {
     return () => window.removeEventListener(FOCUS_ACTIVE_TERMINAL_EVENT, onFocusRequest);
   }, [focused]);
 
-  const [remoteBanner, setRemoteBanner] = useState<string | null>(null);
-  const bannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const showRemoteBanner = useCallback((msg: string) => {
-    setRemoteBanner(msg);
-    if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
-    bannerTimerRef.current = setTimeout(() => setRemoteBanner(null), 3000);
-  }, []);
 
   const handleMouseDown = useCallback(() => {
     terminalRef.current?.focus();
@@ -605,14 +575,10 @@ export function AgentTerminal({ agentId, focused, zoneThemeId }: Props) {
 
   const { isDragOver, handleDragOver, handleDragLeave, handleDrop } = useFileDrop(
     useCallback((data: string) => {
-      if (isRemote) {
-        // Local file paths don't exist on the remote satellite
-        showRemoteBanner('File drop is not supported on remote agents');
-        return;
-      }
       window.clubhouse.pty.write(agentId, data);
       terminalRef.current?.focus();
-    }, [agentId, isRemote, showRemoteBanner]),
+    }, [agentId]),
+    // This computer's paths don't exist on a remote agent's, so it gets the files themselves.
     isRemote ? (files => { void remoteDrop.drop(files); }) : undefined
   );
 
@@ -673,14 +639,6 @@ export function AgentTerminal({ agentId, focused, zoneThemeId }: Props) {
         <div role="status" className="absolute bottom-2 left-2 z-raised bg-surface-0/90 text-xs p-2">
           {remoteDrop.feedback}
           {remoteDrop.canCheck && <button type="button" disabled={remoteDrop.busy} onClick={() => void remoteDrop.checkStatus()} className="ml-2 underline">Check status</button>}
-        </div>
-      )}
-      {remoteBanner && (
-        <div
-          data-testid="remote-banner"
-          className="absolute bottom-2 left-1/2 -translate-x-1/2 px-4 py-2 rounded-lg bg-surface-0/90 text-ctp-subtext0 text-xs font-medium shadow-lg z-raised pointer-events-none"
-        >
-          {remoteBanner}
         </div>
       )}
     </div>

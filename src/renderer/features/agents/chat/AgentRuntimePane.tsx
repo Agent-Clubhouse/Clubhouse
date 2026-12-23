@@ -36,6 +36,7 @@ import { useAgentDetailsStore } from '../details/detailsStore';
 import { useNarrow } from '../pane/useNarrow';
 import { ChangesReview } from '../review/ChangesReview';
 import { useAgentReview } from '../review/useAgentReview';
+import { patchShownAgent } from '../settings/agentWrites';
 import ChatView, { type ChatViewContext } from './ChatView';
 import { isRunningState } from './view-model';
 import { rendererLog } from '../../../plugins/renderer-logger';
@@ -198,10 +199,7 @@ export async function switchAgentRuntime(agent: Agent, mode: AgentRuntimeMode): 
       if (!project) throw new Error('Project not found');
       result = await window.clubhouse.agent.switchRuntime(project.id, agent.id, mode);
       if (!isRuntimeSwitchResult(result, agent.id) || result.runtime !== mode) throw new Error('The runtime switch was not confirmed. Refresh the agent before retrying.');
-      useAgentStore.setState((state) => {
-        const existing = state.agents[agent.id];
-        return existing ? { agents: { ...state.agents, [agent.id]: { ...existing, executionMode: result.runtime === 'chat' ? 'chat' : 'pty' } } } : state;
-      });
+      patchShownAgent(agent.id, { executionMode: result.runtime === 'chat' ? 'chat' : 'pty' });
     }
     const previous = runtimeCache.get(agent.id)?.info;
     runtimeCache.set(agent.id, { info: { ...(previous ?? NO_CHAT), chat: result.runtime === 'chat', live: result.runtime === 'chat' }, starting: false });
@@ -297,6 +295,11 @@ export function AgentRuntimePane({ agent, terminal, canSwitch = true, context = 
     />
   );
 
+  /** The terminal: in the main pane under its toolbar, with the way to Chat when `toChat`. */
+  const terminalPane = (toChat: boolean) => (canSwitch
+    ? <MainTerminal agent={agent} terminal={terminal} runtime={toChat ? { value: 'terminal', onChange: () => requestSwitch('chat'), disabled: switching } : undefined} />
+    : <>{terminal}</>);
+
   // Remote display and capability come from the host, regardless of this window's Chat flag.
   if (remoteChatMachine) {
     const chat = info?.hostRuntimeKnown ? info.chat : agent.executionMode === 'chat';
@@ -309,7 +312,7 @@ export function AgentRuntimePane({ agent, terminal, canSwitch = true, context = 
       </RemoteChatContext.Provider>
       {confirmDialog}
     </>;
-    const terminalView = canChange && info?.chatAvailable ? <MainTerminal agent={agent} terminal={terminal} runtime={{ value: 'terminal', onChange: () => requestSwitch('chat'), disabled: switching }} /> : canSwitch ? <MainTerminal agent={agent} terminal={terminal} /> : terminal;
+    const terminalView = terminalPane(canChange && !!info?.chatAvailable);
     return <>
       {providerSessionHistory(agent.orchestrator) === 'unsupported' ? <div className="flex flex-col h-full">
         <p role="status" className="px-3 py-2 text-xs text-ctp-subtext0">{ANTIGRAVITY_CLI_TRANSCRIPT_UNAVAILABLE} This view shows the host’s CLI screen. Chat conversations recorded by Clubhouse are available in Chat.</p>
@@ -318,8 +321,7 @@ export function AgentRuntimePane({ agent, terminal, canSwitch = true, context = 
       {confirmDialog}
     </>;
   }
-  const plainTerminal = canSwitch ? <MainTerminal agent={agent} terminal={terminal} /> : <>{terminal}</>;
-  if (!couldBeChat || (flag === false && !info?.chat)) return plainTerminal;
+  if (!couldBeChat || (flag === false && !info?.chat)) return terminalPane(false);
   if (flag === null || info === null) return <RuntimePending agentName={agent.name} />;
 
   if (info.chat) {
@@ -334,11 +336,11 @@ export function AgentRuntimePane({ agent, terminal, canSwitch = true, context = 
     );
   }
 
-  if (!info.chatAvailable || !canSwitch) return plainTerminal;
+  if (!info.chatAvailable || !canSwitch) return terminalPane(false);
 
   return (
     <>
-      <MainTerminal agent={agent} terminal={terminal} runtime={{ value: 'terminal', onChange: () => requestSwitch('chat'), disabled: switching }} />
+      {terminalPane(true)}
       {confirmDialog}
     </>
   );

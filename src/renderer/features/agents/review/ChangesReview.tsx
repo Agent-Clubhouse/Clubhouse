@@ -21,6 +21,7 @@ import { totals } from '../details/ChangesCard';
 import { createReviewGit } from './review-git';
 import { GitStatusReadError } from '../../../plugins/builtin/git/GitStatusReadError';
 import { createGitTarget, refreshGitStatus, subscribeGitStatus } from '../../../plugins/builtin/git/git-status-poll';
+import { useRead } from '../../../hooks/useRead';
 import { holdChromeView } from '../../../chrome/telemetry';
 
 type Diff = Parameters<typeof DiffCard>[0]['diff'];
@@ -138,18 +139,10 @@ function FileBlock({ file, loadDiff, staged, onDiscard, version }: {
   );
 }
 
+/** One of the review's reads, and how to ask it again. A failed read leaves that part empty; the rest still shows. */
 function useAsync<T>(fn: () => Promise<T>, deps: unknown[]): [T | null, () => void] {
-  const [value, setValue] = useState<T | null>(null);
   const [tick, setTick] = useState(0);
-  useEffect(() => {
-    let cancelled = false;
-    Promise.resolve().then(fn).then(
-      (v) => { if (!cancelled) setValue(v); },
-      // telemetry-exempt: the review shows what loaded; a failed read leaves that part empty.
-      () => { if (!cancelled) setValue(null); },
-    );
-    return () => { cancelled = true; };
-  }, [...deps, tick]);
+  const [value] = useRead<T | null>(true, fn, null, [...deps, tick]);
   return [value, useCallback(() => setTick((t) => t + 1), [])];
 }
 

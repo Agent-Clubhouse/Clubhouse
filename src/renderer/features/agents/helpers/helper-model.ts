@@ -8,6 +8,7 @@ import type { Agent, DurableAgentConfig, HelperDisposeChecks } from '../../../..
 import type { AgentAccessLevel, OrchestrationControl } from '../../../../shared/orchestration-policy';
 import { ACCESS_LEVELS } from '../../../../shared/orchestration-policy';
 import { isDisposedAgent } from '../../../../shared/agent-helpers';
+import { plural } from '../../../../shared/helper-request-copy';
 import type { AgentDot } from '../agent-status';
 
 export { ACCESS_LEVEL_LABELS, CONTROL_LABELS, accessLabel } from '../../../../shared/helper-policy-display';
@@ -26,10 +27,6 @@ export function controlHelp(control: OrchestrationControl, orchestratorName: str
 /** Whether `level` is above `ceiling`. */
 export function aboveCeiling(level: AgentAccessLevel, ceiling: AgentAccessLevel): boolean {
   return ACCESS_LEVELS.indexOf(level) > ACCESS_LEVELS.indexOf(ceiling);
-}
-
-export function plural(n: number, one: string, many: string): string {
-  return `${n} ${n === 1 ? one : many}`;
 }
 
 // ── Helper state ────────────────────────────────────────────────────────

@@ -41,13 +41,26 @@ export function useGrantAnswering(onAnswered?: () => void) {
   const [error, setError] = useState<{ id: string; message: string } | null>(null);
   // Set before the first await, so a second activation in the same tick finds it.
   const inFlight = useRef(false);
-  const answer = async (request: GrantRequest, allow: boolean, updateMode?: import('../../../shared/app-update').AppUpdateMode) => {
-    // Answers exactly the row the user acted on: not one that has left the store, and not twice.
+  /** Answers exactly the row the user acted on: not one that has left the store, and not twice. `send` returns what to show if the answer didn't take. */
+  const sendOnce = async (request: GrantRequest, failed: string, send: () => Promise<string | null>) => {
     if (inFlight.current || !useGrantRequestStore.getState().requests[request.requestId]) return;
     inFlight.current = true;
     setBusy(request.requestId);
     setError(null);
     try {
+      const message = await send();
+      if (message !== null) setError({ id: request.requestId, message });
+    } catch (err) {
+      reportChromeActionFailed('agent_settings_save', err);
+      setError({ id: request.requestId, message: failed });
+    } finally {
+      // Also when onAnswered throws: the lock must not outlive the call.
+      inFlight.current = false;
+      setBusy(null);
+    }
+  };
+  const answer = (request: GrantRequest, allow: boolean, updateMode?: import('../../../shared/app-update').AppUpdateMode) => (
+    sendOnce(request, "Couldn't send your answer. Try again.", async () => {
       const needsDigest = Boolean(request.browserEvaluateReview || request.grantChangeReview);
       const canonical = needsDigest ? reviewApprovalView(request)?.canonical : undefined;
       if (needsDigest && !canonical) throw new Error('Request cannot be reviewed completely');
@@ -58,43 +71,28 @@ export function useGrantAnswering(onAnswered?: () => void) {
         : updateMode
         ? await window.clubhouse.agent.answerGrantRequest(request.requestId, allow, updateMode)
         : await window.clubhouse.agent.answerGrantRequest(request.requestId, allow);
-      if (result.ok === true) {
-        remove([request.requestId]);
-        noteAnswerForLater(request);
-        onAnswered?.();
-      }
-      else setError({ id: request.requestId, message: result.error });
-    } catch (err) {
-      reportChromeActionFailed('agent_settings_save', err);
-      setError({ id: request.requestId, message: "Couldn't send your answer. Try again." });
-    } finally {
-      // Also when onAnswered throws: the lock must not outlive the call.
-      inFlight.current = false;
-      setBusy(null);
-    }
-  };
+      if (result.ok !== true) return result.error;
+      remove([request.requestId]);
+      noteAnswerForLater(request);
+      onAnswered?.();
+      return null;
+    })
+  );
   /** A file offer's Save (#5167): File offers' own folder picker on this computer, which also takes this request. */
   const saveFileOffer = async (request: GrantRequest) => {
     const offerId = request.fileOfferReview?.offerId;
-    if (!offerId || inFlight.current || !useGrantRequestStore.getState().requests[request.requestId]) return;
-    inFlight.current = true;
-    setBusy(request.requestId);
-    setError(null);
-    try {
+    if (!offerId) return;
+    const failed = "Couldn't save the file. It is still in File offers.";
+    await sendOnce(request, failed, async () => {
       const result = await window.clubhouse.project.saveHandoffArtifact({ action: 'save', id: offerId });
       if (result.ok === true) {
         remove([request.requestId]);
         onAnswered?.();
-      } else if (result.error.code !== 'cancelled') {
-        setError({ id: request.requestId, message: result.error.code === 'busy' ? 'This file offer is being answered elsewhere.' : "Couldn't save the file. It is still in File offers." });
+        return null;
       }
-    } catch (err) {
-      reportChromeActionFailed('agent_settings_save', err);
-      setError({ id: request.requestId, message: "Couldn't save the file. It is still in File offers." });
-    } finally {
-      inFlight.current = false;
-      setBusy(null);
-    }
+      if (result.error.code === 'cancelled') return null;
+      return result.error.code === 'busy' ? 'This file offer is being answered elsewhere.' : failed;
+    });
   };
   return { answer, saveFileOffer, busy, error };
 }

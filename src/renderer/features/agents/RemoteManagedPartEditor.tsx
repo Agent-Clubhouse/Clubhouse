@@ -5,7 +5,7 @@ import { impactTitle } from '../managed/ImpactDialog';
 import { describeReceipt, describeRefusal, ReviewedOperationError, runReviewedOperation } from '../remote/reviewed-operation';
 import type { HostOperationAdmission, HostOperationReceipt } from '../../../shared/remote-host-operation';
 import type { ManagedPartAction, ManagedPartResult, ManagedPartTarget } from '../../../shared/remote-managed-parts';
-import { useOwnedDraft } from './RemoteFileEditor';
+import { useOwnedDraft, type RemoteFilePort } from './RemoteFileEditor';
 
 export interface RemotePartDraft { name: string; description: string; content: unknown }
 /** One part of another computer's library, or `part: null` for a new one. */
@@ -15,12 +15,7 @@ export interface RemotePartView<D> {
 }
 export interface RemotePartChange<D> { target: ManagedPartTarget; revision: string; readProof: string; action: ManagedPartAction; draft?: D }
 export type RemotePartReceipt = HostOperationReceipt<ManagedPartTarget, ManagedPartResult>;
-export interface RemotePartPort<D, V, A> {
-  read(host: string, target: ManagedPartTarget): Promise<V>;
-  review(host: string, change: RemotePartChange<D>): Promise<A>;
-  submit(host: string, target: ManagedPartTarget, admission: { operation: string; admission: string }): Promise<RemotePartReceipt>;
-  status(host: string, target: ManagedPartTarget, operation: string): Promise<RemotePartReceipt>;
-}
+export type RemotePartPort<D, V, A extends HostOperationAdmission<unknown>> = RemoteFilePort<ManagedPartTarget, V, A, RemotePartReceipt, RemotePartChange<D>>;
 export interface RemotePartDraftProps<D, V> {
   source: V; scopeId: string; active: boolean; busy: boolean; onDirty(value: boolean): void;
   onAction(action: ManagedPartAction, draft?: D): void;

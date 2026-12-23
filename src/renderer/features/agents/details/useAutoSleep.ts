@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react';
 import type { Agent } from '../../../../shared/types';
 import { normalizeIdleSleep, type AgentIdleSleep } from '../../../../shared/idle-sleep';
 import { reportChromeActionFailed } from '../../../chrome/telemetry';
 import type { ChatSessionView } from '../../../stores/chatStore';
 import { isRemoteProjectId } from '../../../stores/remoteProjectStore';
+import { useReadFor } from '../../../hooks/useRead';
 import { useChatFlag } from '../chat/chat-flag';
 import { useEffectiveOrchestrator } from '../effective-orchestrator';
 import { autoSleepSummary, useAppIdleMinutes } from './AutoSleepRow';
@@ -17,19 +17,12 @@ export function useAutoSleep(agent: Agent, chat: ChatSessionView | undefined, pr
   const chatFlag = useChatFlag();
   const appMinutes = useAppIdleMinutes();
   const runtimeMode = config?.runtimeMode;
-  const key = `${agent.id}\n${orchestrator}`;
-  const [runtime, setRuntime] = useState<{ key: string; value: Awaited<ReturnType<typeof window.clubhouse.chat.getAgentRuntime>> } | null>(null);
-  useEffect(() => {
-    if (!asleep || !local || chatFlag !== true) return;
-    let alive = true;
-    window.clubhouse.chat.getAgentRuntime(agent.id, orchestrator, { projectPath, starting: true }).then(
-      (value) => { if (alive) setRuntime({ key, value }); },
-      // telemetry-exempt: the runtime stays unknown and its control remains hidden.
-      () => { if (alive) setRuntime(null); },
-    );
-    return () => { alive = false; };
-  }, [agent.id, asleep, local, chatFlag, orchestrator, projectPath, runtimeMode, key]);
-  const nextRuntime = runtime?.key === key ? runtime.value : null;
+  // Null leaves the runtime unknown and its control hidden.
+  const nextRuntime = useReadFor(
+    asleep && local && chatFlag === true, [agent.id, orchestrator],
+    () => window.clubhouse.chat.getAgentRuntime(agent.id, orchestrator, { projectPath, starting: true }), null,
+    { again: [projectPath, runtimeMode] },
+  );
   const runsIn: 'Chat' | 'Terminal' | null = !asleep ? (chat ? 'Chat' : 'Terminal')
     : !local ? null
       : chatFlag === false ? 'Terminal'

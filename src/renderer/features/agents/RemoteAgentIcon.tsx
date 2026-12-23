@@ -2,26 +2,19 @@ import { useEffect, useRef, useState } from 'react';
 import type { Agent } from '../../../shared/types';
 import { ICON_SOURCE_MAX_BYTES } from '../../../shared/icon-limits';
 import { AGENT_ICON_LIMITS, type AgentIconAdmission, type AgentIconChange, type AgentIconReceipt, type AgentIconTarget, type AgentIconView } from '../../../shared/remote-agent-icon';
-import { useAnnexClientStore } from '../../stores/annexClientStore';
-import { parseNamespacedId } from '../../stores/remoteProjectStore';
-import { useRemoteHumanLifetime } from '../actions/remoteHumanLifetime';
 import { ImageCropDialog } from '../../components/ImageCropDialog';
 import { Button } from '../../components/Button';
 import { Field } from './agentSettingsUi';
 import { AgentAvatar } from './AgentAvatar';
-import { ReviewedOperationError, describeReceipt, describeRefusal, runReviewedOperation, type ReviewedAdmission } from '../remote/reviewed-operation';
+import { useRemoteAgentHost, type RemoteFilePort } from './RemoteFileEditor';
+import { ReviewedOperationError, describeReceipt, describeRefusal, runReviewedOperation } from '../remote/reviewed-operation';
 
 /**
  * Agent icon upload and removal on a selected host. This is the one shared path: the setup editor
  * (#3993) mounts this field, or calls the same four port methods. The image is chosen and cropped on
  * this computer, exactly as the local Choose image button does, and only the cropped PNG is sent.
  */
-export interface AgentIconPort {
-  read(host: string, target: AgentIconTarget): Promise<AgentIconView>;
-  review(host: string, change: AgentIconChange): Promise<AgentIconAdmission>;
-  submit(host: string, target: AgentIconTarget, admission: ReviewedAdmission): Promise<AgentIconReceipt>;
-  status(host: string, target: AgentIconTarget, operation: string): Promise<AgentIconReceipt>;
-}
+export type AgentIconPort = RemoteFilePort<AgentIconTarget, AgentIconView, AgentIconAdmission, AgentIconReceipt, AgentIconChange>;
 const port: AgentIconPort = {
   read: (h, t) => window.clubhouse.annexClient.agentIconRead(h, t),
   review: (h, c) => window.clubhouse.annexClient.agentIconReview(h, c),
@@ -136,10 +129,6 @@ export function AgentIconField({ agent, host, target, generation, connected, dis
 }
 
 export function RemoteAgentIcon({ agent, disabled }: { agent: Agent; disabled: boolean }) {
-  const address = parseNamespacedId(agent.id), project = parseNamespacedId(agent.projectId);
-  const host = address?.satelliteId ?? '', generation = useRemoteHumanLifetime(host);
-  const selected = useAnnexClientStore(s => s.satellites.find(p => p.fingerprint === host));
-  if (!address || !project || project.satelliteId !== host) return null;
-  return <AgentIconField agent={agent} host={host} target={{ projectId: project.agentId, agentId: address.agentId }} generation={generation}
-    connected={selected?.state === 'connected' && !selected.needsPairing} disabled={disabled} />;
+  const found = useRemoteAgentHost(agent);
+  return found ? <AgentIconField agent={agent} host={found.host} target={found.target} generation={found.human} connected={found.connected} disabled={disabled} /> : null;
 }

@@ -560,6 +560,3 @@ function LastSession({ info, branch, baseDir, onBrowse }: {
     </section>
   );
 }
-
-// Re-export with old name for backwards compatibility during migration
-export { SleepingAgent as SleepingClaude };
