@@ -21,12 +21,6 @@ export function need(ok: boolean, what: string): asserts ok {
   if (!ok) throw new Error(`Invalid ${what}`);
 }
 
-export function needPage(page: { offset?: number; limit?: number } | undefined, maxLimit: number): void {
-  const { offset, limit } = page ?? {};
-  need(offset === undefined || (Number.isSafeInteger(offset) && offset >= 0), 'offset');
-  need(limit === undefined || (Number.isSafeInteger(limit) && limit >= 1 && limit <= maxLimit), 'limit');
-}
-
 /** Without an `answer`, what the host sent is passed on unread, as the type the caller names. */
 export function hostCalls(send: HostSend) {
   const call = async <T>(machine: string, method: HostMethod, path: string, body?: object, expected?: Answer<T>): Promise<T> => {
@@ -77,9 +71,4 @@ export const checked = <T>(fields: { [Name in keyof T]?: Read<unknown> }): Read<
   const from = anyRecord(value);
   for (const [name, field] of Object.entries(fields) as Array<[string, Read<unknown>]>) field(from[name]);
   return value as T;
-};
-/** The value as sent, once every entry is right. */
-export const dictionaryOf = <T>(read: Read<T>): Read<Record<string, T>> => value => {
-  for (const entry of Object.values(anyRecord(value))) read(entry);
-  return value as Record<string, T>;
 };

@@ -8,17 +8,13 @@ import {
   agentBackupPath,
   agentBackupRestorePath,
   agentDeleteHelpersPreviewPath,
-  agentDisposeChecksPath,
   agentGrantsPath,
   agentGrantsResetPath,
   agentGrantsUndoPath,
-  agentHelperAccessPath,
   agentHelpersPath,
-  agentRemoveDisposedPath,
   agentSessionNamePath,
   agentTurnOffOrchestrationPath,
   GRANT_TOOLS_PATH,
-  REMOVE_DISPOSED_MANY_PATH,
 } from '../../shared/remote-agent-parity';
 import {
   createAnnexAgentParityHost,
@@ -133,16 +129,11 @@ describe('remote-agent-parity shared validators and paths (#4666)', () => {
   it('builds canonical route paths', () => {
     expect(agentHelpersPath('proj_a', 'orch_1', { recursive: true, includeDisposed: true }))
       .toBe('/api/v1/projects/proj_a/agents/orch_1/helpers?recursive=true&includeDisposed=true');
-    expect(agentDisposeChecksPath('proj_a', 'h1')).toBe('/api/v1/projects/proj_a/agents/h1/dispose-checks');
     expect(agentDeleteHelpersPreviewPath('proj_a', 'orch_1', 'dispose'))
       .toBe('/api/v1/projects/proj_a/agents/orch_1/delete-helpers-preview?choice=dispose');
-    expect(agentHelperAccessPath('proj_a', 'orch_1', 'claude-code'))
-      .toBe('/api/v1/projects/proj_a/agents/orch_1/helper-access?helperProvider=claude-code');
     expect(agentGrantsPath('proj_a', 'orch_1')).toBe('/api/v1/projects/proj_a/agents/orch_1/grants');
     expect(GRANT_TOOLS_PATH).toBe('/api/v1/app/grant-tools');
     expect(agentBackupPath('proj_a')).toBe('/api/v1/projects/proj_a/agent-backup');
-    expect(agentRemoveDisposedPath('proj_a', 'h1')).toBe('/api/v1/projects/proj_a/agents/h1/remove-disposed');
-    expect(REMOVE_DISPOSED_MANY_PATH).toBe('/api/v1/agents/remove-disposed');
     expect(agentTurnOffOrchestrationPath('proj_a', 'orch_1')).toBe('/api/v1/projects/proj_a/agents/orch_1/turn-off-orchestration');
     expect(agentSessionNamePath('orch_1', 'sess_1')).toBe('/api/v1/agents/orch_1/sessions/sess_1/name');
     expect(agentGrantsResetPath('proj_a', 'orch_1')).toBe('/api/v1/projects/proj_a/agents/orch_1/grants/reset');

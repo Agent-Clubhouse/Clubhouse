@@ -83,7 +83,6 @@ const person = {
   agents: personOnly('agent_parity_human_window_required'),
   grants: personOnly('agent_grants_human_window_required'),
   app: personOnly('app_parity_human_window_required'),
-  annex: personOnly('annex_parity_human_window_required'),
   projects: personOnly('project_parity_human_window_required'),
   groups: personOnly('group_parity_human_window_required'),
 };
@@ -401,8 +400,6 @@ export function registerAnnexClientHandlers(): void {
     [host, id, id, booleanArg({ optional: true }), booleanArg({ optional: true })],
     (satelliteId, projectId, agentId, recursive, includeDisposed) => annexClient.requestAgentHelpers(satelliteId, projectId, agentId, { recursive, includeDisposed }));
 
-  handle(IPC.ANNEX_CLIENT.AGENT_DISPOSE_CHECKS, [host, id, id], annexClient.requestAgentDisposeChecks);
-
   handle(IPC.ANNEX_CLIENT.AGENT_DELETE_HELPERS_PREVIEW,
     [host, id, id, stringArg()],
     (satelliteId, projectId, agentId, choice) => {
@@ -410,22 +407,11 @@ export function registerAnnexClientHandlers(): void {
       return annexClient.requestAgentDeleteHelpersPreview(satelliteId, projectId, agentId, choice);
     });
 
-  handle(IPC.ANNEX_CLIENT.AGENT_HELPER_ACCESS, [host, id, id, stringArg({ optional: true, maxLength: 64 })], annexClient.requestAgentHelperAccess);
   person.grants(IPC.ANNEX_CLIENT.AGENT_GET_GRANTS, [host, id, id], annexClient.requestAgentGrants);
   handle(IPC.ANNEX_CLIENT.AGENT_GET_GRANT_TOOLS, [host], annexClient.requestAgentGrantTools);
   handle(IPC.ANNEX_CLIENT.AGENT_BACKUP_INFO, [host, id], annexClient.requestAgentBackupInfo);
 
   // Remote agent parity write handlers (#4666) — require local main-frame human window
-
-  person.agents(IPC.ANNEX_CLIENT.AGENT_REMOVE_DISPOSED, [host, id, id], annexClient.requestRemoveDisposed);
-
-  person.agents(IPC.ANNEX_CLIENT.AGENT_REMOVE_DISPOSED_MANY, [host, arrayArg(objectArg<{ projectId: string; agentId: string }>({
-    validate: (v, name) => {
-      if (typeof v.projectId !== 'string' || typeof v.agentId !== 'string' || !v.projectId || !v.agentId) {
-        throw new Error(`${name} needs a projectId and an agentId`);
-      }
-    },
-  }), { maxLength: 5000 })], annexClient.requestRemoveDisposedMany);
 
   person.agents(IPC.ANNEX_CLIENT.AGENT_TURN_OFF_ORCHESTRATION,
     [host, id, id, stringArg(), booleanArg({ optional: true })],
@@ -450,9 +436,6 @@ export function registerAnnexClientHandlers(): void {
   handle(IPC.ANNEX_CLIENT.APP_GET_THEME, [host], annexClient.requestAppTheme);
   handle(IPC.ANNEX_CLIENT.APP_GET_ORCHESTRATOR_SETTINGS, [host], annexClient.requestAppOrchestratorSettings);
   handle(IPC.ANNEX_CLIENT.APP_GET_HEADLESS_SETTINGS, [host], annexClient.requestAppHeadlessSettings);
-  handle(IPC.ANNEX_CLIENT.APP_GET_ORCHESTRATION_SETTINGS, [host], annexClient.requestAppOrchestrationSettings);
-  handle(IPC.ANNEX_CLIENT.APP_GET_SESSION_SETTINGS, [host], annexClient.requestAppSessionSettings);
-  handle(IPC.ANNEX_CLIENT.APP_GET_EXPERIMENTAL_SETTINGS, [host], annexClient.requestAppExperimentalSettings);
 
   handle(IPC.ANNEX_CLIENT.APP_GET_USAGE_SUMMARY, [host, numberArg({ integer: true, min: 1 }), objectArg<UsageSummaryOptions>({
     optional: true,
@@ -468,15 +451,12 @@ export function registerAnnexClientHandlers(): void {
       : annexClient.requestAppUsageSummary(satelliteId, days);
   });
 
-  handle(IPC.ANNEX_CLIENT.APP_GET_UPDATE_STATUS, [host], annexClient.requestAppUpdateStatus);
   person.app(IPC.ANNEX_CLIENT.APP_SAVE_THEME, [host, objectArg()], annexClient.requestSaveAppTheme);
   person.app(IPC.ANNEX_CLIENT.APP_SAVE_ORCHESTRATOR_SETTINGS, [host, objectArg()], annexClient.requestSaveAppOrchestratorSettings);
   person.app(IPC.ANNEX_CLIENT.APP_SET_ORCHESTRATOR_HOOK_SERVER, [host, objectArg()], annexClient.requestSetAppOrchestratorHookServer);
   person.app(IPC.ANNEX_CLIENT.APP_SAVE_HEADLESS_SETTINGS, [host, objectArg()], annexClient.requestSaveAppHeadlessSettings);
   handle(IPC.ANNEX_CLIENT.APP_GET_DEFAULT_ACCESS, [host], annexClient.requestAppDefaultAccess);
   person.app(IPC.ANNEX_CLIENT.APP_SET_DEFAULT_ACCESS, [host, objectArg()], annexClient.requestSetAppDefaultAccess);
-  person.app(IPC.ANNEX_CLIENT.APP_SAVE_ORCHESTRATION_SETTINGS, [host, objectArg()], annexClient.requestSaveAppOrchestrationSettings);
-  person.app(IPC.ANNEX_CLIENT.APP_SAVE_SESSION_SETTINGS, [host, objectArg()], annexClient.requestSaveAppSessionSettings);
   handle(IPC.ANNEX_CLIENT.APP_GET_FEEDBACK_STATUS, [host], annexClient.requestAppFeedbackStatus);
   person.app(IPC.ANNEX_CLIENT.APP_CONNECT_FEEDBACK, [host, stringArg({ maxLength: 256 })], annexClient.requestConnectAppFeedback);
   person.app(IPC.ANNEX_CLIENT.APP_DISCONNECT_FEEDBACK, [host], annexClient.requestDisconnectAppFeedback);
@@ -549,11 +529,6 @@ export function registerAnnexClientHandlers(): void {
 
   person.app(IPC.ANNEX_CLIENT.APP_CLEAR_TELEMETRY_OTLP, [host], annexClient.requestAppTelemetryClearOtlp);
 
-  // Remote Annex settings and network-member parity (#4676)
-  handle(IPC.ANNEX_CLIENT.ANNEX_GET_SETTINGS, [host], annexClient.requestAnnexSettings);
-  handle(IPC.ANNEX_CLIENT.ANNEX_LIST_NETWORK_MEMBERS, [host], annexClient.requestAnnexNetworkMembers);
-  person.annex(IPC.ANNEX_CLIENT.ANNEX_RENAME_DEVICE, [host, stringArg({ maxLength: 256 }), stringArg({ maxLength: 200 })], annexClient.requestRenameAnnexDevice);
-
   // Remote project parity handlers (#4675)
   handle(IPC.ANNEX_CLIENT.PROJECT_CLUBHOUSE_FILES, [host, id], annexClient.requestProjectClubhouseFiles);
 
@@ -566,8 +541,6 @@ export function registerAnnexClientHandlers(): void {
   person.projects(IPC.ANNEX_CLIENT.PROJECT_WRITE_DEFAULT_MCPS,
     [host, id, arrayArg(stringArg({ maxLength: 1024 }), { maxLength: 1000 })],
     annexClient.requestProjectWriteDefaultMcps);
-
-  person.projects(IPC.ANNEX_CLIENT.PROJECT_LINKS_APPLY, [host, objectArg()], annexClient.requestProjectLinksApply);
 
   person.projects(IPC.ANNEX_CLIENT.PROJECT_RESET,
     [host, id, stringArg({ maxLength: 256 })],

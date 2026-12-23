@@ -1,8 +1,8 @@
 /** Another computer's agents: sessions, helpers, access and saved copies (#4666). */
 import type { AgentGrantsView, GrantChange, GrantToolMap } from '../../shared/agent-grant-changes';
-import type { HelperAccessResolution, OrchestrationOffChoice, TurnOffOrchestrationResult } from '../../shared/orchestration-policy';
+import type { OrchestrationOffChoice, TurnOffOrchestrationResult } from '../../shared/orchestration-policy';
 import * as agents from '../../shared/remote-agent-parity';
-import type { DeleteResult, DurableAgentConfig, HelperCascadeResult, HelperDeleteChoice, HelperDisposeChecks, HelperInProject, RemoveDisposedManyResult } from '../../shared/types';
+import type { DurableAgentConfig, HelperCascadeResult, HelperDeleteChoice, HelperInProject } from '../../shared/types';
 import { hostCalls, need, type HostSend } from './annex-host-call';
 
 const needProject = (projectId: string) => need(agents.isValidParityId(projectId), 'projectId');
@@ -52,27 +52,10 @@ export function agentParityCalls(send: HostSend) {
       needIds(projectId, agentId);
       return host.get(machine, agents.agentHelpersPath(projectId, agentId, options));
     },
-    async requestAgentDisposeChecks(machine: string, projectId: string, agentId: string): Promise<HelperDisposeChecks> {
-      needIds(projectId, agentId);
-      return host.get(machine, agents.agentDisposeChecksPath(projectId, agentId));
-    },
     async requestAgentDeleteHelpersPreview(machine: string, projectId: string, agentId: string, choice: HelperDeleteChoice): Promise<HelperCascadeResult> {
       needIds(projectId, agentId);
       need(choice === 'dispose' || choice === 'keep', 'helper delete choice');
       return host.get(machine, agents.agentDeleteHelpersPreviewPath(projectId, agentId, choice));
-    },
-    async requestAgentHelperAccess(machine: string, projectId: string, agentId: string, helperProvider?: string): Promise<HelperAccessResolution> {
-      needIds(projectId, agentId);
-      need(helperProvider === undefined || agents.isValidHelperProvider(helperProvider), 'helperProvider');
-      return host.get(machine, agents.agentHelperAccessPath(projectId, agentId, helperProvider));
-    },
-    async requestRemoveDisposed(machine: string, projectId: string, agentId: string): Promise<DeleteResult> {
-      needIds(projectId, agentId);
-      return host.post(machine, agents.agentRemoveDisposedPath(projectId, agentId), {});
-    },
-    async requestRemoveDisposedMany(machine: string, entries: Array<{ projectId: string; agentId: string }>): Promise<RemoveDisposedManyResult> {
-      for (const { projectId, agentId } of entries) needIds(projectId, agentId);
-      return host.post(machine, agents.REMOVE_DISPOSED_MANY_PATH, { entries });
     },
     async requestTurnOffOrchestration(machine: string, projectId: string, agentId: string, choice: OrchestrationOffChoice, force?: boolean): Promise<TurnOffOrchestrationResult> {
       needIds(projectId, agentId);

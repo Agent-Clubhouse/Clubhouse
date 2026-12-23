@@ -499,10 +499,6 @@ describe('preload IPC bridge', () => {
       await api.annexClient.projectWriteDefaultMcps('sat-1', 'p1', ['ado']);
       expect(invoke).toHaveBeenLastCalledWith('annex-client:project-write-default-mcps', 'sat-1', 'p1', ['ado']);
 
-      const linkOp = { type: 'link' as const, a: 'p1', b: 'p2' };
-      await api.annexClient.projectLinksApply('sat-1', linkOp);
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:project-links-apply', 'sat-1', linkOp);
-
       await api.annexClient.projectReset('sat-1', 'p1', 'Alpha');
       expect(invoke).toHaveBeenLastCalledWith('annex-client:project-reset', 'sat-1', 'p1', 'Alpha');
 
