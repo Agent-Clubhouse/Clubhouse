@@ -1278,9 +1278,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         if (this.guardUnmatchedResumedTurns && this.session?.sendWithReceipt && draft.data.trigger !== 'system' && started.length === 0 && this.submissionsFor(this.session).inFlight === 0) markFederationTurnOwnershipUnknown(this.agentId);
         this.turnTrace = !this.session?.sendWithReceipt && (this.receiptlessOwnershipUnknown || draft.data.trigger === 'system')
           ? undefined : this.pendingTrace;
-        this.pendingTrace = undefined;
-        this.pendingTraceAssigned = false;
-        this.pendingTraceOwner = undefined;
+        this.clearPendingTrace();
         this.turnId = draft.turnId ?? this.newId();
         if (progressSlot && this.session) {
           let accepted = this.acceptedInputs.get(this.session);
@@ -1905,6 +1903,26 @@ export class ChatAgentRuntime implements AgentRuntime {
     if (token) { this.reservedInputs.delete(token); this.receiptlessStarts.delete(token); this.receiptlessQueuedStarts.delete(token); this.receiptlessSubmissions.delete(token); }
   }
 
+  private claimPendingTrace(pending: symbol | undefined, trace: ChatTraceContext | undefined): void {
+    this.pendingTrace = this.pendingTraceAssigned ? undefined : trace;
+    this.pendingTraceAssigned = true;
+    this.pendingTraceOwner = pending;
+  }
+
+  private clearPendingTrace(): void {
+    this.pendingTrace = undefined;
+    this.pendingTraceAssigned = false;
+    this.pendingTraceOwner = undefined;
+  }
+
+  /** Drop a reservation no turn start will be matched to, with what it would have carried and its trace. */
+  private releasePending(pending: symbol | undefined): void {
+    if (!pending) return;
+    this.pendingTurns.delete(pending);
+    this.forgetReserved(pending);
+    if (this.pendingTraceOwner === pending) this.clearPendingTrace();
+  }
+
   /**
    * The messages a turn carried: what started it and steers that joined it.
    * The current turn when no id is given. Empty when identity is unknown;
@@ -2262,37 +2280,26 @@ export class ChatAgentRuntime implements AgentRuntime {
       if (wanted === 'prompt') {
         // Two dispatches before a driver turn boundary are ambiguous. Do not
         // attribute the first turn to whichever request happened to arrive last.
-        this.pendingTrace = this.pendingTraceAssigned ? undefined : traceContext;
-        this.pendingTraceAssigned = true;
-        this.pendingTraceOwner = pending;
+        this.claimPendingTrace(pending, traceContext);
       }
       let delivered: MessageDelivery;
       let dispatchAttempted = false;
       if (pending) {
         this.reservedInputs.set(pending, [{ messageId, source: opts.source }]);
       }
-      let rollbackAssignment: () => Promise<void>;
-      try {
-        rollbackAssignment = wanted === 'queued' ? async () => {} : await activateLocalCausalInput(this.agentId, wanted === 'steer' ? [...federationTurnInputs(this.agentId), ...federationInputs] : federationInputs);
-      } catch (error) {
+      // Nothing was submitted: give back what was held for it.
+      const release = () => {
+        this.releasePending(pending);
         if (owner === this.submissionOwner && this.session === session) this.voiceTranscript.restore(voiceContext);
-        if (pending) this.pendingTurns.delete(pending);
-        this.forgetReserved(pending);
-        if (pending && this.pendingTraceOwner === pending) { this.pendingTrace = undefined; this.pendingTraceAssigned = false; this.pendingTraceOwner = undefined; }
-        this.resumeSubmissionQueue(session);
-        throw error;
-      }
+      };
+      let rollbackAssignment = async () => {};
       try {
+        if (wanted !== 'queued') rollbackAssignment = await activateLocalCausalInput(this.agentId, wanted === 'steer' ? [...federationTurnInputs(this.agentId), ...federationInputs] : federationInputs);
         while ((publication = this.pendingTurnPublication(session, owner))) await publication;
         if (this.queueFreezeCount > 0) throw new Error('Agent queue is frozen while stopping for preservation.');
       } catch (error) {
         try { await rollbackAssignment(); }
-        finally {
-          if (pending) this.pendingTurns.delete(pending);
-          this.forgetReserved(pending);
-          if (owner === this.submissionOwner && this.session === session) this.voiceTranscript.restore(voiceContext);
-          if (pending && this.pendingTraceOwner === pending) { this.pendingTrace = undefined; this.pendingTraceAssigned = false; this.pendingTraceOwner = undefined; }
-        }
+        finally { release(); }
         this.resumeSubmissionQueue(session);
         throw error;
       }
@@ -2317,41 +2324,15 @@ export class ChatAgentRuntime implements AgentRuntime {
           while ((publication = this.pendingTurnPublication(session, owner))) await publication;
           if (this.queueFreezeCount > 0) throw new Error('Agent queue is frozen while stopping for preservation.');
         } catch (error) {
-          if (owner === this.submissionOwner && this.session === session) this.voiceTranscript.restore(voiceContext);
+          release();
           this.resumeSubmissionQueue(session);
           throw error;
         }
         if (canPromoteStaleSteer()) {
           wanted = 'prompt';
           pending = this.reserveTurn(session, owner, Symbol(), false);
-          this.pendingTrace = this.pendingTraceAssigned ? undefined : traceContext;
-          this.pendingTraceAssigned = true;
-          this.pendingTraceOwner = pending;
+          this.claimPendingTrace(pending, traceContext);
           this.reservedInputs.set(pending, [{ messageId, source: opts.source }]);
-          try {
-            rollbackAssignment = await activateLocalCausalInput(this.agentId, federationInputs);
-          } catch (error) {
-            if (owner === this.submissionOwner && this.session === session) this.voiceTranscript.restore(voiceContext);
-            this.pendingTurns.delete(pending);
-            this.forgetReserved(pending);
-            if (this.pendingTraceOwner === pending) { this.pendingTrace = undefined; this.pendingTraceAssigned = false; this.pendingTraceOwner = undefined; }
-            this.resumeSubmissionQueue(session);
-            throw error;
-          }
-          try {
-            while ((publication = this.pendingTurnPublication(session, owner))) await publication;
-            if (this.queueFreezeCount > 0) throw new Error('Agent queue is frozen while stopping for preservation.');
-          } catch (error) {
-            try { await rollbackAssignment(); }
-            finally {
-              this.pendingTurns.delete(pending);
-              this.forgetReserved(pending);
-              if (owner === this.submissionOwner && this.session === session) this.voiceTranscript.restore(voiceContext);
-              if (this.pendingTraceOwner === pending) { this.pendingTrace = undefined; this.pendingTraceAssigned = false; this.pendingTraceOwner = undefined; }
-            }
-            this.resumeSubmissionQueue(session);
-            throw error;
-          }
         } else if (caps.queue === 'client') {
           this.directPreparations.delete(preparation);
           try {
@@ -2359,28 +2340,19 @@ export class ChatAgentRuntime implements AgentRuntime {
             this.resumeSubmissionQueue(session);
             return queued;
           } catch (error) {
-            if (owner === this.submissionOwner && this.session === session) this.voiceTranscript.restore(voiceContext);
+            release();
             throw error;
           }
-        } else {
-          try {
-            rollbackAssignment = await activateLocalCausalInput(this.agentId, [...federationTurnInputs(this.agentId), ...federationInputs]);
-          } catch (error) {
-            if (owner === this.submissionOwner && this.session === session) this.voiceTranscript.restore(voiceContext);
-            this.resumeSubmissionQueue(session);
-            throw error;
-          }
-          try {
-            while ((publication = this.pendingTurnPublication(session, owner))) await publication;
-            if (this.queueFreezeCount > 0) throw new Error('Agent queue is frozen while stopping for preservation.');
-          } catch (error) {
-            try { await rollbackAssignment(); }
-            finally {
-              if (owner === this.submissionOwner && this.session === session) this.voiceTranscript.restore(voiceContext);
-            }
-            this.resumeSubmissionQueue(session);
-            throw error;
-          }
+        }
+        try {
+          rollbackAssignment = await activateLocalCausalInput(this.agentId, wanted === 'steer' ? [...federationTurnInputs(this.agentId), ...federationInputs] : federationInputs);
+          while ((publication = this.pendingTurnPublication(session, owner))) await publication;
+          if (this.queueFreezeCount > 0) throw new Error('Agent queue is frozen while stopping for preservation.');
+        } catch (error) {
+          try { await rollbackAssignment(); }
+          finally { release(); }
+          this.resumeSubmissionQueue(session);
+          throw error;
         }
       }
       const atGeneration = this.observedTurnStarts;
@@ -2459,9 +2431,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         if (notAdmitted) this.consumption.get(session)?.inputs.delete(inputId);
         for (const context of federation) { if (notAdmitted) context?.notSubmitted(); else context?.refused(); }
         await rollbackAssignment();
-        if (pending) this.pendingTurns.delete(pending);
-        this.forgetReserved(pending);
-        if (pending && this.pendingTraceOwner === pending) { this.pendingTrace = undefined; this.pendingTraceAssigned = false; this.pendingTraceOwner = undefined; }
+        this.releasePending(pending);
         this.resumeSubmissionQueue(session);
         throw error;
       } finally { this.directDispatches.delete(directAttempt); }
@@ -2475,11 +2445,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         const input = this.consumption.get(session)?.inputs.get(inputId);
         if (input) input.provisionalTurnId = this.turnId;
       }
-      if (wanted === 'prompt' && delivered !== 'prompt' && pending && this.pendingTraceOwner === pending) {
-        this.pendingTrace = undefined;
-        this.pendingTraceAssigned = false;
-        this.pendingTraceOwner = undefined;
-      }
+      if (wanted === 'prompt' && delivered !== 'prompt' && pending && this.pendingTraceOwner === pending) this.clearPendingTrace();
       this.recordAcceptedInput(session, messageId, opts.taskId ? [opts.taskId] : [], delivered, pending);
       await this.emit({ type: 'user_message', data: { messageId, ...correlation, content: blocks, source: opts.source, delivery: delivered } });
       this.resumeSubmissionQueue(session);
@@ -2885,9 +2851,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       } else {
         await this.refuseRestartParts(next);
         if (!next.parts.length) { this.pendingDispatch = undefined; return 'next'; }
-        this.pendingTrace = this.pendingTraceAssigned ? undefined : next.trace;
-        this.pendingTraceAssigned = true;
-        this.pendingTraceOwner = pending;
+        this.claimPendingTrace(pending, next.trace);
         this.reserveTurn(session, owner, pending);
         this.reservedInputs.set(pending, [{ messageId: next.messageId, source: next.source }]);
         rollbackAssignment = await activateLocalCausalInput(this.agentId, next.federationInputs ?? []);
@@ -2900,9 +2864,7 @@ export class ChatAgentRuntime implements AgentRuntime {
           rollbackAssignment = undefined;
           try { await rollback(); }
           finally {
-            this.pendingTurns.delete(pending);
-            this.forgetReserved(pending);
-            if (this.pendingTraceOwner === pending) { this.pendingTrace = undefined; this.pendingTraceAssigned = false; this.pendingTraceOwner = undefined; }
+            this.releasePending(pending);
             if (requeued) await this.emitQueueState([next.messageId], 'queued');
             else if (this.pendingDispatch === next) await this.dropQueued((item) => item === next, 'expired', true);
           }
@@ -2946,9 +2908,7 @@ export class ChatAgentRuntime implements AgentRuntime {
           if (outcome) this.lateOutcome(session, next, outcome, receipt);
           else void sending.then((delivery) => this.lateOutcome(session, next, { ok: true, delivery }, receipt),
             (error: unknown) => this.lateOutcome(session, next, { ok: false, error }));
-          this.pendingTurns.delete(pending);
-          this.forgetReserved(pending);
-          if (this.pendingTraceOwner === pending) { this.pendingTrace = undefined; this.pendingTraceAssigned = false; this.pendingTraceOwner = undefined; }
+          this.releasePending(pending);
           // The warning first; then the next item, if this session still takes input.
           await this.uncertainPublications.get(next);
           return this.session === session && !this.retiredSessions.has(session) ? 'next' : undefined;
@@ -2991,9 +2951,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         this.markUncertain(next, session, 'send_failed', undefined, handoffEntered);
         const attempt = this.uncertainBySession.get(session)?.get(next);
         if (attempt?.state === 'outstanding') attempt.state = 'unresolvable';
-        this.pendingTurns.delete(pending);
-        this.forgetReserved(pending);
-        if (this.pendingTraceOwner === pending) { this.pendingTrace = undefined; this.pendingTraceAssigned = false; this.pendingTraceOwner = undefined; }
+        this.releasePending(pending);
         await this.uncertainPublications.get(next);
         return this.session === session && !this.retiredSessions.has(session) ? 'next' : undefined;
       }
@@ -3001,8 +2959,8 @@ export class ChatAgentRuntime implements AgentRuntime {
       if (partRefusalPublication && isChatNonAdmissionError(err, attemptId)) {
         if (consumptionInputId) this.consumption.get(session)?.inputs.delete(consumptionInputId);
         for (const context of federation) context?.notSubmitted();
-        await rollbackAssignment?.(); this.pendingTurns.delete(pending); this.forgetReserved(pending);
-        if (this.pendingTraceOwner === pending) { this.pendingTrace = undefined; this.pendingTraceAssigned = false; this.pendingTraceOwner = undefined; }
+        await rollbackAssignment?.();
+        this.releasePending(pending);
         await partRefusalPublication;
         if (this.session === session && next.parts.length) { this.queued.unshift(next); await this.emitQueueState([next.messageId], 'queued'); }
         return this.session === session ? 'next' : undefined;
@@ -3018,9 +2976,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       if (consumptionInputId) this.consumption.get(session)?.inputs.delete(consumptionInputId);
       for (const context of federation) context?.notSubmitted();
       await rollbackAssignment?.();
-      this.pendingTurns.delete(pending);
-      this.forgetReserved(pending);
-      if (this.pendingTraceOwner === pending) { this.pendingTrace = undefined; this.pendingTraceAssigned = false; this.pendingTraceOwner = undefined; }
+      this.releasePending(pending);
       if (unsentElsewhere || this.session !== session) return;
       if (next.voiceContext) this.voiceTranscript.restore(next.voiceContext);
       // telemetry-exempt: shown to the user as a notice below.
@@ -3544,9 +3500,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       this.discardQueue('clearContext');
       // A new conversation starts without the old call's talk, including any a dropped queued message gave back.
       this.voiceTranscript.clear();
-      this.pendingTrace = undefined;
-      this.pendingTraceAssigned = false;
-      this.pendingTraceOwner = undefined;
+      this.clearPendingTrace();
       this.submissionOwner = Symbol();
       this.pendingTurns.clear();
       this.receiptlessStarts.clear();
