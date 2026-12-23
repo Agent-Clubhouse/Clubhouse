@@ -3,6 +3,7 @@ import type { AgentAddress } from '../../shared/connection-grants';
 import { directionKey } from '../../shared/connection-grants';
 import { peekStoredSettingsSync } from './settings-store';
 import { isDate } from './display-evidence';
+import { readWithReceipt, withoutInputs } from './display-receipt';
 import type { DisplayValue, DisplayReceipt } from './display-settings';
 import { isRecord } from '../../shared/records';
 
@@ -76,13 +77,9 @@ function projectDirections(agentId: string, offset: number): DisplayValue<Connec
   return known({ rows, total: selected.length, offset, omitted: selected.length - rows.length,
     nextOffset: offset + rows.length < selected.length ? offset + rows.length : null });
 }
-const signature = (value: DisplayValue<ConnectionDirectionPage>) => JSON.stringify(value, (key, v) => key === 'inputs' ? undefined : v);
-/** No raw file/record is retained: a selected key, page and bounded safe signature only. */
-function pageReceipt(agentId: string, offset: number, admitted: string): DisplayReceipt {
-  return { current: () => { try { return signature(projectDirections(agentId, offset)) === admitted; } catch { return false; } } };
-}
 export function readConnectionDirectionsForDisplay(agentId: string, options: { offset?: number; receipts?: DisplayReceipt[] } = {}): DisplayValue<ConnectionDirectionPage> {
-  const offset = options.offset ?? 0, value = projectDirections(agentId, offset);
-  if (identifier(agentId) && Number.isInteger(offset) && offset >= 0 && offset <= CONNECTION_DISPLAY_SCAN) options.receipts?.push(pageReceipt(agentId, offset, signature(value)));
-  return value;
+  const offset = options.offset ?? 0;
+  const valid = identifier(agentId) && Number.isInteger(offset) && offset >= 0 && offset <= CONNECTION_DISPLAY_SCAN;
+  // No raw file/record is retained: a selected key, page and bounded safe signature only.
+  return readWithReceipt(() => projectDirections(agentId, offset), withoutInputs, valid ? options.receipts : undefined);
 }

@@ -18,6 +18,7 @@ import {
   selectDurableAgentProvider,
   type DurableAgentAutoSelectionResult,
   type DurableAutoCandidateInput,
+  type DurableAutoStayReason,
 } from '../../shared/agent-auto-routing';
 import { resolveLaunchPlan } from '../../shared/agent-launch-plan';
 import { executionPolicyReason, hasExecutionPolicy } from '../../shared/execution-policy';
@@ -66,27 +67,17 @@ function quotaSnapshotForSelection(
 ): DurableAutoCandidateInput['quota'] {
   const weeklyUsed = finitePercent(quota.weekly?.usedPercent);
   const fiveHourUsed = finitePercent(quota.fiveHour?.usedPercent);
-  const modelUsed = (quota.modelWindows ?? [])
-    .filter((w) => w.name.toLowerCase() === model.toLowerCase())
-    .map((w) => finitePercent(w.usedPercent))
-    .filter((v): v is number => v !== null);
-  const otherUsed = (quota.otherWindows ?? [])
-    .map((w) => finitePercent(w.usedPercent))
-    .filter((v): v is number => v !== null);
-  const allReadable = [weeklyUsed, fiveHourUsed, ...modelUsed, ...otherUsed]
+  const modelWindow = (name: string) => (quota.modelWindows ?? []).filter((w) => w.name.toLowerCase() === name.toLowerCase());
+  const allReadable = [quota.weekly, quota.fiveHour, ...modelWindow(model), ...(quota.otherWindows ?? [])]
+    .map((w) => finitePercent(w?.usedPercent))
     .filter((v): v is number => v !== null);
 
   let usedPercent: number | null = null;
   if (quota.state !== 'unknown') {
-    if (quota.limitingWindow === 'weekly' && weeklyUsed !== null) usedPercent = weeklyUsed;
-    else if (quota.limitingWindow === 'fiveHour' && fiveHourUsed !== null) usedPercent = fiveHourUsed;
-    else if (quota.limitingWindow?.startsWith('model:')) {
-      const targetName = quota.limitingWindow.slice('model:'.length).toLowerCase();
-      const matched = (quota.modelWindows ?? []).find((w) => w.name.toLowerCase() === targetName);
-      usedPercent = finitePercent(matched?.usedPercent) ?? (allReadable.length > 0 ? Math.max(...allReadable) : null);
-    } else if (allReadable.length > 0) {
-      usedPercent = Math.max(...allReadable);
-    }
+    const limiting = quota.limitingWindow === 'weekly' ? weeklyUsed
+      : quota.limitingWindow === 'fiveHour' ? fiveHourUsed
+        : quota.limitingWindow?.startsWith('model:') ? finitePercent(modelWindow(quota.limitingWindow.slice('model:'.length))[0]?.usedPercent) : null;
+    usedPercent = limiting ?? (allReadable.length > 0 ? Math.max(...allReadable) : null);
   }
 
   return {
@@ -122,24 +113,16 @@ export async function resolveDurableAgentWakeProvider(
   const now = request.now ?? Date.now();
   const autoConfig = normalizeDurableAgentAutoRouting(config.autoRouting);
 
-  if (!autoConfig || autoConfig.enabled !== true) {
-    return {
-      action: 'stay',
-      provider: currentProvider,
-      reason: 'auto_disabled',
-      policyVersion: DURABLE_AUTO_POLICY_VERSION,
-      evaluations: [],
-    };
-  }
-  if (autoConfig.paused === true) {
-    return {
-      action: 'stay',
-      provider: currentProvider,
-      reason: 'paused',
-      policyVersion: DURABLE_AUTO_POLICY_VERSION,
-      evaluations: [],
-    };
-  }
+  const stay = (reason: DurableAutoStayReason): DurableAgentAutoSelectionResult => ({
+    action: 'stay',
+    provider: currentProvider,
+    reason,
+    policyVersion: DURABLE_AUTO_POLICY_VERSION,
+    evaluations: [],
+  });
+
+  if (!autoConfig || autoConfig.enabled !== true) return stay('auto_disabled');
+  if (autoConfig.paused === true) return stay('paused');
 
   try {
     const projectDefaults = await readProjectAgentDefaults(projectPath);
@@ -265,12 +248,6 @@ export async function resolveDurableAgentWakeProvider(
     appLog('core:agent', 'warn', 'Durable agent Auto wake routing failed; staying on current provider', {
       meta: { agentId, error: err instanceof Error ? err.name : 'unknown' },
     });
-    return {
-      action: 'stay',
-      provider: currentProvider,
-      reason: 'no_eligible_candidate',
-      policyVersion: DURABLE_AUTO_POLICY_VERSION,
-      evaluations: [],
-    };
+    return stay('no_eligible_candidate');
   }
 }

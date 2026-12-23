@@ -4,9 +4,11 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { ATTR } from '../../shared/telemetry/attributes';
 import { OrchestratorProvider } from '../orchestrators/types';
+import { errorText } from '../../shared/error-text';
 import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 import { replaceFile } from '../util/atomic-file';
+import { orIfMissing } from '../util/missing-file';
 import { pathExists } from './fs-utils';
 import { isAntigravityWorkspaceMcpPath, restoreAntigravityWorkspaceMcp } from '../orchestrators/antigravity/mcp-config';
 import { isAntigravityHooksPath, removeAntigravityHooks } from '../orchestrators/antigravity/hooks';
@@ -37,14 +39,19 @@ export async function removeEmptyCodexHooksDirectory(file: string): Promise<void
   }
 }
 
+/** Log a file left as it is for the person to repair, and tell the observer. */
+function reportRepair(provider: string, warning: string, repair: { file: string; detail: string; message: string }, options?: ConfigCleanupOptions): void {
+  appLog('core:config-pipeline', 'warn', warning, { meta: { filePath: repair.file, detail: repair.detail } });
+  try { options?.onRepairRequired?.(repair.message); }
+  catch (err) {
+    // telemetry-exempt: a failed observer cannot authorize cleanup or change a skipped outcome; logged.
+    logFailure('core:config-pipeline', `${provider} repair notice failed`, err);
+  }
+}
+
 function reportCopilotRepair(file: string, detail: string, options?: ConfigCleanupOptions): void {
   const message = `Copilot hooks at ${file}: ${detail}. Review and repair the file, then wake the agent again.`;
-  appLog('core:config-pipeline', 'warn', 'Copilot hooks require manual repair', { meta: { filePath: file, detail } });
-  try { options?.onRepairRequired?.(message); }
-  catch (err) {
-    // A failed observer cannot authorize cleanup or change a skipped outcome.
-    appLog('core:config-pipeline', 'warn', 'Copilot repair notice failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
-  }
+  reportRepair('Copilot', 'Copilot hooks require manual repair', { file, detail, message }, options);
 }
 
 async function cleanupCopilotHooksFile(file: string, options?: ConfigCleanupOptions): Promise<boolean> {
@@ -138,7 +145,7 @@ export function snapshotFile(agentId: string, filePath: string): Promise<void> {
         if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
           readFailed = true;
           appLog('core:config-pipeline', 'warn', 'Snapshot read failed; cleanup will not delete this file', {
-            meta: { filePath: absPath, error: err instanceof Error ? err.message : String(err) },
+            meta: { filePath: absPath, error: errorText(err) },
           });
         }
       }
@@ -316,7 +323,7 @@ export function stripClubhouseHooksFromFile(filePath: string, options?: ConfigCl
   return withMutex(async () => {
     const absPath = path.resolve(filePath);
     if (isCopilotHooksPath(absPath)) return cleanupCopilotHooksFile(absPath, options);
-    if (isAntigravityHooksPath(absPath)) return restoreAntigravityHooksFile(absPath, options);
+    if (isAntigravityHooksPath(absPath)) return restoreAntigravityFile(absPath, options);
     if (!(await pathExists(absPath))) {
       await removeEmptyCodexHooksDirectory(absPath);
       return false;
@@ -358,7 +365,7 @@ export function stripClubhouseHooksFromFile(filePath: string, options?: ConfigCl
       return true;
     } catch (err) {
       appLog('core:config-pipeline', 'error', 'Failed to strip hooks from stopped agent config', {
-        meta: { filePath: absPath, error: err instanceof Error ? err.message : String(err) },
+        meta: { filePath: absPath, error: errorText(err) },
       });
       return false;
     }
@@ -378,22 +385,17 @@ async function restoreSnapshot(absPath: string, snapshot: FileSnapshot, options?
     } catch (err) {
       // telemetry-exempt: setup already reported its failure; cleanup only explains why it left user bytes untouched.
       appLog('core:config-pipeline', 'warn', 'Refused hook config cleanup skipped: current file could not be read', {
-        meta: { filePath: absPath, error: err instanceof Error ? err.message : String(err) },
+        meta: { filePath: absPath, error: errorText(err) },
       });
       return;
     }
   }
-  // Antigravity's workspace MCP file is cleaned from its current bytes only:
-  // the bridge line comes out, everything else stays (#3794). Never the
+  // Antigravity's files are cleaned from their current bytes only: the bridge
+  // line comes out of the workspace MCP file (#3794), and `clubhouse-status`
+  // out of the hooks file by receipt (#3795). Everything else stays. Never the
   // generic re-serialize, unlink-on-corrupt or snapshot fallback.
-  if (isAntigravityWorkspaceMcpPath(absPath)) {
-    await restoreAntigravityMcpFile(absPath, options);
-    return;
-  }
-  // Antigravity's hooks file: Clubhouse's `clubhouse-status` comes out by
-  // receipt, everything else stays (#3795). Never the generic re-serialize.
-  if (isAntigravityHooksPath(absPath)) {
-    await restoreAntigravityHooksFile(absPath, options);
+  if (isAntigravityWorkspaceMcpPath(absPath) || isAntigravityHooksPath(absPath)) {
+    await restoreAntigravityFile(absPath, options);
     return;
   }
   // Keep Copilot out of generic corrupt-file unlink/snapshot-fallback recovery.
@@ -415,21 +417,14 @@ async function restoreSnapshot(absPath: string, snapshot: FileSnapshot, options?
     }
   } catch (err) {
     appLog('core:config-pipeline', 'warn', `Failed to restore`, {
-      meta: { filePath: absPath, error: err instanceof Error ? err.message : String(err) },
+      meta: { filePath: absPath, error: errorText(err) },
       telemetry: { event: 'clubhouse.config.restore_failed', attrs: [ATTR.configFormat(isTomlFile(absPath) ? 'toml' : 'json')] },
     });
   }
 }
 
 /** The current text, or null when the file is already gone. Other read errors throw. */
-async function readIfPresent(absPath: string): Promise<string | null> {
-  try {
-    return await fsp.readFile(absPath, 'utf-8');
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
-    throw err;
-  }
-}
+const readIfPresent = (absPath: string): Promise<string | null> => orIfMissing(fsp.readFile(absPath, 'utf-8'), null);
 
 /** Atomic, and written to a symlink's target so a linked config stays linked. */
 async function writeRestored(absPath: string, body: string): Promise<void> {
@@ -438,45 +433,26 @@ async function writeRestored(absPath: string, body: string): Promise<void> {
   await replaceFile(target, body, undefined);
 }
 
-async function restoreAntigravityHooksFile(absPath: string, options?: ConfigCleanupOptions): Promise<boolean> {
-  let result: Awaited<ReturnType<typeof removeAntigravityHooks>>;
-  try { result = await removeAntigravityHooks(path.dirname(path.dirname(absPath))); }
+/**
+ * Take what Clubhouse added out of Antigravity's hooks file or its workspace MCP
+ * file, leaving everything else. Returns whether there was something to take out.
+ */
+async function restoreAntigravityFile(file: string, options?: ConfigCleanupOptions): Promise<boolean> {
+  const hooks = isAntigravityHooksPath(file);
+  const name = hooks ? 'Antigravity hooks' : 'Antigravity MCP config';
+  let result: Awaited<ReturnType<typeof removeAntigravityHooks | typeof restoreAntigravityWorkspaceMcp>>;
+  try { result = hooks ? await removeAntigravityHooks(path.dirname(path.dirname(file))) : await restoreAntigravityWorkspaceMcp(file); }
   catch (err) {
     // telemetry-exempt: becomes the repair notice and warning below; user bytes are left as they are.
-    result = { repair: `cleanup failed (${err instanceof Error ? err.message : String(err)})` };
+    result = { repair: `cleanup failed (${errorText(err)})` };
   }
   if (typeof result === 'string') {
-    appLog('core:config-pipeline', 'info', 'Restored Antigravity hooks', { meta: { filePath: absPath, result } });
+    appLog('core:config-pipeline', 'info', `Restored ${name}`, { meta: { filePath: file, result } });
     return result !== 'clean';
   }
-  const message = `Antigravity hooks at ${absPath}: ${result.repair}; left unchanged. Review the file and remove any "clubhouse-status" hook Clubhouse added.`;
-  appLog('core:config-pipeline', 'warn', 'Antigravity hooks require manual repair', { meta: { filePath: absPath, detail: result.repair } });
-  try { options?.onRepairRequired?.(message); }
-  catch (err) {
-    // telemetry-exempt: a failed observer cannot authorize cleanup or change a skipped outcome; logged.
-    appLog('core:config-pipeline', 'warn', 'Antigravity repair notice failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
-  }
+  const message = `${name} at ${file}: ${result.repair}; left unchanged. Review the file and remove any ${hooks ? '"clubhouse-status" hook' : '"clubhouse" entry'} Clubhouse added.`;
+  reportRepair('Antigravity', `${name} ${hooks ? 'require' : 'requires'} manual repair`, { file, detail: result.repair, message }, options);
   return false;
-}
-
-async function restoreAntigravityMcpFile(absPath: string, options?: ConfigCleanupOptions): Promise<void> {
-  let result: Awaited<ReturnType<typeof restoreAntigravityWorkspaceMcp>>;
-  try { result = await restoreAntigravityWorkspaceMcp(absPath); }
-  catch (err) {
-    // telemetry-exempt: becomes the repair notice and warning below; user bytes are left as they are.
-    result = { repair: `cleanup failed (${err instanceof Error ? err.message : String(err)})` };
-  }
-  if (typeof result === 'string') {
-    appLog('core:config-pipeline', 'info', 'Restored Antigravity MCP config', { meta: { filePath: absPath, result } });
-    return;
-  }
-  const message = `Antigravity MCP config at ${absPath}: ${result.repair}; left unchanged. Review the file and remove any "clubhouse" entry Clubhouse added.`;
-  appLog('core:config-pipeline', 'warn', 'Antigravity MCP config requires manual repair', { meta: { filePath: absPath, detail: result.repair } });
-  try { options?.onRepairRequired?.(message); }
-  catch (err) {
-    // telemetry-exempt: a failed observer cannot authorize cleanup or change a skipped outcome; logged.
-    appLog('core:config-pipeline', 'warn', 'Antigravity repair notice failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
-  }
 }
 
 async function restoreJsonSnapshot(absPath: string, existed: boolean): Promise<void> {

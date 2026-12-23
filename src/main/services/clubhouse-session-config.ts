@@ -27,7 +27,7 @@ import { isCopilotClubhouseHookEntry } from '../orchestrators/copilot-hooks-docu
 import { isClubhouseHookCommand } from './clubhouse-owned-files';
 import { ANTIGRAVITY_STATUS_HOOK_NAME } from '../../shared/providers/antigravity';
 import { canonical } from '../../shared/canonical';
-import { isRecord, onlyKeys } from '../../shared/records';
+import { isPlainRecord, isRecord, onlyKeys } from '../../shared/records';
 
 /**
  * Worktree-relative paths (POSIX separators) where providers let Clubhouse
@@ -127,13 +127,13 @@ export class SessionConfigRefusalError extends Error {
 
 const SESSION_CONFIG_FILES_LOWER = SESSION_CONFIG_FILES.map((file) => file.toLowerCase());
 const SESSION_HEADER_KEY = 'x-clubhouse-nonce';
-/** The fields that carry headers, and whether each maps a header to an environment variable's name. */
-const HEADER_MAPS = [
-  ['headers', false],
-  ['http_headers', false],
-  ['headersFromEnv', true],
-  ['env_http_headers', true],
-] as const;
+/** The fields that carry headers, with what makes a value a literal: two of them hold an environment variable's name. */
+const HEADER_MAPS: ReadonlyMap<string, (value: unknown) => boolean> = new Map([
+  ['headers', isLiteralEnvValue],
+  ['http_headers', isLiteralEnvValue],
+  ['headersFromEnv', isLiteralEnvMappingValue],
+  ['env_http_headers', isLiteralEnvMappingValue],
+]);
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 const ENV_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
@@ -199,11 +199,7 @@ function isAntigravityJsoncPath(relPath: string): boolean {
   return matchesSuffix(relPath, '.agents/mcp_config.json') || matchesSuffix(relPath, '.agents/hooks.json');
 }
 
-function isPlainTable(value: unknown): value is TomlTable {
-  if (!isRecord(value)) return false;
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
+const isPlainTable = (value: unknown): value is TomlTable => isPlainRecord(value);
 
 function stripSurroundingQuotes(raw: string): string {
   const trimmed = raw.trim();
@@ -272,6 +268,12 @@ function isLiteralEnvMappingValue(value: unknown): boolean {
   return !ENV_VAR_NAME_RE.test(value) && !isEnvReference(value);
 }
 
+/** Whether `key`, in the table or field named `parentKey`, holds this session's nonce itself rather than a reference to it. */
+function isLiteralSessionValue(key: string, parentKey: string, value: unknown): boolean {
+  if (key === CLUBHOUSE_NONCE_ENV) return isLiteralEnvValue(value);
+  return key.toLowerCase() === SESSION_HEADER_KEY && !!HEADER_MAPS.get(parentKey)?.(value);
+}
+
 // ── Strict hook matching ──────────────────────────────────────────────────
 
 function isStrictHookCurlCommand(command: string): boolean {
@@ -337,15 +339,8 @@ function stringHasUnrecognizedCallback(text: string): boolean {
 
 function hookHasUnrecognizedCallback(entry: unknown): boolean {
   if (!isRecord(entry)) return false;
-  for (const field of ['command', 'bash', 'powershell', 'exec'] as const) {
-    const val = entry[field];
-    if (typeof val === 'string' && stringHasUnrecognizedCallback(val)) return true;
-  }
-  if (Array.isArray(entry.args)) {
-    for (const arg of entry.args) {
-      if (typeof arg === 'string' && stringHasUnrecognizedCallback(arg)) return true;
-    }
-  }
+  const texts: unknown[] = [entry.command, entry.bash, entry.powershell, entry.exec, ...(Array.isArray(entry.args) ? entry.args : [])];
+  if (texts.some((text) => typeof text === 'string' && stringHasUnrecognizedCallback(text))) return true;
   if (isRecord(entry.headers)) {
     for (const [k, v] of Object.entries(entry.headers)) {
       if (k.toLowerCase() === SESSION_HEADER_KEY && isLiteralEnvValue(v)) return true;
@@ -375,20 +370,12 @@ function stripHooksMapStrict(hooksMap: Record<string, unknown>): HookStripOutcom
       cleaned[eventKey] = entries;
       continue;
     }
-    if (entries.length === 0) {
-      cleaned[eventKey] = entries;
-      continue;
-    }
 
     let eventRemovedAny = false;
     const kept: unknown[] = [];
 
     for (const entry of entries) {
       if (isRecord(entry) && Array.isArray(entry.hooks)) {
-        if (entry.hooks.length === 0) {
-          kept.push(entry);
-          continue;
-        }
         const userHooks: unknown[] = [];
         let groupRemoved = false;
         for (const hook of entry.hooks) {
@@ -526,14 +513,10 @@ function scrubJsoncEnv(text: string, owner: ObjectNode): string | null {
 
 /** The text without the first literal session header this server carries, or null when it has none. */
 function scrubJsoncHeader(text: string, server: ObjectNode): string | null {
-  for (const [headerKey, mappingMode] of HEADER_MAPS) {
+  for (const [headerKey, isLiteral] of HEADER_MAPS) {
     const headers = findMember(server, headerKey)?.member.value;
     if (headers?.kind !== 'object') continue;
-    const idx = headers.members.findIndex((m) => {
-      if (m.key.toLowerCase() !== SESSION_HEADER_KEY) return false;
-      const plain = toPlain(m.value);
-      return mappingMode ? isLiteralEnvMappingValue(plain) : isLiteralEnvValue(plain);
-    });
+    const idx = headers.members.findIndex((m) => m.key.toLowerCase() === SESSION_HEADER_KEY && isLiteral(toPlain(m.value)));
     if (idx >= 0) return cutRanges(text, jsoncMemberRemoval(text, headers, idx));
   }
   return null;
@@ -624,28 +607,27 @@ function sanitizeJsoncSessionConfig(relPath: string, content: string): SessionCo
 
 // ── Strict JSON sanitization ──────────────────────────────────────────────
 
+/** Takes this object's literal nonce out of `env`, and `env` with it when nothing else is there. */
+function scrubPlainEnv(owner: Record<string, unknown>): boolean {
+  if (!isRecord(owner.env) || !(CLUBHOUSE_NONCE_ENV in owner.env) || !isLiteralEnvValue(owner.env[CLUBHOUSE_NONCE_ENV])) return false;
+  const envCopy = { ...owner.env };
+  delete envCopy[CLUBHOUSE_NONCE_ENV];
+  if (Object.keys(envCopy).length > 0) owner.env = envCopy;
+  else delete owner.env;
+  return true;
+}
+
 function scrubPlainRuntimeFields(entry: Record<string, unknown>): { entry: Record<string, unknown>; changed: boolean } {
-  let changed = false;
   const copy: Record<string, unknown> = { ...entry };
+  let changed = scrubPlainEnv(copy);
 
-  if (isRecord(copy.env)) {
-    const envCopy = { ...copy.env };
-    if (CLUBHOUSE_NONCE_ENV in envCopy && isLiteralEnvValue(envCopy[CLUBHOUSE_NONCE_ENV])) {
-      delete envCopy[CLUBHOUSE_NONCE_ENV];
-      changed = true;
-      if (Object.keys(envCopy).length > 0) copy.env = envCopy;
-      else delete copy.env;
-    }
-  }
-
-  for (const [headerKey, mappingMode] of HEADER_MAPS) {
+  for (const [headerKey, isLiteral] of HEADER_MAPS) {
     const headerVal = copy[headerKey];
     if (!isRecord(headerVal)) continue;
     const headerCopy = { ...headerVal };
     let fieldChanged = false;
     for (const [k, v] of Object.entries(headerCopy)) {
-      if (k.toLowerCase() !== SESSION_HEADER_KEY) continue;
-      if (mappingMode ? isLiteralEnvMappingValue(v) : isLiteralEnvValue(v)) {
+      if (k.toLowerCase() === SESSION_HEADER_KEY && isLiteral(v)) {
         delete headerCopy[k];
         fieldChanged = true;
       }
@@ -711,13 +693,7 @@ function sanitizeStrictJsonSessionConfig(relPath: string, content: string): Sess
   // Scrub top-level `env` in settings files
   if ('env' in current) {
     if (!isRecord(current.env)) return { kind: 'refuse', reason: 'invalid_container_shape' };
-    if (CLUBHOUSE_NONCE_ENV in current.env && isLiteralEnvValue(current.env[CLUBHOUSE_NONCE_ENV])) {
-      const envCopy = { ...current.env };
-      delete envCopy[CLUBHOUSE_NONCE_ENV];
-      changed = true;
-      if (Object.keys(envCopy).length > 0) current.env = envCopy;
-      else delete current.env;
-    }
+    if (scrubPlainEnv(current)) changed = true;
   }
 
   // Strict hook filtering (never drop non-array keys or empty containers)
@@ -771,26 +747,12 @@ function lineRemovalRange(text: string, range: [number, number]): [number, numbe
 function isLiteralTomlSessionKeyValue(fullPath: (string | number)[], node: AST.TOMLKeyValue): boolean {
   const lastKey = fullPath[fullPath.length - 1];
   if (typeof lastKey !== 'string') return false;
-  let parentKey = '';
-  for (let i = fullPath.length - 2; i >= 0; i--) {
-    const seg = fullPath[i];
-    if (typeof seg === 'string') {
-      parentKey = seg;
-      break;
-    }
-  }
+  const parentKey = fullPath.slice(0, -1).reverse().find((seg): seg is string => typeof seg === 'string') ?? '';
   let value: unknown;
   try { value = getStaticTOMLValue(node.value); }
   catch { return false; }
 
-  if (lastKey === CLUBHOUSE_NONCE_ENV) {
-    return isLiteralEnvValue(value);
-  }
-  if (lastKey.toLowerCase() === SESSION_HEADER_KEY) {
-    if (parentKey === 'headers' || parentKey === 'http_headers') return isLiteralEnvValue(value);
-    if (parentKey === 'headersFromEnv' || parentKey === 'env_http_headers') return isLiteralEnvMappingValue(value);
-  }
-  return false;
+  return isLiteralSessionValue(lastKey, parentKey, value);
 }
 
 function isBridgePath(fullPath: (string | number)[], bridgeNames: ReadonlySet<string>): boolean {
@@ -840,32 +802,28 @@ function hasAnyRemainingSessionMaterialToml(doc: TomlTable): boolean {
     if (Array.isArray(obj)) return obj.some((item) => walk(item, parentKey));
     if (!isPlainTable(obj)) return false;
     for (const [k, v] of Object.entries(obj)) {
-      if (k === CLUBHOUSE_NONCE_ENV && isLiteralEnvValue(v)) return true;
-      if (k.toLowerCase() === SESSION_HEADER_KEY) {
-        if ((parentKey === 'headers' || parentKey === 'http_headers') && isLiteralEnvValue(v)) return true;
-        if ((parentKey === 'headersFromEnv' || parentKey === 'env_http_headers') && isLiteralEnvMappingValue(v)) return true;
-      }
-      if (walk(v, k)) return true;
+      if (isLiteralSessionValue(k, parentKey, v) || walk(v, k)) return true;
     }
     return false;
   };
   return walk(doc, '');
 }
 
-function sanitizeTomlSessionConfig(content: string): SessionConfigFilterResult {
-  let nativeDoc: TomlTable;
+/** The file as both parsers read it, or null when either can't. */
+function parseToml(content: string): { doc: TomlTable; ast: AST.TOMLProgram } | null {
   try {
-    nativeDoc = parseNativeToml(content, { integersAsBigInt: 'asNeeded' });
+    return { doc: parseNativeToml(content, { integersAsBigInt: 'asNeeded' }), ast: parseTOML(content, { tomlVersion: '1.0.0' }) };
   } catch {
-    return { kind: 'refuse', reason: 'invalid_toml' };
+    return null;
   }
+}
 
-  let ast: AST.TOMLProgram;
-  try {
-    ast = parseTOML(content, { tomlVersion: '1.0.0' });
-  } catch {
-    return { kind: 'refuse', reason: 'invalid_toml' };
-  }
+const isEmptyToml = ({ doc, ast }: { doc: TomlTable; ast: AST.TOMLProgram }) => Object.keys(doc).length === 0 && ast.comments.length === 0;
+
+function sanitizeTomlSessionConfig(content: string): SessionConfigFilterResult {
+  const parsed = parseToml(content);
+  if (!parsed) return { kind: 'refuse', reason: 'invalid_toml' };
+  const { doc: nativeDoc, ast } = parsed;
 
   const bridgeNames = new Set<string>();
   if ('mcp_servers' in nativeDoc) {
@@ -953,22 +911,10 @@ function sanitizeTomlSessionConfig(content: string): SessionConfigFilterResult {
     .replace(/(?:\r?\n){3,}/g, `${eol}${eol}`)
     .replace(/^(?:\r?\n)+/, '');
 
-  let verifiedNative: TomlTable;
-  let verifiedAst: AST.TOMLProgram;
-  try {
-    verifiedNative = parseNativeToml(collapsed, { integersAsBigInt: 'asNeeded' });
-    verifiedAst = parseTOML(collapsed, { tomlVersion: '1.0.0' });
-  } catch {
-    return { kind: 'refuse', reason: 'toml_edit_failed' };
-  }
-
-  if (hasAnyRemainingSessionMaterialToml(verifiedNative)) {
-    return { kind: 'refuse', reason: 'toml_edit_incomplete' };
-  }
-
-  if (Object.keys(verifiedNative).length === 0 && verifiedAst.comments.length === 0) {
-    return { kind: 'omit' };
-  }
+  const verified = parseToml(collapsed);
+  if (!verified) return { kind: 'refuse', reason: 'toml_edit_failed' };
+  if (hasAnyRemainingSessionMaterialToml(verified.doc)) return { kind: 'refuse', reason: 'toml_edit_incomplete' };
+  if (isEmptyToml(verified)) return { kind: 'omit' };
 
   const trimmedEnd = collapsed.replace(/(?:\r?\n)+$/, '');
   return { kind: 'replace', content: `${trimmedEnd}${eol}` };
@@ -1005,13 +951,8 @@ export function isEmptySessionConfigSkeleton(relPath: string, content: string): 
   if (Buffer.byteLength(content, 'utf8') > MAX_SESSION_CONFIG_BYTES) return false;
 
   if (isTomlConfigPath(relPath)) {
-    try {
-      const doc = parseNativeToml(content, { integersAsBigInt: 'asNeeded' });
-      const ast = parseTOML(content, { tomlVersion: '1.0.0' });
-      return Object.keys(doc).length === 0 && ast.comments.length === 0;
-    } catch {
-      return false;
-    }
+    const toml = parseToml(content);
+    return !!toml && isEmptyToml(toml);
   }
 
   if (hasJsoncComments(content)) return false;

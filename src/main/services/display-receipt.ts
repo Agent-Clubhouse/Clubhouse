@@ -4,6 +4,9 @@ import type { DisplayReceipt, DisplayValue } from './display-settings';
 export const displayAnswer = (item: DisplayValue<unknown>) => ({ state: item.state, value: item.state === 'ok' ? item.value : undefined,
   sources: item.inputs.map(({ field, source }) => ({ field, source })) });
 
+/** A display value as text, without when and where its parts were read. */
+export const withoutInputs = (value: unknown): string => JSON.stringify(value, (key, part) => key === 'inputs' ? undefined : part);
+
 /** Reads once and leaves a receipt that is current while reading again gives the same `answer`. */
 export function readWithReceipt<T>(read: () => T, answer: (value: NoInfer<T>) => unknown, receipts: DisplayReceipt[] | undefined): T {
   const value = read();

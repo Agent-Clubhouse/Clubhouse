@@ -71,26 +71,6 @@ export function mcpServerToToml(name: string, def: McpServerDef): string {
   return lines.join('\n');
 }
 
-/**
- * Convert a JSON MCP config string to TOML format.
- * Expects the standard `{ "mcpServers": { ... } }` shape.
- * Returns the TOML string, or null if the input is invalid.
- */
-export function jsonMcpToToml(jsonStr: string): string | null {
-  try {
-    const parsed = JSON.parse(jsonStr);
-    const servers: Record<string, McpServerDef> = parsed.mcpServers || parsed.mcp_servers || {};
-    if (Object.keys(servers).length === 0) return null;
-
-    const sections = Object.entries(servers).map(([name, def]) =>
-      mcpServerToToml(name, def),
-    );
-    return sections.join('\n\n') + '\n';
-  } catch {
-    return null;
-  }
-}
-
 // ── TOML section management ─────────────────────────────────────────────────
 
 /**

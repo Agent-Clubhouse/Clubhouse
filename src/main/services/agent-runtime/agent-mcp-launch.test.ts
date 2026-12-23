@@ -96,7 +96,6 @@ import { appendChatEvent } from './chat-transcript';
 import { clearDriverHealth } from './chat-driver-health';
 import { injectClubhouseMcp } from '../clubhouse-mcp/injection';
 import { localTomlMcpNotice } from '../agent-mcp-servers';
-import { jsonMcpToToml } from '../toml-utils';
 import { _setManagedAgentsForTesting, activationFor, deliverForSpawn, forgetDelivery, restartManagedAgent } from '../managed-agents';
 import { createManagedAgentsService } from '../managed-agents/service';
 import { createManagedStateStore } from '../managed-agents/state-store';
@@ -690,7 +689,7 @@ describe('#2849 effective-provider file → chat prepare (no provider/server)', 
     ['no local file', null],
     ['a local file with no MCP servers', 'model = "unrelated"\n'],
     ['only the Clubhouse bridge an older version wrote', '[mcp_servers.clubhouse]\ncommand = "node"\n'],
-    ['exactly the project defaults Clubhouse wrote there', jsonMcpToToml(raw(projectMap))],
+    ['exactly the project defaults Clubhouse wrote there', '[mcp_servers.inherited]\ncommand = "never-run-project"\n'],
   ])('says nothing about local TOML with %s', async (_name, bytes) => {
     if (bytes !== null) {
       const file = path.join(cwd, '.codex/config.toml');

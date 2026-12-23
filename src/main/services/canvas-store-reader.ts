@@ -28,6 +28,7 @@ import {
 } from '../../shared/canvas-persistence';
 import type { CanvasMembership, CanvasNavigationSnapshot, CanvasTargetIndex, PersistedCanvasWire } from '../../shared/canvas-index-types';
 import { errorText } from '../../shared/error-text';
+import { isRecord } from '../../shared/records';
 import { isMissingFileError } from '../util/missing-file';
 
 const CANVAS_PLUGIN_ID = 'canvas';
@@ -129,13 +130,8 @@ function normalizeViews(raw: unknown, strict = false): CanvasViewLike[] | null {
   if (!Array.isArray(raw)) return strict ? null : [];
   const views: CanvasViewLike[] = [];
   const ids = new Set<string>();
-  for (const v of raw) {
-    if (!v || typeof v !== 'object' || Array.isArray(v)) {
-      if (strict) return null;
-      continue;
-    }
-    const view = v as Record<string, unknown>;
-    if (typeof view.id !== 'string') {
+  for (const view of raw as unknown[]) {
+    if (!isRecord(view) || typeof view.id !== 'string') {
       if (strict) return null;
       continue;
     }
@@ -171,13 +167,8 @@ function normalizeInstances(raw: unknown, strict = false): CanvasInstanceLike[] 
   if (!Array.isArray(raw) || raw.length === 0) return null;
   const out: CanvasInstanceLike[] = [];
   const ids = new Set<string>();
-  for (const c of raw) {
-    if (!c || typeof c !== 'object' || Array.isArray(c)) {
-      if (strict) return null;
-      continue;
-    }
-    const inst = c as Record<string, unknown>;
-    if (typeof inst.id !== 'string') {
+  for (const inst of raw as unknown[]) {
+    if (!isRecord(inst) || typeof inst.id !== 'string') {
       if (strict) return null;
       continue;
     }
@@ -228,9 +219,8 @@ async function readWires(kvDir: string, options: CanvasStoreReadOptions): Promis
   if (!Array.isArray(read.value)) return { wires: null, problem: 'canvas connections are not an array' };
   if (options.strict) {
     const pairs = new Set<string>();
-    for (const entry of read.value) {
-      const wire = entry && typeof entry === 'object' && !Array.isArray(entry) ? entry as Record<string, unknown> : null;
-      if (!wire || !['agentId', 'targetId', 'label'].every((field) => typeof wire[field] === 'string' && wire[field])
+    for (const wire of read.value as unknown[]) {
+      if (!isRecord(wire) || !['agentId', 'targetId', 'label'].every((field) => typeof wire[field] === 'string' && wire[field])
         || typeof wire.targetKind !== 'string' || !['agent', 'browser', 'group-project', 'terminal'].includes(wire.targetKind)
         || ['agentName', 'targetName', 'projectName'].some((field) => wire[field] !== undefined && typeof wire[field] !== 'string')
         || (wire.disabledTools !== undefined && (!Array.isArray(wire.disabledTools) || !wire.disabledTools.every((tool) => typeof tool === 'string')))

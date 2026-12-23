@@ -42,8 +42,9 @@ import { orIfMissing } from '../util/missing-file';
 
 import * as fsp from 'fs/promises';
 import * as path from 'path';
-import { createHash, randomUUID } from 'crypto';
+import { randomUUID } from 'crypto';
 import { isFolder, isId } from './display-evidence';
+import { readWithReceipt } from './display-receipt';
 import type { DisplayReceipt, DisplayValue } from './display-settings';
 import { getBaseDirPath } from './base-dir';
 import { listDurable, onAgentConfigChanged, peekDurableConfigsChecked } from './agent-config';
@@ -62,6 +63,7 @@ import {
 } from './persisted-bindings';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
 import { logFailure } from './log-failure';
+import { pendingCall } from './timing';
 import { appLog } from './log-service';
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import { resolveOrchestrationPolicy, type ResolvedOrchestrationPolicy } from '../../shared/orchestration-policy';
@@ -220,10 +222,6 @@ function knownLinkMemory(projectPath: string, selected: string, pairs: readonly 
     }),
   };
 }
-const linkMemorySignature = (value: DispatcherLinkMemoryDisplay) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-function linkMemoryReceipt(selected: string, projectPath: string, pairs: Pair[], baseDir: string, admitted: string): DisplayReceipt {
-  return { current: () => { try { return getBaseDirPath() === baseDir && linkMemorySignature(knownLinkMemory(projectPath, selected, pairs)) === admitted; } catch { return false; } } };
-}
 /**
  * Only caller-admitted selected pairs, bounded before copying. No global map
  * traversal, disk access, lock, initialization, retry, notification or probe.
@@ -239,9 +237,8 @@ export function readDispatcherLinkMemoryForDisplay(selected: string, projectPath
     const k = pairKey(pair); if (seen.has(k)) return { state: 'unavailable', reason: 'invalid', inputs };
     seen.add(k); admitted.push({ agentId: pair.agentId, targetId: pair.targetId });
   }
-  const value = knownLinkMemory(projectPath, selected, admitted), baseDir = getBaseDirPath();
-  if (!isFolder(baseDir)) return { state: 'unavailable', reason: 'invalid', inputs };
-  options.receipts?.push(linkMemoryReceipt(selected, projectPath, admitted, baseDir, linkMemorySignature(value)));
+  if (!isFolder(getBaseDirPath())) return { state: 'unavailable', reason: 'invalid', inputs };
+  const value = readWithReceipt(() => knownLinkMemory(projectPath, selected, admitted), (memory) => [getBaseDirPath(), memory], options.receipts);
   return { state: 'ok', value, inputs };
 }
 
@@ -289,16 +286,12 @@ async function savePendingRemovals(): Promise<void> {
 /** Required cleanup is used only after a redraw has durably folded every pending tombstone. */
 async function clearPendingRemovals(requireCleanup = false): Promise<void> {
   if (pendingRemovals.size === 0) return;
-  if (requireCleanup) {
-    // Keep both memory and bytes authoritative on failure. The store lock also
-    // queues removal callbacks until this fold/delete/target-clear has finished.
-    await fsp.rm(dispatcherPendingRemovalsPath(), { force: true });
-    pendingRemovals.clear();
-    pendingSaved = true;
-    return;
-  }
+  // Keep both memory and bytes authoritative on failure. The store lock also
+  // queues removal callbacks until this fold/delete/target-clear has finished.
+  if (requireCleanup) await fsp.rm(dispatcherPendingRemovalsPath(), { force: true });
   pendingRemovals.clear();
   pendingSaved = true;
+  if (requireCleanup) return;
   await fsp.rm(dispatcherPendingRemovalsPath(), { force: true }).catch((err) => {
     // telemetry-exempt: logged; the next save tries again
     logFailure('core:mcp', 'Could not delete the Dispatcher pending removals file', err);
@@ -553,12 +546,12 @@ export interface AgentCensus {
 }
 
 export async function readAgentCensus(options: { strict?: boolean } = {}): Promise<AgentCensus> {
+  const registered = new Set<string>();
+  const unreadable = new Set<string>();
+  const agents = new Map<string, OrchestratorEntry>();
   if (options.strict) {
     const savedProjects = await projectStore.peekProjectsChecked({ strict: true });
     if (!savedProjects.readable) throw new Error('Saved projects could not be checked without recovery.');
-    const registered = new Set<string>();
-    const unreadable = new Set<string>();
-    const agents = new Map<string, OrchestratorEntry>();
     for (const project of savedProjects.projects) {
       if (isDispatcherPath(project.path) || registered.has(project.path)) continue;
       registered.add(project.path);
@@ -585,9 +578,6 @@ export async function readAgentCensus(options: { strict?: boolean } = {}): Promi
     }
     return { registered, unreadable, agents };
   }
-  const registered = new Set<string>();
-  const unreadable = new Set<string>();
-  const agents = new Map<string, OrchestratorEntry>();
   for (const project of await projectStore.list()) {
     if (isDispatcherPath(project.path) || registered.has(project.path)) continue;
     registered.add(project.path);
@@ -692,6 +682,12 @@ let lastListed = '';
 
 const pairsSignature = (pairs: readonly Pair[]) => pairs.map((p) => `${p.agentId}\u0000${p.targetId}`).sort().join(',');
 
+function listNothing(): CollectedBindings {
+  lastPairs = [];
+  lastListed = '';
+  return { bindings: [], unverified: [] };
+}
+
 export const dispatcherConnectionSource: PersistedBindingSource = {
   id: DISPATCHER_CONNECTION_SOURCE_ID,
   prune: true,
@@ -716,18 +712,10 @@ export const dispatcherConnectionSource: PersistedBindingSource = {
   },
   async collect(): Promise<CollectedBindings> {
     // Off: nothing is listed, so the wires are pruned. The entries stay and come back when it is on.
-    if (!isDispatcherEnabled()) {
-      lastPairs = [];
-      lastListed = '';
-      return { bindings: [], unverified: [] };
-    }
+    if (!isDispatcherEnabled()) return listNothing();
     try {
       const connections = await readDispatcherConnections();
-      if (connections.length === 0) {
-        lastPairs = [];
-        lastListed = '';
-        return { bindings: [], unverified: [] };
-      }
+      if (connections.length === 0) return listNothing();
       if (!await probeStoreWrites()) scheduleRetry?.();
       const census = await readAgentCensus();
       const bindings: PersistedBinding[] = [];
@@ -799,7 +787,6 @@ export type DispatcherWatchWorkObserver = (kind: DispatcherWatchWorkKind, termin
  */
 export function watchDispatcherConnections(onChanged: () => unknown, observeWork?: DispatcherWatchWorkObserver): () => void {
   let timer: ReturnType<typeof setTimeout> | null = null;
-  let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let stopped = false;
 
   const accepted = (kind: DispatcherWatchWorkKind, terminal: Promise<unknown>): void => {
@@ -838,13 +825,9 @@ export function watchDispatcherConnections(onChanged: () => unknown, observeWork
     }, 50);
   };
 
+  const retryTimer = pendingCall(changed);
   const retry = (): void => {
-    if (stopped || retryTimer) return;
-    retryTimer = setTimeout(() => {
-      retryTimer = null;
-      changed();
-    }, STORE_RETRY_MS);
-    retryTimer.unref?.();
+    if (!stopped) retryTimer.start(STORE_RETRY_MS);
   };
   scheduleRetry = retry;
   // Removals an earlier session left pending go into the store as soon as it takes them.
@@ -881,15 +864,13 @@ export function watchDispatcherConnections(onChanged: () => unknown, observeWork
     for (const unsubscribe of unsubscribers) unsubscribe();
     if (timer) clearTimeout(timer);
     timer = null;
-    if (retryTimer) clearTimeout(retryTimer);
-    retryTimer = null;
+    retryTimer.clear();
   };
 }
 
 /** For testing: forget what was seen so far. */
 export function _resetDispatcherConnectionsForTesting(): void {
-  lastPairs = [];
-  lastListed = '';
+  listNothing();
   withStoreLock = serialQueue();
   pendingRemovals.clear();
   pendingSaved = true;
