@@ -28,6 +28,7 @@ import { isMediaRef } from '../../../shared/chat';
 import { peekDurableConfigs } from '../agent-config';
 import { agentRegistry } from '../agent-registry';
 import { getDispatcherFolders } from '../dispatcher/dispatcher-paths';
+import { readHelperArchive } from '../disposed-helper-archive';
 import { getFinishedQuickAgents, isFinishedQuickAgentsReady, wholeFinishedQuickAgentIds } from '../finished-quick-agents-store';
 import { appLog } from '../log-service';
 import { peekProjectsChecked } from '../project-store';
@@ -86,14 +87,15 @@ async function isAbsent(from: string, target: string): Promise<boolean> {
 }
 
 /**
- * The agent ids saved in a folder's agents.json; undefined when that can't be
- * told. `file` is false for a readable folder with neither it nor its backup.
+ * The agent ids saved in a folder's agents.json, and the deleted helpers that
+ * were archived from it; undefined when that can't be told. `file` is false for
+ * a readable folder with neither agents.json nor its backup.
  */
 async function savedAgents(folder: string): Promise<{ ids: string[]; file: boolean } | undefined> {
   const primary = path.join(folder, '.clubhouse', 'agents.json');
   try {
     if (!(await fsp.stat(folder)).isDirectory()) return undefined;
-    let raw: string;
+    let raw: string | null = null;
     try {
       raw = await fsp.readFile(primary, 'utf-8');
     } catch (error) {
@@ -101,12 +103,15 @@ async function savedAgents(folder: string): Promise<{ ids: string[]; file: boole
       if (errorCode(error) !== 'ENOENT') return undefined;
       // No agents only when neither file is there: a backup without its
       // primary doesn't say who exists now.
-      return await isAbsent(folder, primary) && await isAbsent(folder, `${primary}.bak`) ? { ids: [], file: false } : undefined;
+      if (!await isAbsent(folder, primary) || !await isAbsent(folder, `${primary}.bak`)) return undefined;
     }
-    const rows: unknown = JSON.parse(raw);
+    const rows: unknown = raw === null ? [] : JSON.parse(raw);
     if (!Array.isArray(rows)) return undefined;
-    const ids = rows.map((row) => (row as { id?: unknown } | null)?.id);
-    return ids.every((id): id is string => typeof id === 'string' && id.length > 0) ? { ids, file: true } : undefined;
+    // After agents.json: a record is in the archive before it leaves that file.
+    const archive = await readHelperArchive(folder);
+    if (!archive.whole) return undefined;
+    const ids = [...rows.map((row) => (row as { id?: unknown } | null)?.id), ...archive.entries.map((entry) => entry.agent.id)];
+    return ids.every((id): id is string => typeof id === 'string' && id.length > 0) ? { ids, file: raw !== null } : undefined;
   } catch {
     // telemetry-exempt: the caller keeps everything it can't check, and logs why.
     return undefined;

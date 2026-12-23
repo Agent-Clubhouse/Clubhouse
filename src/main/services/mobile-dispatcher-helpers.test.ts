@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('./dispatcher/dispatcher-service', () => ({ getDispatcherAgentId: vi.fn() }));
 vi.mock('./dispatcher/dispatcher-paths', () => ({ getDispatcherPath: vi.fn(() => '/base/dispatcher'), getDispatcherHelpersPath: vi.fn(() => '/base/dispatcher-helpers') }));
 vi.mock('./agent-config', () => ({ peekDurableConfigsComplete: vi.fn(async () => ({ agents: [], complete: true })) }));
+vi.mock('./disposed-helper-archive', () => ({ archivedHelperIds: vi.fn(async () => ({ ids: new Set(), sessionIds: new Set() })) }));
 vi.mock('fs/promises', () => ({ stat: vi.fn(async () => ({})) }));
 vi.mock('./helper-index', () => ({ listHelpersEverywhere: vi.fn() }));
 vi.mock('./agent-registry', () => ({ agentRegistry: { get: vi.fn() } }));
@@ -12,6 +13,7 @@ import { getDispatcherAgentId } from './dispatcher/dispatcher-service';
 import { listHelpersEverywhere } from './helper-index';
 import { agentRegistry } from './agent-registry';
 import { peekDurableConfigsComplete } from './agent-config';
+import { archivedHelperIds } from './disposed-helper-archive';
 import { stat } from 'fs/promises';
 import { LABEL_DESCRIPTION_MAX, LABEL_NAME_MAX, TITLE_MAX, dispatcherHelperTitle, isKnownHelperId, _resetDispatcherHelperIdentityForTest, dispatcherHelperIdentity, dispatcherHelperLabel, oldestPermissionEvent, runningDispatcherHelpers } from './mobile-dispatcher-helpers';
 
@@ -155,6 +157,15 @@ describe('Dispatcher helper rows (#5685)', () => {
       const identity = await dispatcherHelperIdentity();
       expect(identity.ids.has('gone')).toBe(true);
       expect(identity.sessionIds.has('cli-gone')).toBe(true);
+    });
+
+    it('knows an archived helper it has never seen, and throws when the archive can\'t be read', async () => {
+      vi.mocked(archivedHelperIds).mockResolvedValueOnce({ ids: new Set(['archived']), sessionIds: new Set(['cli-archived']) });
+      const identity = await dispatcherHelperIdentity();
+      expect(archivedHelperIds).toHaveBeenCalledWith('/base/dispatcher-helpers');
+      expect([identity.ids.has('archived'), identity.sessionIds.has('cli-archived')]).toEqual([true, true]);
+      vi.mocked(archivedHelperIds).mockRejectedValueOnce(new Error('archive unreadable'));
+      await expect(dispatcherHelperIdentity()).rejects.toThrow('archive unreadable');
     });
 
     it('remembers helpers listed for agent state, and throws when the store is unreadable', async () => {

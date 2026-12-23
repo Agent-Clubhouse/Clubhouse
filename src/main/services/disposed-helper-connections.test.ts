@@ -7,7 +7,7 @@ import type { DurableAgentConfig } from '../../shared/types';
 const SELF = Array(16).fill('aa').join(':');
 const FAR = Array(16).fill('bb').join(':');
 const W = vi.hoisted(() => ({
-  base: '', rows: {} as Record<string, unknown[]>, cleanup: undefined as undefined | ((id: string) => Promise<void>),
+  base: '', rows: {} as Record<string, unknown[]>,
 }));
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => W.base } }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
@@ -17,6 +17,7 @@ vi.mock('./project-store', () => {
   const list = async () => Object.keys(W.rows).map((p) => ({ path: p }));
   return { list, peekProjects: list, onProjectsChanged: () => () => {} };
 });
+vi.mock('./dispatcher/dispatcher-paths', () => ({ getDispatcherHelpersPath: () => '/no-dispatcher-helpers', isDispatcherPath: () => false, getDispatcherPath: () => '/no-dispatcher', getDispatcherChatPath: () => '/no-chat' }));
 vi.mock('./annex-identity', () => ({ getIdentity: () => ({ fingerprint: SELF }) }));
 vi.mock('./annex-peers', async (original) => ({
   ...await original<typeof import('./annex-peers')>(), listPeers: () => [{ fingerprint: FAR, alias: 'Far', role: 'member', kind: 'desktop' }],
@@ -24,8 +25,7 @@ vi.mock('./annex-peers', async (original) => ({
 vi.mock('./agent-config', () => ({
   projectKey: async (p: string) => p,
   peekDurableConfigs: async (p: string) => W.rows[p] ?? [],
-  peekDurableConfigsChecked: async (p: string) => ({ agents: W.rows[p] ?? [], readable: true }),
-  setDeletionCleanup: (cleanup: (id: string) => Promise<void>) => { W.cleanup = cleanup; return () => { W.cleanup = undefined; }; },
+  peekDurableConfigsComplete: async (p: string) => ({ agents: W.rows[p] ?? [], complete: true }),
   onAgentConfigChanged: () => () => {},
 }));
 W.base = fs.mkdtempSync(path.join(os.tmpdir(), 'disposed-connections-'));
@@ -35,7 +35,7 @@ import { connectAcrossMachines } from './connection-grants';
 import {
   getConnectionDirection, listAllConnectionDirections, removeConnectionDirections, setConnectionLink, setConnectionTools, updateAgentNetworkLinks,
 } from './connection-grants-store';
-import { endDisposedHelperConnections, startDisposedHelperCleanup } from './disposed-helper-cleanup';
+import { endConnectionsOf, endDisposedHelperConnections, startDisposedHelperCleanup } from './disposed-helper-cleanup';
 import { setSettingsStoreAuditor } from './settings-store';
 
 const here = (agentId: string) => ({ agentId });
@@ -69,11 +69,10 @@ const remoteEnds = (id: string) => ['made', 'linked'].flatMap((name) => [on(here
 
 describe('a disposed helper’s connections (#4598)', () => {
   it('end with the disposal, in both directions, and are kept as ended for the other computer; no other agent’s change', async () => {
-    stop = startDisposedHelperCleanup();
     await connectBoth();
     expect(remoteEnds('helper')).toEqual([true, true, true, true]);
     W.rows = { '/p': [row('lead'), row('helper', DISPOSED), row('other')] };
-    await W.cleanup!('helper');
+    await endConnectionsOf('helper');
     expect(remoteEnds('helper')).toEqual([false, false, false, false]);
     // Saved, with when it ended: that is what tells the other computer.
     for (const [from, to] of [[here('helper'), far('made')], [far('made'), here('helper')]]) {
@@ -103,11 +102,10 @@ describe('a disposed helper’s connections (#4598)', () => {
     await setConnectionLink(here('helper'), far('linked'), true);
     W.rows = { '/p': [row('helper', DISPOSED)], '/copy-of-p': [row('helper')] };
     expect(await endDisposedHelperConnections()).toBe(0);
-    stop = startDisposedHelperCleanup();
-    await W.cleanup!('helper');
+    await endConnectionsOf('helper');
     expect(on(here('helper'), far('linked'))).toBe(true);
     W.rows = { '/copy-of-p': [] };
-    await W.cleanup!('helper');
+    await endConnectionsOf('helper');
     expect(on(here('helper'), far('linked'))).toBe(false);
   });
 

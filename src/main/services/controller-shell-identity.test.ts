@@ -25,6 +25,7 @@ import { agentRegistry } from './agent-registry';
 import { hasChatRuntime } from './agent-runtime';
 import { knownAgent } from './app-event-sources';
 import { getDispatcherAgentId, getDispatcherChatAgentId } from './dispatcher/dispatcher-service';
+import { helperArchivePath } from './disposed-helper-archive';
 import * as mobileDispatcherHelpers from './mobile-dispatcher-helpers';
 import * as projectStore from './project-store';
 import { shellIdMayNameAgent, shellIdNamesKnownAgent } from './controller-shell-identity';
@@ -90,6 +91,22 @@ describe('controller shell ids against the agent inventory', () => {
   it('refuses a Dispatcher helper\'s id from the helper store', async () => {
     await writeAgents(paths.helpers, [agent('helper_1', { controllerHelper: true })]);
     await expect(shellIdMayNameAgent('helper_1')).resolves.toBe(true);
+  });
+
+  it('refuses an archived helper\'s id, of a project or of the Dispatcher, and every id while an archive can\'t be read whole', async () => {
+    const archive = async (dir: string, text: string) => {
+      await fsp.mkdir(path.join(dir, '.clubhouse', '.local'), { recursive: true });
+      await fsp.writeFile(helperArchivePath(dir), text);
+    };
+    const line = (id: string) => `${JSON.stringify({ archivedAt: 'x', agent: agent(id) })}\n`;
+    await archive(projectB, line('archived_b'));
+    await writeAgents(paths.helpers, []);
+    await archive(paths.helpers, line('archived_helper'));
+    await expect(shellIdMayNameAgent('archived_b')).resolves.toBe(true);
+    await expect(shellIdMayNameAgent('archived_helper')).resolves.toBe(true);
+    await expect(shellIdMayNameAgent('s1')).resolves.toBe(false);
+    await archive(projectB, `damaged\n${line('archived_b')}`);
+    await expect(shellIdMayNameAgent('s1')).resolves.toBe(true);
   });
 
   it.each([

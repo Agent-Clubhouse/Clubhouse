@@ -1,7 +1,7 @@
 import { setChatFileExpiryCheck } from './services/agent-runtime/chat-files';
 import { isExpiredMessageFile } from './services/clubhouse-mcp/tools/message-file-store';
 import { nativeFileSaveRuntime } from './services/native-file-save-binding';
-import { initializeDurableProjects } from './services/agent-config';
+import { initializeDurableProjects, setDeletionCleanup } from './services/agent-config';
 import * as path from 'path';
 import * as fs from 'fs';
 import { app, BrowserWindow, ipcMain, powerMonitor, session, net, protocol } from 'electron';
@@ -503,6 +503,8 @@ app.on('ready', async () => {
   } catch (err) {
     appLog('core:agent-config', 'warn', 'Could not initialize project agent settings', { meta: { error: err instanceof Error ? err.message : String(err) } });
   }
+  // Before the window, so no delete there is too early to end the agent's connections (#4598).
+  setDeletionCleanup(async (agentId) => (await import('./services/disposed-helper-cleanup')).endConnectionsOf(agentId));
   if (startupLifetime.signal.aborted) return;
   startupCanCreateWindow = true;
   createWindow();

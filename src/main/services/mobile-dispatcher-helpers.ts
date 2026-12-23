@@ -14,6 +14,7 @@ import * as agentConfig from './agent-config';
 import { CHAT_CONTRACT_VERSION } from '../../shared/chat/events';
 import { agentRegistry } from './agent-registry';
 import { boundToolInput } from './annex-chat-bounds';
+import { archivedHelperIds } from './disposed-helper-archive';
 import { getDispatcherAgentId } from './dispatcher/dispatcher-service';
 import { getDispatcherHelpersPath, getDispatcherPath } from './dispatcher/dispatcher-paths';
 import { listHelpersEverywhere } from './helper-index';
@@ -98,8 +99,8 @@ function noteHelper(config: Pick<DurableAgentConfig, 'id' | 'lastSessionId' | 's
 
 /**
  * Dispatcher helper ids and session ids from trusted main-side ownership: the
- * controller-helper store (the only place a helper record can live), the
- * helpers listed in agent state, and every helper seen since start. Never from
+ * controller-helper store and its archive (the only places a helper record can
+ * live), the helpers listed in agent state, and every helper seen since start. Never from
  * request input. Throws when the store is there but can't be read completely, so
  * callers refuse; a missing store folder means no helper was ever created.
  */
@@ -109,6 +110,9 @@ export async function dispatcherHelperIdentity(liveSessionId?: (agentId: string)
   const { agents, complete } = await agentConfig.peekDurableConfigsComplete(store);
   if (!complete && !await storeMissing(store)) throw new Error('The Dispatcher helper store is unreadable or incomplete.');
   for (const config of agents) noteHelper(config);
+  const archived = await archivedHelperIds(store);
+  for (const id of archived.ids) knownIds.add(id);
+  for (const id of archived.sessionIds) knownSessionIds.add(id);
   for (const id of knownIds) {
     const live = liveSessionId?.(id);
     if (live) knownSessionIds.add(live);
