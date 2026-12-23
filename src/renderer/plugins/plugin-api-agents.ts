@@ -9,6 +9,7 @@ import type {
   ModelOption,
   Disposable,
 } from '../../shared/plugin-types';
+import type { SessionSummary, SessionTranscriptPage } from '../../shared/session-types';
 import { ACCESS_LEVELS, isAccessLevel, type AccessLevel } from '../../shared/agent-access';
 import { hasPermission } from './plugin-api-shared';
 import { rejectRemovedPluginFeature } from './plugin-api-removed';
@@ -28,6 +29,31 @@ export function createAgentsAPI(ctx: PluginContext, manifest?: PluginManifest): 
     const projectId = useAgentStore.getState().agents[agentId]?.projectId;
     return projectId ? useProjectStore.getState().projects.find((p) => p.id === projectId)?.path : undefined;
   };
+
+  /**
+   * Reads an agent's sessions from the paired computer it runs on, or from its
+   * project here. Answers `none` when it has no project or the read fails.
+   */
+  async function readSessions<T>(
+    agentId: string,
+    none: T,
+    readRemote: (satelliteId: string, hostAgentId: string, hostProjectId: string, orchestrator?: string) => Promise<unknown>,
+    readLocal: (projectPath: string, orchestrator?: string) => Promise<unknown>,
+  ): Promise<T> {
+    const remoteParts = parseNamespacedId(agentId);
+    try {
+      if (remoteParts) {
+        const agent = useRemoteProjectStore.getState().remoteAgents[agentId];
+        const hostProjectId = agent?.projectId ? parseNamespacedId(agent.projectId)?.agentId || '' : '';
+        return await readRemote(remoteParts.satelliteId, remoteParts.agentId, hostProjectId, agent?.orchestrator) as T;
+      }
+      const projectPath = sessionProjectPath(agentId);
+      if (!projectPath) return none;
+      return await readLocal(projectPath, useAgentStore.getState().agents[agentId]?.orchestrator) as T;
+    } catch {
+      return none;
+    }
+  }
 
   return {
     list(): AgentInfo[] {
@@ -301,86 +327,32 @@ export function createAgentsAPI(ctx: PluginContext, manifest?: PluginManifest): 
       return { dispose: () => { unsub1(); unsub2(); unsub3(); } };
     },
 
-    async listSessions(agentId: string) {
-      // Remote agent: proxy through annex client
-      const remoteParts = parseNamespacedId(agentId);
-      if (remoteParts) {
-        const remoteAgent = useRemoteProjectStore.getState().remoteAgents[agentId];
-        const origProjectId = remoteAgent?.projectId
-          ? (parseNamespacedId(remoteAgent.projectId)?.agentId || '')
-          : '';
-        try {
-          return await window.clubhouse.annexClient.sessionList(
-            remoteParts.satelliteId, remoteParts.agentId, origProjectId, remoteAgent?.orchestrator,
-          ) as any[];
-        } catch {
-          return [];
-        }
-      }
-
-      const projectPath = sessionProjectPath(agentId);
-      if (!projectPath) return [];
-      const agent = useAgentStore.getState().agents[agentId];
-      try {
-        return await window.clubhouse.agent.listSessions(projectPath, agentId, agent?.orchestrator);
-      } catch {
-        return [];
-      }
+    listSessions(agentId: string) {
+      return readSessions<Awaited<ReturnType<AgentsAPI['listSessions']>>>(
+        agentId, [],
+        (host, hostAgentId, hostProjectId, orchestrator) =>
+          window.clubhouse.annexClient.sessionList(host, hostAgentId, hostProjectId, orchestrator),
+        (projectPath, orchestrator) => window.clubhouse.agent.listSessions(projectPath, agentId, orchestrator),
+      );
     },
 
-    async readSessionTranscript(agentId: string, sessionId: string, offset: number, limit: number) {
-      // Remote agent: proxy through annex client
-      const remoteParts = parseNamespacedId(agentId);
-      if (remoteParts) {
-        const remoteAgent = useRemoteProjectStore.getState().remoteAgents[agentId];
-        const origProjectId = remoteAgent?.projectId
-          ? (parseNamespacedId(remoteAgent.projectId)?.agentId || '')
-          : '';
-        try {
-          return await window.clubhouse.annexClient.sessionTranscript(
-            remoteParts.satelliteId, remoteParts.agentId, sessionId, origProjectId, offset, limit, remoteAgent?.orchestrator,
-          ) as import('../../shared/session-types').SessionTranscriptPage | null;
-        } catch {
-          return null;
-        }
-      }
-
-      const projectPath = sessionProjectPath(agentId);
-      if (!projectPath) return null;
-      const agent = useAgentStore.getState().agents[agentId];
-      try {
-        const result = await window.clubhouse.agent.readSessionTranscript(projectPath, agentId, sessionId, offset, limit, agent?.orchestrator);
-        return result as import('../../shared/session-types').SessionTranscriptPage | null;
-      } catch {
-        return null;
-      }
+    readSessionTranscript(agentId: string, sessionId: string, offset: number, limit: number) {
+      return readSessions<SessionTranscriptPage | null>(
+        agentId, null,
+        (host, hostAgentId, hostProjectId, orchestrator) =>
+          window.clubhouse.annexClient.sessionTranscript(host, hostAgentId, sessionId, hostProjectId, offset, limit, orchestrator),
+        (projectPath, orchestrator) =>
+          window.clubhouse.agent.readSessionTranscript(projectPath, agentId, sessionId, offset, limit, orchestrator),
+      );
     },
 
-    async getSessionSummary(agentId: string, sessionId: string) {
-      // Remote agent: proxy through annex client
-      const remoteParts = parseNamespacedId(agentId);
-      if (remoteParts) {
-        const remoteAgent = useRemoteProjectStore.getState().remoteAgents[agentId];
-        const origProjectId = remoteAgent?.projectId
-          ? (parseNamespacedId(remoteAgent.projectId)?.agentId || '')
-          : '';
-        try {
-          return await window.clubhouse.annexClient.sessionSummary(
-            remoteParts.satelliteId, remoteParts.agentId, sessionId, origProjectId, remoteAgent?.orchestrator,
-          ) as import('../../shared/session-types').SessionSummary;
-        } catch {
-          return null;
-        }
-      }
-
-      const projectPath = sessionProjectPath(agentId);
-      if (!projectPath) return null;
-      const agent = useAgentStore.getState().agents[agentId];
-      try {
-        return await window.clubhouse.agent.getSessionSummary(projectPath, agentId, sessionId, agent?.orchestrator);
-      } catch {
-        return null;
-      }
+    getSessionSummary(agentId: string, sessionId: string) {
+      return readSessions<SessionSummary | null>(
+        agentId, null,
+        (host, hostAgentId, hostProjectId, orchestrator) =>
+          window.clubhouse.annexClient.sessionSummary(host, hostAgentId, sessionId, hostProjectId, orchestrator),
+        (projectPath, orchestrator) => window.clubhouse.agent.getSessionSummary(projectPath, agentId, sessionId, orchestrator),
+      );
     },
 
     // Companion agents were removed in Clubhouse 1.0.
