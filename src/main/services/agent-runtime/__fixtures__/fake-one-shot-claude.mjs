@@ -2,7 +2,7 @@
 // Fake `claude` that runs the same mission in either mode, for the one-shot
 // conformance test (#5455):
 //   headless  claude -p <mission> ...                        (stdin closed)
-//   chat      claude -p --input-format stream-json ...       (mission on stdin)
+//   chat      claude --input-format stream-json ...          (mission on stdin)
 // It never contacts a model. The mode only decides how the mission arrives and
 // whether a tool call can be asked about; everything after that is shared.
 //
@@ -19,7 +19,11 @@ import { writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
 const argv = process.argv.slice(2);
-const flagValues = (name) => argv.flatMap((arg, i) => (arg === name ? [argv[i + 1]] : []));
+// Headless passes a flag and its value apart, the Agent SDK as --flag=value.
+const flagValues = (name) => argv.flatMap((arg, i) => {
+  if (arg === name) return [argv[i + 1]];
+  return arg.startsWith(`${name}=`) ? [arg.slice(name.length + 1)] : [];
+});
 const flagValue = (name) => flagValues(name)[0];
 const toolRules = (name) => flagValues(name).flatMap((value) => value.split(','));
 
@@ -29,6 +33,8 @@ const mode = argv.includes('--dangerously-skip-permissions') ? 'bypassPermission
 const model = flagValue('--model') ?? 'claude-fake-1';
 const allowed = toolRules('--allowedTools');
 const disallowed = toolRules('--disallowedTools');
+// The Agent SDK sends it with initialize instead.
+let systemPrompt = flagValue('--append-system-prompt');
 
 const FIRST_USAGE = { input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 100, cache_creation_input_tokens: 50 };
 const SECOND_USAGE = { input_tokens: 5, output_tokens: 7, cache_read_input_tokens: 160, cache_creation_input_tokens: 0 };
@@ -91,7 +97,7 @@ async function run(mission) {
   const guarded = mission === 'guarded';
   const toolName = guarded ? 'Bash' : 'Write';
   const file = guarded ? 'guarded.txt' : 'notes.txt';
-  const content = `model=${model} system=${flagValue('--append-system-prompt') ?? 'none'}`;
+  const content = `model=${model} system=${systemPrompt ?? 'none'}`;
   const input = guarded ? { command: `echo ok > ${file}` } : { file_path: file, content };
   assistant('msg_1', [{ type: 'tool_use', id: 'toolu_1', name: toolName, input }], FIRST_USAGE);
   const ran = await mayRun(toolName, input, 'toolu_1', guarded);
@@ -108,6 +114,7 @@ async function run(mission) {
 }
 
 function onControlRequest({ request_id: requestId, request }) {
+  if (request.subtype === 'initialize') systemPrompt = request.appendSystemPrompt ?? systemPrompt;
   const responses = {
     initialize: { commands: [], models: [], agents: [], claude_code_version: '2.1.300-fake', current_permission_mode: mode, pid: process.pid },
     get_settings: { applied: { model, effort: null } },
