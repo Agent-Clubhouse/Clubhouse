@@ -128,9 +128,17 @@ describe('the built-in themes, which leave out what the rules give them', () => 
     const source: ThemeSource = { ...rest, id: 'plugin:x:y', colors: { ...colors, base: '#010203', text: '#fefefe' }, hljs: ownHljs, terminal: { ...ownTerminal, foreground: '#abcdef' } };
     const theme = completeTheme(source);
     expect(theme).toMatchObject({ id: 'plugin:x:y', name: mocha.name, hljs: { variable: '#fefefe' }, terminal: { background: '#010203', foreground: '#abcdef' } });
-    // @ts-expect-error A color no rule derives must be named: `magenta` would come from Mocha.
-    const incomplete: ThemeSource['terminal'] = (({ magenta: _magenta, ...others }) => others)(terminal);
-    expect(incomplete).not.toHaveProperty('magenta');
+    // @ts-expect-error A color no rule derives must be named: `brightRed` would come from Mocha.
+    const incomplete: ThemeSource['terminal'] = (({ brightRed: _brightRed, ...others }) => others)(terminal);
+    expect(incomplete).not.toHaveProperty('brightRed');
+  });
+
+  it('share a color between roles that nothing but a built-in theme derives', () => {
+    const { tag: _tag, ...ownHljs } = mocha.hljs;
+    const { red: _red, brightWhite: _brightWhite, ...ownTerminal } = mocha.terminal;
+    const incomplete = { ...mocha, hljs: { ...ownHljs, function: '#111111', deletion: '#222222' }, terminal: ownTerminal };
+    expect(completeTheme(incomplete)).toMatchObject({ hljs: { tag: '#111111' }, terminal: { red: '#222222', brightWhite: mocha.colors.text } });
+    expect(completeThemePalette(incomplete)).toMatchObject({ hljs: { tag: mocha.hljs.tag }, terminal: { red: mocha.colors.error, brightWhite: mocha.terminal.brightWhite } });
   });
 
   it.each([['colors', 'accent'], ['hljs', 'keyword'], ['terminal', 'magenta']] as const)('refuse a mistyped %s.%s instead of replacing it', (part, key) => {

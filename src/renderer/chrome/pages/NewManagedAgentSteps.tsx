@@ -7,10 +7,12 @@ import {
 } from '../../../shared/orchestration-policy';
 import { normalizeIdleSleep, type AgentIdleSleep } from '../../../shared/idle-sleep';
 import type { AccessLevel } from '../../../shared/agent-access';
+import { pickTruthy } from '../../../shared/records';
 import { Button } from '../../components/Button';
 import { Toggle } from '../../components/Toggle';
 import { AgentAvatar } from '../../features/agents/AgentAvatar';
 import { AccessSelect as AccessLevelSelect, accessHelp, useDefaultAccess } from '../../features/agents/AccessSelect';
+import { CliOptions } from '../../features/agents/newAgentFields';
 import { ManagedBuilder, type SetupDraft } from '../../features/managed/ManagedBuilder';
 import { ProjectionProblems } from '../../features/managed/PluginBuilderSection';
 import { managed, unwrap, useManagedTemplates, useSetupProjection } from '../../features/managed/managedApi';
@@ -244,10 +246,7 @@ export function copySeed(c: { agent: Agent; setup: SetupDraft; orchestration?: O
       ...(c.agent.model && c.agent.model !== 'default' && { model: c.agent.model }),
       ...(access && { access }),
       ...(orchestration && { orchestration: { ...orchestration } }),
-      ...(c.config?.effort && { effort: c.config.effort }),
-      ...(c.config?.contextWindow && { contextWindow: c.config.contextWindow }),
-      ...(c.config?.idleSleep && { idleSleep: c.config.idleSleep }),
-      ...(c.config?.helperTemplateId && { helperTemplateId: c.config.helperTemplateId }),
+      ...(c.config && pickTruthy(c.config, ['effort', 'contextWindow', 'idleSleep', 'helperTemplateId'])),
       ...(c.config?.grants?.length && { grants: c.config.grants }),
     },
   };
@@ -266,12 +265,8 @@ async function copiedSettingsOf(c: CopyCandidate): Promise<CopiedSettings | unde
       .catch((): GrantChange[] => []);
     return {
       ...(grants.length > 0 && { grants: grants.map((g) => ({ action: g.action, target: g.target, mode: g.mode })) }),
-      ...(config.access && { access: config.access }),
-      ...(config.orchestration && { orchestration: config.orchestration }),
-      ...(config.effort && { effort: config.effort }),
-      ...(config.contextWindow && { contextWindow: config.contextWindow }),
+      ...pickTruthy(config, ['access', 'orchestration', 'effort', 'contextWindow', 'helperTemplateId']),
       ...(config.idleSleep !== undefined && { idleSleep: config.idleSleep }),
-      ...(config.helperTemplateId && { helperTemplateId: config.helperTemplateId }),
     };
   } catch {
     // telemetry-exempt: the builder opens with these at their defaults, which the person can see and change.
@@ -389,14 +384,10 @@ export function builderSettings(draft: BuilderDraft, seed: BuilderSeed, opts: { 
     orchestrate: draft.orchestrate,
     ...(draft.orchestrate && Number.isFinite(opts.limit) && { maxHelpers: opts.limit }),
   };
-  delete orchestration.autoHelpers;
-  delete orchestration.connectToDispatcher;
-  delete orchestration.control;
-  delete orchestration.access;
-  if (draft.autoHelpers !== undefined) orchestration.autoHelpers = draft.autoHelpers;
-  if (draft.connectToDispatcher !== undefined) orchestration.connectToDispatcher = draft.connectToDispatcher;
-  if (draft.control !== undefined) orchestration.control = draft.control;
-  if (draft.access !== undefined) orchestration.access = draft.access;
+  for (const field of ['autoHelpers', 'connectToDispatcher', 'control', 'access'] as const) {
+    if (draft[field] === undefined) delete orchestration[field];
+    else Object.assign(orchestration, { [field]: draft[field] });
+  }
   return {
     orchestrator: opts.orchestrator,
     ...(draft.model !== 'default' ? { model: draft.model } : seed.settings.model ? { model: 'default' } : {}),
@@ -502,10 +493,7 @@ export function BuilderStep({ name, projectName, projectPath, seed, draft, onDra
                 onChange={(e) => change({ orchestrator: e.target.value, model: 'default', effort: '', contextWindow: '' })}
                 className={`${selectClass} w-40`}
               >
-                {cliChoices.map((o) => {
-                  const a = availability[o.id];
-                  return <option key={o.id} value={o.id}>{o.displayName}{a && !a.available ? ' (not found)' : ''}</option>;
-                })}
+                <CliOptions clis={cliChoices} />
               </select>
               <select aria-label="Model" value={model} disabled={modelsLoading} onChange={(e) => change({ model: e.target.value, effort: '', contextWindow: '' })} className={`${selectClass} w-[120px]`}>
                 {modelsLoading ? <option value={model}>Loading…</option> : modelChoices.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}

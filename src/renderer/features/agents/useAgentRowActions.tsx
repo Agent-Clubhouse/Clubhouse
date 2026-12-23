@@ -208,122 +208,77 @@ export function useAgentRowActions(agent: Agent): ActionDef[] {
 
   const actions: ActionDef[] = useMemo(() => {
     const list: ActionDef[] = [];
+    const add = (id: string, label: string, icon: React.ReactNode, handler: ActionDef['handler']) => { list.push({ id, label, icon, handler }); };
 
     // No actions while agent is being created
     if (isCreating) return list;
     const start = (mode: WakeMode) => { void wake(mode).catch(() => { /* Store shows the host failure. */ }); };
 
     if (isDurable && agent.status === 'error' && !agent.creationFailed && !isRemote && !isDispatcher) {
-      list.push({
-        id: 'change-cli',
-        label: 'Change CLI',
-        icon: <span aria-hidden="true">{'\u21C4'}</span>,
-        handler: () => openAgentSettingsOn(agent.id, 'runtime'),
-      });
+      add('change-cli', 'Change CLI', <span aria-hidden="true">{'\u21C4'}</span>, () => openAgentSettingsOn(agent.id, 'runtime'));
     }
 
     // Priority 1: Sleep/Wake (highest — collapses last). Ending a durable agent's
     // CLI puts it to sleep, so it says Sleep; Stop is only for a quick agent's run (#2764).
     if (agent.status === 'running') {
-      list.push({
-        id: 'stop',
-        label: isDurable ? 'Sleep' : 'Stop',
-        // Sleep shows the moon Review uses; a quick agent's Stop keeps the square.
-        icon: isDurable ? <MoonIcon size={12} /> : <span>{'\u25A0'}</span>,
-        handler: handleStopOrRemove,
-      });
+      // Sleep shows the moon Review uses; a quick agent's Stop keeps the square.
+      if (isDurable) add('stop', 'Sleep', <MoonIcon size={12} />, handleStopOrRemove);
+      else add('stop', 'Stop', <span>{'\u25A0'}</span>, handleStopOrRemove);
     } else if (isDurable && agent.status === 'sleeping') {
-      list.push({
-        id: 'wake',
-        label: 'Wake & Resume',
-        icon: <span>{'\u25B6'}</span>,
-        handler: () => start('resume'),
-      });
-      list.push({
-        id: 'wake-new',
-        label: 'Wake with a fresh session',
-        icon: (
-          <RowIcon>
-            <path d="M12 5v14" />
-            <path d="M5 12h14" />
-          </RowIcon>
-        ),
-        handler: () => start('new'),
-      });
+      add('wake', 'Wake & Resume', <span>{'\u25B6'}</span>, () => start('resume'));
+      add('wake-new', 'Wake with a fresh session', (
+        <RowIcon>
+          <path d="M12 5v14" />
+          <path d="M5 12h14" />
+        </RowIcon>
+      ), () => start('new'));
     }
 
     // Priority 2: Pop Out
-    list.push({
-      id: 'popout',
-      label: 'Pop Out',
-      icon: <PopOutIcon />,
-      handler: handlePopOut,
-    });
+    add('popout', 'Pop Out', <PopOutIcon />, handlePopOut);
 
     // Priority 4: Settings
     if (isDurable) {
-      list.push({
-        id: 'settings',
-        label: 'Settings',
-        icon: (
-          <RowIcon>
-            <circle cx="12" cy="12" r="3" />
-            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-          </RowIcon>
-        ),
-        handler: handleSettings,
-      });
+      add('settings', 'Settings', (
+        <RowIcon>
+          <circle cx="12" cy="12" r="3" />
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+        </RowIcon>
+      ), handleSettings);
     }
 
     // Available after an app reopen, including when a failed restart left a durable agent stopped.
-    if (isDurable && !isRestartDispatcher && (isRemote || activeProject)) list.push({
-      id: 'restart-status', label: 'Restart status', icon: <span aria-hidden="true">i</span>,
-      handler: () => openRestartStatus({ projectPath: isRemote ? '__remote__' : activeProject!.path, agentId: agent.id, agentName: agent.name }),
-    });
-
-    // Its setup (#3047): name, look, Behavior and personality, opened again in its view.
-    if (isDispatcher && !isRemote) {
-      list.push({
-        id: 'dispatcher-setup',
-        label: 'Set up…',
-        icon: (
-          <RowIcon>
-            <path d="M12 20h9" />
-            <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" />
-          </RowIcon>
-        ),
-        handler: () => openDispatcherSetup(),
-      });
+    if (isDurable && !isRestartDispatcher && (isRemote || activeProject)) {
+      add('restart-status', 'Restart status', <span aria-hidden="true">i</span>, () => openRestartStatus({
+        projectPath: isRemote ? '__remote__' : activeProject!.path, agentId: agent.id, agentName: agent.name,
+      }));
     }
 
-    // Priority 4: Start new chat (#3043). The Dispatcher's conversation starts over; its memory and work stay.
     if (isDispatcher && !isRemote) {
-      list.push({
-        id: 'clear-chat',
-        label: 'Start new chat',
-        icon: (
-          <RowIcon>
-            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-            <path d="M9 9l6 6" />
-            <path d="M15 9l-6 6" />
-          </RowIcon>
-        ),
-        handler: () => requestClearChat(agent.name),
-      });
+      // Its setup (#3047): name, look, Behavior and personality, opened again in its view.
+      add('dispatcher-setup', 'Set up…', (
+        <RowIcon>
+          <path d="M12 20h9" />
+          <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" />
+        </RowIcon>
+      ), () => openDispatcherSetup());
+      // Priority 4: Start new chat (#3043). The Dispatcher's conversation starts over; its memory and work stay.
+      add('clear-chat', 'Start new chat', (
+        <RowIcon>
+          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+          <path d="M9 9l6 6" />
+          <path d="M15 9l-6 6" />
+        </RowIcon>
+      ), () => requestClearChat(agent.name));
     }
     if (isRestartDispatcher) {
       // Restart Dispatcher (#3240): recovery when its work keeps failing, keeping the chat or starting it over too.
-      list.push({
-        id: 'start-fresh',
-        label: 'Restart Dispatcher',
-        icon: (
-          <RowIcon>
-            <path d="M3 12a9 9 0 1 0 2.64-6.36" />
-            <polyline points="3 3 3 9 9 9" />
-          </RowIcon>
-        ),
-        handler: () => requestStartFresh(agent.name, remoteParts?.satelliteId),
-      });
+      add('start-fresh', 'Restart Dispatcher', (
+        <RowIcon>
+          <path d="M3 12a9 9 0 1 0 2.64-6.36" />
+          <polyline points="3 3 3 9 9 9" />
+        </RowIcon>
+      ), () => requestStartFresh(agent.name, remoteParts?.satelliteId));
     }
 
     // Priority 4a: Restart a running managed agent, resuming its session or starting a new one.
@@ -334,36 +289,16 @@ export function useAgentRowActions(agent: Agent): ActionDef[] {
           <polyline points="21 3 21 9 15 9" />
         </RowIcon>
       );
-      list.push({
-        id: 'restart',
-        label: 'Restart',
-        icon: restartIcon,
-        handler: () => restartManaged(false),
-      });
-      list.push({
-        id: 'restart-fresh',
-        label: 'Restart with a new session',
-        icon: restartIcon,
-        handler: () => restartManaged(true),
-      });
+      add('restart', 'Restart', restartIcon, () => restartManaged(false));
+      add('restart-fresh', 'Restart with a new session', restartIcon, () => restartManaged(true));
     }
 
     // Priority 5: Delete / Remove (lowest — collapses first). The Dispatcher
     // can't be deleted; turning it off in Settings is how it goes away.
-    if (isDurable && agent.status !== 'running' && !isDispatcher) {
-      list.push({
-        id: 'delete',
-        label: 'Delete',
-        icon: <span>{'\u2715'}</span>,
-        handler: () => openDeleteDialog(agent.id),
-      });
-    } else if (!isDurable && agent.status !== 'running') {
-      list.push({
-        id: 'remove',
-        label: 'Remove',
-        icon: <span>{'\u2715'}</span>,
-        handler: handleStopOrRemove,
-      });
+    if (agent.status !== 'running') {
+      const cross = <span>{'\u2715'}</span>;
+      if (!isDurable) add('remove', 'Remove', cross, handleStopOrRemove);
+      else if (!isDispatcher) add('delete', 'Delete', cross, () => openDeleteDialog(agent.id));
     }
 
     return list;

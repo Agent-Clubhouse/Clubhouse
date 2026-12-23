@@ -8,7 +8,8 @@
  * Latte for light, Mocha for dark). The renderer completes themes at
  * registration and main completes what the renderer syncs, so the desktop and
  * phones see the same full palette. The built-in themes leave out what these
- * rules give them (`completeTheme`), so changing a rule can change them too.
+ * rules and the shared roles give them (`completeTheme`), so changing a rule can
+ * change them too.
  */
 import type { HljsColors, TerminalColors, ThemeColors, ThemeDefinition } from './types';
 import { catppuccinMocha } from '../renderer/themes/catppuccin-mocha';
@@ -175,14 +176,45 @@ export function completeThemePalette(theme: {
   };
 }
 
+/**
+ * Syntax roles the built-in themes usually give a color they already use for
+ * another. Not for plugin themes: what those leave out still comes from the base.
+ */
+function sharedSyntax({ colors, hljs }: ThemePalette) {
+  return {
+    symbol: hljs.keyword,
+    addition: hljs.string,
+    tag: hljs.function,
+    property: hljs.attribute,
+    meta: hljs.regexp,
+    punctuation: colors.subtext1,
+  };
+}
+
+/** The same for the terminal, read after the syntax colors are complete. */
+function sharedTerminal(dark: boolean, { colors, hljs, terminal }: ThemePalette) {
+  return {
+    selectionBackground: dark ? terminal.selectionBackground : colors.surface1,
+    black: dark ? colors.surface0 : colors.text,
+    white: dark ? colors.subtext1 : colors.crust,
+    brightBlack: dark ? hljs.comment : colors.subtext0,
+    brightWhite: dark ? colors.text : colors.base,
+    red: hljs.deletion,
+    green: hljs.addition,
+    blue: dark ? terminal.blue : hljs.function,
+    magenta: hljs.symbol,
+    cyan: hljs.property,
+  };
+}
+
 /** `T` with every key that `Rules` can derive left optional. */
 type Derivable<T, Rules> = Omit<T, keyof Rules> & Partial<T>;
 
-/** A built-in theme as it is written down. It must name each color that no rule derives, so nothing is taken from Latte or Mocha. */
+/** A built-in theme as it is written down. It must name each color that nothing derives, so nothing is taken from Latte or Mocha. */
 export interface ThemeSource extends Omit<ThemeDefinition, 'colors' | 'hljs' | 'terminal'> {
   colors: Derivable<ThemeColors, typeof COLOR_RULES & ReturnType<typeof shadeRules>>;
-  hljs: Derivable<HljsColors, typeof HLJS_RULES>;
-  terminal: Derivable<TerminalColors, typeof TERMINAL_RULES>;
+  hljs: Derivable<HljsColors, typeof HLJS_RULES & ReturnType<typeof sharedSyntax>>;
+  terminal: Derivable<TerminalColors, typeof TERMINAL_RULES & ReturnType<typeof sharedTerminal>>;
 }
 
 /** Throws for a value that isn't a full hex color: `completeThemePalette` would replace a typo without a word. */
@@ -193,7 +225,9 @@ export function completeTheme(theme: ThemeSource): ThemeDefinition {
       if ((palette[part] as unknown as Record<string, unknown>)[key] !== value) throw new Error(`Theme ${theme.id}: ${part}.${key} is not a full hex color: ${String(value)}`);
     }
   }
-  return { ...theme, ...palette };
+  const hljs = { ...palette.hljs, ...sharedSyntax(palette), ...theme.hljs };
+  const terminal = { ...palette.terminal, ...sharedTerminal(theme.type === 'dark', { ...palette, hljs }), ...theme.terminal };
+  return { ...theme, colors: palette.colors, hljs, terminal };
 }
 
 export function completeThemes(themes: readonly ThemeSource[]): readonly ThemeDefinition[] {
