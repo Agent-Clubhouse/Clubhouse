@@ -5,6 +5,7 @@
  * and readTranscriptFrom). Same readers, same cursor chunking; the wire adds
  * a response cap, and refuses past it rather than cutting a transcript short.
  */
+import { isBoolean, openRecord, whole, type Check, type Checked } from './shapes';
 
 export const RUN_TRANSCRIPT_PATH = (agentId: string) => `/api/v1/mobile/agents/${encodeURIComponent(agentId)}/run-transcript`;
 
@@ -24,22 +25,11 @@ export function isRunTranscriptAgentId(agentId: unknown): agentId is string {
   return typeof agentId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(agentId);
 }
 
-export interface RunTranscriptInfo { totalEvents: number; fileSizeBytes: number }
-export interface RunTranscriptPage { events: unknown[]; totalEvents: number }
-export interface RunTranscriptChunk { events: unknown[]; cursor: number; skipped: number; more: boolean; reset: boolean }
-
-const count = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
-
-export function isRunTranscriptInfo(value: unknown): value is RunTranscriptInfo {
-  const v = value as RunTranscriptInfo | null;
-  return !!v && typeof v === 'object' && count(v.totalEvents) && count(v.fileSizeBytes);
-}
-export function isRunTranscriptPage(value: unknown): value is RunTranscriptPage {
-  const v = value as RunTranscriptPage | null;
-  return !!v && typeof v === 'object' && Array.isArray(v.events) && count(v.totalEvents);
-}
-export function isRunTranscriptChunk(value: unknown): value is RunTranscriptChunk {
-  const v = value as RunTranscriptChunk | null;
-  return !!v && typeof v === 'object' && Array.isArray(v.events) && count(v.cursor) && count(v.skipped)
-    && typeof v.more === 'boolean' && typeof v.reset === 'boolean';
-}
+const count = whole(0);
+const isEvents: Check<unknown[]> = Array.isArray;
+export const isRunTranscriptInfo = openRecord({ totalEvents: count, fileSizeBytes: count });
+export type RunTranscriptInfo = Checked<typeof isRunTranscriptInfo>;
+export const isRunTranscriptPage = openRecord({ events: isEvents, totalEvents: count });
+export type RunTranscriptPage = Checked<typeof isRunTranscriptPage>;
+export const isRunTranscriptChunk = openRecord({ events: isEvents, cursor: count, skipped: count, more: isBoolean, reset: isBoolean });
+export type RunTranscriptChunk = Checked<typeof isRunTranscriptChunk>;
