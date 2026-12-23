@@ -699,17 +699,8 @@ export type GitDiffPathScope = 'repo' | 'cwd';
  * `staged`, else the working tree) contents. A run monitor passes the sha the
  * run started from, so commits the run made show in the diff.
  */
-export async function getFileDiff(
-  dirPath: string,
-  filePath: string,
-  staged: boolean,
-  base?: string,
-  /** Reads the working copy in place of a plain read, for callers that pin the path. Returns `null` when absent. Its errors propagate. */
-  readWorking?: () => Promise<string | null>,
-  /** Whether `filePath` is relative to the repository root (`'repo'`) or `dirPath` (`'cwd'`). */
-  pathScope?: GitDiffPathScope,
-): Promise<{ original: string; modified: string }> {
-  return gitOp('diff', async () => ({ value: await readFileDiff(dirPath, filePath, staged, base, readWorking, pathScope) }));
+export async function getFileDiff(...args: Parameters<typeof readFileDiff>): Promise<{ original: string; modified: string }> {
+  return gitOp('diff', async () => ({ value: await readFileDiff(...args) }));
 }
 
 async function resolveLocalDiffTarget(
@@ -743,7 +734,9 @@ async function readFileDiff(
   filePath: string,
   staged: boolean,
   base?: string,
+  /** Reads the working copy in place of a plain read, for callers that pin the path. Returns `null` when absent. Its errors propagate. */
   readWorking?: () => Promise<string | null>,
+  /** Whether `filePath` is relative to the repository root (`'repo'`) or `dirPath` (`'cwd'`). */
   pathScope?: GitDiffPathScope,
 ): Promise<{ original: string; modified: string }> {
   validateFilePath(filePath);
@@ -761,8 +754,8 @@ async function readFileDiff(
     const modifiedRaw = staged ? await readSessionConfigIndexBlob(target.gitCwd, target.repoRel)
       : readWorking ? await readWorking()
         : await readSessionConfigWorkingBlob(target.workRoot, target.repoRel);
-    const reconciled = reconcileSessionConfigDiffOrThrow(target.repoRel, originalRaw, modifiedRaw);
-    return { original: reconciled.original, modified: reconciled.modified };
+    const { original, modified } = reconcileSessionConfigDiffOrThrow(target.repoRel, originalRaw, modifiedRaw);
+    return { original, modified };
   }
 
   const original = await showText(`${ref}:${target.repoRel}`, target.gitCwd);
@@ -964,19 +957,11 @@ async function readCommit(dirPath: string, hash: string, pathPrefix?: string): P
  * Get the diff of a single file within a specific commit.
  * Returns the before/after content for use in a diff editor.
  */
-export async function getCommitFileDiff(
-  dirPath: string,
-  hash: string,
-  filePath: string,
-): Promise<{ original: string; modified: string }> {
-  return gitOp('diff', async () => ({ value: await readCommitFileDiff(dirPath, hash, filePath) }));
+export async function getCommitFileDiff(...args: Parameters<typeof readCommitFileDiff>): Promise<{ original: string; modified: string }> {
+  return gitOp('diff', async () => ({ value: await readCommitFileDiff(...args) }));
 }
 
-async function readCommitFileDiff(
-  dirPath: string,
-  hash: string,
-  filePath: string,
-): Promise<{ original: string; modified: string }> {
+async function readCommitFileDiff(dirPath: string, hash: string, filePath: string): Promise<{ original: string; modified: string }> {
   validateCommitHash(hash);
   validateFilePath(filePath);
   const repoRel = normalizeGitRelPath(filePath);
@@ -985,8 +970,8 @@ async function readCommitFileDiff(
     const topRoot = await resolveRepoTopRoot(dirPath, 'diff');
     const originalRaw = await readSessionConfigTreeBlob(topRoot, `${hash}^`, repoRel);
     const modifiedRaw = await readSessionConfigTreeBlob(topRoot, hash, repoRel);
-    const reconciled = reconcileSessionConfigDiffOrThrow(repoRel, originalRaw, modifiedRaw);
-    return { original: reconciled.original, modified: reconciled.modified };
+    const { original, modified } = reconcileSessionConfigDiffOrThrow(repoRel, originalRaw, modifiedRaw);
+    return { original, modified };
   }
 
   const original = await showText(`${hash}^:${repoRel}`, dirPath);
@@ -1194,22 +1179,20 @@ async function untrackedEntry(root: string, rootReal: string, relPath: string, b
     if (stat.isSymbolicLink()) return none;
     const real = await fs.promises.realpath(full);
     if (real !== rootReal && !real.startsWith(rootReal + path.sep)) return none;
-    if (!stat.isFile() || stat.size > UNTRACKED_MAX_BYTES) {
-      return { path: relPath, added: 0, removed: 0, binary: stat.isFile() };
-    }
+    if (!stat.isFile() || stat.size > UNTRACKED_MAX_BYTES) return { ...none, binary: stat.isFile() };
     const cached = untrackedCache.get(full);
     if (cached && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) {
-      return { path: relPath, added: cached.added, removed: 0, binary: cached.binary };
+      return { ...none, added: cached.added, binary: cached.binary };
     }
-    if (budget.reads <= 0) return { path: relPath, added: 0, removed: 0, binary: false };
+    if (budget.reads <= 0) return none;
     budget.reads--;
     const { added, binary } = countUntrackedLines(await fs.promises.readFile(full));
     if (untrackedCache.size >= UNTRACKED_CACHE_MAX) untrackedCache.delete(untrackedCache.keys().next().value as string);
     untrackedCache.set(full, { size: stat.size, mtimeMs: stat.mtimeMs, added, binary });
-    return { path: relPath, added, removed: 0, binary };
+    return { ...none, added, binary };
   } catch {
     // telemetry-exempt: the file vanished or is unreadable; list it without counts.
-    return { path: relPath, added: 0, removed: 0, binary: false };
+    return none;
   }
 }
 
