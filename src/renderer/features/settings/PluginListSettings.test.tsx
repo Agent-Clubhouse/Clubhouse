@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, render, screen, fireEvent } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { PluginListSettings } from './PluginListSettings';
 import { usePluginStore } from '../../plugins/plugin-store';
 import { DEPRECATED_PLUGIN_API_VERSIONS } from '../../../shared/marketplace-types';
@@ -71,6 +71,22 @@ beforeEach(() => {
 });
 
 describe('PluginListSettings', () => {
+  it('remembers a built-in turned off, and turned on again (#6414)', async () => {
+    const storageWrite = vi.spyOn(window.clubhouse.plugin, 'storageWrite').mockResolvedValue(undefined);
+    const files = { ...usePluginStore.getState().plugins['test-builtin'], manifest: { id: 'files', name: 'Files', version: '1.0.0', engine: { api: 0.9 }, scope: 'project' as const } };
+    usePluginStore.setState({ plugins: { files }, appEnabled: ['files', 'my-plugin'] });
+    const saved = (key: string) => storageWrite.mock.calls.map(([req]) => req).filter((req) => req.key === key).at(-1)?.value;
+    render(<PluginListSettings />);
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Files' }));
+    await waitFor(() => expect(saved('app-disabled-builtins')).toEqual(['files']));
+    expect(saved('app-enabled')).toEqual(['my-plugin']);
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Files' }));
+    await waitFor(() => expect(saved('app-disabled-builtins')).toEqual([]));
+    expect(saved('app-enabled')).toEqual(['my-plugin', 'files']);
+  });
+
   it('renders the marketplace button in app context', () => {
     render(<PluginListSettings />);
     expect(screen.getByTestId('marketplace-button')).toBeInTheDocument();
