@@ -115,7 +115,7 @@ Clubhouse checks first. Uncommitted files and commits that weren't pushed hold t
 
 When a check holds it, nothing is deleted. The orchestrator is told why and can finish the work, ask you, or force the delete when the only problem is work at risk. Under **Ask for everything**, a delete always comes to you in **Needs you** instead.
 
-Deleting a helper yourself from **Clubhouse helpers** runs the same checks. Deleted helpers move to a list at the end of Clubhouse helpers, where **Remove** clears them for good. Helpers left without an orchestrator are listed in **Settings > Managed agents > Helpers**.
+Deleting a helper yourself from **Clubhouse helpers** runs the same checks. Deleted helpers move to a list at the end of Clubhouse helpers, where **Remove** clears them for good. After a week, or when their orchestrator is deleted, Clubhouse archives the ones you didn't remove: they leave the list, and their records move to `.clubhouse/.local/deleted-helpers.jsonl` in the project. Helpers left without an orchestrator are listed in **Settings > Managed agents > Helpers**.
 
 When you delete an orchestrator that still has helpers, Clubhouse asks whether to delete them too, with the same checks, or keep them as normal agents.
 

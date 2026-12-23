@@ -1306,7 +1306,8 @@ async function writeAgents(projectPath: string, agents: DurableAgentConfig[], de
       appLog('core:agent-config', 'warn', `Agent count decreased: ${prevCount} → ${agents.length}`, {
         meta: {
           projectPath,
-          removedAgents: removed.map((a) => ({ id: a.id, name: a.name })),
+          // Archiving can remove a thousand at once.
+          removedAgents: removed.slice(0, 50).map((a) => ({ id: a.id, name: a.name })),
           caller: new Error().stack?.split('\n').slice(1, 4).map((l) => l.trim()),
         },
       });
@@ -4509,6 +4510,29 @@ async function deleteUnregisterGuardedInner(projectPath: string, agentId: string
   }
   const agent = agents.find((a) => a.id === agentId);
   return { ok: true, message: 'Removed from agents list (files left on disk)', ...(agent?.branch && { branch: { status: 'kept' as const, reason: 'worktree kept' } }) };
+}
+
+/**
+ * Take deleted helpers' records out of agents.json, once `save` has kept them
+ * elsewhere. Leaves alone every id that isn't a deleted helper here and every
+ * record that changed while it was saved, and takes nothing from a list that
+ * may be missing records. Returns the ids taken, when agents.json is written.
+ */
+export async function takeDisposedRows(
+  projectPath: string, ids: ReadonlySet<string>, save: (rows: DurableAgentConfig[]) => Promise<void>,
+): Promise<string[]> {
+  if (!(await peekDurableConfigsComplete(projectPath)).complete) return [];
+  const rows = cloneAgents((await readAgents(projectPath)).filter((agent) => ids.has(agent.id) && isDisposedAgent(agent)));
+  if (!rows.length || !(await peekDurableConfigsComplete(projectPath)).complete) return [];
+  await save(rows);
+  const saved = new Map(rows.map((agent) => [agent.id, JSON.stringify(agent)]));
+  const agents = await readAgents(projectPath);
+  const kept = agents.filter((agent) => !saved.has(agent.id) || saved.get(agent.id) !== JSON.stringify(agent));
+  if (kept.length === agents.length) return [];
+  await writeAgents(projectPath, kept);
+  await flushAgentConfig(projectPath);
+  const left = new Set(kept.map((agent) => agent.id));
+  return rows.map((agent) => agent.id).filter((id) => !left.has(id));
 }
 
 // --- Helpers (#2224) ---

@@ -149,6 +149,17 @@ describe('orphan transcript cleanup', () => {
     expect(JSON.parse(fs.readFileSync(marker(), 'utf-8')).removed.sort()).toEqual([HELPER_GONE, QUICK_GONE].sort());
   });
 
+  it('keeps those of a deleted helper whose record was archived, and skips when the archive can\'t be read whole', async () => {
+    const archive = path.join(project, '.clubhouse', '.local', 'deleted-helpers.jsonl');
+    const line = (id: string) => `${JSON.stringify({ archivedAt: '2026-01-10T00:00:00.000Z', agent: { id, name: id } })}\n`;
+    fs.mkdirSync(path.dirname(archive), { recursive: true });
+    fs.writeFileSync(archive, `${line(HELPER_GONE)}{"archivedAt"`);
+    await expectSkipped();
+    fs.writeFileSync(archive, line(HELPER_GONE));
+    await expectRun([QUICK_GONE]);
+    expect(fs.existsSync(folder(HELPER_GONE))).toBe(true);
+  });
+
   it('logs the count and ids before anything is removed, and no content', async () => {
     const present: boolean[] = [];
     vi.mocked(appLog).mockImplementation((_ns, _level, message) => {

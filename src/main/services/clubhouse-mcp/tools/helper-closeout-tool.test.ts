@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => ({
   getDurableConfig: vi.fn(),
   listHelpersEverywhere: vi.fn(),
   peekDurableConfigsChecked: vi.fn(),
-  deleteUnregister: vi.fn(),
+  takeDisposedRows: vi.fn(),
   projectKey: vi.fn(),
   projectList: vi.fn(),
   remoteCaller: undefined as { agentId: string; machineId: string } | undefined,
@@ -37,7 +37,7 @@ vi.mock('../../agent-registry', () => ({
 vi.mock('../../agent-config', () => ({
   getDurableConfig: mocks.getDurableConfig,
   peekDurableConfigsChecked: mocks.peekDurableConfigsChecked,
-  deleteUnregister: mocks.deleteUnregister,
+  takeDisposedRows: mocks.takeDisposedRows,
   projectKey: mocks.projectKey,
 }));
 
@@ -312,7 +312,7 @@ describe('write_helper_closeout MCP tool (#5937 Phase 2)', () => {
     await store.handoff('helper-1', { how: 'pushed', at: new Date(NOW).toISOString(), note: 'Pushed commit abcdef1234567' });
     await store.dispose('helper-1', false, { dirty: 0, unpushed: 0, unmerged: 0 });
 
-    // Simulate orchestrator deletion + disposed-helper-cleanup removing the disposed helper row from agents.json
+    // Simulate orchestrator deletion + disposed-helper-cleanup archiving the disposed helper row
     const disposedRow: DurableAgentConfig = { ...helperConfig, disposedAt: new Date(NOW).toISOString() };
     mocks.projectList.mockResolvedValue([{ id: 'proj-1', name: 'Test', path: '/proj' }]);
     mocks.projectKey.mockResolvedValue('/proj');
@@ -320,11 +320,11 @@ describe('write_helper_closeout MCP tool (#5937 Phase 2)', () => {
       readable: true,
       agents: [disposedRow], // orch-1 is already deleted
     });
-    mocks.deleteUnregister.mockResolvedValue({ ok: true });
+    mocks.takeDisposedRows.mockResolvedValue(['helper-1']);
 
     const removed = await removeDisposedHelpersOf('/proj', 'orch-1');
     expect(removed).toBe(1);
-    expect(mocks.deleteUnregister).toHaveBeenCalledWith('/proj', 'helper-1');
+    expect(mocks.takeDisposedRows).toHaveBeenCalledWith('/proj', new Set(['helper-1']), expect.any(Function));
 
     // Both the eval record and the closeout Markdown survive in <baseDir>/helper-evals/
     const reopened = new HelperEvalsStore({ baseDir, now: () => NOW });

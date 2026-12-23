@@ -17,6 +17,7 @@ vi.mock('./project-store', () => {
   const list = async () => Object.keys(W.rows).map((p) => ({ path: p }));
   return { list, peekProjects: list, onProjectsChanged: () => () => {} };
 });
+vi.mock('./dispatcher/dispatcher-paths', () => ({ getDispatcherHelpersPath: () => '/no-dispatcher-helpers', isDispatcherPath: () => false, getDispatcherPath: () => '/no-dispatcher', getDispatcherChatPath: () => '/no-chat' }));
 vi.mock('./annex-identity', () => ({ getIdentity: () => ({ fingerprint: SELF }) }));
 vi.mock('./annex-peers', async (original) => ({
   ...await original<typeof import('./annex-peers')>(), listPeers: () => [{ fingerprint: FAR, alias: 'Far', role: 'member', kind: 'desktop' }],

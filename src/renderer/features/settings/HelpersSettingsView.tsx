@@ -276,7 +276,7 @@ function LocalHelpersSettingsView({ onDirty }: { onDirty(dirty: boolean): void }
           {orphans === null ? (
             <p className={settingsHelp}>Loading…</p>
           ) : orphans.length === 0 ? (
-            <p className={settingsHelp} data-testid="helpers-orphans-empty">None. Deleted helpers show in their orchestrator’s Helpers card until you remove them, and go when it’s deleted.</p>
+            <p className={settingsHelp} data-testid="helpers-orphans-empty">None. Deleted helpers show in their orchestrator’s Helpers card for a week. After that, or when the orchestrator is deleted, Clubhouse archives them.</p>
           ) : (
             <>
               <div className="flex items-center gap-2.5">

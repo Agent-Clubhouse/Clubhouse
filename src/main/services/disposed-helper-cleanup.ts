@@ -1,12 +1,15 @@
 /**
- * Disposed helpers whose orchestrator is gone (#3186). A disposed helper's row
- * is kept for its orchestrator's Helpers card, and nothing else reads it: once
- * the orchestrator is deleted the row only fills the "Disposed helpers without
- * an orchestrator" list in Settings. So when an orchestrator is deleted its
- * disposed helpers are removed too, in every project, and a one-time pass
- * removes the ones left behind before this.
+ * What happens to disposed helpers after a while. A disposed helper's row is
+ * kept for its orchestrator's Helpers card, and nothing else reads it. So a
+ * week after the disposal it moves out of agents.json to the project's archive
+ * (disposed-helper-archive.ts), once a day.
  *
- * Both only act on what they can see. A project that can't be read, or a
+ * Once the orchestrator is deleted (#3186) the row only fills the "Disposed
+ * helpers without an orchestrator" list in Settings. So when an orchestrator is
+ * deleted its disposed helpers are archived at once, in every project, and a
+ * one-time pass archives the ones left behind before this.
+ *
+ * All only act on what they can see. A project that can't be read, or a
  * parent project that isn't registered, counts as still holding the
  * orchestrator, and those rows stay for Settings' Remove and Clear all.
  *
@@ -21,11 +24,14 @@ import { app } from 'electron';
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import { activeAgentLinks } from '../../shared/connection-grants';
 import { errorText } from '../../shared/error-text';
-import type { DeleteResult, DurableAgentConfig } from '../../shared/types';
+import type { DurableAgentConfig } from '../../shared/types';
 import * as agentConfig from './agent-config';
 import { onAppEvent } from './app-event-bus';
 import { forgetConnectionAgent, forgetConnectionAgents } from './connection-grants';
 import { listAllConnectionDirections } from './connection-grants-store';
+import { getDispatcherHelpersPath } from './dispatcher/dispatcher-paths';
+import { archivableHelpers, archiveHelpers } from './disposed-helper-archive';
+import { pathExists } from './fs-utils';
 import { appLog } from './log-service';
 import * as projectStore from './project-store';
 
@@ -38,9 +44,6 @@ interface ProjectRows {
   readable: boolean;
   agents: readonly DurableAgentConfig[];
 }
-
-/** At most this many passes over every project, in case a removal keeps reporting success without the row going. */
-const MAX_ORPHAN_PASSES = 20;
 
 /** `listFailed`: the project list couldn't be read, so only `extra` was. */
 async function readProjects(extra: string[] = []): Promise<{ rows: ProjectRows[]; listFailed: boolean }> {
@@ -67,30 +70,34 @@ async function readProjects(extra: string[] = []): Promise<{ rows: ProjectRows[]
   return { rows, listFailed };
 }
 
+/** Every project, and the store of the Dispatcher's own helpers once there is one. */
+async function readStores(): ReturnType<typeof readProjects> {
+  const dispatcherHelpers = getDispatcherHelpersPath();
+  return readProjects(await pathExists(dispatcherHelpers) ? [dispatcherHelpers] : []);
+}
+
 /** The key of the project a helper's parent is in. */
 async function parentKey(row: ProjectRows, config: DurableAgentConfig): Promise<string> {
   return config.parentProjectPath ? agentConfig.projectKey(config.parentProjectPath) : row.key;
 }
 
-async function removeRow(projectPath: string, config: DurableAgentConfig, why: string): Promise<boolean> {
+/** Archive these disposed helpers of a project; returns the ones that went. */
+async function archive(projectPath: string, ids: readonly string[], why: string): Promise<string[]> {
+  if (!ids.length) return [];
   try {
-    const result: DeleteResult = await agentConfig.deleteUnregister(projectPath, config.id);
-    if (result.ok) return true;
-    appLog('core:agent-config', 'warn', 'Could not remove a disposed helper', { meta: { projectPath, agentId: config.id, why, message: result.message } });
+    return await archiveHelpers(projectPath, ids);
   } catch (err) {
-    // telemetry-exempt: logged; the row stays in Settings for Remove.
-    appLog('core:agent-config', 'warn', 'Could not remove a disposed helper', {
-      meta: { projectPath, agentId: config.id, why, error: err instanceof Error ? err.message : String(err) },
-    });
+    // telemetry-exempt: logged; the rows stay, for the next pass and for Settings' Remove.
+    appLog('core:agent-config', 'warn', 'Could not archive deleted helpers', { meta: { projectPath, count: ids.length, why, error: errorText(err) } });
+    return [];
   }
-  return false;
 }
 
 /**
- * Remove the disposed helpers of `orchestratorId`, an agent of `projectPath`
+ * Archive the disposed helpers of `orchestratorId`, an agent of `projectPath`
  * that is gone, and theirs in turn. Does nothing while the orchestrator's row
  * is still there (a disposed orchestrator keeps its card) or its project can't
- * be read. Returns how many rows were removed.
+ * be read. Returns how many went.
  */
 export async function removeDisposedHelpersOf(projectPath: string, orchestratorId: string): Promise<number> {
   try {
@@ -105,6 +112,7 @@ export async function removeDisposedHelpersOf(projectPath: string, orchestratorI
 async function removeDisposedHelpersOfInner(projectPath: string, orchestratorId: string): Promise<number> {
   const home = await agentConfig.peekDurableConfigsChecked(projectPath);
   if (!home.readable || home.agents.some((a) => a.id === orchestratorId)) return 0;
+  await endDisposedHelperConnections();
   let removed = 0;
   const queue: Array<{ key: string; id: string }> = [{ key: await agentConfig.projectKey(projectPath), id: orchestratorId }];
   const seen = new Set<string>();
@@ -115,29 +123,30 @@ async function removeDisposedHelpersOfInner(projectPath: string, orchestratorId:
     seen.add(tag);
     for (const row of (await readProjects([projectPath])).rows) {
       if (!row.readable) continue;
+      const ids: string[] = [];
       for (const config of row.agents) {
-        if (!isDisposedAgent(config) || config.parentAgentId !== parent.id) continue;
-        if (await parentKey(row, config) !== parent.key) continue;
-        if (await removeRow(row.projectPath, config, 'orchestrator_deleted')) {
-          removed++;
-          queue.push({ key: row.key, id: config.id });
-        }
+        if (isDisposedAgent(config) && config.parentAgentId === parent.id && await parentKey(row, config) === parent.key) ids.push(config.id);
+      }
+      for (const id of await archive(row.projectPath, ids, 'orchestrator_deleted')) {
+        removed++;
+        queue.push({ key: row.key, id });
       }
     }
   }
-  if (removed > 0) appLog('core:agent-config', 'info', 'Removed disposed helpers of a deleted orchestrator', { meta: { projectPath, orchestratorId, removed } });
+  if (removed > 0) appLog('core:agent-config', 'info', 'Archived disposed helpers of a deleted orchestrator', { meta: { projectPath, orchestratorId, removed } });
   return removed;
 }
 
 /**
- * Remove every disposed helper whose orchestrator is gone, as far as can be
+ * Archive every disposed helper whose orchestrator is gone, as far as can be
  * told: no parent at all, or a parent missing from its registered, readable
  * project. Repeats until none is left, for helpers of a removed helper.
- * `complete` is false when the project list or a project couldn't be read, or the passes ran out.
+ * `complete` is false when the project list or a project couldn't be read.
  */
 export async function removeOrphanedDisposedHelpers(): Promise<{ removed: number; complete: boolean }> {
   let removed = 0;
-  for (let pass = 0; pass < MAX_ORPHAN_PASSES; pass++) {
+  await endDisposedHelperConnections();
+  for (;;) {
     const { rows, listFailed } = await readProjects();
     // No project list is no projects seen, not a clean install.
     const complete = !listFailed && rows.every((r) => r.readable);
@@ -145,6 +154,7 @@ export async function removeOrphanedDisposedHelpers(): Promise<{ removed: number
     let removedThisPass = 0;
     for (const row of rows) {
       if (!row.readable) continue;
+      const ids: string[] = [];
       for (const config of row.agents) {
         if (!isDisposedAgent(config)) continue;
         if (config.parentAgentId) {
@@ -152,14 +162,13 @@ export async function removeOrphanedDisposedHelpers(): Promise<{ removed: number
           if (!parentProject || !parentProject.readable) continue;
           if (parentProject.agents.some((a) => a.id === config.parentAgentId)) continue;
         }
-        if (await removeRow(row.projectPath, config, 'orphaned')) removedThisPass++;
+        ids.push(config.id);
       }
+      removedThisPass += (await archive(row.projectPath, ids, 'orphaned')).length;
     }
-    removed += removedThisPass;
     if (removedThisPass === 0) return { removed, complete };
+    removed += removedThisPass;
   }
-  appLog('core:agent-config', 'warn', 'Disposed helper cleanup stopped after its last pass', { meta: { removed, passes: MAX_ORPHAN_PASSES } });
-  return { removed, complete: false };
 }
 
 /** Once per install: the pass above, recorded only when every project could be read. */
@@ -180,7 +189,7 @@ export async function removeOrphanedDisposedHelpersOnce(): Promise<void> {
 async function savedAgentIds(): Promise<{ live: Set<string>; disposed: Set<string> }> {
   const live = new Set<string>();
   const disposed = new Set<string>();
-  for (const row of (await readProjects()).rows) for (const config of row.agents) (isDisposedAgent(config) ? disposed : live).add(config.id);
+  for (const row of (await readStores()).rows) for (const config of row.agents) (isDisposedAgent(config) ? disposed : live).add(config.id);
   return { live, disposed };
 }
 
@@ -193,6 +202,16 @@ async function endConnectionsOf(agentId: string): Promise<void> {
  * way to them, and drop what is saved for them here. Returns how many helpers had any.
  */
 export async function endDisposedHelperConnections(): Promise<number> {
+  try {
+    return await endDisposedHelperConnectionsInner();
+  } catch (err) {
+    // telemetry-exempt: logged; the next pass tries again.
+    appLog('core:agent-config', 'warn', 'Could not end the connections of deleted helpers', { meta: { error: errorText(err) } });
+    return 0;
+  }
+}
+
+async function endDisposedHelperConnectionsInner(): Promise<number> {
   const connected = new Set<string>();
   for (const d of listAllConnectionDirections()) {
     // One with another computer stays saved once it is off, so that computer hears of it.
@@ -208,28 +227,49 @@ export async function endDisposedHelperConnections(): Promise<number> {
   return ended.length;
 }
 
+/** Archive the helpers disposed a week ago or earlier, in every project. Returns how many went. */
+export async function archiveOldDisposedHelpers(now = Date.now()): Promise<number> {
+  const { rows, listFailed } = await readStores();
+  if (listFailed) return 0;
+  const reads = await Promise.all(rows.map((row) => agentConfig.peekDurableConfigsComplete(row.projectPath)));
+  let archived = 0;
+  for (const [projectPath, ids] of archivableHelpers(rows, reads.every((read) => read.complete), now)) {
+    archived += (await archive(projectPath, ids, 'old')).length;
+  }
+  return archived;
+}
+
 /** Long enough for startup to settle and the connection store to be loaded. */
-const CONNECTION_PASS_DELAY_MS = 2 * 60_000;
+const FIRST_PASS_DELAY_MS = 2 * 60_000;
+const PASS_INTERVAL_MS = 24 * 60 * 60_000;
 
 let stop: (() => void) | null = null;
 
-/** End an agent's connections when it is deleted or disposed, and remove a deleted orchestrator's disposed helpers, from here on. `agent.deleted` also fires for a helper being disposed; its row is still there, so nothing happens. */
+/** End an agent's connections when it is deleted or disposed, and archive a deleted orchestrator's disposed helpers and those disposed a week ago, from here on. `agent.deleted` also fires for a helper being disposed; its row is still there, so nothing happens. */
 export function startDisposedHelperCleanup(): () => void {
   if (stop) return stop;
-  // One at a time, so two deletions can't remove the same row twice.
+  // One at a time, so two of these can't take the same row at once.
   let chain: Promise<unknown> = Promise.resolve();
   const unsubscribe = onAppEvent((event) => {
     if (event.type !== 'agent.deleted') return;
     chain = chain.then(() => removeDisposedHelpersOf(event.projectPath, event.agentId));
   });
   const removeCleanup = agentConfig.setDeletionCleanup(endConnectionsOf);
-  const timer = setTimeout(() => {
-    void endDisposedHelperConnections().catch((err) => {
-      // telemetry-exempt: logged; the next start tries again.
-      appLog('core:agent-config', 'warn', 'Could not end the connections of deleted helpers', { meta: { error: errorText(err) } });
-    });
-  }, CONNECTION_PASS_DELAY_MS);
-  timer.unref();
+  let timer: NodeJS.Timeout;
+  const passIn = (delay: number) => {
+    timer = setTimeout(() => {
+      passIn(PASS_INTERVAL_MS);
+      chain = chain.then(async () => {
+        await endDisposedHelperConnections();
+        await archiveOldDisposedHelpers();
+      }).catch((err) => {
+        // telemetry-exempt: logged; the next pass tries again.
+        appLog('core:agent-config', 'warn', 'The daily pass over deleted helpers stopped', { meta: { error: errorText(err) } });
+      });
+    }, delay);
+    timer.unref();
+  };
+  passIn(FIRST_PASS_DELAY_MS);
   stop = () => { unsubscribe(); removeCleanup(); clearTimeout(timer); stop = null; };
   return stop;
 }

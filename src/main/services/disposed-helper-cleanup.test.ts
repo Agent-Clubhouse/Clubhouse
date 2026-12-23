@@ -10,9 +10,10 @@ const W = vi.hoisted(() => ({
   unreadable: new Set<string>(),
   registered: [] as string[],
   listFails: false,
-  /** deleteUnregister says ok but leaves the row, as for an id it doesn't find. */
-  removeNoop: false,
+  /** Project paths whose archive can't be written. */
+  archiveFails: new Set<string>(),
   removed: [] as Array<[string, string]>,
+  dispatcherHelpers: '',
   listener: null as null | ((event: { type: string; agentId?: string; projectPath?: string }) => void),
   userData: '',
 }));
@@ -33,15 +34,21 @@ vi.mock('./agent-config', () => ({
   peekDurableConfigsChecked: async (p: string) => (W.unreadable.has(p)
     ? { agents: [], readable: false }
     : { agents: W.agents.get(p.replace(/[\\/]+$/, '')) ?? [], readable: true }),
-  deleteUnregister: async (p: string, id: string) => {
-    if (W.removeNoop) return { ok: true, message: 'Removed' };
-    W.agents.set(p, (W.agents.get(p) ?? []).filter((a) => a.id !== id));
-    W.removed.push([p, id]);
-    return { ok: true, message: 'Removed' };
+  peekDurableConfigsComplete: async (p: string) => ({ agents: W.agents.get(p) ?? [], complete: !W.unreadable.has(p) }),
+}));
+vi.mock('./dispatcher/dispatcher-paths', () => ({ getDispatcherHelpersPath: () => W.dispatcherHelpers }));
+vi.mock('./disposed-helper-archive', async (original) => ({
+  ...await original<typeof import('./disposed-helper-archive')>(),
+  archiveHelpers: async (p: string, ids: string[]) => {
+    if (W.archiveFails.has(p)) throw new Error('ENOSPC');
+    W.agents.set(p, (W.agents.get(p) ?? []).filter((a) => !ids.includes(a.id)));
+    W.removed.push(...ids.map((id): [string, string] => [p, id]));
+    return ids;
   },
 }));
 
 import {
+  archiveOldDisposedHelpers,
   removeDisposedHelpersOf,
   removeOrphanedDisposedHelpers,
   removeOrphanedDisposedHelpersOnce,
@@ -60,8 +67,9 @@ beforeEach(() => {
   W.registered = [A, B];
   W.removed = [];
   W.listFails = false;
-  W.removeNoop = false;
+  W.archiveFails.clear();
   W.userData = fs.mkdtempSync(path.join(os.tmpdir(), 'disposed-cleanup-'));
+  W.dispatcherHelpers = path.join(W.userData, 'dispatcher-helpers');
 });
 
 afterEach(() => {
@@ -152,11 +160,12 @@ describe('removeOrphanedDisposedHelpers (#3186)', () => {
     expect(fs.existsSync(path.join(W.userData, 'disposed-helpers-cleaned.json'))).toBe(true);
   });
 
-  it('stops after its last pass when a removal says ok but the row stays', async () => {
+  it('leaves the rows of a project whose archive can\'t be written, and still does the others', async () => {
     W.agents.set(A, [row('stuck', { disposedAt: DISPOSED })]);
-    W.removeNoop = true;
-    expect(await removeOrphanedDisposedHelpers()).toEqual({ removed: 20, complete: false });
-    expect(W.removed).toEqual([]);
+    W.agents.set(B, [row('goes', { disposedAt: DISPOSED })]);
+    W.archiveFails.add(A);
+    expect(await removeOrphanedDisposedHelpers()).toEqual({ removed: 1, complete: true });
+    expect(W.removed).toEqual([[B, 'goes']]);
   });
 
   it('runs once, and again only while a project couldn\'t be read', async () => {
@@ -171,5 +180,49 @@ describe('removeOrphanedDisposedHelpers (#3186)', () => {
     W.agents.set(A, [row('c', { disposedAt: DISPOSED })]);
     await removeOrphanedDisposedHelpersOnce();
     expect(ids(A)).toEqual(['c']);
+  });
+});
+
+describe('archiveOldDisposedHelpers', () => {
+  const NOW = Date.parse(DISPOSED) + 30 * 24 * 60 * 60_000;
+
+  it('archives old ones in every project and in the store of the Dispatcher\'s helpers', async () => {
+    fs.mkdirSync(W.dispatcherHelpers);
+    W.agents.set(A, [row('lead'), row('h1', { parentAgentId: 'lead', disposedAt: DISPOSED }), row('h2', { parentAgentId: 'lead' })]);
+    W.agents.set(B, [row('x1', { parentAgentId: 'lead', parentProjectPath: A, disposedAt: DISPOSED }), row('new', { disposedAt: new Date(NOW - 1000).toISOString() })]);
+    W.agents.set(W.dispatcherHelpers, [row('c1', { parentAgentId: 'dispatcher', disposedAt: DISPOSED })]);
+    expect(await archiveOldDisposedHelpers(NOW)).toBe(3);
+    expect([ids(A), ids(B), ids(W.dispatcherHelpers)]).toEqual([['lead', 'h2'], ['new'], []]);
+  });
+
+  it('does nothing when the project list can\'t be read, and keeps going when one archive can\'t be written', async () => {
+    W.agents.set(A, [row('a', { disposedAt: DISPOSED })]);
+    W.agents.set(B, [row('b', { disposedAt: DISPOSED })]);
+    W.listFails = true;
+    expect(await archiveOldDisposedHelpers(NOW)).toBe(0);
+    W.listFails = false;
+    W.archiveFails.add(A);
+    expect(await archiveOldDisposedHelpers(NOW)).toBe(1);
+    expect([ids(A), ids(B)]).toEqual([['a'], []]);
+  });
+
+  it('runs two minutes after a start and then once a day, until it is stopped', async () => {
+    vi.useFakeTimers({ now: NOW });
+    try {
+      const add = () => { W.agents.set(A, [row('a', { disposedAt: DISPOSED })]); };
+      add();
+      const stop = startDisposedHelperCleanup();
+      await vi.advanceTimersByTimeAsync(119_000);
+      expect(ids(A)).toEqual(['a']);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.waitFor(() => expect(ids(A)).toEqual([]));
+      add();
+      await vi.advanceTimersByTimeAsync(24 * 60 * 60_000);
+      await vi.waitFor(() => expect(ids(A)).toEqual([]));
+      stop();
+      add();
+      await vi.advanceTimersByTimeAsync(3 * 24 * 60 * 60_000);
+      expect(ids(A)).toEqual(['a']);
+    } finally { vi.useRealTimers(); }
   });
 });
