@@ -30,7 +30,7 @@ function keyringName(): string {
   return 'system keyring (GNOME Keyring or KWallet)';
 }
 
-function formatDate(iso: string | null): string | null {
+export function formatDate(iso: string | null): string | null {
   if (!iso) return null;
   const t = Date.parse(iso);
   return Number.isFinite(t) ? new Date(t).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : null;

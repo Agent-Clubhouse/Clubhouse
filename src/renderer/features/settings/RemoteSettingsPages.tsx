@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   isManagedLibraryPage,
   MANAGED_LIBRARY_LIMITS,
@@ -15,12 +15,11 @@ import {
   type RemoteDefaultAccessResponse,
   type RemoteHeadlessSettingsResponse,
   type RemoteLoggingSettingsPatch,
-  type RemoteLoggingSettingsResponse,
   type RemoteOrchestratorSettingsResponse,
-  type RemoteThemeResponse,
 } from '../../../shared/remote-app-parity';
 import { ACCESS_LEVELS, accessLabel, type AccessLevel } from '../../../shared/agent-access';
 import { providerDescriptor } from '../../../shared/providers/descriptors';
+import type { RemoteAppSettingKey } from '../../../shared/remote-app-settings';
 import type { FeedbackStatus } from '../../../shared/feedback-types';
 import {
   extractAzureConnectionStringHost,
@@ -38,6 +37,7 @@ import { USAGE_SUMMARY_DAYS, type UsageSummary, type UsageSummaryDays } from '..
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { FEEDBACK_NOTICE_TEXT, savedReportsNeedSend } from '../../stores/feedbackStore';
 import { useUIStore } from '../../stores/uiStore';
+import { answerOf, useRemoteRead, type RemoteConnection, type RemoteRead } from '../../hooks/useRemoteRead';
 import { useRemoteHumanLifetime } from '../actions/remoteHumanLifetime';
 import { Button } from '../../components/Button';
 import { Toggle } from '../../components/Toggle';
@@ -54,7 +54,7 @@ import { RemotePluginMarketplaceDialog } from './RemotePluginMarketplaceDialog';
 import { FeedbackHeldReports } from './FeedbackHeldReports';
 import { TelemetryBackfillOffer, type TelemetryBackfillApi } from './TelemetryBackfillOffer';
 import { TelemetryConfirmDialog } from './TelemetryConfirmDialog';
-import { connectFailedMessage } from './FeedbackSettingsView';
+import { connectFailedMessage, formatDate } from './FeedbackSettingsView';
 import {
   SettingsBlock,
   SettingsField,
@@ -68,28 +68,66 @@ import { RemoteAppSettingsStatus, RemoteCatalogField, useRemoteAppSettings } fro
 import { remoteChannelReason, remoteControlReason, remoteSurfaceReason } from './remoteCapabilityReasons';
 import { roleName, usageText } from './usage-format';
 
-interface RemotePageProps {
+interface RemotePageProps extends RemoteConnection {
   satelliteId: string;
-  fingerprint: string;
   hostName: string;
-  connected: boolean;
-  generation: number;
 }
 
-export function RemoteAboutSettingsView({ fingerprint, hostName, connected, generation }: RemotePageProps) {
-  const controller = useRemoteAppSettings(fingerprint, hostName, connected, generation);
+type Controller = ReturnType<typeof useRemoteAppSettings>;
+
+const useHostSettings = (page: RemotePageProps) => useRemoteAppSettings(page.fingerprint, page.hostName, page.connected, page.generation);
+
+const Status = ({ children }: { children: ReactNode }) => <p role="status" className={settingsHelp}>{children}</p>;
+
+/** A page over the computer's settings catalog. Refresh reads the catalog and `reads` again. */
+function CatalogPage({ page, controller, reads = [], children, ...head }: {
+  page: RemotePageProps;
+  controller: Controller;
+  reads?: Array<Pick<RemoteRead<unknown>, 'loading' | 'saving' | 'reload'>>;
+  title: string;
+  description: string;
+  testId: string;
+  children: ReactNode;
+}) {
+  const busy = controller.busy || reads.some((read) => read.loading || read.saving);
+  const refresh = () => {
+    controller.reload();
+    for (const read of reads) void read.reload();
+  };
+  return (
+    <SettingsPage {...head} actions={<Button kind="ghost" disabled={!page.connected || busy} onClick={refresh}>Refresh</Button>}>
+      <RemoteAppSettingsStatus hostName={page.hostName} connected={page.connected} controller={controller} />
+      {children}
+    </SettingsPage>
+  );
+}
+
+/** Settings of the catalog, by key; with a label where the page names one differently. */
+function CatalogFields({ page, controller, keys }: {
+  page: RemotePageProps;
+  controller: Controller;
+  keys: ReadonlyArray<RemoteAppSettingKey | readonly [RemoteAppSettingKey, string]>;
+}) {
+  return keys.map((entry) => {
+    const [key, label] = typeof entry === 'string' ? [entry] : entry;
+    return <RemoteCatalogField key={key} settingKey={key} labelOverride={label} hostName={page.hostName} controller={controller} connected={page.connected} />;
+  });
+}
+
+export function RemoteAboutSettingsView(page: RemotePageProps) {
+  const { fingerprint, hostName, connected, generation } = page;
+  const controller = useHostSettings(page);
   const lifetime = useRemoteHumanLifetime(fingerprint);
   const setSettingsSubPage = useUIStore((s) => s.setSettingsSubPage);
 
   return (
-    <SettingsPage
+    <CatalogPage
+      page={page}
+      controller={controller}
       title="About"
       description="Host status, availability, folders and restart controls."
-      actions={<Button kind="ghost" disabled={!connected || controller.busy} onClick={controller.reload}>Refresh</Button>}
       testId="remote-about-settings"
     >
-      <RemoteAppSettingsStatus hostName={hostName} connected={connected} controller={controller} />
-
       <div className="mt-[22px]">
         <SettingsField label="Computer">
           <span className="text-xs text-ctp-subtext1">{hostName}</span>
@@ -102,7 +140,7 @@ export function RemoteAboutSettingsView({ fingerprint, hostName, connected, gene
             <span className="text-xs text-ctp-subtext1">{controller.settings.startup.safeMode ? 'Active' : 'Off'}</span>
           </SettingsField>
         )}
-        <RemoteCatalogField settingKey="app.restart" hostName={hostName} controller={controller} connected={connected} />
+        <CatalogFields page={page} controller={controller} keys={['app.restart']} />
         <SettingsField label="Repository imports" help={`View and manage repository imports running on ${hostName}.`}>
           <Button kind="ghost" onClick={() => setSettingsSubPage('repository-imports')}>
             Open Repository imports
@@ -120,7 +158,7 @@ export function RemoteAboutSettingsView({ fingerprint, hostName, connected, gene
               name={hostName}
             />
           ) : (
-            <p role="status" className={settingsHelp}>Reconnect to {hostName} to read its availability.</p>
+            <Status>Reconnect to {hostName} to read its availability.</Status>
           )}
         </SettingsBlock>
       </SettingsSection>
@@ -142,139 +180,82 @@ export function RemoteAboutSettingsView({ fingerprint, hostName, connected, gene
           />
         </SettingsBlock>
       </SettingsSection>
-    </SettingsPage>
+    </CatalogPage>
   );
 }
 
-export function RemoteOrchestratorSettingsView({ fingerprint, hostName, connected, generation }: RemotePageProps) {
-  const controller = useRemoteAppSettings(fingerprint, hostName, connected, generation);
-  const [defaultAccess, setDefaultAccess] = useState<RemoteDefaultAccessResponse | null>(null);
-  const [headless, setHeadless] = useState<RemoteHeadlessSettingsResponse | null>(null);
-  const [orchestrators, setOrchestrators] = useState<RemoteOrchestratorSettingsResponse | null>(null);
-  const [loadingExtra, setLoadingExtra] = useState(false);
-  const [savingExtra, setSavingExtra] = useState(false);
-  const [extraError, setExtraError] = useState<string | null>(null);
-  const extraAttemptRef = useRef(0);
+interface AgentDefaults {
+  access: RemoteDefaultAccessResponse;
+  headless: RemoteHeadlessSettingsResponse;
+  orchestrators: RemoteOrchestratorSettingsResponse;
+}
 
-  const loadExtra = useCallback(async () => {
-    if (!connected) return;
-    const attempt = ++extraAttemptRef.current;
-    setLoadingExtra(true);
-    setExtraError(null);
-    try {
-      const [accessRes, headlessRes, orchRes] = await Promise.all([
-        window.clubhouse.annexClient.appGetDefaultAccess(fingerprint),
-        window.clubhouse.annexClient.appGetHeadlessSettings(fingerprint),
-        window.clubhouse.annexClient.appGetOrchestratorSettings(fingerprint),
-      ]);
-      if (attempt !== extraAttemptRef.current) return;
-      setDefaultAccess(accessRes);
-      setHeadless(headlessRes);
-      setOrchestrators(orchRes);
-    } catch {
-      if (attempt !== extraAttemptRef.current) return;
-      setExtraError(`Could not read agent defaults on ${hostName}.`);
-    } finally {
-      if (attempt === extraAttemptRef.current) setLoadingExtra(false);
-    }
-  }, [fingerprint, hostName, connected]);
+export function RemoteOrchestratorSettingsView(page: RemotePageProps) {
+  const { fingerprint, hostName, connected, generation } = page;
+  const controller = useHostSettings(page);
+  const defaults = useRemoteRead<AgentDefaults>(page, async () => {
+    const [access, headless, orchestrators] = await Promise.all([
+      window.clubhouse.annexClient.appGetDefaultAccess(fingerprint),
+      window.clubhouse.annexClient.appGetHeadlessSettings(fingerprint),
+      window.clubhouse.annexClient.appGetOrchestratorSettings(fingerprint),
+    ]);
+    return { access, headless, orchestrators };
+  }, `Could not read agent defaults on ${hostName}.`);
+  const { access, headless, orchestrators } = defaults.value ?? {};
+  const locked = !connected || defaults.saving;
 
-  useEffect(() => {
-    extraAttemptRef.current++;
-    setDefaultAccess(null);
-    setHeadless(null);
-    setOrchestrators(null);
-    setExtraError(null);
-    if (connected) void loadExtra();
-    return () => { extraAttemptRef.current++; };
-  }, [fingerprint, connected, generation, loadExtra]);
-
-  const runSave = async (action: () => Promise<void>, fallbackMessage: string) => {
-    if (!connected || savingExtra) return;
-    setSavingExtra(true);
-    setExtraError(null);
-    try {
-      await action();
-    } catch (err) {
-      setExtraError(err instanceof Error && err.message ? err.message : fallbackMessage);
-    } finally {
-      setSavingExtra(false);
-    }
+  const save = (what: string, change: (now: AgentDefaults) => Promise<Partial<AgentDefaults>>) => {
+    void defaults.save(async (now) => ({ ...now, ...await change(now) }),
+      (err) => (err instanceof Error && err.message ? err.message : `Could not update ${what} on ${hostName}.`));
   };
-
-  const toggleCli = (providerId: string, turnOn: boolean) => {
-    if (!orchestrators) return;
-    const current = orchestrators.settings.enabled;
-    const next = turnOn
-      ? (current.includes(providerId) ? current : [...current, providerId])
-      : current.filter((id) => id !== providerId);
-    void runSave(async () => {
-      setOrchestrators(await window.clubhouse.annexClient.appSaveOrchestratorSettings(fingerprint, {
-        expectedRevision: orchestrators.revision,
-        enabled: next,
-      }));
-    }, `Could not update enabled CLIs on ${hostName}.`);
-  };
-
-  const toggleHookServer = (providerId: string, enabled: boolean) => {
-    if (!orchestrators) return;
-    void runSave(async () => {
-      setOrchestrators(await window.clubhouse.annexClient.appSetOrchestratorHookServer(fingerprint, {
-        expectedRevision: orchestrators.revision,
-        orchestratorId: providerId,
-        enabled,
-      }));
-    }, `Could not update hook server setting on ${hostName}.`);
-  };
-
-  const knownProviders = orchestrators?.registeredProviders ?? [];
-  const busy = controller.busy || loadingExtra || savingExtra;
+  const toggleCli = (providerId: string, turnOn: boolean) => save('enabled CLIs', async ({ orchestrators: { settings, revision } }) => ({
+    orchestrators: await window.clubhouse.annexClient.appSaveOrchestratorSettings(fingerprint, {
+      expectedRevision: revision,
+      enabled: [...settings.enabled.filter((id) => id !== providerId), ...(turnOn ? [providerId] : [])],
+    }),
+  }));
+  const toggleHookServer = (providerId: string, enabled: boolean) => save('hook server setting', async (now) => ({
+    orchestrators: await window.clubhouse.annexClient.appSetOrchestratorHookServer(fingerprint, {
+      expectedRevision: now.orchestrators.revision,
+      orchestratorId: providerId,
+      enabled,
+    }),
+  }));
 
   return (
-    <SettingsPage
+    <CatalogPage
+      page={page}
+      controller={controller}
+      reads={[defaults]}
       title="Agents & CLIs"
       description="Chat view, per-CLI defaults and app agent preferences."
-      actions={(
-        <Button
-          kind="ghost"
-          disabled={!connected || busy}
-          onClick={() => {
-            controller.reload();
-            void loadExtra();
-          }}
-        >
-          Refresh
-        </Button>
-      )}
       testId="remote-orchestrators-settings"
     >
-      <RemoteAppSettingsStatus hostName={hostName} connected={connected} controller={controller} />
-      {extraError && <p role="alert" className={`${settingsError} mt-3`}>{extraError}</p>}
+      {defaults.error && <p role="alert" className={`${settingsError} mt-3`}>{defaults.error}</p>}
 
       <SettingsSection title="Chat and view defaults">
-        <RemoteCatalogField settingKey="experimental.chat" labelOverride="Chat view" hostName={hostName} controller={controller} connected={connected} />
-        <RemoteCatalogField settingKey="experimental.richChatContent" labelOverride="Rich chat content" hostName={hostName} controller={controller} connected={connected} />
-        <RemoteCatalogField settingKey="chatRuntime.claude-code" hostName={hostName} controller={controller} connected={connected} />
-        <RemoteCatalogField settingKey="chatRuntime.codex-cli" hostName={hostName} controller={controller} connected={connected} />
-        <RemoteCatalogField settingKey="chatRuntime.copilot-cli" hostName={hostName} controller={controller} connected={connected} />
-        <RemoteCatalogField settingKey="chatRuntime.antigravity-cli" hostName={hostName} controller={controller} connected={connected} />
+        <CatalogFields
+          page={page}
+          controller={controller}
+          keys={[
+            ['experimental.chat', 'Chat view'], ['experimental.richChatContent', 'Rich chat content'],
+            'chatRuntime.claude-code', 'chatRuntime.codex-cli', 'chatRuntime.copilot-cli', 'chatRuntime.antigravity-cli',
+          ]}
+        />
       </SettingsSection>
 
       <SettingsSection title="New agent defaults">
-        {defaultAccess && (
+        {access && (
           <SettingsField label="Default access" help={`Starting access level for new agents created on ${hostName}.`}>
             <select
               aria-label="Default access"
-              value={defaultAccess.level}
-              disabled={!connected || savingExtra}
+              value={access.level}
+              disabled={locked}
               onChange={(e) => {
                 const level = e.target.value as AccessLevel;
-                void runSave(async () => {
-                  setDefaultAccess(await window.clubhouse.annexClient.appSetDefaultAccess(fingerprint, {
-                    expectedRevision: defaultAccess.revision,
-                    level,
-                  }));
-                }, `Could not update default access on ${hostName}.`);
+                save('default access', async (now) => ({
+                  access: await window.clubhouse.annexClient.appSetDefaultAccess(fingerprint, { expectedRevision: now.access.revision, level }),
+                }));
               }}
               className={`${settingsInput} cursor-pointer`}
             >
@@ -290,15 +271,12 @@ export function RemoteOrchestratorSettingsView({ fingerprint, hostName, connecte
             <select
               aria-label="Quick agent mode"
               value={headless.defaultMode}
-              disabled={!connected || savingExtra}
+              disabled={locked}
               onChange={(e) => {
                 const defaultMode = e.target.value as SpawnMode;
-                void runSave(async () => {
-                  setHeadless(await window.clubhouse.annexClient.appSaveHeadlessSettings(fingerprint, {
-                    expectedRevision: headless.revision,
-                    defaultMode,
-                  }));
-                }, `Could not update quick agent mode on ${hostName}.`);
+                save('quick agent mode', async (now) => ({
+                  headless: await window.clubhouse.annexClient.appSaveHeadlessSettings(fingerprint, { expectedRevision: now.headless.revision, defaultMode }),
+                }));
               }}
               className={`${settingsInput} cursor-pointer`}
             >
@@ -311,7 +289,7 @@ export function RemoteOrchestratorSettingsView({ fingerprint, hostName, connecte
 
       {orchestrators && (
         <SettingsSection title="CLIs and hook servers">
-          {knownProviders.map((provider) => {
+          {(orchestrators.registeredProviders ?? []).map((provider) => {
             const isEnabled = orchestrators.settings.enabled.includes(provider.id);
             const hookOn = orchestrators.settings.hookServerEnabled?.[provider.id] ?? Boolean(providerDescriptor(provider.id)?.hookServerDefaultEnabled);
             return (
@@ -320,7 +298,7 @@ export function RemoteOrchestratorSettingsView({ fingerprint, hostName, connecte
                   <Toggle
                     aria-label={`Enable ${provider.displayName}`}
                     checked={isEnabled}
-                    disabled={!connected || savingExtra}
+                    disabled={locked}
                     onChange={(v) => toggleCli(provider.id, v)}
                   />
                   {isEnabled && (
@@ -329,7 +307,7 @@ export function RemoteOrchestratorSettingsView({ fingerprint, hostName, connecte
                       <Toggle
                         aria-label={`${provider.displayName} hook server`}
                         checked={hookOn}
-                        disabled={!connected || savingExtra}
+                        disabled={locked}
                         onChange={(v) => toggleHookServer(provider.id, v)}
                       />
                     </label>
@@ -346,7 +324,7 @@ export function RemoteOrchestratorSettingsView({ fingerprint, hostName, connecte
       ) : (
         <SettingsSection title="Agent app defaults">
           <SettingsBlock>
-            <p role="status" className={settingsHelp}>Reconnect to {hostName} to read its agent app defaults.</p>
+            <Status>Reconnect to {hostName} to read its agent app defaults.</Status>
           </SettingsBlock>
         </SettingsSection>
       )}
@@ -354,94 +332,40 @@ export function RemoteOrchestratorSettingsView({ fingerprint, hostName, connecte
       <SettingsSection title="Local only settings">
         <SettingsField label="Sleep idle chat agents after" help={remoteControlReason('app.orchestrators.chat-idle-timeout', hostName)} disabled />
       </SettingsSection>
-    </SettingsPage>
+    </CatalogPage>
   );
 }
 
-export function RemoteDisplaySettingsView({ fingerprint, hostName, connected, generation }: RemotePageProps) {
-  const controller = useRemoteAppSettings(fingerprint, hostName, connected, generation);
-  const [themeData, setThemeData] = useState<RemoteThemeResponse | null>(null);
-  const [loadingTheme, setLoadingTheme] = useState(false);
-  const [savingTheme, setSavingTheme] = useState(false);
-  const [themeError, setThemeError] = useState<string | null>(null);
-  const themeAttemptRef = useRef(0);
-
-  const loadTheme = useCallback(async () => {
-    if (!connected) return;
-    const attempt = ++themeAttemptRef.current;
-    setLoadingTheme(true);
-    setThemeError(null);
-    try {
-      const data = await window.clubhouse.annexClient.appGetTheme(fingerprint);
-      if (attempt !== themeAttemptRef.current) return;
-      setThemeData(data);
-    } catch {
-      if (attempt !== themeAttemptRef.current) return;
-      setThemeError(`Could not read theme settings on ${hostName}.`);
-    } finally {
-      if (attempt === themeAttemptRef.current) setLoadingTheme(false);
-    }
-  }, [fingerprint, hostName, connected]);
-
-  useEffect(() => {
-    themeAttemptRef.current++;
-    setThemeData(null);
-    setThemeError(null);
-    if (connected) void loadTheme();
-    return () => { themeAttemptRef.current++; };
-  }, [fingerprint, connected, generation, loadTheme]);
-
-  const saveTheme = async (themeId: string) => {
-    if (!themeData || !connected || savingTheme) return;
-    setSavingTheme(true);
-    setThemeError(null);
-    try {
-      const updated = await window.clubhouse.annexClient.appSaveTheme(fingerprint, {
-        expectedRevision: themeData.revision,
-        themeId,
-      });
-      setThemeData(updated);
-    } catch {
-      setThemeError(`Could not save theme on ${hostName}. Refresh and try again.`);
-    } finally {
-      setSavingTheme(false);
-    }
-  };
-
-  const busy = controller.busy || loadingTheme || savingTheme;
+export function RemoteDisplaySettingsView(page: RemotePageProps) {
+  const { fingerprint, hostName, connected } = page;
+  const controller = useHostSettings(page);
+  const theme = useRemoteRead(page, () => window.clubhouse.annexClient.appGetTheme(fingerprint), `Could not read theme settings on ${hostName}.`);
+  const saveTheme = (themeId: string) => theme.save(
+    (now) => window.clubhouse.annexClient.appSaveTheme(fingerprint, { expectedRevision: now.revision, themeId }),
+    `Could not save theme on ${hostName}. Refresh and try again.`,
+  );
 
   return (
-    <SettingsPage
+    <CatalogPage
+      page={page}
+      controller={controller}
+      reads={[theme]}
       title="Display & UI"
       description="Layout and theme rendering preferences."
-      actions={(
-        <Button
-          kind="ghost"
-          disabled={!connected || busy}
-          onClick={() => {
-            controller.reload();
-            void loadTheme();
-          }}
-        >
-          Refresh
-        </Button>
-      )}
       testId="remote-display-settings"
     >
-      <RemoteAppSettingsStatus hostName={hostName} connected={connected} controller={controller} />
-
       <div className="mt-[22px]">
-        {themeError && <p role="alert" className={`${settingsError} mb-3`}>{themeError}</p>}
-        {themeData && (
+        {theme.error && <p role="alert" className={`${settingsError} mb-3`}>{theme.error}</p>}
+        {theme.value && (
           <SettingsField label="Theme" help={`Color theme on ${hostName}.`}>
             <select
               aria-label="Theme"
-              value={themeData.settings.themeId}
-              disabled={!connected || savingTheme}
+              value={theme.value.settings.themeId}
+              disabled={!connected || theme.saving}
               onChange={(e) => void saveTheme(e.target.value)}
               className={`${settingsInput} cursor-pointer`}
             >
-              {themeData.availableThemes.map((t) => (
+              {theme.value.availableThemes.map((t) => (
                 <option key={t.id} value={t.id}>
                   {t.name}{t.source === 'plugin' ? ' (plugin)' : ''}
                 </option>
@@ -449,58 +373,53 @@ export function RemoteDisplaySettingsView({ fingerprint, hostName, connected, ge
             </select>
           </SettingsField>
         )}
-        <RemoteCatalogField settingKey="experimental.newChrome" hostName={hostName} controller={controller} connected={connected} />
-        <RemoteCatalogField settingKey="experimental.themeGradients" labelOverride="Theme gradients & fonts" hostName={hostName} controller={controller} connected={connected} />
-        <RemoteCatalogField settingKey="app.restart" hostName={hostName} controller={controller} connected={connected} />
+        <CatalogFields page={page} controller={controller} keys={['experimental.newChrome', ['experimental.themeGradients', 'Theme gradients & fonts'], 'app.restart']} />
       </div>
 
       <SettingsSection title="Local only settings">
         <SettingsField label="Idle projects" help={remoteControlReason('app.display.idle-projects', hostName)} disabled />
         <SettingsField label="Project and agent order" help={remoteControlReason('app.display.sidebar-order', hostName)} disabled />
       </SettingsSection>
-    </SettingsPage>
+    </CatalogPage>
   );
 }
 
-export function RemoteAnnexSettingsView({ fingerprint, hostName, connected, generation }: RemotePageProps) {
-  const controller = useRemoteAppSettings(fingerprint, hostName, connected, generation);
+export function RemoteAnnexSettingsView(page: RemotePageProps) {
+  const { fingerprint, hostName, connected } = page;
+  const controller = useHostSettings(page);
   const lifetime = useRemoteHumanLifetime(fingerprint);
+  const runtime = controller.settings?.annexRuntime;
 
   return (
-    <SettingsPage
+    <CatalogPage
+      page={page}
+      controller={controller}
       title="Annex Network"
       description="Network switches, computer identity and pairing recovery."
-      actions={<Button kind="ghost" disabled={!connected || controller.busy} onClick={controller.reload}>Refresh</Button>}
       testId="remote-annex-settings"
     >
-      <RemoteAppSettingsStatus hostName={hostName} connected={connected} controller={controller} />
-
       <SettingsSection title="Network">
-        <RemoteCatalogField settingKey="annex.on" hostName={hostName} controller={controller} connected={connected} />
-        <RemoteCatalogField settingKey="annex.loopbackOnly" hostName={hostName} controller={controller} connected={connected} />
-        <RemoteCatalogField settingKey="annex.acceptHandoffs" hostName={hostName} controller={controller} connected={connected} />
-        {controller.settings?.annexRuntime && (
+        <CatalogFields page={page} controller={controller} keys={['annex.on', 'annex.loopbackOnly', 'annex.acceptHandoffs']} />
+        {runtime && (
           <SettingsField
             label="Effective listener scope"
             help={
-              controller.settings.annexRuntime.processRestricted
+              runtime.processRestricted
                 ? 'The host process restricts its listening scope.'
-                : controller.settings.annexRuntime.serverListening === false
+                : runtime.serverListening === false
                   ? 'The secure server is not listening.'
                   : undefined
             }
           >
             <span className="text-xs text-ctp-subtext1 font-mono">
-              {controller.settings.annexRuntime.effectiveScope.replace(/_/g, ' ')}
+              {runtime.effectiveScope.replace(/_/g, ' ')}
             </span>
           </SettingsField>
         )}
       </SettingsSection>
 
       <SettingsSection title="Identity">
-        <RemoteCatalogField settingKey="annex.alias" hostName={hostName} controller={controller} connected={connected} />
-        <RemoteCatalogField settingKey="annex.color" hostName={hostName} controller={controller} connected={connected} />
-        <RemoteCatalogField settingKey="annex.reachableAs" hostName={hostName} controller={controller} connected={connected} />
+        <CatalogFields page={page} controller={controller} keys={['annex.alias', 'annex.color', 'annex.reachableAs']} />
       </SettingsSection>
 
       <SettingsSection title="Help another device pair">
@@ -508,7 +427,7 @@ export function RemoteAnnexSettingsView({ fingerprint, hostName, connected, gene
           {connected ? (
             <Recovery key={`${fingerprint}:${lifetime}`} host={fingerprint} name={hostName} />
           ) : (
-            <p role="status" className={settingsHelp}>Reconnect to {hostName} before requesting a pairing code.</p>
+            <Status>Reconnect to {hostName} before requesting a pairing code.</Status>
           )}
         </SettingsBlock>
       </SettingsSection>
@@ -522,9 +441,9 @@ export function RemoteAnnexSettingsView({ fingerprint, hostName, connected, gene
       </SettingsSection>
 
       <SettingsSection title="Reset">
-        <RemoteCatalogField settingKey="annex.reset" hostName={hostName} controller={controller} connected={connected} />
+        <CatalogFields page={page} controller={controller} keys={['annex.reset']} />
       </SettingsSection>
-    </SettingsPage>
+    </CatalogPage>
   );
 }
 
@@ -558,7 +477,7 @@ export function RemoteTemplatesSettingsView({ fingerprint, hostName, connected, 
         {connected ? (
           <ManagedTemplatesField key={`${fingerprint}:${generation}:${lifetime}`} host={fingerprint} name={hostName} />
         ) : (
-          <p role="status" className={settingsHelp}>Reconnect to {hostName} to manage its templates.</p>
+          <Status>Reconnect to {hostName} to manage its templates.</Status>
         )}
       </SettingsBlock>
       <SettingsSection title="Deleting templates">
@@ -578,74 +497,45 @@ const PART_TITLES: Record<Exclude<ManagedLibraryKind, 'template'>, { title: stri
   mcp: { title: 'MCP servers', description: 'Recorded MCP server metadata from this computer.' },
 };
 
-export function RemoteManagedPartLibraryView({
-  kind,
-  fingerprint,
-  hostName,
-  connected,
-}: RemotePageProps & { kind: Exclude<ManagedLibraryKind, 'template'> }) {
+export function RemoteManagedPartLibraryView({ kind, ...page }: RemotePageProps & { kind: Exclude<ManagedLibraryKind, 'template'> }) {
+  const { fingerprint, hostName, connected } = page;
   const [query, setQuery] = useState<ManagedLibraryQuery>({ kind });
-  const [attempt, reload] = useState(0);
-  const [snapshot, setSnapshot] = useState<ManagedLibraryPage | null>(null);
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    setQuery({ kind });
-  }, [kind, fingerprint]);
-
-  useEffect(() => {
-    let current = true;
-    setSnapshot(null);
-    setFailed(false);
-    if (!connected) return () => { current = false; };
-    void window.clubhouse.annexClient.getManagedLibrary(fingerprint, query).then(
-      (value) => {
-        if (!current) return;
-        if (isManagedLibraryPage(value)
-          && (value.state === 'unavailable'
-            || (value.kind === query.kind && value.offset === (query.offset ?? 0)
-              && (query.selection === undefined || value.selection === query.selection)))) {
-          setSnapshot(value);
-        } else {
-          setFailed(true);
-        }
-      },
-      () => { if (current) setFailed(true); },
-    );
-    return () => { current = false; };
-  }, [fingerprint, query, attempt, connected]);
-
-  const page = snapshot?.state === 'recorded'
-    && (snapshot.kind !== query.kind || snapshot.offset !== (query.offset ?? 0)
-      || (query.selection !== undefined && snapshot.selection !== query.selection))
-    ? null
-    : snapshot;
-  const meta = PART_TITLES[kind];
+  const library = useRemoteRead(page, () => answerOf(
+    window.clubhouse.annexClient.getManagedLibrary(fingerprint, query),
+    (value): value is ManagedLibraryPage => isManagedLibraryPage(value)
+      && (value.state === 'unavailable'
+        || (value.kind === query.kind && value.offset === (query.offset ?? 0)
+          && (query.selection === undefined || value.selection === query.selection))),
+  ), `Could not read the library on ${hostName}. It may be offline or need a newer Clubhouse.`, JSON.stringify(query));
+  const shown = lastAnswer(library);
+  const refresh = () => {
+    if (query.offset === undefined) void library.reload();
+    else setQuery({ kind });
+  };
 
   return (
     <SettingsPage
-      title={meta.title}
-      description={meta.description}
-      actions={<Button kind="ghost" disabled={!connected} onClick={() => { setQuery({ kind }); reload((n) => n + 1); }}>Refresh</Button>}
+      {...PART_TITLES[kind]}
+      actions={<Button kind="ghost" disabled={!connected} onClick={refresh}>Refresh</Button>}
       testId={`remote-managed-${kind}-settings`}
     >
       <SettingsSection title="Recorded library entries">
         <SettingsBlock>
-          {!connected && <p role="status" className={settingsHelp}>Reconnect to {hostName} to read its library.</p>}
-          {connected && !page && !failed && <p role="status" className={settingsHelp}>Reading library from {hostName}…</p>}
-          {failed && <p role="status" className={settingsHelp}>Could not read the library on {hostName}. It may be offline or need a newer Clubhouse.</p>}
-          {page?.state === 'unavailable' && (
-            <p role="status" className={settingsHelp}>Library metadata on {hostName} is unavailable ({page.reason}). Reload to try again.</p>
+          {!connected && <Status>Reconnect to {hostName} to read its library.</Status>}
+          {connected && !shown && !library.error && <Status>Reading library from {hostName}…</Status>}
+          {library.error && <Status>{library.error}</Status>}
+          {shown?.state === 'unavailable' && (
+            <Status>Library metadata on {hostName} is unavailable ({shown.reason}). Reload to try again.</Status>
           )}
-          {page?.state === 'recorded' && (
+          {shown?.state === 'recorded' && (
             <div className="space-y-3">
               <p className={settingsHelp}>
-                {page.total === 0
+                {shown.total === 0
                   ? 'No recorded entries in this category.'
-                  : `Showing entries ${page.offset + 1} to ${page.offset + page.rows.length} of ${page.total}.`}
+                  : `Showing entries ${shown.offset + 1} to ${shown.offset + shown.rows.length} of ${shown.total}.`}
               </p>
               <ul className="divide-y divide-surface-0">
-                {page.rows.map((row) => (
+                {shown.rows.map((row) => (
                   <li key={row.id} className="py-2 text-xs break-words">
                     <div className="text-[13px] text-ctp-text">{row.name}</div>
                     <div className={settingsHelp}>
@@ -655,19 +545,19 @@ export function RemoteManagedPartLibraryView({
                   </li>
                 ))}
               </ul>
-              {(page.offset > 0 || page.next !== null) && (
+              {(shown.offset > 0 || shown.next !== null) && (
                 <div className="flex items-center gap-2">
                   <Button
                     kind="ghost"
-                    disabled={page.offset === 0}
-                    onClick={() => setQuery({ kind: page.kind, offset: page.offset - MANAGED_LIBRARY_LIMITS.pageSize, selection: page.selection })}
+                    disabled={shown.offset === 0}
+                    onClick={() => setQuery({ kind, offset: shown.offset - MANAGED_LIBRARY_LIMITS.pageSize, selection: shown.selection })}
                   >
                     Previous page
                   </Button>
                   <Button
                     kind="ghost"
-                    disabled={page.next === null}
-                    onClick={() => { if (page.next !== null) setQuery({ kind: page.kind, offset: page.next, selection: page.selection }); }}
+                    disabled={shown.next === null}
+                    onClick={() => { if (shown.next !== null) setQuery({ kind, offset: shown.next, selection: shown.selection }); }}
                   >
                     Next page
                   </Button>
@@ -697,48 +587,35 @@ function describePreference(pref: EditorTextPreference | ClipboardPreference): s
   return 'Unavailable';
 }
 
-function useOtherAppPreferences(fingerprint: string, connected: boolean) {
-  const [value, setValue] = useState<OtherAppPreferences | null>(null);
-  const [failed, setFailed] = useState(false);
-  const [attempt, reload] = useState(0);
+/** Only what the last read answered: nothing is shown while it is read again or after that failed. */
+const lastAnswer = <T,>(read: RemoteRead<T>): T | null => (read.loading || read.error ? null : read.value);
 
-  useEffect(() => {
-    let current = true;
-    setValue(null);
-    setFailed(false);
-    if (!connected) return () => { current = false; };
-    void window.clubhouse.annexClient.getOtherAppPreferences(fingerprint).then(
-      (answer) => {
-        if (!current) return;
-        if (isOtherAppPreferences(answer)) setValue(answer);
-        else setFailed(true);
-      },
-      () => { if (current) setFailed(true); },
-    );
-    return () => { current = false; };
-  }, [fingerprint, connected, attempt]);
-
-  return { value, failed, reload: () => reload((n) => n + 1) };
+function useOtherAppPreferences(page: RemotePageProps, failed: string) {
+  const read = useRemoteRead(page, () => answerOf<OtherAppPreferences>(
+    window.clubhouse.annexClient.getOtherAppPreferences(page.fingerprint), isOtherAppPreferences,
+  ), failed);
+  return { ...read, value: lastAnswer(read) };
 }
 
-export function RemoteEditorSettingsView({ fingerprint, hostName, connected }: RemotePageProps) {
-  const { value, failed, reload } = useOtherAppPreferences(fingerprint, connected);
+export function RemoteEditorSettingsView(page: RemotePageProps) {
+  const { hostName, connected } = page;
+  const { value, error, loading, reload } = useOtherAppPreferences(page, `Could not read editor preferences on ${hostName}. It may be offline or need a newer Clubhouse.`);
 
   return (
     <SettingsPage
       title="External editor"
       description="Read-only external editor preferences from this computer."
-      actions={<Button kind="ghost" disabled={!connected} onClick={reload}>Refresh</Button>}
+      actions={<Button kind="ghost" disabled={!connected} onClick={() => void reload()}>Refresh</Button>}
       testId="remote-editor-settings"
     >
       {!connected && <p role="status" className={`${settingsHelp} mt-3`}>Reconnect to {hostName} to read its editor preferences.</p>}
-      {connected && !value && !failed && <p role="status" className={`${settingsHelp} mt-3`}>Reading editor preferences from {hostName}…</p>}
-      {failed && <p role="status" className={`${settingsHelp} mt-3`}>Could not read editor preferences on {hostName}. It may be offline or need a newer Clubhouse.</p>}
+      {loading && <p role="status" className={`${settingsHelp} mt-3`}>Reading editor preferences from {hostName}…</p>}
+      {error && <p role="status" className={`${settingsHelp} mt-3`}>{error}</p>}
 
       <SettingsSection title="Editor">
         {value?.editor.state === 'unavailable' ? (
           <SettingsBlock>
-            <p role="status" className={settingsHelp}>Editor preferences on {hostName} are unavailable ({value.editor.reason}).</p>
+            <Status>Editor preferences on {hostName} are unavailable ({value.editor.reason}).</Status>
           </SettingsBlock>
         ) : value ? (
           <>
@@ -765,40 +642,26 @@ export function RemoteEditorSettingsView({ fingerprint, hostName, connected }: R
   );
 }
 
-export function RemoteKeyboardShortcutsSettingsView({ fingerprint, hostName, connected }: RemotePageProps) {
-  const { value, failed, reload } = useOtherAppPreferences(fingerprint, connected);
+export function RemoteKeyboardShortcutsSettingsView(page: RemotePageProps) {
+  const { hostName, connected } = page;
+  const { value, error, loading, reload } = useOtherAppPreferences(page, `Could not read clipboard preference on ${hostName}.`);
+  const clipboard = value?.clipboard;
+  const status = !connected ? `Reconnect to ${hostName} to read its clipboard preference.`
+    : loading ? `Reading clipboard preference from ${hostName}…`
+      : error ?? (clipboard?.state === 'unavailable' ? `Clipboard preference on ${hostName} is unavailable (${clipboard.reason}).` : null);
 
   return (
     <SettingsPage
       title="Keyboard shortcuts"
       description="Keyboard bindings and clipboard compatibility."
-      actions={<Button kind="ghost" disabled={!connected} onClick={reload}>Refresh</Button>}
+      actions={<Button kind="ghost" disabled={!connected} onClick={() => void reload()}>Refresh</Button>}
       testId="remote-keyboard-shortcuts-settings"
     >
       <SettingsSection title="Clipboard">
-        {!connected && (
-          <SettingsBlock>
-            <p role="status" className={settingsHelp}>Reconnect to {hostName} to read its clipboard preference.</p>
-          </SettingsBlock>
-        )}
-        {connected && !value && !failed && (
-          <SettingsBlock>
-            <p role="status" className={settingsHelp}>Reading clipboard preference from {hostName}…</p>
-          </SettingsBlock>
-        )}
-        {failed && (
-          <SettingsBlock>
-            <p role="status" className={settingsHelp}>Could not read clipboard preference on {hostName}.</p>
-          </SettingsBlock>
-        )}
-        {value?.clipboard.state === 'unavailable' && (
-          <SettingsBlock>
-            <p role="status" className={settingsHelp}>Clipboard preference on {hostName} is unavailable ({value.clipboard.reason}).</p>
-          </SettingsBlock>
-        )}
-        {value?.clipboard.state === 'recorded' && (
+        {status && <SettingsBlock><Status>{status}</Status></SettingsBlock>}
+        {clipboard?.state === 'recorded' && (
           <SettingsField label="Clipboard compatibility" help={remoteControlReason('app.keyboard-shortcuts.clipboard-compat', hostName)}>
-            <span className="text-xs text-ctp-subtext1">{describePreference(value.clipboard.clipboardCompat)}</span>
+            <span className="text-xs text-ctp-subtext1">{describePreference(clipboard.clipboardCompat)}</span>
           </SettingsField>
         )}
       </SettingsSection>
@@ -826,7 +689,7 @@ export function RemoteNotificationsSettingsView({ fingerprint, hostName, connect
       ) : (
         <SettingsSection title="Notification preferences">
           <SettingsBlock>
-            <p role="status" className={settingsHelp}>Reconnect to {hostName} to read its notification preferences.</p>
+            <Status>Reconnect to {hostName} to read its notification preferences.</Status>
           </SettingsBlock>
         </SettingsSection>
       )}
@@ -896,248 +759,71 @@ function describeLogRetention(tier: LogRetention): string {
   return `${retentionDays} days, up to ${Math.round(maxTotalBytes / (1024 * 1024))} MB`;
 }
 
-interface PendingRemoteTelemetryConfirm {
-  needs: TelemetryConfirmation[];
-  host?: string;
-  hosts?: string[];
-  panel: 'azure' | 'otlp';
-  retry: (ack: RemoteTelemetrySaveAcknowledgements) => Promise<RemoteTelemetryEnableResult>;
-  onSuccess: () => void;
-}
+type TelemetryPanel = 'azure' | 'otlp';
+type TelemetryChange = (...ack: [] | [RemoteTelemetrySaveAcknowledgements]) => Promise<RemoteTelemetryEnableResult>;
 
-export function RemoteLoggingSettingsView({ fingerprint, hostName, connected, generation }: RemotePageProps) {
-  const controller = useRemoteAppSettings(fingerprint, hostName, connected, generation);
-  const [loggingData, setLoggingData] = useState<RemoteLoggingSettingsResponse | null>(null);
-  const [namespaces, setNamespaces] = useState<string[]>([]);
-  const [loadingLogging, setLoadingLogging] = useState(false);
-  const [savingLogging, setSavingLogging] = useState(false);
-  const [loggingError, setLoggingError] = useState<string | null>(null);
-  const loggingAttemptRef = useRef(0);
+const TELEMETRY_PANELS: Record<TelemetryPanel, { label: string; saved: string }> = {
+  azure: { label: 'Azure Application Insights', saved: 'Connection string saved' },
+  otlp: { label: 'OpenTelemetry (OTLP)', saved: 'OTLP destination saved' },
+};
 
-  const [telemetryStatus, setTelemetryStatus] = useState<RemoteTelemetryStatus | null>(null);
-  const [loadingTelemetry, setLoadingTelemetry] = useState(false);
-  const [savingTelemetry, setSavingTelemetry] = useState(false);
-  const [telemetryError, setTelemetryError] = useState<{ panel: 'azure' | 'otlp'; message: string } | null>(null);
-  const [telemetryConfirm, setTelemetryConfirm] = useState<PendingRemoteTelemetryConfirm | null>(null);
-  const [azureConnectionString, setAzureConnectionString] = useState('');
-  const [replacingAzure, setReplacingAzure] = useState(false);
-  const [otlpEndpoint, setOtlpEndpoint] = useState('');
-  const [otlpHeaders, setOtlpHeaders] = useState<Array<{ name: string; value: string }>>([]);
-  const [replacingOtlp, setReplacingOtlp] = useState(false);
-  const telemetryAttemptRef = useRef(0);
-  const telemetryMutationAttemptRef = useRef(0);
+/** Where the computer sends telemetry. Stored credentials are never shown, only replaced or cleared. */
+function RemoteTelemetryExport({ page, controller, telemetry }: {
+  page: RemotePageProps;
+  controller: Controller;
+  telemetry: RemoteRead<RemoteTelemetryStatus | null>;
+}) {
+  const { fingerprint, hostName, connected, generation } = page;
+  const status = connected ? telemetry.value : null;
+  const [failure, setFailure] = useState<{ panel: TelemetryPanel; message: string } | null>(null);
+  const [confirm, setConfirm] = useState<{ needs: TelemetryConfirmation[]; host?: string; retry: (ack: RemoteTelemetrySaveAcknowledgements) => void } | null>(null);
+  const [replacing, setReplacing] = useState({ azure: false, otlp: false });
+  const [connectionString, setConnectionString] = useState('');
+  const [endpoint, setEndpoint] = useState('');
+  const [headers, setHeaders] = useState<Array<{ name: string; value: string }>>([]);
+  const locked = !connected || telemetry.saving;
 
-  const loadLogging = useCallback(async () => {
-    if (!connected) return;
-    const attempt = ++loggingAttemptRef.current;
-    setLoadingLogging(true);
-    setLoggingError(null);
-    try {
-      const [settingsRes, nsRes] = await Promise.all([
-        window.clubhouse.annexClient.appGetLoggingSettings(fingerprint),
-        window.clubhouse.annexClient.appGetLoggingNamespaces(fingerprint),
-      ]);
-      if (attempt !== loggingAttemptRef.current) return;
-      setLoggingData(settingsRes);
-      setNamespaces(Array.isArray(nsRes?.namespaces) ? nsRes.namespaces : []);
-    } catch {
-      if (attempt !== loggingAttemptRef.current) return;
-      setLoggingError(`Could not read logging settings on ${hostName}.`);
-    } finally {
-      if (attempt === loggingAttemptRef.current) setLoadingLogging(false);
-    }
-  }, [fingerprint, hostName, connected]);
-
-  const loadTelemetry = useCallback(async () => {
-    if (!connected) return;
-    const attempt = ++telemetryAttemptRef.current;
-    setLoadingTelemetry(true);
-    try {
-      const status = await window.clubhouse.annexClient.appGetTelemetryStatus(fingerprint);
-      if (attempt !== telemetryAttemptRef.current) return;
-      setTelemetryStatus(status);
-    } catch {
-      if (attempt !== telemetryAttemptRef.current) return;
-      setTelemetryStatus(null);
-    } finally {
-      if (attempt === telemetryAttemptRef.current) setLoadingTelemetry(false);
-    }
-  }, [fingerprint, connected]);
-
-  useEffect(() => {
-    loggingAttemptRef.current++;
-    telemetryAttemptRef.current++;
-    telemetryMutationAttemptRef.current++;
-    setLoggingData(null);
-    setNamespaces([]);
-    setLoggingError(null);
-    setTelemetryStatus(null);
-    setSavingTelemetry(false);
-    setTelemetryError(null);
-    setTelemetryConfirm(null);
-    setAzureConnectionString('');
-    setReplacingAzure(false);
-    setOtlpEndpoint('');
-    setOtlpHeaders([]);
-    setReplacingOtlp(false);
-    if (connected) {
-      void loadLogging();
-      void loadTelemetry();
-    }
-    return () => {
-      loggingAttemptRef.current++;
-      telemetryAttemptRef.current++;
-      telemetryMutationAttemptRef.current++;
-    };
-  }, [fingerprint, connected, generation, loadLogging, loadTelemetry]);
-
-  // Refresh telemetry presence/enabled status after catalog toggle changes (e.g. turning Azure/OTLP on).
-  const settingsRevision = controller.settings?.revision;
-  useEffect(() => {
-    if (connected && settingsRevision) void loadTelemetry();
-  }, [connected, settingsRevision, loadTelemetry]);
-
-  const applyLoggingPatch = async (patch: Omit<RemoteLoggingSettingsPatch, 'expectedRevision'>) => {
-    if (!loggingData || !connected || savingLogging) return;
-    setSavingLogging(true);
-    setLoggingError(null);
-    try {
-      const updated = await window.clubhouse.annexClient.appSaveLoggingSettings(fingerprint, {
-        expectedRevision: loggingData.revision,
-        ...patch,
-      });
-      setLoggingData(updated);
-    } catch {
-      setLoggingError(`Could not save logging settings on ${hostName}. Refresh and try again.`);
-    } finally {
-      setSavingLogging(false);
-    }
+  const stopEditing = (panel: TelemetryPanel) => {
+    if (panel === 'azure') setConnectionString('');
+    else { setEndpoint(''); setHeaders([]); }
+    setReplacing((now) => ({ ...now, [panel]: false }));
   };
-
-  const runTelemetryMutation = async (
-    panel: 'azure' | 'otlp',
-    run: (ack?: RemoteTelemetrySaveAcknowledgements) => Promise<RemoteTelemetryEnableResult>,
-    options: { hostForConfirm?: string; ack?: RemoteTelemetrySaveAcknowledgements; onSuccess: () => void },
-  ) => {
-    if (!connected || savingTelemetry) return;
-    const attempt = ++telemetryMutationAttemptRef.current;
-    setSavingTelemetry(true);
-    setTelemetryError(null);
-    try {
-      const result = await run(options.ack);
-      if (attempt !== telemetryMutationAttemptRef.current) return;
-      if (result.status) setTelemetryStatus(result.status);
-      if (result.ok) {
-        options.onSuccess();
-        controller.reload();
-        return;
+  const change = (panel: TelemetryPanel, run: TelemetryChange, host?: string, ...ack: Parameters<TelemetryChange>) => {
+    const failed = `Could not update telemetry settings on ${hostName}.`;
+    setFailure(null);
+    void telemetry.save(async (now) => {
+      try {
+        const result = await run(...ack);
+        if (result.ok) {
+          stopEditing(panel);
+          controller.reload();
+        } else if ('needs' in result) {
+          setConfirm({ needs: result.needs, host, retry: (given) => change(panel, run, host, given) });
+        } else {
+          setFailure({ panel, message: ('message' in result && result.message) || failed });
+        }
+        return result.status ?? now;
+      } catch {
+        // telemetry-exempt: shown to the user, without what was typed.
+        setFailure({ panel, message: failed });
+        return now;
       }
-      if ('needs' in result) {
-        setTelemetryConfirm({
-          needs: result.needs,
-          host: options.hostForConfirm,
-          hosts: options.hostForConfirm ? [options.hostForConfirm] : undefined,
-          panel,
-          retry: run,
-          onSuccess: options.onSuccess,
-        });
-        return;
-      }
-      const errMessage = 'message' in result && typeof result.message === 'string' && result.message
-        ? result.message
-        : `Could not update telemetry settings on ${hostName}.`;
-      setTelemetryError({ panel, message: errMessage });
-    } catch {
-      if (attempt !== telemetryMutationAttemptRef.current) return;
-      setTelemetryError({ panel, message: `Could not update telemetry settings on ${hostName}.` });
-    } finally {
-      if (attempt === telemetryMutationAttemptRef.current) setSavingTelemetry(false);
-    }
+    }, failed);
   };
-
-  const handleConfirmTelemetry = (ack: TelemetryAcknowledgements) => {
-    if (!telemetryConfirm) return;
-    const pending = telemetryConfirm;
-    setTelemetryConfirm(null);
-    const saveAck: RemoteTelemetrySaveAcknowledgements = {
-      ...(typeof ack.host === 'string' && ack.host.length > 0 ? { host: ack.host } : {}),
-      ...(ack.weakStorage === true ? { weakStorage: true } : {}),
-    };
-    void runTelemetryMutation(pending.panel, pending.retry, {
-      hostForConfirm: pending.host,
-      ack: saveAck,
-      onSuccess: pending.onSuccess,
-    });
+  const confirmed = (ack: TelemetryAcknowledgements) => {
+    setConfirm(null);
+    confirm?.retry({ ...(ack.host ? { host: ack.host } : {}), ...(ack.weakStorage === true ? { weakStorage: true } : {}) });
   };
+  const saveAzure = () => change('azure',
+    (...ack) => window.clubhouse.annexClient.appSaveTelemetryAzure(fingerprint, connectionString, ...ack), extractAzureConnectionStringHost(connectionString));
+  const saveOtlp = () => change('otlp',
+    (...ack) => window.clubhouse.annexClient.appSaveTelemetryOtlp(fingerprint, { endpoint, headers }, ...ack), extractOtlpEndpointHost(endpoint));
+  const clear = (panel: TelemetryPanel) => change(panel, () => (panel === 'azure'
+    ? window.clubhouse.annexClient.appClearTelemetryAzure(fingerprint)
+    : window.clubhouse.annexClient.appClearTelemetryOtlp(fingerprint)));
+  const setHeader = (index: number, part: Partial<{ name: string; value: string }>) => setHeaders(headers.map((h, i) => (i === index ? { ...h, ...part } : h)));
 
-  const saveRemoteAzure = () => {
-    const cs = azureConnectionString;
-    if (!cs.trim()) return;
-    const targetHost = extractAzureConnectionStringHost(cs);
-    void runTelemetryMutation(
-      'azure',
-      (ack) => (ack !== undefined
-        ? window.clubhouse.annexClient.appSaveTelemetryAzure(fingerprint, cs, ack)
-        : window.clubhouse.annexClient.appSaveTelemetryAzure(fingerprint, cs)),
-      {
-        hostForConfirm: targetHost,
-        onSuccess: () => {
-          setAzureConnectionString('');
-          setReplacingAzure(false);
-        },
-      },
-    );
-  };
-
-  const clearRemoteAzure = () => {
-    void runTelemetryMutation(
-      'azure',
-      () => window.clubhouse.annexClient.appClearTelemetryAzure(fingerprint),
-      {
-        onSuccess: () => {
-          setAzureConnectionString('');
-          setReplacingAzure(false);
-        },
-      },
-    );
-  };
-
-  const saveRemoteOtlp = () => {
-    const ep = otlpEndpoint;
-    if (!ep.trim()) return;
-    const headersPayload = otlpHeaders.map(({ name, value }) => ({ name, value }));
-    const targetHost = extractOtlpEndpointHost(ep);
-    void runTelemetryMutation(
-      'otlp',
-      (ack) => (ack !== undefined
-        ? window.clubhouse.annexClient.appSaveTelemetryOtlp(fingerprint, { endpoint: ep, headers: headersPayload }, ack)
-        : window.clubhouse.annexClient.appSaveTelemetryOtlp(fingerprint, { endpoint: ep, headers: headersPayload })),
-      {
-        hostForConfirm: targetHost,
-        onSuccess: () => {
-          setOtlpEndpoint('');
-          setOtlpHeaders([]);
-          setReplacingOtlp(false);
-        },
-      },
-    );
-  };
-
-  const clearRemoteOtlp = () => {
-    void runTelemetryMutation(
-      'otlp',
-      () => window.clubhouse.annexClient.appClearTelemetryOtlp(fingerprint),
-      {
-        onSuccess: () => {
-          setOtlpEndpoint('');
-          setOtlpHeaders([]);
-          setReplacingOtlp(false);
-        },
-      },
-    );
-  };
-
-  const remoteBackfillApi: TelemetryBackfillApi = {
+  const backfillApi: TelemetryBackfillApi = {
     backfillOffer: (dest) => window.clubhouse.annexClient.appGetTelemetryBackfillOffer(fingerprint, dest as TelemetryDestinationKind),
     backfillStatus: (dest) => window.clubhouse.annexClient.appGetTelemetryBackfillStatus(fingerprint, dest as TelemetryDestinationKind),
     backfillStart: (dest, range) => window.clubhouse.annexClient.appStartTelemetryBackfill(fingerprint, dest as TelemetryDestinationKind, range),
@@ -1145,261 +831,223 @@ export function RemoteLoggingSettingsView({ fingerprint, hostName, connected, ge
     backfillDismiss: (dest) => window.clubhouse.annexClient.appDismissTelemetryBackfill(fingerprint, dest as TelemetryDestinationKind),
   };
 
-  const azureDest = telemetryStatus?.destinations.find((d) => d.id === 'azure');
-  const otlpDest = telemetryStatus?.destinations.find((d) => d.id === 'otlp');
-  const azureCatalogOn = controller.settings?.catalog.find((r) => r.key === 'telemetry.azure.enabled')?.effective === true;
-  const otlpCatalogOn = controller.settings?.catalog.find((r) => r.key === 'telemetry.otlp.enabled')?.effective === true;
-  const azureOn = azureDest?.enabled === true || azureCatalogOn;
-  const otlpOn = otlpDest?.enabled === true || otlpCatalogOn;
-  const backfillScope = `${fingerprint}:${generation}`;
-
-  const busy = controller.busy || loadingLogging || savingLogging || loadingTelemetry || savingTelemetry;
+  /** One destination: its switch, old data to send, and what is saved or the form to save it. */
+  const destination = (panel: TelemetryPanel, form: ReactNode) => {
+    const key = `telemetry.${panel}.enabled` as const;
+    const known = status?.destinations.find((d) => d.id === panel);
+    const on = known?.enabled === true || controller.settings?.catalog.find((r) => r.key === key)?.effective === true;
+    return (
+      <>
+        <CatalogFields page={page} controller={controller} keys={[key]} />
+        {status && (
+          <div className="mb-4 space-y-2" data-testid={`remote-telemetry-${panel}-controls`}>
+            <TelemetryBackfillOffer
+              destinationId={panel}
+              label={known?.label ?? TELEMETRY_PANELS[panel].label}
+              on={on}
+              backfillApi={backfillApi}
+              computerName={hostName}
+              scopeKey={`${fingerprint}:${generation}`}
+            />
+            {panel === 'azure' && (
+              <label className="block text-xs text-ctp-overlay1" htmlFor="remote-telemetry-azure-cs">
+                Azure connection string
+              </label>
+            )}
+            {status[panel].configured && !replacing[panel] ? (
+              <div className="flex items-center gap-3">
+                <span className="text-xs text-ctp-subtext1" data-testid={`remote-telemetry-${panel}-saved`}>
+                  {TELEMETRY_PANELS[panel].saved}
+                </span>
+                <Button kind="ghost" disabled={locked} onClick={() => { setFailure(null); setReplacing({ ...replacing, [panel]: true }); }}>
+                  Replace
+                </Button>
+                <Button kind="ghost" disabled={locked} onClick={() => clear(panel)}>
+                  Clear
+                </Button>
+              </div>
+            ) : form}
+            {failure?.panel === panel && (
+              <p className={settingsError} role="alert" data-testid={`remote-telemetry-${panel}-error`}>{failure.message}</p>
+            )}
+          </div>
+        )}
+      </>
+    );
+  };
+  const cancel = (panel: TelemetryPanel) => replacing[panel] && (
+    <Button kind="ghost" disabled={telemetry.saving} onClick={() => { stopEditing(panel); setFailure(null); }}>
+      Cancel
+    </Button>
+  );
+  const secret = { type: 'password', autoComplete: 'off', spellCheck: false, className: `${settingsInput} w-full`, disabled: locked };
 
   return (
-    <SettingsPage
-      title="Logging"
-      description="Telemetry export switches, destination credentials, backfill, and local logging settings."
-      actions={(
-        <Button
-          kind="ghost"
-          disabled={!connected || busy}
-          onClick={() => {
-            controller.reload();
-            void loadLogging();
-            void loadTelemetry();
-          }}
-        >
-          Refresh
-        </Button>
-      )}
-      testId="remote-logging-settings"
-    >
-      <RemoteAppSettingsStatus hostName={hostName} connected={connected} controller={controller} />
-
+    <>
       <SettingsSection title="Telemetry export">
-        {telemetryStatus?.secureStorage === 'unavailable' && (
+        {status?.secureStorage === 'unavailable' && (
           <p className="text-xs text-ctp-warning mb-2" data-testid="remote-telemetry-storage-unavailable">
             Secure storage is not available on {hostName}, so a connection string or header values can&apos;t be saved.
           </p>
         )}
 
-        <RemoteCatalogField settingKey="telemetry.azure.enabled" hostName={hostName} controller={controller} connected={connected} />
-        {connected && telemetryStatus && (
-          <div className="mb-4 space-y-2" data-testid="remote-telemetry-azure-controls">
-            <TelemetryBackfillOffer
-              destinationId="azure"
-              label={azureDest?.label ?? 'Azure Application Insights'}
-              on={connected && azureOn}
-              backfillApi={remoteBackfillApi}
-              computerName={hostName}
-              scopeKey={backfillScope}
+        {destination('azure', (
+          <div className="flex gap-2">
+            <input
+              {...secret}
+              id="remote-telemetry-azure-cs"
+              aria-label="Azure connection string"
+              placeholder="InstrumentationKey=…;IngestionEndpoint=https://…"
+              value={connectionString}
+              onChange={(e) => setConnectionString(e.target.value)}
             />
-            <label className="block text-xs text-ctp-overlay1" htmlFor="remote-telemetry-azure-cs">
-              Azure connection string
-            </label>
-            {telemetryStatus.azure.configured && !replacingAzure ? (
-              <div className="flex items-center gap-3">
-                <span className="text-xs text-ctp-subtext1" data-testid="remote-telemetry-azure-saved">
-                  Connection string saved
-                </span>
-                <Button kind="ghost" disabled={!connected || savingTelemetry} onClick={() => { setTelemetryError(null); setReplacingAzure(true); }}>
-                  Replace
-                </Button>
-                <Button kind="ghost" disabled={!connected || savingTelemetry} onClick={clearRemoteAzure}>
-                  Clear
-                </Button>
-              </div>
-            ) : (
-              <div className="flex gap-2">
-                <input
-                  id="remote-telemetry-azure-cs"
-                  aria-label="Azure connection string"
-                  type="password"
-                  autoComplete="off"
-                  spellCheck={false}
-                  className={`${settingsInput} w-full`}
-                  placeholder="InstrumentationKey=…;IngestionEndpoint=https://…"
-                  value={azureConnectionString}
-                  disabled={!connected || savingTelemetry}
-                  onChange={(e) => setAzureConnectionString(e.target.value)}
-                />
-                <Button kind="ghost" disabled={!connected || savingTelemetry || !azureConnectionString.trim()} onClick={saveRemoteAzure}>
-                  Save
-                </Button>
-                {replacingAzure && (
-                  <Button
-                    kind="ghost"
-                    disabled={savingTelemetry}
-                    onClick={() => {
-                      setAzureConnectionString('');
-                      setReplacingAzure(false);
-                      setTelemetryError(null);
-                    }}
-                  >
-                    Cancel
-                  </Button>
-                )}
-              </div>
-            )}
-            {telemetryError?.panel === 'azure' && (
-              <p className={settingsError} role="alert" data-testid="remote-telemetry-azure-error">{telemetryError.message}</p>
-            )}
+            <Button kind="ghost" disabled={locked || !connectionString.trim()} onClick={saveAzure}>
+              Save
+            </Button>
+            {cancel('azure')}
           </div>
-        )}
+        ))}
 
-        <RemoteCatalogField settingKey="telemetry.otlp.enabled" hostName={hostName} controller={controller} connected={connected} />
-        {connected && telemetryStatus && (
-          <div className="mb-4 space-y-2" data-testid="remote-telemetry-otlp-controls">
-            <TelemetryBackfillOffer
-              destinationId="otlp"
-              label={otlpDest?.label ?? 'OpenTelemetry (OTLP)'}
-              on={connected && otlpOn}
-              backfillApi={remoteBackfillApi}
-              computerName={hostName}
-              scopeKey={backfillScope}
-            />
-            {telemetryStatus.otlp.configured && !replacingOtlp ? (
-              <div className="flex items-center gap-3">
-                <span className="text-xs text-ctp-subtext1" data-testid="remote-telemetry-otlp-saved">
-                  OTLP destination saved
-                </span>
-                <Button kind="ghost" disabled={!connected || savingTelemetry} onClick={() => { setTelemetryError(null); setReplacingOtlp(true); }}>
-                  Replace
-                </Button>
-                <Button kind="ghost" disabled={!connected || savingTelemetry} onClick={clearRemoteOtlp}>
-                  Clear
-                </Button>
-              </div>
-            ) : (
+        {destination('otlp', (
+          <div className="space-y-2">
+            <div>
+              <label className="block text-xs text-ctp-overlay1 mb-1" htmlFor="remote-telemetry-otlp-endpoint">
+                OTLP endpoint
+              </label>
+              <input
+                {...secret}
+                id="remote-telemetry-otlp-endpoint"
+                aria-label="OTLP endpoint"
+                placeholder="https://…"
+                value={endpoint}
+                onChange={(e) => setEndpoint(e.target.value)}
+              />
+              <p className="text-xs text-ctp-overlay1 mt-1">
+                HTTPS is required, except for a collector on {hostName}. Stored endpoints and headers are never re-displayed.
+              </p>
+            </div>
+            <div>
+              <div className="text-xs text-ctp-overlay1 mb-1">Headers</div>
               <div className="space-y-2">
-                <div>
-                  <label className="block text-xs text-ctp-overlay1 mb-1" htmlFor="remote-telemetry-otlp-endpoint">
-                    OTLP endpoint
-                  </label>
-                  <input
-                    id="remote-telemetry-otlp-endpoint"
-                    aria-label="OTLP endpoint"
-                    type="password"
-                    autoComplete="off"
-                    spellCheck={false}
-                    className={`${settingsInput} w-full`}
-                    placeholder="https://…"
-                    value={otlpEndpoint}
-                    disabled={!connected || savingTelemetry}
-                    onChange={(e) => setOtlpEndpoint(e.target.value)}
-                  />
-                  <p className="text-xs text-ctp-overlay1 mt-1">
-                    HTTPS is required, except for a collector on {hostName}. Stored endpoints and headers are never re-displayed.
-                  </p>
-                </div>
-                <div>
-                  <div className="text-xs text-ctp-overlay1 mb-1">Headers</div>
-                  <div className="space-y-2">
-                    {otlpHeaders.map((h, i) => (
-                      <div key={i} className="flex gap-2">
-                        <input
-                          aria-label={`OTLP header ${i + 1} name`}
-                          className={`${settingsInput} w-full`}
-                          placeholder="x-api-key"
-                          spellCheck={false}
-                          value={h.name}
-                          disabled={!connected || savingTelemetry}
-                          onChange={(e) => setOtlpHeaders(otlpHeaders.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))}
-                        />
-                        <input
-                          aria-label={`OTLP header ${i + 1} value`}
-                          type="password"
-                          autoComplete="off"
-                          className={`${settingsInput} w-full`}
-                          placeholder="value"
-                          value={h.value}
-                          disabled={!connected || savingTelemetry}
-                          onChange={(e) => setOtlpHeaders(otlpHeaders.map((x, j) => (j === i ? { ...x, value: e.target.value } : x)))}
-                        />
-                        <Button
-                          kind="ghost"
-                          aria-label={`Remove OTLP header ${i + 1}`}
-                          disabled={savingTelemetry}
-                          onClick={() => setOtlpHeaders(otlpHeaders.filter((_, j) => j !== i))}
-                        >
-                          Remove
-                        </Button>
-                      </div>
-                    ))}
+                {headers.map((h, i) => (
+                  <div key={i} className="flex gap-2">
+                    <input
+                      aria-label={`OTLP header ${i + 1} name`}
+                      className={secret.className}
+                      placeholder="x-api-key"
+                      spellCheck={false}
+                      value={h.name}
+                      disabled={locked}
+                      onChange={(e) => setHeader(i, { name: e.target.value })}
+                    />
+                    <input
+                      {...secret}
+                      aria-label={`OTLP header ${i + 1} value`}
+                      placeholder="value"
+                      value={h.value}
+                      onChange={(e) => setHeader(i, { value: e.target.value })}
+                    />
+                    <Button
+                      kind="ghost"
+                      aria-label={`Remove OTLP header ${i + 1}`}
+                      disabled={telemetry.saving}
+                      onClick={() => setHeaders(headers.filter((_, j) => j !== i))}
+                    >
+                      Remove
+                    </Button>
                   </div>
-                  {otlpHeaders.length < MAX_OTLP_HEADERS && (
-                    <Button
-                      kind="ghost"
-                      disabled={!connected || savingTelemetry}
-                      onClick={() => setOtlpHeaders([...otlpHeaders, { name: '', value: '' }])}
-                    >
-                      Add header
-                    </Button>
-                  )}
-                </div>
-                <div className="flex items-center gap-2">
-                  <Button kind="ghost" disabled={!connected || savingTelemetry || !otlpEndpoint.trim()} onClick={saveRemoteOtlp}>
-                    Save OTLP
-                  </Button>
-                  {replacingOtlp && (
-                    <Button
-                      kind="ghost"
-                      disabled={savingTelemetry}
-                      onClick={() => {
-                        setOtlpEndpoint('');
-                        setOtlpHeaders([]);
-                        setReplacingOtlp(false);
-                        setTelemetryError(null);
-                      }}
-                    >
-                      Cancel
-                    </Button>
-                  )}
-                </div>
+                ))}
               </div>
-            )}
-            {telemetryError?.panel === 'otlp' && (
-              <p className={settingsError} role="alert" data-testid="remote-telemetry-otlp-error">{telemetryError.message}</p>
-            )}
+              {headers.length < MAX_OTLP_HEADERS && (
+                <Button kind="ghost" disabled={locked} onClick={() => setHeaders([...headers, { name: '', value: '' }])}>
+                  Add header
+                </Button>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <Button kind="ghost" disabled={locked || !endpoint.trim()} onClick={saveOtlp}>
+                Save OTLP
+              </Button>
+              {cancel('otlp')}
+            </div>
           </div>
-        )}
+        ))}
 
-        <RemoteCatalogField settingKey="telemetry.framebriar.enabled" hostName={hostName} controller={controller} connected={connected} />
+        <CatalogFields page={page} controller={controller} keys={['telemetry.framebriar.enabled']} />
       </SettingsSection>
 
       <TelemetryConfirmDialog
-        confirm={telemetryConfirm}
+        confirm={confirm && { ...confirm, hosts: confirm.host ? [confirm.host] : undefined }}
         computerName={hostName}
-        busy={savingTelemetry}
-        onCancel={() => setTelemetryConfirm(null)}
-        onConfirm={handleConfirmTelemetry}
+        busy={telemetry.saving}
+        onCancel={() => setConfirm(null)}
+        onConfirm={confirmed}
       />
+    </>
+  );
+}
+
+export function RemoteLoggingSettingsView(page: RemotePageProps) {
+  const { fingerprint, hostName, connected, generation } = page;
+  const controller = useHostSettings(page);
+  const logging = useRemoteRead(page, async () => {
+    const [saved, known] = await Promise.all([
+      window.clubhouse.annexClient.appGetLoggingSettings(fingerprint),
+      window.clubhouse.annexClient.appGetLoggingNamespaces(fingerprint),
+    ]);
+    return { ...saved, known: Array.isArray(known?.namespaces) ? known.namespaces : [] };
+  }, `Could not read logging settings on ${hostName}.`);
+  // Without an answer there is nothing to show but the switches, so a failed read leaves nothing.
+  const telemetry = useRemoteRead<RemoteTelemetryStatus | null>(page,
+    () => window.clubhouse.annexClient.appGetTelemetryStatus(fingerprint).catch((): RemoteTelemetryStatus | null => null), '');
+
+  // Turning a destination on or off in the catalog changes the status too.
+  const settingsRevision = controller.settings?.revision;
+  useEffect(() => {
+    if (settingsRevision) void telemetry.reload();
+  }, [settingsRevision]);
+
+  const apply = (patch: Omit<RemoteLoggingSettingsPatch, 'expectedRevision'>) => {
+    void logging.save(async (now) => ({
+      ...await window.clubhouse.annexClient.appSaveLoggingSettings(fingerprint, { expectedRevision: now.revision, ...patch }),
+      known: now.known,
+    }), `Could not save logging settings on ${hostName}. Refresh and try again.`);
+  };
+  const settings = logging.value?.settings;
+  const locked = !connected || logging.saving;
+
+  return (
+    <CatalogPage
+      page={page}
+      controller={controller}
+      reads={[logging, telemetry]}
+      title="Logging"
+      description="Telemetry export switches, destination credentials, backfill, and local logging settings."
+      testId="remote-logging-settings"
+    >
+      {/* What was typed belongs to the connection it was typed for. */}
+      <RemoteTelemetryExport key={`${fingerprint}:${generation}:${connected}`} page={page} controller={controller} telemetry={telemetry} />
 
       <SettingsSection title="Local logging">
-        {!connected && <p role="status" className={settingsHelp}>Reconnect to {hostName} to read or change its logging settings.</p>}
-        {connected && loadingLogging && !loggingData && <p role="status" className={settingsHelp}>Reading logging settings from {hostName}…</p>}
-        {loggingError && <p role="alert" className={settingsError}>{loggingError}</p>}
+        {!connected && <Status>Reconnect to {hostName} to read or change its logging settings.</Status>}
+        {logging.loading && !settings && <Status>Reading logging settings from {hostName}…</Status>}
+        {logging.error && <p role="alert" className={settingsError}>{logging.error}</p>}
 
-        {loggingData && (
+        {settings && (
           <>
             <SettingsField
               label="Record locally"
               help={`Write the diagnostic log and local telemetry to the log folder on ${hostName}.`}
             >
-              <Toggle
-                aria-label="Record locally"
-                checked={loggingData.settings.enabled}
-                disabled={!connected || savingLogging}
-                onChange={(v) => void applyLoggingPatch({ enabled: v })}
-              />
+              <Toggle aria-label="Record locally" checked={settings.enabled} disabled={locked} onChange={(enabled) => apply({ enabled })} />
             </SettingsField>
 
-            <SettingsField label="Retention" help={describeLogRetention(loggingData.settings.retention)}>
+            <SettingsField label="Retention" help={describeLogRetention(settings.retention)}>
               <select
                 aria-label="Retention"
-                value={loggingData.settings.retention}
-                disabled={!connected || savingLogging || !loggingData.settings.enabled}
-                onChange={(e) => void applyLoggingPatch({ retention: e.target.value as LogRetention })}
+                value={settings.retention}
+                disabled={locked || !settings.enabled}
+                onChange={(e) => apply({ retention: e.target.value as LogRetention })}
                 className={`${settingsInput} cursor-pointer`}
               >
                 {VALID_LOG_RETENTIONS.map((tier) => (
@@ -1411,9 +1059,9 @@ export function RemoteLoggingSettingsView({ fingerprint, hostName, connected, ge
             <SettingsField label="Minimum level" help="Diagnostic lines below this level are not written.">
               <select
                 aria-label="Minimum level"
-                value={loggingData.settings.minLogLevel}
-                disabled={!connected || savingLogging || !loggingData.settings.enabled}
-                onChange={(e) => void applyLoggingPatch({ minLogLevel: e.target.value as LogLevel })}
+                value={settings.minLogLevel}
+                disabled={locked || !settings.enabled}
+                onChange={(e) => apply({ minLogLevel: e.target.value as LogLevel })}
                 className={`${settingsInput} font-mono cursor-pointer`}
               >
                 {VALID_LOG_LEVELS.map((level) => (
@@ -1422,15 +1070,15 @@ export function RemoteLoggingSettingsView({ fingerprint, hostName, connected, ge
               </select>
             </SettingsField>
 
-            {namespaces.length > 0 && (
+            {logging.value!.known.length > 0 && (
               <SettingsSection title="Namespaces" meta="Turn one off to stop writing its diagnostic lines.">
-                {namespaces.map((ns) => (
+                {logging.value!.known.map((ns) => (
                   <SettingsField key={ns} label={<span className="font-mono text-xs text-ctp-subtext1">{ns}</span>}>
                     <Toggle
                       aria-label={ns}
-                      checked={loggingData.settings.namespaces[ns] !== false}
-                      disabled={!connected || savingLogging || !loggingData.settings.enabled}
-                      onChange={(v) => void applyLoggingPatch({ namespaces: { [ns]: v } })}
+                      checked={settings.namespaces[ns] !== false}
+                      disabled={locked || !settings.enabled}
+                      onChange={(v) => apply({ namespaces: { [ns]: v } })}
                     />
                   </SettingsField>
                 ))}
@@ -1441,28 +1089,25 @@ export function RemoteLoggingSettingsView({ fingerprint, hostName, connected, ge
 
         <SettingsField label="Log folder" help={remoteControlReason('app.logging.log-folder', hostName)} disabled />
       </SettingsSection>
-    </SettingsPage>
+    </CatalogPage>
   );
 }
 
-export function RemoteExperimentalSettingsView({ fingerprint, hostName, connected, generation }: RemotePageProps) {
-  const controller = useRemoteAppSettings(fingerprint, hostName, connected, generation);
+export function RemoteExperimentalSettingsView(page: RemotePageProps) {
+  const controller = useHostSettings(page);
 
   return (
-    <SettingsPage
+    <CatalogPage
+      page={page}
+      controller={controller}
       title="Experimental"
       description="Preview features on this computer. Restart Clubhouse on that computer after changing flags."
-      actions={<Button kind="ghost" disabled={!connected || controller.busy} onClick={controller.reload}>Refresh</Button>}
       testId="remote-experimental-settings"
     >
-      <RemoteAppSettingsStatus hostName={hostName} connected={connected} controller={controller} />
-
       <div className="mt-[22px]">
-        <RemoteCatalogField settingKey="experimental.dispatcherDebug" hostName={hostName} controller={controller} connected={connected} />
-        <RemoteCatalogField settingKey="experimental.voiceGroupCalls" hostName={hostName} controller={controller} connected={connected} />
-        <RemoteCatalogField settingKey="app.restart" hostName={hostName} controller={controller} connected={connected} />
+        <CatalogFields page={page} controller={controller} keys={['experimental.dispatcherDebug', 'experimental.voiceGroupCalls', 'app.restart']} />
       </div>
-    </SettingsPage>
+    </CatalogPage>
   );
 }
 
@@ -1608,106 +1253,66 @@ function RemoteUsageSettingsContent({ fingerprint, hostName, connected, generati
   );
 }
 
-export function RemoteFeedbackSettingsView({ fingerprint, hostName, connected, generation }: RemotePageProps) {
-  const [status, setStatus] = useState<FeedbackStatus | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+/** Its message belongs to the connection it came over, so it starts anew with the next one. */
+export function RemoteFeedbackSettingsView(page: RemotePageProps) {
+  return <RemoteFeedbackSettings key={`${page.fingerprint}:${page.generation}:${page.connected}`} {...page} />;
+}
+
+function RemoteFeedbackSettings(page: RemotePageProps) {
+  const { fingerprint, hostName, connected } = page;
+  const feedback = useRemoteRead<FeedbackStatus>(page,
+    () => window.clubhouse.annexClient.appGetFeedbackStatus(fingerprint), `Could not read feedback status from ${hostName}.`);
+  const { value: status, error, loading, saving } = feedback;
   const [message, setMessage] = useState<string | null>(null);
-  const requestIdRef = useRef(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const load = useCallback(async () => {
-    const reqId = ++requestIdRef.current;
-    if (!connected) {
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    setError(null);
-    try {
-      const next = await window.clubhouse.annexClient.appGetFeedbackStatus(fingerprint);
-      if (requestIdRef.current !== reqId) return;
-      setStatus(next);
-    } catch {
-      // telemetry-exempt: shown to the user
-      if (requestIdRef.current !== reqId) return;
-      setError(`Could not read feedback status from ${hostName}.`);
-    } finally {
-      if (requestIdRef.current === reqId) setLoading(false);
-    }
-  }, [connected, fingerprint, hostName]);
-
-  useEffect(() => {
-    setStatus(null);
-    setBusy(false);
-    setError(null);
+  const change = (run: () => Promise<{ status: FeedbackStatus; message: string }>, failed: string) => {
+    if (!connected || saving) return;
     setMessage(null);
-    void load();
-  }, [load, generation]);
+    void feedback.save(async (now) => {
+      try {
+        const result = await run();
+        setMessage(result.message);
+        return result.status;
+      } catch {
+        // telemetry-exempt: shown to the user, without echoing the invitation.
+        setMessage(failed);
+        return now;
+      }
+    }, failed);
+  };
 
-  const connect = async (e: React.FormEvent) => {
+  const connect = (e: React.FormEvent) => {
     e.preventDefault();
     const input = inputRef.current;
     const invitation = input?.value.trim() ?? '';
     // Clear the field at once: the invitation is single-use and never kept in the UI.
     if (input) input.value = '';
-    if (!invitation || !connected || busy) return;
-    const reqId = ++requestIdRef.current;
-    setBusy(true);
-    setMessage(null);
-    setError(null);
-    try {
+    if (!invitation) return;
+    change(async () => {
       const result = await window.clubhouse.annexClient.appConnectFeedback(fingerprint, invitation);
-      if (requestIdRef.current !== reqId) return;
-      setStatus(result.status);
-      setMessage(result.connected ? `Connected on ${hostName}.` : connectFailedMessage(result.status.notice));
-    } catch {
-      // telemetry-exempt: shown to the user without echoing the invitation
-      if (requestIdRef.current !== reqId) return;
-      setMessage(`Couldn't connect on ${hostName}.`);
-    } finally {
-      if (requestIdRef.current === reqId) setBusy(false);
-    }
+      return { status: result.status, message: result.connected ? `Connected on ${hostName}.` : connectFailedMessage(result.status.notice) };
+    }, `Couldn't connect on ${hostName}.`);
   };
 
-  const disconnect = async () => {
-    if (!connected || busy) return;
-    const reqId = ++requestIdRef.current;
-    setBusy(true);
-    setMessage(null);
-    setError(null);
-    try {
-      const result = await window.clubhouse.annexClient.appDisconnectFeedback(fingerprint);
-      if (requestIdRef.current !== reqId) return;
-      setStatus(result.status);
-      if (!result.forgotten) {
-        setMessage(`Couldn't disconnect on ${hostName}. The saved access couldn't be removed from secure storage.`);
-      } else if (result.revoked === false) {
-        setMessage(`Disconnected on ${hostName}. The server couldn't be told; the access will lapse on its own.`);
-      } else {
-        setMessage(`Disconnected on ${hostName}.`);
-      }
-    } catch {
-      // telemetry-exempt: shown to the user
-      if (requestIdRef.current !== reqId) return;
-      setMessage(`Couldn't disconnect on ${hostName}.`);
-    } finally {
-      if (requestIdRef.current === reqId) setBusy(false);
-    }
-  };
+  const disconnect = () => change(async () => {
+    const result = await window.clubhouse.annexClient.appDisconnectFeedback(fingerprint);
+    return {
+      status: result.status,
+      message: !result.forgotten ? `Couldn't disconnect on ${hostName}. The saved access couldn't be removed from secure storage.`
+        : result.revoked === false ? `Disconnected on ${hostName}. The server couldn't be told; the access will lapse on its own.`
+          : `Disconnected on ${hostName}.`,
+    };
+  }, `Couldn't disconnect on ${hostName}.`);
 
+  const locked = !connected || saving;
   const storageUnavailable = status ? !status.storage.available : false;
   const noticeText = status?.notice ? FEEDBACK_NOTICE_TEXT[status.notice] : null;
   const waiting = status ? status.outbox.pending - status.outbox.heldForEnrollment : 0;
   const needsSend = status ? savedReportsNeedSend(status.notice) : false;
   const rejected = status?.notice === 'enrollment-response-rejected';
-  const expires = status?.expiresAt
-    ? (() => {
-      const t = Date.parse(status.expiresAt);
-      return Number.isFinite(t) ? new Date(t).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : null;
-    })()
-    : null;
+  const expires = formatDate(status?.expiresAt ?? null);
+  const disconnectButton = <Button onClick={disconnect} disabled={locked} kind="ghost">Disconnect</Button>;
 
   return (
     <SettingsPage
@@ -1715,13 +1320,13 @@ export function RemoteFeedbackSettingsView({ fingerprint, hostName, connected, g
       description={`Connect feedback, view status and manage held reports on ${hostName}. Screenshot capture stays on the computer where the window is shown.`}
       testId="remote-feedback-settings"
       actions={
-        <Button kind="ghost" disabled={!connected || loading || busy} onClick={() => void load()}>
+        <Button kind="ghost" disabled={locked || loading} onClick={() => void feedback.reload()}>
           Refresh
         </Button>
       }
     >
       {!connected && <p role="status" className={`${settingsHelp} mt-3`}>Reconnect to {hostName} to view its feedback status.</p>}
-      {connected && loading && !status && <p role="status" className={`${settingsHelp} mt-3`}>Reading feedback status from {hostName}…</p>}
+      {loading && !status && <p role="status" className={`${settingsHelp} mt-3`}>Reading feedback status from {hostName}…</p>}
       {error && <p role="alert" className={`${settingsError} mt-3`}>{error}</p>}
 
       {status && (
@@ -1742,16 +1347,10 @@ export function RemoteFeedbackSettingsView({ fingerprint, hostName, connected, g
                 label={`Connected on ${hostName}`}
                 help={expires ? `Access expires ${expires}.` : undefined}
               >
-                <Button
-                  onClick={() => void disconnect()}
-                  disabled={!connected || busy}
-                  kind="ghost"
-                >
-                  Disconnect
-                </Button>
+                {disconnectButton}
               </SettingsField>
             ) : (
-              <form onSubmit={(e) => void connect(e)} data-testid="remote-feedback-connect-form">
+              <form onSubmit={connect} data-testid="remote-feedback-connect-form">
                 <SettingsField
                   testId="remote-feedback-disconnected"
                   label="Invitation"
@@ -1768,13 +1367,13 @@ export function RemoteFeedbackSettingsView({ fingerprint, hostName, connected, g
                     type="password"
                     autoComplete="off"
                     spellCheck={false}
-                    disabled={!connected || busy || storageUnavailable}
+                    disabled={locked || storageUnavailable}
                     placeholder="Paste the invitation you were sent"
                     className={`${settingsInput} w-[240px]`}
                   />
                   <Button
                     type="submit"
-                    disabled={!connected || busy || storageUnavailable}
+                    disabled={locked || storageUnavailable}
                     kind="primary"
                   >
                     Connect
@@ -1793,13 +1392,7 @@ export function RemoteFeedbackSettingsView({ fingerprint, hostName, connected, g
                     : `Feedback access is saved on ${hostName}.`
                 }
               >
-                <Button
-                  onClick={() => void disconnect()}
-                  disabled={!connected || busy}
-                  kind="ghost"
-                >
-                  Disconnect
-                </Button>
+                {disconnectButton}
               </SettingsField>
             )}
           </SettingsSection>
@@ -1810,7 +1403,7 @@ export function RemoteFeedbackSettingsView({ fingerprint, hostName, connected, g
 
           <FeedbackHeldReports
             status={status}
-            onStatus={setStatus}
+            onStatus={feedback.set}
             releaseHeld={(token) => window.clubhouse.annexClient.appReleaseHeldFeedback(fingerprint, token)}
             clearHeld={(token) => window.clubhouse.annexClient.appClearHeldFeedback(fingerprint, token)}
           />
