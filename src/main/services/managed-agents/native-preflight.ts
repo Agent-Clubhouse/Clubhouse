@@ -209,17 +209,19 @@ function isStrictClubhouseHookEntry(entry: unknown, commandMatcher: (cmd: string
   return isExactHookLeaf(entry, commandMatcher);
 }
 
-function hasUnownedHooksMap(hooksObj: unknown, commandMatcher: (cmd: string) => boolean): string | null {
-  if (!isRecord(hooksObj)) return 'contains an unreadable hooks section';
-  for (const [eventKey, entries] of Object.entries(hooksObj)) {
+function unownedHookProblem(hooks: Record<string, unknown>, isOwned: (entry: unknown) => boolean, name: string): string | null {
+  for (const [eventKey, entries] of Object.entries(hooks)) {
     if (!Array.isArray(entries)) return `has non-array hooks entry for "${eventKey}"`;
     for (const entry of entries) {
-      if (!isStrictClubhouseHookEntry(entry, commandMatcher)) {
-        return `contains unreviewed non-Clubhouse hook handler under "${eventKey}"`;
-      }
+      if (!isOwned(entry)) return `contains unreviewed non-Clubhouse ${name} handler under "${eventKey}"`;
     }
   }
   return null;
+}
+
+function hasUnownedHooksMap(hooksObj: unknown, commandMatcher: (cmd: string) => boolean): string | null {
+  if (!isRecord(hooksObj)) return 'contains an unreadable hooks section';
+  return unownedHookProblem(hooksObj, (entry) => isStrictClubhouseHookEntry(entry, commandMatcher), 'hook');
 }
 
 // ── Structural TOML parser for .codex/config.toml (bare/quoted/dotted keys, inline tables, arrays, fail-closed) ──
@@ -660,12 +662,8 @@ function readBoundedUtf8(file: string): { ok: true; text: string } | { ok: false
 /** Readers disagree on whether a lone carriage return ends a line, so a file with one counts as unreadable. */
 const LONE_CARRIAGE_RETURN = /\r(?!\n)/;
 
-function hasNonEmptyRecord(value: unknown): boolean {
-  return !!value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value as Record<string, unknown>).length > 0;
-}
-
-function hasNonEmptyArray(value: unknown): boolean {
-  return Array.isArray(value) && value.length > 0;
+function hasEntries(value: unknown): boolean {
+  return Array.isArray(value) ? value.length > 0 : isRecord(value) && Object.keys(value).length > 0;
 }
 
 function hasAmbientClaudeSettings(parsed: Record<string, unknown>): string | null {
@@ -673,13 +671,13 @@ function hasAmbientClaudeSettings(parsed: Record<string, unknown>): string | nul
     const problem = hasUnownedHooksMap(parsed.hooks, isExactClubhouseCurlCommand);
     if (problem) return problem;
   }
-  if (hasNonEmptyRecord(parsed.enabledPlugins) || hasNonEmptyArray(parsed.enabledPlugins)) {
+  if (hasEntries(parsed.enabledPlugins)) {
     return 'enables ambient plugins outside Clubhouse';
   }
-  if (hasNonEmptyRecord(parsed.extraKnownMarketplaces) || hasNonEmptyArray(parsed.extraKnownMarketplaces)) {
+  if (hasEntries(parsed.extraKnownMarketplaces)) {
     return 'declares ambient plugin marketplaces';
   }
-  if (hasNonEmptyRecord(parsed.mcpServers)) {
+  if (isRecord(parsed.mcpServers) && hasEntries(parsed.mcpServers)) {
     return 'declares ambient MCP servers';
   }
   return null;
@@ -709,15 +707,7 @@ function hasAmbientCopilotHooks(parsed: unknown): string | null {
     return 'uses an unsupported Copilot hooks version';
   }
   if (!isRecord(parsed.hooks)) return 'contains an unreadable Copilot hooks section';
-  for (const [eventKey, entries] of Object.entries(parsed.hooks)) {
-    if (!Array.isArray(entries)) return `has non-array hooks entry for "${eventKey}"`;
-    for (const entry of entries) {
-      if (!isCopilotClubhouseHookEntry(entry)) {
-        return `contains unreviewed non-Clubhouse Copilot hook handler under "${eventKey}"`;
-      }
-    }
-  }
-  return null;
+  return unownedHookProblem(parsed.hooks, isCopilotClubhouseHookEntry, 'Copilot hook');
 }
 
 function hasAmbientAntigravityHooks(raw: string): string | null {
@@ -821,15 +811,6 @@ interface DetectedInput {
   trackedOnly?: boolean;
 }
 
-function readDirSafe(dir: string): string[] | null {
-  try {
-    return fs.readdirSync(dir);
-  } catch {
-    // telemetry-exempt: unreadable directory fails closed in preflight
-    return null;
-  }
-}
-
 /** An absent worktree (not created yet or virtual test path) contains no ambient executable inputs. */
 function isWorktreeAbsent(worktree: string): boolean {
   try {
@@ -867,6 +848,15 @@ function detectMatrixInputs(
     const report = (reason: string, allowIsolate = false) => {
       detected.push({ entry, relativePath, reason, allowIsolate });
     };
+    const listed = (): string[] => {
+      try {
+        return fs.readdirSync(fullPath);
+      } catch {
+        // telemetry-exempt: an unreadable directory is reported as a problem of its own
+        report(`unreadable directory at ${relativePath}`);
+        return [];
+      }
+    };
 
     if (kind === 'symlink') {
       report(`${relativePath} is a symbolic link or junction`);
@@ -881,14 +871,7 @@ function detectMatrixInputs(
     }
 
     if (entry.kind === 'dir-or-file') {
-      if (kind === 'dir') {
-        const names = readDirSafe(fullPath);
-        if (names === null) {
-          report(`unreadable directory at ${relativePath}`);
-          continue;
-        }
-        if (names.length === 0) continue;
-      }
+      if (kind === 'dir' && listed().length === 0) continue;
       report(`ambient ${entry.family} input at ${relativePath}`, entry.isolatable);
       continue;
     }
@@ -898,24 +881,14 @@ function detectMatrixInputs(
         report(`unexpected non-directory at ${relativePath}`, entry.isolatable);
         continue;
       }
-      const names = readDirSafe(fullPath);
-      if (names === null) {
-        report(`unreadable directory at ${relativePath}`);
-        continue;
-      }
-      if (names.filter((n) => !n.startsWith('.')).length === 0) continue;
+      if (!listed().some((n) => !n.startsWith('.'))) continue;
       report(`ambient ${entry.family} entries under ${relativePath}/`, entry.isolatable);
       continue;
     }
 
     if (entry.kind === 'github-hooks-dir') {
       if (kind !== 'dir') continue;
-      const names = readDirSafe(fullPath);
-      if (names === null) {
-        report(`unreadable directory at ${relativePath}`);
-        continue;
-      }
-      const extra = names.filter((n) => n !== 'hooks.json' && !n.startsWith('.')).sort();
+      const extra = listed().filter((n) => n !== 'hooks.json' && !n.startsWith('.')).sort();
       for (const name of extra) {
         const rel = `${relativePath}/${name}`;
         const childKind = probeRelative(worktree, rel);
