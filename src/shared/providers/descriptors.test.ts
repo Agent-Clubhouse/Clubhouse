@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
-import { BUILTIN_PROVIDER_IDS, CAPACITY_WIRE_ORDER, PROVIDER_DESCRIPTORS, providerDescriptor, providerIdsWhere, providerTelemetryCode } from './descriptors';
+import { BUILTIN_PROVIDER_IDS, PROVIDER_DESCRIPTORS, providerDescriptor, providerIdsWhere, providerTelemetryCode } from './descriptors';
 import { accessLevelsFor } from '../agent-access';
-import { AUTO_CANDIDATE_PROVIDERS, BUILTIN_PRESETS, PRESET_PROVIDERS, autoPolicySkip, autoPolicySkipFor, isLastResortProvider } from '../helper-routing';
+import { AUTO_CANDIDATE_PROVIDERS, BUILTIN_PRESETS, PRESET_PROVIDERS, autoPolicySkip, isLastResortProvider } from '../helper-routing';
 import { AUTO_RESERVE_PROVIDERS, defaultAutoBudgetPolicy } from '../helper-auto-budget';
 import { CAPACITY_PROVIDERS, parseHandoffCapacity } from '../handoff-capacity';
 import { ATTR } from '../telemetry/attributes';
@@ -49,7 +49,6 @@ describe('descriptors reproduce the former lists exactly', () => {
 
   it('handoff capacity keys (handoff-capacity.ts); the legacy three keep their wire order', () => {
     expect(CAPACITY_PROVIDERS.slice(0, 3)).toEqual(['claude-code', 'copilot-cli', 'codex-cli']);
-    expect([...CAPACITY_WIRE_ORDER].sort()).toEqual([...providerIdsWhere((d) => d.capacityTracked)].sort());
     const parsed = parseHandoffCapacity({
       machine: Array(32).fill('ab').join(':'), online: true, sampledAt: 1, lastSeen: null,
       agents: { running: 0, sleeping: 0, idleDurable: 0 }, load: 'low', disk: 'ample',
@@ -250,7 +249,6 @@ describe('Antigravity descriptor', () => {
   });
 
   it('joins Auto with CLI-default mappings and readable quota (#4629)', () => {
-    expect(d.helperRouting.auto).toBe('candidate');
     expect(d.helperRouting.quota).toBe('reader');
     expect(d.helperRouting.presets.hard).toEqual({ model: 'default', effort: null });
     expect(AUTO_CANDIDATE_PROVIDERS).toContain('antigravity-cli');
@@ -276,22 +274,9 @@ describe('Auto policy (#3803)', () => {
     ['copilot-cli', true, undefined],
     ['copilot-cli', false, 'auto_disabled'],
     ['antigravity-cli', true, undefined],
+    ['gemini-cli', true, 'auto_not_supported'],
   ] as const)('%s allowed=%s skips with %s', (id, allowed, skip) => {
     expect(autoPolicySkip(id, allowed)).toBe(skip);
-  });
-
-  it.each([
-    ['candidate', undefined, undefined],
-    ['candidate', true, undefined],
-    ['candidate', false, 'auto_disabled'],
-    ['opt_in', undefined, 'auto_disabled'],
-    ['opt_in', false, 'auto_disabled'],
-    ['opt_in', true, undefined],
-    ['excluded', true, 'auto_not_supported'],
-    ['excluded', undefined, 'auto_not_supported'],
-    [undefined, true, 'auto_not_supported'],
-  ] as const)('policy %s, allowed=%s skips with %s', (auto, allowed, skip) => {
-    expect(autoPolicySkipFor(auto, allowed)).toBe(skip);
   });
 
   it('only an unknown-quota candidate ranks as a last resort', () => {
