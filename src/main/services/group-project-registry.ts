@@ -15,6 +15,7 @@ import * as projectStore from './project-store';
 import { groupProjectsDir, registryPath, tombstonesPath } from './group-project-paths';
 import { pathExists, StaleAnswerError } from './group-project-json-file';
 import { bindGroupCreation, ownsGroupCreation, groupWritePrecondition, beforeGroupWriteEffect, withoutGroupWriteScope, type GroupWriteScope } from './group-project-write-authority';
+import { listenerSet } from '../util/listener-set';
 
 /** Main-owned scope transition only; never accepted from IPC or HTTP. */
 export interface ScopeRecordTransition {
@@ -46,7 +47,6 @@ async function readTombstonedIds(): Promise<Set<string> | 'all'> {
 
 const FLUSH_DELAY_MS = 500;
 
-type ChangeListener = () => void;
 
 type StoredGroupProject = GroupProject & { _scopeInference?: 'legacy-v1' };
 
@@ -87,7 +87,7 @@ class GroupProjectRegistry {
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingFlush: Promise<void> | null = null;
   private pendingPublication: Promise<void> | null = null;
-  private listeners = new Set<ChangeListener>();
+  private listeners = listenerSet();
 
   /** Load from disk if not already loaded. */
   private async ensureLoaded(): Promise<void> {
@@ -242,9 +242,7 @@ class GroupProjectRegistry {
   }
 
   private notifyListeners(): void {
-    for (const fn of this.listeners) {
-      try { withoutGroupWriteScope(fn); } catch { /* ignore */ }
-    }
+    withoutGroupWriteScope(() => this.listeners.emit());
   }
 
   /**
@@ -498,9 +496,8 @@ class GroupProjectRegistry {
   }
 
   /** Register a change listener. Returns unsubscribe function. */
-  onChange(listener: ChangeListener): () => void {
-    this.listeners.add(listener);
-    return () => { this.listeners.delete(listener); };
+  onChange(listener: () => void): () => void {
+    return this.listeners.on(listener);
   }
 
   /** For testing: seed a project directly into the in-memory cache. */

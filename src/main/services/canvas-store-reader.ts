@@ -16,7 +16,7 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { getGlobalPluginDataDir } from './plugin-storage';
 import * as projectStore from './project-store';
-import { appLog } from './log-service';
+import { logFailure } from './log-failure';
 import {
   REMOVED_CANVAS_VIEW_TYPES,
   findAgentCanvasHits,
@@ -278,9 +278,7 @@ export async function listCanvasStoreLocations(options: CanvasStoreReadOptions =
   } catch (err) {
     if (options.strict) throw err;
     // telemetry-exempt: logged; only the app-wide store is read
-    appLog('core:canvas-index', 'warn', 'Could not list projects for canvas stores', {
-      meta: { error: errorText(err) },
-    });
+    logFailure('core:canvas-index', 'Could not list projects for canvas stores', err);
   }
   for (const p of projects) {
     if (!p.path) continue;

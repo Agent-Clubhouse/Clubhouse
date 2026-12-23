@@ -23,6 +23,7 @@ import * as path from 'path';
 import { agentRegistry, readProjectOrchestrator, DEFAULT_ORCHESTRATOR } from './agent-registry';
 import { getProvider } from '../orchestrators';
 import { isHookCapable } from '../orchestrators';
+import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 import * as configPipeline from './config-pipeline';
 import * as permissionQueue from './annex-permission-queue';
@@ -49,9 +50,7 @@ function repairNoticeFor(orchestratorId: string) {
         // This existing channel has a renderer toast consumer; restart broadcasts alone do not.
         broadcastToAllWindows(IPC.CHAT.RUNTIME_NOTICE, agentId, { level: 'warn', code, message });
       } catch (err) {
-        appLog(NS, 'warn', `Could not deliver ${cliName} hook repair notice`, {
-          meta: { agentId, error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure(NS, `Could not deliver ${cliName} hook repair notice`, err, { agentId });
       }
     },
   };
@@ -165,9 +164,7 @@ async function reconcileStoppedDurableAgents(
     try {
       durables = await agentConfig.listDurable(project.path);
     } catch (err) {
-      appLog(NS, 'warn', 'Failed to list durable agents for project', {
-        meta: { projectPath: project.path, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure(NS, 'Failed to list durable agents for project', err, { projectPath: project.path });
       continue;
     }
 

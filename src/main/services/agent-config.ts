@@ -76,6 +76,7 @@ import { writeAgentIconFile } from './agent-icon-files';
 import { projectIdentity, reassignForeignAgentIds, syncAgentIdClaims, copyIconsForReassignedAgents, agentIdOwners, isSameProject, generateDurableId, projectKey } from './agent-ids';
 import { clubhouseDir, isInsideDispatcherHelpersDir, resolveAgentWorktreePath, agentsDir, type WorktreePlan, assertControllerHelperStore, planControllerHelperWorktree, planDurableWorktree } from './agent-worktree-plan';
 import { listenerSet } from '../util/listener-set';
+import { inNamedOrder } from '../../shared/named-order';
 export { resolveAgentWorktreePath, branchFromProblem } from './agent-worktree-plan';
 export { projectKey, isSameProject } from './agent-ids';
 export { readAgentIconData, agentIconFilePath, writeAgentIconFile } from './agent-icon-files';
@@ -3665,20 +3666,7 @@ export async function createDurable(
  * there leaves the order unchanged.
  */
 export async function reorderDurable(projectPath: string, orderedIds: string[], beforeCommit?: () => void): Promise<DurableAgentConfig[]> {
-  const agents = await readAgents(projectPath);
-  const byId = new Map(agents.map((a) => [a.id, a]));
-  const result: DurableAgentConfig[] = [];
-  for (const id of orderedIds) {
-    const agent = byId.get(id);
-    if (agent) {
-      result.push(agent);
-      byId.delete(id);
-    }
-  }
-  // Append any agents not in orderedIds (shouldn't happen, but safe)
-  for (const agent of byId.values()) {
-    result.push(agent);
-  }
+  const result = inNamedOrder(await readAgents(projectPath), orderedIds);
   beforeCommit?.();
   await writeAgents(projectPath, result);
   return result;

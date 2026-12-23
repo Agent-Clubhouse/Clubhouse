@@ -12,6 +12,7 @@ import type {
 } from '../../shared/marketplace-types';
 import { assertCustomMarketplaceUrl } from '../../shared/custom-marketplace-url';
 import { errorText } from '../../shared/error-text';
+import { serialQueue } from '../util/serial-queue';
 
 /**
  * Custom marketplace list is persisted at:
@@ -66,13 +67,7 @@ async function writeMarketplaces(marketplaces: CustomMarketplace[]): Promise<voi
 }
 
 /** One read or change at a time, so changes aren't lost and a damaged file is set aside once. */
-let queue: Promise<unknown> = Promise.resolve();
-
-function serial<T>(fn: () => Promise<T>): Promise<T> {
-  const run = queue.then(fn);
-  queue = run.catch((): void => undefined);
-  return run;
-}
+const serial = serialQueue();
 
 function generateId(): string {
   return `custom-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;

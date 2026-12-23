@@ -31,6 +31,7 @@ import { getAgentCwd } from './agent-registry';
 import { onChatEvent } from './agent-runtime/chat-event-bus';
 import { publishAppEvent, type AppEventInput } from './app-event-bus';
 import { noteAgentToolCall, recentGitCommands, type GitCommandRecord, type GitVerb } from './git-command-log';
+import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 import { beginOperation, trackOperation } from './main-stall-monitor';
 import * as projectStore from './project-store';
@@ -721,9 +722,7 @@ export class GitWatcher {
           await this.scanOnce(g, fullRead);
         } catch (err) {
           // telemetry-exempt: logged; the next change scans again
-          appLog('core:app-events', 'warn', 'The git watcher could not read a repo', {
-            meta: { commonDir: g.commonDir, error: err instanceof Error ? err.message : String(err) },
-          });
+          logFailure('core:app-events', 'The git watcher could not read a repo', err, { commonDir: g.commonDir });
         }
       } while (g.dirty && !g.disposed);
     };
@@ -996,9 +995,7 @@ async function refresh(): Promise<void> {
     await current.watcher.setPaths(paths);
   } catch (err) {
     // telemetry-exempt: logged; the next project or agent change refreshes again
-    appLog('core:app-events', 'warn', 'The git watcher could not refresh its repos', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:app-events', 'The git watcher could not refresh its repos', err);
   }
 }
 

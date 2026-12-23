@@ -82,9 +82,7 @@ export type AppEvent = Stamp & (
 type Unstamped<E> = E extends unknown ? Omit<E, 'at'> & { at?: number } : never;
 export type AppEventInput = Unstamped<AppEvent>;
 
-export type AppEventListener = (event: AppEvent) => void;
-
-const listeners = listenerSet<Parameters<AppEventListener>>();
+const listeners = listenerSet<[event: AppEvent]>();
 
 /** Subscribe to every event. Returns the unsubscribe. */
 export const onAppEvent = listeners.on;
@@ -307,15 +305,12 @@ export function clearHookWait(agentId: string): void {
  * - tool failures are not "hits an error" (a failed grep is routine), and
  *   session start and notification hooks publish nothing.
  */
-const hookStateListeners = listenerSet<[agentId: string]>(() => { appLog('core:annex', 'warn', 'Hook state subscriber failed'); });
+const hookStateListeners = listenerSet<[agentId: string]>(() => appLog('core:annex', 'warn', 'Hook state subscriber failed'));
 export const onHookTurnChange = hookStateListeners.on;
-const hookStateChanged = (agentId: string): void => {
-  hookStateListeners.emit(agentId);
-};
 
 export function publishFromHookEvent(agentId: string, facts: HookFacts, now = Date.now()): void {
   try { publishHookFacts(agentId, facts, now); }
-  finally { hookStateChanged(agentId); }
+  finally { hookStateListeners.emit(agentId); }
 }
 function publishHookFacts(agentId: string, facts: HookFacts, now: number): void {
   const { kind, rawName, toolName, turnId } = facts;
@@ -394,7 +389,7 @@ export function forgetHookTurn(agentId: string): void {
   headlessTurns.delete(agentId);
   hookWaits.delete(agentId);
   movedOnAt.delete(agentId);
-  hookStateChanged(agentId);
+  hookStateListeners.emit(agentId);
 }
 
 /** For tests. */

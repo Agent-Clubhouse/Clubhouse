@@ -5,6 +5,7 @@ import { constants, type Stats } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { TERMINAL_FILE_DROP_LIMITS as LIMIT, hasTerminalDropControl, type TerminalDropManifest } from '../../shared/terminal-file-drop';
 import { TerminalDropError, type TerminalDropStage, type TerminalDropStore } from './terminal-file-drop';
+import { serialQueue } from '../util/serial-queue';
 
 export type TerminalDropShell = 'posix' | 'powershell' | 'cmd';
 const fail = (code: string): never => { throw new TerminalDropError(code); };
@@ -34,13 +35,9 @@ function retentionClock(): () => number {
 }
 /** App-owned private staging; construction performs no I/O. Caller supplies only a host-owned root. */
 export class TerminalDropTempStore implements TerminalDropStore {
-  private tail: Promise<unknown> = Promise.resolve();
+  private readonly locked = serialQueue();
   private timer?: ReturnType<typeof setTimeout>;
   constructor(private readonly root: string, private readonly shell: TerminalDropShell, private readonly seenTtlMs: number, private readonly now: () => number = retentionClock()) {}
-  private async locked<T>(action: () => Promise<T>): Promise<T> {
-    const previous = this.tail; let release!: () => void; this.tail = new Promise<void>(resolve => { release = resolve; });
-    await previous; try { return await action(); } finally { release(); }
-  }
   private privateDirectory(s: Stats) {
     if (!s.isDirectory() || s.isSymbolicLink() || typeof process.getuid === 'function' && (s.uid !== process.getuid() || (s.mode & 0o077))) fail('terminal_drop_storage_unavailable');
   }

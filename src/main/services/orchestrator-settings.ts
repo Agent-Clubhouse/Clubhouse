@@ -3,6 +3,7 @@ import { isExperimentalProvider } from '../../shared/providers/descriptors';
 import * as path from 'path';
 import { app } from 'electron';
 import { createSettingsStore, type SettingsCommitPrecondition } from './settings-store';
+import { serialQueue } from '../util/serial-queue';
 
 export interface OrchestratorSettings {
   enabled: string[];
@@ -107,7 +108,7 @@ export class LastAvailableCliError extends Error {
   constructor() { super('At least one installed CLI must stay turned on.'); this.name = 'LastAvailableCliError'; }
 }
 
-let checkedSaves: Promise<unknown> = Promise.resolve();
+const checkedSaves = serialQueue();
 
 /**
  * Merge a partial save over the stored settings, refusing an `enabled` list that would
@@ -121,7 +122,7 @@ export function updateSettingsChecked(
   isAvailable: (id: string) => Promise<boolean>,
   precondition?: SettingsCommitPrecondition,
 ): Promise<OrchestratorSettings> {
-  const run = checkedSaves.catch((): void => undefined).then(async () => {
+  return checkedSaves(async () => {
     precondition?.check();
     const next = partial.enabled;
     if (next !== undefined) {
@@ -144,8 +145,6 @@ export function updateSettingsChecked(
     const turnedOnAgain = Array.isArray(next) && next.includes(ANTIGRAVITY_CLI) && antigravityHeldOff(store.get());
     return store.update((current) => ({ ...current, ...partial, ...(turnedOnAgain ? { antigravityTurnedOnAgain: true } : {}) }), precondition);
   });
-  checkedSaves = run;
-  return run;
 }
 
 /**

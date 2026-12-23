@@ -4,12 +4,14 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { ATTR } from '../../shared/telemetry/attributes';
 import { OrchestratorProvider } from '../orchestrators/types';
+import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 import { replaceFile } from '../util/atomic-file';
 import { pathExists } from './fs-utils';
 import { isAntigravityWorkspaceMcpPath, restoreAntigravityWorkspaceMcp } from '../orchestrators/antigravity/mcp-config';
 import { isAntigravityHooksPath, removeAntigravityHooks } from '../orchestrators/antigravity/hooks';
 import { scrubClubhouseNonce, scrubClubhouseNonceToml, stripClubhouseMcp, stripClubhouseMcpToml } from './clubhouse-mcp/injection';
+import { serialQueue } from '../util/serial-queue';
 
 /** Optional observer for a cleanup that needs manual repair; existing callers need no changes. */
 export interface ConfigCleanupOptions {
@@ -30,9 +32,7 @@ export async function removeEmptyCodexHooksDirectory(file: string): Promise<void
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code !== 'ENOENT' && code !== 'ENOTEMPTY' && code !== 'EEXIST') {
-      appLog('core:config-pipeline', 'warn', 'Could not remove empty Codex config directory', {
-        meta: { filePath: file, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:config-pipeline', 'Could not remove empty Codex config directory', err, { filePath: file });
     }
   }
 }
@@ -100,12 +100,7 @@ const agentFiles = new Map<string, Set<string>>();
  * Prevents concurrent agent exits from corrupting config files via
  * overlapping read-modify-write cycles on the shared snapshots Map.
  */
-let mutexChain = Promise.resolve();
-function withMutex<T>(fn: () => Promise<T>): Promise<T> {
-  const result = mutexChain.then(fn, fn);
-  mutexChain = result.then(() => {}, () => {});
-  return result;
-}
+let withMutex = serialQueue();
 
 /**
  * The snapshot key. Antigravity's workspace MCP file is keyed by its real
@@ -539,5 +534,5 @@ async function restoreTomlSnapshot(absPath: string, existed: boolean): Promise<v
 export function _resetForTesting(): void {
   snapshots.clear();
   agentFiles.clear();
-  mutexChain = Promise.resolve();
+  withMutex = serialQueue();
 }

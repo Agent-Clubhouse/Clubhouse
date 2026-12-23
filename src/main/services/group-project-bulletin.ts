@@ -111,6 +111,8 @@ function markLegacyHousekeeping(topics: Map<string, BulletinMessage[]>, protecte
   return changed;
 }
 
+const byTime = (a: BulletinMessage, b: BulletinMessage): number => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime();
+
 /** The oldest messages of unprotected topics beyond the board-wide limit, as their places in each topic. */
 function boardOverflow(
   topics: ReadonlyMap<string, BulletinMessage[]>, protectedTopics: ReadonlySet<string>, maxTotal: number, retainMessageId?: string,
@@ -225,10 +227,7 @@ class BulletinBoard {
                 if (mergedIds.has(message.id)) return false;
                 mergedIds.add(message.id);
                 return true;
-              }).sort(
-                (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime(),
-              );
-              if (merged.length !== existing.length + unique.length) migrated = true;
+              }).sort(byTime);
               topics.set(key, merged);
             } else {
               topics.set(key, unique);
@@ -474,7 +473,7 @@ class BulletinBoard {
       const sinceTime = new Date(since).getTime();
       all = all.filter(m => new Date(m.timestamp).getTime() > sinceTime);
     }
-    all.sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
+    all.sort(byTime);
     const effectiveLimit = limit ?? 100;
     if (all.length > effectiveLimit) {
       all = all.slice(-effectiveLimit);
@@ -684,10 +683,7 @@ class BulletinBoard {
   /** Clear ALL topics and messages from the board. Returns the number of messages removed. */
   async clearAll(): Promise<number> {
     await this.ensureLoaded();
-    let total = 0;
-    for (const messages of this.topics.values()) {
-      total += messages.length;
-    }
+    const total = this.totalMessageCount();
     beforeGroupWriteEffect(this.projectId, 'clear');
     this.topics.clear();
     this.preservedInvalidMessages.clear();
@@ -854,8 +850,12 @@ export function getBulletinBoard(projectId: string): BulletinBoard {
 export function retireGroupCreationBoard(id: string): void {
   const scope = currentGroupWriteScope(id);
   if (!scope?.creation || scope.creation.published) return;
-  const board = boards.get(id);
-  board?._resetForTesting(); boards.delete(id);
+  dropBoard(id);
+}
+
+function dropBoard(id: string): void {
+  boards.get(id)?._resetForTesting();
+  boards.delete(id);
 }
 
 /** Flush all live bulletin boards before shutdown so pending writes hit disk. */
@@ -877,20 +877,13 @@ export async function flushAllBulletinBoards(): Promise<void> {
  */
 export async function destroyBulletinBoard(projectId: string, options: { strict?: boolean; current?: () => boolean } = {}): Promise<void> {
   const { current } = options;
-  const dropBoard = () => {
-    const board = boards.get(projectId);
-    if (board) {
-      board._resetForTesting();
-      boards.delete(projectId);
-    }
-  };
-  if (!current) dropBoard();
+  if (!current) dropBoard(projectId);
   // Remove the project's data directory (bulletin.json, membership.json, host.json)
   const dir = groupProjectDir(projectId);
   const exists = await pathExists(dir);
   if (current) {
     if (!current()) throw new StaleAnswerError();
-    dropBoard();
+    dropBoard(projectId);
   }
   try {
     if (exists) {

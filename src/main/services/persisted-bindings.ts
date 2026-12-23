@@ -44,6 +44,7 @@ import { createHash } from 'crypto';
 import type { DisplayInput, DisplayReceipt, DisplayValue } from './display-settings';
 import type { BindingTargetKind } from './clubhouse-mcp/types';
 import type { StartingSwitches } from '../../shared/connection-grants';
+import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 import { trackOperation } from './main-stall-monitor';
 import type { ConnectionGuidanceSource } from '../../shared/connection-guidance';
@@ -388,11 +389,9 @@ export function consumeRestoredBinding(agentId: string, targetId: string): boole
   return restoredPairs.delete(pairKey(agentId, targetId));
 }
 
-function userChangeListeners(failed: string) {
-  return listenerSet<[agentId: string, targetId: string]>((err, agentId, targetId) => {
-    appLog('core:mcp', 'warn', failed, { meta: { agentId, targetId, error: errorText(err) } });
-  });
-}
+const userChangeListeners = (failed: string) => listenerSet<[agentId: string, targetId: string]>((err, agentId, targetId) => {
+  logFailure('core:mcp', failed, err, { agentId, targetId });
+});
 
 /** The user removed this wire (renderer unbind): later rebuilds skip it. */
 export function markBindingRemovedByUser(agentId: string, targetId: string): void {
@@ -894,18 +893,14 @@ async function runRebuild(): Promise<RebuildResult> {
       run.source.afterRebuild?.(complete);
     } catch (err) {
       // telemetry-exempt: logged; one source's hook must not fail the rebuild
-      appLog('core:mcp', 'warn', 'Persisted binding source afterRebuild failed', {
-        meta: { source: run.source.id, error: errorText(err) },
-      });
+      logFailure('core:mcp', 'Persisted binding source afterRebuild failed', err, { source: run.source.id });
     }
   }
   try {
     restoreGuidance?.();
   } catch (error) {
     // telemetry-exempt: a failed instruction restore is logged without hiding rebuild results
-    appLog('core:mcp', 'warn', 'Committed connection guidance could not be restored', {
-      meta: { error: errorText(error) },
-    });
+    logFailure('core:mcp', 'Committed connection guidance could not be restored', error);
   }
   const results = runs.map((run) => run.result);
   appLog('core:mcp', 'info', 'Persisted bindings rebuilt', {

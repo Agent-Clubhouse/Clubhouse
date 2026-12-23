@@ -1,5 +1,6 @@
 import * as fsp from 'fs/promises';
 import * as path from 'path';
+import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 
 /**
@@ -38,9 +39,7 @@ export async function removeCompanionState(home: string): Promise<string | null>
     });
     return dir;
   } catch (err) { // telemetry-exempt: logged; retried next launch
-    appLog('core:plugins', 'warn', 'Failed to remove plugin companion workspaces', {
-      meta: { dir, error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:plugins', 'Failed to remove plugin companion workspaces', err, { dir });
     return null;
   }
 }

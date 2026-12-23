@@ -6,6 +6,7 @@
  */
 import type { ChangedGroupIds } from '../../shared/group-change-events';
 import { gathered } from './gathered-signal';
+import { listenerSet } from '../util/listener-set';
 
 /** A busy board tells at most this often. */
 const BOARD_INTERVAL_MS = 1_000;
@@ -25,19 +26,14 @@ export const onBoardChanged = (listener: Listener): (() => void) => board.on(lis
 export const markRosterChanged = (ids: readonly string[] | null): void => roster.mark(ids);
 export const onRosterChanged = (listener: Listener): (() => void) => roster.on(listener);
 
-const hostListeners = new Set<(machine: string, ids: ChangedGroupIds) => void>();
+const hostListeners = listenerSet<[machine: string, ids: ChangedGroupIds]>();
 
 /** Another computer says rosters it hosts changed, or (null) events from it may have been missed. Already gathered there. */
 export function hostRosterChanged(machine: string, ids: ChangedGroupIds): void {
-  for (const listener of [...hostListeners]) {
-    try { listener(machine.toLowerCase(), ids); } catch { /* telemetry-exempt: one listener failing must not stop the others */ }
-  }
+  hostListeners.emitToCurrent(machine.toLowerCase(), ids);
 }
 
-export function onHostRosterChanged(listener: (machine: string, ids: ChangedGroupIds) => void): () => void {
-  hostListeners.add(listener);
-  return () => { hostListeners.delete(listener); };
-}
+export const onHostRosterChanged = hostListeners.on;
 
 /** Test helper: forget listeners and anything not told yet. */
 export function resetGroupChangeSignalForTests(): void {

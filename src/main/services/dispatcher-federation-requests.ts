@@ -30,6 +30,7 @@ export class FederationInputNotReady extends Error {}
 
 export { FEDERATED_REQUEST_LIMITS } from '../../shared/dispatcher-federation-requests';
 import { FEDERATED_REQUEST_LIMITS, FederationBackpressure, FederationRefusal, assertFederationDepth, nextFederationDepth } from '../../shared/dispatcher-federation-requests';
+import { serialQueue } from '../util/serial-queue';
 export interface FederationRequestFile {
   version: 1;
   requests: FederatedRequest[];
@@ -66,13 +67,13 @@ export function createFederationRequestStore(filename = 'dispatcher-federation-r
     return raw as unknown as FederationRequestFile;
   }, 'Federated request records are unreadable; no work was admitted.', 'Federation authorization changed.');
   let committed: FederationRequestFile | undefined;
-  let serial: Promise<void> = Promise.resolve();
+  const serial = serialQueue();
   const get = () => {
     committed ??= structuredClone(disk.read());
     return structuredClone(committed);
   };
   return { get, async ready() { get(); if (depthRepairPending) await this.update(() => {}); }, update(change, current = () => true) {
-    const run = serial.catch(() => {}).then(async () => {
+    return serial(async () => {
       const value = get();
       change(value);
       if (value.requests.length > FEDERATED_REQUEST_LIMITS.records || Buffer.byteLength(JSON.stringify(value, null, 2)) > 16 * 1024 * 1024) throw new Error('Federated request records are full.');
@@ -87,8 +88,6 @@ export function createFederationRequestStore(filename = 'dispatcher-federation-r
         appLog('core:dispatcher', 'info', 'Dispatcher tracing depth metadata repaired', { meta: { state: 'federation_depth_metadata_repaired' } });
       }
     });
-    serial = run;
-    return run;
   } };
 }
 export interface FederationRequestDependencies {

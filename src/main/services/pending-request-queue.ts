@@ -34,8 +34,13 @@ export class PendingRequestQueue<Entry, Change> {
   ownerKeys(owner: string): ReadonlySet<string> | undefined { return this.owners.get(owner); }
   ownerOf(key: string): string | undefined { return this.ownerByKey.get(key); }
 
-  readonly emit = this.listeners.emit;
-  readonly subscribe = this.listeners.on;
+  emit(change: Change): void {
+    this.listeners.emit(change);
+  }
+
+  subscribe(listener: (change: Change) => void): () => void {
+    return this.listeners.on(listener);
+  }
 
   /** Admission is lazy: reuse/refusal never creates an id or clones a request. */
   record(policy: {

@@ -11,6 +11,7 @@
  */
 
 import { createSettingsStore } from './settings-store';
+import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 import {
   applyProjectStateOp,
@@ -37,11 +38,7 @@ const store = createSettingsStore<StoredProjectState>(
 /** Windows remembered for acks. A window reload is a new client; the oldest are dropped. */
 const MAX_CLIENTS = 32;
 const acked = new Map<string, number>();
-const listeners = listenerSet<[change: ProjectStateChange]>((err) => {
-  appLog('core:project-state', 'warn', 'Project state listener failed', {
-    meta: { error: err instanceof Error ? err.message : String(err) },
-  });
-});
+const listeners = listenerSet<[change: ProjectStateChange]>((err) => logFailure('core:project-state', 'Project state listener failed', err));
 
 const pick = (s: StoredProjectState): ProjectState => ({
   pinnedProjectIds: [...s.pinnedProjectIds],
@@ -73,8 +70,7 @@ function save(next: StoredProjectState): void {
 }
 
 function notify(): void {
-  const change: ProjectStateChange = { state: getProjectState(), acked: Object.fromEntries(acked) };
-  listeners.emit(change);
+  listeners.emit({ state: getProjectState(), acked: Object.fromEntries(acked) });
 }
 
 /**
