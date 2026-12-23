@@ -47,7 +47,6 @@ export function createProjectReadApproval(input: ProjectReadApprovalInput, autho
   };
 }
 
-
 export interface ProjectReadFollowUp { operationId: string; requestId: string }
 export interface ProjectReadApprovalHandle extends ProjectReadFollowUp { expiresAt: string }
 export const validProjectReadFollowUp = (value: unknown): value is ProjectReadFollowUp => {
@@ -56,39 +55,65 @@ export const validProjectReadFollowUp = (value: unknown): value is ProjectReadFo
     && [v.operationId, v.requestId].every(id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id));
 };
 type Scope = Pick<ProjectReadApprovalInput, 'machine' | 'callerId' | 'epoch'>;
-const scopeKey = (v: Scope) => JSON.stringify([v.machine.toLowerCase(), v.callerId, v.epoch.sender, v.epoch.receiver]);
-interface WaitingRead {
-  scope: string; target: { id: string; path: string }; handle: ProjectReadApprovalHandle;
-  approval: ReturnType<typeof createProjectReadApproval>; current(): void; busy: boolean;
-}
+export const scopeKey = (v: Scope) => JSON.stringify([v.machine.toLowerCase(), v.callerId, v.epoch.sender, v.epoch.receiver]);
+export interface WaitingRead { scope: string; handle: ProjectReadApprovalHandle; current(): void; busy: boolean }
 
-/** Bounded private approval metadata only. Every read still resolves a fresh primary row. */
-export class ProjectReadApprovalStore {
-  private pending = new Map<string, WaitingRead>();
+/** Reads waiting for a person's answer, each until it expires. */
+export class WaitingReads<Entry extends WaitingRead> {
+  protected readonly pending = new Map<string, Entry>();
   private preparing = 0;
   private timer?: ReturnType<typeof setTimeout>;
-  constructor(private readonly port: ApprovalPort, private readonly capacity = 128) {}
-  private sweep() { for (const [id, entry] of this.pending) if (Date.parse(entry.handle.expiresAt) <= Date.now()) this.pending.delete(id); }
+  constructor(private readonly expired: string, private readonly capacity: number) {}
+  protected sweep() { for (const [id, entry] of this.pending) if (Date.parse(entry.handle.expiresAt) <= Date.now()) this.pending.delete(id); }
   private schedule() {
     clearTimeout(this.timer); this.timer = undefined;
     const next = Math.min(...[...this.pending.values()].map(entry => Date.parse(entry.handle.expiresAt)));
     if (Number.isFinite(next)) { this.timer = setTimeout(() => { this.sweep(); this.schedule(); }, Math.max(0, next - Date.now()) + 1); this.timer.unref?.(); }
   }
-  async begin(input: Omit<ProjectReadApprovalInput, 'operationId'>): Promise<ProjectReadApprovalHandle | undefined> {
+  /** Asks for a read, unless too many wait. It answers the entry to keep, or nothing when no person was asked. */
+  protected async ask(run: () => Promise<Entry | undefined>): Promise<ProjectReadApprovalHandle | undefined> {
     this.sweep(); if (this.pending.size + this.preparing >= this.capacity) return;
     this.preparing++;
     try {
+      const entry = await run();
+      if (!entry) return;
+      this.pending.set(entry.handle.operationId, entry);
+      this.schedule();
+      return { ...entry.handle };
+    } finally { this.preparing--; }
+  }
+  protected async follow(followUp: ProjectReadFollowUp, assertRequestCurrent: () => void, matches: (entry: Entry) => boolean,
+    check: (entry: Entry, current: () => void) => Promise<RemoteGrantOutcome>): Promise<{ allowed: boolean; pending?: ProjectReadApprovalHandle; assertCurrent(): void }> {
+    this.sweep();
+    const entry = this.pending.get(followUp.operationId);
+    if (!entry || entry.busy || entry.handle.requestId !== followUp.requestId || !matches(entry)) return { allowed: false, assertCurrent: assertRequestCurrent };
+    const current = () => { assertRequestCurrent(); entry.current(); if (Date.parse(entry.handle.expiresAt) <= Date.now()) throw new Error(this.expired); };
+    current(); entry.busy = true;
+    try {
+      const outcome = await check(entry, current);
+      if (outcome.status !== 'needs_approval') this.pending.delete(followUp.operationId);
+      current();
+      return { allowed: outcome.status === 'allow', ...(outcome.status === 'needs_approval' && { pending: { ...entry.handle } }), assertCurrent: current };
+    } catch (error) { this.pending.delete(followUp.operationId); throw error; }
+    finally { entry.busy = false; this.schedule(); }
+  }
+}
+interface WaitingProjectRead extends WaitingRead { target: { id: string; path: string }; approval: ReturnType<typeof createProjectReadApproval> }
+
+/** Bounded private approval metadata only. Every read still resolves a fresh primary row. */
+export class ProjectReadApprovalStore extends WaitingReads<WaitingProjectRead> {
+  constructor(private readonly port: ApprovalPort, capacity = 128) { super('project_read_approval_expired', capacity); }
+  begin(input: Omit<ProjectReadApprovalInput, 'operationId'>): Promise<ProjectReadApprovalHandle | undefined> {
+    return this.ask(async () => {
       input.assertAuthorized();
       const operationId = randomUUID();
       const approval = createProjectReadApproval({ ...input, operationId }, this.port);
       const answer = await approval.check();
       input.assertAuthorized();
-      if (answer.status !== 'needs_approval') return;
-      const handle = { operationId, requestId: answer.requestId, expiresAt: answer.expiresAt };
-      this.pending.set(operationId, { scope: scopeKey(input), target: { id: input.project.id, path: input.project.path }, handle, approval, current: input.assertAuthorized, busy: false });
-      this.schedule();
-      return { ...handle };
-    } finally { this.preparing--; }
+      if (answer.status !== 'needs_approval') return undefined;
+      return { scope: scopeKey(input), target: { id: input.project.id, path: input.project.path }, approval, current: input.assertAuthorized, busy: false,
+        handle: { operationId, requestId: answer.requestId, expiresAt: answer.expiresAt } };
+    });
   }
   /** The private target never leaves main or becomes a caller-supplied path. */
   target(scope: Scope, followUp: ProjectReadFollowUp): { id: string; path: string } | undefined {
@@ -97,20 +122,9 @@ export class ProjectReadApprovalStore {
     try { entry.current(); return { ...entry.target }; }
     catch { this.pending.delete(followUp.operationId); return; /* telemetry-exempt: retired operation returns no target. */ }
   }
-  async resume(scope: Scope, followUp: ProjectReadFollowUp, target: { id: string; path: string }, assertRequestCurrent: () => void): Promise<{ allowed: boolean; pending?: ProjectReadApprovalHandle; assertCurrent(): void }> {
-    this.sweep();
-    const entry = this.pending.get(followUp.operationId);
-    const refuse = () => ({ allowed: false, assertCurrent: assertRequestCurrent });
-    if (!entry || entry.busy || entry.scope !== scopeKey(scope) || entry.handle.requestId !== followUp.requestId
-      || target.id !== entry.target.id || target.path !== entry.target.path) return refuse();
-    const current = () => { assertRequestCurrent(); entry.current(); if (Date.parse(entry.handle.expiresAt) <= Date.now()) throw new Error('project_read_approval_expired'); };
-    current(); entry.busy = true;
-    try {
-      const outcome = await entry.approval.check(followUp.requestId);
-      if (outcome.status !== 'needs_approval') this.pending.delete(followUp.operationId);
-      current();
-      return { allowed: outcome.status === 'allow', ...(outcome.status === 'needs_approval' && { pending: { ...entry.handle } }), assertCurrent: current };
-    } catch (error) { this.pending.delete(followUp.operationId); throw error; }
-    finally { entry.busy = false; this.schedule(); }
+  resume(scope: Scope, followUp: ProjectReadFollowUp, target: { id: string; path: string }, assertRequestCurrent: () => void) {
+    return this.follow(followUp, assertRequestCurrent,
+      entry => entry.scope === scopeKey(scope) && target.id === entry.target.id && target.path === entry.target.path,
+      entry => entry.approval.check(followUp.requestId));
   }
 }

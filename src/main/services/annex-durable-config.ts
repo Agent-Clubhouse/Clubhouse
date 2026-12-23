@@ -32,6 +32,7 @@ export { redactDurableConfigForRemote, redactMcpConfigsForRemote };
 
 const ALLOWED_PATCH_KEYS = new Set<string>(REMOTE_DURABLE_CONFIG_PATCH_KEYS);
 const ALLOWED_QUICK_KEYS = new Set(['systemPrompt', 'allowedTools', 'defaultModel', 'access', 'freeAgentMode']);
+const COMMAND_KEYS = ['mission', 'buildCommand', 'testCommand', 'lintCommand'] as const;
 const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const SOURCE_CONTROL_PROVIDERS = new Set<SourceControlProvider>(['github', 'azure-devops']);
 
@@ -188,17 +189,8 @@ export function validateRemoteDurableConfigPatch(raw: unknown): RemoteDurableCon
       throw new DurableConfigRouteError('invalid_update', 400);
     }
   }
-  if ('mission' in raw) {
-    patch.mission = raw.mission === null ? null : validateSafeString(raw.mission, DURABLE_CONFIG_LIMITS.maxCommandLength);
-  }
-  if ('buildCommand' in raw) {
-    patch.buildCommand = raw.buildCommand === null ? null : validateSafeString(raw.buildCommand, DURABLE_CONFIG_LIMITS.maxCommandLength);
-  }
-  if ('testCommand' in raw) {
-    patch.testCommand = raw.testCommand === null ? null : validateSafeString(raw.testCommand, DURABLE_CONFIG_LIMITS.maxCommandLength);
-  }
-  if ('lintCommand' in raw) {
-    patch.lintCommand = raw.lintCommand === null ? null : validateSafeString(raw.lintCommand, DURABLE_CONFIG_LIMITS.maxCommandLength);
+  for (const key of COMMAND_KEYS) {
+    if (key in raw) patch[key] = raw[key] === null ? null : validateSafeString(raw[key], DURABLE_CONFIG_LIMITS.maxCommandLength);
   }
   if ('sourceControlProvider' in raw) {
     if (raw.sourceControlProvider === null) {
@@ -285,13 +277,32 @@ export function mergeDurableConfigPatch(
   }
 
   if (patch.effort !== undefined) updates.effort = patch.effort;
-  if ('mission' in patch) updates.mission = patch.mission ?? '';
-  if ('buildCommand' in patch) updates.buildCommand = patch.buildCommand ?? '';
-  if ('testCommand' in patch) updates.testCommand = patch.testCommand ?? '';
-  if ('lintCommand' in patch) updates.lintCommand = patch.lintCommand ?? '';
+  for (const key of COMMAND_KEYS) {
+    if (key in patch) updates[key] = patch[key] ?? '';
+  }
   if (patch.sourceControlProvider !== undefined) updates.sourceControlProvider = patch.sourceControlProvider;
 
   return updates;
+}
+
+/** The saved record as another computer may see it. */
+function durableConfigResponse(
+  deps: DurableConfigHostDeps,
+  project: DurableConfigProjectRef,
+  agentId: string,
+  config: DurableAgentConfig | null,
+): RemoteDurableConfigResponse {
+  if (!config || isDisposedAgent(config)) throw new DurableConfigRouteError('agent_not_found', 404);
+  const response: RemoteDurableConfigResponse = {
+    version: 1,
+    projectId: project.id,
+    agentId,
+    config: redactDurableConfigForRemote(deps.withSavedAccess(config, project.path)),
+  };
+  if (Buffer.byteLength(JSON.stringify(response)) > DURABLE_CONFIG_LIMITS.maxResponseBytes) {
+    throw new DurableConfigRouteError('durable_config_too_large', 413);
+  }
+  return response;
 }
 
 export async function readDurableConfigForRemote(
@@ -301,19 +312,7 @@ export async function readDurableConfigForRemote(
   forLaunch: boolean,
 ): Promise<RemoteDurableConfigResponse> {
   const config = await deps.getDurableConfig(project.path, agentId, ...(forLaunch ? [{ forLaunch: true }] : []));
-  if (!config || isDisposedAgent(config)) throw new DurableConfigRouteError('agent_not_found', 404);
-  const withAccess = deps.withSavedAccess(config, project.path);
-  const redacted = redactDurableConfigForRemote(withAccess);
-  const response: RemoteDurableConfigResponse = {
-    version: 1,
-    projectId: project.id,
-    agentId,
-    config: redacted,
-  };
-  if (Buffer.byteLength(JSON.stringify(response)) > DURABLE_CONFIG_LIMITS.maxResponseBytes) {
-    throw new DurableConfigRouteError('durable_config_too_large', 413);
-  }
-  return response;
+  return durableConfigResponse(deps, project, agentId, config);
 }
 
 export async function updateDurableConfigForRemote(
@@ -343,17 +342,5 @@ export async function updateDurableConfigForRemote(
     : undefined;
   await deps.updateDurableConfig(project.path, agentId, updates, precondition);
   const saved = await deps.getDurableConfig(project.path, agentId);
-  if (!saved || isDisposedAgent(saved)) throw new DurableConfigRouteError('agent_not_found', 404);
-  const withAccess = deps.withSavedAccess(saved, project.path);
-  const redacted = redactDurableConfigForRemote(withAccess);
-  const response: RemoteDurableConfigResponse = {
-    version: 1,
-    projectId: project.id,
-    agentId,
-    config: redacted,
-  };
-  if (Buffer.byteLength(JSON.stringify(response)) > DURABLE_CONFIG_LIMITS.maxResponseBytes) {
-    throw new DurableConfigRouteError('durable_config_too_large', 413);
-  }
-  return response;
+  return durableConfigResponse(deps, project, agentId, saved);
 }

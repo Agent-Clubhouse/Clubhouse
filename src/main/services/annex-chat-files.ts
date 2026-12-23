@@ -9,6 +9,7 @@
 import type { ChatDriverId, ChatFileInfo, ChatFileKind, ChatFilePreview, ChatHandshakeRetryResult, ChatLocalImageResult } from '../../shared/chat';
 import { CHAT_DRIVER_IDS, CHAT_MEDIA_TYPES, isMediaRef } from '../../shared/chat';
 import { MOBILE_CONTENT_MAX_BASE64, MOBILE_CONTENT_MAX_BYTES } from '../../shared/annex-binary-limits';
+import { parseParityJson, readParityRefusal } from './annex-parity-call';
 
 export interface ChatFilesRequest {
   method: 'GET' | 'POST';
@@ -37,19 +38,19 @@ function target(machine: string, agentId: string): void {
 }
 const base = (agentId: string) => `/api/v1/mobile/agents/${encodeURIComponent(agentId)}`;
 
-async function getJson(request: ChatFilesTransport, machine: string, path: string, max: number): Promise<Record<string, unknown>> {
-  const response = await request(machine, { method: 'GET', path, timeoutMs: 30_000, maxResponseBytes: max });
-  if (response.body.byteLength > max) throw new RemoteChatFileError('The other computer’s answer was too large');
-  if (response.status !== 200) {
-    // Never echo the host's body: it could name paths.
-    throw new RemoteChatFileError(response.status === 404 ? 'This file isn’t available on the other computer' : `The other computer refused the file request (HTTP ${response.status})`);
-  }
-  let parsed: unknown;
-  try { parsed = JSON.parse(response.body.toString('utf8')); }
-  catch { throw new RemoteChatFileError('Invalid answer from the other computer'); } // telemetry-exempt: never echo response bytes
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new RemoteChatFileError('Invalid answer from the other computer');
-  return parsed as Record<string, unknown>;
+/** The JSON object the host answers. A refusal's body is never repeated: it could name paths or hold private text. */
+async function askJson(request: ChatFilesTransport, machine: string, input: ChatFilesRequest, refused: (response: { status: number; body: Buffer }) => string): Promise<Record<string, unknown>> {
+  const response = await request(machine, input);
+  if (response.body.byteLength > input.maxResponseBytes) throw new RemoteChatFileError('The other computer’s answer was too large');
+  if (response.status !== 200) throw new RemoteChatFileError(refused(response));
+  const answer = parseParityJson(response.body);
+  if (!answer || typeof answer !== 'object' || Array.isArray(answer)) throw new RemoteChatFileError('Invalid answer from the other computer');
+  return answer as Record<string, unknown>;
 }
+
+const getJson = (request: ChatFilesTransport, machine: string, path: string, max: number) =>
+  askJson(request, machine, { method: 'GET', path, timeoutMs: 30_000, maxResponseBytes: max }, ({ status }) => status === 404
+    ? 'This file isn’t available on the other computer' : `The other computer refused the file request (HTTP ${status})`);
 
 /** File chips: which of the paths an agent named are files on the host, and what kind. */
 export async function statRemoteChatPaths(request: ChatFilesTransport, machine: string, agentId: string, paths: string[]): Promise<ChatFileInfo[]> {
@@ -119,46 +120,15 @@ export async function resolveRemoteChatLink(request: ChatFilesTransport, machine
   throw new RemoteChatFileError('This file isn’t available on the other computer');
 }
 
-async function postJson(
-  request: ChatFilesTransport,
-  machine: string,
-  path: string,
-  payload: Record<string, unknown>,
-  max: number,
-  timeoutMs = 30_000,
-): Promise<Record<string, unknown>> {
-  const body = Buffer.from(JSON.stringify(payload), 'utf8');
-  const response = await request(machine, {
-    method: 'POST',
-    path,
-    body,
-    headers: { 'content-type': 'application/json' },
-    timeoutMs,
-    maxResponseBytes: max,
+const postJson = (request: ChatFilesTransport, machine: string, path: string, payload: Record<string, unknown>, timeoutMs = 30_000) =>
+  askJson(request, machine, {
+    method: 'POST', path, body: Buffer.from(JSON.stringify(payload), 'utf8'), headers: { 'content-type': 'application/json' },
+    timeoutMs, maxResponseBytes: PARITY_RESPONSE_MAX_BYTES,
+  }, (response) => {
+    const { status, committed } = readParityRefusal(response);
+    if (status === 409 && committed === true) return 'The operation finished on the other computer, but this connection is no longer authorized';
+    return status === 404 ? 'This item isn’t available on the other computer' : `The other computer refused the request (HTTP ${status})`;
   });
-  if (response.body.byteLength > max) throw new RemoteChatFileError('The other computer’s answer was too large');
-  if (response.status !== 200) {
-    // Never echo an arbitrary server body (which could contain paths or private text).
-    if (response.status === 409) {
-      let committed = false;
-      try {
-        const parsed = JSON.parse(response.body.toString('utf8')) as { committed?: unknown };
-        committed = parsed?.committed === true;
-      } catch {
-        // telemetry-exempt: never echo response bytes.
-      }
-      if (committed) throw new RemoteChatFileError('The operation finished on the other computer, but this connection is no longer authorized');
-    }
-    throw new RemoteChatFileError(response.status === 404
-      ? 'This item isn’t available on the other computer'
-      : `The other computer refused the request (HTTP ${response.status})`);
-  }
-  let parsed: unknown;
-  try { parsed = JSON.parse(response.body.toString('utf8')); }
-  catch { throw new RemoteChatFileError('Invalid answer from the other computer'); } // telemetry-exempt: never echo response bytes
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new RemoteChatFileError('Invalid answer from the other computer');
-  return parsed as Record<string, unknown>;
-}
 
 /** Import an image named by path in a remote agent's chat into that host's media store (#4668). */
 export async function importRemoteChatImage(
@@ -169,7 +139,7 @@ export async function importRemoteChatImage(
 ): Promise<ChatLocalImageResult> {
   target(machine, agentId);
   if (typeof src !== 'string' || !src || src.length > MAX_PATH_LENGTH) throw new RemoteChatFileError('Invalid path');
-  const body = await postJson(request, machine, `${base(agentId)}/import-local-image`, { src }, PARITY_RESPONSE_MAX_BYTES);
+  const body = await postJson(request, machine, `${base(agentId)}/import-local-image`, { src });
   if (body.version !== 1 || typeof body.ok !== 'boolean') throw new RemoteChatFileError('Invalid answer from the other computer');
   if (!body.ok) {
     if (typeof body.reason !== 'string' || !LOCAL_IMAGE_REASONS.has(body.reason)) {
@@ -207,7 +177,7 @@ export async function retryRemoteChatHandshake(
 ): Promise<ChatHandshakeRetryResult> {
   target(machine, agentId);
   // Handshake probes can run up to PROBE_DEADLINE_MS (60 s) on the host.
-  const body = await postJson(request, machine, `${base(agentId)}/retry-handshake`, {}, PARITY_RESPONSE_MAX_BYTES, 70_000);
+  const body = await postJson(request, machine, `${base(agentId)}/retry-handshake`, {}, 70_000);
   if (
     body.version !== 1
     || typeof body.status !== 'string' || !HANDSHAKE_STATUSES.has(body.status)

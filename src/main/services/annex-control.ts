@@ -1482,26 +1482,25 @@ export function request(fingerprint: string, input: ControlRequestInput, options
       rawSend(link!, { v: 1, type: 'cancel', id });
       reject(new ControlRequestError(code, !readOnly, id));
     }
+    const unsent = (code: ControlErrorCode) => {
+      link.pending.delete(id);
+      cleanup();
+      reject(new ControlRequestError(code, false, id));
+    };
     options.signal?.addEventListener('abort', onAbort, { once: true });
     link.cancelled.delete(id);
     link.pending.set(id, { id, method: input.method, path: input.path, maxResponseBytes: options.maxResponseBytes, resolve, reject, cleanup, progress: () => timer.refresh?.() });
     if (link.features?.has('bulk') && bytes && (binaryPath(input.path) || bytes.length > BULK_CHUNK_BYTES)) {
-      if (bytes.length > CONTROL_FRAME_MAX_BYTES && !isAttachmentUploadPath(input.path)) { link.pending.delete(id); cleanup(); reject(new ControlRequestError('request_too_large', false, id)); return; }
+      if (bytes.length > CONTROL_FRAME_MAX_BYTES && !isAttachmentUploadPath(input.path)) { unsent('request_too_large'); return; }
       const meta = { method: input.method, path: input.path, ...(input.headers && { headers: input.headers }) };
-      if (!link.bulk.send('request', id, meta, bytes)) { link.pending.delete(id); cleanup(); reject(new ControlRequestError('busy', false, id)); }
+      if (!link.bulk.send('request', id, meta, bytes)) unsent('busy');
       return;
     }
     if (frameFits(frame) === null) {
-      link.pending.delete(id);
-      cleanup();
-      reject(new ControlRequestError('request_too_large', false, id));
+      unsent('request_too_large');
       return;
     }
-    if (!rawSend(link, frame)) {
-      link.pending.delete(id);
-      cleanup();
-      reject(new ControlRequestError('transport_unavailable', false, id));
-    }
+    if (!rawSend(link, frame)) unsent('transport_unavailable');
   });
 }
 

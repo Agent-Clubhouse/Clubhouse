@@ -35,6 +35,35 @@ const ends = Object.keys(live) as (keyof typeof live)[];
 
 beforeEach(() => { vi.clearAllMocks(); for (const key of ends) live[key] = true; });
 
+describe('routes that ask one host', () => {
+  const host = { ask: vi.fn(async (...args: unknown[]) => ({ status: 200, body: args.filter(arg => typeof arg !== 'function') })) };
+  const getHost = vi.fn(() => host);
+  it('reads from the host with the path and query, and makes it only for a query it takes', async () => {
+    const route = routes.hostReads(getHost, { name: 'test read' })((asked, authorized, found, query) => asked.ask(found[1], query.get('kind'), query.get('id'), authorized), 'failed', { required: ['kind'], optional: ['id'] });
+    expect(route.privateRead).toBe(true); expect(getHost).not.toHaveBeenCalled();
+    for (const query of ['', '?id=1', '?kind=a&kind=b', '?kind=a&id=1&id=2', '?kind=a&other=1']) {
+      expect(await send(route, undefined, { url: `/api/v1/test${query}` }).done).toMatchObject({ status: 400, body: { error: 'invalid_query' } });
+    }
+    expect(getHost).not.toHaveBeenCalled();
+    expect(await send(route, undefined, { url: '/api/v1/test?kind=a' }).done).toMatchObject({ status: 200, body: ['agent-1', 'a', null] });
+    expect(await send(route, undefined, { url: '/api/v1/test?id=1&kind=' }).done).toMatchObject({ status: 200, body: ['agent-1', '', '1'] });
+  });
+  it('takes any query where none is declared, and none where an empty one is', async () => {
+    const read = routes.hostReads(getHost, { name: 'test read' }), over = { url: '/api/v1/test?x=1' };
+    expect(await send(read(asked => asked.ask(), 'failed'), undefined, over).done).toMatchObject({ status: 200 });
+    expect(await send(read(asked => asked.ask(), 'failed', { required: [] }), undefined, over).done).toMatchObject({ status: 400, body: { error: 'invalid_query' } });
+  });
+  it('writes to the host as the caller, within the size of the family or of the route', async () => {
+    const write = routes.hostWrites(getHost, { name: 'test write', maxBytes: 16 });
+    const run = (asked: typeof host, body: unknown, authorized: () => boolean, found: RegExpMatchArray, ctx: ParityContext) => asked.ask(body, found[1], ctx.principal.fingerprint, authorized);
+    expect(await send(write(run, 'failed'), '{"a":1}').done).toMatchObject({ status: 200, body: [{ a: 1 }, 'agent-1', 'aa:bb'] });
+    expect(asCaller).toHaveBeenCalledWith('aa:bb');
+    const long = JSON.stringify({ a: 'x'.repeat(20) });
+    expect(await send(write(run, 'failed'), long).done).toMatchObject({ status: 413 });
+    expect(await send(write(run, 'failed', 64), long).done).toMatchObject({ status: 200 });
+  });
+});
+
 describe('a read', () => {
   it('answers the caller, is never cached, and marks its answer private', async () => {
     const run = vi.fn(async (ctx: ParityContext, found: RegExpMatchArray) => ({ status: 200, body: { id: found[1], url: ctx.url } })), route = reads()(run, 'failed');

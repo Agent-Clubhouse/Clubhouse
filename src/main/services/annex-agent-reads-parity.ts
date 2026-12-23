@@ -23,8 +23,6 @@ export const ANNEX_AGENT_READS_LIMITS = {
   maxValueBytes: 256,
 } as const;
 
-export type AgentReadsParityReply = ParityReply;
-
 export interface CliConfigEnvRoots {
   claudeConfigDir?: string;
   codexHome?: string;
