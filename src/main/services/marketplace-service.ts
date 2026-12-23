@@ -10,6 +10,7 @@ import { appLog } from './log-service';
 import { pluginBroker } from './plugin-broker';
 import { deactivateIsolatedPluginByPluginId } from './plugin-isolation-runtime';
 import { createSettingsStore } from './settings-store';
+import { listCustomMarketplaces } from './custom-marketplace-service';
 import type { MarketplaceSettings } from '../../shared/types';
 import type {
   MarketplaceRegistry,
@@ -36,7 +37,7 @@ const REGISTRY_URL =
   'https://raw.githubusercontent.com/Agent-Clubhouse/Clubhouse-Workshop/main/registry/registry.json';
 const FEATURED_URL =
   'https://raw.githubusercontent.com/Agent-Clubhouse/Clubhouse-Workshop/main/registry/featured.json';
-export const PREVIEW_REGISTRY_URL =
+const PREVIEW_REGISTRY_URL =
   'https://raw.githubusercontent.com/Agent-Clubhouse/Clubhouse-Workshop/main/registry/preview-registry.json';
 
 const marketplaceSettingsStore = createSettingsStore<MarketplaceSettings>('marketplace-settings.json', {
@@ -180,6 +181,14 @@ async function fetchCustomRegistryNow(marketplace: CustomMarketplace, span: Span
   return { registry, featured };
 }
 
+/** The marketplaces listed besides the official one: the person's own, and the preview one while it is on. */
+export async function additionalMarketplaces(): Promise<CustomMarketplace[]> {
+  const customs = await listCustomMarketplaces();
+  return getMarketplaceSettings().showBetaPlugins
+    ? [...customs, { id: '_preview', name: 'Preview plugins', url: PREVIEW_REGISTRY_URL, enabled: true }]
+    : customs;
+}
+
 interface CustomRegistryResult extends MarketplaceFetchResult {
   marketplace: CustomMarketplace;
   error?: string;
@@ -250,7 +259,8 @@ type InstallStage = Parameters<typeof ATTR.installFailureStage>[0];
 
 /** Where an install got to and how big the download was, for telemetry. */
 interface InstallTrack {
-  stage: InstallStage;
+  /** Undefined while the release is looked up, which has no stage of its own. */
+  stage: InstallStage | undefined;
   bytes: number;
 }
 
@@ -290,32 +300,35 @@ async function installPluginMeasured(req: MarketplaceInstallRequest, execution?:
       deactivateIsolatedPluginByPluginId(req.pluginId, 'updated');
     }
     if (track.bytes > 0) span.set(ATTR.sizeBucket(byteSizeBucket(track.bytes)));
-    if (!result.success) span.set(ATTR.installFailureStage(track.stage));
+    if (!result.success && track.stage) span.set(ATTR.installFailureStage(track.stage));
     return result;
   }, { classify: (r) => (r.success ? 'ok' : { error: 'install_failed' }) });
 }
 
-/** What the listing a plugin is installed from says about it. */
+/** A release as the registry it is installed from lists it. */
 interface ListedRelease {
+  assetUrl: string;
+  sha256: string;
   api?: number;
   permissions?: string[];
 }
 
 /**
- * The release `req` refers to in the registries fetched so far, or undefined
- * when none lists that exact artifact. A custom registry is unchecked JSON, so
- * a field it leaves out or mistypes is not compared.
+ * The release `req` names, from the registries fetched so far, or undefined when none of them lists that exact
+ * artifact. A custom registry is unchecked JSON, so an API version or permissions it leaves out or mistypes are
+ * not compared.
  */
-function findListedRelease(req: MarketplaceInstallRequest): ListedRelease | undefined {
-  const registries = [...customRegistryCache.values()].map((entry) => entry.data);
-  if (registryCache) registries.unshift(registryCache.data.registry);
-  for (const registry of registries) {
+function findFetchedRelease(req: MarketplaceInstallRequest, marketplaces: CustomMarketplace[]): ListedRelease | undefined {
+  for (const registry of [registryCache?.data.registry, ...marketplaces.map((m) => customRegistryCache.get(m.id)?.data)]) {
     if (!Array.isArray(registry?.plugins)) continue;
     for (const plugin of registry.plugins) {
       if (plugin?.id !== req.pluginId) continue;
       const release = plugin.releases?.[req.version];
-      if (!release || release.asset !== req.assetUrl || release.sha256 !== req.sha256) continue;
+      if (typeof release?.asset !== 'string' || typeof release.sha256 !== 'string') continue;
+      if (release.asset !== req.assetUrl || release.sha256 !== req.sha256) continue;
       return {
+        assetUrl: release.asset,
+        sha256: release.sha256,
         api: typeof release.api === 'number' ? release.api : undefined,
         // Validation drops these from the manifest, so drop them here too.
         permissions: Array.isArray(release.permissions)
@@ -327,6 +340,20 @@ function findListedRelease(req: MarketplaceInstallRequest): ListedRelease | unde
   return undefined;
 }
 
+/** The listed release `req` names. When no registry fetched so far has it, they are fetched. Throws when none lists it. */
+async function resolveListedRelease(req: MarketplaceInstallRequest): Promise<ListedRelease> {
+  const marketplaces = (await additionalMarketplaces()).filter((m) => m.enabled);
+  const known = findFetchedRelease(req, marketplaces);
+  if (known) return known;
+  const fetches = await Promise.allSettled([fetchRegistry(), ...marketplaces.map((m) => fetchCustomRegistry(m))]);
+  const listed = findFetchedRelease(req, marketplaces);
+  if (listed) return listed;
+  const failed = fetches.find((f): f is PromiseRejectedResult => f.status === 'rejected');
+  throw new Error(failed
+    ? `${req.pluginId} ${req.version} wasn't installed, because a plugin marketplace that may list it couldn't be loaded: ${errorText(failed.reason)}. Check your connection, then try again.`
+    : `${req.pluginId} ${req.version} wasn't installed, because no plugin marketplace you use lists this exact release. Reopen the marketplace or check for plugin updates, then try again.`);
+}
+
 const sortedList = (values: readonly string[]): string => JSON.stringify([...values].sort());
 
 /**
@@ -334,7 +361,7 @@ const sortedList = (values: readonly string[]): string => JSON.stringify([...val
  * when it can. validateManifest also refuses reserved ids and unsupported
  * plugin API versions.
  */
-function archiveManifestError(raw: unknown, req: MarketplaceInstallRequest, expected: ListedRelease = {}): string | null {
+function archiveManifestError(raw: unknown, req: MarketplaceInstallRequest, expected: Pick<ListedRelease, 'api' | 'permissions'>): string | null {
   const { valid, manifest, errors } = validateManifest(raw);
   if (!valid || !manifest) return `Downloaded plugin has an invalid manifest.json: ${errors.join('; ')}`;
   if (manifest.id !== req.pluginId) {
@@ -353,17 +380,23 @@ function archiveManifestError(raw: unknown, req: MarketplaceInstallRequest, expe
 }
 
 async function installPluginNow(req: MarketplaceInstallRequest, track: InstallTrack, execution?: MarketplaceInstallExecution): Promise<MarketplaceInstallResult> {
-  const { pluginId, assetUrl, sha256 } = req;
+  const { pluginId } = req;
 
   const pluginsDir = getCommunityPluginsDir();
   let pluginDir: string;
+  let release: ListedRelease;
   try {
     pluginDir = resolvePluginInstallDir(pluginsDir, pluginId);
+    track.stage = undefined;
+    // A reviewed release was read from the registries on this computer just before this.
+    release = execution ? { ...req, ...execution.expected } : await resolveListedRelease(req);
   } catch (err: unknown) {
     const message = errorText(err);
     appLog('marketplace', 'error', `Refusing to install plugin: ${message}`);
     return { success: false, error: message };
   }
+
+  const { assetUrl, sha256 } = release;
 
   execution?.check();
   if (execution && installedPluginIdentity(pluginId) !== execution.expected.installedIdentity) return { success: false, error: 'stale_installed_plugin' };
@@ -440,7 +473,7 @@ async function installPluginNow(req: MarketplaceInstallRequest, track: InstallTr
 
     // Every install and update checks the archive's own manifest before anything is swapped.
     const raw: unknown = JSON.parse(await fsp.readFile(path.join(extractDir, 'manifest.json'), 'utf8'));
-    const manifestError = archiveManifestError(raw, req, execution ? execution.expected : findListedRelease(req));
+    const manifestError = archiveManifestError(raw, req, release);
     if (manifestError) {
       appLog('marketplace', 'error', `Refusing to install ${pluginId}: ${manifestError}`);
       return { success: false, error: execution ? 'reviewed_artifact_manifest_mismatch' : manifestError };

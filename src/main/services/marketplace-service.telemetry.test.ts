@@ -22,6 +22,7 @@ vi.mock('../telemetry/facade', () => ({
 }));
 
 import { _resetCache, fetchCustomRegistry, fetchRegistry, installPlugin } from './marketplace-service';
+import { installListed } from './__fixtures__/listed-plugin-release';
 
 const fetchMock = vi.fn();
 
@@ -62,18 +63,23 @@ describe('marketplace telemetry', () => {
 
   it('records the install failure stage and hashes the plugin id', async () => {
     fetchMock.mockResolvedValueOnce(response(404));
-    await installPlugin({ pluginId: 'acme-secret-plugin', version: '1.0.0', assetUrl: 'https://acme.example/p.zip', sha256: 'x' });
+    await installListed({ pluginId: 'acme-secret-plugin', version: '1.0.0', assetUrl: 'https://acme.example/p.zip', sha256: 'x' });
     fetchMock.mockResolvedValueOnce(response(200));
-    await installPlugin({ pluginId: 'acme-secret-plugin', version: '1.0.0', assetUrl: 'https://acme.example/p.zip', sha256: 'bad' });
+    await installListed({ pluginId: 'acme-secret-plugin', version: '1.0.0', assetUrl: 'https://acme.example/p.zip', sha256: 'bad' });
     await installPlugin({ pluginId: '../escape', version: '1.0.0', assetUrl: 'https://acme.example/p.zip', sha256: 'x' });
-    expect(rec.flows.map((f) => [f.attrs['clubhouse.install.failure_stage'], f.classification])).toEqual([
+    fetchMock.mockResolvedValue(response(200, { version: 1, updated: '', plugins: [] }));
+    await installPlugin({ pluginId: 'acme-secret-plugin', version: '9.0.0', assetUrl: 'https://acme.example/p.zip', sha256: 'x' });
+    const installs = rec.flows.filter((f) => f.name === 'clubhouse.plugin.install');
+    expect(installs.map((f) => [f.attrs['clubhouse.install.failure_stage'], f.classification])).toEqual([
       ['download_http', { error: 'install_failed' }],
       ['integrity', { error: 'install_failed' }],
       ['invalid_id', { error: 'install_failed' }],
+      // Listed nowhere: refused before the install has a stage.
+      [undefined, { error: 'install_failed' }],
     ]);
-    expect(rec.flows[1].attrs['clubhouse.size_bucket']).toBe('<100KB');
-    expect(rec.flows[0].attrs['clubhouse.plugin.ref']).toBe('other');
-    expect(rec.flows[0].attrs['clubhouse.plugin.id_hash']).toBe('acme-secret-plugin');
+    expect(installs[1].attrs['clubhouse.size_bucket']).toBe('<100KB');
+    expect(installs[0].attrs['clubhouse.plugin.ref']).toBe('other');
+    expect(installs[0].attrs['clubhouse.plugin.id_hash']).toBe('acme-secret-plugin');
     expect(JSON.stringify(rec.flows)).not.toContain('acme.example');
   });
 

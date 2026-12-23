@@ -5,7 +5,7 @@ vi.mock('fs', () => ({
   mkdirSync: vi.fn(),
   writeFileSync: vi.fn(),
   readFileSync: vi.fn(),
-  readdirSync: vi.fn(),
+  readdirSync: vi.fn((): string[] => []),
   statSync: vi.fn(),
   rmSync: vi.fn(),
   rmdirSync: vi.fn(),
@@ -34,6 +34,8 @@ vi.mock('adm-zip', () => ({
   }),
 }));
 
+vi.mock('./custom-marketplace-service', () => ({ listCustomMarketplaces: vi.fn(async (): Promise<unknown[]> => []) }));
+
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import AdmZip from 'adm-zip';
@@ -44,6 +46,7 @@ import {
   installPlugin,
   _resetCache,
 } from './marketplace-service';
+import { installListed } from './__fixtures__/listed-plugin-release';
 
 // Mock global fetch
 const mockFetch = vi.fn();
@@ -555,7 +558,7 @@ describe('marketplace-service', () => {
         statusText: 'Not Found',
       });
 
-      await installPlugin({
+      await installListed({
         pluginId: 'test-plugin',
         version: '1.0.0',
         assetUrl: 'https://example.com/test.zip',
@@ -575,7 +578,7 @@ describe('marketplace-service', () => {
         statusText: 'Not Found',
       });
 
-      const result = await installPlugin({
+      const result = await installListed({
         pluginId: 'test-plugin',
         version: '1.0.0',
         assetUrl: 'https://example.com/test.zip',
@@ -593,7 +596,7 @@ describe('marketplace-service', () => {
         arrayBuffer: async () => buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength),
       });
 
-      const result = await installPlugin({
+      const result = await installListed({
         pluginId: 'test-plugin',
         version: '1.0.0',
         assetUrl: 'https://example.com/test.zip',
@@ -618,7 +621,7 @@ describe('marketplace-service', () => {
       vi.mocked(fsp.access).mockRejectedValue(new Error('ENOENT'));
       vi.mocked(fsp.readdir).mockResolvedValue([] as any);
 
-      const result = await installPlugin({
+      const result = await installListed({
         pluginId: 'test-plugin',
         version: '1.0.0',
         assetUrl: 'https://example.com/test.zip',
@@ -646,7 +649,7 @@ describe('marketplace-service', () => {
       }));
       vi.mocked(fsp.readdir).mockResolvedValue([] as any);
 
-      const result = await installPlugin({
+      const result = await installListed({
         pluginId: 'test-plugin',
         version: '1.0.0',
         assetUrl: 'https://example.com/test.zip',
@@ -679,7 +682,7 @@ describe('marketplace-service', () => {
       }));
       vi.mocked(fsp.readdir).mockResolvedValue([] as any);
 
-      const result = await installPlugin({
+      const result = await installListed({
         pluginId: 'test-plugin',
         version: '1.0.0',
         assetUrl: 'https://example.com/test.zip',
@@ -711,7 +714,7 @@ describe('marketplace-service', () => {
         throw new Error('Invalid or unsupported zip format');
       });
 
-      const result = await installPlugin({
+      const result = await installListed({
         pluginId: 'test-plugin',
         version: '1.0.0',
         assetUrl: 'https://example.com/test.zip',

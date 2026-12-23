@@ -26,7 +26,8 @@ vi.mock('fs/promises', async (importOriginal) => {
 });
 
 import * as fsp from 'fs/promises';
-import { _resetCache, fetchCustomRegistry, fetchRegistry, installPlugin, installedPluginIdentity } from './marketplace-service';
+import { _resetCache, fetchCustomRegistry, fetchRegistry, installPlugin, installedPluginIdentity, saveMarketplaceSettings } from './marketplace-service';
+import { installListed, listRelease } from './__fixtures__/listed-plugin-release';
 
 const mockFetch = vi.fn();
 vi.stubGlobal('fetch', mockFetch);
@@ -60,6 +61,16 @@ function serve(buffer: Buffer): void {
 
 /** A valid manifest.json for a fixture archive. */
 const manifest = (id = 'my-plugin', version = '2.0.0', permissions = ['storage']) => ({ id, name: 'Fixture', version, engine: { api: 0.9 }, scope: 'app', main: 'main.js', permissions, contributes: { help: { topics: [{ id: 'help', title: 'Help', content: 'Inert fixture' }] } } });
+
+const OFFICIAL = 'https://raw.githubusercontent.com/Agent-Clubhouse/Clubhouse-Workshop/main/registry/registry.json';
+const STORE = { id: 'cm-1', name: 'Store', url: 'https://example.com/registry.json', enabled: true };
+
+/** The saved custom marketplaces. */
+function saveMarketplaces(marketplaces: Array<typeof STORE>): void {
+  const file = path.join(state.home, '.clubhouse', 'plugin-data', '_system', 'kv', 'custom-marketplaces.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(marketplaces));
+}
 
 /** Seed an existing install of `id` at v1.0.0. */
 function seedExisting(id: string): string {
@@ -124,7 +135,7 @@ describe('installPlugin (real filesystem)', () => {
       const dir = seedExisting('my-plugin');
       mockFetch.mockRejectedValueOnce(new TypeError('fetch failed'));
 
-      const result = await installPlugin({ pluginId: 'my-plugin', version: '2.0.0', assetUrl: 'https://example.com/p.zip', sha256: 'abc' });
+      const result = await installListed({ pluginId: 'my-plugin', version: '2.0.0', assetUrl: 'https://example.com/p.zip', sha256: 'abc' });
 
       expect(result.success).toBe(false);
       expect(result.error).toContain('fetch failed');
@@ -137,7 +148,7 @@ describe('installPlugin (real filesystem)', () => {
       const dir = seedExisting('my-plugin');
       mockFetch.mockResolvedValueOnce({ ok: false, status: 500, statusText: 'Server Error' });
 
-      const result = await installPlugin({ pluginId: 'my-plugin', version: '2.0.0', assetUrl: 'https://example.com/p.zip', sha256: 'abc' });
+      const result = await installListed({ pluginId: 'my-plugin', version: '2.0.0', assetUrl: 'https://example.com/p.zip', sha256: 'abc' });
 
       expect(result.success).toBe(false);
       expect(readVersion(dir)).toBe('1.0.0');
@@ -148,7 +159,7 @@ describe('installPlugin (real filesystem)', () => {
       const dir = seedExisting('my-plugin');
       serve(makeZip({ 'manifest.json': JSON.stringify(manifest()) }));
 
-      const result = await installPlugin({ pluginId: 'my-plugin', version: '2.0.0', assetUrl: 'https://example.com/p.zip', sha256: 'wrong' });
+      const result = await installListed({ pluginId: 'my-plugin', version: '2.0.0', assetUrl: 'https://example.com/p.zip', sha256: 'wrong' });
 
       expect(result.success).toBe(false);
       expect(result.error).toContain('Integrity check failed');
@@ -161,7 +172,7 @@ describe('installPlugin (real filesystem)', () => {
       const zip = makeZip({ 'readme.txt': 'no manifest here' });
       serve(zip);
 
-      const result = await installPlugin({ pluginId: 'my-plugin', version: '2.0.0', assetUrl: 'https://example.com/p.zip', sha256: sha(zip) });
+      const result = await installListed({ pluginId: 'my-plugin', version: '2.0.0', assetUrl: 'https://example.com/p.zip', sha256: sha(zip) });
 
       expect(result.success).toBe(false);
       expect(result.error).toContain('manifest.json');
@@ -174,7 +185,7 @@ describe('installPlugin (real filesystem)', () => {
       const garbage = Buffer.from('not a zip file at all');
       serve(garbage);
 
-      const result = await installPlugin({ pluginId: 'my-plugin', version: '2.0.0', assetUrl: 'https://example.com/p.zip', sha256: sha(garbage) });
+      const result = await installListed({ pluginId: 'my-plugin', version: '2.0.0', assetUrl: 'https://example.com/p.zip', sha256: sha(garbage) });
 
       expect(result.success).toBe(false);
       expect(readVersion(dir)).toBe('1.0.0');
@@ -195,7 +206,7 @@ describe('installPlugin (real filesystem)', () => {
         return actual.rename(from, to);
       });
 
-      const result = await installPlugin({ pluginId: 'my-plugin', version: '2.0.0', assetUrl: 'https://example.com/p.zip', sha256: sha(zip) });
+      const result = await installListed({ pluginId: 'my-plugin', version: '2.0.0', assetUrl: 'https://example.com/p.zip', sha256: sha(zip) });
 
       expect(result.success).toBe(false);
       expect(result.error).toContain('simulated swap failure');
@@ -225,7 +236,7 @@ describe('installPlugin (real filesystem)', () => {
       const zip = makeZip({ 'manifest.json': JSON.stringify(body), 'main.js': '// inert fixture' });
       serve(zip);
 
-      const result = await installPlugin(request(zip));
+      const result = await installListed(request(zip));
 
       expect(result.success).toBe(false);
       expect(result.error).toContain(message);
@@ -240,7 +251,7 @@ describe('installPlugin (real filesystem)', () => {
       const zip = makeZip({ 'manifest.json': '{ not json' });
       serve(zip);
 
-      expect((await installPlugin(request(zip))).success).toBe(false);
+      expect((await installListed(request(zip))).success).toBe(false);
       expect(readVersion(dir)).toBe('1.0.0');
       expectStagingClean();
     });
@@ -249,7 +260,7 @@ describe('installPlugin (real filesystem)', () => {
       const zip = makeZip({ 'manifest.json': JSON.stringify(manifest('files')) });
       serve(zip);
 
-      const result = await installPlugin(request(zip, 'files'));
+      const result = await installListed(request(zip, 'files'));
 
       expect(result.success).toBe(false);
       expect(result.error).toContain('reserved for a built-in plugin');
@@ -262,7 +273,10 @@ describe('installPlugin (real filesystem)', () => {
         const registry = { version: 1, updated: '', plugins: [{ id: 'my-plugin', latest: '2.0.0', releases: { '2.0.0': { asset: 'https://example.com/p.zip', sha256: sha(zip), size: 1, ...release } } }] };
         mockFetch.mockResolvedValueOnce({ ok: true, status: 200, json: async () => registry }).mockResolvedValueOnce({ ok: false });
         if (kind === 'official') await fetchRegistry();
-        else await fetchCustomRegistry({ id: 'cm-1', name: 'Store', url: 'https://example.com/registry.json', enabled: true });
+        else {
+          saveMarketplaces([STORE]);
+          await fetchCustomRegistry(STORE);
+        }
       };
 
       it.each(['official', 'custom'] as const)('installs when the %s listing matches, in any permission order', async (kind) => {
@@ -304,6 +318,82 @@ describe('installPlugin (real filesystem)', () => {
         serve(zip);
         expect(await installPlugin(request(zip))).toEqual({ success: true });
       });
+
+      const archive = () => makeZip({ 'manifest.json': JSON.stringify(manifest()) });
+      /** Answers each address with its registry, and the archive's with the archive. Any other is a 404. */
+      const serveRegistries = (zip: Buffer, registries: Record<string, unknown>) => mockFetch.mockImplementation(async (url: string) => {
+        if (url === 'https://example.com/p.zip') return { ok: true, arrayBuffer: async () => new Uint8Array(zip).buffer };
+        const plugins = registries[url];
+        return plugins ? { ok: true, status: 200, json: async () => ({ version: 1, updated: '', plugins }) } : { ok: false, status: 404, statusText: 'Not Found' };
+      });
+      const listing = (zip: Buffer) => [{ id: 'my-plugin', latest: '2.0.0', releases: { '2.0.0': { api: 0.9, asset: 'https://example.com/p.zip', sha256: sha(zip), permissions: ['storage'], size: 1 } } }];
+      const downloads = () => mockFetch.mock.calls.filter(([url]) => String(url).endsWith('.zip'));
+      afterEach(() => { mockFetch.mockReset(); });
+
+      it.each([
+        ['another id', { pluginId: 'other-plugin' }],
+        ['another version', { version: '2.0.1' }],
+        ['another address', { assetUrl: 'https://example.com/other.zip' }],
+        ['another checksum', { sha256: 'a'.repeat(64) }],
+        ['a version named like an object member', { version: 'constructor' }],
+      ])('refuses a request with %s, downloading nothing', async (_label, change) => {
+        const dir = seedExisting('my-plugin');
+        const zip = archive();
+        serveRegistries(zip, { [OFFICIAL]: listing(zip) });
+        await fetchRegistry();
+
+        const result = await installPlugin({ ...request(zip), ...change });
+
+        expect(result.success).toBe(false);
+        expect(result.error).toContain('no plugin marketplace you use lists this exact release');
+        expect(downloads()).toEqual([]);
+        expect(readVersion(dir)).toBe('1.0.0');
+        expectStagingClean();
+      });
+
+      it.each([['official', OFFICIAL], ['custom', STORE.url]])('fetches the registries when none has been fetched, and installs from the %s one', async (_kind, url) => {
+        const zip = archive();
+        saveMarketplaces([STORE]);
+        serveRegistries(zip, { [OFFICIAL]: [], [STORE.url]: [], [url]: listing(zip) });
+        expect(await installPlugin(request(zip))).toEqual({ success: true });
+      });
+
+      it('installs from a custom marketplace while the official registry cannot be loaded', async () => {
+        const zip = archive();
+        saveMarketplaces([STORE]);
+        serveRegistries(zip, { [STORE.url]: listing(zip) });
+        expect(await installPlugin(request(zip))).toEqual({ success: true });
+      });
+
+      it('says why when the registries cannot be loaded', async () => {
+        const zip = archive();
+        serveRegistries(zip, {});
+        const result = await installPlugin(request(zip));
+        expect(result.success).toBe(false);
+        expect(result.error).toContain("couldn't be loaded: Failed to fetch registry: 404 Not Found. Check your connection, then try again.");
+        expect(downloads()).toEqual([]);
+      });
+
+      it.each([['turned off', [{ id: 'cm-1', name: 'Store', url: 'https://example.com/registry.json', enabled: false }]], ['removed', []]])('refuses a release only a marketplace since %s lists', async (_label, saved) => {
+        const zip = archive();
+        saveMarketplaces([STORE]);
+        serveRegistries(zip, { [OFFICIAL]: [], [STORE.url]: listing(zip) });
+        await fetchCustomRegistry(STORE);
+        saveMarketplaces(saved);
+        const result = await installPlugin(request(zip));
+        expect(result.success).toBe(false);
+        expect(result.error).toContain('no plugin marketplace you use lists this exact release');
+        expect(downloads()).toEqual([]);
+      });
+
+      it('installs a preview release while preview plugins are on, and not once they are off', async () => {
+        const zip = archive();
+        serveRegistries(zip, { [OFFICIAL]: [], [OFFICIAL.replace('registry.json', 'preview-registry.json')]: listing(zip) });
+        await saveMarketplaceSettings({ showBetaPlugins: true });
+        try { expect(await installPlugin(request(zip))).toEqual({ success: true }); }
+        finally { await saveMarketplaceSettings({ showBetaPlugins: false }); }
+        expect((await installPlugin(request(zip))).error).toContain('no plugin marketplace you use lists this exact release');
+      });
     });
   });
 
@@ -316,7 +406,7 @@ describe('installPlugin (real filesystem)', () => {
       });
       serve(zip);
 
-      const result = await installPlugin({ pluginId: 'my-plugin', version: '2.0.0', assetUrl: 'https://example.com/p.zip', sha256: sha(zip) });
+      const result = await installListed({ pluginId: 'my-plugin', version: '2.0.0', assetUrl: 'https://example.com/p.zip', sha256: sha(zip) });
 
       expect(result).toEqual({ success: true });
       expect(readVersion(dir)).toBe('2.0.0');
@@ -334,7 +424,7 @@ describe('installPlugin (real filesystem)', () => {
       const zip = makeZip({ 'manifest.json': JSON.stringify(manifest('new-plugin', '1.0.0')) });
       serve(zip);
 
-      const result = await installPlugin({ pluginId: 'new-plugin', version: '1.0.0', assetUrl: 'https://example.com/p.zip', sha256: sha(zip) });
+      const result = await installListed({ pluginId: 'new-plugin', version: '1.0.0', assetUrl: 'https://example.com/p.zip', sha256: sha(zip) });
 
       expect(result).toEqual({ success: true });
       const dir = path.join(pluginsDir(), 'new-plugin');
@@ -399,6 +489,7 @@ describe('installPlugin (real filesystem)', () => {
       let release!: () => void;
       mockFetch.mockImplementationOnce(async () => { await new Promise<void>(resolve => { release = resolve; }); return { ok: true, arrayBuffer: async () => zip }; });
       const req = { pluginId: 'my-plugin', version: '2.0.0', assetUrl: 'https://fixture.invalid/plugin.zip', sha256: sha(zip) };
+      await listRelease(req);
       const local = installPlugin(req); await vi.waitFor(() => expect(release).toBeTypeOf('function'));
       const remote = installPlugin(req, reviewed); expect(mockFetch).toHaveBeenCalledTimes(1);
       release(); expect(await local).toEqual({ success: true });

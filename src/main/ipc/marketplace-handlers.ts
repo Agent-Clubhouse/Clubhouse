@@ -71,12 +71,7 @@ export function registerMarketplaceHandlers(): void {
   })], customMarketplaceService.toggleCustomMarketplace);
 
   handleNoArgs(IPC.MARKETPLACE.FETCH_CUSTOM_REGISTRIES, async () => {
-    const customs = await customMarketplaceService.listCustomMarketplaces();
-    const { showBetaPlugins } = marketplaceService.getMarketplaceSettings();
-    const allCustoms = showBetaPlugins
-      ? [...customs, { id: '_preview', name: 'Preview plugins', url: marketplaceService.PREVIEW_REGISTRY_URL, enabled: true }]
-      : customs;
-    const result = await marketplaceService.fetchAllRegistries(allCustoms);
+    const result = await marketplaceService.fetchAllRegistries(await marketplaceService.additionalMarketplaces());
     return result.custom;
   });
 
