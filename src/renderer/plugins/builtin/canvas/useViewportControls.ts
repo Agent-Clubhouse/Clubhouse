@@ -32,20 +32,6 @@ export interface ViewportControlsOptions {
   onFocusView?: (viewId: string) => void;
 }
 
-export interface ViewportControlsResult {
-  handleWheel: (e: React.WheelEvent) => void;
-  handleKeyDown: (e: React.KeyboardEvent, selectedViewId: string | null, selectedViewIds: string[], onClearSelection: () => void) => void;
-  handleZoomIn: () => void;
-  handleZoomOut: () => void;
-  handleZoomReset: () => void;
-  handleCenter: () => void;
-  handleSizeToFit: () => void;
-  handleAutolayout: (opts: AutolayoutOptions) => Promise<void>;
-  handleSearchSelect: (viewId: string) => void;
-  handleCenterView: (viewId: string) => void;
-  panStartRef: React.RefObject<{ x: number; y: number; panX: number; panY: number }>;
-}
-
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   return target.isContentEditable || target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement;
@@ -62,7 +48,7 @@ export function useViewportControls({
   onMoveViews,
   onUpdateWireDefinition,
   onFocusView,
-}: ViewportControlsOptions): ViewportControlsResult {
+}: ViewportControlsOptions) {
   const panStartRef = useRef({ x: 0, y: 0, panX: 0, panY: 0 });
   const { scheduleViewportChange } = useBatchedViewportChange(onViewportChange, viewport);
 
@@ -145,22 +131,18 @@ export function useViewportControls({
     onViewportChange(viewportToFitViews(views, rect.width, rect.height));
   }, [views, onViewportChange, containerRef]);
 
-  const handleSearchSelect = useCallback((viewId: string) => {
+  /** Show a view in the middle of the canvas, when there is such a view. */
+  const handleCenterView = useCallback((viewId: string): boolean => {
     const view = views.find((v) => v.id === viewId);
-    if (!view) return;
     const rect = containerRef.current?.getBoundingClientRect();
-    if (!rect) return;
+    if (!view || !rect) return false;
     onViewportChange(viewportToCenterView(view, rect.width, rect.height, viewport.zoom));
-    onFocusView?.(viewId);
-  }, [views, viewport.zoom, onViewportChange, containerRef, onFocusView]);
-
-  const handleCenterView = useCallback((viewId: string) => {
-    const view = views.find((v) => v.id === viewId);
-    if (!view) return;
-    const rect = containerRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    onViewportChange(viewportToCenterView(view, rect.width, rect.height, viewport.zoom));
+    return true;
   }, [views, viewport.zoom, onViewportChange, containerRef]);
+
+  const handleSearchSelect = useCallback((viewId: string) => {
+    if (handleCenterView(viewId)) onFocusView?.(viewId);
+  }, [handleCenterView, onFocusView]);
 
   const handleAutolayout = useCallback(async (opts: AutolayoutOptions) => {
     if (views.length === 0) return;

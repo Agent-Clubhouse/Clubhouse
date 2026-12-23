@@ -557,15 +557,9 @@ export function CanvasWorkspace({
       onZoomView(null);
     } else {
       onZoomView(viewId);
-      const view = views.find((v) => v.id === viewId);
-      if (view) {
-        const rect = containerRef.current?.getBoundingClientRect();
-        if (rect) {
-          onViewportChange(viewportToCenterView(view, rect.width, rect.height, viewport.zoom));
-        }
-      }
+      handleCenterView(viewId);
     }
-  }, [views, viewport.zoom, zoomedViewId, onZoomView, onViewportChange]);
+  }, [zoomedViewId, onZoomView, handleCenterView]);
 
   // An agent gets one card per canvas (#2415). Picking an agent that already
   // has a card closes the empty picker card and brings the existing card into
