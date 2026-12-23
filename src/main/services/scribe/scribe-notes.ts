@@ -34,6 +34,7 @@ export async function existingScribeNotes(scribeId: string, root = getScribeRoot
 
 /** Add one note. Refused, never cut short, when it or the file would be too long. */
 export async function addScribeNote(scribeId: string, title: string, text: string, root = getScribeRootPath()): Promise<void> {
+  const file = scribeNotesPath(scribeId, root);
   if (text.length > MAX_NOTE_CHARS) throw new Error(`A note can have at most ${MAX_NOTE_CHARS} characters. Write a shorter one.`);
   const clean = (value: string) => scrubScribeText(value, { maxChars: MAX_NOTE_CHARS * 2, mode: 'prose' }).text.trim();
   // A heading in a note can't pass for one of the times written here.
@@ -44,7 +45,7 @@ export async function addScribeNote(scribeId: string, title: string, text: strin
   const entry = `${existing ? '' : `# ${clean(title)}\n\n`}## ${new Date().toISOString()}\n\n${body}\n\n`;
   // Never follows a link put there since the check above (Windows has no such flag).
   const flags = fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT | (fs.constants.O_NOFOLLOW ?? 0);
-  const handle = await fsp.open(scribeNotesPath(scribeId, root), flags, 0o600);
+  const handle = await fsp.open(file, flags, 0o600);
   try {
     const { size, nlink } = await handle.stat();
     if (nlink > 1) throw new Error('The notes file is not a plain file.');
