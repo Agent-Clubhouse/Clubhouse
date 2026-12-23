@@ -208,7 +208,7 @@ const pingSentAt = new WeakMap<object, number>();
 
 export type SatelliteState = 'disconnected' | 'discovering' | 'connecting' | 'connected';
 
-export interface SatelliteConnection {
+interface SatelliteRecord {
   id: string; // fingerprint of the satellite
   alias: string;
   icon: string;
@@ -219,13 +219,16 @@ export interface SatelliteConnection {
   mainPort: number;
   pairingPort: number;
   snapshot: SatelliteSnapshot | null;
+  lastError: string | null;
+}
+
+export interface SatelliteConnection extends SatelliteRecord {
   /** Minted only by an accepted snapshot on the current owned pinned stream; never restored from cache. */
   snapshotReceipt?: string;
   /** Existing main-process connection epoch; no role data is retained here. */
   connectionGeneration?: number;
   /** Epoch ms when `snapshot` was last received from the host (#3961); absent when that is not known. */
   snapshotAt?: number;
-  lastError: string | null;
   /** This connection's satellite said it can't build a snapshot yet, and is retrying. `snapshot` is from before, if there is one. */
   snapshotUnavailable?: boolean;
   /** Refused as not (or no longer) paired: pair again to connect. */
@@ -581,25 +584,14 @@ const statusConnectedAt = new WeakMap<WebSocket, { connectedAt: string; epoch: n
 
 const discoveredServices = new Map<string, DiscoveredService>();
 
-interface SatelliteConnectionInternal {
+interface SatelliteConnectionInternal extends SatelliteRecord {
   stream?: SatelliteStream;
   reverseStreamAttempt?: string;
   snapshotUnavailable?: boolean;
-  id: string;
-  alias: string;
-  icon: string;
-  color: string;
-  fingerprint: string;
-  state: SatelliteState;
-  host: string;
-  mainPort: number;
-  pairingPort: number;
-  snapshot: SatelliteSnapshot | null;
   /** Minted only by an accepted snapshot on the current pinned socket; never restored from cache. */
   snapshotReceipt?: string;
   /** Epoch ms when `snapshot` was last accepted from the host; unset when no snapshot has been received this run. */
   snapshotAt?: number;
-  lastError: string | null;
   /** The classified reason behind `lastError`. */
   problem?: { code: AnnexProblemCode; status?: number; port?: number } | null;
   ws: WebSocket | null;
@@ -1265,10 +1257,7 @@ function haltSatellite(sat: SatelliteConnectionInternal, kind: 'pairing' | 'mism
   retireSatelliteStream(sat);
   abortControllerReads(sat.fingerprint);
   stopHeartbeat(sat);
-  if (sat.reconnectTimer) {
-    clearTimeout(sat.reconnectTimer);
-    sat.reconnectTimer = null;
-  }
+  clearReconnectTimer(sat);
   if (sat.ws) {
     const ws = sat.ws;
     sat.ws = null;
@@ -1421,7 +1410,7 @@ async function identifyService(service: RemoteService, signal: AbortSignal): Pro
 }
 
 async function connectToSatellite(sat: SatelliteConnectionInternal): Promise<void> {
-  if (sat.reconnectTimer) { clearTimeout(sat.reconnectTimer); sat.reconnectTimer = null; }
+  clearReconnectTimer(sat);
   const attempt = Symbol('satellite connection');
   sat.connectionAttempt = attempt;
   sat.snapshotUnavailable = false;
@@ -2068,18 +2057,20 @@ function stopHeartbeat(sat: SatelliteConnectionInternal): void {
   sat.heartbeat = null;
 }
 
+function clearReconnectTimer(sat: SatelliteConnectionInternal): void {
+  if (sat.reconnectTimer) clearTimeout(sat.reconnectTimer);
+  sat.reconnectTimer = null;
+}
+
 /** Explicit connection actions start a fresh retry and telemetry loop. */
 function resetReconnect(sat: SatelliteConnectionInternal): void {
-  if (sat.reconnectTimer) { clearTimeout(sat.reconnectTimer); sat.reconnectTimer = null; }
+  clearReconnectTimer(sat);
   sat.reconnectAttempt = 0;
   resetConnectLoop(sat.fingerprint);
 }
 
 function scheduleReconnect(sat: SatelliteConnectionInternal): void {
-  if (sat.reconnectTimer) {
-    clearTimeout(sat.reconnectTimer);
-    sat.reconnectTimer = null;
-  }
+  clearReconnectTimer(sat);
   // Refused, or a certificate or clock problem: retrying the same way can't help.
   if (sat.halt || sat.needsPairing) return;
   // Stopped or forgotten: this record is no longer the satellite's.
@@ -2201,10 +2192,7 @@ function disconnectSatellite(sat: SatelliteConnectionInternal): void {
   });
   stopHeartbeat(sat);
   annexControl.closeFor(sat.fingerprint, 'out');
-  if (sat.reconnectTimer) {
-    clearTimeout(sat.reconnectTimer);
-    sat.reconnectTimer = null;
-  }
+  clearReconnectTimer(sat);
   if (sat.ws) {
     const ws = sat.ws;
     sat.ws = null;
@@ -4165,22 +4153,8 @@ async function pairOverTls(target: {
   annexControl.closeFor(fingerprint, 'both', true);
 
   const sat: SatelliteConnectionInternal = {
-    id: fingerprint,
-    alias,
-    icon,
-    color,
-    fingerprint,
-    state: 'disconnected',
-    host: target.host,
-    mainPort: target.port,
-    pairingPort: target.pairingPort,
-    snapshot: null,
-    lastError: null,
-    ws: null,
-    reconnectTimer: null,
-    reconnectAttempt: 0,
-    needsPairing: false,
-    heartbeat: null,
+    ...newSatellite({ fingerprint, alias, icon, color }, 'disconnected'),
+    host: target.host, mainPort: target.port, pairingPort: target.pairingPort,
   };
   satellites.set(fingerprint, sat);
   broadcastSatellitesChanged();
@@ -4339,22 +4313,8 @@ export { bracketHost, DIRECT_RESPONSE_CAP_FACTOR, DIRECT_RESPONSE_FLOOR_BYTES_PE
 /** For testing only: register a connected satellite without a socket. */
 export function _addConnectedSatelliteForTesting(fingerprint: string, snapshot: SatelliteSnapshot | null = null): void {
   satellites.set(fingerprint, {
-    id: fingerprint,
-    alias: fingerprint,
-    icon: '',
-    color: '',
-    fingerprint,
-    state: 'connected',
-    host: '127.0.0.1',
-    mainPort: 1,
-    pairingPort: 1,
-    snapshot,
-    lastError: null,
-    ws: null,
-    reconnectTimer: null,
-    reconnectAttempt: 0,
-    needsPairing: false,
-    heartbeat: null,
+    ...newSatellite({ fingerprint, alias: fingerprint, icon: '', color: '' }, 'connected'),
+    host: '127.0.0.1', mainPort: 1, pairingPort: 1, snapshot,
   });
 }
 
