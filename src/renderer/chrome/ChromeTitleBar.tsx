@@ -56,7 +56,7 @@ function useBreadcrumb(projectLabel: string | undefined): { parent?: string; mid
     if (!appPluginId) return undefined;
     // A core app view has no plugin entry; it names itself.
     const core = chromeCoreAppItemFor(appPluginId);
-    if (core) return core.title;
+    if (core) return core.label;
     const rail = s.plugins[appPluginId]?.manifest.contributes?.railItem;
     return rail?.title || rail?.label || s.plugins[appPluginId]?.manifest.name;
   });

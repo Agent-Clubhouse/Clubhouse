@@ -87,10 +87,6 @@ const PLUGIN_FALLBACK_ICON = (
   </svg>
 );
 
-/** App-level items that get the inline buttons; every other top rail item goes in the overflow menu. */
-const INLINE_APP_ITEMS: string[] = [];
-
-
 const railIcon = (entry: PluginRegistryEntry) => {
   const icon = entry.manifest.contributes!.railItem!.icon;
   return icon ? <span className="flex items-center" dangerouslySetInnerHTML={{ __html: sanitizeSvg(icon) }} /> : PLUGIN_FALLBACK_ICON;
@@ -144,21 +140,6 @@ function MenuButton({ label, testId, children, items, disabled }: {
   );
 }
 
-interface AppRowEntry {
-  id: string;
-  label: string;
-  /** Shown in the tooltip when it differs from the label. */
-  title: string;
-  icon: React.ReactNode;
-}
-
-/**
- * The app row: Canvas (a plugin rail item), Group Projects (a core
- * entry, never in More), then More app views (#3544). Below
- * APP_ROW_LABELS_MIN_SIDEBAR (chromeStore.ts) only the selected entry shows its
- * label and the rest are icons. A button's aria-label is always its label; a
- * tooltip shows while its label is hidden, or when a shown label is cut off.
- */
 function PluginTabRows() {
   const projectId = useProjectStore(s => s.activeProjectId);
   const explorerTab = useUIStore(s => s.explorerTab);
@@ -173,8 +154,14 @@ function PluginTabRows() {
   })}</nav>;
 }
 
-function AppRow({ inline, overflow, explorerTab, onOpen }: {
-  inline: PluginRegistryEntry[];
+/**
+ * The app row: Canvas and Group Projects (core entries, never in More), then
+ * More app views, the plugins' rail items (#3544). Below
+ * APP_ROW_LABELS_MIN_SIDEBAR (chromeStore.ts) only the selected entry shows its
+ * label and the rest are icons. A button's aria-label is always its label; a
+ * tooltip shows while its label is hidden, or when a shown label is cut off.
+ */
+function AppRow({ overflow, explorerTab, onOpen }: {
   overflow: PluginRegistryEntry[];
   explorerTab: string;
   onOpen: (id: string) => void;
@@ -186,16 +173,8 @@ function AppRow({ inline, overflow, explorerTab, onOpen }: {
   useClickOutside(moreRef, moreOpen, close);
   const labels = appRowShowsLabels(useChromeStore((s) => s.sidebarWidth));
 
-  const entries: AppRowEntry[] = [
-    ...inline.map((entry) => {
-      const rail = entry.manifest.contributes!.railItem!;
-      return { id: entry.manifest.id, label: rail.label, title: rail.title || rail.label, icon: railIcon(entry) };
-    }),
-    ...CHROME_CORE_APP_ITEMS,
-  ];
-
   // Narrow, the selected entry's label is the one that shows; with none selected they share the row as icons.
-  const selectionShown = !labels && entries.some((entry) => explorerTab === `plugin:app:${entry.id}`);
+  const selectionShown = !labels && CHROME_CORE_APP_ITEMS.some((entry) => explorerTab === `plugin:app:${entry.id}`);
 
   const menuItems = () => Array.from(moreRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []);
   const focusItem = (index: number) => {
@@ -224,14 +203,13 @@ function AppRow({ inline, overflow, explorerTab, onOpen }: {
 
   return (
     <nav aria-label="App views" className="flex-shrink-0 px-2 pb-2 flex items-center gap-1.5">
-      {entries.map((entry) => {
+      {CHROME_CORE_APP_ITEMS.map((entry) => {
         const active = explorerTab === `plugin:app:${entry.id}`;
         const showLabel = labels || active;
-        // With the label shown, a title that differs from it is the tooltip; otherwise the label's own
-        // tooltip opens only if it is cut off. With it hidden, the tooltip always names the entry.
-        const distinctTitle = entry.title !== entry.label;
+        // With the label shown, its own tooltip opens only if it is cut off. With it hidden,
+        // the tooltip always names the entry.
         return (
-          <Tooltip key={entry.id} content={entry.title} disabled={showLabel && !distinctTitle}>
+          <Tooltip key={entry.id} content={entry.label} disabled={showLabel}>
           <button
             type="button"
             data-testid={`app-row-${entry.id}`}
@@ -247,7 +225,7 @@ function AppRow({ inline, overflow, explorerTab, onOpen }: {
             }`}
           >
             {entry.icon}
-            {showLabel && (distinctTitle ? <span className="truncate">{entry.label}</span> : <TruncatedLabel text={entry.label} />)}
+            {showLabel && <TruncatedLabel text={entry.label} />}
           </button>
           </Tooltip>
         );
@@ -518,7 +496,7 @@ export function ChromeSidebar() {
   }, [projects, forgetProjects]);
 
   // App-level plugin items, same visibility rule as the legacy rail.
-  const { inlineItems, overflowItems, bottomItems } = useMemo(() => {
+  const { overflowItems, bottomItems } = useMemo(() => {
     const items = appEnabled
       .map((id) => plugins[id])
       .filter((entry): entry is PluginRegistryEntry => {
@@ -527,10 +505,9 @@ export function ChromeSidebar() {
         if (entry.status === 'incompatible') return false;
         return !!entry.manifest.contributes?.railItem && !entry.manifest.contributes?.tab;
       });
-    const top = items.filter((e) => (e.manifest.contributes!.railItem!.position ?? 'top') === 'top');
     return {
-      inlineItems: INLINE_APP_ITEMS.map((id) => top.find((e) => e.manifest.id === id)).filter((e): e is PluginRegistryEntry => !!e),
-      overflowItems: top.filter((e) => !INLINE_APP_ITEMS.includes(e.manifest.id) && !CHROME_CORE_APP_ITEMS.some(item => item.id === e.manifest.id)),
+      overflowItems: items.filter((e) => (e.manifest.contributes!.railItem!.position ?? 'top') === 'top'
+        && !CHROME_CORE_APP_ITEMS.some(item => item.id === e.manifest.id)),
       bottomItems: items.filter((e) => e.manifest.contributes!.railItem!.position === 'bottom'),
     };
   }, [appEnabled, plugins]);
@@ -970,7 +947,7 @@ export function ChromeSidebar() {
       </div>
 
       <PluginTabRows />
-      <AppRow inline={inlineItems} overflow={overflowItems} explorerTab={explorerTab === `plugin:app:${CANVAS_HUB_VIEW_ID}` ? `plugin:app:${CANVAS_VIEW_ID}` : explorerTab} onOpen={openAppItem} />
+      <AppRow overflow={overflowItems} explorerTab={explorerTab === `plugin:app:${CANVAS_HUB_VIEW_ID}` ? `plugin:app:${CANVAS_VIEW_ID}` : explorerTab} onOpen={openAppItem} />
 
       <div data-testid="dispatcher-group">
       {dispatcherAgentId && (
