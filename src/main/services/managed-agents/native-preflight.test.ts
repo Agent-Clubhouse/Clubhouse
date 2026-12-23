@@ -521,7 +521,7 @@ describe('native auto-discovery launch preflight & evidence matrix (#6004 Phase 
     expect(() => assertNoAmbientNativeInputsSync(wt, 'codex-cli')).not.toThrow();
   });
 
-  it('reads comments in Antigravity JSON, where only a line feed ends a // comment', async () => {
+  it('reads comments in Antigravity JSON and refuses a file with a lone carriage return', async () => {
     const status = `"${ANTIGRAVITY_STATUS_HOOK_NAME}": ${JSON.stringify(buildAntigravityStatusHook('http://127.0.0.1:4321/hook'))}`;
     for (const text of [
       `// note "quoted"\r\n{ /* one\r\ntwo */ ${status} // end\r\n}\r\n// last`,
@@ -533,6 +533,7 @@ describe('native auto-discovery launch preflight & evidence matrix (#6004 Phase 
     }
     for (const text of [
       `{ // note\r${status} }`,
+      `{ ${status}\r}`,
       `{ ${status}, "a\rb": {} }`,
       `{ ${status}, /* note */ "ambient": {} }`,
       `{ ${status}, }`,
@@ -541,6 +542,9 @@ describe('native auto-discovery launch preflight & evidence matrix (#6004 Phase 
       await expect(enforceNativeInputPreflight(wt, ANTIGRAVITY_PROVIDER_ID, backupRoot)).rejects.toMatchObject({ code: 'native_input_unisolated' });
       expect(() => assertNoAmbientNativeInputsSync(wt, ANTIGRAVITY_PROVIDER_ID)).toThrow();
     }
+    fs.rmSync(path.join(wt, ANTIGRAVITY_PATHS.hooks));
+    writeRel(ANTIGRAVITY_PATHS.mcpConfig, '{ "mcpServers": {} }\r');
+    await expect(enforceNativeInputPreflight(wt, ANTIGRAVITY_PROVIDER_ID, backupRoot)).rejects.toMatchObject({ code: 'native_input_unisolated' });
   });
 
   it('lists each extra Copilot hook file in the preflight, but names them together in the synchronous fence', async () => {

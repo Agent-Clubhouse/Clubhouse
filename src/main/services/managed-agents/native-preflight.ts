@@ -711,14 +711,8 @@ function readBoundedUtf8(file: string): { ok: true; text: string } | { ok: false
   }
 }
 
-/**
- * Strip JSONC `//` and `/* ... *\/` comments outside quoted strings for read-only inspection.
- * Only a line feed ends a `//` comment here, but `stripComments` also ends one at a carriage return.
- * A tab in its place reads the same to JSON.parse: whitespace between tokens, an error inside a string.
- */
-function stripJsoncComments(raw: string): string {
-  return stripComments(raw.replace(/\r/g, '\t'));
-}
+/** Readers disagree on whether a lone carriage return ends a line, so a file with one counts as unreadable. */
+const LONE_CARRIAGE_RETURN = /\r(?!\n)/;
 
 function hasNonEmptyRecord(value: unknown): boolean {
   return !!value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value as Record<string, unknown>).length > 0;
@@ -781,9 +775,10 @@ function hasAmbientCopilotHooks(parsed: unknown): string | null {
 }
 
 function hasAmbientAntigravityHooks(raw: string): string | null {
+  if (LONE_CARRIAGE_RETURN.test(raw)) return 'cannot be parsed safely as hooks JSON';
   let parsed: unknown;
   try {
-    parsed = JSON.parse(stripJsoncComments(raw));
+    parsed = JSON.parse(stripComments(raw));
   } catch {
     // telemetry-exempt: unreadable hooks file fails closed
     return 'cannot be parsed safely as hooks JSON';
@@ -845,6 +840,7 @@ function hasAmbientAntigravityMcp(
   admitted?: Readonly<Record<string, McpServerDef>>,
   committedOwned?: CommittedOwnership | null,
 ): string | null {
+  if (LONE_CARRIAGE_RETURN.test(raw)) return 'cannot be parsed safely as MCP JSON';
   let effectiveRaw = raw;
   if (committedOwned && Object.keys(committedOwned.members).length > 0) {
     const stripped = stripOwned(raw, committedOwned, () => true);
@@ -855,7 +851,7 @@ function hasAmbientAntigravityMcp(
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(stripJsoncComments(effectiveRaw));
+    parsed = JSON.parse(stripComments(effectiveRaw));
   } catch {
     // telemetry-exempt: unparseable Antigravity MCP config fails closed
     return 'cannot be parsed safely as MCP JSON';
