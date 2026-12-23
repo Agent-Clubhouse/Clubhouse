@@ -3358,8 +3358,9 @@ function boundEventPayload(type: string, payload: unknown): { payload: unknown; 
  * current version, whichever was asked for: `?v=` only decides how long it can be
  * kept, so a stale request gets the new image and a short answer on caching.
  */
-async function sendIconImage(req: http.IncomingMessage, res: http.ServerResponse, filePath: string | null | undefined, requested: string | null): Promise<void> {
+async function sendIconImage(req: http.IncomingMessage, res: http.ServerResponse, authorized: () => boolean, filePath: string | null | undefined, requested: string | null): Promise<void> {
   const image = filePath ? await readIconImage(filePath) : null;
+  if (!authorized()) { sendJson(res, 403, { error: 'authorization_revoked' }); return; }
   if (image === ICON_TEMPORARILY_UNAVAILABLE) {
     res.setHeader('Retry-After', '30');
     sendJson(res, 503, { error: 'icon_unavailable' });
@@ -3382,7 +3383,7 @@ async function sendIconImage(req: http.IncomingMessage, res: http.ServerResponse
   res.end(buf);
 }
 
-async function handleIconRequest(req: http.IncomingMessage, res: http.ServerResponse, url: string): Promise<boolean> {
+async function handleIconRequest(req: http.IncomingMessage, res: http.ServerResponse, url: string, authorized: () => boolean): Promise<boolean> {
   const { pathname, searchParams } = new URL(url, 'http://icons');
   const requested = searchParams.get('v');
 
@@ -3401,7 +3402,7 @@ async function handleIconRequest(req: http.IncomingMessage, res: http.ServerResp
         break;
       }
     }
-    await sendIconImage(req, res, iconFilename ? await agentConfig.agentIconFilePath(iconFilename) : null, requested);
+    await sendIconImage(req, res, authorized, iconFilename ? await agentConfig.agentIconFilePath(iconFilename) : null, requested);
     return true;
   }
 
@@ -3411,7 +3412,7 @@ async function handleIconRequest(req: http.IncomingMessage, res: http.ServerResp
     const projectId = decodeURIComponent(projectIconMatch[1]);
     const projects = await projectStore.list();
     const project = projects.find((p) => p.id === projectId);
-    await sendIconImage(req, res, project?.icon ? await projectStore.iconFilePath(project.icon) : null, requested);
+    await sendIconImage(req, res, authorized, project?.icon ? await projectStore.iconFilePath(project.icon) : null, requested);
     return true;
   }
 
@@ -6050,10 +6051,15 @@ async function handleDurableDeleteRoute(ctx: AnnexRouteContext, match: RegExpMat
 }
 
 async function handleWorktreeStatusRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+  const authorized = readCallerOf(ctx).waiting;
   const agentId = decodeURIComponent(match[2]);
   const project = await routeProject(ctx, decodeURIComponent(match[1]));
   if (!project) return;
-  await answerFailure(ctx, 'status_failed', async () => sendJson(ctx.res, 200, await agentConfig.getWorktreeStatus(project.path, agentId)));
+  await answerFailure(ctx, 'status_failed', async () => {
+    const status = await agentConfig.getWorktreeStatus(project.path, agentId);
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    sendJson(ctx.res, 200, status);
+  });
 }
 
 const parityRoutes = createParityRoutes<AnnexRouteContext>({
@@ -6212,6 +6218,7 @@ async function handleGroupProjectGetRoute(ctx: AnnexRouteContext, match: RegExpM
 }
 
 async function handleGroupProjectDigestRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+  const authorized = readCallerOf(ctx).waiting;
   const gpId = decodeURIComponent(match[1]);
   if (!await routeGroupProject(ctx, gpId)) return;
   const query = queryOf(ctx);
@@ -6223,19 +6230,24 @@ async function handleGroupProjectDigestRoute(ctx: AnnexRouteContext, match: RegE
     sendJson(ctx.res, 400, { error: 'invalid_since' });
     return;
   }
-  sendJson(ctx.res, 200, await groupProjectHost.readDigest(gpId, since), ctx.req);
+  const digest = await groupProjectHost.readDigest(gpId, since);
+  if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+  sendJson(ctx.res, 200, digest, ctx.req);
 }
 
 /** Messages of one topic, or of all of them when the route names none. */
 async function handleGroupProjectMessagesRoute(ctx: AnnexRouteContext, match: RegExpMatchArray, allTopics: boolean): Promise<void> {
+  const authorized = readCallerOf(ctx).waiting;
   const gpId = decodeURIComponent(match[1]);
   const topic = allTopics ? undefined : decodeURIComponent(match[2]);
   if (!await routeGroupProject(ctx, gpId)) return;
   const query = queryOf(ctx);
   const since = query.get('since') || undefined;
   const limit = query.get('limit') ? parseInt(query.get('limit')!, 10) : undefined;
-  sendJson(ctx.res, 200, topic === undefined
-    ? await groupProjectHost.readAll(gpId, since, limit) : await groupProjectHost.readTopic(gpId, topic, since, limit), ctx.req);
+  const messages = topic === undefined
+    ? await groupProjectHost.readAll(gpId, since, limit) : await groupProjectHost.readTopic(gpId, topic, since, limit);
+  if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+  sendJson(ctx.res, 200, messages, ctx.req);
 }
 
 async function handleGroupProjectPostMessageRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
@@ -6423,15 +6435,18 @@ async function handleGroupProjectDeleteRoute(ctx: AnnexRouteContext, match: RegE
 }
 
 async function handleIconRoute(ctx: AnnexRouteContext): Promise<void> {
-  if (!await handleIconRequest(ctx.req, ctx.res, ctx.req.url || '/')) sendJson(ctx.res, 404, { error: 'icon_not_found' });
+  if (!await handleIconRequest(ctx.req, ctx.res, ctx.req.url || '/', readCallerOf(ctx).waiting)) sendJson(ctx.res, 404, { error: 'icon_not_found' });
 }
 
 /** What a snapshot left out for size: one project's canvases, or the app's. Sent one at a time, so each stays small. */
 async function handleMobileCanvasRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  if (!match[1]) { sendJson(ctx.res, 200, { state: await readCanvasState() }, ctx.req); return; }
-  const projectId = decodeURIComponent(match[1]);
-  const project = await routeProject(ctx, projectId);
-  if (project) sendJson(ctx.res, 200, { projectId, state: await readCanvasState(project.path) }, ctx.req);
+  const authorized = readCallerOf(ctx).waiting;
+  const projectId = match[1] ? decodeURIComponent(match[1]) : undefined;
+  const project = projectId === undefined ? undefined : await routeProject(ctx, projectId);
+  if (projectId !== undefined && !project) return;
+  const state = await readCanvasState(project?.path);
+  if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+  sendJson(ctx.res, 200, { ...(projectId !== undefined && { projectId }), state }, ctx.req);
 }
 
 // ---------------------------------------------------------------------------
@@ -7177,6 +7192,7 @@ async function handlePairingRecoveryRoute(ctx: AnnexRouteContext): Promise<void>
  * runtime state and agent configs only, no transcripts.
  */
 async function handleMobileAgentStateRoute(ctx: AnnexRouteContext): Promise<void> {
+  const authorized = readCallerOf(ctx).waiting;
   try {
     const state = (agentId: string) => {
       const runtime = getAgentRuntime(agentId);
@@ -7239,6 +7255,7 @@ async function handleMobileAgentStateRoute(ctx: AnnexRouteContext): Promise<void
         ...state(quick.id),
       });
     }
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
     sendJson(ctx.res, 200, { version: 1, epoch: mobileCommands.epoch, agents }, ctx.req);
   } catch (err) {
     // telemetry-exempt: the phone keeps its catalog status and retries on the next reconnect.
@@ -7746,12 +7763,15 @@ async function handleMobileFullEventRoute(ctx: AnnexRouteContext, match: RegExpM
 }
 
 async function handleMobileChatSessionsRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+  const authorized = readCallerOf(ctx).waiting;
   try {
     const agentId = decodeURIComponent(match[1]);
     if (!await findMobileAgent(agentId) && !trackedQuickAgents.has(agentId)) {
       sendJson(ctx.res, 404, { error: 'agent_not_found' }); return;
     }
-    sendJson(ctx.res, 200, { version: 1, epoch: mobileCommands.epoch, agentId, sessions: await listChatSessions(agentId) }, ctx.req);
+    const sessions = await listChatSessions(agentId);
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    sendJson(ctx.res, 200, { version: 1, epoch: mobileCommands.epoch, agentId, sessions }, ctx.req);
   } catch (err) {
     // telemetry-exempt: session storage errors are bounded in the API response.
     appLog('core:annex', 'warn', 'Mobile chat sessions read failed', { meta: boundedErrorMeta(err) });
@@ -7831,10 +7851,13 @@ async function handleProjectManagementRoute(ctx: AnnexRouteContext, match: RegEx
 
 /** The New agent page's options for one project (#2451). */
 async function handleMobileCreateOptionsRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+  const authorized = readCallerOf(ctx).waiting;
   try {
     const project = await findProjectById(decodeURIComponent(match[1]));
     if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
-    sendJson(ctx.res, 200, { version: 1, epoch: mobileCommands.epoch, ...await buildCreateOptions({ id: project.id, path: project.path }), quickSpawn: { contractVersion: 2 } }, ctx.req);
+    const options = await buildCreateOptions({ id: project.id, path: project.path });
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    sendJson(ctx.res, 200, { version: 1, epoch: mobileCommands.epoch, ...options, quickSpawn: { contractVersion: 2 } }, ctx.req);
   } catch (err) {
     // telemetry-exempt: settings and catalog read errors are bounded in the API response.
     appLog('core:annex', 'warn', 'Mobile create options read failed', { meta: boundedErrorMeta(err) });
