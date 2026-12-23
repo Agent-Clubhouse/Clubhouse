@@ -43,6 +43,7 @@ import { Button } from '../../components/Button';
 import { ImageCropDialog } from '../../components/ImageCropDialog';
 import { useAgentStore } from '../../stores/agentStore';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
+import { useSaving } from '../../hooks/useSaving';
 import { ipcErrorMessage } from '../../utils/ipc-error';
 import { AgentAvatar } from '../agents/AgentAvatar';
 import { Row, inputClass, selectClass } from '../../chrome/pages/newAgentUi';
@@ -71,8 +72,7 @@ export function DispatcherSetup({ state, reopened = false, onClose }: Dispatcher
   const { draft, step, start, update, setStep, reset } = useSetupDraftStore();
   const enabledIds = useOrchestratorStore((s) => s.enabled);
   const loadOrchestrators = useOrchestratorStore((s) => s.loadSettings);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { saving, error, run } = useSaving();
   const headingRef = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => { void loadOrchestrators(); }, [loadOrchestrators]);
@@ -89,21 +89,12 @@ export function DispatcherSetup({ state, reopened = false, onClose }: Dispatcher
   const savedName = state.config?.name || draft.name;
   const nameMissing = !draft.name.trim();
 
-  const finish = async () => {
-    setSaving(true);
-    setError(null);
-    try {
-      const next = await window.clubhouse.dispatcher.completeSetup(setupInput(draft));
-      useDispatcherStore.getState().setState(next);
-      reset();
-      onClose();
-    } catch (err) {
-      reportChromeActionFailed('dispatcher_setup_save', err);
-      setError(`Couldn’t save the setup. ${ipcErrorMessage(err)}`);
-    } finally {
-      setSaving(false);
-    }
-  };
+  const finish = () => run('dispatcher_setup_save', 'Couldn’t save the setup.', async () => {
+    const next = await window.clubhouse.dispatcher.completeSetup(setupInput(draft));
+    useDispatcherStore.getState().setState(next);
+    reset();
+    onClose();
+  });
 
   const later = async () => {
     if (reopened) {
@@ -111,19 +102,12 @@ export function DispatcherSetup({ state, reopened = false, onClose }: Dispatcher
       onClose();
       return;
     }
-    setSaving(true);
-    setError(null);
-    try {
+    await run('dispatcher_setup_skip', 'Couldn’t skip setup.', async () => {
       const next = await window.clubhouse.dispatcher.setSetupStatus('later');
       useDispatcherStore.getState().setState(next);
       reset();
       onClose();
-    } catch (err) {
-      reportChromeActionFailed('dispatcher_setup_skip', err);
-      setError(`Couldn’t skip setup. ${ipcErrorMessage(err)}`);
-    } finally {
-      setSaving(false);
-    }
+    });
   };
 
   return (

@@ -20,7 +20,6 @@
  */
 
 import { useEffect, useId, useRef, useState } from 'react';
-import { reportChromeActionFailed } from '../../chrome/telemetry';
 import { DISPATCHER_PROJECT_ID, type DispatcherProviderPending, type DispatcherState } from '../../../shared/dispatcher-types';
 import type { Agent, DurableAgentConfig, DurableConfigUpdates } from '../../../shared/types';
 import { AGENT_COLORS } from '../../../shared/name-generator';
@@ -35,9 +34,9 @@ import { Toggle } from '../../components/Toggle';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import { useModelOptions } from '../../hooks/useModelOptions';
 import { useContextWindowOptions } from '../../hooks/useContextWindowOptions';
+import { useSaving } from '../../hooks/useSaving';
 import { ContextWindowSelect, contextWindowHelp } from '../agents/ContextWindowField';
 import { EffortSelect, effortHelp, useModelEfforts } from '../managed/settings-fields';
-import { ipcErrorMessage } from '../../utils/ipc-error';
 import { AgentAvatar } from '../agents/AgentAvatar';
 import { useAppIdleMinutes, SELECT_CLASS } from '../agents/details/AutoSleepRow';
 import { dispatcherName } from '../agents/details/DispatcherCard';
@@ -88,26 +87,13 @@ export function dispatcherSwitchHelp({ enabled }: Pick<DispatcherState, 'enabled
 
 /** Saves to the Dispatcher's record; main mirrors identity and settings onto its chat and broadcasts the new state. */
 function useDispatcherSave(state: DispatcherState | null) {
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { saving, error, run: save } = useSaving();
   const path = state?.path ?? null;
   const id = state?.config?.id ?? null;
 
-  const run = async (write: (path: string, id: string) => Promise<unknown>): Promise<boolean> => {
-    if (!path || !id) return false;
-    setSaving(true);
-    setError(null);
-    try {
-      await write(path, id);
-      return true;
-    } catch (err) {
-      reportChromeActionFailed('agent_settings_save', err);
-      setError(`Couldn’t save. ${ipcErrorMessage(err)}`);
-      return false;
-    } finally {
-      setSaving(false);
-    }
-  };
+  const run = async (write: (path: string, id: string) => Promise<unknown>): Promise<boolean> => (
+    path && id ? save('agent_settings_save', 'Couldn’t save.', () => write(path, id)) : false
+  );
   return {
     saving,
     error,
@@ -148,8 +134,7 @@ function useIconData(icon: string | undefined): string | undefined {
  */
 function PersonalityField({ personality }: { personality: DispatcherPersonality }) {
   const [draft, setDraft] = useState<DispatcherPersonality>(personality);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { saving, error, run } = useSaving();
   // Only a change to what's saved resets the draft; other state broadcasts leave an edit alone.
   useEffect(() => { setDraft({ preset: personality.preset, text: personality.text }); }, [personality.preset, personality.text]);
   const changed = draft.text !== personality.text || draft.preset !== personality.preset;
@@ -161,19 +146,8 @@ function PersonalityField({ personality }: { personality: DispatcherPersonality 
   };
   const edit = (text: string) => setDraft({ preset: presetForText(text), text });
 
-  const save = async () => {
-    setSaving(true);
-    setError(null);
-    try {
-      // Main broadcasts the new state, which this field then shows.
-      await window.clubhouse.dispatcher.setPersonality(draft);
-    } catch (err) {
-      reportChromeActionFailed('dispatcher_personality_save', err);
-      setError(`Couldn’t save. ${ipcErrorMessage(err)}`);
-    } finally {
-      setSaving(false);
-    }
-  };
+  // Main broadcasts the new state, which this field then shows.
+  const save = () => run('dispatcher_personality_save', 'Couldn’t save.', () => window.clubhouse.dispatcher.setPersonality(draft));
 
   return (
     <>
@@ -330,23 +304,13 @@ function IdentitySection({ state, config }: { state: DispatcherState; config: Du
  * covers only how often it checks in, and Auto's note doesn't apply.
  */
 export function BehaviorField({ behavior, modelsByHand = false }: { behavior: DispatcherBehaviorState; modelsByHand?: boolean }) {
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { saving, error, run } = useSaving();
   const providerName = useProviderName(behavior.provider);
   const note = modelsByHand ? null : behaviorAutoNote(behavior.auto, providerName);
 
   const change = async (value: string) => {
     if (!isDispatcherBehavior(value) || value === behavior.level) return;
-    setSaving(true);
-    setError(null);
-    try {
-      await window.clubhouse.dispatcher.setBehavior(value);
-    } catch (err) {
-      reportChromeActionFailed('dispatcher_behavior_save', err);
-      setError(`Couldn’t change it. ${ipcErrorMessage(err)}`);
-    } finally {
-      setSaving(false);
-    }
+    await run('dispatcher_behavior_save', 'Couldn’t change it.', () => window.clubhouse.dispatcher.setBehavior(value));
   };
 
   return (
@@ -383,20 +347,9 @@ export function BehaviorField({ behavior, modelsByHand = false }: { behavior: Di
 
 /** Sends a Choose models yourself change to main, which broadcasts the new state. */
 function useModelsSave() {
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const save = async (update: DispatcherModelsUpdate) => {
-    setSaving(true);
-    setError(null);
-    try {
-      await window.clubhouse.dispatcher.setModels(update);
-    } catch (err) {
-      reportChromeActionFailed('dispatcher_models_save', err);
-      setError(`Couldn’t save. ${ipcErrorMessage(err)}`);
-    } finally {
-      setSaving(false);
-    }
-  };
+  const { saving, error, run } = useSaving();
+  const save = (update: DispatcherModelsUpdate) =>
+    run('dispatcher_models_save', 'Couldn’t save.', () => window.clubhouse.dispatcher.setModels(update));
   return { saving, error, save };
 }
 
@@ -684,25 +637,14 @@ function OtherMachinesSection() {
 
 function ResetSection({ state }: { state: DispatcherState }) {
   const [confirming, setConfirming] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const { saving: busy, error, run } = useSaving();
   const [done, setDone] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const name = dispatcherName(state);
 
   const forget = async () => {
     setConfirming(false);
-    setBusy(true);
-    setError(null);
     setDone(false);
-    try {
-      await window.clubhouse.dispatcher.forgetEverything();
-      setDone(true);
-    } catch (err) {
-      reportChromeActionFailed('dispatcher_forget', err);
-      setError(`Couldn’t forget everything. ${ipcErrorMessage(err)}`);
-    } finally {
-      setBusy(false);
-    }
+    setDone(await run('dispatcher_forget', 'Couldn’t forget everything.', () => window.clubhouse.dispatcher.forgetEverything()));
   };
 
   return (
@@ -731,21 +673,10 @@ function ResetSection({ state }: { state: DispatcherState }) {
 
 export function DispatcherSettingsView() {
   const { state, error: readError, retry } = useDispatcherRead();
-  const [switching, setSwitching] = useState(false);
-  const [switchError, setSwitchError] = useState<string | null>(null);
+  const { saving: switching, error: switchError, run } = useSaving();
 
-  const turn = async (on: boolean) => {
-    setSwitching(true);
-    setSwitchError(null);
-    try {
-      await window.clubhouse.dispatcher.setEnabled(on);
-    } catch (err) {
-      reportChromeActionFailed('dispatcher_toggle', err);
-      setSwitchError(`Couldn’t turn it ${on ? 'on' : 'off'}. ${ipcErrorMessage(err)}`);
-    } finally {
-      setSwitching(false);
-    }
-  };
+  const turn = (on: boolean) =>
+    run('dispatcher_toggle', `Couldn’t turn it ${on ? 'on' : 'off'}.`, () => window.clubhouse.dispatcher.setEnabled(on));
 
   if (!state) {
     return (
