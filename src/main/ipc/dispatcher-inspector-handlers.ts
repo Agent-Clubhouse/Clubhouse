@@ -25,8 +25,8 @@ import { getScribeStore } from '../services/scribe/scribe-store';
 import { getDispatcherChatPath, getDispatcherMemoryPath, getDispatcherPath } from '../services/dispatcher/dispatcher-paths';
 import {
   assertDispatcherDebugOn, inspectHelpers, inspectInstructions, inspectMemoryAccess, inspectMemoryIndex,
-  inspectMemoryPage, inspectScribeDetail, inspectSkill, inspectSkills, InspectorError,
-  MAX_PASS_HELPERS_LISTED, RECENT_DISPOSED_HELPER_WINDOW_MS,
+  inspectMemoryPage, inspectScribeDetail, inspectSkill, inspectSkills, InspectorError, isLiveOrRecentHelper,
+  MAX_PASS_HELPERS_LISTED, timestampMs,
   type InspectorContext, type InspectorHelperSourceEntry, type InspectorScribeDataSource,
 } from '../services/dispatcher/dispatcher-inspector';
 
@@ -52,12 +52,6 @@ export function roleSession(role: DispatcherRole): InspectorRoleSession {
 
 const SCRIBE_PASS_PREFIX_RE = /^scribe-(.+)-p\d+$/;
 
-function createdTimeMs(iso: string | undefined): number {
-  if (!iso) return 0;
-  const parsed = Date.parse(iso);
-  return Number.isFinite(parsed) ? parsed : 0;
-}
-
 async function listControllerHelpersForInspector(): Promise<InspectorHelperSourceEntry[]> {
   const controller = getDispatcherRoleAgent('work');
   if (!controller) return [];
@@ -81,7 +75,7 @@ async function listControllerHelpersForInspector(): Promise<InspectorHelperSourc
   mapped.sort((a, b) =>
     Number(b.running) - Number(a.running)
     || Number(!b.config.disposedAt) - Number(!a.config.disposedAt)
-    || createdTimeMs(b.config.createdAt) - createdTimeMs(a.config.createdAt)
+    || timestampMs(b.config.createdAt) - timestampMs(a.config.createdAt)
     || a.config.id.localeCompare(b.config.id));
 
   const disposedPassesPerScribe = new Map<string, number>();
@@ -101,10 +95,7 @@ async function listControllerHelpersForInspector(): Promise<InspectorHelperSourc
       bounded.push(entry);
       continue;
     }
-    const disposedMs = createdTimeMs(entry.config.disposedAt);
-    if (disposedMs > 0 && nowMs - disposedMs <= RECENT_DISPOSED_HELPER_WINDOW_MS) {
-      bounded.push(entry);
-    }
+    if (isLiveOrRecentHelper(entry, nowMs)) bounded.push(entry);
   }
   return bounded;
 }
