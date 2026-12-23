@@ -6,17 +6,17 @@
  * plane cross-fade from the crisp sprite to this one while growing and dimming,
  * which reads as focus falling off with depth. V2's sprite code is reused as is.
  */
-import { LruCache, PALETTE_CACHE_MAX, rgbCss } from '../indicator/indicator-palette';
+import { LruCache, PALETTE_CACHE_MAX } from '../indicator/indicator-palette';
 import {
   MOTE_TINTS_V2,
+  makeRadialSprite,
   makeSpritesV2,
   releaseSpritesV2,
-  type BackdropMode,
   type IndicatorV2Palette,
   type PaletteEntryV2,
   type SpritesV2,
 } from '../indicator-v2/indicator-v2-palette';
-import { SPRITE_PX, type CreateCanvas, type SpriteCanvas } from '../indicator/indicator-resources';
+import type { CreateCanvas } from '../indicator/indicator-resources';
 import { COSMIC_ORBITAL_SPEC } from '../../../../../shared/voice/cosmic-orbital-spec';
 
 /** A V2 palette entry plus its defocus sprites (null when offscreen canvases are unavailable). */
@@ -28,27 +28,11 @@ export interface PaletteEntryV3 extends PaletteEntryV2 {
 export const SOFT_FROM = COSMIC_ORBITAL_SPEC.depthCues.focus.softFrom;
 export const SOFT_TO = COSMIC_ORBITAL_SPEC.depthCues.focus.softTo;
 
-function makeSoftSprite(create: CreateCanvas, color: IndicatorV2Palette['primary'], mode: BackdropMode): SpriteCanvas {
-  const c = create(SPRITE_PX, SPRITE_PX);
-  const ctx = c.getContext('2d');
-  if (ctx) {
-    const mid = SPRITE_PX / 2;
-    const g = ctx.createRadialGradient(mid, mid, 0, mid, mid, mid);
-    // Flat-topped disc with a soft shoulder: no bright core, so it reads as out of focus, not as a glow.
-    const peak = mode === 'dark' ? 0.62 : 0.58;
-    g.addColorStop(0, rgbCss(color, peak));
-    g.addColorStop(0.5, rgbCss(color, peak * 0.86));
-    g.addColorStop(0.78, rgbCss(color, peak * 0.34));
-    g.addColorStop(1, rgbCss(color, 0));
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, SPRITE_PX, SPRITE_PX);
-  }
-  return c;
-}
-
 export function makeDefocusSpritesV3(palette: IndicatorV2Palette, create: CreateCanvas): SpritesV2 {
+  // Flat-topped disc with a soft shoulder: no bright core, so it reads as out of focus, not as a glow.
+  const peak = palette.mode === 'dark' ? 0.62 : 0.58;
   const out = {} as SpritesV2;
-  for (const tint of MOTE_TINTS_V2) out[tint] = makeSoftSprite(create, palette[tint], palette.mode);
+  for (const tint of MOTE_TINTS_V2) out[tint] = makeRadialSprite(create, palette[tint], [[0, peak], [0.5, peak * 0.86], [0.78, peak * 0.34], [1, 0]]);
   return out;
 }
 
