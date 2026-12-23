@@ -739,7 +739,7 @@ export class ActionsEngine {
    * a current member on the group's host holding group_project.read, Ask first counting as no
    * (rights.ts). See Actions is no membership. People read everything, as before.
    */
-  private readsBoard(reader: ActionOwner, groupProjectId: string): boolean {
+  readsBoard(reader: ActionOwner, groupProjectId: string): boolean {
     if (reader.kind !== 'agent' && reader.kind !== 'dispatcher') return true;
     return !!groupProjectId && this.deps.rights.checkSource(reader, {
       kind: 'event', event: 'group_project.message_posted', source: { kind: 'group_project', groupProjectId },
