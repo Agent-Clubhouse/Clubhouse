@@ -11024,11 +11024,10 @@ function startServer(strict = false): Promise<void> {
   heartbeatSweep.start();
 
   // Start both servers
-  let mainReady = false;
-  let pairingReady = false;
+  const listening = new Set<'main' | 'pairing'>();
 
   function publishBonjour() {
-    if (!mainReady || !pairingReady) return;
+    if (listening.size < 2) return;
     rememberBoundPorts();
     if (!networkProfile.advertise) {
       broadcastToAllWindows(IPC.ANNEX.STATUS_CHANGED, getStatus());
@@ -11101,51 +11100,32 @@ function startServer(strict = false): Promise<void> {
   const pairing = pairingServer;
 
   listenerPortsMoved = {};
-  const noteMoved = (which: 'main' | 'pairing') => (moved: { preferred: number; bound: number; code: string }) => {
-    // Diagnosed only (#3608): whatever holds the port is left alone.
-    listenerPortsMoved = { ...listenerPortsMoved, [which]: { preferred: moved.preferred, bound: moved.bound } };
-    appLog('core:annex', 'warn', `Annex ${which} port ${moved.preferred} was unavailable; listening on ${moved.bound} instead`, { meta: { code: moved.code } });
-  };
-
-  const mainListening = listenPreferringPort(listenServer(mainServer, networkProfile.host), lastPorts.mainPort, noteMoved('main')).then((port) => {
-    if (mainServer !== (tlsServer || httpServer)) {
-      if (strict) throw new Error('Annex stopped or changed while its main listener was binding.');
-      return;
-    }
-    serverPort = port;
-    appLog('core:annex', 'info', `Annex main server listening on ${networkProfile.host}:${serverPort} (${tlsServer ? 'TLS' : 'HTTP'})`);
-    mainReady = true;
-    if (pairingReady) recordServerStarted(serverStartMs, !!tlsServer);
-    publishBonjour();
-  }).catch((err) => {
-    if (isCurrentServer(mainServer)) {
-      appLog('core:annex', 'error', 'Annex main server failed to listen', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
-      annexStatusChanged();
-    }
-    if (strict) throw err;
-  });
-
-  const pairingListening = listenPreferringPort(listenServer(pairing, networkProfile.host), lastPorts.pairingPort, noteMoved('pairing')).then((port) => {
-    if (pairing !== pairingServer) {
-      if (strict) throw new Error('Annex stopped or changed while its pairing listener was binding.');
-      return;
-    }
-    pairingPort = port;
-    appLog('core:annex', 'info', `Annex pairing server listening on ${networkProfile.host}:${pairingPort} (HTTP)`);
-    pairingReady = true;
-    if (mainReady) recordServerStarted(serverStartMs, !!tlsServer);
-    publishBonjour();
-  }).catch((err) => {
-    if (isCurrentServer(pairing)) {
-      appLog('core:annex', 'error', 'Annex pairing server failed to listen', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
-      annexStatusChanged();
-    }
-    if (strict) throw err;
-  });
+  const listen = (which: 'main' | 'pairing', server: http.Server | https.Server, preferredPort: number, failed: string, bound: (port: number) => void) =>
+    listenPreferringPort(listenServer(server, networkProfile.host), preferredPort, (moved) => {
+      // Diagnosed only (#3608): whatever holds the port is left alone.
+      listenerPortsMoved = { ...listenerPortsMoved, [which]: { preferred: moved.preferred, bound: moved.bound } };
+      appLog('core:annex', 'warn', `Annex ${which} port ${moved.preferred} was unavailable; listening on ${moved.bound} instead`, { meta: { code: moved.code } });
+    }).then((port) => {
+      if (!isCurrentServer(server)) {
+        if (strict) throw new Error(`Annex stopped or changed while its ${which} listener was binding.`);
+        return;
+      }
+      bound(port);
+      appLog('core:annex', 'info', `Annex ${which} server listening on ${networkProfile.host}:${port} (${which === 'main' && tlsServer ? 'TLS' : 'HTTP'})`);
+      listening.add(which);
+      if (listening.size === 2) recordServerStarted(serverStartMs, !!tlsServer);
+      publishBonjour();
+    }).catch((err) => {
+      if (isCurrentServer(server)) {
+        appLog('core:annex', 'error', failed, {
+          meta: { error: err instanceof Error ? err.message : String(err) },
+        });
+        annexStatusChanged();
+      }
+      if (strict) throw err;
+    });
+  const mainListening = listen('main', mainServer, lastPorts.mainPort, 'Annex main server failed to listen', (port) => { serverPort = port; });
+  const pairingListening = listen('pairing', pairing, lastPorts.pairingPort, 'Annex pairing server failed to listen', (port) => { pairingPort = port; });
   return Promise.all([mainListening, pairingListening]).then(() => {
     if (!strict) return;
     const currentProfile = annexNetworkProfile(process.env, annexSettings.getSettings().loopbackOnly);
