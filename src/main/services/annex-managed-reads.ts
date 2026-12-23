@@ -26,7 +26,6 @@ import type {
   ProjectPartsInventory,
   ProjectTemplatesInventory,
 } from '../../shared/managed-agents-types';
-import { isValidParityId } from '../../shared/remote-agent-parity';
 import {
   isManagedPartKind,
   isValidManagedCliId,
@@ -46,9 +45,11 @@ import { isSecretKey, REDACTED, redactSecretValues } from '../telemetry/diag-red
 import { isSecretEnvName } from './asset-catalog/validation';
 import type { previewManagedSetup } from './managed-agents/delivery';
 import type { ManagedAgentsService } from './managed-agents/service';
-import { isRecord } from '../../shared/records';
+import { answerWith, refuse, whileAuthorized, type ParityAccess } from './annex-parity-access';
+import { bodyFields, cappedOk, idFrom, invalidBody, invalidQuery, queryValues } from './annex-parity-input';
+import type { ParityReply } from './annex-parity-routes';
 
-export interface ManagedReadsReply { status: number; body: unknown }
+export type ManagedReadsReply = ParityReply;
 
 const SECRET_FLAG_NAME_RE = /^(?:pass|pwd|pat|cred|creds|key)$/i;
 const MANAGED_ERROR_CODES = new Set<ManagedErrorCode>([
@@ -96,14 +97,11 @@ function getDefaultDeps(): AnnexManagedReadsDeps {
   };
 }
 
-const refuse = (status: number, error: string): ManagedReadsReply => ({ status, body: { error } });
-const revoked = (): ManagedReadsReply => refuse(403, 'authorization_revoked');
-
-function mapManagedError(err: unknown): ManagedReadsReply | null {
+function managedRefusal(err: unknown): ParityReply | undefined {
   // By the property, not the class name: the packaged build renames classes (#5393).
-  if (!(err instanceof Error) || (err as { isManagedError?: unknown }).isManagedError !== true) return null;
+  if (!(err instanceof Error) || (err as { isManagedError?: unknown }).isManagedError !== true) return undefined;
   const code = (err as { code?: unknown }).code;
-  if (typeof code !== 'string' || !MANAGED_ERROR_CODES.has(code as ManagedErrorCode)) return null;
+  if (typeof code !== 'string' || !MANAGED_ERROR_CODES.has(code as ManagedErrorCode)) return undefined;
   const status = code === 'not_found' ? 404
     : code === 'not_permitted' || code === 'builtin_read_only' ? 403
       : code === 'stale' || code === 'in_use' || code === 'name_taken' ? 409
@@ -111,17 +109,9 @@ function mapManagedError(err: unknown): ManagedReadsReply | null {
   return refuse(status, code);
 }
 
-function decodeSegment(raw: string): string | null {
-  try { return decodeURIComponent(raw); } catch {
-    // telemetry-exempt: malformed URL segment maps to a 400 invalid_id refusal.
-    return null;
-  }
-}
-
-function parseNonNegInt(raw: string | null): number | null {
-  if (raw === null || !/^(0|[1-9][0-9]{0,7})$/.test(raw)) return null;
-  const n = Number(raw);
-  return Number.isSafeInteger(n) ? n : null;
+function countFrom(raw: string | undefined, otherwise: number): number {
+  if (raw === undefined) return otherwise;
+  return /^(0|[1-9][0-9]{0,7})$/.test(raw) ? Number(raw) : invalidQuery();
 }
 
 function redactUrl(url: string | undefined): string | undefined {
@@ -283,301 +273,165 @@ function sanitizeProjectTemplates(inv: ProjectTemplatesInventory): RemoteProject
   };
 }
 
-function parseSetupInput(raw: unknown): RemoteManagedSetupInput | null {
-  if (!isRecord(raw)) return null;
-  for (const key of Object.keys(raw)) {
-    if (!['blocks', 'skills', 'mcps', 'templateId'].includes(key)) return null;
-  }
-  const deduped: { blocks: string[]; skills: string[]; mcps: string[] } = { blocks: [], skills: [], mcps: [] };
-  for (const key of ['blocks', 'skills', 'mcps'] as const) {
-    const list = raw[key];
-    if (!Array.isArray(list) || list.length > MANAGED_SETUP_MAX_PARTS * 2) return null;
-    if (list.some((x) => !isValidManagedPartId(x))) return null;
-    deduped[key] = [...new Set(list as string[])];
-  }
-  if (deduped.blocks.length + deduped.skills.length + deduped.mcps.length > MANAGED_SETUP_MAX_PARTS) return null;
-  if (raw.templateId !== undefined && !isValidManagedPartId(raw.templateId)) return null;
-  return {
-    ...deduped,
-    ...(typeof raw.templateId === 'string' && { templateId: raw.templateId }),
+function setupFrom(raw: unknown): RemoteManagedSetupInput {
+  const { templateId, ...lists } = bodyFields(raw, ['blocks', 'skills', 'mcps', 'templateId']);
+  const ids = (list: unknown): string[] => {
+    if (!Array.isArray(list) || list.length > MANAGED_SETUP_MAX_PARTS * 2 || !list.every(isValidManagedPartId)) return invalidBody();
+    return [...new Set(list as string[])];
   };
+  const setup = { blocks: ids(lists.blocks), skills: ids(lists.skills), mcps: ids(lists.mcps) };
+  if (setup.blocks.length + setup.skills.length + setup.mcps.length > MANAGED_SETUP_MAX_PARTS) return invalidBody();
+  if (templateId === undefined) return setup;
+  return isValidManagedPartId(templateId) ? { ...setup, templateId: templateId as string } : invalidBody();
 }
+
+type Step = ParityAccess['step'];
 
 export function createAnnexManagedReadsHost(deps: AnnexManagedReadsDeps = getDefaultDeps()) {
   const maxBytes = deps.maxResponseBytes ?? MANAGED_READS_MAX_RESPONSE_BYTES;
-  function cappedOk(body: unknown): ManagedReadsReply {
-    if (Buffer.byteLength(JSON.stringify(body), 'utf8') > maxBytes) return refuse(413, 'response_too_large');
-    return { status: 200, body };
+
+  /** Answers with what `run` reads, or with the managed library's own refusal. */
+  const read = (authorized: () => boolean, run: (step: Step) => Promise<unknown>): Promise<ParityReply> =>
+    whileAuthorized(authorized, ({ step }) => step(async () => cappedOk(await run(step), maxBytes), managedRefusal));
+
+  async function findProject(step: Step, projectIdRaw: string): Promise<Project> {
+    const projectId = idFrom(projectIdRaw);
+    const project = (await step(() => deps.listProjects())).find((p) => p.id === projectId);
+    return project ?? answerWith(refuse(404, 'project_not_found'));
   }
 
-  async function findProject(projectIdRaw: string): Promise<{ project?: Project; error?: ManagedReadsReply }> {
-    const projectId = decodeSegment(projectIdRaw);
-    if (!projectId || !isValidParityId(projectId)) return { error: refuse(400, 'invalid_id') };
-    const project = (await deps.listProjects()).find((p) => p.id === projectId);
-    if (!project) return { error: refuse(404, 'project_not_found') };
-    return { project };
+  async function findAgent(step: Step, projectIdRaw: string, agentIdRaw: string): Promise<{ projectPath: string; agent: DurableAgentConfig }> {
+    const agentId = idFrom(agentIdRaw);
+    const { path: projectPath } = await findProject(step, projectIdRaw);
+    const agent = await step(() => deps.getDurableConfig(projectPath, agentId));
+    if (!agent || isDisposedAgent(agent)) return answerWith(refuse(404, 'agent_not_found'));
+    return { projectPath, agent };
   }
 
-  async function findAgent(projectIdRaw: string, agentIdRaw: string): Promise<{ project?: Project; agent?: DurableAgentConfig; error?: ManagedReadsReply }> {
-    const agentId = decodeSegment(agentIdRaw);
-    if (!agentId || !isValidParityId(agentId)) return { error: refuse(400, 'invalid_id') };
-    const found = await findProject(projectIdRaw);
-    if (found.error || !found.project) return { error: found.error };
-    const agent = await deps.getDurableConfig(found.project.path, agentId);
-    if (!agent || isDisposedAgent(agent)) return { error: refuse(404, 'agent_not_found') };
-    return { project: found.project, agent };
-  }
+  const libraryAndProjects = (step: Step) => step(() => Promise.all([deps.getService(), deps.listProjects()]));
 
-  async function listParts(params: URLSearchParams, authorized: () => boolean): Promise<ManagedReadsReply> {
-    if (!authorized()) return revoked();
-    for (const key of params.keys()) {
-      if (!['kind', 'offset', 'limit'].includes(key) || params.getAll(key).length !== 1) return refuse(400, 'invalid_query');
-    }
-    const kind = params.get('kind');
-    if (!isManagedPartKind(kind)) return refuse(400, 'invalid_query');
-    const offset = params.has('offset') ? parseNonNegInt(params.get('offset')) : 0;
-    const limit = params.has('limit') ? parseNonNegInt(params.get('limit')) : MANAGED_PARTS_MAX_LIMIT;
-    if (offset === null || limit === null || limit < 1 || limit > MANAGED_PARTS_MAX_LIMIT) return refuse(400, 'invalid_query');
-    try {
-      const [service, projects] = await Promise.all([deps.getService(), deps.listProjects()]);
-      const all = await service.listParts(kind as ManagedPartKind);
-      if (!authorized()) return revoked();
-      const total = all.length;
-      const page = all.slice(offset, offset + limit).map((p) => sanitizePartSummary(p, projects));
-      const next = offset + page.length < total ? offset + page.length : null;
-      return cappedOk({ kind, parts: page, total, offset, next });
-    } catch (err) {
-      // telemetry-exempt: ManagedError maps to bounded HTTP status; unexpected errors rethrow to annex-server.
-      return mapManagedError(err) ?? (() => { throw err; })();
-    }
-  }
+  const listParts = (params: URLSearchParams, authorized: () => boolean) => read(authorized, async (step) => {
+    const { kind, ...page } = queryValues(params, ['kind', 'offset', 'limit']);
+    if (!isManagedPartKind(kind)) return invalidQuery();
+    const offset = countFrom(page.offset, 0);
+    const limit = countFrom(page.limit, MANAGED_PARTS_MAX_LIMIT);
+    if (limit < 1 || limit > MANAGED_PARTS_MAX_LIMIT) return invalidQuery();
+    const [service, projects] = await libraryAndProjects(step);
+    const all = await step(() => service.listParts(kind as ManagedPartKind));
+    const parts = all.slice(offset, offset + limit).map((p) => sanitizePartSummary(p, projects));
+    const next = offset + parts.length < all.length ? offset + parts.length : null;
+    return { kind, parts, total: all.length, offset, next };
+  });
 
-  async function getPart(partIdRaw: string, authorized: () => boolean): Promise<ManagedReadsReply> {
-    if (!authorized()) return revoked();
-    const partId = decodeSegment(partIdRaw);
-    if (!partId || !isValidManagedPartId(partId)) return refuse(400, 'invalid_id');
-    try {
-      const [service, projects] = await Promise.all([deps.getService(), deps.listProjects()]);
-      const part = await service.getPart(partId);
-      if (!authorized()) return revoked();
-      return cappedOk({ part: sanitizePart(part, projects) });
-    } catch (err) {
-      // telemetry-exempt: ManagedError maps to bounded HTTP status; unexpected errors rethrow to annex-server.
-      return mapManagedError(err) ?? (() => { throw err; })();
-    }
-  }
+  const getPart = (partIdRaw: string, authorized: () => boolean) => read(authorized, async (step) => {
+    const partId = idFrom(partIdRaw, isValidManagedPartId);
+    const [service, projects] = await libraryAndProjects(step);
+    return { part: sanitizePart(await step(() => service.getPart(partId)), projects) };
+  });
 
-  async function consumers(partIdRaw: string, authorized: () => boolean): Promise<ManagedReadsReply> {
-    if (!authorized()) return revoked();
-    const partId = decodeSegment(partIdRaw);
-    if (!partId || !isValidManagedPartId(partId)) return refuse(400, 'invalid_id');
-    try {
-      const [service, projects] = await Promise.all([deps.getService(), deps.listProjects()]);
-      const list = await service.consumers(partId);
-      if (!authorized()) return revoked();
-      return cappedOk({ partId, consumers: mapConsumers(list, projects) });
-    } catch (err) {
-      // telemetry-exempt: ManagedError maps to bounded HTTP status; unexpected errors rethrow to annex-server.
-      return mapManagedError(err) ?? (() => { throw err; })();
-    }
-  }
+  const consumers = (partIdRaw: string, authorized: () => boolean) => read(authorized, async (step) => {
+    const partId = idFrom(partIdRaw, isValidManagedPartId);
+    const [service, projects] = await libraryAndProjects(step);
+    return { partId, consumers: mapConsumers(await step(() => service.consumers(partId)), projects) };
+  });
 
-  async function modelEfforts(params: URLSearchParams, authorized: () => boolean): Promise<ManagedReadsReply> {
-    if (!authorized()) return revoked();
-    if ([...params.keys()].some((k) => k !== 'cli') || params.getAll('cli').length !== 1) return refuse(400, 'invalid_query');
-    const cli = params.get('cli');
-    if (!isValidManagedCliId(cli)) return refuse(400, 'invalid_query');
-    const provider = await deps.getProvider(cli as OrchestratorId);
-    if (!authorized()) return revoked();
-    if (!provider) return cappedOk({ cli, efforts: {} });
-    const list = deps.peekModelList(provider);
+  const modelEfforts = (params: URLSearchParams, authorized: () => boolean) => read(authorized, async (step) => {
+    const { cli } = queryValues(params, ['cli']);
+    if (!isValidManagedCliId(cli)) return invalidQuery();
+    const provider = await step(() => deps.getProvider(cli as OrchestratorId));
     const efforts: Record<string, string[]> = {};
-    for (const m of list?.models ?? []) {
+    for (const m of (provider && deps.peekModelList(provider))?.models ?? []) {
       if (m.efforts?.length) efforts[m.id] = [...m.efforts];
       if (m.isDefault) efforts.default = [...(m.efforts ?? [])];
     }
-    return cappedOk({ cli, efforts });
-  }
+    return { cli, efforts };
+  });
 
-  async function projectGitExcludes(projectIdRaw: string, authorized: () => boolean): Promise<ManagedReadsReply> {
-    if (!authorized()) return revoked();
-    const found = await findProject(projectIdRaw);
-    if (!authorized()) return revoked();
-    if (found.error || !found.project) return found.error!;
-    const excludes = await deps.managedRootExcludesInEffect(found.project.path);
-    if (!authorized()) return revoked();
-    return cappedOk({ projectId: found.project.id, excludes });
-  }
+  const projectGitExcludes = (projectIdRaw: string, authorized: () => boolean) => read(authorized, async (step) => {
+    const project = await findProject(step, projectIdRaw);
+    return { projectId: project.id, excludes: await step(() => deps.managedRootExcludesInEffect(project.path)) };
+  });
 
-  async function projectParts(projectIdRaw: string, authorized: () => boolean): Promise<ManagedReadsReply> {
-    if (!authorized()) return revoked();
-    const found = await findProject(projectIdRaw);
-    if (!authorized()) return revoked();
-    if (found.error || !found.project) return found.error!;
-    try {
-      const service = await deps.getService();
-      const inventory = await deps.projectPartsInventory(service, found.project.path);
-      if (!authorized()) return revoked();
-      return cappedOk({ inventory: sanitizeProjectParts(inventory) });
-    } catch (err) {
-      // telemetry-exempt: ManagedError maps to bounded HTTP status; unexpected errors rethrow to annex-server.
-      return mapManagedError(err) ?? (() => { throw err; })();
-    }
-  }
+  const projectParts = (projectIdRaw: string, authorized: () => boolean) => read(authorized, async (step) => {
+    const project = await findProject(step, projectIdRaw);
+    const service = await step(() => deps.getService());
+    return { inventory: sanitizeProjectParts(await step(() => deps.projectPartsInventory(service, project.path))) };
+  });
 
-  async function projectTemplates(authorized: () => boolean): Promise<ManagedReadsReply> {
-    if (!authorized()) return revoked();
-    try {
-      const service = await deps.getService();
-      const list = await deps.allProjectTemplates(service);
-      if (!authorized()) return revoked();
-      return cappedOk({ projects: list.map(sanitizeProjectTemplates) });
-    } catch (err) {
-      // telemetry-exempt: ManagedError maps to bounded HTTP status; unexpected errors rethrow to annex-server.
-      return mapManagedError(err) ?? (() => { throw err; })();
-    }
-  }
+  const projectTemplates = (authorized: () => boolean) => read(authorized, async (step) => {
+    const service = await step(() => deps.getService());
+    return { projects: (await step(() => deps.allProjectTemplates(service))).map(sanitizeProjectTemplates) };
+  });
 
-  async function preview(projectIdRaw: string, agentIdRaw: string, body: unknown, authorized: () => boolean): Promise<ManagedReadsReply> {
-    if (!authorized()) return revoked();
-    let setup: RemoteManagedSetupInput | undefined;
-    if (body !== undefined && (!isRecord(body) || Object.keys(body).some((k) => k !== 'setup'))) return refuse(400, 'invalid_body');
-    if (isRecord(body) && body.setup !== undefined) {
-      const parsed = parseSetupInput(body.setup);
-      if (!parsed) return refuse(400, 'invalid_body');
-      setup = parsed;
-    }
-    const found = await findAgent(projectIdRaw, agentIdRaw);
-    if (!authorized()) return revoked();
-    if (found.error || !found.project || !found.agent) return found.error!;
-    try {
-      let provider: OrchestratorProvider | undefined;
-      try { provider = await deps.resolveOrchestrator(found.project.path, found.agent.orchestrator); } catch {
+  /** An agent's setup as its CLI would get it. Its provider is left out when it can't be found, as in this computer's own preview. */
+  async function rendered(step: Step, projectPath: string, agent: DurableAgentConfig, setup: RemoteManagedSetupInput | undefined, projectOwnFrom?: string): Promise<ManagedPreview> {
+    const provider = await step(async () => {
+      try { return await deps.resolveOrchestrator(projectPath, agent.orchestrator); } catch {
         // telemetry-exempt: unresolved provider falls back to undefined, matching local preview IPC.
-        provider = undefined;
+        return undefined;
       }
-      const service = await deps.getService();
-      const rendered = await deps.previewManagedSetup({
-        service,
-        projectPath: found.project.path,
-        agent: found.agent,
-        provider,
-        ...(setup && { setup: { version: 1 as const, ...setup } }),
-      });
-      let running: ManagedRunningSnapshot | null = null;
-      if (!setup) {
-        try { running = await deps.runningSnapshotFor(found.project.path, found.agent.id); } catch {
-          // telemetry-exempt: missing running snapshot omits running field, matching local preview IPC.
-          running = null;
-        }
+    });
+    const service = await step(() => deps.getService());
+    return step(() => deps.previewManagedSetup({
+      service, projectPath, agent, provider,
+      ...(setup && { setup: { version: 1 as const, ...setup } }),
+      ...(projectOwnFrom !== undefined && { projectOwnFrom }),
+    }));
+  }
+
+  const preview = (projectIdRaw: string, agentIdRaw: string, body: unknown, authorized: () => boolean) => read(authorized, async (step) => {
+    const given = body === undefined ? undefined : bodyFields(body, ['setup']).setup;
+    const setup = given === undefined ? undefined : setupFrom(given);
+    const { projectPath, agent } = await findAgent(step, projectIdRaw, agentIdRaw);
+    const result = await rendered(step, projectPath, agent, setup);
+    const running = setup ? null : await step(async () => {
+      try { return await deps.runningSnapshotFor(projectPath, agent.id); } catch {
+        // telemetry-exempt: missing running snapshot omits running field, matching local preview IPC.
+        return null;
       }
-      if (!authorized()) return revoked();
-      return cappedOk({ preview: sanitizePreview(running ? { ...rendered, running } : rendered) });
-    } catch (err) {
-      // telemetry-exempt: ManagedError maps to bounded HTTP status; unexpected errors rethrow to annex-server.
-      return mapManagedError(err) ?? (() => { throw err; })();
-    }
-  }
+    });
+    return { preview: sanitizePreview(running ? { ...result, running } : result) };
+  });
 
-  async function previewDraft(projectIdRaw: string, body: unknown, authorized: () => boolean): Promise<ManagedReadsReply> {
-    if (!authorized()) return revoked();
-    if (!isRecord(body) || Object.keys(body).some((k) => !['name', 'setup', 'settings'].includes(k))) return refuse(400, 'invalid_body');
-    if (typeof body.name !== 'string' || body.name.length === 0 || body.name.length > 200) return refuse(400, 'invalid_body');
-    const setup = parseSetupInput(body.setup);
-    if (!setup) return refuse(400, 'invalid_body');
-    let settings: ManagedTemplateSettings;
-    try {
-      settings = await deps.checkTemplateSettings(body.settings);
-    } catch (err) {
-      // telemetry-exempt: invalid template settings return a bounded 400 refusal.
-      return mapManagedError(err) ?? refuse(400, 'invalid_body');
-    }
-    if (settings.orchestrator && !(await deps.getProvider(settings.orchestrator))) return refuse(400, 'invalid_body');
-    const found = await findProject(projectIdRaw);
-    if (!authorized()) return revoked();
-    if (found.error || !found.project) return found.error!;
-    try {
-      const agent: DurableAgentConfig = {
-        id: 'new-agent',
-        name: body.name.trim() || 'new-agent',
-        color: 'gray',
-        createdAt: new Date().toISOString(),
-        ...(settings.orchestrator && { orchestrator: settings.orchestrator }),
-        ...(settings.model && settings.model !== 'default' && { model: settings.model }),
-        ...(settings.effort && { effort: settings.effort }),
-        ...(settings.access && { access: settings.access }),
-        ...(settings.freeAgentMode && { freeAgentMode: true }),
-        ...(settings.orchestration && { orchestration: settings.orchestration }),
-        ...(settings.helperTemplateId && { helperTemplateId: settings.helperTemplateId }),
-      };
-      let provider: OrchestratorProvider | undefined;
-      try { provider = await deps.resolveOrchestrator(found.project.path, agent.orchestrator); } catch {
-        // telemetry-exempt: unresolved provider falls back to undefined, matching local preview-draft IPC.
-        provider = undefined;
-      }
-      const service = await deps.getService();
-      const rendered = await deps.previewManagedSetup({
-        service,
-        projectPath: found.project.path,
-        agent,
-        provider,
-        setup: { version: 1 as const, ...setup },
-        projectOwnFrom: found.project.path,
-      });
-      if (!authorized()) return revoked();
-      return cappedOk({ preview: sanitizePreview(rendered) });
-    } catch (err) {
-      // telemetry-exempt: ManagedError maps to bounded HTTP status; unexpected errors rethrow to annex-server.
-      return mapManagedError(err) ?? (() => { throw err; })();
-    }
-  }
+  const previewDraft = (projectIdRaw: string, body: unknown, authorized: () => boolean) => read(authorized, async (step) => {
+    const { name, ...draft } = bodyFields(body, ['name', 'setup', 'settings']);
+    if (typeof name !== 'string' || name.length === 0 || name.length > 200) return invalidBody();
+    const setup = setupFrom(draft.setup);
+    const settings = await step(() => deps.checkTemplateSettings(draft.settings), (err) => managedRefusal(err) ?? refuse(400, 'invalid_body'));
+    if (settings.orchestrator && !(await step(() => deps.getProvider(settings.orchestrator)))) return invalidBody();
+    const project = await findProject(step, projectIdRaw);
+    const agent: DurableAgentConfig = {
+      id: 'new-agent',
+      name: name.trim() || 'new-agent',
+      color: 'gray',
+      createdAt: new Date().toISOString(),
+      ...(settings.orchestrator && { orchestrator: settings.orchestrator }),
+      ...(settings.model && settings.model !== 'default' && { model: settings.model }),
+      ...(settings.effort && { effort: settings.effort }),
+      ...(settings.access && { access: settings.access }),
+      ...(settings.freeAgentMode && { freeAgentMode: true }),
+      ...(settings.orchestration && { orchestration: settings.orchestration }),
+      ...(settings.helperTemplateId && { helperTemplateId: settings.helperTemplateId }),
+    };
+    return { preview: sanitizePreview(await rendered(step, project.path, agent, setup, project.path)) };
+  });
 
-  async function previewUnmanage(projectIdRaw: string, agentIdRaw: string, authorized: () => boolean): Promise<ManagedReadsReply> {
-    if (!authorized()) return revoked();
-    const found = await findAgent(projectIdRaw, agentIdRaw);
-    if (!authorized()) return revoked();
-    if (found.error || !found.project || !found.agent) return found.error!;
-    try {
-      const rendered = await deps.previewPlain(found.project.path, found.agent.id);
-      if (!authorized()) return revoked();
-      return cappedOk({ preview: sanitizePlainPreview(rendered) });
-    } catch (err) {
-      // telemetry-exempt: ManagedError maps to bounded HTTP status; unexpected errors rethrow to annex-server.
-      return mapManagedError(err) ?? (() => { throw err; })();
-    }
-  }
+  const previewUnmanage = (projectIdRaw: string, agentIdRaw: string, authorized: () => boolean) => read(authorized, async (step) => {
+    const { projectPath, agent } = await findAgent(step, projectIdRaw, agentIdRaw);
+    return { preview: sanitizePlainPreview(await step(() => deps.previewPlain(projectPath, agent.id))) };
+  });
 
-  async function previewConvertRead(projectIdRaw: string, agentIdRaw: string, authorized: () => boolean): Promise<ManagedReadsReply> {
-    if (!authorized()) return revoked();
-    const found = await findAgent(projectIdRaw, agentIdRaw);
-    if (!authorized()) return revoked();
-    if (found.error || !found.project || !found.agent) return found.error!;
-    try {
-      const rendered = await deps.previewConvert(found.project.path, found.agent.id);
-      if (!authorized()) return revoked();
-      return cappedOk({ preview: sanitizeConvertPreview(rendered) });
-    } catch (err) {
-      // telemetry-exempt: ManagedError maps to bounded HTTP status; unexpected errors rethrow to annex-server.
-      return mapManagedError(err) ?? (() => { throw err; })();
-    }
-  }
+  const previewConvertRead = (projectIdRaw: string, agentIdRaw: string, authorized: () => boolean) => read(authorized, async (step) => {
+    const { projectPath, agent } = await findAgent(step, projectIdRaw, agentIdRaw);
+    return { preview: sanitizeConvertPreview(await step(() => deps.previewConvert(projectPath, agent.id))) };
+  });
 
-  async function personaCopies(projectIdRaw: string, agentIdRaw: string, authorized: () => boolean): Promise<ManagedReadsReply> {
-    if (!authorized()) return revoked();
-    const found = await findAgent(projectIdRaw, agentIdRaw);
-    if (!authorized()) return revoked();
-    if (found.error || !found.project || !found.agent) return found.error!;
-    try {
-      const service = await deps.getService();
-      const list = await service.personaCopies(found.project.path, found.agent.id);
-      if (!authorized()) return revoked();
-      const copies: ManagedPersonaCopies[] = list.map((c) => ({ ...c, blockName: redactSecretValues(c.blockName) }));
-      return cappedOk({ copies });
-    } catch (err) {
-      // telemetry-exempt: ManagedError maps to bounded HTTP status; unexpected errors rethrow to annex-server.
-      return mapManagedError(err) ?? (() => { throw err; })();
-    }
-  }
+  const personaCopies = (projectIdRaw: string, agentIdRaw: string, authorized: () => boolean) => read(authorized, async (step) => {
+    const { projectPath, agent } = await findAgent(step, projectIdRaw, agentIdRaw);
+    const service = await step(() => deps.getService());
+    const list = await step(() => service.personaCopies(projectPath, agent.id));
+    return { copies: list.map((c): ManagedPersonaCopies => ({ ...c, blockName: redactSecretValues(c.blockName) })) };
+  });
 
   return {
     listParts,

@@ -743,6 +743,14 @@ describe('annex-agent-parity: removals that do not go through', () => {
     expect(deps.broadcastSnapshotRefresh).toHaveBeenCalledTimes(1);
   });
 
+  it('shows a removal whose own deleted helpers could not be cleaned up', async () => {
+    const deps = makeDeps({ removeDisposedHelpersOf: vi.fn(async () => { throw new Error('disk full'); }) });
+    const host = createAnnexAgentParityHost(deps);
+    await expect(host.removeDisposed('proj_a', 'h_disposed', {}, () => true)).rejects.toThrow('disk full');
+    await expect(host.removeDisposedMany({ entries: [{ projectId: 'proj_a', agentId: 'h_disposed' }] }, () => true)).rejects.toThrow('disk full');
+    expect(deps.broadcastSnapshotRefresh).toHaveBeenCalledTimes(2);
+  });
+
   it('says nothing changed when turning off orchestration was cancelled or refused', async () => {
     const deps = makeDeps();
     const host = createAnnexAgentParityHost(deps);

@@ -34,6 +34,7 @@ import {
 import { createDiagRedactor } from '../telemetry/diag-redaction';
 import { isRecord } from '../../shared/records';
 import { answerWith, refuse, revoked, whileAuthorized, type ParityAccess } from './annex-parity-access';
+import { cappedOk } from './annex-parity-input';
 import type { ParityReply } from './annex-parity-routes';
 
 export type GoobersParityReply = ParityReply;
@@ -321,22 +322,18 @@ export function createAnnexGoobersParityHost(deps: AnnexGoobersParityDeps = getD
     sanitizeRunList,
     sanitizeValidationResult,
   } = createGoobersSanitizer(deps.homeDir ?? os.homedir());
-
-  function cappedOk(body: unknown): ParityReply {
-    if (Buffer.byteLength(JSON.stringify(body), 'utf8') > maxBytes) return refuse(413, 'response_too_large');
-    return { status: 200, body };
-  }
+  const ok = (body: unknown): ParityReply => cappedOk(body, maxBytes);
 
   /** Answers with why, where Goobers can't run. */
   async function requirePlatform({ step }: ParityAccess): Promise<void> {
     if (await step(() => deps.isSupportedPlatform())) return;
-    answerWith(cappedOk(sanitizeErrorEnvelope(await step(() => deps.unsupportedPlatform()))));
+    answerWith(ok(sanitizeErrorEnvelope(await step(() => deps.unsupportedPlatform()))));
   }
 
   const getState = (authorized: () => boolean): Promise<ParityReply> => whileAuthorized(authorized, async (access) => {
     await requirePlatform(access);
     await access.step(() => deps.subscribe(access.check));
-    return cappedOk(sanitizeConnectionState(await access.step(() => deps.getState())));
+    return ok(sanitizeConnectionState(await access.step(() => deps.getState())));
   });
 
   const validateRoot = (body: unknown, authorized: () => boolean): Promise<ParityReply> => whileAuthorized(authorized, async (access) => {
@@ -345,7 +342,7 @@ export function createAnnexGoobersParityHost(deps: AnnexGoobersParityDeps = getD
       return refuse(400, 'invalid_body');
     }
     const root = body.path;
-    return cappedOk(sanitizeValidationResult(await access.step(() => deps.validateInstanceRoot(root, access.check))));
+    return ok(sanitizeValidationResult(await access.step(() => deps.validateInstanceRoot(root, access.check))));
   });
 
   const listRuns = (params: URLSearchParams, authorized: () => boolean): Promise<ParityReply> => whileAuthorized(authorized, async (access) => {
@@ -353,7 +350,7 @@ export function createAnnexGoobersParityHost(deps: AnnexGoobersParityDeps = getD
     const query = parseRunListQueryParams(params);
     if (!query) return refuse(400, 'invalid_query');
     const result = await access.step(() => deps.listRuns(query, access.check));
-    return cappedOk(isRemoteGoobersErrorEnvelope(result) ? sanitizeErrorEnvelope(result) : sanitizeRunList(result));
+    return ok(isRemoteGoobersErrorEnvelope(result) ? sanitizeErrorEnvelope(result) : sanitizeRunList(result));
   });
 
   /**
@@ -370,7 +367,7 @@ export function createAnnexGoobersParityHost(deps: AnnexGoobersParityDeps = getD
         const { body: answer, notDone } = await run(() => { access.check(); committed = true; });
         if (notDone) committed = false;
         if (!authorized()) return committed ? outcomeUnknown() : revoked();
-        const reply = cappedOk(answer);
+        const reply = ok(answer);
         return committed ? { ...reply, committed: true } : reply;
       } catch (err) {
         // telemetry-exempt: a change that began reports outcome_unknown; anything before it is thrown on.

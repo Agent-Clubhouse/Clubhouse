@@ -456,10 +456,9 @@ describe('annex-goobers-parity (#4685)', () => {
 
   it.each(CHANGES)('%s says it changed something only once it began', async (name) => {
     expect((await makeDeps().host[name]({}, () => true)).committed).toBe(true);
-    const gated = makeDeps({ [name]: vi.fn(async () => ({ error: { code: 'busy', message: 'Busy' } })) as never });
-    if (name === 'connect' || name === 'disconnect') {
-      expect(await gated.host[name]({}, () => true)).toEqual({ status: 200, body: { error: { code: 'busy', message: 'Busy' } } });
-    }
+    const refused = name === 'connect' || name === 'disconnect' ? { error: { code: 'busy', message: 'Busy' } } : { ok: false, error: 'Busy' };
+    const gated = makeDeps({ [name]: vi.fn(async () => refused) as never });
+    expect(await gated.host[name]({}, () => true)).toEqual({ status: 200, body: refused });
   });
 
   it.each([['subscribe', READS[0][2]], ['validateInstanceRoot', READS[1][2]], ['listRuns', READS[2][2]]] as const)(

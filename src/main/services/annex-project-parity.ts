@@ -29,7 +29,7 @@ import {
 } from '../../shared/project-state';
 import { isLaunchCatalog, isLaunchCatalogIds } from '../../shared/remote-agent-launch-catalog';
 import { isValidParityId } from '../../shared/remote-agent-parity';
-import { decodeParityId } from './annex-agent-parity';
+import { decodeParityId } from './annex-parity-input';
 import type { AppParityReply } from './annex-app-parity';
 import {
   writeDefaultMcps as writeDefaultMcpsService,
