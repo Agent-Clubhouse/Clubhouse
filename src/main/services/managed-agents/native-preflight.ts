@@ -27,6 +27,7 @@ import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import { execFile } from 'node:child_process';
+import { stripComments } from 'jsonc-parser';
 import type {
   ManagedNativeInputFinding,
   ManagedNativeInputPreflightReport,
@@ -639,36 +640,6 @@ function hasAmbientCodexToml(raw: string): string | null {
 
 // ── Path safety & JSONC helpers ──
 
-function optionalFspMethod<K extends keyof typeof fsp>(key: K): (typeof fsp)[K] | undefined {
-  try {
-    const fn = fsp[key];
-    return typeof fn === 'function' ? fn : undefined;
-  } catch {
-    // telemetry-exempt: Vitest partial fs/promises mocks throw synchronously on unmocked property access
-    return undefined;
-  }
-}
-
-function lstatCompat(p: string): Promise<fs.Stats> {
-  const lstatFn = optionalFspMethod('lstat');
-  if (lstatFn) return lstatFn(p);
-  try {
-    return Promise.resolve(fs.lstatSync(p));
-  } catch (err) {
-    return Promise.reject(err);
-  }
-}
-
-function realpathCompat(p: string): Promise<string> {
-  const realpathFn = optionalFspMethod('realpath');
-  if (realpathFn) return realpathFn(p);
-  try {
-    return Promise.resolve(fs.realpathSync(p));
-  } catch (err) {
-    return Promise.reject(err);
-  }
-}
-
 function isWithin(base: string, target: string): boolean {
   const rel = path.relative(base, target);
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
@@ -682,14 +653,14 @@ async function pathIsSafeWithoutLinks(worktree: string, target: string): Promise
   for (const seg of path.relative(worktree, target).split(path.sep).filter(Boolean)) {
     cur = path.join(cur, seg);
     try {
-      if ((await lstatCompat(cur)).isSymbolicLink()) return false;
+      if ((await fsp.lstat(cur)).isSymbolicLink()) return false;
     } catch {
       // telemetry-exempt: cannot verify segment safety, fail closed
       return false;
     }
   }
   try {
-    const [realBase, realTarget] = await Promise.all([realpathCompat(worktree), realpathCompat(target)]);
+    const [realBase, realTarget] = await Promise.all([fsp.realpath(worktree), fsp.realpath(target)]);
     return isWithin(realBase, realTarget);
   } catch {
     // telemetry-exempt: cannot resolve realpath, fail closed
@@ -698,32 +669,7 @@ async function pathIsSafeWithoutLinks(worktree: string, target: string): Promise
 }
 
 /** Check whether any ancestor inside `worktree` or the target itself is a symlink; returns 'missing' | 'symlink' | 'dir' | 'file' | 'other'. */
-async function probeRelative(worktree: string, relativePath: string): Promise<'missing' | 'symlink' | 'dir' | 'file' | 'other'> {
-  const parts = relativePath.split('/').filter(Boolean);
-  let cur = worktree;
-  for (let i = 0; i < parts.length; i++) {
-    cur = path.join(cur, parts[i]);
-    let st;
-    try {
-      st = await lstatCompat(cur);
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code === 'ENOENT' || code === 'ENOTDIR') return 'missing';
-      // telemetry-exempt: unreadable path is treated conservatively as non-ordinary
-      return 'other';
-    }
-    if (st.isSymbolicLink()) return 'symlink';
-    if (i < parts.length - 1 && !st.isDirectory()) return 'missing';
-    if (i === parts.length - 1) {
-      if (st.isDirectory()) return 'dir';
-      if (st.isFile()) return 'file';
-      return 'other';
-    }
-  }
-  return 'missing';
-}
-
-function probeRelativeSync(worktree: string, relativePath: string): 'missing' | 'symlink' | 'dir' | 'file' | 'other' {
+function probeRelative(worktree: string, relativePath: string): 'missing' | 'symlink' | 'dir' | 'file' | 'other' {
   const parts = relativePath.split('/').filter(Boolean);
   let cur = worktree;
   for (let i = 0; i < parts.length; i++) {
@@ -748,35 +694,14 @@ function probeRelativeSync(worktree: string, relativePath: string): 'missing' | 
   return 'missing';
 }
 
-async function readBoundedUtf8(file: string): Promise<{ ok: true; text: string } | { ok: false; reason: string }> {
-  const openFn = optionalFspMethod('open');
-  if (!openFn) return readBoundedUtf8Sync(file);
-  let handle: Awaited<ReturnType<typeof fsp.open>> | undefined;
-  try {
-    handle = await openFn(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
-    const st = await handle.stat();
-    if (!st.isFile()) return { ok: false, reason: 'path is not an ordinary file' };
-    if (st.size > MAX_INSPECT_BYTES) return { ok: false, reason: 'file exceeds bounded preflight inspection limit' };
-    return { ok: true, text: await handle.readFile('utf8') };
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    // telemetry-exempt: unreadable or symlinked file fails closed in preflight
-    return { ok: false, reason: code === 'ELOOP' ? 'path is a symbolic link' : 'file could not be read safely' };
-  } finally {
-    await handle?.close();
-  }
-}
-
-function readBoundedUtf8Sync(file: string): { ok: true; text: string } | { ok: false; reason: string } {
+function readBoundedUtf8(file: string): { ok: true; text: string } | { ok: false; reason: string } {
   let fd: number | undefined;
   try {
     fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
     const st = fs.fstatSync(fd);
     if (!st.isFile()) return { ok: false, reason: 'path is not an ordinary file' };
     if (st.size > MAX_INSPECT_BYTES) return { ok: false, reason: 'file exceeds bounded preflight inspection limit' };
-    const buf = Buffer.alloc(st.size);
-    const bytesRead = fs.readSync(fd, buf, 0, buf.length, 0);
-    return { ok: true, text: buf.subarray(0, bytesRead).toString('utf8') };
+    return { ok: true, text: fs.readFileSync(fd, 'utf8') };
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     // telemetry-exempt: unreadable or symlinked file fails closed in preflight
@@ -786,44 +711,13 @@ function readBoundedUtf8Sync(file: string): { ok: true; text: string } | { ok: f
   }
 }
 
-/** Strip JSONC `//` and `/* ... *\/` comments outside quoted strings for read-only inspection. */
+/**
+ * Strip JSONC `//` and `/* ... *\/` comments outside quoted strings for read-only inspection.
+ * Only a line feed ends a `//` comment here, but `stripComments` also ends one at a carriage return.
+ * A tab in its place reads the same to JSON.parse: whitespace between tokens, an error inside a string.
+ */
 function stripJsoncComments(raw: string): string {
-  let out = '';
-  let inString = false;
-  let escaped = false;
-  let i = 0;
-  while (i < raw.length) {
-    const ch = raw[i];
-    const next = raw[i + 1];
-    if (inString) {
-      out += ch;
-      if (escaped) escaped = false;
-      else if (ch === '\\') escaped = true;
-      else if (ch === '"') inString = false;
-      i++;
-      continue;
-    }
-    if (ch === '"') {
-      inString = true;
-      out += ch;
-      i++;
-      continue;
-    }
-    if (ch === '/' && next === '/') {
-      i += 2;
-      while (i < raw.length && raw[i] !== '\n') i++;
-      continue;
-    }
-    if (ch === '/' && next === '*') {
-      i += 2;
-      while (i < raw.length && !(raw[i] === '*' && raw[i + 1] === '/')) i++;
-      i += 2;
-      continue;
-    }
-    out += ch;
-    i++;
-  }
-  return out;
+  return stripComments(raw.replace(/\r/g, '\t'));
 }
 
 function hasNonEmptyRecord(value: unknown): boolean {
@@ -920,7 +814,7 @@ function peekAntigravityReceiptStore(): ReceiptStore {
  */
 async function readCommittedAntigravityMcpOwnership(worktree: string): Promise<CommittedOwnership | null> {
   try {
-    const realWorktree = await realpathCompat(worktree);
+    const realWorktree = await fsp.realpath(worktree);
     const realFile = path.join(realWorktree, ...ANTIGRAVITY_PATHS.mcpConfig.split('/'));
     const receipt = await peekAntigravityReceiptStore().get(realFile);
     if (!receipt) return emptyOwnership();
@@ -1017,104 +911,104 @@ interface DetectedInput {
   trackedOnly?: boolean;
 }
 
-async function readDirSafe(dir: string): Promise<string[] | null> {
+function readDirSafe(dir: string): string[] | null {
   try {
-    const readdirFn = optionalFspMethod('readdir');
-    return readdirFn ? await readdirFn(dir) : fs.readdirSync(dir);
+    return fs.readdirSync(dir);
   } catch {
     // telemetry-exempt: unreadable directory fails closed in preflight
     return null;
   }
 }
 
-async function detectMatrixInputs(worktree: string, providerId: string, options: NativePreflightOptions = {}): Promise<DetectedInput[]> {
+/** An absent worktree (not created yet or virtual test path) contains no ambient executable inputs. */
+function isWorktreeAbsent(worktree: string): boolean {
   try {
-    await lstatCompat(worktree);
+    fs.lstatSync(worktree);
+    return false;
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
-    // An absent worktree (not created yet or virtual test path) contains no ambient executable inputs.
-    if (code === 'ENOENT' || code === 'ENOTDIR') return [];
+    if (code === 'ENOENT' || code === 'ENOTDIR') return true;
     throw err;
   }
-  const rows = NATIVE_INPUT_EVIDENCE_MATRIX.filter((r) => r.provider === providerId);
+}
+
+function matrixRows(providerId: string): NativeInputMatrixEntry[] {
+  return NATIVE_INPUT_EVIDENCE_MATRIX.filter((r) => r.provider === providerId);
+}
+
+/**
+ * Every ambient native input in the worktree, in matrix order. Synchronous, so that the launch
+ * fences and the preflight share it. Without `committedOwned`, Antigravity MCP entries that
+ * Clubhouse wrote earlier count as ambient unless they are admitted.
+ */
+function detectMatrixInputs(
+  worktree: string,
+  providerId: string,
+  options: NativePreflightOptions,
+  committedOwned?: CommittedOwnership | null,
+): DetectedInput[] {
   const detected: DetectedInput[] = [];
 
-  for (const entry of rows) {
-    const kind = await probeRelative(worktree, entry.relativePath);
+  for (const entry of matrixRows(providerId)) {
+    const { relativePath } = entry;
+    const kind = probeRelative(worktree, relativePath);
     if (kind === 'missing') continue;
-    const fullPath = path.join(worktree, entry.relativePath);
+    const fullPath = path.join(worktree, relativePath);
+    const report = (reason: string, allowIsolate = false) => {
+      detected.push({ entry, relativePath, reason, allowIsolate });
+    };
 
     if (kind === 'symlink') {
-      detected.push({
-        entry,
-        relativePath: entry.relativePath,
-        reason: `${entry.relativePath} is a symbolic link or junction`,
-        allowIsolate: false,
-      });
+      report(`${relativePath} is a symbolic link or junction`);
       continue;
     }
 
     if (entry.kind === 'symlink-only') continue;
 
     if (entry.kind === 'file') {
-      detected.push({
-        entry,
-        relativePath: entry.relativePath,
-        reason: `ambient ${entry.family} input at ${entry.relativePath}`,
-        allowIsolate: entry.isolatable,
-      });
+      report(`ambient ${entry.family} input at ${relativePath}`, entry.isolatable);
       continue;
     }
 
     if (entry.kind === 'dir-or-file') {
       if (kind === 'dir') {
-        const names = await readDirSafe(fullPath);
+        const names = readDirSafe(fullPath);
         if (names === null) {
-          detected.push({ entry, relativePath: entry.relativePath, reason: `unreadable directory at ${entry.relativePath}`, allowIsolate: false });
+          report(`unreadable directory at ${relativePath}`);
           continue;
         }
         if (names.length === 0) continue;
       }
-      detected.push({
-        entry,
-        relativePath: entry.relativePath,
-        reason: `ambient ${entry.family} input at ${entry.relativePath}`,
-        allowIsolate: entry.isolatable,
-      });
+      report(`ambient ${entry.family} input at ${relativePath}`, entry.isolatable);
       continue;
     }
 
     if (entry.kind === 'non-empty-dir') {
       if (kind !== 'dir') {
-        detected.push({ entry, relativePath: entry.relativePath, reason: `unexpected non-directory at ${entry.relativePath}`, allowIsolate: entry.isolatable });
+        report(`unexpected non-directory at ${relativePath}`, entry.isolatable);
         continue;
       }
-      const names = await readDirSafe(fullPath);
+      const names = readDirSafe(fullPath);
       if (names === null) {
-        detected.push({ entry, relativePath: entry.relativePath, reason: `unreadable directory at ${entry.relativePath}`, allowIsolate: false });
+        report(`unreadable directory at ${relativePath}`);
         continue;
       }
       if (names.filter((n) => !n.startsWith('.')).length === 0) continue;
-      detected.push({
-        entry,
-        relativePath: entry.relativePath,
-        reason: `ambient ${entry.family} entries under ${entry.relativePath}/`,
-        allowIsolate: entry.isolatable,
-      });
+      report(`ambient ${entry.family} entries under ${relativePath}/`, entry.isolatable);
       continue;
     }
 
     if (entry.kind === 'github-hooks-dir') {
       if (kind !== 'dir') continue;
-      const names = await readDirSafe(fullPath);
+      const names = readDirSafe(fullPath);
       if (names === null) {
-        detected.push({ entry, relativePath: entry.relativePath, reason: `unreadable directory at ${entry.relativePath}`, allowIsolate: false });
+        report(`unreadable directory at ${relativePath}`);
         continue;
       }
       const extra = names.filter((n) => n !== 'hooks.json' && !n.startsWith('.')).sort();
       for (const name of extra) {
-        const rel = `${entry.relativePath}/${name}`;
-        const childKind = await probeRelative(worktree, rel);
+        const rel = `${relativePath}/${name}`;
+        const childKind = probeRelative(worktree, rel);
         detected.push({
           entry,
           relativePath: rel,
@@ -1126,13 +1020,13 @@ async function detectMatrixInputs(worktree: string, providerId: string, options:
     }
 
     if (kind !== 'file') {
-      detected.push({ entry, relativePath: entry.relativePath, reason: `${entry.relativePath} is not a plain file`, allowIsolate: false });
+      report(`${relativePath} is not a plain file`);
       continue;
     }
 
-    const content = await readBoundedUtf8(fullPath);
+    const content = readBoundedUtf8(fullPath);
     if (content.ok === false) {
-      detected.push({ entry, relativePath: entry.relativePath, reason: `${entry.relativePath}: ${content.reason}`, allowIsolate: false });
+      report(`${relativePath}: ${content.reason}`);
       continue;
     }
 
@@ -1142,19 +1036,15 @@ async function detectMatrixInputs(worktree: string, providerId: string, options:
         parsed = JSON.parse(content.text);
       } catch {
         // telemetry-exempt: Claude ignores unreadable settings.local.json (preserved for D49); settings.json fails closed
-        if (entry.kind === 'claude-local-settings') continue;
-        detected.push({ entry, relativePath: entry.relativePath, reason: `${entry.relativePath} cannot be parsed safely`, allowIsolate: false });
+        if (entry.kind === 'claude-settings') report(`${relativePath} cannot be parsed safely`);
         continue;
       }
       if (!isRecord(parsed)) {
-        if (entry.kind === 'claude-local-settings') continue;
-        detected.push({ entry, relativePath: entry.relativePath, reason: `${entry.relativePath} is not a JSON object`, allowIsolate: false });
+        if (entry.kind === 'claude-settings') report(`${relativePath} is not a JSON object`);
         continue;
       }
       const problem = hasAmbientClaudeSettings(parsed);
-      if (problem) {
-        detected.push({ entry, relativePath: entry.relativePath, reason: `${entry.relativePath} ${problem}`, allowIsolate: false });
-      }
+      if (problem) report(`${relativePath} ${problem}`);
       continue;
     }
 
@@ -1164,34 +1054,29 @@ async function detectMatrixInputs(worktree: string, providerId: string, options:
         parsed = JSON.parse(content.text);
       } catch {
         // telemetry-exempt: unparseable hook file fails closed
-        detected.push({ entry, relativePath: entry.relativePath, reason: `${entry.relativePath} cannot be parsed safely as hooks JSON`, allowIsolate: false });
+        report(`${relativePath} cannot be parsed safely as hooks JSON`);
         continue;
       }
       const problem = entry.kind === 'copilot-hooks'
         ? hasAmbientCopilotHooks(parsed)
         : hasAmbientJsonHooks(parsed);
-      if (problem) {
-        detected.push({ entry, relativePath: entry.relativePath, reason: `${entry.relativePath} ${problem}`, allowIsolate: entry.isolatable });
-      }
+      if (problem) report(`${relativePath} ${problem}`, entry.isolatable);
       continue;
     }
 
     if (entry.kind === 'antigravity-hooks') {
       const problem = hasAmbientAntigravityHooks(content.text);
-      if (problem) {
-        detected.push({ entry, relativePath: entry.relativePath, reason: `${entry.relativePath} ${problem}`, allowIsolate: false });
-      }
+      if (problem) report(`${relativePath} ${problem}`);
       continue;
     }
 
     if (entry.kind === 'antigravity-mcp') {
-      const committedOwned = await readCommittedAntigravityMcpOwnership(worktree);
       const problem = hasAmbientAntigravityMcp(content.text, options.admittedMcpServers, committedOwned);
       if (problem) {
         detected.push({
           entry,
-          relativePath: entry.relativePath,
-          reason: `${entry.relativePath} ${problem}`,
+          relativePath,
+          reason: `${relativePath} ${problem}`,
           allowIsolate: false,
           ...(options.allowUntrackedAntigravityUserMcp && { trackedOnly: true }),
         });
@@ -1201,9 +1086,7 @@ async function detectMatrixInputs(worktree: string, providerId: string, options:
 
     if (entry.kind === 'codex-toml') {
       const problem = hasAmbientCodexToml(content.text);
-      if (problem) {
-        detected.push({ entry, relativePath: entry.relativePath, reason: problem, allowIsolate: false });
-      }
+      if (problem) report(problem);
     }
   }
 
@@ -1218,109 +1101,14 @@ async function detectMatrixInputs(worktree: string, providerId: string, options:
  */
 export function assertNoAmbientNativeInputsSync(worktree: string, providerId: string, options: NativePreflightOptions = {}): void {
   try {
-    fs.lstatSync(worktree);
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') return;
+    if (isWorktreeAbsent(worktree)) return;
+  } catch {
     // telemetry-exempt: unreadable worktree falls through to fail-closed check below
   }
-  const rows = NATIVE_INPUT_EVIDENCE_MATRIX.filter((r) => r.provider === providerId);
-  const problems: string[] = [];
-
-  for (const entry of rows) {
-    const kind = probeRelativeSync(worktree, entry.relativePath);
-    if (kind === 'missing') continue;
-    const fullPath = path.join(worktree, entry.relativePath);
-
-    if (kind === 'symlink') {
-      problems.push(`${entry.relativePath} is a symbolic link or junction`);
-      continue;
-    }
-    if (entry.kind === 'symlink-only') continue;
-    if (entry.kind === 'file') {
-      problems.push(`ambient ${entry.family} input at ${entry.relativePath}`);
-      continue;
-    }
-    if (entry.kind === 'dir-or-file') {
-      if (kind === 'dir') {
-        try {
-          if (fs.readdirSync(fullPath).length === 0) continue;
-        } catch {
-          // telemetry-exempt: unreadable directory fails closed
-          problems.push(`unreadable directory at ${entry.relativePath}`);
-          continue;
-        }
-      }
-      problems.push(`ambient ${entry.family} input at ${entry.relativePath}`);
-      continue;
-    }
-    if (entry.kind === 'non-empty-dir') {
-      if (kind !== 'dir') { problems.push(`unexpected non-directory at ${entry.relativePath}`); continue; }
-      try {
-        if (fs.readdirSync(fullPath).filter((n) => !n.startsWith('.')).length === 0) continue;
-      } catch {
-        // telemetry-exempt: unreadable directory fails closed
-        problems.push(`unreadable directory at ${entry.relativePath}`);
-        continue;
-      }
-      problems.push(`ambient ${entry.family} entries under ${entry.relativePath}/`);
-      continue;
-    }
-    if (entry.kind === 'github-hooks-dir') {
-      if (kind !== 'dir') continue;
-      try {
-        const extra = fs.readdirSync(fullPath).filter((n) => n !== 'hooks.json' && !n.startsWith('.'));
-        if (extra.length > 0) problems.push(`ambient Copilot hook input(s) under ${entry.relativePath}/`);
-      } catch {
-        // telemetry-exempt: unreadable directory fails closed
-        problems.push(`unreadable directory at ${entry.relativePath}`);
-      }
-      continue;
-    }
-    if (kind !== 'file') {
-      problems.push(`${entry.relativePath} is not a plain file`);
-      continue;
-    }
-    const content = readBoundedUtf8Sync(fullPath);
-    if (content.ok === false) {
-      problems.push(`${entry.relativePath}: ${content.reason}`);
-      continue;
-    }
-    if (entry.kind === 'codex-toml') {
-      const problem = hasAmbientCodexToml(content.text);
-      if (problem) problems.push(problem);
-    } else if (entry.kind === 'json-hooks' || entry.kind === 'copilot-hooks') {
-      try {
-        const parsed = JSON.parse(content.text);
-        const problem = entry.kind === 'copilot-hooks'
-          ? hasAmbientCopilotHooks(parsed)
-          : hasAmbientJsonHooks(parsed);
-        if (problem) problems.push(`${entry.relativePath} ${problem}`);
-      } catch {
-        // telemetry-exempt: unparseable hooks JSON fails closed
-        problems.push(`${entry.relativePath} cannot be parsed safely as hooks JSON`);
-      }
-    } else if (entry.kind === 'antigravity-hooks') {
-      const problem = hasAmbientAntigravityHooks(content.text);
-      if (problem) problems.push(`${entry.relativePath} ${problem}`);
-    } else if (entry.kind === 'antigravity-mcp') {
-      const problem = hasAmbientAntigravityMcp(content.text, options.admittedMcpServers);
-      if (problem) problems.push(`${entry.relativePath} ${problem}`);
-    } else if (entry.kind === 'claude-settings' || entry.kind === 'claude-local-settings') {
-      try {
-        const parsed = JSON.parse(content.text);
-        if (isRecord(parsed)) {
-          const problem = hasAmbientClaudeSettings(parsed);
-          if (problem) problems.push(`${entry.relativePath} ${problem}`);
-        } else if (entry.kind === 'claude-settings') {
-          problems.push(`${entry.relativePath} is not a JSON object`);
-        }
-      } catch {
-        // telemetry-exempt: settings.json fails closed; settings.local.json matches D49
-        if (entry.kind === 'claude-settings') problems.push(`${entry.relativePath} cannot be parsed safely`);
-      }
-    }
-  }
+  // Extra Copilot hook files are named together here, not one by one. `trackedOnly` is ignored: git can't be asked synchronously.
+  const problems = [...new Set(detectMatrixInputs(worktree, providerId, options).map((d) => (
+    d.relativePath === d.entry.relativePath ? d.reason : `ambient Copilot hook input(s) under ${d.entry.relativePath}/`
+  )))];
 
   if (problems.length > 0) {
     throw new ManagedStartRefused(
@@ -1350,7 +1138,7 @@ async function isolatePath(worktree: string, relativePath: string, backupRoot: s
     // Verify removal actually succeeded before trusting isolation.
     let stillExists = false;
     try {
-      await lstatCompat(fullPath);
+      await fsp.lstat(fullPath);
       stillExists = true;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
@@ -1384,7 +1172,11 @@ async function evaluatePreflight(
   options: NativePreflightOptions = {},
 ): Promise<ManagedNativeInputPreflightReport> {
   try {
-    const detected = await detectMatrixInputs(worktree, providerId, options);
+    const absent = isWorktreeAbsent(worktree);
+    const committedOwned = !absent && matrixRows(providerId).some((r) => r.kind === 'antigravity-mcp')
+      ? await readCommittedAntigravityMcpOwnership(worktree)
+      : null;
+    const detected = absent ? [] : detectMatrixInputs(worktree, providerId, options, committedOwned);
     if (detected.length === 0) {
       return { provider: providerId, status: 'clean', findings: [], isolatedPaths: [] };
     }
