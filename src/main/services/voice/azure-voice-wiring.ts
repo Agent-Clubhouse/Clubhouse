@@ -85,10 +85,6 @@ export function _setAzureCredentialProviderForTesting(provider?: CredentialProvi
   credentialOverride = provider;
 }
 
-export function _resetAzureObservedAuthStatusForTesting(): void {
-  observedAuthStatus = undefined;
-}
-
 /** Drop what was last observed: it was for the tenant before. */
 export function forgetObservedAzureAuthStatus(): void {
   observedAuthStatus = undefined;

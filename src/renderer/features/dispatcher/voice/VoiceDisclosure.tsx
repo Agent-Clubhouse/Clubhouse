@@ -5,6 +5,7 @@ import {
   VOICE_BACKEND,
   VOICE_STANDBY_END_MINUTES,
   buildVoiceDisclosureBullets,
+  voiceNoticeInput,
   type VoiceDisclosureBinding,
   type VoiceDisclosurePrompt,
 } from '../../../../shared/voice';
@@ -39,20 +40,7 @@ export function browserPairedVoiceDisclosure(): VoiceDisclosureStore {
 const dollars = (n: number) => `$${n.toFixed(2)}`;
 
 function defaultBullets(): readonly string[] {
-  const b = VOICE_BACKEND;
-  return buildVoiceDisclosureBullets({
-    provider: b.id,
-    label: b.label,
-    providerOwner: b.provider,
-    audioRecipient: b.audioRecipient,
-    intendedHost: 'api.openai.com',
-    keySource: b.keySource,
-    pricingMode: b.pricingMode,
-    activePerMin: b.activePerMin,
-    standbyPerMin: b.standbyPerMin,
-    standbyAfterS: b.standbyAfterS,
-    supportsVoiceApprovals: b.supportsVoiceApprovals,
-  });
+  return buildVoiceDisclosureBullets(voiceNoticeInput(VOICE_BACKEND, 'api.openai.com'));
 }
 
 /**
