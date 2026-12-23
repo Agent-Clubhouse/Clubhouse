@@ -1,6 +1,5 @@
 import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
-import type { LocalInstructionsView, LocalInstructionsSave } from '../shared/local-agent-instructions';
 import type { ProjectAgentDefaultsPatch } from '../shared/types';
 import type { PluginAgentDefaultsParts } from '../shared/plugin-agent-defaults';
 
@@ -8,14 +7,11 @@ export const agentSettings = {
   agentSettings: {
   readCliConfigScopes: (projectPath: string, agentId: string): Promise<import('../shared/cli-config-scopes').CliConfigScopes> =>
     ipcRenderer.invoke(IPC.AGENT.READ_CLI_CONFIG_SCOPES, projectPath, agentId),
-  readInstructions: (worktreePath: string, projectPath?: string, agentId?: string): Promise<LocalInstructionsView> =>
-    ipcRenderer.invoke(IPC.AGENT.READ_INSTRUCTIONS, worktreePath, projectPath, ...(agentId === undefined ? [] : [agentId])),
-  saveInstructions: (token: string, content: string): Promise<LocalInstructionsSave> =>
-    ipcRenderer.invoke(IPC.AGENT.SAVE_INSTRUCTIONS, token, content),
+  /** The text of the instructions file the project's CLI reads in a folder; empty when there is none. */
+  readInstructions: (worktreePath: string, projectPath?: string): Promise<string> =>
+    ipcRenderer.invoke(IPC.AGENT.READ_INSTRUCTIONS, worktreePath, projectPath),
   readMcpConfig: (worktreePath: string, projectPath?: string, agentId?: string) =>
     ipcRenderer.invoke(IPC.AGENT.READ_MCP_CONFIG, worktreePath, projectPath, agentId),
-  listSkills: (worktreePath: string, projectPath?: string, agentId?: string) =>
-    ipcRenderer.invoke(IPC.AGENT.LIST_SKILLS, worktreePath, projectPath, agentId),
   // Project source skills and agent templates: only the plugin agentConfig API's inject and remove (#2901).
   writeSourceSkillContent: (projectPath: string, skillName: string, content: string) =>
     ipcRenderer.invoke(IPC.AGENT.WRITE_SOURCE_SKILL_CONTENT, projectPath, skillName, content),
@@ -25,26 +21,6 @@ export const agentSettings = {
     ipcRenderer.invoke(IPC.AGENT.WRITE_SOURCE_AGENT_TEMPLATE_CONTENT, projectPath, agentName, content),
   deleteSourceAgentTemplate: (projectPath: string, agentName: string) =>
     ipcRenderer.invoke(IPC.AGENT.DELETE_SOURCE_AGENT_TEMPLATE, projectPath, agentName),
-  readPermissions: (worktreePath: string, projectPath?: string): Promise<{ allow?: string[]; deny?: string[] }> =>
-    ipcRenderer.invoke(IPC.AGENT.READ_PERMISSIONS, worktreePath, projectPath),
-  savePermissions: (worktreePath: string, permissions: { allow?: string[]; deny?: string[] }, projectPath?: string) =>
-    ipcRenderer.invoke(IPC.AGENT.SAVE_PERMISSIONS, worktreePath, permissions, projectPath),
-  readSkillContent: (worktreePath: string, skillName: string, projectPath?: string, agentId?: string): Promise<string> =>
-    ipcRenderer.invoke(IPC.AGENT.READ_SKILL_CONTENT, worktreePath, skillName, projectPath, agentId),
-  writeSkillContent: (worktreePath: string, skillName: string, content: string, projectPath?: string, agentId?: string) =>
-    ipcRenderer.invoke(IPC.AGENT.WRITE_SKILL_CONTENT, worktreePath, skillName, content, projectPath, agentId),
-  deleteSkill: (worktreePath: string, skillName: string, projectPath?: string, agentId?: string) =>
-    ipcRenderer.invoke(IPC.AGENT.DELETE_SKILL, worktreePath, skillName, projectPath, agentId),
-  readCodexMcpValues: (worktreePath: string, projectPath: string, agentId: string): Promise<import('../shared/codex-mcp-values').CodexMcpValuesView> =>
-    ipcRenderer.invoke(IPC.AGENT.READ_CODEX_MCP_VALUES, worktreePath, projectPath, agentId),
-  saveCodexMcpValues: (token: string, changes: import('../shared/codex-mcp-edit').CodexMcpValueChange[]): Promise<import('../shared/codex-mcp-edit').LocalCodexMcpSave> =>
-    ipcRenderer.invoke(IPC.AGENT.SAVE_CODEX_MCP_VALUES, token, changes),
-  readMcpRawJson: (worktreePath: string, projectPath?: string, agentId?: string): Promise<string> =>
-    ipcRenderer.invoke(IPC.AGENT.READ_MCP_RAW_JSON, worktreePath, projectPath, agentId),
-  getMcpShadowWarning: (worktreePath: string, projectPath?: string, agentId?: string): Promise<string | undefined> =>
-    ipcRenderer.invoke(IPC.AGENT.GET_MCP_SHADOW_WARNING, worktreePath, projectPath, agentId),
-  writeMcpRawJson: (worktreePath: string, content: string, projectPath?: string, agentId?: string): Promise<{ ok: boolean; error?: string }> =>
-    ipcRenderer.invoke(IPC.AGENT.WRITE_MCP_RAW_JSON, worktreePath, content, projectPath, agentId),
   readProjectAgentDefaults: (projectPath: string): Promise<{
     helperAuto?: 'off';
     instructions?: string;

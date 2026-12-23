@@ -8,16 +8,12 @@ export interface CodexMcpEditableValue {
   id: string; path: string[]; value: string; kind: 'string' | 'boolean' | 'strings';
   editable: boolean; reason?: 'contains_comments';
 }
-export interface CodexMcpValueChange { id: string; value: string }
-export interface LocalCodexMcpView { token: string; values: CodexMcpEditableValue[] }
-export interface LocalCodexMcpSave {
-  status: 'saved' | 'unchanged' | 'stale' | 'read_retired' | 'not_applied' | 'unknown'; cleanupFailed?: boolean;
-}
+interface CodexMcpValueChange { id: string; value: string }
 export class CodexMcpEditError extends Error {
   constructor(readonly code: 'invalid' | 'unsupported' | 'too_large') { super(`codex_mcp_edit_${code}`); }
 }
 const fail = (code: CodexMcpEditError['code'] = 'unsupported'): never => { throw new CodexMcpEditError(code); };
-export function isCodexMcpChanges(v: unknown): v is CodexMcpValueChange[] {
+function isCodexMcpChanges(v: unknown): v is CodexMcpValueChange[] {
   return Array.isArray(v) && v.length <= CODEX_MCP_EDIT_LIMITS.changes && v.every(c => isRecord(c)
     && Object.keys(c).length === 2 && typeof c.id === 'string' && c.id.length <= 8192 && typeof c.value === 'string'
     && c.value.length <= CODEX_MCP_EDIT_LIMITS.bytes) && new Set(v.map(c => c.id)).size === v.length;

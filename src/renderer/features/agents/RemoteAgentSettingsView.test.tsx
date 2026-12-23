@@ -87,13 +87,12 @@ describe('remote agent settings edits', () => {
   });
 
   it('mounts selected-host permission rules with dirty-page/CLI/leave guards and no local permission access', async () => {
-    const localRead = vi.spyOn(window.clubhouse.agentSettings, 'readPermissions'), localWrite = vi.spyOn(window.clubhouse.agentSettings, 'savePermissions');
     show(); await readyControl('Allowed tools, one per line');
     expect(window.clubhouse.annexClient.agentPermissionsRead).toHaveBeenCalledExactlyOnceWith('sat', { projectId: 'p1', agentId: 'a1' });
     await changeReadyControl('Allowed tools, one per line', 'Read(**)');
     expect(useAgentSettingsPages.getState().dirtyPages).toContain('permissions'); expect(screen.getByLabelText('CLI ID')).toBeDisabled();
     await clickReadyButton('Close'); expect(await screen.findByText('Leave with unsaved changes?')).toBeInTheDocument();
-    expect(localRead).not.toHaveBeenCalled(); expect(localWrite).not.toHaveBeenCalled();
+    
   });
   it('edits a host library block without mounting local part hooks and protects its draft through the existing guard', async () => {
     const target = { projectId: 'p1', agentId: 'a1' }, part = { id: 'block', kind: 'block' as const, name: 'Host block', revision: 1, builtin: false };
@@ -125,11 +124,10 @@ describe('remote agent settings edits', () => {
     const target = { projectId: 'p1', agentId: 'a1' }, content = '{"mcpServers":{}}';
     window.clubhouse.annexClient.agentProviderMcpRead = vi.fn(async () => ({ version: 1, target, revision: 'a'.repeat(64), readProof: 'b'.repeat(64), provider: 'copilot-cli', relative: '.github/mcp.json', scope: 'shared-project-root', missing: false, editable: true, content }));
     window.clubhouse.annexClient.agentProviderMcpReview = vi.fn();
-    const localRead = vi.spyOn(window.clubhouse.agentSettings, 'readMcpRawJson'), localWrite = vi.spyOn(window.clubhouse.agentSettings, 'writeMcpRawJson');
     show(); expect(await screen.findByLabelText('MCP JSON')).toHaveValue(content);
     await changeReadyControl('MCP JSON', '{"mcpServers":{"fixture":{"command":"inert"}}}');
     expect(window.clubhouse.annexClient.agentProviderMcpRead).toHaveBeenCalledExactlyOnceWith('sat', target); expect(window.clubhouse.annexClient.agentProviderMcpReview).not.toHaveBeenCalled();
-    expect(localRead).not.toHaveBeenCalled(); expect(localWrite).not.toHaveBeenCalled(); expect(screen.getByLabelText('CLI ID')).toBeDisabled();
+    expect(screen.getByLabelText('CLI ID')).toBeDisabled();
     expect(useAgentSettingsPages.getState().dirtyPages).toContain('mcp'); await clickReadyButton('Close');
     expect(await screen.findByText('Leave with unsaved changes?')).toBeInTheDocument();
   });
@@ -156,7 +154,7 @@ describe('remote agent settings edits', () => {
     window.clubhouse.annexClient.agentInstructionsRead = vi.fn().mockResolvedValue(source);
     window.clubhouse.annexClient.agentInstructionsReview = vi.fn().mockResolvedValue(proposed);
     window.clubhouse.annexClient.agentInstructionsSubmit = vi.fn().mockResolvedValue({ operation: proposed.operation, subject: target, state: 'settled', applied: true, result: { saved: true } });
-    const localRead = vi.spyOn(window.clubhouse.agentSettings, 'readInstructions'), localWrite = vi.spyOn(window.clubhouse.agentSettings, 'saveInstructions');
+    const localRead = vi.spyOn(window.clubhouse.agentSettings, 'readInstructions');
     show(); await screen.findByLabelText('Instructions');
     expect(window.clubhouse.annexClient.agentInstructionsRead).toHaveBeenCalledWith('sat', target);
     await changeReadyControl('Instructions', 'Human file edit');
@@ -170,7 +168,7 @@ describe('remote agent settings edits', () => {
     await waitFor(() => expect(useAgentSettingsPages.getState().dirtyPages).toEqual([]));
     expect(window.clubhouse.annexClient.agentInstructionsReview).toHaveBeenCalledExactlyOnceWith('sat', { target, revision: source.revision, readProof: source.readProof, content: 'Human file edit' });
     expect(window.clubhouse.annexClient.agentInstructionsSubmit).toHaveBeenCalledExactlyOnceWith('sat', target, proposed);
-    expect(command).not.toHaveBeenCalled(); expect(localRead).not.toHaveBeenCalled(); expect(localWrite).not.toHaveBeenCalled();
+    expect(command).not.toHaveBeenCalled(); expect(localRead).not.toHaveBeenCalled();
   });
   it('uses the host raw saved values, and saves only changed fields after completion and readback', async () => {
     show();

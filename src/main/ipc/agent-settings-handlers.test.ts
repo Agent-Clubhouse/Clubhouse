@@ -1,5 +1,8 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest';
+import * as fsp from 'fs/promises';
+import * as os from 'os';
 import * as path from 'path';
+import { removeTestTempDir } from '../../../test/temp-dir';
 
 vi.mock('electron', () => ({
   BrowserWindow: { fromWebContents: vi.fn(() => ({ isDestroyed: () => false })) },
@@ -8,26 +11,12 @@ vi.mock('electron', () => ({
 }));
 
 vi.mock('../services/agent-settings-service', () => ({
-  readClaudeMd: vi.fn(async () => '# Instructions'),
-  writeClaudeMd: vi.fn(async () => undefined),
   readMcpConfig: vi.fn(async () => [{ name: 'server-1' }]),
-  listSkills: vi.fn(async () => ['skill-a']),
-  listSourceSkills: vi.fn(async () => ['src-skill']),
-  listSourceAgentTemplates: vi.fn(async () => ['src-template']),
-  readPermissions: vi.fn(async () => ({ allow: ['read'] })),
-  writePermissions: vi.fn(async () => undefined),
-  readSkillContent: vi.fn(async () => 'skill content'),
-  writeSkillContent: vi.fn(async () => undefined),
-  deleteSkill: vi.fn(async () => undefined),
-  readMcpRawJson: vi.fn(async () => '{"mcpServers": {}}'),
-  writeMcpRawJson: vi.fn(async () => undefined),
   readProjectAgentDefaults: vi.fn(async () => ({ model: 'default' })),
   writeProjectAgentDefaults: vi.fn(async () => undefined),
   updateProjectAgentDefaults: vi.fn(async () => ({})),
-  readSourceSkillContent: vi.fn(async () => 'src skill content'),
   writeSourceSkillContent: vi.fn(async () => undefined),
   deleteSourceSkill: vi.fn(async () => undefined),
-  readSourceAgentTemplateContent: vi.fn(async () => 'src template content'),
   writeSourceAgentTemplateContent: vi.fn(async () => undefined),
   deleteSourceAgentTemplate: vi.fn(async () => undefined),
 }));
@@ -37,16 +26,10 @@ vi.mock('../services/agent-system', () => ({
     conventions: { configDir: '.claude', localInstructionsFile: 'CLAUDE.md' },
     id: 'claude-code',
     instructionsPathOf: (folder: string) => path.join(folder, 'CLAUDE.md'),
-    readInstructions: vi.fn(() => 'provider instructions'),
-    writeInstructions: vi.fn(),
   })),
 }));
 
-vi.mock('../services/agent-config', () => ({
-  getDurableConfig: vi.fn(() => ({ id: 'a1', name: 'Bot', orchestrator: 'claude-code' })),
-  peekCachedDurableConfig: vi.fn(() => null),
-  updateDurableConfig: vi.fn(async () => undefined),
-}));
+vi.mock('../services/agent-config', () => ({ peekDurableConfigs: vi.fn(async () => []) }));
 
 const pluginParts = vi.hoisted(() => ({
   setPluginManagedParts: vi.fn(async () => ({ notes: [] })),
@@ -54,7 +37,6 @@ const pluginParts = vi.hoisted(() => ({
 }));
 const remoteSettings = vi.hoisted(() => ({
   readMcpConfig: vi.fn(async () => [{ name: 'remote-mcp', command: 'npx', scope: 'project' as const }]),
-  deleteSkill: vi.fn(async () => undefined),
   getProjectConfigBreakdown: vi.fn(async () => ({
     userInstructions: '',
     pluginInstructionBlocks: [],
@@ -85,11 +67,10 @@ vi.mock('../services/log-service', () => ({
 import { ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { registerAgentSettingsHandlers } from './agent-settings-handlers';
-import { createMockHostEvent, installTestHostEntryUrl, wrapTestHostHandler } from './__test-utils__/mock-host-event';
+import { installTestHostEntryUrl, wrapTestHostHandler } from './__test-utils__/mock-host-event';
 import * as agentSettings from '../services/agent-settings-service';
 import * as agentSystem from '../services/agent-system';
 import * as agentConfig from '../services/agent-config';
-import { LocalInstructionsStaleError } from '../services/local-agent-instructions';
 
 describe('agent-settings-handlers', () => {
   let handlers: Map<string, (...args: any[]) => any>;
@@ -104,72 +85,9 @@ describe('agent-settings-handlers', () => {
     registerAgentSettingsHandlers();
   });
 
-  it('uses the explicit agent provider for the existing skill list and content operations', async () => {
-    vi.mocked(agentConfig.getDurableConfig).mockResolvedValueOnce({ id: 'copilot', worktreePath: '/worktree', orchestrator: 'copilot-cli' } as never);
-    const conventions = { configDir: '.github', skillsDir: 'skills' };
-    vi.mocked(agentSystem.resolveOrchestrator).mockResolvedValueOnce({ conventions } as never);
-    await handlers.get(IPC.AGENT.LIST_SKILLS)!({}, '/worktree', '/project', 'copilot');
-    expect(agentSystem.resolveOrchestrator).toHaveBeenCalledWith('/project', 'copilot-cli');
-    expect(agentSettings.listSkills).toHaveBeenCalledWith('/worktree', conventions);
-    for (const [channel, args, method] of [
-      [IPC.AGENT.READ_SKILL_CONTENT, ['/worktree', 'review', '/project', 'copilot'], agentSettings.readSkillContent],
-      [IPC.AGENT.WRITE_SKILL_CONTENT, ['/worktree', 'review', 'body', '/project', 'copilot'], agentSettings.writeSkillContent],
-      [IPC.AGENT.DELETE_SKILL, ['/worktree', 'review', '/project', 'copilot'], agentSettings.deleteSkill],
-    ] as const) {
-      vi.mocked(agentConfig.getDurableConfig).mockResolvedValueOnce({ id: 'copilot', worktreePath: '/worktree', orchestrator: 'copilot-cli' } as never);
-      vi.mocked(agentSystem.resolveOrchestrator).mockResolvedValueOnce({ conventions } as never);
-      await handlers.get(channel)!({}, ...args);
-      expect(method).toHaveBeenLastCalledWith(...args.slice(0, -2), conventions);
-    }
-  });
-
-  it('lists and edits the effective-provider file while preserving supporting bundle bytes and mode', async () => {
-    const fs = await import('node:fs/promises');
-    const os = await import('node:os');
-    const path = await import('node:path');
-    const actual = await vi.importActual<typeof import('../services/agent-settings-service')>('../services/agent-settings-service');
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'skill-provider-'));
-    const worktree = path.join(root, 'agent');
-    const skill = path.join(worktree, '.github/skills/review');
-    const other = path.join(worktree, '.claude/skills/review');
-    try {
-      await fs.mkdir(path.join(skill, 'scripts'), { recursive: true });
-      await fs.mkdir(other, { recursive: true });
-      await fs.writeFile(path.join(skill, 'SKILL.md'), 'Copilot instructions');
-      await fs.writeFile(path.join(skill, 'scripts/check.sh'), '#!/bin/sh\nexit 99\n', { mode: 0o755 });
-      await fs.writeFile(path.join(other, 'SKILL.md'), 'Untouched Claude instructions');
-      const scriptBefore = await fs.readFile(path.join(skill, 'scripts/check.sh'));
-      const modeBefore = (await fs.stat(path.join(skill, 'scripts/check.sh'))).mode;
-      const bind = () => {
-        vi.mocked(agentConfig.getDurableConfig).mockResolvedValueOnce({ id: 'c', worktreePath: worktree, orchestrator: 'copilot-cli' } as never);
-        vi.mocked(agentSystem.resolveOrchestrator).mockResolvedValueOnce({ conventions: { configDir: '.github', skillsDir: 'skills' } } as never);
-      };
-      bind(); vi.mocked(agentSettings.listSkills).mockImplementationOnce(actual.listSkills);
-      expect(await handlers.get(IPC.AGENT.LIST_SKILLS)!({}, worktree, root, 'c')).toEqual([expect.objectContaining({ name: 'review', path: skill })]);
-      bind(); vi.mocked(agentSettings.readSkillContent).mockImplementationOnce(actual.readSkillContent);
-      expect(await handlers.get(IPC.AGENT.READ_SKILL_CONTENT)!({}, worktree, 'review', root, 'c')).toBe('Copilot instructions');
-      bind(); vi.mocked(agentSettings.writeSkillContent).mockImplementationOnce(actual.writeSkillContent);
-      await handlers.get(IPC.AGENT.WRITE_SKILL_CONTENT)!({}, worktree, 'review', 'Edited Copilot instructions', root, 'c');
-      expect(await fs.readFile(path.join(skill, 'SKILL.md'), 'utf8')).toBe('Edited Copilot instructions');
-      expect(await fs.readFile(path.join(other, 'SKILL.md'), 'utf8')).toBe('Untouched Claude instructions');
-      expect(await fs.readFile(path.join(skill, 'scripts/check.sh'))).toEqual(scriptBefore);
-      expect((await fs.stat(path.join(skill, 'scripts/check.sh'))).mode).toBe(modeBefore);
-    } finally { await fs.rm(root, { recursive: true, force: true }); }
-  });
-
-  it('refuses an explicit skill target whose current folder no longer matches', async () => {
-    vi.mocked(agentConfig.getDurableConfig).mockResolvedValueOnce({ id: 'a1', worktreePath: '/different', orchestrator: 'claude-code' } as never);
-    await expect(handlers.get(IPC.AGENT.WRITE_SKILL_CONTENT)!({}, '/worktree', 'review', 'body', '/project', 'a1')).rejects.toThrow('target changed');
-    expect(agentSettings.writeSkillContent).not.toHaveBeenCalled();
-  });
-
   it('registers all agent-settings IPC handlers', () => {
     const expectedChannels = [
-      IPC.AGENT.READ_INSTRUCTIONS, IPC.AGENT.SAVE_INSTRUCTIONS,
-      IPC.AGENT.READ_MCP_CONFIG, IPC.AGENT.LIST_SKILLS,
-      IPC.AGENT.READ_PERMISSIONS, IPC.AGENT.SAVE_PERMISSIONS,
-      IPC.AGENT.READ_SKILL_CONTENT, IPC.AGENT.WRITE_SKILL_CONTENT, IPC.AGENT.DELETE_SKILL,
-      IPC.AGENT.READ_MCP_RAW_JSON, IPC.AGENT.WRITE_MCP_RAW_JSON,
+      IPC.AGENT.READ_INSTRUCTIONS, IPC.AGENT.READ_MCP_CONFIG,
       IPC.AGENT.READ_PROJECT_AGENT_DEFAULTS, IPC.AGENT.SAVE_PROJECT_USER_DEFAULTS, IPC.AGENT.UPDATE_PLUGIN_AGENT_DEFAULTS,
       IPC.AGENT.WRITE_SOURCE_SKILL_CONTENT, IPC.AGENT.DELETE_SOURCE_SKILL,
       IPC.AGENT.WRITE_SOURCE_AGENT_TEMPLATE_CONTENT, IPC.AGENT.DELETE_SOURCE_AGENT_TEMPLATE,
@@ -179,8 +97,12 @@ describe('agent-settings-handlers', () => {
     }
   });
 
-  it('no longer registers the removed template, skill-folder and conventions channels', () => {
+  it('no longer registers the removed template, conventions and editor channels', () => {
     for (const channel of [
+      'agent:save-instructions', 'agent:list-skills', 'agent:read-permissions', 'agent:save-permissions',
+      'agent:read-skill-content', 'agent:write-skill-content', 'agent:delete-skill',
+      'agent:read-codex-mcp-values', 'agent:save-codex-mcp-values',
+      'agent:read-mcp-raw-json', 'agent:get-mcp-shadow-warning', 'agent:write-mcp-raw-json',
       'agent:list-agent-templates', 'agent:create-skill', 'agent:create-agent-template',
       'agent:read-agent-template-content', 'agent:write-agent-template-content',
       'agent:delete-agent-template', 'agent:list-agent-template-files', 'agent:get-conventions',
@@ -191,61 +113,27 @@ describe('agent-settings-handlers', () => {
 
   // --- Instructions ---
 
-  it.each([false, true])('reads instructions across cache eviction with strict primary evidence (changed=%s)', async changed => {
-    const fs = await import('fs/promises'), os = await import('os');
-    const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'instruction-cache-'));
-    const row = { id: 'a1', name: 'Bot', color: 'blue', createdAt: 'fixture', orchestrator: 'claude-code' as const, worktreePath: folder };
-    const primary = path.join(folder, '.clubhouse', 'agents.json');
-    let cached: typeof row | null = row, reads = 0;
-    const event = createMockHostEvent();
-    try {
-      await fs.mkdir(path.dirname(primary)); await fs.writeFile(primary, JSON.stringify([row]));
-      await fs.writeFile(path.join(folder, 'CLAUDE.md'), 'original');
-      vi.mocked(agentConfig.peekCachedDurableConfig).mockImplementation(() => cached);
-      vi.mocked(agentConfig.getDurableConfig).mockImplementation(async () => {
-        if (++reads === 2) {
-          cached = null;
-          if (changed) await fs.writeFile(primary, JSON.stringify([{ ...row, orchestrator: 'codex-cli' }]));
-        }
-        return row;
-      });
-      const read = handlers.get(IPC.AGENT.READ_INSTRUCTIONS)!(event, folder, folder, row.id);
-      if (changed) {
-        const err = await read.then(
-          () => { throw new Error('Expected stale instruction read to reject'); },
-          (error: unknown) => error,
-        );
-        expect(err).toBeInstanceOf(LocalInstructionsStaleError);
-        expect((err as Error).message).toBe('local_instructions_stale');
-      }
-      else {
-        const view = await read;
-        expect(view).toMatchObject({ text: 'original', token: expect.any(String) });
-        expect(await handlers.get(IPC.AGENT.SAVE_INSTRUCTIONS)!(event, view.token, 'saved')).toMatchObject({ status: 'saved', view: { text: 'saved' } });
-      }
-      expect(cached).toBeNull();
-      expect(await fs.readFile(path.join(folder, 'CLAUDE.md'), 'utf8')).toBe(changed ? 'original' : 'saved');
-    } finally { await fs.rm(folder, { recursive: true, force: true }); }
-  });
+  describe('READ_INSTRUCTIONS', () => {
+    let folder: string;
+    beforeEach(async () => { folder = await fsp.mkdtemp(path.join(os.tmpdir(), 'read-instructions-')); });
+    afterEach(async () => { await removeTestTempDir(folder); });
+    const read = (...args: unknown[]) => handlers.get(IPC.AGENT.READ_INSTRUCTIONS)!({}, ...args);
 
-  it.each([false, true])('pairs folder reads and token-only saves with project=%s', async withProject => {
-    const fs = await import('fs/promises'), os = await import('os'), path = await import('path');
-    const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'handler-instruction-'));
-    const project = withProject ? path.join(folder, 'project') : undefined;
-    const event = createMockHostEvent();
-    try {
-      await fs.writeFile(path.join(folder, 'CLAUDE.md'), 'original');
-      const view = await handlers.get(IPC.AGENT.READ_INSTRUCTIONS)!(event, folder, project);
-      expect(view).toMatchObject({ text: 'original', token: expect.any(String) });
-      expect(await handlers.get(IPC.AGENT.SAVE_INSTRUCTIONS)!(event, view.token, 'new content')).toMatchObject({ status: 'saved', view: { text: 'new content' } });
-      expect(agentSettings.writeClaudeMd).not.toHaveBeenCalled();
-      if (project) expect(agentSystem.resolveOrchestrator).toHaveBeenCalledWith(project);
-    } finally { await fs.rm(folder, { recursive: true, force: true }); }
-  });
-  it('never treats a legacy save path as write authority', async () => {
-    const event = createMockHostEvent();
-    expect(await handlers.get(IPC.AGENT.SAVE_INSTRUCTIONS)!(event, path.resolve('worktree'), 'NEVER')).toEqual({ status: 'read_retired' });
-    expect(agentSettings.writeClaudeMd).not.toHaveBeenCalled();
+    it('reads the file the project’s CLI uses, and CLAUDE.md without a project', async () => {
+      await fsp.writeFile(path.join(folder, 'CLAUDE.md'), 'for Claude');
+      await fsp.writeFile(path.join(folder, 'AGENTS.md'), 'for Codex');
+      expect(await read(folder)).toBe('for Claude');
+      expect(agentSystem.resolveOrchestrator).not.toHaveBeenCalled();
+      vi.mocked(agentSystem.resolveOrchestrator).mockResolvedValueOnce({ instructionsPathOf: (dir: string) => path.join(dir, 'AGENTS.md') } as never);
+      expect(await read(folder, '/project')).toBe('for Codex');
+      expect(agentSystem.resolveOrchestrator).toHaveBeenCalledWith('/project');
+    });
+
+    it('is empty without a file, and refuses what isn’t one', async () => {
+      expect(await read(folder)).toBe('');
+      await fsp.mkdir(path.join(folder, 'CLAUDE.md'));
+      await expect(read(folder)).rejects.toThrow('aren\'t a file');
+    });
   });
 
   // --- MCP ---
@@ -257,15 +145,29 @@ describe('agent-settings-handlers', () => {
     expect(result).toEqual([{ name: 'server-1' }]);
   });
 
-  it('forwards remote READ_MCP_CONFIG, DELETE_SKILL, GET_PROJECT_CONFIG_BREAKDOWN and REMOVE_PLUGIN_INJECTION_ITEM to the paired host (#4667)', async () => {
+  it('READ_MCP_CONFIG reads as the CLI of the agent that owns the folder, and refuses one it can’t tell', async () => {
+    const read = (...args: unknown[]) => handlers.get(IPC.AGENT.READ_MCP_CONFIG)!({}, ...args);
+    const folder = path.resolve('/project/agent');
+    const agent = { id: 'a1', worktreePath: folder, orchestrator: 'copilot-cli' };
+    vi.mocked(agentConfig.peekDurableConfigs).mockResolvedValue([agent, { id: 'a2' }] as never);
+    await read(folder, '/project', 'a1');
+    await read(folder, '/project');
+    expect(vi.mocked(agentSystem.resolveOrchestrator).mock.calls).toEqual([['/project', 'copilot-cli'], ['/project', 'copilot-cli']]);
+    expect(agentSettings.readMcpConfig).toHaveBeenLastCalledWith(folder, expect.objectContaining({ configDir: '.claude' }));
+    await expect(read(folder, undefined, 'a1')).rejects.toThrow('A project is required');
+    await expect(read('/project', '/project', 'a1')).rejects.toThrow('do not match');
+    await expect(read(folder, '/project', 'other')).rejects.toThrow('do not match');
+    await expect(read('/elsewhere', '/project')).rejects.toThrow('No agent in this project');
+    vi.mocked(agentConfig.peekDurableConfigs).mockResolvedValue([agent, { ...agent, id: 'a3' }] as never);
+    await expect(read(folder, '/project')).rejects.toThrow('shared by agents');
+    expect(agentSettings.readMcpConfig).toHaveBeenCalledTimes(2);
+  });
+
+  it('forwards remote READ_MCP_CONFIG, GET_PROJECT_CONFIG_BREAKDOWN and REMOVE_PLUGIN_INJECTION_ITEM to the paired host (#4667)', async () => {
     const mcp = await handlers.get(IPC.AGENT.READ_MCP_CONFIG)!({}, 'remote||aa:bb||wt', 'remote||aa:bb||proj-1', 'remote||aa:bb||agent-1');
     expect(remoteSettings.readMcpConfig).toHaveBeenCalledWith('aa:bb', 'proj-1', 'agent-1');
     expect(mcp).toEqual([{ name: 'remote-mcp', command: 'npx', scope: 'project' }]);
     expect(agentSettings.readMcpConfig).not.toHaveBeenCalled();
-
-    await handlers.get(IPC.AGENT.DELETE_SKILL)!({}, 'remote||aa:bb||wt', 'review', 'remote||aa:bb||proj-1', 'remote||aa:bb||agent-1');
-    expect(remoteSettings.deleteSkill).toHaveBeenCalledWith('aa:bb', 'proj-1', 'agent-1', 'review');
-    expect(agentSettings.deleteSkill).not.toHaveBeenCalled();
 
     const breakdown = await handlers.get(IPC.AGENT.GET_PROJECT_CONFIG_BREAKDOWN)!({}, 'remote||aa:bb||proj-1', ['p-one']);
     expect(remoteSettings.getProjectConfigBreakdown).toHaveBeenCalledWith('aa:bb', 'proj-1', ['p-one']);
@@ -277,12 +179,10 @@ describe('agent-settings-handlers', () => {
 
     // Malformed, mismatched, or traversal remote targets are refused before any local filesystem call.
     await expect(handlers.get(IPC.AGENT.READ_MCP_CONFIG)!({}, 'remote||aa:bb||wt', 'remote||cc:dd||proj-1', 'remote||aa:bb||agent-1')).rejects.toThrow('Invalid remote');
-    await expect(handlers.get(IPC.AGENT.DELETE_SKILL)!({}, 'remote||aa:bb||wt', '../evil', 'remote||aa:bb||proj-1', 'remote||aa:bb||agent-1')).rejects.toThrow();
     await expect(handlers.get(IPC.AGENT.GET_PROJECT_CONFIG_BREAKDOWN)!({}, 'remote||aa:bb||../bad', [])).rejects.toThrow('Invalid remote');
     await expect(handlers.get(IPC.AGENT.REMOVE_PLUGIN_INJECTION_ITEM)!({}, 'remote||aa:bb||proj-1', 'skill:../evil', 'evil')).rejects.toThrow();
     await expect(handlers.get(IPC.AGENT.REMOVE_PLUGIN_INJECTION_ITEM)!({}, 'remote||aa:bb||proj-1', 'allow-rule:0')).rejects.toThrow('Invalid expected');
     expect(agentSettings.readMcpConfig).not.toHaveBeenCalled();
-    expect(agentSettings.deleteSkill).not.toHaveBeenCalled();
   });
 
   it('forwards all 7 remote plugin agentConfig channels to the paired host and refuses traversal names (#4667 PR 3)', async () => {
@@ -324,47 +224,6 @@ describe('agent-settings-handlers', () => {
     await expect(handlers.get(IPC.AGENT.DELETE_SOURCE_AGENT_TEMPLATE)!({}, 'remote||aa:bb||proj-1', '..')).rejects.toThrow();
   });
 
-  it('READ_MCP_RAW_JSON delegates to agentSettings.readMcpRawJson', async () => {
-    const handler = handlers.get(IPC.AGENT.READ_MCP_RAW_JSON)!;
-    const result = await handler({}, '/worktree');
-    expect(agentSettings.readMcpRawJson).toHaveBeenCalled();
-    expect(result).toBe('{"mcpServers": {}}');
-  });
-
-  it('WRITE_MCP_RAW_JSON delegates to agentSettings.writeMcpRawJson', async () => {
-    const handler = handlers.get(IPC.AGENT.WRITE_MCP_RAW_JSON)!;
-    await handler({}, '/worktree', '{"mcpServers": {"new": {}}}');
-    expect(agentSettings.writeMcpRawJson).toHaveBeenCalled();
-  });
-
-  // --- Skills ---
-
-  it('LIST_SKILLS delegates to agentSettings.listSkills', async () => {
-    const handler = handlers.get(IPC.AGENT.LIST_SKILLS)!;
-    const result = await handler({}, '/worktree');
-    expect(agentSettings.listSkills).toHaveBeenCalled();
-    expect(result).toEqual(['skill-a']);
-  });
-
-  it('READ_SKILL_CONTENT delegates to agentSettings.readSkillContent', async () => {
-    const handler = handlers.get(IPC.AGENT.READ_SKILL_CONTENT)!;
-    const result = await handler({}, '/worktree', 'skill-a');
-    expect(agentSettings.readSkillContent).toHaveBeenCalled();
-    expect(result).toBe('skill content');
-  });
-
-  it('WRITE_SKILL_CONTENT delegates to agentSettings.writeSkillContent', async () => {
-    const handler = handlers.get(IPC.AGENT.WRITE_SKILL_CONTENT)!;
-    await handler({}, '/worktree', 'skill-a', 'updated content');
-    expect(agentSettings.writeSkillContent).toHaveBeenCalled();
-  });
-
-  it('DELETE_SKILL delegates to agentSettings.deleteSkill', async () => {
-    const handler = handlers.get(IPC.AGENT.DELETE_SKILL)!;
-    await handler({}, '/worktree', 'skill-a');
-    expect(agentSettings.deleteSkill).toHaveBeenCalled();
-  });
-
   // --- Source skills ---
 
   it('WRITE_SOURCE_SKILL_CONTENT delegates to agentSettings.writeSourceSkillContent', async () => {
@@ -391,21 +250,6 @@ describe('agent-settings-handlers', () => {
     const handler = handlers.get(IPC.AGENT.DELETE_SOURCE_AGENT_TEMPLATE)!;
     await handler({}, '/project', 'src-template');
     expect(agentSettings.deleteSourceAgentTemplate).toHaveBeenCalledWith('/project', 'src-template');
-  });
-
-  // --- Permissions ---
-
-  it('READ_PERMISSIONS delegates to agentSettings.readPermissions', async () => {
-    const handler = handlers.get(IPC.AGENT.READ_PERMISSIONS)!;
-    const result = await handler({}, '/worktree');
-    expect(agentSettings.readPermissions).toHaveBeenCalled();
-    expect(result).toEqual({ allow: ['read'] });
-  });
-
-  it('SAVE_PERMISSIONS delegates to agentSettings.writePermissions', async () => {
-    const handler = handlers.get(IPC.AGENT.SAVE_PERMISSIONS)!;
-    await handler({}, '/worktree', { allow: ['read', 'edit'] });
-    expect(agentSettings.writePermissions).toHaveBeenCalled();
   });
 
   // --- Project agent defaults ---
@@ -460,16 +304,6 @@ describe('agent-settings-handlers', () => {
   it('rejects non-string worktreePath for READ_INSTRUCTIONS', () => {
     const handler = handlers.get(IPC.AGENT.READ_INSTRUCTIONS)!;
     expect(() => handler({}, 123)).toThrow('must be a string');
-  });
-
-  it('rejects non-string content for SAVE_INSTRUCTIONS', () => {
-    const handler = handlers.get(IPC.AGENT.SAVE_INSTRUCTIONS)!;
-    expect(() => handler({}, '/worktree', null)).toThrow('must be a string');
-  });
-
-  it('rejects non-object permissions for SAVE_PERMISSIONS', () => {
-    const handler = handlers.get(IPC.AGENT.SAVE_PERMISSIONS)!;
-    expect(() => handler({}, '/worktree', 'not-an-object')).toThrow('must be an object');
   });
 
   it('rejects non-object defaults for SAVE_PROJECT_USER_DEFAULTS', () => {

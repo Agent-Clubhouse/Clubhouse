@@ -1,5 +1,4 @@
 import { sameExactFileIdentity } from '../util/exact-file-identity';
-import { parseCodexMcpConfig, CodexMcpConfigError, type ParsedCodexMcpConfig } from '../../shared/codex-mcp-config';
 import { isPermissionRules } from '../../shared/permission-rules';
 import { isLaunchCatalog } from '../../shared/remote-agent-launch-catalog';
 import { isProviderSkillName } from '../../shared/remote-agent-provider-skills';
@@ -21,7 +20,7 @@ import { validateCommandPrefix } from './command-prefix-validation';
 
 const LOG_NS = 'core:agent-settings';
 import { UnsupportedPermissionRulesError } from './permission-rules-error';
-import { MANAGED_SKILLS_MANIFEST, MAX_LISTED_SKILLS, skillsFolderOf } from '../../shared/skills-folder';
+import { skillsFolderOf } from '../../shared/skills-folder';
 import { isRecord } from '../../shared/records';
 export { UnsupportedPermissionRulesError } from './permission-rules-error';
 
@@ -79,21 +78,6 @@ interface ProjectSettings {
   mcpConfigs?: Record<string, Record<string, string>>;
 }
 
-export async function readClaudeMd(worktreePath: string): Promise<string> {
-  const filePath = path.join(worktreePath, 'CLAUDE.md');
-  try {
-    return await fsp.readFile(filePath, 'utf-8');
-  } catch (err) {
-    appLog(LOG_NS, 'warn', `Failed to read CLAUDE.md at ${filePath}`, { meta: { error: err instanceof Error ? err.message : String(err) } });
-    return '';
-  }
-}
-
-export async function writeClaudeMd(worktreePath: string, content: string): Promise<void> {
-  const filePath = path.join(worktreePath, 'CLAUDE.md');
-  await fsp.writeFile(filePath, content, 'utf-8');
-}
-
 async function parseMcpServers(filePath: string, scope: 'project' | 'global', strict = false): Promise<McpServerEntry[]> {
   try {
     const raw = await fsp.readFile(filePath, 'utf-8');
@@ -135,28 +119,6 @@ export async function readMcpConfig(worktreePath: string, conv?: SettingsConvent
   const uniqueGlobal = globalServers.filter((s) => !seen.has(s.name));
 
   return [...projectServers, ...uniqueGlobal];
-}
-
-export { MAX_LISTED_SKILLS };
-/** How much of a SKILL.md is read for its front matter `name`. */
-const FRONT_MATTER_BYTES = 8192;
-
-/** The folder names Clubhouse's skills manifest lists, or none. Read only. */
-async function managedSkillFolders(skillsDir: string): Promise<Set<string>> {
-  let handle: Awaited<ReturnType<typeof fsp.open>> | undefined;
-  try {
-    const file = path.join(skillsDir, MANAGED_SKILLS_MANIFEST);
-    const st = await fsp.lstat(file);
-    if (st.isSymbolicLink() || !st.isFile()) return new Set();
-    handle = await fsp.open(file, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0));
-    const raw = JSON.parse(await handle.readFile('utf-8')) as { skills?: unknown };
-    return new Set(Array.isArray(raw?.skills) ? raw.skills.filter((s): s is string => typeof s === 'string') : []);
-  } catch {
-    // telemetry-exempt: no manifest (or an unreadable one) means Clubhouse delivered none of these.
-    return new Set();
-  } finally {
-    await handle?.close().catch((): undefined => undefined);
-  }
 }
 
 export type SafeEntryKind = 'skill' | 'agent template' | 'mission';
@@ -410,49 +372,6 @@ async function readSafeLeafFile(
   }
 }
 
-async function readSafeEntryContent(
-  baseDir: string,
-  rootSegments: readonly string[],
-  entryName: string,
-  fileName: string,
-  kind: SafeEntryKind,
-  logLabel: string,
-): Promise<string> {
-  assertSafeEntryName(entryName, kind);
-  const root = await resolveExistingRoot(baseDir, rootSegments, kind);
-  if (!root) return '';
-
-  const entryDir = path.join(root.canonicalRoot, entryName);
-  if (!isContainedPath(root.canonicalRoot, entryDir)) {
-    throw invalidEntryPath(kind);
-  }
-  let entryStat: import('fs').BigIntStats;
-  try {
-    entryStat = await fsp.lstat(entryDir, { bigint: true });
-  } catch (err) {
-    if (isEnoent(err)) return '';
-    throw invalidEntryPath(kind);
-  }
-  if (entryStat.isSymbolicLink() || !entryStat.isDirectory()) {
-    throw invalidEntryPath(kind);
-  }
-  let canonicalEntry: string;
-  try {
-    canonicalEntry = await fsp.realpath(entryDir);
-  } catch {
-    // telemetry-exempt: generic error avoids exposing raw filesystem paths.
-    throw invalidEntryPath(kind);
-  }
-  if (canonicalEntry !== entryDir || !isContainedPath(root.canonicalRoot, canonicalEntry)) {
-    throw invalidEntryPath(kind);
-  }
-
-  const witness: DirWitnessEntry[] = [
-    ...root.witness,
-    { dirPath: entryDir, dev: entryStat.dev, ino: entryStat.ino },
-  ];
-  return readSafeLeafFile(root.canonicalRoot, witness, path.join(entryDir, fileName), kind, logLabel);
-}
 
 async function writeSafeEntryContent(
   baseDir: string,
@@ -696,81 +615,6 @@ async function deleteSafeEntryDir(
   }
 
   await fsp.rm(targetDir, { recursive: true, force: true });
-}
-
-/** The `name` in front matter text, or undefined. Quoted or bare, without a trailing comment. */
-export function frontMatterNameOf(text: string): string | undefined {
-  const m = /^---\n([\s\S]*?)\n---/.exec(text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n'));
-  const raw = m && /^name:[ \t]*(.*)$/m.exec(m[1])?.[1].trim();
-  if (!raw) return undefined;
-  const quoted = /^"([^"]*)"$/.exec(raw) ?? /^'([^']*)'$/.exec(raw);
-  const name = quoted ? quoted[1] : raw.replace(/[ \t]+#.*$/, '');
-  return name.trim() || undefined;
-}
-
-/**
- * The front matter `name` of a SKILL.md, from its first few KB. Reads text;
- * never runs anything, and reads only a regular file, so a link out of the
- * folder (or to a pipe) isn't followed.
- */
-async function frontMatterName(skillPath: string): Promise<string | undefined> {
-  let handle: Awaited<ReturnType<typeof fsp.open>> | undefined;
-  try {
-    const file = path.join(skillPath, 'SKILL.md');
-    if (!(await fsp.lstat(file)).isFile()) return undefined;
-    // No following a link swapped in after the check, and no waiting on a pipe (where the platform has the flags).
-    handle = await fsp.open(file, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0));
-    const buf = Buffer.alloc(FRONT_MATTER_BYTES);
-    const { bytesRead } = await handle.read(buf, 0, FRONT_MATTER_BYTES, 0);
-    return frontMatterNameOf(buf.subarray(0, bytesRead).toString('utf-8'));
-  } catch {
-    // telemetry-exempt: no SKILL.md, or not readable: the folder name stands.
-    return undefined;
-  } finally {
-    await handle?.close().catch((): undefined => undefined);
-  }
-}
-
-/**
- * The skill folders in an agent's provider folder (#2929: "found on disk").
- * Read only and bounded: it lists folders, reads Clubhouse's manifest and the
- * start of each SKILL.md, and runs nothing. Finding a folder here never means
- * the provider loaded it.
- */
-export async function listSkills(worktreePath: string, conv?: SettingsConventions): Promise<SkillEntry[]> {
-  const c = conv || CLAUDE_CODE_CONVENTIONS;
-  const folder = skillsFolderOf(c);
-  let rootSegments: string[];
-  try {
-    rootSegments = splitSafeRelativeSubdir(folder, 'skill');
-  } catch {
-    // telemetry-exempt: invalid convention path fails closed without listing.
-    return [];
-  }
-  const displaySkillsDir = path.join(worktreePath, folder);
-  try {
-    const root = await resolveExistingRoot(worktreePath, rootSegments, 'skill');
-    if (!root) return [];
-    const entries = await fsp.readdir(root.canonicalRoot, { withFileTypes: true });
-    const all = entries
-      .filter((e) => !e.isSymbolicLink() && e.isDirectory() && isProviderSkillName(e.name) && !WINDOWS_RESERVED_NAME_RE.test(e.name))
-      .sort((a, b) => a.name.localeCompare(b.name));
-    if (all.length > MAX_LISTED_SKILLS) appLog(LOG_NS, 'info', 'Skills list cut to its limit', { meta: { found: all.length, shown: MAX_LISTED_SKILLS } });
-    const dirs = all.slice(0, MAX_LISTED_SKILLS);
-    const managed = await managedSkillFolders(root.canonicalRoot);
-    return Promise.all(dirs.map(async (e) => {
-      const canonicalSkillPath = path.join(root.canonicalRoot, e.name);
-      const displaySkillPath = path.join(displaySkillsDir, e.name);
-      const hasReadme = await isRegularFileNoFollow(path.join(canonicalSkillPath, 'README.md'));
-      const skillName = await frontMatterName(canonicalSkillPath);
-      return { name: e.name, path: displaySkillPath, hasReadme, ...(skillName && { skillName }), ...(managed.has(e.name) && { managed: true }) };
-    }));
-  } catch (err) {
-    // telemetry-exempt: symlink/containment failures fail closed; other errors log sanitized code only.
-    if (err instanceof InvalidEntryPathError && err.kind === 'skill') return [];
-    appLog(LOG_NS, 'warn', 'Failed to list skills', { meta: { code: errCode(err) } });
-    return [];
-  }
 }
 
 function assertStrictProjectSettings(value: unknown): asserts value is ProjectSettings {
@@ -1104,15 +948,6 @@ export async function listSourceAgentTemplates(projectPath: string): Promise<Age
 }
 
 /**
- * Read the content of a source skill's SKILL.md file (project-level .clubhouse/skills/).
- */
-export async function readSourceSkillContent(projectPath: string, skillName: string): Promise<string> {
-  assertSafeEntryName(skillName, 'skill');
-  const rootSegments = await resolveSourceSubdirSegments(projectPath, 'defaultSkillsPath', 'skills', 'skill');
-  return readSafeEntryContent(projectPath, rootSegments, skillName, 'SKILL.md', 'skill', 'source skill content');
-}
-
-/**
  * Write the content of a source skill's SKILL.md file.
  */
 export async function writeSourceSkillContent(projectPath: string, skillName: string, content: string): Promise<void> {
@@ -1155,15 +990,6 @@ export async function readSourceMissionContent(projectPath: string, missionId: s
     appLog(LOG_NS, 'warn', 'Skipped invalid mission path', { meta: { reason: 'invalid_path' } });
     return '';
   }
-}
-
-/**
- * Read the content of a source agent template's README.md file (project-level .clubhouse/agent-templates/).
- */
-export async function readSourceAgentTemplateContent(projectPath: string, agentName: string): Promise<string> {
-  assertSafeEntryName(agentName, 'agent template');
-  const rootSegments = await resolveSourceSubdirSegments(projectPath, 'defaultAgentsPath', 'agent-templates', 'agent template');
-  return readSafeEntryContent(projectPath, rootSegments, agentName, 'README.md', 'agent template', 'source agent template');
 }
 
 /**
@@ -1213,27 +1039,6 @@ async function readPermissionSettings(worktreePath: string, c: SettingsConventio
 }
 
 /**
- * Read the content of a skill's SKILL.md file.
- * Uses conventions to resolve the correct config directory.
- */
-export async function readSkillContent(worktreePath: string, skillName: string, conv?: SettingsConventions): Promise<string> {
-  assertSafeEntryName(skillName, 'skill');
-  const c = conv || CLAUDE_CODE_CONVENTIONS;
-  const rootSegments = splitSafeRelativeSubdir(skillsFolderOf(c), 'skill');
-  return readSafeEntryContent(worktreePath, rootSegments, skillName, 'SKILL.md', 'skill', 'skill content');
-}
-
-/**
- * Write the content of a skill's SKILL.md file, creating the directory if needed.
- */
-export async function writeSkillContent(worktreePath: string, skillName: string, content: string, conv?: SettingsConventions): Promise<void> {
-  assertSafeEntryName(skillName, 'skill');
-  const c = conv || CLAUDE_CODE_CONVENTIONS;
-  const rootSegments = splitSafeRelativeSubdir(skillsFolderOf(c), 'skill');
-  await writeSafeEntryContent(worktreePath, rootSegments, skillName, 'SKILL.md', content, 'skill');
-}
-
-/**
  * Delete a skill directory and all its contents.
  */
 export async function deleteSkill(worktreePath: string, skillName: string, conv?: SettingsConventions): Promise<void> {
@@ -1241,27 +1046,6 @@ export async function deleteSkill(worktreePath: string, skillName: string, conv?
   const c = conv || CLAUDE_CODE_CONVENTIONS;
   const rootSegments = splitSafeRelativeSubdir(skillsFolderOf(c), 'skill');
   await deleteSafeEntryDir(worktreePath, rootSegments, skillName, 'skill');
-}
-
-/** Passive local native-format snapshot. Not used by launch/chat or the JSON editor.
- * A missing file returns null; empty and invalid files retain their exact UTF-8 text.
- * Future MCP-only writes must splice text ranges, preserving every other byte.
- */
-export async function readCodexMcpConfig(worktreePath: string): Promise<{
-  format: 'toml'; raw: string;
-  validation: { ok: true; servers: ParsedCodexMcpConfig['servers'] } | { ok: false; code: CodexMcpConfigError['code'] };
-} | null> {
-  let raw: string;
-  try { raw = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await fsp.readFile(path.join(worktreePath, '.codex', 'config.toml'))); }
-  catch (error) {
-    if (isEnoent(error)) return null;
-    throw new Error('Could not read Codex TOML configuration. The file was preserved.');
-  }
-  try { return { format: 'toml', raw, validation: { ok: true, servers: parseCodexMcpConfig(raw).servers } }; }
-  catch (error) {
-    if (!(error instanceof CodexMcpConfigError)) throw error;
-    return { format: 'toml', raw, validation: { ok: false, code: error.code } };
-  }
 }
 
 /** Missing and intentionally empty are different. Never hide read errors or non-JSON files. */
@@ -1276,50 +1060,6 @@ export async function readLocalMcpJson(worktreePath: string, conv?: SettingsConv
     throw new Error('Local MCP configuration uses an unsupported non-JSON format. This editor and chat preparation cannot read it; the file was preserved.');
   }
   return raw;
-}
-
-/**
- * Read the raw MCP config file content as a string.
- * Uses conventions to resolve the correct MCP config file path.
- */
-export async function readMcpRawJson(worktreePath: string, conv?: SettingsConventions): Promise<string> {
-  const c = conv || CLAUDE_CODE_CONVENTIONS;
-  if (c.settingsFormat && c.settingsFormat !== 'json') {
-    throw new Error('The MCP JSON editor does not support this provider’s non-JSON settings format. The file was preserved.');
-  }
-  const warning = await getMcpShadowWarning(worktreePath, c);
-  if (warning) appLog(LOG_NS, 'warn', warning, { meta: { worktreePath, mcpConfigFile: c.mcpConfigFile } });
-  return await readLocalMcpJson(worktreePath, c) ?? '{\n  "mcpServers": {}\n}';
-}
-
-/**
- * Write raw JSON string to MCP config file. Validates JSON before writing.
- * Returns { ok: true } on success, or { ok: false, error: string } on parse failure.
- */
-export async function writeMcpRawJson(worktreePath: string, content: string, conv?: SettingsConventions, beforeWrite?: () => Promise<void>): Promise<{ ok: boolean; error?: string }> {
-  const c = conv || CLAUDE_CODE_CONVENTIONS;
-  // Non-JSON config files (e.g. TOML) — refuse to write JSON content
-  if (c.settingsFormat && c.settingsFormat !== 'json') {
-    return { ok: false, error: 'MCP config writes are not supported for non-JSON settings formats' };
-  }
-  try {
-    parseMcpJson(content); // Validate shape and transport before touching the file
-  } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : 'Invalid JSON' };
-  }
-
-  const shadowWarning = await getMcpShadowWarning(worktreePath, c);
-  if (shadowWarning) {
-    appLog(LOG_NS, 'warn', shadowWarning, { meta: { worktreePath, mcpConfigFile: c.mcpConfigFile } });
-  }
-
-  const filePath = path.join(worktreePath, c.mcpConfigFile);
-  // Ensure parent directory exists (e.g. .github/ for copilot)
-  const dir = path.dirname(filePath);
-  await fsp.mkdir(dir, { recursive: true });
-  await beforeWrite?.();
-  await fsp.writeFile(filePath, content, 'utf-8');
-  return { ok: true };
 }
 
 /**

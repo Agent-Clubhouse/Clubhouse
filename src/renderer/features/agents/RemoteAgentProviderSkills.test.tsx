@@ -178,8 +178,7 @@ it('opens only the selected host/name from its disk inventory and never offers m
   const previous = window.clubhouse.annexClient, local = window.clubhouse.agentSettings;
   const read = vi.fn(async () => fullView()), list = vi.fn(async () => inventory), review = vi.fn();
   window.clubhouse.annexClient = { ...previous, agentProviderSkillsInventory: list, agentProviderSkillsRead: read, agentProviderSkillsReview: review } as never;
-  const deny = vi.fn(() => { throw new Error('No local fallback'); });
-  window.clubhouse.agentSettings = { listSkills: deny, readSkillContent: deny, writeSkillContent: deny } as never;
+  window.clubhouse.agentSettings = {} as never; // No local fallback: any use would throw.
   try {
     render(<ProviderSkillsInventoryField host="original-host" target={inventory.target} generation="original" connected current={() => true} disabled={false} onDirty={vi.fn()} onBusy={vi.fn()} />);
     const open = await screen.findByRole('button', { name: 'review' });
@@ -189,7 +188,7 @@ it('opens only the selected host/name from its disk inventory and never offers m
     fireEvent.click(open); await screen.findByLabelText('Skill file');
     expect(list).toHaveBeenCalledExactlyOnceWith('original-host', inventory.target);
     expect(read).toHaveBeenCalledExactlyOnceWith('original-host', target);
-    expect(deny).not.toHaveBeenCalled(); expect(review).not.toHaveBeenCalled();
+    expect(review).not.toHaveBeenCalled();
   } finally { window.clubhouse.annexClient = previous; window.clubhouse.agentSettings = local; }
 });
 

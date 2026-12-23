@@ -1,7 +1,6 @@
 /**
  * Controller side of PR 2 remote parity routes (#4667):
  * - readRemoteMcpServers
- * - deleteRemoteSkill
  * - readRemoteProjectConfigBreakdown
  * - removeRemotePluginInjectionItem
  *
@@ -11,15 +10,12 @@
 import { isValidPluginId } from '../../shared/manifest-validator';
 import {
   AGENT_CONFIG_PARITY_LIMITS,
-  isProviderSkillName,
-  isRemoteDeleteSkillResponse,
   isRemoteMcpServersResponse,
   isRemoteProjectConfigBreakdownResponse,
   isRemoteRemovePluginInjectionResponse,
   isSafeRemoteConfigId,
   isValidRemoteRemovalExpectedValue,
   isValidRemoteRemovalItemId,
-  remoteDeleteSkillPath,
   remoteMcpServersPath,
   remoteProjectConfigBreakdownPath,
   remoteRemovePluginInjectionPath,
@@ -46,24 +42,6 @@ export async function readRemoteMcpServers(
   })).servers;
 }
 
-export async function deleteRemoteSkill(
-  request: AgentConfigParityTransport,
-  machine: string,
-  projectId: string,
-  agentId: string,
-  skillName: string,
-): Promise<void> {
-  if (!isSafeRemoteConfigId(projectId) || !isSafeRemoteConfigId(agentId)) {
-    throw new Error('Invalid remote agent');
-  }
-  if (!isProviderSkillName(skillName)) {
-    throw new Error('Invalid skill name');
-  }
-  await parityCall(request, machine, {
-    method: 'DELETE', path: remoteDeleteSkillPath(projectId, agentId, skillName), maxResponseBytes: 16 * 1024,
-    refused: 'deleting the skill', result: 'skill delete result', accepts: (value) => isRemoteDeleteSkillResponse(value, projectId, agentId, skillName),
-  });
-}
 
 export async function readRemoteProjectConfigBreakdown(
   request: AgentConfigParityTransport,

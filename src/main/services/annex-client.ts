@@ -87,7 +87,6 @@ import {
 import { readRemoteDurableConfig, updateRemoteDurableConfig } from './annex-durable-config-client';
 import { readRemoteCliConfigScopes } from './annex-agent-reads-client';
 import {
-  deleteRemoteSkill,
   readRemoteMcpServers,
   readRemoteProjectConfigBreakdown,
   removeRemotePluginInjectionItem,
@@ -3520,7 +3519,6 @@ export const remoteDurableConfig = {
 export const remoteAgentSettings = {
   readMcpConfig: overAnnex(readRemoteMcpServers),
   readCliConfigScopes: overAnnex(readRemoteCliConfigScopes),
-  deleteSkill: overAnnex(deleteRemoteSkill),
   getProjectConfigBreakdown: overAnnex(readRemoteProjectConfigBreakdown),
   removePluginInjectionItem: overAnnex(removeRemotePluginInjectionItem),
 };
