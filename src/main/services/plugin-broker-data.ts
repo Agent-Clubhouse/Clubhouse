@@ -612,28 +612,18 @@ type FindPath = (candidatePath: string, opts?: Pick<ScopedPathOptions, 'linkItse
 /** Check a call's parameters, and return what to do. */
 type FileOperation = (params: Record<string, unknown>) => (find: FindPath, deps: ResolvedDataDeps) => Promise<unknown>;
 
-const readFile: FileOperation = ({ relativePath }) => {
+/** An operation on the one path a call names. */
+const onPath = (act: (targetPath: string, deps: ResolvedDataDeps) => unknown): FileOperation => ({ relativePath }) => {
   const file = requirePathArg(relativePath);
-  return async (find) => fileService.readFile((await find(file)).targetPath);
+  return async (find, deps) => act((await find(file)).targetPath, deps);
 };
 
-const readBinary: FileOperation = ({ relativePath }) => {
-  const file = requirePathArg(relativePath);
-  return async (find) => fileService.readBinary((await find(file)).targetPath);
-};
-
-const stat: FileOperation = ({ relativePath }) => {
-  const file = requirePathArg(relativePath);
-  return async (find) => fileService.stat((await find(file)).targetPath);
-};
-
-const exists: FileOperation = ({ relativePath }) => {
-  const file = requirePathArg(relativePath);
-  return async (find) => {
-    const { targetPath } = await find(file);
-    return fileService.stat(targetPath).then(() => true, () => false);
-  };
-};
+const readFile = onPath((file) => fileService.readFile(file));
+const readBinary = onPath((file) => fileService.readBinary(file));
+const stat = onPath((file) => fileService.stat(file));
+const exists = onPath((file) => fileService.stat(file).then(() => true, () => false));
+const mkdir = onPath((dir) => fileService.mkdir(dir));
+const showInFolder = onPath((file, deps) => { deps.showItemInFolder(file); });
 
 const listDir: FileOperation = ({ relativePath }) => {
   const dir = optionalPathArg(relativePath);
@@ -685,11 +675,6 @@ const writeInWorkspace: FileOperation = ({ relativePath, content }) => {
   };
 };
 
-const mkdir: FileOperation = ({ relativePath }) => {
-  const dir = requirePathArg(relativePath);
-  return async (find) => fileService.mkdir((await find(dir)).targetPath);
-};
-
 const remove: FileOperation = ({ relativePath }) => {
   const file = requirePathArg(relativePath);
   return async (find) => fileService.deleteFile((await find(file, { linkItself: true, forbidRoot: true })).targetPath);
@@ -715,19 +700,12 @@ const copy: FileOperation = ({ sourcePath, destPath }) => {
   };
 };
 
-const showInFolder: FileOperation = ({ relativePath }) => {
-  const file = requirePathArg(relativePath);
-  return async (find, deps) => { deps.showItemInFolder((await find(file)).targetPath); };
-};
-
 // ── Scoped file watch manager ────────────────────────────────────────────
 
 interface PendingWatchStart {
   readonly kind: 'pending';
   readonly mapKey: string;
   readonly activationId: string;
-  readonly token: symbol;
-  cancelled: boolean;
   unregisterRevoke: () => void;
 }
 
@@ -735,9 +713,7 @@ interface ActiveBrokerWatch {
   readonly kind: 'active';
   readonly mapKey: string;
   readonly activationId: string;
-  readonly channel: string;
-  readonly subscriptionId: string;
-  readonly watcher: fs.FSWatcher;
+  watcher: fs.FSWatcher;
   readonly pendingEvents: Map<string, FileEvent['type']>;
   debounceTimer: ReturnType<typeof setTimeout> | null;
   unregisterRevoke: () => void;
@@ -787,9 +763,7 @@ class BrokerWatchRegistry {
     deps: ResolvedDataDeps,
   ): Promise<void> {
     const mapKey = this.keyOf(ctx.activationId, channel, subscriptionId);
-    if (this.watches.has(mapKey)) {
-      this.stopByKey(mapKey);
-    }
+    this.stopByKey(mapKey);
 
     const currentCount = this.countsByActivation.get(ctx.activationId) ?? 0;
     if (currentCount >= deps.maxWatchesPerActivation) {
@@ -803,8 +777,6 @@ class BrokerWatchRegistry {
       kind: 'pending',
       mapKey,
       activationId: ctx.activationId,
-      token: Symbol('broker-watch-start'),
-      cancelled: false,
       unregisterRevoke: () => {},
     };
     this.watches.set(mapKey, pending);
@@ -812,13 +784,9 @@ class BrokerWatchRegistry {
 
     // Insert into `watches` BEFORE registering the revoke hook so an already-revoked
     // port synchronously cancels this pending reservation and releases the slot.
-    pending.unregisterRevoke = ctx.onPortRevoked(() => {
-      if (this.watches.get(mapKey) === pending) {
-        this.stopByKey(mapKey);
-      }
-    });
+    pending.unregisterRevoke = ctx.onPortRevoked(() => this.stopSlot(pending));
 
-    const isCancelled = (): boolean => pending.cancelled || this.watches.get(mapKey) !== pending;
+    const isCancelled = (): boolean => this.watches.get(mapKey) !== pending;
     if (isCancelled()) return;
 
     try {
@@ -854,8 +822,6 @@ class BrokerWatchRegistry {
         kind: 'active',
         mapKey,
         activationId: ctx.activationId,
-        channel,
-        subscriptionId,
         watcher: null as unknown as fs.FSWatcher,
         pendingEvents: new Map(),
         debounceTimer: null,
@@ -911,33 +877,28 @@ class BrokerWatchRegistry {
         (entry.debounceTimer as unknown as { unref?: () => void }).unref?.();
       });
 
-      (entry as { watcher: fs.FSWatcher }).watcher = watcher;
-      watcher.on('error', () => {
-        if (this.watches.get(mapKey) === entry) {
-          this.stopByKey(mapKey);
-        }
-      });
+      entry.watcher = watcher;
+      watcher.on('error', () => this.stopSlot(entry));
 
       // Transition pending -> active IN PLACE (slot count already reserved).
       // Insert `entry` into `watches` BEFORE registering the revoke hook so
       // an immediately-firing revoke callback closes the live watcher.
       pending.unregisterRevoke();
       this.watches.set(mapKey, entry);
-      entry.unregisterRevoke = ctx.onPortRevoked(() => {
-        if (this.watches.get(mapKey) === entry) {
-          this.stopByKey(mapKey);
-        }
-      });
+      entry.unregisterRevoke = ctx.onPortRevoked(() => this.stopSlot(entry));
     } catch (err) {
-      if (this.watches.get(mapKey) === pending) {
-        this.stopByKey(mapKey);
-      }
+      this.stopSlot(pending);
       throw err;
     }
   }
 
   stop(activationId: string, channel: string, subscriptionId: string): void {
     this.stopByKey(this.keyOf(activationId, channel, subscriptionId));
+  }
+
+  /** Stop this start or watch, unless another has taken its place. */
+  private stopSlot(slot: BrokerWatchSlot): void {
+    if (this.watches.get(slot.mapKey) === slot) this.stopByKey(slot.mapKey);
   }
 
   private stopByKey(mapKey: string): void {
@@ -947,7 +908,6 @@ class BrokerWatchRegistry {
     this.decrementCount(slot.activationId);
 
     if (slot.kind === 'pending') {
-      slot.cancelled = true;
       slot.unregisterRevoke();
       return;
     }
