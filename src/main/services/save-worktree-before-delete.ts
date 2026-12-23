@@ -219,11 +219,13 @@ export async function planWorktreeSessionConfigSave(wt: string): Promise<{ ops: 
     const mark = markByPath.get(rel);
     if (worktreeStatus === ' ' && mark && stagedEntries.length === 1) await assertNoUnreportedEdit(wt, stagedEntries[0], rel, mark);
     if (worktreeStatus === ' ' && !staged) continue;
-    const disk = worktreeStatus === ' ' ? staged : await readSessionConfigDiskFile(wt, rel);
+    let disk = worktreeStatus === ' ' ? null : await readSessionConfigDiskFile(wt, rel);
+    // Not on disk without a reported deletion: what would be committed is what the index has.
+    if (disk === null && worktreeStatus !== 'D') disk = staged;
     const reconciled = reconcileSessionConfigDiffOrThrow(rel, headEntry?.raw ?? null, disk?.raw ?? null);
 
     if (disk === null || (!reconciled.changed && headEntry === null)) {
-      // Missing without a reported deletion, the file went after git looked; the check after the commit catches it.
+      // Still null without a reported deletion: the file went after git looked, and what is staged is all the user's own.
       if (stagedEntries.length > 0 && (disk !== null || worktreeStatus === 'D')) ops.push({ kind: 'remove', path: rel });
       continue;
     }

@@ -131,6 +131,41 @@ describe('what the save does with the user’s own changes to session config', (
   });
 });
 
+describe('a session config file that goes after git looked', () => {
+  /** Removes `.mcp.json` when the save first looks at it on disk. */
+  const goesWhenRead = () => {
+    const file = path.join(wt, '.mcp.json');
+    const lstat = fs.promises.lstat;
+    return vi.spyOn(fs.promises, 'lstat').mockImplementation((async (target: fs.PathLike) => {
+      if (target === file) fs.rmSync(file, { force: true });
+      return lstat(target);
+    }) as typeof fs.promises.lstat);
+  };
+
+  it.each([['new', false], ['tracked', true]])('takes Clubhouse’s staged entries out of a %s file', async (_state, tracked) => {
+    if (tracked) { write('.mcp.json', MINE); commit('Mine'); }
+    write('.mcp.json', tracked ? BOTH : CLUBHOUSES); git('add', '.mcp.json');
+    write('.mcp.json', `${tracked ? BOTH : CLUBHOUSES}\n`); write('work.txt', 'work\n'); git('add', 'work.txt');
+    expect(git('status', '--porcelain', '.mcp.json')).toBe(tracked ? 'MM .mcp.json' : 'AM .mcp.json');
+    const spy = goesWhenRead();
+    try {
+      // A tracked file is then missing, which the check after the commit reports.
+      if (tracked) await expect(save()).rejects.toThrow('1 change was still uncommitted');
+      else expect(await save()).toEqual({ committed: true, pushed: false });
+    } finally { spy.mockRestore(); }
+    expect(git('show', '--format=', '--name-only', 'HEAD')).toBe('work.txt');
+    expect(git('log', '--format=', '-p')).not.toContain('synthetic-token');
+    if (tracked) expect(git('show', 'HEAD:.mcp.json')).toBe(MINE);
+  });
+
+  it('commits the user’s own staged version, then reports the missing file', async () => {
+    write('.mcp.json', MINE); git('add', '.mcp.json'); write('.mcp.json', MINE.replace('user-mcp', 'next'));
+    const spy = goesWhenRead();
+    try { await expect(save()).rejects.toThrow('1 change was still uncommitted'); } finally { spy.mockRestore(); }
+    expect(git('show', 'HEAD:.mcp.json')).toBe(MINE);
+  });
+});
+
 describe('session config git left out of the worktree', () => {
   const committed = () => { write('in/a.txt', 'a\n'); write('out/.mcp.json', MINE); write('.mcp.json', MINE); commit('Folders'); };
   const kept = (rel: string) => expect(git('show', `HEAD:${rel}`)).toBe(MINE);
