@@ -149,6 +149,7 @@ export function FeedbackHeldReports({
   });
 
   if (held === 0 && !message && !ask) return null;
+  const verb = ask?.kind === 'send' ? 'Send' : 'Clear';
 
   return (
     <div data-testid="feedback-held">
@@ -176,35 +177,30 @@ export function FeedbackHeldReports({
         </SettingsSection>
       )}
       {message && <p className={`${settingsHelp} mt-2`} role="status" data-testid="feedback-held-message">{message}</p>}
-      {ask?.kind === 'send' && (
-        <Modal open onClose={() => { if (!busy) setAsk(null); }} title="Send held reports?" width="w-[440px]" footer={
+      {ask && (
+        <Modal open onClose={() => { if (!busy) setAsk(null); }} title={`${verb} held reports?`} width="w-[440px]" footer={
           <>
             <Button onClick={() => setAsk(null)} disabled={busy} kind="ghost">Cancel</Button>
-            <Button onClick={() => void send(ask.token)} disabled={busy} kind="primary">Send</Button>
+            <Button onClick={() => void (ask.kind === 'send' ? send : clear)(ask.token)} disabled={busy} kind="primary">{verb}</Button>
           </>
         }>
           <div className="space-y-3 text-[13px] text-ctp-subtext1" data-testid="feedback-held-confirm">
             {ask.changed && <p className="text-ctp-text">The held reports changed. Check the count and confirm again.</p>}
-            <p>{reports(ask.held)}{sizeText(ask.bytes)} held on this computer will be queued to send with the current feedback connection, exactly as you reviewed them.</p>
-            {ask.unreadable > 0 && (
-              <p>{ask.unreadable === ask.held
-                ? 'This retries reports whose saved state couldn\'t be read right now.'
-                : `Includes ${reports(ask.unreadable)}${sizeText(ask.unreadableBytes)} whose saved state couldn't be read right now.`}</p>
+            {ask.kind === 'send' ? (
+              <>
+                <p>{reports(ask.held)}{sizeText(ask.bytes)} held on this computer will be queued to send with the current feedback connection, exactly as you reviewed them.</p>
+                {ask.unreadable > 0 && (
+                  <p>{ask.unreadable === ask.held
+                    ? 'This retries reports whose saved state couldn\'t be read right now.'
+                    : `Includes ${reports(ask.unreadable)}${sizeText(ask.unreadableBytes)} whose saved state couldn't be read right now.`}</p>
+                )}
+              </>
+            ) : (
+              <>
+                <p>{reports(ask.held)}{sizeText(ask.bytes)} will be deleted from this computer. They can&apos;t be sent after this.</p>
+                <p>{clearHintText(ask.held, ask.unreadable, ask.unreadableBytes, Boolean(releaseToken))}</p>
+              </>
             )}
-          </div>
-        </Modal>
-      )}
-      {ask?.kind === 'clear' && (
-        <Modal open onClose={() => { if (!busy) setAsk(null); }} title="Clear held reports?" width="w-[440px]" footer={
-          <>
-            <Button onClick={() => setAsk(null)} disabled={busy} kind="ghost">Cancel</Button>
-            <Button onClick={() => void clear(ask.token)} disabled={busy} kind="primary">Clear</Button>
-          </>
-        }>
-          <div className="space-y-3 text-[13px] text-ctp-subtext1" data-testid="feedback-held-confirm">
-            {ask.changed && <p className="text-ctp-text">The held reports changed. Check the count and confirm again.</p>}
-            <p>{reports(ask.held)}{sizeText(ask.bytes)} will be deleted from this computer. They can&apos;t be sent after this.</p>
-            <p>{clearHintText(ask.held, ask.unreadable, ask.unreadableBytes, Boolean(releaseToken))}</p>
           </div>
         </Modal>
       )}

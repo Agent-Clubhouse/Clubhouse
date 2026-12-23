@@ -7,28 +7,23 @@ import { groupThemes, themeSource, type ThemeKindFilter } from './theme-picker';
 import { useChromeStore, SIDEBAR_SORTS, type SidebarSort } from '../../chrome/chromeStore';
 import { IDLE_DAY_CHOICES } from '../../chrome/projectActivity';
 import { Button } from '../../components/Button';
-import { Toggle } from '../../components/Toggle';
-import { SettingsPage, SettingsSection, SettingsField, SettingsBlock, settingsInput, settingsError, settingsHelp, SETTING_NOT_SAVED_TEXT } from './SettingsLayout';
+import { SettingsPage, SettingsSection, SettingsBlock, SettingsSelect, SettingsSelectField, SettingsToggleField, settingsInput, settingsError, settingsHelp, SETTING_NOT_SAVED_TEXT } from './SettingsLayout';
 
 /** The sidebar's idle window (docs/chrome-redesign-spec.md §2 idle rule). */
 function IdleProjectsSetting() {
   const idleDays = useChromeStore((s) => s.idleDays);
   const setIdleDays = useChromeStore((s) => s.setIdleDays);
   return (
-    <SettingsField
+    <SettingsSelectField
       label="Idle projects"
       help="Unpinned projects with no agent runs and no opened tabs for this long fold into one row at the bottom of the sidebar."
-    >
-      <select
-        aria-label="Idle after"
-        data-testid="idle-days"
-        value={idleDays}
-        onChange={(e) => setIdleDays(Number(e.target.value))}
-        className={`${settingsInput} cursor-pointer`}
-      >
-        {IDLE_DAY_CHOICES.map((d) => <option key={d} value={d}>{d === 0 ? 'Never' : `After ${d} days`}</option>)}
-      </select>
-    </SettingsField>
+      aria-label="Idle after"
+      data-testid="idle-days"
+      value={idleDays}
+      onChange={(value) => setIdleDays(Number(value))}
+      className="cursor-pointer"
+      options={IDLE_DAY_CHOICES.map((d) => ({ value: d, label: d === 0 ? 'Never' : `After ${d} days` }))}
+    />
   );
 }
 
@@ -40,22 +35,18 @@ function SidebarSortSetting({ kind }: { kind: 'project' | 'agent' }) {
   const setSort = useChromeStore((s) => (kind === 'project' ? s.setProjectSort : s.setAgentSort));
   const noun = kind === 'project' ? 'projects' : 'agents';
   return (
-    <SettingsField
+    <SettingsSelectField
       label={kind === 'project' ? 'Project order' : 'Agent order'}
       help={kind === 'project'
         ? 'Manual keeps the order you set by dragging or Move up and Move down. Most recent first puts the projects with the latest agent activity on top.'
         : 'Manual keeps the order you set by dragging or Move up and Move down. Most recent first puts the agents that woke or worked last on top.'}
-    >
-      <select
-        aria-label={`Order ${noun}`}
-        data-testid={`${kind}-sort`}
-        value={sort}
-        onChange={(e) => setSort(e.target.value as SidebarSort)}
-        className={`${settingsInput} cursor-pointer`}
-      >
-        {SIDEBAR_SORTS.map((value) => <option key={value} value={value}>{SORT_LABELS[value]}</option>)}
-      </select>
-    </SettingsField>
+      aria-label={`Order ${noun}`}
+      data-testid={`${kind}-sort`}
+      value={sort}
+      onChange={(value) => setSort(value as SidebarSort)}
+      className="cursor-pointer"
+      options={SIDEBAR_SORTS.map((value) => ({ value, label: SORT_LABELS[value] }))}
+    />
   );
 }
 
@@ -139,14 +130,13 @@ function ThemePicker({ themeId, applied, availableThemeIds, gradientsEnabled, on
           onChange={(e) => setQuery(e.target.value)}
           className={`${settingsInput} flex-1 min-w-[10rem]`}
         />
-        <select
+        <SettingsSelect
           aria-label="Show"
           value={kind}
-          onChange={(e) => setKind(e.target.value as ThemeKindFilter)}
-          className={`${settingsInput} cursor-pointer`}
-        >
-          {(Object.keys(KIND_LABELS) as ThemeKindFilter[]).map((k) => <option key={k} value={k}>{KIND_LABELS[k]}</option>)}
-        </select>
+          onChange={(value) => setKind(value as ThemeKindFilter)}
+          className="cursor-pointer"
+          options={Object.entries(KIND_LABELS).map(([value, label]) => ({ value, label }))}
+        />
       </div>
       <p role="status" className="sr-only" data-testid="theme-picker-status">
         {filtered ? (shownCount === 0 ? 'No themes match' : `${shownCount} ${shownCount === 1 ? 'theme' : 'themes'}`) : ''}
@@ -222,13 +212,13 @@ export function DisplaySettingsView() {
       </SettingsSection>
 
       <SettingsSection title="Color theme">
-        <SettingsField
+        <SettingsToggleField
           label="Theme gradients & fonts"
           help="Let themes use their own font families and background gradients. Themes that don't define any look the same either way."
           testId="theme-gradients-row"
-        >
-          <Toggle aria-label="Theme gradients & fonts" checked={gradientsEnabled} onChange={(on) => { void changeGradients(on); }} />
-        </SettingsField>
+          checked={gradientsEnabled}
+          onChange={(on) => { void changeGradients(on); }}
+        />
         {gradientsSaveFailed && (
           <SettingsBlock>
             <p className={settingsError} role="alert">{SETTING_NOT_SAVED_TEXT}</p>

@@ -32,7 +32,7 @@ import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { Button } from '../../components/Button';
 import { Toggle } from '../../components/Toggle';
 import { AUTO_OPTIMIZE_PENDING, AutoOptimizeControls, focusHelperPreset, HelperParetoChart, useAutoOptimize } from './HelperParetoChart';
-import { SettingsBlock, SettingsSection, settingsHelp, settingsInput } from './SettingsLayout';
+import { SettingsBlock, SettingsSection, SettingsSelect, settingsHelp, settingsInput } from './SettingsLayout';
 import { autoPick, inactiveReason, orderedProviders, providerName, type Eligible } from './helper-auto-pick';
 
 export { orderedProviders };
@@ -153,17 +153,16 @@ function PresetRow({ provider, difficulty, view, labels, busy, onSave, onReset }
             No effort levels
           </span>
         ) : (
-          <select
+          <SettingsSelect
             aria-label={`${providerName(provider)} ${difficulty} effort`}
-            className={`${settingsInput} w-24`}
+            className="w-24"
             disabled={busy}
             value={shown.effort ?? ''}
-            onChange={(e) => onSave(shown.model, e.target.value || null)}
+            onChange={(value) => onSave(shown.model, value || null)}
             data-testid={`${testId}-effort`}
-          >
-            <option value="">Default</option>
-            {efforts.map((level) => <option key={level} value={level}>{level}</option>)}
-          </select>
+            emptyLabel="Default"
+            options={efforts.map((level) => ({ value: level, label: level }))}
+          />
         )}
         <Button kind="quiet" disabled={busy || !cell.custom} onClick={onReset} data-testid={`${testId}-reset`}>Reset</Button>
       </div>

@@ -8,8 +8,7 @@ import {
 import { pluginHotkeyRegistry, PluginShortcut } from '../../plugins/plugin-hotkeys';
 import { usePluginStore } from '../../plugins/plugin-store';
 import { useClipboardSettingsStore } from '../../stores/clipboardSettingsStore';
-import { Toggle } from '../../components/Toggle';
-import { SettingsPage, SettingsSection, SettingsField } from './SettingsLayout';
+import { SettingsPage, SettingsSection, SettingsToggleField } from './SettingsLayout';
 import { Button } from '../../components/Button';
 
 const ROW = 'flex items-center gap-3 min-h-[30px] py-1 border-t border-surface-0';
@@ -180,12 +179,12 @@ export function KeyboardShortcutsSettingsView() {
       ) : undefined}
     >
       <SettingsSection title="Compatibility">
-        <SettingsField
+        <SettingsToggleField
           label="Clipboard compatibility"
           help="Use explicit clipboard handling for terminal paste. Turn this on if paste does not work on your platform."
-        >
-          <Toggle aria-label="Clipboard compatibility" checked={clipboardCompat} onChange={(v) => saveClipboard(v)} />
-        </SettingsField>
+          checked={clipboardCompat}
+          onChange={(v) => saveClipboard(v)}
+        />
       </SettingsSection>
 
       {Object.entries(grouped).map(([category, items]) => (

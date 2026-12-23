@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Toggle } from '../../components/Toggle';
-import { SettingsPage, SettingsSection, SettingsField, settingsError, settingsHelp, SETTING_NOT_SAVED_TEXT } from './SettingsLayout';
+import { SettingsPage, SettingsSection, SettingsField, SettingsToggleField, settingsError, settingsHelp, SETTING_NOT_SAVED_TEXT } from './SettingsLayout';
 import { Button } from '../../components/Button';
 import { DISPATCHER_DEBUG_FLAG, useDispatcherDebugStore } from '../dispatcher/dispatcherDebug';
 import { openDispatcherSettings } from '../dispatcher/dispatcherNav';
@@ -84,14 +83,11 @@ export function ExperimentalSettingsView() {
 
       <SettingsSection title="Features">
         {EXPERIMENTAL_FEATURES.map(({ id, label, description }) => (
-          <SettingsField key={id} label={label} help={description}>
-            <Toggle
-              aria-label={label}
-              checked={!!settings[id]}
-              disabled={saving}
-              onChange={(enabled) => handleToggle(id, enabled)}
-            />
-          </SettingsField>
+          <SettingsToggleField key={id} label={label} help={description}
+            checked={!!settings[id]}
+            disabled={saving}
+            onChange={(enabled) => handleToggle(id, enabled)}
+          />
         ))}
       </SettingsSection>
 

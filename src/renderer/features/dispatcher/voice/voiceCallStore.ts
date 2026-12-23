@@ -8,7 +8,7 @@
  * going away does.
  */
 import { create } from 'zustand';
-import type { VoiceDisclosureBinding, VoiceDisclosurePrompt } from '../../../../shared/voice';
+import type { VoiceDisclosurePrompt } from '../../../../shared/voice';
 import { IDLE_CALL, VoiceCall, type VoiceCallDeps, type VoiceCallState } from './voice-call';
 import type { VoiceDisclosureStore } from './VoiceDisclosure';
 import { playReadyChime, readyChimeEnabled, setReadyChimeEnabled } from './ready-chime';
@@ -223,17 +223,8 @@ export const voiceCall = {
     const shown = useVoiceCallStore.getState().disclosurePrompt;
     useVoiceCallStore.setState({ asking: false, disclosurePrompt: null });
     if (!o) return;
-    const binding: VoiceDisclosureBinding | undefined = shown
-      ? {
-        provider: shown.provider,
-        version: shown.version,
-        noticeHash: shown.noticeHash,
-        intendedHost: shown.intendedHost,
-        session: shown.session,
-      }
-      : undefined;
     Promise.resolve()
-      .then(() => (binding ? o.disclosure.accept(binding) : o.disclosure.accept()))
+      .then(() => (shown ? o.disclosure.accept(shown) : o.disclosure.accept()))
       .then(
         () => { if (current(o)) void o.call.start(); },
         () => { if (current(o)) useVoiceCallStore.setState({ disclosureError: "Voice couldn't save your answer. Try again." }); },

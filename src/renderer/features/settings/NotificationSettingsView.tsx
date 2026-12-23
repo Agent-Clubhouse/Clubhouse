@@ -4,9 +4,8 @@ import { useBadgeStore } from '../../stores/badgeStore';
 import { useBadgeSettingsStore, ResolvedBadgeSettings } from '../../stores/badgeSettingsStore';
 import { useSoundStore, NOTIFICATION_SOUND_EVENTS } from '../../stores/soundStore';
 import { SOUND_EVENT_LABELS } from '../../../shared/types';
-import { Toggle } from '../../components/Toggle';
 import { Spinner } from '../../components/Spinner';
-import { SettingsPage, SettingsSection, SettingsField } from './SettingsLayout';
+import { SettingsPage, SettingsSection, SettingsField, SettingsToggleField } from './SettingsLayout';
 import { Button } from '../../components/Button';
 
 type NotificationToggleKey = keyof Omit<import('../../../shared/types').NotificationSettings, 'enabled' | 'playSound'>;
@@ -110,18 +109,13 @@ function BadgeSettingsSection({ projectId }: { projectId?: string }) {
 
   return (
     <SettingsSection title="Badges">
-      <SettingsField label="Show badges" help={BADGES_HELP}>
-        <Toggle aria-label="Show badges" checked={resolved.enabled} onChange={(v) => handleAppToggle('enabled', v)} />
-      </SettingsField>
+      <SettingsToggleField label="Show badges" help={BADGES_HELP} checked={resolved.enabled} onChange={(v) => handleAppToggle('enabled', v)} />
       {BADGE_TOGGLES.map(({ key, label, description }) => (
-        <SettingsField key={key} label={label} help={description}>
-          <Toggle
-            aria-label={label}
-            checked={resolved[key]}
-            onChange={(v) => handleAppToggle(key, v)}
-            disabled={!resolved.enabled}
-          />
-        </SettingsField>
+        <SettingsToggleField key={key} label={label} help={description}
+          checked={resolved[key]}
+          onChange={(v) => handleAppToggle(key, v)}
+          disabled={!resolved.enabled}
+        />
       ))}
       <SettingsField label="Clear all badges" help="Remove every count from the Dock.">
         <Button onClick={() => useBadgeStore.getState().clearAll()} kind="ghost">
@@ -144,15 +138,13 @@ function SoundSection() {
       {NOTIFICATION_SOUND_EVENTS.map((event) => {
         const eventSettings = settings.eventSettings[event];
         return (
-          <SettingsField key={event} label={SOUND_EVENT_LABELS[event]}>
-            <Toggle
-              aria-label={`${SOUND_EVENT_LABELS[event]} sound`}
-              checked={eventSettings?.enabled !== false}
-              onChange={(enabled) => saveSettings({
-                eventSettings: { ...settings.eventSettings, [event]: { ...eventSettings, enabled } },
-              })}
-            />
-          </SettingsField>
+          <SettingsToggleField key={event} label={SOUND_EVENT_LABELS[event]}
+            aria-label={`${SOUND_EVENT_LABELS[event]} sound`}
+            checked={eventSettings?.enabled !== false}
+            onChange={(enabled) => saveSettings({
+              eventSettings: { ...settings.eventSettings, [event]: { ...eventSettings, enabled } },
+            })}
+          />
         );
       })}
     </SettingsSection>
@@ -188,21 +180,19 @@ export function NotificationSettingsView({ projectId }: { projectId?: string }) 
   return (
     <SettingsPage title="Notifications & alerts" description="Desktop notifications, badges and sounds for every project.">
       <div className="mt-[22px]">
-        <SettingsField label="Desktop notifications" help="Show a system notification for the events below.">
-          <Toggle aria-label="Desktop notifications" checked={settings.enabled} onChange={(v) => saveSettings({ enabled: v })} />
-        </SettingsField>
+        <SettingsToggleField label="Desktop notifications" help="Show a system notification for the events below."
+          checked={settings.enabled}
+          onChange={(v) => saveSettings({ enabled: v })}
+        />
       </div>
 
       <SettingsSection title="Notify me when">
         {TOGGLES.map(({ key, also, label, description }) => (
-          <SettingsField key={key} label={label} help={description || undefined}>
-            <Toggle
-              aria-label={label}
-              checked={settings[key] || (also ? settings[also] : false)}
-              onChange={(v) => saveSettings(also ? { [key]: v, [also]: v } : { [key]: v })}
-              disabled={!settings.enabled}
-            />
-          </SettingsField>
+          <SettingsToggleField key={key} label={label} help={description || undefined}
+            checked={settings[key] || (also ? settings[also] : false)}
+            onChange={(v) => saveSettings(also ? { [key]: v, [also]: v } : { [key]: v })}
+            disabled={!settings.enabled}
+          />
         ))}
         <SettingsField label="Test notification" help="Check that your system lets Clubhouse notify you.">
           <Button

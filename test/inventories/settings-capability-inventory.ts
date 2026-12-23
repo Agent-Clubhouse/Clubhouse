@@ -271,6 +271,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/settings/PluginMarketplaceDialog.tsx"},
     {"file":"src/renderer/features/settings/PluginStatusLines.tsx"},
     {"file":"src/renderer/features/settings/ProjectAgentDefaultsSection.tsx"},
+    {"file":"src/renderer/features/settings/ProjectColorField.tsx"},
     {"file":"src/renderer/features/settings/ProjectSettings.tsx"},
     {"file":"src/renderer/features/settings/RecoveredPatchesSection.tsx"},
     {"file":"src/renderer/features/settings/RemoteDispatcherSettingsView.tsx"},

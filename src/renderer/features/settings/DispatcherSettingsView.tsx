@@ -30,7 +30,6 @@ import { Button } from '../../components/Button';
 import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAction';
 import { EmojiPicker } from '../../components/EmojiPicker';
 import { ImageCropDialog } from '../../components/ImageCropDialog';
-import { Toggle } from '../../components/Toggle';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import { useModelOptions } from '../../hooks/useModelOptions';
 import { useContextWindowOptions } from '../../hooks/useContextWindowOptions';
@@ -72,7 +71,7 @@ import { DispatcherVoiceSection } from './DispatcherVoiceSection';
 import { ScribeSettingsSection } from '../scribe/ScribeSettingsSection';
 import { OtherMachinesList } from '../dispatcher/OtherMachinesList';
 import { useDispatcherPresence } from '../dispatcher/useDispatcherPresence';
-import { SettingsBlock, SettingsField, SettingsPage, SettingsSection, settingsError, settingsHelp, settingsInput, settingsLabel, settingsTextArea } from './SettingsLayout';
+import { SettingsBlock, SettingsField, SettingsPage, SettingsSection, SettingsToggleField, settingsError, settingsHelp, settingsInput, settingsLabel, settingsTextArea } from './SettingsLayout';
 
 const TITLE = 'Dispatcher';
 const DESCRIPTION = 'One agent for the whole app. It remembers what you decided, checks in on your agents and gets work going across projects.';
@@ -457,20 +456,16 @@ export function ChooseModelsField({ models, chatPath, workPath, cliChoices }: {
   const paths: Record<DispatcherRole, string | null> = { chat: chatPath, work: workPath };
   return (
     <>
-      <SettingsField
+      <SettingsToggleField
         label="Choose models yourself"
         help={models.byHand
           ? `You pick the model for each part of its work. ${DISPATCHER_MODELS_APPLY_NOTE}`
           : 'Pick the provider, model and effort for each part of its work, in place of Behavior’s.'}
-      >
-        <Toggle
-          aria-label="Choose models yourself"
-          checked={models.byHand}
-          disabled={saving}
-          onChange={(on) => void save({ byHand: on })}
-          data-testid="dispatcher-models-by-hand"
-        />
-      </SettingsField>
+        checked={models.byHand}
+        disabled={saving}
+        onChange={(on) => void save({ byHand: on })}
+        data-testid="dispatcher-models-by-hand"
+      />
       {error && <p className={`${settingsError} mt-1.5`} role="alert" data-testid="dispatcher-models-error">{error}</p>}
       {models.byHand && DISPATCHER_ROLES.map((role) => {
         const pick = models[role];
@@ -702,21 +697,17 @@ export function DispatcherSettingsView() {
     <SettingsPage title={TITLE} description={DESCRIPTION} testId="dispatcher-settings">
       {/* No heading: the page title already says Dispatcher. */}
       <section className="mt-[22px]">
-        <SettingsField
+        <SettingsToggleField
           label="Turn on Dispatcher"
           help={(
             <span id="dispatcher-enabled-help">{dispatcherSwitchHelp(state)}</span>
           )}
-        >
-          <Toggle
-            aria-label="Turn on Dispatcher"
-            aria-describedby="dispatcher-enabled-help"
-            checked={state.enabled}
-            disabled={switching}
-            onChange={(on) => void turn(on)}
-            data-testid="dispatcher-enabled"
-          />
-        </SettingsField>
+          aria-describedby="dispatcher-enabled-help"
+          checked={state.enabled}
+          disabled={switching}
+          onChange={(on) => void turn(on)}
+          data-testid="dispatcher-enabled"
+        />
         {switchError && <p className={`${settingsError} mt-1.5`} role="alert" data-testid="dispatcher-enabled-error">{switchError}</p>}
         {state.running && !state.enabled && (
           <p className={`${settingsHelp} mt-2`} data-testid="dispatcher-still-running">

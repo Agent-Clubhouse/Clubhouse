@@ -7,7 +7,7 @@ import { guardProjectClose, useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
 import { useAgentStore } from '../../stores/agentStore';
 import { useToastStore } from '../../stores/toastStore';
-import { AGENT_COLORS, getAgentColorHex } from '../../../shared/name-generator';
+import { getAgentColorHex } from '../../../shared/name-generator';
 import { PROJECT_RESET_EFFECTS } from '../../../shared/remote-project-management';
 import { ResetProjectDialog } from './ResetProjectDialog';
 import { ImageCropDialog } from '../../components/ImageCropDialog';
@@ -30,6 +30,7 @@ import {
 import { Button } from '../../components/Button';
 import { HandoffSecretSettingsSection } from './HandoffSecretSettingsSection';
 import { LinkedProjectsSection } from './LinkedProjectsSection';
+import { ProjectColorField } from './ProjectColorField';
 import { joinNames } from '../../../shared/join-names';
 
 function NameField({ projectId }: { projectId: string }) {
@@ -178,27 +179,7 @@ function AppearanceFields({ projectId }: { projectId: string }) {
         />
       )}
 
-      <SettingsField label="Color">
-        <div className="flex items-center gap-2.5" role="group" aria-label="Project color">
-          {AGENT_COLORS.map((c) => {
-            const isSelected = project.color === c.id || (!project.color && c.id === 'indigo');
-            return (
-              <button
-                key={c.id}
-                title={c.label}
-                aria-label={c.label}
-                aria-pressed={isSelected}
-                onClick={() => updateProject(project.id, { color: c.id })}
-                className={`w-[18px] h-[18px] rounded-full cursor-pointer focus-ring ${
-                  isSelected ? 'outline outline-2 outline-ctp-text outline-offset-2' : ''
-                }`}
-                // Swatch colors are data from the agent palette.
-                style={{ backgroundColor: c.hex }}
-              />
-            );
-          })}
-        </div>
-      </SettingsField>
+      <ProjectColorField color={project.color || 'indigo'} onChange={(color) => updateProject(project.id, { color })} />
     </>
   );
 }

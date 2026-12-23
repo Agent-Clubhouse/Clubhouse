@@ -4,18 +4,8 @@ import { Button } from '../../components/Button';
 import { settingsHelp, settingsInput } from './SettingsLayout';
 import { providerName } from './helper-auto-pick';
 
-export type RoutingRuleKind = 'time-window';
-
-export interface TimeWindowRoutingRule {
-  kind: 'time-window';
-  rule: HelperAutoRule;
-}
-
-export type RoutingRuleItem = TimeWindowRoutingRule;
-
-export const ROUTING_RULE_KIND_LABELS: Record<RoutingRuleKind, string> = {
-  'time-window': 'Time window',
-};
+/** The only kind of routing rule there is. */
+const RULE_KIND = 'Time window';
 
 const utcInput = (ms: number) => new Date(ms).toISOString().slice(0, -1);
 
@@ -38,7 +28,7 @@ function TimeWindowRuleRow({ rule, now, isWinner, editable, busy, onEdit, onDele
     <li className="mt-2 text-[13px] text-ctp-text" data-testid={`helper-auto-rule-${rule.id}`}>
       <div className="flex items-center gap-2">
         <span>{providerName(rule.provider)}</span>
-        <span className="text-xs text-ctp-overlay1" data-testid={`helper-auto-rule-${rule.id}-kind`}>{ROUTING_RULE_KIND_LABELS['time-window']}</span>
+        <span className="text-xs text-ctp-overlay1" data-testid={`helper-auto-rule-${rule.id}-kind`}>{RULE_KIND}</span>
         <span>{status}</span>
         <Button kind="quiet" disabled={busy || !editable} onClick={() => onEdit(rule)} aria-label={`Edit rule ${rule.id}`}>Edit</Button>
         <Button kind="quiet" disabled={busy || !editable} onClick={() => onDelete(rule.id)} aria-label={`Delete rule ${rule.id}`}>Delete</Button>
@@ -48,31 +38,6 @@ function TimeWindowRuleRow({ rule, now, isWinner, editable, busy, onEdit, onDele
       {status === 'Active' && !isWinner && <p className={settingsHelp}>Another active rule takes precedence.</p>}
     </li>
   );
-}
-
-function RoutingRuleRow({ item, now, winnerId, editable, busy, onEdit, onDelete }: {
-  item: RoutingRuleItem;
-  now: number;
-  winnerId: string | undefined;
-  editable: boolean;
-  busy: boolean;
-  onEdit: (rule: HelperAutoRule) => void;
-  onDelete: (id: string) => void;
-}) {
-  switch (item.kind) {
-    case 'time-window':
-      return (
-        <TimeWindowRuleRow
-          rule={item.rule}
-          now={now}
-          isWinner={winnerId === item.rule.id}
-          editable={editable}
-          busy={busy}
-          onEdit={onEdit}
-          onDelete={onDelete}
-        />
-      );
-  }
 }
 
 function TimeWindowRuleForm({ editing, now, editable, busy, onSave, onCancel }: {
@@ -107,7 +72,7 @@ function TimeWindowRuleForm({ editing, now, editable, busy, onSave, onCancel }: 
 
   return (
     <form className="mt-2 flex flex-col gap-2" aria-label="Time window routing rule" onSubmit={(event) => { event.preventDefault(); void save(); }}>
-      <p className={settingsHelp}>{ROUTING_RULE_KIND_LABELS['time-window']}</p>
+      <p className={settingsHelp}>{RULE_KIND}</p>
       <label className={settingsHelp}>Provider
         <select className={settingsInput} aria-label="Rule provider" disabled={busy} value={provider} onChange={(event) => setProvider(event.target.value as HelperAutoRule['provider'])}>
           {(['claude-code', 'codex-cli', 'copilot-cli'] as const).map((p) => <option key={p} value={p}>{providerName(p)}</option>)}
@@ -143,7 +108,6 @@ export function HelperAutoRules({ rules, editable, busy, serverTime, onSave }: {
     return () => clearInterval(timer);
   }, [serverTime]);
 
-  const items: RoutingRuleItem[] = rules.map((rule) => ({ kind: 'time-window', rule }));
   const winner = activeHelperAutoRule(rules, now);
 
   return (
@@ -157,12 +121,12 @@ export function HelperAutoRules({ rules, editable, busy, serverTime, onSave }: {
         {winner ? `Active rule ${winner.id} prefers ${providerName(winner.provider)} when eligible.` : 'No active rule, so Smart routing uses its usual selection.'}
       </p>
       <ul>
-        {items.map((item) => (
-          <RoutingRuleRow
-            key={item.rule.id}
-            item={item}
+        {rules.map((rule) => (
+          <TimeWindowRuleRow
+            key={rule.id}
+            rule={rule}
             now={now}
-            winnerId={winner?.id}
+            isWinner={winner?.id === rule.id}
             editable={editable}
             busy={busy}
             onEdit={setEditing}

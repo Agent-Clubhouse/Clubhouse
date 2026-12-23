@@ -13,7 +13,7 @@ import { PluginMarketplaceDialog } from './PluginMarketplaceDialog';
 import { PluginStatusLines } from './PluginStatusLines';
 import { showConfirmDialog } from '../../plugins/PluginDialog';
 import { Toggle } from '../../components/Toggle';
-import { SettingsPage, SettingsSection, SettingsField, SettingsBlock, settingsInput, settingsHelp } from './SettingsLayout';
+import { SettingsPage, SettingsSection, SettingsField, SettingsBlock, SettingsToggleField, settingsInput, settingsHelp } from './SettingsLayout';
 import { Button } from '../../components/Button';
 
 /** Plain source word shown in a plugin's meta line. */
@@ -829,13 +829,11 @@ export function PluginListSettings() {
                 {checking ? 'Checking…' : 'Check for updates'}
               </Button>
             </SettingsField>
-            <SettingsField label="Preview versions" help="Offer preview versions from the Clubhouse Workshop.">
-              <Toggle
-                checked={showBetaPlugins}
-                onChange={handleBetaPluginsToggle}
-                aria-label="Preview versions of plugins"
-              />
-            </SettingsField>
+            <SettingsToggleField label="Preview versions" help="Offer preview versions from the Clubhouse Workshop."
+              checked={showBetaPlugins}
+              onChange={handleBetaPluginsToggle}
+              aria-label="Preview versions of plugins"
+            />
             <SettingsField
               label="Local plugins"
               help={scanResult ?? <>Load plugins you put in <code className="font-mono">~/.clubhouse/plugins/</code>.</>}

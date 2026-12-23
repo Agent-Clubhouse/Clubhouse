@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
-import { isAgentAppDefaultsSnapshot, type AgentAppDefaultsSnapshot, type AppPreference, type AppStored } from '../../../shared/remote-agent-app-defaults';
+import { useState } from 'react';
+import { isAgentAppDefaultsSnapshot, type AppPreference, type AppStored } from '../../../shared/remote-agent-app-defaults';
 import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { accessLabel, isAccessLevel } from '../../../shared/agent-access';
 import { Button } from '../../components/Button';
+import { answerOf, useRemoteRead } from '../../hooks/useRemoteRead';
 import { SettingsSection } from './SettingsLayout';
 type Value = boolean | number | string | string[];
 const format = (v: Value): string => Array.isArray(v) ? v.length ? v.map(id => providerDescriptor(id)?.displayName ?? id).join(', ') : 'None'
@@ -20,19 +21,14 @@ function Preference({ label, value, display = format }: { label: string; value: 
 }
 /** Preference evidence only: never CLI detection, running-agent inspection, scope changes or writes. */
 export function RemoteAgentAppDefaults({ host, name }: { host: string; name: string }) {
-  const [value, setValue] = useState<AgentAppDefaultsSnapshot | null>(null), [failed, setFailed] = useState(false), [attempt, reload] = useState(0);
-  useEffect(() => {
-    let current = true; setValue(null); setFailed(false);
-    void window.clubhouse.annexClient.getAgentAppDefaults(host).then(answer => {
-      if (!current) return;
-      if (isAgentAppDefaultsSnapshot(answer)) setValue(answer); else setFailed(true);
-    }, () => { if (current) setFailed(true); });
-    return () => { current = false; };
-  }, [host, attempt]);
+  const [attempt, reload] = useState(0);
+  const { value, error } = useRemoteRead({ fingerprint: host, connected: true, generation: attempt },
+    () => answerOf(window.clubhouse.annexClient.getAgentAppDefaults(host), isAgentAppDefaultsSnapshot),
+    `Could not read agent app defaults on ${name}. It may be offline or need a newer Clubhouse.`);
   return <SettingsSection title={`Agent app defaults on ${name}`}>
     <p className="text-xs text-ctp-subtext0">Read-only app preferences. Next-start values resolve the saved files; host-effective evidence can differ or be unavailable. Running agents, CLI availability and project or agent overrides were not inspected. These values grant no access.</p>
-    {!value && !failed && <p role="status">Reading agent app defaults on {name}…</p>}
-    {failed && <p role="status">Could not read agent app defaults on {name}. It may be offline or need a newer Clubhouse.</p>}
+    {!value && !error && <p role="status">Reading agent app defaults on {name}…</p>}
+    {error && <p role="status">{error}</p>}
     {value?.state === 'unavailable' && <p role="status">Agent app defaults on {name} are unavailable ({reason(value.reason)}). No effective values could be verified.</p>}
     {value?.state === 'recorded' && <>
       <div className="overflow-x-auto"><table aria-label={`Agent app preference evidence on ${name}`} className="w-full text-xs break-words">
