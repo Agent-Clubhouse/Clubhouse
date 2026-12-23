@@ -110,10 +110,7 @@ async function fetchOfficialRegistry(span: SpanHandle): Promise<MarketplaceFetch
  * The URL should point to a registry.json following the same schema as the official registry.
  * A featured.json can optionally be co-located (same directory as registry.json).
  */
-export async function fetchCustomRegistry(marketplace: CustomMarketplace): Promise<{
-  registry: MarketplaceRegistry;
-  featured: MarketplaceFeatured | null;
-}> {
+export async function fetchCustomRegistry(marketplace: CustomMarketplace): Promise<MarketplaceFetchResult> {
   // The marketplace name and URL are never sent (spec §4.11).
   return flowClassifyingThrows('clubhouse.marketplace.fetch_registry', { attrs: [ATTR.registryKind('custom')] },
     (span) => fetchCustomRegistryNow(marketplace, span), classifyFetchError);
@@ -138,10 +135,7 @@ async function fetchCustomMarketplaceFile(url: string): Promise<Response> {
   throw new Error(`Custom marketplace redirected more than ${MAX_REGISTRY_REDIRECTS} times.`);
 }
 
-async function fetchCustomRegistryNow(marketplace: CustomMarketplace, span: SpanHandle): Promise<{
-  registry: MarketplaceRegistry;
-  featured: MarketplaceFeatured | null;
-}> {
+async function fetchCustomRegistryNow(marketplace: CustomMarketplace, span: SpanHandle): Promise<MarketplaceFetchResult> {
   // The saved list can be edited by hand, so the URL is checked again here. A
   // refused entry stays listed with this error, so it can still be removed.
   assertCustomMarketplaceUrl(marketplace.url);
@@ -186,18 +180,18 @@ async function fetchCustomRegistryNow(marketplace: CustomMarketplace, span: Span
   return { registry, featured };
 }
 
+interface CustomRegistryResult extends MarketplaceFetchResult {
+  marketplace: CustomMarketplace;
+  error?: string;
+}
+
 /**
  * Fetch the official registry plus all enabled custom marketplaces.
  * Returns a unified list of plugins with source marketplace tags.
  */
 export async function fetchAllRegistries(customMarketplaces: CustomMarketplace[]): Promise<{
   official: MarketplaceFetchResult;
-  custom: Array<{
-    marketplace: CustomMarketplace;
-    registry: MarketplaceRegistry;
-    featured: MarketplaceFeatured | null;
-    error?: string;
-  }>;
+  custom: CustomRegistryResult[];
   allPlugins: MarketplacePluginWithSource[];
 }> {
   // Fetch official registry
@@ -221,12 +215,7 @@ export async function fetchAllRegistries(customMarketplaces: CustomMarketplace[]
     }),
   );
 
-  const custom: Array<{
-    marketplace: CustomMarketplace;
-    registry: MarketplaceRegistry;
-    featured: MarketplaceFeatured | null;
-    error?: string;
-  }> = [];
+  const custom: CustomRegistryResult[] = [];
 
   for (const result of customResults) {
     if (result.status === 'fulfilled') {
@@ -528,8 +517,6 @@ async function installPluginNow(req: MarketplaceInstallRequest, track: InstallTr
     // 8. Swap into place: move the old install aside, move the new one in,
     //    and restore the old one if the second move fails.
     let hadPrevious = false;
-    execution?.check();
-    if (execution && installedPluginIdentity(pluginId) !== execution.expected.installedIdentity) return { success: false, error: 'stale_installed_plugin' };
     try {
       await fsp.rename(pluginDir, backupDir);
       hadPrevious = true;
@@ -537,7 +524,6 @@ async function installPluginNow(req: MarketplaceInstallRequest, track: InstallTr
       if (!isErrnoCode(err, 'ENOENT')) throw err;
     }
     try {
-      execution?.check();
       await fsp.rename(extractDir, pluginDir);
     } catch (err: unknown) {
       if (hadPrevious) {
