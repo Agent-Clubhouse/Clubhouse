@@ -375,40 +375,21 @@ function stripHooksMapStrict(hooksMap: Record<string, unknown>): HookStripOutcom
     const kept: unknown[] = [];
 
     for (const entry of entries) {
-      if (isRecord(entry) && Array.isArray(entry.hooks)) {
-        const userHooks: unknown[] = [];
-        let groupRemoved = false;
-        for (const hook of entry.hooks) {
-          if (isStrictClubhouseHookEntry(hook)) {
-            groupRemoved = true;
-          } else {
-            if (hookHasUnrecognizedCallback(hook)) {
-              return { kind: 'refuse', reason: 'unrecognized_hook_callback' };
-            }
-            userHooks.push(hook);
-          }
-        }
-        if (!groupRemoved) {
-          kept.push(entry);
-          continue;
-        }
-        eventRemovedAny = true;
-        removedAny = true;
-        const onlyAppGroup = userHooks.length === 0
-          && onlyKeys(entry, ['hooks', 'matcher'])
-          && (entry.matcher === undefined || entry.matcher === '' || entry.matcher === '*');
-        if (!onlyAppGroup) {
-          kept.push({ ...entry, hooks: userHooks });
-        }
-      } else if (isStrictClubhouseHookEntry(entry)) {
-        eventRemovedAny = true;
-        removedAny = true;
-      } else {
-        if (hookHasUnrecognizedCallback(entry)) {
-          return { kind: 'refuse', reason: 'unrecognized_hook_callback' };
-        }
+      const group = isRecord(entry) && Array.isArray(entry.hooks) ? { ...entry, hooks: entry.hooks as unknown[] } : null;
+      const hooks = group ? group.hooks : [entry];
+      const userHooks = hooks.filter((hook) => !isStrictClubhouseHookEntry(hook));
+      if (userHooks.some(hookHasUnrecognizedCallback)) return { kind: 'refuse', reason: 'unrecognized_hook_callback' };
+      if (userHooks.length === hooks.length) {
         kept.push(entry);
+        continue;
       }
+      eventRemovedAny = true;
+      removedAny = true;
+      if (!group) continue;
+      const onlyAppGroup = userHooks.length === 0
+        && onlyKeys(group, ['hooks', 'matcher'])
+        && (group.matcher === undefined || group.matcher === '' || group.matcher === '*');
+      if (!onlyAppGroup) kept.push({ ...group, hooks: userHooks });
     }
 
     if (kept.length > 0 || !eventRemovedAny) {
