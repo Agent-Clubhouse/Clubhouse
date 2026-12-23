@@ -5,7 +5,7 @@ import { useToastStore } from '../../../stores/toastStore';
 // the built-in canvas TerminalCanvasView, but delivered through the v0.8
 // widget API so 1p widgets go through the same registration/validation path as 3p.
 
-import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import React, { useEffect, useMemo, useCallback, useRef } from 'react';
 import type { CanvasWidgetComponentProps, AnnexAPI } from '../../../../shared/plugin-types';
 import { isValidRemoteWorktreeId } from '../../../../shared/remote-worktree';
 import type { TerminalIO } from '../../../features/terminal/ShellTerminal';
