@@ -54,6 +54,7 @@ function renderSidebar() {
     onDismissCompleted: vi.fn(),
     onClearCompleted: vi.fn(),
     onOpenSettings: vi.fn(),
+    onCloseProject: vi.fn(),
     onReorderAgents: vi.fn(),
   };
   render(<ProjectTree {...props} />);
