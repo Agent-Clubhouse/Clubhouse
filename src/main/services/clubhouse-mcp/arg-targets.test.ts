@@ -39,7 +39,7 @@ vi.mock('../dispatcher/dispatcher-settings', async (original) => ({
 
 import { agentRegistry } from '../agent-registry';
 import { updateAgentGrantChanges } from '../agent-grants-store';
-import { resolveArgTargets, resolveGroupProjectArgs } from './arg-targets';
+import { matchProjects, resolveArgTargets, resolveGroupProjectArgs } from './arg-targets';
 import { checkToolGrant } from './grant-check';
 import { setDispatcherAgent, _resetDispatcherGateForTesting } from './dispatcher-gate';
 import { setMcpCaller, _resetMcpCallGateForTesting } from './mcp-call-gate';
@@ -206,6 +206,17 @@ describe('targets named in the arguments (#2974)', () => {
     } finally {
       await updateAgentGrantChanges('dispatcher', () => undefined);
     }
+  });
+});
+
+describe('the projects a reference can mean', () => {
+  const a = { id: 'b-name', name: 'A', path: '/a' };
+  const b = { id: 'b', name: 'b-name', displayName: 'Bee', path: '/b' };
+  it.each([
+    ['/a', [a]], ['/b/', [b]], ['A', [a]], ['a', [a]], ['bee', [b]], ['b', [b]], [' A ', [a]],
+    ['b-name', [a, b]], ['nothing', []], ['', []], [' ', []],
+  ])('%j', (ref, expected) => {
+    expect(matchProjects([b, a], ref)).toEqual(expected);
   });
 });
 

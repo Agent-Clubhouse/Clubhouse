@@ -53,8 +53,9 @@ import { capToHolder, checkSelfTarget, checkToolGrant, type GrantCheck } from '.
 import { approvalCovers, callApprovalVersion, type ConsumedCallApproval } from '../../grant-requests';
 import { askFirst, describeCallsForAsk } from '../ask-first';
 import { REMOTE_MANAGEMENT_PROPERTIES } from '../../dispatcher-federation-policy';
-import { resolveArgTargets, resolvedAgentGrantTarget, type ArgTargets } from '../arg-targets';
+import { matchProjects, resolveArgTargets, resolvedAgentGrantTarget, type ArgTargets } from '../arg-targets';
 import { isDisposedAgent } from '../../../../shared/agent-helpers';
+import { samePath } from '../../../util/same-path';
 import { deleteAgent } from '../../agent-delete';
 import type { AgentDeleteResult, HelperDeleteChoice } from '../../../../shared/types';
 import { createDispatcherManagedAgent } from '../dispatcher-bootstrap';
@@ -152,22 +153,31 @@ function contentArg(args: Record<string, unknown>, kind?: ManagedPartKind): Mana
   throw new ArgError('content does not match its kind: block {content}, skill {skillName, files}, mcp {serverKey, transport, command|url, args?, envVars?}');
 }
 
+/** The project a call names, resolved as the grant check resolves it (arg-targets.ts). More than one match is refused. */
 async function resolveProject(ref: string): Promise<Project> {
-  const projects = await projectStore.peekProjects();
-  const lower = ref.toLowerCase();
-  const found = projects.find((p) => p.path === ref)
-    ?? projects.find((p) => (p.displayName || p.name).toLowerCase() === lower || p.name.toLowerCase() === lower);
+  const [found, another] = matchProjects(await projectStore.peekProjects(), ref);
   if (!found) throw new ArgError(`No registered project matches "${ref}". Call list_projects for names.`);
+  if (another) throw new ArgError(`More than one project matches "${ref}". Nothing was done. Call again with the project's full path from list_projects.`);
   return found;
 }
 
-async function resolveAgent(args: Record<string, unknown>): Promise<{ project: Project; agentId: string; agentName: string }> {
+/** How every tool here that uses resolveAgent names its target, to resolve it again as the grant check did. */
+const NAMED_AGENT: ToolGrantDeclaration = { actions: ['agent.read'], target: 'agent_arg', from: { args: ['agent'], project: 'project' } };
+
+/** The agent a call names. Only one the grant check saw: it looks an id up in every project before any name. */
+async function resolveAgent(callerId: string, args: Record<string, unknown>): Promise<{ project: Project; agentId: string; agentName: string }> {
   const project = await resolveProject(requireString(args, 'project'));
   const ref = requireString(args, 'agent');
   // As the grant check resolves it (arg-targets.ts): a disposed helper's row is no agent to act on.
   const agents = (await agentConfig.listDurable(project.path)).filter((a) => !isDisposedAgent(a));
   const agent = agents.find((a) => a.id === ref) ?? agents.find((a) => a.name === ref);
   if (!agent) throw new ArgError(`No agent "${ref}" in ${project.name}.`);
+  const checked = (await resolveArgTargets(callerId, NAMED_AGENT, args)).get(NAMED_AGENT) ?? [];
+  if (!checked.some((target) => target.agentId === agent.id && !!target.projectPath && samePath(target.projectPath, project.path))) {
+    throw new ArgError(checked.length > 0
+      ? `"${ref}" is also the id of another agent. Nothing was done. Call again with the id of the agent you mean in ${project.name}.`
+      : `No agent "${ref}" in ${project.name}.`);
+  }
   return { project, agentId: agent.id, agentName: agent.name };
 }
 
@@ -480,7 +490,7 @@ const PLUGIN_SELECTIONS = {
     required: ['id', 'enabled', 'excludedConstituents'],
   },
 } as const;
-const PROJECT = { type: 'string', description: 'Project name or path, from list_projects.' } as const;
+const PROJECT = { type: 'string', description: 'Project name, id or path, from list_projects. Use the full path when more than one project matches.' } as const;
 const AGENT = { type: 'string', description: 'Agent id or name, from list_agents.' } as const;
 
 function pluginSelectionsArg(args: Record<string, unknown>, fallback?: ManagedPluginSelection[]): ManagedPluginSelection[] | undefined {
@@ -521,10 +531,10 @@ export function registerManagedTools(): void {
   tool('discover_agent_assets', [IMPORT_GRANTS[0], IMPORT_GRANTS[1]],
     'With includePlugins: true, also discover inert Claude Code, Antigravity native v1 and Clubhouse bundles across formats. source registered-project selects its registered project anchor and requires project read authority; agent is still the authorization context. No path arguments. Discover skill folders and local MCP definitions in a registered agent\'s effective-provider folder, without executing anything or changing files. Plain agents remain plain. Only this agent folder is inspected, not global/inherited configuration. Discovered does not mean configured, desired, running or provider-confirmed loaded. Use import_agent_asset to preview a complete bundle.',
     { project: PROJECT, agent: AGENT, includePlugins: { type: 'boolean', description: 'Include inert managed plugins. Defaults to false.' }, source: { type: 'string', enum: ['registered-project'] } }, ['project', 'agent'],
-    async (_c, args) => {
+    async (callerId, args) => {
       if (args.includePlugins !== undefined && typeof args.includePlugins !== 'boolean') throw new ArgError('includePlugins must be boolean.');
       if (args.source !== undefined && (args.source !== 'registered-project' || args.includePlugins !== true)) throw new ArgError('Registered-project discovery requires includePlugins: true.');
-      const t = await resolveAgent(args);
+      const t = await resolveAgent(callerId, args);
       const agent = await agentConfig.getDurableConfig(t.project.path, t.agentId);
       if (!agent?.worktreePath) throw new ArgError('This agent has no own source folder. Import accepts only a registered agent folder, never an arbitrary path.');
       const provider = await resolveOrchestrator(t.project.path, agent.orchestrator);
@@ -539,7 +549,7 @@ export function registerManagedTools(): void {
     async (callerId, args) => {
       if (args.includePlugins !== undefined && typeof args.includePlugins !== 'boolean') throw new ArgError('includePlugins must be boolean.');
       if (args.source !== undefined && (args.source !== 'registered-project' || args.includePlugins !== true)) throw new ArgError('Registered-project imports require includePlugins: true.');
-      const t = await resolveAgent(args);
+      const t = await resolveAgent(callerId, args);
       let projectChanged = false;
       const releaseProject = projectStore.onProjectsChanged(() => { projectChanged = true; });
       try {
@@ -562,7 +572,7 @@ export function registerManagedTools(): void {
           const stableArgs = { ...args, project: t.project.path, agent: t.agentId };
           const targets = await resolveArgTargets(callerId, IMPORT_GRANTS, stableArgs);
           await assertSnapshot();
-          const current = await resolveAgent(stableArgs);
+          const current = await resolveAgent(callerId, stableArgs);
           const currentAgent = await agentConfig.getDurableConfig(current.project.path, current.agentId);
           const currentProvider = await resolveOrchestrator(current.project.path, currentAgent?.orchestrator);
           return () => {
@@ -635,7 +645,7 @@ export function registerManagedTools(): void {
     { id: S, project: PROJECT, agent: AGENT, name: S }, ['id'],
     async (callerId, args) => {
       const id = requireString(args, 'id');
-      const target = args.agent !== undefined ? await resolveAgent(args) : null;
+      const target = args.agent !== undefined ? await resolveAgent(callerId, args) : null;
       const input = { id, ...(target && { agent: { projectPath: target.project.path, agentId: target.agentId } }), name: optionalString(args, 'name'), actor: ACTOR };
       return jsonResult(await asDispatcher(callerId, () => svc().forkPart(input)));
     });
@@ -668,16 +678,16 @@ export function registerManagedTools(): void {
   tool('get_agent_setup', { actions: ['agent.read'], target: 'agent_arg', from: { args: ['agent'], project: 'project' } },
     'Read what a managed agent is built from (block ids in order, skill ids, MCP ids, its template) and whether a running session is behind its setup.',
     { project: PROJECT, agent: AGENT }, ['project', 'agent'],
-    async (_c, args) => {
-      const t = await resolveAgent(args);
+    async (callerId, args) => {
+      const t = await resolveAgent(callerId, args);
       return jsonResult({ setup: await svc().getSetup(t.project.path, t.agentId), status: await statusFor(t.project.path, t.agentId), compatibility: (await activationFor(t.project.path, t.agentId)).compatibility });
     });
 
   tool('get_agent_activation', { actions: ['agent.read'], target: 'agent_arg', from: { args: ['agent'], project: 'project' } },
     'Check whether an agent\'s skills and MCP tools reached its running session. Configured references, desired revisions, recorded materialization, the running launch setup and provider-confirmed loading are separate. A part is confirmed only when the provider\'s own report for the current session names it (Claude chat: skills and MCP tools; Copilot chat: skills); anything else stays not_confirmed, never active. verification.status: verified, partial (some parts the provider never reports), not_confirmed, or blocked with a reason and recovery. waitSeconds (up to 45) re-reads while the provider report is still pending. File writes, session creation and MCP handshakes are never proof; runs no prompt or paid probe. Includes the latest restart receipt: a pending/failed restart is not success and must not be blindly retried.',
     { project: PROJECT, agent: AGENT, waitSeconds: { type: 'number', description: 'Wait up to this many seconds (max 45) for the provider to report the current session. Default 0.' } }, ['project', 'agent'],
-    async (_c, args) => {
-      const t = await resolveAgent(args);
+    async (callerId, args) => {
+      const t = await resolveAgent(callerId, args);
       const wait = args.waitSeconds ?? 0;
       if (typeof wait !== 'number' || !Number.isFinite(wait) || wait < 0) throw new ArgError('waitSeconds must be a number, 0 or more.');
       const deadline = Date.now() + Math.min(wait, ACTIVATION_WAIT_MAX_S) * 1000;
@@ -762,7 +772,7 @@ export function registerManagedTools(): void {
     'Switch a plain (unmanaged) agent to Clubhouse managed, keeping what it has: its instructions file becomes a block, and its own skill folders and MCP servers become custom parts for it alone. Its CLI, model, access, conversation and connections stay as they are. The first call previews the parts it would make and a confirm token; show that to the user and ask before calling again with the same arguments and confirm. A token is not user approval. Nothing on disk is deleted. The setup applies at its next start; restart_agent applies it to a running agent.',
     { project: PROJECT, agent: AGENT, confirm: S }, ['project', 'agent'],
     async (callerId, args) => {
-      const t = await resolveAgent(args);
+      const t = await resolveAgent(callerId, args);
       const preview = await previewConvert(t.project.path, t.agentId);
       const digest = digestOf('switch_agent_to_managed', t.project.path, t.agentId, preview);
       const given = optionalString(args, 'confirm');
@@ -780,8 +790,8 @@ export function registerManagedTools(): void {
   tool('preview_agent_setup', { actions: ['agent.read'], target: 'agent_arg', from: { args: ['agent'], project: 'project' } },
     'The exact result a managed agent gets at its next start: instruction text with each block\'s lines, skills and where they go, MCP servers, canonical plugin projection plan (including inert diagnostics), Antigravity 24,000-byte UTF-8 budget preview, and native executable-input preflight findings.',
     { project: PROJECT, agent: AGENT }, ['project', 'agent'],
-    async (_c, args) => {
-      const t = await resolveAgent(args);
+    async (callerId, args) => {
+      const t = await resolveAgent(callerId, args);
       const agent = await agentConfig.getDurableConfig(t.project.path, t.agentId);
       if (!agent?.managed) throw new ArgError(`${t.agentName} isn't Clubhouse managed.`);
       const provider = await resolveOrchestrator(t.project.path, agent.orchestrator).catch((): undefined => undefined);
@@ -1115,7 +1125,7 @@ export function registerManagedTools(): void {
       };
       let delegated = false;
       try {
-        const t = await resolveAgent(args);
+        const t = await resolveAgent(callerId, args);
         const refusal = checkSelfTarget('restart', callerId, t.agentId);
         if (refusal) throw new ArgError(refusal);
         const status = await statusFor(t.project.path, t.agentId);
@@ -1199,14 +1209,9 @@ export function registerManagedTools(): void {
       const worktree = requireString(args, 'worktree');
       if (!(WORKTREE_CHOICES as readonly string[]).includes(worktree)) throw new ArgError(`worktree must be one of ${WORKTREE_CHOICES.join(', ')}`);
       const force = optionalBoolean(args, 'force') === true;
-      const t = await resolveAgent(args);
+      const t = await resolveAgent(callerId, args);
       const refusal = checkSelfTarget('delete', callerId, t.agentId);
       if (refusal) throw new ArgError(refusal);
-      // Only an agent the grant check saw: it resolves the same arguments, and a name it couldn't place got no check.
-      const [checked] = [...(await resolveArgTargets(callerId, DELETE_GRANT, args)).values()];
-      if (!checked?.some((target) => !!target.projectPath && path.resolve(target.projectPath) === path.resolve(t.project.path))) {
-        throw new ArgError(`No agent "${requireString(args, 'agent')}" in ${t.project.name}.`);
-      }
       // Windows drop the deleted agent and disposed helpers on the agents.json change (syncDurableMembership).
       const result = await deleteAgent(t.project.path, t.agentId, {
         mode: worktree === 'keep' ? 'unregister' : 'force',

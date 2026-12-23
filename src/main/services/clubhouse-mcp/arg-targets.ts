@@ -80,6 +80,24 @@ export async function resolveGroupProjectArgs(callerId: string, grant: ToolGrant
   return { args: normalized, targets };
 }
 
+/**
+ * Every project a reference can mean: by path, then id, then name. The grant
+ * check takes the first; a tool that refuses more than one acts on the project
+ * that was checked. A full path names one project, whatever others are called.
+ */
+export function matchProjects<P extends Project>(projects: readonly P[], ref: string): P[] {
+  const wanted = ref.trim();
+  if (!wanted) return [];
+  const lower = wanted.toLowerCase();
+  const byPath = projects.filter((p) => samePath(p.path, wanted));
+  if (byPath.length > 0 && path.isAbsolute(wanted)) return byPath.slice(0, 1);
+  return [...new Set([
+    ...byPath,
+    ...projects.filter((p) => p.id === wanted),
+    ...projects.filter((p) => (p.displayName || p.name).toLowerCase() === lower || p.name.toLowerCase() === lower),
+  ])];
+}
+
 /** Per-call lookups, so a call reads each project's agents once. */
 class Lookup {
   private projects: Promise<Project[]> | null = null;
@@ -118,12 +136,7 @@ class Lookup {
 
   /** A project by path, id or name. */
   async project(ref: string): Promise<Project | null> {
-    const projects = await this.allProjects();
-    const lower = ref.toLowerCase();
-    return projects.find((p) => samePath(p.path, ref))
-      ?? projects.find((p) => p.id === ref)
-      ?? projects.find((p) => (p.displayName || p.name).toLowerCase() === lower || p.name.toLowerCase() === lower)
-      ?? null;
+    return matchProjects(await this.allProjects(), ref)[0] ?? null;
   }
 
   /**

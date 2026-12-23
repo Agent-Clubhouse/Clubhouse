@@ -1824,6 +1824,91 @@ describe('setup authorization pins its scoped target through the write (#3467)',
 });
 
 
+describe('the project and agent a call names are the ones its permission was checked on', () => {
+  const plain = (id: string, name = id): DurableAgentConfig => ({ id, name, color: 'indigo', createdAt: '', worktreePath: `/w/${id}`, managed: { version: 1, blocks: [], skills: [], mcps: [] } });
+  const byProject = new Map<string, DurableAgentConfig[]>();
+
+  function registry(projects: Array<{ id: string; name: string; path: string; displayName?: string }>, agents: Record<string, DurableAgentConfig[]>): void {
+    byProject.clear();
+    for (const [project, list] of Object.entries(agents)) byProject.set(project, list);
+    for (const a of Object.values(agents).flat()) state.agents.set(a.id, a);
+    vi.spyOn(setupProjects, 'peekProjects').mockResolvedValue(projects as Awaited<ReturnType<typeof setupProjects.peekProjects>>);
+    const read = async (project: string) => byProject.get(project) ?? [];
+    vi.spyOn(setupAgentConfig, 'peekDurableConfigs').mockImplementation(read);
+    vi.spyOn(setupAgentConfig, 'listDurable').mockImplementation(read);
+  }
+
+  beforeEach(() => {
+    _resetGrantRequestsForTesting();
+    agentRegistry.register('dispatcher', { projectPath: '/dispatcher-home', orchestrator: 'claude-code', runtime: 'chat' });
+    grantMock.granted = true;
+  });
+  afterEach(() => agentRegistry.untrack('dispatcher'));
+
+  const twins = () => registry(
+    [{ id: 'alpha', name: 'First', path: '/first' }, { id: 'p2', name: 'alpha', path: '/second' }],
+    { '/first': [plain('one', 'Lead')], '/second': [plain('two', 'Lead')] },
+  );
+
+  it('refuses a reference that is one project\'s id and another\'s name, and says what to use', async () => {
+    twins();
+    for (const [name, args] of [
+      ['delete_agent', { project: 'alpha', agent: 'Lead', worktree: 'delete' }],
+      ['restart_agent', { project: 'alpha', agent: 'Lead' }],
+      ['get_agent_setup', { project: 'alpha', agent: 'Lead' }],
+      ['set_agent_setup', { project: 'alpha', agent: 'Lead', blocks: [], skills: [], mcps: [] }],
+      ['create_managed_agent', { project: 'alpha', name: 'new' }],
+    ] as const) {
+      const r = await call(name, args);
+      expect(r.isError, name).toBe(true);
+      expect(r.content[0].text, name).toMatch(/More than one project matches "alpha".*full path/);
+    }
+    expect(deleteAgent).not.toHaveBeenCalled();
+    expect(restartManagedAgent).not.toHaveBeenCalled();
+    expect([...state.agents.keys()]).toEqual(['one', 'two']);
+  });
+
+  it('refuses a name two projects share', async () => {
+    registry([{ id: 'p1', name: 'Same', path: '/first' }, { id: 'p2', name: 'Other', displayName: 'same', path: '/second' }],
+      { '/first': [plain('one', 'Lead')], '/second': [plain('two', 'Lead')] });
+    expect((await call('delete_agent', { project: 'Same', agent: 'Lead', worktree: 'delete' })).content[0].text).toMatch(/More than one project matches "Same"/);
+    expect(deleteAgent).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['full path', '/second', '/second', 'two'],
+    ['id', 'p2', '/second', 'two'],
+    ['name', 'first', '/first', 'one'],
+  ])('acts on the one project a %s names', async (_kind, project, projectPath, agentId) => {
+    twins();
+    const r = await call('delete_agent', { project, agent: 'Lead', worktree: 'delete' });
+    expect(r.isError, r.content[0].text).toBeFalsy();
+    expect(deleteAgent).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(deleteAgent).mock.calls[0].slice(0, 2)).toEqual([projectPath, agentId]);
+  });
+
+  it('takes a full path as that project, even when another project is called the same', async () => {
+    registry([{ id: 'p1', name: '/second', path: '/first' }, { id: 'p2', name: 'Second', path: '/second' }],
+      { '/first': [plain('one', 'Lead')], '/second': [plain('two', 'Lead')] });
+    await call('delete_agent', { project: '/second', agent: 'Lead', worktree: 'delete' });
+    expect(vi.mocked(deleteAgent).mock.calls[0].slice(0, 2)).toEqual(['/second', 'two']);
+  });
+
+  it('refuses an agent named like the id of an agent in another project, and takes its own id', async () => {
+    registry([{ id: 'p1', name: 'First', path: '/first' }, { id: 'p2', name: 'Second', path: '/second' }],
+      { '/first': [plain('one', 'two')], '/second': [plain('two', 'Lead')] });
+    const r = await call('delete_agent', { project: 'First', agent: 'two', worktree: 'delete' });
+    expect(r.isError).toBe(true);
+    expect(r.content[0].text).toMatch(/"two" is also the id of another agent.*id of the agent you mean in First/);
+    expect((await call('restart_agent', { project: 'First', agent: 'two' })).isError).toBe(true);
+    expect(deleteAgent).not.toHaveBeenCalled();
+    expect(restartManagedAgent).not.toHaveBeenCalled();
+    expect((await call('delete_agent', { project: 'First', agent: 'one', worktree: 'delete' })).isError).toBeFalsy();
+    expect(vi.mocked(deleteAgent).mock.calls[0].slice(0, 2)).toEqual(['/first', 'one']);
+  });
+});
+
+
 describe('template pushes respect per-consumer configuration approval (#3480)', () => {
   async function fixture(settings: Record<string, unknown> = {}) {
     const made = await call('save_agent_template', { name: `Push boundary ${path.basename(state.base)}`, blocks: [], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID], settings });
