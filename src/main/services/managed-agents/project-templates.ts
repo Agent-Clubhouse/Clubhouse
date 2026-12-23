@@ -261,11 +261,6 @@ async function inventoryOf(service: ProjectTemplatesService, project: ProjectRef
   };
 }
 
-/** What a project's repository offers as templates now. Reads only. */
-export async function projectTemplatesInventory(service: ProjectTemplatesService, projectPath: string): Promise<ProjectTemplatesInventory> {
-  return (await inventoryOf(service, await registeredProject(projectPath))).inventory;
-}
-
 /** Every registered project that offers templates, or has templates added from it. Reads only. */
 export async function allProjectTemplates(service: ProjectTemplatesService): Promise<ProjectTemplatesInventory[]> {
   const out: ProjectTemplatesInventory[] = [];
