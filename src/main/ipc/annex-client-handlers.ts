@@ -551,15 +551,6 @@ export function registerAnnexClientHandlers(): void {
       return annexClient.requestProjectReset(satelliteId, projectId, confirmName);
     });
 
-  person.projects(IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE_REVIEW,
-    [host, stringArg({ maxLength: 200 }), stringArg({ maxLength: 200 }), stringArg({ maxLength: 4096 })],
-    annexClient.requestProjectImportRetireReview);
-
-  person.projects(IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE, [host, stringArg({ maxLength: 200 })], (satelliteId, reviewId) => {
-    if (!reviewId) throw new Error('project_import_retire_review_id_required');
-    return annexClient.requestProjectImportRetire(satelliteId, reviewId);
-  });
-
   handle(IPC.ANNEX_CLIENT.AGENT_REORDER,
     [host, stringArg(), arrayArg(stringArg())],
     (satelliteId, projectId, orderedIds) => requestRemoteReorder(satelliteId, projectId, orderedIds, annexClient.sendToSatellite));

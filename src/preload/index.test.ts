@@ -497,12 +497,6 @@ describe('preload IPC bridge', () => {
 
       await api.annexClient.projectReset('sat-1', 'p1', 'Alpha');
       expect(invoke).toHaveBeenLastCalledWith('annex-client:project-reset', 'sat-1', 'p1', 'Alpha');
-
-      await api.annexClient.projectImportRetireReview('sat-1', 'dispatcher', 'imp-1', '/projects/repo');
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:project-import-retire-review', 'sat-1', 'dispatcher', 'imp-1', '/projects/repo');
-
-      await api.annexClient.projectImportRetire('sat-1', 'rev-1');
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:project-import-retire', 'sat-1', 'rev-1');
     });
 
     it('invokes exact-plan human hook governance and the paired-host proxy', async () => {

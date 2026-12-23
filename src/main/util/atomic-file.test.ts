@@ -3,7 +3,6 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { removeTestTempDirSync } from '../../../test/temp-dir';
-import { retirementFileWitness } from '../services/project-import/retirement-witness';
 import { replaceFile, _setRenameSleepForTesting, RENAME_RETRY_DELAYS_MS, type ReplaceFileOptions, type CommitPrecondition } from './atomic-file';
 
 let directory: string;
@@ -57,14 +56,14 @@ describe('durable replacement (#4401)', () => {
     fs.writeFileSync(file, 'original');
     const events: string[] = [];
     observeHandles(events);
-    let witness: ReturnType<typeof retirementFileWitness> | undefined;
+    let candidate = '';
     const staged = vi.fn((temp: string) => {
       expect(events).toEqual(['synced', 'closed']);
-      witness = retirementFileWitness(temp, 1024);
-      expect(witness.bytes.toString()).toBe('replacement');
+      candidate = temp;
+      expect(fs.readFileSync(candidate, 'utf8')).toBe('replacement');
       events.push('staged');
     });
-    const check = vi.fn(() => { witness?.check(); });
+    const check = vi.fn(() => { if (candidate && fs.readFileSync(candidate, 'utf8') !== 'replacement') throw new Error('storage changed'); });
     const precondition: CommitPrecondition = { prepare: async () => {}, staged, check };
     const rename = fs.promises.rename;
     let attempts = 0;

@@ -146,8 +146,6 @@ export const IPC = {
     CHANGED: 'project:changed',
     IMPORT_LIST: 'project:import-list',
     IMPORT_CANCEL: 'project:import-cancel',
-    IMPORT_RETIRE_REVIEW: 'project:import-retire-review',
-    IMPORT_RETIRE: 'project:import-retire',
     /** Main → renderer: a repository import here may read differently, a burst at a time (#5470). */
     IMPORTS_CHANGED: 'project:imports-changed',
     LINKS_HYDRATE: 'project:links-hydrate',
@@ -721,8 +719,6 @@ export const IPC = {
     PROJECT_WRITE_MCP_CATALOG: 'annex-client:project-write-mcp-catalog',
     PROJECT_WRITE_DEFAULT_MCPS: 'annex-client:project-write-default-mcps',
     PROJECT_RESET: 'annex-client:project-reset',
-    PROJECT_IMPORT_RETIRE_REVIEW: 'annex-client:project-import-retire-review',
-    PROJECT_IMPORT_RETIRE: 'annex-client:project-import-retire',
   },
   GROUP_PROJECT: {
     CREATE: 'group-project:create',

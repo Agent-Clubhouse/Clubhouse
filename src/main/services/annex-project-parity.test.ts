@@ -54,41 +54,6 @@ function makeDeps(overrides: Partial<AnnexProjectParityDeps> = {}): AnnexProject
     resetProject: vi.fn(async (_projectPath, precondition) => {
       precondition?.();
     }),
-    reviewImportRetirement: vi.fn(async (agentId, importId, destination) => ({
-      ok: true as const,
-      value: {
-        id: 'review-tok-1',
-        importId,
-        agentId,
-        destination,
-        directoryIdentity: '1:55',
-        outcome: { phase: 'failed' as const, failedAt: 'initializing' as const, reason: 'history_unavailable' },
-      },
-    })),
-    retireImport: vi.fn(async (reviewId, hooks) => {
-      hooks?.precondition?.();
-      hooks?.onCommitted?.();
-      return {
-        ok: true as const,
-        value: {
-          id: 'imp-1',
-          plan: {
-            id: 'plan-1', agentId: 'dispatcher', url: 'https://github.com/org/repo.git',
-            destination: '/projects/repo', parent: '/projects', parentIdentity: '1:2',
-            branch: 'main', defaultBranch: 'main', commit: 'a'.repeat(40), headCommit: 'a'.repeat(40),
-            createdAt: 0, expiresAt: 1000, effects: [],
-          },
-          phase: 'failed' as const, updatedAt: 10, cloneCompleted: false,
-          agentCreated: false as const, agentStarted: false as const,
-          recovery: 'Import claim retired.',
-          retirement: {
-            id: reviewId, importId: 'imp-1', agentId: 'dispatcher', destination: '/projects/repo',
-            outcome: { phase: 'failed' as const, failedAt: 'initializing' as const, reason: 'history_unavailable' },
-            reviewedAt: 10, phase: 'completed' as const,
-          },
-        },
-      };
-    }),
     broadcastSnapshotRefresh: vi.fn(),
     ...overrides,
   };
@@ -724,67 +689,18 @@ describe('annex-project-parity host handlers (#4675)', () => {
     );
   });
 
-  it('reviews and confirms pre-clone import retirement with commit-time revocation handling', async () => {
+  it('refuses to retire a stopped import, which a v0.43.0 desktop can still ask for', async () => {
     const deps = makeDeps();
     const host = createAnnexProjectParityHost(deps);
-
-    const reviewRes = await host.reviewImportRetirement(
-      { agentId: 'dispatcher', importId: 'imp-1', destination: '/projects/repo' },
-      () => true,
-    );
-    expect(reviewRes.status).toBe(200);
-    expect(reviewRes.body).toMatchObject({ ok: true, value: { id: 'review-tok-1', importId: 'imp-1' } });
-
-    const retireRes = await host.retireImport({ reviewId: 'review-tok-1' }, () => true);
-    expect(retireRes.status).toBe(200);
-    expect(retireRes.committed).toBe(true);
-    expect(retireRes.body).toMatchObject({ ok: true, value: { id: 'imp-1', retirement: { id: 'review-tok-1', phase: 'completed' } } });
-    expect(deps.broadcastSnapshotRefresh).toHaveBeenCalledTimes(1);
-
-    // Strict keys on review and retire.
-    expect(await host.reviewImportRetirement({ agentId: 'a', importId: 'i', destination: '/p', extra: 1 }, () => true)).toEqual({
-      status: 400,
-      body: { error: 'invalid_body' },
-    });
-    expect(await host.retireImport({ reviewId: '' }, () => true)).toEqual({
-      status: 400,
-      body: { error: 'invalid_body' },
-    });
-
-    // Pre-commit revocation returns 403; post-commit returns 409 committed.
-    let preAllowed = true;
-    const preDeps = makeDeps({
-      retireImport: vi.fn(async (_id, hooks) => {
-        preAllowed = false;
-        try {
-          hooks?.precondition?.();
-        } catch {
-          return { ok: false as const, reason: 'authorization_revoked', message: 'Revoked' };
-        }
-        return { ok: false as const, reason: 'unexpected', message: 'unexpected' };
-      }),
-    });
-    expect(await createAnnexProjectParityHost(preDeps).retireImport({ reviewId: 'review-tok-1' }, () => preAllowed)).toEqual({
-      status: 403,
-      body: { error: 'authorization_revoked' },
-    });
-    expect(preDeps.broadcastSnapshotRefresh).not.toHaveBeenCalled();
-
-    let postAllowed = true;
-    const postDeps = makeDeps({
-      retireImport: vi.fn(async (reviewId, hooks) => {
-        hooks?.precondition?.();
-        hooks?.onCommitted?.();
-        postAllowed = false;
-        return deps.retireImport(reviewId);
-      }),
-    });
-    expect(await createAnnexProjectParityHost(postDeps).retireImport({ reviewId: 'review-tok-1' }, () => postAllowed)).toEqual({
-      status: 409,
-      body: { error: 'authorization_revoked_after_commit', committed: true },
-      committed: true,
-    });
-    expect(postDeps.broadcastSnapshotRefresh).toHaveBeenCalledTimes(1);
+    for (const reply of [
+      await host.reviewImportRetirement({ agentId: 'dispatcher', importId: 'imp-1', destination: '/projects/repo' }, () => true),
+      await host.retireImport({ reviewId: 'review-1' }, () => true),
+    ]) {
+      // The shape that desktop reads: it shows the message.
+      expect(reply).toEqual({ status: 200, body: { ok: false, reason: 'not_supported', message: expect.stringContaining('no longer') } });
+    }
+    expect(await host.retireImport({ reviewId: 'review-1' }, () => false)).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+    expect(deps.broadcastSnapshotRefresh).not.toHaveBeenCalled();
   });
 });
 
@@ -806,7 +722,6 @@ describe('annex-project-parity: every route', () => {
   const READS: Route[] = [
     ...PROJECT_READS,
     ['readRepoKeys', ['listProjects', 'repoKeysFor'], (h, ok) => h.readRepoKeys(ok)],
-    ['reviewImportRetirement', ['reviewImportRetirement'], (h, ok) => h.reviewImportRetirement({ agentId: 'a', importId: 'i', destination: '/d' }, ok)],
   ];
   /** The last thing each one asks is the change. */
   const PROJECT_CHANGES: Route[] = [
@@ -821,7 +736,6 @@ describe('annex-project-parity: every route', () => {
     ['reorderProjects', ['reorderProjects'], (h, ok) => h.reorderProjects({ orderedIds: ['proj_b', 'proj_a'] }, ok)],
     ['applyProjectState', ['isProjectStateReady', 'applyProjectStateChange'], (h, ok) => h.applyProjectState({ op: { type: 'setIdleDays', days: 7 } }, ok)],
     ['applyProjectLinks', ['applyProjectLinks'], (h, ok) => h.applyProjectLinks({ op: { type: 'link', a: 'proj_a', b: 'proj_b' } }, ok)],
-    ['retireImport', ['retireImport'], (h, ok) => h.retireImport({ reviewId: 'review-1' }, ok)],
   ];
   const ASIDE = new Set(['broadcastSnapshotRefresh', 'getProjectState']);
 
@@ -897,8 +811,6 @@ describe('annex-project-parity: every route', () => {
     }
     for (const mcpIds of [undefined, [''], [1], 'm', Array(300).fill('x'.repeat(1000))]) expect(await host.writeDefaultMcps('proj_a', { mcpIds }, yes)).toEqual(refused(400, 'invalid_body'));
     for (const confirmName of [undefined, '', 5, 'a\0', 'x'.repeat(257)]) expect(await host.resetProject('proj_a', { confirmName }, yes)).toEqual(refused(400, 'invalid_body'));
-    for (const reviewId of [undefined, '', 5, 'x'.repeat(201)]) expect(await host.retireImport({ reviewId }, yes)).toEqual(refused(400, 'invalid_body'));
-    expect(await host.reviewImportRetirement({ agentId: 'a', importId: 'i', destination: 'x'.repeat(4097) }, yes)).toEqual(refused(400, 'invalid_body'));
     expect(await host.reorderProjects({ orderedIds: Array(1001).fill('proj_a') }, yes)).toEqual(refused(400, 'invalid_body'));
     for (const op of [null, 'forget', {}, { type: 'constructor' }, { type: 'setIdleDays', days: 7, projectId: 'proj_a' }, { type: 'setIdleDays', days: 'x' }, { type: 'forget', projectIds: Array(1001).fill('proj_a') }]) {
       expect(await host.applyProjectState({ op }, yes)).toEqual(refused(400, 'invalid_body'));
@@ -1017,17 +929,6 @@ describe('annex-project-parity: every route', () => {
   it('answers with the names of the wrapper\'s variables in order', async () => {
     const { body } = await createAnnexProjectParityHost(makeDeps()).writeLaunchWrapper('proj_a', { wrapper: { ...WRAPPER, env: { B: 'secret', A: 'secret' } } }, yes);
     expect(body).toEqual({ ok: true, configured: true, binary: 'run', separator: '--', envNames: ['A', 'B'], hasEnv: true });
-  });
-
-  it('refuses an import answer too large to send, and stops a retirement whose access has ended', async () => {
-    const large = { ok: false as const, reason: 'x'.repeat(140_000), message: '' };
-    const host = createAnnexProjectParityHost(makeDeps({ reviewImportRetirement: vi.fn(async () => large) as never }));
-    expect(await host.reviewImportRetirement({ agentId: 'a', importId: 'i', destination: '/d' }, yes)).toEqual(refused(500, 'response_too_large'));
-    let still = true;
-    const retired = vi.fn();
-    const leaving = createAnnexProjectParityHost(makeDeps({ retireImport: vi.fn(async (_id, hooks) => { still = false; hooks?.precondition?.(); retired(); return large; }) as never }));
-    expect(await leaving.retireImport({ reviewId: 'review-1' }, () => still)).toEqual(REVOKED);
-    expect(retired).not.toHaveBeenCalled();
   });
 
   it('leaves names that are traps out of the repository keys', async () => {

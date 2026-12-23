@@ -117,22 +117,18 @@ describe('remote parity inventory ratchet', () => {
     const remaining = Object.values(REMOTE_PARITY_INVENTORY).filter(row => row.kind === 'legacy-unclassified').length;
     expect(remaining).toBeLessThanOrEqual(baseline.unclassified.length);
   });
-  it('backs all 7 #4675 project write channels with registered routes and zero remaining unclassified project:* channels', () => {
+  it('backs all 5 #4675 project write channels with registered routes and zero remaining unclassified project:* channels', () => {
     const expected: ReadonlyArray<[string, string, string]> = [
       [IPC.PROJECT.WRITE_LAUNCH_WRAPPER, 'POST', '/api/v1/projects/project/launch-wrapper'],
       [IPC.PROJECT.WRITE_MCP_CATALOG, 'POST', '/api/v1/projects/project/mcp-catalog'],
       [IPC.PROJECT.WRITE_DEFAULT_MCPS, 'POST', '/api/v1/projects/project/default-mcps'],
       [IPC.PROJECT.LINKS_APPLY, 'POST', '/api/v1/projects/links'],
       [IPC.PROJECT.RESET_PROJECT, 'POST', '/api/v1/projects/project/reset'],
-      [IPC.PROJECT.IMPORT_RETIRE_REVIEW, 'POST', '/api/v1/projects/imports/retire-review'],
-      [IPC.PROJECT.IMPORT_RETIRE, 'POST', '/api/v1/projects/imports/retire'],
       [IPC.ANNEX_CLIENT.PROJECT_CLUBHOUSE_FILES, 'GET', '/api/v1/projects/project/clubhouse-files'],
       [IPC.ANNEX_CLIENT.PROJECT_WRITE_LAUNCH_WRAPPER, 'POST', '/api/v1/projects/project/launch-wrapper'],
       [IPC.ANNEX_CLIENT.PROJECT_WRITE_MCP_CATALOG, 'POST', '/api/v1/projects/project/mcp-catalog'],
       [IPC.ANNEX_CLIENT.PROJECT_WRITE_DEFAULT_MCPS, 'POST', '/api/v1/projects/project/default-mcps'],
       [IPC.ANNEX_CLIENT.PROJECT_RESET, 'POST', '/api/v1/projects/project/reset'],
-      [IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE_REVIEW, 'POST', '/api/v1/projects/imports/retire-review'],
-      [IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE, 'POST', '/api/v1/projects/imports/retire'],
     ];
     for (const [channel, method, routePath] of expected) {
       expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });

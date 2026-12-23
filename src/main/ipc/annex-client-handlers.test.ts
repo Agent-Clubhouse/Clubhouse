@@ -97,8 +97,6 @@ vi.mock('../services/annex-client', () => ({
   requestProjectWriteMcpCatalog: vi.fn(async () => ({ count: 0 })),
   requestProjectWriteDefaultMcps: vi.fn(async () => []),
   requestProjectReset: vi.fn(async () => true),
-  requestProjectImportRetireReview: vi.fn(async () => ({ ok: true, value: { id: 'rev-1' } })),
-  requestProjectImportRetire: vi.fn(async () => ({ ok: true, value: { id: 'imp-1' } })),
   requestManagedSkills: vi.fn(async () => ({})), reviewManagedSkills: vi.fn(async () => ({})), submitManagedSkills: vi.fn(async () => ({})), requestManagedSkillsOutcome: vi.fn(async () => ({})),
   requestManagedMcps: vi.fn(async () => ({})), reviewManagedMcps: vi.fn(async () => ({})), submitManagedMcps: vi.fn(async () => ({})), requestManagedMcpsOutcome: vi.fn(async () => ({})),
   requestManagedParts: vi.fn(async () => ({})), reviewManagedParts: vi.fn(async () => ({})), submitManagedParts: vi.fn(async () => ({})), requestManagedPartsOutcome: vi.fn(async () => ({})),
@@ -1708,18 +1706,6 @@ describe('annex-client-handlers', () => {
     expect(() => handlers.get(IPC.ANNEX_CLIENT.PROJECT_RESET)!(event, 'host', 'p1', ''))
       .toThrow('arg3 must be at least 1 character');
     await expect(async () => handlers.get(IPC.ANNEX_CLIENT.PROJECT_RESET)!(subFrameEvent, 'host', 'p1', 'Alpha'))
-      .rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
-
-    await handlers.get(IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE_REVIEW)!(event, 'host', 'dispatcher', 'imp-1', '/p');
-    expect(annexClient.requestProjectImportRetireReview).toHaveBeenCalledExactlyOnceWith('host', 'dispatcher', 'imp-1', '/p');
-    await expect(async () => handlers.get(IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE_REVIEW)!(subFrameEvent, 'host', 'dispatcher', 'imp-1', '/p'))
-      .rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
-
-    await handlers.get(IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE)!(event, 'host', 'rev-1');
-    expect(annexClient.requestProjectImportRetire).toHaveBeenCalledExactlyOnceWith('host', 'rev-1');
-    expect(() => handlers.get(IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE)!(event, 'host', ''))
-      .toThrow('arg2 must be at least 1 character');
-    await expect(async () => handlers.get(IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE)!(subFrameEvent, 'host', 'rev-1'))
       .rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
 
     vi.mocked(BrowserWindow.fromWebContents).mockReturnValueOnce(null);

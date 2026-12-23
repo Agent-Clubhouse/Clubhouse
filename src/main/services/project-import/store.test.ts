@@ -4,7 +4,7 @@ import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
-import { compactRetiredReceipts, decodeImportState, encodeImportState, ImportStore, IMPORT_HISTORY_MAX, IMPORT_STATE_MAX_BYTES } from './store';
+import { decodeImportState, dropStoppedAttempts, encodeImportState, ImportStore, IMPORT_HISTORY_MAX, IMPORT_STATE_MAX_BYTES, STOPPED_ATTEMPT_KEPT_MS } from './store';
 import { IMPORT_EFFECTS, type ImportPlan, type ImportReceipt, type ImportState } from './types';
 import { appLog } from '../log-service';
 import { onImportsChanged, resetImportsChangeSignalForTests } from './change-signal';
@@ -159,7 +159,7 @@ describe('bounded fail-closed import lifecycle history', () => {
   });
 
   describe('finished imports are history, not capacity (#4523)', () => {
-    function receipt(kind: 'completed' | 'failed' | 'retired' | 'retired-with-project' | 'running', updatedAt = 1): ImportReceipt {
+    function receipt(kind: 'completed' | 'failed' | 'retired' | 'running', updatedAt = 1): ImportReceipt {
       const p = plan();
       p.parent = path.resolve('/', 'work', `parent-${randomUUID()}`);
       p.destination = path.join(p.parent, 'repo');
@@ -171,7 +171,6 @@ describe('bounded fail-closed import lifecycle history', () => {
       if (kind === 'failed') return failed;
       return { ...failed, retirement: {
         id: randomUUID(), importId: id, agentId: p.agentId, destination: p.destination,
-        ...(kind === 'retired-with-project' && { project: { id: 'proj_independent', path: p.destination } }),
         outcome: { phase: 'failed', reason: 'git_failed', failedAt: 'reserved' }, reviewedAt: 1, phase: 'completed',
       } };
     }
@@ -184,34 +183,53 @@ describe('bounded fail-closed import lifecycle history', () => {
       expect(() => decodeImportState(JSON.stringify(running))).toThrow(/unsupported schema/);
     });
 
-    it('makes room near the byte cap by removing the oldest completed retirements only', () => {
+    const none = () => false;
+
+    it('makes room near the byte cap by removing the oldest stopped attempts only', () => {
       const completed = receipt('completed', 0);
-      const failed = receipt('failed', 0);
-      const adopted = receipt('retired-with-project', 0);
-      const retired = Array.from({ length: 80 }, (_, i) => receipt('retired', i + 1));
-      const s = state([completed, ...retired, failed, adopted]);
+      const downloading: ImportReceipt = { ...receipt('failed', 0), failedAt: 'fetching' };
+      const interrupted: ImportReceipt = { ...receipt('running', 0), phase: 'registering' };
+      const stopped = Array.from({ length: 80 }, (_, i) => receipt(i % 2 ? 'retired' : 'failed', i + 1));
+      const s = state([completed, ...stopped, downloading, interrupted]);
       for (const r of s.receipts) s.plans.push(structuredClone(r.plan));
       expect(Buffer.byteLength(`${JSON.stringify(s, null, 2)}\n`)).toBeGreaterThan(IMPORT_STATE_MAX_BYTES);
-      compactRetiredReceipts(s);
+      dropStoppedAttempts(s, 100, none);
       expect(() => encodeImportState(s)).not.toThrow();
-      // Kept: everything that isn't a completed retirement, and the newest retirements.
-      expect(s.receipts).toEqual(expect.arrayContaining([completed, failed, adopted]));
-      const kept = s.receipts.filter((r) => retired.includes(r));
+      // Kept: everything that got as far as a download, and the newest stopped attempts.
+      expect(s.receipts).toEqual(expect.arrayContaining([completed, downloading, interrupted]));
+      const kept = s.receipts.filter((r) => stopped.includes(r));
       expect(kept.length).toBeGreaterThan(0);
-      expect(kept.length).toBeLessThan(retired.length);
-      expect(kept).toEqual(retired.slice(retired.length - kept.length));
+      expect(kept.length).toBeLessThan(stopped.length);
+      expect(kept).toEqual(stopped.slice(stopped.length - kept.length));
       // A removed receipt's plan goes with it.
       expect(s.plans.map((p) => p.id).sort()).toEqual(s.receipts.map((r) => r.plan.id).sort());
     });
 
-    it('removes nothing below the byte cap, and nothing else when no retirement is left', () => {
-      const small = state([receipt('retired'), receipt('completed')]);
-      const before = structuredClone(small);
-      compactRetiredReceipts(small);
-      expect(small).toEqual(before);
+    it('below the byte cap removes only stopped attempts older than a week', () => {
+      const now = STOPPED_ATTEMPT_KEPT_MS + 10;
+      const old = [receipt('failed', 10), receipt('retired', 9),
+        { ...receipt('failed', 1), phase: 'cancelled' as const, reason: 'cancelled' },
+        // The app stopped before these could say how they ended.
+        { ...receipt('running', 1), phase: 'reserved' as const }, { ...receipt('running', 1), phase: 'initializing' as const }];
+      const kept = [receipt('failed', 11), receipt('completed', 1), receipt('running', 1),
+        { ...receipt('failed', 1), failedAt: 'fetching' as const }, { ...receipt('failed', 1), projectId: 'proj_1' }, { ...receipt('failed', 1), cloneCompleted: true },
+        { ...receipt('failed', 1), agentCreation: { key: 'a'.repeat(64), requestId: randomUUID(), phase: 'reserved' as const } }];
+      const s = state([...old, ...kept]);
+      dropStoppedAttempts(s, now, none);
+      expect(s.receipts).toEqual(kept);
+    });
+
+    it('never removes the import that is running', () => {
+      const running = { ...receipt('running', 1), phase: 'reserved' as const };
+      const s = state([running]);
+      dropStoppedAttempts(s, STOPPED_ATTEMPT_KEPT_MS * 2, (id) => id === running.id);
+      expect(s.receipts).toEqual([running]);
+    });
+
+    it('removes nothing else when no stopped attempt is left', () => {
       const full = state(Array.from({ length: 120 }, () => receipt('completed')));
       const count = full.receipts.length;
-      compactRetiredReceipts(full);
+      dropStoppedAttempts(full, 1, none);
       expect(full.receipts).toHaveLength(count);
       expect(() => encodeImportState(full)).toThrow(/byte limit/);
     });

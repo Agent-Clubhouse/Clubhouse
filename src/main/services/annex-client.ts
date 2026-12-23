@@ -3753,7 +3753,6 @@ export const {
 } = agentParityCalls(satelliteHttpsRequest);
 export const {
   requestProjectClubhouseFiles, requestProjectWriteLaunchWrapper, requestProjectWriteMcpCatalog, requestProjectWriteDefaultMcps, requestProjectReset,
-  requestProjectImportRetireReview, requestProjectImportRetire,
 } = projectParityCalls(satelliteHttpsRequest);
 export const {
   requestAppLoggingSettings, requestSaveAppLoggingSettings, requestAppLoggingNamespaces, requestAppTheme, requestSaveAppTheme,
