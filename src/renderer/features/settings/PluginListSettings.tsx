@@ -5,6 +5,7 @@ import { useProjectStore } from '../../stores/projectStore';
 import { usePluginUpdateStore } from '../../stores/pluginUpdateStore';
 import { activatePlugin, deactivatePlugin, refreshCommunityPlugins } from '../../plugins/plugin-loader';
 import { CANVAS_SUB_PLUGIN_IDS } from '../../plugins/builtin';
+import type { ProjectPluginInjections } from '../../../shared/types';
 import type { PluginRegistryEntry } from '../../../shared/plugin-types';
 import type { CustomMarketplace } from '../../../shared/marketplace-types';
 import { PluginMarketplaceDialog } from './PluginMarketplaceDialog';
@@ -166,17 +167,7 @@ function CloseIcon() {
   );
 }
 
-/** What a plugin has injected into a specific project. */
-interface ProjectInjections {
-  skills: string[];
-  agentTemplates: string[];
-  hasInstructions: boolean;
-  permissionAllowCount: number;
-  permissionDenyCount: number;
-  mcpServerNames: string[];
-}
-
-function hasAnyInjections(inj: ProjectInjections): boolean {
+function hasAnyInjections(inj: ProjectPluginInjections): boolean {
   return (
     inj.skills.length > 0 ||
     inj.agentTemplates.length > 0 ||
@@ -284,7 +275,7 @@ function PluginInjectionsPanel({
   pluginId: string;
   projectPath: string;
 }) {
-  const [injections, setInjections] = useState<ProjectInjections | null>(null);
+  const [injections, setInjections] = useState<ProjectPluginInjections | null>(null);
   const [cleaning, setCleaning] = useState(false);
   const [cleanError, setCleanError] = useState<string | null>(null);
 

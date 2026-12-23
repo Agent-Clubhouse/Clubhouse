@@ -927,15 +927,7 @@ export interface FilesAPI {
   /**
    * Search for text across all files in the project directory.
    */
-  search(query: string, options?: {
-    caseSensitive?: boolean;
-    wholeWord?: boolean;
-    regex?: boolean;
-    includeGlobs?: string[];
-    excludeGlobs?: string[];
-    maxResults?: number;
-    contextLines?: number;
-  }): Promise<import('./types').FileSearchResult>;
+  search(query: string, options?: import('./types').FileSearchOptions): Promise<import('./types').FileSearchResult>;
 }
 
 // ── Workspace API (v0.7+) ─────────────────────────────────────────────

@@ -1,5 +1,5 @@
 import type { NotificationSettings } from './types';
-import { isRecord } from './records';
+import { isRecord, onlyKeys } from './records';
 
 export const NOTIFICATION_SETTINGS_FILENAME = 'notification-settings.json';
 export const NOTIFICATION_SETTINGS_DEFAULTS: Readonly<NotificationSettings> = Object.freeze({
@@ -12,7 +12,6 @@ export type NotificationSettingValue = { stored: boolean | null; effective: bool
 export type RemoteNotificationSnapshot =
   | { version: 1; state: 'available'; primary: 'missing' | 'present'; fields: Record<keyof NotificationSettings, NotificationSettingValue> }
   | { version: 1; state: 'unavailable'; reason: 'unreadable' | 'invalid' | 'unsupported_version' | 'too_large' };
-const keys = (value: Record<string, unknown>, allowed: readonly string[]) => Object.keys(value).every(key => allowed.includes(key));
 
 /** Unknown fields stay private. Invalid known values never become invented Off/default values. */
 export function projectNotificationSnapshot(primary: unknown, missing = false): RemoteNotificationSnapshot {
@@ -29,12 +28,12 @@ export function projectNotificationSnapshot(primary: unknown, missing = false): 
 
 export function isRemoteNotificationSnapshot(value: unknown): value is RemoteNotificationSnapshot {
   if (!isRecord(value) || value.version !== 1) return false;
-  if (value.state === 'unavailable') return keys(value, ['version', 'state', 'reason']) && ['unreadable', 'invalid', 'unsupported_version', 'too_large'].includes(value.reason as string);
-  if (value.state !== 'available' || !keys(value, ['version', 'state', 'primary', 'fields']) || !['missing', 'present'].includes(value.primary as string)
-    || !isRecord(value.fields) || Object.keys(value.fields).length !== NOTIFICATION_SETTING_KEYS.length || !keys(value.fields, NOTIFICATION_SETTING_KEYS)) return false;
+  if (value.state === 'unavailable') return onlyKeys(value, ['version', 'state', 'reason']) && ['unreadable', 'invalid', 'unsupported_version', 'too_large'].includes(value.reason as string);
+  if (value.state !== 'available' || !onlyKeys(value, ['version', 'state', 'primary', 'fields']) || !['missing', 'present'].includes(value.primary as string)
+    || !isRecord(value.fields) || Object.keys(value.fields).length !== NOTIFICATION_SETTING_KEYS.length || !onlyKeys(value.fields, NOTIFICATION_SETTING_KEYS)) return false;
   return NOTIFICATION_SETTING_KEYS.every(key => {
     const row = (value.fields as Record<string, unknown>)[key];
-    return isRecord(row) && keys(row, ['stored', 'effective', 'source']) && typeof row.effective === 'boolean'
+    return isRecord(row) && onlyKeys(row, ['stored', 'effective', 'source']) && typeof row.effective === 'boolean'
       && (row.source === 'saved' ? typeof row.stored === 'boolean' && row.effective === row.stored && value.primary === 'present'
         : row.source === 'default' && row.stored === null && row.effective === NOTIFICATION_SETTINGS_DEFAULTS[key]);
   });

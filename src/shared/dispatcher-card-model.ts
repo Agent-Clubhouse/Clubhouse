@@ -10,6 +10,7 @@
 
 import type { GrantAction, GrantTarget } from './agent-grants';
 import type { AgentGrantsView, GrantChangeMode, GrantRow } from './agent-grant-changes';
+import { joinNames } from './join-names';
 
 /** The actions that act on an agent, most telling first, with how the card says each. */
 export const DISPATCHER_REACH: ReadonlyArray<{ action: GrantAction; verb: string; label: string }> = [
@@ -65,11 +66,6 @@ export function reachRows(view: Pick<AgentGrantsView, 'rows'>): ReachRow[] {
   });
 }
 
-function joinList(items: string[]): string {
-  if (items.length <= 1) return items.join('');
-  return `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`;
-}
-
 function sentence(text: string): string {
   return text ? text[0].toUpperCase() + text.slice(1) : text;
 }
@@ -81,8 +77,8 @@ export function reachSummary(rows: readonly ReachRow[]): string {
   const parts: string[] = [];
   if (allowed.length > 0) {
     const shown = allowed.length > 4 ? [...allowed.slice(0, 3), `${allowed.length - 3} more`] : allowed;
-    parts.push(`${sentence(joinList(shown))}.`);
+    parts.push(`${sentence(joinNames(shown))}.`);
   }
-  if (asks.length > 0) parts.push(`Asks you first to ${joinList(asks)}.`);
+  if (asks.length > 0) parts.push(`Asks you first to ${joinNames(asks)}.`);
   return parts.length > 0 ? parts.join(' ') : 'Nothing on this agent.';
 }

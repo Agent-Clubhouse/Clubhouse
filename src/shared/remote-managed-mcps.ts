@@ -1,7 +1,7 @@
 import { isManagedPartTarget, sameManagedPartTarget, type ManagedPartTarget, type ManagedPartAction, type ManagedPartResult } from './remote-managed-parts';
 import { isRevision, isHostOperationAdmission, isHostOperationReceipt, type HostOperationAdmission, type HostOperationReceipt } from './remote-host-operation';
 import { MANAGED_SKILL_CONTROL_BYTES, isLocalPartChange, isManagedPartView, isManagedSkillChange, isManagedSkillHeader, type ManagedPayloadDescriptor } from './remote-managed-payloads';
-import { isRecord } from './records';
+import { isRecord, onlyKeys } from './records';
 /** MCP content has native validation only; byte/session/expiry limits belong to staging admission. */
 export const MANAGED_MCPS_PREFIX = 'managed_mcps';
 export const MANAGED_MCP_CONTROL_BYTES = MANAGED_SKILL_CONTROL_BYTES;
@@ -16,12 +16,11 @@ export interface LocalManagedMcpChange extends Omit<ManagedMcpChange, 'stage'> {
 export interface ManagedMcpSummary { action: ManagedPartAction; name: string; description: string; serverKey: string; transport: 'stdio' | 'http' | 'sse'; payloadHash: string; shared: boolean; stageDigest?: string }
 export type ManagedMcpAdmission = HostOperationAdmission<ManagedMcpSummary>;
 export type ManagedMcpReceipt = HostOperationReceipt<ManagedPartTarget, ManagedPartResult>;
-const keys = (v: Record<string, unknown>, allowed: string[]) => Object.keys(v).every(k => allowed.includes(k));
 const text = (v: unknown, max: number): v is string => typeof v === 'string' && v.length <= max;
 /** Structural shape only, with no remote-only command/URL/argument/env count or byte cap. */
 export function isManagedMcpDraft(v: unknown): v is ManagedMcpDraft {
-  if (!isRecord(v) || !keys(v, ['name', 'description', 'content']) || !text(v.name, 200) || typeof v.description !== 'string' || !isRecord(v.content)
-    || !keys(v.content, ['serverKey', 'transport', 'command', 'args', 'url', 'envVars'])) return false;
+  if (!isRecord(v) || !onlyKeys(v, ['name', 'description', 'content']) || !text(v.name, 200) || typeof v.description !== 'string' || !isRecord(v.content)
+    || !onlyKeys(v.content, ['serverKey', 'transport', 'command', 'args', 'url', 'envVars'])) return false;
   const c = v.content;
   return typeof c.serverKey === 'string' && ['stdio', 'http', 'sse'].includes(String(c.transport))
     && (c.command === undefined || typeof c.command === 'string') && (c.url === undefined || typeof c.url === 'string')
@@ -38,7 +37,7 @@ export const cleanedManagedMcpDraft = (v: ManagedMcpDraft): ManagedMcpDraft => (
   ...(v.content.args?.length && { args: [...v.content.args] }), ...(v.content.envVars?.length && { envVars: [...v.content.envVars] }),
 } });
 function mcpSummary(s: unknown, action: ManagedPartAction): s is ManagedMcpSummary {
-  return isRecord(s) && keys(s, ['action', 'name', 'description', 'serverKey', 'transport', 'payloadHash', 'shared', 'stageDigest'])
+  return isRecord(s) && onlyKeys(s, ['action', 'name', 'description', 'serverKey', 'transport', 'payloadHash', 'shared', 'stageDigest'])
     && s.action === action && s.shared === (action === 'update') && text(s.name, 200) && typeof s.description === 'string' && typeof s.serverKey === 'string' && ['stdio', 'http', 'sse'].includes(String(s.transport)) && isRevision(s.payloadHash)
     && (action === 'create' || action === 'update' ? isRevision(s.stageDigest) : s.stageDigest === undefined);
 }
@@ -51,7 +50,7 @@ export function isLocalManagedMcpAdmission(v: unknown, change: LocalManagedMcpCh
 }
 export function isManagedMcpReceipt(v: unknown, target: ManagedPartTarget, operation: string): v is ManagedMcpReceipt {
   return isHostOperationReceipt(v, operation, MANAGED_MCPS_PREFIX, isManagedPartTarget, (r): r is ManagedPartResult => isRecord(r)
-    && keys(r, ['partId', 'complete', 'catalog', 'metadata', 'selection']) && (r.partId === undefined || isManagedPartTarget({ ...target, partId: r.partId })) && typeof r.complete === 'boolean'
+    && onlyKeys(r, ['partId', 'complete', 'catalog', 'metadata', 'selection']) && (r.partId === undefined || isManagedPartTarget({ ...target, partId: r.partId })) && typeof r.complete === 'boolean'
     && ['committed', 'not_changed', 'unknown'].includes(String(r.catalog)) && ['saved', 'not_changed', 'unknown'].includes(String(r.metadata))
     && ['observed', 'not_requested', 'unknown', 'conflict'].includes(String(r.selection))
     && (!r.complete || !!r.partId && r.catalog !== 'unknown' && r.metadata !== 'unknown' && (r.selection === 'observed' || r.selection === 'not_requested')))

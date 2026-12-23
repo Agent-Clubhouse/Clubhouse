@@ -1,6 +1,6 @@
 import type { GroupProjectMemberView, GroupProjectScope } from './group-project-types';
 import { isGroupBoardTarget, sameGroupBoardTarget, type GroupBoardTarget } from './remote-group-board';
-import { isRecord } from './records';
+import { isRecord, onlyKeys } from './records';
 
 /**
  * A person on a paired computer previews a scope change of a group project held by another computer
@@ -21,7 +21,6 @@ export interface GroupScopePreview {
   returning: GroupProjectMemberView[];
 }
 
-const keys = (v: Record<string, unknown>, allowed: string[]) => Object.keys(v).every(k => allowed.includes(k));
 const text = (v: unknown): v is string => typeof v === 'string' && v.length >= 1 && v.length <= GROUP_SCOPE_LIMITS.textChars
   && ![...v].some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127);
 const reach = (v: unknown): v is 'local' | 'network' => v === 'local' || v === 'network';
@@ -30,8 +29,8 @@ export const isGroupScopeTarget = isGroupBoardTarget;
 
 export function isGroupScopeValue(v: unknown): v is GroupProjectScope {
   if (!isRecord(v) || !reach(v.reach)) return false;
-  if (v.level === 'app') return keys(v, ['level', 'reach']);
-  return v.level === 'project' && keys(v, ['level', 'reach', 'projectId']) && text(v.projectId);
+  if (v.level === 'app') return onlyKeys(v, ['level', 'reach']);
+  return v.level === 'project' && onlyKeys(v, ['level', 'reach', 'projectId']) && text(v.projectId);
 }
 export const sameGroupScopeValue = (a: GroupProjectScope, b: GroupProjectScope): boolean =>
   a.level === b.level && a.reach === b.reach && (a.level === 'app' || b.level === 'project' && a.projectId === b.projectId);
@@ -65,12 +64,12 @@ export function decodeGroupScopeQuery(query: string): GroupProjectScope | null {
 }
 
 function isMemberList(v: unknown): v is GroupProjectMemberView[] {
-  return Array.isArray(v) && v.length <= GROUP_SCOPE_LIMITS.members && v.every(m => isRecord(m) && keys(m, ['address', 'name', 'projectId'])
+  return Array.isArray(v) && v.length <= GROUP_SCOPE_LIMITS.members && v.every(m => isRecord(m) && onlyKeys(m, ['address', 'name', 'projectId'])
     && text(m.address) && text(m.name) && (m.projectId === undefined || text(m.projectId)));
 }
 
 export function isGroupScopePreview(v: unknown, target: GroupScopeTarget, scope?: GroupProjectScope): v is GroupScopePreview {
-  return isRecord(v) && keys(v, ['version', 'target', 'scope', 'leaving', 'returning']) && v.version === 1
+  return isRecord(v) && onlyKeys(v, ['version', 'target', 'scope', 'leaving', 'returning']) && v.version === 1
     && isGroupScopeTarget(v.target) && sameGroupBoardTarget(v.target, target) && isGroupScopeValue(v.scope)
     && (!scope || sameGroupScopeValue(v.scope, scope)) && isMemberList(v.leaving) && isMemberList(v.returning);
 }

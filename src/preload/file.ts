@@ -1,6 +1,6 @@
 import { ipcRenderer } from 'electron';
 import type { ChatFilePreview } from '../shared/chat';
-import type { FileAccessOptions, FileTreeOptions } from '../shared/types';
+import type { FileAccessOptions, FileSearchOptions, FileTreeOptions } from '../shared/types';
 import { IPC } from '../shared/ipc-channels';
 
 export const file = {
@@ -20,9 +20,6 @@ export const file = {
     ipcRenderer.invoke(IPC.FILE.MKDIR, dirPath),
   delete: (filePath: string) =>
     ipcRenderer.invoke(IPC.FILE.DELETE, filePath),
-  /** Moves a local file or folder to the system Trash; rejects where there is none. */
-  trash: (filePath: string): Promise<void> =>
-    ipcRenderer.invoke(IPC.FILE.TRASH, filePath),
   rename: (oldPath: string, newPath: string) =>
     ipcRenderer.invoke(IPC.FILE.RENAME, oldPath, newPath),
   copy: (src: string, dest: string) =>
@@ -37,14 +34,7 @@ export const file = {
     ipcRenderer.on(IPC.FILE.WATCH_EVENT, callback),
   offWatchEvent: (callback: (...args: unknown[]) => void) =>
     ipcRenderer.removeListener(IPC.FILE.WATCH_EVENT, callback),
-  search: (rootPath: string, query: string, options?: {
-    caseSensitive?: boolean;
-    wholeWord?: boolean;
-    regex?: boolean;
-    includeGlobs?: string[];
-    excludeGlobs?: string[];
-    maxResults?: number;
-    contextLines?: number;
-  }) => ipcRenderer.invoke(IPC.FILE.SEARCH, rootPath, query, options),
+  search: (rootPath: string, query: string, options?: FileSearchOptions) =>
+    ipcRenderer.invoke(IPC.FILE.SEARCH, rootPath, query, options),
   },
 };

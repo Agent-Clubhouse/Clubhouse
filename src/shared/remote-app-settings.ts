@@ -1,5 +1,6 @@
 import { AGENT_COLORS } from './name-generator';
 import type { TelemetryAcknowledgements, TelemetryConfirmation } from './telemetry/settings-types';
+import { hasAsciiControl } from './ascii-control';
 
 /** Explicit local controls only; never turn a submitted key into an arbitrary file write. */
 export const REMOTE_APP_SETTING_DEFINITIONS = [
@@ -60,11 +61,6 @@ export type RemoteAppSettingsPatch =
   | { version: 1; expectedRevision: string; richChatContent: boolean }
   | { version: 1; expectedRevision: string; key: RemoteAppSettingKey; value: RemoteSettingValue; acknowledgements?: TelemetryAcknowledgements };
 
-const hasControlCharacter = (value: string): boolean => [...value].some((character) => {
-  const code = character.charCodeAt(0);
-  return code < 32 || code === 127;
-});
-
 export function validRemoteSettingValue(key: RemoteAppSettingKey, value: unknown): value is RemoteSettingValue {
   const definition = REMOTE_APP_SETTING_DEFINITIONS.find((row) => row.key === key);
   if (!definition) return false;
@@ -73,7 +69,7 @@ export function validRemoteSettingValue(key: RemoteAppSettingKey, value: unknown
   if (definition.kind === 'choice') return typeof value === 'string' && (definition.choices as readonly string[]).includes(value);
   if (key === 'annex.color') return AGENT_COLORS.some((color) => color.id === value);
   const limit = key === 'annex.reachableAs' ? 1024 : 200;
-  return typeof value === 'string' && value.length <= limit && !hasControlCharacter(value) && !/[\ud800-\udfff]/u.test(value);
+  return typeof value === 'string' && value.length <= limit && !hasAsciiControl(value) && !/[\ud800-\udfff]/u.test(value);
 }
 
 export function parseRemoteAppSettingsPatch(raw: unknown): RemoteAppSettingsPatch | null {
@@ -91,7 +87,7 @@ export function parseRemoteAppSettingsPatch(raw: unknown): RemoteAppSettingsPatc
     if (!key.startsWith('telemetry.') || !value.acknowledgements || typeof value.acknowledgements !== 'object' || Array.isArray(value.acknowledgements)) return null;
     const ack = value.acknowledgements as Record<string, unknown>;
     if (Object.entries(ack).some(([name, v]) => name === 'host' || name === 'followHost'
-      ? typeof v !== 'string' || v.length > 300 || hasControlCharacter(v)
+      ? typeof v !== 'string' || v.length > 300 || hasAsciiControl(v)
       : name === 'consent' || name === 'weakStorage' ? typeof v !== 'boolean' : true)) return null;
     acknowledgements = { ...ack };
   }

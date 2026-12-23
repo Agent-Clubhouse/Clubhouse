@@ -161,9 +161,6 @@ export interface StartingSwitches {
 /** A new connection: read, message and wake; clear and compact off. */
 export const NEW_CONNECTION_SWITCHES: StartingSwitches = { disabledTools: NEW_CONNECTION_DISABLED_TOOLS, enabledTools: NEW_CONNECTION_ENABLED_TOOLS };
 
-/** Every switch on, wake included. */
-export const EVERY_SWITCH_ON: StartingSwitches = { disabledTools: [], enabledTools: [WAKE_TOOL] };
-
 /**
  * What each direction of a connection Clubhouse makes itself starts with
  * (#3214, #3281, #3333). Every direction starts like a new connection:

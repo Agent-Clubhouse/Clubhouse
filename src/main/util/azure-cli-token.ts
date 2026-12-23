@@ -28,6 +28,7 @@ import { AZURE_VOICE_LIVE_TOKEN_SCOPE, normalizeAzureTenantId } from '../../shar
 import { findBinaryInPath } from '../orchestrators/shared';
 import { resolveProcessLaunch } from './process-launch';
 import { getShellEnvironment } from './shell';
+import { hasAsciiControl } from '../../shared/ascii-control';
 
 const AZ_TIMEOUT_MS = 14_000;
 const AZ_MAX_BUFFER_BYTES = 256 * 1024;
@@ -122,14 +123,6 @@ export function azureCliExtraPaths(
   return ['/opt/homebrew/bin/az', '/usr/local/bin/az', '/usr/bin/az'];
 }
 
-function hasControlChar(value: string): boolean {
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i);
-    if (code < 0x20 || code === 0x7f) return true;
-  }
-  return false;
-}
-
 /**
  * Fetch an Entra bearer token from the person's existing `az` CLI sign-in,
  * for `tenantId` when one is given.
@@ -196,7 +189,7 @@ export async function fetchAzureCliAccessToken(tenantId = ''): Promise<AzureCliT
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { ok: false, code: 'bad_output' };
     const raw = (parsed as { accessToken?: unknown }).accessToken;
     const token = typeof raw === 'string' ? raw.trim() : '';
-    if (!token || token.length > 16 * 1024 || hasControlChar(token)) return { ok: false, code: 'bad_output' };
+    if (!token || token.length > 16 * 1024 || hasAsciiControl(token)) return { ok: false, code: 'bad_output' };
     return { ok: true, token };
   } catch {
     // telemetry-exempt: fixed error code only; stdout is never logged.

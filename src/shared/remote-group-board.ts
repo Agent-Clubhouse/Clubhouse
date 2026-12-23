@@ -1,5 +1,5 @@
 import { isHostOperationAdmission, isHostOperationReceipt, isRevision, type HostOperationAdmission, type HostOperationReceipt } from './remote-host-operation';
-import { isRecord } from './records';
+import { isRecord, onlyKeys } from './records';
 
 /**
  * A person on a paired computer trims a group project's board to new retention limits, or clears
@@ -42,34 +42,33 @@ export interface GroupBoardResult { removed: number }
 export type GroupBoardAdmission = HostOperationAdmission<GroupBoardSummary>;
 export type GroupBoardReceipt = HostOperationReceipt<GroupBoardTarget, GroupBoardResult>;
 
-const keys = (v: Record<string, unknown>, allowed: string[]) => Object.keys(v).every(k => allowed.includes(k));
 const count = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;
 const limit = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 1 && (v as number) <= GROUP_BOARD_LIMITS.maxLimit;
 const topicName = (v: unknown): v is string => typeof v === 'string' && v.length >= 1 && v.length <= 200
   && ![...v].some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127);
 
-export const isGroupBoardTarget = (v: unknown): v is GroupBoardTarget => isRecord(v) && keys(v, ['groupProjectId'])
+export const isGroupBoardTarget = (v: unknown): v is GroupBoardTarget => isRecord(v) && onlyKeys(v, ['groupProjectId'])
   && typeof v.groupProjectId === 'string' && /^[a-zA-Z0-9_-]{1,200}$/.test(v.groupProjectId);
 export const sameGroupBoardTarget = (a: GroupBoardTarget, b: GroupBoardTarget): boolean => a.groupProjectId === b.groupProjectId;
 
 export function isGroupBoardView(v: unknown, target: GroupBoardTarget): v is GroupBoardView {
-  return isRecord(v) && keys(v, ['version', 'target', 'revision', 'maxPerTopic', 'maxTotal', 'messageCount', 'topicCount'])
+  return isRecord(v) && onlyKeys(v, ['version', 'target', 'revision', 'maxPerTopic', 'maxTotal', 'messageCount', 'topicCount'])
     && v.version === 1 && isGroupBoardTarget(v.target) && sameGroupBoardTarget(v.target, target) && isRevision(v.revision)
     && limit(v.maxPerTopic) && limit(v.maxTotal) && count(v.messageCount) && count(v.topicCount);
 }
 export function isGroupBoardChange(v: unknown): v is GroupBoardChange {
   if (!isRecord(v) || !isGroupBoardTarget(v.target) || !isRevision(v.revision)) return false;
-  if (v.action === 'clear') return keys(v, ['target', 'revision', 'action']);
-  return v.action === 'retention' && keys(v, ['target', 'revision', 'action', 'maxPerTopic', 'maxTotal']) && limit(v.maxPerTopic) && limit(v.maxTotal);
+  if (v.action === 'clear') return onlyKeys(v, ['target', 'revision', 'action']);
+  return v.action === 'retention' && onlyKeys(v, ['target', 'revision', 'action', 'maxPerTopic', 'maxTotal']) && limit(v.maxPerTopic) && limit(v.maxTotal);
 }
 export function isGroupBoardSummary(v: unknown): v is GroupBoardSummary {
-  if (!isRecord(v) || !keys(v, ['action', 'maxPerTopic', 'maxTotal', 'remove', 'topics']) || !count(v.remove)) return false;
+  if (!isRecord(v) || !onlyKeys(v, ['action', 'maxPerTopic', 'maxTotal', 'remove', 'topics']) || !count(v.remove)) return false;
   if (v.action === 'clear' ? v.maxPerTopic !== undefined || v.maxTotal !== undefined : v.action !== 'retention' || !limit(v.maxPerTopic) || !limit(v.maxTotal)) return false;
   if (!Array.isArray(v.topics) || v.topics.length > GROUP_BOARD_LIMITS.previewTopics) return false;
   let total = 0;
   const seen = new Set<string>();
   for (const t of v.topics) {
-    if (!isRecord(t) || !keys(t, ['topic', 'remove', 'remain']) || !topicName(t.topic) || seen.has(t.topic) || !count(t.remove) || t.remove < 1 || !count(t.remain)) return false;
+    if (!isRecord(t) || !onlyKeys(t, ['topic', 'remove', 'remain']) || !topicName(t.topic) || seen.has(t.topic) || !count(t.remove) || t.remove < 1 || !count(t.remain)) return false;
     if (v.action === 'clear' && t.remain !== 0) return false;
     seen.add(t.topic); total += t.remove;
   }
@@ -82,6 +81,6 @@ export function isGroupBoardAdmission(v: unknown, change: GroupBoardChange): v i
 }
 export function isGroupBoardReceipt(v: unknown, target: GroupBoardTarget, operation: string): v is GroupBoardReceipt {
   return isHostOperationReceipt(v, operation, GROUP_BOARD_ERROR_PREFIX, isGroupBoardTarget,
-    (r): r is GroupBoardResult => isRecord(r) && keys(r, ['removed']) && count(r.removed))
+    (r): r is GroupBoardResult => isRecord(r) && onlyKeys(r, ['removed']) && count(r.removed))
     && sameGroupBoardTarget(v.subject, target) && (v.result === undefined || v.applied === true);
 }

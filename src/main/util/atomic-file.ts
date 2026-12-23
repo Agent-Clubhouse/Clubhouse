@@ -17,7 +17,7 @@ export interface CommitPrecondition {
 }
 
 /** Persist the new directory entry where directory fsync is supported. */
-function syncRecoveryDirectory(dir: string): void {
+export function syncRecoveryDirectory(dir: string): void {
   if (process.platform === 'win32') return;
   let handle: number | undefined;
   try {
@@ -34,7 +34,7 @@ function syncRecoveryDirectory(dir: string): void {
 let tempFileCounter = 0;
 
 // Dot-prefixed siblings stay on the same filesystem and out of ordinary file listings.
-const tempPrefix = (filePath: string): string => path.join(path.dirname(filePath), `.${path.basename(filePath)}.tmp-`);
+export const tempPrefix = (filePath: string): string => path.join(path.dirname(filePath), `.${path.basename(filePath)}.tmp-`);
 
 /**
  * Windows can refuse a rename while another process (often a virus scanner or

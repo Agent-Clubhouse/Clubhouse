@@ -1,4 +1,4 @@
-import { isRecord } from './records';
+import { isRecord, onlyKeys } from './records';
 /**
  * The Annex Network channel (#3060): what one member may tell another about the
  * network, and nothing else.
@@ -93,10 +93,6 @@ export type ParseResult =
 
 const FINGERPRINT = /^[0-9a-f]{2}(:[0-9a-f]{2}){15,31}$/i;
 const CERT_FINGERPRINT = /^[0-9a-f]{2}(:[0-9a-f]{2}){31}$/i;
-
-function onlyKeys(value: Record<string, unknown>, allowed: readonly string[]): boolean {
-  return Object.keys(value).every((k) => allowed.includes(k));
-}
 
 function isText(value: unknown, max: number): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= max;

@@ -1,7 +1,7 @@
 /** The shell's own pieces, from plain props (#4352). */
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { joinNames } from './joinNames';
+import { joinNames } from '../../../../shared/join-names';
 import { SaveBar } from './SaveBar';
 
 const bar = (names: string[], saving = false) => ({ names, saving, saveAll: vi.fn(), discard: vi.fn() });

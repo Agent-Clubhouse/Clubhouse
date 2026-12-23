@@ -4,7 +4,7 @@ import type { SettingsCommitPrecondition } from '../services/settings-store';
 import { createGrantRelay } from '../services/remote-grant-relay';
 import { setGrantRequestRelay } from '../services/mobile-grant-requests';
 import { answerFollowerApproval } from '../services/dispatcher-lead-approvals';
-import { BrowserWindow, ipcMain } from 'electron';
+import { BrowserWindow } from 'electron';
 import { settingsChanged } from '../telemetry/feature-events';
 import { IPC } from '../../shared/ipc-channels';
 import type { AnnexSettings } from '../../shared/types';
@@ -22,7 +22,8 @@ import { devicesChanged, onDevicesChanged } from '../services/annex-device-signa
 import { onAnnexStatusChanged } from '../services/annex-status-signal';
 import { appLog } from '../services/log-service';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
-import { objectArg, stringArg, booleanArg, withHostSender, withHostValidatedArgs } from './validation';
+import { objectArg, stringArg, booleanArg } from './validation';
+import { handle, handleNoArgs } from './handle';
 import { setDeviceToolHost } from '../services/clubhouse-mcp/tools/device-tools';
 import { setAnnexNetworkToolHost } from '../services/clubhouse-mcp/tools/annex-network-tools';
 import { deliveryHash } from '../services/annex-delivery-store';
@@ -175,102 +176,71 @@ export function registerAnnexHandlers(): void {
   });
   onAnnexStatusChanged(broadcastStatusChanged);
 
-  ipcMain.handle(IPC.ANNEX.LIST_DEVICES, withHostSender(() => annexDevices.listDevices(), IPC.ANNEX.LIST_DEVICES));
+  handleNoArgs(IPC.ANNEX.LIST_DEVICES, () => annexDevices.listDevices());
 
   // Who this machine has heard from on the Annex Network channel (#3060).
-  ipcMain.handle(IPC.ANNEX.LIST_NETWORK_MEMBERS, withHostSender(() => networkChannel.listMembers(), IPC.ANNEX.LIST_NETWORK_MEMBERS));
+  handleNoArgs(IPC.ANNEX.LIST_NETWORK_MEMBERS, () => networkChannel.listMembers());
 
   // Renames a network member everywhere (#3067).
-  ipcMain.handle(IPC.ANNEX.RENAME_DEVICE, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 200 })],
-    (_event, fingerprint, name) => membership.renameMember(fingerprint, name), IPC.ANNEX.RENAME_DEVICE,
-  ));
+  handle(IPC.ANNEX.RENAME_DEVICE, [stringArg(), stringArg({ maxLength: 200 })], (fingerprint, name) => membership.renameMember(fingerprint, name));
 
-  ipcMain.handle(IPC.ANNEX.REMOVE_DEVICE, withHostValidatedArgs(
-    [stringArg()],
-    (_event, fingerprint) => {
-      const removed = annexDevices.removeDevice(fingerprint);
-      if (removed) broadcastPeersChanged();
-      return removed;
-    }, IPC.ANNEX.REMOVE_DEVICE,
-  ));
+  handle(IPC.ANNEX.REMOVE_DEVICE, [stringArg()], (fingerprint) => {
+    const removed = annexDevices.removeDevice(fingerprint);
+    if (removed) broadcastPeersChanged();
+    return removed;
+  });
 
-  ipcMain.handle(IPC.ANNEX.GET_SETTINGS, withHostSender(() => {
-    return annexSettings.getSettings();
-  }, IPC.ANNEX.GET_SETTINGS));
+  handleNoArgs(IPC.ANNEX.GET_SETTINGS, () => annexSettings.getSettings());
 
-  ipcMain.handle(IPC.ANNEX.SAVE_SETTINGS, withHostValidatedArgs(
-    [objectArg<AnnexSettings>()],
-    (_event, settings) => {
-      const requested = structuredClone(settings);
-      return settingsWrites.save(() => requested).then(() => {});
-    }, IPC.ANNEX.SAVE_SETTINGS,
-  ));
+  handle(IPC.ANNEX.SAVE_SETTINGS, [objectArg<AnnexSettings>()], (settings) => {
+    const requested = structuredClone(settings);
+    return settingsWrites.save(() => requested).then(() => {});
+  });
 
-  ipcMain.handle(IPC.ANNEX.GET_STATUS, withHostSender(() => {
+  handleNoArgs(IPC.ANNEX.GET_STATUS, () => {
     annexPeers.retryPeerStoreAfterRepair();
     return annexServer.getStatus();
-  }, IPC.ANNEX.GET_STATUS));
+  });
 
-  ipcMain.handle(IPC.ANNEX.REGENERATE_PIN, withHostSender(() => {
+  handleNoArgs(IPC.ANNEX.REGENERATE_PIN, () => {
     annexServer.regeneratePin();
     broadcastStatusChanged();
     return annexServer.getStatus();
-  }, IPC.ANNEX.REGENERATE_PIN));
+  });
 
   // --- Peer management ---
 
-  ipcMain.handle(IPC.ANNEX.LIST_PEERS, withHostSender(() => {
-    return annexPeers.listPeersForDisplay();
-  }, IPC.ANNEX.LIST_PEERS));
+  handleNoArgs(IPC.ANNEX.LIST_PEERS, () => annexPeers.listPeersForDisplay());
 
-  ipcMain.handle(IPC.ANNEX.REMOVE_PEER, withHostValidatedArgs(
-    [stringArg()],
-    (_event, fingerprint) => {
-      // Revoke first so a removed phone is notified before its connections close.
-      const removed = annexServer.revokePeer(fingerprint);
-      annexClient.forgetSatellite(fingerprint);
-      if (removed) broadcastPeersChanged();
-      return removed;
-    }, IPC.ANNEX.REMOVE_PEER,
-  ));
-
-  ipcMain.handle(IPC.ANNEX.REMOVE_ALL_PEERS, withHostSender(() => {
-    const fingerprints = new Set([...annexPeers.listPeers().map((peer) => peer.fingerprint), ...annexClient.getSatellites().map((peer) => peer.fingerprint)]);
-    try { annexServer.revokeAllPeers(); }
-    finally {
-      for (const fingerprint of fingerprints) annexClient.forgetSatellite(fingerprint);
-      broadcastPeersChanged();
-    }
-  }, IPC.ANNEX.REMOVE_ALL_PEERS));
+  handle(IPC.ANNEX.REMOVE_PEER, [stringArg()], (fingerprint) => {
+    // Revoke first so a removed phone is notified before its connections close.
+    const removed = annexServer.revokePeer(fingerprint);
+    annexClient.forgetSatellite(fingerprint);
+    if (removed) broadcastPeersChanged();
+    return removed;
+  });
 
   // Reopens pairing after too many wrong PINs paused it, with a fresh PIN.
-  ipcMain.handle(IPC.ANNEX.UNLOCK_PAIRING, withHostSender(() => {
+  handleNoArgs(IPC.ANNEX.UNLOCK_PAIRING, () => {
     annexServer.allowPairingAgain();
     broadcastStatusChanged();
-  }, IPC.ANNEX.UNLOCK_PAIRING));
+  });
 
-  ipcMain.handle(IPC.ANNEX.DISCONNECT_CONTROLLER, withHostValidatedArgs(
-    [stringArg()],
-    (_event, fingerprint) => {
-      // Disconnect a specific controller WebSocket by fingerprint
-      annexServer.disconnectPeer(fingerprint);
-    }, IPC.ANNEX.DISCONNECT_CONTROLLER,
-  ));
+  handle(IPC.ANNEX.DISCONNECT_CONTROLLER, [stringArg()], (fingerprint) => {
+    // Disconnect a specific controller WebSocket by fingerprint
+    annexServer.disconnectPeer(fingerprint);
+  });
 
-  ipcMain.handle(IPC.ANNEX.NOTIFY_PAUSE, withHostValidatedArgs(
-    [booleanArg()],
-    (_event, paused) => {
-      annexServer.notifySessionPause(paused);
-    }, IPC.ANNEX.NOTIFY_PAUSE,
-  ));
+  handle(IPC.ANNEX.NOTIFY_PAUSE, [booleanArg()], (paused) => {
+    annexServer.notifySessionPause(paused);
+  });
 
-  ipcMain.handle(IPC.ANNEX.DISABLE_AND_DISCONNECT, withHostSender(() => settingsWrites.run(async () => {
+  handleNoArgs(IPC.ANNEX.DISABLE_AND_DISCONNECT, () => settingsWrites.run(async () => {
     annexServer.stop();
     annexClient.stopClient();
     await annexSettings.saveSettings({ ...annexSettings.getSettings(), enableServer: false, enableClient: false });
     broadcastStatusChanged();
-  }), IPC.ANNEX.DISABLE_AND_DISCONNECT));
+  }));
 
   // Purge all server-side annex config: stop server, delete identity, TLS cert, peers, reset settings
   const resetAnnexConfig = (precondition?: SettingsCommitPrecondition) => settingsWrites.run(async () => {
@@ -308,7 +278,7 @@ export function registerAnnexHandlers(): void {
     appLog('core:annex', 'info', 'Annex server configuration purged');
   });
   setRemoteAnnexSettingsHost({ save: settingsWrites.save, reset: resetAnnexConfig, serverListening: () => { const status = annexServer.getStatus(); return !!(status.tlsEnabled && status.port); } });
-  ipcMain.handle(IPC.ANNEX.PURGE_SERVER_CONFIG, withHostSender(() => resetAnnexConfig(), IPC.ANNEX.PURGE_SERVER_CONFIG));
+  handleNoArgs(IPC.ANNEX.PURGE_SERVER_CONFIG, () => resetAnnexConfig());
 }
 
 /** Conditionally start Annex server if enableServer is on. Annex is now a stable feature. */

@@ -12,6 +12,7 @@ import { clearResumeEntries } from '../../services/resume-entries';
 import { isRemoteProjectId } from '../remoteProjectStore';
 import { createRunGit } from '../../features/agents/states/run-git';
 import { tel } from '../../telemetry';
+import { joinNames } from '../../../shared/join-names';
 
 // Exit completion owns the quick row while its summary/transcript read is pending.
 const pendingQuickDeleteFallbacks = new Map<string, ReturnType<typeof setTimeout>>();
@@ -480,10 +481,6 @@ function describeBlock(block: HelperDisposeBlock): string {
   else if (block.checks.unpushed > 0) parts.push(plural(block.checks.unpushed, 'unpushed commit', 'unpushed commits'));
   if (block.checks.scratch) parts.push(`in ${block.checks.scratch.map((entry) => entry.path).join(', ')}`);
   return `${block.name} (${parts.join(', ')})`;
-}
-
-function joinNames(names: string[]): string {
-  return names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 }
 
 /** The delete error when helpers blocked the dispose, or some failed part way. */

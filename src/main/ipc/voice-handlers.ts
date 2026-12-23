@@ -30,7 +30,6 @@ import {
   isVoiceChoiceUpdate,
   isVoiceDataPortId,
   isVoiceDisclosureBinding,
-  isVoiceMediaOffer,
   type VoiceAzureConfigUpdate,
   type VoiceChoiceUpdate,
   type VoiceDisclosureBinding,
@@ -65,7 +64,9 @@ import {
 } from '../services/voice/voice-data-port';
 import type { VoiceDisclosureContext } from '../services/voice/disclosure';
 import { appLog } from '../services/log-service';
-import { objectArg, stringArg, withHostSender, withHostValidatedArgs } from './validation';
+import { objectArg, stringArg, withHostSender } from './validation';
+import { handle, handleNoArgs, handleWithEvent } from './handle';
+import { voiceOfferArg } from './voice-remote-handlers';
 import { watchPageLeave } from './voice-page-leave';
 import {
   loadVoiceSession as voiceService,
@@ -263,138 +264,125 @@ async function resolveCurrentContext(): Promise<{ context?: VoiceDisclosureConte
   };
 }
 
+const dataPortArg = objectArg<{ portId: string }>({
+  validate: (value, argName) => {
+    const v = value as Record<string, unknown>;
+    if (!value || typeof value !== 'object' || Object.keys(v).length !== 1 || !isVoiceDataPortId(v.portId)) {
+      throw new Error(`${argName} must identify a voice data port`);
+    }
+  },
+});
+
 export function registerVoiceHandlers(): void {
   // Only the window that owns a 1:1 call may turn it into a group call.
   setOneToOneOwnerLookup((sessionId) => (owner !== null && owner.sessionId === sessionId ? owner.senderId : null));
-  ipcMain.handle(IPC.VOICE.GET_KEY_STATUS, withHostSender(
-    () => getVoiceKeyStatus(),
-    IPC.VOICE.GET_KEY_STATUS,
-  ));
-  ipcMain.handle(IPC.VOICE.CHECK_KEY_AGAIN, withHostSender(
-    async () => {
-      if (azureEnabled()) {
-        const backends = await voiceBackends();
-        if (backends.selectedVoiceBackend().info.keySource.source === 'entra') {
-          await backends.checkAzureVoiceSignInAgain();
-        }
+  handleNoArgs(IPC.VOICE.GET_KEY_STATUS, () => getVoiceKeyStatus());
+  handleNoArgs(IPC.VOICE.CHECK_KEY_AGAIN, async () => {
+    if (azureEnabled()) {
+      const backends = await voiceBackends();
+      if (backends.selectedVoiceBackend().info.keySource.source === 'entra') {
+        await backends.checkAzureVoiceSignInAgain();
       }
-      const status = await checkVoiceKeyAgain();
-      // Paired-device calls are checked against the key as it is now.
-      await recheckAnnexVoice().catch((): void => undefined);
-      return status;
-    },
-    IPC.VOICE.CHECK_KEY_AGAIN,
-  ));
-  ipcMain.handle(IPC.VOICE.START_SESSION, withHostValidatedArgs(
-    [objectArg<VoiceMediaOffer>({
-      validate: (value, argName) => {
-        if (!isVoiceMediaOffer(value)) throw new Error(`${argName} must be a WebRTC media offer`);
-      },
-    })],
-    async (event, offer): Promise<VoiceStartResult> => {
-      const dataPortId = offer.dataPortId ?? null;
-      const prepared = preparedConsent.get(event.sender.id);
-      preparedConsent.delete(event.sender.id);
-      if (prepared) {
-        const current = await resolveCurrentContext();
-        const disc = await voiceDisclosure();
-        const same = current.context && typeof disc.sameVoiceDisclosureContext === 'function'
-          ? disc.sameVoiceDisclosureContext(current.context, prepared.context)
-          : !current.context;
-        if (!same) {
-          if (dataPortId) closeVoiceDataPort(dataPortId, 'consent_changed');
-          return { ok: false, code: 'disclosure', message: 'Voice provider or disclosure changed while starting. Please start again.' };
-        }
+    }
+    const status = await checkVoiceKeyAgain();
+    // Paired-device calls are checked against the key as it is now.
+    await recheckAnnexVoice().catch((): void => undefined);
+    return status;
+  });
+  handleWithEvent(IPC.VOICE.START_SESSION, [voiceOfferArg()], async (event, offer): Promise<VoiceStartResult> => {
+    const dataPortId = offer.dataPortId ?? null;
+    const prepared = preparedConsent.get(event.sender.id);
+    preparedConsent.delete(event.sender.id);
+    if (prepared) {
+      const current = await resolveCurrentContext();
+      const disc = await voiceDisclosure();
+      const same = current.context && typeof disc.sameVoiceDisclosureContext === 'function'
+        ? disc.sameVoiceDisclosureContext(current.context, prepared.context)
+        : !current.context;
+      if (!same) {
+        if (dataPortId) closeVoiceDataPort(dataPortId, 'consent_changed');
+        return { ok: false, code: 'disclosure', message: 'Voice provider or disclosure changed while starting. Please start again.' };
       }
-      if (dataPortId) {
-        const caller = callerOf(event.sender);
-        if (!caller || !claimVoiceDataPort(dataPortId, caller, offer.offerSdp)) {
-          closeVoiceDataPort(dataPortId, 'invalid_claim');
-          return { ok: false, code: 'bad_offer', message: 'The voice data channel was not valid for this window or call.' };
-        }
+    }
+    if (dataPortId) {
+      const caller = callerOf(event.sender);
+      if (!caller || !claimVoiceDataPort(dataPortId, caller, offer.offerSdp)) {
+        closeVoiceDataPort(dataPortId, 'invalid_claim');
+        return { ok: false, code: 'bad_offer', message: 'The voice data channel was not valid for this window or call.' };
       }
-      // A fresh object with only the known fields: nothing else the renderer sent rides along.
-      const media: VoiceMediaOffer = dataPortId
-        ? { transport: offer.transport, offerSdp: offer.offerSdp, dataPortId }
-        : { transport: offer.transport, offerSdp: offer.offerSdp };
-      // One session at a time, so one owner: a second start is refused as busy by the service.
-      const claim = owner ? null : { senderId: event.sender.id, sessionId: null as string | null, dataPortId };
-      if (claim) owner = claim;
-      // A page that leaves while its session starts cancels the start; nothing is left to stop it.
-      let pageLeft = false;
-      const offLeave: () => void = claim
-        ? watchPageLeave(event.sender, () => {
-          pageLeft = true;
-          if (owner === claim) owner = null;
-          void Promise.resolve().then(voiceService)
-            .then((s) => s.stopVoiceSession('window_closed'))
-            .finally(() => { if (dataPortId) closeVoiceDataPort(dataPortId, 'session_ended'); })
-            .catch((err: unknown) => {
-              appLog('voice:bridge', 'warn', 'Voice cleanup failed when the window left', {
-                meta: { kind: err instanceof Error ? err.name : typeof err },
-              });
+    }
+    // A fresh object with only the known fields: nothing else the renderer sent rides along.
+    const media: VoiceMediaOffer = dataPortId
+      ? { transport: offer.transport, offerSdp: offer.offerSdp, dataPortId }
+      : { transport: offer.transport, offerSdp: offer.offerSdp };
+    // One session at a time, so one owner: a second start is refused as busy by the service.
+    const claim = owner ? null : { senderId: event.sender.id, sessionId: null as string | null, dataPortId };
+    if (claim) owner = claim;
+    // A page that leaves while its session starts cancels the start; nothing is left to stop it.
+    let pageLeft = false;
+    const offLeave: () => void = claim
+      ? watchPageLeave(event.sender, () => {
+        pageLeft = true;
+        if (owner === claim) owner = null;
+        void Promise.resolve().then(voiceService)
+          .then((s) => s.stopVoiceSession('window_closed'))
+          .finally(() => { if (dataPortId) closeVoiceDataPort(dataPortId, 'session_ended'); })
+          .catch((err: unknown) => {
+            appLog('voice:bridge', 'warn', 'Voice cleanup failed when the window left', {
+              meta: { kind: err instanceof Error ? err.name : typeof err },
             });
-        })
-        : (): void => undefined;
-      try {
-        const service = await voiceService();
-        // The offer alone: no endpoint, dependency or credential comes from the renderer.
-        const started = await service.startVoiceSession(media);
-        offLeave();
-        if (pageLeft) {
-          // It finished starting anyway: end it first (recording window_closed), then close its port.
-          try {
-            await service.stopVoiceSession('window_closed', started.sessionId);
-          } finally {
-            if (dataPortId) closeVoiceDataPort(dataPortId, 'session_ended');
-          }
-          return { ok: false, code: 'cancelled', message: 'Voice was stopped while it started.' };
+          });
+      })
+      : (): void => undefined;
+    try {
+      const service = await voiceService();
+      // The offer alone: no endpoint, dependency or credential comes from the renderer.
+      const started = await service.startVoiceSession(media);
+      offLeave();
+      if (pageLeft) {
+        // It finished starting anyway: end it first (recording window_closed), then close its port.
+        try {
+          await service.stopVoiceSession('window_closed', started.sessionId);
+        } finally {
+          if (dataPortId) closeVoiceDataPort(dataPortId, 'session_ended');
         }
-        if (dataPortId) bindVoiceDataPortSession(dataPortId, started.sessionId);
-        if (claim && owner === claim) claim.sessionId = started.sessionId;
-        await follow(event.sender, started.sessionId, dataPortId);
-        return { ok: true, sessionId: started.sessionId, answerSdp: started.answerSdp };
-      } catch (err) {
-        offLeave();
-        if (dataPortId) closeVoiceDataPort(dataPortId, 'start_failed');
-        if (claim && owner === claim) owner = null;
-        // telemetry-exempt: answered to the renderer as a code and a scrubbed message; unexpected kinds are logged.
-        return failure(err);
+        return { ok: false, code: 'cancelled', message: 'Voice was stopped while it started.' };
       }
-    },
-    IPC.VOICE.START_SESSION,
-  ));
+      if (dataPortId) bindVoiceDataPortSession(dataPortId, started.sessionId);
+      if (claim && owner === claim) claim.sessionId = started.sessionId;
+      await follow(event.sender, started.sessionId, dataPortId);
+      return { ok: true, sessionId: started.sessionId, answerSdp: started.answerSdp };
+    } catch (err) {
+      offLeave();
+      if (dataPortId) closeVoiceDataPort(dataPortId, 'start_failed');
+      if (claim && owner === claim) owner = null;
+      // telemetry-exempt: answered to the renderer as a code and a scrubbed message; unexpected kinds are logged.
+      return failure(err);
+    }
+  });
   // Only the window that started the session can stop it. With the session's
   // id, only that session stops; without one (Cancel while it starts) the
   // owner's session or start is ended.
-  ipcMain.handle(IPC.VOICE.STOP_SESSION, withHostValidatedArgs(
-    [stringArg({ maxLength: 200, optional: true })],
-    async (event, sessionId): Promise<void> => {
-      const current = owner;
-      if (!current || current.senderId !== event.sender.id) return;
-      if (sessionId !== undefined && current.sessionId !== null && sessionId !== current.sessionId) return;
-      const portId = current.dataPortId;
-      // Stop the session first so 'stopped' is recorded and final words flush, then close the port.
-      try {
-        await (await voiceService()).stopVoiceSession('stopped', sessionId ?? current.sessionId ?? undefined);
-        // Let final TRANSCRIPT_CHANGED frames queued via setImmediate in follow() dispatch before STOP_SESSION resolves.
-        await new Promise<void>((resolve) => setImmediate(resolve));
-      } finally {
-        if (portId) closeVoiceDataPort(portId, 'session_ended');
-      }
-    },
-    IPC.VOICE.STOP_SESSION,
-  ));
+  handleWithEvent(IPC.VOICE.STOP_SESSION, [stringArg({ maxLength: 200, optional: true })], async (event, sessionId): Promise<void> => {
+    const current = owner;
+    if (!current || current.senderId !== event.sender.id) return;
+    if (sessionId !== undefined && current.sessionId !== null && sessionId !== current.sessionId) return;
+    const portId = current.dataPortId;
+    // Stop the session first so 'stopped' is recorded and final words flush, then close the port.
+    try {
+      await (await voiceService()).stopVoiceSession('stopped', sessionId ?? current.sessionId ?? undefined);
+      // Let final TRANSCRIPT_CHANGED frames queued via setImmediate in follow() dispatch before STOP_SESSION resolves.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    } finally {
+      if (portId) closeVoiceDataPort(portId, 'session_ended');
+    }
+  });
   // Only the window that started the session can report its goodbye audio drained.
-  ipcMain.handle(IPC.VOICE.PLAYBACK_DRAINED, withHostValidatedArgs(
-    [stringArg({ maxLength: 200 })],
-    async (event, sessionId): Promise<void> => {
-      const current = owner;
-      if (!current || current.senderId !== event.sender.id || current.sessionId !== sessionId) return;
-      (await voiceService()).notifyVoicePlaybackDrained(sessionId);
-    },
-    IPC.VOICE.PLAYBACK_DRAINED,
-  ));
+  handleWithEvent(IPC.VOICE.PLAYBACK_DRAINED, [stringArg({ maxLength: 200 })], async (event, sessionId): Promise<void> => {
+    const current = owner;
+    if (!current || current.senderId !== event.sender.id || current.sessionId !== sessionId) return;
+    (await voiceService()).notifyVoicePlaybackDrained(sessionId);
+  });
   // The only way a window gets to ask for the microphone: voice on, its
   // disclosure accepted, then one audio-only request within 30 s (app-permissions.ts).
   // When Azure is selected, also allocates a per-call data port BEFORE createOffer.
@@ -435,10 +423,7 @@ export function registerVoiceHandlers(): void {
     }),
     IPC.VOICE.MIC_STATUS,
   ));
-  ipcMain.handle(IPC.VOICE.GET_USAGE, withHostSender(
-    async (): Promise<VoiceUsageToday> => (await voiceService()).getVoiceUsageToday(),
-    IPC.VOICE.GET_USAGE,
-  ));
+  handleNoArgs(IPC.VOICE.GET_USAGE, async (): Promise<VoiceUsageToday> => (await voiceService()).getVoiceUsageToday());
   ipcMain.handle(IPC.VOICE.GET_DISCLOSURE, withHostSender(
     async (_event, rawProvider?: unknown): Promise<boolean> => {
       const disc = await voiceDisclosure();
@@ -451,13 +436,10 @@ export function registerVoiceHandlers(): void {
     },
     IPC.VOICE.GET_DISCLOSURE,
   ));
-  ipcMain.handle(IPC.VOICE.GET_DISCLOSURE_PROMPT, withHostSender(
-    async (): Promise<VoiceDisclosurePrompt> => {
-      const { context } = await resolveCurrentContext();
-      return (await voiceDisclosure()).issueVoiceDisclosurePrompt(context);
-    },
-    IPC.VOICE.GET_DISCLOSURE_PROMPT,
-  ));
+  handleNoArgs(IPC.VOICE.GET_DISCLOSURE_PROMPT, async (): Promise<VoiceDisclosurePrompt> => {
+    const { context } = await resolveCurrentContext();
+    return (await voiceDisclosure()).issueVoiceDisclosurePrompt(context);
+  });
   // Accepts optional consent binding { provider, version, noticeHash, intendedHost, session },
   // or `'gpt-live'` for the paired-device (caller) path (which always uses GPT-Live v2 consent).
   // No-op when Voice is turned off (#5222). Non-GPT-Live local providers REQUIRE a valid matching binding;
@@ -497,152 +479,99 @@ export function registerVoiceHandlers(): void {
     },
     IPC.VOICE.ACCEPT_DISCLOSURE,
   ));
-  ipcMain.handle(IPC.VOICE.GET_SETTINGS, withHostSender(
-    async (): Promise<VoiceSettingsState> => (await voiceBackends()).voiceSettingsState(),
-    IPC.VOICE.GET_SETTINGS,
-  ));
+  handleNoArgs(IPC.VOICE.GET_SETTINGS, async (): Promise<VoiceSettingsState> => (await voiceBackends()).voiceSettingsState());
   // Ids only: main checks the provider is available and the voice is one it offers before saving.
-  ipcMain.handle(IPC.VOICE.SAVE_CHOICE, withHostValidatedArgs(
-    [objectArg<VoiceChoiceUpdate>({
-      validate: (value, argName) => {
-        if (!isVoiceChoiceUpdate(value)) throw new Error(`${argName} must be a voice choice`);
-      },
-    })],
-    async (_event, update): Promise<VoiceSettingsState> => {
-      preparedConsent.clear();
-      return (await voiceBackends()).saveVoiceSettingsChoice(
-        update.voice === undefined ? { provider: update.provider } : { provider: update.provider, voice: update.voice },
-      );
+  handle(IPC.VOICE.SAVE_CHOICE, [objectArg<VoiceChoiceUpdate>({
+    validate: (value, argName) => {
+      if (!isVoiceChoiceUpdate(value)) throw new Error(`${argName} must be a voice choice`);
     },
-    IPC.VOICE.SAVE_CHOICE,
-  ));
+  })], async (update): Promise<VoiceSettingsState> => {
+    preparedConsent.clear();
+    return (await voiceBackends()).saveVoiceSettingsChoice(
+      update.voice === undefined ? { provider: update.provider } : { provider: update.provider, voice: update.voice },
+    );
+  });
   // Non-secret Azure Foundry resource endpoint and optional tenant ID only; refused (writes nothing) unless both flags are on.
-  ipcMain.handle(IPC.VOICE.SAVE_AZURE_CONFIG, withHostValidatedArgs(
-    [objectArg<VoiceAzureConfigUpdate>({
-      validate: (value, argName) => {
-        if (!isVoiceAzureConfigUpdate(value)) throw new Error(`${argName} must be an Azure voice config`);
-      },
-    })],
-    async (_event, update): Promise<VoiceSettingsState> => {
-      preparedConsent.clear();
-      return (await voiceBackends()).saveAzureVoiceSettingsConfig(
-        update.tenantId === undefined ? { endpoint: update.endpoint } : { endpoint: update.endpoint, tenantId: update.tenantId },
-      );
+  handle(IPC.VOICE.SAVE_AZURE_CONFIG, [objectArg<VoiceAzureConfigUpdate>({
+    validate: (value, argName) => {
+      if (!isVoiceAzureConfigUpdate(value)) throw new Error(`${argName} must be an Azure voice config`);
     },
-    IPC.VOICE.SAVE_AZURE_CONFIG,
-  ));
+  })], async (update): Promise<VoiceSettingsState> => {
+    preparedConsent.clear();
+    return (await voiceBackends()).saveAzureVoiceSettingsConfig(
+      update.tenantId === undefined ? { endpoint: update.endpoint } : { endpoint: update.endpoint, tenantId: update.tenantId },
+    );
+  });
   // Per-call data-port IPC: sender, window and session checked on every message.
-  ipcMain.handle(IPC.VOICE.DATA_PORT_OPEN, withHostValidatedArgs(
-    [objectArg<{ portId: string }>({
-      validate: (value, argName) => {
-        const v = value as Record<string, unknown>;
-        if (!value || typeof value !== 'object' || Object.keys(v).length !== 1 || !isVoiceDataPortId(v.portId)) {
-          throw new Error(`${argName} must identify a voice data port`);
-        }
-      },
-    })],
-    (event, payload): boolean => {
-      const caller = callerOf(event.sender);
-      return caller ? notifyVoiceDataPortOpen(payload.portId, caller) : false;
-    },
-    IPC.VOICE.DATA_PORT_OPEN,
-  ));
-  ipcMain.handle(IPC.VOICE.DATA_PORT_FRAME, withHostValidatedArgs(
-    [objectArg<{ portId: string; seq: number; frame: string }>({
-      validate: (value, argName) => {
-        const v = value as Record<string, unknown>;
-        if (
-          !value || typeof value !== 'object'
-          || Object.keys(v).length !== 3
-          || !isVoiceDataPortId(v.portId)
-          || typeof v.seq !== 'number' || !Number.isInteger(v.seq) || v.seq < 0
-          || typeof v.frame !== 'string' || v.frame.length > VOICE_DATA_PORT_MAX_FRAME_BYTES
-        ) {
-          throw new Error(`${argName} must be a bounded voice data-port frame`);
-        }
-      },
-    })],
-    (event, payload): boolean => {
-      const caller = callerOf(event.sender);
-      return caller ? relayVoiceDataPortFrame(payload.portId, caller, payload.seq, payload.frame) : false;
-    },
-    IPC.VOICE.DATA_PORT_FRAME,
-  ));
-  ipcMain.handle(IPC.VOICE.DATA_PORT_ACK, withHostValidatedArgs(
-    [objectArg<{ portId: string; seq: number }>({
-      validate: (value, argName) => {
-        const v = value as Record<string, unknown>;
-        if (
-          !value || typeof value !== 'object'
-          || Object.keys(v).length !== 2
-          || !isVoiceDataPortId(v.portId)
-          || typeof v.seq !== 'number' || !Number.isInteger(v.seq) || v.seq < 0
-        ) {
-          throw new Error(`${argName} must be a voice data-port ack`);
-        }
-      },
-    })],
-    (event, payload): boolean => {
-      const caller = callerOf(event.sender);
-      return caller ? ackVoiceDataPortOutbound(payload.portId, caller, payload.seq) : false;
-    },
-    IPC.VOICE.DATA_PORT_ACK,
-  ));
-  ipcMain.handle(IPC.VOICE.DATA_PORT_CLOSE, withHostValidatedArgs(
-    [objectArg<{ portId: string }>({
-      validate: (value, argName) => {
-        const v = value as Record<string, unknown>;
-        if (!value || typeof value !== 'object' || Object.keys(v).length !== 1 || !isVoiceDataPortId(v.portId)) {
-          throw new Error(`${argName} must identify a voice data port`);
-        }
-      },
-    })],
-    (event, payload): boolean => {
-      const caller = callerOf(event.sender);
-      return caller ? closeVoiceDataPortFromRenderer(payload.portId, caller) : false;
-    },
-    IPC.VOICE.DATA_PORT_CLOSE,
-  ));
-  // Test this voice. Billed to the provider's key, so the renderer calls it only from a click; main allows one at a
-  // time, never during a call, and ends it within VOICE_SAMPLE_MAX_MS. Ends early if its page goes away.
-  ipcMain.handle(IPC.VOICE.PLAY_SAMPLE, withHostValidatedArgs(
-    [objectArg<VoiceMediaOffer>({
-      validate: (value, argName) => {
-        if (!isVoiceMediaOffer(value)) throw new Error(`${argName} must be a WebRTC media offer`);
-      },
-    })],
-    async (event, offer): Promise<VoiceSampleResult> => {
-      const preview = await voicePreview();
-      let offLeave: () => void = () => undefined;
-      let ended = false;
-      try {
-        const started = await preview.playVoiceSample({ transport: offer.transport, offerSdp: offer.offerSdp }, () => {
-          // However it ends (its timer, a stop, the page leaving), the watch and the owner go.
-          ended = true;
-          offLeave();
-          if (sampleOwner?.senderId === event.sender.id) sampleOwner = null;
-        });
-        if (!ended) {
-          sampleOwner = { senderId: event.sender.id, sampleId: started.sampleId };
-          offLeave = watchPageLeave(event.sender, () => { void preview.stopVoiceSample(started.sampleId); });
-        }
-        return { ok: true, ...started };
-      } catch (err) {
-        // telemetry-exempt: answered to the renderer as a code and a scrubbed message; unexpected kinds are logged.
-        return sampleFailure(err);
+  handleWithEvent(IPC.VOICE.DATA_PORT_OPEN, [dataPortArg], (event, payload): boolean => {
+    const caller = callerOf(event.sender);
+    return caller ? notifyVoiceDataPortOpen(payload.portId, caller) : false;
+  });
+  handleWithEvent(IPC.VOICE.DATA_PORT_FRAME, [objectArg<{ portId: string; seq: number; frame: string }>({
+    validate: (value, argName) => {
+      const v = value as Record<string, unknown>;
+      if (
+        !value || typeof value !== 'object'
+        || Object.keys(v).length !== 3
+        || !isVoiceDataPortId(v.portId)
+        || typeof v.seq !== 'number' || !Number.isInteger(v.seq) || v.seq < 0
+        || typeof v.frame !== 'string' || v.frame.length > VOICE_DATA_PORT_MAX_FRAME_BYTES
+      ) {
+        throw new Error(`${argName} must be a bounded voice data-port frame`);
       }
     },
-    IPC.VOICE.PLAY_SAMPLE,
-  ));
-  ipcMain.handle(IPC.VOICE.STOP_SAMPLE, withHostValidatedArgs(
-    [stringArg({ maxLength: 200 })],
-    async (event, sampleId): Promise<void> => {
-      if (!sampleOwner || sampleOwner.senderId !== event.sender.id || sampleOwner.sampleId !== sampleId) return;
-      sampleOwner = null;
-      await (await voicePreview()).stopVoiceSample(sampleId);
+  })], (event, payload): boolean => {
+    const caller = callerOf(event.sender);
+    return caller ? relayVoiceDataPortFrame(payload.portId, caller, payload.seq, payload.frame) : false;
+  });
+  handleWithEvent(IPC.VOICE.DATA_PORT_ACK, [objectArg<{ portId: string; seq: number }>({
+    validate: (value, argName) => {
+      const v = value as Record<string, unknown>;
+      if (
+        !value || typeof value !== 'object'
+        || Object.keys(v).length !== 2
+        || !isVoiceDataPortId(v.portId)
+        || typeof v.seq !== 'number' || !Number.isInteger(v.seq) || v.seq < 0
+      ) {
+        throw new Error(`${argName} must be a voice data-port ack`);
+      }
     },
-    IPC.VOICE.STOP_SAMPLE,
-  ));
+  })], (event, payload): boolean => {
+    const caller = callerOf(event.sender);
+    return caller ? ackVoiceDataPortOutbound(payload.portId, caller, payload.seq) : false;
+  });
+  handleWithEvent(IPC.VOICE.DATA_PORT_CLOSE, [dataPortArg], (event, payload): boolean => {
+    const caller = callerOf(event.sender);
+    return caller ? closeVoiceDataPortFromRenderer(payload.portId, caller) : false;
+  });
+  // Test this voice. Billed to the provider's key, so the renderer calls it only from a click; main allows one at a
+  // time, never during a call, and ends it within VOICE_SAMPLE_MAX_MS. Ends early if its page goes away.
+  handleWithEvent(IPC.VOICE.PLAY_SAMPLE, [voiceOfferArg()], async (event, offer): Promise<VoiceSampleResult> => {
+    const preview = await voicePreview();
+    let offLeave: () => void = () => undefined;
+    let ended = false;
+    try {
+      const started = await preview.playVoiceSample({ transport: offer.transport, offerSdp: offer.offerSdp }, () => {
+        // However it ends (its timer, a stop, the page leaving), the watch and the owner go.
+        ended = true;
+        offLeave();
+        if (sampleOwner?.senderId === event.sender.id) sampleOwner = null;
+      });
+      if (!ended) {
+        sampleOwner = { senderId: event.sender.id, sampleId: started.sampleId };
+        offLeave = watchPageLeave(event.sender, () => { void preview.stopVoiceSample(started.sampleId); });
+      }
+      return { ok: true, ...started };
+    } catch (err) {
+      // telemetry-exempt: answered to the renderer as a code and a scrubbed message; unexpected kinds are logged.
+      return sampleFailure(err);
+    }
+  });
+  handleWithEvent(IPC.VOICE.STOP_SAMPLE, [stringArg({ maxLength: 200 })], async (event, sampleId): Promise<void> => {
+    if (!sampleOwner || sampleOwner.senderId !== event.sender.id || sampleOwner.sampleId !== sampleId) return;
+    sampleOwner = null;
+    await (await voicePreview()).stopVoiceSample(sampleId);
+  });
 }
 
 /** The window that started the current sample: only it can stop it early. */

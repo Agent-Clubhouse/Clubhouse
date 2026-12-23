@@ -12,17 +12,12 @@ import { DiffStat, FileRow, ModelLabel, SectionHead, StateToolbar, ToolbarSepara
 import { Button } from '../../components/Button';
 import { formatDuration, relativeTo } from './states/format';
 import { Markdown } from './chat/MessageBlocks';
+import { joinNames } from '../../../shared/join-names';
 
 interface Props {
   completed: CompletedQuickAgent;
   onDismiss: () => void;
   onDelete?: () => void;
-}
-
-/** "Read, Edit, Write and Bash". */
-function listTools(tools: string[]): string {
-  if (tools.length <= 1) return tools.join('');
-  return `${tools.slice(0, -1).join(', ')} and ${tools[tools.length - 1]}`;
 }
 
 /**
@@ -139,7 +134,7 @@ function QuickAgentFinished({ completed, onDismiss, onDelete }: Props) {
           {(completed.toolsUsed?.length || completed.durationMs !== undefined) && (
             <p className="mt-3 text-xs text-ctp-overlay1" data-testid="quick-tools">
               {[
-                completed.toolsUsed?.length ? `Used ${listTools(completed.toolsUsed)}` : null,
+                completed.toolsUsed?.length ? `Used ${joinNames(completed.toolsUsed)}` : null,
                 completed.durationMs !== undefined ? `ran for ${formatDuration(completed.durationMs)}` : null,
               ].filter(Boolean).join(', ')}
             </p>

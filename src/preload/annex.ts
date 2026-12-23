@@ -2,7 +2,7 @@ import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
 import { subscription } from './subscription';
 import type { AnnexAgentUpdate } from '../shared/mobile-control';
-import type { AnnexDevice, AnnexNetworkMemberListing, AnnexPeerListing } from '../shared/types';
+import type { AnnexDevice, AnnexNetworkMemberListing, AnnexPeerListing, AnnexStatus } from '../shared/types';
 
 export const annex = {
   annex: {
@@ -14,16 +14,7 @@ export const annex = {
     ipcRenderer.invoke(IPC.ANNEX.GET_STATUS),
   regeneratePin: () =>
     ipcRenderer.invoke(IPC.ANNEX.REGENERATE_PIN),
-  onStatusChanged: subscription<[status: {
-    advertising: boolean;
-    port: number;
-    pin: string;
-    connectedCount: number;
-    fingerprint: string;
-    alias: string;
-    icon: string;
-    color: string;
-  }]>(IPC.ANNEX.STATUS_CHANGED),
+  onStatusChanged: subscription<[status: AnnexStatus]>(IPC.ANNEX.STATUS_CHANGED),
   onAgentSpawned: subscription<[agent: {
     id: string;
     name: string;
@@ -55,8 +46,6 @@ export const annex = {
     ipcRenderer.invoke(IPC.ANNEX.LIST_PEERS),
   removePeer: (fingerprint: string): Promise<boolean> =>
     ipcRenderer.invoke(IPC.ANNEX.REMOVE_PEER, fingerprint),
-  removeAllPeers: () =>
-    ipcRenderer.invoke(IPC.ANNEX.REMOVE_ALL_PEERS),
   unlockPairing: () =>
     ipcRenderer.invoke(IPC.ANNEX.UNLOCK_PAIRING),
   onPeersChanged: subscription<[peers: AnnexPeerListing[]]>(IPC.ANNEX.PEERS_CHANGED),

@@ -122,7 +122,7 @@ vi.mock('../person-waiting', () => ({ personWaitingCount: () => ({ ...waitingEls
 
 import { ipcMain } from 'electron';
 import { IPC } from '../../../shared/ipc-channels';
-import { isVoiceStartResult, type VoiceStartResult } from '../../../shared/voice';
+import type { VoiceStartResult } from '../../../shared/voice';
 import { appLog } from '../log-service';
 import { _resetVoiceOwnerForTesting, registerVoiceHandlers } from '../../ipc/voice-handlers';
 import { createMockHostEvent, installTestHostEntryUrl } from '../../ipc/__test-utils__/mock-host-event';
@@ -197,7 +197,7 @@ async function startCall(window = appWindow()): Promise<VoiceStartResult> {
   await invoke(IPC.VOICE.ACCEPT_DISCLOSURE, window.event);
   expect(await invoke(IPC.VOICE.PREPARE, window.event)).toEqual({ ok: true });
   const result = await invoke(IPC.VOICE.START_SESSION, window.event, { transport: 'webrtc', offerSdp: OFFER }) as VoiceStartResult;
-  expect(isVoiceStartResult(result)).toBe(true);
+  expect(result).toEqual({ ok: true, sessionId: expect.any(String), answerSdp: expect.any(String) });
   return result;
 }
 

@@ -21,7 +21,8 @@ import { Modal } from '../../../components/Modal';
 import { Button } from '../../../components/Button';
 import { useAgentStore } from '../../../stores/agentStore';
 import { useProjectStore } from '../../../stores/projectStore';
-import { HELPER_STATE_LABEL, checkLines, helperState, joinNames, plainFailure, plural } from './helper-model';
+import { HELPER_STATE_LABEL, checkLines, helperState, plainFailure, plural } from './helper-model';
+import { joinNames } from '../../../../shared/join-names';
 import { reloadProjectAgents, sameProjectPath } from './orchestration-hooks';
 import { CheckList } from './CheckList';
 

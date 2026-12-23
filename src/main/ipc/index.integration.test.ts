@@ -279,18 +279,12 @@ vi.mock('../services/file-watch-service', () => ({
 vi.mock('../services/git-service', () => ({
   getOriginUrl: vi.fn(async () => null),
   info: vi.fn(() => ({})),
-  checkout: vi.fn(),
   stage: vi.fn(),
   unstage: vi.fn(),
   stageAll: vi.fn(),
-  unstageAll: vi.fn(),
   discard: vi.fn(),
   commit: vi.fn(),
-  push: vi.fn(),
-  pull: vi.fn(),
   diff: vi.fn(() => ''),
-  stash: vi.fn(),
-  stashPop: vi.fn(),
   discardFile: vi.fn(), pushUpstream: vi.fn(), isInsideGitRepo: vi.fn(),
 }));
 

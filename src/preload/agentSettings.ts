@@ -1,6 +1,6 @@
 import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
-import type { ProjectAgentDefaultsPatch } from '../shared/types';
+import type { ProjectAgentDefaults, ProjectAgentDefaultsPatch } from '../shared/types';
 import type { PluginAgentDefaultsParts } from '../shared/plugin-agent-defaults';
 
 export const agentSettings = {
@@ -21,20 +21,7 @@ export const agentSettings = {
     ipcRenderer.invoke(IPC.AGENT.WRITE_SOURCE_AGENT_TEMPLATE_CONTENT, projectPath, agentName, content),
   deleteSourceAgentTemplate: (projectPath: string, agentName: string) =>
     ipcRenderer.invoke(IPC.AGENT.DELETE_SOURCE_AGENT_TEMPLATE, projectPath, agentName),
-  readProjectAgentDefaults: (projectPath: string): Promise<{
-    helperAuto?: 'off';
-    instructions?: string;
-    permissions?: { allow?: string[]; deny?: string[] };
-    mcpJson?: string;
-    freeAgentMode?: boolean;
-    sourceControlProvider?: 'github' | 'azure-devops';
-    buildCommand?: string;
-    testCommand?: string;
-    lintCommand?: string;
-    mission?: string;
-    persona?: string;
-    commandPrefix?: string;
-  }> =>
+  readProjectAgentDefaults: (projectPath: string): Promise<ProjectAgentDefaults> =>
     ipcRenderer.invoke(IPC.AGENT.READ_PROJECT_AGENT_DEFAULTS, projectPath),
   /** The Default agent settings page's save: changed fields only, user parts merged with plugin parts (#3244). */
   saveProjectUserDefaults: (projectPath: string, patch: ProjectAgentDefaultsPatch): Promise<void> =>

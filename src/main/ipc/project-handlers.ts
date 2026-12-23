@@ -3,7 +3,7 @@ import { hydrateProjectLinks, changeProjectLinks, projectLinksStore } from '../s
 import { getHandoffTransferBounds, setHandoffTransferBounds } from '../services/handoff-transfer-settings';
 import { getHandoffSecretSettings, setHandoffSecretSettings } from '../services/handoff-secret-settings';
 import { HANDOFF_SECRET_MAX_PATHS } from '../../shared/handoff-secret-settings';
-import { ipcMain, dialog, BrowserWindow } from 'electron';
+import { dialog, BrowserWindow } from 'electron';
 import { execSync } from 'child_process';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
@@ -16,8 +16,8 @@ import { readLaunchWrapper, writeLaunchWrapper, readMcpCatalog, writeMcpCatalog,
 import { appLog } from '../services/log-service';
 import { isInsideGitRepo } from '../services/git-service';
 import { tel } from '../telemetry/facade';
-import { arrayArg, numberArg, objectArg, stringArg, withHostSender } from './validation';
-import { handle } from './handle';
+import { arrayArg, numberArg, objectArg, stringArg } from './validation';
+import { handle, handleNoArgs } from './handle';
 import { pickImageDataUrl } from './pick-image';
 import { assertAllowedPath } from '../services/path-sandbox';
 import type { IpcResponse } from '../../shared/ipc-types';
@@ -68,15 +68,13 @@ export function registerProjectHandlers(): void {
     applyProjectStateChange(op, { clientId, seq });
   });
 
-  ipcMain.handle(IPC.PROJECT.LIST, withHostSender(async () => {
-    return projectStore.list();
-  }, IPC.PROJECT.LIST));
+  handleNoArgs(IPC.PROJECT.LIST, async () => projectStore.list());
 
   // A folder that's already a project returns that project (#3236), which the window selects.
   handle(IPC.PROJECT.ADD, [stringArg()], async (dirPath) => (await registerProjectFolder(dirPath)).project);
   handle(IPC.PROJECT.REMOVE, [stringArg()], (id) => tel.flow('clubhouse.project.remove', {}, () => projectStore.remove(id)));
 
-  ipcMain.handle(IPC.PROJECT.PICK_DIR, withHostSender(async (): Promise<IpcResponse<typeof IPC.PROJECT.PICK_DIR>> => {
+  handleNoArgs(IPC.PROJECT.PICK_DIR, async (): Promise<IpcResponse<typeof IPC.PROJECT.PICK_DIR>> => {
     const win = BrowserWindow.getFocusedWindow();
     if (!win) return null;
     const result = await dialog.showOpenDialog(win, {
@@ -85,9 +83,9 @@ export function registerProjectHandlers(): void {
     });
     if (result.canceled || result.filePaths.length === 0) return null;
     return result.filePaths[0];
-  }, IPC.PROJECT.PICK_DIR));
+  });
 
-  ipcMain.handle(IPC.PROJECT.REPO_KEYS, withHostSender(async () => repoKeysFor(await projectStore.list()), IPC.PROJECT.REPO_KEYS));
+  handleNoArgs(IPC.PROJECT.REPO_KEYS, async () => repoKeysFor(await projectStore.list()));
 
   handle(IPC.PROJECT.CHECK_GIT, [stringArg()], isInsideGitRepo);
 
@@ -109,7 +107,7 @@ export function registerProjectHandlers(): void {
   handle(IPC.PROJECT.REORDER, [arrayArg(stringArg())], projectStore.reorder);
   handle(IPC.PROJECT.READ_ICON, [stringArg()], projectStore.readIconData);
 
-  ipcMain.handle(IPC.PROJECT.PICK_IMAGE, withHostSender(() => pickImageDataUrl('Choose Image'), IPC.PROJECT.PICK_IMAGE));
+  handleNoArgs(IPC.PROJECT.PICK_IMAGE, () => pickImageDataUrl('Choose Image'));
 
   handle(IPC.PROJECT.SAVE_CROPPED_ICON, [stringArg(), stringArg({ maxLength: ICON_DATA_URL_MAX_LENGTH })], projectStore.saveCroppedIcon);
 

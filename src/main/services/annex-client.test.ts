@@ -3072,7 +3072,6 @@ describe('annex-client', () => {
       vi.mocked(annexPeers.getPeer).mockImplementation((fingerprint) => peers.get(fingerprint));
       vi.mocked(annexPeers.listPeers).mockImplementation(() => [...peers.values()]);
       vi.mocked(annexPeers.removePeer).mockImplementation((fingerprint) => peers.delete(fingerprint));
-      vi.mocked(annexPeers.removeAllPeers).mockImplementation(() => { peers.clear(); });
       WebSocketMock.mockImplementation(function (url: string) {
         const peer = [...peers.values()].find((candidate) => candidate.mainPort === Number(new URL(url).port));
         if (!peer) throw new Error(`Unexpected removal-fixture dial: ${url}`);
@@ -3113,9 +3112,9 @@ describe('annex-client', () => {
       resetDeviceSignalForTests();
     });
 
-    it.each(['REMOVE_PEER', 'REMOVE_ALL_PEERS'] as const)('%s retires sends and late frames without reviving its outgoing owner', async (channel) => {
-      const removed = channel === 'REMOVE_PEER' ? ['remove-one'] : [...peers.keys()];
-      expect(handlers.get(IPC.ANNEX[channel])!({}, 'remove-one')).toBe(channel === 'REMOVE_PEER' ? true : undefined);
+    it('REMOVE_PEER retires sends and late frames without reviving its outgoing owner', async () => {
+      const removed = ['remove-one'];
+      expect(handlers.get(IPC.ANNEX.REMOVE_PEER)!({}, 'remove-one')).toBe(true);
       vi.mocked(broadcastToAllWindows).mockClear();
       const observed = removed.map((fingerprint) => {
         const socket = sockets.get(fingerprint)!;
@@ -3146,17 +3145,13 @@ describe('annex-client', () => {
         })),
         lateEvents: [], dials: 2, retainedRemoved: [],
       });
-      if (channel === 'REMOVE_PEER') {
-        const other = sockets.get('remove-two')!;
-        other.emit('pong');
-        expect(peers.has('remove-two')).toBe(true);
-        expect(annexClient.isMachineConnected('remove-two')).toBe(true);
-        expect(annexClient.sendToSatellite('remove-two', { type: 'ping' })).toEqual({ sent: true });
-        frame(other, 2, 'unremoved-live');
-        expect(annexClient.getSatellite('remove-two')?.snapshot?.projects).toEqual([{ id: 'unremoved-live' }]);
-      } else {
-        expect(peers.size).toBe(0);
-      }
+      const other = sockets.get('remove-two')!;
+      other.emit('pong');
+      expect(peers.has('remove-two')).toBe(true);
+      expect(annexClient.isMachineConnected('remove-two')).toBe(true);
+      expect(annexClient.sendToSatellite('remove-two', { type: 'ping' })).toEqual({ sent: true });
+      frame(other, 2, 'unremoved-live');
+      expect(annexClient.getSatellite('remove-two')?.snapshot?.projects).toEqual([{ id: 'unremoved-live' }]);
     }, 30_000);
   });
 

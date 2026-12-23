@@ -7,17 +7,9 @@ import { Modal } from '../../components/Modal';
 import { Button } from '../../components/Button';
 import { Spinner } from '../../components/Spinner';
 import { inputClass } from './agentSettingsUi';
+import type { SessionListEntry } from '../../../shared/types';
 
 const RECENT_COUNT = 5;
-
-interface SessionEntry {
-  sessionId: string;
-  startedAt: string;
-  lastActiveAt: string;
-  friendlyName?: string;
-  /** It kept failing every turn (#3240): choosing it starts a new session instead. */
-  blocked?: boolean;
-}
 
 export interface SessionPickerRemoteTarget {
   satelliteId: string;
@@ -53,7 +45,7 @@ function SessionRow({
   session, displayTitle, idx, isLatest, editingId, editValue, editInputRef,
   setEditValue, handleRename, setEditingId, startEditing, onResume, canRename, busy, selected,
 }: {
-  session: SessionEntry;
+  session: SessionListEntry;
   displayTitle?: string;
   idx: number;
   isLatest: boolean;
@@ -63,7 +55,7 @@ function SessionRow({
   setEditValue: (v: string) => void;
   handleRename: (sessionId: string) => void;
   setEditingId: (id: string | null) => void;
-  startEditing: (session: SessionEntry) => void;
+  startEditing: (session: SessionListEntry) => void;
   onResume: (sessionId: string) => void;
   canRename: boolean;
   busy: boolean;
@@ -149,7 +141,7 @@ function SessionRow({
 
 export function SessionPickerDialog({ agentId, projectPath = '', orchestrator, remoteTarget, onResume, onClose }: SessionPickerDialogProps) {
   const controller = useDispatcherStore((s) => !remoteTarget && s.state?.agentId === agentId);
-  const [sessions, setSessions] = useState<SessionEntry[]>([]);
+  const [sessions, setSessions] = useState<SessionListEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editValue, setEditValue] = useState('');
@@ -178,12 +170,12 @@ export function SessionPickerDialog({ agentId, projectPath = '', orchestrator, r
         : await window.clubhouse.agent.listSessions(projectPath, agentId, orchestrator);
       if (remoteTarget && (!Array.isArray(result) || !result.every((entry: unknown) => {
         if (!entry || typeof entry !== 'object') return false;
-        const session = entry as Partial<SessionEntry>;
+        const session = entry as Partial<SessionListEntry>;
         return typeof session.sessionId === 'string' && !!session.sessionId && typeof session.startedAt === 'string' && Number.isFinite(Date.parse(session.startedAt))
           && typeof session.lastActiveAt === 'string' && Number.isFinite(Date.parse(session.lastActiveAt))
           && (session.friendlyName === undefined || typeof session.friendlyName === 'string') && (session.blocked === undefined || typeof session.blocked === 'boolean');
       }))) throw new Error('The host returned an invalid session list.');
-      if (epoch === loadEpoch.current && key === currentTarget.current) setSessions(result as SessionEntry[]);
+      if (epoch === loadEpoch.current && key === currentTarget.current) setSessions(result as SessionListEntry[]);
     } catch (error) {
       if (epoch === loadEpoch.current && key === currentTarget.current) setListError(`Could not load sessions: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
@@ -256,7 +248,7 @@ export function SessionPickerDialog({ agentId, projectPath = '', orchestrator, r
     }
   }, [editValue, projectPath, agentId, loadSessions, remoteTarget, targetKey]);
 
-  const startEditing = useCallback((session: SessionEntry) => {
+  const startEditing = useCallback((session: SessionListEntry) => {
     setEditingId(session.sessionId);
     setEditValue(session.friendlyName || '');
   }, []);

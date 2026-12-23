@@ -5,7 +5,7 @@
 
 import { isMachineFingerprint } from './agent-address';
 import { QUOTA_CALIBRATION_PLANS } from './helper-burn-pressure';
-import { isRecord } from './records';
+import { isRecord, onlyKeys } from './records';
 
 export const PACING_COHORT_RETENTION_MS = 30 * 24 * 60 * 60_000;
 export const PACING_MAX_PAIRS = 128;
@@ -244,8 +244,6 @@ export interface AutoBurnPacingReceipt {
   mismatchedPeerCount?: number;
 }
 
-const hasOnlyKeys = (v: Record<string, unknown>, allowed: readonly string[]): boolean =>
-  Object.keys(v).every((k) => allowed.includes(k));
 const isInt = (v: unknown): v is number => finite(v) && Number.isInteger(v);
 const nonNegInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
 const nullableTimestamp = (v: unknown): v is number | null => v === null || nonNegInt(v);
@@ -267,7 +265,7 @@ const POOL_KEYS = [
 const FIVE_HOUR_KEYS = ['usedBp', 'resetsAtMs', 'limitReached'] as const;
 
 function parsePeerFiveHour(raw: unknown): PeerFiveHourSnapshot {
-  if (!isRecord(raw) || !hasOnlyKeys(raw, FIVE_HOUR_KEYS) || !bp(raw.usedBp) || !nullableTimestamp(raw.resetsAtMs)
+  if (!isRecord(raw) || !onlyKeys(raw, FIVE_HOUR_KEYS) || !bp(raw.usedBp) || !nullableTimestamp(raw.resetsAtMs)
     || (raw.limitReached !== undefined && typeof raw.limitReached !== 'boolean')) {
     throw new Error('Invalid quota forecast response.');
   }
@@ -279,7 +277,7 @@ function parsePeerFiveHour(raw: unknown): PeerFiveHourSnapshot {
 }
 
 function parsePeerPoolForecast(raw: unknown): PeerPoolForecast {
-  if (!isRecord(raw) || !hasOnlyKeys(raw, POOL_KEYS)
+  if (!isRecord(raw) || !onlyKeys(raw, POOL_KEYS)
     || !publicKey(raw.provider) || !publicKey(raw.pool) || !publicKey(raw.windowKey)
     || !isCalibrationPlanOrNull(raw.calibrationPlan)
     || !nonNegInt(raw.asOfMs) || !bp(raw.usedBp) || !nullableTimestamp(raw.resetsAtMs)
@@ -315,7 +313,7 @@ function parsePeerPoolForecast(raw: unknown): PeerPoolForecast {
 
 /** Reconstruct an allowlisted peer quota forecast snapshot; never spread peer-provided fields. */
 export function parseAnnexQuotaForecastSnapshot(raw: unknown): AnnexQuotaForecastSnapshot {
-  if (!isRecord(raw) || !hasOnlyKeys(raw, SNAPSHOT_KEYS)
+  if (!isRecord(raw) || !onlyKeys(raw, SNAPSHOT_KEYS)
     || raw.version !== 1
     || typeof raw.machine !== 'string' || raw.machine !== raw.machine.toLowerCase() || !isMachineFingerprint(raw.machine)
     || !nonNegInt(raw.generatedAtMs)
@@ -365,7 +363,7 @@ const BURN_RECEIPT_KEYS = [
 
 /** Strict allowlisted reader for persisted `AutoBurnPacingReceipt` entries in the decision ledger. */
 export function readAutoBurnPacingReceipt(raw: unknown): AutoBurnPacingReceipt | undefined {
-  if (!isRecord(raw) || !hasOnlyKeys(raw, BURN_RECEIPT_KEYS)) return undefined;
+  if (!isRecord(raw) || !onlyKeys(raw, BURN_RECEIPT_KEYS)) return undefined;
   if (!isConfidence(raw.confidence) || typeof raw.usedForRanking !== 'boolean' || !publicKey(raw.pool)
     || !bp(raw.effectiveUsedBp) || (raw.effectiveFiveHourUsedBp !== undefined && !bp(raw.effectiveFiveHourUsedBp))
     || !bp(raw.usableWeeklyBp)

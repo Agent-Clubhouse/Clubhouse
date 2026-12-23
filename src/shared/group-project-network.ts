@@ -19,8 +19,6 @@ import { isValidBoardIncarnation, isValidPostId } from './group-project-identity
 import { getDefaultGroupProjectDisabledToolsFromMetadata, knownGroupProjectTools } from './group-project-permissions';
 import { isRecord } from './records';
 
-export const GROUP_PROJECT_NETWORK_VERSION = 1;
-
 const SHOWN_REASON_MAX = 300;
 
 /**

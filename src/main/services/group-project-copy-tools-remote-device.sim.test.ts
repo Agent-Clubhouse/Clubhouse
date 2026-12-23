@@ -206,7 +206,7 @@ describe('a copy’s member changed from another device', () => {
     const c = await setup();
     sendFault.value = 'lost';
     const reply = await c.remote([Z], { turnOn: [X] });
-    const { readSetDisabledToolsReply } = await import('../../shared/remote-connections-parity');
+    const { readSetDisabledToolsReply } = await import('../../shared/__test-utils__/set-disabled-tools-reply');
     let read: unknown;
     try { readSetDisabledToolsReply(reply.status, JSON.stringify(reply.body)); } catch (err) { read = err; }
     expect(read).toMatchObject({ outcome: 'unknown', details: { code: 'set_disabled_tools_unconfirmed', operationId: expect.any(String) } });
@@ -233,7 +233,7 @@ describe('a copy’s member changed from another device', () => {
 
   const unwire = (c: { id: string }) => B.bindings!.bindingManager.unbind('builder', c.id);
   const reading = async (reply: { status: number; body: unknown }) => {
-    const { readSetDisabledToolsReply } = await import('../../shared/remote-connections-parity');
+    const { readSetDisabledToolsReply } = await import('../../shared/__test-utils__/set-disabled-tools-reply');
     try { return readSetDisabledToolsReply(reply.status, JSON.stringify(reply.body)); } catch (err) { return err; }
   };
 

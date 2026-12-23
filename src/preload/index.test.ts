@@ -83,8 +83,6 @@ describe('preload IPC bridge', () => {
     expect(invoke).toHaveBeenLastCalledWith('annex-client:get-satellites');
     await api.annex.listNetworkMembers();
     expect(invoke).toHaveBeenLastCalledWith('annex:list-network-members');
-    await api.annex.removeAllPeers();
-    expect(invoke).toHaveBeenLastCalledWith('annex:remove-all-peers');
     await api.mcpBinding.connectAcrossMachines('agent', 'other@host', { twoWay: false });
     expect(invoke).toHaveBeenLastCalledWith('mcp-binding:connect-across-machines', 'agent', 'other@host', { twoWay: false });
   });

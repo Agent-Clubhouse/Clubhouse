@@ -3,7 +3,7 @@ import { isSafeHandoffPath, validateHandoffBounds, type HandoffTransferBounds } 
 import { isHandoffBase64 } from './handoff-transfer';
 import { isMachineFingerprint } from './agent-address';
 import { HANDOFF_SECRET_CONTENT_MAX_BYTES, scanHandoffSecrets } from './handoff-secrets';
-import { isRecord } from './records';
+import { isRecord, onlyKeys } from './records';
 
 export const HANDOFF_ARTIFACT_ROUTES = { offers: '/api/v1/network/handoffs/artifacts/offers', transfer: '/api/v1/network/handoffs/artifacts/transfer' } as const;
 /** Artifact bounds do not change project/code-handoff defaults. */
@@ -50,7 +50,6 @@ export interface HandoffArtifactOffer {
   manifest: HandoffArtifactManifest; state: ArtifactState;
   result?: { size: number; sha256: string; disposition: 'created' | 'overwritten'; savedAt: number };
 }
-const keys = (value: Record<string, unknown>, allowed: string[]) => Object.keys(value).every(key => allowed.includes(key));
 const sha = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 export const isArtifactId = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value);
 export const isArtifactName = (value: unknown): value is string => typeof value === 'string' && value.length <= 240 && !value.includes('/') && isSafeHandoffPath(value);
@@ -61,10 +60,10 @@ const invalid = (): never => { throw new Error('artifact_invalid'); };
 
 export function parseHandoffArtifactManifest(raw: unknown, limits: HandoffTransferBounds = HANDOFF_ARTIFACT_BOUNDS): HandoffArtifactManifest {
   const bounds = validateHandoffBounds(limits);
-  if (!isRecord(raw) || !keys(raw, ['v', 'kind', 'file', 'inspection', 'manifest_sha256']) || raw.v !== 1 || raw.kind !== 'artifact'
-    || !isRecord(raw.file) || !keys(raw.file, ['name', 'size', 'sha256']) || !isArtifactName(raw.file.name)
+  if (!isRecord(raw) || !onlyKeys(raw, ['v', 'kind', 'file', 'inspection', 'manifest_sha256']) || raw.v !== 1 || raw.kind !== 'artifact'
+    || !isRecord(raw.file) || !onlyKeys(raw.file, ['name', 'size', 'sha256']) || !isArtifactName(raw.file.name)
     || !Number.isSafeInteger(raw.file.size) || Number(raw.file.size) < 0 || Number(raw.file.size) > Math.min(bounds.perFileBytes, bounds.totalBytes) || !sha(raw.file.sha256)
-    || !isRecord(raw.inspection) || !keys(raw.inspection, ['detected', 'archive', 'coverage']) || !ARTIFACT_DETECTED_TYPES.includes(raw.inspection.detected as ArtifactDetectedType)
+    || !isRecord(raw.inspection) || !onlyKeys(raw.inspection, ['detected', 'archive', 'coverage']) || !ARTIFACT_DETECTED_TYPES.includes(raw.inspection.detected as ArtifactDetectedType)
     || typeof raw.inspection.archive !== 'boolean' || !['raw-text', 'path-only'].includes(String(raw.inspection.coverage)) || !sha(raw.manifest_sha256)) return invalid();
   if (raw.inspection.coverage === 'raw-text' && (Number(raw.file.size) > HANDOFF_SECRET_CONTENT_MAX_BYTES || raw.inspection.detected === 'binary')
     || !['text', 'binary'].includes(String(raw.inspection.detected)) && !raw.inspection.archive) return invalid();
@@ -77,14 +76,14 @@ export function canonicalHandoffArtifactManifest(raw: HandoffArtifactManifest, l
     inspection: { detected: value.inspection.detected, archive: value.inspection.archive, coverage: value.inspection.coverage } });
 }
 export function parseHandoffArtifactOffer(raw: unknown): HandoffArtifactOffer {
-  if (!isRecord(raw) || !keys(raw, ['v', 'kind', 'id', 'createdAt', 'expiresAt', 'from', 'to', 'manifest', 'state', 'result'])
+  if (!isRecord(raw) || !onlyKeys(raw, ['v', 'kind', 'id', 'createdAt', 'expiresAt', 'from', 'to', 'manifest', 'state', 'result'])
     || raw.v !== 1 || raw.kind !== 'artifact' || !isArtifactId(raw.id) || !Number.isSafeInteger(raw.createdAt) || Number(raw.createdAt) < 0
     || !Number.isSafeInteger(raw.expiresAt) || Number(raw.expiresAt) <= Number(raw.createdAt) || Number(raw.expiresAt) > Number(raw.createdAt) + HANDOFF_ARTIFACT_LIMITS.retentionMs
-    || !isRecord(raw.from) || !keys(raw.from, ['machine', 'actor', 'name']) || !machine(raw.from.machine) || !['human', 'agent', 'dispatcher'].includes(String(raw.from.actor)) || !text(raw.from.name, 256)
-    || !isRecord(raw.to) || !keys(raw.to, ['machine']) || !machine(raw.to.machine)
+    || !isRecord(raw.from) || !onlyKeys(raw.from, ['machine', 'actor', 'name']) || !machine(raw.from.machine) || !['human', 'agent', 'dispatcher'].includes(String(raw.from.actor)) || !text(raw.from.name, 256)
+    || !isRecord(raw.to) || !onlyKeys(raw.to, ['machine']) || !machine(raw.to.machine)
     || !['sending', 'offered', 'transferring', 'verified', 'saving', 'saved', 'cancelled', 'declined', 'expired', 'failed', 'unknown'].includes(String(raw.state))) return invalid();
   const manifest = parseHandoffArtifactManifest(raw.manifest);
-  if (raw.result !== undefined && (!isRecord(raw.result) || !keys(raw.result, ['size', 'sha256', 'disposition', 'savedAt']) || raw.state !== 'saved'
+  if (raw.result !== undefined && (!isRecord(raw.result) || !onlyKeys(raw.result, ['size', 'sha256', 'disposition', 'savedAt']) || raw.state !== 'saved'
     || raw.result.size !== manifest.file.size || raw.result.sha256 !== manifest.file.sha256 || !['created', 'overwritten'].includes(String(raw.result.disposition))
     || !Number.isSafeInteger(raw.result.savedAt) || Number(raw.result.savedAt) < Number(raw.createdAt))) return invalid();
   if (raw.state === 'saved' && raw.result === undefined) return invalid();
@@ -93,7 +92,7 @@ export function parseHandoffArtifactOffer(raw: unknown): HandoffArtifactOffer {
 
 /** The existing offset/chunk envelope, validated before allocation or disk writes. */
 export function decodeHandoffArtifactChunk(raw: unknown, offset: number, size: number, decode: (base64: string) => Uint8Array): Uint8Array {
-  if (!isRecord(raw) || !keys(raw, ['offset', 'totalBytes', 'data', 'sha256', 'eof']) || raw.offset !== offset || raw.totalBytes !== size
+  if (!isRecord(raw) || !onlyKeys(raw, ['offset', 'totalBytes', 'data', 'sha256', 'eof']) || raw.offset !== offset || raw.totalBytes !== size
     || typeof raw.data !== 'string' || raw.data.length > Math.ceil(HANDOFF_ARTIFACT_CHUNK_BYTES / 3) * 4 || !sha(raw.sha256) || typeof raw.eof !== 'boolean'
     || !isHandoffBase64(raw.data)) return invalid();
   const decoded = decode(raw.data);
@@ -103,7 +102,7 @@ export function decodeHandoffArtifactChunk(raw: unknown, offset: number, size: n
 
 /** Human Save channel accepts one action and one opaque offer ID only. */
 export function parseArtifactSaveRequest(raw: unknown): ArtifactSaveRequest {
-  if (!isRecord(raw) || Object.keys(raw).length !== 2 || !keys(raw, ['action', 'id'])
+  if (!isRecord(raw) || Object.keys(raw).length !== 2 || !onlyKeys(raw, ['action', 'id'])
     || typeof raw.action !== 'string' || !['save', 'cancel', 'decline'].includes(raw.action) || !isArtifactId(raw.id)) return invalid();
   return { action: raw.action, id: raw.id } as ArtifactSaveRequest;
 }

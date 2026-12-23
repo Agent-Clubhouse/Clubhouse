@@ -5,6 +5,7 @@
  */
 import type { McpServerDef } from './types';
 import type { ManagedMcpProblem } from './managed-agents-types';
+import { joinNames } from './join-names';
 
 /** The server Clubhouse injects itself. Its variables come from Clubhouse at start, never from the person. */
 const CLUBHOUSE_SERVER = 'clubhouse';
@@ -23,14 +24,9 @@ export function missingMcpEnv(servers: Record<string, McpServerDef>, env: Readon
   return out;
 }
 
-function names(list: string[]): string {
-  if (list.length <= 1) return list.join('');
-  return `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`;
-}
-
 /** "WORKIQ_TENANT isn't set in your environment." */
 export function missingEnvReason(missing: string[]): string {
-  return `${names(missing)} ${missing.length === 1 ? 'isn\'t' : 'aren\'t'} set in your environment.`;
+  return `${joinNames(missing)} ${missing.length === 1 ? 'isn\'t' : 'aren\'t'} set in your environment.`;
 }
 
 /** The chat and terminal notice: "MCP server workiq can't start: WORKIQ_TENANT isn't set in your environment." */

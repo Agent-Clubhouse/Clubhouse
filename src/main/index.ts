@@ -16,8 +16,7 @@ import { startStaleSweep as startPtyStaleSweep, stopStaleSweep as stopPtyStaleSw
 import { cleanupWatchesForWebContents, getActiveWatchCount, stopAllWatches } from './services/file-watch-service';
 import { startStaleSweep as startHeadlessStaleSweep, stopStaleSweep as stopHeadlessStaleSweep } from './services/headless-manager';
 import { buildMenu } from './menu';
-import { getSettings as getThemeSettings } from './services/theme-service';
-import { getThemeColorsForTitleBar } from './title-bar-colors';
+import { getThemeColors } from './ipc/window-handlers';
 import * as safeMode from './services/safe-mode';
 import { appLog } from './services/log-service';
 import { getSettings as getLoggingSettings } from './services/log-settings';
@@ -229,15 +228,6 @@ const gotInstanceLock = initProtocolHandler({
 });
 if (!gotInstanceLock) {
   app.quit();
-}
-
-function getThemeColors(): { bg: string; mantle: string; text: string } {
-  try {
-    const { themeId } = getThemeSettings();
-    return getThemeColorsForTitleBar(themeId);
-  } catch {
-    return getThemeColorsForTitleBar('catppuccin-mocha');
-  }
 }
 
 const createWindow = (): void => {

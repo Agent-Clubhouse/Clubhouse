@@ -11,8 +11,8 @@ export interface DiffLine {
 /** Past this many line pairs, the diff shows their lines then yours rather than matching them up. */
 const MAX_CELLS = 2_000_000;
 
-/** The lines that differ, once the shared lines at either end are set aside. */
-function middleSizes(theirs: string, yours: string): { a: number; b: number } {
+/** Both texts as lines, and where the lines that differ start and end once the shared lines at either end are set aside. */
+function differingLines(theirs: string, yours: string) {
   const a = theirs.split('\n');
   const b = yours.split('\n');
   let start = 0;
@@ -20,25 +20,19 @@ function middleSizes(theirs: string, yours: string): { a: number; b: number } {
   let endA = a.length;
   let endB = b.length;
   while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) { endA--; endB--; }
-  return { a: endA - start, b: endB - start };
+  return { a, b, start, endA, endB };
 }
 
 /** Whether lineDiff gives up matching lines for these two texts, showing all of theirs then all of yours. */
 export function lineDiffTooLarge(theirs: string, yours: string): boolean {
-  const { a, b } = middleSizes(theirs, yours);
-  return a * b > MAX_CELLS;
+  const { start, endA, endB } = differingLines(theirs, yours);
+  return (endA - start) * (endB - start) > MAX_CELLS;
 }
 
 /** A line diff from their version to yours: lines only in theirs, only in yours, and shared. */
 export function lineDiff(theirs: string, yours: string): DiffLine[] {
-  const a = theirs.split('\n');
-  const b = yours.split('\n');
   // Shared lines at either end need no table.
-  let start = 0;
-  while (start < a.length && start < b.length && a[start] === b[start]) start++;
-  let endA = a.length;
-  let endB = b.length;
-  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) { endA--; endB--; }
+  const { a, b, start, endA, endB } = differingLines(theirs, yours);
   const head = a.slice(0, start).map((text): DiffLine => ({ kind: 'same', text }));
   const tail = a.slice(endA).map((text): DiffLine => ({ kind: 'same', text }));
   const ma = a.slice(start, endA);

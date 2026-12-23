@@ -1,5 +1,5 @@
 import { Button } from '../../../components/Button';
-import { joinNames } from './joinNames';
+import { joinNames } from '../../../../shared/join-names';
 import type { SaveBarState } from './useSaveBar';
 
 export function SaveBar({ bar, isRunning }: {

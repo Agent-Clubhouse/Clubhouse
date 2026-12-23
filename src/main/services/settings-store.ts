@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { persist } from '../telemetry/persist';
 import { remoteManagementPrecondition } from './remote-management-authority';
-import { replaceFile } from '../util/atomic-file';
+import { replaceFile, syncRecoveryDirectory, tempPrefix } from '../util/atomic-file';
 import type { CommitPrecondition as SettingsCommitPrecondition } from '../util/atomic-file';
 export { replaceFile, replaceFileSync } from '../util/atomic-file';
 export type { AtomicReplacementOptions, CommitPrecondition as SettingsCommitPrecondition } from '../util/atomic-file';
@@ -188,24 +188,6 @@ function boundedSettingsPeekSync(filename: string, maxBytes: number, admittedPat
   } catch { return 'unreadable'; } // telemetry-exempt: caller reports uncertainty
   finally { fs.closeSync(handle); }
 }
-
-/** Persist the new directory entry where directory fsync is supported. */
-function syncRecoveryDirectory(dir: string): void {
-  if (process.platform === 'win32') return;
-  let handle: number | undefined;
-  try {
-    handle = fs.openSync(dir, 'r');
-    fs.fsyncSync(handle);
-  } catch (err) {
-    // telemetry-exempt: these filesystems do not implement directory fsync.
-    if (!['EINVAL', 'ENOTSUP', 'ENOSYS', 'EBADF'].includes((err as NodeJS.ErrnoException)?.code ?? '')) throw err;
-  } finally {
-    if (handle !== undefined) fs.closeSync(handle);
-  }
-}
-
-// Dot-prefixed siblings stay on the same filesystem and out of ordinary file listings.
-const tempPrefix = (filePath: string): string => path.join(path.dirname(filePath), `.${path.basename(filePath)}.tmp-`);
 
 const MAX_RECOVERY_COPIES = 100;
 

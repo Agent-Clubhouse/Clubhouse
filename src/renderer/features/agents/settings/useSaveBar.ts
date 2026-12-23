@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { reportChromeActionFailed } from '../../../chrome/telemetry';
 import { useToastStore } from '../../../stores/toastStore';
 import { useAgentSettingsPages, type AgentSettingsPage } from '../agentSettingsPages';
-import { joinNames } from './joinNames';
+import { joinNames } from '../../../../shared/join-names';
 
 /** A group of text edits that waits for the bar. */
 interface BarDraft {

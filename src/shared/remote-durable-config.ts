@@ -28,8 +28,6 @@ export const REMOTE_DURABLE_CONFIG_PATCH_KEYS = [
   'sourceControlProvider',
 ] as const;
 
-export type RemoteDurableConfigPatchKey = typeof REMOTE_DURABLE_CONFIG_PATCH_KEYS[number];
-
 export interface RemoteQuickAgentDefaultsPatch {
   systemPrompt?: string | null;
   allowedTools?: string[] | null;

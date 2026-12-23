@@ -21,7 +21,7 @@ vi.mock('../experimental-settings', () => ({
 
 import { getShellEnvironment, readLoginShellEnvironmentUncached } from '../../util/shell';
 import { appLog } from '../log-service';
-import { VOICE_AZURE_FLAG, VOICE_DISPATCHER_FLAG, VOICE_REMOTE_CALLS_FLAG, isVoiceKeyStatus } from '../../../shared/voice';
+import { VOICE_AZURE_FLAG, VOICE_DISPATCHER_FLAG, VOICE_REMOTE_CALLS_FLAG } from '../../../shared/voice';
 import {
   VoiceApiKey, _resetVoiceKeyForTesting, checkVoiceKeyAgain, getVoiceKeyStatus, isRemoteVoiceCallsAllowed, isVoiceAzureEnabled, isVoiceEnabled, resolveVoiceKey,
 } from './voice-credentials';
@@ -109,7 +109,6 @@ describe('the key from the environment', () => {
     h.env = { OPENAI_API_KEY: `  ${ENV_KEY}\n` };
     const status = getVoiceKeyStatus();
     expect(status).toEqual({ enabled: true, key: 'found', keySource: SOURCE });
-    expect(isVoiceKeyStatus(status)).toBe(true);
     expect(resolveVoiceKey()?.reveal()).toBe(ENV_KEY);
   });
 

@@ -1,7 +1,7 @@
 import { UNSAVED_CHANGES_QUERY_EVENT } from '../../../shared/unsaved-changes';
 import { showConfirmDialog } from '../../plugins/PluginDialog';
 import { registerNavigationGuard } from '../../stores/navigationGuard';
-import { joinNames } from '../agents/settings/joinNames';
+import { joinNames } from '../../../shared/join-names';
 
 /** Unsaved text held by one surface, such as a canvas file card. */
 export interface UnsavedDraftSource {
