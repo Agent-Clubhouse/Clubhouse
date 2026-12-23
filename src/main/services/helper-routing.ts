@@ -1,6 +1,6 @@
 import { autoCandidateProviders, collectAutoCandidates, collectAutoRoutingCandidate, autoQuotaRefusal, probeAutoAvailability } from './auto-routing-candidates';
 import { providerAvailabilityForDisplay } from './provider-availability-display';
-import { antigravityAutoQuota, antigravityBucketWindowName, antigravityGroupForModel, poolLabel, poolQuota, quotaPools } from '../../shared/helper-routing';
+import { antigravityAutoQuota, antigravityBucketWindowName, antigravityGroupForModel, parseFiniteMs, poolLabel, poolQuota, quotaPools } from '../../shared/helper-routing';
 export { antigravityAutoQuota };
 import { isHelperAutoRuleChange } from '../../shared/helper-auto-rules';
 import { preparePressure } from './helper-burn-pressure';
@@ -70,6 +70,7 @@ import {
   type ProviderRoutingView,
   type SavedPresets,
 } from '../../shared/helper-routing';
+import { bucketKey } from '../../shared/quota-pace';
 import { isEffortValue } from '../../shared/agent-helpers';
 import { getAllProviders, getProvider } from '../orchestrators';
 import type { OrchestratorId } from '../orchestrators';
@@ -687,20 +688,16 @@ export interface AutoLoad {
 }
 
 const percentBp = (percent: number | null | undefined): number | undefined => (typeof percent === 'number' && Number.isFinite(percent) ? Math.round(percent * 100) : undefined);
-const epochOf = (iso: string | null | undefined): number | undefined => {
-  const ms = iso ? Date.parse(iso) : NaN;
-  return Number.isFinite(ms) ? ms : undefined;
-};
 
 function decisionWindow(name: DecisionQuotaWindow['name'], window: QuotaWindowView): DecisionQuotaWindow {
   const usedBp = percentBp(window.usedPercent);
-  const resetsAtMs = epochOf(window.resetsAt);
+  const resetsAtMs = parseFiniteMs(window.resetsAt);
   return { name, ...(usedBp !== undefined && { usedBp }), ...(resetsAtMs !== undefined && { resetsAtMs }), ...(window.limitReached && { limitReached: true }) };
 }
 
 /** A quota view as the decision record keeps it: basis points and epoch ms, with nothing unavailable filled in. */
 function recordQuota(quota: QuotaView, model: string): DecisionQuota {
-  const asOfMs = epochOf(quota.asOf);
+  const asOfMs = parseFiniteMs(quota.asOf);
   const windows = [
     ...(quota.weekly ? [decisionWindow('weekly', quota.weekly)] : []),
     ...(quota.fiveHour ? [decisionWindow('fiveHour', quota.fiveHour)] : []),
@@ -928,7 +925,7 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
   const weeklyHistoryKeyFor = (o: AutoOption, pool: string): string => {
     if (providerDescriptor(o.provider)?.helperRouting.quotaPools && o.quota.buckets?.length) {
       const weeklyBucket = o.quota.buckets.find((b) => b.group === pool && antigravityBucketWindowName(b.window) === 'week');
-      if (weeklyBucket) return `bucket:${weeklyBucket.group}|${weeklyBucket.window}|${weeklyBucket.bucket}`;
+      if (weeklyBucket) return bucketKey(weeklyBucket.group, weeklyBucket.window, weeklyBucket.bucket);
     }
     return 'weekly';
   };
@@ -953,9 +950,9 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
     const modelGroup = o.pool ?? primaryPacingModelGroup(o.provider, o.quota, modelForGroup);
     const pacingRatio = fiveHour ? peekQuotaPacingRatio(o.provider, planIdentity?.plan, modelGroup, now) : undefined;
     const weeklyUsedBp = percentBp(weekly?.usedPercent);
-    const weeklyResetsAtMs = epochOf(weekly?.resetsAt) ?? null;
+    const weeklyResetsAtMs = parseFiniteMs(weekly?.resetsAt) ?? null;
     const fiveHourUsedBp = percentBp(fiveHour?.usedPercent);
-    const fiveHourResetsAtMs = epochOf(fiveHour?.resetsAt) ?? null;
+    const fiveHourResetsAtMs = parseFiniteMs(fiveHour?.resetsAt) ?? null;
     const reserveProvider = AUTO_RESERVE_PROVIDERS.find((p) => p === o.provider);
     const reserveCeilingBp = budgetRules && budgetRules.mode !== 'invalid' && reserveProvider
       ? 10_000 - autoReserve(budgetRules.reserves, reserveProvider) * 100
@@ -963,7 +960,7 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
     const burnForecast = !o.untried && weeklyUsedBp !== undefined && o.quota.state !== 'unknown'
       ? (() => {
         const windowKey = weeklyHistoryKeyFor(o, modelGroup);
-        const samples = typeof quotaHistoryV2 === 'function' ? quotaHistoryV2(o.provider)[windowKey] ?? [] : [];
+        const samples = quotaHistoryV2(o.provider)[windowKey] ?? [];
         const localCounts = peekLocalActivePoolCounts(o.provider, modelGroup, o.quota);
         const localBurn = computeBurnDecomposition({
           provider: o.provider,
@@ -978,7 +975,7 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
           activeHelperCount: Math.max(localCounts.helperActive, total(o.provider)),
         });
         const configuredPeers = peekCachedPeerForecastsForProvider(o.provider, now);
-        const aggregated = aggregateLocalAndPeerForecasts({
+        return aggregateLocalAndPeerForecasts({
           local: localBurn,
           localCalibrationPlan: planIdentity?.plan ?? null,
           ...(fiveHourUsedBp !== undefined && {
@@ -991,25 +988,6 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
           configuredPeers,
           now,
         });
-        return {
-          pool: aggregated.pool,
-          confidence: aggregated.confidence,
-          effectiveUsedBp: aggregated.effectiveUsedBp,
-          ...(aggregated.effectiveFiveHourUsedBp !== undefined && { effectiveFiveHourUsedBp: aggregated.effectiveFiveHourUsedBp }),
-          ...(aggregated.peerLimitReached && { peerLimitReached: true }),
-          activeFixedCount: aggregated.activeFixedCount,
-          ...(aggregated.unknownFixedBaseline && { unknownFixedBaseline: true }),
-          localFixedRateBpPerHr: aggregated.localFixedRateBpPerHr,
-          localHelperRateBpPerHr: aggregated.localHelperRateBpPerHr,
-          localResidualRateBpPerHr: aggregated.localResidualRateBpPerHr,
-          localTotalRateBpPerHr: aggregated.localTotalRateBpPerHr,
-          combinedFixedRateBpPerHr: aggregated.combinedFixedRateBpPerHr,
-          combinedTotalRateBpPerHr: aggregated.combinedTotalRateBpPerHr,
-          combinedActiveHelperLoad: aggregated.combinedActiveHelperLoad,
-          peerCoverage: aggregated.peerCoverage,
-          matchedPeerCount: aggregated.matchedPeerCount,
-          ...(aggregated.mismatchedPeerCount > 0 && { mismatchedPeerCount: aggregated.mismatchedPeerCount }),
-        };
       })()
       : undefined;
     return {

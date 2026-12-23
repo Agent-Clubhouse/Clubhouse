@@ -717,7 +717,8 @@ export function antigravityGroupForModel(
   return matches.length === 1 ? matches[0] : undefined;
 }
 
-function parseFiniteMs(iso: string | null | undefined): number | undefined {
+/** An ISO time in epoch ms. Undefined for none, or one that can't be read. */
+export function parseFiniteMs(iso: string | null | undefined): number | undefined {
   if (!iso) return undefined;
   const ms = Date.parse(iso);
   return Number.isFinite(ms) ? ms : undefined;

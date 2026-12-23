@@ -12,6 +12,7 @@
 import {
   antigravityBucketWindowName,
   antigravityGroupForModel,
+  parseFiniteMs,
   QUOTA_LOW_PERCENT,
   type QuotaView,
 } from '../../shared/helper-routing';
@@ -22,28 +23,21 @@ import {
   MIN_LEARNED_FIVE_HOUR_DELTA_BP,
   PACING_END_OF_WEEK_MS,
   PACING_URGENT_END_OF_WEEK_MS,
-  PACING_COHORT_RETENTION_MS, PACING_MAX_PAIRS, PACING_MAX_COHORTS, normalizePacingCohorts,
+  PACING_COHORT_RETENTION_MS,
+  PACING_MAX_COHORTS,
+  PACING_MAX_PAIRS,
+  normalizePacingCohorts,
   type PersistedPacingCohort,
   type AutoPacingReceipt,
   type AutoPacingUrgency,
   type QuotaPacingRatioEstimate,
 } from '../../shared/helper-quota-pacing';
-
-export {
-  AUTO_FIVE_HOUR_MS,
-  DEFAULT_FIVE_HOUR_WINDOWS_PER_WEEK,
-  MIN_LEARNED_FIVE_HOUR_DELTA_BP,
-  PACING_END_OF_WEEK_MS,
-  PACING_URGENT_END_OF_WEEK_MS,
-};
-
 import { QuotaReadingSeries } from './quota-reading-series';
+
+export { AUTO_FIVE_HOUR_MS };
 
 const AUTO_WEEK_MS = 7 * 24 * 60 * 60_000;
 const RATIO_HALF_LIFE_MS = 14 * 24 * 60 * 60_000;
-const RATIO_RETENTION_MS = PACING_COHORT_RETENTION_MS;
-const MAX_PAIRS_PER_COHORT = PACING_MAX_PAIRS;
-const MAX_COHORTS = PACING_MAX_COHORTS;
 const MIN_RATIO = 0.5;
 const MAX_RATIO = 33.6;
 const HIGH_UTILIZATION_THRESHOLD = 0.75;
@@ -71,16 +65,11 @@ interface CohortState {
   touchedAtMs: number;
 }
 
-function toBp(percent: number | null | undefined): number | undefined {
+/** A percent used, in basis points. Undefined for one outside 0 to 100. */
+export function toBp(percent: number | null | undefined): number | undefined {
   return typeof percent === 'number' && Number.isFinite(percent) && percent >= 0 && percent <= 100
     ? Math.round(percent * 100)
     : undefined;
-}
-
-function toMs(iso: string | null | undefined): number | undefined {
-  if (!iso) return undefined;
-  const parsed = Date.parse(iso);
-  return Number.isFinite(parsed) ? parsed : undefined;
 }
 
 function round2(n: number): number {
@@ -115,7 +104,7 @@ interface ExtractedGroupReading {
  */
 function extractReadings(provider: string, quota: QuotaView): ExtractedGroupReading[] {
   if (quota.state === 'unknown') return [];
-  const asOfMs = toMs(quota.asOf);
+  const asOfMs = parseFiniteMs(quota.asOf);
   if (asOfMs === undefined) return [];
 
   if (providerDescriptor(provider)?.helperRouting.quotaPools && quota.buckets?.length) {
@@ -124,7 +113,7 @@ function extractReadings(provider: string, quota: QuotaView): ExtractedGroupRead
       const kind = antigravityBucketWindowName(bucket.window);
       if (!kind) continue;
       const usedBp = toBp(bucket.usedPercent);
-      const resetsAtMs = toMs(bucket.resetsAt);
+      const resetsAtMs = parseFiniteMs(bucket.resetsAt);
       if (usedBp === undefined || resetsAtMs === undefined || resetsAtMs <= asOfMs) continue;
       const group = normalizeGroup(bucket.group);
       const slot = byGroup.get(group) ?? {};
@@ -153,9 +142,9 @@ function extractReadings(provider: string, quota: QuotaView): ExtractedGroupRead
   }
 
   const weeklyUsedBp = toBp(quota.weekly?.usedPercent);
-  const weeklyResetsAtMs = toMs(quota.weekly?.resetsAt);
+  const weeklyResetsAtMs = parseFiniteMs(quota.weekly?.resetsAt);
   const fiveHourUsedBp = toBp(quota.fiveHour?.usedPercent);
-  const fiveHourResetsAtMs = toMs(quota.fiveHour?.resetsAt);
+  const fiveHourResetsAtMs = parseFiniteMs(quota.fiveHour?.resetsAt);
   if (weeklyUsedBp === undefined || weeklyResetsAtMs === undefined || fiveHourUsedBp === undefined || fiveHourResetsAtMs === undefined) {
     return [];
   }
@@ -178,7 +167,7 @@ export function primaryPacingModelGroup(provider: string, quota: QuotaView, mode
   for (const bucket of quota.buckets) {
     if (antigravityBucketWindowName(bucket.window) !== '5h') continue;
     const usedBp = toBp(bucket.usedPercent);
-    const resetsAtMs = toMs(bucket.resetsAt) ?? 0;
+    const resetsAtMs = parseFiniteMs(bucket.resetsAt) ?? 0;
     if (usedBp === undefined) continue;
     if (!best || usedBp > best.usedBp || (usedBp === best.usedBp && resetsAtMs > best.resetsAtMs)) {
       best = { group: normalizeGroup(bucket.group), usedBp, resetsAtMs };
@@ -231,8 +220,8 @@ export class QuotaPacingTracker {
 
   private prune(now: number): void {
     for (const [key, state] of this.cohorts) {
-      state.pairs = state.pairs.filter((p) => p.atMs <= now && p.atMs >= now - RATIO_RETENTION_MS).slice(-MAX_PAIRS_PER_COHORT);
-      if (state.touchedAtMs < now - RATIO_RETENTION_MS) this.forget(key);
+      state.pairs = state.pairs.filter((p) => p.atMs <= now && p.atMs >= now - PACING_COHORT_RETENTION_MS).slice(-PACING_MAX_PAIRS);
+      if (state.touchedAtMs < now - PACING_COHORT_RETENTION_MS) this.forget(key);
     }
   }
 
@@ -248,7 +237,7 @@ export class QuotaPacingTracker {
       const key = cohortKey(provider, normalizedPlan, modelGroup);
       let state = this.cohorts.get(key);
       if (!state) {
-        if (this.cohorts.size >= MAX_COHORTS) {
+        if (this.cohorts.size >= PACING_MAX_COHORTS) {
           let oldestKey: string | undefined;
           let oldestAt = Infinity;
           for (const [k, v] of this.cohorts.entries()) {
@@ -272,8 +261,8 @@ export class QuotaPacingTracker {
         const deltaWeeklyBp = weekly.deltaBp ?? 0;
         if (delta5hBp >= 0 && deltaWeeklyBp >= 0 && (delta5hBp > 0 || deltaWeeklyBp > 0)) {
           state.pairs.push({ atMs: snapshot.asOfMs, delta5hBp, deltaWeeklyBp });
-          if (state.pairs.length > MAX_PAIRS_PER_COHORT) {
-            state.pairs.splice(0, state.pairs.length - MAX_PAIRS_PER_COHORT);
+          if (state.pairs.length > PACING_MAX_PAIRS) {
+            state.pairs.splice(0, state.pairs.length - PACING_MAX_PAIRS);
           }
         }
       }
@@ -284,7 +273,7 @@ export class QuotaPacingTracker {
     const normalizedPlan = normalizePlan(plan);
     const normalizedGroup = normalizeGroup(modelGroup);
     const state = this.cohorts.get(cohortKey(provider, normalizedPlan, normalizedGroup));
-    const recent = (state?.pairs ?? []).filter((p) => p.atMs <= now && now - p.atMs <= RATIO_RETENTION_MS);
+    const recent = (state?.pairs ?? []).filter((p) => p.atMs <= now && now - p.atMs <= PACING_COHORT_RETENTION_MS);
     let observedFiveHourBp = 0;
     let weighted5h = 0;
     let weightedWeekly = 0;
