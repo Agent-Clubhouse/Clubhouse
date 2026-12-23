@@ -6,9 +6,11 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { readThen } from '../../../hooks/useRead';
 import type { ChangedFile, ChangesResult, CheckpointTurn, RevertResult } from '../../../../shared/chat-checkpoints';
 import type { BranchChanges } from '../../../../shared/git-branch';
 import type { RemoteChangedFile } from '../../../../shared/remote-agent-changes';
+import { errorText } from '../../../../shared/error-text';
 import { Button } from '../../../components/Button';
 import { DiffCard } from '../chat/ToolBlocks';
 import { CardNote, DetailsCard, PlusMinus } from './DetailsCard';
@@ -58,13 +60,8 @@ export function FileList({ files, loadDiff, max }: { files: (ChangedFile | Remot
 
   useEffect(() => {
     if (!open) { setDiff(null); return; }
-    let cancelled = false;
     setDiff('loading');
-    loadDiff(open).then(
-      (d) => { if (!cancelled) setDiff(d ?? 'failed'); },
-      () => { if (!cancelled) setDiff('failed'); },
-    );
-    return () => { cancelled = true; };
+    return readThen(() => loadDiff(open), (d) => setDiff(d ?? 'failed'), () => setDiff('failed'));
   }, [open, loadDiff]);
 
   const shown = max && !showAll ? files.slice(0, max) : files;
@@ -170,7 +167,7 @@ export function CheckpointChanges({ agentId, sessionId, refreshKey, scope }: {
       setTurns(await window.clubhouse.chat.listCheckpoints(agentId));
     } catch (err) {
       // telemetry-exempt: shown in the card; chat stays independent of telemetry (research §7.3).
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorText(err));
     }
   }, [agentId]);
 
@@ -179,12 +176,7 @@ export function CheckpointChanges({ agentId, sessionId, refreshKey, scope }: {
 
   useEffect(() => {
     if (!target) { setChanges(null); return; }
-    let cancelled = false;
-    void window.clubhouse.chat.getChanges(agentId, target).then(
-      (result) => { if (!cancelled) setChanges(result); },
-      (err) => { if (!cancelled) setError(err instanceof Error ? err.message : String(err)); },
-    );
-    return () => { cancelled = true; };
+    return readThen(() => window.clubhouse.chat.getChanges(agentId, target), setChanges, (err) => setError(errorText(err)));
   }, [agentId, target, refreshKey]);
 
   const loadDiff = useCallback(async (p: string): Promise<DiffResult> => {
@@ -211,7 +203,7 @@ export function CheckpointChanges({ agentId, sessionId, refreshKey, scope }: {
       setChanges(await window.clubhouse.chat.getChanges(agentId, { turnId: lastTurn.turnId }));
     } catch (err) {
       // telemetry-exempt: shown in the card; chat stays independent of telemetry (research §7.3).
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorText(err));
     } finally {
       setBusy(false);
     }

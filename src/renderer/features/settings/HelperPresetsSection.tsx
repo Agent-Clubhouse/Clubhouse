@@ -10,6 +10,7 @@ import { HelperAutoRules } from './HelperAutoRules';
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { readThen } from '../../hooks/useRead';
 import {
   AUTO_LEVEL_FOLLOWS,
   AUTO_LEVELS,
@@ -26,6 +27,7 @@ import {
   type QuotaPoolView,
   type QuotaView,
 } from '../../../shared/helper-routing';
+import { errorText } from '../../../shared/error-text';
 import { defaultAutoBudgetPolicy, isAutoReserveProvider } from '../../../shared/helper-auto-budget';
 import { autoOptimizeCells } from '../../../shared/helper-benchmarks';
 import { providerDescriptor } from '../../../shared/providers/descriptors';
@@ -197,15 +199,11 @@ export function HelperPresetsSection({ title = 'Presets by difficulty', autoLabe
   const checkEpoch = useRef(0);
 
   useEffect(() => {
-    let alive = true;
     const epoch = checkEpoch.current;
-    const current = () => alive && epoch === checkEpoch.current;
-    window.clubhouse.app.getHelperRouting().then(
-      (loaded) => { if (current()) setSettings(loaded); },
-      // telemetry-exempt: shown on the page.
-      (err: unknown) => { if (current()) setError(`Couldn’t read the presets. ${err instanceof Error ? err.message : String(err)}`); },
-    );
-    return () => { alive = false; };
+    const current = () => epoch === checkEpoch.current;
+    return readThen(() => window.clubhouse.app.getHelperRouting(), (loaded) => { if (current()) setSettings(loaded); },
+      // Shown on the page.
+      (err) => { if (current()) setError(`Couldn’t read the presets. ${errorText(err)}`); });
   }, [refetches]);
 
   // While the page is open, read again when the limits would be new: never for a page nobody is looking at.
@@ -242,7 +240,7 @@ export function HelperPresetsSection({ title = 'Presets by difficulty', autoLabe
       return result.ok !== false;
     } catch (err) {
       // telemetry-exempt: shown on the page; main records refusals.
-      setError(`Couldn’t save. ${err instanceof Error ? err.message : String(err)}`);
+      setError(`Couldn’t save. ${errorText(err)}`);
       return false;
     } finally {
       setPreview(undefined);
@@ -265,7 +263,7 @@ export function HelperPresetsSection({ title = 'Presets by difficulty', autoLabe
       setSettings(await window.clubhouse.app.getHelperRouting({ refresh: true }));
     } catch (err) {
       // telemetry-exempt: shown on the page.
-      setError(`Couldn’t check again. ${err instanceof Error ? err.message : String(err)}`);
+      setError(`Couldn’t check again. ${errorText(err)}`);
     } finally {
       checkEpoch.current++;
       setChecking(false);

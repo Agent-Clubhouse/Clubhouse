@@ -1,6 +1,7 @@
 import { EvidenceDisclosure } from './EvidenceDisclosure';
 import { useAgentStore } from '../../../stores/agentStore';
 import { useEffect, useState, type ReactNode } from 'react';
+import { readThen } from '../../../hooks/useRead';
 import type { Agent } from '../../../../shared/types';
 import type { RemoteAgentSettings } from '../../../../shared/remote-agent-settings';
 import type { ControllerReadResult } from '../../../../shared/controller-chat';
@@ -48,14 +49,11 @@ export function RemoteSettingsCard({ agent, chat, result: supplied, onRetry, run
     if (supplied) return;
     if (!connected) { setRead(null); return; }
     if (!open || !satelliteId || !agentId || agent.kind !== 'durable') return;
-    let active = true;
     // A snapshot is sent on reconnect and host config changes. Wake/sleep also changes the key.
-    Promise.resolve().then(() => window.clubhouse.annexClient.agentSettings(satelliteId, agentId)).then(
-      (result) => { if (active) setRead({ key, snapshot, result }); },
-      // telemetry-exempt: the card shows a bounded retryable error.
-      () => { if (active) setRead({ key, snapshot, result: { status: 'error' } }); },
-    );
-    return () => { active = false; };
+    return readThen(() => window.clubhouse.annexClient.agentSettings(satelliteId, agentId),
+      (result) => setRead({ key, snapshot, result }),
+      // The card shows a bounded retryable error.
+      () => setRead({ key, snapshot, result: { status: 'error' } }));
   }, [open, connected, satelliteId, agentId, agent.kind, key, snapshot, supplied]);
   const result: Result = supplied ?? (agent.kind !== 'durable' ? { status: 'unavailable' }
     : !connected ? { status: 'offline' }

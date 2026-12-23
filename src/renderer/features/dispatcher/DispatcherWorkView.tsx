@@ -2,6 +2,7 @@ import { ControllerAskView } from './ControllerAskView';
 import { useDispatcherStore } from './dispatcherStore';
 import { useControllerWaiting } from '../../chrome/sidebar/useNeedsAttention';
 import { useEffect, useMemo, useState } from 'react';
+import { readThen } from '../../hooks/useRead';
 import type { InspectorScribeDetail } from '../../../shared/dispatcher-inspector';
 import { createChatViewState, useAnswering } from '../../stores/chatStore';
 import { QueuePermissionCard } from '../agents/QueuePermissionCard';
@@ -161,22 +162,15 @@ export function DispatcherScribeDebugView({ scribeId, fallbackAgentId }: { scrib
   const cachedUpdatedAt = cached?.updatedAt ?? 0;
 
   useEffect(() => {
-    let live = true;
     setLoadingDetail(true);
     setDetailError(null);
-    window.clubhouse.dispatcher.inspector.scribeDetail(scribeId).then(
-      (result) => {
-        if (!live) return;
-        setDetail(result);
-        setLoadingDetail(false);
-      },
-      (err: unknown) => {
-        if (!live) return;
-        setDetailError(requestErrorText(err));
-        setLoadingDetail(false);
-      },
-    );
-    return () => { live = false; };
+    return readThen(() => window.clubhouse.dispatcher.inspector.scribeDetail(scribeId), (result) => {
+      setDetail(result);
+      setLoadingDetail(false);
+    }, (err) => {
+      setDetailError(requestErrorText(err));
+      setLoadingDetail(false);
+    });
   }, [scribeId, cachedUpdatedAt]);
 
   const scribe = detail?.scribe ?? cached;

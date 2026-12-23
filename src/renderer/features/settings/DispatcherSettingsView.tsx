@@ -34,6 +34,7 @@ import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import { useModelOptions } from '../../hooks/useModelOptions';
 import { useContextWindowOptions } from '../../hooks/useContextWindowOptions';
 import { useSaving } from '../../hooks/useSaving';
+import { readThen, useRead } from '../../hooks/useRead';
 import { ContextWindowSelect, contextWindowHelp } from '../agents/ContextWindowField';
 import { EffortSelect, effortHelp, useModelEfforts } from '../managed/settings-fields';
 import { AgentAvatar } from '../agents/AgentAvatar';
@@ -113,18 +114,8 @@ function avatarAgent(config: DurableAgentConfig): Agent {
 
 /** Its image icon as a data URL, read from main when the record names one. */
 function useIconData(icon: string | undefined): string | undefined {
-  const [data, setData] = useState<string | undefined>(undefined);
-  useEffect(() => {
-    if (!icon) { setData(undefined); return; }
-    let alive = true;
-    Promise.resolve().then(() => window.clubhouse.agent.readIcon(icon)).then(
-      (url) => { if (alive) setData(url ?? undefined); },
-      // telemetry-exempt: background icon read on mount/change, not a user-initiated action; the avatar shows initials instead.
-      () => { if (alive) setData(undefined); },
-    );
-    return () => { alive = false; };
-  }, [icon]);
-  return data;
+  // The avatar shows initials when it can't be read.
+  return useRead<string | undefined>(!!icon, () => window.clubhouse.agent.readIcon(icon!), undefined, [icon])[0];
 }
 
 /**
@@ -511,15 +502,8 @@ export function ProviderPendingNote({ pending, name }: { pending: DispatcherProv
 function useDispatcherUsage(): { usage: DispatcherUsageSplit | null; failed: boolean } {
   const [usage, setUsage] = useState<DispatcherUsageSplit | null>(null);
   const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    let alive = true;
-    Promise.resolve().then(() => window.clubhouse.dispatcher.getUsage()).then(
-      (next) => { if (alive) setUsage(next); },
-      // telemetry-exempt: background usage read on page mount, not a user-initiated action; the usage rows say it couldn't be read.
-      () => { if (alive) setFailed(true); },
-    );
-    return () => { alive = false; };
-  }, []);
+  // The usage rows say when it couldn't be read.
+  useEffect(() => readThen(() => window.clubhouse.dispatcher.getUsage(), setUsage, () => setFailed(true)), []);
   return { usage, failed };
 }
 

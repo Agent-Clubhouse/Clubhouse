@@ -10,6 +10,7 @@
  */
 
 import { useCallback, useEffect, useState } from 'react';
+import { readThen } from '../../hooks/useRead';
 import type { ConnectableAgent } from '../../../shared/dispatcher-settings-page';
 import { Button } from '../../components/Button';
 import { Toggle } from '../../components/Toggle';
@@ -31,15 +32,9 @@ function useConnectableAgents(): { rows: ConnectableAgent[] | null; error: strin
   const [nonce, setNonce] = useState(0);
   const reload = useCallback(() => setNonce((n) => n + 1), []);
 
-  useEffect(() => {
-    let alive = true;
-    Promise.resolve().then(() => window.clubhouse.dispatcher.listConnectableAgents()).then(
-      (next) => { if (alive) { setRows(next); setError(null); } },
-      // telemetry-exempt: shown above the list, with Retry.
-      (err: unknown) => { if (alive) setError(ipcErrorMessage(err)); },
-    );
-    return () => { alive = false; };
-  }, [nonce]);
+  // A failure is shown above the list, with Retry.
+  useEffect(() => readThen(() => window.clubhouse.dispatcher.listConnectableAgents(), (next) => { setRows(next); setError(null); },
+    (err) => setError(ipcErrorMessage(err))), [nonce]);
 
   // A switch on an agent's card, a new agent or a new card all show here.
   useEffect(() => {

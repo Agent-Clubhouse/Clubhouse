@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { readThen } from '../../hooks/useRead';
 import type { AgentArtifactStorageRow } from '../../../shared/agent-artifact-types';
 import { SettingsSection } from './SettingsLayout';
 
@@ -9,11 +10,7 @@ export function ArtifactStorageSection() {
   const [pending, setPending] = useState<{ id: string; snapshots: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState('');
-  useEffect(() => {
-    let active = true;
-    void api.storage().then(value => { if (active) setRows(value); }, () => { if (active) setFailure('Artifact storage is unavailable.'); });
-    return () => { active = false; };
-  }, [api]);
+  useEffect(() => readThen(() => api.storage(), setRows, () => setFailure('Artifact storage is unavailable.')), [api]);
   const confirm = async () => {
     if (!pending || busy) return;
     setBusy(true); setFailure('');

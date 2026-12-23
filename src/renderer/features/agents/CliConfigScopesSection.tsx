@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { readThen } from '../../hooks/useRead';
 import type { CliConfigScopes } from '../../../shared/cli-config-scopes';
 import { reportChromeActionFailed, reportChromeFeature } from '../../chrome/telemetry';
 import { Button } from '../../components/Button';
@@ -8,19 +9,15 @@ export function CliConfigScopesSection({ projectPath, agentId, refreshKey }: { p
   const [attempt, setAttempt] = useState(0);
   const [read, setRead] = useState<{ identity: string; attempt: number; value: CliConfigScopes }>();
   useEffect(() => {
-    let live = true;
     if (!projectPath) return;
     reportChromeFeature('agent_cli_config_scopes');
-    void window.clubhouse.agentSettings.readCliConfigScopes(projectPath, agentId).then(value => {
-      if (!live) return;
+    return readThen(() => window.clubhouse.agentSettings.readCliConfigScopes(projectPath, agentId), value => {
       setRead({ identity, attempt, value });
       if (value.status === 'unavailable' || value.scopes.some(scope => !['ok', 'missing'].includes(scope.state))) reportChromeActionFailed('agent_cli_config_read', new Error('CLI configuration snapshot unavailable'));
-    }).catch(() => {
-      if (!live) return;
+    }, () => {
       reportChromeActionFailed('agent_cli_config_read', new Error('CLI configuration snapshot unavailable'));
       setRead({ identity, attempt, value: { status: 'unavailable', scopes: [] } });
     });
-    return () => { live = false; };
   }, [identity, attempt]);
   const current = read?.identity === identity && read.attempt === attempt ? read.value : undefined;
   return <section aria-label="Managed and global CLI configuration" className="mt-6 text-xs">

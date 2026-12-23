@@ -7,6 +7,7 @@
 
 import { isRemoteAgentId } from '../../../../stores/remoteProjectStore';
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
+import { readThen } from '../../../../hooks/useRead';
 import type { ChatImage } from '../../../../../shared/chat';
 import { Modal } from '../../../../components/Modal';
 import { Button } from '../../../../components/Button';
@@ -71,9 +72,7 @@ function StoredThumb({ agentId, image, onOpen }: { agentId: string; image: ChatI
   const [ref, near] = useNearViewport();
   useEffect(() => {
     if (!near) return;
-    let cancelled = false;
-    void loadThumbnail(agentId, image.mediaRef).then((v) => { if (!cancelled) setLoaded(v); });
-    return () => { cancelled = true; };
+    return readThen(() => loadThumbnail(agentId, image.mediaRef), setLoaded);
   }, [near, agentId, image.mediaRef]);
   const box = boxFor(image);
   const src = loaded?.thumb;
@@ -142,13 +141,10 @@ export function ImageLightbox({ agentId, target, onClose }: { agentId: string; t
   const [src, setSrc] = useState<string | null | undefined>(undefined);
   const [actual, setActual] = useState(false);
   const [note, setNote] = useState<string | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    const loading = target.kind === 'stored' ? loadFullImage(agentId, target.mediaRef) : dataUrlOf(target.bytes);
-    // telemetry-exempt: a failed load shows "unavailable" in the viewer.
-    loading.then((v) => { if (!cancelled) setSrc(v); }, () => { if (!cancelled) setSrc(null); });
-    return () => { cancelled = true; };
-  }, [agentId, target]);
+  // A failed load shows "unavailable" in the viewer.
+  useEffect(() => readThen<string | null>(
+    () => (target.kind === 'stored' ? loadFullImage(agentId, target.mediaRef) : dataUrlOf(target.bytes)), setSrc, () => setSrc(null),
+  ), [agentId, target]);
   const act = async (action: 'copy' | 'reveal') => {
     if (target.kind !== 'stored') return;
     try {

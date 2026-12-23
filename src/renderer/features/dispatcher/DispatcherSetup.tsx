@@ -18,6 +18,7 @@
  */
 
 import { useEffect, useId, useRef, useState } from 'react';
+import { readThen } from '../../hooks/useRead';
 import { reportChromeActionFailed } from '../../chrome/telemetry';
 import { AGENT_COLORS } from '../../../shared/name-generator';
 import type { Agent } from '../../../shared/types';
@@ -251,13 +252,10 @@ function BehaviorStep({ draft, update, currentProvider, modelsByHand }: StepProp
   const [auto, setAuto] = useState<DispatcherBehaviorAuto>({ ready: true });
 
   useEffect(() => {
-    if (!draft.provider) return;
-    let live = true;
-    window.clubhouse.dispatcher.checkBehavior(draft.provider, draft.behavior)
-      .then((result) => { if (live) setAuto(result); })
-      // telemetry-exempt: advisory readiness probe on mount/selection, not a user-initiated action; falls back to omitting the hint.
-      .catch(() => { if (live) setAuto({ ready: true }); });
-    return () => { live = false; };
+    const { provider, behavior } = draft;
+    if (!provider) return;
+    // An advisory readiness probe: without an answer the hint is left out.
+    return readThen(() => window.clubhouse.dispatcher.checkBehavior(provider, behavior), setAuto, () => setAuto({ ready: true }));
   }, [draft.provider, draft.behavior]);
 
   // What it runs on now stays listed even if it was since turned off for new agents.

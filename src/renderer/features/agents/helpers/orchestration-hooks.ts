@@ -22,7 +22,7 @@ import { useProjectStore } from '../../../stores/projectStore';
 import { useUIStore } from '../../../stores/uiStore';
 import { openSettingsPage } from '../../../stores/openSettingsPage';
 import { startRequestsFor, useHelperStartRequestStore } from '../../../stores/helperStartRequestStore';
-import { useRead } from '../../../hooks/useRead';
+import { readThen, useRead } from '../../../hooks/useRead';
 import { useConfigList } from './useConfigList';
 import { sameProjectPath } from '../../../utils/project-path';
 import { isDispatcherProjectId } from '../../dispatcher/dispatcherStore';
@@ -35,14 +35,11 @@ import { errorText } from '../../../../shared/error-text';
 export function useGlobalHelperCap(): { cap: number; loaded: boolean } {
   const [cap, setCap] = useState<number | null>(null);
   useEffect(() => {
-    let alive = true;
-    Promise.resolve().then(() => window.clubhouse.app.getOrchestrationSettings()).then(
-      (s) => { if (alive) setCap(s?.globalHelperCap ?? DEFAULT_GLOBAL_HELPER_CAP); },
+    const stop = readThen(() => window.clubhouse.app.getOrchestrationSettings(), (s) => setCap(s?.globalHelperCap ?? DEFAULT_GLOBAL_HELPER_CAP),
       // The default cap shows; saving still reports its own error.
-      () => { if (alive) setCap(DEFAULT_GLOBAL_HELPER_CAP); },
-    );
+      () => setCap(DEFAULT_GLOBAL_HELPER_CAP));
     const off = window.clubhouse.app.onOrchestrationSettingsChanged?.((s) => setCap(s.globalHelperCap));
-    return () => { alive = false; off?.(); };
+    return () => { stop(); off?.(); };
   }, []);
   return { cap: cap ?? DEFAULT_GLOBAL_HELPER_CAP, loaded: cap !== null };
 }

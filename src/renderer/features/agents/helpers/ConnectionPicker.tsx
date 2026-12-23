@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { readThen } from '../../../hooks/useRead';
 import { isMachineFingerprint } from '../../../../shared/agent-address';
 import { activeAgentLinks, CONNECTION_SWITCHES, NEW_CONNECTION_DISABLED_TOOLS } from '../../../../shared/connection-grants';
 import type { ConnectionDirection } from '../../../../shared/connection-grants';
@@ -57,11 +58,8 @@ export function ConnectionPicker({ agentId, agentName, bindings, grants, onClose
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    let live = true;
-    window.clubhouse.mcpBinding.listCardTargets(agentId).then((value) => { if (live) setDirectory(value); }, (cause: unknown) => { if (live) setError(cause instanceof Error ? cause.message : 'Could not load targets.'); });
-    return () => { live = false; };
-  }, [agentId]);
+  useEffect(() => readThen(() => window.clubhouse.mcpBinding.listCardTargets(agentId), setDirectory,
+    (cause) => setError(cause instanceof Error ? cause.message : 'Could not load targets.')), [agentId]);
   const sections = useMemo(() => {
     const targets = (directory?.targets ?? []).filter((target) => !target.controllerOf && `${target.name} ${target.project ?? ''} ${target.machineName ?? ''} ${target.id}`.toLowerCase().includes(query.trim().toLowerCase()));
     return [

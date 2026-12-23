@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { readThen } from '../../hooks/useRead';
 import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAction';
 import { useAgentStore } from '../../stores/agentStore';
 import { isRemoteProjectId, parseNamespacedId } from '../../stores/remoteProjectStore';
@@ -13,19 +14,14 @@ export function AgentConfigRecoveryNotice({ projectId, projectPath }: { projectI
   const remoteParts = remote ? parseNamespacedId(projectId) : null;
   const remoteValid = !!(remoteParts?.satelliteId && remoteParts.agentId);
   useEffect(() => {
-    let active = true;
     setInfo(null); setError('');
     if (remote) {
       if (!remoteValid || !remoteParts || typeof window.clubhouse.annexClient?.agentBackupInfo !== 'function') return;
-      Promise.resolve(window.clubhouse.annexClient.agentBackupInfo(remoteParts.satelliteId, remoteParts.agentId)).then((value) => {
-        if (active && value) setInfo(value);
-      }).catch(() => { /* Passive remote check: host may be offline or older without this route. */ });
-      return () => { active = false; };
+      // Passive remote check: the host may be offline or older without this route.
+      return readThen(() => window.clubhouse.annexClient.agentBackupInfo(remoteParts.satelliteId, remoteParts.agentId), (value) => { if (value) setInfo(value); });
     }
-    Promise.resolve(window.clubhouse.agent.getBackupInfo(projectPath)).then((value) => {
-      if (active) setInfo(value);
-    }).catch(() => { if (active) setError('Cannot verify saved agent settings. Repair .clubhouse/agents.json before starting an agent.'); });
-    return () => { active = false; };
+    return readThen(() => window.clubhouse.agent.getBackupInfo(projectPath), setInfo,
+      () => setError('Cannot verify saved agent settings. Repair .clubhouse/agents.json before starting an agent.'));
   }, [projectId, projectPath, remote, remoteValid, remoteParts?.satelliteId, remoteParts?.agentId]);
   if ((remote && !remoteValid) || (!info?.recoveryRequired && !error)) return null;
   const restore = async () => {

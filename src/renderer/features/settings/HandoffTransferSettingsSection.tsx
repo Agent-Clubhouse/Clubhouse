@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { readThen } from '../../hooks/useRead';
 import type { HandoffTransferBounds } from '../../../shared/handoff-manifest';
 import { Button } from '../../components/Button';
 import { SettingsSection, settingsInput } from './SettingsLayout';
@@ -12,11 +13,8 @@ export function HandoffTransferSettingsSection({ projectId }: { projectId: strin
   const [error, setError] = useState('');
   function loaded(value: HandoffTransferBounds) { setSaved(value); setTotal(String(value.totalBytes / MiB)); setPerFile(String(value.perFileBytes / MiB)); }
   useEffect(() => {
-    let active = true;
     setSaved(undefined); setError('');
-    Promise.resolve().then(() => window.clubhouse.project.getHandoffTransferBounds(projectId)).then((value) => { if (active) loaded(value); })
-      .catch(() => { if (active) setError('Handoff transfer limits could not be loaded.'); });
-    return () => { active = false; };
+    return readThen(() => window.clubhouse.project.getHandoffTransferBounds(projectId), loaded, () => setError('Handoff transfer limits could not be loaded.'));
   }, [projectId]);
   async function save() {
     if (!saved) return;

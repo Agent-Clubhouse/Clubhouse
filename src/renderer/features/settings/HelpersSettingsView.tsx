@@ -7,6 +7,7 @@
  */
 
 import { useCallback, useEffect, useState } from 'react';
+import { readThen } from '../../hooks/useRead';
 import type { DurableAgentConfig } from '../../../shared/types';
 import { MAX_HELPER_LIMIT } from '../../../shared/orchestration-policy';
 import { isListed, type ManagedResult } from '../../../shared/managed-agents-types';
@@ -41,13 +42,8 @@ function useManagedChoice<T>(read: () => Promise<ManagedResult<T>>, write: (valu
   const [value, setValue] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  useEffect(() => {
-    let cancelled = false;
-    void unwrap(read())
-      .then((saved) => { if (!cancelled) setValue(saved); })
-      .catch((err) => { /* shown under the field */ if (!cancelled) setError(errorText(err)); });
-    return () => { cancelled = true; };
-  }, []);
+  // A failure is shown under the field.
+  useEffect(() => readThen(() => unwrap(read()), setValue, (err) => setError(errorText(err))), []);
 
   const choose = async (next: T) => {
     const previous = value;

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { readThen } from '../../hooks/useRead';
 import { AGENT_COLORS } from '../../../shared/name-generator';
 import {
   REMOTE_APP_SETTING_DEFINITIONS,
@@ -45,16 +46,12 @@ export function useRemoteAppSettings(fingerprint: string, hostName: string, conn
   }, []);
 
   useEffect(() => {
-    let current = true;
     setSettings(null);
     setError('');
     setConfirmation(null);
-    if (!connected) return () => { current = false; };
-    window.clubhouse.annexClient.getAppSettings(fingerprint).then(
-      (value) => { if (current) setSettings(value); },
-      () => { if (current) setError(`Could not read settings on ${hostName}. It may be offline or need a newer Clubhouse.`); },
-    );
-    return () => { current = false; };
+    if (!connected) return undefined;
+    return readThen(() => window.clubhouse.annexClient.getAppSettings(fingerprint), setSettings,
+      () => setError(`Could not read settings on ${hostName}. It may be offline or need a newer Clubhouse.`));
   }, [fingerprint, hostName, connected, generation, refresh]);
 
   const change = async (patch: RemoteAppSettingsPatch) => {

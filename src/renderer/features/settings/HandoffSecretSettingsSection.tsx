@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { readThen } from '../../hooks/useRead';
 import type { HandoffSecretSettings } from '../../../shared/handoff-secret-settings';
 import type { ActionRun } from '../../../shared/actions';
 import { Button } from '../../components/Button';
@@ -11,12 +12,9 @@ export function HandoffSecretSettingsSection({ projectId }: { projectId: string 
   const [busy, setBusy] = useState(false);
   const [history, setHistory] = useState<ActionRun[]>();
   useEffect(() => {
-    let active = true;
     setSaved(undefined); setText(''); setError(''); setHistory(undefined);
-    Promise.resolve().then(() => window.clubhouse.project.getHandoffSecretSettings(projectId)).then((value) => {
-      if (active) { setSaved(value); setText(value.notSecretPaths.join('\n')); }
-    }).catch(() => { if (active) setError('Handoff secret settings could not be loaded.'); });
-    return () => { active = false; };
+    return readThen(() => window.clubhouse.project.getHandoffSecretSettings(projectId), (value) => { setSaved(value); setText(value.notSecretPaths.join('\n')); },
+      () => setError('Handoff secret settings could not be loaded.'));
   }, [projectId]);
   async function save() {
     setBusy(true); setError('');

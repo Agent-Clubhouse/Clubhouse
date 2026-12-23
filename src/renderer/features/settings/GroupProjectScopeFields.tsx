@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useRead } from '../../hooks/useRead';
 import type { GroupProject, GroupProjectMemberView, GroupProjectScope, GroupProjectScopeOptions } from '../../../shared/group-project-types';
 import type { Project } from '../../../shared/types';
 import { groupProjectLabel } from '../../../shared/group-project-labels';
@@ -41,16 +42,9 @@ export function scopeDescription(scope: GroupProject['scope']): string {
 /** Loads whether network reach can be chosen, and why not. */
 export function useScopeOptions(): GroupProjectScopeOptions | null {
   const load = useGroupProjectStore((s) => s.scopeOptions);
-  const [options, setOptions] = useState<GroupProjectScopeOptions | null>(null);
-  useEffect(() => {
-    let live = true;
-    load().then((value) => { if (live) setOptions(value); }, () => {
-      // telemetry-exempt: without an answer, network stays unavailable with a generic reason
-      if (live) setOptions({ network: { available: false, reason: 'Could not check whether network reach is available.' } });
-    });
-    return () => { live = false; };
-  }, [load]);
-  return options;
+  // Without an answer, network stays unavailable with a generic reason.
+  return useRead<GroupProjectScopeOptions | null>(true, load, null, [load],
+    { network: { available: false, reason: 'Could not check whether network reach is available.' } })[0];
 }
 
 interface ScopeFieldsProps {

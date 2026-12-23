@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { readThen } from '../../../hooks/useRead';
 import { DiffCard } from '../chat/ToolBlocks';
 import { TranscriptViewer } from '../TranscriptViewer';
 import { Button } from '../../../components/Button';
@@ -17,14 +18,10 @@ export function FileDiffInset({ cwd, path, base, target, onClose }: { cwd: strin
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    let cancelled = false;
     setDiff(null);
     setFailed(false);
     // A thrown target (a malformed remote ID) fails like an unreadable file.
-    new Promise<{ original: string; modified: string }>((resolve) => resolve(createRunGit(cwd, projectId, agentId).diff(path, false, base)))
-      .then((d: { original: string; modified: string }) => { if (!cancelled) setDiff(d); })
-      .catch(() => { if (!cancelled) setFailed(true); });
-    return () => { cancelled = true; };
+    return readThen<{ original: string; modified: string }>(() => createRunGit(cwd, projectId, agentId).diff(path, false, base), setDiff, () => setFailed(true));
   }, [cwd, path, base, projectId, agentId]);
 
   return (
