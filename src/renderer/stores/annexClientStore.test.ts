@@ -1241,13 +1241,15 @@ describe('annexClientStore', () => {
     expect(useToastStore.getState().toasts.some(t => t.message.includes('Host refused'))).toBe(true);
   });
 
-  it.each(['canvas:mutation:error', 'error'])('shows host failure events: %s', (type) => {
+  it.each(['canvas:mutation:error', 'error'])('shows a host failure event once, also while the computers are still loading: %s', (type) => {
+    const toast = vi.spyOn(useToastStore.getState(), 'addToast');
     let callback: ((event: any) => void) | undefined;
     mockAnnexClient.onSatelliteEvent.mockImplementationOnce((cb: any) => { callback = cb; return vi.fn(); });
     const cleanup = initAnnexClientListener();
     callback!({ satelliteId: 'sat-1', type, payload: { message: 'Host refused mutation' } });
-    expect(useToastStore.getState().toasts.some(t => t.message.includes('Host refused mutation'))).toBe(true);
+    expect(toast.mock.calls).toEqual([['Remote action failed: Host refused mutation', 'error']]);
     cleanup();
+    toast.mockRestore();
   });
 
   describe('a remote computer refusing a terminal size (#4409)', () => {
@@ -1512,6 +1514,26 @@ describe('annexClientStore', () => {
       satellitePtyDataBus.emit('sat-1', 'agent-1', 'hello');
 
       expect(listener).not.toHaveBeenCalled();
+    });
+
+    it('settles who hears an event as it is delivered: not one removed meanwhile, nor one added', async () => {
+      const { satellitePtyDataBus } = await import('./annexClientStore');
+      const removed = vi.fn();
+      const added = vi.fn();
+      const offs: Array<() => void> = [];
+      offs.push(satellitePtyDataBus.on(() => {
+        offs[1]();
+        if (offs.length === 2) offs.push(satellitePtyDataBus.on(added));
+      }));
+      offs.push(satellitePtyDataBus.on(removed));
+
+      satellitePtyDataBus.emit('sat-1', 'agent-1', 'first');
+      expect(removed).not.toHaveBeenCalled();
+      expect(added).not.toHaveBeenCalled();
+
+      satellitePtyDataBus.emit('sat-1', 'agent-1', 'second');
+      expect(added.mock.calls).toEqual([['sat-1', 'agent-1', 'second']]);
+      offs.forEach((off) => off());
     });
   });
 });

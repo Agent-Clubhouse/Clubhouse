@@ -415,6 +415,17 @@ describe('remoteProjectStore', () => {
       expect(Object.keys(state.remoteProjectIcons)).toHaveLength(0);
       expect(Object.keys(state.remoteAgentIcons)).toHaveLength(0);
     });
+
+    it('also removes the status of an agent that is already gone, and leaves other computers alone', () => {
+      const status = { state: 'idle' as const, message: '', timestamp: 1 };
+      useRemoteProjectStore.setState({ remoteAgentDetailedStatus: {
+        [namespacedAgentId('sat-1', 'gone')]: status, [namespacedAgentId('sat-2', 'a')]: status,
+      } });
+
+      useRemoteProjectStore.getState().removeSatellite('sat-1');
+
+      expect(useRemoteProjectStore.getState().remoteAgentDetailedStatus).toEqual({ [namespacedAgentId('sat-2', 'a')]: status });
+    });
   });
 
   // -------------------------------------------------------------------------
