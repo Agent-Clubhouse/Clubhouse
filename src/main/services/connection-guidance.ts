@@ -9,6 +9,7 @@ import { connectionGuidanceOwnership, getConnectionGuidanceSourceVersion, inspec
 import { createSettingsStore, peekStoredSettingsSync, type SettingsCommitPrecondition } from './settings-store';
 import { buildBindingToolDescription, getConnectionToolCatalog, keepsFirstToolList } from './clubhouse-mcp/tool-registry';
 import { appLog } from './log-service';
+import { logFailure } from './log-failure';
 import { agentRegistry } from './agent-registry';
 import { serialQueue } from '../util/serial-queue';
 
@@ -317,9 +318,7 @@ export function startConnectionGuidance(): void {
         ? undefined : entryOf(file, guidanceKey(agentId, targetId, kind))?.instructions;
     } catch (error) {
       // telemetry-exempt: read failures are logged once until a successful read
-      if (!reportedReadError) appLog('core:mcp', 'warn', 'Saved connection guidance could not be read; overrides will not be applied', {
-        meta: { error: error instanceof Error ? error.message : String(error) },
-      });
+      if (!reportedReadError) logFailure('core:mcp', 'Saved connection guidance could not be read; overrides will not be applied', error);
       reportedReadError = true;
       return undefined;
     }

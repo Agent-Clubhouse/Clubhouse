@@ -7,7 +7,7 @@ import {
   PROJECT_LINKS_CAPABILITIES_PATH, PROJECT_LINKS_SYNC_PATH, PROJECT_LINKS_PAGE_SIZE,
   parseIncomingProjectLinkRecords, parseProjectLinkRecords, projectLinkPairKey, PROJECT_LINKS_MAX_RECORDS, type ProjectLinkRecord,
 } from '../../shared/project-links';
-import { appLog } from './log-service';
+import { logFailure } from './log-failure';
 import { projectLinksStore, type ProjectLinksStore } from './project-links-store';
 import { receiveReplica, replicaCapabilities, startReplicaNetwork, type ReplicaNetworkOptions, type ReplicaSpec } from './replica-network';
 
@@ -54,7 +54,7 @@ export function startProjectLinksNetwork(options: ProjectLinksNetworkOptions): (
   const collect = async () => {
     try { if (options.removedComputers) await store.collect(options.removedComputers()); }
     catch (error) { // telemetry-exempt: nothing is lost, and the next run tries again
-      appLog('core:annex', 'warn', 'Old project link choices could not be cleared', { meta: { error: error instanceof Error ? error.message : String(error) } });
+      logFailure('core:annex', 'Old project link choices could not be cleared', error);
     }
   };
   void collect();

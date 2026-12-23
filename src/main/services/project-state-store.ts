@@ -63,9 +63,7 @@ let lastWrite: Promise<void> = Promise.resolve();
 
 function save(next: StoredProjectState): void {
   lastWrite = store.save(next).catch((err) => {
-    appLog('core:project-state', 'error', 'Failed to save project state', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:project-state', 'Failed to save project state', err, {}, 'error');
   });
 }
 
@@ -103,7 +101,7 @@ export function applyProjectStateChange(op: ProjectStateOp, source?: { clientId:
   if (linkedWriter && (op.type === 'setPinned' || op.type === 'setInactive') && !refused) {
     try { linkedWriter(op, base); }
     catch (err) { // telemetry-exempt: logged; this computer's own state still changes
-      appLog('core:project-state', 'warn', 'Linked project state write failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
+      logFailure('core:project-state', 'Linked project state write failed', err);
     }
   }
   if (source) {

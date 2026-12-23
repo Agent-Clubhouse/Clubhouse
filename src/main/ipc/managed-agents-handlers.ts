@@ -46,7 +46,7 @@ import { addProjectTemplate, allProjectTemplates, keepProjectTemplate, reviewPro
 import * as agentConfig from '../services/agent-config';
 import * as projectStore from '../services/project-store';
 import { resolveOrchestrator } from '../services/agent-system';
-import { appLog } from '../services/log-service';
+import { logFailure } from '../services/log-failure';
 import { modelListFor } from '../services/model-check';
 import { getProvider } from '../orchestrators';
 import type { DurableAgentConfig, OrchestratorId } from '../../shared/types';
@@ -142,7 +142,7 @@ async function result<T>(fn: () => Promise<T>): Promise<ManagedResult<T>> {
   } catch (err) {
     if (err instanceof ManagedError) return { ok: false, code: err.code, message: err.message === err.code ? undefined : err.message };
     // telemetry-exempt: logged; the renderer shows a fixed message.
-    appLog('core:managed', 'warn', 'Managed agents call failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    logFailure('core:managed', 'Managed agents call failed', err);
     return { ok: false, code: 'failed', message: err instanceof Error ? err.message : undefined };
   }
 }

@@ -22,6 +22,7 @@ import * as headlessManager from '../services/headless-manager';
 import { buildSummaryInstruction, readQuickSummary } from '../orchestrators/shared';
 import { normalizeSessionEvents, buildSessionSummary, paginateEvents, SUMMARY_TRANSCRIPT_MAX_BYTES } from '../services/session-reader';
 import { appLog } from '../services/log-service';
+import { logFailure } from '../services/log-failure';
 import { broadcastSnapshotRefresh } from '../services/annex-server';
 import { bindingManager } from '../services/clubhouse-mcp/binding-manager';
 import * as orchestrationPolicy from '../services/orchestration-policy';
@@ -172,9 +173,7 @@ async function refreshSnapshotOnDisplayChange(projectPath: string): Promise<void
     broadcastSnapshotRefresh(agentIds && { projectPath, agentIds });
   } catch (err) {
     // telemetry-exempt: logged; phones catch up at the next snapshot
-    appLog('core:annex', 'warn', 'Snapshot refresh after an agent config change failed', {
-      meta: { projectPath, error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:annex', 'Snapshot refresh after an agent config change failed', err, { projectPath });
   }
 }
 
@@ -644,9 +643,7 @@ export function registerAgentHandlers(): void {
           const events = normalizeSessionEvents(rawEvents);
           return paginateEvents(events, offset, limit);
         } catch (err) {
-          appLog('core:ipc', 'warn', 'Failed to read session transcript', {
-            meta: { agentId, sessionId, error: err instanceof Error ? err.message : String(err) },
-          });
+          logFailure('core:ipc', 'Failed to read session transcript', err, { agentId, sessionId });
           return null;
         }
       });
@@ -676,9 +673,7 @@ export function registerAgentHandlers(): void {
       return summary;
     } catch (err) {
       timing.failed = true;
-      appLog('core:ipc', 'warn', 'Failed to get session summary', {
-        meta: { agentId, sessionId, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:ipc', 'Failed to get session summary', err, { agentId, sessionId });
       return null;
     } finally {
       timing.totalMs = Math.round(performance.now() - start);

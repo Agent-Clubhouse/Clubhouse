@@ -43,6 +43,7 @@ import { cancelAppShutdown, runAppShutdown } from '../services/app-shutdown';
 import { syncPluginThemes, PluginThemeSummary } from '../services/plugin-theme-store';
 import { getActiveThemeDefinition, syncActiveTheme, validateActiveThemeSnapshot, type ActiveThemeSnapshot } from '../services/active-theme-store';
 import { appLog } from '../services/log-service';
+import { logFailure } from '../services/log-failure';
 
 import { consumePendingProtocolAction } from '../services/protocol-service';
 import { flushBeforeExit } from '../telemetry/facade';
@@ -208,9 +209,7 @@ export function registerAppHandlers(): void {
         validateActiveThemeSnapshot(theme, name);
       } catch (err) {
         // Only a malformed payload gets here; phones keep the previous theme (#2472).
-        appLog('core:theme', 'warn', 'Rejected active theme sync', {
-          meta: { themeId: theme.id, error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:theme', 'Rejected active theme sync', err, { themeId: theme.id });
         throw err;
       }
     },

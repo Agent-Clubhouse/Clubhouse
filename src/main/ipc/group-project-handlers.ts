@@ -22,6 +22,7 @@ import { onBoardChanged, onHostRosterChanged, onRosterChanged } from '../service
 import * as annexEventBus from '../services/annex-event-bus';
 import { groupProjectRemoteCreate } from '../services/group-project-remote-create';
 import { appLog } from '../services/log-service';
+import { logFailure } from '../services/log-failure';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { stringArg, objectArg, numberArg, booleanArg, digestSinceArg, withHostSender } from './validation';
 import { handle, handleNoArgs, handleWithEvent } from './handle';
@@ -53,9 +54,7 @@ function broadcastChanged(): void {
   groupProjectHost.list().then((projects) => {
     broadcastToAllWindows(IPC.GROUP_PROJECT.CHANGED, projects);
   }).catch((err) => {
-    appLog('core:group-project', 'warn', 'Failed to broadcast group project changes', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:group-project', 'Failed to broadcast group project changes', err);
   });
 }
 
@@ -138,9 +137,7 @@ export function registerGroupProjectHandlers(): void {
     if (event.part === 'deleted') broadcastToAllWindows(IPC.GROUP_PROJECT.DELETED, event.groupProjectId);
   });
   void deletion.recoverPending().catch((err) => {
-    appLog('core:group-project', 'error', 'Failed to recover group project deletions', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:group-project', 'Failed to recover group project deletions', err, {}, 'error');
   });
 
   handleNoArgs(IPC.GROUP_PROJECT.LIST, async () => groupProjectHost.list());

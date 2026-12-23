@@ -305,7 +305,7 @@ const UNVERIFIED_POLICY = 'Cannot verify the saved execution policy. Open this a
 
 /** Logs why the saved execution settings couldn't be trusted, and returns the refusal to throw. */
 function unverifiedPolicyError(agentId: string, what: string, err: unknown): Error {
-  appLog('core:agent', 'error', what, { meta: { agentId, error: err instanceof Error ? err.message : String(err) } });
+  logFailure('core:agent', what, err, { agentId }, 'error');
   return tagError(new Error(UNVERIFIED_POLICY), 'preflight_failed');
 }
 

@@ -34,6 +34,7 @@ import { onDisposeRequestsChanged } from '../services/helper-dispose-requests';
 import { onGrantRequestsChanged } from '../services/grant-requests';
 import { agentRegistry } from '../services/agent-registry';
 import { appLog } from '../services/log-service';
+import { logFailure } from '../services/log-failure';
 import {
   registerPersistedBindingSource,
   rebuildPersistedBindings,
@@ -426,9 +427,7 @@ export function startMcpBridge(): void {
     // Close the dead server and drop its subscriptions, so the retry starts clean.
     bridgeServer.stop();
     bridgeState = 'idle'; // Allow retry on failure
-    appLog('core:mcp', 'error', 'Failed to start MCP bridge server', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:mcp', 'Failed to start MCP bridge server', err, {}, 'error');
   });
 }
 
@@ -610,16 +609,12 @@ export function restorePersistedBindings(): Promise<void> {
     // Once, after a rebuild has read every source: Dispatcher links from before #3215 get the new defaults.
     await migrateDispatcherLinkTools().catch((err) => {
       // telemetry-exempt: logged; it runs again after the next rebuild until it's done
-      appLog('core:mcp', 'warn', 'Could not give older Dispatcher links the new connection defaults', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:mcp', 'Could not give older Dispatcher links the new connection defaults', err);
     });
     // Bound members of project-scoped group projects become explicit, once, so scope only decides new joins (#3355).
     await groupProjectHost.recordScopedWireMembers().catch((err) => {
       // telemetry-exempt: logged; it runs again after the next rebuild until each group project is marked
-      appLog('core:group-project', 'warn', 'Could not record current group project members before scope checks', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:group-project', 'Could not record current group project members before scope checks', err);
     });
     // And connections from before the 2026-11-09 defaults keep the tools they now start with (#3214).
     await migrateAutomaticConnectionTools(
@@ -627,14 +622,10 @@ export function restorePersistedBindings(): Promise<void> {
       [canvasWireBindingSource.id],
     ).catch((err) => {
       // telemetry-exempt: logged; it runs again after the next rebuild until it's done
-      appLog('core:mcp', 'warn', 'Could not save the starting tools of older helper and Dispatcher links', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:mcp', 'Could not save the starting tools of older helper and Dispatcher links', err);
     });
   }, (err): void => {
-    appLog('core:mcp', 'error', 'Persisted binding rebuild failed', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:mcp', 'Persisted binding rebuild failed', err, {}, 'error');
   });
 }
 

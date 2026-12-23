@@ -21,6 +21,7 @@ import * as membership from '../services/annex-network-membership';
 import { devicesChanged, onDevicesChanged } from '../services/annex-device-signal';
 import { onAnnexStatusChanged } from '../services/annex-status-signal';
 import { appLog } from '../services/log-service';
+import { logFailure } from '../services/log-failure';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { objectArg, stringArg, booleanArg } from './validation';
 import { handle, handleNoArgs } from './handle';
@@ -49,7 +50,7 @@ function applyNetworkSettings(settings: AnnexSettings, previous: AnnexSettings):
       annexServer.start();
       appLog('core:annex', 'info', 'Annex server started via settings');
     } catch (err) {
-      appLog('core:annex', 'error', 'Failed to start Annex server', { meta: { error: err instanceof Error ? err.message : String(err) } });
+      logFailure('core:annex', 'Failed to start Annex server', err, {}, 'error');
     }
   } else if (!settings.enableServer && previous.enableServer) {
     annexServer.stop();
@@ -109,7 +110,7 @@ export function registerAnnexHandlers(): void {
         assertNetworkSettingsReady(settings);
         broadcastStatusChanged();
       } catch (err) {
-        appLog('core:annex', 'error', 'An approved Annex scope change could not be applied securely', { meta: { error: err instanceof Error ? err.message : String(err) } });
+        logFailure('core:annex', 'An approved Annex scope change could not be applied securely', err, {}, 'error');
         if (err instanceof annexServer.AnnexStartFailure && err.wasSuperseded()) {
           broadcastStatusChanged();
           throw new Error('The Annex change was interrupted by a concurrent runtime change. No rollback was attempted; current settings and runtime readiness are unconfirmed. Check Annex Network on the desktop.');
@@ -127,7 +128,7 @@ export function registerAnnexHandlers(): void {
           if (restored.enableClient) annexClient.scan();
           assertNetworkSettingsReady(restored);
         } catch (restoreError) {
-          appLog('core:annex', 'error', 'Annex scope rollback was incomplete', { meta: { error: restoreError instanceof Error ? restoreError.message : String(restoreError) } });
+          logFailure('core:annex', 'Annex scope rollback was incomplete', restoreError, {}, 'error');
           const concurrent = (restoreError instanceof annexServer.AnnexStartFailure && restoreError.wasSuperseded())
             || (restored && deliveryHash(annexSettings.getSettings()) !== deliveryHash(restored));
           if (!concurrent && restored && !(restoreError instanceof annexServer.AnnexStartFailure)) annexServer.stop();
@@ -295,9 +296,7 @@ export function maybeStartAnnex(): void {
       annexServer.start();
       appLog('core:annex', 'info', 'Annex server auto-started on launch');
     } catch (err) {
-      appLog('core:annex', 'error', 'Failed to auto-start Annex server', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:annex', 'Failed to auto-start Annex server', err, {}, 'error');
     }
   }
 }
@@ -311,8 +310,6 @@ export function maybeStartAnnexClient(): void {
     annexClient.startClient();
     appLog('core:annex', 'info', 'Annex client auto-started on launch');
   } catch (err) {
-    appLog('core:annex', 'error', 'Failed to auto-start Annex client', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:annex', 'Failed to auto-start Annex client', err, {}, 'error');
   }
 }
