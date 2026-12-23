@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { createIndicatorLoop, watchDevicePixelRatio, type LoopScene } from './indicator-loop';
+import { createIndicatorLoop, watchDevicePixelRatio } from './indicator-loop';
 import type { IndicatorProps } from './indicator-state';
 
 const props: IndicatorProps = { state: 'speak', muted: false, level: 0.5, reducedMotion: false, picture: null, fallbackColor: 'indigo' };
@@ -9,7 +9,7 @@ function harness() {
   const pending = new Map<number, (now: number) => void>();
   let next = 1;
   let now = 0;
-  const box = { scene: { layout: { bars: 9 }, profile: Array(9).fill(1) } as LoopScene | null };
+  const box = { scene: {} as object | null };
   const draw = vi.fn();
   const measure = vi.fn(() => box.scene);
   const loop = createIndicatorLoop({
@@ -46,7 +46,7 @@ describe('the frame loop (review LOW-1)', () => {
     h.loop.resize();
     expect(h.loop.running).toBe(false);
     expect(h.pending.size).toBe(0);
-    h.box.scene = { layout: { bars: 7 }, profile: Array(7).fill(1) };
+    h.box.scene = {};
     h.loop.resize();
     expect(h.loop.running).toBe(true);
     // Shrinking to nothing stops it again.
@@ -146,7 +146,7 @@ describe('one bad frame never stops the loop (#5365)', () => {
     const pending = new Map<number, (now: number) => void>();
     let next = 1;
     let now = 0;
-    const scene: LoopScene = { layout: { bars: 9 }, profile: Array(9).fill(1) };
+    const scene = {};
     const loop = createIndicatorLoop({
       requestFrame: (cb) => { const id = next++; pending.set(id, cb); return id; },
       cancelFrame: (id) => { pending.delete(id); },
@@ -238,7 +238,7 @@ describe('one bad frame never stops the loop (#5365)', () => {
       // A host whose cancel can't reach a callback already in flight.
       requestFrame: (cb) => { pending.push(cb); return pending.length; },
       cancelFrame: () => {},
-      measure: () => ({ layout: { bars: 9 }, profile: Array(9).fill(1) }),
+      measure: () => ({}),
       draw,
       props: () => props,
     });

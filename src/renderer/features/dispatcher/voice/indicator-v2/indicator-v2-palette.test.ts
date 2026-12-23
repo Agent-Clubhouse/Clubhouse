@@ -3,7 +3,6 @@ import {
   MOTE_TINTS_V2,
   backdropFromRgb,
   contrastBetween,
-  createPaletteStoreV2,
   makeSpritesV2,
   paletteV2CacheKey,
   paletteV2FromColor,
@@ -12,6 +11,7 @@ import {
   type SpriteCanvas,
 } from './indicator-v2-palette';
 import { rgbToHsl } from '../indicator/indicator-palette';
+import { createPaletteStoreV3 } from '../indicator-v3/indicator-v3-sprites';
 import {
   MAX_BACKING_PIXELS_V2,
   MAX_BACKING_PX_V2,
@@ -110,7 +110,7 @@ describe('Cosmic V2 backdrop-aware palette and backing bounds', () => {
 
   it('releases all 5 sprite canvases on LRU eviction and clear', () => {
     const { create, made } = fakeCreateCanvas();
-    const store = createPaletteStoreV2(2);
+    const store = createPaletteStoreV3(2);
     const palA = paletteV2FromColor('cyan');
     const palB = paletteV2FromColor('violet');
     const palC = paletteV2FromColor('emerald');

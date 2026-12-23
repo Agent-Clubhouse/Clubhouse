@@ -73,8 +73,6 @@ export interface IndicatorV2Layout {
   focalNdc: number;
   /** Particle LOD tier. */
   tier: IndicatorV2Tier;
-  /** Kept at 0 so v1's unmodified createIndicatorLoop satisfies LoopScene with zero bar work. */
-  bars: 0;
 }
 
 export type { IndicatorClock, IndicatorProps, IndicatorState };
@@ -127,7 +125,6 @@ export function layoutForV2(width: number, height: number): IndicatorV2Layout | 
     minOrbitNdc,
     focalNdc,
     tier,
-    bars: 0,
   };
 }
 

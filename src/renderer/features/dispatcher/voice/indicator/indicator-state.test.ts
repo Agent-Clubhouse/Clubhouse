@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
-  ALIVE_FLOOR, INDICATOR_STATES, MAX_CLOUD_SCALE, REAL_DT_MAX_S, REDUCED_MOTION_AMP, SILENCE_HOLD_S,
-  cloudScale, coronaAlpha, createClock, isIndicatorState, phaseRates, rawLevel, resolvePicture, stepClock, suspendClock, waveAmplitude,
+  INDICATOR_STATES, MAX_CLOUD_SCALE, REAL_DT_MAX_S, REDUCED_MOTION_AMP,
+  cloudScale, coronaAlpha, createClock, isIndicatorState, phaseRates, rawLevel, resolvePicture, stepClock, suspendClock,
   type IndicatorClock, type IndicatorProps,
 } from './indicator-state';
 
@@ -112,16 +112,6 @@ describe('§2.3 envelopes and weights', () => {
   });
 });
 
-describe('§2.4 silence hold', () => {
-  it('holds after 0.45 s of near-silence, never changes the state, and keeps the waveform alive', () => {
-    const frames = run(createClock('speak'), 0, 40, 60, { state: 'speak', level: 0.01 });
-    expect(frames[20].inSilenceHold).toBe(false);
-    expect(frames.at(-1)!.inSilenceHold).toBe(true);
-    expect(frames.at(-1)!.silenceSeconds).toBeGreaterThanOrEqual(SILENCE_HOLD_S);
-    expect(waveAmplitude(frames.at(-1)!, { state: 'speak', muted: false })).toBeGreaterThanOrEqual(ALIVE_FLOOR);
-  });
-});
-
 describe('§3 phase integration (B1)', () => {
   it('uses the contract rates', () => {
     expect(phaseRates([1, 0, 0, 0], 0, 0)).toEqual({ yaw: 0.05, orbit: 0.35, fluid: 0.3 });
@@ -151,19 +141,12 @@ describe('§3 phase integration (B1)', () => {
 });
 
 describe('muted (clarification 3)', () => {
-  it('listening muted is a flat line, overriding the alive floor', () => {
-    const c = run(createClock('listen'), 0, 60, 60, { state: 'listen', muted: true, level: 1 }).at(-1)!;
-    expect(waveAmplitude(c, { state: 'listen', muted: true })).toBe(0);
-    expect(waveAmplitude(c, { state: 'listen', muted: false })).toBeGreaterThanOrEqual(ALIVE_FLOOR);
-  });
-
   it('dims the corona ~45% while listening muted, and never while speaking', () => {
     const listen = run(createClock('listen'), 0, 120, 60, { state: 'listen', muted: true }).at(-1)!;
     expect(coronaAlpha(listen)).toBeCloseTo(0.55, 2);
     const speak = run(createClock('speak'), 0, 120, 60, { state: 'speak', muted: true, level: 0.8 }).at(-1)!;
     expect(coronaAlpha(speak)).toBe(1);
     expect(speak.envFast).toBeGreaterThan(0.7);
-    expect(waveAmplitude(speak, { state: 'speak', muted: true })).toBeGreaterThan(0.5);
   });
 });
 

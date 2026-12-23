@@ -21,7 +21,6 @@ import {
   CONTRAST_HIGH,
   CONTRAST_STD,
   HUE_BINS,
-  LruCache,
   MIN_MEAN_CHROMA,
   PALETTE_CACHE_MAX,
   SAMPLE_SIZE,
@@ -448,10 +447,6 @@ export function releaseSpritesV2(s: SpritesV2 | null): void {
     s[key].width = 0;
     s[key].height = 0;
   }
-}
-
-export function createPaletteStoreV2(max = PALETTE_CACHE_MAX): LruCache<PaletteEntryV2> {
-  return new LruCache<PaletteEntryV2>(max, (entry) => releaseSpritesV2(entry.sprites));
 }
 
 /**

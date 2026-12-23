@@ -31,7 +31,7 @@ export function resolvePicture(picture: IndicatorProps['picture'], hash: (url: s
 /** What the call screen gives the indicator (contract §1). */
 export interface IndicatorProps {
   state: IndicatorState;
-  /** The person's mic is muted: listening shows a flat baseline. Speaking is unaffected. */
+  /** The person's mic is muted: listening dims the outer dust. Speaking is unaffected. */
   muted: boolean;
   /** The active audio level, 0..1: the mic while listening, the voice while speaking. */
   level: number;
@@ -78,11 +78,6 @@ export const ENV_FAST = { attack: 0.042, release: 0.165 } as const;
 export const ENV_SLOW = { attack: 0.175, release: 0.62 } as const;
 export const STATE_WEIGHT_TAU = 0.16;
 export const MODIFIER_TAU = 0.18;
-// §2.4 silence hold
-export const SILENCE_RAW = 0.04;
-export const SILENCE_HOLD_S = 0.45;
-/** §3 The waveform never falls below this while alive (any state but muted listening). */
-export const ALIVE_FLOOR = 0.15;
 const TAU = Math.PI * 2;
 
 /** [idle, listen, think, speak], as the contract orders them. */
@@ -113,8 +108,6 @@ export interface IndicatorClock {
   connectingFade: number;
   /** 1 normal, 0.22 under Reduce Motion, smoothed: scales the curl push. */
   motionAmp: number;
-  silenceSeconds: number;
-  inSilenceHold: boolean;
   yawPhase: number;
   orbitPhase: number;
   fluidPhase: number;
@@ -126,7 +119,6 @@ export function createClock(state: IndicatorState = 'idle', reducedMotion = fals
   return {
     lastMs: null, realClock: 0, visualTime: 0, envFast: 0, envSlow: 0, weights: oneHot(state),
     mutedWeight: 0, approvalWeight: 0, connectingWeight: state === 'connecting' ? 1 : 0, connectingTime: 0, connectingFade: 0, motionAmp: reducedMotion ? REDUCED_MOTION_AMP : 1,
-    silenceSeconds: 0, inSilenceHold: false,
     yawPhase: 0, orbitPhase: 0, fluidPhase: 0, thinkPhase: 0, pulsePhase: 0,
   };
 }
@@ -180,9 +172,6 @@ export function stepClock(clock: IndicatorClock, nowMs: number, p: Pick<Indicato
   const approvalWeight = approach(clock.approvalWeight, p.approvalPending ? 1 : 0, realDt, MODIFIER_TAU);
   const motionAmp = approach(clock.motionAmp, p.reducedMotion ? REDUCED_MOTION_AMP : 1, realDt, MODIFIER_TAU);
 
-  // Muting silences only the person's side; the Dispatcher speaking is unaffected.
-  const live = p.state === 'speak' || (p.state === 'listen' && !p.muted);
-  const silenceSeconds = live && raw < SILENCE_RAW ? clock.silenceSeconds + realDt : 0;
   const rates = phaseRates(weights, envFast, envSlow);
   return {
     lastMs: nowMs,
@@ -192,27 +181,12 @@ export function stepClock(clock: IndicatorClock, nowMs: number, p: Pick<Indicato
     connectingWeight: approach(clock.connectingWeight, p.state === 'connecting' ? 1 : 0, realDt, 1.2),
     connectingTime: clock.connectingTime + (p.state === 'connecting' ? visualDt : 0),
     connectingFade: approach(clock.connectingFade, 1, realDt, 2.4),
-    silenceSeconds,
-    inSilenceHold: silenceSeconds >= SILENCE_HOLD_S,
     yawPhase: (clock.yawPhase + visualDt * rates.yaw) % TAU,
     orbitPhase: clock.orbitPhase + visualDt * rates.orbit,
     fluidPhase: clock.fluidPhase + visualDt * rates.fluid,
     thinkPhase: (clock.thinkPhase + visualDt * 1.25) % TAU,
     pulsePhase: (clock.pulsePhase + visualDt * 0.65 * TAU) % TAU,
   };
-}
-
-/**
- * The waveform's amplitude, 0..1. Muted listening is flat (0), overriding
- * the alive floor. Otherwise never below ALIVE_FLOOR, breathing a little in
- * the quiet states (0.15–0.20) and following the fast envelope when there is
- * sound.
- */
-export function waveAmplitude(clock: IndicatorClock, p: Pick<IndicatorProps, 'state' | 'muted'>): number {
-  if (p.state === 'listen' && p.muted) return 0;
-  const carrier = ALIVE_FLOOR + 0.05 * (0.5 + 0.5 * Math.sin(clock.thinkPhase));
-  const [, wL, , wS] = clock.weights;
-  return Math.min(1, Math.max(carrier, (wL + wS) * clock.envFast));
 }
 
 /** How bright the outer dust is: dimmed ~45% while listening muted. Speaking is never dimmed by the mic mute. */
