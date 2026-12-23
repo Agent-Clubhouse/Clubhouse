@@ -376,14 +376,6 @@ export function resolvePermission(
   return resolvePermissionDetailed(requestId, decision, options).status === 'resolved';
 }
 
-/** Look up a pending permission without resolving it. */
-export function getPermission(requestId: string): PendingPermission | undefined {
-  const entry = pending.get(requestId);
-  if (!entry || entry.origin.kind !== 'ordinary') return undefined;
-  const { origin: _origin, resolve: _resolve, timer: _timer, ...info } = entry;
-  return info;
-}
-
 /** Get all pending permissions. */
 export function listPending(): PendingPermission[] {
   return Array.from(pending.values())
