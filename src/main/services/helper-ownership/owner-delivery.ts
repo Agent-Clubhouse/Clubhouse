@@ -32,7 +32,7 @@ import { isDisposedAgent } from '../../../shared/agent-helpers';
 import * as agentConfig from '../agent-config';
 import { agentRegistry } from '../agent-registry';
 import { getAgentRuntime } from '../agent-runtime';
-import { MAY_REPEAT, mayHaveLanded, onWaitOver } from '../agent-runtime/terminal-input-guard';
+import { isAgentWaitingError, MAY_REPEAT, mayHaveLanded, onWaitOver } from '../agent-runtime/terminal-input-guard';
 import { onAppEvent } from '../app-event-bus';
 import { knownAgent } from '../app-event-sources';
 import { findParent } from '../helper-index';
@@ -165,8 +165,8 @@ export async function resolveFrom(projectPath: string, helper: DurableAgentConfi
 
 // ── Delivery ────────────────────────────────────────────────────────────────
 
-/** `unconfirmed`: kept like `queued`, but the owner may already have it. */
-export type OwnerDelivery = 'delivered' | 'queued' | 'unconfirmed';
+/** Kept like `queued`: `unconfirmed`, but the owner may already have it; `failed`, as sending it to a running owner went wrong. */
+export type OwnerDelivery = 'delivered' | 'queued' | 'unconfirmed' | 'failed';
 
 export interface OwnerMessage {
   kind: InboxItemKind;
@@ -205,7 +205,7 @@ async function deliverToTheDispatcher(dispatcherId: string, message: OwnerMessag
  * Dispatcher is woken for it; any other owner is not. Never throws.
  */
 export async function deliverToOwner(ownerId: string, message: OwnerMessage): Promise<OwnerDelivery> {
-  let unconfirmed = false;
+  let kept: OwnerDelivery = 'queued';
   try {
     if (isRunning(ownerId)) {
       // Running: batched with its other helper updates (#2414), the Dispatcher too.
@@ -215,13 +215,13 @@ export async function deliverToOwner(ownerId: string, message: OwnerMessage): Pr
     if (isDispatcherAgentId(ownerId) && await deliverToTheDispatcher(ownerId, message)) return 'delivered';
   } catch (err) {
     // telemetry-exempt: logged; the message waits for the owner instead
-    unconfirmed = mayHaveLanded(err);
+    kept = mayHaveLanded(err) ? 'unconfirmed' : isAgentWaitingError(err) ? 'queued' : 'failed';
     appLog('core:orchestration', 'warn', 'Could not deliver to a helper owner; keeping it for its next wake', {
       meta: { ownerId, kind: message.kind, error: errorText(err) },
     });
   }
-  keepForOwner(ownerId, message, unconfirmed);
-  return unconfirmed ? 'unconfirmed' : 'queued';
+  keepForOwner(ownerId, message, kept === 'unconfirmed');
+  return kept;
 }
 
 /** Keep something for an owner that is asleep, or whose delivery failed. `unconfirmed`: it may already have it. */

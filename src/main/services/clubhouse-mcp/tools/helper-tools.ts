@@ -1805,7 +1805,8 @@ async function messageParent(agentId: string, args: Record<string, unknown>): Pr
     const waiting = waitsForAnswer(owner.ownerId);
     appLog('core:mcp', 'info', 'message_parent: kept for the owner', { meta: { agentId, ownerId: owner.ownerId, waiting, length: text.length } });
     if (waiting) return textResult(`${owner.ownerName} is waiting for an answer in its terminal. Your message is kept and reaches it when its current turn ends or its next one starts. Don't send it again.`);
-    if (getAgentRuntime(owner.ownerId)?.isRunning()) {
+    // One that is shutting down still runs, but refused the message: it gets it on its next wake.
+    if (delivery !== 'queued' && getAgentRuntime(owner.ownerId)?.isRunning()) {
       return textResult(delivery === 'unconfirmed'
         ? `${owner.ownerName} is running, but Clubhouse couldn't confirm that your message arrived. It is kept and sent again when its current turn ends or its next one starts. Don't send it again.`
         : `${owner.ownerName} is running, but your message wasn't delivered. It is kept and goes to it when its current turn ends or its next one starts. Don't send it again.`);

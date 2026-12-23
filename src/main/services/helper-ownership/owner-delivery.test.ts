@@ -215,6 +215,17 @@ describe('an item its owner may already have', () => {
     expect(sent.updates[0].text).not.toContain(REPEAT);
   });
 
+  it('says why it was kept: the owner is shutting down or waits for an answer, or sending went wrong', async () => {
+    vi.mocked(deliverHelperUpdate).mockResolvedValueOnce('stopping');
+    expect(await report()).toBe('queued');
+    vi.mocked(deliverHelperUpdate).mockRejectedValueOnce(new AgentWaitingError('orch'));
+    expect(await report()).toBe('queued');
+    vi.mocked(deliverHelperUpdate).mockRejectedValueOnce(new Error('write failed'));
+    expect(await report()).toBe('failed');
+    expect(listPending()).toHaveLength(3);
+    expect(listPending().some((item) => item.unconfirmed)).toBe(false);
+  });
+
   it('goes when the owner\'s prompt is dismissed, with no turn or wake', async () => {
     terminalPromptState.hookTimedOut('orch');
     failing.error = () => new AgentWaitingError('orch');
