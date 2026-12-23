@@ -19,7 +19,7 @@ vi.mock('fs/promises', async (importActual) => {
 });
 
 import {
-  appendChatEvent, chatTranscriptHead, chatTranscriptRoot, flushAllTranscripts, lastSeqFor, listChatSessions,
+  appendChatEvent, chatTranscriptHead, chatTranscriptRoot, flushAllTranscripts, listChatSessions,
   readChatTranscript, removeAgentTranscripts, resetTranscriptCache, transcriptPath,
 } from './chat-transcript';
 import { appLog } from '../log-service';
@@ -58,7 +58,7 @@ describe('removeAgentTranscripts', () => {
     expect(await readChatTranscript(ID, { sessionId: 's1' })).toEqual([]);
     expect(await listChatSessions(ID)).toEqual([]);
     expect(await chatTranscriptHead(ID)).toEqual({ sessionId: null, lastSeq: 0 });
-    expect(await lastSeqFor(ID, 's1')).toBe(0);
+    expect((await chatTranscriptHead(ID, 's1')).lastSeq).toBe(0);
     await flushAllTranscripts();
     expect(fs.existsSync(folder(ID))).toBe(false);
     expect(fs.existsSync(transcriptPath(ID))).toBe(false);

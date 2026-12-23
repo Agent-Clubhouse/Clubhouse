@@ -23,10 +23,12 @@ import {
 } from './types';
 import type { McpServerDef } from '../../shared/types';
 import { BaseProvider, runForStdout } from './base-provider';
+import { QUIESCENT_PASTE_TIMING } from './paste-timing';
 import { probeCopilotModels, type ModelProbeContext } from './model-probes';
-import { cliStateDir, homePath, parseModelChoicesFromHelp, validateHookUrl, buildHookCurlCommand, mergeHookEntries, parseJsonlFile } from './shared';
+import { cliStateDir, homePath, parseModelChoicesFromHelp, validateHookUrl, buildHookCurlCommand, mergeHookEntries, parseJsonlFile, firstSessionId } from './shared';
 import { isCopilotClubhouseHookEntry } from './copilot-hooks-document';
 import { appLog } from '../services/log-service';
+import { logFailure } from '../services/log-failure';
 import { buildCliSpawnEnv, getShellEnvironment } from '../util/shell';
 import { copilotContextWindowOptions, type ContextWindowOptions } from '../../shared/context-window';
 import type { ListModelsOptions } from './types';
@@ -150,14 +152,7 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
    */
   override getPasteSubmitTiming(): PasteSubmitTiming {
     return {
-      initialDelayMs: 2500,       // raised cap; quiescence usually fires earlier
-      retryDelayMs: 800,
-      finalCheckDelayMs: 400,
-      chunkSize: 256,
-      chunkDelayMs: 120,
-      postEndMarkerDelayMs: 300,
-      quiescenceMs: 200,
-      quiescencePollMs: 50,
+      ...QUIESCENT_PASTE_TIMING,
       // Its userPromptSubmitted hook confirms submission; a repaint alone does not.
       confirmSubmit: { firstWaitMs: 1500, finalWaitMs: 5000 },
     };
@@ -373,9 +368,7 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
       return await listCopilotSessions(this.sessionStateDir(), cwd, options);
     } catch (err) {
       tel.exception(Object.assign(new Error('copilot_session_store_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
-      appLog('core:orchestrator', 'warn', 'Failed to read GHCP session store', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:orchestrator', 'Failed to read GHCP session store', err);
       return [];
     }
   }
@@ -457,16 +450,9 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
    */
   extractSessionId(ptyBuffer: string): string | null {
     // Copilot CLI may emit session/conversation IDs as UUIDs in various contexts
-    const sessionPatterns = [
+    return firstSessionId(ptyBuffer, [
       /(?:session|conversation|thread)[:\s]+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i,
       /(?:resume|continuing)[:\s]+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i,
-    ];
-
-    for (const pattern of sessionPatterns) {
-      const match = ptyBuffer.match(pattern);
-      if (match) return match[1];
-    }
-
-    return null;
+    ]);
   }
 }

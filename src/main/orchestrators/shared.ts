@@ -450,6 +450,15 @@ function parseJsonlText(content: string, events: StreamJsonEvent[]): void {
   }
 }
 
+/** The id captured by the first of `patterns` that matches a terminal's output. */
+export function firstSessionId(ptyBuffer: string, patterns: readonly RegExp[]): string | null {
+  for (const pattern of patterns) {
+    const match = ptyBuffer.match(pattern);
+    if (match) return match[1];
+  }
+  return null;
+}
+
 /** Share of a capped read spent on the head (start time, model); the rest is the tail (latest result). */
 const CAPPED_HEAD_SHARE = 0.25;
 

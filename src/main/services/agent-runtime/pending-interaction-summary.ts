@@ -119,6 +119,12 @@ export function scrubInteractionText(input: string): string {
 
 const PRE_SCRUB_SLACK = 256;
 
+/** The first `end` characters, or one fewer rather than half of a surrogate pair. */
+function sliceWhole(input: string, end: number): string {
+  const last = input.charCodeAt(end - 1);
+  return input.slice(0, last >= 0xd800 && last <= 0xdbff ? end - 1 : end);
+}
+
 /**
  * Defense in depth: pre-slice huge strings to a small multiple of `maxChars`
  * before running regex scrubbers so a secret crossing `maxChars` is still
@@ -132,11 +138,7 @@ function scrubAndBound(
   if (!input) return { text: input, truncated: false };
   const preCutLimit = Math.max(maxChars * 2, maxChars + PRE_SCRUB_SLACK);
   const preTruncated = input.length > preCutLimit;
-  let slice = preTruncated ? input.slice(0, preCutLimit) : input;
-  if (preTruncated && slice.length > 0 && slice.charCodeAt(slice.length - 1) >= 0xd800 && slice.charCodeAt(slice.length - 1) <= 0xdbff) {
-    slice = slice.slice(0, -1);
-  }
-  const scrubbed = scrubber(slice);
+  const scrubbed = scrubber(preTruncated ? sliceWhole(input, preCutLimit) : input);
   const bounded = boundText(scrubbed, maxChars);
   if (preTruncated && !bounded.truncated) {
     return { text: `${bounded.text}${TRUNCATED_SUFFIX}`, truncated: true };
@@ -340,14 +342,10 @@ function boundStringToJsonBytes(input: string, maxJsonBytes: number): { text: st
   let hi = input.length;
   while (lo < hi) {
     const mid = Math.ceil((lo + hi) / 2);
-    let end = mid;
-    if (end > 0 && input.charCodeAt(end - 1) >= 0xd800 && input.charCodeAt(end - 1) <= 0xdbff) end--;
-    if (jsonBytes(`${input.slice(0, end)}${TRUNCATED_SUFFIX}`) <= maxJsonBytes) lo = mid;
+    if (jsonBytes(`${sliceWhole(input, mid)}${TRUNCATED_SUFFIX}`) <= maxJsonBytes) lo = mid;
     else hi = mid - 1;
   }
-  let end = lo;
-  if (end > 0 && input.charCodeAt(end - 1) >= 0xd800 && input.charCodeAt(end - 1) <= 0xdbff) end--;
-  return { text: `${input.slice(0, end)}${TRUNCATED_SUFFIX}`, truncated: true };
+  return { text: `${sliceWhole(input, lo)}${TRUNCATED_SUFFIX}`, truncated: true };
 }
 
 function buildSummaryEnvelope(
@@ -565,16 +563,13 @@ export function summarizePermissionRequest(
   return summary;
 }
 
-/** Build a bounded (<= 16 KiB UTF-8), secret-scrubbed pendingQuestions summary list for read-only MCP/Annex consumers. */
-export function summarizePendingQuestions(
-  events: readonly Extract<ChatEvent, { type: 'question' }>[],
-): PendingQuestionSummary[] {
-  const out: PendingQuestionSummary[] = [];
+function summarizePending<E, S>(events: readonly E[], summarize: (event: E, maxBytes: number) => S | undefined): S[] {
+  const out: S[] = [];
   for (const event of events.slice(0, MAX_PENDING_ITEMS)) {
     const currentBytes = jsonBytes(out);
     const remaining = MAX_SUMMARY_BYTES - currentBytes - (out.length > 0 ? 1 : 0);
     if (remaining < 128) break;
-    const summary = summarizeQuestionEvent(event, remaining);
+    const summary = summarize(event, remaining);
     if (!summary) continue;
     if (jsonBytes([...out, summary]) > MAX_SUMMARY_BYTES) break;
     out.push(summary);
@@ -582,19 +577,16 @@ export function summarizePendingQuestions(
   return out;
 }
 
+/** Build a bounded (<= 16 KiB UTF-8), secret-scrubbed pendingQuestions summary list for read-only MCP/Annex consumers. */
+export function summarizePendingQuestions(
+  events: readonly Extract<ChatEvent, { type: 'question' }>[],
+): PendingQuestionSummary[] {
+  return summarizePending(events, summarizeQuestionEvent);
+}
+
 /** Build a bounded (<= 16 KiB UTF-8), secret-scrubbed pendingPermissions summary list for read-only MCP/Annex consumers. */
 export function summarizePendingPermissions(
   events: readonly Extract<ChatEvent, { type: 'permission_request' }>[],
 ): PendingPermissionSummary[] {
-  const out: PendingPermissionSummary[] = [];
-  for (const event of events.slice(0, MAX_PENDING_ITEMS)) {
-    const currentBytes = jsonBytes(out);
-    const remaining = MAX_SUMMARY_BYTES - currentBytes - (out.length > 0 ? 1 : 0);
-    if (remaining < 128) break;
-    const summary = summarizePermissionRequest(event, remaining);
-    if (!summary) continue;
-    if (jsonBytes([...out, summary]) > MAX_SUMMARY_BYTES) break;
-    out.push(summary);
-  }
-  return out;
+  return summarizePending(events, summarizePermissionRequest);
 }

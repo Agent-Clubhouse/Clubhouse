@@ -27,6 +27,7 @@ import type {
 import type { StreamJsonEvent } from '../services/jsonl-parser';
 import { MODEL_LIST_TTL_MS, BaseProvider } from './base-provider';
 import type { ModelProbeContext } from './model-probes';
+import { QUIESCENT_PASTE_TIMING } from './paste-timing';
 import { homePath } from './shared';
 import { assertExecutionPolicy } from '../../shared/execution-policy';
 import { getShellEnvironment, refreshShellEnvironment } from '../util/shell';
@@ -131,16 +132,7 @@ export class AntigravityCliProvider extends BaseProvider implements HookCapable,
    * conservative one Clubhouse has, until measured on a real session.
    */
   override getPasteSubmitTiming(): PasteSubmitTiming {
-    return {
-      initialDelayMs: 2500,
-      retryDelayMs: 800,
-      finalCheckDelayMs: 400,
-      chunkSize: 256,
-      chunkDelayMs: 120,
-      postEndMarkerDelayMs: 300,
-      quiescenceMs: 200,
-      quiescencePollMs: 50,
-    };
+    return QUIESCENT_PASTE_TIMING;
   }
 
   // ── Core interface ──────────────────────────────────────────────────────

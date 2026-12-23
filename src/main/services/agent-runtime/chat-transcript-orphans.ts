@@ -34,6 +34,7 @@ import { getDispatcherFolders } from '../dispatcher/dispatcher-paths';
 import { readHelperArchive } from '../disposed-helper-archive';
 import { getFinishedQuickAgents, isFinishedQuickAgentsReady, wholeFinishedQuickAgentIds } from '../finished-quick-agents-store';
 import { appLog } from '../log-service';
+import { logFailure } from '../log-failure';
 import { peekProjectsChecked } from '../project-store';
 import { chatTranscriptRoot, removeOrphanTranscripts, transcriptPath } from './chat-transcript';
 
@@ -343,7 +344,7 @@ export async function sweepOrphanChatTranscripts(): Promise<OrphanSweepResult> {
     } catch (error) {
       // telemetry-exempt: logged; the next start tries again.
       failed++;
-      appLog('core:chat', 'warn', 'Could not remove a deleted agent\'s chat transcripts', { meta: { agentId: orphan.agentId, error: error instanceof Error ? error.message : String(error) } });
+      logFailure('core:chat', 'Could not remove a deleted agent\'s chat transcripts', error, { agentId: orphan.agentId });
     }
   }
   appLog('core:chat', 'info', 'Removed chat transcripts of agents that no longer exist', {
@@ -358,7 +359,7 @@ export function scheduleOrphanTranscriptSweep(delayMs = SWEEP_DELAY_MS): void {
   const timer = setTimeout(() => {
     void sweepOrphanChatTranscripts().catch((error: unknown) => {
       // telemetry-exempt: logged; without a completion record the next start tries again.
-      appLog('core:chat', 'warn', 'Cleanup of deleted agents\' chat transcripts failed', { meta: { error: error instanceof Error ? error.message : String(error) } });
+      logFailure('core:chat', 'Cleanup of deleted agents\' chat transcripts failed', error);
     });
   }, delayMs);
   timer.unref?.();

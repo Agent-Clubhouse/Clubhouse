@@ -10,7 +10,9 @@ import { CHAT_ATTACHMENTS_MAX, CHAT_FILE_MAX_BYTES, CHAT_FILE_PREVIEW_TEXT_MAX_B
 import { chatFileKind } from './chat-files';
 import { isNetworkOrDevicePath, resolveLocalPath } from './chat-media';
 import { fillBuffer } from '../../util/fill-buffer';
+import { serialQueue } from '../../util/serial-queue';
 
+type FileBlock = Extract<ContentBlock, { type: 'file' }>;
 interface RecordFile {
   version: 1; agentId: string; sessionId: string; real: string; digest: string;
   identity: string; attachment: ChatFileAttachment;
@@ -30,7 +32,7 @@ function storedIdentity(value: string): string | null {
     return null;
   }
 }
-let writes: Promise<unknown> = Promise.resolve();
+const writes = serialQueue();
 let reading = 0;
 /** One deadline for the whole echo, so up to ten files cannot hold local chat for ten timeouts. */
 export const SENT_FILE_CAPTURE_TIMEOUT_MS = 5_000;
@@ -66,7 +68,7 @@ async function pruneReferences(): Promise<void> {
 }
 
 /** Main calls this only for staged file blocks in a user/Annex echo, never model output. */
-async function rememberFile(agentId: string, sessionId: string, block: Extract<import('../../../shared/chat').ContentBlock, { type: 'file' }>, active: () => boolean): Promise<ChatFileAttachment | undefined> {
+async function rememberFile(agentId: string, sessionId: string, block: FileBlock, active: () => boolean): Promise<ChatFileAttachment | undefined> {
   const real = await resolveLocalPath(block.path);
   if (!active() || !real || isNetworkOrDevicePath(real)) return undefined;
   const read = await readVersion(real);
@@ -80,25 +82,25 @@ async function rememberFile(agentId: string, sessionId: string, block: Extract<i
     ...(dims && dims.width * dims.height <= CHAT_MEDIA_MAX_PIXELS && { width: dims.width, height: dims.height }), expiresAt: new Date(Date.now() + SENT_FILE_TTL_MS).toISOString() };
   const record: RecordFile = { version: 1, agentId, sessionId, real, digest: read.digest, identity: read.identity, attachment };
   if (!isChatFileAttachment(attachment) || Buffer.byteLength(JSON.stringify(record)) > 16 * 1024) return undefined;
-  const save = async () => {
+  await writes(async () => {
     if (!active()) return;
     await fsp.mkdir(dir(), { recursive: true, mode: 0o700 });
     if (!active()) return;
     await pruneReferences();
     if (!active()) return;
     await fsp.writeFile(recordPath(attachment.ref), JSON.stringify(record), { flag: 'wx', mode: 0o600 });
-  };
-  const pending = writes.then(save, save); writes = pending; await pending;
+  });
   return active() ? attachment : undefined;
+}
+
+/** A source cannot supply a reference of its own; only this host's capture is authoritative. */
+function withoutAttachment({ attachment: _supplied, ...file }: FileBlock): FileBlock {
+  return file;
 }
 
 export async function withSentFileAttachments(agentId: string, sessionId: string, draft: ChatEventDraft): Promise<ChatEventDraft> {
   if (draft.type !== 'user_message' || !draft.data.content.some(b => b.type === 'file')) return draft;
-  const fallback = { ...draft, data: { ...draft.data, content: draft.data.content.map(block => {
-    if (block.type !== 'file') return block;
-    const { attachment: _supplied, ...file } = block;
-    return file;
-  }) } };
+  const fallback = { ...draft, data: { ...draft.data, content: draft.data.content.map(block => block.type === 'file' ? withoutAttachment(block) : block) } };
   let active = true;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -118,17 +120,12 @@ async function captureFileAttachments(agentId: string, sessionId: string, draft:
   const content: ContentBlock[] = [];
   for (const block of draft.data.content) {
     if (block.type !== 'file') { content.push(block); continue; }
-    if (!active() || !user || ++count > CHAT_ATTACHMENTS_MAX) { const { attachment: _supplied, ...file } = block; content.push(file); continue; }
-    try {
-      const attachment = await rememberFile(agentId, sessionId, block, active);
-      // A source cannot supply a reference of its own; only this host's capture is authoritative.
-      const { attachment: _supplied, ...file } = block;
-      content.push({ ...file, ...(attachment && { attachment }) });
-    } catch {
-      // telemetry-exempt: a failed capture keeps the filename fallback; no paths or bytes are logged.
-      const { attachment: _supplied, ...file } = block;
-      content.push(file);
+    let attachment: ChatFileAttachment | undefined;
+    if (active() && user && ++count <= CHAT_ATTACHMENTS_MAX) {
+      try { attachment = await rememberFile(agentId, sessionId, block, active); }
+      catch { /* telemetry-exempt: a failed capture keeps the filename fallback; no paths or bytes are logged. */ }
     }
+    content.push({ ...withoutAttachment(block), ...(attachment && { attachment }) });
   }
   return { ...draft, data: { ...draft.data, content } };
 }

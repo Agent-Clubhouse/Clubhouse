@@ -21,14 +21,18 @@ import type {
   ListModelsOptions,
   ModelInfo,
   ModelList,
+  TranscriptReadOptions,
 } from './types';
-import { findBinaryInPath, findBinaryInPathAsync, testBinaryOverride, testModelProbesDisabled } from './shared';
+import type { StreamJsonEvent } from '../services/jsonl-parser';
+import { findBinaryInPath, findBinaryInPathAsync, parseJsonlFile, testBinaryOverride, testModelProbesDisabled } from './shared';
 import { getShellEnvironment, loadShellEnvironment } from '../util/shell';
 import { resolveProcessLaunch } from '../util/process-launch';
+import { DEFAULT_PASTE_TIMING } from './paste-timing';
 import type { ModelProbeContext } from './model-probes';
 import type { PlanQuotaReading } from '../../shared/helper-routing';
 import { unsupportedContextWindowOptions, type ContextWindowOptions } from '../../shared/context-window';
 import { appLog } from '../services/log-service';
+import { errorText } from '../../shared/error-text';
 import { captureInstructionDisplayWitness } from '../services/instruction-display-witness';
 import { fillBuffer } from '../util/fill-buffer';
 
@@ -321,7 +325,7 @@ export abstract class BaseProvider implements OrchestratorProvider {
     let load = this.contextCatalogLoads.get(key);
     if (!load) {
       load = read().catch((err: unknown): null => {
-        appLog('core:orchestrator', 'info', 'Context catalog unavailable', { meta: { provider: this.id, error: err instanceof Error ? err.message : String(err) } });
+        appLog('core:orchestrator', 'info', 'Context catalog unavailable', { meta: { provider: this.id, error: errorText(err) } });
         return null;
       }).then((value) => {
         this.contextCatalogCache.set(key, { value, expires: Date.now() + (value ? MODEL_LIST_TTL_MS : FALLBACK_MODEL_LIST_TTL_MS) });
@@ -346,7 +350,7 @@ export abstract class BaseProvider implements OrchestratorProvider {
         liveError = 'the CLI listed no models';
       } catch (err) {
         tel.exception(Object.assign(new Error('orchestrator_live_models_failed'), { stack: undefined }), { origin: 'main', handled: true });
-        liveError = err instanceof Error ? err.message : String(err);
+        liveError = errorText(err);
       }
       appLog('core:orchestrator', 'warn', 'Live model list unavailable; using the fallback', {
         meta: { provider: this.id, error: liveError },
@@ -401,7 +405,7 @@ export abstract class BaseProvider implements OrchestratorProvider {
     // After a timeout the killed probe may still be exiting; remove the dir once it has.
     void probe.then((): void => undefined, (): void => undefined).finally(() => fsp.rm(cwd, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).catch((err: unknown) => {
       // telemetry-exempt: an empty temp dir left behind; logged
-      appLog('core:orchestrator', 'debug', 'Could not remove the probe dir', { meta: { provider: this.id, error: err instanceof Error ? err.message : String(err) } });
+      appLog('core:orchestrator', 'debug', 'Could not remove the probe dir', { meta: { provider: this.id, error: errorText(err) } });
     }));
     try {
       return await Promise.race([probe, deadline]);
@@ -416,6 +420,14 @@ export abstract class BaseProvider implements OrchestratorProvider {
     return this.runProbe('quota', opts, run);
   }
 
+  /** The events in a session's transcript file. null when there is no file, or when it can't be read, which is logged. */
+  protected async readTranscriptFile(filePath: string | null, opts?: TranscriptReadOptions): Promise<StreamJsonEvent[] | null> {
+    if (!filePath) return null;
+    const events = await parseJsonlFile(filePath, opts);
+    if (!events) appLog('core:orchestrator', 'warn', 'Failed to read session transcript', { meta: { filePath } });
+    return events;
+  }
+
   /** Get default permission sets */
   getDefaultPermissions(kind: 'durable' | 'quick'): string[] {
     return kind === 'durable' ? [...this.durablePermissions] : [...this.quickPermissions];
@@ -426,16 +438,8 @@ export abstract class BaseProvider implements OrchestratorProvider {
     return this.toolVerbs[toolName];
   }
 
-  /** Default paste submit timing — works for Claude Code's paste preview flow */
   getPasteSubmitTiming(): PasteSubmitTiming {
-    return {
-      initialDelayMs: 500,
-      retryDelayMs: 300,
-      finalCheckDelayMs: 250,
-      chunkSize: 512,
-      chunkDelayMs: 50,
-      postEndMarkerDelayMs: 150,
-    };
+    return DEFAULT_PASTE_TIMING;
   }
 }
 

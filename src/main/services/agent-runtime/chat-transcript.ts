@@ -3,9 +3,11 @@ import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { replaceFile } from '../../util/atomic-file';
+import { orIfMissing } from '../../util/missing-file';
 import { randomUUID } from 'crypto';
 import { app } from 'electron';
 import { appLog } from '../log-service';
+import { logFailure } from '../log-failure';
 import { isChatEvent, messageDisplay, type ChatEvent, type ChatSessionSummary } from '../../../shared/chat';
 import type { RuntimeTranscriptPage, RuntimeTranscriptPageOptions } from '../../../shared/chat/runtime';
 import { SESSION_FOLD_TYPES, chatSessionFold, cloneChatSessionFold, foldChatSession, type ChatSessionFold } from '../../../shared/chat/session-folds';
@@ -131,21 +133,11 @@ function parseEvents(raw: string): ChatEvent[] {
   }
   return events;
 }
-async function readText(file: string): Promise<string> {
-  try { return await fsp.readFile(file, 'utf-8'); }
-  catch (err) { if ((err as NodeJS.ErrnoException).code === 'ENOENT') return ''; throw err; }
-}
-async function readBytes(file: string): Promise<Buffer> {
-  try { return await fsp.readFile(file); }
-  catch (err) { if ((err as NodeJS.ErrnoException).code === 'ENOENT') return Buffer.alloc(0); throw err; }
-}
+const readText = (file: string): Promise<string> => orIfMissing(fsp.readFile(file, 'utf-8'), '');
+const readBytes = (file: string): Promise<Buffer> => orIfMissing<Buffer>(fsp.readFile(file), Buffer.alloc(0));
 async function readRange(file: string, start: number, end: number): Promise<Buffer> {
   const handle = await fsp.open(file, 'r');
-  try {
-    const buf = Buffer.alloc(end - start);
-    const { bytesRead } = await handle.read(buf, 0, buf.length, start);
-    return buf.subarray(0, bytesRead);
-  } finally { await handle.close(); }
+  try { return await readAt(handle, start, end); } finally { await handle.close(); }
 }
 async function saveIndex(dir: string, index: SessionIndex): Promise<void> {
   await fsp.mkdir(dir, { recursive: true });
@@ -297,10 +289,8 @@ async function importLegacyGrowth(state: AgentState): Promise<void> {
   const { agentId, index } = state;
   const legacyFile = transcriptPath(agentId);
   try {
-    let size: number;
-    try { size = (await fsp.stat(legacyFile)).size; }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    const size = (await orIfMissing(fsp.stat(legacyFile), undefined))?.size;
+    if (size === undefined) {
       index.legacyBytes = 0;
       return;
     }
@@ -500,14 +490,8 @@ export async function flushAllTranscripts(): Promise<void> {
  */
 async function removeFromRoot(target: string, kind: 'folder' | 'file'): Promise<boolean> {
   if (path.dirname(path.resolve(target)) !== path.resolve(transcriptDir())) return false;
-  let stat: fs.Stats;
-  try {
-    stat = await fsp.lstat(target);
-  } catch (error) {
-    // telemetry-exempt: nothing there is already removed; anything else is the caller's to report.
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
-    throw error;
-  }
+  const stat = await orIfMissing(fsp.lstat(target), undefined);
+  if (!stat) return true;
   if (kind === 'folder' ? !stat.isDirectory() : !stat.isFile()) return false;
   await fsp.rm(target, { recursive: kind === 'folder', force: true, maxRetries: 3 });
   return true;
@@ -521,13 +505,8 @@ async function removeFromRoot(target: string, kind: 'folder' | 'file'): Promise<
  */
 export async function isRemovableAgentFolder(agentId: string): Promise<boolean> {
   if (!agentId || agentId === '.' || agentId === '..' || /[\\/\0]/.test(agentId)) return false;
-  try {
-    return (await fsp.lstat(sessionDir(agentId))).isDirectory();
-  } catch (error) {
-    // telemetry-exempt: no folder has nothing to protect; anything else is the caller's to report.
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
-    throw error;
-  }
+  const folder = await orIfMissing(fsp.lstat(sessionDir(agentId)), undefined);
+  return !folder || folder.isDirectory();
 }
 
 /**
@@ -560,7 +539,7 @@ export async function removeAgentTranscripts(agentId: string): Promise<void> {
     });
   } catch (error) {
     // telemetry-exempt: best-effort cleanup; the agent is deleted either way.
-    appLog('core:chat', 'warn', 'Could not remove a deleted agent\'s chat transcripts', { meta: { agentId, error: error instanceof Error ? error.message : String(error) } });
+    logFailure('core:chat', 'Could not remove a deleted agent\'s chat transcripts', error, { agentId });
   }
 }
 
@@ -584,15 +563,7 @@ export function moveAgentTranscripts(agentId: string, keep: (folder: string | un
   const legacy = transcriptPath(agentId);
   return serialized(dir, async () => {
     if (states.has(dir) || !await isRemovableAgentFolder(agentId) || path.basename(legacy) !== `${agentId}.jsonl`) return false;
-    const there = async (target: string) => {
-      try {
-        return await fsp.lstat(target);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; // telemetry-exempt: it has none.
-        throw error;
-      }
-    };
-    const folder = await there(dir), log = await there(legacy);
+    const folder = await orIfMissing(fsp.lstat(dir), undefined), log = await orIfMissing(fsp.lstat(legacy), undefined);
     if (log && !log.isFile()) return false;
     if (!await keep(folder && dir, log && legacy)) return false;
     // A later read must not make an empty chat in its place.
@@ -665,9 +636,7 @@ export function readChatTranscript(agentId: string, opts: ReadTranscriptOptions 
     const id = opts.sessionId ?? index.currentSessionId;
     if (!id) return [];
     const file = transcriptPath(agentId, id);
-    let raw: string;
-    try { raw = opts.tail ? await readTailText(file, opts.tail) : await readText(file); }
-    catch (err) { if ((err as NodeJS.ErrnoException).code === 'ENOENT') return []; throw err; }
+    const raw = await (opts.tail ? orIfMissing(readTailText(file, opts.tail), '') : readText(file));
     if (opts.tail > 0 && Number.isSafeInteger(opts.tail)) return tailEvents(raw, id, opts.tail, opts.afterSeq);
     let events = parseEvents(raw).filter((e) => e.sessionId === id);
     if (opts.afterSeq !== undefined) events = events.filter((e) => e.seq > opts.afterSeq!);
@@ -857,10 +826,7 @@ async function foldThrough(handle: fsp.FileHandle, scan: TranscriptScan, size: n
   return fold;
 }
 
-async function openTranscript(file: string): Promise<fsp.FileHandle | undefined> {
-  try { return await fsp.open(file, 'r'); }
-  catch (err) { if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw err; }
-}
+const openTranscript = (file: string): Promise<fsp.FileHandle | undefined> => orIfMissing(fsp.open(file, 'r'), undefined);
 
 /**
  * Part of a session, for a chat page: what `readChatTranscript` would return,
@@ -986,9 +952,6 @@ export function chatTranscriptHead(agentId: string, sessionId?: string): Promise
     const id = sessionId ?? index.currentSessionId;
     return { sessionId: id, lastSeq: index.sessions.find((s) => s.sessionId === id)?.lastSeq ?? 0 };
   });
-}
-export async function lastSeqFor(agentId: string, sessionId: string): Promise<number> {
-  return serialized(sessionDir(agentId), async () => (await readIndex(agentId)).sessions.find((s) => s.sessionId === sessionId)?.lastSeq ?? 0);
 }
 export function transcriptExists(agentId: string): boolean {
   return fs.existsSync(transcriptPath(agentId)) || (fs.existsSync(sessionDir(agentId))

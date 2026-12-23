@@ -10,35 +10,28 @@ export class AsyncQueue<T> {
 
   push(item: T): void {
     if (this.done) return;
-    if (this.waiting) {
-      const resolve = this.waiting;
-      this.waiting = null;
-      resolve({ value: item, done: false });
-    } else {
-      this.buffer.push(item);
-    }
+    if (!this.wake({ value: item, done: false })) this.buffer.push(item);
   }
 
   finish(): void {
     if (this.done) return;
     this.done = true;
-    if (this.waiting) {
-      const resolve = this.waiting;
-      this.waiting = null;
-      resolve({ value: undefined as unknown as T, done: true });
-    }
+    this.wake({ value: undefined as unknown as T, done: true });
   }
 
   fail(err: Error): void {
     if (this.done) return;
-    this.done = true;
     this.error = err;
-    if (this.waiting) {
-      const resolve = this.waiting;
-      this.waiting = null;
-      // Signal done so the for-await loop exits, then throw on next iteration
-      resolve({ value: undefined as unknown as T, done: true });
-    }
+    // Signal done so the for-await loop exits, then throw on next iteration
+    this.finish();
+  }
+
+  /** Hand `result` to the reader waiting for one, if any. */
+  private wake(result: IteratorResult<T>): boolean {
+    const resolve = this.waiting;
+    this.waiting = null;
+    resolve?.(result);
+    return resolve !== null;
   }
 
   [Symbol.asyncIterator](): AsyncIterator<T> {
