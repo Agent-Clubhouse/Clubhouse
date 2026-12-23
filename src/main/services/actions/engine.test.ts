@@ -838,6 +838,24 @@ describe('queued runs at shutdown (#4437)', () => {
     expect(skipped).toHaveLength(2);
     expect(h.engine.isRunning(action.id)).toBe(false);
 
+    // A full queue is recorded whole, also when refusals queue more runs meanwhile.
+    const full = setup();
+    full.engine.start();
+    const busy = full.engine.create({ trigger: weekdays9, steps: [notify], overlap: 'queue' }, user);
+    for (let i = 0; i < MAX_RUNS_PER_HOUR - 1; i++) {
+      full.engine.runNow(busy.id);
+      await flush();
+    }
+    const queuedIds: string[] = [];
+    vi.mocked(full.hooks.observe).mockImplementation((observation) => {
+      if (queuedIds.length < 2 * MAX_QUEUED_RUNS && observation.type === 'run' && observation.reasonCode === 'hourly_limit') queuedIds.push(full.engine.runNow(busy.id));
+    });
+    full.engine.runNow(busy.id);
+    for (let i = 0; i < MAX_QUEUED_RUNS; i++) queuedIds.push(full.engine.runNow(busy.id));
+    await flush();
+    expect(queuedIds).toHaveLength(2 * MAX_QUEUED_RUNS);
+    expect(full.history(busy.id).filter((run) => run.reasonCode === 'hourly_limit' || run.outcome === 'skipped').map((run) => run.id).sort()).toEqual([...queuedIds].sort());
+
     // Pathological unconditional re-entry terminates deterministically without hanging.
     const h2 = setup();
     h2.engine.start();

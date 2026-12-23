@@ -2159,7 +2159,11 @@ export class ActionsEngine {
       this.cancelQueued(action.id, 'turned_off', off);
       return null;
     }
-    if (this.skipAtHourlyLimit(action, run)) return null;
+    if (this.skipAtHourlyLimit(action, run)) {
+      // The limit holds for every run behind it too.
+      for (const behind of this.running.get(action.id)!.splice(0)) this.skipAtHourlyLimit(action, behind);
+      return null;
+    }
     const readable = this.readableTurnTrigger(action, run.trigger);
     if (!readable) {
       this.recordOnly(action, this.redactedTrigger(run.trigger), [], 'cancelled', 'rights_refused', SOURCE_UNREADABLE);
