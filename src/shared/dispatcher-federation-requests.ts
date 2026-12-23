@@ -1,4 +1,5 @@
 import type { AnnexCallContext, AnnexDeliveryEpoch, AuthenticatedAnnexOrigin } from './annex-delivery';
+import { errorText } from './error-text';
 
 export const FEDERATED_REQUEST_LIMITS = Object.freeze({ queued: 30, perMinute: 20, ttl: 7 * 24 * 60 * 60_000, records: 1000 });
 
@@ -7,6 +8,8 @@ export class FederationRefusal extends Error {
   constructor(readonly code: 'rate_limited' | 'queue_full' | 'depth_unrepresentable', message: string, readonly retryAfterMs?: number) { super(message); }
   details() { return { code: this.code, message: this.message, ...(this.retryAfterMs !== undefined && { retryAfterMs: this.retryAfterMs }) }; }
 }
+/** What a caller is told when its call fails: a refusal's details, or the error's message. */
+export const federationRefusalText = (err: unknown): string => err instanceof FederationRefusal ? JSON.stringify({ error: err.details() }) : errorText(err);
 export class FederationBackpressure extends FederationRefusal {
   constructor(code: 'rate_limited' | 'queue_full', message: string, retryAfterMs: number) { super(code, message, retryAfterMs); }
 }

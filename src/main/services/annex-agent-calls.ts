@@ -1,6 +1,6 @@
 import { DELIVERY_RETRY_BASE_MS as RETRY_MS, DELIVERY_RETRY_MAX_MS as RETRY_MAX_MS, DELIVERY_RETRY_MAX_ATTEMPT } from './backoff-constants';
 import { backoff } from './timing';
-import { FederationRefusal } from '../../shared/dispatcher-federation-requests';
+import { federationRefusalText } from '../../shared/dispatcher-federation-requests';
 import { federationRequestRouter } from './dispatcher-federation-policy';
 /**
  * Agents across machines (#3064, Annex Network stage 7).
@@ -784,14 +784,13 @@ export async function forwardPreparedAgentCall(callerId: string, targetId: strin
   // The caller's key identifies admission before a new causal root is created.
   // Keep the legacy empty root slot so existing ordinary-agent keys retain their IDs.
   // Keep the first context in the ledger even after its outbox entry is removed.
-  let callId = wake?.callId ?? (QUEUED_TOOLS.has(tool) && (args.idempotency_key !== undefined || args.task_id !== undefined)
-    ? deliveryHash([self, callerId, machine, to, tool, args.idempotency_key ?? args.task_id, undefined, epoch])
-    // A keyed management call (#4011): scoped to sender, target, tool and epoch; never queued or replayed from an outbox.
-    : FEDERATION_MANAGEMENT_TOOLS.has(tool) && args.idempotency_key !== undefined
-      ? deliveryHash(['federation-management', self, callerId, machine, to, tool, args.idempotency_key, epoch])
-      : randomUUID());
   const sourceKey = QUEUED_TOOLS.has(tool) && (args.idempotency_key !== undefined || args.task_id !== undefined)
     ? deliveryHash([self, callerId, machine, to, tool, args.idempotency_key ?? args.task_id, undefined, epoch]) : undefined;
+  // A keyed management call (#4011): scoped to sender, target, tool and epoch; never queued or replayed from an outbox.
+  // It keeps one fixed root, so the same key in a later turn is the same call.
+  const fixedRoot = FEDERATION_MANAGEMENT_TOOLS.has(tool) && args.idempotency_key !== undefined;
+  let callId = wake?.callId ?? sourceKey ?? (fixedRoot
+    ? deliveryHash(['federation-management', self, callerId, machine, to, tool, args.idempotency_key, epoch]) : randomUUID());
   const keyed = sourceKey && deliveries.get().deliveries.find(record => record.idempotencyKeyHash === sourceKey || record.callId === sourceKey);
   const heldIssuedAt = new Date().toISOString();
   if (keyed) callId = keyed.callId;
@@ -799,11 +798,9 @@ export async function forwardPreparedAgentCall(callerId: string, targetId: strin
   const previous = QUEUED_TOOLS.has(tool) ? deliveries.get().deliveries.find((r) => r.callId === callId) : undefined;
   const retainedContext = wake?.body?.context ?? previous?.context ?? deliveries.get().outbox.find((item) => item.id === callId)?.body.context
     ?? (previous ? { rootId: callId, depth: 0 } : undefined);
-  // A keyed management call keeps one fixed root (#4011), so the same key in a later turn is the same call.
-  const fixedRoot = FEDERATION_MANAGEMENT_TOOLS.has(tool) && args.idempotency_key !== undefined;
   if (!retainedContext && !context && !fixedRoot) {
     try { context = resolveCause?.(args); }
-    catch (err) { return textResult(err instanceof FederationRefusal ? JSON.stringify({ error: err.details() }) : err instanceof Error ? err.message : String(err), true); } // telemetry-exempt: invalid ancestry selection is returned to the caller
+    catch (err) { return textResult(federationRefusalText(err), true); } // telemetry-exempt: invalid ancestry selection is returned to the caller
   }
   context = fixedRoot ? { rootId: callId, depth: 0 } : retainedContext ?? context ?? { rootId: callId, depth: 0 };
   delete args.caused_by; // Local selector is not remote task data or part of idempotent payload identity.
@@ -816,8 +813,8 @@ export async function forwardPreparedAgentCall(callerId: string, targetId: strin
     tool,
     args,
     epoch,
+    context,
   };
-  body.context = context ?? { rootId: body.callId, depth: 0 };
   if (args.hold_if_sleeping === true) {
     if (tool !== 'send_message' || controllerLink || !directEpoch(epoch)) return textResult('Held delivery is available only for an ordinary remote agent message.', true);
     body.heldMessage = previous?.heldMessage ?? { version: 1, issuedAt: heldIssuedAt };
@@ -839,7 +836,7 @@ export async function forwardPreparedAgentCall(callerId: string, targetId: strin
     admit: async () => {
       if (controllerLink && LOOP_TOOLS.has(tool)) {
         try { await federationRequestRouter()?.before(callerId, machine, to, context, args, tool); }
-        catch (err) { return { result: textResult(err instanceof FederationRefusal ? JSON.stringify({ error: err.details() }) : err instanceof Error ? err.message : String(err), true) }; }
+        catch (err) { return { result: textResult(federationRefusalText(err), true) }; }
       }
       // Counted here too, so the limit holds for messages both ways (D233).
       if (LOOP_TOOLS.has(tool) && !hit(pairKey({ machine: self, agentId: callerId }, { machine, agentId: to }), LOOP_LIMIT.windowMs, LOOP_LIMIT.messages, now)) return { result: textResult(LOOP_MESSAGE, true) };
