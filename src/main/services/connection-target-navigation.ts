@@ -1,5 +1,5 @@
 import * as path from 'path';
-import type { AgentNavigationTarget, GroupProjectNavigationIndex } from '../../shared/canvas-index-types';
+import type { AgentNavigationTarget, CanvasNavigationSnapshot, GroupProjectNavigationIndex } from '../../shared/canvas-index-types';
 import type { NavigableCanvasTargetKind } from '../../shared/canvas-persistence';
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import { peekProjectsChecked } from './project-store';
@@ -42,7 +42,7 @@ export async function resolveTargetCanvasIndex(kind: NavigableCanvasTargetKind, 
   return { ...index, groupProjects };
 }
 
-export async function readTargetCanvasForNavigation(kind: NavigableCanvasTargetKind, targetId: string, projectId?: string) {
+export async function readTargetCanvasForNavigation(kind: NavigableCanvasTargetKind, targetId: string, projectId?: string): Promise<CanvasNavigationSnapshot> {
   const snapshot = await readCanvasForNavigation(projectId);
   const groupProjects = await groupProjectRegistry.peek();
   if (kind === 'group-project' && !groupProjects.some((project) => project.id === targetId)) {

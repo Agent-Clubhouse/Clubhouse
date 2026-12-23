@@ -15,9 +15,7 @@
  */
 import * as os from 'os';
 import { parseAgentAddress } from '../../shared/agent-address';
-import type { AgentNavigationTarget, CanvasNavigationSnapshot, GroupProjectNavigationIndex } from '../../shared/canvas-index-types';
-import type { NavigableCanvasTargetKind } from '../../shared/canvas-persistence';
-import type { AddCardConnection } from '../../shared/connection-picker';
+import type { AgentNavigationTarget, GroupProjectNavigationIndex } from '../../shared/canvas-index-types';
 import { IPC } from '../../shared/ipc-channels';
 import {
   MCP_UNBIND_CANVAS_CLEANUP,
@@ -50,11 +48,9 @@ import {
   type RemoteAgentNavigationTarget,
   type RemoteBindTarget,
 } from '../../shared/remote-connections-parity';
-import type { DispatcherLink } from '../../shared/types';
 import { createDiagRedactor } from '../telemetry/diag-redaction';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
-import { bindingManager, type McpBinding } from './clubhouse-mcp';
-import type { ConnectionToolCatalog } from './clubhouse-mcp/types';
+import { bindingManager } from './clubhouse-mcp';
 import { ConnectionsAuthorizationRevokedError, isConnectionsAuthRevokedError } from './connection-auth-fence';
 import { addCardConnection, listConnectionPickerTargets } from './connection-card';
 import {
@@ -94,7 +90,6 @@ import {
   markBindingRemovedByUser,
 } from './persisted-bindings';
 import { auditChanged } from './settings-audit';
-import type { SettingsCommitPrecondition } from './settings-store';
 import { isRecord } from '../../shared/records';
 import { answerWith, refuse, revoked, whileAuthorized } from './annex-parity-access';
 import { bodyFields, jsonBytes } from './annex-parity-input';
@@ -102,53 +97,17 @@ import type { ParityReply } from './annex-parity-routes';
 
 export type ConnectionsParityReply = ParityReply;
 
-export interface AnnexConnectionsParityDeps {
-  getAllBindings: () => McpBinding[];
-  getBindingsForAgent: (agentId: string) => McpBinding[];
-  restoreInstructions: (agentId: string, targetId: string, instructions: Record<string, string>) => void;
-  listToolConnections: () => Array<{ agentId: string; targetId: string }>;
-  listDispatcherLinks: () => Promise<DispatcherLink[]>;
-  listConnectionSources: typeof listConnectionSources;
-  listConnectionPickerTargets: typeof listConnectionPickerTargets;
-  resolveTargetCanvasIndex: typeof resolveTargetCanvasIndex;
-  readTargetCanvasForNavigation: (kind: NavigableCanvasTargetKind, targetId: string, projectId?: string) => Promise<CanvasNavigationSnapshot>;
-  resolveAgentNavigationTarget: typeof resolveAgentNavigationTarget;
-  getConnectionGuidance: typeof getConnectionGuidance;
-  getConnectionGuidanceCatalog: (agentId: string, targetId: string) => ConnectionToolCatalog;
-  previewConnectionGuidance: (agentId: string, targetId: string, instructions: Record<string, string>) => Record<string, string>;
-  saveConnectionGuidance: typeof saveConnectionGuidance;
-  addCardConnection: (request: AddCardConnection, precondition?: ConnectionCommitPrecondition) => Promise<void>;
-  makeTwoWay: typeof makeTwoWay;
-  applyConnectionTools: typeof applyConnectionTools;
-  copyMemberToolState: typeof copyMemberToolState;
-  setLocalWake: typeof setLocalWake;
-  removeConnectionSource: typeof removeConnectionSource;
-  setToolsAcrossMachines: typeof setToolsAcrossMachines;
-  removeSourceAcrossMachines: typeof removeSourceAcrossMachines;
-  bindWire: (agentId: string, target: RemoteBindTarget) => boolean;
-  unbindWire: (agentId: string, targetId: string) => void;
-  clearBindingRemovedByUser: typeof clearBindingRemovedByUser;
-  markBindingRemovedByUser: typeof markBindingRemovedByUser;
-  keepHeldBinding: typeof keepHeldBinding;
-  isFederationDirection: (agentId: string, targetId: string) => boolean;
-  bindToGroupProject: typeof bindToGroupProject;
-  isMembershipManaged: typeof isMembershipManaged;
-  excludeMember: (groupProjectId: string, agentId: string, options: { precondition: SettingsCommitPrecondition }) => Promise<unknown>;
-  isRemovalUnsaved: typeof isRemovalUnsaved;
-  broadcastBindingsChanged: () => void;
-  auditChanged: (scope: 'agent', key: string, agentId: string) => void;
-}
-
 function federationEnd(id: string) {
   const parsed = parseAgentAddress(id);
   return { agentId: parsed.agentId, ...(parsed.machine && { machineId: parsed.machine }) };
 }
 
-function getDefaultDeps(): AnnexConnectionsParityDeps {
+function getDefaultDeps() {
   return {
     getAllBindings: () => bindingManager.getAllBindings(),
-    getBindingsForAgent: (agentId) => bindingManager.getBindingsForAgent(agentId),
-    restoreInstructions: (agentId, targetId, instructions) => bindingManager.restoreInstructions(agentId, targetId, instructions),
+    getBindingsForAgent: (agentId: string) => bindingManager.getBindingsForAgent(agentId),
+    restoreInstructions: (agentId: string, targetId: string, instructions: Record<string, string>) =>
+      bindingManager.restoreInstructions(agentId, targetId, instructions),
     listToolConnections: () => listSoleOwnedPairs(ORCHESTRATOR_CONNECTION_SOURCE_ID),
     listDispatcherLinks: () => listDispatcherLinksForUser({ strict: true }),
     listConnectionSources,
@@ -168,20 +127,21 @@ function getDefaultDeps(): AnnexConnectionsParityDeps {
     removeConnectionSource,
     setToolsAcrossMachines,
     removeSourceAcrossMachines,
-    bindWire: (agentId, target) => bindingManager.bind(agentId, target),
-    unbindWire: (agentId, targetId) => { bindingManager.unbind(agentId, targetId); },
+    bindWire: (agentId: string, target: RemoteBindTarget) => bindingManager.bind(agentId, target),
+    unbindWire: (agentId: string, targetId: string) => { bindingManager.unbind(agentId, targetId); },
     clearBindingRemovedByUser,
     markBindingRemovedByUser,
     keepHeldBinding,
-    isFederationDirection: (agentId, targetId) => !!federationDirection(federationEnd(agentId), federationEnd(targetId)),
+    isFederationDirection: (agentId: string, targetId: string) => !!federationDirection(federationEnd(agentId), federationEnd(targetId)),
     bindToGroupProject,
     isMembershipManaged,
     excludeMember,
     isRemovalUnsaved,
     broadcastBindingsChanged: () => { broadcastToAllWindows(IPC.MCP_BINDING.BINDINGS_CHANGED, bindingManager.getAllBindings()); },
-    auditChanged: (scope, key, agentId) => { void auditChanged(scope, key, agentId); },
+    auditChanged: (scope: 'agent', key: string, agentId: string) => { void auditChanged(scope, key, agentId); },
   };
 }
+export type AnnexConnectionsParityDeps = ReturnType<typeof getDefaultDeps>;
 
 const COMMITTED_CHANGED: ParityReply = { status: 409, body: { error: 'connections_committed_connection_changed', committed: true } };
 

@@ -16,7 +16,7 @@ import { execFile } from 'child_process';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import type { LaunchWrapperConfig, McpCatalogEntry, Project } from '../../shared/types';
-import type { ImportRetirementReview, ImportStatus, ImportUserResult } from '../../shared/project-import';
+import type { ImportUserResult } from '../../shared/project-import';
 import {
   parseProjectLinksOp,
   type ProjectLinksOp,
@@ -59,55 +59,6 @@ export interface ConfinedClubhouseFilesResult {
 export interface ImportRetireCommitHooks {
   precondition?: () => void;
   onCommitted?: () => void;
-}
-
-export interface AnnexProjectParityDeps {
-  listProjects: () => Promise<Project[]>;
-  reorderProjects: (orderedIds: string[], precondition?: () => void) => Promise<Project[]>;
-  repoKeysFor: (projects: ReadonlyArray<{ id: string; path: string }>) => Promise<Record<string, string>>;
-  isInsideGitRepo: (dirPath: string) => Promise<boolean>;
-  gitInit: (dirPath: string) => Promise<boolean>;
-  assertAllowedPath: (dirPath: string) => Promise<void>;
-  listClubhouseFiles: (projectPath: string) => Promise<ConfinedClubhouseFilesResult>;
-  isProjectStateReady: () => boolean;
-  applyProjectStateChange: (op: ProjectStateOp) => boolean;
-  getProjectState: () => ProjectState;
-  writeLaunchWrapper: (
-    projectPath: string,
-    wrapper: LaunchWrapperConfig | undefined,
-    precondition?: () => void,
-    options?: { clearCatalogSnapshot?: boolean },
-  ) => Promise<void>;
-  writeMcpCatalog: (
-    projectPath: string,
-    catalog: McpCatalogEntry[],
-    precondition?: () => void,
-  ) => Promise<void>;
-  writeDefaultMcps: (
-    projectPath: string,
-    mcpIds: string[],
-    precondition?: () => void,
-  ) => Promise<void>;
-  applyProjectLinks: (
-    op: ProjectLinksOp,
-    current: () => boolean,
-  ) => Promise<{ view: ProjectLinksView; committed: boolean }>;
-  clubhouseDirExists: (projectPath: string) => Promise<boolean>;
-  resetProject: (
-    projectPath: string,
-    precondition?: () => void,
-    onDeleteStarted?: () => void,
-  ) => Promise<void>;
-  reviewImportRetirement: (
-    agentId: string,
-    importId: string,
-    destination: string,
-  ) => Promise<ImportUserResult<ImportRetirementReview>>;
-  retireImport: (
-    reviewId: string,
-    hooks?: ImportRetireCommitHooks,
-  ) => Promise<ImportUserResult<ImportStatus>>;
-  broadcastSnapshotRefresh: () => void;
 }
 
 export const MAX_PROJECT_IDS = 1000;
@@ -301,6 +252,52 @@ export async function listClubhouseFilesConfined(
   return { files, truncated: wasCut() };
 }
 
+/** Resolved when used, never eager references. */
+const defaults = {
+  listProjects: () => projectStore.list(),
+  reorderProjects: (orderedIds: string[], precondition?: () => void) =>
+    (precondition ? projectStore.reorder(orderedIds, precondition) : projectStore.reorder(orderedIds)),
+  repoKeysFor: (projects: ReadonlyArray<{ id: string; path: string }>) => repoKeysFor(projects),
+  isInsideGitRepo: (dirPath: string) => isInsideGitRepo(dirPath),
+  gitInit: (dirPath: string) => runGitInit(dirPath),
+  assertAllowedPath: (dirPath: string) => assertAllowedPath(dirPath),
+  listClubhouseFiles: (projectPath: string) => listClubhouseFilesConfined(projectPath),
+  isProjectStateReady: () => projectStateStore.isProjectStateReady(),
+  applyProjectStateChange: (op: ProjectStateOp) => projectStateStore.applyProjectStateChange(op),
+  getProjectState: () => projectStateStore.getProjectState(),
+  writeLaunchWrapper: (
+    projectPath: string, wrapper: LaunchWrapperConfig | undefined, precondition?: () => void, options?: { clearCatalogSnapshot?: boolean },
+  ) => {
+    if (options) return writeLaunchWrapperService(projectPath, wrapper, precondition, options);
+    if (precondition) return writeLaunchWrapperService(projectPath, wrapper, precondition);
+    return writeLaunchWrapperService(projectPath, wrapper);
+  },
+  writeMcpCatalog: (projectPath: string, catalog: McpCatalogEntry[], precondition?: () => void) =>
+    (precondition ? writeMcpCatalogService(projectPath, catalog, precondition) : writeMcpCatalogService(projectPath, catalog)),
+  writeDefaultMcps: (projectPath: string, mcpIds: string[], precondition?: () => void) =>
+    (precondition ? writeDefaultMcpsService(projectPath, mcpIds, precondition) : writeDefaultMcpsService(projectPath, mcpIds)),
+  applyProjectLinks: (op: ProjectLinksOp, current: () => boolean) => changeProjectLinksFromController(op, current),
+  clubhouseDirExists: async (projectPath: string) => {
+    try {
+      await fsp.lstat(path.join(projectPath, '.clubhouse'));
+      return true;
+    } catch {
+      // telemetry-exempt: missing .clubhouse directory is an expected no-op reset.
+      return false;
+    }
+  },
+  resetProject: (projectPath: string, precondition?: () => void, onDeleteStarted?: () => void) => {
+    if (onDeleteStarted) return resetProjectDirectory(projectPath, precondition, onDeleteStarted);
+    if (precondition) return resetProjectDirectory(projectPath, precondition);
+    return resetProjectDirectory(projectPath);
+  },
+  reviewImportRetirement: (agentId: string, importId: string, destination: string) =>
+    reviewProjectImportRetirementForUser(agentId, importId, destination),
+  retireImport: (reviewId: string, hooks?: ImportRetireCommitHooks) =>
+    (hooks ? retireProjectImportForUser(reviewId, hooks) : retireProjectImportForUser(reviewId)),
+};
+export type AnnexProjectParityDeps = typeof defaults & { broadcastSnapshotRefresh: () => void };
+
 export function createAnnexProjectParityHost(deps: AnnexProjectParityDeps) {
   /** A route about one project here, whose folder may be used. `parse` reads the body before anything is asked. */
   function aboutProject<Input>(parse: (body: unknown) => Input, run: (access: ParityAccess, project: Project, input: Input) => Promise<ParityReply>) {
@@ -435,48 +432,6 @@ export function createAnnexProjectParityHost(deps: AnnexProjectParityDeps) {
   };
 }
 
-/** Builds the default host wired with lazy service wrappers (never eager references). */
 export function createDefaultAnnexProjectParityHost(broadcastSnapshotRefresh: () => void) {
-  return createAnnexProjectParityHost({
-    listProjects: () => projectStore.list(),
-    reorderProjects: (orderedIds, precondition) =>
-      (precondition ? projectStore.reorder(orderedIds, precondition) : projectStore.reorder(orderedIds)),
-    repoKeysFor: (projects) => repoKeysFor(projects),
-    isInsideGitRepo: (dirPath) => isInsideGitRepo(dirPath),
-    gitInit: (dirPath) => runGitInit(dirPath),
-    assertAllowedPath: (dirPath) => assertAllowedPath(dirPath),
-    listClubhouseFiles: (projectPath) => listClubhouseFilesConfined(projectPath),
-    isProjectStateReady: () => projectStateStore.isProjectStateReady(),
-    applyProjectStateChange: (op) => projectStateStore.applyProjectStateChange(op),
-    getProjectState: () => projectStateStore.getProjectState(),
-    writeLaunchWrapper: (projectPath, wrapper, precondition, options) => {
-      if (options) return writeLaunchWrapperService(projectPath, wrapper, precondition, options);
-      if (precondition) return writeLaunchWrapperService(projectPath, wrapper, precondition);
-      return writeLaunchWrapperService(projectPath, wrapper);
-    },
-    writeMcpCatalog: (projectPath, catalog, precondition) =>
-      (precondition ? writeMcpCatalogService(projectPath, catalog, precondition) : writeMcpCatalogService(projectPath, catalog)),
-    writeDefaultMcps: (projectPath, mcpIds, precondition) =>
-      (precondition ? writeDefaultMcpsService(projectPath, mcpIds, precondition) : writeDefaultMcpsService(projectPath, mcpIds)),
-    applyProjectLinks: (op, current) => changeProjectLinksFromController(op, current),
-    clubhouseDirExists: async (projectPath) => {
-      try {
-        await fsp.lstat(path.join(projectPath, '.clubhouse'));
-        return true;
-      } catch {
-        // telemetry-exempt: missing .clubhouse directory is an expected no-op reset.
-        return false;
-      }
-    },
-    resetProject: (projectPath, precondition, onDeleteStarted) => {
-      if (onDeleteStarted) return resetProjectDirectory(projectPath, precondition, onDeleteStarted);
-      if (precondition) return resetProjectDirectory(projectPath, precondition);
-      return resetProjectDirectory(projectPath);
-    },
-    reviewImportRetirement: (agentId, importId, destination) =>
-      reviewProjectImportRetirementForUser(agentId, importId, destination),
-    retireImport: (reviewId, hooks) =>
-      (hooks ? retireProjectImportForUser(reviewId, hooks) : retireProjectImportForUser(reviewId)),
-    broadcastSnapshotRefresh,
-  });
+  return createAnnexProjectParityHost({ ...defaults, broadcastSnapshotRefresh });
 }
