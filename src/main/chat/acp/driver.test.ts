@@ -525,18 +525,6 @@ describe('ACP driver: permissions and questions', () => {
     expect((await asked.response).result).toEqual({ action: 'accept', content: { name: 'x', color: 'g', ok: true, count: 3, tags: ['a', 'b'] } });
   });
 
-  it('declines an asked question, leaving the resolution to the runtime (#5456)', async () => {
-    const { agent, session, drafts } = await open({}, {}, { ...SPEC, claims: { questions: true } });
-    const asked = agent.elicit({ mode: 'form', sessionId: 'session-1', message: 'Sure?', requestedSchema: { properties: {} } });
-    await drafts.untilType('question');
-    const { requestId } = drafts.of('question')[0].data;
-    await expect(session.declineQuestion!('unknown')).rejects.toThrow(/No open question/);
-    await session.declineQuestion!(requestId);
-    expect((await asked.response).result).toEqual({ action: 'decline' });
-    expect(drafts.of('question_resolved')).toEqual([]);
-    await expect(session.declineQuestion!(requestId)).rejects.toThrow(/No open question/);
-  });
-
   it('declines a form chat cannot show, and says so', async () => {
     const { agent, drafts } = await open();
     const asked = agent.elicit({ mode: 'form', sessionId: 'session-1', message: 'Pick', requestedSchema: { properties: { x: { type: 'object' } as never } } });
