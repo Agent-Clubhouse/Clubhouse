@@ -1,5 +1,6 @@
 /** The person's Connections-card sources and the network directory last seen from each peer. */
-import type { AddCardConnection, ConnectionPickerDirectory, ConnectionPickerTarget } from '../../shared/connection-picker';
+import type { ConnectionPickerDirectory, ConnectionPickerTarget } from '../../shared/connection-picker';
+import type { AddCardConnection } from '../../shared/remote-connections-parity';
 import { CONNECTION_SWITCHES, localToolsFromAllow } from '../../shared/connection-grants';
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import { formatAgentAddress, isMachineFingerprint } from '../../shared/agent-address';

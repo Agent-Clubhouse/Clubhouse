@@ -72,7 +72,7 @@ import { isNetworkComputer, startAgentCalls, syncLegacyFederationController } fr
 import { savedPairingIncarnation } from '../services/annex-pairing-incarnation';
 import { startHandoffs } from '../services/handoff-host';
 import { addCardConnection, listConnectionPickerTargets, startCardConnections } from '../services/connection-card';
-import type { AddCardConnection } from '../../shared/connection-picker';
+import type { AddCardConnection } from '../../shared/remote-connections-parity';
 import { startGroupProjectNetwork } from '../services/group-project-network';
 import { createPeerReconnectScheduler } from '../services/peer-reconnect-scheduler';
 import { groupProjectRemoteCreate } from '../services/group-project-remote-create';
