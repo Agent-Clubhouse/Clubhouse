@@ -470,6 +470,29 @@ describe('finished imports never use up import capacity (#4523)', { timeout: REA
     expect((await f.service.listForUser()).map((r) => r.id)).toEqual([completed.id]);
     expect((await f.store.get()).receipts.map((r) => r.id)).toEqual([completed.id]);
   });
+
+  it('previews a destination again once its old stopped attempt is due to be dropped', async () => {
+    const old = earlier('failed', 1);
+    await f.store.update((state) => { state.receipts.push({ ...old, plan: { ...old.plan, parent: path.dirname(f.destination), destination: f.destination } }); });
+    expect((await f.service.preview('dispatcher', { url: f.url, destination: f.destination })).status).toBe('ready');
+    expect((await f.store.get()).receipts).toEqual([]);
+  });
+
+  it('keeps an attempt whose failure could not be saved until the app restarts', async () => {
+    const save = vi.mocked(f.store.update).getMockImplementation()!;
+    const plan = await preview(f);
+    vi.mocked(f.store.update).mockImplementationOnce(save).mockRejectedValue(new ImportError('history_unavailable', 'not saved'));
+    const result = await f.service.start('dispatcher', plan.id, plan.destination, authorized);
+    if (!('receipt' in result)) throw new Error('expected receipt');
+    const { id } = result.receipt;
+    await vi.waitFor(async () => expect(await f.service.status('dispatcher', id)).toMatchObject({ phase: 'failed', reason: 'history_unavailable' }));
+    vi.mocked(f.store.update).mockImplementation(save);
+    await f.store.update((state) => { state.receipts[0].updatedAt = 1; });
+    expect((await f.store.get()).receipts[0].phase).toBe('reserved');
+    expect((await f.service.listForUser()).map((r) => r.id)).toEqual([id]);
+    const restarted = new ProjectImportService({ store: f.store, git: f.runner, listProjects: async () => [] });
+    expect(await restarted.listForUser()).toEqual([]);
+  });
 });
 
 describe('approval and placement change invalidation', { timeout: REAL_GIT_FLOW_BUDGET_MS }, () => {

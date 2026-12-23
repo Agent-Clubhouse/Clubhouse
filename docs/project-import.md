@@ -318,9 +318,10 @@ only when a new, separately approved import takes the same destination, which st
 must not exist.
 
 Until December 2026 a person could instead review and retire such an attempt by
-hand. Receipts and registry entries that record a retirement still load and show as
-retired, their import ids still authorize nothing, and their destinations stay
-ineligible for imports. A paired desktop on v0.43.0 that asks for a retirement is
+hand. Receipts that record a retirement still load and show as retired until they are
+forgotten like any other stopped attempt that downloaded nothing; their import ids
+never authorize anything. A destination whose registry entry records the
+retirement stays ineligible for imports. A paired desktop on v0.43.0 that asks for a retirement is
 told that this computer no longer does it. The `ordinaryProjectIds` older builds
 saved in `projects.json` stay there; nothing reads or adds to them.
 

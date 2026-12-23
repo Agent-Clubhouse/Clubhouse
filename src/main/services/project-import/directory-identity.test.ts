@@ -527,6 +527,17 @@ describe('repository import provenance beside projects.json (#4523)', () => {
     expect(onDisk(provenance())).toEqual([ids[1]]);
   });
 
+  it('forgets a dropped attempt\'s moved entry once a later import of the same destination moves too', async () => {
+    const ids = await reserveFinished(33);
+    const again = randomUUID();
+    const outcome = (importId: string) => (importId === ids[0] ? undefined : 'finished' as const);
+    await projectStore.reserveRepositoryImport(at('done-0'), again, 'dispatcher', outcome);
+    for (let i = 0; i < 32; i++) await projectStore.reserveRepositoryImport(at(`later-${i}`), randomUUID(), 'dispatcher', outcome);
+    expect(onDisk(provenance())).toContain(again);
+    expect(onDisk(provenance())).not.toContain(ids[0]);
+    await expect(projectStore.reserveRepositoryImport(at('done-0'), randomUUID(), 'dispatcher', outcome)).rejects.toThrow(/already belongs/);
+  });
+
   it('a missing provenance file means no provenance for those imports; projects.json is unaffected', async () => {
     const ids = await reserveFinished(40);
     fs.rmSync(provenance());

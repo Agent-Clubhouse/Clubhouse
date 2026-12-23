@@ -813,7 +813,8 @@ export async function reserveRepositoryImport(
     const excess = entries.length + 1 - REPOSITORY_IMPORT_MAX;
     if (excess > 0) {
       const move = entries.filter((entry) => outcome(entry.importId) !== 'live').slice(0, excess);
-      const stored = provenance.entries.filter((entry) => !atDestination(entry) && !move.some((m) => m.importId === entry.importId));
+      const stored = provenance.entries.filter((entry) => !atDestination(entry)
+        && !move.some((m) => m.importId === entry.importId || projectPathKey(m.destination) === projectPathKey(entry.destination)));
       if (move.length < excess || !provenance.readable || stored.length + move.length > IMPORT_PROVENANCE_MAX) {
         throw new Error('Repository import membership is full. Wait for running imports to finish. Existing import outcomes were preserved.');
       }

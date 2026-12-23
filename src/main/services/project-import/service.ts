@@ -154,7 +154,8 @@ export class ProjectImportService {
   }
 
   private dropStopped(state: ImportState): void {
-    dropStoppedAttempts(state, this.deps.now(), (id) => this.running.has(id) || id === this.reserving);
+    dropStoppedAttempts(state, this.deps.now(), (id) => this.running.has(id) || id === this.reserving
+      || this.terminal.has(id)); // Its last save failed, so its record on disk may be behind.
   }
 
   private async placement(input: string): Promise<{ destination: string; parent: string; parentIdentity: string }> {
@@ -200,6 +201,7 @@ export class ProjectImportService {
       };
     }
     const state = await this.deps.store.get();
+    this.dropStopped(state);
     const prior = state.receipts.find((r) => !r.retirement && projectStore.projectPathKey(r.plan.destination) === projectStore.projectPathKey(placement.destination));
     if (prior) return { status: 'existing_import' as const, receipt: await this.status(agentId, prior.id) };
     if (await lstatOrMissing(placement.destination)) {
