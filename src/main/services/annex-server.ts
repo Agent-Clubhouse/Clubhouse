@@ -6310,14 +6310,16 @@ const handleManagedLibraryRoute = savedSettingsRoute('managed_library', (current
 
 /** A computer in the network reads from an agent here. Kept out of mutation replay. */
 type NetworkRead = { result: unknown; assertCurrent(): void } | { status: number; error: string; message: string };
-function networkReadRoute(run: (machine: string, params: URLSearchParams, current: () => void, operationCurrent: () => void) => Promise<NetworkRead> | null) {
-  return Object.assign(async (ctx: AnnexRouteContext): Promise<void> => {
+type NetworkReader = (machine: string, params: URLSearchParams, current: () => void, operationCurrent: () => void) => Promise<NetworkRead> | null;
+/** `outlivesRequest`: what the read leaves behind may be used after this request has ended. */
+function networkReadHandler(run: NetworkReader, outlivesRequest = false) {
+  return async (ctx: AnnexRouteContext): Promise<void> => {
     ctx.res.setHeader('Cache-Control', 'no-store');
     if (ctx.requireMtls()) return;
     const machine = agentCallPeer(ctx);
     if (!machine) { sendJson(ctx.res, 403, { error: 'not_a_computer' }); return; }
     const publication = agentCalls.captureControllerPublication(machine);
-    const caller = callerOf(ctx, () => publication.current() && ctx.reauthorize().ok && agentCallPeer(ctx) === machine);
+    const caller = callerOf(ctx, () => publication.current() && (outlivesRequest || ctx.reauthorize().ok) && agentCallPeer(ctx) === machine);
     const retired = () => new Error('network_read_retired');
     const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, caller.whileWaiting(retired));
     ctx.assertRecoveryCurrent = current;
@@ -6334,17 +6336,22 @@ function networkReadRoute(run: (machine: string, params: URLSearchParams, curren
       // telemetry-exempt: retirement emits no private result or native error.
       sendJson(ctx.res, 403, { error: 'authorization_revoked' });
     }
-  }, { privateRead: true as const });
+  };
 }
+const networkReadRoute = (run: NetworkReader) => Object.assign(networkReadHandler(run), { privateRead: true as const });
 const exactly = (params: URLSearchParams, fields: string[]): boolean => params.size === fields.length && fields.every(key => params.getAll(key).length === 1);
-/** What this agent may do on the controller's behalf. */
-const handleAgentActionsCatalogRoute = networkReadRoute((machine, params, current, operationCurrent) => {
+/** A catalog on this computer, read for one of the controller's agents. */
+const catalogReader = (receive: 'receiveProjectCatalog' | 'receiveActionsCatalog'): NetworkReader => (machine, params, current, operationCurrent) => {
   const followUp = params.has('operationId') || params.has('requestId');
   if (!exactly(params, ['callerId', 'sender', 'receiver', ...(followUp ? ['operationId', 'requestId'] : [])])) return null;
   current();
-  return agentCalls.receiveActionsCatalog(machine, { callerId: params.get('callerId'), epoch: { sender: params.get('sender'), receiver: params.get('receiver') },
+  return agentCalls[receive](machine, { callerId: params.get('callerId'), epoch: { sender: params.get('sender'), receiver: params.get('receiver') },
     ...(followUp && { followUp: { operationId: params.get('operationId'), requestId: params.get('requestId') } }) }, current, operationCurrent);
-});
+};
+/** What this agent may do on the controller's behalf. */
+const handleAgentActionsCatalogRoute = networkReadRoute(catalogReader('receiveActionsCatalog'));
+/** Foreign MCP catalog reads use GET so cancellation cannot create a mutation replay receipt. */
+const handleAgentProjectCatalogRoute = networkReadHandler(catalogReader('receiveProjectCatalog'), true);
 /** A controller's read-only tool on this computer's Dispatcher (#4011). */
 const handleDispatcherReadRoute = networkReadRoute((machine, params, current, operationCurrent) => {
   if (!exactly(params, ['callerId', 'targetId', 'tool', 'args', 'sender', 'receiver'])) return null;
@@ -6582,41 +6589,6 @@ async function readAgentCallBody(ctx: AnnexRouteContext): Promise<unknown | unde
     sendJson(ctx.res, 400, { error: 'invalid_json' }); return undefined;
   }
   try { return JSON.parse(raw); } catch { sendJson(ctx.res, 400, { error: 'invalid_json' }); return undefined; }
-}
-
-/** Foreign MCP catalog reads use GET so cancellation cannot create a mutation replay receipt. */
-async function handleAgentProjectCatalogRoute(ctx: AnnexRouteContext): Promise<void> {
-  ctx.res.setHeader('Cache-Control', 'no-store');
-  ctx.req.resume();
-  if (ctx.requireMtls()) return;
-  const machine = agentCallPeer(ctx);
-  if (!machine) { sendJson(ctx.res, 403, { error: 'not_a_computer' }); return; }
-  const publication = agentCalls.captureControllerPublication(machine);
-  const caller = callerOf(ctx, () => agentCallPeer(ctx) === machine && publication.current()), changed = () => new Error('project_read_authorization_changed');
-  const operationCurrent = caller.whileTrusted(changed), current = caller.whileWaiting(changed);
-  const params = new URL(ctx.url, 'https://localhost').searchParams;
-  const fields = ['callerId', 'sender', 'receiver'];
-  const followUp = params.has('operationId') || params.has('requestId');
-  const allowed = [...fields, ...(followUp ? ['operationId', 'requestId'] : [])];
-  if (params.size !== allowed.length || allowed.some(key => params.getAll(key).length !== 1)) { sendJson(ctx.res, 400, { error: 'invalid_read' }); return; }
-  const query = { callerId: params.get('callerId'), epoch: { sender: params.get('sender'), receiver: params.get('receiver') },
-    ...(followUp && { followUp: { operationId: params.get('operationId'), requestId: params.get('requestId') } }) };
-  try {
-    current();
-    const read = await agentCalls.receiveProjectCatalog(machine, query, current, operationCurrent);
-    current();
-    if ('result' in read) read.assertCurrent();
-    const encoded = JSON.stringify('result' in read ? { result: read.result } : { error: read.error, message: read.message });
-    // There is no async gap between final policy/catalog/request authority and publication.
-    current();
-    if ('result' in read) read.assertCurrent();
-    if (Buffer.byteLength(encoded) > agentCalls.AGENT_CALL_MAX_BYTES) { sendJson(ctx.res, 503, { error: 'read_too_large' }); return; }
-    ctx.res.writeHead('result' in read ? 200 : read.status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(encoded) });
-    ctx.res.end(encoded);
-  } catch {
-    // telemetry-exempt: cancellation or retired authority exposes no partial catalog/native data.
-    if (!ctx.res.destroyed && !ctx.res.writableEnded) sendJson(ctx.res, 403, { error: 'authorization_revoked' });
-  }
 }
 
 async function handleNetworkAgentReceiptRoute(ctx: AnnexRouteContext): Promise<void> {
