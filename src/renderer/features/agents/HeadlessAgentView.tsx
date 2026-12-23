@@ -6,7 +6,8 @@ import { PopOutIcon } from './useAgentRowActions';
 import { RunMonitor, type RunInfo } from './states/RunMonitor';
 import type { RunPhase } from './states/Treehouse';
 import { changedPaths } from './states/timeline';
-import { useNow, useRunTranscript } from './states/useRunTranscript';
+import { useNow } from '../../hooks/useNow';
+import { useRunTranscript } from './states/useRunTranscript';
 import { useRunFiles } from './states/useDiffStats';
 import { runTargetAgentId } from './states/run-git';
 import { StopIcon, useRunInset } from './states/RunInsets';
@@ -40,7 +41,7 @@ export function HeadlessAgentView({ agent, stacked }: Props) {
   const parentName = useAgentStore((s) => (agent.parentAgentId ? s.agents[agent.parentAgentId]?.name : undefined));
   const active = agent.status !== 'sleeping' && agent.status !== 'error';
   const { steps, totals, eventCount, toolTick } = useRunTranscript(agent.id, true);
-  const now = useNow(active);
+  const now = useNow(active, 1000);
   const [confirmKill, setConfirmKill] = useState(false);
 
   const cwd = agent.runCwd ?? agent.worktreePath;

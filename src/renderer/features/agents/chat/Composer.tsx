@@ -13,6 +13,7 @@ import { CompactControlTrigger, ControlPopover, ControlDetails, ControlOption } 
 import { useEffect, useId, useMemo, useRef, useState, type DragEvent, type MouseEvent, type ReactNode } from 'react';
 import { CHAT_ATTACHMENTS_MAX, messageSummary, switchNote, type AvailableCommand, type ChatCapabilities, type ChatModelOption } from '../../../../shared/chat';
 import type { PlanEntry } from '../../../../shared/chat';
+import { useNow } from '../../../hooks/useNow';
 import type { QueuedMessage } from '../../../stores/chatStore';
 import { BrainIcon, AgentsIcon, CheckIcon, ChevronDown, FileIcon, PaperclipIcon, PlanIcon, PlusIcon, StopIcon, UpIcon, XIcon } from './icons';
 import { attachmentFromFile, attachmentName, type ComposerAttachment } from './attachments';
@@ -88,14 +89,8 @@ export function QueueList({ queued, onRemove }: {
 }) {
   const long = queued.length > QUEUE_VISIBLE_ROWS;
   const [open, setOpen] = useState(true);
-  const [now, setNow] = useState(() => Date.now());
   const oldestAt = queued.reduce((oldest, item) => Math.min(oldest, item.ts), Infinity);
-  useEffect(() => {
-    if (!Number.isFinite(oldestAt)) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 60_000);
-    return () => clearInterval(timer);
-  }, [oldestAt]);
+  const now = useNow(Number.isFinite(oldestAt), 60_000, oldestAt);
   const shown = open || !long;
   const minutes = Math.max(0, Math.floor((now - oldestAt) / 60_000));
   const age = minutes < 1 ? 'less than 1 min' : `${minutes} min`;

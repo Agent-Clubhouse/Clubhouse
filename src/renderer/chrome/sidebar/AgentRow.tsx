@@ -5,6 +5,7 @@ import { AgentAvatar } from '../../features/agents/AgentAvatar';
 import { OrchestratorGlyph } from '../../features/agents/OrchestratorGlyph';
 import { useEffectiveOrchestrator } from '../../features/agents/effective-orchestrator';
 import { formatAgo } from '../../features/agents/states/format';
+import { useNow } from '../../hooks/useNow';
 import { useAgentStore } from '../../stores/agentStore';
 import { AgentContextMenu, OverflowIcon, useAgentRowActions, type ActionDef } from '../../features/agents/useAgentRowActions';
 import { holdChromeSurface, reportChromeFeature, type ChromeSurface } from '../telemetry';
@@ -168,13 +169,7 @@ export function MarkedText({ text, query }: { text: string; query?: string }) {
 
 /** Update the relative label even when no new agent event arrives. */
 function ActivityTime({ at, label }: { at: number; label: string }) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 60_000);
-    return () => clearInterval(timer);
-  }, [at]);
-  const ago = formatAgo(at, now);
+  const ago = formatAgo(at, useNow(true, 60_000, at));
   return <time dateTime={new Date(at).toISOString()} aria-label={`${label}: ${ago}`} className="text-ctp-overlay1 tabular-nums whitespace-nowrap">{ago}</time>;
 }
 

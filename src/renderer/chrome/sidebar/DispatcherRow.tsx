@@ -14,7 +14,7 @@ import type { DispatcherDebugTarget } from '../../features/dispatcher/dispatcher
 import { DISPATCHER_CONTROLLER_NAME, DEFAULT_DISPATCHER_NAME } from '../../../shared/dispatcher-name';
 import type { RemoteDispatcherPresence, RemoteDispatcherState } from '../../../shared/dispatcher-presence';
 import { AgentAvatar } from '../../features/agents/AgentAvatar';
-import { useNow } from '../../features/agents/details/useNow';
+import { useNow } from '../../hooks/useNow';
 import { helperStatusLine, type DispatcherHelperSummary, type HelperOwnershipState } from '../../../shared/helper-ownership';
 
 /**

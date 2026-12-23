@@ -1,4 +1,4 @@
-import { useNow } from './useNow';
+import { useNow } from '../../../hooks/useNow';
 /**
  * Agent details (#2032, "Design decided 2026-10-17"): a 340px column of cards
  * beside the transcript or terminal, behind one toolbar button (⌥⌘D). It

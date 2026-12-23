@@ -2,7 +2,7 @@ import { EvidenceDisclosure } from './EvidenceDisclosure';
 import { RemoteHelperRequests } from '../../annex/RemoteHelperRequests';
 import { createPortal } from 'react-dom';
 import { RemoteHelpersCard } from './RemoteHelpersCard';
-import { useNow } from './useNow';
+import { useNow } from '../../../hooks/useNow';
 import { RemoteSessionHistory } from './RemoteSessionHistory';
 import { RemoteConnectionsCard } from './RemoteConnectionsCard';
 import { RemoteActionsCard } from './RemoteActionsCard';
