@@ -130,10 +130,14 @@ describe('Stage all', () => {
 });
 
 describe('Stage all in less usual repositories', () => {
-  it.skipIf(process.platform === 'win32').each(['inside', 'outside'])('stages a config folder replaced by a link to a folder %s the repository', async (where) => {
+  it.skipIf(process.platform === 'win32').each(['inside', 'outside'])('shows and stages a config folder replaced by a link to a folder %s the repository', async (where) => {
     write('.codex/config.toml', 'model = "o3"\n'); commit('Config');
     const target = where === 'inside' ? 'shared' : '../shared';
     fs.renameSync(path.join(repo, '.codex'), path.join(repo, target)); fs.symlinkSync(target, path.join(repo, '.codex'));
+    const info = await getGitInfo(repo);
+    expect(info.statusError).toBeUndefined();
+    expect(info.status.map((file) => `${file.status} ${file.path}`).sort())
+      .toEqual(['?? .codex', ...(where === 'inside' ? ['?? shared/config.toml'] : []), 'D .codex/config.toml']);
     expect(await stageAll(repo)).toMatchObject({ ok: true });
     expect(git('ls-files').split('\n')).toEqual(['.codex', 'README.md', ...(where === 'inside' ? ['shared/config.toml'] : [])]);
     expect(git('diff', '--name-only')).toBe('');

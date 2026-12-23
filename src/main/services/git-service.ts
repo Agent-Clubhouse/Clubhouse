@@ -229,6 +229,15 @@ async function readSessionConfigWorkingBlob(workRoot: string, repoRel: string): 
 }
 
 /**
+ * Whether git says the file is gone from the worktree. Then the disk isn't read:
+ * that could follow a link that took its folder's place. A conflict's "deleted
+ * by them" doesn't count, because the file can still be there.
+ */
+function isGoneFromWorktree(x: string, y: string): boolean {
+  return y === 'D' && !CONFLICT_CODES.has(`${x}${y}`);
+}
+
+/**
  * Classify whether a porcelain status row for a session config path represents a
  * real user change (`true`) or only Clubhouse-generated session config (`false`).
  * Throws `SessionConfigRefusalError` (fail closed) if it cannot be classified safely.
@@ -250,7 +259,8 @@ async function classifyStatusSessionConfigRow(
       filterSessionConfigSideOrThrow(origRel, await readSessionConfigIndexBlob(topRoot, rel), rel);
     }
     if (y !== ' ') {
-      filterSessionConfigSideOrThrow(origRel, await readSessionConfigWorkingBlob(topRoot, rel), rel);
+      const work = isGoneFromWorktree(x, y) ? null : await readSessionConfigWorkingBlob(topRoot, rel);
+      filterSessionConfigSideOrThrow(origRel, work, rel);
     }
     return true;
   }
@@ -263,7 +273,7 @@ async function classifyStatusSessionConfigRow(
     if (reconcileSessionConfigDiffOrThrow(rel, headRaw, indexRaw).changed) hasRealChange = true;
   }
   if (y !== ' ') {
-    const workingRaw = await readSessionConfigWorkingBlob(topRoot, rel);
+    const workingRaw = isGoneFromWorktree(x, y) ? null : await readSessionConfigWorkingBlob(topRoot, rel);
     if (reconcileSessionConfigDiffOrThrow(rel, headRaw, workingRaw).changed) hasRealChange = true;
   }
   return hasRealChange;
@@ -632,7 +642,7 @@ async function planSessionConfigStaging(topRoot: string, rows: StatusZEntry[], o
   const sparse = rows.length > 0 && await tryGitExec(['config', '--type=bool', '--get', 'core.sparseCheckout'], topRoot, op) === 'true';
   for (const { x, y, path: rel, origPath } of rows) {
     if (origPath && isSessionConfigPath(origPath)) {
-      if (y !== ' ' && y !== 'D' && !isSessionConfigPath(rel)) {
+      if (y !== ' ' && !isGoneFromWorktree(x, y) && !isSessionConfigPath(rel)) {
         // Under another name the status shows the file as it is, so its generated entries must go first.
         const moved = filterSessionConfigSideOrThrow(origPath, await readSessionConfigWorkingBlob(topRoot, rel), rel);
         if (moved.kind === 'omit' || moved.kind === 'replace') throw new SessionConfigRefusalError('session_config_renamed', rel);
@@ -644,8 +654,7 @@ async function planSessionConfigStaging(topRoot: string, rows: StatusZEntry[], o
     if (x === 'D' && y === ' ') continue;
     const outside = sparse && await isOutsideSparseCheckout(topRoot, rel, op);
     if (outside && (x === ' ' || x === '?')) continue;
-    // Git says it is gone. Reading the disk could follow a link that took its folder's place.
-    if (y === 'D' && !CONFLICT_CODES.has(`${x}${y}`)) {
+    if (isGoneFromWorktree(x, y)) {
       steps.push({ kind: 'remove', path: rel });
       continue;
     }
