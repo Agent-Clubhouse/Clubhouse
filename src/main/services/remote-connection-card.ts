@@ -10,6 +10,8 @@ import {
 } from '../../shared/connection-grants';
 import { CONNECTION_SOURCE_LABELS, connectionSourceKind, type ConnectionSourceKind } from '../../shared/connection-sources';
 import { actionDetailsNames } from './actions/details-names';
+import { getSatellite } from './annex-client';
+import { peekStatusPeers } from './annex-peers';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
 import type { BindingTargetKind, McpBinding } from './clubhouse-mcp/types';
 import { listConnectionDirectionsForInspection } from './connection-grants-store';
@@ -104,6 +106,13 @@ function connectionsOf(selected: string, pairs: Awaited<ReturnType<typeof listCo
 
 const machineName = (names: Names, machine: string) => names.device(machine) ?? 'another computer';
 
+/** Whether the other end's computer can be reached. One that only controls this computer has no connection from here to report. */
+function computerState(machine: string): string | undefined {
+  if (getSatellite(machine)?.state === 'connected') return 'its computer is connected';
+  const seen = peekStatusPeers()?.find((peer) => peer.fingerprint.toLowerCase() === machine)?.lastSeen;
+  return seen ? `its computer was last seen ${seen}` : undefined;
+}
+
 function nameOf(names: Names, c: Connection): string {
   if (c.machine) return names.agent(c.id) ?? `${c.name ?? parseAgentAddress(c.id).agentId} on ${machineName(names, c.machine)}`;
   if (c.kind && c.kind !== 'agent') return c.name ?? names.groupProject(c.id) ?? c.id;
@@ -127,8 +136,9 @@ function describe(names: Names, c: Connection, switchesKnown: boolean): string {
   const all = directionsOf(c), sources = new Map<ConnectionSourceKind, string | undefined>();
   for (const [kind, why] of all.flatMap((d) => [...d.sources])) sources.set(kind, sources.get(kind) ?? why);
   if (c.machine && all.some((d) => d.saved?.inactive)) parts.push(`Off since ${machineName(names, c.machine)} was removed or paired again`);
+  else if (c.machine) { const state = computerState(c.machine); if (state) parts.push(state); }
   // The other computer holds the wire of what it sends here, so only a local direction can be told apart as not connected.
-  else if (!c.machine && all.every((d) => !d.binding)) parts.push('not connected now');
+  else if (all.every((d) => !d.binding)) parts.push('not connected now');
   if (sources.size) parts.push(`From: ${[...sources].map(([kind, why]) => `${CONNECTION_SOURCE_LABELS[kind]}${why ? ` (${why})` : ''}`).join(', ')}`);
   else if (all.some((d) => d.binding)) parts.push('Connected now, but no saved source lists it.');
   const makers = new Set(all.flatMap((d) => activeAgentLinks(d.saved)).map((m) => {

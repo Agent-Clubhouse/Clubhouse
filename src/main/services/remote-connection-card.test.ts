@@ -17,10 +17,14 @@ const m = vi.hoisted(() => ({
   /** Set: what listing answers instead of reading the sources. */
   sources: null as null | (() => AgentConnectionSources),
   listings: 0,
+  satellites: new Map<string, { state: string }>(),
+  peers: null as null | Array<{ fingerprint: string; lastSeen: string }>,
   ended: false,
 }));
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => m.root } }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
+vi.mock('./annex-client', () => ({ getSatellite: (id: string) => m.satellites.get(id) }));
+vi.mock('./annex-peers', async (importOriginal) => ({ ...await importOriginal<typeof import('./annex-peers')>(), peekStatusPeers: () => m.peers }));
 vi.mock('./actions/details-names', () => ({ actionDetailsNames: () => ({
   names: { agent: (id: string) => m.agents.get(id), device: (id: string) => m.devices.get(id), groupProject: (id: string) => m.groups.get(id), project: () => undefined, dispatcher: () => 'Dispatcher' },
   notices: () => [],
@@ -115,7 +119,7 @@ beforeEach(() => {
   m.agents = new Map([['lead', 'Lead'], ['disp', 'Dispatcher']]);
   m.devices = new Map([[STUDIO, 'Studio']]);
   m.groups = new Map();
-  Object.assign(m, { projects: [], links: [], sources: null, listings: 0, ended: false });
+  Object.assign(m, { projects: [], links: [], sources: null, listings: 0, ended: false, satellites: new Map(), peers: null });
   reset();
 });
 afterEach(() => { reset(); removeTestTempDirSync(m.root); });
@@ -362,6 +366,19 @@ describe('what can’t be read or isn’t connected', () => {
     expect(await read()).toMatchObject({ state: 'error', summary: 'Connection information incomplete', rows: [] });
     listing();
     expect(await read()).toMatchObject({ state: 'ok', summary: 'none', notes: [], rows: [] });
+  });
+  it('says whether an agent’s computer is connected, or when it was last seen', async () => {
+    listing();
+    writeGrants(saved('lead', remote('far'), { link: { createdAt: NOW } }));
+    const far = async () => (await read()).rows[0].value;
+    expect(await far()).not.toMatch(/its computer/);
+    m.peers = [{ fingerprint: STUDIO.toUpperCase(), lastSeen: NOW }];
+    m.satellites.set(STUDIO, { state: 'disconnected' });
+    expect(await far()).toContain(` · its computer was last seen ${NOW} · `);
+    m.satellites.set(STUDIO, { state: 'connected' });
+    expect(await far()).toContain(' · its computer is connected · ');
+    m.ended = true;
+    expect(await far()).not.toMatch(/its computer/);
   });
   it('says saved switches are unreadable instead of showing the wire’s, and leaves the file alone', async () => {
     listing();
