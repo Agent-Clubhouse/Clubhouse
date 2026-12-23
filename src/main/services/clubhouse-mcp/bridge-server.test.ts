@@ -67,7 +67,6 @@ vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {},
 
 import Ajv from 'ajv';
 import * as bridgeServer from './bridge-server';
-import { mcpAdapter } from './mcp-adapter';
 import { registerAgentTools } from './tools/agent-tools';
 import { appLog } from '../log-service';
 import { bindingManager } from './binding-manager';
@@ -75,22 +74,23 @@ import { bindingManager } from './binding-manager';
 import { groupProjectRegistry } from '../group-project-registry';
 import { registerBuiltinProviders } from '../../orchestrators';
 import type { McpBinding } from './types';
+import * as toolRegistry from './tool-registry';
 import { registerToolTemplate, registerGlobalTool, buildToolName, getScopedToolList, _resetForTesting as resetTools } from './tool-registry';
 import { ANTIGRAVITY_PROVIDER_ID } from '../../../shared/providers/antigravity';
 import { setOrchestrationEnabled, _resetOrchestrationGateForTesting } from './orchestration-gate';
 import { IPC } from '../../../shared/ipc-channels';
 
-/** Keep this adapter/transport fixture small while using the real sleeping-send handler. */
+/** Keep this transport fixture small while using the real sleeping-send handler. */
 function registerRealSendMessage(): void {
-  const registrations = vi.spyOn(mcpAdapter, 'registerMcpCommand');
-  let send: Parameters<typeof mcpAdapter.registerMcpCommand>[0] | undefined;
+  const registrations = vi.spyOn(toolRegistry, 'registerToolTemplate');
+  let send: Parameters<typeof registerToolTemplate> | undefined;
   try {
     registerAgentTools();
-    send = registrations.mock.calls.find(([definition]) => definition.mcp.nameSuffix === 'send_message')?.[0];
+    send = registrations.mock.calls.find(([, nameSuffix]) => nameSuffix === 'send_message');
   } finally { registrations.mockRestore(); }
   resetTools();
   if (!send) throw new Error('Missing production send_message definition');
-  mcpAdapter.registerMcpCommand(send);
+  registerToolTemplate(...send);
   for (const mock of Object.values(sleepingDelivery)) mock.mockClear();
 }
 

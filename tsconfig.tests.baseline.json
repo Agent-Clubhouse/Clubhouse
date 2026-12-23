@@ -86,7 +86,6 @@
   "src/main/services/clubhouse-mcp/dispatcher-preflight.test.ts": 1,
   "src/main/services/clubhouse-mcp/dispatcher-text.test.ts": 2,
   "src/main/services/clubhouse-mcp/grant-check.test.ts": 1,
-  "src/main/services/clubhouse-mcp/mcp-adapter.test.ts": 10,
   "src/main/services/clubhouse-mcp/tool-registry.test.ts": 83,
   "src/main/services/clubhouse-mcp/tools/action-tools.test.ts": 10,
   "src/main/services/clubhouse-mcp/tools/agent-context-tools.test.ts": 1,

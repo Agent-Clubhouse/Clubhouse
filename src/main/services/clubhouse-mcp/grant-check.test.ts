@@ -28,7 +28,6 @@ import {
   setHandoffParticipantCheck, _resetForTesting, type RegisteredToolGrant,
 } from './tool-registry';
 import { agentRegistry } from '../agent-registry';
-import { mcpAdapter } from './mcp-adapter';
 import { registerClubhouseMcpTools } from './tools/register-all';
 import { bindingManager } from './binding-manager';
 import {
@@ -433,7 +432,6 @@ function oldGroupAllows(group: ToolGroups | undefined, agentId: string): boolean
 
 function registerAll(): RegisteredToolGrant[] {
   _resetForTesting();
-  mcpAdapter._resetForTesting();
   registerClubhouseMcpTools();
   return listToolGrants();
 }

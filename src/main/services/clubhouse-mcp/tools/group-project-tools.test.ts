@@ -111,7 +111,6 @@ vi.mock('../../project-store', () => ({
 
 import { _resetForTesting as resetToolRegistry } from '../tool-registry';
 import { bindingManager } from '../binding-manager';
-import { mcpAdapter } from '../mcp-adapter';
 import { _resetAllBoardsForTesting, getBulletinBoard } from '../../group-project-bulletin';
 import { groupProjectRegistry } from '../../group-project-registry';
 import { groupProjectHost } from '../../group-project-host';
@@ -120,6 +119,7 @@ import { clearChatRuntimes, registerChatRuntime } from '../../agent-runtime';
 import { registerGroupProjectTools, resolveGroupProjectMemberArgs } from './group-project-tools';
 import { NEW_CHANNEL_NAME_MESSAGE } from '../../group-project-delivery';
 import { checkToolGrant } from '../grant-check';
+import * as toolRegistry from '../tool-registry';
 import { getScopedToolList, callTool, buildToolName, listToolGrants, registerToolTemplate } from '../tool-registry';
 import type { McpBinding } from '../types';
 import type { AgentRuntime, ChatSessionState } from '../../../../shared/chat';
@@ -150,7 +150,6 @@ describe('GroupProjectTools', () => {
     mockProjectList.mockReset();
     mockProjectList.mockResolvedValue([]);
     resetToolRegistry();
-    mcpAdapter._resetForTesting();
     bindingManager._resetForTesting();
     _resetAllBoardsForTesting();
     groupProjectRegistry._resetForTesting();
@@ -1715,9 +1714,9 @@ describe('GroupProjectTools', () => {
   });
 
   it.each(['wake_agent', 'sleep_agent', 'clear_agent', 'compact_agent'] as const)('%s checks the member itself, not only through the grant check', async suffix => {
-    const register = vi.spyOn(mcpAdapter, 'registerMcpCommand').mockImplementation((): undefined => undefined);
+    const register = vi.spyOn(toolRegistry, 'registerToolTemplate').mockImplementation((): undefined => undefined);
     registerGroupProjectTools();
-    const { handler } = register.mock.calls.map(([command]) => command).find(command => command.id === `group-project.${suffix}`)!;
+    const [, , , handler] = register.mock.calls.find(([, nameSuffix]) => nameSuffix === suffix)!;
     register.mockRestore();
     const bind = (agentId: string, targetId: string, targetKind: McpBinding['targetKind'] = 'group-project') => bindingManager.bind(agentId, { targetId, targetKind, label: 'GP' });
     bind('elsewhere', 'other-group'); bind('linked', 'this-group', 'agent'); bind('member', 'this-group');

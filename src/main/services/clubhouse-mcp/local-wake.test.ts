@@ -31,7 +31,6 @@ vi.mock('./ask-first', () => ask);
 import { registerAgentTools } from './tools/agent-tools';
 import { buildToolName, callTool, getScopedToolList, grantApprovalContext, listToolGrants, refusalReasonOf, _resetForTesting as resetTools } from './tool-registry';
 import { resolveArgTargets } from './arg-targets';
-import { mcpAdapter } from './mcp-adapter';
 import { bindingManager } from './binding-manager';
 import { setDispatcherAgent, setDispatcherChatAgent, _resetDispatcherGateForTesting } from './dispatcher-gate';
 import { setMcpCaller, _resetMcpCallGateForTesting } from './mcp-call-gate';
@@ -56,7 +55,6 @@ let stop: () => void = () => {};
 
 beforeEach(async () => {
   resetTools();
-  mcpAdapter._resetForTesting();
   bindingManager._resetForTesting?.();
   _resetDispatcherGateForTesting();
   _resetMcpCallGateForTesting();

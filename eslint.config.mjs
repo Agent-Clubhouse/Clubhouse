@@ -340,7 +340,6 @@ export default tseslint.config(
     // rethrown, enforced separately from catch-must-report.
     files: [
       'src/main/services/auto-update-service.ts',
-      'src/main/services/dispatcher/dispatcher-instruction-cleanup.ts',
       'src/main/services/dispatcher/dispatcher-memory-migration.ts',
       'src/main/services/dispatcher/dispatcher-memory.ts',
       'src/main/services/dispatcher/dispatcher-news.ts',

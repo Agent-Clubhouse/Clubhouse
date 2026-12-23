@@ -47,7 +47,6 @@ vi.mock('../agent-grants-store', async (original) => {
 import { paneState, resetAgentPanelBridgeForTesting, onPaneCommand } from '../agent-panel-mcp-bridge';
 import { callTool, getScopedToolList, listToolGrants, _resetForTesting } from './tool-registry';
 import { toolGrantDeclarations } from './tool-grants';
-import { mcpAdapter } from './mcp-adapter';
 import { registerClubhouseMcpTools } from './tools/register-all';
 import { setMcpCaller, _resetMcpCallGateForTesting } from './mcp-call-gate';
 import { _resetOrchestrationGateForTesting, setOrchestrationEnabled } from './orchestration-gate';
@@ -76,7 +75,6 @@ function names(agentId: string): string[] {
 
 beforeEach(() => {
   _resetForTesting();
-  mcpAdapter._resetForTesting();
   _resetMcpCallGateForTesting();
   _resetOrchestrationGateForTesting();
   _resetDispatcherGateForTesting();

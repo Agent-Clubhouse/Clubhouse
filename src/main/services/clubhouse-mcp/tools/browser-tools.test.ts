@@ -75,7 +75,6 @@ import {
 } from './browser-tools';
 import { getScopedToolList, callTool, _resetForTesting as resetTools } from '../tool-registry';
 import { bindingManager } from '../binding-manager';
-import { mcpAdapter } from '../mcp-adapter';
 import { _resetGrantRequestsForTesting, listGrantRequests } from '../../grant-requests';
 
 function getMockWc() {
@@ -93,7 +92,6 @@ describe('BrowserTools', () => {
     resetTools();
     resetBrowserTools();
     _resetGrantRequestsForTesting();
-    mcpAdapter._resetForTesting();
     bindingManager._resetForTesting();
 
     const mockWc = getMockWc();
@@ -941,7 +939,6 @@ describe('BrowserTools', () => {
       // Simulate the bug scenario: binding exists but webview not yet registered
       resetBrowserTools();
       resetTools();
-      mcpAdapter._resetForTesting();
       bindingManager._resetForTesting();
       registerBrowserTools();
       bindingManager.bind('agent-1', { targetId: 'widget-late', targetKind: 'browser', label: 'Browser' });

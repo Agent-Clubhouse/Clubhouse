@@ -8,7 +8,6 @@ vi.mock('../dispatcher/dispatcher-settings', async (original) => ({
 vi.mock('./mcp-call-gate', async (original) => ({ ...await original<typeof import('./mcp-call-gate')>(), mcpCallAccess: () => 'open' }));
 
 import { getScopedToolList, setDispatcherConnectionCheck, _resetForTesting } from './tool-registry';
-import { mcpAdapter } from './mcp-adapter';
 import { CONNECTION_SWITCHES } from '../../../shared/connection-grants';
 import { registerClubhouseMcpTools } from './tools/register-all';
 import { setMcpCaller, _resetMcpCallGateForTesting } from './mcp-call-gate';
@@ -72,7 +71,6 @@ function tools(agentId: string): McpToolDefinition[] {
 
 beforeEach(() => {
   _resetForTesting();
-  mcpAdapter._resetForTesting();
   _resetMcpCallGateForTesting();
   _resetDispatcherGateForTesting();
   registerClubhouseMcpTools();

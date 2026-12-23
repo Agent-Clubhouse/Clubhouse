@@ -44,7 +44,6 @@ import * as askFirstModule from './ask-first';
 import { bindingManager } from './binding-manager';
 import { checkToolGrant, registerActionOwnerLookup } from './grant-check';
 import { _resetGrantRequestsForTesting } from '../grant-requests';
-import { mcpAdapter } from './mcp-adapter';
 import { registerClubhouseMcpTools } from './tools/register-all';
 import { registerBrowserTools, setBrowserTakenOver, _resetForTesting as resetBrowser } from './tools/browser-tools';
 import { registerPaneTools } from './tools/pane-tools';
@@ -258,7 +257,6 @@ beforeEach(() => {
   cleanups = [];
   resetAllSettingsStoresForTests();
   _resetForTesting();
-  mcpAdapter._resetForTesting();
   bindingManager._resetForTesting();
   _resetMcpCallGateForTesting();
   _resetOrchestrationGateForTesting();
@@ -283,7 +281,6 @@ afterEach(async () => {
   groupProjectRegistry._resetForTesting();
   bindingManager._resetForTesting();
   _resetForTesting();
-  mcpAdapter._resetForTesting();
   _resetMcpCallGateForTesting();
   _resetDispatcherGateForTesting();
   setDispatcherIdLookup(null);

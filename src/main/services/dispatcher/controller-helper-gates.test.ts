@@ -39,7 +39,6 @@ vi.mock('../dispatcher/dispatcher-service', async (original) => ({
 }));
 
 import { callTool, dispatcherToolActions, getScopedToolList, invalidateToolListCache, _resetForTesting } from '../clubhouse-mcp/tool-registry';
-import { mcpAdapter } from '../clubhouse-mcp/mcp-adapter';
 import { registerClubhouseMcpTools } from '../clubhouse-mcp/tools/register-all';
 import { agentRegistry } from '../agent-registry';
 import { setMcpCaller, _resetMcpCallGateForTesting } from '../clubhouse-mcp/mcp-call-gate';
@@ -83,7 +82,6 @@ beforeEach(() => {
   fs.writeFileSync(agentsFile, JSON.stringify([controllerConfig], null, 2));
 
   _resetForTesting();
-  mcpAdapter._resetForTesting();
   _resetMcpCallGateForTesting();
   _resetOrchestrationGateForTesting();
   _resetDispatcherGateForTesting();
