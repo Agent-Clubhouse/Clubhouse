@@ -84,7 +84,7 @@ Remaining desktop-family migration order is one PR per family: (1)
 (4) `linked-project-state`, (5) `marketplace`, (6) `actions`. Each PR must first
 catalog the family's existing wire/auth/await boundaries, retain its independent
 old tests, derive only that family, adapt static guards, and update reviewed
-inventory pins/schema bytes. This is an ordered plan, subject to the family's
+schema bytes. This is an ordered plan, subject to the family's
 current product scope; it authorizes no phone
 migration or changes to the frozen phone fixtures. Execution, compiler, lint,
 CI, independent exact-head review and Windows/direct/reverse runtime acceptance

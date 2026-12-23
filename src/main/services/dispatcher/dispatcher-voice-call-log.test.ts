@@ -91,6 +91,9 @@ function callPagesWithIds(): string {
   return callPages().map((page) => `${page} (${/^Call: .*$/m.exec(readPage(page))?.[0] ?? 'no call id'})`).join(', ');
 }
 
+/** Saving a page and its summary takes several synced writes, which a loaded Windows runner can't do within vi.waitFor's one second. */
+const waitFor = <T>(check: () => T | Promise<T>) => vi.waitFor(check, { timeout: 10_000 });
+
 /** The current test's memory folder, fixed now: work that outlives its test can't move into the next one. */
 function boundRoot(): () => string {
   const bound = root;
@@ -467,9 +470,9 @@ describe('from the end of a call to memory', () => {
       follow.onEvent({ type: 'transcript', speaker: 'person', delta: `Use ${FAKE_KEY} please.` });
       follow.onEvent({ type: 'transcript', speaker: 'voice', delta: 'I can’t use keys you say aloud.' });
       follow.onEnded('stopped');
-      await vi.waitFor(() => expect(summarize).toHaveBeenCalled());
-      await vi.waitFor(() => expect(postCard).toHaveBeenCalledWith(expect.objectContaining({ callId: 'voice_session_wired', state: 'written' })));
-      await vi.waitFor(() => expect(fs.existsSync(path.join(base, 'voice-call-journal.json'))).toBe(false));
+      await waitFor(() => expect(summarize).toHaveBeenCalled());
+      await waitFor(() => expect(postCard).toHaveBeenCalledWith(expect.objectContaining({ callId: 'voice_session_wired', state: 'written' })));
+      await waitFor(() => expect(fs.existsSync(path.join(base, 'voice-call-journal.json'))).toBe(false));
       const [page] = callPages();
       const text = readPage(page);
       expect(text).toContain('Call: voice_session_wired');
@@ -653,7 +656,7 @@ describe('every way a call ends, including a crash', () => {
     postCard.mockImplementationOnce(async () => { await saveCallJournal(live); });
     expect(await recoverInterruptedCall()).not.toBeNull();
     expect(JSON.parse(fs.readFileSync(journal(), 'utf8')).call.callId).toBe(live.callId);
-    await vi.waitFor(() => expect(postCard).toHaveBeenCalledWith(expect.objectContaining({ callId: crashed.callId, state: 'written' })));
+    await waitFor(() => expect(postCard).toHaveBeenCalledWith(expect.objectContaining({ callId: crashed.callId, state: 'written' })));
   });
 
   it('journals the live call, redacted, and removes the journal once the call is stored', async () => {
@@ -663,16 +666,16 @@ describe('every way a call ends, including a crash', () => {
     try {
       const follow = followCall('voice_session_live');
       follow.onEvent({ type: 'transcript', speaker: 'person', delta: `My key is ${FAKE_KEY}.` });
-      await vi.waitFor(() => expect(fs.existsSync(journal())).toBe(true));
+      await waitFor(() => expect(fs.existsSync(journal())).toBe(true));
       const saved = fs.readFileSync(journal(), 'utf-8');
       expect(saved).toContain('voice_session_live');
       expect(saved).not.toContain(FAKE_KEY);
       now = new Date('2026-12-07T14:00:10Z');
       follow.onEvent({ type: 'transcript', speaker: 'voice', delta: 'I won’t keep that.' });
       follow.onEnded('remote_closed');
-      await vi.waitFor(() => expect(callPages()).toHaveLength(1));
-      await vi.waitFor(() => expect(fs.existsSync(journal())).toBe(false));
-      await vi.waitFor(() => expect(postCard).toHaveBeenCalledWith(expect.objectContaining({ callId: 'voice_session_live', state: 'written' })));
+      await waitFor(() => expect(callPages()).toHaveLength(1));
+      await waitFor(() => expect(fs.existsSync(journal())).toBe(false));
+      await waitFor(() => expect(postCard).toHaveBeenCalledWith(expect.objectContaining({ callId: 'voice_session_live', state: 'written' })));
       expect(parseCallLogPage(readPage(callPages()[0]))!.header.endReason).toBe('remote_closed');
     } finally {
       stop();
@@ -683,7 +686,7 @@ describe('every way a call ends, including a crash', () => {
     fs.writeFileSync(journal(), JSON.stringify({ version: 1, call: { callId: 'voice_session_quiet', startedAt: 'a', endedAt: 'b', endReason: 'in_progress', turns: [] } }));
     const stop = startVoiceCallLog();
     try {
-      await vi.waitFor(() => expect(fs.existsSync(journal())).toBe(false));
+      await waitFor(() => expect(fs.existsSync(journal())).toBe(false));
       const follow = followCall('voice_session_quiet2');
       follow.onEnded('stopped');
       await new Promise((resolve) => setImmediate(resolve));
@@ -702,15 +705,15 @@ describe('every way a call ends, including a crash', () => {
     fs.writeFileSync(journal(), JSON.stringify({ version: 1, call: crashed }));
     const stop = startVoiceCallLog();
     try {
-      await vi.waitFor(() => expect(fs.existsSync(journal())).toBe(false));
+      await waitFor(() => expect(fs.existsSync(journal())).toBe(false));
       const pages = callPages();
       expect(pages, callPagesWithIds()).toHaveLength(1);
       const page = parseCallLogPage(readPage(pages[0]))!;
       expect(page.header.endReason).toBe('interrupted');
       expect(page.transcript).toContain('Before the crash I asked about checkout.');
-      await vi.waitFor(() => expect(postCard).toHaveBeenCalledWith(expect.objectContaining({ callId: 'voice_session_crashed', state: 'pending' })));
+      await waitFor(() => expect(postCard).toHaveBeenCalledWith(expect.objectContaining({ callId: 'voice_session_crashed', state: 'pending' })));
       // Its summary lands too, before the second start below.
-      await vi.waitFor(() => expect(postCard).toHaveBeenCalledWith(expect.objectContaining({ callId: 'voice_session_crashed', state: 'written' })));
+      await waitFor(() => expect(postCard).toHaveBeenCalledWith(expect.objectContaining({ callId: 'voice_session_crashed', state: 'written' })));
     } finally {
       stop();
     }
@@ -719,7 +722,7 @@ describe('every way a call ends, including a crash', () => {
     postCard.mockClear();
     const again = startVoiceCallLog();
     try {
-      await vi.waitFor(() => expect(fs.existsSync(journal())).toBe(false));
+      await waitFor(() => expect(fs.existsSync(journal())).toBe(false));
       expect(callPages(), callPagesWithIds()).toHaveLength(1);
       expect(postCard).not.toHaveBeenCalled();
     } finally {
@@ -731,12 +734,12 @@ describe('every way a call ends, including a crash', () => {
     fs.mkdirSync(base, { recursive: true });
     fs.writeFileSync(journal(), '{"version":1,"call":{"callId":5}}');
     let stop = startVoiceCallLog();
-    await vi.waitFor(() => expect(fs.existsSync(journal())).toBe(false));
+    await waitFor(() => expect(fs.existsSync(journal())).toBe(false));
     stop();
     _setCallLogDepsForTesting({ enabled: () => false, memoryRoot: boundRoot(), summarize, postCard, postContext: async (call, updateOnly) => { context.add(call, updateOnly); } });
     fs.writeFileSync(journal(), JSON.stringify({ version: 1, call: { callId: 'x', startedAt: 'a', endedAt: 'b', turns: [{ speaker: 'person', at: 'a', text: 'hi' }] } }));
     stop = startVoiceCallLog();
-    await vi.waitFor(() => expect(fs.existsSync(journal())).toBe(false));
+    await waitFor(() => expect(fs.existsSync(journal())).toBe(false));
     stop();
     expect(callPages()).toEqual([]);
   });
