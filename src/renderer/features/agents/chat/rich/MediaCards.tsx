@@ -167,7 +167,7 @@ export function MediaCard({ card, agentId }: { card: Pick<MediaCardHost, 'path' 
     <Button kind="quiet" icon={<XIcon />} aria-label={`Close the player for ${card.name}`} title="Close" onClick={() => close()} />
   );
   const playProps = {
-    ref: playButton, type: 'button', onClick: () => void play(), 'aria-busy': playback.state === 'loading', 'aria-label': playLabel, title: playLabel,
+    ref: playButton, type: 'button', onClick: (): void => { void play(); }, 'aria-busy': playback.state === 'loading', 'aria-label': playLabel, title: playLabel,
   } as const;
 
   if (card.kind === 'audio') {
