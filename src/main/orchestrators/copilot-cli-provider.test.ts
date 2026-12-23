@@ -1,5 +1,6 @@
 import { resolveProcessLaunch } from '../util/process-launch';
 import * as path from 'path';
+import { app } from 'electron';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('fs', () => ({
@@ -1110,7 +1111,7 @@ describe('CopilotCliProvider', () => {
   describe('SessionCapable', () => {
     // The store itself is tested against real fixture directories in copilot-session-store.test.ts.
     describe('session store (listSessions, findRunSession, hasSession)', () => {
-      const store = path.join('/home/user/.copilot', 'session-state');
+      const store = path.join(app.getPath('home'), '.copilot', 'session-state');
       const custom = path.join('/custom-copilot', 'session-state');
 
       it('lists sessions for the cwd from ~/.copilot/session-state', async () => {
@@ -1172,7 +1173,7 @@ describe('CopilotCliProvider', () => {
         it('expands a leading ~', async () => {
           vi.mocked(getShellEnvironment).mockReturnValue({ PATH: '/usr/bin', COPILOT_HOME: '~/alt' });
           await provider.hasSession('id');
-          expect(hasCopilotSession).toHaveBeenCalledWith(path.join('/home/user/alt', 'session-state'), 'id');
+          expect(hasCopilotSession).toHaveBeenCalledWith(path.join(app.getPath('home'), 'alt', 'session-state'), 'id');
         });
 
         it('ignores the undocumented GH_COPILOT_CONFIG_DIR', async () => {
@@ -1196,7 +1197,7 @@ describe('CopilotCliProvider', () => {
     });
 
     describe('readSessionTranscript', () => {
-      const store = path.join('/home/user/.copilot', 'session-state');
+      const store = path.join(app.getPath('home'), '.copilot', 'session-state');
       const sessionId = 'a1b2c3d4-e5f6-7890-abcd-ef1234567890';
       const file = path.join(store, sessionId, 'events.jsonl');
       const readsAs = (text: string) => vi.mocked(fsp.readFile).mockImplementation(async (p: any) => {

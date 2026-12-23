@@ -244,11 +244,8 @@ export class AntigravityCliProvider extends BaseProvider implements HookCapable,
     if (opts.effort) args.push('--effort', opts.effort);
 
     if (opts.mission || opts.systemPrompt) {
-      const parts: string[] = [];
-      if (opts.systemPrompt) parts.push(opts.systemPrompt);
-      if (opts.mission) parts.push(opts.mission);
       // -i runs the prompt and keeps the session open; this is always a terminal.
-      args.push('--prompt-interactive', parts.join('\n\n'));
+      args.push('--prompt-interactive', [opts.systemPrompt, opts.mission].filter(Boolean).join('\n\n'));
     }
 
     return { binary, args };

@@ -5,4 +5,3 @@ export { ClaudeCodeProvider } from './claude-code-provider';
 export { CopilotCliProvider } from './copilot-cli-provider';
 export { CodexCliProvider } from './codex-cli-provider';
 export { registerProvider, getProvider, getAllProviders, registerBuiltinProviders } from './registry';
-export { findBinaryInPath, buildSummaryInstruction, readQuickSummary } from './shared';

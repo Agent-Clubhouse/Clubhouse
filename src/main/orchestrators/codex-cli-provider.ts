@@ -501,10 +501,7 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
     // See trailingArgs on SpawnCommandResult.
     const trailingArgs: string[] = [];
     if (opts.mission || opts.systemPrompt) {
-      const parts: string[] = [];
-      if (opts.systemPrompt) parts.push(opts.systemPrompt);
-      if (opts.mission) parts.push(opts.mission);
-      trailingArgs.push(parts.join('\n\n'));
+      trailingArgs.push([opts.systemPrompt, opts.mission].filter(Boolean).join('\n\n'));
     }
 
     // Explicitly pass through API keys so they reach the spawned process even

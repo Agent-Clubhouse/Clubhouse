@@ -24,7 +24,7 @@ import {
 import type { McpServerDef } from '../../shared/types';
 import { BaseProvider, runForStdout } from './base-provider';
 import { probeCopilotModels, type ModelProbeContext } from './model-probes';
-import { homePath, launchEnvValue, parseModelChoicesFromHelp, validateHookUrl, buildHookCurlCommand, mergeHookEntries, parseJsonlFile } from './shared';
+import { cliStateDir, homePath, parseModelChoicesFromHelp, validateHookUrl, buildHookCurlCommand, mergeHookEntries, parseJsonlFile } from './shared';
 import { isCopilotClubhouseHookEntry } from './copilot-hooks-document';
 import { appLog } from '../services/log-service';
 import { buildCliSpawnEnv, getShellEnvironment } from '../util/shell';
@@ -32,19 +32,6 @@ import { copilotContextWindowOptions, type ContextWindowOptions } from '../../sh
 import type { ListModelsOptions } from './types';
 import { testModelProbesDisabled } from './shared';
 import { copilotSessionInCwd, findCopilotRunSession, findCopilotTranscript, hasCopilotSession, listCopilotSessions } from './copilot-session-store';
-
-/**
- * Copilot's state directory: `COPILOT_HOME` (per `copilot help environment`)
- * from the environment the PTY inherits (the login shell's, then Clubhouse's
- * own), else `~/.copilot`.
- */
-export function resolveCopilotHome(): string {
-  const home = launchEnvValue('COPILOT_HOME');
-  if (!home) return homePath('.copilot');
-  if (home === '~') return homePath();
-  if (home.startsWith('~/') || home.startsWith('~\\')) return homePath(home.slice(2));
-  return home;
-}
 
 const TOOL_VERBS: Record<string, string> = {
   shell: 'Running command',
@@ -233,10 +220,7 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
     }
 
     if (hasPrompt) {
-      const parts: string[] = [];
-      if (opts.systemPrompt) parts.push(opts.systemPrompt);
-      if (opts.mission) parts.push(opts.mission);
-      args.push(opts.interactive ? '-i' : '-p', parts.join('\n\n'));
+      args.push(opts.interactive ? '-i' : '-p', [opts.systemPrompt, opts.mission].filter(Boolean).join('\n\n'));
     }
 
     args.push(...this.buildAgentFileArgs({ agentFile: opts.agentFile, agentSource: opts.agentSource }));
@@ -371,9 +355,12 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
 
   // ── SessionCapable ──────────────────────────────────────────────────────
 
-  /** `<COPILOT_HOME>/session-state`, where Copilot keeps one directory per session. */
+  /**
+   * `<COPILOT_HOME>/session-state`, where Copilot keeps one directory per session.
+   * `COPILOT_HOME` is per `copilot help environment`, else `~/.copilot`.
+   */
   private sessionStateDir(): string {
-    return path.join(resolveCopilotHome(), 'session-state');
+    return path.join(cliStateDir('COPILOT_HOME', '.copilot'), 'session-state');
   }
 
   /**
