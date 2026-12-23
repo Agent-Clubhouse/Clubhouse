@@ -711,6 +711,14 @@ export function ChromeSidebar() {
 
   const selectNeedsYou = useCallback((item: NeedsAttentionItem) => {
     const { agent, reason, requestId, chatRequestId, requestSource, unlinkedQueueSource, controllerHelper, runId } = item;
+    const openItsAgent = () => {
+      openAgent(agent);
+      reportChromeFeature(hostOf(agent.projectId) !== null ? 'needs_you_remote_select' : 'needs_you_select');
+    };
+    const openInDispatcher = (target: Parameters<typeof openDispatcher>[0], remote = false) => {
+      openDispatcher(target);
+      reportChromeFeature(remote ? 'needs_you_remote_select' : 'needs_you_select');
+    };
     // Route only the chosen dialog/card for this specific Needs you item (#5261).
     if (reason === 'grant_request') {
       const asking = grantRequestsByAgent(
@@ -718,30 +726,20 @@ export function ChromeSidebar() {
         (id) => visibleRequestAgentId(id, useDispatcherStore.getState().state),
       )[agent.id]?.[0];
       if (asking) useGrantRequestStore.getState().review(asking.agentId);
-      if (isDispatcherAgent(agent)) {
-        openDispatcher({ approvalsOnly: true });
-        reportChromeFeature('needs_you_select');
-        return;
-      }
-      const remote = hostOf(agent.projectId) !== null;
-      openAgent(agent);
-      reportChromeFeature(remote ? 'needs_you_remote_select' : 'needs_you_select');
+      if (isDispatcherAgent(agent)) openInDispatcher({ approvalsOnly: true });
+      else openItsAgent();
       return;
     }
     if (reason === 'dispose_request') {
-      const remote = hostOf(agent.projectId) !== null;
       useHelperDisposeRequestStore.getState().review(agent.id);
-      openAgent(agent);
-      reportChromeFeature(remote ? 'needs_you_remote_select' : 'needs_you_select');
+      openItsAgent();
       return;
     }
     if (reason === 'start_request') {
-      const remote = hostOf(agent.projectId) !== null;
-      openAgent(agent);
+      openItsAgent();
       if (Object.values(useHelperStartRequestStore.getState().requests).some((r) => r.orchestratorId === agent.id)) {
         useAgentDetailsStore.getState().reveal({ agentId: agent.id, card: 'helpers' });
       }
-      reportChromeFeature(remote ? 'needs_you_remote_select' : 'needs_you_select');
       return;
     }
     if ((reason === 'permission' || reason === 'question') && (requestId || chatRequestId)) {
@@ -755,25 +753,16 @@ export function ChromeSidebar() {
         unlinkedQueueSource,
       });
     }
-    if (controllerHelper || (agent.projectId === DISPATCHER_PROJECT_ID && dispatcherHelpers.some((h) => h.agentId === agent.id))) {
-      openDispatcher({ helper: agent.id });
-      reportChromeFeature('needs_you_select');
-      return;
-    }
-    if (isDispatcherAgent(agent)) {
-      openDispatcher({ approvalsOnly: true });
-      reportChromeFeature('needs_you_select');
-      return;
-    }
     const dispatcherHost = satellites.find((sat) => agent.projectId === `${satellitePrefix(sat.id)}${DISPATCHER_PROJECT_ID}`);
-    if (dispatcherHost) {
-      openDispatcher({ remoteMachine: dispatcherHost.fingerprint });
-      reportChromeFeature('needs_you_remote_select');
-      return;
+    if (controllerHelper || (agent.projectId === DISPATCHER_PROJECT_ID && dispatcherHelpers.some((h) => h.agentId === agent.id))) {
+      openInDispatcher({ helper: agent.id });
+    } else if (isDispatcherAgent(agent)) {
+      openInDispatcher({ approvalsOnly: true });
+    } else if (dispatcherHost) {
+      openInDispatcher({ remoteMachine: dispatcherHost.fingerprint }, true);
+    } else {
+      openItsAgent();
     }
-    const remote = hostOf(agent.projectId) !== null;
-    openAgent(agent);
-    reportChromeFeature(remote ? 'needs_you_remote_select' : 'needs_you_select');
   }, [openAgent, satellites, dispatcherHelpers]);
 
   const openDispatcherRow = useCallback(() => {
