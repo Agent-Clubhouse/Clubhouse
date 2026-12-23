@@ -86,8 +86,6 @@ import { answerWith, changing, ok, refuse as refuseSaying, whileAuthorized, type
 import { bodyFields, invalidBody, invalidId, invalidQuery, isSafeName, okUnlessCut, queryValues, roomIn } from './annex-parity-input';
 import type { ParityReply } from './annex-parity-routes';
 
-export type AppParityReply = ParityReply;
-
 function getDefaultDeps() {
   return {
     peekSettings: (filename: string) => peekStoredSettingsSync(filename, { maxBytes: 64 * 1024 }),
