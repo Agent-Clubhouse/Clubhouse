@@ -204,6 +204,16 @@ interface SessionConfigSide {
   raw: Buffer | string | null;
 }
 
+/**
+ * What a link's text holds as the config file `configPath`. Where links are
+ * checked out as text files, git stores a whole config file as a link, and one
+ * with generated entries is read as the file it is.
+ */
+function linkTextSide(configPath: string, text: string): SessionConfigSide {
+  const { kind } = filterSessionConfigSide(configPath, text);
+  return kind === 'omit' || kind === 'replace' ? { link: null, raw: text } : { link: text, raw: null };
+}
+
 /** The text of the link whose target is the blob `oid`. */
 async function readLinkBlob(gitCwd: string, oid: string, repoRel: string): Promise<string> {
   try {
@@ -223,7 +233,7 @@ async function readSessionConfigTreeSide(gitCwd: string, ref: string, repoRel: s
     if (!(err instanceof SessionConfigRefusalError) || err.reason !== 'session_config_unsupported_mode') throw err;
     const entry = parseTreeEntry((await git.text(['ls-tree', '-z', '-l', ref, '--', repoRel])).split('\0')[0]);
     if (entry?.mode !== '120000') throw err;
-    return { mode: entry.mode, oid: entry.oid, link: await readLinkBlob(gitCwd, entry.oid, repoRel), raw: null };
+    return { mode: entry.mode, oid: entry.oid, ...linkTextSide(repoRel, await readLinkBlob(gitCwd, entry.oid, repoRel)) };
   }
 }
 
@@ -275,11 +285,11 @@ async function readSessionConfigWorkingBlob(workRoot: string, repoRel: string): 
   return (await readSessionConfigDiskFile(workRoot, repoRel))?.raw ?? null;
 }
 
-/** The config file at `rel` in the index or the worktree. */
-async function readSessionConfigSide(topRoot: string, rel: string, from: 'index' | 'worktree'): Promise<SessionConfigSide> {
+/** The config file at `rel` in the index or the worktree. `configPath` is the name it had before a rename. */
+async function readSessionConfigSide(topRoot: string, rel: string, from: 'index' | 'worktree', configPath = rel): Promise<SessionConfigSide> {
   if (from === 'index') {
     const [entry] = await readSessionConfigIndexEntries(sessionGit(topRoot), rel);
-    if (entry?.stage === '0' && entry.mode === '120000') return { link: await readLinkBlob(topRoot, entry.oid, rel), raw: null };
+    if (entry?.stage === '0' && entry.mode === '120000') return linkTextSide(configPath, await readLinkBlob(topRoot, entry.oid, rel));
     return { link: null, raw: await readSessionConfigIndexBlob(topRoot, rel) };
   }
   try {
@@ -323,7 +333,7 @@ async function classifyStatusSessionConfigRow(
   if (origRel && isSessionConfigPath(origRel) && !isSessionConfigPath(rel)) {
     // Renamed out of a session config path: verify the destination carries no unclassifiable/session config.
     if (x !== ' ' && x !== '?') {
-      filterSessionConfigSideOrThrow(origRel, (await readSessionConfigSide(topRoot, rel, 'index')).raw, rel);
+      filterSessionConfigSideOrThrow(origRel, (await readSessionConfigSide(topRoot, rel, 'index', origRel)).raw, rel);
     }
     if (y !== ' ') {
       const work = isGoneFromWorktree(x, y) ? null : await readSessionConfigSide(topRoot, rel, 'worktree');
@@ -772,7 +782,7 @@ async function planSessionConfigStaging(topRoot: string, rows: StatusZEntry[], s
       continue;
     }
     const diff = reconcileSessionConfigSides(rel, head, { link: null, raw: own.raw });
-    if (diff.changed && diff.afterPresent) steps.push({ kind: 'content', path: rel, mode: head?.raw ? head.mode : '100644', content: diff.modified });
+    if (diff.changed && diff.afterPresent) steps.push({ kind: 'content', path: rel, mode: head?.mode === '100755' ? head.mode : '100644', content: diff.modified });
     else if (head && (!diff.changed || head.link !== null)) {
       if (x !== ' ') steps.push({ kind: 'head', path: rel, mode: head.mode, oid: head.oid });
     } else if (x !== '?') steps.push({ kind: 'remove', path: rel });
@@ -792,7 +802,7 @@ async function readOwnSessionConfig(
   fromIndex: boolean,
 ): Promise<{ kind: 'absent' | 'unchanged' | 'omit' | 'replace'; raw: SessionConfigSide['raw'] } | null> {
   try {
-    const { link, raw } = await readSessionConfigSide(topRoot, rel, fromIndex ? 'index' : 'worktree');
+    const { link, raw } = await readSessionConfigSide(topRoot, rel, fromIndex ? 'index' : 'worktree', configPath);
     // A link is staged as it is, like a file of the user's own.
     if (link !== null) return { kind: 'unchanged', raw };
     return { kind: filterSessionConfigSideOrThrow(configPath, raw, rel).kind, raw };

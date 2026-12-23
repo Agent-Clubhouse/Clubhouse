@@ -201,6 +201,29 @@ describe('Stage all in less usual repositories', () => {
     expect(git('ls-files', '.mcp.json')).toBe('');
   });
 
+  it('takes generated entries out of a config file git stored as a link', async () => {
+    linkAsText();
+    const link = git('ls-files', '--stage', '.mcp.json');
+    write('.mcp.json', ONLY_GENERATED); git('add', '.mcp.json');
+    expect(git('ls-files', '--stage', '.mcp.json')).toMatch(/^120000 /);
+    expect(await getFileDiff(repo, '.mcp.json', true)).toEqual({ original: 'shared.json', modified: '' });
+    expect(await stageAll(repo)).toMatchObject({ ok: true });
+    expect(git('ls-files', '--stage', '.mcp.json')).toBe(link);
+    write('.mcp.json', BOTH); git('add', '.mcp.json');
+    expect(git('ls-files', '--stage', '.mcp.json')).toMatch(/^120000 /);
+    expect(await stageAll(repo)).toMatchObject({ ok: true });
+    expect(git('ls-files', '--stage', '.mcp.json')).toMatch(/^100644 /);
+    expect(servers(':.mcp.json')).toEqual({ mine: MINE });
+  });
+
+  it('leaves generated entries out of the view of a commit that has them in a link', async () => {
+    linkAsText(); write('.mcp.json', BOTH); git('add', '.mcp.json'); git('commit', '-q', '-m', 'Both');
+    expect(git('ls-tree', 'HEAD', '.mcp.json')).toMatch(/^120000 /);
+    const diff = await getCommitFileDiff(repo, git('rev-parse', 'HEAD'), '.mcp.json');
+    expect(diff.original).toBe('shared.json');
+    expect(JSON.parse(diff.modified)).toEqual({ mcpServers: { mine: MINE } });
+  });
+
   it('passes over tracked config outside a sparse checkout, as git add -A does, and says so for one file', async () => {
     write('in/a.txt', 'a\n'); write('out/.mcp.json', ONLY_MINE); write('out/.github/mcp.json', ONLY_MINE); commit('Folders');
     git('sparse-checkout', 'set', '--cone', 'in');
