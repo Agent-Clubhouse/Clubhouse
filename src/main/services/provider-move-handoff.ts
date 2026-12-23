@@ -260,29 +260,16 @@ function parseVerifiedHandoff(raw: unknown, expectedAgentId: string): ProviderMo
   const helpers: MoveHandoffHelperEntry[] = [];
   for (const item of rec.helpers) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
-    const h = item as Record<string, unknown>;
-    if (!isBoundedString(h.helperId, 128)) return null;
-    if (!isBoundedString(h.name, 128)) return null;
-    if (!isBoundedString(h.project, 128)) return null;
-    if (!isBoundedString(h.status, 64)) return null;
-    if (!isNullableBoundedString(h.branch, 128)) return null;
-    if (!isNullableBoundedString(h.provider, 64)) return null;
-    if (!isNullableBoundedString(h.model, 128)) return null;
-    if (!isNonNegativeSafeInteger(h.dirty)) return null;
-    if (!isNonNegativeSafeInteger(h.ahead)) return null;
-    if (!isNonNegativeSafeInteger(h.behind)) return null;
-    helpers.push({
-      helperId: h.helperId,
-      name: h.name,
-      project: h.project,
-      status: h.status,
-      branch: h.branch,
-      provider: h.provider,
-      model: h.model,
-      dirty: h.dirty,
-      ahead: h.ahead,
-      behind: h.behind,
-    });
+    const { helperId, name, project, status, branch, provider, model, dirty, ahead, behind } = item as Record<string, unknown>;
+    if (!isBoundedString(helperId, 128)) return null;
+    if (!isBoundedString(name, 128)) return null;
+    if (!isBoundedString(project, 128)) return null;
+    if (!isBoundedString(status, 64)) return null;
+    if (!isNullableBoundedString(branch, 128)) return null;
+    if (!isNullableBoundedString(provider, 64)) return null;
+    if (!isNullableBoundedString(model, 128)) return null;
+    if (!isNonNegativeSafeInteger(dirty) || !isNonNegativeSafeInteger(ahead) || !isNonNegativeSafeInteger(behind)) return null;
+    helpers.push({ helperId, name, project, status, branch, provider, model, dirty, ahead, behind });
   }
 
   const body: ProviderMoveHandoffBody = {
