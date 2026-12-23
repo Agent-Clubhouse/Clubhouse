@@ -4109,31 +4109,25 @@ async function handleSpawnShellWs(ws: WebSocket, payload: Record<string, unknown
     sendPtyError(ws, op, 'invalid_session_id', {});
     return;
   }
+  const refuse = (message: string) => sendPtyError(ws, op, message, { sessionId });
+  const refuseIfRevoked = (): boolean => {
+    if (shellAuthorized()) return false;
+    refuse('authorization_revoked');
+    return true;
+  };
   // A shell can't take an id that is or could be an agent's, a Dispatcher's or a helper's, in any project:
   // it would answer for that id's terminal and receive what is sent to the agent (#5685). Checked
   // here, again before the claim, and inside the spawn.
   const namesAgentNow = () => trackedQuickAgents.has(sessionId) || !!activeDispatcher(sessionId)
     || controllerShellIdentity.shellIdNamesKnownAgent(sessionId);
-  if (namesAgentNow() || await controllerShellIdentity.shellIdMayNameAgent(sessionId)) {
-    sendPtyError(ws, op, 'session_in_use', { sessionId });
-    return;
-  }
+  if (namesAgentNow() || await controllerShellIdentity.shellIdMayNameAgent(sessionId)) { refuse('session_in_use'); return; }
   const projectId = payload.projectId;
   const agentId = typeof payload.agentId === 'string' && payload.agentId ? payload.agentId : undefined;
   const rawWorktreeId = payload.worktreeId;
   if (rawWorktreeId !== undefined) {
-    if (agentId !== undefined) {
-      sendPtyError(ws, op, 'git_target_conflict', { sessionId });
-      return;
-    }
-    if (!isValidRemoteWorktreeId(rawWorktreeId)) {
-      sendPtyError(ws, op, 'invalid_worktree_id', { sessionId });
-      return;
-    }
-    if (typeof projectId === 'string' && isDispatcherProjectId(projectId)) {
-      sendPtyError(ws, op, 'not_git_repo', { sessionId });
-      return;
-    }
+    if (agentId !== undefined) { refuse('git_target_conflict'); return; }
+    if (!isValidRemoteWorktreeId(rawWorktreeId)) { refuse('invalid_worktree_id'); return; }
+    if (typeof projectId === 'string' && isDispatcherProjectId(projectId)) { refuse('not_git_repo'); return; }
   }
   const worktreeId = typeof rawWorktreeId === 'string' ? rawWorktreeId : undefined;
   // A spawn is never a reattach (#3843): over its own device's detached shell it replaces it, as over its own
@@ -4144,91 +4138,49 @@ async function handleSpawnShellWs(ws: WebSocket, payload: Record<string, unknown
   if (device) shellTombstones.delete(tombstoneKey(device.fingerprint, sessionId));
   const owner = shellOwners.get(sessionId);
   // Spawning over a live session kills it, so only a controller's own shell may be replaced.
-  if (owner ? owner !== ws : ptyManager.isRunning(sessionId)) {
-    sendPtyError(ws, op, 'session_in_use', { sessionId });
-    return;
-  }
-  if (!owner && shellCountFor(ws) >= MAX_SHELLS_PER_CONNECTION) {
-    sendPtyError(ws, op, 'too_many_shells', { sessionId });
-    return;
-  }
+  if (owner ? owner !== ws : ptyManager.isRunning(sessionId)) { refuse('session_in_use'); return; }
+  if (!owner && shellCountFor(ws) >= MAX_SHELLS_PER_CONNECTION) { refuse('too_many_shells'); return; }
   // The Dispatcher's folder too while it is on (#2533): a shell there, as for any agent's folder.
   const project = dispatcherShellProject(projectId) ?? (typeof projectId === 'string' ? await findProjectById(projectId) : undefined);
-  if (!shellAuthorized()) {
-    sendPtyError(ws, op, 'authorization_revoked', { sessionId });
-    return;
-  }
-  if (!project) {
-    sendPtyError(ws, op, 'project_not_found', { sessionId });
-    return;
-  }
+  if (refuseIfRevoked()) return;
+  if (!project) { refuse('project_not_found'); return; }
   let cwd: string | null;
   if (worktreeId) {
     try {
       cwd = await resolveConfinedWorktreeById(project.path, worktreeId, { carryPrefix: true, requireExistingPrefix: true });
     } catch (err) {
-      if (!shellAuthorized()) {
-        sendPtyError(ws, op, 'authorization_revoked', { sessionId });
-        return;
-      }
-      if (err instanceof GitTargetError) {
-        sendPtyError(ws, op, err.message, { sessionId });
-        return;
-      }
+      if (refuseIfRevoked()) return;
+      if (err instanceof GitTargetError) { refuse(err.message); return; }
       appLog('core:annex', 'warn', 'Remote worktree shell resolution failed', { meta: boundedErrorMeta(err) });
-      sendPtyError(ws, op, 'git_worktree_unavailable', { sessionId });
+      refuse('git_worktree_unavailable');
       return;
     }
-    if (!shellAuthorized()) {
-      sendPtyError(ws, op, 'authorization_revoked', { sessionId });
-      return;
-    }
+    if (refuseIfRevoked()) return;
     if (typeof projectId === 'string') {
       const currentProject = await findProjectById(projectId);
-      if (!shellAuthorized()) {
-        sendPtyError(ws, op, 'authorization_revoked', { sessionId });
-        return;
-      }
-      if (!currentProject || currentProject.path !== project.path) {
-        sendPtyError(ws, op, 'git_target_changed', { sessionId });
-        return;
-      }
+      if (refuseIfRevoked()) return;
+      if (!currentProject || currentProject.path !== project.path) { refuse('git_target_changed'); return; }
     }
   } else {
     cwd = await resolveShellCwd(project, agentId);
     if (!cwd) {
-      if (!shellAuthorized()) {
-        sendPtyError(ws, op, 'authorization_revoked', { sessionId });
-        return;
-      }
-      sendPtyError(ws, op, 'agent_not_found', { sessionId });
+      if (refuseIfRevoked()) return;
+      refuse('agent_not_found');
       return;
     }
   }
   // An agent may have taken the id meanwhile, or its inventory stopped being readable.
   const agentIdTaken = namesAgentNow() || await controllerShellIdentity.shellIdMayNameAgent(sessionId);
   // The checks above awaited: the controller may have lost its access meanwhile (#3613).
-  if (!shellAuthorized()) {
-    sendPtyError(ws, op, 'authorization_revoked', { sessionId });
-    return;
-  }
-  if (agentIdTaken) {
-    sendPtyError(ws, op, 'session_in_use', { sessionId });
-    return;
-  }
+  if (refuseIfRevoked()) return;
+  if (agentIdTaken) { refuse('session_in_use'); return; }
   // ...and a second spawn for the same id may have taken it,
   const current = shellOwners.get(sessionId);
   // Only this controller's own shell may be running under the id now; anything that starts later isn't its to replace.
   const wasRunning = ptyManager.isRunning(sessionId);
-  if (current ? current !== ws : wasRunning) {
-    sendPtyError(ws, op, 'session_in_use', { sessionId });
-    return;
-  }
+  if (current ? current !== ws : wasRunning) { refuse('session_in_use'); return; }
   // ...or others for other ids may have used up its shells: counted again now, just before it's owned.
-  if (!current && shellCountFor(ws) >= MAX_SHELLS_PER_CONNECTION) {
-    sendPtyError(ws, op, 'too_many_shells', { sessionId });
-    return;
-  }
+  if (!current && shellCountFor(ws) >= MAX_SHELLS_PER_CONNECTION) { refuse('too_many_shells'); return; }
   // Owned before it starts, so its first output already goes to this controller only.
   shellOwners.set(sessionId, ws);
   const reservation = {};
@@ -4257,7 +4209,7 @@ async function handleSpawnShellWs(ws: WebSocket, payload: Record<string, unknown
     if (shellOwners.get(sessionId) === ws && shellReservations.get(sessionId) === reservation && !ptyManager.isRunning(sessionId)) {
       releaseShell(sessionId);
     }
-    sendPtyError(ws, op, err instanceof Error ? err.message : 'spawn_failed', { sessionId });
+    refuse(err instanceof Error ? err.message : 'spawn_failed');
     return;
   }
   if (ws.readyState !== WebSocket.OPEN) {
