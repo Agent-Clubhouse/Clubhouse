@@ -65,9 +65,11 @@ vi.mock('./log-service', () => ({
 
 const mockCreatePermission = vi.fn();
 const mockCancelPermission = vi.fn();
+const mockPending = vi.fn((): unknown[] => []);
 vi.mock('./annex-permission-queue', () => ({
   createPermission: (...args: unknown[]) => mockCreatePermission(...args),
   cancelPermission: (...args: unknown[]) => mockCancelPermission(...args),
+  listPendingForAgent: () => mockPending(),
   PERMISSION_QUEUE_TIMEOUT_MS: 110_000,
 }));
 
@@ -165,6 +167,7 @@ describe('hook-server', () => {
   afterEach(() => {
     stop();
     terminalPromptState.clear('agent-1');
+    forgetHookTurn('agent-1');
     realRegistry.untrack('agent-1');
     realRegistry.untrack('agent-2');
   });
@@ -1079,6 +1082,38 @@ describe('hook-server', () => {
       }
     });
 
+    it('withdraws a request whose hook connection the CLI closed, and waits for its screen', async () => {
+      let settle!: (result: string) => void;
+      mockCreatePermission.mockReturnValue({ requestId: 'req-closed', decision: new Promise<string>((resolve) => { settle = resolve; }) });
+      mockCancelPermission.mockReset();
+      mockCancelPermission.mockImplementation(() => { settle('timeout'); return true; });
+      mockResolveOrchestrator.mockResolvedValue({
+        parseHookEvent: vi.fn(() => ({ kind: 'permission_request', toolName: 'Bash' })), toolVerb: vi.fn(),
+      });
+      const req = http.request({ hostname: '127.0.0.1', port, path: '/hook/agent-1', method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Clubhouse-Nonce': VALID_NONCE } });
+      req.on('error', () => { /* closed below */ });
+      req.end(JSON.stringify({ hook_event_name: 'PermissionRequest' }));
+      try {
+        await vi.waitFor(() => expect(mockCreatePermission).toHaveBeenCalled());
+        expect(mockCancelPermission).not.toHaveBeenCalled();
+        req.destroy();
+        await vi.waitFor(() => expect(mockCancelPermission).toHaveBeenCalledWith('req-closed', 'hook_closed', 'agent-1'));
+        // The prompt itself may still be open.
+        await vi.waitFor(() => expect(terminalPromptState.isWaiting('agent-1')).toBe(true));
+      } finally { terminalPromptState.clear('agent-1'); }
+    });
+
+    it('does not withdraw a request that was answered', async () => {
+      mockCancelPermission.mockReset();
+      mockCreatePermission.mockReturnValue({ requestId: 'req-done', decision: Promise.resolve('allow') });
+      mockResolveOrchestrator.mockResolvedValue({
+        parseHookEvent: vi.fn(() => ({ kind: 'permission_request', toolName: 'Bash' })), toolVerb: vi.fn(),
+      });
+      await postToServerWithBody(port, '/hook/agent-1', { hook_event_name: 'PermissionRequest' }, { 'X-Clubhouse-Nonce': VALID_NONCE, Connection: 'close' });
+      expect(mockCancelPermission).not.toHaveBeenCalled();
+      expect(terminalPromptState.isWaiting('agent-1')).toBe(false);
+    });
+
     describe('when the turn that asked is over before the request is answered', () => {
       const asked = 1_000_000;
       let now = asked;
@@ -1121,9 +1156,20 @@ describe('hook-server', () => {
         settle('allow');
         expect(JSON.parse((await request).body).hookSpecificOutput.permissionDecision).toBe('allow');
       });
+
+      it('records a subagent\'s wait at its deadline, although the agent\'s turn is over', async () => {
+        const request = post({ hook_event_name: 'PermissionRequest', agent_id: 'sub-1' });
+        await vi.waitFor(() => expect(mockCreatePermission).toHaveBeenCalled());
+        now += 5_000;
+        await post({ hook_event_name: 'Stop' });
+        now = asked + 110_000;
+        settle('timeout');
+        await request;
+        expect(terminalPromptState.isWaiting('agent-1')).toBe(true);
+      });
     });
 
-    it('keeps an open prompt while a subagent uses its tools, and ends it at the agent\'s next tool', async () => {
+    it('keeps an open prompt while the agent or a subagent uses other tools, until it leaves the screen', async () => {
       realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty', nonce: VALID_NONCE });
       mockResolveOrchestrator.mockResolvedValue({
         parseHookEvent: vi.fn((raw: { tool_name: string }) => ({ kind: 'pre_tool', toolName: raw.tool_name })), toolVerb: vi.fn(),
@@ -1135,7 +1181,8 @@ describe('hook-server', () => {
         await tool({ tool_name: 'Bash', tool_use_id: 'b1', agent_id: 'sub-1' });
         expect(terminalPromptState.get('agent-1')).toBeDefined();
         await tool({ tool_name: 'Bash', tool_use_id: 'b2' });
-        expect(terminalPromptState.isWaiting('agent-1')).toBe(false);
+        expect(terminalPromptState.get('agent-1')).toBeDefined();
+        expect(isHookWaiting('agent-1')).toBe(true);
       } finally { realRegistry.untrack('agent-1'); }
     });
 

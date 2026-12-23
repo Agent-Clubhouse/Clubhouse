@@ -6,6 +6,8 @@ import {
   HOOK_TURN_STALE_MS,
   hookTurnState,
   hookWaitsElsewhere,
+  hookWaitsOnSubagent,
+  endOwnQuestions,
   isHookAsking,
   isHookWaiting,
   clearHookWait,
@@ -411,6 +413,45 @@ describe('whether a terminal agent still waits on you (#5482)', () => {
     publishFromHookEvent('a1', { kind: 'post_tool', toolName: 'AskUserQuestion', toolUseId: 'q1' });
     expect(isHookWaiting('a1')).toBe(false);
     expect(hookWaitsElsewhere('a1', 's1')).toBe(false);
+  });
+
+  it('keeps a subagent\'s request through the end of the agent\'s turn and a new prompt, until its own hooks end it', () => {
+    asks();
+    publishFromHookEvent('a1', { kind: 'permission_request', toolName: 'Bash', subagentId: 's1' });
+    publishFromHookEvent('a1', { kind: 'stop', rawName: 'Stop' });
+    publishFromHookEvent('a1', { kind: 'notification', rawName: 'UserPromptSubmit' });
+    expect(hookWaitsOnSubagent('a1')).toBe(true);
+    expect(hookWaitsElsewhere('a1')).toBe(true);
+    publishFromHookEvent('a1', { kind: 'stop', rawName: 'SubagentStop', subagentId: 's1' });
+    expect(isHookWaiting('a1')).toBe(false);
+  });
+
+  it('waits at a subagent\'s deadline although the agent\'s turn ended meanwhile', () => {
+    publishFromHookEvent('a1', { kind: 'stop', rawName: 'Stop' }, 20);
+    holdHookWait('a1', 10, { toolName: 'Bash' });
+    expect(isHookWaiting('a1')).toBe(false);
+    holdHookWait('a1', 10, { toolName: 'Bash', subagentId: 's1' });
+    expect(isHookWaiting('a1')).toBe(true);
+  });
+
+  it('keeps waiting when a tool starts beside an open prompt', () => {
+    asks();
+    publishFromHookEvent('a1', { kind: 'pre_tool', toolName: 'Read', promptOpen: true });
+    expect(isHookWaiting('a1')).toBe(true);
+    publishFromHookEvent('a1', { kind: 'pre_tool', toolName: 'Read' });
+    expect(isHookWaiting('a1')).toBe(false);
+  });
+
+  it('ends only the agent\'s own questions when their picker was closed', () => {
+    asks();
+    expect(endOwnQuestions('a1')).toBe(false);
+    publishFromHookEvent('a1', { kind: 'pre_tool', toolName: 'AskUserQuestion', promptOpen: true });
+    publishFromHookEvent('a1', { kind: 'pre_tool', toolName: 'AskUserQuestion', subagentId: 's1' });
+    expect(endOwnQuestions('a1')).toBe(true);
+    expect(isHookAsking('a1')).toBe(true);
+    publishFromHookEvent('a1', { kind: 'post_tool', toolName: 'AskUserQuestion', subagentId: 's1' });
+    expect(isHookAsking('a1')).toBe(false);
+    expect(isHookWaiting('a1')).toBe(true);
   });
 
   it('does not take a permission request for a question', () => {

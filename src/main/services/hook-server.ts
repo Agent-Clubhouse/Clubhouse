@@ -18,6 +18,7 @@ import { clearHookWait, holdHookWait, hookMovedOnSince, hookWaitsElsewhere, onHo
 import { noteAgentToolCall } from './git-command-log';
 import { installationDelivery } from './mcp-installations/launch-plan';
 import * as permissionQueue from './annex-permission-queue';
+import { waitsForAnswer } from './agent-runtime/terminal-input-guard';
 import { recordHookEvent, recordPermission } from '../telemetry/agent-signals';
 import { noteHookSessionId } from './hook-session-ids';
 
@@ -249,6 +250,16 @@ function handlePermissionRequest(
     if (changedId === agentId && hookMovedOnSince(agentId, startedAt)) permissionQueue.cancelPermission(requestId, 'turn_moved_on', agentId);
   });
 
+  // The CLI stopped waiting for the hook, so an answer from here would reach nobody. Its own prompt may still be open.
+  let hookClosed = false;
+  const onClose = () => {
+    if (res.writableEnded) return;
+    hookClosed = true;
+    permissionQueue.cancelPermission(requestId, 'hook_closed', agentId);
+  };
+  if (res.destroyed) onClose();
+  else res.once('close', onClose);
+
   decision.then((result) => {
     stopFollowing?.();
     const permissionDecision = result === 'timeout' ? 'ask' : result;
@@ -263,15 +274,16 @@ function handlePermissionRequest(
       hookSpecificOutput: { permissionDecision },
     });
     const elapsedMs = Date.now() - startedAt;
-    // A true deadline hands the question to the CLI's own prompt; withdrawal, agent stop or the turn moving on does not.
-    const handedToCli = result === 'timeout' && elapsedMs >= permissionQueue.PERMISSION_QUEUE_TIMEOUT_MS
+    // A true deadline, or the CLI closing the hook, leaves the question to the CLI's own prompt until its screen
+    // shows otherwise. Withdrawal, agent stop or the turn moving on does not.
+    const handedToCli = result === 'timeout' && (hookClosed || elapsedMs >= permissionQueue.PERMISSION_QUEUE_TIMEOUT_MS)
       && registration?.runtime === 'pty' && agentRegistry.get(agentId) === registration
-      && !hookMovedOnSince(agentId, startedAt);
+      && (!!subagentId || !hookMovedOnSince(agentId, startedAt));
     // On 'ask' the CLI puts the question to the person itself, so the wait goes on. A handoff
     // restores it, in case another request was answered from Clubhouse meanwhile.
     if (permissionDecision !== 'ask') clearHookWait(agentId, tool);
     else if (handedToCli) holdHookWait(agentId, startedAt, tool);
-    try {
+    if (!hookClosed) try {
       res.writeHead(200, {
         'Content-Type': 'application/json',
         'Content-Length': Buffer.byteLength(responseBody),
@@ -431,14 +443,17 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
     // Claude names the subagent whose tool it is. A prompt that waits for another one stays open.
     const subagentId = typeof raw?.agent_id === 'string' ? raw.agent_id : undefined;
     const toolUseId = typeof raw?.tool_use_id === 'string' ? raw.tool_use_id : undefined;
-    if ((normalized.kind === 'pre_tool' || normalized.kind === 'permission_request') && !hookWaitsElsewhere(agentId, subagentId)) {
+    // Tools run side by side too, so where the screen is read, only the screen says that a prompt is gone.
+    if ((normalized.kind === 'pre_tool' || normalized.kind === 'permission_request')
+      && !terminalPromptState.watches(agentId, provider.id) && !hookWaitsElsewhere(agentId, subagentId)) {
       terminalPromptState.clear(agentId);
     }
+    const promptOpen = waitsForAnswer(agentId);
     const terminalPrompt = terminalPromptState.get(agentId)?.terminalPrompt;
     const hookEvent = { ...buildHookEvent(provider, normalized), ...(terminalPrompt && { terminalPrompt }) };
     broadcastToAllWindows(IPC.AGENT.HOOK_EVENT, agentId, hookEvent);
     annexEventBus.emitHookEvent(agentId, hookEvent as any);
-    publishFromHookEvent(agentId, { ...normalized, subagentId, toolUseId, rawName: typeof raw?.hook_event_name === 'string' ? raw.hook_event_name : undefined });
+    publishFromHookEvent(agentId, { ...normalized, subagentId, toolUseId, promptOpen, rawName: typeof raw?.hook_event_name === 'string' ? raw.hook_event_name : undefined });
     terminalPromptState.noteAnswered(agentId);
     // A shell git command, for the git watcher's attribution (#2955). The
     // hook payload's top-level cwd is where the shell ran (Claude sends it).

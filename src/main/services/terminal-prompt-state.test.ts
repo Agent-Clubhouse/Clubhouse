@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import fixtures from './__fixtures__/terminal-prompts/screens.json';
 import { publishFromHookEvent, resetAppEventBus, onAppEvent } from './app-event-bus';
-import { IDLE_SETTLE_MS, recognizeTerminalPrompt, TerminalPromptState } from './terminal-prompt-state';
+import { IDLE_SETTLE_MS, recognizeInputLine, recognizeTerminalPrompt, TerminalPromptState } from './terminal-prompt-state';
 
 afterEach(() => { vi.useRealTimers(); resetAppEventBus(); });
 
@@ -118,6 +118,56 @@ describe('text typed to an agent, and what agents say', () => {
   });
 });
 
+const box = (typed = '', hint = '  ? for shortcuts') => `${RULE}\n❯ ${typed}\n${RULE}\n${hint}`;
+
+describe('menus known by their form', () => {
+  it.each([
+    ['claude-code', 'a new MCP server', 'New MCP server found: docs\n\n❯ 1. Use this MCP server\n  2. Continue without it\n\nEnter to confirm · Esc to cancel'],
+    ['claude-code', 'a custom API key', 'Do you want to use this API key?\n\n  1. Yes\n❯ 2. No (recommended)\n\nEnter to confirm · Esc to cancel'],
+    ['claude-code', 'its full-access mode', 'WARNING\n\n❯ 1. No, exit\n  2. Yes, I accept\n\nEnter to confirm · Esc to cancel'],
+    ['claude-code', 'its model picker', ' Select model\n ❯ 1. Default\n   2. Other\n\n Enter to confirm · Esc to exit'],
+    ['claude-code', 'a picker with a rule above the choice', `Which?\n  1. Red\n  2. Blue\n${RULE}\n❯ 3. Chat about this\n\nEnter to select · Esc to cancel`],
+    ['codex-cli', 'a menu without Yes and No', 'Select a mode\n› 1. Read only\n  2. Workspace write\n\n  Press enter to confirm or esc to go back'],
+    ['copilot-cli', 'options without numbers', 'Allow this tool?\n❯ Yes\n  No\n\n↑↓ to navigate · Enter to select'],
+  ])('%s waits on %s (UNVERIFIED wording, from memory)', (provider, _what, screen) => {
+    expect(recognizeTerminalPrompt(provider, screen)).toBeDefined();
+    for (const typed of ECHOES[provider](screen)) expect(recognizeTerminalPrompt(provider, typed)).toBeUndefined();
+  });
+
+  it.each([
+    ['numbers, one marked', 'Which?\n  1. Red\n❯ 2. Blue\n  3. Green'],
+    ['checkboxes, one marked', 'Which?\n❯ ☐ Red\n  ☑ Blue'],
+    ['a key hint, the mark shown by color alone', 'Which?\n  1. Red\n  2. Blue\n\nEnter to confirm'],
+  ])('is a prompt with %s', (_form, screen) => {
+    expect(recognizeTerminalPrompt('claude-code', screen)).toMatchObject({ kind: 'confirmation' });
+  });
+
+  it('reads a very narrow permission prompt whose last option and hint wrap', () => {
+    const screen = 'Do you want\nto proceed?\n❯ 1. Yes\n  2. No, and\n     tell Claude\n     what to do\n     differently\n     (esc)\n\nEsc to\ncancel ·\nTab to\namend';
+    expect(recognizeTerminalPrompt('claude-code', screen)).toMatchObject({ kind: 'permission' });
+  });
+
+  it.each([
+    ['claude-code', 'slash commands', box('/mo', '  /model   Set the model\n  /mobile  Show a code')],
+    ['claude-code', 'a file list', box('see @src/ma', '  + src/main.ts\n  + src/map.ts')],
+    ['claude-code', 'a history search', box('npm test', '  search prompts: npm')],
+    ['codex-cli', 'slash commands', '› /mo\n\n  /model   choose a model\n  /mention mention a file'],
+    ['codex-cli', 'a numbered draft', '• Done.\n\n› 1. fix a\n  2. fix b\n\n  ? for shortcuts'],
+    ['codex-cli', 'a message with a numbered list', '• Done.\n\n› Please do:\n  1. a\n  2. b'],
+  ])('%s: %s is no prompt', (provider, _what, screen) => {
+    expect(recognizeTerminalPrompt(provider, screen)).toBeUndefined();
+  });
+
+  it('tells an empty input line from a typed one, and from one beside a possible prompt', () => {
+    expect(recognizeInputLine('claude-code', `Done.\n\n${box()}`)).toBe('free');
+    expect(recognizeInputLine('claude-code', box('half a mess'))).toBe('typed');
+    expect(recognizeInputLine('claude-code', `Do you want to proceed?\n❯ 1. Yes\n  2. No\n${box()}`)).toBe('beside');
+    expect(recognizeInputLine('claude-code', `Continue? [y/n]\n${box()}`)).toBe('beside');
+    expect(recognizeInputLine('claude-code', 'Do you want to proceed?\n❯ 1. Yes\n  2. No')).toBeUndefined();
+    expect(recognizeInputLine('claude-code', 'Working')).toBeUndefined();
+  });
+});
+
 describe('when a wait is over', () => {
   const CLAUDE = 'claude-code';
   const PROMPT = 'Bash command\n  npm test\nDo you want to proceed?\n❯ 1. Yes\n  2. No';
@@ -157,11 +207,108 @@ describe('when a wait is over', () => {
   it('keeps a request handed to the CLI until its prompt was seen to go', () => {
     const { state, see } = start();
     state.hookTimedOut('a');
-    see(EMPTY);
+    see('Asking');
     vi.advanceTimersByTime(60_000);
     expect(state.isWaiting('a')).toBe(true);
     see(PROMPT);
     see(EMPTY);
+    vi.advanceTimersByTime(IDLE_SETTLE_MS);
+    expect(state.isWaiting('a')).toBe(false);
+  });
+
+  it.each([['drawn after', false], ['already there', true]])('ends a request handed to the CLI once the empty input line stays, %s', (_name, before) => {
+    const { state, see } = start();
+    if (before) see(box());
+    state.hookTimedOut('a');
+    if (!before) see(box());
+    vi.advanceTimersByTime(IDLE_SETTLE_MS - 1);
+    expect(state.isWaiting('a')).toBe(true);
+    vi.advanceTimersByTime(1);
+    expect(state.isWaiting('a')).toBe(false);
+  });
+
+  it.each([
+    ['a prompt with it', `Do you want to proceed?\n❯ 1. Yes\n  2. No\n${box()}`],
+    ['a line that asks', `Continue? [y/n]\n${box()}`],
+    ['text typed in it', box('half a mess')],
+    ['no input line at all', 'A prompt in words we do not know'],
+  ])('keeps a request handed to the CLI while the screen shows %s', (_name, screen) => {
+    const { state, see } = start();
+    see(box());
+    state.hookTimedOut('a');
+    see(screen);
+    vi.advanceTimersByTime(60_000);
+    expect(state.isWaiting('a')).toBe(true);
+  });
+
+  it('keeps a prompt it saw when the input line is drawn under it', () => {
+    const { state, see } = start();
+    see(PROMPT);
+    see(`${PROMPT}\n${box()}`);
+    vi.advanceTimersByTime(60_000);
+    expect(state.isWaiting('a')).toBe(true);
+  });
+
+  const PICKER = 'Which?\n❯ 1. Red\n  2. Blue\n\nEnter to select · Esc to cancel';
+  const ask = (subagentId?: string) => publishFromHookEvent('a', { kind: 'pre_tool', toolName: 'AskUserQuestion', subagentId });
+
+  it('ends the agent\'s question when its picker was closed, and tells so', async () => {
+    const { state, see } = start();
+    const over: string[] = [];
+    state.onAnswered((id) => over.push(id));
+    ask();
+    see(box());
+    await vi.advanceTimersByTimeAsync(60_000);
+    // Not before the picker was drawn.
+    expect(state.isWaiting('a')).toBe(true);
+    see(PICKER);
+    see('');
+    await vi.advanceTimersByTimeAsync(60_000);
+    // Gone, but nothing shows that the CLI takes input again.
+    expect(state.isWaiting('a')).toBe(true);
+    see(box());
+    await vi.advanceTimersByTimeAsync(IDLE_SETTLE_MS - 1);
+    expect(state.isWaiting('a')).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(state.isWaiting('a')).toBe(false);
+    expect(over).toEqual(['a']);
+  });
+
+  it('does not end a subagent\'s question, or a later one not drawn yet, that way', () => {
+    const { state, see } = start();
+    ask('sub-1');
+    see(PICKER);
+    see(box());
+    vi.advanceTimersByTime(60_000);
+    expect(state.isWaiting('a')).toBe(true);
+    publishFromHookEvent('a', { kind: 'post_tool', toolName: 'AskUserQuestion', subagentId: 'sub-1' });
+    ask();
+    see(box());
+    vi.advanceTimersByTime(60_000);
+    expect(state.isWaiting('a')).toBe(true);
+  });
+
+  it.each([['recognized', PROMPT], ['not recognized', 'A prompt in words we do not know']])('keeps a subagent\'s prompt when the agent\'s own turn ends: %s', (_name, screen) => {
+    const { state, see } = start();
+    publishFromHookEvent('a', { kind: 'permission_request', toolName: 'Bash', subagentId: 'sub-1' });
+    state.hookTimedOut('a');
+    see(screen);
+    publishFromHookEvent('a', { kind: 'stop', rawName: 'Stop' });
+    see(screen);
+    vi.advanceTimersByTime(60_000);
+    see(screen);
+    expect(state.isWaiting('a')).toBe(true);
+    see(box());
+    vi.advanceTimersByTime(IDLE_SETTLE_MS);
+    expect(state.isWaiting('a')).toBe(false);
+  });
+
+  it('keeps a prompt on the screen when a message queued earlier starts a turn', () => {
+    const { state, see } = start();
+    see(PROMPT);
+    publishFromHookEvent('a', { kind: 'notification', rawName: 'UserPromptSubmit' });
+    expect(state.isWaiting('a')).toBe(true);
+    see(box());
     vi.advanceTimersByTime(IDLE_SETTLE_MS);
     expect(state.isWaiting('a')).toBe(false);
   });
