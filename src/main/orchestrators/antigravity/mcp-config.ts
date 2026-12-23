@@ -59,10 +59,6 @@ const isManagedSlot = (slot: string): boolean => slot !== BRIDGE_SLOT && (JSON.p
 const bridgeValueText = (bridgeScriptPath: string = getBridgeScriptPath()): string =>
   `{"command": "node", "args": [${JSON.stringify(bridgeScriptPath)}]}`;
 
-export function bridgeMemberText(bridgeScriptPath?: string): string {
-  return memberLine(CLUBHOUSE_MCP_SERVER_NAME, bridgeValueText(bridgeScriptPath));
-}
-
 /** A managed server line, in the one form Clubhouse writes. */
 export function managedMemberText(name: string, def: McpServerDef): string {
   return memberLine(name, JSON.stringify(def));
