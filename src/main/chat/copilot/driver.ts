@@ -162,6 +162,10 @@ const LEVEL_NAMES: Partial<Record<PermissionLevel, string>> = { plan: 'Plan', as
 
 const ignore = (): void => undefined;
 
+/** `work`, or an rpc_timeout naming `what` when it takes longer than `ms`. */
+function within<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
+  return withTimeout(work, ms, () => new CopilotLaunchError(`${what} did not finish within ${ms}ms`, 'rpc_timeout'));
+}
 
 /** Rejects when the CLI exits, so a request on a dead connection can't wait out its timeout. */
 function untilExit(server: CopilotServer): Promise<never> {
@@ -503,26 +507,18 @@ export class CopilotSdkChatSession implements ChatDriverSession {
     // tool list now, and fit it, before the start returns.
     if (this.opts.loadAllTools) {
       const sdk = this.sdk;
-      await withTimeout(Promise.resolve().then(() => sdk.rpc.tools.initializeAndValidate()), TOOL_FIT_TIMEOUT_MS, () => new CopilotLaunchError(`Initializing tools did not finish within ${TOOL_FIT_TIMEOUT_MS}ms`, 'rpc_timeout')).catch(() => {
+      await within(Promise.resolve().then(() => sdk.rpc.tools.initializeAndValidate()), TOOL_FIT_TIMEOUT_MS, 'Initializing tools').catch(() => {
         // telemetry-exempt: the fit below and after each turn retries once tools exist.
       });
-      await this.toolsFitted();
+      await this.fitSettled(this.fitToolCeiling());
     }
   }
 
-  /** Fits now and waits, bounded: a start never waits on a stuck runtime. */
-  private async toolsFitted(): Promise<void> {
+  /** Waits for a fit, bounded: neither a start nor a message waits on a stuck runtime. */
+  private async fitSettled(fit: Promise<void>): Promise<void> {
     if (!this.opts.loadAllTools) return;
-    await withTimeout(this.fitToolCeiling(), TOOL_FIT_TIMEOUT_MS, () => new CopilotLaunchError(`Fitting tools did not finish within ${TOOL_FIT_TIMEOUT_MS}ms`, 'rpc_timeout')).catch(() => {
-      // telemetry-exempt: the next turn fits again.
-    });
-  }
-
-  /** Waits, bounded, for a fit already under way, so a new turn starts on the fitted list. */
-  private async fitSettled(): Promise<void> {
-    if (!this.opts.loadAllTools) return;
-    await withTimeout(this.ceilingWork, TOOL_FIT_TIMEOUT_MS, () => new CopilotLaunchError(`Fitting tools did not finish within ${TOOL_FIT_TIMEOUT_MS}ms`, 'rpc_timeout')).catch(() => {
-      // telemetry-exempt: the message goes ahead; the next turn fits again.
+    await within(fit, TOOL_FIT_TIMEOUT_MS, 'Fitting tools').catch(() => {
+      // telemetry-exempt: the start or the message goes ahead; the next turn fits again.
     });
   }
 
@@ -530,7 +526,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
   private async loadCommands(): Promise<void> {
     let listed: SlashCommandInfo[];
     try {
-      ({ commands: listed } = await withTimeout(this.requireSession().rpc.commands.list(), COMMAND_LIST_TIMEOUT_MS, () => new CopilotLaunchError(`Listing commands did not finish within ${COMMAND_LIST_TIMEOUT_MS}ms`, 'rpc_timeout')));
+      ({ commands: listed } = await within(this.requireSession().rpc.commands.list(), COMMAND_LIST_TIMEOUT_MS, 'Listing commands'));
     } catch (err) {
       tel.exception(Object.assign(new Error('copilot_commands_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
       this.log('warn', 'Could not list Copilot commands', { error: err instanceof Error ? err.message : String(err) });
@@ -640,7 +636,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
   /** The model menu. It needs a real login, so it's best-effort and never holds a start up. */
   private async loadModels(): Promise<void> {
     try {
-      this.models = await withTimeout(this.client.listModels(), MODEL_LIST_TIMEOUT_MS, () => new CopilotLaunchError(`Listing models did not finish within ${MODEL_LIST_TIMEOUT_MS}ms`, 'rpc_timeout'));
+      this.models = await within(this.client.listModels(), MODEL_LIST_TIMEOUT_MS, 'Listing models');
     } catch (err) {
       tel.exception(Object.assign(new Error('copilot_models_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
       this.log('info', 'Could not list Copilot models', { error: err instanceof Error ? err.message : String(err) });
@@ -705,7 +701,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
     }
     const attachments = images.length ? { attachments: images } : {};
     // A turn about to start waits for a fit under way, ahead of the input fence below.
-    if (!this.turnRunning) await this.fitSettled();
+    if (!this.turnRunning) await this.fitSettled(this.ceilingWork);
     try { beforeInput?.(); } catch (err) { throw toPreWriteError(err, 'before_input_refused', attemptId); }
     if (this.isClosed()) {
       throw refusedBeforeWrite('The Copilot session is closed', 'session_not_open', attemptId);
@@ -891,7 +887,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
       this.closing = true;
       this.settlePending('agent');
       this.quietFailedWrites();
-      const grace = (work: Promise<unknown>) => withTimeout(work, CLOSE_GRACE_MS, () => new CopilotLaunchError(`Copilot close did not finish within ${CLOSE_GRACE_MS}ms`, 'rpc_timeout')).catch(() => this.log('warn', 'Copilot did not close cleanly'));
+      const grace = (work: Promise<unknown>) => within(work, CLOSE_GRACE_MS, 'Copilot close').catch(() => this.log('warn', 'Copilot did not close cleanly'));
       if (this.sdk) await grace(this.sdk.disconnect());
       await grace(this.client.stop());
       await this.server.kill();
@@ -1443,7 +1439,7 @@ export class CopilotSdkChatDriver implements ChatDriver {
         return { status, auth };
       })();
       const remaining = Math.max(1, timeoutMs - (Date.now() - startedAt));
-      const { status, auth } = await withTimeout(Promise.race([handshake, untilExit(running)]), remaining, () => new CopilotLaunchError(`Copilot handshake did not finish within ${remaining}ms`, 'rpc_timeout'));
+      const { status, auth } = await within(Promise.race([handshake, untilExit(running)]), remaining, 'Copilot handshake');
       // A provider stands in for a login only because start() hands it to the session.
       const ownProvider = !!copilotProviderFromEnv(copilotChildEnv(env));
       const needsLogin = !auth.isAuthenticated && !ownProvider;
@@ -1491,7 +1487,7 @@ export class CopilotSdkChatDriver implements ChatDriver {
         await session.open(status.version);
         return session;
       })();
-      const session = await withTimeout(Promise.race([opening, untilExit(server)]), START_TIMEOUT_MS, () => new CopilotLaunchError(`Copilot session start did not finish within ${START_TIMEOUT_MS}ms`, 'rpc_timeout'));
+      const session = await within(Promise.race([opening, untilExit(server)]), START_TIMEOUT_MS, 'Copilot session start');
       if (opts.signal?.aborted) {
         await session.close();
         throw new Error('Chat start cancelled');
@@ -1540,7 +1536,7 @@ export async function listCopilotSdkModels(binary: string, env: Record<string, s
       client = await connect(running);
       return client.listModels();
     })();
-    return await withTimeout(Promise.race([listing, untilExit(running)]), timeoutMs, () => new CopilotLaunchError(`Listing models did not finish within ${timeoutMs}ms`, 'rpc_timeout'));
+    return await within(Promise.race([listing, untilExit(running)]), timeoutMs, 'Listing models');
   } finally {
     opts.signal?.removeEventListener('abort', onAbort);
     await client?.forceStop().catch(ignore);
