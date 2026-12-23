@@ -1,5 +1,4 @@
-import { addressFromNamespacedId } from '../../shared/agent-address';
-import { isSafeRemoteConfigId, type RemoteDurableConfigPatch } from '../../shared/remote-durable-config';
+import type { RemoteDurableConfigPatch } from '../../shared/remote-durable-config';
 import { switchDurableAgentRuntime } from '../services/agent-runtime-switch';
 import * as runtimeProjects from '../services/project-store';
 import type { RuntimeMode } from '../../shared/agent-runtime-switch';
@@ -33,6 +32,7 @@ import { listHelpersEverywhere } from '../services/helper-index';
 import * as permissionQueue from '../services/annex-permission-queue';
 import { withHostSender, withHostValidatedArgs, stringArg, objectArg, arrayArg, numberArg, booleanArg, type ArgValidator } from './validation';
 import { handle } from './handle';
+import { remoteDurableTarget, remoteRunTarget } from './remote-refs';
 import { pickImageDataUrl } from './pick-image';
 import { isAccessLevel, type AccessLevel } from '../../shared/agent-access';
 import { withSavedAccess } from '../services/free-agent-settings';
@@ -224,34 +224,6 @@ function assertCreatable(projectPath: string): void {
   if (dispatcher.isDispatcherHelpersPath?.(projectPath)) {
     throw tagError(new Error('Controller helpers cannot be created from regular project UIs.'), 'validation');
   }
-}
-
-/** A remote agent's run (`remote||machine||agentId`), or null for a local one. Malformed remote ids are refused, never read locally. */
-function remoteRunTarget(agentId: string): { machine: string; agentId: string } | null {
-  if (!agentId.startsWith('remote||')) return null;
-  const target = addressFromNamespacedId(agentId);
-  if (!target?.machine || !target.agentId || target.machine.length > 256 || target.agentId.length > 256) throw new Error('Invalid remote run');
-  return { machine: target.machine, agentId: target.agentId };
-}
-
-/** A remote durable agent (`remote||machine||projectId`, `remote||machine||agentId`), or null when both are local. */
-function remoteDurableTarget(projectRef: string, agentId: string): { machine: string; projectId: string; agentId: string } | null {
-  const projectRemote = projectRef.startsWith('remote||');
-  const agentRemote = agentId.startsWith('remote||');
-  if (!projectRemote && !agentRemote) return null;
-  if (!projectRemote || !agentRemote) throw new Error('Invalid remote agent');
-  const project = addressFromNamespacedId(projectRef);
-  const agent = addressFromNamespacedId(agentId);
-  if (
-    !project?.machine || !agent?.machine
-    || project.machine !== agent.machine
-    || project.machine.length > 256
-    || !isSafeRemoteConfigId(project.agentId)
-    || !isSafeRemoteConfigId(agent.agentId)
-  ) {
-    throw new Error('Invalid remote agent');
-  }
-  return { machine: project.machine, projectId: project.agentId, agentId: agent.agentId };
 }
 
 export function registerAgentHandlers(): void {
