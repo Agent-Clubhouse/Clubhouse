@@ -93,9 +93,7 @@ export async function applyDisabledForOrchestrator(orchestratorId: string): Prom
       } else await configPipeline.restoreForAgent(agentId);
       if (!repairRequired) affectedAgentIds.push(agentId);
     } catch (err) {
-      appLog(NS, 'error', 'Failed to strip hooks for agent', {
-        meta: { agentId, orchestrator: orchestratorId, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure(NS, 'Failed to strip hooks for agent', err, { agentId, orchestrator: orchestratorId }, 'error');
     }
   }
 
@@ -141,9 +139,7 @@ async function reconcileStoppedDurableAgents(
   try {
     projects = await projectStore.list();
   } catch (err) {
-    appLog(NS, 'warn', 'Durable agent reconciliation skipped — failed to list projects', {
-      meta: { orchestrator: orchestratorId, error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure(NS, 'Durable agent reconciliation skipped — failed to list projects', err, { orchestrator: orchestratorId });
     return affected;
   }
 
@@ -184,13 +180,7 @@ async function reconcileStoppedDurableAgents(
           : await configPipeline.stripClubhouseHooksFromFile(hookConfigPath);
         if (stripped) affected.push(durable.id);
       } catch (err) {
-        appLog(NS, 'error', 'Failed to strip hooks for stopped durable agent', {
-          meta: {
-            agentId: durable.id,
-            orchestrator: orchestratorId,
-            error: err instanceof Error ? err.message : String(err),
-          },
-        });
+        logFailure(NS, 'Failed to strip hooks for stopped durable agent', err, { agentId: durable.id, orchestrator: orchestratorId }, 'error');
       }
     }
   }
@@ -246,9 +236,7 @@ export async function applyEnabledForOrchestrator(orchestratorId: string): Promi
     } catch (err) {
       repairNotice?.send(agentId,
         `${repairNotice.cliName} hook setup failed: ${err instanceof Error ? err.message : String(err)}. Review the hook file and restart after repair.`);
-      appLog(NS, 'error', 'Failed to re-inject hooks for agent', {
-        meta: { agentId, orchestrator: orchestratorId, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure(NS, 'Failed to re-inject hooks for agent', err, { agentId, orchestrator: orchestratorId }, 'error');
     }
   }
 
@@ -266,9 +254,5 @@ export async function onOrchestratorHookServerChanged(
   orchestratorId: string,
   enabled: boolean,
 ): Promise<void> {
-  if (enabled) {
-    await applyEnabledForOrchestrator(orchestratorId);
-  } else {
-    await applyDisabledForOrchestrator(orchestratorId);
-  }
+  await (enabled ? applyEnabledForOrchestrator : applyDisabledForOrchestrator)(orchestratorId);
 }

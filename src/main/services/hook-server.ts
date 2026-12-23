@@ -8,6 +8,8 @@ import { getAgentProjectPath, getAgentOrchestrator, resolveOrchestrator, agentRe
 import { launchAccessForChatLevel } from '../../shared/orchestration-policy';
 import { isHookCapable } from '../orchestrators';
 import { appLog } from './log-service';
+import { logFailure } from './log-failure';
+import { every } from './timing';
 import { CLI_ROUTE_PREFIX, handleCliRequest } from './cli-endpoint';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { nonceMatches } from '../util/nonce-match';
@@ -34,7 +36,7 @@ const readAgentNonce = (agentId: string): string | undefined => typeof agentRegi
 const managedHookChannels = new HookCallbackChannelGeneration(readAgentNonce);
 /** Non-secret channel generation only. Callback credentials stay in host memory and never enter a plan. */
 export function managedHookChannelGeneration(agentId: string): string { return managedHookChannels.current(agentId); }
-let stuckScanTimer: ReturnType<typeof setInterval> | null = null;
+const stuckScan = every(scanForStuckPermissions, STUCK_PERMISSION_SCAN_INTERVAL_MS);
 let enabled = true;
 let unsubscribeAuth: (() => void) | null = null;
 
@@ -135,7 +137,6 @@ export function getPort(): number {
   return loopbackServer.getPort();
 }
 
-/** Wait for the server to be ready and return the port */
 /**
  * Environment for a spawned agent so its hook commands can resolve the hook
  * server's port at run time.
@@ -151,6 +152,7 @@ export function portEnv(): Record<string, string> {
   return port > 0 ? { CLUBHOUSE_HOOK_PORT: String(port) } : {};
 }
 
+/** Wait for the server to be ready and return the port */
 export function waitReady(): Promise<number> {
   return loopbackServer.waitReady();
 }
@@ -169,15 +171,9 @@ function parseRoute(url: string): { agentId: string; eventHint?: string } | null
 function validateNonce(agentId: string, req: http.IncomingMessage): boolean {
   const expectedNonce = readAgentNonce(agentId);
   if (!expectedNonce || !nonceMatches(req.headers['x-clubhouse-nonce'], expectedNonce)) {
-    if (!expectedNonce) {
-      appLog('core:hook-server', 'warn', 'Rejected hook event — no nonce registered for agent', {
-        meta: { agentId },
-      });
-    } else {
-      appLog('core:hook-server', 'warn', 'Rejected hook event with invalid nonce', {
-        meta: { agentId },
-      });
-    }
+    appLog('core:hook-server', 'warn', expectedNonce ? 'Rejected hook event with invalid nonce' : 'Rejected hook event — no nonce registered for agent', {
+      meta: { agentId },
+    });
     return false;
   }
   return true;
@@ -200,6 +196,11 @@ function buildHookEvent(
     toolVerb,
     timestamp: Date.now(),
   };
+}
+
+function answer(res: http.ServerResponse, status: number): void {
+  res.writeHead(status);
+  res.end();
 }
 
 function refusePermission(res: http.ServerResponse): void {
@@ -315,9 +316,7 @@ function handlePermissionRequest(
     broadcastToAllWindows(IPC.AGENT.HOOK_EVENT, agentId, resolvedEvent);
     annexEventBus.emitHookEvent(agentId, resolvedEvent as any);
   }).catch((err) => {
-    appLog('core:hook-server', 'error', 'Permission decision promise rejected', {
-      meta: { agentId, requestId, toolName, error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:hook-server', 'Permission decision promise rejected', err, { agentId, requestId, toolName }, 'error');
     try { if (!res.writableEnded) res.end(); } catch { /* response already closed */ }
   });
 }
@@ -330,29 +329,17 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
     return;
   }
 
-  if (req.method !== 'POST' || !req.url?.startsWith('/hook/')) {
-    res.writeHead(404);
-    res.end();
-    return;
-  }
+  if (req.method !== 'POST' || !req.url?.startsWith('/hook/')) return answer(res, 404);
 
   // When disabled, short-circuit every hook route with a fast 200.  The
   // orchestrator's curl child returns immediately and the orchestrator
   // falls through to its own permission UI.  We deliberately don't drain
   // the body — saves time, and the orchestrator doesn't care about response
   // body content for non-permission hooks.
-  if (!enabled) {
-    res.writeHead(200);
-    res.end();
-    return;
-  }
+  if (!enabled) return answer(res, 200);
 
   const route = parseRoute(req.url);
-  if (!route) {
-    res.writeHead(400);
-    res.end();
-    return;
-  }
+  if (!route) return answer(res, 400);
 
   const body = await readLoopbackBody(req, res, MAX_BODY_SIZE);
   if (body === null) return; // oversized or disconnected request
@@ -374,16 +361,10 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
       appLog('core:hook-server', 'warn', 'Hook event ignored (no project path for agent)', {
         meta: { agentId, eventHint, orchestrator, bodyBytes },
       });
-      res.writeHead(200);
-      res.end();
-      return;
+      return answer(res, 200);
     }
 
-    if (!validateNonce(agentId, req)) {
-      res.writeHead(200);
-      res.end();
-      return;
-    }
+    if (!validateNonce(agentId, req)) return answer(res, 200);
 
     const registration = agentRegistry.get(agentId), nonce = registration?.nonce, runtime = registration?.runtime;
     const provider = await resolveOrchestrator(projectPath, orchestrator);
@@ -391,9 +372,7 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
       appLog('core:hook-server', 'warn', 'Hook event ignored (provider not hook-capable)', {
         meta: { agentId, eventHint, orchestrator: provider?.id, bodyBytes },
       });
-      res.writeHead(200);
-      res.end();
-      return;
+      return answer(res, 200);
     }
     const normalized = provider.parseHookEvent(raw);
 
@@ -407,9 +386,7 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
           bodyBytes,
         },
       });
-      res.writeHead(200);
-      res.end();
-      return;
+      return answer(res, 200);
     }
 
     const admitted = () => {
@@ -467,14 +444,11 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
       return; // Don't respond yet — the promise will handle it
     }
   } catch (err) {
-    appLog('core:hook-server', 'error', 'Failed to parse hook event', {
-      meta: { agentId, eventHint, bodyBytes, error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:hook-server', 'Failed to parse hook event', err, { agentId, eventHint, bodyBytes }, 'error');
   }
 
   // For non-permission events, respond immediately
-  res.writeHead(200);
-  res.end();
+  answer(res, 200);
 }
 
 /**
@@ -520,19 +494,12 @@ const loopbackServer = createLoopbackHttpServer({
   name: 'Hook server',
   addressError: 'Failed to get hook server address',
   handleRequest,
-  onError: (err) => {
-    appLog('core:hook-server', 'error', 'Unexpected hook request failure', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
-  },
+  onError: (err) => { logFailure('core:hook-server', 'Unexpected hook request failure', err, undefined, 'error'); },
   onListening: (port) => {
     appLog('core:hook-server', 'info', `Hook server listening on 127.0.0.1:${port}`, {
       meta: { port },
     });
-    if (!stuckScanTimer) {
-      stuckScanTimer = setInterval(scanForStuckPermissions, STUCK_PERMISSION_SCAN_INTERVAL_MS);
-      if (typeof stuckScanTimer.unref === 'function') stuckScanTimer.unref();
-    }
+    stuckScan.start();
   },
   onAddressError: (err) => { appLog('core:hook-server', 'error', err.message); },
   onServerError: (err) => {
@@ -551,10 +518,7 @@ export function start(): Promise<number> {
 
 export function stop(): void {
   managedHookChannels.advance();
-  if (stuckScanTimer) {
-    clearInterval(stuckScanTimer);
-    stuckScanTimer = null;
-  }
+  stuckScan.stop();
   reportedStuck.clear();
   if (unsubscribeAuth) {
     unsubscribeAuth();
