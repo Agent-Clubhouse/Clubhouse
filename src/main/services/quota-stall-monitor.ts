@@ -435,21 +435,14 @@ export function formatProviderNearLimitNotification(args: {
   const cliName = providerDisplayName(args.providerId);
   const windowLabel = formatPlainWindowLabel(args.limitingWindow);
   const resetClause = formatPlainResetClause(args.resetsAt, args.now);
-  const pct = args.usedPercent !== null && Number.isFinite(args.usedPercent)
-    ? Math.round(args.usedPercent)
-    : null;
-  if (args.state === 'exhausted') {
-    const title = `${cliName} plan limit reached`;
-    const body = pct !== null
-      ? `${cliName} reached its ${windowLabel} (${pct}% used).${resetClause}`
-      : `${cliName} reached its ${windowLabel}.${resetClause}`;
-    return { title, body };
-  }
-  const title = `${cliName} near plan limit`;
-  const body = pct !== null
-    ? `${cliName} is at ${pct}% of its ${windowLabel}.${resetClause}`
-    : `${cliName} is close to its ${windowLabel}.${resetClause}`;
-  return { title, body };
+  const pct = args.usedPercent !== null && Number.isFinite(args.usedPercent) ? Math.round(args.usedPercent) : null;
+  return args.state === 'exhausted' ? {
+    title: `${cliName} plan limit reached`,
+    body: `${cliName} reached its ${windowLabel}${pct !== null ? ` (${pct}% used)` : ''}.${resetClause}`,
+  } : {
+    title: `${cliName} near plan limit`,
+    body: `${cliName} is ${pct !== null ? `at ${pct}% of` : 'close to'} its ${windowLabel}.${resetClause}`,
+  };
 }
 
 function pruneUserAlertsForProvider(providerId: string, now: number): void {
