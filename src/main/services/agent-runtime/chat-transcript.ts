@@ -573,6 +573,23 @@ export function removeOrphanTranscripts(agentId: string): Promise<boolean> {
   return serialized(dir, async () => !states.has(dir) && removeFromRoot(dir, 'folder'));
 }
 
+/**
+ * Removes the transcripts of an agent that is gone once `keep` has kept them
+ * elsewhere: it gets the agent's folder and its legacy log, those that are
+ * there. Left alone, and false, when this run has used them, when they aren't
+ * ordinary files, or when `keep` says no; also when it throws, which this does too.
+ */
+export function moveAgentTranscripts(agentId: string, keep: (folder: string | undefined, legacyLog: string | undefined) => Promise<boolean>): Promise<boolean> {
+  const dir = sessionDir(agentId);
+  const legacy = transcriptPath(agentId);
+  return serialized(dir, async () => {
+    if (states.has(dir) || !await isRemovableAgentFolder(agentId) || path.basename(legacy) !== `${agentId}.jsonl`) return false;
+    const there = (target: string) => fs.existsSync(target) ? target : undefined;
+    if (!await keep(there(dir), there(legacy))) return false;
+    return await removeFromRoot(dir, 'folder') && await removeFromRoot(legacy, 'file');
+  });
+}
+
 export interface ReadTranscriptOptions {
   /** Omitted means the most recently started or resumed session. */
   sessionId?: string;

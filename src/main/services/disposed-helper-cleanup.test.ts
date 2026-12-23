@@ -16,6 +16,9 @@ const W = vi.hoisted(() => ({
   archiveFails: new Set<string>(),
   removed: [] as Array<[string, string]>,
   dispatcherHelpers: '',
+  /** What the archive of a project holds; an error when it can't be read. */
+  archives: new Map<string, DurableAgentConfig[] | Error>(),
+  retained: [] as Array<Record<string, number>>,
   listener: null as null | ((event: { type: string; agentId?: string; projectPath?: string }) => void),
   userData: '',
 }));
@@ -36,6 +39,7 @@ vi.mock('./agent-config', () => ({
     ? { agents: [], complete: false }
     : { agents: W.agents.get(p.replace(/[\\/]+$/, '')) ?? [], complete: !W.partial.has(p) }),
 }));
+vi.mock('./agent-runtime/chat-transcript-retention', () => ({ retainArchivedChats: async (helpers: Map<string, number>) => { W.retained.push(Object.fromEntries(helpers)); } }));
 vi.mock('./dispatcher/dispatcher-paths', () => ({ getDispatcherHelpersPath: () => W.dispatcherHelpers }));
 vi.mock('./disposed-helper-archive', async (original) => ({
   ...await original<typeof import('./disposed-helper-archive')>(),
@@ -45,6 +49,11 @@ vi.mock('./disposed-helper-archive', async (original) => ({
     W.removed.push(...ids.map((id): [string, string] => [p, id]));
     return ids;
   },
+  readHelperArchive: async (p: string) => {
+    const rows = W.archives.get(p) ?? [];
+    if (rows instanceof Error) throw rows;
+    return { entries: rows.map((agent) => ({ archivedAt: '', agent })), whole: true };
+  },
 }));
 
 import {
@@ -52,6 +61,7 @@ import {
   removeDisposedHelpersOf,
   removeOrphanedDisposedHelpers,
   removeOrphanedDisposedHelpersOnce,
+  retainDisposedHelperChats,
   startDisposedHelperCleanup,
 } from './disposed-helper-cleanup';
 
@@ -69,6 +79,8 @@ beforeEach(() => {
   W.removed = [];
   W.listFails = false;
   W.archiveFails.clear();
+  W.archives.clear();
+  W.retained = [];
   W.userData = fs.mkdtempSync(path.join(os.tmpdir(), 'disposed-cleanup-'));
   W.dispatcherHelpers = path.join(W.userData, 'dispatcher-helpers');
 });
@@ -250,5 +262,27 @@ describe('archiveOldDisposedHelpers', () => {
       await vi.advanceTimersByTimeAsync(3 * 24 * 60 * 60_000);
       expect(ids(A)).toEqual(['a']);
     } finally { vi.useRealTimers(); }
+  });
+});
+
+describe('retainDisposedHelperChats', () => {
+  const LATER = '2026-11-05T00:00:00Z';
+
+  it('is given every archived helper and when it was deleted, but none that any project lists again', async () => {
+    W.archives.set(A, [row('h1', { disposedAt: DISPOSED }), row('back', { disposedAt: DISPOSED }), row('twice', { disposedAt: LATER }), row('twice', { disposedAt: DISPOSED })]);
+    W.agents.set(B, [row('back'), row('lead')]);
+    await retainDisposedHelperChats();
+    expect(W.retained).toEqual([{ h1: Date.parse(DISPOSED), twice: Date.parse(LATER) }]);
+  });
+
+  it('leaves out a project that can\'t be read or whose archive can\'t, and still does the others', async () => {
+    W.archives.set(A, [row('a', { disposedAt: DISPOSED })]);
+    W.archives.set(B, [row('b', { disposedAt: DISPOSED })]);
+    W.unreadable.add(A);
+    await retainDisposedHelperChats();
+    W.unreadable.clear();
+    W.archives.set(B, new Error('EACCES'));
+    await retainDisposedHelperChats();
+    expect(W.retained).toEqual([{ b: Date.parse(DISPOSED) }, { a: Date.parse(DISPOSED) }]);
   });
 });
