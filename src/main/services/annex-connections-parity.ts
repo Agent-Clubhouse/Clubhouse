@@ -488,7 +488,7 @@ export function createAnnexConnectionsParityHost(deps: AnnexConnectionsParityDep
         return bounded(snapshot, maxGuidanceResponseBytes);
       })
     ),
-    setWireInstructionsForRemote: (body: unknown, authorized: Authorized) => whileAuthorized(authorized, async () => {
+    setWireInstructionsForRemote: (body: unknown, authorized: Authorized) => changing(authorized, undefined, async ({ made }) => {
       const asked = bodyFields(body, ['agentId', 'targetId', 'instructions']);
       const agentId = agentIdFrom(asked.agentId);
       const targetId = targetIdFrom(asked.targetId);
@@ -496,6 +496,7 @@ export function createAnnexConnectionsParityHost(deps: AnnexConnectionsParityDep
       refusePlugin(agentId, targetId);
       deps.auditChanged('agent', 'agent.mcp_binding.instructions', agentId);
       deps.restoreInstructions(agentId, targetId, instructions);
+      made();
       return DONE;
     }),
     addCardConnectionForRemote: (body: unknown, authorized: Authorized) => (
