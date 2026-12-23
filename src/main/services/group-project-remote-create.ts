@@ -32,8 +32,7 @@ import {
 import { canonicalMemberAddress } from '../../shared/group-project-members';
 import { parseAgentAddress } from '../../shared/agent-address';
 import { keyedSerialQueue } from '../util/serial-queue';
-import { readJsonFile, writeJsonFile } from './group-project-json-file';
-import type { SettingsCommitPrecondition } from './settings-store';
+import { listFileRows, readJsonFile, storedList, writeJsonFile } from './group-project-json-file';
 import { networkCreateAnswersPath, networkCreateRequestsPath } from './group-project-paths';
 import { groupProjectHost } from './group-project-host';
 import { GroupProjectError } from './group-project-errors';
@@ -43,7 +42,6 @@ import {
   callKey, recordGrantRequest, consumeCallApprovalScope, onGrantRequestsChanged, peekGrantRequest, type ConsumedCallApproval,
 } from './grant-requests';
 import { appLog } from './log-service';
-import { isRecord } from '../../shared/records';
 import { errorText } from '../../shared/error-text';
 
 /** Answers kept per host, at most, and for how long after their last change. */
@@ -113,12 +111,7 @@ interface SentRequest {
   final?: RemoteCreateOutcome['status'];
 }
 
-interface StoredList<T> { version: 1; items: T[] }
-
-function validateList<T>(value: unknown): StoredList<T> {
-  if (!isRecord(value) || value.version !== 1 || !Array.isArray(value.items)) throw new Error('Remote create state is not a valid version 1 record.');
-  return { version: 1, items: value.items as T[] };
-}
+const CREATE_STATE = 'Remote create state';
 
 class RefusedError extends Error {}
 
@@ -130,7 +123,7 @@ class GroupProjectRemoteCreate {
   private link: RemoteCreateLink | null = null;
   private deps: RemoteCreateHostDeps | null = null;
   private answers: AnswerEntry[] | null = null;
-  private sent: SentRequest[] | null = null;
+  private sent = storedList<SentRequest>(networkCreateRequestsPath, CREATE_STATE);
   private serial = keyedSerialQueue();
   private rate = new Map<string, number[]>();
   private offRequests: (() => void) | null = null;
@@ -171,7 +164,7 @@ class GroupProjectRemoteCreate {
 
   private async loadAnswers(): Promise<AnswerEntry[]> {
     if (!this.answers) {
-      const items = (await readJsonFile(networkCreateAnswersPath(), (): StoredList<AnswerEntry> => ({ version: 1, items: [] }), validateList<AnswerEntry>)).items;
+      const items = await readJsonFile(networkCreateAnswersPath(), (): AnswerEntry[] => [], (value) => listFileRows<AnswerEntry>(value, CREATE_STATE));
       // Approvals live in memory: one waiting from before a restart can't be answered any more,
       // unless it was allowed and created just before the restart, which its mark shows.
       const answers: AnswerEntry[] = [];
@@ -198,7 +191,7 @@ class GroupProjectRemoteCreate {
       const waiting = kept.filter((e) => e.answer.status === 'waiting');
       const finals = kept.filter((e) => e.answer.status !== 'waiting').slice(-Math.max(0, ANSWERS_MAX - 1 - waiting.length));
       const items = [...waiting, ...finals, entry];
-      await writeJsonFile(networkCreateAnswersPath(), { version: 1, items } satisfies StoredList<AnswerEntry>);
+      await writeJsonFile(networkCreateAnswersPath(), { version: 1, items });
       this.answers = items;
     });
   }
@@ -484,27 +477,16 @@ class GroupProjectRemoteCreate {
 
   // ── The asking computer ─────────────────────────────────────────────────
 
-  private async loadSent(): Promise<SentRequest[]> {
-    if (!this.sent) this.sent = (await readJsonFile(networkCreateRequestsPath(), (): StoredList<SentRequest> => ({ version: 1, items: [] }), validateList<SentRequest>)).items;
-    return this.sent;
-  }
-
   private saveSent(next: SentRequest, commitGuard?: RemoteCreateCommitGuard): Promise<void> {
     return this.serial('requests-file', async () => {
       const now = Date.now();
-      const items = [...(await this.loadSent()).filter((s) => s.request.requestId !== next.request.requestId && now - Date.parse(s.savedAt) < REQUESTS_TTL_MS), next]
+      const items = [...(await this.sent.load()).filter((s) => s.request.requestId !== next.request.requestId && now - Date.parse(s.savedAt) < REQUESTS_TTL_MS), next]
         .slice(-REQUESTS_MAX);
-      if (commitGuard) {
-        const precondition: SettingsCommitPrecondition = {
-          prepare: async () => { commitGuard.assertAuthorized(); },
-          check: () => { commitGuard.assertAuthorized(); },
-          atomicCommitted: () => { commitGuard.onCommitted(); },
-        };
-        await writeJsonFile(networkCreateRequestsPath(), { version: 1, items } satisfies StoredList<SentRequest>, { precondition });
-      } else {
-        await writeJsonFile(networkCreateRequestsPath(), { version: 1, items } satisfies StoredList<SentRequest>);
-      }
-      this.sent = items;
+      await this.sent.save(items, commitGuard && {
+        prepare: async () => { commitGuard.assertAuthorized(); },
+        check: () => { commitGuard.assertAuthorized(); },
+        atomicCommitted: () => { commitGuard.onCommitted(); },
+      });
     });
   }
 
@@ -567,7 +549,7 @@ class GroupProjectRemoteCreate {
     const hostName = this.nameOf(machine);
     let saved: SentRequest | undefined;
     if (retryOf) {
-      saved = (await this.loadSent()).find((s) => s.request.requestId === retryOf);
+      saved = (await this.sent.load()).find((s) => s.request.requestId === retryOf);
       commitGuard?.assertAuthorized();
       if (!saved || saved.host !== machine || saved.request.author && JSON.stringify(saved.request.author) !== JSON.stringify(author)) throw new Error(GROUP_CREATE_REQUEST_MISSING_MESSAGE);
     } else {
@@ -653,7 +635,7 @@ class GroupProjectRemoteCreate {
     this.link = null;
     this.deps = null;
     this.answers = null;
-    this.sent = null;
+    this.sent.forget();
     this.serial = keyedSerialQueue();
     this.rate.clear();
     this.capabilityCache.clear();

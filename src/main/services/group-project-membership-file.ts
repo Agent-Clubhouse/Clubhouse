@@ -70,9 +70,7 @@ export function readMembershipFile(id: string, hostMachine: string | null): Prom
  * otherwise nothing is written and the saved file stays as it was.
  */
 export async function writeMembershipFile(id: string, membership: GroupProjectMembership, current?: () => boolean): Promise<void> {
-  const precondition = whileCurrent(current, groupWritePrecondition(id, 'membership'));
-  if (precondition) await writeJsonFile(membershipPath(id), membership, { precondition });
-  else await writeJsonFile(membershipPath(id), membership);
+  await writeJsonFile(membershipPath(id), membership, { precondition: whileCurrent(current, groupWritePrecondition(id, 'membership')) });
   revisions.set(id, membershipRevisionWitness(id) + 1);
   currentGroupWriteScope(id)?.membershipChanged?.(membership);
 }
