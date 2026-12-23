@@ -169,7 +169,7 @@ function assertSafeEntryName(name: unknown, kind: SafeEntryKind): asserts name i
   }
 }
 
-function splitSafeRelativeSubdir(subdir: string, kind: SafeEntryKind): string[] {
+export function splitSafeEntrySubdir(subdir: string, kind: SafeEntryKind): string[] {
   if (typeof subdir !== 'string' || !subdir || hasControlChars(subdir)) {
     throw invalidEntryPath(kind);
   }
@@ -728,13 +728,6 @@ async function writeSettings(projectPath: string, settings: ProjectSettings, pre
   });
 }
 
-/**
- * Shared safe relative subdir splitter reusing #4865 validation.
- */
-export function splitSafeEntrySubdir(subdir: string, kind: 'skill' | 'agent template'): string[] {
-  return splitSafeRelativeSubdir(subdir, kind);
-}
-
 const SOURCE_FOLDERS = {
   skill: { field: 'defaultSkillsPath', defaultSubdir: 'skills' },
   'agent template': { field: 'defaultAgentsPath', defaultSubdir: 'agent-templates' },
@@ -752,7 +745,7 @@ export async function resolveSourceEntryRootSegments(
   const clubhouse = await resolveExistingRoot(projectPath, ['.clubhouse'], kind);
   const hasSettings = clubhouse && await checkRegularFile(path.join(clubhouse.canonicalRoot, 'settings.json'), kind);
   const saved = hasSettings ? (await readSettings(clubhouse.canonicalBase))[field] : undefined;
-  return ['.clubhouse', ...splitSafeRelativeSubdir(saved || defaultSubdir, kind)];
+  return ['.clubhouse', ...splitSafeEntrySubdir(saved || defaultSubdir, kind)];
 }
 
 /**
@@ -930,7 +923,7 @@ async function readPermissionSettings(worktreePath: string, c: SettingsConventio
 export async function deleteSkill(worktreePath: string, skillName: string, conv?: SettingsConventions): Promise<void> {
   assertSafeEntryName(skillName, 'skill');
   const c = conv || CLAUDE_CODE_CONVENTIONS;
-  const rootSegments = splitSafeRelativeSubdir(skillsFolderOf(c), 'skill');
+  const rootSegments = splitSafeEntrySubdir(skillsFolderOf(c), 'skill');
   await deleteSafeEntryDir(worktreePath, rootSegments, skillName, 'skill');
 }
 
