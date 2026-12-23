@@ -170,14 +170,7 @@ export class GptLiveVoiceSession implements VoiceBackendSession {
    * background (groupRelayInstruction).
    */
   relayContext(text: string): boolean {
-    if (this.isClosed || !text) return false;
-    try {
-      this.live.appendInstructions(text, null);
-      return true;
-    } catch {
-      // telemetry-exempt: the socket is closing, which is logged where it ends; a relay never ends a call.
-      return false;
-    }
+    return this.appendBackground(text);
   }
 
   /**
@@ -187,12 +180,16 @@ export class GptLiveVoiceSession implements VoiceBackendSession {
    * is its own choice.
    */
   cueContext(text: string): boolean {
+    return this.appendBackground(text);
+  }
+
+  private appendBackground(text: string): boolean {
     if (this.isClosed || !text) return false;
     try {
       this.live.appendInstructions(text, null);
       return true;
     } catch {
-      // telemetry-exempt: the socket is closing, which is logged where it ends; a cue never ends a call.
+      // telemetry-exempt: the socket is closing, which is logged where it ends; a greeting, relay or cue never ends a call.
       return false;
     }
   }
@@ -200,12 +197,7 @@ export class GptLiveVoiceSession implements VoiceBackendSession {
   private sendPendingPrompt(): void {
     const instruction = this.pendingPrompt;
     this.dropPendingPrompt();
-    if (instruction === null || this.isClosed) return;
-    try {
-      this.live.appendInstructions(instruction, null);
-    } catch {
-      // telemetry-exempt: the socket is closing, which is logged where it ends; a greeting never ends a call.
-    }
+    if (instruction !== null) this.appendBackground(instruction);
   }
 
   private dropPendingPrompt(): void {
