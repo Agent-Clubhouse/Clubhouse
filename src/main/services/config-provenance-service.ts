@@ -9,28 +9,18 @@ const PLUGIN_PERM_REGEX = /\/\* plugin:([^ ]+) \*\//;
  * Returns the plugin ID or null if not plugin-prefixed.
  */
 export function parsePluginPrefix(name: string): string | null {
-  // Plugin prefixes are `plugin-{pluginId}-` where pluginId may itself contain hyphens.
-  // We rely on the skill/template listing from plugin-discovery which uses a known prefix.
-  // Simple heuristic: match `plugin-` then scan for known patterns.
-  if (!name.startsWith('plugin-')) return null;
-
-  // The name format is `plugin-{pluginId}-{itemName}`.
-  // pluginId itself can contain hyphens (e.g., "buddy-system").
-  // We can't perfectly parse this without knowing the pluginId, but we can use
-  // a reasonable heuristic: split on `-` and try progressively longer plugin IDs.
-  const rest = name.slice('plugin-'.length);
-  const parts = rest.split('-');
-
-  // Try from shortest to longest, the item name is at least 1 part
-  for (let i = 1; i < parts.length; i++) {
-    const candidateId = parts.slice(0, i).join('-');
-    const itemName = parts.slice(i).join('-');
-    if (itemName.length > 0) {
-      return candidateId;
-    }
-  }
-  return null;
+  // The id may itself contain hyphens, which can't be told apart from the item's
+  // name here, so this is the id's first part.
+  return name.match(/^plugin-([^-]*)-./s)?.[1] ?? null;
 }
+
+const provenanceOf = (name: string): ConfigProvenance => {
+  const pluginId = parsePluginPrefix(name);
+  return pluginId ? { source: 'plugin', pluginId } : { source: 'user' };
+};
+
+const sourceFolderItem = (kind: string, { name, path }: { name: string; path: string }): ProvenancedConfigItem =>
+  ({ id: `${kind}:${name}`, label: name, value: path, provenance: provenanceOf(name) });
 
 /**
  * Build a structured provenance breakdown of all project agent default configs.
@@ -68,39 +58,9 @@ export async function getProjectConfigBreakdown(
   const allowRules = parsePermissionRules(defaults.permissions?.allow || [], 'allow');
   const denyRules = parsePermissionRules(defaults.permissions?.deny || [], 'deny');
 
-  // ── Skills ────────────────────────────────────────────────────────────
-  const skills: ProvenancedConfigItem[] = allSkills.map((skill) => {
-    const pluginId = parsePluginPrefix(skill.name);
-    let provenance: ConfigProvenance;
-    if (pluginId) {
-      provenance = { source: 'plugin', pluginId };
-    } else {
-      provenance = { source: 'user' };
-    }
-    return {
-      id: `skill:${skill.name}`,
-      label: skill.name,
-      value: skill.path,
-      provenance,
-    };
-  });
-
-  // ── Agent templates ───────────────────────────────────────────────────
-  const agentTemplates: ProvenancedConfigItem[] = allTemplates.map((tpl) => {
-    const pluginId = parsePluginPrefix(tpl.name);
-    let provenance: ConfigProvenance;
-    if (pluginId) {
-      provenance = { source: 'plugin', pluginId };
-    } else {
-      provenance = { source: 'user' };
-    }
-    return {
-      id: `agent-template:${tpl.name}`,
-      label: tpl.name,
-      value: tpl.path,
-      provenance,
-    };
-  });
+  // ── Skills and agent templates ────────────────────────────────────────
+  const skills = allSkills.map((skill) => sourceFolderItem('skill', skill));
+  const agentTemplates = allTemplates.map((tpl) => sourceFolderItem('agent-template', tpl));
 
   // ── MCP servers ───────────────────────────────────────────────────────
   const mcpServers: ProvenancedConfigItem[] = [];
@@ -109,14 +69,11 @@ export async function getProjectConfigBreakdown(
       const parsed = JSON.parse(defaults.mcpJson);
       const servers = (parsed.mcpServers as Record<string, unknown>) || {};
       for (const [name, config] of Object.entries(servers)) {
-        const pluginId = parsePluginPrefix(name);
         mcpServers.push({
           id: `mcp:${name}`,
           label: name,
           value: JSON.stringify(config, null, 2),
-          provenance: pluginId
-            ? { source: 'plugin', pluginId }
-            : { source: 'user' },
+          provenance: provenanceOf(name),
         });
       }
     } catch { /* ignore invalid JSON */ }

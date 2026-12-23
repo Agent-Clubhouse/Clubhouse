@@ -77,16 +77,7 @@ function validateTrustedManifest(rawManifest: unknown, bundled = false): {
   errors: string[];
 } {
   const result = bundled ? validateBuiltinManifest(rawManifest) : validateManifest(rawManifest);
-  if (!result.valid || !result.manifest) {
-    return {
-      manifest: undefined,
-      errors: result.errors,
-    };
-  }
-  return {
-    manifest: result.manifest,
-    errors: [],
-  };
+  return { manifest: result.valid ? result.manifest : undefined, errors: result.errors };
 }
 
 /** The folder that owns `pluginId`, or the first with that id when the owner is gone or not known yet. */
@@ -236,15 +227,15 @@ export function getAllowedCommands(pluginId: string): string[] {
   return getManifest(pluginId)?.allowedCommands ?? [];
 }
 
-/**
- * List all registered manifests (built-in + community).
- * Used by the annex snapshot to advertise installed plugins.
- */
 /** Whether the id is a plugin bundled with the app, as opposed to one found on disk. */
 export function isBuiltinPluginId(pluginId: string): boolean {
   return builtinManifestById.has(pluginId);
 }
 
+/**
+ * List all registered manifests (built-in + community).
+ * Used by the annex snapshot to advertise installed plugins.
+ */
 export function listAllManifests(): PluginManifest[] {
   return Array.from(trustedManifests.values()).filter((manifest) => getManifest(manifest.id) !== undefined);
 }
