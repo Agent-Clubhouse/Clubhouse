@@ -366,7 +366,6 @@ describe('tool grant declarations (#2967)', () => {
       update_voice_settings: settings.app.write on app
       verify_mcp_install: agent.read, agent.configure on agent_arg
       voice_call_context: agent.message on self
-      voice_offer_floor: agent.message on self
       wake_helper: agent.wake on my_helpers; agent.message on my_helpers if message
       write_helper_closeout: agent.read on agent_arg
       write_memory: memory.write on self

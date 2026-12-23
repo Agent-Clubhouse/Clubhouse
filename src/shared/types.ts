@@ -1189,7 +1189,7 @@ export const PREVIEW_ONLY_EXPERIMENTAL_FLAGS: readonly string[] = [
   'goobers', // The removed Goobers view (#4720). Read by nothing; older apps and the phone still list its row.
   DISPATCHER_DEBUG_FLAG,
   'copilotSdk', // Legacy preference retained for downgrade compatibility only.
-  'voiceGroupCalls', // VOICE_GROUP_CALLS_FLAG (shared/voice-group): one call with two Dispatchers (#5189).
+  'voiceGroupCalls', // Removed group voice calls (#5189). Read by nothing; older apps and the phone still list its row.
 ];
 
 // --- Security settings ---

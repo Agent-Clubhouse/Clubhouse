@@ -34,16 +34,10 @@ const forbiddenName = new RegExp(`^(${VOICE_FORBIDDEN_CALLS.join('|')}|RESPOND_P
 const ALLOWED_APP_IMPORTS = new Set([
   'src/shared/chat',
   'src/shared/voice',
-  // Group calls (#5189): the flag name, limits and the renderer's snapshot shapes. Constants and types only.
-  'src/shared/voice-group',
   // The phone broker's wire contract (types, limits and fixed refusals).
   'src/shared/voice-broker',
-  // Group calls' remote legs (#5189): the paired-call caller's result and event types. Types only.
-  'src/shared/voice-remote',
   // The host call log's interface: the broker hands it turns and asks for the one cleanup. Types only.
   'src/shared/voice-call-log',
-  // Voice left Experimental for v1.0 (on unless saved false): one pure function over the saved flags.
-  'src/shared/graduated-flags',
   'src/main/services/log-service',
   'src/main/services/experimental-settings',
   'src/main/util/shell',
@@ -224,17 +218,7 @@ const ALLOWED_EXPORTS: Record<string, string[]> = {
 
 /** Every member of the broker's API, the whole surface the Annex server wires. */
 const BROKER_MEMBERS = [
-  // groupDelegation (#5189 ruling 6): the hosting computer's yes/no on one of this group leg's own delegations.
-  // It only gates whether that delegation goes on to this computer's Dispatcher; it answers no approval and no
-  // Needs-you item.
-  // groupRelay (#5640 phase 3): the hosting computer hands this group leg the other Dispatcher's finished words as
-  // fenced background. It answers nothing and can't approve anything.
-  // groupCue (#5640 D2 hand-off, voice-group-v1 §21): the hosting computer gives this group leg the fixed
-  // offer-the-floor cue as fenced session instructions. It answers nothing and can't approve anything.
-  // groupHosts, groupPrepareAdd, groupAdd, groupSnapshot, groupControl (voice-group-v1 §6): the owner phone's own
-  // group call (list hosts, ask to add one, add it, read it, and mute/address/end its legs). None answers an
-  // approval, a permission or a Needs-you item.
-  'availability', 'dispose', 'groupAdd', 'groupControl', 'groupCue', 'groupDelegation', 'groupHosts', 'groupPrepareAdd', 'groupRelay', 'groupSnapshot', 'hangUp', 'heartbeat', 'liveSessionIds', 'onDeviceRevoked', 'onSuspend', 'recheck', 'renegotiate', 'start', 'summary', 'transcript',
+  'availability', 'dispose', 'hangUp', 'heartbeat', 'liveSessionIds', 'onDeviceRevoked', 'onSuspend', 'recheck', 'renegotiate', 'start', 'summary', 'transcript',
 ];
 
 /** Every member the port interface declares. The port object's keys are pinned in dispatcher-bridge.test.ts. */

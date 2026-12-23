@@ -204,7 +204,6 @@ global:update_telemetry_export readOnly=false destructive=false openWorld=true
 global:update_voice_settings readOnly=false destructive=false openWorld=false
 global:verify_mcp_install readOnly=false destructive=false openWorld=true
 global:voice_call_context readOnly=false destructive=false openWorld=false
-global:voice_offer_floor readOnly=false destructive=false openWorld=false
 global:wake_helper readOnly=false destructive=false openWorld=false
 global:write_helper_closeout readOnly=false destructive=false openWorld=false
 global:write_memory readOnly=false destructive=false openWorld=false
