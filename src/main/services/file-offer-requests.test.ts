@@ -8,7 +8,7 @@ vi.mock('./grant-telemetry', () => ({ recordGrantRequest: vi.fn() }));
 
 import {
   _resetFileOfferRequestsForTesting, attachFileOfferRequests, claimFileOfferOnThisComputer, listFileOfferOutcomes,
-  pendingFileOfferRequests, reconcileFileOffers, type FileOfferHost,
+  reconcileFileOffers, type FileOfferHost,
 } from './file-offer-requests';
 import { _resetGrantRequestsForTesting, listGrantRequests, onGrantRequestsChanged, type GrantRequestChange } from './grant-requests';
 import { answerGrantRequest } from './grant-request-answers';
@@ -61,6 +61,7 @@ const fromPhone = (requestId: string, answer: 'allow_once' | 'decline', options:
   withSettingsSurface('mobile', options.actor ?? PHONE, () => runGrantCommand(grantAnswer(requestId, answer), places, {
     assertAuthorized: options.assertAuthorized ?? (() => {}), viewer: PHONE, features: options.features ?? FEATURES,
   }));
+const pendingFileOfferRequests = () => listGrantRequests().filter((r) => !!r.fileOfferReview);
 const requestId = () => pendingFileOfferRequests()[0]!.requestId;
 
 beforeEach(async () => {
