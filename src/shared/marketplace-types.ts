@@ -9,6 +9,11 @@ export interface MarketplaceRelease {
   size: number;
 }
 
+/** Whether a listing's permissions are a list of names. A registry is unchecked JSON, so it can hold anything. */
+export function isPermissionList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((permission) => typeof permission === 'string');
+}
+
 export interface MarketplacePlugin {
   id: string;
   name: string;

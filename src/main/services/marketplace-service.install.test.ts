@@ -326,6 +326,7 @@ describe('installPlugin (real filesystem)', () => {
       it.each([
         ['no permissions', { permissions: undefined }],
         ['permissions that are not a list', { permissions: 'storage' }],
+        ['a permission that is not text', { permissions: ['storage', 1] }],
         ['no API version', { api: undefined }],
         ['an API version that is not a number', { api: '0.9' }],
       ])('refuses a release listed with %s, naming the marketplace and downloading nothing', async (_label, change) => {

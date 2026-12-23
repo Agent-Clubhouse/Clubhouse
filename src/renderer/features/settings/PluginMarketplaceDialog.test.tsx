@@ -386,7 +386,7 @@ describe('PluginMarketplaceDialog', () => {
     }
   });
 
-  it.each([['permissions', { permissions: undefined }], ['its API version', { api: undefined }]])('shows a plugin whose listing leaves out %s as not installable, beside the others', async (_label, change) => {
+  it.each([['permissions', { permissions: undefined }], ['names for its permissions', { permissions: [{}] }], ['text for its permissions', { permissions: [1] }], ['its API version', { api: undefined }]])('shows a plugin whose listing leaves out %s as not installable, beside the others', async (_label, change) => {
     const plugins = sampleResult.registry.plugins.map((p) => (p.id === 'code-review'
       ? { ...p, releases: { '1.0.0': { ...p.releases['1.0.0'], ...change } } } : p));
     window.clubhouse.marketplace.fetchRegistry = vi.fn(async () => ({ ...sampleResult, registry: { ...sampleResult.registry, plugins } }) as MarketplaceFetchResult);
@@ -439,6 +439,23 @@ describe('PluginMarketplaceDialog', () => {
       await waitFor(() => expect(window.clubhouse.marketplace.installPlugin).toHaveBeenCalledWith({
         pluginId: 'hello-world', version: '0.2.0', assetUrl: preview.asset, sha256: preview.sha256, api: 0.9, permissions: ['storage', 'terminal'],
       }));
+    });
+
+    it('shows the permissions of the preview itself without a click, and which ones the listed release does not ask for', async () => {
+      await openWithPreview();
+      const rows = [...screen.getByTestId('preview-permissions-hello-world').children].map((row) => row.textContent);
+      expect(rows).toHaveLength(2);
+      expect(rows.find((text) => text?.startsWith('terminal'))).toContain('Not in 0.1.0');
+      expect(rows.find((text) => text?.startsWith('storage'))).not.toContain('Not in');
+      // The listed release's own permissions stay behind its button.
+      expect(screen.queryByText('logging')).toBeNull();
+      expect(screen.getByRole('button', { name: /View permissions \(2\)/ })).toBeInTheDocument();
+    });
+
+    it('says when a preview asks for no permissions', async () => {
+      expect(await openWithPreview({ permissions: [] })).toBeEnabled();
+      expect(screen.getByTestId('marketplace-plugin-hello-world')).toHaveTextContent('It asks for no permissions.');
+      expect(screen.queryByTestId('preview-permissions-hello-world')).toBeNull();
     });
 
     it.each([['permissions', { permissions: undefined }], ['API version', { api: undefined }]])('cannot be installed when its listing leaves out its %s', async (_label, change) => {

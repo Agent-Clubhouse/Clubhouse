@@ -21,7 +21,7 @@ import type {
   CustomMarketplace,
   MarketplacePluginWithSource,
 } from '../../shared/marketplace-types';
-import { SUPPORTED_REGISTRY_VERSION } from '../../shared/marketplace-types';
+import { isPermissionList, SUPPORTED_REGISTRY_VERSION } from '../../shared/marketplace-types';
 import { isValidPluginId } from '../../shared/manifest-validator';
 import { assertCustomMarketplaceUrl } from '../../shared/custom-marketplace-url';
 import { REMOVED_PLUGIN_PERMISSIONS } from '../../shared/removed-plugin-features';
@@ -73,6 +73,15 @@ function getCommunityPluginsDir(): string {
   return path.join(app.getPath('home'), '.clubhouse', 'plugins');
 }
 
+/** A registry as it was fetched, refused unless it has a list of plugins, so a bad one is never kept. */
+function checkedRegistry(raw: unknown): MarketplaceRegistry {
+  const plugins = (raw as { plugins?: unknown } | null)?.plugins;
+  if (!Array.isArray(plugins) || !plugins.every((plugin) => plugin !== null && typeof plugin === 'object')) {
+    throw new Error("The marketplace's registry has no valid list of plugins. Ask the people who run it to fix it.");
+  }
+  return raw as MarketplaceRegistry;
+}
+
 export async function fetchRegistry(): Promise<MarketplaceFetchResult> {
   return flowClassifyingThrows('clubhouse.marketplace.fetch_registry', { attrs: [ATTR.registryKind('official')] },
     (span) => fetchOfficialRegistry(span), classifyFetchError);
@@ -94,7 +103,7 @@ async function fetchOfficialRegistry(span: SpanHandle): Promise<MarketplaceFetch
   if (!registryRes.ok) {
     throw new Error(`Failed to fetch registry: ${registryRes.status} ${registryRes.statusText}`);
   }
-  const registry: MarketplaceRegistry = await registryRes.json();
+  const registry = checkedRegistry(await registryRes.json());
 
   let featured: MarketplaceFeatured | null = null;
   try {
@@ -164,7 +173,7 @@ async function fetchCustomRegistryNow(marketplace: CustomMarketplace, span: Span
   if (!registryRes.ok) {
     throw new Error(`Failed to fetch custom registry "${marketplace.name}": ${registryRes.status} ${registryRes.statusText}`);
   }
-  const registry: MarketplaceRegistry = await registryRes.json();
+  const registry = checkedRegistry(await registryRes.json());
 
   if (registry.version > SUPPORTED_REGISTRY_VERSION) {
     appLog('marketplace', 'warn', `Custom registry "${marketplace.name}" uses version ${registry.version}, client supports ${SUPPORTED_REGISTRY_VERSION}`);
@@ -341,7 +350,7 @@ function findFetchedRelease(req: MarketplaceInstallRequest, marketplaces: Custom
       const release = plugin.releases?.[req.version];
       if (typeof release?.asset !== 'string' || typeof release.sha256 !== 'string') continue;
       if (release.asset !== req.assetUrl || release.sha256 !== req.sha256) continue;
-      if (typeof release.api !== 'number' || !Array.isArray(release.permissions)) {
+      if (typeof release.api !== 'number' || !isPermissionList(release.permissions)) {
         refusal ??= `its listing in ${source} is incomplete: it needs both a plugin API version and a list of permissions. Ask the people who run that marketplace to complete it, then try again.`;
         continue;
       }

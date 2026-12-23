@@ -10,7 +10,7 @@ import type {
   CustomMarketplace,
   MarketplacePluginWithSource,
 } from '../../../shared/marketplace-types';
-import { SUPPORTED_REGISTRY_VERSION } from '../../../shared/marketplace-types';
+import { isPermissionList, SUPPORTED_REGISTRY_VERSION } from '../../../shared/marketplace-types';
 import { SUPPORTED_PLUGIN_API_VERSIONS, DEPRECATED_PLUGIN_API_VERSIONS } from '../../../shared/marketplace-types';
 import { usePluginStore } from '../../plugins/plugin-store';
 import { useProjectStore } from '../../stores/projectStore';
@@ -56,7 +56,7 @@ const latestRelease = (plugin: MarketplacePlugin): MarketplaceRelease | undefine
 const tagsOf = (plugin: MarketplacePlugin): string[] => (Array.isArray(plugin.tags) ? plugin.tags : []);
 /** Whether a listing says what an install needs to know. An install refuses one that doesn't. */
 const isComplete = (release: MarketplaceRelease | undefined): release is MarketplaceRelease =>
-  typeof release?.api === 'number' && Array.isArray(release.permissions);
+  typeof release?.api === 'number' && isPermissionList(release.permissions);
 const INCOMPLETE_LISTING = "Can't be installed, because its marketplace listing is incomplete. It needs its latest release, with a plugin API version and a list of permissions.";
 
 type FilterTab = 'all' | 'featured' | 'official';
@@ -70,6 +70,23 @@ interface PluginCardProps {
   betaPlugin?: MarketplacePluginWithSource;
   installingBeta?: boolean;
   onInstallBeta?: () => void;
+}
+
+/** One line per permission, riskiest first. `notIn` names the release that doesn't ask for the ones in `added`. */
+function PermissionRows({ permissions, added = [], notIn }: { permissions: string[]; added?: string[]; notIn?: string }) {
+  return sortPermissionsByRisk(permissions).map((perm) => {
+    const level = PERMISSION_RISK_LEVELS[perm as PluginPermission] ?? 'safe';
+    return (
+      <div key={perm} className="flex items-center gap-3 h-[30px] border-t border-surface-0">
+        <span className="w-[190px] flex-none truncate font-mono text-xs text-ctp-text">{perm}</span>
+        <span className="flex-1 min-w-0 truncate text-xs text-ctp-overlay1">
+          {(PERMISSION_DESCRIPTIONS[perm as PluginPermission] || 'Unknown permission').replace(/ \([^)]*\)$/, '')}
+        </span>
+        {added.includes(perm) && <span className="flex-none text-xs text-ctp-warning">Not in {notIn}</span>}
+        <span className={`flex-none text-xs ${RISK_TEXT[level]}`}>{RISK_WORDS[level]}</span>
+      </div>
+    );
+  });
 }
 
 function PluginCard({ plugin, featured, installed, installing, onInstall, betaPlugin, installingBeta, onInstallBeta }: PluginCardProps) {
@@ -143,25 +160,15 @@ function PluginCard({ plugin, featured, installed, installing, onInstall, betaPl
       </div>
       {showPerms && permissions.length > 0 && (
         <div className="mt-2">
-          {sortPermissionsByRisk(permissions).map((perm) => {
-            const level = PERMISSION_RISK_LEVELS[perm as PluginPermission] ?? 'safe';
-            return (
-              <div key={perm} className="flex items-center gap-3 h-[30px] border-t border-surface-0">
-                <span className="w-[190px] flex-none truncate font-mono text-xs text-ctp-text">{perm}</span>
-                <span className="flex-1 min-w-0 truncate text-xs text-ctp-overlay1">
-                  {(PERMISSION_DESCRIPTIONS[perm as PluginPermission] || 'Unknown permission').replace(/ \([^)]*\)$/, '')}
-                </span>
-                <span className={`flex-none text-xs ${RISK_TEXT[level]}`}>{RISK_WORDS[level]}</span>
-              </div>
-            );
-          })}
+          <PermissionRows permissions={permissions} />
         </div>
       )}
       {betaPlugin && (() => {
         const betaRelease = latestRelease(betaPlugin);
         const betaComplete = isComplete(betaRelease);
         const betaCompatible = betaComplete && SUPPORTED_PLUGIN_API_VERSIONS.includes(betaRelease.api);
-        return (
+        const betaPermissions = betaComplete ? betaRelease.permissions : [];
+        return (<>
           <div className="mt-1.5 flex items-center gap-3">
             <p className="flex-1 min-w-0 text-xs text-ctp-subtext1">
               Preview {betaPlugin.latest} is available
@@ -170,6 +177,7 @@ function PluginCard({ plugin, featured, installed, installing, onInstall, betaPl
               {betaComplete && !betaCompatible && (
                 <span className="text-ctp-error"> Uses plugin API {betaRelease.api}, which this version can&apos;t load.</span>
               )}
+              {betaComplete && (betaPermissions.length > 0 ? ' It asks for these permissions:' : ' It asks for no permissions.')}
             </p>
             <Button
               onClick={onInstallBeta}
@@ -179,7 +187,13 @@ function PluginCard({ plugin, featured, installed, installing, onInstall, betaPl
               {installingBeta ? 'Installing…' : 'Install preview'}
             </Button>
           </div>
-        );
+          {betaPermissions.length > 0 && (
+            <div className="mt-1" data-testid={`preview-permissions-${plugin.id}`}>
+              <PermissionRows permissions={betaPermissions} notIn={plugin.latest}
+                added={complete ? betaPermissions.filter((perm) => !permissions.includes(perm)) : []} />
+            </div>
+          )}
+        </>);
       })()}
     </div>
   );
