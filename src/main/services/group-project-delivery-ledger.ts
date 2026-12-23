@@ -581,48 +581,38 @@ async function loadSidecar(sidecarPath: string): Promise<Map<string, MutableComp
     return compacted;
   }
 
-  const lastNewline = rawBuf.lastIndexOf(0x0a);
-  const committedBuf = lastNewline >= 0 ? rawBuf.subarray(0, lastNewline + 1) : Buffer.alloc(0);
-  const tailBuf = lastNewline >= 0 ? rawBuf.subarray(lastNewline + 1) : rawBuf;
+  const committedLength = rawBuf.lastIndexOf(0x0a) + 1;
+  const tailBuf = rawBuf.subarray(committedLength);
 
   // Every newline-terminated (committed) record MUST parse and validate; any invalid committed line fails closed.
-  if (committedBuf.length > 0) {
-    const committedLines = committedBuf.toString('utf8').split('\n');
-    for (const line of committedLines) {
-      if (!line.trim()) continue;
-      let record: CompactedSidecarRecord;
-      try {
-        record = validateSidecarRecord(JSON.parse(line));
-      } catch (err) {
-        throw unavailable('Compacted delivery sidecar is corrupted', err);
-      }
-      applySidecarRecord(compacted, record);
+  for (const line of rawBuf.subarray(0, committedLength).toString('utf8').split('\n')) {
+    if (!line.trim()) continue;
+    let record: CompactedSidecarRecord;
+    try {
+      record = validateSidecarRecord(JSON.parse(line));
+    } catch (err) {
+      throw unavailable('Compacted delivery sidecar is corrupted', err);
     }
   }
 
   // Only a trailing segment WITHOUT a terminating '\n' may be a torn append.
-  if (tailBuf.length > 0) {
-    const tailText = tailBuf.toString('utf8');
-    if (tailText.trim()) {
-      let parsedTail: CompactedSidecarRecord | undefined;
-      try {
-        parsedTail = validateSidecarRecord(JSON.parse(tailText));
-      } catch (err) {
-        // telemetry-exempt: torn unterminated tail is quarantined and truncated to the last newline boundary
-        const truncateLength = lastNewline >= 0 ? lastNewline + 1 : 0;
-        const quarantinePath = await quarantineAndTruncateTornTail(sidecarPath, tailBuf, truncateLength);
-        logFailure('core:group-project', 'Quarantined and truncated torn tail in compacted delivery sidecar', err, { quarantinePath, tornBytes: tailBuf.length });
-      }
-      if (parsedTail) {
-        applySidecarRecord(compacted, parsedTail);
-        // Ensure a trailing '\n' is present before any future append writes to this file.
-        try {
-          await writeSynced(sidecarPath, 'a', '\n');
-        } catch (err) {
-          throw unavailable('Could not normalize compacted delivery sidecar newline', err);
-        }
-      }
-    }
+  const tailText = tailBuf.toString('utf8');
+  if (!tailText.trim()) return compacted;
+  let parsedTail: CompactedSidecarRecord;
+  try {
+    parsedTail = validateSidecarRecord(JSON.parse(tailText));
+  } catch (err) {
+    // telemetry-exempt: torn unterminated tail is quarantined and truncated to the last newline boundary
+    const quarantinePath = await quarantineAndTruncateTornTail(sidecarPath, tailBuf, committedLength);
+    logFailure('core:group-project', 'Quarantined and truncated torn tail in compacted delivery sidecar', err, { quarantinePath, tornBytes: tailBuf.length });
+    return compacted;
+  }
+  applySidecarRecord(compacted, parsedTail);
+  // Ensure a trailing '\n' is present before any future append writes to this file.
+  try {
+    await writeSynced(sidecarPath, 'a', '\n');
+  } catch (err) {
+    throw unavailable('Could not normalize compacted delivery sidecar newline', err);
   }
 
   return compacted;
