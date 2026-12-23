@@ -95,8 +95,10 @@ export function storedList<T>(
     /** What is in memory, or null before the first read. */
     cached: (): T[] | null => items,
     async load(): Promise<T[]> {
-      items ??= await (unreadable ? read().catch(unreadable) : read());
-      return items;
+      if (items) return items;
+      const saved = await (unreadable ? read().catch(unreadable) : read());
+      // A change saved during the read is newer than what the read found.
+      return (items ??= saved);
     },
     /** Kept in memory only once it is on disk. */
     async save(next: T[], precondition?: SettingsCommitPrecondition): Promise<void> {
