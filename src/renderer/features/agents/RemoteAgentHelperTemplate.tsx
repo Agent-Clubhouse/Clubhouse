@@ -1,10 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Agent } from '../../../shared/types';
 import type { AgentHelperTemplateTarget, AgentHelperTemplateView, AgentHelperTemplateChange, AgentHelperTemplateAdmission, AgentHelperTemplateReceipt } from '../../../shared/remote-agent-helper-template';
-import { useAnnexClientStore } from '../../stores/annexClientStore';
-import { parseNamespacedId } from '../../stores/remoteProjectStore';
-import { useRemoteHumanLifetime } from '../actions/remoteHumanLifetime';
 import { Field, selectClass } from './agentSettingsUi';
+import { useRemoteAgentHost } from './RemoteFileEditor';
 export interface AgentHelperTemplatePort {
   read(host: string, target: AgentHelperTemplateTarget): Promise<AgentHelperTemplateView>;
   admit(host: string, change: AgentHelperTemplateChange): Promise<AgentHelperTemplateAdmission>;
@@ -141,10 +139,6 @@ export function AgentHelperTemplateField({ host, target, generation, connected, 
   </div>;
 }
 export function RemoteAgentHelperTemplate({ agent, disabled }: { agent: Agent; disabled: boolean }) {
-  const address = parseNamespacedId(agent.id), project = parseNamespacedId(agent.projectId);
-  const host = address?.satelliteId ?? '', generation = useRemoteHumanLifetime(host);
-  const selected = useAnnexClientStore(s => s.satellites.find(p => p.fingerprint === host));
-  if (!address || !project || project.satelliteId !== host) return null;
-  return <AgentHelperTemplateField host={host} target={{ projectId: project.agentId, agentId: address.agentId }} generation={generation}
-    connected={selected?.state === 'connected' && !selected.needsPairing} disabled={disabled} />;
+  const found = useRemoteAgentHost(agent);
+  return found ? <AgentHelperTemplateField host={found.host} target={found.target} generation={found.human} connected={found.connected} disabled={disabled} /> : null;
 }

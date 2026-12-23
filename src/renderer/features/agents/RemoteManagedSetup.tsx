@@ -3,7 +3,7 @@ import { ManagedPartField } from './RemoteManagedParts';
 import { ManagedSkillField } from './RemoteManagedSkillParts';
 import type { ManagedPartAction } from '../../../shared/remote-managed-parts';
 import { useLayoutEffect, useState } from 'react';
-import { remoteAgentEditor, ReviewedEditSection, useOwnedDraft, useReviewedEdit, type RemoteFileFieldProps, type ReviewedEditKind } from './RemoteFileEditor';
+import { remoteAgentEditor, ReviewedEditSection, useOwnedDraft, useReviewedEdit, type RemoteFileFieldProps, type RemoteFilePort, type ReviewedEditKind } from './RemoteFileEditor';
 import { Button } from '../../components/Button';
 import { CLUBHOUSE_MCP_PART_ID } from '../../../shared/managed-agents-types';
 import { isManagedSetupView, type ManagedSetupSelection, type ManagedSetupView, type ManagedSetupTarget, type LocalManagedSetupView, type LocalManagedSetupChange, type ManagedSetupAdmission, type ManagedSetupReceipt } from '../../../shared/remote-managed-setup';
@@ -50,12 +50,7 @@ export function ManagedSetupDraft({ source, scopeId, active, busy, onDirty, onSa
   </div>;
 }
 
-export interface ManagedSetupPort {
-  read(host: string, target: ManagedSetupTarget): Promise<LocalManagedSetupView>;
-  review(host: string, change: LocalManagedSetupChange): Promise<ManagedSetupAdmission>;
-  submit(host: string, target: ManagedSetupTarget, admission: { operation: string; admission: string }): Promise<ManagedSetupReceipt>;
-  status(host: string, target: ManagedSetupTarget, operation: string): Promise<ManagedSetupReceipt>;
-}
+export type ManagedSetupPort = RemoteFilePort<ManagedSetupTarget, LocalManagedSetupView, ManagedSetupAdmission, ManagedSetupReceipt, LocalManagedSetupChange>;
 const port: ManagedSetupPort = {
   read: (host, target) => window.clubhouse.annexClient.managedSetupRead(host, target),
   review: (host, change) => window.clubhouse.annexClient.managedSetupReview(host, change),

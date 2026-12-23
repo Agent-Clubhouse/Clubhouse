@@ -6,15 +6,11 @@ import { Button } from '../../../components/Button';
 import { useAnnexClientStore } from '../../../stores/annexClientStore';
 import { parseNamespacedId } from '../../../stores/remoteProjectStore';
 import { useRemoteHumanLifetime } from '../../actions/remoteHumanLifetime';
-import { ReviewedOperationError, describeReceipt, describeRefusal, runReviewedOperation, type ReviewedAdmission } from '../../remote/reviewed-operation';
+import { ReviewedOperationError, describeReceipt, describeRefusal, runReviewedOperation } from '../../remote/reviewed-operation';
 import { CardNote } from './DetailsCard';
+import type { RemoteFilePort } from '../RemoteFileEditor';
 
-export interface CheckpointPort {
-  read(host: string, target: CheckpointTarget): Promise<CheckpointView>;
-  review(host: string, change: CheckpointChange): Promise<CheckpointAdmission>;
-  submit(host: string, target: CheckpointTarget, admission: ReviewedAdmission): Promise<CheckpointReceipt>;
-  status(host: string, target: CheckpointTarget, operation: string): Promise<CheckpointReceipt>;
-}
+export type CheckpointPort = RemoteFilePort<CheckpointTarget, CheckpointView, CheckpointAdmission, CheckpointReceipt, CheckpointChange>;
 const port: CheckpointPort = {
   read: (host, target) => window.clubhouse.annexClient.checkpointRead(host, target),
   review: (host, change) => window.clubhouse.annexClient.checkpointReview(host, change),

@@ -9,11 +9,11 @@ import { describeReceipt, describeRefusal, refusalCode, ReviewedOperationError, 
 /** The agent, and for a skill its name, whose file is edited. */
 export interface RemoteFileTarget { projectId: string; agentId: string; name?: string }
 export interface RemoteFileChange<T> { target: T; revision: string; content: string; readProof: string }
-/** Reads one file of an agent on another computer, and changes it in two steps: review, then submit. */
-export interface RemoteFilePort<T, V, A extends ReviewedAdmission, R extends ReviewedReceipt> {
+/** Reads something of an agent on another computer, a file unless `C` says otherwise, and changes it in two steps: review, then submit. */
+export interface RemoteFilePort<T, V, A extends ReviewedAdmission, R extends ReviewedReceipt, C = RemoteFileChange<T>> {
   read(host: string, target: T): Promise<V>;
-  review(host: string, change: RemoteFileChange<T>): Promise<A>;
-  submit(host: string, target: T, admission: { operation: string; admission: string }): Promise<R>;
+  review(host: string, change: C): Promise<A>;
+  submit(host: string, target: T, admission: ReviewedAdmission): Promise<R>;
   status(host: string, target: T, operation: string): Promise<R>;
 }
 
@@ -223,13 +223,19 @@ export function RemoteFileField<T extends RemoteFileTarget, V extends RemoteDraf
 }
 
 interface RemoteAgentEditorProps { agent: Agent; disabled: boolean; onDirty(dirty: boolean): void; onBusy(busy: boolean): void }
-/** Whose file a settings page edits, and whether the same person is still connected to it. Undefined for anything but a durable agent of that host. */
-function useRemoteAgentScope(agent: Agent) {
+/** The agent a settings page is about on the computer it runs on, and the person connected to it. Undefined unless its project is there too. */
+export function useRemoteAgentHost(agent: Agent) {
   const address = parseNamespacedId(agent.id), project = parseNamespacedId(agent.projectId), host = address?.satelliteId ?? '';
   const human = useRemoteHumanLifetime(host), selected = useAnnexClientStore(state => state.satellites.find(value => value.fingerprint === host));
-  if (!address || !project || project.satelliteId !== host || agent.kind !== 'durable') return undefined;
-  return { host, target: { projectId: project.agentId, agentId: address.agentId }, generation: JSON.stringify([human, agent.orchestrator, agent.worktreePath]),
-    connected: selected?.state === 'connected' && !selected.needsPairing, current: () => remoteHumanLifetime(host) === human };
+  if (!address || !project || project.satelliteId !== host) return undefined;
+  return { host, target: { projectId: project.agentId, agentId: address.agentId }, human, connected: selected?.state === 'connected' && !selected.needsPairing };
+}
+/** Whose file a settings page edits, and whether the same person is still connected to it. Undefined for anything but a durable agent of that host. */
+function useRemoteAgentScope(agent: Agent) {
+  const found = useRemoteAgentHost(agent);
+  if (!found || agent.kind !== 'durable') return undefined;
+  const { host, target, human, connected } = found;
+  return { host, target, generation: JSON.stringify([human, agent.orchestrator, agent.worktreePath]), connected, current: () => remoteHumanLifetime(host) === human };
 }
 /** The part of a settings page that edits the agent with `Field`, on the computer it runs on. */
 export function remoteAgentEditor(Field: ComponentType<NonNullable<ReturnType<typeof useRemoteAgentScope>> & Omit<RemoteAgentEditorProps, 'agent'>>) {
