@@ -5,7 +5,7 @@
  * Includes brute-force protection for the pairing endpoint.
  */
 import { AnnexPeerClientsStore } from './annex-peer-clients';
-import { copySavedPairing, freshSavedPairing, savedPairingIncarnation } from './annex-pairing-incarnation';
+import { copySavedPairing, freshSavedPairing, rowsByIdentity, savedPairingIncarnation } from './annex-pairing-incarnation';
 import { createHash } from 'crypto';
 import * as path from 'path';
 import { app } from 'electron';
@@ -64,13 +64,8 @@ function loadPeers(): AnnexPeer[] {
   clientStore();
   if (cachedPeers) return cachedPeers;
   const rows = annexPeerStore().load();
-  const identities = new Map<string, number>();
-  for (const row of rows) {
-    if (typeof row.fingerprint !== 'string') continue;
-    const key = row.fingerprint.toLowerCase();
-    identities.set(key, (identities.get(key) ?? 0) + 1);
-  }
-  cachedPeers = rows.map((row) => typeof row.fingerprint === 'string' && (identities.get(row.fingerprint.toLowerCase()) ?? 0) > 1 ? row : copySavedPairing(row, withHostPorts(row)));
+  const identities = rowsByIdentity(rows);
+  cachedPeers = rows.map((row) => typeof row.fingerprint === 'string' && identities.get(row.fingerprint.toLowerCase())!.length > 1 ? row : copySavedPairing(row, withHostPorts(row)));
   return cachedPeers;
 }
 
@@ -82,17 +77,8 @@ function loadPeers(): AnnexPeer[] {
  * Throws, saving nothing, when the record can't be written: no pairing ends unrecorded.
  */
 function recordCertificatesOf(next: readonly AnnexPeer[], previous: readonly AnnexPeer[]): void {
-  const group = (rows: readonly AnnexPeer[]) => {
-    const out = new Map<string, AnnexPeer[]>();
-    for (const row of rows) {
-      if (typeof row.fingerprint !== 'string') continue;
-      const key = row.fingerprint.toLowerCase();
-      out.set(key, [...(out.get(key) ?? []), row]);
-    }
-    return out;
-  };
-  const kept = group(next);
-  const dropped = group(previous.filter((row) => typeof row.fingerprint === 'string' && !kept.has(row.fingerprint.toLowerCase())));
+  const kept = rowsByIdentity(next);
+  const dropped = rowsByIdentity(previous.filter((row) => typeof row.fingerprint === 'string' && !kept.has(row.fingerprint.toLowerCase())));
   const entries = [...kept, ...dropped].flatMap(([fingerprint, rows]) =>
     rows.map((row) => ({ fingerprint, certificate: row.tlsCertificateFingerprint, replace: rows.length === 1 })));
   if (!recordCertificates(entries)) throw new Error('certificate_record_unavailable');

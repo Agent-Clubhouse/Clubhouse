@@ -8,7 +8,7 @@ import { backupUnreadableFile, countLeftoverTempFiles, replaceFileSync } from '.
 import { readStateFileSync, readStateFileWithBackupSync, writeStateFileWithBackupSync } from '../util/state-file-backup';
 import { appLog } from './log-service';
 import { devicesChanged } from './annex-device-signal';
-import { copySavedPairing, decodeSavedPairing, encodeSavedPairings, freshSavedPairing, savedPairingIncarnation } from './annex-pairing-incarnation';
+import { copySavedPairing, decodeSavedPairing, encodeSavedPairings, freshSavedPairing, rowsByIdentity, savedPairingIncarnation } from './annex-pairing-incarnation';
 
 export const PEER_OBSERVATION_FLUSH_MS = 30_000;
 const PRIVATE_MODE = 0o600;
@@ -99,12 +99,7 @@ function validateProposedPeers(raw: string, committed: string | undefined): void
     const key = retainedRowKey(row);
     retained.set(key, (retained.get(key) ?? 0) + 1);
   }
-  const identities = new Map<string, number>();
-  for (const row of rows) {
-    if (typeof row.fingerprint !== 'string') continue;
-    const key = row.fingerprint.toLowerCase();
-    identities.set(key, (identities.get(key) ?? 0) + 1);
-  }
+  const identities = rowsByIdentity(rows);
   for (const row of rows) {
     const key = retainedRowKey(row);
     const remaining = retained.get(key) ?? 0;
@@ -112,7 +107,7 @@ function validateProposedPeers(raw: string, committed: string | undefined): void
     // A legacy row with only observation updates is retained, never blessed as a newly valid row.
     // New/changed rows must validate, and cannot collide with any retained row.
     parseTrustedPeers(JSON.stringify([row]));
-    if ((identities.get(row.fingerprint.toLowerCase()) ?? 0) > 1) throw new Error('annex_peer_snapshot_invalid');
+    if (identities.get(row.fingerprint.toLowerCase())!.length > 1) throw new Error('annex_peer_snapshot_invalid');
   }
 }
 const READ_RETRY_CODES = new Set(['EMFILE', 'ENFILE', 'EACCES', 'EPERM', 'EBUSY', 'EIO', 'EAGAIN', 'ETIMEDOUT']);
