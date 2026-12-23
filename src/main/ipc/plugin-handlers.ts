@@ -125,7 +125,7 @@ export function registerPluginHandlers(): void {
   const manifestsReady = pluginManifestRegistry.initializeTrustedManifests();
 
   // ── Discovery ────────────────────────────────────────────────────────
-  handleNoArgs(IPC.PLUGIN.DISCOVER_COMMUNITY, async () => pluginDiscovery.discoverCommunityPlugins());
+  handleNoArgs(IPC.PLUGIN.DISCOVER_COMMUNITY, async () => pluginDiscovery.discoverCommunityPlugins({ failOnUnreadable: true }));
 
   // ── KV Storage ───────────────────────────────────────────────────────
   handle(IPC.PLUGIN.STORAGE_READ, [storageKeyArg<PluginStorageReadRequest>()], async (req) => {

@@ -2,6 +2,7 @@ import React from 'react';
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { PluginMarketplaceDialog } from './PluginMarketplaceDialog';
 import { usePluginStore } from '../../plugins/plugin-store';
+import { _resetAcceptedPermissions, acceptPermissions } from '../../plugins/accepted-permissions';
 import { DEPRECATED_PLUGIN_API_VERSIONS, type MarketplaceFetchResult } from '../../../shared/marketplace-types';
 
 // Isolate marketplace flows from unrelated widget/chat activation imports; real refreshCommunityPlugins still runs.
@@ -441,12 +442,14 @@ describe('PluginMarketplaceDialog', () => {
       }));
     });
 
-    it('accepts the permissions the preview listed', async () => {
+    it('accepts the permissions the preview listed, and keeps those of the version still in use', async () => {
+      _resetAcceptedPermissions();
+      await acceptPermissions('hello-world', ['agents']);
       const storageWrite = vi.spyOn(window.clubhouse.plugin, 'storageWrite').mockResolvedValue(undefined);
       fireEvent.click(await openWithPreview());
       await waitFor(() => expect(storageWrite).toHaveBeenCalledWith(expect.objectContaining({
         key: 'accepted-plugin-permissions',
-        value: expect.objectContaining({ plugins: expect.objectContaining({ 'hello-world': { accepted: ['storage', 'terminal'] } }) }),
+        value: expect.objectContaining({ plugins: expect.objectContaining({ 'hello-world': { accepted: ['agents', 'storage', 'terminal'] } }) }),
       })));
     });
 

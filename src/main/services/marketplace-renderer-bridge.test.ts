@@ -1,5 +1,5 @@
 import * as pluginManifestRegistry from './plugin-manifest-registry';
-vi.mock('./plugin-manifest-registry', () => ({ refreshManifest: vi.fn(async (_id, current) => { current?.(); }) }));
+vi.mock('./plugin-manifest-registry', () => ({ refreshManifest: vi.fn(async (_id, current) => { current?.(); }), getManifest: vi.fn() }));
 import { EventEmitter } from 'events';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { WebContents } from 'electron';

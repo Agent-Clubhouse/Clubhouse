@@ -17,6 +17,7 @@ const mockPlugin = {
   storageDelete: vi.fn(),
   storageList: vi.fn(),
   refreshManifestFromDisk: vi.fn(),
+  setPendingApproval: vi.fn(),
 };
 const mockFile = { read: vi.fn(), write: vi.fn(), delete: vi.fn(), readTree: vi.fn() };
 const mockGit = { info: vi.fn(), diff: vi.fn() };
@@ -94,6 +95,8 @@ import {
   ACTIVATION_RETRY_MAX_MS,
 } from './plugin-loader';
 import { acceptPermissions, forgetPlugin } from './accepted-permissions';
+import { getContextManifest } from './context-manifests';
+import { _setPluginIsolationEnabledForTests } from './isolation/gate';
 import { dynamicImportModule } from './dynamic-import';
 import { getBuiltinPlugins, getDefaultEnabledIds } from './builtin';
 import { saveAppEnabled } from './system-storage';
@@ -1870,6 +1873,7 @@ describe('plugin-loader', () => {
       usePluginStore.getState().enableApp('perm-escalate');
       await acceptPermissions('perm-escalate', manifest.permissions!);
       await activatePlugin('perm-escalate');
+      expect(usePluginStore.getState().plugins['perm-escalate'].status).toBe('activated');
 
       // Update adds 'process' (elevated) and 'terminal' (elevated)
       mockPlugin.discoverCommunity.mockResolvedValue([
@@ -1930,6 +1934,7 @@ describe('plugin-loader', () => {
       usePluginStore.getState().enableApp('storage-existing');
       await acceptPermissions('storage-existing', manifest.permissions!);
       await activatePlugin('storage-existing');
+      expect(usePluginStore.getState().plugins['storage-existing'].status).toBe('activated');
 
       mockPlugin.discoverCommunity.mockResolvedValue([
         {
@@ -1959,6 +1964,7 @@ describe('plugin-loader', () => {
       usePluginStore.getState().enableApp('annex-escalate');
       await acceptPermissions('annex-escalate', manifest.permissions!);
       await activatePlugin('annex-escalate');
+      expect(usePluginStore.getState().plugins['annex-escalate'].status).toBe('activated');
 
       mockPlugin.discoverCommunity.mockResolvedValue([
         {
@@ -1988,6 +1994,7 @@ describe('plugin-loader', () => {
       usePluginStore.getState().enableApp('safe-update');
       await acceptPermissions('safe-update', manifest.permissions!);
       await activatePlugin('safe-update');
+      expect(usePluginStore.getState().plugins['safe-update'].status).toBe('activated');
 
       // Update adds only safe permissions
       mockPlugin.discoverCommunity.mockResolvedValue([
@@ -2018,6 +2025,7 @@ describe('plugin-loader', () => {
       usePluginStore.getState().enableApp('danger-update');
       await acceptPermissions('danger-update', manifest.permissions!);
       await activatePlugin('danger-update');
+      expect(usePluginStore.getState().plugins['danger-update'].status).toBe('activated');
 
       // Update adds 'agents.free-agent-mode' (dangerous)
       mockPlugin.discoverCommunity.mockResolvedValue([
@@ -3080,11 +3088,255 @@ describe('plugin-loader', () => {
         await restart();
 
         await simulateProjectSwitch(null, 'proj-1', '/p1');
+        usePluginStore.getState().loadProjectPluginConfig('proj-2', ['ext']);
         expect(status()).toBe('pending-approval');
         expect(getActiveContext('ext', 'proj-1')).toBeUndefined();
 
+        await approvePluginPermissions('ext', { listed: ['process'], activeProjectId: 'proj-1', activeProjectPath: '/p1' });
+
+        expect(getActiveContext('ext', 'proj-1')?.projectPath).toBe('/p1');
+        // Another project starts it when it is opened, with its own path.
+        expect(getActiveContext('ext', 'proj-2')).toBeUndefined();
+        await handleProjectSwitch('proj-1', 'proj-2', '/p2');
+        expect(getActiveContext('ext', 'proj-2')?.projectPath).toBe('/p2');
+      });
+
+      it('stops a plugin that runs app-wide and in several projects when a refresh finds it asks for more', async () => {
+        onDisk(['storage'], { scope: 'dual' });
+        await restart();
+        for (const project of ['proj-1', 'proj-2']) {
+          usePluginStore.getState().enableForProject(project, 'ext');
+          await activatePlugin('ext', project, `/${project}`);
+          expect(getActiveContext('ext', project)).toBeDefined();
+        }
+        onDisk(['storage', 'process'], { scope: 'dual' });
+
+        await refreshCommunityPlugins({ activeProjectId: 'proj-1', activeProjectPath: '/proj-1' });
+
+        expect(status()).toBe('pending-approval');
+        for (const project of [undefined, 'proj-1', 'proj-2']) expect(getActiveContext('ext', project)).toBeUndefined();
+      });
+
+      describe('while the plugin is still starting', () => {
+        /** Starts version 1 and leaves its activate() running until `finish` or `fail`. */
+        async function startSlowly() {
+          onDisk(['storage']);
+          fakeStorage.set('app-enabled', []);
+          await restart();
+          await acceptPermissions('ext', ['storage']);
+          usePluginStore.getState().enableApp('ext');
+          let finish!: () => void;
+          let fail!: (err: Error) => void;
+          const activate = vi.fn(() => new Promise<void>((resolve, reject) => { finish = resolve; fail = reject; }));
+          mockDynamicImport.mockResolvedValueOnce({ activate });
+          const starting = activatePlugin('ext');
+          await vi.waitFor(() => expect(activate).toHaveBeenCalled());
+          const dispose = vi.fn();
+          (activate.mock.calls as unknown as Array<[{ subscriptions: Array<{ dispose(): void }> }]>)[0][0].subscriptions.push({ dispose });
+          return { starting, dispose, finish: () => finish(), fail: () => fail(new Error('stopped')) };
+        }
+
+        it.each([
+          ['a refresh', 'finishes', () => refreshCommunityPlugins()],
+          ['a refresh', 'fails', () => refreshCommunityPlugins()],
+          ['a hot reload', 'finishes', () => hotReloadPlugin('ext')],
+          ['a hot reload', 'fails', () => hotReloadPlugin('ext')],
+        ] as const)('keeps waiting for approval when %s finds it asks for more and the start then %s', async (_what, end, run) => {
+          const start = await startSlowly();
+          onDisk(['storage', 'process'], { version: '2.0.0' });
+
+          await run();
+          expect(status()).toBe('pending-approval');
+          if (end === 'finishes') start.finish();
+          else start.fail();
+          await start.starting;
+
+          expect(status()).toBe('pending-approval');
+          expect(pending()).toEqual(['process']);
+          expect(getActiveContext('ext')).toBeUndefined();
+          expect(start.dispose).toHaveBeenCalledOnce();
+          expect(usePluginStore.getState().modules.ext).toBeUndefined();
+        });
+
+        it('finishes the start when a refresh finds the same manifest', async () => {
+          const start = await startSlowly();
+          usePluginStore.getState().registerPlugin(makeManifest({ id: 'ext', scope: 'app', permissions: ['storage'] }), 'community', '/plugins/ext', 'registered');
+
+          start.finish();
+          await start.starting;
+
+          expect(status()).toBe('activated');
+          expect(start.dispose).not.toHaveBeenCalled();
+        });
+      });
+
+      it('keeps the manifest a running plugin started with after a refresh registers a newer one', async () => {
+        onDisk(['storage']);
+        await restart();
+        onDisk(['storage', 'commands'], { version: '2.0.0' });
+
+        await refreshCommunityPlugins();
+
+        expect(usePluginStore.getState().plugins.ext.manifest.version).toBe('2.0.0');
+        expect(getContextManifest(getActiveContext('ext')!)?.permissions).toEqual(['storage']);
+      });
+
+      it('approves only the permissions the row listed', async () => {
+        onDisk(['storage']);
+        await restart();
+        onDisk(['storage', 'process', 'terminal']);
+        await refreshCommunityPlugins();
+
+        await approvePluginPermissions('ext', { listed: ['process'] });
+        expect(status()).toBe('pending-approval');
+        expect(accepted().ext.accepted).toEqual(['storage']);
+
+        await approvePluginPermissions('ext', { listed: ['process', 'terminal'] });
+        expect(status()).toBe('activated');
+      });
+
+      it('keeps a plugin that is off as it is once approved', async () => {
+        onDisk(['storage']);
+        await restart();
+        await deactivatePlugin('ext');
+        usePluginStore.getState().disableApp('ext');
+        onDisk(['storage', 'process']);
+        await hotReloadPlugin('ext');
+        expect(status()).toBe('pending-approval');
+
         await approvePluginPermissions('ext');
-        expect(getActiveContext('ext', 'proj-1')).toBeDefined();
+
+        expect(status()).toBe('registered');
+        expect(getActiveContext('ext')).toBeUndefined();
+        expect(usePluginStore.getState().appEnabled).not.toContain('ext');
+        expect(accepted().ext.accepted).toEqual(['storage', 'process']);
+      });
+
+      it('takes a local plugin that a marketplace update replaced as a marketplace one', async () => {
+        onDisk(['storage']);
+        await restart();
+        expect(usePluginStore.getState().plugins.ext.source).toBe('community');
+        onDisk(['storage'], { version: '2.0.0' }, true);
+
+        await hotReloadPlugin('ext');
+
+        expect(usePluginStore.getState().plugins.ext.source).toBe('marketplace');
+      });
+
+      describe('with isolation on', () => {
+        beforeEach(() => { _setPluginIsolationEnabledForTests(true); });
+        afterEach(() => { _setPluginIsolationEnabledForTests(null); });
+
+        it('releases and holds the plugin in the main process at startup', async () => {
+          onDisk(['storage'], { scope: 'project' });
+          await restart();
+          expect(mockPlugin.setPendingApproval).toHaveBeenLastCalledWith('ext', false);
+
+          onDisk(['storage', 'process'], { scope: 'project' });
+          await restart();
+          expect(mockPlugin.setPendingApproval).toHaveBeenLastCalledWith('ext', true);
+        });
+
+        it('releases a local plugin turned on for the first time, and holds a marketplace one', async () => {
+          fakeStorage.set('app-enabled', []);
+          onDisk(['storage']);
+          await restart();
+          await answerByTurningOn('ext');
+          expect(mockPlugin.setPendingApproval).toHaveBeenLastCalledWith('ext', false);
+
+          await forgetPlugin('ext');
+          onDisk(['storage'], {}, true);
+          await restart();
+          await answerByTurningOn('ext');
+          expect(mockPlugin.setPendingApproval).toHaveBeenLastCalledWith('ext', true);
+        });
+
+        it('checks the manifest the main process reads before starting', async () => {
+          fakeStorage.set('app-enabled', []);
+          onDisk(['storage']);
+          await restart();
+          await answerByTurningOn('ext');
+          usePluginStore.getState().enableApp('ext');
+          mockPlugin.refreshManifestFromDisk.mockResolvedValue(makeManifest({
+            id: 'ext', scope: 'app', version: '2.0.0', permissions: ['storage', 'process'], allowedCommands: ['node'],
+          }));
+
+          await activatePlugin('ext');
+
+          expect(status()).toBe('pending-approval');
+          expect(pending()).toEqual(['process']);
+        });
+      });
+
+      it('takes the next start as the first one when the record could not be saved', async () => {
+        onDisk(['storage']);
+        mockPlugin.storageWrite.mockImplementation(async (req: { key: string; value: unknown }) => {
+          if (req.key === RECORD) throw new Error('ENOSPC');
+          fakeStorage.set(req.key, req.value);
+        });
+        await restart();
+        expect(status()).toBe('activated');
+        expect(fakeStorage.has(`${RECORD}-started`)).toBe(false);
+
+        mockPlugin.storageWrite.mockImplementation(async (req: { key: string; value: unknown }) => { fakeStorage.set(req.key, req.value); });
+        await restart();
+
+        expect(status()).toBe('activated');
+        expect(accepted().ext.accepted).toEqual(['storage']);
+        expect(fakeStorage.get(`${RECORD}-started`)).toBe(true);
+      });
+
+      it.each(['the list of plugins that are on', 'the plugins folder'])('records nothing at a first start that cannot read %s', async (what) => {
+        onDisk(['storage']);
+        if (what === 'the plugins folder') mockPlugin.discoverCommunity.mockRejectedValue(new Error('EACCES'));
+        else {
+          mockPlugin.storageRead.mockImplementation(async (req: { key: string }) => {
+            if (req.key === 'app-enabled') throw new Error('EIO');
+            return fakeStorage.get(req.key);
+          });
+        }
+        await restart();
+        expect(fakeStorage.has(RECORD)).toBe(false);
+        expect(fakeStorage.has(`${RECORD}-started`)).toBe(false);
+
+        mockPlugin.storageRead.mockImplementation(async (req: { key: string }) => fakeStorage.get(req.key));
+        onDisk(['storage']);
+        await restart();
+        expect(status()).toBe('activated');
+      });
+
+      it('finishes the first start when a plugin that is on is no longer installed', async () => {
+        mockPlugin.discoverCommunity.mockResolvedValue([]);
+        await restart();
+        expect(fakeStorage.get(`${RECORD}-started`)).toBe(true);
+      });
+
+      it('changes only the answered plugin in the saved record', async () => {
+        onDisk(['storage']);
+        await restart();
+        fakeStorage.set(RECORD, { started: true, plugins: { ...accepted(), other: { accepted: ['files'] } } });
+
+        await acceptPermissions('ext', ['storage', 'terminal']);
+
+        expect(accepted()).toEqual({ ext: { accepted: ['storage', 'terminal'] }, other: { accepted: ['files'] } });
+      });
+
+      it('still forgets a plugin that was uninstalled while the record could not be read', async () => {
+        onDisk(['storage']);
+        await restart();
+        fakeStorage.set(RECORD, { started: true, plugins: { ...accepted(), other: { accepted: ['files'] } } });
+        let broken = true;
+        mockPlugin.storageRead.mockImplementation(async (req: { key: string }) => {
+          if (broken && req.key === RECORD) throw new Error('EIO');
+          return fakeStorage.get(req.key);
+        });
+        await restart();
+        await forgetPlugin('ext');
+        broken = false;
+
+        await acceptPermissions('third', ['git']);
+
+        expect(accepted()).toEqual({ other: { accepted: ['files'] }, third: { accepted: ['git'] } });
       });
 
       it('never accepts added permissions from a paired computer', async () => {

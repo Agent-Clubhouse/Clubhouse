@@ -57,8 +57,9 @@ async function uninstallPlugin(pluginId: string): Promise<void> {
       await window.clubhouse.plugin.cleanupProjectInjections(pluginId, project.path);
     } catch { /* telemetry-exempt: best effort; the plugin is removed either way */ }
   }
-  await window.clubhouse.plugin.uninstall(pluginId);
+  // First, so a plugin that couldn't be deleted asks again.
   await forgetPlugin(pluginId);
+  await window.clubhouse.plugin.uninstall(pluginId);
   usePluginStore.getState().removePlugin(pluginId);
 }
 

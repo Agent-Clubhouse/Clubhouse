@@ -9,10 +9,13 @@ import { usePluginUpdateStore } from '../../stores/pluginUpdateStore';
 
 // Mock plugin-loader to avoid side effects
 const mockAnswerByTurningOn = vi.fn(async (..._args: unknown[]) => {});
+const mockApprove = vi.fn(async (..._args: unknown[]) => {});
 const mockRefreshCommunityPlugins = vi.fn(async () => ({ discovered: [] as string[], refreshed: [] as string[], activated: [] as string[], incompatible: [] as string[] }));
 vi.mock('../../plugins/plugin-loader', () => ({
   activatePlugin: vi.fn(async () => {}),
   answerByTurningOn: (...args: unknown[]) => mockAnswerByTurningOn(...args),
+  approvePluginPermissions: (...args: unknown[]) => mockApprove(...args),
+  rejectPluginPermissions: vi.fn(),
   deactivatePlugin: vi.fn(async () => {}),
   refreshCommunityPlugins: (...args: unknown[]) => mockRefreshCommunityPlugins(...args),
 }));
@@ -575,6 +578,33 @@ describe('PluginListSettings', () => {
   });
 
   describe('permission approval UI', () => {
+    it.each([
+      ['app', true, false, 'Approve and turn on'],
+      ['app', false, false, 'Approve'],
+      ['project', true, true, 'Approve and turn on'],
+      ['project', true, false, 'Approve'],
+      ['project', false, true, 'Approve'],
+    ])('labels approval of a plugin with scope %s (on in the app: %s, in the open project: %s) "%s"', (scope, onInApp, onInProject, label) => {
+      mockApprove.mockClear();
+      useProjectStore.setState({ activeProjectId: 'proj-1', projects: [{ id: 'proj-1', name: 'One', path: '/p1' } as any] } as any);
+      usePluginStore.setState({
+        plugins: {
+          'pending-plug': {
+            manifest: { id: 'pending-plug', name: 'Pending Plugin', version: '2.0.0', engine: { api: 0.9 }, scope, permissions: ['storage', 'process'] },
+            status: 'pending-approval', source: 'community', pluginPath: '/plugins/pending-plug', pendingPermissions: ['process'],
+          },
+        },
+        appEnabled: onInApp ? ['pending-plug'] : [],
+        projectEnabled: { 'proj-1': onInProject ? ['pending-plug'] : [] },
+        externalPluginsEnabled: true,
+      } as any);
+      render(<PluginListSettings />);
+      const button = screen.getByTestId('approve-btn-pending-plug');
+      expect(button.textContent).toBe(label);
+      fireEvent.click(button);
+      expect(mockApprove).toHaveBeenCalledExactlyOnceWith('pending-plug', { listed: ['process'], activeProjectId: 'proj-1', activeProjectPath: '/p1' });
+    });
+
     it('shows a pending-approval line with approve/reject buttons', () => {
       usePluginStore.setState({
         plugins: {

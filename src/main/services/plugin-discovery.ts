@@ -7,6 +7,7 @@ import { getGlobalPluginDataDir } from './plugin-storage';
 import * as agentSettings from './agent-settings-service';
 import { getManifest, refreshManifest } from './plugin-manifest-registry';
 import { pathExists } from './fs-utils';
+import { isMissingFileError } from '../util/missing-file';
 import { tel } from '../telemetry/facade';
 import { ATTR } from '../../shared/telemetry/attributes';
 import { ALL_PLUGIN_PARTS_REMOVED, withPluginParts } from '../../shared/plugin-agent-defaults';
@@ -42,9 +43,14 @@ export interface DiscoveredPlugin {
   fromMarketplace: boolean;
 }
 
-export async function discoverCommunityPlugins(): Promise<DiscoveredPlugin[]> {
+/**
+ * The plugins in the plugins folder. A folder that can't be read counts as
+ * empty, unless `failOnUnreadable` asks for the error; one that doesn't exist is
+ * always empty.
+ */
+export async function discoverCommunityPlugins(opts?: { failOnUnreadable?: boolean }): Promise<DiscoveredPlugin[]> {
   const pluginsDir = getCommunityPluginsDir();
-  if (!await pathExists(pluginsDir)) return [];
+  if (!opts?.failOnUnreadable && !await pathExists(pluginsDir)) return [];
 
   const results: DiscoveredPlugin[] = [];
   try {
@@ -74,8 +80,9 @@ export async function discoverCommunityPlugins(): Promise<DiscoveredPlugin[]> {
         // Invalid manifest, skip
       }
     }
-  } catch {
-    // plugins dir doesn't exist or can't be read
+  } catch (err) {
+    // telemetry-exempt: the plugins dir doesn't exist, or the caller takes an unreadable one as empty
+    if (opts?.failOnUnreadable && !isMissingFileError(err)) throw err;
   }
   return results;
 }

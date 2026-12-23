@@ -15,8 +15,12 @@ import { readSystemValue, writeSystemValue } from './system-storage';
 interface Answer { accepted: string[]; declined?: string[] }
 
 let answers = new Map<string, Answer>();
+/** Answers that aren't on disk yet; null forgets the plugin. */
+const unsaved = new Map<string, Answer | null>();
 /** True once the plugins that were on at the first start have been recorded. After that, a missing record means it was lost. */
 let started = false;
+/** Whether the separate note that the record was started is on disk. */
+let marked = false;
 let unreadable = false;
 let loading: Promise<void> | null = null;
 let changes: Promise<void> = Promise.resolve();
@@ -36,13 +40,18 @@ function parseAnswers(stored: unknown): Map<string, Answer> {
   return parsed;
 }
 
+function put(map: Map<string, Answer>, pluginId: string, answer: Answer | null): void {
+  if (answer) map.set(pluginId, answer);
+  else map.delete(pluginId);
+}
+
 function load(): Promise<void> {
   return loading ??= (async () => {
     try {
       const stored = await readSystemValue(ACCEPTED_PERMISSIONS_KEY);
-      const marker = await readSystemValue(ACCEPTED_PERMISSIONS_STARTED_KEY);
+      marked = await readSystemValue(ACCEPTED_PERMISSIONS_STARTED_KEY) !== undefined;
       answers = parseAnswers(stored);
-      started = marker !== undefined || (stored !== undefined && !(isRecord(stored) && stored.started === false));
+      started = marked || (stored !== undefined && !(isRecord(stored) && stored.started === false));
       if (started && stored === undefined) warn('The record of accepted plugin permissions is missing. Plugins that need approval will ask again.');
     } catch (err) {
       // telemetry-exempt: logged below. Never taken for a first start: plugins that need approval ask again.
@@ -53,23 +62,34 @@ function load(): Promise<void> {
   })();
 }
 
-/** Changes the record in memory, then saves it. A record that can't be read is never written over. */
-function change(apply: () => void): Promise<void> {
+/**
+ * Changes answers in memory, then on disk. The saved record is read again first
+ * and only the changed plugins are replaced in it, so one that can't be read is
+ * never written over; its changes are saved with the next one that works.
+ */
+function change(edit: (set: (pluginId: string, answer: Answer | null) => void) => void): Promise<void> {
   changes = changes.then(async () => {
     await load();
-    if (unreadable) {
-      try {
-        answers = new Map([...parseAnswers(await readSystemValue(ACCEPTED_PERMISSIONS_KEY)), ...answers]);
-        unreadable = false;
-      } catch { /* telemetry-exempt: reported below, once the change applies in this window */ }
-    }
-    apply();
+    edit((pluginId, answer) => {
+      unsaved.set(pluginId, answer);
+      put(answers, pluginId, answer);
+    });
     try {
-      if (unreadable) throw new Error('The saved record still can’t be read');
-      await writeSystemValue(ACCEPTED_PERMISSIONS_KEY, { started, plugins: Object.fromEntries(answers) });
+      const stored = await readSystemValue(ACCEPTED_PERMISSIONS_KEY);
+      unreadable = false;
+      // A record that was lost while the app runs is written again from memory.
+      const next = isRecord(stored) && isRecord(stored.plugins) ? parseAnswers(stored) : new Map(answers);
+      for (const [pluginId, answer] of unsaved) put(next, pluginId, answer);
+      answers = next;
+      await writeSystemValue(ACCEPTED_PERMISSIONS_KEY, { started, plugins: Object.fromEntries(next) });
+      unsaved.clear();
+      if (started && !marked) {
+        await writeSystemValue(ACCEPTED_PERMISSIONS_STARTED_KEY, true);
+        marked = true;
+      }
     } catch (err) {
       // telemetry-exempt: logged; the plugins ask again after a restart
-      warn('Could not save the answer about plugin permissions. It applies until restart.', err);
+      warn('Could not save the record of accepted plugin permissions. Answers that are not saved apply until restart.', err);
     }
   });
   return changes;
@@ -77,7 +97,8 @@ function change(apply: () => void): Promise<void> {
 
 /**
  * On the first start that keeps this record, accepts what the plugins that are
- * on ask for now, so none of them asks about permissions it already had.
+ * on ask for now, so none of them asks about permissions it already had. When
+ * those can't be read, the next start tries again.
  */
 export async function recordPluginsAlreadyOn(pluginsOn: () => Promise<PluginManifest[]>): Promise<void> {
   await load();
@@ -86,22 +107,16 @@ export async function recordPluginsAlreadyOn(pluginsOn: () => Promise<PluginMani
   try {
     manifests = await pluginsOn();
   } catch (err) {
-    // telemetry-exempt: logged; the plugins ask again
+    // telemetry-exempt: logged; the plugins ask, and the next start tries again
     warn('Could not record the permissions of the plugins that are on. They will ask for approval.', err);
     return;
   }
-  await change(() => {
+  await change((set) => {
     started = true;
     for (const { id, permissions } of manifests) {
-      if (!answers.has(id)) answers.set(id, { accepted: permissions ?? [] });
+      if (!answers.has(id)) set(id, { accepted: permissions ?? [] });
     }
   });
-  try {
-    await writeSystemValue(ACCEPTED_PERMISSIONS_STARTED_KEY, true);
-  } catch (err) {
-    // telemetry-exempt: logged; the plugins ask again
-    warn('Could not save that plugin permissions are recorded', err);
-  }
 }
 
 /** The permissions this plugin asks for that need the person's approval and don't have it. */
@@ -122,28 +137,39 @@ export async function hasAnswer(pluginId: string): Promise<boolean> {
 }
 
 export const acceptPermissions = (pluginId: string, permissions: string[]): Promise<void> =>
-  change(() => { answers.set(pluginId, { accepted: [...permissions] }); });
+  change((set) => set(pluginId, { accepted: [...permissions] }));
+
+/**
+ * Accepts these as well as what was accepted before: a preview was installed,
+ * and the version it replaces keeps running until the restart.
+ */
+export const acceptMorePermissions = (pluginId: string, permissions: string[]): Promise<void> =>
+  change((set) => set(pluginId, { accepted: [...new Set([...(answers.get(pluginId)?.accepted ?? []), ...permissions])] }));
 
 export const declinePermissions = (pluginId: string, permissions: string[]): Promise<void> =>
-  change(() => { answers.set(pluginId, { accepted: answers.get(pluginId)?.accepted ?? [], declined: [...permissions] }); });
+  change((set) => set(pluginId, {
+    accepted: (answers.get(pluginId)?.accepted ?? []).filter((p) => !permissions.includes(p)), declined: [...permissions],
+  }));
 
 /** Lets the plugin ask again for what was turned down. */
 export async function forgetDecline(pluginId: string): Promise<void> {
   await load();
-  const answer = answers.get(pluginId);
-  if (answer?.declined) await change(() => { answers.set(pluginId, { accepted: answer.accepted }); });
+  if (!answers.get(pluginId)?.declined) return;
+  await change((set) => set(pluginId, { accepted: answers.get(pluginId)?.accepted ?? [] }));
 }
 
-/** Drops everything recorded for a plugin that was uninstalled, so it has to be accepted again. */
+/** Drops everything recorded for a plugin that is being uninstalled, so it has to be accepted again. */
 export async function forgetPlugin(pluginId: string): Promise<void> {
   await load();
-  if (answers.has(pluginId) || unreadable) await change(() => { answers.delete(pluginId); });
+  if (answers.has(pluginId) || unreadable) await change((set) => set(pluginId, null));
 }
 
 /** @internal — only for tests */
 export function _resetAcceptedPermissions(): void {
   answers = new Map();
+  unsaved.clear();
   started = false;
+  marked = false;
   unreadable = false;
   loading = null;
   changes = Promise.resolve();

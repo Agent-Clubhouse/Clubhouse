@@ -1,6 +1,6 @@
 export type ReviewedMarketplaceFence = (() => Promise<void>) & { refreshManifest?: () => Promise<unknown> };
 import type { PluginRegistryEntry, PluginManifest } from '../../shared/plugin-types';
-import { validateManifest } from '../../shared/manifest-validator';
+import { isSameManifest, validateManifest } from '../../shared/manifest-validator';
 export interface ReviewedRefreshDeps {
   state(): { safeModeActive: boolean; externalPluginsEnabled: boolean; plugins: Record<string, PluginRegistryEntry>; appEnabled: string[]; projectEnabled?: Record<string, string[]> };
   discover(): Promise<Array<{ manifest: PluginManifest; pluginPath: string }>>;
@@ -27,7 +27,8 @@ export async function refreshReviewedMarketplacePlugin(id: string, version: stri
   if (!checked.valid || !checked.manifest) throw new Error('reviewed_plugin_manifest_invalid');
   if (deps.state().plugins[id]) { await deps.reload(id, fence); return true; }
   await fence(); deps.register(checked.manifest, found.pluginPath);
-  await fence(); await deps.refreshManifest(id); await fence();
+  await fence(); const inMain = await deps.refreshManifest(id); await fence();
+  if (inMain && !isSameManifest(inMain, checked.manifest)) throw new Error('reviewed_plugin_artifact_changed');
   if (deps.state().appEnabled.includes(id) && (checked.manifest.scope === 'app' || checked.manifest.scope === 'dual')) await deps.activate(id, fence);
   return true;
 }

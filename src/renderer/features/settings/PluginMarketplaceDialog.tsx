@@ -15,7 +15,7 @@ import { SUPPORTED_PLUGIN_API_VERSIONS, DEPRECATED_PLUGIN_API_VERSIONS } from '.
 import { usePluginStore } from '../../plugins/plugin-store';
 import { useProjectStore } from '../../stores/projectStore';
 import { refreshCommunityPlugins } from '../../plugins/plugin-loader';
-import { acceptPermissions } from '../../plugins/accepted-permissions';
+import { acceptMorePermissions, acceptPermissions } from '../../plugins/accepted-permissions';
 import { PERMISSION_DESCRIPTIONS, PERMISSION_RISK_LEVELS } from '../../../shared/plugin-types';
 import type { PluginPermission, PermissionRiskLevel } from '../../../shared/plugin-types';
 import { Spinner } from '../../components/Spinner';
@@ -201,7 +201,7 @@ function PluginCard({ plugin, featured, installed, installing, onInstall, betaPl
 }
 
 /** Installs of a plugin's latest release: which are running, and why the last one of each failed. */
-function useInstalls(onInstalled: () => unknown) {
+function useInstalls(accept: typeof acceptPermissions, onInstalled: () => unknown) {
   const [installs, setInstalls] = useState<Record<string, { busy?: boolean; error?: string }>>({});
   const install = async (plugin: MarketplacePluginWithSource) => {
     const release = latestRelease(plugin);
@@ -219,7 +219,7 @@ function useInstalls(onInstalled: () => unknown) {
       });
       if (result.success) {
         // The card or preview row listed these, so installing it accepts them.
-        await acceptPermissions(plugin.id, release.permissions);
+        await accept(plugin.id, release.permissions);
         await onInstalled();
       }
       show(result.success ? {} : { error: result.error || 'Install failed' });
@@ -260,11 +260,12 @@ function LocalPluginMarketplaceDialog({ onClose, hostSelector }: { onClose: () =
   // Full re-discovery + activation so plugin list updates immediately.
   // Pass active project context so project-scope plugins activate
   // for the current project (Mission 69).
-  const latest = useInstalls(() => refreshCommunityPlugins({
+  const latest = useInstalls(acceptPermissions, () => refreshCommunityPlugins({
     activeProjectId: activeProjectId ?? undefined,
     activeProjectPath: projects.find((p) => p.id === activeProjectId)?.path,
   }));
-  const beta = useInstalls(() => setShowRestartPrompt(true));
+  // The version in use keeps running until the restart, so its permissions stay accepted.
+  const beta = useInstalls(acceptMorePermissions, () => setShowRestartPrompt(true));
 
   useEffect(() => {
     let cancelled = false;

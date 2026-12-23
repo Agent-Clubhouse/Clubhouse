@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { usePluginStore } from '../plugins/plugin-store';
 import { createPluginAPI } from '../plugins/plugin-api-factory';
 import { getActiveContext, activatePlugin } from '../plugins/plugin-loader';
+import { getContextManifest } from '../plugins/context-manifests';
 import { useProjectStore } from '../stores/projectStore';
 import { usePluginUpdateStore } from '../stores/pluginUpdateStore';
 import { rendererLog } from '../plugins/renderer-logger';
@@ -88,7 +89,7 @@ export function PluginContentView({ pluginId, mode }: { pluginId: string; mode?:
   // (e.g. a storage-backed load effect re-running and reloading stale state from
   // disk before a debounced save lands).
   const api = useMemo(
-    () => ctx ? createPluginAPI(ctx, mode, entry?.manifest) : null,
+    () => ctx ? createPluginAPI(ctx, mode, getContextManifest(ctx) ?? entry?.manifest) : null,
     [ctx, mode],
   );
 
