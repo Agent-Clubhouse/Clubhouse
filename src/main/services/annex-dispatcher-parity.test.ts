@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { DISPATCHER_OFF } from '../../shared/dispatcher-types';
 import { createAnnexDispatcherParityHost, type AnnexDispatcherParityHostDeps } from './annex-dispatcher-parity';
 import { AGENT_CARDS_UNAVAILABLE } from './dispatcher/dispatcher-agent-card-source';
-import { isRemoteDispatcherLeadResponse } from '../../shared/remote-dispatcher-parity';
+import type { LeadChoice, LeadOutboxHeld, LeadOutboxState } from '../../shared/dispatcher-lead';
+import { isRecord } from '../../shared/records';
+import type { RemoteDispatcherLeadResponse } from '../../shared/remote-dispatcher-parity';
 
 const SAMPLE_DISPATCHER_STATE = {
   ...DISPATCHER_OFF,
@@ -309,6 +311,59 @@ describe('annex-dispatcher-parity host (Slice 2: first-run setup)', () => {
     expect((await host.tryPersonalityForRemote(validTry, 'peer-a', () => true)).status).toBe(200);
   });
 });
+
+// How desktops from before Lead was retired check the answer.
+function isLeadChoice(value: unknown): value is LeadChoice {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.machine === 'string'
+    && typeof value.name === 'string'
+    && typeof value.self === 'boolean'
+    && typeof value.online === 'boolean'
+    && (value.dispatcherOn === null || typeof value.dispatcherOn === 'boolean')
+  );
+}
+
+function isLeadOutboxHeld(value: unknown): value is LeadOutboxHeld {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.id === 'string'
+    && typeof value.machine === 'string'
+    && typeof value.text === 'string'
+    && typeof value.queuedAt === 'string'
+  );
+}
+
+function isLeadOutboxState(value: unknown): value is LeadOutboxState {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.waiting === 'number'
+    && (value.oldestAt === null || typeof value.oldestAt === 'string')
+    && typeof value.expired === 'number'
+    && (value.failed === null || typeof value.failed === 'string')
+    && (value.held === undefined || (Array.isArray(value.held) && value.held.every(isLeadOutboxHeld)))
+  );
+}
+
+function isRemoteDispatcherLeadResponse(value: unknown): value is RemoteDispatcherLeadResponse {
+  if (!isRecord(value) || !isRecord(value.lead)) return false;
+  if (value.truncated !== undefined && typeof value.truncated !== 'boolean') return false;
+  const l = value.lead;
+  if (typeof l.available !== 'boolean' || typeof l.canChoose !== 'boolean') return false;
+  if (l.role !== 'peer' && l.role !== 'lead' && l.role !== 'follower') return false;
+  if (l.lead !== null && !isLeadChoice(l.lead)) return false;
+  if (!Array.isArray(l.choices) || !l.choices.every(isLeadChoice)) return false;
+  if (!Array.isArray(l.confirmedBy) || !l.confirmedBy.every((v) => typeof v === 'string')) return false;
+  if (!Array.isArray(l.waitingOn) || !l.waitingOn.every((v) => typeof v === 'string')) return false;
+  if (l.clearedFor !== null && typeof l.clearedFor !== 'string') return false;
+  if (l.changedByName !== null && typeof l.changedByName !== 'string') return false;
+  if (l.changedAt !== null && typeof l.changedAt !== 'string') return false;
+  if (typeof l.following !== 'boolean' || typeof l.tookBack !== 'boolean') return false;
+  if (l.leadLastSeen !== null && typeof l.leadLastSeen !== 'string') return false;
+  if (!isLeadOutboxState(l.outbox)) return false;
+  if (!isRecord(l.localNews) || typeof l.localNews.count !== 'number' || typeof l.localNews.needsUser !== 'boolean') return false;
+  return true;
+}
 
 describe('annex-dispatcher-parity host: retired Lead routes (#5646)', () => {
   const PEER = {

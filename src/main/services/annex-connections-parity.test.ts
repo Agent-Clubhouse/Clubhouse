@@ -1,6 +1,7 @@
 import * as os from 'os';
 import { describe, expect, it, vi } from 'vitest';
-import { CONNECTIONS_PARITY_LIMITS, readSetDisabledToolsReply } from '../../shared/remote-connections-parity';
+import { CONNECTIONS_PARITY_LIMITS } from '../../shared/remote-connections-parity';
+import { readSetDisabledToolsReply } from '../../shared/__test-utils__/set-disabled-tools-reply';
 import { ConnectionsAuthorizationRevokedError, isConnectionsAuthRevokedError } from './connection-auth-fence';
 import { MemberEnableUnavailableError } from './connection-grants';
 import type { ConnectionCommitPrecondition } from './connection-grants-store';
