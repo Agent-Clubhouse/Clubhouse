@@ -12,11 +12,14 @@ import * as fsp from 'fs/promises';
 import type {
   HelperLandedChange, HelperLaterFixCandidate, HelperLaterFixes, HelperLaterFixUnknown, HelperLifecycleEvalRecord,
 } from '../../shared/helper-evals';
-import { getGithubRepo } from './git-service';
+import { githubRepoOf } from './git-service';
 import { appLog } from './log-service';
 import { peekProjects } from './project-store';
 
 export const LATER_FIX_WINDOW_DAYS = 7;
+/** Goes with every result, so a count isn't taken for a defect rate. */
+export const LATER_FIX_NOTE = 'Candidates are not confirmed defects: nobody has checked them. '
+  + 'Roughly 4 to 5 in 10 ordinary merged pull requests have one (measured in the Clubhouse repository). Reverts are the stronger signal.';
 const DAY_MS = 24 * 60 * 60 * 1000;
 const WINDOW_MS = LATER_FIX_WINDOW_DAYS * DAY_MS;
 
@@ -25,9 +28,14 @@ const MAX_LOG_BYTES = 32 * 1024 * 1024;
 const MAX_RECORDS = 1_000;
 const MAX_PROJECTS = 20;
 const GIT_TIMEOUT_MS = 10_000;
-/** No further project is started once this much time has gone. */
+/** For all git calls of one roll-up together. */
 const TOTAL_TIME_MS = 20_000;
 const MAX_CANDIDATES = 5;
+const MAX_TITLE_CHARS = 500;
+/** Git's own default. */
+const RENAME_LIMIT = 1_000;
+/** A commit dated further ahead of this device's clock than this has a date that can't be used. */
+const CLOCK_SKEW_MS = 10 * 60 * 1000;
 
 /** A file in more than this share of the commits read says nothing about who touched whose work. */
 const COMMON_FILE_SHARE = 0.1;
@@ -69,8 +77,8 @@ export function parseMainline(raw: string, limit = MAX_COMMITS): MainlineHistory
     const [sha, parents, seconds, message, files] = parts.slice(i, i + 5);
     const [subject = '', ...rest] = message.trim().split('\n');
     const merge = /^Merge pull request #(\d+) from /.exec(subject);
-    const title = (merge && rest.find((line) => line.trim())?.trim()) || subject;
-    const number = merge?.[1] ?? /\(#(\d+)\)\s*$/.exec(subject)?.[1];
+    const title = ((merge && rest.find((line) => line.trim())?.trim()) || subject).slice(0, MAX_TITLE_CHARS);
+    const number = merge?.[1] ?? /\(#(\d+)\)\s*$/.exec(subject.slice(-MAX_TITLE_CHARS))?.[1];
     commits.push({
       sha,
       parents: parents.split(' ').filter(Boolean),
@@ -99,10 +107,14 @@ export function fixTitleWord(title: string): string | null {
 
 const withoutNumber = (title: string) => title.replace(/\s*\(#\d+\)\s*$/, '').trim();
 
+const isRevert = (commit: MainlineCommit) => /^revert/i.test(commit.title);
+
 /** Whether a commit undoes `landed`, undoes something else it names, or neither. */
 function revertOf(commit: MainlineCommit, landed: MainlineCommit, repo: string | null): 'this' | 'other' | null {
   if (commit.revertedShas.some((sha) => landed.sha.startsWith(sha))) return 'this';
-  if (!/^revert/i.test(commit.title)) return null;
+  if (!isRevert(commit)) return null;
+  // Pushed without a pull request of its own, so the number is the one it reverts.
+  if (landed.pullRequest !== null && commit.pullRequest === landed.pullRequest) return 'this';
   const numbers = new Set(commit.revertedPulls.filter((pull) => !pull.repo || pull.repo === repo?.toLowerCase()).map((pull) => pull.number));
   const own = withoutNumber(commit.title);
   const quoted = /^Revert "(.*)"$/i.exec(own)?.[1];
@@ -113,37 +125,53 @@ function revertOf(commit: MainlineCommit, landed: MainlineCommit, repo: string |
   return numbers.size > 0 || quoted !== undefined ? 'other' : null;
 }
 
-function commonFiles(commits: readonly MainlineCommit[]): (file: string) => boolean {
+/** Files that say nothing about whose work was touched: `common` by name, `busy` by how many commits touch them. */
+function commonFiles(commits: readonly MainlineCommit[]): (file: string) => 'common' | 'busy' | null {
   const touched = new Map<string, number>();
   for (const commit of commits) for (const { path } of commit.files) touched.set(path, (touched.get(path) ?? 0) + 1);
   const most = commits.length >= COMMON_FILE_MIN_COMMITS ? commits.length * COMMON_FILE_SHARE : Infinity;
-  return (file) => COMMON_FILES.test(file) || (touched.get(file) ?? 0) > most;
+  return (file) => (COMMON_FILES.test(file) ? 'common' : (touched.get(file) ?? 0) > most ? 'busy' : null);
+}
+
+/** A commit can't have been made after now. */
+const usableDate = (atMs: number, now: number): boolean => atMs <= now + CLOCK_SKEW_MS;
+
+interface FoundLater {
+  candidates: HelperLaterFixCandidate[];
+  onlyCommonFiles: boolean;
+  busyFiles: string[];
+  /** A change that would match has a date that contradicts its place, so it may or may not be within the 7 days. */
+  badDates: boolean;
 }
 
 /** The later changes that may have fixed the one at `index`, following its files through renames. */
 function candidatesFor(
-  history: MainlineHistory, index: number, isCommon: (file: string) => boolean, repo: string | null,
-): { candidates: HelperLaterFixCandidate[]; onlyCommonFiles: boolean } {
-  const landed = history.commits[index];
+  history: MainlineHistory, index: number, earliestFrom: readonly number[], isCommon: ReturnType<typeof commonFiles>, repo: string | null, now: number,
+): FoundLater {
+  const { commits } = history;
+  const landed = commits[index];
   const endMs = landed.atMs + WINDOW_MS;
-  const tracked = new Set(landed.files.map((file) => file.path).filter((file) => !isCommon(file)));
-  const onlyCommonFiles = tracked.size === 0;
-  const candidates: HelperLaterFixCandidate[] = [];
-  for (const commit of history.commits.slice(index + 1)) {
-    // Commit dates can be a little out of order, so read a day past the end.
-    if (commit.atMs > endMs + DAY_MS) break;
+  const touched = [...new Set(landed.files.map((file) => file.path))];
+  const tracked = new Set(touched.filter((file) => !isCommon(file)));
+  const found: FoundLater = { candidates: [], onlyCommonFiles: tracked.size === 0, busyFiles: touched.filter((file) => isCommon(file) === 'busy'), badDates: false };
+  for (let i = index + 1; i < commits.length; i++) {
+    const commit = commits[i];
+    // Dates can be out of order, so only stop where nothing further on is dated within the 7 days.
+    if (now > endMs && usableDate(commit.atMs, now) && earliestFrom[i] > endMs) break;
     const shared = commit.files.filter((file) => tracked.has(file.path) || (file.from !== undefined && tracked.has(file.from)));
     for (const { path, from } of shared) {
       if (from === undefined) continue;
       tracked.delete(from);
       tracked.add(path);
     }
-    if (commit.atMs > endMs) continue;
     const reverts = revertOf(commit, landed, repo);
-    if (reverts === 'other') continue;
+    // Another commit of the same pull request is the same work, not a fix to it.
+    if (reverts === 'other' || (!reverts && landed.pullRequest !== null && commit.pullRequest === landed.pullRequest)) continue;
     const titleWord = shared.length > 0 ? fixTitleWord(commit.title) : null;
     if (!reverts && !titleWord) continue;
-    candidates.push({
+    // Its date says it is too late, but its place in the history doesn't. (Before the 7 days are over, anything here is in time.)
+    if (commit.atMs > endMs && now > endMs) { found.badDates = true; continue; }
+    found.candidates.push({
       commit: commit.sha,
       pullRequest: commit.pullRequest,
       mergedAtMs: commit.atMs,
@@ -153,10 +181,11 @@ function candidatesFor(
       sharedFiles: shared.length,
     });
   }
-  return { candidates, onlyCommonFiles };
+  return found;
 }
 
-const unknown = (unknownReason: HelperLaterFixUnknown): HelperLaterFixes => ({ status: 'unknown', unknownReason, changes: [], candidates: [], candidatesOmitted: 0 });
+const NOTHING_FOUND = { changes: [], candidates: [], candidatesOmitted: 0, candidateCount: 0, revertCount: 0, busyFiles: 0 };
+const unknown = (unknownReason: HelperLaterFixUnknown): HelperLaterFixes => ({ ...NOTHING_FOUND, status: 'unknown', unknownReason });
 
 /** The GitHub pull requests a record names. */
 function namedChanges(record: HelperLifecycleEvalRecord): { repo: string; number: number }[] {
@@ -176,9 +205,11 @@ export function laterFixesIn(
   const isCommon = commonFiles(commits);
   const found = new Map<number, ReturnType<typeof candidatesFor>>();
   const missing: HelperLaterFixUnknown = history.truncated ? 'over_limit' : 'merge_not_found';
-  // The newest date at or after each commit: whether the history reaches past a window's end.
-  const newestFrom = commits.map((commit) => commit.atMs);
-  for (let i = newestFrom.length - 2; i >= 0; i--) newestFrom[i] = Math.max(newestFrom[i], newestFrom[i + 1]);
+  /** The earliest usable date at or after each commit. */
+  const earliestFrom = commits.map((commit) => (usableDate(commit.atMs, now) ? commit.atMs : Infinity));
+  for (let i = earliestFrom.length - 2; i >= 0; i--) earliestFrom[i] = Math.min(earliestFrom[i], earliestFrom[i + 1]);
+  // How far the history reaches. Only the branch's tip says so: a date in the middle can be wrong.
+  const tipMs = commits[commits.length - 1]?.atMs ?? 0;
 
   const results = new Map<string, HelperLaterFixes>();
   for (const record of records) {
@@ -193,10 +224,15 @@ export function laterFixesIn(
       if (index < 0) reason ??= missing;
       else landed.add(index);
     }
+    // A rebase or a fast-forward puts several commits on the main line, and nothing says which besides this one.
+    let onlyLast = false;
     const { landingCommit, headSha } = record.outcome.handoff ?? {};
     if (landingCommit) {
       const index = find((commit) => commit.sha.startsWith(landingCommit));
-      if (index >= 0) landed.add(index);
+      if (index >= 0) {
+        landed.add(index);
+        onlyLast = commits[index].pullRequest === null && commits[index].parents.length === 1;
+      }
     }
     // The helper's HEAD counts only as the side a merge commit brought in: as a main line commit it is just where the helper stood.
     if (headSha && landed.size === 0) {
@@ -205,77 +241,118 @@ export function laterFixesIn(
     }
     if (landed.size === 0) { results.set(record.evalId, unknown(reason ?? missing)); continue; }
 
+    // Every commit that carries one of its pull request numbers is its work, but not a revert of it.
+    const pulls = new Set([...landed].flatMap((index) => commits[index].pullRequest ?? []));
+    const first = Math.min(...landed);
+    commits.forEach((commit, index) => {
+      if (index > first && commit.pullRequest !== null && pulls.has(commit.pullRequest) && !isRevert(commit)) landed.add(index);
+    });
+    if (onlyLast) reason ??= 'single_commit';
     const own = [...landed].sort((a, b) => a - b);
     const ownShas = new Set(own.map((index) => commits[index].sha));
     const candidates = new Map<string, HelperLaterFixCandidate>();
+    const busyFiles = new Set<string>();
     let pending = false;
     for (const index of own) {
       let result = found.get(index);
-      if (!result) found.set(index, result = candidatesFor(history, index, isCommon, repo));
+      if (!result) found.set(index, result = candidatesFor(history, index, earliestFrom, isCommon, repo, now));
       for (const candidate of result.candidates) {
         if (!candidates.has(candidate.commit)) candidates.set(candidate.commit, { ...candidate, ...(ownShas.has(candidate.commit) ? { sameHelper: true as const } : {}) });
       }
       const endMs = commits[index].atMs + WINDOW_MS;
-      if (now < endMs) pending = true;
-      else if (newestFrom[index] < endMs) reason ??= 'history_behind';
+      if (!usableDate(commits[index].atMs, now) || result.badDates) reason ??= 'bad_dates';
+      else if (now < endMs) pending = true;
+      else if (!usableDate(tipMs, now)) reason ??= 'bad_dates';
+      else if (tipMs < endMs) reason ??= 'history_behind';
+      for (const file of result.busyFiles) busyFiles.add(file);
       if (result.onlyCommonFiles) reason ??= 'only_common_files';
     }
-    const list = [...candidates.values()].sort((a, b) => a.mergedAtMs - b.mergedAtMs);
+    const isUndo = (candidate: HelperLaterFixCandidate) => candidate.reasons.includes('reverts_it');
+    // Reverts first: they are the stronger signal, and the list is cut.
+    const list = [...candidates.values()].sort((a, b) => Number(isUndo(b)) - Number(isUndo(a)) || a.mergedAtMs - b.mergedAtMs);
+    const byOthers = list.filter((candidate) => !candidate.sameHelper);
     results.set(record.evalId, {
       status: reason ? 'unknown' : pending ? 'pending' : 'checked',
       ...(reason ? { unknownReason: reason } : {}),
       changes: own.map((index): HelperLandedChange => ({ commit: commits[index].sha, pullRequest: commits[index].pullRequest, mergedAtMs: commits[index].atMs })),
       candidates: list.slice(0, MAX_CANDIDATES),
       candidatesOmitted: Math.max(0, list.length - MAX_CANDIDATES),
+      candidateCount: byOthers.length,
+      revertCount: byOthers.filter(isUndo).length,
+      busyFiles: busyFiles.size,
     });
   }
   return results;
 }
 
+class TimeUpError extends Error {}
+
 /** Local reads only: a partial clone must not fetch what rename detection misses, and nothing may prompt. */
-function git(cwd: string, args: string[], maxBuffer = 1024 * 1024): Promise<string> {
+function git(cwd: string, args: string[], deadline: number, maxBuffer = 1024 * 1024): Promise<string> {
+  const left = deadline - Date.now();
+  if (left <= 0) return Promise.reject(new TimeUpError());
   return new Promise((resolve, reject) => {
     execFile('git', args, {
-      cwd, encoding: 'utf-8', timeout: GIT_TIMEOUT_MS, maxBuffer, windowsHide: true,
+      cwd, encoding: 'utf-8', timeout: Math.min(GIT_TIMEOUT_MS, left), maxBuffer, windowsHide: true,
       env: { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' },
     }, (error, stdout) => { if (error) reject(error); else resolve(stdout); });
   });
 }
 
+const overLimit = (err: unknown): boolean => {
+  const { code, killed } = err as { code?: unknown; killed?: boolean };
+  return err instanceof TimeUpError || !!killed || code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
+};
+
+/** What git answers, or null when it says no. No answer at all (a timeout, no git) throws: it isn't a no. */
+async function ask(dir: string, args: string[], deadline: number): Promise<string | null> {
+  try {
+    return (await git(dir, args, deadline)).trim();
+  } catch (err) {
+    if (overLimit(err) || typeof (err as { code?: unknown }).code !== 'number') throw err;
+    // telemetry-exempt: git ran and said the ref isn't there
+    return null;
+  }
+}
+
 /** The default branch as last fetched, else the local one. */
-async function defaultBranchRef(dir: string): Promise<string | null> {
-  const originHead = await git(dir, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']).then((out) => out.trim(), () => '');
+async function defaultBranchRef(dir: string, deadline: number): Promise<string | null> {
+  const originHead = await ask(dir, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'], deadline);
   for (const ref of [originHead, 'refs/remotes/origin/main', 'refs/remotes/origin/master', 'refs/heads/main', 'refs/heads/master']) {
-    if (ref && await git(dir, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]).then(() => true, () => false)) return ref;
+    if (ref && await ask(dir, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], deadline) !== null) return ref;
   }
   return null;
 }
 
-/** The default branch's own line since `sinceMs`, or why it couldn't be read. */
-export async function readMainline(dir: string, sinceMs: number, limit = MAX_COMMITS): Promise<MainlineHistory | HelperLaterFixUnknown> {
-  if (!await fsp.stat(dir).then((stat) => stat.isDirectory(), () => false)) return 'no_repository';
-  const ref = await defaultBranchRef(dir);
-  if (!ref) return 'no_repository';
-  try {
-    return parseMainline(await git(dir, [
-      // The user's own git settings must not change the output.
-      '-c', 'core.quotePath=false', '-c', 'log.showSignature=false', '-c', 'log.diffMerges=separate', '-c', 'log.showRoot=true',
-      '-c', 'diff.relative=false', '-c', 'i18n.logOutputEncoding=UTF-8',
-      'log', '--first-parent', '-m', '--name-status', '-M', '--no-color', '-n', String(limit), `--since=${new Date(sinceMs).toISOString()}`,
-      '--format=%x00%H%x00%P%x00%ct%x00%B%x00', ref, '--',
-    ], MAX_LOG_BYTES), limit);
-  } catch (err) {
-    const { code, killed } = err as { code?: unknown; killed?: boolean };
-    const overLimit = killed || code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
-    appLog('core:orchestration', 'warn', 'Git history could not be read for later fixes', { meta: { handled: true, overLimit } });
-    return overLimit ? 'over_limit' : 'git_failed';
+/** "owner/repo" of origin, else of the only remote; null when that isn't on GitHub. */
+async function githubRepo(dir: string, deadline: number): Promise<string | null> {
+  const remotes = new Map<string, string>();
+  for (const line of (await ask(dir, ['remote', '-v'], deadline) ?? '').split('\n')) {
+    const match = /^(\S+)\t(\S+) \(fetch\)/.exec(line);
+    if (match) remotes.set(match[1], match[2]);
   }
+  const url = remotes.get('origin') ?? (remotes.size === 1 ? [...remotes.values()][0] : undefined);
+  return url ? githubRepoOf(url) : null;
+}
+
+/** The default branch's own line since `sinceMs`, or null without a repository or a default branch. Throws when git can't answer. */
+async function readMainline(dir: string, sinceMs: number, limit: number, deadline: number): Promise<MainlineHistory | null> {
+  if (!await fsp.stat(dir).then((stat) => stat.isDirectory(), () => false)) return null;
+  const ref = await defaultBranchRef(dir, deadline);
+  if (!ref) return null;
+  return parseMainline(await git(dir, [
+    // The user's own git settings must not change the output.
+    '-c', 'core.quotePath=false', '-c', 'log.showSignature=false', '-c', 'log.diffMerges=separate', '-c', 'log.showRoot=true',
+    '-c', 'diff.relative=false', '-c', `diff.renameLimit=${RENAME_LIMIT}`, '-c', 'i18n.logOutputEncoding=UTF-8',
+    'log', '--first-parent', '-m', '--name-status', '-M', '--no-color', '-n', String(limit), `--since=${new Date(sinceMs).toISOString()}`,
+    '--format=%x00%H%x00%P%x00%ct%x00%B%x00', ref, '--',
+  ], deadline, MAX_LOG_BYTES), limit);
 }
 
 /** Look for later fixes to each record's merged work. Never throws; what can't be told is `unknown`. */
 export async function findLaterFixes(
   records: readonly HelperLifecycleEvalRecord[],
-  options: { now: number; projectPaths?: ReadonlyMap<string, string>; maxCommits?: number },
+  options: { now: number; projectPaths?: ReadonlyMap<string, string>; maxCommits?: number; timeLimitMs?: number },
 ): Promise<Map<string, HelperLaterFixes>> {
   const results = new Map<string, HelperLaterFixes>();
   const byProject = new Map<string, HelperLifecycleEvalRecord[]>();
@@ -283,7 +360,7 @@ export async function findLaterFixes(
   for (const record of [...records].sort((a, b) => b.execution.createdAtMs - a.execution.createdAtMs)) {
     const { evalId, projectId, mission, outcome } = record;
     // A reviewer's note names the pull request it read, not one it wrote.
-    if (mission.taskProfile === 'review') results.set(evalId, { status: 'not_applicable', changes: [], candidates: [], candidatesOmitted: 0 });
+    if (mission.taskProfile === 'review') results.set(evalId, { ...NOTHING_FOUND, status: 'not_applicable' });
     else if (namedChanges(record).length === 0 && !outcome.handoff?.landingCommit && !outcome.handoff?.headSha) results.set(evalId, unknown('no_pull_request'));
     else if (!projectId) results.set(evalId, unknown('no_repository'));
     else if (looked >= MAX_RECORDS || (!byProject.has(projectId) && byProject.size >= MAX_PROJECTS)) results.set(evalId, unknown('over_limit'));
@@ -295,21 +372,22 @@ export async function findLaterFixes(
   if (byProject.size === 0) return results;
 
   const paths = options.projectPaths ?? new Map((await peekProjects()).map((project) => [project.id, project.path]));
-  const startedAt = Date.now();
+  const deadline = Date.now() + (options.timeLimitMs ?? TOTAL_TIME_MS);
   for (const [projectId, group] of byProject) {
     const setAll = (reason: HelperLaterFixUnknown) => { for (const record of group) results.set(record.evalId, unknown(reason)); };
     const dir = paths.get(projectId);
     if (!dir) { setAll('no_repository'); continue; }
-    if (Date.now() - startedAt > TOTAL_TIME_MS) { setAll('over_limit'); continue; }
     try {
       const since = Math.min(...group.map((record) => record.execution.createdAtMs)) - DAY_MS;
-      const history = await readMainline(dir, since, options.maxCommits);
-      if (typeof history === 'string') { setAll(history); continue; }
-      const repo = await getGithubRepo(dir);
+      const history = await readMainline(dir, since, options.maxCommits ?? MAX_COMMITS, deadline);
+      if (!history) { setAll('no_repository'); continue; }
+      const repo = await githubRepo(dir, deadline);
       for (const [evalId, result] of laterFixesIn(group, history, repo, options.now)) results.set(evalId, result);
-    } catch {
-      appLog('core:orchestration', 'warn', 'Later fixes could not be worked out', { meta: { handled: true } });
-      setAll('git_failed');
+    } catch (err) {
+      const limited = overLimit(err);
+      // No message: git's can name the folder.
+      appLog('core:orchestration', 'warn', 'Later fixes could not be worked out', { meta: { handled: true, overLimit: limited } });
+      setAll(limited ? 'over_limit' : 'git_failed');
     }
   }
   return results;

@@ -262,11 +262,13 @@ describe('usage gaps, verdicts and mixed models', () => {
 
 describe('later fix candidates', () => {
   const candidate = { commit: 'c'.repeat(40), pullRequest: 12, mergedAtMs: NOW, follows: 'a'.repeat(40), reasons: ['same_files_and_fix_title' as const], titleWord: 'fix', sharedFiles: 1 };
-  const found = (over: Partial<HelperLaterFixes>): HelperLaterFixes => ({ status: 'checked', changes: [], candidates: [], candidatesOmitted: 0, ...over });
+  const found = (over: Partial<HelperLaterFixes>): HelperLaterFixes => ({ status: 'checked', changes: [], candidates: [], candidatesOmitted: 0, candidateCount: 0, revertCount: 0, busyFiles: 0, ...over });
   const laterFixes = new Map<string, HelperLaterFixes>([
     ['clear', found({})],
-    ['candidate', found({ candidates: [candidate] })],
-    ['pending', found({ status: 'pending', candidates: [candidate] })],
+    ['candidate', found({ candidates: [candidate], candidateCount: 1, busyFiles: 2 })],
+    ['reverted', found({ candidates: [{ ...candidate, reasons: ['reverts_it'] }], candidateCount: 1, revertCount: 1 })],
+    ['own', found({ candidates: [{ ...candidate, sameHelper: true }] })],
+    ['pending', found({ status: 'pending', candidates: [candidate], candidateCount: 1 })],
     ['unknown', found({ status: 'unknown', unknownReason: 'merge_not_found' })],
     ['review', found({ status: 'not_applicable' })],
   ]);
@@ -276,11 +278,12 @@ describe('later fix candidates', () => {
     const plain = buildHelperEvalRollup(records, { now: NOW });
     const rollup = buildHelperEvalRollup(records, { now: NOW, laterFixes });
     const { laterFixCandidates, ...bucket } = rollup.buckets[0];
-    expect(laterFixCandidates).toEqual({ checked: 2, checkedWithCandidates: 1, pending: 1, unknown: 1, notApplicable: 1 });
+    expect(laterFixCandidates).toEqual({ checked: 4, checkedWithCandidates: 2, checkedWithReverts: 1, checkedWithBusyFiles: 1, pending: 1, unknown: 1, notApplicable: 1 });
     expect(bucket).toEqual(plain.buckets[0]);
     expect(bucket.cleanLandingRate).toBe(1);
+    expect(rollup.laterFixes?.note).toMatch(/not confirmed defects.*4 to 5 in 10/);
     expect(rollup.laterFixes).toMatchObject({ windowDays: 7, unknownReasons: { merge_not_found: 1 }, recordsOmitted: 0 });
-    expect(rollup.laterFixes?.records.map((record) => record.evalId)).toEqual(['candidate', 'pending']);
+    expect(rollup.laterFixes?.records.map((record) => record.evalId)).toEqual(['candidate', 'reverted', 'own', 'pending']);
   });
 
   it('says nothing when they were not looked for', () => {

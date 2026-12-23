@@ -30,7 +30,7 @@ import type {
   HelperVerdict,
 } from '../../shared/helper-evals';
 import { getHelperEvalsStore, type HelperEvalsStore } from './helper-evals-store';
-import { findLaterFixes, LATER_FIX_WINDOW_DAYS } from './helper-later-fixes';
+import { findLaterFixes, LATER_FIX_NOTE, LATER_FIX_WINDOW_DAYS } from './helper-later-fixes';
 import type { ScribeBlindingSession } from './scribe/scribe-synthesis';
 
 export const DEFAULT_BLINDED_PACKET_LIMIT = 20;
@@ -143,7 +143,10 @@ interface BucketAccumulator {
 function countLaterFixes(counts: HelperLaterFixCounts, found: HelperLaterFixes): void {
   if (found.status === 'not_applicable') counts.notApplicable++;
   else counts[found.status]++;
-  if (found.status === 'checked' && found.candidates.length > 0) counts.checkedWithCandidates++;
+  if (found.status !== 'checked') return;
+  if (found.candidateCount > 0) counts.checkedWithCandidates++;
+  if (found.revertCount > 0) counts.checkedWithReverts++;
+  if (found.busyFiles > 0) counts.checkedWithBusyFiles++;
 }
 
 function summarizeLaterFixes(
@@ -157,6 +160,7 @@ function summarizeLaterFixes(
     if (found && found.candidates.length > 0) withCandidates.push({ evalId, ...found });
   }
   return {
+    note: LATER_FIX_NOTE,
     windowDays: LATER_FIX_WINDOW_DAYS,
     unknownReasons,
     records: withCandidates.slice(0, MAX_LATER_FIX_RECORDS),
@@ -229,7 +233,7 @@ export function buildHelperEvalRollup(
         multiModelRecordCount: 0,
         usageGapCounts: {},
         verdictCounts: { accepted: 0, accepted_with_changes: 0, rejected: 0 },
-        laterFixCandidates: { checked: 0, checkedWithCandidates: 0, pending: 0, unknown: 0, notApplicable: 0 },
+        laterFixCandidates: { checked: 0, checkedWithCandidates: 0, checkedWithReverts: 0, checkedWithBusyFiles: 0, pending: 0, unknown: 0, notApplicable: 0 },
       };
       groups.set(key, acc);
     }

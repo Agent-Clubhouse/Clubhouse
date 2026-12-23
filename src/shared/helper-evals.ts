@@ -48,7 +48,7 @@ export interface HelperUsageCapture {
 
 /** Why it can't be told whether a helper's merged work was fixed later (docs/helper-evals.md). */
 export const HELPER_LATER_FIX_UNKNOWNS = [
-  'no_pull_request', 'no_repository', 'other_repository', 'merge_not_found', 'history_behind', 'only_common_files', 'over_limit', 'git_failed',
+  'no_pull_request', 'no_repository', 'other_repository', 'merge_not_found', 'history_behind', 'bad_dates', 'single_commit', 'only_common_files', 'over_limit', 'git_failed',
 ] as const;
 export type HelperLaterFixUnknown = (typeof HELPER_LATER_FIX_UNKNOWNS)[number];
 
@@ -80,13 +80,23 @@ export interface HelperLaterFixes {
   changes: HelperLandedChange[];
   candidates: HelperLaterFixCandidate[];
   candidatesOmitted: number;
+  /** All of them, listed or not, except the helper's own changes. */
+  candidateCount: number;
+  /** Of `candidateCount`, those that revert the helper's work. */
+  revertCount: number;
+  /** Files of the helper's change that weren't followed because too many commits touch them. A fix there is missed. */
+  busyFiles: number;
 }
 
 /** Records by what could be told about later fixes. Candidates aren't confirmed defects. */
 export interface HelperLaterFixCounts {
   checked: number;
-  /** Of `checked`, those with at least one candidate. */
+  /** Of `checked`, those with at least one candidate by someone else. Not a defect count: ordinary work often has one. */
   checkedWithCandidates: number;
+  /** Of `checkedWithCandidates`, those whose work was reverted: the stronger signal. */
+  checkedWithReverts: number;
+  /** Of `checked`, those with files that weren't followed because too many commits touch them. */
+  checkedWithBusyFiles: number;
   pending: number;
   unknown: number;
   /** Review helpers, which have no change of their own. */
@@ -310,6 +320,8 @@ export interface HelperEvalRollupSummary {
   buckets: HelperEvalRollupBucket[];
   /** Absent when later fixes weren't looked for. */
   laterFixes?: {
+    /** How to read the counts. */
+    note: string;
     windowDays: number;
     unknownReasons: Partial<Record<HelperLaterFixUnknown, number>>;
     /** Records with a candidate, whatever their status, newest helper first. */

@@ -68,6 +68,33 @@ describe('later fixes from a real repository', () => {
     expect(found.get('last')).toMatchObject({ status: 'unknown', unknownReason: 'history_behind' });
   });
 
+  it('follows renames whatever rename limit the user has set', async () => {
+    const dir = path.join(root, 'renames');
+    fs.cpSync(repo, dir, { recursive: true });
+    fs.appendFileSync(path.join(dir, '.git', 'config'), '\n[diff]\n\trenameLimit = 1\n');
+    const main = 'refs/remotes/origin/main';
+    const files = ['one', 'two', 'three'];
+    const text = (name: string) => Array.from({ length: 30 }, (_, i) => `${name} ${i}`).join('\n');
+    const stream = [
+      commit(1, main, 21, 'Add three (#20)', files.map((name) => write(`src/${name}.ts`, text(name)))).replace(/\n(?=M 100644)/, `\nfrom ${main}^0\n`),
+      commit(2, main, 22, 'Move three (#21)', files.flatMap((name) => [`D src/${name}.ts`, write(`src/new-${name}.ts`, `${text(name)}\nmoved`)]), [1]),
+      commit(3, main, 23, 'Fix two (#22)', [write('src/new-two.ts', `${text('two')}\nfixed`)], [2]),
+      commit(4, main, 29, 'Unrelated (#23)', [write('docs/y.md', 'y')], [3]),
+    ].join('\n');
+    execFileSync('git', ['fast-import', '--quiet'], { cwd: dir, input: stream });
+    expect((await find([record('one', 20)], { dir })).get('one')).toMatchObject({ status: 'checked', candidates: [{ pullRequest: 22 }] });
+  });
+
+  it('doesn\'t take the cut end of a shallow clone for a change of every file', async () => {
+    const dir = path.join(root, 'shallow');
+    fs.cpSync(repo, dir, { recursive: true });
+    const cut = execFileSync('git', ['log', '--format=%H', '--grep=(#10)', 'refs/remotes/origin/main'], { cwd: dir, encoding: 'utf-8' });
+    fs.writeFileSync(path.join(dir, '.git', 'shallow'), cut);
+    const found = await find([record('cut', 10), record('kept', 12)], { dir });
+    expect(found.get('cut')).toMatchObject({ status: 'unknown', unknownReason: 'merge_not_found' });
+    expect(found.get('kept')).toMatchObject({ status: 'checked' });
+  });
+
   it('is unknown past the commit limit, not clear', async () => {
     const found = await find([record('old', 10), record('new', 13)], { maxCommits: 3 });
     expect(found.get('old')).toMatchObject({ status: 'unknown', unknownReason: 'over_limit' });
