@@ -29,6 +29,7 @@ import { tel } from '../telemetry/facade';
 import type { SpanHandle } from '../telemetry/types';
 import { byteSizeBucket, classifyFetchError, flowClassifyingThrows } from '../telemetry/workspace';
 import { ATTR } from '../../shared/telemetry/attributes';
+import { errorText } from '../../shared/error-text';
 import { keyedSerialQueue } from '../util/serial-queue';
 
 const REGISTRY_URL =
@@ -208,42 +209,22 @@ export async function fetchAllRegistries(customMarketplaces: CustomMarketplace[]
   const seenIds = new Set(allPlugins.map((p) => p.id));
 
   // Fetch enabled custom registries in parallel
-  const enabledCustom = customMarketplaces.filter((m) => m.enabled);
-  const customResults = await Promise.allSettled(
-    enabledCustom.map(async (m) => {
-      const result = await fetchCustomRegistry(m);
-      return { marketplace: m, ...result };
-    }),
-  );
-
-  const custom: CustomRegistryResult[] = [];
-
-  for (const result of customResults) {
-    if (result.status === 'fulfilled') {
-      const { marketplace, registry, featured } = result.value;
-      custom.push({ marketplace, registry, featured });
-
-      // Add non-duplicate plugins with source tags
-      for (const plugin of registry.plugins) {
-        if (!seenIds.has(plugin.id) && !isRetiredPlugin(plugin.id)) {
-          seenIds.add(plugin.id);
-          allPlugins.push({
-            ...plugin,
-            marketplaceId: marketplace.id,
-            marketplaceName: marketplace.name,
-          });
-        }
-      }
-    } else {
-      const marketplace = enabledCustom[customResults.indexOf(result)];
-      const error = result.reason instanceof Error ? result.reason.message : String(result.reason);
+  const custom = await Promise.all(customMarketplaces.filter((m) => m.enabled).map(async (marketplace): Promise<CustomRegistryResult> => {
+    try {
+      return { marketplace, ...await fetchCustomRegistry(marketplace) };
+    } catch (err) {
+      const error = errorText(err);
       appLog('marketplace', 'warn', `Failed to fetch custom registry "${marketplace.name}": ${error}`);
-      custom.push({
-        marketplace,
-        registry: { version: 1, updated: '', plugins: [] },
-        featured: null,
-        error,
-      });
+      return { marketplace, registry: { version: 1, updated: '', plugins: [] }, featured: null, error };
+    }
+  }));
+
+  // Add non-duplicate plugins with source tags
+  for (const { marketplace, registry } of custom) {
+    for (const plugin of registry.plugins) {
+      if (seenIds.has(plugin.id) || isRetiredPlugin(plugin.id)) continue;
+      seenIds.add(plugin.id);
+      allPlugins.push({ ...plugin, marketplaceId: marketplace.id, marketplaceName: marketplace.name });
     }
   }
 
