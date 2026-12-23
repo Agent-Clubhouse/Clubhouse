@@ -522,24 +522,43 @@ function findMember(obj: ObjectNode, key: string): { member: JsoncMember; index:
   return index >= 0 ? { member: obj.members[index], index } : undefined;
 }
 
-function scrubJsoncEnvObject(text: string, envObj: ObjectNode): { text: string; changed: boolean } {
-  const idx = envObj.members.findIndex((m) => m.key === CLUBHOUSE_NONCE_ENV && isLiteralEnvValue(toPlain(m.value)));
-  if (idx < 0) return { text, changed: false };
-  return { text: cutRanges(text, jsoncMemberRemoval(text, envObj, idx)), changed: true };
+/** The text without this object's literal nonce in `env`, or null when it has none. */
+function scrubJsoncEnv(text: string, owner: ObjectNode): string | null {
+  const env = findMember(owner, 'env')?.member.value;
+  if (env?.kind !== 'object') return null;
+  const idx = env.members.findIndex((m) => m.key === CLUBHOUSE_NONCE_ENV && isLiteralEnvValue(toPlain(m.value)));
+  return idx < 0 ? null : cutRanges(text, jsoncMemberRemoval(text, env, idx));
 }
 
-function scrubJsoncHeaderObject(
-  text: string,
-  headerObj: ObjectNode,
-  mappingMode: boolean,
-): { text: string; changed: boolean } {
-  const idx = headerObj.members.findIndex((m) => {
-    if (m.key.toLowerCase() !== SESSION_HEADER_KEY) return false;
-    const plain = toPlain(m.value);
-    return mappingMode ? isLiteralEnvMappingValue(plain) : isLiteralEnvValue(plain);
-  });
-  if (idx < 0) return { text, changed: false };
-  return { text: cutRanges(text, jsoncMemberRemoval(text, headerObj, idx)), changed: true };
+/** The text without the first literal session header this server carries, or null when it has none. */
+function scrubJsoncHeader(text: string, server: ObjectNode): string | null {
+  for (const [headerKey, mappingMode] of HEADER_MAPS) {
+    const headers = findMember(server, headerKey)?.member.value;
+    if (headers?.kind !== 'object') continue;
+    const idx = headers.members.findIndex((m) => {
+      if (m.key.toLowerCase() !== SESSION_HEADER_KEY) return false;
+      const plain = toPlain(m.value);
+      return mappingMode ? isLiteralEnvMappingValue(plain) : isLiteralEnvValue(plain);
+    });
+    if (idx >= 0) return cutRanges(text, jsoncMemberRemoval(text, headers, idx));
+  }
+  return null;
+}
+
+/** The text without the first app-managed server entry or literal runtime field, or null when there is none left. */
+function removeFirstRuntimeField(text: string, root: ObjectNode): string | null {
+  for (const containerKey of ['mcpServers', 'mcp_servers']) {
+    const servers = findMember(root, containerKey)?.member.value;
+    if (servers?.kind !== 'object') continue;
+    for (let i = 0; i < servers.members.length; i++) {
+      const server = servers.members[i].value;
+      if (isAppManagedMcpEntry(toPlain(server))) return cutRanges(text, jsoncMemberRemoval(text, servers, i));
+      if (server.kind !== 'object') continue;
+      const scrubbed = scrubJsoncEnv(text, server) ?? scrubJsoncHeader(text, server);
+      if (scrubbed !== null) return scrubbed;
+    }
+  }
+  return scrubJsoncEnv(text, root);
 }
 
 function sanitizeJsoncSessionConfig(relPath: string, content: string): SessionConfigFilterResult {
@@ -571,65 +590,10 @@ function sanitizeJsoncSessionConfig(relPath: string, content: string): SessionCo
     const root = parseRoot(current);
     if (!root) return { kind: 'refuse', reason: 'jsonc_edit_failed' };
 
-    let stepApplied = false;
-
-    for (const containerKey of ['mcpServers', 'mcp_servers'] as const) {
-      const container = findMember(root, containerKey);
-      if (!container || container.member.value.kind !== 'object') continue;
-      const serversObj = container.member.value;
-
-      for (let i = 0; i < serversObj.members.length; i++) {
-        const serverMember = serversObj.members[i];
-        const plain = toPlain(serverMember.value);
-        if (isAppManagedMcpEntry(plain)) {
-          current = cutRanges(current, jsoncMemberRemoval(current, serversObj, i));
-          changed = true;
-          stepApplied = true;
-          break;
-        }
-        if (serverMember.value.kind === 'object') {
-          const envMember = findMember(serverMember.value, 'env');
-          if (envMember && envMember.member.value.kind === 'object') {
-            const scrubbed = scrubJsoncEnvObject(current, envMember.member.value);
-            if (scrubbed.changed) {
-              current = scrubbed.text;
-              changed = true;
-              stepApplied = true;
-              break;
-            }
-          }
-          for (const [headerKey, mappingMode] of HEADER_MAPS) {
-            const hm = findMember(serverMember.value, headerKey);
-            if (hm && hm.member.value.kind === 'object') {
-              const scrubbed = scrubJsoncHeaderObject(current, hm.member.value, mappingMode);
-              if (scrubbed.changed) {
-                current = scrubbed.text;
-                changed = true;
-                stepApplied = true;
-                break;
-              }
-            }
-          }
-          if (stepApplied) break;
-        }
-      }
-      if (stepApplied) break;
-    }
-
-    if (stepApplied) continue;
-
-    // Top-level `env` literal scrubbing
-    const topEnv = findMember(root, 'env');
-    if (topEnv && topEnv.member.value.kind === 'object') {
-      const scrubbed = scrubJsoncEnvObject(current, topEnv.member.value);
-      if (scrubbed.changed) {
-        current = scrubbed.text;
-        changed = true;
-        continue;
-      }
-    }
-
-    break;
+    const next = removeFirstRuntimeField(current, root);
+    if (next === null) break;
+    current = next;
+    changed = true;
   }
 
   // Handle hooks in `.agents/hooks.json` (and any top-level `hooks` object).
@@ -854,11 +818,7 @@ function rewriteInlineTable(
 
   for (const child of inline.body) {
     const full = [...prefix, ...tomlKeyParts(child.key)];
-    if (isBridgePath(full, bridgeNames)) {
-      changed = true;
-      continue;
-    }
-    if (isLiteralTomlSessionKeyValue(full, child)) {
+    if (isBridgePath(full, bridgeNames) || isLiteralTomlSessionKeyValue(full, child)) {
       changed = true;
       continue;
     }
@@ -925,28 +885,25 @@ function sanitizeTomlSessionConfig(content: string): SessionConfigFilterResult {
 
   const edits: TextEdit[] = [];
 
+  const cutLines = (range: [number, number]) => {
+    const [start, end] = lineRemovalRange(content, range);
+    edits.push({ start, end, replacement: '' });
+  };
+
   const handleKeyValue = (kv: AST.TOMLKeyValue, prefix: (string | number)[]): boolean => {
     const full = [...prefix, ...tomlKeyParts(kv.key)];
-    if (isBridgePath(full, bridgeNames)) {
-      const [start, end] = lineRemovalRange(content, kv.range);
-      edits.push({ start, end, replacement: '' });
-      return true;
-    }
-    if (isLiteralTomlSessionKeyValue(full, kv)) {
-      const [start, end] = lineRemovalRange(content, kv.range);
-      edits.push({ start, end, replacement: '' });
+    if (isBridgePath(full, bridgeNames) || isLiteralTomlSessionKeyValue(full, kv)) {
+      cutLines(kv.range);
       return true;
     }
     if (kv.value.type === 'TOMLInlineTable') {
       const rewritten = rewriteInlineTable(content, kv.value, full, bridgeNames);
       if (rewritten.changed) {
         if (rewritten.text === '{}' && full.length === 1 && full[0] === 'mcp_servers') {
-          const [start, end] = lineRemovalRange(content, kv.range);
-          edits.push({ start, end, replacement: '' });
+          cutLines(kv.range);
           return true;
         }
         edits.push({ start: kv.value.range[0], end: kv.value.range[1], replacement: rewritten.text });
-        return false;
       }
     }
     return false;
@@ -955,8 +912,7 @@ function sanitizeTomlSessionConfig(content: string): SessionConfigFilterResult {
   for (const entry of ast.body[0].body) {
     if (entry.type === 'TOMLTable') {
       if (isBridgePath(entry.resolvedKey, bridgeNames)) {
-        const [start, end] = lineRemovalRange(content, entry.range);
-        edits.push({ start, end, replacement: '' });
+        cutLines(entry.range);
         continue;
       }
       let removedCount = 0;
@@ -972,8 +928,7 @@ function sanitizeTomlSessionConfig(content: string): SessionConfigFilterResult {
       ) {
         // Replace individual child edits with removing the whole table range.
         while (edits.length && edits[edits.length - 1].start >= entry.range[0]) edits.pop();
-        const [start, end] = lineRemovalRange(content, entry.range);
-        edits.push({ start, end, replacement: '' });
+        cutLines(entry.range);
       }
     } else if (entry.type === 'TOMLKeyValue') {
       handleKeyValue(entry, []);
@@ -1196,33 +1151,20 @@ export function reconcileSessionConfigDiff(
   let afterPresent = false;
   let modified = '';
 
-  if (after.kind === 'absent') {
-    afterPresent = false;
-    modified = '';
-  } else if (after.kind === 'omit') {
-    if (beforePresent && before.kind === 'unchanged' && isEmptySessionConfigSkeleton(relPath, original)) {
+  if (after.kind === 'omit') {
+    if (before.kind === 'unchanged' && isEmptySessionConfigSkeleton(relPath, original)) {
       afterPresent = true;
       modified = original;
-    } else {
-      afterPresent = false;
-      modified = '';
     }
   } else if (after.kind === 'unchanged') {
     afterPresent = true;
     modified = after.content;
-    if (beforePresent && before.kind === 'replace' && isEquivalentSessionConfigText(relPath, original, modified)) {
+    if (before.kind === 'replace' && isEquivalentSessionConfigText(relPath, original, modified)) {
       original = modified;
     }
-  } else {
-    // after.kind === 'replace'
+  } else if (after.kind === 'replace') {
     afterPresent = true;
-    if (beforePresent && before.kind === 'unchanged' && isEquivalentSessionConfigText(relPath, original, after.content)) {
-      modified = original;
-    } else if (beforePresent && before.kind === 'replace' && isEquivalentSessionConfigText(relPath, original, after.content)) {
-      modified = original;
-    } else {
-      modified = after.content;
-    }
+    modified = beforePresent && isEquivalentSessionConfigText(relPath, original, after.content) ? original : after.content;
   }
 
   // Also check if before was omit while after was a clean empty skeleton (reverse direction)
