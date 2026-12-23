@@ -39,18 +39,6 @@ export interface ZoneManagerOptions {
   onSingleDragPosChange: (positions: Map<string, Position>) => void;
 }
 
-export interface ZoneManagerResult {
-  zoneDrag: ZoneDragState | null;
-  zoneDragDelta: { dx: number; dy: number };
-  zoneResize: ZoneResizeState | null;
-  zoneDeleteDialog: ZoneDeleteDialogState | null;
-  handleZoneDragStart: (zoneId: string, e: React.MouseEvent) => void;
-  handleZoneResizeStart: (zoneId: string, direction: ResizeDirection, e: React.MouseEvent) => void;
-  handleZoneDelete: (zoneId: string) => void;
-  handleZoneDeleteConfirm: (removeContents: boolean) => void;
-  handleZoneDeleteCancel: () => void;
-}
-
 export function useZoneManager({
   zones,
   views,
@@ -60,7 +48,7 @@ export function useZoneManager({
   onMoveView,
   onResizeView,
   onSingleDragPosChange,
-}: ZoneManagerOptions): ZoneManagerResult {
+}: ZoneManagerOptions) {
   const [zoneDrag, setZoneDrag] = useState<ZoneDragState | null>(null);
   const [zoneDragDelta, setZoneDragDelta] = useState<{ dx: number; dy: number }>({ dx: 0, dy: 0 });
   const [zoneResize, setZoneResize] = useState<ZoneResizeState | null>(null);

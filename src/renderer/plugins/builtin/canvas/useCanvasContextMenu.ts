@@ -33,18 +33,6 @@ export interface CanvasContextMenuOptions {
   onSetLayoutCenterId: (value: string | null) => void;
 }
 
-export interface CanvasContextMenuResult {
-  contextMenu: CanvasContextMenuState | null;
-  viewContextMenu: ViewContextMenuState | null;
-  handleContextMenu: (e: React.MouseEvent) => void;
-  handleContextMenuAction: (selection: ContextMenuSelection) => void;
-  handleDismissContextMenu: () => void;
-  handleViewContextMenu: (viewId: string, e: React.MouseEvent) => void;
-  handleSetLayoutCenter: (viewId: string) => void;
-  handleDismissViewContextMenu: () => void;
-  handleCenterViewFromMenu: (viewId: string, onCenterView: (id: string) => void) => void;
-}
-
 export function useCanvasContextMenu({
   viewport,
   containerRef,
@@ -52,7 +40,7 @@ export function useCanvasContextMenu({
   onAddView,
   onAddPluginView,
   onSetLayoutCenterId,
-}: CanvasContextMenuOptions): CanvasContextMenuResult {
+}: CanvasContextMenuOptions) {
   const [contextMenu, setContextMenu] = useState<CanvasContextMenuState | null>(null);
   const [viewContextMenu, setViewContextMenu] = useState<ViewContextMenuState | null>(null);
 

@@ -33,18 +33,6 @@ export interface SelectionManagerOptions {
   onClearSelection: () => void;
 }
 
-export interface SelectionManagerResult {
-  selectionRect: SelectionRect | null;
-  multiDrag: MultiDragState | null;
-  multiDragDelta: { dx: number; dy: number };
-  singleDragPos: Map<string, Position>;
-  handleViewMultiDragStart: (viewId: string, mouseX: number, mouseY: number) => void;
-  handleViewDragMove: (viewId: string, position: Position) => void;
-  handleViewDragEnd: (viewId: string, position: Position, onMoveView: (id: string, pos: Position) => void) => void;
-  startSelectionRect: (canvasX: number, canvasY: number) => void;
-  setSingleDragPos: React.Dispatch<React.SetStateAction<Map<string, Position>>>;
-}
-
 export function useSelectionManager({
   views,
   viewport,
@@ -53,7 +41,7 @@ export function useSelectionManager({
   onSetSelectedViewIds,
   onMoveViews,
   onClearSelection,
-}: SelectionManagerOptions): SelectionManagerResult {
+}: SelectionManagerOptions) {
   const [selectionRect, setSelectionRect] = useState<SelectionRect | null>(null);
   const [multiDrag, setMultiDrag] = useState<MultiDragState | null>(null);
   const [multiDragDelta, setMultiDragDelta] = useState<{ dx: number; dy: number }>({ dx: 0, dy: 0 });
