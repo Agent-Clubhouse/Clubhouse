@@ -4355,12 +4355,7 @@ async function handlePermissionResponse(
   });
 
   // Clear the needs_permission detailed status
-  if (decision === 'allow' || decision === 'deny') {
-    const current = detailedStatusCache.get(agentId);
-    if (current?.state === 'needs_permission') {
-      detailedStatusCache.delete(agentId);
-    }
-  }
+  if (detailedStatusCache.get(agentId)?.state === 'needs_permission') detailedStatusCache.delete(agentId);
 
   sendJson(res, 200, { ok: true, requestId, decision });
 }
@@ -10011,7 +10006,6 @@ function handleWsMessage(ws: WebSocket, data: string, frame: WsFrameContext = {}
   }
 
   if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return;
-  if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return;
   const type = msg.type;
   if (typeof type === 'string') frame.type = type.slice(0, 64);
   // Optional, authenticated capability handshake. One identity per socket; no resource mutation.
@@ -12248,7 +12242,6 @@ export const _testing = {
   snapshotFrame,
   deliverFirstSnapshot,
   wsSnapshotVersions,
-  wsApprovalFeatures,
   SNAPSHOT_RETRY_DELAYS_MS,
   SNAPSHOT_BUILD_TIMEOUT_MS,
   SNAPSHOT_OVERSIZE_RETRY_MS,
