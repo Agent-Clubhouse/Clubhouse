@@ -30,7 +30,7 @@ import { probeCodexModels, type ModelProbeContext } from './model-probes';
 import { cwdKey } from './copilot-session-store';
 import { createCodexHeadlessNormalizer } from './codex-headless-events';
 import { isInjectedClubhouseBridge } from '../services/clubhouse-mcp/injection';
-import { cliStateDir, homePath, testModelProbesDisabled, validateHookUrl, buildHookCurlCommand, parseJsonlFile } from './shared';
+import { cliStateDir, homePath, testModelProbesDisabled, validateHookUrl, buildHookCurlCommand } from './shared';
 import { getShellEnvironment, refreshShellEnvironment } from '../util/shell';
 import { appLog } from '../services/log-service';
 import { logFailure } from '../services/log-failure';
@@ -895,16 +895,7 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
     cwd: string,
     opts?: TranscriptReadOptions,
   ): Promise<StreamJsonEvent[] | null> {
-    const filePath = await (opts?.passiveLookup ? this.transcriptPath(sessionId, cwd, opts) : this.transcriptPath(sessionId, cwd));
-    if (!filePath) return null;
-
-    const events = await parseJsonlFile(filePath, opts);
-    if (!events) {
-      appLog('core:orchestrator', 'warn', 'Failed to read session transcript', {
-        meta: { filePath },
-      });
-    }
-    return events;
+    return this.readTranscriptFile(await (opts?.passiveLookup ? this.transcriptPath(sessionId, cwd, opts) : this.transcriptPath(sessionId, cwd)), opts);
   }
 
   /**

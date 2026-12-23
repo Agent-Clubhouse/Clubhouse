@@ -24,7 +24,7 @@ import {
 import type { McpServerDef } from '../../shared/types';
 import { BaseProvider, runForStdout } from './base-provider';
 import { probeCopilotModels, type ModelProbeContext } from './model-probes';
-import { cliStateDir, homePath, parseModelChoicesFromHelp, validateHookUrl, buildHookCurlCommand, mergeHookEntries, parseJsonlFile } from './shared';
+import { cliStateDir, homePath, parseModelChoicesFromHelp, validateHookUrl, buildHookCurlCommand, mergeHookEntries, parseJsonlFile, firstSessionId } from './shared';
 import { isCopilotClubhouseHookEntry } from './copilot-hooks-document';
 import { appLog } from '../services/log-service';
 import { logFailure } from '../services/log-failure';
@@ -456,16 +456,9 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
    */
   extractSessionId(ptyBuffer: string): string | null {
     // Copilot CLI may emit session/conversation IDs as UUIDs in various contexts
-    const sessionPatterns = [
+    return firstSessionId(ptyBuffer, [
       /(?:session|conversation|thread)[:\s]+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i,
       /(?:resume|continuing)[:\s]+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i,
-    ];
-
-    for (const pattern of sessionPatterns) {
-      const match = ptyBuffer.match(pattern);
-      if (match) return match[1];
-    }
-
-    return null;
+    ]);
   }
 }

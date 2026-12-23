@@ -21,8 +21,10 @@ import type {
   ListModelsOptions,
   ModelInfo,
   ModelList,
+  TranscriptReadOptions,
 } from './types';
-import { findBinaryInPath, findBinaryInPathAsync, testBinaryOverride, testModelProbesDisabled } from './shared';
+import type { StreamJsonEvent } from '../services/jsonl-parser';
+import { findBinaryInPath, findBinaryInPathAsync, parseJsonlFile, testBinaryOverride, testModelProbesDisabled } from './shared';
 import { getShellEnvironment, loadShellEnvironment } from '../util/shell';
 import { resolveProcessLaunch } from '../util/process-launch';
 import type { ModelProbeContext } from './model-probes';
@@ -415,6 +417,14 @@ export abstract class BaseProvider implements OrchestratorProvider {
   protected runQuotaProbe(opts: ListModelsOptions, run: (ctx: ModelProbeContext) => Promise<PlanQuotaReading>): Promise<PlanQuotaReading> {
     if (testModelProbesDisabled()) return Promise.reject(new Error('Model probes are off in this test run'));
     return this.runProbe('quota', opts, run);
+  }
+
+  /** The events in a session's transcript file. null when there is no file, or when it can't be read, which is logged. */
+  protected async readTranscriptFile(filePath: string | null, opts?: TranscriptReadOptions): Promise<StreamJsonEvent[] | null> {
+    if (!filePath) return null;
+    const events = await parseJsonlFile(filePath, opts);
+    if (!events) appLog('core:orchestrator', 'warn', 'Failed to read session transcript', { meta: { filePath } });
+    return events;
   }
 
   /** Get default permission sets */
