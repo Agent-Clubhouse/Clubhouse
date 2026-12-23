@@ -91,7 +91,6 @@ interface Pending {
   method: string;
   resolve(result: unknown): void;
   reject(err: Error): void;
-  timer?: ReturnType<typeof setTimeout>;
 }
 
 export class AcpConnection {
@@ -121,33 +120,24 @@ export class AcpConnection {
    * still have acted on it. Throws synchronously when the transport can't
    * take the message, so the request was never sent.
    */
-  request<T = unknown>(method: string, params: unknown, opts: { timeoutMs?: number | null; signal?: AbortSignal; beforeWrite?: () => void; onHandoffEntered?: () => void } = {}): Promise<T> {
+  request<T = unknown>(method: string, params: unknown, opts: { timeoutMs?: number | null; beforeWrite?: () => void; onHandoffEntered?: () => void } = {}): Promise<T> {
     if (this.endInfo) return Promise.reject(new AcpDisconnectedError(this.endInfo));
     const id = this.nextId++;
     const timeoutMs = opts.timeoutMs === undefined ? this.opts.requestTimeoutMs ?? DEFAULT_ACP_REQUEST_TIMEOUT_MS : opts.timeoutMs;
     // Method and id only: params carry prompt text and MCP secrets.
     this.log('debug', 'ACP request', { id, method });
-    const signal = opts.signal;
-    if (signal?.aborted) return Promise.reject(new Error(`ACP request '${method}' aborted`));
     let entry!: Pending;
     const answer = new Promise<T>((resolve, reject) => {
-      const onAbort = () => withdraw(new Error(`ACP request '${method}' aborted`));
-      const settle = () => {
-        if (entry.timer) clearTimeout(entry.timer);
-        signal?.removeEventListener('abort', onAbort);
-      };
-      entry = {
-        method,
-        resolve: (result) => { settle(); resolve(result as T); },
-        reject: (err) => { settle(); reject(err); },
-      };
-      const withdraw = (err: Error) => {
+      const timer = timeoutMs === null ? undefined : setTimeout(() => {
         if (!this.pending.delete(id)) return;
         this.notify(ACP_PROTOCOL_METHODS.cancelRequest, { requestId: id });
-        entry.reject(err);
+        entry.reject(new AcpRequestTimeoutError(method, timeoutMs));
+      }, timeoutMs);
+      entry = {
+        method,
+        resolve: (result) => { clearTimeout(timer); resolve(result as T); },
+        reject: (err) => { clearTimeout(timer); reject(err); },
       };
-      if (timeoutMs !== null) entry.timer = setTimeout(() => withdraw(new AcpRequestTimeoutError(method, timeoutMs)), timeoutMs);
-      signal?.addEventListener('abort', onAbort, { once: true });
       this.pending.set(id, entry);
     });
     try {
