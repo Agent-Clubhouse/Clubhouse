@@ -95,19 +95,6 @@ export interface LocalDurableAgentInfo {
   orchestrates?: boolean;
 }
 
-export interface QuotaStallMonitorOptions {
-  /** Configurable near-limit percentage threshold for Dispatcher alerts (default QUOTA_NEAR_LIMIT_PERCENT = 95). */
-  nearLimitPercent?: number;
-  /** Optional override for user near-limit desktop alert threshold (default: Auto budget ceiling if enabled, else 90). */
-  userNearLimitPercent?: number;
-  /** Hysteresis drop below nearLimitPercent before re-arming in the same window (default 5). */
-  hysteresisDropPercent?: number;
-  /** Deduplication cooldown when resetsAt is unknown (default 30 min). */
-  unknownResetCooldownMs?: number;
-  /** Batch coalescing delay before delivering to Dispatcher (default 2000 ms). */
-  coalesceMs?: number;
-}
-
 export interface QuotaStallMonitorDeps {
   now(): number;
   selfMachine(): { id: string; name: string };
@@ -205,21 +192,15 @@ const defaultDeps: QuotaStallMonitorDeps = {
 };
 
 let deps: QuotaStallMonitorDeps = defaultDeps;
-type ResolvedQuotaStallMonitorOptions = Required<Omit<QuotaStallMonitorOptions, 'userNearLimitPercent'>> & Pick<QuotaStallMonitorOptions, 'userNearLimitPercent'>;
-const DEFAULT_OPTIONS: ResolvedQuotaStallMonitorOptions = {
-  nearLimitPercent: DEFAULT_QUOTA_ALERT_NEAR_LIMIT_PERCENT,
-  hysteresisDropPercent: DEFAULT_QUOTA_ALERT_HYSTERESIS_DROP_PERCENT,
-  unknownResetCooldownMs: DEFAULT_QUOTA_ALERT_UNKNOWN_RESET_COOLDOWN_MS,
-  coalesceMs: DEFAULT_QUOTA_ALERT_COALESCE_MS,
-};
-let options = DEFAULT_OPTIONS;
+/** How long alerts are gathered before they go to the Dispatcher together. */
+let coalesceMs = DEFAULT_QUOTA_ALERT_COALESCE_MS;
 
 interface UserQuotaAlertRecord {
   resetsAtMs: number | null;
   alertedAt: number;
 }
 
-let tracker = new QuotaAlertTracker(options);
+let tracker = new QuotaAlertTracker();
 const userAlertedWindows = new Map<string, UserQuotaAlertRecord>();
 const pending = new Map<string, PendingAlertEntry>();
 const agentGenerations = new Map<string, number>();
@@ -264,13 +245,13 @@ function sanitizeResetsAt(providerId: string, resetsAt: string | null, windowNam
 
 /** True when a reading shows a window well clear of `thresholdPercent`, as after a reset. */
 function hasRoomAgain(window: ReadableQuotaWindow, thresholdPercent: number): boolean {
-  return !window.limitReached && window.usedPercent < thresholdPercent - options.hysteresisDropPercent;
+  return !window.limitReached && window.usedPercent < thresholdPercent - DEFAULT_QUOTA_ALERT_HYSTERESIS_DROP_PERCENT;
 }
 
 /** Discard queued, not yet delivered readings that a newer one has overtaken. An observed rate limit still goes. */
 function dropRecoveredPending(machineId: string, agentId: string, provider: string, windows: readonly ReadableQuotaWindow[]): void {
   for (const w of windows) {
-    if (!hasRoomAgain(w, options.nearLimitPercent)) continue;
+    if (!hasRoomAgain(w, DEFAULT_QUOTA_ALERT_NEAR_LIMIT_PERCENT)) continue;
     const key = quotaAlertKey(machineId, agentId, provider, w.windowName);
     if (pending.get(key)?.alert.trigger !== 'runtime_rate_limit') pending.delete(key);
   }
@@ -293,7 +274,7 @@ function enqueueAlert(alert: QuotaStallAlert, now: number): void {
 }
 
 function scheduleFlush(): void {
-  flushSoon.start(Math.max(0, options.coalesceMs));
+  flushSoon.start(coalesceMs);
 }
 
 /** A running agent, as an alert about it names it. */
@@ -325,7 +306,7 @@ function alertAbout(
 }
 
 const evaluateWatched = ({ provider, model }: WatchedAgent, quota: QuotaView, now: number) =>
-  evaluateQuotaForAgent(provider, quota, now, { ...(model && { model }), nearLimitPercent: options.nearLimitPercent });
+  evaluateQuotaForAgent(provider, quota, now, { ...(model && { model }) });
 
 const peekWatched = ({ provider, model }: WatchedAgent, now: number) =>
   deps.peekProviderQuota(provider, { ...(model && { model }), now });
@@ -396,9 +377,6 @@ function handleRuntimeRateLimit(agentId: string, providerId: string, reportedRes
 }
 
 function resolveProviderNearLimitPercent(providerId: string): number {
-  if (typeof options.userNearLimitPercent === 'number' && Number.isFinite(options.userNearLimitPercent)) {
-    return Math.min(100, Math.max(1, options.userNearLimitPercent));
-  }
   const policy = deps.getAutoBudgetSetting();
   if (policy && policy !== 'invalid' && policy.enabled && isAutoReserveProvider(providerId)) {
     const retained = autoReserve(policy.reserves, providerId);
@@ -479,7 +457,7 @@ function pruneUserAlertsForProvider(providerId: string, now: number): void {
   for (const [key, entry] of [...userAlertedWindows]) {
     if (!key.startsWith(prefix)) continue;
     const expiredReset = entry.resetsAtMs !== null && now >= entry.resetsAtMs;
-    const expiredUnknown = entry.resetsAtMs === null && now - entry.alertedAt >= options.unknownResetCooldownMs;
+    const expiredUnknown = entry.resetsAtMs === null && now - entry.alertedAt >= DEFAULT_QUOTA_ALERT_UNKNOWN_RESET_COOLDOWN_MS;
     if (expiredReset || expiredUnknown) userAlertedWindows.delete(key);
   }
 }
@@ -784,16 +762,10 @@ export function flushQuotaStallAlerts(): Promise<void> {
  * Start monitoring running durable agents for quota stalls and near-limit conditions.
  * Idempotent; returns an unsubscribe/stop function.
  */
-export function startQuotaStallMonitor(opts: QuotaStallMonitorOptions = {}): () => void {
+export function startQuotaStallMonitor(opts: { coalesceMs?: number } = {}): () => void {
   if (stopHandle) return stopHandle;
-  options = {
-    nearLimitPercent: opts.nearLimitPercent ?? DEFAULT_OPTIONS.nearLimitPercent,
-    ...(opts.userNearLimitPercent !== undefined && { userNearLimitPercent: opts.userNearLimitPercent }),
-    hysteresisDropPercent: opts.hysteresisDropPercent ?? DEFAULT_OPTIONS.hysteresisDropPercent,
-    unknownResetCooldownMs: opts.unknownResetCooldownMs ?? DEFAULT_OPTIONS.unknownResetCooldownMs,
-    coalesceMs: opts.coalesceMs ?? DEFAULT_OPTIONS.coalesceMs,
-  };
-  tracker = new QuotaAlertTracker(options);
+  coalesceMs = opts.coalesceMs ?? DEFAULT_QUOTA_ALERT_COALESCE_MS;
+  tracker = new QuotaAlertTracker();
   userAlertedWindows.clear();
 
   const unsubs = [
@@ -817,13 +789,13 @@ export function _setQuotaStallMonitorDepsForTesting(next: Partial<QuotaStallMoni
   deps = next ? { ...defaultDeps, ...next } : defaultDeps;
 }
 
-/** For tests: stop subscriptions, clear pending/tracked alerts, and restore default deps & options. */
+/** For tests: stop subscriptions, clear pending/tracked alerts, and restore default deps & delay. */
 export async function _resetQuotaStallMonitorForTesting(): Promise<void> {
   stopHandle?.();
   discardPending();
   agentGenerations.clear();
   await deliverInOrder.settled();
   deps = defaultDeps;
-  options = DEFAULT_OPTIONS;
-  tracker = new QuotaAlertTracker(options);
+  coalesceMs = DEFAULT_QUOTA_ALERT_COALESCE_MS;
+  tracker = new QuotaAlertTracker();
 }
