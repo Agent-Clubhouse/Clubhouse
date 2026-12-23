@@ -38,10 +38,8 @@ export function PairingWizard({ onClose, repairTarget }: PairingWizardProps) {
   const [pin, setPin] = useState('');
   const [pairing, setPairing] = useState(false);
   const [notice, setNotice] = useState('');
-  const [resultMessage, setResultMessage] = useState('');
-  const [resultSuccess, setResultSuccess] = useState(false);
-  /** Where "Try again" goes after a failure. */
-  const [retryStep, setRetryStep] = useState<'choose' | 'pin-entry'>('choose');
+  /** `retry` is where "Try again" goes after a failure. */
+  const [result, setResult] = useState<{ success: boolean; message: string; retry: 'choose' | 'pin-entry' }>({ success: false, message: '', retry: 'choose' });
 
   const pinInputRef = useRef<HTMLInputElement>(null);
   const autoSelected = useRef(false);
@@ -58,10 +56,17 @@ export function PairingWizard({ onClose, repairTarget }: PairingWizardProps) {
   }, [step]);
 
   function showResult(success: boolean, message: string, retry: 'choose' | 'pin-entry') {
-    setResultSuccess(success);
-    setResultMessage(message);
-    setRetryStep(retry);
+    setResult({ success, message, retry });
     setStep('result');
+  }
+
+  /** Runs one way of pairing and shows how it ended. */
+  async function pairBy(work: () => ReturnType<typeof pairWith>, name: string, retry: 'choose' | 'pin-entry') {
+    setPairing(true);
+    const answer = await work();
+    setPairing(false);
+    showResult(answer.success, answer.success ? `Paired with ${answer.alias || name}` : answer.error || 'Pairing failed. Try again.', retry);
+    return answer.success;
   }
 
   async function handleSelectService(svc: DiscoveredService) {
@@ -99,29 +104,13 @@ export function PairingWizard({ onClose, repairTarget }: PairingWizardProps) {
 
   async function handlePair() {
     if (!selectedService || pin.length < 4 || pairing) return;
-    setPairing(true);
-    const result = await pairWith(selectedService.fingerprint, pin);
-    setPairing(false);
-    if (result.success) {
-      showResult(true, `Paired with ${result.alias || selectedService.alias}`, 'choose');
-    } else {
-      setPin('');
-      showResult(false, result.error || 'Pairing failed. Try again.', 'pin-entry');
-    }
+    if (!await pairBy(() => pairWith(selectedService.fingerprint, pin), selectedService.alias, 'pin-entry')) setPin('');
   }
 
   async function handlePairWithLink() {
     const trimmed = link.trim();
     if (!trimmed || pairing) return;
-    setPairing(true);
-    const result = await pairWithLink(trimmed, addressOverride.trim() || undefined);
-    setPairing(false);
-    if (result.success) {
-      setLink('');
-      showResult(true, `Paired with ${result.alias || 'that computer'}`, 'choose');
-    } else {
-      showResult(false, result.error || 'Pairing failed. Try again.', 'choose');
-    }
+    if (await pairBy(() => pairWithLink(trimmed, addressOverride.trim() || undefined), 'that computer', 'choose')) setLink('');
   }
 
   function backToChoose() {
@@ -132,13 +121,8 @@ export function PairingWizard({ onClose, repairTarget }: PairingWizardProps) {
 
   async function handlePairWithEndpoint() {
     if (!endpoint.trim() || manualPin.length !== 6 || !fingerprint.trim() || pairing) return;
-    setPairing(true);
-    const result = await pairWithEndpoint(endpoint.trim(), manualPin, fingerprint.trim());
-    setPairing(false);
+    await pairBy(() => pairWithEndpoint(endpoint.trim(), manualPin, fingerprint.trim()), 'that computer', 'choose');
     setManualPin('');
-    showResult(result.success, result.success
-      ? `Paired with ${result.alias || 'that computer'}`
-      : result.error || 'Pairing failed. Try again.', 'choose');
   }
 
   let title = `Pair with ${selectedService?.alias || 'service'}`;
@@ -332,20 +316,20 @@ export function PairingWizard({ onClose, repairTarget }: PairingWizardProps) {
 
       {step === 'result' && (
         <div className="space-y-2">
-          <div className={`text-xs ${resultSuccess ? 'text-ctp-success' : 'text-ctp-error'}`}>
-            {resultMessage}
+          <div className={`text-xs ${result.success ? 'text-ctp-success' : 'text-ctp-error'}`}>
+            {result.message}
           </div>
           <div className="flex gap-2">
-            {!resultSuccess && (
+            {!result.success && (
               <Button
-                onClick={() => (retryStep === 'pin-entry' ? setStep('pin-entry') : backToChoose())}
+                onClick={() => (result.retry === 'pin-entry' ? setStep('pin-entry') : backToChoose())}
                 kind="ghost"
               >
                 Try again
               </Button>
             )}
             <Button onClick={onClose} kind="ghost">
-              {resultSuccess ? 'Done' : 'Cancel'}
+              {result.success ? 'Done' : 'Cancel'}
             </Button>
           </div>
         </div>
