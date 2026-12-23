@@ -18,7 +18,7 @@ import { TemplatePushDialog } from './TemplatePushDialog';
 import { ProjectTemplatesSection } from './ProjectTemplates';
 import { TemplateGrantsSection } from './TemplateGrantsSection';
 import { settingsAccess } from './create-managed-agent';
-import { ManagedUiError, errorText, managed, unwrap, useManagedTemplates, useSetupProjectionPreview } from './managedApi';
+import { errorText, isRefusal, managed, unwrap, useManagedTemplates, useSetupProjectionPreview } from './managedApi';
 import { reportChromeActionFailed } from '../../chrome/telemetry';
 import { changedLine } from './attribution';
 import {
@@ -151,57 +151,46 @@ function TemplateEditor({ initial, onDone }: { initial: TemplateDraft; onDone: (
   const input = () => ({ name: draft.name, description: draft.description, setup: draft.setup, settings: draft.settings });
   const next = () => ({ setup: draft.setup, settings: draft.settings });
 
-  const saveOnly = async () => {
+  /** Runs one save, busy until it leaves the page, fails or says otherwise. */
+  const attempt = async (action: 'managed_template_save' | 'managed_template_push', work: () => Promise<void>) => {
     setBusy(true);
     setError(null);
     try {
-      await unwrap(managed().saveTemplate({ ...input(), ...(draft.id && { id: draft.id }) }));
-      onDone();
+      await work();
     } catch (err) {
-      if (!(err instanceof ManagedUiError) || err.code === 'failed') {
-        reportChromeActionFailed('managed_template_save', err);
-      }
+      if (!isRefusal(err)) reportChromeActionFailed(action, err);
       setError(errorText(err));
       setBusy(false);
     }
   };
 
+  const saveOnly = () => attempt('managed_template_save', async () => {
+    await unwrap(managed().saveTemplate({ ...input(), ...(draft.id && { id: draft.id }) }));
+    onDone();
+  });
+
   const save = async () => {
-    if (!draft.id) { await saveOnly(); return; }
-    setBusy(true);
-    setError(null);
-    try {
-      const preview = await unwrap(managed().previewTemplatePush(draft.id, next()));
+    const { id } = draft;
+    if (!id) { await saveOnly(); return; }
+    await attempt('managed_template_save', async () => {
+      const preview = await unwrap(managed().previewTemplatePush(id, next()));
       if (preview.changes.length === 0 || preview.targets.length === 0) { await saveOnly(); return; }
       setPush(preview);
       setBusy(false);
-    } catch (err) {
-      if (!(err instanceof ManagedUiError) || err.code === 'failed') {
-        reportChromeActionFailed('managed_template_save', err);
-      }
-      setError(errorText(err));
-      setBusy(false);
-    }
+    });
   };
 
   const saveAndApply = async (targets: ManagedTemplatePushTarget[]) => {
-    if (!draft.id) return;
-    setBusy(true);
-    setError(null);
-    try {
+    const { id } = draft;
+    if (!id) return;
+    await attempt('managed_template_push', async () => {
       // The push compares with the saved template, so it runs before the save.
-      const { failed } = await unwrap(managed().pushTemplate(draft.id, next(), targets.map((t) => ({ projectPath: t.projectPath, agentId: t.agentId }))));
-      await unwrap(managed().saveTemplate({ ...input(), id: draft.id }));
+      const { failed } = await unwrap(managed().pushTemplate(id, next(), targets.map((t) => ({ projectPath: t.projectPath, agentId: t.agentId }))));
+      await unwrap(managed().saveTemplate({ ...input(), id }));
       if (failed.length === 0) { onDone(`Saved ${draft.name} and applied it to ${targets.length} agent${targets.length === 1 ? '' : 's'}.`); return; }
-      const nameOf = (id: string) => targets.find((t) => t.agentId === id)?.agentName ?? id;
+      const nameOf = (agentId: string) => targets.find((t) => t.agentId === agentId)?.agentName ?? agentId;
       onDone(`Saved ${draft.name}. Couldn't apply it to ${failed.map((f) => `${nameOf(f.agentId)} (${f.message})`).join(', ')}.`);
-    } catch (err) {
-      if (!(err instanceof ManagedUiError) || err.code === 'failed') {
-        reportChromeActionFailed('managed_template_push', err);
-      }
-      setError(errorText(err));
-      setBusy(false);
-    }
+    });
   };
 
   return (
@@ -440,9 +429,7 @@ export function TemplatesSettingsView() {
       const made = await unwrap(managed().saveTemplate({ name: copyName(t.name, all.map((x) => x.name)), description: t.description, setup: t.setup, settings: t.settings }));
       setNotice(`Made ${made.name}.`);
     } catch (err) {
-      if (!(err instanceof ManagedUiError) || err.code === 'failed') {
-        reportChromeActionFailed('managed_template_copy', err);
-      }
+      if (!isRefusal(err)) reportChromeActionFailed('managed_template_copy', err);
       setActionError(errorText(err));
     }
   };
@@ -452,9 +439,7 @@ export function TemplatesSettingsView() {
     try {
       await unwrap(managed().deleteTemplate(t.id));
     } catch (err) {
-      if (!(err instanceof ManagedUiError) || err.code === 'failed') {
-        reportChromeActionFailed('managed_template_delete', err);
-      }
+      if (!isRefusal(err)) reportChromeActionFailed('managed_template_delete', err);
       setActionError(errorText(err));
     }
   };

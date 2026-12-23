@@ -10,7 +10,7 @@ import {
   type ProjectPartReview,
   type ProjectPartsInventory,
 } from '../../../shared/managed-agents-types';
-import { errorText, managed, ManagedUiError, partKindLabel, unwrap, useProjectParts } from './managedApi';
+import { errorText, isRefusal, managed, ManagedUiError, partKindLabel, unwrap, useProjectParts } from './managedApi';
 import { DroppedEnvNote } from './parts-ui';
 import { lineDiff, partAsText } from './stale-edit';
 
@@ -31,7 +31,7 @@ function stateText(item: ProjectPartItem): string {
  * a retry. `now` is null when that read failed too.
  */
 function writeFailureText(err: unknown, action: 'add' | 'update', reviewedHash: string, now: ProjectPartReview | null): string {
-  if (err instanceof ManagedUiError && err.code !== 'failed') return err.message;
+  if (isRefusal(err)) return err.message;
   // Main's own text (what was created, say) stays; the generic "try again" doesn't.
   const forwarded = err instanceof ManagedUiError && err.message !== errorText(null) ? err.message : '';
   const part = now?.current;
@@ -171,7 +171,7 @@ export function ProjectPartDialog({ projectPath, item, agentName, canUse, onClos
       setReview(now);
       onReread(now.item);
     } catch { /* telemetry-exempt: shown to the person */
-      setUnread(!(err instanceof ManagedUiError) || err.code === 'failed');
+      setUnread(!isRefusal(err));
     }
     setError(writeFailureText(err, action, hash, now));
   };
