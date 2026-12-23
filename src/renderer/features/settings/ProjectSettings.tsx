@@ -53,11 +53,7 @@ function NameField({ projectId }: { projectId: string }) {
 
   const save = () => {
     const trimmed = value.trim();
-    if (trimmed === '' || trimmed === project.name) {
-      updateProject(project.id, { displayName: '' });
-    } else {
-      updateProject(project.id, { displayName: trimmed });
-    }
+    updateProject(project.id, { displayName: trimmed === project.name ? '' : trimmed });
   };
 
   return (
@@ -110,21 +106,7 @@ function AppearanceFields({ projectId }: { projectId: string }) {
     }
   };
 
-  const handleCropCancel = () => {
-    setCropImageDataUrl(null);
-  };
-
-  const handleEmojiSelect = async (emoji: string) => {
-    await updateProject(project.id, { emoji });
-  };
-
-  const handleRemoveIcon = async () => {
-    if (hasEmoji) {
-      await updateProject(project.id, { emoji: '' });
-    } else {
-      await updateProject(project.id, { icon: '' });
-    }
-  };
+  const handleRemoveIcon = () => updateProject(project.id, hasEmoji ? { emoji: '' } : { icon: '' });
 
   return (
     <>
@@ -161,7 +143,7 @@ function AppearanceFields({ projectId }: { projectId: string }) {
           {showEmojiPicker && (
             <div className="absolute top-9 right-0 z-dropdown">
               <EmojiPicker
-                onSelect={handleEmojiSelect}
+                onSelect={(emoji) => void updateProject(project.id, { emoji })}
                 onClose={() => setShowEmojiPicker(false)}
               />
             </div>
@@ -175,7 +157,7 @@ function AppearanceFields({ projectId }: { projectId: string }) {
           imageDataUrl={cropImageDataUrl}
           maskShape="square"
           onConfirm={handleCropConfirm}
-          onCancel={handleCropCancel}
+          onCancel={() => setCropImageDataUrl(null)}
         />
       )}
 
@@ -227,10 +209,11 @@ function LaunchWrapperSection({ projectId, projectPath }: { projectId: string; p
     [catalog, snapshot, defaultMcps, anyAgentMcpIds],
   );
 
-  const newCount = diffEntries.filter((e) => e.state === 'new').length;
-  const changedCount = diffEntries.filter((e) => e.state === 'changed').length;
-  const removedCount = diffEntries.filter((e) => e.state === 'removed').length;
-  const hasDiff = newCount + changedCount + removedCount > 0;
+  const counts = (['new', 'changed', 'removed'] as const).flatMap((state) => {
+    const count = diffEntries.filter((e) => e.state === state).length;
+    return count > 0 ? [`${count} ${state}`] : [];
+  });
+  const hasDiff = counts.length > 0;
 
   if (!loaded) return null;
   if (!wrapper) {
@@ -268,28 +251,15 @@ function LaunchWrapperSection({ projectId, projectPath }: { projectId: string; p
     if (!wrapper?.refreshCommandId) return;
     setRefreshing(true);
     try {
-      const commandId = wrapper.refreshCommandId;
-      const pluginId = wrapper.contributingPluginId;
+      const { refreshCommandId: commandId, contributingPluginId: pluginId } = wrapper;
       // Try the configured id directly first (covers ids the plugin registered raw,
       // and ids the API stored as `${pluginId}:${commandId}`).
       // Then fall back to the prefixed form.
-      const tryInvoke = async (): Promise<void> => {
-        if (pluginCommandRegistry.has(commandId)) {
-          await pluginCommandRegistry.execute(commandId);
-          return;
-        }
-        if (pluginId) {
-          const prefixed = `${pluginId}:${commandId}`;
-          if (pluginCommandRegistry.has(prefixed)) {
-            await pluginCommandRegistry.execute(prefixed);
-            return;
-          }
-        }
-        throw new Error(`Refresh command not registered: ${commandId}`);
-      };
+      const registered = [commandId, ...(pluginId ? [`${pluginId}:${commandId}`] : [])].find((id) => pluginCommandRegistry.has(id));
+      if (!registered) throw new Error(`Refresh command not registered: ${commandId}`);
 
       await Promise.race([
-        tryInvoke(),
+        pluginCommandRegistry.execute(registered),
         new Promise<void>((_, rej) =>
           setTimeout(() => rej(new Error('refresh timed out after 15s')), 15000),
         ),
@@ -312,19 +282,11 @@ function LaunchWrapperSection({ projectId, projectPath }: { projectId: string; p
     await load();
   };
 
-  const catalogHelp = hasDiff
-    ? `${joinCounts([
-      newCount ? `${newCount} new` : '',
-      changedCount ? `${changedCount} changed` : '',
-      removedCount ? `${removedCount} removed` : '',
-    ])} since you last looked.`
-    : 'No changes since you last looked.';
-
   return (
     <SettingsSection title="Launch wrapper" meta={<span className="font-mono">{wrapper.binary}</span>}>
       <SettingsField
         label="Catalog"
-        help={<span className={hasDiff ? 'text-ctp-warning' : undefined}>{catalogHelp}</span>}
+        help={<span className={hasDiff ? 'text-ctp-warning' : undefined}>{hasDiff ? joinNames(counts) : 'No changes'} since you last looked.</span>}
       >
         {wrapper.refreshCommandId && (
           <Button
@@ -397,11 +359,6 @@ const MCP_STATE_WORDS = {
   changed: { label: 'Changed', cls: 'text-ctp-warning' },
   removed: { label: 'Removed from the catalog', cls: 'text-ctp-error' },
 } as const;
-
-/** The parts that say something, joined. */
-function joinCounts(parts: string[]): string {
-  return joinNames(parts.filter(Boolean));
-}
 
 function RefreshIcon() {
   return (
