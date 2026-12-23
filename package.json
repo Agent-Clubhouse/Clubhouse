@@ -114,7 +114,7 @@
     "adm-zip": "^0.6.1",
     "bonjour-service": "^1.4.4",
     "clubhouse-file-save-native": "file:native/large-file-save",
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.0",
     "electron-squirrel-startup": "^1.0.1",
     "elkjs": "^0.12.2",
     "highlight.js": "^11.12.0",
@@ -148,19 +148,25 @@
     "webpack-dev-server": "^5.2.1",
     "selfsigned": "^2.4.1",
     "@inquirer/prompts": "^7.10.1",
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.0",
     "tinyglobby": {
       "picomatch": "^4.0.4"
     },
     "@electron/rebuild": {
-      "tar": "7.5.22"
+      "tar": "8.0.2"
     },
     "@electron/packager": {
       "extract-zip": "npm:@electron-internal/extract-zip@1.0.6"
     },
-    "minimatch@>=7 <11": "11.0.9",
+    "minimatch@>=7 <11": "11.0.10",
     "sockjs": {
-      "uuid": "11.1.1"
+      "uuid": "11.1.1",
+      "websocket-driver": "0.8.3"
+    },
+    "renderkid": {
+      "css-select": "^7.0.0",
+      "htmlparser2": "^12.0.0",
+      "domutils": "^4.1.0"
     }
   }
 }

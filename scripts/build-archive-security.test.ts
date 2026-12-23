@@ -19,8 +19,8 @@ afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: tru
 
 describe('patched Forge tar extraction', () => {
   it('resolves the patched tar for rebuild and node-gyp', () => {
-    expect(rebuildRequire('tar/package.json').version).toBe('7.5.22');
-    expect(gypRequire('tar/package.json').version).toBe('7.5.22');
+    expect(rebuildRequire('tar/package.json').version).toBe('8.0.2');
+    expect(gypRequire('tar/package.json').version).toBe('8.0.2');
   });
 
   it('preserves fresh compiler executable modes through the clang file API', async () => {
