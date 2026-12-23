@@ -24,6 +24,7 @@ import { moveFinishedQuickAgents } from './finished-quick-agents-store';
 import { serialQueue } from '../util/serial-queue';
 import { listenerSet } from '../util/listener-set';
 import { inNamedOrder } from '../../shared/named-order';
+import { pickTruthy } from '../../shared/records';
 
 const CURRENT_VERSION = 1;
 
@@ -92,6 +93,9 @@ async function preserveIcon(project: Project): Promise<string | undefined> {
   }
 }
 
+/** What a project keeps when its folder is added again, and what a merged duplicate can fill in. */
+const KEPT_FIELDS = ['displayName', 'color', 'orchestrator'] as const;
+
 /**
  * Stash user-configured project settings (displayName, color, orchestrator)
  * plus the old project ID to a JSON sidecar so they survive a remove → re-add
@@ -99,21 +103,14 @@ async function preserveIcon(project: Project): Promise<string | undefined> {
  * in external settings files (badge-settings, sound-settings).
  */
 async function preserveSettings(project: Project, icon?: string): Promise<void> {
-  const settings: Record<string, string> = {};
   // Always save the project ID so we can migrate ID-keyed overrides on restore
-  settings._previousId = project.id;
-  settings._icon = icon ?? '';
-  if (project.displayName) settings.displayName = project.displayName;
-  if (project.color) settings.color = project.color;
-  if (project.orchestrator) settings.orchestrator = project.orchestrator;
-
-  const hash = pathHash(project.path);
-  const filePath = path.join(await getBaseDir(), `_preserved_${hash}.json`);
+  const settings: PreservedSettings = { _previousId: project.id, _icon: icon ?? '', ...pickTruthy(project, KEPT_FIELDS) };
+  const filePath = path.join(await getBaseDir(), `_preserved_${pathHash(project.path)}.json`);
   assertRemoteManagementAuthority();
   await fsp.writeFile(filePath, JSON.stringify(settings), 'utf-8');
 }
 
-interface PreservedSettings extends Partial<Pick<Project, 'displayName' | 'color' | 'orchestrator'>> {
+interface PreservedSettings extends Partial<Pick<Project, typeof KEPT_FIELDS[number]>> {
   _previousId?: string;
   _icon?: string;
 }
@@ -123,13 +120,11 @@ interface PreservedSettings extends Partial<Pick<Project, 'displayName' | 'color
  * fields plus their exact preserved-image association. Keep the stash until
  * later removal replaces it; a refused add must not consume earlier settings.
  */
-async function restorePreservedSettings(project: Project): Promise<PreservedSettings> {
-  const hash = pathHash(project.path);
-  const filePath = path.join(await getBaseDir(), `_preserved_${hash}.json`);
+async function restorePreservedSettings(projectPath: string): Promise<PreservedSettings> {
+  const filePath = path.join(await getBaseDir(), `_preserved_${pathHash(projectPath)}.json`);
   try {
     if (!await pathExists(filePath)) return {};
-    const data = JSON.parse(await fsp.readFile(filePath, 'utf-8'));
-    return data;
+    return JSON.parse(await fsp.readFile(filePath, 'utf-8'));
   } catch {
     return {};
   }
@@ -284,9 +279,6 @@ async function findByCanonicalPath(projects: readonly Project[], dirPath: string
   return undefined;
 }
 
-/** Fields a merged duplicate can fill in on the record that's kept, when the kept one has none. */
-const MERGED_FIELDS = ['displayName', 'color', 'orchestrator'] as const;
-
 /**
  * Fold records for the same folder into the first one (#3236). Agents live in
  * the folder, so both records already share them; the kept record takes any
@@ -305,7 +297,7 @@ function mergeDuplicates(projects: Project[]): { projects: Project[]; merged: Me
       continue;
     }
     const kept = { ...out[at] };
-    for (const field of MERGED_FIELDS) {
+    for (const field of KEPT_FIELDS) {
       if (!kept[field] && p[field]) (kept as Record<string, unknown>)[field] = p[field];
     }
     if (!kept.icon && !kept.emoji) {
@@ -1054,11 +1046,9 @@ async function newProject(dirPath: string): Promise<Project> {
   const id = `proj_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const project: Project = { id, name, path: dirPath };
 
-  // Restore preserved settings (displayName, color, orchestrator) from a previous session
-  const restoredSettings = await restorePreservedSettings(project);
-  if (restoredSettings.displayName) project.displayName = restoredSettings.displayName;
-  if (restoredSettings.color) project.color = restoredSettings.color;
-  if (restoredSettings.orchestrator) project.orchestrator = restoredSettings.orchestrator;
+  // Restore preserved settings from a previous session
+  const restoredSettings = await restorePreservedSettings(dirPath);
+  Object.assign(project, pickTruthy(restoredSettings, KEPT_FIELDS));
 
   // Migrate ID-keyed overrides in external settings files (badge, sound)
   if (restoredSettings._previousId) {
