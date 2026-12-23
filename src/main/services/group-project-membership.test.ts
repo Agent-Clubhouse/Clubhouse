@@ -1736,10 +1736,7 @@ describe('members on another computer added under a pairing that has since ended
       isFederationDirection: () => false,
       bindToGroupProject: (gpId, agentId, cause, hooks) => bindToGroupProject(gpId, agentId, cause, hooks),
       isMembershipManaged: (gpId) => isMembershipManaged(gpId),
-      excludeMember: async (gpId, agentId, options) => {
-        if (options?.precondition) await excludeMember(gpId, agentId, { precondition: options.precondition });
-        else await excludeMember(gpId, agentId);
-      },
+      excludeMember: (gpId, agentId, options) => excludeMember(gpId, agentId, options),
       isRemovalUnsaved: async () => false,
       broadcastBindingsChanged: vi.fn(),
       auditChanged: vi.fn(),
