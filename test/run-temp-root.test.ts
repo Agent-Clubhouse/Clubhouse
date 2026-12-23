@@ -8,7 +8,8 @@ describe("the run's temp folder", () => {
   it.skipIf(process.platform === 'win32')('is where tests make theirs, and goes with everything left in it', () => {
     expect(os.tmpdir()).toBe(process.env.CLUBHOUSE_TEST_APP_ROOT);
     // A second run, inside this one.
-    vi.stubEnv('TMPDIR', os.tmpdir());
+    const outer = os.tmpdir();
+    vi.stubEnv('TMPDIR', outer);
     vi.stubEnv('CLUBHOUSE_TEST_APP_ROOT', '');
     try {
       const teardown = setup();
@@ -18,6 +19,7 @@ describe("the run's temp folder", () => {
       expect(path.dirname(forgotten)).toBe(root);
       teardown();
       expect(fs.existsSync(root)).toBe(false);
+      expect(process.env.TMPDIR).toBe(outer);
     } finally {
       vi.unstubAllEnvs();
     }

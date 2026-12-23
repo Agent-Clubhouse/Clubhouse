@@ -13,8 +13,11 @@ import { removeTestTempDirSync } from './temp-dir';
 export default function setup(): () => void {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cht-'));
   process.env.CLUBHOUSE_TEST_APP_ROOT = root;
+  const { TMPDIR } = process.env;
   if (process.platform !== 'win32') process.env.TMPDIR = root;
   return () => {
+    if (TMPDIR === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = TMPDIR;
     try {
       removeTestTempDirSync(root);
     } catch (err) {
