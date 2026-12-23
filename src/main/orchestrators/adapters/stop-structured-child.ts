@@ -1,12 +1,10 @@
 import type { ChildProcess } from 'child_process';
-import { killStructuredChild } from './structured-spawn';
+import { hasExited, killStructuredChild } from './structured-spawn';
 
 /** From asking to forcing: the step the terminal path leaves between SIGTERM and its kill (pty-manager gracefulKill). */
 export const FORCE_KILL_AFTER_MS = 3_000;
 /** How long the pipes of a process that has gone get to drain before they're let go. */
 export const PIPE_DRAIN_MS = 1_000;
-
-const hasExited = (child: ChildProcess): boolean => child.exitCode != null || child.signalCode != null;
 
 /** Remember an event from now on, and wait a bounded time for it. */
 function watch(child: ChildProcess, event: 'exit' | 'close') {
