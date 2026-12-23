@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   GROUP_CREATE_REQUEST_MISSING_MESSAGE,
   type AutoJoinPreview, type GroupProject, type GroupProjectCreateHost, type GroupProjectCreateOptions, type GroupProjectScope, type RemoteCreateOutcome,
@@ -71,14 +71,14 @@ export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: '
   const unknownRef = useRef(unknown);
   unknownRef.current = unknown;
   const remoteDraft = useRef<{ host: string; hostName: string; name: string; options: GroupProjectCreateOptions } | null>(null);
-  const satelliteRef = useRef(satelliteId);
-  satelliteRef.current = satelliteId;
+  /** Counts the computers this form has worked through: an answer from an earlier one is dropped. */
   const targetGen = useRef(0);
   const hostsGen = useRef(0);
   const activeRequestId = useRef(0);
   const network = scope.reach === 'network';
 
-  useEffect(() => {
+  // Before anything else can run, so no answer lands between the switch and the reset.
+  useLayoutEffect(() => {
     targetGen.current++;
     hostsGen.current++;
     activeRequestId.current++;
@@ -98,19 +98,17 @@ export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: '
   }, [satelliteId]);
 
   const loadHosts = useCallback(async () => {
-    const gen = targetGen.current;
-    const sat = satelliteId;
     const request = ++hostsGen.current;
     setHostsError(null);
     try {
-      const result = sat
-        ? await window.clubhouse.annexClient.gpCreateHosts(sat)
+      const result = satelliteId
+        ? await window.clubhouse.annexClient.gpCreateHosts(satelliteId)
         : await window.clubhouse.groupProject.createHosts();
-      if (targetGen.current !== gen || satelliteRef.current !== sat || hostsGen.current !== request) return;
+      if (hostsGen.current !== request) return;
       setHosts(result);
     } catch (err) {
       // telemetry-exempt: shown beside the host choice with Check again
-      if (targetGen.current !== gen || satelliteRef.current !== sat || hostsGen.current !== request) return;
+      if (hostsGen.current !== request) return;
       setHosts(null);
       setHostsError(ipcErrorMessage(err));
     }
@@ -162,17 +160,16 @@ export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: '
     const draft = remoteDraft.current;
     if (!draft || pending.current) return;
     const gen = targetGen.current;
-    const sat = satelliteId;
     const reqId = ++activeRequestId.current;
-    const isStale = () => targetGen.current !== gen || satelliteRef.current !== sat;
+    const isStale = () => targetGen.current !== gen;
     pending.current = true;
     setCreating(true);
     setError(null);
     try {
-      const outcome = sat
+      const outcome = satelliteId
         ? (retryOf !== undefined
-            ? await window.clubhouse.annexClient.gpCreateOnHost(sat, draft.host, draft.name, draft.options, retryOf)
-            : await window.clubhouse.annexClient.gpCreateOnHost(sat, draft.host, draft.name, draft.options))
+            ? await window.clubhouse.annexClient.gpCreateOnHost(satelliteId, draft.host, draft.name, draft.options, retryOf)
+            : await window.clubhouse.annexClient.gpCreateOnHost(satelliteId, draft.host, draft.name, draft.options))
         : await createOnHost(draft.host, draft.name, draft.options, retryOf);
       if (isStale()) return;
       // A failed check while approval waits changes nothing: the request may still be approved there.
@@ -213,7 +210,7 @@ export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: '
         setPollProblem(message);
       } else if (unknownRef.current) {
         setUnknown({ ...unknownRef.current, checkProblem: message });
-      } else if (sat && !refusedBeforeSending(message)) {
+      } else if (satelliteId && !refusedBeforeSending(message)) {
         // The paired desktop may have passed it on, and its request id never got here.
         setUnknown({ requestId: retryOf, hostName: draft.hostName, reason: message });
       } else {
@@ -232,14 +229,9 @@ export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: '
   const waitingId = remote?.status === 'waiting' ? remote.requestId : null;
   useEffect(() => {
     if (!waitingId || !remoteDraft.current) return;
-    const gen = targetGen.current;
-    const sat = satelliteId;
-    const timer = setInterval(() => {
-      if (targetGen.current !== gen || satelliteRef.current !== sat) return;
-      void sendRemote(waitingId);
-    }, APPROVAL_POLL_MS);
+    const timer = setInterval(() => void sendRemote(waitingId), APPROVAL_POLL_MS);
     return () => clearInterval(timer);
-  }, [waitingId, sendRemote, satelliteId]);
+  }, [waitingId, sendRemote]);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -263,9 +255,8 @@ export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: '
       return;
     }
     const gen = targetGen.current;
-    const sat = satelliteId;
     const reqId = ++activeRequestId.current;
-    const isStale = () => targetGen.current !== gen || satelliteRef.current !== sat;
+    const isStale = () => targetGen.current !== gen;
     pending.current = true;
     setCreating(true);
     setError(null);
