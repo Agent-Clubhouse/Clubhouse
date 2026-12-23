@@ -16,9 +16,8 @@ import { rendererLog } from '../../renderer-logger';
 import { PreviewBody } from '../../../features/agents/chat/rich/FileChips';
 import { absoluteViewPath, isFileScopeDenied, isSameRootPath, joinRootPath } from '../../../utils/file-preview';
 import type { CanvasWidgetComponentProps, PluginAPI } from '../../../../shared/plugin-types';
-import type { GitWorktreeEntry, FileNode } from '../../../../shared/types';
-import type { RemoteWorktreeEntry } from '../../../../shared/remote-worktree';
-import { findRemoteWorktree, listRemoteWorktrees, openableWorktrees } from '../canvas/remote-worktrees';
+import type { FileNode } from '../../../../shared/types';
+import { findRemoteWorktree, openableWorktrees } from '../canvas/remote-worktrees';
 import { useEditorSettingsStore } from '../../../../renderer/stores/editorSettingsStore';
 import { CanvasFileTree } from '../canvas/CanvasFileTree';
 import { ReadOnlyMonacoEditor } from '../canvas/ReadOnlyMonacoEditor';
@@ -26,10 +25,11 @@ import { ResizableSidebar } from '../canvas/ResizableSidebar';
 import { useRemoteProject } from '../../../hooks/useRemoteProject';
 import { RemoteComputerBadge } from '../../../features/annex/RemoteComputerBadge';
 import { EmptyState } from '../../../components/EmptyState';
-import { Button } from '../../../components/Button';
 import { Toggle } from '../../../components/Toggle';
 import { Tooltip } from '../../../components/Tooltip';
-import { WidgetPicker, projectRows } from '../canvas/WidgetPicker';
+import { CardToolbarButton } from '../canvas/CardToolbarButton';
+import { useLocalWorktrees, useRemoteWorktrees } from '../canvas/useWorktrees';
+import { ProjectPicker } from '../canvas/WidgetPicker';
 
 /** A card's file as read. `preview` is set only when the path is outside the editable scope. */
 type LoadedCardFile = LoadedContent & { preview?: ChatFilePreview };
@@ -115,7 +115,6 @@ export function FileViewerCanvasWidget({ widgetId, api, metadata, onUpdateMetada
   const [readOnly, setReadOnly] = useState(true);
   const editLabelId = useId();
   const [previewMode, setPreviewMode] = useState<'preview' | 'source'>('preview');
-  const [worktrees, setWorktrees] = useState<GitWorktreeEntry[]>([]);
 
   const projectId = (metadata.projectId as string) || (isAppMode ? undefined : api.context.projectId);
   const filePath = metadata.filePath as string | undefined;
@@ -128,17 +127,8 @@ export function FileViewerCanvasWidget({ widgetId, api, metadata, onUpdateMetada
   );
 
   // A remote project's worktrees come from its host; null until it has answered for this project.
-  const [remoteList, setRemoteList] = useState<{ projectId: string; entries: RemoteWorktreeEntry[] } | null>(null);
-  useEffect(() => {
-    if (!projectId || !remote.satelliteId || !remote.originalProjectId) return;
-    let cancelled = false;
-    listRemoteWorktrees(remote.satelliteId, remote.originalProjectId)
-      // telemetry-exempt: an offline or older host offers no worktree choice; the project root still opens.
-      .catch((): RemoteWorktreeEntry[] => [])
-      .then((entries) => { if (!cancelled) setRemoteList({ projectId, entries }); });
-    return () => { cancelled = true; };
-  }, [projectId, remote.satelliteId, remote.originalProjectId]);
-  const remoteWorktrees = remoteList && remoteList.projectId === projectId ? remoteList.entries : null;
+  const remoteWorktrees = useRemoteWorktrees(remote.satelliteId, remote.originalProjectId);
+  const worktrees = useLocalWorktrees(remote.isRemote ? null : activeProject?.path);
 
   // A host folder other than its project's, as chosen here or on the host's own card.
   const remoteRoot = remote.isRemote && metadata.rootPath && metadata.rootPath !== activeProject?.path ? metadata.rootPath as string : undefined;
@@ -154,7 +144,7 @@ export function FileViewerCanvasWidget({ widgetId, api, metadata, onUpdateMetada
   // Root path: worktree path from metadata, falling back to project path
   const rootPath = (metadata.rootPath as string) || activeProject?.path || '';
   const worktreeChoices = useMemo(() => {
-    if (!remote.isRemote) return worktrees.map((wt) => ({ value: wt.path, label: wt.isBare ? '/ (main)' : wt.label, branch: wt.branch }));
+    if (!remote.isRemote) return (worktrees ?? []).map((wt) => ({ value: wt.path, label: wt.isBare ? '/ (main)' : wt.label, branch: wt.branch }));
     const root = remoteWorktrees?.find((wt) => wt.path === activeProject?.path);
     return [
       { value: activeProject?.path ?? '', label: '/ (main)', branch: root?.branch ?? '' },
@@ -163,17 +153,6 @@ export function FileViewerCanvasWidget({ widgetId, api, metadata, onUpdateMetada
     ];
   }, [remote.isRemote, worktrees, remoteWorktrees, activeProject?.path]);
   const hasMultipleWorktrees = worktreeChoices.length > 1;
-
-  // Fetch this computer's git worktrees when a local project is selected
-  useEffect(() => {
-    if (!activeProject?.path || remote.isRemote) {
-      setWorktrees([]);
-      return;
-    }
-    window.clubhouse.git.listWorktrees(activeProject.path)
-      .then((wts: GitWorktreeEntry[]) => setWorktrees(wts))
-      .catch(() => setWorktrees([]));
-  }, [activeProject?.path, remote.isRemote]);
 
   useEffect(() => {
     const sub = api.settings.onChange((key: string) => {
@@ -404,13 +383,7 @@ export function FileViewerCanvasWidget({ widgetId, api, metadata, onUpdateMetada
 
   // No project selected — show project picker
   if (!projectId) {
-    return (
-      <WidgetPicker
-        searchPlaceholder="Find a project"
-        emptyText="No projects open"
-        sections={[{ id: 'projects', rows: projectRows(projects, handleSelectProject) }]}
-      />
-    );
+    return <ProjectPicker projects={projects} onSelect={handleSelectProject} />;
   }
 
   const cardView = (): FileView => {
@@ -451,9 +424,7 @@ export function FileViewerCanvasWidget({ widgetId, api, metadata, onUpdateMetada
       {/* Header bar */}
       <div className="h-[30px] flex items-center gap-1 pl-1 pr-1.5 border-b border-surface-0 flex-shrink-0 min-w-0">
         {isAppMode && (
-          <Tooltip content="Back to projects">
-            <Button kind="quiet" aria-label="Back to projects" icon={<ToolbarIcon d="M15 6l-6 6 6 6" />} onClick={handleBackToProjects} />
-          </Tooltip>
+          <CardToolbarButton label="Back to projects" d="M15 6l-6 6 6 6" onClick={handleBackToProjects} />
         )}
         <span className={`truncate text-[13px] font-medium text-ctp-text flex-shrink-0 max-w-[40%] ${isAppMode ? '' : 'pl-1.5'}`}>
           {activeProject?.name || 'Project'}
@@ -482,12 +453,8 @@ export function FileViewerCanvasWidget({ widgetId, api, metadata, onUpdateMetada
         <span className="flex-1" />
         {fullFilePath && !remote.isRemote && !currentFile?.preview && (
           <>
-            <Tooltip content="Reveal in Finder">
-              <Button kind="quiet" aria-label="Reveal in Finder" icon={<ToolbarIcon d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />} onClick={handleShowInFolder} />
-            </Tooltip>
-            <Tooltip content={`Open in ${editorName}`}>
-              <Button kind="quiet" aria-label={`Open in ${editorName}`} icon={<ToolbarIcon d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6M15 3h6v6M10 14L21 3" />} onClick={handleOpenInEditor} />
-            </Tooltip>
+            <CardToolbarButton label="Reveal in Finder" d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" onClick={handleShowInFolder} />
+            <CardToolbarButton label={`Open in ${editorName}`} d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6M15 3h6v6M10 14L21 3" onClick={handleOpenInEditor} />
           </>
         )}
         {filePath && fileContent !== null && hasSourceToggle(currentFile!.fileType) && (
@@ -547,14 +514,5 @@ export function FileViewerCanvasWidget({ widgetId, api, metadata, onUpdateMetada
         </div>
       </div>
     </div>
-  );
-}
-
-/** A 14px stroke icon for the header buttons. */
-function ToolbarIcon({ d }: { d: string }) {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d={d} />
-    </svg>
   );
 }

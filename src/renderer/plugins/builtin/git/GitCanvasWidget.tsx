@@ -1,18 +1,15 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { GitDiffPane, useWorkingTreeDiff } from './GitDiffPane';
 import type { CanvasWidgetComponentProps } from '../../../../shared/plugin-types';
-import type { GitInfo, GitWorktreeEntry } from '../../../../shared/types';
-import type { RemoteWorktreeEntry } from '../../../../shared/remote-worktree';
+import type { GitInfo } from '../../../../shared/types';
 import { createGitTarget, refreshGitStatus, subscribeGitStatus } from './git-status-poll';
-import { statusInfo } from './status-info';
 import { GitStatusPane, partitionGitStatus, useGitSelectionPersistence } from './GitStatusPane';
 import { isRemoteProjectId, parseNamespacedId } from '../../../stores/remoteProjectStore';
-import { listRemoteWorktrees, selectableWorktrees } from '../canvas/remote-worktrees';
+import { selectableWorktrees } from '../canvas/remote-worktrees';
 import { Spinner } from '../../../components/Spinner';
 import { GitStatusReadError } from './GitStatusReadError';
-import { WidgetPicker, projectRows } from '../canvas/WidgetPicker';
-
-export { statusInfo };
+import { useLocalWorktrees, useRemoteWorktrees } from '../canvas/useWorktrees';
+import { ProjectPicker } from '../canvas/WidgetPicker';
 
 const diffLoadingView = (
   <div className="flex items-center justify-center h-full text-ctp-subtext0 text-xs">
@@ -42,39 +39,21 @@ export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMe
 
   const effectivePath = worktreePath || activeProject?.path;
   const [gitInfo, setGitInfo] = useState<GitInfo | null>(null);
-  const [localWorktrees, setLocalWorktrees] = useState<GitWorktreeEntry[]>([]);
-  const [remoteWorktrees, setRemoteWorktrees] = useState<RemoteWorktreeEntry[]>([]);
+  const localWorktrees = useLocalWorktrees(isRemote ? null : activeProject?.path);
+  const remoteWorktrees = useRemoteWorktrees(remoteParts?.satelliteId, remoteParts?.agentId);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
 
-  useEffect(() => {
-    let active = true;
-    if (isRemote) {
-      setLocalWorktrees([]);
-      if (!remoteParts?.satelliteId || !remoteParts.agentId) { setRemoteWorktrees([]); return; }
-      listRemoteWorktrees(remoteParts.satelliteId, remoteParts.agentId)
-        .then((entries) => { if (active) setRemoteWorktrees(entries); })
-        .catch(() => { if (active) setRemoteWorktrees([]); });
-      return () => { active = false; };
-    }
-    setRemoteWorktrees([]);
-    if (!activeProject?.path || !window.clubhouse?.git?.listWorktrees) { setLocalWorktrees([]); return; }
-    window.clubhouse.git.listWorktrees(activeProject.path)
-      .then((entries: GitWorktreeEntry[]) => { if (active) setLocalWorktrees(entries); })
-      .catch(() => { if (active) setLocalWorktrees([]); });
-    return () => { active = false; };
-  }, [isRemote, remoteParts, activeProject?.path]);
-
   const worktreeChoices = useMemo(() => {
     if (isRemote) {
-      return selectableWorktrees(remoteWorktrees).map((wt) => ({
+      return selectableWorktrees(remoteWorktrees ?? []).map((wt) => ({
         value: wt.worktreeId,
         label: wt.isMain ? '/ (main)' : wt.label,
         branch: wt.branch,
         title: wt.displayPath || wt.path,
       }));
     }
-    return localWorktrees.map((wt) => ({
+    return (localWorktrees ?? []).map((wt) => ({
       value: wt.path,
       label: wt.isBare ? '/ (main)' : wt.label,
       branch: wt.branch,
@@ -132,13 +111,7 @@ export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMe
 
   // Step 1: Project picker
   if (!projectId) {
-    return (
-      <WidgetPicker
-        searchPlaceholder="Find a project"
-        emptyText="No projects open"
-        sections={[{ id: 'projects', rows: projectRows(projects, handleSelectProject, { testIdPrefix: 'project-picker-' }) }]}
-      />
-    );
+    return <ProjectPicker projects={projects} onSelect={handleSelectProject} testIdPrefix="project-picker-" />;
   }
 
   if (!gitInfo) {
