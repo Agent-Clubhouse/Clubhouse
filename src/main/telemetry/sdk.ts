@@ -13,6 +13,7 @@ import {
   diag,
   ROOT_CONTEXT,
   TraceFlags,
+  type Context,
   type SpanContext,
   DiagLogLevel,
   SpanKind,
@@ -489,13 +490,28 @@ export function startSdk(opts: SdkOptions): TelemetryRuntime {
     });
   }
 
+  /** Start a span for work that already happened, at the time it began. */
+  function startReplay(s: ReplaySpan, kind: SpanKind, parent: Context): Span {
+    return tracer.startSpan(s.name, { kind, startTime: s.startMs, attributes: { ...toAttributes(s.attrs), ...userAttrs } }, parent);
+  }
+
+  function endReplay(span: Span, s: ReplaySpan): void {
+    const attrs = [ATTR.outcome(s.outcome)];
+    if (s.errorType) attrs.push(ATTR.errorType(s.errorType));
+    span.setAttributes(toAttributes(attrs));
+    if (s.outcome === 'error') span.setStatus({ code: SpanStatusCode.ERROR });
+    span.end(s.endMs);
+  }
+
+  const kindOf = (name: SpanName): SpanKind => (SPANS[name].root ? SpanKind.SERVER : SpanKind.INTERNAL);
+
   let shutDown = false;
 
   return {
     level,
 
     flow(name, flowOpts, fn, extras) {
-      return runSpan(name, SPANS[name].root ? SpanKind.SERVER : SpanKind.INTERNAL, flowOpts, fn, extras);
+      return runSpan(name, kindOf(name), flowOpts, fn, extras);
     },
 
     step(name, fn, stepOpts = {}) {
@@ -541,45 +557,20 @@ export function startSdk(opts: SdkOptions): TelemetryRuntime {
 
     replaySpan(s: ReplaySpan) {
       if (!levelAllows(spanLevel, SPANS[s.name].level)) return;
-      const span = tracer.startSpan(s.name, {
-        kind: SPANS[s.name].root ? SpanKind.SERVER : SpanKind.INTERNAL,
-        startTime: s.startMs,
-        attributes: { ...toAttributes(s.attrs), ...userAttrs },
-      }, s.traceparent && parseTraceparent(s.traceparent)
-        ? trace.setSpanContext(ROOT_CONTEXT, sampledRemote(parseTraceparent(s.traceparent)!)) : parentFor(s.name));
-      const attrs = [ATTR.outcome(s.outcome)];
-      if (s.errorType) attrs.push(ATTR.errorType(s.errorType));
-      span.setAttributes(toAttributes(attrs));
-      if (s.outcome === 'error') span.setStatus({ code: SpanStatusCode.ERROR });
-      span.end(s.endMs);
+      const remote = s.traceparent ? parseTraceparent(s.traceparent) : undefined;
+      const parent = remote ? trace.setSpanContext(ROOT_CONTEXT, sampledRemote(remote)) : parentFor(s.name);
+      endReplay(startReplay(s, kindOf(s.name), parent), s);
     },
 
     replayTree({ root, children }) {
       if (!levelAllows(spanLevel, SPANS[root.name].level)) return;
-      const rootSpan = tracer.startSpan(root.name, {
-        kind: SPANS[root.name].root ? SpanKind.SERVER : SpanKind.INTERNAL,
-        startTime: root.startMs,
-        attributes: { ...toAttributes(root.attrs), ...userAttrs },
-      }, parentFor(root.name));
+      const rootSpan = startReplay(root, kindOf(root.name), parentFor(root.name));
       const parentCtx = trace.setSpan(ROOT_CONTEXT, rootSpan);
       for (const c of children) {
         if (!levelAllows(spanLevel, SPANS[c.name].level)) continue;
-        const child = tracer.startSpan(c.name, {
-          kind: SpanKind.INTERNAL,
-          startTime: c.startMs,
-          attributes: { ...toAttributes(c.attrs), ...userAttrs },
-        }, parentCtx);
-        const cAttrs = [ATTR.outcome(c.outcome)];
-        if (c.errorType) cAttrs.push(ATTR.errorType(c.errorType));
-        child.setAttributes(toAttributes(cAttrs));
-        if (c.outcome === 'error') child.setStatus({ code: SpanStatusCode.ERROR });
-        child.end(c.endMs);
+        endReplay(startReplay(c, SpanKind.INTERNAL, parentCtx), c);
       }
-      const rAttrs = [ATTR.outcome(root.outcome)];
-      if (root.errorType) rAttrs.push(ATTR.errorType(root.errorType));
-      rootSpan.setAttributes(toAttributes(rAttrs));
-      if (root.outcome === 'error') rootSpan.setStatus({ code: SpanStatusCode.ERROR });
-      rootSpan.end(root.endMs);
+      endReplay(rootSpan, root);
     },
 
     traceparent() {
