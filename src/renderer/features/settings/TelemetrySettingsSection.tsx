@@ -156,8 +156,6 @@ export function TelemetrySettingsSection() {
   const [headers, setHeaders] = useState<Array<OtlpHeaderInput & { stored?: string }>>([]);
   const [sampleRate, setSampleRate] = useState('1');
 
-  /** Status updates never overwrite fields the user is still editing. */
-  const applyStatus = useCallback((s: TelemetryStatus) => setStatus(s), []);
   const syncOtlpForm = useCallback((s: TelemetryStatus) => {
     setEndpoint(s.otlp?.endpoint ?? '');
     setHeaders((s.otlp?.headers ?? []).map((h) => ({ name: h.name, stored: h.last4 })));
@@ -177,7 +175,6 @@ export function TelemetrySettingsSection() {
   }, [syncOtlpForm]);
 
   const handleResult = useCallback(async (
-    panel: string,
     target: string,
     run: (ack: TelemetryAcknowledgements) => Promise<TelemetryEnableResult>,
     ack: TelemetryAcknowledgements = {},
@@ -185,7 +182,8 @@ export function TelemetrySettingsSection() {
   ): Promise<boolean> => {
     setError(null);
     const result = await run(ack);
-    if (result.status) applyStatus(result.status);
+    // Fields the user is still editing stay as typed.
+    if (result.status) setStatus(result.status);
     if (result.ok) {
       onSuccess?.(result.status);
       return true;
@@ -194,9 +192,9 @@ export function TelemetrySettingsSection() {
       setConfirm({ needs: result.needs, host: result.host, hosts: result.hosts, followHost: result.followHost, target, retry: run, onSuccess });
       return false;
     }
-    setError({ panel, message: 'message' in result ? result.message : 'Something went wrong.' });
+    setError({ panel: target, message: 'message' in result ? result.message : 'Something went wrong.' });
     return false;
-  }, [applyStatus]);
+  }, []);
 
   if (!status) return null;
 
@@ -211,17 +209,17 @@ export function TelemetrySettingsSection() {
     if (!confirm) return;
     const pending = confirm;
     setConfirm(null);
-    await handleResult(pending.target, pending.target, pending.retry, ack, pending.onSuccess);
+    await handleResult(pending.target, pending.retry, ack, pending.onSuccess);
   };
 
   // onSuccess also runs after a confirmed retry (e.g. weak storage), so the
   // typed secret never lingers in the input.
-  const saveCs = () => handleResult('azure', 'azure', (ack) => api().saveAzure(connectionString, ack), {}, () => {
+  const saveCs = () => handleResult('azure', (ack) => api().saveAzure(connectionString, ack), {}, () => {
     setConnectionString('');
     setReplacingCs(false);
   });
 
-  const saveOtlp = () => handleResult('otlp', 'otlp', (ack) =>
+  const saveOtlp = () => handleResult('otlp', (ack) =>
     api().saveOtlp({ endpoint, headers: headers.map(({ name, value }) => ({ name, value: value || undefined })) }, ack), {}, syncOtlpForm);
 
   const runTest = async (panel: string) => {
@@ -252,7 +250,7 @@ export function TelemetrySettingsSection() {
       {status.exportPaused && (
         <TelemetryPausedNotice
           fileCopy={status.pausedFileCopy}
-          onResume={() => void handleResult('paused', 'paused', () => api().resume())}
+          onResume={() => void handleResult('paused', () => api().resume())}
           error={error?.panel === 'paused' ? error.message : undefined}
         />
       )}
@@ -282,7 +280,7 @@ export function TelemetrySettingsSection() {
           aria-label="Send telemetry to Application Insights"
           checked={azureOn}
           disabled={!status.azure.configured && !azureOn}
-          onChange={(v) => void handleResult('azure', 'azure', (ack) => api().setEnabled('azure', v, ack))}
+          onChange={(v) => void handleResult('azure', (ack) => api().setEnabled('azure', v, ack))}
         />
         <div>
           <label className="block text-xs text-ctp-overlay1 mb-1" htmlFor="telemetry-cs">Connection string</label>
@@ -292,7 +290,7 @@ export function TelemetrySettingsSection() {
                 IKey …{status.azure.ikeyLast4} · {status.azure.host}
               </span>
               <button type="button" className={linkClass} onClick={() => setReplacingCs(true)}>Replace</button>
-              <button type="button" className={linkClass} onClick={() => void handleResult('azure', 'azure', () => api().clearAzure())}>Clear</button>
+              <button type="button" className={linkClass} onClick={() => void handleResult('azure', () => api().clearAzure())}>Clear</button>
             </div>
           ) : (
             <div className="flex gap-2">
@@ -315,7 +313,7 @@ export function TelemetrySettingsSection() {
         {azure && (
           <DestinationControls
             dest={azure}
-            onFilter={(level, preset) => void handleResult('azure', 'azure', () => api().setFilter('azure', level, preset))}
+            onFilter={(level, preset) => void handleResult('azure', () => api().setFilter('azure', level, preset))}
           />
         )}
         <div className="flex items-center gap-3">
@@ -352,7 +350,7 @@ export function TelemetrySettingsSection() {
           aria-label="Send telemetry to OTLP"
           checked={otlpOn}
           disabled={!status.otlp.configured && !otlpOn}
-          onChange={(v) => void handleResult('otlp', 'otlp', (ack) => api().setEnabled('otlp', v, ack))}
+          onChange={(v) => void handleResult('otlp', (ack) => api().setEnabled('otlp', v, ack))}
         />
         <div>
           <label className="block text-xs text-ctp-overlay1 mb-1" htmlFor="telemetry-otlp-endpoint">Endpoint</label>
@@ -398,7 +396,7 @@ export function TelemetrySettingsSection() {
         <div className="flex items-center gap-3 flex-wrap">
           <Button kind="ghost" disabled={!endpoint.trim()} onClick={() => void saveOtlp()}>Save</Button>
           {status.otlp.configured && (
-            <Button kind="ghost" onClick={() => void handleResult('otlp', 'otlp', () => api().clearOtlp(), {}, syncOtlpForm)}>Clear</Button>
+            <Button kind="ghost" onClick={() => void handleResult('otlp', () => api().clearOtlp(), {}, syncOtlpForm)}>Clear</Button>
           )}
         </div>
         {errorLine('otlp')}
@@ -410,7 +408,7 @@ export function TelemetrySettingsSection() {
                 type="radio"
                 name="telemetry-temporality"
                 checked={status.otlp.temporality === t}
-                onChange={() => void handleResult('otlp', 'otlp', () => api().setAdvanced({ otlpTemporality: t }))}
+                onChange={() => void handleResult('otlp', () => api().setAdvanced({ otlpTemporality: t }))}
               />
               {t === 'cumulative' ? 'Cumulative' : 'Delta'}
             </label>
@@ -419,7 +417,7 @@ export function TelemetrySettingsSection() {
         {otlp && (
           <DestinationControls
             dest={otlp}
-            onFilter={(level, preset) => void handleResult('otlp', 'otlp', () => api().setFilter('otlp', level, preset))}
+            onFilter={(level, preset) => void handleResult('otlp', () => api().setFilter('otlp', level, preset))}
           />
         )}
         <div className="flex items-center gap-3">
@@ -454,7 +452,7 @@ export function TelemetrySettingsSection() {
             />
             <Button
               kind="ghost"
-              onClick={() => void handleResult('general', 'general', () => api().setAdvanced({ sampleRate: Number(sampleRate) }), {}, (s) => setSampleRate(String(s.sampleRate)))}
+              onClick={() => void handleResult('general', () => api().setAdvanced({ sampleRate: Number(sampleRate) }), {}, (s) => setSampleRate(String(s.sampleRate)))}
             >
               Apply
             </Button>
@@ -505,7 +503,7 @@ export function TelemetrySettingsSection() {
         onCancel={() => setConfirmReset(false)}
         onConfirm={() => {
           setConfirmReset(false);
-          void handleResult('general', 'general', () => api().resetId());
+          void handleResult('general', () => api().resetId());
         }}
       />
       <ConfirmDestructiveAction
@@ -516,7 +514,7 @@ export function TelemetrySettingsSection() {
         onCancel={() => setConfirmClearQueue(false)}
         onConfirm={() => {
           setConfirmClearQueue(false);
-          void handleResult('general', 'general', () => api().clearOffline());
+          void handleResult('general', () => api().clearOffline());
         }}
       />
       <ConfirmDestructiveAction
@@ -527,7 +525,7 @@ export function TelemetrySettingsSection() {
         onCancel={() => setConfirmDelete(false)}
         onConfirm={() => {
           setConfirmDelete(false);
-          void handleResult('general', 'general', () => api().deleteLocalData());
+          void handleResult('general', () => api().deleteLocalData());
         }}
       />
     </div>
