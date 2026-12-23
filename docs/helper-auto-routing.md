@@ -264,7 +264,7 @@ Stage 2 lists only `explicit` and `preset`, its three reasons and its fallbacks.
 
 ### Decision, outcome and usage records (#2747)
 
-Eight events, all `localOnly`: they go to the local recording (`~/.clubhouse/logs/telemetry-*.jsonl`) at the default level and are never handed to an export destination, whatever its level or preset. Exporting any of it later is a separate decision. `clubhouse.helper.routed` stays the one exportable summary. Nothing here reads a prompt, task text, path, account name or credential, changes routing, probes a provider or spends tokens.
+Seven events, all `localOnly`: they go to the local recording (`~/.clubhouse/logs/telemetry-*.jsonl`) at the default level and are never handed to an export destination, whatever its level or preset. Exporting any of it later is a separate decision. `clubhouse.helper.routed` stays the one exportable summary. Nothing here reads a prompt, task text, path, account name or credential, changes routing, probes a provider or spends tokens.
 
 | Event | Written when | Carries |
 | --- | --- | --- |
