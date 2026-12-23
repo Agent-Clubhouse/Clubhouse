@@ -8,6 +8,7 @@ import { markImportsChanged } from './change-signal';
 import { retirementFileWitness } from './retirement-witness';
 import { ACTIVE_PHASES, IMPORT_EFFECTS, ImportError, containsControlCharacters, validateGithubUrl, validateImportBranch, type ImportPlan, type ImportReceipt, type ImportState } from './types';
 import { isRecord, onlyKeys } from '../../../shared/records';
+import { fillBuffer, fillBufferSync } from '../../util/fill-buffer';
 
 export const IMPORT_STATE_MAX_BYTES = 128 * 1024;
 /** In-flight imports and unused previews at once. Finished outcomes are history and don't count (#4523). */
@@ -183,12 +184,7 @@ function checkVersion(expected: fs.BigIntStats, actual: fs.BigIntStats, category
 
 function readBounded(fd: number): Buffer {
   const buffer = Buffer.alloc(IMPORT_STATE_MAX_BYTES + 1);
-  let total = 0;
-  while (total < buffer.length) {
-    const bytes = fs.readSync(fd, buffer, total, buffer.length - total, total);
-    if (!bytes) break;
-    total += bytes;
-  }
+  const total = fillBufferSync(fd, buffer);
   if (total > IMPORT_STATE_MAX_BYTES) throw new ImportError('history_corrupt', 'Import history exceeds its byte limit. Existing state was not replaced.');
   return buffer.subarray(0, total);
 }
@@ -291,12 +287,7 @@ export class ImportStore {
       const opened = await handle.stat({ bigint: true });
       const openDrift = checkVersion(seal.stat, opened, 'read_version', 'open');
       const buffer = Buffer.alloc(IMPORT_STATE_MAX_BYTES + 1);
-      let total = 0;
-      while (total < buffer.length) {
-        const { bytesRead } = await handle.read(buffer, total, buffer.length - total, total);
-        if (!bytesRead) break;
-        total += bytesRead;
-      }
+      const total = await fillBuffer(handle, buffer);
       if (!buffer.subarray(0, total).equals(seal.bytes)) throw historyUnavailable('read_version', 'read_bytes');
       const after = await handle.stat({ bigint: true });
       const atPath = await fsp.lstat(this.file, { bigint: true });

@@ -17,6 +17,7 @@ import { resolveChatDriver } from './chat-drivers';
 import { chatLaunchEnvironment } from './chat-spawn';
 import { binaryIdentity, driverHealthKey, probeDriver, recordDriverSuccess } from './chat-driver-health';
 import { evaluateCliVersion } from './chat-version-policy';
+import { fillBufferSync } from '../../util/fill-buffer';
 
 const hash = (value: unknown): string => createHash('sha256').update(JSON.stringify(value) ?? 'undefined').digest('hex');
 export const MAX_HANDSHAKE_INPUT_BYTES = 4 * 1024 * 1024;
@@ -36,12 +37,7 @@ function fileWitness(file: string): string {
     if (!before.isFile() || before.size > BigInt(MAX_HANDSHAKE_INPUT_BYTES)) throw new RetryContextError('Launch settings are not regular files or exceed the inspection limit.');
     // A bounded read also detects growth after fstat without reading unbounded bytes.
     const buffer = Buffer.alloc(Number(before.size) + 1);
-    let bytes = 0;
-    while (bytes < buffer.length) {
-      const n = fs.readSync(fd, buffer, bytes, buffer.length - bytes, bytes);
-      if (!n) break;
-      bytes += n;
-    }
+    const bytes = fillBufferSync(fd, buffer);
     const after = fs.fstatSync(fd, { bigint: true });
     if (BigInt(bytes) !== before.size || after.size !== before.size || after.mtimeNs !== before.mtimeNs) throw new RetryContextError('Launch settings changed during inspection.');
     return createHash('sha256').update(buffer.subarray(0, bytes)).digest('hex');

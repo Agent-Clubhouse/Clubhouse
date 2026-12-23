@@ -22,6 +22,7 @@ const LOG_NS = 'core:agent-settings';
 import { UnsupportedPermissionRulesError } from './permission-rules-error';
 import { skillsFolderOf } from '../../shared/skills-folder';
 import { isRecord } from '../../shared/records';
+import { fillBuffer } from '../util/fill-buffer';
 export { UnsupportedPermissionRulesError } from './permission-rules-error';
 
 /** Check whether an error is a filesystem "file not found" (ENOENT). */
@@ -1028,12 +1029,7 @@ async function readProjectSettingsMetadata(projectPath: string): Promise<Project
     const before = await handle.stat({ bigint: true });
     if (!before.isFile() || before.size > BigInt(PROJECT_SETTINGS_METADATA_MAX_BYTES)) return uncertain;
     const buffer = Buffer.alloc(PROJECT_SETTINGS_METADATA_MAX_BYTES + 1);
-    let length = 0;
-    while (length < buffer.length) {
-      const { bytesRead } = await handle.read(buffer, length, buffer.length - length, length);
-      if (!bytesRead) break;
-      length += bytesRead;
-    }
+    const length = await fillBuffer(handle, buffer);
     if (length > PROJECT_SETTINGS_METADATA_MAX_BYTES) return uncertain;
     const after = await handle.stat({ bigint: true }), current = await fsp.stat(file, { bigint: true });
     if (!sameExactFileIdentity(before, after) || before.size !== after.size || before.mtimeNs !== after.mtimeNs

@@ -9,6 +9,7 @@ import { CHAT_ATTACHMENTS_MAX, CHAT_FILE_MAX_BYTES, CHAT_FILE_PREVIEW_TEXT_MAX_B
   SENT_FILE_PREVIEW_MAX_BYTES, SENT_FILE_REFERENCE_MAX, SENT_FILE_TTL_MS, isChatFileAttachment, isSentFileRef, mediaDimensions, sentFileName } from '../../../shared/chat';
 import { chatFileKind } from './chat-files';
 import { isNetworkOrDevicePath, resolveLocalPath } from './chat-media';
+import { fillBuffer } from '../../util/fill-buffer';
 
 interface RecordFile {
   version: 1; agentId: string; sessionId: string; real: string; digest: string;
@@ -48,12 +49,7 @@ async function readVersion(real: string) {
     const st = await handle.stat();
     if (!st.isFile() || st.size > CHAT_FILE_MAX_BYTES) throw new SentFileReadError('unsupported');
     const bytes = Buffer.alloc(st.size);
-    let offset = 0;
-    while (offset < bytes.length) {
-      const read = await handle.read(bytes, offset, bytes.length - offset, offset);
-      if (!read.bytesRead) break;
-      offset += read.bytesRead;
-    }
+    const offset = await fillBuffer(handle, bytes);
     if (offset !== st.size || identity(await handle.stat()) !== identity(st)) throw new SentFileReadError('changed');
     return { bytes, identity: identity(st), digest: hash(bytes) };
   } finally { await handle.close(); }

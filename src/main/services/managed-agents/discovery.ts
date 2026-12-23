@@ -17,6 +17,7 @@ import { adoptNativeMcpServer, MAX_SKILL_BUNDLE_BYTES, MAX_SKILL_FILE_BYTES, MAX
 import { envAsNames } from './agents';
 import { ManagedError } from './service';
 import { isRecord } from '../../../shared/records';
+import { fillBuffer } from '../../util/fill-buffer';
 
 const MAX_MCP_BYTES = 1024 * 1024;
 const MAX_ENTRIES = 1000;
@@ -87,12 +88,7 @@ export async function readFile(root: string, relative: string, limit: number): P
     if (before.nlink !== 1) throw new SourceError('A source member has multiple hard links; the complete import was refused.');
     if (before.size > limit) throw new SourceError('The source exceeds the import size limit.');
     const bytes = Buffer.alloc(Math.min(before.size + 1, limit + 1));
-    let length = 0;
-    while (length < bytes.length) {
-      const read = await file.read(bytes, length, bytes.length - length, length);
-      if (!read.bytesRead) break;
-      length += read.bytesRead;
-    }
+    const length = await fillBuffer(file, bytes);
     const after = await file.stat();
     const live = await fs.lstat(await sourcePath(root, relative));
     if (live.dev !== before.dev || live.ino !== before.ino || !live.isFile() || live.nlink !== 1) throw new SourceError('The source identity changed while it was read. Preview it again.');

@@ -28,6 +28,7 @@ import { readProviderSelectionCatalog, resolveProviderSelectionCatalog } from '.
 import { agentRegistry } from './agent-registry';
 import { sameExactFileIdentity, statTimeMilliseconds, type ExactFileIdentity } from '../util/exact-file-identity';
 import { stringifyWithExactIntegers } from '../util/exact-json';
+import { fillBuffer } from '../util/fill-buffer';
 
 const digest = (v: unknown) => createHash('sha256').update(stringifyWithExactIntegers(v)).digest('hex');
 const refuse = (code: string): never => { throw new MobileControlError(code); };
@@ -212,12 +213,7 @@ async function readFile(file: string): Promise<FileState | null> {
     const st = await handle.stat({ bigint: true });
     if (!st.isFile() || st.size > BigInt(MAX_BYTES)) return refuse('managed_instructions_unreadable');
     const bytes = Buffer.alloc(MAX_BYTES + 1);
-    let used = 0;
-    while (used < bytes.length) {
-      const read = await handle.read(bytes, used, bytes.length - used, used);
-      if (!read.bytesRead) break;
-      used += read.bytesRead;
-    }
+    const used = await fillBuffer(handle, bytes);
     const after = await handle.stat({ bigint: true });
     if (used > MAX_BYTES || after.size !== BigInt(used) || st.size !== after.size || st.mtimeNs !== after.mtimeNs || st.ctimeNs !== after.ctimeNs) return refuse('stale_state');
     const named = await fs.lstat(file, { bigint: true });

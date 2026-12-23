@@ -5,6 +5,7 @@ import * as fsp from 'fs/promises';
 import { randomUUID } from 'crypto';
 import type { InstructionReplacementPrecondition } from './types';
 import { sameExactFileIdentity } from '../util/exact-file-identity';
+import { fillBuffer } from '../util/fill-buffer';
 
 export async function replaceInstructionFileIfUnchanged(filePath: string, expected: string, content: string,
   precondition?: InstructionReplacementPrecondition,
@@ -19,8 +20,7 @@ export async function replaceInstructionFileIfUnchanged(filePath: string, expect
     if (!opened.isFile() || !sameExactFileIdentity(opened, before)) return false;
     if (precondition) {
       const bytes = Buffer.alloc(2 * 1024 * 1024 + 1);
-      let size = 0;
-      while (size < bytes.length) { const read = await file.read(bytes, size, bytes.length - size, size); if (!read.bytesRead) break; size += read.bytesRead; }
+      const size = await fillBuffer(file, bytes);
       if (size > 2 * 1024 * 1024) throw new Error('instructions_too_large');
       current = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, size));
     } else current = await file.readFile('utf-8');
