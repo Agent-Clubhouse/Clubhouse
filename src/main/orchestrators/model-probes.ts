@@ -3,23 +3,21 @@
  * the user's CLI, completes the handshake, reads the model list and kills the
  * process. None sends a prompt, so none costs tokens:
  *
- * - Claude Code: the stream-json control `initialize` reply's `models[]`.
+ * - Claude Code: the `initialize` reply's `models[]`, through the Agent SDK.
  * - Codex: app-server `initialize`, then `model/list`.
  * - Copilot CLI: the SDK's `models.list` on a local `copilot --headless`
  *   server. No session is opened, so nothing is left in Copilot's
  *   session-state. It needs a login; without one the probe fails and the
  *   provider falls back to `--help`.
  *
- * The protocol clients are the chat drivers' own (ClaudeStreamTransport,
+ * The protocol clients are the chat drivers' own (ClaudeSdkTransport,
  * CodexAppServerClient, the Copilot SDK driver's server). The parsers are
  * exported for the recorded fixtures in test/chat-fixtures.
  */
 
-import type { ChildProcess } from 'child_process';
-import { ClaudeStreamTransport } from '../chat/claude/stream-transport';
+import { ClaudeSdkTransport } from '../chat/claude/sdk-transport';
 import { initializedFromWire } from '../chat/claude/normalizer';
-import { spawnClaude } from '../chat/claude/spawn';
-import { killStructuredChild, resolveStructuredSpawn } from './adapters/structured-spawn';
+import { resolveStructuredSpawn } from './adapters/structured-spawn';
 import { CodexAppServerClient } from './adapters/codex-app-server-client';
 import type { Model } from './adapters/codex-protocol';
 import type { ModelInfo } from './types';
@@ -72,22 +70,23 @@ export function parseClaudeInitializeModels(response: Record<string, unknown>): 
   return models.length > 0 ? models : null;
 }
 
+/** The user's `claude` for a probe, which asks what it needs and kills it. */
+export function claudeProbeTransport(ctx: ModelProbeContext): ClaudeSdkTransport {
+  return new ClaudeSdkTransport({
+    binary: ctx.binary,
+    cwd: ctx.cwd,
+    permissionMode: 'default',
+    includePartialMessages: false,
+    env: ctx.env,
+    signal: ctx.signal,
+    log: ctx.log,
+  });
+}
+
 export async function probeClaudeModels(ctx: ModelProbeContext): Promise<ModelInfo[] | null> {
-  let child: ChildProcess | undefined;
-  const transport = new ClaudeStreamTransport(
-    {
-      binary: ctx.binary,
-      cwd: ctx.cwd,
-      permissionMode: 'default',
-      includePartialMessages: false,
-      env: ctx.env,
-      signal: ctx.signal,
-      log: ctx.log,
-    },
-    (opts) => (child = spawnClaude(opts)),
-  );
+  const transport = claudeProbeTransport(ctx);
   try {
-    // Spawns `claude -p` in stream-json mode and completes `initialize`; no user message is written.
+    // Completes `initialize`; no user message is written.
     await transport.start();
     for await (const event of transport.events) {
       if (event.kind === 'initialized') return parseClaudeInitializeModels(event.raw);
@@ -95,7 +94,7 @@ export async function probeClaudeModels(ctx: ModelProbeContext): Promise<ModelIn
     }
     return null;
   } finally {
-    if (child) await killStructuredChild(child);
+    await transport.kill();
   }
 }
 

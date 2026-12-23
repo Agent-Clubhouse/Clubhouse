@@ -262,10 +262,10 @@ describe('chat driver preference from the launch plan (#5462)', () => {
   it("looks up the project's CLI and its driver for an agent with none saved", async () => {
     Object.assign(state, {
       config: {}, projectOrchestrator: 'codex-cli', drivers: new Set(['codex-cli']), lookups: [],
-      providerRuntime: { 'claude-code': { mode: 'terminal', driver: 'claude_stream_json' }, 'codex-cli': { mode: 'chat', driver: 'codex_app_server' } },
+      providerRuntime: { 'claude-code': { mode: 'terminal', driver: 'claude_agent_sdk' }, 'codex-cli': { mode: 'chat', driver: 'codex_app_server' } },
     });
     expect((await getAgentRuntimeInfo('a1', undefined, waking)).chat).toBe(true);
-    expect(state.lookups).toEqual([['claude-code', 'claude_stream_json'], ['codex-cli', 'codex_app_server']]);
+    expect(state.lookups).toEqual([['claude-code', 'claude_agent_sdk'], ['codex-cli', 'codex_app_server']]);
   });
 });
 

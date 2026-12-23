@@ -9,7 +9,6 @@ import type { ClaudeChatEvent, ClaudeChatEventBody } from '../events';
 import type { ClaudeTransport, ClaudeUserInput } from '../transport';
 
 export class ScriptedClaudeTransport implements ClaudeTransport {
-  readonly kind = 'sdk' as const;
   readonly sent: ClaudeUserInput[] = [];
   readonly sessionId = 'claude-session-1';
   private readonly queue = new AsyncQueue<ClaudeChatEvent>();

@@ -163,8 +163,7 @@ describe.skipIf(!enabled)('Dispatcher flow (real CLI, fake model)', () => {
   }
 
   const drivers: Array<{ driver: () => ChatDriver; provider: OrchestratorId; bin: string; env: (home: string) => Record<string, string> }> = [
-    { driver: () => new ClaudeChatDriver('claude_agent_sdk'), provider: 'claude-code', bin: 'claude', env: claudeEnv },
-    { driver: () => new ClaudeChatDriver('claude_stream_json'), provider: 'claude-code', bin: 'claude', env: claudeEnv },
+    { driver: () => new ClaudeChatDriver(), provider: 'claude-code', bin: 'claude', env: claudeEnv },
     { driver: () => new CodexChatDriver(), provider: 'codex-cli', bin: 'codex', env: codexEnv },
     { driver: () => new CopilotSdkChatDriver(), provider: 'copilot-cli', bin: 'copilot', env: copilotEnv },
   ];

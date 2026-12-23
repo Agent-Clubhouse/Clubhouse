@@ -6,7 +6,7 @@
 import { createSettingsStore, type SettingsCommitPrecondition } from './settings-store';
 import * as experimentalSettings from './experimental-settings';
 import { readDisplaySettings, ownDisplayValue, displayInput, agentDisplayInput, type DisplayValue } from './display-settings';
-import { CHAT_DRIVER_IDS } from '../../shared/chat';
+import { CHAT_DRIVER_IDS, savedChatDriver } from '../../shared/chat';
 import { providerDescriptor } from '../../shared/providers/descriptors';
 import type { AgentRuntimeMode, ChatDriverId, ChatRuntimeSettings } from '../../shared/chat';
 
@@ -96,5 +96,6 @@ export function readRuntimeModeForDisplay(provider: string, agentOverride?: unkn
   // Retired Copilot driver keys remain ignored exactly as in the launch resolver.
   const driver = providerDescriptor(provider)?.fixedChatDriver ?? configuredDriver;
   if (driver !== undefined && (typeof driver !== 'string' || !CHAT_DRIVER_IDS.includes(driver as ChatDriverId))) return { state: 'unavailable', inputs };
-  return { state: 'ok', value: { mode, ...(driver ? { driver: driver as ChatDriverId } : {}) }, inputs };
+  const current = savedChatDriver(driver as ChatDriverId | undefined);
+  return { state: 'ok', value: { mode, ...(current ? { driver: current } : {}) }, inputs };
 }

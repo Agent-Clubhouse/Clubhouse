@@ -42,7 +42,7 @@ describe('resolveRuntimeModePure', () => {
   const preferences: ChatRuntimeSettings[] = [
     {},
     ...PROVIDERS.map((id): ChatRuntimeSettings => ({ [id]: { mode: 'terminal' } })),
-    ...PROVIDERS.map((id): ChatRuntimeSettings => ({ [id]: { mode: 'chat', driver: 'claude_stream_json' } })),
+    ...PROVIDERS.map((id): ChatRuntimeSettings => ({ [id]: { mode: 'chat', driver: 'claude_agent_sdk' } })),
   ];
 
   it.each([true, false])('with chat enabled=%s', (chatEnabled) => {
@@ -59,6 +59,11 @@ describe('resolveRuntimeModePure', () => {
         }
       }
     }
+  });
+
+  it('counts a saved choice of the removed stream-json driver as none (#5498)', () => {
+    const providerRuntime: ChatRuntimeSettings = { 'claude-code': { mode: 'chat', driver: 'claude_stream_json' } };
+    expect(resolveRuntimeModePure('claude-code', undefined, { chatEnabled: true, providerRuntime })).toEqual({ mode: 'chat' });
   });
 });
 

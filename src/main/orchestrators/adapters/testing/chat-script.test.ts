@@ -5,15 +5,13 @@
  * SDK driver, since the SDK protocol is framed TCP. The chat E2E specs that
  * use these scripts only run in CI.
  */
-import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { claudeToolContent } from '../../../chat/claude/driver';
-import { ClaudeStreamTransport } from '../../../chat/claude/stream-transport';
+import { ClaudeSdkTransport } from '../../../chat/claude/sdk-transport';
 import type { ClaudeChatEvent } from '../../../chat/claude/events';
-import { permissionRequestFromWire } from '../../../chat/claude/normalizer';
 import { sniffMediaType } from '../../../../shared/chat';
 import type { ChatEventDraft } from '../../../../shared/chat/events';
 import type { ChatDriverSession } from '../../../../shared/chat/runtime';
@@ -21,7 +19,7 @@ import { CopilotSdkChatDriver } from '../../../chat/copilot/driver';
 import { COPILOT_OPTION_ALLOW } from '../../../chat/copilot/normalizer';
 import { fakeCopilotEnv } from '../../../chat/copilot/test-env';
 import { CHAT_MEDIA, buildChatScript, md, writeChatScript, type BuiltChatScript, type ChatScript } from './chat-script';
-import { EventLog, NdjsonPeer, createFakeCli, writeFakeCliShims, type FakeCli } from './fake-cli';
+import { EventLog, NdjsonPeer, createFakeCli, fakeCliShim, writeFakeCliShims, type FakeCli } from './fake-cli';
 
 vi.mock('../../../util/shell', async (importActual) => {
   const actual = await importActual<typeof import('../../../util/shell')>();
@@ -140,10 +138,7 @@ describe('buildChatScript', () => {
     const written = await writeChatScript(tmp, 'claude-image', built);
     const fake = await createFakeCli(written.fixture);
     cleanups.push(() => fake.dispose());
-    const transport = new ClaudeStreamTransport(
-      { binary: 'claude', cwd: os.tmpdir(), permissionMode: 'default' },
-      (o) => spawn(fake.binary, [...fake.args, ...o.args], { cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'] }),
-    );
+    const transport = new ClaudeSdkTransport({ binary: await fakeCliShim(fake, 'claude', written.fixture), cwd: os.tmpdir(), permissionMode: 'default' });
     cleanups.push(() => transport.close());
     const events = EventLog.fromAsyncIterable(transport.events);
     await transport.start();
@@ -250,9 +245,8 @@ describe('buildChatScript', () => {
     const built = buildChatScript('claude', { description: 'one approval', turns: [{ steps: [{ type: 'approval', approval }, { type: 'text', text: 'Built.' }] }] });
     const ask = built.lines.find((l) => l.from === 'cli' && (l.msg as { type?: string } | undefined)?.type === 'control_request') as { msg: { request_id: string; request: Record<string, unknown> } };
     expect(ask.msg.request.subtype).toBe('can_use_tool');
-    // What the Claude driver reads from it.
-    expect(permissionRequestFromWire(ask.msg.request_id, ask.msg.request)).toMatchObject({
-      kind: 'permission_request', toolName: 'Bash', input: approval.input, title: approval.title, description: approval.description,
+    expect(ask.msg.request).toMatchObject({
+      tool_name: 'Bash', input: approval.input, title: approval.title, description: approval.description,
     });
     const { fake } = await fakeFor(built);
     await playClientSide(built, fake);
@@ -271,8 +265,8 @@ describe('buildChatScript', () => {
     const approval = { tool: 'Bash', input: { command: 'npm test' }, title: 'Run the tests', alwaysAllow: 'npm test' };
     const claude = buildChatScript('claude', { description: 'always allow', turns: [{ steps: [{ type: 'approval', approval }] }] });
     const ask = claude.lines.find((l) => l.from === 'cli' && (l.msg as { type?: string } | undefined)?.type === 'control_request') as { msg: { request_id: string; request: Record<string, unknown> } };
-    expect(permissionRequestFromWire(ask.msg.request_id, ask.msg.request)).toMatchObject({
-      suggestions: [{ type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'npm test' }], behavior: 'allow' }],
+    expect(ask.msg.request).toMatchObject({
+      permission_suggestions: [{ type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'npm test' }], behavior: 'allow' }],
     });
     const plain = buildChatScript('claude', { description: 'none', turns: [{ steps: [{ type: 'approval', approval: { ...approval, alwaysAllow: undefined } }] }] });
     expect(JSON.stringify(plain.lines)).toContain('"permission_suggestions":[]');

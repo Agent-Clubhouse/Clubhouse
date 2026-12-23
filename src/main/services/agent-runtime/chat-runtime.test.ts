@@ -206,13 +206,13 @@ describe('ordinary Claude queue evidence', () => {
   });
 });
 
-describe.each(['claude_agent_sdk', 'claude_stream_json'] as const)('consumption receipts under ChatAgentRuntime (%s)', (driverId) => {
+describe('consumption receipts under ChatAgentRuntime', () => {
   const parent = { id: 'synthetic-receipt-parent', cause: { rootId: 'synthetic-root', depth: 1 } } as FederatedRequest;
   async function setupReceipts() {
     const transport = new ScriptedClaudeTransport();
-    const driver = new ClaudeChatDriver(driverId, { createTransport: () => transport });
+    const driver = new ClaudeChatDriver({ createTransport: () => transport });
     const { runtime } = makeRuntime(new FakeChatDriver(), {
-      driverId,
+      driverId: driver.id,
       startSession: () => driver.start({ agentId: 'agent-1', provider: 'claude-code', cwd: '/synthetic', binaryPath: 'synthetic-claude', level: 'ask' }),
     });
     const stop = startFederationTurnTracking(runtime.agentId);

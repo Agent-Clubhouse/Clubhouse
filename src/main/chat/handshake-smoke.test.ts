@@ -22,7 +22,7 @@ const enabled = process.env.CLUBHOUSE_CHAT_HANDSHAKE_SMOKE === '1';
 const PROBE_TIMEOUT_MS = 90_000;
 
 const DRIVERS: Record<string, () => ChatDriver[]> = {
-  'claude-code': () => [new ClaudeChatDriver('claude_agent_sdk'), new ClaudeChatDriver('claude_stream_json')],
+  'claude-code': () => [new ClaudeChatDriver()],
   'codex-cli': () => [new CodexChatDriver()],
   'copilot-cli': () => [new CopilotSdkChatDriver()],
 };

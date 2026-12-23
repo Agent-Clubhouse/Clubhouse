@@ -5,7 +5,7 @@
  * (chat-spawn.ts).
  */
 
-import { registerClaudeChatDrivers } from '../../chat/claude';
+import { ClaudeChatDriver } from '../../chat/claude';
 import { registerCopilotSdkChatDriver } from '../../chat/copilot/driver';
 import { CodexChatDriver } from '../../orchestrators/adapters/codex-chat-driver';
 import { app } from 'electron';
@@ -30,10 +30,10 @@ export interface BuiltinChatDriverOptions {
 /** Call once at startup, next to registerBuiltinProviders(). Returns an unregister for tests. */
 export function registerBuiltinChatDrivers(options: BuiltinChatDriverOptions = {}): () => void {
   const unregister = [
-    // Claude: Agent SDK first (the default for claude-code), then raw stream-json.
-    registerClaudeChatDrivers(registerChatDriver, {
+    // Claude: the Agent SDK driver.
+    registerChatDriver(new ClaudeChatDriver({
       log: (level, message, meta) => appLog('core:chat', level, message, { meta }),
-    }),
+    })),
     // Codex: app-server v2.
     registerChatDriver(new CodexChatDriver({
       onLog: (level, message, meta) => appLog('core:chat:codex', level, message, meta && { meta }),

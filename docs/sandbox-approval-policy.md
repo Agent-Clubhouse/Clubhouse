@@ -27,7 +27,7 @@ Current official references, retrieved on the research date:
 | Codex fresh headless exec | never | yes | yes | yes | not applicable |
 | Codex headless exec | interactive approval | disabled | disabled | disabled | no bidirectional approval UI |
 | Codex exec resume | any explicit override | disabled | disabled | disabled | neither -s nor -a accepted here; fail closed |
-| Claude SDK / stream-json / terminal | native ladder retained | independent control disabled | disabled | disabled | existing behavior retained |
+| Claude SDK / terminal | native ladder retained | independent control disabled | disabled | disabled | existing behavior retained |
 | Copilot SDK / terminal | native tool permissions retained | independent control disabled | disabled | disabled | existing behavior retained |
 | Custom providers | provider-owned | disabled | disabled | disabled | no verified independent contract |
 

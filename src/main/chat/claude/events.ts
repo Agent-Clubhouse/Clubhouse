@@ -1,6 +1,5 @@
 /**
- * Normalized events produced by the Claude chat driver, shared by both
- * transports (Agent SDK and raw `claude -p` stream-json).
+ * Normalized events produced by the Claude chat driver.
  *
  * Provisional: the cross-provider chat contract (structured-events v2,
  * docs/structured-chat-research.md §7 "The contract") and the AgentRuntime
@@ -105,8 +104,6 @@ export type ClaudeChatEventBody =
       decisionReasonType?: string;
       /** The CLI's closed-set reason code (`decision_reason_code`), e.g. 'wide_removal'. */
       decisionReasonCode?: string;
-      /** `classifier_approvable`; sent on the wire only, the SDK does not pass it on. */
-      classifierApprovable?: boolean;
       agentId?: string;
     }
   | { kind: 'permission_cancelled'; requestId: string }

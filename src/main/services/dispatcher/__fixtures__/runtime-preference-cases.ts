@@ -16,11 +16,12 @@ interface Cli {
   saved: ChatDriverId;
   /** The driver with none saved, and with `saved` saved. */
   unsetDriver: ChatDriverId | undefined;
-  savedDriver: ChatDriverId;
+  savedDriver: ChatDriverId | undefined;
 }
 
 const CLIS: Cli[] = [
-  { provider: 'claude-code', saved: 'claude_stream_json', unsetDriver: undefined, savedDriver: 'claude_stream_json' },
+  // The stream-json driver is gone, so a saved choice of it counts as none (#5498).
+  { provider: 'claude-code', saved: 'claude_stream_json', unsetDriver: undefined, savedDriver: undefined },
   { provider: 'codex-cli', saved: 'codex_app_server', unsetDriver: undefined, savedDriver: 'codex_app_server' },
   // Copilot has one chat driver, and a saved one is never read.
   { provider: 'copilot-cli', saved: 'claude_stream_json', unsetDriver: 'copilot_sdk', savedDriver: 'copilot_sdk' },

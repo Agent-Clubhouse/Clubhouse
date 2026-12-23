@@ -16,6 +16,7 @@ import type { ClaudePermissionMode } from './events';
 import { initializedFromWire, type ClaudeWireMessage } from './normalizer';
 import { loadClaudeAgentSdk } from './sdk-loader';
 import { stopStructuredChild } from '../../orchestrators/adapters/stop-structured-child';
+import { killStructuredChild } from '../../orchestrators/adapters/structured-spawn';
 import { throwIfStartAborted, untilStartAborted } from '../../orchestrators/adapters/start-abort';
 import { buildClaudeEnv, spawnClaude } from './spawn';
 import {
@@ -38,16 +39,15 @@ const CLOSE_GRACE_MS = 5_000;
 /**
  * Clubhouse's own budget for the SDK's `initialize` handshake
  * (`query.initializationResult()`), independent of anything the SDK enforces.
- * The same as stream-json's control timeout for the same request: it covers
- * real starts too (resume, MCP servers, a command prefix), not just the probe.
- * Past it, start() closes the query (which kills the CLI) and throws
- * ClaudeStartupTimeoutError, so preflight fails and the fallback chain moves
- * on to stream-json, then the terminal. Model turns have no such deadline.
+ * It covers real starts too (resume, MCP servers, a command prefix), not just
+ * the probe. Past it, start() closes the query (which kills the CLI) and throws
+ * ClaudeStartupTimeoutError, so preflight fails and the agent opens in the
+ * terminal. Model turns have no such deadline.
  */
 export const SDK_INIT_TIMEOUT_MS = 30_000;
 
 /**
- * Default Claude chat transport: the Claude Agent SDK's `query()` with
+ * The Claude chat transport: the Claude Agent SDK's `query()` with
  * streaming input, pointed at the user's own `claude`
  * (docs/structured-chat-research.md §7 "SdkTransport").
  *
@@ -56,7 +56,6 @@ export const SDK_INIT_TIMEOUT_MS = 30_000;
  * and the process is spawned through Clubhouse's own spawn rules.
  */
 export class ClaudeSdkTransport extends ClaudeTransportBase {
-  readonly kind = 'sdk' as const;
   private readonly input = new AsyncQueue<SDKUserMessage>();
   private query: Query | null = null;
   private child: ChildProcess | null = null;
@@ -321,6 +320,17 @@ export class ClaudeSdkTransport extends ClaudeTransportBase {
     } finally {
       this.logRedactor.endRun();
     }
+  }
+
+  /**
+   * End a CLI that was only asked a question: no prompt was sent, so there is
+   * nothing to let it finish. close() would first wait for it to exit by itself.
+   */
+  async kill(): Promise<void> {
+    const killed = this.child && killStructuredChild(this.child, { endStdin: false });
+    this.query?.close();
+    await killed;
+    this.logRedactor.endRun();
   }
 
   private requireQuery(): Query {

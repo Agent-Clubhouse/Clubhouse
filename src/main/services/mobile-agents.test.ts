@@ -1299,7 +1299,7 @@ describe('runtime preference (#5462)', () => {
   });
 
   it('gives a phone the same runtime across Chat on and off, CLI settings, agent overrides and missing drivers', async () => {
-    const settings = [undefined, { mode: 'chat' as const }, { mode: 'terminal' as const }, { mode: 'chat' as const, driver: 'claude_stream_json' as const }];
+    const settings = [undefined, { mode: 'chat' as const }, { mode: 'terminal' as const }, { mode: 'chat' as const, driver: 'claude_agent_sdk' as const }];
     for (const orchestrator of ['claude-code', 'codex-cli', 'copilot-cli', 'antigravity-cli']) {
       for (const runtimeMode of [undefined, 'chat' as const, 'terminal' as const]) {
         for (const enabled of [true, false]) {

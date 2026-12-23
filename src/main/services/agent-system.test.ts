@@ -5458,13 +5458,13 @@ describe('runtime preference from the launch plan (#5462)', () => {
     const { planned, route } = watchInstallation();
     mockTryStartChatAgent.mockResolvedValue('chat');
     for (const extra of [{}, { orchestrator: '' }]) {
-      use(chat, { 'claude-code': { mode: 'terminal', driver: 'claude_stream_json' } });
+      use(chat, { 'claude-code': { mode: 'terminal', driver: 'claude_agent_sdk' } });
       save({}, runtimeMode);
       planned.length = 0; route.mockClear();
       await start(extra);
       expect(planned).toStrictEqual([{ runtime: { mode }, settingsReads: 0 }]);
       // Once the CLI is resolved, its own setting counts.
-      expect(route.mock.calls).toStrictEqual([['claude-code', chat ? { mode: routed, driver: 'claude_stream_json' } : { mode: 'terminal' }, false]]);
+      expect(route.mock.calls).toStrictEqual([['claude-code', chat ? { mode: routed, driver: 'claude_agent_sdk' } : { mode: 'terminal' }, false]]);
     }
   });
 

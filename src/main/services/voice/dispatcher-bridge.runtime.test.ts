@@ -190,7 +190,7 @@ describe('voice port while an ordinary typed input awaits its first start', () =
 describe('over the real runtime and Claude driver', () => {
   let transport: ScriptedClaudeTransport;
   beforeEach(async () => {
-    await open(new ClaudeChatDriver('claude_agent_sdk', { createTransport: () => (transport = new ScriptedClaudeTransport()) }));
+    await open(new ClaudeChatDriver({ createTransport: () => (transport = new ScriptedClaudeTransport()) }));
   });
 
   it('call setup preserves pending transcript context for the next real person message and never becomes news', async () => {

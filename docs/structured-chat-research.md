@@ -19,7 +19,7 @@ This document looks at replacing the embedded TUIs of Claude Code, OpenAI Codex 
   - It has never run against a real CLI in CI.
   - Its event model has no session, turn or sequence identity.
 - **Recommendation:** use native drivers per CLI behind one Clubhouse event model. Name the events after ACP's vocabulary, and attach a per-provider capability record.
-  - **Claude:** one driver with two modes. The Agent SDK is the default, pointed at the user's own installed `claude`. Raw `-p` stream-json, with the control protocol spoken directly, is the second mode.
+  - **Claude:** one driver with two modes. The Agent SDK is the default, pointed at the user's own installed `claude`. Raw `-p` stream-json, with the control protocol spoken directly, was the second mode until #5498 removed it: a Claude chat that can't start on the SDK opens in the terminal.
   - **Codex:** `codex app-server` v2 over stdio, with types generated from the pinned version.
   - **Copilot:** finish the existing ACP driver, then move to the Copilot SDK. The ACP driver stays as the generic driver for other ACP agents.
 - **Subscription plans (hard constraint):**
@@ -486,7 +486,7 @@ Claude and Codex would each sit behind a third-party adapter. Those adapters hav
 The Agent SDK is a typed client over the same pipes `claude -p --input-format stream-json --output-format stream-json` uses. Its message types are the stream-json events, and its control methods (`interrupt`, `setPermissionMode`, `setModel`, `canUseTool`) are `control_request` frames. So Claude gets one driver with two transports:
 
 - **SdkTransport (default):** `query()` with streaming input, `canUseTool`, typed control methods, and session helpers such as `listSessions` and `getSessionMessages`. Set `pathToClaudeCodeExecutable` to the user's installed `claude`, and pass `permissionMode: 'default'` explicitly.
-- **StreamTransport (second mode):** spawns the user's `claude -p` with NDJSON in and out, and writes the `control_request` frames by hand: `initialize`, `interrupt`, `set_permission_mode`, `set_model`, and the `can_use_tool` replies via `--permission-prompt-tool stdio`. It's for when an SDK release breaks something, or if terms or packaging change. It costs about a week on top of the SDK transport.
+- **StreamTransport (second mode, removed by #5498):** spawns the user's `claude -p` with NDJSON in and out, and writes the `control_request` frames by hand: `initialize`, `interrupt`, `set_permission_mode`, `set_model`, and the `can_use_tool` replies via `--permission-prompt-tool stdio`. It's for when an SDK release breaks something, or if terms or packaging change. It costs about a week on top of the SDK transport.
 - **Shared:** the normalization into Clubhouse events, the capability record, session and resume handling, and the UI. A fixture recorded through one transport replays through the other, which is a cheap check that they agree.
 - **Version skew:** each SDK release is tested against a matching CLI version (SDK 0.3.N with CLI 2.1.N), but the user's `claude` will drift. Read `system/init` capabilities and warn when the CLI is outside the SDK's tested range.
 
@@ -496,13 +496,13 @@ The embedded terminal stays first-class. Chat is never the only way to run an ag
 
 | Provider | Modes | Default |
 |---|---|---|
-| Claude Code | Chat (Agent SDK) · Chat (stream-json) · Terminal | Chat (Agent SDK) |
+| Claude Code | Chat (Agent SDK) · Terminal | Chat (Agent SDK) |
 | Codex | Chat (app-server) · Terminal | Chat (app-server) |
 | Copilot | Chat (ACP, later the Copilot SDK) · Terminal | Chat (ACP) |
 
 - **Per-provider setting, with a per-agent override.** If a Codex release breaks app-server, Codex alone flips to Terminal.
 - **Same session in either view.** The chat captures the native session id, and the terminal resumes it with `claude --resume`, `codex resume` or `copilot --resume`. The Chat / Terminal switch hands the session over instead of starting a new one.
-- **Automatic fallback, on real failures only.** If the handshake fails, a required capability is missing, the CLI is below the minimum version, or the version is on the known-bad list, the agent opens in the next mode down. A CLI newer than the tested range keeps chat and shows a quiet "untested version" note, because these CLIs release daily. The fallback order is SDK, then stream-json, then terminal for Claude, and chat, then terminal for the others. A one-line notice says why.
+- **Automatic fallback, on real failures only.** If the handshake fails, a required capability is missing, the CLI is below the minimum version, or the version is on the known-bad list, the agent opens in the next mode down. A CLI newer than the tested range keeps chat and shows a quiet "untested version" note, because these CLIs release daily. The fallback is the terminal. A one-line notice says why.
 - **Remote kill switch (not built).** The idea was a small denylist of known-bad CLI versions in the update metadata. It shipped and was removed in #3515: a bad CLI release is answered with an app release, using the minimum versions in `chat-version-policy.ts`.
 
 ### 7.2 The agent runtime seam

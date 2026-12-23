@@ -74,11 +74,11 @@ describe.skipIf(!enabled)('Context choice (real CLI, fake model)', () => {
       agentId: `ctx-${driver.id}`, provider, cwd, binaryPath: binary(bin), level: 'full_access', env, ...extra, ...more,
     }));
 
-  describe.each([['claude_agent_sdk' as const], ['claude_stream_json' as const]])('Claude Code / %s', (transport) => {
+  describe('Claude Code', () => {
     it('sets the working window at start and resume, leaves the model alone, and is not sticky', async () => {
       const { home, cwd } = setup();
       const env = { ...base(home), CLAUDE_CONFIG_DIR: path.join(home, '.claude'), ANTHROPIC_BASE_URL: model.url, ANTHROPIC_API_KEY: 'fake-key-for-a-local-server', ANTHROPIC_AUTH_TOKEN: '', CLAUDE_CODE_OAUTH_TOKEN: '', DISABLE_AUTOUPDATER: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' };
-      const start = starter(new ClaudeChatDriver(transport), 'claude-code', 'claude', cwd, env, { model: 'claude-opus-5-5' });
+      const start = starter(new ClaudeChatDriver(), 'claude-code', 'claude', cwd, env, { model: 'claude-opus-5-5' });
 
       let chat = await start({ contextWindow: '300000' });
       const before = model.requests.length;
@@ -107,7 +107,7 @@ describe.skipIf(!enabled)('Context choice (real CLI, fake model)', () => {
   it('Claude Code: an effort (#2671) reaches the model next to a context choice', async () => {
     const { home, cwd } = setup();
     const env = { ...base(home), CLAUDE_CONFIG_DIR: path.join(home, '.claude'), ANTHROPIC_BASE_URL: model.url, ANTHROPIC_API_KEY: 'fake-key-for-a-local-server' };
-    const chat = await starter(new ClaudeChatDriver('claude_stream_json'), 'claude-code', 'claude', cwd, env, { model: 'claude-opus-5-5' })({ effort: 'low', contextWindow: '300000' });
+    const chat = await starter(new ClaudeChatDriver(), 'claude-code', 'claude', cwd, env, { model: 'claude-opus-5-5' })({ effort: 'low', contextWindow: '300000' });
     const before = model.requests.length;
     await chat.turn();
     expect(chat.usageSize()).toBe(300000);

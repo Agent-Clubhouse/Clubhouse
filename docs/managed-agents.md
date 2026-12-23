@@ -87,7 +87,7 @@ Only the provider's own report for the running session can confirm a part, and o
 
 | Runtime | Skills | MCP tools |
 |---|---|---|
-| Claude chat (Agent SDK or stream-json) | `system/init` `skills`, by folder or SKILL.md `name` | `system/init` `tools`: a part is confirmed by any `mcp__<server>__` tool |
+| Claude chat (Agent SDK) | `system/init` `skills`, by folder or SKILL.md `name` | `system/init` `tools`: a part is confirmed by any `mcp__<server>__` tool |
 | Copilot chat | `session.skills_loaded`, enabled skills only | not confirmed: its MCP events are handshakes and tool counts, not what the model sees |
 | Codex chat, any terminal session | not confirmed | not confirmed |
 

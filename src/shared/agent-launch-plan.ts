@@ -14,6 +14,7 @@ import {
 } from './agent-access';
 import { isEffortValue } from './agent-helpers';
 import type { AgentRuntimeMode, ChatDriverId, ChatRuntimeSettings } from './chat';
+import { savedChatDriver } from './chat/capabilities';
 import { chatFailsExplicitly } from './chat/start-failure';
 import {
   executionPolicyReason, helperExecutionPolicy, supportsIndependentCodexPolicy, validateStoredExecutionPolicy,
@@ -267,7 +268,7 @@ export function resolveRuntimeModePure(
   if (!settings.chatEnabled) return { mode: 'terminal' };
   const setting = settings.providerRuntime[provider];
   // Copilot has one chat driver; a saved one from an older build is never read.
-  const driver: ChatDriverId | undefined = providerDescriptor(provider)?.fixedChatDriver ?? setting?.driver;
+  const driver: ChatDriverId | undefined = providerDescriptor(provider)?.fixedChatDriver ?? savedChatDriver(setting?.driver);
   return {
     mode: agentOverride ?? setting?.mode ?? 'chat',
     ...(driver ? { driver } : {}),

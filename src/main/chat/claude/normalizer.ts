@@ -2,7 +2,7 @@ import type { ChatImage } from '../../../shared/chat';
 import { tokenCount } from '../../../shared/provider-usage';
 import { reportedSkillNames } from '../../../shared/chat/provider-skills';
 import { reportedMcpToolNames } from '../../../shared/chat/provider-inventory';
-import type { ClaudeBackgroundTask, ClaudeChatEvent, ClaudeChatEventBody, ClaudeCommand, ClaudePermissionUpdate, ClaudeUsage } from './events';
+import type { ClaudeBackgroundTask, ClaudeChatEvent, ClaudeChatEventBody, ClaudeCommand, ClaudeUsage } from './events';
 import { isRecord } from '../../../shared/records';
 
 /**
@@ -67,7 +67,7 @@ const SUBAGENT_PHASES: Record<string, 'started' | 'progress' | 'notification' | 
  * Stateful mapper from Claude stream-json wire messages to Clubhouse chat
  * events, stamping each with session id, turn id and sequence number.
  *
- * Both transports own one instance per session. Control-protocol frames
+ * The transport owns one instance per session. Control-protocol frames
  * (`control_request` / `control_response`) never reach it: transports handle
  * those and call {@link emit} for the events they produce (permissions,
  * initialize results).
@@ -418,27 +418,6 @@ export class ClaudeNormalizer {
       terminalReason: str(msg.terminal_reason),
     };
   }
-}
-
-/** Map a `can_use_tool` control request (wire field names) to a permission_request body. */
-export function permissionRequestFromWire(requestId: string, req: Obj): ClaudeChatEventBody {
-  return {
-    kind: 'permission_request',
-    requestId,
-    toolName: str(req.tool_name) ?? '',
-    input: isRecord(req.input) ? req.input : {},
-    toolCallId: str(req.tool_use_id),
-    suggestions: arr(req.permission_suggestions).filter((s): s is ClaudePermissionUpdate => isRecord(s) && typeof s.type === 'string'),
-    title: str(req.title),
-    description: str(req.description),
-    displayName: str(req.display_name),
-    blockedPath: str(req.blocked_path),
-    decisionReason: str(req.decision_reason),
-    decisionReasonType: str(req.decision_reason_type),
-    decisionReasonCode: str(req.decision_reason_code),
-    classifierApprovable: typeof req.classifier_approvable === 'boolean' ? req.classifier_approvable : undefined,
-    agentId: str(req.agent_id),
-  };
 }
 
 /** Slash commands as `initialize` and `system/commands_changed` send them. */

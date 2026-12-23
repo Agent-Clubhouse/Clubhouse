@@ -11,16 +11,14 @@ import type { ChatDriverId } from '../../../shared/chat';
 describe('registerBuiltinChatDrivers', () => {
   afterEach(() => clearChatDrivers());
 
-  it('registers both Claude drivers, with the Agent SDK as the claude-code default', () => {
+  it('registers one driver for each built-in CLI: the Agent SDK for claude-code', () => {
     registerBuiltinChatDrivers();
     expect(listChatDrivers().map((d) => `${d.provider}:${d.id}`)).toEqual([
       'claude-code:claude_agent_sdk',
-      'claude-code:claude_stream_json',
       'codex-cli:codex_app_server',
       'copilot-cli:copilot_sdk',
     ]);
     expect(resolveChatDriver('claude-code')?.id).toBe('claude_agent_sdk');
-    expect(resolveChatDriver('claude-code', 'claude_stream_json')?.id).toBe('claude_stream_json');
   });
 
   it('registers the Codex app-server driver for codex-cli, logging under core:chat:codex', () => {
@@ -59,7 +57,7 @@ describe('registerBuiltinChatDrivers', () => {
     expect(agy?.id).toBe('antigravity_acp');
     expect(agy?.optIn).toBeFalsy();
     // The existing providers' drivers are unchanged.
-    expect(listChatDrivers().filter((d) => d.provider !== 'antigravity-cli').map((d) => d.id)).toEqual(['claude_agent_sdk', 'claude_stream_json', 'codex_app_server', 'copilot_sdk']);
+    expect(listChatDrivers().filter((d) => d.provider !== 'antigravity-cli').map((d) => d.id)).toEqual(['claude_agent_sdk', 'codex_app_server', 'copilot_sdk']);
     unregister();
     expect(resolveChatDriver('antigravity-cli')).toBeUndefined();
   });

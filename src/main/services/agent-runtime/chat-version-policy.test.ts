@@ -115,7 +115,7 @@ describe('chat CLI version policy', () => {
     expect(evaluateCliVersion('claude_agent_sdk', 'claude-code', '2.1.250', policy({ denylist }))).toMatchObject({
       status: 'known_bad', message: 'Claude Code 2.1.250 is known to break chat: SDK init hangs',
     });
-    // The driver-scoped entry doesn't apply to the other Claude driver.
+    // A driver-scoped entry doesn't apply to another driver of the same CLI.
     expect(evaluateCliVersion('claude_stream_json', 'claude-code', '2.1.250', policy({ denylist })).status).toBe('ok');
     expect(evaluateCliVersion('claude_stream_json', 'claude-code', '2.1.261', policy({ denylist })).status).toBe('known_bad');
     expect(evaluateCliVersion('claude_stream_json', 'claude-code', '2.1.263', policy({ denylist })).status).toBe('ok');
@@ -164,7 +164,6 @@ describe('Antigravity ACP version policy (#3800)', () => {
 
   it('leaves the other drivers\' ranges as they were', () => {
     expect(TESTED_CLI_VERSIONS.claude_agent_sdk).toEqual({ testedMax: '2.1.316' });
-    expect(TESTED_CLI_VERSIONS.claude_stream_json).toEqual({ testedMax: '2.1.316' });
     expect(TESTED_CLI_VERSIONS.codex_app_server).toEqual({ testedMax: '0.166.0' });
     expect(TESTED_CLI_VERSIONS.copilot_sdk).toEqual({ minVersion: '1.0.113', testedMax: '1.0.120' });
   });

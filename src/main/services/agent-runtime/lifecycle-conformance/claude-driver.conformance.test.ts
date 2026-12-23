@@ -23,7 +23,6 @@ import type { ConformanceSubject, NativeControl } from './types';
 
 /** The CLI side of one session, as normalized transport events. */
 class ScriptedClaudeTransport implements ClaudeTransport {
-  readonly kind = 'sdk' as const;
   readonly sent: ClaudeUserInput[] = [];
   readonly answers: Array<[string, ClaudePermissionDecision]> = [];
   readonly sessionId: string;
@@ -40,7 +39,7 @@ class ScriptedClaudeTransport implements ClaudeTransport {
     this.queue.push({ ...body, sessionId: this.sessionId, turnId: 0, seq: ++this.seq } as ClaudeChatEvent);
   }
   async start(): Promise<void> { this.emit({ kind: 'initialized', commands: [], models: [], raw: { claude_code_version: '2.1.300' } }); }
-  /** Both real transports refuse a send once the session has ended (sdk-transport, stream-transport). */
+  /** The real transport refuses a send once the session has ended (sdk-transport). */
   send(input: ClaudeUserInput): void {
     if (this.ended) throw new Error('Claude SDK session is not running');
     this.sent.push(input);
@@ -106,7 +105,7 @@ const subject: ConformanceSubject = {
   canRejectSend: false,
   create: async () => {
     const transports: ScriptedClaudeTransport[] = [];
-    const driver = new ClaudeChatDriver('claude_agent_sdk', {
+    const driver = new ClaudeChatDriver({
       createTransport: () => {
         const transport = new ScriptedClaudeTransport(transports.length + 1);
         transports.push(transport);

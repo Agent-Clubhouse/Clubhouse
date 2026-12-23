@@ -64,7 +64,7 @@ test('the connection view: both directions with their own tools, saved in the st
     experimental: { chat: true },
     userDataFiles: {
       'orchestrator-settings.json': { enabled: ['claude-code'], autoDetected: true },
-      'chat-runtime-settings.json': { 'claude-code': { mode: 'chat', driver: 'claude_stream_json' } },
+      'chat-runtime-settings.json': { 'claude-code': { mode: 'chat' } },
       // The user's own link, one way: conductor to partner, starting like any new connection.
       'connection-grants.json': {
         version: 1,
@@ -136,7 +136,7 @@ test('the Connections card creates and restores a two-way connection', async () 
     'annex-peers.json': [{ fingerprint: machine, alias: 'Offline studio', role: 'member', kind: 'desktop', pairingId: 'test-pair' }],
     'connection-card.json': { version: 1, memberships: [], peers: { [machine]: { pairingId: 'test-pair', targets: [{ id: 'remote_agent', name: 'Remote partner', kind: 'agent', project: 'Remote project' }] } } },
     'orchestrator-settings.json': { enabled: ['claude-code'], autoDetected: true },
-    'chat-runtime-settings.json': { 'claude-code': { mode: 'chat', driver: 'claude_stream_json' } },
+    'chat-runtime-settings.json': { 'claude-code': { mode: 'chat' } },
   }, env: fakes.env });
   await addProject(app.electronApp, app.window, projectDir);
   const openConnections = async () => {

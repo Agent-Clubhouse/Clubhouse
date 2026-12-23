@@ -209,7 +209,6 @@ function enqueue(
       ...(reason && {
         reasonType: reason.type,
         reasonCode: reason.code,
-        classifierApprovable: reason.classifierApprovable,
         keptInFullAccess: reason.keptInFullAccess,
         reason: reason.detail ?? reason.summary,
       }),

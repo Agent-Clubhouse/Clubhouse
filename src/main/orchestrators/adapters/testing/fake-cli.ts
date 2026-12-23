@@ -165,6 +165,12 @@ export async function writeFakeCliShims(
   return out;
 }
 
+/** A fake as an installed command, for a client that starts a binary itself. It reports where `fake` reads. */
+export async function fakeCliShim(fake: FakeCli, name: ChatFixtureCli, fixture: string): Promise<string> {
+  const shims = await writeFakeCliShims(path.dirname(fake.reportPath), { [name]: { fixture, report: fake.reportPath } });
+  return shims[name];
+}
+
 /** True when every field of `expected` is present and equal in `actual`. */
 export function containsSubset(expected: unknown, actual: unknown): boolean {
   if (expected === actual) return true;
