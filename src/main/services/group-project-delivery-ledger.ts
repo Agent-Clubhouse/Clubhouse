@@ -406,6 +406,16 @@ function validateRecord(raw: unknown): DeliveryAttemptRecord {
   if (!isRecord(raw.recipient)) throw new DeliveryLedgerUnavailableError('Invalid recipient in delivery ledger.');
   const recipient = checkedFields<DeliveryAttemptRecipient>(raw.recipient, RECIPIENT_FIELDS, 'delivery ledger', 'recipient ');
   const postIds = validatePostIds(raw.postIds, 'postId', 'delivery ledger');
+function validateDistinct<T>(items: unknown[], validate: (item: unknown) => T, keyOf: (value: T) => string, name: string): T[] {
+  const seen = new Set<string>();
+  return items.map((item) => {
+    const value = validate(item);
+    if (seen.has(keyOf(value))) throw new DeliveryLedgerUnavailableError(`Duplicate ${name} in delivery ledger.`);
+    seen.add(keyOf(value));
+    return value;
+  });
+}
+
   if (postIds.length === 0) throw new DeliveryLedgerUnavailableError('Invalid postIds in delivery ledger.');
   if (!isState(raw.state)) throw new DeliveryLedgerUnavailableError('Invalid attempt state in delivery ledger.');
   const details = checkedFields<Pick<DeliveryAttemptRecord, keyof typeof DETAIL_FIELDS>>(raw, DETAIL_FIELDS, 'delivery ledger');
@@ -436,30 +446,11 @@ function validateLedger(raw: unknown): PersistedDeliveryLedger {
   if (!isRecord(raw) || raw.version !== LEDGER_VERSION || !Array.isArray(raw.attempts)) {
     throw new DeliveryLedgerUnavailableError('Invalid or unsupported delivery ledger format.');
   }
-  const seenIds = new Set<string>();
-  const attempts: DeliveryAttemptRecord[] = [];
-  for (const item of raw.attempts) {
-    const rec = validateRecord(item);
-    if (seenIds.has(rec.attemptId)) throw new DeliveryLedgerUnavailableError('Duplicate attemptId in delivery ledger.');
-    seenIds.add(rec.attemptId);
-    attempts.push(rec);
-  }
-  let compacted: CompactedRecipientSummary[] | undefined;
-  if (raw.compacted !== undefined) {
-    if (!Array.isArray(raw.compacted)) throw new DeliveryLedgerUnavailableError('Invalid compacted summaries in delivery ledger.');
-    const seenKeys = new Set<string>();
-    compacted = [];
-    for (const item of raw.compacted) {
-      const summary = validateCompactedSummary(item);
-      const key = summaryKey(summary);
-      if (seenKeys.has(key)) throw new DeliveryLedgerUnavailableError('Duplicate compacted summary key in delivery ledger.');
-      seenKeys.add(key);
-      compacted.push(summary);
-    }
-  }
-  return compacted && compacted.length > 0
-    ? { version: LEDGER_VERSION, attempts, compacted }
-    : { version: LEDGER_VERSION, attempts };
+  const attempts = validateDistinct(raw.attempts, validateRecord, (attempt) => attempt.attemptId, 'attemptId');
+  if (raw.compacted === undefined) return { version: LEDGER_VERSION, attempts };
+  if (!Array.isArray(raw.compacted)) throw new DeliveryLedgerUnavailableError('Invalid compacted summaries in delivery ledger.');
+  const compacted = validateDistinct(raw.compacted, validateCompactedSummary, summaryKey, 'compacted summary key');
+  return { version: LEDGER_VERSION, attempts, ...(compacted.length > 0 && { compacted }) };
 }
 
 function validateSidecarRecord(raw: unknown): CompactedSidecarRecord {
