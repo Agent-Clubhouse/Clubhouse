@@ -33,6 +33,7 @@ import {
   type NetworkMessage,
   type NetworkRemoval,
 } from '../../shared/annex-network-protocol';
+import { listenerSet } from '../util/listener-set';
 import * as annexIdentity from './annex-identity';
 import * as annexPeers from './annex-peers';
 import * as annexSettings from './annex-settings';
@@ -72,7 +73,9 @@ export interface MemberView {
 
 const channels = new Set<Channel>();
 const views = new Map<string, MemberView>();
-const listeners = new Set<(from: string, message: NetworkMessage) => void>();
+const listeners = listenerSet<[from: string, message: NetworkMessage]>((err) => {
+  logFailure('core:annex', 'Annex Network listener failed', err);
+});
 
 let reachProvider: (() => { hosts: string[]; port: number }) | null = null;
 let wss: WebSocketServer | null = null;
@@ -156,10 +159,7 @@ export function localMember(): NetworkMember | null {
 }
 
 /** Hears every accepted membership message, with the fingerprint that sent it. */
-export function onNetworkMessage(listener: (from: string, message: NetworkMessage) => void): () => void {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
-}
+export const onNetworkMessage = listeners.on;
 
 /** What each member has told this machine, keyed by fingerprint. */
 export function memberViews(): ReadonlyMap<string, MemberView> {
@@ -352,11 +352,7 @@ function handle(ch: Channel, data: RawData, isBinary: boolean): void {
     view.at = new Date().toISOString();
     if (message.type === 'members') { view.members = message.members; view.removals = message.removals; }
   }
-  for (const listener of [...listeners]) {
-    try { listener(ch.fingerprint, message); } catch (err) { // telemetry-exempt: logged; one listener must not stop the rest
-      logFailure('core:annex', 'Annex Network listener failed', err);
-    }
-  }
+  listeners.emitToCurrent(ch.fingerprint, message);
 }
 
 function attach(ws: WebSocket, fingerprint: string, certFingerprint: string, direction: 'in' | 'out'): Channel {

@@ -30,6 +30,7 @@ import {
   type NetworkMessage,
   type NetworkRemoval,
 } from '../../shared/annex-network-protocol';
+import { listenerSet } from '../util/listener-set';
 import { rowsByIdentity } from './annex-pairing-incarnation';
 import * as annexPeers from './annex-peers';
 import * as annexIdentity from './annex-identity';
@@ -101,13 +102,10 @@ function keepSavedCertificates(): boolean {
 /** Removals kept. A view must stay well under the protocol's limit (NETWORK_MEMBERS_MAX * 4). */
 const REMOVALS_KEPT = 200;
 
-const changeListeners = new Set<() => void>();
+const changeListeners = listenerSet();
 
 /** Hears every change to the membership (for pushing it to phones, #3062). */
-export function onMembershipChanged(listener: () => void): () => void {
-  changeListeners.add(listener);
-  return () => { changeListeners.delete(listener); };
-}
+export const onMembershipChanged = changeListeners.on;
 
 function save(next: MembershipState): void {
   if (next.removals.length > REMOVALS_KEPT) {
@@ -117,9 +115,7 @@ function save(next: MembershipState): void {
     logFailure('core:annex', 'Could not save Annex Network state', err);
   });
   devicesChanged();
-  for (const listener of [...changeListeners]) {
-    try { listener(); } catch { /* telemetry-exempt: one listener failing must not stop the others */ }
-  }
+  changeListeners.emitToCurrent();
 }
 
 const lower = (fp: string) => fp.toLowerCase();
