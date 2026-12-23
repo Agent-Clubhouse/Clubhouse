@@ -99,6 +99,8 @@ const SESSION_CONFIG_REFUSAL_INSTRUCTIONS: Readonly<Record<string, string>> = {
   session_config_conflicted: 'Resolve the merge conflict in the session config file before retrying.',
   session_config_renamed: 'Remove generated Clubhouse entries from the renamed config file before saving.',
   session_config_in_unpushed_commit: 'Amend or drop the unpushed commit containing generated Clubhouse session config before pushing.',
+  session_config_skip_worktree_edit: 'It has edits git leaves out because the file is marked skip-worktree. To save them, run "git update-index --no-skip-worktree" on the file, or copy them somewhere else and undo them, then retry.',
+  session_config_assume_unchanged_edit: 'It has edits git leaves out because the file is marked assume-unchanged. To save them, run "git update-index --no-assume-unchanged" on the file, or copy them somewhere else and undo them, then retry.',
   session_config_diff_too_large: 'Reduce the size of changes in the session config file before retrying.',
   session_config_unreadable: 'Check permissions for the session config file and retry.',
   session_config_git_read_failed: 'Check the git repository state for the session config file and retry.',

@@ -117,6 +117,27 @@ async function readWorktreeStagedSessionFile(wt: string, entry: { mode: string; 
   return { mode: entry.mode, raw: await readBlobAsync(entry.oid, wt) };
 }
 
+/**
+ * Refuses when a marked file has content of the person's own on disk that the
+ * index doesn't: git reports no change, so the delete would take it along.
+ * Committing it isn't an option either, as the mark may be there to keep it local.
+ */
+async function assertNoUnreportedEdit(wt: string, entry: { mode: string; oid: string }, rel: string, mark: string): Promise<void> {
+  const disk = await readSessionConfigDiskFile(wt, rel);
+  if (!disk) return;
+  const { original, modified, changed, afterPresent } = reconcileSessionConfigDiffOrThrow(rel, (await readWorktreeStagedSessionFile(wt, entry, rel)).raw, disk.raw);
+  if (!changed || !afterPresent) return;
+  // Git may keep other line endings on disk than in the index, so compare what it would store.
+  const stored = (content: string) => runGit(['hash-object', '--stdin', '--path', rel], wt, { input: content });
+  let same: boolean;
+  try {
+    same = await stored(original) === await stored(modified);
+  } catch {
+    throw new SessionConfigRefusalError('session_config_git_read_failed', rel);
+  }
+  if (!same) throw new SessionConfigRefusalError(mark === '--skip-worktree' ? 'session_config_skip_worktree_edit' : 'session_config_assume_unchanged_edit', rel);
+}
+
 type SaveSessionConfigOp =
   | { kind: 'remove'; path: string }
   | { kind: 'restore-head'; path: string; mode: string; oid: string }
@@ -129,9 +150,10 @@ type SaveSessionConfigOp =
  * binary, symlinked, conflicted, or unclassifiable session config file.
  */
 export async function planWorktreeSessionConfigSave(wt: string): Promise<{ ops: SaveSessionConfigOp[] }> {
-  const [statusRaw, stagedListRaw] = await Promise.all([
+  const [statusRaw, stagedListRaw, markedListRaw] = await Promise.all([
     execGitFileAsync(['status', '--porcelain', '-z', '--untracked-files=all', '--ignore-submodules=none'], wt, SAVE_MAX_BUFFER),
     execGitFileAsync(['ls-files', '--stage', '-z', '--', ...SESSION_CONFIG_LIST_SPECS], wt, SAVE_MAX_BUFFER),
+    execGitFileAsync(['ls-files', '-v', '-z', '--', ...SESSION_CONFIG_LIST_SPECS], wt, SAVE_MAX_BUFFER),
   ]);
 
   const git = sessionGit(wt);
@@ -167,6 +189,8 @@ export async function planWorktreeSessionConfigSave(wt: string): Promise<{ ops: 
     if (match && isSessionConfigPath(match[4])) candidatePaths.add(match[4]);
   }
 
+  const markByPath = new Map(markedListRaw.split('\0').filter(Boolean).map((row) => [row.slice(2), indexMarkOptions(row)[0]]));
+
   const ops: SaveSessionConfigOp[] = [];
   for (const rel of candidatePaths) {
     const statusRow = statusByPath.get(rel);
@@ -192,6 +216,8 @@ export async function planWorktreeSessionConfigSave(wt: string): Promise<{ ops: 
     // skip-worktree leaves files out, or their edits unreported. Then only generated entries
     // that are already staged need to come out.
     const worktreeStatus = statusRow?.y ?? (renamedAway.has(rel) ? 'D' : ' ');
+    const mark = markByPath.get(rel);
+    if (worktreeStatus === ' ' && mark && stagedEntries.length === 1) await assertNoUnreportedEdit(wt, stagedEntries[0], rel, mark);
     if (worktreeStatus === ' ' && !staged) continue;
     const disk = worktreeStatus === ' ' ? staged : await readSessionConfigDiskFile(wt, rel);
     const reconciled = reconcileSessionConfigDiffOrThrow(rel, headEntry?.raw ?? null, disk?.raw ?? null);

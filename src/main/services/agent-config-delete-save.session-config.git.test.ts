@@ -12,7 +12,7 @@ vi.mock('./agent-settings-service', () => ({
 vi.mock('./agent-system', () => ({ resolveOrchestrator: vi.fn() }));
 vi.mock('./chat-idle-settings', () => ({ setAgentIdleSleep: vi.fn() }));
 
-import { clearAgentConfigCache, deleteCommitAndPush, deleteWithCleanupBranch, flushAllAgentConfigs } from './agent-config';
+import { clearAgentConfigCache, deleteCommitAndPush, deleteForce, deleteWithCleanupBranch, flushAllAgentConfigs } from './agent-config';
 import type { DurableAgentConfig } from '../../shared/types';
 
 const AGENT_ID = 'durable_1_sc_saver';
@@ -357,6 +357,33 @@ describe.each(MODES)('$mode keeps Clubhouse-generated session config out of stag
     const tip = revOrNull(branch);
     if (tip) expect(tip).toBe(main);
     expect(revOrNull(`refs/heads/${branch}`, remote)).toBeNull();
+  });
+
+  it.each(['skip-worktree', 'assume-unchanged'])('keeps the agent when a file marked %s has an edit, and can still delete it without saving', async (mark) => {
+    const remote = setupRemote();
+    writeWt('.mcp.json', JSON.stringify({ mcpServers: { mine: USER_SERVER } }, null, 2));
+    git(['add', '.mcp.json'], wt);
+    git(['commit', '-q', '-m', 'mine'], wt);
+    git(['update-index', `--${mark}`, '.mcp.json'], wt);
+    const edited = JSON.stringify({ mcpServers: { mine: USER_SERVER, second: USER_SERVER } }, null, 2);
+    writeWt('.mcp.json', edited);
+
+    const result = await run(project, AGENT_ID);
+    await flushAllAgentConfigs();
+
+    expect(result.ok).toBe(false);
+    expect(result.message).toContain('".mcp.json"');
+    expect(result.message).toContain(`git update-index --no-${mark}`);
+    expect(result.message).toContain('Nothing was deleted');
+    expect(git(['rev-parse', '--abbrev-ref', 'HEAD'], wt)).toBe(`${NAME}/standby`);
+    expect(fs.readFileSync(path.join(wt, '.mcp.json'), 'utf-8')).toBe(edited);
+    expect((await agentRow())?.worktreePath).toBe(wt);
+    expect(git(['for-each-ref'], remote)).toBe('');
+
+    expect(await deleteForce(project, AGENT_ID)).toMatchObject({ ok: true });
+    await flushAllAgentConfigs();
+    expect(fs.existsSync(wt)).toBe(false);
+    expect(await agentRow()).toBeUndefined();
   });
 
   it('preserves pure user-authored .mcp.json verbatim (control)', async () => {

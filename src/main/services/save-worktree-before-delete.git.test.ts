@@ -144,8 +144,46 @@ describe('session config git left out of the worktree', () => {
     if (changes) expect(git('show', '--format=', '--name-only', 'HEAD')).toBe('in/a.txt');
   });
 
-  it.each([['missing', undefined], ['holding only Clubhouse’s entries', CLUBHOUSES]])('keeps a file marked skip-worktree by hand and %s', async (_state, content) => {
-    committed(); git('update-index', '--skip-worktree', '.mcp.json');
+  describe.each([['skip-worktree', 'session_config_skip_worktree_edit'], ['assume-unchanged', 'session_config_assume_unchanged_edit']])('and marked %s by hand', (mark, reason) => {
+    const setMark = (rel: string) => git('update-index', `--${mark}`, rel);
+
+    it('refuses the user’s own edit, says how to save it, and saves it once the mark is gone', async () => {
+      const edit = MINE.replace('user-mcp', 'edited');
+      committed(); setMark('.mcp.json'); write('.mcp.json', edit); write('in/a.txt', 'changed\n');
+      expect(git('status', '--porcelain')).toBe('M in/a.txt');
+      await refuses(reason, '.mcp.json');
+      await expect(save()).rejects.toThrow(new RegExp(`"\\.mcp\\.json".*git update-index --no-${mark}`));
+      git('update-index', `--no-${mark}`, '.mcp.json');
+      expect(await save()).toEqual({ committed: true, pushed: false });
+      expect(git('show', 'HEAD:.mcp.json')).toBe(edit);
+    });
+
+    it('refuses the edit next to Clubhouse’s entries, on disk or staged', async () => {
+      const edit = BOTH.replace('user-mcp', 'edited');
+      committed(); setMark('.mcp.json'); write('.mcp.json', edit);
+      await refuses(reason, '.mcp.json');
+      git('update-index', `--no-${mark}`, '.mcp.json'); write('.mcp.json', BOTH); git('add', '.mcp.json'); setMark('.mcp.json'); write('.mcp.json', edit);
+      await refuses(reason, '.mcp.json');
+    });
+
+    it('saves past the user’s own entries when Clubhouse’s are the only difference', async () => {
+      committed(); setMark('.mcp.json'); write('.mcp.json', BOTH); write('in/a.txt', 'changed\n');
+      expect(await save()).toEqual({ committed: true, pushed: false });
+      expect(git('show', '--format=', '--name-only', 'HEAD')).toBe('in/a.txt');
+      kept('.mcp.json');
+    });
+
+    it('saves past line endings git converts', async () => {
+      write('.codex/config.toml', 'model = "o3"\n'); commit('Config'); git('config', 'core.autocrlf', 'true');
+      setMark('.codex/config.toml'); write('.codex/config.toml', 'model = "o3"\r\n');
+      expect(await save()).toEqual({ committed: false, pushed: false });
+      write('.codex/config.toml', 'model = "o4"\r\n');
+      await refuses(reason, '.codex/config.toml');
+    });
+  });
+
+  it.each(['skip-worktree', 'assume-unchanged'].flatMap(mark => [[mark, 'missing', undefined], [mark, 'holding only Clubhouse’s entries', CLUBHOUSES]]))('keeps a file marked %s by hand and %s', async (mark, _state, content) => {
+    committed(); git('update-index', `--${mark}`, '.mcp.json');
     if (content) write('.mcp.json', content); else fs.rmSync(path.join(wt, '.mcp.json'));
     write('in/a.txt', 'changed\n');
     expect(await save()).toEqual({ committed: true, pushed: false });
