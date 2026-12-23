@@ -91,481 +91,158 @@ export function annexOperationPathPattern(path: string): RegExp {
   return new RegExp(`^${pattern}$`);
 }
 
-// Pure JSON literals deliberately keep generation dependency-free and statically reproducible.
+// Built from plain values in this file alone, which keeps generation dependency-free and reproducible.
+const STRING: AnnexOperationSchema = { type: 'string' };
+const BOOLEAN: AnnexOperationSchema = { type: 'boolean' };
+const BOOLEAN_OR_NULL: AnnexOperationSchema = { type: ['boolean', 'null'] };
+const REVISION: AnnexOperationSchema = { type: 'string', pattern: '^[a-f0-9]{64}$' };
+const ref = (name: string): AnnexOperationSchema => ({ $ref: `#/$defs/${name}` });
+
+/** An open object: readers ignore fields it doesn't name. Every named field is required unless `required` says otherwise. */
+function objectSchema(properties: Record<string, AnnexOperationSchema>, required = Object.keys(properties)): AnnexOperationSchema {
+  return { type: 'object', properties, required, additionalProperties: true };
+}
+
 export const ANNEX_OPERATION_SCHEMAS: Record<string, AnnexOperationSchema> = {
-  "AnnexClientInfo": {
-    "type": "object",
-    "properties": {
-      "app": {
-        "type": "string"
-      },
-      "version": {
-        "type": "string"
-      },
-      "build": {
-        "type": "string"
-      },
-      "platform": {
-        "type": "string"
-      },
-      "protocol": {
-        "type": "integer",
-        "minimum": 1,
-        "maximum": 1000
-      }
-    },
-    "required": [],
-    "additionalProperties": true
+  AnnexClientInfo: objectSchema({
+    app: STRING,
+    version: STRING,
+    build: STRING,
+    platform: STRING,
+    protocol: { type: 'integer', minimum: 1, maximum: 1000 },
+  }, []),
+  Status: objectSchema({
+    version: { const: '1' },
+    deviceName: STRING,
+    agentCount: { type: 'integer' },
+    orchestratorCount: { type: 'integer' },
+  }),
+  MobileCapabilities: {
+    ...objectSchema({
+      client: ref('AnnexClientInfo'),
+      version: { const: 1 },
+      epoch: STRING,
+      controlAuth: { const: 'mtls-pinned-client' },
+      controlAvailable: BOOLEAN,
+      commands: { type: 'array', items: STRING },
+    }),
+    description: 'Stable bootstrap fields from handleMobileCapabilitiesRoute. Additional feature-specific capability objects retain their existing independent versions and are intentionally open.',
   },
-  "Status": {
-    "type": "object",
-    "properties": {
-      "version": {
-        "const": "1"
-      },
-      "deviceName": {
-        "type": "string"
-      },
-      "agentCount": {
-        "type": "integer"
-      },
-      "orchestratorCount": {
-        "type": "integer"
-      }
-    },
-    "required": [
-      "version",
-      "deviceName",
-      "agentCount",
-      "orchestratorCount"
-    ],
-    "additionalProperties": true
+  HostAvailability: objectSchema({
+    version: { const: 1 },
+    revision: REVISION,
+    platform: { enum: ['darwin', 'win32', 'linux', 'unsupported'] },
+    keepAwake: objectSchema({ supported: BOOLEAN, requested: BOOLEAN, active: BOOLEAN_OR_NULL }),
+    startAtLogin: objectSchema({
+      supported: BOOLEAN,
+      openAtLogin: BOOLEAN_OR_NULL,
+      effective: BOOLEAN_OR_NULL,
+      status: { enum: ['enabled', 'disabled', 'requires-approval', 'not-found', 'unknown', 'unavailable', 'unsupported'] },
+    }),
+  }),
+  HostAvailabilityChange: {
+    ...objectSchema({
+      version: { const: 1 },
+      expectedRevision: REVISION,
+      key: { enum: ['keepAwake', 'startAtLogin'] },
+      value: BOOLEAN,
+    }),
+    additionalProperties: false,
   },
-  "MobileCapabilities": {
-    "type": "object",
-    "properties": {
-      "client": {
-        "$ref": "#/$defs/AnnexClientInfo"
-      },
-      "version": {
-        "const": 1
-      },
-      "epoch": {
-        "type": "string"
-      },
-      "controlAuth": {
-        "const": "mtls-pinned-client"
-      },
-      "controlAvailable": {
-        "type": "boolean"
-      },
-      "commands": {
-        "type": "array",
-        "items": {
-          "type": "string"
-        }
-      }
-    },
-    "required": [
-      "client",
-      "version",
-      "epoch",
-      "controlAuth",
-      "controlAvailable",
-      "commands"
-    ],
-    "additionalProperties": true,
-    "description": "Stable bootstrap fields from handleMobileCapabilitiesRoute. Additional feature-specific capability objects retain their existing independent versions and are intentionally open."
-  },
-  "HostAvailability": {
-    "type": "object",
-    "properties": {
-      "version": {
-        "const": 1
-      },
-      "revision": {
-        "type": "string",
-        "pattern": "^[a-f0-9]{64}$"
-      },
-      "platform": {
-        "enum": [
-          "darwin",
-          "win32",
-          "linux",
-          "unsupported"
-        ]
-      },
-      "keepAwake": {
-        "type": "object",
-        "properties": {
-          "supported": {
-            "type": "boolean"
-          },
-          "requested": {
-            "type": "boolean"
-          },
-          "active": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "supported",
-          "requested",
-          "active"
-        ],
-        "additionalProperties": true
-      },
-      "startAtLogin": {
-        "type": "object",
-        "properties": {
-          "supported": {
-            "type": "boolean"
-          },
-          "openAtLogin": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
-          "effective": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
-          "status": {
-            "enum": [
-              "enabled",
-              "disabled",
-              "requires-approval",
-              "not-found",
-              "unknown",
-              "unavailable",
-              "unsupported"
-            ]
-          }
-        },
-        "required": [
-          "supported",
-          "openAtLogin",
-          "effective",
-          "status"
-        ],
-        "additionalProperties": true
-      }
-    },
-    "required": [
-      "version",
-      "revision",
-      "platform",
-      "keepAwake",
-      "startAtLogin"
-    ],
-    "additionalProperties": true
-  },
-  "HostAvailabilityChange": {
-    "type": "object",
-    "properties": {
-      "version": {
-        "const": 1
-      },
-      "expectedRevision": {
-        "type": "string",
-        "pattern": "^[a-f0-9]{64}$"
-      },
-      "key": {
-        "enum": [
-          "keepAwake",
-          "startAtLogin"
-        ]
-      },
-      "value": {
-        "type": "boolean"
-      }
-    },
-    "required": [
-      "version",
-      "expectedRevision",
-      "key",
-      "value"
-    ],
-    "additionalProperties": false
-  },
-  "HostAvailabilityResult": {
-    "type": "object",
-    "properties": {
-      "outcome": {
-        "enum": [
-          "applied",
-          "unchanged",
-          "unconfirmed"
-        ]
-      },
-      "availability": {
-        "$ref": "#/$defs/HostAvailability"
-      },
-      "reason": {
-        "enum": [
-          "os-approval-required",
-          "os-state-unconfirmed",
-          "os-change-unconfirmed"
-        ]
-      }
-    },
-    "required": [
-      "outcome",
-      "availability"
-    ],
-    "additionalProperties": true
-  }
+  HostAvailabilityResult: objectSchema({
+    outcome: { enum: ['applied', 'unchanged', 'unconfirmed'] },
+    availability: ref('HostAvailability'),
+    reason: { enum: ['os-approval-required', 'os-state-unconfirmed', 'os-change-unconfirmed'] },
+  }, ['outcome', 'availability']),
 };
+
+const refusal = (status: number, code: string): AnnexOperationRefusal => ({ status, code });
+const controllerAuth = (revalidate: boolean): AnnexOperationAuthRequirement => (
+  { direct: 'paired-pinned-controller', reverse: 'active-desktop-network-member', revalidate }
+);
+/** What any route for a paired controller may answer, after `unauthorized` where the route sends that. */
+const CONTROLLER_REFUSALS = [
+  refusal(401, 'peer_not_paired'),
+  refusal(401, 'needs_pairing'),
+  refusal(403, 'peer_role_not_allowed'),
+  refusal(500, 'internal_error'),
+];
+const HOST_AVAILABILITY = {
+  family: 'host-availability',
+  path: '/api/v1/app/availability',
+  sinceContractVersion: 1,
+  phoneUses: false,
+  auth: controllerAuth(true),
+};
+const hostAvailabilityBinding = (preloadMethod: string): AnnexOperationBinding => ({
+  ipcChannel: 'annex-client:host-availability',
+  preloadMethod,
+  clientRefusals: { 404: 'availability_not_supported', 409: 'availability_changed' },
+  clientFallbackError: 'availability_unconfirmed',
+});
 
 export const ANNEX_OPERATION_DEFINITIONS: readonly AnnexOperationDefinition[] = [
   {
-    "id": "status.read",
-    "family": "status",
-    "method": "GET",
-    "path": "/api/v1/status",
-    "sinceContractVersion": 1,
-    "phoneUses": true,
-    "auth": {
-      "direct": "paired-pinned-controller",
-      "reverse": "active-desktop-network-member",
-      "revalidate": false
-    },
-    "response": {
-      "status": 200,
-      "body": {
-        "$ref": "#/$defs/Status"
-      }
-    },
-    "refusals": [
-      {
-        "status": 401,
-        "code": "unauthorized"
-      },
-      {
-        "status": 401,
-        "code": "peer_not_paired"
-      },
-      {
-        "status": 401,
-        "code": "needs_pairing"
-      },
-      {
-        "status": 403,
-        "code": "peer_role_not_allowed"
-      },
-      {
-        "status": 500,
-        "code": "internal_error"
-      }
-    ],
-    "sizeLimits": []
+    id: 'status.read',
+    family: 'status',
+    method: 'GET',
+    path: '/api/v1/status',
+    sinceContractVersion: 1,
+    phoneUses: true,
+    auth: controllerAuth(false),
+    response: { status: 200, body: ref('Status') },
+    refusals: [refusal(401, 'unauthorized'), ...CONTROLLER_REFUSALS],
+    sizeLimits: [],
   },
   {
-    "id": "mobile.capabilities.read",
-    "family": "mobile",
-    "method": "GET",
-    "path": "/api/v1/mobile/capabilities",
-    "sinceContractVersion": 1,
-    "phoneUses": true,
-    "auth": {
-      "direct": "paired-pinned-controller",
-      "reverse": "active-desktop-network-member",
-      "revalidate": false
-    },
-    "response": {
-      "status": 200,
-      "body": {
-        "$ref": "#/$defs/MobileCapabilities"
-      }
-    },
-    "refusals": [
-      {
-        "status": 401,
-        "code": "peer_not_paired"
-      },
-      {
-        "status": 401,
-        "code": "needs_pairing"
-      },
-      {
-        "status": 403,
-        "code": "peer_role_not_allowed"
-      },
-      {
-        "status": 500,
-        "code": "internal_error"
-      },
-      {
-        "status": 403,
-        "code": "client_certificate_required"
-      }
-    ],
-    "sizeLimits": []
+    id: 'mobile.capabilities.read',
+    family: 'mobile',
+    method: 'GET',
+    path: '/api/v1/mobile/capabilities',
+    sinceContractVersion: 1,
+    phoneUses: true,
+    auth: controllerAuth(false),
+    response: { status: 200, body: ref('MobileCapabilities') },
+    refusals: [...CONTROLLER_REFUSALS, refusal(403, 'client_certificate_required')],
+    sizeLimits: [],
   },
   {
-    "id": "host-availability.read",
-    "binding": {
-      "ipcChannel": "annex-client:host-availability",
-      "preloadMethod": "hostAvailability",
-      "clientRefusals": {
-        "404": "availability_not_supported",
-        "409": "availability_changed"
-      },
-      "clientFallbackError": "availability_unconfirmed"
-    },
-    "family": "host-availability",
-    "method": "GET",
-    "path": "/api/v1/app/availability",
-    "sinceContractVersion": 1,
-    "phoneUses": false,
-    "auth": {
-      "direct": "paired-pinned-controller",
-      "reverse": "active-desktop-network-member",
-      "revalidate": true
-    },
-    "response": {
-      "status": 200,
-      "body": {
-        "$ref": "#/$defs/HostAvailability"
-      }
-    },
-    "refusals": [
-      {
-        "status": 401,
-        "code": "unauthorized"
-      },
-      {
-        "status": 401,
-        "code": "peer_not_paired"
-      },
-      {
-        "status": 401,
-        "code": "needs_pairing"
-      },
-      {
-        "status": 403,
-        "code": "peer_role_not_allowed"
-      },
-      {
-        "status": 500,
-        "code": "internal_error"
-      },
-      {
-        "status": 403,
-        "code": "availability_authorization_changed"
-      },
-      {
-        "status": 500,
-        "code": "availability_unconfirmed"
-      }
+    ...HOST_AVAILABILITY,
+    id: 'host-availability.read',
+    binding: hostAvailabilityBinding('hostAvailability'),
+    method: 'GET',
+    response: { status: 200, body: ref('HostAvailability') },
+    refusals: [
+      refusal(401, 'unauthorized'),
+      ...CONTROLLER_REFUSALS,
+      refusal(403, 'availability_authorization_changed'),
+      refusal(500, 'availability_unconfirmed'),
     ],
-    "sizeLimits": []
+    sizeLimits: [],
   },
   {
-    "id": "host-availability.change",
-    "binding": {
-      "ipcChannel": "annex-client:host-availability",
-      "preloadMethod": "changeHostAvailability",
-      "clientRefusals": {
-        "404": "availability_not_supported",
-        "409": "availability_changed"
-      },
-      "clientFallbackError": "availability_unconfirmed"
-    },
-    "family": "host-availability",
-    "method": "PATCH",
-    "path": "/api/v1/app/availability",
-    "sinceContractVersion": 1,
-    "phoneUses": false,
-    "auth": {
-      "direct": "paired-pinned-controller",
-      "reverse": "active-desktop-network-member",
-      "revalidate": true
-    },
-    "response": {
-      "status": 200,
-      "body": {
-        "$ref": "#/$defs/HostAvailabilityResult"
-      }
-    },
-    "refusals": [
-      {
-        "status": 401,
-        "code": "unauthorized"
-      },
-      {
-        "status": 401,
-        "code": "peer_not_paired"
-      },
-      {
-        "status": 401,
-        "code": "needs_pairing"
-      },
-      {
-        "status": 403,
-        "code": "peer_role_not_allowed"
-      },
-      {
-        "status": 500,
-        "code": "internal_error"
-      },
-      {
-        "status": 403,
-        "code": "availability_authorization_changed"
-      },
-      {
-        "status": 409,
-        "code": "availability_changed"
-      },
-      {
-        "status": 409,
-        "code": "availability_unreadable"
-      },
-      {
-        "status": 409,
-        "code": "availability_outcome_unknown"
-      },
-      {
-        "status": 422,
-        "code": "availability_unsupported"
-      },
-      {
-        "status": 400,
-        "code": "invalid_availability_change"
-      },
-      {
-        "status": 500,
-        "code": "availability_unconfirmed"
-      },
-      {
-        "status": 400,
-        "code": "invalid_body"
-      },
-      {
-        "status": 400,
-        "code": "invalid_json"
-      },
-      {
-        "status": 413,
-        "code": "too_large"
-      }
+    ...HOST_AVAILABILITY,
+    id: 'host-availability.change',
+    binding: hostAvailabilityBinding('changeHostAvailability'),
+    method: 'PATCH',
+    request: ref('HostAvailabilityChange'),
+    response: { status: 200, body: ref('HostAvailabilityResult') },
+    refusals: [
+      refusal(401, 'unauthorized'),
+      ...CONTROLLER_REFUSALS,
+      refusal(403, 'availability_authorization_changed'),
+      refusal(409, 'availability_changed'),
+      refusal(409, 'availability_unreadable'),
+      refusal(409, 'availability_outcome_unknown'),
+      refusal(422, 'availability_unsupported'),
+      refusal(400, 'invalid_availability_change'),
+      refusal(500, 'availability_unconfirmed'),
+      refusal(400, 'invalid_body'),
+      refusal(400, 'invalid_json'),
+      refusal(413, 'too_large'),
     ],
-    "sizeLimits": [
-      {
-        "scope": "request-body",
-        "bytes": 1048576
-      }
-    ],
-    "request": {
-      "$ref": "#/$defs/HostAvailabilityChange"
-    }
-  }
+    sizeLimits: [{ scope: 'request-body', bytes: 1048576 }],
+  },
 ];
 
 /** Runtime derivation and the published catalog share the same definitions. */
