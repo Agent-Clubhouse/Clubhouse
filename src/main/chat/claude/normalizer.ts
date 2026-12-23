@@ -2,7 +2,7 @@ import type { ChatImage } from '../../../shared/chat';
 import { tokenCount } from '../../../shared/provider-usage';
 import { reportedSkillNames } from '../../../shared/chat/provider-skills';
 import { reportedMcpToolNames } from '../../../shared/chat/provider-inventory';
-import type { ClaudeBackgroundTask, ClaudeChatEvent, ClaudeChatEventBody, ClaudeCommand, ClaudeUsage } from './events';
+import type { ClaudeChatEvent, ClaudeChatEventBody, ClaudeCommand, ClaudeUsage } from './events';
 import { isRecord } from '../../../shared/records';
 
 /**
@@ -49,13 +49,6 @@ function toolResultImages(content: unknown): ChatImage[] {
   return out;
 }
 
-function userText(content: unknown): string {
-  if (typeof content === 'string') return content;
-  return arr(content)
-    .map((b) => (isRecord(b) && b.type === 'text' ? str(b.text) ?? '' : ''))
-    .join('');
-}
-
 const SUBAGENT_PHASES: Record<string, 'started' | 'progress' | 'notification' | 'updated'> = {
   task_started: 'started',
   task_progress: 'progress',
@@ -65,7 +58,7 @@ const SUBAGENT_PHASES: Record<string, 'started' | 'progress' | 'notification' | 
 
 /**
  * Stateful mapper from Claude stream-json wire messages to Clubhouse chat
- * events, stamping each with session id, turn id and sequence number.
+ * events, stamping each with the session id.
  *
  * The transport owns one instance per session. Control-protocol frames
  * (`control_request` / `control_response`) never reach it: transports handle
@@ -74,10 +67,6 @@ const SUBAGENT_PHASES: Record<string, 'started' | 'progress' | 'notification' | 
  */
 export class ClaudeNormalizer {
   private sessionId = '';
-  private turnId = 1;
-  private seq = 0;
-  /** Bumped by the next event after a turn ends, so `turn_ended` keeps its turn's id. */
-  private turnPending = false;
   private readonly toolNames = new Map<string, string>();
   private readonly streamMessageIds = new Map<string, string>();
 
@@ -85,14 +74,9 @@ export class ClaudeNormalizer {
     return this.sessionId;
   }
 
-  /** Stamp a transport-produced event body with the envelope. */
+  /** Stamp a transport-produced event body with the session id. */
   emit(body: ClaudeChatEventBody): ClaudeChatEvent {
-    if (this.turnPending && body.kind !== 'session_ended') {
-      this.turnPending = false;
-      this.turnId += 1;
-    }
-    this.seq += 1;
-    return { ...body, sessionId: this.sessionId, turnId: this.turnId, seq: this.seq };
+    return { ...body, sessionId: this.sessionId };
   }
 
   normalize(msg: ClaudeWireMessage): ClaudeChatEvent[] {
@@ -106,11 +90,7 @@ export class ClaudeNormalizer {
       && Object.prototype.hasOwnProperty.call(msg, 'user_message_uuids')) {
       bodies.unshift({ kind: 'input_receipt', inputIds: msg.user_message_uuids });
     }
-    return bodies.map((b) => {
-      const ev = this.emit(b);
-      if (b.kind === 'turn_ended') this.turnPending = true;
-      return ev;
-    });
+    return bodies.map((b) => this.emit(b));
   }
 
   private map(msg: ClaudeWireMessage): ClaudeChatEventBody[] {
@@ -134,7 +114,6 @@ export class ClaudeNormalizer {
           rateLimitType: str(info.rateLimitType),
           resetsAt: num(info.resetsAt),
           utilization: num(info.utilization),
-          isUsingOverage: typeof info.isUsingOverage === 'boolean' ? info.isUsingOverage : undefined,
           overageStatus: str(info.overageStatus),
           overageResetsAt: num(info.overageResetsAt),
           overageDisabledReason: str(info.overageDisabledReason),
@@ -143,9 +122,9 @@ export class ClaudeNormalizer {
       case 'keep_alive':
         return [];
       case 'conversation_reset':
-        return [{ kind: 'conversation_reset', trigger: str(msg.trigger) }];
+        return [{ kind: 'conversation_reset' }];
       case 'tool_progress':
-        return [this.mapToolProgress(msg, parentToolCallId)];
+        return [this.mapToolProgress(msg)];
       // A queued prompt's fate (queued, started, completed, …). Clubhouse
       // tracks its own queue and sends no command uuids, so there's nothing to show.
       case 'command_lifecycle':
@@ -161,16 +140,12 @@ export class ClaudeNormalizer {
       return [{
         kind: 'session_started',
         model: str(msg.model) ?? '',
-        cwd: str(msg.cwd) ?? '',
         permissionMode: str(msg.permissionMode) ?? '',
         cliVersion: str(msg.claude_code_version) ?? '',
-        tools: arr(msg.tools).filter((t): t is string => typeof t === 'string'),
-        slashCommands: arr(msg.slash_commands).filter((t): t is string => typeof t === 'string'),
         parentToolCallId: str(msg.parent_tool_use_id),
         skills: reportedSkillNames(msg.skills),
         mcpTools: reportedMcpToolNames(msg.tools),
         apiKeySource: str(msg.apiKeySource),
-        capabilities: msg.capabilities,
         ...(Array.isArray(msg.mcp_servers) && {
           mcpServers: msg.mcp_servers.filter(isRecord).flatMap((s) => {
             const name = str(s.name);
@@ -181,8 +156,7 @@ export class ClaudeNormalizer {
       }];
     }
     if (subtype === 'compact_boundary') {
-      const meta = isRecord(msg.compact_metadata) ? msg.compact_metadata : {};
-      return [{ kind: 'compacted', trigger: str(meta.trigger), preTokens: num(meta.pre_tokens) }];
+      return [{ kind: 'compacted' }];
     }
     if (subtype === 'status') {
       // One frame can carry a mode change and a compaction state together.
@@ -205,18 +179,12 @@ export class ClaudeNormalizer {
     }
     // A running estimate of thinking progress, not billed usage; turn_ended carries the real token counts.
     if (subtype === 'thinking_tokens') return [];
-    if (subtype === 'background_tasks_changed') {
-      const tasks: ClaudeBackgroundTask[] = arr(msg.tasks).filter(isRecord).map((t) => ({
-        taskId: str(t.task_id) ?? '',
-        taskType: str(t.task_type) ?? '',
-        description: str(t.description) ?? '',
-        ...(str(t.subagent_type) ? { subagentType: str(t.subagent_type) } : {}),
-        ambient: t.ambient === true,
-      }));
-      return [{ kind: 'background_tasks', tasks }];
-    }
+    // Subagent status still comes from task_started / task_notification: whether this
+    // set lists foreground subagents isn't settled, and reading a missing one as
+    // finished would end it early.
+    if (subtype === 'background_tasks_changed') return [];
     if (subtype === 'vcs_state_changed') {
-      return [{ kind: 'vcs_changed', vcsKind: str(msg.kind) ?? 'unknown', branch: str(msg.branch), cwd: str(msg.cwd) }];
+      return [{ kind: 'vcs_changed', vcsKind: str(msg.kind) ?? 'unknown', branch: str(msg.branch) }];
     }
     // A PR or MR was published or linked (github, gitlab, …). Nothing in chat shows PRs yet.
     if (subtype === 'code_change_published') return [];
@@ -225,9 +193,7 @@ export class ClaudeNormalizer {
         kind: 'api_retry',
         attempt: num(msg.attempt) ?? 0,
         maxRetries: num(msg.max_retries) ?? 0,
-        retryDelayMs: num(msg.retry_delay_ms),
         errorStatus: num(msg.error_status),
-        error: str(msg.error),
         noResponse: isRecord(msg.no_response),
       }];
     }
@@ -296,21 +262,16 @@ export class ClaudeNormalizer {
     return [{ kind: 'unmapped', type: 'system', subtype, raw: msg }];
   }
 
-  private mapToolProgress(msg: ClaudeWireMessage, parentToolCallId?: string): ClaudeChatEventBody {
+  private mapToolProgress(msg: ClaudeWireMessage): ClaudeChatEventBody {
     const r = isRecord(msg.subagent_retry) ? msg.subagent_retry : undefined;
     return {
       kind: 'tool_progress',
       toolCallId: str(msg.tool_use_id) ?? '',
-      toolName: str(msg.tool_name) ?? '',
-      elapsedSeconds: num(msg.elapsed_time_seconds) ?? 0,
-      heartbeat: msg.heartbeat === true,
-      ...(parentToolCallId ? { parentToolCallId } : {}),
       ...(str(msg.subagent_type) ? { subagentType: str(msg.subagent_type) } : {}),
       ...(r ? {
         retry: {
           attempt: num(r.attempt) ?? 0,
           maxRetries: num(r.max_retries) ?? 0,
-          retryDelayMs: num(r.retry_delay_ms),
           errorStatus: num(r.error_status),
           errorCategory: str(r.error_category),
         },
@@ -397,8 +358,8 @@ export class ClaudeNormalizer {
       });
     }
     // Plain user text only reaches us as a replay (--replay-user-messages) or
-    // a synthetic message the CLI injected; the host already knows what it sent.
-    return [{ kind: 'user_message', text: userText(content), uuid: str(msg.uuid), replay: msg.isReplay === true }];
+    // a synthetic message the CLI injected; the chat runtime records what it sent.
+    return [];
   }
 
   private mapResult(msg: ClaudeWireMessage): ClaudeChatEventBody {
@@ -409,11 +370,9 @@ export class ClaudeNormalizer {
       result: str(msg.result),
       errors: Array.isArray(msg.errors) ? msg.errors.filter((e): e is string => typeof e === 'string') : undefined,
       durationMs: num(msg.duration_ms),
-      numTurns: num(msg.num_turns),
       totalCostUsd: num(msg.total_cost_usd),
       usage: toUsage(msg.usage),
       modelUsage: isRecord(msg.modelUsage) ? msg.modelUsage : undefined,
-      queuedTurnCount: num(msg.queued_turn_count),
       stopReason: str(msg.stop_reason),
       terminalReason: str(msg.terminal_reason),
     };

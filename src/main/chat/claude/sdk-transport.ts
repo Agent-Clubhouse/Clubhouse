@@ -26,6 +26,7 @@ import {
   toWireUserMessage,
   type ClaudeAppliedSettings,
   type ClaudeEffort,
+  type ClaudeTransport,
   type ClaudeTransportLog,
   type ClaudeTransportOptions,
   type ClaudeUserInput,
@@ -55,7 +56,7 @@ export const SDK_INIT_TIMEOUT_MS = 30_000;
  * is never used: `pathToClaudeCodeExecutable` is always the user's install,
  * and the process is spawned through Clubhouse's own spawn rules.
  */
-export class ClaudeSdkTransport extends ClaudeTransportBase {
+export class ClaudeSdkTransport extends ClaudeTransportBase implements ClaudeTransport {
   private readonly input = new AsyncQueue<SDKUserMessage>();
   private query: Query | null = null;
   private child: ChildProcess | null = null;
@@ -95,14 +96,11 @@ export class ClaudeSdkTransport extends ClaudeTransportBase {
       mcpServersDelivery: 'argv',
       resume: opts.resume,
       ...(opts.continueLatest === true && !opts.resume && { continue: true }),
-      forkSession: opts.forkSession,
-      resumeSessionAt: opts.resumeSessionAt,
       includePartialMessages: opts.includePartialMessages ?? true,
       // Keep Claude Code's own prompt, as the TUI does; omitting it gives an empty prompt.
       systemPrompt: { type: 'preset', preset: 'claude_code', append: opts.appendSystemPrompt },
       allowedTools: opts.allowedTools,
       disallowedTools: opts.disallowedTools,
-      additionalDirectories: opts.additionalDirectories,
       ...(opts.persistSession === false && { persistSession: false }),
       canUseTool: async (toolName, input, o) => {
         const requestId = this.chatRequestId((o as { requestId?: string }).requestId ?? o.toolUseID);
@@ -118,11 +116,9 @@ export class ClaudeSdkTransport extends ClaudeTransportBase {
           title: o.title,
           description: o.description,
           displayName: o.displayName,
-          blockedPath: o.blockedPath,
           decisionReason: o.decisionReason,
           decisionReasonType: typeof extra.decisionReasonType === 'string' ? extra.decisionReasonType : undefined,
           decisionReasonCode: typeof extra.decisionReasonCode === 'string' ? extra.decisionReasonCode : undefined,
-          agentId: o.agentID,
         }, o.signal);
         // Cancelled by the CLI: the SDK drops this answer, but canUseTool must return one.
         return (result ?? { behavior: 'deny', message: 'Request cancelled', toolUseID: o.toolUseID }) as PermissionResult;
@@ -283,10 +279,7 @@ export class ClaudeSdkTransport extends ClaudeTransportBase {
   }
 
   async mcpServerStatus(): Promise<unknown> {
-    // Typed in the SDK this repo pins; checked anyway, so an older SDK just has no reasons to give.
-    const query = this.requireQuery() as Partial<Pick<Query, 'mcpServerStatus'>>;
-    if (typeof query.mcpServerStatus !== 'function') return undefined;
-    return query.mcpServerStatus();
+    return this.requireQuery().mcpServerStatus();
   }
 
   hasExited(): boolean {
@@ -337,24 +330,6 @@ export class ClaudeSdkTransport extends ClaudeTransportBase {
     if (!this.query || this.isEnded) throw new Error('Claude SDK session is not running');
     return this.query;
   }
-}
-
-/**
- * Session helpers over the CLI's on-disk JSONL (SDK `listSessions` / `getSessionMessages`).
- *
- * `includeWorktrees` defaults to false here (the SDK defaults to true): each
- * Clubhouse agent runs in its own worktree, so its sessions are the ones for
- * that cwd. Including worktrees also makes the SDK resolve and run
- * `git worktree list`, which can take seconds on Windows.
- */
-export async function listClaudeSessions(cwd: string, opts?: { limit?: number; offset?: number; includeWorktrees?: boolean }) {
-  const sdk = await loadClaudeAgentSdk();
-  return sdk.listSessions({ dir: cwd, limit: opts?.limit, offset: opts?.offset, includeWorktrees: opts?.includeWorktrees ?? false });
-}
-
-export async function readClaudeSession(sessionId: string, cwd: string, opts?: { limit?: number; offset?: number }) {
-  const sdk = await loadClaudeAgentSdk();
-  return sdk.getSessionMessages(sessionId, { dir: cwd, limit: opts?.limit, offset: opts?.offset });
 }
 
 /**

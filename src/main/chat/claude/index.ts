@@ -11,7 +11,7 @@ export type {
   ClaudeTransportOptions,
   ClaudeUserInput,
 } from './transport';
-export { ClaudeSdkTransport, listClaudeSessions, readClaudeSession } from './sdk-transport';
+export { ClaudeSdkTransport } from './sdk-transport';
 
 /** Contract-facing driver (src/shared/chat): what the chat runtime should use. */
 export { ClaudeChatDriver, ClaudeChatDriverSession } from './driver';

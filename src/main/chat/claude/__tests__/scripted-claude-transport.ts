@@ -12,10 +12,9 @@ export class ScriptedClaudeTransport implements ClaudeTransport {
   readonly sent: ClaudeUserInput[] = [];
   readonly sessionId = 'claude-session-1';
   private readonly queue = new AsyncQueue<ClaudeChatEvent>();
-  private seq = 0;
   private n = 0;
   get events(): AsyncIterable<ClaudeChatEvent> { return this.queue; }
-  emit(body: ClaudeChatEventBody): void { this.queue.push({ ...body, sessionId: this.sessionId, turnId: 0, seq: ++this.seq } as ClaudeChatEvent); }
+  emit(body: ClaudeChatEventBody): void { this.queue.push({ ...body, sessionId: this.sessionId }); }
   async start(): Promise<void> { this.emit({ kind: 'initialized', commands: [], models: [], raw: { claude_code_version: '2.1.300' } }); }
   send(input: ClaudeUserInput): void { this.sent.push(input); }
   respondToPermission(): boolean { return true; }
