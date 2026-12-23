@@ -113,30 +113,35 @@ function markLegacyHousekeeping(topics: Map<string, BulletinMessage[]>, protecte
 
 const byTime = (a: BulletinMessage, b: BulletinMessage): number => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime();
 
-/** The oldest messages of unprotected topics beyond the board-wide limit, as their places in each topic. */
-function boardOverflow(
-  topics: ReadonlyMap<string, BulletinMessage[]>, protectedTopics: ReadonlySet<string>, maxTotal: number, retainMessageId?: string,
-): Map<string, Set<number>> {
-  const overflow = new Map<string, Set<number>>();
-  let total = 0;
-  for (const [topic, messages] of topics) if (!protectedTopics.has(topic)) total += messages.length;
-  if (total <= maxTotal) return overflow;
-  const all: Array<{ topic: string; index: number; timestamp: number }> = [];
-  for (const [topic, messages] of topics) {
-    if (protectedTopics.has(topic)) continue;
-    for (let i = 0; i < messages.length; i++) {
-      // A successful post must remain readable even if the clock moved backwards.
-      if (messages[i].id === retainMessageId) continue;
-      all.push({ topic, index: i, timestamp: new Date(messages[i].timestamp).getTime() });
-    }
+function countMessages(topics: ReadonlyMap<string, BulletinMessage[]>): number {
+  return [...topics.values()].reduce((total, messages) => total + messages.length, 0);
+}
+
+/** Take the oldest messages of unprotected topics beyond the board-wide limit out of `topics`, and return them per topic. */
+function pruneBoard(
+  topics: Map<string, BulletinMessage[]>, protectedTopics: ReadonlySet<string>, maxTotal: number, retainMessageId?: string,
+): Map<string, BulletinMessage[]> {
+  const removed = new Map<string, BulletinMessage[]>();
+  const prunable = [...topics].filter(([topic]) => !protectedTopics.has(topic));
+  const messages = prunable.flatMap(([, list]) => list);
+  if (messages.length <= maxTotal) return removed;
+  // A successful post must remain readable even if the clock moved backwards.
+  const oldest = new Set(messages.filter((m) => m.id !== retainMessageId).sort(byTime).slice(0, messages.length - maxTotal));
+  for (const [topic, list] of prunable) {
+    const kept = list.filter((m) => !oldest.has(m));
+    if (kept.length === list.length) continue;
+    removed.set(topic, list.filter((m) => oldest.has(m)));
+    if (kept.length > 0) topics.set(topic, kept);
+    else topics.delete(topic);
   }
-  all.sort((a, b) => a.timestamp - b.timestamp);
-  for (const { topic, index } of all.slice(0, total - maxTotal)) {
-    const indices = overflow.get(topic) ?? new Set<number>();
-    indices.add(index);
-    overflow.set(topic, indices);
-  }
-  return overflow;
+  return removed;
+}
+
+/** The last `limit` of these messages, only those after `since` when given. */
+function newestSince(messages: BulletinMessage[], since: string | undefined, limit: number): BulletinMessage[] {
+  const sinceTime = since ? new Date(since).getTime() : 0;
+  const newer = since ? messages.filter(m => new Date(m.timestamp).getTime() > sinceTime) : messages;
+  return newer.length > limit ? newer.slice(-limit) : newer;
 }
 
 class BulletinBoard {
@@ -191,7 +196,6 @@ class BulletinBoard {
           // lowercased. Merge colliding topics — concatenated and re-sorted by
           // timestamp — so no message history is dropped.
           let migrated = false;
-          const sourceTopics = new Map<string, string>();
           const seenIds = new Set<string>();
           const preservedInvalidMessages = new Map<string, unknown[]>();
           for (const [topic, messages] of Object.entries(data.topics || {})) {
@@ -219,20 +223,8 @@ class BulletinBoard {
               unique.push(m.topic === key ? m : { ...m, topic: key });
             }
             const existing = topics.get(key);
-            const existingTopic = sourceTopics.get(key);
-            if (existing && existingTopic !== undefined && existingTopic !== topic) {
-              migrated = true;
-              const mergedIds = new Set<string>();
-              const merged = [...existing, ...unique].filter(message => {
-                if (mergedIds.has(message.id)) return false;
-                mergedIds.add(message.id);
-                return true;
-              }).sort(byTime);
-              topics.set(key, merged);
-            } else {
-              topics.set(key, unique);
-            }
-            sourceTopics.set(key, existingTopic ?? topic);
+            if (existing) migrated = true;
+            topics.set(key, existing ? [...existing, ...unique].sort(byTime) : unique);
           }
           if (Array.isArray(data.protectedTopics)) {
             for (const t of data.protectedTopics) {
@@ -264,7 +256,7 @@ class BulletinBoard {
         } catch (err) {
           this.preservedInvalidMessages.clear();
           appLog('core:group-project', 'error', 'Failed to parse bulletin board', {
-            meta: { projectId: this.projectId, error: err instanceof Error ? err.message : String(err) },
+            meta: { projectId: this.projectId, error: errorText(err) },
           });
           throw err;
         }
@@ -281,7 +273,7 @@ class BulletinBoard {
     this.flushTimer = setTimeout(() => {
       void this.flush().catch((err) => {
         appLog('core:group-project', 'error', 'Failed to write bulletin board', {
-          meta: { projectId: this.projectId, error: err instanceof Error ? err.message : String(err) },
+          meta: { projectId: this.projectId, error: errorText(err) },
         });
       });
     }, FLUSH_DELAY_MS);
@@ -396,8 +388,8 @@ class BulletinBoard {
     }
 
     // Prune globally
-    const evictedBoard = this.pruneGlobal(message.id);
-    recordBulletinPost(evictedBoard > 0 ? 'evicted_topic' : evictedOwn > 0 ? 'evicted_message' : 'ok');
+    const evictedBoard = pruneBoard(this.topics, this.protectedTopics, this.maxTotal, message.id);
+    recordBulletinPost(evictedBoard.size > 0 ? 'evicted_topic' : evictedOwn > 0 ? 'evicted_message' : 'ok');
 
     this.markDirty();
     return message;
@@ -465,50 +457,13 @@ class BulletinBoard {
   /** Get all messages across all topics, sorted by timestamp. */
   async getAllMessages(since?: string, limit?: number): Promise<BulletinMessage[]> {
     await this.ensureLoaded();
-    let all: BulletinMessage[] = [];
-    for (const messages of this.topics.values()) {
-      all.push(...messages);
-    }
-    if (since) {
-      const sinceTime = new Date(since).getTime();
-      all = all.filter(m => new Date(m.timestamp).getTime() > sinceTime);
-    }
-    all.sort(byTime);
-    const effectiveLimit = limit ?? 100;
-    if (all.length > effectiveLimit) {
-      all = all.slice(-effectiveLimit);
-    }
-    return all;
+    return newestSince([...this.topics.values()].flat().sort(byTime), since, limit ?? 100);
   }
 
   /** Get messages from a specific topic. */
   async getTopicMessages(topic: string, since?: string, limit?: number): Promise<BulletinMessage[]> {
     await this.ensureLoaded();
-    let messages = this.topics.get(normalizeChannelName(topic)) ?? [];
-    if (since) {
-      const sinceTime = new Date(since).getTime();
-      messages = messages.filter(m => new Date(m.timestamp).getTime() > sinceTime);
-    }
-    const effectiveLimit = limit ?? 50;
-    if (messages.length > effectiveLimit) {
-      messages = messages.slice(-effectiveLimit);
-    }
-    return messages;
-  }
-
-  /** Returns how many messages were evicted to stay under the board-wide cap. */
-  private pruneGlobal(retainMessageId?: string): number {
-    let removed = 0;
-    for (const [topic, indices] of boardOverflow(this.topics, this.protectedTopics, this.maxTotal, retainMessageId)) {
-      const filtered = this.topics.get(topic)!.filter((_, i) => !indices.has(i));
-      if (filtered.length === 0) {
-        this.topics.delete(topic);
-      } else {
-        this.topics.set(topic, filtered);
-      }
-      removed += indices.size;
-    }
-    return removed;
+    return newestSince(this.topics.get(normalizeChannelName(topic)) ?? [], since, limit ?? 50);
   }
 
   // ── Topic protection ────────────────────────────────────────────────────
@@ -699,53 +654,32 @@ class BulletinBoard {
    */
   async trimToLimits(): Promise<number> {
     await this.ensureLoaded();
-    const beforeCount = this.totalMessageCount();
-    if (this.estimateTrimCount(this.maxPerTopic, this.maxTotal) > 0) beforeGroupWriteEffect(this.projectId, 'trim');
-
-    // Per-topic trim (skip protected)
-    for (const [topic, messages] of this.topics) {
-      if (this.protectedTopics.has(topic)) continue;
-      if (messages.length > this.maxPerTopic) {
-        messages.splice(0, messages.length - this.maxPerTopic);
-      }
-    }
-
-    // Global trim
-    this.pruneGlobal();
-
-    const afterCount = this.totalMessageCount();
-    const removed = beforeCount - afterCount;
-    if (removed > 0) {
-      this.markDirty();
-    }
-    return removed;
+    const { kept, removed } = this.planTrim(this.maxPerTopic, this.maxTotal);
+    if (removed.size === 0) return 0;
+    beforeGroupWriteEffect(this.projectId, 'trim');
+    this.topics = kept;
+    this.markDirty();
+    return countMessages(removed);
   }
 
-  /**
-   * Estimate how many messages would be removed if limits were changed
-   * to the given values. Does NOT mutate state.
-   */
-  estimateTrimCount(maxPerTopic: number, maxTotal: number): number {
-    let removed = 0;
-    let remainingTotal = 0;
-
-    // Estimate per-topic removals
+  /** What the board would keep and lose under these limits, without changing it. */
+  private planTrim(maxPerTopic: number, maxTotal: number): Record<'kept' | 'removed', Map<string, BulletinMessage[]>> {
+    const kept = new Map<string, BulletinMessage[]>();
+    const removed = new Map<string, BulletinMessage[]>();
     for (const [topic, messages] of this.topics) {
-      if (this.protectedTopics.has(topic)) continue;
-      if (messages.length > maxPerTopic) {
-        removed += messages.length - maxPerTopic;
-        remainingTotal += maxPerTopic;
-      } else {
-        remainingTotal += messages.length;
-      }
+      const excess = this.protectedTopics.has(topic) ? 0 : Math.max(0, messages.length - maxPerTopic);
+      if (excess > 0) removed.set(topic, messages.slice(0, excess));
+      kept.set(topic, messages.slice(excess));
     }
-
-    // Estimate global removals
-    if (remainingTotal > maxTotal) {
-      removed += remainingTotal - maxTotal;
+    for (const [topic, messages] of pruneBoard(kept, this.protectedTopics, maxTotal)) {
+      removed.set(topic, [...(removed.get(topic) ?? []), ...messages]);
     }
+    return { kept, removed };
+  }
 
-    return removed;
+  /** How many messages would be removed under these limits. */
+  estimateTrimCount(maxPerTopic: number, maxTotal: number): number {
+    return countMessages(this.planTrim(maxPerTopic, maxTotal).removed);
   }
 
   /**
@@ -759,38 +693,20 @@ class BulletinBoard {
   /**
    * Exactly what `trimToLimits` with these limits (or `clearAll`, with null) would remove, per topic,
    * without changing anything. `digest` names the removed message ids, so a later check can prove the
-   * same messages would go. Mirrors `trimToLimits` step for step.
+   * same messages would go.
    */
   async retentionPreview(limits: { maxPerTopic: number; maxTotal: number } | null): Promise<{
     revision: string; messageCount: number; topicCount: number;
     topics: Array<{ topic: string; remove: number; remain: number }>; remove: number; digest: string;
   }> {
     await this.ensureLoaded();
-    const kept = new Map<string, BulletinMessage[]>();
-    const removed = new Map<string, string[]>();
-    const drop = (topic: string, messages: BulletinMessage[]) => {
-      if (!messages.length) return;
-      const list = removed.get(topic) ?? [];
-      list.push(...messages.map(m => m.id));
-      removed.set(topic, list);
-    };
-    for (const [topic, messages] of this.topics) {
-      if (!limits) { drop(topic, messages); kept.set(topic, []); continue; }
-      if (!this.protectedTopics.has(topic) && messages.length > limits.maxPerTopic) {
-        drop(topic, messages.slice(0, messages.length - limits.maxPerTopic));
-        kept.set(topic, messages.slice(messages.length - limits.maxPerTopic));
-      } else kept.set(topic, messages.slice());
-    }
-    for (const [topic, indices] of limits ? boardOverflow(kept, this.protectedTopics, limits.maxTotal) : []) {
-      const messages = kept.get(topic)!;
-      drop(topic, messages.filter((_, i) => indices.has(i)));
-      kept.set(topic, messages.filter((_, i) => !indices.has(i)));
-    }
-    const topics = [...removed].map(([topic, ids]) => ({ topic, remove: ids.length, remain: kept.get(topic)?.length ?? 0 }))
+    const { kept, removed } = limits ? this.planTrim(limits.maxPerTopic, limits.maxTotal)
+      : { kept: new Map<string, BulletinMessage[]>(), removed: new Map([...this.topics].filter(([, messages]) => messages.length > 0)) };
+    const topics = [...removed].map(([topic, messages]) => ({ topic, remove: messages.length, remain: kept.get(topic)?.length ?? 0 }))
       .sort((a, b) => (a.topic < b.topic ? -1 : a.topic > b.topic ? 1 : 0));
-    const digest = createHash('sha256').update(JSON.stringify(topics.map(t => [t.topic, removed.get(t.topic)]))).digest('hex');
+    const digest = createHash('sha256').update(JSON.stringify(topics.map(t => [t.topic, removed.get(t.topic)!.map(m => m.id)]))).digest('hex');
     return { revision: this.revisionWitness(), messageCount: this.totalMessageCount(), topicCount: this.topics.size,
-      topics, remove: topics.reduce((sum, t) => sum + t.remove, 0), digest };
+      topics, remove: countMessages(removed), digest };
   }
 
   /** Get a single message by ID (searches all topics). Returns null if not found. */
@@ -805,11 +721,7 @@ class BulletinBoard {
 
   /** Total number of messages across all topics. */
   totalMessageCount(): number {
-    let total = 0;
-    for (const messages of this.topics.values()) {
-      total += messages.length;
-    }
-    return total;
+    return countMessages(this.topics);
   }
 
   /** For testing: reset state. */
