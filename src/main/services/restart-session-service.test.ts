@@ -827,6 +827,32 @@ describe('restart-session-service', () => {
       } finally { clearHookSessionIds(); }
     });
 
+    it('takes the newest conversation when a new one began without the last turn ending, and the agent\'s own once it reports again', async () => {
+      vi.mocked(isSessionCapable).mockReturnValue(true);
+      vi.mocked(getProvider).mockReturnValue({
+        id: 'claude-code',
+        capabilities: { sessionResume: true },
+        extractSessionId: vi.fn().mockReturnValue(null),
+        listSessions: vi.fn().mockResolvedValue(['B', 'A'].map((sessionId) => ({ sessionId, startedAt: 'a', lastActiveAt: 'b' }))),
+      } as never);
+      agentRegistry.register('agent-cleared', { runtime: 'pty', projectPath: '/proj', orchestrator: 'claude-code', nonce: 'n1' } as never);
+      const hook = (id: string, turn: 'started' | 'running' | 'ended') => noteHookSessionId('agent-cleared', 'claude-code', id, undefined, { id: 'n1', turn });
+      const captured = async () => {
+        await captureSessionState(new Map());
+        return JSON.parse(await fsp.readFile(statePath, 'utf-8')).sessions[0].sessionId;
+      };
+      clearHookSessionIds();
+      try {
+        hook('A', 'started');
+        hook('A', 'running');
+        hook('B', 'started');
+        hook('B', 'ended');
+        expect(await captured()).toBe('B');
+        hook('A', 'running');
+        expect(await captured()).toBe('A');
+      } finally { clearHookSessionIds(); }
+    });
+
     // #2074: an agent still starting at restart has no session; resuming would
     // drop its mission, so the entry says it never started.
     it('records sessionStarted: false when no session exists on disk for the agent', async () => {

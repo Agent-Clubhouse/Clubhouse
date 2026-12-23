@@ -246,7 +246,7 @@ function senderRevoked(targetName: string, what: string): AgentToolRunResult {
 /** The answer when the target's CLI shows its own prompt: nothing was typed, and nothing is kept to send later. */
 function waitingForAnswer(targetName: string, what: string): AgentToolRunResult {
   return remoteDelivery(errorResult(`${targetName} is waiting for an answer in its terminal, so the ${what} was not delivered and won't be sent later. `
-    + 'Someone needs to answer it there first; then send it again. If its terminal shows no question, submitting any message there clears this.'), 'refused', 'target_waiting_for_answer');
+    + 'Someone needs to answer it there first; then send it again. If its terminal shows no question, submit any message there; this clears when that turn ends.'), 'refused', 'target_waiting_for_answer');
 }
 
 /** The answer when sending threw. */

@@ -12,6 +12,8 @@ interface Reported {
   run?: string;
   /** The conversation with this id finished its turn, by its own hooks. */
   idle?: boolean;
+  /** A prompt with another id came since this one last reported, so which conversation the run is in isn't known. */
+  other?: boolean;
 }
 
 /** The run a hook belongs to, and what it says of the turn. */
@@ -28,10 +30,13 @@ export function noteHookSessionId(agentId: string, provider: string, sessionId: 
   const known = reported.get(agentId);
   if (run && known?.run === run.id) {
     if (known.sessionId === sessionId) {
-      if (run.turn) known.idle = run.turn === 'ended';
+      if (run.turn) Object.assign(known, { idle: run.turn === 'ended', other: false });
       return;
     }
-    if (!known.idle || run.turn !== 'started') return;
+    if (!known.idle || run.turn !== 'started') {
+      if (run.turn === 'started') known.other = true;
+      return;
+    }
   }
   reported.set(agentId, { provider, sessionId, at, ...(run && { run: run.id, idle: run.turn === 'ended' }) });
 }
@@ -46,10 +51,10 @@ export function takeHookSessionId(agentId: string, provider: string, since: numb
   return entry && entry.provider === provider && entry.at >= since ? entry.sessionId : undefined;
 }
 
-/** The id the hooks of the live run `run` (its nonce) reported, left in place for when the run ends. */
+/** The id the hooks of the live run `run` (its nonce) reported, unless it may be in another conversation now. Left in place for when the run ends. */
 export function peekHookSessionId(agentId: string, provider: string, run: string | undefined): string | undefined {
   const entry = reported.get(agentId);
-  return run && entry?.run === run && entry.provider === provider ? entry.sessionId : undefined;
+  return run && entry?.run === run && !entry.other && entry.provider === provider ? entry.sessionId : undefined;
 }
 
 /** For tests. */

@@ -12,7 +12,7 @@ import { isSubmitUnconfirmedError, SubmitUnconfirmedError } from './submit-uncon
 export class AgentWaitingError extends Error {
   readonly code = 'agent_waiting_for_answer';
   constructor(readonly agentId: string) {
-    super('The agent is waiting for an answer in its terminal, so nothing was sent. Someone needs to answer it there first; then send it again. If the terminal shows no question, submitting any message there clears this.');
+    super('The agent is waiting for an answer in its terminal, so nothing was sent. Someone needs to answer it there first; then send it again. If the terminal shows no question, submit any message there; this clears when that turn ends.');
     this.name = 'AgentWaitingError';
   }
 }
