@@ -469,7 +469,7 @@ Failures here often come back as return values (`false`, `[]`) rather than excep
   - Attributes: `c.git.op`, `c.outcome`, `process.exit.code`, `c.git.timed_out`.
   - `error.type ∈ {timeout, not_a_repo, validation, nonzero_exit, no_remote, conflict, auth}`, classified from exit codes and stderr **patterns matched locally**. Stderr is never sent.
 - **Worktree create/remove** spans are children of `c.agent.create` and `c.agent.delete`. `c.agent.delete` carries `c.agent.delete.mode ∈ {commit_push, cleanup_branch, save_patch, force, unregister}`.
-- **Polled `getGitInfo`**, every 3 s per widget (`builtin/git/main.ts:107`, `GitCanvasWidget.tsx:84`), **never gets a span.** It feeds histogram `c.git.status.duration` (s), dimension `c.size_bucket` (from file count), plus counter `c.git.status.polls`. A span is emitted only when one poll exceeds 2 s, as a slow-operation exemplar at level D.
+- **Polled `getGitInfo`**, every 3 s per widget (`git-status-poll.ts`, `GitCanvasWidget.tsx`), **never gets a span.** It feeds histogram `c.git.status.duration` (s), dimension `c.size_bucket` (from file count), plus counter `c.git.status.polls`. A span is emitted only when one poll exceeds 2 s, as a slow-operation exemplar at level D.
 - `c.git.subprocess.duration` histogram by `c.git.op` covers both of the above.
 - **As implemented (Phase 5a).** The status histogram's dimension is `c.git.status.file_count_bucket`, on the shared count buckets (`0`, `1-9`, `10-99`, `100-999`, `1000-9999`, `>=10000`), not `c.size_bucket`, whose values are byte sizes. The slow-poll exemplar is `c.git.status.slow`. `c.git.worktree_add` and `c.git.worktree_remove` are only emitted while a root flow is active, so they never appear as orphans before the agent create/delete flows exist.
 
@@ -477,8 +477,8 @@ Failures here often come back as return values (`false`, `[]`) rather than excep
 
 | Instrument | Notes | Level |
 |---|---|---|
-| `c.file.open` (renderer span) | `FileViewer.ts:170-212`. Attributes: `c.file.kind` (`binary`/`image`/`svg`/`markdown`/`text`/`too_large`/`none`), `c.file.ext_bucket` (from a static list of ~40 common extensions, else `other`), `c.size_bucket`, `error.type` (errno code: `ENOENT`/`EACCES`/`EISDIR`/…/`path_denied`) | S |
-| `c.file.save` | `saveFile` `:314`; same attributes | S |
+| `c.file.open` (renderer span) | `FileViewerCanvasWidget.tsx`. Attributes: `c.file.kind` (`binary`/`image`/`svg`/`markdown`/`text`/`too_large`/`none`), `c.file.ext_bucket` (from a static list of ~40 common extensions, else `other`), `c.size_bucket`, `error.type` (errno code: `ENOENT`/`EACCES`/`EISDIR`/…/`path_denied`) | S |
+| `c.file.save` | `FileViewerCanvasWidget.tsx` saves; same attributes | S |
 | `c.file.ops` counter | main `file-handlers.ts`, by `c.file.op` (`read`/`write`/`read_tree`/`mkdir`/`delete`/`rename`/`copy`/`stat`) and result. **Path-sandbox denials** (`assertAllowedPath`) are an E-level counter. | S |
 | `c.file.tree.read` span | `readTree`. Attributes: `c.tree.node_count_bucket`, `c.tree.hit_cap` (10,000-node limit) | S |
 | `c.search.query` span | `searchFiles` (`search-service.ts:88`). Attributes: `c.search.engine` (`rg`/`node`), `c.search.truncated`, `c.search.match_count_bucket`, option flags. `error.type ∈ {timeout, max_buffer, bad_regex, rg_failed}`. **The query text is never sent.** | S |
@@ -487,7 +487,7 @@ Failures here often come back as return values (`false`, `[]`) rather than excep
 | `c.editor.open_external` | `OPEN_IN_EDITOR`. Attributes: `c.editor.bucket` (`vscode`/`cursor`/`zed`/`jetbrains`/`other`) | S |
 | `c.file.path_denied` | counter of paths refused by `assertAllowedPath` (Phase 5a) | E |
 | `c.editor.monaco_load` | first load of the Monaco editor chunk (Phase 5a) | S |
-| `c.editor.save_conflict` event | a file changed on disk while its editor tab had unsaved edits (Phase 5a) | E |
+| `c.editor.save_conflict` event | a file changed on disk while its editor tab had unsaved edits (Phase 5a). Only versions with the old Files tab send it | E |
 
 **As implemented (Phase 5a).** `c.file.ops` carries `c.file.result` (`ok`/`error`) and, on error, `error.type` as the errno code (`ENOENT`, `EACCES`, ...) or `path_denied`. `c.tree.node_count_bucket` and `c.search.match_count_bucket` use the shared count buckets (see §4.8). Search flags are `c.search.regex`, `c.search.case_sensitive` and `c.search.whole_word`.
 
