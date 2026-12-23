@@ -18,12 +18,12 @@ import { remoteVoiceWhyNot, type RemoteVoiceAvailabilityResult, type RemoteVoice
 import { Button } from '../../../components/Button';
 import { useVoiceFlag } from '../voice/useVoiceCall';
 import { localCallOn, useVoiceCallStore } from '../voice/voiceCallStore';
-import { VoiceCallOverlay } from '../voice/VoiceCallOverlay';
+import { VoiceCallOverlay, type VoiceCallStatus } from '../voice/VoiceCallOverlay';
 import type { LevelMeterDeps } from '../voice/useAudioLevel';
 import type { VoiceDisclosureStore } from '../voice/VoiceDisclosure';
-import type { RemoteVoiceCallDeps, RemoteVoiceCallState, RemoteVoicePhase } from './remote-voice-call';
+import { IDLE_REMOTE_CALL, type RemoteVoiceCallDeps, type RemoteVoiceCallState, type RemoteVoicePhase } from './remote-voice-call';
 import { RemoteVoiceCallHost } from './RemoteVoiceCallHost';
-import { IDLE_REMOTE_CALL, remoteVoiceCall, useRemoteVoiceCallStore } from './remoteVoiceCallStore';
+import { remoteVoiceCall, useRemoteVoiceCallStore } from './remoteVoiceCallStore';
 
 export interface RemoteVoiceCallControlsProps {
   /** The host's fingerprint. */
@@ -47,6 +47,13 @@ export interface RemoteVoiceCallControlsProps {
 /** "Tael · Mac Mini". */
 export function remoteCallName(peer: RemoteVoicePeer): string {
   return `${peer.name} · ${peer.computer}`;
+}
+
+/** The call's status, as the call screen and the pill show it. */
+export function remoteCallStatus(call: RemoteVoiceCallState, ended: boolean): VoiceCallStatus {
+  if (ended) return 'ended';
+  if (call.phase === 'starting' || call.phase === 'reconnecting') return 'connecting';
+  return call.mode === 'standby' ? 'standby' : 'active';
 }
 
 export function RemoteVoiceCallControls(props: RemoteVoiceCallControlsProps) {
@@ -188,12 +195,9 @@ export function RemoteVoiceCallScreen({ state, ended, peer, agent, approvals, on
   levelDeps?: LevelMeterDeps;
   reducedMotion?: boolean;
 }) {
-  const status = ended ? 'ended'
-    : state.phase === 'starting' || state.phase === 'reconnecting' ? 'connecting'
-      : state.mode === 'standby' ? 'standby' : 'active';
   return (
     <VoiceCallOverlay
-      status={status}
+      status={remoteCallStatus(state, ended)}
       agent={agent}
       name={remoteCallName(peer)}
       remote={state.remote}

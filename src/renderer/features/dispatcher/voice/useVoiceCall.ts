@@ -1,24 +1,13 @@
 import { useEffect, useState } from 'react';
 import { VOICE_DISPATCHER_FLAG } from '../../../../shared/voice';
 import { isGraduatedFlagOn } from '../../../../shared/graduated-flags';
+import { browserCallMedia } from './call-media';
 import type { VoiceCallDeps } from './voice-call';
 
 /** The browser and preload pieces a call uses. */
 export function browserVoiceDeps(audio: () => HTMLAudioElement | null): VoiceCallDeps {
   return {
-    prepare: () => window.clubhouse.voice.prepare(),
-    micStatus: () => window.clubhouse.voice.micStatus(),
-    getUserMedia: (constraints) => navigator.mediaDevices.getUserMedia(constraints),
-    createPeer: () => new RTCPeerConnection(),
-    playRemote: (stream) => {
-      const el = audio();
-      if (!el) return;
-      // Ending: stop playing before letting the stream go.
-      if (!stream) el.pause();
-      el.srcObject = stream;
-      // telemetry-exempt: autoplay is allowed in the app; a refused play leaves the call silent, which the person hears.
-      if (stream) void Promise.resolve(el.play()).catch((): void => undefined);
-    },
+    ...browserCallMedia(audio),
     setRemoteMuted: (muted) => {
       const el = audio();
       if (el) el.muted = muted;

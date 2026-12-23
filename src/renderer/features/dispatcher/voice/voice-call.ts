@@ -23,13 +23,13 @@ import {
   type VoiceMicStatus,
   type VoiceMode,
   type VoiceModeChanged,
-  type VoicePrepareResult,
   type VoiceSessionEnded,
   type VoiceSessionEnding,
   type VoiceStartResult,
   type VoiceTranscriptChanged,
   type VoiceTranscriptTurn,
 } from '../../../../shared/voice';
+import { VOICE_MIC_CONSTRAINTS, errorName, isMicRefusal, micRefusedMessage, stopTracks, type CallMediaDeps } from './call-media';
 import { watchPlaybackDrain, type PlaybackDrainDeps, type PlaybackDrainWatch } from './useAudioLevel';
 import {
   VOICE_CLIENT_MAX_DC_BUFFERED_BYTES, VOICE_CLIENT_MAX_INFLIGHT_FRAMES, closeVoiceDataChannel, relayVoiceDataChannel,
@@ -63,15 +63,7 @@ export interface VoiceCallDataPortDeps {
   onClose(listener: (payload: VoiceDataPortClosePayload) => void): () => void;
 }
 
-export interface VoiceCallDeps {
-  /** Asks main to let this window ask for the microphone once. */
-  prepare(): Promise<VoicePrepareResult>;
-  /** After a refused microphone: which gate refused it. */
-  micStatus(): Promise<VoiceMicStatus>;
-  getUserMedia(constraints: MediaStreamConstraints): Promise<MediaStream>;
-  createPeer(): RTCPeerConnection;
-  /** Plays the Dispatcher's voice. */
-  playRemote(stream: MediaStream | null): void;
+export interface VoiceCallDeps extends CallMediaDeps {
   /** In a group call (#5189): silence the Dispatcher's voice while it doesn't hold the floor. */
   setRemoteMuted?(muted: boolean): void;
   startSession(media: VoiceMediaOffer): Promise<VoiceStartResult>;
@@ -92,8 +84,6 @@ export interface VoiceCallDeps {
   drainDeps?: PlaybackDrainDeps;
 }
 
-export const VOICE_MIC_CONSTRAINTS: MediaStreamConstraints = { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false };
-
 export { VOICE_CLIENT_MAX_DC_BUFFERED_BYTES, VOICE_CLIENT_MAX_INFLIGHT_FRAMES };
 
 /** What a person is told when main ends a call. A Stop, a closed window or an asked-for close needs no message. */
@@ -105,8 +95,10 @@ export const ENDED_MESSAGES: Partial<Record<VoiceSessionEnded['reason'], string>
   idle: 'Voice ended after a few quiet minutes.',
 };
 
+export const IDLE_CALL: VoiceCallState = { phase: 'idle', micLive: false, muted: false, error: null, mode: 'active', remote: null, heard: [] };
+
 export class VoiceCall {
-  private state: VoiceCallState = { phase: 'idle', micLive: false, muted: false, error: null, mode: 'active', remote: null, heard: [] };
+  private state: VoiceCallState = IDLE_CALL;
   private readonly listeners = new Set<() => void>();
   private stream: MediaStream | null = null;
   private peer: RTCPeerConnection | null = null;
@@ -481,43 +473,7 @@ export class VoiceCall {
   }
 }
 
-function stopTracks(stream: MediaStream): void {
-  for (const track of stream.getTracks()) track.stop();
-}
-
-function errorName(err: unknown): string {
-  const name = (err as { name?: unknown } | null)?.name;
-  return typeof name === 'string' ? name : '';
-}
-
-/** getUserMedia refused or couldn't open the microphone: a gate may be why. */
-function isMicRefusal(err: unknown): boolean {
-  const name = errorName(err);
-  return name === 'NotAllowedError' || name === 'SecurityError' || name === 'NotReadableError';
-}
-
 function startError(err: unknown): string {
   if (errorName(err) === 'NotFoundError') return 'No microphone was found.';
   return "Voice couldn't start.";
-}
-
-/**
- * Says which gate refused the microphone: Clubhouse's own permission, macOS
- * privacy settings or the Windows microphone privacy setting. Linux has no
- * system gate to name.
- */
-export function micRefusedMessage(name: string, status: VoiceMicStatus | null): string {
-  const systemBlocks = status?.system === 'denied' || status?.system === 'restricted';
-  if (systemBlocks && status?.platform === 'darwin') {
-    return 'macOS is blocking Clubhouse from the microphone. Allow Clubhouse in System Settings > Privacy & Security > Microphone, then start again.';
-  }
-  if (systemBlocks && status?.platform === 'win32') {
-    return 'Windows is blocking the microphone. In Settings > Privacy & security > Microphone, turn on microphone access and access for desktop apps, then start again.';
-  }
-  if (status?.clubhouse === 'refused') {
-    return "Clubhouse didn't allow the microphone for this call, which can happen if starting took too long. Start again.";
-  }
-  if (name === 'NotReadableError') return "The microphone couldn't start. Another app may be using it.";
-  if (status?.platform === 'linux') return 'The microphone was refused. Check that your system has a working input and that nothing blocks it.';
-  return "The microphone was refused. Check your system's microphone settings, then start again.";
 }

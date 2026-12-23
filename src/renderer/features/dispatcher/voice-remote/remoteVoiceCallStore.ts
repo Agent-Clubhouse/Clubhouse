@@ -14,19 +14,7 @@ import type { Agent } from '../../../../shared/types';
 import type { RemoteVoicePeer } from '../../../../shared/voice-remote';
 import type { VoiceDisclosureStore } from '../voice/VoiceDisclosure';
 import { localCallOn, setOtherVoiceCallActiveCheck, useVoiceCallStore, type CallScreen } from '../voice/voiceCallStore';
-import { RemoteVoiceCall, type RemoteVoiceCallDeps, type RemoteVoiceCallState, type RemoteVoicePhase } from './remote-voice-call';
-
-export const IDLE_REMOTE_CALL: RemoteVoiceCallState = {
-  phase: 'idle',
-  micLive: false,
-  muted: false,
-  error: null,
-  code: null,
-  mode: 'active',
-  remote: null,
-  transcript: [],
-  attention: null,
-};
+import { IDLE_REMOTE_CALL, RemoteVoiceCall, type RemoteVoiceCallDeps, type RemoteVoiceCallState, type RemoteVoicePhase } from './remote-voice-call';
 
 export interface RemoteCallTarget {
   /** Host fingerprint (normalized lowercase). */

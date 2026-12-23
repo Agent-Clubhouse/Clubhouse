@@ -19,14 +19,14 @@
  *   the screen shows. Nothing here answers anything: attention only says that
  *   something waits on the person on the other computer.
  */
-import type { VoiceMediaOffer, VoiceMicStatus, VoiceMode, VoicePrepareResult } from '../../../../shared/voice';
+import type { VoiceMediaOffer, VoiceMicStatus, VoiceMode } from '../../../../shared/voice';
 import {
   REMOTE_VOICE_RESUME_MAX, REMOTE_VOICE_TRANSCRIPT_MAX_CHARS, remoteVoiceEndedMessage, remoteVoiceErrorMessage,
   type RemoteVoiceErrorCode, type RemoteVoiceEvent, type RemoteVoiceEventNotice, type RemoteVoicePeer,
   type RemoteVoiceRestartResult, type RemoteVoiceStartResult,
 } from '../../../../shared/voice-remote';
 import { watchPlaybackDrain, type PlaybackDrainDeps, type PlaybackDrainWatch } from '../voice/useAudioLevel';
-import { micRefusedMessage } from '../voice/voice-call';
+import { VOICE_MIC_CONSTRAINTS, errorName, isMicRefusal, micRefusedMessage, stopTracks, type CallMediaDeps } from '../voice/call-media';
 import { TRANSCRIPT_MAX_LINES, type TranscriptLine } from '../voice/voice-transcript';
 
 export type RemoteVoicePhase = 'idle' | 'starting' | 'live' | 'reconnecting';
@@ -49,12 +49,7 @@ export interface RemoteVoiceCallState {
   attention: { agentId: string } | null;
 }
 
-export interface RemoteVoiceCallDeps {
-  prepare(): Promise<VoicePrepareResult>;
-  micStatus(): Promise<VoiceMicStatus>;
-  getUserMedia(constraints: MediaStreamConstraints): Promise<MediaStream>;
-  createPeer(): RTCPeerConnection;
-  playRemote(stream: MediaStream | null): void;
+export interface RemoteVoiceCallDeps extends CallMediaDeps {
   start(machine: string, media: VoiceMediaOffer, resumeOf?: string): Promise<RemoteVoiceStartResult>;
   stop(sessionId: string): Promise<void>;
   /** Tells main that goodbye playback on this session has drained. Optional: without it the host's cap ends the call. */
@@ -67,12 +62,10 @@ export interface RemoteVoiceCallDeps {
   drainDeps?: PlaybackDrainDeps;
 }
 
-const MIC_CONSTRAINTS: MediaStreamConstraints = { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false };
-
-const IDLE: RemoteVoiceCallState = { phase: 'idle', micLive: false, muted: false, error: null, code: null, mode: 'active', remote: null, transcript: [], attention: null };
+export const IDLE_REMOTE_CALL: RemoteVoiceCallState = { phase: 'idle', micLive: false, muted: false, error: null, code: null, mode: 'active', remote: null, transcript: [], attention: null };
 
 export class RemoteVoiceCall {
-  private state: RemoteVoiceCallState = IDLE;
+  private state: RemoteVoiceCallState = IDLE_REMOTE_CALL;
   private readonly listeners = new Set<() => void>();
   private stream: MediaStream | null = null;
   private peer: RTCPeerConnection | null = null;
@@ -102,7 +95,7 @@ export class RemoteVoiceCall {
     const generation = ++this.generation;
     this.resumes = 0;
     this.early = [];
-    this.set({ ...IDLE, phase: 'starting' });
+    this.set({ ...IDLE_REMOTE_CALL, phase: 'starting' });
     const current = () => generation === this.generation;
     this.offEvents = this.deps.onEvent((notice) => {
       if (!current() || notice.machine.toLowerCase() !== this.machine.toLowerCase()) return;
@@ -116,7 +109,7 @@ export class RemoteVoiceCall {
         this.end({ tellHost: false, error: prepared.message, code: prepared.code === 'disclosure' ? 'disclosure' : 'off' });
         return;
       }
-      const stream = await this.deps.getUserMedia(MIC_CONSTRAINTS);
+      const stream = await this.deps.getUserMedia(VOICE_MIC_CONSTRAINTS);
       if (!current()) { stopTracks(stream); return; }
       this.stream = stream;
       // Muted while connecting: the track starts silent.
@@ -407,18 +400,4 @@ export class RemoteVoiceCall {
     this.state = { ...this.state, ...patch };
     for (const listener of this.listeners) listener();
   }
-}
-
-function stopTracks(stream: MediaStream): void {
-  for (const track of stream.getTracks()) track.stop();
-}
-
-function errorName(err: unknown): string {
-  const name = (err as { name?: unknown } | null)?.name;
-  return typeof name === 'string' ? name : '';
-}
-
-function isMicRefusal(err: unknown): boolean {
-  const name = errorName(err);
-  return name === 'NotAllowedError' || name === 'SecurityError' || name === 'NotReadableError';
 }
