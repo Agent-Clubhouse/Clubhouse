@@ -320,12 +320,18 @@ function LocalPluginMarketplaceDialog({ onClose, hostSelector }: { onClose: () =
     return plugins;
   }, [allPlugins, activeTab, search, featuredMap]);
 
-  const handleInstall = async (plugin: MarketplacePluginWithSource) => {
+  /** Installs a plugin's latest release, with its busy mark and error kept in the tab's own state. */
+  const installLatest = async (
+    plugin: MarketplacePluginWithSource,
+    setBusyIds: typeof setInstallingIds,
+    setErrors: typeof setInstallErrors,
+    onInstalled: () => unknown,
+  ) => {
     const release = plugin.releases[plugin.latest];
     if (!release) return;
 
-    setInstallingIds((prev) => new Set(prev).add(plugin.id));
-    setInstallErrors((prev) => {
+    setBusyIds((prev) => new Set(prev).add(plugin.id));
+    setErrors((prev) => {
       const next = { ...prev };
       delete next[plugin.id];
       return next;
@@ -340,20 +346,17 @@ function LocalPluginMarketplaceDialog({ onClose, hostSelector }: { onClose: () =
       });
 
       if (!result.success) {
-        setInstallErrors((prev) => ({ ...prev, [plugin.id]: result.error || 'Install failed' }));
+        setErrors((prev) => ({ ...prev, [plugin.id]: result.error || 'Install failed' }));
       } else {
-        // Full re-discovery + activation so plugin list updates immediately.
-        // Pass active project context so project-scope plugins activate
-        // for the current project (Mission 69).
-        await refreshCommunityPlugins(refreshOpts);
+        await onInstalled();
       }
     } catch (err: unknown) {
-      setInstallErrors((prev) => ({
+      setErrors((prev) => ({
         ...prev,
         [plugin.id]: err instanceof Error ? err.message : 'Install failed',
       }));
     } finally {
-      setInstallingIds((prev) => {
+      setBusyIds((prev) => {
         const next = new Set(prev);
         next.delete(plugin.id);
         return next;
@@ -361,43 +364,14 @@ function LocalPluginMarketplaceDialog({ onClose, hostSelector }: { onClose: () =
     }
   };
 
-  const handleInstallBeta = async (betaPlugin: MarketplacePluginWithSource) => {
-    const release = betaPlugin.releases[betaPlugin.latest];
-    if (!release) return;
+  // Full re-discovery + activation so plugin list updates immediately.
+  // Pass active project context so project-scope plugins activate
+  // for the current project (Mission 69).
+  const handleInstall = (plugin: MarketplacePluginWithSource) =>
+    installLatest(plugin, setInstallingIds, setInstallErrors, () => refreshCommunityPlugins(refreshOpts));
 
-    setInstallingBetaIds((prev) => new Set(prev).add(betaPlugin.id));
-    setBetaInstallErrors((prev) => {
-      const next = { ...prev };
-      delete next[betaPlugin.id];
-      return next;
-    });
-
-    try {
-      const result = await window.clubhouse.marketplace.installPlugin({
-        pluginId: betaPlugin.id,
-        version: betaPlugin.latest,
-        assetUrl: release.asset,
-        sha256: release.sha256,
-      });
-
-      if (!result.success) {
-        setBetaInstallErrors((prev) => ({ ...prev, [betaPlugin.id]: result.error || 'Install failed' }));
-      } else {
-        setShowRestartPrompt(true);
-      }
-    } catch (err: unknown) {
-      setBetaInstallErrors((prev) => ({
-        ...prev,
-        [betaPlugin.id]: err instanceof Error ? err.message : 'Install failed',
-      }));
-    } finally {
-      setInstallingBetaIds((prev) => {
-        const next = new Set(prev);
-        next.delete(betaPlugin.id);
-        return next;
-      });
-    }
-  };
+  const handleInstallBeta = (plugin: MarketplacePluginWithSource) =>
+    installLatest(plugin, setInstallingBetaIds, setBetaInstallErrors, () => setShowRestartPrompt(true));
 
   const tabs: { key: FilterTab; label: string }[] = [
     { key: 'all', label: 'All' },
