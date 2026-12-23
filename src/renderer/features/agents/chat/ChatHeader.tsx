@@ -1,10 +1,11 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import type { Agent } from '../../../../shared/types';
 import type { ChatDriverId, UsageLimit } from '../../../../shared/chat';
 import { relevantUsageLimits, resolveActiveChatModel } from '../../../../shared/chat';
 import type { ChatItem, ChatSessionView } from '../../../stores/chatStore';
 import { chatDot, dispatcherDot, dispatcherWorkingText } from '../agent-status';
 import { useDispatcherStore } from '../../dispatcher/dispatcherStore';
+import { useNow } from '../details/useNow';
 import { AgentPaneToolbar, type PaneUsage, type ReviewView } from '../pane/AgentPaneToolbar';
 import { formatElapsed, formatTokens, modelLabel } from './view-model';
 
@@ -15,17 +16,6 @@ export const DRIVER_LABELS: Record<ChatDriverId, string> = {
   copilot_sdk: 'Copilot SDK',
   antigravity_acp: 'ACP',
 };
-
-function useNow(active: boolean): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!active) return;
-    setNow(Date.now());
-    const id = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(id);
-  }, [active]);
-  return now;
-}
 
 /** The toolbar's activity line for a chat agent: elapsed time and the running tool, or what it waits on. */
 export function chatActivity(state: ChatSessionView & { items?: readonly ChatItem[] }, now: number, tool: string | null = runningToolTitle(state.items ?? [])): string {
@@ -176,7 +166,7 @@ interface ChatHeaderProps {
 
 /** The chat runtime's pane toolbar: AgentPaneToolbar fed from the chat session. */
 export function ChatHeader({ agent, state, runningTool, onSwitchToTerminal, switching, detailsToggle, review, showMenu }: ChatHeaderProps) {
-  const now = useNow(state.state === 'running' && state.turnStartedAt !== null);
+  const now = useNow(state.state === 'running' && state.turnStartedAt !== null, 1000);
   // The Dispatcher shows working while a request is under way, as its sidebar row does (#3220).
   const requestsUnderWay = useDispatcherStore((s) => (s.state?.chatAgentId === agent.id ? s.state.requestsUnderWay : 0));
   const ownDot = chatDot(state.state);
