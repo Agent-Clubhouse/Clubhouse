@@ -36,7 +36,7 @@ import { contextSummary, pendingContextChoice } from '../ContextWindowField';
 import { useDurableConfig } from '../details/useDurableConfig';
 import { openAgentSettingsOn } from '../agentSettingsPages';
 import { useProjectStore } from '../../../stores/projectStore';
-import { usePendingPermissionStore, selectPendingForAgent } from '../../../stores/pendingPermissionStore';
+import { PendingSteps, usePendingAnswers } from './usePendingAnswers';
 import { QueuePermissionCard } from '../QueuePermissionCard';
 import { isRemoteProjectId, parseNamespacedId } from '../../../stores/remoteProjectStore';
 import { useAnnexClientStore } from '../../../stores/annexClientStore';
@@ -214,96 +214,24 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
       (item.kind === 'permission' ? item.request.requestId : item.kind === 'question' ? item.requestId : null) === id);
     return a.request.ts - b.request.ts || order(a.request.requestId) - order(b.request.requestId);
   }), [state.pendingPermissions, state.pendingQuestions, state.items]);
-  const [selectedRequest, selectRequest] = useState<string | null>(null);
-  const [selectedQueueRequest, setSelectedQueueRequest] = useState<string | null>(null);
-  const selectedPermissionTarget = usePendingPermissionStore((s) => s.selectedTarget);
-  const appliedTargetNonce = useRef<number | null>(null);
-  const selectionSession = useRef({ agentId: agent.id, sessionId: state.sessionId });
-  const supersedePendingTarget = () => {
-    const target = usePendingPermissionStore.getState().selectedTarget;
-    if (target?.agentId === agent.id) appliedTargetNonce.current = target.nonce;
-  };
-  const selectRequestManually = (requestId: string) => { supersedePendingTarget(); selectRequest(requestId); };
-  const selectQueueManually = (requestId: string) => { supersedePendingTarget(); setSelectedQueueRequest(requestId); };
-  const pendingQueueById = usePendingPermissionStore((s) => s.byRequestId);
-  const unlinkedQueue = useMemo(
-    () => selectPendingForAgent({ byRequestId: pendingQueueById }, agent.id).filter((p) => !p.chatRequestId),
-    [pendingQueueById, agent.id],
-  );
-  const selectedQueueIndex = Math.max(0, unlinkedQueue.findIndex((p) => p.requestId === selectedQueueRequest));
-  const activeQueuePermission = unlinkedQueue[selectedQueueIndex];
-  const selectedIndex = Math.max(0, pending.findIndex((p) => p.request.requestId === selectedRequest));
-  const selected = pending[selectedIndex];
+  const waiting = useMemo(() => pending.map((p) => p.request.requestId), [pending]);
+  const { unlinkedQueue, queueIndex, selectQueue, requestIndex, selectRequest, answered, answer, respondPermission, currentSession } =
+    usePendingAnswers({ agentId: agent.id, sessionId: state.sessionId, waiting, actions });
+  const activeQueuePermission = unlinkedQueue[queueIndex];
+  const selected = pending[requestIndex];
   const permission = selected?.kind === 'permission' ? selected.request : undefined;
   const question = selected?.kind === 'question' ? selected.request : undefined;
-  // An answer sent from another view of this agent disables the card here too.
-  const [answered, setAnswered] = useState<ReadonlySet<string>>(new Set());
-  const answerLocks = useRef(new Map<string, symbol>());
   const [questionDrafts, setQuestionDrafts] = useState<Record<string, QuestionDraft>>({});
   const questionKey = (id: string) => JSON.stringify([agent.id, state.sessionId, id]);
   const pinnedRef = useRef<HTMLDivElement>(null);
   const pinnedId = useId();
   const [questionFocus, setQuestionFocus] = useState<{ key: string; nonce: number } | null>(null);
+  useEffect(() => { setQuestionFocus(null); }, [agent.id, state.sessionId]);
   useEffect(() => {
-    if (selectionSession.current.agentId === agent.id && selectionSession.current.sessionId === state.sessionId) return;
-    const firstHydration = selectionSession.current.agentId === agent.id
-      && selectionSession.current.sessionId === null && state.sessionId !== null;
-    selectionSession.current = { agentId: agent.id, sessionId: state.sessionId };
-    answerLocks.current.clear();
-    setAnswered(new Set());
-    selectRequest(null);
-    if (!firstHydration) setSelectedQueueRequest(null);
-    setQuestionDrafts({});
-    setQuestionFocus(null);
-  }, [agent.id, state.sessionId]);
-  useEffect(() => {
-    if (!selectedPermissionTarget || selectedPermissionTarget.agentId !== agent.id
-      || appliedTargetNonce.current === selectedPermissionTarget.nonce) return;
-    if (selectedPermissionTarget.chatRequestId) {
-      if (state.pendingPermissions.some((p) => p.requestId === selectedPermissionTarget.chatRequestId)) {
-        appliedTargetNonce.current = selectedPermissionTarget.nonce;
-        setSelectedQueueRequest(null);
-        selectRequest(selectedPermissionTarget.chatRequestId);
-      }
-      return;
-    }
-    if (selectedPermissionTarget.source === 'queue' && selectedPermissionTarget.requestId
-      && unlinkedQueue.some((p) => p.requestId === selectedPermissionTarget.requestId)) {
-      // Queue-only / legacy entry without chatRequestId: route to QueuePermissionCard,
-      // never probe chat pendingPermissions with a queue UUID (#5261).
-      appliedTargetNonce.current = selectedPermissionTarget.nonce;
-      setSelectedQueueRequest(selectedPermissionTarget.requestId);
-    }
-  }, [selectedPermissionTarget, agent.id, state.pendingPermissions, unlinkedQueue]);
-  useEffect(() => {
-    const ids = new Set(pending.map((p) => p.request.requestId));
-    for (const id of answerLocks.current.keys()) if (!ids.has(id)) answerLocks.current.delete(id);
-    setAnswered((previous) => previous.size && [...previous].some((id) => !ids.has(id))
-      ? new Set([...previous].filter((id) => ids.has(id))) : previous);
     const questionKeys = new Set(state.pendingQuestions.map(request => questionKey(request.requestId)));
     setQuestionDrafts(previous => Object.keys(previous).some(key => !questionKeys.has(key))
       ? Object.fromEntries(Object.entries(previous).filter(([key]) => questionKeys.has(key))) : previous);
   }, [pending, agent.id, state.sessionId]);
-  // An answer goes to the request the user acted on, and only while it is still waiting. This check is as fresh as the
-  // last render; the live-store check in useChatActions (stillWaiting) is the real guard, and a test covers it.
-  const pendingIds = useRef(new Set<string>());
-  pendingIds.current = new Set(pending.map((p) => p.request.requestId));
-  const answer = async (kind: 'permission' | 'question', id: string, send: () => Promise<boolean>) => {
-    const current = currentSession.current;
-    if (current.agentId !== agent.id || current.sessionId !== state.sessionId
-      || actions.isSessionCurrent?.(state.sessionId) === false
-      || actions.isRequestCurrent?.(state.sessionId, id, kind) === false
-      || !pendingIds.current.has(id) || answerLocks.current.has(id)) return false;
-    const token = Symbol();
-    answerLocks.current.set(id, token);
-    setAnswered(new Set(answerLocks.current.keys()));
-    let ok = false;
-    try { ok = await send(); return ok; }
-    finally {
-      if (!ok && answerLocks.current.get(id) === token) { answerLocks.current.delete(id); setAnswered(new Set(answerLocks.current.keys())); }
-    }
-  };
-  const respondPermission: ChatActions['respondPermission'] = (id, ...response) => answer('permission', id, () => actions.respondPermission(id, ...response));
   const answerQuestion: ChatActions['answerQuestion'] = (id, answers) => answer('question', id, () => actions.answerQuestion(id, answers));
   const permissionBusy = useAnswering(agent.id, permission?.requestId ?? '') || answered.has(permission?.requestId ?? '');
   const questionBusy = useAnswering(agent.id, question?.requestId ?? '') || answered.has(question?.requestId ?? '');
@@ -323,8 +251,6 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
   const composerLayout: ComposerLayout = short ? 'line' : narrow ? 'narrow' : 'wide';
   const [draft, setDraft] = useChatDraft(agent.id);
   const [attachments, setAttachments] = useChatAttachments(agent.id);
-  const currentSession = useRef({ agentId: agent.id, sessionId: state.sessionId });
-  currentSession.current = { agentId: agent.id, sessionId: state.sessionId };
   const uncertainDraft = useChatDraftStore((s) => s.uncertainDrafts[agent.id]);
   const pendingSend = useChatDraftStore((s) => s.pendingSends[agent.id]?.sessionId === state.sessionId ? s.pendingSends[agent.id] : undefined);
   useEffect(() => { useChatDraftStore.getState().retireSend(agent.id, state.sessionId); }, [agent.id, state.sessionId]);
@@ -509,7 +435,7 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
   const inlineQuestion = (item: QuestionItem) => item.sessionId === state.sessionId && state.pendingQuestions.some(request => request.requestId === item.requestId)
     ? <button type="button" aria-controls={pinnedId} className="self-start text-[12px] text-ctp-subtext0 hover:text-ctp-text" onClick={() => {
       if (currentSession.current.agentId !== agent.id || currentSession.current.sessionId !== state.sessionId) return;
-      selectRequestManually(item.requestId);
+      selectRequest(item.requestId);
       setQuestionFocus(previous => ({ key: questionKey(item.requestId), nonce: (previous?.nonce ?? 0) + 1 }));
     }}>Go to question</button> : null;
   useEffect(() => {
@@ -649,9 +575,7 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
                 <div className="flex flex-col gap-1" data-testid="chat-pinned-queue-approval">
                   {unlinkedQueue.length > 1 && (
                     <div className="flex flex-wrap items-center gap-2 py-0.5 text-[12px] text-ctp-subtext0">
-                      <span role="status">{unlinkedQueue.length} queue pending; showing {selectedQueueIndex + 1} of {unlinkedQueue.length}</span>
-                      <button type="button" disabled={selectedQueueIndex === 0} onClick={() => selectQueueManually(unlinkedQueue[selectedQueueIndex - 1].requestId)}>Previous queue request</button>
-                      <button type="button" disabled={selectedQueueIndex === unlinkedQueue.length - 1} onClick={() => selectQueueManually(unlinkedQueue[selectedQueueIndex + 1].requestId)}>Next queue request</button>
+                      <PendingSteps kind="queue " ids={unlinkedQueue.map((p) => p.requestId)} index={queueIndex} onSelect={selectQueue} />
                     </div>
                   )}
                   <QueuePermissionCard
@@ -669,11 +593,7 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
                 // A question scrolls here.
                 <div ref={pinnedRef} id={pinnedId} className={`min-h-0 overflow-y-auto flex-shrink ${permission ? 'flex flex-col' : 'max-h-[min(40vh,320px)]'}`} data-testid="chat-pinned-approval">
                   <div className="flex-shrink-0 flex flex-wrap items-center gap-2 py-0.5 text-[12px] text-ctp-subtext0">
-                    <span role="status">{pending.length} pending{pending.length > 1 ? `; showing ${selectedIndex + 1} of ${pending.length}` : ''}</span>
-                    {pending.length > 1 && <>
-                      <button type="button" disabled={selectedIndex === 0} onClick={() => selectRequestManually(pending[selectedIndex - 1].request.requestId)}>Previous request</button>
-                      <button type="button" disabled={selectedIndex === pending.length - 1} onClick={() => selectRequestManually(pending[selectedIndex + 1].request.requestId)}>Next request</button>
-                    </>}
+                    <PendingSteps ids={waiting} index={requestIndex} onSelect={selectRequest} />
                     <button type="button" className="ml-auto" onClick={() => {
                       const item = state.items.find((i) => (i.kind === 'permission' ? i.request.requestId : i.kind === 'question' ? i.requestId : null) === selected.request.requestId);
                       // Not in the loaded tail: jump to its row's id, which loads the rest first (onJumpResult).
