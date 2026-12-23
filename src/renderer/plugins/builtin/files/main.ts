@@ -1,5 +1,5 @@
 import type { PluginContext, PluginAPI, PluginModule } from '../../../../shared/plugin-types';
-import { disposeAllModels } from './MonacoEditor';
+import { disposeIdleModels } from './MonacoEditor';
 import { FileViewerCanvasWidget } from './FileViewerCanvasWidget';
 
 export function activate(ctx: PluginContext, api: PluginAPI): void {
@@ -19,7 +19,7 @@ export function activate(ctx: PluginContext, api: PluginAPI): void {
 }
 
 export function deactivate(): void {
-  disposeAllModels();
+  disposeIdleModels();
 }
 
 // Compile-time type assertion

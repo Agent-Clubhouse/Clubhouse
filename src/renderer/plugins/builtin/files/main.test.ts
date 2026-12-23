@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 
 vi.mock('./MermaidDiagram', () => ({ MermaidDiagram: () => null }));
-vi.mock('./MonacoEditor', () => ({ MonacoEditor: () => null, disposeAllModels: vi.fn() }));
+vi.mock('./MonacoEditor', () => ({ MonacoEditor: () => null, disposeIdleModels: vi.fn() }));
 
 import * as filesModule from './main';
 import { manifest } from './manifest';
