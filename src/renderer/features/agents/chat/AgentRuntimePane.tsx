@@ -36,6 +36,7 @@ import { useAgentDetailsStore } from '../details/detailsStore';
 import { useNarrow } from '../pane/useNarrow';
 import { ChangesReview } from '../review/ChangesReview';
 import { useAgentReview } from '../review/useAgentReview';
+import { patchShownAgent } from '../settings/agentWrites';
 import ChatView, { type ChatViewContext } from './ChatView';
 import { isRunningState } from './view-model';
 import { rendererLog } from '../../../plugins/renderer-logger';
@@ -198,10 +199,7 @@ export async function switchAgentRuntime(agent: Agent, mode: AgentRuntimeMode): 
       if (!project) throw new Error('Project not found');
       result = await window.clubhouse.agent.switchRuntime(project.id, agent.id, mode);
       if (!isRuntimeSwitchResult(result, agent.id) || result.runtime !== mode) throw new Error('The runtime switch was not confirmed. Refresh the agent before retrying.');
-      useAgentStore.setState((state) => {
-        const existing = state.agents[agent.id];
-        return existing ? { agents: { ...state.agents, [agent.id]: { ...existing, executionMode: result.runtime === 'chat' ? 'chat' : 'pty' } } } : state;
-      });
+      patchShownAgent(agent.id, { executionMode: result.runtime === 'chat' ? 'chat' : 'pty' });
     }
     const previous = runtimeCache.get(agent.id)?.info;
     runtimeCache.set(agent.id, { info: { ...(previous ?? NO_CHAT), chat: result.runtime === 'chat', live: result.runtime === 'chat' }, starting: false });

@@ -7,6 +7,7 @@ import type { ResumeStatus } from '../features/app/ResumeBanner';
 import { findProjectByPath, sameProjectPath } from '../utils/project-path';
 import { DISPATCHER_PROJECT_ID } from '../../shared/dispatcher-types';
 import { useDispatcherStore } from '../features/dispatcher/dispatcherStore';
+import { patchAgent } from '../stores/agent/agentUtils';
 import { parentLinkFields } from '../stores/agent/parentLink';
 import { ipcErrorMessage } from '../utils/ipc-error';
 import { deleteResumeEntry, getResumeEntry, setResumeEntries } from './resume-entries';
@@ -144,11 +145,7 @@ function spawnResumed(
 
 /** Clear the resuming spinner overlay. */
 function clearResuming(agentId: string): void {
-  useAgentStore.setState((s) => {
-    const agent = s.agents[agentId];
-    if (!agent) return s;
-    return { agents: { ...s.agents, [agentId]: { ...agent, resuming: undefined } } };
-  });
+  useAgentStore.setState(patchAgent(agentId, { resuming: undefined }));
 }
 
 function markResumed(agentId: string): void {

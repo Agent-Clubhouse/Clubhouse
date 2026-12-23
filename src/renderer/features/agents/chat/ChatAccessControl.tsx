@@ -7,7 +7,7 @@ import { ACCESS_DESCRIPTIONS, accessLabel, accessLevelsFor, isAccessLevel, isLeg
 import { PERMISSION_LEVELS } from '../../../../shared/chat';
 import type { ChatSessionView } from '../../../stores/chatStore';
 import { useProjectStore } from '../../../stores/projectStore';
-import { useAgentStore } from '../../../stores/agentStore';
+import { patchShownAgent } from '../settings/agentWrites';
 import { isRemoteProjectId, parseNamespacedId } from '../../../stores/remoteProjectStore';
 import { remoteCommand, remoteRead } from '../../../services/remote-commands';
 import { useRemoteHumanLifetime } from '../../actions/remoteHumanLifetime';
@@ -98,10 +98,7 @@ function AccessControl({ agent, state, actions, disabled, path }: Props & { path
           if ((original && result.config?.createdAt !== original.createdAt) || result.access !== level) throw new Error('Readback differs');
           if (!alive.current) return;
           setSaved(result); setSaveNote('Default saved.');
-          useAgentStore.setState(s => {
-            const existing = s.agents[agent.id];
-            return existing ? { agents: { ...s.agents, [agent.id]: { ...existing, access: level, freeAgentMode: isLegacyFreeAgent(level) || undefined } } } : s;
-          });
+          patchShownAgent(agent.id, { access: level, freeAgentMode: isLegacyFreeAgent(level) || undefined });
         } catch {
           // telemetry-exempt: preserve the last confirmed default; do not expose native errors.
           if (alive.current) setSaveNote('Default save failed or was not confirmed. Read the saved default or choose the level again to retry.');

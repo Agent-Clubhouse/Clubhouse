@@ -53,6 +53,11 @@ export function omitRecordKey<T>(record: Record<string, T>, id: string): Record<
   return rest;
 }
 
+/** The store update that changes fields of an agent the app is showing; one that has gone stays gone. */
+export function patchAgent(id: string, patch: Partial<Agent>): (s: AgentState) => Partial<AgentState> {
+  return (s) => (s.agents[id] ? { agents: { ...s.agents, [id]: { ...s.agents[id], ...patch } } } : s);
+}
+
 export function protectedAgentIds(
   state: Pick<
     AgentState,

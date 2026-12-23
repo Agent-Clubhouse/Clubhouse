@@ -29,6 +29,7 @@ import { useModelOptions } from '../../../hooks/useModelOptions';
 import { useContextWindowOptions } from '../../../hooks/useContextWindowOptions';
 import { ContextWindowSelect, contextSummary, contextWindowHelp, contextStatusLine, sessionModelLine } from '../ContextWindowField';
 import { useAgentSettingsPages } from '../agentSettingsPages';
+import { patchShownAgent } from '../settings/agentWrites';
 import { buildOrchestratorOptions } from '../orchestrator-options';
 import { useCliChangeConfirm } from '../useCliChangeConfirm';
 import { AccessSelect } from '../AccessSelect';
@@ -280,12 +281,7 @@ function AgentSettingsCard({ agent, chat, projectPath, provider, autoSleep }: Se
     try {
       await update(updates);
       // The toolbar and sidebar read these from the agent store, as the full settings page keeps them.
-      if (patchAgent) {
-        useAgentStore.setState((st) => {
-          const existing = st.agents[agentId];
-          return existing ? { agents: { ...st.agents, [agentId]: { ...existing, ...patchAgent } } } : st;
-        });
-      }
+      if (patchAgent) patchShownAgent(agentId, patchAgent);
       setRow(agentId, id, null);
     } catch {
       // telemetry-exempt: the row says "Couldn't save. Try again." and the value it showed before comes back.

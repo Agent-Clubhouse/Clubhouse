@@ -6,7 +6,7 @@ import { expandTemplate, AgentContext } from '../../../shared/template-engine';
 import { useHeadlessStore } from '../headlessStore';
 import { findLocalProject, isDispatcherAgent } from '../../features/dispatcher/dispatcherStore';
 import { AgentLifecycleSlice, GetAgentState, SetAgentState } from './types';
-import { creatingPlaceholderId, omitRecordKey } from './agentUtils';
+import { creatingPlaceholderId, omitRecordKey, patchAgent } from './agentUtils';
 import { parentLinkFields } from './parentLink';
 import { clearResumeEntries } from '../../services/resume-entries';
 import { isRemoteProjectId } from '../remoteProjectStore';
@@ -157,12 +157,7 @@ export function createLifecycleSlice(set: SetAgentState, get: GetAgentState): Ag
       }));
 
       void baseShaPromise.then((sha) => {
-        if (typeof sha !== 'string' || !sha) return;
-        set((s) => {
-          const current = s.agents[agentId];
-          if (!current) return s;
-          return { agents: { ...s.agents, [agentId]: { ...current, runBaseSha: sha } } };
-        });
+        if (typeof sha === 'string' && sha) set(patchAgent(agentId, { runBaseSha: sha }));
       });
 
       try {
@@ -208,20 +203,9 @@ export function createLifecycleSlice(set: SetAgentState, get: GetAgentState): Ag
           }),
         });
 
-        set((s) => {
-          if (!s.agents[agentId]) return s;
-          return {
-            agents: { ...s.agents, [agentId]: { ...s.agents[agentId], status: 'running' } },
-          };
-        });
+        set(patchAgent(agentId, { status: 'running' }));
       } catch (err) {
-        const errorMessage = err instanceof Error ? err.message : 'Failed to launch agent';
-        set((s) => {
-          if (!s.agents[agentId]) return s;
-          return {
-            agents: { ...s.agents, [agentId]: { ...s.agents[agentId], status: 'error', errorMessage } },
-          };
-        });
+        set(patchAgent(agentId, launchFailed(err)));
         throw err;
       }
 
@@ -288,24 +272,13 @@ export function createLifecycleSlice(set: SetAgentState, get: GetAgentState): Ag
           sessionId: resume ? config.lastSessionId : undefined,
         });
 
-        set((s) => {
-          const current = s.agents[agentId];
-          // Only a start still in progress becomes running here. One that was
-          // killed while main was starting it (a chat start cancelled mid-load)
-          // has already exited and been marked sleeping; keep it that way (#2087).
-          if (!current || (current.status !== 'spawning' && current.status !== 'waking')) return s;
-          return {
-            agents: { ...s.agents, [agentId]: { ...current, status: 'running' } },
-          };
-        });
+        // Only a start still in progress becomes running here. One that was
+        // killed while main was starting it (a chat start cancelled mid-load)
+        // has already exited and been marked sleeping; keep it that way (#2087).
+        const status = get().agents[agentId]?.status;
+        if (status === 'spawning' || status === 'waking') set(patchAgent(agentId, { status: 'running' }));
       } catch (err) {
-        const errorMessage = err instanceof Error ? err.message : 'Failed to launch agent';
-        set((s) => {
-          if (!s.agents[agentId]) return s;
-          return {
-            agents: { ...s.agents, [agentId]: { ...s.agents[agentId], status: 'error', errorMessage } },
-          };
-        });
+        set(patchAgent(agentId, launchFailed(err)));
         throw err;
       }
 
@@ -322,11 +295,7 @@ export function createLifecycleSlice(set: SetAgentState, get: GetAgentState): Ag
       }
 
       // Resolve projectPath from agent if not provided
-      const resolvedPath =
-        projectPath ||
-        (() => {
-          return findLocalProject(agent.projectId)?.path;
-        })();
+      const resolvedPath = projectPath || findLocalProject(agent.projectId)?.path;
 
       if (resolvedPath) {
         await window.clubhouse.agent.killAgent(id, resolvedPath, opts?.waitForExit);
@@ -335,21 +304,16 @@ export function createLifecycleSlice(set: SetAgentState, get: GetAgentState): Ag
         await window.clubhouse.pty.kill(id);
       }
 
-      const newStatus = 'sleeping' as const;
       set((s) => {
         // Removed while main stopped it (deleted, or a failed creation rolled
         // back): it stays gone rather than come back as a sleeping row (#3246).
         if (!s.agents[id]) return s;
-        const { [id]: _, ...restStatus } = s.agentDetailedStatus;
-        const agentTerminalAt =
-          agent.kind === 'quick' && !(id in s.agentTerminalAt)
-            ? { ...s.agentTerminalAt, [id]: Date.now() }
-            : s.agentTerminalAt;
-
         return {
-          agents: { ...s.agents, [id]: { ...s.agents[id], status: newStatus } },
-          agentDetailedStatus: restStatus,
-          agentTerminalAt,
+          ...patchAgent(id, { status: 'sleeping' })(s),
+          agentDetailedStatus: omitRecordKey(s.agentDetailedStatus, id),
+          agentTerminalAt: agent.kind === 'quick' && !(id in s.agentTerminalAt)
+            ? { ...s.agentTerminalAt, [id]: Date.now() }
+            : s.agentTerminalAt,
         };
       });
     },
@@ -375,11 +339,7 @@ export function createLifecycleSlice(set: SetAgentState, get: GetAgentState): Ag
     },
 
     clearResuming: (id) => {
-      set((s) => {
-        const agent = s.agents[id];
-        if (!agent || !agent.resuming) return s;
-        return { agents: { ...s.agents, [id]: { ...agent, resuming: undefined } } };
-      });
+      if (get().agents[id]?.resuming) set(patchAgent(id, { resuming: undefined }));
     },
 
     executeDelete: async (agentId, mode, projectPath, helperChoice, previewReference) => {
@@ -464,6 +424,10 @@ export function createLifecycleSlice(set: SetAgentState, get: GetAgentState): Ag
       return { ok: true, message: [result.message, stopWarning].filter(Boolean).join(' ') };
     },
   };
+}
+
+function launchFailed(err: unknown): Partial<Agent> {
+  return { status: 'error', errorMessage: err instanceof Error ? err.message : 'Failed to launch agent' };
 }
 
 function plural(n: number, one: string, many: string): string {
