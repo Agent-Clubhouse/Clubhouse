@@ -5206,34 +5206,36 @@ const bodyRecord = (raw: unknown, keys: string[]): Record<string, unknown> => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(k => !keys.includes(k))) throw new HostOperationError('invalid');
   return raw as Record<string, unknown>;
 };
-/** A file every agent has at most one of. A skill also has a name. */
-const agentFileFeature = (file: { prefix: string; bytes: number }, host: Pick<typeof agentInstructions | typeof agentPermissions | typeof agentProviderMcp, 'read' | 'operations'>) => {
-  const target = (match: RegExpMatchArray) => ({ projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) });
-  return {
-    prefix: file.prefix, reviewBytes: file.bytes, responseBytes: file.bytes, operations: host.operations,
-    read: (match: RegExpMatchArray, current: () => void, owner?: string) => host.read(target(match), owner ?? '', current),
-    review: (match: RegExpMatchArray, raw: unknown) => ({ ...bodyRecord(raw, ['revision', 'content']), target: target(match) }),
-  };
-};
+const agentTarget = (match: RegExpMatchArray) => ({ projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) });
+const partTarget = (match: RegExpMatchArray) => ({ ...agentTarget(match), ...(match[3] && { partId: decodeURIComponent(match[3]) }) });
+const templateTarget = (match: RegExpMatchArray) => match[1] ? { templateId: decodeURIComponent(match[1]) } : {};
+const groupTarget = (match: RegExpMatchArray) => ({ groupProjectId: decodeURIComponent(match[1]) });
+/** A feature whose URL names what it is about, and whose view is its owner's. */
+const ownedFeature = <Target>(limits: { prefix: string; bytes: number; responseBytes?: number }, target: (match: RegExpMatchArray) => Target, reviewKeys: string[],
+  host: { operations: HostOperationFeature['operations']; read(target: Target, owner: string, current: () => void): Promise<unknown> }): HostOperationFeature => ({
+  prefix: limits.prefix, reviewBytes: limits.bytes, responseBytes: limits.responseBytes ?? limits.bytes, operations: host.operations,
+  read: (match, current, owner) => host.read(target(match), owner ?? '', current),
+  review: (match, raw) => ({ ...bodyRecord(raw, reviewKeys), target: target(match) }),
+});
 const HOST_OPERATION_FEATURES: Record<'managed-mcps' | 'managed-skills' | 'agent-launch-catalog' | 'managed-templates' | 'managed-parts' | 'managed-setup' | 'agent-helper-template' | 'agent-icon' | 'folder-settings' | 'checkpoint' | 'agent-instructions' | 'agent-provider-skills' | 'agent-provider-mcp' | 'agent-permissions' | 'group-board' | 'group-scope' | 'group-scope-apply' | 'group-delete', HostOperationFeature> = {
   checkpoint: {
     prefix: CHECKPOINT_ERROR_PREFIX, reviewBytes: CHECKPOINT_LIMITS.bodyBytes, responseBytes: CHECKPOINT_LIMITS.responseBytes,
     operations: checkpoints.operations,
-    read: (match, current) => checkpoints.read({ projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) }, current),
-    review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'action', 'force']), target: { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) } }),
+    read: (match, current) => checkpoints.read(agentTarget(match), current),
+    review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'action', 'force']), target: agentTarget(match) }),
   },
   // One ordinary managed agent's future-helper choice: no other setting, and no template is applied to it.
   'agent-helper-template': {
     prefix: 'agent_helper_template', reviewBytes: AGENT_HELPER_TEMPLATE_LIMITS.bodyBytes, responseBytes: AGENT_HELPER_TEMPLATE_LIMITS.responseBytes,
     operations: annexAgentHelperTemplates,
-    read: (match, current) => annexAgentHelperTemplates.read({ projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) }, current),
-    review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'expected', 'value']), target: { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) } }),
+    read: (match, current) => annexAgentHelperTemplates.read(agentTarget(match), current),
+    review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'expected', 'value']), target: agentTarget(match) }),
   },
   'agent-icon': {
     prefix: AGENT_ICON_ERROR_PREFIX, reviewBytes: AGENT_ICON_LIMITS.bodyBytes, responseBytes: HOST_OPERATION_LIMITS.responseBytes,
     operations: agentIcons.operations,
-    read: (match, current) => agentIcons.read({ projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) }, current),
-    review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'action', 'image']), target: { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) } }),
+    read: (match, current) => agentIcons.read(agentTarget(match), current),
+    review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'action', 'image']), target: agentTarget(match) }),
   },
   'folder-settings': {
     prefix: FOLDER_SETTING_ERROR_PREFIX, reviewBytes: FOLDER_SETTING_LIMITS.bodyBytes, responseBytes: FOLDER_SETTING_LIMITS.responseBytes,
@@ -5241,42 +5243,17 @@ const HOST_OPERATION_FEATURES: Record<'managed-mcps' | 'managed-skills' | 'agent
     read: (_match, current) => folderSettings.read(current),
     review: (_match, raw) => bodyRecord(raw, ['target', 'revision', 'expected', 'value']),
   },
-  'agent-instructions': agentFileFeature(AGENT_INSTRUCTIONS, agentInstructions),
-  'managed-parts': {
-    prefix: MANAGED_PARTS_PREFIX, reviewBytes: MANAGED_PARTS_LIMITS.encodedBytes, responseBytes: MANAGED_PARTS_LIMITS.encodedBytes,
-    operations: managedParts.operations,
-    read: (match, current, owner) => managedParts.read({ projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]), ...(match[3] && { partId: decodeURIComponent(match[3]) }) }, owner ?? '', current),
-    review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'action', 'draft']), target: { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]), ...(match[3] && { partId: decodeURIComponent(match[3]) }) } }),
-  },
-  'managed-skills': {
-    prefix: MANAGED_SKILLS_PREFIX, reviewBytes: MANAGED_SKILL_CONTROL_BYTES, responseBytes: 2 * 1024 * 1024,
-    operations: managedSkills.operations,
-    read: (match, current, owner) => managedSkills.read({ projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]), ...(match[3] && { partId: decodeURIComponent(match[3]) }) }, owner ?? '', current),
-    review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'action', 'stage']), target: { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]), ...(match[3] && { partId: decodeURIComponent(match[3]) }) } }),
-  },
-  'managed-mcps': {
-    prefix: MANAGED_MCPS_PREFIX, reviewBytes: MANAGED_MCP_CONTROL_BYTES, responseBytes: 2 * 1024 * 1024,
-    operations: managedMcps.operations,
-    read: (match, current, owner) => managedMcps.read({ projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]), ...(match[3] && { partId: decodeURIComponent(match[3]) }) }, owner ?? '', current),
-    review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'action', 'stage']), target: { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]), ...(match[3] && { partId: decodeURIComponent(match[3]) }) } }),
-  },
-  'managed-templates': {
-    prefix: MANAGED_TEMPLATES_PREFIX, reviewBytes: MANAGED_TEMPLATES_BYTES, responseBytes: MANAGED_TEMPLATES_BYTES,
-    operations: managedTemplates.operations,
-    read: (match, current, owner) => managedTemplates.read(match[1] ? { templateId: decodeURIComponent(match[1]) } : {}, owner ?? '', current),
-    review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'action', 'draft', 'consumers']), target: match[1] ? { templateId: decodeURIComponent(match[1]) } : {} }),
-  },
-  'managed-setup': {
-    prefix: MANAGED_SETUP_PREFIX, reviewBytes: MANAGED_SETUP_LIMITS.encodedBytes, responseBytes: MANAGED_SETUP_LIMITS.encodedBytes,
-    operations: managedSetup.operations,
-    read: (match, current, owner) => managedSetup.read({ projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) }, owner ?? '', current),
-    review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'setup']), target: { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) } }),
-  },
+  'agent-instructions': ownedFeature(AGENT_INSTRUCTIONS, agentTarget, ['revision', 'content'], agentInstructions),
+  'managed-parts': ownedFeature({ prefix: MANAGED_PARTS_PREFIX, bytes: MANAGED_PARTS_LIMITS.encodedBytes }, partTarget, ['revision', 'action', 'draft'], managedParts),
+  'managed-skills': ownedFeature({ prefix: MANAGED_SKILLS_PREFIX, bytes: MANAGED_SKILL_CONTROL_BYTES, responseBytes: 2 * 1024 * 1024 }, partTarget, ['revision', 'action', 'stage'], managedSkills),
+  'managed-mcps': ownedFeature({ prefix: MANAGED_MCPS_PREFIX, bytes: MANAGED_MCP_CONTROL_BYTES, responseBytes: 2 * 1024 * 1024 }, partTarget, ['revision', 'action', 'stage'], managedMcps),
+  'managed-templates': ownedFeature({ prefix: MANAGED_TEMPLATES_PREFIX, bytes: MANAGED_TEMPLATES_BYTES }, templateTarget, ['revision', 'action', 'draft', 'consumers'], managedTemplates),
+  'managed-setup': ownedFeature({ prefix: MANAGED_SETUP_PREFIX, bytes: MANAGED_SETUP_LIMITS.encodedBytes }, agentTarget, ['revision', 'setup'], managedSetup),
   'agent-provider-skills': {
     prefix: AGENT_PROVIDER_SKILLS.prefix, reviewBytes: AGENT_PROVIDER_SKILLS.bytes, responseBytes: AGENT_PROVIDER_SKILLS.bytes,
     operations: agentProviderSkills.operations,
     read: (match, current, owner) => {
-      const target = { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) };
+      const target = agentTarget(match);
       return match[3] === undefined ? agentProviderSkills.inventory(target, owner ?? '', current)
         : agentProviderSkills.read({ ...target, name: decodeURIComponent(match[3]) }, owner ?? '', current);
     },
@@ -5285,22 +5262,17 @@ const HOST_OPERATION_FEATURES: Record<'managed-mcps' | 'managed-skills' | 'agent
   'agent-launch-catalog': {
     prefix: LAUNCH_CATALOG_PREFIX, reviewBytes: 0, responseBytes: LAUNCH_CATALOG_LIMITS.encodedBytes,
     operations: { admit: groupScopeReadOnly, submit: groupScopeReadOnly, status: () => { throw new HostOperationError('not_supported'); } },
-    read: (match, current) => agentLaunchCatalog.read({ projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) }, current),
+    read: (match, current) => agentLaunchCatalog.read(agentTarget(match), current),
     review: () => { throw new HostOperationError('not_supported'); },
   },
-  'agent-provider-mcp': agentFileFeature(AGENT_PROVIDER_MCP, agentProviderMcp),
-  'agent-permissions': agentFileFeature(AGENT_PERMISSIONS, agentPermissions),
-  'group-board': {
-    prefix: GROUP_BOARD_ERROR_PREFIX, reviewBytes: GROUP_BOARD_LIMITS.bodyBytes, responseBytes: GROUP_BOARD_LIMITS.responseBytes,
-    operations: groupBoard.operations,
-    read: (match, current, owner) => groupBoard.read({ groupProjectId: decodeURIComponent(match[1]) }, owner ?? '', current),
-    review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'action', 'maxPerTopic', 'maxTotal']), target: { groupProjectId: decodeURIComponent(match[1]) } }),
-  },
+  'agent-provider-mcp': ownedFeature(AGENT_PROVIDER_MCP, agentTarget, ['revision', 'content'], agentProviderMcp),
+  'agent-permissions': ownedFeature(AGENT_PERMISSIONS, agentTarget, ['revision', 'content'], agentPermissions),
+  'group-board': ownedFeature({ prefix: GROUP_BOARD_ERROR_PREFIX, bytes: GROUP_BOARD_LIMITS.bodyBytes, responseBytes: GROUP_BOARD_LIMITS.responseBytes }, groupTarget, ['revision', 'action', 'maxPerTopic', 'maxTotal'], groupBoard),
   'group-delete': {
     prefix: GROUP_DELETE_PREFIX, reviewBytes: GROUP_DELETE_LIMITS.bodyBytes, responseBytes: GROUP_DELETE_LIMITS.responseBytes,
     operations: groupDelete.operations,
-    read: (match, current, owner, asker) => groupDelete.read({ groupProjectId: decodeURIComponent(match[1]) }, owner ?? '', asker ?? '', current),
-    review: (match, raw) => ({ ...bodyRecord(raw, ['revision']), target: { groupProjectId: decodeURIComponent(match[1]) } }),
+    read: (match, current, owner, asker) => groupDelete.read(groupTarget(match), owner ?? '', asker ?? '', current),
+    review: (match, raw) => ({ ...bodyRecord(raw, ['revision']), target: groupTarget(match) }),
   },
   'group-scope-apply': {
     prefix: GROUP_SCOPE_APPLY_PREFIX, reviewBytes: GROUP_SCOPE_APPLY_LIMITS.bodyBytes, responseBytes: GROUP_SCOPE_APPLY_LIMITS.responseBytes,
@@ -5308,9 +5280,9 @@ const HOST_OPERATION_FEATURES: Record<'managed-mcps' | 'managed-skills' | 'agent
     read: (match, current, owner, asker) => {
       const scope = match[2]?.startsWith('?') ? decodeGroupScopeQuery(match[2].slice(1)) : null;
       if (!scope) throw new HostOperationError('invalid');
-      return groupScopeApply.read({ groupProjectId: decodeURIComponent(match[1]) }, scope, owner ?? '', asker ?? '', current);
+      return groupScopeApply.read(groupTarget(match), scope, owner ?? '', asker ?? '', current);
     },
-    review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'scope']), target: { groupProjectId: decodeURIComponent(match[1]) } }),
+    review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'scope']), target: groupTarget(match) }),
   },
   'group-scope': {
     prefix: GROUP_SCOPE_ERROR_PREFIX, reviewBytes: 0 /* no review row */, responseBytes: GROUP_SCOPE_LIMITS.responseBytes,
