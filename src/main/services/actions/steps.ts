@@ -165,12 +165,19 @@ function happenedOf(ctx: StepContext): string | undefined {
   return ctx.trigger?.kind === 'event' ? ctx.trigger.detail : undefined;
 }
 
+/** Whether what happened carries words from agents or devices, so the message marks it as data. */
+function carriesUntrustedText(ctx: StepContext): boolean {
+  return !!(ctx.trigger?.agentIds || ctx.trigger?.sourceAgentId || ctx.trigger?.events || ctx.trigger?.device);
+}
+
+function eventMessage(ctx: StepContext, text: string): DeliveryMessage {
+  return actionMessage(ctx.action.name, text, happenedOf(ctx), carriesUntrustedText(ctx), ctx.trigger?.device);
+}
+
 async function deliveryMessage(ctx: StepContext, text: string): Promise<DeliveryMessage> {
   const stall = ctx.stallSummary ? await ctx.stallSummary() : undefined;
-  const happened = stall ? stall.summary : happenedOf(ctx);
-  return { ...actionMessage(ctx.action.name, text, happened, !!(stall || ctx.trigger?.agentIds || ctx.trigger?.sourceAgentId || ctx.trigger?.events || ctx.trigger?.device), ctx.trigger?.device),
-    ...(stall?.admission && { admission: stall.admission }),
-  };
+  if (!stall) return eventMessage(ctx, text);
+  return { ...actionMessage(ctx.action.name, text, stall.summary, true, ctx.trigger?.device), ...(stall.admission && { admission: stall.admission }) };
 }
 
 export function createStepRunner(deps: StepDeps): StepRunner {
@@ -203,8 +210,7 @@ export function createStepRunner(deps: StepDeps): StepRunner {
     // Its next events count as caused by this run, for loop protection.
     setAgentChain(id, ctx.chain);
     const bodyText = text || (ctx.stallSummary ? 'This action woke you.' : undefined);
-    let msg: DeliveryMessage | undefined = bodyText ? ctx.stallSummary ? await deliveryMessage(ctx, bodyText)
-      : actionMessage(ctx.action.name, bodyText, happenedOf(ctx), !!(ctx.trigger?.agentIds || ctx.trigger?.sourceAgentId || ctx.trigger?.events || ctx.trigger?.device), ctx.trigger?.device) : undefined;
+    let msg: DeliveryMessage | undefined = bodyText ? ctx.stallSummary ? await deliveryMessage(ctx, bodyText) : eventMessage(ctx, bodyText) : undefined;
     if (deps.dispatcher?.is(id)) {
       if (step.kind === 'message' && !deps.isRunning(id)) {
         const refused = deps.wakeRefusal?.(ctx.action.owner, id);
@@ -265,7 +271,7 @@ export function createStepRunner(deps: StepDeps): StepRunner {
   async function toDispatcher(step: ActionStep, ctx: StepContext, id: string, name: string, msg: DeliveryMessage | undefined): Promise<ActionStepResult> {
     if (!msg && deps.isRunning(id)) return done(step, `${name} was already awake`, { agentId: id });
     const owner = ctx.action.owner;
-    const body: DeliveryMessage = msg ?? actionMessage(ctx.action.name, 'This action woke you.', happenedOf(ctx), !!(ctx.trigger?.agentIds || ctx.trigger?.sourceAgentId || ctx.trigger?.events || ctx.trigger?.device), ctx.trigger?.device);
+    const body: DeliveryMessage = msg ?? eventMessage(ctx, 'This action woke you.');
     const options = messageOptions(step, ctx);
     try {
       const delivery = await deps.dispatcher!.deliver({
@@ -360,7 +366,7 @@ export function createStepRunner(deps: StepDeps): StepRunner {
               project: { id: project.id, path: project.path },
               owner: ctx.action.owner,
               cwd,
-              prompt: actionMessage(ctx.action.name, step.prompt, ctx.trigger?.agentIds || ctx.trigger?.sourceAgentId || ctx.trigger?.events || ctx.trigger?.device ? happenedOf(ctx) : undefined, !!(ctx.trigger?.agentIds || ctx.trigger?.sourceAgentId || ctx.trigger?.events || ctx.trigger?.device), ctx.trigger?.device).text,
+              prompt: actionMessage(ctx.action.name, step.prompt, carriesUntrustedText(ctx) ? happenedOf(ctx) : undefined, carriesUntrustedText(ctx), ctx.trigger?.device).text,
               orchestrator,
               ...(step.model && { model: step.model }),
               ...(step.orchestrator === 'auto' && { difficulty: step.difficulty ?? 'medium' }),
