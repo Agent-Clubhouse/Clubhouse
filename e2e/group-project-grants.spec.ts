@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Locator } from '@playwright/test';
 import { execSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -7,6 +7,18 @@ import { launchApp } from './launch';
 import { installFakeClis } from './chat-fake-cli';
 import { createDisposableProfile } from './app-profile';
 import { addProject } from './smoke-helpers';
+
+/**
+ * Chooses a mode, again if it was refused. A project added moments ago can still
+ * be settling, and a change based on roles read before that is refused as stale.
+ */
+async function choose(select: Locator, mode: string): Promise<void> {
+  await expect(async () => {
+    await select.selectOption(mode);
+    await expect(select).toBeEnabled();
+    await expect(select).toHaveValue(mode, { timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+}
 
 test('group project lead and admin grants persist independently', async () => {
   const fakes = await installFakeClis({});
@@ -40,11 +52,9 @@ test('group project lead and admin grants persist independently', async () => {
     const admin = app.window.getByLabel('Admin for dev');
     await expect(lead).toHaveValue('off');
     await expect(admin).toHaveValue('off');
-    await lead.selectOption('allow');
-    await expect(lead).toHaveValue('allow');
+    await choose(lead, 'allow');
     await expect(admin).toHaveValue('off');
-    await admin.selectOption('ask');
-    await expect(admin).toHaveValue('ask');
+    await choose(admin, 'ask');
     await app.electronApp.close();
     app = await launchApp({ profile, env: fakes.env });
     await app.window.getByTestId('nav-settings').click();
