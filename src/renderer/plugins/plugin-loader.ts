@@ -346,7 +346,7 @@ export async function initializePluginSystem(): Promise<void> {
   rendererLog('core:plugins', 'info', 'Initializing plugin system');
 
   try {
-    // Saved experimental flags, for the canvas migration and the cleanup of old ones below
+    // Saved experimental flags, for the cleanup of old ones below
     const experimentalFlags = await readOr<Record<string, boolean>>({}, () => window.clubhouse.app.getExperimentalSettings());
 
     // Register built-in plugins
@@ -432,25 +432,8 @@ export async function initializePluginSystem(): Promise<void> {
       // No saved config — auto-enabled builtins remain
     }
 
-    // Migration: canvas was previously auto-enabled in-memory via the
-    // experimental 'canvas' flag but never persisted to the app-enabled
-    // storage.  v0.38 removed the flag path, so existing users who had
-    // canvas enabled lost their enablement.  Sub-plugins (group-project)
-    // require MCP which is configured via MCP settings.
-    if (experimentalFlags && experimentalFlags.canvas) {
-      const migrationState = usePluginStore.getState();
-      if (!migrationState.appEnabled.includes('canvas')) {
-        migrationState.enableApp('canvas');
-        rendererLog('core:plugins', 'info', 'Migrated canvas from experimental flag to app-enabled');
-      }
-      // Persist the migrated state
-      try {
-        await saveAppEnabled();
-      } catch { /* best effort */ }
-    }
-
     // Clean up stale experimental flags in a single pass.
-    // - 'canvas': migrated to app-enabled above
+    // - 'canvas': on by default now, like every built-in plugin
     // - 'mcp': the Clubhouse MCP always runs now, with no setting (D69)
     // - retired features (Assistant, Agent Queue, Sessions): removed outright
     // - 'annex', 'clubhouseMcp', 'review': graduated long ago, and nothing reads them
