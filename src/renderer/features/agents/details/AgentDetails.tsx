@@ -25,7 +25,7 @@ import { useAgentStore } from '../../../stores/agentStore';
 import { useOrchestratorStore } from '../../../stores/orchestratorStore';
 import { isRemoteProjectId } from '../../../stores/remoteProjectStore';
 import { dispatcherWiresAgentId, isDispatcherAgent, useLocalProject } from '../../dispatcher/dispatcherStore';
-import { Tooltip } from '../../../components/Tooltip';
+import { IconButton } from '../../../components/Tooltip';
 import { useReadFor } from '../../../hooks/useRead';
 import { jumpToCanvas, useAgentCanvases } from './agent-canvases';
 import { CanvasMembershipList } from './CanvasMembershipList';
@@ -321,17 +321,15 @@ function LocalAgentDetails({ agent, chat, agentMap, onShowInStream, missedSubage
       <div className="flex-shrink-0 h-[26px] flex items-center gap-1.5 px-1 text-xs text-ctp-overlay1">
         <span className="font-semibold text-ctp-subtext1">Details</span>
         <span className="truncate">{agent.name}</span>
-        <Tooltip content="Hide details" shortcutAction="toggle-agent-details">
-          <button
-            type="button"
-            onClick={() => setOpen(false)}
-            aria-label="Hide details"
-            className="ml-auto w-6 h-6 rounded-md grid place-items-center text-ctp-overlay1 hover:bg-surface-0 hover:text-ctp-text"
-            data-testid="agent-details-close"
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
-          </button>
-        </Tooltip>
+        <IconButton
+          tip="Hide details"
+          shortcutAction="toggle-agent-details"
+          onClick={() => setOpen(false)}
+          className="ml-auto w-6 h-6 rounded-md grid place-items-center text-ctp-overlay1 hover:bg-surface-0 hover:text-ctp-text"
+          data-testid="agent-details-close"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+        </IconButton>
       </div>
 
       {agent.kind === 'durable' && agent.status === 'error' && !agent.creationFailed && !dispatcher && (

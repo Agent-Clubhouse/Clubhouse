@@ -10,7 +10,7 @@ import { sidebarProjectGroups } from './sidebarProjectOrder';
 import { useAgentStore } from '../../stores/agentStore';
 import { PopupMenu, type MenuEntry, type MenuItem } from '../../components/PopupMenu';
 import { reportChromeFeature } from '../telemetry';
-import { Tooltip } from '../../components/Tooltip';
+import { IconButton, Tooltip } from '../../components/Tooltip';
 
 /**
  * The project tree (docs/chrome-redesign-spec.md §2, §4.2): pinned projects
@@ -375,30 +375,25 @@ export function ProjectTree({
       <div className="flex-shrink-0 flex items-center px-3 pt-2 pb-1 border-t border-surface-0">
         <span className="text-xs font-semibold text-ctp-subtext0">Projects</span>
         <span className="ml-auto text-xs text-ctp-overlay1">{projects.length}</span>
-        <Tooltip content="Order">
-        <button
-          type="button"
+        <IconButton
+          tip="Order"
+          label="Projects order"
           data-testid="sidebar-sort-menu"
-          aria-label="Projects order"
           aria-haspopup="menu"
           onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setSortMenu({ x: r.right, y: r.bottom }); }}
           className="ml-1.5 w-6 h-6 rounded flex items-center justify-center text-ctp-subtext0 hover:bg-surface-0 hover:text-ctp-text cursor-pointer"
         >
           {SortIcon}
-        </button>
-        </Tooltip>
-        <Tooltip content={allCollapsed ? 'Expand all projects' : 'Collapse all projects'}>
-        <button
-          type="button"
+        </IconButton>
+        <IconButton
+          tip={allCollapsed ? 'Expand all projects' : 'Collapse all projects'}
           data-testid="project-collapse-all"
-          aria-label={allCollapsed ? 'Expand all projects' : 'Collapse all projects'}
           onClick={() => { toggleCollapseAll(projectIds); reportChromeFeature('project_collapse_all'); }}
           className="ml-1.5 w-6 h-6 rounded flex items-center justify-center text-ctp-subtext0 hover:bg-surface-0 hover:text-ctp-text cursor-pointer"
           style={allCollapsed ? { transform: 'rotate(180deg)' } : undefined}
         >
           {CollapseAllIcon}
-        </button>
-        </Tooltip>
+        </IconButton>
       </div>
       <div
         ref={treeRef}

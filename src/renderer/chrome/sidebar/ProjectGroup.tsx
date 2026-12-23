@@ -11,7 +11,7 @@ import type { AgentDragHandlers } from './AgentRow';
 import { useRefocusAfterMove } from './useRefocusAfterMove';
 import { AutoClosingFold } from './AutoClosingFold';
 import { FoldChevron } from './FoldChevron';
-import { Tooltip } from '../../components/Tooltip';
+import { IconButton, Tooltip } from '../../components/Tooltip';
 import { TruncatedLabel } from '../../components/TruncatedLabel';
 import { markdownToPlainText } from '../../utils/safe-markdown';
 import { OtherProjectParentLine } from '../../features/agents/helpers/OtherProjectParentLine';
@@ -132,6 +132,8 @@ interface ProjectGroupProps extends ProjectGroupActions {
   /** More project menu items, after the project's own: Merge with… and Split per computer (#3065). */
   extraMenuItems?: MenuItem[];
 }
+
+const HEADER_BUTTON = 'w-6 h-6 rounded flex items-center justify-center cursor-pointer hover:bg-surface-1';
 
 /** The tree key of the "N idle projects" row. */
 export const IDLE_KEY = 'idle';
@@ -464,41 +466,27 @@ export const ProjectGroup = React.memo(function ProjectGroup({
         </button>
         {/* Actions show on hover and on keyboard focus anywhere in the header; the roll-up shows otherwise. */}
         <span className="flex-shrink-0 hidden group-hover:flex group-focus-within:flex items-center gap-1 pr-1.5 text-xs text-ctp-subtext0">
-          <Tooltip content={pinned ? 'Unpin project' : 'Pin to top'}>
-            <button
-              type="button"
-              tabIndex={-1}
-              aria-label={pinned ? `Unpin ${named}` : `Pin ${named}`}
-              aria-pressed={pinned}
-              onClick={() => togglePinned(project.id)}
-              className={`w-6 h-6 rounded flex items-center justify-center cursor-pointer hover:bg-surface-1 ${pinned ? 'text-ctp-text' : ''}`}
-            >
-              {PinIcon}
-            </button>
-          </Tooltip>
-          <Tooltip content="New agent">
-            <button
-              type="button"
-              tabIndex={-1}
-              aria-label={`New agent in ${label}`}
-              onClick={() => onNewAgent(project.id)}
-              className="w-6 h-6 rounded flex items-center justify-center cursor-pointer hover:bg-surface-1"
-            >
-              {PlusIcon}
-            </button>
-          </Tooltip>
-          <Tooltip content="Project menu">
-            <button
-              type="button"
-              tabIndex={-1}
-              aria-label={`Menu for ${named}`}
-              data-testid={`project-menu-button-${project.id}`}
-              onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); openMenu(r.right, r.bottom); }}
-              className="w-6 h-6 rounded flex items-center justify-center cursor-pointer hover:bg-surface-1"
-            >
-              {MoreIcon}
-            </button>
-          </Tooltip>
+          <IconButton
+            tip={pinned ? 'Unpin project' : 'Pin to top'}
+            label={pinned ? `Unpin ${named}` : `Pin ${named}`}
+            tabIndex={-1}
+            aria-pressed={pinned}
+            onClick={() => togglePinned(project.id)}
+            className={`${HEADER_BUTTON} ${pinned ? 'text-ctp-text' : ''}`}
+          >
+            {PinIcon}
+          </IconButton>
+          <IconButton tip="New agent" label={`New agent in ${label}`} tabIndex={-1} onClick={() => onNewAgent(project.id)} className={HEADER_BUTTON}>{PlusIcon}</IconButton>
+          <IconButton
+            tip="Project menu"
+            label={`Menu for ${named}`}
+            tabIndex={-1}
+            data-testid={`project-menu-button-${project.id}`}
+            onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); openMenu(r.right, r.bottom); }}
+            className={HEADER_BUTTON}
+          >
+            {MoreIcon}
+          </IconButton>
         </span>
         <span className="flex-shrink-0 flex group-hover:hidden group-focus-within:hidden items-center gap-1 pr-1.5 text-xs text-ctp-subtext0">
           {pinned && <span className="text-ctp-overlay0">pinned</span>}
@@ -535,20 +523,18 @@ export const ProjectGroup = React.memo(function ProjectGroup({
                 </button>
                 {/* Tab reaches it from the fold's row, which shows it on focus. */}
                 {sleepingOpen && (
-                  <Tooltip content={sleepingPinned ? 'Stop keeping open' : 'Keep open'}>
-                    <button
-                      type="button"
-                      data-testid={`sleeping-fold-pin-${project.id}`}
-                      aria-label={`Keep sleeping agents open in ${label}`}
-                      aria-pressed={sleepingPinned}
-                      onClick={() => toggleSleepingPinned(project.id)}
-                      className={`mr-1 flex-shrink-0 w-6 h-6 rounded items-center justify-center cursor-pointer hover:bg-surface-1 ${
-                        sleepingPinned ? 'flex text-ctp-text' : 'hidden group-hover/sleeping:flex group-focus-within/sleeping:flex text-ctp-subtext0'
-                      }`}
-                    >
-                      {PinIcon}
-                    </button>
-                  </Tooltip>
+                  <IconButton
+                    tip={sleepingPinned ? 'Stop keeping open' : 'Keep open'}
+                    label={`Keep sleeping agents open in ${label}`}
+                    data-testid={`sleeping-fold-pin-${project.id}`}
+                    aria-pressed={sleepingPinned}
+                    onClick={() => toggleSleepingPinned(project.id)}
+                    className={`mr-1 flex-shrink-0 w-6 h-6 rounded items-center justify-center cursor-pointer hover:bg-surface-1 ${
+                      sleepingPinned ? 'flex text-ctp-text' : 'hidden group-hover/sleeping:flex group-focus-within/sleeping:flex text-ctp-subtext0'
+                    }`}
+                  >
+                    {PinIcon}
+                  </IconButton>
                 )}
               </div>
               {sleepingOpen && tree.sleeping.map((n) => renderNode(n, ROW_INDENT + 12, `fold:${project.id}:sleeping`, 2))}
@@ -601,17 +587,9 @@ export const ProjectGroup = React.memo(function ProjectGroup({
                     <span className="text-[13px] text-ctp-subtext1 truncate">{c.name}</span>
                     <TruncatedLabel text={(c.summary && markdownToPlainText(c.summary)) || c.mission || ''} className="text-xs text-ctp-overlay1 min-w-0" />
                   </button>
-                  <Tooltip content="Dismiss">
-                    <button
-                      type="button"
-                      tabIndex={-1}
-                      aria-label={`Dismiss ${c.name}`}
-                      onClick={() => onDismissCompleted(project.id, c.id)}
-                      className="w-6 h-6 flex-shrink-0 rounded flex items-center justify-center text-ctp-overlay1 hover:text-ctp-text hover:bg-surface-1 cursor-pointer"
-                    >
-                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12" /></svg>
-                    </button>
-                  </Tooltip>
+                  <IconButton tip="Dismiss" label={`Dismiss ${c.name}`} tabIndex={-1} onClick={() => onDismissCompleted(project.id, c.id)} className={`${HEADER_BUTTON} flex-shrink-0 text-ctp-overlay1 hover:text-ctp-text`}>
+                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12" /></svg>
+                  </IconButton>
                 </div>
               ))}
             </>

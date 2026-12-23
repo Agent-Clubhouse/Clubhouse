@@ -22,7 +22,7 @@ import { useSidebarOrder } from './sidebar/useSidebarOrder';
 import { ProjectTree } from './sidebar/ProjectTree';
 import { FilterResults } from './sidebar/FilterResults';
 import { useKeyboardShortcutsStore } from '../stores/keyboardShortcutsStore';
-import { Tooltip, formatShortcut } from '../components/Tooltip';
+import { IconButton, Tooltip, formatShortcut } from '../components/Tooltip';
 import { NeedsYou, NeedsYouStrip } from './sidebar/NeedsYou';
 import { SettingsNav } from './sidebar/SettingsNav';
 import { AgentSettingsNav } from './sidebar/AgentSettingsNav';
@@ -362,6 +362,8 @@ function PaletteButton({ onOpen }: { onOpen: () => void }) {
     </Tooltip>
   );
 }
+
+const FOOTER_BUTTON = 'w-7 h-7 rounded-md flex items-center justify-center text-ctp-subtext0 hover:bg-surface-0 hover:text-ctp-text cursor-pointer';
 
 /** What the hover card and the row's name say for a computer with no alias (#3607). */
 const UNKNOWN_COMPUTER = 'Unknown computer';
@@ -1096,48 +1098,30 @@ export function ChromeSidebar() {
         {bottomItems.map((entry) => {
           const rail = entry.manifest.contributes!.railItem!;
           return (
-            <Tooltip key={entry.manifest.id} content={rail.title || rail.label} side="top">
-              <button
-                type="button"
-                aria-label={rail.label}
-                onClick={() => openAppItem(entry.manifest.id)}
-                className="w-7 h-7 rounded-md flex items-center justify-center text-ctp-subtext0 hover:bg-surface-0 hover:text-ctp-text cursor-pointer [&_svg]:w-[15px] [&_svg]:h-[15px]"
-              >
-                {railIcon(entry)}
-              </button>
-            </Tooltip>
+            <IconButton
+              key={entry.manifest.id}
+              tip={rail.title || rail.label}
+              label={rail.label}
+              side="top"
+              onClick={() => openAppItem(entry.manifest.id)}
+              className={`${FOOTER_BUTTON} [&_svg]:w-[15px] [&_svg]:h-[15px]`}
+            >
+              {railIcon(entry)}
+            </IconButton>
           );
         })}
         <FeedbackButton />
-        <Tooltip content="Help" side="top" shortcutAction="toggle-help">
-        <button
-          type="button"
-          onClick={toggleHelp}
-          aria-label="Help"
-          data-testid="nav-help"
-          data-active={explorerTab === 'help'}
-          className="w-7 h-7 rounded-md flex items-center justify-center text-ctp-subtext0 hover:bg-surface-0 hover:text-ctp-text cursor-pointer"
-        >
+        <IconButton tip="Help" side="top" shortcutAction="toggle-help" onClick={toggleHelp} data-testid="nav-help" data-active={explorerTab === 'help'} className={FOOTER_BUTTON}>
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="10" /><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" /><path d="M12 17h.01" />
           </svg>
-        </button>
-        </Tooltip>
-        <Tooltip content="Settings" side="top" shortcutAction="toggle-settings">
-        <button
-          type="button"
-          onClick={toggleSettings}
-          aria-label="Settings"
-          data-testid="nav-settings"
-          data-active={explorerTab === 'settings'}
-          className="w-7 h-7 rounded-md flex items-center justify-center text-ctp-subtext0 hover:bg-surface-0 hover:text-ctp-text cursor-pointer"
-        >
+        </IconButton>
+        <IconButton tip="Settings" side="top" shortcutAction="toggle-settings" onClick={toggleSettings} data-testid="nav-settings" data-active={explorerTab === 'settings'} className={FOOTER_BUTTON}>
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="3" />
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
           </svg>
-        </button>
-        </Tooltip>
+        </IconButton>
       </div>
 
     </aside>

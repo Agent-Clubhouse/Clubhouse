@@ -13,7 +13,7 @@ import { AgentHoverCard } from './AgentHoverCard';
 import { FoldChevron } from './FoldChevron';
 import type { AgentDot } from './treeModel';
 import { StatusDot } from '../../features/agents/agent-status';
-import { Tooltip } from '../../components/Tooltip';
+import { IconButton } from '../../components/Tooltip';
 import { joinNames } from '../../../shared/join-names';
 
 /**
@@ -368,12 +368,11 @@ export const AgentRow = React.memo(function AgentRow({
           )}
         </div>
         {actions.length > 0 && (
-          <Tooltip content="More actions">
-          <button
-            type="button"
+          <IconButton
+            tip="More actions"
+            label={`More actions for ${accessibleName}`}
             tabIndex={-1}
             data-testid="action-overflow"
-            aria-label={`More actions for ${accessibleName}`}
             onClick={(e) => {
               e.stopPropagation();
               const r = e.currentTarget.getBoundingClientRect();
@@ -382,8 +381,7 @@ export const AgentRow = React.memo(function AgentRow({
             className="mr-1 flex-shrink-0 w-6 h-6 rounded hidden group-hover/row:flex items-center justify-center text-ctp-subtext0 hover:bg-surface-1 hover:text-ctp-text cursor-pointer"
           >
             <OverflowIcon />
-          </button>
-          </Tooltip>
+          </IconButton>
         )}
       </div>
       {menu && <AgentContextMenu actions={menuActions} position={menu} onClose={() => setMenu(null)} />}

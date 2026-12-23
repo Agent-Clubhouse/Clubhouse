@@ -12,7 +12,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Agent } from '../../../../shared/types';
-import { Tooltip } from '../../../components/Tooltip';
+import { IconButton, Tooltip } from '../../../components/Tooltip';
 import { holdChromeSurface, reportChromeFeature } from '../../../chrome/telemetry';
 import { OrchestratorGlyph } from '../OrchestratorGlyph';
 import { AgentContextMenu, useAgentRowActions } from '../useAgentRowActions';
@@ -167,24 +167,22 @@ function PaneMenu({ agent }: { agent: Agent }) {
   if (actions.length === 0) return null;
   return (
     <>
-      <Tooltip content="More actions">
-        <button
-          type="button"
-          aria-label={`More actions for ${agent.name}`}
-          aria-haspopup="menu"
-          aria-expanded={menu !== null}
-          onClick={(e) => {
-            if (menu) { setMenu(null); return; }
-            const r = e.currentTarget.getBoundingClientRect();
-            setMenu({ x: r.right - 160, y: r.bottom + 4 });
-            reportChromeFeature('row_menu_open');
-          }}
-          className={`${QUIET} w-7 justify-center`}
-          data-testid="pane-menu-button"
-        >
-          <MoreIcon />
-        </button>
-      </Tooltip>
+      <IconButton
+        tip="More actions"
+        label={`More actions for ${agent.name}`}
+        aria-haspopup="menu"
+        aria-expanded={menu !== null}
+        onClick={(e) => {
+          if (menu) { setMenu(null); return; }
+          const r = e.currentTarget.getBoundingClientRect();
+          setMenu({ x: r.right - 160, y: r.bottom + 4 });
+          reportChromeFeature('row_menu_open');
+        }}
+        className={`${QUIET} w-7 justify-center`}
+        data-testid="pane-menu-button"
+      >
+        <MoreIcon />
+      </IconButton>
       {menu && <AgentContextMenu actions={actions} position={menu} onClose={() => setMenu(null)} />}
     </>
   );
