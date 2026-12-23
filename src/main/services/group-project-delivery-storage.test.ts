@@ -14,7 +14,7 @@ vi.mock('./annex-settings', () => ({ networkEnabled: () => false }));
 vi.mock('./group-project-tool-members', () => ({ groupProjectMentionMembers: async () => [{ address: 'dev', name: 'dev' }] }));
 vi.mock('./group-project-lifecycle', () => ({ isAgentAlive: () => fx.alive }));
 vi.mock('./agent-runtime', () => ({ getAgentRuntime: () => fx.alive ? { kind: 'chat', getState: () => 'idle', isRunning: () => true, sendMessage: fx.send } : undefined }));
-vi.mock('./group-project-wake', () => ({ wakeForGroupPost: async () => false }));
+vi.mock('./group-project-wake', () => ({ wakeForGroupPost: async () => ({ delivered: false, outcome: 'pre_write_refused' }) }));
 vi.mock('./clubhouse-mcp/connection-events', () => ({ onAgentMcpConnected: (fn: (id: string) => void) => { fx.connected = fn; return () => { fx.connected = undefined; }; } }));
 import { groupProjectHost } from './group-project-host';
 import { groupProjectRegistry } from './group-project-registry';

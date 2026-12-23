@@ -81,7 +81,7 @@ import { wakeForGroupPost } from './group-project-wake';
 
 const emit = (part: GroupProjectChange['part']) => { for (const l of [...fx.listeners]) l({ groupProjectId: 'g', seq: 1, part }); };
 /** An urgent post to dev's inbox that also @mentions dev: one direct notice. */
-const wakeForMention = (sender = 'sender') => wakeForGroupPost('g', 'dev', 'dev', '[URGENT] @dev please look at the build', [], [sender], ['post-1']);
+const wakeForMention = async (sender = 'sender') => (await wakeForGroupPost('g', 'dev', 'dev', '[URGENT] @dev please look at the build', [], [sender], ['post-1'])).delivered;
 /** Emit a change and wait until the wake's recheck has read the group project and settled. */
 const emitAndSettle = async (part: GroupProjectChange['part']) => {
   const reads = fx.memberReads;

@@ -18,7 +18,7 @@ import type {
   GroupProjectScope, GroupProjectScopeOptions, GroupProjectTombstone, TopicDigest,
 } from '../../shared/group-project-types';
 import { GROUP_KEPT_OFF_HERE_MESSAGE, GROUP_SAVED_ON_HOST_MESSAGE, GROUP_WRITE_UNKNOWN_MESSAGE } from '../../shared/group-project-types';
-import { isValidBoardIncarnation, isValidPostId } from '../../shared/group-project-identity';
+import { deliveryHold, isValidBoardIncarnation, isValidPostId } from '../../shared/group-project-identity';
 import {
   GroupProjectScopeError, memberInScope, membersLeavingScope, resolveGroupProjectScope, sameGroupProjectScope,
 } from '../../shared/group-project-scope';
@@ -668,13 +668,13 @@ class GroupProjectHostService {
           : await this.run(id, () => this.ensureHostIncarnationLocked(id));
         return state.boardIncarnation
           ? { boardIncarnation: state.boardIncarnation, hold: null }
-          : { boardIncarnation: null, hold: { code: 'missing_incarnation', reason: 'Automatic delivery is held because this group project has no persisted board identity.', since: new Date().toISOString() } };
+          : { boardIncarnation: null, hold: deliveryHold('missing_incarnation', 'Automatic delivery is held because this group project has no persisted board identity.') };
       } catch (err) {
         // telemetry-exempt: fail closed for automatic delivery; logged for diagnosis
         appLog('core:group-project', 'error', 'Could not read or migrate group project host state; holding automatic delivery', {
           meta: { groupProjectId: id, error: err instanceof Error ? err.message : String(err) },
         });
-        return { boardIncarnation: null, hold: { code: 'unreadable_host_state', reason: 'Automatic delivery is held because this group project’s host state could not be read or saved.', since: new Date().toISOString() } };
+        return { boardIncarnation: null, hold: deliveryHold('unreadable_host_state', 'Automatic delivery is held because this group project’s host state could not be read or saved.') };
       }
     }
     try {
@@ -687,7 +687,7 @@ class GroupProjectHostService {
       appLog('core:group-project', 'error', 'Could not read replica host state; holding automatic delivery', {
         meta: { groupProjectId: id, error: err instanceof Error ? err.message : String(err) },
       });
-      return { boardIncarnation: null, hold: { code: 'unreadable_host_state', reason: 'Automatic delivery is held because this copy’s host state could not be read.', since: new Date().toISOString() } };
+      return { boardIncarnation: null, hold: deliveryHold('unreadable_host_state', 'Automatic delivery is held because this copy’s host state could not be read.') };
     }
   }
 
@@ -705,7 +705,7 @@ class GroupProjectHostService {
     const rollback = this.rollbackHolds.get(id);
     if (rollback) return rollback;
     if (!state.boardIncarnation) {
-      return { code: 'missing_incarnation', reason: 'Automatic delivery is held until the host sends a verified board identity. Delivery will resume automatically once synced.', since: new Date().toISOString() };
+      return deliveryHold('missing_incarnation', 'Automatic delivery is held until the host sends a verified board identity. Delivery will resume automatically once synced.');
     }
     return null;
   }
@@ -723,7 +723,7 @@ class GroupProjectHostService {
       return this.isReplica(project) ? this.replicaStateHold(project.id, state) : null;
     } catch {
       // telemetry-exempt: corrupt host.json surfaces a visible hold on the view
-      return { code: 'unreadable_host_state', reason: 'Automatic delivery is held because this group project’s host state could not be read.', since: new Date().toISOString() };
+      return deliveryHold('unreadable_host_state', 'Automatic delivery is held because this group project’s host state could not be read.');
     }
   }
 
@@ -3027,11 +3027,7 @@ class GroupProjectHostService {
       const incarnationDiffers = existingIncarnation !== undefined && incomingIncarnation !== undefined && incomingIncarnation !== existingIncarnation;
       const hostCleared = incarnationDiffers && snapshot.seq > previous;
       if (!hostCleared && previous > 0 && snapshot.seq < previous) {
-        this.rollbackHolds.set(id, {
-          code: 'board_rollback',
-          reason: 'Automatic delivery is held because the host sent an older board sequence than this copy already recorded.',
-          since: new Date().toISOString(),
-        });
+        this.rollbackHolds.set(id, deliveryHold('board_rollback', 'Automatic delivery is held because the host sent an older board sequence than this copy already recorded.'));
         appLog('core:group-project', 'warn', 'Held replica group project delivery due to board sequence rollback', {
           meta: { groupProjectId: id, host, previous, received: snapshot.seq },
         });
@@ -3070,7 +3066,7 @@ class GroupProjectHostService {
       this.hostStates.set(id, nextState);
       this.rollbackHolds.delete(id);
       if (invalidReason) {
-        this.replicaIntegrityHolds.set(id, { code: 'invalid_post_id', reason: invalidReason, since: new Date().toISOString() });
+        this.replicaIntegrityHolds.set(id, deliveryHold('invalid_post_id', invalidReason));
         groupProjectRegistry.touch();
       } else {
         this.replicaIntegrityHolds.delete(id);
