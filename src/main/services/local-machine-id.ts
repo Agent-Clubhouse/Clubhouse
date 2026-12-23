@@ -6,13 +6,13 @@
  * Fails closed for automatic delivery only if unreadable, corrupt, or ephemeral.
  */
 import * as crypto from 'crypto';
-import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { app } from 'electron';
+import { errorText } from '../../shared/error-text';
 import { isValidLocalMachineId } from '../../shared/group-project-identity';
 import { annexEphemeralSession } from './annex-network-profile';
-import { renameWithRetry } from './atomic-rename-retry';
+import { renameWithRetry, syncRecoveryDirectory } from '../util/atomic-file';
 import { appLog } from './log-service';
 
 const MACHINE_ID_FILENAME = 'local-machine-id.json';
@@ -50,22 +50,7 @@ async function readExisting(filePath: string): Promise<{ status: 'valid'; machin
   } catch (err) {
     // telemetry-exempt: missing/unreadable status returned and logged by loadOrCreate
     if (errorCode(err) === 'ENOENT') return { status: 'missing' };
-    return { status: 'unreadable', error: err instanceof Error ? err.message : String(err) };
-  }
-}
-
-function syncParentDirectory(dir: string): void {
-  if (process.platform === 'win32') return;
-  let fd: number | undefined;
-  try {
-    fd = fs.openSync(dir, 'r');
-    fs.fsyncSync(fd);
-  } catch (err) {
-    // telemetry-exempt: ignore filesystems that do not support directory fsync
-    const code = errorCode(err);
-    if (code !== 'EINVAL' && code !== 'ENOTSUP' && code !== 'ENOSYS' && code !== 'EBADF') throw err;
-  } finally {
-    if (fd !== undefined) fs.closeSync(fd);
+    return { status: 'unreadable', error: errorText(err) };
   }
 }
 
@@ -89,7 +74,7 @@ async function createAtomically(filePath: string): Promise<string> {
     try {
       await fsp.link(tmpPath, filePath);
       await fsp.unlink(tmpPath).catch((): undefined => undefined);
-      syncParentDirectory(dir);
+      syncRecoveryDirectory(dir);
       return machineId;
     } catch (linkErr) {
       if (errorCode(linkErr) === 'EEXIST') {
@@ -100,7 +85,7 @@ async function createAtomically(filePath: string): Promise<string> {
       }
       // telemetry-exempt: filesystems without hard-link support fall back to atomic rename
       await renameWithRetry(tmpPath, filePath);
-      syncParentDirectory(dir);
+      syncRecoveryDirectory(dir);
       return machineId;
     }
   } catch (err) {
@@ -117,13 +102,15 @@ function failUnreadable(filePath: string, logMsg: string, error: string, reason:
   return { ok: false, code: 'unreadable_machine_id', reason };
 }
 
+function remember(filePath: string, machineId: string): LocalMachineIdResult {
+  cachedByPath.set(filePath, machineId);
+  loggedFailureByPath.delete(filePath);
+  return { ok: true, machineId };
+}
+
 async function loadOrCreate(filePath: string): Promise<LocalMachineIdResult> {
   const existing = await readExisting(filePath);
-  if (existing.status === 'valid') {
-    cachedByPath.set(filePath, existing.machineId);
-    loggedFailureByPath.delete(filePath);
-    return { ok: true, machineId: existing.machineId };
-  }
+  if (existing.status === 'valid') return remember(filePath, existing.machineId);
   if (existing.status === 'unreadable') {
     return failUnreadable(
       filePath,
@@ -133,16 +120,13 @@ async function loadOrCreate(filePath: string): Promise<LocalMachineIdResult> {
     );
   }
   try {
-    const machineId = await createAtomically(filePath);
-    cachedByPath.set(filePath, machineId);
-    loggedFailureByPath.delete(filePath);
-    return { ok: true, machineId };
+    return remember(filePath, await createAtomically(filePath));
   } catch (err) {
     // telemetry-exempt: failUnreadable logs once and returns fail-closed hold status
     return failUnreadable(
       filePath,
       'Could not persist local machine id; holding automatic delivery',
-      err instanceof Error ? err.message : String(err),
+      errorText(err),
       'Automatic delivery is held because this computer’s persisted machine identity could not be created.',
     );
   }
