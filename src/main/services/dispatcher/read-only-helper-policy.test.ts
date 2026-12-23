@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { agentRegistry } from '../agent-registry';
-import { checkReadOnlyHelperPolicy, enforcesReadOnly } from './read-only-helper-policy';
+import { checkReadOnlyHelperPolicy, enforcesReadOnly, readOnlyPolicyWhereEnforced } from './read-only-helper-policy';
 
 describe('the read-only launch policy of a controller helper', () => {
   it('checks helperExecutionPolicy against approvalPolicy never and fails closed for callers below auto or with on-request (#4897 review #8)', () => {
@@ -46,5 +46,16 @@ describe('the read-only launch policy of a controller helper', () => {
   it('counts only the CLIs verified to enforce a read-only sandbox', () => {
     expect(enforcesReadOnly('codex-cli')).toBe(true);
     for (const provider of ['claude-code', 'copilot-cli', undefined]) expect(enforcesReadOnly(provider)).toBe(false);
+  });
+
+  it('gives a helper that only reads the sandbox where its CLI has one, and never more than its orchestrator passes on', () => {
+    const readOnly = { sandbox: 'read-only', approvalPolicy: 'never' };
+    expect(readOnlyPolicyWhereEnforced('codex-cli', undefined, 'auto')).toEqual(readOnly);
+    expect(readOnlyPolicyWhereEnforced('codex-cli', { sandbox: 'danger-full-access', approvalPolicy: 'never' }, 'full_access')).toEqual(readOnly);
+    // An orchestrator that must ask can't pass on "never ask"; the sandbox still holds.
+    expect(readOnlyPolicyWhereEnforced('codex-cli', { approvalPolicy: 'on-request' }, 'auto')).toEqual({ sandbox: 'read-only', approvalPolicy: 'on-request' });
+    expect(readOnlyPolicyWhereEnforced('codex-cli', undefined, 'ask')).toEqual({ sandbox: 'read-only' });
+    // Elsewhere: what any helper gets.
+    expect(readOnlyPolicyWhereEnforced('claude-code', undefined, 'auto')).toEqual({});
   });
 });

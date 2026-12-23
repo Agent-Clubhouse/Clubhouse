@@ -1243,7 +1243,7 @@ export async function approveHelperStart(projectPath: string, requestId: string)
   if (outcome.kind === 'starting') {
     notifyOrchestrator(orchestratorId,
       `The user approved starting ${what}. It is being created as ${outcome.helperId} with ` +
-      `${outcome.launch.level} access. You will get a message when it has started its task, or why it failed.`);
+      `${outcome.launch.level} access. You will get a message when it has started its task, or why it failed.${(outcome.scribeNotes ?? []).map((note) => ` ${note}`).join('')}`);
     return { ok: true, message: `Starting ${outcome.name}`, helperId: outcome.helperId, ...(outcome.quotaWarning && { warning: outcome.quotaWarning }) };
   }
   const reason = outcome.kind === 'refused' ? outcome.reason : 'it could not be started.';
