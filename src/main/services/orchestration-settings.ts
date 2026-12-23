@@ -239,22 +239,6 @@ export function getControllerHelperCap(): number {
   return getSettings().controllerHelperCap ?? DEFAULT_CONTROLLER_HELPER_CAP;
 }
 
-/** Save the Dispatcher controller helper concurrency cap (#4749); throws on an invalid cap without touching disk. */
-export async function saveControllerHelperCap(
-  cap: number,
-  options: { expectedCap?: number; precondition?: SettingsCommitPrecondition } = {},
-): Promise<void> {
-  if (!validCap(cap)) {
-    throw new Error(`controllerHelperCap must be a whole number from 1 to ${MAX_HELPER_LIMIT}`);
-  }
-  await updateSettings((current) => {
-    options.precondition?.check();
-    const currentCap = current.controllerHelperCap ?? DEFAULT_CONTROLLER_HELPER_CAP;
-    if (options.expectedCap !== undefined && currentCap !== options.expectedCap) throw new Error('controller_helper_cap_changed');
-    return { ...current, controllerHelperCap: cap };
-  }, { controllerHelperCap: cap }, options.precondition);
-}
-
 export function getAutoHelpers(): boolean {
   return getSettings().autoHelpers === true;
 }
@@ -383,20 +367,13 @@ export function getGlobalHelperCap(): number {
 }
 
 /** Selected scalar policy only. No generic initialization, presets, or writes. */
-function displayField<T>(key: 'globalHelperCap' | 'controllerHelperCap' | 'autoHelpers' | 'copilotAuto', fallback: T, valid: (value: unknown) => value is T, options: { receipts?: DisplayReceipt[] }): DisplayValue<T> {
+function displayField<T>(key: 'globalHelperCap' | 'autoHelpers', fallback: T, valid: (value: unknown) => value is T, options: { receipts?: DisplayReceipt[] }): DisplayValue<T> {
   const read = (): DisplayValue<T> => {
     // A pending save may have updated the store's accepted-memory cache. The
     // policy getter deliberately uses the published policy plus restrictions.
     // Display observes that same existing policy without calling store.get().
     if (pendingWrites > 0 && publishedSettings) {
-      let cap = publishedSettings.globalHelperCap, controllerCap = publishedSettings.controllerHelperCap ?? DEFAULT_CONTROLLER_HELPER_CAP, auto = publishedSettings.autoHelpers === true, copilot = publishedSettings.copilotAuto !== false;
-      for (const restriction of pendingRestrictions) {
-        if (restriction.globalHelperCap !== undefined) cap = Math.min(cap, restriction.globalHelperCap);
-        if (restriction.controllerHelperCap !== undefined) controllerCap = Math.min(controllerCap, restriction.controllerHelperCap);
-        if (restriction.autoHelpers === false) auto = false;
-        if (restriction.copilotAuto === false) copilot = false;
-      }
-      const value = key === 'globalHelperCap' ? cap : key === 'controllerHelperCap' ? controllerCap : key === 'autoHelpers' ? auto : copilot;
+      const value: unknown = getSettings()[key] ?? fallback;
       const inputs = [{ field: `Published helper policy during pending save: ${key}`, source: 'host-cache' as const, observedAt: Date.now() }];
       return valid(value) ? { state: 'ok', value, inputs } : { state: 'unavailable', inputs };
     }
@@ -419,9 +396,6 @@ export function readGlobalHelperCapForDisplay(options: { receipts?: DisplayRecei
 }
 export function readAutoHelpersForDisplay(options: { receipts?: DisplayReceipt[] } = {}): DisplayValue<boolean> {
   return displayField('autoHelpers', false, (value): value is boolean => typeof value === 'boolean', options);
-}
-export function readCopilotAutoForDisplay(options: { receipts?: DisplayReceipt[] } = {}): DisplayValue<boolean> {
-  return displayField('copilotAuto', true, (value): value is boolean => typeof value === 'boolean', options);
 }
 
 export function getHelperAutoRules(): HelperAutoRule[] {
