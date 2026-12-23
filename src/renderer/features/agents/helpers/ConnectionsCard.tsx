@@ -58,7 +58,7 @@ export interface Connection {
 
 const pairKey = (agentId: string, targetId: string) => `${agentId}\u0000${targetId}`;
 
-const KIND_WORD: Record<McpBindingEntry['targetKind'], string> = {
+export const KIND_WORD: Record<McpBindingEntry['targetKind'], string> = {
   agent: 'agent',
   browser: 'browser',
   terminal: 'terminal',

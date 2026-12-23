@@ -9,7 +9,7 @@
  * and every project holding one is reloaded after the choice.
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import type { Agent, DurableAgentConfig, HelperDisposeBlock } from '../../../../shared/types';
 import type {
   HelperProjectGroup,
@@ -19,6 +19,7 @@ import type {
 } from '../../../../shared/orchestration-policy';
 import { Modal } from '../../../components/Modal';
 import { Button } from '../../../components/Button';
+import { useRead } from '../../../hooks/useRead';
 import { useAgentStore } from '../../../stores/agentStore';
 import { useProjectStore } from '../../../stores/projectStore';
 import { HELPER_STATE_LABEL, checkLines, helperState, plainFailure, plural } from './helper-model';
@@ -85,14 +86,6 @@ interface ListedHelper {
 export function TurnOffOrchestrationDialog({ agent, projectPath, helperIds, helperProjects, remoteTarget, onDone }: Props) {
   const rail = useAgentStore((s) => s.agents);
   const projects = useProjectStore((s) => s.projects);
-  const [helpers, setHelpers] = useState<ListedHelper[]>(() =>
-    remoteTarget
-      ? (remoteTarget.helpers ?? []).map((entry) => ({
-          config: entry.config,
-          ...(entry.projectId !== remoteTarget.projectId && entry.projectName ? { projectName: entry.projectName } : {}),
-        }))
-      : [],
-  );
   const [phase, setPhase] = useState<Phase>({ kind: 'choose' });
   const groups = useMemo(
     () => (helperProjects && helperProjects.length > 0 ? helperProjects : [{ projectPath, helperIds }]),
@@ -103,16 +96,8 @@ export function TurnOffOrchestrationDialog({ agent, projectPath, helperIds, help
     [projects],
   );
 
-  useEffect(() => {
-    if (remoteTarget) {
-      setHelpers((remoteTarget.helpers ?? []).map((entry) => ({
-        config: entry.config,
-        ...(entry.projectId !== remoteTarget.projectId && entry.projectName ? { projectName: entry.projectName } : {}),
-      })));
-      return;
-    }
-    let alive = true;
-    Promise.all(groups.map(async (group): Promise<ListedHelper[]> => {
+  const [localHelpers] = useRead<ListedHelper[]>(!remoteTarget, async () => (
+    await Promise.all(groups.map(async (group): Promise<ListedHelper[]> => {
       const home = sameProjectPath(group.projectPath, projectPath);
       const project = home ? undefined : projectFor(group.projectPath);
       try {
@@ -124,9 +109,18 @@ export function TurnOffOrchestrationDialog({ agent, projectPath, helperIds, help
         // telemetry-exempt: the dialog still works with the count alone.
         return [];
       }
-    })).then((lists) => { if (alive) setHelpers(lists.flat()); });
-    return () => { alive = false; };
-  }, [groups, projectPath, projectFor, remoteTarget]);
+    }))
+  ).flat(), [], [groups, projectPath, projectFor]);
+  const helpers: ListedHelper[] = remoteTarget
+    ? (remoteTarget.helpers ?? []).map((entry) => ({
+        config: entry.config,
+        ...(entry.projectId !== remoteTarget.projectId && entry.projectName ? { projectName: entry.projectName } : {}),
+      }))
+    : localHelpers;
+
+  const turnOff = (...choice: [choice: OrchestrationOffChoice, force?: boolean]): Promise<TurnOffOrchestrationResult> => (remoteTarget
+    ? window.clubhouse.annexClient.agentTurnOffOrchestration(remoteTarget.satelliteId, remoteTarget.projectId, remoteTarget.agentId, ...choice)
+    : window.clubhouse.agent.turnOffOrchestration(projectPath, agent.id, ...choice));
 
   /** Reload the rail of every project holding one of the helpers, the agent's own first. */
   const reloadAll = async (disposedIds: readonly string[] = []) => {
@@ -146,10 +140,7 @@ export function TurnOffOrchestrationDialog({ agent, projectPath, helperIds, help
     if (working) return;
     if (phase.kind === 'partial') { onDone(phase.policy); return; }
     // Nothing changes on cancel; main is told so it can drop anything held for the choice.
-    const cancelCall = remoteTarget
-      ? () => window.clubhouse.annexClient.agentTurnOffOrchestration(remoteTarget.satelliteId, remoteTarget.projectId, remoteTarget.agentId, 'cancel')
-      : () => window.clubhouse.agent.turnOffOrchestration(projectPath, agent.id, 'cancel');
-    void Promise.resolve().then(cancelCall).catch(() => {
+    void Promise.resolve().then(() => turnOff('cancel')).catch(() => {
       // Cancelling changes nothing, so a failed call has nothing to undo.
     });
     onDone();
@@ -159,9 +150,7 @@ export function TurnOffOrchestrationDialog({ agent, projectPath, helperIds, help
     setPhase({ kind: 'working', choice, force });
     let result: TurnOffOrchestrationResult;
     try {
-      result = remoteTarget
-        ? await window.clubhouse.annexClient.agentTurnOffOrchestration(remoteTarget.satelliteId, remoteTarget.projectId, remoteTarget.agentId, choice, force || undefined)
-        : await window.clubhouse.agent.turnOffOrchestration(projectPath, agent.id, choice, force || undefined);
+      result = await turnOff(choice, force || undefined);
     } catch (err) {
       // telemetry-exempt: the thrown message is shown in the dialog. The outcome may be partial: helper stops or releases can precede the rejection, and a remote request may have applied.
       setPhase({ kind: 'failed', message: `${(err instanceof Error ? err.message : String(err)).replace(/\.$/, '')}. Some helpers may already have been stopped or released.` });
