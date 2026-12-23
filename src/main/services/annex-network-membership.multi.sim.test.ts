@@ -404,6 +404,7 @@ describe('four desktops (#3107)', () => {
       worlds.A.peers.set(PHONE_FP, phone('A'));
       removePhone('A');
       expect(pending('A')).toEqual([]);
+      expect(worlds.P.peers.has(PHONE_FP)).toBe(false);
       worlds.A.peers.set(PHONE_FP, { ...phone('A'), pairingId: 'pairing-phone-002', pairedAt: '2026-11-20T09:01:00.000Z' });
       down.add(linkKey('A', 'P'));
       vi.setSystemTime('2026-11-20T09:05:00.000Z');

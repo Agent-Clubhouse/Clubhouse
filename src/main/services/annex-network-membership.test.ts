@@ -824,6 +824,28 @@ describe('Annex Network membership (#3061)', () => {
     expect(membership.pendingRemovals()).toEqual([]);
   });
 
+  it('leaves a device it removed out of the view that says so, and lists it again once it is paired again', () => {
+    const OLD = { pairingId: 'pairing-new-0001', pairedAt: '2026-11-08T10:00:00.000Z' };
+    peers.set(N, memberPeer(N, '0e', 'New Mac', OLD));
+    open = [A, B, N];
+    const names = () => membership.currentView(A).members.map((m) => m.name);
+    expect(names()).toContain('New Mac');
+    membership.noteLocalRemoval(N);
+    // The row is still here: the caller removes it after this.
+    expect(peers.has(N)).toBe(true);
+    const sent = broadcasts.at(-1)!;
+    expect(sent.to).toEqual([A, B, N]);
+    expect(sent.message).toMatchObject({ type: 'members', removals: [{ fingerprint: N, pairingId: OLD.pairingId }] });
+    expect((sent.message as Extract<NetworkMessage, { type: 'members' }>).members.map((m) => m.name)).toEqual(['This Mac', 'Studio', 'Laptop']);
+    expect(names()).not.toContain('New Mac');
+    peers.set(N, memberPeer(N, '0e', 'New Mac', { pairingId: 'pairing-new-0002', pairedAt: '2026-11-09T10:00:00.000Z' }));
+    expect(names()).toContain('New Mac');
+    // Paired with here just now, before its pairing id is known.
+    peers.set(N, memberPeer(N, '0e', 'New Mac', { pairedAt: '2026-11-09T10:00:00.000Z' }));
+    membership.noteLocalJoin(N);
+    expect(names()).toContain('New Mac');
+  });
+
   describe('where a removal made here stands on a member that records nothing about it', () => {
     const PAIR = { pairingId: 'pairing-new-0001', joinedAt: '2026-11-08T10:00:00.000Z' };
     const me = member(SELF, '01', 'This Mac');

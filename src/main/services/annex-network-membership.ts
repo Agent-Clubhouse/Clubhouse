@@ -218,6 +218,9 @@ export function memberPeers(): AnnexPeer[] {
  * Everything this machine knows: itself, its members, and the removals it has
  * seen. Given `to`, a device that isn't a member (or with Annex Network off)
  * hears only about this machine.
+ *
+ * A removal is told before the device's row goes, so a member one of these removals
+ * ends isn't listed: otherwise that last view would say the device is still here.
  */
 export function currentView(to?: string): { members: NetworkMember[]; removals: NetworkRemoval[] } {
   const members: NetworkMember[] = [];
@@ -226,11 +229,13 @@ export function currentView(to?: string): { members: NetworkMember[]; removals: 
   if (to !== undefined && (!annexSettings.networkEnabled() || annexPeers.getPeer(to)?.role !== 'member')) {
     return { members, removals: [] };
   }
+  const s = state();
   for (const peer of memberPeers()) {
+    if (removedSince({ ...pairingOf(peer), fingerprint: peer.fingerprint }, s)) continue;
     const m = toMember(peer);
     if (m) members.push(m);
   }
-  return { members, removals: state().removals };
+  return { members, removals: s.removals };
 }
 
 /** Only members hear about the network. */
