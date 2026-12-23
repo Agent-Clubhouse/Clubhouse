@@ -380,12 +380,6 @@ export function removePeerIfCurrent(expected: PeerTrust & Pick<AnnexPeer, 'kind'
   catch { return annexPeerStore().hasCommitted(proposed) ? 'removed-unconfirmed' : 'not-removed'; }
 }
 
-export function removeAllPeers(): void {
-  loadPeers();
-  savePeers([]);
-  appLog('core:annex', 'info', 'All peers removed');
-}
-
 /**
  * Remembers where a satellite was just reached (#3058): the host goes first in
  * its known hosts, and the port is kept, so it can be found after a restart.

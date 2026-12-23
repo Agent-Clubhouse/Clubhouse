@@ -124,7 +124,6 @@ class TestProviderWithModelFetch extends TestProvider {
         ...models.map(m => ({ id: m, label: m.toUpperCase() })),
       ];
     },
-    timeout: 3000,
   };
 }
 

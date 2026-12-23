@@ -12226,22 +12226,6 @@ export function closeSocketsUnlessController(fingerprint: string): void {
   closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true);
 }
 
-/** Remove every pairing and close every peer connection. */
-export function revokeAllPeers(): void {
-  const fingerprints = new Set([...annexPeers.listPeers().map((p) => p.fingerprint), ...mobileSessionPeers.keys(),
-    ...[...backgroundLeases.values()].map(lease => lease.fingerprint),
-    ...[...(wss?.clients ?? [])].map((ws) => wsPeerFingerprints.get(ws)).filter((fp): fp is string => !!fp)]);
-  mobileSessionPeers.clear();
-  try { annexPeers.removeAllPeers(); }
-  finally {
-    awaitingFirstConnection.clear();
-    loggedRefusals.clear();
-    for (const fingerprint of fingerprints) {
-      cutOffPeer(fingerprint);
-    }
-  }
-}
-
 /** Identities with an open, still-paired WebSocket to this server: the devices connected to this machine. */
 export function getLiveStatusLinks(includeAddresses = false): AnnexLiveLink[] {
   return [...(wss?.clients ?? [])].flatMap((ws): AnnexLiveLink[] => {

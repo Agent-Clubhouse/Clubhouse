@@ -223,7 +223,6 @@ describe('atomic Annex pairing trust', () => {
     expect(peekPeerStoreProblem()?.code).toBe('unreadable');
     expect(peers.peekStatusPeers()).toBeNull();
     expect(() => peers.addPeer(peer())).toThrow(/unreadable/);
-    expect(() => peers.removeAllPeers()).toThrow(/unreadable/);
     flushPeerObservations(); app.emit('before-quit');
     expect(rename).not.toHaveBeenCalled();
     expect(fs.readFileSync(file, 'utf8')).toBe('[truncated');

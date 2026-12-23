@@ -117,7 +117,6 @@ vi.mock('./annex-peers', () => ({
   updateLastSeen: vi.fn(),
   recordLastSeen: vi.fn(),
   removePeer: vi.fn(),
-  removeAllPeers: vi.fn(),
   listPeers: vi.fn().mockReturnValue([]),
   listPeersForDisplay: vi.fn().mockReturnValue([]),
   // Peers in these tests are pinned unless a test says otherwise.
@@ -3192,7 +3191,6 @@ describe('annex-client', () => {
       expect(annexClient.getDiscoveredServices()).toHaveLength(0);
       // Devices that control this machine are left alone; they're managed in Annex settings.
       expect(vi.mocked(annexPeers.removePeer).mock.calls.map(([fp]) => fp)).toEqual(['PP:QQ:RR:SS', 'OLD:01']);
-      expect(annexPeers.removeAllPeers).not.toHaveBeenCalled();
     });
   });
 

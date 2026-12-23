@@ -1596,7 +1596,6 @@ describe('annex-server', () => {
           if (loopbackOnly) expect(mockBonjour.publish).toHaveBeenCalledTimes(publishes);
           expect((await request(status.port, 'GET', '/api/v1/identity')).status).toBe(200);
           expect(annexPeers.getPeer(TEST_CONTROLLER.fingerprint)).toEqual(TEST_CONTROLLER);
-          expect(annexPeers.removeAllPeers).not.toHaveBeenCalled();
           const saved = { mainPort: status.port, pairingPort: status.pairingPort };
           vi.mocked(annexSettings.getLastPorts).mockReturnValue(saved);
         }

@@ -54,7 +54,6 @@ export const peers = () => ({
   peekPeerAlias: vi.fn().mockReturnValue(undefined),
   addPeer: vi.fn(),
   removePeer: vi.fn(),
-  removeAllPeers: vi.fn(),
   updateLastSeen: vi.fn(),
   recordLastSeen: vi.fn(),
 });

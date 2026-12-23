@@ -136,6 +136,7 @@ import { removeAllChatEventListeners } from '../agent-runtime/chat-event-bus';
 import { ScriptedClaudeTransport } from '../../chat/claude/__tests__/scripted-claude-transport';
 import { _resetDispatcherChannelForTesting, deliverToChat } from '../dispatcher/dispatcher-channel';
 import { _resetDispatcherRequestsForTesting } from '../dispatcher/dispatcher-requests';
+import { _setRenameSleepForTesting } from '../../util/atomic-file';
 import { _resetDispatcherDeliveryForTesting } from '../clubhouse-mcp/tools/dispatcher-delivery';
 import { ANSWER_TAKEN_LINE, CHECKING_LINE, NEWS_INTRO, PROGRESS_FIRST_MS, PROGRESS_GAP_MS, PROGRESS_LINES } from './dispatcher-bridge';
 import { handOverVoiceSession, isVoiceSessionActive, stopVoiceSession } from './voice-session-service';
@@ -207,6 +208,8 @@ function expectNoSecretsOut(...rendererSaw: unknown[]): void {
   for (const secret of [FAKE_KEY, 'Bearer', 'offerpwdsentinel']) expect(out).not.toContain(secret);
 }
 
+let restoreRenameSleep: () => void;
+
 beforeEach(async () => {
   shell.env = { OPENAI_API_KEY: FAKE_KEY };
   flags.voice = true;
@@ -254,6 +257,8 @@ beforeEach(async () => {
   await settle();
   // The bridge's progress clock and timers; setImmediate stays real so the chat stack runs.
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  // A save retried on Windows would otherwise wait on a fake timer nothing advances.
+  restoreRenameSleep = _setRenameSleepForTesting(async () => {});
 });
 
 afterEach(async () => {
@@ -264,6 +269,7 @@ afterEach(async () => {
   agentRegistry.untrack('dispatcher');
   _resetDispatcherChannelForTesting();
   await _resetDispatcherRequestsForTesting();
+  restoreRenameSleep();
   _resetDispatcherDeliveryForTesting();
   removeAllChatEventListeners();
 });

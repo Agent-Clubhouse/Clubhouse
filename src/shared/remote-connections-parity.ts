@@ -8,7 +8,7 @@ import type { NavigableCanvasTargetKind } from './canvas-persistence';
 import type { AddCardConnection } from './connection-picker';
 import type { ConnectionSourceKind } from './connection-sources';
 import { MCP_BIND_RESTORE, MCP_UNBIND_CANVAS_CLEANUP, type McpBindCause, type McpUnbindCause } from './mcp-unbind';
-import { isRecord } from './records';
+import { isRecord, onlyKeys } from './records';
 
 export const CONNECTIONS_PARITY_LIMITS = {
   maxIdLength: 200,
@@ -81,10 +81,6 @@ export function isNavigableCanvasTargetKind(value: unknown): value is NavigableC
   return typeof value === 'string' && NAVIGABLE_KINDS.has(value);
 }
 
-export function hasOnlyKeys(value: Record<string, unknown>, allowed: readonly string[]): boolean {
-  return Object.keys(value).every((key) => allowed.includes(key));
-}
-
 export function isValidInstructionsMap(value: unknown): value is Record<string, string> {
   if (!isRecord(value)) return false;
   const entries = Object.entries(value);
@@ -101,7 +97,7 @@ export function isValidInstructionsMap(value: unknown): value is Record<string, 
 export function isValidSaveGuidanceRequest(
   value: unknown,
 ): value is { instructions: Record<string, string>; revision: string; replaceAcrossSources?: boolean } {
-  if (!isRecord(value) || !hasOnlyKeys(value, ['instructions', 'revision', 'replaceAcrossSources'])) return false;
+  if (!isRecord(value) || !onlyKeys(value, ['instructions', 'revision', 'replaceAcrossSources'])) return false;
   if (!isValidInstructionsMap(value.instructions)) return false;
   if (typeof value.revision !== 'string' || !value.revision || value.revision.length > CONNECTIONS_PARITY_LIMITS.maxRevisionLength) {
     return false;
@@ -127,7 +123,7 @@ export function isValidConnectionSourceKind(value: unknown): value is Connection
 }
 
 export function isValidAddCardConnection(value: unknown): value is AddCardConnection {
-  if (!isRecord(value) || !hasOnlyKeys(value, ['agentId', 'targetId', 'targetKind', 'machineId', 'twoWay', 'allow', 'allowBack'])) {
+  if (!isRecord(value) || !onlyKeys(value, ['agentId', 'targetId', 'targetKind', 'machineId', 'twoWay', 'allow', 'allowBack'])) {
     return false;
   }
   if (!isValidConnectionId(value.agentId) || !isValidConnectionId(value.targetId)) return false;
@@ -182,7 +178,7 @@ function isOptionalLabel(value: unknown): boolean {
 }
 
 export function isValidBindTarget(value: unknown): value is RemoteBindTarget {
-  if (!isRecord(value) || !hasOnlyKeys(value, ['targetId', 'targetKind', 'label', 'agentName', 'targetName', 'projectName'])) {
+  if (!isRecord(value) || !onlyKeys(value, ['targetId', 'targetKind', 'label', 'agentName', 'targetName', 'projectName'])) {
     return false;
   }
   if (!isValidConnectionAddress(value.targetId)) return false;
