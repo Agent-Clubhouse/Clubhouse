@@ -12,7 +12,7 @@ import { persist } from '../telemetry/persist';
 import { replaceFile, type SettingsCommitPrecondition } from './settings-store';
 import * as projectStore from './project-store';
 import { groupProjectsDir, registryPath, tombstonesPath } from './group-project-paths';
-import { StaleAnswerError } from './group-project-json-file';
+import { pathExists, StaleAnswerError } from './group-project-json-file';
 import { bindGroupCreation, ownsGroupCreation, groupWritePrecondition, beforeGroupWriteEffect, withoutGroupWriteScope, type GroupWriteScope } from './group-project-write-authority';
 
 /** Main-owned scope transition only; never accepted from IPC or HTTP. */
@@ -40,20 +40,6 @@ async function readTombstonedIds(): Promise<Set<string> | 'all'> {
       meta: { error: err instanceof Error ? err.message : String(err) },
     });
     return 'all';
-  }
-}
-
-async function ensureDir(dir: string): Promise<void> {
-  await fsp.mkdir(dir, { recursive: true });
-}
-
-async function pathExists(p: string): Promise<boolean> {
-  try {
-    await fsp.access(p);
-    return true;
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
-    throw err;
   }
 }
 
@@ -206,7 +192,7 @@ class GroupProjectRegistry {
 
   private async writeSnapshot(data: string, precondition?: SettingsCommitPrecondition): Promise<void> {
     if (precondition) { await precondition.prepare(); precondition.check(); }
-    await ensureDir(groupProjectsDir());
+    await fsp.mkdir(groupProjectsDir(), { recursive: true });
     await persist.timed('group_registry', () => replaceFile(registryPath(), data, undefined, precondition));
   }
 

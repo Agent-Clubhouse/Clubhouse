@@ -38,6 +38,17 @@ export function whileCurrent(current: (() => boolean) | undefined, inner?: Setti
   };
 }
 
+/** Only a path that isn't there reads as false: any other failure is thrown, so it is never taken for a missing file. */
+export async function pathExists(p: string): Promise<boolean> {
+  try {
+    await fsp.access(p);
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw err;
+  }
+}
+
 export async function readJsonFile<T>(file: string, fallback: () => T, validate: (value: unknown) => T): Promise<T> {
   let raw: string;
   try {

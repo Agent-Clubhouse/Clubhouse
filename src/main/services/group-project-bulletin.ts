@@ -15,7 +15,7 @@ import { tel } from '../telemetry/facade';
 import { ATTR } from '../../shared/telemetry/attributes';
 import { replaceFile } from './settings-store';
 import { bulletinPath, groupProjectDir } from './group-project-paths';
-import { StaleAnswerError } from './group-project-json-file';
+import { pathExists, StaleAnswerError } from './group-project-json-file';
 import { currentGroupWriteScope, groupWritePrecondition, beforeGroupWriteEffect } from './group-project-write-authority';
 import { errorText } from '../../shared/error-text';
 
@@ -34,20 +34,6 @@ const DEFAULT_MAX_PER_TOPIC = 100;
 const DEFAULT_MAX_TOTAL = 500;
 
 const FLUSH_DELAY_MS = 500;
-
-async function ensureDir(dir: string): Promise<void> {
-  await fsp.mkdir(dir, { recursive: true });
-}
-
-async function pathExists(p: string): Promise<boolean> {
-  try {
-    await fsp.access(p);
-    return true;
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
-    throw err;
-  }
-}
 
 /**
  * Canonicalize a channel/topic name for storage and lookup. Channel names are
@@ -123,6 +109,32 @@ function markLegacyHousekeeping(topics: Map<string, BulletinMessage[]>, protecte
     }
   }
   return changed;
+}
+
+/** The oldest messages of unprotected topics beyond the board-wide limit, as their places in each topic. */
+function boardOverflow(
+  topics: ReadonlyMap<string, BulletinMessage[]>, protectedTopics: ReadonlySet<string>, maxTotal: number, retainMessageId?: string,
+): Map<string, Set<number>> {
+  const overflow = new Map<string, Set<number>>();
+  let total = 0;
+  for (const [topic, messages] of topics) if (!protectedTopics.has(topic)) total += messages.length;
+  if (total <= maxTotal) return overflow;
+  const all: Array<{ topic: string; index: number; timestamp: number }> = [];
+  for (const [topic, messages] of topics) {
+    if (protectedTopics.has(topic)) continue;
+    for (let i = 0; i < messages.length; i++) {
+      // A successful post must remain readable even if the clock moved backwards.
+      if (messages[i].id === retainMessageId) continue;
+      all.push({ topic, index: i, timestamp: new Date(messages[i].timestamp).getTime() });
+    }
+  }
+  all.sort((a, b) => a.timestamp - b.timestamp);
+  for (const { topic, index } of all.slice(0, total - maxTotal)) {
+    const indices = overflow.get(topic) ?? new Set<number>();
+    indices.add(index);
+    overflow.set(topic, indices);
+  }
+  return overflow;
 }
 
 class BulletinBoard {
@@ -314,7 +326,7 @@ class BulletinBoard {
 
     const flushPromise = (async () => {
       if (precondition) { await precondition.prepare(); precondition.check(); }
-      await ensureDir(path.dirname(bulletinPath(this.projectId)));
+      await fsp.mkdir(path.dirname(bulletinPath(this.projectId)), { recursive: true });
       await persist.timed('bulletin', () => replaceFile(bulletinPath(this.projectId), contents, undefined, precondition));
       if (this.revision === revision) { this.dirty = false; this.creationPrecondition = undefined; }
     })().finally(() => {
@@ -487,47 +499,17 @@ class BulletinBoard {
 
   /** Returns how many messages were evicted to stay under the board-wide cap. */
   private pruneGlobal(retainMessageId?: string): number {
-    let total = 0;
-    for (const [topic, messages] of this.topics) {
-      if (this.protectedTopics.has(topic)) continue;
-      total += messages.length;
-    }
-    if (total <= this.maxTotal) return 0;
-
-    // Collect all messages from NON-protected topics, sort oldest first, remove until under limit
-    const all: Array<{ topic: string; index: number; timestamp: number }> = [];
-    for (const [topic, messages] of this.topics) {
-      if (this.protectedTopics.has(topic)) continue;
-      for (let i = 0; i < messages.length; i++) {
-        // A successful post must remain readable even if the clock moved backwards.
-        if (messages[i].id === retainMessageId) continue;
-        all.push({ topic, index: i, timestamp: new Date(messages[i].timestamp).getTime() });
-      }
-    }
-    all.sort((a, b) => a.timestamp - b.timestamp);
-
-    const toRemove = total - this.maxTotal;
-    const removals = new Map<string, Set<number>>();
-    for (let i = 0; i < toRemove && i < all.length; i++) {
-      const entry = all[i];
-      let set = removals.get(entry.topic);
-      if (!set) {
-        set = new Set();
-        removals.set(entry.topic, set);
-      }
-      set.add(entry.index);
-    }
-
-    for (const [topic, indices] of removals) {
-      const messages = this.topics.get(topic)!;
-      const filtered = messages.filter((_, i) => !indices.has(i));
+    let removed = 0;
+    for (const [topic, indices] of boardOverflow(this.topics, this.protectedTopics, this.maxTotal, retainMessageId)) {
+      const filtered = this.topics.get(topic)!.filter((_, i) => !indices.has(i));
       if (filtered.length === 0) {
         this.topics.delete(topic);
       } else {
         this.topics.set(topic, filtered);
       }
+      removed += indices.size;
     }
-    return Math.min(toRemove, all.length);
+    return removed;
   }
 
   // ── Topic protection ────────────────────────────────────────────────────
@@ -781,7 +763,7 @@ class BulletinBoard {
   /**
    * Exactly what `trimToLimits` with these limits (or `clearAll`, with null) would remove, per topic,
    * without changing anything. `digest` names the removed message ids, so a later check can prove the
-   * same messages would go. Mirrors `trimToLimits` and `pruneGlobal` step for step.
+   * same messages would go. Mirrors `trimToLimits` step for step.
    */
   async retentionPreview(limits: { maxPerTopic: number; maxTotal: number } | null): Promise<{
     revision: string; messageCount: number; topicCount: number;
@@ -803,27 +785,10 @@ class BulletinBoard {
         kept.set(topic, messages.slice(messages.length - limits.maxPerTopic));
       } else kept.set(topic, messages.slice());
     }
-    if (limits) {
-      let total = 0;
-      for (const [topic, messages] of kept) if (!this.protectedTopics.has(topic)) total += messages.length;
-      if (total > limits.maxTotal) {
-        const all: Array<{ topic: string; index: number; timestamp: number }> = [];
-        for (const [topic, messages] of kept) {
-          if (this.protectedTopics.has(topic)) continue;
-          for (let i = 0; i < messages.length; i++) all.push({ topic, index: i, timestamp: new Date(messages[i].timestamp).getTime() });
-        }
-        all.sort((a, b) => a.timestamp - b.timestamp);
-        const gone = new Map<string, Set<number>>();
-        for (let i = 0; i < total - limits.maxTotal && i < all.length; i++) {
-          const set = gone.get(all[i].topic) ?? new Set<number>();
-          set.add(all[i].index); gone.set(all[i].topic, set);
-        }
-        for (const [topic, indices] of gone) {
-          const messages = kept.get(topic)!;
-          drop(topic, messages.filter((_, i) => indices.has(i)));
-          kept.set(topic, messages.filter((_, i) => !indices.has(i)));
-        }
-      }
+    for (const [topic, indices] of limits ? boardOverflow(kept, this.protectedTopics, limits.maxTotal) : []) {
+      const messages = kept.get(topic)!;
+      drop(topic, messages.filter((_, i) => indices.has(i)));
+      kept.set(topic, messages.filter((_, i) => !indices.has(i)));
     }
     const topics = [...removed].map(([topic, ids]) => ({ topic, remove: ids.length, remain: kept.get(topic)?.length ?? 0 }))
       .sort((a, b) => (a.topic < b.topic ? -1 : a.topic > b.topic ? 1 : 0));
