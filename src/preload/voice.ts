@@ -1,5 +1,6 @@
-import { ipcRenderer, type IpcRendererEvent } from 'electron';
+import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
+import { checkedSubscription, subscription } from './subscription';
 import {
   isVoiceDataPortClosePayload,
   isVoiceDataPortSendPayload,
@@ -102,63 +103,21 @@ export const voice = {
       ipcRenderer.invoke(IPC.VOICE.DATA_PORT_ACK, { portId: String(portId), seq: Number(seq) }),
     dataPortClose: (portId: string): Promise<boolean> =>
       ipcRenderer.invoke(IPC.VOICE.DATA_PORT_CLOSE, { portId: String(portId) }),
-    onDataPortSend: (callback: (payload: VoiceDataPortSendPayload) => void): (() => void) => {
-      const listener = (_event: IpcRendererEvent, payload: unknown) => {
-        if (isVoiceDataPortSendPayload(payload)) {
-          callback({ portId: payload.portId, seq: payload.seq, frame: payload.frame });
-        }
-      };
-      ipcRenderer.on(IPC.VOICE.DATA_PORT_SEND, listener);
-      return () => { ipcRenderer.removeListener(IPC.VOICE.DATA_PORT_SEND, listener); };
-    },
-    onDataPortClose: (callback: (payload: VoiceDataPortClosePayload) => void): (() => void) => {
-      const listener = (_event: IpcRendererEvent, payload: unknown) => {
-        if (isVoiceDataPortClosePayload(payload)) {
-          callback({ portId: payload.portId });
-        }
-      };
-      ipcRenderer.on(IPC.VOICE.DATA_PORT_CLOSE, listener);
-      return () => { ipcRenderer.removeListener(IPC.VOICE.DATA_PORT_CLOSE, listener); };
-    },
+    onDataPortSend: checkedSubscription<VoiceDataPortSendPayload>(IPC.VOICE.DATA_PORT_SEND, (p) => (isVoiceDataPortSendPayload(p) ? { portId: p.portId, seq: p.seq, frame: p.frame } : undefined)),
+    onDataPortClose: checkedSubscription<VoiceDataPortClosePayload>(IPC.VOICE.DATA_PORT_CLOSE, (p) => (isVoiceDataPortClosePayload(p) ? { portId: p.portId } : undefined)),
     /** Test this voice, from a click only: a short session main ends within its maxMs. Only the media offer crosses. */
     playSample: (media: VoiceMediaOffer): Promise<VoiceSampleResult> =>
       ipcRenderer.invoke(IPC.VOICE.PLAY_SAMPLE, { transport: 'webrtc', offerSdp: String(media?.offerSdp) }),
     stopSample: (sampleId: string): Promise<void> =>
       ipcRenderer.invoke(IPC.VOICE.STOP_SAMPLE, String(sampleId)),
-    onSessionEnded: (callback: (ended: VoiceSessionEnded) => void): (() => void) => {
-      const listener = (_event: IpcRendererEvent, ended: VoiceSessionEnded) => callback(ended);
-      ipcRenderer.on(IPC.VOICE.SESSION_ENDED, listener);
-      return () => { ipcRenderer.removeListener(IPC.VOICE.SESSION_ENDED, listener); };
-    },
+    onSessionEnded: subscription<[ended: VoiceSessionEnded]>(IPC.VOICE.SESSION_ENDED),
     /** A voice-initiated hang-up on this window's session began its goodbye. Anything malformed is dropped. */
-    onSessionEnding: (callback: (ending: VoiceSessionEnding) => void): (() => void) => {
-      const listener = (_event: IpcRendererEvent, ending: unknown) => {
-        if (isVoiceSessionEnding(ending)) callback({ sessionId: ending.sessionId });
-      };
-      ipcRenderer.on(IPC.VOICE.SESSION_ENDING, listener);
-      return () => { ipcRenderer.removeListener(IPC.VOICE.SESSION_ENDING, listener); };
-    },
+    onSessionEnding: checkedSubscription<VoiceSessionEnding>(IPC.VOICE.SESSION_ENDING, (p) => (isVoiceSessionEnding(p) ? { sessionId: p.sessionId } : undefined)),
     /** This window's live session moved between active and standby. Anything malformed is dropped. */
-    onModeChanged: (callback: (changed: VoiceModeChanged) => void): (() => void) => {
-      const listener = (_event: IpcRendererEvent, changed: unknown) => {
-        if (isVoiceModeChanged(changed)) callback({ sessionId: changed.sessionId, mode: changed.mode });
-      };
-      ipcRenderer.on(IPC.VOICE.MODE_CHANGED, listener);
-      return () => { ipcRenderer.removeListener(IPC.VOICE.MODE_CHANGED, listener); };
-    },
+    onModeChanged: checkedSubscription<VoiceModeChanged>(IPC.VOICE.MODE_CHANGED, (p) => (isVoiceModeChanged(p) ? { sessionId: p.sessionId, mode: p.mode } : undefined)),
     /** This window's live call's latest words, as they are heard. Anything malformed is dropped. */
-    onTranscriptChanged: (callback: (changed: VoiceTranscriptChanged) => void): (() => void) => {
-      const listener = (_event: IpcRendererEvent, changed: unknown) => {
-        if (isVoiceTranscriptChanged(changed)) callback({ sessionId: changed.sessionId, turns: changed.turns });
-      };
-      ipcRenderer.on(IPC.VOICE.TRANSCRIPT_CHANGED, listener);
-      return () => { ipcRenderer.removeListener(IPC.VOICE.TRANSCRIPT_CHANGED, listener); };
-    },
+    onTranscriptChanged: checkedSubscription<VoiceTranscriptChanged>(IPC.VOICE.TRANSCRIPT_CHANGED, (p) => (isVoiceTranscriptChanged(p) ? { sessionId: p.sessionId, turns: p.turns } : undefined)),
     /** The voice flag was saved, in any window. */
-    onFlagChanged: (callback: (enabled: boolean) => void): (() => void) => {
-      const listener = (_event: IpcRendererEvent, enabled: unknown) => callback(enabled === true);
-      ipcRenderer.on(IPC.VOICE.FLAG_CHANGED, listener);
-      return () => { ipcRenderer.removeListener(IPC.VOICE.FLAG_CHANGED, listener); };
-    },
+    onFlagChanged: checkedSubscription(IPC.VOICE.FLAG_CHANGED, (enabled) => enabled === true),
   },
 };

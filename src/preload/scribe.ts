@@ -1,5 +1,6 @@
 import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
+import { subscription } from './subscription';
 import type {
   CreateScribeBriefInput,
   ExtendScribeUiInput,
@@ -46,10 +47,6 @@ export const scribe = {
       ipcRenderer.invoke(IPC.SCRIBE.DELETE_BRIEF, id),
     resetBriefs: (): Promise<ScribeExampleBriefView[]> =>
       ipcRenderer.invoke(IPC.SCRIBE.RESET_BRIEFS),
-    onChanged: (callback: () => void): (() => void) => {
-      const listener = () => callback();
-      ipcRenderer.on(IPC.SCRIBE.CHANGED, listener);
-      return () => { ipcRenderer.removeListener(IPC.SCRIBE.CHANGED, listener); };
-    },
+    onChanged: subscription(IPC.SCRIBE.CHANGED),
   },
 };

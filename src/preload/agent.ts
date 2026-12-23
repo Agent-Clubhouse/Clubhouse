@@ -2,6 +2,7 @@ import type { AgentRuntimeSwitchResult, RuntimeMode } from '../shared/agent-runt
 import type { ContextWindowOptions } from '../shared/context-window';
 import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
+import { subscription } from './subscription';
 import { durableConfigInvokeFailure, type DurableConfigUpdateResult } from '../shared/durable-config-result';
 import type { AgentDeleteMode, AgentDeleteResult, AgentHookEvent, AgentSleepInfo, DurableConfigUpdates, DurableCreationEvent, DurableWorktreeOptions, DeleteResult, HelperCascadeResult, HelperDeleteChoice, HelperDisposeChecks, HelperDisposeDecision, HelperDisposeRequest, HelperDisposeResult, HelperInProject, HelperStartDecisionResult, HelperStartRequest, RemoveDisposedManyResult } from '../shared/types';
 import type { HelperAccessResolution, OrchestrationOffChoice, OrchestrationPolicyPatch, ResolvedOrchestrationPolicy, SetOrchestrationPolicyResult, TurnOffOrchestrationResult } from '../shared/orchestration-policy';
@@ -29,17 +30,9 @@ export const agent = {
   undoGrantChange: (projectPath: string, agentId: string, historyEntryId: string): Promise<AgentGrantsView> =>
     ipcRenderer.invoke(IPC.AGENT.UNDO_GRANT_CHANGE, projectPath, agentId, historyEntryId),
   /** A Clubhouse permission request waiting on the user (#2970). Sent to the main window only. */
-  onGrantRequest: (callback: (request: GrantRequest) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, request: GrantRequest) => callback(request);
-    ipcRenderer.on(IPC.AGENT.GRANT_REQUEST, listener);
-    return () => { ipcRenderer.removeListener(IPC.AGENT.GRANT_REQUEST, listener); };
-  },
+  onGrantRequest: subscription<[request: GrantRequest]>(IPC.AGENT.GRANT_REQUEST),
   /** Permission requests that were answered, expired or dropped (#2970). */
-  onGrantRequestsClosed: (callback: (requestIds: string[]) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, requestIds: string[]) => callback(requestIds);
-    ipcRenderer.on(IPC.AGENT.GRANT_REQUESTS_CLOSED, listener);
-    return () => { ipcRenderer.removeListener(IPC.AGENT.GRANT_REQUESTS_CLOSED, listener); };
-  },
+  onGrantRequestsClosed: subscription<[requestIds: string[]]>(IPC.AGENT.GRANT_REQUESTS_CLOSED),
   /** Every permission request waiting on the user, oldest first. */
   listGrantRequests: (): Promise<GrantRequest[]> =>
     ipcRenderer.invoke(IPC.AGENT.LIST_GRANT_REQUESTS),
@@ -57,11 +50,7 @@ export const agent = {
   /** `creationOptions.copyLegacyDefaults`: copy the project's legacy agent defaults into it, as asked on the New agent page (#3245). */
   createDurable: (projectPath: string, name: string, color: string, model?: string, useWorktree?: boolean, orchestrator?: string, access?: boolean | AccessLevel, mcpIds?: string[], mcpConfigs?: Record<string, Record<string, string>>, worktreeOptions?: DurableWorktreeOptions, creationOptions?: { copyLegacyDefaults?: boolean; creationRequestId?: string }) =>
     ipcRenderer.invoke(IPC.AGENT.CREATE_DURABLE, projectPath, name, color, model, useWorktree, orchestrator, access, mcpIds, mcpConfigs, worktreeOptions, creationOptions),
-  onDurableCreationEvent: (callback: (event: DurableCreationEvent) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, creationEvent: DurableCreationEvent) => callback(creationEvent);
-    ipcRenderer.on(IPC.AGENT.DURABLE_CREATION_EVENT, listener);
-    return () => { ipcRenderer.removeListener(IPC.AGENT.DURABLE_CREATION_EVENT, listener); };
-  },
+  onDurableCreationEvent: subscription<[event: DurableCreationEvent]>(IPC.AGENT.DURABLE_CREATION_EVENT),
   deleteDurable: (projectPath: string, agentId: string) =>
     ipcRenderer.invoke(IPC.AGENT.DELETE_DURABLE, projectPath, agentId),
   renameDurable: (projectPath: string, agentId: string, newName: string) =>
@@ -98,17 +87,9 @@ export const agent = {
   resolveHelpersForDelete: (projectPath: string, agentId: string, choice: HelperDeleteChoice, dryRun?: boolean): Promise<HelperCascadeResult> =>
     ipcRenderer.invoke(IPC.AGENT.RESOLVE_HELPERS_FOR_DELETE, projectPath, agentId, choice, dryRun),
   /** A helper dispose the user has to decide (#2229): the orchestrator's control level is "ask-everything". */
-  onHelperDisposeRequest: (callback: (request: HelperDisposeRequest) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, request: HelperDisposeRequest) => callback(request);
-    ipcRenderer.on(IPC.AGENT.HELPER_DISPOSE_REQUEST, listener);
-    return () => { ipcRenderer.removeListener(IPC.AGENT.HELPER_DISPOSE_REQUEST, listener); };
-  },
+  onHelperDisposeRequest: subscription<[request: HelperDisposeRequest]>(IPC.AGENT.HELPER_DISPOSE_REQUEST),
   /** A dispose request answered elsewhere, e.g. from a paired phone (#159). */
-  onHelperDisposeRequestClosed: (callback: (helperId: string) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, helperId: string) => callback(helperId);
-    ipcRenderer.on(IPC.AGENT.HELPER_DISPOSE_REQUEST_CLOSED, listener);
-    return () => { ipcRenderer.removeListener(IPC.AGENT.HELPER_DISPOSE_REQUEST_CLOSED, listener); };
-  },
+  onHelperDisposeRequestClosed: subscription<[helperId: string]>(IPC.AGENT.HELPER_DISPOSE_REQUEST_CLOSED),
   /** What disposing a helper would lose: dirty files, unpushed and unmerged commits (#2232). */
   getDisposeChecks: (projectPath: string, agentId: string): Promise<HelperDisposeChecks> =>
     ipcRenderer.invoke(IPC.AGENT.GET_DISPOSE_CHECKS, projectPath, agentId),
@@ -129,29 +110,13 @@ export const agent = {
    * A project's agent configs changed: a parent link, a creation, a disposal
    * or a handoff. Called with the project path, at most every 150ms per project.
    */
-  onConfigsChanged: (callback: (projectPath: string) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, projectPath: string) => callback(projectPath);
-    ipcRenderer.on(IPC.AGENT.CONFIGS_CHANGED, listener);
-    return () => { ipcRenderer.removeListener(IPC.AGENT.CONFIGS_CHANGED, listener); };
-  },
+  onConfigsChanged: subscription<[projectPath: string]>(IPC.AGENT.CONFIGS_CHANGED),
   /** A paired computer set or removed an agent's icon. A set keeps the file name, so the image has to be read again. */
-  onIconChanged: (callback: (agentId: string) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, agentId: string) => callback(agentId);
-    ipcRenderer.on(IPC.AGENT.ICON_CHANGED, listener);
-    return () => { ipcRenderer.removeListener(IPC.AGENT.ICON_CHANGED, listener); };
-  },
+  onIconChanged: subscription<[agentId: string]>(IPC.AGENT.ICON_CHANGED),
   /** A helper start waiting on the user's approval (#2234). Sent to the main window only. */
-  onHelperStartRequest: (callback: (request: HelperStartRequest) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, request: HelperStartRequest) => callback(request);
-    ipcRenderer.on(IPC.AGENT.HELPER_START_REQUEST, listener);
-    return () => { ipcRenderer.removeListener(IPC.AGENT.HELPER_START_REQUEST, listener); };
-  },
+  onHelperStartRequest: subscription<[request: HelperStartRequest]>(IPC.AGENT.HELPER_START_REQUEST),
   /** Start requests that were answered, expired or dropped (#2234). */
-  onHelperStartRequestsClosed: (callback: (requestIds: string[]) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, requestIds: string[]) => callback(requestIds);
-    ipcRenderer.on(IPC.AGENT.HELPER_START_REQUESTS_CLOSED, listener);
-    return () => { ipcRenderer.removeListener(IPC.AGENT.HELPER_START_REQUESTS_CLOSED, listener); };
-  },
+  onHelperStartRequestsClosed: subscription<[requestIds: string[]]>(IPC.AGENT.HELPER_START_REQUESTS_CLOSED),
   /** Every helper start waiting on the user, oldest first. */
   listHelperStartRequests: (): Promise<HelperStartRequest[]> =>
     ipcRenderer.invoke(IPC.AGENT.LIST_HELPER_START_REQUESTS),
@@ -187,11 +152,7 @@ export const agent = {
   /** Apply one op in main. `seq` counts up per window; broadcasts acknowledge it. */
   applyFinishedQuickOp: (clientId: string, seq: number, op: FinishedQuickAgentOp): Promise<void> =>
     ipcRenderer.invoke(IPC.AGENT.FINISHED_QUICK_APPLY, clientId, seq, op),
-  onFinishedQuickChanged: (callback: (change: FinishedQuickAgentsChange) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, change: FinishedQuickAgentsChange) => callback(change);
-    ipcRenderer.on(IPC.AGENT.FINISHED_QUICK_CHANGED, listener);
-    return () => { ipcRenderer.removeListener(IPC.AGENT.FINISHED_QUICK_CHANGED, listener); };
-  },
+  onFinishedQuickChanged: subscription<[change: FinishedQuickAgentsChange]>(IPC.AGENT.FINISHED_QUICK_CHANGED),
   getDurableConfig: (projectPath: string, agentId: string, forLaunch?: boolean) =>
     ipcRenderer.invoke(IPC.AGENT.GET_DURABLE_CONFIG, projectPath, agentId, ...(forLaunch === undefined ? [] : [forLaunch])),
   updateDurableConfig: (projectPath: string, agentId: string, updates: DurableConfigUpdates) =>
@@ -272,60 +233,22 @@ export const agent = {
   }) => void) => {
     // Hook events may arrive as a single event or as a batched array
     // (the broadcast policy merges events within a 50ms window).
-    const listener = (_event: Electron.IpcRendererEvent, agentId: string, hookEventOrBatch: AgentHookEvent | AgentHookEvent[]) => {
-      if (Array.isArray(hookEventOrBatch)) {
-        for (const ev of hookEventOrBatch) {
-          callback(agentId, ev);
-        }
-      } else {
-        callback(agentId, hookEventOrBatch);
-      }
-    };
-    ipcRenderer.on(IPC.AGENT.HOOK_EVENT, listener);
-    return () => { ipcRenderer.removeListener(IPC.AGENT.HOOK_EVENT, listener); };
+    return subscription<[agentId: string, events: AgentHookEvent | AgentHookEvent[]]>(IPC.AGENT.HOOK_EVENT)((agentId, events) => {
+      for (const event of [events].flat()) callback(agentId, event);
+    });
   },
 
-  onAgentWaking: (callback: (agentId: string) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, agentId: string) =>
-      callback(agentId);
-    ipcRenderer.on(IPC.AGENT.AGENT_WAKING, listener);
-    return () => { ipcRenderer.removeListener(IPC.AGENT.AGENT_WAKING, listener); };
-  },
+  onAgentWaking: subscription<[agentId: string]>(IPC.AGENT.AGENT_WAKING),
 
-  onAgentAwoke: (callback: (agentId: string) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, agentId: string) =>
-      callback(agentId);
-    ipcRenderer.on(IPC.AGENT.AGENT_AWOKE, listener);
-    return () => { ipcRenderer.removeListener(IPC.AGENT.AGENT_AWOKE, listener); };
-  },
+  onAgentAwoke: subscription<[agentId: string]>(IPC.AGENT.AGENT_AWOKE),
 
-  onAgentWakeFailed: (callback: (agentId: string, errorMessage: string) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, agentId: string, errorMessage: string) =>
-      callback(agentId, errorMessage);
-    ipcRenderer.on(IPC.AGENT.AGENT_WAKE_FAILED, listener);
-    return () => { ipcRenderer.removeListener(IPC.AGENT.AGENT_WAKE_FAILED, listener); };
-  },
+  onAgentWakeFailed: subscription<[agentId: string, errorMessage: string]>(IPC.AGENT.AGENT_WAKE_FAILED),
 
-  onAgentMaterializationFailed: (callback: (agentId: string, errorMessage: string) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, agentId: string, errorMessage: string) =>
-      callback(agentId, errorMessage);
-    ipcRenderer.on(IPC.AGENT.AGENT_MATERIALIZATION_FAILED, listener);
-    return () => { ipcRenderer.removeListener(IPC.AGENT.AGENT_MATERIALIZATION_FAILED, listener); };
-  },
+  onAgentMaterializationFailed: subscription<[agentId: string, errorMessage: string]>(IPC.AGENT.AGENT_MATERIALIZATION_FAILED),
 
-  onAgentSleepReason: (callback: (agentId: string, info: AgentSleepInfo) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, agentId: string, info: AgentSleepInfo) =>
-      callback(agentId, info);
-    ipcRenderer.on(IPC.AGENT.AGENT_SLEEP_REASON, listener);
-    return () => { ipcRenderer.removeListener(IPC.AGENT.AGENT_SLEEP_REASON, listener); };
-  },
+  onAgentSleepReason: subscription<[agentId: string, info: AgentSleepInfo]>(IPC.AGENT.AGENT_SLEEP_REASON),
 
-  onAgentSleeping: (callback: (agentId: string) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, agentId: string) =>
-      callback(agentId);
-    ipcRenderer.on(IPC.AGENT.AGENT_SLEEPING, listener);
-    return () => { ipcRenderer.removeListener(IPC.AGENT.AGENT_SLEEPING, listener); };
-  },
+  onAgentSleeping: subscription<[agentId: string]>(IPC.AGENT.AGENT_SLEEPING),
 
   listSessions: (projectPath: string, agentId: string, orchestrator?: string): Promise<Array<{
     sessionId: string;
@@ -392,19 +315,9 @@ export const agent = {
   ): Promise<PermissionResolveOutcome> =>
     ipcRenderer.invoke(IPC.AGENT.RESOLVE_PENDING_PERMISSION, agentId, requestId, decision),
 
-  onPermissionPending: (callback: (agentId: string, permission: PendingPermissionInfo) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, agentId: string, permission: PendingPermissionInfo) =>
-      callback(agentId, permission);
-    ipcRenderer.on(IPC.AGENT.PERMISSION_PENDING, listener);
-    return () => { ipcRenderer.removeListener(IPC.AGENT.PERMISSION_PENDING, listener); };
-  },
+  onPermissionPending: subscription<[agentId: string, permission: PendingPermissionInfo]>(IPC.AGENT.PERMISSION_PENDING),
 
-  onPermissionSettled: (callback: (agentId: string, settled: PermissionSettledInfo) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, agentId: string, settled: PermissionSettledInfo) =>
-      callback(agentId, settled);
-    ipcRenderer.on(IPC.AGENT.PERMISSION_SETTLED, listener);
-    return () => { ipcRenderer.removeListener(IPC.AGENT.PERMISSION_SETTLED, listener); };
-  },
+  onPermissionSettled: subscription<[agentId: string, settled: PermissionSettledInfo]>(IPC.AGENT.PERMISSION_SETTLED),
 
   // Backup & recovery
   getBackupInfo: (projectPath: string) =>

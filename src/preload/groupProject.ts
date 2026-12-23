@@ -5,6 +5,7 @@ import type { GroupScopeApplyAdmission, GroupScopeApplyReceipt, LocalGroupScopeA
 import type { GroupScopeTarget } from '../shared/remote-group-scope';
 import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
+import { subscription } from './subscription';
 import type {
   AutoJoinPreview, GroupProject, GroupProjectOperations, GroupProjectCoverage, GroupProjectCreateHost, GroupProjectCreateOptions, RemoteCreateOutcome, GroupProjectDeleteImpact, GroupProjectMemberView, GroupProjectMembershipView,
   GroupProjectRolesView, GroupProjectMembershipOptions, GroupProjectScope, GroupProjectScopeOptions,
@@ -40,11 +41,7 @@ export const groupProject = {
   /** #3550: this group project's pending changes and bounded outcome history. */
   getOperations: (id: string): Promise<GroupProjectOperations> =>
     ipcRenderer.invoke(IPC.GROUP_PROJECT.GET_OPERATIONS, id),
-  onOperationsChanged: (callback: (id: string) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, id: string) => callback(id);
-    ipcRenderer.on(IPC.GROUP_PROJECT.OPERATIONS_CHANGED, listener);
-    return () => { ipcRenderer.removeListener(IPC.GROUP_PROJECT.OPERATIONS_CHANGED, listener); };
-  },
+  onOperationsChanged: subscription<[id: string]>(IPC.GROUP_PROJECT.OPERATIONS_CHANGED),
   scopeOptions: (): Promise<GroupProjectScopeOptions> =>
     ipcRenderer.invoke(IPC.GROUP_PROJECT.SCOPE_OPTIONS),
   previewScope: (id: string, scope: GroupProjectScope): Promise<{ scope: GroupProjectScope; leaving: GroupProjectMemberView[]; returning: GroupProjectMemberView[] }> =>
@@ -134,32 +131,12 @@ export const groupProject = {
     ipcRenderer.invoke(IPC.GROUP_PROJECT.GET_ROSTER, projectId),
   getCoverage: (projectId?: string): Promise<GroupProjectCoverage[]> =>
     ipcRenderer.invoke(IPC.GROUP_PROJECT.GET_COVERAGE, projectId),
-  onMembershipChanged: (callback: (projectId: string) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, projectId: string) => callback(projectId);
-    ipcRenderer.on(IPC.GROUP_PROJECT.MEMBERSHIP_CHANGED, listener);
-    return () => { ipcRenderer.removeListener(IPC.GROUP_PROJECT.MEMBERSHIP_CHANGED, listener); };
-  },
+  onMembershipChanged: subscription<[projectId: string]>(IPC.GROUP_PROJECT.MEMBERSHIP_CHANGED),
   /** #5470: boards here changed; read them again. Null names any of them. */
-  onBulletinChanged: (callback: (ids: ChangedGroupIds) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, ids: ChangedGroupIds) => callback(ids);
-    ipcRenderer.on(IPC.GROUP_PROJECT.BULLETIN_CHANGED, listener);
-    return () => { ipcRenderer.removeListener(IPC.GROUP_PROJECT.BULLETIN_CHANGED, listener); };
-  },
+  onBulletinChanged: subscription<[ids: ChangedGroupIds]>(IPC.GROUP_PROJECT.BULLETIN_CHANGED),
   /** #5470: rosters changed, here or on their host; read them again. Null names any of them. */
-  onRosterChanged: (callback: (ids: ChangedGroupIds) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, ids: ChangedGroupIds) => callback(ids);
-    ipcRenderer.on(IPC.GROUP_PROJECT.ROSTER_CHANGED, listener);
-    return () => { ipcRenderer.removeListener(IPC.GROUP_PROJECT.ROSTER_CHANGED, listener); };
-  },
-  onChanged: (callback: (projects: unknown[]) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, projects: unknown[]) => callback(projects);
-    ipcRenderer.on(IPC.GROUP_PROJECT.CHANGED, listener);
-    return () => { ipcRenderer.removeListener(IPC.GROUP_PROJECT.CHANGED, listener); };
-  },
-  onDeleted: (callback: (id: string) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, id: string) => callback(id);
-    ipcRenderer.on(IPC.GROUP_PROJECT.DELETED, listener);
-    return () => { ipcRenderer.removeListener(IPC.GROUP_PROJECT.DELETED, listener); };
-  },
+  onRosterChanged: subscription<[ids: ChangedGroupIds]>(IPC.GROUP_PROJECT.ROSTER_CHANGED),
+  onChanged: subscription<[projects: unknown[]]>(IPC.GROUP_PROJECT.CHANGED),
+  onDeleted: subscription<[id: string]>(IPC.GROUP_PROJECT.DELETED),
   },
 };

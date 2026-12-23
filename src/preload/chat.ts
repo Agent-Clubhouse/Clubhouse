@@ -1,6 +1,7 @@
 import { addressFromNamespacedId } from '../shared/agent-address';
 import { ipcRenderer, webUtils } from 'electron';
 import { IPC } from '../shared/ipc-channels';
+import { subscription } from './subscription';
 import type { CheckpointTurn, ChangesResult, RevertResult } from '../shared/chat-checkpoints';
 import type { ChatAgentRuntimeInfo, ChatEvent, ChatQuestionAnswers, ChatRuntimeSettings, MessageDelivery, PermissionLevel, PermissionResponseExtras, RuntimeSendResult, StagedChatAttachment } from '../shared/chat';
 import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, isChatImageType, sniffMediaType } from '../shared/chat';
@@ -151,16 +152,7 @@ export const chat = {
     undoRevert: (agentId: string, turnId: string): Promise<RevertResult> =>
       ipcRenderer.invoke(IPC.CHAT.UNDO_REVERT, agentId, turnId),
     /** An agent didn't get the chat it asked for: it fell back to another driver or the terminal. */
-    onRuntimeNotice: (callback: (agentId: string, notice: { level: 'info' | 'warn'; code: string; message: string }) => void) => {
-      const listener = (_event: Electron.IpcRendererEvent, agentId: string, notice: { level: 'info' | 'warn'; code: string; message: string }) =>
-        callback(agentId, notice);
-      ipcRenderer.on(IPC.CHAT.RUNTIME_NOTICE, listener);
-      return () => { ipcRenderer.removeListener(IPC.CHAT.RUNTIME_NOTICE, listener); };
-    },
-    onEvent: (callback: (event: ChatEvent) => void) => {
-      const listener = (_event: Electron.IpcRendererEvent, chatEvent: ChatEvent) => callback(chatEvent);
-      ipcRenderer.on(IPC.CHAT.EVENT, listener);
-      return () => { ipcRenderer.removeListener(IPC.CHAT.EVENT, listener); };
-    },
+    onRuntimeNotice: subscription<[agentId: string, notice: { level: 'info' | 'warn'; code: string; message: string }]>(IPC.CHAT.RUNTIME_NOTICE),
+    onEvent: subscription<[event: ChatEvent]>(IPC.CHAT.EVENT),
   },
 };
