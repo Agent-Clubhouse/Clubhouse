@@ -894,6 +894,17 @@ function fetchSatelliteBuffer(sat: SatelliteConnectionInternal, agentId: string)
   });
 }
 
+/** What the chunks that arrived during a fetch add to a buffer that ends at `seq`. Notes how far the stream has come. */
+function unseenOutput(state: RemoteStreamState, during: Array<{ data: string; outputSeq?: number }>, seq: number): string {
+  let unseen = '';
+  state.satelliteSeq = seq;
+  for (const chunk of during) {
+    unseen += unseenPtySuffix(chunk.data, chunk.outputSeq, seq);
+    if (chunk.outputSeq !== undefined) state.satelliteSeq = Math.max(state.satelliteSeq, chunk.outputSeq);
+  }
+  return unseen;
+}
+
 /**
  * Replace the local cache with the satellite's buffer plus the live chunks
  * that arrived during the fetch and are not in it.
@@ -942,12 +953,7 @@ async function seedFromSatellite(satelliteId: string, agentId: string): Promise<
 
   let replay = fetched.data;
   if (fetched.seq !== undefined) {
-    let satelliteSeq = fetched.seq;
-    for (const chunk of during) {
-      replay += unseenPtySuffix(chunk.data, chunk.outputSeq, fetched.seq);
-      if (chunk.outputSeq !== undefined) satelliteSeq = Math.max(satelliteSeq, chunk.outputSeq);
-    }
-    state.satelliteSeq = satelliteSeq;
+    replay += unseenOutput(state, during, fetched.seq);
   }
   // An older satellite's buffer has no seq. Chunks that arrived during the
   // fetch are then most likely in it already; they are dropped, since a
@@ -1714,12 +1720,7 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
         delete state.reattaching;
         let replay = shell.buffer;
         if (typeof shell.outputSeq === 'number') {
-          let satelliteSeq = shell.outputSeq;
-          for (const chunk of during) {
-            replay += unseenPtySuffix(chunk.data, chunk.outputSeq, shell.outputSeq);
-            if (chunk.outputSeq !== undefined) satelliteSeq = Math.max(satelliteSeq, chunk.outputSeq);
-          }
-          state.satelliteSeq = satelliteSeq;
+          replay += unseenOutput(state, during, shell.outputSeq);
         } else state.satelliteSeq = undefined;
         state.seq += shell.buffer.length;
         state.seeding = null;
@@ -1909,6 +1910,17 @@ async function refetchOmittedCanvas(sat: SatelliteConnectionInternal, marker: Ca
   if (refetch.again && satelliteStreamCurrent(sat, stream)) void refetchOmittedCanvas(sat, marker);
 }
 
+/** Puts fetched canvases on the snapshot, then the changes that arrived meanwhile. */
+function addFetchedCanvases(sat: SatelliteConnectionInternal, fetched: Record<string, unknown>, changes: CanvasStateEvent[]): void {
+  sat.snapshot = changes.reduce(withCanvasEvent, { ...sat.snapshot, ...fetched } as SatelliteSnapshot);
+  broadcastSatellitesChanged();
+  broadcastSatelliteEvent(sat.id, 'snapshot', sat.snapshot);
+  // A marker while this ran: what came back may be from before that change.
+  for (const change of changes) {
+    if (change.stateOmitted) void refetchOmittedCanvas(sat, change);
+  }
+}
+
 /**
  * Fetch the canvases a satellite's snapshot left out for size, once per connection,
  * one project at a time, then send them on as a snapshot the renderer already reads.
@@ -1943,13 +1955,7 @@ async function fetchOmittedCanvases(sat: SatelliteConnectionInternal): Promise<v
   canvasProjectsAsked.set(stream, new Set(projects.map((project) => project.id)));
   // Only onto a snapshot still missing them: a full one that arrived meanwhile is newer.
   if (!satelliteStreamCurrent(sat, stream) || !sat.snapshot?.snapshotTruncated?.omitted?.includes('canvasState')) return;
-  sat.snapshot = changes.reduce(withCanvasEvent, { ...sat.snapshot, canvasState, ...(appCanvasState ? { appCanvasState } : {}) } as SatelliteSnapshot);
-  broadcastSatellitesChanged();
-  broadcastSatelliteEvent(sat.id, 'snapshot', sat.snapshot);
-  // A marker while this ran: what came back may be from before that change.
-  for (const change of changes) {
-    if (change.stateOmitted) void refetchOmittedCanvas(sat, change);
-  }
+  addFetchedCanvases(sat, { canvasState, ...(appCanvasState ? { appCanvasState } : {}) }, changes);
   void fetchNewProjectCanvases(sat, stream);
 }
 
@@ -1981,13 +1987,7 @@ async function fetchNewProjectCanvases(sat: SatelliteConnectionInternal, stream:
       }
       // Only onto a snapshot still missing them, as the first fetch does.
       if (!state || !satelliteStreamCurrent(sat, stream) || !sat.snapshot?.snapshotTruncated?.omitted?.includes('canvasState')) continue;
-      const ownChanges = changes.filter((change) => change.projectId === projectId);
-      sat.snapshot = ownChanges.reduce(withCanvasEvent, { ...sat.snapshot, canvasState: { ...sat.snapshot.canvasState, [projectId]: state } } as SatelliteSnapshot);
-      broadcastSatellitesChanged();
-      broadcastSatelliteEvent(sat.id, 'snapshot', sat.snapshot);
-      for (const change of ownChanges) {
-        if (change.stateOmitted) void refetchOmittedCanvas(sat, change);
-      }
+      addFetchedCanvases(sat, { canvasState: { ...sat.snapshot.canvasState, [projectId]: state } }, changes.filter((change) => change.projectId === projectId));
     }
   } finally {
     canvasEventsDuringFetch.delete(stream);
@@ -2775,7 +2775,7 @@ function groupRoleCurrent(window: GroupBoardWindowScope, transport: SatelliteReq
   if (window.signal.aborted || !satelliteRequestCurrent(transport)) throw new Error('group_roles_authorization_revoked');
 }
 export async function requestGroupProjectRoles(fingerprint: string, groupProjectId: string, window: GroupBoardWindowScope): Promise<HumanGroupRolesView> {
-  const transport = groupBoardTransport(fingerprint); groupRoleCurrent(window, transport);
+  const transport = currentTransport(fingerprint, 'group_board_transport_retired'); groupRoleCurrent(window, transport);
   const result = await hostOperationRequest(fingerprint, 'group_roles', `group-projects/${encodeURIComponent(groupProjectId)}/roles`, HUMAN_GROUP_ROLES_LIMITS.responseBytes, undefined, window);
   groupRoleCurrent(window, transport);
   if (!isHumanGroupRolesView(result, groupProjectId)) throw new Error('group_roles_host_unsupported');
@@ -2826,9 +2826,9 @@ function captureTransport(host: string): SatelliteRequestLease | undefined {
   return via && { fingerprint, via, trust: controllerReadTrust(fingerprint), satellite,
     connectionEpoch: satellite ? connectionEpochs.get(satellite.id) ?? 0 : 0, linkEpoch: annexControl.getAcceptedLinkEpoch(fingerprint), controller: new AbortController() };
 }
-function instructionTransport(host: string): SatelliteRequestLease {
+function currentTransport(host: string, retired: string): SatelliteRequestLease {
   const lease = captureTransport(host);
-  if (!lease || !satelliteRequestCurrent(lease)) throw new Error('agent_instructions_transport_retired');
+  if (!lease || !satelliteRequestCurrent(lease)) throw new Error(retired);
   return lease;
 }
 const reviewedOperations = createReviewedOperations({
@@ -2849,11 +2849,6 @@ const partRoute = (target: ManagedPartTarget) => target.partId ? `parts/${encode
 // ---------------------------------------------------------------------------
 /** Main-only physical window witness. The nonce is never accepted from a renderer or sent to a host. */
 export type GroupBoardWindowScope = InstructionDocumentScope;
-function groupBoardTransport(host: string): SatelliteRequestLease {
-  const lease = captureTransport(host);
-  if (!lease || !satelliteRequestCurrent(lease)) throw new Error('group_board_transport_retired');
-  return lease;
-}
 const groupSubject = (target: GroupBoardTarget): unknown[] => [target.groupProjectId];
 const groupRoute = (target: GroupBoardTarget) => `group-projects/${encodeURIComponent(target.groupProjectId)}`;
 export const { read: requestGroupBoard, review: reviewGroupBoard, submit: submitGroupBoard, outcome: requestGroupBoardOutcome } = reviewedOperations.forDocument({
@@ -2871,7 +2866,7 @@ export async function requestGroupScopePreview(host: string, target: GroupScopeT
   // The host refuses a longer query; say so here without sending it.
   const query = encodeGroupScopeQuery(scope);
   if (query.length > GROUP_SCOPE_LIMITS.queryChars) throw new Error('group_scope_invalid');
-  const lease = groupBoardTransport(host); window.current();
+  const lease = currentTransport(host, 'group_board_transport_retired'); window.current();
   // A host that predates this route answers 404: a read changed nothing there, so say it needs an update.
   const result = await hostOperationRequest(host, GROUP_SCOPE_ERROR_PREFIX, `${groupRoute(target)}/scope-preview?${query}`, GROUP_SCOPE_LIMITS.responseBytes, undefined, window, 'group_scope_host_unsupported');
   if (!satelliteRequestCurrent(lease) || !documentCurrent(window)) throw new Error('group_scope_transport_retired');
@@ -4432,7 +4427,7 @@ export const requestHandoffPolicyOutcome = (host: string, intent: HandoffPolicyI
 /** Read-only, original window/pair/transport-bound; never grants review or submit authority. */
 async function readForDocument<View>(host: string, document: InstructionDocumentScope, prefix: string, route: string, maxResponseBytes: number,
   isView: (result: unknown) => result is View): Promise<View> {
-  const lease = instructionTransport(host); document.current();
+  const lease = currentTransport(host, 'agent_instructions_transport_retired'); document.current();
   const result: unknown = await hostOperationRequest(host, prefix, route, maxResponseBytes, undefined, document);
   document.current();
   if (!satelliteRequestCurrent(lease)) throw new Error(`${prefix}_transport_retired`);
@@ -4494,7 +4489,7 @@ export const { read: requestManagedMcps, review: reviewManagedMcps, submit: subm
 
 export async function requestAgentProviderSkillsInventory(host: string, target: AgentProviderSkillsAgent, document: InstructionDocumentScope) {
   if (!isAgentFileTarget(target)) throw new Error('agent_provider_skills_invalid');
-  const lease = instructionTransport(host); document.current();
+  const lease = currentTransport(host, 'agent_instructions_transport_retired'); document.current();
   const result = await hostOperationRequest(host, AGENT_PROVIDER_SKILLS.prefix, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/skills`, AGENT_PROVIDER_SKILLS.bytes, undefined, document);
   if (!satelliteRequestCurrent(lease) || !isAgentProviderSkillsInventory(result, target)) throw new Error('agent_provider_skills_invalid_response');
   return result;
@@ -4664,7 +4659,7 @@ export function captureHandoffArtifactTransport(host: string, humanCurrent: () =
 /** Strict passive metadata on the selected host; no review or mutation contract. */
 export async function requestAgentLaunchCatalog(host: string, target: AgentLaunchCatalogTarget, document: InstructionDocumentScope) {
   if (!isAgentLaunchCatalogTarget(target)) throw new Error('agent_launch_catalog_invalid');
-  const lease = instructionTransport(host); document.current();
+  const lease = currentTransport(host, 'agent_instructions_transport_retired'); document.current();
   const result = await hostOperationRequest(host, LAUNCH_CATALOG_PREFIX, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/launch-catalog`, LAUNCH_CATALOG_LIMITS.encodedBytes, undefined, document);
   document.current();
   if (!satelliteRequestCurrent(lease) || !isAgentLaunchCatalogView(result, target)) throw new Error('agent_launch_catalog_invalid_response');
@@ -4676,7 +4671,7 @@ const managedHookNegotiations = new Map<string, { document: string; current(): b
 const managedHookDocuments = new Map<string, { document: string; expires: number }>();
 export async function requestManagedHooks(host: string, target: ManagedSetupTarget, request: RemoteHookRequest, document: InstructionDocumentScope): Promise<RemoteHookReply> {
   if (!isManagedSetupTarget(target) || !isRemoteHookRequest(request)) throw new Error('managed_hooks_invalid');
-  const lease = instructionTransport(host); document.current();
+  const lease = currentTransport(host, 'agent_instructions_transport_retired'); document.current();
   for (const [key, row] of managedHookDocuments) if (row.expires <= Date.now()) managedHookDocuments.delete(key);
   const negotiationKey = host.toLowerCase();
   const negotiation = managedHookNegotiations.get(negotiationKey);
