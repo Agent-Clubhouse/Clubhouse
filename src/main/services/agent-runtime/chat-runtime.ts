@@ -1537,7 +1537,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     return this.sessionId;
   }
 
-  /** Capture live output authority directly, even before an Annex listener exists. */
+  /** Whether this exact live driver session is still the one running, for a reader outside the runtime. */
   captureObservationWitness(): (() => boolean) | undefined {
     const session = this.session, generation = this.generation;
     const current = (): boolean => this.isSameLiveSession(session) && this.generation === generation;
