@@ -295,6 +295,11 @@ export function AgentRuntimePane({ agent, terminal, canSwitch = true, context = 
     />
   );
 
+  /** The terminal: in the main pane under its toolbar, with the way to Chat when `toChat`. */
+  const terminalPane = (toChat: boolean) => (canSwitch
+    ? <MainTerminal agent={agent} terminal={terminal} runtime={toChat ? { value: 'terminal', onChange: () => requestSwitch('chat'), disabled: switching } : undefined} />
+    : <>{terminal}</>);
+
   // Remote display and capability come from the host, regardless of this window's Chat flag.
   if (remoteChatMachine) {
     const chat = info?.hostRuntimeKnown ? info.chat : agent.executionMode === 'chat';
@@ -307,7 +312,7 @@ export function AgentRuntimePane({ agent, terminal, canSwitch = true, context = 
       </RemoteChatContext.Provider>
       {confirmDialog}
     </>;
-    const terminalView = canChange && info?.chatAvailable ? <MainTerminal agent={agent} terminal={terminal} runtime={{ value: 'terminal', onChange: () => requestSwitch('chat'), disabled: switching }} /> : canSwitch ? <MainTerminal agent={agent} terminal={terminal} /> : terminal;
+    const terminalView = terminalPane(canChange && !!info?.chatAvailable);
     return <>
       {providerSessionHistory(agent.orchestrator) === 'unsupported' ? <div className="flex flex-col h-full">
         <p role="status" className="px-3 py-2 text-xs text-ctp-subtext0">{ANTIGRAVITY_CLI_TRANSCRIPT_UNAVAILABLE} This view shows the host’s CLI screen. Chat conversations recorded by Clubhouse are available in Chat.</p>
@@ -316,8 +321,7 @@ export function AgentRuntimePane({ agent, terminal, canSwitch = true, context = 
       {confirmDialog}
     </>;
   }
-  const plainTerminal = canSwitch ? <MainTerminal agent={agent} terminal={terminal} /> : <>{terminal}</>;
-  if (!couldBeChat || (flag === false && !info?.chat)) return plainTerminal;
+  if (!couldBeChat || (flag === false && !info?.chat)) return terminalPane(false);
   if (flag === null || info === null) return <RuntimePending agentName={agent.name} />;
 
   if (info.chat) {
@@ -332,11 +336,11 @@ export function AgentRuntimePane({ agent, terminal, canSwitch = true, context = 
     );
   }
 
-  if (!info.chatAvailable || !canSwitch) return plainTerminal;
+  if (!info.chatAvailable || !canSwitch) return terminalPane(false);
 
   return (
     <>
-      <MainTerminal agent={agent} terminal={terminal} runtime={{ value: 'terminal', onChange: () => requestSwitch('chat'), disabled: switching }} />
+      {terminalPane(true)}
       {confirmDialog}
     </>
   );
