@@ -65,9 +65,10 @@ function StatusDot({ device }: { device: AnnexDevice }) {
 function confirmationText(confirmation: NonNullable<AnnexDevice['confirmation']>): string {
   const list = (names: string[]) => names.join(', ');
   const done = confirmation.confirmedBy.length > 0 ? `Confirmed on ${list(confirmation.confirmedBy)}.` : 'Not confirmed on any other device yet.';
-  const waiting = confirmation.waitingOn.length > 0
-    ? ` Waiting for ${list(confirmation.waitingOn)}, which ${confirmation.waitingOn.length === 1 ? 'hears' : 'hear'} when next connected.`
-    : '';
+  // A computer takes a removal only from one it paired with itself, so it may keep the device.
+  const waiting = confirmation.waitingOn.length === 0 ? '' : confirmation.kind === 'removal'
+    ? ` Waiting for ${list(confirmation.waitingOn)}. A computer that still lists it once connected needs it removed there too.`
+    : ` Waiting for ${list(confirmation.waitingOn)}, which ${confirmation.waitingOn.length === 1 ? 'hears' : 'hear'} when next connected.`;
   return `${done}${waiting}`;
 }
 
@@ -283,7 +284,7 @@ export function AnnexDeviceList({ devices, canConnect = true, onPairAgain, debug
             {confirmRemove === device.fingerprint && (
               <div className="text-xs text-ctp-overlay1 pb-2">
                 {device.role === 'member'
-                  ? 'It will be removed from every device in this network, and the devices that are off hear when they next connect.'
+                  ? 'It will be removed here and on the computers that paired with this one directly. Remove it on any other computer that still lists it. The removed computer asks before it leaves.'
                   : 'Its pairing with this computer ends, and it will need to pair again.'}
               </div>
             )}

@@ -131,10 +131,10 @@ describe('AnnexDeviceList (#3067)', () => {
     expect(screen.queryByRole('button', { name: 'Rename' })).not.toBeInTheDocument();
   });
 
-  it('removes after confirming, saying a member goes from every device', () => {
+  it('removes after confirming, saying where a member goes from', () => {
     render(<AnnexDeviceList devices={[device({})]} />);
     fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
-    expect(screen.getByText(/removed from every device in this network/)).toBeInTheDocument();
+    expect(screen.getByText(/removed here and on the computers that paired with this one directly/)).toBeInTheDocument();
     expect(removeDevice).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
     expect(removeDevice).toHaveBeenCalledWith('fp-1');
@@ -156,7 +156,7 @@ describe('AnnexDeviceList (#3067)', () => {
     ]} />);
     const [joined, removing] = screen.getAllByTestId('annex-device-confirmation');
     expect(joined).toHaveTextContent('Confirmed on Laptop. Waiting for Mini, which hears when next connected.');
-    expect(removing).toHaveTextContent('Not confirmed on any other device yet.');
+    expect(removing).toHaveTextContent('Not confirmed on any other device yet. Waiting for Laptop. A computer that still lists it once connected needs it removed there too.');
     const removingRow = screen.getAllByTestId('annex-device-row').find((r) => r.getAttribute('data-state') === 'removing')!;
     expect(removingRow.querySelectorAll('button')).toHaveLength(0);
   });

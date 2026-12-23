@@ -1,0 +1,53 @@
+import { useEffect, useState } from 'react';
+import type { AnnexDevice } from '../../../shared/types';
+import type { AnnexLeaveRequest } from '../../../shared/annex-leave-request';
+import { Button } from '../../components/Button';
+import { NoticeCard } from '../../components/NoticeCard';
+import { useBusy } from '../../hooks/useSaving';
+import { settingsError } from './SettingsLayout';
+
+/**
+ * Another device says this computer was removed from the network. It stays
+ * until the person here chooses. Read again whenever the device list changes,
+ * which main also announces when a request arrives or is answered.
+ */
+export function AnnexLeaveRequestNotice({ devices }: { devices: AnnexDevice[] }) {
+  const [request, setRequest] = useState<AnnexLeaveRequest | null>(null);
+  const { busy: answering, error, run } = useBusy();
+
+  useEffect(() => {
+    let current = true;
+    window.clubhouse.annex.getLeaveRequest()
+      .then((next) => { if (current) setRequest(next); })
+      .catch(() => { /* telemetry-exempt: what's shown stays, and the next device change reads again */ });
+    return () => { current = false; };
+  }, [devices]);
+
+  if (!request) return null;
+
+  const answer = (leave: boolean) => run(async () => {
+    await window.clubhouse.annex.answerLeaveRequest(request.id, leave);
+    // A newer request may have replaced the one answered: show whatever is waiting now.
+    setRequest(await window.clubhouse.annex.getLeaveRequest());
+  }, () => "That didn't finish. Try again.");
+
+  return (
+    <div className="mt-[22px]">
+      <NoticeCard
+        tone="warning"
+        title="Leave this Annex Network?"
+        testId="annex-leave-request"
+        actions={(
+          <>
+            <Button onClick={() => { void answer(false); }} disabled={answering} kind="ghost">Keep</Button>
+            <Button onClick={() => { void answer(true); }} disabled={answering} kind="danger">Leave network</Button>
+          </>
+        )}
+      >
+        <p>{request.from} says this computer was removed from the network. Leaving ends its pairing with every device in the network.</p>
+        <p>If you keep it, nothing changes here. Computers that already removed this one stay disconnected until you pair with them again.</p>
+        {error && <p className={settingsError} role="alert">{error}</p>}
+      </NoticeCard>
+    </div>
+  );
+}

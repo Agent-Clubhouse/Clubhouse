@@ -6,6 +6,7 @@ import { Button } from '../../components/Button';
 import { certificateCode } from '../../../shared/annex-certificate-code';
 import { AnnexDeviceList } from './AnnexDeviceList';
 import { AnnexIdentitySection } from './AnnexIdentitySection';
+import { AnnexLeaveRequestNotice } from './AnnexLeaveRequestNotice';
 import { AnnexPairingQr } from './AnnexPairingQr';
 import { PairingWizard, type RepairTarget } from './PairingWizard';
 import { SettingsPage, SettingsSection, SettingsField, SettingsToggleField, settingsInput, settingsError } from './SettingsLayout';
@@ -124,6 +125,7 @@ export function AnnexNetworkSettingsView() {
       title="Annex Network"
       description="Your computers and phone, joined into one network. Every device in it can control every other."
     >
+      <AnnexLeaveRequestNotice devices={devices} />
       <div className="mt-[22px]">
         <SettingsField
           label="Annex Network on this computer"

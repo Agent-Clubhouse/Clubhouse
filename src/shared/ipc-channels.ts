@@ -555,6 +555,8 @@ export const IPC = {
     DEVICES_CHANGED: 'annex:devices-changed',
     LIST_NETWORK_MEMBERS: 'annex:list-network-members',
     RENAME_DEVICE: 'annex:rename-device',
+    GET_LEAVE_REQUEST: 'annex:get-leave-request',
+    ANSWER_LEAVE_REQUEST: 'annex:answer-leave-request',
     LOCK_STATE_CHANGED: 'annex:lock-state-changed',
     NOTIFY_PAUSE: 'annex:notify-pause',
     DISCONNECT_CONTROLLER: 'annex:disconnect-controller',

@@ -188,6 +188,8 @@ function pairDesktops(client: Name, server: Name) {
 
 const selfOf = (n: Name) => as(n, () => worlds[n].mod!.ownPairing());
 const removeOn = (who: Name, gone: Name) => as(who, () => { worlds[who].mod!.noteLocalRemoval(FPS[gone]); worlds[who].peers.delete(FPS[gone]); });
+/** The person at `who` agrees to leave, after another member said it was removed. */
+const agreeToLeave = (who: Name) => as(who, () => worlds[who].mod!.answerLeaveRequest(worlds[who].mod!.leaveRequest()!.id, true));
 const offline = (n: Name) => { for (const o of NAMES) if (o !== n) down.add(linkKey(n, o)); };
 
 it('converges on the new self epoch when a phone rejoins a desktop whose old pairing was removed', () => {
@@ -224,7 +226,7 @@ it('converges on the new self epoch when a phone rejoins a desktop whose old pai
 });
 
 describe('four desktops (#3107)', () => {
-  it('a new desktop pairing with a member doesn\'t move that member\'s pairing, so a removal from a member that missed it still takes everywhere', () => {
+  it('a new desktop pairing with a member doesn\'t move that member\'s pairing, so a removal from a member that missed it still takes where that member was paired', () => {
     network(['P', 'A', 'C']);
     offline('C');
     pairDesktops('X', 'P');
@@ -234,7 +236,9 @@ describe('four desktops (#3107)', () => {
     removeOn('C', 'P');
     down.clear();
     open('C', 'A'); open('C', 'X');
-    for (const n of ['C', 'A', 'X'] as Name[]) expect(has(n, 'P')).toBe(false);
+    for (const n of ['C', 'A'] as Name[]) expect(has(n, 'P')).toBe(false);
+    // X never paired with A or C itself, so P stays there until it's removed there.
+    expect(has('X', 'P')).toBe(true);
   });
 
   it('an existing member pairing as the client with a new desktop keeps its pairing (it says which it has)', () => {
@@ -247,7 +251,9 @@ describe('four desktops (#3107)', () => {
     removeOn('C', 'P');
     down.clear();
     open('C', 'A'); open('C', 'X');
-    for (const n of ['C', 'A', 'X'] as Name[]) expect(has(n, 'P')).toBe(false);
+    for (const n of ['C', 'A'] as Name[]) expect(has(n, 'P')).toBe(false);
+    // X never paired with A or C itself, so P stays there until it's removed there.
+    expect(has('X', 'P')).toBe(true);
   });
 
   it('a new desktop pairing as the client gets one pairing, the one the member made, and a removal of it takes everywhere', () => {
@@ -289,7 +295,10 @@ describe('four desktops (#3107)', () => {
     network(['P', 'A', 'C']);
     removeOn('A', 'P');
     flush();
-    // P heard it and left; its pairing ended with it.
+    // P heard it, and stays until the person there agrees; its pairing then ends.
+    expect(worlds.P.ended).toEqual([]);
+    expect(selfOf('P')?.id).toBe(PAIRING.P);
+    expect(agreeToLeave('P')).toBe(true);
     expect(selfOf('P')).toBeUndefined();
     expect(has('C', 'P')).toBe(false);
     pairDesktops('C', 'P');
@@ -336,10 +345,12 @@ describe('four desktops (#3107)', () => {
     removeOn('C', 'P');
     down.clear();
     open('C', 'A'); open('C', 'X');
-    for (const n of ['C', 'A', 'X'] as Name[]) expect(has(n, 'P')).toBe(false);
+    for (const n of ['C', 'A'] as Name[]) expect(has(n, 'P')).toBe(false);
+    // X never paired with A or C itself, so P stays there until it's removed there.
+    expect(has('X', 'P')).toBe(true);
   });
 
-  it('a member phone pairing with a new desktop offers its kept pairing, so a removal of it made elsewhere still takes', () => {
+  it('a member phone pairing with a new desktop offers its kept pairing, so a removal of it made elsewhere still takes where that computer was paired', () => {
     network(['P', 'A', 'C']);
     // The phone is a member on P, A and C with one pairing; it keeps that pairing from its first answer.
     const PHONE_FP = fp('0f');
@@ -360,15 +371,20 @@ describe('four desktops (#3107)', () => {
     as('C', () => { worlds.C.mod!.noteLocalRemoval(PHONE_FP); worlds.C.peers.delete(PHONE_FP); });
     down.clear();
     open('C', 'A'); open('C', 'X'); open('C', 'P');
-    for (const n of ['P', 'A', 'C', 'X'] as Name[]) expect(as(n, () => worlds[n].peers.has(PHONE_FP))).toBe(false);
+    for (const n of ['P', 'A', 'C'] as Name[]) expect(as(n, () => worlds[n].peers.has(PHONE_FP))).toBe(false);
+    // X learned of C through the phone, so the phone stays there until it's removed there.
+    expect(as('X', () => worlds.X.peers.has(PHONE_FP))).toBe(true);
   });
 
-  it('a machine that learns of its removal inside a view takes nothing else from it', () => {
+  it('a machine that learns of its removal inside a view stays until the person there agrees', () => {
     network(['P', 'A', 'C']);
     offline('P');
     removeOn('A', 'P');
     // A's view, with the removal of P, reaches P.
     as('P', () => worlds.P.listener!(FPS.A, { v: 1, type: 'members', ...as('A', () => worlds.A.provider!()) }));
+    expect(worlds.P.ended).toEqual([]);
+    expect(has('P', 'A') && has('P', 'C')).toBe(true);
+    expect(agreeToLeave('P')).toBe(true);
     expect(worlds.P.ended.sort()).toEqual(['A', 'C']);
     expect(has('P', 'A')).toBe(false);
     expect(has('P', 'C')).toBe(false);
@@ -379,6 +395,9 @@ describe('four desktops (#3107)', () => {
     network(['A', 'C', 'X']);
     down.add(linkKey('A', 'C'));
     removeOn('A', 'X');
+    flush();
+    expect(worlds.X.ended).toEqual([]);
+    expect(agreeToLeave('X')).toBe(true);
     flush();
     expect(worlds.X.ended.sort()).toEqual(['A', 'C']);
     expect(worlds.C.ended).toEqual([]);
