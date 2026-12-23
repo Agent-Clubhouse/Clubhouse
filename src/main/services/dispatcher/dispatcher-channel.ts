@@ -154,7 +154,7 @@ export function registerActiveVoiceCallSink(sink: ActiveVoiceCallSink): (unspoke
     if (unregistered) return;
     unregistered = true;
     if (activeVoiceSink === entry) activeVoiceSink = null;
-    const toFlush = (unspokenDeliveryIds ?? []).flatMap((id) => entry.pending.get(id) ?? []);
+    const toFlush = (unspokenDeliveryIds ?? []).map((id) => entry.pending.get(id)).filter((msg) => msg !== undefined);
     entry.pending.clear();
     for (const msg of toFlush) {
       void deliverUpdateToChat(msg).catch((err: unknown) => {
