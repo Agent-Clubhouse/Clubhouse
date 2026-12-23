@@ -382,7 +382,7 @@ export function ManagedBuilder({ target, tab }: { target: BuilderTarget; tab: Bu
           onDiscard={target.kind === 'agent' ? discardPluginDraft : undefined}
         />
       )}
-      {tab === 'preview' && agent && <PreviewPane agent={agent} setup={target.kind === 'draft' ? setup : undefined} />}
+      {tab === 'preview' && agent && <PreviewPane agent={agent} />}
       {tab === 'preview' && !agent && target.kind === 'draft' && target.preview && (
         <PreviewPane draft={{ projectPath: target.preview.projectPath, name: agentName ?? '', setup, settings: target.preview.settings }} />
       )}
@@ -409,11 +409,11 @@ export interface PreviewDraft {
  * Clubhouse would give it. While a running agent waits on changes, "Running
  * now" shows what its session started with.
  */
-export function PreviewPane({ agent, setup, draft }: { agent?: BuilderAgent; setup?: SetupDraft; draft?: PreviewDraft }) {
+export function PreviewPane({ agent, draft }: { agent?: BuilderAgent; draft?: PreviewDraft }) {
   const [preview, setPreview] = useState<ManagedPreview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showWildcards, setShowWildcards] = useState(false);
-  const key = JSON.stringify(draft ?? setup ?? null);
+  const key = JSON.stringify(draft ?? null);
   useEffect(() => {
     let cancelled = false;
     const load = () => {
@@ -428,7 +428,7 @@ export function PreviewPane({ agent, setup, draft }: { agent?: BuilderAgent; set
             },
             settings: draft.settings,
           })
-        : agent ? managed().preview(agent.projectPath, agent.agentId, setup) : null;
+        : agent ? managed().preview(agent.projectPath, agent.agentId) : null;
       if (!request) return;
       void unwrap(request)
         .then((p) => { if (!cancelled) { setPreview(p); setError(null); } })
@@ -459,7 +459,7 @@ export function PreviewPane({ agent, setup, draft }: { agent?: BuilderAgent; set
         <div className="@container">
           <div className={`grid grid-cols-1 ${running ? '@min-[800px]:grid-cols-2' : ''} border border-surface-0 rounded-md overflow-hidden`}>
             <div className="min-w-0">
-              {running && <div className="px-3 pt-2 text-xs font-medium text-ctp-subtext1"><span>Next start</span> · {draft || setup ? 'draft setup' : 'saved setup'}</div>}
+              {running && <div className="px-3 pt-2 text-xs font-medium text-ctp-subtext1"><span>Next start</span> · {draft ? 'draft setup' : 'saved setup'}</div>}
               <BlockInstructionsPreview blocks={preview.blocks} text={text} raw={showWildcards && text !== preview.instructions} />
             </div>
             {running && (

@@ -32,7 +32,7 @@ import { resetVoiceCallStoreForTests, useVoiceCallStore } from '../voice/voiceCa
 import { FAKE_ANSWER, FakePeer, FakeStream } from '../voice/__tests__/voice-fakes';
 import {
   REMOTE_VOICE_AVAILABILITY_TTL_MS,
-  _resetRemoteVoiceAvailabilityCacheForTests,
+  invalidateRemoteVoiceAvailability,
   probeRemoteVoiceAvailability,
 } from './remote-voice-availability';
 import { RemoteVoiceCallButton } from './RemoteVoiceCallButton';
@@ -105,7 +105,7 @@ const remoteStart = vi.fn(async (_m: string, _o: VoiceMediaOffer, _r?: string): 
 const remoteStop = vi.fn(async () => undefined);
 
 beforeEach(() => {
-  _resetRemoteVoiceAvailabilityCacheForTests();
+  invalidateRemoteVoiceAvailability();
   resetVoiceCallStoreForTests();
   resetRemoteVoiceCallStoreForTests();
   vi.mocked(rendererLog).mockClear();
@@ -287,7 +287,7 @@ describe('RemoteVoiceCallButton (#5255)', () => {
     // Direct TTL expiry check.
     let now = 10_000;
     const read = vi.fn(async () => AVAILABLE);
-    _resetRemoteVoiceAvailabilityCacheForTests();
+    invalidateRemoteVoiceAvailability();
     await probeRemoteVoiceAvailability(MACHINE, read, { now: () => now });
     now += REMOTE_VOICE_AVAILABILITY_TTL_MS - 1;
     await probeRemoteVoiceAvailability(MACHINE, read, { now: () => now });

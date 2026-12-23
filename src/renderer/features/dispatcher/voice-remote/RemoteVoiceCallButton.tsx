@@ -8,7 +8,6 @@
  * same app-level remoteVoiceCall flow used by RemoteVoiceCallControls.
  */
 import type { Agent } from '../../../../shared/types';
-import type { RemoteVoiceAvailabilityResult } from '../../../../shared/voice-remote';
 import { parseNamespacedId } from '../../../stores/remoteProjectStore';
 import { openDispatcher } from '../dispatcherNav';
 import { localCallOn, useVoiceCallStore } from '../voice/voiceCallStore';
@@ -24,16 +23,10 @@ function PhoneIcon() {
   );
 }
 
-export interface RemoteVoiceCallButtonProps {
-  agent: Agent;
-  /** Tests only: override the catalog availability probe. */
-  readAvailability?: (machine: string) => Promise<RemoteVoiceAvailabilityResult>;
-}
-
-export function RemoteVoiceCallButton({ agent, readAvailability }: RemoteVoiceCallButtonProps) {
+export function RemoteVoiceCallButton({ agent }: { agent: Agent }) {
   const hosted = useRemoteVoiceCallStore((s) => s.hosted);
   const satelliteId = parseNamespacedId(agent.id)?.satelliteId ?? parseNamespacedId(agent.projectId)?.satelliteId ?? null;
-  const { available, machine, computer } = useRemoteVoiceAvailability(hosted ? satelliteId : null, readAvailability);
+  const { available, machine, computer } = useRemoteVoiceAvailability(hosted ? satelliteId : null);
   const activeMachine = useRemoteVoiceCallStore((s) => s.machine);
   const activePhase = useRemoteVoiceCallStore((s) => s.call.phase);
   const localLive = useVoiceCallStore(localCallOn);

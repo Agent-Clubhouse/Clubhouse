@@ -56,13 +56,12 @@ export function ProjectScopeLine({ ctx }: { ctx: GroupProjectContextValue }) {
  * A 28px icon button with a tooltip and an accessible name. A toggle passes
  * `pressed` and keeps one fixed `label`; the pressed state says whether it's on.
  */
-export function IconButton({ label, tooltip, onClick, pressed, testId, children }: {
+export function IconButton({ label, tooltip, onClick, pressed, children }: {
   label: string;
   /** Tooltip text when it should say more than the label. */
   tooltip?: string;
   onClick: (e: React.MouseEvent) => void;
   pressed?: boolean;
-  testId?: string;
   children: React.ReactNode;
 }) {
   return (
@@ -73,7 +72,6 @@ export function IconButton({ label, tooltip, onClick, pressed, testId, children 
         aria-label={label}
         aria-pressed={pressed}
         onClick={onClick}
-        data-testid={testId}
         className={pressed ? 'bg-surface-0 text-ctp-text' : ''}
       />
     </Tooltip>

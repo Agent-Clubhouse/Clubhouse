@@ -17,8 +17,8 @@ export function pos(x: number, y: number, w?: number, extra?: CSSProperties): CS
   return { left: x, top: y, ...(w !== undefined && { width: w }), ...extra };
 }
 
-export function Av({ ch, color }: { ch: string; color?: string }) {
-  return <span className="av" style={{ background: color ?? AVATAR[ch] ?? 'var(--wt-s2)' }}>{ch}</span>;
+export function Av({ ch }: { ch: string }) {
+  return <span className="av" style={{ background: AVATAR[ch] ?? 'var(--wt-s2)' }}>{ch}</span>;
 }
 
 /** The SVG layer the connections and moving dots are drawn on. */
@@ -43,21 +43,21 @@ export function Part({ n, x, y, w, kind, name, sub, cls = '' }: { n: string; x: 
 }
 
 /** An agent row with a status on the right. */
-export function AgentNode({ n, x, y, w, ch, name, status, color, cls = '' }: { n: string; x: number; y: number; w: number; ch: string; name: string; status?: string; color?: string; cls?: string }) {
+export function AgentNode({ n, x, y, w, ch, name, status }: { n: string; x: number; y: number; w: number; ch: string; name: string; status: string }) {
   return (
-    <div className={`an rv ${cls} n-${n}`} style={pos(x, y, w)}>
-      <Av ch={ch} color={color} />
+    <div className={`an rv n-${n}`} style={pos(x, y, w)}>
+      <Av ch={ch} />
       <span>{name}</span>
-      {status !== undefined && <span className="st">{status}</span>}
+      <span className="st">{status}</span>
     </div>
   );
 }
 
 /** An agent with its name over its status. */
-export function AgentStack({ n, x, y, w, ch, name, status, color, cls = '' }: { n: string; x: number; y: number; w: number; ch: string; name: string; status: string; color?: string; cls?: string }) {
+export function AgentStack({ n, x, y, w, ch, name, status }: { n: string; x: number; y: number; w: number; ch: string; name: string; status: string }) {
   return (
-    <div className={`an rv ${cls} n-${n}`} style={pos(x, y, w)}>
-      <Av ch={ch} color={color} />
+    <div className={`an rv n-${n}`} style={pos(x, y, w)}>
+      <Av ch={ch} />
       <span className="an2"><span>{name}</span><span className="st">{status}</span></span>
     </div>
   );
