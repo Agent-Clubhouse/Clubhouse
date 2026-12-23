@@ -96,7 +96,7 @@ const SESSION_CONFIG_REFUSAL_INSTRUCTIONS: Readonly<Record<string, string>> = {
   session_config_unsupported_mode: 'Replace this session config path with a regular file or remove it before retrying.',
   session_config_unsupported_type: 'Replace this session config path with a regular file or remove it before retrying.',
   session_config_outside_worktree: 'Move or replace the session config file so it resides inside the worktree.',
-  session_config_conflicted: 'Resolve the merge conflict in the session config file before retrying.',
+  session_config_conflicted: 'Resolve its merge conflict: keep one side with `git checkout --ours -- <file>` (or `--theirs`) in the worktree’s top folder, or delete the file, then stage it.',
   session_config_renamed: 'Remove generated Clubhouse entries from the renamed config file before saving.',
   session_config_in_unpushed_commit: 'Amend or drop the unpushed commit containing generated Clubhouse session config before pushing.',
   session_config_skip_worktree_edit: 'It has edits git leaves out because the file is marked skip-worktree. To save them, run `git update-index --no-skip-worktree -- <file>` in the worktree’s top folder, or copy them somewhere else and undo them, then retry.',
