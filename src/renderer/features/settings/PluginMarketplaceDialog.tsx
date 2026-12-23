@@ -170,6 +170,30 @@ function PluginCard({ plugin, featured, installed, installing, onInstall, betaPl
   );
 }
 
+/** Installs of a plugin's latest release: which are running, and why the last one of each failed. */
+function useInstalls(onInstalled: () => unknown) {
+  const [installs, setInstalls] = useState<Record<string, { busy?: boolean; error?: string }>>({});
+  const install = async (plugin: MarketplacePluginWithSource) => {
+    const release = plugin.releases[plugin.latest];
+    if (!release) return;
+    const show = (state: { busy?: boolean; error?: string }) => setInstalls((prev) => ({ ...prev, [plugin.id]: state }));
+    show({ busy: true });
+    try {
+      const result = await window.clubhouse.marketplace.installPlugin({
+        pluginId: plugin.id,
+        version: plugin.latest,
+        assetUrl: release.asset,
+        sha256: release.sha256,
+      });
+      if (result.success) await onInstalled();
+      show(result.success ? {} : { error: result.error || 'Install failed' });
+    } catch (err: unknown) {
+      show({ error: err instanceof Error ? err.message : 'Install failed' });
+    }
+  };
+  return { installs, install };
+}
+
 export function PluginMarketplaceDialog({ onClose }: { onClose: () => void }) {
   const [host, setHost] = useState('');
   const satellites = useAnnexClientStore(s => s.satellites);
@@ -189,25 +213,22 @@ function LocalPluginMarketplaceDialog({ onClose, hostSelector }: { onClose: () =
   const [customErrors, setCustomErrors] = useState<Record<string, string>>({});
   const [search, setSearch] = useState('');
   const [activeTab, setActiveTab] = useState<FilterTab>('all');
-  const [installingIds, setInstallingIds] = useState<Set<string>>(new Set());
-  const [installErrors, setInstallErrors] = useState<Record<string, string>>({});
   const [registryVersionWarning, setRegistryVersionWarning] = useState(false);
   const [betaPlugins, setBetaPlugins] = useState<Map<string, MarketplacePluginWithSource>>(new Map());
-  const [installingBetaIds, setInstallingBetaIds] = useState<Set<string>>(new Set());
-  const [betaInstallErrors, setBetaInstallErrors] = useState<Record<string, string>>({});
   const [showRestartPrompt, setShowRestartPrompt] = useState(false);
 
   const plugins = usePluginStore((s) => s.plugins);
-  const installedPluginIds = useMemo(() => Object.keys(plugins), [plugins]);
   const activeProjectId = useProjectStore((s) => s.activeProjectId);
   const projects = useProjectStore((s) => s.projects);
-  const refreshOpts = useMemo(() => {
-    const proj = activeProjectId ? projects.find((p) => p.id === activeProjectId) : undefined;
-    return {
-      activeProjectId: activeProjectId ?? undefined,
-      activeProjectPath: proj?.path,
-    };
-  }, [activeProjectId, projects]);
+
+  // Full re-discovery + activation so plugin list updates immediately.
+  // Pass active project context so project-scope plugins activate
+  // for the current project (Mission 69).
+  const latest = useInstalls(() => refreshCommunityPlugins({
+    activeProjectId: activeProjectId ?? undefined,
+    activeProjectPath: projects.find((p) => p.id === activeProjectId)?.path,
+  }));
+  const beta = useInstalls(() => setShowRestartPrompt(true));
 
   useEffect(() => {
     let cancelled = false;
@@ -237,21 +258,14 @@ function LocalPluginMarketplaceDialog({ onClose, hostSelector }: { onClose: () =
             if (entry.error) {
               errors[entry.marketplace.id] = entry.error;
             } else {
-              for (const plugin of entry.registry.plugins) {
+              for (const listed of entry.registry.plugins) {
+                const plugin = { ...listed, marketplaceId: entry.marketplace.id, marketplaceName: entry.marketplace.name };
                 if (officialIds.has(plugin.id)) {
                   // Beta version of an official plugin — annotate the existing card
-                  betaMap.set(plugin.id, {
-                    ...plugin,
-                    marketplaceId: entry.marketplace.id,
-                    marketplaceName: entry.marketplace.name,
-                  });
+                  betaMap.set(plugin.id, plugin);
                 } else {
                   officialIds.add(plugin.id);
-                  allCustomPlugins.push({
-                    ...plugin,
-                    marketplaceId: entry.marketplace.id,
-                    marketplaceName: entry.marketplace.name,
-                  });
+                  allCustomPlugins.push(plugin);
                 }
               }
             }
@@ -275,24 +289,11 @@ function LocalPluginMarketplaceDialog({ onClose, hostSelector }: { onClose: () =
     return () => { cancelled = true; };
   }, []);
 
-  const featuredMap = useMemo(() => {
-    const map = new Map<string, MarketplaceFeaturedEntry>();
-    if (data?.featured) {
-      for (const f of data.featured.featured) {
-        map.set(f.id, f);
-      }
-    }
-    return map;
-  }, [data]);
+  const featuredMap = useMemo(() => new Map<string, MarketplaceFeaturedEntry>(data?.featured?.featured.map((f) => [f.id, f])), [data]);
 
   // Merge official and custom plugins into a unified list
-  const allPlugins: MarketplacePluginWithSource[] = useMemo(() => {
-    if (!data) return [];
-    const official: MarketplacePluginWithSource[] = data.registry.plugins.map((p): MarketplacePluginWithSource => ({
-      ...p,
-    }));
-    return [...official, ...customPlugins];
-  }, [data, customPlugins]);
+  const allPlugins: MarketplacePluginWithSource[] = useMemo(
+    () => (data ? [...data.registry.plugins, ...customPlugins] : []), [data, customPlugins]);
 
   const filteredPlugins = useMemo(() => {
     let plugins = allPlugins;
@@ -319,59 +320,6 @@ function LocalPluginMarketplaceDialog({ onClose, hostSelector }: { onClose: () =
 
     return plugins;
   }, [allPlugins, activeTab, search, featuredMap]);
-
-  /** Installs a plugin's latest release, with its busy mark and error kept in the tab's own state. */
-  const installLatest = async (
-    plugin: MarketplacePluginWithSource,
-    setBusyIds: typeof setInstallingIds,
-    setErrors: typeof setInstallErrors,
-    onInstalled: () => unknown,
-  ) => {
-    const release = plugin.releases[plugin.latest];
-    if (!release) return;
-
-    setBusyIds((prev) => new Set(prev).add(plugin.id));
-    setErrors((prev) => {
-      const next = { ...prev };
-      delete next[plugin.id];
-      return next;
-    });
-
-    try {
-      const result = await window.clubhouse.marketplace.installPlugin({
-        pluginId: plugin.id,
-        version: plugin.latest,
-        assetUrl: release.asset,
-        sha256: release.sha256,
-      });
-
-      if (!result.success) {
-        setErrors((prev) => ({ ...prev, [plugin.id]: result.error || 'Install failed' }));
-      } else {
-        await onInstalled();
-      }
-    } catch (err: unknown) {
-      setErrors((prev) => ({
-        ...prev,
-        [plugin.id]: err instanceof Error ? err.message : 'Install failed',
-      }));
-    } finally {
-      setBusyIds((prev) => {
-        const next = new Set(prev);
-        next.delete(plugin.id);
-        return next;
-      });
-    }
-  };
-
-  // Full re-discovery + activation so plugin list updates immediately.
-  // Pass active project context so project-scope plugins activate
-  // for the current project (Mission 69).
-  const handleInstall = (plugin: MarketplacePluginWithSource) =>
-    installLatest(plugin, setInstallingIds, setInstallErrors, () => refreshCommunityPlugins(refreshOpts));
-
-  const handleInstallBeta = (plugin: MarketplacePluginWithSource) =>
-    installLatest(plugin, setInstallingBetaIds, setBetaInstallErrors, () => setShowRestartPrompt(true));
 
   const tabs: { key: FilterTab; label: string }[] = [
     { key: 'all', label: 'All' },
@@ -491,22 +439,19 @@ function LocalPluginMarketplaceDialog({ onClose, hostSelector }: { onClose: () =
                   <PluginCard
                     plugin={plugin}
                     featured={featuredMap.get(plugin.id)}
-                    installed={installedPluginIds.includes(plugin.id)}
-                    installing={installingIds.has(plugin.id)}
-                    onInstall={() => handleInstall(plugin)}
+                    installed={!!plugins[plugin.id]}
+                    installing={!!latest.installs[plugin.id]?.busy}
+                    onInstall={() => void latest.install(plugin)}
                     betaPlugin={betaPlugins.get(plugin.id)}
-                    installingBeta={installingBetaIds.has(plugin.id)}
+                    installingBeta={!!beta.installs[plugin.id]?.busy}
                     onInstallBeta={() => {
-                      const beta = betaPlugins.get(plugin.id);
-                      if (beta) handleInstallBeta(beta);
+                      const preview = betaPlugins.get(plugin.id);
+                      if (preview) void beta.install(preview);
                     }}
                   />
-                  {installErrors[plugin.id] && (
-                    <p className="text-xs text-ctp-error -mt-1 mb-2">{installErrors[plugin.id]}</p>
-                  )}
-                  {betaInstallErrors[plugin.id] && (
-                    <p className="text-xs text-ctp-error -mt-1 mb-2">{betaInstallErrors[plugin.id]}</p>
-                  )}
+                  {[latest, beta].map(({ installs }, i) => installs[plugin.id]?.error && (
+                    <p key={i} className="text-xs text-ctp-error -mt-1 mb-2">{installs[plugin.id].error}</p>
+                  ))}
                 </div>
               ))}
             </div>
