@@ -13,6 +13,7 @@ import {
 } from './canvas-minimap';
 import type { PluginCanvasView } from './canvas-types';
 import { CANVAS_Z } from './canvas-chrome';
+import { AnchorIcon } from './canvas-buttons';
 
 // ── Types ────────────────────────────────────────────────────────────
 
@@ -35,16 +36,6 @@ function AgentIcon() {
     <svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
       <rect x="3" y="11" width="18" height="10" rx="2" />
       <circle cx="12" cy="5" r="4" />
-    </svg>
-  );
-}
-
-function AnchorIcon() {
-  return (
-    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-      <circle cx="12" cy="5" r="3" />
-      <line x1="12" y1="8" x2="12" y2="22" />
-      <path d="M5 12H2a10 10 0 0 0 20 0h-3" />
     </svg>
   );
 }
@@ -98,7 +89,7 @@ function PluginIcon() {
 }
 
 function viewIcon(view: CanvasView): React.ReactNode {
-  if (view.type === 'anchor') return <AnchorIcon />;
+  if (view.type === 'anchor') return <AnchorIcon size={10} strokeWidth={2.5} />;
   if (view.type === 'agent') return <AgentIcon />;
   if (view.type === 'plugin') {
     const pv = view as PluginCanvasView;
@@ -304,7 +295,7 @@ export function CanvasMinimap({
               }}
               data-testid={`minimap-view-${view.id}`}
             >
-              <AnchorIcon />
+              <AnchorIcon size={10} strokeWidth={2.5} />
             </div>
           );
         }

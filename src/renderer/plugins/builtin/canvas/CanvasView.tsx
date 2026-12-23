@@ -17,7 +17,7 @@ import { StatusDot } from '../../../features/agents/agent-status';
 import { sanitizeSvg } from '../../../utils/sanitize-svg';
 import { AGENT_ICON } from './canvas-icons';
 import { cardDot } from './canvas-card-status';
-import { Tooltip } from '../../../components/Tooltip';
+import { AnchorIcon, CanvasIconButton, CenterIcon, CloseIcon, WireIcon } from './canvas-buttons';
 import { containScrollableWheel, stopPlainWheelPropagation } from '../../../hooks/useWheelContainment';
 
 // ── Helpers ─────────────────────────────────────────────────────────
@@ -558,21 +558,7 @@ export const CanvasViewComponent = memo(function CanvasViewComponent({
           onMouseDown={handleDragStart}
           data-testid="canvas-view-titlebar"
         >
-          <svg
-            width="20"
-            height="20"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            className="text-ctp-accent"
-          >
-            <circle cx="12" cy="5" r="3" />
-            <line x1="12" y1="8" x2="12" y2="22" />
-            <path d="M5 12H2a10 10 0 0 0 20 0h-3" />
-          </svg>
+          <AnchorIcon size={20} className="text-ctp-accent" />
         </div>
 
         {/* Expanded content — hidden when collapsed */}
@@ -595,41 +581,31 @@ export const CanvasViewComponent = memo(function CanvasViewComponent({
             </div>
 
             <div className="flex items-center gap-0.5 flex-shrink-0 pr-2">
-              <Tooltip content={anchorView.autoCollapse ? 'Stay expanded' : 'Auto-collapse when not hovered'}>
-                <button
-                  className={`w-6 h-6 flex items-center justify-center rounded-md transition-colors ${
-                    anchorView.autoCollapse
-                      ? 'text-ctp-text bg-surface-0'
-                      : 'text-ctp-overlay1 hover:bg-surface-0 hover:text-ctp-text'
-                  }`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onUpdate({ autoCollapse: !anchorView.autoCollapse } as Partial<AnchorCanvasViewType>);
-                  }}
-                  onMouseDown={(e) => e.stopPropagation()}
-                  aria-label={anchorView.autoCollapse ? 'Stay expanded' : 'Auto-collapse when not hovered'}
-                  data-testid="canvas-anchor-collapse-toggle"
-                >
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-                    <polyline points="4 7 9 12 4 17" />
-                    <polyline points="20 7 15 12 20 17" />
-                  </svg>
-                </button>
-              </Tooltip>
-              <Tooltip content="Remove anchor">
-                <button
-                  className="w-6 h-6 flex items-center justify-center rounded-md text-ctp-overlay1 hover:bg-surface-0 hover:text-ctp-text transition-colors"
-                  onClick={(e) => { e.stopPropagation(); onClose(); }}
-                  onMouseDown={(e) => e.stopPropagation()}
-                  aria-label="Remove anchor"
-                  data-testid="canvas-view-close"
-                >
-                  <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">
-                    <line x1="18" y1="6" x2="6" y2="18" />
-                    <line x1="6" y1="6" x2="18" y2="18" />
-                  </svg>
-                </button>
-              </Tooltip>
+              <CanvasIconButton
+                tooltip={anchorView.autoCollapse ? 'Stay expanded' : 'Auto-collapse when not hovered'}
+                active={anchorView.autoCollapse}
+                size="w-6 h-6"
+                testId="canvas-anchor-collapse-toggle"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onUpdate({ autoCollapse: !anchorView.autoCollapse } as Partial<AnchorCanvasViewType>);
+                }}
+                onMouseDown={(e) => e.stopPropagation()}
+              >
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                  <polyline points="4 7 9 12 4 17" />
+                  <polyline points="20 7 15 12 20 17" />
+                </svg>
+              </CanvasIconButton>
+              <CanvasIconButton
+                tooltip="Remove anchor"
+                size="w-6 h-6"
+                testId="canvas-view-close"
+                onClick={(e) => { e.stopPropagation(); onClose(); }}
+                onMouseDown={(e) => e.stopPropagation()}
+              >
+                <CloseIcon />
+              </CanvasIconButton>
             </div>
           </>
         )}
@@ -729,24 +705,19 @@ export const CanvasViewComponent = memo(function CanvasViewComponent({
           {/* MCP Link button (agent views with assigned agent, when MCP enabled) */}
           {view.type === 'agent' && (view as AgentCanvasViewType).agentId && (
             <div className="relative">
-              <Tooltip content="Connect to widget">
-                <button
-                  className={`w-6 h-6 flex items-center justify-center rounded-md transition-colors ${
-                    linkDropdownOpen
-                      ? 'text-ctp-text bg-surface-0'
-                      : 'text-ctp-overlay1 hover:bg-surface-0 hover:text-ctp-text'
-                  }`}
-                  onClick={(e) => { e.stopPropagation(); setLinkDropdownOpen(!linkDropdownOpen); }}
-                  onMouseDown={(e) => e.stopPropagation()}
-                  aria-label="Connect to widget"
-                  data-testid="canvas-view-link"
-                >
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-                    <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
-                    <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
-                  </svg>
-                </button>
-              </Tooltip>
+              <CanvasIconButton
+                tooltip="Connect to widget"
+                active={linkDropdownOpen}
+                size="w-6 h-6"
+                testId="canvas-view-link"
+                onClick={(e) => { e.stopPropagation(); setLinkDropdownOpen(!linkDropdownOpen); }}
+                onMouseDown={(e) => e.stopPropagation()}
+              >
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                  <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+                  <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+                </svg>
+              </CanvasIconButton>
               {linkDropdownOpen && allViews && (
                 <LinkDropdown
                   agentView={view as AgentCanvasViewType}
@@ -758,83 +729,62 @@ export const CanvasViewComponent = memo(function CanvasViewComponent({
           )}
           {/* MCP Wire drag button (agent views with assigned agent, when MCP enabled) */}
           {view.type === 'agent' && (view as AgentCanvasViewType).agentId && onStartWireDrag && (
-            <Tooltip content="Drag to connect">
-              <button
-                className="w-6 h-6 flex items-center justify-center rounded-md text-ctp-overlay1 hover:bg-surface-0 hover:text-ctp-text transition-colors"
-                onMouseDown={(e) => {
-                  e.stopPropagation();
-                  e.preventDefault();
-                  onStartWireDrag(view as AgentCanvasViewType);
-                }}
-                aria-label="Drag to connect"
-                data-testid="canvas-view-wire"
-              >
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-                  <circle cx="5" cy="12" r="3" />
-                  <circle cx="19" cy="12" r="3" />
-                  <line x1="8" y1="12" x2="16" y2="12" />
-                </svg>
-              </button>
-            </Tooltip>
+            <CanvasIconButton
+              tooltip="Drag to connect"
+              size="w-6 h-6"
+              testId="canvas-view-wire"
+              onMouseDown={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                onStartWireDrag(view as AgentCanvasViewType);
+              }}
+            >
+              <WireIcon size={12} />
+            </CanvasIconButton>
           )}
           {isAgentRunning && (
-            <Tooltip content="Sleep agent">
-              <button
-                className="w-6 h-6 flex items-center justify-center rounded-md text-ctp-overlay1 hover:bg-surface-0 hover:text-ctp-text transition-colors"
-                onClick={(e) => { e.stopPropagation(); handleSleep(); }}
-                aria-label="Sleep agent"
-                data-testid="canvas-view-sleep"
-              >
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-                  <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
-                </svg>
-              </button>
-            </Tooltip>
-          )}
-          <Tooltip content="Center on this view">
-            <button
-              className="w-6 h-6 flex items-center justify-center rounded-md text-ctp-overlay1 hover:bg-surface-0 hover:text-ctp-text transition-colors"
-              onClick={(e) => { e.stopPropagation(); onCenterView(); }}
-              aria-label="Center on this view"
-              data-testid="canvas-view-center"
+            <CanvasIconButton
+              tooltip="Sleep agent"
+              size="w-6 h-6"
+              testId="canvas-view-sleep"
+              onClick={(e) => { e.stopPropagation(); handleSleep(); }}
             >
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-                <circle cx="12" cy="12" r="3" />
-                <line x1="12" y1="2" x2="12" y2="6" />
-                <line x1="12" y1="18" x2="12" y2="22" />
-                <line x1="2" y1="12" x2="6" y2="12" />
-                <line x1="18" y1="12" x2="22" y2="12" />
+                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
               </svg>
-            </button>
-          </Tooltip>
-          <Tooltip content={isZoomed ? 'Restore view' : 'Zoom view'}>
-            <button
-              className={`w-6 h-6 flex items-center justify-center rounded-md transition-colors ${
-                isZoomed
-                  ? 'text-ctp-text bg-surface-0'
-                  : 'text-ctp-overlay1 hover:bg-surface-0 hover:text-ctp-text'
-              }`}
-              onClick={(e) => { e.stopPropagation(); onZoomView(); }}
-              aria-label={isZoomed ? 'Restore view' : 'Zoom view'}
-              data-testid="canvas-view-zoom"
-            >
-              {isZoomed ? (
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-                  <polyline points="4 14 10 14 10 20" />
-                  <polyline points="20 10 14 10 14 4" />
-                  <line x1="14" y1="10" x2="21" y2="3" />
-                  <line x1="3" y1="21" x2="10" y2="14" />
-                </svg>
-              ) : (
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-                  <polyline points="15 3 21 3 21 9" />
-                  <polyline points="9 21 3 21 3 15" />
-                  <line x1="21" y1="3" x2="14" y2="10" />
-                  <line x1="3" y1="21" x2="10" y2="14" />
-                </svg>
-              )}
-            </button>
-          </Tooltip>
+            </CanvasIconButton>
+          )}
+          <CanvasIconButton
+            tooltip="Center on this view"
+            size="w-6 h-6"
+            testId="canvas-view-center"
+            onClick={(e) => { e.stopPropagation(); onCenterView(); }}
+          >
+            <CenterIcon size={12} />
+          </CanvasIconButton>
+          <CanvasIconButton
+            tooltip={isZoomed ? 'Restore view' : 'Zoom view'}
+            active={isZoomed}
+            size="w-6 h-6"
+            testId="canvas-view-zoom"
+            onClick={(e) => { e.stopPropagation(); onZoomView(); }}
+          >
+            {isZoomed ? (
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                <polyline points="4 14 10 14 10 20" />
+                <polyline points="20 10 14 10 14 4" />
+                <line x1="14" y1="10" x2="21" y2="3" />
+                <line x1="3" y1="21" x2="10" y2="14" />
+              </svg>
+            ) : (
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                <polyline points="15 3 21 3 21 9" />
+                <polyline points="9 21 3 21 3 15" />
+                <line x1="21" y1="3" x2="14" y2="10" />
+                <line x1="3" y1="21" x2="10" y2="14" />
+              </svg>
+            )}
+          </CanvasIconButton>
           {/* Pin to controls bar button (plugin widgets with pinnableToControls: true) */}
           {view.type === 'plugin' && (() => {
             const pluginView = view as PluginCanvasViewType;
@@ -842,39 +792,30 @@ export const CanvasViewComponent = memo(function CanvasViewComponent({
             if (!registered?.declaration.pinnableToControls) return null;
             const isPinned = !!(view.metadata as CanvasWidgetMetadata).__pinnedToControls;
             return (
-              <Tooltip content={isPinned ? 'Unpin from toolbar' : 'Pin to toolbar'}>
-                <button
-                  className={`w-6 h-6 flex items-center justify-center rounded-md transition-colors ${
-                    isPinned
-                      ? 'text-ctp-text bg-surface-0'
-                      : 'text-ctp-overlay1 hover:bg-surface-0 hover:text-ctp-text'
-                  }`}
-                  onClick={(e) => { e.stopPropagation(); handleUpdateMetadata({ __pinnedToControls: !isPinned }); }}
-                  aria-label={isPinned ? 'Unpin from toolbar' : 'Pin to toolbar'}
-                  data-testid="canvas-view-pin"
-                >
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" stroke="none">
-                    <circle cx="12" cy="5" r="3" />
-                    <rect x="11" y="8" width="2" height="8" />
-                    <polygon points="12 16 8 20 16 20" />
-                  </svg>
-                </button>
-              </Tooltip>
+              <CanvasIconButton
+                tooltip={isPinned ? 'Unpin from toolbar' : 'Pin to toolbar'}
+                active={isPinned}
+                size="w-6 h-6"
+                testId="canvas-view-pin"
+                onClick={(e) => { e.stopPropagation(); handleUpdateMetadata({ __pinnedToControls: !isPinned }); }}
+              >
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+                  <circle cx="12" cy="5" r="3" />
+                  <rect x="11" y="8" width="2" height="8" />
+                  <polygon points="12 16 8 20 16 20" />
+                </svg>
+              </CanvasIconButton>
             );
           })()}
-          <Tooltip content={view.type === 'plugin' && (view as PluginCanvasViewType).pluginWidgetType === 'plugin:group-project:group-project' ? 'Remove from this canvas. The group project stays.' : 'Close view'}>
-            <button
-              className="w-6 h-6 flex items-center justify-center rounded-md text-ctp-overlay1 hover:bg-surface-0 hover:text-ctp-text transition-colors"
-              onClick={(e) => { e.stopPropagation(); onClose(); }}
-              aria-label={view.type === 'plugin' && (view as PluginCanvasViewType).pluginWidgetType === 'plugin:group-project:group-project' ? 'Remove from this canvas' : 'Close view'}
-              data-testid="canvas-view-close"
-            >
-              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">
-                <line x1="18" y1="6" x2="6" y2="18" />
-                <line x1="6" y1="6" x2="18" y2="18" />
-              </svg>
-            </button>
-          </Tooltip>
+          <CanvasIconButton
+            tooltip={view.type === 'plugin' && (view as PluginCanvasViewType).pluginWidgetType === 'plugin:group-project:group-project' ? 'Remove from this canvas. The group project stays.' : 'Close view'}
+            label={view.type === 'plugin' && (view as PluginCanvasViewType).pluginWidgetType === 'plugin:group-project:group-project' ? 'Remove from this canvas' : 'Close view'}
+            size="w-6 h-6"
+            testId="canvas-view-close"
+            onClick={(e) => { e.stopPropagation(); onClose(); }}
+          >
+            <CloseIcon />
+          </CanvasIconButton>
         </div>
       </div>
 

@@ -36,6 +36,7 @@ import { useCanvasContextMenu } from './useCanvasContextMenu';
 import { ZoomedViewOverlay } from './ZoomedViewOverlay';
 import { PinnedWidgetBar } from './PinnedWidgetBar';
 import { CANVAS_Z } from './canvas-chrome';
+import { CenterIcon } from './canvas-buttons';
 import { PopupMenu } from '../../../components/PopupMenu';
 import { viewStructure } from './canvas-navigation-handoff';
 import { DeleteGroupProjectDialog } from '../../../features/settings/DeleteGroupProjectDialog';
@@ -52,16 +53,6 @@ const LayoutCenterIcon = (
   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
     <circle cx="12" cy="12" r="10" />
     <circle cx="12" cy="12" r="3" />
-  </svg>
-);
-
-const CenterIcon = (
-  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-    <circle cx="12" cy="12" r="3" />
-    <line x1="12" y1="2" x2="12" y2="6" />
-    <line x1="12" y1="18" x2="12" y2="22" />
-    <line x1="2" y1="12" x2="6" y2="12" />
-    <line x1="18" y1="12" x2="22" y2="12" />
   </svg>
 );
 
@@ -874,7 +865,6 @@ export function CanvasWorkspace({
           views={views}
           onSelectView={handleSearchSelect}
           attentionMap={attentionMap}
-          api={api}
         />
       )}
 
@@ -915,7 +905,7 @@ export function CanvasWorkspace({
             {
               id: 'center-view',
               label: 'Center in viewport',
-              icon: CenterIcon,
+              icon: <CenterIcon size={14} />,
               onSelect: () => handleCenterViewFromMenu(viewContextMenu.viewId, handleCenterView),
             },
             ...views.filter((view) => view.id === viewContextMenu.viewId && view.type === 'plugin'
