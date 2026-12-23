@@ -4,36 +4,26 @@ import { Modal } from '../../../components/Modal';
 import {
   VOICE_BACKEND,
   VOICE_STANDBY_END_MINUTES,
-  buildVoiceDisclosureBullets,
-  voiceNoticeInput,
   type VoiceDisclosureBinding,
   type VoiceDisclosurePrompt,
 } from '../../../../shared/voice';
 import type { RemoteVoicePeer } from '../../../../shared/voice-remote';
 
-/** Whether the person accepted the disclosure, and recording that they did. Main keeps it. */
+/** The disclosure as main keeps it: whether the person accepted it, what it says, and recording that they did. */
 export interface VoiceDisclosureStore {
-  isAccepted(): Promise<boolean>;
   /** Provider-aware disclosure prompt and consent binding challenge. */
-  getPrompt?(): Promise<VoiceDisclosurePrompt>;
-  accept(binding?: VoiceDisclosureBinding): Promise<void>;
+  getPrompt(): Promise<VoiceDisclosurePrompt>;
+  accept(binding: VoiceDisclosureBinding): Promise<void>;
 }
 
 export function browserVoiceDisclosure(): VoiceDisclosureStore {
   return {
-    isAccepted: () => window.clubhouse.voice.isDisclosureAccepted(),
-    ...(typeof window.clubhouse.voice.getDisclosurePrompt === 'function'
-      ? { getPrompt: () => window.clubhouse.voice.getDisclosurePrompt() }
-      : {}),
-    accept: (binding?: VoiceDisclosureBinding) => window.clubhouse.voice.acceptDisclosure(binding),
+    getPrompt: () => window.clubhouse.voice.getDisclosurePrompt(),
+    accept: (binding) => window.clubhouse.voice.acceptDisclosure(binding),
   };
 }
 
 const dollars = (n: number) => `$${n.toFixed(2)}`;
-
-function defaultBullets(): readonly string[] {
-  return buildVoiceDisclosureBullets(voiceNoticeInput(VOICE_BACKEND, 'api.openai.com'));
-}
 
 /**
  * Provider-aware disclosure modal: shown before the first voice call for a
@@ -59,7 +49,6 @@ export function VoiceDisclosure({
   const bodyId = useId();
   const b = VOICE_BACKEND;
   const quietBeforeStandby = b.standbyAfterS === 60 ? 'a minute' : `${b.standbyAfterS} seconds`;
-  const bullets = prompt?.bullets?.length ? prompt.bullets : defaultBullets();
   const title = host
     ? `Before you call ${host.name}`
     : prompt?.providerLabel
@@ -92,7 +81,7 @@ export function VoiceDisclosure({
             <li>Voice never answers approvals or permission requests. Those wait for you in Clubhouse.</li>
           </>
         ) : (
-          bullets.map((line, i) => <li key={i}>{line}</li>)
+          prompt?.bullets.map((line, i) => <li key={i}>{line}</li>)
         )}
       </ul>
     </Modal>

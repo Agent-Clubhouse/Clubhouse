@@ -26,7 +26,6 @@ export async function readRemoteQuickDetails(target: ReadOnlyQuickTarget, author
   try {
     const { run, project } = target, agentId = run.agentId, selected = run.display;
     const setupReceipts: DisplayReceipt[] = [];
-    const connectionReceipts: DisplayReceipt[] = [];
     const registration = agentRegistry.get(agentId);
     const nonce = registration?.nonce, registeredRuntime = registration?.runtime;
     const registeredProvider = registration?.orchestrator, registeredCwd = registration?.cwd;
@@ -43,7 +42,7 @@ export async function readRemoteQuickDetails(target: ReadOnlyQuickTarget, author
     const cards = REMOTE_DETAILS_CARD_IDS.map((id) => card(id, ({ settings: 'Settings', dispatcher: 'Dispatcher', orchestrate: 'Orchestration', connections: 'Connections', actions: 'Actions', 'skills-mcp': 'Skills and MCP', session: running ? 'Session' : 'Last session', canvases: 'Canvases', changes: 'Changes' })[id]));
     const byId = Object.fromEntries(cards.map((c) => [c.id, c])) as Record<typeof REMOTE_DETAILS_CARD_IDS[number], RemoteDetailsCard>;
     byId.dispatcher.state = byId.orchestrate.state = 'not-applicable';
-    const result: RemoteAgentDetails = { version: 1, connectionPages: 1, connectionPageEnvelope: 1, connectionPageSources: running && bound ? ['outgoing', 'incoming', 'directions', 'sources'] : [], readOnly: true, readAt: Date.now(), agentId, providerId, providerLabel: providerId === 'unknown' ? 'Not reported by host' : display(providerName(providerId)), running, status, spawnedAt: run.startedAt, sessionId, nativeSessionId, settings: null, cards };
+    const result: RemoteAgentDetails = { version: 1, connectionPages: 1, connectionPageEnvelope: 1, connectionPageSources: running && bound ? ['outgoing', 'incoming'] : [], readOnly: true, readAt: Date.now(), agentId, providerId, providerLabel: providerId === 'unknown' ? 'Not reported by host' : display(providerName(providerId)), running, status, spawnedAt: run.startedAt, sessionId, nativeSessionId, settings: null, cards };
     const checked = async <T>(work: Promise<T>) => { const value = await work; if (!authorized()) throw new Error('revoked'); return value; };
     const read = async (id: typeof REMOTE_DETAILS_CARD_IDS[number], fn: (c: RemoteDetailsCard) => Promise<void> | void) => {
       if (!authorized()) throw new Error('revoked');
@@ -103,7 +102,7 @@ export async function readRemoteQuickDetails(target: ReadOnlyQuickTarget, author
     });
     await read('connections', (c) => {
       if (!running || !bound) { c.state = 'error'; c.summary = 'Connection run association unavailable'; c.notes.push('The host cannot associate current connection records with this stopped or unconfirmed quick run.'); return; }
-      return readConnectionCard(c, agentId, { receipts: connectionReceipts, authorized, page: query, name: run.name });
+      return readConnectionCard(c, agentId, { authorized, page: query });
     });
     await read('actions', (c) => readActionCard(c, agentId, project.id, false, { agentName: run.name, projectName: project.displayName || project.name }));
     await read('canvases', (c) => readCanvasCard(c, agentId, project.id));
@@ -148,8 +147,6 @@ export async function readRemoteQuickDetails(target: ReadOnlyQuickTarget, author
       const largest = cards.filter((c) => c.rows.length).sort((a, b) => JSON.stringify(b.rows).length - JSON.stringify(a.rows).length)[0];
       if (!largest) throw new Error('details_limit'); largest.rows.pop(); largest.omitted++;
     }
-    if (!authorized()) return refused();
-    if (connectionReceipts.some((receipt) => !receipt.current())) return authorized() ? { status: 409, body: { error: 'connection_evidence_changed' } } : refused();
     if (!authorized()) return refused();
     return { status: 200, body: result };
   } catch { /* telemetry-exempt: no raw host error or partial data after revocation. */ return authorized() ? { status: 500, body: { error: 'quick_details_unreadable' } } : refused(); }

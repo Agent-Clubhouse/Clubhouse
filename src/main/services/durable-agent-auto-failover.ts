@@ -214,6 +214,7 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
       });
       releaseFreeze(true);
 
+      const switched = { ...providers, reason: selection.reason, safePoint: recheck.safePoint };
       const recordPostKillFailure = (stage: string, err?: unknown): void => {
         const priorNotices = takeNextStartNotices(agentId);
         for (const notice of priorNotices) {
@@ -229,9 +230,7 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
         appLog('core:agent', 'warn', 'Durable agent Auto failover failed after stop; queued work and bootstrap will be delivered on the next wake', {
           meta: {
             agentId,
-            ...providers,
-            reason: selection.reason,
-            safePoint: recheck.safePoint,
+            ...switched,
             stage,
             preservedQueuedCount: queued.length,
             ...(err !== undefined && { error: errorName(err) }),
@@ -255,9 +254,7 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
           level: 'info',
           code: 'auto_provider_switched',
           message: formatAutoSwitchNotice({
-            ...providers,
-            reason: selection.reason,
-            safePoint: recheck.safePoint,
+            ...switched,
             bootstrapped: true,
           }),
         });
@@ -293,9 +290,7 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
       await updateDurableConfig(reg.projectPath, agentId, {
         providerMove: { ...provenance, bootstrapPending: false },
         lastAutoSwitch: {
-          ...providers,
-          reason: selection.reason,
-          safePoint: recheck.safePoint,
+          ...switched,
           switchedAt,
           level: selection.level,
           bootstrapped: true,
@@ -325,9 +320,7 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
       appLog('core:agent', 'info', 'Durable agent Auto failover switched provider at safe point', {
         meta: {
           agentId,
-          ...providers,
-          reason: selection.reason,
-          safePoint: recheck.safePoint,
+          ...switched,
           level: selection.level,
           policyVersion: selection.policyVersion,
           bootstrapped: true,

@@ -28,8 +28,6 @@ import { registerMarketplaceHandlers } from './marketplace-handlers';
 import { registerSettingsHandlers } from './settings-handlers';
 import { registerVoiceHandlers } from './voice-handlers';
 import { registerVoiceRemoteHandlers } from './voice-remote-handlers';
-import { registerVoiceGroupHandlers } from './voice-group-handlers';
-import { watchDispatcherForGroupCalls } from './voice-group-dispatcher-watch';
 import { registerTelemetrySettingsHandlers } from './telemetry-settings-handlers';
 import { registerFeedbackHandlers } from './feedback-handlers';
 import { registerDispatcherHandlers } from './dispatcher-handlers';
@@ -124,9 +122,6 @@ export function registerAllHandlers(): void {
   restorePersistedBindings();
   registerVoiceHandlers();
   registerVoiceRemoteHandlers();
-  registerVoiceGroupHandlers();
-  // A group call with this computer's leg ends when its Dispatcher is turned off or stops.
-  watchDispatcherForGroupCalls();
   registerTelemetrySettingsHandlers();
   registerFeedbackHandlers();
 

@@ -66,25 +66,6 @@ describe('badge-settings', () => {
       expect(result.projectRailBadges).toBe(true);
     });
 
-    it('preserves projectOverrides when present', async () => {
-      vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({
-        enabled: true,
-        pluginBadges: true,
-        projectRailBadges: true,
-        projectOverrides: {
-          '/my/project': { enabled: false },
-        },
-      }));
-      const result = getSettings();
-      expect(result.projectOverrides).toEqual({ '/my/project': { enabled: false } });
-    });
-
-    it('does not include projectOverrides by default', async () => {
-      vi.mocked(fs.readFileSync).mockImplementation(() => { throw new Error('ENOENT'); });
-      const result = getSettings();
-      expect(result.projectOverrides).toBeUndefined();
-    });
-
     it('reads from the correct file path', async () => {
       vi.mocked(fs.readFileSync).mockImplementation(() => { throw new Error('ENOENT'); });
       getSettings();
@@ -117,16 +98,12 @@ describe('badge-settings', () => {
       expect(getSettings()).toEqual(settings);
     });
 
-    it('can save settings with projectOverrides', async () => {
-      const settings = {
-        enabled: true,
-        pluginBadges: true,
-        projectRailBadges: true,
-        projectOverrides: { '/project': { enabled: false, pluginBadges: false } },
-      };
-      await saveSettings(settings);
+    it('keeps the per-project choices an earlier version saved', async () => {
+      const projectOverrides = { proj_1: { enabled: false, pluginBadges: false } };
+      vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ enabled: true, pluginBadges: true, projectRailBadges: true, projectOverrides }));
+      await saveSettings({ enabled: false, pluginBadges: true, projectRailBadges: true });
       const written = JSON.parse(vi.mocked(fs.promises.writeFile).mock.calls[0][1] as string);
-      expect(written.projectOverrides).toEqual({ '/project': { enabled: false, pluginBadges: false } });
+      expect(written).toEqual({ enabled: false, pluginBadges: true, projectRailBadges: true, projectOverrides });
     });
 
     it('can toggle individual badge types independently', async () => {

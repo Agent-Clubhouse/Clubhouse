@@ -21,10 +21,6 @@ export function loadVoiceControls() {
   return import(/* webpackChunkName: "voice-calls" */ './voice-control-settings');
 }
 
-export function loadGroupService() {
-  return import(/* webpackChunkName: "voice-calls" */ './voice/group/group-call-service');
-}
-
 export function loadAnnexVoiceHost() {
   return import(/* webpackChunkName: "voice-calls" */ './annex-voice-host');
 }

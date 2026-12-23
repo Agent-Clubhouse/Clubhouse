@@ -6,7 +6,6 @@ import { app } from 'electron';
 import { canonical } from '../../shared/canonical';
 import { PREVIEW_ONLY_EXPERIMENTAL_FLAGS } from '../../shared/types';
 import { VOICE_DISPATCHER_FLAG, VOICE_REMOTE_CALLS_FLAG } from '../../shared/voice';
-import { VOICE_GROUP_CALLS_FLAG } from '../../shared/voice-group';
 import { parseRemoteAppSettingsPatch, REMOTE_APP_SETTING_DEFINITIONS, validRemoteSettingValue, type RemoteAppSetting, type RemoteAppSettingKey, type RemoteAppSettings } from '../../shared/remote-app-settings';
 import * as experimental from './experimental-settings';
 import * as annex from './annex-settings';
@@ -86,8 +85,6 @@ const HOST_ONLY_FLAGS: Readonly<Record<string, string>> = {
 const IGNORED_FLAGS: Readonly<Record<string, string>> = {
   antigravityProvider: 'Antigravity CLI is always listed now. Turn it on or off in Agents & CLIs on that computer.',
 };
-/** Voice keys whose change ends or shows calls at once, as the local save does. */
-const VOICE_FOLLOW_UP_FLAGS: readonly string[] = [VOICE_DISPATCHER_FLAG, VOICE_GROUP_CALLS_FLAG];
 
 function projection(key: RemoteAppSettingKey, context = readContext()): RemoteAppSetting {
   const field = key.split('.')[1];
@@ -207,7 +204,7 @@ export async function patchRemoteAppSettings(input: unknown, assertCurrent: () =
     settingsChanged('experimental');
     // As a local save does: voice turned off ends its calls, and open windows show or hide voice.
     // Loaded on use: the handler module pulls in the whole IPC layer.
-    if (VOICE_FOLLOW_UP_FLAGS.includes(field)) await (await import('../ipc/app-handlers')).runExperimentalSettingsFollowUps();
+    if (field === VOICE_DISPATCHER_FLAG) await (await import('../ipc/app-handlers')).runExperimentalSettingsFollowUps();
   } else if (key.startsWith('update.')) {
     const { saveUpdateSettings } = await import('./update-settings-control');
     check();

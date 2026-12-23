@@ -53,16 +53,13 @@ function Pill({ pending, onExpand, levelDeps, reducedMotion }: Props) {
   const agentId = useDispatcherAgentId();
   const agent = useAgentStore((s) => (agentId ? s.agents[agentId] : undefined)) ?? null;
   const dispatcher = useDispatcherStore((s) => s.state);
-  const grouped = useVoiceCallStore((s) => s.grouped);
-  const dispatcherName = agent ? dispatcherAgentDisplayName(agent.id, agent.name, dispatcher) : dispatcher?.config?.name || 'Dispatcher';
-  const name = grouped ? 'Group call' : dispatcherName;
+  const name = agent ? dispatcherAgentDisplayName(agent.id, agent.name, dispatcher) : dispatcher?.config?.name || 'Dispatcher';
 
   return (
     <CallPill
       id="voice-call-pill"
-      label={grouped ? name : `Voice call with ${name}`}
+      label={`Voice call with ${name}`}
       name={name}
-      avatarName={dispatcherName}
       agent={agent}
       status={status}
       statusText={CALL_STATUS_TEXT[status]}

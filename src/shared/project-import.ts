@@ -51,7 +51,6 @@ export interface ImportReceipt {
   agentCreated: false;
   agentStarted: false;
   agentCreation?: ImportAgentCreation;
-  /** Original receipt fields remain intact; this records a separate user-reviewed release. */
   retirement?: ImportRetirement;
 }
 
@@ -76,7 +75,8 @@ export interface ImportedAgentReview {
   effects: readonly string[];
 }
 
-export interface ImportRetirementReview {
+/** A person's release of a stopped attempt's claim, in versions that asked for one. Kept as it was saved. */
+export interface ImportRetirement {
   id: string;
   importId: string;
   agentId: string;
@@ -84,9 +84,6 @@ export interface ImportRetirementReview {
   directoryIdentity?: string;
   project?: { id: string; path: string };
   outcome: { phase: ImportPhase; reason?: string; failedAt?: ImportPhase };
-}
-
-export interface ImportRetirement extends ImportRetirementReview {
   reviewedAt: number;
   phase: 'pending' | 'completed';
 }

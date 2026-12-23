@@ -1,5 +1,4 @@
 import { serialQueue } from '../util/serial-queue';
-import { app } from 'electron';
 import * as fs from 'fs';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
@@ -7,6 +6,7 @@ import { summarizeHandoffManifest } from '../../shared/handoff-manifest';
 import { isTerminalHandoff, type Handoff, type HandoffManifestSummary } from '../../shared/handoffs';
 import { createGuardedDisk } from './replica-store';
 import { callerHandoffSource } from './handoff-preflight-host';
+import { handoffDataFolder } from './handoff-private-folder';
 import { prepareHandoffTransfer } from './handoff-transfer-preparation';
 import { readHandoffSnapshotManifest, type PrepareHandoffSnapshot } from './handoff-snapshot';
 import { isRecord } from '../../shared/records';
@@ -64,18 +64,7 @@ const inFlightBindings = new Set<string>();
 const allocated = new Set<string>();
 const preparing = new Map<string, Promise<unknown>>();
 function sameSummary(a: HandoffManifestSummary, b: HandoffManifestSummary): boolean { return !!b && a.fileCount === b.fileCount && a.totalBytes === b.totalBytes && a.sha256 === b.sha256; }
-async function preparationRoot(): Promise<string> {
-  let root = await fs.promises.realpath(app.getPath('userData'));
-  for (const part of ['handoff-data', 'prepared']) {
-    const next = path.join(root, part);
-    try { await fs.promises.mkdir(next, { mode: 0o700 }); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
-    const stat = await fs.promises.lstat(next);
-    if (!stat.isDirectory() || stat.isSymbolicLink() || !path.isAbsolute(next) || path.relative(next, await fs.promises.realpath(next)) !== '') throw new Error('Invalid handoff preparation directory.');
-    root = next;
-  }
-  return root;
-}
+const preparationRoot = () => handoffDataFolder('prepared', 'Invalid handoff preparation directory.');
 
 async function prepareForSource(owner: string, mode: 'branch' | 'worktree', selection: Pick<PrepareHandoffSnapshot, 'include' | 'exclude'>,
   captured?: { source: HandoffPreparationSource; beforePrepare(): void }) {
@@ -109,7 +98,8 @@ export async function prepareCallerHandoff(owner: string, mode: 'branch' | 'work
   return (await prepareForSource(owner, mode, selection)).prepared;
 }
 
-/** Main-only exact selection; later binding cannot substitute an equal-summary preparation. */
+/** An offer may reference only this agent's own frozen, registered-project preparation.
+ * Main-only exact selection; later binding cannot substitute an equal-summary preparation. */
 export async function selectPreparedHandoff(owner: string, mode: 'branch' | 'worktree', summary: HandoffManifestSummary | undefined,
   source: HandoffPreparationSource, beforePrepare: () => void): Promise<HandoffPreparationSelection> {
   if (!summary) return (await prepareForSource(owner, mode, {}, { source, beforePrepare })).selected;
@@ -125,16 +115,6 @@ export function assertPreparedHandoffSelection(selected: HandoffPreparationSelec
     && entry.mode === selected.mode && sameSummary(entry.summary, selected.summary) && (entry.boundTo.length || Date.now() - entry.at < TTL))) {
     throw new Error('The selected handoff preparation changed or expired.');
   }
-}
-
-/** An offer may reference only this agent's own frozen, registered-project preparation. */
-export async function ensurePreparedHandoff(owner: string, mode: 'branch' | 'worktree', summary?: HandoffManifestSummary): Promise<HandoffManifestSummary> {
-  if (!summary) return (await prepareCallerHandoff(owner, mode)).summary;
-  const source = await callerHandoffSource(owner);
-  const entry = store().list().find((item) => item.owner === owner && item.project === source.project.id && item.mode === mode && sameSummary(item.summary, summary) && (item.boundTo.length || Date.now() - item.at < TTL));
-  if (!entry) throw new Error('Prepare this selection again before offering it.');
-  await readHandoffSnapshotManifest(path.join(await preparationRoot(), entry.id), entry.summary, source.bounds);
-  return entry.summary;
 }
 
 /** Runs inside the offer's before-commit boundary, so no visible offer lacks its durable source. */

@@ -135,35 +135,11 @@ export interface VoiceBackendInfo {
    */
   delegationInstruction: string;
   /**
-   * The backend can be made to speak with no delegation open (its sessions
-   * have announce()). Only a group leg reads it; news always waits and is said
-   * before the next answer.
-   */
-  supportsAnnounce: boolean;
-  /**
    * The backend can be asked to speak first once, right after a session starts
    * (its sessions have promptStart()). Used for the call greeting and Test
    * this voice. Omitted or false sends nothing.
    */
   supportsOpeningPrompt?: boolean;
-  /**
-   * Phase 3 (#5640): the backend can take another Dispatcher's finished words
-   * mid-call as background (its sessions have relayContext()). Omitted or
-   * false: a group call with it never offers the relay.
-   */
-  supportsRelay?: boolean;
-  /**
-   * #5640 D2 hand-off (voice-group-v1 §21): the backend can take the fixed
-   * offer-the-floor cue mid-call as session instructions (its sessions have
-   * cueContext()). Omitted or false: this computer never advertises
-   * `offerFloor`, and a group call with it never offers the floor.
-   */
-  supportsCue?: boolean;
-  /**
-   * Main can stop the voice mid-sentence (its sessions have cancelSpeech()).
-   * Only a group leg reads it.
-   */
-  supportsCancelSpeech: boolean;
   /**
    * Whether spoken voice approvals (ConsentArbiter) are allowed for this backend.
    * Fail closed: omitted or false keeps spoken approvals off.
@@ -249,20 +225,8 @@ export const GPT_LIVE_DESCRIPTOR: GptLiveDescriptor = Object.freeze({
   pricingSource: 'https://openai.com/api/pricing/ (GPT-Live, read 2026-12-07)',
   standbyAfterS: 60,
   delegationInstruction: 'For anything about their projects, agents or work, delegate to the client, then speak what comes back briefly, as your own answer.',
-  // GPT-Live documents no way to speak with no delegation open (live-delegation and
-  // live-conversations guides, read 2026-12-07).
-  supportsAnnounce: false,
   // `session.instructions.append` with `delegation_id: null` (gpt-live-backend.ts).
   supportsOpeningPrompt: true,
-  // Phase 3: the same `session.instructions.append`, fenced as background (group-instructions.ts).
-  supportsRelay: true,
-  // §21: the offer-the-floor cue, the same `session.instructions.append` (group-instructions.ts).
-  supportsCue: true,
-  // GPT-Live has no client event that stops speech in progress. Its docs put
-  // playback control at the client ("control playback at the client or media
-  // relay": voice-server-controls guide, read 2026-12-07), and here audio
-  // plays in the renderer, not main.
-  supportsCancelSpeech: false,
   supportsVoiceApprovals: true,
   requiresDataChannel: false,
 });
@@ -398,9 +362,10 @@ export interface VoiceDisclosurePrompt extends VoiceDisclosureBinding {
 }
 
 /**
- * The disclosure line while Spoken approvals is on. One context serves every call
- * from this computer (a group call checks the same acceptance), so it says where
- * spoken approvals apply: only a call with your Dispatcher from this computer.
+ * The disclosure line while Spoken approvals is on. It says where spoken approvals
+ * apply: only a call with your Dispatcher from this computer. It still names group
+ * calls, which were removed: an acceptance is of this exact text, so any change
+ * asks everyone who turned Spoken approvals on to accept again.
  */
 export const SPOKEN_APPROVALS_ON_DISCLOSURE = "Spoken approvals are on for one-to-one calls with your Dispatcher from this computer: a clear yes on the call picks the waiting permission request's allow-once option, after the operation and its target are read back to you with a check code. The yes is tied to the whole request, including parts that aren't read out. It adds no new authority beyond the option it picks: an option that covers the rest of a turn says so, and one answer can allow more than one operation. A misheard word, another voice in the room or echo from your speakers can count as a yes. Group calls and calls from paired devices never answer approvals. Anything that can't be read back waits for a tap in Clubhouse.";
 

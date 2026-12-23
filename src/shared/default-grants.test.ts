@@ -283,24 +283,15 @@ describe('agent.observe and facts.scribe minimal observe-only profile (#4750)', 
     }
   });
 
-  it('gives facts.scribe only agent.observe and agent.read scoped to its targets, with zero acting grants or fixed parent message', () => {
+  it('gives facts.scribe reading what it is connected to, and a message to its parent', () => {
     const scribeFacts: GrantCallerFacts = { dispatcher: false, helper: true, orchestrates: false, crossProject: false, scribe: true };
     const grants = defaultGrants(scribeFacts);
     expect(grants).toEqual([
       { action: 'agent.observe', target: { kind: 'connected' }, mode: 'allow', source: 'structural' },
-      { action: 'agent.read', target: { kind: 'connected' }, mode: 'allow', source: 'structural' },
       { action: 'agent.observe', target: { kind: 'app' }, mode: 'allow', source: 'structural' },
+      { action: 'agent.read', target: { kind: 'connected' }, mode: 'allow', source: 'structural' },
+      { action: 'agent.message', target: { kind: 'parent' }, mode: 'allow', source: 'structural' },
     ]);
-    // Scoped targets override default targets; empty target list yields zero grants (fail closed).
-    const projectScope = defaultGrants({
-      ...scribeFacts,
-      scribeTargets: [{ kind: 'project', project: { path: '/work/repo' } }],
-    });
-    expect(projectScope).toEqual([
-      { action: 'agent.observe', target: { kind: 'project', project: { path: '/work/repo' } }, mode: 'allow', source: 'structural' },
-      { action: 'agent.read', target: { kind: 'project', project: { path: '/work/repo' } }, mode: 'allow', source: 'structural' },
-    ]);
-    expect(defaultGrants({ ...scribeFacts, scribeTargets: [] })).toEqual([]);
   });
 
   it('structurally proves no action that mutates, answers, approves, starts, stops or sends is reachable under facts.scribe', () => {
@@ -323,19 +314,23 @@ describe('agent.observe and facts.scribe minimal observe-only profile (#4750)', 
       { kind: 'library' },
       { kind: 'action', actionId: 'a-1', relations: ['self'] },
     ];
-    // Even if every other fact flag is turned on alongside scribe: true and widest scribeTargets: [any],
-    // only agent.observe and agent.read are ever reachable.
+    // Even if every other fact flag is turned on alongside scribe: true, only agent.observe,
+    // agent.read and a message to its parent are ever reachable.
     const combos: GrantCallerFacts[] = [
       { dispatcher: false, helper: true, orchestrates: false, crossProject: false, scribe: true },
       { dispatcher: false, dispatcherConnected: true, helper: true, orchestrates: true, crossProject: true, scribe: true },
-      { dispatcher: true, dispatcherChat: true, helper: true, orchestrates: true, crossProject: true, scribe: true, scribeTargets: [{ kind: 'any' }] },
+      { dispatcher: true, dispatcherChat: true, helper: true, orchestrates: true, crossProject: true, scribe: true },
     ];
     for (const facts of combos) {
       const grants = defaultGrants(facts);
-      expect(grants.every((g) => allowedObserveRead.has(g.action))).toBe(true);
+      expect(grants.every((g) => allowedObserveRead.has(g.action) || (g.action === 'agent.message' && g.target.kind === 'parent'))).toBe(true);
       for (const action of GRANT_ACTIONS) {
         if (allowedObserveRead.has(action)) continue;
         for (const target of everyTarget) {
+          if (action === 'agent.message' && target.relations?.includes('parent')) {
+            expect(evaluateGrant({ caller, action, target }, grants).outcome).toBe('allow');
+            continue;
+          }
           expect(evaluateGrant({ caller, action, target }, grants), `${action} on ${JSON.stringify(target)}`).toEqual({ outcome: 'refuse', reason: 'no_grant' });
         }
       }

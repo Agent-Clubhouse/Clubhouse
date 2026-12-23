@@ -84,7 +84,6 @@ vi.mock('../services/annex-client', () => ({
   requestUnmanageAgent: vi.fn(async () => undefined),
   requestApplyManagedSettings: vi.fn(async () => undefined),
   requestSetClubhouseFeatures: vi.fn(async () => true),
-  requestRemovePersonaCopies: vi.fn(async () => ({ blockId: 'b1', fromRevision: 1, revision: 2, removed: 1, bytesSaved: 64 })),
   requestReviewProjectPart: vi.fn(async () => ({ item: { key: 'block:guide', hash: 'h1' } })),
   requestAddProjectPart: vi.fn(async () => ({ id: 'part-1', kind: 'block', name: 'Guide', revision: 1 })),
   requestUpdateProjectPart: vi.fn(async () => ({ id: 'part-1', kind: 'block', name: 'Guide', revision: 2 })),
@@ -98,14 +97,6 @@ vi.mock('../services/annex-client', () => ({
   requestProjectWriteMcpCatalog: vi.fn(async () => ({ count: 0 })),
   requestProjectWriteDefaultMcps: vi.fn(async () => []),
   requestProjectReset: vi.fn(async () => true),
-  requestProjectImportRetireReview: vi.fn(async () => ({ ok: true, value: { id: 'rev-1' } })),
-  requestProjectImportRetire: vi.fn(async () => ({ ok: true, value: { id: 'imp-1' } })),
-  requestGroupParityAddMember: vi.fn(async () => ({ membership: { groupProjectId: 'gp_1', managed: true, autoJoin: false, members: [], excluded: [] } })),
-  requestGroupParityExcludeMember: vi.fn(async () => ({ membership: { groupProjectId: 'gp_1', managed: true, autoJoin: false, members: [], excluded: [] } })),
-  requestGroupParityConfirmUnlinkedMembers: vi.fn(async () => ({ membership: { groupProjectId: 'gp_1', managed: true, autoJoin: false, members: [], excluded: [] } })),
-  requestGroupParitySetAutomaticMembership: vi.fn(async () => ({ membership: { groupProjectId: 'gp_1', managed: true, autoJoin: false, members: [], excluded: [] } })),
-  requestGroupParityCreateHosts: vi.fn(async () => ({ hosts: [] })),
-  requestGroupParityCreateOnHost: vi.fn(async () => ({ outcome: { requestId: 'rc_1', host: 'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99', hostName: 'Studio', status: 'created', groupProjectId: 'gp_1', project: null } })),
   requestManagedSkills: vi.fn(async () => ({})), reviewManagedSkills: vi.fn(async () => ({})), submitManagedSkills: vi.fn(async () => ({})), requestManagedSkillsOutcome: vi.fn(async () => ({})),
   requestManagedMcps: vi.fn(async () => ({})), reviewManagedMcps: vi.fn(async () => ({})), submitManagedMcps: vi.fn(async () => ({})), requestManagedMcpsOutcome: vi.fn(async () => ({})),
   requestManagedParts: vi.fn(async () => ({})), reviewManagedParts: vi.fn(async () => ({})), submitManagedParts: vi.fn(async () => ({})), requestManagedPartsOutcome: vi.fn(async () => ({})),
@@ -133,7 +124,6 @@ vi.mock('../services/annex-client', () => ({
   requestMarketplaceSubmit: vi.fn(async () => ({ state: 'running' })),
   requestMarketplaceStatus: vi.fn(async () => ({ state: 'installed' })),
   requestAppSettings: vi.fn(async () => ({})),
-  requestAgentSettings: vi.fn(async () => ({ status: 'offline' })),
   requestRuntimeInfo: vi.fn(async () => ({ agentId: 'runtime-agent', runtime: 'terminal' })),
   requestRuntimeSwitch: vi.fn(async () => ({ agentId: 'runtime-agent', runtime: 'chat' })),
   requestMobileRead: vi.fn(async () => ({ settings: {} })),
@@ -615,12 +605,6 @@ describe('annex-client-handlers', () => {
     expect(() => handler({}, 'host', 'other-settings', 'a')).toThrow('Unsupported remote read');
     expect(() => handler({}, 'host', 'toString')).toThrow('Unsupported remote read');
     expect(annexClient.requestMobileRead).not.toHaveBeenCalled();
-  });
-
-  it('delegates only a fixed remote Settings read, with bounded ids', async () => {
-    await handlers.get(IPC.ANNEX_CLIENT.AGENT_SETTINGS)!({}, 'sat', 'agent');
-    expect(annexClient.requestAgentSettings).toHaveBeenCalledWith('sat', 'agent');
-    expect(() => handlers.get(IPC.ANNEX_CLIENT.AGENT_SETTINGS)!({}, 'sat', 'a'.repeat(241))).toThrow();
   });
 
   it('delegates desktop controller reads without a command or arbitrary URL channel', async () => {
@@ -1724,71 +1708,11 @@ describe('annex-client-handlers', () => {
     await expect(async () => handlers.get(IPC.ANNEX_CLIENT.PROJECT_RESET)!(subFrameEvent, 'host', 'p1', 'Alpha'))
       .rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
 
-    await handlers.get(IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE_REVIEW)!(event, 'host', 'dispatcher', 'imp-1', '/p');
-    expect(annexClient.requestProjectImportRetireReview).toHaveBeenCalledExactlyOnceWith('host', 'dispatcher', 'imp-1', '/p');
-    await expect(async () => handlers.get(IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE_REVIEW)!(subFrameEvent, 'host', 'dispatcher', 'imp-1', '/p'))
-      .rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
-
-    await handlers.get(IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE)!(event, 'host', 'rev-1');
-    expect(annexClient.requestProjectImportRetire).toHaveBeenCalledExactlyOnceWith('host', 'rev-1');
-    expect(() => handlers.get(IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE)!(event, 'host', ''))
-      .toThrow('arg2 must be at least 1 character');
-    await expect(async () => handlers.get(IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE)!(subFrameEvent, 'host', 'rev-1'))
-      .rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
-
     vi.mocked(BrowserWindow.fromWebContents).mockReturnValueOnce(null);
     await expect(async () => handlers.get(IPC.ANNEX_CLIENT.PROJECT_RESET)!(event, 'host', 'p1', 'Alpha'))
       .rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
   });
 
-  it('registers the 6 #4677 group-project parity handlers gated by assertParityHumanWindow with local shapes and no default confirm', async () => {
-    const REMOTE_FP = 'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99';
-    const membership = { groupProjectId: 'gp_1', managed: true, autoJoin: false, members: [], excluded: [] };
-    const hosts = [{ machine: null, name: 'This computer', state: 'online' as const }];
-    const outcome = { requestId: 'rc_1', host: REMOTE_FP, hostName: 'Studio', status: 'created' as const, groupProjectId: 'gp_remote', project: null };
-    vi.mocked(annexClient.requestGroupParityAddMember).mockResolvedValue({ membership });
-    vi.mocked(annexClient.requestGroupParityExcludeMember).mockResolvedValue({ membership });
-    vi.mocked(annexClient.requestGroupParityConfirmUnlinkedMembers).mockResolvedValue({ membership });
-    vi.mocked(annexClient.requestGroupParitySetAutomaticMembership).mockResolvedValue({ membership });
-    vi.mocked(annexClient.requestGroupParityCreateHosts).mockResolvedValue({ hosts });
-    vi.mocked(annexClient.requestGroupParityCreateOnHost).mockResolvedValue({ outcome });
-
-    const mainFrame = { id: 1 };
-    const event = { sender: { mainFrame }, senderFrame: mainFrame } as unknown as Electron.IpcMainInvokeEvent;
-    const subFrameEvent = { sender: { mainFrame }, senderFrame: { id: 2 } } as unknown as Electron.IpcMainInvokeEvent;
-
-    await expect(handlers.get(IPC.ANNEX_CLIENT.GP_ADD_MEMBER)!(event, 'sat-1', 'gp_1', 'a1')).resolves.toEqual(membership);
-    expect(annexClient.requestGroupParityAddMember).toHaveBeenCalledExactlyOnceWith('sat-1', 'gp_1', 'a1');
-    await expect(async () => handlers.get(IPC.ANNEX_CLIENT.GP_ADD_MEMBER)!(subFrameEvent, 'sat-1', 'gp_1', 'a1')).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
-
-    await expect(handlers.get(IPC.ANNEX_CLIENT.GP_EXCLUDE_MEMBER)!(event, 'sat-1', 'gp_1', 'a1')).resolves.toEqual(membership);
-    expect(annexClient.requestGroupParityExcludeMember).toHaveBeenCalledExactlyOnceWith('sat-1', 'gp_1', 'a1');
-    await expect(async () => handlers.get(IPC.ANNEX_CLIENT.GP_EXCLUDE_MEMBER)!(subFrameEvent, 'sat-1', 'gp_1', 'a1')).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
-
-    await expect(handlers.get(IPC.ANNEX_CLIENT.GP_CONFIRM_UNLINKED_MEMBERS)!(event, 'sat-1', 'gp_1', { confirmLeaving: ['a1'] })).resolves.toEqual(membership);
-    expect(annexClient.requestGroupParityConfirmUnlinkedMembers).toHaveBeenCalledExactlyOnceWith('sat-1', 'gp_1', ['a1']);
-    expect(() => handlers.get(IPC.ANNEX_CLIENT.GP_CONFIRM_UNLINKED_MEMBERS)!(event, 'sat-1', 'gp_1', {})).toThrow('confirmLeaving');
-    await expect(async () => handlers.get(IPC.ANNEX_CLIENT.GP_CONFIRM_UNLINKED_MEMBERS)!(subFrameEvent, 'sat-1', 'gp_1', { confirmLeaving: ['a1'] })).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
-
-    await expect(handlers.get(IPC.ANNEX_CLIENT.GP_SET_AUTOMATIC_MEMBERSHIP)!(event, 'sat-1', 'gp_1', { autoJoin: true, includeLinkedComputers: false })).resolves.toEqual(membership);
-    expect(annexClient.requestGroupParitySetAutomaticMembership).toHaveBeenCalledExactlyOnceWith('sat-1', 'gp_1', { autoJoin: true, includeLinkedComputers: false });
-    expect(() => handlers.get(IPC.ANNEX_CLIENT.GP_SET_AUTOMATIC_MEMBERSHIP)!(event, 'sat-1', 'gp_1', { autoJoin: true })).toThrow('Invalid automatic membership options');
-    await expect(async () => handlers.get(IPC.ANNEX_CLIENT.GP_SET_AUTOMATIC_MEMBERSHIP)!(subFrameEvent, 'sat-1', 'gp_1', { autoJoin: true, includeLinkedComputers: false })).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
-
-    await expect(handlers.get(IPC.ANNEX_CLIENT.GP_CREATE_HOSTS)!(event, 'sat-1')).resolves.toEqual(hosts);
-    expect(annexClient.requestGroupParityCreateHosts).toHaveBeenCalledExactlyOnceWith('sat-1');
-    await expect(async () => handlers.get(IPC.ANNEX_CLIENT.GP_CREATE_HOSTS)!(subFrameEvent, 'sat-1')).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
-
-    const createOpts = { scope: { level: 'app' as const, reach: 'network' as const } };
-    await expect(handlers.get(IPC.ANNEX_CLIENT.GP_CREATE_ON_HOST)!(event, 'sat-1', REMOTE_FP, 'Squad', createOpts)).resolves.toEqual(outcome);
-    expect(annexClient.requestGroupParityCreateOnHost).toHaveBeenLastCalledWith('sat-1', REMOTE_FP, 'Squad', createOpts);
-    await expect(handlers.get(IPC.ANNEX_CLIENT.GP_CREATE_ON_HOST)!(event, 'sat-1', REMOTE_FP, 'Squad', createOpts, 'rc_1')).resolves.toEqual(outcome);
-    expect(annexClient.requestGroupParityCreateOnHost).toHaveBeenLastCalledWith('sat-1', REMOTE_FP, 'Squad', createOpts, 'rc_1');
-    await expect(async () => handlers.get(IPC.ANNEX_CLIENT.GP_CREATE_ON_HOST)!(subFrameEvent, 'sat-1', REMOTE_FP, 'Squad', createOpts)).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
-
-    vi.mocked(BrowserWindow.fromWebContents).mockReturnValueOnce(null);
-    await expect(async () => handlers.get(IPC.ANNEX_CLIENT.GP_ADD_MEMBER)!(event, 'sat-1', 'gp_1', 'a1')).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
-  });
 
 });
 

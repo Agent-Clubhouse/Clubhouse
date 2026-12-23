@@ -24,7 +24,7 @@ import * as agentConfig from '../../agent-config';
 import { withDispatcherCatalogWrites } from '../../asset-catalog/store';
 import { activationFor, managedAgents, restartManagedAgent, statusFor } from '../../managed-agents';
 import { applyManagedSettings, convertToManaged, createManagedAgent, prepareManagedAgentCreation, previewConvert } from '../../managed-agents/agents';
-import { withSwitchLock } from '../../managed-agents/auto-migrate';
+import { withSwitchLock } from '../../managed-agents/switch-lock';
 import { previewManagedSetup } from '../../managed-agents/delivery';
 import { discoverManagedAssets } from '../../managed-agents/discovery';
 import { prepareManagedAssetImport, type ManagedAssetImportRequest } from '../../managed-agents/imports';
@@ -771,7 +771,7 @@ export function registerManagedTools(): void {
           note: 'These parts are made for this agent only. Ask the user, then call again with the same arguments and this confirm token.' });
       }
       redeemConfirm(callerId, given, digest);
-      // One switch of an agent at a time, with the automatic one (D59): the second finds it managed.
+      // One switch of an agent at a time: the second finds it managed.
       const setup = await withSwitchLock(t.agentId, () => asDispatcher(callerId, () => convertToManaged(t.project.path, t.agentId, { keep: true })));
       return jsonResult({ status: 'switched', agent: t.agentName, setup: { blocks: setup.blocks, skills: setup.skills, mcps: setup.mcps },
         note: 'It gets this setup at its next start. To give it more parts, use set_agent_setup; restart_agent applies them to a running session.' });

@@ -30,9 +30,9 @@ import { BUILTIN_PROVIDER_IDS, providerDescriptor } from '../../shared/providers
 import { onlyKeys } from '../../shared/records';
 import { replaceManagedWildcards } from '../../shared/wildcard-replacer';
 import { buildWildcardContext } from '../services/agent-wildcards';
-import { dismissMigrationNotice, managedAgents, previewPlain, switchPlain, restartManagedAgent, runningSnapshotFor, statusFor, statusBatchHeads, isAgentWorking } from '../services/managed-agents';
+import { managedAgents, previewPlain, switchPlain, restartManagedAgent, runningSnapshotFor, statusFor, statusBatchHeads, isAgentWorking } from '../services/managed-agents';
 import { applyManagedSettings, convertToManaged, createManagedAgent, previewConvert } from '../services/managed-agents/agents';
-import { withSwitchLock } from '../services/managed-agents/auto-migrate';
+import { withSwitchLock } from '../services/managed-agents/switch-lock';
 import { previewManagedSetup } from '../services/managed-agents/delivery';
 import { discoverManagedAssets, type NativeAssetSource } from '../services/managed-agents/discovery';
 import { prepareManagedAssetImport } from '../services/managed-agents/imports';
@@ -174,13 +174,6 @@ export function registerManagedAgentsHandlers(): void {
     (id, agent, name) => s().forkPart({ id, ...(agent && { agent }), ...(name && { name }) }));
   call(IPC.MANAGED.BACK_TO_SHARED, [stringArg(), idArg(), idArg()], (projectPath, agentId, id) => s().backToShared({ projectPath, agentId, id }));
   call(IPC.MANAGED.DELETE_PART, [idArg(), numberArg(), modeArg()], (id, expectedRevision, mode) => s().deletePart({ id, expectedRevision, mode }));
-  call(IPC.MANAGED.PERSONA_COPIES, [stringArg(), idArg()], (projectPath, agentId) => s().personaCopies(projectPath, agentId));
-  call(IPC.MANAGED.REMOVE_PERSONA_COPIES,
-    [stringArg(), idArg(), idArg(), numberArg({ integer: true, min: 1 }), numberArg({ integer: true, min: 1 })],
-    (projectPath, agentId, id, expectedRevision, expectedRemoved) => s().removePersonaCopies({ projectPath, agentId, id, expectedRevision, expectedRemoved }));
-  call(IPC.MANAGED.RESTORE_PART_REVISION,
-    [idArg(), numberArg({ integer: true, min: 1 }), numberArg({ integer: true, min: 1 })],
-    (id, revision, expectedRevision) => s().restorePartRevision({ id, revision, expectedRevision }));
   call(IPC.MANAGED.CONSUMERS, [idArg()], (id) => s().consumers(id));
   call(IPC.MANAGED.GET_SETUP, [stringArg(), idArg()], (projectPath, agentId) => s().getSetup(projectPath, agentId));
   call(IPC.MANAGED.SAVE_SETUP, [stringArg(), idArg(), setupArg()], (projectPath, agentId, setup) => s().saveSetup(projectPath, agentId, setup));
@@ -277,7 +270,7 @@ export function registerManagedAgentsHandlers(): void {
       if (v.creationRequestId !== undefined) stringArg({ maxLength: 128 })(v.creationRequestId, 'creationRequestId');
     } })],
     (projectPath, input) => createManagedAgent(projectPath, input));
-  // One switch of an agent at a time, with the automatic one (D59): the second finds it managed.
+  // One switch of an agent at a time: the second finds it managed.
   call(IPC.MANAGED.CONVERT_AGENT,
     [stringArg(), idArg(), booleanArg(), stringArg({ optional: true, maxLength: 128 })],
     (projectPath, agentId, keep, templateId) => withSwitchLock(agentId, () => convertToManaged(projectPath, agentId, { keep, ...(templateId && { templateId }) })));
@@ -318,7 +311,6 @@ export function registerManagedAgentsHandlers(): void {
       remoteIdArg()(v.agentId, 'agentId');
     } }), { maxLength: 2000 })],
     (agents) => statusBatch(agents));
-  call(IPC.MANAGED.DISMISS_MIGRATION_NOTICE, [stringArg(), idArg()], (projectPath, agentId) => dismissMigrationNotice(projectPath, agentId));
   call(IPC.MANAGED.PROJECT_GIT_EXCLUDES,
     [stringArg()],
     async (projectPath) => (await import('../services/managed-agents/git-excludes')).managedRootExcludesInEffect(projectPath));

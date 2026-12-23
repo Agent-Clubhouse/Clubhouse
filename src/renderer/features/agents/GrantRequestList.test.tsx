@@ -160,6 +160,8 @@ describe('a queue of permission requests answers the one acted on (#3606)', () =
     details: '{ "reset": {}, "presets": [1, 2, 3] }', reason: 'A much longer reason, so this row is taller than the one before it.', target: undefined,
   });
   const row = (id: string) => screen.getByTestId(`grant-request-${id}`);
+  /** An answered row goes a moment before the other rows' buttons are enabled again; a click before that is ignored. */
+  const canAnswer = (id: string) => waitFor(() => expect(within(row(id)).getByTestId('grant-request-allow')).toBeEnabled());
   const seed = () => {
     useGrantRequestStore.getState().add(first());
     useGrantRequestStore.getState().add(second());
@@ -171,7 +173,7 @@ describe('a queue of permission requests answers the one acted on (#3606)', () =
     const oldAllow = within(row('g1')).getByTestId('grant-request-allow');
     fireEvent.click(oldAllow);
     await waitFor(() => expect(screen.queryByTestId('grant-request-g1')).not.toBeInTheDocument());
-    expect(within(row('g2')).getByTestId('grant-request-allow')).toBeEnabled();
+    await canAnswer('g2');
     fireEvent.click(oldAllow);
     expect(window.clubhouse.agent.answerGrantRequest).toHaveBeenCalledTimes(1);
     fireEvent.click(within(row('g2')).getByTestId('grant-request-decline'));
@@ -184,6 +186,7 @@ describe('a queue of permission requests answers the one acted on (#3606)', () =
     render(<GrantRequestList agentId="a1" agentName="Ada" />);
     fireEvent.click(within(row('g1')).getByTestId('grant-request-allow'), { detail: 1 });
     await waitFor(() => expect(screen.queryByTestId('grant-request-g1')).not.toBeInTheDocument());
+    await canAnswer('g2');
     fireEvent.click(within(row('g2')).getByTestId('grant-request-allow'), { detail: 2 });
     expect(window.clubhouse.agent.answerGrantRequest).toHaveBeenCalledExactlyOnceWith('g1', true);
     fireEvent.click(within(row('g2')).getByTestId('grant-request-allow'), { detail: 1 });

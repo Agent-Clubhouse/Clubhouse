@@ -5,7 +5,7 @@ import * as path from 'path';
 import type { AgentRuntime, ChatEvent, RuntimePendingSnapshot } from '../../../shared/chat';
 import type { DispatcherRequest } from './dispatcher-requests';
 import { _resetDispatcherDeliveryHoldForTesting, dispatcherNeedsRestart, holdDispatcherUntilRestart } from '../clubhouse-mcp/tools/dispatcher-delivery-hold';
-import { _resetVoiceBusyForTesting, setDesktopVoiceBusy, setGroupVoiceBusy, setOtherVoiceBusy } from '../voice/voice-busy';
+import { _resetVoiceBusyForTesting, setDesktopVoiceBusy, setOtherVoiceBusy } from '../voice/voice-busy';
 import { _resetDispatcherProcessExitsForTesting, noteDispatcherProcessExit } from './dispatcher-process-exits';
 import { isRestartDeclined, RestartDeclined } from './dispatcher-restart-agent';
 import { _resetIdleConversationForTesting, noteIdleWorkActivity, prepareWorkAfterInactivity, WORK_CONVERSATION_IDLE_MS, type IdleConversationDeps } from './dispatcher-idle-conversation';
@@ -100,10 +100,9 @@ describe('a new work conversation after a quiet day', () => {
     expect(await prepareWorkAfterInactivity('work', 'incoming', false, f.deps)).toBe(false);
     expect(f.startFresh).not.toHaveBeenCalled(); expect(f.commitRollover).not.toHaveBeenCalled();
   });
-  it.each(['desktop', 'annex', 'group'] as const)('never renews during an active %s voice call (#5929)', async (voiceKind) => {
+  it.each(['desktop', 'annex'] as const)('never renews during an active %s voice call (#5929)', async (voiceKind) => {
     if (voiceKind === 'desktop') setDesktopVoiceBusy(() => true);
     if (voiceKind === 'annex') setOtherVoiceBusy(() => true);
-    if (voiceKind === 'group') setGroupVoiceBusy(() => true);
     const f = fixture();
     expect(await prepareWorkAfterInactivity('work', 'incoming', false, f.deps)).toBe(false);
     expect(f.startFresh).not.toHaveBeenCalled(); expect(f.commitRollover).not.toHaveBeenCalled();

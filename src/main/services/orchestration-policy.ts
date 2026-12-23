@@ -5,12 +5,7 @@
  * turned off.
  *
  * Policy, per field: the agent's own `orchestration` fields, then
- * ORCHESTRATION_DEFAULTS. The persona layer that sat between them (a
- * persona's `orchestration:` front matter and the project's or user's
- * `orchestrator.md`) was retired in #2901. What it decided is written to an
- * agent's own fields when it switches to managed, and once by the startup
- * pass for agents that stay unmanaged (D62): see carryPersonaOrchestration
- * and managed-agents/legacy-migration.
+ * ORCHESTRATION_DEFAULTS.
  *
  * An unset `connectToDispatcher` follows the agent's resolved `orchestrate`,
  * and a helper's is always false, whatever is set (#2578). It never opens the tool gate, which reads only
@@ -22,8 +17,7 @@
  * registry. So an edit to agents.json never hands a running agent the
  * orchestration tools it didn't have.
  *
- * Policy writes for one agent (set, turn-off, the carry before a switch) run
- * one at a time under a per-agent lock, each on a fresh read of the config.
+ * Policy writes for one agent (set, turn-off) run one at a time under a per-agent lock, each on a fresh read of the config.
  *
  * Cross-project helpers (#2512): with `crossProjectHelpers` on (and
  * orchestration), the crossProject gate opens too, and the agent may start
@@ -45,7 +39,6 @@ export { OrchestratorNotFoundError };
 import * as orchestrationSettings from './orchestration-settings';
 import * as projectStore from './project-store';
 import { readProjectAgentDefaults } from './agent-settings-service';
-import { legacyPersonaOrchestration, orchestrationToCarry } from './managed-agents/legacy-migration';
 import { listHelpersEverywhere, type HelperEntry } from './helper-index';
 import { getDispatcherPath, isDispatcherCoordinatorPath } from './dispatcher/dispatcher-paths';
 import {
@@ -70,7 +63,6 @@ import {
   checkControllerHelperLimit,
   decideHelperAuto,
   checkHelperLimit,
-  normalizeOrchestrationConfig,
   resolveHelperAccess,
   resolveOrchestrationPolicy,
   validateOrchestrationPatch,
@@ -499,43 +491,6 @@ export async function turnOffOrchestration(
       meta: { agentId, choice, helpers: cascade.helperIds?.length ?? 0 },
     });
     return { ...cascade, policy };
-  });
-}
-
-/**
- * Before an unmanaged agent switches to managed (#2901): the persona layer is
- * retired, so every field the agent's persona or the project's Orchestrator
- * persona decided (managed-agents/legacy-migration) is written to its own
- * fields, and the policy resolves as it did with the layer (a persona's
- * Auto off over the agent's own on included, audited with its old value). A managed agent,
- * or one whose persona layer decides nothing, is left as it is. The gate isn't
- * touched: the outcome doesn't change. A switch that fails afterwards keeps the
- * fields, since nothing else would give them back.
- *
- * `plain`: the same for an agent that stays unmanaged (D62), so it keeps
- * what a project or user `orchestrator.md`, or its persona, gave it.
- *
- * Returns the fields written, or undefined when there were none.
- */
-export async function carryPersonaOrchestration(projectPath: string, agentId: string, why: 'managed' | 'plain' = 'managed'): Promise<OrchestrationPolicyConfig | undefined> {
-  return withAgentLock(projectPath, agentId, async () => {
-    const agent = await agentConfig.getDurableConfig(projectPath, agentId);
-    if (!agent || agent.managed) return undefined;
-    const carried = orchestrationToCarry(agent.orchestration, await legacyPersonaOrchestration(projectPath, agent));
-    if (!carried) return undefined;
-    const previous: Record<string, unknown> = { ...agent.orchestration };
-    await agentConfig.setOrchestrationConfig(projectPath, agentId, normalizeOrchestrationConfig({ ...agent.orchestration, ...carried }));
-    for (const [key, value] of Object.entries(carried)) {
-      // Only autoHelpers can have a value before: a persona's Auto off overrides the agent's own on (orchestrationToCarry).
-      const before = (previous[key] as boolean | number | string | undefined) ?? null;
-      await appendSettingsAudit({ surface: 'persona', targetId: agentId, scope: 'agent', key: `orchestration.${key}`, before, after: value as boolean | number | string, outcome: 'ok', code: why === 'plain' ? 'carried_from_persona_layer' : 'carried_to_managed' });
-    }
-    appLog('core:orchestration', 'info', why === 'plain'
-      ? 'Orchestration defaults from the persona layer kept on a plain agent'
-      : 'Orchestration defaults from the persona kept on the agent before it switched to managed', {
-      meta: { agentId, fields: Object.keys(carried) },
-    });
-    return carried;
   });
 }
 

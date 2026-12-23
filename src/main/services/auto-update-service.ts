@@ -338,14 +338,24 @@ const MAC_VERIFY_AND_REPLACE = [
   'rm -rf "$BACKUP"',
 ];
 
-function macScriptVars(appBundlePath: string, tmpExtract: string, downloadPath: string, scriptPath: string): string[] {
+/** A macOS script that waits for the app to exit, runs `find` to have the new bundle in NEW_APP, replaces the old one and cleans up. */
+function macUpdateScript(appBundlePath: string, tmpExtract: string, downloadPath: string, scriptPath: string, find: string[], after: string[] = []): string {
   return [
+    '#!/bin/bash',
+    'sleep 1',
     `APP=${shellEscape(appBundlePath)}`,
     'BACKUP="$APP.update-backup"',
     `EXTRACT=${shellEscape(tmpExtract)}`,
     `DOWNLOAD=${shellEscape(downloadPath)}`,
     `SCRIPT=${shellEscape(scriptPath)}`,
-  ];
+    ...find,
+    ...MAC_VERIFY_AND_REPLACE,
+    ...after,
+    'rm -rf "$EXTRACT"',
+    'rm -f "$DOWNLOAD"',
+    'rm -f "$SCRIPT"',
+    'exit 0',
+  ].join('\n');
 }
 
 /**
@@ -359,20 +369,8 @@ export function buildMacUpdateScript(
   downloadPath: string,
   scriptPath: string,
 ): string {
-  return [
-    '#!/bin/bash',
-    'sleep 1',
-    ...macScriptVars(appBundlePath, tmpExtract, downloadPath, scriptPath),
-    `NEW_APP=${shellEscape(newAppPath)}`,
-    ...MAC_FAIL_FN,
-    ...MAC_VERIFY_AND_REPLACE,
-    // A failed relaunch is not an update failure — the new bundle is in place
-    'open "$APP"',
-    'rm -rf "$EXTRACT"',
-    'rm -f "$DOWNLOAD"',
-    'rm -f "$SCRIPT"',
-    'exit 0',
-  ].join('\n');
+  // A failed relaunch is not an update failure — the new bundle is in place
+  return macUpdateScript(appBundlePath, tmpExtract, downloadPath, scriptPath, [`NEW_APP=${shellEscape(newAppPath)}`, ...MAC_FAIL_FN], ['open "$APP"']);
 }
 
 /**
@@ -388,10 +386,7 @@ export function buildMacQuitUpdateScript(
   tmpExtract: string,
   scriptPath: string,
 ): string {
-  return [
-    '#!/bin/bash',
-    'sleep 1',
-    ...macScriptVars(appBundlePath, tmpExtract, downloadPath, scriptPath),
+  return macUpdateScript(appBundlePath, tmpExtract, downloadPath, scriptPath, [
     ...MAC_FAIL_FN,
     // Extract the update archive; a failed or partial extraction aborts
     'rm -rf "$EXTRACT"',
@@ -399,12 +394,7 @@ export function buildMacQuitUpdateScript(
     'unzip -o -q "$DOWNLOAD" -d "$EXTRACT" || fail "could not extract update archive"',
     'NEW_APP=$(find "$EXTRACT" -maxdepth 1 -name "*.app" -print -quit)',
     'if [ -z "$NEW_APP" ]; then fail "no .app bundle in update archive"; fi',
-    ...MAC_VERIFY_AND_REPLACE,
-    'rm -rf "$EXTRACT"',
-    'rm -f "$DOWNLOAD"',
-    'rm -f "$SCRIPT"',
-    'exit 0',
-  ].join('\n');
+  ]);
 }
 
 function broadcastStatus(): void {
@@ -584,17 +574,10 @@ export function downloadFile(
   });
 }
 
-export function verifySHA256(filePath: string, expectedHash: string): Promise<boolean> {
-  return new Promise((resolve, reject) => {
-    const hash = crypto.createHash('sha256');
-    const stream = fs.createReadStream(filePath);
-    stream.on('data', (chunk) => hash.update(chunk));
-    stream.on('end', () => {
-      const actual = hash.digest('hex');
-      resolve(actual === expectedHash);
-    });
-    stream.on('error', reject);
-  });
+export async function verifySHA256(filePath: string, expectedHash: string): Promise<boolean> {
+  const hash = crypto.createHash('sha256');
+  for await (const chunk of fs.createReadStream(filePath)) hash.update(chunk);
+  return hash.digest('hex') === expectedHash;
 }
 
 // ---------------------------------------------------------------------------
@@ -687,6 +670,13 @@ async function runUpdateCheck(
   };
   const recordCheck = (result: Parameters<typeof recordUpdateCheck>[0]['result'], error?: unknown): void =>
     recordUpdateCheck({ startMs: checkStartMs, trigger, preview: settings.previewChannel, result, error });
+  /** Ends a check that installs nothing. Stamped before the status broadcast, so a renderer that reloads settings on it sees the new time. */
+  const endCheck = async (result: Parameters<typeof recordCheck>[0], show: () => Promise<void> | void): Promise<UpdateStatus> => {
+    await stampCheck(null);
+    await show();
+    recordCheck(result);
+    return getStatus();
+  };
 
   // An update already downloaded, kept if the newest one turns out to need a newer OS.
   const readyBefore = status.state === 'ready' ? { ...status } : null;
@@ -711,15 +701,11 @@ async function runUpdateCheck(
       appLog('update:check', 'info', 'App is up to date', {
         meta: { currentVersion, latestVersion: manifest.version },
       });
-      // Stamped before the status broadcast, so a renderer that reloads settings on it sees the new time.
-      await stampCheck(null);
-      if (readyBefore) {
+      return await endCheck('up_to_date', async () => {
         // The ready one was pulled (or the channel moved back): don't install it at quit or on relaunch.
-        await discardPendingUpdate(readyBefore.availableVersion, 'pulled');
-        setState('idle', DISCARDED);
-      } else setState('idle');
-      recordCheck('up_to_date');
-      return getStatus();
+        if (readyBefore) await discardPendingUpdate(readyBefore.availableVersion, 'pulled');
+        setState('idle', readyBefore ? DISCARDED : undefined);
+      });
     }
 
     // Check if user dismissed this version
@@ -727,10 +713,7 @@ async function runUpdateCheck(
       appLog('update:check', 'info', 'Update dismissed by user', {
         meta: { version: manifest.version },
       });
-      await stampCheck(null);
-      setState('idle');
-      recordCheck('dismissed');
-      return getStatus();
+      return await endCheck('dismissed', () => setState('idle'));
     }
 
     const key = platformKey();
@@ -739,12 +722,8 @@ async function runUpdateCheck(
       appLog('update:check', 'warn', `No artifact for platform ${key}`, {
         meta: { version: manifest.version, availableKeys: Object.keys(manifest.artifacts) },
       });
-      await stampCheck(null);
       // An update already downloaded stays ready (#3104).
-      if (readyBefore) setState('ready', readyBefore);
-      else setState('idle');
-      recordCheck('no_artifact');
-      return getStatus();
+      return await endCheck('no_artifact', () => (readyBefore ? setState('ready', readyBefore) : setState('idle')));
     }
 
     // An update this OS can't run would replace a working install with one that won't launch (#2924).
@@ -753,17 +732,13 @@ async function runUpdateCheck(
       appLog('update:check', 'warn', `Update ${manifest.version} needs a newer OS; staying on ${currentVersion}`, {
         meta: { version: manifest.version, platform: key, systemVersion, minSystemVersion: artifact.minSystemVersion },
       });
-      await stampCheck(null);
-      if (readyBefore && readyBefore.availableVersion !== manifest.version) {
+      return await endCheck('os_too_old', async () => {
         // An earlier update already downloaded for this OS stays ready.
-        setState('ready', readyBefore);
-      } else {
+        if (readyBefore && readyBefore.availableVersion !== manifest.version) return setState('ready', readyBefore);
         // Downloaded before its minimum was known, this OS can't run it.
         if (readyBefore) await discardPendingUpdate(readyBefore.availableVersion, 'os_too_old');
         setState('idle', readyBefore ? DISCARDED : undefined);
-      }
-      recordCheck('os_too_old');
-      return getStatus();
+      });
     }
 
     appLog('update:check', 'info', `Update available: ${manifest.version}`, {

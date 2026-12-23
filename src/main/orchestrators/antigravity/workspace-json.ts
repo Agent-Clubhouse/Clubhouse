@@ -43,6 +43,7 @@ import * as path from 'path';
 import { createHash, randomUUID } from 'crypto';
 import { app } from 'electron';
 import { ANTIGRAVITY_GLOBAL_MCP_PATH } from '../../../shared/providers/antigravity';
+import { isBoolean, isString, listOf, mapOf, matching, nullable, openRecord, optional, type Checked } from '../../../shared/shapes';
 import { keyedSerialQueue } from '../../util/serial-queue';
 import { cutRanges, memberOf, parseJsonc, type JsoncNode } from './profile-reads';
 
@@ -77,30 +78,31 @@ export const slotOf = (container: string | null, key: string): string => JSON.st
 
 // ── Receipts ───────────────────────────────────────────────────────────────
 
+const isHash = matching(/^[0-9a-f]{64}$/);
 /** What Clubhouse provably wrote. Hashes only: no values are stored. */
-export interface CommittedOwnership {
+const isCommitted = openRecord({
   /** Clubhouse created the file (and `createdDir`: its parent folder). */
-  created: boolean;
-  createdDir: boolean;
+  created: isBoolean,
+  createdDir: isBoolean,
   /** Per slot (slotOf), SHA-256 of each member's exact source text. */
-  members: Record<string, string[]>;
+  members: mapOf(listOf(isHash)),
   /** Containers Clubhouse added; each goes again once it is exactly `"name": {}`. */
-  containers: string[];
-}
-
-export interface PendingWrite {
-  txid: string;
+  containers: listOf(isString),
+});
+const isPending = openRecord({
+  txid: isString,
   /** SHA-256 of the bytes before the write, null when the file was absent. */
-  beforeHash: string | null;
-  afterHash: string | null;
+  beforeHash: nullable(isHash),
+  afterHash: nullable(isHash),
   /** A delete whose moved-aside bytes were compared and matched; only this proves a missing file was Clubhouse's delete. */
-  verified?: boolean;
-}
+  verified: optional(isBoolean),
+});
+/** A loaded entry is used only when its shape is exactly what Clubhouse writes. */
+const isFileReceipt = openRecord({ committed: isCommitted, pending: optional(isPending) });
 
-export interface FileReceipt {
-  committed: CommittedOwnership;
-  pending?: PendingWrite;
-}
+export type CommittedOwnership = Checked<typeof isCommitted>;
+export type PendingWrite = Checked<typeof isPending>;
+export type FileReceipt = Checked<typeof isFileReceipt>;
 
 export interface ReceiptStore {
   get(file: string): Promise<FileReceipt | undefined>;
@@ -117,23 +119,6 @@ export function memoryReceiptStore(): ReceiptStore {
     get: async (file) => { const r = map.get(file); return r && JSON.parse(JSON.stringify(r)) as FileReceipt; },
     set: async (file, receipt) => { if (receipt) map.set(file, JSON.parse(JSON.stringify(receipt)) as FileReceipt); else map.delete(file); },
   };
-}
-
-const isHashList = (v: unknown): v is string[] => Array.isArray(v) && v.every((h) => typeof h === 'string' && /^[0-9a-f]{64}$/.test(h));
-const isNullableHash = (v: unknown): boolean => v === null || (typeof v === 'string' && /^[0-9a-f]{64}$/.test(v));
-
-/** A loaded entry is used only when its shape is exactly what Clubhouse writes. */
-function isFileReceipt(v: unknown): v is FileReceipt {
-  if (!v || typeof v !== 'object') return false;
-  const r = v as Record<string, unknown>;
-  const c = r.committed as Record<string, unknown> | undefined;
-  if (!c || typeof c !== 'object' || typeof c.created !== 'boolean' || typeof c.createdDir !== 'boolean') return false;
-  if (!c.members || typeof c.members !== 'object' || Array.isArray(c.members) || !Object.values(c.members).every(isHashList)) return false;
-  if (!Array.isArray(c.containers) || !c.containers.every((x) => typeof x === 'string')) return false;
-  if (r.pending === undefined) return true;
-  const p = r.pending as Record<string, unknown>;
-  return !!p && typeof p === 'object' && typeof p.txid === 'string' && isNullableHash(p.beforeHash) && isNullableHash(p.afterHash)
-    && (p.verified === undefined || typeof p.verified === 'boolean');
 }
 
 /** One chain per store file, so concurrent edits of different workspace files never lose each other's entries. */

@@ -78,6 +78,7 @@ import { publishAppEvent } from './app-event-bus';
 import { beginQuickAgentRun, finishQuickAgentRun, noteQuickAgentStop, noteQuickAgentRuntime, type QuickAgentRun } from './quick-agent-events';
 import type { QuickAgentOwner } from '../../shared/types';
 import { IPC } from '../../shared/ipc-channels';
+import { pickFields } from '../../shared/records';
 import * as os from 'os';
 import { getAgentRuntime, isChatAgent } from './agent-runtime';
 import { isShellSession } from './pty-shell-sessions';
@@ -570,11 +571,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
   const reportOutcome = (runtime: SpawnOutcome['runtime'], extra: Partial<Pick<SpawnOutcome, 'resumed' | 'terminalFallback' | 'notStarted' | 'failure'>> = {}) => {
     start.notStarted = runtime === 'not_started';
     const launchAccess: LaunchAccess | undefined = runtime !== 'not_started' && params.freeAgentMode !== undefined
-      ? {
-          freeAgentMode: params.freeAgentMode,
-          ...(params.permissionMode !== undefined && { permissionMode: params.permissionMode }),
-          ...(params.access !== undefined && { access: params.access }),
-        }
+      ? { freeAgentMode: params.freeAgentMode, ...pickFields(params, ['permissionMode', 'access']) }
       : undefined;
     try {
       inParams.onOutcome?.({
@@ -909,14 +906,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
     }
 
     // Clubhouse-managed agents (#2896): write the agent's setup into its folder
-    // before every start. An agent that used Clubhouse Mode or a
-    // persona switches to managed first, keeping what it has, and this start is
-    // its first managed one (D59). A failed switch starts it as it is.
-    if (params.kind === 'durable' && firstConfig && !firstConfig.managed) {
-      const { migrateAtSpawn } = await import('./managed-agents/auto-migrate');
-      const migrated = await migrateAtSpawn(params.projectPath, firstConfig);
-      if (migrated) firstConfig = migrated;
-    }
+    // before every start.
     if (params.kind === 'durable') {
       const config = firstConfig;
       if (config?.managed && !assertReadOnlyManaged) {
@@ -1173,34 +1163,16 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
     const startChat = async (p: SpawnAgentParams): Promise<ChatStartResult> => {
       try {
         const result = await withErrorType('chat_start_failed', () => tryStartChatAgent({
-          agentId: p.agentId,
+          ...pickFields(p, ['agentId', 'projectPath', 'cwd', 'kind', 'model', 'contextWindow', 'contextWindowNotice', 'effort',
+            'mission', 'missionRouted', 'systemPrompt', 'freeAgentMode', 'access', 'sandbox', 'approvalPolicy',
+            'resume', 'strictResume', 'sessionId', 'interactive', 'beforeCreate', 'prepareRestartCandidate']),
           ...(installation && { installation }),
-          projectPath: p.projectPath,
-          cwd: p.cwd,
-          kind: p.kind,
-          model: p.model,
-          contextWindow: p.contextWindow,
-          contextWindowNotice: p.contextWindowNotice,
-          effort: p.effort,
-          mission: p.mission,
-          missionRouted: p.missionRouted,
-          systemPrompt: p.systemPrompt,
-          freeAgentMode: p.freeAgentMode,
           permissionMode,
-          access: p.access,
-          ...(p.sandbox && { sandbox: p.sandbox }),
-          ...(p.approvalPolicy && { approvalPolicy: p.approvalPolicy }),
-          resume: p.resume,
-          strictResume: p.strictResume,
           ...(strictManagedAtWake && { strictManagedMcp: true }),
-          sessionId: p.sessionId,
-          interactive: p.interactive,
           ...(p.unattended === true && { unattended: true }),
           ...(launchExtraArgs.length > 0 && { extraArgs: launchExtraArgs }),
           ...(preapprovedClubhouseTools && { preapprovedClubhouseTools }),
           ...(loadAllTools && { loadAllTools }),
-          beforeCreate: p.beforeCreate,
-          prepareRestartCandidate: p.prepareRestartCandidate,
           observeCandidate: runtime => { chatStartRuntime = runtime; },
           ...(p.beforeInput && { beforeInput: p.beforeInput }),
           ...(quickRun && { observeStarted: (runtime: NonNullable<ReturnType<typeof getAgentRuntime>>) => observeQuickRuntime(() => getAgentRuntime(p.agentId) === runtime) }),
@@ -1603,22 +1575,10 @@ async function spawnPtyAgent(
       logFailure('core:mcp', 'MCP bridge injection skipped', err, { agentId: params.agentId });
     }),
     tel.step('clubhouse.provider.build_command', () => provider.buildSpawnCommand({
-      cwd: params.cwd,
-      model: params.model,
-      contextWindow: params.contextWindow,
-      effort: params.effort,
-      mission: params.mission,
-      systemPrompt: params.systemPrompt,
+      ...pickFields(params, ['agentId', 'cwd', 'model', 'contextWindow', 'effort', 'mission', 'systemPrompt', 'freeAgentMode',
+        'access', 'sandbox', 'approvalPolicy', 'resume', 'sessionId', 'agentFile']),
       allowedTools,
-      agentId: params.agentId,
-      freeAgentMode: params.freeAgentMode,
       permissionMode,
-      access: params.access,
-      ...(params.sandbox && { sandbox: params.sandbox }),
-      ...(params.approvalPolicy && { approvalPolicy: params.approvalPolicy }),
-      resume: params.resume,
-      sessionId: params.sessionId,
-      agentFile: params.agentFile,
       agentSource: params.agentSource ? expandHome(params.agentSource) : undefined,
       // A quick agent someone follows (a phone start, an action below Auto) runs as a session it can ask in, not one-shot.
       interactive: params.kind === 'durable' || !!params.interactive,
@@ -2157,23 +2117,11 @@ export async function listSessions(
 
 export function getAvailableOrchestrators() {
   return getAllProviders().map((p) => ({
-    id: p.id,
-    displayName: p.displayName,
-    shortName: p.shortName,
-    badge: p.badge,
+    ...pickFields(p, ['id', 'displayName', 'shortName', 'badge']),
     capabilities: p.getCapabilities(),
     // MCP servers can be handed over at launch, not only through the folder's MCP file.
     mcpLaunchFlags: !!p.buildMcpArgs,
-    conventions: {
-      configDir: p.conventions.configDir,
-      localInstructionsFile: p.conventions.localInstructionsFile,
-      legacyInstructionsFile: p.conventions.legacyInstructionsFile,
-      mcpConfigFile: p.conventions.mcpConfigFile,
-      skillsDir: p.conventions.skillsDir,
-      ...(p.conventions.skillsRoot && { skillsRoot: p.conventions.skillsRoot }),
-      agentTemplatesDir: p.conventions.agentTemplatesDir,
-      localSettingsFile: p.conventions.localSettingsFile,
-      permissionRules: p.conventions.permissionRules,
-    },
+    conventions: pickFields(p.conventions, ['configDir', 'localInstructionsFile', 'legacyInstructionsFile', 'mcpConfigFile',
+      'skillsDir', 'skillsRoot', 'agentTemplatesDir', 'localSettingsFile', 'permissionRules']),
   }));
 }

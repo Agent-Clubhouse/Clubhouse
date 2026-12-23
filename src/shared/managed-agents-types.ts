@@ -540,60 +540,6 @@ export interface ManagedTemplatePushTarget {
   note?: string;
 }
 
-/** What an agent used before Clubhouse switched it to managed on its own (D59). */
-export type ManagedMigrationFrom = 'clubhouse-mode' | 'persona';
-
-/**
- * Kept on the agent once Clubhouse has switched it to managed on its own
- * (D59). It stays after the notice is dismissed, so the agent is never
- * switched automatically again, for example after Stop managing.
- */
-export interface ManagedMigration {
-  /** When it was switched (ISO time). */
-  at: string;
-  from: ManagedMigrationFrom;
-  /** Where its earlier instructions file is kept, shortened to start at `~` when under the home folder. */
-  backup: string;
-  /** The person dismissed the notice. */
-  dismissed?: true;
-}
-
-/** The last automatic switch to managed failed (D59). Cleared by any switch. */
-export interface ManagedMigrationFailure {
-  at: string;
-  /** An error code only, as the log has it. */
-  code: string;
-  /** The reason, in words, for the switch offer. */
-  message: string;
-}
-
-/**
- * A block in an agent's setup that repeats a built-in persona's whole text
- * (#3579), left by the retired Save to Clubhouse loop. Offered for removal,
- * never removed on its own.
- */
-export interface ManagedPersonaCopies {
-  blockId: string;
-  blockName: string;
-  /** The block revision this was read from: removal is refused when the block changed since. */
-  revision: number;
-  /** Each persona repeated in it, with how many copies it has and whether removal keeps one. */
-  personas: Array<{ name: string; copies: number; keep: 'one' | 'none' }>;
-  /** Copies removal takes out. */
-  removed: number;
-  /** Bytes (UTF-8) the block gets smaller by. */
-  bytesSaved: number;
-}
-
-/** A removal of duplicate persona copies, saved as a new revision. `fromRevision` holds the text before, for Undo. */
-export interface ManagedPersonaCopiesRemoval {
-  blockId: string;
-  fromRevision: number;
-  revision: number;
-  removed: number;
-  bytesSaved: number;
-}
-
 /** What a running managed agent is waiting on. */
 export interface ManagedAgentStatus {
   managed: boolean;
@@ -611,10 +557,6 @@ export interface ManagedAgentStatus {
   cliChanged: boolean;
   /** Set when this session's setup couldn't be written: the reason. The session runs on whatever files were there. */
   deliveryFailed?: string;
-  /** A managed agent Clubhouse switched on its own, until the notice is dismissed (D59). */
-  migrated?: { from: ManagedMigrationFrom; backup: string };
-  /** An unmanaged agent whose automatic switch failed: the reason (D59). */
-  migrationFailed?: string;
   /**
    * A running agent's MCP servers that can't start because variables they
    * need aren't set in the environment its session started with. Names only,

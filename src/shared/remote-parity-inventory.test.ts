@@ -117,22 +117,18 @@ describe('remote parity inventory ratchet', () => {
     const remaining = Object.values(REMOTE_PARITY_INVENTORY).filter(row => row.kind === 'legacy-unclassified').length;
     expect(remaining).toBeLessThanOrEqual(baseline.unclassified.length);
   });
-  it('backs all 7 #4675 project write channels with registered routes and zero remaining unclassified project:* channels', () => {
+  it('backs all 5 #4675 project write channels with registered routes and zero remaining unclassified project:* channels', () => {
     const expected: ReadonlyArray<[string, string, string]> = [
       [IPC.PROJECT.WRITE_LAUNCH_WRAPPER, 'POST', '/api/v1/projects/project/launch-wrapper'],
       [IPC.PROJECT.WRITE_MCP_CATALOG, 'POST', '/api/v1/projects/project/mcp-catalog'],
       [IPC.PROJECT.WRITE_DEFAULT_MCPS, 'POST', '/api/v1/projects/project/default-mcps'],
       [IPC.PROJECT.LINKS_APPLY, 'POST', '/api/v1/projects/links'],
       [IPC.PROJECT.RESET_PROJECT, 'POST', '/api/v1/projects/project/reset'],
-      [IPC.PROJECT.IMPORT_RETIRE_REVIEW, 'POST', '/api/v1/projects/imports/retire-review'],
-      [IPC.PROJECT.IMPORT_RETIRE, 'POST', '/api/v1/projects/imports/retire'],
       [IPC.ANNEX_CLIENT.PROJECT_CLUBHOUSE_FILES, 'GET', '/api/v1/projects/project/clubhouse-files'],
       [IPC.ANNEX_CLIENT.PROJECT_WRITE_LAUNCH_WRAPPER, 'POST', '/api/v1/projects/project/launch-wrapper'],
       [IPC.ANNEX_CLIENT.PROJECT_WRITE_MCP_CATALOG, 'POST', '/api/v1/projects/project/mcp-catalog'],
       [IPC.ANNEX_CLIENT.PROJECT_WRITE_DEFAULT_MCPS, 'POST', '/api/v1/projects/project/default-mcps'],
       [IPC.ANNEX_CLIENT.PROJECT_RESET, 'POST', '/api/v1/projects/project/reset'],
-      [IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE_REVIEW, 'POST', '/api/v1/projects/imports/retire-review'],
-      [IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE, 'POST', '/api/v1/projects/imports/retire'],
     ];
     for (const [channel, method, routePath] of expected) {
       expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
@@ -455,12 +451,6 @@ it('backs all #4677 group-project write and create parity channels with register
     [IPC.GROUP_PROJECT.SET_AUTOMATIC_MEMBERSHIP, 'POST', '/api/v1/group-projects/gp/automatic-membership'],
     [IPC.GROUP_PROJECT.CREATE_HOSTS, 'GET', '/api/v1/group-projects/create-hosts'],
     [IPC.GROUP_PROJECT.CREATE_ON_HOST, 'POST', '/api/v1/group-projects/create-on-host'],
-    [IPC.ANNEX_CLIENT.GP_ADD_MEMBER, 'POST', '/api/v1/group-projects/gp/members/add'],
-    [IPC.ANNEX_CLIENT.GP_EXCLUDE_MEMBER, 'POST', '/api/v1/group-projects/gp/members/exclude'],
-    [IPC.ANNEX_CLIENT.GP_CONFIRM_UNLINKED_MEMBERS, 'POST', '/api/v1/group-projects/gp/members/confirm-unlinked'],
-    [IPC.ANNEX_CLIENT.GP_SET_AUTOMATIC_MEMBERSHIP, 'POST', '/api/v1/group-projects/gp/automatic-membership'],
-    [IPC.ANNEX_CLIENT.GP_CREATE_HOSTS, 'GET', '/api/v1/group-projects/create-hosts'],
-    [IPC.ANNEX_CLIENT.GP_CREATE_ON_HOST, 'POST', '/api/v1/group-projects/create-on-host'],
   ];
   for (const [channel, method, routePath] of remoteWrites) {
     expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });

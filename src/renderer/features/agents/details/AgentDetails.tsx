@@ -18,7 +18,6 @@ import { useNow } from '../../../hooks/useNow';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Agent, Project } from '../../../../shared/types';
-import { relevantUsageLimits, resolveActiveChatModel } from '../../../../shared/chat';
 import type { BranchChanges } from '../../../../shared/git-branch';
 import type { ChatItem, ChatSessionView } from '../../../stores/chatStore';
 import { useAgentStore } from '../../../stores/agentStore';
@@ -30,12 +29,11 @@ import { useReadFor } from '../../../hooks/useRead';
 import { jumpToCanvas, useAgentCanvases } from './agent-canvases';
 import { CanvasMembershipList } from './CanvasMembershipList';
 import { getOrchestratorLabel } from '../orchestrator-colors';
-import { DRIVER_LABELS, limitLabel, limitName } from '../chat/ChatHeader';
+import { contextAndLimits, DRIVER_LABELS, limitLabel, limitName } from '../chat/ChatHeader';
 import { SubagentList, subagentSummary } from '../chat/AgentMapPanel';
 import { buildAgentMap, formatCost, formatDuration, formatTokens, type AgentMap } from '../chat/view-model';
 import { ChangesCard, type ChangesScope } from './ChangesCard';
 import { AgentActionsCard, DispatcherActionsCard } from '../../actions/AgentActionsPage';
-import { DispatcherScribeCard } from '../../scribe/DispatcherScribeCard';
 import { CardNote, CardRow, DetailsCard, UsageBar } from './DetailsCard';
 import { SettingsCard } from './SettingsCard';
 import { McpCard } from './McpCard';
@@ -241,9 +239,7 @@ function LocalAgentDetails({ agent, chat, agentMap, onShowInStream, missedSubage
   // Subagents: only when the agent reports them.
   const showSubagents = !dispatcher && !!map && map.mode !== 'none';
 
-  // Context window: only once the agent has reported how full it is.
-  const ctx = !asleep && !dispatcher && chat && chat.capabilities && chat.capabilities.usage !== 'none' ? chat.usage.context : null;
-  const ctxPct = ctx && ctx.size > 0 ? Math.min(100, Math.round((ctx.used / ctx.size) * 100)) : null;
+  const { ctx, ctxPct, limits } = contextAndLimits(chat, agent.model, agent.orchestrator);
 
   // Session: live stats only; the settings are in the Settings card.
   const session = chat?.usage.session;
@@ -258,10 +254,6 @@ function LocalAgentDetails({ agent, chat, agentMap, onShowInStream, missedSubage
     lastSession && lastSession.durationMs > 0 ? formatShortDuration(lastSession.durationMs) : null,
     lastSession && lastSession.costUsd > 0 ? formatUsd(lastSession.costUsd) : null,
   ].filter(Boolean).join(' · ');
-  const activeModel = resolveActiveChatModel(chat?.model, agent.model);
-  const limits = chat?.capabilities?.limits
-    ? relevantUsageLimits(chat.usage.limits, { model: activeModel, provider: chat.provider ?? agent.orchestrator })
-    : [];
   const showEvidence = !dispatcher && (!asleep || !!chat);
   const available = new Set<CardId>(['settings', 'actions']);
   if (!dispatcher) { available.add('changes'); available.add('session'); }
@@ -271,7 +263,6 @@ function LocalAgentDetails({ agent, chat, agentMap, onShowInStream, missedSubage
   if (orchestration.showOrchestrate) available.add('orchestrate');
   if (showConnections) available.add('connections');
   if (showEvidence) available.add('skills-mcp');
-  if (dispatcher) available.add('scribe');
   // Its peers on other computers (#3349), compact. Settings › Dispatcher has the full list.
   const presence = useDispatcherPresence();
   const otherMachines = dispatcher ? presence?.remotes ?? [] : [];
@@ -393,10 +384,6 @@ function LocalAgentDetails({ agent, chat, agentMap, onShowInStream, missedSubage
         ? <DispatcherActionsCard open={open('actions')} onToggle={() => toggleCard('actions')} />
         : <AgentActionsCard key={agent.id} agentId={agent.id} agentName={agent.name} projectId={agent.projectId} open={open('actions')} onToggle={() => toggleCard('actions')} />}
 
-      {dispatcher && (
-        <DispatcherScribeCard open={open('scribe')} onToggle={() => toggleCard('scribe')} />
-      )}
-
       {showEvidence && <DetailsCard id="skills-mcp" title="Skills and MCP" summary={asleep ? 'last session evidence' : 'connections and session reports'} open={open('skills-mcp')} onToggle={() => toggleCard('skills-mcp')}>
         <CardNote>Configured skills and MCP servers are in Settings. These are connection status and CLI-reported session evidence.</CardNote>
         {!asleep && <McpCard
@@ -433,7 +420,8 @@ function LocalAgentDetails({ agent, chat, agentMap, onShowInStream, missedSubage
           {cost || tokens ? <>{cost}{cost && tokens ? <span className="text-ctp-overlay1"> · </span> : null}{tokens ? <span className={cost ? 'text-ctp-overlay1' : ''}>{formatTokens(tokens)} tokens</span> : null}</>
             : <span className="text-ctp-overlay1">{chat ? 'none yet' : 'not reported in the Terminal view'}</span>}
         </CardRow>
-        {ctx && ctxPct !== null && (
+        {/* Only once the agent has reported how full it is. */}
+        {!asleep && !dispatcher && ctx && ctxPct !== null && (
           <section aria-label="Context window" data-testid="details-session-context">
             <CardRow label="Context window" labelWidth="wide">
               <span>{ctxPct}% of {formatTokens(ctx.size)}{ctx.window === 'input' ? ' input' : ''}</span>

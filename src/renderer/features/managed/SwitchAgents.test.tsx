@@ -24,11 +24,6 @@ afterEach(() => {
 });
 
 describe('legacy detection', () => {
-  it('no longer reads Clubhouse Mode: it was retired, and its setting isn\'t read by the app (#2901)', () => {
-    expect(legacyUse(config('a'))).toBeNull();
-    expect(legacyUse(config('a', { clubhouseModeOverride: false }))).toBeNull();
-  });
-
   it('names a persona, a custom one by its id, and ignores a managed agent', () => {
     expect(legacyUse(config('a', { persona: 'qa' }))).toEqual({ persona: 'Quality Assurance' });
     expect(legacyUse(config('a', { persona: 'my-reviewer' }))?.persona).toBe('my-reviewer');
@@ -74,13 +69,10 @@ describe('Help without Clubhouse Mode and personas (#2901)', () => {
     }
   });
 
-  it('tells a plain agent what it still sets, and that Orchestrator agents keep orchestrating when switched', () => {
+  it('tells a plain agent what it still sets', () => {
     const topics = HELP_SECTIONS.flatMap((s) => s.topics);
     const durable = topics.find((t) => t.id === 'agents-durable')!.content;
     expect(durable).toContain('set its **Runs on** and **Model**, and optionally its **MCP servers** and **Access**');
-    const helpers = topics.find((t) => t.id === 'agents-orchestrated-helpers')!.content;
-    expect(helpers).not.toContain('persona start with the switch on');
-    expect(helpers).toContain('keeps the switch on when it switches to managed');
   });
 });
 
@@ -89,7 +81,7 @@ describe('Settings, Move to managed', () => {
     alpha: [
       config('ada', { persona: 'researcher' }),
       config('bea', { persona: 'qa' }),
-      config('cal', { clubhouseModeOverride: true }),
+      config('cal'),
       config('dot', { managed: { version: 1, blocks: [], skills: [], mcps: [] } }),
       // Never offered: a helper, a disposed agent and one still being created.
       config('hal', { persona: 'qa', parentAgentId: 'ada' }),
@@ -114,8 +106,7 @@ describe('Settings, Move to managed', () => {
     for (const name of ['dot', 'hal', 'ivy', 'jo']) expect(screen.queryByText(name)).toBeNull();
     expect(row('ada')).toHaveTextContent('alpha · Researcher persona');
     expect(row('bea')).toHaveTextContent('alpha · Quality Assurance persona');
-    // A running legacy agent switches on its own at its next start (D59).
-    expect(row('bea')).toHaveTextContent('Running. It switches on its own at its next start.');
+    expect(row('bea')).toHaveTextContent('Running: the switch applies at its next start.');
     expect(row('cal')).toHaveTextContent('alpha · Plain');
     expect(row('eve')).toHaveTextContent("Beta · Quality Assurance persona");
     expect(row('eve')).toHaveTextContent("Works in the project folder, so it can't be managed.");
@@ -124,23 +115,6 @@ describe('Settings, Move to managed', () => {
     expect(box('bea').disabled).toBe(false);
     expect(box('eve').disabled).toBe(true);
     expect(screen.getByTestId('managed-switch-run')).toHaveTextContent('Switch 1 to managed');
-    expect(screen.getByText(/switch on their own at their next start, so most agents here are plain ones, plus any that couldn't switch\./)).toBeTruthy();
-  });
-
-  it('shows why an automatic switch failed, and keeps the agent ticked to switch by hand (D59)', async () => {
-    lists.alpha[0] = config('ada', { managedMigrationFailure: { at: '2026-11-07T02:00:00.000Z', code: 'invalid', message: 'Two skills use the folder name ship.' } });
-    useAgentStore.setState({ agents: { bea: { id: 'bea', status: 'running' } as Agent, cal: { id: 'cal', status: 'running' } as Agent } });
-    try {
-      render(<SwitchAgentsSettingsView />);
-      await waitFor(() => expect(screen.getAllByTestId('managed-switch-row')).toHaveLength(5));
-      expect(within(row('ada')).getByTestId('managed-switch-failed')).toHaveTextContent("Clubhouse couldn't switch it when it updated. Two skills use the folder name ship.");
-      expect(box('ada').checked).toBe(true);
-      expect(within(row('bea')).queryByTestId('managed-switch-failed')).toBeNull();
-      // A plain agent never switches on its own.
-      expect(row('cal')).toHaveTextContent('Running: the switch applies at its next start.');
-    } finally {
-      lists.alpha[0] = config('ada', { persona: 'researcher' });
-    }
   });
 
   it('disables an agent that is waking, and drops its tick', async () => {

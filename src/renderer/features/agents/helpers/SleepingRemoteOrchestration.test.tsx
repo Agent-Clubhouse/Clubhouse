@@ -24,7 +24,7 @@ function satellite(state = 'connected', snapshot = {}) { useAnnexClientStore.set
 beforeEach(() => {
   useAgentDetailsStore.setState({ open: false, focus: null }); useProjectStore.setState({ projects: [], activeProjectId: null }); useAgentStore.setState({ agents: { [agent.id]: agent }, agentIcons: {} });
   satellite(); read.mockReset().mockResolvedValue({ status: 'ok', value: fixture() }); transcript.mockReset().mockResolvedValue({ events: [], readOnly: true });
-  Object.assign(window.clubhouse.annexClient, { agentDetails: read, chatPage: transcript, agentSettings: vi.fn(async () => ({ status: 'unavailable' })) });
+  Object.assign(window.clubhouse.annexClient, { agentDetails: read, chatPage: transcript });
   for (const [object, method] of [[window.clubhouse.agent, 'listDurable'], [window.clubhouse.agent, 'getDurableConfig'], [window.clubhouse.agent, 'getOrchestrationPolicy'], [window.clubhouse.git, 'info'], [window.clubhouse.actions, 'list']] as const) Object.assign(object, { [method]: vi.fn() });
 });
 afterEach(() => {

@@ -36,7 +36,7 @@ export interface ManagedState {
   defaultHelperTemplateId?: string;
   /** Orchestrators may name a template or add and remove parts for a helper (#2899). Off unless the person turns it on. */
   helperTemplateChoice?: boolean;
-  /** One-time settings migrations done for the switch away from Clubhouse Mode (D61, D63): id to when. */
+  /** One-time settings migrations earlier versions did (D61, D63), id to when. Nothing reads it; kept so an older version doesn't repeat them. */
   migrations?: Record<string, string>;
   /** Each retired built-in part or template and the custom copy that took its place (D99), so it is copied once. */
   retiredCopies?: Record<string, string>;

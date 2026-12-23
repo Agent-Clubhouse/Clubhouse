@@ -1,51 +1,44 @@
 /** Closed metadata validation. Projections cannot become a second payload/secret channel. */
-import type { AssetKind, AssetProjection, CatalogEntry } from '../../../shared/asset-catalog-types';
-import { hasOwn, isAssetId, nameIssues, ownerIssues, sourceIssues, validatePayload, confinedPluginPath, HOOK_EVENTS } from './validation';
+import type { AssetKind, CatalogEntry } from '../../../shared/asset-catalog-types';
+import { confinedPluginPath, hasOwn, HOOK_EVENTS, isActivation, isAssetId, isAssetOwner, isSha256, isSourceContract, nameIssues, sourceIssues, validatePayload } from './validation';
 import { isRecord, onlyKeys } from '../../../shared/records';
-const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every(s => typeof s === 'string');
-const hash = (v: unknown) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
-export const ASSET_KINDS: readonly AssetKind[] = ['mcp', 'skill', 'block', 'rule', 'hook', 'plugin'];
-export function isProjection(kind: AssetKind, raw: unknown): raw is AssetProjection {
-  if (!isRecord(raw) || raw.kind !== kind) return false;
-  switch (kind) {
-    case 'block': return onlyKeys(raw, ['kind', 'bytes']) && Number.isSafeInteger(raw.bytes) && (raw.bytes as number) >= 0;
-    case 'rule': return onlyKeys(raw, ['kind', 'bytes', 'activation']) && Number.isSafeInteger(raw.bytes) && (raw.bytes as number) >= 0
-      && ['always', 'directory', 'glob', 'manual', 'model-decision'].includes(String(raw.activation));
-    case 'skill': return onlyKeys(raw, ['kind', 'skillName', 'filePaths']) && confinedPluginPath(raw.skillName) && strings(raw.filePaths) && raw.filePaths.every(confinedPluginPath);
-    case 'mcp': {
-      if (!onlyKeys(raw, ['kind', 'serverKey', 'transport', 'envVars', 'auth', 'upstream'])) return false;
-      const payload = { serverKey: raw.serverKey, transport: raw.transport, envVars: raw.envVars, ...(raw.auth && { auth: raw.auth }),
-        ...(raw.upstream && isRecord(raw.upstream) && { upstream: { package: raw.upstream.package, ...(raw.upstream.version !== undefined && { version: raw.upstream.version }) } }),
-        ...(raw.transport === 'stdio' ? { command: 'metadata-only' } : { url: 'https://example.com' }) };
-      return strings(raw.envVars) && validatePayload('mcp', payload, true).ok && (raw.upstream === undefined || isRecord(raw.upstream)
-        && onlyKeys(raw.upstream, ['package', 'version', 'floating']) && typeof raw.upstream.floating === 'boolean');
-    }
-    case 'hook': return onlyKeys(raw, ['kind', 'event', 'sourceContract', 'filePaths', 'envVars']) && (HOOK_EVENTS as readonly unknown[]).includes(raw.event)
-      && ['claude-code', 'antigravity', 'copilot', 'codex', 'clubhouse'].includes(String(raw.sourceContract))
-      && strings(raw.filePaths) && raw.filePaths.every(confinedPluginPath) && strings(raw.envVars) && raw.envVars.every(v => /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(v));
-    case 'plugin': return onlyKeys(raw, ['kind', 'scope', 'constituents', 'bundleSha256']) && validatePayload('plugin', {
-      schemaVersion: 1, scope: raw.scope, description: '', constituents: raw.constituents, inventoryFiles: [], bundleSha256: raw.bundleSha256,
-      provenance: { format: 'clubhouse', importerVersion: 1, sourceKey: 'metadata', manifestSha256: '0'.repeat(64), sourceSnapshotSha256: '0'.repeat(64) },
-    }).ok;
-  }
-}
-/** Saved copies are readable provenance; sourceIssues still refuses callers claiming a copy on writes. */
-function storedSource(raw: unknown): boolean {
-  if (isRecord(raw) && raw.kind === 'copy') return onlyKeys(raw, ['kind', 'originAssetId', 'originRevision']) && isAssetId(raw.originAssetId)
-    && Number.isSafeInteger(raw.originRevision) && (raw.originRevision as number) >= 1;
-  return sourceIssues(raw, true).length === 0;
-}
+import { closedRecord, isBoolean, isString, listOf, matching, oneOf, optional, whole } from '../../../shared/shapes';
+const isStrings = listOf(isString);
+const isPaths = listOf(confinedPluginPath);
+const isUpstream = closedRecord({ package: isString, version: optional(isString), floating: isBoolean });
+/** What each kind's projection may hold. An MCP's and a plugin's values follow the payload's own rules. */
+const PROJECTIONS: Record<AssetKind, (raw: Record<string, unknown>) => boolean> = {
+  block: closedRecord({ kind: isString, bytes: whole(0) }),
+  rule: closedRecord({ kind: isString, bytes: whole(0), activation: isActivation }),
+  skill: closedRecord({ kind: isString, skillName: confinedPluginPath, filePaths: isPaths }),
+  hook: closedRecord({ kind: isString, event: oneOf(...HOOK_EVENTS), sourceContract: isSourceContract, filePaths: isPaths, envVars: listOf(matching(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/)) }),
+  mcp: (raw) => {
+    const { serverKey, transport, envVars, auth, upstream } = raw;
+    return onlyKeys(raw, ['kind', 'serverKey', 'transport', 'envVars', 'auth', 'upstream']) && isStrings(envVars) && optional(isUpstream)(upstream) && validatePayload('mcp', {
+      serverKey, transport, envVars, auth: auth || undefined, upstream: upstream && { package: upstream.package, version: upstream.version },
+      ...(transport === 'stdio' ? { command: 'metadata-only' } : { url: 'https://example.com' }),
+    }, true).ok;
+  },
+  plugin: (raw) => onlyKeys(raw, ['kind', 'scope', 'constituents', 'bundleSha256']) && validatePayload('plugin', {
+    schemaVersion: 1, scope: raw.scope, description: '', constituents: raw.constituents, inventoryFiles: [], bundleSha256: raw.bundleSha256,
+    provenance: { format: 'clubhouse', importerVersion: 1, sourceKey: 'metadata', manifestSha256: '0'.repeat(64), sourceSnapshotSha256: '0'.repeat(64) },
+  }).ok,
+};
+const isCopy = closedRecord({ kind: oneOf('copy'), originAssetId: isAssetId, originRevision: whole(1) });
+const isEntry = closedRecord({
+  id: isAssetId, kind: oneOf(...Object.keys(PROJECTIONS) as AssetKind[]), name: (name: unknown): name is string => !nameIssues(name).length, owner: isAssetOwner,
+  /** Saved copies are readable provenance; sourceIssues still refuses callers claiming a copy on writes. */
+  source: (raw: unknown): raw is CatalogEntry['source'] => isCopy(raw) || !sourceIssues(raw, true).length,
+  createdAt: isString, headRevision: whole(1), deletedAt: optional(isString),
+  revisions: listOf(closedRecord({ revision: whole(1), savedAt: isString, contentHash: isSha256, projection: isRecord })),
+});
 export function isCatalogEntry(key: string, raw: unknown): raw is CatalogEntry {
-  if (!isAssetId(key) || !isRecord(raw) || raw.id !== key || !onlyKeys(raw, ['id', 'kind', 'name', 'owner', 'source', 'createdAt', 'headRevision', 'revisions', 'deletedAt'])
-    || !(ASSET_KINDS as readonly unknown[]).includes(raw.kind) || nameIssues(raw.name).length || ownerIssues(raw.owner).length || !storedSource(raw.source)
-    || typeof raw.createdAt !== 'string' || !Number.isSafeInteger(raw.headRevision) || (raw.headRevision as number) < 1
-    || raw.deletedAt !== undefined && typeof raw.deletedAt !== 'string' || !Array.isArray(raw.revisions) || raw.revisions.length === 0) return false;
+  if (!isEntry(raw) || raw.id !== key) return false;
+  const { kind, headRevision, revisions } = raw;
   let previous = 0;
-  for (const r of raw.revisions) {
-    if (!isRecord(r) || !onlyKeys(r, ['revision', 'savedAt', 'contentHash', 'projection']) || !Number.isSafeInteger(r.revision)
-      || (r.revision as number) <= previous || (r.revision as number) > (raw.headRevision as number) || typeof r.savedAt !== 'string'
-      || !hash(r.contentHash) || !isProjection(raw.kind as AssetKind, r.projection)) return false;
-    previous = r.revision as number;
+  for (const { revision, projection } of revisions) {
+    if (revision <= previous || revision > headRevision || projection.kind !== kind || !PROJECTIONS[kind](projection)) return false;
+    previous = revision;
   }
-  return hasOwn(raw, 'deletedAt') || previous === raw.headRevision;
+  return previous > 0 && (hasOwn(raw, 'deletedAt') || previous === headRevision);
 }

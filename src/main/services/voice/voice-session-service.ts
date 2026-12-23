@@ -33,11 +33,10 @@ import { VoiceQuietActivity } from './quiet-activity';
 import { isVoiceDisclosureAccepted, sameVoiceDisclosureContext, type VoiceDisclosureContext } from './disclosure';
 import { stopVoiceSample } from './voice-preview';
 import { reserveVoiceCall } from './voice-reservation';
-import { followCall, liveTranscriptTurns } from './voice-call-log';
+import { followCall } from './voice-call-log';
 import { VoiceEndCall } from './voice-end-call';
 import { requestVoiceCallContext } from './voice-call-context';
 import { isOtherVoiceBusy, notifyVoiceBusyChanged, setDesktopVoiceBusy } from './voice-busy';
-import { notifyVoiceSessionHandedOver, registerVoiceHandover, type VoiceSessionHandover } from './voice-handover';
 export { THIRD_PERSON_WORDS, voiceInstructions } from './voice-instructions';
 export { isVoiceSessionBusy, setOtherVoiceBusy } from './voice-busy';
 import { voiceInstructions } from './voice-instructions';
@@ -72,8 +71,6 @@ export class VoiceServiceError extends Error {
 
 interface Active {
   providerId: string;
-  /** The Dispatcher's call background this call was started with ('' when none). A group call that adopts it keeps it. */
-  background: string;
   session: VoiceBackendSession;
   bridge: VoiceDispatcherBridge;
   endCall: VoiceEndCall;
@@ -146,7 +143,7 @@ export function getVoiceUsageToday(): VoiceUsageToday {
   return readVoiceUsageToday(usageDeps);
 }
 
-function ended(current: Active, reason: VoiceEndReason | 'group', options: { silent?: boolean } = {}): void {
+function ended(current: Active, reason: VoiceEndReason): void {
   if (current.ended) return;
   current.ended = true;
   current.callLog.setUnspokenUpdates(current.bridge.pendingUpdates);
@@ -160,13 +157,7 @@ function ended(current: Active, reason: VoiceEndReason | 'group', options: { sil
   if (active === current) active = null;
   if (!current.stopping && !starting) current.release();
   notifyVoiceBusyChanged();
-  // Handed over to a group call: the session goes on there, so nobody is told it ended.
-  if (options.silent || reason === 'group') return;
-  tellEnded(current.session.id, reason);
-}
-
-function tellEnded(sessionId: string, reason: VoiceEndReason): void {
-  endedListeners.emit({ sessionId, reason });
+  endedListeners.emit({ sessionId: current.session.id, reason });
 }
 
 export interface VoiceStarted {
@@ -284,7 +275,7 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
       ...(consent ? { consent, consentDelivery: consent } : {}),
       onPendingUpdates: callLog.setUnspokenUpdates,
     });
-    const current: Active = { providerId: backend.info.id, background, session, bridge, endCall, consent, meter, callLog, ended: false, release };
+    const current: Active = { providerId: backend.info.id, session, bridge, endCall, consent, meter, callLog, ended: false, release };
     active = current;
     notifyVoiceBusyChanged();
     session.onEvent(current.callLog.onEvent);
@@ -345,47 +336,6 @@ export async function stopVoiceSession(reason: VoiceEndReason = 'stopped', sessi
     current.release();
   }
 }
-
-/** The live 1:1 call's session id, when one could be handed over now. */
-export function handoverableVoiceSessionId(): string | null {
-  const current = active;
-  return current && !current.ended && !current.stopping && !current.endCall.isEnding && !current.session.isClosed ? current.session.id : null;
-}
-
-/**
- * Turn the live 1:1 call over to a group call (#5189), without hanging up: the
- * backend session, its media and the voice slot stay up and pass to the
- * caller. Here the call ends quietly: its bridge, spoken approvals, spoken
- * hang-up and meter stop, its call log closes with what was said so far, and
- * no ended event goes out (the renderer keeps its peer connection). Null when
- * there is no such call, or it is ending.
- */
-export async function handOverVoiceSession(sessionId: string): Promise<VoiceSessionHandover | null> {
-  const current = active;
-  if (!current || current.session.id !== sessionId || handoverableVoiceSessionId() !== sessionId) return null;
-  const turns = liveTranscriptTurns(sessionId);
-  // Held, not released: the slot goes with the session.
-  current.stopping = true;
-  ended(current, 'group', { silent: true });
-  await current.bridge.stop();
-  if (current.session.isClosed) {
-    // It ended while its bridge stopped: nothing is handed over, the slot is free again, and its
-    // window hears of the end as of any other (the quiet end above told it nothing).
-    current.release();
-    tellEnded(sessionId, 'connection_lost');
-    return null;
-  }
-  notifyVoiceSessionHandedOver(sessionId);
-  return { session: current.session, providerId: current.providerId, turns, background: current.background, release: current.release };
-}
-
-// The group call service reaches the handover through voice-handover.ts, so it never imports this module.
-registerVoiceHandover({
-  handoverableId: handoverableVoiceSessionId,
-  turns: (id) => liveTranscriptTurns(id),
-  providerId: (id) => (active && active.session.id === id ? active.providerId : null),
-  handOver: handOverVoiceSession,
-});
 
 /** After settings are saved: voice ends if its flag, its provider's flag, or the Dispatcher was turned off. */
 export async function onVoiceSettingsChanged(): Promise<void> {

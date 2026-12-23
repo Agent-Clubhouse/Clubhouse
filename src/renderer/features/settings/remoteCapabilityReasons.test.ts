@@ -38,7 +38,6 @@ const SURFACES: Record<SurfaceId, string> = {
   'app.group-projects': 'Not available for remote editing yet. Change group projects settings directly on Mac Mini.',
   'app.notifications': 'Not available for remote editing yet. Change notifications & alerts settings directly on Mac Mini.',
   'app.plugins': 'Not available for remote editing yet. Change plugins settings directly on Mac Mini.',
-  'project.notifications': 'Not available for remote editing yet. Change notifications & alerts settings directly on Mac Mini.',
   'project.orchestrators': 'Not available for remote editing yet. Change agents & clis settings directly on Mac Mini.',
   'project.plugins': 'Not available for remote editing yet. Change plugins settings directly on Mac Mini.',
 };

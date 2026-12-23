@@ -109,7 +109,7 @@ export const CROSS_PROJECT_OFF_MESSAGE = 'Cross-project helpers are turned off f
 export const MCP_CALLER_UNKNOWN_MESSAGE = 'Clubhouse couldn\'t read this agent\'s settings, so Clubhouse tools are unavailable. Restart the agent, or tell the user.';
 
 /** Where each field of a resolved policy came from. */
-export type OrchestrationPolicySource = 'agent' | 'default';
+type OrchestrationPolicySource = 'agent' | 'default';
 
 export interface ResolvedOrchestrationPolicy extends OrchestrationPolicy {
   sources: Record<keyof OrchestrationPolicy, OrchestrationPolicySource>;
@@ -207,9 +207,6 @@ export function applyOrchestrationPatch(
 
 /**
  * Resolve a policy: the agent's own fields, then ORCHESTRATION_DEFAULTS.
- * (The persona layer that sat between them was retired in #2901: the switch
- * to managed and the startup pass wrote what it decided to agents' own fields
- * first, see managed-agents/legacy-migration.)
  *
  * An unset `connectToDispatcher` follows the resolved `orchestrate` (#2578),
  * with `default` as its source, so agents that orchestrate connect without a

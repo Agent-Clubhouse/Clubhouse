@@ -24,14 +24,9 @@ export interface GrantCallerFacts {
   dispatcherChat?: boolean;
   /**
    * A Scribe helper (#4750): observe-only, never acts. Its grants replace all
-   * others so it never inherits `every_agent` or fixed helper grants.
+   * others so it never inherits `every_agent`.
    */
   scribe?: boolean;
-  /**
-   * Scoped targets for a Scribe helper's `agent.observe` and `agent.read` grants.
-   * When omitted, defaults to connected agents and app-level observation.
-   */
-  scribeTargets?: readonly GrantTarget[];
   /** Has an orchestrator. */
   helper: boolean;
   /** "Let this agent orchestrate" is on. */
@@ -94,26 +89,21 @@ function dispatcherChatGrants(): Grant[] {
   ];
 }
 
-const DEFAULT_SCRIBE_TARGETS: readonly GrantTarget[] = [CONNECTED, APP];
-
 /**
- * A Scribe helper (#4750): observe-only, never acts. Grants only `agent.observe`
- * and `agent.read` scoped to its target set, with zero messaging, wake, sleep,
- * action, settings, connection, handoff, memory or notification grants.
+ * A Scribe helper (#4750): it reads the agents it is connected to, which are
+ * the ones it watches, adds to its own notes, and reports to its Dispatcher.
+ * Nothing that acts on another agent, a project, an Action or a setting.
  */
-function scribeGrants(facts: GrantCallerFacts): Grant[] {
+function scribeGrants(): Grant[] {
   const structural = g('structural');
-  const targets = facts.scribeTargets ?? DEFAULT_SCRIBE_TARGETS;
-  const out: Grant[] = [];
-  for (const target of targets) {
-    out.push(structural('agent.observe', target));
-    if (target.kind !== 'app') out.push(structural('agent.read', target));
-  }
-  return out;
+  return [
+    structural('agent.observe', CONNECTED), structural('agent.observe', APP), structural('agent.read', CONNECTED),
+    structural('agent.message', { kind: 'parent' }),
+  ];
 }
 
 export function defaultGrants(facts: GrantCallerFacts): Grant[] {
-  if (facts.scribe) return scribeGrants(facts);
+  if (facts.scribe) return scribeGrants();
   if (facts.dispatcherChat) return dispatcherChatGrants();
   const every = g('every_agent');
   const structural = g('structural');

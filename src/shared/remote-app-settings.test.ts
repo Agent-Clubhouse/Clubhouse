@@ -33,6 +33,7 @@ describe('remote app settings contract', () => {
     const response = { version: 1, revision: valid.expectedRevision, richChatContent: { stored: null, effective: true, source: 'default' }, startup: { safeMode: false } };
     expect(isRemoteAppSettings(response)).toBe(true);
     expect(isRemoteAppSettings({ ...response, catalog: [{ key: 'app.keepAwake', revision: valid.expectedRevision, stored: true, effective: true, source: 'saved', writable: true }] })).toBe(false);
+    expect(isRemoteAppSettings({ ...response, catalog: new Array(1) })).toBe(false);
   });
   it('retains known controls and the legacy view when a newer host adds a bounded unknown row', () => {
     const response = { version: 1, revision: valid.expectedRevision, richChatContent: { stored: null, effective: true, source: 'default' }, startup: { safeMode: false }, catalog: [

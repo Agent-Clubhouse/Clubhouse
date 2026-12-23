@@ -28,10 +28,10 @@ vi.mock('electron', () => ({
   ipcMain: { handle: (channel: string, fn: (...args: unknown[]) => Promise<unknown>) => { h.handlers.set(channel, fn); } },
 }));
 vi.mock('../services/managed-agents', () => ({
-  managedAgents: () => h.service, dismissMigrationNotice: vi.fn(), restartManagedAgent: vi.fn(), statusFor: vi.fn(), isAgentWorking: vi.fn(),
+  managedAgents: () => h.service, restartManagedAgent: vi.fn(), statusFor: vi.fn(), isAgentWorking: vi.fn(),
 }));
 vi.mock('../services/managed-agents/agents', () => ({ applyManagedSettings: vi.fn(), convertToManaged: vi.fn(), createManagedAgent: vi.fn(), previewConvert: vi.fn() }));
-vi.mock('../services/managed-agents/auto-migrate', () => ({ withSwitchLock: vi.fn() }));
+vi.mock('../services/managed-agents/switch-lock', () => ({ withSwitchLock: vi.fn() }));
 vi.mock('../services/managed-agents/delivery', () => ({ previewManagedSetup: vi.fn() }));
 vi.mock('../services/agent-config', () => ({ getDurableConfig: h.getDurableConfig }));
 vi.mock('../services/agent-system', () => ({ resolveOrchestrator: vi.fn(async () => undefined) }));

@@ -34,7 +34,6 @@ import { panelBrowser } from './panelBrowser';
 import { hookServer } from './hookServer';
 import { voice } from './voice';
 import { voiceRemote } from './voice-remote';
-import { voiceGroup } from './voice-group';
 import { telemetrySettings } from './telemetrySettings';
 import { feedback } from './feedback';
 import { telemetry } from './telemetry';
@@ -161,7 +160,6 @@ describe('preload IPC bridge', () => {
       hookServer,
       voice,
       voiceRemote,
-      voiceGroup,
       telemetrySettings,
       feedback,
       telemetry,
@@ -499,37 +497,6 @@ describe('preload IPC bridge', () => {
 
       await api.annexClient.projectReset('sat-1', 'p1', 'Alpha');
       expect(invoke).toHaveBeenLastCalledWith('annex-client:project-reset', 'sat-1', 'p1', 'Alpha');
-
-      await api.annexClient.projectImportRetireReview('sat-1', 'dispatcher', 'imp-1', '/projects/repo');
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:project-import-retire-review', 'sat-1', 'dispatcher', 'imp-1', '/projects/repo');
-
-      await api.annexClient.projectImportRetire('sat-1', 'rev-1');
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:project-import-retire', 'sat-1', 'rev-1');
-    });
-
-    it('invokes the 6 #4677 group-project parity channels with no undefined trailing args', async () => {
-      const REMOTE_FP = 'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99';
-      await api.annexClient.gpAddMember('sat-1', 'gp_1', 'a1');
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:gp-add-member', 'sat-1', 'gp_1', 'a1');
-
-      await api.annexClient.gpExcludeMember('sat-1', 'gp_1', 'a1');
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:gp-exclude-member', 'sat-1', 'gp_1', 'a1');
-
-      await api.annexClient.gpConfirmUnlinkedMembers('sat-1', 'gp_1', ['a1']);
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:gp-confirm-unlinked-members', 'sat-1', 'gp_1', { confirmLeaving: ['a1'] });
-
-      await api.annexClient.gpSetAutomaticMembership('sat-1', 'gp_1', { autoJoin: false, includeLinkedComputers: true });
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:gp-set-automatic-membership', 'sat-1', 'gp_1', { autoJoin: false, includeLinkedComputers: true });
-
-      await api.annexClient.gpCreateHosts('sat-1');
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:gp-create-hosts', 'sat-1');
-
-      const opts = { scope: { level: 'app' as const, reach: 'network' as const } };
-      await api.annexClient.gpCreateOnHost('sat-1', REMOTE_FP, 'Squad', opts);
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:gp-create-on-host', 'sat-1', REMOTE_FP, 'Squad', opts);
-
-      await api.annexClient.gpCreateOnHost('sat-1', REMOTE_FP, 'Squad', opts, 'rc_1');
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:gp-create-on-host', 'sat-1', REMOTE_FP, 'Squad', opts, 'rc_1');
     });
 
     it('invokes exact-plan human hook governance and the paired-host proxy', async () => {

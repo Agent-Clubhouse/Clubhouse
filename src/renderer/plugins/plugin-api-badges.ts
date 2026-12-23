@@ -20,11 +20,6 @@ function getBadgeStore() {
   return _badgeStoreCache;
 }
 
-/** Reset badge store cache — only for tests. */
-export function _resetBadgeStoreCache(): void {
-  _badgeStoreCache = null;
-}
-
 export function createBadgesAPI(ctx: PluginContext): BadgesAPI {
   const source = `plugin:${ctx.pluginId}`;
 

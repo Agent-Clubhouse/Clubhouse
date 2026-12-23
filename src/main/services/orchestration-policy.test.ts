@@ -11,8 +11,6 @@ const OTHER_PROJECT = path.join('projects', 'other');
 const configListeners = vi.hoisted(() => new Set<(projectPath: string) => void>());
 const state = vi.hoisted(() => ({
   agents: new Map<string, Record<string, unknown>[]>(),
-  /** What the retired persona layer decided, per agent id (legacy-migration). */
-  layers: new Map<string, Record<string, unknown>>(),
   projectDefaults: {} as { helperAuto?: 'off' },
   globalCap: 20,
   running: new Set<string>(),
@@ -126,11 +124,6 @@ vi.mock('./agent-settings-service', () => ({
   readProjectAgentDefaults: vi.fn(async () => state.projectDefaults),
 }));
 
-vi.mock('./managed-agents/legacy-migration', async (importOriginal) => ({
-  ...await importOriginal<typeof import('./managed-agents/legacy-migration')>(),
-  legacyPersonaOrchestration: vi.fn(async (_projectPath: string, agent: DurableAgentConfig) => (agent.managed ? undefined : state.layers.get(agent.id))),
-}));
-
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 const auditRows = vi.hoisted(() => [] as Array<Record<string, unknown>>);
 vi.mock('./settings-audit', async (importOriginal) => {
@@ -147,7 +140,6 @@ vi.mock('./settings-audit', async (importOriginal) => {
 
 
 import {
-  carryPersonaOrchestration,
   checkHelperLimitFor,
   getHelperSummary,
   getOrchestrationPolicy,
@@ -197,7 +189,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   _resetOrchestrationGateForTesting();
   state.agents.clear();
-  state.layers.clear();
   state.projectDefaults = {};
   registry.clear();
   state.globalCap = 20;
@@ -239,8 +230,7 @@ describe('getOrchestrationPolicy', () => {
     expect(await getOrchestrationPolicy(PROJECT, 'nope')).toBeNull();
   });
 
-  it('has no persona layer: what an old persona decided no longer reaches the policy (#2901)', async () => {
-    state.layers.set('orch', { orchestrate: true, maxHelpers: 2 });
+  it('an old persona decides nothing in the policy (#2901)', async () => {
     setAgents(PROJECT, [agent('orch', { persona: 'orchestrator' }), agent('own', { orchestration: { orchestrate: true } })]);
     expect(await getOrchestrationPolicy(PROJECT, 'orch')).toMatchObject({ orchestrate: false, maxHelpers: 5, sources: { orchestrate: 'default', maxHelpers: 'default' } });
     expect(await getOrchestrationPolicy(PROJECT, 'own')).toMatchObject({ orchestrate: true, sources: { orchestrate: 'agent' } });
@@ -402,65 +392,6 @@ describe('setOrchestrationPolicy for a managed agent (#2819)', () => {
     vi.mocked(broadcastToAllWindows).mockClear();
     await setOrchestrationPolicy(PROJECT, 'plain-orch', { maxHelpers: 7 });
     expect(vi.mocked(broadcastToAllWindows).mock.calls.filter((c) => c[0] === IPC.MANAGED.CHANGED)).toHaveLength(0);
-  });
-});
-
-describe('carryPersonaOrchestration: what the retired persona layer decided becomes the agent\'s own (#2901)', () => {
-  const managed = { version: 1 as const, blocks: [], skills: [], mcps: [] };
-  beforeEach(() => { auditRows.length = 0; });
-
-  it('writes the fields the layer decided, audited as carried to managed, and the policy resolves as the layer did', async () => {
-    state.layers.set('orch', { orchestrate: true, control: 'ask-before-start' });
-    setAgents(PROJECT, [agent('orch', { persona: 'orchestrator' })]);
-    expect(await carryPersonaOrchestration(PROJECT, 'orch')).toEqual({ orchestrate: true, control: 'ask-before-start' });
-    expect(find('orch').orchestration).toEqual({ orchestrate: true, control: 'ask-before-start' });
-    const policy = await getOrchestrationPolicy(PROJECT, 'orch');
-    expect(policy).toMatchObject({ orchestrate: true, control: 'ask-before-start', sources: { orchestrate: 'agent', control: 'agent' } });
-    expect(auditRows.filter((r) => r.code === 'carried_to_managed').map((r) => r.key)).toEqual(['orchestration.orchestrate', 'orchestration.control']);
-    expect(auditRows.every((r) => r.surface === 'persona')).toBe(true);
-  });
-
-  it('leaves the agent\'s own fields as they are', async () => {
-    state.layers.set('dev', { maxHelpers: 2, access: 'standard' });
-    setAgents(PROJECT, [agent('dev', { persona: 'developer', orchestration: { access: 'same' } })]);
-    expect(await carryPersonaOrchestration(PROJECT, 'dev')).toEqual({ maxHelpers: 2 });
-    expect(find('dev').orchestration).toEqual({ access: 'same', maxHelpers: 2 });
-  });
-
-  it('writes nothing when the layer decides nothing, and skips a managed or unknown agent', async () => {
-    setAgents(PROJECT, [agent('b', { persona: 'plain' }), agent('m', { managed, orchestration: { maxHelpers: 9 } })]);
-    state.layers.set('m', { orchestrate: true });
-    expect(await carryPersonaOrchestration(PROJECT, 'b')).toBeUndefined();
-    expect(find('b').orchestration).toBeUndefined();
-    expect(await carryPersonaOrchestration(PROJECT, 'm')).toBeUndefined();
-    expect(find('m').orchestration).toEqual({ maxHelpers: 9 });
-    expect(await carryPersonaOrchestration(PROJECT, 'nope')).toBeUndefined();
-    expect(auditRows).toEqual([]);
-  });
-
-  it('an agent that stays unmanaged is audited as carried from the persona layer (D62)', async () => {
-    state.layers.set('plain', { maxHelpers: 2 });
-    setAgents(PROJECT, [agent('plain', { orchestration: { access: 'same' } })]);
-    expect(await carryPersonaOrchestration(PROJECT, 'plain', 'plain')).toEqual({ maxHelpers: 2 });
-    expect(auditRows.filter((r) => r.code === 'carried_from_persona_layer').map((r) => r.key)).toEqual(['orchestration.maxHelpers']);
-    expect(await getOrchestrationPolicy(PROJECT, 'plain')).toMatchObject({ access: 'same', maxHelpers: 2 });
-  });
-
-  it('a persona\'s Auto off beats the agent\'s own on, as it did, audited with the old value', async () => {
-    state.layers.set('own-on', { autoHelpers: false });
-    setAgents(PROJECT, [agent('own-on', { persona: 'quiet', orchestration: { orchestrate: true, autoHelpers: true } })]);
-    expect(await carryPersonaOrchestration(PROJECT, 'own-on', 'plain')).toEqual({ autoHelpers: false });
-    expect(find('own-on').orchestration).toEqual({ orchestrate: true, autoHelpers: false });
-    expect(auditRows).toEqual([expect.objectContaining({ key: 'orchestration.autoHelpers', before: true, after: false, code: 'carried_from_persona_layer' })]);
-    expect(await getOrchestrationPolicy(PROJECT, 'own-on')).toMatchObject({ autoHelpers: false, sources: { autoHelpers: 'agent' } });
-  });
-
-  it('never touches the gate', async () => {
-    state.layers.set('orch', { orchestrate: true });
-    setAgents(PROJECT, [agent('orch')]);
-    live('orch');
-    await carryPersonaOrchestration(PROJECT, 'orch');
-    expect(isOrchestrationEnabled('orch')).toBe(false);
   });
 });
 
@@ -636,7 +567,6 @@ describe('setOrchestrationPolicy', () => {
   });
 
   it('a null field goes back to the default, whatever an old persona said', async () => {
-    state.layers.set('orch', { maxHelpers: 3 });
     setAgents(PROJECT, [agent('orch', { persona: 'orchestrator', orchestration: { maxHelpers: 8 } })]);
     const result = await setOrchestrationPolicy(PROJECT, 'orch', { maxHelpers: null });
     expect(result.policy?.maxHelpers).toBe(5);

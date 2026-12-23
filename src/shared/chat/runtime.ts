@@ -365,12 +365,6 @@ export interface AgentRuntime {
   respondPermission(requestId: string, optionId: string, extras?: PermissionResponseExtras): Promise<void>;
   /** Answer a pending question, keyed by question id. */
   answerQuestion(requestId: string, answers: ChatQuestionAnswers): Promise<void>;
-  /**
-   * Close a pending question without answering it, for a run with nobody to ask.
-   * Written as `question_resolved` with `cancelled: true`; with a driver that
-   * can't decline, it is answered with no answers instead. Chat runtimes only.
-   */
-  declineQuestion?(requestId: string, reason?: string): Promise<void>;
   /** True while a question is waiting for an answer. Chat runtimes only. */
   hasPendingQuestion?(requestId: string): boolean;
   /** Current unsettled approval options; excludes responses already in flight. */
@@ -465,12 +459,6 @@ export interface ChatDriverStartOptions extends ExecutionPolicy {
    * must swallow the replayed updates rather than re-emit them as new events.
    */
   resumeNativeSessionId?: string;
-  /**
-   * Continue the most recent native session in `cwd`, when no id is known (a
-   * headless run's `--continue`). Never with `resumeNativeSessionId`. Only a
-   * driver with `supportsContinueLatest` honours it; the others ignore it.
-   */
-  continueLatest?: boolean;
   /** MCP servers to attach, keyed by name (the Clubhouse bridge plus project servers). */
   mcpServers?: Record<string, unknown>;
   /**
@@ -488,21 +476,6 @@ export interface ChatDriverStartOptions extends ExecutionPolicy {
    * grant check still runs on every call. Drivers whose CLI has no such rule ignore it.
    */
   preapprovedClubhouseTools?: readonly string[];
-  /**
-   * Tool rules in the CLI's own syntax, as a headless run's `allowedTools` and
-   * `disallowedTools` (#5455). Only Claude's chat drivers forward them so
-   * far; the others ignore them. That is not always what headless does:
-   * Antigravity's headless command turns its full no-tools list into deny rules
-   * and refuses any other `disallowedTools` (providers/headless-to-chat-gaps.ts).
-   */
-  allowedTools?: readonly string[];
-  disallowedTools?: readonly string[];
-  /**
-   * False: the CLI saves no session for this run, so it can't be resumed later.
-   * Unset or true: saved as usual. Only a driver with
-   * `supportsNoSessionPersistence` honours it; the others ignore it.
-   */
-  persistSession?: boolean;
   /**
    * Offer the model every tool on every request instead of behind the CLI's
    * tool search, up to the driver's ceiling (Copilot: 120 tools in all; above
@@ -719,11 +692,6 @@ export interface ChatDriverSession {
   interrupt(): Promise<void>;
   respondPermission(requestId: string, optionId: string, extras?: PermissionResponseExtras): Promise<void>;
   answerQuestion(requestId: string, answers: ChatQuestionAnswers): Promise<void>;
-  /**
-   * Tell the provider nobody will answer this question. `reason` reaches the
-   * model where the provider has a place for it. Absent: the driver can't.
-   */
-  declineQuestion?(requestId: string, reason?: string): Promise<void>;
   /** A driver resolves with a level when its provider reports another one is in effect than was asked for. */
   setLevel(level: PermissionLevel): Promise<PermissionLevel | void>;
   /**
@@ -775,21 +743,6 @@ export interface ChatDriverProbe {
 export interface ChatDriver {
   readonly id: ChatDriverId;
   readonly provider: string;
-  /**
-   * Its sessions apply `allowedTools` and `disallowedTools`. Unset: they are
-   * ignored, so a caller that depends on them must not use this driver.
-   */
-  readonly supportsToolRules?: boolean;
-  /**
-   * Its sessions honour `persistSession: false`. Unset: they are saved anyway,
-   * so a caller that depends on it must not use this driver.
-   */
-  readonly supportsNoSessionPersistence?: boolean;
-  /**
-   * Its sessions honour `continueLatest`. Unset: they start a new session, so a
-   * caller that depends on it must not use this driver.
-   */
-  readonly supportsContinueLatest?: boolean;
   /**
    * Zero-token handshake used for availability checks, fallback decisions and
    * the nightly smoke test. `commandPrefix` launches the CLI the same way

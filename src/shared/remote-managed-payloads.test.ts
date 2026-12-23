@@ -19,6 +19,7 @@ it('bounds file count and full native per-file text bytes before controller seri
   const files = Array.from({ length: 500 }, (_, i) => ({ path: i ? `assets/file-${i}` : 'SKILL.md', content: '' }));
   expect(isManagedSkillDraft({ ...draft, content: { ...draft.content, files } })).toBe(true);
   expect(isManagedSkillDraft({ ...draft, content: { ...draft.content, files: [...files, { path: 'extra', content: '' }] } })).toBe(false);
+  expect(isManagedSkillDraft({ ...draft, content: { ...draft.content, files: new Array(1) } })).toBe(false);
   const full = 'x'.repeat(5 * 1024 * 1024);
   expect(isManagedSkillDraft({ ...draft, content: { ...draft.content, files: [{ path: 'SKILL.md', content: full }] } })).toBe(true);
   expect(isManagedSkillDraft({ ...draft, content: { ...draft.content, files: [{ path: 'SKILL.md', content: full + '🙂' }] } })).toBe(false);

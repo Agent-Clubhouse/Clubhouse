@@ -205,6 +205,7 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     action_history: INTERNAL_READ,
     add_group_project_member: INTERNAL_WRITE,
     add_project: INTERNAL_WRITE,
+    add_scribe_note: INTERNAL_WRITE,
     add_to_group_project: INTERNAL_WRITE,
     answer_group_project_auto_join_offer: INTERNAL_WRITE,
     answer_helper_question: INTERNAL_WRITE,
@@ -330,19 +331,6 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     restart_agent: INTERNAL_DESTRUCTIVE,
     run_action: INTERNAL_DESTRUCTIVE,
     save_agent_template: INTERNAL_WRITE,
-    // Scribe Tier 2 zero-token calibration summary (#4758 PR A).
-    scribe_calibration_summary: INTERNAL_READ,
-    scribe_emit_finding: INTERNAL_WRITE,
-    scribe_list_findings: INTERNAL_READ,
-    scribe_read_episodes: INTERNAL_READ,
-    scribe_read_raw: INTERNAL_READ,
-    // Scribe storage and observation tools (#4754).
-    scribe_record_episode: INTERNAL_WRITE,
-    scribe_run_shadow: INTERNAL_WRITE,
-    // Scribe Tier 2 opt-in token-spending synthesis judge & shadow comparison (#4758 PR B).
-    scribe_run_synthesis: INTERNAL_WRITE,
-    scribe_search: INTERNAL_READ,
-    scribe_update_finding: INTERNAL_WRITE,
     search_memory: INTERNAL_READ,
     send_file_to_computer: OPEN_WRITE,
     send_file_to_remote_dispatcher: INTERNAL_WRITE,
@@ -364,8 +352,7 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     sleep_remote_agent: INTERNAL_WRITE,
     start_adding_device: INTERNAL_WRITE,
     start_helper: OPEN_WRITE,
-    // Scribe runtime lifecycle tools for the Dispatcher controller (#4755).
-    start_scribe: INTERNAL_WRITE,
+    start_scribe: OPEN_WRITE,
     start_work: INTERNAL_DESTRUCTIVE,
     stop_scribe: INTERNAL_WRITE,
     subscribe: INTERNAL_WRITE,
@@ -386,7 +373,6 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     update_telemetry_export: OPEN_WRITE,
     update_voice_settings: INTERNAL_WRITE,
     voice_call_context: INTERNAL_WRITE,
-    voice_offer_floor: INTERNAL_WRITE,
     wake_helper: INTERNAL_WRITE,
     // Optional sanitized helper closeout report (#5937).
     write_helper_closeout: INTERNAL_WRITE,

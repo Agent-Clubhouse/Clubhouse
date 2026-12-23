@@ -114,7 +114,7 @@ export async function readMcpConfig(worktreePath: string, conv?: SettingsConvent
   return [...projectServers, ...uniqueGlobal];
 }
 
-export type SafeEntryKind = 'skill' | 'agent template' | 'mission';
+export type SafeEntryKind = 'skill' | 'agent template';
 
 interface DirWitnessEntry {
   dirPath: string;
@@ -284,66 +284,6 @@ async function resolveExistingRoot(
 
   return { canonicalBase, canonicalRoot: current, witness };
 }
-
-async function readSafeLeafFile(
-  canonicalRoot: string,
-  witness: readonly DirWitnessEntry[],
-  leafPath: string,
-  kind: SafeEntryKind,
-  logLabel: string,
-): Promise<string> {
-  if (!isContainedPath(canonicalRoot, leafPath)) {
-    throw invalidEntryPath(kind);
-  }
-  // Only the sanitized errno code is logged. A missing file is simply empty.
-  const unread = (err: unknown): string => {
-    if (!isEnoent(err)) appLog(LOG_NS, 'warn', `Failed to read ${logLabel}`, { meta: { code: errCode(err) } });
-    return '';
-  };
-  let before: BigIntStats;
-  try {
-    before = await fsp.lstat(leafPath, { bigint: true });
-  } catch (err) {
-    // telemetry-exempt: unread logs it.
-    return unread(err);
-  }
-  if (before.isSymbolicLink() || !before.isFile()) {
-    throw invalidEntryPath(kind);
-  }
-
-  let handle: Awaited<ReturnType<typeof fsp.open>> | undefined;
-  try {
-    handle = await fsp.open(
-      leafPath,
-      fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0),
-    );
-  } catch (err) {
-    if (errCode(err) === 'ELOOP') throw invalidEntryPath(kind);
-    // telemetry-exempt: unread logs it.
-    return unread(err);
-  }
-
-  try {
-    const opened = await handle.stat({ bigint: true });
-    if (!opened.isFile() || !sameExactFileIdentity(before, opened)) {
-      throw invalidEntryPath(kind);
-    }
-    const content = await handle.readFile('utf-8');
-    await assertDirWitnessUnchanged(witness, kind);
-    const after = await fsp.lstat(leafPath, { bigint: true });
-    if (after.isSymbolicLink() || !after.isFile() || !sameExactFileIdentity(opened, after)) {
-      throw invalidEntryPath(kind);
-    }
-    return content;
-  } catch (err) {
-    if (err instanceof InvalidEntryPathError && err.kind === kind) throw err;
-    appLog(LOG_NS, 'warn', `Failed to read ${logLabel}`, { meta: { code: errCode(err) } });
-    return '';
-  } finally {
-    await handle.close().catch((): undefined => undefined);
-  }
-}
-
 
 async function writeSafeEntryContent(
   baseDir: string,
@@ -639,10 +579,7 @@ async function writeSettings(projectPath: string, settings: ProjectSettings, pre
     backupPath: `${file}.bak`,
     backup: prior.state === 'good' ? { kind: 'body', body: prior.raw } : { kind: 'preserve' },
     backupMode,
-    precondition: precondition ? {
-      prepare: async () => {},
-      check: precondition,
-    } : undefined,
+    precondition: precondition && { prepare: async () => {}, check: precondition },
   });
 }
 
@@ -739,63 +676,28 @@ export function listSourceAgentTemplates(projectPath: string): Promise<AgentTemp
   return listSourceEntries(projectPath, 'agent template');
 }
 
-async function writeSourceEntryContent(projectPath: string, kind: 'skill' | 'agent template', name: string, content: string): Promise<void> {
+const writeSourceEntry = (kind: 'skill' | 'agent template') => async (projectPath: string, name: string, content: string): Promise<void> => {
   assertSafeEntryName(name, kind);
   const rootSegments = await resolveSourceEntryRootSegments(projectPath, kind);
   await writeSafeEntryContent(projectPath, rootSegments, name, SOURCE_FOLDERS[kind].contentFile, content, kind);
-}
+};
 
-async function deleteSourceEntry(projectPath: string, kind: 'skill' | 'agent template', name: string): Promise<void> {
+const deleteSourceEntry = (kind: 'skill' | 'agent template') => async (projectPath: string, name: string): Promise<void> => {
   assertSafeEntryName(name, kind);
   await deleteSafeEntryDir(projectPath, await resolveSourceEntryRootSegments(projectPath, kind), name, kind);
-}
+};
 
 /** Write the content of a source skill's SKILL.md file. */
-export function writeSourceSkillContent(projectPath: string, skillName: string, content: string): Promise<void> {
-  return writeSourceEntryContent(projectPath, 'skill', skillName, content);
-}
+export const writeSourceSkillContent = writeSourceEntry('skill');
 
 /** Delete a source skill directory. */
-export function deleteSourceSkill(projectPath: string, skillName: string): Promise<void> {
-  return deleteSourceEntry(projectPath, 'skill', skillName);
-}
+export const deleteSourceSkill = deleteSourceEntry('skill');
 
 /** Write the content of a source agent template's README.md file. */
-export function writeSourceAgentTemplateContent(projectPath: string, agentName: string, content: string): Promise<void> {
-  return writeSourceEntryContent(projectPath, 'agent template', agentName, content);
-}
+export const writeSourceAgentTemplateContent = writeSourceEntry('agent template');
 
 /** Delete a source agent template directory. */
-export function deleteSourceAgentTemplate(projectPath: string, agentName: string): Promise<void> {
-  return deleteSourceEntry(projectPath, 'agent template', agentName);
-}
-
-/**
- * Read the content of a mission file at .clubhouse/missions/<id>.md.
- * Returns empty string when the mission file does not exist or fails to read.
- */
-export async function readSourceMissionContent(projectPath: string, missionId: string): Promise<string> {
-  if (!missionId) return '';
-  if (!isProviderSkillName(missionId) || WINDOWS_RESERVED_NAME_RE.test(missionId)) {
-    appLog(LOG_NS, 'warn', 'Skipped invalid mission identifier', { meta: { reason: 'invalid_name' } });
-    return '';
-  }
-  try {
-    const root = await resolveExistingRoot(projectPath, ['.clubhouse', 'missions'], 'mission');
-    if (!root) return '';
-    return await readSafeLeafFile(
-      root.canonicalRoot,
-      root.witness,
-      path.join(root.canonicalRoot, `${missionId}.md`),
-      'mission',
-      'mission content',
-    );
-  } catch {
-    // telemetry-exempt: legacy migration treats invalid mission paths as empty without disclosing id or path.
-    appLog(LOG_NS, 'warn', 'Skipped invalid mission path', { meta: { reason: 'invalid_path' } });
-    return '';
-  }
-}
+export const deleteSourceAgentTemplate = deleteSourceEntry('agent template');
 
 /**
  * Read permissions from .claude/settings.local.json in the given worktree.
@@ -1065,42 +967,22 @@ export async function writeLaunchWrapper(
   options?: { clearCatalogSnapshot?: boolean },
 ): Promise<void> {
   await updateSettings(projectPath, (settings) => {
-    if (wrapper) {
-      settings.launchWrapper = wrapper;
-    } else {
-      delete settings.launchWrapper;
-      if (options?.clearCatalogSnapshot) {
-        delete settings.wrapperCatalogSnapshot;
-      }
-    }
+    settings.launchWrapper = wrapper;
+    if (!wrapper && options?.clearCatalogSnapshot) delete settings.wrapperCatalogSnapshot;
   }, precondition);
 }
 
-/**
- * Write the MCP catalog to .clubhouse/settings.json.
- */
-export async function writeMcpCatalog(
-  projectPath: string,
-  catalog: McpCatalogEntry[],
-  precondition?: () => void,
-): Promise<void> {
-  await updateSettings(projectPath, (settings) => {
-    settings.mcpCatalog = catalog;
-  }, precondition);
-}
-
-/**
- * Write project default MCP IDs to .clubhouse/settings.json.
- */
-export async function writeDefaultMcps(
-  projectPath: string,
-  mcpIds: string[],
-  precondition?: () => void,
-): Promise<void> {
-  await updateSettings(projectPath, (settings) => {
-    settings.defaultMcps = mcpIds;
-  }, precondition);
-}
+/** Saves one field of .clubhouse/settings.json; undefined removes it. */
+const settingWriter = <Field extends keyof ProjectSettings>(field: Field) => (
+  async (projectPath: string, value: ProjectSettings[Field], precondition?: () => void): Promise<void> => {
+    await updateSettings(projectPath, (settings) => { settings[field] = value; }, precondition);
+  }
+);
+export const writeMcpCatalog = settingWriter('mcpCatalog');
+/** The project's default MCP IDs. */
+export const writeDefaultMcps = settingWriter('defaultMcps');
+/** The last-acknowledged wrapper catalog snapshot. */
+export const writeWrapperCatalogSnapshot = settingWriter('wrapperCatalogSnapshot');
 
 /**
  * Read the last-acknowledged wrapper catalog snapshot from .clubhouse/settings.json.
@@ -1109,20 +991,6 @@ export async function writeDefaultMcps(
 export async function readWrapperCatalogSnapshot(projectPath: string): Promise<WrapperCatalogSnapshot | undefined> {
   const settings = await readSettings(projectPath);
   return settings.wrapperCatalogSnapshot;
-}
-
-/**
- * Write the wrapper catalog snapshot to .clubhouse/settings.json.
- * Pass undefined to remove the snapshot.
- */
-export async function writeWrapperCatalogSnapshot(projectPath: string, snapshot: WrapperCatalogSnapshot | undefined): Promise<void> {
-  await updateSettings(projectPath, (settings) => {
-    if (snapshot) {
-      settings.wrapperCatalogSnapshot = snapshot;
-    } else {
-      delete settings.wrapperCatalogSnapshot;
-    }
-  });
 }
 
 export async function readMcpConfigs(projectPath: string): Promise<Record<string, Record<string, string>>> {

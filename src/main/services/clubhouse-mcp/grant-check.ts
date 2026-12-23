@@ -28,7 +28,7 @@ import { agentRegistry } from '../agent-registry';
 import { getIdentity as getAnnexIdentity } from '../annex-identity';
 import { bindingManager } from './binding-manager';
 import { isDispatcherCoordinatorId, isDispatcherAgent, isDispatcherChatAgent, isTrackedDispatcher, isTrackedDispatcherChat } from './dispatcher-gate';
-import { isMcpCallerScribe, isMcpCallerScribeJudge, mcpCallerKind, mcpCallerParent, mcpCallerScribeTargets } from './mcp-call-gate';
+import { isMcpCallerScribe, mcpCallerKind, mcpCallerParent } from './mcp-call-gate';
 import { getAgentGrantChanges, readAgentGrantChangesForDisplay } from '../agent-grants-store';
 import { FEDERATION_MANAGEMENT_TOOLS, FEDERATION_READ_TOOLS, federationCallable } from '../dispatcher-federation-policy';
 import { connectionAuthority, localConnectionWakeOn } from '../connection-grants-store';
@@ -92,10 +92,11 @@ export function prefersCallWireTool(agentId: string): boolean {
  *   Dispatcher. Also listed for agents whose CLI keeps its first tool list,
  *   which can't pick the tool up when they connect later; the tool itself
  *   refuses an agent that isn't connected. Never for the Dispatcher's agents.
+ * - `scribe` (#4750): a Scribe's own tool, and only a Scribe's.
  *
  * A tool may name several groups; it is available when any of them is on.
  */
-export type ToolGroup = 'agentPanel' | 'agentConfiguration' | 'orchestration' | 'crossProject' | 'dispatcher' | 'dispatcherChat' | 'fixedToolList' | 'actions' | 'groupProjects' | 'connections' | 'connectionReads' | 'dispatcherConnected' | 'handoffs' | 'annexPeerFetch' | 'agentDelivery' | 'agentMoveHandoff';
+export type ToolGroup = 'agentPanel' | 'agentConfiguration' | 'orchestration' | 'crossProject' | 'dispatcher' | 'dispatcherChat' | 'fixedToolList' | 'actions' | 'groupProjects' | 'connections' | 'connectionReads' | 'dispatcherConnected' | 'handoffs' | 'annexPeerFetch' | 'agentDelivery' | 'agentMoveHandoff' | 'scribe';
 
 /**
  * Whether an agent has its wire to the Dispatcher. Set by the agent card tools
@@ -208,6 +209,7 @@ const toolGroupGates: Record<ToolGroup, ToolGroupGate> = {
     isEnabled: (agentId) => !isTrackedDispatcher(agentId) && !isMcpCallerScribe(agentId) && (connectedToDispatcher(agentId) || keepsFirstToolList(agentId)),
     refusal: 'Only agents connected to the Dispatcher can use this tool.',
   },
+  scribe: { isEnabled: (agentId) => isMcpCallerScribe(agentId), refusal: 'Only a Scribe can use this tool.' },
   fixedToolList: {
     isEnabled: hasFixedToolListAccess,
     passiveDispatcher: hasFixedToolListAccess,
@@ -465,11 +467,6 @@ export function checkHelperTransferCaller(agentId: string): string | undefined {
   return undefined;
 }
 
-/** A Scribe's judge helper reads nothing of the Scribe's. */
-export function checkScribeToolsCaller(agentId: string): string | undefined {
-  return isMcpCallerScribeJudge(agentId) ? 'Scribe judge helpers have no access to Scribe tools.' : undefined;
-}
-
 /** The surfaces the Dispatcher's chat can open in its panel. */
 export function checkPaneSurface(agentId: string, surface: string): string | undefined {
   return isTrackedDispatcherChat(agentId) && !['browser', 'artifacts'].includes(surface) ? 'Dispatcher Chat supports only Browser and Artifacts' : undefined;
@@ -645,12 +642,10 @@ export function callerGrants(agentId: string, authenticatedDispatcherRead: boole
   const dispatcher = isDispatcherAgent(agentId);
   const dispatcherChat = isTrackedDispatcherChat(agentId);
   const scribe = !tracked && isMcpCallerScribe(agentId);
-  const scribeTargets = scribe ? mcpCallerScribeTargets(agentId) : undefined;
   const facts = {
     dispatcher,
     dispatcherChat,
     ...(scribe && { scribe: true }),
-    ...(scribeTargets !== undefined && { scribeTargets }),
     dispatcherConnected: !scribe && bindingManager.getBindingsForAgent(agentId).some((b) => b.targetKind === 'agent' && (isDispatcherCoordinatorId(b.targetId) || isTrackedDispatcher(b.targetId) && !isTrackedDispatcherChat(b.targetId))),
     helper: mcpCallerParent(agentId) !== undefined,
     orchestrates: dispatcher || (!tracked && !scribe && isOrchestrationEnabled(agentId)),

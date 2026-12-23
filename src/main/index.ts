@@ -63,7 +63,6 @@ import { pluginBroker } from './services/plugin-broker';
 import { getCommunityPluginsDir } from './services/plugin-discovery';
 import { getGlobalPluginDataDir } from './services/plugin-storage';
 import { cleanupRetiredPluginData } from './services/retired-plugin-cleanup';
-import { cleanupRemovedBlueprintData } from './services/removed-blueprints-cleanup';
 import { removeSavedChatCliDenylist } from './services/retired-chat-cli-denylist';
 import { archiveSavedDispatcherLead } from './services/retired-dispatcher-lead';
 import * as projectStore from './services/project-store';
@@ -369,11 +368,6 @@ app.on('ready', async () => {
     } catch { /* annex client may not be loaded */ }
     // The network may have changed while asleep: advertise again on it (#1921).
     try { annexServer.republishAdvertisement(); } catch { /* telemetry-exempt: Annex may not be running */ }
-    // Reconcile persisted Scribe inactivity waits against live awake targets (#4753).
-    try {
-      const { notifyScribeInactivityResume } = require('./services/scribe/inactivity-alerts');
-      notifyScribeInactivityResume();
-    } catch { /* telemetry-exempt: Scribe inactivity engine may not be loaded */ }
   });
 
   appLog('core:startup', 'info', `Clubhouse v${app.getVersion()} starting`, {
@@ -494,11 +488,13 @@ app.on('ready', async () => {
 
   // Everything below starts after the window does, so the window isn't created late (#4460).
 
-  // In the background, never blocking startup: the settings migration (D61), and the built-in
-  // agent parts (#2902) install or update, then sleeping legacy-configured agents switch to managed once (D59).
-  void import('./services/managed-agents/auto-migrate').then(({ startManagedAtAppStart }) => startManagedAtAppStart(
-    () => import('./services/managed-agents').then(({ ensureBuiltinsOnce }) => ensureBuiltinsOnce()),
-  )).catch(logCode('core:managed', 'The managed agents startup work stopped'));
+  // In the background, never blocking startup: the built-in agent parts (#2902) install or update,
+  // and a CLI's root files leave the git excludes once no managed agent in the project runs it (D97).
+  void import('./services/managed-agents').then(({ ensureBuiltinsOnce }) => ensureBuiltinsOnce()).catch((err) => {
+    appLog('core:managed', 'warn', 'Could not install built-in agent parts', { meta: { error: errorText(err) } });
+  });
+  void import('./services/managed-agents/git-excludes').then(({ watchManagedExcludes }) => { watchManagedExcludes(); })
+    .catch(logCode('core:managed', 'Could not watch agents for git excludes'));
   // The app event bus (#2950): fed from here on, then "Clubhouse started" once subscribers listen.
   void import('./services/app-event-sources').then(async ({ startAppEventSources, publishAppStarted }) => {
     await startAppEventSources();
@@ -525,18 +521,14 @@ app.on('ready', async () => {
     await import('./services/quota-stall-monitor').then(({ startQuotaStallMonitor }) => {
       if (!startupLifetime.signal.aborted) stopFirst.push(startQuotaStallMonitor());
     }).catch(logCode('core:dispatcher', 'The quota stall monitor did not start'));
-    // Deterministic host-owned Scribe inactivity alerts (#4753, part of #4748).
-    await import('./services/scribe/inactivity-alerts').then(({ startScribeInactivityEngine }) => {
-      if (!startupLifetime.signal.aborted) stopFirst.push(startScribeInactivityEngine());
-    }).catch(logCode('core:scribe', 'The Scribe inactivity engine did not start'));
     // Opt-in durable-agent safe-point Auto failover (#4766, Stage 3 of #4763).
     await import('./services/durable-agent-auto-failover').then(({ startDurableAgentAutoFailover }) => {
       if (!startupLifetime.signal.aborted) stopFirst.push(startDurableAgentAutoFailover());
     }).catch(logCode('core:agent', 'The durable-agent Auto failover monitor did not start'));
-    // Time-bounded Scribe runtime loop (#4755, part of #4748).
-    await import('./services/scribe/scribe-runtime').then(({ startScribeRuntime }) => {
-      if (!startupLifetime.signal.aborted) stopFirst.push(startScribeRuntime());
-    }).catch(logCode('core:scribe', 'The Scribe runtime did not start'));
+    // Scribes (#4748) are woken by Actions, so they start after them.
+    await import('./services/scribe/scribe-service').then(({ startScribes }) => {
+      if (!startupLifetime.signal.aborted) stopFirst.push(startScribes());
+    }).catch(logCode('core:scribe', 'The Scribes did not start'));
     startDevicePresence();
     publishAppStarted();
   }).catch(logCode('core:app-events', 'The app event bus did not start'));
@@ -575,17 +567,6 @@ app.on('ready', async () => {
     }))
     .catch((err) => {
       appLog('core:plugins', 'warn', `Retired plugin cleanup failed: ${errorText(err)}`);
-    });
-
-  // Blueprints were removed: delete each project's saved `.clubhouse/blueprints/`
-  // once. Never throws; logs what it removed.
-  projectStore.list()
-    .then((projects) => cleanupRemovedBlueprintData({
-      projects,
-      markerFile: path.join(app.getPath('home'), '.clubhouse', 'removed-feature-cleanup', 'blueprints.json'),
-    }))
-    .catch((err) => {
-      appLog('core:startup', 'warn', `Blueprint data cleanup failed: ${errorText(err)}`);
     });
 
   // The remote chat CLI kill switch is gone (#3515): drop the list older builds saved.

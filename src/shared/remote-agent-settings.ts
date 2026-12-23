@@ -4,7 +4,7 @@ export const REMOTE_SETTINGS_MAX_BYTES = 64 * 1024;
 const display = text(1024);
 const names = nullable(listOf(display, 100));
 /** Whose settings they are is the caller's to check. */
-const isAnyAgentsSettings = openRecord({
+export const isAnyAgentsSettings = openRecord({
   version: oneOf(1), agentId: isString, readOnly: oneOf(true), provider: display,
   /** Configured next-start provider, absent on older hosts. */
   providerId: optional(text(1024, 1)),

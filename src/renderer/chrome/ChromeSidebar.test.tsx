@@ -1559,7 +1559,7 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
     afterEach(() => {
       cleanup();
       vi.restoreAllMocks();
-      useDispatcherDebugStore.setState({ on: false, workOpen: false, debugTarget: null, helpers: [], scribes: [] });
+      useDispatcherDebugStore.setState({ on: false, workOpen: false, debugTarget: null, helpers: [] });
     });
 
     it('shows no controller row with an empty helper list while debug is off', async () => {
@@ -1568,7 +1568,6 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
       await renderSidebar(<ChromeSidebar />);
       expect(screen.getByTestId('dispatcher-row')).toBeTruthy();
       expect(screen.queryByTestId('dispatcher-work-row')).toBeNull();
-      expect(screen.queryByTestId('dispatcher-debug-children')).toBeNull();
       expect(helpersSpy).not.toHaveBeenCalled();
     });
 
@@ -1601,7 +1600,7 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
       vi.spyOn(window.clubhouse.dispatcher.inspector, 'helpers').mockResolvedValue({ helpers: [{
         agentId: 'generic-audit', name: 'scribe-audit-p1', status: 'running', provider: 'codex-cli', model: null, effort: null,
         createdAt: '2026-12-08T00:00:00Z', startedAt: null,
-      }], scribes: [] });
+      }] });
       act(() => { useDispatcherDebugStore.getState().setOn(true); });
       await renderSidebar(<ChromeSidebar />);
       const group = screen.getByTestId('dispatcher-group');
@@ -1617,7 +1616,7 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
       expect(screen.queryByTestId('dispatcher-work-row')).toBeNull();
     });
 
-    it('lists overlapping helpers once across debug toggles, selection and disposal, with scribes once (#4757)', async () => {
+    it('lists overlapping helpers once across debug toggles, selection and disposal (#4757)', async () => {
       turnOn();
       const helpers: DispatcherHelperSummary[] = [
         { agentId: 'ctrl_h1', name: 'ci-triage', task: 'Fix the flaky test', status: { state: 'working', since: Date.now() - 12 * 60_000, taps: 0, pendingTaps: 0 } },
@@ -1635,40 +1634,14 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
           createdAt: '2026-12-05T10:00:00.000Z',
           startedAt: 1000,
         }],
-        scribes: [{
-          scribeId: 'watch-1',
-          title: 'Overnight watch',
-          status: 'active',
-          running: true,
-          activeHelperAgentId: 'scribe_p2',
-          latestHelperAgentId: 'scribe_p2',
-          provider: 'codex-cli',
-          model: 'gpt-5-mini',
-          effort: 'low',
-          expiresAt: new Date(Date.now() + 2 * 3_600_000 + 15 * 60_000).toISOString(),
-          createdAt: 1000,
-          updatedAt: 2000,
-          lastPass: 2,
-          lastPassAt: 1900,
-          cursor: 14,
-          brief: 'Watch agents.',
-          goals: [],
-          workingNotes: null,
-          rawEventCount: 12,
-          episodeCount: 2,
-          openFindingsCount: 0,
-          spend: { inputTokens: 500, cachedInputTokens: null, cacheWriteTokens: null, outputTokens: 100, reasoningTokens: null, turns: 2 },
-        }],
       });
 
       act(() => { useDispatcherDebugStore.setState({ on: true }); });
       await renderSidebar(<ChromeSidebar />);
 
-      const children = await screen.findByTestId('dispatcher-debug-children');
+      const helperRow = await screen.findByTestId('dispatcher-helper-ctrl_h1');
+      await within(helperRow).findByTestId('debug-row-model-badge');
       const work = screen.getByTestId('dispatcher-work-row');
-      expect(!!(work.compareDocumentPosition(children) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
-
-      const helperRow = screen.getByTestId('dispatcher-helper-ctrl_h1');
       const group = screen.getByTestId('dispatcher-group');
       expect(within(group).getAllByRole('treeitem', { name: 'Dispatcher controller' })).toHaveLength(1);
       expect(within(group).getAllByText('ci-triage')).toHaveLength(1);
@@ -1680,13 +1653,6 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
       expect(within(helperRow).getByTestId('dispatcher-helper-task')).toHaveTextContent('Fix the flaky test');
       expect(within(helperRow).getByTestId('debug-row-model-badge').textContent).toContain('sonnet');
       expect(within(helperRow).getByRole('treeitem')).toHaveAttribute('aria-level', '3');
-
-      const scribeRow = within(children).getByTestId('dispatcher-debug-scribe-watch-1');
-      expect(screen.getAllByTestId('dispatcher-debug-scribe-watch-1')).toHaveLength(1);
-      expect(within(scribeRow).getByTestId('debug-row-kind').textContent).toBe('Scribe');
-      expect(within(scribeRow).getByTestId('debug-row-model-badge').textContent).toContain('gpt-5-mini');
-      expect(within(scribeRow).getByTestId('debug-row-expiry').textContent).toMatch(/left$/);
-      expect(within(scribeRow).getByRole('treeitem')).toHaveAttribute('aria-level', '3');
 
       // An existing inspector selection also highlights the sole helper row.
       act(() => {
@@ -1701,18 +1667,10 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
       expect(useDispatcherDebugStore.getState().debugTarget).toBeNull();
       expect(helperRow).toHaveAttribute('data-active', 'true');
       expect(useAgentStore.getState().agents['ctrl_h1']).toBeUndefined();
-      expect(useAgentStore.getState().agents['scribe_p2']).toBeUndefined();
-
-      // Clicking a scribe selects it in Dispatcher view.
-      await act(async () => { fireEvent.click(scribeRow); });
-      expect(useDispatcherDebugStore.getState().debugTarget).toEqual({ kind: 'scribe', scribeId: 'watch-1', agentId: 'scribe_p2' });
 
       // A selected normal helper and its callback survive the debug switch.
-      await act(async () => { fireEvent.click(helperRow); });
       act(() => { useDispatcherDebugStore.getState().setOn(false); });
-      expect(screen.queryByTestId('dispatcher-debug-children')).toBeNull();
       expect(useDispatcherDebugStore.getState().helpers).toEqual([]);
-      expect(useDispatcherDebugStore.getState().scribes).toEqual([]);
       expect(within(group).getAllByRole('treeitem', { name: 'Dispatcher controller' })).toHaveLength(1);
       expect(screen.getAllByTestId('dispatcher-helper-ctrl_h1')).toHaveLength(1);
       expect(helperRow).toHaveAttribute('data-active', 'true');
@@ -1729,7 +1687,6 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
       await act(async () => { useDispatcherDebugStore.getState().setOn(true); });
       expect(screen.getAllByTestId('dispatcher-helper-ctrl_h1')).toHaveLength(1);
       expect(screen.getByTestId('dispatcher-helper-ctrl_h2')).toHaveAttribute('data-active', 'true');
-      expect(screen.getAllByTestId('dispatcher-debug-scribe-watch-1')).toHaveLength(1);
       await act(async () => { fireEvent.keyDown(within(helperRow).getByRole('treeitem'), { key: 'Enter' }); });
       expect(useDispatcherHelpersStore.getState().selected).toBe('ctrl_h1');
 
@@ -1737,7 +1694,6 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
       const debugState = useDispatcherDebugStore.getState();
       inspector.mockResolvedValue({
         helpers: debugState.helpers.map((helper) => ({ ...helper, disposedAt: '2026-12-08T01:00:00Z' })),
-        scribes: debugState.scribes,
       });
       summaries.mockResolvedValue([helpers[1]]);
       await act(async () => { await refreshDispatcherHelpers(); await refreshDispatcherDebugHelpers(); });
@@ -1749,7 +1705,6 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
       expect(screen.queryByTestId('dispatcher-helpers')).toBeNull();
       expect(screen.queryByText('ci-triage')).toBeNull();
       expect(screen.getAllByTestId('dispatcher-work-row')).toHaveLength(1);
-      expect(screen.getAllByTestId('dispatcher-debug-scribe-watch-1')).toHaveLength(1);
       act(() => { useDispatcherDebugStore.getState().setOn(false); });
       expect(screen.queryByTestId('dispatcher-work-row')).toBeNull();
     });

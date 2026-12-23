@@ -46,7 +46,6 @@ import { getHelperSummary, setOrchestrationPolicy } from './orchestration-policy
 import * as orchestrationSettings from './orchestration-settings';
 import {
   claimSourceBinding,
-  collectSourcesByPair,
   isBindingRemovedByUser,
   persistedPairKey,
   listSoleOwnedPairs,
@@ -54,10 +53,9 @@ import {
   releaseSourceBinding,
 } from './persisted-bindings';
 import { isDisposedAgent } from '../../shared/agent-helpers';
-import { appLog } from './log-service';
 import { CONNECTION_SWITCHES, NEW_CONNECTION_DISABLED_TOOLS, NEW_CONNECTION_ENABLED_TOOLS, localToolsFromAllow, type DirectionTools } from '../../shared/connection-grants';
-import { connectionMigrationDone, getConnectionDirection, runConnectionMigration, setConnectionDirections, type DirectionToolsChange } from './connection-grants-store';
-import { connectionFileIsNewer, forgetDispatcherDirection, readLocalDirectionTools } from './connection-grants';
+import { getConnectionDirection, setConnectionDirections, type DirectionToolsChange } from './connection-grants-store';
+import { forgetDispatcherDirection, readLocalDirectionTools, runConnectionPass } from './connection-grants';
 import { maxHelpersCeiling } from '../../shared/orchestration-policy';
 
 export type ControlRefusal =
@@ -487,8 +485,6 @@ export async function setConnectionToolsForLink(actorId: string, args: Record<st
 /** The done marker of the one-time change below, in connection-grants.json. */
 export const DISPATCHER_LINK_DEFAULTS_MIGRATION = 'dispatcher-link-defaults-3215';
 
-let deferralLogged = false;
-
 /**
  * Once, at startup: links the Dispatcher made before #3215 have no saved
  * tools, so every tool was on. Each one that is still only the Dispatcher's
@@ -498,33 +494,19 @@ let deferralLogged = false;
  * user connects too are never touched. Waits for a later rebuild while a
  * source can't be read, since it might list the pair.
  */
-export async function migrateDispatcherLinkTools(): Promise<'done' | 'already' | 'deferred'> {
-  if (connectionMigrationDone(DISPATCHER_LINK_DEFAULTS_MIGRATION)) return 'already';
-  // A newer build's file: said once (connectionFileIsNewer), not on every rebuild.
-  if (connectionFileIsNewer()) return 'deferred';
-  const { bySource, failed } = await collectSourcesByPair();
-  if (failed.length > 0) {
-    if (!deferralLogged) {
-      deferralLogged = true;
-      appLog('core:mcp', 'info', 'Dispatcher connection defaults wait: a connection source could not be read', { meta: { failed } });
-    }
-    return 'deferred';
-  }
+export const migrateDispatcherLinkTools = (): Promise<'done' | 'already' | 'deferred'> => runConnectionPass(DISPATCHER_LINK_DEFAULTS_MIGRATION, {
+  waits: 'Dispatcher connection defaults wait', counted: 'links',
+  done: 'Dispatcher connections made before #3215 now start like new connections: clear and compact off, wake on',
+}, async (bySource) => {
   const listedElsewhere = (p: Pair) => [...bySource].some(([id, keys]) => id !== DISPATCHER_CONNECTION_SOURCE_ID && keys.has(persistedPairKey(p.agentId, p.targetId)));
   const now = new Date().toISOString();
-  const directions = (await readDispatcherConnections())
+  return (await readDispatcherConnections())
     .filter((c) => !getConnectionDirection(local(c.agentId), local(c.targetId)) && !listedElsewhere(c) && !isBindingRemovedByUser(c.agentId, c.targetId))
     .map((c) => ({
       from: local(c.agentId), to: local(c.targetId),
       disabledTools: [...NEW_CONNECTION_DISABLED_TOOLS], enabledTools: [...NEW_CONNECTION_ENABLED_TOOLS], setBy: 'dispatcher' as const, updatedAt: now,
     }));
-  const written = await runConnectionMigration(DISPATCHER_LINK_DEFAULTS_MIGRATION, directions);
-  if (written === null) return 'already';
-  appLog('core:mcp', 'info', 'Dispatcher connections made before #3215 now start like new connections: clear and compact off, wake on', {
-    meta: { links: written.length, pairs: written.map((d) => `${d.from.agentId}>${d.to.agentId}`) },
-  });
-  return 'done';
-}
+});
 
 // ── Readback ─────────────────────────────────────────────────────────────
 

@@ -25,7 +25,7 @@ import { listenerSet } from '../util/listener-set';
 export type { TurnOutcome } from '../../shared/types';
 
 /** Where a turn event came from: chat, terminal hooks, or a headless run. */
-export type TurnVia = 'chat' | 'hook' | 'headless';
+type TurnVia = 'chat' | 'hook' | 'headless';
 
 export interface DevicePresence {
   id: string;

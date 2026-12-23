@@ -9,11 +9,12 @@ const state = vi.hoisted(() => ({
   calls: [] as string[],
   unsaved: false,
   automatic: [] as Array<{ agentId: string; targetId: string; targetKind: 'agent'; label: string; agentName: string; targetName: string }>,
+  canvas: undefined as undefined | Array<{ agentId: string; targetId: string; targetKind: 'agent' | 'browser'; label: string }>,
 }));
 
 vi.mock('./persisted-bindings', () => ({
   collectSourcesByPair: async () => ({ bySource: state.bySource, failed: state.failed }),
-  inspectPersistedBindingSource: async (id: string) => id === 'dispatcher-wires' && state.automatic.length > 0 ? state.automatic : undefined,
+  inspectPersistedBindingSource: async (id: string) => id === 'canvas-wires' ? state.canvas : id === 'dispatcher-wires' && state.automatic.length > 0 ? state.automatic : undefined,
   isBindingRemovedByUser: () => false,
   persistedPairKey: key,
   releaseSourceBinding: (sourceId: string, a: string, t: string) => { state.calls.push(`release:${sourceId}:${a}>${t}`); return 'unbound'; },
@@ -73,6 +74,7 @@ beforeEach(() => {
   state.calls = [];
   state.unsaved = false;
   state.automatic = [];
+  state.canvas = undefined;
 });
 
 describe('the sources behind a connection (#2744)', () => {
@@ -96,6 +98,15 @@ describe('the sources behind a connection (#2744)', () => {
     state.links = [{ agentId: 'lead', targetId: 'rev', agentName: 'lead', targetName: 'rev', status: 'suspended', reason: 'not_connected_to_dispatcher' }];
     const { pairs } = await listConnectionSources('lead');
     expect(pairs).toEqual([{ agentId: 'lead', targetId: 'rev', bound: false, sources: [{ kind: 'dispatcher_link', sourceId: 'dispatcher-connections', suspended: 'One of these agents is not connected to the Dispatcher.' }] }]);
+  });
+
+  it('leaves out a saved wire to a widget that carries this agent\'s id', async () => {
+    state.canvas = [
+      { agentId: 'other', targetId: 'lead', targetKind: 'browser', label: 'Page' },
+      { agentId: 'rev', targetId: 'lead', targetKind: 'agent', label: 'Lead' },
+      { agentId: 'lead', targetId: 'page', targetKind: 'browser', label: 'Page' },
+    ];
+    expect((await listConnectionSources('lead')).pairs.map((p) => `${p.agentId}>${p.targetId}`)).toEqual(['rev>lead', 'lead>page']);
   });
 
   it('reports sources it couldn\'t read', async () => {
