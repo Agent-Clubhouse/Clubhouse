@@ -4,9 +4,10 @@ import { AUTO_LEVELS, isAutoLevel, type AutoLevel, type HelperRoutingSettings, t
 import { autoOptimizeCells } from '../../../shared/helper-benchmarks';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { remoteCommand, remoteRead } from '../../services/remote-commands';
+import { useHostObservation } from '../../hooks/useHostObservation';
 import { Button } from '../../components/Button';
 import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAction';
-import { RemoteHelperQuota, useHelperQuotaObservation } from '../annex/RemoteHelperQuota';
+import { RemoteHelperQuota } from '../annex/RemoteHelperQuota';
 import { RemoteHelperRules } from '../annex/RemoteHelperRules';
 import { RemoteAutoBudget } from '../annex/RemoteAutoBudget';
 import { AUTO_OPTIMIZE_PENDING, AutoOptimizeControls, focusHelperPreset, HelperParetoChart, useAutoOptimize } from './HelperParetoChart';
@@ -45,13 +46,9 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
   const satellite = useAnnexClientStore((state) => state.satellites.find((item) => item.id === satelliteId));
   const connected = satellite?.state === 'connected' && !satellite?.needsPairing;
   const observationContext = JSON.stringify([satelliteId, satellite?.id, satellite?.fingerprint, satellite?.state, satellite?.connectionGeneration, satellite?.needsPairing === true]);
-  const ownerRef = useRef({ context: observationContext, token: Symbol() });
-  if (ownerRef.current.context !== observationContext) ownerRef.current = { context: observationContext, token: Symbol() };
   const attemptRef = useRef(0);
 
-  const quota = useHelperQuotaObservation(observationContext);
-  const [rulesRead, setRulesRead] = useState<{ owner: symbol; value?: unknown; loading: boolean }>();
-  const [budgetRead, setBudgetRead] = useState<{ owner: symbol; value?: unknown; loading: boolean }>();
+  const hostRead = useHostObservation(observationContext);
   const [routing, setRouting] = useState<HelperRoutingSettings | null>(null);
   const [auto, setAuto] = useState(false);
   const [copilotAuto, setCopilotAuto] = useState(true);
@@ -84,22 +81,17 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
 
   const load = async (refresh = false) => {
     const attempt = ++attemptRef.current;
-    const owner = ownerRef.current.token;
-    setRulesRead({ owner, loading: true });
-    setBudgetRead({ owner, loading: true });
+    const observation = hostRead.begin();
     setReadError(null);
-    const observation = quota.begin();
     try {
       const value = refresh
         ? await remoteRead(satelliteId, 'helper-routing', undefined, { refresh: true })
         : await remoteRead(satelliteId, 'helper-routing');
-      observation.accept(value);
       if (attempt !== attemptRef.current) return;
       if (!validRouting(value)) {
         throw new Error('The host did not share editable helper presets.');
       }
-      setRulesRead({ owner, value: { serverTime: value.serverTime, autoRules: value.autoRules }, loading: false });
-      setBudgetRead({ owner, value: { serverTime: value.serverTime, autoBudget: value.autoBudget, providers: value.providers }, loading: false });
+      observation.accept(value);
       if (!routingDirty) {
         takeRouting(value);
       } else {
@@ -110,11 +102,7 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
     } catch (e) {
       // telemetry-exempt: the remote read error is shown in Settings.
       observation.reject();
-      if (attempt === attemptRef.current) {
-        setReadError(errorText(e));
-        setRulesRead({ owner, loading: false });
-        setBudgetRead({ owner, loading: false });
-      }
+      if (attempt === attemptRef.current) setReadError(errorText(e));
     }
   };
 
@@ -319,7 +307,7 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
 
       <SettingsSection title="Provider quota">
         <SettingsBlock>
-          <RemoteHelperQuota host={hostName} connected={connected} loading={quota.loading} value={quota.value} />
+          <RemoteHelperQuota host={hostName} connected={connected} loading={hostRead.loading} value={hostRead.value} />
         </SettingsBlock>
       </SettingsSection>
 
@@ -329,8 +317,8 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
           <RemoteHelperRules
             host={hostName}
             connected={connected}
-            loading={rulesRead?.owner === ownerRef.current.token && rulesRead.loading}
-            value={rulesRead?.owner === ownerRef.current.token ? rulesRead.value : undefined}
+            loading={hostRead.loading}
+            value={hostRead.value}
           />
         </SettingsBlock>
       </SettingsSection>
@@ -340,8 +328,8 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
           <RemoteAutoBudget
             host={hostName}
             connected={connected}
-            loading={budgetRead?.owner === ownerRef.current.token && budgetRead.loading}
-            value={budgetRead?.owner === ownerRef.current.token ? budgetRead.value : undefined}
+            loading={hostRead.loading}
+            value={hostRead.value}
           />
         </SettingsBlock>
       </SettingsSection>

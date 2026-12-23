@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { MobileDispatcherSettings } from '../../../main/services/mobile-dispatcher-settings';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { remoteCommand, remoteRead } from '../../services/remote-commands';
+import { useHostObservation } from '../../hooks/useHostObservation';
 import { Button } from '../../components/Button';
 import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAction';
 import { RemoteDispatcherUsage } from '../annex/RemoteDispatcherUsage';
@@ -57,11 +58,9 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
   const satellite = useAnnexClientStore((state) => state.satellites.find((item) => item.id === satelliteId));
   const connected = satellite?.state === 'connected' && !satellite?.needsPairing;
   const usageContext = JSON.stringify([satelliteId, satellite?.id, satellite?.fingerprint, satellite?.state, satellite?.connectionGeneration, satellite?.needsPairing === true]);
-  const usageOwner = useRef({ context: usageContext, token: Symbol() });
-  if (usageOwner.current.context !== usageContext) usageOwner.current = { context: usageContext, token: Symbol() };
   const attemptRef = useRef(0);
 
-  const [usageRead, setUsageRead] = useState<{ owner: symbol; value?: unknown; loading: boolean }>();
+  const usage = useHostObservation(usageContext);
   const [enabled, setEnabled] = useState(satellite?.snapshot?.dispatcher?.enabled === true);
   const [settings, setSettings] = useState<MobileDispatcherSettings | null>(null);
   const [offForget, setOffForget] = useState<{ expectedState: string | null } | null>(null);
@@ -91,14 +90,13 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
 
   const load = async () => {
     const attempt = ++attemptRef.current;
-    const owner = usageOwner.current.token;
-    setUsageRead({ owner, loading: true });
+    const observation = usage.begin();
     setReadError(null);
     try {
       const value = await remoteRead(satelliteId, 'dispatcher-settings');
       if (attempt !== attemptRef.current) return;
       if (dispatcherOff(value)) {
-        setUsageRead({ owner, loading: false });
+        observation.reject();
         setEnabled(false);
         setSettings(null);
         setOffForget(value.forgetEverything ?? null);
@@ -107,7 +105,7 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
       if (!validDispatcher(value)) {
         throw new Error('The host did not share editable Dispatcher settings.');
       }
-      setUsageRead({ owner, value: value.usage, loading: false });
+      observation.accept(value.usage);
       setEnabled(true);
       setSettings(value);
       setOffForget(null);
@@ -123,10 +121,8 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
         pickRole(value, role);
       }
     } catch (e) {
-      if (attempt === attemptRef.current) {
-        setReadError(errorText(e));
-        setUsageRead({ owner, loading: false });
-      }
+      observation.reject();
+      if (attempt === attemptRef.current) setReadError(errorText(e));
     }
   };
 
@@ -375,8 +371,8 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
           <RemoteDispatcherUsage
             host={hostName}
             connected={connected}
-            loading={usageRead?.owner === usageOwner.current.token && usageRead.loading}
-            value={usageRead?.owner === usageOwner.current.token ? usageRead.value : undefined}
+            loading={usage.loading}
+            value={usage.value}
           />
         </SettingsBlock>
       </SettingsSection>

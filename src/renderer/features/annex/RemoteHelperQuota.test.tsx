@@ -2,14 +2,15 @@ import { describe, expect, it } from 'vitest';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { AGY_GROUP_QUOTA_WINDOWS, AGY_QUOTA_AS_OF } from '../../../shared/__fixtures__/antigravity-group-quota';
 import { classifyQuota, quotaPools } from '../../../shared/helper-routing';
-import { RemoteHelperQuota, useHelperQuotaObservation } from './RemoteHelperQuota';
+import { useHostObservation } from '../../hooks/useHostObservation';
+import { RemoteHelperQuota } from './RemoteHelperQuota';
 
 const time = '2026-12-02T12:00:00.000Z';
 const reset = '2026-12-03T12:00:00.000Z';
 const quota = () => ({ state: 'known', source: 'cli_query', asOf: time, weekly: { usedPercent: 25.5, resetsAt: reset }, fiveHour: { usedPercent: 0, resetsAt: null } });
 const data = (reading: unknown = quota()) => ({ serverTime: time, providers: { 'codex-cli': { quota: reading } } });
 function Harness({ context = 'host', payload = data(), connected = true }: { context?: string; payload?: unknown; connected?: boolean }) {
-  const observation = useHelperQuotaObservation(context);
+  const observation = useHostObservation(context);
   return <><button onClick={() => observation.begin().accept(payload)}>Read</button><RemoteHelperQuota host="Office" connected={connected} loading={observation.loading} value={observation.value} /></>;
 }
 function show(payload: unknown) { render(<Harness payload={payload} />); fireEvent.click(screen.getByText('Read')); }
@@ -188,8 +189,8 @@ describe('remote helper quota', () => {
   });
 
   it('rejects late results, clears previous evidence on refresh and keeps failed reads unavailable', () => {
-    let current!: ReturnType<typeof useHelperQuotaObservation>;
-    function Pending({ context }: { context: string }) { current = useHelperQuotaObservation(context); return <RemoteHelperQuota host="Office" connected loading={current.loading} value={current.value} />; }
+    let current!: ReturnType<typeof useHostObservation>;
+    function Pending({ context }: { context: string }) { current = useHostObservation(context); return <RemoteHelperQuota host="Office" connected loading={current.loading} value={current.value} />; }
     const view = render(<Pending context="original" />);
     let old!: ReturnType<typeof current.begin>, fresh!: ReturnType<typeof current.begin>;
     act(() => { old = current.begin(); fresh = current.begin(); });

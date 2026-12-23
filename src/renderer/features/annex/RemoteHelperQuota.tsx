@@ -1,4 +1,3 @@
-import { useRef, useState } from 'react';
 import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { antigravityBucketWindowName, QUOTA_STATES, QUOTA_UNKNOWN_REASONS, QUOTA_SOURCES, routingLabel } from '../../../shared/helper-routing';
 import { remoteQuotaGroupName } from './remote-quota-labels';
@@ -93,23 +92,6 @@ function snapshot(value: unknown): Snapshot | undefined {
     return [row, ...groups.filter((group) => group.capacity !== 'exhausted'), ...exhausted];
   }) };
 }
-/** Local observation owner only, never execution authority. Each explicit GET gets one attempt. */
-export function useHelperQuotaObservation(context: string) {
-  const owner = useRef({ context, token: Symbol() }), serial = useRef(0);
-  if (owner.current.context !== context) owner.current = { context, token: Symbol() };
-  const [read, setRead] = useState<{ owner: symbol; loading: boolean; value?: Snapshot }>();
-  return {
-    loading: read?.owner === owner.current.token && read.loading,
-    value: read?.owner === owner.current.token ? read.value : undefined,
-    begin() {
-      const original = owner.current.token, attempt = ++serial.current;
-      setRead({ owner: original, loading: true });
-      const current = () => owner.current.token === original && serial.current === attempt;
-      return { accept(value: unknown) { if (current()) setRead({ owner: original, loading: false, value: snapshot(value) }); },
-        reject() { if (current()) setRead({ owner: original, loading: false }); } };
-    },
-  };
-}
 function WindowCell({ value, unknown }: { value: Window; unknown: boolean }) {
   return <td className="py-2 pr-3">{unknown ? 'Unknown' : value.state === 'missing' ? 'Not shared' : value.state === 'invalid' ? 'Unavailable' : <>
     <p>{value.percent === null ? 'Usage not reported' : `${value.percent}% used`}</p>
@@ -117,15 +99,16 @@ function WindowCell({ value, unknown }: { value: Window; unknown: boolean }) {
     <p>{value.reset ? `Resets ${value.reset}` : 'Reset not reported'}</p>
   </>}</td>;
 }
-export function RemoteHelperQuota({ host, connected, loading, value }: { host: string; connected: boolean; loading: boolean; value?: Snapshot }) {
+export function RemoteHelperQuota({ host, connected, loading, value }: { host: string; connected: boolean; loading: boolean; value?: unknown }) {
+  const read = snapshot(value);
   return <section aria-label="Host helper quota" className="space-y-2 text-xs">
     <h3 className="text-sm font-medium">Helper provider quota</h3>
     {!connected ? <p role="status">Reconnect to read helper quota.</p> : loading ? <p role="status">Reading helper quota on {host}…</p>
-      : !value ? <p role="status">Helper quota is unavailable on {host}. Refresh host settings to read again.</p> : <>
-        <p>Host read on {host}: {value.serverTime}.</p>
-        {!value.rows.length ? <p>The host shared no provider quota entries.</p> : <table aria-label={`Helper provider quota on ${host}`} className="w-full text-left">
+      : !read ? <p role="status">Helper quota is unavailable on {host}. Refresh host settings to read again.</p> : <>
+        <p>Host read on {host}: {read.serverTime}.</p>
+        {!read.rows.length ? <p>The host shared no provider quota entries.</p> : <table aria-label={`Helper provider quota on ${host}`} className="w-full text-left">
           <thead><tr>{['Provider', 'Plan status', 'Weekly usage', '5-hour usage', 'Observed'].map(label => <th key={label} scope="col" className="pr-3">{label}</th>)}</tr></thead>
-          <tbody>{value.rows.map((row, index) => <tr key={index} className="border-t border-surface-0 align-top">
+          <tbody>{read.rows.map((row, index) => <tr key={index} className="border-t border-surface-0 align-top">
             <th scope="row" className="py-2 pr-3 font-normal">{row.provider}</th><td className="py-2 pr-3" colSpan={row.grouped ? 3 : 1}>{row.status}</td>
             {!row.grouped && <><WindowCell value={row.weekly} unknown={row.unknown} /><WindowCell value={row.fiveHour} unknown={row.unknown} /></>}
             <td className="py-2">{row.asOf ?? 'Not reported'}</td>
