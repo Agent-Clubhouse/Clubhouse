@@ -1,5 +1,5 @@
 import { serialQueue } from '../util/serial-queue';
-import { createSettingsStore } from './settings-store';
+import { createSettingsStore, type SettingsCommitPrecondition } from './settings-store';
 import type { ReplicaChange } from './replica-network';
 
 interface ReplicaConfig<R, S extends { records: R[] }> {
@@ -78,9 +78,8 @@ export function createReplicaStore<R, S extends { records: R[] } = { records: R[
   };
 }
 
-/** Same atomic writer, lazy load, validation and missing/corrupt-file policy for both replicas. */
-export function createReplicaDisk<S>(filename: string, defaults: S, parseSaved: (raw: Record<string, unknown>) => S,
-  unreadableMessage: string, pairingChanged: string) {
+/** Atomic private writes in order, lazy validated load; a missing file is the defaults, an unreadable one refuses and is never overwritten. */
+export function createGuardedDisk<S>(filename: string, defaults: S, parseSaved: (raw: Record<string, unknown>) => S, unreadableMessage: string) {
   let unreadable = false;
   const disk = createSettingsStore<S>(filename, defaults, parseSaved, {
     atomic: true, mode: 0o600, rollBackFailedSaves: true,
@@ -91,6 +90,16 @@ export function createReplicaDisk<S>(filename: string, defaults: S, parseSaved: 
   });
   return {
     read: (): S => { const value = disk.get(); if (unreadable) throw new Error(unreadableMessage); return value; },
+    save: (value: S, precondition?: SettingsCommitPrecondition): Promise<void> => disk.save(value, precondition),
+  };
+}
+
+/** The guarded disk with a pairing check just before each replacement. */
+export function createReplicaDisk<S>(filename: string, defaults: S, parseSaved: (raw: Record<string, unknown>) => S,
+  unreadableMessage: string, pairingChanged: string) {
+  const disk = createGuardedDisk<S>(filename, defaults, parseSaved, unreadableMessage);
+  return {
+    read: disk.read,
     save: (value: S, current?: () => boolean): Promise<void> => disk.save(value, { prepare: async () => {}, check: () => { if (current && !current()) throw new Error(pairingChanged); } }),
   };
 }

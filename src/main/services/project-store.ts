@@ -25,7 +25,8 @@ const CURRENT_VERSION = 1;
 interface ProjectStoreV1 {
   version: 1;
   projects: Project[];
-  ordinaryProjectIds?: string[];
+  /** Written by older builds and read by none of this build's code. Kept as it was saved. */
+  ordinaryProjectIds?: unknown;
   repositoryImports?: RepositoryImportMembership[];
 }
 
@@ -348,14 +349,12 @@ function migrate(raw: unknown): MigrateResult {
   }
   const { projects, merged } = mergeDuplicates(valid);
   const source = !Array.isArray(raw) ? raw as Record<string, unknown> : {};
-  if (source.ordinaryProjectIds !== undefined && (!Array.isArray(source.ordinaryProjectIds)
-    || !source.ordinaryProjectIds.every((id) => typeof id === 'string'))) throw new InvalidStoreError('Invalid project registration membership');
   if (source.repositoryImports !== undefined && (!Array.isArray(source.repositoryImports) || source.repositoryImports.length > REPOSITORY_IMPORT_MAX
     || !source.repositoryImports.every(validImportMembership))) throw new InvalidStoreError('Invalid repository import membership');
   return {
     store: {
       version: CURRENT_VERSION, projects,
-      ...(source.ordinaryProjectIds !== undefined && { ordinaryProjectIds: source.ordinaryProjectIds as string[] }),
+      ...(source.ordinaryProjectIds !== undefined && { ordinaryProjectIds: source.ordinaryProjectIds }),
       ...(source.repositoryImports !== undefined && { repositoryImports: source.repositoryImports as RepositoryImportMembership[] }),
     }, dropped, merged,
   };
@@ -815,19 +814,7 @@ async function updateProjects(
     const updated = await fn(projects);
     // The same list back means nothing changed (an add of a folder already registered).
     if (updated === projects) return updated;
-    const ordinary = new Set(state.ordinaryProjectIds ?? []);
-    let imports: RepositoryImportMembership[] | undefined;
-    for (const project of updated) {
-      if (projects.some((p) => p.id === project.id)) continue;
-      imports ??= allImportMemberships(state.repositoryImports, (await readImportProvenance()).entries);
-      const canonical = projectPathKey(await canonicalProjectPath(project.path));
-      if (!imports.some((entry) => !entry.retiredBy && projectPathKey(entry.destination) === canonical)) ordinary.add(project.id);
-    }
-    const nextState: ProjectStoreV1 = {
-      ...state,
-      projects: updated,
-      ordinaryProjectIds: [...ordinary].filter((id) => updated.some((p) => p.id === id)),
-    };
+    const nextState: ProjectStoreV1 = { ...state, projects: updated };
     if (precondition) {
       await writeStore(nextState, precondition);
     } else {
@@ -842,27 +829,6 @@ async function updateProjects(
 
 export async function list(): Promise<Project[]> {
   return readProjects();
-}
-
-/** App-owned provenance, independent of the import operation ledger and repository files. */
-export async function projectImportMembership(project: Project): Promise<'ordinary' | RepositoryImportMembership | undefined> {
-  let parsed: MigrateResult;
-  try {
-    parsed = migrate(JSON.parse(await fsp.readFile(path.join(getBaseDirPath(), 'projects.json'), 'utf8')));
-  } catch {
-    throw new Error('Project registration membership is unavailable. Inspect app storage before creating an agent.');
-  }
-  if (parsed.dropped || parsed.merged.length || !parsed.store.projects.some((p) => p.id === project.id && p.path === project.path)) {
-    throw new Error('Project registration membership changed. Resolve the registered project again before creating an agent.');
-  }
-  const canonical = projectPathKey(await canonicalProjectPath(project.path));
-  const imported = allImportMemberships(parsed.store.repositoryImports, (await readImportProvenance()).entries)
-    .find((entry) => projectPathKey(entry.destination) === canonical);
-  if (imported && !imported.retiredBy) return imported;
-  if (imported?.retiredBy && !parsed.store.ordinaryProjectIds?.includes(project.id)) {
-    throw new Error('Retired import membership has no deliberate ordinary project identity. Inspect app storage.');
-  }
-  return parsed.store.ordinaryProjectIds?.includes(project.id) ? 'ordinary' : undefined;
 }
 
 /**
@@ -1015,9 +981,7 @@ export async function retireRepositoryImport(review: ImportRetirementReview, jou
       const assertIntent = await journal();
       const beforeCommit = () => { assertRegistry(); assertIntent(); assertCurrent(); };
       beforeCommit();
-      const ordinary = new Set(state.ordinaryProjectIds ?? []);
-      if (project) ordinary.add(project.id);
-      await writeStore({ ...state, ordinaryProjectIds: [...ordinary], repositoryImports: state.repositoryImports!.map((entry) =>
+      await writeStore({ ...state, repositoryImports: state.repositoryImports!.map((entry) =>
         entry === membership ? { ...entry, retiredBy: review.id } : entry) }, beforeCommit, { retirement: true });
       notifyProjectsChanged();
     };

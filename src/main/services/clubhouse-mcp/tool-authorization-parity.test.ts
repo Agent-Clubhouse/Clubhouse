@@ -74,13 +74,10 @@ import * as annexPeers from '../annex-peers';
 import * as networkMembership from '../annex-network-membership';
 import * as federation from '../dispatcher-federation';
 import * as dispatcherService from '../dispatcher/dispatcher-service';
-import * as federationRuntime from '../dispatcher-federation-runtime';
 import { federationReceiver } from '../dispatcher-federation-receiver';
-import { createFederatedRequests } from '../dispatcher-federation-requests';
-import type { FederationRequestFile, FederationRequestStore } from '../dispatcher-federation-requests';
 import {
   FEDERATION_DISABLED_TOOLS, FEDERATION_MANAGEMENT_TOOLS, FEDERATION_READ_TOOLS,
-  FEDERATION_TOOLS, federationCallable, federationDirection, setFederationLookup, setFederationMessageLookup,
+  FEDERATION_TOOLS, federationCallable, setFederationLookup, setFederationMessageLookup,
 } from '../dispatcher-federation-policy';
 
 /**
@@ -692,36 +689,7 @@ function memoryDeliveries(): AnnexDeliveryStore {
 }
 
 type DispatcherAdmission = 'verified-controller' | 'unverified-controller' | 'unlearned-controller'
-  | 'news-direction' | 'missing-news-direction' | 'request-limit';
-
-/** Real request-limit evaluator; only storage and effects are in memory. */
-function memoryRequests(paused: boolean) {
-  let file: FederationRequestFile = { version: 1, requests: [], crossings: {},
-    paused: paused ? { [OTHER_MACHINE]: 'Retained host controller limit pause' } : {} };
-  const store: FederationRequestStore = {
-    get: () => structuredClone(file),
-    update: async (change, current = () => true) => {
-      if (!current()) throw new Error('Parity request-store authority changed');
-      const next = structuredClone(file);
-      change(next);
-      file = next;
-    },
-  };
-  return createFederatedRequests({
-    store, now: () => Date.now(),
-    self: () => ({ machineId: SELF_MACHINE, machineName: 'This computer', agentId: PEER, agentName: 'Dispatcher' }),
-    epoch: () => ({ sender: 'self-epoch', receiver: 'peer-epoch' }),
-    authorized: (machine, agentId, epoch) => machine === OTHER_MACHINE
-      && epoch.sender === 'self-epoch' && epoch.receiver === 'peer-epoch'
-      && federation.remoteFederationController(machine)?.agentId === agentId
-      && !!federationDirection({ agentId, machineId: machine }, { agentId: PEER }),
-    send: async () => { throw new Error('Parity request evaluator must never send'); },
-    delivery: () => undefined,
-    createLocal: async () => { throw new Error('Parity request evaluator must never create work'); },
-    present: async () => { throw new Error('Parity request evaluator must never present work'); },
-    recordLimit: () => {}, record: () => {},
-  });
-}
+  | 'news-direction' | 'missing-news-direction';
 
 function setupNetwork(state: RemoteState, tool: string, recipient: Recipient,
   admission: DispatcherAdmission = 'verified-controller') {
@@ -748,7 +716,7 @@ function setupNetwork(state: RemoteState, tool: string, recipient: Recipient,
   // One process models two host views: the sender lists PEER's publication,
   // while the recipient verifies CALLER's publication. A name is not authority.
   let receiving = false;
-  const verified = admission === 'verified-controller' || admission === 'request-limit';
+  const verified = admission === 'verified-controller';
   vi.spyOn(federation, 'remoteFederationController').mockImplementation(() => {
     if (!receiving) return recipient === 'agent' ? undefined
       : { agentId: PEER, name: 'Dispatcher', enabled: recipient === 'dispatcher' };
@@ -768,11 +736,8 @@ function setupNetwork(state: RemoteState, tool: string, recipient: Recipient,
     setMcpCaller(PEER, PROJECT, {});
     setDispatcherAgent(PEER, true);
   }
-  const requests = memoryRequests(admission === 'request-limit');
-  // Other rows leave the real request-service lifecycle unstarted, so an
-  // authorized handoff honestly defers with its production "starting" reply.
-  // The pause case installs the real evaluator over a retained in-memory limit.
-  if (admission === 'request-limit') vi.spyOn(federationRuntime, 'federatedRequests').mockReturnValue(requests);
+  // The real request-service lifecycle stays unstarted, so an authorized
+  // handoff honestly defers with its production "starting" reply.
   const transport: AgentCallTransport = {
     connected: () => true,
     supportsDurableDelivery: async () => true,
@@ -800,7 +765,7 @@ function setupNetwork(state: RemoteState, tool: string, recipient: Recipient,
     configReader: { isDispatcher: () => state === 'controller', read },
     remoteDispatcher: federationReceiver,
   }));
-  return { run, effect, read, transport, receive, requests };
+  return { run, effect, read, transport, receive };
 }
 
 describe('cross-computer listing and the real receiving host admission', () => {
@@ -884,7 +849,6 @@ describe('cross-computer listing and the real receiving host admission', () => {
     { label: 'member news direction missing', state: 'wired', admission: 'missing-news-direction' },
     { label: 'sending controller not learned yet', state: 'unwired', admission: 'unlearned-controller' },
     { label: 'member news direction verified', state: 'wired', admission: 'news-direction' },
-    { label: 'retained request limit pause', state: 'controller', admission: 'request-limit' },
     { label: 'controller identity and direction verified', state: 'controller', admission: 'verified-controller' },
   ];
   const receiverRows = receiverStates.flatMap(state => ['get_status', 'send_message', 'add_project'].map(tool => ({ ...state, tool })));
@@ -898,23 +862,20 @@ describe('cross-computer listing and the real receiving host admission', () => {
     const outcome = await network.receive({ v: AGENT_CALL_VERSION, callId: 'production-receiver-admission',
       from: { agentId: CALLER, name: 'Parity sender' }, to: PEER, tool, args: {} });
     const allowed = admission === 'news-direction' ? tool === 'send_message'
-      : state === 'controller' && (admission !== 'request-limit' || tool === 'get_status');
+      : state === 'controller';
     if (allowed) expect(outcome).toMatchObject({ result: OK, delivery: { state: 'delivered' } });
     else {
       const waiting = admission === 'unlearned-controller';
-      const paused = admission === 'request-limit';
       expect(outcome).toMatchObject({ result: { isError: true, content: [{ type: 'text', text: waiting
         ? 'This computer has not learned the sending controller yet.'
-        : paused ? 'This controller connection is paused after a fixed limit was reached.'
-          : 'That controller is not connected through this computer’s Annex Network membership.' }] },
-      delivery: { state: waiting ? 'retry_later' : 'refused', reason: waiting ? 'target_not_ready' : paused ? 'controller_link_paused' : 'not_connected' } });
+        : 'That controller is not connected through this computer’s Annex Network membership.' }] },
+      delivery: { state: waiting ? 'retry_later' : 'refused', reason: waiting ? 'target_not_ready' : 'not_connected' } });
     }
     expect(network.effect.mock.calls.length).toBe(allowed ? 1 : 0);
     expect(network.run).not.toHaveBeenCalled();
     expect(network.read).not.toHaveBeenCalled();
     expect(network.transport.post).not.toHaveBeenCalled();
     expect(askFirstModule.askFirst).not.toHaveBeenCalled();
-    if (admission === 'request-limit') expect(network.requests.allowed(OTHER_MACHINE, {}, tool)).toBe(false);
   });
 
   it('a stale controller direction cannot bypass the production management identity recheck', async () => {

@@ -3,7 +3,7 @@ import { readHandoffMetadata } from './handoff-metadata-read';
 import { assertHandoffControlAuthority, handoffControlPrecondition } from './handoff-control-authority';
 import { HANDOFF_LIMITS } from '../../shared/handoffs';
 import { parseHandoffCancellation, type HandoffCancellation, type HandoffCommandStorage } from './handoff-coordinator';
-import { createSettingsStore, type SettingsStore } from './settings-store';
+import { createGuardedDisk } from './replica-store';
 
 interface Notice { key: string; version: number; state: 'claimed' | 'delivered' }
 /** An undelivered claim older than this may be sent again. Nothing downstream drops a repeat, so it is well above a normal send. */
@@ -45,33 +45,14 @@ function parseFile(raw: unknown): CommandFile {
  * Only a delivered notice is final. Claim times stay in memory, so a claim left by
  * an earlier launch is retried at once and the saved file keeps its shape. */
 export class HandoffCommandStore implements HandoffCommandStorage {
-  private readonly disk: SettingsStore<CommandFile>;
+  private readonly disk = createGuardedDisk<CommandFile>(
+    'handoff-commands.json', { v: 1, commands: [], notices: [] }, parseFile, 'Handoff commands are unreadable; they have not been overwritten.',
+  );
   private committed: CommandFile | undefined;
-  private loadFailed = false;
   private readonly lock = serialQueue();
   private readonly claimedAt = new Map<string, number>();
-  constructor() {
-    this.disk = createSettingsStore('handoff-commands.json', { v: 1, commands: [], notices: [] }, parseFile, {
-      atomic: true, mode: 0o600, rollBackFailedSaves: true,
-      onLoad: (result) => {
-        if ('error' in result) this.loadFailed = (result.error as NodeJS.ErrnoException)?.code !== 'ENOENT';
-        else {
-          try { parseFile(JSON.parse(result.raw)); }
-          catch {
-            // telemetry-exempt: fail closed below; never log raw commands
-            this.loadFailed = true;
-          }
-        }
-      },
-    });
-  }
   private snapshot(): CommandFile {
-    if (!this.committed) {
-      const raw = this.disk.get();
-      if (this.loadFailed) throw new Error('Handoff commands are unreadable; they have not been overwritten.');
-      this.committed = parseFile(raw);
-    }
-    return this.committed;
+    return this.committed ??= parseFile(this.disk.read());
   }
   /** Publish any retry-clock change under the same lock, only once the notice is durable. */
   private change(update: (file: CommandFile) => void | (() => void), beforeChange?: () => void): Promise<void> {

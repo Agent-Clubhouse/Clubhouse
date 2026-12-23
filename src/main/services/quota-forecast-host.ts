@@ -41,6 +41,7 @@ import { knownAgent } from './app-event-sources';
 import { peekProviderQuota, peekQuotaCalibrationPlan } from './provider-quota';
 import { quotaHistoryV2 } from './quota-history';
 import { appLog } from './log-service';
+import { CallWindow } from '../util/call-window';
 import {
   computeBurnDecomposition,
   setQuotaForecastHostBridge,
@@ -253,7 +254,7 @@ export function sampleLocalQuotaForecast(now = Date.now()): AnnexQuotaForecastSn
 }
 
 /** Per authenticated member, before sampling. Bounded even with a hostile peer. */
-const inboundRates = new Map<string, number[]>();
+const inboundRates = new CallWindow(PEER_FORECAST_RATE_LIMIT.calls, PEER_FORECAST_RATE_LIMIT.windowMs, MAX_RATE_PEERS);
 
 /**
  * Inbound `POST /api/v1/network/quota-forecast` handler, mirroring `receiveCapacityProbe`.
@@ -269,17 +270,9 @@ export async function receiveQuotaForecastProbe(
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).length > 0) {
     throw new Error('Invalid quota forecast request.');
   }
-  const times = (inboundRates.get(machine) ?? []).filter((at) => now >= at && now - at < PEER_FORECAST_RATE_LIMIT.windowMs);
-  if (times.length >= PEER_FORECAST_RATE_LIMIT.calls) {
+  if (!inboundRates.admit(machine, now)) {
     throw new Error('Quota forecast rate limit reached.');
   }
-  for (const [key, values] of inboundRates) {
-    if (values.every((at) => now - at >= PEER_FORECAST_RATE_LIMIT.windowMs)) inboundRates.delete(key);
-  }
-  if (!inboundRates.has(machine) && inboundRates.size >= MAX_RATE_PEERS) {
-    throw new Error('Quota forecast rate limit reached.');
-  }
-  inboundRates.set(machine, [...times, now]);
   if (!agreed(machine)) {
     throw new Error('Quota forecasts feature not negotiated.');
   }

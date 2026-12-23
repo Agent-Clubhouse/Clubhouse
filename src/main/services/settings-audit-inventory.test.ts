@@ -36,12 +36,13 @@ const NOT_SETTINGS = new Set([
   'action-history.json',
   // Handoff lifecycle records and append-only history are operational state, not a person's settings.
   'handoffs.json',
+  'handoff-commands.json',
   'handoff-preparations.json',
   // Local receipt times for finished handoffs determine how long their history is retained.
   'handoff-receipts.json',
   // The parameterized Annex store holds operational outbox/inbox, receipt and status records.
   path.join('services', 'annex-delivery-store.ts'),
-  // Federated requests, outcomes and link pauses are operational delivery history.
+  // Federated requests and outcomes are operational delivery history.
   path.join('services', 'dispatcher-federation-requests.ts'),
   // Local delegation provenance is expiring delivery history, never a person's choices.
   path.join('services', 'dispatcher-federation-local-work.ts'),
@@ -87,7 +88,7 @@ describe('settings audit inventory', () => {
       // Parameterized wrappers: their concrete callers declare the filenames to audit.
       if (file.endsWith('settings-store.ts') || file.endsWith('replica-store.ts')) continue;
       const text = fs.readFileSync(file, 'utf8');
-      for (const match of text.matchAll(/(?:createSettingsStore|createReplicaDisk)</g)) {
+      for (const match of text.matchAll(/(?:createSettingsStore|createReplicaDisk|createGuardedDisk)</g)) {
         const call = wholeCall(text, match.index);
         if (call.includes('audit:')) continue;
         const name = /'([^']+\.json)'/.exec(call)?.[1] ?? path.relative(MAIN, file);

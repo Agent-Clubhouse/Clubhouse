@@ -132,6 +132,14 @@ describe('production sleeping-controller delivery (#3345)', () => {
     expect(await receiveAgentCall(PEER, request)).toEqual(received);
     expect(state.spawn).toHaveBeenCalledTimes(1);
   });
+  it('answers a pause from an older computer as before and keeps accepting its work', async () => {
+    stopRequests = startFederatedRequests(); state.running = true;
+    const received = await receiveAgentCall(PEER, { ...call('old-pause', 'hand_off_request'), args: { envelope: { v: 1, kind: 'pause', reason: 'An old limit' } } });
+    expect(received).toMatchObject({ result: { content: [{ type: 'text', text: '{"paused":true}' }] }, delivery: { state: 'delivered' } });
+    expect(state.send).not.toHaveBeenCalled();
+    expect(await receiveAgentCall(PEER, call('after-pause'))).toMatchObject({ delivery: { state: 'delivered' } });
+    expect(state.send).toHaveBeenCalledTimes(1);
+  });
   it('returns durable resource refusals without retry storms and lets fresh work flow after the window', async () => {
     let now = Date.now(); const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
     try {
@@ -144,7 +152,6 @@ describe('production sleeping-controller delivery (#3345)', () => {
       expect(JSON.parse(first.result.content[0].text!)).toEqual({ error: { code: 'rate_limited', message: 'The controller link rate limit was reached.', retryAfterMs: 60_000 } });
       for (let i = 0; i < 50; i++) expect(await receiveAgentCall(PEER, request)).toEqual(first);
       expect(state.send).not.toHaveBeenCalled(); expect(state.spawn).not.toHaveBeenCalled();
-      expect(federatedRequests()!.allowed(PEER, {})).toBe(true);
       now += 60_001;
       expect(await receiveAgentCall(PEER, request)).toEqual(first); // A final refusal is never silently retried.
       expect(await receiveAgentCall(PEER, call('new-after-window'))).toMatchObject({ delivery: { state: 'delivered' } });
@@ -370,7 +377,6 @@ describe('production remote request admission and triage (#3346)', () => {
     const request = { ...call('waiting-terminal'), context: { rootId: 'waiting-root', depth: 2 } };
     expect(await receiveAgentCall(PEER, request)).toMatchObject({ delivery: { state: 'retry_later', reason: 'target_not_ready' } });
     expect(state.send).not.toHaveBeenCalled();
-    expect(federatedRequests()!.allowed(PEER, {})).toBe(true);
     publishFromHookEvent('controller', { kind: 'stop', rawName: 'Stop' });
     expect(await receiveAgentCall(PEER, request)).toMatchObject({ delivery: { state: 'delivered' } });
     publishFromHookEvent('controller', { kind: 'pre_tool', rawName: 'UserPromptSubmit' });
@@ -403,7 +409,6 @@ describe('production remote request admission and triage (#3346)', () => {
         expect(await receiveAgentCall(PEER, { ...call(`hookless-${i}`), context: { rootId: `root-${i}`, depth: 0 } })).toMatchObject({ delivery: { state: 'delivered' } });
         expect(federationRequestRouter()!.cause('controller', {})).toEqual({ rootId: `root-${i}`, parentId: `hookless-${i}`, depth: 1 });
       }
-      expect(federatedRequests()!.allowed(PEER, {})).toBe(true);
     } finally { clock.mockRestore(); }
   }, 30_000);
   it('does not count repeated waiting news attempts against federation bounds during a long terminal turn', async () => {
@@ -417,7 +422,6 @@ describe('production remote request admission and triage (#3346)', () => {
       });
       expect(received.annexDelivery?.state).toBe('retry_later');
     }
-    expect(federatedRequests()!.allowed(PEER, {})).toBe(true);
     expect(federatedRequests()!.list('controller')).toEqual([]); expect(state.send).not.toHaveBeenCalled();
     publishFromHookEvent('controller', { kind: 'stop', rawName: 'Stop' });
     expect(await receiveAgentCall(PEER, call('after-long-terminal'))).toMatchObject({ delivery: { state: 'delivered' } });

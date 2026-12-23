@@ -15,6 +15,7 @@ import { peekProviderQuota } from './provider-quota';
 import { mixedPoolSummary } from './provider-quota-summary';
 import { holdsGrant } from './clubhouse-mcp/grant-check';
 import { HandoffCapacityService, sampleHandoffCapacity, withCapacityDeadline } from './handoff-capacity';
+import { CallWindow } from '../util/call-window';
 
 export function acceptingRemoteHandoffs(): boolean {
   const settings = getSettings();
@@ -91,7 +92,7 @@ export async function sampleLocalHandoffCapacity() {
 }
 
 /** Per authenticated member, before sampling. Bounded even with a hostile peer. */
-const rates = new Map<string, number[]>();
+const rates = new CallWindow(30, 60_000, 200);
 /**
  * A peer's probe. The local sample keeps every tracked provider; the answer
  * carries them all only when that machine's current control link agreed to
@@ -105,11 +106,7 @@ export async function receiveCapacityProbe(
   agreed: (machine: string) => boolean = (m) => peerAgreedFeature(m, 'capacity-providers'),
 ): Promise<HandoffCapacity> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).length) throw new Error('Invalid capacity request.');
-  const times = (rates.get(machine) ?? []).filter((at) => now >= at && now - at < 60_000);
-  if (times.length >= 30) throw new Error('Capacity probe rate limit reached.');
-  for (const [key, values] of rates) if (values.every((at) => now - at >= 60_000)) rates.delete(key);
-  if (!rates.has(machine) && rates.size >= 200) throw new Error('Capacity probe rate limit reached.');
-  rates.set(machine, [...times, now]);
+  if (!rates.admit(machine, now)) throw new Error('Capacity probe rate limit reached.');
   const sample = await withCapacityDeadline(() => sampleLocalHandoffCapacity());
   return capacityForWire(sample, agreed(machine));
 }

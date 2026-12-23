@@ -4,7 +4,8 @@ import { assertHandoffControlAuthority, handoffControlPrecondition } from './han
 import { isDeepStrictEqual } from 'util';
 import { HANDOFF_LIMITS, isTerminalHandoff, parseHandoff, type Handoff } from '../../shared/handoffs';
 import { scanHandoffSecrets } from '../../shared/handoff-secrets';
-import { createSettingsStore, type SettingsStore } from './settings-store';
+import { createGuardedDisk } from './replica-store';
+import { createSettingsStore } from './settings-store';
 import { bindCreatedRecords, remotePeers } from './pairing-bindings';
 
 interface HandoffFile {
@@ -65,43 +66,18 @@ export function inspectHandoffRecords(): Handoff[] {
 export const handoffPeers = (record: Pick<Handoff, 'from' | 'to'>) => remotePeers([record.from.machine, record.to.machine]);
 
 export class HandoffStore implements HandoffStorage {
-  private readonly disk: SettingsStore<HandoffFile>;
+  private readonly disk = createGuardedDisk<HandoffFile>(
+    'handoffs.json', { schemaVersion: 1, records: [] }, parseFile, 'Handoff store is unreadable; it has not been overwritten.',
+  );
   // Both history and command files reject extra fields in older builds.
   private readonly receipts = createSettingsStore<Record<string, number>>(
     'handoff-receipts.json', {}, undefined, { atomic: true, mode: 0o600, rollBackFailedSaves: true },
   );
   private committed: HandoffFile | undefined;
-  private loadFailed = false;
   private readonly lock = serialQueue();
 
-  constructor() {
-    this.disk = createSettingsStore<HandoffFile>(
-      'handoffs.json', { schemaVersion: 1, records: [] }, parseFile,
-      {
-        atomic: true, mode: 0o600, rollBackFailedSaves: true,
-        onLoad: (result) => {
-          if ('error' in result) {
-            this.loadFailed = (result.error as NodeJS.ErrnoException)?.code !== 'ENOENT';
-          } else {
-            try {
-              parseFile(JSON.parse(result.raw));
-            } catch {
-              // telemetry-exempt: access fails explicitly below; never log task text or raw JSON
-              this.loadFailed = true;
-            }
-          }
-        },
-      },
-    );
-  }
-
   private snapshot(): HandoffFile {
-    if (!this.committed) {
-      const loaded = this.disk.get();
-      if (this.loadFailed) throw new Error('Handoff store is unreadable; it has not been overwritten.');
-      this.committed = parseFile(loaded);
-    }
-    return this.committed;
+    return this.committed ??= parseFile(this.disk.read());
   }
 
   get(id: string): Handoff | undefined {

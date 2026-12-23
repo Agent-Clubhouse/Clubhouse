@@ -27,22 +27,20 @@ import { bindingManager } from './clubhouse-mcp/binding-manager';
 import { registerPersistedBindingSource, rebuildPersistedBindings, claimSourceBinding, markSourceRemovedByUser, readCachedConnectionSourcesForDisplay, _resetPersistedBindingSourcesForTesting, type PersistedBinding } from './persisted-bindings';
 import * as peers from './annex-peers';
 import * as membership from './annex-network-membership';
-import { setFederationRequestRouter } from './dispatcher-federation-policy';
-import { createFederationRequestStore } from './dispatcher-federation-requests';
 import { resetAllSettingsStoresForTests } from './settings-store';
 import { card, section } from './remote-details-presentation';
 import { connectionSourceKind } from '../../shared/connection-sources';
 import { mergeConnectionDirection } from '../../shared/remote-connections';
 import { CONNECTION_SWITCHES } from '../../shared/connection-grants';
 const selected = 'selected-agent', machine = 'aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa', own = 'own-pairing-1111', peer = 'peer-pairing-2222', at = '2026-11-19T00:00:00Z';
-let root: string; const stops: Array<() => void> = [], stores = new Set<ReturnType<typeof createFederationRequestStore>>();
+let root: string; const stops: Array<() => void> = [];
 const wire = (agentId = selected, targetId = 'target-agent', extra: Record<string, unknown> = {}): PersistedBinding => ({ agentId, targetId, targetKind: 'agent', label: 'Target label', agentName: 'Source name', targetName: 'Target name', instructions: { '*': 'PRIVATE_INSTRUCTIONS' }, ...extra });
 const put = (file: string, value: unknown) => fs.promises.writeFile(path.join(root, file), JSON.stringify(value));
 const disk = async (folder = root): Promise<unknown> => Object.fromEntries(await Promise.all((await fs.promises.readdir(folder)).sort().map(async (name) => { const f = path.join(folder, name), stat = await fs.promises.stat(f); return [name, stat.isDirectory() ? { ino: stat.ino, children: await disk(f) } : { bytes: (await fs.promises.readFile(f)).toString('base64'), ino: stat.ino, mtimeMs: stat.mtimeMs }]; })));
 const direction = (target = 'target-agent', foreign = false, extra: Record<string, unknown> = {}) => ({ from: { agentId: selected }, to: { agentId: target, ...(foreign && { machineId: machine }) }, disabledTools: [], link: { createdAt: at }, updatedAt: at, ...extra });
 const read = async (dispatcher = false, extra: Partial<Parameters<typeof readPassiveConnectionCard>[2]> = {}) => { const c = card('connections', 'Connections'), receipts: Array<{ current(): boolean }> = []; await section(c, () => readPassiveConnectionCard(c, selected, { receipts, authorized: () => true, dispatcher, name: 'Selected', ...extra })); return { c, receipts }; };
 beforeEach(async () => { root = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'clubhouse-connection-card-'))); vi.spyOn(app, 'getPath').mockReturnValue(root); m.base = root; m.failPendingSave = false; _resetDispatcherConnectionsForTesting(); resetAllSettingsStoresForTests(); peers.resetForTests(); bindingManager._resetForTesting(); bindingManager.setConnectionToolsSource(null, null); bindingManager.setConnectionInstructionsSource(null); _resetPersistedBindingSourcesForTesting(); m.names.clear(); m.satellites.clear(); m.side.mockClear(); m.legacy.mockClear(); m.ownOn = false; });
-afterEach(async () => { _resetDispatcherConnectionsForTesting(); for (const stop of stops.splice(0)) stop(); stores.clear(); resetAllSettingsStoresForTests(); peers.resetForTests(); _resetPersistedBindingSourcesForTesting(); bindingManager._resetForTesting(); vi.restoreAllMocks(); await fs.promises.rm(root, { recursive: true, force: true }); });
+afterEach(async () => { _resetDispatcherConnectionsForTesting(); for (const stop of stops.splice(0)) stop(); resetAllSettingsStoresForTests(); peers.resetForTests(); _resetPersistedBindingSourcesForTesting(); bindingManager._resetForTesting(); vi.restoreAllMocks(); await fs.promises.rm(root, { recursive: true, force: true }); });
 it('projects actual selected binding/source/direction records without raw instructions, unrelated agents, legacy readers or writes', async () => {
   const collect = vi.fn(async () => [wire(), wire('sender-agent', selected), wire('PRIVATE_OTHER_AGENT', 'PRIVATE_OTHER_TARGET', { label: 'PRIVATE_OTHER_LABEL' })]); registerPersistedBindingSource({ id: 'orchestrator-connections', collect }); await rebuildPersistedBindings(); collect.mockClear();
   await put('connection-grants.json', { version: 1, directions: [direction('target-agent', false, { disabledTools: ['read_output'], PRIVATE_CONFIG: 'PRIVATE_CONFIG' })] });
@@ -87,14 +85,12 @@ async function federation(target = 'remote-controller', publishedTarget = target
   await put('annex-network.json', { removals: [], confirmations: {}, renamedAt: {}, removedNames: {}, selfPairing: { id: own, joinedAt: at } }); membership.ownPairing();
   await put('dispatcher-federation.json', { controllers: { [machine]: { agentId: publishedTarget, name: 'Dispatcher controller', displayName: publishedTarget === target ? 'Remote controller' : 'PRIVATE_UNRELATED_CONTROLLER', enabled: false, state: 'asleep', ownPairingId: own, pairingId: peer } } });
   await put('connection-grants.json', { version: 1, directions: [direction(target, true, { disabledTools: [] })] });
-  await put('dispatcher-federation-requests.json', { version: 1, requests: [], paused: { [machine]: 'Wait for operator' }, pauseEpochs: { [machine]: { sender: own, receiver: peer } }, crossings: {} });
-  const store = createFederationRequestStore(); stores.add(store); store.get(); const legacy = vi.fn(m.legacy); const stop = setFederationRequestRouter({ readPauseForDisplay: store.readPauseForDisplay, offer: legacy, allowed: legacy, pauseReason: legacy, before: legacy, cause: legacy } as never); stops.push(stop);
-  return { held, store, legacy, stop };
+  return held;
 }
-it.each(['pin', 'router', 'publication', 'local-switch'])('uses actual recorded controller/pause evidence and retains independent %s receipts', async (change) => {
-  const f = await federation(); const get = vi.spyOn(peers, 'getPeer'), list = vi.spyOn(peers, 'listPeers'), ownReader = vi.spyOn(membership, 'ownPairing'), before = await disk(), { c, receipts } = await read(true);
-  expect.soft(c.rows.find((r) => r.label.endsWith('network record'))?.value).toContain('Recorded Dispatcher: Remote controller · Off · published presence: asleep · pause recorded: Wait for operator'); expect.soft(receipts.every((r) => r.current())).toBe(true); expect.soft(JSON.stringify(c)).not.toMatch(/PRIVATE_|pairing-1111|pairing-2222|sender|receiver/); expect.soft(get).not.toHaveBeenCalled(); expect.soft(list).not.toHaveBeenCalled(); expect.soft(ownReader).not.toHaveBeenCalled(); expect.soft(f.legacy).not.toHaveBeenCalled(); expect.soft(await disk()).toEqual(before);
-  if (change === 'pin') f.held.tlsCertificateFingerprint = 'PRIVATE_NEW_PIN'; if (change === 'router') stops.push(setFederationRequestRouter({ readPauseForDisplay: f.store.readPauseForDisplay } as never)); if (change === 'publication') await put('dispatcher-federation.json', { controllers: {} }); if (change === 'local-switch') m.ownOn = true;
+it.each(['pin', 'publication', 'local-switch'])('uses actual recorded controller evidence and retains independent %s receipts', async (change) => {
+  const held = await federation(); const get = vi.spyOn(peers, 'getPeer'), list = vi.spyOn(peers, 'listPeers'), ownReader = vi.spyOn(membership, 'ownPairing'), before = await disk(), { c, receipts } = await read(true);
+  expect.soft(c.rows.find((r) => r.label.endsWith('network record'))?.value).toContain('Recorded Dispatcher: Remote controller · Off · published presence: asleep'); expect.soft(receipts.every((r) => r.current())).toBe(true); expect.soft(JSON.stringify(c)).not.toMatch(/PRIVATE_|pairing-1111|pairing-2222|sender|receiver/); expect.soft(get).not.toHaveBeenCalled(); expect.soft(list).not.toHaveBeenCalled(); expect.soft(ownReader).not.toHaveBeenCalled(); expect.soft(await disk()).toEqual(before);
+  if (change === 'pin') held.tlsCertificateFingerprint = 'PRIVATE_NEW_PIN'; if (change === 'publication') await put('dispatcher-federation.json', { controllers: {} }); if (change === 'local-switch') m.ownOn = true;
   expect(receipts.some((r) => !r.current())).toBe(true);
 });
 it('does not serialize another controller’s publication when the selected target identity differs', async () => { await federation('remote-agent', 'different-controller'); const { c } = await read(true); expect.soft(c.rows.find((r) => r.label.endsWith('network record'))?.value).toContain('association unavailable'); expect.soft(JSON.stringify(c)).not.toContain('PRIVATE_UNRELATED_CONTROLLER'); });

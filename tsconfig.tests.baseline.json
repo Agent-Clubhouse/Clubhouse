@@ -120,7 +120,6 @@
   "src/main/services/dispatcher/dispatcher-search.test.ts": 1,
   "src/main/services/dispatcher/dispatcher-service.test.ts": 1,
   "src/main/services/dispatcher/dispatcher-setup.test.ts": 3,
-  "src/main/services/federation-pause-router.test.ts": 1,
   "src/main/services/framebriar/feedback-service.diagnostics.test.ts": 11,
   "src/main/services/framebriar/feedback-service.sdk.test.ts": 6,
   "src/main/services/framebriar/feedback-service.test.ts": 13,
