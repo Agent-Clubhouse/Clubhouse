@@ -118,10 +118,13 @@ export interface NormalizedHookEvent {
   permissionLevel?: PermissionLevel;
   /**
    * The CLI's own session id, when its hook payload carries one and it prints
-   * none to the terminal (Antigravity's `conversationId`, #3795). Recorded for
-   * the run's session capture; never parsed from a transcript.
+   * none to the terminal (Antigravity's `conversationId`, #3795), or may not
+   * (Claude's `session_id`, when it is stopped). Recorded for the run's session
+   * capture; never parsed from a transcript.
    */
   sessionId?: string;
+  /** Another run of the CLI can report through the same hooks, so only the first id counts. */
+  keepsFirstSessionId?: true;
 }
 
 /**

@@ -431,7 +431,7 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
     });
 
     recordHookEvent(provider.id, normalized.kind, normalized.toolName, agentId);
-    if (normalized.sessionId) noteHookSessionId(agentId, provider.id, normalized.sessionId);
+    if (normalized.sessionId) noteHookSessionId(agentId, provider.id, normalized.sessionId, undefined, normalized.keepsFirstSessionId ? nonce : undefined);
     // A terminal agent's live level, for its helpers' ceiling (#2228). The
     // agent's own shell holds this endpoint's id and nonce, so a report is
     // only trusted up to the spawn cap: it can lower the record or restore

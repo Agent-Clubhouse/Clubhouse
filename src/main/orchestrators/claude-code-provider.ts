@@ -60,6 +60,8 @@ const MODEL_OPTIONS = [
 const DEFAULT_DURABLE_PERMISSIONS = ['Bash(git:*)', 'Bash(npm:*)', 'Bash(npx:*)'];
 const DEFAULT_QUICK_PERMISSIONS = ['Bash(git:*)', 'Bash(npm:*)', 'Bash(npx:*)', 'Read', 'Write', 'Edit', 'Glob', 'Grep'];
 
+const SESSION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
 const EVENT_NAME_MAP: Record<string, NormalizedHookEvent['kind']> = {
   PreToolUse: 'pre_tool',
   PostToolUse: 'post_tool',
@@ -241,6 +243,9 @@ export class ClaudeCodeProvider extends BaseProvider implements HookCapable, Hea
       kind,
       ...(typeof obj.prompt_id === 'string' && obj.prompt_id ? { turnId: obj.prompt_id } : {}),
       ...(eventName === 'StopFailure' ? { outcome: 'failed' as const } : {}),
+      // Not from a subagent (agent_id).
+      ...(typeof obj.session_id === 'string' && SESSION_ID.test(obj.session_id) && !obj.agent_id
+        ? { sessionId: obj.session_id, keepsFirstSessionId: true as const } : {}),
       toolName: obj.tool_name as string | undefined,
       toolInput: obj.tool_input as Record<string, unknown> | undefined,
       message: eventName === 'StopFailure'

@@ -334,6 +334,14 @@ describe('ClaudeCodeProvider', () => {
       expect(provider.parseHookEvent({ hook_event_name: 'PreToolUse', tool_name: 'Bash' })).not.toHaveProperty('permissionLevel');
     });
 
+    it('gives the run\'s session id, not a subagent\'s or one that is no id (UNVERIFIED payload fields)', () => {
+      const session_id = 'a27ef93a-2030-45fd-943e-6e07ac0a811c';
+      const parse = (extra: Record<string, unknown>) => provider.parseHookEvent({ hook_event_name: 'PreToolUse', tool_name: 'Bash', session_id, ...extra });
+      expect(parse({})).toMatchObject({ sessionId: session_id, keepsFirstSessionId: true });
+      expect(parse({ agent_id: 'sub-1' })).not.toHaveProperty('sessionId');
+      expect(parse({ session_id: '../other' })).not.toHaveProperty('sessionId');
+    });
+
     it('parses PreToolUse as pre_tool', () => {
       const result = provider.parseHookEvent({
         hook_event_name: 'PreToolUse',

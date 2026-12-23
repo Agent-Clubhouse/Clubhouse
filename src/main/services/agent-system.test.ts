@@ -3249,6 +3249,21 @@ describe('agent-system', () => {
         expect(mockCodexProvider.extractSessionId).not.toHaveBeenCalled();
       });
 
+      it('saves the id the hooks reported when a stopped run printed none, and prefers a printed one', async () => {
+        const HOOKED = 'd0d0d0d0-0000-4000-8000-000000000004';
+        const { noteHookSessionId } = await import('./hook-session-ids');
+        for (const printed of [null, REAL]) {
+          config = {};
+          mockAddSessionEntry.mockClear();
+          (mockCodexProvider as Record<string, unknown>).hasSession = vi.fn(async () => true);
+          (mockCodexProvider.extractSessionId as ReturnType<typeof vi.fn>).mockReturnValueOnce(printed);
+          const { onExit } = await wake('codex-cli');
+          noteHookSessionId('agent-1', 'codex-cli', HOOKED, undefined, 'run-1');
+          onExit('agent-1', 143, 'Do you want to proceed?');
+          await vi.waitFor(() => expect(mockAddSessionEntry).toHaveBeenCalledWith('/project', 'agent-1', expect.objectContaining({ sessionId: printed ?? HOOKED })));
+        }
+      });
+
       it('falls back to the store when the assigned id was never created', async () => {
         config = {};
         const ASSIGNED = 'c0c0c0c0-0000-4000-8000-000000000003';

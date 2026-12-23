@@ -417,6 +417,17 @@ describe('hook-server', () => {
       }
     });
 
+    it('keeps the first session id of a run when its hooks report another', async () => {
+      const { clearHookSessionIds, takeHookSessionId } = await import('./hook-session-ids');
+      clearHookSessionIds();
+      mockResolveOrchestrator.mockResolvedValue({
+        id: 'claude-code',
+        parseHookEvent: (raw: { session_id: string }) => ({ kind: 'pre_tool', toolName: 'Bash', sessionId: raw.session_id, keepsFirstSessionId: true }),
+      });
+      for (const session_id of ['own', 'other']) await postToServer(port, '/hook/agent-1', { session_id }, { 'X-Clubhouse-Nonce': VALID_NONCE });
+      expect(takeHookSessionId('agent-1', 'claude-code', 0)).toBe('own');
+    });
+
     it('does not override existing hook_event_name with URL hint', async () => {
       const parseHookEvent = vi.fn(() => mockNormalized);
       mockResolveOrchestrator.mockResolvedValue({

@@ -9,13 +9,18 @@ interface Reported {
   provider: string;
   sessionId: string;
   at: number;
+  run?: string;
 }
 
 const reported = new Map<string, Reported>();
 
-/** The latest id the agent's hooks reported. Hooks reach the hook server only with that launch's nonce. */
-export function noteHookSessionId(agentId: string, provider: string, sessionId: string, at = Date.now()): void {
-  reported.set(agentId, { provider, sessionId, at });
+/**
+ * The latest id the agent's hooks reported. Hooks reach the hook server only with that launch's nonce.
+ * With `run`, the first id of that run stays: a CLI started from the agent's shell reports through the same hooks.
+ */
+export function noteHookSessionId(agentId: string, provider: string, sessionId: string, at = Date.now(), run?: string): void {
+  if (run && reported.get(agentId)?.run === run) return;
+  reported.set(agentId, { provider, sessionId, at, ...(run && { run }) });
 }
 
 /**

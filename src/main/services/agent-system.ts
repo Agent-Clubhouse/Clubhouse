@@ -1835,15 +1835,16 @@ async function captureSession(
     // run's own; it's checked too, as the CLI may have quit before creating it.
     let sessionId: string | null = assignedId ? await exists(assignedId, true) : null;
     if (sessionId) source = 'assigned';
-    // An id the CLI's own hooks reported during this run (Antigravity, #3795).
     const hooked = takeHookSessionId(agentId, provider.id, Date.now() - runMs);
-    if (!sessionId && hooked) {
-      sessionId = await exists(hooked);
-      if (sessionId) source = 'provider_reported';
-    }
     if (!sessionId && buffer && isSessionCapable(provider)) {
       sessionId = await scraped(provider.extractSessionId(buffer));
       if (sessionId) source = 'output_scrape';
+    }
+    // An id the CLI's own hooks reported during this run (Antigravity, #3795; Claude, when it was stopped before
+    // it printed one). After the printed one, which is newer when the person started a new conversation in the run.
+    if (!sessionId && hooked) {
+      sessionId = await exists(hooked);
+      if (sessionId) source = 'provider_reported';
     }
     // A resume that failed wrote no session of its own, so there's nothing to look up.
     if (!sessionId && !failedResume && isSessionCapable(provider) && provider.findRunSession) {
