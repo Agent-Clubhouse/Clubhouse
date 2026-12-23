@@ -386,18 +386,20 @@ describe.each(MODES)('$mode keeps Clubhouse-generated session config out of stag
     expect(await agentRow()).toBeUndefined();
   });
 
-  it('keeps the user’s committed config when only Clubhouse’s entries are on disk, and says so', async () => {
+  it.each([
+    ['only Clubhouse’s entries are', { clubhouse: BRIDGE_SERVER }], ['nothing is left', {}],
+  ])('keeps the user’s committed config when %s on disk, and says so', async (_state, left) => {
     const remote = setupRemote();
     writeWt('.mcp.json', JSON.stringify({ mcpServers: { mine: USER_SERVER } }, null, 2));
     git(['add', '.mcp.json'], wt);
     git(['commit', '-q', '-m', 'mine'], wt);
-    writeWt('.mcp.json', JSON.stringify({ mcpServers: { clubhouse: BRIDGE_SERVER } }, null, 2));
+    writeWt('.mcp.json', JSON.stringify({ mcpServers: left }, null, 2));
     writeWt('work.txt', 'work\n');
 
     const result = await run(project, AGENT_ID);
     await flushAllAgentConfigs();
 
-    expect(result).toMatchObject({ ok: true, message: expect.stringMatching(/deleted\. Kept your committed version of \.mcp\.json$/) });
+    expect(result).toMatchObject({ ok: true, message: expect.stringMatching(/deleted\. Kept your version of \.mcp\.json from git$/) });
     expect(fs.existsSync(wt)).toBe(false);
     const saved = `refs/heads/${branch}`;
     expect(JSON.parse(git(['show', `${saved}:.mcp.json`], remote))).toEqual({ mcpServers: { mine: USER_SERVER } });

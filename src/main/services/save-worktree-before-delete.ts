@@ -9,6 +9,7 @@ import {
   SessionConfigRefusalError,
   filterSessionConfigSide,
   filterSessionConfigSideOrThrow,
+  isEmptySessionConfigSkeleton,
   isSessionConfigPath,
   reconcileSessionConfigDiffOrThrow,
 } from './clubhouse-session-config';
@@ -53,7 +54,7 @@ export interface SavedBeforeDelete {
   committed: boolean;
   /** The branch was pushed; false only when there is no remote to push to. */
   pushed: boolean;
-  /** Config files that had only Clubhouse's entries on disk, so the user's version in git was kept. */
+  /** Config files without entries of the user's on disk, so the user's version in git was kept. */
   kept?: string[];
 }
 
@@ -120,6 +121,12 @@ async function readWorktreeStagedSessionFile(wt: string, entry: { mode: string; 
   return { mode: entry.mode, raw: await readBlobAsync(entry.oid, wt) };
 }
 
+/** Whether a config file has nothing of the user's: only generated entries, or none, as when Clubhouse took its own out. */
+function hasNoOwnEntries(rel: string, raw: Buffer): boolean {
+  const side = filterSessionConfigSideOrThrow(rel, raw);
+  return side.kind === 'omit' || (side.kind === 'unchanged' && isEmptySessionConfigSkeleton(rel, side.content));
+}
+
 /**
  * Refuses when a marked file has content of the person's own on disk that the
  * index doesn't: git reports no change, so the delete would take it along.
@@ -128,8 +135,8 @@ async function readWorktreeStagedSessionFile(wt: string, entry: { mode: string; 
 async function assertNoUnreportedEdit(wt: string, entry: { mode: string; oid: string }, rel: string, mark: string): Promise<void> {
   const disk = await readSessionConfigDiskFile(wt, rel);
   if (!disk) return;
-  const { original, modified, changed, afterPresent } = reconcileSessionConfigDiffOrThrow(rel, (await readWorktreeStagedSessionFile(wt, entry, rel)).raw, disk.raw);
-  if (!changed || !afterPresent) return;
+  const { original, modified, changed } = reconcileSessionConfigDiffOrThrow(rel, (await readWorktreeStagedSessionFile(wt, entry, rel)).raw, disk.raw);
+  if (!changed || hasNoOwnEntries(rel, disk.raw)) return;
   // Git may keep other line endings on disk than in the index, so compare what it would store.
   const stored = (content: string) => runGit(['hash-object', '--stdin', '--path', rel], wt, { input: content });
   let same: boolean;
@@ -227,8 +234,10 @@ export async function planWorktreeSessionConfigSave(wt: string): Promise<{ ops: 
     const headEntry = await readSessionConfigTreeBlob(git, 'HEAD', rel);
     filterSessionConfigSideOrThrow(rel, headEntry?.raw ?? null);
 
+    // `git add --intent-to-add` stages a name without content.
+    const nameOnly = statusRow?.y === 'A';
     let staged: { mode: string; raw: Buffer } | null = null;
-    if (stagedEntries.length === 1 && stagedEntries[0].oid !== headEntry?.oid) {
+    if (stagedEntries.length === 1 && !nameOnly && stagedEntries[0].oid !== headEntry?.oid) {
       const stagedFile = await readWorktreeStagedSessionFile(wt, stagedEntries[0], rel);
       if (filterSessionConfigSideOrThrow(rel, stagedFile.raw).kind !== 'unchanged') staged = stagedFile;
     }
@@ -245,13 +254,18 @@ export async function planWorktreeSessionConfigSave(wt: string): Promise<{ ops: 
     let disk = gone || worktreeStatus === ' ' ? null : await readSessionConfigDiskFile(wt, rel);
     // Not on disk without a reported deletion: what would be committed is what the index has.
     if (disk === null && !gone) disk = staged;
-    // Clubhouse can write its file over the user's, so one with only generated entries doesn't say theirs were removed. Save what git has.
-    if (disk && stagedEntries.length === 1 && filterSessionConfigSideOrThrow(rel, disk.raw).kind === 'omit') {
+    // Clubhouse can write its file over the user's, so one without entries of theirs doesn't say they were removed. Save what git has.
+    if (disk && stagedEntries.length === 1 && !nameOnly && hasNoOwnEntries(rel, disk.raw)) {
       const indexFile = await readWorktreeStagedSessionFile(wt, stagedEntries[0], rel);
       const { kind } = filterSessionConfigSideOrThrow(rel, indexFile.raw);
-      if (kind !== 'omit') {
-        if (reconcileSessionConfigDiffOrThrow(rel, indexFile.raw, disk.raw).changed) kept.push(rel);
+      if (!hasNoOwnEntries(rel, indexFile.raw)) {
+        kept.push(rel);
         if (kind === 'unchanged') continue;
+        disk = indexFile;
+      } else if (kind === 'unchanged') {
+        // Staged without any entries: that is what the user chose.
+        if (filterSessionConfigSideOrThrow(rel, disk.raw).kind === 'omit') continue;
+      } else if (headEntry && !hasNoOwnEntries(rel, headEntry.raw)) {
         disk = indexFile;
       }
     }
@@ -271,7 +285,7 @@ export async function planWorktreeSessionConfigSave(wt: string): Promise<{ ops: 
     }
 
     if (!reconciled.afterPresent) {
-      if (stagedEntries.length === 0) {
+      if (stagedEntries.length === 0 || nameOnly) {
         ops.push({ kind: 'remove', path: rel });
       } else {
         ops.push({ kind: 'restore-head', path: rel, mode: headEntry.mode, oid: headEntry.oid });
@@ -481,7 +495,7 @@ export async function saveWorktreeBeforeDelete(
       const newHead = await readSessionConfigTreeBlob(sessionGit(wt), 'HEAD', entry.path);
       const newDisk = isGoneFromWorktree(entry.x, entry.y) ? null : await readSessionConfigDiskFile(wt, entry.path);
       // Nothing of the user's is on disk, and their version was kept.
-      if (newDisk && filterSessionConfigSideOrThrow(entry.path, newDisk.raw).kind === 'omit') continue;
+      if (newDisk && plan.kept.includes(entry.path) && hasNoOwnEntries(entry.path, newDisk.raw)) continue;
       if (reconcileSessionConfigDiffOrThrow(entry.path, newHead?.raw ?? null, newDisk?.raw ?? null).changed) {
         uncommittedCount++;
       }
@@ -516,7 +530,7 @@ export async function saveWorktreeBeforeDelete(
 
 /** "Committed, pushed, and deleted" and its variants for what actually happened. */
 export function savedDeleteMessage(saved: SavedBeforeDelete, cleanupBranch?: string): string {
-  const kept = saved.kept?.length ? `. Kept your committed version of ${saved.kept.join(', ')}` : '';
+  const kept = saved.kept?.length ? `. Kept your version of ${saved.kept.join(', ')} from git` : '';
   return `${savedOutcome(saved, cleanupBranch)}${kept}`;
 }
 

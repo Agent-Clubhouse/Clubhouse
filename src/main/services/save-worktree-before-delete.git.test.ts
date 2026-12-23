@@ -20,6 +20,8 @@ const CLUBHOUSE_SERVER = {
   env: { CLUBHOUSE_MCP_FALLBACK_PORT: '41234', CLUBHOUSE_MCP_FALLBACK_AGENT_ID: 'durable_1_saver', CLUBHOUSE_HOOK_NONCE: 'synthetic-token' },
 };
 const CLUBHOUSES = JSON.stringify({ mcpServers: { clubhouse: CLUBHOUSE_SERVER } }, null, 2);
+/** What Clubhouse leaves of a file it wrote over once the agent stops. */
+const EMPTIED = JSON.stringify({ mcpServers: {} }, null, 2);
 const BOTH = JSON.stringify({ mcpServers: { ...JSON.parse(MINE).mcpServers, clubhouse: CLUBHOUSE_SERVER } }, null, 2);
 
 let base: string;
@@ -146,16 +148,17 @@ describe('what the save does with the user’s own changes to session config', (
 describe('a config file of the user’s own that Clubhouse wrote over', () => {
   const NEXT = MINE.replace('user-mcp', 'next');
   const inHead = () => git('ls-tree', '--name-only', 'HEAD').split('\n').includes('.mcp.json') ? git('show', 'HEAD:.mcp.json') : null;
+  const LEFT = [['while the agent runs', CLUBHOUSES], ['after it stops', EMPTIED]];
   const noneGenerated = () => expect(git('log', '--format=', '-p')).not.toContain('synthetic-token');
 
   it.each([
     ['after an unfinished edit', MINE],
     ['because it starts with a byte order mark', `\ufeff${MINE}`],
     ['because their only server is named clubhouse', JSON.stringify({ mcpServers: { clubhouse: { command: 'node', args: ['./mine.js'] } } }, null, 2)],
-  ])('is kept as committed %s', async (_why, own) => {
+  ].flatMap(([why, own]) => LEFT.map(([when, left]) => [why, when, own, left])))('is kept as committed %s, %s', async (_why, _when, own, left) => {
     write('.mcp.json', own); commit('Mine');
     const entry = git('ls-tree', 'HEAD', '.mcp.json');
-    write('.mcp.json', CLUBHOUSES); write('work.txt', 'work\n');
+    write('.mcp.json', left); write('work.txt', 'work\n');
     expect(await save()).toEqual({ committed: true, pushed: false, kept: ['.mcp.json'] });
     expect(git('show', '--format=', '--name-only', 'HEAD')).toBe('work.txt');
     expect(git('ls-tree', 'HEAD', '.mcp.json')).toBe(entry);
@@ -163,16 +166,44 @@ describe('a config file of the user’s own that Clubhouse wrote over', () => {
     noneGenerated();
   });
 
-  it.each<[string, string | null, string, string]>([
+  it.each(([
     ['the staged version over HEAD’s', MINE, NEXT, NEXT],
     ['a new staged version', null, MINE, MINE],
     ['the user’s part of a staged version', null, BOTH, MINE],
     ['the user’s part of a staged change', MINE, BOTH.replace('user-mcp', 'next'), NEXT],
     ['HEAD’s version when only Clubhouse’s entries are staged', MINE, CLUBHOUSES, MINE],
-  ])('saves %s', async (_what, head, index, saved) => {
+  ] as [string, string | null, string, string][]).flatMap(([what, ...rest]) => LEFT.map(([when, left]) => [`${what}, ${when}`, ...rest, left] as [string, string | null, string, string, string])))('saves %s', async (_what, head, index, saved, left) => {
     if (head) { write('.mcp.json', head); commit('Mine'); }
-    write('.mcp.json', index); git('add', '.mcp.json'); write('.mcp.json', `${CLUBHOUSES}\n`); write('work.txt', 'work\n');
+    write('.mcp.json', index); git('add', '.mcp.json'); write('.mcp.json', `${left}\n`); write('work.txt', 'work\n');
     expect(await save()).toEqual({ committed: true, pushed: false, kept: ['.mcp.json'] });
+    expect(inHead()).toBe(saved);
+    noneGenerated();
+  });
+
+  it('keeps TOML that has nothing left', async () => {
+    const own = '[mcp_servers.clubhouse]\ncommand = "node"\nargs = ["./mine.js"]\n';
+    write('.codex/config.toml', own); commit('Mine'); write('.codex/config.toml', '');
+    expect(await save()).toEqual({ committed: false, pushed: false, kept: ['.codex/config.toml'] });
+    expect(git('show', 'HEAD:.codex/config.toml')).toBe(own.trim());
+  });
+
+  it.each(LEFT)('saves a file the user staged without entries, %s', async (_when, left) => {
+    write('.mcp.json', MINE); commit('Mine');
+    write('.mcp.json', EMPTIED); git('add', '.mcp.json'); write('.mcp.json', left);
+    expect(await save()).toEqual({ committed: true, pushed: false });
+    expect(inHead()).toBe(EMPTIED);
+  });
+
+  it.each(['skip-worktree', 'assume-unchanged'])('keeps it when it is marked %s and has nothing left', async (mark) => {
+    write('.mcp.json', MINE); commit('Mine'); git('update-index', `--${mark}`, '.mcp.json'); write('.mcp.json', EMPTIED);
+    expect(await save()).toEqual({ committed: false, pushed: false });
+    expect(inHead()).toBe(MINE);
+  });
+
+  it.each([['only Clubhouse’s', CLUBHOUSES, null], ['the user’s own', MINE, MINE], ['both', BOTH, MINE]])('saves a file added by name only with %s entries', async (_what, content, saved) => {
+    write('.mcp.json', content); git('add', '--intent-to-add', '.mcp.json'); write('work.txt', 'work\n');
+    expect(git('status', '--porcelain', '.mcp.json')).toBe('A .mcp.json');
+    expect(await save()).toEqual({ committed: true, pushed: false });
     expect(inHead()).toBe(saved);
     noneGenerated();
   });
