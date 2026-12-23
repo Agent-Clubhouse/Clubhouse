@@ -15,6 +15,35 @@ export const HELPER_ARTIFACT_KINDS = ['pr', 'commit', 'branch', 'issue', 'artifa
 export type HelperArtifactKind = (typeof HELPER_ARTIFACT_KINDS)[number];
 export type HelperEvalTokenCoverage = 'complete' | 'partial' | 'none' | 'not_supported';
 
+/** The parent's own final word on the work, given at hand_off. Never inferred. */
+export const HELPER_VERDICTS = ['accepted', 'accepted_with_changes', 'rejected'] as const;
+export type HelperVerdict = (typeof HELPER_VERDICTS)[number];
+
+/** Why a helper's token figures aren't known to be its whole use (docs/helper-evals.md). */
+export const HELPER_USAGE_GAPS = [
+  'no_store', 'not_recorded', 'damaged_day', 'read_failed', 'history_lost', 'not_disposed', 'run_missing', 'no_turns',
+  'turns_without_usage', 'figures_incomplete', 'subagents_excluded', 'subagents_unknown', 'repeats_unknown',
+] as const;
+export type HelperUsageGap = (typeof HELPER_USAGE_GAPS)[number];
+
+/** What one model used in a helper's life: a helper rerouted on wake has more than one. */
+export interface HelperModelUsage {
+  provider: string;
+  model: string;
+  tokens: HelperEvalTokenTotals;
+}
+
+/** How the token figures were read from the usage store. Absent when they never were. */
+export interface HelperUsageCapture {
+  /** The figures hold what was recorded up to this time. */
+  capturedAtMs: number;
+  /** Recorded turns and runs added up. */
+  lines: number;
+  gaps: HelperUsageGap[];
+  /** Left out when nothing was reported, or for more than 16 models. */
+  byModel?: HelperModelUsage[];
+}
+
 export interface HelperRoutingSnapshot {
   decisionId: string;
   atMs: number;
@@ -82,8 +111,11 @@ export interface HelperLifecycleEvalRecord {
     runCount: number;
     wakeCount: number;
     spawnResult: HelperSpawnResult | 'orphaned' | null;
-    turns: number;
-    turnsWithoutUsage: number;
+    /** Finished chat turns. Null when unknown, also for a terminal or headless run, which is recorded whole. Earlier records hold 0 for unknown. */
+    turns: number | null;
+    /** Of `turns`, those that reported no token figure. */
+    turnsWithoutUsage: number | null;
+    /** Summed over the turns that reported each figure; null when none did, never 0. */
     tokens: {
       input: number | null;
       cachedInput: number | null;
@@ -92,6 +124,7 @@ export interface HelperLifecycleEvalRecord {
       reasoning: number | null;
     };
     tokenCoverage: 'complete' | 'partial' | 'none' | 'not_supported';
+    usage?: HelperUsageCapture;
     quotaBurnBp?: { weekly?: number; fiveHour?: number; attribution: 'whole_login_unknown' | 'interval_isolated' };
   };
   outcome: {
@@ -111,7 +144,12 @@ export interface HelperLifecycleEvalRecord {
       checks: { dirty: number; unpushed: number; unmerged: number | null; hadCheckError: boolean };
     };
     artifacts: HelperArtifactRef[];
+    /** Reported by the parent at hand_off or in a closeout, never counted by the app. Absent or null: unknown. */
     reviewRounds?: number | null;
+    /** The parent gave `reviewRounds` at hand_off, so a closeout doesn't replace it. */
+    reviewRoundsFromParent?: true;
+    /** Absent: the parent gave none. */
+    verdict?: HelperVerdict;
     closeout?: {
       present: boolean;
       writtenAtMs?: number;
@@ -201,6 +239,12 @@ export interface HelperEvalRollupBucket {
   tokens: HelperEvalTokenTotals;
   tokenCoverage: HelperEvalTokenCoverage;
   tokenCoverageCounts: Record<HelperEvalTokenCoverage, number>;
+  /** Records whose tokens came from more than one model. All of them count here, under the last model routed to. */
+  multiModelRecordCount: number;
+  /** Records with each reason their tokens aren't known to be whole. */
+  usageGapCounts: Partial<Record<HelperUsageGap, number>>;
+  /** Records per verdict the parent gave. The rest gave none. */
+  verdictCounts: Record<HelperVerdict, number>;
 }
 
 export interface HelperEvalRollupSummary {
@@ -238,6 +282,8 @@ export interface BlindedHelperEvalRollupBucket {
   tokens: HelperEvalTokenTotals;
   tokenCoverage: HelperEvalTokenCoverage;
   tokenCoverageCounts: Record<HelperEvalTokenCoverage, number>;
+  /** Records whose tokens came from more than one model. All of them count here, under the last model routed to. */
+  multiModelRecordCount: number;
 }
 
 export interface BlindedHelperEvalRecordSummary {
@@ -255,7 +301,7 @@ export interface BlindedHelperEvalRecordSummary {
   forcedDisposal: boolean;
   activeRunDurationMs: number | null;
   wallDurationMs: number | null;
-  turns: number;
+  turns: number | null;
   reviewRounds: number | null;
   tokens: HelperEvalTokenTotals;
   tokenCoverage: HelperEvalTokenCoverage;

@@ -24,6 +24,7 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
+import { createInterface } from 'readline';
 import { LOG_LEVEL_PRIORITY, type LoggingSettings } from '../../shared/types';
 import { replaceFileSync } from '../util/atomic-file';
 import { appLog } from './log-service';
@@ -78,6 +79,7 @@ let broken = false;
 /** The break is on disk, so a restart knows of it too. */
 let breakSaved = false;
 let pruneTimer: ReturnType<typeof every> | null = null;
+const turnListeners = new Set<(agentId: string) => void>();
 
 const codeOf = (err: unknown): string => (err as NodeJS.ErrnoException)?.code ?? 'error';
 
@@ -295,7 +297,25 @@ function storedMeta(meta: Record<string, unknown>, redact: (text: string) => str
  */
 export function recordUsageTurn(meta: Record<string, unknown>, at: number): void {
   if (!store) return;
-  const { dir, recording, redact, maxFileBytes } = store;
+  keepTurn(store, meta, at);
+  if (typeof meta.agentId !== 'string') return;
+  for (const listener of turnListeners) {
+    try {
+      listener(meta.agentId);
+    } catch {
+      // telemetry-exempt: a listener never affects the turn it hears about
+    }
+  }
+}
+
+/** Hear whose turn or run just finished, whether or not it could be kept. Returns the unsubscribe. */
+export function onUsageTurn(listener: (agentId: string) => void): () => void {
+  turnListeners.add(listener);
+  return () => { turnListeners.delete(listener); };
+}
+
+function keepTurn(options: UsageStoreOptions, meta: Record<string, unknown>, at: number): void {
+  const { dir, recording, redact, maxFileBytes } = options;
   try {
     if (!recording()) {
       dropMarker(dir);
@@ -323,6 +343,58 @@ export function usageStoreFiles(dir: string, since?: string, now = Date.now()): 
     warn('Could not list the usage folder', err);
     return undefined;
   }
+}
+
+/** When a `Usage turn` record's turn ended, as the rollup dates it. `undefined` for any other record. */
+export function usageTurnTime(record: unknown): number | undefined {
+  const r = record as { ns?: unknown; msg?: unknown; ts?: unknown; meta?: { at?: unknown } | null } | null;
+  if (typeof r !== 'object' || r?.ns !== 'core:usage' || r.msg !== 'Usage turn' || !r.meta || typeof r.meta !== 'object') return undefined;
+  const at = Date.parse(typeof r.meta.at === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(r.meta.at) ? r.meta.at : String(r.ts));
+  return Number.isNaN(at) ? undefined : at;
+}
+
+/** A line of the usage store, or `null` for one that isn't a whole turn: a write was cut short, or it was changed. */
+function storedTurn(line: string): unknown {
+  try {
+    const record: unknown = JSON.parse(line);
+    return usageTurnTime(record) === undefined ? null : record;
+  } catch {
+    // telemetry-exempt: the caller marks the day damaged
+    return null;
+  }
+}
+
+/**
+ * Read day files (usageStoreFiles, oldest first), giving `each` every line's
+ * record, or `null` for a damaged one. `damagedDay` is the latest day with a
+ * damaged line or a file that couldn't be read: history is whole only after it.
+ */
+export async function readStoredUsage(files: readonly string[], each: (record: unknown) => void): Promise<{ damagedDay?: string }> {
+  let damagedDay: string | undefined;
+  for (const file of files) {
+    let whole = true;
+    try {
+      const fd = openPlainFile(file, { maxBytes: USAGE_DAY_FILE_MAX_BYTES });
+      for await (const line of createInterface({ input: fs.createReadStream(file, { fd, encoding: 'utf-8' }), crlfDelay: Infinity })) {
+        if (!line) continue;
+        const record = storedTurn(line);
+        each(record);
+        if (!record) whole = false;
+      }
+    } catch (err) {
+      // telemetry-exempt: logged; the other days still count, and the period isn't called whole
+      warn('Could not read a usage file', err);
+      whole = false;
+    }
+    // Files come oldest first, so this ends as the latest.
+    if (!whole) damagedDay = usageFileDay(path.basename(file));
+  }
+  return damagedDay ? { damagedDay } : {};
+}
+
+/** The folder this process records into. Absent until startUsageStore(). */
+export function activeUsageStoreDir(): string | undefined {
+  return store?.dir;
 }
 
 export interface UsageStoreCoverage {

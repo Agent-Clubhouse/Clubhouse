@@ -19,10 +19,12 @@ import {
   type HelperEvalIndexEntry,
   type HelperLifecycleEvalRecord,
   type HelperRoutingSnapshot,
+  type HelperVerdict,
 } from '../../shared/helper-evals';
 import type { HelperDecisionRecord, HelperSpawnResult, HelperTaskProfile } from '../../shared/telemetry/helper-usage-contract';
 import type { HelperDisposeChecks, HelperHandoff } from '../../shared/types';
 import { getBaseDirPath } from './base-dir';
+import { applyHelperUsage, type HelperUsageReading } from './helper-evals-usage';
 import { appLog } from './log-service';
 import { ensureContainedPrivateDir, isPathContainedIn, validateScribeId, verifyExistingContainedDir } from './scribe/scribe-paths';
 import { scrubScribeText, scrubScribeValue } from './scribe/scribe-scrubber';
@@ -72,8 +74,14 @@ export interface StartHelperEvalInput {
   decision: HelperDecisionRecord;
 }
 
+/** What only the parent knows about the review, given at hand_off. Left out: unknown. */
+export interface HelperHandoffReview {
+  reviewRounds?: number;
+  verdict?: HelperVerdict;
+}
+
 /** Capture URL spans before path stripping, with balanced URL/Markdown delimiters. */
-function httpUrlSpans(text: string): Array<{ start: number; end: number }> {
+export function httpUrlSpans(text: string): Array<{ start: number; end: number }> {
   const spans: Array<{ start: number; end: number }> = [];
   const starts = /https?:\/\//gi;
   for (let match = starts.exec(text); match; match = starts.exec(text)) {
@@ -667,12 +675,13 @@ export class HelperEvalsStore {
     return pending;
   }
 
-  private update(helperId: string, mutate: (record: HelperLifecycleEvalRecord) => void): Promise<void> {
+  /** `sealed`: also change a disposed helper's record, for facts that arrive after the disposal. */
+  private update(helperId: string, mutate: (record: HelperLifecycleEvalRecord) => void, sealed = false): Promise<void> {
     return this.serial(async () => {
       safeId(helperId, 'helperId');
       const existing = this.records.get(helperId);
       // Pre-feature/retention-evicted helpers remain explicitly unknown.
-      if (!existing || existing.execution.disposedAtMs !== null) return;
+      if (!existing || (!sealed && existing.execution.disposedAtMs !== null)) return;
       const record = structuredClone(existing);
       mutate(record);
       await this.append(record);
@@ -700,7 +709,7 @@ export class HelperEvalsStore {
         routing: [helperRoutingSnapshot(input.decision, 'start', taskProfile)], totalReroutes: 0, routingTruncated: 0, transferredCount: 0,
         execution: {
           createdAtMs, firstStartedAtMs: null, disposedAtMs: null, wallDurationMs: null, activeRunDurationMs: null,
-          runCount: 0, wakeCount: 0, spawnResult: null, turns: 0, turnsWithoutUsage: 0,
+          runCount: 0, wakeCount: 0, spawnResult: null, turns: null, turnsWithoutUsage: null,
           tokens: { input: null, cachedInput: null, cacheWrite: null, output: null, reasoning: null }, tokenCoverage: 'none',
         },
         outcome: { runOutcome: 'unknown', artifacts: [] },
@@ -741,8 +750,13 @@ export class HelperEvalsStore {
     });
   }
 
-  handoff(helperId: string, handoff: HelperHandoff, branch?: string): Promise<void> {
+  handoff(helperId: string, handoff: HelperHandoff, branch?: string, review: HelperHandoffReview = {}): Promise<void> {
     return this.update(helperId, (record) => {
+      if (review.reviewRounds !== undefined) {
+        record.outcome.reviewRounds = review.reviewRounds;
+        record.outcome.reviewRoundsFromParent = true;
+      }
+      if (review.verdict !== undefined) record.outcome.verdict = review.verdict;
       const atMs = Date.parse(handoff.at);
       record.outcome.handoff = {
         how: handoff.how, atMs: Number.isFinite(atMs) ? atMs : this.now(), note: cleanText(handoff.note, 2_000),
@@ -753,6 +767,18 @@ export class HelperEvalsStore {
       for (const sha of [handoff.headSha, handoff.landingCommit]) if (sha) supplied.push({ kind: 'commit', ref: sha });
       record.outcome.artifacts = helperArtifactRefs(handoff.note, supplied);
     });
+  }
+
+  /** Add references worked out after the hand-off was recorded, also once the helper is disposed. */
+  addArtifacts(helperId: string, refs: HelperArtifactRef[]): Promise<void> {
+    return this.update(helperId, (record) => {
+      record.outcome.artifacts = helperArtifactRefs('', [...record.outcome.artifacts, ...refs]);
+    }, true);
+  }
+
+  /** Put a reading of the usage store on the record. It replaces the last one, so repeating it adds nothing. */
+  recordUsage(helperId: string, reading: HelperUsageReading): Promise<void> {
+    return this.update(helperId, (record) => applyHelperUsage(record, reading), true);
   }
 
   writeCloseout(helperId: string, input: HelperCloseoutInput): Promise<HelperCloseoutWriteResult> {
@@ -791,7 +817,7 @@ export class HelperEvalsStore {
             || input.reviewFeedback.rounds > HELPER_CLOSEOUT_MAX_REVIEW_ROUNDS) {
             throw new Error(`Closeout reviewFeedback.rounds must be an integer between 0 and ${HELPER_CLOSEOUT_MAX_REVIEW_ROUNDS}`);
           }
-          reviewRounds = input.reviewFeedback.rounds;
+          if (!existing.outcome.reviewRoundsFromParent) reviewRounds = input.reviewFeedback.rounds;
         }
         const cleanedNotes = sanitizeCloseoutList(input.reviewFeedback.notes, 'reviewFeedback.notes');
         reviewNotes = cleanedNotes.items;

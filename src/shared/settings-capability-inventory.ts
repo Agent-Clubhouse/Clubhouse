@@ -497,7 +497,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/main/services/agent-runtime/telemetry-export-tool-display.ts","sha256":"fef770e943e742ae4eca1b6f9f3625eacfbfc65e363ede7c8a5ad7bb7086f4eb"},
     {"file":"src/shared/provider-usage.ts","sha256":"b3c694e1a7e8553775dbcba2c32e6c8a44d592fea66f00549e1a17a6ef7ed2ed"},
     {"file":"src/main/services/provider-usage.ts","sha256":"8e1ebeff25257246a865be27a3ab8a4081f000402a1180a1da29e02908461633"},
-    {"file":"src/main/services/usage-summary.ts","sha256":"25320b3483d44383544c63b021683d60fd84d20d578eced09002956449687f1a"},
+    {"file":"src/main/services/usage-summary.ts","sha256":"484ddd95cfafe88e3274cb3339d5ee8b8666aaa4679009ed90f39d5ffbf1de53"},
     {"file":"src/main/services/provider-quota.ts","sha256":"fb4506980e82d71380bdf430c2b8a88621ab8cff91f46952aed137e883a9f56f"},
     {"file":"src/main/services/provider-quota-summary.ts","sha256":"1841aa22da8beb4250d5f3cd98d3d04d5d300cd5fe1a6eb818924bac382d1390"},
     {"file":"src/main/services/helper-routing.ts","sha256":"3f18bf7f14efe45634a1a3a27be34f6c117de629646c958e46bbb97d3d6ce15b"},

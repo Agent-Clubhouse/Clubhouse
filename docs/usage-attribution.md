@@ -91,6 +91,11 @@ node scripts/usage-rollup.mjs [--by day,provider,role,agentId] [--since YYYY-MM-
     recorder's diag budget and their log file is still there.
   - A day with logging off reads as no turns, not as zero use.
 
+### Helper evals
+
+A helper's own record also keeps what it used, read from the usage store at
+hand-off and disposal. See [Helper evals](helper-evals.md).
+
 ### Settings › Usage
 
 The Usage page (`src/renderer/features/settings/UsageSettingsView.tsx`) shows

@@ -116,6 +116,40 @@ describe('device-local helper eval lifecycle', () => {
   });
 });
 
+describe('review facts the parent gives at hand_off', () => {
+  const handoff = () => ({ how: 'pushed' as const, at: new Date(now).toISOString(), note: 'Done' });
+
+  it('stay unknown unless given, and a later hand-off without them keeps them', async () => {
+    await start();
+    await store.handoff('helper', handoff());
+    expect((await store.read('helper'))?.outcome).not.toHaveProperty('reviewRounds');
+    expect((await store.read('helper'))?.outcome).not.toHaveProperty('verdict');
+    await store.handoff('helper', handoff(), undefined, { reviewRounds: 0, verdict: 'accepted' });
+    await store.handoff('helper', handoff());
+    expect((await store.read('helper'))?.outcome).toMatchObject({ reviewRounds: 0, verdict: 'accepted' });
+  });
+
+  it('win over the rounds in a closeout, before or after it', async () => {
+    await start();
+    await store.writeCloseout('helper', { summary: 'Done', reviewFeedback: { rounds: 1 } });
+    expect((await store.read('helper'))?.outcome.reviewRounds).toBe(1);
+    await store.handoff('helper', handoff(), undefined, { reviewRounds: 3 });
+    await store.writeCloseout('helper', { summary: 'Done', reviewFeedback: { rounds: 2 } });
+    expect((await store.read('helper'))?.outcome.reviewRounds).toBe(3);
+  });
+
+  it('loads and updates a record from before these fields existed', async () => {
+    await start();
+    const record = (await store.read('helper'))!;
+    Object.assign(record.execution, { turns: 0, turnsWithoutUsage: 0 });
+    await fsp.writeFile(path.join(store.root, segment(NOW)), `${JSON.stringify(record)}\n`);
+    const reopened = new HelperEvalsStore({ baseDir, now: () => now });
+    expect(await reopened.read('helper')).toEqual(record);
+    await reopened.handoff('helper', handoff(), undefined, { verdict: 'rejected' });
+    expect(await reopened.read('helper')).toMatchObject({ schemaVersion: 1, execution: { turns: 0 }, outcome: { verdict: 'rejected' } });
+  });
+});
+
 describe('pre-write scrubbing and confinement', () => {
   it('writes no secrets, home paths, or full task transcript in any monthly record or index', async () => {
     const secret = 'ghp_abcdefghijklmnopqrstuvwxyz1234567890';

@@ -2,7 +2,7 @@ import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { HelperLifecycleEvalRecord } from '../../shared/helper-evals';
+import type { HelperEvalTokenTotals, HelperLifecycleEvalRecord } from '../../shared/helper-evals';
 import type { HelperDecisionRecord } from '../../shared/telemetry/helper-usage-contract';
 import {
   blindHelperEvalRollup,
@@ -227,6 +227,36 @@ describe('deterministic zero-token helper eval rollup (#5937 Phase 3)', () => {
     });
     expect(claudeBucket.medianActiveDurationMs).toBeNull();
     expect(claudeBucket.medianTurns).toBeNull();
+  });
+});
+
+describe('usage gaps, verdicts and mixed models', () => {
+  const tokens: HelperEvalTokenTotals = { input: 10, cachedInput: null, cacheWrite: null, output: 1, reasoning: null };
+  const mixed = () => {
+    const record = makeRecord({ helperId: 'mixed' });
+    Object.assign(record.execution, {
+      turns: null, tokens, tokenCoverage: 'partial',
+      usage: { capturedAtMs: NOW, lines: 2, gaps: ['subagents_excluded'], byModel: [
+        { provider: 'codex-cli', model: 'model-one', tokens }, { provider: 'claude-code', model: 'model-two', tokens },
+      ] },
+    });
+    record.outcome.verdict = 'accepted';
+    return record;
+  };
+
+  it('counts them per bucket, and leaves earlier records out of each', () => {
+    const [bucket] = buildHelperEvalRollup([mixed(), makeRecord({ helperId: 'earlier' })], { now: NOW }).buckets;
+    expect(bucket).toMatchObject({
+      sampleCount: 2, multiModelRecordCount: 1, usageGapCounts: { subagents_excluded: 1 },
+      verdictCounts: { accepted: 1, accepted_with_changes: 0, rejected: 0 }, medianTurns: 4,
+    });
+  });
+
+  it('keeps gaps, verdicts and models out of the blinded buckets', () => {
+    const rollup = buildHelperEvalRollup([mixed()], { now: NOW });
+    const [bucket] = blindHelperEvalRollup(rollup, new ScribeBlindingSession());
+    expect(bucket.multiModelRecordCount).toBe(1);
+    for (const hidden of ['subagents_excluded', 'usageGapCounts', 'verdict', 'model-one', 'model-two']) expect(JSON.stringify(bucket)).not.toContain(hidden);
   });
 });
 

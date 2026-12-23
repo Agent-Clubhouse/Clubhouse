@@ -32,6 +32,7 @@ vi.mock('./agent-runtime', () => ({
 import * as agentConfig from './agent-config';
 import * as agentSystem from './agent-system';
 import { disposeHelperForUser, reportDisposeDecision, sleepDisposeRequest } from './helper-dispose-decisions';
+import { _setHelperEvalsStoreForTesting, type HelperEvalsStore } from './helper-evals-store';
 import { listDisposeRequests, recordDisposeRequest, _resetDisposeRequestsForTesting } from './helper-dispose-requests';
 
 const orchestratorProject = path.join(os.tmpdir(), 'clubhouse-dispose-decisions', 'orchestrator');
@@ -42,6 +43,8 @@ const agent = (id: string, extra: Partial<DurableAgentConfig> = {}): DurableAgen
   ({ id, name: id.replace('durable_', ''), color: 'blue', createdAt: '2026-10-31', ...extra }) as DurableAgentConfig;
 
 beforeEach(() => {
+  // Never the default store, which writes under the app's own folder.
+  _setHelperEvalsStoreForTesting({ dispose: async () => {}, read: async (): Promise<undefined> => undefined } as unknown as HelperEvalsStore);
   vi.mocked(agentSystem.isAgentRunning).mockReturnValue(false);
   configs.clear();
   sent.length = 0;
@@ -49,6 +52,7 @@ beforeEach(() => {
   configs.set(helperProject, [agent('durable_far', { parentAgentId: 'durable_orch', parentProjectPath: orchestratorProject })]);
 });
 afterEach(() => {
+  _setHelperEvalsStoreForTesting();
   vi.clearAllMocks();
   _resetDisposeRequestsForTesting();
 });
@@ -69,6 +73,18 @@ describe('a helper in another project', () => {
     expect(result).toEqual({ ok: true, message: 'Disposed' });
     expect(agentConfig.getDisposeChecks).toHaveBeenCalledWith(helperProject, 'durable_far');
     expect(agentConfig.disposeHelper).toHaveBeenCalledWith(helperProject, 'durable_far', { force: false, expectedParentId: 'durable_orch' });
+  });
+
+  it('seals the helper\'s eval when the user disposes it, and only then', async () => {
+    const evals = { dispose: vi.fn(async () => {}), read: vi.fn(async (): Promise<unknown> => undefined) };
+    _setHelperEvalsStoreForTesting(evals as unknown as HelperEvalsStore);
+    vi.mocked(agentConfig.disposeHelper).mockResolvedValueOnce({ ok: false, message: 'Busy' });
+    await disposeHelperForUser(helperProject, 'durable_far', { force: false });
+    expect(evals.dispose).not.toHaveBeenCalled();
+    evals.dispose.mockRejectedValueOnce(new Error('disk full'));
+    expect((await disposeHelperForUser(helperProject, 'durable_far', { force: false })).ok).toBe(true);
+    expect(evals.dispose).toHaveBeenCalledWith('durable_far', false, clean);
+    expect(evals.read).toHaveBeenCalledWith('durable_far');
   });
 });
 

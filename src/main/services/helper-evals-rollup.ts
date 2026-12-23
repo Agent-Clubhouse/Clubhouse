@@ -22,6 +22,8 @@ import type {
   HelperEvalTokenTotals,
   HelperLifecycleEvalRecord,
   HelperRoutingSnapshot,
+  HelperUsageGap,
+  HelperVerdict,
 } from '../../shared/helper-evals';
 import { getHelperEvalsStore, type HelperEvalsStore } from './helper-evals-store';
 import type { ScribeBlindingSession } from './scribe/scribe-synthesis';
@@ -126,6 +128,9 @@ interface BucketAccumulator {
   quotaFiveHourBp: number[];
   tokens: HelperEvalTokenTotals;
   tokenCoverageCounts: Record<HelperEvalTokenCoverage, number>;
+  multiModelRecordCount: number;
+  usageGapCounts: Partial<Record<HelperUsageGap, number>>;
+  verdictCounts: Record<HelperVerdict, number>;
 }
 
 /**
@@ -190,6 +195,9 @@ export function buildHelperEvalRollup(
           none: 0,
           not_supported: 0,
         },
+        multiModelRecordCount: 0,
+        usageGapCounts: {},
+        verdictCounts: { accepted: 0, accepted_with_changes: 0, rejected: 0 },
       };
       groups.set(key, acc);
     }
@@ -225,6 +233,11 @@ export function buildHelperEvalRollup(
     acc.tokens.cacheWrite = addNullableToken(acc.tokens.cacheWrite, record.execution.tokens.cacheWrite);
     acc.tokens.output = addNullableToken(acc.tokens.output, record.execution.tokens.output);
     acc.tokens.reasoning = addNullableToken(acc.tokens.reasoning, record.execution.tokens.reasoning);
+
+    const usage = record.execution.usage;
+    if ((usage?.byModel?.length ?? 0) > 1) acc.multiModelRecordCount++;
+    for (const gap of usage?.gaps ?? []) acc.usageGapCounts[gap] = (acc.usageGapCounts[gap] ?? 0) + 1;
+    if (record.outcome.verdict) acc.verdictCounts[record.outcome.verdict]++;
 
     const cov = record.execution.tokenCoverage;
     if (Object.prototype.hasOwnProperty.call(acc.tokenCoverageCounts, cov)) {
@@ -262,6 +275,9 @@ export function buildHelperEvalRollup(
       tokens: { ...acc.tokens },
       tokenCoverage: aggregateTokenCoverage(acc.tokenCoverageCounts),
       tokenCoverageCounts: { ...acc.tokenCoverageCounts },
+      multiModelRecordCount: acc.multiModelRecordCount,
+      usageGapCounts: { ...acc.usageGapCounts },
+      verdictCounts: { ...acc.verdictCounts },
     }))
     .sort((a, b) => b.sampleCount - a.sampleCount || a.key.localeCompare(b.key));
 
@@ -325,6 +341,8 @@ export function blindHelperEvalRollup(
     tokens: { ...bucket.tokens },
     tokenCoverage: bucket.tokenCoverage,
     tokenCoverageCounts: { ...bucket.tokenCoverageCounts },
+    // usageGapCounts and verdictCounts stay out: a gap can name the CLI (only one driver leaves subagents out).
+    multiModelRecordCount: bucket.multiModelRecordCount,
   }));
 }
 
@@ -398,7 +416,8 @@ export async function buildBlindedHelperEvalPacket(
       forcedDisposal: Boolean(record.outcome.dispose?.forced),
       activeRunDurationMs: record.execution.activeRunDurationMs,
       wallDurationMs: record.execution.wallDurationMs,
-      turns: record.execution.turns,
+      // Earlier records hold 0 for unknown.
+      turns: record.execution.turns || null,
       reviewRounds: record.outcome.reviewRounds ?? null,
       tokens: { ...record.execution.tokens },
       tokenCoverage: record.execution.tokenCoverage,
