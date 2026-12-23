@@ -121,6 +121,16 @@ function relayAgentState(): Promise<AgentStateSnapshot> {
   return pendingAgentRelay;
 }
 
+function bringForward(window: BrowserWindow): void {
+  if (window.isMinimized()) window.restore();
+  window.focus();
+}
+
+/** Sends to the main window, if it is open. */
+function sendToMain(channel: string, ...args: unknown[]): void {
+  findMainWindow()?.webContents.send(channel, ...args);
+}
+
 function broadcastToPopouts(channel: string, ...args: any[]): void {
   for (const [, entry] of popoutWindows) {
     if (!entry.window.isDestroyed()) {
@@ -130,12 +140,7 @@ function broadcastToPopouts(channel: string, ...args: any[]): void {
 }
 
 /** Notify the main renderer that the set of active popouts has changed. */
-function broadcastPopoutsChanged(): void {
-  const mainWindow = findMainWindow();
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send(IPC.WINDOW.POPOUTS_CHANGED);
-  }
-}
+const broadcastPopoutsChanged = (): void => sendToMain(IPC.WINDOW.POPOUTS_CHANGED);
 
 export function registerWindowHandlers(): void {
   handle(IPC.WINDOW.CREATE_POPOUT, [objectArg<PopoutParams>({
@@ -147,8 +152,7 @@ export function registerWindowHandlers(): void {
     if (params.type === 'agent' && params.agentId) {
       for (const [id, entry] of popoutWindows) {
         if (entry.window.isDestroyed() || entry.params.type !== 'agent' || entry.params.agentId !== params.agentId) continue;
-        if (entry.window.isMinimized()) entry.window.restore();
-        entry.window.focus();
+        bringForward(entry.window);
         return id;
       }
     }
@@ -221,28 +225,17 @@ export function registerWindowHandlers(): void {
   });
 
   handleNoArgs(IPC.WINDOW.LIST_POPOUTS, () => {
-    const list: Array<{ windowId: number; params: PopoutParams }> = [];
-    const staleIds: number[] = [];
-    for (const [windowId, entry] of popoutWindows) {
-      if (!entry.window.isDestroyed()) {
-        list.push({ windowId, params: entry.params });
-      } else {
-        staleIds.push(windowId);
-      }
+    for (const [windowId, { window }] of popoutWindows) {
+      if (window.isDestroyed()) popoutWindows.delete(windowId);
     }
-    // Clean up stale entries for destroyed windows
-    for (const id of staleIds) {
-      popoutWindows.delete(id);
-    }
-    return list;
+    return [...popoutWindows].map(([windowId, { params }]) => ({ windowId, params }));
   });
 
   handle(IPC.WINDOW.FOCUS_MAIN, [stringArg({ optional: true }), stringArg({ optional: true, maxLength: 64 })], (agentId, target) => {
     const mainWindow = findMainWindow();
     if (!mainWindow && target === 'connections') throw new Error('The main window is not open.');
     if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.focus();
+      bringForward(mainWindow);
       // A target is a page the main window opens for that agent: the Dispatcher's
       // settings or setup, asked for from its popout (#3235).
       if (agentId && target) {
@@ -255,10 +248,7 @@ export function registerWindowHandlers(): void {
 
   handle(IPC.WINDOW.FOCUS_POPOUT, [numberArg({ integer: true })], (windowId) => {
     const entry = popoutWindows.get(windowId);
-    if (entry && !entry.window.isDestroyed()) {
-      if (entry.window.isMinimized()) entry.window.restore();
-      entry.window.focus();
-    }
+    if (entry && !entry.window.isDestroyed()) bringForward(entry.window);
   });
 
   handleWithEvent(IPC.WINDOW.REVEAL_CANVAS_POPOUT, [objectArg<CanvasPopoutReveal>()], (event, request): Promise<CanvasPopoutRevealResult> => {
@@ -325,35 +315,29 @@ export function registerWindowHandlers(): void {
     const pending = pendingCanvasReveals.get(result.requestId);
     if (!pending || pending.destination.webContents !== event.sender) return;
     const { request, destination } = pending;
+    const fail = (error: string) => pending.finish({ requestId: result.requestId, error });
     const current = popoutWindows.get(request.windowId);
     if (destination.isDestroyed() || current?.window !== destination || current.params.type !== 'canvas'
       || current.params.canvasId !== request.canvasId || current.params.projectId !== request.projectId) {
-      pending.finish({ requestId: result.requestId, error: 'The owning Canvas window disappeared. Retry Open.' });
-      return;
+      return fail('The owning Canvas window disappeared. Retry Open.');
     }
-    if ('error' in result) {
-      pending.finish({ requestId: result.requestId, error: String(result.error) });
-      return;
-    }
+    if ('error' in result) return fail(String(result.error));
     const vp = result.viewport;
     if (!vp || ![vp.panX, vp.panY, vp.zoom].every(Number.isFinite) || vp.zoom <= 0) {
-      pending.finish({ requestId: result.requestId, error: 'The Canvas window returned an invalid reveal position. Retry Open.' });
-      return;
+      return fail('The Canvas window returned an invalid reveal position. Retry Open.');
     }
     const target = request.snapshot.views.find((raw) => raw && typeof raw === 'object'
       && 'id' in raw && raw.id === request.viewId);
     if (!target || typeof target !== 'object' || !('id' in target) || typeof target.id !== 'string'
       || !isCanvasTargetView({ ...target, id: target.id }, request.targetKind, request.targetId)) {
-      pending.finish({ requestId: result.requestId, error: 'The requested target is no longer on this Canvas. Retry Open.' });
-      return;
+      return fail('The requested target is no longer on this Canvas. Retry Open.');
     }
     try {
-      if (destination.isMinimized()) destination.restore();
-      destination.focus();
+      bringForward(destination);
       pending.finish(result);
     } catch (error) {
       // telemetry-exempt: Open displays the focus failure rather than claiming success.
-      pending.finish({ requestId: result.requestId, error: `The Canvas window could not be focused: ${String(error)}` });
+      fail(`The Canvas window could not be focused: ${String(error)}`);
     }
   }, IPC.WINDOW.CANVAS_POPOUT_REVEALED));
 
@@ -364,15 +348,14 @@ export function registerWindowHandlers(): void {
   // GET_AGENT_STATE serves from cache when available; otherwise it falls
   // back to a batched relay round-trip with a reduced 1.5s timeout.
 
-  handleNoArgs(IPC.WINDOW.GET_AGENT_STATE, () => {
-    if (cachedAgentState) return cachedAgentState;
-    return relayAgentState();
-  });
+  handleNoArgs(IPC.WINDOW.GET_AGENT_STATE, () => cachedAgentState ?? relayAgentState());
 
-  // Forward relay responses from main renderer → keyed ipcMain listener
-  ipcMain.on(IPC.WINDOW.AGENT_STATE_RESPONSE, withHostListener((_event, requestId: string, state: any) => {
-    ipcMain.emit(`${IPC.WINDOW.AGENT_STATE_RESPONSE}:${requestId}`, _event, state);
-  }, IPC.WINDOW.AGENT_STATE_RESPONSE));
+  // Forward agent and canvas state relay responses from main renderer → keyed ipcMain listener
+  for (const channel of [IPC.WINDOW.AGENT_STATE_RESPONSE, IPC.WINDOW.CANVAS_STATE_RESPONSE]) {
+    ipcMain.on(channel, withHostListener((event, requestId: string, state: unknown) => {
+      ipcMain.emit(`${channel}:${requestId}`, event, state);
+    }, channel));
+  }
 
   // Main renderer broadcasts agent state changes → cache + forward to popouts
   ipcMain.on(IPC.WINDOW.AGENT_STATE_CHANGED, withHostListener((_event, state: AgentStateSnapshot) => {
@@ -407,11 +390,6 @@ export function registerWindowHandlers(): void {
     });
   });
 
-  // Forward canvas state relay responses from the main renderer
-  ipcMain.on(IPC.WINDOW.CANVAS_STATE_RESPONSE, withHostListener((_event, requestId: string, state: any) => {
-    ipcMain.emit(`${IPC.WINDOW.CANVAS_STATE_RESPONSE}:${requestId}`, _event, state);
-  }, IPC.WINDOW.CANVAS_STATE_RESPONSE));
-
   // Main renderer broadcasts canvas state changes → cache + forward to popouts + annex
   ipcMain.on(IPC.WINDOW.CANVAS_STATE_CHANGED, withHostListener((_event, state: any) => {
     if (state && state.canvasId) cachedCanvasState.set(state.canvasId, state);
@@ -434,20 +412,14 @@ export function registerWindowHandlers(): void {
 
   // Pop-out sends a canvas mutation → forward to main renderer
   ipcMain.on(IPC.WINDOW.CANVAS_MUTATION, withHostListener((_event, canvasId: string, scope: string, mutation: any, projectId?: string) => {
-    const mainWindow = findMainWindow();
-    if (mainWindow) {
-      mainWindow.webContents.send(IPC.WINDOW.REQUEST_CANVAS_MUTATION, canvasId, scope, mutation, projectId);
-    }
+    sendToMain(IPC.WINDOW.REQUEST_CANVAS_MUTATION, canvasId, scope, mutation, projectId);
   }, IPC.WINDOW.CANVAS_MUTATION));
 
   // Pop-out asks the main window to reload durable agents for a project.
   // Used after a popout-initiated createDurable so the main window's agent
   // store picks up the new agent and its subsequent broadcasts include it.
   ipcMain.on(IPC.WINDOW.REQUEST_DURABLE_RELOAD, withHostListener((_event, projectId: string) => {
-    const mainWindow = findMainWindow();
-    if (mainWindow) {
-      mainWindow.webContents.send(IPC.WINDOW.REQUEST_DURABLE_RELOAD, projectId);
-    }
+    sendToMain(IPC.WINDOW.REQUEST_DURABLE_RELOAD, projectId);
   }, IPC.WINDOW.REQUEST_DURABLE_RELOAD));
 
   // ELK layout — runs elkjs in the main process and returns positioned nodes + routed edges
