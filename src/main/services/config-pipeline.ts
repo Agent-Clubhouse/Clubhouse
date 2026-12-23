@@ -8,6 +8,7 @@ import { errorText } from '../../shared/error-text';
 import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 import { replaceFile } from '../util/atomic-file';
+import { orIfMissing } from '../util/missing-file';
 import { pathExists } from './fs-utils';
 import { isAntigravityWorkspaceMcpPath, restoreAntigravityWorkspaceMcp } from '../orchestrators/antigravity/mcp-config';
 import { isAntigravityHooksPath, removeAntigravityHooks } from '../orchestrators/antigravity/hooks';
@@ -423,14 +424,7 @@ async function restoreSnapshot(absPath: string, snapshot: FileSnapshot, options?
 }
 
 /** The current text, or null when the file is already gone. Other read errors throw. */
-async function readIfPresent(absPath: string): Promise<string | null> {
-  try {
-    return await fsp.readFile(absPath, 'utf-8');
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
-    throw err;
-  }
-}
+const readIfPresent = (absPath: string): Promise<string | null> => orIfMissing(fsp.readFile(absPath, 'utf-8'), null);
 
 /** Atomic, and written to a symlink's target so a linked config stays linked. */
 async function writeRestored(absPath: string, body: string): Promise<void> {

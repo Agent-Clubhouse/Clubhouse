@@ -9,6 +9,7 @@ import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import { app } from 'electron';
+import { orIfMissing } from '../util/missing-file';
 import { chatTranscriptRoot } from './agent-runtime/chat-transcript';
 
 export interface AgentOwnedFile {
@@ -53,63 +54,42 @@ function chainSegmentsForAgent(agentId: string): { userData: string; segments: s
 }
 
 async function verifyOwnedDirChain(agentId: string, createMissing: boolean): Promise<VerifiedDirChain | null> {
-  const spec = chainSegmentsForAgent(agentId);
-  if (!spec) {
-    if (createMissing) throw new Error('Unsafe agent ID or transcript root');
+  const refuse = (why: string): null => {
+    if (createMissing) throw new Error(why);
     return null;
-  }
+  };
+  const spec = chainSegmentsForAgent(agentId);
+  if (!spec) return refuse('Unsafe agent ID or transcript root');
 
-  let trustedRoot: string;
-  try {
+  let trustedRoot = await orIfMissing(fsp.realpath(spec.userData), null);
+  if (trustedRoot === null) {
+    if (!createMissing) return null;
+    await fsp.mkdir(spec.userData, { recursive: true, mode: 0o700 });
     trustedRoot = await fsp.realpath(spec.userData);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT' && createMissing) {
-      await fsp.mkdir(spec.userData, { recursive: true, mode: 0o700 });
-      trustedRoot = await fsp.realpath(spec.userData);
-    } else if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      return null;
-    } else {
-      throw err;
-    }
   }
 
   const rootStat = await fsp.lstat(trustedRoot, { bigint: true });
-  if (!rootStat.isDirectory() || rootStat.isSymbolicLink() || !isOwnedByCurrentUser(rootStat)) {
-    if (createMissing) throw new Error('Refusing unsafe userData directory');
-    return null;
-  }
+  if (!rootStat.isDirectory() || rootStat.isSymbolicLink() || !isOwnedByCurrentUser(rootStat)) return refuse('Refusing unsafe userData directory');
 
   const entries: Array<{ path: string; stat: fs.BigIntStats }> = [{ path: trustedRoot, stat: rootStat }];
   let current = trustedRoot;
   for (const part of spec.segments) {
     current = path.join(current, part);
-    let st: fs.BigIntStats;
-    try {
-      st = await fsp.lstat(current, { bigint: true });
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-        if (!createMissing) return null;
-        try {
-          await fsp.mkdir(current, { mode: 0o700 });
-        } catch (mkdirErr) {
-          if ((mkdirErr as NodeJS.ErrnoException).code !== 'EEXIST') throw mkdirErr;
-        }
-        st = await fsp.lstat(current, { bigint: true });
-      } else {
-        throw err;
+    let st = await orIfMissing(fsp.lstat(current, { bigint: true }), null);
+    if (!st) {
+      if (!createMissing) return null;
+      try {
+        await fsp.mkdir(current, { mode: 0o700 });
+      } catch (mkdirErr) {
+        if ((mkdirErr as NodeJS.ErrnoException).code !== 'EEXIST') throw mkdirErr;
       }
+      st = await fsp.lstat(current, { bigint: true });
     }
-    if (!st.isDirectory() || st.isSymbolicLink() || !isOwnedByCurrentUser(st)) {
-      if (createMissing) throw new Error('Refusing symlinked or unsafe parent directory');
-      return null;
-    }
+    if (!st.isDirectory() || st.isSymbolicLink() || !isOwnedByCurrentUser(st)) return refuse('Refusing symlinked or unsafe parent directory');
     entries.push({ path: current, stat: st });
   }
 
-  if (await fsp.realpath(current) !== current) {
-    if (createMissing) throw new Error('Refusing redirected agent directory');
-    return null;
-  }
+  if (await fsp.realpath(current) !== current) return refuse('Refusing redirected agent directory');
 
   return { dir: current, entries };
 }
@@ -191,13 +171,9 @@ export function agentOwnedFile(name: string, what: string, maxBytes: number): Ag
       const chain = await verifyOwnedDirChain(agentId, true);
       if (!chain) throw new Error(`Could not verify owned directory for ${what}`);
       const file = path.join(chain.dir, name);
-      try {
-        const existing = await fsp.lstat(file, { bigint: true });
-        if (!existing.isFile() || existing.isSymbolicLink() || existing.nlink !== 1n || !isOwnedByCurrentUser(existing)) {
-          throw new Error(`Refusing unsafe existing ${what} destination`);
-        }
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      const existing = await orIfMissing(fsp.lstat(file, { bigint: true }), null);
+      if (existing && (!existing.isFile() || existing.isSymbolicLink() || existing.nlink !== 1n || !isOwnedByCurrentUser(existing))) {
+        throw new Error(`Refusing unsafe existing ${what} destination`);
       }
 
       const tmp = path.join(chain.dir, `${name}.${process.pid}.${crypto.randomBytes(12).toString('hex')}.tmp`);

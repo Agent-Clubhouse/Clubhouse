@@ -13,6 +13,7 @@ import * as path from 'path';
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import type { DurableAgentConfig } from '../../shared/types';
 import { replaceFile } from '../util/atomic-file';
+import { orIfMissing } from '../util/missing-file';
 import { takeDisposedRows } from './agent-config';
 import { appLog } from './log-service';
 
@@ -29,14 +30,7 @@ export const helperArchivePath = (projectPath: string): string => path.join(loca
 /** agents.json as it was before the first record left it. */
 export const agentsBeforeArchivePath = (projectPath: string): string => path.join(localDir(projectPath), 'agents-before-archive.json');
 
-async function readIfPresent(file: string): Promise<string | null> {
-  try {
-    return await fsp.readFile(file, 'utf-8');
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
-    return null; // telemetry-exempt: nothing archived yet.
-  }
-}
+const readIfPresent = (file: string): Promise<string | null> => orIfMissing(fsp.readFile(file, 'utf-8'), null);
 
 /** Written after a line that a crash or a full disk cut short: that line's record never left agents.json. */
 const CUT = '{"cut":true}';
@@ -77,14 +71,9 @@ const idsRead = new Map<string, { stamp: string; found: ArchivedIds }>();
  */
 export async function archivedHelperIds(projectPath: string): Promise<ArchivedIds> {
   const file = helperArchivePath(projectPath);
-  let stamp: string;
-  try {
-    const stat = await fsp.stat(file);
-    stamp = `${stat.ino} ${stat.size} ${stat.mtimeMs}`;
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
-    return NO_IDS; // telemetry-exempt: nothing archived yet.
-  }
+  const stat = await orIfMissing(fsp.stat(file), null);
+  if (!stat) return NO_IDS;
+  const stamp = `${stat.ino} ${stat.size} ${stat.mtimeMs}`;
   const last = idsRead.get(file);
   if (last?.stamp === stamp) return last.found;
   const { entries, whole } = await readHelperArchive(projectPath);
