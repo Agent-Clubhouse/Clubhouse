@@ -306,6 +306,8 @@ describe('DispatcherVoiceSection', () => {
     fireEvent.click(within(why).getByRole('button', { name: 'Review' }));
     fireEvent.click(await screen.findByRole('button', { name: /Start voice|Accept|Continue/ }));
     await waitFor(() => expect(acceptDisclosure).toHaveBeenCalledTimes(1));
+    // Main checks that this is the text the person was shown.
+    expect(acceptDisclosure).toHaveBeenCalledWith(expect.objectContaining({ noticeHash: '0'.repeat(64), session: 'vdc_test_session' }));
     await waitFor(() => expect(screen.queryByTestId('voice-unavailable')).toBeNull());
   });
 

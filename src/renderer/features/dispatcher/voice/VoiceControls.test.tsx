@@ -418,6 +418,8 @@ describe('the disclosure', () => {
     fireEvent.click(screen.getByTestId('voice-disclosure-accept'));
     await waitFor(() => expect(overlay()).toHaveAttribute('data-status', 'active'));
     expect(acceptDisclosure).toHaveBeenCalledTimes(1);
+    // Main checks that this is the text the person was shown.
+    expect(acceptDisclosure).toHaveBeenCalledWith(expect.objectContaining({ noticeHash: '0'.repeat(64), session: 'vdc_test_session' }));
     expect(disclosure()).toBeNull();
   });
 
