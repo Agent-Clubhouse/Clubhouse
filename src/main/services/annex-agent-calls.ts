@@ -51,7 +51,7 @@ import {
   type AnnexDeliveryStore, type DeliveryOutboxItem, type DurableAgentCall, type ReceiverDelivery, type SenderDelivery,
 } from './annex-delivery-store';
 import { isRecord, onlyKeys } from '../../shared/records';
-import { closedRecord, copyFields, listOf, oneOf, openRecord, optional, text, whole } from '../../shared/shapes';
+import { closedRecord, copyFields, listOf, matching, oneOf, openRecord, optional, text, whole, type Checked } from '../../shared/shapes';
 import type { AnnexCallContext, AnnexDeliveryEpoch, AnnexDeliveryFailure, AnnexDeliveryReceipt, AnnexDeliveryStatus, AuthenticatedAnnexOrigin } from '../../shared/annex-delivery';
 import {
   connectionAuthority, connectionDirectionActive, getConnectionDirection, listAllConnectionDirections, onConnectionGrantsChanged,
@@ -369,22 +369,16 @@ export interface DirectCallDisposition {
 }
 
 /** Main-owned GET parameters, selected from retained provenance, never new tool input. */
-export interface DirectCallReceiptQuery {
-  callId: string;
-  callerId: string;
-  targetId: string;
-  epoch: AnnexDeliveryEpoch;
-  payloadHash: string;
-}
+const isId = text(200, 1);
+const isLocalId = (value: unknown): value is string => isId(value) && !value.includes('@');
+const isReceiptQuery = closedRecord({
+  callId: isId, callerId: isLocalId, targetId: isLocalId, payloadHash: matching(/^[a-f0-9]{64}$/),
+  epoch: (value: unknown): value is AnnexDeliveryEpoch => directEpoch(value) && onlyKeys(value, ['sender', 'receiver']),
+});
+export type DirectCallReceiptQuery = Checked<typeof isReceiptQuery>;
 
 export function parseHeldMessageQuery(raw: unknown): DirectCallReceiptQuery | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const query = raw as DirectCallReceiptQuery;
-  if (Object.keys(query).some(key => !['callId', 'callerId', 'targetId', 'epoch', 'payloadHash'].includes(key))
-    || [query.callId, query.callerId, query.targetId].some(value => typeof value !== 'string' || !value || value.length > 200 || value.includes('@'))
-    || typeof query.payloadHash !== 'string' || !/^[a-f0-9]{64}$/.test(query.payloadHash) || !directEpoch(query.epoch)
-    || Object.keys(query.epoch).some(key => !['sender', 'receiver'].includes(key))) return null;
-  return structuredClone(query);
+  return isReceiptQuery(raw) && isLocalId(raw.callId) ? structuredClone(raw) : null;
 }
 
 /** Source reauthorization for the original peer; an Ask receipt is atomically consumed once. */
@@ -621,13 +615,8 @@ export async function reconcileDirectCall(callerId: string, callId: string,
 }
 
 /** Missing provenance (all legacy claims) is deliberately not a receipt authorization. */
-export function receiveDirectCallReceipt(senderMachine: string, raw: unknown, now = Date.now()): DirectCallDisposition | undefined {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
-  const query = raw as DirectCallReceiptQuery;
-  if (Object.keys(query).some((key) => !['callId', 'callerId', 'targetId', 'epoch', 'payloadHash'].includes(key))
-    || [query.callId, query.callerId, query.targetId].some((id) => typeof id !== 'string' || !id || id.length > 200)
-    || query.callerId.includes('@') || query.targetId.includes('@') || !directEpoch(query.epoch)
-    || Object.keys(query.epoch).some((key) => !['sender', 'receiver'].includes(key)) || !/^[a-f0-9]{64}$/.test(query.payloadHash)) return undefined;
+export function receiveDirectCallReceipt(senderMachine: string, query: unknown, now = Date.now()): DirectCallDisposition | undefined {
+  if (!isReceiptQuery(query)) return undefined;
   const machine = senderMachine.toLowerCase();
   if (!directMember(machine)) return undefined;
   const epoch = outgoingEpoch(machine);
@@ -2019,12 +2008,11 @@ function receiveHeldMessage(machine: string, body: AgentCallBody, authority?: Gr
   }
 }
 
-const isId = text(200, 1);
 const isApproval = listOf(isId, 2);
 const isIssued = (value: unknown): value is string => text(100, 1)(value) && Number.isFinite(Date.parse(value));
 const isIntent = closedRecord({ version: oneOf(1), issuedAt: isIssued });
 const isContext = closedRecord({ rootId: isId, depth: whole(0), parentId: optional(isId) });
-const senderFields = { agentId: (value: unknown): value is string => isId(value) && !value.includes('@'), name: isId, projectName: optional(isId) };
+const senderFields = { agentId: isLocalId, name: isId, projectName: optional(isId) };
 const callFields = {
   v: oneOf(AGENT_CALL_VERSION), callId: isId, to: isId, tool: text(100, 1), args: isRecord, from: openRecord(senderFields),
   context: optional(isContext), epoch: optional(closedRecord({ sender: isId, receiver: isId })),
