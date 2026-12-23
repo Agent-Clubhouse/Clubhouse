@@ -19,6 +19,9 @@ const W = vi.hoisted(() => ({
   /** What the archive of a project holds; an error when it can't be read. */
   archives: new Map<string, DurableAgentConfig[] | Error>(),
   retained: [] as Array<Record<string, number>>,
+  isUnlisted: null as null | ((id: string) => Promise<boolean>),
+  /** Project paths whose archive is damaged. */
+  damaged: new Set<string>(),
   listener: null as null | ((event: { type: string; agentId?: string; projectPath?: string }) => void),
   userData: '',
 }));
@@ -39,7 +42,7 @@ vi.mock('./agent-config', () => ({
     ? { agents: [], complete: false }
     : { agents: W.agents.get(p.replace(/[\\/]+$/, '')) ?? [], complete: !W.partial.has(p) }),
 }));
-vi.mock('./agent-runtime/chat-transcript-retention', () => ({ retainArchivedChats: async (helpers: Map<string, number>) => { W.retained.push(Object.fromEntries(helpers)); } }));
+vi.mock('./agent-runtime/chat-transcript-retention', () => ({ retainArchivedChats: async (helpers: Map<string, number>, isUnlisted: typeof W.isUnlisted) => { W.retained.push(Object.fromEntries(helpers)); W.isUnlisted = isUnlisted; } }));
 vi.mock('./dispatcher/dispatcher-paths', () => ({ getDispatcherHelpersPath: () => W.dispatcherHelpers }));
 vi.mock('./disposed-helper-archive', async (original) => ({
   ...await original<typeof import('./disposed-helper-archive')>(),
@@ -52,7 +55,7 @@ vi.mock('./disposed-helper-archive', async (original) => ({
   readHelperArchive: async (p: string) => {
     const rows = W.archives.get(p) ?? [];
     if (rows instanceof Error) throw rows;
-    return { entries: rows.map((agent) => ({ archivedAt: '', agent })), whole: true };
+    return { entries: rows.map((agent) => ({ archivedAt: '', agent })), whole: !W.damaged.has(p) };
   },
 }));
 
@@ -81,6 +84,7 @@ beforeEach(() => {
   W.archiveFails.clear();
   W.archives.clear();
   W.retained = [];
+  W.damaged.clear();
   W.userData = fs.mkdtempSync(path.join(os.tmpdir(), 'disposed-cleanup-'));
   W.dispatcherHelpers = path.join(W.userData, 'dispatcher-helpers');
 });
@@ -275,14 +279,33 @@ describe('retainDisposedHelperChats', () => {
     expect(W.retained).toEqual([{ h1: Date.parse(DISPOSED), twice: Date.parse(LATER) }]);
   });
 
-  it('leaves out a project that can\'t be read or whose archive can\'t, and still does the others', async () => {
-    W.archives.set(A, [row('a', { disposedAt: DISPOSED })]);
+  it.each([
+    ['the project list can\'t be read', () => { W.listFails = true; }],
+    ['a project can\'t be read', () => { W.unreadable.add(A); }],
+    ['a project is read from its backup', () => { W.partial.add(A); }],
+    ['an archive is damaged', () => { W.damaged.add(A); }],
+  ])('does nothing at all while %s: it may hold the agent, not deleted there', async (_why, change) => {
     W.archives.set(B, [row('b', { disposedAt: DISPOSED })]);
-    W.unreadable.add(A);
+    change();
     await retainDisposedHelperChats();
-    W.unreadable.clear();
+    expect(W.retained).toEqual([]);
+  });
+
+  it('stops when an archive can\'t be read', async () => {
+    W.archives.set(A, [row('a', { disposedAt: DISPOSED })]);
     W.archives.set(B, new Error('EACCES'));
+    await expect(retainDisposedHelperChats()).rejects.toThrow('EACCES');
+    expect(W.retained).toEqual([]);
+  });
+
+  it('says anew whether a helper is still unlisted, and no when that can\'t be told', async () => {
+    W.archives.set(A, [row('h1', { disposedAt: DISPOSED })]);
     await retainDisposedHelperChats();
-    expect(W.retained).toEqual([{ b: Date.parse(DISPOSED) }, { a: Date.parse(DISPOSED) }]);
+    expect(await W.isUnlisted!('h1')).toBe(true);
+    W.agents.set(B, [row('h1')]);
+    expect(await W.isUnlisted!('h1')).toBe(false);
+    W.agents.set(B, []);
+    W.unreadable.add(B);
+    expect(await W.isUnlisted!('h1')).toBe(false);
   });
 });

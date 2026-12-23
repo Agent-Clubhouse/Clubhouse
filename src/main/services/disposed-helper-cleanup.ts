@@ -244,29 +244,32 @@ export async function archiveOldDisposedHelpers(now = Date.now()): Promise<numbe
   return archived;
 }
 
+/** Every agent id any project or the Dispatcher lists, or undefined when one of them can't be read completely. */
+async function everyListedId(): Promise<{ ids: Set<string>; projectPaths: string[] } | undefined> {
+  const { rows, listFailed } = await readStores();
+  if (listFailed || !rows.every((row) => row.complete)) return undefined;
+  return { ids: new Set(rows.flatMap((row) => row.agents.map((agent) => agent.id))), projectPaths: rows.map((row) => row.projectPath) };
+}
+
 /**
  * Compress the chats of archived helpers after a month and delete them after
  * three (chat-transcript-retention.ts). An id that is in an agents.json again,
- * as after a restored backup, is left out, and so is a project that can't be read.
+ * as after a restored backup, is left out. Chats are saved by agent id alone,
+ * and a copy of a project's folder can hold the same agent, not deleted there.
+ * So nothing happens unless every project and archive can be read completely.
  */
 export async function retainDisposedHelperChats(): Promise<void> {
-  const { rows } = await readStores();
-  const listed = new Set<string>();
-  const archived: DurableAgentConfig[] = [];
-  for (const { projectPath, agents, complete } of rows) {
-    for (const agent of agents) listed.add(agent.id);
-    if (!complete) continue;
-    try {
-      archived.push(...(await readHelperArchive(projectPath)).entries.map((entry) => entry.agent));
-    } catch (err) {
-      // telemetry-exempt: logged; this project's chats stay, and the next pass tries again.
-      appLog('core:agent-config', 'warn', 'Could not read the archive of deleted helpers', { meta: { projectPath, error: errorText(err) } });
-    }
-  }
+  const skip = (reason: string, meta: Record<string, unknown> = {}) => appLog('core:agent-config', 'info', 'Left the chats of deleted helpers as they are for now', { meta: { reason, ...meta } });
+  const listed = await everyListedId();
+  if (!listed) return skip('a project can’t be read');
   const helpers = new Map<string, number>();
-  // Archived twice (again after a restored backup): the later deletion counts.
-  for (const agent of archived) if (!listed.has(agent.id)) helpers.set(agent.id, Math.max(helpers.get(agent.id) ?? 0, Date.parse(agent.disposedAt ?? '')));
-  await retainArchivedChats(helpers);
+  for (const projectPath of listed.projectPaths) {
+    const { entries, whole } = await readHelperArchive(projectPath);
+    if (!whole) return skip('an archive of deleted helpers is damaged', { projectPath });
+    // Archived twice (again after a restored backup): the later deletion counts, and an unreadable one is never due.
+    for (const { agent } of entries) if (!listed.ids.has(agent.id)) helpers.set(agent.id, Math.max(helpers.get(agent.id) ?? 0, Date.parse(agent.disposedAt ?? '')));
+  }
+  await retainArchivedChats(helpers, async (agentId) => (await everyListedId())?.ids.has(agentId) === false);
 }
 
 /** Long enough for startup to settle and the connection store to be loaded. */
