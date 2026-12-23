@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ActionView } from '../../../shared/actions';
-import { AgentActionsCard, AgentActionsPage, agentActionGroups } from './AgentActionsPage';
+import { agentActionGroups } from '../../../shared/agent-action-groups';
+import { AgentActionsCard, AgentActionsPage } from './AgentActionsPage';
 import { useAgentStore } from '../../stores/agentStore';
 
 function action(id: string, over: Partial<ActionView>): ActionView {

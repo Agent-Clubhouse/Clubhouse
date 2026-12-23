@@ -5,11 +5,6 @@
  */
 import type { FileNode } from '../../../shared/types';
 
-export function getExtension(name: string): string {
-  const dot = name.lastIndexOf('.');
-  return dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
-}
-
 export function findNode(nodes: FileNode[], path: string): FileNode | undefined {
   for (const n of nodes) {
     if (n.path === path) return n;
